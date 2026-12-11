@@ -23,11 +23,12 @@ import tensilelite.KernelWriterAssembly as kwa_module
 from tensilelite.Components.StreamK import StreamKDynamic, StreamKHybrid, StreamKTwoTileDPFirst
 from tensilelite.Components.TDMFuse import TDM_GROUPS, tdmGrouping, tdmPapRejectReason, tdmScaleSharesDataSet
 from tensilelite.Components.TileProcessingStrategy import DataParallel
-from tensilelite.Components.PersistentLoop import PersistentLoopOn
+from tensilelite.Components.PersistentLoop import PersistentKernelState, PersistentLoopOn
 from tensilelite.Components.WorkAssignment import StaticGrid, DynamicWorkQueue, Hybrid
 from tensilelite.Common.GlobalParameters import defaultSolution, globalParameters
 from tensilelite.Common.RequiredParameters import getRequiredParametersMin
 from tensilelite.Common.Types import IsaInfo, IsaVersion, SemanticVersion
+from tensilelite.Common.Utilities import persistentSpatialCluster
 from tensilelite.Common.ValidParameters import validParameters
 from tensilelite.Contractions import SizeMapping
 from tensilelite.SolutionStructs.Solution import (
@@ -86,9 +87,11 @@ class _ClassicPapWriter:
             b=SimpleNamespace(numVgprGlobalReadOffsets=2),
             dcpTokenGate=False,
             kernel={"TDMPlusLdsBuf": 0},
+            ldsReadTokenIdx=0,
             ldsTensorTokenIdx=0,
             memTokenLdsBuffer0=0,
             memTokenLdsBuffer1=1,
+            numItersPLR=0,
             numLDSBlk=2,
             staggerUCode=False,
             unrollIdx=0,
@@ -162,6 +165,7 @@ class _ClassicPapWriter:
 
 _ClassicPapWriter.setupPrefetchAcrossPersistentLoads = KernelWriter.setupPrefetchAcrossPersistentLoads
 _ClassicPapWriter._nextLdsToken = KernelWriter._nextLdsToken
+_ClassicPapWriter._papWriteToken = KernelWriter._papWriteToken
 _ClassicPapWriter._dcpDivergent = kwa_module.KernelWriterAssembly._dcpDivergent
 _ClassicPapWriter._dcpThickThinIssueOrder = KernelWriter._dcpThickThinIssueOrder
 
@@ -1139,6 +1143,60 @@ def test_classic_tdm_pap_skips_loads_for_next_range_without_full_iteration(no_ta
     assert gr_b < joins[0] < primed
 
 
+@pytest.mark.parametrize(
+    "plr, read_token, tensor_token, written",
+    [(0, 0, 1, 0), (0, 1, 0, 1), (1, 0, 0, 1), (2, 1, 1, 0)],
+    ids=["plr0-bank0", "plr0-bank1", "plr1", "plr2"],
+)
+def test_classic_pap_tags_its_loads_with_the_bank_they_write(plr, read_token, tensor_token, written):
+    """The PAP group refills the bank the last trip read: the read token with
+    PLR0, the other bank once the read-ahead has swapped it. The tensor token
+    names neither, and is advanced as before once the group is issued."""
+    writer = _ClassicPapWriter()
+    writer.states.numItersPLR = plr
+    writer.states.ldsReadTokenIdx = read_token
+    writer.states.ldsTensorTokenIdx = tensor_token
+    tags = []
+
+    def global_read_do(kernel, offset, tensor_parameters):
+        tags.append(writer.states.ldsTensorTokenIdx)
+        return _tensor_module("globalReadDo", "unit: GR", tensor_parameters)
+
+    writer.globalReadDo = global_read_do
+    tpa, tpb = _tensor_parameters()
+    writer.setupPrefetchAcrossPersistentLoads(_classic_kernel(), tpa, tpb)
+
+    assert len(tags) == 2 and set(tags) == {written}
+    assert writer.states.ldsTensorTokenIdx == writer._nextLdsToken(tensor_token)
+
+
+@pytest.mark.parametrize("plr", [0, 1], ids=["plr0", "plr1"])
+def test_classic_pap_in_a_spatial_cluster_keeps_the_tensor_token(plr):
+    """A DataParallel spatial cluster orders the group behind its cluster
+    handoff (drain, barrier, cluster sync), so the group keeps the tensor
+    token: a bank tag would make the planner and the cluster barrier pass add
+    a second barrier and cluster sync."""
+    writer = _ClassicPapWriter()
+    writer.states.numItersPLR = plr
+    # Outside a cluster the group would be tagged with bank 0 for both PLRs.
+    writer.states.ldsReadTokenIdx = 0 if plr == 0 else 1
+    writer.states.ldsTensorTokenIdx = 1
+    tags = []
+
+    def global_read_do(kernel, offset, tensor_parameters):
+        tags.append(writer.states.ldsTensorTokenIdx)
+        return _tensor_module("globalReadDo", "unit: GR", tensor_parameters)
+
+    writer.globalReadDo = global_read_do
+    tpa, tpb = _tensor_parameters()
+    kernel = _classic_kernel(TileProcessingStrategy="DataParallel", ClusterDim=[2, 2])
+    assert persistentSpatialCluster(kernel)
+    writer.setupPrefetchAcrossPersistentLoads(kernel, tpa, tpb)
+
+    assert len(tags) == 2 and set(tags) == {1}
+    assert writer.states.ldsTensorTokenIdx == writer._nextLdsToken(1)
+
+
 def _assert_loop_counters_checkpointed_in_vgprs(writer, items):
     loop_vgpr = next(base for base, _, tag in writer.vgprPool.checked_out if tag == "PAP loop counters")
     orig_loop_vgpr = loop_vgpr + 1
@@ -1320,11 +1378,12 @@ def test_sk4_pap_setup_next_tile_uses_stashed_work_item(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# ReuseAcrossPersistent silences A for the whole reuse copy, but one load in it
-# belongs to the next tile, and that tile may not be able to reuse A.
+# ReuseAcrossPersistent silences the resident operand for the whole reuse copy,
+# but one load in it belongs to the next tile, and that tile may not be able to
+# reuse it.
 # ---------------------------------------------------------------------------
 class _RapTdmNullWriter:
-    """Just enough writer to render rapNullTdmDescriptorForEvenWaves.
+    """Just enough writer to render rapNullResidentTdmDescriptor.
 
     tdmParityPackedInArgType picks the parity form that needs no scratch, so what
     comes out is the parity compare plus the selects under test and nothing else.
@@ -1333,10 +1392,13 @@ class _RapTdmNullWriter:
     """
 
     _emitTdmWaveParitySCC = kwa_module.KernelWriterAssembly._emitTdmWaveParitySCC
+    rapResidentTcs = PersistentKernelState.rapResidentTcs
+    rapResidentTileSgpr = PersistentKernelState.rapResidentTileSgpr
+    _RAP_RESIDENT_TCS = PersistentKernelState._RAP_RESIDENT_TCS
 
     def __init__(self, in_pap_next_tile_prefetch):
         self.states = SimpleNamespace(
-            rapDropAResidentLoads=True,
+            rapDropResidentLoads=True,
             rapInPapNextTilePrefetch=in_pap_next_tile_prefetch,
             tdmParityPackedInArgType=True,
         )
@@ -1349,11 +1411,13 @@ class _RapTdmNullWriter:
         yield SimpleNamespace(idx=90, size=num)
 
 
-def _rap_null_tdm(in_pap_next_tile_prefetch):
+def _rap_null_tdm(in_pap_next_tile_prefetch, rap=1):
+    kernel = {"WavefrontSize": 32, "ReuseAcrossPersistent": rap, "NumWaves": 4, "TDMFuse": 0,
+              "ProblemType": {"MXBlockA": 32, "MXBlockB": 32}}
     return str(
-        kwa_module.KernelWriterAssembly.rapNullTdmDescriptorForEvenWaves(
+        kwa_module.KernelWriterAssembly.rapNullResidentTdmDescriptor(
             _RapTdmNullWriter(in_pap_next_tile_prefetch),
-            {"WavefrontSize": 32},
+            kernel,
             "tdmAGroup0+0",
         )
     )
@@ -1388,7 +1452,7 @@ def test_rap_lets_the_next_tile_prefetch_fetch_a_when_a_changes():
     every phase turnover of rapPhaseWalkInit's walk, and with a runtime WGM also
     under the plain stride, where the remapped M-tile can hold for a few tiles
     before it changes. The guard and this prefetch have to agree on when A is
-    refilled. See rapNullTdmDescriptorForEvenWaves for the arithmetic.
+    refilled. See rapNullResidentTdmDescriptor for the arithmetic.
 
     WorkGroup* is the next tile's here: prefetchAcrossPersistent raises the flag
     only between setupNextTile and papRestoreCurrentTileIdentity.
@@ -1397,6 +1461,33 @@ def test_rap_lets_the_next_tile_prefetch_fetch_a_when_a_changes():
     assert "s[sgprWorkGroup2], s[sgprRAPResidentBatch]" in rendered
     assert "s[sgprWorkGroup0], s[sgprRAPResidentMTile]" in rendered
     assert "s[sgprtdmAGroup0+0]" in rendered
+
+
+def _selects(rendered):
+    return [line.split("//")[0].split() for line in rendered.splitlines() if "s_cselect_b32" in line]
+
+
+def test_rap_silences_the_parity_that_carries_the_resident_operand():
+    """A rides the even waves and B the odd ones, so a resident B nulls the odd set.
+
+    SCC holds "odd" after the parity test, and s_cselect keeps src0 on SCC: for A
+    the descriptor survives on odd waves, for B on even waves.
+    """
+    keepOnOdd = _selects(_rap_null_tdm(in_pap_next_tile_prefetch=False, rap=1))
+    keepOnEven = _selects(_rap_null_tdm(in_pap_next_tile_prefetch=False, rap=2))
+    assert keepOnOdd == [["s_cselect_b32", "s[sgprtdmAGroup0+0],", "s[sgprtdmAGroup0+0],", "0"]]
+    assert keepOnEven == [["s_cselect_b32", "s[sgprtdmAGroup0+0],", "0,", "s[sgprtdmAGroup0+0]"]]
+
+
+def test_rap_b_lets_the_next_tile_prefetch_fetch_b_when_b_changes():
+    """The keep-mask for a resident B follows the batch and the remapped N-tile."""
+    rendered = _rap_null_tdm(in_pap_next_tile_prefetch=True, rap=2)
+    assert "s[sgprWorkGroup2], s[sgprRAPResidentBatch]" in rendered
+    assert "s[sgprWorkGroup1], s[sgprRAPResidentNTile]" in rendered
+    assert "sgprRAPResidentMTile" not in rendered
+    assert "sgprWorkGroup0" not in rendered
+    # Even waves carry A, which the next tile always needs.
+    assert "s_cselect_b32 s90, 0, -1" in rendered
 
 
 # PrefetchAcrossPersistent against the non-default TDM descriptor groupings.
@@ -2059,7 +2150,7 @@ def test_pap_tail_reset_rebuilds_every_set_before_offsetting_any(monkeypatch, fu
 def test_rap_nulls_an_every_wave_a_set_on_every_wave(fuse, in_pap_next_tile_prefetch):
     """Without MX scales A rides every wave on a set of its own, so no wave parity selects it."""
     kernel = dict(_ks(fuse=fuse, ProblemType={"MXBlockA": 0, "MXBlockB": 0}), WavefrontSize=32)
-    rendered = str(kwa_module.KernelWriterAssembly.rapNullTdmDescriptorForEvenWaves(
+    rendered = str(kwa_module.KernelWriterAssembly.rapNullResidentTdmDescriptor(
         _RapTdmNullWriter(in_pap_next_tile_prefetch), kernel, "tdmAGroup0+0"))
     assert "s[sgprArgType]" not in rendered, "an every-wave A set was nulled by wave parity"
     assert ("s[sgprWorkGroup2], s[sgprRAPResidentBatch]" in rendered) is in_pap_next_tile_prefetch
@@ -2068,7 +2159,7 @@ def test_rap_nulls_an_every_wave_a_set_on_every_wave(fuse, in_pap_next_tile_pref
 
 def test_rap_keeps_wave_parity_on_the_default_grouping():
     kernel = dict(_ks(fuse=0, ProblemType={"MXBlockA": 0, "MXBlockB": 0}), WavefrontSize=32)
-    rendered = str(kwa_module.KernelWriterAssembly.rapNullTdmDescriptorForEvenWaves(
+    rendered = str(kwa_module.KernelWriterAssembly.rapNullResidentTdmDescriptor(
         _RapTdmNullWriter(False), kernel, "tdmAGroup0+0"))
     assert "s[sgprArgType]" in rendered
 
@@ -2510,11 +2601,17 @@ def test_pap_bank_restore_moves_every_local_read_address(_gp_gfx1250, gfx1250_ii
         assert all(op == ("vgpr" + name, "vgpr" + name, bank) for op in shifts), (name, shifts)
 
 
-def test_pap_tail_bank_shift_moves_every_local_read_address(_gp_gfx1250, gfx1250_iim, assembler, capsys):
+def test_pap_tail_bank_shift_moves_every_local_read_address(_gp_gfx1250, gfx1250_iim, assembler, capsys,
+                                                             monkeypatch):
     """The tail loop's move to the TDM write bank covers every base of B, all by one bank SGPR.
 
     K % DepthU != 0 at RAP 0 gives a separate tail loop, and its local reads go through B+1 too.
+    This kernel would tail-fold; a persistent PAP kernel that cannot fold (sparse, swizzled TDM, ...)
+    keeps the tail loop, so folding is turned off here to reach it.
     """
+    import importlib
+    monkeypatch.setattr(importlib.import_module("tensilelite.SolutionStructs.Solution"), "tailFoldable",
+                        lambda state: False)
     sol, asm = _emit_asm(gfx1250_iim, assembler, ReuseAcrossPersistent=0,
                          AssertSummationElementMultiple=128, **_WIDE_B_TILE)
     assert sol.get("Valid") and asm, capsys.readouterr().out

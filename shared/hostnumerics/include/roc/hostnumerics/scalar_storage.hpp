@@ -11,11 +11,12 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <span>
+#include <type_traits>
+
 #include <roc/hostnumerics/detail/small_float.hpp>
 #include <roc/hostnumerics/integer_conversion.hpp>
 #include <roc/hostnumerics/scalar_type.hpp>
-#include <span>
-#include <type_traits>
 
 namespace roc::hostnumerics {
 enum class FloatingRounding : uint8_t {
@@ -245,6 +246,14 @@ inline void writePackedCode(std::span<std::byte> storage, uint64_t bitOffset, ui
     update(storage[byte], mask & 0xff, value & 0xff);
     if (shift + bits > 8) update(storage[byte + 1], mask >> 8, value >> 8);
 }
+
+template <typename Tag>
+void writeScalarCode(std::span<std::byte> storage, uint64_t bitOffset, ScalarCode<Tag> code) {
+    if constexpr (std::is_void_v<typename Tag::Storage>)
+        writePackedCode(storage, bitOffset, Tag::storageBits, code);
+    else
+        std::memcpy(storage.data() + bitOffset / 8, &code, sizeof(code));
+}
 }  // namespace detail
 
 // Every ScalarType is supported.
@@ -309,11 +318,8 @@ void encodeScalar(ScalarType type, std::span<std::byte> storage, size_t index, S
     assert(isConcreteScalarType(type));
     visitScalarType(type, [&]<typename Tag>() {
         const uint64_t bitOffset = detail::elementBitOffset(Tag::type, storage.size(), index);
-        const detail::ScalarCode<Tag> code = detail::encodeScalarCode<Tag>(value, options);
-        if constexpr (std::is_void_v<typename Tag::Storage>)
-            detail::writePackedCode(storage, bitOffset, Tag::storageBits, code);
-        else
-            std::memcpy(storage.data() + bitOffset / 8, &code, sizeof(code));
+        detail::writeScalarCode<Tag>(storage, bitOffset,
+                                     detail::encodeScalarCode<Tag>(value, options));
     });
 }
 

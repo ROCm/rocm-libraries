@@ -59,6 +59,16 @@ def _write_test_files(tmp_path, cpp_content="void f(){}", h_content="#pragma onc
 
 
 class TestComputeCacheKey:
+    def test_neither_compile_mode_reuses_an_untagged_entry(self, tmp_path):
+        from tensilelite.Toolchain.HelperKernelCache import _computeCacheKey
+
+        kernel = _write_test_files(tmp_path)
+        # The old key for these exact inputs could contain either kind of object.
+        untagged = "7ae4a79020018a87e289de3415c5b456022b52b6eeee8e02692c6eba0b56680b"
+        for chunked in (False, True):
+            key = _computeCacheKey(kernel, tmp_path, ["gfx942"], MockCompiler(), chunked=chunked)
+            assert key != untagged
+
     def test_deterministic(self, tmp_path):
         from tensilelite.Toolchain.HelperKernelCache import _computeCacheKey
         kernel_path = _write_test_files(tmp_path)

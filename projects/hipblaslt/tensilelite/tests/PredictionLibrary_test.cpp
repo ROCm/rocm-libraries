@@ -163,22 +163,28 @@ TEST(PredictionLibraryTest, DeviceScalarAlphaFiltersUnadvertisedSolutions)
         256, 163840, 262144, 8, 1.0, 1.0, 1.0, 4000000, 1.2, 1,
         std::make_tuple(0.0, 0.008, 0.0));
 
-    auto legacy = makeMappedSolution(0);
-    auto scalar = makeMappedSolution(1);
+    auto legacy                          = makeMappedSolution(0);
+    auto scalar                          = makeMappedSolution(1);
+    legacy->sizeMapping.macroTile        = TensileLite::dim3(64, 64, 1);
+    legacy->sizeMapping.depthU           = 64;
+    scalar->sizeMapping.macroTile        = TensileLite::dim3(512, 512, 1);
+    scalar->sizeMapping.depthU           = 256;
     legacy->problemType.useScaleAlphaVec = 1;
     scalar->problemType.useScaleAlphaVec = 5;
-    SolutionMap<ContractionSolution> solutions{{0, legacy}, {1, scalar}};
+    SolutionMap<ContractionSolution>    solutions{{0, legacy}, {1, scalar}};
     ContractionProblemPredictionLibrary lib;
     loadPredictionLibrary({0, 1}, solutions, lib);
-    auto problem = ContractionProblemGemm::GEMM(false, false, 256, 256, 64,
-                                               256, 64, 256, 1.0, false, 1);
+    auto problem
+        = ContractionProblemGemm::GEMM(false, false, 256, 256, 64, 256, 64, 256, 1.0, false, 1);
     problem.setUseScaleAlphaVec(1);
     problem.setComputeInputTypeA(rocisa::DataType::Float);
     problem.setComputeInputTypeB(rocisa::DataType::Float);
-    ASSERT_EQ(lib.findTopSolutions(problem, hardware, 2).size(), 2u);
+    auto selected = lib.findTopSolutions(problem, hardware, 1);
+    ASSERT_EQ(selected.size(), 1u);
+    EXPECT_EQ(selected.front(), legacy);
 
     problem.setParams().setDeviceScalarAlpha(true);
-    auto selected = lib.findTopSolutions(problem, hardware, 2);
+    selected = lib.findTopSolutions(problem, hardware, 1);
     ASSERT_EQ(selected.size(), 1u);
     EXPECT_EQ(selected.front(), scalar);
     scalar->problemType.useScaleAlphaVec = 0;
@@ -378,6 +384,25 @@ TEST(PredictionLibraryTest, Gfx1250KnobsReachOrigamiConfig)
     EXPECT_EQ(tp.temporal_hint_d, 1);
     // On TemporalHint archs NonTemporalD is a scope selector; TemporalHintD carries the hint.
     EXPECT_EQ(config.cache_hints_d, 4);
+}
+
+// The Stream-K launch inputs Origami models the launch with (and OLC's features read) are the
+// kernel's own: its per-element workspace and whether it hands out per-tile extra iterations.
+TEST(PredictionLibraryTest, StreamKLaunchInputsReachOrigamiConfig)
+{
+    auto plain                                     = makeMappedSolution(7);
+    auto streamK                                   = makeMappedSolution(8);
+    streamK->sizeMapping.workspaceSizePerElemC     = 4;
+    streamK->internalArgsSupport.perTileExtraIters = true;
+
+    SolutionMap<ContractionSolution>    solutions{{7, plain}, {8, streamK}};
+    ContractionProblemPredictionLibrary lib;
+    loadPredictionLibrary({7, 8}, solutions, lib);
+    ASSERT_EQ(lib.origami_config_list.size(), 2u);
+    EXPECT_EQ(lib.origami_config_list[0].workspace_size_per_elem_c, 0u);
+    EXPECT_FALSE(lib.origami_config_list[0].tensile().stream_k_per_tile_extra_iters);
+    EXPECT_EQ(lib.origami_config_list[1].workspace_size_per_elem_c, 4u);
+    EXPECT_TRUE(lib.origami_config_list[1].tensile().stream_k_per_tile_extra_iters);
 }
 
 // Without TemporalHint the hints are unknown, so Origami sees -1 for all three.

@@ -30,6 +30,14 @@ Documentation for rocFFT is available at
   * 36864
   * 40000
 
+### Resolved issues
+
+* Updated the documentation on setting input and output fields for in-place transforms, which was outdated.
+* Fixed `rocfft_execute` to use stream-ordered allocation if possible when it allocates required work memory that was
+  not specified on the execution info.  This allows for `rocfft_execute` to work during HIP graph capture in this
+  situation, though performance will still be better if the required work memory is allocated and set on the
+  execution info.
+
 ## rocFFT 1.0.42 for ROCm 10.3
 
 ### Added

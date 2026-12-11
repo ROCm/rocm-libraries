@@ -340,8 +340,33 @@ in the hipBLASLt doc for the full comparison). StinkyTofu is still a separately 
 component (`@ROCm/stinkytofu-reviewers`), so its own dedicated suite runs in its own CI project
 independent of this; the two runs are not linked to each other.
 
-**Component CI: rocISA**, despite the name, does not run these tests: it only tests a `pip install`
-of the rocisa package. See [Where these tests actually run](#where-these-tests-actually-run).
+**Component CI: rocISA** runs these tests. It is defined in
+[`component-ci-rocisa.yml`](../../../.github/workflows/component-ci-rocisa.yml) and has four jobs:
+Linux, Linux with StinkyTofu built shared, Linux with StinkyTofu built static, and Windows. Each job
+uses the [`pip-install-test`](../../../.github/actions/pip-install-test/action.yml) action, which
+does a `pip install` of the rocisa package into a fresh virtual environment and then runs `pytest`
+on [`rocisa/test/`](rocisa/test/). The two StinkyTofu jobs set `ROCISA_PLUGIN_TEST_MODE`, so a plugin
+test whose prerequisite was not built fails instead of skipping. The static job still skips the two
+tests that load the example plugin with `dlopen`, by design: a static StinkyTofu build produces no
+such plugin. The lane runs on changes under
+`rocisa/**` and `shared/stinkytofu/**` (see
+[`component_ci.py`](../../../.github/scripts/component_ci.py)).
+
+Two things to keep in mind when reading its result:
+
+- `pytest` runs without `-v`, so the log prints one progress line per test file (a `.` per pass, an
+  `s` per skip), not test names. That line shows whether a file had any skips, not which tests
+  skipped. To see the skipped tests by name, run the suite with `pytest -v`, which
+  `cd tensilelite && tox -e rocisa` does locally.
+- Tests that hand generated text to the ROCm assembler (the `assemble` fixture in
+  [`rocisa/test/conftest.py`](rocisa/test/conftest.py)) skip when ROCm clang is not found, so a green
+  job alone does not show that they ran.
+
+Math CI also runs the tests in this directory, on a coverage-instrumented build, through
+`tox -e coverage-cpp` (see [Coverage](#coverage)). It is not exactly the same set: that environment
+deselects `test_macro_inline.py::test_prnd_generator`. The lane does not run the TensileLite
+Python suite under `tensilelite/Tests`; for that, see
+[Where these tests actually run](#where-these-tests-actually-run).
 
 ## Build-Time Validation of Library Logic
 
@@ -512,18 +537,22 @@ assignment is tracked in AIHPBLAS-3575.
 TensileLite is exercised by both of hipBLASLt's CI systems (see
 [Pre-submit / CI Gates](../TESTING.md#pre-submit--ci-gates) in the hipBLASLt doc for the two-system
 overview). The Math CI job that matters most for TensileLite is **`preliminary`**, the functional gate
-for TensileLite, which runs two stages on gfx12, gfx90a, gfx942, and gfx950. (Since September 2026 it
+for TensileLite, which runs two stages on gfx12, gfx90a and gfx950. (gfx942 left its pull-request
+legs by December 2026; Math CI still runs it there in the non-gating `preliminary-screening` job,
+on `develop` only. Since September 2026 it
 also has a gfx950 node with two HIP devices, which skips both stages and runs only the multi-GPU
 `tox -e comm` tests: the fused GEMM plus all-to-all configs and the `--split-devices` configs,
 both under `Tests/common/comm/gfx950/`.)
 
 As of the Aug-26 2026 `rocJenkins` reorder (`bc21df82`, AIHPBLAS-4431), the stage order is: first
 `tox -e unit -- tensilelite/Tests/unit`, which carries no marker filter and therefore runs the entire unit
-tree, characterization included, on all four architectures. Then, *only if that stage passed*,
+tree, characterization included, on all three architectures. Then, *only if that stage passed*,
 `tox -e py3 -- tensilelite/Tests "-m common"`, the GEMM selection that genuinely needs hardware. (Before
 that reorder, `common` ran first and `unit` was conditional on it; if you are reading an older mirror
 of this document or a stale local copy, check which order applies before trusting either stage's
-gating story.)
+gating story.) The `py3` stage kills a client run that takes longer than an hour
+(`--client-timeout`, ROCM-33651), so a hung kernel fails its own test instead of holding the GPU and
+stalling the stage. `TENSILE_CLIENT_TIMEOUT` changes the limit, and 0 turns it off.
 
 Two conditions narrow when any of this happens, and both are easy to miss:
 
@@ -562,12 +591,13 @@ device-tag mark instead, `skip-mi300a` today (gfx942 with 228 CUs, found from `r
 config on that product only. `TENSILE_TEST_DEVICE_TAGS` (semicolon-separated, empty for none) replaces the
 detection. Put the ROCM ticket for the bug in a comment beside the mark.
 
-The job is opt-in per family: gfx90a, gfx94X, gfx950, and gfx120X, matching `preliminary`. It has to
+The job is opt-in per family: gfx90a, gfx94X, gfx950, and gfx120X. It has to
 be, because a family whose configs declare no `skip-` marks for it (gfx1103, gfx115X) would try to run
 all of them. A pull request to this repository asks Multi-Arch CI for gfx94X, gfx950 and gfx125X, so
-since the TheRock pin of 2026-10-02 both gfx942 and gfx950 run it per PR. gfx90a and gfx120X run it
-only in TheRock's own postsubmit and nightly runs. Measured in `preliminary`, the suite takes about
-an hour on gfx942 and about two on gfx950, and TheRock runs it unsharded.
+since the TheRock pin of 2026-10-02 both gfx942 and gfx950 run it per PR. This repository's nightly
+and `develop` postsubmit run it on gfx942 only, because their gfx950 test stage has no GPU runner.
+gfx90a runs it only in TheRock's daily compiler bump, and no lane runs it on gfx120X. Measured in
+`preliminary`, the suite takes about an hour on gfx942 and about two on gfx950, and TheRock runs it unsharded.
 
 Selected common configs enable both CPU reference-reuse and GPU upload-skip verification:
 `reuse_verification.yaml` on gfx942 and gfx950, and `streamk/sk_mx32f4_quick.yaml` plus
@@ -690,7 +720,7 @@ laying out once.
 | Lane | Where defined | Hardware | Gates? |
 | --- | --- | --- | --- |
 | `Component CI: TensileLite coverage` | [`component-ci-tensilelite-coverage.yml`](../../../.github/workflows/component-ci-tensilelite-coverage.yml) | CPU only | **Yes**, via the required `Component CI Summary` |
-| `preliminary` | Math CI (internal) | gfx12, gfx90a, gfx942, gfx950 | **Yes**, via the required `Math CI Summary` |
+| `preliminary` | Math CI (internal) | gfx12, gfx90a, gfx950 | **Yes**, via the required `Math CI Summary` |
 | TheRock `Test tensilelite` | [`pytest_runner.py`](https://github.com/ROCm/TheRock/blob/main/build_tools/github_actions/test_executable_scripts/pytest_runner.py) in TheRock, driven by [`test_categories.yaml`](test_categories.yaml) | GPU runner, Linux | **Yes**, via the required `Multi-Arch CI Summary` |
 | `tensilelite-unit-codecov` | Math CI (internal) | gfx950 | No |
 
@@ -739,7 +769,8 @@ Partial TheRock categories pass `--snapshot-warn-unused`, so every selected snap
 while snapshots outside that category are reported as warnings instead of failures.
 
 Three adjacent lanes run none of these tests, despite their names:
-`Component CI: rocISA` only tests a `pip install` of the rocisa package; Math CI's `codecov` job is
+`Component CI: rocISA` installs the rocisa package and runs rocisa's own suite, `rocisa/test` (see
+[rocisa](#rocisa)), not this one; Math CI's `codecov` job is
 C++ hipBLASLt coverage and is one character away from `tensilelite-unit-codecov`; and `precheckin` is
 hipBLASLt's own client-suite job, unrelated to any of this despite building TensileLite as a
 dependency.
@@ -898,10 +929,10 @@ testing there (AIHPBLAS-3354) rather than at changes to Math CI itself.
 
 | Gap | Regression risk | Impact | Mitigation today | Tracking |
 | --- | --- | --- | --- | --- |
-| A pull request that touches only `shared/mxdatagenerator` gets no hipBLASLt Math CI jobs, so it never gets `preliminary`'s four-architecture GPU stage | Medium | Medium | Multi-Arch CI's native selector resolves `shared/mxdatagenerator` to `tensilelite` among others, so the unit/characterization tree runs there | AIHPBLAS-3354 |
+| A pull request that touches only `shared/mxdatagenerator` gets no hipBLASLt Math CI jobs, so it never gets `preliminary`'s three-architecture GPU stage | Medium | Medium | Multi-Arch CI's native selector resolves `shared/mxdatagenerator` to `tensilelite` among others, so the unit/characterization tree runs there | AIHPBLAS-3354 |
 | `preliminary` is dropped from hipBLASLt's gating list whenever a PR also touches rocroller, and a rocroller-only PR gets no hipBLASLt Math CI jobs at all, so a rocroller change gets no TensileLite functional testing from Math CI | High | High if hit | Multi-Arch CI's native selector selects hipBLASLt's own client suite for a rocroller-only change, exercising rocRoller-backed dispatch at runtime (see [How Multi-Arch CI decides whether TensileLite runs at all](#how-multi-arch-ci-decides-whether-tensilelite-runs-at-all)), but it does not select the `tensilelite` job. TensileLite's own Python unit/characterization suite has no coverage for this path | AIHPBLAS-3354 |
 | As of the Aug-26 2026 reorder, `unit` runs before `common` in `preliminary`, so an unrelated unit-test failure on one architecture prevents `common` from running at all that PR. This already let a StreamK register-pool bug ([#11335](https://github.com/ROCm/rocm-libraries/pull/11335), fixed in [#11471](https://github.com/ROCm/rocm-libraries/pull/11471)) merge with no `common`-stage signal, two days after the reorder landed | High | High if hit | On gfx942 and gfx950, TheRock's `tensilelite-common` runs `common` as its own job on every pull request, so a unit failure there no longer hides it; gfx90a and gfx12 still depend on `preliminary`'s ordering | AIHPBLAS-3354 |
-| `Tests/common` (real codegen, build, execution) runs in TheRock only on gfx90a/gfx942/gfx950/gfx120X, and only gfx942 and gfx950 on the pull-request path. gfx1250 and any family whose configs declare no `skip-gfxNNNN` for it (gfx1103, gfx115X) get none (see [Pre-submit / CI Gates](#pre-submit--ci-gates)) | Medium | High if hit | Math CI's `preliminary` runs it per PR on `gfx90a`/`gfx942`/`gfx950`/`gfx12`; TheRock's `tensilelite-common` adds installed-artifact coverage on the same families | [#12491](https://github.com/ROCm/rocm-libraries/issues/12491) |
+| `Tests/common` (real codegen, build, execution) runs in TheRock only on gfx90a/gfx942/gfx950 (the job also opts in gfx120X, but no lane runs GEMM tests there), and only gfx942 and gfx950 on the pull-request path. gfx1250 and any family whose configs declare no `skip-gfxNNNN` for it (gfx1103, gfx115X) get none (see [Pre-submit / CI Gates](#pre-submit--ci-gates)) | Medium | High if hit | Math CI's `preliminary` runs it per PR on `gfx90a`/`gfx950`/`gfx12`; TheRock's `tensilelite-common` adds installed-artifact coverage on gfx942 and gfx950 per PR and on gfx90a daily | [#12491](https://github.com/ROCm/rocm-libraries/issues/12491) |
 | The same TensileLite test suite runs in four lanes, three holding a GPU only one of them needs | Low | Low | Expensive in runner capacity; the redundancy does buy independent confirmation | AIHPBLAS-3354 |
 | A change only to the library logic YAML runs nothing in Math CI's `preliminary`, since the logic lives outside `tensilelite/`, and Math CI is configured outside this repository | Low | Medium | The logic-corpus component lane runs `TensileLogic --check-all` on the changed architectures and every `@needs_logic_corpus` test on any change under `Tensile/Logic/`, and gates through `Component CI Summary` | [ROCM-33834](https://amd-hub.atlassian.net/browse/ROCM-33834) |
 | The `@needs_logic_corpus` tests (see [Logic-corpus consistency regression tests](#logic-corpus-consistency-regression-tests)) always skip in TheRock CI, because the installed tree does not ship the corpus | Low | Low | Every run prints `needs_logic_corpus: N ran, M skipped`, so the skip is visible; the cross-file checks run in `TensileLogic --check-all` and the chip-ID-arch lock walks the architecture registry, so neither depends on the corpus being present | [#14887](https://github.com/ROCm/rocm-libraries/issues/14887) |

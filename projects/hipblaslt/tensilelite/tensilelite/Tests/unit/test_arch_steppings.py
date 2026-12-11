@@ -626,6 +626,38 @@ def test_multicast_forced_off_on_gfx1250_strict(_gp_gfx1250, gfx1250_strict_iim,
     assert sol["ClusterBarrier"] is True
 
 
+_PGR0_CLUSTER_REASON = "ClusterDim != [1, 1] requires PrefetchGlobalRead >= 1"
+
+
+@pytest.mark.parametrize("cluster_dim", [[2, 1], [2, 2]])
+def test_pgr0_with_cluster_dim_rejected(_gp_gfx1250, gfx1250_iim, capsys, cluster_dim):
+    """PGR0 has no run-up load, so the cluster handshake would hang the main loop."""
+    sol, out = _derive(
+        gfx1250_iim, capsys, MULTICAST_MI, ClusterDim=cluster_dim, PrefetchGlobalRead=0
+    )
+    assert sol.get("Valid") is False, out
+    assert _PGR0_CLUSTER_REASON in out, out
+
+
+@pytest.mark.parametrize("pgr", [1, 2])
+def test_pgr_ge1_with_cluster_dim_accepted(_gp_gfx1250, gfx1250_iim, capsys, pgr):
+    sol, out = _derive(
+        gfx1250_iim, capsys, MULTICAST_MI, ClusterDim=[2, 1], PrefetchGlobalRead=pgr
+    )
+    assert sol.get("Valid") is True, f"expected accept, rejected with: {out!r}"
+    assert sol["ClusterBarrier"] is True
+
+
+def test_pgr0_without_cluster_dim_not_rejected_by_cluster_rule(
+    _gp_gfx1250, gfx1250_iim, capsys
+):
+    """The rule keys on ClusterDim; a plain PGR0 kernel must never cite it."""
+    _, out = _derive(
+        gfx1250_iim, capsys, MULTICAST_MI, ClusterDim=[1, 1], PrefetchGlobalRead=0
+    )
+    assert _PGR0_CLUSTER_REASON not in out, out
+
+
 def test_sk_multicast_loads_forced_off_on_gfx1250_strict(
     _gp_gfx1250, gfx1250_strict_iim, capsys
 ):
@@ -3384,6 +3416,7 @@ def _run_build_source(tmp_path, monkeypatch, bundlerTarget, cmdlineArchs):
     from tensilelite.Toolchain import Source as SourceMod
 
     monkeypatch.setenv("TENSILE_DISABLE_HELPER_CACHE", "1")
+    monkeypatch.setenv("TENSILE_DISABLE_HELPER_PCH", "1")
     monkeypatch.setattr(SourceMod.shutil, "move", lambda s, d: None)
 
     bundler = MagicMock()
