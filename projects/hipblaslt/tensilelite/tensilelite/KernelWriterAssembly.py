@@ -115,6 +115,7 @@ from .ir import ECvtF16toF32, ECvtF32toF16, ECvtPkFP8toF32
 from .Common import print2, printExit, printWarning, INDEX_CHARS, DebugConfig, DataDirection, isSubtileMultiDU, plsinBlockSchedTile, isMxf4SubtilePath, isSubtileSwizzledTensor, plsinStoreScope
 from .Components.NonTemporal import decodeNonTemporal, forceCoherentNonTemporal, tdmCacheModifiers
 from .Common.DataType import DataType
+from .Common.Utilities import TILE16_BYTES, TILE16_K, TILE16_ROWS, isSubtileC0C1Tensor
 from .Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar
 from .Common.LdsReadPlan import fp32_lds_read_bytes, validate_gfx1250_fp32_lds_read_width
 from .Common.MatrixInstructionNaming import dataTypeNameAbbrevToInstType, matrixInstructionTypes
@@ -6286,6 +6287,9 @@ class KernelWriterAssembly(KernelWriter):
     useFixedSrd2 = useSubtile
     isPreShuffledAB = tc in ("A", "B") and kernel["ProblemType"].get("SwizzleTensor%s" % tc, False)
     isSwizzledSubtile = (isMxSwizzledScaleLayout or isPreShuffledAB) and useSubtile
+    # Pre-shuffled fp6 (Tile16K128) is K step major: the SRD starts at the macro
+    # tile's first 16-row tile of K step 0, and a K step is a runtime stride.
+    isC0C1 = tc in ("A", "B") and isSubtileC0C1Tensor(kernel, tc)
     if isMxSwizzledScaleLayout:
       useFixedSrd2 = True
       tcab = "A" if tc == "MXSA" else "B"
@@ -6326,7 +6330,10 @@ class KernelWriterAssembly(KernelWriter):
         #tP['ia'][1]
 
         # This is guaranteed to fit in 32-bit since the WG*MT is a number of elements in some unsigned direction:
-        if useFixedSrd2:
+        if isC0C1:
+          module.add(SMulI32(dst=sgpr(tileStart+0), src0=sgpr(tP["wg"]), src1=kernel[tP["mt"]], comment="WorkGroup[01] * MT"))
+          module.add(SMovB32(dst=sgpr(tileStart+1), src=0, comment="tileStart hi"))
+        elif useFixedSrd2:
           # UseSubtileImpl fixedSrd2 case (including swizzle and nonSwizzle): tile start uses roundup(MT/swizzleSize0)
           mt = roundUp(kernel[tP["mt"]] / swizzleSize0)
           module.addModuleAsFlatItems(self.s_mul_u64_u32(sgpr(tileStart+0), sgpr(tileStart+1), sgpr(tP["wg"]), mt, comment="WorkGroup[01] * roundup(MT/%u)"%swizzleSize0))
@@ -6341,7 +6348,35 @@ class KernelWriterAssembly(KernelWriter):
         # formula.  TLU=0 already resolves to the same register.
         if isMxSwizzledScaleLayout and self.isConstUnitStride(strideF):
           strideF = sgpr("Strides%s"%tc)
-        if not self.isConstUnitStride(strideF):
+        if isC0C1:
+          freeIdx = kernel["ProblemType"]["Index0" if tc == "A" else "Index1"]
+          kSteps = kernel["DepthU"] // TILE16_K
+          rowBytes = TILE16_BYTES // TILE16_ROWS
+          assert kernel["DepthU"] % TILE16_K == 0
+          # One 128-K step of every row, kept for each later step of a DepthU so
+          # the loads take it as soffset with no arithmetic in the loop.
+          module.add(SMulI32(dst=sgpr(stmp+1), src0=self.sizeRef(freeIdx), src1=rowBytes,
+                             comment="%s: bytes of one 128-K step = rows * %u" % (tc, rowBytes)))
+          for step in range(1, kSteps):
+            module.add(SMulI32(dst=sgpr("Fp6KStepBytes%s%u"%(tc, step)), src0=sgpr(stmp+1), src1=step,
+                               comment="%s: offset of K step %u" % (tc, step)))
+          module.add(SMulI32(dst=sgpr("Fp6DUBytes%s"%tc), src0=sgpr(stmp+1), src1=kSteps,
+                             comment="%s: bytes of one DepthU = %u K steps" % (tc, kSteps)))
+          # The window one DepthU reads: whole K steps of every row before the
+          # last, then the tile's rows that exist.
+          module.add(SSubU32(dst=sgpr(stmp+0), src0=self.sizeRef(freeIdx), src1=sgpr(tileStart+0),
+                             comment="%s: rows left = size - WG*MT" % tc))
+          module.add(SMinU32(dst=sgpr(stmp+0), src0=sgpr(stmp+0), src1=kernel[tP["mt"]],
+                             comment="%s: min(rows left, MT)" % tc))
+          module.add(SMulI32(dst=sgpr(stmp+0), src0=sgpr(stmp+0), src1=rowBytes, comment="%s: * %u" % (tc, rowBytes)))
+          module.add(SMulI32(dst=sgpr(stmp+1), src0=sgpr(stmp+1), src1=kSteps - 1,
+                             comment="%s: earlier K steps of the window" % tc))
+          module.add(SAddU32(dst=sgpr("Srd%s+2"%tc), src0=sgpr(stmp+0), src1=sgpr(stmp+1),
+                             comment="buffer_load limit for %s (pre-shuffled fp6, one DepthU)" % tc))
+          # tileStart in elements: a row of one K step is 128 elements.
+          module.add(SLShiftLeftB32(dst=sgpr(tileStart+0), src=sgpr(tileStart+0), shiftHex=log2(TILE16_K),
+                                    comment="%s: WG*MT rows * %u elements" % (tc, TILE16_K)))
+        elif not self.isConstUnitStride(strideF):
           if useFixedSrd2:
             # Tile-boundary SRD+2 for UseSubtileImpl (unified for MX scale and data A/B).
             # Avoids 32-bit overflow from computing full tensor2dSize when N*K or M*K > 2^32.
@@ -7156,7 +7191,10 @@ class KernelWriterAssembly(KernelWriter):
       # not the per-wave swizzleK block.  They differ whenever swizzleK > one
       # operand -- 32 against 8 for gfx942 f16 -- so the classic path keeps
       # swizzleK, which is the granularity its own host layout pads to.
-      alignK = tP["swizzleLayoutK"] if isSubtileSwizzledTensor(kernel) else tP["swizzleK"]
+      if isSubtileC0C1Tensor(kernel, tc):
+        alignK = TILE16_K
+      else:
+        alignK = tP["swizzleLayoutK"] if isSubtileSwizzledTensor(kernel) else tP["swizzleK"]
       module.addModuleAsFlatItems(self.setTo(strideName, "SizeL"))
       module.addModuleAsFlatItems(self.alignTo(strideName, strideName, alignK))
 

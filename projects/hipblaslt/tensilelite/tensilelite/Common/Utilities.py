@@ -325,6 +325,32 @@ def plsinStoreScope(kernel) -> bool:
     return isPlsinSubtilePath(kernel) and bool(kernel.get("PostLoopStoreInNll"))
 
 
+# Pre-shuffled fp6 (SwizzleTensor on a 6-bit operand), the Tile16K128 layout:
+# for each 128-K step, every 16-row MFMA tile of the operand in turn, each
+# TILE16_BYTES: its 16 B-per-lane plane ("c0") then its 8 B-per-lane plane
+# ("c1"), in MFMA lane order.  Tile t of K step s starts at
+# (s * rows / 16 + t) * TILE16_BYTES, so a K step of any macro tile is one
+# contiguous range.
+TILE16_ROWS = 16
+TILE16_K = 128
+TILE16_BYTES = TILE16_ROWS * TILE16_K * 6 // 8
+TILE16_LOW_PLANE_BYTES = TILE16_ROWS * TILE16_K // 32 * 16
+
+
+def isSubtileC0C1Tensor(kernel, tc) -> bool:
+    """Whether operand tc is a pre-shuffled fp6 tensor read by the subtile path.
+
+    SwizzleTensor on a 6-bit operand means the Tile16K128 layout of two-plane
+    ("c0c1") tiles, not the 16-row interleave the other types use.
+    """
+    try:
+        pt = kernel["ProblemType"]
+        return (bool(kernel.get("UseSubtileImpl")) and bool(pt.get("SwizzleTensor%s" % tc))
+                and pt["DataType%s" % tc].is6bitFloat())
+    except (KeyError, TypeError, AttributeError):
+        return False
+
+
 def plsinBlockSchedTile(kernel) -> bool:
     """Whether block scheduling may be built for this kernel.
 

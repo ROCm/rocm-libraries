@@ -80,6 +80,7 @@ from .Common import printWarning, roundUp, print2, DebugConfig, DataDirection, \
   INDEX_CHARS, IsaVersion, log2, clusterEnabled, persistentSpatialCluster, \
   swizzleGeometry, isMxf4SubtilePath
 from .Common.GlobalParameters import globalParameters
+from .Common.Utilities import isSubtileC0C1Tensor
 from .Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar, scaleAlphaVectorMode
 from .Common.Capabilities import archCapOverrides
 from .Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxsbRotateMidGroup, mxsbRotateSplit, splatFirst
@@ -11313,6 +11314,13 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           requiredUnalignedSgprVar.append("LocalWriteBaseAddrMXSB")
         requiredUnalignedSgprVar.append("SwapA")
         requiredUnalignedSgprVar.append("SwapB")
+        # Pre-shuffled fp6: the byte offset of each later 128-K step of a DepthU
+        # (Fp6KStepBytes<tc><s>, s * rows * 96), and the bytes of one DepthU.
+        for tc in ("A", "B"):
+          if isSubtileC0C1Tensor(kernel, tc):
+            for step in range(1, kernel["DepthU"] // 128):
+              requiredUnalignedSgprVar.append("Fp6KStepBytes%s%u" % (tc, step))
+            requiredUnalignedSgprVar.append("Fp6DUBytes%s" % tc)
         if kernel["ProblemType"]["MXBlockA"]:
           requiredUnalignedSgprVar.append("SwapMXSA")
         if kernel["ProblemType"]["MXBlockB"]:

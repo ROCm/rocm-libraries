@@ -104,6 +104,7 @@ from .Utilities import TDM_PAD_INTERVAL_LIMIT, isSubtileIterateMode, reject, rou
 from .Validators.MXScaleFormat import validateHostPreSwizzle128x4, validateMXScaleFormatCombination
 from .Validators.Subtile import (subtileStackForTLU1, subtileTLU1StackReason,
                                  validateSubtileGRKPartition)
+from ..Common.Utilities import TILE16_ROWS, isSubtileC0C1Tensor
 from ..Common.Utilities import isMxf4SubtilePath, isSubtileSwizzledTensor, plsinFp8Operand, plsinStoreDataTypes, swizzleTensorMaxDepthU, SWIZZLE_BLOCK_ROWS
 
 
@@ -1821,9 +1822,10 @@ class Solution(collections.abc.Mapping):
                    "UseSubtileImpl=1 fp6 requires both operands 6-bit")
             return
           if state["ProblemType"][f"SwizzleTensor{tc}"]:
-            reject(state, printRejectionReason,
-                   "UseSubtileImpl=1 fp6 does not support SwizzleTensor")
-            return
+            # Tile16K128 keeps each 16-row MFMA tile contiguous, so any macro
+            # tile reads it; the tensor itself must be whole 16-row tiles.
+            key = "AssertFree0ElementMultiple" if tc == 'A' else "AssertFree1ElementMultiple"
+            state[key] = max(state[key], TILE16_ROWS)
           # No fp6 tail loop yet: only take K that is a whole number of DepthU.
           if state["AssertSummationElementMultiple"] % state["DepthU"] != 0:
             state["AssertSummationElementMultiple"] = state["DepthU"]
@@ -6253,7 +6255,7 @@ class Solution(collections.abc.Mapping):
             else:
               reject(state, printRejectionReason, "GRVWA=-2 is set for skinny MT")
           elif state["GlobalReadVectorWidthA"] == -1:
-            if state["ProblemType"]["SwizzleTensorA"] and not swizzleAIsTDM:
+            if state["ProblemType"]["SwizzleTensorA"] and not swizzleAIsTDM and not isSubtileC0C1Tensor(state, "A"):
               state["GlobalReadVectorWidthA"] = swizzleGeometry(state, "A")["laneSize"]
             elif state["ProblemType"]["DataTypeA"].is6bitFloat():
               state["GlobalReadVectorWidthA"] = 32	  
@@ -6300,7 +6302,7 @@ class Solution(collections.abc.Mapping):
             else:
               reject(state, printRejectionReason, "GRVWB=-2 is set for skinny MT")
           elif state["GlobalReadVectorWidthB"] == -1:
-            if state["ProblemType"]["SwizzleTensorB"] and not swizzleBIsTDM:
+            if state["ProblemType"]["SwizzleTensorB"] and not swizzleBIsTDM and not isSubtileC0C1Tensor(state, "B"):
               state["GlobalReadVectorWidthB"] = swizzleGeometry(state, "B")["laneSize"]
             elif state["ProblemType"]["DataTypeB"].is6bitFloat():
               state["GlobalReadVectorWidthB"] = 32
@@ -6363,6 +6365,9 @@ class Solution(collections.abc.Mapping):
       for tc in ("A", "B",):
         swizzleTcIsTDM = swizzleAIsTDM if tc == "A" else swizzleBIsTDM
         if state["ProblemType"][f"SwizzleTensor{tc}"] and not swizzleTcIsTDM:
+          # c0c1 has its own layout; the 16-row interleave rules below do not apply.
+          if isSubtileC0C1Tensor(state, tc):
+            continue
           if not state["EnableMatrixInstruction"]:
             reject(state, printRejectionReason, f"Tensor {tc} swizzling supports MI only")
             continue

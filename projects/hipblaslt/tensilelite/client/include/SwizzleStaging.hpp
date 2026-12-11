@@ -131,6 +131,85 @@ namespace TensileLite
                 return std::max<size_t>(swizzled, desc.totalAllocatedElements());
             }
 
+            // A swizzled 6-bit operand is the Tile16K128 layout below, not the generic
+            // [nO, kO, kM, nI, kI] permute.
+            inline bool isTile16K128Fp6(rocisa::DataType dtype)
+            {
+                return dtype == rocisa::DataType::Float6 || dtype == rocisa::DataType::BFloat6;
+            }
+
+            // Elements to allocate for a swizzled operand.  Tile16K128 is a byte
+            // permutation of each batch, so it needs no more than the descriptor itself.
+            inline size_t swizzledTensorNumAllocatedElements(const TensorDescriptor& desc,
+                                                             bool padTo64Bytes)
+            {
+                if(isTile16K128Fp6(desc.dataType()))
+                    return desc.totalAllocatedElements();
+                // TODO: currently, if A then it means MiM = 16, if B then it means MiN = 16
+                size_t MiM_N = 16, MiK = 0, MiKv = 0, PackK = 0;
+                calculateKforSwizzling(desc.dataType(), MiK, MiKv, PackK);
+                return getSwizzledTensorNumAllocatedElements(desc, MiM_N, MiK, PackK, padTo64Bytes);
+            }
+
+            // Tile16K128: for each 128-K step, every 16-row tile of the operand in turn,
+            // each 1536 bytes: the first 16 bytes of each lane's 24-byte group (the "c0"
+            // plane), then the last 8 ("c1"), lane o = 16 * (K group in the step) + row % 16.
+            // A K step of any run of whole tiles is one contiguous range.
+            constexpr size_t kTile16Rows  = 16;
+            constexpr size_t kTile16K     = 128;
+            constexpr size_t kTile16Bytes = kTile16Rows * kTile16K * 6 / 8;
+
+            // Whether the operand's shape has a Tile16K128 image at all.  Kernels that read
+            // the layout assert these multiples, so for any other shape no such kernel runs.
+            inline bool canTileTile16K128Fp6(const TensorDescriptor& desc)
+            {
+                return desc.sizes()[1] % kTile16Rows == 0 && desc.sizes()[0] % kTile16K == 0;
+            }
+
+            // Byte offset of byte j of the 24-byte group (row, kGroup) of a rows x k operand.
+            inline size_t tile16K128Offset(size_t row, size_t kGroup, size_t j, size_t rows)
+            {
+                size_t const groupsPerStep = kTile16K / 32;
+                size_t const step          = kGroup / groupsPerStep;
+                size_t const tile          = step * (rows / kTile16Rows) + row / kTile16Rows;
+                size_t const lane          = 16 * (kGroup % groupsPerStep) + row % kTile16Rows;
+                size_t const base          = tile * kTile16Bytes;
+                return j < 16 ? base + 16 * lane + j : base + 1024 + 8 * lane + (j - 16);
+            }
+
+            // Stages a K-contiguous fp6 operand (sizes [K, rows, batch]) into the Tile16K128
+            // image, each batch at its own batch stride.  Returns the staged bytes as a 1-byte
+            // tensor spanning desc.totalAllocatedElements().
+            inline ::Tensor::Manipulation::Tensor stageTile16K128Fp6(const TensorDescriptor& desc,
+                                                                     const void*             src)
+            {
+                using Tensor        = ::Tensor::Manipulation::Tensor;
+                const size_t k      = desc.sizes()[0];
+                const size_t rows   = desc.sizes()[1];
+                const size_t batch  = desc.dimensions() > 2 ? desc.sizes()[2] : size_t(1);
+                const size_t ld     = desc.strides()[1];
+                const size_t bs     = desc.dimensions() > 2 ? desc.strides()[2] : size_t(0);
+                if(desc.strides()[0] != 1 || ld % 4 != 0 || bs % 4 != 0 || !canTileTile16K128Fp6(desc))
+                    throw std::invalid_argument(
+                        "Tile16K128 staging needs a K-contiguous fp6 operand with rows % 16 == 0, "
+                        "K % 128 == 0 and byte-aligned leading dimension and batch stride");
+                Tensor staged({multiplyElementSize(desc.totalAllocatedElements(), desc.elementBytes())},
+                              1.0f);
+                memset(staged.as<void>(), 0, staged.getNumBytes());
+                const size_t   ldBytes = multiplyElementSize(ld, desc.elementBytes());
+                uint8_t const* in      = static_cast<const uint8_t*>(src);
+                for(size_t b = 0; b < batch; ++b)
+                {
+                    const size_t off = multiplyElementSize(b * bs, desc.elementBytes());
+                    uint8_t*     dst = staged.as<uint8_t>() + off;
+                    for(size_t r = 0; r < rows; ++r)
+                        for(size_t g = 0; g < k / 32; ++g)
+                            for(size_t j = 0; j < 24; ++j)
+                                dst[tile16K128Offset(r, g, j, rows)] = in[off + r * ldBytes + g * 24 + j];
+                }
+                return staged;
+            }
+
             // ----------------------------------------------------------------
             //  Host-side staging of a swizzled operand (SwizzleTensorA/B): per batch
             //  the [free, K] source is padded to [roundUp(free, MI), roundUp(K, padUnitK)]
