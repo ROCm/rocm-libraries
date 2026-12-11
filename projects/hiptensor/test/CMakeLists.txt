@@ -510,6 +510,7 @@ set(_HIPTENSOR_HOST_TESTS
   compute_descriptor_test
   concurrency_test
   contraction_runnable_selection_test
+  contraction_workspace_estimate_test
   contraction_mode_test
   contraction_mode_validation_test
   elementwise_cpu_test
@@ -570,6 +571,7 @@ set(_HIPTENSOR_DEVICE_TESTS
   "bilinear_contraction_with_unary_ops_test|NONE"
   "scale_contraction_with_unary_ops_test|NONE"
   "contraction_padded_strides_test|NONE"
+  "contraction_layout_test|NONE"
   "elementwise_output_strides_test|NONE"
   "elementwise_trinary_op_order_test|NONE"
   "rank2_elementwise_permute_test|02_elementwise/permutation/rank2_test_params.yaml"
