@@ -3552,9 +3552,10 @@ class Solution(collections.abc.Mapping):
     The second D store is added to the plain buffer-store epilogue only (addStore, tc 'D'),
     and it is a system-scope store, which only gfx1250 is validated for.
     """
+    import rocisa
     problemType = state["ProblemType"]
     limits = (
-      (tuple(state.get("ISA", (0, 0, 0))) == (12, 5, 0), "gfx1250"),
+      (rocisa.archCapsForIsa(tuple(state.get("ISA", (0, 0, 0))))["SupportsOutputPeerD"], "gfx1250"),
       (state.get("BufferStore", 1) == 1, "BufferStore=1"),
       # SCOPE_SYS with the LU/WB hint is not accepted by the assembler.
       (state.get("TemporalHintD", 0) != 3, "TemporalHintD != 3"),
@@ -5462,7 +5463,7 @@ class Solution(collections.abc.Mapping):
     # TODO: remove this if edge and tail are supported for fp4/fp6/bf6
     isFloat4 = state["ProblemType"]["DataTypeA"].isFloat4() or state["ProblemType"]["DataTypeB"].isFloat4()
     isFloat6 = state["ProblemType"]["DataTypeA"].is6bitFloat() or state["ProblemType"]["DataTypeB"].is6bitFloat()
-    if isa[:2] == (12, 5) and state["KernelLanguage"] == "Assembly" and (isFloat4 or isFloat6):
+    if isaInfoMap[isa].archCaps["AppliesFp4Fp6WmmaRestrictions"] and state["KernelLanguage"] == "Assembly" and (isFloat4 or isFloat6):
       # gfx1250 v0 silicon lacks the fp4 32x16 WMMA opcode. Gate on the *physical* opcode dims
       # MIBlock[0]/[1], not the effective MatrixInstM/N: under SourceSwap the effective extents
       # transpose (32x16 -> 16x32) while the physical opcode is unchanged. Real 32x16 fp4 configs
@@ -9730,7 +9731,7 @@ class Solution(collections.abc.Mapping):
                f"WTC{contiguousTc} bias gradient requires UseLoopModel=False "
                f"and HalfPLR disabled for BiasSrc={pt['BiasSrc']}")
         return
-      supported = (tuple(state["ISA"]) == (12, 5, 0)
+      supported = (isaInfoMap[isa].archCaps["UsesWaveTileContiguousAMapping"]
                    and segContiguousMISupported(state)
                    and state["WavefrontSize"] == 32 and state["MIWaveGroup"] == [2, 2]
                    and state["MIArchVgpr"] and state["LocalSplitU"] == 1
