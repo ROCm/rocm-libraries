@@ -2223,8 +2223,7 @@ namespace rocisa
         std::string toString() const override
         {
             std::string kStr = instStr + " " + getArgStr();
-            // Returning atomic: the gfx12 temporal hint, or glc before it.
-            kStr += capOrDefault(getAsmCaps(), "HasTHModifier") ? " th:TH_ATOMIC_RETURN" : " glc";
+            kStr += " th:TH_ATOMIC_RETURN";
             if(flat)
                 kStr += flat->toString();
             kStr = formatWithComment(kStr);
@@ -2338,13 +2337,12 @@ namespace rocisa
         std::string toString() const override
         {
             // SADDR returning atomic: "global_atomic_inc_u32 vdst, vaddr, vsrc, saddr".
-            // scope: (when the ISA caps allow) is rendered before the return hint to
-            // match StinkyTofu's canonical order.
+            // th:TH_ATOMIC_RETURN is emitted unconditionally; scope: (when the ISA caps
+            // allow) is rendered first to match StinkyTofu's canonical order.
             std::string kStr = instStr + " " + getArgStr();
             if(modifier)
                 kStr += modifier->toString();
-            // Returning atomic: the gfx12 temporal hint, or glc before it.
-            kStr += capOrDefault(getAsmCaps(), "HasTHModifier") ? " th:TH_ATOMIC_RETURN" : " glc";
+            kStr += " th:TH_ATOMIC_RETURN";
             kStr = formatWithComment(kStr);
             setMsb(kStr, {vaddr, srcData, saddr}, dst);
             return kStr;
