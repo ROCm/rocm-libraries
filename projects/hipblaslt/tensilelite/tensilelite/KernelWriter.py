@@ -173,15 +173,8 @@ def applyStinkyTofuOverrides(options, *overrideSets):
 
 
 def duplicateLabels(module):
-  """Names of the labels module defines more than once, in first-seen order."""
-  seen, duplicates = set(), []
-  for item in module.flatitems():
-    if isinstance(item, Label):
-      name = item.getLabelName()
-      if name in seen and name not in duplicates:
-        duplicates.append(name)
-      seen.add(name)
-  return duplicates
+  """Names of repeated labels, in the order their second definitions are visited."""
+  return module.duplicateLabels()
 
 
 # Make const values immutable

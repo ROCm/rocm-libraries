@@ -31,7 +31,45 @@
 #include <nanobind/stl/variant.h>
 #include <nanobind/stl/vector.h>
 
+#include <string>
+#include <unordered_map>
+#include <vector>
+
 namespace nb = nanobind;
+
+namespace
+{
+    void collectDuplicateLabels(const rocisa::Module&                   module,
+                                std::unordered_map<std::string, bool>& reported,
+                                std::vector<std::string>&              duplicates)
+    {
+        for(const auto& item : module.items())
+        {
+            // Visit the same leaves as flatitems(), without copying or exporting them.
+            if(const auto* child = dynamic_cast<const rocisa::Module*>(item.get()))
+            {
+                collectDuplicateLabels(*child, reported, duplicates);
+            }
+            else if(const auto* label = dynamic_cast<const rocisa::Label*>(item.get()))
+            {
+                auto [entry, inserted] = reported.try_emplace(label->getLabelName(), false);
+                if(!inserted && !entry->second)
+                {
+                    duplicates.push_back(entry->first);
+                    entry->second = true;
+                }
+            }
+        }
+    }
+
+    std::vector<std::string> findDuplicateLabels(const rocisa::Module& module)
+    {
+        std::unordered_map<std::string, bool> reported;
+        std::vector<std::string>             duplicates;
+        collectDuplicateLabels(module, reported, duplicates);
+        return duplicates;
+    }
+} // namespace
 
 namespace rocisa
 {
@@ -204,6 +242,9 @@ void init_code(nb::module_ m)
         .def("popFirstItem", &rocisa::Module::popFirstItem)
         .def("popFirstNItems", &rocisa::Module::popFirstNItems)
         .def("flatitems", &rocisa::Module::flatitems)
+        .def("duplicateLabels",
+             &findDuplicateLabels,
+             "Return each repeated label name in depth-first second-occurrence order.")
         .def("addTempVgpr", &rocisa::Module::addTempVgpr)
         .def("__str__", &rocisa::Module::toString)
         .def("__deepcopy__",
