@@ -30,6 +30,8 @@ Run (needs a gfx942 device)::
 
 from __future__ import annotations
 
+from .bench_common import add_arch_argument, resolve_arch
+
 import argparse
 import json
 import os
@@ -112,7 +114,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--n-index-heads", default="32")
     ap.add_argument("--index-head-dim", type=int, default=128)
     ap.add_argument("--body", default="both", choices=["scalar", "mfma", "both"])
-    ap.add_argument("--arch", default="gfx942", choices=["gfx942", "gfx950"])
+    add_arch_argument(ap)
     ap.add_argument(
         "--q-pos-base",
         type=int,
@@ -136,6 +138,7 @@ def main(argv: list[str] | None = None) -> int:
         "reported so a single noisy mean cannot mislead",
     )
     ns = ap.parse_args(argv)
+    resolve_arch(ap, ns)
 
     wanted = {"scalar", "mfma"} if ns.body == "both" else {ns.body}
     print(

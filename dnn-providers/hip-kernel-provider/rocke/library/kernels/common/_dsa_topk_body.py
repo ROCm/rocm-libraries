@@ -82,8 +82,15 @@ def _emit_row_key(
     ``pos`` is clamped into the valid range so a tail lane never reads past the
     row. Callers predicate on the real in-range test separately, so the clamped
     lane's key is computed and then discarded.
+
+    Both ends are clamped. The load is unconditional, so the upper clamp alone
+    would still read ``row_base - 1`` whenever ``n_valid`` is 0, which for row 0
+    is before the start of the score allocation. A row with no candidates is
+    reachable from a causal base that sits before the start of the sequence, so
+    this is a real out-of-bounds read rather than an unreachable branch.
     """
-    safe = b.smin(pos, b.sub(n_valid, b.const_i32(1)))
+    c_zero = b.const_i32(0)
+    safe = b.smax(c_zero, b.smin(pos, b.sub(n_valid, b.const_i32(1))))
     score = b.global_load_f32(scores, b.add(row_base, safe))
     return emit_sortable_key(b, score)
 

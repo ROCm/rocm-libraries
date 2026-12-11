@@ -8,6 +8,22 @@ body split into
 host drivers are in
 [`library/builders/common/dsa`](../../../library/builders/common/dsa/).
 
+## Delta from DESIGN.md §4
+
+The family design doc is
+[`library/builders/dsa/DESIGN.md`](../../../library/builders/dsa/DESIGN.md), and
+it owns the pipeline role (§2.3), the primitive (§4.1), the output contract
+(§4.2) and the reduction budget (§7.2). This page is the shipped instance, and
+it departs from that spec in four ways. The design doc's own §4.1 and §7.2
+point back here.
+
+| Spec says (§4.1 / §7.2) | Shipped | Why |
+|---|---|---|
+| Fused tail on the indexer is the specified form; standalone is a gfx942-budget fallback | Standalone, a separate kernel reading the score matrix | Correctness first, and the standalone form is the one the exact-match gate can grade in isolation. The fusion seam exists (`_emit_score`) and is a later phase, so this is a sequencing decision, not a rejection of §4.1. |
+| Streaming argmax-k is the working default algorithm | Counting-only radix select | The DSL has `atomic_add` and no `atomic_max`, `atomic_min` or `atomic_cas`, so the running best-set has no primitive to stand on. §4.1 lists a threshold pass as a fallback worth measuring, and that is what this is. |
+| §7.2 prices the standalone form's on-chip state as algorithm-dependent, and the fused form at tens of KB per query | A few KB, independent of k | The counting form holds a histogram and one scan buffer, never k entries. This removes the LDS pressure §7.4 was asked to check. |
+| Sorted-ascending output "when the sort is cheap enough to be worth it", a point to measure | Always sorted, at no cost | The compaction walks positions in ascending order, so sortedness falls out of the algorithm rather than being paid for. That also fixes the tie-break to lowest-position-wins, which is what lets the gate be an exact index match instead of a tolerance. |
+
 ## Role in the DSA pipeline
 
 DSA replaces one dense attention pass with three stages: the lightning indexer
@@ -31,9 +47,18 @@ phase, and it is what the indexer's `_emit_score` seam exists for.
 | `topk_idx` | `[seqlen_q, k]` int32 | selected key positions, sorted ascending |
 | `topk_count` | `[seqlen_q]` int32 | how many entries are real |
 
-Slots past `topk_count` hold `TOPK_SENTINEL` (-1). The sentinel is deliberately
-not a plausible token position: a gather that forgets to honour `topk_count`
-faults on -1 instead of silently reading a real key.
+Slots past `topk_count` hold `TOPK_SENTINEL` (-1), deliberately not a plausible
+token position, so a consumer that range-checks its indices has something to
+range-check against.
+
+The sentinel does not fault. On CDNA3 and CDNA4 a buffer gather at -1 is out of
+range and silently returns zero (ISA §9.1.5.1), and a raw global gather at
+`base - stride` silently reads whatever precedes the allocation (§3.11). The
+contract therefore runs the other way, and it binds the subset gather that has
+yet to be written: **a consumer of `topk_idx` must bound its gather by
+`topk_count`, or mask on `idx >= 0` per element.** The sentinel is a convention
+that makes a missed bound detectable after the fact, not a guard that prevents
+one.
 
 Selection is per query row and causal. Row `t` sits at absolute position
 `q_pos_base + t` and may select only keys at or before it, so an early row has
@@ -104,18 +129,31 @@ so a near-miss is a bug rather than rounding, and a selection error that
 survived this stage would be absorbed into the attention tolerance downstream
 and become very hard to attribute.
 
-Scores are finite by contract. The kernel neither rejects nor keeps NaN, so it
-runs no `fcmp uno` test (`dsl_docs/numerics/datatype_f32.md`). The key ranks a
-positive NaN above every real score while the oracle sorts on the floats, where
-numpy puts any NaN last, so the two deliberately disagree and a NaN fails the
-exact-match gate instead of passing silently.
+Scores are finite by contract, and that contract is the caller's to keep. The
+kernel neither rejects nor keeps NaN, so it runs no `fcmp uno` test
+(`dsl_docs/numerics/datatype_f32.md`), and it detects only half a breach:
+
+| | key rank | oracle rank | gate |
+|---|---|---|---|
+| positive NaN | above every score | last | fails, visible |
+| negative NaN | below every score | last | passes, silent |
+
+The sign bit picks the branch of the key mapping, so a positive NaN keeps its
+bits and sorts high while a negative one has every bit inverted and sorts low.
+Only the first disagrees with the oracle. **Do not describe this stage as a NaN
+detector.** Both halves are pinned in `test_dsa_topk_spec.py`.
 
 `q_pos_base` is a runtime argument that dispatch does not carry, so nothing
-validates it before launch. The kernel floors the per-row candidate count at
-zero rather than trusting it: `topk_count` is read downstream as a gather
-length, and a negative length is a memory-safety hazard. A row whose bound
-falls before the start of the sequence therefore selects nothing and reports a
-count of zero.
+validates it before launch, and the kernel clamps rather than trusting it. The
+clamp goes on `q_pos_base` itself, capped at `seqlen_k - 1 - q`, before the
+causal count adds `q + 1`. Flooring the sum instead would not work: the adds are
+`add nsw`, so an out-of-range base makes the sum poison and a floor applied to
+poison guarantees nothing. Capped first, the sum is at most `seqlen_k` on the
+high side and only moves toward zero on the low side, where the floor at zero
+catches it. A row whose bound falls before the start of the sequence selects
+nothing and reports a count of zero. `topk_count` is read downstream as a gather
+length, so a negative value there would be a memory-safety hazard rather than a
+wrong answer.
 
 The test's score matrix poisons the future-key region with large positive values
 rather than the indexer's negative sentinel. A negative sentinel there is

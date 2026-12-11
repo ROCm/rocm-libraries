@@ -15,6 +15,8 @@ CLI forwards); ``index_head_dim`` and ``q_pos_base`` live on the manifest.
 
 from __future__ import annotations
 
+from .launch_common import I32_MAX, with_size_bytes
+
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from rocke.helpers.manifest import make_simple_op_manifest
@@ -37,7 +39,6 @@ _DEFAULT_SHAPE = (8, 64, 4)
 # head or a broken causal mask pass.
 _DEFAULT_TOL = 1e-3
 
-_I32_MAX = 2**31 - 1
 
 
 def _validate_q_pos_base(q_pos_base: int, seqlen_q: int) -> None:
@@ -49,7 +50,7 @@ def _validate_q_pos_base(q_pos_base: int, seqlen_q: int) -> None:
     sentinel for keys that are actually valid. Reject at the host boundary rather
     than silently miscompute on device.
     """
-    hi = _I32_MAX - (max(int(seqlen_q), 1) - 1)
+    hi = I32_MAX - (max(int(seqlen_q), 1) - 1)
     if not 0 <= int(q_pos_base) <= hi:
         raise ValueError(
             f"q_pos_base {q_pos_base} out of range [0, {hi}] for seqlen_q "
@@ -81,21 +82,6 @@ def _validate_offsets(
         )
 
 
-def _with_size_bytes(signature: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
-    out: List[Dict[str, Any]] = []
-    for arg in signature:
-        item = dict(arg)
-        ty = str(item["type"])
-        if ty.startswith("ptr"):
-            item.setdefault("size_bytes", 8)
-        elif ty in ("i32", "f32"):
-            item.setdefault("size_bytes", 4)
-        else:
-            item.setdefault("size_bytes", 8)
-        out.append(item)
-    return out
-
-
 def make_lightning_indexer_manifest(
     *,
     artifact,
@@ -123,7 +109,7 @@ def make_lightning_indexer_manifest(
         dtype=str(getattr(spec, "dtype", "bf16")),
         threads_per_block=int(spec.tile.block_size),
         default_shape=(Q, Sk, HI),
-        args_signature=_with_size_bytes(args_signature),
+        args_signature=with_size_bytes(args_signature),
         warmup_iters=warmup_iters,
         timed_iters=timed_iters,
         notes=note,
