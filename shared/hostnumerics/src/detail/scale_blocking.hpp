@@ -30,12 +30,11 @@ struct ScaleBlocking {
           scaleCount(
               detail::checkedMultiply(blockCount, freeExtent, "Block scale count overflow.")) {}
 
-    std::pair<size_t, size_t> blockAndFreeCoordinate(size_t scaleIndex) const {
-        if (blockAxis == 0) return {scaleIndex % blockCount, scaleIndex / blockCount};
-        return {scaleIndex / freeExtent, scaleIndex % freeExtent};
+    std::pair<size_t, size_t> blockAndFreeCoordinate(size_t scaleIndexValue) const {
+        if (blockAxis == 0) return {scaleIndexValue % blockCount, scaleIndexValue / blockCount};
+        return {scaleIndexValue / freeExtent, scaleIndexValue % freeExtent};
     }
 
-    // Orders an (along-block-axis, free-axis) pair as (row, column).
     std::pair<size_t, size_t> coordinates(size_t alongBlockAxis, size_t freeCoordinate) const {
         if (blockAxis == 0) return {alongBlockAxis, freeCoordinate};
         return {freeCoordinate, alongBlockAxis};
@@ -50,7 +49,6 @@ struct ScaleBlocking {
         return std::min(blockSize, blockedExtent - block * blockSize);
     }
 
-    // Scales in the data's axis order, with the blocked extent replaced by the block count.
     Shape scaleShape() const {
         if (blockAxis == 0) return Shape{blockCount, freeExtent};
         return Shape{freeExtent, blockCount};

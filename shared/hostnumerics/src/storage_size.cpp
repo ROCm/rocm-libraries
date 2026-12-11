@@ -11,22 +11,6 @@
 #include <roc/hostnumerics/storage_size.hpp>
 
 namespace roc::hostnumerics {
-std::string detail::message(const StorageFailure& failure) {
-    if (const auto* layoutFailure = std::get_if<LayoutFailure>(&failure))
-        return layoutFailure->message();
-    switch (std::get<StorageError>(failure)) {
-        case StorageError::InvalidScalarType:
-            return "Invalid Tensor scalar type.";
-        case StorageError::BeforeStorageBase:
-            return "Tensor layout addresses before the storage base.";
-        case StorageError::SizeOverflow:
-            return "Tensor storage size overflow.";
-        case StorageError::ByteCountOverflow:
-            return "Tensor storage byte count overflow.";
-    }
-    return "Unknown Tensor storage error.";
-}
-
 detail::Expected<size_t, detail::StorageFailure> detail::getStorageBytesForLayout(
     ScalarType type, const Layout& layout) noexcept {
     if (!isConcreteScalarType(type)) {
