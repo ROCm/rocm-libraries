@@ -70,7 +70,8 @@ _DTYPES = ("fp16", "bf16")
 #: tier (rocke_library_conv_exhaustive_pytest), and fp16's run in the standard tier,
 #: except the three scans of the whole catalog marked ``exhaustive`` below (the
 #: costliest cases of this entry): the standard shards that hold it have no time left
-#: for them.
+#: for them. Each has a standard-tier twin over a seeded sample of the catalog
+#: (``_seeded_sample``), so every property stays checked on every pull request.
 _EXHAUSTIVE_SWEEP_DTYPES = frozenset({"bf16"})
 
 
@@ -686,6 +687,42 @@ def _rockes_selection(
     return compatible, [ident for ident, *_ in _widest_vector_sizes(compatible)]
 
 
+def _seeded_sample(items, key, per_key: int, seed: int) -> list:
+    """Up to ``per_key`` of ``items`` for each value of ``key(item)``, drawn by a
+    seeded shuffle, in the order of ``items``. The standard-tier form of a scan of
+    the whole catalog: every class the catalog holds, a few members each."""
+    rng = random.Random(seed)
+    by_key: dict = {}
+    for index, item in enumerate(items):
+        by_key.setdefault(key(item), []).append(index)
+    picked = sorted(
+        index
+        for key_value in sorted(by_key, key=repr)
+        for index in rng.sample(by_key[key_value], min(per_key, len(by_key[key_value])))
+    )
+    return [items[index] for index in picked]
+
+
+def _widths(identity: KernelIdentity) -> tuple:
+    return (identity.vector_size_a, identity.vector_size_b, identity.vector_size_c)
+
+
+def _assert_runtime_candidates_are_rockes_selection(
+    identities: list[KernelIdentity], dtype: str, rows: tuple
+) -> None:
+    cache = _cache_holding(identities)
+    specs = [_spec(identity) for identity in identities]
+    for values in rows:
+        problem = _selection_problem(values, dtype)
+        _, selected = _rockes_selection(cache, problem)
+        theirs = {ident.stable_hash() for ident in selected}
+        ours = conv_fwd_aot_runtime_candidates(problem, specs)
+        assert [s.instance_id for s in ours] == [
+            s.instance_id for s in specs if s.instance_id in theirs
+        ], values
+        assert len(ours) == len(theirs), values
+
+
 @pytest.mark.exhaustive
 @pytest.mark.rocke_shard_cost(13)
 @pytest.mark.parametrize("chunk", range(_SELECTION_CHUNKS))
@@ -695,18 +732,29 @@ def test_runtime_candidates_are_rockes_runtime_selection(forward_sweep, dtype, c
     chunk of the grid are exactly the ones rocKE's --run-from-cache benchmark runs by
     default from a cache holding them (:func:`_rockes_selection`). Both functions
     are rocKE's own, called on the identities."""
-    identities = [job.identity for job in forward_sweep(dtype)]
-    cache = _cache_holding(identities)
-    specs = [_spec(identity) for identity in identities]
-    for values in _SELECTION_GRID[chunk::_SELECTION_CHUNKS]:
-        problem = _selection_problem(values, dtype)
-        _, selected = _rockes_selection(cache, problem)
-        theirs = {ident.stable_hash() for ident in selected}
-        ours = conv_fwd_aot_runtime_candidates(problem, specs)
-        assert [s.instance_id for s in ours] == [
-            s.instance_id for s in specs if s.instance_id in theirs
-        ], values
-        assert len(ours) == len(theirs), values
+    _assert_runtime_candidates_are_rockes_selection(
+        [job.identity for job in forward_sweep(dtype)],
+        dtype,
+        _SELECTION_GRID[chunk::_SELECTION_CHUNKS],
+    )
+
+
+@pytest.mark.parametrize("dtype", _SWEEP_DTYPE_PARAMS)
+def test_runtime_candidates_are_rockes_runtime_selection_on_a_sample(
+    forward_sweep, dtype
+):
+    """The standard-tier form of the scan above: the same property over a seeded
+    sample of the sweep and every row of the grid. The sample keeps every width
+    combination of every kernel kind (epilogue, K loop) the sweep builds, since
+    rocKE's policy takes the widest combination per kind from what the catalog
+    holds, so dropping a whole combination would change the expected selection."""
+    identities = _seeded_sample(
+        [job.identity for job in forward_sweep(dtype)],
+        lambda i: (_widths(i), i.pipeline, i.epilogue, i.async_dma),
+        2,
+        _SEED + 3,
+    )
+    _assert_runtime_candidates_are_rockes_selection(identities, dtype, _SELECTION_GRID)
 
 
 @pytest.mark.parametrize("dtype", _SWEEP_DTYPE_PARAMS)
@@ -725,13 +773,7 @@ def test_rockes_runtime_selection_narrows_most_of_the_grid(forward_sweep, dtype)
     assert narrowed > len(_SELECTION_GRID) // 2 and kept_default > 0
 
 
-@pytest.mark.exhaustive
-@pytest.mark.rocke_shard_cost(9)
-@pytest.mark.parametrize("dtype", ["fp16"])
-def test_runtime_candidates_fall_back_to_every_serving_instance(forward_sweep, dtype):
-    """A catalog that does not build the problem's widest combination runs every
-    instance that serves the problem, not a narrower combination of its choosing."""
-    specs = [_spec(job.identity) for job in forward_sweep(dtype)]
+def _assert_fallback_to_every_serving_instance(specs: list, dtype: str) -> None:
     # C/groups 16 admits loads of 8 and K/groups 6 stores of 2.
     problem = Gfx950ConvFwdSpec(
         N=2, C=16, K=6, Hi=14, Wi=14, Y=3, X=3, sH=1, sW=1, pH=1, pW=1,
@@ -745,6 +787,32 @@ def test_runtime_candidates_fall_back_to_every_serving_instance(forward_sweep, d
     serving = [s for s in without if conv_fwd_aot_serves(s, problem)[0]]
     assert len({(s.vector_size_a, s.vector_size_c) for s in serving}) > 1
     assert conv_fwd_aot_runtime_candidates(problem, without) == serving
+
+
+@pytest.mark.exhaustive
+@pytest.mark.rocke_shard_cost(9)
+@pytest.mark.parametrize("dtype", ["fp16"])
+def test_runtime_candidates_fall_back_to_every_serving_instance(forward_sweep, dtype):
+    """A catalog that does not build the problem's widest combination runs every
+    instance that serves the problem, not a narrower combination of its choosing."""
+    _assert_fallback_to_every_serving_instance(
+        [_spec(job.identity) for job in forward_sweep(dtype)], dtype
+    )
+
+
+@pytest.mark.parametrize("dtype", ["fp16"])
+def test_runtime_candidates_fall_back_to_every_serving_instance_on_a_sample(
+    forward_sweep, dtype
+):
+    """The standard-tier form of the scan above, over a seeded sample holding a few
+    instances of every load/store width combination."""
+    specs = _seeded_sample(
+        [_spec(job.identity) for job in forward_sweep(dtype)],
+        lambda s: (s.vector_size_a, s.vector_size_c, s.epilogue),
+        3,
+        _SEED + 4,
+    )
+    _assert_fallback_to_every_serving_instance(specs, dtype)
 
 
 def test_runtime_candidates_keep_every_serving_direct_instance(direct_jobs):
@@ -772,6 +840,19 @@ def test_runtime_candidates_admit_each_instance_at_its_own_llvm_flavor(sweep_job
     assert conv_fwd_aot_runtime_candidates(problem, specs) == specs
 
 
+def _assert_one_request_per_llvm_flavor(specs: list, dtype: str) -> None:
+    assert specs
+    for values in _SELECTION_GRID:
+        problem = _selection_problem(values, dtype)
+        scan = _AotServesQuery(problem)
+        per_flavor: dict[str, ConvGroupedRequest] = {}
+        for spec in specs:
+            request = spec.request(problem)
+            first = per_flavor.setdefault(spec.identity().llvm_flavor, request)
+            assert request == first, (values, spec.instance_id)
+            assert scan.request(spec) == request, (values, spec.instance_id)
+
+
 @pytest.mark.exhaustive
 @pytest.mark.parametrize("dtype", _SWEEP_DTYPE_PARAMS)
 def test_an_instance_asks_the_dispatcher_by_its_llvm_flavor_alone(
@@ -788,16 +869,33 @@ def test_an_instance_asks_the_dispatcher_by_its_llvm_flavor_alone(
         for job_dtype, job in direct_jobs
         if job_dtype == dtype
     ]
-    assert specs
-    for values in _SELECTION_GRID:
-        problem = _selection_problem(values, dtype)
-        scan = _AotServesQuery(problem)
-        per_flavor: dict[str, ConvGroupedRequest] = {}
-        for spec in specs:
-            request = spec.request(problem)
-            first = per_flavor.setdefault(spec.identity().llvm_flavor, request)
-            assert request == first, (values, spec.instance_id)
-            assert scan.request(spec) == request, (values, spec.instance_id)
+    _assert_one_request_per_llvm_flavor(specs, dtype)
+
+
+@pytest.mark.parametrize("dtype", _SWEEP_DTYPE_PARAMS)
+def test_an_instance_asks_the_dispatcher_by_its_llvm_flavor_alone_on_a_sample(
+    forward_sweep, direct_jobs, dtype
+):
+    """The standard-tier form of the scan above: a seeded sample holding a few
+    instances of every LLVM flavor, tile shape and K loop, implicit and direct."""
+    specs = _seeded_sample(
+        [_spec(job.identity) for job in forward_sweep(dtype)],
+        lambda s: (s.identity().llvm_flavor, s.tile_m, s.tile_n, s.unroll_k),
+        1,
+        _SEED + 5,
+    )
+    direct = [
+        _direct_spec(job.identity)
+        for job_dtype, job in direct_jobs
+        if job_dtype == dtype
+    ]
+    specs += _seeded_sample(
+        direct,
+        lambda s: (s.identity().llvm_flavor, s.identity().algorithm),
+        2,
+        _SEED + 6,
+    )
+    _assert_one_request_per_llvm_flavor(specs, dtype)
 
 
 def test_a_problem_outside_the_contract_is_served_by_no_instance(sweep_jobs):
