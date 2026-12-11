@@ -2,9 +2,9 @@
 
 - Contributors: Brock Hargreaves, Adam Dickin, Chris Miserva
 - **Status**: Planned
-- **Status notes**: Proposed. Every open question now has a proposed decision (§17), so the design is complete enough to start implementing; any decision can still change in review or when implementation shows it is wrong. No unified cache, plugin cache callback set, or cuDNN-compatible kernel cache exists. The per-consumer caches described in §3 are on `develop` today. Tracking: ALMIOPEN-1870 (epic), ALMIOPEN-3470 (this RFC).
-- **Last verified**: 2026-11-25 against `develop` (`73045008a15`)
-- **Related**: [RFC 0009: Execution plan serialization](./0009_CompiledPlanSerialization.md), [RFC 0012: cuDNN shim](./0012_CuDNN_Shim.md), [RFC 0013: Autotuning](./0013_Autotune.md), RFC 0023: Runtime kernel compilation (draft, [#14574](https://github.com/ROCm/rocm-libraries/pull/14574))
+- **Status notes**: Proposed. Every open question has a proposed decision (§17), updated after the first review round; any decision can still change in review or when implementation shows it is wrong. Steps 1-3 and 8 of §13 and a PostgreSQL store are implemented on a stack of unmerged branches (§13, implementation status); nothing is on `develop` yet. The per-consumer caches described in §3 are on `develop` today. Tracking: ALMIOPEN-1870 (epic), ALMIOPEN-3470 (this RFC).
+- **Last verified**: 2026-12-10 against `develop` (`34648e979ba`) and the implementation branches listed in §13
+- **Related**: [RFC 0005: Versioning](./0005_Versioning.md), [RFC 0008: Overridable tensor shapes](./0008_OverridableTensorShapesDesign.md), [RFC 0009: Execution plan serialization](./0009_CompiledPlanSerialization.md), [RFC 0012: cuDNN shim](./0012_CuDNN_Shim.md), [RFC 0013: Autotuning](./0013_Autotune.md), [RFC 0019: Universal heuristic descriptor](./0019_UniversalHeuristicDescriptor.md), RFC 0023: Runtime kernel compilation (draft, [#14574](https://github.com/ROCm/rocm-libraries/pull/14574))
 
 ## Table of Contents
 
@@ -36,9 +36,9 @@ hipDNN gets one unified cache, owned by the backend and used by every consumer, 
 
 **First priority: JIT-compiled code objects.** hipDNN compiles kernels at plan build, and today only comgr's own cache keeps them between processes; it switches itself off on network filesystems (§9.1). A `hip_mlops` compile costs about 180 ms without a cache and 19 ms from comgr's cache (Appendix A); in a prototype of this design, a hit in the node-local tier cost 0.29 ms per kernel. The first consumer to ship is therefore runtime-compiled code (`plugins/<name>/code`, §7.3), on a node-local disk, without waiting for the shared tier (§13 steps 1-3). Engine selection, kernel benchmarking and cross-node sharing follow.
 
-The cache has three tiers: an in-process memo (L0), a node-local writable tier (L1), and a shared tier (L2) that processes read and do not write, except for an opt-in runtime writer; it is filled by an explicit publish or pre-warm step or by that writer (§8.6). Each tier exists for a different reason (§8.5). Every tier below the in-process memo is a store behind one interface with a written contract (§8.3, §8.4): whole-entry reads, safe concurrent writes, no locks held between calls, read-only operation, bounded calls, never fatal. The core frames and verifies every entry itself, so the storage technology can change without touching consumers, plugins or the public API. hipDNN can add more stores later, such as a networked database that every node writes during a run, without changing consumers, the plugin callback set or the public API (R3, §8.3).
+The cache has three tiers: an in-process memo (L0), a node-local writable tier (L1), and a shared tier (L2) that processes read and do not write, except for an opt-in runtime writer; it is filled by an explicit publish or pre-warm step or by that writer (§8.6). Each tier exists for a different reason (§8.5). Every tier below the in-process memo is a store behind one interface with a written contract (§8.3, §8.4): whole-entry reads, safe concurrent writes, no locks held between calls, read-only operation, bounded calls, never fatal. The core frames and verifies every entry itself, so the storage technology can change without touching consumers, plugins or the public API. More stores, such as a networked database that every node writes during a run, are added behind the same interface without changing consumers, the plugin callback set or the public API (R3, §8.3); sites and users can supply their own as cache-store plugins (§8.3, R17).
 
-hipDNN ships one store: one immutable file per entry, written with an atomic rename and read without `mmap` (§8.8). It takes no file locks on shared storage, which is what lets the cache work on network and distributed filesystems, where MIOpen's and comgr's caches either fail or turn themselves off (§9, Appendix B). Engine selection keeps one record per graph and device, from autotuning or a heuristic model, with its origin and the engine revisions it depends on. A record whose chosen engine has changed is never used, and a record written before other engines changed is used but flagged as stale (§7.4).
+hipDNN's default store is one immutable file per entry, written with an atomic rename and read without `mmap` (§8.8). It takes no file locks on shared storage, which is what lets the cache work on network and distributed filesystems, where MIOpen's and comgr's caches either fail or turn themselves off (§9, Appendix B). A PostgreSQL store is the first networked store (§8.3); on 8 nodes it served every JIT code object to 32 processes with no compiles (§16.5). Engine selection keeps one record per graph, device, ranking metric and heuristic mode, from autotuning or a heuristic model, with its origin and the provenance of every candidate engine. A change to one of the record's own candidates makes it a miss, or for an autotune record whose chosen engine did not change, stale; a change to an engine that does not apply to the graph never touches it (§7.4).
 
 The public API matches cuDNN where cuDNN has an equivalent: the dynamic-shape flag, the application-owned `KernelCache` with JSON serialization, and the default kernel cache controls. cuDNN has no cache-directory control in its library (Appendix C), so the persistent tiers, their locations and their limits are hipDNN extensions.
 
@@ -115,6 +115,7 @@ The requirements come from ALMIOPEN-1870. Each has a check.
 | R14 | Invalidation documented per consumer | §7.3 |
 | R15 | Results can be shared across jobs and nodes and shipped pre-filled | Publish and pre-warm tests (§8.6) |
 | R16 | The default store's technology can be replaced without changing consumers, plugins, the plugin ABI or the public API | Contract suite and core tests pass against at least two store implementations, one of them the in-memory reference store |
+| R17 | A user or site can replace or add a store with their own, as a plugin, without rebuilding hipDNN (ALMIOPEN-1870: "a user can inject their own cache callback or plugin that overrides the default store") | A test cache-store plugin selected by URL scheme serves L1 and L2 and passes the contract suite (§16.1); a plugin that misbehaves only produces misses |
 
 ## 5. Consumers and data classes
 
@@ -122,7 +123,7 @@ The requirements come from ALMIOPEN-1870. Each has a check.
 
 | Consumer | Runs in | Stores | Namespace owner |
 |---|---|---|---|
-| Engine selection | Autotune sweeps (frontend runs, backend stores); heuristic policies and heuristic plugins (model predictions) | One selection record per graph and device: per-engine timings or scores, ranking, chosen engine config with its knobs, origin (§7.4) | Backend |
+| Engine selection | Autotune sweeps (frontend runs, backend stores); heuristic policies and heuristic plugins (model predictions) | One selection record per graph, device, ranking metric and heuristic mode: every candidate's engine config with its knobs, timing or score and provenance, the ranking, the chosen config, origin (§7.4) | Backend |
 | Heuristic policy data | Heuristic plugins | Data private to a policy that is not one graph's selection | Heuristic plugin |
 | Kernel benchmarking inside an engine | Engine plugins (ingestor) | One record per graph, device and engine: kernel timings, selected kernel per slot and the program record (§7.4) | Engine plugin |
 | Kernel tuning | Engine plugins | Tuned parameters per kernel and problem | Engine plugin |
@@ -171,7 +172,7 @@ flowchart LR
     BE --> KEYS
 ```
 
-Not yet built.
+On the implementation branches (§13), not on `develop`.
 
 - **Backend.** Owns the unified cache: configuration, entry framing, tiers and the built-in stores. It is the only component that the frontend, the heuristic policies and every plugin all reach.
 - **Frontend.** Never touches cache files. It forwards autotune results and the cuDNN `KernelCache` object to the backend, as autotune already does today.
@@ -181,7 +182,7 @@ Not yet built.
 
 ## 7. Keys
 
-Not yet built.
+§7.1 to §7.3 are on the implementation branches (§13). §7.4 is §13 step 4 and is not built.
 
 ### 7.1 Key builders
 
@@ -193,10 +194,10 @@ The core never interprets keys. Consumers combine shared builders:
 | Shape-free graph key | No | Canonical graph bytes without dims and strides, for engines that declare shape-generic code (§7.3). cuDNN's `graph.key()` does the same when dynamic shapes are on (ALMIOPEN-2523). |
 | `DeviceKey` | Yes (`plugin_sdk/ingestor/DeviceKey.hpp`) | GPU SKU and configuration; no ordinal. To add: compute partition mode (PyTorch's ROCm key includes `xcc_count`, Appendix D). Moves to data_sdk so the backend can use it. |
 | Target ID | No | Full `gcnArchName` including feature flags |
-| Compiler fingerprint | No | SHA-256 over the loaded comgr and hipRTC libraries and the device-library bitcode, computed once per process. Each file's hash is memoized in L1 by file identity (device, inode, size, mtime), because hashing comgr takes 0.57 s. |
-| Engine revision | No | Per engine. The revision ID the plugin reports for the engine (§11.3), for example a hash of that engine's source files. A plugin that reports none falls back to the plugin library's ELF build ID, else its SHA-256, memoized like the compiler fingerprint. The plugin version string, which contains the git hash, is compiled into every plugin library (`dnn-providers/cmake/VersionUtils.cmake`), so the fallback changes on every commit and invalidates all of that plugin's records on every build, as §3.1 describes for today's stores. hipDNN's in-tree plugins report per-engine revisions from §13 step 2, so only engines whose sources changed lose their records. |
-| Library revision | No | SHA-256 over the sorted (engine ID, engine revision) pairs of every loaded engine. It changes when any engine changes or the set of engines changes. |
-| Model hash | Partly (ingestor) | Hash of the heuristic model file a result came from |
+| Compiler fingerprint | Branches | Identity of the loaded comgr, hipRTC and hipRTC-builtins libraries and of the device-library bitcode, plus the environment variables that change generated code without changing a file: `AMD_COMGR_DRIVER_OPTIONS_APPEND`, `AMD_COMGR_USE_EMBEDDED_LIBCXX`, `GPU_ENABLE_WGP_MODE`, `HIPRTC_COMPILE_OPTIONS_APPEND`, `HIPRTC_LINK_OPTIONS_APPEND`. A library is identified by its GNU build ID when it has one, as comgr does, which avoids hashing comgr's 197 MB (about 0.6 s); hipRTC and hipRTC-builtins have none and are hashed with SHA-256. Libraries are recorded under fixed logical names, not their versioned file names, so a versioned and a bare install of the same bytes agree. Bitcode is read from `HIP_DEVICE_LIB_PATH`, else `<lib>/llvm/amdgcn/bitcode` (TheRock wheels), else `<lib>/../amdgcn/bitcode`; finding none is not an error, because comgr embeds its own device libraries. Each file's hash is memoized in L1 by file identity (device, inode, size, mtime), in a local-only namespace (§8.5). The fingerprint is binary identity, not semantic identity: hipRTC is keyed on its bytes, not its major.minor version, because hipRTC sets compile defaults and a patch release can change output. The cost is a miss after a build that changes these libraries without changing code generation; between two nightlies four days apart, all three libraries and the bitcode changed while a test kernel's `.text` and `.note` did not. |
+| Engine revisions | Branches | Two per engine, reported at plugin load through the optional export `hipdnnEnginePluginGetEngineRevisions` (§11.3). The selector revision covers what the engine would pick for a graph: descriptors, knobs, kernel catalog, matchers, dispatch, and the ranking models it carries (the layer-2 models of RFC 0019). The codegen revision covers the code it runs for that pick. An engine that hands its work to another library (the MIOpen and hipBLASLt providers) folds that library's identity, such as its build ID or version API, into both. hip-kernel-provider reports the revisions it already computes for descriptor engines (`engineSelectorRevision`, `engineCodegenRevision`), which hash content, not source files, so comment and formatting edits do not change them; ASM SDPA reports its selector revision and a digest of its shipped code objects. An engine that reports none, including engines whose code the host or the plugin build compiles (HIP MLOps, HIP Flash2), falls back to the plugin library's ELF build ID, else its SHA-256, computed once per plugin; that fallback changes on every build of the plugin. |
+| Candidate provenance | No | For a selection record: per candidate engine, its selector revision, codegen revision and model entries (§7.4). Validity and staleness are judged over the graph's applicable engines, not every loaded engine, so a change to an unrelated operation's engine does not touch the record. |
+| Model entry | Partly (ingestor, UHD) | One heuristic model that a result depends on and that is not already inside a selector revision: its role, metric, UHD ID, model hash and feature-semantics revision (RFC 0019 §6.9). Today that is the layer-1 model (`predict_engine`) for the metric in use; a later JIT-time model is another role, with no schema change. A missing model is recorded as an entry with no hash. |
 
 **Canonical key bytes.** A key is the bytes the core frames and compares (§8.2), not a hash of them. `GraphContentKey` gains a byte form: the same walk that feeds its FNV-1a `Hasher` writes each folded value, length-prefixed, into a buffer instead. The byte form has the same `(cache_ignore)` and UID rules as the hash, contains no tensor names, raw UIDs or per-finalize UUIDs, and two logically equal graphs from different processes give the same bytes. Consumers put these bytes in their keys, never the 64-bit hash and never the retained flatbuffer. Plugin keys arrive as raw bytes through §11.3; the plugin SDK provides the same builders, and the core checks only that a plugin key starts with the namespace's key-schema tag.
 
@@ -209,7 +210,8 @@ Rules for every key, taken from failures in other projects (Appendix D):
 - The cache's own path and process-local values (pointers, pids, ordinals) never enter a key.
 - Attributes that vary between nodes of the same SKU, such as interconnect topology, never enter a key. Ranks that compute different keys for the same work miss each other's entries; in JAX this hung a job.
 - If an identity cannot be computed (no build ID and the file cannot be read), the namespaces that depend on it run memory-only (L0) instead of persisting entries that could be wrong after an upgrade. MIGraphX does the same.
-- No global build stamp enters any key. Each namespace's key carries the code identities that can change its result (§7.3), so entries survive rebuilds that do not change those identities, and shipped entries (R15) serve every build with the same identities. Changing a record's format bumps the namespace's schema version.
+- No global build stamp enters any key. Each namespace's key carries the code identities that can change its result (§7.3), so entries survive rebuilds that do not change those identities. The one addition is for code: the backend adds the owning plugin's version and library build ID to every `plugins/<name>/code` key (§7.3), because a plugin can compile in a value that its key does not name. Every rebuild of a plugin therefore recompiles its code objects once, and the old ones age out of L1 under the shared cap; nothing is wiped at start-up, so processes of two versions on one node keep their entries. Shipped entries (R15) carry the build ID of the plugin they ship with. Changing a record's format bumps the namespace's schema version.
+- A compile whose output embeds a per-compile path is memory-only (L0). comgr writes its random temporary directory into the debug sections of a `-g` compile, so two identical `-g` compiles never give equal bytes.
 
 ### 7.2 Device identity
 
@@ -225,37 +227,47 @@ The autotune store moves from `DeviceProperties` (which includes `device_id`) to
 
 | Namespace | Key | Invalidated by |
 |---|---|---|
-| `selection` | Canonical graph bytes, `DeviceKey` | Record rules in §7.4: a changed revision of the chosen engine is a miss; a changed library revision marks the record stale |
+| `selection` | Canonical graph bytes, `DeviceKey`, ranking metric, heuristic mode | Record rules in §7.4, judged per candidate over the graph's applicable engines |
 | `heuristics/<policy>` | Defined by the policy, with the model hash | Model hash or policy schema version |
-| `plugins/<name>/winners` | Canonical graph bytes, `DeviceKey`, engine ID, engine revision, model hash | Any key component changing; records for old revisions are never read again and age out of L1 (§8.7). The existing coverage check rejects a record that misses kernels. |
-| `plugins/<name>/tuning` | Defined by the plugin, with the engine revision | Any key component changing, or plugin schema version |
-| `plugins/<name>/code` | Target ID, compiler fingerprint, canonicalized options (sorted, duplicates removed), SHA-256 of the full source and every header, symbol | Any key component changing |
-| `kernel-cache` (§11.1) | Canonical graph bytes (with dims and strides), engine config, engine revision, target ID, compiler fingerprint. The shape-free graph key replaces the graph bytes only for an engine config whose engine declares its code shape- and layout-generic (§11.3). | Any key component changing |
+| `plugins/<name>/winners` | Canonical graph bytes, `DeviceKey`, engine ID, the engine's selector and codegen revisions, model hash | Any key component changing; records for old revisions are never read again and age out of L1 (§8.7). The existing coverage check rejects a record that misses kernels. |
+| `plugins/<name>/tuning` | Defined by the plugin, with the engine's revisions | Any key component changing, or plugin schema version |
+| `plugins/<name>/code` | Defined by the plugin: target ID, canonicalized options (sorted, duplicates removed), SHA-256 of the full source and every header, symbol. The backend adds the compiler fingerprint and the plugin's version and library build ID (§7.1). `hip_mlops` keys on the target ID, the exact option list, the program name and the SHA-256 of the source and of every embedded header. | Any key component changing |
+| `kernel-cache` (§11.1) | Canonical graph bytes (with dims and strides), engine config, the engine's codegen revision, target ID, compiler fingerprint. The shape-free graph key replaces the graph bytes only for an engine config whose engine declares its code shape- and layout-generic (§11.3). | Any key component changing |
+| `identity/files` | Local path, device, inode, size and mtime of a file the compiler fingerprint reads | Any key component changing. Local-only (§8.5): it describes this node, so it never reaches a shared tier. |
 
 Every engine today compiles shapes and layouts into its code (§3.3; `KernelCompileOptions.hpp`), so no engine declares shape-generic code and every `kernel-cache` key holds the exact shape. An NCHW and an NHWC graph with the same topology never share an entry.
 
 ### 7.4 Selection records and staleness
 
-Engine selection keeps one record per graph and device, whichever way it was produced. MIOpen kept the timings and the chosen solution in separate caches, and they could disagree; here they are one record, at the cost of a larger value.
+Engine selection keeps one record per graph, device, ranking metric and heuristic mode, whichever way it was produced. The metric (`HIPDNN_HEUR_RANKING_METRIC`, `tflops` or `time`) and the mode (`ModeA`, `ModeB`, fallback) are in the key because they change the ranking; records for different metrics never mix. MIOpen kept the timings and the chosen solution in separate caches, and they could disagree; here they are one record, at the cost of a larger value.
 
 | Field | Contents |
 |---|---|
 | Origin | `autotune`, or `model:<policy>` for a heuristic prediction |
-| Candidates | Engine config, engine revision and measured time (autotune) or score (model), in rank order |
-| Chosen | The selected engine config with its knobs |
+| Candidates | Every applicable engine, in rank order: engine config with its knobs, measured time (autotune) or score (model), and its provenance: selector revision, codegen revision and model entries (§7.1). An applicable engine with no score, for example one whose model is not deployed yet, is listed too. |
+| Chosen | The candidate the producer selected |
 | Swept set | For autotune, the engine IDs the sweep covered |
-| Library revision | At the time the record was written (§7.1) |
-| Model hash | For a model origin |
 | Written at | Wall-clock time of the write, used only to break ties in the merge rule |
 
-**Valid and stale records.** "Live" means the engines and model loaded in the process. For the merge and publish maintenance calls (§11.2) run outside a workload, it means the engines and model of the hipDNN installation that runs them; the calls load its plugins the same way the backend does.
+**What a hit returns.** A hit returns the valid candidates in rank order, and the frontend applies its filters to them exactly as it does to a fresh heuristic result: engine deselection, numerical and behaviour notes such as `NONDETERMINISTIC`, workspace limits, and knob settings the caller imposes. It never serves `Chosen` alone. A constrained caller therefore never gets an engine its filters reject, and the filters need no key component. If plan build fails for a candidate, the caller moves to the next one, as today.
 
-- A record is **invalid** if its chosen engine is not live, if that engine's live revision differs from the record, or if it has a model origin and its model hash differs from the live model. An invalid record is a miss at its tier, and the lookup continues to the next tier. A changed engine may no longer support the configuration, so an invalid record is never used as a hint.
-- A valid record is **stale** if its library revision differs from the live one, or if, for an autotune record, its swept set does not include every live candidate. An engine was added, removed or changed, so a better choice may exist. A stale record is used, and each stale use is counted and logged once per process at info level (§12).
+**Valid and stale records.** "Live" means the engines and models loaded in the process. For the merge and publish maintenance calls (§11.2) run outside a workload, it means the engines and models of the hipDNN installation that runs them; the calls load its plugins the same way the backend does. "Applicable" means the engines that report support for the graph. The rules depend on the origin, as RFC 0019 §8.1 does for heuristic models:
 
-This changes today's behaviour. Today `policyFinalize` rejects a ranking that does not cover every live candidate during ordinary selection (`REJECT_UNSAMPLED`, `ConfigBuiltIn.cpp:589-624` and `:967-968`), so adding an engine sends every graph back to the heuristic. Here the previous choice is kept until someone re-tunes. `HIPDNN_CACHE_STALE_SELECTION=reject` (§11.2) restores today's behaviour by treating stale records as misses.
+| Change since the record was written | `model:` record | `autotune` record |
+|---|---|---|
+| Chosen candidate's selector revision | Miss | Miss |
+| Chosen candidate's codegen revision | Ignored (RFC 0019 §8.1: models stay valid across codegen changes) | Miss: the timings measured other code |
+| Another candidate's selector revision or model entries, including one that appeared or disappeared | Miss: another candidate's new score could change the order | Stale |
+| Another candidate's codegen revision | Ignored | Stale |
+| An applicable live engine that the record does not list, or that the sweep did not cover | Miss | Miss, as `develop` rejects an unsampled candidate (`REJECT_UNSAMPLED`, `ConfigBuiltIn.cpp:589-624`) |
+| An engine that is not applicable to the graph changed | No effect | No effect |
 
-An autotune sweep (`Graph::autotuneExhaustiveSweep()`) never reads the cache: it always measures and then writes its record through the merge rule.
+- A **miss** is a miss at its tier, and the lookup continues to the next tier. A changed engine may no longer support a configuration, so such a record is never used as a hint. A `model:` record is never stale: re-running a model costs about 2 ms, far less than running a worse engine.
+- A **stale** record is used, with every candidate whose revisions changed removed from the list it returns, so no candidate's out-of-date knobs are served. Each stale use is counted per namespace, reported by the info call (§11.2) and logged once per process (§12). `HIPDNN_CACHE_STALE_SELECTION=reject` (§11.2) makes stale records misses.
+
+With these rules, `develop`'s behaviour is kept for an added engine: an uncovered applicable engine is a miss for both origins. What a stale record keeps is an autotune choice whose own engine did not change while another swept engine did; that is cheaper than a sweep, and a new sweep replaces it.
+
+**Writing records.** The backend stamps the origin and every candidate's provenance itself, for its built-in policies and for autotune. An autotune sweep (`Graph::autotuneExhaustiveSweep()`) never reads the cache: it always measures and then writes its record through the merge rule. Today it writes through `hipdnnBackendWriteEngineRankingResults_ext`, which takes only engine IDs in rank order; §13 step 4 extends that call with an origin and per-candidate engine configs, so a heuristic plugin that writes through it is merged under the same rules.
 
 Caching model results is worthwhile because a lookup is cheaper than the model: an L1 hit cost 0.29 ms per kernel in the demo, against about 2 ms for a LightGBM prediction. A policy whose prediction is cheaper than an L0 lookup sets the namespace's minimum cost (§12) and is not persisted.
 
@@ -264,18 +276,20 @@ Caching model results is worthwhile because a lookup is cheaper than the model: 
 1. A valid record replaces an invalid one, and an invalid record never replaces a valid one. Two invalid records go on to the rules below.
 2. An autotune record replaces a model record.
 3. A model record never replaces a valid autotune record.
-4. Between two autotune records, one whose swept set strictly contains the other's wins. Otherwise the one whose library revision is live wins. Otherwise the later write wins.
+4. Between two autotune records, one whose swept set strictly contains the other's wins. Two records with disjoint swept sets whose shared candidates have identical provenance combine into one (distributed tuning, below). Otherwise one that is not stale against the live engines wins. Otherwise the later write wins.
 5. Between two model records, the later write wins.
 
 The core applies the rule through the store's `merge` operation (§8.3), which reads the existing entry, applies the rule and writes the result as one step. The file store does this on L1 under a node-local lock with a bounded wait (C5), so a narrower sweep cannot replace a wider one there; today's store gets the same guarantee from its shard lock (`AutotuneRankingStore.hpp:189-237`). In a review experiment, a separate `get` and `put` broke the narrower-sweep rule in 41 of 150 trials and one locked step in none. A networked store does it in one transaction. A shared file L2 has no `atomic_merge`, so the core reads and then writes. Runtime writers of different jobs, and a publish from a job that has just ended, can race there; the cost is a narrower or older record until the next merge (§8.6), never an invalid one, because the read rules still apply.
+
+**Distributed tuning.** A tuning job that gives each node different graphs writes disjoint keys, so it needs nothing beyond the rules above; every node and every later job reads the others' records. A job that splits the candidates of one graph across nodes writes partial sweeps under one key. For that, step 4 adds a union to rule 4: two autotune records with disjoint swept sets and identical provenance for every candidate they share combine into one record that keeps every measured time and is re-ranked from them. The key already holds the `DeviceKey`, so only times measured on the same SKU and configuration combine. A record whose swept set does not yet cover every applicable engine is a miss under the table above, so a partial result is never served as a final one.
 
 Kernel benchmarking inside an engine follows the same shape. One `plugins/<name>/winners` record per graph, device, engine, engine revision and model holds the kernel timings, the selected kernel for every slot and the program record, so slot records and the program record cannot disagree. Each key holds one value; no store needs a list-by-key operation.
 
 ## 8. Storage layer
 
-Not yet built.
+On the implementation branches (§13), not on `develop`, except where a paragraph says otherwise.
 
-This section separates what the core does from what a store does, and states the contract every store must meet. hipDNN ships one store, per-entry files (§8.8), for L1 and for L2. A networked store, such as a database server, can be added later behind the same interface (§8.3).
+This section separates what the core does from what a store does, and states the contract every store must meet. hipDNN's default store is per-entry files (§8.8), for L1 and for L2. A PostgreSQL store is implemented behind the same interface (§8.3), and further stores come from cache-store plugins (§8.3, R17).
 
 ### 8.1 Layers
 
@@ -292,9 +306,11 @@ L1 and each L2 source are instances of the store interface. A store never sees f
 
 The core wraps every value before it reaches a store: format version, namespace, schema version, flags (pinned or rotating; immutable or replaceable; negative), key length, key bytes, value length, value bytes, checksum. The store keeps the framed bytes under a digest of the namespace and key.
 
-On read, the core checks format version, lengths, checksum and full key. Any mismatch is a miss, and if the store is writable the core removes the bad entry so the next write replaces it. Every store therefore gets the same protection against hash collisions, foreign data and corruption.
+On read, the core checks format version, lengths, checksum, flags and full key. Any mismatch is a miss, and if the store is writable the core removes the bad entry so the next write replaces it. Every store therefore gets the same protection against hash collisions, foreign data and corruption. A flag bit this build does not know is a miss too, checked after the checksum: a newer build that adds a flag, such as a compressed value, can then share a store with an older build that would otherwise misread the value. Writers never set an unknown flag.
 
-The digest and the checksum are both SHA-256, the digest kept at the full 256 bits so no later store has to widen it. One implementation moves into data_sdk without a build gate (today plugin_sdk's compiles only with `HIPDNN_ENABLE_KERNEL_INGESTOR`), and uses the CPU's SHA extensions when present. Scalar SHA-256 takes 17-18 µs on a 6,000-byte code object, against about 0.3 ms of file I/O per hit; the 16 MiB entry limit (§8.7) takes 48 ms scalar and 7.6 ms accelerated, paid only for the largest entries. Key components that stand in for content (compiler fingerprint, source hash, engine revision) use the same hash.
+**Compression.** Values are stored uncompressed in v1. Compression is a later frame flag that the core applies on write and removes on read, so consumers always see uncompressed bytes; it follows §13 step 3. It adds a link dependency on zstd (shipped in TheRock's `rocm_sysdeps`) to the backend, and the gain depends on the namespace: zstd shrank raw code objects 3-6×, but Tensile's `.co` files about 1×, because they are already compressed bundles. A networked store can compress on its own; PostgreSQL held 54 MB of `hip_mlops` code objects in 29 MB of table and index (§16.5).
+
+The digest and the checksum are both SHA-256, the digest kept at the full 256 bits so no later store has to widen it. One implementation moves into data_sdk without a build gate (today plugin_sdk's compiles only with `HIPDNN_ENABLE_KERNEL_INGESTOR`). It is scalar C++: 17-18 µs on a 6,000-byte code object, against about 0.3 ms of file I/O per hit, and 48 ms for a 16 MiB entry at the §8.7 limit, paid only for the largest entries. The CPU's SHA extensions (7.6 ms for 16 MiB) are a later optimization if large entries become common; the costliest hash at start-up, comgr's 197 MB, is avoided by its build ID (§7.1). Key components that stand in for content (compiler fingerprint, source hash, engine revisions) use the same hash.
 
 A negative entry records a stable result, such as "this configuration is unsupported on this target and toolchain", so later processes skip the work. It is never written for a transient failure such as out of memory or a timeout. llama.cpp's OpenCL cache keeps rejected programs this way (Appendix D).
 
@@ -304,14 +320,16 @@ If a consumer needs a file path, for example to load a code object, it writes th
 
 | Operation | Behaviour |
 |---|---|
-| `get(namespace, digest)` | Framed bytes, a miss, or an error |
-| `put(namespace, digest, bytes, flags, mode)` | Stores the bytes; returns success or an error. Mode `replace` overwrites; mode `if_absent` keeps an existing entry and reports that it did. |
-| `merge(namespace, digest, bytes, resolve)` | Reads the existing entry, passes it and the new bytes to the core's `resolve` callback, and stores what `resolve` returns, as one step. Only for stores with `atomic_merge`; for other stores the core calls `get` and then `put`. |
-| `remove(namespace, digest)` | Removes the entry if present |
+| `get(address)` | Framed bytes, a miss, or an error |
+| `put(address, bytes, mode)` | Stores the bytes; returns success or an error. Mode `replace` overwrites; mode `if_absent` keeps an existing entry and reports that it did. The address holds the namespace, the digest and whether the entry is pinned. |
+| `merge(address, resolve)` | Reads the existing entry, passes it to the core's `resolve` callback, and stores what `resolve` returns, as one step. Only for stores with `atomic_merge`; for other stores the core calls `get` and then `put`. |
+| `remove(address)` | Removes the entry if present |
+| `touch(address)` | Records a use, for least-recently-used eviction (§8.7). Best effort; a failure is not reported. |
 | `enumerate(namespace)` | Lists digests, for publish, size accounting and pruning. Only for stores with `enumerable`. |
-| `usage()` | Bytes and entry count, split by flags |
-| `prune(target)` | Removes rotating entries until usage is under the target; not offered by read-only stores |
-| `capabilities()` | The flags below |
+| `usage()` | Bytes and entry count, split into pinned and rotating |
+| `prune(target)` | Removes entries, least recently used first, until usage is under the target; pinned entries go only beyond their own budget. Not offered by read-only stores. |
+| `clear()` | Removes every entry, for the clear call (§11.2) |
+| `capabilities()`, `describe()` | The flags below, and a description for logs, such as a root path or a redacted URL |
 
 | Capability | Meaning |
 |---|---|
@@ -322,9 +340,17 @@ If a consumer needs a file path, for example to load a code object, it writes th
 | `enumerable` | `enumerate` is supported. Required of L1, of every pre-warm or publish source, and of any store that `prune` runs on. |
 | `atomic_merge` | `merge` is one step with respect to other writers of the store. The file store provides it on a node-local root with a per-shard lock held only inside the call; a networked store provides it with a transaction. |
 
-The interface is internal C++ in the backend, so every store is built as part of hipDNN. Adding a store (R3) needs a hipDNN release but changes neither the public API, the SDKs nor the plugin ABI. A store that needs a library hipDNN does not otherwise use is built only when a CMake option enables it, so the default build gains no dependency.
+The interface is internal C++ in the backend. Every operation reports failure through its status and never throws (C4). Built-in stores are compiled into hipDNN; a store that needs a library hipDNN does not otherwise use is built only when a CMake option enables it, so the default build gains no dependency. Other stores come from cache-store plugins, below, without a hipDNN release (R17). Neither path changes the public API, the SDKs or the engine plugin ABI.
 
-**A networked store later.** The interface does not assume files, so a database server or key-value service fits it. A server such as PostgreSQL keeps its locks in its own memory and releases them when a client disconnects, so many nodes can write one store without the filesystem locks that failed for MIOpen on NFS and Lustre (Appendix B). Such a store meets C2 with an upsert (`INSERT … ON CONFLICT`), C5 with a statement timeout, and C7 with a `DELETE` ordered by last use. It can report `shared_write_safe`, which lets every process of a job write it during the run (§8.6), so the shared cache grows while jobs run. It is selected by a URL in the L2 source list (§11.2, for example `postgresql://host/db`), so adding one changes no consumer, plugin or public API. Until then, cross-node sharing uses the file store and the publish step.
+**PostgreSQL store.** The interface does not assume files, so a database server or key-value service fits it. A server such as PostgreSQL keeps its locks in its own memory and releases them when a client disconnects, so many nodes can write one store without the filesystem locks that failed for MIOpen on NFS and Lustre (Appendix B). The PostgreSQL store is built with `HIPDNN_CACHE_ENABLE_POSTGRES` (off by default; needs libpq). It meets C2 with `INSERT … ON CONFLICT DO NOTHING` and a merge under a per-entry advisory transaction lock, C5 and C9 with non-blocking libpq calls under a deadline and the server's `statement_timeout`, and C7 with a prune by last use under a cross-node prune lock. A timed-out call drops its connection rather than cancelling the statement, because `PQcancel` blocks on a frozen server. It reports `shared_write_safe` and `atomic_merge`, so every process of a job can write it during the run (§8.6). It is selected by URL: as an L2 source in `HIPDNN_CACHE_L2` (read-only, a plain `SELECT` with no last-use refresh), or as L1 itself with `HIPDNN_CACHE_STORE_URL`, which replaces the node-local file store (local-only namespaces then stay in memory, §8.5). The password is redacted wherever a URL is logged or returned (§12). It is Linux-only for now: it waits on the libpq socket with `poll()`, and configuring it on Windows fails at configure time. §16.5 has the multi-node results.
+
+**Cache-store plugins (R17).** A site or user supplies a store as a shared library, so a Redis, S3, artifact-store or framework-provided store needs no hipDNN rebuild, and libpq leaves the backend.
+
+- **Discovery.** A cache-store plugin kind next to engine and heuristic plugins, loaded from `hipdnn_plugins/cache/` or `HIPDNN_CACHE_PLUGIN_DIR`. The variable is read with `getSecureEnv`, so it is ignored under secure execution, like the other plugin paths. A plugin stays loaded for the life of the process.
+- **C ABI.** `hipdnnCachePluginGetScheme` names the URL scheme it serves, such as `postgresql` or `redis`; a second plugin with the same scheme is logged and skipped. `hipdnnCachePluginOpen(url, writable, table)` fills a versioned table: `struct_size` first, then `version`, `user_data`, a capabilities bitmask, `get` with `release`, `put`, `remove`, `destroy`, and optional `merge`, `touch`, `enumerate`, `usage`, `prune` and `clear`. A read-only L2 plugin needs only `get` and `release`. `merge` receives the core's resolver as a function pointer with a context, and `enumerate` streams digests through a callback, so no C++ type crosses the boundary.
+- **Backend.** `file://` stays built in. Any other scheme in `HIPDNN_CACHE_L2`, `HIPDNN_CACHE_STORE_URL` or `cache-l2.conf` goes to the plugin that serves it, wrapped in an adapter to the internal interface and the C9 back-off. The core keeps framing, verification, tiering and eviction, so a plugin that returns wrong bytes produces misses.
+- **Limits.** A plugin is code in the process. hipDNN cannot hold it to C4 and C5: a plugin can hang, crash the process or report capabilities it does not have, so a plugin store is trusted like the ROCm installation (§9.3). It must pass the contract suite (§16.1) on every medium it claims.
+- **Order.** The ABI lands with or after §13 step 8, so steps 1-7 do not wait for it. The PostgreSQL store becomes its first plugin, `libhipdnn_cache_postgres`.
 
 ### 8.4 Store contract
 
@@ -375,6 +401,10 @@ A lookup moves one tier to the right on each miss. The dotted path is the publis
 
 On an L2 hit the core copies the entry into L1: an immutable entry with `put` in `if_absent` mode, and a record through `merge`, so a copy from L2 never overwrites a better record that another process has written to L1 in the meantime. Sources are tried in order and the first hit that verifies and, for a record, is valid (§7.4) wins, for code objects and records alike; records from several sources are combined only by the merge and publish calls (§8.6), which apply the merge rule. L0 allows one compile per key at a time in the process. Across processes, each cold process compiles for itself; the cost is a repeat compile, and hipDNN takes no cross-process claim lock.
 
+**Ranks that start together.** Because each cold process compiles for itself, many identical processes that start at the same moment, such as the ranks of a data-parallel job, gain little from a shared tier: they all miss before the first result is stored. With 32 processes on 8 nodes writing PostgreSQL, 3.8 % of lookups hit, and the store still ended with exactly one entry per key (§16.5). The tier pays off for every process that starts after the results are stored, and for work split across processes with different keys, such as distributed tuning (§7.4). A job that needs its first ranks warm runs a pre-warm or publish step first (§8.6). A cross-process single-flight lease per key is possible later on a store with `atomic_merge`; it is not in this design.
+
+**Local-only namespaces.** A namespace whose entries describe one node is marked local-only and never reaches a shared tier. Its mode is capped at `local`, so it is never read from or written to L2, and publish, merge, export, import and pre-warm skip it, even in a maintenance-only process that never registered it, because the core knows the namespaces it owns. When L1 is itself a shared store (`HIPDNN_CACHE_STORE_URL`), a local-only namespace is memory-only. `identity/files` (§7.3) is the first: its keys are local paths and inodes, and before it was marked, a runtime writer pushed it to PostgreSQL next to the code objects (78 rows for 6 code objects) and every cold process looked each entry up in L2.
+
 ### 8.6 Publish and pre-warm
 
 Publishing copies entries from one store to another through the interface: `enumerate` and `get` on the source, `put` on the destination. Pre-warm is the same copy in the other direction, from an L2 source into a node's L1 before work starts. The export and import calls build and unpack packages, so pre-filled entries can ship for supported targets.
@@ -402,53 +432,56 @@ An administrator can set L2 sources once for every user of an installation (§11
 - It can publish only the entries a run used. PyTorch's mega-cache records used entries the same way (`torch.compiler.save_cache_artifacts`).
 - It skips entries whose bytes already match the destination, so readers on other NFS clients do not get `ESTALE` from a needlessly replaced file.
 - It makes destination directories and entries readable by the destination's group, so a team or site cache can be read by its users.
-- It reports the entries it added, skipped and found in conflict.
+- It reports the entries it added, skipped and found in conflict. A conflict keeps the existing entry. Code objects compiled under two different install prefixes have identical code but different bytes, because of an embedded library path (§10.1), so publishing from two prefixes reports them as conflicts although either serves; the count is reliable only within one prefix until comgr stops embedding the path.
 - An interrupted publish leaves only whole entries (C1), and running it again completes it. Visibility is per entry; a package import that must appear all at once imports into a fresh directory and then adds that directory as an L2 source.
 
 A package carries a header with a format version and compatibility stamps (target IDs, toolchain fingerprint, hipDNN version range) and a checksum per entry. Import verifies every entry in a staging area before any entry reaches the destination, so a damaged package adds nothing, and importing the same package twice changes nothing.
 
 ### 8.7 Eviction and limits
 
-Only L1 evicts at runtime. The core decides when and what may go; the store carries out the removal.
+Only L0 and L1 evict at runtime. The core decides when and what may go; for L1 the store carries out the removal.
 
 | Limit | Default | Notes |
 |---|---|---|
 | L1 bytes | 2 GiB; 256 MiB on a RAM-backed root (tmpfs, ramfs) | One cap for all of L1. A RAM-backed root counts against the job's memory cgroup, and on MI300A that memory is the GPU's HBM. |
 | L1 entries | 100,000 | On GPFS and Lustre the inode limit can be reached before the byte limit (PyTorch #196993). The file store uses about two inodes per entry. |
-| Pinned budget | 25 % of each cap | Pinned: selection, kernel benchmark and tuning records, which cost a sweep to remake. Rotating: code objects, heuristic outputs and everything else. |
+| Pinned budget | min(25 % of the byte cap, 128 MiB); 25 % of the entry cap | Pinned: selection, kernel benchmark and tuning records, which cost a sweep to remake. Rotating: code objects, heuristic outputs and everything else. The 128 MiB ceiling keeps a large L1 from reserving gigabytes for small records. |
+| L0 bytes and entries | 64 MiB and 16,384 entries per process | Fixed, not configurable. Each entry is charged its key bytes and a fixed overhead as well as its value, so empty negative entries cannot grow L0 without bound. Least recently used first. |
 | Largest entry | 1 MiB for records, 16 MiB for code objects | A larger entry is not stored and is counted (§12). |
 | Free-space floor | 10 % of the filesystem | Below it, L1 stops writing until pruning recovers space. |
 
 - Caps are fixed numbers, set with `HIPDNN_CACHE_MAX_SIZE` and `HIPDNN_CACHE_MAX_ENTRIES` (§11.2). They do not move with other users' writes, and tests can rely on them.
-- Rotating entries go first, least recently used first. An L1 hit refreshes the entry's last-use time at most once an hour, best effort; a failed refresh is ignored. Pinned entries go only when the pinned budget is exceeded, least recently used first.
+- Rotating entries go first, least recently used first. An L1 hit refreshes the entry's last-use time at most once an hour, best effort; a failed refresh is ignored. An L0 hit on an entry that is also in L1 refreshes it the same way, so other processes do not evict an entry this process keeps using from memory. Pinned entries go only when the pinned budget is exceeded, least recently used first.
 - One budget covers all namespaces and plugins. A plugin can fill the rotating share; it cannot evict pinned records beyond the budget.
-- Usage is tracked incrementally, not by scanning the store on every write (JAX #42080).
+- Usage is tracked incrementally, not by scanning the store on every write (JAX #42080). Every 1,000 writes or 10 minutes, whichever comes first, the core reads usage from the store again, so processes that share an L1 do not each overshoot the caps on their own estimate.
+- L2 has no cap at runtime. Processes do not prune a shared tier: on a shared filesystem the prune would run without a lock from many nodes, and readers never refresh last use there (C3), so least-recently-used order means little. Publish, merge and import do not prune either. Whoever publishes an L2 bounds it with the prune call (§11.2) on their own schedule; a networked store prunes under its own lock.
 - Pruning tolerates entries that disappear during the prune or were left behind by another process.
 - `EDQUOT` and `ENOSPC` are write failures: a miss for the consumer, logged once (§12).
-- The defaults hold a normal working set: at the sizes in §5.2, the rotating share of 2 GiB holds about 24,000 code objects of 67 KB. With a 32 MB driver cache and 54 MB of kernels, llama.cpp users got no hits at all (#29513). The census in §13 step 1 checks the defaults against real workloads before the first consumer ships (step 3).
+- The defaults hold a normal working set: at the sizes in §5.2, the rotating share of 2 GiB holds about 24,000 code objects of 67 KB. With a 32 MB driver cache and 54 MB of kernels, llama.cpp users got no hits at all (#29513). The §13 step 1 census for `hip_mlops`, over the nine MLOps integration bundles (about 10,000 tests), stored 4,525 code objects in 54 MB, about 12 KB each: 2.6 % of the 2 GiB cap, and 21 % of the 256 MiB RAM-backed cap. The census for autotune and ingestor records follows their steps (4 and 5).
 
 ### 8.8 Default store: per-entry files
 
 This store backs L1 and every file-based L2 source.
 
-- **Layout.** `<root>/<namespace>/<schema version>/<aa>/<bb>/<hex digest>`. Two levels of hex directories keep directories small on parallel filesystems.
-- **Write.** Create `<final name>.<host>.<pid>.<thread>.<random>.tmp` in the destination directory with `O_EXCL`, write the framed bytes, flush them to stable storage, and then either rename over the final name (`replace`) or `link()` it to the final name and remove the temp file (`if_absent`, and every immutable entry). `link()` keeps an existing good entry; `RENAME_NOREPLACE` would fail with `EINVAL` on NFS, CephFS, Lustre and BeeGFS. Where `link()` is not supported (FAT and exFAT, some SMB servers), an immutable entry is written with a replacing rename instead, because any two writes of it have equivalent bytes; only a plugin record written with `if_absent` is skipped and reported. On Windows, `replace` uses a POSIX-semantics replacing move (Windows 10 1607 and later), which succeeds while readers hold the file open. Where that move is not available (older Windows, FAT and exFAT, some SMB servers) or still fails with a sharing violation, a write over an existing immutable entry counts as success, because the bytes are equivalent, and any other write is a logged failure and a later miss. The temp file is removed on every error path. Rename replaces the whole file at once, which gives C1 and C2. Once the rename or link succeeds, `put` reports success, and a failure in any later cleanup is only logged (Triton #11512).
+- **Layout.** `<root>/<pinned|rotating>/<namespace>/<aa>/<bb>/<hex digest>`. The schema version is part of the digest, not a directory, so entries of an old schema version are simply never read again and age out under the cap. Splitting pinned from rotating entries at the top keeps usage accounting per class cheap. Two levels of hex directories keep directories small on parallel filesystems. One level (256 directories, about 390 entries each at the entry cap) was considered and not taken: the cost of a usage scan is one `stat` per file either way, so it would cut inodes by only about 1.5×, and it would make each shard's merge lock cover 256 times as many entries.
+- **Write.** Create `<final name>.<host>.<pid>.<thread>.<random>.tmp` in the destination directory with `O_EXCL`, write the framed bytes, and then either rename over the final name (`replace`) or `link()` it to the final name and remove the temp file (`if_absent`, and every immutable entry). Pinned entries, and every write to a shared or publish destination, are flushed to stable storage before the rename; rotating L1 entries are not, because they are recomputable and verified on read, so one torn by a crash is a miss that is removed (§8.2). The branches flush every entry today. `link()` keeps an existing good entry; `RENAME_NOREPLACE` would fail with `EINVAL` on NFS, CephFS, Lustre and BeeGFS. Where `link()` is not supported (FAT and exFAT, some SMB servers), an immutable entry is written with a replacing rename instead, because any two writes of it have equivalent bytes; only a plugin record written with `if_absent` is skipped and reported. On Windows, `replace` uses a POSIX-semantics replacing move (Windows 10 1607 and later), which succeeds while readers hold the file open. Where that move is not available (older Windows, FAT and exFAT, some SMB servers) or still fails with a sharing violation, a write over an existing immutable entry counts as success, because the bytes are equivalent, and any other write is a logged failure and a later miss. The temp file is removed on every error path. Rename replaces the whole file at once, which gives C1 and C2. Once the rename or link succeeds, `put` reports success, and a failure in any later cleanup is only logged (Triton #11512).
 - **Merge.** On a node-local root, `merge` locks a `.lock` file in the entry's shard directory (`flock`; `LockFileEx` on Windows), waits at most 50 ms for it, reads, resolves, writes as above and unlocks. The lock file is created by the first write to the shard, never by a read (C3). A timed-out wait returns an error, and the record is not written; the cost is a repeat sweep later. On a shared root the store does not report `atomic_merge`, because the lock would have to cross nodes (C5).
 - **Read.** Open, `read()` the whole file, close. Never `mmap`: comgr's `SIGBUS` crash on NFS came from reading cache entries through `mmap` while another node replaced them. On Windows, readers open with delete sharing so a concurrent replace succeeds. A read never creates a file (C3).
-- **Prune.** Removes files in last-use order (§8.7). On a node-local root a local lock around pruning is allowed (C5). On a shared root kept as L1 with `HIPDNN_CACHE_SHARED_L1`, pruning takes no lock, because the lock would have to cross nodes; concurrent prunes from several nodes only cost `ENOENT`. Abandoned temp files older than one day are removed during a prune.
+- **Prune.** Removes files in last-use order (§8.7). On a node-local root a local lock around pruning is allowed (C5). On a shared root kept as L1 with `HIPDNN_CACHE_SHARED_L1`, processes do not prune at runtime, because many nodes reaching the cap together would walk and unlink the shared tree at once; that root is bounded only by the prune call (§11.2). The branches still prune it without a lock. Abandoned temp files older than one day are removed during a prune.
 - **Capabilities.** Always `shared_read_safe` and `enumerable`. Never `shared_write_safe` on a root the placement check (§9.2) finds shared. Used as a writable store, it also probes the root at start-up (create, rename and remove a temp file), and becomes read-only after `EROFS` or `EACCES` (C6). A symlinked root and a missing `TMPDIR` must work or give misses; llama.cpp broke on symlinked cache directories (#29759) and aborted without `TMPDIR`.
+- **Windows paths.** Paths are passed to Windows as extended-length paths (`\\?\`), so an application without a `longPathAware` manifest is not limited to 260 characters. A default root gives paths of about 195-206 characters, temp names included, so only long custom roots need it; the branches do not do this yet.
 
 Not chosen:
 
 | Option | Why not |
 |---|---|
 | SQLite for L1 | WAL mode fails C3 and does not work over a network filesystem ([SQLite documentation](https://www.sqlite.org/wal.html)); rollback mode failed some `get`s during commits. On local ext4 with 64 writers and a 50 ms timeout, WAL lost 0.8-2.7 % of puts and rollback 18.4 %. MIOpen's SQLite cache failed on NFS and Lustre (Appendix B). |
-| A packed L2 file per generation | One open per generation instead of one per lookup, but it needs a generation build, an atomic switch and `ESTALE`-tolerant cleanup. The networked store (§8.3) is the answer to lookup cost at job scale. |
+| A packed file per generation for every L2 | One open per generation instead of one per lookup, but it needs a generation build, an atomic switch and `ESTALE`-tolerant cleanup. A networked store (§8.3) is the answer to lookup cost at job scale. For entries shipped with ROCm, which are built once per release and never change, these costs mostly disappear: a pack is written once under a new name and read with `pread()`, so step 8 may ship entries as a pack per architecture behind the same source interface instead of tens of thousands of loose files. |
 | A storage-helper process (ccache protocol) | No library, but a helper on every node, and the protocol has no usage, `prune` or authentication. |
 
 ## 9. Shared and distributed filesystems
 
-Not yet built.
+On the implementation branches (§13), not on `develop`.
 
 A cache that only ever lived on a node-local disk would need little of this RFC: one writable directory, atomic rename, a local lock for pruning, and almost any format. Most of the complexity comes from network and distributed filesystems (NFS, Lustre, GPFS, BeeGFS and others), because on them:
 
@@ -471,8 +504,9 @@ The parts of this design that exist mainly for shared storage are contract rules
 ### 9.2 Policy
 
 - The core asks each store for its capabilities and places tiers accordingly.
-- **Detection.** hipDNN decides whether a root is shared with its own allowlist, not LLVM's `sys::fs::is_local`. hipDNN does not link LLVMSupport, and `is_local` is a denylist that calls unknown types local: at TheRock's pinned compiler it recognises only NFS, SMB and CIFS, so DVS, Lustre, FUSE and 9p read as local. On Linux, `statfs` types ext2/3/4, XFS, Btrfs, F2FS, ZFS, bcachefs, overlayfs, tmpfs and ramfs are local; every other type is shared. On Windows, `GetDriveTypeW` `DRIVE_FIXED` and `DRIVE_RAMDISK` are local; everything else, and every UNC path, is shared. A root that does not exist yet is judged by its nearest existing parent.
-- **L1 on shared storage.** L1 must be writable and node-local unless its store is `shared_write_safe`. If the root (`HIPDNN_CACHE_DIR` or the default) is shared, the core puts L1 in a per-user node-local directory and uses the original root as an L2 source, after those in `HIPDNN_CACHE_L2` (§11.2), and as the default publish target (§8.6). The directory is `${TMPDIR:-/tmp}/hipdnn-<uid>` (`%TEMP%\hipdnn` on Windows), created on first write with mode 0700 so another user's processes do not mix into it. If that path exists but is a symlink or not a directory, or is itself on shared storage, the process runs L0 only, with a warning. `HIPDNN_CACHE_SHARED_L1=1` keeps a shared root as L1, with a warning; per-entry rename keeps C1 and C2 there, but `merge` is no longer atomic (§8.5) and nothing bounds the metadata load (a compiler cache in a DVS-mounted NFS home has hung large multi-node jobs).
+- **Detection.** hipDNN decides whether a root is shared with its own allowlist, not LLVM's `sys::fs::is_local`. hipDNN does not link LLVMSupport, and `is_local` is a denylist that calls unknown types local: at TheRock's pinned compiler it recognises only NFS, SMB and CIFS, so DVS, Lustre, FUSE and 9p read as local. On Linux, `statfs` types ext2/3/4, XFS, Btrfs, F2FS, ZFS, bcachefs, overlayfs, tmpfs and ramfs are local; every other type is shared. On Windows, `GetDriveTypeW` `DRIVE_FIXED` and `DRIVE_RAMDISK` are local; everything else, and every UNC path, is shared. A root that does not exist yet is judged by its nearest existing parent. One known gap: overlayfs is always local, but a rootless container can put an overlayfs upper directory on NFS, Lustre or FUSE, and hipDNN cannot see the filesystem underneath. Such a container sets `HIPDNN_CACHE_DIR` to a node-local path.
+- **L1 on shared storage.** L1 must be writable and node-local unless its store is `shared_write_safe`. If the root (`HIPDNN_CACHE_DIR` or the default) is shared, the core puts L1 in a per-user node-local directory and uses the original root as an L2 source, after those in `HIPDNN_CACHE_L2` (§11.2), and as the default publish target (§8.6). The directory is `${TMPDIR:-/tmp}/hipdnn-<uid>` (`%TEMP%\hipdnn` on Windows), created on first write with mode 0700 so another user's processes do not mix into it. Because it sits in a world-writable directory under a predictable name, it is used only if it is owned by the effective user and not writable by group or others, checked on a handle opened with `O_NOFOLLOW`; otherwise, or if the path is a symlink, not a directory or itself on shared storage, the process runs L0 only, with a warning. Without that check, another local user could create the directory first and plant code objects in it for a user who never chose a shared location. `HIPDNN_CACHE_SHARED_L1=1` keeps a shared root as L1, with a warning; per-entry rename keeps C1 and C2 there, but `merge` is no longer atomic (§8.5), processes do not prune it (§8.8), and nothing bounds the metadata load (a compiler cache in a DVS-mounted NFS home has hung large multi-node jobs).
+- **Node-local scratch.** Relocation uses `TMPDIR`, else `/tmp`. Where `/tmp` is RAM-backed, L1 gets the 256 MiB cap (§8.7). A cluster whose node-local disk is under another path, such as a scheduler's job directory, points `TMPDIR` at it, or sets `HIPDNN_CACHE_DIR` to it, which is local and so is not relocated at all. hipDNN does not read scheduler-specific variables; their names differ from site to site.
 - Every L2 store must be `shared_read_safe`. The core rejects one that is not, and logs it.
 - Tier placement is logged once at info level, and every fallback once at warning level (§12). The info call (§11.2) returns the result. comgr and MIOpen fall back silently today.
 
@@ -483,14 +517,14 @@ The parts of this design that exist mainly for shared storage are contract rules
 What protects a cache from accidents:
 
 - **Verified entries.** Every read checks the full key and checksum (§8.2), so corruption, truncation, collisions and entries from another key, toolchain or GPU are misses. The checksum is not authentication, and the design does not need it to be.
-- **Per-user locations.** Default roots and relocated directories are per user and created with mode 0700, so two users' processes never write into one directory by accident or trip over each other's permissions. hipDNN does not check or repair the owner or mode of an existing directory. An explicit `HIPDNN_CACHE_DIR` may be a symlink; the relocated directory in §9.2 may not.
+- **Per-user locations.** Default roots and relocated directories are per user and created with mode 0700, so two users' processes never write into one directory by accident or trip over each other's permissions. hipDNN checks the owner and mode of the relocated directory (§9.2), because hipDNN chose it in a shared location without the user asking; it does not check or repair a directory the user named. An explicit `HIPDNN_CACHE_DIR` may be a symlink; the relocated directory may not.
 - **Records.** Selection, kernel benchmark, tuning and heuristic records are checked on read by the consumer (the engine must support the configuration), so a stale or foreign record costs performance, not correctness. Every record namespace must do this check; plugin namespaces that cannot are memory-only.
 - **Secure execution.** A setuid or otherwise secure-execution process reads cache variables with `getSecureEnv`, so the invoking user's environment cannot choose what a privileged process loads. The default root is derived from `HOME`, which is read with plain `getEnv`, so under secure execution it counts as environment-named too. Code namespaces then use no L1 and no environment-named or `HOME`-derived L2; only administrator-set and shipped sources are read.
-- **Not in this design.** Ownership and permission checks on cache directories, and package signatures.
+- **Not in this design.** Ownership and permission checks on directories the user names, and package signatures.
 
 ## 10. Interaction with comgr and MIOpen caches
 
-Not yet built.
+Hermetic `hip_mlops` kernels and sorted options are on the implementation branches (§13 step 3). The start-up checks of comgr's and MIOpen's cache settings are not built.
 
 ### 10.1 comgr
 
@@ -501,11 +535,13 @@ hipRTC compiles through comgr, and comgr's cache works well when enabled: on tod
 - Its key includes the order of `-D` options. hipDNN builds them from an `unordered_map` (`compilation/KernelCompileOptions.hpp`), so hipDNN must sort them.
 - By default the compile uses the host's C++ standard library headers. `AMD_COMGR_USE_EMBEDDED_LIBCXX=force` on its own does not change that; only `force` together with `-nostdinc++` uses comgr's embedded libc++ (Appendix A). The environment variable is process-wide, so hipDNN does not set it.
 
-**Hermetic kernels.** Runtime-compiled plugin kernels do not include host standard headers. They compile with `-nostdinc -nostdinc++` and an in-tree header that supplies the few traits and integer types they use; about ten lines of freestanding traits gave a byte-identical `RMSNormFwd.cpp` code object and identical `ResampleFwd.cpp` instructions. The code-object key then needs no standard library identity, shipped entries hit on any host with the same target ID and toolchain, and the JIT failures caused by host headers (ALMIOPEN-3443) go away. A lint rejects standard includes in kernel sources, and CI builds them against `#error` stubs. A kernel that cannot be made hermetic is cached memory-only (L0).
+**Hermetic kernels.** Runtime-compiled plugin kernels do not include host standard headers. They compile with `-nostdinc -nostdinc++` and take the few integer types and traits they use from embedded headers; about ten lines of freestanding traits gave a byte-identical `RMSNormFwd.cpp` code object and identical `ResampleFwd.cpp` instructions. The code-object key then needs no standard library identity, shipped entries hit on any host with the same target ID and toolchain, and the JIT failures caused by host headers (ALMIOPEN-3443) go away. For `hip_mlops` the headers are `FixedWidthTypes.hpp` and `TypeTraits.hpp`, already on `develop`; with these flags their `__has_include(<cstdint>)` branch is never taken. A provider unit test fails if any embedded kernel or header includes a standard header hipRTC would read, or names `std`. A kernel that cannot be made hermetic is cached memory-only (L0).
 
 With a hipDNN code-object namespace, a hit skips hipRTC entirely, so comgr's cache only matters on a miss.
 
-**What hipDNN does about comgr's cache.** It documents and checks; it does not steer. §10 documents each external cache's variables and defaults, with a cluster recipe: set before the process starts, comgr's cache off or node-local on a filesystem other than L1's, MIOpen's caches node-local, one hipBLASLt tuning file per rank. At start-up hipDNN reads those variables and comgr's computed default, runs the §9.2 check on each path, and warns once per path on shared storage. It does not set them, because the HIP runtime can fix comgr's directory before hipDNN runs. The two comgr defects found while measuring (an injected `ENOSPC` that ended the process, and a 4-byte payload change served as a hit) are filed against comgr, with a request for a per-compile cache bypass.
+**Code-object bytes depend on the install prefix.** comgr's link step writes a `DT_RUNPATH` holding the absolute path of the compiler's own libraries into every code object, and `-fno-rtlib-add-rpath` passed to hipRTC does not remove it. The same toolchain installed under two prefixes therefore gives code objects with identical `.text` and `.note` but different bytes, shifted section offsets included; reproduced with one nightly wheel installed into two virtual environments. The key does not name the prefix, which is correct: either object runs. What breaks is every check that compares bytes, and only across prefixes: verification mode (§12) reports a mismatch, publish reports a conflict (§8.6), and shipped-entry CI (§16.2) fails unless it builds and tests under one prefix. Shipped entries are built under the release's canonical prefix. hipDNN does not compare ELF sections itself, because that would make the backend parse code objects, and the check would then hide a real difference in a section it skipped. The `DT_RUNPATH` is to be reported to comgr with the defects below; until it is fixed, these byte checks hold within one prefix. A path embedded in the code object also leaks the publisher's install location into a shared cache.
+
+**What hipDNN does about comgr's cache.** It documents and checks; it does not steer. §10 documents each external cache's variables and defaults, with a cluster recipe: set before the process starts, comgr's cache off or node-local on a filesystem other than L1's, MIOpen's caches node-local, one hipBLASLt tuning file per rank. At start-up hipDNN reads those variables and comgr's computed default, runs the §9.2 check on each path, and warns once per path on shared storage. It does not set them, because the HIP runtime can fix comgr's directory before hipDNN runs. The two comgr defects found while measuring (an injected `ENOSPC` that ended the process, and a 4-byte payload change served as a hit) are to be filed against comgr, with a request for a per-compile cache bypass; none is filed yet.
 
 ### 10.2 MIOpen
 
@@ -513,21 +549,29 @@ MIOpen keeps its own kernel cache, find-db and perf-db, configured only through 
 
 ## 11. Public API
 
-Not yet built. Names in this section are proposals.
+§11.3 and part of §11.2 are on the implementation branches (§13); §11.1 is not built. Names in this section are proposals.
 
 ### 11.1 cuDNN parity
 
 | cuDNN | hipDNN |
 |---|---|
 | `graph.set_dynamic_shape_enabled(bool)` | Native frontend and Python; backend handles `HIPDNN_ATTR_OPERATIONGRAPH_IS_DYNAMIC_SHAPE_ENABLED`; the shim forwards instead of ignoring |
-| `cudnn_frontend::KernelCache` with `build()`, `to_json()`, `from_json()`, `revision()`, `size()` | `hipdnn_frontend::KernelCache` with the same members and semantics; internally synchronized |
+| `cudnn_frontend::KernelCache` with `build()`, `to_json()`, `from_json()`, `revision()`, `size()` | `hipdnn_frontend::KernelCache` with the same members and semantics; internally synchronized. `revision()`, `size()` and the internal lock arrived after cudnn-frontend 1.24 (cuDNN 9.27); the native frontend targets that surface, and the shim exposes them when its pinned frontend version does. |
 | `graph.set_kernel_cache(cache)` | Native frontend and Python; the shim forwards |
-| `CUDNN_BACKEND_KERNEL_CACHE_DESCRIPTOR` with `OPERATION_GRAPH`, `IS_ENGINECFG_KERNEL_CACHED`, `JSON_REPRESENTATION`, `REVISION`, `ENTRY_COUNT` | `HIPDNN_BACKEND_KERNEL_CACHE_DESCRIPTOR` with `HIPDNN_ATTR_KERNEL_CACHE_*` equivalents (1100 exists; the rest are new) |
+| `CUDNN_BACKEND_KERNEL_CACHE_DESCRIPTOR` with `OPERATION_GRAPH`, `IS_ENGINECFG_KERNEL_CACHED`, `JSON_REPRESENTATION`, `REVISION`, `ENTRY_COUNT` | `HIPDNN_BACKEND_KERNEL_CACHE_DESCRIPTOR` with `HIPDNN_ATTR_KERNEL_CACHE_*` equivalents: `IS_ENGINECFG_KERNEL_CACHED` is 1100 (exists); the four new ones take 1101-1104. cuDNN numbers them 2400-2404, which in hipDNN are already RMSNorm attributes, so these numbers differ from cuDNN's on purpose, as 1100 already does. |
 | `CUDNN_ATTR_EXECUTION_PLAN_KERNEL_CACHE` | `HIPDNN_ATTR_EXECUTION_PLAN_KERNEL_CACHE` (306, exists) |
 | Default kernel cache: one per device, in memory, LRU | Same, as the `kernel-cache` namespace's L0. A graph with no `KernelCache` set uses it, as in cudnn-frontend 1.24, which the shim pins. |
-| `CUDNN_ENABLE_DEFAULT_KERNEL_CACHE`, `CUDNN_KERNEL_CACHE_SIZE_MB` | `HIPDNN_ENABLE_DEFAULT_KERNEL_CACHE`, `HIPDNN_KERNEL_CACHE_SIZE_MB`, with the same values and defaults |
+| `CUDNN_ENABLE_DEFAULT_KERNEL_CACHE`, `CUDNN_KERNEL_CACHE_SIZE_MB` | `HIPDNN_ENABLE_DEFAULT_KERNEL_CACHE`, `HIPDNN_KERNEL_CACHE_SIZE_MB`, with the same values and defaults. The shim also reads the `CUDNN_*` names; where both are set, `HIPDNN_*` wins. |
 
 The serialized form behind `JSON_REPRESENTATION` is hipDNN's own; cuDNN does not specify its contents. It carries version, target and compiler stamps, and entries that do not match are dropped on load.
+
+Attribute semantics that differ from the usual get and set, kept as cuDNN defines them:
+
+- `IS_ENGINECFG_KERNEL_CACHED` takes the engine config descriptor as a constant input through the array argument (`HIPDNN_TYPE_BACKEND_DESCRIPTOR`) and answers in the element count: 0 if not cached, greater than 0 if cached.
+- `JSON_REPRESENTATION` returns `HIPDNN_STATUS_BAD_PARAM_SIZE_INSUFFICIENT` with the updated element count if the cache grew between the size query and the read.
+- Setting a kernel cache on a graph whose dynamic shapes are off is refused, as cudnn-frontend refuses it with `GRAPH_NOT_SUPPORTED`.
+
+**Override shapes.** RFC 0008 kept `IS_DYNAMIC_SHAPE_ENABLED` (603) and `IS_OVERRIDE_SHAPE_ENABLED_EXT` (609) separate, and they stay independent; both may be set. The kernel cache is consulted at plan build, never at execute, so shapes overridden at execute never look it up: the plan runs the code it was built with, which its engine declared able to run them.
 
 **Persistence.** Both the default kernel cache and application-owned `KernelCache` objects are memory-only, as in cuDNN. cuDNN leaves their persistence to the application through JSON, and §11.1 promises the same semantics (R12). Code bytes still persist across processes when the engine also writes them to `plugins/<name>/code`, which is keyed on every compiled-in value and so is safe to share; the `kernel-cache` entry then holds a reference to that code entry.
 
@@ -537,29 +581,35 @@ Without dynamic shapes, cuDNN's default cache still caches some operations whose
 
 ### 11.2 hipDNN extensions
 
+"Exists" means on `develop`, "Branches" on the implementation branches (§13), "New" not built.
+
 | Control | Purpose | State |
 |---|---|---|
 | `HIPDNN_CACHE_DIR` | L1 root for the file store; becomes an L2 source if shared (§9.2) | Exists |
 | `HIPDNN_DISABLE_CACHE` | All persistence off; ranks above every other control | Exists |
-| `HIPDNN_CACHE_L2` | L2 sources, a `;`-separated list of store URLs in lookup order. A bare path means `file://`. Later stores add schemes, for example `postgresql://` (§8.3). | New |
-| `<install prefix>/etc/hipdnn/cache-l2.conf` | Site L2 sources, one URL per line, set by an administrator for every user of the installation | New |
-| `<install prefix>/share/hipdnn/cache/` | Entries shipped with ROCm (R15) | New |
-| `HIPDNN_CACHE_L2_DEFAULTS=0` | Do not read the site and shipped sources | New |
-| L2 lookup order | 1. `HIPDNN_CACHE_L2`, in list order. 2. The user's relocated root (§9.2). 3. Site sources from `cache-l2.conf`, in file order. 4. Shipped entries. The runtime writer targets the first writable source in 1, else 2 (§8.6). | – |
-| `HIPDNN_CACHE_STALE_SELECTION` | `use` (default) uses stale selection records; `reject` treats them as misses, as `develop` does today (§7.4) | New |
-| `HIPDNN_CACHE_L2_WRITER` | Runtime writer mode: `off` (default), `this-process`, `all` (§8.6) | New |
-| `HIPDNN_CACHE_MAX_SIZE`, `HIPDNN_CACHE_MAX_ENTRIES` | L1 caps (§8.7) | New |
-| `HIPDNN_CACHE_NAMESPACES` | Per-namespace mode, for example `selection=memory;plugins/*/code=local`. Modes: `off`, `memory` (L0), `local` (L0 and L1), `full` (default, all tiers). | New |
+| `HIPDNN_CACHE_L2` | L2 sources, a `;`-separated list of store URLs in lookup order. A bare path means `file://`; `postgresql://` selects the PostgreSQL store, and other schemes go to cache-store plugins (§8.3). | Branches |
+| `HIPDNN_CACHE_STORE_URL` | A store URL that replaces the node-local file store as L1, for example a PostgreSQL store every process writes (§8.3) | Branches |
+| `HIPDNN_CACHE_PLUGIN_DIR` | Directory of cache-store plugins (§8.3); ignored under secure execution | New |
+| `<install prefix>/etc/hipdnn/cache-l2.conf`, then `/etc/hipdnn/cache-l2.conf` | Site L2 sources, one URL per line, set by an administrator for every user of the installation. The install's own file is in the branches. A pip wheel's prefix is inside each virtual environment, which an administrator cannot configure host-wide, so the system-wide file is read after it. On Windows the system-wide file is `%ProgramData%\hipdnn\cache-l2.conf`, read only if the file and its directory are writable by administrators alone, because `%ProgramData%` is writable by users and a planted file there could name a source that serves code. | Branches, New |
+| `<install prefix>/share/hipdnn/cache/<arch>/` | Entries shipped with ROCm (R15), one directory per base architecture of each visible device, so TheRock can split them into the per-architecture device packages (`rocm-sdk-device-<gfx>`) instead of the target-neutral library package | Branches |
+| `HIPDNN_CACHE_L2_DEFAULTS=0` | Do not read the site and shipped sources | Branches |
+| L2 lookup order | 1. `HIPDNN_CACHE_L2`, in list order. 2. The user's relocated root (§9.2). 3. Site sources: the install's `cache-l2.conf`, then the system-wide one, each in file order. 4. Shipped entries. The runtime writer targets the first writable source in 1, else 2 (§8.6). | Branches |
+| `HIPDNN_CACHE_STALE_SELECTION` | `use` (default) uses stale selection records; `reject` treats them as misses (§7.4) | New |
+| `HIPDNN_CACHE_L2_WRITER` | Runtime writer mode: `off` (default), `this-process`, `all` (§8.6) | Branches |
+| `HIPDNN_CACHE_MAX_SIZE`, `HIPDNN_CACHE_MAX_ENTRIES` | L1 caps (§8.7) | Branches |
+| `HIPDNN_CACHE_NAMESPACES` | Per-namespace mode, for example `selection=memory;plugins/*/code=local`. Modes: `off`, `memory` (L0), `local` (L0 and L1), `full` (default, all tiers). Local-only namespaces never go above `local` (§8.5). | Branches |
 | `HIPDNN_DISABLE_EXACT_ENGINE_CACHE` | Same as `selection=off`, and wins over `HIPDNN_CACHE_NAMESPACES`. Today it gates only autotune rankings; because `selection` also holds model results, it now turns their caching off too. | Exists |
-| `HIPDNN_CACHE_SHARED_L1` | Keep a shared root as L1 (§9.2) | New |
-| `HIPDNN_CACHE_TRACE`, `HIPDNN_CACHE_VERIFY`, `HIPDNN_CACHE_SALT` | Trace, verification mode, key salt (§12) | New |
+| `HIPDNN_CACHE_SHARED_L1` | Keep a shared root as L1 (§9.2) | Branches |
+| `HIPDNN_CACHE_TRACE`, `HIPDNN_CACHE_VERIFY`, `HIPDNN_CACHE_SALT` | Trace, verification mode, key salt (§12) | Branches |
 | `hipdnnBackendSetCacheConfig_ext` | Process-wide call with the same settings as the variables: root, L2 sources, caps, namespace modes, writer mode (ALMIOPEN-2465). A set environment variable wins over the call. | New |
 | `hipdnnBackendSetCacheL2Writer_ext` | Names this process as the runtime writer (§8.6) | New |
-| Maintenance calls: `hipdnnBackendCacheInfo_ext`, `…Clear_ext`, `…Publish_ext`, `…Merge_ext`, `…Export_ext`, `…Import_ext`, `…Prewarm_ext`, `…Prune_ext` | Info: every cache location with usage, covering hipDNN's tiers and their placement and comgr's, MIOpen's and hipBLASLt's caches. Clear: the user's L1 on this node; L0 ends with the process. Publish: this process's L1 or a named store into an L2. Merge, export, import, prewarm and prune: §8.6 and §8.7. Each takes stores by URL and reports what it did. | New |
+| Maintenance calls: `hipdnnBackendCacheInfo_ext`, `…Clear_ext`, `…Publish_ext`, `…Merge_ext`, `…Export_ext`, `…Import_ext`, `…Prewarm_ext`, `…Prune_ext` | Info: every cache location with usage, covering hipDNN's tiers and their placement, stale selection uses (§7.4), and comgr's, MIOpen's and hipBLASLt's caches. Clear: the user's L1 on this node; L0 ends with the process. Publish: this process's L1 or a named store into an L2. Merge, export, import, prewarm and prune: §8.6 and §8.7. Each takes stores by URL and reports what it did, with store URLs redacted. | Branches: publish, merge, export, import, prewarm, prune. New: info, clear |
 | `hipdnn.cache` Python module | `configure`, `set_l2_writer` and every maintenance call | New |
 | `hipdnn-cache` command line | A convenience front end over the maintenance calls, one subcommand each. It holds no cache logic of its own; anything it does, an application can do through the API. | New, optional |
 
 **One implementation, several front ends.** The maintenance calls are the supported interface, and the only code that implements these operations. The Python module and the command line are thin wrappers that parse arguments, call the API and print the result, so a framework, a job script and an administrator get the same behaviour. The command line is a convenience: a site that does not install it loses nothing it cannot do through the API or Python.
+
+**Evolving the C structs.** Every public C struct in this section starts with `structSize`, set by the caller. A call refuses a struct smaller than its first version with `HIPDNN_STATUS_BAD_PARAM` and reads or writes only the fields that fit, so fields are appended without an ABI break. `hipdnnCacheReport_ext_t`, the report of the maintenance calls, does this on the branches; the config struct of `hipdnnBackendSetCacheConfig_ext` follows the same rule. The info call returns nested, variable-length data (one record per location), so it fills a caller's byte buffer with the size query that other hipDNN calls use, rather than a C struct. Serialized FlatBuffers for every payload were considered; plain structs with `structSize` cover the flat cases with less machinery. No public cache API is needed for §13 steps 1-3: the info and clear calls ship with the other maintenance calls in step 8.
 
 **Configuration scope.** Configuration is process-wide; there is no per-handle setting, because neither ALMIOPEN-2465 nor ALMIOPEN-1870 asks for one and handles have no attributes for it. Environment variables rank above the API, and `HIPDNN_DISABLE_CACHE` above everything. The configuration is resolved on each lookup, as `cacheRoot()` is today, so test helpers that change the root keep working; resolving creates nothing. L0 is keyed by store identity, so a root change in the process never serves entries from the old root. Each root is probed and its placement logged once.
 
@@ -567,53 +617,71 @@ Without dynamic shapes, cuDNN's default cache still caches some operations whose
 
 ### 11.3 Plugin callback set
 
-A plugin that wants the cache exports `hipdnnPluginSetCacheCallbacks(const hipdnnPluginCacheCallbacks_t*)`. A plugin that does not export it, or a backend that does not call it, leaves plugin caching off; neither is an error. Function names are proposals; the semantics below are the contract.
+A plugin that wants the cache exports `hipdnnPluginSetCacheCallbacks(const hipdnnPluginCacheCallbacks_t*)` (engine plugin API 1.8.0, `PluginCacheApi.h`). A plugin that does not export it, or a backend that does not call it, leaves plugin caching off; neither is an error. The plugin SDK wraps the table in `PluginCache.hpp`: `get` returns a move-only entry that releases its buffer exactly once, and `get` and `put` never throw and miss when no table is installed.
 
 | Item | Contract |
 |---|---|
-| Struct | Starts with its size and a version. New members are appended; the backend fills only what the plugin's version knows. |
-| `get` | Takes a scope, a namespace suffix, a schema version and key bytes. Returns hit, miss or error. On a hit, the backend hands over a backend-owned buffer with the complete value of one earlier `put` (C1), which the plugin returns with `release`. No size query and no truncation. |
-| `put` | Takes the same arguments plus value bytes and flags: immutable or replaceable, pinned, negative, and `if_absent`. `if_absent` keeps an existing entry, atomically on every store (C2), which is today's fresh-miss rule for winners. Otherwise last writer wins, the same rule publish applies to plugin namespaces (§8.6). |
-| `remove` | Removes the entry from L0 and L1 |
-| Scope | An opaque handle. The backend passes a process scope at load. Engine API calls that build a plan receive the plan's scope through a new optional export, called before build, so a plan's `KernelCache` reaches the engine. A plugin without that export uses the process scope. |
-| Namespaces | The backend prefixes `plugins/<plugin name>/`. The name is sanitized as for paths; a second plugin with the same name gets no callbacks, and that is logged. Suffixes allow lower-case letters, digits, `_`, `-` and `/`, never `..`. |
+| Struct | `struct_size` first, then `version`, `user_data` (passed back unchanged to every callback) and `process_scope`, then the function pointers. New members are appended; the plugin reads only what `struct_size` covers. |
+| `get` | Takes a scope, a namespace suffix, a schema version and key bytes. Returns `HIT`, `HIT_NEGATIVE`, `MISS` or `ERROR`. A negative entry has its own status, so it is never mistaken for an empty value. On a hit, the backend hands over a pointer to its own buffer, a size and a `release_context`: the complete value of one earlier `put` (C1), with no copy, no size query and no truncation. The plugin passes the context to `release` exactly once. |
+| `release` | `release(user_data, release_context)` returns the buffer. A null context is allowed and does nothing. |
+| `put` | Takes the same arguments plus value bytes and flags: `NEGATIVE` and `IF_ABSENT`. `IF_ABSENT` keeps an existing entry, atomically on every store (C2), which is today's fresh-miss rule for winners. Otherwise last writer wins, the same rule publish applies to plugin namespaces (§8.6). The suffix `code` is the write-once code namespace, whose keys the backend wraps (§7.3); other suffixes are replaceable records. |
+| `remove` | Not in version 1; appended when a consumer needs it |
+| Scope | An opaque handle. Version 1 passes only the process scope. A plan's scope, which lets a plan's `KernelCache` reach the engine (§11.1, step 7), arrives as a parameter of an optional create-execution-context entry point, in the style of `hipdnnEnginePluginExecuteOpGraphWithOverrides`. It is not a separate call made before build, which would leave state between calls and could leak a scope across an error or between concurrent builds. A plugin without that entry point uses the process scope. |
+| Namespaces | The backend prefixes `plugins/<plugin name>/`. The name is sanitized as for paths. The name registry lives in the engine plugin manager: a second plugin with the same name gets no table, and that is logged; unloading a plugin removes its name, so a plugin reloaded under eager unloading gets its table again. Suffixes allow lower-case letters, digits, `_`, `-` and `/`, never `..`. |
+| Lifetime | The table and its per-plugin context are never freed, and the cache itself is never destroyed, so a plugin that calls its table during process exit, or after a `dlclose` that did not unmap it, never reaches freed memory. Once process exit has begun, or after the plugin's manager cleared its plugins, every `get` misses and every `put` is dropped. Reloading the same plugin build revives its context, so load and unload cycles do not grow memory. |
 | Threading | Every callback is thread-safe and may be called from any thread. The backend never calls into the plugin from inside a callback. |
-| Compile once | Within a process, the plugin makes sure one thread compiles a given key; plugin_sdk provides a single-flight helper. Across processes, each cold process compiles. |
-| Engine attributes | Two new optional engine attributes: a revision ID per engine (for example a hash of the engine's source files), used as the engine revision (§7.1); and a flag that the engine's code is shape- and layout-generic, which allows the shape-free `kernel-cache` key (§7.3). |
+| Compile once | Within a process, the plugin makes sure one thread compiles a given key. Across processes, each cold process compiles (§8.5). |
+| Secure execution | Code stays in memory (§9.3): a `code` entry is never written to L1. |
 
-The callback set is part of the plugin contract. Because a v1 plugin keeps loading until the next engine API major version (RFC 0005 §4.6.4), scope, `if_absent` and the backend-owned buffer ship in the first version, so the backend never needs a second path for older plugins.
+**Engine revisions.** `hipdnnEnginePluginGetEngineRevisions(engine_id, &selector_revision, &codegen_revision)` is an optional export, read once per engine when the plugin loads, the way `hipdnnEnginePluginGetEngineName` is; §7.1 defines the two strings. The SDK generates it from an optional container hook. An unknown engine ID returns `NOT_APPLICABLE`, and a plugin or engine that reports nothing falls back to the plugin library's build ID (§7.1). A second new engine attribute, a flag that the engine's code is shape- and layout-generic, allows the shape-free `kernel-cache` key (§7.3); it comes with step 7.
+
+The callback set is part of the plugin contract. Because a v1 plugin keeps loading until the next engine API major version (RFC 0005 §4.6.4), the scope parameter, `IF_ABSENT`, the negative status and the backend-owned buffer with its release context ship in the first version, so the backend never needs a second path for older plugins.
 
 ## 12. Failure handling and observability
 
-Not yet built.
+Counters, the trace switch, verification mode and the key salt are on the implementation branches (§13); the other items are not built.
 
 - Every failure is a miss: a missing or unwritable store, a full disk, a permission error, a store error, a corrupt, truncated or foreign entry, a format or schema version mismatch. Nothing in the cache path throws to the caller.
-- Each kind of failure is logged once per process per tier, with the path and the reason.
+- Each kind of failure is logged once per process per tier, with the path and the reason. A store URL is logged and returned with its password redacted, in logs, the info call and maintenance reports.
 - Tier placement is logged once at info level; a fallback from §9.2 at warning level.
-- Per-namespace counters for hits, misses, writes, evictions and failures, for logs and tests, plus stale selection uses and hits per origin (§7.4). NVIDIA's frontend compiled-plan cache exposes a similar `stats()`.
+- Per-namespace counters for hits, misses, writes, evictions and failures, for logs and tests, plus stale selection uses and hits per origin (§7.4). The info call (§11.2) returns them, so stale uses are visible without logging, which is off by default. NVIDIA's frontend compiled-plan cache exposes a similar `stats()`.
 - A trace switch that logs every hit, miss and write with namespace and digest.
 - On a miss, a debug log lists the hash of each key component, so logs from two processes show which component differed (PyTorch Inductor's `debug_lines`).
 - A counter of compiles and benchmarks that bypassed the cache, so a consumer that never reaches it is visible. llama.cpp's flash-attention kernels bypassed its cache and paid 2–4 s on every launch.
-- A verification mode for CI: compute the value anyway and compare it with the cached entry. A difference means the key is incomplete. JAX and MIGraphX both have one.
+- A verification mode for CI: compute the value anyway and compare it with the cached entry. A difference means the key is incomplete. JAX and MIGraphX both have one. For code objects the comparison holds within one install prefix (§10.1).
 - A user key salt mixed into every key, to separate caches without changing directories.
 - A per-namespace minimum cost below which entries are not persisted, so cheap results do not fill the cap.
 
 ## 13. Migration
 
-Not yet built. JIT-compiled code objects come first (§1); every other consumer follows. Order:
+JIT-compiled code objects come first (§1); every other consumer follows. Order:
 
-1. Cache core, entry framing, SHA-256 in data_sdk, store interface, contract suite with an in-memory reference store, the per-entry file store, placement and the secure-execution rule (§9.2, §9.3), the key builders including canonical graph bytes and engine and library revisions, and the info and clear calls with their Python and command-line front ends. Alongside: a census of entry counts and sizes (`hip_mlops` over one model, an autotune sweep, the ingestor graph with the most candidates) that checks the §8.7 defaults.
-2. Plugin callback set (§11.3), including the per-engine revision attribute, which hipDNN's in-tree plugins report from a hash of each engine's source files.
+1. Cache core, entry framing, SHA-256 in data_sdk, store interface, contract suite with an in-memory reference store, the per-entry file store, placement and the secure-execution rule (§9.2, §9.3), and the key builders including canonical graph bytes and the compiler fingerprint. Alongside: a census of entry counts and sizes (`hip_mlops` over one model, an autotune sweep, the ingestor graph with the most candidates) that checks the §8.7 defaults. The info and clear calls moved to step 8, so steps 1-3 add no public cache API.
+2. Plugin callback set (§11.3) and the engine-revisions export (§7.1), which hipDNN's in-tree plugins implement. The MIOpen and hipBLASLt providers implement the export with their delegated library's identity before step 4 needs it.
 3. `hip_mlops` code objects in `plugins/<name>/code`, with hermetic kernels (§10.1) and sorted options. This is the first consumer, and it works on a node-local disk with nothing from step 8.
-4. Selection records: autotune rankings and heuristic model results in one `selection` namespace (§7.4). Backend-internal, so no plugin ABI is needed. The device key changes to `DeviceKey`.
-5. Ingestor winners move onto the callback set, as one record per graph, device, engine, engine revision and model. `WinnerCacheFile.hpp` and `LineStore.hpp` are removed once no consumer uses them.
+4. Selection records: autotune rankings and heuristic model results in one `selection` namespace (§7.4), with per-candidate provenance, the extended write call, and the union merge for distributed tuning. Backend-internal apart from that write call, so no plugin ABI is needed. The device key changes to `DeviceKey`.
+5. Ingestor winners move onto the callback set, as one record per graph, device, engine, engine revisions and model. `WinnerCacheFile.hpp` and `LineStore.hpp` are removed once no consumer uses them.
 6. `HIPDNN_HEUR_CONFIG_PATH`: default location under the cache root (ALMIOPEN-2465).
-7. cuDNN kernel-cache API, with dynamic shapes and the exact-shape key (§7.3). Its first real consumers are RFC 0023 engines, the next JIT-compiled code after `hip_mlops`.
-8. L2 sources, the remaining maintenance calls (publish, merge, export, import, prewarm, prune) and their front ends, the runtime writer, site and shipped sources, and the CI check on shipped entries (§16.2). Steps 2-7 do not wait for it; until then, sharing stays within a node.
+7. cuDNN kernel-cache API, with dynamic shapes, the exact-shape key (§7.3) and the plan scope (§11.3). Its first real consumers are RFC 0023 engines, the next JIT-compiled code after `hip_mlops`.
+8. L2 sources, the maintenance calls (info, clear, publish, merge, export, import, prewarm, prune) and their front ends, the runtime writer, site and shipped sources, and the CI check on shipped entries (§16.2). The cache-store plugin ABI (§8.3) lands with or after this step. Steps 2-7 do not wait for it; until then, sharing stays within a node.
 
 Dependencies: every step needs step 1. Steps 3, 5 and 7 need step 2. Steps 4 and 6 need only step 1 and can run alongside steps 2 and 3.
 
 A networked store (§8.3) can follow at any point after step 1, behind its CMake option, with no change to steps 2-8.
+
+**Implementation status.** A stack of branches, each built on the one before it, from `develop` at `34648e979ba`. None is merged or has a PR yet; each is meant to become one PR on the one before it. Every branch builds and passes its tests on its own.
+
+| Branch (`users/brockhargreaves-amd/hipdnn-unified-cache-…`) | Tip | Covers |
+|---|---|---|
+| `foundations` | `7fa52cc` | Step 1: SHA-256 in data_sdk, entry framing, key builder |
+| `core` | `be878c0` | Step 1: core, L0, file store L1, placement, limits, counters, trace, verification, salt, secure execution |
+| `keys` | `fd28dc3` | Step 1: compiler fingerprint, canonical graph bytes, library build-ID fallback |
+| `plugin-callbacks` | `0051835` | Step 2: callback set, bridge to the core, engine-revisions export |
+| `hip-mlops-jit` | `42aef91` | Step 3: `hip_mlops` code objects through the cache, hermetic compiles, sorted options; hip-kernel-provider engine revisions |
+| `postgres-store` | `bd6d25a` | PostgreSQL store and the C9 back-off (§8.3) |
+| `l2` | `ee4f391` | Step 8 in part: L2 sources, runtime writer, six maintenance calls, per-arch shipped entries, local-only namespaces, multi-node tests (§16.5) |
+
+Decided above but not yet on the branches: flushing only pinned and shared writes (§8.8), no runtime prune of a shared L1 (§8.8), extended-length Windows paths (§8.8), local-only namespaces in memory under `HIPDNN_CACHE_STORE_URL` (§8.5), the system-wide site file (§11.2), the info and clear calls, the configuration and writer calls, the Python module and command line, the cache-store plugin ABI, and steps 4-7.
 
 Old `autotune-rankings/` and `ingestor-winners/` directories are not migrated; their entries are already invalidated by every rebuild (§3.1). Documentation tells users they can delete them.
 
@@ -649,27 +717,32 @@ Old `autotune-rankings/` and `ingestor-winners/` directories are not migrated; t
 | Ranks compute different keys for the same work and hang | JAX [#40940](https://github.com/jax-ml/jax/issues/40940) | Node-varying attributes excluded from keys (§7.1) |
 | Remote-filesystem check treats unknown types as local | LLVM `sys::fs::is_local`: DVS mounts read as local before [llvm/llvm-project#242009](https://github.com/llvm/llvm-project/pull/242009) | hipDNN's own allowlist; unknown types are shared (§9.2) |
 | Timings and selected solution stored apart and out of step | Review comment on MIOpen's separate timing and selection caches | One selection record holds both (§7.4) |
-| Cached choice kept after its engine changed | MIOpen find-db across library upgrades; review comment on obsolescence | Engine revision in the record; a changed engine is a miss, a changed engine set marks the record stale (§7.4) |
-| Hot entries evicted first | FIFO by write time | LRU with throttled last-use refresh on L1 hits (§8.7) |
+| Cached choice kept after its engine changed | MIOpen find-db across library upgrades; review comment on obsolescence | Every candidate's revisions in the record. A change to the chosen engine, or an added applicable engine, is a miss; a change to another swept engine marks an autotune record stale; engines that do not apply to the graph are ignored (§7.4) |
+| Hot entries evicted first | FIFO by write time | LRU with throttled last-use refresh on L1 hits, and on L0 hits of entries also in L1 (§8.7) |
+| A directory pre-created in a shared `/tmp` serves another user's code | Review of the relocated root (§9.2) | The relocated root is used only if the effective user owns it and group and others cannot write it, checked without following symlinks (§9.2) |
+| Many processes each overshoot the cap on their own usage estimate | Review of incremental usage tracking | Usage re-read from the store every 1,000 writes or 10 minutes (§8.7) |
+| Node-local metadata copied into a shared tier | Found in the PostgreSQL run: the fingerprint's file-hash memo reached L2 | Local-only namespaces (§8.5) |
 
 ## 15. Risks
 
 - **Plugin ABI.** The callback set becomes part of the plugin contract and needs versioning. Mitigation: optional symbol, versioned struct, absent means disabled.
 - **Metadata cost on parallel filesystems (file store).** Every L2 miss is an `open()` on shared storage. Mitigation: L0 remembers misses for the process; directory sharding; a networked store (§8.3) for sites where this matters.
 - **Code loaded from shared storage.** Code objects run on the GPU, so whoever can write a store can run code in every process that reads it; JAX documents the same for its cache. The design does not defend against that (§9.3): cache locations are per user by default, shared sources are written only by publish or the opt-in runtime writer (§8.6), and whoever can write them is trusted. A site that needs more must restrict write access to its shared sources.
-- **Stale selections hold back new engines.** A stale record is still used (§7.4), so a new, faster engine is not tried until someone re-tunes. This is a change from `develop`, which rejects a ranking that does not cover every live engine. Mitigation: stale uses are counted and logged; `HIPDNN_CACHE_STALE_SELECTION=reject` restores today's behaviour; a new autotune sweep replaces a stale record through the merge rule, and publish carries it to L2.
-- **Plugins without a revision attribute.** Their records fall back to the library build ID, which changes on every commit (§7.1), so they lose all records on every build. Mitigation: hipDNN's in-tree plugins report per-engine revisions from step 2 (§13); out-of-tree plugins can add the attribute.
-- **Dependency approval for a networked store.** A database client library may not be approved for every distribution. Mitigation: the store is built only behind its CMake option (§8.3), and the default build and every consumer work without it.
+- **Stale autotune records hold back a changed engine.** An autotune record whose chosen engine did not change is still used when another swept engine changed (§7.4), so if the changed engine is now faster, it is not tried until someone re-tunes. The case is narrower than in earlier drafts of this RFC: an added applicable engine is a miss, as on `develop`, and model records are never stale. Mitigation: stale uses are counted and returned by the info call; `HIPDNN_CACHE_STALE_SELECTION=reject` makes them misses; a new autotune sweep replaces a stale record through the merge rule, and publish carries it to L2.
+- **Plugins and engines without revisions.** Their records fall back to the plugin library's build ID, which changes on every build (§7.1), so they lose all records on every build. Mitigation: hip-kernel-provider reports revisions for its descriptor engines and ASM SDPA from step 2; the MIOpen and hipBLASLt providers add the export, with their delegated library's identity, before step 4; out-of-tree plugins can add it.
+- **Dependency approval for a networked store.** A database client library may not be approved for every distribution. Mitigation: the store is built only behind its CMake option (§8.3), and the default build and every consumer work without it. As a cache-store plugin (§8.3), it leaves the backend entirely.
+- **Plugin stores are code in the process.** A cache-store plugin can hang, crash or misreport its capabilities, and hipDNN cannot stop it (§8.3). Mitigation: plugins come only from plugin directories that secure execution ignores; the core verifies every entry, so wrong bytes are misses; the contract suite is a precondition for claiming a capability.
+- **Loaded modules are never unloaded.** Modules stay loaded for the life of the process (§11.1), which a plan or captured hipGraph needs, but with one compile per shape (§7.3) a long-lived server that sees many shapes grows GPU and driver memory without bound. This is `develop`'s behaviour today (§3.2). Mitigation, later: a counter of loaded modules and their bytes (§12), and unloading a module once no plan holds it and no captured graph references it.
 - **Windows (file store).** A classic replacing move fails while another process has the file open, even when readers open with delete sharing. Mitigation: a POSIX-semantics move (Windows 10 1607 and later); where it is not available, a write over an existing immutable entry counts as success and any other write is a logged miss (§8.8); covered by tests.
-- **Shared-tier growth.** L2 is never pruned at runtime. Mitigation: the prune call and documentation.
-- **Multi-node validation needs hardware.** The development machines are single-node. Mitigation: a multi-node NFS and Lustre run before the status moves past `Planned`; MIOpen #1612 used a 4-node NFS cluster.
+- **Shared-tier growth.** L2 is never pruned at runtime (§8.7). Mitigation: the prune call and documentation.
+- **Multi-node validation needs hardware.** Done so far: 4 nodes with 8 processes each, with a file-store L2 on NFS and PostgreSQL in the five cases of §16.5, and 8 nodes with 4 processes each on PostgreSQL with real `hip_mlops` code (§16.5). Still needed before the status moves past `Planned`: Lustre and GPFS. MIOpen #1612 used a 4-node NFS cluster.
 - **Contract gaps.** A store can pass the contract suite and still misbehave on a medium the suite did not cover. Mitigation: run the suite on each supported medium (local disk, NFS, Lustre, Windows) before a store reports `shared_read_safe` or `shared_write_safe` there.
 
 ## 16. Test plan
 
 ### 16.1 Store contract suite
 
-Runs against every store implementation: the in-memory reference store, the file store and every later store, such as a networked store, on each medium the store claims (local disk, NFS, Lustre, Windows, and at least four nodes for `shared_write_safe`).
+Runs against every store implementation: the in-memory reference store, the file store, the PostgreSQL store (when `HIPDNN_TEST_POSTGRES_URL` names a server) and every later store, including cache-store plugins, on each medium the store claims (local disk, NFS, Lustre, Windows, and at least four nodes for `shared_write_safe`).
 
 - **C1:** readers during repeated replacement of the same key see whole values or misses.
 - **C2:** many processes, and many nodes where claimed, writing the same keys; one written value remains and no writer sees an error.
@@ -686,13 +759,14 @@ Runs against every store implementation: the in-memory reference store, the file
 - **Framing:** round trip; truncation; bit flips; wrong format version, key or checksum; a forced digest collision. Every case is a miss, and the entry is removed from a writable store.
 - **Key completeness:** for each namespace, changing each key component one at a time is a miss, and changing only the ordinal (same SKU) is a hit.
 - **Tiers:** an L2 hit is promoted to L1; an entry held only in an extra L2 source is a hit, with no change to consumers or the callback set (R3); an invalid record at one tier falls through to the next; publishing twice changes nothing.
-- **Selection records:** each read rule and merge rule in §7.4, including a changed chosen-engine revision (invalid), a changed library revision or uncovered live engine (stale; a miss with `HIPDNN_CACHE_STALE_SELECTION=reject`), and a model result never replacing a valid autotune result. Many processes on one node racing narrower and wider sweeps through `merge` always leave the widest; on a store without `atomic_merge` the test only requires a valid record.
+- **Selection records:** each row of the §7.4 table for both origins, including a changed chosen-engine selector or codegen revision, a changed or added candidate, a missing model deployed later, a change to an engine that is not applicable (no effect), the stale case (a miss with `HIPDNN_CACHE_STALE_SELECTION=reject`), the stale list with changed candidates removed, and a model result never replacing a valid autotune result. A hit replays the candidates through each frontend filter, so a filtered-out engine is never returned. Many processes on one node racing narrower and wider sweeps through `merge` always leave the widest, and two disjoint partial sweeps combine into one; on a store without `atomic_merge` the test only requires a valid record.
 - **Merge and publish:** divergent `selection` sources merged and published in shuffled orders give the same destination; `all` writer mode is refused on a store without `shared_write_safe` and `atomic_merge`; `if_absent` from many processes leaves the first entry.
-- **Placement:** each filesystem type on the allowlist and a sample of others; a root that does not exist yet; relocation of a shared root to the per-user directory, created 0700; a symlinked or non-directory relocation path gives L0 only with a warning; secure execution ignores environment-named and `HOME`-derived sources.
+- **Placement:** each filesystem type on the allowlist and a sample of others; a root that does not exist yet; relocation of a shared root to the per-user directory, created 0700; a relocation path that is a symlink, not a directory, owned by another user, or writable by group or others gives L0 only with a warning; secure execution ignores environment-named and `HOME`-derived sources.
+- **Local-only namespaces:** never read from or written to L2, and skipped by every maintenance call, including in a process that never registered them.
 - **Fault injection:** a test store that fails each operation in turn; each failure degrades to a miss and logs once.
 - **Eviction:** caps respected; pinned budget respected; a recently hit entry outlives an older unused one.
 - **Verification mode:** CI runs every namespace with verification on (§12); any difference between a cached and a recomputed value fails the run.
-- **Shipped entries:** for each target with shipped entries, CI runs a fixed workload with only the shipped source and fails if a shipped entry misses or differs from a fresh compile.
+- **Shipped entries:** for each target with shipped entries, CI runs a fixed workload with only the shipped source and fails if a shipped entry misses or differs from a fresh compile. The build and the test use the same install prefix (§10.1).
 - **Key hygiene:** the cache root path, pid and ordinal do not change a key; an unclassified option read by a consumer fails.
 
 ### 16.3 Default store
@@ -703,30 +777,64 @@ For the file store: replacement with open readers on Windows, cleanup of abandon
 
 `revision()` increments on insert and not on lookup; `size()`; JSON round trip into a new cache; foreign or stale JSON entries dropped; behaviour of `set_dynamic_shape_enabled` and `set_kernel_cache` compared with cudnn-frontend.
 
+### 16.5 Multi-node results
+
+Two runs on a Slurm cluster, each with PostgreSQL 17 in Docker on the first node and every process starting with an empty node-local L1. Neither is in CI; the driver for the first is `backend/tests/cache/multinode/run_multinode.sh` on the `l2` branch.
+
+**Store behaviour, synthetic entries.** 4 nodes with 8 processes each, in five cases:
+
+| Case | Result |
+|---|---|
+| Entries written on one node are read on every other node | 6,400 L2 writes; 204,800 L2 hits into fresh L1s, then 204,800 L1 hits; no misses or wrong values |
+| All 32 processes write the same write-once keys and merge the same records at once | Every key holds one whole value; every record ends at the widest sweep; no damaged entries and no write or merge failures |
+| PostgreSQL stopped for 15 s while every process keeps writing | Every write stored in L1; slowest call 83 ms against a 3 s limit; 3,680 L2 writes failed during the outage and 687 succeeded after the restart |
+| Each node publishes into an NFS staging directory, one merge writes the NFS L2, read while rewritten | 6,400 entries staged and merged; no misses, damaged or torn reads; 1,919 records read mid-rewrite; a second publish added nothing |
+
+**Real JIT code.** 8 nodes, each with three MI210 (gfx90a), 4 processes per node. Each process ran the nine `hip_mlops` integration bundles of hip-kernel-provider (9,186 tests, 4,525 distinct code objects, 54 MB), with comgr's cache off. All tests passed in every phase.
+
+| Phase | Processes | Compiles | L2 hits | L2 writes | Wall per process (median) |
+|---|---|---|---|---|---|
+| Populate: one process, runtime writer | 1 | 4,525 | 0 | 4,525 | 2,738 s |
+| Fan-out: read PostgreSQL | 32 | 0 | 144,800 | 0 | 823 s |
+| Lockstep: empty PostgreSQL, every process writes at once | 32 | 139,232 | 5,568 | 4,525 | 2,754 s |
+| Outage: fan-out with PostgreSQL stopped for 73 s | 32 | 3,009 | 141,791 | 0 | 854 s |
+
+- A process with a shared tier compiled nothing and finished 3.3× faster than a cold one; the difference, about 32 minutes per process, is JIT compilation. On one MI210 workstation the same sweep took 1,178 s cold and 351 s from L1.
+- PostgreSQL served about 145,000 reads in 15 minutes with no errors, and held the 54 MB of code objects in 29 MB of table and index.
+- The lockstep phase is the limit described in §8.5: 3.8 % of lookups hit, and the store ended with exactly one entry per key, with no conflicts or deadlocks. Writing cost nothing measurable: 2,754 s against 2,738 s for one cold process.
+- During the outage, processes compiled locally and returned to L2 hits after the restart; compiles and hits add up to 32 × 4,525, and the outage cost about 31 s per process.
+- An earlier single-node run against PostgreSQL found the compiler fingerprint's node-local file-hash memo in the shared store, which led to local-only namespaces (§8.5); this run is after that fix.
+
 ## 17. Design decisions
 
-Each question raised in review has a proposed decision, so implementation can start without waiting on an open question. The decisions are not final: any of them can change through review of this RFC or of an implementation PR, and this table is updated when one does. The table keeps the old IDs so earlier comments still map. The census in §13 step 1 checks the §8.7 defaults, and API names are proposals (§11).
+Each question raised in review has a proposed decision, so implementation can start without waiting on an open question. The decisions are not final: any of them can change through review of this RFC or of an implementation PR, and this table is updated when one does. The table keeps the old IDs so earlier comments still map; OQ-19 onward come from the first review round of the PR. The census in §13 step 1 checks the §8.7 defaults, and API names are proposals (§11).
 
 | ID | Question | Decision |
 |---|---|---|
-| OQ-1 | Storage technology for L1 and L2 | Per-entry files for both (§8.8). Not chosen: SQLite for L1, a packed L2 per generation, a storage-helper process. |
+| OQ-1 | Storage technology for L1 and L2 | Per-entry files for both (§8.8), two levels of shard directories. Not chosen: SQLite for L1, a packed L2 per generation (except possibly for shipped entries), a storage-helper process. |
 | OQ-2 | Digest, checksum and content hash | SHA-256 for all three, full 256-bit digest, one ungated implementation in data_sdk (§8.2). |
 | OQ-3 | Are kernel caches persisted? | No. The default kernel cache and application `KernelCache` objects are memory-only, as in cuDNN; code bytes persist through `plugins/<name>/code` (§11.1). |
-| OQ-4 | Global build stamp in keys? | No. Each namespace keys on its own code identities: engine revision, library revision, compiler fingerprint, source hash, model hash (§7.1, §7.3). Unknown identity means memory-only. |
-| OQ-5 | Runtime writes to L2 | Publish call by default; opt-in runtime writer, `this-process` or `all`, named by the application, never inferred; `all` only on a store with `shared_write_safe` and `atomic_merge` (§8.6). Maintenance is API-first; the Python module and the optional `hipdnn-cache` command line wrap the calls (§11.2). |
-| OQ-6 | L1 caps, pinned budget, order | Fixed caps: 2 GiB and 100,000 entries, 256 MiB on RAM-backed roots; 25 % pinned for records; one budget for all namespaces; LRU with throttled refresh (§8.7). |
+| OQ-4 | Global build stamp in keys? | No. Each namespace keys on its own code identities: engine revisions, compiler fingerprint, source hash, model entries (§7.1, §7.3). Code keys also carry the owning plugin's version and build ID. Unknown identity means memory-only. |
+| OQ-5 | Runtime writes to L2 | Publish call by default; opt-in runtime writer, `this-process` or `all`, named by the application, never inferred; `all` only on a store with `shared_write_safe` and `atomic_merge` (§8.6). Maintenance is API-first; the Python module and the optional `hipdnn-cache` command line wrap the calls (§11.2). Identical ranks that start together gain little; a pre-warm step covers them (§8.5). |
+| OQ-6 | L1 caps, pinned budget, order | Fixed caps: 2 GiB and 100,000 entries, 256 MiB on RAM-backed roots; pinned reserve min(25 %, 128 MiB) for records; one budget for all namespaces; LRU with throttled refresh from L1 and L0 hits; usage re-read every 1,000 writes or 10 minutes; fixed L0 caps of 64 MiB and 16,384 entries; no runtime cap on L2 (§8.7). |
 | OQ-7 | L1 on shared storage | hipDNN's own filesystem allowlist; unknown types are shared. A shared root moves L1 to a per-user node-local directory and becomes the user's L2 and publish target. `HIPDNN_CACHE_SHARED_L1=1` keeps it, with a warning (§9.2). |
-| OQ-8 | Host standard headers in JIT kernels | Hermetic kernels, enforced by lint and CI; a kernel that cannot be made hermetic is memory-only (§10.1). |
+| OQ-8 | Host standard headers in JIT kernels | Hermetic kernels, enforced by a provider test; a kernel that cannot be made hermetic is memory-only (§10.1). |
 | OQ-9 | Entry counts and sizes | Limits set from known sizes (§5.2, §8.7); the §13 step 1 census checks the defaults before the first consumer ships (step 3). Winner records do not store a second copy of the graph; the key holds it. |
-| OQ-10 | External caches (comgr, MIOpen, hipBLASLt) | Document and check, never steer; the info call lists them; comgr defects filed (§10.1). |
+| OQ-10 | External caches (comgr, MIOpen, hipBLASLt) | Document and check, never steer; the info call lists them; comgr defects and the embedded `DT_RUNPATH` to be filed (§10.1). |
 | OQ-11 | L2 control, order, site and shipped sources, secure execution | `HIPDNN_CACHE_L2` store-URL list; first verified hit wins; site file under `etc/hipdnn`; shipped entries read last by default; `getSecureEnv` (§11.2, §9.3). |
 | OQ-12 | Configuration scope | Process-wide; environment above API; resolved per lookup; L0 keyed by store (§11.2). |
-| OQ-13 | Plugin callback ABI | Versioned struct; backend-owned `get` buffer; atomic `if_absent` put, else last writer wins on every path; opaque scope including a plan scope; `plugins/<name>/` prefix; thread-safe; optional per-engine revision and shape-generic attributes (§11.3). |
-| OQ-14 | Trust model | Protect against accidents, not other users: verified entries, per-user 0700 locations, records checked on read, secure execution reads only administrator and shipped sources. No ownership or permission checks; no signing (§9.3). |
+| OQ-13 | Plugin callback ABI | Versioned struct with `struct_size` first and `user_data`; `get` returns a backend-owned buffer with a release context, and a distinct negative-hit status; atomic `IF_ABSENT` put, else last writer wins on every path; opaque scope, with the plan scope passed to an optional create-execution-context entry point; `plugins/<name>/` prefix, with the name registry in the plugin manager; tables never freed and inert after exit or unload; load-time engine-revisions export; shape-generic attribute with step 7 (§11.3). |
+| OQ-14 | Trust model | Protect against accidents, not other users: verified entries, per-user 0700 locations, records checked on read, secure execution reads only administrator and shipped sources. The relocated root, which hipDNN chooses in a shared directory, must be owned by the user and private; directories the user names are not checked. No signing (§9.3). |
 | OQ-15 | RFC 0023 I4 code-object cache | Modules stay loaded for the process; compile-once is in-process; compiler fingerprint hashes the loaded libraries; `kernel-cache` key holds the exact shape unless the engine declares shape-generic code (§7.3, §11.1, §11.3). |
-| OQ-16 | More than one built-in store | One in v1: the file store. A networked store (for example PostgreSQL) can be added later behind the same internal interface and a CMake option, selected by URL, with no consumer, plugin or API change (§8.3). |
-| OQ-17 | Several values per key? | No. One value per key; selection uses graph and device as key with a merge rule (§7.4); `kernel-cache` puts every baked value in the key. |
+| OQ-16 | Stores besides the file store | The PostgreSQL store behind a CMake option, selected by URL for L2 or for L1 (`HIPDNN_CACHE_STORE_URL`), Linux only for now; then a versioned C ABI for cache-store plugins with or after step 8, which moves PostgreSQL out of the backend and lets users supply stores without rebuilding hipDNN (§8.3, R17). |
+| OQ-17 | Several values per key? | No. One value per key; selection uses graph, device, metric and mode as key with a merge rule (§7.4); `kernel-cache` puts every baked value in the key. |
 | OQ-18 | Less specific target IDs | Exact match only; shipped code objects are built per full target ID (§7.2). |
+| OQ-19 | Selection key, filters and staleness | Key adds the ranking metric and heuristic mode. A hit replays the valid candidates through the frontend's filters. Per-candidate provenance (selector and codegen revisions, model entries) replaces the library revision and the single model hash; rules depend on the origin and only the graph's applicable engines count. Model records are never stale; an uncovered applicable engine is a miss for both origins (§7.4). |
+| OQ-20 | Compression | Not in v1. A later frame flag, applied by the core; unknown flag bits are misses, so an older build never misreads a compressed value (§8.2). |
+| OQ-21 | Public C payloads | `structSize` first in every public struct; too small is `BAD_PARAM`; only fields that fit are read or written. The info call fills a byte buffer (§11.2). |
+| OQ-22 | Code objects that differ only by install prefix | Keys do not name the prefix; byte comparisons (verification, publish conflicts, shipped-entry CI) hold within one prefix; no ELF-aware comparison; `-g` compiles are memory-only (§7.1, §10.1). |
+| OQ-23 | Distributed tuning | Disjoint keys need nothing new; partial sweeps of one graph combine through a union in the merge rule, and are misses until they cover every applicable engine (§7.4). |
+| OQ-24 | cuDNN `KernelCache` details | Target cuDNN 9.27's `KernelCache` surface; new attributes at 1101-1104; cuDNN's attribute semantics kept; independent of override shapes, which never look up the cache; the shim reads `CUDNN_*` variables, `HIPDNN_*` winning (§11.1). |
 
 ## Appendix A: Measurements
 
