@@ -747,6 +747,20 @@ inline std::map<std::string, int> initArchCaps(const IsaVersion& isaVersion)
     rv["SupportsInitialStridesCD"]    = !(isaVersion[0] == 12 && isaVersion[1] == 5);
     rv["SupportsInitialStridesAB"]    = !(isaVersion[0] == 12 && isaVersion[1] == 5);
 
+    // Bucket-A (reject-guard) MX-scale / swizzle capabilities. One cap per feature.
+    //   - SupportsNoSwizzleMxScale   : MXScaleFormat=NoSwizzle. gfx1250 MX scales must be swizzled
+    //                                  (InMemorySwizzle via TDM), so negative-polarity on exactly
+    //                                  (12,5,0) -- mirrors Solution.py's state["ISA"] == (12,5,0).
+    //   - SupportsSubtileSwizzleTensor: SwizzleTensorA/B under UseSubtileImpl. The subtile swizzle
+    //                                  is validated on gfx950 only; gfx1250 swizzles take the
+    //                                  swizzled-TDM path, so negative-polarity on (12,5).
+    //   - SupportsOneSidedMxScale    : one-sided (decoupled) MX scales. Implemented only on gfx1250
+    //                                  TDM kernels, so positive-polarity on (12,5) -- gfx1250 is the
+    //                                  lone arch that supports it.
+    rv["SupportsNoSwizzleMxScale"]     = !checkInList(isaVersion, {{12, 5, 0}});
+    rv["SupportsSubtileSwizzleTensor"] = !(isaVersion[0] == 12 && isaVersion[1] == 5);
+    rv["SupportsOneSidedMxScale"]      = isaVersion[0] == 12 && isaVersion[1] == 5;
+
     // gfx950 has v_permlane16_swap_b32, so its wave64 MI16 paired dwordx4 stores can assemble
     // the eight rows with two in-place permlane16 swaps instead of ds_bpermute x4 + s_waitcnt +
     // v_permlane32_swap x2. Other archs lack the instruction (or the matching lane layout) and

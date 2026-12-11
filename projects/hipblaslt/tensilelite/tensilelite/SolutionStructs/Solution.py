@@ -235,7 +235,7 @@ def _deriveAndValidateMXScaleLayoutAndTransport(state, asmCaps, archCaps, printR
 
     # gfx1250 MX scales require a swizzled format (InMemorySwizzle via TDM).
     # NoSwizzle is not supported on this arch.
-    if state["ISA"] == (12, 5, 0) and state["MXScaleFormat"] == "NoSwizzle":
+    if state["MXScaleFormat"] == "NoSwizzle" and not archCaps.get("SupportsNoSwizzleMxScale", True):
       reject(state, printRejectionReason,
              "MXScaleFormat=NoSwizzle is not supported on gfx1250")
       return False
@@ -1697,7 +1697,6 @@ class Solution(collections.abc.Mapping):
     # Enable UseSubtileImpl on gfx950 and gfx1250; ignore user request on other ISAs.
     isa = tuple(state["ISA"])
     isgfx950 = isa[:2] == (9, 5)
-    isgfx1250 = isa[:2] == (12, 5)
     state["UseSubtileImpl"] = state["UseSubtileImpl"] and isaInfoMap[isa].archCaps["SupportsSubtileImpl"]
 
     if isgfx950 and (state["ProblemType"]["MXBlockA"] or state["ProblemType"]["MXBlockB"]) and not state["UseSubtileImpl"]:
@@ -1706,8 +1705,9 @@ class Solution(collections.abc.Mapping):
     # The subtile swizzle (K stride = the pre-shuffled block stride, swizzleGeometry layoutK) is validated on
     # gfx950 only; gfx1250 swizzles go through the swizzled-TDM path (UseSubtileImpl=0, K stride 64 B). The
     # client pads the K of a swizzled F4 by UseSubtileImpl alone, so do not leave this combination open.
-    if isgfx1250 and state["UseSubtileImpl"] \
-        and (state["ProblemType"]["SwizzleTensorA"] or state["ProblemType"]["SwizzleTensorB"]):
+    if state["UseSubtileImpl"] \
+        and (state["ProblemType"]["SwizzleTensorA"] or state["ProblemType"]["SwizzleTensorB"]) \
+        and not isaInfoMap[isa].archCaps["SupportsSubtileSwizzleTensor"]:
         reject(state, printRejectionReason, "SwizzleTensor with UseSubtileImpl is validated on gfx950 only")
 
     if state["UseSubtileImpl"]:
@@ -2858,7 +2858,7 @@ class Solution(collections.abc.Mapping):
       state["BatchSizeEqual"] = 1
     # The limit that needs derived state (the decoupled pair) is checked where it exists.
     if _oneSidedMX(state):
-      if tuple(state["ISA"])[:2] != (12, 5):
+      if not isaInfoMap[tuple(state["ISA"])].archCaps["SupportsOneSidedMxScale"]:
         reject(state, printRejectionReason,
                "%s are implemented only for gfx1250 (ISA 12.5.x) TDM kernels; got ISA %s, whose MX "
                "scale path (UseSubtileImpl or buffer scale loads) has no one-sided support. Put MX "
