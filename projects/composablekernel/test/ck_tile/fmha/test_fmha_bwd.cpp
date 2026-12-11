@@ -1652,8 +1652,9 @@ TEST_P(DeterministicSink, DataTypeConfig)
     ASSERT_EQ(result, bwd_result::success);
     EXPECT_TRUE(capture.runs_identical);
 
-    // The decode cases mirror DecodeDropout's shapes, which clear the decode dispatch
-    // thresholds on gfx950 and gfx1250; other archs run them through ConvertQGrad instead.
+    // The decode cases mirror DecodeDropout's shapes: b*h = 768 meets gfx1250's grid minimum,
+    // and seqlen_k <= 128 zeroes gfx950's threshold whatever the grid. Other archs run them
+    // through ConvertQGrad instead.
     if((is_gfx125() || ck_tile::is_gfx95_supported()) && hdim == 64 && seqlen_qs.front() <= 32)
         EXPECT_GT(capture.decode_max_seq, 0) << "expected a decode kernel set";
 }
