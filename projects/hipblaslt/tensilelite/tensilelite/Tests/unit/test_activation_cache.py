@@ -71,3 +71,63 @@ def test_in_place_templates_preserve_guard_setting():
     assert unguarded != guarded
     assert unguarded == cached_unguarded
     assert guarded == cached_guarded
+
+
+@pytest.mark.parametrize("prefix", ["", "ValuC+%u"], ids=["absolute", "symbolic"])
+@pytest.mark.parametrize("activation_type", ["gelu", "sigmoid", "silu"])
+def test_scratch_bound_activation_reuses_binding(monkeypatch, prefix, activation_type):
+    use_isa((12, 5, 0), 32)
+    dtype = DataType("S")
+    reference = ActivationModule()
+    reference.setVgprPrefixFormat(prefix)
+    activation = ActivationModule()
+    activation.setVgprPrefixFormat(prefix)
+    activation.setUseCache(True)
+
+    bindings = []
+    assign_gpr = activation.assignGpr
+
+    def count_binding(module, vgpr, sgpr):
+        bindings.append((vgpr, sgpr))
+        return assign_gpr(module, vgpr, sgpr)
+
+    monkeypatch.setattr(activation, "assignGpr", count_binding)
+    # Include a scratch VGPR that has the same numeric index as the value in
+    # the first emission. Later rebinding must not change those scratch uses.
+    registers = [(60, (60, 10)), (4, (64, 12)), (8, (60, 10)), (12, (64, 12))]
+    expected = [
+        reference.assignGpr(reference.getModule(dtype, activation_type, value, value), *scratch)
+        for value, scratch in registers
+    ]
+    actual = [
+        activation.getModule(dtype, activation_type, value, value, scratch=scratch)
+        for value, scratch in registers
+    ]
+
+    assert bindings == ([] if activation_type == "sigmoid" else [(60, 10), (64, 12)])
+    assert [str(module) for module in actual] == [str(module) for module in expected]
+    assert (activation.vgprCounter, activation.sgprCounter) == (
+        reference.vgprCounter, reference.sgprCounter
+    )
+
+
+def test_scratch_bound_activation_keeps_fallbacks_independent():
+    use_isa((12, 5, 0), 32)
+    dtype = DataType("S")
+    reference = ActivationModule()
+    activation = ActivationModule()
+    activation.setUseCache(True)
+
+    # Exercise more scratch pairs than the cache retains, then use the
+    # unbound API and the existing separate-input/output cache.
+    for value, scratch in enumerate([(n, n) for n in range(80, 100)] + [(80, 80)]):
+        actual = activation.getModule(dtype, "gelu", value, value, scratch=scratch)
+        expected = reference.assignGpr(reference.getModule(dtype, "gelu", value, value), *scratch)
+        assert str(actual) == str(expected)
+    template, = activation.inPlaceCache["gelu"].values()
+    assert len(template.bound) == 4
+
+    for value, result in [(40, 40), (40, 41), (44, 45)]:
+        actual = activation.assignGpr(activation.getModule(dtype, "gelu", value, result), 60, 10)
+        expected = reference.assignGpr(reference.getModule(dtype, "gelu", value, result), 60, 10)
+        assert str(actual) == str(expected)
