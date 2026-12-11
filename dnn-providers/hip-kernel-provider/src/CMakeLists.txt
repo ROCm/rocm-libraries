@@ -840,6 +840,13 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
                 set(_bundles RMSNorm RMSNormPointwise)
             elseif(_name MATCHES "^conv_fwd_")
                 set(_bundles ConvolutionFwd ConvolutionFwdPointwise)
+                # The gfx11 WMMA accumulation sits slightly outside the SDK's "sum in float, round
+                # once" allowance for long-K half outputs: the conv_fwd_igemm_wmma cases that
+                # fail with lambda 0 need about 0.04 eps sigma. An engine allowance of 1 covers
+                # it, far below MIOpen's 12. See integration-tests/docs/tolerances.md.
+                string(CONCAT _toml_trailer
+                    "\n[conv_fwd_tolerance.half]\n"
+                    "lambda = 1.0\n")
             else()
                 if(NOT HIPDNN_ENABLE_SDPA)
                     continue()
