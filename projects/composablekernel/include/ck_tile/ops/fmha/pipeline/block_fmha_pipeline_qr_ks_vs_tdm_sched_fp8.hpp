@@ -641,13 +641,6 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
         const auto kv_load_start =
             (sink_seq_end == 0 && logical_seqlen_k_start > 0) ? logical_seqlen_k_start : 0;
 
-        // Never read (bias goes through TDM); kept since dropping it shifts the SGPR allocation.
-        const auto bias_origin = bias_dram_block_window_tmp.get_window_origin();
-        auto bias_dram_window =
-            make_tile_window(bias_dram_block_window_tmp.get_bottom_tensor_view(),
-                             bias_dram_block_window_tmp.get_window_lengths(),
-                             {bias_origin.at(number<0>{}), kv_load_start},
-                             gemm_0.MakeCBlockTile().get_tile_distribution());
         // Bias by TDM: tensor base, row stride, real extents, and the column of the next tile.
         [[maybe_unused]] const float* bias_base = nullptr;
         [[maybe_unused]] index_t bias_stride    = 0;
@@ -832,7 +825,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
         // Begin waits for its V with that tile's bias and the next K still in flight.
         constexpr index_t kTdmIssuedAfterV0 = 1 + kBiasTdmOps;
         // A bias tile is read with the next K and V transfers still in flight.
-        [[maybe_unused]] constexpr index_t kTdmIssuedAfterBias = 2;
+        constexpr index_t kTdmIssuedAfterBias = 2;
 
         [[maybe_unused]] array<int32_t, Geometry::kQkMIter * QuantScale::kMxQkScaleDwords> q_scales;
         if constexpr(kMx)
@@ -1581,18 +1574,6 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                     Pins::CompilerMemoryFence();
                     s_wait_dscnt<0>();
                     issue_bias();
-                }
-                else
-                {
-                    if constexpr(kHasSink)
-                    {
-                        if(i_total_loops == num_sink_loop - 1)
-                        {
-                            move_tile_window(bias_dram_window,
-                                             {0, logical_seqlen_k_start - sink_seq_end});
-                        }
-                    }
-                    move_tile_window(bias_dram_window, {0, kN0});
                 }
             };
 
