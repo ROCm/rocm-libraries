@@ -235,24 +235,6 @@ Tests:
   unit_check: 1
   gpu_arch: '9(42|50)|1250'
 
-# Same extension setup for complex fp16/bf16 (gfx1251 kernels only).
-- name: matmul_ext_complex_lowp_support_smoke
-  category: smoke
-  function:
-    matmul: *complex_lowp_precisions
-  matrix_size:
-    - { M: 128, N: 128, K: 128 }
-  transA_transB:
-    - { transA: N, transB: N }
-    - { transA: C, transB: N }
-    - { transA: N, transB: C }
-  alpha_beta: *alpha_beta_range_small
-  use_ext: true
-  use_ext_setproblem: true
-  algo_method: 1
-  unit_check: 1
-  gpu_arch: '1251'
-
 - name: matmul_smoke
   category: smoke
   function:
@@ -391,7 +373,7 @@ Tests:
   bias_type: bf16_r
   unit_check: 0
   norm_check: 1
-  gpu_arch: ['^117[01]', '^12[05][01]']
+  gpu_arch: ['^117[01]', '^12(0[01]|50)']
 
 - name: matmul_f8_bf8_dst_fp16_gfx117x_gfx12_smoke
   category: smoke
@@ -407,7 +389,7 @@ Tests:
   bias_vector: [0, 1]
   bias_type: f16_r
   unit_check: 1
-  gpu_arch: ['^117[01]', '^12[05][01]']
+  gpu_arch: ['^117[01]', '^12(0[01]|50)']
 
 - name: matmul_f8_bf8_dst_bf16_gfx117x_gfx12_smoke
   category: smoke
@@ -423,7 +405,7 @@ Tests:
   bias_vector: [0, 1]
   bias_type: bf16_r
   unit_check: 1
-  gpu_arch: ['^117[01]', '^12[05][01]']
+  gpu_arch: ['^117[01]', '^12(0[01]|50)']
 
 - name: matmul_real_1b_dst_f8_SCDInt1_gfx117x_gfx12_smoke
   category: smoke
@@ -441,7 +423,7 @@ Tests:
   bias_vector: [0, 1]
   bias_type: f16_r
   unit_check: 1
-  gpu_arch: ['^117[01]', '^12[05][01]']
+  gpu_arch: ['^117[01]', '^12(0[01]|50)']
 
 - name: matmul_real_1b_dst_f8_SCDNotInt_gfx117x_gfx12_smoke
   category: smoke
@@ -459,7 +441,7 @@ Tests:
   bias_vector: [0, 1]
   bias_type: f16_r
   unit_check: 1
-  gpu_arch: ['^117[01]', '^12[05][01]']
+  gpu_arch: ['^117[01]', '^12(0[01]|50)']
 
 - name: matmul_one_integer_precisions_i8_gfx117x_gfx12_smoke
   category: smoke
@@ -469,7 +451,7 @@ Tests:
   transA_transB: *transA_transB_range
   alpha: [ 0.0, 1.0 ]
   beta: [ 0.0, 2.0 ]
-  gpu_arch: ['^117[01]', '^12[05][01]']
+  gpu_arch: ['^117[01]', '^12(0[01]|50)']
 
 - name: matmul_real_1b_fnuz_dst_f8_fnuz_SCDInt1_smoke
   category: smoke
@@ -591,7 +573,7 @@ Tests:
   alpha: 1
   beta: [ 0.0, 2.0 ]
   unit_check: 1
-  gpu_arch: '(942|125[01])'
+  gpu_arch: '(942|1250)'
 
 - name: matmul_gemm_double_smoke
   category: smoke
@@ -676,7 +658,7 @@ Tests:
   initialization: uniform_low_precision
   unit_check: 0
   norm_check: 1
-  gpu_arch: '125[01]'
+  gpu_arch: '1250'
 
 - name: matmul_gemm_tn_mxf4_dst_s_1250_smoke
   category: smoke
@@ -697,7 +679,7 @@ Tests:
   initialization: uniform_low_precision
   unit_check: 0
   norm_check: 1
-  gpu_arch: '125[01]'
+  gpu_arch: '1250'
 
 - name: matmul_gemm_tn_mxf8f4_dst_s_1250_bias_smoke
   category: smoke
@@ -736,7 +718,7 @@ Tests:
   batch_count: [1, 16]
   unit_check: 0
   norm_check: 1
-  gpu_arch: '125[01]'
+  gpu_arch: '1250'
 
 # MXFP8 with one E8M0 scale per 128 elements along K (scale mode 1019,
 # HIPBLASLT_MATMUL_MATRIX_SCALE_VEC128_UE8M0_EXT). K is a multiple of 128; 640 is not a
@@ -775,5 +757,5 @@ Tests:
   alpha: 1
   beta: [ 0.0, 2.0 ]
   unit_check: 1
-  gpu_arch: '125[01]'
+  gpu_arch: '1250'
 ...

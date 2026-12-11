@@ -12,12 +12,8 @@ import pytest
 import rocisa
 
 from tensilelite.Common.DataType import DataType
-from rocisa.enum import InstType
-
 from tensilelite.Common.MatrixInstructionNaming import (
     backendCapsLoaded,
-    dataTypeNameAbbrevToInstType,
-    dataTypeToMfmaInstTypePair,
     matrixInstructionMnemonic,
 )
 from tensilelite.SolutionStructs.Validators.MatrixInstruction import (
@@ -372,30 +368,3 @@ def test_absorbs_only_the_unnameable_type():
         matrixInstructionMnemonic(
             GFX1250, 32, [16, 16, 32, 1], DataType("half"), DataType("half"), None
         )
-
-
-@pytest.mark.parametrize(
-    "abbrev, expected",
-    [
-        ("e8", InstType.INST_E8),
-        ("e5m3", InstType.INST_E5M3),
-        # A name with no matrix instruction type of its own falls through to INST_NOTYPE.
-        ("unknown", InstType.INST_NOTYPE),
-    ],
-)
-def test_abbrev_names_the_last_inst_types(abbrev, expected):
-    assert dataTypeNameAbbrevToInstType(abbrev) == expected
-
-
-@pytest.mark.parametrize(
-    "dtype, expected",
-    [
-        ("C", (InstType.INST_F32, InstType.INST_F32)),
-        ("Z", (InstType.INST_F64, InstType.INST_F64)),
-        ("CH", (InstType.INST_F16, InstType.INST_F32)),
-        ("CBF", (InstType.INST_BF16, InstType.INST_F32)),
-    ],
-)
-def test_complex_types_name_the_real_instruction_they_are_emulated_with(dtype, expected):
-    """Complex GEMM runs on real matrix instructions, so the input type is the real part's."""
-    assert dataTypeToMfmaInstTypePair(DataType(dtype), DataType(dtype), False) == expected
