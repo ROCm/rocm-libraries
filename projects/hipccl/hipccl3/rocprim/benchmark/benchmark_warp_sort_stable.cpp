@@ -87,8 +87,7 @@
 int main(int argc, char* argv[])
 {
     primbench::settings settings;
-    settings.size                    = 128 * primbench::MiB;
-    settings.noise_tolerance_percent = 2;
+    settings.size = 128 * primbench::MiB;
     primbench::executor executor(argc, argv, settings);
 
     int device_id;

@@ -21,8 +21,7 @@ Create a ``primbench::settings`` object, assign the fields you want to change, a
 .. code:: cpp
 
    primbench::settings settings;
-   settings.min_gpu_ms_per_batch    = 100;
-   settings.noise_tolerance_percent = 2;
+   settings.entropy_window_max_iters = 500;
    primbench::executor executor(argc, argv, settings);
 
 C++20 designated initializers
@@ -35,8 +34,7 @@ With C++20 or later, use designated initializers for a more compact form:
    primbench::executor executor(argc,
                                 argv,
                                 {
-                                    .min_gpu_ms_per_batch = 100,
-                                    .noise_tolerance_percent = 2,
+                                    .entropy_window_max_iters = 500,
                                 });
 
 All settings are written verbatim to ``context.settings`` in the JSON output. If an option is provided both programmatically and on the command line, the command-line value takes precedence.

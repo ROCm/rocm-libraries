@@ -123,7 +123,6 @@ void add_benchmarks(primbench::executor& executor)
 int main(int argc, char* argv[])
 {
     primbench::settings settings;
-    settings.size = 512 * primbench::MiB;
     primbench::executor executor(argc, argv, settings);
 
     add_benchmarks<benchmark_kinds::sort_keys>(executor);

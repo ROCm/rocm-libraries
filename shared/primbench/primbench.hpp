@@ -188,27 +188,31 @@ void log(Args&&... args);
 /// Settings that benchmarks and users can pass.
 struct settings
 {
-    size_t      size                 = 128 * primbench::MiB; ///< Input array size.
-    bool        hot                  = false; ///< Hot means not clearing GPU cache between batches.
-    uint32_t    seed                 = 42; ///< The seed to use for input array generation.
-    std::string json_out             = "results.json"; ///< Output JSON file path.
-    std::string csv_out              = ""; ///< Output CSV file path.
-    std::string filter               = ""; ///< Regex filter of specialization names to benchmark.
-    bool        dry                  = false; ///< Flag to perform a dry run.
-    double      min_gpu_ms_per_batch = 10.0; ///< Minimum GPU batch duration.
-    double      min_secs             = 1.0; ///< Minimum benchmark duration.
-    double      noise_timeout_secs   = 10.0; ///< Max duration before noisy benchmark times out.
-    size_t      batch_window_size    = 10; ///< Noise window size for early stopping.
-    double      noise_tolerance_percent = 1.0; ///< Noise tolerance for early stopping.
-    uint16_t    min_gpu_temp            = 50; ///< Minimum GPU temperature.
-    uint16_t    max_gpu_temp            = 60; ///< Maximum GPU temperature.
-    double      max_warming_secs        = 60.0; ///< Max GPU warmup time.
-    double      max_cooling_secs        = 60.0; ///< Max GPU cooldown time.
-    bool        output_batches          = false; ///< Flag to output batch details.
-    uint32_t    spaces_per_indent       = 4; ///< JSON indentation spaces.
+    size_t      size              = 128 * primbench::MiB; ///< Input array size.
+    bool        hot               = false; ///< Hot means not clearing GPU cache between iterations.
+    uint32_t    seed              = 42; ///< The seed to use for input array generation.
+    std::string json_out          = "results.json"; ///< Output JSON file path.
+    std::string csv_out           = ""; ///< Output CSV file path.
+    std::string filter            = ""; ///< Regex filter of specialization names to benchmark.
+    bool        dry               = false; ///< Flag to perform a dry run.
+    double      timeout_secs      = 10.0; ///< Max duration before specialization times out.
+    uint16_t    min_gpu_temp      = 50; ///< Minimum GPU temperature.
+    uint16_t    max_gpu_temp      = 60; ///< Maximum GPU temperature.
+    double      max_warming_secs  = 60.0; ///< Max GPU warmup time.
+    double      max_cooling_secs  = 60.0; ///< Max GPU cooldown time.
+    bool        output_iterations = false; ///< Flag to output iteration details.
+    uint32_t    spaces_per_indent = 4; ///< JSON indentation spaces.
     double stream_blocking_timeout_secs = 10.0; ///< Max duration before stream blocking times out.
     bool   skip_header                  = false; //< Skip printing the header to output.
     bool   skip_tests                   = false; //< Skip correctness tests
+    double entropy_slope_threshold      = 0.01; ///< Maximum entropy slope to trigger stopping.
+    double entropy_stddev_threshold     = 0.1; ///< Minimum r2 regression to trigger stopping.
+    double entropy_bin_width            = 0.001; ///< Bin width for entropy calculation.
+    size_t entropy_window_size
+        = 0; ///< Window size for entropy calculation. If 0, it is calculated automatically based on entropy_window_secs.
+    double entropy_window_secs      = 0.25; ///< Window size for entropy calculation in seconds.
+    size_t entropy_window_min_iters = 10; ///< Minimum iterations for entropy window.
+    size_t entropy_window_max_iters = 1000; ///< Maximum iterations for entropy window.
 
     using custom_arg_value = std::variant<std::string, bool, double, int, unsigned int, size_t>;
     std::map<std::string, custom_arg_value>
@@ -937,7 +941,7 @@ public:
               const settings&  settings,
               flags::FlagTag   flags)
     {
-        m_output_batches    = settings.output_batches;
+        m_output_iterations = settings.output_iterations;
         m_spaces_per_indent = settings.spaces_per_indent;
         m_outputting_csv    = !settings.csv_out.empty();
 
@@ -970,31 +974,31 @@ public:
         {
             // Output the CSV header.
             m_csv_out << "index,name,bytes_per_second,gib_per_second,items_per_second"
-                         ",noise_timeout,noise_percent\n";
+                         ",timeout,noise_percent,entropy\n";
             m_csv_out.flush();
         }
 
         m_first_specialization = true;
     }
 
-    /// Stores a batch of benchmark results.
-    void save(double batch_ms, const std::vector<float>& iterations_ms)
+    /// Stores the results of a single iteration.
+    void save(double iteration_ms, double entropy, double entropy_slope, double entropy_stddev)
     {
-        struct batch batch
+        struct iteration iteration
         {};
 
-        batch.batch_ms      = batch_ms;
-        batch.iterations_ms = iterations_ms;
+        iteration.iteration_ms   = iteration_ms;
+        iteration.entropy        = entropy;
+        iteration.entropy_slope  = entropy_slope;
+        iteration.entropy_stddev = entropy_stddev;
 
-        m_batches.push_back(batch);
+        m_iterations.push_back(iteration);
     }
 
     /// Outputs JSON and CSV specialization information.
     void output_specialization(size_t           index,
                                std::string_view name,
                                std::string_view serialized_meta,
-                               size_t           kernels_per_batch,
-                               double           ms_per_batch,
                                double           bytes_per_sec,
                                double           items_per_sec,
                                size_t           bytes_per_item,
@@ -1002,13 +1006,12 @@ public:
                                double           noise_percent,
                                double           elapsed_host_secs,
                                double           elapsed_gpu_secs,
-                               bool             noise_timeout)
+                               bool             timeout,
+                               double           entropy)
     {
         output_json_specialization(index,
                                    name,
                                    serialized_meta,
-                                   kernels_per_batch,
-                                   ms_per_batch,
                                    bytes_per_sec,
                                    items_per_sec,
                                    bytes_per_item,
@@ -1016,7 +1019,8 @@ public:
                                    noise_percent,
                                    elapsed_host_secs,
                                    elapsed_gpu_secs,
-                                   noise_timeout);
+                                   timeout,
+                                   entropy);
 
         if(m_outputting_csv)
         {
@@ -1024,16 +1028,17 @@ public:
                                       name,
                                       bytes_per_sec,
                                       items_per_sec,
-                                      noise_timeout,
-                                      noise_percent);
+                                      timeout,
+                                      noise_percent,
+                                      entropy);
         }
 
         m_total_elapsed_gpu_secs += elapsed_gpu_secs;
 
-        if(noise_timeout)
-            m_noise_timeouts++;
+        if(timeout)
+            m_timeouts++;
 
-        m_batches.clear();
+        m_iterations.clear();
     }
 
     /// Outputs a summary object at the end of the JSON file.
@@ -1069,10 +1074,12 @@ public:
 private:
     logger() = default;
 
-    struct batch
+    struct iteration
     {
-        double             batch_ms; ///< Total time for the batch.
-        std::vector<float> iterations_ms; ///< Time per iteration.
+        double iteration_ms; ///< Total time for the iteration.
+        double entropy; ///< Entropy of all iterations.
+        double entropy_slope; ///< Slope of the entropy in its current window.
+        double entropy_stddev; ///< Standard deviation of the entropy in its current window.
     };
 
     /// Serializes the start of the JSON file.
@@ -1319,20 +1326,23 @@ private:
         ss << ",\"csv_out\":\"" << s.csv_out << "\"";
         ss << ",\"filter\":\"" << json_escape(s.filter) << "\"";
         ss << ",\"dry\":" << s.dry;
-        ss << ",\"min_gpu_ms_per_batch\":" << s.min_gpu_ms_per_batch;
-        ss << ",\"min_secs\":" << s.min_secs;
-        ss << ",\"noise_timeout_secs\":" << s.noise_timeout_secs;
-        ss << ",\"batch_window_size\":" << s.batch_window_size;
-        ss << ",\"noise_tolerance_percent\":" << s.noise_tolerance_percent;
+        ss << ",\"timeout_secs\":" << s.timeout_secs;
         ss << ",\"min_gpu_temp\":" << s.min_gpu_temp;
         ss << ",\"max_gpu_temp\":" << s.max_gpu_temp;
         ss << ",\"max_warming_secs\":" << s.max_warming_secs;
         ss << ",\"max_cooling_secs\":" << s.max_cooling_secs;
-        ss << ",\"output_batches\":" << s.output_batches;
+        ss << ",\"output_iterations\":" << s.output_iterations;
         ss << ",\"spaces_per_indent\":" << s.spaces_per_indent;
         ss << ",\"stream_blocking_timeout_secs\":" << s.stream_blocking_timeout_secs;
         ss << ",\"skip_header\":" << s.skip_header;
         ss << ",\"skip_tests\":" << s.skip_tests;
+        ss << ",\"entropy_slope_threshold\":" << s.entropy_slope_threshold;
+        ss << ",\"entropy_stddev_threshold\":" << s.entropy_stddev_threshold;
+        ss << ",\"entropy_bin_width\":" << s.entropy_bin_width;
+        ss << ",\"entropy_window_size\":" << s.entropy_window_size;
+        ss << ",\"entropy_window_secs\":" << s.entropy_window_secs;
+        ss << ",\"entropy_window_min_iters\":" << s.entropy_window_min_iters;
+        ss << ",\"entropy_window_max_iters\":" << s.entropy_window_max_iters;
 
         ss << "}";
         return ss.str();
@@ -1486,8 +1496,6 @@ private:
     void output_json_specialization(size_t           index,
                                     std::string_view name,
                                     std::string_view serialized_meta,
-                                    size_t           kernels_per_batch,
-                                    double           ms_per_batch,
                                     double           bytes_per_sec,
                                     double           items_per_sec,
                                     size_t           bytes_per_item,
@@ -1495,7 +1503,8 @@ private:
                                     double           noise_percent,
                                     double           elapsed_host_secs,
                                     double           elapsed_gpu_secs,
-                                    bool             noise_timeout)
+                                    bool             timeout,
+                                    double           entropy)
     {
         // Specializations need a comma between them.
         if(!m_first_specialization)
@@ -1510,8 +1519,6 @@ private:
         m_json_out << indent(serialize_specialization(index,
                                                       name,
                                                       serialized_meta,
-                                                      kernels_per_batch,
-                                                      ms_per_batch,
                                                       bytes_per_sec,
                                                       items_per_sec,
                                                       bytes_per_item,
@@ -1519,7 +1526,8 @@ private:
                                                       noise_percent,
                                                       elapsed_host_secs,
                                                       elapsed_gpu_secs,
-                                                      noise_timeout),
+                                                      timeout,
+                                                      entropy),
                              2);
 
         m_json_out.flush();
@@ -1530,12 +1538,14 @@ private:
                                    std::string_view name,
                                    double           bytes_per_sec,
                                    double           items_per_sec,
-                                   bool             noise_timeout,
-                                   double           noise_percent)
+                                   bool             timeout,
+                                   double           noise_percent,
+                                   double           entropy)
     {
-        m_csv_out << index << ",\"" << name << "\"" << "," << bytes_per_sec << ","
-                  << bytes_per_sec / (1024.0 * 1024.0 * 1024.0) << "," << items_per_sec << ","
-                  << noise_timeout << "," << noise_percent << "\n"
+        m_csv_out << index << ",\"" << name << "\""
+                  << "," << bytes_per_sec << "," << bytes_per_sec / (1024.0 * 1024.0 * 1024.0)
+                  << "," << items_per_sec << "," << timeout << "," << noise_percent << ","
+                  << entropy << "\n"
                   << std::flush;
     }
 
@@ -1543,8 +1553,6 @@ private:
     std::string serialize_specialization(size_t           index,
                                          std::string_view name,
                                          std::string_view serialized_meta,
-                                         size_t           kernels_per_batch,
-                                         double           ms_per_batch,
                                          double           bytes_per_sec,
                                          double           items_per_sec,
                                          size_t           bytes_per_item,
@@ -1552,7 +1560,8 @@ private:
                                          double           noise_percent,
                                          double           elapsed_host_secs,
                                          double           elapsed_gpu_secs,
-                                         bool             noise_timeout) const
+                                         bool             timeout,
+                                         double           entropy) const
     {
         std::ostringstream ss;
         ss << "{";
@@ -1566,8 +1575,9 @@ private:
         ss << ",\"bytes_per_item\":" << bytes_per_item;
         ss << ",\"items\":" << items;
 
-        ss << ",\"noise_timeout\":" << std::boolalpha << noise_timeout;
+        ss << ",\"timeout\":" << std::boolalpha << timeout;
         ss << ",\"noise_percent\":" << noise_percent;
+        ss << ",\"entropy\":" << entropy;
 
         ss << ",\"meta\":" << serialized_meta;
 
@@ -1583,24 +1593,21 @@ private:
         ss << "}";
 #endif
 
-        ss << ",\"calls\":{";
-        ss << "\"kernel_calls_per_batch\":" << kernels_per_batch;
-        ss << ",\"ms_per_batch\":" << ms_per_batch;
-        ss << ",\"batches\":" << m_batches.size();
-        ss << ",\"kernel_calls\":" << kernels_per_batch * m_batches.size();
-        ss << "}";
+        ss << ",\"iteration_count\":" << m_iterations.size();
 
-        if(m_output_batches)
+        if(m_output_iterations)
         {
-            ss << ",\"batches\":[";
-            for(size_t i = 0; i < m_batches.size(); ++i)
+            ss << ",\"iterations\":[";
+            for(size_t i = 0; i < m_iterations.size(); ++i)
             {
                 if(i > 0)
                     ss << ",";
-                const auto& batch = m_batches[i];
+                const auto& iteration = m_iterations[i];
                 ss << "{";
-                ss << "\"batch_ms\":" << batch.batch_ms;
-                ss << ",\"iterations_ms\":" << serialize_iterations_ms(batch.iterations_ms);
+                ss << "\"iteration_ms\":" << iteration.iteration_ms;
+                ss << ",\"entropy\":" << iteration.entropy;
+                ss << ",\"entropy_slope\":" << iteration.entropy_slope;
+                ss << ",\"entropy_stddev\":" << iteration.entropy_stddev;
                 ss << "}";
             }
             ss << "]";
@@ -1610,28 +1617,13 @@ private:
         return ss.str();
     }
 
-    /// Serializes iteration times into JSON array.
-    std::string serialize_iterations_ms(const std::vector<float>& iterations_ms) const
-    {
-        std::ostringstream ss;
-        ss << "[";
-        for(size_t i = 0; i < iterations_ms.size(); ++i)
-        {
-            if(i > 0)
-                ss << ",";
-            ss << iterations_ms[i];
-        }
-        ss << "]";
-        return ss.str();
-    }
-
     /// Serializes summary info into JSON format.
     std::string serialize_summary() const
     {
         std::ostringstream ss;
         ss << "\"summary\":{";
 
-        ss << "\"noise_timeouts\":" << m_noise_timeouts;
+        ss << "\"timeouts\":" << m_timeouts;
 
         auto now          = std::chrono::steady_clock::now();
         auto elapsed_host = now - m_program_start_time;
@@ -1649,15 +1641,15 @@ private:
 
     std::chrono::time_point<std::chrono::steady_clock> m_program_start_time;
 
-    std::ofstream      m_json_out; ///< JSON output file stream.
-    std::ofstream      m_csv_out; ///< CSV output file stream.
-    bool               m_first_specialization; ///< True if first specialization output.
-    std::vector<batch> m_batches; ///< Stored batch results.
-    bool               m_output_batches; ///< Whether to output each batch.
-    uint32_t           m_spaces_per_indent; ///< JSON indentation spaces.
-    double             m_total_elapsed_gpu_secs = 0; ///< Number of elapsed GPU seconds.
-    uint32_t           m_noise_timeouts         = 0; ///< Number of noise timeouts.
-    bool               m_outputting_csv; ///< Whether a CSV file is output.
+    std::ofstream          m_json_out; ///< JSON output file stream.
+    std::ofstream          m_csv_out; ///< CSV output file stream.
+    bool                   m_first_specialization; ///< True if first specialization output.
+    std::vector<iteration> m_iterations; ///< Stored iteration results.
+    bool                   m_output_iterations; ///< Whether to output each iteration.
+    uint32_t               m_spaces_per_indent; ///< JSON indentation spaces.
+    double                 m_total_elapsed_gpu_secs = 0; ///< Number of elapsed GPU seconds.
+    uint32_t               m_timeouts               = 0; ///< Number of noise timeouts.
+    bool                   m_outputting_csv; ///< Whether a CSV file is output.
 
 }; // class logger
 
@@ -1705,12 +1697,12 @@ inline void print_header(std::string_view          algo_name,
                          size_t                    specialization_column_width,
                          size_t                    index_column_width,
                          size_t                    specialization_count,
-                         std::chrono::seconds::rep noise_timeout_secs)
+                         std::chrono::seconds::rep timeout_secs)
 {
-    std::string status_header = "Status of " + std::string(algo_name);
-    std::string noisy_status  = "Noisy timed out after " + std::to_string(noise_timeout_secs) + "s";
+    std::string status_header  = "Status of " + std::string(algo_name);
+    std::string timeout_status = "Timed out after " + std::to_string(timeout_secs) + "s";
 
-    size_t status_column_width = std::max(status_header.size(), noisy_status.size());
+    size_t status_column_width = std::max(status_header.size(), timeout_status.size());
 
     std::cout << std::setw(status_column_width) << std::left << status_header << "  "
               << std::setw(noise_column_width) << std::left << "Noise";
@@ -1815,50 +1807,50 @@ inline void print_progress(uint64_t         iteration,
                            std::string_view status_msg,
                            std::string_view specialization,
                            std::string_view algo_name,
-                           uint64_t         batch_window_size,
+                           uint64_t         entropy_window_size,
                            size_t           specialization_index,
                            size_t           specialization_column_width,
                            size_t           index_column_width,
                            bool             print_index,
                            double           elapsed_host_secs,
-                           double           noise_timeout_secs,
-                           double           noise_tolerance_percent,
+                           double           timeout_secs,
                            double           estimated_remaining_secs)
 {
     std::string status_header = "Status of " + std::string(algo_name);
 
-    std::chrono::seconds::rep secs         = noise_timeout_secs; // Casts to an integer.
-    std::string               noisy_status = "Noisy timed out after " + std::to_string(secs) + "s";
+    std::chrono::seconds::rep secs
+        = static_cast<std::chrono::seconds::rep>(timeout_secs); // Casts to an integer.
+    std::string timeout_status = "Timed out after " + std::to_string(secs) + "s";
 
-    size_t status_column_width = std::max(status_header.size(), noisy_status.size());
+    size_t status_column_width = std::max(status_header.size(), timeout_status.size());
 
-    std::string batch_str = status_msg.empty() ? "Batch " + std::to_string(iteration) + "/"
-                                                     + std::to_string(batch_window_size)
-                                               : std::string(status_msg);
+    std::string iteration_str = status_msg.empty() ? "Iteration " + std::to_string(iteration) + "/"
+                                                         + std::to_string(entropy_window_size)
+                                                   : std::string(status_msg);
 
     size_t bar_width = 0;
-    if(batch_str.size() + 1 < status_column_width)
+    if(iteration_str.size() + 1 < status_column_width)
     {
-        bar_width = status_column_width - batch_str.size() - 1;
+        bar_width = status_column_width - iteration_str.size() - 1;
     }
 
     std::ostringstream line;
-    line << clearline << batch_str;
+    line << clearline << iteration_str;
 
     // Progress bar (only shown during iteration).
     if(status_msg.empty())
     {
         line << " ";
 
-        uint64_t capped_iteration = std::min(iteration, batch_window_size);
-        size_t   filled           = (bar_width * capped_iteration) / batch_window_size;
+        uint64_t capped_iteration = std::min(iteration, entropy_window_size);
+        size_t   filled           = (bar_width * capped_iteration) / entropy_window_size;
 
         // Compute fraction of the yellow noise timeout overlay.
         size_t yellow_chars = 0;
         if(filled >= bar_width)
         {
-            double frac  = std::min(1.0, elapsed_host_secs / noise_timeout_secs);
-            yellow_chars = bar_width * frac;
+            double frac  = std::min(1.0, elapsed_host_secs / timeout_secs);
+            yellow_chars = static_cast<decltype(yellow_chars)>(bar_width * frac);
         }
 
         // Build the progress bar in one pass.
@@ -1875,7 +1867,7 @@ inline void print_progress(uint64_t         iteration,
     }
 
     // Alignment for subsequent columns.
-    size_t used = batch_str.size() + status_msg.empty() + (status_msg.empty() ? bar_width : 0);
+    size_t used = iteration_str.size() + status_msg.empty() + (status_msg.empty() ? bar_width : 0);
     if(used < status_column_width)
         line << std::string(status_column_width - used, ' ');
 
@@ -1891,7 +1883,7 @@ inline void print_progress(uint64_t         iteration,
         percent_stream << std::fixed << std::setprecision(1) << noise_percent;
     }
 
-    auto& noise_color = (noise_percent > noise_tolerance_percent) ? red : reset;
+    auto& noise_color = (noise_percent > 2.0) ? red : reset;
 
     line << "  " << noise_color << std::setw(noise_column_width - sizeof('%')) << std::right
          << percent_stream.str() << "%" << reset;
@@ -1926,7 +1918,7 @@ inline void print_progress(uint64_t         iteration,
     // Colorized status messages.
     if(status_msg.find("Success") != std::string::npos)
         std::cout << green;
-    else if(status_msg.find("Noisy timed out") != std::string::npos)
+    else if(status_msg.find("specialization timed out") != std::string::npos)
         std::cout << red;
 
     std::cout << line.str() << std::flush;
@@ -2607,19 +2599,22 @@ public:
         cool_or_warm();
 #endif
 
-        init_kernels_per_batch(kernel);
+        warmup(kernel);
 
-        // Reserve space for start and stop events for each iteration.
-        std::vector<event_t> events(m_kernels_per_batch * 2);
+        // Reserve the start and stop events; they are reused for every iteration.
+        std::vector<event_t> events(2);
         for(auto& event : events)
             PRIMBENCH_CHECK(event_create(&event));
 
-        uint64_t           iterations = 0;
-        std::vector<float> iterations_ms(m_kernels_per_batch);
+        std::vector<float> iterations_ms(1);
 
         double elapsed_gpu_secs = 0.0;
+        double center           = 0.0;
+        double median           = 1.0;
 
         double estimated_remaining_secs = get_estimated_remaining_secs();
+
+        size_t entropy_window_size = m_settings.entropy_window_size;
 
 #if PRIMBENCH_HAS_MONITORING
         monitor::instance().save_start_temp();
@@ -2631,14 +2626,18 @@ public:
         {
             if(run_iteration(kernel,
                              events,
-                             iterations,
+                             m_iterations,
                              iterations_ms,
                              start,
                              elapsed_gpu_secs,
                              name,
                              serialized_meta,
                              bytes_per_item,
-                             estimated_remaining_secs))
+                             estimated_remaining_secs,
+                             center,
+                             median,
+                             entropy_window_size))
+
             {
                 break;
             }
@@ -2675,6 +2674,117 @@ public:
         return m_last_bytes_per_second;
     }
 
+    /// Computes mean of time samples.
+    double get_mean(const std::vector<double>& times) const
+    {
+        return std::reduce(times.begin(), times.end()) / times.size();
+    }
+
+    /// Computes standard deviation of time samples.
+    double get_stddev(const std::vector<double>& times) const
+    {
+        const size_t n = times.size();
+        if(n <= 1)
+            return 0.0;
+
+        double mean   = std::accumulate(times.begin(), times.end(), 0.0) / n;
+        double sum_sq = 0.0;
+        for(double x : times)
+            sum_sq += (x - mean) * (x - mean);
+
+        return std::sqrt(sum_sq / (n - 1));
+    }
+
+    /// Computes coefficient of variation (CV).
+    double get_cv(const std::vector<double>& times, const double stddev, const double mean) const
+    {
+        return times.size() >= 2 ? stddev / mean : 0.0;
+    }
+
+    /*
+    * Calculates the Shannon entropy (in bits) of the time samples, using a histogram-based approach.
+    * The first `limit` samples of `times` are binned into buckets of width `bin_size` centered
+    * around `bin_center`, and the fraction of samples in each bucket becomes its probability.
+    *
+    * The entropy is high while the times are spread across many distinct values and low when
+    * they concentrate in a narrow band.
+    */
+    double get_entropy(const std::vector<double>& times,
+                       double                     bin_center,
+                       double                     bin_size,
+                       std::size_t                limit)
+    {
+        if(times.empty() || bin_size <= 0.0)
+        {
+            return 0.0;
+        }
+
+        // Histogram bucket counts
+        std::map<int, size_t> bucket_counts;
+
+        limit = std::min<std::size_t>(limit, times.size());
+
+        for(std::size_t i = 0; i < limit; ++i)
+        {
+            double t = times[i];
+
+            // Bucket 0 centered at bin_center
+            const int bucket = static_cast<int>(std::llround((t - bin_center) / bin_size));
+
+            ++bucket_counts[bucket];
+        }
+
+        // Shannon entropy in bits
+        double entropy = 0.0;
+
+        for(const auto& [bucket, count] : bucket_counts)
+        {
+            const double p = static_cast<double>(count) / limit;
+
+            entropy -= p * std::log2(p);
+        }
+
+        return entropy;
+    }
+
+    /**
+    * Computes a least-squares linear regression for a sequence of values.
+    * Returns the slope and intercept of the best-fit line y = mx + b.
+    */
+    std::pair<double, double> get_ordinary_least_squares(const std::vector<double>& values,
+                                                         const double&              mean_y) const
+    {
+        const size_t n = values.size();
+
+        if(n < 2)
+        {
+            return {0, 0};
+        }
+
+        const double mean_x = (static_cast<double>(n) - 1.0) / 2.0;
+
+        double numerator   = 0.0;
+        double denominator = 0.0;
+
+        for(std::size_t i = 0; i < n; ++i)
+        {
+            const double x_diff = static_cast<double>(i) - mean_x;
+            numerator += x_diff * (values[i] - mean_y);
+            denominator += x_diff * x_diff;
+        }
+
+        const double slope     = denominator != 0.0 ? numerator / denominator : 0.0;
+        const double intercept = mean_y - slope * mean_x;
+
+        return {slope, intercept};
+    }
+
+    /// Returns the average bytes per second over all iterations of the last benchmark run.
+    double get_average_bytes_per_second()
+    {
+        return m_iterations > 0 ? m_bytes_per_sec_sum / m_iterations : 0.0;
+    }
+
     // Public fields accessed directly by benchmarks.
     const stream_t stream; ///< Stream used by benchmarks for kernel launches.
     const size_t   size; ///< Input size processed per iteration.
@@ -2693,7 +2803,10 @@ private:
                        const std::string&                           name,
                        const std::string&                           serialized_meta,
                        size_t                                       bytes_per_item,
-                       double                                       estimated_remaining_secs)
+                       double                                       estimated_remaining_secs,
+                       double&                                      bin_center,
+                       double&                                      bin_size,
+                       size_t&                                      entropy_window_size)
     {
         const auto& s = m_settings;
 
@@ -2703,95 +2816,149 @@ private:
 
         iterations++;
 
-        run_batch(events, kernel);
+        run_iteration(events, kernel);
 
         fill_iterations_ms(iterations_ms, events);
 
-        double batch_gpu_ms = std::accumulate(iterations_ms.begin(), iterations_ms.end(), 0.0);
-        m_times.emplace_back(batch_gpu_ms);
+        double iteration_gpu_ms = std::accumulate(iterations_ms.begin(), iterations_ms.end(), 0.0);
+        m_times.emplace_back(iteration_gpu_ms);
 
-        m_logger.save(batch_gpu_ms, iterations_ms);
+        double iteration_gpu_secs = iteration_gpu_ms / 1000;
 
-        // Gather batch_window_size number of iteration times.
-        auto window_start = m_times.end() - std::min(iterations, s.batch_window_size);
-        std::vector<double> recent_times(window_start, m_times.end());
+        elapsed_gpu_secs += iteration_gpu_secs;
 
-        // Compute noise (CV) from recent times.
-        double recent_mean   = get_mean(recent_times);
-        double recent_stddev = get_stddev(recent_times);
-        double noise_percent = get_cv(recent_times, recent_stddev, recent_mean) * 100.0;
+        double bytes_per_iteration = static_cast<double>(m_read_write_bytes);
+        double bytes_per_sec       = bytes_per_iteration / iteration_gpu_secs;
 
-        double batch_gpu_secs = batch_gpu_ms / 1000;
+        double items_per_iteration = static_cast<double>(m_items);
+        double items_per_sec       = items_per_iteration / iteration_gpu_secs;
 
-        elapsed_gpu_secs += batch_gpu_secs;
-
-        double bytes_per_batch  = m_read_write_bytes * m_kernels_per_batch;
-        double bytes_per_sec    = bytes_per_batch / batch_gpu_secs;
+        m_bytes_per_sec_sum += bytes_per_sec;
+        m_items_per_sec_sum += items_per_sec;
         m_last_bytes_per_second = bytes_per_sec;
-
-        double items_per_batch = m_items * m_kernels_per_batch;
-        double items_per_sec   = items_per_batch / batch_gpu_secs;
 
         auto now          = std::chrono::steady_clock::now();
         auto elapsed_host = now - start;
 
-        // Stop early if the noise stabilized.
-        bool stop_early = elapsed_host >= std::chrono::duration<double>(s.min_secs)
-                          && iterations >= s.batch_window_size
-                          && noise_percent < s.noise_tolerance_percent;
+        // Compute statistics of all measurements so far
+        double times_mean    = get_mean(m_times);
+        double times_stddev  = get_stddev(m_times);
+        double noise_percent = get_cv(m_times, times_stddev, times_mean) * 100.0;
 
-        // Stop early if the benchmark has been noisy for too long.
-        bool noise_timeout = elapsed_host > std::chrono::duration<double>(s.noise_timeout_secs)
-                             && iterations >= s.batch_window_size
-                             && noise_percent >= s.noise_tolerance_percent;
+        // Entropy-based stopping. The GPU time of every iteration is recorded in m_times, and
+        // once the entropy window below is full a histogram of those times is fixed and its
+        // Shannon entropy is recomputed on every iteration.
+        // Stable entropy means the distribution is settled;
+        // a drifting or highly variable entropy means it is still settling, and further measurements
+        // are needed.
+        double entropy = 0.0;
+
+        bool stop_early = false;
+
+        if(iterations == 1 && entropy_window_size == 0)
+        {
+            // Auto-size the window to entropy_window_secs of GPU time, within the configured
+            // minimum and maximum iteration counts.
+            const double estimated_window_size = (s.entropy_window_secs * 1000.0) / times_mean;
+            if(estimated_window_size >= static_cast<double>(s.entropy_window_max_iters))
+                entropy_window_size = s.entropy_window_max_iters;
+            else
+                entropy_window_size = static_cast<size_t>(estimated_window_size);
+            entropy_window_size = std::max<size_t>(entropy_window_size, s.entropy_window_min_iters);
+        }
+
+        if(iterations == entropy_window_size)
+        {
+            // The window is full for the first time: fix the histogram's bin center on the
+            // mean of these first times and its bin width as that mean scaled by
+            // entropy_bin_width. Fixing both here keeps the bins from shifting as more times
+            // are recorded, so the entropy values stay comparable across iterations.
+            bin_center = get_mean(m_times);
+            bin_size   = bin_center * s.entropy_bin_width;
+            for(size_t i = 0; i <= entropy_window_size; i++)
+            {
+                // Backfill the entropy of the first i measurements, so the window of recent
+                // entropies below is full before any slope is computed.
+                entropies.emplace_back(get_entropy(m_times, bin_center, bin_size, i));
+            }
+        }
+        else if(iterations > entropy_window_size)
+        {
+            entropy = get_entropy(m_times, bin_center, bin_size, iterations);
+            entropies.emplace_back(entropy);
+
+            // Update window of recent entropy measurements
+            auto window_start = entropies.end() - std::min(iterations, entropy_window_size);
+            std::vector<double> recent_entropies(window_start, entropies.end());
+
+            // Analyse the window's trend with an OLS regression (get_ordinary_least_squares):
+            // the slope says whether the entropy is still drifting, its standard deviation
+            // how scattered it is.
+            double     recent_entropy_mean   = get_mean(recent_entropies);
+            double     recent_entropy_stddev = get_stddev(recent_entropies);
+            const auto regression
+                = get_ordinary_least_squares(recent_entropies, recent_entropy_mean);
+
+            m_logger.save(iteration_gpu_ms, entropy, regression.first, recent_entropy_stddev);
+
+            // Stop early once the window shows neither drift (|slope| below
+            // entropy_slope_threshold) nor scatter (stddev below entropy_stddev_threshold):
+            // the iteration-time distribution has settled, so further measurements are not needed.
+            stop_early = std::abs(regression.first) < s.entropy_slope_threshold
+                         && recent_entropy_stddev < s.entropy_stddev_threshold;
+        }
+        else
+            m_logger.save(iteration_gpu_ms, entropy, 0.0, 0.0);
+
+        // Timeout if the benchmark has been running for too long.
+        bool timeout = elapsed_host > std::chrono::duration<double>(s.timeout_secs);
 
         double elapsed_host_secs = std::chrono::duration<double>(elapsed_host).count();
 
         std::string               status;
-        std::chrono::seconds::rep secs = elapsed_host_secs; // Casts to an integer.
+        std::chrono::seconds::rep secs
+            = static_cast<std::chrono::seconds::rep>(elapsed_host_secs); // Casts to an integer.
         if(stop_early)
             status = "Success after " + std::to_string(secs) + "s";
-        else if(noise_timeout)
-            status = "Noisy timed out after " + std::to_string(secs) + "s";
+        else if(timeout)
+            status = "Timeout after " + std::to_string(secs) + "s";
 
         // Only print progress if it's a terminal (real-time updates)
         // or if the specialization has finished (single final update).
-        if(use_color() || stop_early || noise_timeout)
+        if(use_color() || stop_early || timeout)
         {
             progress::print_progress(iterations,
                                      noise_percent,
-                                     bytes_per_sec,
+                                     get_average_bytes_per_second(),
                                      status,
                                      name,
                                      m_algo,
-                                     s.batch_window_size,
+                                     entropy_window_size,
                                      m_specialization_index,
                                      m_specialization_column_width,
                                      m_index_column_width,
                                      m_print_index,
                                      elapsed_host_secs,
-                                     s.noise_timeout_secs,
-                                     s.noise_tolerance_percent,
+                                     s.timeout_secs,
                                      estimated_remaining_secs);
         }
 
-        if(stop_early || noise_timeout)
+        if(stop_early || timeout)
         {
             std::cout << "\n";
 
             m_logger.output_specialization(m_specialization_index,
                                            name,
                                            serialized_meta,
-                                           m_kernels_per_batch,
-                                           m_ms_per_batch,
-                                           bytes_per_sec,
-                                           items_per_sec,
+                                           get_average_bytes_per_second(),
+                                           m_items_per_sec_sum / iterations,
                                            bytes_per_item,
                                            m_items,
                                            noise_percent,
                                            elapsed_host_secs,
                                            elapsed_gpu_secs,
-                                           noise_timeout);
+                                           timeout,
+                                           entropy);
 
             return true;
         }
@@ -2832,18 +2999,16 @@ private:
     }
 #endif
 
-    /// Determines number of kernels per batch based on minimum duration.
-    void init_kernels_per_batch(std::function<void()> kernel)
+    /// Runs the untimed warmup iteration before the timed ones.
+    void warmup(std::function<void()> kernel)
     {
         std::vector<event_t> events(2);
-        std::vector<float>   iterations_ms;
-        m_kernels_per_batch = 1;
 
-        // Without this, the very first timed batch can be very slow.
+        // Without this, the very first timed iteration can be very slow.
         log("Running warmup");
         for(auto& event : events)
             PRIMBENCH_CHECK(event_create(&event));
-        run_batch(events, kernel);
+        run_iteration(events, kernel);
         if(m_test_lambda && !m_skip_tests)
         {
             primbench::log("Running tests");
@@ -2851,117 +3016,67 @@ private:
         }
         for(const auto& event : events)
             PRIMBENCH_CHECK(event_destroy(event));
-
-        while(true)
-        {
-            log("Timing batch size ", m_kernels_per_batch);
-
-            // Reserve space for start and stop events for each iteration.
-            events.resize(m_kernels_per_batch * 2);
-
-            iterations_ms.resize(m_kernels_per_batch);
-
-            for(auto& event : events)
-                PRIMBENCH_CHECK(event_create(&event));
-
-            run_batch(events, kernel);
-
-            fill_iterations_ms(iterations_ms, events);
-
-            m_ms_per_batch = std::accumulate(iterations_ms.begin(), iterations_ms.end(), 0.0);
-            std::chrono::duration<double> batch_ms(m_ms_per_batch);
-
-            for(const auto& event : events)
-                PRIMBENCH_CHECK(event_destroy(event));
-
-            if(batch_ms > std::chrono::duration<double>(m_settings.min_gpu_ms_per_batch))
-                break;
-
-            // Doubling is the simplest form of exponential growth.
-            m_kernels_per_batch *= 2;
-        }
     }
 
-    /// Executes a batch of kernel iterations with event timing.
-    void run_batch(const std::vector<event_t>& events, std::function<void()> kernel)
+    /// Executes one iteration of the kernel with event timing.
+    void run_iteration(const std::vector<event_t>& events, std::function<void()> kernel)
     {
-        for(size_t i = 0; i < m_kernels_per_batch; i++)
-        {
-            if(m_run_before_every_iteration_lambda)
-                m_run_before_every_iteration_lambda();
+        if(m_run_before_every_iteration_lambda)
+            m_run_before_every_iteration_lambda();
 
-            if(!m_settings.hot)
-                clear_gpu_cache(stream);
+        if(!m_settings.hot)
+            clear_gpu_cache(stream);
 
-            // We block the stream to ensure the start event is recorded
-            // immediately before the kernel launch.
-            // Without this, event_record() might be queued much earlier, so the "start" event
-            // could capture a timestamp well before the kernel actually begins executing.
-            // block_stream() guarantees there is no time gap between recording
-            // the start event and queuing the kernel on the GPU.
-            if(!m_flags.has(flags::Flags::sync))
-                m_stream_blocker.block();
+        // We block the stream to ensure the start event is recorded
+        // immediately before the kernel launch.
+        // Without this, event_record() might be queued much earlier, so the "start" event
+        // could capture a timestamp well before the kernel actually begins executing.
+        // block_stream() guarantees there is no time gap between recording
+        // the start event and queuing the kernel on the GPU.
+        if(!m_flags.has(flags::Flags::sync))
+            m_stream_blocker.block();
 
-            // Even events record the start time.
-            PRIMBENCH_CHECK(event_record(events[i * 2], stream));
+        // Even events record the start time.
+        PRIMBENCH_CHECK(event_record(events[0], stream));
 
-            // In order for the event timing to be accurate, this kernel lambda
-            // shouldn't do more than just calling the __global__ kernel function.
-            kernel();
+        // In order for the event timing to be accurate, this kernel lambda
+        // shouldn't do more than just calling the __global__ kernel function.
+        kernel();
 
-            // Odd events record the stop time.
-            PRIMBENCH_CHECK(event_record(events[i * 2 + 1], stream));
+        // Odd events record the stop time.
+        PRIMBENCH_CHECK(event_record(events[1], stream));
 
-            // Allows the GPU to start running its queued events.
-            if(!m_flags.has(flags::Flags::sync))
-                m_stream_blocker.unblock();
+        // Allows the GPU to start running its queued events.
+        if(!m_flags.has(flags::Flags::sync))
+            m_stream_blocker.unblock();
 
-            // Catches kernel launch errors.
-            // We deliberately don't do this right after the kernel() call,
-            // since that'd keep the GPU blocked for slightly longer.
-            // The kernel lambda is still responsible for catching
-            // host-side algorithm errors, using say PRIMBENCH_CHECK().
-            PRIMBENCH_CHECK(get_last_error());
+        // Catches kernel launch errors.
+        // We deliberately don't do this right after the kernel() call,
+        // since that'd keep the GPU blocked for slightly longer.
+        // The kernel lambda is still responsible for catching
+        // host-side algorithm errors, using say PRIMBENCH_CHECK().
+        PRIMBENCH_CHECK(get_last_error());
 
-            // Periodically sync to avoid overflowing the stream's command queue.
-            // Without this, too many pending events can exhaust driver resources and cause a hang.
-            // 64 was chosen empirically. It'll sync on i=63, i=127, etc.
-            constexpr size_t n = 64;
-            if(i % n == n - 1)
-            {
-                PRIMBENCH_CHECK(stream_synchronize(stream));
-                // Catch runtime/device execution errors.
-                PRIMBENCH_CHECK(get_last_error());
-
-                // Check for blocking kernel timeout after sync.
-                if(!m_flags.has(flags::Flags::sync))
-                    m_stream_blocker.check_timeout();
-            }
-        }
-
-        // Final stream synchronization.
+        // Stream synchronization.
         PRIMBENCH_CHECK(stream_synchronize(stream));
         // Catch any runtime/device errors from the last kernels.
         PRIMBENCH_CHECK(get_last_error());
 
-        // Final blocking kernel timeout check.
+        // Blocking kernel timeout check.
         if(!m_flags.has(flags::Flags::sync))
             m_stream_blocker.check_timeout();
     }
 
-    /// Fills iteration times (ms) using HIP event timing.
+    /// Fills the iteration time (ms) using event timing.
     void fill_iterations_ms(std::vector<float>&         iterations_ms,
                             const std::vector<event_t>& events) const
     {
-        for(size_t i = 0; i < m_kernels_per_batch; i++)
-        {
-            float iteration_ms;
+        float iteration_ms;
 
-            // Gets the number of milliseconds between the start and stop event.
-            PRIMBENCH_CHECK(event_elapsed_time(&iteration_ms, events[i * 2], events[i * 2 + 1]));
+        // Gets the number of milliseconds between the start and stop event.
+        PRIMBENCH_CHECK(event_elapsed_time(&iteration_ms, events[0], events[1]));
 
-            iterations_ms[i] = iteration_ms;
-        }
+        iterations_ms[0] = iteration_ms;
     }
 
     /// Clears GPU caches.
@@ -2991,33 +3106,6 @@ private:
         return avg_time_per_spec * remaining_specs;
     }
 
-    /// Computes mean of time samples.
-    double get_mean(const std::vector<double>& times) const
-    {
-        return std::reduce(times.begin(), times.end()) / times.size();
-    }
-
-    /// Computes standard deviation of time samples.
-    double get_stddev(const std::vector<double>& times) const
-    {
-        const size_t n = times.size();
-        if(n <= 1)
-            return 0.0;
-
-        double mean   = std::accumulate(times.begin(), times.end(), 0.0) / n;
-        double sum_sq = 0.0;
-        for(double x : times)
-            sum_sq += (x - mean) * (x - mean);
-
-        return std::sqrt(sum_sq / (n - 1));
-    }
-
-    /// Computes coefficient of variation (CV).
-    double get_cv(const std::vector<double>& times, double stddev, double mean) const
-    {
-        return times.size() >= 2 ? stddev / mean : 0.0;
-    }
-
     std::string m_algo;
     const json  m_meta;
 
@@ -3041,8 +3129,7 @@ private:
     std::function<void()> m_run_before_every_iteration_lambda = nullptr;
     std::function<void()> m_test_lambda                       = nullptr;
     std::vector<double>   m_times;
-    size_t                m_kernels_per_batch = 0;
-    double                m_ms_per_batch      = 0.0;
+    std::vector<double>   entropies;
 
     bool   m_has_set_items    = false;
     bool   m_has_set_writes   = false;
@@ -3051,7 +3138,10 @@ private:
     size_t m_items            = 0;
     size_t m_read_write_bytes = 0;
 
-    double m_last_bytes_per_second = 0.0;
+    double   m_last_bytes_per_second = 0.0;
+    double   m_bytes_per_sec_sum     = 0.0;
+    double   m_items_per_sec_sum     = 0.0;
+    uint64_t m_iterations            = 0;
 }; // class state
 
 /// Simple command-line argument parser.
@@ -3284,16 +3374,19 @@ public:
                                                                      "csv-out",
                                                                      "filter",
                                                                      "dry",
-                                                                     "min-gpu-ms-per-batch",
-                                                                     "min-secs",
-                                                                     "noise-timeout-secs",
-                                                                     "batch-window-size",
-                                                                     "noise-tolerance-percent",
+                                                                     "timeout-secs",
+                                                                     "entropy-slope-threshold",
+                                                                     "entropy-stddev-threshold",
+                                                                     "entropy-bin-width",
+                                                                     "entropy-window-size",
+                                                                     "entropy-window-secs",
+                                                                     "entropy-window-min-iters",
+                                                                     "entropy-window-max-iters",
                                                                      "min-gpu-temp",
                                                                      "max-gpu-temp",
                                                                      "max-warming-secs",
                                                                      "max-cooling-secs",
-                                                                     "output-batches",
+                                                                     "output-iterations",
                                                                      "spaces-per-indent",
                                                                      "stream-blocking-timeout-secs",
                                                                      "skip-header",
@@ -3575,7 +3668,7 @@ private:
 ///
 /// The executor class handles command-line parsing, benchmark queueing,
 /// execution, and logging of results in JSON format. Supports tuning
-/// GPU and benchmark parameters, including batch sizes, durations, and
+/// GPU and benchmark parameters, including durations, and
 /// temperature limits.
 class executor
 {
@@ -3721,8 +3814,7 @@ private:
             exit(EXIT_FAILURE);
         }
 
-        s.hot
-            = cli.get<bool>("hot", s.hot, "Skip clearing the GPU cache between batch iterations.");
+        s.hot = cli.get<bool>("hot", s.hot, "Skip clearing the GPU cache between iterations.");
 
         s.seed = cli.get<uint32_t>("seed", s.seed, "Seed used for input generation.");
 
@@ -3733,6 +3825,12 @@ private:
         s.csv_out
             = cli.get<std::string>("csv-out", s.csv_out, "CSV path to write benchmark results to.");
 
+        if(s.json_out == s.csv_out && !s.json_out.empty())
+        {
+            std::cerr << "Error: csv-out and json-out cannot point to the same file\n";
+            exit(EXIT_FAILURE);
+        }
+
         s.filter = cli.get<std::string>("filter",
                                         s.filter,
                                         "Regex filter of specialization names to benchmark.");
@@ -3742,62 +3840,88 @@ private:
                               "Perform a dry run. JSON and CSV files are still output, but "
                               "benchmark setup and execution are skipped.");
 
-        s.min_gpu_ms_per_batch
-            = cli.get<double>("min-gpu-ms-per-batch",
-                              s.min_gpu_ms_per_batch,
-                              "Minimum duration of a batch in milliseconds (GPU time).");
-        if(s.min_gpu_ms_per_batch <= 0.0)
-        {
-            std::cerr << "Error: --min-gpu-ms-per-batch must be greater than 0\n";
-            exit(EXIT_FAILURE);
-        }
-
-        s.min_secs = cli.get<double>("min-secs",
-                                     s.min_secs,
-                                     "Minimum total benchmark duration in seconds (wall time).");
-        if(s.min_secs <= 0.0)
-        {
-            std::cerr << "Error: --min-secs must be greater than 0\n";
-            exit(EXIT_FAILURE);
-        }
-
-        s.noise_timeout_secs
-            = cli.get<double>("noise-timeout-secs",
-                              s.noise_timeout_secs,
+        s.timeout_secs
+            = cli.get<double>("timeout-secs",
+                              s.timeout_secs,
                               "Maximum total benchmark duration in seconds before timing out a "
-                              "noisy run (wall time).");
-        if(s.noise_timeout_secs <= 0.0)
+                              "specialization (wall time).");
+        if(s.timeout_secs <= 0.0)
         {
-            std::cerr << "Error: --noise-timeout-secs must be greater than 0\n";
-            exit(EXIT_FAILURE);
-        }
-        if(s.min_secs > s.noise_timeout_secs)
-        {
-            std::cerr << "Error: --min-secs must be equal to or less than --noise-timeout-secs\n";
+            std::cerr << "Error: --timeout-secs must be greater than 0\n";
             exit(EXIT_FAILURE);
         }
 
-        s.batch_window_size
-            = cli.get<size_t>("batch-window-size",
-                              s.batch_window_size,
-                              "Number of batch times used in the noise (coefficient of variation) "
-                              "window to decide early benchmark stopping.");
-        if(s.batch_window_size == 0)
+        s.entropy_slope_threshold
+            = cli.get<double>("entropy-slope-threshold",
+                              s.entropy_slope_threshold,
+                              "Threshold for entropy slope to stop further benchmarks. "
+                              "Slope is calculated using ordinary least squares regression.");
+        if(s.entropy_slope_threshold < 0.0)
         {
-            std::cerr << "Error: --batch-window-size must be greater than 0\n";
+            std::cerr << "Error: --entropy-slope-threshold must be greater or equal to 0\n";
             exit(EXIT_FAILURE);
         }
 
-        s.noise_tolerance_percent
-            = cli.get<double>("noise-tolerance-percent",
-                              s.noise_tolerance_percent,
-                              "Noise tolerance of batch times in percent, used to determine "
-                              "whether a benchmark can be stopped early.");
-        if(s.noise_tolerance_percent <= 0.0)
+        s.entropy_stddev_threshold
+            = cli.get<double>("entropy-stddev-threshold",
+                              s.entropy_stddev_threshold,
+                              "If the standard deviation of entropy is above this value, "
+                              "benchmarking will not terminate.");
+        if(s.entropy_stddev_threshold < 0.0)
         {
-            std::cerr << "Error: --noise-tolerance-percent must be greater than 0\n";
+            std::cerr << "Error: --entropy-stddev-threshold must be greater or equal to 0\n";
             exit(EXIT_FAILURE);
         }
+
+        s.entropy_bin_width = cli.get<double>(
+            "entropy-bin-width",
+            s.entropy_bin_width,
+            "A dimensionless scaling factor applied to the average result to determine the bin "
+            "width used in the entropy calculation. Smaller bins calculate entropy "
+            "more accurately, but require more iterations to fill.");
+        if(s.entropy_bin_width <= 0.0)
+        {
+            std::cerr << "Error: --entropy-bin-width must be greater than 0\n";
+            exit(EXIT_FAILURE);
+        }
+
+        s.entropy_window_size = cli.get<size_t>("entropy-window-size",
+                                                s.entropy_window_size,
+                                                "Window size for entropy calculations.");
+
+        s.entropy_window_secs = cli.get<double>(
+            "entropy-window-secs",
+            s.entropy_window_secs,
+            "Duration in seconds of the window used to automatically calculate the entropy "
+            "window size when --entropy-window-size is 0.");
+        if(s.entropy_window_secs <= 0.0)
+        {
+            std::cerr << "Error: --entropy-window-secs must be greater than 0\n";
+            exit(EXIT_FAILURE);
+        }
+
+        s.entropy_window_min_iters
+            = cli.get<size_t>("entropy-window-min-iters",
+                              s.entropy_window_min_iters,
+                              "Minimum number of iterations for the entropy window.");
+
+        s.entropy_window_max_iters
+            = cli.get<size_t>("entropy-window-max-iters",
+                              s.entropy_window_max_iters,
+                              "Maximum number of iterations for the entropy window.");
+        if(s.entropy_window_max_iters < 2)
+        {
+            std::cerr << "Error: --entropy-window-max-iters must be greater than 1\n";
+            exit(EXIT_FAILURE);
+        }
+        if(s.entropy_window_min_iters > s.entropy_window_max_iters)
+        {
+            std::cerr << "Error: --entropy-window-min-iters must be less than or equal to "
+                         "--entropy-window-max-iters\n";
+            exit(EXIT_FAILURE);
+        }
+        s.entropy_window_size
+            = std::min(s.entropy_window_size, s.entropy_window_max_iters);
 
         s.min_gpu_temp = cli.get<uint16_t>(
             "min-gpu-temp",
@@ -3833,10 +3957,10 @@ private:
             exit(EXIT_FAILURE);
         }
 
-        s.output_batches = cli.get<bool>(
-            "output-batches",
-            s.output_batches,
-            "Output a `batches` array for each specialization, containing per-batch details.");
+        s.output_iterations = cli.get<bool>("output-iterations",
+                                            s.output_iterations,
+                                            "Output an `iterations` array for each specialization, "
+                                            "containing per-iteration details.");
 
         s.spaces_per_indent = cli.get<uint32_t>(
             "spaces-per-indent",
@@ -3970,23 +4094,23 @@ private:
     /// Prints a (dry) header.
     void print_header(std::string_view algorithm)
     {
-        if(!m_settings.skip_header)
+        if(m_settings.skip_header)
+            return;
+
+        if(m_settings.dry)
         {
-            if(m_settings.dry)
-            {
-                detail::progress::print_dry_header(algorithm,
-                                                   m_specialization_column_width,
-                                                   m_index_column_width,
-                                                   specializations.size());
-            }
-            else if(!m_settings.skip_header)
-            {
-                detail::progress::print_header(algorithm,
+            detail::progress::print_dry_header(algorithm,
                                                m_specialization_column_width,
                                                m_index_column_width,
-                                               specializations.size(),
-                                               m_settings.noise_timeout_secs);
-            }
+                                               specializations.size());
+        }
+        else
+        {
+            detail::progress::print_header(algorithm,
+                                           m_specialization_column_width,
+                                           m_index_column_width,
+                                           specializations.size(),
+                                           m_settings.timeout_secs);
         }
     }
 
@@ -4043,8 +4167,6 @@ private:
         std::string serialized_meta = meta.serialize();
 
         // A dry run doesn't run anything on the GPU, so output placeholder values.
-        size_t kernels_per_batch = 0;
-        double ms_per_batch      = 0.0;
         double bytes_per_sec     = 0.0;
         double items_per_sec     = 0.0;
         double bytes_per_item    = 0.0;
@@ -4052,7 +4174,8 @@ private:
         double noise_percent     = 0.0;
         double elapsed_host_secs = 0.0;
         double elapsed_gpu_secs  = 0.0;
-        bool   noise_timeout     = false;
+        bool   timeout           = false;
+        double entropy           = 0.0;
 
         detail::progress::print_dry_progress(name,
                                              algo,
@@ -4064,8 +4187,6 @@ private:
         get_logger().output_specialization(specialization_index,
                                            name,
                                            serialized_meta,
-                                           kernels_per_batch,
-                                           ms_per_batch,
                                            bytes_per_sec,
                                            items_per_sec,
                                            bytes_per_item,
@@ -4073,7 +4194,8 @@ private:
                                            noise_percent,
                                            elapsed_host_secs,
                                            elapsed_gpu_secs,
-                                           noise_timeout);
+                                           timeout,
+                                           entropy);
     }
 
     /// Returns the logger singleton.

@@ -42,16 +42,17 @@ def run_benchmarks(
     filter,
     dry,
     min_gpu_ms_per_batch,
-    min_secs,
-    noise_timeout_secs,
-    batch_window_size,
-    noise_tolerance_percent,
+    timeout_secs,
     min_gpu_temp,
     max_gpu_temp,
     max_warming_secs,
     max_cooling_secs,
     output_batches,
     spaces_per_indent,
+    entropy_window_size,
+    entropy_stddev_threshold,
+    entropy_slope_threshold,
+    entropy_bin_width,
     stream_blocking_timeout_secs,
 ):
     def is_benchmark_executable(filename):
@@ -130,14 +131,6 @@ def run_benchmarks(
             args += ["--dry"]
         if min_gpu_ms_per_batch:
             args += ["--min-gpu-ms-per-batch", min_gpu_ms_per_batch]
-        if min_secs:
-            args += ["--min-secs", min_secs]
-        if noise_timeout_secs:
-            args += ["--noise-timeout-secs", noise_timeout_secs]
-        if batch_window_size:
-            args += ["--batch-window-size", batch_window_size]
-        if noise_tolerance_percent:
-            args += ["--noise-tolerance-percent", noise_tolerance_percent]
         if min_gpu_temp:
             args += ["--min-gpu-temp", min_gpu_temp]
         if max_gpu_temp:
@@ -150,6 +143,14 @@ def run_benchmarks(
             args += ["--output-batches"]
         if spaces_per_indent:
             args += ["--spaces-per-indent", spaces_per_indent]
+        if entropy_window_size:
+            args += ["--entropy-window-size", entropy_window_size]
+        if entropy_stddev_threshold:
+            args += ["--entropy-stddev-threshold", entropy_stddev_threshold]
+        if entropy_slope_threshold:
+            args += ["--entropy-slope-threshold", entropy_slope_threshold]
+        if entropy_bin_width:
+            args += ["--entropy-bin-width", entropy_bin_width]
         if stream_blocking_timeout_secs:
             args += ["--stream-blocking-timeout-secs", stream_blocking_timeout_secs]
 
@@ -241,26 +242,32 @@ def main():
         required=False,
     )
     parser.add_argument(
-        "--min-secs",
-        help="Minimum total benchmark duration in seconds (wall time)",
+        "--timeout-secs",
+        help="Maximum total benchmark duration in seconds before timing out a specialization (wall time)",
         default="",
         required=False,
     )
     parser.add_argument(
-        "--noise-timeout-secs",
-        help="Maximum total benchmark duration in seconds before timing out a noisy run (wall time)",
+        "--entropy-slope-threshold",
+        help="Minimum slope of the entropy window batch times to decide early stopping",
         default="",
         required=False,
     )
     parser.add_argument(
-        "--batch-window-size",
-        help="Number of batch times used in the noise (coefficient of variation) window to decide early stopping",
+        "--entropy-stddev-threshold",
+        help="Maximum standard deviation of the entropy window to decide early stopping",
         default="",
         required=False,
     )
     parser.add_argument(
-        "--noise-tolerance-percent",
-        help="Noise tolerance of batch times in percent, used to determine early benchmark stopping",
+        "--entropy-bin-width",
+        help="A dimensionless scaling factor applied to the average result to determine the bin width used in the entropy calculation.",
+        default="",
+        required=False,
+    )
+    parser.add_argument(
+        "--entropy-window-size",
+        help="Number of batch times used in the entropy window to decide early stopping based on regression and slope thresholds",
         default="",
         required=False,
     )
@@ -323,16 +330,17 @@ def main():
         args.filter,
         args.dry,
         args.min_gpu_ms_per_batch,
-        args.min_secs,
-        args.noise_timeout_secs,
-        args.batch_window_size,
-        args.noise_tolerance_percent,
+        args.timeout_secs,
         args.min_gpu_temp,
         args.max_gpu_temp,
         args.max_warming_secs,
         args.max_cooling_secs,
         args.output_batches,
         args.spaces_per_indent,
+        args.entropy_window_size,
+        args.entropy_stddev_threshold,
+        args.entropy_slope_threshold,
+        args.entropy_bin_width,
         args.stream_blocking_timeout_secs,
     )
 

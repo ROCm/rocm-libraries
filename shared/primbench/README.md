@@ -11,7 +11,7 @@ primbench is a single-header HIP and CUDA benchmarking library.
 - Colored progress output
 - GPU warming and cooling
 - GPU cache clearing
-- Batching and stream blocking
+- Stream blocking
 - Detailed JSON output
 - Linux and Windows support
 
@@ -91,6 +91,9 @@ struct copy_benchmark : public primbench::benchmark_interface
         for(size_t i = 0; i < items; ++i)
             h_input[i] = T(i);
 
+        primbench::log("Allocating output vector");
+        std::vector<T> h_output(items);
+
         primbench::log("Allocating device memory");
         T* d_input;
         T* d_output;
@@ -127,6 +130,7 @@ struct copy_benchmark : public primbench::benchmark_interface
                 // the actual values for you to copy-paste
                 PRIMBENCH_ASSERT(h_output, {0, 1, 2});
             });
+
 
         // This passes a lambda to primbench, which calls it many times
         // primbench completely handles synchronization
@@ -209,20 +213,23 @@ It outputs this `results.json`:
             "csv_out": "",
             "filter": "",
             "dry": false,
-            "min_gpu_ms_per_batch": 10,
-            "min_secs": 1,
-            "noise_timeout_secs": 10,
-            "batch_window_size": 10,
-            "noise_tolerance_percent": 1,
+            "timeout_secs": 10,
             "min_gpu_temp": 50,
             "max_gpu_temp": 60,
             "max_warming_secs": 60,
             "max_cooling_secs": 60,
-            "output_batches": false,
+            "output_iterations": false,
             "spaces_per_indent": 4,
             "stream_blocking_timeout_secs": 10,
             "skip_header": false,
-            "skip_tests": false
+            "skip_tests": false,
+            "entropy_slope_threshold": 0.01,
+            "entropy_stddev_threshold": 0.1,
+            "entropy_bin_width": 0.001,
+            "entropy_window_size": 0,
+            "entropy_window_secs": 0.25,
+            "entropy_window_min_iters": 10,
+            "entropy_window_max_iters": 1000
         },
         "flags": {
             "sync": false
@@ -232,65 +239,57 @@ It outputs this `results.json`:
         {
             "index": 0,
             "name": "type: char",
-            "bytes_per_second": 5.29031e+11,
-            "items_per_second": 2.64515e+11,
+            "bytes_per_second": 7.5628e+11,
+            "items_per_second": 3.7814e+11,
             "bytes_per_item": 2,
             "items": 134217728,
-            "noise_timeout": false,
+            "timeout": false,
             "noise_percent": 0.320167,
+            "entropy": 2.4,
             "meta": {
                 "algo": "copy",
                 "type": "char"
             },
             "elapsed_secs": {
-                "host": 1.21152,
-                "gpu": 0.162656
+                "host": 1.01423,
+                "gpu": 0.511131
             },
             "gpu_temp_celsius": {
                 "start": 49,
                 "end": 49
             },
-            "calls": {
-                "kernel_calls_per_batch": 32,
-                "ms_per_batch": 16.1605,
-                "batches": 10,
-                "kernel_calls": 320
-            }
+            "iteration_count": 10
         },
         {
             "index": 1,
             "name": "type: long long",
-            "bytes_per_second": 5.36214e+11,
-            "items_per_second": 3.35134e+10,
+            "bytes_per_second": 1.29793e+12,
+            "items_per_second": 8.11204e+10,
             "bytes_per_item": 16,
             "items": 16777216,
-            "noise_timeout": false,
+            "timeout": false,
             "noise_percent": 0.215172,
+            "entropy": 0.0,
             "meta": {
                 "algo": "copy",
                 "type": "long long"
             },
             "elapsed_secs": {
-                "host": 1.00791,
-                "gpu": 0.287851
+                "host": 1.015,
+                "gpu": 0.423253
             },
             "gpu_temp_celsius": {
                 "start": 49,
-                "end": 50
+                "end": 49
             },
-            "calls": {
-                "kernel_calls_per_batch": 32,
-                "ms_per_batch": 15.9436,
-                "batches": 18,
-                "kernel_calls": 576
-            }
+            "iteration_count": 18
         }
     ],
     "summary": {
-        "noise_timeouts": 0,
+        "timeouts": 0,
         "elapsed_secs": {
-            "host": 9.26481,
-            "gpu": 0.450508
+            "host": 6.67644,
+            "gpu": 0.934384
         }
     }
 }
@@ -304,26 +303,27 @@ You can also pass `--help` to benchmarks to print the available options.
 | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--help`                                 | Display this help and exit.                                                                                                                                                        |
 | `--size`                                 | Input size. Benchmarks decide what this represents, but it is commonly the number of bytes or items. Supports the suffixes KiB/MiB/GiB, e.g. `--size 256KiB`. (default: 128MiB)    |
-| `--hot`                                  | Skip clearing the GPU cache between batch iterations.                                                                                                                              |
+| `--hot`                                  | Skip clearing the GPU cache between iterations.                                                                                                                                    |
 | `--seed`                                 | Seed used for input generation. (default: 42)                                                                                                                                      |
 | `--json-out`                             | JSON path to write benchmark results to. (default: results.json)                                                                                                                   |
 | `--csv-out`                              | CSV path to write benchmark results to.                                                                                                                                            |
 | `--filter`                               | Regex filter of specialization names to benchmark.                                                                                                                                 |
 | `--dry`                                  | Perform a dry run. JSON and CSV files are still output, but benchmark setup and execution are skipped.                                                                             |
-| `--min-gpu-ms-per-batch`                 | Minimum duration of a batch in milliseconds (GPU time). (default: 10)                                                                                                              |
-| `--min-secs`                             | Minimum total benchmark duration in seconds (wall time). (default: 1)                                                                                                              |
-| `--noise-timeout-secs`                   | Maximum total benchmark duration in seconds before timing out a noisy run (wall time). (default: 10)                                                                               |
-| `--batch-window-size`                    | Number of batch times used in the noise (coefficient of variation) window to decide early benchmark stopping. (default: 10)                                                        |
-| `--noise-tolerance-percent`              | Noise tolerance of batch times in percent, used to determine whether a benchmark can be stopped early. (default: 1)                                                                |
+| `--timeout-secs`                         | Maximum total benchmark duration in seconds before timing out a specialization (GPU time). (default: 10)                                                                           |
+| `--entropy-slope-threshold`              | Threshold for entropy slope to stop further benchmarks. Slope is calculated using ordinary least squares regression. (default: 0.01)                                               |
+| `--entropy-stddev-threshold`             | Maximum standard deviation of entropy to trigger stopping. (default: 0.1)                                                                                                          |
+| `--entropy-bin-width`                    | Dimensionless scaling factor applied to the mean iteration time to determine entropy bin width. (default: 0.001)                                                                   |
+| `--entropy-window-size`                  | Number of iterations in the entropy window. Set to 0 to calculate it automatically. (default: 0)                                                                                   |
+| `--entropy-window-secs`                  | Duration of GPU time used to calculate the entropy window automatically. (default: 0.25)                                                                                           |
+| `--entropy-window-min-iters`             | Minimum number of iterations in an automatically calculated entropy window. (default: 10)                                                                                          |
+| `--entropy-window-max-iters`             | Maximum number of iterations in the entropy window, including manually specified window sizes. Must be at least 2. (default: 1000)                                                  |
 | `--min-gpu-temp`                         | Minimum GPU temperature in °C. Too low slows benchmarks; too high increases noise. (default: 50)                                                                                   |
 | `--max-gpu-temp`                         | Maximum GPU temperature in °C. Too low slows benchmarks; too high increases noise. (default: 60)                                                                                   |
 | `--max-warming-secs`                     | Maximum seconds allowed for GPU warming before an error is thrown. (default: 60)                                                                                                   |
 | `--max-cooling-secs`                     | Maximum seconds allowed for GPU cooling before an error is thrown. (default: 60)                                                                                                   |
-| `--output-batches`                       | Output a `batches` array for each specialization, containing per-batch details.                                                                                                    |
+| `--output-iterations`                    | Output an `iterations` array for each specialization, containing per-iteration details.                                                                                            |
 | `--spaces-per-indent`                    | Number of spaces per indentation level in JSON output. Set to 0 for no indentation. (default: 4)                                                                                   |
 | `--stream-blocking-timeout-secs`         | Maximum stream blocking duration in seconds before timing out. Stream is blocked while queueing kernel calls. Use `primbench::flags::sync` if kernel is synchronous. (default: 10) |
-| `--skip-header`                          | Skip printing the header to output.                                                                                                                                                |
-| `--skip-tests`                         | Skip running correctness tests.                                                                               |
 
 ### Adding Custom Options
 
@@ -341,8 +341,7 @@ Benchmarks can optionally provide a `primbench::settings` struct when constructi
 
 ```cpp
 primbench::settings settings;
-settings.min_gpu_ms_per_batch    = 100;
-settings.noise_tolerance_percent = 2;
+settings.entropy_stddev_threshold = 0.05;
 primbench::executor executor(argc, argv, settings);
 ```
 
@@ -352,8 +351,7 @@ Starting with C++20, you can also use designated initializers to set fields inli
 primbench::executor executor(argc,
                              argv,
                              {
-                                 .min_gpu_ms_per_batch = 100,
-                                 .noise_tolerance_percent = 2,
+                                 .entropy_stddev_threshold = 0.05,
                              });
 ```
 
@@ -383,7 +381,20 @@ primbench's primary goal is to minimize noise so that real performance improveme
 
 Other processes running on the same GPU can introduce noise, so those processes should be stopped by the user before running any benchmarks.
 
-Benchmarks that have been noisy for more than 10 seconds are automatically timed out (`--noise-timeout-secs`):
+### Stopping Criteria
+
+primbench runs each specialization until it decides the timing has reached a steady state, based on the distribution of the iteration times rather than a fixed number of samples.
+
+Once the shannon entropy window is full for the first time, primbench creates a histogram of the iteration times, the bin width is the mean iteration time scaled by `--entropy-bin-width` (default: 0.001), centered on the mean, and computes the Shannon entropy of that histogram on every iteration. Stable entropy means the iteration times are concentrated in a narrow band and the distribution is settled; entropy that is drifting or highly variable means it is still settling.
+
+The entropy window holds the most recent `--entropy-window-size` entropy values. When `--entropy-window-size` is 0 (the default), the window size is determined automatically from the first iteration: `--entropy-window-secs` (default: 0.25) seconds of GPU time, bounded by `--entropy-window-min-iters` (default: 10) and `--entropy-window-max-iters` (default: 1000).
+
+Once the window is full, primbench fits a linear regression to the recent window of entropy values on every iteration and stops the specialization when both hold:
+
+* the magnitude of the regression slope is below `--entropy-slope-threshold` (default: 0.01) — the distribution is no longer drifting, and
+* the standard deviation of the window is below `--entropy-stddev-threshold` (default: 0.1) — the distribution is stable, not merely flat.
+
+A specialization that never settles is abandoned after `--timeout-secs` (default: 10) seconds of wall time:
 
 ![primbench noisy demo](./assets/noisy.gif)
 
@@ -391,7 +402,7 @@ Benchmarks that have been noisy for more than 10 seconds are automatically timed
 
 To reduce noise and ensure consistent timings, primbench ensures the GPU is within a stable temperature range. Cold GPUs boost and inflate performance; hot GPUs throttle and add variance.
 
-Before benchmarking a batch, primbench:
+Before benchmarking each specialization, primbench:
 
 * Warms the GPU to ≥ 50 °C (`--min-gpu-temp`).
 * Cools it if it exceeds 60 °C (`--max-gpu-temp`).
@@ -409,18 +420,14 @@ primbench always uses the GPU temperature sensor called `gpu` for CUDA benchmark
 
 ### GPU Cache Clearing
 
-primbench clears the GPU cache before each batch to reduce noise and ensure consistent timings. This simulates a "cold run" by preventing leftover data from previous kernel executions from affecting results.
+primbench clears the GPU cache before each iteration to reduce noise and ensure consistent timings. This simulates a "cold run" by preventing leftover data from previous kernel executions from affecting results.
 
-* The `--hot` flag skips cache clearing, allowing a "hot cache" scenario where data is reused between batches.
+* The `--hot` flag skips cache clearing, allowing a "hot cache" scenario where data is reused between iterations.
 * The default cache size is 256 MiB, but `PRIMBENCH_GPU_CACHE_SIZE` can be overridden at compile time to match your GPU's cache size.
 
 ### Timing Details
 
-Kernels often only take a few microseconds to run on the GPU, leading to a lot of variance in how long each kernel call takes. For this reason, primbench calculates the noise across the last 10 *batches*, rather than the noise across the last 10 *kernel calls* (`--batch-window-size`).
-
-The number of kernel calls in a batch is dynamically decided. The number of kernel calls is doubled until the batch takes *at least* 10 milliseconds to run on the GPU (`--min-gpu-ms-per-batch`).
-
-Before timing the first batch, primbench issues a single unmeasured kernel launch as a warmup, giving the GPU a chance to cache the kernel's instructions before real measurements begin.
+Kernels often only take a few microseconds to run on the GPU, leading to a lot of variance in how long each kernel call takes. Each iteration is a single kernel call, so the recorded iteration times are per kernel call, and the noise (`noise_percent`) is the coefficient of variation of all iteration times so far.
 
 In some cases, the recorded start time occurs before the kernel actually begins executing, since event recording is asynchronous. To reduce this timing noise, primbench queues the start, kernel, and stop events together in one atomic sequence.
 
@@ -441,19 +448,19 @@ When benchmarking synchronous algorithms, the `primbench::flags::sync` flag must
 
 Benchmarks can produce a CSV file alongside the JSON output by passing `--csv-out results.csv`.
 
-This CSV is a condensed version of the `results.json` file. It includes only index, name, throughput, and noise:
+This CSV is a condensed version of the `results.json` file. It includes only the index, name, throughput, timeout, noise, and entropy columns:
 
 ```
-index,name,bytes_per_second,gib_per_second,items_per_second,noise_timeout,noise_percent
-0,"type: char",7.5628e+11,704.340,3.7814e+11,0,0.0521193
-1,"type: long long",1.29793e+12,1208.79,8.11204e+10,0,0.0519677
+index,name,bytes_per_second,gib_per_second,items_per_second,timeout,noise_percent,entropy
+0,"type: char",7.5628e+11,704.340,3.7814e+11,0,0.0521193,2.4
+1,"type: long long",1.29793e+12,1208.79,8.11204e+10,0,0.0519677,4.677
 ```
 
 If you only want CSV output and don't need the JSON file, pass `--json-out /dev/null`.
 
 ## Preserving Input Between Kernel Calls
 
-For benchmarks that modify input data in-place, `state.run_before_every_iteration(lambda)` allows you to restore inputs before each kernel call. This ensures every kernel call starts from a clean state, producing deterministic results. Note that this is **not** related to noise reduction; it only prevents mutated inputs from affecting subsequent kernel calls.
+For benchmarks that modify input data in-place, `state.run_before_every_iteration(lambda)` allows you to restore inputs before each iteration. This ensures every iteration starts from a clean state, producing deterministic results.
 
 ## Outputting the Branch Name and Commit Hash
 
@@ -472,6 +479,26 @@ hipcc -o copy_benchmark examples/hip/copy_benchmark.cpp \
   -DCOMMIT_HASH=\"$(git rev-parse --short HEAD)\" \
   && ./copy_benchmark
 ```
+
+## Math Tests
+
+primbench uses several math functions internally to analyze benchmark results: `get_mean()`, `get_stddev()`, `get_cv()`, `get_entropy()`, and `get_ordinary_least_squares()`. The test suite verifies these produce correct results by comparing them against [numpy](https://numpy.org/) and [scipy](https://scipy.org/) equivalents.
+
+`test_math.cpp` is generated rather than committed. The generator runs the numpy/scipy equivalents on sample data and embeds the resulting values directly into the C++ test file, which is more robust than hardcoding expected values by hand.
+
+Generate `test_math.cpp`:
+
+```bash
+python generate_tests.py
+```
+
+Then compile and run it:
+
+```bash
+hipcc -o test_math test_math.cpp -I. -lamd_smi && ./test_math
+```
+
+Re-run the generator whenever the math functions change.
 
 ## CLI Colors
 

@@ -26,7 +26,6 @@
 int main(int argc, char* argv[])
 {
     primbench::settings settings;
-    settings.size = 2 * primbench::GiB;
     primbench::executor executor(argc, argv, settings);
 
     add_benchmarks<true>(executor);

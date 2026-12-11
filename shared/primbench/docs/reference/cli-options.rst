@@ -65,6 +65,22 @@ Options reference
      - ``double`` / ``10.0``
      - Maximum duration in seconds before a noisy benchmark times out. Must be greater than ``0``.
 
+   * - ``--entropy-window-size``
+     - ``size_t`` / ``0``
+     - Number of iterations in the entropy window. A value of ``0`` calculates the window size automatically. Values above ``--entropy-window-max-iters`` are capped.
+
+   * - ``--entropy-window-secs``
+     - ``double`` / ``0.25``
+     - GPU time in seconds used to calculate the entropy window size automatically when ``--entropy-window-size`` is ``0``.
+
+   * - ``--entropy-window-min-iters``
+     - ``size_t`` / ``10``
+     - Minimum number of iterations in an automatically calculated entropy window. Must be less than or equal to ``--entropy-window-max-iters``.
+
+   * - ``--entropy-window-max-iters``
+     - ``size_t`` / ``1000``
+     - Maximum number of iterations in the entropy window. Automatically calculated and explicitly specified window sizes are capped at this value. Must be at least ``2``.
+
    * - ``--batch-window-size``
      - ``size_t`` / ``10``
      - Number of recent batches used in the noise-reduction sliding window. Must be greater than ``0``.

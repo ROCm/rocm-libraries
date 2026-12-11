@@ -26,10 +26,12 @@
 
 int main(int argc, char* argv[])
 {
+    primbench::settings settings;
     // Set the number of bytes to 1, because we want throughput stats,
     // even though config_dispatch doesn't create an input array.
-    primbench::settings settings;
     settings.size = 1;
+    // Use a small entropy window to reduce the number of iterations, since config_dispatch is an extremly fast kernel.
+    settings.entropy_window_secs = 0.001;
     primbench::executor executor(argc, argv, settings);
 
     // Queue stream variation benchmarks.
