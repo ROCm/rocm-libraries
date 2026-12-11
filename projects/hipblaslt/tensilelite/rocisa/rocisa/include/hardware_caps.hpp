@@ -668,6 +668,15 @@ inline std::map<std::string, int> initArchCaps(const IsaVersion& isaVersion)
     // old kernel["ISA"][:2] == (9,5) gate in Components/LraTileAssignment.
     rv["HasUnpackedMFMALocalRead"]    = isaVersion[0] == 9 && isaVersion[1] == 5;
 
+    // Non-MFMA HPA dot2 (v_dot2) path, gated per data type because the arch set differs:
+    //   - half: gfx942 (9,4,2), gfx950 (9,5,0), and any gfx11 (Navi3)
+    //   - bf16: gfx950 (9,5,0) and any gfx11 -- gfx942 has no bf16 dot2
+    // Solution.py's UseDotInstruction derivation keys on these; the kernel then takes the dot2
+    // emit path instead of MFMA. Mirrors the old (ISA==(9,4,2)&&half) || ((ISA==(9,5,0)||gfx11)
+    // && (bf16||half)) literal split.
+    rv["HasDotInstructionHalf"]       = checkInList(isaVersion, {{9, 4, 2}, {9, 5, 0}}) || isaVersion[0] == 11;
+    rv["HasDotInstructionBF16"]       = checkInList(isaVersion, {{9, 5, 0}}) || isaVersion[0] == 11;
+
     // gfx950 has v_permlane16_swap_b32, so its wave64 MI16 paired dwordx4 stores can assemble
     // the eight rows with two in-place permlane16 swaps instead of ds_bpermute x4 + s_waitcnt +
     // v_permlane32_swap x2. Other archs lack the instruction (or the matching lane layout) and

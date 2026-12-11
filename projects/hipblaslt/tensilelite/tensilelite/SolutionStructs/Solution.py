@@ -1534,12 +1534,14 @@ class Solution(collections.abc.Mapping):
           or state["MacroTile1"] != state["MacroTile"][1]:
         reject(state, printRejectionReason, "MacroTile mismatch")
 
-    # dot2: currently only support fp16 with HPA on gfx942 or fp16 &bf16 on gfx950/gfx11
+    # dot2: currently only support fp16 with HPA on gfx942 or fp16 &bf16 on gfx950/gfx11.
+    # The per-dtype arch sets live in archCaps (HasDotInstructionHalf / HasDotInstructionBF16).
+    _dotArchCaps = isaInfoMap[tuple(state["ISA"])].archCaps
+    _dotDataType = state["ProblemType"]["DataType"]
     state["UseDotInstruction"] = (not state["EnableMatrixInstruction"]) \
       and state["ProblemType"]["HighPrecisionAccumulate"] \
-      and ((state["ISA"] == IsaVersion(9,4,2) and state["ProblemType"]["DataType"].isHalf()) \
-      or ((state["ISA"] == IsaVersion(9,5,0) or state["ISA"][0] == 11) \
-          and (state["ProblemType"]["DataType"].isBFloat16() or state["ProblemType"]["DataType"].isHalf())))
+      and ((_dotDataType.isHalf() and _dotArchCaps["HasDotInstructionHalf"]) \
+      or (_dotDataType.isBFloat16() and _dotArchCaps["HasDotInstructionBF16"]))
     if state["UseDotInstruction"]:
       # need modification for dot4 or dot8
       state["NumDotElements"] = 2
