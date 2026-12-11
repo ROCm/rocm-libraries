@@ -345,9 +345,6 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     static constexpr bool kUsesUntransposedVKernelPath = true;
     static constexpr bool kUsesTdmAffineDramPath       = true;
 
-    // Square causal grids visit the longest query tiles of all batches and heads first.
-    static constexpr bool kUsesGlobalCausalOrder = true;
-
     static_assert(detail::is_qr_tdm_pingpong_qkv_v<Problem>,
                   "qr_tdm_pingpong: fp16/bf16, or fp8 Q/K/V and P");
     // fp8: no scales, per-tensor/per-head, block or MX scales (see BlockFmhaQuantScales)

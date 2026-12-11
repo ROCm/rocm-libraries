@@ -162,6 +162,7 @@ namespace TensileLite
             FusedA2A                         m_fusedA2A;
             std::vector<int>                 m_worlds;
             std::vector<int>                 m_fusedA2AExtents;
+            bool                             m_a2aStagingKeep;
             int                              m_metadataLayout;
             int                              m_mxBlockA;
             int                              m_mxBlockB;

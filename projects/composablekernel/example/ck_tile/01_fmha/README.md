@@ -49,17 +49,18 @@ To speed up compile time, we instantiate the kernels into separate file. In this
 
 ### Ping-pong TDM forward pipeline
 
-`qr_tdm_pingpong` (gfx125) is the default forward pipeline, in batch and group
-mode and at any query and key length: FP16/BF16 at head dims 32, 64, 96, 128, 160,
-192/128, 256 and 512, and FP8 and MX (FP8 P; no scales, per-tensor, per-head,
-block or MX scales) at 64, 128, 192/128 and 256. It stages a whole K tile per
+`qr_tdm_pingpong` (gfx125) is the default FP16/BF16 forward pipeline, in batch
+and group mode and at any query and key length, at head dims 32, 64, 96, 128,
+160, 192/128, 256 and 512. FP8 and MX (FP8 P; no scales, per-tensor, per-head,
+block or MX scales) run it at 64, 128, 192/128 and 256 for decode and the
+prefill calls listed below. It stages a whole K tile per
 trip in two LDS buffers: trip i reads one buffer while the TDM fills the other
 with tile i + 1; the 128-row tiles do the same for V. Two or more resident
 blocks per CU overlap one block's softmax with another's gemms, where
 `qr_tdm_sched` prefetches and schedules within one block.
 
-Every head dim and data type has the same three tiles (MX at d64, d128 and d256
-only the 16-row one: `qr_tdm_fp8_sched` runs their prefill):
+FP16/BF16 has the same three tiles at every head dim. FP8 has the 16-row and the
+128-row one, and MX the 16-row one (all three at d192/128):
 
 | Q tile | queries |
 |---|---|
@@ -98,26 +99,35 @@ has neither dropout nor ALiBi, D512 no dropout, soft cap or group skip); FP8 als
 has an elementwise bias. Bias, ALiBi, dropout, the soft cap and group skip run
 on a head dim's last (128-row, or where there is none 64-row) tile at any query
 length. V is row-major. FP16/BF16 takes any head dim up to the bucket's; FP8 and MX take head
-dims of whole 8-element rows. MX prefill at d64, d128 and d256 has `qr_tdm_fp8_sched`'s
-instances only: the bucket's own head dim, with descale pointers and strides aligned to its
-E8M0 rows.
+dims of whole 8-element rows.
 
-It takes every forward call of its head dims except:
+It takes every FP16/BF16 forward call except d64, d128 and d192/128 plain
+prefill on the grids `qr_tdm_sched` takes (see "Scheduled TDM forward
+pipeline"); the FP16/BF16 inventories hold no `qr_tdm`.
 
-- FP16/BF16 d64, d128 and d192/128 plain prefill on the grids `qr_tdm_sched`
-  takes (see "Scheduled TDM forward pipeline");
-- FP8 at d64, d128, d192/128 and d256 with at least 128 query rows on fewer
-  than two 128-row query blocks per CU, MX prefill (more than 16 query rows) at
-  d64, d128 and d256, and MX d192/128 on the same small grids, which run
-  `qr_tdm_fp8_sched`.
+For FP8 and MX the generated API tries its instances ahead of
+`qr_tdm_fp8_sched`, `qr_tdm` and the generic `qr`, and they take:
 
-The forward inventories hold no `qr_tdm`; generic `qr` is left only for FP8 head
-dims of partial 8-element rows.
+- queries of 16 rows or fewer, at every scale kind (block scales with K/V blocks
+  of whole 32-key groups);
+- FP8 without scales or with per-tensor or per-head scales, from 17 query rows
+  on: calls with an elementwise bias; head dims below the bucket's (such as d96
+  in the d128 bucket and d160 in the d256 one, where the build generates no
+  bucket of their own); and at d256 unmasked calls and causal ones without a
+  window, from 128 query rows and two 128-row query blocks per CU on;
+- MX at d192/128 from 17 query rows on, except 128 rows or more on fewer than
+  two 128-row query blocks per CU.
+
+Every other FP8 and MX call runs the other pipelines: `qr_tdm_fp8_sched` at the
+head dims 64, 128, 192/128 and 256 with their own head dim (and its descale
+layouts), `qr_tdm` for the rest, and the generic `qr` for FP8 head dims of
+partial 8-element rows.
 
 ### Basic TDM forward feature coverage
 
-On gfx125 the forward API runs `qr_tdm_pingpong`, `qr_tdm_sched` and
-`qr_tdm_fp8_sched` (see the sections above and below). Dropout preserves the
+On gfx125 the forward API runs `qr_tdm_pingpong`, `qr_tdm_sched`,
+`qr_tdm_fp8_sched` and, for FP8 and MX, `qr_tdm` (see the sections above and
+below). Dropout preserves the
 forward/backward Philox mapping and computes LSE from the undropped probability
 mass. Group skip compares the
 logical Q length with the threshold and leaves skipped outputs untouched. Batch
@@ -126,8 +136,8 @@ group mode. All gfx125 receipts accept batch `skip_min_seqlen_q=true`; custom
 tune `filters.skip` applies only to group mode on this architecture.
 
 The forward inventories contain only TDM pipelines (and FP8's generic `qr`
-fallback for head dims of partial 8-element rows), with head buckets up to 512
-(FP8 and MX up to 256). D192/V128 generates no dropout or ALiBi. The logits
+fallback for head dims of partial 8-element rows), with head buckets up to 512.
+D192/V128 generates no dropout or ALiBi. The logits
 soft cap with a bias is generated for the TDM pipelines (scale_s, the soft cap,
 then the bias). The split-KV/paged-KV APIs retain their separate inventories.
 The gfx125 FP16/BF16 inventory only includes dropout with LSE (`-lse=1`).
@@ -196,11 +206,16 @@ batch count; its square-causal check compares packed Q/K totals. When
 
 WG indexing follows the existing shared kernel rules. For batch BHSD square
 causal attention with one V tile and no dropout, including top-left/bottom-right
-finite left windows with right window 0, sched D64/D128 visit the longest
-Q tile across heads within each batch first, subject to the grouped XCD path
-described below, while `qr_tdm_fp8_sched` visits the longest Q tile across all
-batches and heads first. Sched D192 keeps the existing
-head-major remap; group mode does not enter these batch-mode causal orders. The XCC
+finite left windows with right window 0, `qr_tdm` and sched D64/D128 visit the
+longest Q tile across heads within each batch first, subject to the grouped XCD
+path described below. `qr_tdm_fp8_sched` visits the longest Q tile across all
+batches and heads first (`GlobalCausal`) when `BH <= 512`, `nQ <= 2`, unique
+K+V footprint `(BH / nhead_ratio_qk) * seqlen_k * (hdim_q * sizeof(K) + hdim_v
+* sizeof(V)) <= 256 MiB`, merged-head (`packgqa`) decode is active, or
+`Path::BhsdXcd` is unavailable (varlen or `num_xcds == 0`), and falls through
+to `Path::BhsdXcd` on larger uniform multi-Q-tile grids to avoid cross-rank
+K/V cache eviction. Sched D192 keeps the existing head-major XCD remap; group
+mode does not enter these batch-mode causal orders. The XCC
 mode 5/tm5r experiment remains disabled unless `CK_TILE_FMHA_PAIRED_XCC_ORDER`
 is explicitly defined to a nonzero value. Its eight-XCC mapping assumptions
 must be checked on the target hardware before enabling it.

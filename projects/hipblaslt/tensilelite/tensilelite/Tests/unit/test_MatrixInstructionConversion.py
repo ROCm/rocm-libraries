@@ -24,13 +24,34 @@
 ################################################################################
 import copy
 
+import pytest
 import yaml
 from pprint import pformat
 
 from tensilelite.Common.Types import IsaVersion
 from tensilelite.Common.GlobalParameters import defaultSolution
+from tensilelite.Common.ValidParameters import makeValidMFMA, makeValidSMFMA
 from tensilelite.SolutionStructs.Validators.MatrixInstruction import matrixInstructionToMIParameters, validateMIParameters
 from tensilelite.SolutionStructs.Validators.WorkGroup import validateWorkGroup
+
+
+def test_gfx942_f64_layout_uses_only_base_instruction_shapes(isa_info_map):
+    ptype = {"DataType": "D"}
+
+    def solution(k):
+        # The same wave layout around two different hardware instruction shapes.
+        mi = [16, 16, k, 1, 1, 2, 2, 2, 1]
+        params = matrixInstructionToMIParameters(mi, IsaVersion(9, 4, 2), 64, ptype,
+                                                  [16, 16, 1], isa_info_map)
+        return {"ProblemType": ptype, **params}
+
+    assert validateMIParameters(solution(4), isa_info_map)
+    with pytest.raises(AssertionError, match="invalid MI4"):
+        validateMIParameters(solution(3), isa_info_map)
+
+    # A worker caches instruction shapes, not permutations of the wave layout.
+    for table in (makeValidMFMA(), makeValidSMFMA()):
+        assert all(len(shape) == 4 for shapes in table.values() for shape in shapes)
 
 
 def test_convert_9_item_custom_kernel_config(isa_info_map):
