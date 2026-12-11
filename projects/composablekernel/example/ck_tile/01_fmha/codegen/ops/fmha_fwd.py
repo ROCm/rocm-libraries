@@ -3084,7 +3084,7 @@ def _gfx125_qr_tdm_pingpong_tiles(hdim_pair, fp8, mx):
             hdim_pair, 128, 128, wide_slice, long_trips, k_row=k_row
         )
         # its head-cluster option ahead of it: GQA's query heads in clusters of
-        # GFX125_QR_TDM_PINGPONG_HEAD_CLUSTER (the masked batch-mode calls: check_head_cluster_tile)
+        # GFX125_QR_TDM_PINGPONG_HEAD_CLUSTER (the masked batch-mode calls: check_persistent_tile)
         cluster_tile = dataclasses.replace(
             long_tile,
             F_head_cluster=GFX125_QR_TDM_PINGPONG_HEAD_CLUSTER,
