@@ -4519,9 +4519,22 @@ int main() {
                         )
                         args = dict(hdim_q=dim, group=group, mask=mask, lse=lse)
                         self.assertEqual(dispatch.run(**args), [candidate])
-                        # pingpong takes a sink pointer without sink tokens
+                        # pingpong takes a sink pointer without sink tokens: d128's
+                        # masked group-mode call, one tile of rows, on the 64-row tile
+                        # (GFX125_QR_TDM_PINGPONG_M128_ROWS)
+                        with_sink = pingpong
+                        if dim == 128 and mask and group:
+                            with_sink = dispatch.expected_id(
+                                hdim=dim,
+                                pipeline="qr_tdm_pingpong",
+                                bm0=64,
+                                bn0=64,
+                                spad="t",
+                                dpad="f",
+                                **features,
+                            )
                         self.assertEqual(
-                            dispatch.run(**args, has_sink_ptr=1), [pingpong]
+                            dispatch.run(**args, has_sink_ptr=1), [with_sink]
                         )
                         # 256 x 8 (batch, head) pairs: d128 batch mode below 640 rows is
                         # pingpong's (GFX125_QR_TDM_PINGPONG_RANGE), and so is d192 at 8
@@ -4703,6 +4716,10 @@ int main() {
                         127,
                         128,
                         129,
+                        192,
+                        224,
+                        576,
+                        640,
                         2047,
                         2048,
                         4095,
@@ -4712,8 +4729,16 @@ int main() {
                         idle_grid = (
                             not group and size >= 128 and 2 * 8 * -(-size // 128) < 256
                         )
+                        # the 128-row tile: below 640 rows a last tile more than half
+                        # full, a causal mask past one tile of rows; the head clusters'
+                        # calls (masked batch mode, 8 / 2 heads) at any length
+                        full_rows = size >= 640 or (size - 1) % 128 >= 64
+                        m128 = size >= 128 and (
+                            (mask and not group)
+                            or (full_rows and (not mask or size > 128))
+                        )
                         bm0 = (
-                            16 if size <= 16 else 64 if size < 128 or idle_grid else 128
+                            16 if size <= 16 else 128 if m128 and not idle_grid else 64
                         )
                         extra = (
                             {"bn0": _short_q_bn0(64 if group else 128)}
@@ -6015,8 +6040,8 @@ class TestGfx125QrReplacement(unittest.TestCase):
         # the current counts: pruning passes, and a bound moves up only with the change
         # that explains the growth.
         for mask, total in (
-            ("simplified", 12316),
-            ("generic", 16092),
+            ("simplified", 12310),
+            ("generic", 16086),
         ):
             with self.subTest(mask=mask):
                 _, kernels = get_fwd_blobs(["gfx1250"], None, 0, [-1], mask)

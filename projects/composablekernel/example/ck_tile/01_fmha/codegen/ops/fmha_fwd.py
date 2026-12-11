@@ -1591,6 +1591,16 @@ class FmhaFwdKernel:
             if prefill != "true":
                 constraint &= CppConstraint(prefill)
         if (
+            self.F_pipeline.tag == "qr_tdm_pingpong"
+            and "fp8" in self.F_dtype
+            and self.F_tile.F_bm0 <= 16
+        ):
+            grid = gfx125_qr_tdm_pingpong_fp8_decode_grid(
+                (int(self.F_hdim), self.F_tile.F_bn1), self.F_pipeline
+            )
+            if grid != "true":
+                constraint &= CppConstraint(grid)
+        if (
             self.F_pipeline.tag == "qr_tdm_sched"
             and int(self.F_hdim) == 64
             and self.F_tile.F_bn0 == 128
@@ -2646,7 +2656,7 @@ def gfx125_qr_tdm_pingpong_fp8_prefill(hdim_pair, pipeline) -> Optional[str]:
       two blocks a CU.
     - fp8 without scales or with per-tensor or per-head ones (no block scales):
       - an elementwise bias;
-      - head dims other than the tile's (the padded instances);
+      - head dims other than the tile's (the padded instances), at d256 under a mask;
       - d256, unmasked or under the causal mask's kernel (no window), from 128 rows and two
         blocks a CU on."""
     p = pipeline
@@ -2660,10 +2670,59 @@ def gfx125_qr_tdm_pingpong_fp8_prefill(hdim_pair, pipeline) -> Optional[str]:
     if p.F_bias != "no":
         return "true"
     if p.F_dpad == "t":
+        if hdim_pair == (256, 256) and p.F_mask in ("no", "s_no"):
+            return None
         return f"a.hdim_q != {hdim} || a.hdim_v != {hdim_v}"
     if hdim_pair == (256, 256) and p.F_mask in ("no", "s_no", "causal"):
         return f"a.max_seqlen_q >= 128 && {GFX125_QR_TDM_PINGPONG_FP8_TWO_BLOCKS_A_CU}"
     return None
+
+
+# Workgroups a CU the fp8-family 16-row tile keeps resident, per head-dim pair (one at
+# those not listed; MX: per GFX125_QR_TDM_PINGPONG_MX_DECODE_BLOCKS_A_CU where listed): a
+# grid of more runs in rounds.
+GFX125_QR_TDM_PINGPONG_FP8_DECODE_BLOCKS_A_CU = {
+    (64, 64): 4,
+    (128, 128): 2,
+}
+GFX125_QR_TDM_PINGPONG_MX_DECODE_BLOCKS_A_CU = {(64, 64): 3}
+# MX head dims whose 16-row tile leaves a grid of more than one round and at most this many
+# workgroups a CU to the pipelines behind it: its second round is too empty to pay for.
+GFX125_QR_TDM_PINGPONG_MX_DECODE_SECOND_ROUND = {(64, 64): 5}
+
+
+def gfx125_qr_tdm_pingpong_fp8_decode_grid(hdim_pair, pipeline) -> str:
+    """The grids an fp8-family qr_tdm_pingpong 16-row instance takes.
+    - Unmerged GQA at the tile's own head dims, without a bias (its merged rows pass 16,
+      and the pipelines behind fold them into a longer tile, one workgroup a KV head): a
+      single round of workgroups, a workgroup a query head. Not MX at
+      GFX125_QR_TDM_PINGPONG_MX_PREFILL_HDIMS, whose longer tiles are next in line.
+    - MX at GFX125_QR_TDM_PINGPONG_MX_DECODE_SECOND_ROUND: one round, or more workgroups
+      than the listed number a CU (a workgroup a KV head on the merged instances)."""
+    p = pipeline
+    merged = p.F_packgqa == "t"
+    mx = p.F_qscale == "mx"
+    blocks = GFX125_QR_TDM_PINGPONG_FP8_DECODE_BLOCKS_A_CU.get(hdim_pair, 1)
+    if mx:
+        blocks = GFX125_QR_TDM_PINGPONG_MX_DECODE_BLOCKS_A_CU.get(hdim_pair, blocks)
+    grids = []
+    if (
+        not merged
+        and p.F_bias == "no"
+        and p.F_dpad == "f"
+        and not (mx and hdim_pair in GFX125_QR_TDM_PINGPONG_MX_PREFILL_HDIMS)
+    ):
+        grids.append(
+            f"(a.nhead_q == a.nhead_k || 1LL * a.batch * a.nhead_q <= {blocks}LL * num_cus)"
+        )
+    if mx and hdim_pair in GFX125_QR_TDM_PINGPONG_MX_DECODE_SECOND_ROUND:
+        heads = "a.nhead_k" if merged else "a.nhead_q"
+        last = GFX125_QR_TDM_PINGPONG_MX_DECODE_SECOND_ROUND[hdim_pair]
+        grids.append(
+            f"(1LL * a.batch * {heads} <= {blocks}LL * num_cus"
+            f" || 1LL * a.batch * {heads} > {last}LL * num_cus)"
+        )
+    return " && ".join(grids) if grids else "true"
 
 
 def _gfx125_qr_tdm_pingpong_block_scales():
@@ -2717,6 +2776,17 @@ GFX125_QR_TDM_PINGPONG_M128_MIN_WINDOW = 512
 GFX125_QR_TDM_PINGPONG_M128_ANY_WINDOW = ((96, 96), (160, 160), (192, 128))
 
 
+# 16-bit head dims whose 64-row tile keeps the short queries a 128-row tile wastes rows or
+# masked keys on (GFX125_QR_TDM_PINGPONG_M128_ROWS): d128, where it runs 64-key trips.
+GFX125_QR_TDM_PINGPONG_M64_SHORT_ROWS = ((128, 128),)
+# The queries the 128-row tile takes there. Below 640 rows the last tile has to be more than
+# half full: a 64-row tile covers the same rows with one block less of work. A causal mask
+# needs more than one tile of rows: on a single one the 64-row tiles skip the masked
+# quarter of the keys, which the 128-row tile visits.
+GFX125_QR_TDM_PINGPONG_M128_ROWS = (
+    "(a.max_seqlen_q >= 640 || (a.max_seqlen_q - 1) % 128 >= 64)"
+    " && (t.mask_type == mask_enum::no_mask || a.max_seqlen_q > 128)"
+)
 # 16-bit head dims whose 128-row tile takes 128-key trips without a left window: a trip's
 # sync and K/V transfers pay off half as often.
 GFX125_QR_TDM_PINGPONG_LONG_TRIPS = ((128, 128),)
@@ -2922,6 +2992,13 @@ def _gfx125_qr_tdm_pingpong_tiles(hdim_pair, fp8, mx):
         " || a.window_size_left >= "
         f"{GFX125_QR_TDM_PINGPONG_M128_MIN_WINDOW - 1} - a.window_size_right)"
     )
+    if not fp8 and hdim_pair in GFX125_QR_TDM_PINGPONG_M64_SHORT_ROWS:
+        # (the head-cluster tile's calls stay on it)
+        m128 += (
+            f" && (({GFX125_QR_TDM_PINGPONG_M128_ROWS})"
+            " || (!t.is_group_mode && t.mask_type != mask_enum::no_mask"
+            f" && {_gfx125_qr_tdm_pingpong_head_clusters()}))"
+        )
     short_q = "a.max_seqlen_q <= 16"
     k_row_bytes = k_row * (1 if fp8 else 2)
 
@@ -3642,7 +3719,12 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                 return False
             # With sink tokens qr_tdm_fp8_sched takes the bucket's own head dims and
             # qr_tdm_pingpong every narrower one, which leaves qr_tdm none.
-            return not (pipeline.tag == "qr_tdm" and pipeline.F_sink == "t")
+            # (but d256's unmasked ones).
+            return not (
+                pipeline.tag == "qr_tdm"
+                and pipeline.F_sink == "t"
+                and not (hdim_pair == (256, 256) and pipeline.F_mask in ("no", "s_no"))
+            )
 
         rules.extend(
             [
