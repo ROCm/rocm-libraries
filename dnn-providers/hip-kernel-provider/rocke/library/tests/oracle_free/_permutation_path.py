@@ -307,6 +307,129 @@ _LDS_BASE = re.compile(r"ptrtoint ptr addrspace\(3\) (@[-\w.]+|%[-\w.]+) to i64$
 _BUFFER = "llvm.amdgcn.make.buffer.rsrc."
 
 
+class LoweredKernel:
+    """One lowered unmasked kernel as a path check reads it: its SSA
+    instructions and their users, the statements of its body, and the buffer
+    resources and LDS regions its fills and loads name.
+
+    The operand trace reads the kernel through this class, and so does a lane
+    that adds a check of its own to the path."""
+
+    def __init__(self, ir: str, dtype: str) -> None:
+        self.ir = ir
+        self.atom = _MFMA_ATOM[dtype]
+        self.cast_type = _CAST_TYPE[dtype]
+        self.instructions = _parse(ir)
+        self.uses: dict[str, list[_Instruction]] = {}
+        for instruction in self.instructions.values():
+            for operand in instruction.operands:
+                self.uses.setdefault(operand, []).append(instruction)
+
+    def through(self, name: str) -> str:
+        """Follow every ``bitcast``, type-changing ones included."""
+        while name in self.instructions and self.instructions[name].opcode == "bitcast":
+            name = self.instructions[name].operands[0]
+        return name
+
+    def users(self, name: str) -> list[_Instruction]:
+        """The instructions that read ``name``, directly or through a
+        ``bitcast``."""
+        found: list[_Instruction] = []
+        for user in self.uses.get(name, []):
+            found.extend(self.users(user.name) if user.opcode == "bitcast" else [user])
+        return found
+
+    def alphas(self) -> set[str]:
+        """The rescale factors: every ``exp2`` whose result is only multiplied."""
+        return {
+            item.name
+            for item in self.instructions.values()
+            if item.opcode == _EXP2
+            and {user.opcode for user in self.users(item.name)} == {"fmul"}
+        }
+
+    def declared(self) -> list[str]:
+        """The callee of every declaration."""
+        declarations = (_DECLARE.match(line.strip()) for line in self.ir.splitlines())
+        return [declared.group(2) for declared in declarations if declared]
+
+    def statements(self) -> list[tuple[str | None, str]]:
+        """``(result, text)`` of every statement of the function body, labels
+        left out. ``result`` is ``None`` for a statement that defines no value:
+        a store, a branch or a void call."""
+        body = self.ir[self.ir.find("{") :] if "define " in self.ir else self.ir
+        found: list[tuple[str | None, str]] = []
+        for line in body.splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.endswith(":"):
+                continue
+            match = _INSTRUCTION.match(line)
+            found.append((match.group(1) if match else None, stripped))
+        return found
+
+    @staticmethod
+    def values(text: str) -> list[str]:
+        """The SSA values a statement names."""
+        return _VALUE.findall(text)
+
+    def buffer_resources(self, pointer: str) -> set[str]:
+        """The buffer resources made from the kernel argument ``pointer``."""
+        return {
+            item.name
+            for item in self.instructions.values()
+            if item.opcode.startswith(_BUFFER) and item.operands[:1] == (pointer,)
+        }
+
+    def buffer_pointer(self, resource: str) -> str | None:
+        """The pointer a buffer resource is made from; ``None`` when
+        ``resource`` is not a buffer resource."""
+        item = self.instructions.get(resource)
+        if item is None or not item.opcode.startswith(_BUFFER):
+            return None
+        return item.operands[0]
+
+    def lds_offset(self, base: str) -> int | None:
+        """Byte offset of an LDS base inside the pool: the pool itself, or an
+        ``i8`` offset from it."""
+        if base.startswith("@"):
+            return 0
+        item = self.instructions.get(base)
+        match = _LDS_OFFSET.match(item.text) if item else None
+        return int(match.group(1)) if match else None
+
+    def lds_array(self, load: _Instruction) -> tuple[int, int] | None:
+        """``(offset, bytes)`` of the LDS array a load reads; ``None`` when its
+        address is not an element of a traced array."""
+        address = self.instructions.get(load.operands[0]) if load.operands else None
+        array = _LDS_ARRAY.match(address.text) if address is not None else None
+        offset = self.lds_offset(array.group(3)) if array else None
+        if offset is None:
+            return None
+        return offset, 2 * int(array.group(1)) * int(array.group(2))
+
+    def lds_fills(self) -> list[tuple[str, str]]:
+        """``(buffer resource, LDS address)`` of every LDS fill."""
+        return [(fill.group(1), fill.group(2)) for fill in _LDS_FILL.finditer(self.ir)]
+
+    @staticmethod
+    def lds_fill(text: str) -> tuple[str, str] | None:
+        """``(buffer resource, LDS address)`` when the statement is an LDS
+        fill."""
+        fill = _LDS_FILL.match(text)
+        return (fill.group(1), fill.group(2)) if fill else None
+
+    def fill_region(self, pointer: str) -> int | None:
+        """LDS region a fill writes: follow its address arithmetic to the
+        ``ptrtoint`` of the region's base."""
+        item = self.instructions.get(self.through(pointer))
+        while item is not None:
+            base = _LDS_BASE.match(item.text)
+            if base:
+                return self.lds_offset(base.group(1))
+            item = self.instructions.get(item.operands[0]) if item.operands else None
+        return None
+
+
 def trace_mfma_operands(ir: str, dtype: str) -> tuple[list, Counter]:
     """Trace every MFMA operand of one lowered unmasked kernel back to the
     tensor it is loaded from, and measure every chain of MFMA calls.
@@ -321,23 +444,9 @@ def trace_mfma_operands(ir: str, dtype: str) -> tuple[list, Counter]:
     is not traced; the relation itself tests it on the device."""
     violations: list[str] = []
     counts: Counter = Counter()
-    instructions = _parse(ir)
-    uses: dict[str, list[_Instruction]] = {}
-    for instruction in instructions.values():
-        for operand in instruction.operands:
-            uses.setdefault(operand, []).append(instruction)
-
-    def through(name: str) -> str:
-        """Follow every ``bitcast``, type-changing ones included."""
-        while name in instructions and instructions[name].opcode == "bitcast":
-            name = instructions[name].operands[0]
-        return name
-
-    def users(name: str) -> list[_Instruction]:
-        found: list[_Instruction] = []
-        for user in uses.get(name, []):
-            found.extend(users(user.name) if user.opcode == "bitcast" else [user])
-        return found
+    kernel = LoweredKernel(ir, dtype)
+    instructions = kernel.instructions
+    through, users = kernel.through, kernel.users
 
     def elements(name: str) -> list[str] | None:
         """The values at positions ``0..n-1`` of an ``insertelement`` chain."""
@@ -371,15 +480,6 @@ def trace_mfma_operands(ir: str, dtype: str) -> tuple[list, Counter]:
             name = packed[int(match.group(2))]
         return name
 
-    def lds_offset(base: str) -> int | None:
-        """Byte offset of an LDS base inside the pool: the pool itself, or an
-        ``i8`` offset from it."""
-        if base.startswith("@"):
-            return 0
-        item = instructions.get(base)
-        match = _LDS_OFFSET.match(item.text) if item else None
-        return int(match.group(1)) if match else None
-
     def loaded_from(name: str) -> tuple[str, object]:
         """``("lds", (offset, bytes of the array))`` or ``("global", pointer)``
         for a ``load``; ``("other", text)`` otherwise."""
@@ -390,17 +490,19 @@ def trace_mfma_operands(ir: str, dtype: str) -> tuple[list, Counter]:
         if address is None or address.opcode != "getelementptr":
             return ("other", item.text)
         if "ptr addrspace(3)" in item.text:
-            array = _LDS_ARRAY.match(address.text)
-            offset = lds_offset(array.group(3)) if array else None
-            if offset is None:
-                return ("other", address.text)
-            return ("lds", (offset, 2 * int(array.group(1)) * int(array.group(2))))
+            region = kernel.lds_array(item)
+            return ("other", address.text) if region is None else ("lds", region)
         match = re.search(r"ptr addrspace\(1\) (%[-\w.]+),", address.text)
         return ("global", match.group(1)) if match else ("other", address.text)
 
     # Chains: an MFMA call continues the chain of its accumulator operand.
-    atom = _MFMA_ATOM[dtype]
+    atom = kernel.atom
     calls = [item for item in instructions.values() if item.opcode == atom]
+    # The parser keeps SSA values only, so a constant operand would shift the
+    # later ones. A constant is not a traced tensor either way.
+    constant = [call.text for call in calls if len(call.operands) != 3]
+    if constant:
+        return [f"MFMA operand is a constant: {text}" for text in constant], counts
     successor: dict[str, list[str]] = {}
     starts: list[_Instruction] = []
     for call in calls:
@@ -427,12 +529,7 @@ def trace_mfma_operands(ir: str, dtype: str) -> tuple[list, Counter]:
         and through(item.operands[0]) in instructions
         and instructions[through(item.operands[0])].opcode == _EXP2
     }
-    alphas = {
-        item.name
-        for item in instructions.values()
-        if item.opcode == _EXP2
-        and {user.opcode for user in users(item.name)} == {"fmul"}
-    }
+    alphas = kernel.alphas()
     k_region: set[tuple[int, int]] = set()
     v_region: set[tuple[int, int]] = set()
     packs_by_step: dict[int, set[tuple[str, ...]]] = {}
@@ -550,24 +647,10 @@ def trace_mfma_operands(ir: str, dtype: str) -> tuple[list, Counter]:
             f"{sorted(k_bytes)}) and V at {sorted(v_offsets)}"
         )
 
-    def fill_offset(pointer: str) -> int | None:
-        """LDS region a fill writes: follow its address arithmetic to the
-        ``ptrtoint`` of the region's base."""
-        item = instructions.get(through(pointer))
-        while item is not None:
-            base = _LDS_BASE.match(item.text)
-            if base:
-                return lds_offset(base.group(1))
-            item = instructions.get(item.operands[0]) if item.operands else None
-        return None
-
     # LDS fills: the K region from k_ptr only, the V region from v_ptr only.
-    for match in _LDS_FILL.finditer(ir):
-        buffer = instructions.get(match.group(1))
-        source = None
-        if buffer is not None and buffer.opcode.startswith(_BUFFER):
-            source = buffer.operands[0]
-        offset = fill_offset(match.group(2))
+    for resource, pointer in kernel.lds_fills():
+        source = kernel.buffer_pointer(resource)
+        offset = kernel.fill_region(pointer)
         if source == "%k_ptr" and offset in k_offsets:
             counts["k_fills"] += 1
         elif source == "%v_ptr" and offset in v_offsets and offset not in k_offsets:
@@ -640,7 +723,14 @@ def unmasked_path_violations(
 
 
 def verified_key_tiles(
-    ir: str, dtype: str, *, seqlen_k: int, block_n: int, head_size: int
+    ir: str,
+    dtype: str,
+    *,
+    seqlen_k: int,
+    block_n: int,
+    head_size: int,
+    lane_checks: tuple = (),
+    rederive: str = REDERIVE,
 ) -> int:
     """Return the number of key tiles one query row visits in the kernel this
     IR is compiled to, after checking that the IR is the modeled path.
@@ -649,14 +739,21 @@ def verified_key_tiles(
     the path check establishes that the one KV loop runs
     ``seqlen_kv / block_n`` times, each iteration scoring, weighting and
     accumulating one whole tile, with no mask and no early exit. Raises
-    ``AssertionError`` otherwise; the caller must not launch."""
+    ``AssertionError`` otherwise; the caller must not launch.
+
+    ``lane_checks`` are the checks a lane's relation adds to the path, each
+    called as ``check(ir, dtype, block_n=block_n, head_size=head_size)`` and
+    returning its violations; ``rederive`` is that lane's name for what a
+    violation asks for."""
     violations = unmasked_path_violations(
         ir, dtype, block_n=block_n, head_size=head_size
     )
+    for check in lane_checks:
+        violations.extend(check(ir, dtype, block_n=block_n, head_size=head_size))
     if seqlen_k <= 0 or seqlen_k % block_n:
         violations.append(f"{seqlen_k} keys are not whole tiles of {block_n}")
     if violations:
-        raise AssertionError(f"{REDERIVE}: " + "; ".join(violations))
+        raise AssertionError(f"{rederive}: " + "; ".join(violations))
     return seqlen_k // block_n
 
 

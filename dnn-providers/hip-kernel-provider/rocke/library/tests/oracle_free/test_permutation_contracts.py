@@ -34,16 +34,19 @@ from ._analytical import _FORMAT, UniformCase, decode_bits, encode_bits
 from ._dense_subject import (
     DENSE_SUBJECTS,
     PERMUTATION_SUBJECT_CASES,
+    VALUE_SHIFT_SUBJECT_CASES,
+    DenseCase,
     _validate_supported_case,
     _verify_resolved_spec,
     compile_dense_subject,
     resolve_dense_subject,
     softmax_scale,
+    subject_case_id,
 )
 from ._permutation import (
-    _LATTICE_LIMIT,
     _LOG2E_UPPER,
     CANONICAL_SPAN,
+    LATTICE_LIMIT,
     PERMUTATION_MUTATION_MAP,
     PERMUTATION_QUICK_CASES,
     PERMUTATION_QUICK_MAPS,
@@ -78,6 +81,7 @@ from ._permutation_path import (
     unmasked_path_violations,
     verified_key_tiles,
 )
+from ._value_shift import VALUE_SHIFT_QUICK_CASES
 from .test_contracts import _dotted_name, _fake_tuning_spec
 from .test_permutation_dense import _unresponsive
 
@@ -86,7 +90,7 @@ _LOG2E = 1.4426950408889634
 _MODEL_BLOCK_N = 64
 
 
-def _case_id(case: PermutationCase) -> str:
+def _case_id(case: DenseCase) -> str:
     return case.case_id
 
 
@@ -260,11 +264,11 @@ def test_inputs_are_exact_in_both_dtypes_and_on_the_contraction_lattice(
     for values in (q, k):
         eighths = values.astype(np.float64) * 8.0
         assert np.array_equal(eighths, np.round(eighths))
-        assert np.max(np.abs(eighths)) <= _LATTICE_LIMIT
+        assert np.max(np.abs(eighths)) <= LATTICE_LIMIT
     assert set(np.unique(v).tolist()) == {-1.0, 1.0}
     # Every product is a multiple of 1/64 and every partial sum of a contraction
     # stays below 2**24 of them, so FP32 accumulates the scores exactly.
-    assert case.head_dim * _LATTICE_LIMIT**2 <= 1 << 24
+    assert case.head_dim * LATTICE_LIMIT**2 <= 1 << 24
 
 
 @pytest.mark.parametrize("case", PERMUTATION_QUICK_CASES, ids=_case_id)
@@ -1172,7 +1176,9 @@ def _substitute_once(pattern: str, replacement: str) -> Callable[[str], str]:
     return edit
 
 
-@pytest.mark.parametrize(
+# Named, so that a lane which adds a check of its own to the path runs the same
+# edits through its gate.
+_PATH_EDITS = pytest.mark.parametrize(
     "edit,match",
     [
         (_replace_once("= fadd float", "= fadd fast float"), "fast-math flags"),
@@ -1220,6 +1226,9 @@ def _substitute_once(pattern: str, replacement: str) -> Callable[[str], str]:
         "masked-score",
     ],
 )
+
+
+@_PATH_EDITS
 def test_path_check_rejects_each_unmodeled_change(edit, match: str) -> None:
     ir, spec = _lowered_subject("gfx942", PERMUTATION_SQUARE_FP16)
     violations, _ = classify_unmasked_path(edit(ir), "fp16", spec.block_n)
@@ -1255,7 +1264,7 @@ def _value_atom_takes_a_loaded_vector(ir: str) -> str:
     )(ir)
 
 
-@pytest.mark.parametrize(
+_OPERAND_EDITS = pytest.mark.parametrize(
     "edit,match",
     [
         (
@@ -1330,6 +1339,31 @@ def _value_atom_takes_a_loaded_vector(ir: str) -> str:
             ),
             "not four cast probabilities",
         ),
+        (
+            # The probability pack of a value atom is a constant.
+            _substitute_once(
+                r"(<4 x half> %vp_?\d+, <4 x half> )%vp_?\d+(, <16 x float> )",
+                r"\1undef\2",
+            ),
+            "MFMA operand is a constant",
+        ),
+        (
+            # A value atom multiplies a constant, not V.
+            _substitute_once(
+                r"(\(<4 x half> )%vp_?\d+(, <4 x half> %vp_?\d+, <16 x float> )",
+                r"\1zeroinitializer\2",
+            ),
+            "MFMA operand is a constant",
+        ),
+        (
+            # A value atom starts from zero: what the row accumulated before
+            # it is dropped.
+            _substitute_once(
+                r"(<4 x half> %vp_?\d+, <4 x half> %vp_?\d+, <16 x float> )%[-\w.]+",
+                r"\1zeroinitializer",
+            ),
+            "MFMA operand is a constant",
+        ),
     ],
     ids=[
         "value-region-aliases-keys",
@@ -1340,8 +1374,14 @@ def _value_atom_takes_a_loaded_vector(ir: str) -> str:
         "pack-is-not-an-insert-chain",
         "pack-slot-written-twice",
         "pack-slot-never-written",
+        "probability-pack-is-a-constant",
+        "value-operand-is-a-constant",
+        "accumulator-is-a-constant",
     ],
 )
+
+
+@_OPERAND_EDITS
 def test_operand_trace_rejects_each_misrouted_operand(edit, match: str) -> None:
     ir, _ = _lowered_subject("gfx942", PERMUTATION_SQUARE_FP16)
     violations, _ = trace_mfma_operands(edit(ir), "fp16")
@@ -1472,12 +1512,19 @@ def test_fp_mode_is_read_from_the_kernel_descriptor() -> None:
         kernel_descriptor_words(b"not a code object")
 
 
-def test_compiled_subject_must_be_the_resolved_kernel(monkeypatch) -> None:
-    """The artifact the lane checks carries the name of the kernel dispatch
+@pytest.mark.parametrize(
+    "subject_case",
+    [PERMUTATION_SUBJECT_CASES[0], VALUE_SHIFT_SUBJECT_CASES[0]],
+    ids=subject_case_id,
+)
+def test_compiled_subject_must_be_the_resolved_kernel(
+    subject_case: tuple[str, DenseCase], monkeypatch
+) -> None:
+    """The artifact a lane checks carries the name of the kernel dispatch
     resolved; any other artifact is refused before it is read."""
     import rocke.helpers.compile as compile_module
 
-    arch, case = PERMUTATION_SUBJECT_CASES[0]
+    arch, case = subject_case
     subject = resolve_dense_subject(arch, case)
     resolved_name = subject.tuning_spec.kernel_spec.kernel_name()
 
@@ -1535,8 +1582,12 @@ def _unmasked_tuning_spec(**overrides):
     return _fake_tuning_spec(**{"causal": False, "sliding_window": 0, **overrides})
 
 
-def test_subject_accepts_only_an_unmasked_spec_for_an_unmasked_case() -> None:
-    case = PERMUTATION_SQUARE_FP16
+@pytest.mark.parametrize(
+    "case", [PERMUTATION_SQUARE_FP16, VALUE_SHIFT_QUICK_CASES[0]], ids=_case_id
+)
+def test_subject_accepts_only_an_unmasked_spec_for_an_unmasked_case(
+    case: DenseCase,
+) -> None:
     _verify_resolved_spec("gfx942", case, _unmasked_tuning_spec())
     with pytest.raises(AssertionError, match="causal=True"):
         _verify_resolved_spec("gfx942", case, _unmasked_tuning_spec(causal=True))

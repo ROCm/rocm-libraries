@@ -285,8 +285,13 @@ the strategy's biggest holes live (see
   relation on unmasked GQA cases: the outputs for K and V permuted together
   must agree with the unpermuted ones within a bound derived from the kernel's
   arithmetic path, and each mutation that breaks the key-value pairing must
-  leave that bound in every head. The lane needs NumPy and HIP only; its CPU
-  contracts run in `rocke_library_attention_cpu_pytest`.
+  leave that bound in every head. It also runs the value-shift relation on
+  unmasked GQA cases: the outputs for V and for V shifted by one vector must
+  differ by that vector within a tolerance derived from the kernel's
+  arithmetic path, a repeated launch must be bit-identical, and each wrong
+  shift or output scale above a derived threshold must be rejected. The lane
+  needs NumPy and HIP only; its CPU contracts run in
+  `rocke_library_attention_cpu_pytest`.
 
 - **Shipped packs through hipDNN.** The provider's external integration tests
   run each rocKE pack end to end through hipDNN, pinned to its engine

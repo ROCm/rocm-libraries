@@ -39,6 +39,7 @@ from ._dense_subject import (
     ResolvedDenseSubject,
     resolve_dense_subject,
     run_dense_case,
+    subject_case_id,
 )
 
 pytestmark = pytest.mark.gpu
@@ -106,12 +107,7 @@ def _not_rejected(
     return f"{label}: checker failed to reject {what}; {format_uniform_result(mutated)}"
 
 
-def _subject_case_id(item: tuple[str, UniformCase]) -> str:
-    arch, case = item
-    return f"{arch}-{case.case_id}"
-
-
-@pytest.mark.parametrize("subject_case", QUICK_SUBJECT_CASES, ids=_subject_case_id)
+@pytest.mark.parametrize("subject_case", QUICK_SUBJECT_CASES, ids=subject_case_id)
 def test_uniform_masked_probabilities(subject_case: tuple[str, UniformCase]) -> None:
     """Gate one dense case at zero ULP and always self-test mutation sensitivity."""
     arch, case = subject_case
