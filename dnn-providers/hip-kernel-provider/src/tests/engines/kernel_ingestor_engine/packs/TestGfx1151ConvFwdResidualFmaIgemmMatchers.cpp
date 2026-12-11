@@ -575,7 +575,7 @@ TEST(TestGfx1151ConvFwdResidualFmaIgemmLaunchValues, RoundTripWithoutABias)
     binding.b.reset();
     const auto saved = savedValid(true, binding);
     EXPECT_EQ(saved.values.count("b.uid"), 0U);
-    EXPECT_EQ(saved.values.size(), 31U);
+    EXPECT_EQ(saved.values.size(), 32U);
 
     const auto read = readGfx1151ConvFwdResidualFmaIgemmLaunchInputs(saved);
     EXPECT_FALSE(read.binding.b.has_value());
@@ -612,6 +612,7 @@ TEST(TestGfx1151ConvFwdResidualFmaIgemmLaunchValues, SavesTheV1ValueNames)
                             "dilation_d",
                             "dilation_h",
                             "dilation_w",
+                            "tile_n",
                             "activation",
                             "activation.p0",
                             "activation.p1",
@@ -620,7 +621,7 @@ TEST(TestGfx1151ConvFwdResidualFmaIgemmLaunchValues, SavesTheV1ValueNames)
     {
         EXPECT_EQ(values.count(name), 1U) << name;
     }
-    EXPECT_EQ(values.size(), 32U);
+    EXPECT_EQ(values.size(), 33U);
     EXPECT_EQ(std::get<std::string>(values.at("activation")), "RELU_FWD");
 }
 
@@ -653,8 +654,13 @@ TEST(TestGfx1151ConvFwdResidualFmaIgemmLaunchValues, RefusesMalformedValues)
     refused(exp, "an activation the kernel does not apply");
 
     auto extra = savedValid();
-    extra.values["tile_n"] = int64_t{32};
+    extra.values["tile_m"] = int64_t{128};
     refused(extra, "a value outside the contract");
+
+    // The problem takes tile 32.
+    auto otherTile = savedValid();
+    otherTile.values["tile_n"] = int64_t{64};
+    refused(otherTile, "a channel tile other than the problem's");
 
     auto zeroExtent = savedValid();
     zeroExtent.values["in_w"] = int64_t{0};

@@ -37,15 +37,17 @@ inline constexpr unsigned int BLOCK_SIZE = 256;
 
 /// The output channels per workgroup the variant for @p problem has: the narrowest tile that
 /// holds one group's channels, or a narrower one that splits them over several workgroups
-/// while the launch stays small enough for the added workgroups to cost no time. A function of
-/// the saved problem values alone, so a restored plan takes the tile its kernel was built for.
+/// while the launch stays small enough for the added workgroups to cost no time. A saved launch
+/// carries it, so a plan saved under another rule is refused instead of launched on a grid
+/// sized for another tile.
 int64_t tileN(const ConvProblem& problem);
 
 int64_t gridXBlocks(const ConvProblem& problem);
 int64_t gridY(const ConvProblem& problem);
 
-/// Whether the kernel serves @p problem: groups wide enough to fill a channel tile (depthwise
-/// and narrower groups belong to a depthwise kernel) and a grid within the launch limits.
+/// Whether the kernel serves @p problem: with more than one group, groups wide enough to fill
+/// a channel tile (depthwise and narrower groups belong to a depthwise kernel), a grid within
+/// the launch limits, and a K loop and filter walk the kernel can count in int.
 bool serves(const ConvProblem& problem);
 
 /// Whether @p kernel is the variant of @p problem: dtype, layout and channel tile. Any
@@ -87,7 +89,7 @@ void launch(const compilation::IRunnableKernel& kernel,
 
 /// The problem values of a saved launch: `n`, `c`, `k`, `groups`, and per spatial axis (`_d`,
 /// `_h`, `_w`; a 2-D plan saves depth 1) `in_`, `filter_`, `out_`, `pad_`, `stride_`,
-/// `dilation_`.
+/// `dilation_`, and `tile_n`, the channel tile of the kernel the plan saves.
 void addProblemLaunchValues(hipdnn_plugin_sdk::ingestor::MetadataValues& values,
                             const ConvProblem& problem);
 
@@ -95,9 +97,10 @@ void addProblemLaunchValues(hipdnn_plugin_sdk::ingestor::MetadataValues& values,
 std::vector<std::string_view> problemLaunchValueNames();
 
 /// Reads the problem values of a saved launch. Every extent, stride and dilation must be in
-/// [1, INT_MAX], every padding in [0, INT_MAX], C and K must split into the groups, and the
-/// grid must fit the launch limits. Dtype and layout are not saved: they are compiled into the
-/// saved kernel.
+/// [1, INT_MAX], every padding in [0, INT_MAX], C and K must split into the groups, the grid
+/// must fit the launch limits, the kernel's K loop and filter walk must fit in int, and
+/// `tile_n` must be the tile tileN gives the problem. Dtype and layout are not saved: they are
+/// compiled into the saved kernel.
 ///
 /// @throws HipdnnPluginException with a load refusal when a value is missing, of another type
 ///         or out of range, or when the values do not form a launchable problem.

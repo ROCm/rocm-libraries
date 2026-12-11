@@ -622,7 +622,7 @@ TEST(TestGfx1151ConvFwdBiasActFmaIgemmLaunchValues, RoundTripWithoutABias)
         gfx1151ConvFwdBiasActFmaIgemmLaunchValues(
             binding, distinctProblem(), distinctActivation())};
     EXPECT_EQ(saved.values.count("b.uid"), 0U);
-    EXPECT_EQ(saved.values.size(), 29U);
+    EXPECT_EQ(saved.values.size(), 30U);
 
     const auto read = readGfx1151ConvFwdBiasActFmaIgemmLaunchInputs(saved);
     EXPECT_EQ(read.binding.x, 21);
@@ -635,17 +635,41 @@ TEST(TestGfx1151ConvFwdBiasActFmaIgemmLaunchValues, RoundTripWithoutABias)
 TEST(TestGfx1151ConvFwdBiasActFmaIgemmLaunchValues, SavesTheV1ValueNames)
 {
     const auto values = savedValid().values;
-    for(const auto* name :
-        {"x.uid",      "w.uid",      "b.uid",         "y.uid",         "n",
-         "c",          "k",          "groups",        "in_d",          "in_h",
-         "in_w",       "filter_d",   "filter_h",      "filter_w",      "out_d",
-         "out_h",      "out_w",      "pad_d",         "pad_h",         "pad_w",
-         "stride_d",   "stride_h",   "stride_w",      "dilation_d",    "dilation_h",
-         "dilation_w", "activation", "activation.p0", "activation.p1", "activation.p2"})
+    for(const auto* name : {"x.uid",
+                            "w.uid",
+                            "b.uid",
+                            "y.uid",
+                            "n",
+                            "c",
+                            "k",
+                            "groups",
+                            "in_d",
+                            "in_h",
+                            "in_w",
+                            "filter_d",
+                            "filter_h",
+                            "filter_w",
+                            "out_d",
+                            "out_h",
+                            "out_w",
+                            "pad_d",
+                            "pad_h",
+                            "pad_w",
+                            "stride_d",
+                            "stride_h",
+                            "stride_w",
+                            "dilation_d",
+                            "dilation_h",
+                            "dilation_w",
+                            "tile_n",
+                            "activation",
+                            "activation.p0",
+                            "activation.p1",
+                            "activation.p2"})
     {
         EXPECT_EQ(values.count(name), 1U) << name;
     }
-    EXPECT_EQ(values.size(), 30U);
+    EXPECT_EQ(values.size(), 31U);
     EXPECT_EQ(std::get<std::string>(values.at("activation")), "RELU_FWD");
 }
 
@@ -688,8 +712,13 @@ TEST(TestGfx1151ConvFwdBiasActFmaIgemmLaunchValues, RefusesMalformedValues)
     refused(savedValid(Activation{ActivationMode::SOFTPLUS, 0.0F}), "softplus with beta 0");
 
     auto extra = savedValid();
-    extra.values["tile_n"] = int64_t{32};
+    extra.values["tile_m"] = int64_t{128};
     refused(extra, "a value outside the contract");
+
+    // The problem takes tile 32.
+    auto otherTile = savedValid();
+    otherTile.values["tile_n"] = int64_t{64};
+    refused(otherTile, "a channel tile other than the problem's");
 
     auto zeroExtent = savedValid();
     zeroExtent.values["in_w"] = int64_t{0};

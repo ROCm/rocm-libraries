@@ -57,6 +57,7 @@ constexpr std::array<std::string_view, 3> OUT_VALUES{"out_d", "out_h", "out_w"};
 constexpr std::array<std::string_view, 3> PAD_VALUES{"pad_d", "pad_h", "pad_w"};
 constexpr std::array<std::string_view, 3> STRIDE_VALUES{"stride_d", "stride_h", "stride_w"};
 constexpr std::array<std::string_view, 3> DILATION_VALUES{"dilation_d", "dilation_h", "dilation_w"};
+constexpr std::string_view TILE_N_VALUE = "tile_n";
 
 /// The product of @p factors (each at least 1), or @p cap + 1 once it would pass @p cap, so
 /// values near INT_MAX (reachable through a saved plan) cannot wrap it.
@@ -83,6 +84,21 @@ bool kLoopFits(const ConvProblem& problem)
     return cappedProduct({problem.filter[0], problem.filter[1], problem.filter[2], channelTiles},
                          INT_LIMIT)
            <= INT_LIMIT;
+}
+
+/// The kernel walks each filter axis up to its dilated extent (filter x dilation) and rounds
+/// the channels per group up to TILE_C, both in int.
+bool filterWalkFits(const ConvProblem& problem)
+{
+    constexpr int64_t INT_LIMIT = std::numeric_limits<int>::max();
+    for(size_t axis = 0; axis < 3; ++axis)
+    {
+        if(int64_t{problem.filter[axis]} * problem.dilation[axis] > INT_LIMIT)
+        {
+            return false;
+        }
+    }
+    return problem.channelsPerGroup() <= INT_LIMIT - (TILE_C - 1);
 }
 
 /// The workgroups @p problem launches with the channel tile @p tile, saturating past
@@ -132,7 +148,7 @@ bool serves(const ConvProblem& problem)
         return false;
     }
     return gridXBlocks(problem) <= MAX_GRID_X_BLOCKS && gridY(problem) <= MAX_GRID_Y
-           && kLoopFits(problem);
+           && kLoopFits(problem) && filterWalkFits(problem);
 }
 
 bool isVariantOf(const KernelDefinition& kernel, const ConvProblem& problem)
@@ -295,6 +311,7 @@ void addProblemLaunchValues(MetadataValues& values, const ConvProblem& problem)
         values[std::string(STRIDE_VALUES[axis])] = int64_t{problem.stride[axis]};
         values[std::string(DILATION_VALUES[axis])] = int64_t{problem.dilation[axis]};
     }
+    values[std::string(TILE_N_VALUE)] = tileN(problem);
 }
 
 std::vector<std::string_view> problemLaunchValueNames()
@@ -305,6 +322,7 @@ std::vector<std::string_view> problemLaunchValueNames()
     {
         names.insert(names.end(), axisNames->begin(), axisNames->end());
     }
+    names.push_back(TILE_N_VALUE);
     return names;
 }
 
@@ -331,16 +349,27 @@ ConvProblem readProblemLaunchValues(const SavedLaunchInputs& inputs)
         problem.dilation[axis] = positive(DILATION_VALUES[axis]);
     }
     problem.spatialRank = problem.in[0] == 1 && problem.filter[0] == 1 ? 2 : 3;
+    const int64_t savedTile = requireLaunchInt(inputs, TILE_N_VALUE, 1, INT_MAX_VALUE);
 
     if(problem.c % problem.groups != 0 || problem.k % problem.groups != 0
        || gridXBlocks(problem) > MAX_GRID_X_BLOCKS || gridY(problem) > MAX_GRID_Y
-       || !kLoopFits(problem))
+       || !kLoopFits(problem) || !filterWalkFits(problem))
     {
         serialization::refuseIngestorPlan(
             serialization::IngestorPlanRefusal::INCOMPATIBLE,
             "launch values of dispatch '" + inputs.dispatchSymbol
                 + "' give groups that do not divide 'c' and 'k', a grid beyond the launch limits, "
-                  "or a K loop beyond int");
+                  "or a K loop or filter walk beyond int");
+    }
+    // The grid is sized for the tile of the current rule; a kernel saved for another tile
+    // would leave output channels unwritten or write into the next group's.
+    if(savedTile != tileN(problem))
+    {
+        serialization::refuseIngestorPlan(serialization::IngestorPlanRefusal::INCOMPATIBLE,
+                                          "launch values of dispatch '" + inputs.dispatchSymbol
+                                              + "' save channel tile " + std::to_string(savedTile)
+                                              + ", the problem now takes "
+                                              + std::to_string(tileN(problem)));
     }
     return problem;
 }
