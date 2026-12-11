@@ -33,6 +33,7 @@
 #include <cstring>
 #include <deque>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -1283,6 +1284,27 @@ rocke_layernorm2d_spec_t ln_build_spec(const py::dict& d, std::deque<std::string
         store.push_back(s);
         return store.back().c_str();
     };
+    /* Every spec field is read below; a key that is none of them would be
+     * silently dropped (a lever spec building the plain kernel), so refuse it. */
+    static const char* const known[] = {"n_per_block",
+                                        "block_size",
+                                        "vec",
+                                        "dtype",
+                                        "save_mean_invstd",
+                                        "wave_size",
+                                        "dynamic",
+                                        "fast_reduce",
+                                        "cheap_reduce",
+                                        "name"};
+    for(auto item : d)
+    {
+        const std::string key = py::str(item.first);
+        bool ok = false;
+        for(const char* k : known)
+            ok = ok || key == k;
+        if(!ok)
+            throw std::invalid_argument("rocke_engine layernorm2d spec: unknown key '" + key + "'");
+    }
     rocke_layernorm2d_spec_t s = rocke_layernorm2d_spec_default();
     s.n_per_block = dict_int(d, "n_per_block", s.n_per_block);
     s.block_size = dict_int(d, "block_size", s.block_size);
@@ -1290,6 +1312,8 @@ rocke_layernorm2d_spec_t ln_build_spec(const py::dict& d, std::deque<std::string
     s.save_mean_invstd = dict_bool(d, "save_mean_invstd", s.save_mean_invstd);
     s.wave_size = dict_int(d, "wave_size", s.wave_size);
     s.dynamic = dict_bool(d, "dynamic", s.dynamic);
+    s.fast_reduce = dict_bool(d, "fast_reduce", s.fast_reduce);
+    s.cheap_reduce = dict_bool(d, "cheap_reduce", s.cheap_reduce);
     {
         std::string v;
         if(dict_str(d, "dtype", v))
