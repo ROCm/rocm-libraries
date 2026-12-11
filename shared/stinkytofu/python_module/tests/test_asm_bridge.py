@@ -638,6 +638,41 @@ def test_emit_asm_supports_64_bit_integer_compares(target):
     ]
 
 
+@pytest.mark.parametrize("target", ["gfx1250", "gfx1250v0", "gfx1250-strict"])
+def test_emit_asm_supports_fp8_matrix_multiply_and_scaled_convert(target):
+    _skip_unbuilt(target)
+    assembly = emit_asm(
+        target,
+        32,
+        [
+            {
+                "kind": "instruction",
+                "mnemonic": "v_wmma_f32_16x16x64_fp8_fp8",
+                "dst": [vgpr(78, 8)],
+                "src": [vgpr(240, 8), vgpr(214, 8), vgpr(78, 8)],
+            },
+            {
+                "kind": "instruction",
+                "mnemonic": "v_wmma_f32_16x16x64_fp8_fp8",
+                "dst": [vgpr(102, 8)],
+                "src": [vgpr(134, 8), vgpr(54, 8), Register(0)],
+            },
+            {
+                "kind": "instruction",
+                "mnemonic": "v_cvt_scalef32_pk8_fp8_f32",
+                "dst": [vgpr(30, 2)],
+                "src": [vgpr(4, 8), Register(1.0)],
+            },
+        ],
+    )
+    lines = [line.strip() for line in assembly.splitlines() if line.strip()]
+    assert lines == [
+        "v_wmma_f32_16x16x64_fp8_fp8 v[78:85], v[240:247], v[214:221], v[78:85]",
+        "v_wmma_f32_16x16x64_fp8_fp8 v[102:109], v[134:141], v[54:61], 0",
+        "v_cvt_scalef32_pk8_fp8_f32 v[30:31], v[4:11], 1.0",
+    ]
+
+
 def _skip_unbuilt(target):
     try:
         _raw_emit_asm(target, 32, [])
