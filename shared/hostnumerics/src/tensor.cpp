@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <set>
@@ -82,6 +83,13 @@ void Tensor::copySelectedElementsToEncodedStorageImpl(std::span<std::byte> desti
                                      bits);
         if (compact) stagedOffset += bits;
     });
+}
+
+bool detail::byteRangesOverlap(std::span<const std::byte> left, std::span<const std::byte> right) {
+    if (left.empty() || right.empty()) return false;
+    const auto less = std::less<const std::byte*>{};
+    return less(left.data(), right.data() + right.size()) &&
+           less(right.data(), left.data() + left.size());
 }
 
 Tensor::Tensor(ScalarType type, Shape shape)
@@ -204,98 +212,4 @@ void Tensor::copyLogicalElementsFrom(const Tensor& source) const {
         .copyAll();
 }
 
-Tensor Tensor::reshapeSharingStorage(Shape shape) const {
-    if (shape.elementCount() != elementCount())
-        throw std::runtime_error("Tensor reshape requires the same logical element count.");
-    if (elementCount() != 0 && !detail::isContiguousLastDimensionFastest(layout()))
-        throw std::runtime_error(
-            "Tensor reshape requires a contiguous last-dimension-fastest layout.");
-    const Layout contiguous = Layout::contiguousLastDimensionFastest(shape);
-    return shareStorageWithLayout(
-        Layout(std::move(shape), contiguous.strides(), layout().offset()));
-}
-
-Tensor Tensor::expandDims(size_t axis) const {
-    if (axis > shape().rank())
-        throw std::runtime_error("Tensor expansion axis exceeds the destination rank.");
-    std::vector<size_t> dimensions(shape().dimensions().begin(), shape().dimensions().end());
-    std::vector<ptrdiff_t> strides(layout().strides().begin(), layout().strides().end());
-    dimensions.insert(dimensions.begin() + static_cast<ptrdiff_t>(axis), 1);
-    strides.insert(strides.begin() + static_cast<ptrdiff_t>(axis), 0);
-    return shareStorageWithLayout(
-        Layout(Shape(std::move(dimensions)), std::move(strides), layout().offset()));
-}
-
-Tensor Tensor::broadcastTo(Shape shape) const {
-    if (shape.rank() < this->shape().rank())
-        throw std::runtime_error("Tensor cannot broadcast to a lower-rank shape.");
-
-    if (!detail::canBroadcastTo(this->shape().dimensions(), shape.dimensions()))
-        throw std::runtime_error("Tensor cannot broadcast to the requested shape.");
-    std::vector<ptrdiff_t> strides(shape.rank(), 0);
-    const size_t leadingDimensions = shape.rank() - this->shape().rank();
-    for (size_t sourceDimension = 0; sourceDimension < this->shape().rank(); ++sourceDimension) {
-        const size_t destinationDimension = leadingDimensions + sourceDimension;
-        const size_t sourceExtent = this->shape()[sourceDimension];
-        const size_t destinationExtent = shape[destinationDimension];
-        if (sourceExtent == destinationExtent)
-            strides[destinationDimension] = layout().stride(sourceDimension);
-    }
-    return shareStorageWithLayout(Layout(std::move(shape), std::move(strides), layout().offset()));
-}
-
-Tensor Tensor::copyWithZeroPadding(Shape shape) const {
-    if (shape.rank() != this->shape().rank())
-        throw std::runtime_error("Tensor padding requires the same rank.");
-    for (size_t dimension = 0; dimension < shape.rank(); ++dimension) {
-        if (shape[dimension] < this->shape()[dimension])
-            throw std::runtime_error("Tensor padding cannot shrink a dimension.");
-    }
-
-    Tensor result(type(), std::move(shape));
-    result.shareStorageWithLayout(Layout(this->shape(), result.layout().strides(), 0))
-        .copyLogicalElementsFrom(*this);
-    return result;
-}
-
-Tensor Tensor::copyWithPermutedDimensions(const Permutation& permutation) const {
-    if (permutation.size() != shape().rank())
-        throw std::runtime_error("Tensor permutation rank does not match the tensor.");
-
-    const Tensor permuted =
-        shareStorageWithLayout(Layout(Shape(permutation.apply(shape().dimensions())),
-                                      permutation.apply(layout().strides()), layout().offset()));
-    Tensor result(type(), permuted.shape());
-    result.copyLogicalElementsFrom(permuted);
-    return result;
-}
-
-Tensor Tensor::copyConvertedTo(ScalarType destinationType,
-                               const ScalarConversionOptions& options) const {
-    return copyConvertedTo(destinationType, layout(), options);
-}
-
-Tensor Tensor::copyConvertedTo(ScalarType destinationType, Layout destinationLayout,
-                               const ScalarConversionOptions& options) const {
-    if (!isConcreteScalarType(destinationType))
-        throw std::runtime_error(detail::message(detail::StorageError::InvalidScalarType));
-    if (destinationLayout.shape() != shape())
-        throw std::runtime_error("Tensor conversion requires matching source and output shapes.");
-    if (destinationType == type() && destinationLayout == layout()) return deepCopy();
-    if (destinationLayout != layout() &&
-        !detail::hasProvablyDistinctElementOffsets(destinationLayout))
-        throw std::runtime_error(
-            "Tensor conversion cannot prove that the destination offsets are distinct.");
-
-    const bool fullyWritesBackingStorage =
-        !scalarTypeInfo(destinationType).isPacked() && destinationLayout.offset() == 0 &&
-        (detail::isContiguousFirstDimensionFastest(destinationLayout) ||
-         detail::isContiguousLastDimensionFastest(destinationLayout));
-    Tensor result =
-        fullyWritesBackingStorage
-            ? Tensor::allocateUninitialized(destinationType, std::move(destinationLayout))
-            : Tensor(destinationType, std::move(destinationLayout));
-    detail::TensorConversion(*this, result, options).copyAll();
-    return result;
-}
 }  // namespace roc::hostnumerics

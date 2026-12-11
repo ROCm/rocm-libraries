@@ -157,6 +157,8 @@ TEST(Core, ScalarTypes) {
     EXPECT_FALSE(packed.supportsNaN);
     EXPECT_FALSE(packed.supportsInfinity);
     EXPECT_EQ(scalarTypeInfo(ScalarType::Int4).category, ScalarCategory::SignedInteger);
+    EXPECT_EQ(scalarTypeInfo(ScalarType::UInt4).category, ScalarCategory::UnsignedInteger);
+    EXPECT_EQ(scalarTypeInfo(ScalarType::UInt4).storageBits, 4);
     EXPECT_EQ(scalarTypeInfo(ScalarType::E8M0).category, ScalarCategory::FloatingPoint);
 
     // Check each identifier independently of its position in the metadata table.
@@ -167,6 +169,7 @@ TEST(Core, ScalarTypes) {
         {ScalarType::Int16, "i16"},
         {ScalarType::Int32, "i32"},
         {ScalarType::Int64, "i64"},
+        {ScalarType::UInt4, "u4"},
         {ScalarType::UInt8, "u8"},
         {ScalarType::UInt16, "u16"},
         {ScalarType::UInt32, "u32"},
@@ -206,6 +209,7 @@ TEST(Core, ScalarTypes) {
     EXPECT_TRUE(scalarTypeInfo(ScalarType::Float32).isSigned);
     EXPECT_TRUE(scalarTypeInfo(ScalarType::ComplexFloat32).isSigned);
     EXPECT_TRUE(scalarTypeInfo(ScalarType::Int4).isSigned);
+    EXPECT_FALSE(scalarTypeInfo(ScalarType::UInt4).isSigned);
     EXPECT_FALSE(scalarTypeInfo(ScalarType::UInt8).isSigned);
     EXPECT_FALSE(scalarTypeInfo(ScalarType::Boolean).isSigned);
 
@@ -258,6 +262,7 @@ TEST(Core, ScalarDispatchTags) {
         {ScalarType::Int16, typeid(int16_t)},
         {ScalarType::Int32, typeid(int32_t)},
         {ScalarType::Int64, typeid(int64_t)},
+        {ScalarType::UInt4, typeid(void)},
         {ScalarType::UInt8, typeid(uint8_t)},
         {ScalarType::UInt16, typeid(uint16_t)},
         {ScalarType::UInt32, typeid(uint32_t)},
@@ -825,7 +830,6 @@ TEST(LayoutCpp, OwnedStridesAndArrayCoordinates) {
     EXPECT_EQ(spanCopy, layout);
     EXPECT_EQ((Layout(Shape{2, 3}, std::array<ptrdiff_t, 2>{5, -1}, 2)), layout);
     EXPECT_EQ((Layout(Shape{2, 3}, {5, -1}, 2)), layout);
-    EXPECT_EQ(Layout(Shape{}, {}, 0), Layout{});
     const auto offset = layout.elementOffset(std::array<size_t, 2>{1, 2});
     ASSERT_TRUE(offset);
     EXPECT_EQ(*offset, 5);
@@ -846,7 +850,7 @@ TEST(LayoutCpp, FactoriesAndExplicitOrders) {
     const auto offset = checked->elementOffset(coordinates);
     ASSERT_TRUE(offset);
     EXPECT_EQ(*offset, static_cast<ptrdiff_t>(shape.linearIndex(coordinates, order)));
-    EXPECT_EQ(Layout::contiguous(Shape{}, Permutation::identity(0)), Layout{});
+    EXPECT_EQ(Layout::contiguous(Shape{}, Permutation::identity(0)), Layout(Shape{}, {}, 0));
     EXPECT_EQ(Layout::contiguousLastDimensionFastest(Shape{2, 0, 3}),
               (Layout(Shape{2, 0, 3}, {0, 3, 1}, 0)));
     EXPECT_EQ(Layout::contiguousFirstDimensionFastest(Shape{2, 0, 3}),
@@ -864,7 +868,7 @@ TEST(LayoutCpp, InvalidStrideRanksAndDimensionsThrow) {
 
 TEST(LayoutCpp, CopiesAndMovesPreserveLayoutMetadata) {
     for (const Layout original :
-         {Layout{}, Layout(Shape{}, {}, -7), Layout(Shape{2, 3}, {5, -1}, 2),
+         {Layout(Shape{}, {}, 0), Layout(Shape{}, {}, -7), Layout(Shape{2, 3}, {5, -1}, 2),
           Layout(Shape{2, 0}, {0, 1}, 4)}) {
         Layout copied(original);
         EXPECT_EQ(copied, original);
@@ -872,7 +876,7 @@ TEST(LayoutCpp, CopiesAndMovesPreserveLayoutMetadata) {
         EXPECT_EQ(moved, original);
         // Layout moves reset the source to a scalar with zero offset.
         // NOLINTBEGIN(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
-        EXPECT_TRUE(copied == Layout{});
+        EXPECT_TRUE(copied == Layout(Shape{}, {}, 0));
         EXPECT_EQ(copied.shape().elementCount(), 1);
         EXPECT_TRUE(copied.strides().empty());
         const auto copiedOffset = copied.elementOffset({});
@@ -880,14 +884,14 @@ TEST(LayoutCpp, CopiesAndMovesPreserveLayoutMetadata) {
         EXPECT_EQ(*copiedOffset, 0);
         // NOLINTEND(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
 
-        Layout assigned;
+        Layout assigned(Shape{}, {}, 0);
         assigned = original;
         EXPECT_EQ(assigned, original);
         Layout moveAssigned(Shape{9}, {1}, 0);
         moveAssigned = std::move(assigned);
         EXPECT_EQ(moveAssigned, original);
         // NOLINTBEGIN(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
-        EXPECT_TRUE(assigned == Layout{});
+        EXPECT_TRUE(assigned == Layout(Shape{}, {}, 0));
         EXPECT_EQ(assigned.shape().elementCount(), 1);
         EXPECT_TRUE(assigned.strides().empty());
         const auto assignedOffset = assigned.elementOffset({});

@@ -1,56 +1,145 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-from ._hostnumerics import (
-    E8M0Underflow,
-    FloatingOverflow,
-    FloatingRounding,
-    FloatingSourcePrecision,
-    IntegerOverflow,
-    IntegerRounding,
-    IndexRange,
-    prime_index_range,
-    Layout,
-    Permutation,
-    MxTensor,
-    ScalarCategory,
-    ScalarType,
-    ScalarTypeInfo,
-    Shape,
-    ScalarConversionOptions,
-    Tensor,
-    scalar_type_info,
-)
+from . import _hostnumerics as _native
+from ._hostnumerics import *  # noqa: F403
 from ._hostnumerics import __version__ as __version__
 from ._numpy import (
-    copy_from_numpy,
-    copy_from_numpy_converted,
-    decode_to_numpy,
-    default_decoded_dtype,
+    copy_from_numpy as copy_from_numpy,
+    copy_from_numpy_converted as copy_from_numpy_converted,
+    decode_to_numpy as decode_to_numpy,
+    default_decoded_dtype as default_decoded_dtype,
 )
+
+
+def _as_default_vector_broadcast(scale, axis):
+    return scale.expand_dims(axis) if len(scale.shape) == 1 else scale
+
+
+def _pre_quantization_scales(scales, default_axis):
+    scales = [] if scales is None else list(scales)
+    return [_as_default_vector_broadcast(scale, default_axis) for scale in scales]
+
+
+def _matmul_options(
+    accumulator_type,
+    compute_type_a,
+    compute_type_b,
+    math_mode,
+    block_scale_a,
+    block_scale_b,
+    pre_quantization_scales_a,
+    pre_quantization_scales_b,
+    accumulation_rounding,
+    conjugate_a,
+    conjugate_b,
+):
+    options = _native._MatmulOptions(accumulator_type)
+    options.accumulation_rounding = accumulation_rounding
+    options.math_mode = math_mode
+    options.compute_type_a = compute_type_a
+    options.compute_type_b = compute_type_b
+    options.pre_quantization_scales_a = _pre_quantization_scales(
+        pre_quantization_scales_a, 1
+    )
+    options.pre_quantization_scales_b = _pre_quantization_scales(
+        pre_quantization_scales_b, 0
+    )
+    options.block_scale_a = block_scale_a
+    options.block_scale_b = block_scale_b
+    options.conjugate_a = conjugate_a
+    options.conjugate_b = conjugate_b
+    return options
+
+
+def matmul(
+    a,
+    b,
+    output_type,
+    accumulator_type,
+    *,
+    compute_type_a,
+    compute_type_b,
+    math_mode,
+    block_scale_a=None,
+    block_scale_b=None,
+    pre_quantization_scales_a=None,
+    pre_quantization_scales_b=None,
+    accumulation_rounding,
+    conjugate_a,
+    conjugate_b,
+    output_layout,
+    backend,
+):
+    """Return the matrix product of two rank-two tensors.
+
+    ``block_scale_a`` and ``block_scale_b`` are ``MatmulBlockScale`` values or ``None``.
+    """
+
+    options = _matmul_options(
+        accumulator_type,
+        compute_type_a,
+        compute_type_b,
+        math_mode,
+        block_scale_a,
+        block_scale_b,
+        pre_quantization_scales_a,
+        pre_quantization_scales_b,
+        accumulation_rounding,
+        conjugate_a,
+        conjugate_b,
+    )
+    return _native._matmul(a, b, output_type, options, output_layout, backend)
+
+
+def matmul_into(
+    a,
+    b,
+    output,
+    accumulator_type,
+    *,
+    compute_type_a,
+    compute_type_b,
+    math_mode,
+    indices,
+    index_order,
+    backend,
+    block_scale_a=None,
+    block_scale_b=None,
+    pre_quantization_scales_a=None,
+    pre_quantization_scales_b=None,
+    accumulation_rounding,
+    conjugate_a,
+    conjugate_b,
+):
+    """Write the matrix product of two rank-two tensors into output.
+
+    ``block_scale_a`` and ``block_scale_b`` are ``MatmulBlockScale`` values or ``None``.
+    """
+
+    options = _matmul_options(
+        accumulator_type,
+        compute_type_a,
+        compute_type_b,
+        math_mode,
+        block_scale_a,
+        block_scale_b,
+        pre_quantization_scales_a,
+        pre_quantization_scales_b,
+        accumulation_rounding,
+        conjugate_a,
+        conjugate_b,
+    )
+    return _native._matmul_into(a, b, output, options, indices, index_order, backend)
+
 
 __all__ = [
     "__version__",
-    "ScalarCategory",
-    "ScalarType",
-    "ScalarTypeInfo",
-    "scalar_type_info",
-    "Permutation",
-    "Shape",
-    "IndexRange",
-    "prime_index_range",
-    "Layout",
-    "IntegerRounding",
-    "IntegerOverflow",
-    "FloatingRounding",
-    "FloatingSourcePrecision",
-    "FloatingOverflow",
-    "E8M0Underflow",
-    "ScalarConversionOptions",
-    "Tensor",
-    "MxTensor",
-    "default_decoded_dtype",
+    *(name for name in dir(_native) if not name.startswith("_")),
     "copy_from_numpy",
     "copy_from_numpy_converted",
     "decode_to_numpy",
+    "default_decoded_dtype",
+    "matmul",
+    "matmul_into",
 ]

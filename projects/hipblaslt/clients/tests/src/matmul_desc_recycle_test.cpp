@@ -31,7 +31,6 @@ namespace
         arg.a_type = arg.b_type = arg.c_type = arg.d_type = type;
         arg.initialization                                = hipblaslt_initialization::rand_int;
         arg.unit_check                                    = 1;
-        arg.fast_check                                    = 0;
         arg.transA = arg.transB = 'N';
         arg.M[0]                = 64;
         arg.N[0]                = 64;

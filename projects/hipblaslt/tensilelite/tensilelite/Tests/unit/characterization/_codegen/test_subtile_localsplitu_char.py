@@ -125,6 +125,20 @@ def test_the_scale_operands_are_displaced_with_the_data(problem_index):
                 "kernel %r: %s LDS read base not displaced" % (base, tc)
 
 
+def test_mxfp8_tail_masks_use_the_groups_remaining_k():
+    """At K=288 and DepthU=512, group 1 owns only 32 of its 256 K elements.
+
+    The shared loop counter is 256 so all waves can reach the tail barriers.
+    Using that value in either half of the FP8 span calculation leaves NaNs
+    in row padding live for the MFMA.
+    """
+    for base, src, _err in _emit(_MXFP8):
+        bound = "s[sgprLSUTailLoopOffset]" if _is_lsu(src) else "s[sgprLoopCounterL]"
+        for marker in ("diff = rem - laneK_0", "2 * (rem - FP8 lane's first K)"):
+            ops = [line.partition("//")[0].split(", ") for line in src.splitlines() if marker in line]
+            assert ops and all(op[1] == bound for op in ops), (base, marker, ops)
+
+
 @pytest.mark.parametrize("problem_index", [_MXFP8, _MXFP4])
 def test_the_reduction_publishes_from_the_accumulators(problem_index):
     """The stage write sources the accumulators instead of copying them first."""

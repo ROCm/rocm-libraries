@@ -316,11 +316,13 @@ def make_example_granularities_1():
 
 def make_writer_and_tileinfos(kernel, fp4=False):
     """Create writer with register pools and TileInfos for integration tests."""
+    from functools import partial
     from types import SimpleNamespace
     from rocisa import rocIsa
     from rocisa.register import RegisterPool
     from rocisa.enum import RegisterType
     from tensilelite.Common.RegisterPool import allocTmpGpr
+    from tensilelite.KernelWriter import KernelWriter
 
     ri = rocIsa.getInstance()
     import shutil
@@ -348,7 +350,8 @@ def make_writer_and_tileinfos(kernel, fp4=False):
         archCaps={"LDSBankCount": 64, "LDSBankWidth": 4,
                   "HasWmmaArbStallBit": is_gfx1250},
         asmCaps={"HasMFMA": not is_gfx1250,
-                 "HasWMMA_AccImmZero": is_gfx1250},
+                 "HasWMMA_AccImmZero": is_gfx1250,
+                 "ShortBranchMaxLength": ri.getAsmCaps()["ShortBranchMaxLength"]},
         unrollIdx=0,
         laneSGPRCount=1 if is_gfx1250 else 2,
         subtileLdsSwizzle=not is_gfx1250,
@@ -368,6 +371,7 @@ def make_writer_and_tileinfos(kernel, fp4=False):
     writer.allocTmpSgpr = lambda num, alignment=None, tag=None: allocTmpGpr(
         writer.sgprPool, num, writer.states.regCaps["MaxSgpr"], alignment, tag, None)
     writer.loopCounterName = lambda kernel, loopIdx: "LoopCounterL"
+    writer.updateBranchPlaceHolder = partial(KernelWriter.updateBranchPlaceHolder, writer)
     writer.tailLoopBoundaryDtlLoadAB = lambda *a, **kw: MagicMock()
     _label_counters = {}
     def _getNameInc(base):
@@ -3814,11 +3818,7 @@ class TestIntegration:
             sched.deallocVgprTiles(writer)
 
     def test_tailloop_data_kmask_emitted_for_single_du_mx_fp4(self):
-        """Single-DU MX-scaled (hasScale) FP4 tail loop KEEPS develop's per-vgpr
-        data K-mask V_AND chain over A/B tile vgprs. The data-K-mask *skip* is
-        gated to multi-DU only (emit_mask_k: skip iff hasScale AND numUnroll>1),
-        so single-DU MXFP4 is develop-identical and emits "mask A[" / "mask B[".
-        Scale-mask reuse (AND on scale vgprs) is also emitted."""
+        """Single-DU MXFP4 masks each 32-element data group and its scale."""
         kernel = create_kernel(256, 256, fp4=True)
         writer, tiA, tiB, scaleTiA, scaleTiB, dTileInfo = make_writer_and_tileinfos(kernel, fp4=True)
         cfg = make_cfg_256x256_fp4()  # hasScale = True, single-DU (numUnroll A/B = 1)
@@ -3846,13 +3846,8 @@ class TestIntegration:
         finally:
             sched.deallocVgprTiles(writer)
 
-    def test_tailloop_no_data_kmask_for_multi_du_mx_scale(self):
-        """Multi-DU MX-scaled (hasScale, numUnroll>1, i.e. MXFP8) tail loop must
-        NOT emit the per-vgpr data K-mask V_AND chain over A/B tile vgprs — the
-        scale tensor's host zero-padding underflows OOB lanes via v_mfma_scale,
-        and on gfx950 the cmp→cndmask→AND chain corrupts the v_mfma_scale operand
-        bypass. The skip is gated to multi-DU only. Scale-mask reuse (AND on
-        scale vgprs) is still emitted."""
+    def test_tailloop_scale_mask_for_multi_du_mx_fp4(self):
+        """Multi-DU MXFP4 applies the lane mask to the scale operands."""
         kernel = create_kernel(256, 256, fp4=True)
         writer, tiA, tiB, scaleTiA, scaleTiB, dTileInfo = make_writer_and_tileinfos(kernel, fp4=True)
         # grSA/SB k_gran=2 → numUnroll A/B = 2 → multi-DU MX (hasScale).

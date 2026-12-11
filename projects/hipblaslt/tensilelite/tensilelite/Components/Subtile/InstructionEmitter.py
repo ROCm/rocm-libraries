@@ -9,25 +9,27 @@ instructions by dispatching each opType to its emit method.
 
 from __future__ import annotations
 
-from .Kernel import emitMfmaInstruction
+from .Kernel import AB_B8, emitMfmaInstruction
 from .SubtileGREmit import (
     emitSingleBufferLoad, globalReadPtrUpdates, globalReadLDSBufferSwap,
 )
 from .SubtileLREmit import (
     emitSingleDsRead, localReadLDSBufferSwap,
 )
+from .SubtileLsu import lsuEnabled
 from .SubtileScaleEmit import (
     globalReadDoScaleSubtile, globalReadScalePtrUpdates,
 )
 from rocisa.code import Module
 from rocisa.instruction import (
     SWaitCnt, SBarrier, DSLoadB32, SBitcmp1B32, SCmpEQU32, SCmpLeU32,
+    SAndSaveExecB64, SCBranchExecZ, SMovB64, VMovB64,
     SCBranchSCC0, SCBranchSCC1, SMovB32, SNop, VAddU32, VAndB32, VCmpGEI32, VCmpGTI32, VCmpLeI32,
     VCmpLtI32, VCndMaskB32, VLShiftLeftB32, VLShiftRightB32, VMovB32, VSubI32,
     LocalReadInstruction,
 )
 from rocisa.instruction import SWaitTensorcnt
-from rocisa.container import vgpr, sgpr, DSModifiers, ContinuousRegister
+from rocisa.container import vgpr, sgpr, DSModifiers, ContinuousRegister, EXEC
 from rocisa.code import Label
 
 # A scale group packs this many adjacent subtiles into each scale dword, so it
@@ -636,8 +638,8 @@ class InstructionEmitter:
         """Constants used by both mask emitters.
 
         Returns (numMIInUnroll, dividerFortidInK):
-          * numMIInUnroll    = MI_M * MI_K / WavefrontSize — per-lane K chunk
-            consumed by one MFMA call (contiguous K-elements held by each lane).
+          * numMIInUnroll    = MI_M * MI_K / WavefrontSize — number of K
+            elements a lane holds for one MFMA.
           * dividerFortidInK = MI_M — lanes with the same
             (Serial % WavefrontSize) / MI_M share the same K-position;
             WavefrontSize / MI_M = number of K-groups in the wave.
@@ -649,6 +651,13 @@ class InstructionEmitter:
         numMIInUnroll    = MI_M * MI_K // waveSize
         dividerFortidInK = MI_M
         return numMIInUnroll, dividerFortidInK
+
+    def _tail_mask_k_bound(self):
+        # All LSU groups must reach the same barriers, so their shared loop
+        # counter can exceed the valid K left in a later group's operands.
+        if lsuEnabled(self.kernel):
+            return sgpr("LSUTailLoopOffset")
+        return sgpr(self.writer.loopCounterName(self.kernel, self.writer.states.unrollIdx))
 
     def emit_mask_k_init(self):
         """Stage the per-subIterK invariants for emit_mask_k.
@@ -680,15 +689,14 @@ class InstructionEmitter:
         # laneK_0 and diff = rem - laneK_0 are shared across all subIterK.
         workKVgpr = writer.vgprPool.checkOut(1, "tail_workK")
         self._tail_vDiff = writer.vgprPool.checkOut(1, "tail_vDiff")
-        loopCounterName = writer.loopCounterName(
-            self.kernel, writer.states.unrollIdx)
+        remainingK = self._tail_mask_k_bound()
         module.add(VLShiftLeftB32(
             dst=vgpr(workKVgpr), shiftHex=mulLog2, src=vgpr(kReg),
             comment=f"laneK_0 = tail_kReg << {mulLog2} (tail_kReg * {numMIInUnroll})"))
         writer.vgprPool.checkIn(kReg)
         module.add(VSubI32(
             dst=vgpr(self._tail_vDiff),
-            src0=sgpr(loopCounterName), src1=vgpr(workKVgpr),
+            src0=remainingK, src1=vgpr(workKVgpr),
             comment="diff = rem - laneK_0 (shared across all subIterK)"))
         writer.vgprPool.checkIn(workKVgpr)
 
@@ -715,7 +723,7 @@ class InstructionEmitter:
             vDLaneRem = writer.vgprPool.checkOut(1, "tail_vDLaneRem")
             module.add(VAndB32(
                 dst=vgpr(vDLaneRem),
-                src0=sgpr(loopCounterName), src1=numMIInUnroll - 1,
+                src0=remainingK, src1=numMIInUnroll - 1,
                 comment=f"d = rem % {numMIInUnroll} (boundary-mask pattern depends only on this)"))
             self._tail_boundaryMask = [
                 writer.vgprPool.checkOut(1, f"tail_boundaryMask{i}")
@@ -751,7 +759,7 @@ class InstructionEmitter:
         return list(module.flatitems())
 
     def emit_mask_k(self, source):
-        """Per-lane K-mask for one subIterK, applied to A/B tiles via V_AND_B32.
+        """Clear data and scale operands outside the remaining K for one subIterK.
 
         Uses diff = rem - laneK_0 from emit_mask_k_init. For subIterK=n the
         effective per-lane diff is diff - n*MatrixInstK, folded into the
@@ -759,10 +767,8 @@ class InstructionEmitter:
 
         BF16 (kStride=2 K positions per vgpr) builds a per-vgpr 3-state mask
         from the precomputed boundary masks (full / boundary[i] / zero).
-        Non-BF16 (e.g. FP4) builds a single 2-state mask shared across all
-        vgprs, assuming rem aligns to the per-lane K stride (true for
-        rem=32 with FP4 MIK=128). A boundary inside a non-BF16 vgpr would
-        need per-byte/nibble handling.
+        MX block-aligned tails use one mask per scale lane. Each FP8 data
+        lane covers two separate spans along K, each with its own mask.
         """
         assert self._tail_vDiff is not None, \
             "emit_mask_k_init must run before emit_mask_k"
@@ -782,29 +788,22 @@ class InstructionEmitter:
             m = source.vgpr_tile_map.get(key, [{}])[0]
             return sorted(set(m.values()))
 
-        aIds, bIds = _unique_ids('A'), _unique_ids('B')
-        # BF16 A/B tiles share the same vgprs-per-lane count and K layout,
-        # so the i-th vgpr of every tile gets the same mask. Other types use
-        # one shared mask, and with mixed MX operands (e.g. MXFP4 x MXFP8) a
-        # B tile can hold more vgprs than an A tile, so size for the largest.
-        refTiles = self.vgprTilesA if aIds else self.vgprTilesB
-        refIds = aIds or bIds
-        vgprPerInUnroll = len(list(refTiles[refIds[0]])) if refIds else 0
-        if not isBF16:
-            vgprPerInUnroll = max([vgprPerInUnroll]
-                                  + [len(list(self.vgprTilesA[t])) for t in aIds]
-                                  + [len(list(self.vgprTilesB[t])) for t in bIds])
+        operands = [(tc, list(tiles[tid]))
+                    for tc, tiles in (("A", self.vgprTilesA), ("B", self.vgprTilesB))
+                    for tid in _unique_ids(tc)]
+        # Mixed FP4 and FP8 operands hold different numbers of VGPRs.
+        vgprPerInUnroll = max((len(regs) for _, regs in operands), default=0)
 
         with writer.allocTmpSgpr(laneSGPRCount, alignment=laneSGPRCount, tag="InstructionEmitter_mask_k_tmpSgpr") as tmpSgprInfo:
             maskSgpr = tmpSgprInfo.idx
 
-            def _emit_cmp(cmpCls, literal, comment):
+            def _emit_cmp(cmpCls, diff, literal, comment):
                 # VOPC inline range is -16..64; stage out-of-range via scratch sgpr
                 # (e.g. BF16 MI_K=32 subIterK>=2, or FP4 MI_K=128 subIterK>=1).
                 if -16 <= literal <= 64:
                     module.add(cmpCls(
                         dst=sgpr(maskSgpr, laneSGPRCount),
-                        src0=vgpr(self._tail_vDiff), src1=literal,
+                        src0=vgpr(diff), src1=literal,
                         comment=comment))
                 else:
                     with writer.allocTmpSgpr(1, tag="InstructionEmitter_mask_k_litSgprInfo") as litSgprInfo:
@@ -814,7 +813,7 @@ class InstructionEmitter:
                             comment=f"stage literal {literal} (non-inline)"))
                         module.add(cmpCls(
                             dst=sgpr(maskSgpr, laneSGPRCount),
-                            src0=vgpr(self._tail_vDiff), src1=sgpr(litSgpr),
+                            src0=vgpr(diff), src1=sgpr(litSgpr),
                             comment=comment))
 
             if isBF16:
@@ -827,7 +826,7 @@ class InstructionEmitter:
                 zeroLit = kBaseConst
                 maskVgprs = [writer.vgprPool.checkOut(1, f"mask_k_msk{i}_k{subIterK}")
                              for i in range(vgprPerInUnroll)]
-                _emit_cmp(VCmpGTI32, fullLit,
+                _emit_cmp(VCmpGTI32, self._tail_vDiff, fullLit,
                           f"sFull: diff > {fullLit} (effective_diff_{subIterK} >= {numMIInUnroll})")
                 for i in range(vgprPerInUnroll):
                     module.add(VCndMaskB32(
@@ -835,7 +834,7 @@ class InstructionEmitter:
                         src0=vgpr(self._tail_boundaryMask[i]), src1=-1,
                         src2=sgpr(maskSgpr, laneSGPRCount),
                         comment=f"mask[{i}] = sFull ? full : boundary[{i}]"))
-                _emit_cmp(VCmpLeI32, zeroLit,
+                _emit_cmp(VCmpLeI32, self._tail_vDiff, zeroLit,
                           f"sZero: diff <= {zeroLit} (effective_diff_{subIterK} <= 0)")
                 for i in range(vgprPerInUnroll):
                     module.add(VCndMaskB32(
@@ -847,48 +846,50 @@ class InstructionEmitter:
                 literal = kBaseConst + 1
                 sharedMask = writer.vgprPool.checkOut(1, f"mask_k_msk_k{subIterK}")
                 maskVgprs = [sharedMask] * vgprPerInUnroll
-                _emit_cmp(VCmpLtI32, literal,
+                _emit_cmp(VCmpLtI32, self._tail_vDiff, literal,
                           f"mask: diff < {literal} (laneK_{subIterK} >= rem)")
                 module.add(VCndMaskB32(
                     dst=vgpr(sharedMask), src0=-1, src1=0,
                     src2=sgpr(maskSgpr, laneSGPRCount),
                     comment=f"mask = (diff < {literal}) ? 0 : -1"))
 
-            # MX-scaled paths apply the K mask via the scale lanes (host
-            # zero-pads OOB scale bytes to 0x00, which v_mfma_scale treats
-            # as ~2^-127 and underflows the contribution to zero). Emitting
-            # a second data mask here is redundant and, in practice on
-            # gfx950, the per-lane V_AND against the cndmask-derived mask
-            # corrupts the v_mfma_scale operand bypass and double-zeros
-            # valid residual lanes (~0.5% wrong outputs at K%MIK!=0).
-            #
-            # Skip the data K-mask for the MX paths that the gfx950 corruption
-            # actually hits: all multi-DU MX kernels, and all MX kernels with an
-            # 8-bit-float (MXFP8) operand regardless of unroll depth. GPU-validated on
-            # gfx950 (full-element, K%MIK!=0 tails): single-DU MXFP8 fails with
-            # the mask and passes without it, while MXFP4 (4-bit) passes either
-            # way -- so single-DU MXFP4 keeps the mask and stays develop-
-            # identical, but single-DU MXFP8 must skip it like multi-DU does.
-            _emit_mask_multi_du = (self.config.numUnroll.get('A', 1) > 1
-                                   or self.config.numUnroll.get('B', 1) > 1)
-            _data_is_8bit_float = (kernel["ProblemType"]["DataTypeA"].is8bitFloat()
-                                   or kernel["ProblemType"]["DataTypeB"].is8bitFloat())
-            _skip_data_kmask = self.hasScale and (_emit_mask_multi_du
-                                                  or _data_is_8bit_float)
-            if not _skip_data_kmask:
-                for label, ids, tilesDict in (("A", aIds, self.vgprTilesA),
-                                              ("B", bIds, self.vgprTilesB)):
-                    for tid in ids:
-                        for i, v in enumerate(list(tilesDict[tid])):
-                            module.add(VAndB32(
-                                dst=vgpr(v), src0=vgpr(v), src1=vgpr(maskVgprs[i]),
-                                comment=f"mask {label}[{i}] (K=[{i*kStride},{i*kStride+kStride-1}])"))
+            # E8M0 byte zero represents 2^-127. A NaN in FP8 row padding
+            # therefore has to be cleared in the data operand itself.
+            multiDU = any(self.config.numUnroll.get(tc, 1) > 1 for tc in ("A", "B"))
+            hasFP8 = (kernel["ProblemType"]["DataTypeA"].is8bitFloat()
+                      or kernel["ProblemType"]["DataTypeB"].is8bitFloat())
+            fp8Tiles = [regs for tc, regs in operands if kernel.get(f"_ABTilePair{tc}") == "AB_B8"]
+            if self.hasScale and laneSGPRCount == 2 and fp8Tiles:
+                layout = AB_B8.mmaLayout
+                spanK = AB_B8.lr.loadShape.k
+                regsPerSpan = AB_B8.lr.loadWidth // 4
+                # For lane group g the two FP8 spans start at 16*g and 64+16*g.
+                # The MX scale lane starts at 32*g. Adding rem to its existing
+                # difference gives 2*(rem - 16*g), reused for both data spans.
+                diff = writer.vgprPool.checkOut(1, "tail_fp8DataDiff")
+                module.add(VAddU32(dst=vgpr(diff), src0=self._tail_mask_k_bound(), src1=vgpr(self._tail_vDiff),
+                                   comment="2 * (rem - FP8 lane's first K)"))
+                for span in range(layout.vgprs // regsPerSpan):
+                    bound = 2 * (kBaseConst + span * spanK * layout.kGroups)
+                    _emit_cmp(VCmpLeI32, diff, bound, f"FP8 span {span} starts at or beyond K")
+                    mask = sgpr(maskSgpr, laneSGPRCount)
+                    done = Label(f"SubtileFP8Span{span}Done_k{subIterK}", "")
+                    module.add(SAndSaveExecB64(dst=mask, src=mask))
+                    module.add(SCBranchExecZ(labelName=done.getLabelName()))
+                    for regs in fp8Tiles:
+                        for first in range(span * regsPerSpan, len(regs), layout.vgprs):
+                            for reg in regs[first:first + regsPerSpan:2]:
+                                module.add(VMovB64(dst=vgpr(reg, 2), src=0, comment="clear FP8 K span"))
+                    module.add(done)
+                    module.add(SMovB64(dst=EXEC(), src=mask))
+                writer.vgprPool.checkIn(diff)
+            elif not (self.hasScale and (multiDU or hasFP8)):
+                for label, regs in operands:
+                    for i, v in enumerate(regs):
+                        module.add(VAndB32(
+                            dst=vgpr(v), src0=vgpr(v), src1=vgpr(maskVgprs[i]),
+                            comment=f"mask {label}[{i}] (K=[{i*kStride},{i*kStride+kStride-1}])"))
 
-            # Scale-mask reuse (non-BF16 hasScale only): AND the scale
-            # vgprs with the data mask we just built. Redundant when
-            # host zero-padding leaves OOB scale bytes at 0x00 (0x00
-            # AND 0 = 0x00) but kept to stay explicit under any input
-            # pattern.
             # One scale dword serves scaleStride K-steps, which read it back
             # through op_sel rather than reloading it, but each K-step takes a
             # different lane mask because laneK_n grows with n. Masking only on
@@ -911,7 +912,7 @@ class InstructionEmitter:
                             module.add(VAndB32(
                                 dst=vgpr(v), src0=vgpr(v),
                                 src1=vgpr(maskVgprs[0]),
-                                comment=f"mask scale vgpr (reuse A/B mask, subIterK={subIterK})"))
+                                comment=f"mask scale vgpr (subIterK={subIterK})"))
 
                 # The tail is populated with unroll_iter=0, so its MFMAs select
                 # scale byte 0 of the shared dword. That is the live K-phase
@@ -945,7 +946,7 @@ class InstructionEmitter:
                 # MFMA source read. The mask/shift order does not track MFMA
                 # order, so pad here rather than rely on the instructions
                 # between the last write and its reader.
-                if scaleVgprs and _data_is_8bit_float:
+                if scaleVgprs and hasFP8:
                     module.add(SNop(
                         waitState=1,
                         comment="VALU scale write -> MFMA scale read: 2 wait states"))

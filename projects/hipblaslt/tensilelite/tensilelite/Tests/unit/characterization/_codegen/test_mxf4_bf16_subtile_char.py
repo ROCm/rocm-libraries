@@ -515,25 +515,31 @@ def test_fused_store_flag_is_hoisted_and_only_ever_narrowed():
     in the pre-loop, so two things have to hold. Every write must land before the
     mainloop -- a write inside it would be re-evaluating a guard per iteration,
     which is the cost the hoist exists to remove. And after the flag is
-    established, every write must be able only to clear it: the arms fold in with
-    ``s_cselect_b32 flag, flag, 0``, so a guard that failed cannot be undone by a
-    later one. A write of the ``flag, 1, 0`` form anywhere but first would let the
-    last guard decide alone and fuse a tile the others rejected.
+    established, eligibility guards preserve it or clear it. A workgroup with
+    zero main-loop iterations also clears it before taking the tail-only path,
+    since it never issued the fused store.
     """
     for tile, in_scope, control in _pairs_by_macro_tile():
         writes, reads = _flag_writes_and_reads(in_scope)
         assert writes, f"{tile}: the hoisted fused-store flag is never written"
 
-        mainloop = next(i for i, l in enumerate(in_scope.splitlines())
+        lines = in_scope.splitlines()
+        mainloop = next(i for i, l in enumerate(lines)
                         if l.strip() == _MAINLOOP_LABEL)
         late = [l for i, l in writes if i >= mainloop]
         assert not late, f"{tile}: the flag is written inside the mainloop: {late}"
 
-        establish, folds = writes[0][1], [l for _i, l in writes[1:]]
-        assert establish.endswith(", 1, 0"), (
+        establish = writes[0][1]
+        assert establish == f"s_cselect_b32 {_FUSED_STORE_FLAG}, 1, 0", (
             f"{tile}: the first write should establish the flag, got {establish!r}"
         )
-        for fold in folds:
+        for i, fold in writes[1:]:
+            if fold == f"s_cmov_b32 {_FUSED_STORE_FLAG}, 0":
+                predicate = _instructions(lines[:i])[-1]
+                assert predicate == "s_cmp_eq_u32 s[sgprLoopCounterL], 0", (
+                    f"{tile}: the tail-only clear uses the wrong predicate: {predicate!r}"
+                )
+                continue
             assert fold == f"s_cselect_b32 {_FUSED_STORE_FLAG}, {_FUSED_STORE_FLAG}, 0", (
                 f"{tile}: a guard writes the flag without narrowing it: {fold!r}"
             )

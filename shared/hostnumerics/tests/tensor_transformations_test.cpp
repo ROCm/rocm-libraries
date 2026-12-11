@@ -1,28 +1,13 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-#include <gtest/gtest.h>
-
-#include <algorithm>
-#include <array>
-#include <cstddef>
-#include <cstdint>
-#include <limits>
-#include <span>
-#include <stdexcept>
-#include <utility>
-
-#include <roc/hostnumerics/tensor.hpp>
-
+#include "_tensor_core_test_support.hpp"
 #include "test_support.hpp"
 
 using roc::hostnumerics::test::truncateAndWrap;
 
-namespace {
-using roc::hostnumerics::test::require;
-using roc::hostnumerics::test::requireError;
-
-TEST(TensorCore, TensorTransformations) {
+namespace tensor_core_test {
+void testTensorTransformations() {
     using namespace roc::hostnumerics;
     Tensor reshapeSource(ScalarType::Int32, Shape{2, 3});
     for (size_t row = 0; row < 2; ++row)
@@ -75,7 +60,32 @@ TEST(TensorCore, TensorTransformations) {
     requireError([&] { (void)permutationSource.copyWithPermutedDimensions(Permutation{0}); },
                  "Tensor permutation accepted the wrong rank.");
 }
-}  // namespace
+}  // namespace tensor_core_test
+
+TEST(TensorCore, PaddingLeavesPackedRowEndsAndTailBitsZero) {
+    using namespace roc::hostnumerics;
+    const std::array<uint8_t, 4> bytes{0x10, 0x32, 0x54, 0x76};
+    const Tensor source = Tensor::copyEncodedBackingStorage(
+        ScalarType::Int4, Layout(Shape{2, 3}, {-4, 1}, 5), std::as_bytes(std::span(bytes)));
+
+    const Tensor padded = source.copyWithZeroPadding(Shape{3, 5});
+    const std::array<uint8_t, 8> expected{0x65, 0x07, 0x10, 0x32, 0, 0, 0, 0};
+    EXPECT_TRUE(
+        std::ranges::equal(padded.rawEncodedBackingStorage(), std::as_bytes(std::span(expected))));
+}
+
+TEST(TensorCore, PermutationCyclesReversedAndBroadcastAxes) {
+    using namespace roc::hostnumerics;
+    const std::array<uint8_t, 4> bytes{0x10, 0x32, 0x54, 0x76};
+    const Tensor source = Tensor::copyEncodedBackingStorage(
+        ScalarType::Int4, Layout(Shape{2, 2, 3}, {0, -4, 1}, 5), std::as_bytes(std::span(bytes)));
+
+    const Tensor permuted = source.copyWithPermutedDimensions(Permutation{2, 0, 1});
+    EXPECT_EQ(permuted.shape(), (Shape{3, 2, 2}));
+    const std::array<uint8_t, 6> expected{0x15, 0x15, 0x26, 0x26, 0x37, 0x37};
+    EXPECT_TRUE(std::ranges::equal(permuted.rawEncodedBackingStorage(),
+                                   std::as_bytes(std::span(expected))));
+}
 
 TEST(TensorCore, ReshapeSharesPackedSubspanWithSingletonAxis) {
     using namespace roc::hostnumerics;
