@@ -991,7 +991,10 @@ def _grComputeOffsetsFp6Planes(module, writer, kernel, tileInfo, laneId, rowOffs
   strideRef = "StrideA0I" if tc == 'A' else "StrideB1J"
   rowsPerTile = int(tileInfo.mmaTileShape[0])
   loadRows = int(math.ceil(rowsPerTile * tileInfo.loadRatioGR))
-  assert tileInfo.loadRatioGR <= 1 and loadRows % GROUP_ROWS == 0
+  # A load round covers half a tile up to two tiles (when every wave loads
+  # one operand whose wave group spans a single wave along it); each wave's
+  # load is still one 8-row group, at its row offset.
+  assert tileInfo.loadRatioGR in (0.5, 1.0, 2.0) and loadRows % GROUP_ROWS == 0
   assert kernel["WavefrontSize"] == GROUP_ROWS * (LINE_BYTES // UNIT_BYTES)
 
   v = writer.vgprPool.checkOut(3, tag="_grComputeOffsetsFp6Planes_v")
