@@ -38,7 +38,12 @@ from rocke.numeric.gated_delta import gated_delta_recurrence  # noqa: E402
 from rocke.runtime import KernelLauncher, LaunchConfig, time_launches  # noqa: E402
 from rocke.runtime.device_array import DeviceArray  # noqa: E402
 
-from builders.common.kda_host import dense_inputs, initial_state, score  # noqa: E402
+from builders.common.kda_host import (  # noqa: E402
+    check_i32_index_span,
+    dense_inputs,
+    initial_state,
+    score,
+)
 from kernels.gfx950.kda_chunkwise import (  # noqa: E402
     KdaChunkFusedSpec,
     KdaTileSpec,
@@ -82,6 +87,13 @@ def run_fused(spec, q, k, g, beta, v, o, ht, scale, bh, nc, h0=None, stream=0):
     """
     if h0 is None:
         assert not spec.has_initial_state, "h0=None but the kernel reads h0_ptr"
+    check_i32_index_span(
+        bh=bh,
+        nc=nc,
+        chunk=spec.tile.chunk,
+        head_k=spec.head_k,
+        head_v=spec.head_v,
+    )
     launcher = make_launcher(spec)
     cfg = LaunchConfig(
         grid=kda_chunk_fused_grid(spec, bh),
@@ -159,6 +171,13 @@ def launch_packed(spec, q, k, v, g, beta, h0=None):
     DV = v.shape[-1]
     C = spec.tile.chunk
     BH, NC = B * H, T // C
+    check_i32_index_span(
+        bh=BH,
+        nc=NC,
+        chunk=C,
+        head_k=DK,
+        head_v=DV,
+    )
     q_d, k_d, g_d, beta_d, v_d = upload_chunked(spec, q, k, v, g, beta)
     o = DeviceArray.zeros((BH * NC, C * DV), "bf16")
     ht = device_state(spec, B, H)

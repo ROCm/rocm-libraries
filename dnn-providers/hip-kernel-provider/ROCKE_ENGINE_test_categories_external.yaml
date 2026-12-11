@@ -188,6 +188,7 @@ test_categories:
     test_patterns:
       - "rocke_gfx950_attention_dense_builder_host"
       - "rocke_gfx942_kda_chunkwise_safety"
+      - "rocke_gfx950_kda_chunkwise_safety"
     labels:
       - "standard"
       - "comprehensive"
@@ -231,6 +232,7 @@ test_categories:
       # parser ignores a listed name that has no registered test.
       - "rocke_library_engine_parity_pytest"
       - "rocke_library_gfx942_kda_chunkwise_bridge_pytest"
+      - "rocke_library_gfx950_kda_chunkwise_bridge_pytest"
       # Compiles kernels to check the backend's access widths: a performance check.
       - "rocke_tiling_backend_width_pytest"
       # Not registered on Windows (see rocke/platform/CMakeLists.txt).
