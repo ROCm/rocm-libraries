@@ -724,6 +724,15 @@ rocke_library_pytest_entry(rocke_reference_common_pytest WORKERS
 # because library/tests/conftest.py puts the library root ahead of the test
 # root on sys.path; importlib import mode alone does not prevent it
 # (checked by tests/dispatch/attention/test_import_resolution.py).
+# The rocKE umbrella sets ROCKE_REQUIRE_INSTALLED_HIPDNN_SDPA_ASSETS when it
+# stages the optional hipDNN assets (the SdpaFwd and SdpaBackward bundles, the
+# forward graph template and the backward node's JSON helper); the attention and
+# SDPA entries then fail instead of skipping when an asset is missing.
+# Standalone platform builds leave it disabled.
+set(_ROCKE_SDPA_PYTEST_ARGS "")
+if(ROCKE_REQUIRE_INSTALLED_HIPDNN_SDPA_ASSETS)
+  set(_ROCKE_SDPA_PYTEST_ARGS --rocke-require-hipdnn-assets)
+endif()
 rocke_library_pytest_entry(rocke_library_attention_pytest WORKERS
   TESTS test_wmma_fmha_fwd_v2_spec.py
         test_wmma_fmha_decode_spec.py
@@ -731,7 +740,7 @@ rocke_library_pytest_entry(rocke_library_attention_pytest WORKERS
         dispatch/attention
         dispatch/attention_spec
   IGNORE dispatch/attention/test_gfx1151_attention_dispatch_numeric.py
-  ARGUMENTS -v -rs --timeout=60
+  ARGUMENTS ${_ROCKE_SDPA_PYTEST_ARGS} -v -rs --timeout=60
   LABELS ckc python attention dispatch host standard
   TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 
@@ -740,13 +749,8 @@ rocke_library_pytest_entry(rocke_library_attention_pytest WORKERS
 # case tables. Pointed at the DIRECTORY so a new file there runs automatically;
 # a GPU test added there must be --ignore'd here and enrolled in the GPU lane.
 # Distinct from rocke_sdpa_reference_unit_pytest below, which runs only
-# tests/test_sdpa_reference_contract.py. The rocKE umbrella sets the requirement
-# when it stages the optional hipDNN assets; standalone platform builds leave it
-# disabled.
-set(_ROCKE_SDPA_PYTEST_ARGS "")
-if(ROCKE_REQUIRE_INSTALLED_HIPDNN_SDPA_ASSETS)
-  set(_ROCKE_SDPA_PYTEST_ARGS --rocke-require-hipdnn-assets)
-endif()
+# tests/test_sdpa_reference_contract.py. Takes the same hipDNN-asset requirement
+# as the attention entry above.
 rocke_library_pytest_entry(rocke_library_sdpa_pytest WORKERS
   TESTS sdpa
   IGNORE sdpa/test_unified_sdpa_numeric.py sdpa/test_dense_sdpa_numeric.py

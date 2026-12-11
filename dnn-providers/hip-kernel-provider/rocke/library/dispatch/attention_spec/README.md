@@ -28,10 +28,13 @@ spec_identity(spec, "fwd")               # stable SHA-256 of the forward problem
 |---|---|
 | `spec.py` | `AttentionSpec` and its parts, defaults, validation, `load_spec`, `load_spec_list`, `spec_identity`. Imports only the standard library and the shipped `rocke` package (for the arch canonicalizer), so it can move into `rocke` later. |
 | `schema_v1.json` | The same format as a JSON Schema (draft 2020-12), for editors and other languages. `spec.py` is the authority; a test checks that the schema's field names, required fields, enums, constants and defaults match it. |
+| `tailor_bwd.py` | `tailor_bwd(spec)`: the backward problem as an `AttentionBwdRequest` (see [Backward](#backward)). |
+| `explain.py` | `explain_bwd(spec)` / `supports_bwd(spec)` (and `explain_hipdnn_bwd(graph, arch)`): the candidate, route and kernel id the backward dispatcher picks, or why every candidate declines. CPU only. |
+| `from_hipdnn.py` | `spec_from_hipdnn_bwd(node, tensors, arch)`: a hipDNN `SdpaBackwardAttributes` node as a spec (see [From hipDNN](#from-hipdnn)). |
 | `examples/` | Example specs; every one is loaded by the tests. |
 
-Tailoring (`tailor`, `supports`, `explain`), `run`, the CLI and the attention
-benchmark harness build on this package.
+Forward tailoring, `run`, the CLI and the attention benchmark harness build on
+this package too.
 
 ## Fields
 
@@ -192,8 +195,49 @@ What the tailoring layer derives, so that a user does not set it:
 | head-dim buckets, compile knobs | derived; never in the spec |
 
 A spec feature that no kernel implements (today: `dropout` on forward,
-`packed_qkv`) is accepted by the format and declined by `supports()` with a
-`field: reason` message, never silently dropped.
+`packed_qkv` on forward) is accepted by the format and declined by `supports()`
+with a `field: reason` message, never silently dropped.
+
+## Backward
+
+```python
+from dispatch.attention_spec.tailor_bwd import tailor_bwd
+from dispatch.attention_spec.explain import explain_bwd
+
+req = tailor_bwd(spec)                    # AttentionBwdRequest; arch from target.arch or arch=
+info = explain_bwd(spec, arch="gfx950")  # {"supported", "reason", "selected": {"candidate", "route", ...}, ...}
+```
+
+| Spec | Request |
+|---|---|
+| not paged | `AttnBwdRequest` (the request hipDNN's backward node also reaches); varlen is `layout="thd"` with `max_total_q/kv` = the summed lengths |
+| `kv_cache.paged` | `AttnBwdUnifiedRequest` (rocKE only); `layout` must be `bshd`, `num_blocks` / `max_blocks_per_seq` are the sum / max of `ceil(kv_len / page_size)`, `block_table_injective = False` |
+| `mask` | `left_bound = left - 1`, `right_bound`, `bottom_right`; `-1` = unbounded. The deprecated causal booleans are never set. |
+| `layout` | explicit strides for all eight tensors; a gradient takes its input's layout (`dq` as `q`, `do` as `o`). `packed_qkv` is one `[B, S, 3, H, D]` buffer for Q/K/V and one for dQ/dK/dV. |
+| `bias`, `bwd.dbias`, `bwd.deterministic`, `dropout`, `alibi`, `fp8.kv` | `has_bias`, `want_dbias`, `deterministic`, `dropout`, `alibi`, `fp8` |
+| `sinks`, `softcap` | unified: `sinks`, `softcap`; general: `other_features`, which the predicate declines |
+| `target` | `arch`, `num_cus` (`None` = no grid-fill heuristics); `num_xcds` stays unset |
+| `expert.algorithm` / `spec_id` | the request's pins (`general`, `dense`, `unified`); `tuning_id` / `knobs` are rejected |
+
+The window conversion is the one trap: the backward requests take
+FlashAttention's window, where `left_bound = W` keeps `W + 1` keys, while the spec
+(like hipDNN) keeps `left` keys. The second trap is strides: an unset request
+stride means BHSD, so tailoring always writes them.
+
+## From hipDNN
+
+`spec_from_hipdnn_bwd(node, tensors, arch)` (or `spec_from_hipdnn_bwd_graph(graph,
+arch)`) returns `(spec, unsupported)`. The spec has only a `bwd` block and
+`target.arch`, always carries `scale` (hipDNN's default is 1.0, not 1/sqrt(d)),
+and takes the mask through hipDNN's own resolver. `unsupported` lists, as
+`key: reason`, each node field the spec cannot hold: run-time sequence lengths
+(`padding_mask`, `seq_len_*`, ragged offsets), a run-time scale tensor,
+caller-provided dropout tensors, the RNG dump, V heads different from K heads,
+mixed dtypes, a non-packed LSE, a bias that is not packed, a dBias in another
+layout than the bias. Pass it on with `explain_bwd(spec, unsupported=...)`,
+which then declines; `explain_hipdnn_bwd(graph, arch)` does both steps in one
+call. A key hipDNN does not write, or a node
+hipDNN's frontend would reject, raises `ValueError`.
 
 ## Changing the format
 
