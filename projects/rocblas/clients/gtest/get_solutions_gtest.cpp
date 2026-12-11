@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2018-2023 Advanced Micro Devices, Inc. All rights reserved.
+ * Copyright (C) 2018-2026 Advanced Micro Devices, Inc. All rights reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -41,6 +41,9 @@ namespace
         GEMM_EX,
         GEMM_BATCHED_EX,
         GEMM_STRIDED_BATCHED_EX,
+        GEMM_EX_BY_TYPE,
+        GEMM_BATCHED_EX_BY_TYPE,
+        GEMM_STRIDED_BATCHED_EX_BY_TYPE,
     };
 
     // ----------------------------------------------------------------------------
@@ -82,6 +85,12 @@ namespace
                 return !strcmp(arg.function, "gemm_batched_ex_get_solutions");
             case GEMM_STRIDED_BATCHED_EX:
                 return !strcmp(arg.function, "gemm_strided_batched_ex_get_solutions");
+            case GEMM_EX_BY_TYPE:
+                return !strcmp(arg.function, "gemm_ex_get_solutions_by_type");
+            case GEMM_BATCHED_EX_BY_TYPE:
+                return !strcmp(arg.function, "gemm_batched_ex_get_solutions_by_type");
+            case GEMM_STRIDED_BATCHED_EX_BY_TYPE:
+                return !strcmp(arg.function, "gemm_strided_batched_ex_get_solutions_by_type");
 #endif
             }
             return false;
@@ -99,6 +108,11 @@ namespace
             name << rocblas_datatype2string(arg.b_type) << rocblas_datatype2string(arg.c_type)
                  << rocblas_datatype2string(arg.d_type)
                  << rocblas_datatype2string(arg.compute_type);
+
+            // The by-type tests take no problem sizes, only the types
+            if(GEMM_TYPE == GEMM_EX_BY_TYPE || GEMM_TYPE == GEMM_BATCHED_EX_BY_TYPE
+               || GEMM_TYPE == GEMM_STRIDED_BATCHED_EX_BY_TYPE)
+                return std::move(name);
 
             name << '_' << (char)std::toupper(arg.transA) << (char)std::toupper(arg.transB);
 
@@ -163,6 +177,12 @@ namespace
                 testing_gemm_batched_ex_get_solutions<Ti, To, Tc>(arg);
             else if(!strcmp(arg.function, "gemm_strided_batched_ex_get_solutions"))
                 testing_gemm_strided_batched_ex_get_solutions<Ti, To, Tc>(arg);
+            else if(!strcmp(arg.function, "gemm_ex_get_solutions_by_type"))
+                testing_gemm_ex_get_solutions_by_type<Ti, To, Tc>(arg);
+            else if(!strcmp(arg.function, "gemm_batched_ex_get_solutions_by_type"))
+                testing_gemm_batched_ex_get_solutions_by_type<Ti, To, Tc>(arg);
+            else if(!strcmp(arg.function, "gemm_strided_batched_ex_get_solutions_by_type"))
+                testing_gemm_strided_batched_ex_get_solutions_by_type<Ti, To, Tc>(arg);
             else
                 FAIL() << "Internal error: Test called with unknown function: " << arg.function;
         }
@@ -192,6 +212,33 @@ namespace
             rocblas_gemm_dispatch<get_solutions_testing>(GetParam()));
     }
     INSTANTIATE_TEST_CATEGORIES(gemm_strided_batched_ex_get_solutions);
+
+    using gemm_ex_get_solutions_by_type
+        = get_solutions_test_template<get_solutions_testing, GEMM_EX_BY_TYPE>;
+    TEST_P(gemm_ex_get_solutions_by_type, blas3_tensile)
+    {
+        CATCH_SIGNALS_AND_EXCEPTIONS_AS_FAILURES(
+            rocblas_gemm_dispatch<get_solutions_testing>(GetParam()));
+    }
+    INSTANTIATE_TEST_CATEGORIES(gemm_ex_get_solutions_by_type);
+
+    using gemm_batched_ex_get_solutions_by_type
+        = get_solutions_test_template<get_solutions_testing, GEMM_BATCHED_EX_BY_TYPE>;
+    TEST_P(gemm_batched_ex_get_solutions_by_type, blas3_tensile)
+    {
+        CATCH_SIGNALS_AND_EXCEPTIONS_AS_FAILURES(
+            rocblas_gemm_dispatch<get_solutions_testing>(GetParam()));
+    }
+    INSTANTIATE_TEST_CATEGORIES(gemm_batched_ex_get_solutions_by_type);
+
+    using gemm_strided_batched_ex_get_solutions_by_type
+        = get_solutions_test_template<get_solutions_testing, GEMM_STRIDED_BATCHED_EX_BY_TYPE>;
+    TEST_P(gemm_strided_batched_ex_get_solutions_by_type, blas3_tensile)
+    {
+        CATCH_SIGNALS_AND_EXCEPTIONS_AS_FAILURES(
+            rocblas_gemm_dispatch<get_solutions_testing>(GetParam()));
+    }
+    INSTANTIATE_TEST_CATEGORIES(gemm_strided_batched_ex_get_solutions_by_type);
 #endif //  BUILD_WITH_TENSILE
 
 } // namespace

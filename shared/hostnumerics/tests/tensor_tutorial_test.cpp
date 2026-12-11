@@ -8,9 +8,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
-#include <roc/hostnumerics/tensor.hpp>
 #include <span>
+#include <stdexcept>
 #include <vector>
+
+#include <roc/hostnumerics/tensor.hpp>
 
 // Tensor tutorials. Run these examples with --gtest_filter=TensorTutorial.*.
 
@@ -86,4 +88,43 @@ TEST(TensorTutorial, ConvertWithExplicitOptions) {
     const Tensor wrapped = source.copyConvertedTo(ScalarType::Int8, wrap);
     EXPECT_EQ(wrapped.loadAs<int>({0, 1}, wrap), -24);
     EXPECT_EQ(wrapped.loadAs<int>({1, 1}, wrap), 44);
+}
+
+TEST(TensorTutorial, BroadcastTwoInputsToACommonShape) {
+    using namespace roc::hostnumerics;
+    const ScalarConversionOptions conversion{IntegerRounding::TowardZero,
+                                             IntegerOverflow::ModuloWrap};
+
+    // An elementwise operation on a column of row offsets and a row of column
+    // values. Trailing axes are aligned, so the row's single axis pairs with
+    // the column's second axis, and each extent of one stretches to match.
+    const Tensor column =
+        Tensor::copyNativeValues<float>(Shape{2, 1}, std::array<float, 2>{10.0f, 20.0f});
+    const Tensor row =
+        Tensor::copyNativeValues<float>(Shape{3}, std::array<float, 3>{1.0f, 2.0f, 3.0f});
+    const Shape common = broadcastShapes(column.shape(), row.shape());
+    EXPECT_EQ(common, (Shape{2, 3}));
+
+    // broadcastTo returns views with stride zero on the stretched axes, so
+    // both inputs can be read at every output coordinate without copying.
+    const Tensor columnView = column.broadcastTo(common);
+    const Tensor rowView = row.broadcastTo(common);
+    Tensor sum(ScalarType::Float32, common);
+    common.forEachCoordinateLastDimensionFastest([&](std::span<const size_t> coordinates) {
+        sum.storeFrom(coordinates,
+                      columnView.loadAs<float>(coordinates, conversion) +
+                          rowView.loadAs<float>(coordinates, conversion),
+                      conversion);
+    });
+
+    //   sum = [[11, 12, 13],
+    //          [21, 22, 23]]
+    EXPECT_EQ(sum.loadAs<float>({0, 2}, conversion), 13.0f);
+    EXPECT_EQ(sum.loadAs<float>({1, 0}, conversion), 21.0f);
+
+    // Each axis pair must be equal or contain a one. A (2, 1) column and a
+    // length-4 row are compatible, but a length-3 row and a (2, 2) matrix are
+    // not.
+    EXPECT_EQ(broadcastShapes(column.shape(), Shape{4}), (Shape{2, 4}));
+    EXPECT_THROW((void)broadcastShapes(Shape{3}, Shape{2, 2}), std::runtime_error);
 }
