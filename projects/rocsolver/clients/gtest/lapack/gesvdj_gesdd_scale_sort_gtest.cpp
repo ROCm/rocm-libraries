@@ -336,6 +336,12 @@ void append_svd_matrix(vector<T>& hA,
         }
 }
 
+/* max that keeps a NaN, so a NaN error fails the EXPECT_LE it reaches; std::max drops it. */
+double nan_max(double acc, double x)
+{
+    return std::isnan(acc) || x <= acc ? acc : x;
+}
+
 /* Checks batch b of r against its input A (in hA): info, S descending, S against sigma_exact
    (if given) to relative tolerance tol, and, with vectors, orthonormality, u_i^H A v_i = s_i and
    ||A - U S V^H|| <= rec_tol * s_max. */
@@ -386,8 +392,8 @@ void check_svd(const svd_result<T>& r,
                 uu += conj(r.u(b, p, i)) * r.u(b, p, j);
             for(rocblas_int p = 0; r.has_v && p < n; p++)
                 vv += conj(r.v(b, p, i)) * r.v(b, p, j);
-            orth_u = std::max(orth_u, r.has_u ? abs(uu - (i == j ? 1.0 : 0.0)) : 0.0);
-            orth_v = std::max(orth_v, r.has_v ? abs(vv - (i == j ? 1.0 : 0.0)) : 0.0);
+            orth_u = nan_max(orth_u, r.has_u ? abs(uu - (i == j ? 1.0 : 0.0)) : 0.0);
+            orth_v = nan_max(orth_v, r.has_v ? abs(vv - (i == j ? 1.0 : 0.0)) : 0.0);
         }
     EXPECT_LE(orth_u, tol) << "||U^H U - I||";
     EXPECT_LE(orth_v, tol) << "||V^H V - I||";
@@ -399,7 +405,7 @@ void check_svd(const svd_result<T>& r,
         for(rocblas_int c = 0; c < n; c++)
             for(rocblas_int p = 0; p < m; p++)
                 uav += conj(r.u(b, p, i)) * (as_cd(A[p + size_t(c) * m]) / smax) * r.v(b, c, i);
-        triplet = std::max(triplet, abs(uav - double(Sb[i]) / smax));
+        triplet = nan_max(triplet, abs(uav - double(Sb[i]) / smax));
     }
     for(rocblas_int c = 0; c < n; c++)
         for(rocblas_int p = 0; p < m; p++)
@@ -407,7 +413,7 @@ void check_svd(const svd_result<T>& r,
             cd a = as_cd(A[p + size_t(c) * m]) / smax;
             for(rocblas_int i = 0; i < k; i++)
                 a -= r.u(b, p, i) * (double(Sb[i]) / smax) * conj(r.v(b, c, i));
-            rec = std::max(rec, abs(a));
+            rec = nan_max(rec, abs(a));
         }
     // tighter than tol, so that swapping two singular values without their vectors is caught
     EXPECT_LE(triplet, tol / 4) << "max |u_i^H A v_i - s_i| / s_max";
