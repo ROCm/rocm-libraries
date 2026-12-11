@@ -88,7 +88,8 @@ rocke_status_t rocke_layernorm2d_bwd_kernel_name(const rocke_layernorm2d_bwd_spe
     flag_names[0] = "fr";
     flag_on[0] = spec->fast_reduce ? 1 : 0;
 
-    return rocke_kernel_name_join(prefix, parts, nparts, flag_names, flag_on, 1, out, out_cap, NULL);
+    return rocke_kernel_name_join(
+        prefix, parts, nparts, flag_names, flag_on, 1, out, out_cap, NULL);
 }
 
 /* ------------------------------------------------------------------ *
@@ -155,12 +156,6 @@ bool rocke_layernorm2d_bwd_is_valid_spec(const rocke_layernorm2d_bwd_spec_t* spe
     }
     rocke_arena_destroy(&arena);
 
-    if(spec->block_size > rocke_archtarget_max_threads_per_block(target))
-    {
-        lnb_set_reason(reason, reason_cap, "block_size > max_threads_per_block");
-        return false;
-    }
-
     if(spec->unroll != 1 && spec->unroll != 2 && spec->unroll != 4 && spec->unroll != 8)
     {
         lnb_set_reason(reason, reason_cap, "unroll not in (1, 2, 4, 8)");
@@ -171,19 +166,32 @@ bool rocke_layernorm2d_bwd_is_valid_spec(const rocke_layernorm2d_bwd_spec_t* spe
     {
         if(spec->unroll != 4)
         {
-            lnb_set_reason(reason, reason_cap, "unroll only applies to the dwdb / dwdb_reduce parts");
+            lnb_set_reason(
+                reason, reason_cap, "unroll only applies to the dwdb / dwdb_reduce parts");
+            return false;
+        }
+        if(spec->wave_size != target->wave_size)
+        {
+            char msg[160];
+            snprintf(msg,
+                     sizeof msg,
+                     "wave_size %d != %d, the wave size of %s: the twin reduction's "
+                     "cross-wave step is built for it",
+                     spec->wave_size,
+                     target->wave_size,
+                     arch);
+            lnb_set_reason(reason, reason_cap, msg);
             return false;
         }
         if(spec->fast_reduce && spec->block_size % spec->wave_size != 0)
         {
-            lnb_set_reason(
-                reason, reason_cap, "fast_reduce requires block_size divisible by wave_size");
-            return false;
-        }
-        /* Two f32 twin-reduction buffers: 2 * block_size * 4 bytes. */
-        if(!rocke_archtarget_fits_lds(target, (long)2 * (long)spec->block_size * 4L))
-        {
-            lnb_set_reason(reason, reason_cap, "LDS budget exceeds cap");
+            char msg[128];
+            snprintf(msg,
+                     sizeof msg,
+                     "fast_reduce requires block_size %d divisible by wave_size %d",
+                     spec->block_size,
+                     spec->wave_size);
+            lnb_set_reason(reason, reason_cap, msg);
             return false;
         }
     }
@@ -207,10 +215,8 @@ static rocke_value_t*
     return rocke_b_fadd(b, a, c);
 }
 
-static rocke_value_t* lnb_param_ro(rocke_ir_builder_t* b,
-                                   const char* name,
-                                   const rocke_type_t* elem,
-                                   bool aligned)
+static rocke_value_t*
+    lnb_param_ro(rocke_ir_builder_t* b, const char* name, const rocke_type_t* elem, bool aligned)
 {
     rocke_param_opts_t opts;
     memset(&opts, 0, sizeof opts);
@@ -226,7 +232,8 @@ static rocke_value_t* lnb_param_ro(rocke_ir_builder_t* b,
     return rocke_b_param(b, name, rocke_ptr_type(b, elem, "global"), &opts);
 }
 
-static rocke_value_t* lnb_param_wo(rocke_ir_builder_t* b, const char* name, const rocke_type_t* elem)
+static rocke_value_t*
+    lnb_param_wo(rocke_ir_builder_t* b, const char* name, const rocke_type_t* elem)
 {
     rocke_param_opts_t opts;
     memset(&opts, 0, sizeof opts);
@@ -433,8 +440,8 @@ static rocke_kernel_def_t* lnb_build_dx(rocke_ir_builder_t* b,
 
     for(tc = 0; tc < VEC; ++tc)
     {
-        rocke_value_t* idx_col = rocke_b_add(
-            b, rocke_b_add(b, main_elems, rocke_b_const_i32(b, tc * BS)), tid);
+        rocke_value_t* idx_col
+            = rocke_b_add(b, rocke_b_add(b, main_elems, rocke_b_const_i32(b, tc * BS)), tid);
         rocke_value_t* valid = rocke_b_cmp_lt(b, idx_col, cols);
         rocke_value_t* idx_safe
             = rocke_b_smin(b, idx_col, rocke_b_sub(b, cols, rocke_b_const_i32(b, 1)));
@@ -450,14 +457,32 @@ static rocke_kernel_def_t* lnb_build_dx(rocke_ir_builder_t* b,
 
     if(spec->fast_reduce)
     {
-        rocke_block_lds_reduce_pair_with_wave_prologue(b, s_dyg, s_dygx, lds_a, lds_c, tid, BS,
-                                                       ROCKE_REDUCE_SUM, ROCKE_REDUCE_SUM,
-                                                       spec->wave_size, &t_dyg, &t_dygx);
+        rocke_block_lds_reduce_pair_with_wave_prologue(b,
+                                                       s_dyg,
+                                                       s_dygx,
+                                                       lds_a,
+                                                       lds_c,
+                                                       tid,
+                                                       BS,
+                                                       ROCKE_REDUCE_SUM,
+                                                       ROCKE_REDUCE_SUM,
+                                                       spec->wave_size,
+                                                       &t_dyg,
+                                                       &t_dygx);
     }
     else
     {
-        rocke_block_lds_reduce_pair(b, s_dyg, s_dygx, lds_a, lds_c, tid, BS, ROCKE_REDUCE_SUM,
-                                    ROCKE_REDUCE_SUM, &t_dyg, &t_dygx);
+        rocke_block_lds_reduce_pair(b,
+                                    s_dyg,
+                                    s_dygx,
+                                    lds_a,
+                                    lds_c,
+                                    tid,
+                                    BS,
+                                    ROCKE_REDUCE_SUM,
+                                    ROCKE_REDUCE_SUM,
+                                    &t_dyg,
+                                    &t_dygx);
     }
     if(!rocke_ir_builder_ok(b))
         return NULL;
@@ -488,8 +513,8 @@ static rocke_kernel_def_t* lnb_build_dx(rocke_ir_builder_t* b,
 
     for(tc = 0; tc < VEC; ++tc)
     {
-        rocke_value_t* idx_col = rocke_b_add(
-            b, rocke_b_add(b, main_elems, rocke_b_const_i32(b, tc * BS)), tid);
+        rocke_value_t* idx_col
+            = rocke_b_add(b, rocke_b_add(b, main_elems, rocke_b_const_i32(b, tc * BS)), tid);
         rocke_value_t* valid = rocke_b_cmp_lt(b, idx_col, cols);
         rocke_if_t iff = rocke_b_scf_if(b, valid);
         rocke_b_region_enter(b, iff.then_region);
@@ -547,7 +572,8 @@ static void lnb_load_row(rocke_ir_builder_t* b,
 
 /* _dwdb_accumulate: for i: xhat = fmul(fsub(xs[i], mean), rstd);
  *   accs[i] = fma(dys[i], xhat, accs[i]); accs[vec+i] = fadd(accs[vec+i], dys[i]) */
-static void lnb_dwdb_accumulate(rocke_ir_builder_t* b, rocke_value_t** accs, const lnb_row_t* r, int vec)
+static void
+    lnb_dwdb_accumulate(rocke_ir_builder_t* b, rocke_value_t** accs, const lnb_row_t* r, int vec)
 {
     int i;
     for(i = 0; i < vec; ++i)
@@ -630,7 +656,8 @@ static rocke_kernel_def_t* lnb_build_dwdb(rocke_ir_builder_t* b,
         b, rocke_b_const_i32(b, 0), trip, c_one, iter_args, 2 * VEC, "rk", false, true);
     rocke_b_region_enter(b, main_f.body);
     {
-        rocke_value_t* r_base = rocke_b_add(b, r0, rocke_b_mul(b, main_f.iv, rocke_b_const_i32(b, U)));
+        rocke_value_t* r_base
+            = rocke_b_add(b, r0, rocke_b_mul(b, main_f.iv, rocke_b_const_i32(b, U)));
         for(u = 0; u < U; ++u)
         {
             rocke_value_t* r = rocke_b_add(b, r_base, rocke_b_const_i32(b, u));
@@ -819,8 +846,7 @@ static rocke_kernel_def_t* lnb_build_dwdb_reduce(rocke_ir_builder_t* b,
             rocke_b_region_enter(b, ie.else_region);
             {
                 rocke_value_t* idx = rocke_b_sub(b, e0, cols);
-                rocke_b_store_vec(
-                    b, DB, idx, rocke_b_pack_f32_to(b, total, VEC, spec->dtype), VEC);
+                rocke_b_store_vec(b, DB, idx, rocke_b_pack_f32_to(b, total, VEC, spec->dtype), VEC);
             }
             rocke_b_region_leave(b);
         }
