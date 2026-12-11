@@ -430,8 +430,11 @@ when its `PIN.md` has no `Reviewer:`, as in a published-only round. Then: record
 
 Close a finding only when its proof ([findings.md](findings.md) *Proof per kind*) no longer
 holds at the new head; author rationale alone closes it only as a human `ACCEPTED-RISK`. Record
-the closure with `ledger.py set "$EVIDENCE" <N> <ID> FIXED@<sha> --class rerun|text-read|not-exercised --note <proof>`,
-or `ledger.py set ... <ID> ACCEPTED-RISK --note <the human's decision>` (it also appends a
+the closure with `ledger.py set "$EVIDENCE" <N> <ID> FIXED@<sha> --class rerun|text-read|not-exercised --note <proof>`.
+A `test-gap` closes as `FIXED` only when the finding's mutation is killed at the new head and so is one mutation for each case
+the new or rewritten test asserts on (each parameter value, branch or expected outcome it checks): an assertion can hold on
+every case and check nothing on some of them. Name each mutation in the `--note`; a case no mutation kills is a new `test-gap`
+finding. Record a human's acceptance with `ledger.py set ... <ID> ACCEPTED-RISK --note <the human's decision>` (it also appends a
 Decisions row); both set `Round closed`. `verdicts` never touches a `FIXED` or `ACCEPTED-RISK`
 row, so when a later head breaks a closed finding, `ledger.py set ... <ID> OPEN` reopens it and
 `verdicts` re-verifies it. Record other decisions and open questions as rows of the ledger's

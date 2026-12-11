@@ -62,7 +62,9 @@ them. Provider builds and tests use [hipdnn-superbuild](../../hipdnn-superbuild/
 6. **Failures.** Rerun each failing selection once at `$HEAD` to separate flaky from broken, then at `$BASE` in
    `$SCRATCH/RUN/base`. A failure at both is pre-existing; attach both logs.
 7. **Regression tests (M1).** For each regression test a defect fix adds, run it at `$BASE` (or at `$HEAD` with the fix reverted in
-   a scratch copy of `$SCRATCH/RUN/head`) and record that it fails there and passes at `$HEAD`. Report the result under **Checked, no
+   a scratch copy of `$SCRATCH/RUN/head`) and record that it fails there with the defect's own symptom (the error, value or exit
+   status the finding names) and passes at `$HEAD`. Quote the failing assertion: a test that fails without the fix only for another
+   reason (a report key, name or option the fix adds) does not reproduce the defect. Report the result under **Checked, no
    finding**, with no finding, so `TESTQ` and `AUTH` can settle M1.
 8. **Account.** One row per suite under **Checked, no finding**: suite, arch, selected, passed, skipped, failed, engine, log; read
    counts and the serving engine from the logs. Record the build directory, install prefix, binaries, `compile_commands.json` path and the exact configure line so verifiers

@@ -135,7 +135,9 @@ unverified findings, pending approvals, open decisions, `STOP:` rows, FAILED lan
 ## Fix list, in priority order
 ### 1. <theme, stated as the consequence>
 - **<one-line problem>** (`path:line`): consequence. Fix: <smallest change>.
-<test gaps: group by theme; name the surviving mutation and the test to add>
+<test gaps: group by theme; name the surviving mutation and the test to add, and say that each case of the added test must
+fail under a mutation of its own>
+<defects: say that the regression test must fail without the fix with the finding's symptom, not on what the fix adds>
 ## Lower priority (<n> suggestions, <m> future work)
 <a few bullets batched by theme; `LEDGER.md` holds the full list>
 ## Earlier reviews

@@ -9,9 +9,10 @@ Judge whether each added or changed test, and each change to test configuration,
   consumer observes (results, statuses, errors, emitted artifacts), not plumbing, source text or incidental defaults.
 - **Mutation-sensitive.** For each changed product branch, name the mutation (flip a comparison, drop a check, swap operands,
   widen a tolerance) and the test that should kill it. A surviving candidate is a `test-gap` finding.
-- **Regression test for fixes.** A defect fix has a test that fails without the fix (M1). Write `M1: UNVERIFIED <reason>` until an
-  executed run shows the test failing at `$BASE` (or at `$HEAD` with the fix reverted); reading what the test exercises against
-  what the fix changed does not confirm M1. That run comes from `RUN` ([build-validate.md](build-validate.md) step 7).
+- **Regression test for fixes.** A defect fix has a test that fails without the fix, with the defect's own symptom (M1). Write
+  `M1: UNVERIFIED <reason>` until an executed run shows the test failing at `$BASE` (or at `$HEAD` with the fix reverted) on the
+  assertion that checks that symptom; reading what the test exercises against what the fix changed does not confirm M1. That run
+  comes from `RUN` ([build-validate.md](build-validate.md) step 7).
 - **No weakened tests.** Every disabled, skipped, deleted or loosened test needs a stated reason (M3 allows no waiver for
   greening CI). In hipDNN most weakening happens outside test source, so diff these too:
   - Provider `--test-config` TOMLs (`dnn-providers/**/config/*.toml`): raised `[[tolerance_overrides]]`, new
@@ -44,5 +45,6 @@ Judge whether each added or changed test, and each change to test configuration,
 ## Reconcile with `RUN` (`TESTQ-f1`)
 
 Read the `TESTQ` and `RUN` reports and rewrite the `M1:` line from `RUN`'s regression-test rows under **Checked, no finding**: `PASS` when
-each regression test fails at `$BASE` (or with the fix reverted) and passes at `$HEAD`; `FAIL` when one passes without the fix, so it
-is not a regression test (file the finding); `UNVERIFIED` when `RUN` could not run it. Write only this line and any new findings.
+each regression test fails at `$BASE` (or with the fix reverted) with the defect's own symptom and passes at `$HEAD`; `FAIL` when one
+passes without the fix, or fails there only for another reason (a report key, name or option the fix adds), so it is not a regression
+test (file the finding); `UNVERIFIED` when `RUN` could not run it. Write only this line and any new findings.
