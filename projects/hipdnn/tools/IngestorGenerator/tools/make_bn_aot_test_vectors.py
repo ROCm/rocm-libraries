@@ -259,9 +259,10 @@ def refusal_problems(op: str) -> list:
             op=op, layout="NCHW", n=8, c=64, h=14, w=14, dtype="fp32", out_dtype="fp32"
         ),
         _problem(op=op, layout="NCHW", n=8, c=0, h=14, w=14, dtype="fp16"),
-        # The element count past 2**63 (more than one carry) and one whose lowest
-        # nine decimal digits start with zeros: the refusal text names it exactly.
-        _problem(op=op, layout="NCHW", dtype="fp16", n=2**40, c=2**20, h=3, w=7),
+        # The element count past 2**63 (an extent of more than 1e18, so one factor
+        # carries over more than one decimal limb) and one whose lowest nine decimal
+        # digits start with zeros: the refusal text names it exactly.
+        _problem(op=op, layout="NCHW", dtype="fp16", n=2**62, c=3, h=1, w=7),
         _problem(
             op=op, layout="NHWC", dtype="fp32", n=10**9 + 7, c=10**9 + 9, h=1000, w=1
         ),
