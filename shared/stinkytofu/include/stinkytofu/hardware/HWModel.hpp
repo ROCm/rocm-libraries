@@ -87,6 +87,13 @@ struct HWModel {
         int maxSlotBudget;
     };
 
+    /// Tensor ops (tensor_load_to_lds / tensor_store_from_lds).
+    struct Tensor {
+        /// 32-bit v_nops that must be the next instructions issued after every tensor op.
+        /// The tensor op is costed with them (see trailingVNops()). 0 = none.
+        int trailingVNops;
+    };
+
     /// Producer->consumer hazard gap rules. Points at the arch's static rule
     /// table (see HazardRules.hpp); this is a reference to that table, not a
     /// copy.
@@ -171,6 +178,7 @@ struct HWModel {
     Lds lds;
     Barrier barrier;
     Coexec coexec;
+    Tensor tensor;
     Hazards hazards;
     DelayAlu delayAlu;
     Counters counters;
