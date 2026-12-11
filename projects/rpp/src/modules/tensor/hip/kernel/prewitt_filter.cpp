@@ -24,81 +24,123 @@ SOFTWARE.
 
 #include "hip_tensor_executors.hpp"
 
-// -------------------- Set 0 - prewitt_filter tiled kernel --------------------
+static_assert((LOCAL_THREADS_X * 8 == SMEM_LENGTH_X) && (LOCAL_THREADS_Y == SMEM_LENGTH_Y_1C),
+              "prewitt_filter tile load assumes a LOCAL_THREADS_X x LOCAL_THREADS_Y block");
 
-// Must be launched with LOCAL_THREADS_X x LOCAL_THREADS_Y blocks: the tile is sized from them
+// -------------------- Set 0 - prewitt_filter device helpers --------------------
+
+// Gradients of 8 consecutive pixels from the tile; prewittType 0 = X, 1 = Y, 2 = XY
+__device__ __forceinline__ void prewitt_row8_hip_compute(float* srcSmem, d_float8* dst_f8,
+                                                         int prewittType) {
+    float* top = srcSmem;
+    float* middle = srcSmem + SMEM_LENGTH_X;
+    float* bottom = srcSmem + 2 * SMEM_LENGTH_X;
+
+    float colSum[10];
+#pragma unroll
+    for (int c = 0; c < 10; c++) colSum[c] = top[c] + middle[c] + bottom[c];
+
+#pragma unroll
+    for (int p = 0; p < 8; p++) {
+        float gx = colSum[p + 2] - colSum[p];
+        float gy = (bottom[p] + bottom[p + 1] + bottom[p + 2]) - (top[p] + top[p + 1] + top[p + 2]);
+        dst_f8->f1[p] = (prewittType == 0)   ? gx
+                        : (prewittType == 1) ? gy
+                                             : sqrtf(gx * gx + gy * gy);
+    }
+}
+
+// Round U8/I8 and clamp F16/F32 to [0, 1]; I8 gradients are in U8 range, so shift by -128
+template <typename T>
+__device__ __forceinline__ void prewitt_adjust_range(d_float8* pix_f8) {
+#pragma unroll
+    for (int p = 0; p < 8; p++) {
+        float pixel = pix_f8->f1[p];
+        if constexpr (std::is_same<T, Rpp8u>::value)
+            pixel = fminf(fmaxf(nearbyintf(pixel), 0.0f), 255.0f);
+        else if constexpr (std::is_same<T, Rpp8s>::value)
+            pixel = fminf(fmaxf(nearbyintf(pixel) - 128.0f, -128.0f), 127.0f);
+        else
+            pixel = fminf(fmaxf(pixel, 0.0f), 1.0f);
+        pix_f8->f1[p] = pixel;
+    }
+}
+
+// -------------------- Set 1 - prewitt_filter tiled kernel --------------------
+
+// Each thread loads and filters 8 pixels; channels go through the tile one at a time
 template <typename T>
 __global__ void prewitt_filter_tiled_tensor(T* srcPtr, uint4 srcStridesNCHW, uint2 srcDimsWH,
                                             T* dstPtr, uint4 dstStridesNCHW, int channels,
-                                            int prewittType, RpptROIPtr roiTensorPtrSrc) {
+                                            int prewittType, uint2 tileSize,
+                                            RpptROIPtr roiTensorPtrSrc) {
     constexpr int padLength = 1;
-    constexpr int tileWidth = LOCAL_THREADS_X + 2 * padLength;
-    constexpr int tileHeight = LOCAL_THREADS_Y + 2 * padLength;
-    constexpr int threadsPerBlock = LOCAL_THREADS_X * LOCAL_THREADS_Y;
+    int hipThreadIdx_x8 = hipThreadIdx_x << 3;
+    int blockBeginX = hipBlockIdx_x * tileSize.x * 8;
+    int blockBeginY = hipBlockIdx_y * tileSize.y;
+    int id_x_o = blockBeginX + hipThreadIdx_x8;
+    int id_y_o = blockBeginY + hipThreadIdx_y;
+    int id_z = hipBlockIdx_z;  // block-uniform, so the ROI loads once per wave
 
-    int id_x = hipBlockIdx_x * hipBlockDim_x + hipThreadIdx_x;
-    int id_y = hipBlockIdx_y * hipBlockDim_y + hipThreadIdx_y;
-    int id_z = hipBlockIdx_z * hipBlockDim_z + hipThreadIdx_z;
-
+    // Clip the ROI to the source image, as HOST does in compute_roi_validation_host
     RpptRoiXywh roi = roiTensorPtrSrc[id_z].xywhROI;
     int roiBeginX = max(0, roi.xy.x);
     int roiBeginY = max(0, roi.xy.y);
     int roiWidth = min((int)srcDimsWH.x - roiBeginX, roi.roiWidth);
     int roiHeight = min((int)srcDimsWH.y - roiBeginY, roi.roiHeight);
-
-    int blockBeginX = hipBlockIdx_x * hipBlockDim_x;
-    int blockBeginY = hipBlockIdx_y * hipBlockDim_y;
     if ((blockBeginX >= roiWidth) || (blockBeginY >= roiHeight)) return;
 
-    __shared__ float src_smem[3][tileHeight][tileWidth];
-    T* srcPtrImage = srcPtr + (id_z * srcStridesNCHW.x);
+    int id_x_i = id_x_o - padLength;
+    int id_y_i = id_y_o - padLength;
+    int clampedY = roiBeginY + max(0, min(id_y_i, roiHeight - 1));
+    bool isInterior =
+        (id_x_i >= 0) && ((id_x_i + 7) < roiWidth) && (id_y_i >= 0) && (id_y_i < roiHeight);
+    bool isOutputThread = (id_x_o < roiWidth) && (id_y_o < roiHeight) &&
+                          (hipThreadIdx_x < tileSize.x) && (hipThreadIdx_y < tileSize.y);
 
-    for (int idx = hipThreadIdx_y * LOCAL_THREADS_X + hipThreadIdx_x; idx < tileWidth * tileHeight;
-         idx += threadsPerBlock) {
-        int ty = idx / tileWidth;
-        int tx = idx % tileWidth;
-        int srcY = roiBeginY + max(0, min(blockBeginY - padLength + ty, roiHeight - 1));
-        int srcX = roiBeginX + max(0, min(blockBeginX - padLength + tx, roiWidth - 1));
-        int srcIdx = (srcY * srcStridesNCHW.z) + (srcX * srcStridesNCHW.w);
-        for (int c = 0; c < channels; c++)
-            src_smem[c][ty][tx] = (float)srcPtrImage[srcIdx + c * srcStridesNCHW.y];
-    }
-
-    __syncthreads();
-
-    if ((id_x >= roiWidth) || (id_y >= roiHeight)) return;
-
-    int dstIdx = (id_z * dstStridesNCHW.x) + (id_y * dstStridesNCHW.z) + (id_x * dstStridesNCHW.w);
-    int ty = hipThreadIdx_y;
-    int tx = hipThreadIdx_x;
+    __shared__ float src_smem[SMEM_LENGTH_Y_1C][SMEM_LENGTH_X];
+    float* srcSmemThread = &src_smem[hipThreadIdx_y][hipThreadIdx_x8];
+    T* srcPtrRow = srcPtr + (id_z * srcStridesNCHW.x) + (clampedY * srcStridesNCHW.z);
 
     for (int c = 0; c < channels; c++) {
-        float topLeft = src_smem[c][ty][tx];
-        float top = src_smem[c][ty][tx + 1];
-        float topRight = src_smem[c][ty][tx + 2];
-        float left = src_smem[c][ty + 1][tx];
-        float right = src_smem[c][ty + 1][tx + 2];
-        float bottomLeft = src_smem[c][ty + 2][tx];
-        float bottom = src_smem[c][ty + 2][tx + 1];
-        float bottomRight = src_smem[c][ty + 2][tx + 2];
-
-        float gx = (topRight + right + bottomRight) - (topLeft + left + bottomLeft);
-        float gy = (bottomLeft + bottom + bottomRight) - (topLeft + top + topRight);
-
-        // prewittType 0 = X, 1 = Y, 2 = XY
-        float result = (prewittType == 0) ? gx : (prewittType == 1) ? gy : sqrtf(gx * gx + gy * gy);
-
-        if constexpr (std::is_same<T, Rpp8u>::value) {
-            result = nearbyintf(result);
-        } else if constexpr (std::is_same<T, Rpp8s>::value) {
-            // The HIP i8 store only clamps, so shift back to stored space here
-            result = nearbyintf(result) - 128.0f;
+        // The previous channel must be fully read before its tile is overwritten
+        if (c > 0) __syncthreads();
+        T* srcPtrChannel = srcPtrRow + (c * srcStridesNCHW.y);
+        if (isInterior && (srcStridesNCHW.w == 1)) {
+            rpp_hip_load8_and_unpack_to_float8(srcPtrChannel + roiBeginX + id_x_i,
+                                               (d_float8*)srcSmemThread);
+        } else {
+            // Replicate the ROI edge; packed input also takes this path
+            for (int i = 0; i < 8; i++) {
+                int clampedX = roiBeginX + max(0, min(id_x_i + i, roiWidth - 1));
+                srcSmemThread[i] = (float)srcPtrChannel[clampedX * srcStridesNCHW.w];
+            }
         }
-        rpp_hip_pixel_check_and_store(result, &dstPtr[dstIdx + c * dstStridesNCHW.y]);
+        __syncthreads();
+
+        if (isOutputThread) {
+            d_float8 dst_f8;
+            prewitt_row8_hip_compute(srcSmemThread, &dst_f8, prewittType);
+            prewitt_adjust_range<T>(&dst_f8);
+            T* dstPtrChannel = dstPtr + (id_z * dstStridesNCHW.x) + (c * dstStridesNCHW.y) +
+                               (id_y_o * dstStridesNCHW.z) + (id_x_o * dstStridesNCHW.w);
+            if (((id_x_o + 8) <= roiWidth) && (dstStridesNCHW.w == 1)) {
+                rpp_hip_pack_float8_and_store8(dstPtrChannel, &dst_f8);
+            } else {
+                // Store the row tail per pixel so nothing is written past the ROI
+                int storeCount = roiWidth - id_x_o;
+#pragma unroll
+                for (int p = 0; p < 8; p++) {
+                    if (p < storeCount)
+                        rpp_hip_pixel_check_and_store(dst_f8.f1[p],
+                                                      &dstPtrChannel[p * dstStridesNCHW.w]);
+                }
+            }
+        }
     }
 }
 
-// -------------------- Set 1 - prewitt_filter executor --------------------
+// -------------------- Set 2 - prewitt_filter executor --------------------
 
 template <typename T>
 RppStatus hip_exec_prewitt_filter_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
@@ -108,20 +150,27 @@ RppStatus hip_exec_prewitt_filter_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* d
     if (roiType == RpptRoiType::LTRB)
         RPP_RETURN_IF_ERROR(hip_exec_roi_conversion_ltrb_to_xywh(roiTensorPtrSrc, handle));
 
-    int batchSize = dstDescPtr->n;
+    // 15 threads x 8 pixels = 120 output columns and 14 output rows per block
+    constexpr uint padLength = 1;
+    uint2 tileSize;
+    tileSize.x = (SMEM_LENGTH_X - 2 * padLength) / 8;
+    tileSize.y = SMEM_LENGTH_Y_1C - 2 * padLength;
 
-    hipLaunchKernelGGL(prewitt_filter_tiled_tensor<T>,
-                       dim3(ceil((float)dstDescPtr->w / LOCAL_THREADS_X),
-                            ceil((float)dstDescPtr->h / LOCAL_THREADS_Y),
-                            ceil((float)batchSize / LOCAL_THREADS_Z)),
-                       dim3(LOCAL_THREADS_X, LOCAL_THREADS_Y, LOCAL_THREADS_Z), 0,
-                       handle.GetStream(), srcPtr,
-                       make_uint4(srcDescPtr->strides.nStride, srcDescPtr->strides.cStride,
-                                  srcDescPtr->strides.hStride, srcDescPtr->strides.wStride),
-                       make_uint2(srcDescPtr->w, srcDescPtr->h), dstPtr,
-                       make_uint4(dstDescPtr->strides.nStride, dstDescPtr->strides.cStride,
-                                  dstDescPtr->strides.hStride, dstDescPtr->strides.wStride),
-                       (int)dstDescPtr->c, (int)prewittType, roiTensorPtrSrc);
+    int globalThreads_x = (dstDescPtr->w + 7) >> 3;
+    int globalThreads_y = dstDescPtr->h;
+    int globalThreads_z = dstDescPtr->n;
+
+    hipLaunchKernelGGL(
+        prewitt_filter_tiled_tensor<T>,
+        dim3(ceil((float)globalThreads_x / tileSize.x), ceil((float)globalThreads_y / tileSize.y),
+             ceil((float)globalThreads_z / LOCAL_THREADS_Z)),
+        dim3(LOCAL_THREADS_X, LOCAL_THREADS_Y, LOCAL_THREADS_Z), 0, handle.GetStream(), srcPtr,
+        make_uint4(srcDescPtr->strides.nStride, srcDescPtr->strides.cStride,
+                   srcDescPtr->strides.hStride, srcDescPtr->strides.wStride),
+        make_uint2(srcDescPtr->w, srcDescPtr->h), dstPtr,
+        make_uint4(dstDescPtr->strides.nStride, dstDescPtr->strides.cStride,
+                   dstDescPtr->strides.hStride, dstDescPtr->strides.wStride),
+        (int)dstDescPtr->c, (int)prewittType, tileSize, roiTensorPtrSrc);
     HIP_CHECK_LAUNCH_RETURN();
 
     return RPP_SUCCESS;
