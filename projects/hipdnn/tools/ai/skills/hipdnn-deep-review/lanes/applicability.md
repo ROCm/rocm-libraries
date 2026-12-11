@@ -145,3 +145,6 @@ non-file line, free of `|`).
 - Missing decline tests: `TESTB`. Weak decline tests (illegal graph, boundary rows missing): `TESTQ`.
 - Mutation proofs: `VER`.
 - Correctness faults that are not applicability: `CORR`.
+- Engine applicability floor findings (an engine's minimum plugin API version for a graph field) stay here. A same-number
+  engine API collision (`api-version-collision`) and every other package and plugin API version-number finding belong to
+  `API` step 7 ([public-api.md](public-api.md)).

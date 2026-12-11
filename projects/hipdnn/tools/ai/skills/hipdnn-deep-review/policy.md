@@ -103,3 +103,33 @@ diff; reformat churn mixed into a functional change.
   words, internal-only links or data, local workspace details) and `IMPORTANT` for content
   unfit for an open-source repository that is not private (planning chatter, process
   references).
+
+### Package and plugin-API versions
+
+Every version finding is kind `source-claim`. The sources are RFC 0005
+(`projects/hipdnn/docs/rfcs/0005_Versioning.md`) §4.2, §4.4 and §4.6, and RFC 0008 for plugin ABI additions. The tiers
+apply to the PR-net range `$BASE..$HEAD`, compared against the live target tip and the newest release ref. They are stated
+only here: step 7 of [lanes/public-api.md](lanes/public-api.md) cites them, and `scripts/versions.py` mirrors them.
+
+| Deviation | Tier |
+|---|---|
+| Break of API the newest release ships, with no major bump (0.x included) | BLOCKING |
+| Version number at head below $BASE (a revert PR goes to Needs human decision) | BLOCKING |
+| Required plugin entry point, or changed plugin contract, without an engine or heuristic API major bump | BLOCKING |
+| Head and target tip use the same engine API version for different floors or entry points | BLOCKING |
+| $TARGET is a release branch, and a changed component is not above its tip | BLOCKING |
+| Changed component not above the target tip on develop: a missing bump, a number taken on the target, or a number already bumped this cycle by another PR | IMPORTANT |
+| Dependent of a bumped public dependency not bumped | IMPORTANT |
+| Addition bumped only at patch level | IMPORTANT |
+| Optional plugin entry point, or heuristic-facing addition, without a minor API bump | IMPORTANT |
+| plugin_sdk bump, and the PR does not show the plugin-filter tests ran. Test plugins report the plugin_sdk package version as their engine API version (TestPluginCommon.hpp), so a bump can lift a fixture over a floor | IMPORTANT |
+| New public declaration without an "Introduced in" comment | SUGGESTION |
+| Behavior-only change with no patch bump | SUGGESTION |
+| Missing "Introduced in" on declarations the PR does not add | FUTURE WORK |
+
+A new C function with a minor bump above the tip produces no finding. Over-bumping produces no finding. Minor versus
+patch, when intent decides, goes under **Needs human decision**. An undescribed public API change stays under
+**Needs human decision** by the rule above, whatever its version tier.
+
+A patch-class change whose bumped number the target tip already holds (head above `$BASE`, not above the tip) is the row of a
+number taken on the target; a patch-class change with no bump (head not above `$BASE`) is the behavior-only row.
