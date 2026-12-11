@@ -209,13 +209,18 @@ INSTANTIATE_TEST_SUITE_P(
         ActivationCase{PointwiseMode::RELU_BWD, flatbuffers::nullopt, false, true},
         ActivationCase{PointwiseMode::RELU_FWD, 0.1f, false, false},
         ActivationCase{PointwiseMode::RELU_BWD, 0.1f, false, false},
-        ActivationCase{PointwiseMode::RELU_FWD, 0.0f, false, false},
-        ActivationCase{PointwiseMode::RELU_BWD, 0.0f, false, false},
+        ActivationCase{PointwiseMode::RELU_FWD, -0.1f, false, false},
+        ActivationCase{PointwiseMode::RELU_BWD, -0.1f, false, false},
+        ActivationCase{PointwiseMode::RELU_FWD, +0.0f, true, false},
+        ActivationCase{PointwiseMode::RELU_BWD, +0.0f, false, true},
+        ActivationCase{PointwiseMode::RELU_FWD, -0.0f, true, false},
+        ActivationCase{PointwiseMode::RELU_BWD, -0.0f, false, true},
         ActivationCase{PointwiseMode::RELU_FWD, flatbuffers::nullopt, true, false, 0.5f},
         ActivationCase{PointwiseMode::RELU_BWD, flatbuffers::nullopt, false, true, 0.5f},
         ActivationCase{PointwiseMode::RELU_FWD, flatbuffers::nullopt, true, false, -0.5f},
         ActivationCase{PointwiseMode::RELU_BWD, flatbuffers::nullopt, false, true, -0.5f},
-        ActivationCase{PointwiseMode::RELU_FWD, 0.0f, false, false, 0.5f},
+        ActivationCase{PointwiseMode::RELU_FWD, 0.0f, true, false, 0.5f},
+        ActivationCase{PointwiseMode::RELU_BWD, 0.0f, false, true, 0.5f},
         ActivationCase{PointwiseMode::RELU_BWD, 0.1f, false, false, 0.5f}));
 
 TEST(TestBatchnormValidator, MismatchShapes)

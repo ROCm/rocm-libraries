@@ -206,18 +206,29 @@ What changes when a call is forwarded
   errors.
 * **Some calls are declined.** MIOpen doesn't pass these convolution calls to hipDNN, so they fail:
 
-  * grouped or transposed convolution
+  * grouped convolution whose channel counts don't fit the group count
   * vectorized tensor layouts
-  * dimensions or strides above ``INT_MAX``
+  * tensors with a cast type (``miopenSetTensorCastType``)
+  * dimensions or strides above ``INT_MAX``. This is a current limit: MIOpen has no public 64-bit
+    tensor getter, and some solvers behind hipDNN fail at that size. Run such problems with
+    forwarding off, or add the function to ``MIOPEN_DISABLE_HIPDNN_FOR``.
   * anything other than 2D and 3D convolution
   * data types that hipDNN has no convolution for
   * a non-default ``MIOPEN_CONVOLUTION_ATTRIB_DETERMINISTIC``,
     ``MIOPEN_CONVOLUTION_ATTRIB_FP16_ALT_IMPL`` or ``MIOPEN_CONVOLUTION_ATTRIB_FP8_ROUNDING_MODE``
   * ``alpha`` other than 1 or ``beta`` other than 0
 
-  ``miopenConvolutionBiasActivationForward`` also fails for ``alpha1`` other than 1, ``alpha2``
-  other than 0, and any activation other than ReLU. For the batch normalization calls that are
-  declined, see :ref:`hipdnn-forwarding-batchnorm`.
+  ``miopenConvolutionBiasActivationForward`` also fails for transposed convolution, ``alpha1``
+  other than 1, ``alpha2`` other than 0, and any activation other than ReLU. A grouped call to it
+  works only where a MIOpen fused solver handles groups (the Composable Kernel ones); elsewhere
+  it fails with no engine.
+
+  A plain grouped convolution (forward, backward data or backward weights) on tensors that aren't
+  tightly packed also fails. So does one whose tensor has non-standard strides, even on a
+  dimension of size 1, such as a batch-1 slice of a wider tensor. The call reaches hipDNN, and the
+  MIOpen provider declines it.
+
+  For the batch normalization calls that are declined, see :ref:`hipdnn-forwarding-batchnorm`.
 * **The algorithm argument is ignored.** hipDNN picks its own algorithm.
 * **Workspace.** When hipDNN needs device memory, MIOpen gives it a buffer that MIOpen allocates
   with ``hipMalloc`` and keeps until ``miopenDestroy``. For convolution, this happens when the
