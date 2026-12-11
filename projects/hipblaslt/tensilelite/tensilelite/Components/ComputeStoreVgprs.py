@@ -250,16 +250,9 @@ class ComputeStoreVgprsMFMA(ComputeStoreVgprs):
             module.add(vectorStaticMultiply(vgpr(tmpVgpr0), vgpr(tmpVgpr0), waveBlockRows, tmpSgprInfo, "wave coordination offset 0"))
 
             # coord 0 : thread part
-            # v_wmma_f64_16x16x4_f64 (MI430): C/D[m,n] = 32*(m%8)+16*(m/8)+n.
-            # Thread half (t/matrixInstN in {0,1}) selects m-rows 0..7 vs 8..15, so
-            # the per-thread contribution to coord0 is (t/matrixInstN) * (MatrixInstM/2)
-            # instead of the usual (t/matrixInstN) * MIOutputVectorWidth.
-            isWmmaF64 = writer.states.asmCaps.get("HasWMMA_V3_f64", False) and \
-                        kernel["ProblemType"]["DataType"].isDouble()
-            threadCoord0Step = kernel["MatrixInstM"] // 2 if isWmmaF64 else kernel["MIOutputVectorWidth"]
             module.add(vectorStaticRemainder(dummy, tid0, "Serial", writer.states.kernel["WavefrontSize"], tmpVgpr1Res, tmpSgprInfo))
             module.add(vectorStaticDivide(tid0, tid0, matrixInstN, tmpVgpr1Res))
-            module.add(vectorStaticMultiply(vgpr(tid0), vgpr(tid0), threadCoord0Step, tmpSgprInfo, "thread0 * continuous_output"))
+            module.add(vectorStaticMultiply(vgpr(tid0), vgpr(tid0), kernel["MIOutputVectorWidth"], tmpSgprInfo, "thread0 * continuous_output"))
             if kernel.get("_WaveTileContiguousA"):
                 module.add(vectorStaticMultiply(vgpr(tid0), vgpr(tid0), storeVWA, tmpSgprInfo, "adjacent rows within the wave"))
                 module.add(VAddU32(dst=vgpr(lsuTid0), src0=vgpr(tmpVgpr0), src1=vgpr(tid0), comment="wave row base + lane rows"))

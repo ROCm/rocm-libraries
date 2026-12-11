@@ -71,23 +71,6 @@ struct tensile_complex
     {
     }
 
-    template <typename u,
-              typename std::enable_if<!std::is_same<t, u>{}>::type* = nullptr>
-    explicit constexpr __host__ __device__ tensile_complex(const tensile_complex<u>& other)
-        : x{static_cast<t>(other.x)}
-        , y{static_cast<t>(other.y)}
-    {
-    }
-
-    template <typename u,
-              typename std::enable_if<std::is_same<t, tensile_bfloat16>{}
-                                      && std::is_arithmetic<u>{}>::type* = nullptr>
-    constexpr __host__ __device__ tensile_complex(u real, u imag = 0)
-        : x{t(static_cast<float>(real))}
-        , y{t(static_cast<float>(imag))}
-    {
-    }
-
     template <typename u, typename std::enable_if<std::is_arithmetic<u>{}>::type* = nullptr>
     tensile_complex<t>& operator=(const u a)
     {
@@ -198,12 +181,6 @@ using tensile_double_complex = tensile_complex<double>;
 
 #define TensileComplexFloat tensile_float_complex
 #define TensileComplexDouble tensile_double_complex
-using tensile_half_complex = tensile_complex<_Float16>;
-using tensile_bfloat_complex = tensile_complex<tensile_bfloat16>;
-static_assert(sizeof(tensile_half_complex) == 4 && offsetof(tensile_half_complex, y) == 2);
-static_assert(sizeof(tensile_bfloat_complex) == 4 && offsetof(tensile_bfloat_complex, y) == 2);
-#define TensileComplexHalf tensile_half_complex
-#define TensileComplexBFloat16 tensile_bfloat_complex
 
 template <typename t>
 struct tensile_complex2

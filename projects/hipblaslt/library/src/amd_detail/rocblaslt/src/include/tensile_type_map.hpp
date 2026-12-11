@@ -42,10 +42,6 @@ inline rocisa::DataType hipDataType_to_tensile_type(hipDataType type)
         return rocisa::DataType::ComplexFloat;
     case HIP_C_64F:
         return rocisa::DataType::ComplexDouble;
-    case HIP_C_16F:
-        return rocisa::DataType::ComplexHalf;
-    case HIP_C_16BF:
-        return rocisa::DataType::ComplexBFloat16;
     // MX 6/4 data types
     case HIP_R_6F_E2M3:
         return rocisa::DataType::Float6;
