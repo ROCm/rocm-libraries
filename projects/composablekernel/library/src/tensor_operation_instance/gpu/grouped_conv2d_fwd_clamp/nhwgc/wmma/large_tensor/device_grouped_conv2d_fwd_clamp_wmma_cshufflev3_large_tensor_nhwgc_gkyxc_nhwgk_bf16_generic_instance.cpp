@@ -24,14 +24,15 @@ void add_device_grouped_conv2d_fwd_clamp_wmma_cshufflev3_large_tensor_nhwgc_gkyx
 {
     add_device_operation_instances(
         instances,
-        device_grouped_conv_fwd_wmma_large_tensor_bf16_generic_instances<2,
-                                                                         NHWGC,
-                                                                         GKYXC,
-                                                                         Tuple<>,
-                                                                         NHWGK,
-                                                                         ConvFwdDefault,
-                                                                         Tuple<>,
-                                                                         Clamp>{});
+        device_grouped_conv_fwd_wmma_large_tensor_generic_instances<2,
+                                                                    NHWGC,
+                                                                    GKYXC,
+                                                                    Tuple<>,
+                                                                    NHWGK,
+                                                                    BF16,
+                                                                    ConvFwdDefault,
+                                                                    Tuple<>,
+                                                                    Clamp>{});
 }
 
 } // namespace instance
