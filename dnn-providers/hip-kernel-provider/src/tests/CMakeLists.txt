@@ -638,6 +638,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 EveryProbeGraphIsServedByTheRowsTheModelNames
                 TheCoverageConstantsAreTheHeadDimsTheShippedParityRowsServe
                 DeclaresItsNumericalNotes
+                ServesFloatUnequalHeadDimsOnPaddedRows
         )
     endif()
     # The host half of the split engine's parity cases checks the gfx11, gfx12, gfx90a and gfx942
