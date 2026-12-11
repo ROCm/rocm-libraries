@@ -22,6 +22,7 @@ GlobalParameters:
   NumWarmups: 0
   EnqueuesPerSync: 1
   PrintWinnersOnly: False
+  Architecture: gfx1250
   KeepBuildTmp: True
   PrintLevel: 2
   ForceGenerateKernel: [True]

@@ -10,7 +10,7 @@ GlobalParameters:
   ValidationMaxToPrint: 4      # maximum number of mismatches to print
   ValidationPrintValids: False # print matches too
   # DataInitValueActivationArgs: [0.5, -1]
-  #Architecture: gfx1250-strict
+  Architecture: gfx1250-strict
   # DataInitTypeBeta: 0
   # DataInitTypeAlpha: 1
   # DataInitTypeBias: 0
