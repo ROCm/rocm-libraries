@@ -5,6 +5,7 @@
 
 import copy
 import dataclasses
+import hashlib
 import json
 import os
 import re
@@ -23,6 +24,7 @@ _TOOLS = Path(__file__).resolve().parent.parent / "tools"
 sys.path.insert(0, str(_TOOLS))
 
 import launch_surface  # noqa: E402
+from catalog_fingerprint import catalog_fingerprint  # noqa: E402
 import make_conv_aot_config as tool  # noqa: E402
 
 _REPO = launch_surface.find_repo_root(_TOOLS)
@@ -35,12 +37,18 @@ _PROVIDER = (
     _REPO / "dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine"
 )
 _SHIPPED_DIR = _PROVIDER / "descriptors/rocKE/gfx950_conv_fwd_aot"
+_GFX942_DIR = _PROVIDER / "descriptors/rocKE/gfx942_conv_fwd_aot"
 _SEED_DIR = _PROVIDER / "test_descriptors/integration/rocKE/gfx950_conv_fwd_aot_seed"
 #: One small shipped shard, for the tests that rewrite a KDP.
 _SEED_KDP_NAME = "gfx950_conv_fwd_aot_seed_fp16.kdp.json"
 #: GitHub warns about any file above 50 MB; every emitted file stays below it.
 _FILE_SIZE_LIMIT = 50 * 1000 * 1000
 
+#: The committed instance lists of the gfx942 engine.
+_GFX942_LISTS = [
+    _CONFIGS / f"gfx942_conv_fwd_aot_{dtype}.instances.json"
+    for dtype in ("bf16", "fp16")
+]
 #: Each bundle the tool emits: (engine, its descriptor folder, its instance lists,
 #: its sharding).
 _BUNDLES = {
@@ -54,6 +62,23 @@ _BUNDLES = {
         "k-loop",
     ),
     "seed": (_SEED_ENGINE, _SEED_DIR, [_INSTANCES], "dtype"),
+    "gfx942": ("hipkernel:Gfx942ConvFwdAot", _GFX942_DIR, _GFX942_LISTS, "k-loop"),
+}
+#: The architecture of each bundle's engine.
+_BUNDLE_ARCH = {"product": "gfx950", "seed": "gfx950", "gfx942": "gfx942"}
+#: Per bundle, whether its engine ships a trained ranker: its UED binds the model after
+#: the native scorer and its heuristics/ (DVC-tracked as heuristics.dvc) sits beside
+#: the KDPs. Stated here, not read from the bundle under test, so a regenerated bundle
+#: that drops its ranker fails.
+_SHIPS_A_RANKER = {"product": True, "seed": False, "gfx942": True}
+#: Per bundle, the fingerprint (tools/catalog_fingerprint.py over every shard) of the
+#: catalog its shipped ranker was trained on, or None when none is recorded: the seed
+#: ships no ranker, and gfx950's predates this table. No forward AOT config is committed,
+#: so tests/test_trained_rankers.py's gate does not cover these rankers: this table does.
+_TRAINED_CATALOG_SHA256 = {
+    "product": None,
+    "seed": None,
+    "gfx942": "71dea56f741207ba89f9e35fbee211775de9b2c7406b102db0c7fb8812c3ff1a",
 }
 #: Worker processes that convert a catalog.
 _JOBS = min(32, os.cpu_count() or 1)
@@ -125,6 +150,14 @@ def bundle(request, catalogs):
     return engine, folder, catalogs[request.param], sharding
 
 
+def test_every_bundle_states_its_expectations():
+    """A bundle the tool gains fails here until its expectations are stated."""
+    for table in (_BUNDLE_ARCH, _SHIPS_A_RANKER, _TRAINED_CATALOG_SHA256):
+        assert set(table) == set(_BUNDLES)
+    for name, trained in _TRAINED_CATALOG_SHA256.items():
+        assert trained is None or _SHIPS_A_RANKER[name], name
+
+
 def test_seed_config_is_what_the_tool_generates(seed_specs):
     assert yaml.safe_load(_CONFIG.read_text()) == tool.build_config(
         seed_specs, _SEED_ENGINE
@@ -147,7 +180,8 @@ def test_shipped_bundle_is_its_catalog_with_instance_derived_ids(bundle):
         assert shard == tool.shard_name(spec, sharding)
         expected = {name: getattr(spec, name) for name in tool.spec_order(spec)}
         assert kernel["metadata"] == expected
-        assert kernel["id"] == tool.kernel_uuid(spec.instance_id, engine)
+        assert kernel["id"] == tool.kernel_uuid(spec.instance_id, engine, spec.ARCH)
+        builder = f"build_{spec.ARCH}_conv_fwd_aot"
         if spec.is_split_c:
             # Two launches over the one spec: the conv pass and rocKE's fold.
             assert "kernel_source" not in kernel
@@ -155,12 +189,12 @@ def test_shipped_bundle_is_its_catalog_with_instance_derived_ids(bundle):
                 name: (launch["builder"], launch["spec"])
                 for name, launch in kernel["sources"].items()
             } == {
-                "conv": ("build_gfx950_conv_fwd_aot", expected),
-                "reduce": ("build_gfx950_conv_fwd_aot_split_reduce", expected),
+                "conv": (builder, expected),
+                "reduce": (f"{builder}_split_reduce", expected),
             }
             continue
         assert kernel["kernel_source"]["spec"] == expected
-        assert kernel["kernel_source"]["builder"] == "build_gfx950_conv_fwd_aot"
+        assert kernel["kernel_source"]["builder"] == builder
 
 
 def test_shipped_bundle_is_sharded_below_the_hosting_size_limit(bundle):
@@ -189,6 +223,13 @@ def test_shipped_bundle_is_sharded_below_the_hosting_size_limit(bundle):
         + ["kernel_dtype_matches_graph.umd.json"]
         + dispatches
     )
+    # Beside the descriptors: the DVC-tracked KDPs, and the trained ranker of an engine
+    # that ships one (heuristics.dvc).
+    name = next(n for n, bundled in _BUNDLES.items() if bundled[1] == folder)
+    folders = {path.name for path in folder.iterdir() if path.is_dir()}
+    ranker = (folder / "heuristics.dvc").is_file() or "heuristics" in folders
+    assert ranker == _SHIPS_A_RANKER[name], name
+    assert folders <= {"artifacts", "heuristics"}, folders
     matcher = json.loads((folder / "kernel_dtype_matches_graph.umd.json").read_text())
     for path in files:
         assert path.stat().st_size < _FILE_SIZE_LIMIT, path.name
@@ -198,23 +239,96 @@ def test_shipped_bundle_is_sharded_below_the_hosting_size_limit(bundle):
 
 
 def test_committed_instance_lists_and_census_are_below_the_hosting_size_limit():
-    census = (
+    packs = (
         _REPO / "dnn-providers/hip-kernel-provider/src/tests/engines"
-        "/kernel_ingestor_engine/packs/TestGfx950ConvFwdAotPacks.cpp"
+        "/kernel_ingestor_engine/packs"
     )
-    for path in _BUNDLES["product"][2] + [census]:
+    censuses = [
+        packs / f"Test{arch}ConvFwdAotPacks.cpp" for arch in ("Gfx950", "Gfx942")
+    ]
+    for path in _BUNDLES["product"][2] + _GFX942_LISTS + censuses:
         assert path.stat().st_size < _FILE_SIZE_LIMIT, path.name
 
 
 def test_every_bundle_runs_the_shipped_engines_native_code():
-    for engine, folder, _, _ in _BUNDLES.values():
+    for name, (engine, folder, _, _) in _BUNDLES.items():
+        # The product engine of the bundle's architecture: its own code, or the
+        # code a second engine over its catalog borrows.
+        native = tool.product_native_namespace(_BUNDLE_ARCH[name])
         ued = json.loads((folder / f"{tool.engine_slug(engine)}.ued.json").read_text())
         assert ued["name"] == engine
-        assert ued["graph_match"] == {
-            "native": "hipkernel.gfx950_conv_fwd_aot.graph_match"
-        }
+        assert ued["graph_match"] == {"native": f"{native}.graph_match"}
         udd = json.loads((folder / f"{tool.engine_slug(engine)}.udd.json").read_text())
-        assert udd["dispatch_symbol"] == "hipkernel.gfx950_conv_fwd_aot.dispatch"
+        assert udd["dispatch_symbol"] == f"{native}.dispatch"
+    assert tool.product_native_namespace("gfx950") == "hipkernel.gfx950_conv_fwd_aot"
+
+
+@pytest.mark.parametrize("name", sorted(_BUNDLES))
+def test_the_ued_ranks_with_the_native_scorer_then_the_trained_ranker(name):
+    """The native fallback scorer comes first; a promoted model packet appends its own
+    id after it instead of replacing it, so "default" is a list once one ships. Each
+    model it binds is in heuristics/ under the UED's id, with the model file its UHD
+    names, when that folder is in this checkout (dvc pull)."""
+    engine, folder, _, _ = _BUNDLES[name]
+    slug = tool.engine_slug(engine)
+    ued = json.loads((folder / f"{slug}.ued.json").read_text())
+    uhd = json.loads((folder / f"{slug}.uhd.json").read_text())
+    assert uhd["adapter"] == "native"
+    assert list(ued["sort_kernel_catalog"]) == ["default"]
+    default = ued["sort_kernel_catalog"]["default"]
+    if not _SHIPS_A_RANKER[name]:
+        assert default == uhd["id"]
+        return
+    assert isinstance(default, list) and len(default) > 1, default
+    assert default[0] == uhd["id"]
+    assert all(isinstance(i, str) for i in default)
+    heuristics = folder / "heuristics" / ued["id"] / "sort_kernel_catalog" / "default"
+    if not heuristics.is_dir():
+        pytest.skip(f"heuristics not in this checkout (dvc pull): {heuristics}")
+    models = {}
+    for path in heuristics.glob("*/heuristic.uhd.json"):
+        model = json.loads(path.read_text())
+        models[model["id"]] = (path.parent, model)
+    assert sorted(models) == sorted(default[1:])
+    for directory, model in models.values():
+        assert model["trained_against"]["ued"]["id"] == ued["id"]
+        assert model["trained_against"]["kmd"]["id"] == ued["metadata"]
+        artifact = directory / model["tree_data"]["artifact"]
+        assert artifact.is_file(), f"{artifact} not in this checkout"
+        digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
+        assert digest == model["tree_data"]["hash"], artifact
+
+
+@pytest.mark.parametrize(
+    "name",
+    sorted(name for name, sha in _TRAINED_CATALOG_SHA256.items() if sha is not None),
+)
+def test_the_shipped_ranker_was_trained_on_the_shipped_catalog(name):
+    """The descriptor loader ties a ranker to its engine's UED/KMD/UMD ids only, so a
+    catalog edit that keeps them leaves it ranking a catalog it never saw. The catalog
+    is every shard's kernels: one ranker serves them all. Only bundles with a recorded
+    fingerprint are checked (test_every_bundle_states_its_expectations keeps a
+    fingerprint limited to bundles that ship a ranker)."""
+    engine, folder, _, _ = _BUNDLES[name]
+    trained = _TRAINED_CATALOG_SHA256[name]
+    kdps = _kdps(folder)
+    kernels = [
+        kernel
+        for kdp in kdps
+        for kernel in json.loads(kdp.read_text())["kernelDescriptors"]
+    ]
+    shipped = catalog_fingerprint({"kernelDescriptors": kernels})
+    slug = tool.engine_slug(engine)
+    ued = json.loads((folder / f"{slug}.ued.json").read_text())
+    ranker = ued["sort_kernel_catalog"]["default"][1:]
+    shards = _kdp_dir(folder)
+    assert shipped == trained, (
+        f"{engine}'s ranker(s) {ranker} were trained on catalog {trained}, but its "
+        f"shards in {shards} are now {shipped}. The loader would keep using the stale "
+        f"model silently: retrain on the new catalog (hipdnn-uhd skill) and record the "
+        f"new fingerprint (tools/catalog_fingerprint.py {shards}/*.kdp.json) in "
+        f"_TRAINED_CATALOG_SHA256, or remove the binding and record None."
+    )
 
 
 def test_the_seed_is_a_second_engine_with_its_own_ids(seed_specs):
@@ -327,7 +441,7 @@ def test_generated_config_expands_to_one_kernel_per_instance(tmp_path, seed_spec
     ("change", "reason"),
     [
         ({"direction": "wgrad"}, "forward implicit-GEMM"),
-        ({"arch": "gfx942"}, "forward implicit-GEMM"),
+        ({"arch": "gfx90a"}, "no packaged forward engine on 'gfx90a'"),
         ({"algorithm": "direct_grouped"}, "forward implicit-GEMM"),
         ({"dtype_d": "fp32"}, "mixed operand dtypes"),
         ({"split_k": 2}, "split_k"),
@@ -582,7 +696,7 @@ def test_a_direct_instance_carries_the_identitys_capabilities_and_knobs(
 @pytest.mark.parametrize(
     ("algorithm", "change", "reason"),
     [
-        ("direct_depthwise", {"arch": "gfx942"}, "gfx950"),
+        ("direct_depthwise", {"arch": "gfx90a"}, "no packaged forward engine"),
         (
             "direct_depthwise",
             {"algorithm": "direct_depthwise_dgrad"},
@@ -640,8 +754,13 @@ def test_direct_instances_are_variants_stating_their_own_fields(
             # The split-C instances: one variant, two launches, a dispatch of its own.
             (split,) = pack["variants"]
             assert pack["dispatch"] == tool.SPLIT_C_DISPATCH
-            assert pack["kernel_defaults"]["launches"] == tool.SPLIT_C_LAUNCHES
-            assert split["name"] == tool._SPLIT_C_VARIANT_NAME
+            assert pack["kernel_defaults"]["launches"] == {
+                "conv": {},
+                "reduce": {"builder": "build_gfx950_conv_fwd_aot_split_reduce"},
+            }
+            assert split["name"] == (
+                "gfx950_conv_fwd_aot_nongroupedsplit_{dtype}_{instance_id}"
+            )
             assert split["spec_order"] == list(
                 tool.DIRECT_SPEC_ORDER
                 + tool.DIRECT_VARIANT_FIELDS["nongrouped"]
@@ -654,7 +773,7 @@ def test_direct_instances_are_variants_stating_their_own_fields(
         assert not any("kernel_family" in shape for shape in implicit["shapes"])
         variants = {}
         for variant in direct:
-            if variant["name"] == tool._MERGED_VARIANT_NAME:
+            if variant["name"] == "gfx950_conv_fwd_aot_merged_{dtype}_{instance_id}":
                 # Group-merged implicit GEMM: its merge degree, no direct field.
                 assert variant["spec_order"] == list(tool.MERGED_SPEC_ORDER)
                 assert all(shape["group_merge"] > 1 for shape in variant["shapes"])
@@ -966,6 +1085,86 @@ def test_gpu_suite_selects_every_seed_instance_for_some_graph(catalogs):
         assert not missing, (dtype, missing)
 
 
+_GFX942_GPU_SUITE = _GPU_SUITE.with_name("IntegrationGpuGfx942ConvFwd.cpp")
+#: One gfx942AotGraphs() row: name, problem, the direct count (both dtypes), then the
+#: implicit-GEMM counts in fp16 and in bf16.
+_GFX942_GRAPH_ROW = re.compile(
+    r'^\s*\{"(\w+)", \{([\d, ]+)\}, (\d+), (\d+), (\d+), (\d+)\},$', re.MULTILINE
+)
+
+
+def _gfx942_selected(specs, problem, dtype):
+    """What hipkernel:Gfx942ConvFwdAot selects for the problem among ``specs``:
+    gfx942_conv_fwd_aot_runtime_candidates over those that serve it."""
+    from builders.common.convolution_forward import (
+        gfx942_conv_fwd_aot_runtime_candidates,
+    )
+
+    return gfx942_conv_fwd_aot_runtime_candidates(
+        _runtime_problem(problem, dtype), [s for s in specs if s.dtype == dtype]
+    )
+
+
+def _gfx942_gpu_suite_graphs():
+    rows = _GFX942_GRAPH_ROW.findall(_GFX942_GPU_SUITE.read_text())
+    assert len(rows) >= 30, "gfx942AotGraphs() rows not found; keep one row per line"
+    for name, problem, *row in rows:
+        values = tuple(int(v) for v in problem.split(","))
+        assert len(values) == 14, name
+        yield name, values, tuple(int(v) for v in row)
+
+
+def test_gfx942_gpu_suite_selected_counts_are_the_python_runtime_candidates(catalogs):
+    """IntegrationGpuGfx942ConvFwd.cpp states, per graph, how many instances of each family
+    the gfx942 catalog selects in each dtype; the GPU suites check the engine against those
+    numbers, so they must be what the Python runtime selection counts over the committed
+    gfx942 lists. Every graph has a selected instance in one dtype at least (a dtype with
+    none does not run it), selection only narrows what serves, and every direct instance
+    that serves is selected."""
+    from builders.common.convolution_forward import gfx942_conv_fwd_aot_serves
+
+    specs = catalogs["gfx942"]
+    for name, problem, (direct16, direct_bf, fp16, bf16) in _gfx942_gpu_suite_graphs():
+        assert direct16 + direct_bf + fp16 + bf16 > 0, name
+        for dtype, direct, implicit in (
+            ("fp16", direct16, fp16),
+            ("bf16", direct_bf, bf16),
+        ):
+            selected = _gfx942_selected(specs, problem, dtype)
+            counted = (
+                sum(s.is_direct for s in selected),
+                sum(not s.is_direct for s in selected),
+            )
+            assert counted == (direct, implicit), (name, dtype, counted)
+            runtime = _runtime_problem(problem, dtype)
+            serving = [
+                s
+                for s in specs
+                if s.dtype == dtype and gfx942_conv_fwd_aot_serves(s, runtime)[0]
+            ]
+            assert counted[1] <= sum(not s.is_direct for s in serving), (name, dtype)
+            assert counted[0] == sum(s.is_direct for s in serving), (name, dtype)
+
+
+def test_gfx942_gpu_suite_selects_every_instance_for_some_graph(catalogs):
+    """IntegrationGpuGfx942ConvFwdAotCatalog runs every shipped instance on a graph it is
+    selected for, so every instance of both gfx942 lists has to be selected for at least
+    one graph of gfx942AotGraphs()."""
+    graphs = [problem for _, problem, _ in _gfx942_gpu_suite_graphs()]
+    for dtype in ("fp16", "bf16"):
+        selected = {
+            spec.instance_id
+            for problem in graphs
+            for spec in _gfx942_selected(catalogs["gfx942"], problem, dtype)
+        }
+        missing = [
+            spec.instance_id
+            for spec in catalogs["gfx942"]
+            if spec.dtype == dtype and spec.instance_id not in selected
+        ]
+        assert not missing, (dtype, len(missing), missing[:5])
+
+
 # ---- The unit suite's selection sample ----
 
 _SELECTION_SUITE = (
@@ -1009,6 +1208,59 @@ def test_unit_suite_selection_cases_are_the_python_runtime_candidates():
     for problem, stated in cases:
         values = tuple(int(v) for v in problem.split(","))
         selected = _selected(specs, values, "fp16")
+        assert [int(s.instance_id, 16) for s in selected] == [
+            int(v) for v in stated.split(",")
+        ], values
+
+
+_GFX942_SELECTION_SUITE = _SELECTION_SUITE.with_name(
+    "TestGfx942ConvFwdAotSelection.cpp"
+)
+#: One gfx942Sample() row: the sample's epilogue, values, pipeline and K loop, then the
+#: merge degree.
+_GFX942_SAMPLE_ROW = re.compile(
+    r'^\s*\{\{"(\w+)", \{([\d, ]+)\}, "(\w+)", \{([\d, ]+)\}\}, (\d+)\},$',
+    re.MULTILINE,
+)
+
+
+def test_gfx942_unit_suite_selection_cases_are_the_python_runtime_candidates(catalogs):
+    """TestGfx942ConvFwdAotSelection.cpp checks the gfx942 engine's selection over a sample
+    of its catalog's implicit-GEMM instances (group-merged ones included) against stated
+    row indices; they must be what gfx942_conv_fwd_aot_runtime_candidates picks from the
+    same sample."""
+    from builders.common.convolution_forward import (
+        Gfx942ConvFwdAotSpec,
+        gfx942_conv_fwd_aot_runtime_candidates,
+    )
+
+    text = _GFX942_SELECTION_SUITE.read_text()
+    specs = []
+    for row, (epilogue, values, pipeline, loop, merge) in enumerate(
+        _GFX942_SAMPLE_ROW.findall(text)
+    ):
+        a, b, c, tm, tn, tk, wm, wn, wtm, wtn, wtk = (int(v) for v in values.split(","))
+        unroll, async_dma, chunk_a, chunk_b = (int(v) for v in loop.split(","))
+        specs.append(
+            Gfx942ConvFwdAotSpec(
+                dtype="fp16", tile_m=tm, tile_n=tn, tile_k=tk, warp_m=wm, warp_n=wn,
+                warp_tile_m=wtm, warp_tile_n=wtn, warp_tile_k=wtk, wave_size=64,
+                pipeline=pipeline, epilogue=epilogue, vector_size_a=a,
+                vector_size_b=b, vector_size_c=c, unroll_k=unroll, async_dma=async_dma,
+                async_chunk_a=chunk_a, async_chunk_b=chunk_b, grouped=1,
+                instance_id=f"{row:040x}", group_merge=int(merge),
+            )  # fmt: skip
+        )
+    cases = _CASE_ROW.findall(text)
+    assert len(specs) >= 8 and len(cases) >= 13, "keep one sample row and case per line"
+    # The sample holds every merge degree the gfx942 catalog ships.
+    shipped = {s.group_merge for s in catalogs["gfx942"] if not s.is_direct}
+    assert {s.group_merge for s in specs} >= shipped
+    for problem, stated in cases:
+        values = tuple(int(v) for v in problem.split(","))
+        selected = gfx942_conv_fwd_aot_runtime_candidates(
+            _runtime_problem(values, "fp16"), specs
+        )
         assert [int(s.instance_id, 16) for s in selected] == [
             int(v) for v in stated.split(",")
         ], values
@@ -1129,17 +1381,32 @@ _LAUNCH_ROW = re.compile(
 )
 
 
-def test_native_direct_launch_cases_are_the_adapters():
-    """TestGfx950ConvFwdGeometry.cpp holds conv::directInstanceLaunch to a table of
-    (instance, problem) cases; every row must be what the adapter decides, so the native
-    launch is checked against gfx950_conv_fwd_aot_serves, grid() and block()."""
+#: Each engine's launch table: its geometry test, and its sweep's non-grouped MFMA atom of
+#: each tile the table records.
+_LAUNCH_TABLES = {
+    "gfx950": (_GEOMETRY_TEST, {32: "32x32x16", 16: "16x16x32"}),
+    "gfx942": (
+        _GEOMETRY_TEST.with_name("TestGfx942ConvFwdGeometry.cpp"),
+        {32: "32x32x8", 16: "16x16x16"},
+    ),
+}
+
+
+@pytest.mark.parametrize("arch", sorted(_LAUNCH_TABLES))
+def test_native_direct_launch_cases_are_the_adapters(arch):
+    """TestGfx950ConvFwdGeometry.cpp and TestGfx942ConvFwdGeometry.cpp hold
+    conv::directInstanceLaunch to a table of (instance, problem) cases; every row must be
+    what the engine's adapter decides, so the native launch is checked against
+    conv_fwd_aot_serves, grid() and block() of the architecture's spec class."""
     from builders.common.convolution_forward import (
-        Gfx950ConvFwdAotSpec,
+        SPEC_CLASSES,
         Gfx950ConvFwdSpec,
-        gfx950_conv_fwd_aot_serves,
+        conv_fwd_aot_serves,
     )
 
-    rows = _LAUNCH_ROW.findall(_GEOMETRY_TEST.read_text())
+    geometry_test, atoms = _LAUNCH_TABLES[arch]
+    spec_class = SPEC_CLASSES[arch]
+    rows = _LAUNCH_ROW.findall(geometry_test.read_text())
     assert len(rows) >= 30, "directLaunchCases() rows not found; keep one row per line"
     variants = set()
     for compiled, variant, knobs, problem, served, *launch in rows:
@@ -1148,9 +1415,9 @@ def test_native_direct_launch_cases_are_the_adapters():
         values = [int(v) for v in knobs.split(",")]
         values += [0] * (14 - len(values))
         bw, waves, bh, bq, bg, cpg, kpg, th, tw, tk, ck, wm, wn, atom_tile = values
-        # The table records the atom's tile only; the gfx950 sweep's atom of that tile.
-        atom = {32: "32x32x16", 16: "16x16x32"}.get(atom_tile, "none")
-        spec = Gfx950ConvFwdAotSpec(
+        # The table records the atom's tile only; the sweep's atom of that tile.
+        atom = atoms.get(atom_tile, "none")
+        spec = spec_class(
             dtype="fp16", tile_m=0, tile_n=0, tile_k=0, warp_m=0, warp_n=0,
             warp_tile_m=0, warp_tile_n=0, warp_tile_k=0, wave_size=64,
             pipeline="direct", epilogue="direct", vector_size_a=0, vector_size_b=0,
@@ -1170,7 +1437,7 @@ def test_native_direct_launch_cases_are_the_adapters():
             N=n, C=c, K=k, Hi=hi, Wi=wi, Y=y, X=x, sH=psh, sW=psw, pH=pph, pW=ppw,
             dH=pdh, dW=pdw, groups=groups,
         )  # fmt: skip
-        ok, why = gfx950_conv_fwd_aot_serves(spec, runtime)
+        ok, why = conv_fwd_aot_serves(spec, runtime)
         assert ok == (served == "true"), (variant, problem, why)
         if ok:
             gx, gy, gz, block = (int(v) for v in launch)
@@ -1182,3 +1449,21 @@ def test_native_direct_launch_cases_are_the_adapters():
         for v in ("TILED", "COL", "GROUPED", "NONGROUPED")
         for ok in (True, False)
     }
+
+
+def test_build_config_refuses_an_empty_spec_list_with_a_clear_error():
+    with pytest.raises(ValueError, match="at least one instance spec"):
+        tool.build_config([])
+
+
+def test_check_flavor_refuses_a_mixed_flavor_catalog(monkeypatch, capsys):
+    import conv_aot_common
+    from kernels.conv import kernel_identity
+
+    monkeypatch.setattr(kernel_identity, "current_llvm_flavor", lambda: "llvm22")
+    assert conv_aot_common.check_flavor([{"llvm_flavor": "llvm22"}]) == 0
+    assert conv_aot_common.check_flavor([{"llvm_flavor": "llvm24"}]) == 1
+    capsys.readouterr()
+    mixed = [{"llvm_flavor": "llvm22"}, {"llvm_flavor": "llvm24"}]
+    assert conv_aot_common.check_flavor(mixed) == 1
+    assert "mixes LLVM flavors llvm22/llvm24" in capsys.readouterr().err

@@ -490,36 +490,18 @@ inline std::optional<std::vector<int32_t>>
     return buffer;
 }
 
-/// width_fold: the largest f fold_width can fold the width by (1: none) -- f divides the
-/// filter width, the W stride, the input width and the W padding, on a 2-D ungrouped
-/// undilated-along-W problem.
+/// width_fold: the largest f fold_width can fold @p p's width by (1: none; widthFold in
+/// ConvAotGeometryCommon.hpp).
 inline int64_t widthFold(const Problem& p)
 {
-    if(p.groups != 1 || p.dilationW != 1)
-    {
-        return 1;
-    }
-    return std::gcd(std::gcd(p.x, p.strideW), std::gcd(p.wi, p.padW));
+    return conv_aot::widthFold(p);
 }
 
 /// conv_dgrad_aot_launch_problem: the problem the implicit-GEMM kernels run @p p
-/// as -- its width folded into the channels when it folds (fold_width: f adjacent W
-/// positions become f * C channels, X / f taps, stride sW / f, padding pW / f, width
-/// Wi / f; the same bytes in all three tensors).
+/// as -- its width folded into the channels when it folds (widthFoldedProblem).
 inline Problem implicitLaunchProblem(const Problem& p)
 {
-    const auto f = widthFold(p);
-    if(f <= 1)
-    {
-        return p;
-    }
-    Problem folded = p;
-    folded.wi = p.wi / f;
-    folded.c = p.c * f;
-    folded.x = p.x / f;
-    folded.strideW = p.strideW / f;
-    folded.padW = p.padW / f;
-    return folded;
+    return conv_aot::widthFoldedProblem(p);
 }
 
 /// Test seam: the per-image byte limit batchChunks() slices at, in place of the kernels'
@@ -1431,6 +1413,12 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata, const Targ
         {
             return std::nullopt;
         }
+    }
+    // The windowed depthwise kernel's MFMA (Toeplitz) form is built with gfx950 atoms and
+    // ds_read_tr: gfx942's engine refuses it, as the forward engine refuses its win kernel.
+    if(target.arch == GFX942.arch && *variant == DirectVariant::DEPTHWISE_WIN && knobs.mfma != 0)
+    {
+        return std::nullopt;
     }
     // A transpose writes the plain layout; only a reorganize helper is keyed on fold_k32.
     if((*variant == DirectVariant::TRANSPOSE || *variant == DirectVariant::TRANSPOSE_RTC)

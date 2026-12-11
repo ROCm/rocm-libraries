@@ -56,6 +56,7 @@ from kernels.common.conv_abi import conv_direct_args_signature
 from kernels.common.conv_args import ConvArgs
 from kernels.common.conv_direct_grouped import DirectConvProblem
 from kernels.common.conv_direct_nongrouped import _OOB_BASE
+from kernels.common.conv_implicit_gemm_dgrad import fold_width
 from rocke.core.arch import ArchTarget
 from rocke.core.ir_serialize import serialize
 from rocke.core.lower_llvm import LLVM_FLAVORS
@@ -620,6 +621,10 @@ def test_profile_dispatch_resolves_the_problem_including_grouped_pointwise():
 #: past 65535 small M tiles, the second past every tile but the largest, so the grid
 #: bound decides which width combinations remain.
 _SELECTION_GRID = (
+    # Patch embeddings: the width folds into the channels, so the widest load width
+    # is the folded channel run's (16 x 3 = 48: 8, 4 x 3 = 12: 4), not 3's.
+    (2, 3, 128, 64, 64, 16, 16, 16, 16, 0, 0, 1, 1, 1),
+    (2, 3, 96, 32, 32, 4, 4, 4, 4, 0, 0, 1, 1, 1),
     (2, 64, 64, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 1),
     (2, 3, 32, 32, 32, 7, 7, 2, 2, 3, 3, 1, 1, 1),
     (2, 32, 5, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 1),
@@ -672,12 +677,13 @@ def _rockes_selection(
     """What rocKE's --run-from-cache benchmark does with ``problem`` by default from
     ``cache``: the compatible entries of the problem's dtype
     (KernelCache.compatible), and the identities of those it runs
-    (_widest_vector_sizes)."""
+    (_widest_vector_sizes). The implicit-GEMM instances run the width-folded
+    problem, so the policy reads the folded channel run."""
     from benchmarks.common.benchmark_implicit_gemm_conv import _widest_vector_sizes
 
     compatible = [
         entry
-        for entry in cache.compatible(problem.to_problem(), direction="fwd")
+        for entry in cache.compatible(fold_width(problem.to_problem()), direction="fwd")
         if entry[0].dtype_a == problem.dtype
     ]
     return compatible, [ident for ident, *_ in _widest_vector_sizes(compatible)]

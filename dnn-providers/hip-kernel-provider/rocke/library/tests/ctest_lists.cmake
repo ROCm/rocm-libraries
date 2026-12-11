@@ -199,6 +199,16 @@ rocke_library_pytest_entry(rocke_library_conv_fwd_aot_packaging_pytest WORKERS
   LABELS ckc python conv host
   TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 
+# The gfx942 forward AOT-packaging check (hipkernel:Gfx942ConvFwdAot) builds and
+# compares the IR of every instance of the gfx942 forward list. It has its own
+# entry, so the entry above keeps its time and CI places this one on whichever
+# shard has room.
+rocke_library_pytest_entry(rocke_library_conv_fwd_aot_packaging_gfx942_pytest WORKERS
+  TESTS test_convolution_forward_aot_packaging_gfx942.py
+  ARGUMENTS -v -rs --timeout=600
+  LABELS ckc python conv host
+  TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
+
 # Library conv IR golden, platform-regression, split-K planner, ceil_div and
 # conv doc-example (the conv part of dsl_docs' verify_dsl_docs.py) CPU tests
 # (no GPU). Their own entry, with the conv entry's arguments, labels and

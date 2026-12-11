@@ -8,7 +8,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
-#include <numeric>
 #include <optional>
 #include <string_view>
 #include <vector>
@@ -215,15 +214,31 @@ constexpr std::array<std::string_view, 39> IMPLICIT_GEMM_KERNARG_NAMES{"p_N",
 
 using ImplicitGemmKernargs = std::array<int32_t, IMPLICIT_GEMM_KERNARG_NAMES.size()>;
 
+/// The problem the implicit-GEMM kernels run @p p as: its width folded into the channels
+/// when it folds (conv_aot::widthFoldedProblem, shared with the dgrad engine). Mirrors width_fold / fold_width (kernels/common/conv_implicit_gemm_dgrad.py)
+/// as dispatch/grouped_convolution.py's _gemm_problem applies them to a forward pass: f
+/// adjacent W positions become f * C channels, X / f taps, stride sW / f, padding pW / f and
+/// width Wi / f, with f the largest value dividing X, sW, Wi and pW on an ungrouped problem
+/// without W dilation; a patch embedding then reads an X * C contiguous run per filter row
+/// (the same bytes in all three tensors; Ho, Wo and the GEMM are unchanged). Admission, the
+/// widest-vector policy and the kernel arguments of the implicit-GEMM instances all read
+/// this problem; the direct kernels read the problem itself.
+inline Problem implicitGemmLaunchProblem(const Problem& p)
+{
+    return conv_aot::widthFoldedProblem(p);
+}
+
 /// The values for IMPLICIT_GEMM_KERNARG_NAMES. Mirrors ConvArgs.to_launch_values in
 /// rocke/library/kernels/common/conv_args.py for a 2D forward problem: packed NHWC, KYXC
 /// with C / groups channels, and NHWK strides in elements, one magic pair per unmerge
-/// divisor, and the tile counts @p launch was derived from. std::nullopt when the
-/// reduction extent breaks the kernel's 24-bit address products.
-inline std::optional<ImplicitGemmKernargs> implicitGemmKernargs(const Problem& problem,
+/// divisor, and the tile counts @p launch was derived from, all of the width-folded problem
+/// the kernel runs (implicitGemmLaunchProblem) when @p launchedProblem folds. std::nullopt
+/// when the reduction extent breaks the kernel's 24-bit address products.
+inline std::optional<ImplicitGemmKernargs> implicitGemmKernargs(const Problem& launchedProblem,
                                                                 const Geometry& geometry,
                                                                 const LaunchGeometry& launch)
 {
+    const auto problem = implicitGemmLaunchProblem(launchedProblem);
     const auto cpg = problem.c / problem.groups;
     const auto kpg = problem.k / problem.groups;
     // B's byte count bounds this product, so it cannot overflow.
@@ -410,7 +425,8 @@ inline std::optional<LaunchGeometry> mergedInstanceLaunch(const Problem& problem
 
 /// The launch of @p instance on @p problem, or std::nullopt when the binary cannot
 /// compute it. Mirrors gfx950_conv_fwd_aot_serves in convolution_forward.py, the forward
-/// subset of rocKE's KernelCache.supports_problem: implicitGemmServes with the widths the
+/// subset of rocKE's KernelCache.supports_problem: implicitGemmServes, on the width-folded
+/// problem the kernels run (implicitGemmLaunchProblem), with the widths the
 /// identity records (A and B both run along C / groups, so both divide it exactly when
 /// their lcm does; the 3x3 probe is never the pointwise GEMM), an async chunk divides
 /// C / groups (it would otherwise read across filter positions), and launchGeometry's
@@ -429,11 +445,12 @@ inline std::optional<LaunchGeometry>
     }
     const ImplicitGemmCapabilities capabilities{
         std::lcm(instance.vectorA, instance.vectorB), instance.vectorC, false, instance.grouped};
-    if(!implicitGemmServes(capabilities, problem))
+    const auto launched = implicitGemmLaunchProblem(problem);
+    if(!implicitGemmServes(capabilities, launched))
     {
         return std::nullopt;
     }
-    const auto cpg = problem.c / problem.groups;
+    const auto cpg = launched.c / launched.groups;
     if(instance.asyncDma
        && (instance.asyncChunkA <= 0 || instance.asyncChunkB <= 0 || cpg % instance.asyncChunkA != 0
            || cpg % instance.asyncChunkB != 0))

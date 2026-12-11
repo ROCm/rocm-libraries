@@ -17,27 +17,28 @@ under `HIPKERNELPROVIDER_ENABLE_TESTS`. It holds the rocKE bundles below, plus
 | `rocKE/gfx1151_wmma_attention/` | `hipkernel:Gfx1151WmmaAttention` | `packs/Gfx1151WmmaAttentionNative.cpp` |
 | `rocKE/gfx1151_wmma_attention_decode/` | `hipkernel:Gfx1151WmmaAttentionDecode` | `packs/Gfx1151WmmaAttentionNative.cpp` |
 | `rocKE/gfx950_conv_fwd_aot/` | `hipkernel:Gfx950ConvFwdAot` | `packs/Gfx950ConvFwdNative.cpp` |
+| `rocKE/gfx942_conv_fwd_aot/` | `hipkernel:Gfx942ConvFwdAot` | `packs/Gfx950ConvFwdNative.cpp` (shared with gfx950) |
 | `rocKE/gfx950_conv_dgrad_aot/` | `hipkernel:Gfx950ConvDgradAot` | `packs/ConvDgradAotNative.cpp` |
 | `rocKE/gfx1250_conv_dgrad_aot/` | `hipkernel:Gfx1250ConvDgradAot` | `packs/ConvDgradAotNative.cpp` (shared with gfx950) |
 | `rocKE/gfx942_conv_dgrad_aot/` | `hipkernel:Gfx942ConvDgradAot` | `packs/ConvDgradAotNative.cpp` (shared with gfx950) |
 
 The `gfx950_attention_dense`, `gfx950_attention_unified_2d`, `gfx950_attention_unified_3d`,
 `gfx942_attention_unified_2d`, `gfx942_attention_unified_3d`, `gfx942_attention_dense`,
-`gfx950_conv_fwd_aot`, `gfx950_conv_dgrad_aot`, `gfx1250_conv_dgrad_aot` and
-`gfx942_conv_dgrad_aot` KDPs are stored in DVC (see
+`gfx950_conv_fwd_aot`, `gfx950_conv_dgrad_aot`, `gfx1250_conv_dgrad_aot`,
+`gfx942_conv_dgrad_aot` and `gfx942_conv_fwd_aot` KDPs are stored in DVC (see
 [Large rocKE files live in DVC](#large-rocke-files-live-in-dvc) below) and declare gfx950,
-gfx942 or gfx1250 only; `gfx1151_wmma_attention` and `gfx1151_wmma_attention_decode` KDPs
-are in git and declare the gfx11 and gfx12 RDNA targets. The three conv dgrad bundles also carry
-a small KDP in git, `<arch>_conv_dgrad_aot_table_upload.kdp.json`. It holds one `hip`
-kernel built from the bundle's own `ConvDgradTableUpload.cpp`, which
+gfx942 or gfx1250 only; `gfx1151_wmma_attention` and `gfx1151_wmma_attention_decode`
+KDPs are in git and declare the gfx11 and gfx12 RDNA targets. Every conv dgrad bundle also
+carries a small KDP in git, `<arch>_conv_dgrad_aot_table_upload.kdp.json`. It holds one
+`hip` kernel built from the bundle's own `ConvDgradTableUpload.cpp`, which
 writes an implicit-GEMM plan's record tables into the caller's workspace. The kernel and its
-launch contract (`ConvDgradTableUploadContract.hpp`) are copied into every bundle, so that
-each bundle packs on its own (the UHD pipeline packs one engine's folder alone); the copies
-must stay byte-identical (`test_conv_dgrad_table_upload_copies.py`), and
+launch contract (`ConvDgradTableUploadContract.hpp`) are copied into every dgrad bundle, so
+that each bundle packs on its own (the UHD pipeline packs one engine's folder alone); the
+copies must stay byte-identical (`test_conv_dgrad_table_upload_copies.py`), and
 `packs/ConvDgradAotNative.cpp` includes the gfx950 copy. Each bundle packs for a build that has
 rocKE enabled (`HIPKERNELPROVIDER_ENABLE_ROCKE=ON`, which keeps the `rocKE/` folder in the
-walk) and whose GPU targets include an arch its KDP declares; for gfx950, gfx942 and
-gfx1250 the DVC KDPs must also have been pulled. `gfx950_conv_fwd_aot`'s heuristic model is
+walk) and whose GPU targets include an arch its KDP declares; for the DVC-backed bundles
+the KDPs must also have been pulled. `gfx950_conv_fwd_aot`'s heuristic model is
 described in `docs/gfx950_conv_fwd/aot_instances.md`.
 
 The two gfx1151 engines declare engine knobs in their UEDs (set in the IngestorGenerator
@@ -145,8 +146,10 @@ rocKE/<bundle>/
 
 One pointer per bundle keeps the pointer count and the pull small, and the whole bundle
 updates atomically. Files are stored uncompressed, one blob each. `gfx950_attention_dense`,
-`gfx942_attention_unified_3d`, `gfx950_conv_fwd_aot` and `gfx950_conv_dgrad_aot` (the last
-two with `heuristics.dvc`) use this layout. A single large file with its own
+`gfx942_attention_unified_3d` and the conv AOT bundles `gfx950_conv_fwd_aot`,
+`gfx942_conv_fwd_aot`, `gfx950_conv_dgrad_aot`, `gfx942_conv_dgrad_aot` and
+`gfx1250_conv_dgrad_aot` (each with `heuristics.dvc`, its trained `sort_kernel_catalog`
+ranker) use this layout. A single large file with its own
 `<name>.kdp.json.dvc` pointer is also
 accepted.
 

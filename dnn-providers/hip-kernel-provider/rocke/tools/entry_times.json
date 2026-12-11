@@ -143,14 +143,8 @@
         "rocke_pytest_instances_dispatch",
         "rocke_pytest_other"
       ],
-      "Linux gfx942 CI test job run in emulation at 9ac80b8e178, 2026-12-06, the four standard shards": [
-        "rocke_library_conv_fwd_aot_packaging_pytest"
-      ],
       "Linux hipdnn-superbuild-ci.yml HipDNN Linux Superbuild job on users/jakpiase/rocke/conv-direct-review-followups at 85adc9ccdaf, 2026-12-03: unsharded 'full' ctest run": [
         "rocke_conv_direct_pp_mfma_host"
-      ],
-      "Linux gfx94X TheRock Multi-Arch CI run 47863560149 at 81cc16131dd, 2026-12-07: the four standard hipkernelprovider shards; count collected on the gfx942 dgrad AOT branch rebased onto rocke-conv-engines-staging at 73cb15b3605, 2026-12-09": [
-        "rocke_library_conv_pytest"
       ],
       "Linux gfx94X TheRock Multi-Arch CI hipkernelprovider test job, standard shards of run 47722725734, commit 32305128da, 2026-12-07": [
         "rocke_library_gpu_pytest"
@@ -158,6 +152,13 @@
       "Linux x86_64 local host run of the PR branch's built host tests (no CI log yet, no GPU needed), 2026-12-07: one ctest -V run of each entry": [
         "rocke_batchnorm2d_spec_guards",
         "rocke_welford_wave_prologue_geometry"
+      ],
+      "Linux gfx942 pull-request run of b1a4dd95 (hipkernelprovider shards 1-4), 2026-12-11": [
+        "rocke_library_conv_fwd_aot_packaging_pytest",
+        "rocke_library_conv_pytest"
+      ],
+      "Linux x86_64 local run of the PR branch's installed host test (no CI log of this entry yet): one ctest -V run, 2026-12-11": [
+        "rocke_library_conv_fwd_aot_packaging_gfx942_pytest"
       ]
     },
     "seconds": {
@@ -223,9 +224,10 @@
       "rocke_library_attention_cpu_pytest": 48.45,
       "rocke_library_attention_gpu_pytest": 13.17,
       "rocke_library_attention_pytest": 41.34,
-      "rocke_library_conv_fwd_aot_packaging_pytest": 103.67,
+      "rocke_library_conv_fwd_aot_packaging_gfx942_pytest": 9.7,
+      "rocke_library_conv_fwd_aot_packaging_pytest": 183.06,
       "rocke_library_conv_ir_pytest": 19.77,
-      "rocke_library_conv_pytest": 162.86,
+      "rocke_library_conv_pytest": 153.56,
       "rocke_library_conv_tf32_lowering_pytest": 21.83,
       "rocke_library_conv_tf32_pytest": 35.13,
       "rocke_library_dsa_pytest": 3.0,
@@ -849,9 +851,10 @@
       "rocke_library_attention_cpu_pytest": 4464,
       "rocke_library_attention_gpu_pytest": 787,
       "rocke_library_attention_pytest": 998,
-      "rocke_library_conv_fwd_aot_packaging_pytest": 116,
+      "rocke_library_conv_fwd_aot_packaging_gfx942_pytest": 22,
+      "rocke_library_conv_fwd_aot_packaging_pytest": 138,
       "rocke_library_conv_ir_pytest": 390,
-      "rocke_library_conv_pytest": 2021,
+      "rocke_library_conv_pytest": 2090,
       "rocke_library_conv_tf32_lowering_pytest": 12,
       "rocke_library_conv_tf32_pytest": 258,
       "rocke_library_dsa_pytest": 49,

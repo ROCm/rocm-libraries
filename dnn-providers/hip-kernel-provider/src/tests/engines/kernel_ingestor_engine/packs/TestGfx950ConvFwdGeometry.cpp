@@ -412,6 +412,80 @@ TEST(TestGfx950ConvFwdGeometry, ImplicitGemmKernargsMatchRockesConvArgs)
     EXPECT_EQ(IMPLICIT_GEMM_KERNARG_NAMES[38], "p_num_pid_n");
 }
 
+TEST(TestGfx950ConvFwdGeometry, ImplicitGemmLaunchProblemFoldsThePatchEmbeddingsWidth)
+{
+    // width_fold / fold_width in rocke/library/kernels/common/conv_implicit_gemm_dgrad.py:
+    // f = gcd(X, sW, Wi, pW), the width folded into the channels.
+    const auto folded
+        = implicitGemmLaunchProblem(Problem{2, 3, 128, 64, 64, 16, 16, 16, 16, 0, 0, 1, 1});
+    EXPECT_EQ(folded.wi, 4);
+    EXPECT_EQ(folded.c, 48);
+    EXPECT_EQ(folded.x, 1);
+    EXPECT_EQ(folded.strideW, 1);
+    EXPECT_EQ(folded.padW, 0);
+    EXPECT_EQ(folded.y, 16);
+    EXPECT_EQ(folded.strideH, 16);
+    EXPECT_EQ(folded.k, 128);
+
+    // Nothing folds when the width, filter, stride and padding share no factor, or on a
+    // grouped or W-dilated problem.
+    for(const auto& problem : {Problem{2, 3, 64, 224, 224, 7, 7, 2, 2, 3, 3, 1, 1},
+                               Problem{2, 16, 32, 31, 29, 3, 3, 1, 1, 1, 1, 1, 1},
+                               Problem{2, 8, 8, 16, 16, 4, 4, 4, 4, 0, 0, 1, 1, 8},
+                               Problem{2, 8, 8, 16, 16, 4, 4, 4, 4, 0, 0, 1, 2}})
+    {
+        const auto same = implicitGemmLaunchProblem(problem);
+        EXPECT_EQ(same.wi, problem.wi);
+        EXPECT_EQ(same.c, problem.c);
+        EXPECT_EQ(same.x, problem.x);
+        EXPECT_EQ(same.strideW, problem.strideW);
+    }
+}
+
+TEST(TestGfx950ConvFwdGeometry, ImplicitGemmKernargsOfAPatchEmbeddingAreTheFoldedProblems)
+{
+    // Expected values are ConvArgs.from_problem(fold_width(ConvProblem(N=2, Hi=64, Wi=64,
+    // C=3, K=128, Y=16, X=16, sH=16, sW=16, pH=0, pW=0)), tile_m=64, tile_n=16)
+    // .to_launch_values() in rocke/library/kernels/common/conv_args.py.
+    const Problem problem{2, 3, 128, 64, 64, 16, 16, 16, 16, 0, 0, 1, 1};
+    const auto geometry = deriveGeometry(problem);
+    ASSERT_TRUE(geometry);
+    const auto launch = launchGeometry(problem, *geometry, 64, 16, 2, 2, 64);
+    ASSERT_TRUE(launch);
+    const auto kernargs = implicitGemmKernargs(problem, *geometry, *launch);
+    ASSERT_TRUE(kernargs);
+    const ImplicitGemmKernargs expected{2,     64,  4,  48,  128, 16,         1,    16,  1,   0,
+                                        0,     1,   1,  1,   4,   4,          48,   128, 768, 32,
+                                        12288, 192, 48, 768, 48,  48,         2048, 512, 128, 1,
+                                        2,     1,   2,  1,   0,   1431655766, 6,    1,   8};
+    for(size_t i = 0; i < expected.size(); ++i)
+    {
+        SCOPED_TRACE(IMPLICIT_GEMM_KERNARG_NAMES[i]);
+        EXPECT_EQ((*kernargs)[i], expected[i]);
+    }
+}
+
+TEST(TestGfx950ConvFwdGeometry, AotInstanceLaunchServesAPatchEmbeddingByItsFoldedChannelRun)
+{
+    const auto launches = [](const Problem& problem, int64_t vector) {
+        const auto geometry = deriveGeometry(problem);
+        return geometry
+               && aotInstanceLaunch(
+                      problem, *geometry, {64, 32, 2, 1, vector, vector, 8, false, 0, 0, true})
+                      .has_value();
+    };
+    // 16 x 3 = 48 channels per filter row load 8-wide, 4 x 3 = 12 load 4-wide, not 8.
+    const Problem patch16{2, 3, 128, 64, 64, 16, 16, 16, 16, 0, 0, 1, 1};
+    const Problem patch4{2, 3, 96, 32, 32, 4, 4, 4, 4, 0, 0, 1, 1};
+    EXPECT_TRUE(launches(patch16, 8));
+    EXPECT_TRUE(launches(patch4, 4));
+    EXPECT_FALSE(launches(patch4, 8));
+    // A 3x3 filter at stride 1 does not fold: 3 channels admit scalar loads only.
+    const Problem conv3{2, 3, 32, 32, 32, 3, 3, 1, 1, 1, 1, 1, 1};
+    EXPECT_FALSE(launches(conv3, 8));
+    EXPECT_TRUE(launches(conv3, 1));
+}
+
 TEST(TestGfx950ConvFwdGeometry, ImplicitGemmKernargsRefuseA24BitReductionOverflow)
 {
     // Y * X * C / groups must stay below 2^23 for the kernel's 24-bit address products.
