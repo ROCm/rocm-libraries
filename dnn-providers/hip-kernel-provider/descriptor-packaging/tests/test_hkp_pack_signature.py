@@ -355,7 +355,7 @@ def _compile(hip_compiler, hip_path, device_lib_path, tmp_path, text, tag):
     (source_root / "probe.hip").write_text(text, encoding="utf-8")
     out_dir = tmp_path / f"{tag}-out"
     out_dir.mkdir(parents=True, exist_ok=True)
-    co_path = compile_hip_variant(
+    co_path, _observations = compile_hip_variant(
         hip_compiler,
         source_root,
         "",

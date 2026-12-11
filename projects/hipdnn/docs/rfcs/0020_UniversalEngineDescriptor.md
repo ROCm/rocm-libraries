@@ -3,7 +3,7 @@
 - Contributors: TBD
 - **Status**: In progress
 - **Status notes**: The UED loads and registers a generic engine (`plugin_sdk/include/hipdnn_plugin_sdk/ingestor/DescriptorLoader.hpp`; #10606, #10679, #10850, #11033). `graph_match` has both arms: the declarative `nodes` pattern, compiled against the generated op-schema registry when the UED is read, and the `native` arm, a C++ function resolved through `GraphMatchRegistry`. The loader reads the three role-scoped heuristic maps and the runtime resolves them by arch (#13028). The JSON Schema file is `plugin_sdk/schemas/universal_engine_descriptor.schema.json`. Each UMD `criteria`, and each declarative UDD's launch formulas, is validated against the published symbol set of every engine a pack pairs it with (`CompiledCriteria.hpp`, `CompiledLaunch.hpp`). The cross-engine root-opcode index and the same validation for the UHD `features_signature` are not built.
-- **Last verified**: 2026-12-02 against `develop` (6b60184429c) with #13177 and #14705 applied
+- **Last verified**: 2026-12-11 against `develop` (63ee35e28de) with #14705 applied
 - **Follows**: [RFC 0017](0017_UniversalKernelDescriptor.md) (Universal Kernel Descriptors). This is the "UED + graph matching" follow-up named in RFC 0017 § 14.2: the engine format together with the graph-matching specification: the `nodes` structural pattern, the symbols matching publishes, and the op-schema registry behind them.
 
 ## Table of Contents
@@ -996,8 +996,9 @@ uint         = digit , { digit } ;
   propagates it, are the reader's rules
   ([RFC 0018 § A.2](0018_UniversalMatchDescriptor.md#a2-variable-references-and-resolution)).
 - **A published `Float` is finite.** A float attribute the matched node carries with a NaN or
-  infinite value declines the graph, as does a non-finite stored scalar on a bound tensor
-  (`value_f32`). The decline holds whether or not any criterion reads the field: every published
+  infinite value declines the graph, as does a stored scalar on a bound tensor (`value_f32`) that
+  is NaN, infinite, or has a magnitude greater than `FLT_MAX` (rejected before rounding to binary32
+  float). The decline holds whether or not any criterion reads the field: every published
   symbol must carry a comparable value, and a NaN would answer every comparison false while an
   infinity would pass every bound. A graph that spells "unbounded" as an infinite attribute (an
   infinite `relu_upper_clip`, say) therefore matches no declarative engine. An optional float

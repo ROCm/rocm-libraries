@@ -246,12 +246,15 @@ inline void describeCodeObjects(nlohmann::json& out, const std::vector<KernelDes
 
 } // namespace detail
 
-/// @brief Stable selector identity, including ranker provenance but never evaluating L2.
+/// @brief The document engineSelectorRevision() digests: every input of the selector, by name.
 ///
 /// A slotted engine's selector adds a `slots` array in launch order: each slot's name, KMD,
 /// knobs, rankers and packs, so renaming, reordering or retuning a slot is a different selector
 /// (RFC 0021 §9). An unslotted engine's selector is unchanged.
-inline std::string engineSelectorRevision(const DescriptorSet& set)
+///
+/// Two builds' documents compared side by side name the inputs that moved the revision, which
+/// the revision alone cannot: a model records only the digest.
+inline nlohmann::json engineSelectorDocument(const DescriptorSet& set)
 {
     auto selector = enginePredictionProvenance(set);
     selector["selector"] = "generic-untuned-v1";
@@ -296,7 +299,14 @@ inline std::string engineSelectorRevision(const DescriptorSet& set)
             selector["slots"].push_back(std::move(described));
         }
     }
-    return "generic-untuned-v1/" + uhd::sha256(selector.dump());
+    return selector;
+}
+
+/// @brief Stable selector identity, including ranker provenance but never evaluating L2: the
+/// digest of engineSelectorDocument().
+inline std::string engineSelectorRevision(const DescriptorSet& set)
+{
+    return "generic-untuned-v1/" + uhd::sha256(engineSelectorDocument(set).dump());
 }
 
 /// @brief Digest of the bytes of every code object @p set loads (RFC 0019 §8.1

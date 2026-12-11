@@ -77,6 +77,8 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
               "${_hip_mlops_dir}/include/batchnorm/ReductionFunctions.hpp"
               "${_hip_mlops_dir}/include/batchnorm/StaticUnroll.hpp"
               "${_hip_mlops_dir}/include/types/VectorTypes.hpp"
+              "${_hip_mlops_dir}/include/common/FixedWidthTypes.hpp"
+              "${_hip_mlops_dir}/include/common/TypeTraits.hpp"
               "${_hip_mlops_dir}/include/common/HipKernelActivation.hpp"
               "${_hip_mlops_dir}/include/common/HipKernelMath.hpp"
         KEYS kernels/ResampleFwd.cpp
@@ -94,6 +96,8 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
              ReductionFunctions.hpp
              StaticUnroll.hpp
              VectorTypes.hpp
+             FixedWidthTypes.hpp
+             TypeTraits.hpp
              HipKernelActivation.hpp
              HipKernelMath.hpp
     )
@@ -128,14 +132,20 @@ target_include_directories(hip_kernel_provider_tests PRIVATE ${CMAKE_CURRENT_SOU
 target_compile_definitions(hip_kernel_provider_tests PRIVATE
     HKP_SELECTOR_DUMP_DIR="${CMAKE_BINARY_DIR}/selector_revisions")
 
+# Every trained model the provider's source tree ships, with the feature semantics revision
+# it records, for TestShippedFeatureSemantics: read here because the binary may run where no
+# checkout exists. It covers every engine family whether or not this build enables it.
+include(HkpShippedModels)
+hkp_write_feature_semantics_header(
+    OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/engines/ShippedFeatureSemantics.hpp"
+    NAMESPACE shipped_feature_semantics
+    ROOT "${PROJECT_SOURCE_DIR}/src/engines")
+target_sources(hip_kernel_provider_tests PRIVATE engines/TestShippedFeatureSemantics.cpp)
+
 if(ENABLE_ASM_SDPA_ENGINE)
-    if(NOT HIPDNN_ENABLE_SDPA)
-        message(WARNING
-                "ENABLE_ASM_SDPA_ENGINE is ON but hipDNN was built with HIPDNN_ENABLE_SDPA=OFF. "
-                "Skipping SDPA unit tests. Rebuild hipDNN with -DHIPDNN_ENABLE_SDPA=ON to enable them.")
-    else()
-        add_subdirectory(engines/asm_sdpa_engine)
-    endif()
+    # Gates its SDPA graph tests on HIPDNN_ENABLE_SDPA itself; the kernel archive tests
+    # build either way.
+    add_subdirectory(engines/asm_sdpa_engine)
 endif()
 
 if(ENABLE_HIP_FLASH2_ENGINE)
@@ -237,7 +247,10 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     # would only invite a census case to start depending on one.
     target_compile_definitions(hip_kernel_provider_census_tests PRIVATE
         HIPKERNELPROVIDER_DESCRIPTOR_SUBDIR="${HIPKERNELPROVIDER_DESCRIPTOR_SUBDIR}"
-        HIPKERNELPROVIDER_TEST_SET_UNIT_RELDIR="${HIPKERNELPROVIDER_TEST_DESCRIPTOR_RELDIR}/${HIPKERNELPROVIDER_TEST_SET_UNIT}")
+        HIPKERNELPROVIDER_TEST_SET_UNIT_RELDIR="${HIPKERNELPROVIDER_TEST_DESCRIPTOR_RELDIR}/${HIPKERNELPROVIDER_TEST_SET_UNIT}"
+        # The ModelBinding and engine-predictor census suites write each engine's selector
+        # document here, beside the ASM SDPA engine's, and name it in their failure message.
+        HKP_SELECTOR_DUMP_DIR="${CMAKE_BINARY_DIR}/selector_revisions")
 
     # The kpack adapter's tests. Gated with the sources they exercise, and kept together
     # here -- including the dispatch ones, which sit under engines/ -- so they sit between
@@ -478,6 +491,17 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 StagesTheHeadDim256KeysInChunksOn64KiBParts
                 EveryKernelDeclaresItsFamilysSignature
         )
+        # The knob-tuple sweep is its own suite so its entries can sit in a slower tier than the
+        # rest of the census (HKP_PACK_test_categories_external.yaml). That file keys the
+        # comprehensive tier on the suite name's KnobTuples suffix, so a rename moves it to quick.
+        hkp_register_census_tests(
+            TARGET hip_kernel_provider_census_tests
+            PACK_NAME product
+            ARCHES ${HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_cdna}
+            SUITES TestFlydslSdpaCdnaKnobTuples
+            EXPECTED_CASES
+                EveryGraphsCandidatesHaveDistinctKnobTuples
+        )
     endif()
     if(HIPKERNELPROVIDER_FLYDSL_ACTIVE AND HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_cdna_dualwave)
         hkp_register_census_tests(
@@ -492,6 +516,15 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 ServesHeadDim256OnFourWaves
                 DeclaresItsNumericalNotes
         )
+        # Comprehensive tier by the KnobTuples suffix, as above.
+        hkp_register_census_tests(
+            TARGET hip_kernel_provider_census_tests
+            PACK_NAME product
+            ARCHES ${HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_cdna_dualwave}
+            SUITES TestFlydslSdpaCdnaDualwaveKnobTuples
+            EXPECTED_CASES
+                EveryGraphsCandidatesHaveDistinctKnobTuples
+        )
     endif()
     if(HIPKERNELPROVIDER_FLYDSL_ACTIVE AND HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_cdna_decode)
         hkp_register_census_tests(
@@ -504,6 +537,15 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 ShipsUniqueObjectsAndOneTopServeAllPerClass
                 EveryKernelDeclaresItsFamilysSignature
                 DeclaresItsNumericalNotes
+        )
+        # Comprehensive tier by the KnobTuples suffix, as the sweeps above.
+        hkp_register_census_tests(
+            TARGET hip_kernel_provider_census_tests
+            PACK_NAME product
+            ARCHES ${HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_cdna_decode}
+            SUITES TestFlydslSdpaCdnaDecodeKnobTuples
+            EXPECTED_CASES
+                EveryGraphsCandidatesHaveDistinctKnobTuples
         )
     endif()
     if(HIPKERNELPROVIDER_FLYDSL_ACTIVE AND HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_rdna)
@@ -519,6 +561,15 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 RanksTheNarrowestServingObjectFirst
                 EveryKernelDeclaresTheFortySevenSlotSignature
         )
+        # Comprehensive tier by the KnobTuples suffix, as the CDNA engines' sweeps above.
+        hkp_register_census_tests(
+            TARGET hip_kernel_provider_census_tests
+            PACK_NAME product
+            ARCHES ${HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_rdna}
+            SUITES TestFlydslSdpaRdnaKnobTuples
+            EXPECTED_CASES
+                EveryGraphsCandidatesHaveDistinctKnobTuples
+        )
     endif()
     if(HIPKERNELPROVIDER_FLYDSL_ACTIVE AND HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_aiw)
         hkp_register_census_tests(
@@ -530,6 +581,14 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 IsOnePackWithAGraphMatchAndOneKernelScopedMatcher
                 ShipsEveryVariantOnce
                 EveryKernelDeclaresTheFiftySlotSignature
+        )
+        hkp_register_census_tests(
+            TARGET hip_kernel_provider_census_tests
+            PACK_NAME product
+            ARCHES ${HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_aiw}
+            SUITES TestFlydslSdpaAiwKnobTuples
+            EXPECTED_CASES
+                EveryGraphsCandidatesHaveDistinctKnobTuples
         )
     endif()
     if(HIPKERNELPROVIDER_FLYDSL_ACTIVE AND HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_bwd_merged)
@@ -544,7 +603,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 EveryKernelDeclaresTheMergedSignature
                 DeclaresASchemaAtLeastTheRaggedOffsetMultiplierFloor
                 ServesStampedRaggedGraphsAndDeclinesTheFieldsTheMatcherRejects
-                RefusesPlanSerialization
+                ReportsThePlanSerializationNote
                 DeclaresItsNumericalNotes
         )
     endif()
@@ -574,12 +633,13 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 EveryServedRowsSlotCatalogsHaveUniqueEnrolledKnobTuples
                 DeclaresASchemaAtLeastTheRaggedOffsetMultiplierFloor
                 ServesStampedRaggedGraphsAndDeclinesTheFieldsTheMatcherRejects
-                RefusesPlanSerialization
+                ReportsThePlanSerializationNote
                 TheChunkContractKeepsAnAlignedBiasOffDirectRowsWithAStagedAlternative
                 PrepVecTailIsOneOnTheCdna9RowsAndTheKmdDefaultElsewhere
                 EveryProbeGraphIsServedByTheRowsTheModelNames
                 TheCoverageConstantsAreTheHeadDimsTheShippedParityRowsServe
                 DeclaresItsNumericalNotes
+                ServesFloatUnequalHeadDimsOnPaddedRows
         )
     endif()
     # The host half of the split engine's parity cases checks the gfx11, gfx12, gfx90a and gfx942
@@ -709,9 +769,18 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 EveryKernelDeclaresTheFortyFourSlotSignature
                 DeclaresItsNumericalNotes
         )
+        hkp_register_census_tests(
+            TARGET hip_kernel_provider_census_tests
+            PACK_NAME product
+            ARCHES ${HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_rdna_decode}
+            SUITES TestFlydslSdpaRdnaDecodeKnobTuples
+            EXPECTED_CASES
+                EveryGraphsCandidatesHaveDistinctKnobTuples
+        )
     endif()
-    # The trained models of every FlyDSL engine, over every architecture a FlyDSL op ships
-    # for: one suite, because each case checks whichever FlyDSL engines the shard holds.
+    # The trained rankers (L2) of every FlyDSL engine, over every architecture a FlyDSL op
+    # ships for: one suite, because each case checks whichever FlyDSL engines the shard
+    # holds. Their engine predictors (L1) are TestShippedEnginePredictors' below.
     # HKP_REQUIRE_DVC_DESCRIPTORS is set on the file with the rocKE ModelBinding files below.
     if(HIPKERNELPROVIDER_FLYDSL_ACTIVE)
         set(_hkp_flydsl_model_arches "")
@@ -728,9 +797,31 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 SUITES TestFlydslModelBinding
                 EXPECTED_CASES
                     EveryBoundL2KernelRankerLoads
-                    EveryBoundL1EnginePredictorLoadsAndMatchesThisBuild
             )
         endif()
+    endif()
+
+    # Every engine-prediction (L1) model the product shard ships, for every kernel-ingestor
+    # engine whatever its family: each must load and record the selector revision this build
+    # computes, or GenericEngine refuses it at runtime with one log line and ranks the engine
+    # without an estimate. One entry per architecture the product pack stages a shard for
+    # (an architecture no enabled engine ships for has none to read); a shard that binds no
+    # L1 has nothing to refuse, and engines this build does not pack are named, not checked.
+    # The ASM SDPA engine's L1s are not descriptor sets: TestAsmSdpaEngine checks theirs.
+    hkp_product_shard_arches(_hkp_product_shard_arches)
+    if(_hkp_product_shard_arches)
+        hkp_register_census_tests(
+            TARGET hip_kernel_provider_census_tests
+            PACK_NAME product
+            ARCHES ${_hkp_product_shard_arches}
+            SUITES TestShippedEnginePredictors
+            EXPECTED_CASES
+                EveryEnginePredictorThisShardShipsMatchesThisBuild
+        )
+    else()
+        message(STATUS
+            "hkp: the product pack stages no shard in this configuration, so "
+            "TestShippedEnginePredictors is not registered.")
     endif()
 
     # The cases every generated Test<Engine>Packs suite below registers, shared by the
@@ -808,6 +899,9 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
         "${CMAKE_CURRENT_SOURCE_DIR}/engines/kernel_ingestor_engine/packs/TestGfx942AttentionDenseModelBinding.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/engines/kernel_ingestor_engine/packs/TestGfx1250ConvDgradAotModelBinding.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/engines/kernel_ingestor_engine/packs/TestFlydslModelBinding.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/engines/kernel_ingestor_engine/packs/TestShippedEnginePredictors.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/engines/kernel_ingestor_engine/packs/TestModelBindingSupport.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/engines/kernel_ingestor_engine/packs/TestEnginePredictorCensus.cpp"
         PROPERTIES COMPILE_DEFINITIONS
             "HKP_REQUIRE_DVC_DESCRIPTORS=$<BOOL:${HIPKERNELPROVIDER_REQUIRE_DVC_DESCRIPTORS}>")
     set(_hkp_catalog_tiles_cases_gfx950_dense EveryShippedKernelsTileIsOneTheEngineLaunches)

@@ -263,8 +263,9 @@ An empty flag or environment value counts as absent, so `--op-schema-registry ""
 through to the next step.
 
 To check an authored root by hand, run the packer into scratch directories. The pack
-fails on a malformed descriptor, including one with a duplicate JSON key or a `nodes`
-pattern that does not resolve:
+fails on a malformed descriptor, including one with a duplicate JSON key, JSON comments
+(unlike the runtime loader, which tolerates `//` and `/* */` comments per RFC 0020
+§4.4), or a `nodes` pattern that does not resolve:
 
 ```bash
 cd dnn-providers/hip-kernel-provider/descriptor-packaging
@@ -280,13 +281,17 @@ python3 tools/hkp_pack.py \
     --op-schema-registry <hipDNN prefix>/share/hipdnn_flatbuffers_sdk/op_schema_registry.json
 ```
 
-Omit `--op-schema-registry` to use the repository copy. Add `--disable-kind rocke` when
-rocKE is not installed.
+To use the repository copy, omit `--op-schema-registry` and leave
+`HKP_OP_SCHEMA_REGISTRY` and `HKP_OP_SCHEMA_REGISTRY_UNAVAILABLE` unset. Add
+`--disable-kind rocke` when rocKE is not installed.
 
-In the build, the `HIPKERNELPROVIDER_OP_SCHEMA_REGISTRY` CMake cache variable names the
-registry. Its default is the registry of the hipDNN the provider builds against:
+In the build, `_hkp_resolve_op_schema_registry()` resolves the
+`HIPKERNELPROVIDER_OP_SCHEMA_REGISTRY` CMake cache variable. Its default is the registry
+of the hipDNN the provider builds against (note that a standalone ingestor-enabled
+configure rejects an explicitly ingestor-off `hipdnn_plugin_sdk` earlier in
+`CMakeLists.txt` before reaching the resolver):
 
-| hipDNN | Default |
+| hipDNN (`_hkp_resolve_op_schema_registry`) | Default |
 |---|---|
 | Installed, built with `HIPDNN_ENABLE_KERNEL_INGESTOR=ON` | `HIPDNN_FLATBUFFERS_SDK_OP_SCHEMA_REGISTRY` from its package config, under `<prefix>/share/hipdnn_flatbuffers_sdk/` |
 | Installed, built without the kernel ingestor | empty |
@@ -427,7 +432,13 @@ only rebuilds the bytes: it moves `sha256` and keeps `identity`, which the selec
 of a trained model hashes in its place. An LLVM-major bump that changes the IR flavor rocKE
 emits moves `identity` too (RFC 0019 §8.1). With `ROCKE_DEBUG_LOC` set the IR embeds absolute
 source paths, so `identity`, and an L1 trained on such a build, depends on the checkout path;
-CI never sets it. HIP and hsaco kernels carry none. A UKD whose kernel source (or any
+CI never sets it. A HIP kernel carries one too, digesting what its `--offload-device-only`
+compile was given: the compile options (arch, optimisation level, defines and authored
+flags, but not `--hip-path` or `--hip-device-lib-path`), the source's bytes and the bytes of
+every user header it includes, which clang lists in a dependency file during that same
+compile. The toolchain's own headers are system headers and are left out, so a compiler or
+HIP update keeps it while moving `sha256`; editing the source or a header it includes moves
+it. hsaco kernels carry none: their authored bytes are the kernel. A UKD whose kernel source (or any
 `sources` entry) carries `identity` reads at version 1.2: the packer raises an earlier
 version to 1.2, the packer and the loader refuse `identity` under an earlier one, and a
 runtime that predates the key skips a 1.2 file at its version gate.
@@ -481,7 +492,7 @@ are all refused, by the packer and by the loader. Two launch names may name one 
 stage that runs one kernel twice with different arguments): such entries carry equal
 `library`, `toc_key` and `symbol`. Key order carries no meaning. The packer raises a UKD
 with `sources` to at least 1.1; it ships at 1.2 or later, since its entries carry the
-launch limits (and `identity` for `rocke`). A runtime that predates `sources` skips a 1.1
+launch limits (and `identity` for `rocke` and `hip`). A runtime that predates `sources` skips a 1.1
 file at its version gate.
 
 ```json

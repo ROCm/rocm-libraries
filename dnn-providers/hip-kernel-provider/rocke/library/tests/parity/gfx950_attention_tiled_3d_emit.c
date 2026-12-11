@@ -23,6 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "parity_stdio.h"
 #include "rocke/instance_gfx950_attention_tiled_3d.h"
 #include "rocke/ir.h"
 #include "rocke/ir_serialize.h"
@@ -345,6 +346,54 @@ static int make_spec(int idx, rocke_unified_attention_3d_tiled_spec_t* s)
         s->kv_storage_dtype = NULL;
         s->emit_lse = true;
         break;
+    case 21:
+        s->head_size = 128;
+        s->block_size = 16;
+        s->num_query_heads = 32;
+        s->num_kv_heads = 8;
+        s->dtype = "bf16";
+        s->num_segments = 16;
+        s->use_sinks = false;
+        s->sliding_window = 0;
+        s->has_softcap = false;
+        s->kv_storage_dtype = NULL;
+        break;
+    case 22:
+        s->head_size = 256;
+        s->block_size = 16;
+        s->num_query_heads = 16;
+        s->num_kv_heads = 2;
+        s->dtype = "bf16";
+        s->num_segments = 64;
+        s->use_sinks = false;
+        s->sliding_window = 0;
+        s->has_softcap = false;
+        s->kv_storage_dtype = NULL;
+        break;
+    case 23:
+        s->head_size = 128;
+        s->block_size = 16;
+        s->num_query_heads = 16;
+        s->num_kv_heads = 4;
+        s->dtype = "fp16";
+        s->num_segments = 128;
+        s->use_sinks = false;
+        s->sliding_window = 0;
+        s->has_softcap = false;
+        s->kv_storage_dtype = NULL;
+        break;
+    case 24:
+        s->head_size = 192;
+        s->block_size = 16;
+        s->num_query_heads = 32;
+        s->num_kv_heads = 8;
+        s->dtype = "bf16";
+        s->num_segments = 64;
+        s->use_sinks = false;
+        s->sliding_window = 0;
+        s->has_softcap = false;
+        s->kv_storage_dtype = NULL;
+        break;
     default:
         return -1;
     }
@@ -367,7 +416,8 @@ static void make_reduce_spec(int idx,
     r->num_segments = s->num_segments;
     r->has_waves_per_eu = s->has_waves_per_eu;
     r->waves_per_eu = s->waves_per_eu;
-    r->emit_lse = (idx == 18 || idx == 19 || idx == 20);
+    r->emit_lse = (idx == 18 || idx == 19 || idx == 20 || idx == 21);
+    r->use_scalar_reduce = (idx == 21 || idx == 22 || idx == 23 || idx == 24);
 }
 
 /* Build kernel via `which` (0=segment, 1=reduce), lower to .ll, print to stdout.
@@ -434,6 +484,7 @@ static int emit_reduce(const rocke_unified_attention_reduce_tiled_spec_t* r)
 
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     if(argc < 2)
     {
         fprintf(stderr, "usage: %s <config_index>\n", argv[0]);

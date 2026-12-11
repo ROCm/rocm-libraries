@@ -54,11 +54,12 @@ from enum import IntEnum
 from operator import index
 from typing import Any, Tuple
 
-from kernels.common._spec_checks import require_bool
+from rocke.helpers.spec import require_annotated_bool_fields
 
 # Re-exported, never redeclared: the tiled kernel specs name their band by these
 # ordinals (``mask_type()``), so the ordinals have one home, beside that mapping.
 from kernels.common.attention_mask_type import AttentionMaskType
+from kernels.common.attention_dense_spec import DEFAULT_OFF_DENSE_OPTIONS
 from kernels.common.attention_unified import (
     UnifiedAttentionProblem,
     gfx942_3d_kv_needs_i64_addr,
@@ -83,6 +84,11 @@ ATTENTION_ABI_VERSION = "hipkg-attention-unified/v2"
 # The query-side options of a packed request: each is an ``AttentionRequest``
 # field, the feature it reports, and the RDNA WMMA prefill spec field it sets.
 QUERY_SIDE_OPTIONS = ("dense_q", "seqused_q")
+# Default-off split-KV reduce flags omitted from tuning cache keys and defaults
+# fingerprints while False, so existing stored spec hashes and pins stay valid.
+DEFAULT_OFF_REDUCE_OPTIONS = ("use_scalar_reduce",)
+# The additive bias dtypes an ``AttentionRequest`` names: fp32, or the Q dtype.
+ATTN_BIAS_DTYPES = ("f32", "q")
 
 
 _ATTENTION_MASK_ORDINALS = tuple(mask_type.value for mask_type in AttentionMaskType)
@@ -191,8 +197,9 @@ class AttentionRequest(OperatorRequest):
     use_alibi: bool = False
     use_qq_bias: bool = False
     # Dense additive attention bias ``[B|1, H|1, Sq|1, Sk]`` (unit-stride keys)
-    # added to the scaled scores; ``attn_bias_dtype`` is "f32" or "q" (the Q
-    # dtype). A candidate must declare the "attn_bias" feature.
+    # added to the scaled scores; ``attn_bias_dtype`` is exactly one of
+    # ``ATTN_BIAS_DTYPES`` ("f32" or "q", the Q dtype). A candidate must declare
+    # the "attn_bias" feature.
     use_attn_bias: bool = False
     attn_bias_dtype: str = "f32"
     kv_layout: str = "paged"  # "paged" | "strided" (non-paged decode)
@@ -231,6 +238,20 @@ class AttentionRequest(OperatorRequest):
         # without each site re-normalizing (and disagreeing about how).
         # ``object.__setattr__`` because the dataclass is frozen.
         object.__setattr__(self, "arch", canonical_arch(self.arch))
+        # Every bool field must be exactly a bool, refused rather than coerced,
+        # and checked here rather than in a factory: requests key the selection
+        # caches, where ``1`` and ``True`` are equal and hash alike, so a
+        # non-bool request could reuse the cached answer of a bool one; and
+        # ``bool("false")`` is True, so coercing where a flag is read would turn
+        # it on. The flags are read from the annotations, so a new one is
+        # refused-if-not-bool without being listed by hand.
+        require_annotated_bool_fields(self)
+        if self.attn_bias_dtype not in ATTN_BIAS_DTYPES:
+            raise ValueError(
+                "AttentionRequest rejected - "
+                f"attn_bias_dtype={self.attn_bias_dtype!r}, "
+                f"expected one of {ATTN_BIAS_DTYPES}"
+            )
 
     def normalized(self) -> dict:
         d = asdict(self)
@@ -427,20 +448,6 @@ def _request_errors(
         errors.append("kv_layout must be paged or strided")
     if req.op != "attention":
         errors.append(f"unsupported op {req.op!r}")
-    if type(req.emit_lse) is not bool:
-        errors.append(f"emit_lse must be a bool, got {type(req.emit_lse).__name__}")
-    if type(req.runtime_head_dims) is not bool:
-        errors.append(
-            "runtime_head_dims must be a bool, got "
-            f"{type(req.runtime_head_dims).__name__}"
-        )
-    # Checked before any candidate coerces them: bool("false") is True, so a
-    # string flag would select an fp8 kernel, and bool(None) is False, so a
-    # missing encoding would pass as OCP instead of being refused.
-    for field in (*QUERY_SIDE_OPTIONS, "use_fp8", "fp8_fnuz"):
-        value = getattr(req, field)
-        if type(value) is not bool:
-            errors.append(f"{field} must be a bool, got {type(value).__name__}")
     for field in ("batch", "nhead_q", "nhead_k", "seqlen_q", "seqlen_k", "hdim_q"):
         if int(getattr(req, field)) <= 0:
             errors.append(f"{field} must be positive")
@@ -907,9 +914,10 @@ class AttentionSpec:
     emit_lse: bool = False
 
     def __post_init__(self) -> None:
-        # identity() and kernel_name() branch on emit_lse, so a truthy non-bool
-        # (1, "yes") would silently produce an LSE identity: refuse it instead.
-        require_bool("emit_lse", self.emit_lse)
+        # identity() and kernel_name() branch on the flags (emit_lse among them),
+        # so a truthy non-bool (1, "yes") would silently produce another identity:
+        # refuse it instead.
+        require_annotated_bool_fields(self)
 
     def identity(self) -> dict:
         """``spec_hash`` payload: every field, except ``emit_lse`` when it is off,
@@ -1015,6 +1023,11 @@ class AttentionTuningSpec:
     knobs: Tuple[Tuple[str, object], ...] = ()
     allow_unsupported: bool = False
 
+    def __post_init__(self) -> None:
+        # fp8_fnuz picks the FP8 encoding the kernel is built for, and
+        # allow_unsupported skips a refusal: refuse a truthy non-bool ("false").
+        require_annotated_bool_fields(self)
+
     def identity(self) -> dict:
         """Explicit payload of the compiled kernel(s): :meth:`cache_key`, with
         classes named by qualified name so it serializes stably."""
@@ -1039,12 +1052,18 @@ class AttentionTuningSpec:
             # token-major), so those keys and the spec_hash taken over them are the
             # ones stored before the fields existed. The RDNA WMMA prefill
             # ``dense_q`` / ``seqused_q`` layout options (from the request's fields
-            # of the same names) are left out the same way while they are off.
+            # of the same names) and the opt-in gfx950 split-KV reduce flag
+            # ``use_scalar_reduce`` are left out the same way while they are off.
             return tuple(
                 (f.name, repr(getattr(spec, f.name)))
                 for f in fields(spec)
                 if not (
-                    f.name in ("emit_lse", *QUERY_SIDE_OPTIONS)
+                    f.name
+                    in (
+                        "emit_lse",
+                        *DEFAULT_OFF_REDUCE_OPTIONS,
+                        *QUERY_SIDE_OPTIONS,
+                    )
                     and not getattr(spec, f.name)
                 )
                 and not (f.name == "lse_layout" and spec.lse_layout == "token_major")

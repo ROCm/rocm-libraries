@@ -105,7 +105,8 @@ def _emit_config_with_debugconfig(config_path, arch, debug_config, limit=8):
     """
     import rocisa  # noqa: F401
     from tensilelite import LibraryIO
-    from tensilelite.BenchmarkProblems import _generateForkedSolutions
+    from tensilelite.BenchmarkBuild import runBuildStages
+    from tensilelite.BenchmarkProblems import _candidateSolutionStages
     from tensilelite.BenchmarkStructs import BenchmarkProcess, constructForkPermutations
     from tensilelite.Common.Types import makeDebugConfig
     from tensilelite.KernelWriterAssembly import KernelWriterAssembly
@@ -134,7 +135,7 @@ def _emit_config_with_debugconfig(config_path, arch, debug_config, limit=8):
 
         perms = perms[:limit]
 
-        sols = _generateForkedSolutions(
+        stages = _candidateSolutionStages(
             bp.problemType,
             step.constantParams,
             perms,
@@ -142,6 +143,7 @@ def _emit_config_with_debugconfig(config_path, arch, debug_config, limit=8):
             dbg_cfg,
             iim,
         )
+        sols = runBuildStages([stages], 1)[0].result()
 
         kernels = generateKernelObjectsFromSolutions(sols)
         kernels = sorted(kernels, key=lambda k: getKernelFileBase(False, k))[:limit]

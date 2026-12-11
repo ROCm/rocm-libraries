@@ -317,13 +317,16 @@
         {"name": "offset", "optional": true},
         {"name": "dropout_mask", "optional": true},
         {"name": "dropout_scale", "optional": true},
-        {"name": "dropout_scale_inv", "optional": true}
+        {"name": "dropout_scale_inv", "optional": true},
+        {"name": "sink_token", "optional": true}
       ],
       "results": [
         {"name": "dq", "optional": false},
         {"name": "dk", "optional": false},
         {"name": "dv", "optional": false},
-        {"name": "dbias", "optional": true}
+        {"name": "dbias", "optional": true},
+        {"name": "dsink_token", "optional": true},
+        {"name": "rng_dump", "optional": true}
       ]
     }
   }

@@ -53,6 +53,8 @@ Tests:
   batch_count_A: [1]
   batch_count_B: [7]
   batch_count_C: [7]
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_quick
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_transpose]
@@ -73,6 +75,8 @@ Tests:
   batch_count_A: [1]
   batch_count_B: [7]
   batch_count_C: [7]
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_quick
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_none, rocsparse_operation_transpose]
@@ -93,6 +97,8 @@ Tests:
   batch_count_A: [8]
   batch_count_B: [8]
   batch_count_C: [8]
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_quick
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_transpose]
@@ -113,6 +119,8 @@ Tests:
   batch_count_A: [9]
   batch_count_B: [1]
   batch_count_C: [9]
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_quick
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_none, rocsparse_operation_transpose]
@@ -136,6 +144,8 @@ Tests:
   batch_count_A: [1]
   batch_count_B: [10]
   batch_count_C: [10]
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_quick
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_none]
@@ -164,6 +174,8 @@ Tests:
   batch_count_A: [2]
   batch_count_B: [2]
   batch_count_C: [2]
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_quick
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_transpose]
@@ -184,6 +196,8 @@ Tests:
   batch_count_A: [2]
   batch_count_B: [1]
   batch_count_C: [2]
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_quick
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_none]
@@ -211,6 +225,8 @@ Tests:
   batch_count_A: [13]
   batch_count_B: [13]
   batch_count_C: [13]
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_checkin
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_transpose]
@@ -238,6 +254,8 @@ Tests:
   batch_count_A: [1]
   batch_count_B: [3]
   batch_count_C: [3]
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_checkin
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_transpose]
@@ -259,6 +277,8 @@ Tests:
   batch_count_A: [12]
   batch_count_B: [12]
   batch_count_C: [12]
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_checkin
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_transpose]
@@ -280,6 +300,8 @@ Tests:
   batch_count_A: [5]
   batch_count_B: [1]
   batch_count_C: [5]
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_checkin
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_none]
@@ -301,6 +323,8 @@ Tests:
   batch_count_A: [4]
   batch_count_B: [1]
   batch_count_C: [4]
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_quick
   transA: [rocsparse_operation_none, rocsparse_operation_transpose]
   transB: [rocsparse_operation_none, rocsparse_operation_transpose]
@@ -326,6 +350,8 @@ Tests:
   batch_count_A: [13]
   batch_count_B: [1]
   batch_count_C: [13]
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_quick
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_none, rocsparse_operation_transpose]
@@ -347,6 +373,8 @@ Tests:
   batch_count_A: [1]
   batch_count_B: [3]
   batch_count_C: [3]
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_quick
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_none, rocsparse_operation_transpose]
@@ -368,6 +396,8 @@ Tests:
   batch_count_A: [12]
   batch_count_B: [12]
   batch_count_C: [12]
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_quick
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_none, rocsparse_operation_transpose]
@@ -390,6 +420,8 @@ Tests:
   batch_count_A: [1]
   batch_count_B: [23]
   batch_count_C: [23]
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_nightly
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_none]
@@ -410,6 +442,8 @@ Tests:
   batch_count_A: [4]
   batch_count_B: [1]
   batch_count_C: [4]
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_nightly
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_transpose]
@@ -431,6 +465,8 @@ Tests:
   batch_count_A: [2]
   batch_count_B: [2]
   batch_count_C: [2]
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_nightly
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_none]
@@ -452,6 +488,8 @@ Tests:
   batch_count_A: [7]
   batch_count_B: [1]
   batch_count_C: [7]
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_nightly
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_transpose]
@@ -473,6 +511,8 @@ Tests:
   batch_count_A: [1]
   batch_count_B: [6]
   batch_count_C: [6]
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_quick
   transA: [rocsparse_operation_none, rocsparse_operation_transpose]
   transB: [rocsparse_operation_none, rocsparse_operation_transpose]
@@ -497,6 +537,8 @@ Tests:
   batch_count_A: [10]
   batch_count_B: [1]
   batch_count_C: [10]
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_nightly
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_transpose]
@@ -544,6 +586,8 @@ Tests:
   batch_count_A: [1]
   batch_count_B: [65537]
   batch_count_C: [65537]
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_stress
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_none]

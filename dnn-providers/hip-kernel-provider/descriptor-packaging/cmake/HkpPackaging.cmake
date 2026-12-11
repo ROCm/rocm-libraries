@@ -1532,17 +1532,19 @@ function(_hkp_disabled_families out_var)
 endfunction()
 
 # ---------------------------------------------------------------------------
-# _hkp_root_probe(<out_shipped> <out_offered> <out_ok> <root> <arches>
+# _hkp_root_probe(<out_shipped> <out_offered> <out_offered_by_arch> <out_ok> <root> <arches>
 #                 <exclude_folders> <disabled_kinds>)
 #   What a pack of <root> would ship, asked of the packer: its own load_flat_input(),
-#   shipped_engines() and offered_engines(), with the same excluded folders, disabled
-#   kinds (bare kind names) and op-schema registry (_hkp_op_schema_registry_env) the pack
-#   step gets, run under the base interpreter.
+#   shipped_engines(), offered_engines() and offered_engines_by_arch(), with the same
+#   excluded folders, disabled kinds (bare kind names) and op-schema registry
+#   (_hkp_op_schema_registry_env) the pack step gets, run under the base interpreter.
 #
 #   <out_ok> is TRUE when the packer answered. Then <out_shipped> is JSON
 #   {"<arch>": ["<engine name>", ...]}, where every arch mapping to an empty list is a
-#   root with nothing to pack, and <out_offered> is the CMake list of engine names the
-#   root carries for any arch at all, independent of <arches>.
+#   root with nothing to pack; <out_offered> is the CMake list of engine names the root
+#   carries for any arch at all; and <out_offered_by_arch> is JSON like <out_shipped> for
+#   every arch the root's descriptors or the generic-targets table name. The last two are
+#   independent of <arches>.
 #
 #   Asked of the packer rather than mirrored here: what survives turns on the KDP arch
 #   list, each UKD's own arch list, standalone-UKD resolution and the filters, and
@@ -1561,10 +1563,11 @@ endfunction()
 #   the op-schema registry, since the answer depends on their contents.
 # ---------------------------------------------------------------------------
 # cmake-lint: disable=R0913
-function(_hkp_root_probe out_shipped out_offered out_ok root arches exclude_folders
-         disabled_kinds)
+function(_hkp_root_probe out_shipped out_offered out_offered_by_arch out_ok root arches
+         exclude_folders disabled_kinds)
     set(${out_shipped} "" PARENT_SCOPE)
     set(${out_offered} "" PARENT_SCOPE)
+    set(${out_offered_by_arch} "{}" PARENT_SCOPE)
     set(${out_ok} FALSE PARENT_SCOPE)
 
     file(GLOB_RECURSE _descriptors CONFIGURE_DEPENDS "${root}/*.json")
@@ -1583,7 +1586,7 @@ function(_hkp_root_probe out_shipped out_offered out_ok root arches exclude_fold
 from hkp_pack.descriptors import load_flat_input
 from hkp_pack.errors import HkpPackError, OpSchemaRegistryError
 from hkp_pack.generic_targets import GenericTargets
-from hkp_pack.pipeline import offered_engines, shipped_engines
+from hkp_pack.pipeline import offered_engines, offered_engines_by_arch, shipped_engines
 lists = {k: tuple(v for v in rest.split(',') if v)
          for k, _, rest in (a.partition('=') for a in sys.argv[3:])}
 try:
@@ -1592,7 +1595,8 @@ try:
                            exclude_folders=lists['folders'],
                            disabled_kinds=lists['kinds'])
     print(json.dumps({'shipped': shipped_engines(flat, lists['arches']),
-                      'offered': offered_engines(flat)}))
+                      'offered': offered_engines(flat),
+                      'offered_by_arch': offered_engines_by_arch(flat)}))
 except OpSchemaRegistryError as exc:
     print(exc, file=sys.stderr)
     sys.exit(4)
@@ -1640,6 +1644,7 @@ except HkpPackError as exc:
     endif()
 
     string(JSON _shipped GET "${_out}" shipped)
+    string(JSON _offered_by_arch GET "${_out}" offered_by_arch)
     set(_offered "")
     string(JSON _count LENGTH "${_out}" offered)
     if(_count GREATER 0)
@@ -1653,6 +1658,7 @@ except HkpPackError as exc:
     set(${out_ok} TRUE PARENT_SCOPE)
     set(${out_shipped} "${_shipped}" PARENT_SCOPE)
     set(${out_offered} "${_offered}" PARENT_SCOPE)
+    set(${out_offered_by_arch} "${_offered_by_arch}" PARENT_SCOPE)
 endfunction()
 
 # ---------------------------------------------------------------------------
@@ -1726,6 +1732,93 @@ endfunction()
 function(hkp_product_ships_engine_for_arch out_var engine arch)
     _hkp_root_ships_engine_for_arch(_ships product "${engine}" "${arch}")
     set(${out_var} "${_ships}" PARENT_SCOPE)
+endfunction()
+
+# ---------------------------------------------------------------------------
+# hkp_product_shard_arches(<out>)
+#   The architectures the `product` pack target is wired for that it stages a shard for,
+#   in wiring order: those whose shard ships at least one engine. The packer stages no
+#   directory for an architecture no enabled engine ships for, so a census reading whatever
+#   the shard holds, rather than one bundle's inventory, registers at these: an entry for
+#   any other architecture fails its preflight before a case runs. Empty when `product` is
+#   not wired.
+#
+#   Arch-aware like hkp_product_ships_engine_for_arch(), and like it a probe that could not
+#   answer reads as HIPKERNELPROVIDER_ENABLE_ROCKE, here for every wired architecture.
+# ---------------------------------------------------------------------------
+function(hkp_product_shard_arches out_var)
+    set(${out_var} "" PARENT_SCOPE)
+
+    get_property(_labels GLOBAL PROPERTY HKP_PACK_LABELS)
+    if(NOT "product" IN_LIST _labels)
+        return()
+    endif()
+
+    get_property(_wired GLOBAL PROPERTY HKP_PACK_ARCHES_product)
+    get_property(_probe_ok GLOBAL PROPERTY HKP_PACK_PROBE_OK_product)
+    if(NOT _probe_ok)
+        if(HIPKERNELPROVIDER_ENABLE_ROCKE)
+            set(${out_var} "${_wired}" PARENT_SCOPE)
+        endif()
+        return()
+    endif()
+
+    get_property(_shipped GLOBAL PROPERTY HKP_PACK_SHIPPED_ENGINES_product)
+    set(_arches "")
+    foreach(_arch IN LISTS _wired)
+        _hkp_shipped_engines_for_arch(_engines "${_shipped}" "${_arch}")
+        if(_engines)
+            list(APPEND _arches "${_arch}")
+        endif()
+    endforeach()
+    set(${out_var} "${_arches}" PARENT_SCOPE)
+endfunction()
+
+# ---------------------------------------------------------------------------
+# hkp_product_engines_by_arch(<out_known> <out_pairs>)
+#   What a `product` shard of each architecture carries, from the packer's own answer:
+#   <out_pairs> is a list of `<arch>=<engine name>` for every architecture the product
+#   root's descriptors or the generic-targets table name (offered_engines_by_arch()), in
+#   architecture order. <out_known> is TRUE when that answer exists, FALSE when `product`
+#   is neither wired nor recorded dormant, was never probed, or its probe could not
+#   answer; <out_pairs> is then empty.
+#
+#   Arch-agnostic like hkp_product_offers_engine(): it never reads GPU_TARGETS, so a host
+#   or test binary that compiles it in is the same for every target (TheRock packages the
+#   census binary as target-neutral). For an architecture this build packs, the entry
+#   equals what its shard ships. A census holding an engine to being in its shard reads
+#   this rather than mirroring the packer's filters.
+# ---------------------------------------------------------------------------
+function(hkp_product_engines_by_arch out_known out_pairs)
+    set(${out_known} FALSE PARENT_SCOPE)
+    set(${out_pairs} "" PARENT_SCOPE)
+
+    get_property(_labels GLOBAL PROPERTY HKP_PACK_LABELS)
+    get_property(_dormant GLOBAL PROPERTY HKP_PACK_DORMANT_LABELS)
+    if(NOT "product" IN_LIST _labels AND NOT "product" IN_LIST _dormant)
+        return()
+    endif()
+    get_property(_probe_ok GLOBAL PROPERTY HKP_PACK_PROBE_OK_product)
+    if(NOT _probe_ok)
+        return()
+    endif()
+
+    get_property(_by_arch GLOBAL PROPERTY HKP_PACK_OFFERED_BY_ARCH_product)
+    set(_pairs "")
+    string(JSON _count ERROR_VARIABLE _err LENGTH "${_by_arch}")
+    if(NOT _err AND _count GREATER 0)
+        math(EXPR _last "${_count} - 1")
+        # cmake-lint: disable=E1120
+        foreach(_i RANGE ${_last})
+            string(JSON _arch MEMBER "${_by_arch}" ${_i})
+            _hkp_shipped_engines_for_arch(_engines "${_by_arch}" "${_arch}")
+            foreach(_engine IN LISTS _engines)
+                list(APPEND _pairs "${_arch}=${_engine}")
+            endforeach()
+        endforeach()
+    endif()
+    set(${out_known} TRUE PARENT_SCOPE)
+    set(${out_pairs} "${_pairs}" PARENT_SCOPE)
 endfunction()
 
 # ---------------------------------------------------------------------------
@@ -2018,9 +2111,10 @@ endfunction()
 #   hkp_wire_pack_target(), so a ROCKE_* keyword on a dormant root is not diagnosed.
 #
 #   Every probed root, wired or dormant, sets the global properties
-#   HKP_PACK_PROBE_OK_<NAME> and HKP_PACK_OFFERED_ENGINES_<NAME>; a wired root also sets
-#   HKP_PACK_SHIPPED_ENGINES_<NAME>. A root with an empty SOURCE_ROOT is never probed and
-#   leaves HKP_PACK_PROBE_OK_<NAME> unset.
+#   HKP_PACK_PROBE_OK_<NAME>, HKP_PACK_OFFERED_ENGINES_<NAME> and
+#   HKP_PACK_OFFERED_BY_ARCH_<NAME>; a wired root also sets HKP_PACK_SHIPPED_ENGINES_<NAME>.
+#   A root with an empty SOURCE_ROOT is never probed and leaves HKP_PACK_PROBE_OK_<NAME>
+#   unset.
 #
 #   Forwards each parsed keyword to hkp_wire_pack_target() by naming it again, never
 #   through ${ARGN} or ${ARGV}: ARCHES is a one-value keyword whose list value would be
@@ -2041,10 +2135,11 @@ function(_hkp_wire_root)
         set(_reason "empty-root")
     else()
         _hkp_disabled_kind_names(_kinds "${W_ENABLE_ROCKE}")
-        _hkp_root_probe(_shipped _offered _probe_ok "${W_SOURCE_ROOT}" "${W_ARCHES}"
-                        "${W_EXCLUDE_FOLDERS}" "${_kinds}")
+        _hkp_root_probe(_shipped _offered _offered_by_arch _probe_ok "${W_SOURCE_ROOT}"
+                        "${W_ARCHES}" "${W_EXCLUDE_FOLDERS}" "${_kinds}")
         set_property(GLOBAL PROPERTY HKP_PACK_PROBE_OK_${W_NAME} "${_probe_ok}")
         set_property(GLOBAL PROPERTY HKP_PACK_OFFERED_ENGINES_${W_NAME} "${_offered}")
+        set_property(GLOBAL PROPERTY HKP_PACK_OFFERED_BY_ARCH_${W_NAME} "${_offered_by_arch}")
         _hkp_dormant_reason(_reason "${W_SOURCE_ROOT}" "${_shipped}" "${W_ARCHES}")
     endif()
 
@@ -2346,8 +2441,8 @@ endfunction()
 #   whose cascade runs each test once per tier with no overlap. Configuration
 #   fails when Python3_EXECUTABLE cannot import pytest, the module the suite
 #   itself imports, so a missing one fails configure with a remedy instead of
-#   failing a registered test at run time. jsonschema is not required: the one
-#   test that uses it skips without it.
+#   failing a registered test at run time. jsonschema is not required: schema tests that
+#   use jsonschema skip without it.
 #
 #   The HIP compiler is a requirement of the whole ingestor, so the
 #   compiler-dependent tests are hard-gated: their fixture fails on a missing

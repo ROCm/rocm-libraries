@@ -354,22 +354,26 @@ def test_the_root_probe_answers_under_a_base_interpreter_without_pip(
     the packer's own selection under the pip-less interpreter, through a path with
     spaces, with the build's filters. The fixture's rocKE kernel is scoped to
     gfx950, so only an unfiltered gfx950 ships its engine, while the offered list
-    names it whatever arches the build packs; a probe that could not run would
-    print no JSON at all."""
+    and the per-arch offer name it for gfx950 whatever arches the build packs; a
+    probe that could not run would print no JSON at all."""
     shutil.copytree(rocke_fixture, consumer.source / "authored" / "rocKE" / "attention")
     kinds = "rocke" if enable_rocke == "OFF" else ""
     consumer._write(
-        f"""_hkp_root_probe(_shipped _offered _ok "${{CMAKE_CURRENT_SOURCE_DIR}}/authored"
-    "gfx950;gfx942" "{folders}" "{kinds}")
+        f"""_hkp_root_probe(_shipped _offered _by_arch _ok
+    "${{CMAKE_CURRENT_SOURCE_DIR}}/authored" "gfx942" "{folders}" "{kinds}")
 {_report("ok", "${_ok}")}
 {_report("shipped", "${_shipped}")}
 {_report("offered", "${_offered}")}
+{_report("by_arch", "${_by_arch}")}
 """
     )
     output = consumer.configure()
     assert _reported(output, "ok") == "TRUE"
-    assert json.loads(_reported(output, "shipped")) == expected
+    assert json.loads(_reported(output, "shipped")) == {"gfx942": expected["gfx942"]}
     assert _reported(output, "offered") == ";".join(offered)
+    by_arch = json.loads(_reported(output, "by_arch"))
+    # An arch nothing under the filtered root names is absent: nothing ships for it.
+    assert {a: by_arch.get(a, []) for a in expected} == expected
 
 
 def _report(key, value):
@@ -479,6 +483,100 @@ get_property(_reason GLOBAL PROPERTY HKP_OP_SCHEMA_REGISTRY_UNAVAILABLE)
         else:
             assert Path(_reported(output, "registry")) == user
             assert _reported(output, "reason") == ""
+
+
+def test_flatbuffers_sdk_registry_survives_split_prefix_dependencies(consumer):
+    """In a split-prefix install, `find_dependency()` calls inside
+    `hipdnn_flatbuffers_sdkConfig.cmake` run another `@PACKAGE_INIT@` and
+    overwrite `PACKAGE_PREFIX_DIR`. `HIPDNN_FLATBUFFERS_SDK_OP_SCHEMA_REGISTRY`
+    must still resolve under `hipdnn_flatbuffers_sdk`'s own prefix."""
+    repo_root = PKG.parents[2]
+    fbs_cmake = repo_root / "projects" / "hipdnn" / "flatbuffers_sdk" / "cmake"
+    prefix_a = consumer.root / "prefix_a"
+    prefix_b = consumer.root / "prefix_b"
+
+    fbs_pkg_dir = prefix_a / "lib" / "cmake" / "hipdnn_flatbuffers_sdk"
+    data_pkg_dir = prefix_b / "lib" / "cmake" / "hipdnn_data_sdk"
+    fb_pkg_dir = prefix_b / "lib" / "cmake" / "flatbuffers"
+    for directory in (
+        fbs_pkg_dir,
+        data_pkg_dir,
+        fb_pkg_dir,
+        prefix_a / "share" / "hipdnn_flatbuffers_sdk",
+        prefix_b / "share" / "hipdnn_flatbuffers_sdk",
+    ):
+        directory.mkdir(parents=True, exist_ok=True)
+
+    reg_a = prefix_a / "share" / "hipdnn_flatbuffers_sdk" / "op_schema_registry.json"
+    reg_b = prefix_b / "share" / "hipdnn_flatbuffers_sdk" / "op_schema_registry.json"
+    reg_a.write_text('{"ops": {}}', encoding="utf-8")
+    reg_b.write_text('{"ops": {}}', encoding="utf-8")
+
+    shutil.copy2(
+        fbs_cmake / "hipdnn_flatbuffers_version_check.cmake",
+        fbs_pkg_dir / "hipdnn_flatbuffers_version_check.cmake",
+    )
+    (fbs_pkg_dir / "hipdnn_flatbuffers_sdkTargets.cmake").write_text(
+        "add_library(hipdnn_flatbuffers_sdk INTERFACE IMPORTED)\n", encoding="utf-8"
+    )
+    (fb_pkg_dir / "flatbuffersConfig.cmake").write_text(
+        'set(flatbuffers_VERSION "25.9.23")\n'
+        "if(NOT TARGET flatbuffers::flatbuffers)\n"
+        "    add_library(flatbuffers::flatbuffers INTERFACE IMPORTED)\n"
+        "endif()\n",
+        encoding="utf-8",
+    )
+    data_cfg_in = consumer.root / "hipdnn_data_sdkConfig.cmake.in"
+    data_cfg_in.write_text(
+        "@PACKAGE_INIT@\n"
+        "if(NOT TARGET hipdnn_data_sdk)\n"
+        "    add_library(hipdnn_data_sdk INTERFACE IMPORTED)\n"
+        "endif()\n",
+        encoding="utf-8",
+    )
+
+    stage_script = consumer.root / "stage_packages.cmake"
+    stage_script.write_text(
+        f"""include(CMakePackageConfigHelpers)
+set(HIPDNN_FLATBUFFERS_SDK_SHIPS_OP_SCHEMA_REGISTRY ON)
+set(HIP_DNN_FLATBUFFERS_SDK_INSTALL_DATA_DIR "share/hipdnn_flatbuffers_sdk")
+set(HIPDNN_FLATBUFFERS_SDK_SKIP_JSON_LIB ON)
+set(HIPDNN_FLATBUFFERS_VERSION "25.9.23")
+set(HIPDNN_FLATBUFFERS_SDK_DATA_SDK_MIN_VERSION "0.2.0")
+configure_package_config_file(
+    "{(fbs_cmake / 'hipdnn_flatbuffers_sdkConfig.cmake.in').as_posix()}"
+    "{(fbs_pkg_dir / 'hipdnn_flatbuffers_sdkConfig.cmake').as_posix()}"
+    INSTALL_DESTINATION "lib/cmake/hipdnn_flatbuffers_sdk"
+    PATH_VARS HIP_DNN_FLATBUFFERS_SDK_INSTALL_DATA_DIR
+)
+configure_package_config_file(
+    "{data_cfg_in.as_posix()}"
+    "{(data_pkg_dir / 'hipdnn_data_sdkConfig.cmake').as_posix()}"
+    INSTALL_DESTINATION "lib/cmake/hipdnn_data_sdk"
+)
+write_basic_package_version_file(
+    "{(data_pkg_dir / 'hipdnn_data_sdkConfigVersion.cmake').as_posix()}"
+    VERSION "0.2.1"
+    COMPATIBILITY SameMajorVersion
+    ARCH_INDEPENDENT
+)
+""",
+        encoding="utf-8",
+    )
+    consumer.run(consumer.cmake, "-P", stage_script)
+
+    consumer._write(
+        f"""find_package(hipdnn_flatbuffers_sdk CONFIG REQUIRED)
+_hkp_resolve_op_schema_registry()
+{_report("sdk_registry", "${HIPDNN_FLATBUFFERS_SDK_OP_SCHEMA_REGISTRY}")}
+{_report("hkp_registry", "${HIPKERNELPROVIDER_OP_SCHEMA_REGISTRY}")}
+"""
+    )
+    output = consumer.configure(
+        f"-DCMAKE_PREFIX_PATH={prefix_a.as_posix()};{prefix_b.as_posix()}"
+    )
+    assert Path(_reported(output, "sdk_registry")).resolve() == reg_a.resolve()
+    assert Path(_reported(output, "hkp_registry")).resolve() == reg_a.resolve()
 
 
 @pytest.mark.parametrize(
@@ -601,6 +699,79 @@ endif()
     assert evaluate({"gfx950": ["x:Other"]}, "TRUE") == "FALSE"
     assert evaluate({"gfx950": ["hipkernel:Gfx950AttentionDense"]}, "TRUE") == "TRUE"
     assert evaluate({}, "FALSE") == ("TRUE" if enable_rocke == "ON" else "FALSE")
+
+
+@pytest.mark.parametrize("enable_rocke", ["ON", "OFF"])
+def test_the_product_shard_arches_are_the_wired_ones_the_pack_ships_an_engine_for(
+    consumer, enable_rocke
+):
+    """The product pack is wired for gfx1201, gfx1100 and gfx1030 but ships no engine for
+    gfx1030, so gfx1030 gets no shard and only the other two are answered, in wiring order.
+    A probe that could not answer reads as HIPKERNELPROVIDER_ENABLE_ROCKE for every wired
+    architecture, and an unwired product root answers none."""
+
+    def answer(shipped, probe_ok, labels="product"):
+        return f"""set(HIPKERNELPROVIDER_ENABLE_ROCKE {enable_rocke})
+set_property(GLOBAL PROPERTY HKP_PACK_LABELS {labels})
+set_property(GLOBAL PROPERTY HKP_PACK_ARCHES_product "gfx1201;gfx1100;gfx1030")
+set_property(GLOBAL PROPERTY HKP_PACK_PROBE_OK_product {probe_ok})
+set_property(GLOBAL PROPERTY HKP_PACK_SHIPPED_ENGINES_product
+    "{_cmake_string(json.dumps(shipped))}")
+hkp_product_shard_arches(_arches)
+{_report("arches", "${_arches}")}
+"""
+
+    def evaluate(shipped, probe_ok, labels="product"):
+        consumer._write(answer(shipped, probe_ok, labels))
+        return _reported(consumer.configure(), "arches")
+
+    shipped = {"gfx1201": ["x:A"], "gfx1100": ["x:A", "x:B"], "gfx1030": []}
+    assert evaluate(shipped, "TRUE") == "gfx1201;gfx1100"
+    assert evaluate({"gfx1030": []}, "TRUE") == ""
+    assert evaluate({}, "FALSE") == (
+        "gfx1201;gfx1100;gfx1030" if enable_rocke == "ON" else ""
+    )
+    assert evaluate(shipped, "TRUE", labels="other") == ""
+
+
+def test_the_product_engines_by_arch_ignore_the_wired_arches(consumer):
+    """The census binary compiles this answer in, and TheRock packages that binary as
+    target-neutral, so it is the packer's per-arch offer in its own order whatever
+    architectures `product` is wired for, also for a dormant `product`, and unknown (no
+    pairs) when the probe could not answer or `product` was never wired, never a guess.
+    """
+
+    def evaluate(
+        by_arch, probe_ok, wired="gfx1201;gfx1100", labels="product", dormant="none"
+    ):
+        consumer._write(
+            f"""set_property(GLOBAL PROPERTY HKP_PACK_LABELS {labels})
+set_property(GLOBAL PROPERTY HKP_PACK_DORMANT_LABELS {dormant})
+set_property(GLOBAL PROPERTY HKP_PACK_ARCHES_product "{wired}")
+set_property(GLOBAL PROPERTY HKP_PACK_PROBE_OK_product {probe_ok})
+set_property(GLOBAL PROPERTY HKP_PACK_SHIPPED_ENGINES_product "{{}}")
+set_property(GLOBAL PROPERTY HKP_PACK_OFFERED_BY_ARCH_product
+    "{_cmake_string(json.dumps(by_arch))}")
+hkp_product_engines_by_arch(_known _pairs)
+if(_known)
+    set(_known TRUE)
+else()
+    set(_known FALSE)
+endif()
+{_report("known", "${_known}")}
+{_report("pairs", "${_pairs}")}
+"""
+        )
+        output = consumer.configure()
+        return _reported(output, "known"), _reported(output, "pairs")
+
+    by_arch = {"gfx1030": [], "gfx1100": ["x:A", "x:B"], "gfx1201": ["x:A"]}
+    pairs = ("TRUE", "gfx1100=x:A;gfx1100=x:B;gfx1201=x:A")
+    assert evaluate(by_arch, "TRUE") == pairs
+    assert evaluate(by_arch, "TRUE", wired="gfx1030") == pairs
+    assert evaluate(by_arch, "FALSE") == ("FALSE", "")
+    assert evaluate(by_arch, "TRUE", labels="other") == ("FALSE", "")
+    assert evaluate(by_arch, "TRUE", labels="other", dormant="product") == pairs
 
 
 def test_a_probe_failure_prints_the_packers_reason_and_wires_the_root(consumer):
@@ -744,7 +915,7 @@ def _write_registry(path, ops):
 
 
 def _probe_authored_root():
-    return f"""_hkp_root_probe(_shipped _offered _ok
+    return f"""_hkp_root_probe(_shipped _offered _by_arch _ok
     "${{CMAKE_CURRENT_SOURCE_DIR}}/authored" "gfx942" "" "")
 {_report("ok", "${_ok}")}
 {_report("shipped", "${_shipped}")}
@@ -764,9 +935,9 @@ _NO_REGISTRY_REASON = (
 def test_a_hipdnn_without_a_registry_fails_configure_only_for_a_nodes_root(
     consumer, empty_arch_fixture
 ):
-    """An installed hipDNN built without the kernel ingestor ships no registry. A
-    root whose UED is `native` never reads one, so configure goes on; a root with
-    a `nodes` pattern cannot be packed, and configure says why."""
+    """Direct resolver and root-probe test without a registry: a native-only
+    root never reads the op-schema registry, so the probe succeeds, while a
+    root with a `nodes` pattern fails configure with the unavailability reason."""
     authored = consumer.source / "authored"
     _graph_match_root(
         empty_arch_fixture, authored, {"native": "hipkernel.pointwise.graph_match"}

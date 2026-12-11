@@ -51,7 +51,7 @@
         2,
       ]),
     ]),
-    'len': 746550,
+    'len': 54,
     'starts_with_empty_and_minus_one': list([
       list([
       ]),
@@ -63,12 +63,7 @@
       list([
         16,
         16,
-        128,
-        1,
-        1,
-        32,
-        32,
-        4,
+        64,
         1,
       ]),
       list([
@@ -76,22 +71,12 @@
         16,
         128,
         1,
-        1,
-        32,
-        32,
-        4,
-        2,
       ]),
       list([
-        16,
+        32,
         16,
         128,
         1,
-        1,
-        32,
-        32,
-        4,
-        4,
       ]),
     ]),
   })
@@ -789,44 +774,6 @@
       ]),
       'len': 2,
     }),
-    '_format9': dict({
-      'head': list([
-        list([
-          32,
-          32,
-          16,
-          1,
-          1,
-          1,
-          1,
-          1,
-          1,
-        ]),
-        list([
-          32,
-          32,
-          16,
-          1,
-          1,
-          1,
-          1,
-          1,
-          2,
-        ]),
-        list([
-          32,
-          32,
-          16,
-          1,
-          1,
-          1,
-          1,
-          1,
-          4,
-        ]),
-      ]),
-      'len': 571392,
-    }),
   })
 # ---
 # name: test_make_valid_smfma
@@ -1199,44 +1146,6 @@
       ]),
       'len': 4,
     }),
-    '_format9': dict({
-      'head': list([
-        list([
-          32,
-          32,
-          16,
-          1,
-          1,
-          1,
-          1,
-          1,
-          1,
-        ]),
-        list([
-          32,
-          32,
-          16,
-          1,
-          1,
-          1,
-          1,
-          1,
-          2,
-        ]),
-        list([
-          32,
-          32,
-          16,
-          1,
-          1,
-          1,
-          1,
-          1,
-          4,
-        ]),
-      ]),
-      'len': 175104,
-    }),
   })
 # ---
 # name: test_make_valid_swmmac
@@ -1444,6 +1353,7 @@
     'MIArchVgpr',
     'MXLoadInst',
     'MXScaleFormat',
+    'MXScaleVgprInterleaveExtraVgpr',
     'MacroTile',
     'MagicDivAlg',
     'MatrixInstruction',
@@ -1555,7 +1465,6 @@
     'WaveSeparateGlobalReadA',
     'WaveSeparateGlobalReadB',
     'WaveSplitK',
-    'WaveTileContiguousA',
     'WavefrontSize',
     'WorkAssignment',
     'WorkGroup',
@@ -2033,7 +1942,7 @@
           patch=0,
         ),
       ]),
-      'len': 25,
+      'len': 26,
       'type': 'list',
     }),
     'InitCIterWmma': dict({
@@ -2256,6 +2165,14 @@
       'len': 5,
       'type': 'list',
     }),
+    'MXScaleVgprInterleaveExtraVgpr': dict({
+      'head': list([
+        False,
+        True,
+      ]),
+      'len': 2,
+      'type': 'list',
+    }),
     'MacroTile': dict({
       'head': list([
         list([
@@ -2387,11 +2304,11 @@
     }),
     'NonTemporalGate': dict({
       'head': list([
+        -1,
         0,
         1,
-        2,
       ]),
-      'len': 8,
+      'len': 9,
       'type': 'list',
     }),
     'NonTemporalMXSA': dict({
@@ -2653,8 +2570,9 @@
       'head': list([
         0,
         1,
+        2,
       ]),
-      'len': 2,
+      'len': 3,
       'type': 'list',
     }),
     'SFCWGM': dict({
@@ -3202,14 +3120,6 @@
       'type': 'list',
     }),
     'WaveSplitK': dict({
-      'head': list([
-        False,
-        True,
-      ]),
-      'len': 2,
-      'type': 'list',
-    }),
-    'WaveTileContiguousA': dict({
       'head': list([
         False,
         True,

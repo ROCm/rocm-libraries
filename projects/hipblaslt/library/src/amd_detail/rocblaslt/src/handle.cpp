@@ -77,7 +77,8 @@ _rocblaslt_handle::_rocblaslt_handle()
     rocroller_create_handle(&rocroller_handle);
 #endif
     const char* rocRollerEnvVal = std::getenv("HIPBLASLT_USE_ROCROLLER");
-    if((std::string(properties.gcnArchName).find("gfx1250") != std::string::npos))
+    // rocRoller is not used on gfx1250 or gfx1251, regardless of HIPBLASLT_USE_ROCROLLER.
+    if(arch.find("gfx1250") != std::string::npos || arch.find("gfx1251") != std::string::npos)
     {
         useRocRoller = 0;
     }

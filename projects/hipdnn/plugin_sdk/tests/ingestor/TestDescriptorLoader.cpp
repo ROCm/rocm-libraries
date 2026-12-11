@@ -426,9 +426,11 @@ nlohmann::json provenanceOf(Documents& documents)
             matchers.push_back(dependency(document.body));
         }
     }
-    return {{"ued", dependency(documentOfType(documents, ".ued.json"))},
-            {"kmd", dependency(documentOfType(documents, ".kmd.json"))},
-            {"umd", std::move(matchers)}};
+    return {
+        {"ued", dependency(documentOfType(documents, ".ued.json"))},
+        {"kmd", dependency(documentOfType(documents, ".kmd.json"))},
+        {"umd", std::move(matchers)},
+        {"feature_semantics_revision", hipdnn_plugin_sdk::heuristics::FEATURE_SEMANTICS_REVISION}};
 }
 
 int64_t firstBlockSize(const DescriptorSet& set, const std::string& arch = "gfx942")
@@ -504,7 +506,10 @@ nlohmann::json declaredL1Document(const std::string& id,
             {"features_hash", hipdnn_plugin_sdk::uhd::FeatureExtractor::computeHash(signature)},
             {"objective", objectiveFor(metric)},
             {"score", {{"metric", metric}, {"calibrated", true}, {"transform", "log1p"}}},
-            {"trained_against", {{"selector_revision", selectorRevision}}}};
+            {"trained_against",
+             {{"selector_revision", selectorRevision},
+              {"feature_semantics_revision",
+               hipdnn_plugin_sdk::heuristics::FEATURE_SEMANTICS_REVISION}}}};
 }
 
 /// An opaque engine's compiled-in declaration. A repeated arch lists a second id, one per
@@ -2814,7 +2819,8 @@ TEST(TestDescriptorLoader, LoadsAnEngineWhoseGraphMatchIsADeclarativePattern)
     ASSERT_NE(pattern, nullptr);
     EXPECT_TRUE(sets.front().set.engine.graphMatchNativeSymbol.empty());
     EXPECT_EQ(pattern->nodeCount(), 1u);
-    EXPECT_EQ(pattern->rootOpcodes(), std::vector<std::string>{"pointwise"});
+    EXPECT_EQ(detail::CompiledGraphPatternAccess::rootOpcodes(*pattern),
+              std::vector<std::string>{"pointwise"});
 
     ASSERT_NE(sets.front().stateManager, nullptr);
     const auto& served = sets.front().stateManager->sharedState()->graphMatch();
@@ -3883,6 +3889,10 @@ TEST(TestDescriptorLoader, DeclaredEnginePredictionTrainedOnOtherFeatureSemantic
         {
             document["trained_against"]["feature_semantics_revision"] = *revision;
         }
+        else
+        {
+            document["trained_against"].erase("feature_semantics_revision");
+        }
         return document;
     };
     const auto currentId = testUuid('f', '1');
@@ -3938,6 +3948,10 @@ Documents featureSemanticsDocuments(const std::string& engineName, std::optional
     if(revision.has_value())
     {
         provenance["feature_semantics_revision"] = *revision;
+    }
+    else
+    {
+        provenance.erase("feature_semantics_revision");
     }
     auto& ranker = documentOfType(documents, ".uhd.json");
     ranker["adapter"] = "tree_data";
@@ -7907,8 +7921,10 @@ nlohmann::json trainedAgainstWithoutKmd(Documents& documents)
             matchers.push_back(dependencyOf(document.body));
         }
     }
-    return nlohmann::json{{"ued", dependencyOf(documentOfType(documents, ".ued.json"))},
-                          {"umd", matchers}};
+    return nlohmann::json{
+        {"ued", dependencyOf(documentOfType(documents, ".ued.json"))},
+        {"umd", matchers},
+        {"feature_semantics_revision", hipdnn_plugin_sdk::heuristics::FEATURE_SEMANTICS_REVISION}};
 }
 
 nlohmann::json kmdsOf(Documents& documents, const std::vector<std::pair<std::string, int>>& slots)
@@ -8716,10 +8732,44 @@ void buildNestedLevels(const std::filesystem::path& root)
     }
 }
 
-/// Runs in the death-test child. Lowers the descriptor limit to the handles open now plus
-/// 30, walks @p root, and exits 0 only if every level's file was found: 1 when some were
-/// found but not all of them, 2 when the walk stopped short of WALK_DEPTH files.
-[[noreturn]] void walkWithTightHandleLimit(const std::filesystem::path& root)
+/// Lowers the soft RLIMIT_NOFILE to @p softLimit, keeping the hard limit so the soft limit can
+/// be raised again, and restores the original limit on scope exit.
+class ScopedSoftDescriptorLimit
+{
+    rlimit _original{};
+    bool _lowered = false;
+
+public:
+    explicit ScopedSoftDescriptorLimit(rlim_t softLimit)
+    {
+        if(getrlimit(RLIMIT_NOFILE, &_original) != 0)
+        {
+            return;
+        }
+        const rlimit limit{softLimit, _original.rlim_max};
+        _lowered = setrlimit(RLIMIT_NOFILE, &limit) == 0;
+    }
+    ~ScopedSoftDescriptorLimit()
+    {
+        if(_lowered)
+        {
+            setrlimit(RLIMIT_NOFILE, &_original);
+        }
+    }
+    ScopedSoftDescriptorLimit(const ScopedSoftDescriptorLimit&) = delete;
+    ScopedSoftDescriptorLimit& operator=(const ScopedSoftDescriptorLimit&) = delete;
+
+    bool lowered() const
+    {
+        return _lowered;
+    }
+};
+
+/// Lowers the soft descriptor limit to the handles open now plus 30 and walks @p root; the
+/// limit is restored when the walk returns or throws. Returns 0 only if every level's file was
+/// found: 1 when some were found but not all of them, 2 when the walk stopped short of
+/// WALK_DEPTH files, 3 when the limit could not be read or set.
+int walkWithTightHandleLimit(const std::filesystem::path& root)
 {
     // Counting /proc/self/fd opens a handle of its own, which is gone by the time the limit
     // is set, hence the subtraction.
@@ -8734,10 +8784,10 @@ void buildNestedLevels(const std::filesystem::path& root)
         }
         --openHandles;
     }
-    const rlimit limit{openHandles + 30, openHandles + 30};
-    if(setrlimit(RLIMIT_NOFILE, &limit) != 0)
+    const ScopedSoftDescriptorLimit limit(openHandles + 30);
+    if(!limit.lowered())
     {
-        std::exit(3);
+        return 3;
     }
 
     std::vector<std::pair<std::filesystem::path, const detail::FileType*>> files;
@@ -8755,9 +8805,23 @@ void buildNestedLevels(const std::filesystem::path& root)
     }
     if(names == expected && files.size() == expected.size())
     {
-        std::exit(0);
+        return 0;
     }
-    std::exit(files.size() < expected.size() ? 2 : 1);
+    return files.size() < expected.size() ? 2 : 1;
+}
+
+/// Death-test child body. The threadsafe style re-runs the test body from its first line in
+/// the child, so the child builds, walks and removes its own tree inside the statement.
+/// _Exit skips the exit handlers and the leak check at exit, which the verdict does not need.
+[[noreturn]] void walkOwnTreeAndExit()
+{
+    int verdict = 3;
+    {
+        const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("deep_walk"));
+        buildNestedLevels(dir.path());
+        verdict = walkWithTightHandleLimit(dir.path());
+    }
+    std::_Exit(verdict);
 }
 
 /// Makes a directory readable again on scope exit so ScopedDirectory can delete it.
@@ -8784,22 +8848,22 @@ public:
 // The suite name ends in Death rather than DeathTest because hipDNN's test-name validator
 // reserves "Test" for the leading keyword.
 // A walk that keeps one directory handle open per level runs out of descriptors a few
-// dozen levels down. The limit is the handles open at the start of the child plus 30, and
-// the tree is 100 levels deep: that walk is cut short, while one that holds a single
+// dozen levels down. The child lowers its soft limit to the handles it has open plus 30,
+// and the tree is 100 levels deep: that walk is cut short, while one that holds a single
 // handle at a time needs base + 1. Descriptors inherited above base + 30 raise the
-// effective limit, so the depth leaves room for dozens of them.
+// effective limit, so the depth leaves room for dozens of them. The child is exec'd rather
+// than forked: a forked child of a process that has started the HIP runtime hangs, or
+// reports that runtime's allocations as leaks at exit.
 TEST(TestDescriptorLoaderDeath, WalkIsNotBoundedByOpenDirectoryHandles)
 {
-    GTEST_FLAG_SET(death_test_style, "fast");
-    const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("deep_walk"));
-    buildNestedLevels(dir.path());
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
 
     // EXPECT_EXIT expands to a switch over AssumeRole() carrying no default label. The
     // diagnostic is attributed to this expansion site rather than to the GoogleTest
     // header, so -isystem does not suppress it and -Werror makes it fatal.
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wswitch-default"
-    EXPECT_EXIT(walkWithTightHandleLimit(dir.path()), ::testing::ExitedWithCode(0), "");
+    EXPECT_EXIT(walkOwnTreeAndExit(), ::testing::ExitedWithCode(0), "");
 #pragma clang diagnostic pop
 }
 

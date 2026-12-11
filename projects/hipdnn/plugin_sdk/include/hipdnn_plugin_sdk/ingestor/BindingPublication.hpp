@@ -132,14 +132,15 @@ inline bool isPublishedTensorField(std::string_view field)
 ///    never packed.
 ///  - `<root>.virtual` and `<root>.is_runtime_pass_by_value`.
 ///  - `<root>.value_f32`: only for a stored scalar that is not passed by value at run
-///    time. The value is rounded to a finite binary32 float and stored as a double. A
-///    runtime default is validated the same way but not published.
+///    time. NaN, infinity, and magnitudes greater than FLT_MAX are rejected before
+///    rounding to binary32 float, then stored as a double. A runtime default is validated
+///    the same way but not published.
 ///
 /// Returns false when @p root is not an identifier; the dims or strides are missing,
 /// empty, or of different lengths; a dim is not positive or the element count overflows
 /// int64_t; the dtype has no enum name; the stored value disagrees with the value type;
 /// a stored or runtime-passed scalar is virtual or has more than one element; or a stored
-/// value is not finite in binary32.
+/// value is NaN, infinite, or has magnitude greater than FLT_MAX.
 /// Introduced in hipdnn_plugin_sdk 1.2.0.
 inline bool publishTensor(BoundTokens& bound,
                           std::string_view root,

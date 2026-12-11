@@ -16,7 +16,7 @@
 #include <vector>
 
 using namespace hipdnn_flatbuffers_sdk::data_objects;
-using namespace hipdnn_flatbuffers_sdk::data_objects::op_schema;
+using namespace hipdnn_flatbuffers_sdk::data_objects::detail::op_schema;
 
 namespace
 {
@@ -279,8 +279,9 @@ TEST(TestOpSchemaRegistry, EdgeDirectionsFollowTheOpSemantics)
           "offset?",
           "dropout_mask?",
           "dropout_scale?",
-          "dropout_scale_inv?"},
-         {"dq", "dk", "dv", "dbias?"}},
+          "dropout_scale_inv?",
+          "sink_token?"},
+         {"dq", "dk", "dv", "dbias?", "dsink_token?", "rng_dump?"}},
     };
 
     for(const auto& expected : expectations)

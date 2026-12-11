@@ -3,7 +3,7 @@
 - Contributors: Brian Harrison
 - **Status**: In progress
 - **Status notes**: The UMD ships both arms, the native `match_symbol` and the declarative `criteria`, parsed in `plugin_sdk/include/hipdnn_plugin_sdk/ingestor/DescriptorLoader.hpp` (#10606, #10850). `criteria` compiles with the SDK expression library (`JsonExpression.hpp`, #11632) in `CompiledCriteria.hpp`, and each pack checks its references against its engine; the same pair check runs for a pack's declarative UDD formulas (`CompiledLaunch.hpp`). `kernel_fields`, `allow_override_shape`, and `$kernel.*` memoization are not built.
-- **Last verified**: 2026-12-02 against `develop` (6b60184429c) with #13177 and #14705 applied
+- **Last verified**: 2026-12-11 against `develop` (63ee35e28de) with #14705 applied
 
 > Follow-up to [RFC 0017 (Universal Kernel Descriptors)](0017_UniversalKernelDescriptor.md),
 > covering the "UMD + applicability" row of its follow-up series

@@ -767,8 +767,8 @@ def test_measurement_options_are_refused_without_a_measurement(
     assert "measures nothing" in caplog.text
 
 
-def test_rows_carry_the_regime_their_corpus_labelled_them_with(world, evaluator):
-    """hipdnn_corpus_gen's manifest.csv names each graph's population."""
+def _label_graphs(world) -> None:
+    """Write the manifest.csv hipdnn_corpus_gen leaves beside the graphs it drew."""
     import csv
 
     with (world["graphs"] / "manifest.csv").open(
@@ -787,10 +787,15 @@ def test_rows_carry_the_regime_their_corpus_labelled_them_with(world, evaluator)
                     f"{phase}_short",
                     phase,
                     "short",
-                    "sweep",
+                    "model" if index % 3 == 0 else "sweep",
                     index,
                 ]
             )
+
+
+def test_rows_carry_the_regime_their_corpus_labelled_them_with(world, evaluator):
+    """hipdnn_corpus_gen's manifest.csv names each graph's population."""
+    _label_graphs(world)
     collection = _collect(world, "labelled")
     rows = json.loads((collection / "corpus.json").read_text(encoding="utf-8"))
     assert {
@@ -809,10 +814,75 @@ def test_rows_carry_the_regime_their_corpus_labelled_them_with(world, evaluator)
     ), "a label is an envelope column, never a model input"
     code, output = _train(world, "from_labelled", evaluator, collections=[collection])
     assert code == 0
+    trained = json.loads((output / "corpus.json").read_text(encoding="utf-8"))
+    assert {r["regime"] for r in trained} == {"decode_short", "append_short"}
+    # Not the dataset store's `source`, which a converted row may not carry.
+    assert {r["regime.source"] for r in trained} == {"model", "sweep"}
+
+
+def test_rows_carry_their_graphs_source_but_never_as_a_feature(world):
+    """The manifest's `source` (model, kernel, sweep) lets evaluate read model-sourced
+    shapes apart from synthetic ones. Labelled as corpus_gen labels a convolution."""
+    import csv
+
+    def label(index: int) -> tuple:
+        kernel = "small" if index % 2 == 0 else "large"
+        grouping = "depthwise" if index % 4 < 2 else "dense"
+        rank = "3d" if index % 8 < 4 else "2d"
+        return f"{kernel}_{grouping}_{rank}", kernel, grouping, rank
+
+    with (world["graphs"] / "manifest.csv").open(
+        "w", newline="", encoding="utf-8"
+    ) as handle:
+        writer = csv.writer(handle)
+        writer.writerow(
+            [
+                "benchmark",
+                "name",
+                "regime",
+                "kernel",
+                "grouping",
+                "rank",
+                "source",
+                "origin",
+                "op",
+                "q.size",
+            ]
+        )
+        for index in range(GRAPHS):
+            writer.writerow(
+                [
+                    f"graph-{index}",
+                    f"g{index}",
+                    *label(index),
+                    "model" if index % 3 == 0 else "sweep",
+                    "",
+                    "conv_fwd",
+                    index,
+                ]
+            )
+    collection = _collect(world, "sourced")
+    rows = json.loads((collection / "corpus.json").read_text(encoding="utf-8"))
     assert {
-        r["regime"]
-        for r in json.loads((output / "corpus.json").read_text(encoding="utf-8"))
-    } == {"decode_short", "append_short"}
+        r["benchmark"]: (
+            r["regime"],
+            r["regime.kernel"],
+            r["regime.grouping"],
+            r["regime.rank"],
+        )
+        for r in rows
+    } == {f"graph-{i}": label(i) for i in range(GRAPHS)}
+    assert all(r["regime"] for r in rows), "every row carries its non-empty label"
+    assert {r["regime.operation"] for r in rows} == {"conv_fwd"}
+    assert {r["benchmark"]: r["regime.source"] for r in rows} == {
+        f"graph-{i}": "model" if i % 3 == 0 else "sweep" for i in range(GRAPHS)
+    }
+    assert not any("source" in row for row in rows), "the store's column stays free"
+    assert not any(
+        name.startswith("regime")
+        for row in rows
+        for name in json.loads(row["features"])
+    ), "a label is an envelope column, never a model input"
 
 
 def test_graphs_without_a_corpus_manifest_carry_no_regime(world):

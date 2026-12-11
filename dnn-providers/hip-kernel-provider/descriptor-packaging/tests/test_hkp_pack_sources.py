@@ -237,12 +237,8 @@ class TestShippedSources:
             assert ks["sha256"] == hashlib.sha256(payload[name]).hexdigest()
         agreement.verify(doc, records, payload)
 
-    @pytest.mark.parametrize("kind", ["hip", "hsaco"])
-    @pytest.mark.parametrize("names", [(), ("k0", "k1")], ids=["single", "sources"])
-    def test_hip_and_hsaco_kernels_carry_no_identity(self, kind, names):
-        """Only a rocke compile records what COMGR compiled; a hip or hsaco kernel
-        has `sha256` as its only digest. Its launch limits still raise the version
-        to the one that reads them, past the one `sources` needs."""
+    @staticmethod
+    def _authored_record(kind, names, observations):
         authored = {
             "hip": {"source": "k.cpp", "entry": "k", "build": {}},
             "hsaco": {"rel_file": "k.co"},
@@ -260,9 +256,14 @@ class TestShippedSources:
             extra={"version": "1.0"},
             origin_kind=kind,
             rel_file=authored.get("rel_file"),
+            observations=observations,
             launches={
                 name: pipeline.LaunchEntry(
-                    variant_key="vk", symbol="k", origin_kind=kind, **authored
+                    variant_key="vk",
+                    symbol="k",
+                    origin_kind=kind,
+                    observations=observations,
+                    **authored,
                 )
                 for name in names
             },
@@ -281,12 +282,30 @@ class TestShippedSources:
             kernel_fields=fields,
             packed_launches={name: packed for name in names},
         )
-        entries = list(doc["sources"].values()) if names else [doc["kernel_source"]]
+        return list(doc["sources"].values()) if names else [doc["kernel_source"]], doc
+
+    @pytest.mark.parametrize("names", [(), ("k0", "k1")], ids=["single", "sources"])
+    def test_hsaco_kernels_carry_no_identity(self, names):
+        """An authored code object's bytes are the kernel: it has `sha256` as its
+        only digest. Its launch limits still raise the version to 1.2."""
+        entries, doc = self._authored_record("hsaco", names, {})
         assert entries and not any("identity" in ks for ks in entries)
         assert all(
             (ks["max_flat_workgroup_size"], ks["group_segment_fixed_size"]) == (1024, 0)
             for ks in entries
         )
+        assert doc["version"] == "1.2"
+
+    @pytest.mark.parametrize("names", [(), ("k0", "k1")], ids=["single", "sources"])
+    def test_hip_kernels_carry_the_compiles_identity(self, names):
+        """A hip compile records the identity of what it was given
+        (`hip_compile.code_object_identity`), which the selector revision hashes in
+        place of `sha256`; carrying it raises the UKD to version 1.2."""
+        identity = "a" * 64
+        entries, doc = self._authored_record(
+            "hip", names, {"code_object_identity": identity}
+        )
+        assert entries and all(ks["identity"] == identity for ks in entries)
         assert doc["version"] == "1.2"
 
     def test_entries_on_one_module_share_the_object_and_differ_in_symbol(self):

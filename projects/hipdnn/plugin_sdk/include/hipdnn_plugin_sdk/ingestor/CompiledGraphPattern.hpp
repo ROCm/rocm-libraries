@@ -32,6 +32,7 @@ namespace hipdnn_plugin_sdk::ingestor
 
 namespace detail
 {
+struct CompiledGraphPatternAccess;
 
 /// A pattern variable.
 struct PatternVariable
@@ -46,17 +47,19 @@ struct PatternVariable
 /// One opcode a pattern node may match, with its edges resolved.
 struct CompiledPatternCandidate
 {
-    const hipdnn_flatbuffers_sdk::data_objects::op_schema::OpSchema* schema = nullptr;
+    const hipdnn_flatbuffers_sdk::data_objects::detail::op_schema::OpSchema* schema = nullptr;
     /// Index-aligned with CompiledPatternNode::operandVariables.
-    std::vector<const hipdnn_flatbuffers_sdk::data_objects::op_schema::EdgeSchema*> operands;
+    std::vector<const hipdnn_flatbuffers_sdk::data_objects::detail::op_schema::EdgeSchema*>
+        operands;
     /// Index-aligned with CompiledPatternNode::resultVariables.
-    std::vector<const hipdnn_flatbuffers_sdk::data_objects::op_schema::EdgeSchema*> results;
+    std::vector<const hipdnn_flatbuffers_sdk::data_objects::detail::op_schema::EdgeSchema*> results;
     /// Optional edges the pattern does not name. A graph node that supplies one does not
     /// match.
-    std::vector<const hipdnn_flatbuffers_sdk::data_objects::op_schema::EdgeSchema*>
+    std::vector<const hipdnn_flatbuffers_sdk::data_objects::detail::op_schema::EdgeSchema*>
         unnamedOptionalEdges;
     /// Index-aligned with CompiledPatternNode::attributes.
-    std::vector<const hipdnn_flatbuffers_sdk::data_objects::op_schema::AttributeSchema*> attributes;
+    std::vector<const hipdnn_flatbuffers_sdk::data_objects::detail::op_schema::AttributeSchema*>
+        attributes;
 };
 
 /// An attribute a pattern node publishes. Every candidate declares it with the same
@@ -71,9 +74,9 @@ struct CompiledPatternAttribute
 struct CompiledPatternNode
 {
     std::string id;
-    /// Indices into CompiledGraphPattern::variables(), one per named operand.
+    /// Indices into CompiledGraphPatternAccess::variables(), one per named operand.
     std::vector<size_t> operandVariables;
-    /// Indices into CompiledGraphPattern::variables(), one per named result.
+    /// Indices into CompiledGraphPatternAccess::variables(), one per named result.
     std::vector<size_t> resultVariables;
     /// Attributes every candidate declares with the same kind.
     std::vector<CompiledPatternAttribute> attributes;
@@ -99,14 +102,22 @@ inline std::shared_ptr<const CompiledGraphPattern> compileGraphPattern(const nlo
 /// Introduced in hipdnn_plugin_sdk 1.2.0.
 class CompiledGraphPattern
 {
-    struct ConstructionKey
-    {
-        explicit ConstructionKey() = default;
-    };
-
 public:
-    CompiledGraphPattern(ConstructionKey /*key*/,
-                         std::string where,
+    /// The UED this pattern came from, for diagnostics.
+    const std::string& where() const noexcept
+    {
+        return _where;
+    }
+
+    size_t nodeCount() const noexcept
+    {
+        return _nodes.size();
+    }
+
+private:
+    friend struct detail::CompiledGraphPatternAccess;
+
+    CompiledGraphPattern(std::string where,
                          std::vector<detail::CompiledPatternNode> nodes,
                          std::vector<size_t> matchOrder,
                          std::vector<detail::PatternVariable> variables,
@@ -119,51 +130,6 @@ public:
     {
     }
 
-    /// The UED this pattern came from, for diagnostics.
-    const std::string& where() const noexcept
-    {
-        return _where;
-    }
-
-    size_t nodeCount() const noexcept
-    {
-        return _nodes.size();
-    }
-
-    /// Nodes in authored order. For the SDK's matcher; integrators treat a pattern as opaque.
-    const std::vector<detail::CompiledPatternNode>& nodes() const noexcept
-    {
-        return _nodes;
-    }
-
-    /// Indices into nodes(), with each producer before the nodes that read its results.
-    /// Each step takes the first unplaced node, in authored order, whose producers are all
-    /// placed. A pattern has no dependency cycles, so such a node always exists. For the SDK's
-    /// matcher; integrators treat a pattern as opaque.
-    const std::vector<size_t>& matchOrder() const noexcept
-    {
-        return _matchOrder;
-    }
-
-    /// Sorted by name. For the SDK's matcher; integrators treat a pattern as opaque.
-    const std::vector<detail::PatternVariable>& variables() const noexcept
-    {
-        return _variables;
-    }
-
-    /// Opcodes a graph's root node may carry. This is the union of the opcode sets of the
-    /// nodes that read no variable another node produces. Sorted and distinct. The matcher
-    /// declines a graph with a root outside this set before it searches. For the SDK's
-    /// matcher; integrators treat a pattern as opaque.
-    const std::vector<std::string>& rootOpcodes() const noexcept
-    {
-        return _rootOpcodes;
-    }
-
-private:
-    friend std::shared_ptr<const CompiledGraphPattern>
-        compileGraphPattern(const nlohmann::json& nodes, const std::string& where);
-
     std::string _where;
     std::vector<detail::CompiledPatternNode> _nodes;
     std::vector<size_t> _matchOrder;
@@ -174,6 +140,72 @@ private:
 namespace detail
 {
 
+/// Internal access to CompiledGraphPattern's compiled representation and factory.
+/// Keeps detail types out of CompiledGraphPattern's public interface.
+struct CompiledGraphPatternAccess
+{
+    /// Nodes in authored order.
+    static const std::vector<CompiledPatternNode>&
+        nodes(const CompiledGraphPattern& pattern) noexcept
+    {
+        return pattern._nodes;
+    }
+
+    /// Indices into nodes(), with each producer before the nodes that read its results.
+    /// Each step takes the first unplaced node, in authored order, whose producers are all
+    /// placed. A pattern has no dependency cycles, so such a node always exists.
+    static const std::vector<size_t>& matchOrder(const CompiledGraphPattern& pattern) noexcept
+    {
+        return pattern._matchOrder;
+    }
+
+    /// Sorted by name.
+    static const std::vector<PatternVariable>&
+        variables(const CompiledGraphPattern& pattern) noexcept
+    {
+        return pattern._variables;
+    }
+
+    /// Opcodes a graph's root node may carry. This is the union of the opcode sets of the
+    /// nodes that read no variable another node produces. Sorted and distinct. The matcher
+    /// declines a graph with a root outside this set before it searches.
+    static const std::vector<std::string>& rootOpcodes(const CompiledGraphPattern& pattern) noexcept
+    {
+        return pattern._rootOpcodes;
+    }
+
+    static std::shared_ptr<const CompiledGraphPattern>
+        create(std::string where,
+               std::vector<CompiledPatternNode> nodes,
+               std::vector<size_t> matchOrder,
+               std::vector<PatternVariable> variables,
+               std::vector<std::string> rootOpcodes)
+    {
+        return std::make_shared<Constructible>(std::move(where),
+                                               std::move(nodes),
+                                               std::move(matchOrder),
+                                               std::move(variables),
+                                               std::move(rootOpcodes));
+    }
+
+private:
+    struct Constructible : CompiledGraphPattern
+    {
+        Constructible(std::string where,
+                      std::vector<CompiledPatternNode> nodes,
+                      std::vector<size_t> matchOrder,
+                      std::vector<PatternVariable> variables,
+                      std::vector<std::string> rootOpcodes)
+            : CompiledGraphPattern(std::move(where),
+                                   std::move(nodes),
+                                   std::move(matchOrder),
+                                   std::move(variables),
+                                   std::move(rootOpcodes))
+        {
+        }
+    };
+};
+
 /// What decides what a pattern matches and publishes, as JSON. where() is excluded.
 /// Two patterns are equal exactly when their identities are equal.
 ///
@@ -183,13 +215,13 @@ namespace detail
 /// match it, and member order cannot change what a node matches or publishes; it decides
 /// only the order of those lists. A `one_of` lists each opcode once. Opcode, edge and
 /// attribute names come from the single op-schema registry, so a name identifies the same
-/// entry its schema pointer does. matchOrder() and rootOpcodes() derive from nodes and
+/// entry its schema pointer does. matchOrder and rootOpcodes derive from nodes and
 /// variables, so they are not part of it.
 inline nlohmann::json compiledPatternIdentity(const CompiledGraphPattern& pattern)
 {
-    namespace op_schema = hipdnn_flatbuffers_sdk::data_objects::op_schema;
+    namespace op_schema = hipdnn_flatbuffers_sdk::data_objects::detail::op_schema;
 
-    const auto& variables = pattern.variables();
+    const auto& variables = CompiledGraphPatternAccess::variables(pattern);
     const auto variableNames = [&variables](const std::vector<size_t>& indices) {
         auto names = nlohmann::json::array();
         for(const auto index : indices)
@@ -208,7 +240,7 @@ inline nlohmann::json compiledPatternIdentity(const CompiledGraphPattern& patter
     };
 
     auto nodes = nlohmann::json::array();
-    for(const auto& node : pattern.nodes())
+    for(const auto& node : CompiledGraphPatternAccess::nodes(pattern))
     {
         auto attributes = nlohmann::json::array();
         for(const auto& attribute : node.attributes)
@@ -274,9 +306,9 @@ inline bool operator!=(const CompiledGraphPattern& lhs, const CompiledGraphPatte
 namespace detail
 {
 
-inline const hipdnn_flatbuffers_sdk::data_objects::op_schema::EdgeSchema*
-    findEdgeSchema(hipdnn_flatbuffers_sdk::data_objects::op_schema::SchemaSpan<
-                       hipdnn_flatbuffers_sdk::data_objects::op_schema::EdgeSchema> edges,
+inline const hipdnn_flatbuffers_sdk::data_objects::detail::op_schema::EdgeSchema*
+    findEdgeSchema(hipdnn_flatbuffers_sdk::data_objects::detail::op_schema::SchemaSpan<
+                       hipdnn_flatbuffers_sdk::data_objects::detail::op_schema::EdgeSchema> edges,
                    std::string_view name)
 {
     const auto it = std::find_if(
@@ -296,7 +328,7 @@ inline void resolvePatternEdge(const PatternNode& node,
     const std::string_view otherKind = operand ? "a result" : "an operand";
     const std::string_view otherSection = operand ? "results" : "operands";
     const std::string locator = patternNodeLocator(node.id, where);
-    const hipdnn_flatbuffers_sdk::data_objects::op_schema::EdgeSchema* first = nullptr;
+    const hipdnn_flatbuffers_sdk::data_objects::detail::op_schema::EdgeSchema* first = nullptr;
     for(auto& candidate : candidates)
     {
         const auto& schema = *candidate.schema;
@@ -361,7 +393,7 @@ inline void resolvePatternAttributes(const PatternNode& node, CompiledPatternNod
     for(const auto& attribute : firstSchema.attributes)
     {
         bool optional = attribute.optional;
-        std::vector<const hipdnn_flatbuffers_sdk::data_objects::op_schema::AttributeSchema*>
+        std::vector<const hipdnn_flatbuffers_sdk::data_objects::detail::op_schema::AttributeSchema*>
             perCandidate;
         for(const auto& candidate : compiled.candidates)
         {
@@ -507,7 +539,7 @@ inline std::vector<size_t> patternMatchOrder(const std::vector<std::vector<size_
 inline std::shared_ptr<const CompiledGraphPattern> compileGraphPattern(const nlohmann::json& nodes,
                                                                        const std::string& where)
 {
-    namespace op_schema = hipdnn_flatbuffers_sdk::data_objects::op_schema;
+    namespace op_schema = hipdnn_flatbuffers_sdk::data_objects::detail::op_schema;
 
     const auto pattern = detail::parsePatternNodes(nodes, where);
     auto variables = detail::collectPatternVariables(pattern);
@@ -571,12 +603,11 @@ inline std::shared_ptr<const CompiledGraphPattern> compileGraphPattern(const nlo
     std::sort(rootOpcodes.begin(), rootOpcodes.end());
     rootOpcodes.erase(std::unique(rootOpcodes.begin(), rootOpcodes.end()), rootOpcodes.end());
 
-    return std::make_shared<CompiledGraphPattern>(CompiledGraphPattern::ConstructionKey{},
-                                                  where,
-                                                  std::move(compiled),
-                                                  std::move(matchOrder),
-                                                  std::move(variables),
-                                                  std::move(rootOpcodes));
+    return detail::CompiledGraphPatternAccess::create(where,
+                                                      std::move(compiled),
+                                                      std::move(matchOrder),
+                                                      std::move(variables),
+                                                      std::move(rootOpcodes));
 }
 
 } // namespace hipdnn_plugin_sdk::ingestor

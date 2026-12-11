@@ -86,6 +86,10 @@ namespace rocisa
             return "E5M3";
         case rocisa::DataType::Int4:
             return "I4";
+        case rocisa::DataType::ComplexHalf:
+            return "CH";
+        case rocisa::DataType::ComplexBFloat16:
+            return "CBF";
         case rocisa::DataType::Count:
             return "Invalid";
         }
@@ -155,6 +159,10 @@ namespace rocisa
             return TensileLite::TypeInfo<TensileLite::E5M3>::ElementSize;
         case rocisa::DataType::Int4:
             return TensileLite::TypeInfo<TensileLite::Int4x2>::ElementSize;
+        case rocisa::DataType::ComplexHalf:
+            return TensileLite::TypeInfo<TensileLite::ComplexHalf>::ElementSize;
+        case rocisa::DataType::ComplexBFloat16:
+            return TensileLite::TypeInfo<TensileLite::ComplexBFloat16>::ElementSize;
         case rocisa::DataType::Count:
             return 1;
         }
@@ -249,6 +257,42 @@ namespace TensileLite
         registerTypeInfo<E8>();
         registerTypeInfo<E5M3>();
         registerTypeInfo<Int4x2>();
+        registerTypeInfo<ComplexHalf>();
+        registerTypeInfo<ComplexBFloat16>();
+
+        registerThinOcpFpTypesWhenNoExtOcp();
+    }
+
+    void DataTypeInfo::registerThinOcpFpTypesWhenNoExtOcp()
+    {
+        auto* const data = getData();
+
+        auto addIfMissing = [data](rocisa::DataType         dt,
+                                   char const*              abbrev,
+                                   float                    elementSize,
+                                   size_t                   packing) {
+            if(data->find(dt) != data->end())
+                return;
+            DataTypeInfo info;
+            info.dataType    = dt;
+            info.name        = rocisa::toString(dt);
+            info.abbrev      = abbrev;
+            info.elementSize = elementSize;
+            info.packing     = packing;
+            info.isComplex   = false;
+            info.isIntegral  = false;
+            addInfoObject(info);
+        };
+
+#ifndef TENSILE_USE_FP6
+        addIfMissing(rocisa::DataType::Float6, "F6", 12.f / 16.f, 16);
+#endif
+#ifndef TENSILE_USE_BF6
+        addIfMissing(rocisa::DataType::BFloat6, "B6", 12.f / 16.f, 16);
+#endif
+#ifndef TENSILE_USE_FP4
+        addIfMissing(rocisa::DataType::Float4, "F4", 0.5f, 2);
+#endif
     }
 
     void DataTypeInfo::registerAllTypeInfoOnce()
@@ -360,112 +404,5 @@ namespace TensileLite
         default:
             throw std::runtime_error("Unsupported variant cast type.");
         }
-    }
-
-    std::string toString(CustomArgType arg)
-    {
-        switch(arg)
-        {
-        case CustomArgType::int8:
-            return "int8";
-        case CustomArgType::uint8:
-            return "uint8";
-        case CustomArgType::int16:
-            return "int16";
-        case CustomArgType::uint16:
-            return "uint16";
-        case CustomArgType::int32:
-            return "int32";
-        case CustomArgType::uint32:
-            return "uint32";
-        case CustomArgType::int64:
-            return "int64";
-        case CustomArgType::uint64:
-            return "uint64";
-        case CustomArgType::float4:
-            return "float4";
-        case CustomArgType::float6:
-            return "float6";
-        case CustomArgType::float8:
-            return "float8";
-        case CustomArgType::bfloat8:
-            return "bfloat8";
-        case CustomArgType::float16:
-            return "float16";
-        case CustomArgType::bfloat16:
-            return "bfloat16";
-        case CustomArgType::float32:
-            return "float32";
-        case CustomArgType::tfloat32:
-            return "tfloat32";
-        case CustomArgType::float64:
-            return "float64";
-        case CustomArgType::boolean:
-            return "boolean";
-        case CustomArgType::address:
-            return "address";
-        case CustomArgType::CustomArgType_Count:
-            break;
-        }
-
-        throw std::runtime_error(concatenate("Invalid CustomArgType value: ", static_cast<int>(arg)));
-    }
-
-    CustomArgType fromStringCustomArgType(std::string& str)
-    {
-        if(str == toString(CustomArgType::int8))
-            return CustomArgType::int8;
-        else if(str == toString(CustomArgType::uint8))
-            return CustomArgType::uint8;
-        else if(str == toString(CustomArgType::int16))
-            return CustomArgType::int16;
-        else if(str == toString(CustomArgType::uint16))
-            return CustomArgType::uint16;
-        else if(str == toString(CustomArgType::int32))
-            return CustomArgType::int32;
-        else if(str == toString(CustomArgType::uint32))
-            return CustomArgType::uint32;
-        else if(str == toString(CustomArgType::int64))
-            return CustomArgType::int64;
-        else if(str == toString(CustomArgType::uint64))
-            return CustomArgType::uint64;
-        else if(str == toString(CustomArgType::float4))
-            return CustomArgType::float4;
-        else if(str == toString(CustomArgType::float6))
-            return CustomArgType::float6;
-        else if(str == toString(CustomArgType::float8))
-            return CustomArgType::float8;
-        else if(str == toString(CustomArgType::bfloat8))
-            return CustomArgType::bfloat8;
-        else if(str == toString(CustomArgType::float16))
-            return CustomArgType::float16;
-        else if(str == toString(CustomArgType::bfloat16))
-            return CustomArgType::bfloat16;
-        else if(str == toString(CustomArgType::float32))
-            return CustomArgType::float32;
-        else if(str == toString(CustomArgType::tfloat32))
-            return CustomArgType::tfloat32;
-        else if(str == toString(CustomArgType::float64))
-            return CustomArgType::float64;
-        else if(str == toString(CustomArgType::boolean))
-            return CustomArgType::boolean;
-        else if(str == toString(CustomArgType::address))
-            return CustomArgType::address;
-        else
-            throw std::runtime_error(concatenate("Invalid argument type: ", str));
-        return CustomArgType::CustomArgType_Count;
-    }
-
-    std::ostream& operator<<(std::ostream& stream, const CustomArgType& t)
-    {
-        return stream << toString(t);
-    }
-
-    std::istream& operator>>(std::istream& stream, CustomArgType& t)
-    {
-        std::string strValue;
-        stream >> strValue;
-        t = fromStringCustomArgType(strValue);
-        return stream;
     }
 } // namespace TensileLite

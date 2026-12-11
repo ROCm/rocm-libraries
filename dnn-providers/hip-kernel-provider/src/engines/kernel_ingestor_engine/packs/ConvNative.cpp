@@ -30,6 +30,7 @@
 #include "compilation/KernelCompileOptions.hpp"
 #include "compilation/KpackKernelLoader.hpp"
 #include "compilation/KpackModuleCache.hpp"
+#include "compilation/LaunchLimits.hpp"
 #include "core/Handle.hpp"
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/IngestorLaunchRestore.hpp"
@@ -505,6 +506,36 @@ const std::vector<KernelArgument>& convFwdKernelSignature()
     return s_signature;
 }
 
+/// Whether the 1-D launch grid for @p extents with @p blockSize threads per block fits
+/// HIP's per-axis work-item limit (LAUNCH_AXIS_ITEM_LIMIT) without overflowing int64_t.
+bool convFwdGridFits(const ConvFwdExtents& extents, int64_t blockSize)
+{
+    if(blockSize <= 0 || extents.n <= 0 || extents.k <= 0 || extents.r > extents.h
+       || extents.s > extents.width)
+    {
+        return false;
+    }
+    const int64_t outputHeight = int64_t{extents.h} - extents.r + 1;
+    const int64_t outputWidth = int64_t{extents.width} - extents.s + 1;
+    int64_t total = int64_t{extents.n} * extents.k;
+    if(total > std::numeric_limits<int64_t>::max() / outputHeight)
+    {
+        return false;
+    }
+    total *= outputHeight;
+    if(total > std::numeric_limits<int64_t>::max() / outputWidth)
+    {
+        return false;
+    }
+    total *= outputWidth;
+    if(total > std::numeric_limits<int64_t>::max() - blockSize)
+    {
+        return false;
+    }
+    const int64_t blocks = total / blockSize + (total % blockSize != 0 ? 1 : 0);
+    return compilation::launchAxisFits(blocks, blockSize);
+}
+
 /**
  * @brief The native dispatch behind this pack's UDD: sizes and launches the conv
  *        kernel. Everything graph/kernel-derived resolves once at prepare(); execute()
@@ -550,6 +581,7 @@ public:
         const auto r = static_cast<int>(dimension(bound, W_TOKEN, 2));
         const auto s = static_cast<int>(dimension(bound, W_TOKEN, 3));
 
+        const ConvFwdExtents extents{n, c, h, width, k, r, s};
         const int64_t blockSizeValue = kernel.getIntMetadata(std::string(BLOCK_SIZE_FIELD));
         const auto blockSize = static_cast<unsigned int>(blockSizeValue);
 
@@ -557,24 +589,22 @@ public:
         options.add("HIP_PLUGIN_CONV_TYPE", elementTypeFor(kernel));
         options.add("HIP_PLUGIN_CONV_BLOCK_SIZE", blockSize);
 
+        // HIP rejects any launch axis whose workgroup count times workgroup size exceeds
+        // LAUNCH_AXIS_ITEM_LIMIT (32-bit dispatch packet grid size).
+        if(!convFwdGridFits(extents, blockSizeValue))
+        {
+            throw hipdnn_plugin_sdk::HipdnnPluginException(
+                HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                "conv_fwd launch grid exceeds the "
+                    + std::to_string(compilation::LAUNCH_AXIS_ITEM_LIMIT)
+                    + " work-item launch axis limit");
+        }
+
         auto code = buildIngestorKernelCode(
             _kernelCompiler, _kpackLoader, context, kernel, options, convFwdKernelSignature());
 
-        const auto p = h - r + 1;
-        const auto q = width - s + 1;
-        // int64_t: n*k*p*q can exceed 2^31 for shapes this matcher admits. A grid that
-        // does not fit the launch range would be truncated by convFwdLaunchGeometry.
-        const int64_t total = static_cast<int64_t>(n) * k * p * q;
-        const auto blocks = total / blockSize + (total % blockSize != 0 ? 1 : 0);
-        if(blocks > std::numeric_limits<unsigned int>::max())
-        {
-            throw hipdnn_plugin_sdk::HipdnnPluginException(
-                HIPDNN_PLUGIN_STATUS_BAD_PARAM, "conv_fwd grid size exceeds the launch range");
-        }
-
-        return makePreparedConvFwd(
-            std::move(code),
-            ConvFwdLaunchInputs{binding, ConvFwdExtents{n, c, h, width, k, r, s}, blockSizeValue});
+        return makePreparedConvFwd(std::move(code),
+                                   ConvFwdLaunchInputs{binding, extents, blockSizeValue});
     }
 
     std::unique_ptr<PreparedDispatch> restoreLaunch(const SavedLaunchInputs& inputs,
@@ -705,32 +735,17 @@ ConvFwdLaunchInputs readConvFwdLaunchInputs(const SavedLaunchInputs& inputs)
                 + std::to_string(launch.extents.width));
     }
 
-    // Each factor is in [1, INT_MAX], so a product overflows int64_t only past the second
-    // factor. The grid computation adds block_size to the product, so that sum must fit
-    // too. The block count must fit the unsigned int grid dimension.
-    const int64_t outputHeight = int64_t{launch.extents.h} - launch.extents.r + 1;
-    const int64_t outputWidth = int64_t{launch.extents.width} - launch.extents.s + 1;
-    int64_t total = int64_t{launch.extents.n} * launch.extents.k;
-    bool fits = total <= std::numeric_limits<int64_t>::max() / outputHeight;
-    if(fits)
-    {
-        total *= outputHeight;
-        fits = total <= std::numeric_limits<int64_t>::max() / outputWidth;
-    }
-    if(fits)
-    {
-        total *= outputWidth;
-        const int64_t blocks = total / launch.blockSize + (total % launch.blockSize != 0 ? 1 : 0);
-        fits = total <= std::numeric_limits<int64_t>::max() - launch.blockSize
-               && blocks <= int64_t{std::numeric_limits<unsigned int>::max()};
-    }
-    if(!fits)
+    // HIP rejects any launch axis whose workgroup count times workgroup size exceeds
+    // LAUNCH_AXIS_ITEM_LIMIT (32-bit dispatch packet grid size), and the grid computation
+    // must not overflow int64_t.
+    if(!convFwdGridFits(launch.extents, launch.blockSize))
     {
         serialization::refuseIngestorPlan(
             serialization::IngestorPlanRefusal::INCOMPATIBLE,
             "launch values 'n', 'k', 'h', 'width', 'r', 's' and 'block_size' of dispatch '"
-                + inputs.dispatchSymbol + "' give a grid larger than "
-                + std::to_string(std::numeric_limits<unsigned int>::max()) + " blocks");
+                + inputs.dispatchSymbol + "' exceed the "
+                + std::to_string(compilation::LAUNCH_AXIS_ITEM_LIMIT)
+                + " work-item launch axis limit");
     }
     return launch;
 }

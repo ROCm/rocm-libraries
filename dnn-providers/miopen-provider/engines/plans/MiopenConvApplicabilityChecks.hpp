@@ -63,8 +63,9 @@ void checkConvFwdBiasActivLayouts(
 // Backward data (dy, w, dx) and backward weights (x, dy, dw): the three tensors must
 //   - share one data type, one of FLOAT, HALF, BFLOAT16;
 //   - share one layout class, classified as for forward (without the strict-layout acceptance);
-//   - none be both channels-last and non-packed. A channels-first non-packed tensor is accepted:
-//     MIOpen computes it correctly;
+//   - none be both channels-last and non-packed, and none be non-packed in a grouped convolution.
+//     A channels-first non-packed tensor of an ungrouped convolution is accepted: MIOpen computes
+//     it correctly;
 //   - packed or not, have strides that provably keep every element at its own address, as for
 //     forward.
 // Backward data additionally has a size limit: dy and dx must each have at most 2^31 - 1 elements.

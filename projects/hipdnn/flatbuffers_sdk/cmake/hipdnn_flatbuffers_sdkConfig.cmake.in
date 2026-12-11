@@ -3,6 +3,16 @@
 
 @PACKAGE_INIT@
 
+# The op-schema registry generated with this SDK's graph schemas. Build-time tools
+# that resolve graph patterns read it, so it matches the installed runtime header.
+# Only a kernel ingestor build installs it; otherwise the variable stays unset.
+# Evaluated before find_dependency() because dependency configs also run
+# @PACKAGE_INIT@ and overwrite PACKAGE_PREFIX_DIR in split-prefix installs.
+if(@HIPDNN_FLATBUFFERS_SDK_SHIPS_OP_SCHEMA_REGISTRY@)
+    set(HIPDNN_FLATBUFFERS_SDK_OP_SCHEMA_REGISTRY
+        "@PACKAGE_HIP_DNN_FLATBUFFERS_SDK_INSTALL_DATA_DIR@/op_schema_registry.json")
+endif()
+
 include(CMakeFindDependencyMacro)
 
 find_dependency(hipdnn_data_sdk @HIPDNN_FLATBUFFERS_SDK_DATA_SDK_MIN_VERSION@ CONFIG REQUIRED)
@@ -23,14 +33,6 @@ hipdnn_check_flatbuffers_version(
 # Reflects how hipDNN was built; not consumer-overridable, since the imported
 # target's compile definitions are already baked in.
 set(HIPDNN_FLATBUFFERS_SDK_SKIP_JSON_LIB @HIPDNN_FLATBUFFERS_SDK_SKIP_JSON_LIB@)
-
-# The op-schema registry generated with this SDK's graph schemas. Build-time tools
-# that resolve graph patterns read it, so it matches the installed runtime header.
-# Only a kernel ingestor build installs it; otherwise the variable stays unset.
-if(@HIPDNN_FLATBUFFERS_SDK_SHIPS_OP_SCHEMA_REGISTRY@)
-    set(HIPDNN_FLATBUFFERS_SDK_OP_SCHEMA_REGISTRY
-        "@PACKAGE_HIP_DNN_FLATBUFFERS_SDK_INSTALL_DATA_DIR@/op_schema_registry.json")
-endif()
 
 # nlohmann_json is optional based on HIPDNN_FLATBUFFERS_SDK_SKIP_JSON_LIB
 if(NOT HIPDNN_FLATBUFFERS_SDK_SKIP_JSON_LIB)

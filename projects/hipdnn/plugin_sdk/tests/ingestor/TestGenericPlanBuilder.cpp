@@ -3169,6 +3169,9 @@ TEST(TestIngestorCandidateEnumeration, SparsePagesEnrollExactlyTheirReportedCand
     // The graph's own id, which corpora and their evaluation slices name the problem by.
     EXPECT_EQ(first.graph_id, hipdnn_flatbuffers_sdk::utilities::formatUuid(makeGraphId(0xDA)));
     EXPECT_EQ(first.device_id, second.device_id);
+    // The revision the problem features were computed at, so catalog rows record it.
+    EXPECT_EQ(first.feature_semantics_revision,
+              hipdnn_plugin_sdk::heuristics::FEATURE_SEMANTICS_REVISION);
     EXPECT_EQ(nlohmann::json::parse(first.problem_features).at("test.bound_token"),
               BOUND_TOKEN_VALUE);
     EXPECT_FALSE(nlohmann::json::parse(first.problem_features).contains("q.test.bound_token"));
@@ -3411,6 +3414,8 @@ TEST(TestIngestorCatalogFeatureParity, TheLiveRankerReadsWhatEnumerationAndTheSw
     model.featuresSignature = signature;
     model.categoricalEncoding = encoding;
     model.featuresHash = hipdnn_plugin_sdk::uhd::FeatureExtractor::computeHash(signature, encoding);
+    model.trainedAgainstJson = {
+        {"feature_semantics_revision", hipdnn_plugin_sdk::heuristics::FEATURE_SEMANTICS_REVISION}};
     const auto ranker = UhdKernelHeuristic::tryCreate(
         model, "parity probe", {BLOCK_SIZE, DTYPE}, {BLOCK_SIZE, DTYPE});
     ASSERT_NE(ranker, nullptr);

@@ -408,13 +408,14 @@ bool rootPruneAdmits(const std::string& pattern, const PatternGraphBuilder& grap
 {
     const auto compiled = compilePatternText(pattern);
     const auto built = graph.build();
-    const auto index = detail::indexPatternGraph(built.context().graph.getGraph());
+    const auto index
+        = hipdnn_plugin_sdk::ingestor::detail::indexPatternGraph(built.context().graph.getGraph());
     if(!index.has_value())
     {
         ADD_FAILURE() << "graph failed to index";
         return false;
     }
-    return detail::rootOpcodesAdmit(*compiled, *index);
+    return hipdnn_plugin_sdk::ingestor::detail::rootOpcodesAdmit(*compiled, *index);
 }
 
 // A full match would decline the rejected graphs too, so these tests call the prune

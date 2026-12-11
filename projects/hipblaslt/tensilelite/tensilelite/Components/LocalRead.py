@@ -28,12 +28,12 @@ from rocisa.enum import HighBitSel, SelectBit, InstType
 from rocisa.instruction import SMovB32, SWaitCnt, VOrB32, VPermB32, VLShiftLeftOrB32, \
                             VMovB32, VMovB64, VLShiftRightB32, VCvtFP8toF16, VCvtScalePkFP8toF16, VCvtFP8toF32, VCvtScaleFP8toF16, VCvtScalePkFP8toF16, \
                             VCvtPkF32toBF16, VCvtBF16toFP32, PVCvtBF16toFP32, VDot2CF32BF16, VSubF32, VSwapB32, MFMAInstruction, \
-                            VCmpClassF32, VCndMaskB32, \
+                            VAndB32, VCmpClassF32, VCndMaskB32, \
                             ECvtPkFP8toF32, ECvtF32toF16, DSLoadU8
 
 from ..Component import LocalRead
-from ..Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxReadVectorWidth, mxsbRotateSplit
-from ..SolutionStructs.segment_interleave import num_components as segNumComponents
+from ..Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxsbRotateGroups, mxsbRotateMidGroup, mxsbRotateSplit
+from ..SolutionStructs.segment_interleave import num_components as segNumComponents, b_rotate_mid_group as segBRotateMidGroup
 from ..Common.LdsReadPlan import (
     gfx1250_lds_offset_bytes,
     make_local_read_loop_plan,
@@ -174,7 +174,7 @@ class LocalReadMFMA(LocalRead):
         tileSpanInfo = cls.getMxsTileSpanInfo(kernel, tc, tile01, asmCaps)
         if tileSpanInfo is not None:
             return tileSpanInfo["numGroups"]
-        return kernel["MIWaveTile"][tile01] // mxReadVectorWidth(kernel, tc)
+        return kernel["MIWaveTile"][tile01] // kernel["VectorWidth" + tc]
 
     @staticmethod
     def getMxsbRotateHalfStride(kernel):
@@ -184,7 +184,7 @@ class LocalReadMFMA(LocalRead):
         """
         mxUnit = kernel["MatrixInstK"] // kernel["ProblemType"]["MXBlockB"]
         vStep = kernel["MatrixInstN"] * kernel["MatrixInstBN"] * kernel["MIWaveGroup"][1] * kernel["VectorWidthB"]
-        half = kernel["MIWaveTile"][1] // kernel["VectorWidthB"] // 2
+        half = (kernel["MIWaveTile"][1] // kernel["VectorWidthB"] + 1) // 2
         return half * vStep * mxUnit
 
     @staticmethod
@@ -222,7 +222,7 @@ class LocalReadMFMA(LocalRead):
                 or not asmCaps.get("HasWMMA_V3", False) \
                 or kernel.get("MXScaleFormat") != "InMemorySwizzle":
             return None
-        vectorWidth = mxReadVectorWidth(kernel, tc)
+        vectorWidth = kernel["VectorWidth" + tc]
         miWaveTile = kernel["MIWaveTile"][tile01]
         miWaveTileVectors = miWaveTile // vectorWidth
         # The tile is handled as (miWaveTileVectors // 2) independent ratio-2 groups. Each
@@ -548,21 +548,38 @@ class LocalReadMFMA(LocalRead):
                 # residual (value - fp32(highBF16)) becomes Inf - Inf = NaN. Substituting 0 for
                 # the high bits does NOT help: it leaves low = (Inf - 0) = Inf, and the
                 # emulation cross-terms then compute 0*Inf = NaN. Instead substitute a finite
-                # NONZERO value (1.0) for the high bits of Inf inputs. Then low = (Inf - 1) = Inf
-                # and the cross-terms become 1*Inf = Inf, so the accumulation stays Inf (not NaN).
-                # Redirect BOTH masked results to scratch regs so the original fp32
-                # inputs (va, vb) survive for pack4LowBitsStep1, which computes
-                # low = fp32(original) - fp32(highBF16). srcPk0 reuses the packed dst
-                # reg; srcPk1 needs its own scratch, otherwise the second v_cndmask
-                # writes back onto vb in place and the later low-bit subtraction reads
-                # the clobbered value (breaking Inf preservation for that element).
+                # NONZERO value with the input's sign, copysign(1.0, x), for the high bits of
+                # Inf inputs. Then low = (x - hi) = x keeps the input's sign, and the
+                # cross-terms hi_a*lo_b and lo_a*hi_b are both sign(a)*sign(b)*Inf, so the
+                # accumulation is Inf with the product's sign (not NaN). A constant +1.0
+                # would give the cross-terms one input's sign each, so -Inf x -Inf would sum
+                # to -Inf and +Inf x -Inf to NaN.
+                # A masked result must not overwrite an input that pack4LowBitsStep1
+                # still reads: it computes low = fp32(original) - fp32(highBF16), and an
+                # Inf input must reach it as Inf, not as copysign(1.0, x). So srcPk0
+                # reuses the packed dst reg, and srcPk1 gets its own scratch instead of
+                # writing back onto vb.
+                # dstPk can be the same register as va. On the temp-reg path
+                # (useDirect32XEmulation off), getTransposeXorTIndex doesn't remap the
+                # source, so in the first pack2HiBits call of each group of 8, dstPk is
+                # va, and the first v_cndmask and the cvt both overwrite it. That's safe
+                # because initTmpVregForPack already copied the group's first four fp32
+                # inputs to temp regs, and on that path pack4LowBitsStep1 reads those
+                # copies, not va. In every other call, dstPk and va are different regs.
+                # Because srcPk0 can be va, copysign(1.0, va) is built in the scratch,
+                # not in srcPk0: the first v_cndmask must still read the original va.
+                # copysign(1.0, x) for an Inf x is x AND 0xbf800000 (the bits of -1.0, an
+                # inline constant); for any other x the AND result isn't selected, and
+                # v_and_b32 leaves VCC alone.
                 srcPk0 = dstPk # reuse dst reg to reduce vgpr usage
                 tmpSrcPk1 = writer.vgprPool.checkOut(1, "tf32 inf srcPk1 scratch")
                 srcPk1 = vgpr(tmpSrcPk1)
                 module.add(VCmpClassF32(dst=VCC(), src0=va, src1=vgpr(writer.states.startVgprInfCheck), comment="Check if input is Inf"))
-                module.add(VCndMaskB32(dst=srcPk0, src0=va, src1=1.0, src2=VCC(), comment="if input was inf, set high bits to 1.0 (finite nonzero) to avoid 0*inf=nan"))
+                module.add(VAndB32(dst=srcPk1, src0=-1.0, src1=va, comment="copysign(1.0, input) if input is Inf"))
+                module.add(VCndMaskB32(dst=srcPk0, src0=va, src1=srcPk1, src2=VCC(), comment="if input was inf, set high bits to copysign(1.0, input) to avoid 0*inf=nan"))
                 module.add(VCmpClassF32(dst=VCC(), src0=vb, src1=vgpr(writer.states.startVgprInfCheck), comment="Check if input is Inf"))
-                module.add(VCndMaskB32(dst=srcPk1, src0=vb, src1=1.0, src2=VCC(), comment="if input was inf, set high bits to 1.0 (finite nonzero) to avoid 0*inf=nan"))
+                module.add(VAndB32(dst=srcPk1, src0=-1.0, src1=vb, comment="copysign(1.0, input) if input is Inf"))
+                module.add(VCndMaskB32(dst=srcPk1, src0=vb, src1=srcPk1, src2=VCC(), comment="if input was inf, set high bits to copysign(1.0, input) to avoid 0*inf=nan"))
             module.add(VCvtPkF32toBF16(dst=dstPk, src0=srcPk0, src1=srcPk1, comment=comment))
             if tmpSrcPk1 is not None:
                 writer.vgprPool.checkIn(tmpSrcPk1)
@@ -679,7 +696,7 @@ class LocalReadMFMA(LocalRead):
         instruction      = tP["localReadInstruction"]
         bpr              = 4 # bytes/register
 
-        vectorWidth      = mxReadVectorWidth(kernel, tc)
+        vectorWidth      = kernel["VectorWidth" + tc]
         mxBlock: int     = kernel["ProblemType"][f"MXBlock{mxTc}"]
         mxUnit: int      = kernel["MatrixInstK"] // mxBlock
         mxTile           = mxFreeTile(kernel, tc)
@@ -689,7 +706,7 @@ class LocalReadMFMA(LocalRead):
                 "localReadMX: invalid MX scale unit for tc=%s "
                 "(MatrixInstK=%s < MXBlock%s=%s => mxUnit=%s)"
                 % (tc, kernel["MatrixInstK"], mxTc, mxBlock, mxUnit))
-        contiguousA = kernel.get("WaveTileContiguousA", False) and mxTc == "A"
+        contiguousA = kernel.get("_WaveTileContiguousA", False) and mxTc == "A"
         stridePerRead    = instruction.blockWidth * bpr
         tilePerRead      = stridePerRead // mxUnit
         if tilePerRead == 0:
@@ -703,17 +720,21 @@ class LocalReadMFMA(LocalRead):
         tileSpanInfo = self.getMxsTileSpanInfo(kernel, tc, tile01, writer.states.asmCaps)
         mxsTileSpan = tileSpanInfo is not None
         rotateSplit = tc == "MXSB" and mxsbRotateSplit(kernel)
+        rotateGroups = mxsbRotateGroups(kernel) if tc == "MXSB" else 0
         if tc == "MXSB" and kernel.get("LDSSegmentBRotate") and not rotateSplit:
-            # LRA rotates MXSB by flipping the half-wave select, which covers only one group.
-            assert mxsTileSpan and tileSpanInfo["numGroups"] == 1 and kernel["MIWaveGroup"][1] > 1, \
-                "LDSSegmentBRotate: MXSB needs the single-group TileSpan wave-split layout"
+            # LRA rotates MXSB by flipping the half-wave select; group g holds vectors g and g + G.
+            assert mxsTileSpan and tileSpanInfo["numGroups"] == rotateGroups and (kernel["MIWaveGroup"][1] > 1 or rotateGroups == 1), \
+                "LDSSegmentBRotate: MXSB needs the TileSpan wave-split layout"
+            assert rotateGroups == 1 or (not mx2d and (kernel["LdsBlockSizePerPad%s"%tc] == 0 or kernel["LdsPad%s"%tc] == 0)), \
+                "LDSSegmentBRotate: MXSB with more than one TileSpan group needs unpadded 1D scales"
         numVectorsPerTile = self.getMxNumVectorsPerTile(kernel, tc, tile01, writer.states.asmCaps)
         if rotateSplit:
             # Logical half h of the vIdx range reads LocalReadAddrMXSB+h; per pair the two
             # registers are swapped in LRA, so the immediate carries only the in-half offset.
-            assert not mxsTileSpan and not mx2d and numVectorsPerTile % 2 == 0, \
+            rotateMid = mxsbRotateMidGroup(kernel)
+            assert not mxsTileSpan and not mx2d and (numVectorsPerTile % 2 == 0 or numVectorsPerTile == 2 * rotateMid + 1), \
                 "LDSSegmentBRotate: split MXSB needs a 1D non-TileSpan layout with even vIdx count"
-            rotateHalf = numVectorsPerTile // 2
+            rotateHalf = (numVectorsPerTile + 1) // 2
             rotateHalfStride = self.getMxsbRotateHalfStride(kernel)
         # 2D phase: each vector reads through its own LocalReadAddr+vIdx, which
         # already holds its scale row (mxPhaseLraFixup); no vIdx immediate.
@@ -774,10 +795,9 @@ class LocalReadMFMA(LocalRead):
                 # Each tile-span group spans 2 scale blocks (the lower half-wave reads block
                 # 2*vIdx; the upper half-wave grabs partner block 2*vIdx+1 via the LRA
                 # wave-split), so the per-group stride is twice the per-vector stride.
-                blockStep = (2 * vIdx) if mxsTileSpan else vIdx
+                blockStep = (2 * vIdx) if (mxsTileSpan and not rotateGroups) else vIdx
                 mStep = MIWaveGroupShape[tile01]
                 if contiguousA:
-                    offset_val *= kernel["MatrixInstM"]
                     mStep = kernel["MatrixInstM"] * vectorWidth
                 if mxPhase:
                     pass
@@ -803,7 +823,7 @@ class LocalReadMFMA(LocalRead):
                     half = vIdx // rotateHalf
                     paramList[0] -= half * rotateHalfStride
                     assert paramList[0] >= 0
-                    srcAddr = vgpr("LocalReadAddr%s+%u"%(tc, half))
+                    srcAddr = vgpr("LocalReadAddr%s+%u"%(tc, 2 if rotateMid and vIdx == rotateMid else half))
                 if mxPhase:
                     assert addrIdx == 0, "MXS 2D phase: LocalReadAddr+vIdx needs offsets below 64K"
                     srcAddr = vgpr("LocalReadAddr%s+%u"%(tc, vIdx))
@@ -866,7 +886,7 @@ class LocalReadMFMA(LocalRead):
         windows = segOff.get("readAddressWindows" + tc)
         compNO, readStride = None, 0
         if bool(segOff) and segOff.get("footprintPacked", False) and not segOff.get("bBaseline", False) \
-                and geom.waveTile // geom.vw > 1:
+                and not geom.contiguous and geom.waveTile // geom.vw > 1:
             compNO     = geom.nORows // (kernel["NumWaves"] // 2)   # nO rows per LDS component
             readStride = segOff.get("readStrideBytes" + tc, segOff["writeStrideBytes"])
         for nt, sub, r in itertools.product(range(geom.waveTile), range(geom.stack), range(geom.numKChunk)):
@@ -1882,7 +1902,6 @@ class LocalReadMFMA(LocalRead):
                             # gfx1250 LDS offset formula shared by XF32 and BF16/Half/FP8/etc paths.
                             # The WMMA V3 LDS layout uses a *2 factor on the unroll stride.
                             def calcGfx1250LdsOffset():
-                                tileWidth = 1 if kernel.get("WaveTileContiguousA") and tc == "A" else vectorWidth
                                 return gfx1250_lds_offset_bytes(
                                     rIdx=rIdx,
                                     tiIdx=tiIdx,
@@ -1894,7 +1913,7 @@ class LocalReadMFMA(LocalRead):
                                     unrollStrideElements=UnrollStride,
                                     tileStrideElements=tileStride,
                                     matrixInstTO=matrixInstTO,
-                                    vectorWidth=tileWidth,
+                                    vectorWidth=vectorWidth,
                                     bpeDS=tP["bpeDS"],
                                     unrollMajorLDS=kernel[
                                         "UnrollMajorLDS%s" % tP["tensorChar"]],
@@ -1917,7 +1936,7 @@ class LocalReadMFMA(LocalRead):
                                 _componentSplit = (_segOff.get("componentSplit", False)
                                              and _segOff.get("activeTC") == tc
                                              and numVectorsPerTile > 1)
-                                if kernel.get("WaveTileContiguousA") and tc == "A":
+                                if kernel.get("_WaveTileContiguousA") and tc == "A":
                                     vCols = (vIdx * numOffsets + oIdx) * matrixInstT * vectorWidth
                                 elif _portSplit:
                                     # Drop the wave-group factor from the per-vIdx column stride so the
@@ -1950,8 +1969,7 @@ class LocalReadMFMA(LocalRead):
                                     perpStrideInv = permBlock // perpStride
                                     offset_val = (eIdx * (perpStrideInv) + vCols) * tileStride
                                 else:
-                                    freeStep = matrixInstT if kernel.get("WaveTileContiguousA") and tc == "A" else 1
-                                    offset_val = (eIdx * freeStep + vCols) * tileStride
+                                    offset_val = (eIdx + vCols) * tileStride
 
                                 if kernel["ProblemType"]["Sparse"] != 0:
                                     if blocksPerTGroupSMFMA > 1:
@@ -2038,6 +2056,9 @@ class LocalReadMFMA(LocalRead):
                                     "LDSSegmentBRotate: B read vIdx=%u uses LocalReadAddrB+%u" % (vIdx, addrIdx)
                             addressWindows = (kernel.get("LDSSegInterleaveOffsets") or {}).get("readAddressWindows" + tc)
                             registerIndex = addressWindows.index(addrIdx) if addressWindows is not None else addrIdx
+                            if tc == "B" and kernel.get("LDSSegmentBRotate") and vIdx == segBRotateMidGroup(kernel) > 0:
+                                assert addrIdx == 0
+                                registerIndex = 2
                             if tc in ("A", "B") and kernel.get("LDSSegmentInterleave") == 1:
                                 numLra = (writer.states.a if tc == "A" else writer.states.b).numVgprLocalReadAddr
                                 assert registerIndex < numLra, \

@@ -501,10 +501,12 @@ TEST_P(TestGpuConvFwdDeclarativeLaunch, ASavedPlanRestoresAndComputesTheSameOutp
     ASSERT_NO_FATAL_FAILURE(packs::runPlan(*plan, handle, tensors, original));
     packs::expectConvFwdPackedOutput(original);
 
-    const auto payload = captureIngestorPlan(*plan, handle);
-    EXPECT_EQ(payload.dispatchSymbol, DECLARATIVE_LAUNCH_SYMBOL_V1);
-    EXPECT_EQ(payload.launchValues, saveResolvedLaunch(preparedLaunchOf(*plan)));
-    const auto encoded = serialization::encodeIngestorPlan(payload);
+    const auto saved = captureIngestorPlan(*plan, handle);
+    const auto* payload = std::get_if<serialization::IngestorPlanPayload>(&saved);
+    ASSERT_NE(payload, nullptr) << "expected a kind 1 single-kernel payload";
+    EXPECT_EQ(payload->dispatchSymbol, DECLARATIVE_LAUNCH_SYMBOL_V1);
+    EXPECT_EQ(payload->launchValues, saveResolvedLaunch(preparedLaunchOf(*plan)));
+    const auto encoded = serialization::encodeIngestorPlan(*payload);
 
     const auto restored = restoreIngestorPlan(encoded.data(), encoded.size(), handle);
     ASSERT_NE(restored, nullptr);

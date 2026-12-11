@@ -425,7 +425,7 @@ public:
         {
             return nullptr;
         }
-        const auto& variables = _pattern->variables();
+        const auto& variables = CompiledGraphPatternAccess::variables(*_pattern);
         const auto it = std::find_if(variables.begin(),
                                      variables.end(),
                                      [name](const PatternVariable& v) { return v.name == name; });
@@ -439,7 +439,7 @@ public:
         {
             return nullptr;
         }
-        for(const auto& node : _pattern->nodes())
+        for(const auto& node : CompiledGraphPatternAccess::nodes(*_pattern))
         {
             for(const auto& attribute : node.attributes)
             {

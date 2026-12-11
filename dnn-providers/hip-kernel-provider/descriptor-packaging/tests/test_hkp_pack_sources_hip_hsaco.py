@@ -174,8 +174,11 @@ def test_two_launches_on_one_unit_share_a_blob_and_keep_their_own_symbols(
     )
 
     ukd = _shipped(tmp_path)
+    # Version 1.2: each entry carries its compile's code identity and launch limits.
     assert "kernel_source" not in ukd and ukd["version"] == "1.2"
     add, scale = ukd["sources"]["add"], ukd["sources"]["scale"]
+    # One compile, so one identity.
+    assert add["identity"] == scale["identity"] and len(add["identity"]) == 64
     assert add["kind"] == scale["kind"] == "kpack"
     assert add["toc_key"] == scale["toc_key"]
     assert (add["symbol"], scale["symbol"]) == ("KernelAdd", "KernelScale")

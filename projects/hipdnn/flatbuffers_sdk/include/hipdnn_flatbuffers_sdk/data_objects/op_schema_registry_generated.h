@@ -6,7 +6,7 @@
 // 'matcher_output_tensor', and 'matcher_name' schema annotations. Static tables
 // read the caller's buffer in place: no allocation, no reflection.
 //
-// Introduced in hipdnn_flatbuffers_sdk 0.3.0.
+// Internal to hipDNN (detail namespace); not part of the public SDK API.
 
 #pragma once
 
@@ -21,7 +21,7 @@
 
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 
-namespace hipdnn_flatbuffers_sdk::data_objects::op_schema
+namespace hipdnn_flatbuffers_sdk::data_objects::detail::op_schema
 {
 
 /// How a scalar attribute's value is represented in a ScalarValue.
@@ -103,7 +103,7 @@ struct OpSchema
     SchemaSpan<EdgeListSchema> resultLists; ///< Declaration order.
 };
 
-namespace detail
+namespace impl
 {
 
 template <typename Accessor>
@@ -357,7 +357,8 @@ inline constexpr std::array<AttributeSchema, 2> CONVOLUTION_BWD_FILTER_ATTRIBUTE
     {"compute_data_type", ValueKind::ENUM_NAME, false, &readEnumName<&Node::compute_data_type, &EnumNameDataType>},
 }};
 
-inline constexpr std::array<AttributeSchema, 1> CUSTOM_OP_ATTRIBUTES = {{
+inline constexpr std::array<AttributeSchema, 2> CUSTOM_OP_ATTRIBUTES = {{
+    {"declared_flops", ValueKind::INT, true, &readScalar<int64_t, &CustomOpAttributes::declared_flops>},
     {"compute_data_type", ValueKind::ENUM_NAME, false, &readEnumName<&Node::compute_data_type, &EnumNameDataType>},
 }};
 
@@ -674,7 +675,7 @@ inline constexpr std::array<AttributeSchema, 14> SDPA_ATTRIBUTES = {{
     {"compute_data_type", ValueKind::ENUM_NAME, false, &readEnumName<&Node::compute_data_type, &EnumNameDataType>},
 }};
 
-inline constexpr std::array<EdgeSchema, 15> SDPA_BWD_OPERANDS = {{
+inline constexpr std::array<EdgeSchema, 16> SDPA_BWD_OPERANDS = {{
     {"q", false, &readEdge<&SdpaBackwardAttributes::q_tensor_uid>},
     {"k", false, &readEdge<&SdpaBackwardAttributes::k_tensor_uid>},
     {"v", false, &readEdge<&SdpaBackwardAttributes::v_tensor_uid>},
@@ -690,16 +691,19 @@ inline constexpr std::array<EdgeSchema, 15> SDPA_BWD_OPERANDS = {{
     {"dropout_mask", true, &readEdge<&SdpaBackwardAttributes::dropout_mask_tensor_uid>},
     {"dropout_scale", true, &readEdge<&SdpaBackwardAttributes::dropout_scale_tensor_uid>},
     {"dropout_scale_inv", true, &readEdge<&SdpaBackwardAttributes::dropout_scale_inv_tensor_uid>},
+    {"sink_token", true, &readEdge<&SdpaBackwardAttributes::sink_token_tensor_uid>},
 }};
 
-inline constexpr std::array<EdgeSchema, 4> SDPA_BWD_RESULTS = {{
+inline constexpr std::array<EdgeSchema, 6> SDPA_BWD_RESULTS = {{
     {"dq", false, &readEdge<&SdpaBackwardAttributes::dq_tensor_uid>},
     {"dk", false, &readEdge<&SdpaBackwardAttributes::dk_tensor_uid>},
     {"dv", false, &readEdge<&SdpaBackwardAttributes::dv_tensor_uid>},
     {"dbias", true, &readEdge<&SdpaBackwardAttributes::dbias_tensor_uid>},
+    {"dsink_token", true, &readEdge<&SdpaBackwardAttributes::dsink_token_tensor_uid>},
+    {"rng_dump", true, &readEdge<&SdpaBackwardAttributes::rng_dump_tensor_uid>},
 }};
 
-inline constexpr std::array<AttributeSchema, 10> SDPA_BWD_ATTRIBUTES = {{
+inline constexpr std::array<AttributeSchema, 13> SDPA_BWD_ATTRIBUTES = {{
     {"alibi_mask", ValueKind::BOOL, false, &readScalar<bool, &SdpaBackwardAttributes::alibi_mask>},
     {"padding_mask", ValueKind::BOOL, false, &readScalar<bool, &SdpaBackwardAttributes::padding_mask>},
     {"causal_mask", ValueKind::BOOL, false, &readScalar<bool, &SdpaBackwardAttributes::causal_mask>},
@@ -709,6 +713,9 @@ inline constexpr std::array<AttributeSchema, 10> SDPA_BWD_ATTRIBUTES = {{
     {"left_bound", ValueKind::INT, true, &readScalar<int64_t, &SdpaBackwardAttributes::left_bound>},
     {"right_bound", ValueKind::INT, true, &readScalar<int64_t, &SdpaBackwardAttributes::right_bound>},
     {"diagonal_alignment", ValueKind::ENUM_NAME, false, &readEnumName<&SdpaBackwardAttributes::diagonal_alignment, &EnumNameDiagonalAlignment>},
+    {"is_deterministic_algorithm", ValueKind::BOOL, false, &readScalar<bool, &SdpaBackwardAttributes::is_deterministic_algorithm>},
+    {"max_total_seq_len_q", ValueKind::INT, true, &readScalar<int64_t, &SdpaBackwardAttributes::max_total_seq_len_q>},
+    {"max_total_seq_len_kv", ValueKind::INT, true, &readScalar<int64_t, &SdpaBackwardAttributes::max_total_seq_len_kv>},
     {"compute_data_type", ValueKind::ENUM_NAME, false, &readEnumName<&Node::compute_data_type, &EnumNameDataType>},
 }};
 
@@ -741,23 +748,23 @@ inline constexpr std::array<OpSchema, 25> OP_SCHEMAS = {{
     {"sdpa_bwd", NodeAttributes::SdpaBackwardAttributes, spanOf(SDPA_BWD_OPERANDS), spanOf(SDPA_BWD_RESULTS), spanOf(SDPA_BWD_ATTRIBUTES), {}, {}},
 }};
 
-} // namespace detail
+} // namespace impl
 
 /// Every op, sorted by opcode.
 constexpr SchemaSpan<OpSchema> allOpSchemas() noexcept
 {
-    return detail::spanOf(detail::OP_SCHEMAS);
+    return impl::spanOf(impl::OP_SCHEMAS);
 }
 
 /// The op named @p opcode, or nullptr when no op declares it.
 constexpr const OpSchema* findOpSchema(std::string_view opcode) noexcept
 {
     size_t low  = 0;
-    size_t high = detail::OP_SCHEMAS.size();
+    size_t high = impl::OP_SCHEMAS.size();
     while(low < high)
     {
         const size_t middle = low + ((high - low) / 2);
-        if(detail::OP_SCHEMAS[middle].opcode < opcode)
+        if(impl::OP_SCHEMAS[middle].opcode < opcode)
         {
             low = middle + 1;
         }
@@ -766,9 +773,9 @@ constexpr const OpSchema* findOpSchema(std::string_view opcode) noexcept
             high = middle;
         }
     }
-    if(low < detail::OP_SCHEMAS.size() && detail::OP_SCHEMAS[low].opcode == opcode)
+    if(low < impl::OP_SCHEMAS.size() && impl::OP_SCHEMAS[low].opcode == opcode)
     {
-        return &detail::OP_SCHEMAS[low];
+        return &impl::OP_SCHEMAS[low];
     }
     return nullptr;
 }
@@ -777,7 +784,7 @@ constexpr const OpSchema* findOpSchema(std::string_view opcode) noexcept
 /// value no op declares.
 constexpr const OpSchema* findOpSchema(NodeAttributes attributesType) noexcept
 {
-    for(const auto& op : detail::OP_SCHEMAS)
+    for(const auto& op : impl::OP_SCHEMAS)
     {
         if(op.attributesType == attributesType)
         {
@@ -787,4 +794,4 @@ constexpr const OpSchema* findOpSchema(NodeAttributes attributesType) noexcept
     return nullptr;
 }
 
-} // namespace hipdnn_flatbuffers_sdk::data_objects::op_schema
+} // namespace hipdnn_flatbuffers_sdk::data_objects::detail::op_schema

@@ -120,6 +120,18 @@ _SYNCSPERBENCHMARK_OPT_OUTS = {
         "LibraryLogic requires benchmark data to build the library table",
     ),
     SyncsPerBenchmarkOptOut(
+        "common/gemm/gfx12/f64_perf_4K3_gfx1251.yaml",
+        "single-kernel FP64 performance analysis on gfx1251, reported from the benchmark timing",
+    ),
+    SyncsPerBenchmarkOptOut(
+        "common/gemm/gfx12/f64_perf_4K_gfx1251.yaml",
+        "single-kernel FP64 performance analysis on gfx1251, reported from the benchmark timing",
+    ),
+    SyncsPerBenchmarkOptOut(
+        "common/gemm/gfx12/f64_perf_wmma_tdm_cluster4x4_gfx1251.yaml",
+        "single-kernel FP64 performance analysis on gfx1251, reported from the benchmark timing",
+    ),
+    SyncsPerBenchmarkOptOut(
         "common/groupedgemm/gfx11/grouped_gemm_gfx11.yaml",
         "LibraryLogic requires benchmark data to build the library table",
     ),
@@ -145,6 +157,46 @@ _SYNCSPERBENCHMARK_OPT_OUTS = {
     ),
     SyncsPerBenchmarkOptOut(
         "common/streamk/gfx950/sk_dynamic_contiguous.yaml",
+        "validates output and synchronizer after back-to-back launches",
+    ),
+    SyncsPerBenchmarkOptOut(
+        "common/streamk/gfx950/sk_dynamic_split_overrides.yaml",
+        "validates output and synchronizer after back-to-back launches",
+    ),
+    SyncsPerBenchmarkOptOut(
+        "common/streamk/gfx950/sk_dynamic_split_overrides_flagcap.yaml",
+        "validates output and synchronizer after back-to-back launches",
+    ),
+    SyncsPerBenchmarkOptOut(
+        "common/streamk/gfx950/sk_hybrid_dynamic_parallel.yaml",
+        "validates output and synchronizer after back-to-back launches",
+    ),
+    SyncsPerBenchmarkOptOut(
+        "common/streamk/gfx950/sk_hybrid_dynamic_parallel_grid.yaml",
+        "validates output and synchronizer after back-to-back launches",
+    ),
+    SyncsPerBenchmarkOptOut(
+        "common/streamk/gfx950/sk_hybrid_dynamic_parallel_grid_subtile.yaml",
+        "validates output and synchronizer after back-to-back launches",
+    ),
+    SyncsPerBenchmarkOptOut(
+        "common/streamk/gfx950/sk_hybrid_dynamic_parallel_hpa.yaml",
+        "validates output and synchronizer after back-to-back launches",
+    ),
+    SyncsPerBenchmarkOptOut(
+        "common/streamk/gfx950/sk_hybrid_dynamic_split.yaml",
+        "validates output and synchronizer after back-to-back launches",
+    ),
+    SyncsPerBenchmarkOptOut(
+        "common/streamk/gfx950/sk_hybrid_dynamic_split_alpha0.yaml",
+        "validates output and synchronizer after back-to-back launches",
+    ),
+    SyncsPerBenchmarkOptOut(
+        "common/streamk/sk_dynamic_split.yaml",
+        "validates output and synchronizer after back-to-back launches",
+    ),
+    SyncsPerBenchmarkOptOut(
+        "common/streamk/sk_dynamic_split_mx_gran.yaml",
         "validates output and synchronizer after back-to-back launches",
     ),
     SyncsPerBenchmarkOptOut(

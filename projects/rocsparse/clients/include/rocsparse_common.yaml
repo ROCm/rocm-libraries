@@ -616,6 +616,7 @@ Arguments:
   - batch_count_B: rocsparse_int
   - batch_count_C: rocsparse_int
   - batch_stride: rocsparse_int
+  - ld_multiplier_A: rocsparse_int
   - ld_multiplier_B: rocsparse_int
   - ld_multiplier_C: rocsparse_int
   - algo: c_uint
@@ -780,8 +781,9 @@ Defaults:
   batch_count_B: -1
   batch_count_C: -1
   batch_stride: -1
-  ld_multiplier_B: 2
-  ld_multiplier_C: 2
+  ld_multiplier_A: 1
+  ld_multiplier_B: 1
+  ld_multiplier_C: 1
   algo: 0
   numericboost: 0
   boosttol: 0.0
