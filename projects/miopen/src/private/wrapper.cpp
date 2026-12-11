@@ -78,6 +78,25 @@ extern "C" miopenStatus_t miopenGetLastForwardedError(miopenStatus_t* forwardedS
     return miopenStatusSuccess;
 }
 
+extern "C" miopenStatus_t miopenCreate(miopenHandle_t* handle)
+{
+    MIOPEN_WRAPPER_DISPATCH(miopenCreate);
+    const miopenStatus_t status = miopenCreate_impl(handle);
+    if(status == miopenStatusSuccess)
+        ::miopen::wrapper::hipdnn::RecordHandleDevice(*handle);
+    return status;
+}
+
+extern "C" miopenStatus_t miopenCreateWithStream(miopenHandle_t* handle,
+                                                 miopenAcceleratorQueue_t stream)
+{
+    MIOPEN_WRAPPER_DISPATCH(miopenCreateWithStream);
+    const miopenStatus_t status = miopenCreateWithStream_impl(handle, stream);
+    if(status == miopenStatusSuccess)
+        ::miopen::wrapper::hipdnn::RecordHandleDevice(*handle);
+    return status;
+}
+
 extern "C" miopenStatus_t miopenDestroy(miopenHandle_t handle)
 {
     // Unconditional, and before the dispatch hook: this handle may have been

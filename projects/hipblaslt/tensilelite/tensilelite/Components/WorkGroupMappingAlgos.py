@@ -27,8 +27,8 @@ from rocisa.instruction import SSendMsgRtnB32
 from rocisa.container import vgpr, sgpr, SMEMModifiers, replaceHolder, EXEC,\
     VOP3PModifiers, ContinuousRegister
 from rocisa.instruction import SAbsI32, SAddCU32, SAddI32, SAddU32, SAndB32, SBarrier, \
-    SBranch, SBfmB32, SCBranchSCC0, SCBranchSCC1, SCMovB32, SCSelectB32, SCSelectB64, SCmpEQU32, SCmpEQU64, \
-    SCmpGeI32, SCmpGeU32, SCmpGtI32, SCmpGtU32, SCmpLeU32, SCmpLtU32, SFf1B32, SFlbitI32B32, \
+    SBranch, SBfmB32, SCBranchSCC0, SCBranchSCC1, SCMovB32, SCSelectB32, SCSelectB64, SCmpEQU32, SCmpEQU64, SCmpLgU32, \
+    SCmpGeI32, SCmpGeU32, SCmpGtI32, SCmpGtU32, SCmpLeU32, SCmpLtU32, SEndpgm, SFf1B32, SFlbitI32B32, \
     SLShiftLeftB32, SLShiftLeftB64, SLShiftRightB32, SLoadB32, \
     SMaxU32, SMinU32, SMovB32, SMovB64, SMulI32, SNop, SOrB32, SSExtI16toI32, SSleep, SStoreB32, SSubU32, SXorB32, \
     SWaitCnt, VAddF32, VAddF64, VAddPKF16, VAddU32, VLShiftRightB32, VMovB32, VMovB64, VMulF32, VMulF64, \
@@ -39,6 +39,15 @@ from rocisa.functions import scalarStaticDivideAndRemainder, sMagicDiv2, \
     vectorUInt32CeilDivideAndRemainder
 
 from ..Common import roundUp, log2, ceilDivide, clusterEnabled
+
+def clusterRemapEnabled(kernel):
+    """True when ClusterAIDRemap is emitted. Whenever it runs it exits the padded
+    work-groups of the rounded-up grid itself, at their remapped position."""
+    cs, ck = kernel["ClusterDim"]
+    return (clusterEnabled(kernel["ClusterDim"]) and kernel["ClusterAIDMapping"] != -1
+            and not isPersistent(kernel) and not len(kernel["SpaceFillingAlgo"])
+            and kernel["ProblemType"]["FusedA2A"] != "GemmA2A"
+            and not cs & (cs - 1) and not ck & (ck - 1))
 
 def scalarUInt24DivideAndRemainderPair(qReg, dReg, divReg, rReg, tmpVgprRes, wavewidth, doRemainder=True, doQuotient=True):
 
@@ -405,40 +414,50 @@ def DefaultWGM(writer, kernel, sgprWGM, wg0="WorkGroup0", wg1="WorkGroup1"):
     return module
 
 def ClusterAIDRemap(writer, kernel, sgprWGM):
-    """Permute cluster ids so each AID's GL2 serves a contiguous half of the cluster grid.
+    """Permute cluster ids so each AID's GL2 serves one contiguous part of the cluster grid.
 
     Clusters are dispatched round-robin over 8 XCCs; XCCs [0,4) and [4,8) form the two AIDs,
     each with its own GL2. With ClusterAIDMapping == -2 each cluster reads its xcc from
-    MSG_RTN_GET_SE_AID_ID. For dispatch id c = cx + Cx*cy over a Cx x Cy cluster grid with
-    Nc = Cx*Cy:
-        aid = xcc // 4
-        l   = aid*(Nc/2) + (c//8)*4 + xcc%4
-    If the hardware dispatch is strictly round-robin over XCCs within the launch, then
-    xcc = (c + s) % 8 for a fixed starting XCC s, every block of 8 consecutive ids covers
-    all 8 XCCs, and l is a bijection of [0, Nc). Each AID then gets
-    the l range of one half of the grid, split along N (both GL2s read all of A, B is read
-    once) or along M, whichever duplicates the smaller operand. Peer positions inside a
-    cluster are kept, so multicast masks are unaffected.
+    MSG_RTN_GET_SE_AID_ID. If the hardware dispatch is strictly round-robin over XCCs within
+    the launch, dispatch id c = cx + Cx*cy runs on xcc = (c + s) % 8 for a fixed starting XCC
+    s, so every cluster can compute s = (xcc - c) % 8, and the number of AID0 slots among
+    the dispatch slots [0, n) is f(n) = (n//8)*4 + min(n%8, 4). With Nc = Cx*Cy:
+        B = f(s + Nc) - f(s)          clusters on AID0
+        A = f(s + c)  - f(s)          AID0 clusters dispatched before c
+        l = A  on AID0,  B + c - A  on AID1
+    l is a bijection of [0, Nc): AID0 takes [0, B) and AID1 [B, Nc), each in dispatch order.
 
-    The runtime WorkGroupMapping then orders clusters inside each half, in cluster units:
-    |WGM| <= 1 keeps row-major order; otherwise H = |WGM| and, as in DefaultWGM, WGM > 0
-    bands along cy and WGM < 0 along cx. For a half of Lp clusters along the banded dim
-    and Lq along the other, with j = l - aid*Nc/2, b = j // (H*Lq), r = j % (H*Lq),
-    h = min(H, Lp - b*H): p = b*H + r % h, q = r // h. Any W consecutive l then cover a
-    (W/H) x H block instead of a 1 x W strip.
+    l walks the grid in lines of F clusters along the split dim: split N (both GL2s read all
+    of A, B is read once) has lines along cx and steps through cy, split M the other way;
+    the split duplicates the smaller operand. With |WGM| <= 1 l is placed row-major in
+    these lines, so the AID boundary B may fall inside line q0 = B // F. Peer positions
+    inside a cluster are kept, so multicast masks are unaffected.
 
-    Skipped at runtime unless the grid is a whole number of clusters and Nc % 8 == 0.
+    Otherwise H = |WGM| bands, in cluster units and as in DefaultWGM, WGM > 0 along cy and
+    WGM < 0 along cx. With D = q0*F and E = ceil(B/F)*F, l in [D, E) is line q0, a
+    rectangle one line wide, which banding keeps in order, AID0's part first; lines
+    [0, q0) and [E/F, S) are each a whole rectangle. Each of the three is banded on its
+    own. For a rectangle of Lp clusters along the banded dim and Lq along the other, with
+    j = l - (0, D or E), b = j // (H*Lq),
+    r = j % (H*Lq), h = min(H, Lp - b*H): p = b*H + r % h, q = r // h. Any W consecutive l
+    then cover a (W/H) x H block instead of a 1 x W strip.
+
+    The cluster grid is the launch grid rounded up to ClusterDim: Cx = ceil(tilesM / Cs),
+    Cy = ceil(tilesN / Ck). A boundary cluster can move to the interior and back, so
+    clusterPadEarlyExit keeps the padded work-groups alive while the remap runs, they exit
+    here at their remapped position, and the multicast masks that the prologue reduced to
+    the real peers are recomputed for the remapped position.
+
+    Skipped at runtime unless GSU == 1.
     """
     module = Module("ClusterAIDRemap")
-    start = kernel["ClusterAIDMapping"]
     cs, ck = kernel["ClusterDim"]
-    if start == -1 or isPersistent(kernel) or cs & (cs - 1) or ck & (ck - 1) \
-            or kernel["ProblemType"]["FusedA2A"] == "GemmA2A":
+    if not clusterRemapEnabled(kernel):
         return module
     numXCC, xccPerAID = 8, 4
     log2cs, log2ck = int(log2(cs)), int(log2(ck))
 
-    module.addComment1("remap clusters onto AIDs: one contiguous half of the cluster grid per GL2")
+    module.addComment1("remap clusters onto AIDs: one contiguous part of the cluster grid per GL2")
     labelEnd    = Label(writer.labels.getNameInc("ClusterAIDRemapEnd"), "")
     labelSplitM = Label(writer.labels.getNameInc("ClusterAIDSplitM"), "")
     labelSplitN = Label(writer.labels.getNameInc("ClusterAIDSplitN"), "")
@@ -449,12 +468,13 @@ def ClusterAIDRemap(writer, kernel, sgprWGM):
     labelBandN  = Label(writer.labels.getNameInc("ClusterAIDBandN"), "")
     labelBandM  = Label(writer.labels.getNameInc("ClusterAIDBandM"), "")
 
-    # The first 6 sgprs are used by the remap itself; band ordering adds
-    #   sS = split direction (0 = split N, 1 = split M), sJ = index j inside the half,
-    #   sQ = H = |WGM|, sR = divisor / band height h.
+    # The first 6 sgprs are used by the remap itself (sB = B); band ordering adds
+    #   sS = split direction (0 = split N, 1 = split M), sJ = index j inside a rectangle,
+    #   sQ = H = |WGM|, sR = divisor / band height h. Before that, sJ, sQ and sR are
+    #   scratch for computing l.
     # WGM is only known at runtime, so all 10 are always allocated.
     with writer.allocTmpSgpr(10, tag="ClusterAIDRemap") as tmp:
-        sCx, sCy, sHalf, sL, sT, sP = range(tmp.idx, tmp.idx + 6)
+        sCx, sCy, sB, sL, sT, sP = range(tmp.idx, tmp.idx + 6)
         sS, sJ, sQ, sR = range(tmp.idx + 6, tmp.idx + 10)
 
         # ---- preconditions: otherwise skip the remap and keep the original cluster order ----
@@ -462,18 +482,11 @@ def ClusterAIDRemap(writer, kernel, sgprWGM):
             module.add(SAndB32(dst=sgpr(sT), src0=sgpr("GSU"), src1=writer.gsuMaskHex(kernel), comment="Restore GSU"))
             module.add(SCmpEQU32(src0=sgpr(sT), src1=1, comment="GSU == 1?"))
             module.add(SCBranchSCC0(labelName=labelEnd.getLabelName()))
-        module.add(SAndB32(dst=sgpr(sT), src0=sgpr("NumWorkGroups0"), src1=hex(cs - 1), comment="NumWorkGroups0 % Cs"))
-        module.add(SAndB32(dst=sgpr(sP), src0=sgpr("NumWorkGroups1"), src1=hex(ck - 1), comment="NumWorkGroups1 % Ck"))
-        module.add(SOrB32(dst=sgpr(sT), src0=sgpr(sT), src1=sgpr(sP)))
-        module.add(SCmpEQU32(src0=sgpr(sT), src1=0, comment="grid is whole clusters?"))
-        module.add(SCBranchSCC0(labelName=labelEnd.getLabelName()))
-        module.add(SLShiftRightB32(dst=sgpr(sCx), shiftHex=hex(log2cs), src=sgpr("NumWorkGroups0"), comment="Cx"))
-        module.add(SLShiftRightB32(dst=sgpr(sCy), shiftHex=hex(log2ck), src=sgpr("NumWorkGroups1"), comment="Cy"))
-        module.add(SMulI32(dst=sgpr(sHalf), src0=sgpr(sCx), src1=sgpr(sCy), comment="Nc"))
-        module.add(SAndB32(dst=sgpr(sT), src0=sgpr(sHalf), src1=hex(numXCC - 1)))
-        module.add(SCmpEQU32(src0=sgpr(sT), src1=0, comment="Nc % 8 == 0?"))
-        module.add(SCBranchSCC0(labelName=labelEnd.getLabelName()))
-        module.add(SLShiftRightB32(dst=sgpr(sHalf), shiftHex=hex(1), src=sgpr(sHalf), comment="Nc / 2"))
+        module.add(SAddU32(dst=sgpr(sCx), src0=sgpr("NumWorkGroups0"), src1=cs - 1))
+        module.add(SLShiftRightB32(dst=sgpr(sCx), shiftHex=hex(log2cs), src=sgpr(sCx), comment="Cx = ceil(tilesM / Cs)"))
+        module.add(SAddU32(dst=sgpr(sCy), src0=sgpr("NumWorkGroups1"), src1=ck - 1))
+        module.add(SLShiftRightB32(dst=sgpr(sCy), shiftHex=hex(log2ck), src=sgpr(sCy), comment="Cy = ceil(tilesN / Ck)"))
+        module.add(SMulI32(dst=sgpr(sB), src0=sgpr(sCx), src1=sgpr(sCy), comment="Nc"))
 
         # ---- dispatch id c of this cluster; keep only the peer position in WorkGroup0/1 ----
         module.add(SLShiftRightB32(dst=sgpr(sT), shiftHex=hex(log2ck), src=sgpr("WorkGroup1"), comment="cy"))
@@ -489,22 +502,30 @@ def ClusterAIDRemap(writer, kernel, sgprWGM):
         module.add(SLShiftRightB32(dst=sgpr(sP), shiftHex=hex(16), src=sgpr(sP)))
         module.add(SAndB32(dst=sgpr(sP), src0=sgpr(sP), src1=hex(numXCC - 1), comment="xcc from hardware"))
 
-        # ---- l = aid*Nc/2 + (c//8)*4 + xcc%4: [0, Nc/2) belongs to AID0, [Nc/2, Nc) to AID1 ----
-        module.add(SLShiftRightB32(dst=sgpr(sT), shiftHex=hex(log2(xccPerAID)), src=sgpr(sP), comment="aid"))
-        module.add(SMulI32(dst=sgpr(sT), src0=sgpr(sT), src1=sgpr(sHalf), comment="aid * Nc/2"))
-        module.add(SLShiftRightB32(dst=sgpr(sL), shiftHex=hex(log2(numXCC)), src=sgpr(sL), comment="c // 8"))
-        module.add(SLShiftLeftB32(dst=sgpr(sL), shiftHex=hex(log2(xccPerAID)), src=sgpr(sL), comment="(c // 8) * 4"))
-        module.add(SAndB32(dst=sgpr(sP), src0=sgpr(sP), src1=hex(xccPerAID - 1), comment="xcc % 4"))
-        module.add(SAddU32(dst=sgpr(sL), src0=sgpr(sL), src1=sgpr(sP)))
-        module.add(SAddU32(dst=sgpr(sL), src0=sgpr(sL), src1=sgpr(sT), comment="l = aid*Nc/2 + (c//8)*4 + xcc%4"))
+        def countAID0(n, tmp):
+            # n = number of AID0 xccs among the dispatch slots [0, n) = (n//8)*4 + min(n%8, 4)
+            module.add(SAndB32(dst=sgpr(tmp), src0=sgpr(n), src1=hex(numXCC - 1)))
+            module.add(SMinU32(dst=sgpr(tmp), src0=sgpr(tmp), src1=xccPerAID))
+            module.add(SLShiftRightB32(dst=sgpr(n), shiftHex=hex(log2(numXCC)), src=sgpr(n)))
+            module.add(SLShiftLeftB32(dst=sgpr(n), shiftHex=hex(log2(xccPerAID)), src=sgpr(n)))
+            module.add(SAddU32(dst=sgpr(n), src0=sgpr(n), src1=sgpr(tmp), comment="AID0 slots below"))
+
+        # ---- l: AID0 takes [0, B), AID1 [B, Nc), each in dispatch order ----
+        module.add(SSubU32(dst=sgpr(sT), src0=sgpr(sP), src1=sgpr(sL)))
+        module.add(SAndB32(dst=sgpr(sT), src0=sgpr(sT), src1=hex(numXCC - 1), comment="s = first xcc"))
+        module.add(SMinU32(dst=sgpr(sR), src0=sgpr(sT), src1=xccPerAID, comment="AID0 slots below s"))
+        module.add(SAddU32(dst=sgpr(sJ), src0=sgpr(sT), src1=sgpr(sL), comment="s + c"))
+        countAID0(sJ, sQ)
+        module.add(SSubU32(dst=sgpr(sJ), src0=sgpr(sJ), src1=sgpr(sR), comment="A = AID0 clusters before c"))
+        module.add(SAddU32(dst=sgpr(sB), src0=sgpr(sT), src1=sgpr(sB), comment="s + Nc"))
+        countAID0(sB, sQ)
+        module.add(SSubU32(dst=sgpr(sB), src0=sgpr(sB), src1=sgpr(sR), comment="B = AID0 clusters"))
+        module.add(SSubU32(dst=sgpr(sT), src0=sgpr(sL), src1=sgpr(sJ), comment="AID1 clusters before c"))
+        module.add(SAddU32(dst=sgpr(sT), src0=sgpr(sT), src1=sgpr(sB)))
+        module.add(SCmpGeU32(src0=sgpr(sP), src1=xccPerAID, comment="on AID1?"))
+        module.add(SCSelectB32(dst=sgpr(sL), src0=sgpr(sT), src1=sgpr(sJ), comment="l = aid ? B + c - A : A"))
 
         # ---- choose the split dim (split N along cy, split M along cx) ----
-        module.add(SAndB32(dst=sgpr(sT), src0=sgpr(sCy), src1=1))
-        module.add(SCmpEQU32(src0=sgpr(sT), src1=0, comment="Cy even: N split keeps halves whole"))
-        module.add(SCBranchSCC0(labelName=labelSplitM.getLabelName()))
-        module.add(SAndB32(dst=sgpr(sT), src0=sgpr(sCx), src1=1))
-        module.add(SCmpEQU32(src0=sgpr(sT), src1=0, comment="Cx even: M split keeps halves whole"))
-        module.add(SCBranchSCC0(labelName=labelSplitN.getLabelName()))
         module.add(SMulI32(dst=sgpr(sT), src0=sgpr("NumWorkGroups0"), src1=kernel["MacroTile0"], comment="M (A rows)"))
         module.add(SMulI32(dst=sgpr(sP), src0=sgpr("NumWorkGroups1"), src1=kernel["MacroTile1"], comment="N (B cols)"))
         module.add(SCmpLeU32(src0=sgpr(sT), src1=sgpr(sP), comment="duplicate the smaller operand"))
@@ -530,23 +551,40 @@ def ClusterAIDRemap(writer, kernel, sgprWGM):
         def wgmBandedOrder():
             # in: sCx = F, sCy = S, sS = 0 (split N) / 1 (split M), sQ = H; out: sP = cx, sT = cy
             # Shared by split N and split M:
-            #   1. find the half of l: index j inside the half and the offset aid*S
+            #   1. find the rectangle of l: width W along the split dim, start line, and index j inside it
             #   2. pick the banded dim: sT = (WGM < 0) xor (split M)
-            #        sT == 0: bands along the split dim (Lp = S, Lq = F)
-            #        sT == 1: bands along the other dim (Lp = F, Lq = S)
+            #        sT == 0: bands along the split dim (Lp = W, Lq = F)
+            #        sT == 1: bands along the other dim (Lp = F, Lq = W)
             #   3. a full band holds H*Lq clusters: b = j // (H*Lq), r = j % (H*Lq)
             #   4. h = min(H, Lp - b*H); the last band may be shorter than H
             #   5. walk Lp first inside the band: p = b*H + r % h, q = r // h
-            #   6. map (p, q) back to (split-dim coord, other coord) by sT; add aid*S to the former
+            #   6. map (p, q) back to (split-dim coord, other coord) by sT; add the start line to the former
             #   7. map (split dim, other dim) to (cx, cy) by sS: cy is the split dim for split N, cx for split M
-            # Branch-free: s_cselect does not touch SCC, so one compare can drive two selects.
+            # Branch-free: s_cselect does not touch SCC, so one compare can drive several selects.
             # sCx / sCy hold F / S on entry; the original Cx / Cy are dead, labelApply reads only sP / sT.
 
-            # ---- step 1: which half l is in: j and aid*S ----
-            module.add(SCmpGeU32(src0=sgpr(sL), src1=sgpr(sHalf), comment="aid 1?"))
-            module.add(SCSelectB32(dst=sgpr(sJ), src0=sgpr(sHalf), src1=0))
-            module.add(SCSelectB32(dst=sgpr(sHalf), src0=sgpr(sCy), src1=0, comment="aid * S"))
-            module.add(SSubU32(dst=sgpr(sJ), src0=sgpr(sL), src1=sgpr(sJ), comment="j = l - aid*Nc/2"))
+            # ---- step 1: lines of F clusters along the split dim; line q0 = B // F holds l = B ----
+            # With D = q0*F and E = ceil(B/F)*F:
+            #   l <  D       lines [0, q0):     W = q0,       start line 0,    j = l
+            #   D <= l < E   line q0:           W = 1,        start line q0,   j = l - D
+            #   l >= E       lines [E/F, S):    W = S - E/F,  start line E/F,  j = l - E
+            # D == E when B is a line boundary. Banding a rectangle one line wide keeps l in order.
+            module.add(divide(sT, sB, sCx, sR))
+            module.add(SCmpLgU32(src0=sgpr(sR), src1=0, comment="B inside line q0?"))
+            module.add(SCSelectB32(dst=sgpr(sR), src0=1, src1=0))
+            module.add(SAddU32(dst=sgpr(sR), src0=sgpr(sR), src1=sgpr(sT), comment="E / F"))
+            module.add(SMulI32(dst=sgpr(sJ), src0=sgpr(sR), src1=sgpr(sCx), comment="E"))
+            module.add(SMulI32(dst=sgpr(sP), src0=sgpr(sT), src1=sgpr(sCx), comment="D = q0 * F"))
+            module.add(SSubU32(dst=sgpr(sB), src0=sgpr(sCy), src1=sgpr(sR), comment="S - E/F"))
+            module.add(SCmpGeU32(src0=sgpr(sL), src1=sgpr(sJ), comment="l >= E: lines [E/F, S)"))
+            module.add(SCSelectB32(dst=sgpr(sCy), src0=sgpr(sB), src1=1))
+            module.add(SCSelectB32(dst=sgpr(sB), src0=sgpr(sR), src1=sgpr(sT)))
+            module.add(SCSelectB32(dst=sgpr(sJ), src0=sgpr(sJ), src1=sgpr(sP)))
+            module.add(SCmpLtU32(src0=sgpr(sL), src1=sgpr(sP), comment="l < D: lines [0, q0)"))
+            module.add(SCSelectB32(dst=sgpr(sCy), src0=sgpr(sT), src1=sgpr(sCy), comment="rectangle width W"))
+            module.add(SCSelectB32(dst=sgpr(sB), src0=0, src1=sgpr(sB), comment="rectangle start line"))
+            module.add(SCSelectB32(dst=sgpr(sJ), src0=0, src1=sgpr(sJ)))
+            module.add(SSubU32(dst=sgpr(sJ), src0=sgpr(sL), src1=sgpr(sJ), comment="j = index inside the rectangle"))
 
             # ---- step 2: pick the banded dim: Lp / Lq ----
             module.add(SCmpGtI32(src0=sgpr(sgprWGM), src1=0, comment="WGM > 0: bands along cy"))
@@ -573,7 +611,7 @@ def ClusterAIDRemap(writer, kernel, sgprWGM):
             module.add(SCmpEQU32(src0=sgpr(sT), src1=0))
             module.add(SCSelectB32(dst=sgpr(sP), src0=sgpr(sJ), src1=sgpr(sL), comment="split-dim coord in half"))
             module.add(SCSelectB32(dst=sgpr(sR), src0=sgpr(sL), src1=sgpr(sJ), comment="other coord"))
-            module.add(SAddU32(dst=sgpr(sP), src0=sgpr(sP), src1=sgpr(sHalf), comment="+ aid * S"))
+            module.add(SAddU32(dst=sgpr(sP), src0=sgpr(sP), src1=sgpr(sB), comment="+ rectangle start line"))
 
             # ---- step 7: (split dim, other dim) to (cx, cy) ----
             module.add(SCmpEQU32(src0=sgpr(sS), src1=0, comment="split N?"))
@@ -592,16 +630,15 @@ def ClusterAIDRemap(writer, kernel, sgprWGM):
         module.add(divide(sP, sL, sCy, sT))
         module.add(SBranch(labelName=labelApply.getLabelName()))
 
-        # wgmBandedOrder inputs: sCx = F (undivided dim), sCy = S (half length along the split dim),
+        # wgmBandedOrder inputs: sCx = F (undivided dim), sCy = S (length of the split dim),
         # sS = split direction.
         module.add(labelBandN)
-        module.add(SLShiftRightB32(dst=sgpr(sCy), shiftHex=hex(1), src=sgpr(sCy), comment="S = Cy / 2"))
         module.add(SMovB32(dst=sgpr(sS), src=0, comment="split N"))
         module.add(SBranch(labelName=labelBand.getLabelName()))
         module.add(labelBandM)
-        module.add(SLShiftRightB32(dst=sgpr(sT), shiftHex=hex(1), src=sgpr(sCx)))
+        module.add(SMovB32(dst=sgpr(sT), src=sgpr(sCx)))
         module.add(SMovB32(dst=sgpr(sCx), src=sgpr(sCy), comment="F = Cy"))
-        module.add(SMovB32(dst=sgpr(sCy), src=sgpr(sT), comment="S = Cx / 2"))
+        module.add(SMovB32(dst=sgpr(sCy), src=sgpr(sT), comment="S = Cx"))
         module.add(SMovB32(dst=sgpr(sS), src=1, comment="split M"))
         module.add(labelBand)
         wgmBandedOrder()
@@ -613,7 +650,44 @@ def ClusterAIDRemap(writer, kernel, sgprWGM):
         module.add(SAddU32(dst=sgpr("WorkGroup0"), src0=sgpr("WorkGroup0"), src1=sgpr(sP), comment="WorkGroup0 = new cx * Cs + peer x"))
         module.add(SLShiftLeftB32(dst=sgpr(sT), shiftHex=hex(log2ck), src=sgpr(sT), comment="new cy * Ck"))
         module.add(SAddU32(dst=sgpr("WorkGroup1"), src0=sgpr("WorkGroup1"), src1=sgpr(sT), comment="WorkGroup1 = new cy * Ck + peer y"))
-        module.add(labelEnd)
+
+        # ---- padded work-groups exit at their remapped position (GSU == 1 here) ----
+        labelPadNoExit = Label(writer.labels.getNameInc("ClusterAIDRemapPadNoExit"), "")
+        module.add(SCmpLtU32(src0=sgpr("WorkGroup0"), src1=sgpr("NumWorkGroups0"), comment="WorkGroup0 < tilesM?"))
+        module.add(SCSelectB32(dst=sgpr(sT), src0=sgpr("NumWorkGroups1"), src1=0))
+        module.add(SCmpLtU32(src0=sgpr("WorkGroup1"), src1=sgpr(sT), comment="and WorkGroup1 < tilesN?"))
+        module.add(SCBranchSCC1(labelName=labelPadNoExit.getLabelName()))
+        module.add(SEndpgm(comment="padded work-group: exit before any load/barrier"))
+        module.add(labelPadNoExit)
+
+    module.add(clusterRemapMulticastMasks(writer, kernel))
+    module.add(labelEnd)
+    return module
+
+def clusterRemapMulticastMasks(writer, kernel):
+    """Recompute the multicast masks for the remapped cluster position.
+
+    computeMulticastMaskReduction uses NumWorkGroups0/1 as scratch, so they are saved and
+    restored around it."""
+    from .ClusterLoad import ClusterLoadTDM
+    module = Module("ClusterRemapMulticastMasks")
+    clusterComp = ClusterLoadTDM.find(writer)
+    if not (kernel["Multicast"] and clusterComp):
+        return module
+    cs, ck = kernel["ClusterDim"]
+    module.addComment1("multicast masks of the remapped cluster position")
+    # computeMasks: sTmp+0 / sTmp+4 are scratch, sTmp+1..3 = wg_x, wg_y, nwg_x
+    with writer.allocTmpSgpr(7, tag="ClusterRemapMulticastMasks") as tmp:
+        sTmp = tmp.idx
+        module.add(SMovB32(dst=sgpr(sTmp + 5), src=sgpr("NumWorkGroups0"), comment="save tilesM"))
+        module.add(SMovB32(dst=sgpr(sTmp + 6), src=sgpr("NumWorkGroups1"), comment="save tilesN"))
+        module.add(SAndB32(dst=sgpr(sTmp + 1), src0=sgpr("WorkGroup0"), src1=hex(cs - 1), comment="wg_x"))
+        module.add(SAndB32(dst=sgpr(sTmp + 2), src0=sgpr("WorkGroup1"), src1=hex(ck - 1), comment="wg_y"))
+        module.add(SMovB32(dst=sgpr(sTmp + 3), src=cs, comment="nwg_x"))
+        module.add(clusterComp.computeMasks(writer, kernel, sgprWgX=sTmp + 1, sgprWgY=sTmp + 2,
+                                            sgprNWgX=sTmp + 3, sTmp=sTmp))
+        module.add(SMovB32(dst=sgpr("NumWorkGroups0"), src=sgpr(sTmp + 5), comment="restore tilesM"))
+        module.add(SMovB32(dst=sgpr("NumWorkGroups1"), src=sgpr(sTmp + 6), comment="restore tilesN"))
     return module
 
 def chiplet_transform_chunked(writer, kernel, sgprNumXCC, sgprIndex, sgprNumWG, sgprChunkSize):

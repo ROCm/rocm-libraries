@@ -28,6 +28,7 @@
 #include <miopen/conv/data_invoke_params.hpp>
 #include <miopen/conv/wrw_invoke_params.hpp>
 #include <miopen/conv/heuristics/ai_heuristics.hpp>
+#include <miopen/utility/transposing_solver.hpp>
 
 #include <cassert>
 #include <functional>
@@ -255,14 +256,14 @@ Invoker LoadOrPrepareInvoker(const ExecutionContext& ctx,
     return PrepareInvoker(ctx, problem, config, solver_id);
 }
 
-static void
+static Invoker
 CompileSolution(solver::Id solver_id, ExecutionContext ctx, const conv::ProblemDescription& problem)
 {
     if(!solver_id.IsValid())
         MIOPEN_THROW(miopenStatusBadParm, "solver_id = " + solver_id.ToString());
 
     ctx.disable_search_enforce = true;
-    LoadOrPrepareInvoker(ctx, problem, solver_id);
+    return LoadOrPrepareInvoker(ctx, problem, solver_id);
 }
 
 /// Keep only the best within algorithm, remove all others.
@@ -1194,7 +1195,13 @@ void ConvolutionDescriptor::CompileSolution(const ExecutionContext& ctx,
                                             solver::Id solver_id) const
 {
     MIOPEN_LOG_I("solver_id = " << solver_id.ToString());
-    miopen::CompileSolution(solver_id, ctx, problem);
+    const auto invoker = miopen::CompileSolution(solver_id, ctx, problem);
+    using TransposingInvoker =
+        solver::TransposingInvoker<conv::ProblemDescription, conv::TransposeConvInvokeParams>;
+    // Strides are not part of the invoker cache key. Prepare the fallback on the cached
+    // invoker itself, so the first padded launch needs no compilation or cache lookup.
+    if(const auto* transposing = invoker.target<TransposingInvoker>())
+        transposing->Prepare(ctx.GetStream(), problem);
 }
 
 void ConvolutionDescriptor::ConvolutionForwardImmediate(const Handle& handle,

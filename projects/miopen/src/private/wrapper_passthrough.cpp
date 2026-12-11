@@ -51,19 +51,6 @@ extern "C" miopenStatus_t miopenGetVersion(size_t* major, size_t* minor, size_t*
     return miopenGetVersion_impl(major, minor, patch);
 }
 
-extern "C" miopenStatus_t miopenCreate(miopenHandle_t* handle)
-{
-    MIOPEN_WRAPPER_DISPATCH(miopenCreate);
-    return miopenCreate_impl(handle);
-}
-
-extern "C" miopenStatus_t miopenCreateWithStream(miopenHandle_t* handle,
-                                                 miopenAcceleratorQueue_t stream)
-{
-    MIOPEN_WRAPPER_DISPATCH(miopenCreateWithStream);
-    return miopenCreateWithStream_impl(handle, stream);
-}
-
 extern "C" miopenStatus_t miopenSetStream(miopenHandle_t handle, miopenAcceleratorQueue_t streamID)
 {
     MIOPEN_WRAPPER_DISPATCH(miopenSetStream);
@@ -178,6 +165,14 @@ extern "C" miopenStatus_t miopenSetTensorCastType(miopenTensorDescriptor_t tenso
 {
     MIOPEN_WRAPPER_DISPATCH(miopenSetTensorCastType);
     return miopenSetTensorCastType_impl(tensorDesc, cast_type);
+}
+
+extern "C" miopenStatus_t miopenGetTensorCastType(miopenTensorDescriptor_t tensorDesc,
+                                                  bool* isSet,
+                                                  miopenDataType_t* cast_type)
+{
+    MIOPEN_WRAPPER_DISPATCH(miopenGetTensorCastType);
+    return miopenGetTensorCastType_impl(tensorDesc, isSet, cast_type);
 }
 
 extern "C" miopenStatus_t miopenGetTensorDescriptorSize(miopenTensorDescriptor_t tensorDesc,
