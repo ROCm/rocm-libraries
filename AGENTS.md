@@ -95,6 +95,7 @@ All under [`dnn-providers/hip-kernel-provider/jitkc/kb/skills/`](dnn-providers/h
 | `jitkc-inspect` | Reading what jitkc built for a kernel (BIR, LLVM IR, ISA, resources) to answer codegen questions without a GPU. |
 | `jitkc-optimize-kernel` | Optimizing, speeding up or tuning a jitkc kernel in bounded, recorded rounds. |
 | `jitkc-port-kernel` | Porting, translating or re-implementing an existing GPU kernel (HIP C++, FlyDSL, another DSL) in jitkc. |
+| `jitkc-lds-banks` | Predicting LDS bank conflicts on any jitkc target, deriving a conflict-free LDS layout (`std.lds` `swizzle = "auto"`), or measuring a target's LDS model with the `lds_banks` probe. |
 
 ### MIOpen
 

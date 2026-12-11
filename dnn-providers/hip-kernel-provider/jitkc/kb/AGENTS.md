@@ -28,7 +28,7 @@ appends journal entries as it works and promotes findings at the end (`policy/no
 | Which language features kernel code may use (jkl, the kernel language), or change the interpreter | `language/jkl.md` |
 | Run, check or time one variant (no harness) | `policy/testing.md` → the descriptor's `op` and `B/ops/<name>.json` (add the operation if the library lacks it) |
 | Pick a tolerance, or compare against another variant / an earlier object | `policy/tolerances.md` → `policy/testing.md` (a kernel's own rows and budgets: its `<kernel>.test.json`) |
-| Will this LDS access pattern conflict? | `tools/jitkc_lds.py` → `gpu/<target>.md` (§LDS banks) |
+| Will this LDS access pattern conflict? Which pad or XOR swizzle? Add a target's LDS model | `skills/jitkc-lds-banks/SKILL.md` → `tools/jitkc_lds.py` → `gpu/<target>.md` (§LDS) |
 | A hardware fact (lanes, LDS, occupancy, caches, WMMA/MFMA, power and clocks) | `gpu/gfx1151.md`, `gpu/gfx908.md` (CDNA1: separate AGPRs, CDNA1 bf16 MFMAs), `gpu/gfx942.md`, `gpu/gfx950.md`, `gpu/cdna-common.md` (MFMA latency and hazards, buffer limits, LLC policy, LDS swizzle rules shared by gfx942 and gfx950), `gpu/matrix-instructions.md`, `gpu/cdna-profiling.md` |
 | Verify a hardware fact | `gpu/probes/README.md` |
 | Change the `jitkc` builder API | `B/src/front/jkl_front.cpp`, then update `language/reference.md` and run `python3 kb/tools/check_reference.py` |
@@ -53,7 +53,7 @@ appends journal entries as it works and promotes findings at the end (`policy/no
 | `B/tools/check_boundaries.py` | the boundary rules of `B/docs/design.md` §3: the platform never refers to a kernel tree, std imports only std, a family imports only std and its own code, nothing imports from `B/ported/` |
 | `tools/gen_tolerances.py` | regenerates the copies of the default tolerance table (`policy/tolerances.md`, `B/tests/common/tolerances.inc`) from `policy/tolerances.json`; `--check` |
 | `tools/kernel_policy.py` | per-kernel test policy: looks up a kernel's tolerance rows and resource budgets (its `<kernel>.test.json` beside the descriptor, over the defaults in `policy/`), and validates the defaults and every kernel test file |
-| `tools/jitkc_lds.py` | LDS bank-conflict predictor, derived from rocKE `lds_conflict.py`: one instruction's per-lane addresses → cost, depth, conflicts/access; gfx90a read + write (calibrated on rocKE's rocprof corpus), gfx1151 reads (probe `lds_banks`); gfx1151 stores refused (UNVERIFIED); `--self-test` gates every number |
+| `tools/jitkc_lds.py` | LDS bank-conflict model for every table target (rows in `B/std/target.lua`, ported from rocKE `analysis/lds`; each labelled VERIFIED / SOURCED / UNVERIFIED): one instruction's per-lane addresses → cycles, conflict-free cycles, depth; UNVERIFIED rows refused unless `--allow-unverified`; `--probe-bundle` / `--ingest` / `--fit` run and read the `lds_banks` probe (data in `tools/jitkc_lds_data.json`); `--self-test` gates every number (rocKE golden cases, gfx90a rocprof and gfx1151 probe corpora, probe data, std.lds's golden table) |
 | `tools/check_kb.py` | KB drift checks (reference coverage, tolerance copies, policy defaults, paths, tool table); `ninja jitkc_check_kb` |
 | `tools/jitkc_reuse.py` | reuse report per kernel set (flydsl, hipdnn, native): code lines, private-module lines, std use and fan-in, raw intrinsics, duplicated lines; `--users [std.<module>]` lists the kernels importing each std module; `--record F` appends a dated JSON line to track reuse over time |
 
