@@ -104,10 +104,21 @@ function(add_gtest_fwd test_group)
                 if(NOT sources MATCHES "_${type}_[^;]*_bias_")
                     target_compile_definitions(${name} PRIVATE CK_TILE_TEST_FMHA_NO_FP8_BIAS)
                 endif()
-                # the instance list holds FP8's per-head and block descales at d128 only
-                if(type MATCHES "^(fp8|fp8bf16)$"
-                   AND NOT sources MATCHES "fmha_fwd_d64_${type}_[^;]*_(perhead|blockscale)_")
-                    target_compile_definitions(${name} PRIVATE CK_TILE_TEST_FMHA_FP8_HEAD_BLOCK_SCALES_D128_ONLY)
+                # The head dims this build has FP8's per-head and block descales at; the tests
+                # skip those scale kinds at the others.
+                if(type MATCHES "^(fp8|fp8bf16)$")
+                    foreach(scale perhead blockscale)
+                        string(REGEX MATCHALL "fmha_fwd_d[0-9]+_${type}_[^;]*_${scale}_" scale_sources "${sources}")
+                        set(scale_hdims "")
+                        foreach(scale_source ${scale_sources})
+                            string(REGEX REPLACE "^fmha_fwd_d([0-9]+)_.*$" "\\1" scale_hdim "${scale_source}")
+                            list(APPEND scale_hdims ${scale_hdim})
+                        endforeach()
+                        list(REMOVE_DUPLICATES scale_hdims)
+                        list(JOIN scale_hdims "," scale_hdims_arg)
+                        string(TOUPPER ${scale} scale_name)
+                        target_compile_definitions(${name} PRIVATE CK_TILE_TEST_FMHA_FP8_${scale_name}_HDIMS=${scale_hdims_arg})
+                    endforeach()
                 endif()
             endif()
             # The head dims with normal forward instances in this build; the tests skip the others.

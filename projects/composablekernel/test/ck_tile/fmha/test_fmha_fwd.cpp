@@ -1237,13 +1237,25 @@ void ExpectFp8QrTdm(const std::string& kernel_name, bool is_v_rowmajor)
     } while(0)
 
 // Whether this build's instance list has the FP8 scale kind at the head dim: a build may hold
-// the per-head and block descales at d128 only (the test's CMake reads the generated sources),
-// which serves every head dim above 64 up to 128.
+// the per-head and block descales at some head dims only (the test's CMake reads them from the
+// generated sources). An instance serves the head dims above the next smaller one of 64, 128,
+// 192, 256 and 512 up to its own.
 inline bool BuildHasFp8Scale(std::string_view qscale, int hdim)
 {
-#ifdef CK_TILE_TEST_FMHA_FP8_HEAD_BLOCK_SCALES_D128_ONLY
-    if((qscale == "ph" || qscale == "bs") && (hdim <= 64 || hdim > 128))
-        return false;
+#ifdef CK_TILE_TEST_FMHA_FP8_PERHEAD_HDIMS
+    constexpr int per_head[]    = {0, CK_TILE_TEST_FMHA_FP8_PERHEAD_HDIMS};
+    constexpr int block_scale[] = {0, CK_TILE_TEST_FMHA_FP8_BLOCKSCALE_HDIMS};
+    if(qscale == "ph" || qscale == "bs")
+    {
+        const int top     = hdim <= 64    ? 64
+                            : hdim <= 128 ? 128
+                            : hdim <= 192 ? 192
+                            : hdim <= 256 ? 256
+                                          : 512;
+        const auto serves = [=](int built) { return hdim <= built && built <= top; };
+        return qscale == "ph" ? std::any_of(std::begin(per_head), std::end(per_head), serves)
+                              : std::any_of(std::begin(block_scale), std::end(block_scale), serves);
+    }
 #endif
     ck_tile::ignore = qscale;
     ck_tile::ignore = hdim;
