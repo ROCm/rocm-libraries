@@ -60,16 +60,12 @@ namespace rocsparse
     //
 
     // Number of thread blocks of the csrsm solve grid, ceil(nrhs / blockdim) * m.
-    // The product is checked first, then the value is taken from
-    // rocsparse::csrsm_num_blocks (csrsm_device.h) so the formula exists once.
+    // The panel count is taken from rocsparse::csrsm_num_blocks (csrsm_device.h) so
+    // the formula exists once. m is non-negative, as for the helpers of
+    // rocsparse_checked_size.hpp, so m == 0 gives 0 blocks.
     inline rocsparse_status
         csrsm_num_blocks_checked(int64_t m, int64_t nrhs, int64_t blockdim, int64_t& num_blocks)
     {
-        if(m <= 0)
-        {
-            num_blocks = 0;
-            return rocsparse_status_success;
-        }
         // csrsm_num_blocks(1, nrhs, blockdim) is the number of RHS panels, narrays.
         // Taking it from the shared formula keeps the expression in one place.
         const int64_t narrays = rocsparse::csrsm_num_blocks(1, nrhs, blockdim);

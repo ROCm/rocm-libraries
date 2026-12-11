@@ -652,6 +652,12 @@ TEST(internal_level3_csrsm, checked_helpers_agree_with_the_unchecked_formulas)
               rocsparse_status_success);
     EXPECT_EQ(num_blocks, rocsparse::csrsm_num_blocks(10, 65, 64));
 
+    // m == 0 gives an empty grid without a separate branch.
+    num_blocks = 7;
+    EXPECT_EQ(rocsparse::csrsm_num_blocks_checked(0, 65, 64, num_blocks), rocsparse_status_success);
+    EXPECT_EQ(num_blocks, rocsparse::csrsm_num_blocks(0, 65, 64));
+    EXPECT_EQ(num_blocks, int64_t{0});
+
     // done_array: m * narrays * batch_count with narrays = ceil(65 / 64) = 2.
     int64_t count = 0;
     EXPECT_EQ(rocsparse::csrsm_done_array_count(10, 65, 64, 3, count), rocsparse_status_success);
