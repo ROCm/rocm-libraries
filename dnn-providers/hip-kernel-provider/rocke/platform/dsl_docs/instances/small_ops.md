@@ -393,8 +393,7 @@ only for `N % vec == 0`. Levers: `block_size`, `vec` per part;
 dwdb_reduce: rows or partials in flight per loop trip); the runtime `P`.
 Candidates: `dispatch/families/norm.py::dynamic_norm_bwd_candidates`
 (opt-in, outside `NORM_REGISTRY`). Sweep: `benchmark_layernorm2d_aot.py
---backward`; case study:
-`examples/gfx950/layernorm2d_bwd/layernorm2d_bwd_case_study.md`.
+--backward`.
 
 ## RMSNorm2D
 
