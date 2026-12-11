@@ -22,6 +22,8 @@
 
 #pragma once
 
+#include <limits>
+
 #include "d_vector.hpp"
 
 #include "device_batch_vector.hpp"
@@ -83,6 +85,10 @@ inline void rocblas_init_vector(host_strided_batch_vector<T>& hx,
         {
             rocblas_init_vector_trig(x, N, incx, seedReset);
         }
+        else if(arg.initialization == rocblas_initialization::pos_inf)
+        {
+            rocblas_init_vector(+[]{ return T(std::numeric_limits<double>::infinity()); }, x, N, incx);
+        }
     }
 }
 
@@ -131,6 +137,10 @@ inline void rocblas_init_vector(host_batch_vector<T>&  hx,
         else if(arg.initialization == rocblas_initialization::trig_float)
         {
             rocblas_init_vector_trig(x, N, incx, seedReset);
+        }
+        else if(arg.initialization == rocblas_initialization::pos_inf)
+        {
+            rocblas_init_vector(+[]{ return T(std::numeric_limits<double>::infinity()); }, x, N, incx);
         }
     }
 }
@@ -181,5 +191,9 @@ inline void rocblas_init_vector(host_vector<T>&        hx,
     else if(arg.initialization == rocblas_initialization::trig_float)
     {
         rocblas_init_vector_trig((T*)hx, N, incx, seedReset);
+    }
+    else if(arg.initialization == rocblas_initialization::pos_inf)
+    {
+        rocblas_init_vector(+[]{ return T(std::numeric_limits<double>::infinity()); }, (T*)hx, N, incx);
     }
 }

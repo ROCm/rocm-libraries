@@ -33,6 +33,7 @@ Datatypes:
         denorm2: 555
         rand_int_zero_one: 666
         zero: 777
+        pos_inf: 888
   - rocblas_gemm_flags:
       bases: [ c_uint32 ]
       attr:

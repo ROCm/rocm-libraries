@@ -397,6 +397,12 @@ void rocblas_init_matrix(rocblas_handle                  handle,
     {
         CHECK_HIP_ERROR(hipMemset(dA[0], 0, sizeof(T) * dA.nmemb()));
     }
+    else if(arg.initialization == rocblas_initialization::pos_inf)
+    {
+        host_strided_batch_matrix<T> hA(dA.m(), dA.n(), dA.lda(), dA.stride(), dA.batch_count());
+        rocblas_init_matrix(matrix_type, arg.uplo, +[]{ return T(std::numeric_limits<double>::infinity()); }, hA);
+        CHECK_HIP_ERROR(dA.transfer_from(hA));
+    }
     else
     {
 #ifdef GOOGLE_TEST
