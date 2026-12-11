@@ -372,8 +372,6 @@
       'WorkGroupMapping',
       'WorkGroupMappingXCC',
       'WorkGroupMappingXCCGroup',
-      'WorkGroupPhaseStagger',
-      'WorkGroupPhaseStaggerBit',
       'WorkGroupReduction',
       'WorkQueueStealing',
       'WorkspaceCheck',
