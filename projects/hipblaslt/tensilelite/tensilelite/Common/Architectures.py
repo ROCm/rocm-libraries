@@ -86,9 +86,6 @@ architectureMap = {
     # checks baseArchName, and the build would still fail later where it is not.
     "gfx1250:xnack+": "gfx1250",
     "gfx1250-strict:xnack+": "gfx1250-strict",
-    "gfx1251:xnack+": "gfx1251",
-    "gfx1251": "gfx1251",
-    "gfx1251:xnack-": "gfx1251",
 }
 
 
@@ -242,7 +239,6 @@ SUPPORTED_ISA = [
     IsaVersion(12, 0, 0),
     IsaVersion(12, 0, 1),
     IsaVersion(12, 5, 0),
-    IsaVersion(12, 5, 1),
 ]
 
 # Source-of-truth chip IDs used to generate build predicates.
