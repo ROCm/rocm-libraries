@@ -16,6 +16,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <numeric>
@@ -66,6 +67,11 @@ namespace
         // Before each further call, leave an error the caller has not read, which the call
         // must neither fail on nor clear.
         bool callerErrorPending = false;
+        // The rows, cols and ld arrays start two bytes past a 4-byte boundary.
+        bool misaligned = false;
+        // D's uniform leading dimension, with its ld array null; needs fixedN with N = 1, so
+        // only D's first column is stored.
+        int64_t uniformLdD = 0;
     };
 
     constexpr size_t kWorkspace = size_t{64} << 20;
@@ -287,15 +293,70 @@ namespace
         return name.find("_MXA") != std::string::npos;
     }
 
-    MXPadding mxPadding(int64_t block)
+    bool onGfx950()
     {
         int             device = 0;
         hipDeviceProp_t prop;
         EXPECT_EQ(hipGetDevice(&device), hipSuccess);
         EXPECT_EQ(hipGetDeviceProperties(&prop, device), hipSuccess);
-        if(std::string(prop.gcnArchName).find("gfx950") != std::string::npos)
+        return std::string(prop.gcnArchName).find("gfx950") != std::string::npos;
+    }
+
+    MXPadding mxPadding(int64_t block)
+    {
+        if(onGfx950())
             return {8, 32};
         return {128 / block, 1};
+    }
+
+    // The kernels call launches on stream, from a capture of it: the call does not run.
+    template <typename Call>
+    int capturedKernels(hipStream_t stream, Call call)
+    {
+        if(hipStreamBeginCapture(stream, hipStreamCaptureModeGlobal) != hipSuccess)
+        {
+            ADD_FAILURE() << "hipStreamBeginCapture failed";
+            return -1;
+        }
+        const hipblasStatus_t status = call();
+        hipGraph_t            graph  = nullptr;
+        EXPECT_EQ(hipStreamEndCapture(stream, &graph), hipSuccess);
+        EXPECT_EQ(status, HIPBLAS_STATUS_SUCCESS);
+        if(graph == nullptr)
+            return -1;
+        size_t count = 0;
+        EXPECT_EQ(hipGraphGetNodes(graph, nullptr, &count), hipSuccess);
+        std::vector<hipGraphNode_t> nodes(count);
+        EXPECT_EQ(hipGraphGetNodes(graph, nodes.data(), &count), hipSuccess);
+        int kernels = 0;
+        for(hipGraphNode_t node : nodes)
+        {
+            hipGraphNodeType type = hipGraphNodeTypeEmpty;
+            EXPECT_EQ(hipGraphNodeGetType(node, &type), hipSuccess);
+            kernels += type == hipGraphNodeTypeKernel;
+        }
+        static_cast<void>(hipGraphDestroy(graph));
+        return kernels;
+    }
+
+    // A grouped call runs the GEMM kernel alone from native arguments, or packs records with
+    // a kernel first. Every gfx950 grouped kernel reads native arguments
+    // (SupportGroupedNativeArgs in TensileLite Solution.py); elsewhere that depends on the
+    // kernel the heuristic picks, so only arguments that cannot be encoded, or
+    // HIPBLASLT_GROUPED_NATIVE_ARGS=0, fix the path. call must reuse the launch an earlier
+    // call on stream built, so that only the launch is captured.
+    template <typename Call>
+    void expectLaunchPath(hipStream_t stream, bool encodable, Call call)
+    {
+        const char* env     = std::getenv("HIPBLASLT_GROUPED_NATIVE_ARGS");
+        const bool  packed  = !encodable || (env != nullptr && std::strcmp(env, "0") == 0);
+        const int   kernels = capturedKernels(stream, call);
+        if(packed)
+            EXPECT_GE(kernels, 2) << "the call did not pack records";
+        else if(onGfx950())
+            EXPECT_EQ(kernels, 1) << "the GEMM did not run from native arguments";
+        else
+            EXPECT_GE(kernels, 1);
     }
 
     // gfx950 kernel layout (DGen::preSwizzleScalesGFX950) of a row-major rows x cols scale
@@ -477,18 +538,33 @@ namespace
             return keep(ws);
         }
 
+        // With misaligned, two bytes into its allocation, so no element is 4-byte aligned.
+        const void* dims(const std::vector<int64_t>& v, int32_t width, bool misaligned)
+        {
+            if(!misaligned)
+                return keep(uploadDims(v, width));
+            const bool           wide  = width == HIPBLASLT_INTEGER_WIDTH_64;
+            const size_t         bytes = v.size() * (wide ? 8 : 4);
+            std::vector<int32_t> narrow(v.begin(), v.end());
+            std::vector<uint8_t> host(bytes + 2);
+            memcpy(
+                host.data() + 2, wide ? static_cast<const void*>(v.data()) : narrow.data(), bytes);
+            return static_cast<uint8_t*>(keep(upload(host))) + 2;
+        }
+
         hipblasLtMatrixLayout_t makeLayout(hipDataType                 type,
                                            int                         groupCount,
                                            const std::vector<int64_t>* rows,
                                            const std::vector<int64_t>* cols,
                                            const std::vector<int64_t>* ld,
                                            int32_t                     width,
-                                           uint64_t                    fixedRows = 0,
-                                           uint64_t                    fixedCols = 0)
+                                           uint64_t                    fixedRows  = 0,
+                                           uint64_t                    fixedCols  = 0,
+                                           bool                        misaligned = false)
         {
-            const void* r = rows ? keep(uploadDims(*rows, width)) : nullptr;
-            const void* c = cols ? keep(uploadDims(*cols, width)) : nullptr;
-            const void* l = ld ? keep(uploadDims(*ld, width)) : nullptr;
+            const void*             r      = rows ? dims(*rows, width, misaligned) : nullptr;
+            const void*             c      = cols ? dims(*cols, width, misaligned) : nullptr;
+            const void*             l      = ld ? dims(*ld, width, misaligned) : nullptr;
             hipblasLtMatrixLayout_t layout = nullptr;
             EXPECT_EQ(hipblasLtGroupedMatrixLayoutCreate(&layout, type, groupCount, r, c, l),
                       HIPBLAS_STATUS_SUCCESS);
@@ -582,15 +658,21 @@ namespace
                                   groups,
                                   fixed(rowsDim) ? nullptr : &x.rows,
                                   fixed(colsDim) ? nullptr : &x.cols,
-                                  tc.fixedM ? nullptr : &x.ld,
+                                  tc.fixedM || (tc.uniformLdD && &x == &D) ? nullptr : &x.ld,
                                   tc.width,
                                   scalar(rowsDim),
-                                  scalar(colsDim));
+                                  scalar(colsDim),
+                                  tc.misaligned);
             };
             auto layA = layout(A, transA ? DimK : DimM, transA ? DimM : DimK);
             auto layB = layout(B, transB ? DimN : DimK, transB ? DimK : DimN);
             auto layC = layout(C, DimM, DimN);
             auto layD = layout(D, DimM, DimN);
+            if(tc.uniformLdD)
+                EXPECT_EQ(
+                    hipblasLtMatrixLayoutSetAttribute(
+                        layD, HIPBLASLT_MATRIX_LAYOUT_LD, &tc.uniformLdD, sizeof(tc.uniformLdD)),
+                    HIPBLAS_STATUS_SUCCESS);
 
             hipblasLtMatmulDesc_t       desc   = nullptr;
             hipblasLtMatmulPreference_t pref   = nullptr;
@@ -693,25 +775,27 @@ namespace
             void* ws = allocWorkspace();
 
             ASSERT_EQ(hipStreamCreate(&stream), hipSuccess);
+            auto matmul = [&] {
+                return hipblasLtMatmul(handle,
+                                       desc,
+                                       alphaArg,
+                                       A.ptrArray,
+                                       layA,
+                                       B.ptrArray,
+                                       layB,
+                                       betaArg,
+                                       C.ptrArray,
+                                       layC,
+                                       D.ptrArray,
+                                       layD,
+                                       &result.algo,
+                                       ws,
+                                       kWorkspace,
+                                       stream);
+            };
             auto matmulAndCheck = [&]() {
                 D.resetToUnwritten();
-                ASSERT_EQ(hipblasLtMatmul(handle,
-                                          desc,
-                                          alphaArg,
-                                          A.ptrArray,
-                                          layA,
-                                          B.ptrArray,
-                                          layB,
-                                          betaArg,
-                                          C.ptrArray,
-                                          layC,
-                                          D.ptrArray,
-                                          layD,
-                                          &result.algo,
-                                          ws,
-                                          kWorkspace,
-                                          stream),
-                          HIPBLAS_STATUS_SUCCESS);
+                ASSERT_EQ(matmul(), HIPBLAS_STATUS_SUCCESS);
                 ASSERT_EQ(hipStreamSynchronize(stream), hipSuccess);
 
                 std::vector<uint16_t> out(D.hostData.size());
@@ -748,6 +832,9 @@ namespace
                 D.expectWrittenOnlyInside(out, m, n);
             };
             matmulAndCheck();
+            expectLaunchPath(stream,
+                             !tc.misaligned && tc.uniformLdD <= std::numeric_limits<int32_t>::max(),
+                             matmul);
 
             // New shapes go straight into the device arrays the layouts point to; the
             // heuristic is not run again.
@@ -867,9 +954,12 @@ namespace
             auto layC = makeLayout(outType, groups, &m, &n, &C.ld, HIPBLASLT_INTEGER_WIDTH_32);
             auto layD = makeLayout(outType, groups, &m, &n, &D.ld, HIPBLASLT_INTEGER_WIDTH_32);
 
-            hipblasLtMatmulDesc_t       desc = makeTNDesc(mode);
-            hipblasLtMatmulPreference_t pref = nullptr;
+            hipblasLtMatmulDesc_t       desc   = makeTNDesc(mode);
+            hipblasLtMatmulPreference_t pref   = nullptr;
+            hipStream_t                 stream = nullptr;
             ScopeExit                   cleanup{[&] {
+                if(stream)
+                    static_cast<void>(hipStreamDestroy(stream));
                 if(pref)
                     hipblasLtMatmulPreferenceDestroy(pref);
                 hipblasLtMatmulDescDestroy(desc);
@@ -917,6 +1007,7 @@ namespace
             EXPECT_TRUE(isMXKernel(hipblaslt_ext::getKernelNameFromAlgo(handle, result.algo)));
 
             void* ws = allocWorkspace();
+            ASSERT_EQ(hipStreamCreate(&stream), hipSuccess);
             const float alpha = 2.f, beta = 1.f;
             auto        launch = [&] {
                 return hipblasLtMatmul(handle,
@@ -934,7 +1025,7 @@ namespace
                                        &result.algo,
                                        ws,
                                        kWorkspace,
-                                       nullptr);
+                                       stream);
             };
             if(launchAs)
             {
@@ -948,7 +1039,8 @@ namespace
             }
             D.resetToUnwritten();
             ASSERT_EQ(launch(), HIPBLAS_STATUS_SUCCESS);
-            ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+            ASSERT_EQ(hipStreamSynchronize(stream), hipSuccess);
+            expectLaunchPath(stream, true, launch);
 
             std::vector<uint16_t> out(D.hostData.size());
             ASSERT_EQ(hipMemcpy(out.data(),
@@ -1097,6 +1189,33 @@ namespace
             tc.groups = {{64, 10, 32}, {64, 0, 32}, {64, 77, 16}};
             run(tc);
         }
+    }
+
+    // Native arguments cannot encode an array that is not 4-byte aligned, so these calls pack
+    // records.
+    TEST_F(GroupedMatmul, smoke_MisalignedArraysPackRecords)
+    {
+        for(int32_t width : {HIPBLASLT_INTEGER_WIDTH_32, HIPBLASLT_INTEGER_WIDTH_64})
+        {
+            SCOPED_TRACE(width == HIPBLASLT_INTEGER_WIDTH_64 ? "64-bit arrays" : "32-bit arrays");
+            Case tc;
+            tc.opA        = HIPBLAS_OP_T;
+            tc.width      = width;
+            tc.misaligned = true;
+            tc.groups     = {{48, 40, 32}, {16, 72, 8}, {96, 8, 64}};
+            run(tc);
+        }
+    }
+
+    // Nor a uniform size or leading dimension above INT32_MAX, here D's.
+    TEST_F(GroupedMatmul, smoke_UniformLdAboveInt32MaxPacksRecords)
+    {
+        Case tc;
+        tc.opA        = HIPBLAS_OP_T;
+        tc.fixedN     = true;
+        tc.uniformLdD = int64_t{std::numeric_limits<int32_t>::max()} + 1;
+        tc.groups     = {{48, 1, 32}, {16, 1, 8}, {96, 1, 64}};
+        run(tc);
     }
 
     // Very uneven N bounded only by the max-total-cols hint, with no per-group max.
@@ -1969,9 +2088,12 @@ namespace
         auto layC = makeLayout(type, groups, &C.rows, &C.cols, &C.ld, width);
         auto layD = makeLayout(type, groups, &D.rows, &D.cols, &D.ld, width);
 
-        hipblasLtMatmulDesc_t       desc = nullptr;
-        hipblasLtMatmulPreference_t pref = nullptr;
+        hipblasLtMatmulDesc_t       desc   = nullptr;
+        hipblasLtMatmulPreference_t pref   = nullptr;
+        hipStream_t                 stream = nullptr;
         ScopeExit                   cleanup{[&] {
+            if(stream)
+                static_cast<void>(hipStreamDestroy(stream));
             if(pref)
                 hipblasLtMatmulPreferenceDestroy(pref);
             if(desc)
@@ -2006,29 +2128,32 @@ namespace
             GTEST_SKIP() << "No grouped solution in the loaded library";
         void* ws    = allocWorkspace();
         float alpha = 2.f, beta = 1.f;
+        ASSERT_EQ(hipStreamCreate(&stream), hipSuccess);
+        auto matmul = [&] {
+            return hipblasLtMatmul(handle,
+                                   desc,
+                                   &alpha,
+                                   A.ptrArray,
+                                   layA,
+                                   B.ptrArray,
+                                   layB,
+                                   &beta,
+                                   C.ptrArray,
+                                   layC,
+                                   D.ptrArray,
+                                   layD,
+                                   &result.algo,
+                                   ws,
+                                   kWorkspace,
+                                   stream);
+        };
 
         // Runs the matmul and expects every group but skipped (none if -1) to hold
         // alpha * A * B + beta * C, and nothing else in D to be written.
         auto matmulAndCheck = [&](int skipped) {
             D.resetToUnwritten();
-            ASSERT_EQ(hipblasLtMatmul(handle,
-                                      desc,
-                                      &alpha,
-                                      A.ptrArray,
-                                      layA,
-                                      B.ptrArray,
-                                      layB,
-                                      &beta,
-                                      C.ptrArray,
-                                      layC,
-                                      D.ptrArray,
-                                      layD,
-                                      &result.algo,
-                                      ws,
-                                      kWorkspace,
-                                      nullptr),
-                      HIPBLAS_STATUS_SUCCESS);
-            ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+            ASSERT_EQ(matmul(), HIPBLAS_STATUS_SUCCESS);
+            ASSERT_EQ(hipStreamSynchronize(stream), hipSuccess);
             std::vector<uint16_t> out(D.hostData.size());
             ASSERT_EQ(
                 hipMemcpy(
@@ -2060,6 +2185,7 @@ namespace
             D.expectWrittenOnlyInside(out, written, n);
         };
         matmulAndCheck(-1);
+        expectLaunchPath(stream, true, matmul);
 
         const auto rowsAttr = HIPBLASLT_GROUPED_MATRIX_LAYOUT_ROWS_ARRAY;
         const auto colsAttr = HIPBLASLT_GROUPED_MATRIX_LAYOUT_COLS_ARRAY;

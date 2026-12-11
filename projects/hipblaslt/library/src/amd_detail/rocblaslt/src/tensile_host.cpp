@@ -8162,13 +8162,11 @@ rocblaslt_status getDeviceUserArgumentsValuesFromContractionProblem(rocblaslt_ha
     return status;
 }
 
+static_assert(kGroupedNativeArgsOffset == TENSILE_COMMON_KERNEL_ARGS_SIZE,
+              "the native argument block starts over the ArgType 2 records pointer");
+
 namespace
 {
-    // With ArgType 2, selects the native argument block (TensileLite
-    // Common/GroupedNativeArgs.py).
-    constexpr uint32_t kGroupedNativeArgsFlag   = 1u << 28;
-    constexpr size_t   kGroupedNativeArgsOffset = TENSILE_COMMON_KERNEL_ARGS_SIZE;
-
     void logGroupedRun(const TensileDataGroupedGemm&           data,
                        const TensileLite::ContractionSolution& solution)
     {
@@ -8308,8 +8306,14 @@ bool groupedNativeArgsSupported(rocblaslt_handle handle, std::shared_ptr<void> g
         return solution && solution->internalArgsSupport.groupedNativeArgs
                && solution->internalArgsSupport.useUniversalArgs && data->kernels.size() == 1;
     }
+    catch(const std::exception& e)
+    {
+        log_info(__func__, "packing records after an exception:", e.what());
+        return false;
+    }
     catch(...)
     {
+        log_info(__func__, "packing records after an unknown exception");
         return false;
     }
 }

@@ -446,6 +446,32 @@ For requirements and behavior, see :ref:`Adapting to the available compute units
       - | 0: Off (default)
         | 1: On
 
+Grouped GEMM
+============
+
+These variables apply to ``hipblasLtMatmul`` calls with grouped layouts
+(``HIPBLASLT_BATCH_MODE_GROUPED``). A process in a secure execution context ignores them.
+
+.. list-table::
+    :header-rows: 1
+    :widths: 70,30
+
+    * - **Environment variable**
+      - **Value**
+
+    * - | ``HIPBLASLT_GROUPED_NATIVE_ARGS``
+        | Controls whether the GEMM kernel reads the per-group size, pointer, and scalar arrays
+          itself, in a single launch. Otherwise a kernel first packs one argument record per
+          group into the workspace. Only some gfx942 and gfx950 kernels can read the arrays, and
+          arrays that are not 4-byte aligned, or a uniform size or leading dimension above
+          ``INT32_MAX``, are always packed.
+        | A matrix multiplication descriptor reads the variable when it sets up the launch for a
+          grouped call: on its first call, and when a later call needs a different setup. A
+          launch the descriptor has already set up keeps its path, so set the variable before
+          the first grouped call.
+      - | Unset, or any value other than 0: The kernel reads the arrays when it can (default)
+        | 0: Records are packed for every call
+
 .. _env-type_overrides:
 
 Type overrides

@@ -763,14 +763,11 @@ namespace
                           && sizeof(GroupedRecordMX) - kTailMX == kTailBytes,
                       "native argument tail changed");
 
-        // Kernarg offset of the block (tensile_host.cpp kGroupedNativeArgsOffset).
-        constexpr uintptr_t kBase = 16;
-
         // The address minus the kernarg offset of the slot's high dword, with bits 1:0 the
         // element size in dwords.
         uint64_t arraySlot(uintptr_t address, Slot slot, uint64_t dwords)
         {
-            return (address - (kBase + 8 * slot + 4)) | dwords;
+            return (address - (kGroupedNativeArgsOffset + 8 * slot + 4)) | dwords;
         }
 
         bool sizeSlot(const void* array, int32_t width, int64_t uniform, Slot slot, uint64_t* s)
@@ -1179,6 +1176,8 @@ rocblaslt_status rocblaslt_grouped_matmul(rocblaslt_handle             handle,
             launch->computeType   = desc->compute_type;
             launch->mx            = mx;
             launch->placeholders  = bound;
+            // Read once per launch: changing HIPBLASLT_GROUPED_NATIVE_ARGS later does not
+            // change a launch the descriptor has cached.
             launch->native
                 = nativeargs::enabled() && groupedNativeArgsSupported(handle, launch->gemmData);
             desc->grouped_launch = launch;
