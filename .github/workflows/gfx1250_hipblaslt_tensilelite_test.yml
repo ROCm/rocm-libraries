@@ -161,10 +161,11 @@ jobs:
       # Run both suites as gfx1250-strict.
       HSA_DISABLE_GFX12_STRICT: "0"
       # The pinned ROCm SDK nightly; the install and the compiler check both read it.
-      # Do not move past 10.3.0a20261122 until ROCM-34928 (runtime) or ROCM-34931
-      # (hipBLASLt to code object v5) lands.
-      # Until then, the compiler check's mismatch warning is expected.
-      ROCM_SDK_VERSION: ${{ inputs.rocm_sdk_version || '10.3.0a20261122' }}
+      # Pin the newest nightly built with the same amd-llvm as per-PR CI's TheRock
+      # (ci-env therock-ref); the compiler check warns when they differ.
+      # gfx1250 runtimes can reject code object v4 (ROCM-34928), so this relies on
+      # hipBLASLt and TensileLite building gfx1250 code objects as v5.
+      ROCM_SDK_VERSION: ${{ inputs.rocm_sdk_version || '10.4.0a20261204' }}
       GTEST_PRINT_TIME: "0"
       # GPUs on this host, each with its own runner: the jobs share the host's CPUs.
       GPUS_PER_HOST: "4"
