@@ -1016,9 +1016,14 @@ rmsnorm::RMSnormConfig rmsnormConfigOf(const KernelDefinition& kernel)
     return {kernel.getIntMetadata(std::string(LOCAL_SIZE_FIELD))};
 }
 
-/// The order the RMSnorm scorers rank the workgroups after the default (RMSnormConfig{}): the
-/// narrowest first.
+/// The order the RMSnorm backward scorer ranks the workgroups after the default
+/// (RMSnormConfig{}): the narrowest first.
 constexpr std::array<rmsnorm::RMSnormConfig, 3> RMSNORM_CONFIG_ORDER = {{{256}, {512}, {1024}}};
+
+/// The order the RMSnorm forward scorer ranks the workgroups after the default
+/// (defaultRMSnormFwdConfig()): the widest first, matching LAYERNORM_FWD_CONFIG_ORDER.
+constexpr std::array<rmsnorm::RMSnormConfig, 5> RMSNORM_FWD_CONFIG_ORDER
+    = {{{1024}, {512}, {256}, {128}, {64}}};
 
 /// Kernel-scoped, RMSnorm forward: the operation, and a workgroup whose launch fits
 /// (isRMSnormFwdConfigApplicable()). familyOf() has checked the default's launch only.
@@ -1066,7 +1071,18 @@ bool rmsNormBwdKernelMatches(const MatchContext& context,
     }
 }
 
-/// Both RMSnorm engines: the default workgroup (RMSnormConfig{}) first, then RMSNORM_CONFIG_ORDER.
+/// RMSnorm forward: the default workgroup (defaultRMSnormFwdConfig()) first, then
+/// RMSNORM_FWD_CONFIG_ORDER, the same pattern as layernormFwdScore().
+double rmsNormFwdScore(const MatchContext& context,
+                       const BoundTokens& /*bound*/,
+                       const KernelDefinition& kernel)
+{
+    return heuristicFirstScore(rmsnormConfigOf(kernel),
+                               rmsnorm::defaultRMSnormFwdConfig(rmsnormFwdParams(context)),
+                               RMSNORM_FWD_CONFIG_ORDER);
+}
+
+/// RMSnorm backward: the default workgroup (RMSnormConfig{}) first, then RMSNORM_CONFIG_ORDER.
 double rmsNormScore(const MatchContext& /*context*/,
                     const BoundTokens& /*bound*/,
                     const KernelDefinition& kernel)
@@ -2343,7 +2359,7 @@ void registerHipMlopsRmsNormFwdSymbols(SymbolScope<Handle>& scope)
 {
     scope.add("hipkernel.rms_norm_fwd.graph_match", &rmsNormFwdGraphMatches);
     scope.add("hipkernel.rms_norm_fwd.kernel_match", &rmsNormFwdKernelMatches);
-    scope.add("hipkernel.rms_norm_fwd.score", &rmsNormScore);
+    scope.add("hipkernel.rms_norm_fwd.score", &rmsNormFwdScore);
     scope.add("hipkernel.rms_norm_fwd.dispatch", &dispatchHandler<RmsnormFwdDispatchHandler>());
 }
 

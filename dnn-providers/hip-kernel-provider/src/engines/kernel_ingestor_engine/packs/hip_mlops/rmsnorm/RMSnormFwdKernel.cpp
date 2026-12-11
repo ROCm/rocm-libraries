@@ -4,6 +4,7 @@
 #include "RMSnormFwdKernel.hpp"
 #include "../PlanUtils.hpp"
 #include "../VectorAccess.hpp"
+#include "../layernorm/LayernormUtilities.hpp"
 #include "RMSnormCommon.hpp"
 #include "compilation/KernelCompileOptions.hpp"
 #include "core/Utils.hpp"
@@ -99,6 +100,13 @@ std::vector<KernelLaunchShape>
     rmsnormFwdLaunchShapes(int64_t outerSize, int64_t stride, int64_t localSize)
 {
     return {{"RMSnormFwd", outerSize * stride, localSize}};
+}
+
+RMSnormConfig defaultRMSnormFwdConfig(const RMSnormFwdParams& params)
+{
+    const ProblemDescription problem(params.x(), params.scale(), Direction::FORWARD);
+    return {hip_kernel_provider::layernorm::defaultFwdLocalSize(
+        problem.innerSize(), problem.stride(), dataTypeBytes(params.x()->data_type()))};
 }
 
 bool isRMSnormFwdConfigApplicable(const RMSnormFwdParams& params, const RMSnormConfig& config)
