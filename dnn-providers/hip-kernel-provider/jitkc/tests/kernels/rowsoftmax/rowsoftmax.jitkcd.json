@@ -1,0 +1,41 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "rowsoftmax",
+  "std": "1",
+  "params": [
+    {"name": "x", "type": "ptr<${dtype},global>", "tensor": {"dims": ["rows", "cols"]}, "noalias": true, "readonly": true, "align": 16,
+     "doc": "input logits, rows x cols, row-major, contiguous (row stride = cols)"},
+    {"name": "y", "type": "ptr<${dtype},global>", "tensor": {"dims": ["rows", "cols"]}, "noalias": true, "writeonly": true, "align": 16,
+     "doc": "output probabilities, rows x cols, row-major, contiguous"},
+    {"name": "rows", "type": "i32", "facts": ["rows >= 1"], "doc": "number of rows (independent softmaxes)"},
+    {"name": "cols", "type": "i32", "facts": ["cols >= 1"], "doc": "softmax length (last dim)"},
+    {"name": "q_len", "type": "i32", "facts": ["q_len >= 1"],
+     "doc": "causal only: rows are (batch..., q) with q = row % q_len; column c is masked when c > q (top-left aligned, like torch.tril). Ignored when causal is false."}
+  ],
+  "knobs": [
+    {"name": "dtype", "type": "enum", "values": ["f16", "bf16", "f32"], "default": "f16", "role": "semantic",
+     "doc": "element type of x and y; max, exp and sum in f32"},
+    {"name": "causal", "type": "bool", "default": false, "role": "semantic",
+     "doc": "mask columns c > row % q_len to probability 0"},
+    {"name": "block", "type": "int", "values": [64, 128, 256, 512, 1024], "default": 256, "role": "tuning",
+     "doc": "threads per workgroup; one workgroup per row"},
+    {"name": "vec", "type": "int", "values": [1, 2, 4, 8], "default": 8, "role": "tuning",
+     "doc": "elements per thread per load (vec * sizeof(dtype) <= 16 bytes)"},
+    {"name": "cache", "type": "int", "values": [0, 1, 2, 4, 8], "default": 0, "role": "tuning",
+     "doc": "0: online softmax, two passes over x; R > 0: R vec-chunks per thread held in registers, one read of x (needs cols <= block*vec*cache)"},
+    {"name": "skip_masked", "type": "bool", "default": false, "role": "tuning",
+     "doc": "causal only: do not read chunks past the diagonal (write 0). Wins for cols >= 4096, loses ~9% at 1024 cols on gfx1151"}
+  ],
+  "constraints": [
+    "block % target.wave_size == 0",
+    "vec * (dtype == \"f32\" ? 4 : 2) <= 16",
+    "causal || !skip_masked"
+  ],
+  "applicability": [
+    "cols % vec == 0",
+    "rows * cols < 2147483647",
+    "cache == 0 || cols <= block * vec * cache"
+  ],
+  "launch": {"workgroup": ["block"], "grid": ["rows"]},
+  "op": {"name": "softmax", "bind": {"causal": "causal"}}
+}

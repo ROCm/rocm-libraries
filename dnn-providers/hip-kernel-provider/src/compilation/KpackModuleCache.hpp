@@ -88,6 +88,14 @@ inline const std::string* selectKpackArchiveArch(const std::vector<std::string>&
 
 using CachedKpackModule = std::shared_ptr<const KpackModule>;
 
+/// A module and the verified code object it was loaded from, for a caller that reads the
+/// bytes itself (a prebuilt jitkc kernel builds its launch metadata over them).
+struct VerifiedKpackModule
+{
+    CachedKpackModule module;
+    KpackCodeObject codeObject;
+};
+
 /// An open archive and the architecture list read from it once, shared by every load that
 /// names the same path.
 struct OpenKpackArchive
@@ -415,7 +423,46 @@ public:
         // the driver.
         const KpackCodeObject codeObject
             = readVerifiedKpackCodeObject(archivePath, tocKey, deviceArch, expectedSha256, matched);
+        return loadModule(codeObject, archivePath, tocKey, matched, deviceOrdinal);
+    }
 
+    /// Reads and verifies the entry's code object once, and returns it with the module for
+    /// the same key getOrLoad() uses. A cached module is reused; otherwise the module is
+    /// loaded from these bytes and cached.
+    /// @throws KpackModuleLoadFailure on any stage that fails.
+    VerifiedKpackModule getOrLoadWithCodeObject(const std::string& archivePath,
+                                                const std::string& tocKey,
+                                                const std::string& deviceArch,
+                                                int deviceOrdinal,
+                                                const std::string& expectedSha256)
+    {
+        std::string matched;
+        VerifiedKpackModule result{
+            nullptr,
+            readVerifiedKpackCodeObject(archivePath, tocKey, deviceArch, expectedSha256, matched)};
+        const std::string key
+            = makeKey(archivePath, tocKey, deviceArch, deviceOrdinal, expectedSha256);
+        const std::lock_guard<std::mutex> lock(_mutex);
+        const auto it = _entries.find(key);
+        if(it != _entries.end())
+        {
+            result.module = it->second;
+            return result;
+        }
+        result.module = loadModule(result.codeObject, archivePath, tocKey, matched, deviceOrdinal);
+        _entries.emplace(key, result.module);
+        return result;
+    }
+
+private:
+    /// Loads @p codeObject, already verified, on @p deviceOrdinal.
+    /// @throws KpackModuleLoadFailure at MODULE_LOAD.
+    static CachedKpackModule loadModule(const KpackCodeObject& codeObject,
+                                        const std::string& archivePath,
+                                        const std::string& tocKey,
+                                        const std::string& matched,
+                                        int deviceOrdinal)
+    {
         // Bound before the load, not after: the device current at hipModuleLoadData is
         // the one the module belongs to for the rest of its life. A refused bind fails
         // the load, because an entry cached under one ordinal and resident on another is

@@ -1,0 +1,17 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# rows_bwd's second pass: one thread per column sums the partial rows in order.
+kernel: rows_bwd_reduce
+language: jkl
+code:
+  local c = jitkc.global_id(0)
+  jitkc.if_(c:lt(cols), function()
+    local g, b = jitkc.var("f32", 0.0), jitkc.var("f32", 0.0)
+    jitkc.for_(0, parts, 1, function(p)
+      g:set(g:get() + dgamma_part[p * cols + c])
+      b:set(b:get() + dbeta_part[p * cols + c])
+    end)
+    dgamma[c] = g:get():cast(knob.dtype)
+    dbeta[c] = b:get():cast(knob.dtype)
+  end)

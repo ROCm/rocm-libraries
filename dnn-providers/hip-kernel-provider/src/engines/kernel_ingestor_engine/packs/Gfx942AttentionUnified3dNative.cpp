@@ -49,8 +49,8 @@
 #include "engines/kernel_ingestor_engine/LaunchKernelDefinition.hpp"
 #include "engines/kernel_ingestor_engine/packs/Gfx942AttentionUnified3dArguments.hpp"
 #include "engines/kernel_ingestor_engine/packs/Gfx942AttentionUnified3dGeometry.hpp"
-#include "engines/kernel_ingestor_engine/packs/Gfx942AttentionUnified3dQueryOffsets.hpp"
 #include "engines/kernel_ingestor_engine/packs/SdpaGraphMatch.hpp"
+#include "engines/kernel_ingestor_engine/packs/UnifiedAttentionIdentityMetadata.hpp"
 
 /**
  * @file Gfx942AttentionUnified3dNative.cpp
@@ -395,10 +395,10 @@ bool maskAccepted(const data_objects::SdpaAttributes& attributes)
  *    non-overlapping strided views with unit D stride (stridedKvRefusal).
  *
  * Refused in v1 although rocKE admits or could serve them: head sizes other than 64, 128
- * and 256 (rocKE also admits 192), GQA ratios outside {1, 2, 4, 8, 16} (rocKE admits every
- * ratio from 1 to 16), any sliding window or band, the stats/LSE outputs, an attention-mask
- * tensor, dropout, sinks, page tables, seq_len tensors (ragged), FP8 scales, ALiBi, padding
- * masks, block masks and a device scale tensor. The catalog holds no kernel for any of them.
+ * and 256 (rocKE also admits 192), any sliding window or band, the stats/LSE outputs, an
+ * attention-mask tensor, dropout, sinks, page tables, seq_len tensors (ragged), FP8 scales,
+ * ALiBi, padding masks, block masks and a device scale tensor. The catalog holds no kernel
+ * for any of them.
  *
  * Batch and Skv are not limited here: the kernel takes both at run time (grid and
  * seq_lens). kernelMatches declines each candidate whose num_segments would take an
@@ -491,7 +491,8 @@ std::optional<BoundTokens> gfx942AttentionUnified3dGraphMatches(const MatchConte
         return std::nullopt;
     }
 
-    // --- 4. seqlen_q 1 (rocKE capability); head size and GQA ratio (the v1 catalog).
+    // --- 4. seqlen_q 1 (rocKE capability); head size (the v1 catalog) and GQA ratio (rocKE's
+    //        1 to 16).
     if(problem.seqLenQ != 1)
     {
         HIPDNN_PLUGIN_LOG_INFO(Declined{"seqlen_q"}
@@ -509,10 +510,10 @@ std::optional<BoundTokens> gfx942AttentionUnified3dGraphMatches(const MatchConte
     }
     if(!gfx942Unified3dServesGqaGroup(problem.numQueryHeads, problem.numKvHeads))
     {
-        HIPDNN_PLUGIN_LOG_INFO(Declined{"gqa"}
-                               << "query heads " << problem.numQueryHeads
-                               << " over key/value heads " << problem.numKvHeads
-                               << " is not a GQA ratio this engine ships (1, 2, 4, 8 or 16)");
+        HIPDNN_PLUGIN_LOG_INFO(Declined{"gqa"} << "query heads " << problem.numQueryHeads
+                                               << " over key/value heads " << problem.numKvHeads
+                                               << " is not a whole GQA group from 1 to "
+                                               << GFX942_UNIFIED_ATTENTION_TRAITS.maxQueriesPerKv);
         return std::nullopt;
     }
 
@@ -983,28 +984,6 @@ Gfx942StridedKvArguments stridedKvArguments(const data_objects::TensorAttributes
     return gfx942StridedKvArguments(logicalDims, logicalStrides);
 }
 
-void* allocatePinnedHost(size_t bytes)
-{
-    void* host = nullptr;
-    return hipHostMalloc(&host, bytes) == hipSuccess ? host : nullptr;
-}
-
-/**
- * @brief The process-lifetime pinned `[0, 1, 2, ...]` every plan copies its
- *        `cu_seqlens_q[B+1]` prefix from (see Gfx942GrowOnlyArange for source, lifetime and
- *        thread safety).
- *
- * Shared by all plans and never freed: an in-flight hipMemcpyAsync from any block stays
- * valid with no destructor synchronization. Pinned (hipHostMalloc), so the copy is truly
- * asynchronous; a pageable source would make it wait for the stream on the host.
- */
-Gfx942GrowOnlyArange& pinnedQueryOffsets()
-{
-    // Intentionally leaked: a static destructor would run after HIP may have shut down.
-    static auto* s_offsets = new Gfx942GrowOnlyArange(&allocatePinnedHost);
-    return *s_offsets;
-}
-
 /// Everything launch() needs, owning nothing that points back into the MatchContext or
 /// BoundTokens it came from.
 struct Unified3dLaunchState
@@ -1014,6 +993,8 @@ struct Unified3dLaunchState
     Gfx942AttentionUnified3dWorkspace workspace;
     /// The segment launch's arguments; pointer slots resolved per launch.
     Gfx942Unified3dSegmentArguments segmentArguments;
+    /// What the lengths kernel writes: seqused_k and cu_seqlens_q, no block table.
+    UnifiedAttentionIdentityFill lengthsFill;
 };
 
 class PreparedGfx942AttentionUnified3d : public PreparedDispatch
@@ -1021,11 +1002,19 @@ class PreparedGfx942AttentionUnified3d : public PreparedDispatch
 public:
     PreparedGfx942AttentionUnified3d(IngestorKernelCode segment,
                                      IngestorKernelCode reduce,
+                                     IngestorKernelCode lengths,
                                      Unified3dLaunchState state)
         : _segment(std::move(segment))
         , _reduce(std::move(reduce))
+        , _lengths(std::move(lengths))
         , _state(state)
     {
+    }
+
+    /// The kernel that writes seqused_k and cu_seqlens_q (UnifiedAttentionIdentityMetadata).
+    const IngestorKernelCode& lengths() const
+    {
+        return _lengths;
     }
 
     compilation::IRunnableKernel& segmentForStream(hipStream_t stream) const
@@ -1046,6 +1035,7 @@ public:
 private:
     IngestorKernelCode _segment;
     IngestorKernelCode _reduce;
+    IngestorKernelCode _lengths;
     Unified3dLaunchState _state;
 };
 
@@ -1067,16 +1057,6 @@ void requireAligned(const void* pointer, const char* role)
             HIPDNN_PLUGIN_STATUS_BAD_PARAM,
             std::string("gfx942 unified 3d: the ") + role
                 + " device buffer must be 16-byte aligned (vector loads)");
-    }
-}
-
-void requireHip(hipError_t status, const char* what)
-{
-    if(status != hipSuccess)
-    {
-        throw hipdnn_plugin_sdk::HipdnnPluginException(HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
-                                                       std::string("gfx942 unified 3d: ") + what
-                                                           + ": " + hipGetErrorString(status));
     }
 }
 
@@ -1202,9 +1182,18 @@ public:
                                               binding.scale,
                                               stridedKvArguments(*k),
                                               stridedKvArguments(*v));
-        // Grow the shared pinned cu_seqlens_q source now, so launch() never allocates.
-        static_cast<void>(
-            pinnedQueryOffsets().acquire(static_cast<size_t>(state.problem.batch) + 1));
+        // seqused_k[B] = Skv and cu_seqlens_q[B+1] = b * Sq (Sq is 1: decode only), written
+        // on the device at launch from these scalars.
+        const auto lengthsFill = unifiedAttentionLengthsFill(
+            state.problem.batch, state.problem.seqLenQ, state.problem.seqLenKv);
+        if(!lengthsFill.has_value())
+        {
+            throw hipdnn_plugin_sdk::HipdnnPluginException(
+                HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                "gfx942 unified 3d: seqlen_kv or batch * seqlen_q exceeds the kernels' i32 "
+                "sequence lengths");
+        }
+        state.lengthsFill = *lengthsFill;
         state.workspace = gfx942AttentionUnified3dWorkspace(state.problem.batch,
                                                             state.problem.numQueryHeads,
                                                             traits->numSegments,
@@ -1221,23 +1210,26 @@ public:
         reduce.setBlockSize(geometry.reduce.blockX, 1, 1);
         reduce.setGridSize(geometry.reduce.gridX, geometry.reduce.gridY, geometry.reduce.gridZ);
 
+        auto lengths = compileUnifiedAttentionIdentityKernel(context, state.lengthsFill);
+
         return std::make_unique<PreparedGfx942AttentionUnified3d>(
-            std::move(segment), std::move(reduce), state);
+            std::move(segment), std::move(reduce), std::move(lengths), state);
     }
 
     /**
-     * Four operations, in order, all on the handle's stream and none waiting on the host:
+     * Three launches, in order, all on the handle's stream and none waiting on the host:
      *
-     *  1. seqused_k[B] = Skv (hipMemsetD32Async). Source: the strided entry's int32 `[B]`
-     *     KV lengths; a dense graph's every sequence has all Skv keys. Lifetime: one launch;
-     *     region `sequsedK` of the workspace. Precondition: none (overwritten every launch).
-     *  2. cu_seqlens_q[B+1] = [0..B] (hipMemcpyAsync of a prefix of the process-lifetime
-     *     pinned pinnedQueryOffsets(), never freed). Same lifetime; region `cuSeqlensQ`.
-     *  3. The segment launch. It writes every (row, head, segment) slot of segm_output /
+     *  1. The lengths kernel (UnifiedAttentionIdentityMetadata.hpp), from scalars alone:
+     *     seqused_k[B] = Skv, the strided entry's int32 `[B]` KV lengths (a dense graph's
+     *     every sequence has all Skv keys), and cu_seqlens_q[B+1] = [0..B]. Lifetime: one
+     *     launch; regions `sequsedK` and `cuSeqlensQ` of the workspace. Precondition: none
+     *     (overwritten every launch). No host memory is read, so nothing is allocated or
+     *     pinned and the host never waits for the stream.
+     *  2. The segment launch. It writes every (row, head, segment) slot of segm_output /
      *     segm_max / segm_expsum, an empty segment included (`-inf` max, 0 sum), so the f32
      *     scratch needs no initialization. Lifetime: one launch; regions `segmOutput`,
      *     `segmMax`, `segmExpsum`.
-     *  4. The reduce launch, ALWAYS: O is written only here. hipDNN does not zero the
+     *  3. The reduce launch, ALWAYS: O is written only here. hipDNN does not zero the
      *     workspace, and the reduce is what reads it back.
      *
      * The segment arguments are gfx942Unified3dSegmentArguments() (built at prepare), with
@@ -1284,17 +1276,10 @@ public:
         void* sequsedK = base + ws.sequsedK;
         void* cuSeqlensQ = base + ws.cuSeqlensQ;
 
-        requireHip(hipMemsetD32Async(static_cast<hipDeviceptr_t>(sequsedK),
-                                     static_cast<int>(problem.seqLenKv),
-                                     static_cast<size_t>(problem.batch),
-                                     stream),
-                   "filling seqused_k");
-        const size_t offsetCount = static_cast<size_t>(problem.batch) + 1;
-        const int32_t* offsets = pinnedQueryOffsets().acquire(offsetCount);
-        requireHip(
-            hipMemcpyAsync(
-                cuSeqlensQ, offsets, offsetCount * sizeof(int32_t), hipMemcpyHostToDevice, stream),
-            "copying cu_seqlens_q");
+        // sequsedK is the kernel's seq_lens and cuSeqlensQ its query_start_len.
+        // NOLINTNEXTLINE(readability-suspicious-call-argument)
+        launchUnifiedAttentionIdentityKernel(
+            dispatch.lengths(), stream, state.lengthsFill, nullptr, sequsedK, cuSeqlensQ);
 
         Gfx942Unified3dBufferAddresses addresses;
         addresses.segmOutput = segmOutput;

@@ -1,0 +1,17 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "letarg",
+  "kernel": "letarg.jitkc",
+  "doc": "Test kernel: descriptor lets read by kernel code (an i32 and an i64 let marked for the kernel).",
+  "params": [
+    {"name": "x", "type": "ptr<f32,global>", "readonly": true},
+    {"name": "y", "type": "ptr<f32,global>", "writeonly": true},
+    {"name": "n", "type": "i32", "facts": ["n >= 1"]}
+  ],
+  "let": {
+    "scale": {"expr": "n % 7 + 1", "kernel": "i32", "doc": "a host-evaluated uniform argument"},
+    "span": {"expr": "n * 3000000007", "kernel": "i64", "doc": "an i64 one, past 2^31"},
+    "blocks": "ceil_div(n, 256)"
+  },
+  "launch": {"workgroup": ["256"], "grid": ["blocks"]}
+}

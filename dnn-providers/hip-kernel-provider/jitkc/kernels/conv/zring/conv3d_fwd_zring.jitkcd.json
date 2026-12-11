@@ -1,0 +1,61 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "conv3d_fwd_zring",
+  "std": "1",
+  "kernel": "conv3d_fwd_zring.jitkc",
+  "doc": "3-D forward convolution, channels-last (x N,D,H,W,C; w K,FZ,FY,FX,C; y N,Do,Ho,Wo,K), stride 1, dilation 1, on CDNA MFMA (16x16x16; 16x16x32 on gfx950) with f32 accumulation. A workgroup walks output pencils along depth: a ty x tx tile of output positions x bn output channels, for a balanced contiguous range of the output planes in the linear order (tile, z), one range per launched workgroup. Every input plane chunk (the tile plus its halo, cc channels) is loaded from global memory once into LDS and applied to fz output planes at once: the depth ring lives in the accumulators (one accumulator plane per filter depth tap), so the LDS holds one plane chunk and each input element is fetched about (ty+fy-1)(tx+fx-1)/(ty*tx) times instead of once per (z, y) tap pair. The filter is read in the chunk-major layout written by conv3d_wpack (wpack 1, the default: whole 128-byte lines per weight load) or as K,FZ,FY,FX,C (wpack 0). A stride-1 data gradient runs as this convolution on dY with conv3d_wpack flip 1 and padding f-1-pad. Deterministic (no atomics, fixed reduction order). All sizes, the padding and the workgroup count are runtime; only the filter extent is baked.",
+  "params": [
+    {"name": "x", "type": "ptr<${dtype},global>", "noalias": true, "readonly": true, "align": 16, "doc": "N,Di,Hi,Wi,C packed"},
+    {"name": "w", "type": "ptr<${dtype},global>", "noalias": true, "readonly": true, "align": 16, "doc": "K,FZ,FY,FX,C packed (wpack 0) or C/32,FZ,FY,FX,K,32 (wpack 1)"},
+    {"name": "y", "type": "ptr<${dtype},global>", "noalias": true, "writeonly": true, "align": 16, "doc": "N,Do,Ho,Wo,K packed"},
+    {"name": "N", "type": "i32", "facts": ["N >= 1"]},
+    {"name": "C", "type": "i32", "facts": ["C >= 1"]},
+    {"name": "K", "type": "i32", "facts": ["K >= 1"]},
+    {"name": "Di", "type": "i32", "facts": ["Di >= 1"]},
+    {"name": "Hi", "type": "i32", "facts": ["Hi >= 1"]},
+    {"name": "Wi", "type": "i32", "facts": ["Wi >= 1"]},
+    {"name": "Do", "type": "i32", "facts": ["Do == Di + 2 * pad_d - fz + 1"]},
+    {"name": "Ho", "type": "i32", "facts": ["Ho == Hi + 2 * pad_h - fy + 1"]},
+    {"name": "Wo", "type": "i32", "facts": ["Wo == Wi + 2 * pad_w - fx + 1"]},
+    {"name": "pad_d", "type": "i32", "facts": ["pad_d >= 0", "pad_d < fz"]},
+    {"name": "pad_h", "type": "i32", "facts": ["pad_h >= 0", "pad_h < fy"]},
+    {"name": "pad_w", "type": "i32", "facts": ["pad_w >= 0", "pad_w < fx"]},
+    {"name": "groups", "type": "i32", "facts": ["groups >= 1"], "doc": "workgroups launched, normally the device's CU count (one workgroup fits per CU): the output planes, counted along the linear order (tile, z), are split into groups contiguous ranges whose lengths differ by at most one plane; a range crossing a tile boundary is processed as one pencil per tile. A launch-time value, so one code object serves every product of a target (e.g. 228, 304 or 256 CUs)."}
+  ],
+  "knobs": [
+    {"name": "dtype", "type": "enum", "values": ["bf16", "f16"], "default": "bf16", "role": "semantic"},
+    {"name": "fz", "type": "int", "values": [1, 2, 3, 4, 5], "default": 3, "role": "bucket", "doc": "filter depth (= accumulator ring depth)"},
+    {"name": "fy", "type": "int", "values": [1, 2, 3, 4, 5], "default": 3, "role": "bucket", "doc": "filter height"},
+    {"name": "fx", "type": "int", "values": [1, 2, 3, 4, 5], "default": 3, "role": "bucket", "doc": "filter width"},
+    {"name": "ty", "type": "int", "values": [1, 2, 4, 8, 16], "default": 16, "doc": "output tile rows per workgroup"},
+    {"name": "tx", "type": "int", "values": [16, 32, 64], "default": 16, "doc": "output tile columns per workgroup (MFMA M blocks are 16 consecutive columns)"},
+    {"name": "bn", "type": "int", "values": [16, 32, 64, 128], "default": 64, "doc": "output channels per workgroup"},
+    {"name": "cc", "type": "int", "values": [32, 64, 128], "default": 32, "doc": "input channels per LDS plane chunk"},
+    {"name": "waves_m", "type": "int", "values": [1, 2, 4, 8], "default": 2, "doc": "waves along the position tile (each wave streams its own weight fragments: weight traffic per workgroup is waves_m times the weights)"},
+    {"name": "waves_n", "type": "int", "values": [1, 2, 4], "default": 4, "doc": "waves along the output channels (each wave reads the whole input tile from LDS: LDS reads scale with waves_n)"},
+    {"name": "lbuf", "type": "int", "values": [1, 2], "default": 2, "doc": "LDS plane-chunk buffers: 2 = double buffer, one barrier per chunk; 1 = single buffer, two barriers"},
+    {"name": "bpf", "type": "int", "values": [0, 1, 2, 3, 4, 5, 6, 8], "default": 0, "doc": "weight-fragment loads issued this many (tap, 32-channel block, dz) items ahead of their MFMAs; 0 = the per-target choice (5 on gfx942; 8 on gfx950, 4 there with LLVM 23)"},
+    {"name": "wpack", "type": "int", "values": [0, 1], "default": 1, "role": "semantic", "doc": "weight layout: 0 = w as K,FZ,FY,FX,C; 1 = chunk-major C/32,FZ,FY,FX,K,32 from conv3d_wpack (cc 32; flip 0 for this convolution, flip 1 for a data gradient), so each weight load reads whole 128-byte lines"},
+    {"name": "probe", "type": "int", "values": [0, 1, 2, 3], "default": 0, "doc": "regime probe, results are wrong by design: 1 = every input plane read from plane 0 (cache-resident: isolates the input stream's memory latency), 2 = every tap's weights read from tap 0 (isolates the weight stream), 3 = both"}
+  ],
+  "constraints": [
+    "target.has_mfma",
+    "target.wave_size == 64",
+    "(ty * tx / 16) % waves_m == 0",
+    "((ty * tx / 16) / waves_m) % (tx / 16) == 0",
+    "(bn / 16) % waves_n == 0",
+    "lbuf * (cc / 8) * align_up((ty + fy - 1) * (tx + fx - 1), 16) * 16 + 16 <= target.lds_bytes"
+  ],
+  "applicability": [
+    "C % cc == 0",
+    "K % bn == 0",
+    "N * Di * Hi * Wi * C < 1073741824",
+    "N * Do * Ho * Wo * K < 1073741824",
+    "K * fz * fy * fx * C < 1073741824",
+    "(K / bn) * ((Wo + tx - 1) / tx) * ((Ho + ty - 1) / ty) * N * Do < 2147483647"
+  ],
+  "launch": {
+    "workgroup": ["64 * waves_m * waves_n"],
+    "grid": ["groups"]
+  }
+}

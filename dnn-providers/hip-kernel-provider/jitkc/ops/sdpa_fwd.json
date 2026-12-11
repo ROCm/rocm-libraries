@@ -1,0 +1,115 @@
+{
+ "schema": "jitkc.op/v0",
+ "name": "sdpa_fwd",
+ "doc": "Scaled dot-product attention forward: o = softmax(scale q k^T [+ mask]) v, lse = natural-log log-sum-exp of the masked scaled scores. q [batch, heads_q, seqlen_q, head_dim_qk], k [batch, heads_kv, seqlen_kv, head_dim_qk], v [batch, heads_v, seqlen_kv, head_dim_v], o [batch, heads_q, seqlen_q, head_dim_v], lse [batch, heads_q, seqlen_q] (logical axes; the default layouts are [b, s, h, d]). GQA: heads_q is a multiple of heads_kv and heads_v. causal: key j is visible from query i when diag - window_left <= j <= diag + window_right, diag = i (+ seqlen_kv - seqlen_q when bottom_right); a negative window is unbounded. A fully masked row has o = 0 and lse = -inf.",
+ "scalars": {
+  "batch": "int",
+  "heads_q": "int",
+  "heads_kv": "int",
+  "heads_v": "int",
+  "seqlen_q": "int",
+  "seqlen_kv": "int",
+  "head_dim_qk": "int",
+  "head_dim_v": "int",
+  "scale": "float",
+  "causal": "int",
+  "bottom_right": "int",
+  "window_left": "int",
+  "window_right": "int",
+  "write_lse": "int"
+ },
+ "tensors": {
+  "q": {
+   "dims": [
+    "batch",
+    "heads_q",
+    "seqlen_q",
+    "head_dim_qk"
+   ],
+   "layout": [
+    0,
+    2,
+    1,
+    3
+   ],
+   "io": "in"
+  },
+  "k": {
+   "dims": [
+    "batch",
+    "heads_kv",
+    "seqlen_kv",
+    "head_dim_qk"
+   ],
+   "layout": [
+    0,
+    2,
+    1,
+    3
+   ],
+   "io": "in"
+  },
+  "v": {
+   "dims": [
+    "batch",
+    "heads_v",
+    "seqlen_kv",
+    "head_dim_v"
+   ],
+   "layout": [
+    0,
+    2,
+    1,
+    3
+   ],
+   "io": "in"
+  },
+  "o": {
+   "dims": [
+    "batch",
+    "heads_q",
+    "seqlen_q",
+    "head_dim_v"
+   ],
+   "layout": [
+    0,
+    2,
+    1,
+    3
+   ],
+   "io": "out",
+   "class": "attention"
+  },
+  "lse": {
+   "dims": [
+    "batch",
+    "heads_q",
+    "seqlen_q"
+   ],
+   "io": "out",
+   "class": "lse",
+   "when": "write_lse"
+  }
+ },
+ "derive": {
+  "heads_v": "heads_kv",
+  "head_dim_v": "head_dim_qk",
+  "scale": "head_dim_qk ** -0.5"
+ },
+ "flops": "2 * batch * heads_q * seqlen_q * seqlen_kv * (head_dim_qk + head_dim_v)",
+ "smoke": {
+  "batch": 2,
+  "heads_q": 4,
+  "heads_kv": 2,
+  "seqlen_q": 128,
+  "seqlen_kv": 192,
+  "head_dim_qk": 128,
+  "causal": 0,
+  "bottom_right": 0,
+  "window_left": -1,
+  "window_right": 0,
+  "write_lse": 1
+ },
+ "reference": "refs.sdpa_fwd",
+ "torch_reference": "refs.sdpa_fwd_torch"
+}

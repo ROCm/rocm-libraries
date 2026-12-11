@@ -1,0 +1,87 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# L2 self-test (two waves): std.welford, std.scan, std.xwg, std.frag.
+#   slots 0-2  welford: wave / block mean and variance of small integers vs closed sums (tolerance)
+#   slots 3-6  scan: wave inclusive / exclusive, block inclusive / exclusive of lane-derived integers (exact)
+#   slot 7     scan block total
+#   slot 8     xwg.reduce_partials over 300 values of x (exact integer f32 sum, any order)
+#   slots 9-   frag: C = A B on the target's family atom (wave 0), frag.convert(C, "b") lands C(k, col)
+#              at every B lane-map position (b_coord), and frag.each coordinates match c_coord
+kernel: std_test_compute
+language: jkl
+code:
+  local welford, scan, xwg, frag, mma = jitkc.import("std.welford"), jitkc.import("std.scan"), jitkc.import("std.xwg"),
+                                        jitkc.import("std.frag"), jitkc.import("std.mma")
+  local reduce = jitkc.import("std.reduce")
+  local F = jitkc.import("std.target").facts()
+  local WS = target.wave_size
+  local NT = 2 * WS
+  local tid = jitkc.thread_id(0)
+  local U = jitkc.import("stest.util").new(got, want, NT, tid, tol)
+  local lane, wave = tid % WS, tid / WS
+  local v = ((x[tid] & 255) - 100):cast("f32")
+  local lds_ref = jitkc.lds("f32", NT)
+  lds_ref[tid] = v
+  jitkc.barrier()
+  -- closed-form references over the workgroup
+  local s, ss = jitkc.const("f32", 0.0), jitkc.const("f32", 0.0)
+  for t = 0, NT - 1 do local y = lds_ref[t]; s = s + y; ss = ss + y * y end
+  local n = jitkc.const("f32", NT)
+  local mean_ref = s / n
+  local var_ref = ss / n - mean_ref * mean_ref
+  local st = welford.block(welford.push(welford.init(), v), {threads = NT, tid = tid})
+  local mean, var = welford.finish(st)
+  U:put_near(0, mean, mean_ref, 1e-5)
+  U:put_near(1, var, var_ref, 1e-5)
+  U:put(2, st.n, n)
+  -- scans of integers (exact)
+  local iv = (x[tid + 128] & 15) + 1
+  local function seq(lo, hi) local a = jitkc.const("i32", 0); for t = 0, NT - 1 do a = jitkc.select(jitkc.and_(jitkc.const("i32", t):ge(lo), jitkc.const("i32", t):le(hi)), a + ((x[t + 128] & 15) + 1), a) end return a end
+  local wbase = wave * WS
+  U:put(3, scan.wave(iv, scan.sum), seq(wbase, tid))
+  U:put(4, scan.wave(iv, scan.sum, {exclusive = true}), seq(wbase, tid - 1))
+  local bi, total = scan.block(iv, scan.sum, {threads = NT, tid = tid})
+  U:put(5, bi, seq(jitkc.const("i32", 0), tid))
+  local be = scan.block(iv, scan.sum, {threads = NT, tid = tid, exclusive = true})
+  U:put(6, be, seq(jitkc.const("i32", 0), tid - 1))
+  U:put(7, total, seq(jitkc.const("i32", 0), jitkc.const("i32", NT - 1)))
+  -- xwg two-pass reduce of 300 small integers staged as f32 in scratch (exact in any order)
+  local sf = scratch:bitcast("ptr<f32,global>")
+  jitkc.for_(tid, 300, NT, function(i) sf[i] = (x[1000 + i] & 255):cast("f32") end)
+  jitkc.barrier()
+  local wsum = xwg.reduce_partials(sf, 0, 300, reduce.sum, {threads = NT, tid = tid})
+  local serial = jitkc.var("f32", 0.0)
+  jitkc.for_(0, 300, 1, function(i) serial:set(serial:get() + sf[i]) end)
+  U:put(8, wsum, serial:get())
+  -- frag on the family atom (wave 0 computes; every lane of the workgroup writes its slots)
+  if F.mma ~= "wmma_gfx1250" and F.mma ~= "dot" then
+    local A = mma.atom{ab = "f16"}
+    local ln = A:lanes(A.wave == 64 and (tid % 64) or tid)
+    local function aval(r, k) return (r * 3 + k) % 7 - 3 end
+    local function bval(c, k) return (c * 5 + k * 2) % 5 - 2 end
+    local ea, eb = {}, {}
+    for e = 0, A.k_per_lane - 1 do
+      local r, k = A:a_coord(ln, e); ea[e + 1] = (aval(r, k) + 0):cast("f16")
+      local k2, c = A:b_coord(ln, e); eb[e + 1] = (bval(c, k2) + 0):cast("f16")
+    end
+    local C = frag.zero(A, "c", {tm = 1, tn = 1, ln = ln})
+    frag.mma(C, {[0] = A:operand(jitkc.vec(table.unpack(ea)))}, {[0] = A:operand(jitkc.vec(table.unpack(eb)))})
+    local function cref(r, c) local t = jitkc.const("i32", 0); for k = 0, A.k - 1 do t = t + aval(r, k) * bval(c, k) end return t:cast("f32") end
+    local slot = 9
+    frag.each(C, function(i, j, sl, r, c, val)
+      U:put_near(slot, val, cref(r, c), 2.0 ^ -18); slot = slot + 1
+    end)
+    if A.kind ~= "mfma" or A.k_per_lane == 4 then
+      local ops = frag.convert(C, "b", {ln = ln, dtype = "f16"})
+      -- operand p, element e: B(k, col) at b_coord(ln, e) of K slice p (m rows per slice: p * k_per_lane * groups)
+      for p, op in ipairs(ops) do
+        local ov = op:type() == "vec<f16," .. A.k_per_lane .. ">" and op or op:bitcast("vec<f16," .. A.k_per_lane .. ">")
+        for e = 0, A.k_per_lane - 1 do
+          local k, c = A:b_coord(ln, e)
+          local kk = k + (p - 1) * (A.kind == "mfma" and 4 * (64 // A.m) or 0)
+          U:put_near(slot, ov:extract(e):cast("f32"), cref(kk, c), 2.0 ^ -9); slot = slot + 1
+        end
+      end
+    end
+  end

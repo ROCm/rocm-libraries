@@ -292,7 +292,9 @@ inline std::optional<UnifiedAttentionWorkspaceLayout>
 }
 
 /**
- * @brief The bytes launch() copies into the workspace: the identity paged-KV metadata.
+ * @brief The identity paged-KV metadata, as bytes: the host reference for what launch()
+ *        has the identity-metadata kernel write into the workspace
+ *        (UnifiedAttentionIdentityMetadata.hpp).
  *
  *   block_tables[b][j] = b * blocksPerSeq + j        (the cache IS the K/V tensor)
  *   seq_lens[b]        = seqLenKv

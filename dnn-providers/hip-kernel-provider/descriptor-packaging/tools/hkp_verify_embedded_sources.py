@@ -74,7 +74,7 @@ while _PKG_ROOT in sys.path:
     sys.path.remove(_PKG_ROOT)
 sys.path.insert(0, _PKG_ROOT)
 
-from hkp_pack import provenance_sidecar  # noqa: E402
+from hkp_pack import jitkc_bundle, provenance_sidecar  # noqa: E402
 from hkp_pack.errors import HkpPackError  # noqa: E402
 
 EMBEDDED_SOURCE_KIND = "embedded_source"
@@ -159,13 +159,20 @@ def authored_path(source_root: str, rel_dir: str, source_file: str) -> str:
 def descriptor_files(root: Path) -> list[Path]:
     """Every descriptor JSON under one staged root.
 
-    Unfiltered: the check must span every descriptor install ships. The pack
-    stamp, the provenance sidecars and the packed markers are not `*.json`, so
-    they are already outside this walk.
+    Unfiltered but for the jitkc bundles: the check must span every descriptor
+    install ships. The pack stamp, the provenance sidecars and the packed markers
+    are not `*.json`, so they are already outside this walk. A jitkc bundle's
+    `*.jitkcd.json` and `jitkc_modules/digests.json` are JSON but not
+    descriptors, so they neither count as one for a stamped root nor are read as
+    one.
     """
     if not root.exists():
         return []
-    return sorted(root.rglob("*.json"))
+    return sorted(
+        path
+        for path in root.rglob("*.json")
+        if not jitkc_bundle.is_bundle_file(path.relative_to(root))
+    )
 
 
 def stamped_root_failures(stamps: list[Path]) -> list[str]:

@@ -6,9 +6,11 @@ from pathlib import Path, PureWindowsPath
 
 from . import agreement
 from . import generic_targets as gtmod
+from . import jitkc_bundle
 from . import sources as sourcesmod
 from .errors import HkpPackError
 from .rocke_compile import ROCKE_TARGETS
+from .source_tree import SourceTree
 
 KDP_TYPE = "kdp"
 UKD_TYPE = "ukd"
@@ -23,7 +25,7 @@ _ALL_TYPES = {KDP_TYPE, UKD_TYPE} | _GENERIC_TYPES
 # pipeline.py imports from this module.
 KPACK_DIR_NAME = "kpack"
 # Every kernel_source kind a UKD may declare; _validate_ukd_fields rejects others.
-UKD_KINDS = ("hip", "rocke", "hsaco", "kpack", "embedded_source")
+UKD_KINDS = ("hip", "rocke", "hsaco", "kpack", "embedded_source", "jitkc")
 
 _SCALAR_TYPES = (str, int, float, bool)
 
@@ -107,6 +109,10 @@ class FlatInput:
     #: One `{"uhd_id", "uhd", "pointer"}` entry per UHD left out of the build for an
     #: un-pulled model (set by _drop_unpulled_models; paths are source-root relative).
     unpulled_models: list = field(default_factory=list)
+    #: `{(rel_dir, ref): (jitkc_bundle.BundleFile, ...)}`: the resolved bundle of each
+    #: jitkc descriptor `ref` a UKD at `rel_dir` (posix) names (set by
+    #: _resolve_jitkc_bundles).
+    jitkc_bundles: dict = field(default_factory=dict)
 
     def by_type(self, dtype):
         return [d for d in self.descriptors if d.type == dtype]
@@ -131,6 +137,15 @@ class FlatInput:
     def sidecars_for(self, descriptors):
         """Every sidecar the given descriptors name, in descriptor order."""
         return [sidecar for desc in descriptors for sidecar in desc.sidecars]
+
+    def jitkc_bundle_files(self, rel_dir, ukd, where="UKD"):
+        """The bundle files a UKD document at `rel_dir` references."""
+        rel = Path(rel_dir).as_posix()
+        return [
+            bundle_file
+            for ref in jitkc_bundle.descriptor_refs(ukd, where)
+            for bundle_file in self.jitkc_bundles[(rel, ref)]
+        ]
 
 
 def _read_json(path):
@@ -420,6 +435,52 @@ def _validate_kpack_source(ks, where, version):
         )
 
 
+_INT64_MIN, _INT64_MAX = -(2**63), 2**63 - 1
+
+
+def _is_metadata_value(value):
+    """Whether the loader's metadataValueFromJson accepts `value`: a boolean, a
+    64-bit integer, a float, a string, or an array of 64-bit integers."""
+
+    def is_int64(v):
+        return (
+            isinstance(v, int)
+            and not isinstance(v, bool)
+            and _INT64_MIN <= v <= _INT64_MAX
+        )
+
+    if isinstance(value, (bool, float, str)) or is_int64(value):
+        return True
+    return isinstance(value, list) and all(is_int64(v) for v in value)
+
+
+def _refuse_knobs(ks, where):
+    """`knobs` belongs to a `jitkc` kernel source alone, as in the loader."""
+    if "knobs" in ks:
+        raise HkpPackError(
+            f"{where} kernel_source key 'knobs' belongs only to a 'jitkc' kernel source"
+        )
+
+
+def _validate_jitkc_knobs(ks, where):
+    """A `jitkc` kernel_source's optional `knobs`, the knob vector when it is not
+    the UKD's metadata. Mirrors the loader's parseKernelSource: an object whose
+    names are non-empty and whose values metadataValueFromJson accepts."""
+    if "knobs" not in ks:
+        return
+    knobs = ks["knobs"]
+    if not isinstance(knobs, dict):
+        raise HkpPackError(f"{where} kernel_source 'knobs' must be an object")
+    for name, value in knobs.items():
+        if not name:
+            raise HkpPackError(f"{where} kernel_source 'knobs' has an empty knob name")
+        if not _is_metadata_value(value):
+            raise HkpPackError(
+                f"{where} kernel_source knob '{name}' must be a boolean, a number, "
+                f"a string, or an array of integers, got {value!r}"
+            )
+
+
 def _require_hsaco_arch(ukd, where):
     """An hsaco UKD's non-empty `arch`, for one launch or a `sources` map. Its code
     objects are built for specific archs, so a wildcard would ship their bytes into
@@ -463,6 +524,7 @@ def _validate_sources(ukd, where):
         ):
             raise sourcesmod.refuse_authored_kind(where, name, kind)
         kinds.add(kind)
+        _refuse_knobs(ks, f"{where} sources '{name}'")
         if kind == "rocke":
             _require(ks, ["source", "builder", "spec"], f"{where} sources '{name}'")
             validate_rocke_spec(ks["spec"], where)
@@ -552,6 +614,8 @@ def _validate_ukd_fields(ukd, where, log=print):
             f"(expected one of {', '.join(repr(k) for k in UKD_KINDS)})"
         )
     _validate_provenance(ukd.get("provenance", {}), where, produced=kind == "kpack")
+    if kind != jitkc_bundle.KIND:
+        _refuse_knobs(ks, where)
     if kind == "hip":
         _validate_hip_source(ks, where)
     elif kind == "rocke":
@@ -563,6 +627,12 @@ def _validate_ukd_fields(ukd, where, log=print):
         _require_hsaco_arch(ukd, where)
     elif kind == "kpack":
         _validate_kpack_source(ks, where, ukd.get("version"))
+    elif kind == jitkc_bundle.KIND:
+        _require(ks, ["descriptor"], where)
+        jitkc_bundle.validate_descriptor_ref(
+            ks["descriptor"], where, "kernel_source 'descriptor'"
+        )
+        _validate_jitkc_knobs(ks, where)
     else:
         _require(ks, ["source_file", "entry_point"], where)
         _validate_embedded_source_file(ks["source_file"], where)
@@ -1258,10 +1328,12 @@ def _resolve_sidecar(desc, source_root, payload, require_dvc=False):
     """
     where = f"UHD {desc.path.name}"
     dest = Path(os.path.normpath(Path(desc.rel_dir) / payload))
+    base, local_dir = SourceTree.of(source_root).locate(desc.rel_dir)
+    local = Path(os.path.normpath(local_dir / payload))
     try:
-        root = Path(source_root).resolve()
-        resolved = (root / dest).resolve()
-        directory = (root / desc.rel_dir).resolve()
+        root = base.resolve()
+        resolved = (root / local).resolve()
+        directory = (root / local_dir).resolve()
         # Symlinks must remain inside the descriptor's directory, not merely the source root.
         escapes = not resolved.is_relative_to(directory)
         found = resolved.is_file()
@@ -1284,7 +1356,7 @@ def _resolve_sidecar(desc, source_root, payload, require_dvc=False):
     if not found:
         # A model tracked by a DVC pointer that was never pulled is not a bug in
         # the descriptor. Strict builds (release) still refuse it.
-        pointer = (Path(source_root) / dest).with_name(dest.name + ".dvc")
+        pointer = (base / local).with_name(local.name + ".dvc")
         if not require_dvc and pointer.is_file():
             desc.unpulled_pointer = pointer
             return None
@@ -1437,9 +1509,17 @@ def load_flat_input(
     `hip/` tree and a `rocKE/` tree, per-integration folders beneath those);
     producer selection is per-UKD on `kernel_source.kind`, never per-root. Two
     descriptors therefore cannot share a path, so the filesystem itself enforces
-    the uniqueness that a multi-root merge had to check for.
+    the uniqueness that a multi-root merge had to check for. `root` may be a
+    SourceTree: each extra root it mounts is walked as if it were the folder of
+    the root it is mounted at, which SourceTree.mount keeps free of authored files.
+
+    A jitkc bundle file (a `*.jitkcd.json` jitkc descriptor, or anything under a
+    `jitkc_modules/` folder) is not a descriptor and is skipped silently. Every
+    jitkc descriptor a UKD references is resolved with its bundle and checked
+    (_resolve_jitkc_bundles).
     """
-    root = Path(root)
+    tree = SourceTree.of(root)
+    root = tree.root
     if not root.is_dir():
         raise HkpPackError(f"input folder does not exist: {root}")
 
@@ -1459,8 +1539,7 @@ def load_flat_input(
             log(f"excluding folder {folder.relative_to(root).as_posix()}/")
 
     descriptors = []
-    for jp in sorted(root.rglob("*.json")):
-        rel_path = jp.relative_to(root)
+    for jp, rel_path in _walk_json(tree):
         # An excluded folder (a disabled family, or a bundle whose DVC files were not
         # pulled) is not content in this build: its files are never read, so they can
         # neither ship nor fail validation.
@@ -1473,10 +1552,12 @@ def load_flat_input(
         if any(part.startswith(".") for part in rel_path.parts):
             log(f"skipping hidden path {rel_path}")
             continue
+        if jitkc_bundle.is_bundle_file(rel_path):
+            continue
         if type_from_filename(jp) is None:
             log(f"skipping non-descriptor file {rel_path}")
             continue
-        rel_dir = jp.parent.relative_to(root)
+        rel_dir = rel_path.parent
         # `kpack/` at the arch root is where the archive itself is written, and
         # `library` on every packed UKD is a path that ends there. An authored
         # folder of that name lands descriptors inside the reserved directory,
@@ -1495,14 +1576,14 @@ def load_flat_input(
                 f"authored folder '{KPACK_DIR_NAME}/' is reserved: it is where "
                 f"the per-arch archive is written, and every packed UKD's "
                 f"'library' resolves into it. Rename it "
-                f"(offending descriptor: {jp.relative_to(root)})"
+                f"(offending descriptor: {rel_path})"
             )
         desc = Descriptor(
             path=jp,
             doc=_read_json(jp),
             rel_dir=rel_dir,
         )
-        _validate_shape(desc, root, log, require_dvc=require_dvc)
+        _validate_shape(desc, tree, log, require_dvc=require_dvc)
         descriptors.append(desc)
 
     flat = FlatInput(descriptors=descriptors, generic_targets=generic_targets)
@@ -1510,11 +1591,54 @@ def load_flat_input(
     _reject_duplicate_ids(flat)
     validate_generic_arch(flat)
     _validate_references(flat)
+    _resolve_jitkc_bundles(flat, tree)
     _warn_orphan_standalone_ukds(flat, log)
     if disabled_kinds:
         _drop_disabled_kinds(flat, frozenset(disabled_kinds), log)
-    _drop_unpulled_models(flat, log, root)
+    _drop_unpulled_models(flat, log, tree)
     return flat
+
+
+def _walk_json(tree):
+    """`(path, rel_path)` for every `*.json` of the root and then of each mount.
+
+    `rel_path` is relative to the root, a mount's files under its folder.
+    """
+    for folder, directory in tree.bases():
+        directory = Path(directory)
+        for jp in sorted(directory.rglob("*.json")):
+            yield jp, Path(folder) / jp.relative_to(directory)
+
+
+def _resolve_jitkc_bundles(flat, tree):
+    """Resolve and check the bundle of every jitkc descriptor a UKD references.
+
+    An inline UKD resolves against its KDP's directory and a standalone UKD
+    against its own. Each (directory, reference) resolves once. A missing or
+    escaping file fails here, for every UKD, before any arch is packed
+    (jitkc_bundle.resolve_bundle).
+    """
+
+    def _resolve(rel_dir, ukd, where):
+        for ref in jitkc_bundle.descriptor_refs(ukd, where):
+            key = (Path(rel_dir).as_posix(), ref)
+            if key in flat.jitkc_bundles:
+                continue
+            base, local_dir = tree.locate(rel_dir)
+            flat.jitkc_bundles[key] = jitkc_bundle.resolve_bundle(
+                base, local_dir, rel_dir, ref, where
+            )
+
+    for kdp in flat.kdps():
+        for entry in kdp.doc.get("kernelDescriptors", []):
+            if isinstance(entry, dict):
+                _resolve(
+                    kdp.rel_dir,
+                    entry,
+                    f"UKD '{entry.get('id', '?')}' in {kdp.path.name}",
+                )
+    for ukd in flat.ukds():
+        _resolve(ukd.rel_dir, ukd.doc, f"standalone UKD {ukd.path.name}")
 
 
 def _arch_entries(doc):
@@ -1627,7 +1751,7 @@ def validate_generic_arch(flat):
                 )
 
 
-def _drop_unpulled_models(flat, log, root):
+def _drop_unpulled_models(flat, log, tree):
     """Drop every UHD whose model file is absent but tracked by a DVC pointer.
 
     Runs after validation, so the dropped UHD is still checked and the UEDs naming
@@ -1650,7 +1774,7 @@ def _drop_unpulled_models(flat, log, root):
                 {
                     "uhd_id": canonical_id(desc.id),
                     "uhd": (Path(desc.rel_dir) / desc.path.name).as_posix(),
-                    "pointer": Path(desc.unpulled_pointer).relative_to(root).as_posix(),
+                    "pointer": tree.rel_of(desc.unpulled_pointer),
                 }
             )
             continue

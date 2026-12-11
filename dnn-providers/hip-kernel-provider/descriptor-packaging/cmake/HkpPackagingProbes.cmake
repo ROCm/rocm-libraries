@@ -388,7 +388,7 @@ endfunction()
 #   production roots are wired with, the disabled kinds from _hkp_disabled_kind_names().
 # ---------------------------------------------------------------------------
 function(_hkp_probe_filter_args out_var enable_rocke)
-    _hkp_disabled_kind_names(_kinds "${enable_rocke}")
+    _hkp_disabled_kind_names(_kinds "${enable_rocke}" "${HIPKERNELPROVIDER_ENABLE_JITKC}")
     set(_args "")
     foreach(_folder IN LISTS ARGN)
         list(APPEND _args --exclude-folder "${_folder}")

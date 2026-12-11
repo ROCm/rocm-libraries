@@ -1,0 +1,171 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Grouped convolution forward for small groups (C/G = K/G = cg in {2, 4, 8, 16}), channels-last,
+# on wave32 16x16x16 WMMA (std.wmma: gfx11, gfx12 compile-checked).
+#
+# Why not the implicit GEMM: per group its N is K/G and its reduction per tap C/G, so a 16x16 WMMA
+# fragment is 1/4 (cg 8) to 1/64 (cg 2) used and each load is a 16-byte channel slice. Here a
+# 16-channel block holds 16 / cg whole groups; per tap, its 16 output channels are one WMMA of
+#   A = x[16 pixels][the block's 16 input channels]  x  B = block-diagonal filter (16 x 16)
+# (B[k][n] = w[n][tap][k % cg] when k and n are in the same group, else 0), so one WMMA serves
+# 16 / cg groups and only the off-diagonal zeros are wasted (1 - cg/16 of the MACs).
+#
+# Each A fragment is used by exactly one WMMA (output block j needs input block j), so nothing is
+# shared between waves: no LDS for the operands. A lane reads its fragment run straight from x
+# (one pixel, k_per_lane channels: 32 contiguous bytes on gfx11); neighbouring taps and blocks
+# hit the same lines in the caches. B fragments are built per tap from the filter with masked
+# buffer loads (the zeros of the other groups come back from the out-of-range offset).
+# K loop = the taps (t, r, s), stepped by a compare-and-wrap cursor; the next tap's fragments are
+# loaded while this tap's WMMAs run (two register sets, loop unrolled by two).
+kernel: conv_fwd_group_wmma
+language: jkl
+code:
+  local index = jitkc.import("std.index")
+  local wmma = jitkc.import("std.wmma")
+  local buffer = jitkc.import("std.buffer")
+  local epilogue = jitkc.import("std.epilogue")
+  local pipeline = jitkc.import("std.pipeline")
+
+  local DT = knob.dtype                         -- (T is the filter depth param)
+  local WMn, WNn = knob.waves_m, knob.waves_n
+  local FM = knob.bm // (16 * WMn)              -- 16-pixel fragments per wave
+  local FN = knob.bn // (16 * WNn)              -- 16-channel blocks per wave
+  local EB = 2
+  local MMA = wmma.atom(DT)                     -- (W is the image width param)
+  local KPL = MMA.k_per_lane                    -- channels per lane per fragment (16 gfx11, 8 gfx12)
+  local fence = jitkc.import("std.sched").fence
+
+  local tid = jitkc.thread_id(0)
+  local ln = wmma.lanes(tid)
+  local wave = tid / 32
+  local wm, wn = wave % WMn, wave / WMn
+  local M = N * Z * P * Q                       -- output pixels
+  local CG = knob.cg                            -- channels per group (= K / G; bucket knob)
+  local m0 = jitkc.block_id(0) * knob.bm + wm * (16 * FM)
+  local n0 = jitkc.block_id(1) * knob.bn + wn * (16 * FN)   -- first channel of the wave's blocks
+  local k0 = MMA:k0(ln)                         -- first channel of the block this lane holds
+
+  local xb = buffer.resource(x, N * D * H * W * C * EB)
+  local wb = buffer.resource(w, K * T * R * S * CG * EB)
+  local yb = buffer.resource(y, M * K * EB)
+
+  -- Per A fragment row: this lane's output pixel, decoded once.
+  local px = {}
+  for i = 0, FM - 1 do
+    local m = m0 + i * 16 + ln.idx
+    local q, p, t = table.unpack(index.split(m, {Q, P}))       -- output pixel (img, z, p, q)
+    local img = t / Z
+    local id0 = index.conv_origin(t % Z, {stride = stride_d, pad = pad_d})
+    -- Pixels past M get a depth no tap reaches, so all their loads read zero.
+    id0 = jitkc.select(m:lt(M), id0, -1073741824)
+    local ih0 = index.conv_origin(p, {stride = stride_h, pad = pad_h})
+    local iw0 = index.conv_origin(q, {stride = stride_w, pad = pad_w})
+    px[i] = {img = img, id0 = id0, ih0 = ih0, iw0 = iw0,
+             base = (((img * D + id0) * H + ih0) * W + iw0) * C + n0 + k0}
+  end
+  -- B: this lane's output channel per block and its filter row.
+  local PW = math.min(CG, 8)                    -- channels per filter load (one group's run, <= 16 bytes)
+  local nl = ln.idx
+  local taps = T * R * S
+  local wrow = {}
+  for j = 0, FN - 1 do wrow[j] = (n0 + j * 16 + nl) * (taps * CG) end
+
+  -- Tap cursor (qt, qr, qs); qt == T past the end: every load then reads zero.
+  local cS, cR, cT = jitkc.var("i32", 0), jitkc.var("i32", 0), jitkc.var("i32", 0)
+  local function load()
+    local qs, qr, qt = cS:get(), cR:get(), cT:get()
+    local ns = qs + 1
+    local wrapS = ns:ge(S)
+    cS:set(jitkc.select(wrapS, 0, ns))
+    local nr = qr + jitkc.select(wrapS, 1, 0)
+    local wrapR = nr:ge(R)
+    cR:set(jitkc.select(wrapR, 0, nr))
+    cT:set(qt + jitkc.select(wrapR, 1, 0))
+    local td, th, tw = qt * dil_d, qr * dil_h, qs * dil_w
+    local delta = ((td * H + th) * W + tw) * C
+    local tapOk = qt:lt(T)
+    local a, b = {}, {}
+    for i = 0, FM - 1 do
+      local id, ih, iw = px[i].id0 + td, px[i].ih0 + th, px[i].iw0 + tw
+      local ok = jitkc.and_(tapOk, jitkc.and_(id:ult(D), jitkc.and_(ih:ult(H), iw:ult(W))))
+      a[i] = {}
+      for j = 0, FN - 1 do
+        local off = (px[i].base + delta + j * 16) * EB
+        local e = {}
+        for h = 0, KPL // 8 - 1 do              -- 16-byte pieces of the lane's run
+          local v = xb:load(buffer.masked(off + h * 16, ok), "vec<" .. DT .. ",8>")
+          v = jitkc.prologue("x", v, {n = px[i].img, d = id, h = ih, w = iw, c = n0 + j * 16 + k0 + h * 8}, ok)
+          for l = 0, 7 do e[#e + 1] = v:extract(l) end
+        end
+        a[i][j] = MMA:operand(jitkc.vec(table.unpack(e)))
+      end
+    end
+    -- Block-diagonal B: the lane's run (block channels k0 .. k0 + KPL - 1) in loads of PW channels;
+    -- a load is the lane's own group's filter values when its channels are in that group, else the
+    -- masked offset reads zeros.
+    local tapoff = ((qt * R + qr) * S + qs) * CG
+    for j = 0, FN - 1 do
+      local e = {}
+      for u = 0, KPL // PW - 1 do
+        local kk = k0 + u * PW                  -- first block channel of this load
+        local ok = jitkc.and_(tapOk, (nl / CG):eq(kk // CG))
+        local v = wb:load(buffer.masked((wrow[j] + tapoff + kk % CG) * EB, ok), "vec<" .. DT .. "," .. PW .. ">")
+        for l = 0, PW - 1 do e[#e + 1] = v:extract(l) end
+      end
+      b[j] = MMA:operand(jitkc.vec(table.unpack(e)))
+    end
+    return {a = a, b = b}
+  end
+
+  local acc = {}
+  for i = 0, FM - 1 do
+    acc[i] = {}
+    for j = 0, FN - 1 do acc[i][j] = jitkc.var(MMA.acc_type, MMA:zero()) end
+  end
+  local function multiply(f)
+    for i = 0, FM - 1 do
+      for j = 0, FN - 1 do acc[i][j]:set(MMA:mma(f.a[i][j], f.b[j], acc[i][j]:get())) end
+    end
+  end
+
+  -- Two register sets: tap t's fragments are consumed while tap t + 1's loads are in flight.
+  local first = load()
+  local cur = pipeline.vars(first)
+  pipeline.set(cur, first)
+  jitkc.for_(0, taps / 2, 1, function()
+    local nx = load()
+    fence()
+    multiply(pipeline.get(cur))
+    local nx2 = load()
+    fence()
+    multiply(nx)
+    pipeline.set(cur, nx2)
+  end)
+  jitkc.if_((taps & 1):eq(1), function() multiply(pipeline.get(cur)) end)
+
+  -- Epilogue: hook on each f32 accumulator, one rounding; y[m][n] (channels-last).
+  local function coords(m, n) return {m = m, k = n} end
+  local function valid(m, n) return m:lt(M) end
+  if knob.epi == 1 then
+    local SLD = 16 * FN + 8
+    local strip = jitkc.lds(DT, WMn * WNn * 16 * SLD)
+    epilogue.store_acc_staged(MMA, ln, function(i, j) return acc[i][j]:get() end, {
+      lds = strip, strip = wave * (16 * SLD), ld = SLD, wm = FM, wn = FN, dtype = DT,
+      row0 = m0, col0 = n0, hook = "y", coords = coords, valid = valid,
+      put = function(m, n, v) yb:store(buffer.masked((m * K + n) * EB, m:lt(M)), v) end,
+    })
+  else
+    for i = 0, FM - 1 do
+      for j = 0, FN - 1 do
+        local d = acc[i][j]:get()
+        local n = MMA:c_col(ln, n0 + j * 16)
+        for r = 0, MMA.acc_slots - 1 do
+          local m = MMA:c_row(ln, r, m0 + i * 16)
+          local ok = m:lt(M)
+          local v = jitkc.epilogue("y", d:extract(r), coords(m, n), ok)
+          yb:store(buffer.masked((m * K + n) * EB, ok), v:cast(DT))
+        end
+      end
+    end
+  end

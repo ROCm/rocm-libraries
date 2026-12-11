@@ -1,0 +1,81 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# L4 self-test (one wave): std.block.quant, std.block.moe, std.block.igemm, std.block.attn (gfx11).
+#   slots 0-2  quant.int8_group over groups of 4 lanes x 2 values: scale and codes vs a per-lane reference
+#   slots 3-6  moe.topk(k = 2) over 8 logits per lane: ids and weights (softmax over the picks) vs a
+#              reference argmax computed independently; slot 6 the "full" softmax weight of the top pick
+#   slot 7     moe.scatter_add: every lane adds 1.0 to scratch row lane % 4 -> each row = WS / 4
+#   slots 8-10 igemm.pixel / base / tap against the formulas (in-bounds flag, loaded value)
+#   slot 11    attn.step with V = 0 keeps O = 0 (gfx11 only; the composition compiles and runs)
+kernel: std_test_blocks
+language: jkl
+code:
+  local bq, moe, igemm = jitkc.import("std.block.quant"), jitkc.import("std.block.moe"), jitkc.import("std.block.igemm")
+  local F = jitkc.import("std.target").facts()
+  local WS = target.wave_size
+  local tid = jitkc.thread_id(0)
+  local U = jitkc.import("stest.util").new(got, want, WS, tid, tol)
+  local function sv(i) return ((x[i] & 511) - 256):cast("f32") * 0.125 end
+  -- quant: lane holds 2 values, groups of 4 lanes
+  local v1, v2 = sv(tid * 2), sv(tid * 2 + 1)
+  local q = bq.int8_group({v1, v2}, {lanes = 4})
+  local g0 = (tid / 4) * 4
+  local am = jitkc.const("f32", 0.0)
+  for l = 0, 3 do am = jitkc.max(am, jitkc.max(jitkc.abs(sv((g0 + l) * 2)), jitkc.abs(sv((g0 + l) * 2 + 1)))) end
+  local scale = jitkc.select(am:eq(0.0), jitkc.const("f32", 1.0), am / 127.0)
+  U:put(0, q.scale, scale)
+  local inv = jitkc.select(am:eq(0.0), jitkc.const("f32", 1.0), jitkc.const("f32", 127.0) / am)
+  local function ref_code(v) return jitkc.min(jitkc.max(jitkc.intrinsic("llvm.rint.f32", "f32", v * inv), -127.0), 127.0):cast("i8") end
+  U:put(1, q.codes[1], ref_code(v1))
+  U:put(2, q.codes[2], ref_code(v2))
+  -- moe topk over 8 logits
+  local lg = {}
+  for e = 1, 8 do lg[e] = sv(256 + tid * 8 + e) end
+  local r = moe.topk(lg, 2, {softmax = true})
+  -- reference: best and second by explicit compare chains (ties -> lower id)
+  local b1, i1 = lg[1], jitkc.const("i32", 0)
+  for e = 2, 8 do local gt = lg[e]:gt(b1); b1 = jitkc.select(gt, lg[e], b1); i1 = jitkc.select(gt, jitkc.const("i32", e - 1), i1) end
+  local b2, i2 = jitkc.const("f32", -math.huge), jitkc.const("i32", 0)
+  for e = 1, 8 do
+    local ok = jitkc.and_(jitkc.const("i32", e - 1):ne(i1), lg[e]:gt(b2))
+    b2 = jitkc.select(ok, lg[e], b2); i2 = jitkc.select(ok, jitkc.const("i32", e - 1), i2)
+  end
+  U:put(3, r.ids[1], i1)
+  U:put(4, r.ids[2], i2)
+  local e2 = jitkc.exp2((b2 - b1) * 1.4426950408889634)
+  U:put_near(5, r.w[1], 1.0 / (1.0 + e2), 1e-6)
+  local rf = moe.topk(lg, 1, {softmax = "full"})
+  local s = jitkc.const("f32", 0.0)
+  for e = 1, 8 do s = s + jitkc.exp2((lg[e] - b1) * 1.4426950408889634) end
+  U:put_near(6, rf.w[1], 1.0 / s, 1e-6)
+  -- scatter-add
+  local sf = scratch:bitcast("ptr<f32,global>")
+  moe.scatter_add(sf, tid % 4, 1, jitkc.const("i32", 0), jitkc.const("f32", 1.0))
+  jitkc.barrier()
+  U:put(7, sf[tid % 4], jitkc.const("f32", WS // 4))
+  -- igemm coordinates: Q = 7, P = 5, Z = 1, stride 2, pad 1
+  local m = tid * 3
+  local geo = {stride_d = 1, pad_d = 0, stride_h = 2, pad_h = 1, stride_w = 2, pad_w = 1}
+  local px = igemm.pixel(m, {Q = 7, P = 5, Z = 1}, geo)
+  U:put(8, px.h0 * 100 + px.w0, ((m / 7) % 5 * 2 - 1) * 100 + (m % 7) * 2 - 1)
+  local d = {D = 1, H = 9, W = 13, C = 4}
+  local base = igemm.base(px, d, 0)
+  local rs = jitkc.import("std.buffer").resource(x:bitcast("ptr<f16,global>"), 4096 * 2)
+  local v, ok = igemm.tap(rs, px, base, {t = 0, r = 1, s = 2}, jitkc.const("i32", 1), d, geo, "i16")
+  local ih, iw = px.h0 + 1, px.w0 + 2
+  local inb = jitkc.and_(ih:ge(0), jitkc.and_(ih:lt(9), jitkc.and_(iw:ge(0), iw:lt(13))))
+  U:put(9, ok, inb)
+  local idx = ((px.img * 9 + ih) * 13 + iw) * 4 + 1
+  U:put(10, v, jitkc.select(inb, x:bitcast("ptr<i16,global>")[jitkc.select(inb, idx, 0)], jitkc.const("i16", 0)))
+  if F.mma == "wmma_gfx11" then
+    local W = jitkc.import("std.wmma").atom("f16")
+    local ln = jitkc.import("std.wmma").lanes(tid)
+    local S = jitkc.import("std.softmax").online{scale = 1.0}
+    local o = {jitkc.var("vec<f32,8>", W:zero())}
+    local svals = {}
+    for i = 1, 8 do svals[i] = sv(512 + tid * 8 + i) end
+    jitkc.import("std.block.attn").step{atom = W, ln = ln, softmax = S, s = svals, o = o,
+                                      v = {jitkc.splat(jitkc.const("f16", 0.0), 16)}, masked = false}
+    U:put(11, o[1]:get():extract(3), jitkc.const("f32", 0.0))
+  end

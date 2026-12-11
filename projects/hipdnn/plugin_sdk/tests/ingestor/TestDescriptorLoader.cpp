@@ -2396,7 +2396,30 @@ INSTANTIATE_TEST_SUITE_P(
                       [](Documents& documents) {
                           documentOfType(documents, ".kdp.json")["arch"]
                               = nlohmann::json::array({"gfx942", "gfx942"});
-                      }}),
+                      }},
+        // A knob vector belongs to a `jitkc` source alone, and is an object of values with
+        // non-empty names.
+        ViolationCase{"knobs_on_a_kpack_launch",
+                      [](Documents& documents) {
+                          spellAsMultiLaunch(documents).at("sources").at("merge")["knobs"]
+                              = {{"block_m", 64}};
+                      }},
+        ViolationCase{
+            "jitkc_knobs_are_not_an_object",
+            [](Documents& documents) {
+                documentOfType(documents, ".kdp.json").at("kernelDescriptors")[0]["kernel_source"]
+                    = {{"kind", "jitkc"},
+                       {"descriptor", "kernel.jitkcd.json"},
+                       {"knobs", nlohmann::json::array({64})}};
+            }},
+        ViolationCase{
+            "jitkc_knob_name_is_empty",
+            [](Documents& documents) {
+                documentOfType(documents, ".kdp.json").at("kernelDescriptors")[0]["kernel_source"]
+                    = {{"kind", "jitkc"},
+                       {"descriptor", "kernel.jitkcd.json"},
+                       {"knobs", {{"", 64}}}};
+            }}),
     [](const ::testing::TestParamInfo<ViolationCase>& info) { return info.param.name; });
 
 TEST(TestDescriptorLoader, DropsOnlyThePackWhoseMatcherIsMissing)
@@ -5908,6 +5931,78 @@ TEST(TestDescriptorLoader, AcceptsAMultiLaunchKernelAndCarriesEachLaunchByName)
     EXPECT_EQ(kernel.sources.at("merge").signature.size(), 1u);
     EXPECT_TRUE(kernel.source.sourceFile.empty());
     EXPECT_TRUE(kernel.source.symbol.empty());
+}
+
+/// A `jitkc` source may name its knob vector, so the UKD's metadata can hold another
+/// producer's variant fields; the loader carries each knob with its JSON kind.
+TEST(TestDescriptorLoader, CarriesAJitkcSourcesKnobs)
+{
+    const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("jitkc_knobs"));
+    auto documents = makeSetDocuments('1', "test:jitkc_knobs");
+    documentOfType(documents, ".kdp.json").at("kernelDescriptors")[0]["kernel_source"]
+        = {{"kind", "jitkc"},
+           {"descriptor", "attention/kernel.jitkcd.json"},
+           {"knobs", {{"dtype", "bf16"}, {"block_m", 128}, {"causal", true}}}};
+    writeDocuments(dir.path(), documents);
+
+    const auto sets = loadFrom(dir.path());
+
+    ASSERT_EQ(sets.size(), 1u);
+    const auto& source = sets.front().packs.front().kernels.front().source;
+    EXPECT_EQ(source.kind, KernelSourceKind::JITKC);
+    EXPECT_EQ(source.sourceFile, "attention/kernel.jitkcd.json");
+    ASSERT_EQ(source.knobs.size(), 3u);
+    EXPECT_EQ(source.knobs.at("dtype"), MetadataValue{std::string("bf16")});
+    EXPECT_EQ(source.knobs.at("block_m"), MetadataValue{int64_t{128}});
+    EXPECT_EQ(source.knobs.at("causal"), MetadataValue{true});
+}
+
+/// A `jitkc` source without `knobs` names only its descriptor; the provider compiles it with
+/// the UKD's metadata as its knob values.
+TEST(TestDescriptorLoader, CarriesAJitkcSourcesDescriptor)
+{
+    const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("jitkc_source"));
+    auto documents = makeSetDocuments('1', "test:jitkc_source");
+    documentOfType(documents, ".kdp.json").at("kernelDescriptors")[0]["kernel_source"]
+        = {{"kind", "jitkc"}, {"descriptor", "attention/kernel.jitkcd.json"}};
+    writeDocuments(dir.path(), documents);
+
+    const auto sets = loadFrom(dir.path());
+
+    ASSERT_EQ(sets.size(), 1u);
+    const auto& source = sets.front().packs.front().kernels.front().source;
+    EXPECT_EQ(source.kind, KernelSourceKind::JITKC);
+    EXPECT_EQ(source.sourceFile, "attention/kernel.jitkcd.json");
+    EXPECT_TRUE(source.knobs.empty());
+}
+
+/// Each launch of a multi-launch kernel may be a `jitkc` source with its own knobs.
+TEST(TestDescriptorLoader, AcceptsJitkcLaunchesInAMultiLaunchKernel)
+{
+    const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("jitkc_multi_launch"));
+    auto documents = makeSetDocuments('1', "test:jitkc_multi_launch");
+    spellAsMultiLaunch(documents)["sources"]
+        = {{"segment",
+            {{"kind", "jitkc"},
+             {"descriptor", "segment.jitkcd.json"},
+             {"knobs", {{"num_segments", 16}}}}},
+           {"reduce",
+            {{"kind", "jitkc"},
+             {"descriptor", "reduce.jitkcd.json"},
+             {"knobs", {{"num_segments", 16}, {"emit_lse", false}}}}}};
+    writeDocuments(dir.path(), documents);
+
+    const auto sets = loadFrom(dir.path());
+
+    ASSERT_EQ(sets.size(), 1u);
+    const auto& sources = sets.front().packs.front().kernels.front().sources;
+    ASSERT_EQ(sources.size(), 2u);
+    EXPECT_EQ(sources.at("segment").kind, KernelSourceKind::JITKC);
+    EXPECT_EQ(sources.at("segment").sourceFile, "segment.jitkcd.json");
+    EXPECT_EQ(sources.at("reduce").kind, KernelSourceKind::JITKC);
+    EXPECT_EQ(sources.at("reduce").sourceFile, "reduce.jitkcd.json");
+    EXPECT_EQ(sources.at("reduce").knobs.at("emit_lse"), MetadataValue{false});
+    EXPECT_EQ(sources.at("segment").knobs.size(), 1u);
 }
 
 /// Same shape in a standalone `.ukd.json`, whose version the FILE_TYPES gate reads: UKD 1.1

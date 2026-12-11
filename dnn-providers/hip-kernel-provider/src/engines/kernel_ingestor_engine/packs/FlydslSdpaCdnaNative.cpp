@@ -4,7 +4,7 @@
 // Redundant with the CMake gate on purpose: a future edit that puts this file back on
 // an ungated source list then yields an empty translation unit rather than a pack that
 // names a kpack archive nothing staged.
-#if defined(HIPDNN_ENABLE_KERNEL_INGESTOR) && defined(HIPDNN_ENGINE_FLYDSL)
+#if defined(HIPDNN_ENABLE_KERNEL_INGESTOR) && defined(HIPDNN_PACK_FLYDSL_SDPA_CDNA)
 
 #include <array>
 #include <cmath>
@@ -151,4 +151,4 @@ void registerFlydslSdpaCdnaSymbols(SymbolScope<Handle>& scope)
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine
 
-#endif // HIPDNN_ENABLE_KERNEL_INGESTOR && HIPDNN_ENGINE_FLYDSL
+#endif // HIPDNN_ENABLE_KERNEL_INGESTOR && HIPDNN_PACK_FLYDSL_SDPA_CDNA

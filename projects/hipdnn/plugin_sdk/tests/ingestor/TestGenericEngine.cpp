@@ -1130,6 +1130,43 @@ TEST(TestIngestorGenericEngine, UnslottedGoldenSelectorRevisionPinsAKernelIdenti
         "generic-untuned-v1/d513df6a84222623789788921c89c37f9f8e70d0069ff8f97a91818090fa9a20");
 }
 
+/// A `jitkc` source's own knob vector is what its kernel is compiled from, so it is part of the
+/// selector: two catalogs with equal metadata and different knobs are different selectors. A
+/// source without knobs adds nothing, so the golden revisions above hold for it, for a kernel's
+/// single source and for one launch of a multi-launch kernel alike.
+TEST(TestIngestorGenericEngine, AJitkcSourcesKnobsEnterTheSelectorRevisionOnlyWhenPresent)
+{
+    EXPECT_EQ(
+        engineSelectorRevision(makeUnslottedGoldenSet(/*withRanker=*/false)),
+        "generic-untuned-v1/a19484e1d5bf56d1e57c4b26c42f5af909e3f26325591a6c0bf925b06fde09f6");
+    for(const bool multiLaunch : {false, true})
+    {
+        SCOPED_TRACE(multiLaunch ? "launch of a multi-launch kernel" : "single source");
+        auto base = makeUnslottedGoldenSet(/*withRanker=*/true);
+        auto& kernel = base.packs.front().kernels.front();
+        if(multiLaunch)
+        {
+            kernel.sources = {{"decode", kernel.source}, {"merge", kernel.source}};
+            kernel.source = {};
+        }
+        const auto withKnobs = [&](std::map<std::string, MetadataValue> knobs) {
+            auto set = base;
+            auto& launch = set.packs.front().kernels.front();
+            auto& target = multiLaunch ? launch.sources.at("decode") : launch.source;
+            target.knobs = std::move(knobs);
+            return set;
+        };
+
+        EXPECT_EQ(engineSelectorRevision(withKnobs({})), engineSelectorRevision(base));
+        const auto block128 = withKnobs({{"block", MetadataValue{int64_t{128}}}});
+        const auto block256 = withKnobs({{"block", MetadataValue{int64_t{256}}}});
+        EXPECT_NE(engineSelectorRevision(block128), engineSelectorRevision(base));
+        EXPECT_NE(engineSelectorRevision(block128), engineSelectorRevision(block256));
+        EXPECT_EQ(engineSelectorRevision(block128),
+                  engineSelectorRevision(withKnobs({{"block", MetadataValue{int64_t{128}}}})));
+    }
+}
+
 /// Expected digest computed independently of the C++, over the compact, key-sorted JSON
 /// `{"packs":{"<pack id>/[]":{"<kernel id>":{"sha256":"","sources":{"decode":"1…1",
 /// "merge":"2…2"}}}}}` (the kernel keeps an empty default source). A change to what it hashes

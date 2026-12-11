@@ -1,0 +1,8 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Streaming copy y = x with 16-byte loads/stores: DRAM bandwidth probe (read + write bytes).
+kernel: stream_probe
+code:
+  local i = jitkc.global_id(0)
+  jitkc.if_(i:lt(n4), function() y:store(i * 4, x:load(i * 4, "vec<f32,4>")) end)

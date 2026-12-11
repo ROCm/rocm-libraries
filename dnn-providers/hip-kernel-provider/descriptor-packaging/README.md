@@ -70,7 +70,9 @@ Three filters decide what a build packs, and all prune exactly as arch pruning d
   as `--disable-kind <kind>`. Its UKDs are dropped from their KDPs, and a KDP left with
   none does not ship. The rocKE producer, and the private rocKE wheels and comgr it
   lowers through, exist only under `HIPKERNELPROVIDER_ENABLE_ROCKE=ON`, so with it OFF
-  `rocke` is disabled. A kind outside the vocabulary is still a validation error.
+  `rocke` is disabled. Likewise `jitkc` is disabled for every root unless
+  `HIPKERNELPROVIDER_ENABLE_JITKC=ON`; with no jitkc content in a root this changes
+  nothing it ships. A kind outside the vocabulary is still a validation error.
 - **DVC models.** A UHD whose model file is absent while `<model>.dvc` sits beside it (a
   `dvc pull` that was not run) is validated, then left out with a warning naming the
   pointer: neither the UHD nor its model ships, and a UED that names it keeps a dangling
@@ -151,11 +153,17 @@ Two rules govern the walk:
   normalised, so `..` is rejected (one file would take two identities) and an absolute
   path is rejected (the emitted key must be the same on every machine).
 
-`embedded_source` is a **passthrough** kind: the descriptor is emitted as authored, no
-producer runs, and it contributes no code object and no archive entry — the packer only
-stamps the shard architecture and records provenance in the sidecar below. A root of only
-passthrough kinds therefore produces descriptors and **no** archive, and a shard with no
-compiled variant holds no `kpack/`. Descriptors but no archive is legal.
+jitkc bundle files are skipped silently: a `*.jitkcd.json` jitkc descriptor and every
+file under a `jitkc_modules/` folder (see [jitkc content](#jitkc-content)).
+
+`embedded_source` and `jitkc` are **passthrough** kinds: the descriptor is emitted as
+authored, no producer runs, and it contributes no code object and no archive entry — the
+packer only stamps the shard architecture and records provenance in the sidecar below.
+A root of only passthrough kinds therefore produces descriptors and **no** archive, and
+a shard with no compiled variant holds no `kpack/`. Descriptors but no archive is legal.
+The provenance names the file the `kernel_source` references under the kind's own key:
+`source_file` for `embedded_source` and `descriptor` for `jitkc`, beside `origin_kind`,
+`source_label`, `rel_dir`, `authored_arch` and `rewritten`.
 
 **Provenance ships beside the descriptor in the build tree, not in it.** The loader
 never reads a UKD's `provenance`, so no packed UKD carries one. The packer moves each
@@ -238,6 +246,65 @@ spec never collide. Shipped provenance records `compile_target` -- the shard arc
 generic processor -- and the compiler evidence binds the same value beside the shard
 `arch`, so a reader can tell a generic object from a native one and a relabelled one fails
 the agreement check.
+
+### Extra roots
+
+`--extra-root <folder>=<dir>` (CMake: `EXTRA_ROOTS` on `hkp_wire_pack_target()`) mounts a
+descriptor tree the build generates outside the source root. It packs exactly as if it
+were copied to `<source root>/<folder>`: its descriptors ship under `<folder>/` and their
+provenance `rel_dir` starts there, every file a mounted descriptor names resolves inside
+the mounted tree (never climbing into the source root), and a code object's identity —
+its `toc_key` and provenance `file` — is `<folder>/<path in the tree>`, never the build
+directory. `<folder>` is a relative `/`-separated path with no `.`, `..` or hidden
+segment, outside `kpack/`, that the source root does not already have; mounts may not
+nest, and a mounted directory may not lie inside the source root.
+
+A mounted tree does not exist at configure time, so no glob sees it and the
+configure-time probe never reads it: `DEPENDS` on `hkp_wire_pack_target()` names the files
+and targets that produce it, and a change to any of them repacks the root. The provider
+sets `HKP_PRODUCT_EXTRA_ROOTS` (`jitkc/<name>=<dir>` per jitkc AOT catalog) and
+`HKP_PRODUCT_EXTRA_DEPENDS` before `hkp_add_packaging()`, which wires them into the
+production root and wires that root even when its source root alone has nothing to pack.
+An empty production source root with extra roots packs the extra roots alone, over an
+empty stand-in root in the binary dir; without extra roots it stays dormant.
+The input manifest records the extra-root set, so a changed set repacks under every
+generator.
+
+### jitkc content
+
+`jitkc hipdnn <desc> -o <dir> --arch <a,b> --aot` writes one tree per engine, mounted at
+`jitkc/<name>/`:
+
+- `<name>.<arch>.kdp.json`, one per arch, holding AOT UKDs of kind `hsaco`. They pack
+  through the ordinary hsaco path: each `<name>-<key>.co` enters
+  `<arch>/kpack/hip_kernel_provider_<arch>.kpack`, and the UKD ships as `kpack` with its
+  `metadata`, `arch` and `priority` unchanged. Their metadata carries the KMD string
+  fields `jitkc_artifact` (launch metadata) and `jitkc_descriptor` (the jitkc
+  descriptor, relative to the KDP).
+- `<name>.kdp.json`, when the catalog has knob vectors outside the AOT selection,
+  holding `jitkc` UKDs (`{"kind": "jitkc", "descriptor": "<name>.jitkcd.json"}`). They
+  pass through. With `jitkc hipdnn --emit-knobs`, each also carries its full knob vector
+  in an optional `knobs` object, which the provider compiles instead of the metadata.
+  The packer checks it as the loader does: an object of non-empty knob names whose
+  values are booleans, numbers, strings or arrays of integers. `knobs` on any other
+  kind is refused.
+- The bundle: `<name>.jitkcd.json`, the kernel file it names (`kernel`, defaulting to
+  `<name>.jitkc`) and `jitkc_modules/` (`digests.json` and one `<a>/<b>.lua` per module
+  `a.b`).
+
+A UKD references a bundle through a `jitkc` kernel_source or a non-empty
+`jitkc_descriptor`. The reference must be relative, free of `..`, and name a
+`*.jitkcd.json` file; a non-string `jitkc_descriptor` is refused. Every reference
+resolves at load, for every UKD whatever the build's arches, and fails when the jitkc
+descriptor or its kernel file is missing or leaves the tree, when `jitkc_modules/`
+exists without `digests.json`, or when `digests.json` lists a module whose file is
+absent. The runtime checks each module's digest itself. Each shard then ships the bundle
+of every UKD it ships, at the authored paths beside the referencing descriptor; the
+`.co` files ship only inside the archive. `jitkc` is never a `sources` entry.
+
+The runtime loader logs one WARN per catalog load for each `*.jitkcd.json` and each
+`jitkc_modules/digests.json` it meets, since neither names a descriptor type: two per
+engine, expected.
 
 ## Compiler-bound specialization agreement
 
@@ -749,12 +816,14 @@ also fails configure.
 
 A probe has no producer-kind argument: the kinds present are discovered from the
 descriptors, and the assertion expects each UKD's provenance by its authored
-`kernel_source.kind`. Probes cover `hip`, `rocke`, `hsaco` and `embedded_source`, the kinds
-registered in `tools/hkp_probe_kinds.py`. Each entry gives the `kernel_source` fields that
-define a compile group, the provenance checks a shipped UKD must satisfy, and the packed
-**output type**: `kpack` (the packer packs the UKD into the archive and ships a
+`kernel_source.kind`. Probes cover `hip`, `rocke`, `hsaco`, `embedded_source` and `jitkc`,
+the kinds registered in `tools/hkp_probe_kinds.py`. Each entry gives the `kernel_source`
+fields that define a compile group, the provenance checks a shipped UKD must satisfy, and
+the packed **output type**: `kpack` (the packer packs the UKD into the archive and ships a
 `kind: kpack` UKD: `hip`, `rocke`, `hsaco`) or `passthrough` (the packer ships the UKD as
-authored and nothing enters the archive: `embedded_source`).
+authored and nothing enters the archive: `embedded_source`, `jitkc`). The probe reads
+only the authored root, never an extra root, so jitkc content reaches it only when
+authored there.
 
 The archive checks (`kpack-missing`, `kpack-empty`, `kpack-toc`, `sha256`, `symbol`) run
 only when the expected list holds at least one kpack-output UKD. A probe of only
@@ -870,7 +939,7 @@ compiles hip and rocke fixtures. There is no local Windows reproduction.
 | `ukd-kind` | A shipped UKD's `kernel_source.kind` (for a UKD with `sources`, a launch entry's `kind`) differs from what its expected kind's output type requires: `kpack` for kpack output, the authored kind for pass-through output. |
 | `arch-field` | A shipped UKD's `arch` is not exactly `[<arch>]` (an absent `arch` fails too), or a KDP's `arch`, when present, is not exactly `[<arch>]`. |
 | `passthrough-source` | A pass-through UKD's `kernel_source` differs from the authored one recorded in `expect.json`. |
-| `passthrough-provenance` | A pass-through UKD's `provenance.source_label` is empty, or `provenance.source_file` differs from `kernel_source.source_file`. |
+| `passthrough-provenance` | A pass-through UKD's `provenance.source_label` is empty, or the file its `kernel_source` names differs in provenance: `source_file` for `embedded_source`, `descriptor` for `jitkc`. |
 | `kpack-toc` | The archive is unreadable, or has no entry for an entry's `toc_key` and architecture (checked per launch for `sources`). |
 | `sha256` | The blob's sha256 differs from the entry's `sha256` (`kernel_source`, or each launch entry of `sources`). |
 | `signature` | A kpack entry's `signature` is empty or not a list (checked per launch for `sources`). |
@@ -1060,7 +1129,8 @@ from native registration and numerical tests.
 
 ### Embedded-source verification (`tools/hkp_verify_embedded_sources.py`)
 
-A staged tree holds descriptor JSON, provenance sidecars and packed markers only, so an
+A staged tree holds descriptor JSON, jitkc bundles, provenance sidecars and packed markers
+only, so an
 `embedded_source` descriptor resolves its `source_file` against a key table the build
 compiles into the binary, and nothing in the staged tree proves that table holds the
 named source. This
@@ -1077,7 +1147,9 @@ record no authored location, which fails too.
 where a root's sidecars live when they are not beside its descriptors.
 `--pack-stamp` adds a rule: a pack root whose stamp is present holds at least one
 descriptor. A root whose pack is not wired — the dormant production root — contributes no
-stamp and is not checked.
+stamp and is not checked. A jitkc bundle's JSON (`*.jitkcd.json`,
+`jitkc_modules/digests.json`) is not a descriptor: the walk skips it, so it is neither
+read nor counted for this rule.
 
 **The comparison runs one way, staged descriptor → table, so a pass is not evidence that
 a bundle is reachable.** A key no descriptor names is not an error: most embedded kernels

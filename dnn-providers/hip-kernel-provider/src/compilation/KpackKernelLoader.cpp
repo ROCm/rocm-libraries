@@ -9,28 +9,38 @@
 
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 
+#include <utility>
+
 namespace hip_kernel_provider::compilation
 {
 
-std::unique_ptr<ICompiledProgram> KpackKernelLoader::load(const std::filesystem::path& archive,
-                                                          const std::string& tocKey,
-                                                          const std::string& deviceArch,
-                                                          int deviceOrdinal,
-                                                          const std::string& symbol,
-                                                          const std::string& expectedSha256,
-                                                          const std::string& descriptorLabel) const
+namespace
 {
-    const std::string archivePath = archive.string();
 
-    CachedKpackModule module;
+/// Runs @p loadFn, turning a KpackModuleLoadFailure into a HipdnnPluginException that names
+/// the descriptor and the symbol.
+template <typename LoadFn>
+auto loadNamingCaller(LoadFn&& loadFn,
+                      const std::string& archivePath,
+                      const std::string& tocKey,
+                      const std::string& symbol,
+                      const std::string& descriptorLabel)
+{
     try
     {
-        // The cache key is (archivePath, tocKey, deviceArch, deviceOrdinal,
-        // expectedSha256). `symbol` is deliberately absent: kernels differing only by
-        // entry point name the same blob and must share one hipModule_t. It is used below
-        // for the message only.
-        module = _moduleCache.getOrLoad(
-            archivePath, tocKey, deviceArch, deviceOrdinal, expectedSha256);
+        auto loaded = std::forward<LoadFn>(loadFn)();
+        if(!loaded.module)
+        {
+            // Unreachable via KpackModuleCache, which throws rather than returning null.
+            // Kept so a future loader that returns falsy cannot produce a null dereference
+            // in KpackProgram instead of a message.
+            throw hipdnn_plugin_sdk::HipdnnPluginException(
+                HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+                "kpack kernel source for " + descriptorLabel + ", symbol '" + symbol
+                    + "': no module was produced for toc_key '" + tocKey + "' from archive '"
+                    + archivePath + "'");
+        }
+        return loaded;
     }
     catch(const KpackModuleLoadFailure& failure)
     {
@@ -49,20 +59,58 @@ std::unique_ptr<ICompiledProgram> KpackKernelLoader::load(const std::filesystem:
                                                            + ", symbol '" + symbol
                                                            + "': " + failure.what());
     }
+}
 
-    if(!module)
-    {
-        // Unreachable via KpackModuleCache::load, which throws rather than returning
-        // null. Kept so a future loader that returns falsy cannot produce a null
-        // dereference in KpackProgram instead of a message.
-        throw hipdnn_plugin_sdk::HipdnnPluginException(
-            HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
-            "kpack kernel source for " + descriptorLabel + ", symbol '" + symbol
-                + "': no module was produced for toc_key '" + tocKey + "' from archive '"
-                + archivePath + "'");
-    }
+} // namespace
 
-    return std::make_unique<KpackProgram>(std::move(module), descriptorLabel);
+std::unique_ptr<ICompiledProgram> KpackKernelLoader::load(const std::filesystem::path& archive,
+                                                          const std::string& tocKey,
+                                                          const std::string& deviceArch,
+                                                          int deviceOrdinal,
+                                                          const std::string& symbol,
+                                                          const std::string& expectedSha256,
+                                                          const std::string& descriptorLabel) const
+{
+    const std::string archivePath = archive.string();
+    // The cache key is (archivePath, tocKey, deviceArch, deviceOrdinal, expectedSha256).
+    // `symbol` is deliberately absent: kernels differing only by entry point name the same
+    // blob and must share one hipModule_t. It is used for the message only.
+    auto loaded = loadNamingCaller(
+        [&] {
+            return VerifiedKpackModule{
+                _moduleCache.getOrLoad(
+                    archivePath, tocKey, deviceArch, deviceOrdinal, expectedSha256),
+                {}};
+        },
+        archivePath,
+        tocKey,
+        symbol,
+        descriptorLabel);
+    return std::make_unique<KpackProgram>(std::move(loaded.module), descriptorLabel);
+}
+
+KpackKernelLoader::LoadedWithCodeObject
+    KpackKernelLoader::loadWithCodeObject(const std::filesystem::path& archive,
+                                          const std::string& tocKey,
+                                          const std::string& deviceArch,
+                                          int deviceOrdinal,
+                                          const std::string& symbol,
+                                          const std::string& expectedSha256,
+                                          const std::string& descriptorLabel) const
+{
+    const std::string archivePath = archive.string();
+    auto loaded = loadNamingCaller(
+        [&] {
+            return _moduleCache.getOrLoadWithCodeObject(
+                archivePath, tocKey, deviceArch, deviceOrdinal, expectedSha256);
+        },
+        archivePath,
+        tocKey,
+        symbol,
+        descriptorLabel);
+    return LoadedWithCodeObject{
+        std::make_unique<KpackProgram>(std::move(loaded.module), descriptorLabel),
+        std::move(loaded.codeObject)};
 }
 
 } // namespace hip_kernel_provider::compilation

@@ -49,6 +49,7 @@ target_sources(hip_kernel_provider_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx942AttentionUnified2DSignature.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx942AttentionUnified2DDispatch.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestUnifiedAttentionGeometry.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestUnifiedAttentionIdentityMetadata.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx950ConvFwdMatchers.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx950ConvFwdGeometry.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx950ConvFwdAotSelection.cpp
@@ -69,6 +70,26 @@ target_sources(hip_kernel_provider_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/serialization/TestIngestorPlanLaunchContractGoldens.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/serialization/TestSerializableSourceKind.cpp
 )
+
+# The jitkc adapter: its host cases read the rmsnorm descriptor from the jitkc source tree
+# (and skip when that tree is not beside the binary); its device cases read the AOT rmsnorm
+# objects the production pack staged for the local arch.
+if(HIPKERNELPROVIDER_ENABLE_JITKC)
+    target_sources(hip_kernel_provider_tests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/TestJitkcPrebuilt.cpp
+    )
+    target_compile_definitions(hip_kernel_provider_tests PRIVATE
+        HKP_JITKC_KERNELS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../../../../jitkc/kernels")
+    # The arches each jitkc engine has a catalog for (HKP_JITKC_CONTENT_ARCHS_<name>, set by
+    # hkp_add_jitkc_aot), comma-separated: core/TestContainer.cpp expects an engine wherever the
+    # device's shard is staged and the engine has a catalog for it.
+    foreach(_jitkc_engine rmsnorm conv_fwd_dw_rowtile conv_fwd_igemm_wmma flydsl_sdpa_cdna)
+        string(REPLACE ";" "," _jitkc_archs "${HKP_JITKC_CONTENT_ARCHS_${_jitkc_engine}}")
+        string(TOUPPER "${_jitkc_engine}" _jitkc_engine_upper)
+        target_compile_definitions(hip_kernel_provider_tests PRIVATE
+            HKP_JITKC_CONTENT_ARCHS_${_jitkc_engine_upper}="${_jitkc_archs}")
+    endforeach()
+endif()
 
 # The HIP MLOps code the HipMlops pack shares (packs/hip_mlops/): each family's applicability
 # checks, compile options and launches. These read no descriptors, so they build with the

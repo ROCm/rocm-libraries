@@ -1,0 +1,119 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Numerically stable softmax over the last dim:
+#   m = max_c x[r,c];  y[r,c] = exp(x[r,c] - m) / sum_c exp(x[r,c] - m)
+# causal: column c of row r is masked (treated as -inf, so y = 0) when c > r % q_len.
+# Layout: x, y rows x cols row-major contiguous. Max, exp and sum in f32 for every dtype; exp(t) = exp2(t * log2(e)),
+# exp2 = raw v_exp_f32 (llvm.amdgcn.exp2).
+# Decomposition: one workgroup per row. Thread t handles columns t*vec + i*block*vec (vec contiguous elements).
+#   cache = 0: online softmax. Pass 1 keeps a per-thread running (max, sum) and rescales the sum when the max grows;
+#              a block max, then a block sum of the rescaled per-thread sums; pass 2 re-reads x and writes y.
+#   cache = R: the row stays in registers (one read of x): block max, then exp and block sum, then scale and store.
+# skip_masked (causal only): chunks that start past q are never read (their output is 0): read traffic ~halves for
+# q_len = cols. Faster for long rows, slower for 1024-col rows (kb/playbooks/rowwise.md).
+# Block reductions: LDS tree, one LDS buffer per reduction (kb/playbooks/rowwise.md).
+# Knobs: block, vec (16-byte loads max), cache (register chunks; 0 = stream), skip_masked, causal (semantic).
+kernel: rowsoftmax
+language: jkl
+code:
+  local T, BLOCK, V, R = knob.dtype, knob.block, knob.vec, knob.cache
+  local VT = V > 1 and ("vec<" .. T .. "," .. V .. ">") or T
+  local VF = V > 1 and ("vec<f32," .. V .. ">") or "f32"
+  local LOG2E = 1.4426950408889634
+  local NEG_INF = -math.huge
+  local LOWEST = -3.0e38           -- finite "no value yet" running max: exp2(LOWEST - m) == 0, never NaN
+
+  local tid = jitkc.thread_id(0)
+  local row = jitkc.block_id(0)
+  local base = row * cols
+  local qpos = knob.causal and (row % q_len) or nil   -- last unmasked column of this row
+
+  -- Lane helpers for VF values (scalars when V == 1).
+  local function bc(s) if V > 1 then return jitkc.splat(s, V) end return s end
+  local reduce = jitkc.import("std.reduce")
+  local lanes_fold, add = reduce.lanes, reduce.sum
+  -- 2^t with the raw v_exp_f32: no denormal-range fixup (results below 2^-126 flush to 0, harmless for probabilities).
+  -- jitkc.exp2 adds ~4 VALU per element for that fixup.
+  local exp2 = jitkc.import("std.math").exp2     -- per lane for vectors
+  local function load_raw(off) if V > 1 then return x:load(off, VT) end return x[off] end
+  local function store(off, v) if V > 1 then y:store(off, v:cast(VT)) else y[off] = v end end
+
+  -- Masked lanes of the chunk at column c become -inf (only when causal).
+  local lane_ofs = nil                 -- {0, 1, ..., V-1} as vec<i32,V>
+  if V > 1 then
+    local t = {}
+    for l = 0, V - 1 do t[#t + 1] = jitkc.const("i32", l) end
+    lane_ofs = jitkc.vec(table.unpack(t))
+  end
+  local function mask(v, c)
+    if not knob.causal then return v end
+    local col = V > 1 and (bc(c) + lane_ofs) or c
+    return jitkc.select(col:gt(bc(qpos)), bc(jitkc.const("f32", NEG_INF)), v)
+  end
+
+  -- Workgroup reduction of one f32 per thread with op (add or jitkc.max); every thread gets the result.
+  -- LDS tree, one fresh LDS buffer per reduction (no reuse barrier).
+  local RED = {threads = BLOCK, tid = tid, strategy = "tree", barrier = "lds"}
+  local function block_reduce(v, op) return reduce.block(v, op, RED) end
+
+  local start, step = tid * V, BLOCK * V
+
+  if R > 0 then
+    -- Register-resident row.
+    local xs, ok = {}, {}
+    local vmax = jitkc.var(VF, bc(jitkc.const("f32", LOWEST)))
+    for i = 0, R - 1 do
+      local c = start + i * step
+      ok[i] = c:lt(cols)
+      -- causal: a chunk starting past q is fully masked: never read it (its -inf gives y = 0 below)
+      local live = knob.skip_masked and jitkc.and_(ok[i], c:le(qpos)) or ok[i]
+      xs[i] = jitkc.var(VF, bc(jitkc.const("f32", NEG_INF)))   -- out-of-row / masked chunks stay -inf: exp gives 0
+      jitkc.if_(live, function()
+        local v = mask(load_raw(base + c):cast(VF), c)
+        xs[i]:set(v)
+        vmax:set(jitkc.max(vmax:get(), v))
+      end)
+    end
+    local m = bc(block_reduce(lanes_fold(vmax:get(), jitkc.max), jitkc.max) * LOG2E)
+    local vsum = jitkc.var(VF, bc(jitkc.const("f32", 0.0)))
+    for i = 0, R - 1 do
+      local e = exp2(jitkc.fma(xs[i]:get(), bc(jitkc.const("f32", LOG2E)), -m))
+      xs[i]:set(e)
+      vsum:set(vsum:get() + e)
+    end
+    local inv = bc(1.0 / block_reduce(lanes_fold(vsum:get(), add), add))
+    for i = 0, R - 1 do
+      local c = start + i * step
+      jitkc.if_(ok[i], function() store(base + c, xs[i]:get() * inv) end)
+    end
+  else
+    -- Pass 1: per-thread online (max, sum) over its chunks; sums are relative to the thread's own max.
+    local tm = jitkc.var("f32", LOWEST)
+    local ts = jitkc.var("f32", 0.0)
+    -- causal: columns past q are masked; the loop never reads them
+    local hi = knob.skip_masked and jitkc.min(cols, qpos + 1) or cols
+    jitkc.for_(start, hi, step, function(c)
+      local v = mask(load_raw(base + c):cast(VF), c)
+      local nm = jitkc.max(tm:get(), lanes_fold(v, jitkc.max))
+      local e = exp2((v - bc(nm)) * LOG2E)
+      ts:set(ts:get() * exp2((tm:get() - nm) * LOG2E) + lanes_fold(e, add))
+      tm:set(nm)
+    end)
+    local gm = block_reduce(tm:get(), jitkc.max)
+    local gs = block_reduce(ts:get() * exp2((tm:get() - gm) * LOG2E), add)
+    local m = bc(gm * LOG2E)
+    local inv = bc(1.0 / gs)
+    -- Pass 2: y = exp(x - max) / sum; fully masked chunks store 0 without reading x.
+    local function out(c)
+      local v = mask(load_raw(base + c):cast(VF), c)
+      store(base + c, exp2(jitkc.fma(v, bc(jitkc.const("f32", LOG2E)), -m)) * inv)
+    end
+    jitkc.for_(start, cols, step, function(c)
+      if knob.skip_masked then
+        jitkc.if_(c:le(qpos), function() out(c) end, function() store(base + c, bc(jitkc.const("f32", 0.0))) end)
+      else
+        out(c)
+      end
+    end)
+  end

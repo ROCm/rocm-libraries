@@ -1,0 +1,96 @@
+# jitkc-std changelog
+
+One line per API change: `[major|minor|patch] module: change`. The library version is in `VERSION`
+(and `version.lua`); each module's `M.VERSION` is its own API level.
+
+## Unreleased
+
+- [patch] buffer: `Resource:load_partial`'s dword loads take opaque offsets (as `store_partial`), so LLVM cannot merge
+  them back into one straddling vector load on gfx1250. Other targets' code objects are unchanged.
+- [minor] buffer (5): `Resource:store_partial(off, v)` for a vector store that may straddle the end of the resource
+  with its in-range dwords needed: dword by dword on targets whose range check covers the whole vector (gfx1250,
+  `buffer_whole_vector_range`; for stores UNVERIFIED, the sources state it for loads), one store elsewhere. Code objects that do
+  not call it are unchanged.
+- [minor] buffer (4), target (3): `Resource:load_partial(off, t)` for a vector load that may straddle the end of the
+  resource with its in-range dwords needed: dword by dword on targets whose range check covers the whole vector
+  (new std.target fact `buffer_whole_vector_range`: gfx1250, SOURCED from the hip kernel provider's gfx1250 code),
+  one load elsewhere. The header states the per-dword (gfx9-gfx12) and whole-vector (gfx1250) semantics. Code
+  objects that do not call it are unchanged.
+- [patch] shuffle, reduce: the DPP row_xmask / permlanex16 paths (std.shuffle.reduce, std.reduce "auto" / "dpp") run
+  on gfx1250 too (gfx12 ISA heritage; std.target's has_dpp_row_xmask / has_permlanex16); it took the ds_swizzle /
+  bpermute fallback, keyed on is_rdna. Code objects of other targets are unchanged.
+- [minor] wmma (3), mma (3), block.gemm: gfx1250 atoms. `std.wmma` has a `gfx1250` family: 16x16x32 f16 / bf16 and
+  exact-fp32 16x16x4 (`atom("f32")`, no TF32 rounding), with the instruction's operand modifiers (all off).
+  `std.mma` admits family `wmma_gfx1250` (it declined it); `std.block.gemm` accepts the atom. New contract field
+  `run_is_hw` and method `k_run(ln, e)`: on gfx1250 16-bit a contiguous run load (`lane_offset`, `k0`) is a K
+  permutation of the hardware map that A and B share, so products are unchanged; `a_coord` / `b_coord` give the
+  hardware map (CK Tile's gfx1250 traits), `publish` adds the `k_run` map. COMPILED; no hardware run.
+- [patch] lds: `Plan:load_global` reads the tile's first chunk for an idle chunk of the last round (`valid`
+  false) instead of its own place past the tile, which could lie past the end of the matrix (a 64 x 16 16-bit
+  tile on 256 threads read 64 rows past it). The values were never stored; the reads could fault. Code objects of
+  plans whose chunks fill every round are unchanged.
+- [patch] rng, index, convert, mfma: the compiler makes i32 / i64 add, sub and mul `nsw` by default; the code that
+  relies on wraparound is built in `jitkc.ir_flags("wrap")`: Philox rounds (rng), `mulhi64` and the `divisor64`
+  setup and the magic bias of `divisor_from` / `divisor64_from` (index), the bf16 rounding adds (convert) and the
+  TF32 rounding add (mfma). The magic-division sums `mulhi(m, x) + x` are `nuw` (unsigned, below 2^32 / 2^64).
+  No API change; the code objects that use them keep the wrapping form.
+- [minor] view (2): `View:window(origin, sizes)`: a tile whose base is formed once and whose in-window offsets are
+  i32 under `nsw`; slices and tiles of a window keep the i32 offsets. The header says not to index the whole
+  tensor per element in i64.
+- [minor] lds (5): `read_shifted(ptr, dword_base, nd, shift, align)`: nd dwords starting `shift` bytes into a dword
+  of an LDS array, as one aligned load of nd + 1 dwords plus `v_alignbyte` (a 16-bit window at an odd element).
+- [minor] math (2): `fma2(a, b, c)`: an f32 fma on two lanes (`vec<f32,2>`, scalars used in both lanes); one
+  `v_pk_fma_f32` on gfx90a / gfx942 / gfx950, two fmas elsewhere.
+- [patch] target: the module self-tests ran on hardware for the first time (gfx908, gfx90a, gfx942, gfx1201: 12 of
+  12 pass); every module they import is VERIFIED(hw) there; the HW table's comment says which rows still await
+  a run.
+- [patch] target: std.mfma, std.mma and std.block.gemm are VERIFIED(hw) on gfx908 and gfx90a (jitkc_test_mfma);
+  the std.mfma header names the evidence per target. No code object changes.
+- [minor] target (2): gfx908 has facts (`arch = "cdna1"`, `has_fdot2`).
+- [minor] mfma (2): gfx908 atoms. Every shape lists the targets that have it and declines elsewhere
+  (`jitkc.require`); `has(ab, shape)` and `default_shape(ab, name)`. CDNA1 bf16 shapes `32x32x4` and `16x16x8`
+  (gfx908, gfx90a; `vec<i16,2>` operands); bf16 defaults to `32x32x4` on gfx908. Atoms carry `math` (`ab`).
+  gfx90a / gfx942 / gfx950 code objects are byte-identical.
+- [minor] mfma (2): xf32 atoms (gfx942): `atom{ab = "xf32", shape = "32x32x4" | "16x16x8"}`, `ab = "f32"`,
+  `math = "xf32"`, `round(v)` (nearest-even TF32, NaN quiet, inf kept).
+- [minor] mfma (2): the `4x4x4` shape (f16 everywhere, bf16 `.1k` from gfx90a): 16 independent blocks
+  (`blocks = 16`, `block(ln)`, `k_lane_invariant`); block.gemm and frag.convert decline block atoms.
+- [minor] mfma (2): 2:4-sparse atoms `sparse_atom{ab = "f16" | "bf16"}` (`v_smfmac_f32_16x16x32`, gfx942,
+  gfx950): `index{p0, p1, p2, p3}`, `a_coord(ln, e, pos)`, `has_sparse()`.
+- [patch] sched: the `fence` header comment says what it does not do: instruction selection can still move pure
+  instructions such as MFMAs across it. Comment only; no code object changes.
+- [patch] sched: `prio(n)` emits `s_setprio` with an i16 immediate (through `jitkc.setprio`); LLVM 24 rejected the
+  i32 form. No kernel in this tree calls it, so no code object changes.
+
+## 1.1.0 (2026-11-19): adopts the compiler's device functions, schedule regions, LDS names, notes and hooks; every 1.0 kernel is byte-identical (std side)
+
+- [minor] sched (2): `region(pattern, fn, opts)` (jitkc.schedule); `wait_vm` / `wait_lgkm` / `wait_all` are
+  `jitkc.wait` (every generation; the same immediate on CDNA).
+- [minor] xwg (2): `last_block{...}` (single pass, acq_rel counter), `atomic_max`, `atomic_min`.
+- [minor] tiles (2): `groups(d)` (jitkc.num_groups), `persistent_carry` (iter_args).
+- [minor] copy (2): mode `"async"` (global -> LDS without a resource, CDNA); target: `global_load_lds_sizes`.
+- [minor] pipeline (2): `pingpong{...}` (two wave groups, schedule regions + s_setprio), `kloop_carry`.
+- [minor] lds (4): `Layout:alloc(elem, extra, name)`, `arena{name}` (named LDS symbols).
+- [minor] hook (1, new): fail-closed hook calls for blocks (jitkc.hooks); frag / epilogue / block.rows /
+  block.moe route their hook calls through it.
+- [minor] mma (2): `publish(atom)` (lane maps as an artifact note); wmma / mfma `lanes_static`.
+- [minor] block.moe (2): `entry` (uniform table entry with a range fact), `count` (expert counters).
+- [minor] version: `jitkc.import("std")` is this table; the descriptor `"std"` pin is declarative.
+
+## 1.0.0 (2026-11-19): first versioned release
+
+- [minor] version (1): `std/VERSION`, `pin(major)` (fail closed), `at_least(major, minor)`.
+- [minor] types (1), target (1): type-string helpers; derived per-arch facts and the hardware-verification table.
+- [minor] mma (1), mfma (1): one atom contract over wmma / mfma / dot; wave64 MFMA atoms (32x32x8, 16x16x16,
+  32x32x16, 16x16x32, 32x32x2, 16x16x4), `split`, `load`, lane-map accessors. wmma (2): contract fields.
+- [minor] buffer (3): `flags` / `pointee` / `unsigned` options, `load_elem` / `store_elem`, `load_lds` (CDNA DMA).
+- [minor] convert (2): bf16 rounding modes (rne, rne_nan, away, trunc, cast), `bf16_word` (mask | perm),
+  `bf16x2`, `sat`, `to_int_sat`.
+- [minor] math (1): exp2 / rcp / rsq (hw | ieee), max / min (propagate | number | maxnum), tanh, erf, sigmoid,
+  silu, gelu, dx10_clamp.
+- [minor] shuffle (1): `xor32`, `permlane32_swap`, `permlanex16{old}`; `from_lane` emits the address first.
+- [minor] index, view, copy, grid (1); lds (3): arena, `rows_per_key` swizzle, `read_tr16`.
+- [minor] reduce (1): `peer` exported; welford, scan, xwg, frag, mask (1); quant (2): `order = "clamp_first"`.
+- [minor] sched, tiles (1); pipeline (1) unchanged API.
+- [minor] block.rows, block.gemm, block.quant, block.moe, block.attn, block.igemm (1).
+- [minor] reduce, rng, convert, quant: from the std prototype.

@@ -1,0 +1,165 @@
+// Copyright © Advanced Micro Devices, Inc., or its affiliates.
+// SPDX-License-Identifier: MIT
+// Shared GPU test helpers: HIP error checks, f16/bf16 host conversion, device buffers, target gates.
+#pragma once
+
+#include <hip/hip_runtime_api.h>
+
+#include "jitkc/jitkc.h"
+
+#include "core/env.h" // jitkc::getEnv (no std::getenv: MSVC deprecates it); src/core, part of jitkc::test_support
+#include "core/portable_math.h" // f16 <-> f32 without _Float16 (MSVC has none); src/core, part of jitkc::test_support
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <initializer_list>
+#include <optional>
+#include <string>
+#include <vector>
+
+#define HIP_OK(x)                                                        \
+    do                                                                   \
+    {                                                                    \
+        const hipError_t e_ = (x);                                       \
+        if(e_ != hipSuccess)                                             \
+        {                                                                \
+            std::fprintf(stderr, "%s: %s\n", #x, hipGetErrorString(e_)); \
+            std::exit(1);                                                \
+        }                                                                \
+    } while(0)
+
+namespace jitkc_test
+{
+
+// The exit code a gpu test returns when it does not apply to the target: ctest reports it as skipped
+// (SKIP_RETURN_CODE, cmake/JitkcTesting.cmake).
+constexpr int SKIP_EXIT = 77;
+
+// For a test that compiles kernels: checks that `ctx` can JIT-compile (jitkcContextJitAvailable) and,
+// when it cannot, fails (exit 1) with the diagnostic, which names every place the worker was searched.
+// A test that cannot compile has not passed; it must not report "0 runs" or skip quietly. The only
+// opt-out is explicit: JITKC_TEST_ALLOW_NO_JIT=1 turns it into a skip (SKIP_EXIT) with the same message.
+inline void requireJit(jitkcContext_t* ctx, const char* test)
+{
+    jitkcDiag_t* d = nullptr;
+    const char* worker = nullptr;
+    if(jitkcContextJitAvailable(ctx, &worker, &d) == JITKC_STATUS_SUCCESS)
+    {
+        jitkcDiagDestroy(d);
+        return;
+    }
+    const bool skip = jitkc::getEnv("JITKC_TEST_ALLOW_NO_JIT") == std::optional<std::string>("1");
+    std::fprintf(stderr,
+                 "%s: %s: %s\n",
+                 test,
+                 skip ? "skipped (JITKC_TEST_ALLOW_NO_JIT=1)" : "FAIL, no JIT",
+                 (d != nullptr) ? jitkcDiagMessage(d) : "jitkcContextJitAvailable failed");
+    jitkcDiagDestroy(d);
+    std::exit(skip ? SKIP_EXIT : 1);
+}
+
+// For a test whose kernels are written for RDNA WMMA only: exits with SKIP_EXIT unless `target` has WMMA with
+// one of `layouts` (target.wmma_layout: "gfx11", "gfx12"), the same facts the kernels' constraints read.
+inline void requireWmmaLayout(const std::string& target, std::initializer_list<const char*> layouts)
+{
+    const char* facts = jitkcTargetFactsJson(target.c_str());
+    const std::string f = (facts != nullptr) ? facts : "";
+    if(f.find("\"has_wmma\":true") != std::string::npos)
+    {
+        for(const char* l : layouts)
+        {
+            if(f.find(std::string(R"("wmma_layout":")") + l + "\"") != std::string::npos)
+            {
+                return;
+            }
+        }
+    }
+    std::string want;
+    for(const char* l : layouts)
+    {
+        want += (want.empty() ? "" : " or ") + std::string(l);
+    }
+    std::printf(
+        "skipped: RDNA WMMA test (wmma_layout %s); target %s\n", want.c_str(), target.c_str());
+    std::exit(SKIP_EXIT);
+}
+
+inline uint16_t toBits(float f, const std::string& dt)
+{
+    if(dt == "f16")
+    {
+        return jitkc::floatToHalfBits(f);
+    }
+    uint32_t u;
+    std::memcpy(&u, &f, 4);
+    return static_cast<uint16_t>((u + 0x7fff + ((u >> 16) & 1)) >> 16);
+}
+inline float fromBits(uint16_t b, const std::string& dt)
+{
+    if(dt == "f16")
+    {
+        return jitkc::halfBitsToFloat(b);
+    }
+    uint32_t u = static_cast<uint32_t>(b) << 16;
+    float f;
+    std::memcpy(&f, &u, 4);
+    return f;
+}
+
+struct Buf
+{
+    std::string dt;
+    size_t n;
+    std::vector<uint8_t> host;
+    void* dev = nullptr;
+    size_t esz() const
+    {
+        return dt == "f32" ? 4 : 2;
+    }
+    Buf(const std::string& d, size_t count)
+        : dt(d)
+        , n(count)
+        , host(count * (d == "f32" ? 4 : 2))
+    {
+        HIP_OK(hipMalloc(&dev, host.size()));
+    }
+    ~Buf()
+    {
+        (void)hipFree(dev);
+    }
+    void set(size_t i, float v)
+    {
+        if(dt == "f32")
+        {
+            std::memcpy(&host[i * 4], &v, 4);
+        }
+        else
+        {
+            uint16_t b = toBits(v, dt);
+            std::memcpy(&host[i * 2], &b, 2);
+        }
+    }
+    float get(size_t i) const
+    {
+        if(dt == "f32")
+        {
+            float v;
+            std::memcpy(&v, &host[i * 4], 4);
+            return v;
+        }
+        uint16_t b;
+        std::memcpy(&b, &host[i * 2], 2);
+        return fromBits(b, dt);
+    }
+    void up()
+    {
+        HIP_OK(hipMemcpy(dev, host.data(), host.size(), hipMemcpyHostToDevice));
+    }
+    void down()
+    {
+        HIP_OK(hipMemcpy(host.data(), dev, host.size(), hipMemcpyDeviceToHost));
+    }
+};
+
+} // namespace jitkc_test

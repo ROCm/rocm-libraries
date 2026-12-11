@@ -1,0 +1,43 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Filter pre-pack for conv3d_fwd_zring: one lane per 8 consecutive elements of the output's fastest dimension,
+# one 16-byte store. flip = 0: the fastest dimension is C in both layouts, so each lane copies one 16-byte run.
+# flip = 1: it is k, the slowest dimension of w, so a lane gathers 8 elements, each load coalesced across the
+# wave along c.
+kernel: conv3d_wpack
+language: jkl
+code:
+  local FLIP, CC = knob.flip, knob.cc
+  local g = jitkc.global_id(0)
+  local total = K * taps * (C / 8)
+  jitkc.if_(g:lt(total), function()
+    if FLIP == 0 then
+      -- operand (K, taps, C) = w; chunk-major destination (C/CC, taps, K, CC)
+      local c8 = g % (C / 8)
+      local r = g / (C / 8)
+      local t = r % taps
+      local k = r / taps
+      local c = c8 * 8
+      local v = w:load((k * taps + t) * C + c, "vec<" .. knob.dtype .. ",8>", 16)
+      local dst = (((c / CC) * taps + t) * K + k) * CC + c % CC
+      wp:store(dst, v, 16)
+    else
+      -- operand w'[c, t', k] = w[k, taps-1-t', c] (K' = C, C' = K): lanes along c, 8 consecutive k per lane
+      local c = g % C
+      local r = g / C
+      local t = r % taps
+      local kb = r / taps
+      local tf = taps - 1 - t
+      local e = {}
+      for j = 0, 7 do e[j + 1] = w[((kb * 8 + j) * taps + tf) * C + c] end
+      local dst
+      if CC == 0 then
+        dst = (c * taps + t) * K + kb * 8
+      else
+        local k = kb * 8
+        dst = (((k / CC) * taps + t) * C + c) * CC + k % CC
+      end
+      wp:store(dst, jitkc.vec(table.unpack(e)), 16)
+    end
+  end)

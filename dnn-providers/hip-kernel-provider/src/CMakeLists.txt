@@ -817,6 +817,103 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
         message(STATUS "Created the FlyDSL external integration targets (one per engine and architecture)")
     endif()
 
+    # The jitkc engines against the shared bundles, one engine-pinned entry per engine and
+    # architecture it compiled an AOT catalog for (HKP_JITKC_AOT_ARCHS_<name>, set by
+    # hkp_add_jitkc_aot), routed into that architecture's shard like the FlyDSL entries
+    # above. The configure-time probe never sees the generated catalogs, so the arch lists
+    # come from the AOT wiring instead. Each entry's TOML skips every other architecture
+    # the engine compiled for. jitkc:flydsl_sdpa_cdna takes the FlyDSL SDPA forward
+    # configuration: the same TOML, the LSE validator and HIPDNN_TEST_VALIDATOR=cpu. No
+    # jitkc engine declares graph-capture support, so none gets a graph-capture lane.
+    if(HIPKERNELPROVIDER_ENABLE_JITKC AND TARGET hipdnn_integration_tests)
+        set(_jitkc_sdpa_static "${CMAKE_CURRENT_SOURCE_DIR}/../config/hipkernel_flydsl_sdpa.toml")
+        set(_jitkc_lanes_registered 0)
+        foreach(_name IN ITEMS rmsnorm conv_fwd_dw_rowtile conv_fwd_igemm_wmma flydsl_sdpa_cdna)
+            set(_archs "${HKP_JITKC_AOT_ARCHS_${_name}}")
+            if(NOT _archs)
+                continue()
+            endif()
+            set(_toml_static "")
+            set(_toml_trailer "")
+            set(_lane_environment ${TEST_ENVIRONMENT})
+            if(_name STREQUAL "rmsnorm")
+                set(_bundles RMSNorm RMSNormPointwise)
+            elseif(_name MATCHES "^conv_fwd_")
+                set(_bundles ConvolutionFwd ConvolutionFwdPointwise)
+            else()
+                if(NOT HIPDNN_ENABLE_SDPA)
+                    continue()
+                endif()
+                set(_bundles SdpaFwd SdpaFwdPlan)
+                set(_toml_static "${_jitkc_sdpa_static}")
+                string(CONCAT _toml_trailer
+                    "\n[[validator_overrides]]\nfilters = [\"*_SdpaFwd*\"]\n"
+                    "tensors = [\"LSE\", \"*::Stats\"]\n"
+                    "validator = \"allclose_matching_infinities\"\n")
+                list(APPEND _lane_environment "HIPDNN_TEST_VALIDATOR=cpu")
+            endif()
+            set(_engine "jitkc:${_name}")
+            string(REPLACE "_" "-" _name_dash "${_name}")
+            set(_filter "")
+            foreach(_tier IN ITEMS quick standard comprehensive full)
+                foreach(_bundle IN LISTS _bundles)
+                    list(APPEND _filter "${_tier}_${_bundle}_*.*")
+                endforeach()
+            endforeach()
+            list(JOIN _filter ":" _filter)
+
+            foreach(_arch IN LISTS _archs)
+                set(_toml "${CMAKE_CURRENT_BINARY_DIR}/jitkc_integration/jitkc_${_name}_${_arch}.toml")
+                hkp_flydsl_arch_toml("${_toml}"
+                    ENGINE "${_engine}"
+                    ARCH "${_arch}"
+                    GENERATED_BY "hip-kernel-provider/src/CMakeLists.txt"
+                    STATIC_TOML "${_toml_static}"
+                    ARCHS ${_archs}
+                    TRAILER "${_toml_trailer}")
+
+                _hkp_census_external_test_file(_shard_ctest ${_arch})
+                hkp_reserve_census_shard(_shard_dest ${_arch} FILES "${_toml}")
+
+                set(_category_args "")
+                if(HIPKERNELPROVIDER_YAML_CATEGORIZATION_ENABLED)
+                    list(APPEND _category_args
+                        TEST_CATEGORIES_YAML "${HIPKERNELPROVIDER_JITKC_INTEGRATION_CATEGORIES_YAML}"
+                        INSTALL_TEST_FILE "${_shard_ctest}"
+                        TEST_NAME_PREFIX ${PROJECT_NAME}-jitkc-${_name_dash}-${_arch}-external-integration)
+                endif()
+                add_external_integration_test_target(
+                    TARGET_NAME    ${PROJECT_NAME}-jitkc-${_name_dash}-${_arch}-external-integration-check
+                    PLUGIN_TARGET  hip_kernel_provider
+                    ENGINE_NAME    "${_engine}"
+                    INSTALL_SUBDIR hip_kernel_provider
+                    INSTALL_DESTINATION "${_shard_dest}"
+                    INSTALL_STAGING_KEY hkp_census_${_arch}
+                    TEST_CONFIG    "${_toml}"
+                    REFERENCE_EXECUTOR gpu
+                    GTEST_FILTER   "${_filter}"
+                    ENVIRONMENT    ${_lane_environment}
+                    ENVIRONMENT_MODIFICATION ${TEST_ENVIRONMENT_MODIFICATION}
+                    ${_category_args}
+                )
+                math(EXPR _jitkc_lanes_registered "${_jitkc_lanes_registered} + 1")
+            endforeach()
+        endforeach()
+        hkp_selected_arches(_jitkc_selected_arches _jitkc_selected_source)
+        set(_jitkc_has_supported_arch FALSE)
+        foreach(_arch IN LISTS _jitkc_selected_arches)
+            if(_arch IN_LIST JITKC_TARGETS)
+                set(_jitkc_has_supported_arch TRUE)
+            endif()
+        endforeach()
+        if(_jitkc_has_supported_arch AND _jitkc_lanes_registered EQUAL 0)
+            message(FATAL_ERROR
+                "HIPKERNELPROVIDER_ENABLE_JITKC is ON with hipdnn_integration_tests for "
+                "${_jitkc_selected_arches}, but no jitkc external integration lanes were registered")
+        endif()
+        message(STATUS "Created ${_jitkc_lanes_registered} jitkc external integration target(s) (one per engine and architecture)")
+    endif()
+
     # The FlyDSL SDPA backward engines, hipkernel:flydsl_sdpa_bwd_split and
     # hipkernel:flydsl_sdpa_bwd_merged. Split ships gfx950, gfx942 and gfx90a content plus gfx11-generic
     # and gfx12-generic content, which the pack expands to every gfx11 and gfx12 member this build targets; merged

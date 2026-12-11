@@ -152,29 +152,33 @@ function(hkp_selected_arches out_var out_source_var)
 endfunction()
 
 # ---------------------------------------------------------------------------
-# _hkp_disabled_kinds(<out_var> <enable_rocke>)
+# _hkp_disabled_kinds(<out_var> <enable_rocke> <enable_jitkc>)
 #   The UKD kinds this build disables, as `<kind>=<option>` pairs naming the build
 #   option that switched each one off: `rocke=HIPKERNELPROVIDER_ENABLE_ROCKE` when
-#   <enable_rocke> is false, empty otherwise. Only producers gated by a build option are
-#   disabled by kind; every other content is switched off by folder
-#   (HKP_DESCRIPTOR_FAMILIES). The pack step, the configure-time probe and the
-#   dormant-root STATUS line all read this one list.
+#   <enable_rocke> is false and `jitkc=HIPKERNELPROVIDER_ENABLE_JITKC` when
+#   <enable_jitkc> is false. Only producers gated by a build option are disabled by
+#   kind; every other content is switched off by folder (HKP_DESCRIPTOR_FAMILIES). The
+#   pack step, the configure-time probe and the dormant-root STATUS line all read this
+#   one list.
 # ---------------------------------------------------------------------------
-function(_hkp_disabled_kinds out_var enable_rocke)
+function(_hkp_disabled_kinds out_var enable_rocke enable_jitkc)
     set(_pairs "")
     if(NOT enable_rocke)
         list(APPEND _pairs "rocke=HIPKERNELPROVIDER_ENABLE_ROCKE")
+    endif()
+    if(NOT enable_jitkc)
+        list(APPEND _pairs "jitkc=HIPKERNELPROVIDER_ENABLE_JITKC")
     endif()
     set(${out_var} "${_pairs}" PARENT_SCOPE)
 endfunction()
 
 # ---------------------------------------------------------------------------
-# _hkp_disabled_kind_names(<out_var> <enable_rocke>)
+# _hkp_disabled_kind_names(<out_var> <enable_rocke> <enable_jitkc>)
 #   The bare kind names of _hkp_disabled_kinds(), the form the packer's --disable-kind
 #   and load_flat_input(disabled_kinds=) take. Every consumer of the list reads it here.
 # ---------------------------------------------------------------------------
-function(_hkp_disabled_kind_names out_var enable_rocke)
-    _hkp_disabled_kinds(_pairs "${enable_rocke}")
+function(_hkp_disabled_kind_names out_var enable_rocke enable_jitkc)
+    _hkp_disabled_kinds(_pairs "${enable_rocke}" "${enable_jitkc}")
     list(TRANSFORM _pairs REPLACE "=.*$" "")
     set(${out_var} "${_pairs}" PARENT_SCOPE)
 endfunction()
@@ -187,7 +191,8 @@ endfunction()
 #     _interp_what     how diagnostics name that interpreter
 #     _producer_deps   file-level dependencies of the pack step beyond its inputs
 #     _tool_cmd        `cmake -E env ... -- <interp> <tool>` prefix
-#     _producer_arg    producer flag(s) appended to the tool's arguments
+#     _producer_arg    producer flag(s) appended to the tool's arguments, including a
+#                      --disable-kind for each kind _hkp_disabled_kinds() lists
 #
 #   Validates the ENABLE_ROCKE contract documented on hkp_wire_pack_target().
 #
@@ -201,6 +206,16 @@ function(_hkp_pack_producer)
             "hkp: root '${ARG_NAME}' was wired without ENABLE_ROCKE; pass "
             "ENABLE_ROCKE ON or OFF.")
     endif()
+
+    # A kind whose producer this build never made prunes like an arch-pruned UKD
+    # rather than reaching a producer that does not exist. jitkc follows
+    # HIPKERNELPROVIDER_ENABLE_JITKC for every root.
+    _hkp_disabled_kind_names(_kinds "${ARG_ENABLE_ROCKE}"
+                             "${HIPKERNELPROVIDER_ENABLE_JITKC}")
+    set(_disable_args "")
+    foreach(_kind IN LISTS _kinds)
+        list(APPEND _disable_args --disable-kind "${_kind}")
+    endforeach()
 
     if(NOT ARG_ENABLE_ROCKE)
         foreach(_kw IN LISTS _given_keywords)
@@ -220,13 +235,6 @@ function(_hkp_pack_producer)
         set(_producer_deps "" PARENT_SCOPE)
         set(_tool_cmd "${CMAKE_COMMAND}" -E env ${_tool_env} --
             "${Python3_EXECUTABLE}" "${HKP_TOOL}" PARENT_SCOPE)
-        # A kind whose producer this build never made prunes like an arch-pruned UKD
-        # rather than reaching a producer that does not exist.
-        _hkp_disabled_kind_names(_kinds "${ARG_ENABLE_ROCKE}")
-        set(_disable_args "")
-        foreach(_kind IN LISTS _kinds)
-            list(APPEND _disable_args --disable-kind "${_kind}")
-        endforeach()
         set(_producer_arg ${_disable_args} PARENT_SCOPE)
         return()
     endif()
@@ -278,7 +286,8 @@ function(_hkp_pack_producer)
     set(_tool_cmd "${CMAKE_COMMAND}" -E env ${_tool_env}
         --modify "PYTHONPATH=path_list_prepend:${ARG_ROCKE_PYTHON_DIR}" --
         "${ARG_ROCKE_INTERP}" "${HKP_TOOL}" PARENT_SCOPE)
-    set(_producer_arg --rocke-wheel-stamp "${ARG_ROCKE_WHEEL_STAMP}" PARENT_SCOPE)
+    set(_producer_arg --rocke-wheel-stamp "${ARG_ROCKE_WHEEL_STAMP}" ${_disable_args}
+        PARENT_SCOPE)
 endfunction()
 
 # ---------------------------------------------------------------------------
@@ -377,6 +386,78 @@ function(_hkp_resolve_stage_files out_sources out_commands out_manifest name out
 endfunction()
 
 # ---------------------------------------------------------------------------
+# _hkp_pack_input_args(<out_var> <name> <exclude_folders> <extra_roots>)
+#   The packer arguments that decide what root <name> reads, in this order: one
+#   --exclude-folder per entry of <exclude_folders>, _hkp_require_dvc_arg()'s argument,
+#   and one --extra-root per `<folder>=<dir>` entry of <extra_roots>. An extra root that
+#   is not `<folder>=<dir>`, or whose <dir> is relative, is a configure error.
+# ---------------------------------------------------------------------------
+function(_hkp_pack_input_args out_var name exclude_folders extra_roots)
+    set(_args "")
+    foreach(_folder IN LISTS exclude_folders)
+        list(APPEND _args --exclude-folder "${_folder}")
+    endforeach()
+    _hkp_require_dvc_arg(_require_dvc_arg)
+    list(APPEND _args ${_require_dvc_arg})
+    foreach(_mount IN LISTS extra_roots)
+        if(NOT _mount MATCHES "^([^=]+)=(.+)$")
+            message(FATAL_ERROR
+                "hkp: root '${name}' has EXTRA_ROOTS entry '${_mount}', which is "
+                "not '<folder>=<dir>'.")
+        endif()
+        if(NOT IS_ABSOLUTE "${CMAKE_MATCH_2}")
+            message(FATAL_ERROR
+                "hkp: root '${name}' mounts '${CMAKE_MATCH_1}' from the relative "
+                "path '${CMAKE_MATCH_2}'; name the generated tree by absolute path.")
+        endif()
+        list(APPEND _args --extra-root "${_mount}")
+    endforeach()
+    set(${out_var} "${_args}" PARENT_SCOPE)
+endfunction()
+
+# ---------------------------------------------------------------------------
+# _hkp_write_input_manifest(<out_var>)
+#   Write the pack step's input manifest and return its path in <out_var>.
+#
+#   The globs carry each input as its own edge, which covers an added or edited file but
+#   not a REMOVED one: a shorter DEPENDS list makes no input newer and changes no
+#   command, so the edge would stay clean, the wipe would never fire, and the staged copy
+#   of a deleted descriptor would survive an incremental build. The manifest puts the
+#   input SET into the edge. Its content changes when a path leaves either glob or a
+#   STAGE_FILES pair is dropped, when the rocKE COMGR or IR flavor changes (both decide
+#   the code every rocKE kernel compiles to), and when the EXTRA_ROOTS set changes (a
+#   generator that does not rerun a command whose line changed, such as Makefiles,
+#   would otherwise keep a pack of the old mounts). That makes it newer than the stamp
+#   and forces the pack. file(CONFIGURE) rewrites only when the content differs, so an
+#   unchanged tree does not repack on every configure. It lives in the binary dir
+#   rather than under ARG_OUT_ROOT because the pack command wipes that tree -- a
+#   dependency deleted by the command it guards would make every build repack. @ONLY
+#   because the body is paths, not a template.
+#
+#   Called only from hkp_wire_pack_target(), and reads that function's variables rather
+#   than taking arguments: its parsed ARG_* values, _source_inputs, _tool_sources and
+#   _stage_manifest.
+# ---------------------------------------------------------------------------
+function(_hkp_write_input_manifest out_var)
+    set(_manifest "${CMAKE_CURRENT_BINARY_DIR}/hkp-${ARG_NAME}-inputs.txt")
+    set(_paths ${_source_inputs} ${_tool_sources} ${_stage_manifest})
+    list(SORT _paths)
+    string(REPLACE ";" "\n" _body "${_paths}")
+    if(ARG_ENABLE_ROCKE)
+        string(APPEND _body
+               "\n# rocke comgr: ${ARG_ROCKE_COMGR_LIB}\n# rocke llvm flavor: ${ARG_ROCKE_LLVM_FLAVOR}")
+    endif()
+    foreach(_mount IN LISTS ARG_EXTRA_ROOTS)
+        string(APPEND _body "\n# extra root: ${_mount}")
+    endforeach()
+    # cmake-lint: disable=E1126
+    #   cmake-lint carries no form spec for file(CONFIGURE) and reports it as an
+    #   invalid discriminator. It is valid CMake from 3.18; the floor here is 3.25.
+    file(CONFIGURE OUTPUT "${_manifest}" CONTENT "${_body}\n" @ONLY)
+    set(${out_var} "${_manifest}" PARENT_SCOPE)
+endfunction()
+
+# ---------------------------------------------------------------------------
 # hkp_wire_pack_target(NAME <label> SOURCE_ROOT <dir>
 #               ARCHES <list> HIP_COMPILER <path>
 #               HIP_PATH <path> DEVICE_LIB_PATH <path>
@@ -385,7 +466,8 @@ endfunction()
 #                ROCKE_WHEEL_STAMP <path> [ROCKE_COMGR_LIB <path>]
 #                [ROCKE_LLVM_FLAVOR <flavor>]]
 #               [EXCLUDE_FOLDERS <name>...] [PACK_JOBS <n>]
-#               [STAGE_FILES <src> <dest> [<src> <dest>...]])
+#               [STAGE_FILES <src> <dest> [<src> <dest>...]]
+#               [EXTRA_ROOTS <folder>=<dir>...] [DEPENDS <file-or-target>...])
 #   Wire the compile -> prune -> pack DAG for ONE authored source root.
 #
 #   The root is walked recursively. Each descriptor's authored
@@ -404,6 +486,14 @@ endfunction()
 #   after the packer and before the stamp: the pack wipes OUT_ROOT, so a separate
 #   copy rule would be deleted on repack. <dest> must not name a path the packer
 #   writes, and may neither be rooted nor climb out of OUT_ROOT.
+#
+#   EXTRA_ROOTS mounts descriptor trees the build generates outside the source root:
+#   each <dir> packs as if it were copied to SOURCE_ROOT/<folder> (hkp_pack.py
+#   --extra-root). <folder> is a '/'-separated relative path the source root does not
+#   have. Their files do not exist at configure time, so no glob covers them: DEPENDS
+#   names the files (and targets) that produce them, and a change to any of those
+#   repacks the root. The production root takes the jitkc AOT catalogs this way
+#   (HKP_PRODUCT_EXTRA_ROOTS, HKP_PRODUCT_EXTRA_DEPENDS).
 #
 #   A source root that is not a directory, or a missing output root, is a
 #   configure error: each one makes the pack step write nothing, and a consumer
@@ -434,9 +524,12 @@ endfunction()
 #   toolchain the build does not have. The root runs under the base
 #   Python3_EXECUTABLE (hip compiles shell out to clang++ and are
 #   interpreter-agnostic) with no rocKE environment, no PYTHONPATH prepend and
-#   no wheel edge, and the tool gets --disable-kind for each kind
-#   _hkp_disabled_kinds() lists (rocke): a rocKE UKD prunes as an arch-pruned one
-#   does, and a KDP left with no UKD does not ship.
+#   no wheel edge.
+#
+#   In both modes the tool gets --disable-kind for each kind _hkp_disabled_kinds()
+#   lists (rocke when ENABLE_ROCKE is OFF, jitkc when HIPKERNELPROVIDER_ENABLE_JITKC is
+#   OFF): such a UKD prunes as an arch-pruned one does, and a KDP left with no UKD does
+#   not ship.
 #
 #   EXCLUDE_FOLDERS names folders of the root the pack does not read at all: the
 #   families of HKP_DESCRIPTOR_FAMILIES whose option is OFF (top-level folders), and for
@@ -459,7 +552,8 @@ function(hkp_wire_pack_target)
         ROCM_KPACK_DIR OUT_ROOT ENABLE_ROCKE ROCKE_INTERP ROCKE_READY
         ROCKE_PYTHON_DIR ROCKE_COMGR_LIB ROCKE_LLVM_FLAVOR ROCKE_WHEEL_STAMP
         PACK_JOBS)
-    cmake_parse_arguments(PARSE_ARGV 0 ARG "" "${_one}" "EXCLUDE_FOLDERS;STAGE_FILES")
+    cmake_parse_arguments(PARSE_ARGV 0 ARG "" "${_one}"
+                          "EXCLUDE_FOLDERS;STAGE_FILES;EXTRA_ROOTS;DEPENDS")
     if(ARG_UNPARSED_ARGUMENTS)
         message(FATAL_ERROR
             "hkp_wire_pack_target: unrecognised argument(s): "
@@ -487,11 +581,8 @@ function(hkp_wire_pack_target)
             "the pack step has nowhere to write.")
     endif()
     _hkp_pack_producer()
-    set(_exclude_args "")
-    foreach(_folder IN LISTS ARG_EXCLUDE_FOLDERS)
-        list(APPEND _exclude_args --exclude-folder "${_folder}")
-    endforeach()
-    _hkp_require_dvc_arg(_require_dvc_arg)
+    _hkp_pack_input_args(_input_args "${ARG_NAME}" "${ARG_EXCLUDE_FOLDERS}"
+                         "${ARG_EXTRA_ROOTS}")
     _hkp_resolve_stage_files(_stage_sources _stage_commands _stage_manifest
                              "${ARG_NAME}" "${ARG_OUT_ROOT}" ${ARG_STAGE_FILES})
 
@@ -525,33 +616,8 @@ function(hkp_wire_pack_target)
          "${HKP_PYTHON_ROOT}/hkp_pack/*.py"
          "${ARG_ROCM_KPACK_DIR}/rocm_kpack/*.py")
 
-    # The globs above carry each input as its own edge, which covers an added or
-    # edited file but not a REMOVED one: a shorter DEPENDS list makes no input
-    # newer and changes no command, so the edge would stay clean, the wipe below
-    # would never fire, and the staged copy of a deleted descriptor would survive
-    # an incremental build.
-    #
-    # This manifest puts the input SET into the edge. Its content changes when a
-    # path leaves either glob or a STAGE_FILES pair is dropped, which makes it newer
-    # than the stamp and forces the pack. file(CONFIGURE) rewrites only when the
-    # content differs, so an unchanged tree does not repack on every configure. It
-    # lives in the binary dir rather than under ARG_OUT_ROOT because the pack command
-    # wipes that tree -- a dependency deleted by the command it guards would make
-    # every build repack. @ONLY because the body is paths, not a template.
-    set(_input_manifest "${CMAKE_CURRENT_BINARY_DIR}/hkp-${ARG_NAME}-inputs.txt")
-    set(_manifest_paths ${_source_inputs} ${_tool_sources} ${_stage_manifest})
-    list(SORT _manifest_paths)
-    string(REPLACE ";" "\n" _manifest_body "${_manifest_paths}")
-    # The COMGR and the IR flavor decide the code every rocKE kernel compiles to, so a
-    # change of either has to repack like a changed source.
-    if(ARG_ENABLE_ROCKE)
-        string(APPEND _manifest_body
-               "\n# rocke comgr: ${ARG_ROCKE_COMGR_LIB}\n# rocke llvm flavor: ${ARG_ROCKE_LLVM_FLAVOR}")
-    endif()
-    # cmake-lint: disable=E1126
-    #   cmake-lint carries no form spec for file(CONFIGURE) and reports it as an
-    #   invalid discriminator. It is valid CMake from 3.18; the floor here is 3.25.
-    file(CONFIGURE OUTPUT "${_input_manifest}" CONTENT "${_manifest_body}\n" @ONLY)
+    # The input manifest puts the input SET into the edge (_hkp_write_input_manifest).
+    _hkp_write_input_manifest(_input_manifest)
 
     hkp_require_kpack_runtime("${_interp}" "the ${_interp_what}")
 
@@ -593,14 +659,13 @@ function(hkp_wire_pack_target)
                 --source-label "${ARG_NAME}"
                 --generic-targets-json "${HIPDNN_PLUGIN_SDK_GPU_GENERIC_TARGETS_JSON}"
                 ${_producer_arg}
-                ${_exclude_args}
-                ${_require_dvc_arg}
+                ${_input_args}
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${ARG_OUT_ROOT}"
         ${_stage_commands}
         COMMAND "${CMAKE_COMMAND}" -E touch "${_stamp}"
         DEPENDS "${HKP_TOOL}" ${_source_inputs} ${_tool_sources}
                 "${_input_manifest}" "${HIPDNN_PLUGIN_SDK_GPU_GENERIC_TARGETS_JSON}"
-                ${_producer_deps} ${_stage_sources}
+                ${_producer_deps} ${_stage_sources} ${ARG_DEPENDS}
         COMMENT "hkp: packing root '${ARG_NAME}' for ${ARG_ARCHES}"
         VERBATIM)
 
@@ -1903,13 +1968,36 @@ function(_hkp_report_dormant reason name root arches exclude_folders disabled_ki
 endfunction()
 
 # ---------------------------------------------------------------------------
+# _hkp_extra_roots_source(<out_var> <name> <source_root> <extra_roots>)
+#   The SOURCE_ROOT root <name> packs from: <source_root> itself, unless it is empty
+#   while <extra_roots> is not. Then it is an empty directory in the binary dir, created
+#   here, so the pack has a root to mount the extra roots into and packs them alone.
+#   The stand-in holds nothing, so the probe answers for it like any root with nothing
+#   to pack, and nothing a mount could collide with.
+# ---------------------------------------------------------------------------
+function(_hkp_extra_roots_source out_var name source_root extra_roots)
+    set(${out_var} "${source_root}" PARENT_SCOPE)
+    if(source_root OR NOT extra_roots)
+        return()
+    endif()
+    set(_stand_in "${CMAKE_CURRENT_BINARY_DIR}/hkp-${name}-empty-source-root")
+    file(REMOVE_RECURSE "${_stand_in}")
+    file(MAKE_DIRECTORY "${_stand_in}")
+    message(STATUS
+        "hkp: root '${name}' has an empty SOURCE_ROOT; packing its extra roots alone.")
+    set(${out_var} "${_stand_in}" PARENT_SCOPE)
+endfunction()
+
+# ---------------------------------------------------------------------------
 # _hkp_wire_root(NAME <n> SOURCE_ROOT <dir> ARCHES <list> OUT_ROOT <dir>
 #                ENABLE_ROCKE <bool> [<other hkp_wire_pack_target arguments>]
+#                [EXTRA_ROOTS <folder>=<dir>...] [DEPENDS <file-or-target>...]
 #                EXCLUDE_FOLDERS <name>...)
 #   Wire one root as hkp_wire_pack_target() does, unless the root has nothing to pack.
 #   EXCLUDE_FOLDERS must be the last keyword: it is multi-valued, so every other
 #   keyword (HIP_COMPILER, HIP_PATH, DEVICE_LIB_PATH, ROCM_KPACK_DIR, ROCKE_*, PACK_JOBS) has to come before it to
-#   reach hkp_wire_pack_target() unparsed.
+#   reach hkp_wire_pack_target() unparsed. EXTRA_ROOTS and DEPENDS are multi-valued
+#   too, so each must be followed by one of this function's own keywords.
 #
 #   An empty SOURCE_ROOT is `empty-root`. Any other root is probed for what it ships
 #   (_hkp_root_probe(), with the filters the pack step gets); an answered probe that
@@ -1919,11 +2007,16 @@ endfunction()
 #   loaded, and one STATUS line says why. It is never validated by
 #   hkp_wire_pack_target(), so a ROCKE_* keyword on a dormant root is not diagnosed.
 #
+#   EXTRA_ROOTS are generated at build time, so the probe never sees them: a root with
+#   any is wired even when the probe finds nothing to pack in SOURCE_ROOT alone. An
+#   empty SOURCE_ROOT with extra roots packs them over an empty stand-in root
+#   (_hkp_extra_roots_source()), which is probed like any other.
+#
 #   Every probed root, wired or dormant, sets the global properties
 #   HKP_PACK_PROBE_OK_<NAME>, HKP_PACK_OFFERED_ENGINES_<NAME> and
 #   HKP_PACK_OFFERED_BY_ARCH_<NAME>; a wired root also sets HKP_PACK_SHIPPED_ENGINES_<NAME>.
-#   A root with an empty SOURCE_ROOT is never probed and leaves HKP_PACK_PROBE_OK_<NAME>
-#   unset.
+#   A root with an empty SOURCE_ROOT and no extra roots is never probed and leaves
+#   HKP_PACK_PROBE_OK_<NAME> unset.
 #
 #   Forwards each parsed keyword to hkp_wire_pack_target() by naming it again, never
 #   through ${ARGN} or ${ARGV}: ARCHES is a one-value keyword whose list value would be
@@ -1931,25 +2024,33 @@ endfunction()
 # ---------------------------------------------------------------------------
 function(_hkp_wire_root)
     cmake_parse_arguments(PARSE_ARGV 0 W ""
-        "NAME;SOURCE_ROOT;ARCHES;OUT_ROOT;ENABLE_ROCKE" "EXCLUDE_FOLDERS")
+        "NAME;SOURCE_ROOT;ARCHES;OUT_ROOT;ENABLE_ROCKE"
+        "EXCLUDE_FOLDERS;EXTRA_ROOTS;DEPENDS")
     if(NOT DEFINED W_ENABLE_ROCKE)
         message(FATAL_ERROR
             "hkp: root '${W_NAME}' was wired without ENABLE_ROCKE; pass "
             "ENABLE_ROCKE ON or OFF.")
     endif()
+    _hkp_extra_roots_source(W_SOURCE_ROOT "${W_NAME}" "${W_SOURCE_ROOT}"
+                            "${W_EXTRA_ROOTS}")
 
-    _hkp_disabled_kinds(_disabled_pairs "${W_ENABLE_ROCKE}")
+    _hkp_disabled_kinds(_disabled_pairs "${W_ENABLE_ROCKE}"
+                        "${HIPKERNELPROVIDER_ENABLE_JITKC}")
     set(_shipped "")
     if(NOT W_SOURCE_ROOT)
         set(_reason "empty-root")
     else()
-        _hkp_disabled_kind_names(_kinds "${W_ENABLE_ROCKE}")
+        _hkp_disabled_kind_names(_kinds "${W_ENABLE_ROCKE}"
+                                 "${HIPKERNELPROVIDER_ENABLE_JITKC}")
         _hkp_root_probe(_shipped _offered _offered_by_arch _probe_ok "${W_SOURCE_ROOT}"
                         "${W_ARCHES}" "${W_EXCLUDE_FOLDERS}" "${_kinds}")
         set_property(GLOBAL PROPERTY HKP_PACK_PROBE_OK_${W_NAME} "${_probe_ok}")
         set_property(GLOBAL PROPERTY HKP_PACK_OFFERED_ENGINES_${W_NAME} "${_offered}")
         set_property(GLOBAL PROPERTY HKP_PACK_OFFERED_BY_ARCH_${W_NAME} "${_offered_by_arch}")
         _hkp_dormant_reason(_reason "${W_SOURCE_ROOT}" "${_shipped}" "${W_ARCHES}")
+        if(_reason STREQUAL "nothing-to-pack" AND W_EXTRA_ROOTS)
+            set(_reason "")
+        endif()
     endif()
 
     if(NOT _reason)
@@ -1960,6 +2061,8 @@ function(_hkp_wire_root)
             OUT_ROOT "${W_OUT_ROOT}"
             ENABLE_ROCKE "${W_ENABLE_ROCKE}"
             ${W_UNPARSED_ARGUMENTS}
+            EXTRA_ROOTS ${W_EXTRA_ROOTS}
+            DEPENDS ${W_DEPENDS}
             EXCLUDE_FOLDERS ${W_EXCLUDE_FOLDERS})
         set_property(GLOBAL PROPERTY HKP_PACK_SHIPPED_ENGINES_${W_NAME} "${_shipped}")
         return()
@@ -2029,6 +2132,14 @@ endfunction()
 #
 #   HIPKERNELPROVIDER_PRODUCT_STAGE_FILES is the product pack's STAGE_FILES list. A
 #   dormant product pack stages nothing, so the caller then delivers that content itself.
+#
+#   HKP_PRODUCT_EXTRA_ROOTS (`<folder>=<dir>` entries) and HKP_PRODUCT_EXTRA_DEPENDS
+#   (the files and targets that generate those trees) are the product pack's
+#   EXTRA_ROOTS and DEPENDS. The provider sets them before calling this function, from
+#   its jitkc AOT catalogs (`jitkc/<name>=<dir>`); unset, the product pack is exactly a
+#   pack of its source root. With any extra root the product root is wired even when
+#   its source root alone has nothing to pack for this build, or is empty (the extra
+#   roots then pack alone).
 # ---------------------------------------------------------------------------
 function(hkp_add_packaging)
     if(NOT HIPDNN_PLUGIN_SDK_GPU_GENERIC_TARGETS_JSON
@@ -2067,7 +2178,8 @@ function(hkp_add_packaging)
     # Production descriptors. HKP_PRODUCT_EXCLUDED_BUNDLES names bundles of the production
     # root (paths relative to it) the consumer found incomplete, e.g. a bundle whose DVC
     # outputs were not pulled: packing what remains of one would ship descriptors that
-    # name files it does not have. Appended last, so they join EXCLUDE_FOLDERS.
+    # name files it does not have. Appended last, so they join EXCLUDE_FOLDERS. The extra
+    # roots precede ${_root_args}, whose first item (ENABLE_ROCKE) ends DEPENDS.
     _hkp_wire_root(
         NAME product
         SOURCE_ROOT "${_source_root}"
@@ -2079,6 +2191,8 @@ function(hkp_add_packaging)
         OUT_ROOT "${HIPKERNELPROVIDER_DESCRIPTOR_BUILD_DIR}"
         ${_product_jobs_args}
         STAGE_FILES ${HIPKERNELPROVIDER_PRODUCT_STAGE_FILES}
+        EXTRA_ROOTS ${HKP_PRODUCT_EXTRA_ROOTS}
+        DEPENDS ${HKP_PRODUCT_EXTRA_DEPENDS}
         ${_root_args} ${HKP_PRODUCT_EXCLUDED_BUNDLES})
 
     # Test descriptors, one pack per authored set. The shared root is packed into both

@@ -85,6 +85,17 @@ All under [`projects/hipdnn/tools/ai/skills/`](projects/hipdnn/tools/ai/skills/)
 | `rfc-review` | Reviewing a technical RFC across the structured perspectives. Follow-ups: `rfc-review-compatibility`, `rfc-review-ops`, `rfc-review-security`. |
 | `rfc-backlog` | Turning an RFC into a backlog of Jira stories and tasks. |
 
+### jitkc
+
+All under [`dnn-providers/hip-kernel-provider/jitkc/kb/skills/`](dnn-providers/hip-kernel-provider/jitkc/kb/skills/).
+
+| Skill | Use it when |
+| --- | --- |
+| `jitkc-author-kernel` | Adding, creating or writing a jitkc kernel or operation: descriptor, jkl kernel file and GPU correctness test. |
+| `jitkc-inspect` | Reading what jitkc built for a kernel (BIR, LLVM IR, ISA, resources) to answer codegen questions without a GPU. |
+| `jitkc-optimize-kernel` | Optimizing, speeding up or tuning a jitkc kernel in bounded, recorded rounds. |
+| `jitkc-port-kernel` | Porting, translating or re-implementing an existing GPU kernel (HIP C++, FlyDSL, another DSL) in jitkc. |
+
 ### MIOpen
 
 | Skill | Path | Use it when |
@@ -124,6 +135,7 @@ All under [`projects/hipdnn/tools/ai/skills/`](projects/hipdnn/tools/ai/skills/)
 | hipBLASLt | [`projects/hipblaslt/AGENTS.md`](projects/hipblaslt/AGENTS.md) (reference material in `AGENTS_reference.md`) |
 | TensileLite | [`projects/hipblaslt/tensilelite/AGENTS.md`](projects/hipblaslt/tensilelite/AGENTS.md) |
 | hipDNN | [`projects/hipdnn/docs/ai-rules.md`](projects/hipdnn/docs/ai-rules.md) |
+| jitkc | [`dnn-providers/hip-kernel-provider/jitkc/kb/AGENTS.md`](dnn-providers/hip-kernel-provider/jitkc/kb/AGENTS.md) |
 | MIOpen | [`projects/miopen/AGENTS.md`](projects/miopen/AGENTS.md) |
 | MIOpen provider | [`dnn-providers/miopen-provider/docs/ai-rules.md`](dnn-providers/miopen-provider/docs/ai-rules.md) |
 | rocKE | [`dnn-providers/hip-kernel-provider/rocke/AGENTS.md`](dnn-providers/hip-kernel-provider/rocke/AGENTS.md) |

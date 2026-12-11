@@ -54,9 +54,10 @@ class _Consumer(SuppliedPython):
         (self.source / "authored").mkdir()
         (self.source / "kpack with spaces" / "rocm_kpack").mkdir(parents=True)
 
-    def wire(self, rocke_keywords, *, require_dvc=None):
+    def wire(self, rocke_keywords, *, require_dvc=None, prelude=""):
         """One root, wired with `rocke_keywords` spliced into the call. `require_dvc`
-        sets the build's REQUIRE_DVC_DESCRIPTORS option before the call when given."""
+        sets the build's REQUIRE_DVC_DESCRIPTORS option before the call when given;
+        `prelude` is CMake run before the call."""
         option = (
             ""
             if require_dvc is None
@@ -64,6 +65,7 @@ class _Consumer(SuppliedPython):
         )
         self._write(
             option
+            + prelude
             + """set(HKP_TOOL "${CMAKE_CURRENT_SOURCE_DIR}/consumer.py")
 hkp_wire_pack_target(
     NAME off
@@ -168,6 +170,171 @@ def test_a_root_without_rocke_packs_under_a_base_interpreter_without_pip(consume
     assert "path_list_prepend" not in (consumer.build_dir / "build.ninja").read_text(
         encoding="utf-8"
     )
+
+
+@pytest.mark.parametrize("enable_jitkc", [None, "OFF", "ON"])
+def test_jitkc_is_a_disabled_kind_exactly_when_the_build_turns_it_off(
+    consumer, enable_jitkc
+):
+    """HIPKERNELPROVIDER_ENABLE_JITKC OFF (or unset) reaches the packer as
+    `--disable-kind jitkc`, beside rocke's."""
+    prelude = (
+        ""
+        if enable_jitkc is None
+        else f"set(HIPKERNELPROVIDER_ENABLE_JITKC {enable_jitkc})\n"
+    )
+    consumer.wire("ENABLE_ROCKE OFF", prelude=prelude)
+    consumer.configure()
+    consumer.build()
+
+    pairs = list(zip(consumer.invocation()["argv"], consumer.invocation()["argv"][1:]))
+    assert ("--disable-kind", "rocke") in pairs
+    assert (("--disable-kind", "jitkc") in pairs) == (enable_jitkc != "ON")
+
+
+_EXTRA_ROOT_PRELUDE = """file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/gen/rmsnorm")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/gen/rmsnorm.manifest.json" "{}")
+"""
+_EXTRA_ROOT_KEYWORDS = (
+    'EXTRA_ROOTS "jitkc/rmsnorm=${CMAKE_CURRENT_BINARY_DIR}/gen/rmsnorm" '
+    'DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/gen/rmsnorm.manifest.json" '
+)
+
+
+def test_an_extra_root_reaches_the_packer_and_its_dependency_repacks(consumer):
+    """EXTRA_ROOTS reaches the tool as `--extra-root <folder>=<dir>`, and the pack
+    reruns when a DEPENDS file changes: the mounted tree is generated at build time,
+    so no configure-time glob sees it."""
+    consumer.wire(
+        "ENABLE_ROCKE OFF " + _EXTRA_ROOT_KEYWORDS, prelude=_EXTRA_ROOT_PRELUDE
+    )
+    consumer.configure()
+    consumer.build()
+
+    argv = consumer.invocation()["argv"]
+    mount = f"jitkc/rmsnorm={(consumer.build_dir / 'gen' / 'rmsnorm').as_posix()}"
+    assert ("--extra-root", mount) in list(zip(argv, argv[1:]))
+
+    record = consumer.build_dir / "off" / "invocation.json"
+    first = record.stat().st_mtime_ns
+    consumer.advance_file_clock()
+    (consumer.build_dir / "gen" / "rmsnorm.manifest.json").write_text(
+        '{"objects": {}}', encoding="utf-8"
+    )
+    consumer.build()
+    assert record.stat().st_mtime_ns > first
+
+
+def test_an_extra_root_from_a_relative_path_fails_configure(consumer):
+    consumer.wire('ENABLE_ROCKE OFF EXTRA_ROOTS "jitkc/rmsnorm=gen/rmsnorm"')
+
+    output = consumer.configure(success=False)
+
+    assert "name the generated tree by absolute path" in output
+
+
+def test_an_extra_root_without_a_folder_fails_configure(consumer):
+    consumer.wire('ENABLE_ROCKE OFF EXTRA_ROOTS "/abs/dir"')
+
+    output = consumer.configure(success=False)
+
+    assert "is not '<folder>=<dir>'" in output
+
+
+def test_the_input_manifest_records_the_extra_root_set(consumer):
+    """The mounted set is part of the input manifest, so a generator that does not
+    rerun a command whose line changed still repacks when the set changes. A root
+    without extra roots writes no such line."""
+    manifest = consumer.build_dir / "hkp-off-inputs.txt"
+    consumer.wire("ENABLE_ROCKE OFF")
+    consumer.configure()
+    assert "# extra root:" not in manifest.read_text(encoding="utf-8")
+
+    consumer.wire(
+        "ENABLE_ROCKE OFF " + _EXTRA_ROOT_KEYWORDS, prelude=_EXTRA_ROOT_PRELUDE
+    )
+    consumer.configure()
+    mount = f"jitkc/rmsnorm={(consumer.build_dir / 'gen' / 'rmsnorm').as_posix()}"
+    assert f"# extra root: {mount}" in manifest.read_text(encoding="utf-8")
+
+
+_ROOT_STATE = """
+get_property(_dormant GLOBAL PROPERTY HKP_PACK_DORMANT_LABELS)
+get_property(_probe_ok GLOBAL PROPERTY HKP_PACK_PROBE_OK_off)
+if(TARGET hkp_packaging_off)
+    set(_target TRUE)
+else()
+    set(_target FALSE)
+endif()
+message(STATUS "@dormant=${_dormant}@")
+message(STATUS "@probe_ok=${_probe_ok}@")
+message(STATUS "@target=${_target}@")
+"""
+
+
+def _wire_root_over(source_root, keywords):
+    """`_hkp_wire_root` over `source_root` (a CMake-quoted value), with the product
+    root's argument layout: STAGE_FILES, then EXTRA_ROOTS and DEPENDS, then
+    ENABLE_ROCKE, which ends DEPENDS."""
+    stage = 'STAGE_FILES "${CMAKE_CURRENT_SOURCE_DIR}/m.bin" m.bin'
+    return f"""set(HKP_TOOL "${{CMAKE_CURRENT_SOURCE_DIR}}/consumer.py")
+_hkp_wire_root(
+    NAME off
+    SOURCE_ROOT {source_root}
+    OUT_ROOT "${{CMAKE_CURRENT_BINARY_DIR}}/off"
+    ARCHES "gfx942"
+    HIP_COMPILER unused
+    ROCM_KPACK_DIR "${{CMAKE_CURRENT_SOURCE_DIR}}/kpack with spaces"
+    {stage}
+    {keywords}
+    ENABLE_ROCKE OFF
+    EXCLUDE_FOLDERS)
+"""
+
+
+@pytest.mark.parametrize(
+    "source_root",
+    ['"${CMAKE_CURRENT_SOURCE_DIR}/authored"', '""'],
+    ids=["nothing-to-pack", "empty-source-root"],
+)
+def test_a_root_with_extra_roots_is_wired_when_its_source_root_packs_nothing(
+    consumer, source_root
+):
+    """The probe never sees the extra roots, so a root whose own content packs
+    nothing, or that has no source root at all, is still wired when it has extra
+    roots: they reach the tool, the STAGE_FILES pair before them stays whole, and
+    DEPENDS ends at ENABLE_ROCKE. An empty source root is replaced by an empty
+    stand-in that the probe answers for. Without extra roots the same root is
+    dormant."""
+    (consumer.source / "m.bin").write_bytes(b"model")
+
+    consumer._write(_wire_root_over(source_root, "") + _ROOT_STATE)
+    output = consumer.configure()
+    assert _reported(output, "target") == "FALSE"
+    assert _reported(output, "dormant") == "off"
+
+    consumer._write(
+        _EXTRA_ROOT_PRELUDE
+        + _wire_root_over(source_root, _EXTRA_ROOT_KEYWORDS)
+        + _ROOT_STATE
+    )
+    output = consumer.configure()
+    assert _reported(output, "target") == "TRUE"
+    assert _reported(output, "dormant") == ""
+    assert _reported(output, "probe_ok") == "TRUE"
+    consumer.build()
+
+    argv = consumer.invocation()["argv"]
+    pairs = list(zip(argv, argv[1:]))
+    mount = f"jitkc/rmsnorm={(consumer.build_dir / 'gen' / 'rmsnorm').as_posix()}"
+    assert ("--extra-root", mount) in pairs
+    assert (consumer.build_dir / "off" / "m.bin").read_bytes() == b"model"
+    source = Path(argv[argv.index("--source-root") + 1])
+    if source_root == '""':
+        assert source == consumer.build_dir / "hkp-off-empty-source-root"
+        assert "packing its extra roots alone" in output
+    else:
+        assert source == consumer.source / "authored"
 
 
 @pytest.mark.parametrize("require_dvc", [None, "OFF", "ON"])

@@ -1,0 +1,452 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# 3-D forward convolution with a depth ring in the accumulators (CDNA MFMA 16x16x16 or 16x16x32, wave64, f32
+# accumulate).
+#
+# Work split. Output planes are numbered in the linear order (tile, z), a tile being ty x tx output positions x
+# bn output channels of one image. The launch has `groups` workgroups (the caller passes the device's CU count:
+# one workgroup fits per CU); workgroup b takes the b-th of `groups` contiguous ranges of that order, their
+# lengths within one plane of each other, and processes it as one pencil per tile it touches: L consecutive
+# output planes from zs. A pencil walks the input planes zin = zs - pad_d + t for t = 0 .. L+fz-2 ("steps").
+# Input plane zin feeds output plane zo through the filter depth tap dz = zin + pad_d - zo, so one step adds
+# tap dz into output plane zs + t - dz, for every dz at once. The workgroup keeps fz accumulator planes (the
+# ring): slot dz holds output plane zs + t - dz. At the end of step t, slot fz-1 (output plane
+# zs + t - (fz-1)) is complete and stored; the slots shift by one and slot 0 restarts from zero.
+#
+# Each step walks the input channels in chunks of cc ("stages"). A stage's input is the tile plus its halo
+# ((ty+fy-1) x (tx+fx-1) positions x cc channels), loaded from global memory once and written to LDS; the
+# next stage's loads are issued during this stage's MFMAs (registers), and written to the other LDS buffer
+# after them (lbuf = 2: one barrier per stage). The filter taps (dy, dx) read shifted windows of that plane.
+#
+# Fragments. Waves split the M blocks (16 consecutive output columns of one row) waves_m ways and the
+# 16-channel N blocks waves_n ways. A stage is a sequence of items (dy, dx, 32-channel block, dz): a wave
+# reads its A fragments for (dy, dx, block) from LDS once (ds_read_b128: 8 channels per lane, two 16x16x16 K
+# slices; one 16x16x32 atom on gfx950) and uses them for all fz depth taps; the weight fragments (B) are
+# 16-byte buffer loads straight from global memory (8 contiguous channels per lane), one stream per wave, so the
+# weight traffic of a workgroup is waves_m times the weights. With wpack 1 the filter is chunk-major
+# (C/32,FZ,FY,FX,K,32, from conv3d_wpack cc 32): the 16 output channels of a load are 16 consecutive 64-byte runs,
+# so each load reads whole 128-byte lines; with w as K,FZ,FY,FX,C a cc = 32 stage reads half of each line and
+# the other half is fetched again by the next stage. The MFMA takes the weights as src0, so a result lane
+# holds 4 consecutive output channels of one position: 8-byte stores into y.
+#
+# Pipeline (per stage): weight loads run bpf items ahead of their MFMAs, on into the next stage's first items
+# (carried across the stage loop, so no stage starts with an exposed weight latency); the A fragments of the
+# next (dy, dx, block) are read from LDS one group ahead; the next stage's plane loads are issued right after
+# the first item's weight loads. Loads return in order (vmcnt), so a weight wait also waits for the plane loads
+# issued before it: they get bpf + 1 items of cover. sched fences around each item's MFMAs keep that order
+# (without them the backend sinks every load next to its MFMA); the fences order memory operations only, so each
+# item's MFMA results are also read by an empty side-effecting asm before the next fence (instruction selection
+# otherwise sinks the MFMAs below later fences).
+#
+# LDS layout: [16-byte channel chunk q][position p], each chunk's sub-plane padded to a multiple of the target's
+# 128-bit read conflict period (128 bytes on gfx942, 256 on gfx950).
+# A lane reads (chunk 4*block + lane/16, position base + lane%16): 8 consecutive positions of one chunk are 8
+# consecutive 16-byte bank groups, and the other lane groups' chunks are a multiple of that period away, so the
+# k-packed b128 reads are conflict-free; the per-lane address is fixed and every tap is an immediate offset.
+#
+# Edge steps (the first and last fz-1 of a pencil) run the same pipeline with each depth tap's MFMAs under a
+# uniform branch (and its weight loads masked to nothing); a step whose input plane is padding skips them all.
+# Prologue edge steps, steady steps and epilogue edge steps are three loops, so no if/else carries the
+# accumulators (a structurized if/else keeps both branches' accumulator sets live and spills).
+kernel: conv3d_fwd_zring
+language: jkl
+code:
+  local DT = knob.dtype
+  local FZ, FY, FX = knob.fz, knob.fy, knob.fx
+  local TY, TX, BN, CC = knob.ty, knob.tx, knob.bn, knob.cc
+  local WMN, WNN = knob.waves_m, knob.waves_n
+  local NT = 64 * WMN * WNN
+  local TAPS = FZ * FY * FX
+  local PY, PX = TY + FY - 1, TX + FX - 1
+  local PP = PY * PX                     -- halo-tile positions
+  -- positions per chunk sub-plane: a multiple of the 128-bit LDS read conflict period (128 B on gfx942; on
+  -- gfx950, 256 B: a 128-byte multiple there costs 3.8 bank-conflict cycles per ds_read_b128)
+  local TF = jitkc.import("std.target").facts()
+  local PER = TF.lds_read_period_bytes // 16
+  local PPA = ((PP + PER - 1) // PER) * PER
+  local NQ = CC // 8                     -- 16-byte chunks per position
+  local SUB = PPA * 8                    -- elements per chunk sub-plane
+  local PLANE = NQ * SUB                 -- elements per LDS buffer
+  local SEG = TX // 16                   -- M blocks per tile row
+  local MBW = (TY * SEG) // WMN          -- M blocks per wave
+  local ROWSW = MBW // SEG               -- tile rows per wave
+  local NBW = (BN // 16) // WNN          -- N blocks per wave
+  local JB = CC // 32                    -- 32-channel blocks per chunk
+  local LB = knob.lbuf
+  local V8 = "vec<" .. DT .. ",8>"
+
+  -- The MFMA atom: one 16x16x32 per 8-channel fragment where the target has it (CDNA4), else two 16x16x16.
+  local KX32 = TF.arch == "cdna4"
+  local MMA = jitkc.import("std.mfma").atom{ab = DT, shape = KX32 and "16x16x32" or "16x16x16", mods = "const"}
+  local NSL = KX32 and 1 or 2            -- atoms per 8-channel fragment
+  -- Weight prefetch depth (items ahead). bpf 0 = the measured best per target that the backend holds without
+  -- spills: 8 on gfx950 (2% faster than 4 there), 5 on gfx942 (0.3% faster than 4); LLVM 23 selects the untied
+  -- MFMA form for part of the loop and runs out of registers above 4 with the 16x16x32 atom.
+  local PF = knob.bpf
+  if PF == 0 then
+    if KX32 then PF = jitkc.llvm_version() >= 24 and 8 or 4 else PF = 5 end
+  end
+  local buffer = jitkc.import("std.buffer")
+  local sched = jitkc.import("std.sched")
+  local OOB = buffer.OOB
+  local fence = sched.fence
+
+  local tid = jitkc.thread_id(0)
+  local lane = tid % 64
+  local wave = jitkc.uniform(tid / 64)
+  local wm, wn = wave % WMN, wave / WMN
+  local lm, lg = lane % 16, lane / 16
+
+  -- Workgroup -> a contiguous range of output planes in the linear order (tile, z), the tile being
+  -- (output-channel tile, x tile, y tile, batch) with the channel tile fastest. A range may span tiles: it is
+  -- processed as one pencil per tile it touches.
+  local tilesX = (Wo + (TX - 1)) / TX
+  local tilesY = (Ho + (TY - 1)) / TY
+  local ntk = K / BN
+  local total = ntk * tilesX * tilesY * N * Do
+  local b = jitkc.block_id(0)
+  local q, rr = jitkc.udiv(total, groups), jitkc.urem(total, groups)
+  local u0 = b * q + jitkc.min(b, rr)
+  local u1 = u0 + q + jitkc.select(b:lt(rr), jitkc.const("i32", 1), jitkc.const("i32", 0))
+  local ft = u0 / Do
+  local npen = (u1 - 1) / Do - ft + 1
+  local xr = buffer.resource(x, N * Di * Hi * Wi * C * 2)
+  local wr = buffer.resource(w, K * TAPS * C * 2)
+  local yr = buffer.resource(y, N * Do * Ho * Wo * K * 2)
+  local HWC = Hi * Wi * C
+
+  local smem = jitkc.lds(DT, LB * PLANE + 8, {name = "plane"})
+  local DUMMY = LB * PLANE                    -- write target of the copy lanes past the tile
+
+  jitkc.for_(0, npen, 1, function(pi)
+  local tile = ft + pi
+  local zs = jitkc.max(u0 - tile * Do, 0)
+  local L = jitkc.min(u1 - tile * Do, Do) - zs
+  local T = L + (FZ - 1)                      -- steps
+  -- Unsigned divisions by opaque copies of the tile counts: recomputed once per pencil instead of keeping
+  -- each divisor's reciprocal and sign terms in SGPRs for the whole kernel.
+  local ntk_, tilesX_, tilesY_ = jitkc.opaque(ntk, "s"), jitkc.opaque(tilesX, "s"), jitkc.opaque(tilesY, "s")
+  local kt = jitkc.urem(tile, ntk_)
+  local rest = jitkc.udiv(tile, ntk_)
+  local xt = jitkc.urem(rest, tilesX_)
+  rest = jitkc.udiv(rest, tilesX_)
+  local yt = jitkc.urem(rest, tilesY_)
+  local nI = jitkc.udiv(rest, tilesY_)
+  local x0, y0, k0 = xt * TX, yt * TY, kt * BN
+
+  -- Plane-chunk copy. 16-byte chunk i = tid + r * NT: octet o = i / 8 -> chunk q = o % NQ, positions
+  -- 8 (o / NQ) .. +7 (one per lane of the octet). Global: 8 lanes x one 16-byte run of 8 positions; LDS:
+  -- 8 consecutive 16-byte slots.
+  -- An opaque copy of the thread id: the copy's lane terms are recomputed per pencil instead of being
+  -- held in registers across the whole kernel.
+  local tidp = jitkc.opaque(tid)
+  local TC = PPA * NQ
+  local R = (TC + NT - 1) // NT
+  local cp = {}
+  for r = 0, R - 1 do
+    local i = tidp + r * NT
+    local o, e = i / 8, i % 8
+    local q, p = o % NQ, (o / NQ) * 8 + e
+    local py, px = p / PX, p % PX
+    local iy, ix = y0 - pad_h + py, x0 - pad_w + px
+    local inTile = jitkc.and_(i:lt(TC), p:lt(PP))
+    local ok = jitkc.and_(jitkc.and_(iy:ge(0), iy:lt(Hi)), jitkc.and_(ix:ge(0), ix:lt(Wi)))
+    cp[r] = {off = jitkc.select(jitkc.and_(ok, inTile), ((iy * Wi + ix) * C + 8 * q) * 2, jitkc.const("i32", OOB)),
+             lds = jitkc.select(i:lt(TC), q * SUB + p * 8, jitkc.const("i32", DUMMY)),
+             inBuf = i:lt(TC)}
+  end
+  local function loadPlane(zin, c0)
+    local zok = jitkc.and_(zin:ge(0), zin:lt(Di))
+    local zc = jitkc.max(jitkc.min(zin, Di - 1), 0)
+    if knob.probe % 2 == 1 then zc = 0 end      -- probe: every plane from input plane 0 (cache-resident)
+    local soff = ((nI * Di + zc) * HWC + c0) * 2
+    local regs = {}
+    for r = 0, R - 1 do
+      regs[r] = xr:load(jitkc.select(zok, cp[r].off, jitkc.const("i32", OOB)), "vec<i32,4>", soff)
+    end
+    return regs
+  end
+  local function storePlane(bufBase, regs)
+    for r = 0, R - 1 do
+      local a = cp[r].lds
+      if type(bufBase) ~= "number" or bufBase ~= 0 then
+        a = jitkc.select(cp[r].inBuf, a + bufBase, jitkc.const("i32", DUMMY))
+      end
+      smem:store(a, regs[r]:bitcast(V8), 16)
+    end
+  end
+
+  -- A: chunk lg of a 32-channel block, position lm of the wave's first row (elements).
+  local aLane = lg * SUB + (wm * (ROWSW * PX) + lm) * 8
+  -- B: output channel 16 nbg + lm, channels 8 lg .. +7 of a 32-channel block (bytes).
+  -- wpack 0: w is K, taps, C; wpack 1: w is chunk-major C/32, taps, K, 32 (conv3d_wpack cc 32), so the 16 lanes
+  -- of one load read 16 consecutive 64-byte runs: 1 KB, whole 128-byte lines, whatever cc is. C2: bytes per tap;
+  -- WCS: bytes per unit of c0; JBS: bytes per 32-channel block.
+  local bLane = {}
+  for j = 0, NBW - 1 do
+    local k = k0 + 16 * (wn * NBW + j) + lm
+    if knob.wpack == 1 then
+      bLane[j] = (k * 32 + 8 * lg) * 2
+    else
+      bLane[j] = (k * (TAPS * C) + 8 * lg) * 2
+    end
+  end
+  local C2 = knob.wpack == 1 and K * 64 or C * 2
+  local WCS = knob.wpack == 1 and TAPS * K * 2 or 2
+  local JBS = knob.wpack == 1 and TAPS * K * 64 or 64
+
+  -- Accumulators: acc[slot][i][j], slot = depth tap (output plane t - slot), i = M block, j = N block.
+  local ZERO = MMA:zero_acc()
+  local NACC = FZ * MBW * NBW
+  local function aidx(s, i, j) return (s * MBW + i) * NBW + j + 1 end
+
+  -- Groups (dy, dx, 32-channel block) and items (group, dz).
+  local groups = {}
+  for dy = 0, FY - 1 do
+    for dx = 0, FX - 1 do
+      for jb = 0, JB - 1 do groups[#groups + 1] = {dy, dx, jb} end
+    end
+  end
+  local items = {}
+  for g = 1, #groups do for dz = 0, FZ - 1 do items[#items + 1] = {g = g, dz = dz} end end
+  local NI = #items
+  PF = math.min(PF, NI)                  -- a stage has NI items: prefetch at most one stage ahead
+
+  local function loadA(abase, gr)
+    local dy, dx, jb = gr[1], gr[2], gr[3]
+    local fr = {}
+    for i = 0, MBW - 1 do
+      local ry, sx = i // SEG, i % SEG
+      local off = 4 * jb * SUB + ((ry + dy) * PX + 16 * sx + dx) * 8
+      fr[i] = MMA:split(smem:load(abase + off, V8, 16))
+    end
+    return fr
+  end
+  -- Weight fragments of (group, dz): soff = per-stage base + tap * C2 + jb * JBS (bytes);
+  -- masked off when ok is false.
+  local function loadB(sbase, C2s, gr, dz, ok)
+    local dy, dx, jb = gr[1], gr[2], gr[3]
+    local tap = (dz * FY + dy) * FX + dx
+    local soff = sbase + tap * C2s
+    if knob.probe >= 2 then soff = sbase end            -- probe: every tap's weights from tap 0 (cache-resident)
+    if jb > 0 then soff = soff + jb * JBS end
+    local fr = {}
+    for j = 0, NBW - 1 do
+      local v = bLane[j]
+      if ok then v = jitkc.select(ok, v, jitkc.const("i32", OOB)) end
+      fr[j] = wr:load(v, "vec<i32,4>", soff)
+    end
+    return fr
+  end
+  local function splitB(raw)
+    local fr = {}
+    for j = 0, NBW - 1 do fr[j] = MMA:split(raw[j]:bitcast(V8)) end
+    return fr
+  end
+  local function mfmas(acc, slot, fa, fb)
+    for s = 1, NSL do
+      for i = 0, MBW - 1 do
+        for j = 0, NBW - 1 do
+          local k = aidx(slot, i, j)
+          acc[k] = MMA:mma(fb[j][s], fa[i][s], acc[k])
+        end
+      end
+    end
+    -- Pin the item's MFMAs between its fences: the fences order memory operations only, and instruction
+    -- selection otherwise sinks unchained MFMAs past later fences toward their uses (an empty asm with a
+    -- side effect that reads each result: no instruction, no copy).
+    for i = 0, MBW - 1 do
+      for j = 0, NBW - 1 do
+        local k = aidx(slot, i, j)
+        jitkc.asm("", "v", "void", acc[k], {side_effects = true})
+      end
+    end
+  end
+
+  -- One stage on LDS buffer `abase`: items in order, weight loads PF items ahead, A one group ahead, the next
+  -- stage's plane loads after the first item's weight loads. `valid` (edge steps): per dz an i1, the item's
+  -- MFMAs run under a uniform branch. The weight loads run on into the next stage's first PF items (`carry`
+  -- in, `nextC0` for their channel chunk); returns the next stage's plane registers and those.
+  local XPF = PF > 0
+  local function stage(acc, abase, c0, valid, planeLoad, carry, nextC0)
+    local C2s = jitkc.opaque(C2, "s")
+    local sbase = jitkc.opaque(c0 * WCS, "s")
+    local A, B, plane, nextB = {}, {}, nil, {}
+    local nsbase
+    local function issueB(k)
+      if k <= NI then
+        local it = items[k]
+        B[k] = loadB(sbase, C2s, groups[it.g], it.dz, valid and valid[it.dz] or nil)
+      else
+        nsbase = nsbase or jitkc.opaque(nextC0 * WCS, "s")
+        local it = items[k - NI]
+        nextB[k - NI] = loadB(nsbase, C2s, groups[it.g], it.dz, nil)
+      end
+    end
+    A[1] = loadA(abase, groups[1])
+    if XPF then
+      for k = 1, PF do B[k] = carry[k] end
+    else
+      for k = 1, math.min(PF, NI) do issueB(k) end
+    end
+    for k = 1, NI do
+      local it = items[k]
+      if it.dz == 0 and it.g < #groups then A[it.g + 1] = loadA(abase, groups[it.g + 1]) end
+      if PF == 0 then issueB(k) elseif k + PF <= NI or XPF then issueB(k + PF) end
+      if k == 1 then plane = planeLoad() end
+      fence()
+      local fb = splitB(B[k])
+      if valid then
+        local s = it.dz
+        local cur = {}
+        for i = 0, MBW - 1 do for j = 0, NBW - 1 do cur[#cur + 1] = acc[aidx(s, i, j)] end end
+        local fa = A[it.g]
+        local res = {jitkc.if_(valid[s], function()
+          local sub = {}
+          local n2 = 0
+          for i = 0, MBW - 1 do for j = 0, NBW - 1 do n2 = n2 + 1; sub[aidx(s, i, j)] = cur[n2] end end
+          mfmas(sub, s, fa, fb)
+          local out = {}
+          for i = 0, MBW - 1 do for j = 0, NBW - 1 do out[#out + 1] = sub[aidx(s, i, j)] end end
+          return table.unpack(out)
+        end, function() return table.unpack(cur) end)}
+        local n2 = 0
+        for i = 0, MBW - 1 do for j = 0, NBW - 1 do n2 = n2 + 1; acc[aidx(s, i, j)] = res[n2] end end
+      else
+        mfmas(acc, it.dz, A[it.g], fb)
+      end
+      fence()
+      B[k] = nil
+      if it.dz == FZ - 1 then A[it.g] = nil end
+    end
+    if not plane then plane = planeLoad() end
+    return acc, plane, nextB
+  end
+  -- Weight prefetch carried across stages: PF items x NBW raw fragments.
+  local NBC = XPF and PF * NBW or 0
+  local function flatB(b)
+    local l = {}
+    for k = 1, PF do for j = 0, NBW - 1 do l[#l + 1] = b[k][j] end end
+    return l
+  end
+  local function nestB(l, base)
+    local b = {}
+    for k = 1, PF do
+      b[k] = {}
+      for j = 0, NBW - 1 do b[k][j] = l[base + (k - 1) * NBW + j + 1] end
+    end
+    return b
+  end
+
+  -- Output plane zo from slot s: lane holds channels 16 nbg + 4 lg .. +3 of column 16 sx + lm.
+  -- The sizes go through opaque copies so the per-block row offsets and bounds masks are recomputed at each
+  -- store instead of being hoisted out of the step loop (8 VGPRs and as many SGPRs held for its whole length).
+  local function storeSlot(acc, s, zo)
+    local Ho_, Wo_, K_ = jitkc.opaque(Ho, "s"), jitkc.opaque(Wo, "s"), jitkc.opaque(K, "s")
+    local voff0 = (lm * K_ + 4 * lg) * 2
+    for i = 0, MBW - 1 do
+      local ry, sx = i // SEG, i % SEG
+      local yb, xb = y0 + wm * ROWSW + ry, x0 + 16 * sx           -- the block's row and first column
+      local ok = jitkc.and_(yb:lt(Ho_), (xb + lm):lt(Wo_))
+      local voff = jitkc.select(ok, voff0, jitkc.const("i32", OOB))
+      for j = 0, NBW - 1 do
+        local nbg = wn * NBW + j
+        local soff = ((((nI * Do + zo) * Ho_ + yb) * Wo_ + xb) * K_ + k0 + 16 * nbg) * 2
+        local v = acc[aidx(s, i, j)]:cast("vec<" .. DT .. ",4>"):bitcast("vec<i32,2>")
+        yr:store(voff, v, soff)
+      end
+    end
+  end
+
+  local function pack(par, acc, bc)
+    local l = {par}
+    for k = 1, NACC do l[#l + 1] = acc[k] end
+    if NBC > 0 then for _, v in ipairs(flatB(bc)) do l[#l + 1] = v end end
+    return l
+  end
+  local function carryOf(vals) if NBC > 0 then return nestB(vals, 1 + NACC) end return nil end
+  local function unpack_(vals)
+    local acc = {}
+    for k = 1, NACC do acc[k] = vals[1 + k] end
+    return acc
+  end
+  local function copyAcc(a) local b = {} for k = 1, NACC do b[k] = a[k] end return b end
+
+  -- Prologue: stage (t = 0, c0 = 0) -> buffer 0; its first weight items.
+  storePlane(0, loadPlane(zs - pad_d, 0))
+  local carry0 = nil
+  if NBC > 0 then
+    local C2s, sb = jitkc.opaque(C2, "s"), jitkc.opaque(jitkc.const("i32", 0), "s")
+    carry0 = {}
+    for k = 1, PF do
+      local it = items[k]
+      carry0[k] = loadB(sb, C2s, groups[it.g], it.dz, nil)
+    end
+  end
+  jitkc.barrier("lds")
+
+  local init = {}
+  for k = 1, NACC do init[k] = ZERO end
+  -- One step t: all channel stages, then the finished plane's store and the ring shift. `edge` steps (the
+  -- first and last FZ-1 of a pencil) guard each depth tap's MFMAs; steady steps run every tap unguarded.
+  local function step(t, v0, edge)
+    -- depth tap dz is live at step t when output plane t - dz is in [0, L); none is when the step's input
+    -- plane is padding (all zero; only edge steps can read one, since pad_d < fz)
+    local valid = nil
+    if edge then
+      local zin = zs - pad_d + t
+      local live = jitkc.and_(zin:ge(0), zin:lt(Di))
+      valid = {}
+      for dz = 0, FZ - 1 do valid[dz] = jitkc.and_(live, jitkc.and_((t - dz):ge(0), (t - dz):lt(L))) end
+    end
+    local out = {jitkc.for_(0, C, CC, v0, function(c0, ...)
+      local v2 = {...}
+      local p2, a3, b3 = v2[1], unpack_(v2), carryOf(v2)
+      local cn = c0 + CC
+      local last = cn:ge(C)
+      local tn = jitkc.select(last, t + 1, t)
+      local cnn = jitkc.select(last, jitkc.const("i32", 0), cn)
+      local function planeLoad() return loadPlane(zs - pad_d + tn, cnn) end
+      local abase = aLane + p2 * PLANE
+      local a4, nxt, b4 = stage(copyAcc(a3), abase, c0, valid, planeLoad, b3, cnn)
+      local np
+      if LB == 2 then
+        np = 1 - p2
+        storePlane(np * PLANE, nxt)
+        jitkc.barrier("lds")
+      else
+        np = p2
+        jitkc.barrier("lds")
+        storePlane(0, nxt)
+        jitkc.barrier("lds")
+      end
+      return table.unpack(pack(np, a4, b4))
+    end)}
+    local p3, a5, b5 = out[1], unpack_(out), carryOf(out)
+    -- Step t completes output plane zs + t - (FZ - 1) (slot FZ - 1).
+    jitkc.if_(t:ge(FZ - 1), function()
+      storeSlot(a5, FZ - 1, zs + t - (FZ - 1))
+    end)
+    -- Shift the ring: slot s <- slot s - 1, slot 0 restarts.
+    local a6 = {}
+    for i = 0, MBW - 1 do
+      for j = 0, NBW - 1 do
+        for s = FZ - 1, 1, -1 do a6[aidx(s, i, j)] = a5[aidx(s - 1, i, j)] end
+        a6[aidx(0, i, j)] = ZERO
+      end
+    end
+    return pack(p3, a6, b5)
+  end
+
+  -- Three step loops in order: prologue edge steps [0, FZ-1), steady steps [FZ-1, L), epilogue edge steps
+  -- [max(L, FZ-1), T). Separate loops rather than a uniform if/else per stage: a structurized if/else keeps the
+  -- branch inputs and the other branch's outputs (all accumulators) live together, which spills on backends
+  -- that structurize uniform regions.
+  local tS = jitkc.max(L, jitkc.const("i32", FZ - 1))
+  local v = pack(jitkc.const("i32", 0), init, carry0)
+  v = {jitkc.for_(0, FZ - 1, 1, v, function(t, ...) return table.unpack(step(t, {...}, true)) end)}
+  v = {jitkc.for_(FZ - 1, tS, 1, v, function(t, ...) return table.unpack(step(t, {...}, false)) end)}
+  v = {jitkc.for_(tS, T, 1, v, function(t, ...) return table.unpack(step(t, {...}, true)) end)}
+  jitkc.barrier("lds")
+  end)

@@ -1,0 +1,496 @@
+{
+ "descriptor": "../../flydsl_sdpa_cdna.jitkcd.json",
+ "target": "gfx942",
+ "shapes": [
+  {
+   "name": "l70b_s8k_c",
+   "model": "Llama-3.1-70B",
+   "problem": {
+    "batch": 1,
+    "heads_q": 64,
+    "heads_kv": 8,
+    "heads_v": 8,
+    "seqlen_q": 8192,
+    "seqlen_kv": 8192,
+    "head_dim_qk": 128,
+    "head_dim_v": 128,
+    "causal": 1,
+    "bottom_right": 0,
+    "window_left": -1,
+    "window_right": 0,
+    "write_lse": 1
+   },
+   "knobs": {
+    "dtype": "bf16",
+    "head_dim": 128,
+    "head_dim_v": 128,
+    "causal": 1,
+    "block_m": 256,
+    "kv_gpfetch": 1,
+    "wg_order": "kvlpt"
+   }
+  },
+  {
+   "name": "q32b_s16k_c",
+   "model": "Qwen3-32B",
+   "problem": {
+    "batch": 1,
+    "heads_q": 64,
+    "heads_kv": 8,
+    "heads_v": 8,
+    "seqlen_q": 16384,
+    "seqlen_kv": 16384,
+    "head_dim_qk": 128,
+    "head_dim_v": 128,
+    "causal": 1,
+    "bottom_right": 0,
+    "window_left": -1,
+    "window_right": 0,
+    "write_lse": 1
+   },
+   "knobs": {
+    "dtype": "bf16",
+    "head_dim": 128,
+    "head_dim_v": 128,
+    "causal": 1,
+    "block_m": 256,
+    "kv_gpfetch": 1,
+    "wg_order": "kvlpt"
+   }
+  },
+  {
+   "name": "l70b_b4s4k_c",
+   "model": "Llama-3.1-70B",
+   "problem": {
+    "batch": 4,
+    "heads_q": 64,
+    "heads_kv": 8,
+    "heads_v": 8,
+    "seqlen_q": 4096,
+    "seqlen_kv": 4096,
+    "head_dim_qk": 128,
+    "head_dim_v": 128,
+    "causal": 1,
+    "bottom_right": 0,
+    "window_left": -1,
+    "window_right": 0,
+    "write_lse": 1
+   },
+   "knobs": {
+    "dtype": "bf16",
+    "head_dim": 128,
+    "head_dim_v": 128,
+    "causal": 1,
+    "block_m": 256,
+    "kv_gpfetch": 1,
+    "wg_order": "kvlpt"
+   }
+  },
+  {
+   "name": "l8b_s16k_c",
+   "model": "Llama-3.1-8B",
+   "problem": {
+    "batch": 1,
+    "heads_q": 32,
+    "heads_kv": 8,
+    "heads_v": 8,
+    "seqlen_q": 16384,
+    "seqlen_kv": 16384,
+    "head_dim_qk": 128,
+    "head_dim_v": 128,
+    "causal": 1,
+    "bottom_right": 0,
+    "window_left": -1,
+    "window_right": 0,
+    "write_lse": 1
+   },
+   "knobs": {
+    "dtype": "bf16",
+    "head_dim": 128,
+    "head_dim_v": 128,
+    "causal": 1,
+    "block_m": 256,
+    "kv_gpfetch": 1,
+    "wg_order": "kvlpt"
+   }
+  },
+  {
+   "name": "q8b_b4s8k_c",
+   "model": "Qwen3-8B",
+   "problem": {
+    "batch": 4,
+    "heads_q": 32,
+    "heads_kv": 8,
+    "heads_v": 8,
+    "seqlen_q": 8192,
+    "seqlen_kv": 8192,
+    "head_dim_qk": 128,
+    "head_dim_v": 128,
+    "causal": 1,
+    "bottom_right": 0,
+    "window_left": -1,
+    "window_right": 0,
+    "write_lse": 1
+   },
+   "knobs": {
+    "dtype": "bf16",
+    "head_dim": 128,
+    "head_dim_v": 128,
+    "causal": 1,
+    "block_m": 256,
+    "kv_gpfetch": 1,
+    "wg_order": "kvlpt"
+   }
+  },
+  {
+   "name": "l8b_s8k_nc",
+   "model": "Llama-3.1-8B",
+   "problem": {
+    "batch": 1,
+    "heads_q": 32,
+    "heads_kv": 8,
+    "heads_v": 8,
+    "seqlen_q": 8192,
+    "seqlen_kv": 8192,
+    "head_dim_qk": 128,
+    "head_dim_v": 128,
+    "causal": 0,
+    "bottom_right": 0,
+    "window_left": -1,
+    "window_right": 0,
+    "write_lse": 1
+   },
+   "knobs": {
+    "dtype": "bf16",
+    "head_dim": 128,
+    "head_dim_v": 128,
+    "causal": 0,
+    "block_m": 256,
+    "kv_align": 64,
+    "wg_order": "kvlpt"
+   }
+  },
+  {
+   "name": "q32b_b4s2k_nc",
+   "model": "Qwen3-32B",
+   "problem": {
+    "batch": 4,
+    "heads_q": 64,
+    "heads_kv": 8,
+    "heads_v": 8,
+    "seqlen_q": 2048,
+    "seqlen_kv": 2048,
+    "head_dim_qk": 128,
+    "head_dim_v": 128,
+    "causal": 0,
+    "bottom_right": 0,
+    "window_left": -1,
+    "window_right": 0,
+    "write_lse": 1
+   },
+   "knobs": {
+    "dtype": "bf16",
+    "head_dim": 128,
+    "head_dim_v": 128,
+    "causal": 0,
+    "block_m": 256,
+    "kv_align": 64,
+    "wg_order": "kvlpt"
+   }
+  },
+  {
+   "name": "mis7b_s16k_sw",
+   "model": "Mistral-7B",
+   "problem": {
+    "batch": 1,
+    "heads_q": 32,
+    "heads_kv": 8,
+    "heads_v": 8,
+    "seqlen_q": 16384,
+    "seqlen_kv": 16384,
+    "head_dim_qk": 128,
+    "head_dim_v": 128,
+    "causal": 1,
+    "bottom_right": 0,
+    "window_left": 4095,
+    "window_right": 0,
+    "write_lse": 1
+   },
+   "knobs": {
+    "dtype": "bf16",
+    "head_dim": 128,
+    "head_dim_v": 128,
+    "causal": 1,
+    "block_m": 256,
+    "kv_gpfetch": 1,
+    "wg_order": "kvlpt"
+   }
+  },
+  {
+   "name": "mis7b_b4s8k_sw",
+   "model": "Mistral-7B",
+   "problem": {
+    "batch": 4,
+    "heads_q": 32,
+    "heads_kv": 8,
+    "heads_v": 8,
+    "seqlen_q": 8192,
+    "seqlen_kv": 8192,
+    "head_dim_qk": 128,
+    "head_dim_v": 128,
+    "causal": 1,
+    "bottom_right": 0,
+    "window_left": 4095,
+    "window_right": 0,
+    "write_lse": 1
+   },
+   "knobs": {
+    "dtype": "bf16",
+    "head_dim": 128,
+    "head_dim_v": 128,
+    "causal": 1,
+    "block_m": 256,
+    "kv_gpfetch": 1,
+    "wg_order": "kvlpt"
+   }
+  },
+  {
+   "name": "oss_s8k_c",
+   "model": "gpt-oss-120b",
+   "problem": {
+    "batch": 1,
+    "heads_q": 64,
+    "heads_kv": 8,
+    "heads_v": 8,
+    "seqlen_q": 8192,
+    "seqlen_kv": 8192,
+    "head_dim_qk": 64,
+    "head_dim_v": 64,
+    "causal": 1,
+    "bottom_right": 0,
+    "window_left": -1,
+    "window_right": 0,
+    "write_lse": 1
+   },
+   "knobs": {
+    "dtype": "bf16",
+    "head_dim": 64,
+    "head_dim_v": 64,
+    "causal": 1,
+    "block_m": 128,
+    "waves_per_eu": 3,
+    "wg_order": "kvlpt"
+   }
+  },
+  {
+   "name": "oss_b4s4k_c",
+   "model": "gpt-oss-120b",
+   "problem": {
+    "batch": 4,
+    "heads_q": 64,
+    "heads_kv": 8,
+    "heads_v": 8,
+    "seqlen_q": 4096,
+    "seqlen_kv": 4096,
+    "head_dim_qk": 64,
+    "head_dim_v": 64,
+    "causal": 1,
+    "bottom_right": 0,
+    "window_left": -1,
+    "window_right": 0,
+    "write_lse": 1
+   },
+   "knobs": {
+    "dtype": "bf16",
+    "head_dim": 64,
+    "head_dim_v": 64,
+    "causal": 1,
+    "block_m": 128,
+    "waves_per_eu": 3,
+    "wg_order": "kvlpt"
+   }
+  },
+  {
+   "name": "oss_s8k_sw128",
+   "model": "gpt-oss-120b",
+   "problem": {
+    "batch": 1,
+    "heads_q": 64,
+    "heads_kv": 8,
+    "heads_v": 8,
+    "seqlen_q": 8192,
+    "seqlen_kv": 8192,
+    "head_dim_qk": 64,
+    "head_dim_v": 64,
+    "causal": 1,
+    "bottom_right": 0,
+    "window_left": 127,
+    "window_right": 0,
+    "write_lse": 1
+   },
+   "knobs": {
+    "dtype": "bf16",
+    "head_dim": 64,
+    "head_dim_v": 64,
+    "causal": 1,
+    "block_m": 64,
+    "waves_per_eu": 0,
+    "wg_order": "kvlpt"
+   }
+  },
+  {
+   "name": "g3_12b_s8k_c",
+   "model": "Gemma-3-12B",
+   "problem": {
+    "batch": 1,
+    "heads_q": 16,
+    "heads_kv": 8,
+    "heads_v": 8,
+    "seqlen_q": 8192,
+    "seqlen_kv": 8192,
+    "head_dim_qk": 256,
+    "head_dim_v": 256,
+    "causal": 1,
+    "bottom_right": 0,
+    "window_left": -1,
+    "window_right": 0,
+    "write_lse": 1
+   },
+   "knobs": {
+    "dtype": "bf16",
+    "head_dim": 256,
+    "head_dim_v": 256,
+    "causal": 1,
+    "block_m": 128,
+    "kv_gpfetch": 0,
+    "k_chunk": 128,
+    "waves_per_eu": 0,
+    "wg_order": "kvlpt"
+   }
+  },
+  {
+   "name": "g3_12b_s8k_sw1k",
+   "model": "Gemma-3-12B",
+   "problem": {
+    "batch": 1,
+    "heads_q": 16,
+    "heads_kv": 8,
+    "heads_v": 8,
+    "seqlen_q": 8192,
+    "seqlen_kv": 8192,
+    "head_dim_qk": 256,
+    "head_dim_v": 256,
+    "causal": 1,
+    "bottom_right": 0,
+    "window_left": 1023,
+    "window_right": 0,
+    "write_lse": 1
+   },
+   "knobs": {
+    "dtype": "bf16",
+    "head_dim": 256,
+    "head_dim_v": 256,
+    "causal": 1,
+    "block_m": 128,
+    "kv_gpfetch": 0,
+    "k_chunk": 128,
+    "waves_per_eu": 0,
+    "wg_order": "kvlpt"
+   }
+  },
+  {
+   "name": "l8b_s8k_c_f16",
+   "model": "Llama-3.1-8B",
+   "problem": {
+    "batch": 1,
+    "heads_q": 32,
+    "heads_kv": 8,
+    "heads_v": 8,
+    "seqlen_q": 8192,
+    "seqlen_kv": 8192,
+    "head_dim_qk": 128,
+    "head_dim_v": 128,
+    "causal": 1,
+    "bottom_right": 0,
+    "window_left": -1,
+    "window_right": 0,
+    "write_lse": 1
+   },
+   "knobs": {
+    "dtype": "f16",
+    "head_dim": 128,
+    "head_dim_v": 128,
+    "causal": 1,
+    "block_m": 256,
+    "kv_gpfetch": 1,
+    "wg_order": "kvlpt"
+   }
+  },
+  {
+   "name": "oss_b4s4k_c_f16",
+   "model": "gpt-oss-120b",
+   "problem": {
+    "batch": 4,
+    "heads_q": 64,
+    "heads_kv": 8,
+    "heads_v": 8,
+    "seqlen_q": 4096,
+    "seqlen_kv": 4096,
+    "head_dim_qk": 64,
+    "head_dim_v": 64,
+    "causal": 1,
+    "bottom_right": 0,
+    "window_left": -1,
+    "window_right": 0,
+    "write_lse": 1
+   },
+   "knobs": {
+    "dtype": "f16",
+    "head_dim": 64,
+    "head_dim_v": 64,
+    "causal": 1,
+    "block_m": 128,
+    "waves_per_eu": 3,
+    "wg_order": "kvlpt"
+   }
+  },
+  {
+   "name": "l8b_b4s1k_c",
+   "model": "Llama-3.1-8B",
+   "problem": {
+    "batch": 4,
+    "heads_q": 32,
+    "heads_kv": 8,
+    "heads_v": 8,
+    "seqlen_q": 1024,
+    "seqlen_kv": 1024,
+    "head_dim_qk": 128,
+    "head_dim_v": 128,
+    "causal": 1,
+    "bottom_right": 0,
+    "window_left": -1,
+    "window_right": 0,
+    "write_lse": 1
+   },
+   "knobs": {
+    "dtype": "bf16",
+    "head_dim": 128,
+    "head_dim_v": 128,
+    "causal": 1,
+    "block_m": 256,
+    "kv_gpfetch": 1,
+    "wg_order": "kvlpt"
+   }
+  }
+ ],
+ "variants": {
+  "lazy": {
+   "knobs": {
+    "lazy_rescale": 1
+   }
+  }
+ },
+ "base_knobs": {
+  "lazy_rescale": 0
+ }
+}

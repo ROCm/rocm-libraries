@@ -1,0 +1,141 @@
+{
+ "schema": "jitkc.descriptor/v0",
+ "name": "rows_bwd",
+ "std": "1",
+ "kernel": "rows_bwd.jitkc",
+ "doc": "LayerNorm backward, written from jitkc-std blocks: dx per row, and per-workgroup dgamma / dbeta partials (rows_per_wg rows each) that rows_bwd_reduce sums in a fixed order.",
+ "params": [
+  {
+   "name": "dy",
+   "type": "ptr<${dtype},global>",
+   "noalias": true,
+   "readonly": true,
+   "doc": "upstream gradient, rows x cols"
+  },
+  {
+   "name": "x",
+   "type": "ptr<${dtype},global>",
+   "noalias": true,
+   "readonly": true,
+   "doc": "forward input, rows x cols"
+  },
+  {
+   "name": "mean",
+   "type": "ptr<f32,global>",
+   "noalias": true,
+   "readonly": true,
+   "doc": "per-row mean saved by the forward"
+  },
+  {
+   "name": "rstd",
+   "type": "ptr<f32,global>",
+   "noalias": true,
+   "readonly": true,
+   "doc": "per-row 1/sqrt(var + eps) saved by the forward"
+  },
+  {
+   "name": "gamma",
+   "type": "ptr<${dtype},global>",
+   "noalias": true,
+   "readonly": true,
+   "doc": "scale, cols"
+  },
+  {
+   "name": "dx",
+   "type": "ptr<${dtype},global>",
+   "noalias": true,
+   "writeonly": true,
+   "doc": "input gradient, rows x cols"
+  },
+  {
+   "name": "dgamma_part",
+   "type": "ptr<f32,global>",
+   "noalias": true,
+   "doc": "ceil(rows / rows_per_wg) x cols partial sums of dy * xhat"
+  },
+  {
+   "name": "dbeta_part",
+   "type": "ptr<f32,global>",
+   "noalias": true,
+   "doc": "ceil(rows / rows_per_wg) x cols partial sums of dy"
+  },
+  {
+   "name": "rows",
+   "type": "i32",
+   "facts": [
+    "rows >= 1"
+   ]
+  },
+  {
+   "name": "cols",
+   "type": "i32",
+   "facts": [
+    "cols >= 1"
+   ]
+  }
+ ],
+ "knobs": [
+  {
+   "name": "dtype",
+   "type": "enum",
+   "values": [
+    "f16",
+    "bf16",
+    "f32"
+   ],
+   "default": "f16",
+   "role": "semantic"
+  },
+  {
+   "name": "block",
+   "type": "int",
+   "values": [
+    64,
+    128,
+    256,
+    512
+   ],
+   "default": 256,
+   "role": "tuning",
+   "doc": "threads per workgroup"
+  },
+  {
+   "name": "rows_per_wg",
+   "type": "int",
+   "values": [
+    1,
+    4,
+    16
+   ],
+   "default": 4,
+   "role": "tuning",
+   "doc": "rows per workgroup (partials per column are per workgroup)"
+  },
+  {
+   "name": "reduce",
+   "type": "enum",
+   "values": [
+    "tree",
+    "waves",
+    "wave0"
+   ],
+   "default": "waves",
+   "role": "tuning",
+   "doc": "std.reduce block strategy for the two row sums"
+  }
+ ],
+ "constraints": [
+  "block % target.wave_size == 0"
+ ],
+ "applicability": [
+  "rows * cols < 2147483647"
+ ],
+ "launch": {
+  "workgroup": [
+   "block"
+  ],
+  "grid": [
+   "(rows + rows_per_wg - 1) / rows_per_wg"
+  ]
+ }
+}

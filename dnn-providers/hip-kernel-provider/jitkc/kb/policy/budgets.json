@@ -1,0 +1,18 @@
+{
+  "schema": "jitkc.resource-budgets/v1",
+  "doc": "The default resource budget (SGPR spills split: sgpr_spill_lanes go to VGPR lanes, sgpr_spill_memory through scratch; a kernel may allow lane spills and still forbid memory spills), checked by tools/golden.py (check / budgets) for every kernel x target at descriptor-default knobs. A kernel that legitimately needs more says so in its own <kernel>.test.json (\"budgets\": target or glob, limits, why) beside its descriptor; this file holds only the default.",
+  "default": {
+    "scratch_bytes": {
+      "max": 0
+    },
+    "vgpr_spill": {
+      "max": 0
+    },
+    "sgpr_spill_lanes": {
+      "max": 0
+    },
+    "sgpr_spill_memory": {
+      "max": 0
+    }
+  }
+}

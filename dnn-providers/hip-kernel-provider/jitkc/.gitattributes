@@ -1,0 +1,5 @@
+# Kernel sources, descriptors, catalogs and std modules feed the content key: keep them LF on every OS.
+*.jitkc        text eol=lf
+*.json       text eol=lf
+*.lua        text eol=lf
+*.md         text eol=lf

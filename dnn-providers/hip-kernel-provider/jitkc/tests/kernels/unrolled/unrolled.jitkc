@@ -1,0 +1,17 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# c[i] = a chain of `steps` dependent FMAs over a[i] and b[i + k], unrolled at compile time: straight-line
+# code whose size (and compile time) grows with the knob.
+kernel: unrolled
+language: jkl
+code:
+  local i = jitkc.global_id(0)
+  jitkc.if_(i:lt(n), function()
+    local v = a[i]
+    local acc = v
+    for k = 1, knob.steps do
+      acc = jitkc.fma(acc, v, b[i + k])
+    end
+    c[i] = acc
+  end)

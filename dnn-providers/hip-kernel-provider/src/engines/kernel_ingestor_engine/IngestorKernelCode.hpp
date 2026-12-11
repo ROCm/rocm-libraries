@@ -740,6 +740,131 @@ inline void
     }
 }
 
+/// Whether @p relative, a lexically_relative() result, leaves the directory it was measured
+/// from: it is empty (no relative form exists) or its first component is `..`. A name that
+/// merely starts with two dots (`..cache`) stays inside.
+inline bool leavesBoundary(const std::filesystem::path& relative)
+{
+    return relative.empty() || *relative.begin() == "..";
+}
+
+/// The file @p relativePath names, resolved against the kernel's originDirectory and
+/// confined to the descriptor tree the kernel was loaded from. @p subject opens every
+/// diagnostic (who asked, for which authored path), and @p fileNoun names what the path
+/// reaches ("archive", "descriptor").
+/// @throws HipdnnPluginException INVALID_VALUE when the path resolves outside the tree, or
+///         reaches its file through a link inside it.
+inline std::filesystem::path
+    resolveInsideDescriptorTree(const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel,
+                                const std::string& relativePath,
+                                const std::string& subject,
+                                const std::string& fileNoun)
+{
+    // The path is authored relative to the descriptor that declared it; originDirectory
+    // is the loader-supplied anchor that makes it nameable. weakly_canonical because the
+    // target need not exist -- when it does not, the open failure is the diagnostic, not a
+    // filesystem exception.
+    std::error_code ignored;
+    const std::filesystem::path origin
+        = std::filesystem::weakly_canonical(kernel.originDirectory, ignored);
+    std::filesystem::path resolved
+        = std::filesystem::weakly_canonical(origin / relativePath, ignored);
+
+    // A descriptor names a file shipped inside the tree it was loaded from, never one
+    // elsewhere on the filesystem. weakly_canonical normalises `..` and absolute paths
+    // rather than rejecting them, so without this a descriptor could name any readable
+    // file and have it loaded. Compare canonical forms: the lexical check alone would miss
+    // a symlink out of the tree.
+    //
+    // The boundary is the TREE, not the descriptor's own directory. One archive ships per
+    // arch shard, at the shard root, so a descriptor authored in a child folder -- which is
+    // every production layout, since packing preserves the authored subpath -- has to climb
+    // out of its own directory to reach it.
+    //
+    // treeRoot rather than a derived arch-shard root: it is what the loader actually
+    // walked, so it needs no filesystem probing and assumes nothing about how deep a shard
+    // sits under it. A kernel built in memory carries neither path, but an empty treeRoot
+    // narrows the boundary to the descriptor's own directory rather than opening a hole,
+    // so fall back to origin.
+    const std::filesystem::path boundary
+        = kernel.treeRoot.empty() ? origin
+                                  : std::filesystem::weakly_canonical(kernel.treeRoot, ignored);
+    if(resolved != boundary && leavesBoundary(resolved.lexically_relative(boundary)))
+    {
+        throw hipdnn_plugin_sdk::HipdnnPluginException(
+            HIPDNN_PLUGIN_STATUS_INVALID_VALUE,
+            subject + " resolves to '" + resolved.string()
+                + "', which is outside the descriptor tree '" + boundary.string() + "'");
+    }
+
+    // Reject a path that reaches its file through a link -- a POSIX symlink or a Windows
+    // junction -- inside the tree.
+    //
+    // Walked over the UN-canonicalised join: weakly_canonical has already resolved the
+    // symlinks in whatever prefix exists, so testing `resolved` would find none. Scoped
+    // strictly below `boundary` because a tree under a symlinked prefix is ordinary.
+    //
+    // Each component must BE an ordinary file or directory rather than merely not be one
+    // named kind. MSVC reports a junction as file_type::junction, so is_symlink answers
+    // false for one -- and mklink /J needs no privilege, unlike a symlink.
+    //
+    // This refuses a path that IS a link at validation time and does not close the
+    // time-of-check/time-of-use race: kpack_open and jitkc's descriptor load are path-only.
+    std::filesystem::path prefix;
+    for(const auto& component : origin / relativePath)
+    {
+        prefix /= component;
+        if(component == "." || component == "..")
+        {
+            continue;
+        }
+        const std::filesystem::path below = prefix.lexically_relative(boundary);
+        if(below == "." || leavesBoundary(below))
+        {
+            continue;
+        }
+        // symlink_status, not status: the latter follows the link and reports the
+        // target's kind, which is exactly the answer that must not be trusted here.
+        const std::filesystem::file_type kind
+            = std::filesystem::symlink_status(prefix, ignored).type();
+
+        // not_found is allowed through so the file's own absence is reported by whatever
+        // opens it, which names it, rather than as a link that is not there either.
+        if(kind != std::filesystem::file_type::regular
+           && kind != std::filesystem::file_type::directory
+           && kind != std::filesystem::file_type::not_found)
+        {
+            std::string message = subject;
+            message += " reaches its ";
+            message += fileNoun;
+            message += " through the link '";
+            message += prefix.string();
+            message += "' inside the descriptor tree '";
+            message += boundary.string();
+            message += '\'';
+            throw hipdnn_plugin_sdk::HipdnnPluginException(HIPDNN_PLUGIN_STATUS_INVALID_VALUE,
+                                                           std::move(message));
+        }
+    }
+    return resolved;
+}
+
+/// The archive a KPACK source's `library` names, resolved inside the descriptor tree its
+/// kernel was loaded from. @p label names the kernel in diagnostics.
+/// @throws HipdnnPluginException INVALID_VALUE when the library resolves outside the tree,
+///         or reaches its archive through a link inside it.
+inline std::filesystem::path
+    resolveKpackLibrary(const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel,
+                        const hipdnn_plugin_sdk::ingestor::KernelSource& source,
+                        const std::string& label)
+{
+    return resolveInsideDescriptorTree(kernel,
+                                       source.library,
+                                       "kpack kernel source for " + label + ": library '"
+                                           + source.library + "'",
+                                       "archive");
+}
+
 namespace detail
 {
 
@@ -799,94 +924,9 @@ inline IngestorKernelCode buildForSourceKind(
     }
     case KernelSourceKind::KPACK:
     {
-        // `library` is authored relative to the descriptor that declared it;
-        // originDirectory is the loader-supplied anchor that makes it nameable.
-        // weakly_canonical because the target need not exist -- when it does not, the
-        // archive-open failure below is the diagnostic, not a filesystem exception.
-        std::error_code ignored;
-        const std::filesystem::path origin
-            = std::filesystem::weakly_canonical(kernel.originDirectory, ignored);
-        const std::filesystem::path resolved
-            = std::filesystem::weakly_canonical(origin / source.library, ignored);
-
         const std::string label = hipdnn_plugin_sdk::ingestor::describeDescriptor(
             "kernel", kernel.name, kernel.kernelId);
-
-        // A descriptor names an archive shipped inside the tree it was loaded from, never
-        // one elsewhere on the filesystem. weakly_canonical normalises `..` and absolute
-        // paths rather than rejecting them, so without this a descriptor could name any
-        // readable file and have it loaded as executable code. Compare canonical forms:
-        // the lexical check alone would miss a symlink out of the tree.
-        //
-        // The boundary is the TREE, not the descriptor's own directory. One archive ships
-        // per arch shard, at the shard root, so a descriptor authored in a child folder --
-        // which is every production layout, since packing preserves the authored subpath --
-        // has to climb out of its own directory to reach it.
-        //
-        // treeRoot rather than a derived arch-shard root: it is what the loader actually
-        // walked, so it needs no filesystem probing and assumes nothing about how deep a
-        // shard sits under it. A kernel built in memory carries neither path and is not
-        // reachable here -- KPACK requires a file -- but an empty treeRoot narrows the
-        // boundary to the descriptor's own directory rather than opening a hole, so fall
-        // back to origin.
-        const std::filesystem::path boundary
-            = kernel.treeRoot.empty() ? origin
-                                      : std::filesystem::weakly_canonical(kernel.treeRoot, ignored);
-        const std::string relative = resolved.lexically_relative(boundary).generic_string();
-        if(resolved != boundary && (relative.empty() || relative.rfind("..", 0) == 0))
-        {
-            throw hipdnn_plugin_sdk::HipdnnPluginException(
-                HIPDNN_PLUGIN_STATUS_INVALID_VALUE,
-                "kpack kernel source for " + label + ": library '" + source.library
-                    + "' resolves to '" + resolved.string()
-                    + "', which is outside the descriptor tree '" + boundary.string() + "'");
-        }
-
-        // Reject a `library` that reaches its archive through a link -- a POSIX symlink or
-        // a Windows junction -- inside the tree.
-        //
-        // Walked over the UN-canonicalised join: weakly_canonical has already resolved the
-        // symlinks in whatever prefix exists, so testing `resolved` would find none. Scoped
-        // strictly below `boundary` because a tree under a symlinked prefix is ordinary.
-        //
-        // Each component must BE an ordinary file or directory rather than merely not be one
-        // named kind. MSVC reports a junction as file_type::junction, so is_symlink answers
-        // false for one -- and mklink /J needs no privilege, unlike a symlink.
-        //
-        // This refuses a path that IS a link at validation time and does not close the
-        // time-of-check/time-of-use race: kpack_open is path-only, with no fd or handle
-        // overload anywhere in the kpack C API.
-        std::filesystem::path prefix;
-        for(const auto& component : origin / source.library)
-        {
-            prefix /= component;
-            if(component == "." || component == "..")
-            {
-                continue;
-            }
-            const std::string below = prefix.lexically_relative(boundary).generic_string();
-            if(below.empty() || below == "." || below.rfind("..", 0) == 0)
-            {
-                continue;
-            }
-            // symlink_status, not status: the latter follows the link and reports the
-            // target's kind, which is exactly the answer that must not be trusted here.
-            const std::filesystem::file_type kind
-                = std::filesystem::symlink_status(prefix, ignored).type();
-
-            // not_found is allowed through so the archive's own absence is reported by the
-            // loader, which names it, rather than as a link that is not there either.
-            if(kind != std::filesystem::file_type::regular
-               && kind != std::filesystem::file_type::directory
-               && kind != std::filesystem::file_type::not_found)
-            {
-                throw hipdnn_plugin_sdk::HipdnnPluginException(
-                    HIPDNN_PLUGIN_STATUS_INVALID_VALUE,
-                    "kpack kernel source for " + label + ": library '" + source.library
-                        + "' reaches its archive through the link '" + prefix.string()
-                        + "' inside the descriptor tree '" + boundary.string() + "'");
-            }
-        }
+        const std::filesystem::path resolved = resolveKpackLibrary(kernel, source, label);
 
         // Ahead of the load: the descriptor and the pack already disagree, and opening an
         // archive to confirm it would only delay the same diagnostic.

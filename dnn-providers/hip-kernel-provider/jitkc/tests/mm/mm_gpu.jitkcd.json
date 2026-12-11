@@ -1,0 +1,18 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "mm_gpu",
+  "kernel": "mm_gpu.jitkc",
+  "params": [
+    {"name": "x", "type": "ptr<f32,global>", "doc": "n inputs"},
+    {"name": "out", "type": "ptr<f32,global>", "doc": "results (f32)"},
+    {"name": "iout", "type": "ptr<i32,global>", "doc": "results (i32)"},
+    {"name": "ws", "type": "ptr<f32,global>", "doc": "one partial per workgroup"},
+    {"name": "flag", "type": "ptr<i32,global>", "doc": "counters / flags, zeroed by the host"},
+    {"name": "n", "type": "i32"},
+    {"name": "nwg", "type": "i32"}
+  ],
+  "knobs": [
+    {"name": "case", "type": "enum", "role": "semantic", "default": "atomics", "values": ["atomics", "last_block", "spin"]}
+  ],
+  "launch": {"workgroup": [256], "grid": ["nwg"]}
+}

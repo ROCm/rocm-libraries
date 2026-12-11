@@ -598,6 +598,10 @@ inline KernelSourceKind kernelSourceKindFromString(const std::string& text,
     {
         return KernelSourceKind::ROCKE_BUILDER;
     }
+    if(text == "jitkc")
+    {
+        return KernelSourceKind::JITKC;
+    }
     fail("unknown kernel source kind '" + text + "' in " + where);
 }
 
@@ -1351,6 +1355,8 @@ inline KernelSource parseKernelSource(const nlohmann::json& root, const std::str
                       "symbol",
                       "sha256",
                       "signature",
+                      "descriptor",
+                      "knobs",
                       "identity"},
                      where);
 
@@ -1360,6 +1366,10 @@ inline KernelSource parseKernelSource(const nlohmann::json& root, const std::str
     // Kinds are accepted only where an adapter can call them: the dispatch handler never
     // inspects source.kind, so accepting one it cannot serve would let applicability
     // advertise a kernel that throws at plan-build time instead of failing cleanly at load.
+    if(root.contains("knobs") && source.kind != KernelSourceKind::JITKC)
+    {
+        fail("key 'knobs' in " + where + " belongs only to a 'jitkc' kernel source");
+    }
     if(source.kind == KernelSourceKind::EMBEDDED_SOURCE)
     {
         // Not cross-checked against the provider's embedded kernel map: that map is
@@ -1390,10 +1400,34 @@ inline KernelSource parseKernelSource(const nlohmann::json& root, const std::str
             requireSha256Shape(source.identity, "identity", where);
         }
     }
+    else if(source.kind == KernelSourceKind::JITKC)
+    {
+        // The jitkc descriptor, and optionally the knob vector. Without `knobs` the knob
+        // values are the UKD's own metadata, so there is no second copy of them to keep in
+        // sync; with it, the metadata is free to hold another producer's variant fields.
+        source.sourceFile = requireString(root, "descriptor", where);
+        if(root.contains("knobs"))
+        {
+            const auto& knobs = root.at("knobs");
+            const std::string knobsWhere = where + " knobs";
+            requireObject(knobs, knobsWhere);
+            for(const auto& item : knobs.items())
+            {
+                if(item.key().empty())
+                {
+                    fail("an empty knob name in " + knobsWhere);
+                }
+                source.knobs.emplace(
+                    item.key(),
+                    metadataValueFromJson(item.value(), knobsWhere + " '" + item.key() + "'"));
+            }
+        }
+    }
     else
     {
         fail("kernel source kind '" + kindText + "' in " + where
-             + " has no implementation yet; only 'embedded_source' and 'kpack' can be dispatched");
+             + " has no implementation yet; only 'embedded_source', 'kpack' and 'jitkc' can "
+               "be dispatched");
     }
     return source;
 }
@@ -1412,10 +1446,11 @@ inline bool isLaunchName(std::string_view name)
 }
 
 /// The `sources` map of a multi-launch UKD: at least two entries, each a launch name
-/// mapped to a complete `kpack` kernel source. One entry says what `kernel_source` says, so
-/// it is refused rather than accepted as a second spelling of one fact. Entries may share a
-/// library and toc_key (one module, several kernels) and may even name the same symbol: a
-/// kernel run twice with different arguments is one entry per launch.
+/// mapped to a complete `kpack` kernel source, or to a `jitkc` one (a descriptor and
+/// optionally that launch's knobs, compiled at plan build). One entry says what
+/// `kernel_source` says, so it is refused rather than accepted as a second spelling of one
+/// fact. Entries may share a library and toc_key (one module, several kernels) and may even
+/// name the same symbol: a kernel run twice with different arguments is one entry per launch.
 ///
 /// A repeated key is not detected here: the DOM keeps the last value, as it does for every
 /// other descriptor object, and the packer never emits one.
@@ -1447,11 +1482,11 @@ inline std::map<std::string, KernelSource> parseKernelSources(const nlohmann::js
         entryWhere += name;
         entryWhere += '\'';
         auto source = parseKernelSource(item.value(), entryWhere);
-        if(source.kind != KernelSourceKind::KPACK)
+        if(source.kind != KernelSourceKind::KPACK && source.kind != KernelSourceKind::JITKC)
         {
             fail(entryWhere
-                 + " must be a 'kpack' kernel source: the launches of one kernel are "
-                   "exported by a packed code object");
+                 + " must be a 'kpack' or 'jitkc' kernel source: the launches of one kernel "
+                   "are packed code objects or compiled at plan build");
         }
         sources.emplace(name, std::move(source));
     }

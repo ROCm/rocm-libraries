@@ -1,0 +1,16 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "unrolled",
+  "kernel": "unrolled.jitkc",
+  "doc": "Test kernel with a compile time that grows with `steps` (straight-line code): long compiles for the worker tests.",
+  "params": [
+    {"name": "a", "type": "ptr<f32,global>", "noalias": true, "readonly": true},
+    {"name": "b", "type": "ptr<f32,global>", "noalias": true, "readonly": true},
+    {"name": "c", "type": "ptr<f32,global>", "noalias": true, "writeonly": true},
+    {"name": "n", "type": "i32", "facts": ["n >= 1"]}
+  ],
+  "knobs": [
+    {"name": "steps", "type": "int", "values": [16, 256, 1024, 4096], "default": 1024, "doc": "unrolled FMA steps per thread"}
+  ],
+  "launch": {"workgroup": ["256"], "grid": ["ceil_div(n, 256)"]}
+}

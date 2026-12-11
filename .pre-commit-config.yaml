@@ -44,6 +44,8 @@ exclude: |
     # ==========================================================================
     # Binary files
     projects/hipdnn/.*\.bin$|
+    # Vendored third-party sources (jitkc's Lua), kept byte-identical to upstream
+    dnn-providers/hip-kernel-provider/jitkc/third_party/.*|
     # Generated hipDNN FlatBuffers headers
     projects/hipdnn/flatbuffers_sdk/include/hipdnn_flatbuffers_sdk/data_objects/.*_generated\.h|
     # Generated hipDNN FlatBuffers Python bindings: flatc-hipdnn rewrites them, so a

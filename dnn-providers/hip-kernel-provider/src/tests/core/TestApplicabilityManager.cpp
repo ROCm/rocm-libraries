@@ -2005,14 +2005,60 @@ TEST(TestEngineOrderRules, FlydslRmsNormComesBeforeTheHandWrittenRmsNorm)
     EXPECT_EQ(backwardOnly, (std::vector<int64_t>{0x41, flydslBwd, hipBwd}));
 }
 
+// The jitkc tests below spell every engine name as a literal, so a constant or table edit
+// cannot make them pass: each jitkc engine is listed after the shipped engines it overlaps.
+TEST(TestEngineOrderRules, JitkcRmsNormComesAfterHandWrittenAndFlydsl)
+{
+    const auto jitkc = hipdnn_data_sdk::utilities::engineNameToId("jitkc:rmsnorm");
+    const auto hipFwd = hipdnn_data_sdk::utilities::engineNameToId("hipkernel:RmsNormFwd");
+    const auto flydsl = hipdnn_data_sdk::utilities::engineNameToId("hipkernel:flydsl_rmsnorm");
+    // Every arrangement of the three: the jitkc engine goes last and the FlyDSL engine stays
+    // ahead of the hand-written one, whichever order the rules meet them in.
+    std::vector<int64_t> arrangement{0x41, jitkc, hipFwd, flydsl};
+    std::sort(arrangement.begin(), arrangement.end());
+    do
+    {
+        auto ids = arrangement;
+        applyEngineOrderRules(ids);
+        EXPECT_LT(position(ids, hipFwd), position(ids, jitkc));
+        EXPECT_LT(position(ids, flydsl), position(ids, jitkc));
+        EXPECT_LT(position(ids, flydsl), position(ids, hipFwd));
+    } while(std::next_permutation(arrangement.begin(), arrangement.end()));
+}
+
+TEST(TestEngineOrderRules, JitkcConvDwComesAfterGfx950ConvFwdAot)
+{
+    const auto jitkc = hipdnn_data_sdk::utilities::engineNameToId("jitkc:conv_fwd_dw_rowtile");
+    const auto aot = hipdnn_data_sdk::utilities::engineNameToId("hipkernel:Gfx950ConvFwdAot");
+    std::vector<int64_t> ids{0x41, jitkc, 0x42, aot};
+    applyEngineOrderRules(ids);
+    EXPECT_LT(position(ids, aot), position(ids, jitkc));
+}
+
+TEST(TestEngineOrderRules, JitkcFlydslSdpaCdnaComesAfterPrebuilt)
+{
+    const auto jitkc = hipdnn_data_sdk::utilities::engineNameToId("jitkc:flydsl_sdpa_cdna");
+    const auto prebuilt = hipdnn_data_sdk::utilities::engineNameToId("hipkernel:flydsl_sdpa_cdna");
+    std::vector<int64_t> ids{jitkc, 0x41, prebuilt};
+    applyEngineOrderRules(ids);
+    EXPECT_LT(position(ids, prebuilt), position(ids, jitkc));
+}
+
 TEST(TestEngineOrderRules, AppliesEveryRuleToOneList)
 {
-    // Every pair listed the wrong way round, a bystander between the pairs.
+    // Every pair listed the wrong way round, a bystander after the pairs. Rules may share an
+    // engine, which is listed once, where it first appears.
     std::vector<int64_t> ids;
+    const auto add = [&ids](int64_t id) {
+        if(std::find(ids.begin(), ids.end(), id) == ids.end())
+        {
+            ids.push_back(id);
+        }
+    };
     for(const auto& rule : ENGINE_ORDER_RULES)
     {
-        ids.push_back(otherId(rule));
-        ids.push_back(preferredId(rule));
+        add(otherId(rule));
+        add(preferredId(rule));
     }
     ids.push_back(0x41);
     applyEngineOrderRules(ids);

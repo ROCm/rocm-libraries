@@ -65,15 +65,6 @@ void expectEveryCaseDeclines(const std::vector<DeclineCase>& cases)
     }
 }
 
-/// Whether the catalog ships GQA group @p ratio, by the list graph_match reads.
-bool shipsGqaRatio(int64_t ratio)
-{
-    return std::find(GFX942_UNIFIED_2D_SHIPPED_RATIOS.begin(),
-                     GFX942_UNIFIED_2D_SHIPPED_RATIOS.end(),
-                     ratio)
-           != GFX942_UNIFIED_2D_SHIPPED_RATIOS.end();
-}
-
 /// The cause key of the decline graph_match logs at INFO for @p spec ("<engine> declined the
 /// graph [<cause>]: ..."), or empty when it logged none.
 std::string loggedDeclineCause(const GraphSpec& spec)
@@ -123,13 +114,14 @@ TEST(TestGfx942AttentionUnified2DMatchers, AcceptsBottomRightCausalAtBothDataTyp
     }
 }
 
-/// Both head sizes, and every group size the catalog ships (1, 2, 4, 8 and 16) on a spread of
-/// head pairs. graph_match declines any other group by name (below).
-TEST(TestGfx942AttentionUnified2DMatchers, AcceptsBothHeadSizesAndEveryGroupTheCatalogShips)
+/// Both head sizes, and every group size the kernel runs (1 to 16, `supports_tiled_2d`) on a
+/// spread of head pairs: graph_match judges the group by the kernel, not by a list of the
+/// groups one catalog holds (kernel_match compares the group exactly).
+TEST(TestGfx942AttentionUnified2DMatchers, AcceptsBothHeadSizesAndEveryGroupTheKernelRuns)
 {
     for(const int64_t headSize : {64, 128})
     {
-        for(const int64_t ratio : GFX942_UNIFIED_2D_SHIPPED_RATIOS)
+        for(int64_t ratio = 1; ratio <= GFX942_UNIFIED_2D_MAX_QUERIES_PER_KV; ++ratio)
         {
             for(const int64_t hkv : {1, 4, 8})
             {
@@ -157,15 +149,15 @@ TEST(TestGfx942AttentionUnified2DMatchers, AcceptsAQueryAsLongAsOrShorterThanThe
     EXPECT_TRUE(graphMatches(shorter));
 }
 
-/// Decode (seqlen_q 1) is the split-KV Unified3d engine's at every GQA ratio its catalog
-/// ships (1, 2, 4, 8, 16), and named so in the decline.
-TEST(TestGfx942AttentionUnified2DMatchers, LeavesDecodeToTheSplitKvEngineAtTheRatiosItShips)
+/// Decode (seqlen_q 1) is the split-KV Unified3d engine's at every GQA group it serves (1 to
+/// 16, a group of 3 among them: Llama 3.2 3B's 24 over 8), and named so in the decline.
+TEST(TestGfx942AttentionUnified2DMatchers, LeavesDecodeToTheSplitKvEngineAtTheRatiosItServes)
 {
     GraphSpec decode;
     decode.seqLenQ = 1;
     decode.seqLenKv = 4096;
-    for(const auto& [hq, hkv] :
-        std::vector<std::pair<int64_t, int64_t>>{{8, 8}, {8, 4}, {8, 2}, {64, 8}, {16, 1}})
+    for(const auto& [hq, hkv] : std::vector<std::pair<int64_t, int64_t>>{
+            {8, 8}, {8, 4}, {8, 2}, {64, 8}, {16, 1}, {24, 8}, {28, 4}})
     {
         decode.numQueryHeads = hq;
         decode.numKvHeads = hkv;
@@ -174,33 +166,37 @@ TEST(TestGfx942AttentionUnified2DMatchers, LeavesDecodeToTheSplitKvEngineAtTheRa
     }
 }
 
-/// A group the catalog ships no kernel for is declined by name rather than left to empty the
-/// catalog at kernel_match: at prefill and at decode alike, since the split-KV engine ships no
-/// such group either.
-TEST(TestGfx942AttentionUnified2DMatchers, DeclinesAGroupTheCatalogDoesNotShipByName)
+/// A GQA group of 3 (Llama 3.2 3B: 24 query heads over 8) is one the kernel runs, so prefill
+/// at it binds. The positive control of the decline below.
+TEST(TestGfx942AttentionUnified2DMatchers, AcceptsAGroupOfThreeAtPrefill)
 {
-    int64_t checked = 0;
-    for(int64_t ratio = 1; ratio <= GFX942_UNIFIED_2D_MAX_QUERIES_PER_KV; ++ratio)
+    GraphSpec spec;
+    spec.numQueryHeads = 24;
+    spec.numKvHeads = 8;
+    spec.seqLenQ = 96;
+    EXPECT_TRUE(graphMatches(spec));
+    EXPECT_EQ(loggedDeclineCause(spec), "");
+}
+
+/// A group past the kernel's widest (17) or a pair that is no whole group is declined by name,
+/// at prefill and at decode alike: the kernel derives its group by integer division, so a
+/// non-dividing pair silently drops heads.
+TEST(TestGfx942AttentionUnified2DMatchers, DeclinesAGroupPastSixteenOrAPairThatIsNoGroupByName)
+{
+    for(const auto& [hq, hkv] :
+        std::vector<std::pair<int64_t, int64_t>>{{17, 1}, {68, 4}, {12, 8}, {9, 2}})
     {
-        if(shipsGqaRatio(ratio))
-        {
-            continue;
-        }
-        ++checked;
         for(const int64_t seqLenQ : {1, 96})
         {
             GraphSpec spec;
-            spec.numKvHeads = 4;
-            spec.numQueryHeads = ratio * spec.numKvHeads;
+            spec.numQueryHeads = hq;
+            spec.numKvHeads = hkv;
             spec.seqLenQ = seqLenQ;
-            EXPECT_FALSE(graphMatches(spec)) << "group " << ratio << ", Sq " << seqLenQ;
-            EXPECT_EQ(loggedDeclineCause(spec), "gqa") << "group " << ratio << ", Sq " << seqLenQ;
+            EXPECT_FALSE(graphMatches(spec)) << "Hq " << hq << " Hkv " << hkv << ", Sq " << seqLenQ;
+            EXPECT_EQ(loggedDeclineCause(spec), "gqa")
+                << "Hq " << hq << " Hkv " << hkv << ", Sq " << seqLenQ;
         }
     }
-    // Every group up to the widest, less the shipped ones.
-    EXPECT_EQ(checked,
-              GFX942_UNIFIED_2D_MAX_QUERIES_PER_KV
-                  - static_cast<int64_t>(GFX942_UNIFIED_2D_SHIPPED_RATIOS.size()));
 }
 
 // =============================================================================
@@ -634,9 +630,7 @@ TEST(TestGfx942AttentionUnified2DMatchers, KernelMatchDeclinesACandidateBuiltFor
 }
 
 /// The kernel reads the head counts as kernargs and bakes only their ratio: one ratio-4
-/// candidate serves every head pair of ratio 4, and none of another. Every pair is of a ratio
-/// the catalog ships (1, 2, 4, 8, 16): graph_match declines any other, so a pair of one would
-/// never reach kernel_match.
+/// candidate serves every head pair of ratio 4, and none of another.
 TEST(TestGfx942AttentionUnified2DMatchers, KernelMatchServesEveryHeadPairOfItsRatio)
 {
     for(const auto& [hq, hkv] :
@@ -655,6 +649,15 @@ TEST(TestGfx942AttentionUnified2DMatchers, KernelMatchServesEveryHeadPairOfItsRa
         spec.numKvHeads = hkv;
         EXPECT_FALSE(matchesKernel(spec, KernelSpec{})) << "Hq " << hq << " Hkv " << hkv;
     }
+    // A group of 3 (Llama 3.2 3B, 24 over 8): its ratio-3 candidate serves it, a ratio-4 one
+    // does not.
+    GraphSpec groupOfThree;
+    groupOfThree.numQueryHeads = 24;
+    groupOfThree.numKvHeads = 8;
+    KernelSpec ratioThree;
+    ratioThree.numQueriesPerKv = 3;
+    EXPECT_TRUE(matchesKernel(groupOfThree, ratioThree));
+    EXPECT_FALSE(matchesKernel(groupOfThree, KernelSpec{}));
 }
 
 /// A block of 64 divides Skv 256 and one of 64 does not divide 272: the cache is whole blocks

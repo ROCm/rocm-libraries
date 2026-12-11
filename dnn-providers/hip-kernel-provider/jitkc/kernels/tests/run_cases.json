@@ -1,0 +1,9 @@
+[
+ {"what": "rowwise: rmsnorm bf16, fused per-col scale + relu", "desc": "../norm/rmsnorm/rmsnorm.jitkcd.json",
+  "args": ["--knobs", "{\"dtype\":\"bf16\",\"vec\":8}", "--problem", "{\"rows\": 33, \"cols\": 1032}", "--fusion",
+           "{\"schema\":\"jitkc.fusion/v0\",\"params\":[{\"name\":\"s\",\"type\":\"ptr<f32,global>\"}],\"hooks\":{\"y\":[{\"op\":\"mul\",\"rhs\":{\"param\":\"s\",\"index\":[\"col\"]}},{\"op\":\"relu\"}]}}"]},
+ {"what": "conv: conv2d_fwd_nhwc f32 stride 2", "desc": "../conv/direct/conv2d_fwd_nhwc.jitkcd.json",
+  "args": ["--knobs", "{\"dtype\":\"f32\",\"stride\":2,\"vec\":1}"]},
+ {"what": "conv: conv_fwd_group_wmma f16 G = 16", "desc": "../conv/grouped/conv_fwd_group_wmma.jitkcd.json", "wmma_layout": ["gfx11", "gfx12"],
+  "args": ["--problem", "{\"C\": 128, \"G\": 16}"]}
+]

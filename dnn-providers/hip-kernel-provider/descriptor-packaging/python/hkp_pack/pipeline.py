@@ -7,7 +7,7 @@ from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import agreement, provenance_sidecar, sources, toolchain
+from . import agreement, jitkc_bundle, provenance_sidecar, sources, toolchain
 from .hip_compile import (
     compile_hip_variant,
     hip_source_relpath,
@@ -33,6 +33,7 @@ from .errors import HkpPackError
 from .generic_targets import GenericTargets, is_generic_shaped
 from .kernel_signature import kernel_signature
 from .kpack_resolver import load_kpack
+from .source_tree import SourceTree
 
 # The archive group every root packs under unless it names its own. One archive ships per
 # (group, arch), and the filename carries both, so two roots staged into one descriptor
@@ -43,7 +44,7 @@ GROUP_NAME = "hip_kernel_provider"
 
 # The kernel_source kinds the packer ships as authored. No producer runs for
 # them, so they contribute no code object and no archive entry.
-_PASSTHROUGH_KINDS = frozenset({"embedded_source"})
+_PASSTHROUGH_KINDS = frozenset(provenance_sidecar.PASSTHROUGH_SOURCE_KEYS)
 
 # The kernel_source kinds an authored `sources` entry may have.
 _AUTHORED_SOURCE_KINDS = frozenset({"rocke", "hip", "hsaco"})
@@ -122,7 +123,8 @@ class PassthroughUKD:
     """A UKD the packer emits without running a producer.
 
     `embedded_source` names a key into a table that the consuming binary
-    compiles in. The packer builds no code object for it, so the authored
+    compiles in, and `jitkc` names a jitkc descriptor the provider compiles from
+    at run time. The packer builds no code object for either, so the authored
     document is what ships, with `arch` narrowed to the shard. `rel_dir` is the
     descriptor's position under the source root, which provenance records: for
     an inline UKD it is the directory of the KDP that holds it, and for a
@@ -367,7 +369,7 @@ def _resolve_hsaco_source(ks, where, source_root, rel_dir, variant_co, variant_s
     the variant's code object. One file serving several symbols keys once.
     """
     path = resolve_hsaco_file(source_root, rel_dir, ks["file"], where)
-    rel_file = hsaco_file_identity(Path(source_root).resolve(), path)
+    rel_file = hsaco_file_identity(source_root, path)
     vk = hsaco_variant_key(rel_file)
     if vk not in variant_co:
         variant_co[vk] = path
@@ -798,17 +800,18 @@ def _write_packed_at(base, rel_dir, name, doc):
 class _VariantJob:
     """One distinct variant the prewarm compiles, as a picklable record.
 
-    Every field is a str or a plain dict so the record crosses a process
-    boundary without a custom reducer. `hip_compiler` and `arch` travel by value
-    rather than through an environment variable or a module global, so the
-    worker is a pure function of its argument.
+    Every field is a str, a plain dict or the frozen SourceTree of the pack, so
+    the record crosses a process boundary without a custom reducer.
+    `hip_compiler` and `arch` travel by value rather than through an environment
+    variable or a module global, so the worker is a pure function of its
+    argument.
     """
 
     vk: str
     kind: str
     ukd: dict
     rel_dir: str
-    source_root: str
+    source_root: object
     out_dir: str
     hip_compiler: str
     arch: str
@@ -1035,7 +1038,7 @@ def _prewarm_jobs(flat, source_root, arch, observation_requests=None):
                         kind=launch["kernel_source"]["kind"],
                         ukd=launch,
                         rel_dir=Path(rel_dir).as_posix(),
-                        source_root=str(source_root),
+                        source_root=SourceTree.of(source_root),
                         out_dir="",
                         hip_compiler="",
                         arch=arch,
@@ -1810,24 +1813,29 @@ def _rewrite_passthrough_ukd(passthrough, arch, source_label=None):
     """Rewrite a pass-through UKD into shipped form.
 
     One field may change: `arch` narrows to the shard. `kernel_source` ships as
-    authored, so the `source_file` the descriptor names is the key the consuming
-    binary's source table is keyed on.
+    authored: for `embedded_source` the `source_file` it names is the key the
+    consuming binary's source table is keyed on, and for `jitkc` the
+    `descriptor` it names resolves against the shipped descriptor's directory,
+    where pack_arch stages the bundle.
 
     The provenance block records the authored values for a person reading the
-    build output. `rewritten` names the fields whose emitted value differs from
-    the authored one. It holds nothing machine-specific and nothing
-    time-varying, so two runs over one source tree write the same bytes. Nothing
-    at runtime reads it. The caller moves it to the descriptor's provenance
-    sidecar, because `kernel_source` accepts only the keys the loader parses.
+    build output, the reference under the kind's own key
+    (provenance_sidecar.PASSTHROUGH_SOURCE_KEYS). `rewritten` names the fields
+    whose emitted value differs from the authored one. It holds nothing
+    machine-specific and nothing time-varying, so two runs over one source tree
+    write the same bytes. Nothing at runtime reads it. The caller moves it to the
+    descriptor's provenance sidecar, because `kernel_source` accepts only the
+    keys the loader parses.
     """
     authored = passthrough.doc
     rel_dir = Path(passthrough.rel_dir).as_posix()
     kernel_source = authored["kernel_source"]
-    source_file = kernel_source["source_file"]
+    source_key = provenance_sidecar.PASSTHROUGH_SOURCE_KEYS[kernel_source["kind"]]
+    source_ref = kernel_source[source_key]
     if not source_label:
         raise HkpPackError(
             "source_label is required for pass-through descriptor "
-            f"'{rel_dir}/{source_file}': pass --source-label (or source_label=) "
+            f"'{rel_dir}/{source_ref}': pass --source-label (or source_label=) "
             "naming the build rule that packs this root."
         )
     authored_arch = list(authored.get("arch") or [])
@@ -1846,7 +1854,7 @@ def _rewrite_passthrough_ukd(passthrough, arch, source_label=None):
     provenance.update(
         {
             "rel_dir": rel_dir,
-            "source_file": source_file,
+            source_key: source_ref,
             "authored_arch": authored_arch,
             "rewritten": rewritten,
         }
@@ -2173,6 +2181,8 @@ def pack_arch(
         out_doc = _rewrite_passthrough_ukd(ukd, arch, source_label)
         _write_packed_at(out_arch_dir, ukd.rel_dir, ukd.filename, out_doc)
 
+    _stage_jitkc_bundles(flat, inter, out_arch_dir)
+
     prune_result = prune(flat, arch)
     surviving_generics = [
         generic
@@ -2198,6 +2208,54 @@ def pack_arch(
         )
 
     return ArchResult(arch=arch, out_dir=out_arch_dir, kpack_path=kpack_path)
+
+
+def _stage_jitkc_bundles(flat, inter, out_arch_dir):
+    """Copy the jitkc bundle of every shipped UKD that references one into the shard.
+
+    A UKD references a bundle through a `jitkc` kernel_source or a non-empty
+    `jitkc_descriptor` metadata field (jitkc_bundle.descriptor_refs). Only the
+    UKDs this shard ships count, so a bundle ships exactly where a descriptor
+    names it. Files land at their authored paths beside the referencing
+    descriptor; two UKDs naming one bundle write it once.
+    """
+
+    def _doc(entry):
+        if isinstance(entry, PassthroughUKD):
+            return entry.doc
+        return {"id": entry.id, "metadata": entry.metadata}
+
+    referencing = [
+        (kdp.rel_dir, entry, f"UKD '{_doc(entry).get('id')}' in {kdp.filename}")
+        for kdp in inter.kdps
+        for entry in kdp.entries
+        if not isinstance(entry, str)
+    ]
+    referencing += [
+        (ukd.rel_dir, ukd, f"standalone UKD {ukd.filename}")
+        for ukd in (
+            *inter.standalone_ukds.values(),
+            *inter.passthrough_standalone_ukds.values(),
+        )
+    ]
+    staged = {}
+    for rel_dir, entry, where in referencing:
+        for bundle_file in flat.jitkc_bundle_files(rel_dir, _doc(entry), where):
+            dest = (Path(bundle_file.rel_dir) / bundle_file.name).as_posix()
+            if dest in staged:
+                if staged[dest] != bundle_file.source:
+                    raise HkpPackError(
+                        f"{where}: jitkc bundle file '{dest}' is staged from both "
+                        f"{staged[dest]} and {bundle_file.source}"
+                    )
+                continue
+            staged[dest] = bundle_file.source
+            _write_bytes_at(
+                out_arch_dir,
+                bundle_file.rel_dir,
+                bundle_file.name,
+                bundle_file.source.read_bytes(),
+            )
 
 
 def _merge_generic_into_member(generic_dir, member_dir, staging_dir):
@@ -2274,6 +2332,7 @@ def run_pipeline(
     exclude_folders=(),
     disabled_kinds=(),
     require_dvc=False,
+    extra_roots=(),
     log=print,
     hip_path=None,
     device_lib_path=None,
@@ -2304,7 +2363,12 @@ def run_pipeline(
 
     `require_dvc` makes a model file that is absent but tracked by a DVC pointer an
     error; otherwise its UHD is left out with a warning (load_flat_input).
+
+    `extra_roots` mounts trees outside the source root, `{folder: directory}` or
+    `(folder, directory)` pairs: each packs as if it were copied to
+    `<source_root>/<folder>` (source_tree.SourceTree).
     """
+    source_root = SourceTree.mount(source_root, extra_roots)
     out_root = Path(out_root)
     results = {}
     if not arches:

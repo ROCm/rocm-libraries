@@ -1,0 +1,159 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+kernel: lang
+language: jkl
+code:
+  local tid = jitkc.thread_id(0)
+  local c = knob.case
+  if c == "ok" then
+    local A = jitkc.lds("f32", 64)
+    local B = jitkc.lds("f32", 32, {name = "named"})
+    local f = jitkc.func{name = "sq", params = {"f32"}, results = {"f32"}, body = function(x) return x * x end}
+    A[tid] = f(tid:cast("f32"))
+    B[tid % 32] = 1.0
+    jitkc.barrier()
+    local s = jitkc.schedule({{"valu", 2}, {"ds_read", 1}}, function() return A[(tid + 1) % 64] + B[tid % 32] end)
+    local t = jitkc.schedule({{"valu", 1}}, function() return s * 2.0 end)
+    jitkc.note("layout", {rows = 4, lanes = {0, 1, 2, 3}})
+    out[tid] = t + jitkc.num_groups(0):cast("f32")
+  elseif c == "lds_dup" then
+    jitkc.lds("f32", 4, {name = "x"}); jitkc.lds("f32", 4, {name = "x"})
+  elseif c == "func_kernel_value" then
+    local f = jitkc.func{name = "g", params = {"i32"}, results = {"i32"}, body = function(x) return x + n end}
+    out[tid] = f(tid):cast("f32")
+  elseif c == "func_ret" then
+    jitkc.func{name = "g", params = {}, body = function() jitkc.ret() end}
+  elseif c == "func_hook" then
+    jitkc.func{name = "g", params = {"f32"}, results = {"f32"}, body = function(x) return jitkc.epilogue("o", x, {i = 0}) end}
+  elseif c == "func_inline" then
+    local f = jitkc.func{name = "sq", params = {"f32"}, results = {"f32"}, inline = true, body = function(x) return x * x end}
+    out[tid] = f(tid:cast("f32"))
+  elseif c == "sched_loop" then
+    jitkc.schedule({{"valu", 1}}, function() jitkc.for_(0, n, 1, function(i) out[i] = 0.0 end) end)
+  elseif c == "note_dup" then
+    jitkc.note("k", 1); jitkc.note("k", 2)
+  elseif c == "note_bad" then
+    jitkc.note("k", "{not json")
+  elseif c == "lds_moved_a" or c == "lds_moved_b" then
+    -- the same program with the allocation before / after unrelated code: the same code object
+    if c == "lds_moved_b" then local _ = jitkc.const("i32", 7) + tid end
+    local A = jitkc.lds("f32", 64)
+    local B = jitkc.lds("f32", 64)
+    A[tid] = tid:cast("f32"); B[tid] = 2.0
+    jitkc.barrier()
+    out[tid] = A[63 - tid] + B[(tid + 1) % 64]
+  elseif c == "uniform" then
+    local e = jitkc.uniform(idx[tid])
+    out[tid] = e:cast("f32")
+  elseif c == "range" then
+    local e = idx:load(tid, "i32", {range = {0, 15}})
+    out[tid] = (e % 16):cast("f32")
+  elseif c == "hooks" then
+    local h = jitkc.hooks()
+    assert(#h == 1 and h.o == h[1] and h.o.kind == "epilogue" and h.o.coords[1] == "i", "hooks table")
+    local v, contrib = jitkc.epilogue("o", tid:cast("f32"), {i = tid})
+    assert(type(contrib) == "table" and #contrib == 0)
+    out[tid] = jitkc.const("f32", h.o.requested and 1.0 or 0.0) + v
+  elseif c == "std_import" then
+    local v = jitkc.import("std")
+    v.pin(1)
+    out[tid] = jitkc.const("f32", v.MAJOR)
+  elseif c == "alias_inline" or c == "alias_noinline" then
+    -- alias scopes inside a device function called three times: inlined, every copy uses the
+    -- kernel's scope nodes (no per-call-site clones)
+    local A = jitkc.lds("f32", 256)
+    local dom = jitkc.alias_domain("tiles")
+    local sa, sb = jitkc.alias_scope(dom, "A"), jitkc.alias_scope(dom, "B")
+    local f = jitkc.func{name = "mv", params = {"i32"}, results = {"f32"}, inline = c == "alias_inline", body = function(i)
+      jitkc.alias({scope = {sa}, noalias = {sb}}, function() A[i] = 1.0 end)
+      return jitkc.alias({scope = {sb}, noalias = {sa}}, function() return A[128 + i] end)
+    end}
+    out[tid] = f(tid) + f(tid + 32) + f(tid + 64)
+  elseif c == "fma2" then
+    -- std.math.fma2: two f32 accumulators updated with one packed fma (a scalar operand used in both lanes)
+    local M = jitkc.import("std.math")
+    local a = idx[tid]:cast("f32")
+    local w = jitkc.vec(idx[tid + 64]:cast("f32"), idx[tid + 128]:cast("f32"))
+    local acc = M.fma2(a, w, jitkc.vec(out[tid], out[tid + 64]))
+    out[tid] = acc:extract(0)
+    out[tid + 64] = acc:extract(1)
+  elseif c == "lds_shift4" or c == "lds_shift8" then
+    -- std.lds.read_shifted: a 2-dword 16-bit window at an odd element; the read width follows the alignment
+    local lds = jitkc.import("std.lds")
+    local L = jitkc.lds("f16", 1024)
+    L[tid] = tid:cast("f16")
+    jitkc.barrier("lds")
+    local w = lds.read_shifted(L, idx[tid] & 127, 2, 2, c == "lds_shift8" and 8 or 4)
+    out[tid] = w:extract(0):bitcast("f32")
+    out[tid + 64] = w:extract(1):bitcast("f32")
+  elseif c == "kernarg_late" then
+    -- n is used first and out / idx only behind a branch: every kernarg load still issues in the entry
+    -- block, ahead of one wait
+    jitkc.if_(tid:lt(n), function() out[idx[tid]] = 1.0 end)
+  elseif c == "nocontract" then
+    -- a * a + 1 inside a nocontract scope rounds twice; a * 3 + 2 outside it may fuse (the default)
+    local a = idx[tid]:cast("f32")
+    local strict = jitkc.fast_math("nocontract", function() return a * a + 1.0 end)
+    out[tid] = strict * (a * 3.0 + 2.0)
+  elseif c == "view_full" or c == "view_window" then
+    -- std.view: a column of 8 elements at a runtime stride, stored through the whole view (i64 offsets per
+    -- element) or through a window (base formed once, i32 nsw offsets)
+    local view = jitkc.import("std.view")
+    local V = view.new{ptr = out, dims = {n, n, n}, strides = {n * n, n, 1}}
+    local a, r, q = idx[0], tid / 8, tid % 8
+    local T = c == "view_window" and V:window({a, r, q}, {8, 1, 1}) or nil
+    for j = 0, 7 do
+      local v = (tid + j):cast("f32")
+      if T then T:store({j, 0, 0}, v) else V:store({a + j, r, q}, v) end
+    end
+  elseif c == "nsw_flags" then
+    -- the default nsw: i32 add / sub / mul / neg and a for_ step carry it; shl does not; a wrap scope removes
+    -- it; a nuw scope gives nuw without nsw
+    local x = idx[tid]
+    local a = x + 7
+    local m = x * 5
+    local g = -x
+    local s = x << 3
+    local w = jitkc.ir_flags("wrap", function() return x * 1103515245 end)
+    local u = jitkc.ir_flags("nuw", function() return x + 9 end)
+    jitkc.for_(0, n, 1, function(i) out[i] = 0.0 end)
+    out[tid] = (a ~ m ~ g ~ s ~ w ~ u):cast("f32")
+  elseif c == "nsw_offset" or c == "nsw_offset_wrap" then
+    -- p[base + lane + const] with a runtime i32 base: under the default nsw the constant reaches the store's
+    -- immediate offset (one address, four stores); in a wrap scope every store sign-extends its own i32 sum
+    local body = function()
+      local b = idx[0]
+      for j = 0, 3 do out[b + tid + j * 64] = 1.0 end
+    end
+    if c == "nsw_offset_wrap" then jitkc.ir_flags("wrap", body) else body() end
+  elseif c == "wrap_nsw" then
+    jitkc.ir_flags("wrap,nsw", function() out[tid] = 0.0 end)
+  elseif c == "unroll_default" or c == "unroll_never" or c == "unroll_4" or c == "unroll_full" then
+    -- jitkc.for_'s unroll option on a 16-trip store loop (one store an iteration; the opaque value keeps the
+    -- loop vectorizer out, so the ISA shows the unroll alone), and on a 96-trip one LLVM unrolls only in part
+    local opts = ({unroll_never = {unroll = 1}, unroll_4 = {unroll = 4}, unroll_full = {unroll = "full"}})[c]
+    jitkc.for_(0, 16, 1, function(i) out[i * 64 + tid] = jitkc.opaque(i):cast("f32") end, opts)
+    jitkc.for_(0, 96, 1, function(i) out[i * 64 + tid + 1024] = out[i * 64 + tid + 8192] * 3.0 end,
+               c == "unroll_full" and {unroll = "full"} or nil)
+  elseif c == "unroll_carried" then
+    -- the option after an iter_args body, false for "never", and a count on a runtime trip count
+    local s = jitkc.for_(0, 8, 1, {jitkc.const("f32", 0.0)}, function(i, s) return s + out[i * 64 + tid] end,
+                         {unroll = false})
+    jitkc.for_(0, n, 1, function(i) out[i * 64 + tid] = s end, {unroll = 2})
+  elseif c == "unroll_zero" then
+    jitkc.for_(0, n, 1, function(i) out[i] = 0.0 end, {unroll = 0})
+  elseif c == "unroll_bad_key" then
+    jitkc.for_(0, n, 1, function(i) out[i] = 0.0 end, {unrol = 2})
+  elseif c == "unroll_bad_value" then
+    jitkc.for_(0, n, 1, function(i) out[i] = 0.0 end, {unroll = "always"})
+  elseif c == "opcap" then
+    -- a runaway jkl unroll: 2 ops per step (the constants are interned), 300k ops in all
+    local x = tid
+    for _ = 1, 150000 do x = x * 3 + 1 end
+    out[tid] = x:cast("f32")
+  elseif c == "floats" then
+    -- float constants in BIR text: decimal (%.6g) and, with --locations, exact (%a); inf and nan of both signs
+    local v = tid:cast("f32") * 0.1 + 1e-7 - 2.5 + jitkc.const("f32", 2^-149)
+    out[tid] = v + jitkc.const("f32", math.huge) + jitkc.const("f32", 0/0) + jitkc.const("f32", -(0/0))
+  end

@@ -112,6 +112,15 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
             )
         endif()
     endwhile()
+    # The non-blocking launch suite covers all four unified attention engines, each case on
+    # its own arch. It is always compiled, and each case skips at run time when the loaded
+    # provider does not serve its engine, so the suite reports skipped rather than vanishing
+    # in a build that packs none of them.
+    if(HIPDNN_ENABLE_SDPA)
+        target_sources(hip_kernel_provider_integration_tests PRIVATE
+            kernel_ingestor_engine/IntegrationGpuUnifiedAttentionNonBlockingLaunch.cpp
+        )
+    endif()
     # The HIP MLOps runtime suites, each a source and the comma-separated engines it runs on,
     # on the same rule as the knob suites above: compiled whenever the product root offers
     # every one of them, so a build whose root ships no HipMlops bundle (the superbuild CI's

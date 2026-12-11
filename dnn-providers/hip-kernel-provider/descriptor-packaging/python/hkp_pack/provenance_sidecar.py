@@ -126,6 +126,46 @@ def _kind(ukd: dict):
     return None
 
 
+#: The key under which a pass-through UKD's provenance records the file its
+#: kernel_source names, per kind: the value of `kernel_source[key]` as authored.
+PASSTHROUGH_SOURCE_KEYS = {"embedded_source": "source_file", "jitkc": "descriptor"}
+
+
+def check_passthrough_provenance(ukd: dict, provenance: dict, where: str) -> None:
+    """Refuse provenance that names the wrong file for a pass-through UKD.
+
+    A jitkc UKD records `descriptor`: a relative path, free of '..', equal to its
+    `kernel_source.descriptor`. No pass-through UKD records another kind's key.
+    """
+    kind = _kind(ukd)
+    own = PASSTHROUGH_SOURCE_KEYS.get(kind)
+    for key in PASSTHROUGH_SOURCE_KEYS.values():
+        if key != own and key in provenance and own is not None:
+            raise HkpPackError(
+                f"{where}: the {kind} UKD {ukd.get('id')!r} records provenance "
+                f"'{key}', but a {kind} UKD records '{own}'"
+            )
+    if kind != "jitkc":
+        return
+    value = provenance.get(own)
+    if (
+        not isinstance(value, str)
+        or not value
+        or value.replace("\\", "/").startswith("/")
+        or ".." in value.replace("\\", "/").split("/")
+    ):
+        raise HkpPackError(
+            f"{where}: the jitkc UKD {ukd.get('id')!r} records provenance "
+            f"'descriptor' {value!r}; it must be a relative path without '..'"
+        )
+    authored = (ukd.get("kernel_source") or {}).get(own)
+    if value != authored:
+        raise HkpPackError(
+            f"{where}: the jitkc UKD {ukd.get('id')!r} records provenance "
+            f"'descriptor' {value!r}, but its kernel_source names {authored!r}"
+        )
+
+
 def ukd_sha256(ukd: dict) -> str:
     """The digest binding a sidecar entry to its UKD, `provenance` excluded.
 
@@ -174,6 +214,7 @@ def detach(descriptor_name: str, doc: dict) -> tuple[str, bytes]:
                 "provenance sidecar cannot key both"
             )
         provenance = ukd.pop("provenance", {})
+        check_passthrough_provenance(ukd, provenance, descriptor_name)
         entries[ident] = {"ukd_sha256": ukd_sha256(ukd), "provenance": provenance}
     sidecar = {"version": VERSION, "kdp_id": kdp_id, "entries": entries}
     return sidecar_name(descriptor_name), encode(sidecar)
@@ -280,6 +321,7 @@ def lookup(sidecar: dict, ukd: dict, where: str) -> dict:
             f"{entry['ukd_sha256']}, but the UKD digests to {expected}. "
             "The descriptor and its sidecar come from different packs."
         )
+    check_passthrough_provenance(ukd, entry["provenance"], where)
     return entry["provenance"]
 
 

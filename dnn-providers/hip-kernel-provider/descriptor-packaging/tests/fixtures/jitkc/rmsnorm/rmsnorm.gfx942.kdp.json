@@ -1,0 +1,44 @@
+{
+  "version": "1.0",
+  "id": "b3fe3835-5441-5ff5-aa73-de8f8224a122",
+  "name": "jitkc:rmsnorm (gfx942)",
+  "matchers": ["73a056bf-4845-5ef6-b577-035c88f2c1ce"],
+  "engine": "77697742-009e-59a2-9b43-45b5b48dab94",
+  "dispatch": "e330ea14-bb7b-54cb-bdee-ba321a274bad",
+  "arch": ["gfx942"],
+  "kernelDescriptors": [
+    {
+      "version": "1.0",
+      "id": "9eef302c-3931-5dbb-ac86-9e7dd34ca4ae",
+      "name": "rmsnorm.dtype=f16_block=256",
+      "arch": ["gfx942"],
+      "kernel_source": {
+        "kind": "hsaco",
+        "file": "rmsnorm-0123456789abcdef0123456789abcdef.co",
+        "symbol": "HsacoFixtureAdd"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block": 256,
+        "jitkc_artifact": "{\"key\":\"0123456789abcdef0123456789abcdef\",\"knobs\":{\"block\":256,\"dtype\":\"f16\"},\"schema\":\"jitkc.artifact/v0\",\"symbol\":\"HsacoFixtureAdd\",\"target\":\"gfx942\"}",
+        "jitkc_descriptor": "rmsnorm.jitkcd.json"
+      },
+      "priority": 0
+    }
+  ],
+  "provenance": {
+    "specialization_contract": {
+      "schema_version": 1,
+      "consumers": [
+        {
+          "engine_id": "77697742-009e-59a2-9b43-45b5b48dab94",
+          "kmd_id": "0bab4d73-5c9d-593e-bf57-3cfbdd37de6d",
+          "metadata_fields": [],
+          "matcher_only_fields": ["dtype", "block", "jitkc_artifact", "jitkc_descriptor"],
+          "bindings": {},
+          "vocabulary": {}
+        }
+      ]
+    }
+  }
+}

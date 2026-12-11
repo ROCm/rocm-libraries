@@ -1,0 +1,6 @@
+{"schema":"jitkc.descriptor/v0","name":"lds_probe","kernel":"lds_probe.jitkc",
+ "params":[{"name":"out","type":"ptr<f32,global>","writeonly":true},
+           {"name":"z","type":"i32","doc":"pass 0; hides the loop-invariance of the address from the compiler"}],
+ "knobs":[{"name":"stride","type":"int","values":[1,2,4,8,16,32,64,33],"default":1,"doc":"lane stride in dwords"},
+          {"name":"width","type":"int","values":[1,2,4],"default":1,"doc":"dwords per lane load"}],
+ "launch":{"workgroup":[256],"grid":[160]}}

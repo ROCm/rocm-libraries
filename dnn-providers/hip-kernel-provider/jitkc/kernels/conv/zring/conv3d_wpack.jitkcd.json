@@ -1,0 +1,23 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "conv3d_wpack",
+  "std": "1",
+  "kernel": "conv3d_wpack.jitkc",
+  "doc": "Filter pre-pack for conv3d_fwd_zring (channels-last filters w K,FZ,FY,FX,C = K, taps, C). flip = 0 (forward): the operand filter is w itself (K' = K output channels, C' = C input channels); flip = 1 (stride-1 data gradient run as a forward convolution of dY with padding f-1-pad): the operand filter is w'[c, t, k] = w[k, taps-1-t, c] (K' = C, C' = K; reversing the linear tap index flips the filter along every axis). cc = 0 writes the operand filter in the plain layout K', taps, C'; cc > 0 in the chunk-major layout C'/cc, taps, K', cc, which lets the forward kernel's weight loads use whole 128-byte lines (16 output channels x one cc-channel run). A pure copy: deterministic.",
+  "params": [
+    {"name": "w", "type": "ptr<${dtype},global>", "noalias": true, "readonly": true, "align": 16, "doc": "K, taps, C packed"},
+    {"name": "wp", "type": "ptr<${dtype},global>", "noalias": true, "writeonly": true, "align": 16, "doc": "the operand filter: K', taps, C' (cc = 0) or C'/cc, taps, K', cc"},
+    {"name": "K", "type": "i32", "facts": ["K >= 1"]},
+    {"name": "C", "type": "i32", "facts": ["C >= 1"]},
+    {"name": "taps", "type": "i32", "facts": ["taps >= 1"], "doc": "FZ * FY * FX"}
+  ],
+  "knobs": [
+    {"name": "dtype", "type": "enum", "values": ["bf16", "f16"], "default": "bf16", "role": "semantic"},
+    {"name": "flip", "type": "int", "values": [0, 1], "default": 1, "role": "semantic", "doc": "1: the data-gradient operand (flipped taps, K and C swapped)"},
+    {"name": "cc", "type": "int", "values": [0, 32, 64, 128], "default": 0, "role": "semantic", "doc": "channel chunk of the chunk-major layout (the forward kernel's cc); 0 = plain layout"},
+    {"name": "block", "type": "int", "values": [64, 128, 256], "default": 256}
+  ],
+  "constraints": ["block % target.wave_size == 0", "flip == 1 || cc > 0"],
+  "applicability": ["K % 8 == 0", "C % 8 == 0", "cc == 0 || (flip == 0 && C % cc == 0) || (flip == 1 && K % cc == 0)", "K * taps * C < 1073741824"],
+  "launch": {"workgroup": ["block"], "grid": ["ceil_div(K * taps * C / 8, block)"]}
+}

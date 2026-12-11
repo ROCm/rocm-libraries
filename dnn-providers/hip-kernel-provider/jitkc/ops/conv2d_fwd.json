@@ -1,0 +1,113 @@
+{
+ "schema": "jitkc.op/v0",
+ "name": "conv2d_fwd",
+ "doc": "2-D convolution forward, cross-correlation, groups G: x [N, C, H, W], w [K, C/G, R, S], y [N, K, P, Q] (logical axes; the default layouts are channels-last).",
+ "scalars": {
+  "N": "int",
+  "C": "int",
+  "H": "int",
+  "W": "int",
+  "K": "int",
+  "G": "int",
+  "R": "int",
+  "S": "int",
+  "pad_h": "int",
+  "pad_w": "int",
+  "stride_h": "int",
+  "stride_w": "int",
+  "dil_h": "int",
+  "dil_w": "int",
+  "P": "int",
+  "Q": "int"
+ },
+ "tensors": {
+  "x": {
+   "dims": [
+    "N",
+    "C",
+    "H",
+    "W"
+   ],
+   "layout": [
+    0,
+    2,
+    3,
+    1
+   ],
+   "io": "in"
+  },
+  "w": {
+   "dims": [
+    "K",
+    "C // G",
+    "R",
+    "S"
+   ],
+   "layout": [
+    0,
+    2,
+    3,
+    1
+   ],
+   "io": "in"
+  },
+  "y": {
+   "dims": [
+    "N",
+    "K",
+    "P",
+    "Q"
+   ],
+   "layout": [
+    0,
+    2,
+    3,
+    1
+   ],
+   "io": "out",
+   "class": "dot",
+   "reduction": "(C // G) * R * S"
+  }
+ },
+ "derive": {
+  "P": "(H + 2 * pad_h - dil_h * (R - 1) - 1) // stride_h + 1",
+  "Q": "(W + 2 * pad_w - dil_w * (S - 1) - 1) // stride_w + 1"
+ },
+ "flops": "2 * N * P * Q * K * (C // G) * R * S",
+ "smoke": [
+  {
+   "N": 2,
+   "C": 32,
+   "H": 28,
+   "W": 28,
+   "K": 64,
+   "G": 1,
+   "R": 3,
+   "S": 3,
+   "pad_h": 1,
+   "pad_w": 1,
+   "stride_h": 1,
+   "stride_w": 1,
+   "dil_h": 1,
+   "dil_w": 1
+  },
+  {
+   "N": 2,
+   "C": 64,
+   "H": 28,
+   "W": 28,
+   "K": 64,
+   "G": 64,
+   "R": 3,
+   "S": 3,
+   "pad_h": 1,
+   "pad_w": 1,
+   "stride_h": 1,
+   "stride_w": 1,
+   "dil_h": 1,
+   "dil_w": 1
+  }
+ ],
+ "reference": "refs.conv2d_fwd",
+ "torch_reference": "refs.conv2d_fwd_torch"
+}

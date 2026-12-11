@@ -9,7 +9,7 @@ Each entry also names the packed OUTPUT TYPE of the kind:
     kpack        the packer compiles/packs the UKD into the kpack archive and ships a
                  `kind: kpack` UKD (hip, rocke, hsaco)
     passthrough  the packer ships the UKD as authored; nothing enters the archive
-                 (embedded_source)
+                 (embedded_source, jitkc)
 A new kind whose output is one of these, with provenance checks that already exist by
 name, is one entry in KINDS plus one end-to-end test case. A kind needing a new
 provenance check adds it to hkp_probe_assert._PROVENANCE_CHECKS; a new output type adds
@@ -60,4 +60,5 @@ KINDS = {
     "hip": Kind(group_by=("source", "build"), provenance=()),
     "hsaco": Kind(group_by=(), provenance=()),
     "embedded_source": Kind(group_by=(), provenance=(), output="passthrough"),
+    "jitkc": Kind(group_by=(), provenance=(), output="passthrough"),
 }

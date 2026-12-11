@@ -1,0 +1,101 @@
+{
+ "kernel": "conv3d_fwd_zring",
+ "knobs": "descriptor defaults",
+ "schema": "jitkc.golden/v0",
+ "targets": {
+  "gfx11-generic": {
+   "unsupported": "compile/unsupported: constraint violated: target.has_mfma (knobs: {\"bn\":64,\"bpf\":0,\"cc\":32,\"dtype\":\"bf16\",\"fx\":3,\"fy\":3,\"fz\":3,\"lbuf\":2,\"probe\":0,\"tx\":16,\"ty\":16,\"waves_m\":2,\"waves_n\":4,\"wpack\":1}, target gfx11-generic)"
+  },
+  "gfx1151": {
+   "unsupported": "compile/unsupported: constraint violated: target.has_mfma (knobs: {\"bn\":64,\"bpf\":0,\"cc\":32,\"dtype\":\"bf16\",\"fx\":3,\"fy\":3,\"fz\":3,\"lbuf\":2,\"probe\":0,\"tx\":16,\"ty\":16,\"waves_m\":2,\"waves_n\":4,\"wpack\":1}, target gfx1151)"
+  },
+  "gfx942": {
+   "loops": [
+    {
+     "barrier": 1,
+     "branch": 1,
+     "buffer.load.b128": 30,
+     "instructions": 689,
+     "lds.load.b128": 72,
+     "lds.store.b128": 3,
+     "matrix": 432,
+     "s_waitcnt": 79,
+     "salu": 58,
+     "valu": 13
+    }
+   ],
+   "resources": {
+    "agpr": 0,
+    "lds_bytes": 42000,
+    "occupancy": 2,
+    "scratch_bytes": 0,
+    "sgpr": 98,
+    "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
+    "vgpr": 246,
+    "vgpr_spill": 0
+   },
+   "totals": {
+    "barrier": 5,
+    "branch": 69,
+    "buffer.load.b128": 90,
+    "buffer.store.b64": 16,
+    "instructions": 3546,
+    "lds.load.b128": 216,
+    "lds.store.b128": 12,
+    "matrix": 1152,
+    "s_waitcnt": 438,
+    "salu": 713,
+    "scalar_load": 5,
+    "valu": 830
+   }
+  },
+  "gfx950": {
+   "loops": [
+    {
+     "barrier": 1,
+     "branch": 1,
+     "buffer.load.b128": 30,
+     "instructions": 473,
+     "lds.load.b128": 72,
+     "lds.store.b128": 3,
+     "matrix": 216,
+     "s_waitcnt": 79,
+     "salu": 58,
+     "valu": 13
+    }
+   ],
+   "resources": {
+    "agpr": 0,
+    "lds_bytes": 43024,
+    "occupancy": 2,
+    "scratch_bytes": 0,
+    "sgpr": 96,
+    "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
+    "vgpr": 250,
+    "vgpr_spill": 0
+   },
+   "totals": {
+    "barrier": 5,
+    "branch": 69,
+    "buffer.load.b128": 94,
+    "buffer.store.b64": 16,
+    "instructions": 2626,
+    "lds.load.b128": 216,
+    "lds.store.b128": 12,
+    "matrix": 576,
+    "s_waitcnt": 441,
+    "salu": 682,
+    "scalar_load": 5,
+    "valu": 510
+   }
+  }
+ },
+ "toolchain": {
+  "llvm_revision": "424729dba653",
+  "sdk": "10.3.0a20261121"
+ }
+}

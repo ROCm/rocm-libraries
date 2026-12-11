@@ -1,0 +1,61 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+# jitkc CMake package: find_package(jitkc) from an installed jitkc.
+#
+# Imported targets:
+#   jitkc::jitkc     the C API library (include/jitkc/jitkc.h)
+#   jitkc::jitkc-worker     the compile worker (installed beside the library, where the library finds it)
+#   jitkc::jitkc_cli           the compiler command line
+#   jitkc::test_support   header-only test helpers for kernel tests (tests/common: test_util.h, error_budget.h)
+# Variables:
+#   JITKC_STD_DIR         the standard library's sources (the compiler uses the copy compiled into it)
+#   JITKC_TOOLS_DIR       the developer tools any kernel tree uses (jitkc-tools run, golden.py, check_determinism.py, ...)
+#   JITKC_ROOT            the directory those tools take as their <build> argument (this install prefix)
+#   JITKC_ROCM_PATH       the ROCm SDK jitkc was built against
+#   JITKC_TARGETS         every target jitkc compiles for (Jitkc.cmake)
+# Functions: jitkc_add_aot_catalog (Jitkc.cmake), jitkc_add_kernel_tests, jitkc_gpu_test, jitkc_linux_only_test
+# (JitkcTesting.cmake).
+include_guard(GLOBAL)
+get_filename_component(_jitkc_prefix "${CMAKE_CURRENT_LIST_DIR}/@JITKC_CONFIG_TO_PREFIX@" ABSOLUTE)
+
+set(JITKC_ROCM_PATH "@ROCM_PATH@")
+set(JITKC_STD_DIR "${_jitkc_prefix}/@CMAKE_INSTALL_DATADIR@/jitkc/std")
+set(JITKC_TOOLS_DIR "${_jitkc_prefix}/@CMAKE_INSTALL_DATADIR@/jitkc/tools")
+set(JITKC_ROOT "${_jitkc_prefix}")
+
+if(NOT TARGET jitkc::jitkc)
+  add_library(jitkc::jitkc SHARED IMPORTED)
+  set_target_properties(jitkc::jitkc PROPERTIES
+    INTERFACE_INCLUDE_DIRECTORIES "${_jitkc_prefix}/@CMAKE_INSTALL_INCLUDEDIR@")
+  if(WIN32)
+    set_target_properties(jitkc::jitkc PROPERTIES
+      IMPORTED_LOCATION "${_jitkc_prefix}/@CMAKE_INSTALL_BINDIR@/@JITKC_LIB_FILE@"
+      IMPORTED_IMPLIB "${_jitkc_prefix}/@CMAKE_INSTALL_LIBDIR@/@JITKC_IMPLIB_FILE@")
+    set(_jitkc_worker "${_jitkc_prefix}/@CMAKE_INSTALL_BINDIR@/jitkc-worker.exe")
+    set(_jitkc_cli "${_jitkc_prefix}/@CMAKE_INSTALL_BINDIR@/jitkc.exe")
+  else()
+    set_target_properties(jitkc::jitkc PROPERTIES
+      IMPORTED_LOCATION "${_jitkc_prefix}/@CMAKE_INSTALL_LIBDIR@/@JITKC_LIB_FILE@")
+    set(_jitkc_worker "${_jitkc_prefix}/@CMAKE_INSTALL_LIBDIR@/jitkc-worker")
+    set(_jitkc_cli "${_jitkc_prefix}/@CMAKE_INSTALL_BINDIR@/jitkc")
+  endif()
+  add_executable(jitkc::jitkc-worker IMPORTED)
+  set_target_properties(jitkc::jitkc-worker PROPERTIES IMPORTED_LOCATION "${_jitkc_worker}")
+  add_executable(jitkc::jitkc_cli IMPORTED)
+  set_target_properties(jitkc::jitkc_cli PROPERTIES IMPORTED_LOCATION "${_jitkc_cli}")
+
+  add_library(jitkc::test_support INTERFACE IMPORTED)
+  set(_jitkc_ts_inc "${_jitkc_prefix}/@CMAKE_INSTALL_INCLUDEDIR@/jitkc/testing")
+  if(NOT TARGET nlohmann_json::nlohmann_json)
+    find_package(nlohmann_json QUIET HINTS "${JITKC_ROCM_PATH}" "${JITKC_ROCM_PATH}/share/cmake/nlohmann_json")
+  endif()
+  if(TARGET nlohmann_json::nlohmann_json)
+    set_target_properties(jitkc::test_support PROPERTIES INTERFACE_LINK_LIBRARIES nlohmann_json::nlohmann_json)
+  else()
+    list(APPEND _jitkc_ts_inc "@JITKC_JSON_INCLUDE_DIR@")
+  endif()
+  set_target_properties(jitkc::test_support PROPERTIES INTERFACE_INCLUDE_DIRECTORIES "${_jitkc_ts_inc}")
+endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/Jitkc.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/JitkcTesting.cmake")

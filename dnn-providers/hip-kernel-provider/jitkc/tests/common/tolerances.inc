@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: MIT
+// GENERATED from kb/policy/tolerances.json by kb/tools/gen_tolerances.py. Do not edit.
+// {class, output dtype, accumulation, tolerance (relmax1), n_ref (0 = no scaling)}
+{.cls="elementwise", .dtype="f32", .acc="none", .tol=1e-06, .nRef=0},
+{.cls="elementwise", .dtype="f16", .acc="none", .tol=0.001, .nRef=0},
+{.cls="elementwise", .dtype="bf16", .acc="none", .tol=0.008, .nRef=0},
+{.cls="softmax", .dtype="f32", .acc="f32", .tol=1e-06, .nRef=0},
+{.cls="softmax", .dtype="f16", .acc="f32", .tol=0.002, .nRef=0},
+{.cls="softmax", .dtype="bf16", .acc="f32", .tol=0.01, .nRef=0},
+{.cls="norm", .dtype="f32", .acc="f32", .tol=1e-05, .nRef=16384},
+{.cls="norm", .dtype="f16", .acc="f32", .tol=0.004, .nRef=0},
+{.cls="norm", .dtype="bf16", .acc="f32", .tol=0.02, .nRef=0},
+{.cls="dot", .dtype="f32", .acc="f32", .tol=0.0001, .nRef=4608},
+{.cls="dot", .dtype="f16", .acc="f32", .tol=0.004, .nRef=4608},
+{.cls="dot", .dtype="bf16", .acc="f32", .tol=0.02, .nRef=4608},
+{.cls="attention", .dtype="f32", .acc="f32", .tol=2e-05, .nRef=0},
+{.cls="attention", .dtype="f16", .acc="f32", .tol=0.004, .nRef=0},
+{.cls="attention", .dtype="bf16", .acc="f32", .tol=0.025, .nRef=0},
+{.cls="lse", .dtype="f32", .acc="f32", .tol=0.001, .nRef=0},
+{.cls="attention_bwd", .dtype="f32", .acc="f32", .tol=0.0001, .nRef=0},
+{.cls="attention_bwd", .dtype="f16", .acc="f32", .tol=0.01, .nRef=0},
+{.cls="attention_bwd", .dtype="bf16", .acc="f32", .tol=0.04, .nRef=0},

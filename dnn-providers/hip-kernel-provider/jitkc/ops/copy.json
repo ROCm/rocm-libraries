@@ -1,0 +1,32 @@
+{
+ "schema": "jitkc.op/v0",
+ "name": "copy",
+ "doc": "y = x over an M x K matrix (with a fusion request: y = chain(x)).",
+ "scalars": {
+  "M": "int",
+  "K": "int"
+ },
+ "tensors": {
+  "x": {
+   "dims": [
+    "M",
+    "K"
+   ],
+   "io": "in"
+  },
+  "y": {
+   "dims": [
+    "M",
+    "K"
+   ],
+   "io": "out",
+   "class": "elementwise"
+  }
+ },
+ "smoke": {
+  "M": 1024,
+  "K": 1024
+ },
+ "reference": "refs.copy",
+ "torch_reference": "refs.copy_torch"
+}

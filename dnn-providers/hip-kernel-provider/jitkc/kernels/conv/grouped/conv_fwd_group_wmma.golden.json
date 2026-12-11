@@ -1,0 +1,97 @@
+{
+ "kernel": "conv_fwd_group_wmma",
+ "knobs": "descriptor defaults",
+ "schema": "jitkc.golden/v0",
+ "targets": {
+  "gfx11-generic": {
+   "loops": [
+    {
+     "branch": 1,
+     "buffer.load.b128": 24,
+     "instructions": 192,
+     "matrix": 8,
+     "s_waitcnt": 4,
+     "salu": 85,
+     "valu": 68
+    }
+   ],
+   "resources": {
+    "agpr": 0,
+    "lds_bytes": 10240,
+    "occupancy": 7,
+    "scratch_bytes": 0,
+    "sgpr": 49,
+    "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
+    "vgpr": 144,
+    "vgpr_spill": 0
+   },
+   "totals": {
+    "branch": 5,
+    "buffer.load.b128": 36,
+    "buffer.store.b128": 4,
+    "instructions": 676,
+    "lds.load.b128": 4,
+    "lds.store.b16": 16,
+    "lds.store.b16_d16_hi": 16,
+    "matrix": 12,
+    "s_waitcnt": 15,
+    "salu": 160,
+    "scalar_load": 5,
+    "valu": 394,
+    "vopd_pairs": 32
+   }
+  },
+  "gfx1151": {
+   "loops": [
+    {
+     "branch": 1,
+     "buffer.load.b128": 24,
+     "instructions": 192,
+     "matrix": 8,
+     "s_waitcnt": 4,
+     "salu": 85,
+     "valu": 68
+    }
+   ],
+   "resources": {
+    "agpr": 0,
+    "lds_bytes": 10240,
+    "occupancy": 10,
+    "scratch_bytes": 0,
+    "sgpr": 49,
+    "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
+    "vgpr": 144,
+    "vgpr_spill": 0
+   },
+   "totals": {
+    "branch": 5,
+    "buffer.load.b128": 36,
+    "buffer.store.b128": 4,
+    "instructions": 675,
+    "lds.load.b128": 4,
+    "lds.store.b16": 16,
+    "lds.store.b16_d16_hi": 16,
+    "matrix": 12,
+    "s_waitcnt": 13,
+    "salu": 178,
+    "scalar_load": 5,
+    "valu": 379,
+    "vopd_pairs": 33
+   }
+  },
+  "gfx942": {
+   "unsupported": "compile/unsupported: constraint violated: target.has_wmma (knobs: {\"bm\":128,\"bn\":64,\"cg\":8,\"dtype\":\"f16\",\"epi\":1,\"waves_m\":4,\"waves_n\":2}, target gfx942)"
+  },
+  "gfx950": {
+   "unsupported": "compile/unsupported: constraint violated: target.has_wmma (knobs: {\"bm\":128,\"bn\":64,\"cg\":8,\"dtype\":\"f16\",\"epi\":1,\"waves_m\":4,\"waves_n\":2}, target gfx950)"
+  }
+ },
+ "toolchain": {
+  "llvm_revision": "424729dba653",
+  "sdk": "10.3.0a20261121"
+ }
+}

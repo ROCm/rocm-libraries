@@ -29,6 +29,7 @@
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/packs/UnifiedAttentionGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/UnifiedAttentionGraphMatch.hpp"
+#include "engines/kernel_ingestor_engine/packs/UnifiedAttentionIdentityMetadata.hpp"
 
 /**
  * @file UnifiedAttention2DCommon.hpp
@@ -415,13 +416,15 @@ public:
                       UnifiedAttentionBinding binding,
                       SdpaShape problem,
                       UnifiedAttentionWorkspaceLayout layout,
-                      std::vector<unsigned char> workspaceImage,
+                      IngestorKernelCode identity,
+                      UnifiedAttentionIdentityFill identityFill,
                       int64_t slidingWindow)
         : _code(std::move(code))
         , _binding(binding)
         , _problem(problem)
         , _layout(layout)
-        , _workspaceImage(std::move(workspaceImage))
+        , _identity(std::move(identity))
+        , _identityFill(identityFill)
         , _slidingWindow(slidingWindow)
     {
     }
@@ -446,9 +449,15 @@ public:
         return _layout;
     }
 
-    const std::vector<unsigned char>& workspaceImage() const
+    /// The kernel that writes the identity paged-KV metadata, and what it writes.
+    const IngestorKernelCode& identity() const
     {
-        return _workspaceImage;
+        return _identity;
+    }
+
+    const UnifiedAttentionIdentityFill& identityFill() const
+    {
+        return _identityFill;
     }
 
     /// The variant's window, which the kernel reads as a kernarg.
@@ -462,7 +471,8 @@ private:
     UnifiedAttentionBinding _binding;
     SdpaShape _problem;
     UnifiedAttentionWorkspaceLayout _layout;
-    std::vector<unsigned char> _workspaceImage;
+    IngestorKernelCode _identity;
+    UnifiedAttentionIdentityFill _identityFill;
     int64_t _slidingWindow = 0;
 };
 
@@ -563,11 +573,11 @@ public:
         }
         const auto layout = requireLayout(candidate.blockSize, problem, kernel, _arch.graph.label);
 
-        // The host-side metadata is built before the code object is loaded, so a graph the
-        // tables cannot describe is refused by name without touching an archive.
-        auto image = unifiedAttentionWorkspaceImage(
+        // The metadata's scalars are checked before the code object is loaded, so a graph
+        // the tables cannot describe is refused by name without touching an archive.
+        const auto identityFill = unifiedAttentionIdentityFill(
             problem.batch, problem.seqLenQ, problem.seqLenKv, candidate.blockSize);
-        if(!image.has_value() || image->size() != layout.totalBytes)
+        if(!identityFill.has_value())
         {
             refuse(_arch.graph.label,
                    "kernel '" + hipdnn_plugin_sdk::ingestor::toString(kernel.kernelId)
@@ -592,8 +602,15 @@ public:
         code.setBlockSize(geometry.blockX, 1, 1);
         code.setGridSize(geometry.gridX, geometry.gridY, geometry.gridZ);
 
-        return std::make_unique<PreparedUnified2D>(
-            std::move(code), binding, problem, layout, std::move(*image), candidate.slidingWindow);
+        auto identity = compileUnifiedAttentionIdentityKernel(context, *identityFill);
+
+        return std::make_unique<PreparedUnified2D>(std::move(code),
+                                                   binding,
+                                                   problem,
+                                                   layout,
+                                                   std::move(identity),
+                                                   *identityFill,
+                                                   candidate.slidingWindow);
     }
 
     void launch(const Handle& handle,
@@ -605,12 +622,11 @@ public:
         const auto& preparedUnified = dynamic_cast<const PreparedUnified2D&>(prepared);
         const auto& binding = preparedUnified.binding();
         const auto& layout = preparedUnified.layout();
-        const auto& image = preparedUnified.workspaceImage();
 
         if(workspace == nullptr)
         {
             refuse(_arch.graph.label,
-                   "launched without the " + std::to_string(image.size())
+                   "launched without the " + std::to_string(layout.totalBytes)
                        + "-byte workspace workspaceBytes() asked for");
         }
 
@@ -623,24 +639,20 @@ public:
         const auto o
             = hipdnn_plugin_sdk::findDeviceBuffer(binding.o, deviceBuffers, numDeviceBuffers);
 
-        // One copy of the whole image, on the handle's stream so the kernel launched next
-        // sees it. The image is immutable, and a pageable source is staged by the runtime
-        // before the call returns, so concurrent launches of one plan share it safely.
-        hipStream_t stream = handle.getStream();
-        const hipError_t copied
-            = hipMemcpyAsync(workspace, image.data(), image.size(), hipMemcpyHostToDevice, stream);
-        if(copied != hipSuccess)
-        {
-            throw hipdnn_plugin_sdk::HipdnnPluginException(
-                HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
-                errorPrefix(_arch.graph.label)
-                    + "staging the paged-KV metadata failed: " + hipGetErrorString(copied));
-        }
-
         auto* const base = static_cast<unsigned char*>(workspace);
         void* const blockTables = base + layout.blockTablesOffset;
         void* const seqLens = base + layout.seqLensOffset;
         void* const queryStartLen = base + layout.queryStartLenOffset;
+
+        // The identity metadata is written on the device, on the handle's stream, so the
+        // kernel launched next sees it and the host never waits for the stream.
+        hipStream_t stream = handle.getStream();
+        launchUnifiedAttentionIdentityKernel(preparedUnified.identity(),
+                                             stream,
+                                             preparedUnified.identityFill(),
+                                             blockTables,
+                                             seqLens,
+                                             queryStartLen);
 
         // Unused pointers are null and the unused scalars neutral: the shipped variants have
         // no sinks, ALiBi, qq-bias, softcap or fp8, so the kernel never reads them.

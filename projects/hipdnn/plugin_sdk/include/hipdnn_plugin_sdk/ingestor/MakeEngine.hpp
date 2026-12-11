@@ -71,6 +71,8 @@ inline int selectorCode(KernelSourceKind kind)
         return 2;
     case KernelSourceKind::ROCKE_BUILDER:
         return 3;
+    case KernelSourceKind::JITKC:
+        return 4;
     // Required by -Wswitch-default; reached only by a source kind missing from this table.
     default:
         throw std::logic_error("kernel source kind has no selector code");
@@ -176,6 +178,17 @@ inline nlohmann::json codeIdentity(const KernelSource& source)
                                    : nlohmann::json{{"identity", source.identity}};
 }
 
+/// Adds a `jitkc` source's own knob vector to @p described under `knobs`: it is what the
+/// kernel is compiled from, so two catalogs that differ only in it are different selectors.
+/// A source without one adds no key, so its revision does not depend on this field.
+inline void describeKnobs(nlohmann::json& described, const KernelSource& source)
+{
+    for(const auto& [name, value] : source.knobs)
+    {
+        described["knobs"][name] = metadataValueToJson(value);
+    }
+}
+
 /// Writes @p packs under @p out["packs"], each with its dispatch and every kernel's identity,
 /// one entry per launch for a multi-launch kernel.
 inline void describePacks(nlohmann::json& out, const std::vector<KernelDescriptorPack>& packs)
@@ -195,6 +208,7 @@ inline void describePacks(nlohmann::json& out, const std::vector<KernelDescripto
                      {"toc_key", kernel.source.tocKey},
                      {"symbol", kernel.source.symbol}};
             value.update(codeIdentity(kernel.source));
+            describeKnobs(value, kernel.source);
             // A multi-launch kernel keeps no `source`: each launch's code object is part of
             // what the selector's ranking was trained against.
             for(const auto& [launch, source] : kernel.sources)
@@ -202,6 +216,7 @@ inline void describePacks(nlohmann::json& out, const std::vector<KernelDescripto
                 auto& described = value["sources"][launch];
                 described = {{"toc_key", source.tocKey}, {"symbol", source.symbol}};
                 described.update(codeIdentity(source));
+                describeKnobs(described, source);
             }
             for(const auto& [name, metadata] : kernel.metadata)
             {

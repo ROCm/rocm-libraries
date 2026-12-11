@@ -1,0 +1,82 @@
+{
+ "kernel": "flydsl_sdpa_cdna",
+ "knobs": "descriptor defaults",
+ "schema": "jitkc.golden/v0",
+ "targets": {
+  "gfx11-generic": {
+   "unsupported": "compile/unsupported: constraint violated: target.has_mfma && target.wave_size == 64 (knobs: {\"bias_kstrided\":0,\"block_m\":128,\"causal\":0,\"dtype\":\"bf16\",\"dv_split\":1,\"has_bias\":0,\"has_dropout\":0,\"has_sink\":0,\"head_dim\":128,\"head_dim_v\":128,\"k_chunk\":0,\"k_lds\":\"x16\",\"k_pipe\":0,\"kv_align\":0,\"kv_gpfetch\""
+  },
+  "gfx1151": {
+   "unsupported": "compile/unsupported: constraint violated: target.has_mfma && target.wave_size == 64 (knobs: {\"bias_kstrided\":0,\"block_m\":128,\"causal\":0,\"dtype\":\"bf16\",\"dv_split\":1,\"has_bias\":0,\"has_dropout\":0,\"has_sink\":0,\"head_dim\":128,\"head_dim_v\":128,\"k_chunk\":0,\"k_lds\":\"x16\",\"k_pipe\":0,\"kv_align\":0,\"kv_gpfetch\""
+  },
+  "gfx942": {
+   "loops": [],
+   "resources": {
+    "agpr": 24,
+    "lds_bytes": 33792,
+    "occupancy": 1,
+    "scratch_bytes": 0,
+    "sgpr": 58,
+    "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
+    "vgpr": 280,
+    "vgpr_spill": 0
+   },
+   "totals": {
+    "barrier": 2,
+    "branch": 8,
+    "buffer.load.b64": 16,
+    "buffer.store.b32": 2,
+    "buffer.store.b64": 16,
+    "global.load.b128": 12,
+    "instructions": 1584,
+    "lds.load.b32": 32,
+    "lds.load.b64": 30,
+    "lds.store.b32": 8,
+    "lds.store.b64": 4,
+    "matrix": 64,
+    "s_waitcnt": 64,
+    "salu": 415,
+    "scalar_load": 19,
+    "valu": 890
+   }
+  },
+  "gfx950": {
+   "loops": [],
+   "resources": {
+    "agpr": 0,
+    "lds_bytes": 36864,
+    "occupancy": 2,
+    "scratch_bytes": 0,
+    "sgpr": 100,
+    "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
+    "vgpr": 198,
+    "vgpr_spill": 0
+   },
+   "totals": {
+    "barrier": 2,
+    "branch": 8,
+    "buffer.load.b128": 8,
+    "buffer.store.b128": 8,
+    "buffer.store.b32": 2,
+    "global.load.b128": 8,
+    "instructions": 1274,
+    "lds.load.b128": 16,
+    "lds.load.b16": 32,
+    "lds.store.b128": 8,
+    "matrix": 32,
+    "s_waitcnt": 49,
+    "salu": 347,
+    "scalar_load": 18,
+    "valu": 736
+   }
+  }
+ },
+ "toolchain": {
+  "llvm_revision": "424729dba653",
+  "sdk": "10.3.0a20261121"
+ }
+}

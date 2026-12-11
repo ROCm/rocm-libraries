@@ -1,0 +1,17 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# One wave, one WMMA of each accumulator type. Each lane passes its fragments verbatim, so the
+# host decides which (row, k) each lane/element carries and reads back the raw accumulators.
+kernel: wmma_probe
+language: jkl
+code:
+  local lane = jitkc.thread_id(0)
+  local af = a:load(lane * 16, "vec<f16,16>")
+  local bf = b:load(lane * 16, "vec<f16,16>")
+  local z8 = jitkc.splat(jitkc.const("f32", 0.0), 8)
+  local acc = jitkc.intrinsic("llvm.amdgcn.wmma.f32.16x16x16.f16.v8f32.v16f16", "vec<f32,8>", af, bf, z8)
+  d:store(lane * 8, acc)
+  local z16 = jitkc.splat(jitkc.const("f16", 0.0), 16)
+  local hacc = jitkc.intrinsic("llvm.amdgcn.wmma.f16.16x16x16.f16.v16f16.v16f16", "vec<f16,16>", af, bf, z16, false)
+  h:store(lane * 16, hacc)

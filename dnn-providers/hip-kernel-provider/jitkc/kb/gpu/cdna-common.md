@@ -1,0 +1,81 @@
+# CDNA facts shared by gfx942 and gfx950
+
+Facts that hold on both CDNA3 (gfx942) and CDNA4 (gfx950). Per-target numbers (CU counts, LDS size, atoms,
+clocks) are in `gpu/gfx942.md` and `gpu/gfx950.md`; counters and power in `gpu/cdna-profiling.md`. Labels as in
+the per-target pages. Sources: AMD CDNA3/CDNA4 ISA references and internal optimization, kernel-trace and
+attention runbooks (internal prior art).
+
+## Target ID
+
+| Fact | Label |
+|---|---|
+| A compile for the bare processor (`gfx942`, `gfx90a`) is xnack "any" (e_flags `xnack, sramecc` rather than `xnack-, sramecc+`): the backend must assume a page fault can replay a memory clause, so it breaks every load clause in which a load's destination overlaps a later load's address with an `s_nop`. A device running xnack off never needs those breaks. One 16-bit 3-tap implicit-GEMM kernel had 153 such breaks for `gfx942` and none for `gfx942:sramecc+:xnack-`; the bare build issued 10-35% more TCP-to-TCC read requests at equal VMEM instruction counts, and the excess went away with the full target ID | VERIFIED(compiler: e_flags `0x54c` against `0xe4c`); counters and timing VERIFIED on MI325X, one kernel family |
+| Compile and compare for the device's full target ID (`rocminfo`, or `hipDeviceProp_t::gcnArchName`, e.g. `gfx942:sramecc+:xnack-`) on both sides of every comparison: jitkc `--target gfx942:sramecc+:xnack-`, hipcc `--offload-arch=gfx942:sramecc+:xnack-` (HIPRTC compiles for the device's ID). An ISA comparison with a bare target on either side compares code the device does not run. Check the e_flags of every object you time: `llvm-readelf -h` prints `xnack-, sramecc+` | VERIFIED(compiler) |
+
+## MFMA latency and dependency hazards
+
+| Fact | Label |
+|---|---|
+| Pipeline depth (cycles, as listed by the source): f16/bf16 `16x16x16` 16, `32x32x8` 32; fp8 `16x16x32` 16, `32x32x16` 32; f32 `16x16x4` 32, `32x32x2` 64; f64 `16x16x4` 64. CDNA4 F8F6F4 `16x16x128` 16 (32 if A or B is fp8), `32x32x64` 32 (64 if A or B is fp8). A 32x32 atom occupies the matrix pipe twice as long as the 16x16 atom of the same type. | SOURCED(ISA reference); absolute units UNVERIFIED |
+| An MFMA that accumulates into the same destination as the previous MFMA (SrcC = previous vDst) forwards: back-to-back accumulation needs 0-2 waits | SOURCED(CDNA4 ISA, dependency table) |
+| An MFMA result read by VALU, memory or LDS instructions, or as SrcA/SrcB of another MFMA, has no forwarding path: 5, 8, 12 or 20 independent instructions (or `s_nop`) between them, for 8-, 16-, 32- and 64-cycle atoms | SOURCED(CDNA4 ISA, dependency table) |
+| VALU write then MFMA read: 2 waits. VALU writes an SGPR then a vector memory instruction reads it: 5 waits, **not checked by hardware**. `v_cmpx` writes EXEC then MFMA: 4 waits | SOURCED(CDNA4 ISA, dependency table) |
+| A loop with an `s_nop` per MFMA above about 0.5 places consumers inside the hazard window of the MFMA they read: the compiler pads the gap with `s_nop`. Interleave the next MFMA group's independent work, or order the jkl code so an accumulator is read one group later. One ported matrix kernel had 266-291 `s_nop` where its C original has 52-54, with no measured time cost | VERIFIED(compiler, gfx942); time cost UNVERIFIED |
+| Consequence: a softmax that reads the score accumulator straight after the QK MFMA stalls 8-12 slots per dependent read unless independent MFMAs (the previous tile's PV, another score block) are scheduled into the gap. The compiler inserts the waits; hand-placed schedules and inline assembly must respect them | derived from the rows above |
+
+## Matrix operand packing
+
+| Fact | Label |
+|---|---|
+| `16x16x32` atoms (f16/bf16 on gfx950, fp8/i8 on both): lane group `c = lane / 16` holds K elements `8c..8c+7`, **not** two concatenated 4-element halves. When folding two sub-problems into K = 32 (for example two filter taps of 16 channels), lane group 0 carries tap 0 channels 0-7, group 1 tap 0 channels 8-15, group 2 tap 1 channels 0-7, group 3 tap 1 channels 8-15 | SOURCED(ISA reference) |
+| The wrong packing compiles, runs and passes a 1e-2 tolerance, then fails at 1e-3 (max abs ~5e-3, ~10% of elements wrong): validate K-pack lane maps at 1e-3 | SOURCED(measured) |
+
+## Buffer addressing limits
+
+| Fact | Label |
+|---|---|
+| A buffer load past the resource's `num_records` returns zero; no fault is raised | SOURCED(ISA references) |
+| Many kernels set `num_records` to `0x7FFF0000` as the largest safe 32-bit range, not to 2^31. With that value a 32-bit byte offset reads correctly only up to `0x7FFF0000`: a tensor of exactly 2 GiB silently reads zeros from its top 64 KiB. The limit of an i32 buffer path is its `num_records`, not 2^31 | SOURCED(measured) |
+| Flat (global) loads with a 32-bit byte offset wrap at 2^31 bytes; kernels that index with i32 *element* offsets wrap at 2^31 elements | SOURCED(ISA reference) |
+| Remedy for large tensors (paged KV caches reach ~11 GiB): fold the large part (for example page index x page stride) into a wave-uniform 64-bit base and keep only a small offset in the 32-bit field. Gate it on the actual tensor size, so small tensors keep the cheaper i32 path. Without it a 4 GiB bf16 cache read garbage (max abs ~1.4) | SOURCED(measured) |
+
+## Caches and workgroup placement
+
+| Fact | Label |
+|---|---|
+| Workgroups are dealt round-robin to the XCDs by linear workgroup ID (x varies fastest); each XCD has its own 4 MB L2 | SOURCED(ISA reference); 4 MB VERIFIED(rocminfo) on both targets |
+| A grid whose useful workgroups all have even linear IDs (for example an x extent of 2 per item with only even x doing work) feeds half the XCDs | SOURCED(internal runbook) |
+| Capacity check for streaming operands: K plus V of one (batch, KV head) at head size 128 in bf16 is 512·S bytes, so one head fills an XCD's L2 at S ≈ 8K | SOURCED(internal runbook) |
+| Last-level cache (MALL / Infinity Cache): 256 MB on MI300X, MI325X and MI355X | VERIFIED(rocminfo) |
+| Non-temporal ("stream") loads for data read once per call: the right default when the call reads more than the last-level cache; data that fits should keep the default policy, so the next call over the same data (the next decode step) can hit in it. Measured with K/V that was not cache-resident: gfx950 faster on batched decode and neutral on single-sequence decode; gfx942 neutral to slightly faster. The 256 MB threshold itself was not measured | SOURCED(measured) |
+
+## LDS layout
+
+| Fact | Label |
+|---|---|
+| XOR swizzle vs padding: below ~96 KB of LDS per CU use XOR (capacity is scarce); from ~128 KB pad (capacity is plentiful and padding costs 1-2 ALU per access against 5-7 for XOR); between, measure both. gfx942 (64 KB) is an XOR target, gfx950 (160 KB) a padding target. Padding still costs occupancy wherever LDS is the occupancy limiter | SOURCED(internal runbook) |
+| Reads and writes can have different conflict periods (on gfx950 `ds_read_b64/b128` 64 dwords, other accesses 32): a layout can need different swizzles for its read and write sides | SOURCED(ISA reference) |
+| Async global-to-LDS copies (`buffer_load ... lds`, `global_load_lds_*`) write lane n to LDS slot n, so the destination cannot be swizzled. Swizzle the source instead: with 16-byte chunks, store chunk c of row r at LDS chunk `c ^ (r mod chunks_per_row)` by letting the lane that writes chunk c fetch global chunk `c ^ (r mod chunks_per_row)`; readers apply the same permutation. `chunks_per_row` must be a power of two (24 chunks, as at head size 192 in 2-byte elements, lets the XOR leave the row) | SOURCED(ISA reference) |
+| A loader that stages through registers can permute on the LDS store instead (gfx942's wide K/V feed does) | SOURCED(internal runbook) |
+| The LDS read instruction follows the alignment the compiler can prove: 8 bytes at 4-byte alignment become `ds_read2_b32`, at 8 `ds_read_b64`; 16 bytes at 16 `ds_read_b128`. Pass the alignment the layout guarantees (`p:load(i, T, align)`, or `align` of `std.lds.read_shifted`), and form element-to-dword indices with `>>` / `jitkc.ushr` (or under `jitkc.ir_flags("nsw")`), not a signed `/`: the division costs 4 VALU and hides the index's low bits. A 16-bit window that starts at an odd element needs one aligned read of one more dword plus `v_alignbyte` per dword (`std.lds.read_shifted`). Whether `ds_read2_b32` and `ds_read_b64` differ in bank conflicts on gfx942 is not measured | VERIFIED(compiler, gfx942 LLVM 24); conflict effect UNVERIFIED |
+| `SQ_LDS_BANK_CONFLICT / SQ_ACTIVE_INST_LDS` is a rate per LDS-active cycle: removing LDS instructions can raise it while total conflict cycles fall. Judge an LDS change by conflict cycles and LDS instructions per MFMA, not by the rate | SOURCED(measured) |
+
+## Packed f32
+
+| Fact | Label |
+|---|---|
+| gfx90a, gfx942 and gfx950 have `v_pk_fma_f32`: two f32 fmas per lane in one VALU issue. `jitkc.fma` on `vec<f32,2>` operands (or `std.math.fma2`) always becomes it. Scalar f32 fmas become it only when LLVM's SLP vectorizer pairs them: it does for small isomorphic chains, and declined for most of a 3x3x3 direct-conv inner loop whose weights come from scalar loads (108 of 756 FMA instructions packed) | VERIFIED(compiler, gfx942 LLVM 24) |
+| Pair the accumulators explicitly: two output channels, or two output columns, that share one operand (`acc2 = math.fma2(x, jitkc.vec(w0, w1), acc2)`). In that direct conv every FMA became packed (432 `v_pk_fma_f32`, no scalar fma): VALU instructions -25%, +11 VGPRs. Targets without the instruction get two scalar fmas from the same code | VERIFIED(compiler, gfx942 LLVM 24); timing UNVERIFIED |
+
+## Wait counters
+
+| Fact | Label |
+|---|---|
+| gfx9 counts vector-memory stores in `vmcnt` (there is no `vscnt`): a wait for loads issued before some stores becomes `vmcnt(<number of younger stores>)` only when the compiler can count them statically, and `vmcnt(0)` otherwise, which also waits for the stores. In a rolled loop that stores a finished tile and then loads the next, the counts merged at the loop header force `vmcnt(0)`. Issue the stores after the next loads have been consumed (written to LDS), or unroll by two so the counts are static. One grouped-conv rows kernel ran at 0.57x its C original's speed with matching loads, MFMAs and barriers; the waits were the difference found | SOURCED(ISA reference); compiler and timing VERIFIED on one kernel family (gfx942) |
+
+## Registers
+
+| Fact | Label |
+|---|---|
+| Occupancy comes from the compiler's report (`; Occupancy:` in the assembly, or the code object's VGPR/AGPR/LDS fields), not from a hand model. Hand models that treat gfx942 AGPRs as a separate 256-entry pool, or give gfx950 64 KB of LDS, disagree with the per-target pages | SOURCED(per-target pages) |
+| Forcing MFMA accumulators out of AGPRs (`maxnreg`-style caps, AGPR allocation 0) on an MFMA-heavy kernel spills the accumulators through VGPRs: 4.5x slower in one measurement. Where the kernel already has no AGPR moves the change is flat | SOURCED(measured) |

@@ -1,0 +1,29 @@
+{
+ "id": 2465,
+ "seed": "vector_add",
+ "what": [
+  "lua:dup-line",
+  "target:gfx1151:xnack-"
+ ],
+ "desc": "{\n  \"schema\": \"jitkc.descriptor/v0\",\n  \"name\": \"vector_add\",\n  \"kernel\": \"vector_add.jitkc\",\n  \"params\": [\n    {\"name\": \"a\", \"type\": \"ptr<${dtype},global>\", \"noalias\": true, \"readonly\": true},\n    {\"name\": \"b\", \"type\": \"ptr<${dtype},global>\", \"noalias\": true, \"readonly\": true},\n    {\"name\": \"c\", \"type\": \"ptr<${dtype},global>\", \"noalias\": true, \"writeonly\": true},\n    {\"name\": \"n\", \"type\": \"i32\", \"facts\": [\"n >= 1\"]}\n  ],\n  \"knobs\": [\n    {\"name\": \"dtype\", \"type\": \"enum\", \"values\": [\"f16\", \"bf16\", \"f32\"], \"default\": \"f32\", \"role\": \"semantic\"},\n    {\"name\": \"block\", \"type\": \"int\", \"values\": [64, 128, 256, 512], \"default\": 256}\n  ],\n  \"constraints\": [\"block % target.wave_size == 0\"],\n  \"launch\": {\"workgroup\": [\"block\"], \"grid\": [\"ceil_div(n, block)\"]},\n  \"fusion\": {\"epilogues\": [{\"name\": \"c\", \"param\": \"c\", \"coords\": [\"i\"], \"compute\": \"f32\"}]}\n}\n",
+ "kernel": "# c[i] = a[i] + b[i], with an epilogue fusion hook on c.\nkernel: vector_add\nlanguage: jkl\ncode:\n  local i = jitkc.global_id(0)\n  local i = jitkc.global_id(0)\n  jitkc.if_(i:lt(n), function()\n    local s = a[i] + b[i]\n    c[i] = jitkc.epilogue(\"c\", s, {i = i}, i:lt(n))\n  end)\n",
+ "target": "gfx1151:xnack-",
+ "knobs": null,
+ "fusion": "{\"schema\": \"jitkc.fusion/v0\", \"params\": [{\"name\": \"fz_scale\", \"type\": \"ptr<f32,global>\", \"readonly\": true}], \"hooks\": {\"c\": [{\"op\": \"mul\", \"rhs\": {\"param\": \"fz_scale\", \"index\": [\"i\"]}}, {\"op\": \"exp\"}]}}",
+ "md_seed": 151388466,
+ "md_mutate": true,
+ "found": {
+  "class": "crash",
+  "how": "signal SIGABRT",
+  "stderr": [
+   "'gfx1151:xnack-' is not a recognized processor for this target (ignoring processor)",
+   "'gfx1151:xnack-' is not a recognized processor for this target (ignoring processor)",
+   "LLVM ERROR: Cannot select: intrinsic %llvm.amdgcn.workgroup.id.x"
+  ],
+  "from": "crash-2465.json"
+ },
+ "expect": [
+  "diagnosed",
+  "ok"
+ ]
+}

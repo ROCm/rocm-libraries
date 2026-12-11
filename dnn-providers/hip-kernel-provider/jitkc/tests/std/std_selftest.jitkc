@@ -1,0 +1,43 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# jitkc-std self-test (one wave32 workgroup): each slot s writes y[s * 32 + lane] from one std helper
+# that the shipped kernels do not exercise; tests/test_std.cpp holds the expected values.
+kernel: std_selftest
+language: jkl
+code:
+  local shuffle = jitkc.import("std.shuffle")
+  local buffer = jitkc.import("std.buffer")
+  local lds = jitkc.import("std.lds")
+
+  local lane = jitkc.thread_id(0)
+  local function put(slot, v) y[slot * 32 + lane] = v end
+
+  put(0, shuffle.xor16(lane))                                     -- lane ^ 16
+  put(1, shuffle.dpp(lane, shuffle.DPP.row_shr(1)))               -- lane - 1 within the row, 0 at row start
+  put(2, shuffle.dpp(lane, shuffle.DPP.row_xmask(3)))             -- lane ^ 3
+  put(3, shuffle.swizzle(lane, shuffle.SWIZZLE.xor(5)))           -- lane ^ 5
+  put(4, shuffle.from_lane(lane, 31 - lane))                      -- 31 - lane
+  put(5, shuffle.reduce(lane, function(a, b) return a + b end))  -- 496
+  put(6, shuffle.reduce(lane, jitkc.max, 8))                        -- lane | 7
+  put(7, shuffle.ballot(lane:lt(5)))                              -- 0x1f
+  put(8, shuffle.perm(jitkc.const("i32", 0x44332211), jitkc.const("i32", shuffle.i32(0x88776655)), shuffle.PERM.HI_HALVES))
+  put(9, shuffle.tree({lane, lane * 2, lane * 3}, function(a, b) return a + b end))   -- 6 * lane
+  put(10, shuffle.dpp(lane, shuffle.DPP.row_mirror))              -- 15 - lane within the row
+  put(11, shuffle.swizzle(lane, shuffle.SWIZZLE.broadcast(2, 8))) -- lane 2 of each group of 8
+
+  -- Buffer resource over x[0 .. n): reads past the end give 0; an out-of-range store is dropped.
+  local r = buffer.resource(x, n * 4)
+  put(12, r:load(lane * 4, "i32"))
+  put(13, r:load(buffer.masked(lane * 4, lane:lt(3)), "i32"))     -- x[lane] for lane < 3, else 0
+  r:store((lane + 64) * 4, lane)                                  -- all out of range: x unchanged
+
+  -- XOR-swizzled LDS tile: lane writes row `lane`, then reads element (lane, (7 lane) % 32).
+  local L = lds.layout{rows = 32, cols = 32, swizzle = "xor", vec = 8}
+  local t = L:alloc("i32")
+  for col = 0, 31 do t[L:offset(0, lane, col)] = lane * 100 + col end
+  jitkc.barrier("lds")
+  local cc = (lane * 7) % 32
+  put(14, t[L:offset(0, lane, cc)])                                -- 100 lane + (7 lane) % 32
+  -- the swizzled column cc of row lane lives in a different chunk than the plain layout puts it
+  put(15, L:offset(0, lane, cc))

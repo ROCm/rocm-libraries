@@ -1,0 +1,16 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "llvm_opts",
+  "kernel": "llvm_opts.jitkc",
+  "doc": "Test kernel that sets LLVM backend options (jitkc.llvm_option) when llvm_opts = \"set\": a worker retires after compiling it.",
+  "params": [
+    {"name": "a", "type": "ptr<f32,global>", "noalias": true, "readonly": true},
+    {"name": "b", "type": "ptr<f32,global>", "noalias": true, "readonly": true},
+    {"name": "c", "type": "ptr<f32,global>", "noalias": true, "writeonly": true},
+    {"name": "n", "type": "i32", "facts": ["n >= 1"]}
+  ],
+  "knobs": [
+    {"name": "llvm_opts", "type": "enum", "values": ["set", "none"], "default": "set"}
+  ],
+  "launch": {"workgroup": ["256"], "grid": ["ceil_div(n, 256)"]}
+}

@@ -1,0 +1,17 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# c[i] = a[i] * b[i] + a[i], compiled with backend options when llvm_opts = "set" (the options FlyDSL's
+# RDNA attention objects were built with).
+kernel: llvm_opts
+language: jkl
+code:
+  if knob.llvm_opts == "set" then
+    jitkc.llvm_option("enable-post-misched", "false")
+    jitkc.llvm_option("lsr-drop-solution", "true")
+    if target.name == "gfx11-generic" then jitkc.llvm_option("amdgpu-use-amdgpu-trackers", "true") end
+  end
+  local i = jitkc.global_id(0)
+  jitkc.if_(i:lt(n), function()
+    c[i] = jitkc.fma(a[i], b[i], a[i])
+  end)

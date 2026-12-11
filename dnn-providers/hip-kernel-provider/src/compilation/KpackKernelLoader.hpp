@@ -60,6 +60,25 @@ public:
                                            const std::string& expectedSha256,
                                            const std::string& descriptorLabel) const;
 
+    /// A program and the verified code object its module was loaded from.
+    struct LoadedWithCodeObject
+    {
+        std::unique_ptr<ICompiledProgram> program;
+        KpackCodeObject codeObject;
+    };
+
+    /// As load(), but reads the entry once and returns its verified bytes beside the
+    /// program, for a caller that also needs them (a prebuilt jitkc kernel loads its launch
+    /// metadata over the same bytes). The module is cached under the key load() uses.
+    /// @throws HipdnnPluginException, as load() does.
+    LoadedWithCodeObject loadWithCodeObject(const std::filesystem::path& archive,
+                                            const std::string& tocKey,
+                                            const std::string& deviceArch,
+                                            int deviceOrdinal,
+                                            const std::string& symbol,
+                                            const std::string& expectedSha256,
+                                            const std::string& descriptorLabel) const;
+
 private:
     KpackModuleCache& _moduleCache;
 };

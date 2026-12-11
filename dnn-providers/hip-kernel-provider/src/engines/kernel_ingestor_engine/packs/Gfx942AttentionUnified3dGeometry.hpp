@@ -367,13 +367,15 @@ inline bool
            && fits({batch, hq, headSize}); // Q, O
 }
 
-/// The GQA ratios hipkernel:Gfx942AttentionUnified3d ships. rocKE's strided decode admits
-/// every ratio from 1 to 16 (it masks the unused rows of the 16-row query tile); v1 builds
-/// kernels for these five. hipkernel:Gfx942AttentionUnified2D declines decode at exactly
-/// these ratios, so both engines read this one rule.
+/// The GQA ratios hipkernel:Gfx942AttentionUnified3d serves: every ratio from 1 to 16, as
+/// rocKE's strided decode admits (`supports_tiled_3d`: 1 <= num_queries_per_kv <= 16). A ratio
+/// that does not divide the 16-row query tile leaves its last rows as padding, which the
+/// kernel masks at the store (VALID_ROWS). Which ratios a catalog holds kernels for is the
+/// catalog's business: kernel_match compares the ratio exactly. hipkernel:Gfx942AttentionUnified2D
+/// declines decode at exactly these ratios, so both engines read this one rule.
 inline bool gfx942Unified3dServesGqaRatio(int64_t ratio)
 {
-    return ratio == 1 || ratio == 2 || ratio == 4 || ratio == 8 || ratio == 16;
+    return ratio >= 1 && ratio <= GFX942_UNIFIED_ATTENTION_TRAITS.maxQueriesPerKv;
 }
 
 /// gfx942Unified3dServesGqaRatio for a head pair; a non-dividing pair has no ratio.

@@ -1,0 +1,11 @@
+{
+  "version": "1.0",
+  "id": "0bab4d73-5c9d-593e-bf57-3cfbdd37de6d",
+  "name": "jitkc:rmsnorm knobs",
+  "fields": [
+    { "name": "dtype", "type": "string", "default_value": "f16" },
+    { "name": "block", "type": "int", "default_value": 256 },
+    { "name": "jitkc_artifact", "type": "string", "default_value": "" },
+    { "name": "jitkc_descriptor", "type": "string", "default_value": "" }
+  ]
+}

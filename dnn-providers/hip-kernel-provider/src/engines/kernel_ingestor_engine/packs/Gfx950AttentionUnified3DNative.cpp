@@ -45,6 +45,7 @@
 #include "engines/kernel_ingestor_engine/LaunchKernelDefinition.hpp"
 #include "engines/kernel_ingestor_engine/packs/Gfx950AttentionUnified3DGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/UnifiedAttentionGraphMatch.hpp"
+#include "engines/kernel_ingestor_engine/packs/UnifiedAttentionIdentityMetadata.hpp"
 
 /**
  * @file Gfx950AttentionUnified3DNative.cpp
@@ -558,14 +559,16 @@ public:
                                      UnifiedAttentionBinding binding,
                                      SdpaShape problem,
                                      Gfx950Unified3DWorkspaceLayout layout,
-                                     std::vector<unsigned char> workspaceImage,
+                                     IngestorKernelCode identity,
+                                     UnifiedAttentionIdentityFill identityFill,
                                      int64_t slidingWindow)
         : _segment(std::move(segment))
         , _reduce(std::move(reduce))
         , _binding(binding)
         , _problem(problem)
         , _layout(layout)
-        , _workspaceImage(std::move(workspaceImage))
+        , _identity(std::move(identity))
+        , _identityFill(identityFill)
         , _slidingWindow(slidingWindow)
     {
     }
@@ -595,9 +598,15 @@ public:
         return _layout;
     }
 
-    const std::vector<unsigned char>& workspaceImage() const
+    /// The kernel that writes the identity paged-KV metadata, and what it writes.
+    const IngestorKernelCode& identity() const
     {
-        return _workspaceImage;
+        return _identity;
+    }
+
+    const UnifiedAttentionIdentityFill& identityFill() const
+    {
+        return _identityFill;
     }
 
     /// The variant's window, which the kernel reads as a kernarg.
@@ -612,7 +621,8 @@ private:
     UnifiedAttentionBinding _binding;
     SdpaShape _problem;
     Gfx950Unified3DWorkspaceLayout _layout;
-    std::vector<unsigned char> _workspaceImage;
+    IngestorKernelCode _identity;
+    UnifiedAttentionIdentityFill _identityFill;
     int64_t _slidingWindow = 0;
 };
 
@@ -742,11 +752,11 @@ public:
         const auto problem = boundProblem(context, binding);
         const auto layout = requireLayout(candidate, problem, kernel);
 
-        // The host-side metadata is built before either code object is loaded, so a graph
+        // The metadata's scalars are checked before any code object is loaded, so a graph
         // the tables cannot describe is refused by name without touching an archive.
-        auto image = gfx950Unified3DWorkspaceImage(
+        const auto identityFill = unifiedAttentionIdentityFill(
             problem.batch, problem.seqLenQ, problem.seqLenKv, candidate.blockSize);
-        if(!image.has_value() || image->size() != layout.segmOutputOffset)
+        if(!identityFill.has_value() || layout.identity.totalBytes != layout.segmOutputOffset)
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
                 HIPDNN_PLUGIN_STATUS_BAD_PARAM,
@@ -788,12 +798,15 @@ public:
         reduce.setBlockSize(geometry.blockX, 1, 1);
         reduce.setGridSize(geometry.reduceGridX, geometry.reduceGridY, 1);
 
+        auto identity = compileUnifiedAttentionIdentityKernel(context, *identityFill);
+
         return std::make_unique<PreparedGfx950AttentionUnified3D>(std::move(segment),
                                                                   std::move(reduce),
                                                                   binding,
                                                                   problem,
                                                                   layout,
-                                                                  std::move(*image),
+                                                                  std::move(identity),
+                                                                  *identityFill,
                                                                   candidate.slidingWindow);
     }
 
@@ -807,7 +820,6 @@ public:
             = dynamic_cast<const PreparedGfx950AttentionUnified3D&>(prepared);
         const auto& binding = preparedUnified.binding();
         const auto& layout = preparedUnified.layout();
-        const auto& image = preparedUnified.workspaceImage();
 
         if(workspace == nullptr)
         {
@@ -827,24 +839,22 @@ public:
         const auto o
             = hipdnn_plugin_sdk::findDeviceBuffer(binding.o, deviceBuffers, numDeviceBuffers);
 
-        // One copy of the identity metadata, on the handle's stream so both kernels launched
-        // after it see it. The scratch after it is written by the segment kernel before the
-        // reduce reads it, all in stream order.
-        hipStream_t stream = handle.getStream();
-        const hipError_t copied
-            = hipMemcpyAsync(workspace, image.data(), image.size(), hipMemcpyHostToDevice, stream);
-        if(copied != hipSuccess)
-        {
-            throw hipdnn_plugin_sdk::HipdnnPluginException(
-                HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
-                std::string("gfx950 attention_unified_3d: staging the paged-KV metadata failed: ")
-                    + hipGetErrorString(copied));
-        }
-
         auto* const base = static_cast<unsigned char*>(workspace);
         void* const blockTables = base + layout.identity.blockTablesOffset;
         void* const seqLens = base + layout.identity.seqLensOffset;
         void* const queryStartLen = base + layout.identity.queryStartLenOffset;
+
+        // The identity metadata is written on the device, on the handle's stream, so both
+        // kernels launched after it see it and the host never waits for the stream. The
+        // scratch after it is written by the segment kernel before the reduce reads it, all
+        // in stream order.
+        hipStream_t stream = handle.getStream();
+        launchUnifiedAttentionIdentityKernel(preparedUnified.identity(),
+                                             stream,
+                                             preparedUnified.identityFill(),
+                                             blockTables,
+                                             seqLens,
+                                             queryStartLen);
         void* const segmOutput = base + layout.segmOutputOffset;
         void* const segmMax = base + layout.segmMaxOffset;
         void* const segmExpsum = base + layout.segmExpsumOffset;

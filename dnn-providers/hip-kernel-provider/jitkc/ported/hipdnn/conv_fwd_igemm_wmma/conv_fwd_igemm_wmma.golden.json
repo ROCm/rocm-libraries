@@ -1,0 +1,107 @@
+{
+ "kernel": "conv_fwd_igemm_wmma",
+ "knobs": "descriptor defaults",
+ "schema": "jitkc.golden/v0",
+ "targets": {
+  "gfx11-generic": {
+   "loops": [
+    {
+     "barrier": 2,
+     "branch": 1,
+     "buffer.load.b128": 4,
+     "instructions": 137,
+     "lds.load.b128": 24,
+     "lds.store.b128": 4,
+     "matrix": 16,
+     "s_waitcnt": 11,
+     "salu": 50,
+     "valu": 25
+    }
+   ],
+   "resources": {
+    "agpr": 0,
+    "lds_bytes": 20480,
+    "occupancy": 7,
+    "scratch_bytes": 0,
+    "sgpr": 55,
+    "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
+    "vgpr": 140,
+    "vgpr_spill": 0
+   },
+   "totals": {
+    "barrier": 3,
+    "branch": 3,
+    "buffer.load.b128": 8,
+    "buffer.store.b128": 8,
+    "instructions": 779,
+    "lds.load.b128": 32,
+    "lds.store.b128": 4,
+    "lds.store.b16": 32,
+    "lds.store.b16_d16_hi": 32,
+    "matrix": 16,
+    "s_waitcnt": 23,
+    "salu": 169,
+    "scalar_load": 5,
+    "valu": 475,
+    "vopd_pairs": 57
+   }
+  },
+  "gfx1151": {
+   "loops": [
+    {
+     "barrier": 2,
+     "branch": 1,
+     "buffer.load.b128": 4,
+     "instructions": 137,
+     "lds.load.b128": 24,
+     "lds.store.b128": 4,
+     "matrix": 16,
+     "s_waitcnt": 11,
+     "salu": 50,
+     "valu": 25
+    }
+   ],
+   "resources": {
+    "agpr": 0,
+    "lds_bytes": 20480,
+    "occupancy": 9,
+    "scratch_bytes": 0,
+    "sgpr": 55,
+    "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
+    "vgpr": 148,
+    "vgpr_spill": 0
+   },
+   "totals": {
+    "barrier": 3,
+    "branch": 3,
+    "buffer.load.b128": 8,
+    "buffer.store.b128": 8,
+    "instructions": 782,
+    "lds.load.b128": 32,
+    "lds.store.b128": 4,
+    "lds.store.b16": 32,
+    "lds.store.b16_d16_hi": 32,
+    "matrix": 16,
+    "s_waitcnt": 21,
+    "salu": 190,
+    "scalar_load": 5,
+    "valu": 457,
+    "vopd_pairs": 54
+   }
+  },
+  "gfx942": {
+   "unsupported": "compile/unsupported: constraint violated: target.has_wmma (knobs: {\"bk\":32,\"bm\":128,\"bn\":128,\"dtype\":\"f16\",\"epi\":1,\"stages\":1,\"swz\":0,\"vec\":8,\"waves_m\":2,\"waves_n\":4,\"wpe\":0}, target gfx942)"
+  },
+  "gfx950": {
+   "unsupported": "compile/unsupported: constraint violated: target.has_wmma (knobs: {\"bk\":32,\"bm\":128,\"bn\":128,\"dtype\":\"f16\",\"epi\":1,\"stages\":1,\"swz\":0,\"vec\":8,\"waves_m\":2,\"waves_n\":4,\"wpe\":0}, target gfx950)"
+  }
+ },
+ "toolchain": {
+  "llvm_revision": "424729dba653",
+  "sdk": "10.3.0a20261121"
+ }
+}

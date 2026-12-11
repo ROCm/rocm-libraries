@@ -915,7 +915,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
         EveryCellShipsItsHeadSizesDefaultGeometry
         EveryCellRockeServesWithItsProductionStackShipsIt
         EveryShippedKernelIsBottomRightCausalWithoutAWindow
-        TheShippedGqaRatioListIsTheCatalogsRatios)
+        EveryShippedGqaRatioIsOneGraphMatchServes)
     set(_hkp_model_binding_cases_gfx942_unified_3d
         TheBoundL2KernelRankerLoads
         TheBoundL1EnginePredictorLoadsAndMatchesThisBuild)
@@ -1041,7 +1041,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
         )
     endif()
 
-    # The same boundary on gfx942: Unified2D hands decode at every GQA group Unified3d ships to
+    # The same boundary on gfx942: Unified2D hands decode at every GQA group Unified3d serves to
     # Unified3d, so with both engines shipped each such 2D cell must have a 3D kernel.
     if(_hkp_gfx942_attention_unified_2d AND _hkp_gfx942_attention_unified_3d)
         hkp_register_census_tests(

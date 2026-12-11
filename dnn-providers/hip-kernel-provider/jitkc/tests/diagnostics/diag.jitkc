@@ -1,0 +1,90 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+# Diagnostics regression kernel; check_diagnostics.py asserts its line numbers (append new cases at the end).
+kernel: diag
+language: jkl
+code:
+  local i = jitkc.thread_id(0)
+  local c = knob.case
+  if c == "ok" then
+    x[i] = 1.0
+  elseif c == "eq" then
+    local same = i == jitkc.thread_id(0)           -- line 12: identity compare, must raise
+  elseif c == "lt" then
+    local less = i < n                           -- line 14: must raise
+  elseif c == "escape" then
+    local s = jitkc.const("f32", 0.0)
+    jitkc.for_(0, n, 1, function(j)
+      s = s + x[j]                               -- line 18: defined inside the loop body
+    end)
+    x[0] = s                                     -- line 20: used after the loop
+  elseif c == "print" then
+    print("tile", 16, i)                         -- line 22: goes to stderr, not the JSON
+    x[i] = 2.0
+  elseif c == "lds" then
+    local buf = jitkc.lds("f32", 20000)            -- 80000 bytes: over gfx1151's 65536
+    buf[i] = x[i]
+    jitkc.barrier("lds")
+    x[i] = buf[63 - i]
+  elseif c == "intops" then
+    local v = y[i]
+    y[i] = v // 3                                -- sdiv (truncating)
+    y[i + 64] = jitkc.udiv(v, 3) + jitkc.urem(v, 5) + jitkc.ushr(v, 2)
+    y[i + 128] = jitkc.select(v:ult(7), 1, 0) + jitkc.select(jitkc.uge(v, 9), 2, 0)
+  elseif c == "fidiv" then
+    x[i] = x[i] // 2.0                           -- line 35: float '//' must raise
+  elseif c == "wmma" then
+    jitkc.require(target.has_wmma, "needs WMMA")
+    x[i] = 3.0
+  elseif c == "lds_small" then
+    local buf = jitkc.lds("f32", 64)               -- 256 bytes static; the `dyn` knob adds dynamic LDS
+    buf[i] = x[i]
+    jitkc.barrier("lds")
+    x[i] = buf[63 - i]
+  elseif c == "iter_ok" or c == "iter_arity" or c == "iter_type" then
+    local s0 = jitkc.const("f32", 0.0)
+    local m0 = jitkc.const("f32", -1e30)
+    local s, m = jitkc.for_(0, n, 1, {s0, m0}, function(j, s, m)   -- line 47: the loop
+      local v = x[j]
+      if c == "iter_arity" then return s + v end                -- one value for two carried
+      if c == "iter_type" then return s + v, j end              -- i32 for an f32 carried value
+      return s + v, jitkc.max(m, v)
+    end)
+    x[i] = s + m
+  elseif c == "var_big" then
+    local acc = {}
+    for t = 1, 40 do acc[t] = jitkc.var("vec<f32,8>", 0.0) end   -- 1280 bytes declared per lane
+    jitkc.for_(0, n, 1, function(j)
+      local v = x[j]
+      for t = 1, 40 do acc[t]:set(acc[t]:get() + jitkc.splat(v, 8)) end
+    end)
+    local s = jitkc.const("f32", 0.0)
+    for t = 1, 40 do s = s + acc[t]:get():extract(t % 8) end
+    x[i] = s
+  elseif c == "gep" then
+    local tile = jitkc.lds("f32", 16 * 8)
+    local q = jitkc.ir_flags("inbounds", function() return tile:gep("[16 x [8 x f32]]", 0, i // 8, i % 8) end)
+    q:store(0, x[i])
+    jitkc.barrier("lds")
+    x[i] = tile:gep("[16 x [8 x f32]]", 0, 15 - i // 8, i % 8):load(0, "f32")
+  elseif c == "gep_bad" then
+    local tile = jitkc.lds("f32", 16)
+    x[i] = tile:gep("[4 x [4 x f32]]", 0, 1, 2, 3):load(0, "f32")
+  elseif c == "no_ir_text" then
+    jitkc.ir_function("define internal void @f() { ret void }")   -- line 74: no such function
+  elseif c == "no_call_text" then
+    jitkc.call("f", "void")                        -- line 76: jitkc.call takes a jitkc.func handle
+  elseif c == "ifres" or c == "ifres_count" or c == "ifres_type" then
+    local a, b = jitkc.if_(i:lt(n), function()     -- line 78: the if; then body 78-82
+      if c == "ifres_count" then return x[i] end
+      if c == "ifres_type" then return x[i], x[i] end
+      return x[i], y[i]
+    end, function()                              -- else body 82-85
+      if c == "ifres_type" then return 0.0, y[i] end   -- i32 where the then body returns f32
+      return 0.0, 7                              -- numbers take the then body's types
+    end)
+    x[i] = a
+    y[i] = b
+  elseif c == "ifres_noelse" then
+    local a = jitkc.if_(i:lt(n), function() return x[i] end)   -- line 89: results need an else body
+  end

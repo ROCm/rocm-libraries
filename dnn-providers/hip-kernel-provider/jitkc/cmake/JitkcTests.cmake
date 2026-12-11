@@ -1,0 +1,242 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+# CTest registration for jitkc (included from the top-level CMakeLists.txt). Labels:
+#   nogpu   runs on a GPU-less box (CPU only): the gate is `ctest -L nogpu`
+#   gpu     needs a HIP device; wrapped in `flock /tmp/jitkc-gpu.lock` (RESOURCE_LOCK gpu as well); without
+#           flock(1) (Windows) in tools/gpu_lock.py on JITKC_GPU_LOCK (default <TEMP>/jitkc-gpu.lock)
+#   slow    > ~30 s; `ctest -L nogpu -LE slow` is the quick loop
+#   worker  the compile-worker suite (tests/worker)
+#   kb      KB drift checks (also `ninja jitkc_check_kb`)
+# Every test here uses jitkc's own test kernels (tests/kernels) and passes with no kernel tree present. A
+# kernel tree registers its own tests.
+# jitkc_gpu_test, jitkc_linux_only_test and jitkc_add_kernel_tests come from cmake/JitkcTesting.cmake.
+# Run: ctest --test-dir BUILD -L nogpu --output-on-failure   (kb/policy/testing.md); GPU: -L '^gpu$'
+# (-L is a regex: plain `gpu` also matches `nogpu`)
+# Windows: every test is registered. The few that need Linux (jitkc_linux_only_test below) report
+# "skipped: Linux-only (<reason>)" and count as skipped, not failed.
+enable_testing()
+
+set(_B ${CMAKE_CURRENT_SOURCE_DIR})
+set(_K ${_B}/tests/kernels)
+
+# ---- nogpu ------------------------------------------------------------------------------------------
+if(Python3_FOUND)
+  set(_py ${Python3_EXECUTABLE})
+  add_test(NAME jitkc_check_kb COMMAND ${_py} ${_B}/kb/tools/check_kb.py)
+  set_tests_properties(jitkc_check_kb PROPERTIES LABELS "nogpu;kb" TIMEOUT 120)
+
+  add_test(NAME jitkc_check_diagnostics COMMAND ${_py} ${_B}/tests/diagnostics/check_diagnostics.py ${CMAKE_BINARY_DIR})
+  set_tests_properties(jitkc_check_diagnostics PROPERTIES LABELS "nogpu" TIMEOUT 600)
+
+  add_test(NAME jitkc_check_descriptor COMMAND ${_py} ${_B}/tests/diagnostics/check_descriptor.py ${CMAKE_BINARY_DIR})
+  set_tests_properties(jitkc_check_descriptor PROPERTIES LABELS "nogpu" TIMEOUT 300)
+
+  # The fuzz harness isolates each input in a child under RLIMIT_AS and reads its pipes with select().
+  set(_fuzz_why "fuzz.py's harness: RLIMIT_AS memory cap and select() on pipes")
+  jitkc_linux_only_test(jitkc_robust_regressions "${_fuzz_why}" ${_py} ${_B}/tests/robust/fuzz.py ${CMAKE_BINARY_DIR} --regressions)
+  set_tests_properties(jitkc_robust_regressions PROPERTIES LABELS "nogpu;slow" TIMEOUT 1800)
+  jitkc_linux_only_test(jitkc_intrinsic_matrix "${_fuzz_why}" ${_py} ${_B}/tests/robust/fuzz.py ${CMAKE_BINARY_DIR} --intrinsic-matrix)
+  set_tests_properties(jitkc_intrinsic_matrix PROPERTIES LABELS "nogpu" TIMEOUT 600)
+  # LLVM options never outlive the compile that set them; comgr's environment is pinned in the worker.
+  add_test(NAME jitkc_llvm_option_isolation COMMAND ${_py} ${_B}/tests/robust/llvm_options.py ${CMAKE_BINARY_DIR})
+  set_tests_properties(jitkc_llvm_option_isolation PROPERTIES LABELS "nogpu;worker" TIMEOUT 900)
+  add_test(NAME jitkc_comgr_environment COMMAND ${_py} ${_B}/tests/robust/comgr_env.py ${CMAKE_BINARY_DIR})
+  set_tests_properties(jitkc_comgr_environment PROPERTIES LABELS "nogpu;worker" TIMEOUT 900)
+  # The jitkc process's memory cap: a run at the cap ends in a structured diagnostic (kb/policy/memory.md).
+  jitkc_linux_only_test(jitkc_memory_cap "RLIMIT_AS; Windows caps with a Job Object, untested"
+                        ${_py} ${_B}/tests/robust/memory_cap.py ${CMAKE_BINARY_DIR})
+  set_tests_properties(jitkc_memory_cap PROPERTIES LABELS "nogpu" TIMEOUT 300)
+  # The knob-space walk (enumerate, hipdnn): brute-force equality, pruning, the budget diagnostic.
+  add_test(NAME jitkc_knob_walk COMMAND ${_py} ${_B}/tests/robust/knob_walk.py ${CMAKE_BINARY_DIR})
+  set_tests_properties(jitkc_knob_walk PROPERTIES LABELS "nogpu" TIMEOUT 600)
+  # Size limits on the inputs a host reads (descriptor, kernel, modules, fusion, knobs, catalog).
+  add_test(NAME jitkc_input_limits COMMAND ${_py} ${_B}/tests/robust/input_limits.py ${CMAKE_BINARY_DIR})
+  set_tests_properties(jitkc_input_limits PROPERTIES LABELS "nogpu" TIMEOUT 600)
+  add_test(NAME jitkc_determinism COMMAND ${_py} ${_B}/tests/robust/determinism.py ${CMAKE_BINARY_DIR})
+  set_tests_properties(jitkc_determinism PROPERTIES LABELS "nogpu;slow" TIMEOUT 3600)
+  # --emit isa is the shipped code: the same object with and without it, LLVM's listing checked against the
+  # object for every test kernel and target, and the disassembly's occupancy equal to the listing's.
+  add_test(NAME jitkc_isa_listing COMMAND ${_py} ${_B}/tools/check_isa_listing.py ${CMAKE_BINARY_DIR} ${_K})
+  set_tests_properties(jitkc_isa_listing PROPERTIES LABELS "nogpu;slow" TIMEOUT 1800)
+
+  # The boundary rules of docs/design.md section 3, with no allowed violations.
+  add_test(NAME jitkc_check_boundaries COMMAND ${_py} ${_B}/tools/check_boundaries.py ${_B})
+  set_tests_properties(jitkc_check_boundaries PROPERTIES LABELS "nogpu" TIMEOUT 300)
+
+  add_test(NAME jitkc_resource_budgets COMMAND ${_py} ${_B}/tools/golden.py check ${CMAKE_BINARY_DIR} ${_K})
+  set_tests_properties(jitkc_resource_budgets PROPERTIES LABELS "nogpu" TIMEOUT 900)
+
+  add_test(NAME jitkc_run_unit COMMAND ${_py} ${_B}/tests/run/test_jitkc_run.py ${CMAKE_BINARY_DIR})
+  set_tests_properties(jitkc_run_unit PROPERTIES LABELS "nogpu" TIMEOUT 600)
+  add_test(NAME jitkc_check_mm COMMAND ${_py} ${_B}/tests/mm/check_mm.py ${CMAKE_BINARY_DIR})
+  set_tests_properties(jitkc_check_mm PROPERTIES LABELS "nogpu" TIMEOUT 600)
+  # gfx1250 codegen without hardware: WMMA atoms and lane maps, the buffer resource (tests/gfx1250).
+  add_test(NAME jitkc_check_gfx1250 COMMAND ${_py} ${_B}/tests/gfx1250/check_gfx1250.py ${CMAKE_BINARY_DIR})
+  set_tests_properties(jitkc_check_gfx1250 PROPERTIES LABELS "nogpu" TIMEOUT 600
+                       ENVIRONMENT "ROCM_PATH=${ROCM_PATH}")
+  # Device loop exits (while_, break_, continue_): every case on every target, layout, ISA, diagnostics.
+  add_test(NAME jitkc_check_ctl COMMAND ${_py} ${_B}/tests/ctl/check_ctl.py ${CMAKE_BINARY_DIR})
+  set_tests_properties(jitkc_check_ctl PROPERTIES LABELS "nogpu" TIMEOUT 600)
+  # Language features std builds on: stable LDS names, device functions, schedule regions, notes, hooks, std pin / import /
+  # embedded std, jitkc key / bir.
+  add_test(NAME jitkc_check_lang COMMAND ${_py} ${_B}/tests/lang/check_lang.py ${CMAKE_BINARY_DIR})
+  set_tests_properties(jitkc_check_lang PROPERTIES LABELS "nogpu" TIMEOUT 600)
+  add_test(NAME jitkc_lds COMMAND ${_py} ${_B}/kb/tools/jitkc_lds.py --self-test)
+  set_tests_properties(jitkc_lds PROPERTIES LABELS "nogpu" TIMEOUT 120)
+  # All of jitkc's C and C++ builds and behaves the same on every compiler and OS: no compiler extensions, platform
+  # code only in the platform layer, the environment through its wrapper, no locale, no '/'-only paths, no C
+  # runtime text for doubles; std's jkl uses only exact generation-time math (a scan; the proof is a Windows build).
+  add_test(NAME jitkc_portable COMMAND ${_py} ${_B}/tests/portability/check_portable.py)
+  set_tests_properties(jitkc_portable PROPERTIES LABELS "nogpu" TIMEOUT 60)
+  # JITKC_TARGETS (cmake/Jitkc.cmake, what hosts intersect their arch lists with) equals the target table.
+  string(REPLACE ";" "," _jitkc_targets_csv "${JITKC_TARGETS}")
+  add_test(NAME jitkc_targets_sync COMMAND ${_py} ${_B}/tests/unit/check_targets_sync.py
+                                           ${_B}/src/desc/descriptor.cpp ${_jitkc_targets_csv})
+  set_tests_properties(jitkc_targets_sync PROPERTIES LABELS "nogpu" TIMEOUT 60)
+  # cmake/build_id.cmake in a source archive (no git): a hash of the sources, or a configure error.
+  add_test(NAME jitkc_build_id COMMAND ${_py} ${_B}/tests/unit/check_build_id.py ${CMAKE_COMMAND})
+  set_tests_properties(jitkc_build_id PROPERTIES LABELS "nogpu" TIMEOUT 120)
+  # std.index.divisor64's arithmetic against exact division (the device check is std_test_index64).
+  add_test(NAME jitkc_divisor64_model COMMAND ${_py} ${_B}/tests/unit/check_divisor64.py)
+  set_tests_properties(jitkc_divisor64_model PROPERTIES LABELS "nogpu" TIMEOUT 300)
+  # target.has_packed_fp32 against LLVM's instruction selection (v_pk_fma_f32), every table target
+  add_test(NAME jitkc_target_packed_fp32 COMMAND ${_py} ${_B}/tests/unit/check_target_packed_fp32.py ${CMAKE_BINARY_DIR}
+                                                 ${_jitkc_targets_csv})
+  set_tests_properties(jitkc_target_packed_fp32 PROPERTIES LABELS "nogpu" TIMEOUT 600)
+  # register-file target facts against LLVM's occupancy (recorded, and live with the build's clang)
+  # jitkc.fma is one rounding per call on every target: no further fusion (fdot2 combine) of an explicit FMA chain
+  add_test(NAME jitkc_fma_exact COMMAND ${_py} ${_B}/tests/unit/check_fma_exact.py ${CMAKE_BINARY_DIR})
+  set_tests_properties(jitkc_fma_exact PROPERTIES LABELS "nogpu" TIMEOUT 300)
+  add_test(NAME jitkc_target_regfile COMMAND ${_py} ${_B}/tests/unit/check_target_regfile.py ${CMAKE_BINARY_DIR})
+  set_tests_properties(jitkc_target_regfile PROPERTIES LABELS "nogpu" TIMEOUT 600)
+  # golden.py budgets over a stratified sample of knob vectors (not only the defaults)
+  add_test(NAME jitkc_catalog_budgets COMMAND ${_py} ${_B}/tools/golden.py budgets ${CMAKE_BINARY_DIR} ${_K}
+                                              --kernels rownorm,letarg,vadd --targets gfx942,gfx1151 --vectors sample:8)
+  set_tests_properties(jitkc_catalog_budgets PROPERTIES LABELS "nogpu" TIMEOUT 900)
+endif()
+
+if(Python3_FOUND)
+  # Linux: readelf / ldd / nm. Windows: llvm-readobj (imports and exports of jitkc.dll).
+  set(_readobj)
+  if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_program(JITKC_LLVM_READOBJ llvm-readobj HINTS ${_jitkc_llvm_dll_dir} ${ROCM_PATH}/lib/llvm/bin ${ROCM_PATH}/llvm/bin)
+    if(JITKC_LLVM_READOBJ)
+      set(_readobj --readobj ${JITKC_LLVM_READOBJ})
+    endif()
+  endif()
+  add_test(NAME jitkc_client_no_llvm COMMAND ${Python3_EXECUTABLE} ${_B}/tests/worker/check_no_llvm.py $<TARGET_FILE:jitkc> ${_readobj})
+  set_tests_properties(jitkc_client_no_llvm PROPERTIES LABELS "nogpu;worker" TIMEOUT 60)
+  # jitkc-worker and jitkc: comgr and the LLVM C API only (Linux: libLLVM.so, no LLVM C++ symbol; Windows: LLVM-C.dll,
+  # delay-loaded with comgr); no LLD.
+  add_test(NAME jitkc_worker_linkage COMMAND ${Python3_EXECUTABLE} ${_B}/tests/worker/check_no_llvm.py --compiler
+                                           $<TARGET_FILE:jitkc-worker> $<TARGET_FILE:jitkc_cli> ${_readobj})
+  set_tests_properties(jitkc_worker_linkage PROPERTIES LABELS "nogpu;worker" TIMEOUT 60)
+  # The launch API without a GPU runtime: compiles never load HIP; jitkcLaunch reports a missing runtime.
+  add_test(NAME jitkc_launch_no_hip COMMAND ${Python3_EXECUTABLE} ${_B}/tests/launch/check_launch_cpu.py $<TARGET_FILE:jitkc> ${_K})
+  set_tests_properties(jitkc_launch_no_hip PROPERTIES LABELS "nogpu" TIMEOUT 300)
+endif()
+
+# Installed jitkc / jitkc-worker find the SDK's LLVM and comgr with no environment search path:
+# - Linux: ELF RUNPATH, no LD_LIBRARY_PATH (check_install.sh);
+# - Windows: delay-loaded DLLs from executable-relative and build-time dirs, no ROCM_PATH/HIP_PATH/PATH
+#   (check_install_win.py).
+if(WIN32)
+  if(Python3_FOUND)
+    add_test(NAME jitkc_install_dlls
+             COMMAND ${Python3_EXECUTABLE} ${_B}/tests/worker/check_install_win.py
+                     ${CMAKE_COMMAND} ${CMAKE_BINARY_DIR} ${_K} ${CMAKE_BINARY_DIR}/ctest-install
+                     ${JITKC_LLVM_DLL} $<TARGET_FILE:amd_comgr>)
+    set_tests_properties(jitkc_install_dlls PROPERTIES LABELS "nogpu;worker" TIMEOUT 300)
+  endif()
+else()
+  jitkc_linux_only_test(jitkc_install_runpath "ELF RUNPATH and LD_LIBRARY_PATH"
+                      bash ${_B}/tests/worker/check_install.sh ${CMAKE_BINARY_DIR} ${_K} ${CMAKE_BINARY_DIR}/ctest-install)
+  set_tests_properties(jitkc_install_runpath PROPERTIES LABELS "nogpu;worker" TIMEOUT 300)
+endif()
+
+if(JITKC_BUILD_TESTS)
+  # Checked int64 arithmetic and f32 -> f16 (src/core/portable_math.h) against the GCC/Clang extensions they replace.
+  add_executable(jitkc_test_portable_math ${_B}/tests/unit/test_portable_math.cpp)
+  target_include_directories(jitkc_test_portable_math PRIVATE ${_B}/src)
+  if(WIN32 AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    # The extensions it compares against (_Float16, __int128) call compiler-rt builtins (__extendhfsf2,
+    # __truncsfhf2, __modti3), which an MSVC-style link does not add: the library beside this clang, for either
+    # driver (clang++, clang-cl).
+    get_filename_component(_llvm_root "${CMAKE_CXX_COMPILER}" DIRECTORY)
+    file(GLOB _clang_rt "${_llvm_root}/../lib/clang/*/lib/windows/clang_rt.builtins-x86_64.lib")
+    if(NOT _clang_rt)
+      message(FATAL_ERROR "jitkc: clang_rt.builtins-x86_64.lib not found beside ${CMAKE_CXX_COMPILER}")
+    endif()
+    list(GET _clang_rt 0 _clang_rt)
+    target_link_libraries(jitkc_test_portable_math PRIVATE "${_clang_rt}")
+  endif()
+  add_test(NAME jitkc_portable_math COMMAND jitkc_test_portable_math)
+  set_tests_properties(jitkc_portable_math PROPERTIES LABELS "nogpu" TIMEOUT 120)
+  # Text of doubles (src/core/float_text.h): recorded texts everywhere, and glibc's printf where it is the C library.
+  add_executable(jitkc_test_float_text ${_B}/tests/unit/test_float_text.cpp)
+  target_include_directories(jitkc_test_float_text PRIVATE ${_B}/src)
+  add_test(NAME jitkc_float_text COMMAND jitkc_test_float_text)
+  set_tests_properties(jitkc_float_text PROPERTIES LABELS "nogpu" TIMEOUT 120)
+
+  # jkl, the kernel language interpreter (src/jkl, kb/language/jkl.md):
+  #   jitkc_jkl_unit          memory accounting and cap, close with cycles, budgets, limits, iteration order, threads
+  #   jitkc_jkl_semantics     tests/jkl/cases against their recorded outputs (tests/jkl/cases/semantics.expected)
+  add_executable(jitkc_test_jkl ${_B}/tests/jkl/test_jkl.cpp)
+  target_link_libraries(jitkc_test_jkl PRIVATE jitkc_jkl Threads::Threads)
+  add_test(NAME jitkc_jkl_unit COMMAND jitkc_test_jkl)
+  set_tests_properties(jitkc_jkl_unit PROPERTIES LABELS "nogpu" TIMEOUT 300)
+  add_executable(jitkc_jkl_mock_front ${_B}/tests/jkl/mock_front.cpp)
+  target_link_libraries(jitkc_jkl_mock_front PRIVATE jitkc_jkl)
+  if(Python3_FOUND)
+    add_test(NAME jitkc_jkl_semantics
+             COMMAND ${Python3_EXECUTABLE} ${_B}/tests/jkl/differential.py $<TARGET_FILE:jitkc_jkl_mock_front>
+                     --expected ${_B}/tests/jkl/cases/semantics.expected -j 4)
+    set_tests_properties(jitkc_jkl_semantics PROPERTIES LABELS "nogpu" TIMEOUT 600)
+  endif()
+  if(Python3_FOUND)
+    # Needs Ninja: this build's when it uses Ninja, else ninja on PATH.
+    set(_ninja)
+    if(CMAKE_GENERATOR MATCHES "Ninja")
+      set(_ninja --ninja ${CMAKE_MAKE_PROGRAM})
+    endif()
+    add_test(NAME jitkc_cmake_aot COMMAND ${Python3_EXECUTABLE} ${_B}/tests/cmake_aot/run.py $<TARGET_FILE:jitkc_cli>
+                                        ${CMAKE_BINARY_DIR}/ctest-cmake-aot ${_ninja})
+    set_tests_properties(jitkc_cmake_aot PROPERTIES LABELS "nogpu;slow" TIMEOUT 1800)
+  endif()
+  foreach(m faults gating unavailable fds junk cache shared hostdeath dll_dirs equivalence concurrency)
+    add_test(NAME jitkc_worker_${m} COMMAND jitkc_test_worker ${m} ${_K})
+    set_tests_properties(jitkc_worker_${m} PROPERTIES LABELS "nogpu;worker" TIMEOUT 900)
+  endforeach()
+  jitkc_linux_only_test(jitkc_worker_env "reads the worker's /proc/<pid>/environ" jitkc_test_worker env ${_K})
+  set_tests_properties(jitkc_worker_env PROPERTIES LABELS "nogpu;worker" TIMEOUT 900)
+  # The fault-injecting worker the suite starts besides jitkc-worker (JITKC_WORKER_PATH, below); both default to
+  # jitkc_test_worker's own directory.
+  foreach(m faults gating unavailable fds junk cache shared hostdeath dll_dirs equivalence concurrency env)
+    set_property(TEST jitkc_worker_${m} APPEND PROPERTY ENVIRONMENT
+                 "JITKC_WORKER_TESTFAULTS_PATH=$<TARGET_FILE:jitkc-worker-testfaults>")
+  endforeach()
+endif()
+
+# ---- gpu --------------------------------------------------------------------------------------------
+if(JITKC_BUILD_TESTS AND JITKC_HIP_LIB)
+  # Compiler and C API GPU tests: every tests/test_<name>.cpp (jitkc_add_kernel_tests), run on the test kernels.
+  jitkc_add_kernel_tests(DIR ${_B}/tests ROOT ${_B} ARG_DIR ${_K})
+  if(Python3_FOUND)
+    # jitkc-tools run on the test kernels (takes the GPU lock itself, after validation and compile)
+    add_test(NAME jitkc_run_gpu COMMAND ${Python3_EXECUTABLE} ${_B}/tests/run/test_jitkc_run.py ${CMAKE_BINARY_DIR} --gpu ${JITKC_TEST_TARGET})
+    set_tests_properties(jitkc_run_gpu PROPERTIES LABELS "gpu" RESOURCE_LOCK gpu TIMEOUT 1200)
+  endif()
+endif()
+
+# ---- jitkc_check_kb target ------------------------------------------------------------------------------
+if(Python3_FOUND)
+  add_custom_target(jitkc_check_kb COMMAND Python3::Interpreter ${_B}/kb/tools/check_kb.py WORKING_DIRECTORY ${_B}
+                    COMMENT "Checking the knowledge base against the source" USES_TERMINAL)
+endif()
+
+# Every test names this build's library, program and worker (JITKC_LIB, JITKC_CLI, JITKC_WORKER_PATH) rather than
+# finding them in CMAKE_BINARY_DIR: a host build moves them (the hip kernel provider's superbuild writes programs to
+# its bin directory, libraries to its lib directory and the worker beside its plugin). On Windows also PYTHONUTF8=1:
+# Python reads every text file as UTF-8 (kernels, descriptors, KB pages), as on Linux; the default there is the ANSI
+# code page.
+jitkc_kernel_tree_test_environment()

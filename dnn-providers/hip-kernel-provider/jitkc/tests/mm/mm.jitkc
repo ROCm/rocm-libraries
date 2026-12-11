@@ -1,0 +1,212 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Memory-model regression kernel: knob `case` picks one construct per compile.
+# tests/mm/check_mm.py checks the LLVM IR / ISA of each, and the diagnostics of the bad_* cases.
+kernel: mm
+language: jkl
+code:
+  local i = jitkc.thread_id(0)
+  local c = knob.case
+  local nf = {"no_fine_grained", "no_remote"}
+  if c == "rmw_all" then
+    for _, op in ipairs({"add", "sub", "and", "or", "xor", "xchg", "max", "min", "umax", "umin"}) do
+      y[i] = jitkc.atomic(op, y:at(i + 64), 3, {order = "acq_rel", scope = "agent"})
+    end
+    local p64 = y:bitcast("ptr<i64,global>")
+    p64[i] = jitkc.atomic("add", p64:at(i + 64), jitkc.const("i64", 5), {order = "seq_cst", scope = "system"})
+  elseif c == "rmw_md" then
+    for _, op in ipairs({"sub", "and", "or", "xor", "max", "min", "umax", "umin"}) do
+      y[i] = jitkc.atomic(op, y:at(i + 64), 3, {order = "acq_rel", md = nf})
+    end
+  elseif c == "fadd_native" then
+    x[i] = jitkc.atomic("add", x:at(0), x[i], {scope = "agent", md = {"no_fine_grained", "no_remote", "ignore_denormal"}})
+  elseif c == "fadd_plain" then
+    x[i] = jitkc.atomic("add", x:at(0), x[i])
+  elseif c == "fmax_native" then
+    x[i] = jitkc.atomic("max", x:at(0), x[i], {md = nf}) + jitkc.atomic("min", x:at(1), x[i], {md = nf})
+  elseif c == "pk_f16" then
+    local v = h:load(2 * i, "vec<f16,2>")
+    h:store(2 * i, jitkc.atomic("add", h:at(0), v, {md = nf}))
+  elseif c == "pk_bf16" then
+    local v = bh:load(2 * i, "vec<bf16,2>")
+    bh:store(2 * i, jitkc.atomic("add", bh:at(0), v, {md = nf}))
+  elseif c == "pk_lds" then
+    local hb = jitkc.lds("f16", 512)
+    local bb = jitkc.lds("bf16", 512)
+    hb:store(2 * i, h:load(2 * i, "vec<f16,2>"))
+    bb:store(2 * i, bh:load(2 * i, "vec<bf16,2>"))
+    jitkc.barrier("lds")
+    local a = jitkc.atomic("add", hb:at(0), h:load(2 * i, "vec<f16,2>"), {scope = "workgroup"})
+    local b = jitkc.atomic("add", bb:at(0), bh:load(2 * i, "vec<bf16,2>"), {scope = "workgroup"})
+    h:store(2 * i, a)
+    bh:store(2 * i, b)
+  elseif c == "pk_plain" then
+    h:store(2 * i, jitkc.atomic("add", h:at(0), h:load(2 * i, "vec<f16,2>")))
+    bh:store(2 * i, jitkc.atomic("add", bh:at(0), bh:load(2 * i, "vec<bf16,2>")))
+  elseif c == "lds_atomics" then
+    local cnt = jitkc.lds("i32", 64)
+    local acc = jitkc.lds("f32", 64)
+    cnt[i] = 0
+    acc[i] = 0.0
+    jitkc.barrier("lds")
+    local o = jitkc.atomic("add", cnt:at(i % 8), 1, {scope = "workgroup"})
+    local f = jitkc.atomic("add", acc:at(i % 8), x[i], {scope = "workgroup"})
+    jitkc.barrier("lds")
+    y[i] = o + cnt[i]
+    x[i] = f + acc[i]
+  elseif c == "cas" then
+    local old, ok = jitkc.atomic_cas(y:at(0), 0, i, {order = "acq_rel", scope = "agent"})
+    y[i] = jitkc.select(ok, old, -1)
+    local o2, ok2 = jitkc.atomic_cas(y:at(1), 7, 9, {order = "seq_cst", fail_order = "relaxed", weak = true, scope = "workgroup"})
+    y[i + 64] = jitkc.select(ok2, o2, 0)
+  elseif c == "fence" then
+    x[i] = 1.0
+    jitkc.fence("release", "agent")
+    jitkc.fence("acquire", "workgroup")
+    jitkc.fence("acq_rel", "wave")
+    jitkc.fence("seq_cst", "system")
+    jitkc.fence()
+    x[i + 64] = 2.0
+  elseif c == "flags" then
+    x[i] = 1.0
+    flag:store(0, 1, {order = "release", scope = "agent"})
+    y[i] = flag:load(1, "i32", {order = "acquire", scope = "agent"})
+  elseif c == "spin" then
+    -- stream-K style: wait for the producer's flag, then read its data
+    jitkc.repeat_until(function()
+      return flag:load(0, "i32", {order = "acquire", scope = "agent"}):eq(n)
+    end)
+    x[i] = x[i + 64]
+  elseif c == "wait" then
+    x[i] = x[i + 64]
+    jitkc.wait{vm = 0}
+    jitkc.wait{lgkm = 0, exp = 0}
+    jitkc.wait{vs = 0}
+  elseif c == "lds_nowait" then
+    local buf = jitkc.lds("f32", 64)
+    buf[i] = x[i]
+    jitkc.barrier("lds_nowait")
+    x[i] = buf[63 - i]
+  elseif c == "cluster" then
+    jitkc.fence("release", "cluster")
+    y[i] = jitkc.atomic("add", y:at(0), 1, {scope = "cluster"})
+  elseif c == "last_use" then
+    x[i] = x:load(i + 64, "f32", {md = "last_use"})
+  elseif c == "invariant" then
+    x[i] = x:load(i + 64, "f32", {md = {"invariant_load"}, align = 4})
+  elseif c == "dma_nowait" or c == "dma_lds" then
+    -- buffer -> LDS DMA of the next tile, then a barrier for the LDS reads of this one: with
+    -- "lds_nowait" the DMA stays in flight across it (no vmcnt wait before s_barrier)
+    local buf = jitkc.lds("f32", 256)
+    local nxt = jitkc.lds("f32", 256)
+    buf[i] = x[i]
+    local rsrc = jitkc.buffer(x, 4096)
+    local z = jitkc.const("i32", 0)
+    jitkc.intrinsic("llvm.amdgcn.raw.ptr.buffer.load.lds", "void", rsrc, nxt, 4, i * 4, z, z, z)
+    jitkc.barrier(c == "dma_nowait" and "lds_nowait" or "lds")
+    local v = buf[255 - i]
+    jitkc.wait{vm = 0}
+    jitkc.barrier("lds")
+    x[i] = v + nxt[i]
+  elseif c == "umin" then
+    y[i] = jitkc.umin(y[i], n) + jitkc.umax(y[i + 64], 3)
+  elseif c == "nontemporal" then
+    x:store(i, x:load(i + 64, "f32", {md = "nontemporal"}), {md = "nontemporal"})
+  elseif c == "facts" then
+    jitkc.param_facts("assume")
+    jitkc.for_(0, n, 1, function(j) x[j] = 0.0 end)
+  elseif c == "asm" then
+    -- instruction text, a memory clobber, and a value through an asm with operands
+    jitkc.asm("s_nop 1", "", "void")
+    jitkc.asm("", "~{memory}", "void")
+    local v = jitkc.asm("v_mov_b32 $0, $1", "=v,v", "i32", y[i])
+    y[i] = jitkc.asm("v_add_u32 $0, $1, $2", "=v,v,v", "i32", v, i, {side_effects = false})
+  elseif c == "asm_ptr" then
+    local p = jitkc.asm("", "=s,0", "ptr<f32,global>", x, {side_effects = false})
+    p[i] = 1.0
+  elseif c == "shuffle" then
+    local a = x:load(4 * i, "vec<f32,4>")
+    local b = x:load(4 * i + 256, "vec<f32,4>")
+    local z = jitkc.shuffle(a, b, {0, 4, 1, 5, 2, 6, 3, 7})
+    x:store(8 * i + 1024, z)
+    x:store(8 * i + 4096, jitkc.concat(a, b))
+    x:store(2 * i + 8192, jitkc.shuffle(a, a, {3, -1}))
+  elseif c == "fcmp" then
+    local a, b = x[i], x[i + 64]
+    y[i] = jitkc.select(jitkc.fcmp("one", a, b), 1, 0) + jitkc.select(jitkc.fcmp("uno", a, b), 2, 0)
+      + jitkc.select(jitkc.fcmp("ord", a, b), 4, 0) + jitkc.select(jitkc.fcmp("ult", a, b), 8, 0)
+  elseif c == "trunc" then
+    local v = y[i]
+    local bit = v:trunc("i1")
+    y[i] = jitkc.select(bit, 1, 0) + v:trunc("i16"):cast("i32")
+  elseif c == "ptr_select" then
+    local p = jitkc.select(i:lt(n), x, x:at(64))
+    p[i] = 1.0
+  elseif c == "ptrtoint32" then
+    local buf = jitkc.lds("f32", 64)
+    y[i] = buf:at(i):bitcast("i32") + x:at(i):bitcast("i32")
+  elseif c == "alias" then
+    -- two LDS tiles in distinct alias scopes of one domain: a store to A does not clobber loads of B
+    local dom = jitkc.alias_domain("tiles")
+    local sa, sb = jitkc.alias_scope(dom, "A"), jitkc.alias_scope(dom, "B")
+    local A = jitkc.lds("f32", 512)
+    jitkc.alias({scope = {sa}, noalias = {sb}}, function() A[i] = x[i] end)
+    local v = jitkc.alias({scope = {sb}, noalias = {sa}}, function() return A[256 + i] end)
+    x[i] = v
+  elseif c == "bad_asm" then
+    jitkc.asm("v_bogus_instruction $0", "=v", "i32")
+  elseif c == "bad_shuffle" then
+    local a = x:load(0, "vec<f32,4>")
+    x:store(0, jitkc.shuffle(a, a, {0, 9}))
+  elseif c == "bad_fcmp_int" then
+    y[i] = jitkc.select(jitkc.fcmp("uno", y[i], 1), 1, 0)
+  elseif c == "bad_alias" then
+    jitkc.alias({scope = {1}}, function() end)
+  elseif c == "bad_fence_relaxed" then
+    jitkc.fence("relaxed", "agent")
+  elseif c == "bad_load_release" then
+    y[i] = flag:load(0, "i32", {order = "release"})
+  elseif c == "bad_store_acquire" then
+    flag:store(0, 1, {order = "acquire"})
+  elseif c == "bad_cas_fail" then
+    jitkc.atomic_cas(y:at(0), 0, 1, {order = "acq_rel", fail_order = "release"})
+  elseif c == "bad_scope" then
+    jitkc.fence("release", "device")
+  elseif c == "bad_md" then
+    y[i] = jitkc.atomic("add", y:at(0), 1, {md = "ignore_denormal"})
+  elseif c == "bad_type" then
+    x[i] = jitkc.atomic("umax", x:at(0), 1.0)
+  elseif c == "bad_vec_atomic" then
+    x:store(0, jitkc.atomic("add", x:at(0), x:load(0, "vec<f32,2>")))
+  elseif c == "bad_opt_key" then
+    y[i] = jitkc.atomic("add", y:at(0), 1, {ordr = "acquire"})
+  elseif c == "bad_repeat" then
+    jitkc.repeat_until(function() return 1 end)
+  elseif c == "setreg_mode24" then
+    jitkc.intrinsic("llvm.amdgcn.s.setreg", "void", 1537, 1)   -- hwreg(HW_REG_MODE, 24, 1): gfx1250 only
+    y[i] = 1
+  elseif c == "setreg_clamp" then
+    jitkc.intrinsic("llvm.amdgcn.s.setreg", "void", 513, 0)    -- hwreg(HW_REG_MODE, 8, 1): CDNA only
+    y[i] = 1
+  elseif c == "prefetch" then
+    jitkc.intrinsic("llvm.amdgcn.s.prefetch.data.p1", "void", y, 1)   -- gfx12, gfx1250
+    if target.name == "gfx1250" then
+      jitkc.intrinsic("llvm.amdgcn.global.prefetch", "void", y:at(i), 0)   -- gfx1250 only
+    end
+    y[i] = 1
+  elseif c == "asm_multi" then
+    -- two outputs (an LLVM struct return): $0 = the second input, $1 = the first; a tied f32 pair
+    local p, q = jitkc.asm("v_mov_b32 $0, $3\n\tv_mov_b32 $1, $2", "=&v,=&v,v,v", {"i32", "i32"}, y[i], y[i + 64])
+    local u, w = jitkc.asm("", "=v,=v,0,1", {"f32", "f32"}, x[i], x[i + 64], {side_effects = false})
+    y[i] = p - q
+    x[i] = u * w
+  elseif c == "asm_multi_count" then
+    local p, q = jitkc.asm("v_mov_b32 $0, $1", "=v,v", {"i32", "i32"}, y[i])
+  elseif c == "asm_multi_tied" then
+    local p, q = jitkc.asm("", "=v,=v,1,v", {"i32", "f32"}, y[i], y[i])
+  elseif c == "asm_order" then
+    local p = jitkc.asm("v_mov_b32 $0, $1", "v,=v", "i32", y[i])
+  elseif c == "asm_inputs" then
+    local p = jitkc.asm("v_mov_b32 $0, $1", "=v,v,v", "i32", y[i])
+  end

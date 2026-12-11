@@ -1,0 +1,13 @@
+{"schema":"jitkc.descriptor/v0","name":"mfma_peak","std":"1","kernel":"mfma_peak.jitkc",
+ "params":[{"name":"x","type":"ptr<${dtype},global>","noalias":true,"readonly":true,"align":16,
+            "doc":"random operands, 32 bytes per lane of the grid (read once, before the loop)"},
+           {"name":"y","type":"ptr<f32,global>","noalias":true,"writeonly":true,"align":16,
+            "doc":"one f32 per lane: the sum of the accumulators (keeps the loop alive)"},
+           {"name":"iters","type":"i32","doc":"loop trips; each issues `chains` MFMAs per wave"},
+           {"name":"nwg","type":"i32","doc":"workgroups (grid x)"}],
+ "knobs":[{"name":"dtype","type":"enum","values":["bf16","f16"],"default":"bf16"},
+          {"name":"shape","type":"enum","values":["32x32x16","16x16x32","32x32x8","16x16x16"],"default":"32x32x16"},
+          {"name":"chains","values":[2,4,8],"default":8,"doc":"independent accumulators per wave"},
+          {"name":"block","values":[256,512],"default":256}],
+ "constraints":["target.has_mfma && target.wave_size == 64"],
+ "launch":{"workgroup":["block"],"grid":["nwg"]}}

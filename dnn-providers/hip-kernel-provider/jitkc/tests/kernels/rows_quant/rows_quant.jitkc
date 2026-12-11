@@ -1,0 +1,61 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Fused residual-add + RMSNorm + dynamic per-token int8 quantization (vLLM fused_add_rms_norm +
+# dynamic_scaled_int8_quant), built from std blocks only:
+#   h            = round_dtype(x + residual)          -> residual_out
+#   y            = h * rsqrt(mean(h^2) + eps) * gamma  (hook "y": a fused pointwise DAG may follow)
+#   scale[row]   = amax(|y|) / 127;  out = clamp(rint(y * 127 / amax), -127, 127)
+# One workgroup per row; the row stays in registers (cache chunks of vec elements per thread).
+# Blocks: std.reduce.lanes / std.reduce.block (sum, then max), std.quant.int8_sym / to_int8.
+kernel: rows_quant
+language: jkl
+code:
+  local reduce, quant = jitkc.import("std.reduce"), jitkc.import("std.quant")
+  local T, NT, V, R = knob.dtype, knob.block, knob.vec, knob.cache
+  local VT = V > 1 and ("vec<" .. T .. "," .. V .. ">") or T
+  local VF = V > 1 and ("vec<f32," .. V .. ">") or "f32"
+  local function bc(s) if V > 1 then return jitkc.splat(s, V) end return s end
+  local function ld(p, off) if V > 1 then return p:load(off, VT) end return p[off] end
+  local function st(p, off, v) if V > 1 then p:store(off, v) else p[off] = v end end
+
+  local tid, row = jitkc.thread_id(0), jitkc.block_id(0)
+  local base = row * cols
+  local RED = {threads = NT, tid = tid, strategy = knob.reduce, peer = "auto"}
+
+  -- 1. h = x + residual (rounded to dtype, as stored), kept in registers; sum of squares.
+  local hs, ok, col = {}, {}, {}
+  local ss = jitkc.var(VF, bc(jitkc.const("f32", 0.0)))
+  for i = 0, R - 1 do
+    col[i] = tid * V + i * NT * V
+    ok[i] = col[i]:lt(cols)
+    hs[i] = jitkc.var(VF, bc(jitkc.const("f32", 0.0)))
+    jitkc.if_(ok[i], function()
+      local h = (ld(x, base + col[i]):cast(VF) + ld(residual, base + col[i]):cast(VF)):cast(VT)
+      st(residual_out, base + col[i], h)
+      local hf = h:cast(VF)
+      hs[i]:set(hf)
+      ss:set(jitkc.fma(hf, hf, ss:get()))
+    end)
+  end
+  local ms = reduce.block(reduce.lanes(ss:get(), reduce.sum), reduce.sum, RED) / cols:cast("f32")
+  local rstd = bc(jitkc.rsqrt(ms + eps))
+
+  -- 2. y = h * rstd * gamma, the fusion hook, and the row amax.
+  local am = jitkc.var(VF, bc(jitkc.const("f32", 0.0)))
+  for i = 0, R - 1 do
+    jitkc.if_(ok[i], function()
+      local y = hs[i]:get() * rstd * ld(gamma, col[i]):cast(VF)
+      y = jitkc.epilogue("y", y, {row = row, col = col[i]})
+      hs[i]:set(y)
+      am:set(jitkc.max(am:get(), jitkc.abs(y)))
+    end)
+  end
+  local amax = reduce.block(reduce.lanes(am:get(), reduce.max), reduce.max, RED)
+
+  -- 3. Per-token symmetric int8.
+  local q = quant.int8_sym(amax)
+  jitkc.if_(tid:eq(0), function() scale[row] = q.scale end)
+  for i = 0, R - 1 do
+    jitkc.if_(ok[i], function() st(out, base + col[i], quant.to_int8(hs[i]:get(), q.inv)) end)
+  end

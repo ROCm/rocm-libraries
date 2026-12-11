@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "e330ea14-bb7b-54cb-bdee-ba321a274bad",
+  "name": "jitkc:rmsnorm dispatch",
+  "dispatch_symbol": "hipkernel.jitkc.rmsnorm.dispatch"
+}
