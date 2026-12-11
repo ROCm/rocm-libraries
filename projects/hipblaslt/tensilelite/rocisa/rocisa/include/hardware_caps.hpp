@@ -733,6 +733,20 @@ inline std::map<std::string, int> initArchCaps(const IsaVersion& isaVersion)
     // assignPostLoopStoreInNll.
     rv["SupportsSubtilePairedStore"]  = isaVersion[0] == 9 && isaVersion[1] == 5;
 
+    // Bucket-A (reject-guard) problem-shape capabilities. gfx1250 (12,5) is the lone exception for
+    // each -- its TDM kernel / kernarg-loader / conversion helpers cannot express these shapes --
+    // so the caps are True everywhere else (negative-polarity, like MTypeNC below). Solution.py's
+    // reject guards read them instead of spelling out isa[:2] == (12,5). One cap per feature so
+    // they can diverge; today they share the same arch condition.
+    //   - SupportsNonStridedBatched: StridedBatched=False (general batch) kernels
+    //   - SupportsNonBatched       : Batched=False kernels
+    //   - SupportsInitialStridesCD : ProblemType UseInitialStridesCD=True
+    //   - SupportsInitialStridesAB : ProblemType UseInitialStridesAB=True
+    rv["SupportsNonStridedBatched"]   = !(isaVersion[0] == 12 && isaVersion[1] == 5);
+    rv["SupportsNonBatched"]          = !(isaVersion[0] == 12 && isaVersion[1] == 5);
+    rv["SupportsInitialStridesCD"]    = !(isaVersion[0] == 12 && isaVersion[1] == 5);
+    rv["SupportsInitialStridesAB"]    = !(isaVersion[0] == 12 && isaVersion[1] == 5);
+
     // gfx950 has v_permlane16_swap_b32, so its wave64 MI16 paired dwordx4 stores can assemble
     // the eight rows with two in-place permlane16 swaps instead of ds_bpermute x4 + s_waitcnt +
     // v_permlane32_swap x2. Other archs lack the instruction (or the matching lane layout) and
