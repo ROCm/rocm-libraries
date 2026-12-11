@@ -73,10 +73,9 @@ static hiptensorStatus_t checkElementwiseModes(char const*                     a
             {
                 snprintf(msg,
                          sizeof(msg),
-                         "Elementwise operation where mode '%c' (%d) is repeated within %s is not "
+                         "Elementwise operation where mode %s is repeated within %s is not "
                          "supported",
-                         mode,
-                         mode,
+                         hiptensor::modeName(mode).c_str(),
                          name);
                 logger.logError(apiFuncName, msg);
                 return HIPTENSOR_STATUS_NOT_SUPPORTED;
@@ -91,11 +90,10 @@ static hiptensorStatus_t checkElementwiseModes(char const*                     a
         {
             snprintf(msg,
                      sizeof(msg),
-                     "Elementwise operation where %s carries mode '%c' (%d) that %s does not carry "
+                     "Elementwise operation where %s carries mode %s that %s does not carry "
                      "is not supported",
                      inName,
-                     inModes[i],
-                     inModes[i],
+                     hiptensor::modeName(inModes[i]).c_str(),
                      outName);
             logger.logError(apiFuncName, msg);
             return HIPTENSOR_STATUS_NOT_SUPPORTED;
@@ -106,9 +104,8 @@ static hiptensorStatus_t checkElementwiseModes(char const*                     a
         {
             snprintf(msg,
                      sizeof(msg),
-                     "Mode '%c' (%d) has extent %zu in %s but extent %zu in %s",
-                     inModes[i],
-                     inModes[i],
+                     "Mode %s has extent %zu in %s but extent %zu in %s",
+                     hiptensor::modeName(inModes[i]).c_str(),
                      inLengths[i],
                      inName,
                      outExtent,

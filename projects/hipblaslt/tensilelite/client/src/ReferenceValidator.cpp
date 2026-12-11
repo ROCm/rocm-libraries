@@ -438,19 +438,26 @@ namespace TensileLite
                 {
                     auto const& inputs = (*m_devices)[d]->inputArr[slot];
                     validateSolution(d, inputs);
-                    if(m_fusedA2A == FusedA2A::GemmA2A && m_elementsToValidate != 0)
+                    if(m_fusedA2A != FusedA2A::Disabled && m_elementsToValidate != 0)
                     {
                         auto const& problem
                             = dynamic_cast<ContractionProblemGemm const&>(*m_problem);
-                        auto const&  result = dynamic_cast<ContractionInputs const&>(*inputs);
-                        const size_t recv   = ContractionProblemGemm::TENSOR::A2A_BUF;
-                        checkResults(problem.tensors()[recv],
-                                     m_referenceRecvs[d].data(),
-                                     result.a2aBuf,
-                                     result.maxElements[recv],
-                                     result.gpu,
-                                     1,
-                                     -1.0);
+                        void const* ref = m_fusedA2A == FusedA2A::GemmA2A
+                                              ? m_referenceRecvs[d].data()
+                                          : problem.a2aStagingKeep() ? m_a2aGemmB[d].data()
+                                                                     : nullptr;
+                        if(ref != nullptr)
+                        {
+                            auto const&  result = dynamic_cast<ContractionInputs const&>(*inputs);
+                            const size_t recv   = ContractionProblemGemm::TENSOR::A2A_BUF;
+                            checkResults(problem.tensors()[recv],
+                                         ref,
+                                         result.a2aBuf,
+                                         result.maxElements[recv],
+                                         result.gpu,
+                                         1,
+                                         -1.0);
+                        }
                     }
                 }
             }
