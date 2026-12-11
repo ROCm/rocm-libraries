@@ -71,6 +71,28 @@ enum class FrameCheck
     KEY_MISMATCH,
 };
 
+/// True when @p check means damaged or misaddressed bytes that a writable store should remove so
+/// the next write replaces them (RFC 0026 §8.2). False for OK and for an intact entry written
+/// with a newer format or flag bit, which a shared store keeps in place.
+constexpr bool isCorruptFrameCheck(FrameCheck check) noexcept
+{
+    switch(check)
+    {
+    case FrameCheck::TRUNCATED:
+    case FrameCheck::BAD_MAGIC:
+    case FrameCheck::BAD_CHECKSUM:
+    case FrameCheck::NAMESPACE_MISMATCH:
+    case FrameCheck::SCHEMA_MISMATCH:
+    case FrameCheck::KEY_MISMATCH:
+        return true;
+    case FrameCheck::OK:
+    case FrameCheck::UNSUPPORTED_FORMAT:
+    case FrameCheck::UNSUPPORTED_FLAGS:
+    default:
+        return false;
+    }
+}
+
 /// The parts of a framed entry, viewing into the framed buffer.
 struct FramedEntry
 {
@@ -153,9 +175,17 @@ inline FramedEntry readFramedCacheEntry(ConstBytes frame,
         return result;
     }
     const auto formatVersion = reader.read<uint16_t>();
-    if(reader.ok() && formatVersion != CACHE_FRAME_FORMAT_VERSION)
+    if(!reader.ok())
     {
-        result.check = FrameCheck::UNSUPPORTED_FORMAT;
+        return result;
+    }
+    if(formatVersion != CACHE_FRAME_FORMAT_VERSION)
+    {
+        const auto checksum = sha256(frame.data, frame.size - CHECKSUM_BYTES);
+        result.check = equalBytes({checksum.data(), checksum.size()},
+                                  {frame.data + frame.size - CHECKSUM_BYTES, CHECKSUM_BYTES})
+                           ? FrameCheck::UNSUPPORTED_FORMAT
+                           : FrameCheck::BAD_CHECKSUM;
         return result;
     }
     const auto flags = reader.read<uint16_t>();

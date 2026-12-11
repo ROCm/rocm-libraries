@@ -110,10 +110,20 @@ TEST(TestCacheEntryFraming, ForeignBytesAreRefused)
 
 TEST(TestCacheEntryFraming, ANewerFormatIsRefusedNotMisread)
 {
-    auto framed = frame();
-    framed[4] = static_cast<uint8_t>(CACHE_FRAME_FORMAT_VERSION + 1);
-    EXPECT_EQ(readFramedCacheEntry(framed, "plugins/test/code", 3, KEY).check,
+    auto damaged = frame();
+    damaged[4] = static_cast<uint8_t>(CACHE_FRAME_FORMAT_VERSION + 1);
+    // A bit flip in the format field without a matching checksum is damage, not a newer build.
+    EXPECT_EQ(readFramedCacheEntry(damaged, "plugins/test/code", 3, KEY).check,
+              FrameCheck::BAD_CHECKSUM);
+    EXPECT_TRUE(isCorruptFrameCheck(FrameCheck::BAD_CHECKSUM));
+
+    auto newer = std::move(damaged);
+    constexpr size_t CHECKSUM_BYTES = std::tuple_size_v<Sha256Digest>;
+    const auto checksum = sha256(newer.data(), newer.size() - CHECKSUM_BYTES);
+    std::copy(checksum.begin(), checksum.end(), newer.end() - CHECKSUM_BYTES);
+    EXPECT_EQ(readFramedCacheEntry(newer, "plugins/test/code", 3, KEY).check,
               FrameCheck::UNSUPPORTED_FORMAT);
+    EXPECT_FALSE(isCorruptFrameCheck(FrameCheck::UNSUPPORTED_FORMAT));
 }
 
 TEST(TestCacheEntryFraming, AnUnknownFlagIsRefusedNotMisread)
@@ -130,6 +140,13 @@ TEST(TestCacheEntryFraming, AnUnknownFlagIsRefusedNotMisread)
 
     EXPECT_EQ(readFramedCacheEntry(framed, "plugins/test/code", 3, KEY).check,
               FrameCheck::UNSUPPORTED_FLAGS);
+    EXPECT_FALSE(isCorruptFrameCheck(FrameCheck::UNSUPPORTED_FLAGS));
+    EXPECT_FALSE(isCorruptFrameCheck(FrameCheck::OK));
+    EXPECT_TRUE(isCorruptFrameCheck(FrameCheck::TRUNCATED));
+    EXPECT_TRUE(isCorruptFrameCheck(FrameCheck::BAD_MAGIC));
+    EXPECT_TRUE(isCorruptFrameCheck(FrameCheck::NAMESPACE_MISMATCH));
+    EXPECT_TRUE(isCorruptFrameCheck(FrameCheck::SCHEMA_MISMATCH));
+    EXPECT_TRUE(isCorruptFrameCheck(FrameCheck::KEY_MISMATCH));
 }
 
 TEST(TestCacheEntryFraming, AnUnknownFlagIsNotFramed)
