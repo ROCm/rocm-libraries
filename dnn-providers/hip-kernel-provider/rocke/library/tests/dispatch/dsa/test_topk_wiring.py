@@ -138,6 +138,36 @@ class TestTopkSweepEntryPoints(unittest.TestCase):
 
 
 class TestTopkRefusals(unittest.TestCase):
+    def test_compile_key_is_independent_of_the_problem_shape(self):
+        """One binary per tile must mean one compile_key per tile.
+
+        ``seqlen_q``, ``seqlen_k`` and ``k`` are runtime kernel arguments, so
+        the compiled binary does not depend on them. Without ``identity()`` the
+        dispatch layer hashes every dataclass field and the shape lands in
+        compile_key, which is documented as problem-independent. A decode step
+        that grew the cache by one would then have changed the key every step,
+        defeating the HSACO cache for the exact workload the runtime-argument
+        design exists to serve, and nothing would have failed.
+
+        The second half matters as much: a tile change MUST still move the key,
+        or an identity() that returned a constant would pass the first half.
+        """
+        shape_only = (
+            dispatch_dsa_topk(_req()),
+            dispatch_dsa_topk(_req(seqlen_q=4096, seqlen_k=65536, k=2048)),
+            dispatch_dsa_topk(_req(seqlen_q=1, seqlen_k=2, k=1)),
+        )
+        keys = {r.kernel_id.compile_key for r in shape_only}
+        self.assertEqual(len(keys), 1, f"shape must not reach compile_key, got {keys}")
+        for tile in (dict(block_size=1024), dict(bits_per_pass=4)):
+            with self.subTest(**tile):
+                other = dispatch_dsa_topk(_req(**tile)).kernel_id.compile_key
+                self.assertNotEqual(
+                    other,
+                    next(iter(keys)),
+                    f"{tile} needs a different binary and must move the key",
+                )
+
     def test_the_declared_relation_filters_before_support_runs(self):
         """The DimRelation must do the filtering it is presented as doing.
 
@@ -189,8 +219,39 @@ class TestTopkRefusals(unittest.TestCase):
         self.assertTrue(ok, why)
 
     def test_dispatch_raises_on_the_dense_fallback_shape(self):
-        with self.assertRaises(Exception):
+        # Matched on type and message: a bare assertRaises(Exception) passes on
+        # an ImportError or a typo in the call under test, so it would have
+        # gone green even if the refusal had been deleted.
+        #
+        # The message is the capability relation's, not the validator's: the
+        # prefilter runs first, so "dense fallback" never reaches the caller
+        # even though validate_runtime_dims would say it. Matching the text
+        # that actually surfaces is the point of asserting on it at all.
+        with self.assertRaisesRegex(ValueError, r"seqlen_k=256 > k=256"):
             dispatch_dsa_topk(_req(seqlen_k=256, k=256))
+
+    def test_the_manifest_refuses_a_block_size_the_binary_was_not_built_for(self):
+        """The guard that makes the manifest's ``block_size`` field do something.
+
+        It restates ``threads_per_block``, and the two are compiled into the
+        binary, so a mismatch is a wrong launch rather than a reshape. Without
+        this case the guard could be deleted and every test would still pass,
+        which is what the field was doing before the guard existed.
+        """
+        from builders.common.dsa.topk_manifest import (
+            run_dsa_topk_manifest_problem,
+        )
+
+        manifest = {
+            "default_shape": [8, 1024, 256],
+            "threads_per_block": 256,
+            "block_size": 1024,
+            "bits_per_pass": 8,
+            "q_pos_base": 4096,
+            "args_signature": [],
+        }
+        with self.assertRaisesRegex(ValueError, "block_size"):
+            run_dsa_topk_manifest_problem(manifest, None, verify=False)
 
     def test_sweep_space_is_empty_for_a_refused_request(self):
         self.assertEqual(topk_sweep_space(_req(k=0)), ())

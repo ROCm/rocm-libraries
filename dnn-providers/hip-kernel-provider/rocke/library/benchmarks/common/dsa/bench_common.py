@@ -10,6 +10,11 @@ import argparse
 ARCH_CHOICES = ("gfx942", "gfx950")
 
 
+def ints(s: str) -> list[int]:
+    """Parse a comma-separated sweep list, tolerating trailing commas."""
+    return [int(x) for x in s.split(",") if x.strip()]
+
+
 def add_arch_argument(ap: argparse.ArgumentParser) -> None:
     """Add ``--arch``, defaulting to the device rather than to a fixed target.
 

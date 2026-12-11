@@ -19,7 +19,7 @@ be wrong, so each keeps its own next to the kernel whose arithmetic it bounds.
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Mapping, Sequence
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 I32_MAX = 2**31 - 1
 
@@ -44,3 +44,25 @@ def with_size_bytes(signature: Sequence[Mapping[str, Any]]) -> List[Dict[str, An
             item.setdefault("size_bytes", 8)
         out.append(item)
     return out
+
+
+def resolve_shape(
+    manifest: Mapping[str, Any],
+    shape: Optional[Tuple[int, int, int]],
+    *,
+    kind: str,
+    dims: str,
+) -> Tuple[int, int, int]:
+    """Pick the shape to launch: ``--shape`` when given, else the default.
+
+    ``(0, 0, 0)`` counts as not given, because the remote CLI passes it for an
+    omitted ``--shape`` rather than omitting the key. ``kind`` and ``dims``
+    only name the manifest and its three dimensions in the error, which is the
+    sole thing the indexer and top-k copies of this differed by.
+    """
+    if shape is None or shape == (0, 0, 0):
+        ds = manifest.get("default_shape")
+        if ds is None or len(ds) != 3:
+            raise ValueError(f"{kind} default_shape must be [{dims}], got {ds!r}")
+        return int(ds[0]), int(ds[1]), int(ds[2])
+    return int(shape[0]), int(shape[1]), int(shape[2])

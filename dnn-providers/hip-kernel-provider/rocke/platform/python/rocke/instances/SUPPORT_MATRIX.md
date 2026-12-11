@@ -186,7 +186,7 @@ implied by the ✅ here.
 | Instance | gfx942 | gfx950 | gfx1151 | Notes |
 |---|:--:|:--:|:--:|---|
 | `lightning_indexer` | ✅ | ✅ | ❌ | bf16; score-only DSA scorer (no softmax/value); runtime seqlen_q/seqlen_k; scalar body (sub-tile seqlen_q / single-query decode fallback, correctness oracle) + MFMA body (tail-masked for any seqlen_q/seqlen_k; index_head_dim 16-aligned); fp8 is a later phase; gfx1151 (RDNA wave32) unsupported |
-| `dsa_topk` | ✅ | ✅ | ❌ | f32 scores; DSA stage-two selection over the indexer's score matrix; counting-only radix select + order-preserving compaction (sorted-ascending output, lowest-position tie-break); runtime seqlen_q/seqlen_k/k, so one binary per tile serves every shape; `seqlen_k <= k` is refused as the dense-fallback shape; standalone form (fusing onto the indexer is a later phase); gfx1151 (RDNA wave32) unsupported |
+| `dsa_topk` | ✅ | ✅ | ❌ | f32 scores; DSA stage-two selection over the indexer's score matrix; counting-only radix select + order-preserving compaction (sorted-ascending output, lowest-position tie-break); runtime seqlen_q/seqlen_k/k, so one binary per tile serves every shape, bounded by `seqlen_q*seqlen_k < 2^31` because element offsets are i32 (NOT_YET_IMPLEMENTED, not a hardware limit); tiles are built and tested at `bits_per_pass` 4 or 8 and power-of-two block sizes only; `seqlen_k <= k` is refused as the dense-fallback shape; standalone form (fusing onto the indexer is a later phase); gfx1151 (RDNA wave32) unsupported |
 
 ## Linear attention / recurrent-state decode
 

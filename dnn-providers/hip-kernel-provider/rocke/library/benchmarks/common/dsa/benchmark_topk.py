@@ -40,8 +40,6 @@ Run (needs a gfx942 or gfx950 device; ``--arch`` defaults to that device)::
 
 from __future__ import annotations
 
-from .bench_common import add_arch_argument, resolve_arch
-
 import argparse
 import json
 import os
@@ -57,6 +55,12 @@ for _p in (os.path.join(_RK, "platform", "python"), os.path.join(_RK, "library")
         sys.path.insert(0, _p)
 
 from rocke.helpers.compile import compile_kernel  # noqa: E402
+
+from benchmarks.common.dsa.bench_common import (  # noqa: E402
+    add_arch_argument,
+    ints,
+    resolve_arch,
+)
 from rocke.run_manifest import run_manifest  # noqa: E402
 
 from builders.common.dsa.topk_manifest import make_dsa_topk_manifest  # noqa: E402
@@ -65,10 +69,6 @@ from kernels.common.dsa_topk import (  # noqa: E402
     build_dsa_topk,
     dsa_topk_signature,
 )
-
-
-def _ints(s: str) -> list[int]:
-    return [int(x) for x in s.split(",") if x.strip()]
 
 
 def _measure(spec, arch, q_pos_base, verify, reps, ties):
@@ -177,9 +177,9 @@ def main(argv: list[str] | None = None) -> int:
     # pass count, so it is comparable down a column and not across bits values.
     # Compare bits settings on med_ms.
     print("# bits  seqlen_k  k      passes  med_ms     spread_ms  GB/s      verify")
-    for bits in _ints(ns.bits_per_pass):
-        for k in _ints(ns.k):
-            for sk in _ints(ns.seqlen_k):
+    for bits in ints(ns.bits_per_pass):
+        for k in ints(ns.k):
+            for sk in ints(ns.seqlen_k):
                 req = TopkRequest(
                     seqlen_q=ns.seqlen_q,
                     seqlen_k=sk,

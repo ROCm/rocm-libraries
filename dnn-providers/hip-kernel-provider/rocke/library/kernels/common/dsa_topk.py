@@ -186,6 +186,45 @@ class TopkSpec:
         return 4 * (self.tile.num_bins + self.tile.block_size + _LDS_MISC_SLOTS)
 
 
+def validate_causal_base(
+    q_pos_base: int, seqlen_q: int, *, allow_negative: bool = False
+) -> Tuple[bool, str]:
+    """Check the causal base a launch passes in, the one gate dispatch cannot.
+
+    ``q_pos_base`` is a launch offset, not a selection dimension, so it is
+    deliberately absent from ``TopkRequest`` and no candidate gate can reject
+    it. That left it with no validated home at all: the manifest checked it and
+    a production caller going through the dispatcher checked nothing. It lives
+    here, beside the kernel whose arithmetic it bounds, so any launch path can
+    call it.
+
+    The bound is on ``q_pos_base + q + 1``, not on ``q_pos_base + q``. The
+    candidate count is the position *plus one*, so the last row needs
+    ``q_pos_base + seqlen_q`` to fit i32, one tighter than the position alone.
+    This is exactly where the indexer's bound differs, and why the two are not
+    shared: its kernel adds no ``+ 1``, so its ceiling is one looser. The top-k
+    copy began as a transcription of the indexer's and inherited that looser
+    ceiling, which let the last row's count wrap.
+
+    The device clamps its base before the add and so no longer *depends* on
+    this check. It is still worth running: a clamped launch silently computes
+    something other than what the caller asked for, and a caller would rather
+    hear about it than read a plausible wrong answer.
+
+    ``allow_negative`` drops the lower bound only, so a test can launch the
+    device clamp it is asserting. The upper bound still applies either way: no
+    clamp recovers a base that wrapped before the kernel saw it.
+    """
+    lo = -(2**31) if allow_negative else 0
+    hi = (2**31 - 1) - max(int(seqlen_q), 1)
+    if not lo <= int(q_pos_base) <= hi:
+        return False, (
+            f"q_pos_base {q_pos_base} out of range [{lo}, {hi}] for seqlen_q "
+            f"{seqlen_q}: the causal count q_pos_base + q + 1 must fit i32"
+        )
+    return True, ""
+
+
 def validate_runtime_dims(seqlen_q: int, seqlen_k: int, k: int) -> Tuple[bool, str]:
     """Check the three dimensions that ride in as runtime kernel arguments.
 
@@ -290,8 +329,10 @@ def is_valid_spec(spec: TopkSpec, arch: str = "gfx942") -> Tuple[bool, str]:
     if spec.tile.num_bins > bs:
         return (
             False,
-            f"num_bins {spec.tile.num_bins} exceeds block_size {bs} (the bin scan "
-            f"is single-block)",
+            f"NOT_YET_IMPLEMENTED: num_bins {spec.tile.num_bins} exceeds "
+            f"block_size {bs}; the bin scan is single-block "
+            f"(block_exclusive_scan_i32 refuses a longer length) and no "
+            f"multi-pass scan exists to fall back on yet",
         )
     if spec.lds_bytes() > target.lds_capacity_bytes:
         return (
