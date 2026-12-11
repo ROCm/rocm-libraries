@@ -142,7 +142,7 @@ bool isSupportedTypedInstruction(const std::string& mnemonic) {
         "v_cmp_le_i64", "v_cmp_le_u32", "v_cmp_lt_f32", "v_cmp_lt_i32", "v_cmp_lt_i64",
         "v_cmp_lt_u32", "v_cmp_ne_u32", "v_cmp_ne_u64", "v_cndmask_b32", "v_cvt_f32_bf16", "v_cvt_f32_i32", "v_cvt_f32_u32",
         "v_cvt_pk_bf16_f32",
-        "v_cvt_u32_f32", "v_exp_f32", "v_fma_f32", "v_log_f32", "v_lshlrev_b32",
+        "v_cvt_scalef32_pk8_fp8_f32", "v_cvt_u32_f32", "v_exp_f32", "v_fma_f32", "v_log_f32", "v_lshlrev_b32",
         "v_lshrrev_b32", "v_mad_co_u64_u32", "v_max3_num_f32", "v_max_i32", "v_max_num_f32",
         "v_min_i32", "v_mov_b32",
         "v_mov_b64",
@@ -150,7 +150,8 @@ bool isSupportedTypedInstruction(const std::string& mnemonic) {
         "v_mul_u32_u24", "v_nop", "v_permlane16_swap_b32", "v_permlanex16_b32",
         "v_or_b32", "v_perm_b32", "v_pk_add_f32", "v_pk_mul_f32", "v_rcp_f32", "v_rcp_iflag_f32", "v_readfirstlane_b32",
         "v_readlane_b32", "v_sub_f32", "v_sub_nc_i32", "v_sub_u32", "v_subrev_nc_u32",
-        "v_swap_b32", "v_tanh_f32", "v_wmma_f32_16x16x32_bf16", "v_writelane_b32", "v_xor3_b32",
+        "v_swap_b32", "v_tanh_f32", "v_wmma_f32_16x16x32_bf16", "v_wmma_f32_16x16x64_fp8_fp8",
+        "v_writelane_b32", "v_xor3_b32",
         "v_xor_b32",
         // Structural records selected by the target lowering.
         "s_branch", "s_cbranch_execnz", "s_cbranch_execz", "s_cbranch_scc0",
