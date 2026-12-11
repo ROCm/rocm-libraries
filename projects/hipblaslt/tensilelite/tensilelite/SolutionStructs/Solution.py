@@ -7468,7 +7468,7 @@ class Solution(collections.abc.Mapping):
     # Set 3 for MX (number of GRInc is doubled)
     if state["MinGRIncPerMfma"] == -1:
       state["MinGRIncPerMfma"] = 1
-      if isa == (9, 5, 0):
+      if isaInfoMap[isa].archCaps["TunesMinGRIncPerMfma"]:
         if state["EnableMatrixInstruction"] and state["MatrixInstM"] == 16 and state["MatrixInstB"] == 1:
           if numMFMA<=16 or (state["ProblemType"]["MXBlockA"] or state["ProblemType"]["MXBlockB"]):
             state["MinGRIncPerMfma"] = 3

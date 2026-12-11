@@ -713,6 +713,12 @@ inline std::map<std::string, int> initArchCaps(const IsaVersion& isaVersion)
     // flag, not the arch, so they are unaffected.
     rv["UsesWaveTileContiguousAMapping"] = checkInList(isaVersion, {{12, 5, 0}});
 
+    // gfx950 raises the minimum global-read-increment instructions per MFMA (to 2, or 3 for MX /
+    // small MI16 tiles) so the GR advance keeps pace with the MFMA issue rate; other archs keep
+    // the default of 1. Behavioral gate used by Solution.py's MinGRIncPerMfma auto-derivation.
+    // Exact (9,5,0); mirrors the old isa == (9,5,0) literal there.
+    rv["TunesMinGRIncPerMfma"]        = checkInList(isaVersion, {{9, 5, 0}});
+
     // gfx950 has v_permlane16_swap_b32, so its wave64 MI16 paired dwordx4 stores can assemble
     // the eight rows with two in-place permlane16 swaps instead of ds_bpermute x4 + s_waitcnt +
     // v_permlane32_swap x2. Other archs lack the instruction (or the matching lane layout) and
