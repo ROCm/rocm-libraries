@@ -152,39 +152,28 @@ inline bool fitsI32Bytes(std::initializer_list<int64_t> dims)
 }
 
 /// The adapter's `_problem_error` checks on @p problem's numbers
-/// (rocke/library/builders/common/convolution_forward.py): every extent, stride and
-/// dilation a positive i32, the padding a non-negative i32, groups in [1, 65535] (grid z),
-/// C and K divisible by groups, and the padded extents and effective filter extents within
-/// i32 (the kernels' descriptor arithmetic). They hold before cpg() and ho() divide.
+/// (rocke/library/builders/common/convolution_forward.py): N, C and K positive i32, groups
+/// in [1, 65535] (grid z) dividing C and K, and each spatial axis's extent, stride, padding
+/// and dilation within i32 with a positive output extent (conv_aot::outputExtent, shared
+/// with the gfx950 port). They hold before cpg() and ho() divide.
 inline bool wellFormed(const Problem& problem)
 {
-    for(const auto value : {problem.n,
-                            problem.h,
-                            problem.w,
-                            problem.c,
-                            problem.k,
-                            problem.y,
-                            problem.x,
-                            problem.strideH,
-                            problem.strideW,
-                            problem.dilationH,
-                            problem.dilationW})
+    for(const auto value : {problem.n, problem.c, problem.k})
     {
         if(value < 1 || value > I32_MAX)
         {
             return false;
         }
     }
-    if(problem.padH < 0 || problem.padH > I32_MAX || problem.padW < 0 || problem.padW > I32_MAX
-       || problem.groups < 1 || problem.groups > MAX_GRID_DIM || problem.c % problem.groups != 0
+    if(problem.groups < 1 || problem.groups > MAX_GRID_DIM || problem.c % problem.groups != 0
        || problem.k % problem.groups != 0)
     {
         return false;
     }
-    // Every operand is within i32 here, so these sums and products cannot overflow int64.
-    return problem.h + 2 * problem.padH <= I32_MAX && problem.w + 2 * problem.padW <= I32_MAX
-           && problem.dilationH * (problem.y - 1) + 1 <= I32_MAX
-           && problem.dilationW * (problem.x - 1) + 1 <= I32_MAX;
+    return conv_aot::outputExtent(
+               problem.h, problem.y, problem.strideH, problem.padH, problem.dilationH)
+           && conv_aot::outputExtent(
+               problem.w, problem.x, problem.strideW, problem.padW, problem.dilationW);
 }
 
 /// The plan @p kernel runs @p problem with, or std::nullopt when it does not serve it:

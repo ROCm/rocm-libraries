@@ -27,6 +27,8 @@ using conv_aot::IMPLICIT_GEMM_KERNARG_NAMES;
 using conv_aot::LaunchGeometry;
 using conv_aot::MagicDivision;
 using conv_aot::magicDivision;
+using conv_aot::outputExtent;
+using conv_aot::tensorByteSize;
 
 /// Logical NCHW/KCYX dimensions. The kernel stores A as NHWC, B as KYXC, D as NHWK.
 /// C and K are totals across all groups; B holds C / groups channels per filter.
@@ -62,46 +64,6 @@ inline bool bufferRangesDoNotOverlap(const std::array<uintptr_t, 3>& addresses,
                                      const std::array<int32_t, 3>& bytes)
 {
     return conv_aot::bufferRangesDoNotOverlap(addresses, {bytes[0], bytes[1], bytes[2]});
-}
-
-/// The builder's A_bytes/B_bytes/D_bytes arguments and indexing use signed i32.
-inline std::optional<int32_t> tensorByteSize(const std::array<int64_t, 4>& dims)
-{
-    int64_t bytes = 2; // Both supported storage types, fp16 and bf16, occupy two bytes.
-    for(const auto extent : dims)
-    {
-        if(extent <= 0 || extent > std::numeric_limits<int32_t>::max() / bytes)
-        {
-            return std::nullopt;
-        }
-        bytes *= extent;
-    }
-    return static_cast<int32_t>(bytes);
-}
-
-inline std::optional<int64_t>
-    outputExtent(int64_t input, int64_t filter, int64_t stride, int64_t pad, int64_t dilation)
-{
-    constexpr auto MAX_INDEX = std::numeric_limits<int32_t>::max();
-    if(input <= 0 || input > MAX_INDEX || filter <= 0 || filter > MAX_INDEX || stride <= 0
-       || stride > MAX_INDEX || pad < 0 || pad > MAX_INDEX || dilation <= 0 || dilation > MAX_INDEX)
-    {
-        return std::nullopt;
-    }
-
-    // Check before multiplying: both the host arithmetic and the builder's i32
-    // coordinate transforms must represent the padded and dilated extents.
-    if(pad > (MAX_INDEX - input) / 2 || filter - 1 > (MAX_INDEX - 1) / dilation)
-    {
-        return std::nullopt;
-    }
-    const auto padded = input + 2 * pad;
-    const auto effectiveFilter = (filter - 1) * dilation + 1;
-    if(padded < effectiveFilter)
-    {
-        return std::nullopt;
-    }
-    return (padded - effectiveFilter) / stride + 1;
 }
 
 inline std::optional<Geometry> deriveGeometry(const Problem& problem)
