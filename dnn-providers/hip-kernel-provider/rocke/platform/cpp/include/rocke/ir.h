@@ -510,6 +510,15 @@ typedef enum rocke_opcode
      * existing index shifts. */
     ROCKE_OP_MATH_LDEXP,
 
+    /* 64-bit unsigned-ge flag wait and transport-agnostic comm.* ops. Appended
+     * so no existing opcode index shifts. */
+    ROCKE_OP_MEMREF_GLOBAL_FLAG_WAIT_U64,
+    ROCKE_OP_COMM_PUT,
+    ROCKE_OP_COMM_PEER_PTR,
+    ROCKE_OP_COMM_LOCAL_PTR,
+    ROCKE_OP_COMM_QUIET,
+    ROCKE_OP_COMM_WAIT_SIGNAL,
+
     ROCKE_OP__COUNT
 } rocke_opcode_t;
 

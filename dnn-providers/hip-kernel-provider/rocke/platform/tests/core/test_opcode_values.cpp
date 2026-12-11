@@ -266,6 +266,12 @@ constexpr PinnedOpcode kPinned[] = {
     {ROCKE_OP_TILE_GLOBAL_ADDR_OF, 231, "tile.global_addr_of", true},
     {ROCKE_OP_TILE_BUFFER_ATOMIC_FADD_F32, 232, "tile.buffer_atomic_fadd_f32", false},
     {ROCKE_OP_MATH_LDEXP, 233, "math.ldexp", true},
+    {ROCKE_OP_MEMREF_GLOBAL_FLAG_WAIT_U64, 234, "memref.global_flag_wait_u64", false},
+    {ROCKE_OP_COMM_PUT, 235, "comm.put", false},
+    {ROCKE_OP_COMM_PEER_PTR, 236, "comm.peer_ptr", false},
+    {ROCKE_OP_COMM_LOCAL_PTR, 237, "comm.local_ptr", false},
+    {ROCKE_OP_COMM_QUIET, 238, "comm.quiet", false},
+    {ROCKE_OP_COMM_WAIT_SIGNAL, 239, "comm.wait_signal", false},
 };
 
 /* Each pinned opcode keeps its value, its name and its purity. */

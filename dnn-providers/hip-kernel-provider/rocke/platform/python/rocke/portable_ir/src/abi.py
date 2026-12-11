@@ -75,7 +75,7 @@ from rocke.core.param_facts import FACT_WORDS
 #: cpp/include/rocke/abi.h; a test pins the two together against the built
 #: engine, because a Python generator that believed it was newer than the C
 #: engine would stamp artifacts that engine then refuses.
-RECIPE_ABI = 5
+RECIPE_ABI = 6
 
 
 class AbiError(RuntimeError):
@@ -187,6 +187,13 @@ def _walk_dicts(node: Any):
         yield node
 
 
+def _recipe_attr_val(attrs: dict[str, Any], key: str) -> Any:
+    raw = attrs.get(key)
+    if isinstance(raw, dict) and "v" in raw:
+        return raw["v"]
+    return raw
+
+
 def recipe_min_reader(recipe: Dict[str, Any], *, strict: bool = True) -> int:
     """The oldest reader ABI level that can read `recipe` correctly.
 
@@ -199,9 +206,12 @@ def recipe_min_reader(recipe: Dict[str, Any], *, strict: bool = True) -> int:
     should not be stamping compatibility claims about it. Pass False to inspect
     a foreign or future recipe without tripping over its unknowns."""
     level = 1
+
     for instr in walk_instrs(recipe.get("program")):
+        if not isinstance(instr, dict):
+            continue
         op = instr.get("op")
-        if op in INSTR_OPS:
+        if isinstance(op, str) and op in INSTR_OPS:
             level = max(level, INSTR_OPS[op])
         elif strict:
             raise AbiError(
@@ -210,12 +220,23 @@ def recipe_min_reader(recipe: Dict[str, Any], *, strict: bool = True) -> int:
                 f"it. Register it (and bump RECIPE_ABI if an older engine would "
                 f"MISREAD rather than reject it)."
             )
+        else:
+            if not isinstance(op, str):
+                continue
         if op == "scf_if_else" and instr.get("results"):
             level = max(level, IF_ELSE_RESULTS_LEVEL)
         attrs = instr.get("attrs")
         if op == "param" and isinstance(attrs, dict):
             if any(word in attrs for word in FACT_WORDS):
                 level = max(level, PARAM_FACTS_LEVEL)
+        if op == "emit" and isinstance(attrs, dict):
+            opcode = instr.get("opcode")
+            if (
+                opcode == "memref.global_flag_wait_eq"
+                and "pred" in attrs
+                and _recipe_attr_val(attrs, "pred") != "eq"
+            ) or (opcode == "memref.global_store_typed" and "ordering" in attrs):
+                level = max(level, 6)
     # Every subtree that can hold an intexpr, not just the program. `guard`
     # rules and `launch` geometry are expressions over the same spec axes and
     # are evaluated by the same evaluator, so a construct appearing in one of
@@ -223,12 +244,17 @@ def recipe_min_reader(recipe: Dict[str, Any], *, strict: bool = True) -> int:
     for section in ("program", "launch", "guard"):
         for node in _walk_dicts(recipe.get(section)):
             for key in node:
-                if key in INTEXPR_NODES:
+                if isinstance(key, str) and key in INTEXPR_NODES:
                     level = max(level, INTEXPR_NODES[key])
-    for name, tv in (recipe.get("attrs") or {}).items():
-        level = max(level, KERNEL_ATTR_NAMES.get(name, 1))
-        if isinstance(tv, dict):
-            level = max(level, KERNEL_ATTR_TAGS.get(tv.get("t"), 1))
+    raw_attrs = recipe.get("attrs")
+    if isinstance(raw_attrs, dict):
+        for name, tv in raw_attrs.items():
+            if isinstance(name, str):
+                level = max(level, KERNEL_ATTR_NAMES.get(name, 1))
+            if isinstance(tv, dict):
+                tag = tv.get("t")
+                if isinstance(tag, str):
+                    level = max(level, KERNEL_ATTR_TAGS.get(tag, 1))
     return level
 
 

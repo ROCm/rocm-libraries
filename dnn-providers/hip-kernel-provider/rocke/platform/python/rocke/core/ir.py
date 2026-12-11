@@ -299,6 +299,8 @@ _FENCE_SCOPES = ("workgroup", "agent", "system")
 # Orderings each op accepts; the verifier checks serialized IR against these.
 _FENCE_ORDERINGS = ("acquire", "release", "acq_rel", "seq_cst")
 _FLAG_STORE_ORDERINGS = ("monotonic", "release", "seq_cst")
+_FLAG_WAIT_PREDS = ("eq", "sge")
+_COMM_PROVIDERS = ("cco",)
 
 # Element types an LDS vector access (``smem_load_vN`` and ``smem_store_vN``)
 # admits, in the order its refusal lists them. One list for both directions
@@ -2023,6 +2025,87 @@ def _global_ptr_offset_error(
             f"{ptr_type.name}, got {result_type.name}"
         )
     return None
+
+
+_COMM_PUT_TYPES = (I64, I32, I64, I64, I64, I64, I64, I32)
+
+
+def _comm_provider_error(op: "Op") -> Optional[str]:
+    provider = op.attrs.get("provider", "cco")
+    if not isinstance(provider, str) or provider not in _COMM_PROVIDERS:
+        return f"unknown comm provider {provider!r}; supported: {_COMM_PROVIDERS}"
+    return None
+
+
+def _comm_put_op_error(op: "Op") -> Optional[str]:
+    if tuple(v.type for v in op.operands) != _COMM_PUT_TYPES or op.results:
+        return "comm.put expects (i64 ctx, i32 peer, i64 dst_window, i64 dst_offset, i64 src_window, i64 src_offset, i64 nbytes, i32 queue)"
+    if "remote_signal" in op.attrs and not isinstance(op.attrs["remote_signal"], bool):
+        return f"comm.put remote_signal attr must be bool, got {op.attrs['remote_signal']!r}"
+    return _comm_provider_error(op)
+
+
+def _comm_peer_ptr_op_error(op: "Op") -> Optional[str]:
+    if [v.type for v in op.operands] != [I64, I32, I64] or len(op.results) != 1:
+        return "comm.peer_ptr expects (i64 window, i32 peer, i64 byte_offset) and one result"
+    ty = op.results[0].type
+    if not isinstance(ty, PtrType) or ty.space != "global":
+        return "comm.peer_ptr expects a global pointer result"
+    return _comm_provider_error(op)
+
+
+def _comm_local_ptr_op_error(op: "Op") -> Optional[str]:
+    if [v.type for v in op.operands] != [I64, I64] or len(op.results) != 1:
+        return "comm.local_ptr expects (i64 window, i64 byte_offset) and one result"
+    ty = op.results[0].type
+    if not isinstance(ty, PtrType) or ty.space != "global":
+        return "comm.local_ptr expects a global pointer result"
+    return _comm_provider_error(op)
+
+
+def _comm_quiet_op_error(op: "Op") -> Optional[str]:
+    if [v.type for v in op.operands] != [I64, I32, I32] or op.results:
+        return "comm.quiet expects (i64 ctx, i32 peer, i32 queue)"
+    return _comm_provider_error(op)
+
+
+def _global_store_ordering_error(
+    val_type: Type, align: int, ordering: Any
+) -> Optional[str]:
+    """Validate ``ordering`` on ``memref.global_store_typed`` (LLVM atomic store)."""
+    if ordering not in _FLAG_STORE_ORDERINGS:
+        return f"unknown global_store ordering {ordering!r}"
+    if isinstance(val_type, VectorType):
+        return (
+            f"global_store with ordering={ordering!r} requires a scalar value, "
+            f"got {val_type.name}"
+        )
+    try:
+        nbytes = type_bytes(val_type)
+    except ValueError:
+        return (
+            f"global_store with ordering={ordering!r} requires a byte-sized scalar, "
+            f"got {val_type.name}"
+        )
+    if nbytes not in (1, 2, 4, 8):
+        return (
+            f"global_store with ordering={ordering!r} requires a 1/2/4/8-byte scalar, "
+            f"got {val_type.name} ({nbytes} bytes)"
+        )
+    if not isinstance(align, int) or isinstance(align, bool) or align < nbytes:
+        return (
+            f"global_store with ordering={ordering!r} requires align >= {nbytes} "
+            f"for {val_type.name}, got align={align}"
+        )
+    return None
+
+
+def _comm_wait_signal_op_error(op: "Op") -> Optional[str]:
+    if [v.type for v in op.operands] != [I64, I32, I32, I64] or op.results:
+        return (
+            "comm.wait_signal expects (i64 ctx, i32 src_peer, i32 queue, i64 expected)"
+        )
+    return _comm_provider_error(op)
 
 
 def _global_ptr_offset_op_error(op: "Op") -> Optional[str]:
@@ -4621,6 +4704,144 @@ class IRBuilder:
             raise ValueError(f"unknown fence ordering {ordering!r}")
         self._op("memref.fence", [], attrs={"scope": scope, "ordering": ordering})
 
+    def comm_put(
+        self,
+        ctx: Value,
+        peer: Value,
+        dst_window: Value,
+        dst_offset: Value,
+        src_window: Value,
+        src_offset: Value,
+        nbytes: Value,
+        queue: Value,
+        *,
+        provider: str = "cco",
+        remote_signal: bool = False,
+    ) -> None:
+        """Issue one thread-scope asynchronous one-sided remote put.
+
+        Both ``dst_offset`` and ``src_offset`` are byte offsets into their
+        respective symmetric windows. When ``remote_signal=True``, requests
+        hardware completion signaling on the target peer. ``provider`` selects
+        the optional linked device-bitcode ABI (default ``"cco"``).
+        """
+        args = (
+            ctx,
+            peer,
+            dst_window,
+            dst_offset,
+            src_window,
+            src_offset,
+            nbytes,
+            queue,
+        )
+        if tuple(v.type for v in args) != _COMM_PUT_TYPES:
+            raise TypeError("invalid comm_put operand types")
+        if provider not in _COMM_PROVIDERS:
+            raise ValueError(
+                f"unknown comm provider {provider!r}; supported: {_COMM_PROVIDERS}"
+            )
+        if not isinstance(remote_signal, bool):
+            raise TypeError(
+                f"comm_put remote_signal must be a bool, got {type(remote_signal).__name__}"
+            )
+        attrs: Dict[str, Any] = {}
+        if provider != "cco":
+            attrs["provider"] = provider
+        if remote_signal:
+            attrs["remote_signal"] = True
+        self._op("comm.put", operands=args, attrs=attrs)
+
+    def comm_peer_ptr(
+        self,
+        window: Value,
+        peer: Value,
+        byte_offset: Value,
+        pointee: Type,
+        *,
+        provider: str = "cco",
+    ) -> Value:
+        """Resolve a peer-accessible global pointer for ``(window, peer, byte_offset)``."""
+        if (window.type, peer.type, byte_offset.type) != (I64, I32, I64):
+            raise TypeError(
+                "comm_peer_ptr expects (i64 window, i32 peer, i64 byte_offset)"
+            )
+        if provider not in _COMM_PROVIDERS:
+            raise ValueError(
+                f"unknown comm provider {provider!r}; supported: {_COMM_PROVIDERS}"
+            )
+        attrs: Dict[str, Any] = {"provider": provider} if provider != "cco" else {}
+        return self._op(
+            "comm.peer_ptr",
+            [window, peer, byte_offset],
+            result_types=[PtrType(pointee, "global")],
+            attrs=attrs,
+            result_name_hint="peer_ptr",
+        ).result
+
+    def comm_local_ptr(
+        self,
+        window: Value,
+        byte_offset: Value,
+        pointee: Type,
+        *,
+        provider: str = "cco",
+    ) -> Value:
+        """Resolve a local global pointer for ``(window, byte_offset)``."""
+        if (window.type, byte_offset.type) != (I64, I64):
+            raise TypeError("comm_local_ptr expects (i64 window, i64 byte_offset)")
+        if provider not in _COMM_PROVIDERS:
+            raise ValueError(
+                f"unknown comm provider {provider!r}; supported: {_COMM_PROVIDERS}"
+            )
+        attrs: Dict[str, Any] = {"provider": provider} if provider != "cco" else {}
+        return self._op(
+            "comm.local_ptr",
+            [window, byte_offset],
+            result_types=[PtrType(pointee, "global")],
+            attrs=attrs,
+            result_name_hint="local_ptr",
+        ).result
+
+    def comm_quiet(
+        self,
+        ctx: Value,
+        peer: Value,
+        queue: Value,
+        *,
+        provider: str = "cco",
+    ) -> None:
+        """Wait for prior asynchronous transfers on ``(peer, queue)`` to complete."""
+        if (ctx.type, peer.type, queue.type) != (I64, I32, I32):
+            raise TypeError("comm_quiet expects (i64 ctx, i32 peer, i32 queue)")
+        if provider not in _COMM_PROVIDERS:
+            raise ValueError(
+                f"unknown comm provider {provider!r}; supported: {_COMM_PROVIDERS}"
+            )
+        attrs: Dict[str, Any] = {"provider": provider} if provider != "cco" else {}
+        self._op("comm.quiet", [ctx, peer, queue], attrs=attrs)
+
+    def comm_wait_signal(
+        self,
+        ctx: Value,
+        src_peer: Value,
+        queue: Value,
+        expected: Value,
+        *,
+        provider: str = "cco",
+    ) -> None:
+        """Wait until the remote completion signal for ``(src_peer, queue)`` reaches ``expected``."""
+        if (ctx.type, src_peer.type, queue.type, expected.type) != (I64, I32, I32, I64):
+            raise TypeError(
+                "comm_wait_signal expects (i64 ctx, i32 src_peer, i32 queue, i64 expected)"
+            )
+        if provider not in _COMM_PROVIDERS:
+            raise ValueError(
+                f"unknown comm provider {provider!r}; supported: {_COMM_PROVIDERS}"
+            )
+        attrs: Dict[str, Any] = {"provider": provider} if provider != "cco" else {}
+        self._op("comm.wait_signal", [ctx, src_peer, queue, expected], attrs=attrs)
+
     def global_flag_store(
         self,
         ptr: Value,
@@ -4657,6 +4878,7 @@ class IRBuilder:
         expect: Value,
         *,
         scope: str = "agent",
+        pred: str = "eq",
     ) -> None:
         """Spin until the i32 flag ``ptr[idx]`` equals ``expect``.
 
@@ -4673,8 +4895,57 @@ class IRBuilder:
             )
         if scope not in _FENCE_SCOPES:
             raise ValueError(f"unknown flag scope {scope!r}")
+        if pred not in _FLAG_WAIT_PREDS:
+            raise ValueError(f"unknown flag wait predicate {pred!r}")
+        attrs = {"scope": scope}
+        if pred != "eq":
+            attrs["pred"] = pred
         self._op(
             "memref.global_flag_wait_eq",
+            [ptr, idx, expect],
+            attrs=attrs,
+        )
+
+    def global_flag_wait_ge(
+        self,
+        ptr: Value,
+        idx: Value,
+        expect: Value,
+        *,
+        scope: str = "agent",
+    ) -> None:
+        """Spin until the i32 flag ``ptr[idx]`` is signed-greater-or-equal to ``expect``."""
+        self.global_flag_wait_eq(ptr, idx, expect, scope=scope, pred="sge")
+
+    def global_flag_wait_u64(
+        self,
+        ptr: Value,
+        idx: Value,
+        expect: Value,
+        *,
+        scope: str = "agent",
+    ) -> None:
+        """Spin until the i64 flag ``ptr[idx]`` is unsigned-greater-or-equal to ``expect``."""
+        if not (
+            isinstance(ptr.type, PtrType)
+            and ptr.type.space == "global"
+            and ptr.type.pointee.name == "i64"
+        ):
+            raise ValueError(
+                f"global_flag_wait_u64 expects a global i64 pointer, got {ptr.type.name}"
+            )
+        if idx.type.name != "i32":
+            raise ValueError(
+                f"global_flag_wait_u64 expects an i32 index, got {idx.type.name}"
+            )
+        if expect.type.name != "i64":
+            raise ValueError(
+                f"global_flag_wait_u64 expects an i64 value, got {expect.type.name}"
+            )
+        if scope not in _FENCE_SCOPES:
+            raise ValueError(f"unknown flag scope {scope!r}")
+        self._op(
+            "memref.global_flag_wait_u64",
             [ptr, idx, expect],
             attrs={"scope": scope},
         )
@@ -4935,21 +5206,35 @@ class IRBuilder:
         return self.select(mask, loaded, other)
 
     def global_store(
-        self, ptr: Value, idx: Value, value: Value, *, align: int = 1
+        self,
+        ptr: Value,
+        idx: Value,
+        value: Value,
+        *,
+        align: int = 1,
+        ordering: Optional[str] = None,
     ) -> None:
         """Store scalar ``value`` to ``ptr[idx]``.
 
         ``align`` is the alignment, in bytes, the caller guarantees for the
         accessed element; one that is not an integer (``True``, ``8.0``) or
         not a positive power of two is refused (:func:`_checked_align`).
+        When ``ordering`` is given (e.g. ``"monotonic"``), lowers to a
+        system-coherent atomic store (``global_store_* ... sc0 sc1``).
         """
+        attrs: Dict[str, Any] = {
+            "elem_type": value.type.name,
+            "align": _checked_align("memref.global_store_typed", align),
+        }
+        if ordering is not None:
+            err = _global_store_ordering_error(value.type, attrs["align"], ordering)
+            if err is not None:
+                raise ValueError(err)
+            attrs["ordering"] = ordering
         self._op(
             "memref.global_store_typed",
             [ptr, idx, value],
-            attrs={
-                "elem_type": value.type.name,
-                "align": _checked_align("memref.global_store_typed", align),
-            },
+            attrs=attrs,
         )
 
     def global_load_vN_f16(

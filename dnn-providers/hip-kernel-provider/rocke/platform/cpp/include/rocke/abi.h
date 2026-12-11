@@ -163,8 +163,9 @@ extern "C" {
  *     rocke_build_f64_mma_probe takes the target as a fourth argument
  *     (const char* arch, required), which changes its signature. The per-part
  *     XCD-count macros of rocke/helper_rocke.helpers.grid.h are replaced by
- *     ROCKE_NUM_XCDS_GFX942 and ROCKE_NUM_XCDS_GFX950. */
-#define ROCKE_ABI_VERSION 21
+ *     ROCKE_NUM_XCDS_GFX942 and ROCKE_NUM_XCDS_GFX950.
+ * 22: rocke_opcode_t appended opcodes 234-239 (global_flag_wait_u64, comm.*). */
+#define ROCKE_ABI_VERSION 22
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.
  * 2: list-tagged ("l") kernel attrs such as cluster_dims; level-1 engines drop them.
@@ -177,8 +178,10 @@ extern "C" {
  *    would replay the kernel and plan a launch that checks none of them.
  * 5: bool-, float- and string-tagged ("b", "f", "s") kernel attrs such as
  *    lds_alias_scopes; older engines drop them, so the kernel loses its LDS
- *    alias scopes. And results on scf_if_else, which older engines reject. */
-#define ROCKE_RECIPE_ABI 5
+ *    alias scopes. And results on scf_if_else, which older engines reject.
+ * 6: global_flag_wait_eq pred!='eq' and global_store_typed ordering; older
+ *    lowerers ignore these attrs. */
+#define ROCKE_RECIPE_ABI 6
 
 /* The values the LOADED library was compiled with. A caller compares these
  * against the ROCKE_* macros it was itself compiled with; they differ exactly

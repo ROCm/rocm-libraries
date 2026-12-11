@@ -48,6 +48,7 @@ from .ir import (
     _ORPHAN_YIELD_ERROR,
     _fcmp_error,
     _int_add_wrap_error,
+    _global_store_ordering_error,
     _int_cmp_error,
     _operand_rules_error,
     _scf_for_error,
@@ -72,6 +73,12 @@ from .ir import (
     VectorType,
     _buffer_op_bytes,
     _global_ptr_offset_op_error,
+    _FLAG_WAIT_PREDS,
+    _comm_put_op_error,
+    _comm_peer_ptr_op_error,
+    _comm_local_ptr_op_error,
+    _comm_quiet_op_error,
+    _comm_wait_signal_op_error,
     _global_ptr_to_i64_op_error,
     _gpu_check_failed_op_error,
     _if_else_error,
@@ -3646,13 +3653,26 @@ class _Lowerer:
         elem_ty = _llvm_type(val.type)
         gep = self._fresh("gep")
         align = _scalar_global_align(op, unannotated=1)
+        if idx.type.name != "i32":
+            raise ValueError(
+                f"memref.global_store_typed: index must be i32, got {idx.type.name}"
+            )
         self._current().emit(
             f"  {gep} = getelementptr inbounds {elem_ty}, ptr addrspace(1) "
             f"{self._operand(ptr)}, i32 {self._operand(idx)}"
         )
-        self._current().emit(
-            f"  store {elem_ty} {self._operand(val)}, ptr addrspace(1) {gep}, align {align}"
-        )
+        ordering = op.attrs.get("ordering")
+        if ordering is not None:
+            ord_err = _global_store_ordering_error(val.type, align, ordering)
+            if ord_err is not None:
+                raise ValueError(ord_err)
+            self._current().emit(
+                f"  store atomic {elem_ty} {self._operand(val)}, ptr addrspace(1) {gep} {ordering}, align {align}"
+            )
+        else:
+            self._current().emit(
+                f"  store {elem_ty} {self._operand(val)}, ptr addrspace(1) {gep}, align {align}"
+            )
 
     def _op_memref_global_atomic_add(self, op: Op) -> None:
         """Lower ``global_atomic_add`` to an LLVM ``atomicrmw`` on
@@ -3704,6 +3724,122 @@ class _Lowerer:
         ordering = _sync_attr(op, "ordering", _FENCE_ORDERINGS)
         self._current().emit(f"  fence{_llvm_syncscope(scope)} {ordering}")
 
+    # Provider bitcode symbol bindings for transport-agnostic ``comm.*`` ops.
+    _COMM_PROVIDER_ABI: Dict[str, Dict[str, Tuple[str, str]]] = {
+        "cco": {
+            "peer_ptr": ("cco_lsa_ptr", "i64 @cco_lsa_ptr(i64, i32, i64)"),
+            "local_ptr": ("cco_local_ptr", "i64 @cco_local_ptr(i64, i64)"),
+            "put": (
+                "cco_sdma_put_ptr__thread",
+                "i32 @cco_sdma_put_ptr__thread(i64, i32, i64, i64, i64, i32, i32)",
+            ),
+            "put_rsig": (
+                "cco_sdma_put_ptr_rsig__thread",
+                "i32 @cco_sdma_put_ptr_rsig__thread(i64, i32, i64, i64, i64, i32)",
+            ),
+            "quiet": (
+                "cco_sdma_quiet_queue",
+                "i32 @cco_sdma_quiet_queue(i64, i32, i32)",
+            ),
+            "wait_signal": (
+                "cco_sdma_wait_signal",
+                "i32 @cco_sdma_wait_signal(i64, i32, i32, i64)",
+            ),
+        },
+    }
+
+    def _comm_abi(self, op: Op) -> Dict[str, Tuple[str, str]]:
+        provider = op.attrs.get("provider", "cco")
+        abi = self._COMM_PROVIDER_ABI.get(provider)
+        if abi is None:
+            raise ValueError(f"unsupported comm provider {provider!r}")
+        return abi
+
+    def _declare_comm_sym(self, sym: Tuple[str, str]) -> str:
+        name, signature = sym
+        self._decls[name] = "declare " + signature
+        self._need(name)
+        return name
+
+    def _op_comm_put(self, op: Op) -> None:
+        error = _comm_put_op_error(op)
+        if error:
+            raise ValueError(error)
+        abi = self._comm_abi(op)
+        dc, peer, dw, do, sw, so, size, queue = map(self._operand, op.operands)
+        rsig = bool(op.attrs.get("remote_signal", False))
+        peer_fn = self._declare_comm_sym(abi["peer_ptr"])
+        local_fn = self._declare_comm_sym(abi["local_ptr"])
+        put_fn = self._declare_comm_sym(abi["put_rsig" if rsig else "put"])
+        dst = self._fresh("sdma_destination")
+        src = self._fresh("sdma_source")
+        self._current().emit(
+            f"  {dst} = call i64 @{peer_fn}(i64 {dw}, i32 {peer}, i64 {do})"
+        )
+        self._current().emit(f"  {src} = call i64 @{local_fn}(i64 {sw}, i64 {so})")
+        if rsig:
+            self._current().emit(
+                f"  call i32 @{put_fn}(i64 {dc}, i32 {peer}, i64 {dst}, "
+                f"i64 {src}, i64 {size}, i32 {queue})"
+            )
+        else:
+            self._current().emit(
+                f"  call i32 @{put_fn}(i64 {dc}, i32 {peer}, i64 {dst}, "
+                f"i64 {src}, i64 {size}, i32 {queue}, i32 0)"
+            )
+
+    def _op_comm_peer_ptr(self, op: Op) -> None:
+        error = _comm_peer_ptr_op_error(op)
+        if error:
+            raise ValueError(error)
+        abi = self._comm_abi(op)
+        window, peer, offset = map(self._operand, op.operands)
+        peer_fn = self._declare_comm_sym(abi["peer_ptr"])
+        address = self._fresh("peer_address")
+        self._current().emit(
+            f"  {address} = call i64 @{peer_fn}(i64 {window}, i32 {peer}, i64 {offset})"
+        )
+        self._current().emit(
+            f"  {op.result.name} = inttoptr i64 {address} to ptr addrspace(1)"
+        )
+
+    def _op_comm_local_ptr(self, op: Op) -> None:
+        error = _comm_local_ptr_op_error(op)
+        if error:
+            raise ValueError(error)
+        abi = self._comm_abi(op)
+        window, offset = map(self._operand, op.operands)
+        local_fn = self._declare_comm_sym(abi["local_ptr"])
+        address = self._fresh("local_address")
+        self._current().emit(
+            f"  {address} = call i64 @{local_fn}(i64 {window}, i64 {offset})"
+        )
+        self._current().emit(
+            f"  {op.result.name} = inttoptr i64 {address} to ptr addrspace(1)"
+        )
+
+    def _op_comm_quiet(self, op: Op) -> None:
+        error = _comm_quiet_op_error(op)
+        if error:
+            raise ValueError(error)
+        abi = self._comm_abi(op)
+        dc, peer, queue = map(self._operand, op.operands)
+        quiet_fn = self._declare_comm_sym(abi["quiet"])
+        self._current().emit(
+            f"  call i32 @{quiet_fn}(i64 {dc}, i32 {peer}, i32 {queue})"
+        )
+
+    def _op_comm_wait_signal(self, op: Op) -> None:
+        error = _comm_wait_signal_op_error(op)
+        if error:
+            raise ValueError(error)
+        abi = self._comm_abi(op)
+        dc, src_peer, queue, expected = map(self._operand, op.operands)
+        wait_fn = self._declare_comm_sym(abi["wait_signal"])
+        self._current().emit(
+            f"  call i32 @{wait_fn}(i64 {dc}, i32 {src_peer}, i32 {queue}, i64 {expected})"
+        )
+
     def _op_memref_global_flag_store(self, op: Op) -> None:
         """Lower ``memref.global_flag_store`` to a scoped ``store atomic i32``."""
         ptr, idx, val = op.operands
@@ -3745,7 +3881,35 @@ class _Lowerer:
             f"  {val} = load atomic i32, ptr addrspace(1) {gep}"
             f"{_llvm_syncscope(scope)} acquire, align 4"
         )
-        spin.emit(f"  {hit} = icmp eq i32 {val}, {self._operand(expect)}")
+        pred = op.attrs.get("pred", "eq")
+        if pred not in _FLAG_WAIT_PREDS:
+            raise ValueError(f"unknown flag wait predicate {pred!r}")
+        spin.emit(f"  {hit} = icmp {pred} i32 {val}, {self._operand(expect)}")
+        done = self._new_block("flag.done")
+        spin.emit(f"  br i1 {hit}, label %{done.label}, label %{spin.label}")
+        spin.terminated = True
+
+    def _op_memref_global_flag_wait_u64(self, op: Op) -> None:
+        """Lower ``memref.global_flag_wait_u64`` to a 64-bit unsigned-ge acquire spin loop."""
+        ptr, idx, expect = op.operands
+        self._require_global_header_ptr("global_flag_wait_u64", ptr)
+        scope = _sync_attr(op, "scope", _FENCE_SCOPES)
+        gep = self._fresh("gep")
+        cur = self._current()
+        cur.emit(
+            f"  {gep} = getelementptr inbounds i64, ptr addrspace(1) "
+            f"{self._operand(ptr)}, i32 {self._operand(idx)}"
+        )
+        spin = self._new_block("flag.wait")
+        cur.emit(f"  br label %{spin.label}")
+        cur.terminated = True
+        val = self._fresh("flag")
+        hit = self._fresh("flag.hit")
+        spin.emit(
+            f"  {val} = load atomic i64, ptr addrspace(1) {gep}"
+            f"{_llvm_syncscope(scope)} acquire, align 8"
+        )
+        spin.emit(f"  {hit} = icmp uge i64 {val}, {self._operand(expect)}")
         done = self._new_block("flag.done")
         spin.emit(f"  br i1 {hit}, label %{done.label}, label %{spin.label}")
         spin.terminated = True

@@ -473,6 +473,7 @@ def store_acc_to_global(
     N: int,
     out_dtype: str = "f16",
     atomic_add: bool = False,
+    store_ordering: Optional[str] = None,
     epilogue: Optional[
         Callable[
             [IRBuilder, MfmaAtom, "LaneDecode", Value, Value, Value, Value, int, str],
@@ -505,6 +506,13 @@ def store_acc_to_global(
     with the tile base offsets, each lane writes ``c_per_lane`` output
     cells.
     """
+    if store_ordering is not None:
+        if epilogue is not None:
+            raise ValueError(
+                "store_ordering is not supported when epilogue is supplied"
+            )
+        if atomic_add:
+            raise ValueError("store_ordering is not supported with atomic_add=True")
     if epilogue is not None:
         epilogue(b, atom, lane_decode, C, m_tile_base, n_tile_base, acc, N, out_dtype)
         return
@@ -529,4 +537,5 @@ def store_acc_to_global(
                 addr,
                 val,
                 align=4 if out_dtype == "f32" else 2,
+                ordering=store_ordering,
             )

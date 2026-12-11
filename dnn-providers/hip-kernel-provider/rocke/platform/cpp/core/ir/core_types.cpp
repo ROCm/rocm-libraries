@@ -1122,6 +1122,193 @@ bool rocke_i_is_integer_type_name(const char* type_name)
            && (info->category == ROCKE_DTYPE_INTEGER || info->category == ROCKE_DTYPE_PREDICATE);
 }
 
+const char* rocke_i_global_store_ordering_error(const rocke_op_t* op, char* buf, size_t cap)
+{
+    if(!rocke_attr_get(&op->attrs, "ordering"))
+        return NULL;
+    const char* ord = rocke_attr_get_str(&op->attrs, "ordering");
+    if(!ord
+       || (strcmp(ord, "monotonic") != 0 && strcmp(ord, "release") != 0
+           && strcmp(ord, "seq_cst") != 0))
+    {
+        snprintf(buf, cap, "unknown global_store ordering '%s'", ord ? ord : "");
+        return buf;
+    }
+    if(op->num_operands < 3)
+    {
+        snprintf(buf, cap, "memref.global_store_typed missing value operand");
+        return buf;
+    }
+    const rocke_type_t* vt = op->operands[2]->type;
+    if(vt->kind == ROCKE_TYPE_VECTOR)
+    {
+        snprintf(buf,
+                 cap,
+                 "global_store with ordering='%s' requires a scalar value, got %s",
+                 ord,
+                 vt->name);
+        return buf;
+    }
+    int nbytes = 0;
+    try
+    {
+        nbytes = rocke_i_type_bytes(vt);
+    }
+    catch(const ckc::Error&)
+    {
+        nbytes = 0;
+    }
+    if(nbytes <= 0)
+    {
+        snprintf(buf,
+                 cap,
+                 "global_store with ordering='%s' requires a byte-sized scalar, got %s",
+                 ord,
+                 vt->name);
+        return buf;
+    }
+    if(nbytes != 1 && nbytes != 2 && nbytes != 4 && nbytes != 8)
+    {
+        snprintf(buf,
+                 cap,
+                 "global_store with ordering='%s' requires a 1/2/4/8-byte scalar, "
+                 "got %s (%d bytes)",
+                 ord,
+                 vt->name,
+                 nbytes);
+        return buf;
+    }
+    const rocke_attr_value_t* av = rocke_attr_get(&op->attrs, "align");
+    int64_t align_val = 1;
+    bool align_ok = true;
+    if(av)
+    {
+        if(av->kind == ROCKE_ATTR_INT)
+            align_val = av->u.i;
+        else
+            align_ok = false;
+    }
+    if(!align_ok || align_val < nbytes)
+    {
+        snprintf(buf,
+                 cap,
+                 "global_store with ordering='%s' requires align >= %d for %s, got align=%lld",
+                 ord,
+                 nbytes,
+                 vt->name,
+                 (long long)align_val);
+        return buf;
+    }
+    return NULL;
+}
+
+const char* rocke_i_comm_op_error(const rocke_op_t* op, char* buf, size_t cap)
+{
+    const char* prov = rocke_attr_get_str(&op->attrs, "provider");
+    if(rocke_attr_get(&op->attrs, "provider") && (!prov || strcmp(prov, "cco") != 0))
+    {
+        snprintf(buf, cap, "%s: unknown comm provider", rocke_opcode_name(op->opcode));
+        return buf;
+    }
+    switch(op->opcode)
+    {
+    case ROCKE_OP_COMM_PUT:
+    {
+        static const char* const k_put_types[8]
+            = {"i64", "i32", "i64", "i64", "i64", "i64", "i64", "i32"};
+        bool ok = (op->num_operands == 8 && op->num_results == 0);
+        for(int i = 0; ok && i < 8; ++i)
+        {
+            if(!op->operands[i]->type || strcmp(op->operands[i]->type->name, k_put_types[i]) != 0)
+                ok = false;
+        }
+        if(!ok)
+        {
+            snprintf(buf,
+                     cap,
+                     "comm.put expects (i64 ctx, i32 peer, i64 dst_window, i64 dst_offset, "
+                     "i64 src_window, i64 src_offset, i64 nbytes, i32 queue)");
+            return buf;
+        }
+        const rocke_attr_value_t* rs = rocke_attr_get(&op->attrs, "remote_signal");
+        if(rs && rs->kind != ROCKE_ATTR_BOOL)
+        {
+            snprintf(buf, cap, "comm.put remote_signal attr must be bool");
+            return buf;
+        }
+        return NULL;
+    }
+    case ROCKE_OP_COMM_PEER_PTR:
+    {
+        if(op->num_operands != 3 || op->num_results != 1
+           || strcmp(op->operands[0]->type->name, "i64") != 0
+           || strcmp(op->operands[1]->type->name, "i32") != 0
+           || strcmp(op->operands[2]->type->name, "i64") != 0)
+        {
+            snprintf(buf,
+                     cap,
+                     "comm.peer_ptr expects (i64 window, i32 peer, i64 byte_offset) and one "
+                     "result");
+            return buf;
+        }
+        const rocke_type_t* rt = op->results[0]->type;
+        if(!rt || rt->kind != ROCKE_TYPE_PTR || !rt->space || strcmp(rt->space, "global") != 0)
+        {
+            snprintf(buf, cap, "comm.peer_ptr expects a global pointer result");
+            return buf;
+        }
+        return NULL;
+    }
+    case ROCKE_OP_COMM_LOCAL_PTR:
+    {
+        if(op->num_operands != 2 || op->num_results != 1
+           || strcmp(op->operands[0]->type->name, "i64") != 0
+           || strcmp(op->operands[1]->type->name, "i64") != 0)
+        {
+            snprintf(
+                buf, cap, "comm.local_ptr expects (i64 window, i64 byte_offset) and one result");
+            return buf;
+        }
+        const rocke_type_t* rt = op->results[0]->type;
+        if(!rt || rt->kind != ROCKE_TYPE_PTR || !rt->space || strcmp(rt->space, "global") != 0)
+        {
+            snprintf(buf, cap, "comm.local_ptr expects a global pointer result");
+            return buf;
+        }
+        return NULL;
+    }
+    case ROCKE_OP_COMM_QUIET:
+    {
+        if(op->num_operands != 3 || op->num_results != 0
+           || strcmp(op->operands[0]->type->name, "i64") != 0
+           || strcmp(op->operands[1]->type->name, "i32") != 0
+           || strcmp(op->operands[2]->type->name, "i32") != 0)
+        {
+            snprintf(buf, cap, "comm.quiet expects (i64 ctx, i32 peer, i32 queue)");
+            return buf;
+        }
+        return NULL;
+    }
+    case ROCKE_OP_COMM_WAIT_SIGNAL:
+    {
+        if(op->num_operands != 4 || op->num_results != 0
+           || strcmp(op->operands[0]->type->name, "i64") != 0
+           || strcmp(op->operands[1]->type->name, "i32") != 0
+           || strcmp(op->operands[2]->type->name, "i32") != 0
+           || strcmp(op->operands[3]->type->name, "i64") != 0)
+        {
+            snprintf(buf,
+                     cap,
+                     "comm.wait_signal expects (i64 ctx, i32 src_peer, i32 queue, i64 expected)");
+            return buf;
+        }
+        return NULL;
+    }
+    default:
+        return NULL;
+    }
+}
+
 const char* rocke_i_cmp_pred_error(const rocke_attr_map_t* attrs,
                                    const rocke_type_t* operand_type,
                                    char* buf,
@@ -1993,7 +2180,15 @@ static const char* const rocke_opcode_names[ROCKE_OP__COUNT] = {
     "tile.buffer_atomic_fadd_f32",
 
     /* math.* value * 2^exponent */
-    "math.ldexp"};
+    "math.ldexp",
+
+    /* 64-bit flag wait and comm.* ops */
+    "memref.global_flag_wait_u64",
+    "comm.put",
+    "comm.peer_ptr",
+    "comm.local_ptr",
+    "comm.quiet",
+    "comm.wait_signal"};
 
 const char* rocke_opcode_name(rocke_opcode_t op)
 {
@@ -2298,7 +2493,15 @@ static const bool rocke_opcode_pure[ROCKE_OP__COUNT] = {
     /* buffer_atomic_fadd_f32     */ false,
 
     /* math.* value * 2^exponent */
-    /* math.ldexp                 */ true};
+    /* math.ldexp                 */ true,
+
+    /* 64-bit flag wait and comm.* ops (effectful) */
+    /* global_flag_wait_u64       */ false,
+    /* comm.put                   */ false,
+    /* comm.peer_ptr              */ false,
+    /* comm.local_ptr             */ false,
+    /* comm.quiet                 */ false,
+    /* comm.wait_signal           */ false};
 
 bool rocke_opcode_is_pure(rocke_opcode_t op)
 {
