@@ -1053,6 +1053,11 @@ rocsparse_status rocsparse::convert_array(rocsparse_handle   handle_,
 
     if(nitems_ == 0)
     {
+        if(source_datatype_ != target_datatype_)
+        {
+            RETURN_IF_ROCSPARSE_ERROR(
+                rocsparse::convert_array_supported(target_datatype_, source_datatype_));
+        }
         return rocsparse_status_success;
     }
 
