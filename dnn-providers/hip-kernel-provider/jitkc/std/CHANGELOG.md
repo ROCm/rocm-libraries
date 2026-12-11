@@ -29,6 +29,13 @@ One line per API change: `[major|minor|patch] module: change`. The library versi
   `LDS_CLASSES`. Rows measured with the lds_banks probe (gfx906, gfx908, gfx90a, gfx942, gfx950, gfx1030, gfx1101,
   gfx1150, gfx1151, gfx1200, gfx1201) are VERIFIED where every pattern fits.
   kb/tools/jitkc_lds.py reads and gates the same rows. No code object changes.
+- [minor] lds (6): `layout{..., swizzle = "auto", elem, accesses}` derives the pad or XOR swizzle (vec,
+  rows_per_key) from the target's LDS model and the kernel's reads and writes (`L.derived` reports the choice, its
+  predicted cycles and its evidence label); `derive`, `layout_cost`, `cost`, `frag_access(W)`, `copy_access{...}`.
+  Code objects of layouts that do not use it are unchanged.
+- [patch] lds: `frag_base` / `load_frag` follow `rows_per_key` (they keyed the swizzle on row % chunks while
+  `offset` keys it on (row / rows_per_key) % chunks), and `load_frag` loads a run shorter than `vec` as one load
+  (it returned nothing). No kernel in this tree combines a fragment read with either case: code objects unchanged.
 - [patch] buffer: `Resource:load_partial`'s dword loads take opaque offsets (as `store_partial`), so LLVM cannot merge
   them back into one straddling vector load on gfx1250. Other targets' code objects are unchanged.
 - [minor] buffer (5): `Resource:store_partial(off, v)` for a vector store that may straddle the end of the resource

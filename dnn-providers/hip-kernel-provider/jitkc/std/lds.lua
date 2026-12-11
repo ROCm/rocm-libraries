@@ -24,6 +24,17 @@
 --   rows_per_key = q (with swizzle = "xor"): the key is (r / q) % chunks, so it changes every q rows
 --            (q rows of 16-bit cols elements = 128 B per key step on a 32-bank LDS: conv_fwd_igemm_wmma's
 --            layout). Default q = 1.
+--   swizzle = "auto": the target's LDS bank-conflict model (std.target lds(), the rows kb/tools/jitkc_lds.py
+--            gates) picks the layout for the accesses the kernel makes; nothing else to choose:
+--              local acc = {lds.frag_access(W), lds.copy_access{rows = BM, cols = BK, vec = 8, threads = NT}}
+--              local LA = lds.layout{rows = BM, cols = BK, elem = "f16", buffers = 2, swizzle = "auto", accesses = acc}
+--            LA.derived = {pad, swizzle, vec, rows_per_key, cycles, plain_cycles, label}: the choice, its predicted
+--            LDS cycles (one instruction per access, summed) against the plain layout's, and the weakest evidence
+--            label of the model entries used (VERIFIED / SOURCED / UNVERIFIED). lds.derive(p) returns the same
+--            without building a layout; lds.layout_cost(fields, elem, accesses) and lds.cost(entry, addrs, dwords,
+--            wave) price a layout or one instruction. Accesses: {op = "read" | "write", run = elements a lane moves
+--            in one instruction, wave, lanes = {[lane + 1] = {row, col} | false}}; frag_access(W) builds the std.mma
+--            fragment reads (rows = the atom's M/N index, columns = K), copy_access the copy_plan stores.
 --
 -- Arena (kernel-owned LDS for several blocks):
 --   local A = lds.arena{barrier = "lds", name = "smem"}   -- name (optional): the array's LDS symbol
@@ -46,20 +57,26 @@
 -- i / (cols/vec), column (i % (cols/vec)) * vec. When the chunk count is not a multiple of
 -- `threads`, the last round carries `valid` (i1) and the caller must guard it (see :store, which
 -- redirects idle stores to `dummy` when given).
--- Targets: all (plain offsets and loads); frag_base / frag_at / load_frag take any std.mma atom.
+-- Targets: all (plain offsets and loads); frag_base / frag_at / load_frag take any std.mma atom; swizzle = "auto"
+-- on every target with an LDS model row (std.target), labelled by its evidence.
 -- VERIFIED(hw) gfx1151 (std self-test; tests/kernels/gemm_blocks and gemm_sched through std.block.gemm).
 -- Do not use when: the tile is written by buffer -> LDS DMA (lane-contiguous destinations: swizzle the
 -- source address instead, kb/gpu/gfx950.md).
 
 local M = {}
-M.VERSION = 5
+M.VERSION = 6
 
 local Layout = {}
 Layout.__index = Layout
 
 function M.layout(p)
+  if p.swizzle == "auto" then
+    local d = M.derive(p)
+    p = {rows = p.rows, cols = p.cols, pad = d.pad, buffers = p.buffers, swizzle = d.swizzle, vec = d.vec,
+         rows_per_key = d.rows_per_key, derived = d}
+  end
   local L = setmetatable({rows = p.rows, cols = p.cols, pad = p.pad or 0, buffers = p.buffers or 1,
-                          swizzle = p.swizzle, vec = p.vec, rpk = p.rows_per_key}, Layout)
+                          swizzle = p.swizzle, vec = p.vec, rpk = p.rows_per_key, derived = p.derived}, Layout)
   if L.swizzle then
     assert(L.swizzle == "xor" and L.vec and L.pad == 0, "std.lds: swizzle = \"xor\" needs vec and no pad")
     assert(L.cols % L.vec == 0, "std.lds: cols must be a multiple of vec")
@@ -96,7 +113,8 @@ end
 function Layout:frag_base(W, ln, row0)
   if self.swizzle then
     local row = row0 + ln.idx
-    return {row = row, k = W:k0(ln), key = row % (self.cols // self.vec), rowoff = row * self.cols}
+    local key = self.rpk and ((row / self.rpk) % (self.cols // self.vec)) or (row % (self.cols // self.vec))
+    return {row = row, k = W:k0(ln), key = key, rowoff = row * self.cols}
   end
   if W.k_lane_invariant then return (row0 + ln.idx) * self.stride end
   return (row0 + ln.idx) * self.stride + W:k0(ln)
@@ -109,11 +127,18 @@ end
 -- Loads the std.wmma fragment (16-row block at drow, K column k) from layout memory `ptr`, for
 -- either layout. A swizzled fragment run spans k_per_lane / vec chunks at XOR-permuted places:
 -- one `vec`-element load per chunk, joined. drow must be a multiple of the swizzle period
--- (cols / vec rows) so the lane's key is unchanged: true for the 16-row blocks when cols/vec <= 16.
+-- (cols / vec * rows_per_key rows) so the lane's key is unchanged: true for the 16-row blocks when that is <= 16.
 function Layout:load_frag(W, ptr, base, buf, drow, k)
   if not self.swizzle then return W:load(ptr, self:frag_at(base, buf, drow, k)) end
   local chunks = self.cols // self.vec
-  assert(drow % chunks == 0, "std.lds: load_frag drow must keep the swizzle key")
+  assert(drow % (chunks * (self.rpk or 1)) == 0, "std.lds: load_frag drow must keep the swizzle key")
+  if W.k_per_lane < self.vec then
+    -- the run lies inside one chunk (derive keeps every run in a chunk): one load at its permuted place
+    local kk = k + base.k
+    local kc, kr
+    if type(kk) == "number" then kc, kr = kk // self.vec, kk % self.vec else kc, kr = kk / self.vec, kk % self.vec end
+    return W:load(ptr, buf * self.size + base.rowoff + drow * self.cols + (kc ~ base.key) * self.vec + kr)
+  end
   local pieces = W.k_per_lane // self.vec
   local vt = "vec<" .. W.ab .. "," .. self.vec .. ">"
   local e, v = {}, nil
@@ -125,6 +150,197 @@ function Layout:load_frag(W, ptr, base, buf, drow, k)
   end
   if pieces == 1 then return v end
   return jitkc.vec(table.unpack(e))
+end
+
+-- ---- derived layouts: the target's LDS bank-conflict model --------------------------------
+
+local WIDTH_NAME = {[4] = "b32", [8] = "b64", [12] = "b96", [16] = "b128"}
+local ELEM_BYTES = {i8 = 1, i16 = 2, f16 = 2, bf16 = 2, i32 = 4, f32 = 4, xf32 = 4}
+
+local function parity(x)
+  local p = 0
+  while x > 0 do p = p ~ (x & 1); x = x >> 1 end
+  return p
+end
+
+-- Cycles of one LDS instruction under the model entry m (std.target lds()[class]): addrs[lane + 1] is the lane's
+-- byte address (false: inactive), dw its dwords, wave the lanes. The algorithm of kb/tools/jitkc_lds.py cost():
+-- per pass and phase, the largest number of distinct dwords on one bank, summed, at least the entry's floor.
+function M.cost(m, addrs, dw, wave)
+  local nbank = m.period // 4
+  local per = dw // m.passes
+  local total = 0
+  for p = 0, m.passes - 1 do
+    local groups, order = {}, {}
+    for lane = 0, wave - 1 do
+      local a = addrs[lane + 1]
+      if a then
+        local key = 0
+        for i, mask in ipairs(m.phase) do key = key | (parity(lane & mask) << (i - 1)) end
+        local g = groups[key + 1]
+        if not g then g = {}; groups[key + 1] = g; order[#order + 1] = key + 1 end
+        for i = p * per, (p + 1) * per - 1 do
+          local d = a // 4 + i
+          local b = d % nbank + 1
+          local seen = g[b]
+          if not seen then seen = {n = 0, d = {}}; g[b] = seen end
+          if not seen.d[d + 1] then seen.d[d + 1] = true; seen.n = seen.n + 1 end
+        end
+      end
+    end
+    for _, k in ipairs(order) do
+      local mx, g = 0, groups[k]
+      for b = 1, nbank do if g[b] and g[b].n > mx then mx = g[b].n end end
+      total = total + mx
+    end
+  end
+  return math.max(total, m.floor or 0)
+end
+
+-- Element offset of (r, c) (jkl integers) in a layout given by its fields {cols, pad, vec, rows_per_key}: the
+-- formula of Layout:offset, buffer 0.
+local function static_offset(f, r, c)
+  if f.vec then
+    local key = (r // (f.rows_per_key or 1)) % (f.cols // f.vec)
+    return r * f.cols + ((c // f.vec) ~ key) * f.vec + c % f.vec
+  end
+  return r * (f.cols + (f.pad or 0)) + c
+end
+
+-- Predicted cycles of `accesses` (see below) on a layout given by its fields, or nil when an access does not fit
+-- it (a run crossing a swizzle chunk, or an address the run's instruction cannot take).
+function M.layout_cost(f, elem, accesses)
+  local model = jitkc.import("std.target").lds()
+  local es = ELEM_BYTES[elem] or error("std.lds: element type " .. tostring(elem))
+  local total = 0
+  for _, acc in ipairs(accesses) do
+    local nb = acc.run * es
+    local name = WIDTH_NAME[nb] or error("std.lds: an access of " .. nb .. " bytes a lane (4, 8, 12 or 16)")
+    local align = nb == 12 and 16 or nb
+    local addrs, narrow = {}, false
+    for lane = 0, acc.wave - 1 do
+      local rc = acc.lanes[lane + 1]
+      if rc then
+        if f.vec and rc[2] % f.vec + acc.run > f.vec then return nil end
+        local a = static_offset(f, rc[1], rc[2]) * es
+        if a % align ~= 0 then
+          if nb ~= 8 or a % 4 ~= 0 then return nil end
+          narrow = true                                   -- 8 bytes at 4-byte alignment: ds_read2_b32 / ds_write2_b32
+        end
+        addrs[lane + 1] = a
+      else
+        addrs[lane + 1] = false
+      end
+    end
+    local cls = narrow and (acc.op .. "2_b32") or (acc.op .. "_" .. name)
+    local m = model[cls] or error("std.lds: the target's LDS model has no " .. cls)
+    total = total + M.cost(m, addrs, (nb + 3) // 4, acc.wave)
+  end
+  return total
+end
+
+-- Access descriptions for derive(): {op = "read" | "write", run = elements a lane moves in one instruction,
+-- wave = lanes, lanes = {[lane + 1] = {row, col} or false}, frag = true for std.mma fragment reads}.
+-- frag_access(W): the A/B fragment reads of std.mma atom W from a row-major [rows][K] tile (row = the lane's M/N
+-- index, K from W:k0), one access per instruction (runs longer than 16 bytes are cut into 16-byte loads).
+function M.frag_access(W)
+  assert(W.lanes_static, "std.lds.frag_access: the atom has no static lane map (lanes_static)")
+  local es = ELEM_BYTES[W.ab] or error("std.lds.frag_access: element type " .. tostring(W.ab))
+  local step = math.min(W.k_per_lane, 16 // es)
+  local out = {}
+  for k = 0, W.k_per_lane - 1, step do
+    local lanes = {}
+    for lane = 0, W.wave - 1 do
+      local ln = W:lanes_static(lane)
+      lanes[lane + 1] = {ln.idx, W:k0(ln) + k}
+    end
+    out[#out + 1] = {op = "read", run = math.min(step, W.k_per_lane - k), wave = W.wave, lanes = lanes, frag = true}
+  end
+  return out
+end
+
+-- copy_access{rows, cols, vec, threads}: the stores of copy_plan with the same arguments (chunk i = tid + n * threads
+-- to row i / (cols / vec), column (i % (cols / vec)) * vec), one access per wave and round.
+function M.copy_access(p)
+  local wave = target.wave_size
+  local cpr = p.cols // p.vec
+  local total = p.rows * cpr
+  local out = {}
+  for n = 0, (total + p.threads - 1) // p.threads - 1 do
+    for w = 0, p.threads // wave - 1 do
+      local lanes, any = {}, false
+      for lane = 0, wave - 1 do
+        local i = w * wave + lane + n * p.threads
+        if i < total then lanes[lane + 1] = {i // cpr, (i % cpr) * p.vec}; any = true else lanes[lane + 1] = false end
+      end
+      if any then out[#out + 1] = {op = "write", run = p.vec, wave = wave, lanes = lanes} end
+    end
+  end
+  return out
+end
+
+-- derive{rows, cols, elem, accesses}: the layout the target's LDS model predicts cheapest for `accesses` (a list of
+-- access descriptions, or of lists of them). Candidates: the plain layout; XOR swizzles in chunks of the widest
+-- run's bytes and narrower (chunks per row a power of two, every run inside one chunk) with rows_per_key 1, 2, 4,
+-- ... below `rows` (fragment reads: one key period <= 16 rows, load_frag's rule); pads in steps of the widest run up
+-- to 256 bytes. The cheapest wins; on a tie, the plain layout, then XOR before pad (pad before XOR on a target with
+-- 128 KB of LDS or more: kb/gpu/cdna-common.md "LDS layout"), then the order above. Returns {pad, swizzle, vec,
+-- rows_per_key, cycles, plain_cycles, label} (label: the weakest evidence label of the model entries it used).
+function M.derive(p)
+  assert(p.rows and p.cols and p.elem and p.accesses, "std.lds.derive: needs rows, cols, elem and accesses")
+  local acc = {}
+  for _, a in ipairs(p.accesses) do
+    if a.op then acc[#acc + 1] = a else for _, b in ipairs(a) do acc[#acc + 1] = b end end
+  end
+  assert(#acc > 0, "std.lds.derive: no accesses")
+  local es = ELEM_BYTES[p.elem] or error("std.lds.derive: element type " .. tostring(p.elem))
+  local widest, frag = 0, false
+  for _, a in ipairs(acc) do
+    widest = math.max(widest, a.run * es)
+    frag = frag or a.frag
+  end
+  local step = (widest == 12 and 16 or widest) // es
+  local xors, pads = {}, {}
+  local cb = step * es
+  while cb >= 4 do
+    local v = cb // es
+    local chunks = p.cols // v
+    if v >= 1 and p.cols % v == 0 and chunks >= 2 and chunks & (chunks - 1) == 0 then
+      local q = 1
+      while q < p.rows and (not frag or chunks * q <= 16) do
+        xors[#xors + 1] = {cols = p.cols, vec = v, rows_per_key = q > 1 and q or nil, swizzle = "xor"}
+        q = q * 2
+      end
+    end
+    cb = cb // 2
+  end
+  for pad = step, 256 // es, step do pads[#pads + 1] = {cols = p.cols, pad = pad} end
+  local order = {{cols = p.cols, pad = 0}}
+  local first, second = xors, pads
+  if target.lds_bytes >= 131072 then first, second = pads, xors end
+  for _, c in ipairs(first) do order[#order + 1] = c end
+  for _, c in ipairs(second) do order[#order + 1] = c end
+  local best, plain
+  for i, c in ipairs(order) do
+    local cy = M.layout_cost(c, p.elem, acc)
+    if i == 1 then plain = cy end
+    if cy and (not best or cy < best.cycles) then best = {f = c, cycles = cy} end
+  end
+  assert(best, "std.lds.derive: no candidate layout fits the accesses")
+  local model = jitkc.import("std.target").lds()
+  local label, rank = nil, 3
+  local RANK = {UNVERIFIED = 0, SOURCED = 1, VERIFIED = 2}
+  for _, a in ipairs(acc) do
+    local nb = a.run * es
+    local m = model[a.op .. "_" .. WIDTH_NAME[nb]] or model[a.op .. "2_b32"]
+    local l = m.label
+    local head = l
+    for i = 1, #l do if l:sub(i, i) == "(" then head = l:sub(1, i - 1); break end end
+    if RANK[head] < rank then rank, label = RANK[head], l end
+  end
+  local f = best.f
+  return {pad = f.pad or 0, swizzle = f.swizzle, vec = f.vec, rows_per_key = f.rows_per_key,
+          cycles = best.cycles, plain_cycles = plain, label = label}
 end
 
 -- ---- gfx950 transposing read --------------------------------------------------------------

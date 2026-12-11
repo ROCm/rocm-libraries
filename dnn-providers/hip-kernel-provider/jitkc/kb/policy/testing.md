@@ -159,4 +159,5 @@ children and handle inheritance on both platforms). Python tests run with `PYTHO
 - `tests/robust/fuzz.py --regressions / --intrinsic-matrix`: every crash input found so far is now diagnosed; intrinsic
   table rows.
 - `tests/cmake_aot/run.py`: the AOT CMake flow is incremental and byte-identical.
-- `kb/tools/jitkc_lds.py --self-test`: the LDS models reproduce their arches' corpora.
+- `kb/tools/jitkc_lds.py --self-test`: the LDS models reproduce their corpora and probe data, and std.lds's cost
+  agrees with the tool (`tests/std/selftest/lds_model.jitkc`, compile time, every target).

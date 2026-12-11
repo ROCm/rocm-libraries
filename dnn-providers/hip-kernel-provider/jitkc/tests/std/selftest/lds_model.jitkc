@@ -1,0 +1,108 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# std.lds model self-test. At compile time (an error fails the compile matrix of tests/std/check_std.py):
+#   - std.lds.cost reproduces kb/tools/jitkc_lds.py on every LDS model entry of the target (the generated table:
+#     lane-strided patterns per distinct entry);
+#   - std.lds.derive reaches the conflict-free cost the KB records: 64 f16 columns read one 16-byte run per row and
+#     lane (gfx942: XOR in 16-byte chunks; gfx950: pad 8, kb/gpu/gfx950.md), and the target's f16 std.mma
+#     fragment reads plus copy_plan stores of a 32 x 32 tile; a derived layout never costs more than the plain one.
+# On the GPU (slots 0-1): the derived 32 x 32 f16 layout written element by element through Layout:offset and read
+# back through frag_base / load_frag (rows_per_key included) gives each lane its fragment's first and last element.
+kernel: std_test_lds_model
+language: jkl
+code:
+  local T = jitkc.import("std.target")
+  local lds = jitkc.import("std.lds")
+  local WS = target.wave_size
+  local tid = jitkc.thread_id(0)
+  local U = jitkc.import("stest.util").new(got, want, WS, tid)
+  -- BEGIN GENERATED (kb/tools/jitkc_lds.py --std-golden)
+  local STRIDES = {4, 8, 16, 32, 64, 128, 132, 256, 272, 512}
+  local GOLDEN = {
+    ["16,8|128|1|3|32|0"] = {4, 4, 4, 8, 16, 32, 12, 32, 4, 32},
+    ["16,8|128|1|4|32|0"] = {4, 4, 4, 8, 16, 32, 16, 32, 4, 32},
+    ["16|128|1|2|32|0"] = {2, 2, 4, 8, 16, 32, 4, 32, 4, 32},
+    ["20,8|128|1|3|32|0"] = {4, 8, 4, 8, 16, 32, 12, 32, 4, 32},
+    ["20,8|128|1|4|32|0"] = {4, 8, 4, 8, 16, 32, 16, 32, 4, 32},
+    ["32,16,8|128|1|3|64|10"] = {10, 10, 10, 16, 32, 64, 24, 64, 10, 64},
+    ["32,16,8|128|1|4|64|10"] = {10, 10, 10, 16, 32, 64, 32, 64, 10, 64},
+    ["32,16,8|128|1|4|64|13"] = {13, 13, 13, 16, 32, 64, 32, 64, 13, 64},
+    ["32,16|128|1|2|64|0"] = {4, 4, 8, 16, 32, 64, 8, 64, 8, 64},
+    ["32,16|128|1|2|64|6"] = {6, 6, 8, 16, 32, 64, 8, 64, 8, 64},
+    ["32,20,8|128|1|3|64|0"] = {8, 16, 8, 16, 32, 64, 24, 64, 8, 64},
+    ["32,20,8|128|1|4|64|0"] = {8, 16, 8, 16, 32, 64, 32, 64, 8, 64},
+    ["32,28|256|1|4|64|0"] = {4, 4, 4, 8, 16, 32, 8, 64, 4, 64},
+    ["32|128|1|1|64|0"] = {2, 4, 8, 16, 32, 64, 2, 64, 8, 64},
+    ["32|128|1|1|64|4"] = {4, 4, 8, 16, 32, 64, 4, 64, 8, 64},
+    ["32|128|2|2|64|0"] = {4, 8, 16, 32, 64, 128, 4, 128, 16, 128},
+    ["32|128|2|2|64|6"] = {6, 8, 16, 32, 64, 128, 6, 128, 16, 128},
+    ["32|256|1|2|64|0"] = {2, 2, 4, 8, 16, 32, 4, 64, 4, 64},
+    ["|128|1|1|32|0"] = {1, 2, 4, 8, 16, 32, 1, 32, 4, 32},
+    ["|128|2|2|32|0"] = {2, 4, 8, 16, 32, 64, 2, 64, 8, 64},
+  }
+  -- END GENERATED
+  local DW = {read_b32 = 1, read_b64 = 2, read_b96 = 3, read_b128 = 4, read2_b32 = 2, read_tr16_b64 = 2,
+              write_b32 = 1, write_b64 = 2, write_b96 = 3, write_b128 = 4, write2_b32 = 2}
+  local model = T.lds()
+  for _, cls in ipairs(T.LDS_CLASSES) do
+    local m = model[cls]
+    if m then
+      local ph = {}
+      for i, x in ipairs(m.phase) do ph[i] = tostring(x) end
+      local sig = table.concat(ph, ",") .. "|" .. m.period .. "|" .. m.passes .. "|" .. DW[cls] .. "|" .. WS .. "|" .. m.floor
+      local g = GOLDEN[sig] or error("lds_model: no golden row for " .. cls .. " (" .. sig .. "): run jitkc_lds.py --std-golden")
+      for i, st in ipairs(STRIDES) do
+        local addrs = {}
+        for lane = 0, WS - 1 do addrs[lane + 1] = lane * st end
+        local c = lds.cost(m, addrs, DW[cls], WS)
+        if c ~= g[i] then
+          error("lds_model: std.lds.cost " .. cls .. " stride " .. st .. ": " .. c .. " cycles, jitkc_lds.py " .. g[i])
+        end
+      end
+    end
+  end
+  -- the cost of the same accesses at lane-contiguous addresses: the floor a derived layout should reach
+  local function floor_cost(acc, es)
+    local total = 0
+    for _, a in ipairs(acc) do
+      local nb = a.run * es
+      local name = ({[4] = "b32", [8] = "b64", [16] = "b128"})[nb]
+      local addrs = {}
+      for lane = 0, a.wave - 1 do addrs[lane + 1] = a.lanes[lane + 1] and lane * nb or false end
+      total = total + lds.cost(model[a.op .. "_" .. name], addrs, nb // 4, a.wave)
+    end
+    return total
+  end
+  local rows16 = {}
+  for lane = 0, WS - 1 do rows16[lane + 1] = {lane, 0} end
+  local RA = {{op = "read", run = 8, wave = WS, lanes = rows16}}
+  local d = lds.derive{rows = 64, cols = 64, elem = "f16", accesses = RA}
+  if d.cycles > d.plain_cycles then error("lds_model: derived layout costs more than the plain one") end
+  local base = target.name:sub(1, 6)
+  if base == "gfx942" and not (d.swizzle == "xor" and d.vec == 8 and not d.rows_per_key and d.cycles == floor_cost(RA, 2)) then
+    error("lds_model: gfx942 row reads: expected XOR in 16-byte chunks")
+  end
+  if base == "gfx950" and not (d.pad == 8 and d.cycles == floor_cost(RA, 2)) then
+    error("lds_model: gfx950 row reads: expected pad 8 (kb/gpu/gfx950.md)")
+  end
+  if T.facts().mma ~= "dot" then
+    local W = jitkc.import("std.mma").atom{ab = "f16", acc = "f32"}
+    local acc = {lds.frag_access(W), lds.copy_access{rows = 32, cols = 32, vec = 8, threads = WS}}
+    local L = lds.layout{rows = 32, cols = 32, elem = "f16", swizzle = "auto", accesses = acc}
+    if L.derived.cycles > L.derived.plain_cycles then error("lds_model: derived fragment layout costs more") end
+    local t = L:alloc("f16")
+    jitkc.for_(tid, 32 * 32, WS, function(e)
+      t[L:offset(0, e / 32, e % 32)] = e:cast("f16")
+    end)
+    jitkc.barrier("lds")
+    local ln = W:lanes(tid)
+    local fa = L:frag_base(W, ln, 0)
+    local v = L:load_frag(W, t, fa, 0, 0, 0)
+    local first = (ln.idx * 32 + W:k0(ln))
+    U:put(0, v:extract(0):cast("i32"), first)
+    U:put(1, v:extract(W.k_per_lane - 1):cast("i32"), first + (W.k_per_lane - 1))
+  else
+    U:put(0, jitkc.const("i32", 1), jitkc.const("i32", 1))
+    U:put(1, jitkc.const("i32", 1), jitkc.const("i32", 1))
+  end
