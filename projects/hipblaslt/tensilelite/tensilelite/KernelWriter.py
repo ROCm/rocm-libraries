@@ -35,7 +35,7 @@ from .ir import SAndB64, SAndSaveExecB32, SAndSaveExecB64, SOrSaveExecB32, \
 from rocisa.code import Module, TextBlock, StructuredModule, KernelBody, RegSet, Label
 from rocisa.container import RegisterContainer, RegName, replaceHolder, HWRegContainer, VCC, MemTokenData, sgpr, vgpr
 from rocisa.label import LabelManager
-from rocisa.asmpass import rocIsaPass, rocIsaPassOption
+from rocisa.asmpass import rocIsaPass, rocIsaPassOption, insertVNopAfterTensorOp
 from .ir import BranchInstruction, BufferLoadB128, BufferLoadB192, BufferLoadB32, BufferLoadB64, BufferLoadB96, \
   BufferLoadD16B16, BufferLoadD16U8, DSLoad2B32, DSLoad2B64, DSLoadB128, \
   DSLoadB32, DSLoadB64, DSLoadB192, DSStoreB192, DSLoadB64TrB16, DSLoadB128TrB16, \
@@ -90,6 +90,7 @@ from .Common.LdsReadPlan import effective_lrvw_tile, effective_lrvw_unroll, \
   force_lrvw_tile_one
 from .SolutionStructs.Naming import getKernelFileBase, getKernelNameMin
 from .SgprHazards import insertSgprHazardWaits
+from .TensorOpVNop import checkKernelVNopAfterTensorOps, vnopAfterTensorOpEnabled
 from .Toolchain.Component import Assembler
 
 import contextlib
@@ -6135,6 +6136,10 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     #passResult = rocIsaPass(moduleKernelBody, ripo)
     #kernel["MathClocksUnrolledLoop"] = passResult.cycles
 
+    # Neither rocIsaPass nor StinkyTofu runs on this path, so the v_nop that must follow
+    # every tensor op is placed here, as the last change to the body.
+    if vnopAfterTensorOpEnabled(self.states.archCaps):
+      insertVNopAfterTensorOp(moduleKernelBody.body)
 
     error = self.states.overflowedResources
     print2(f"  found error code {error} with overflowed resources set to {self.states.overflowedResources}")
@@ -8041,6 +8046,11 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       ripo.removeDupAssign = False
     if self.states.archCaps["HasSchedMode"]:
       ripo.insertDelayAlu = True
+    # A kernel that StinkyTofu lowers gets its v_nops from InsertTensorOpVNopPass, which runs
+    # after StinkyTofu's own scheduling and hazard passes; rocisa places them for the rest.
+    stinkyWillRun = kernel.get("_StinkyTofuOptLevel") is not None \
+      and rocisa.isSupportedByStinkyTofu(self.states.version)
+    ripo.insertVNopAfterTensorOp = vnopAfterTensorOpEnabled(self.states.archCaps) and not stinkyWillRun
 
     passResult = rocIsaPass(moduleKernelBody, ripo)
     kernel["MathClocksUnrolledLoop"] = passResult.cycles
@@ -8160,6 +8170,10 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
                                    self.states.archCaps["RequiresXCntForVolatileVMEM"]),
                                "EnableXnackReplay": bool(
                                    self.states.archCaps["EnableXnackReplay"]),
+                               # InsertTensorOpVNopPass: a 32-bit v_nop right after every
+                               # tensor op (arch cap, unless DisableVNopAfterTensorOp).
+                               "RequiresVNopAfterTensorOp": vnopAfterTensorOpEnabled(
+                                   self.states.archCaps),
                               }
 
       # Region-clone jobs for StinkyTofu RegionClonePass.
@@ -13424,6 +13438,11 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     if self.states.archCaps["HasVALUReadSGPRHazard"]:
       kb, numHazards = insertSgprHazardWaits(kb)
       print2(f"  {numHazards} gfx12 SGPR read hazards covered with s_wait_alu")
+    # Every tensor op must be immediately followed by a 32-bit v_nop; check the final text.
+    # Raises a RuntimeError, so a violating kernel fails like any other generation error. A
+    # kernel that failed generation is a stub whose body sits under `.if 0`; skip it.
+    if error == 0:
+      checkKernelVNopAfterTensorOps(self.states.archCaps, self.states.kernelName, kb)
     fileString += kb
 
     if isPersistentDataParallel(kernel) or isStreamKSpatialCluster(kernel):

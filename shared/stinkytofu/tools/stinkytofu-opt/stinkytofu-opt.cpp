@@ -1010,6 +1010,7 @@ int main(int argc, char** argv) {
             moduleOpts.RequiresXCntForVolatileVMEM = isGfx1250;
             moduleOpts.EnableXnackReplay = isGfx1250 && !xnackReplayOff;
             moduleOpts.VgprMsbUnusedSlotsDontCare = vgprMsbUnusedSlotsDontCare;
+            moduleOpts.RequiresVNopAfterTensorOp = isGfx1250;
             stinkytofu::StinkyAsmModule module(parsedFunc->funcName, arch, moduleOpts);
 
             stinkytofu::Function& func = module.getFunction();
@@ -1055,6 +1056,7 @@ int main(int argc, char** argv) {
             // Stand in for rocisa's archCaps, which only TensileLite can supply.
             caps.requiresXCntForVolatileVMEM = arch == std::array<int, 3>{12, 5, 0};
             caps.enableXnackReplay = arch == std::array<int, 3>{12, 5, 0} && !xnackReplayOff;
+            caps.requiresVNopAfterTensorOp = arch == std::array<int, 3>{12, 5, 0};
             passManager.setAsmCapsConfig(caps);
             if (enableRemarks) passManager.getPassContext().setRemarksEnabled(true);
 

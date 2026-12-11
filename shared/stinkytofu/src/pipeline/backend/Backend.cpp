@@ -130,6 +130,7 @@ void Backend::configurePassManager(ModulePassManager& pm) {
     asmCapsConfig.requiresXCntForVolatileVMEM = opts.RequiresXCntForVolatileVMEM;
     asmCapsConfig.enableXnackReplay = opts.EnableXnackReplay;
     asmCapsConfig.vgprMsbUnusedSlotsDontCare = opts.VgprMsbUnusedSlotsDontCare;
+    asmCapsConfig.requiresVNopAfterTensorOp = opts.RequiresVNopAfterTensorOp;
 
     pm.setAsmCapsConfig(asmCapsConfig);
 
