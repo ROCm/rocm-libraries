@@ -51,6 +51,7 @@
 
 #include "RunListener.hpp"
 #include "SwizzleStaging.hpp"
+#include "SynchronizerValidator.hpp"
 #include "TimingInstrumentation.hpp"
 
 namespace TensileLite
@@ -437,9 +438,11 @@ namespace TensileLite
                 bool needSwizzle = problem.swizzleTensorA() || problem.swizzleTensorB();
                 bool needMXSwizzle = (problem.mxBlockA() != 0) || (problem.mxBlockB() != 0);
 
-                if(m_keepPristineCopyOnGPU && !m_problemDependentData)
+                if(needMXSwizzle || (m_keepPristineCopyOnGPU && !m_problemDependentData))
                 {
-                    // use gpu pristine
+                    // use gpu pristine — MX problems always have a valid GPU
+                    // pristine copy after the first slow-path eval, so a
+                    // validated cache hit can restore D via D2D instead of H2D.
                     kind = hipMemcpyDeviceToDevice;
                 }
                 else
@@ -522,8 +525,8 @@ namespace TensileLite
                     // kernels during execution and must start as all-zeros for the
                     // next launch.  The slow path clears it via copyInputs (which
                     // copies the zero-initialized pristine buffer); the fast path
-                    // must zero it independently.  This is a small buffer (a few KB)
-                    // so the cost is negligible.
+                    // zeroes it only when the selected kernel might use it.
+                    if(solutionMayUseSynchronizer(m_currentSolution))
                     {
                         auto const& syncDesc
                             = problem.tensors()[ContractionProblemGemm::TENSOR::Synchronizer];

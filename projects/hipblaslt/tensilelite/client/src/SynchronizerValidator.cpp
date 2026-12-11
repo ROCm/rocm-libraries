@@ -97,49 +97,8 @@ namespace TensileLite
 
         void SynchronizerValidator::preSolution(ContractionSolution* const solution)
         {
-            m_failedInSolution = false;
-            // Covers the possible uses of the pointer: Flags in singleCallArgs
-            // for StreamK, the dstD/Synchronizer block for MBSK, AmaxSync for
-            // amaxD, and the AddressFlags/AddressSynchronizer/AmaxSync args of
-            // handwritten custom kernels (custom StreamK workspace types are
-            // scanned as well). A custom Synchronizer arg gets the buffer only
-            // when the resolved accumulation is MBSK; getAccumulation() returns
-            // either the static globalAccumulation or MultipleBuffer, so the
-            // MBSK check covers it.
-            // AdaptiveGemmGSUA kernels pick MBSK at run time by checking the
-            // pointer for null, and the grouped user-args launch always passes
-            // it, so they are scanned regardless of the static mode.
-            // Generated kernels never take the custom-arg dispatch, so their
-            // declared args are not consulted.
-            // Parallel Stream-K reduction passes Flags=nullptr, but excluding it
-            // requires the problem- and hardware-dependent reduction decision.
-            // We conservatively scan its buffer too; it normally remains zero.
-            //
-            // An unknown solution is scanned rather than skipped.
-            if(solution == nullptr)
-            {
-                m_mayUseSynchronizer = true;
-                return;
-            }
-
-            auto const& sm               = solution->sizeMapping;
-            auto const& ck               = solution->customKernel;
-            bool const  partialReduction = sm.requiresPartialReduction();
-            bool const  customStreamK    = ck.workspaceType == CustomWorkspaceType::StreamK
-                                        || ck.workspaceType == CustomWorkspaceType::StreamKWithReduction
-                                        || solution->usesRocRollerStreamK();
-            bool const  mbsk             = sm.globalAccumulation == 3 || sm.adaptiveGemmGSUA == 1;
-            bool const  handwritten      = !ck.name.empty() && !ck.generated;
-            bool const  customArg
-                = handwritten
-                  && std::any_of(ck.args.begin(), ck.args.end(), [](CustomArgDefinition const& a) {
-                         return a.semantic == CustomArgSemantic::AddressFlags
-                                || a.semantic == CustomArgSemantic::AddressSynchronizer
-                                || a.semantic == CustomArgSemantic::AmaxSync;
-                     });
-            m_mayUseSynchronizer = partialReduction || customStreamK || mbsk || customArg
-                                   || solution->problemType.outputAmaxD
-                                   || solution->problemType.fusedA2A != FusedA2A::Disabled;
+            m_failedInSolution   = false;
+            m_mayUseSynchronizer = solutionMayUseSynchronizer(solution);
         }
 
         void SynchronizerValidator::postSolution()

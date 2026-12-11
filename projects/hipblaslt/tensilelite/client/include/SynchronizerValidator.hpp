@@ -64,6 +64,36 @@ namespace TensileLite
         /// leaving *out* untouched; otherwise fills *out* and returns true.
         bool scanSynchronizerResidue(uint8_t const* host, size_t bytes, SynchronizerResidue& out);
 
+        /// Returns true when the solution might read or write the Synchronizer
+        /// buffer (StreamK flags, GSU-MultiBuffer, amax, custom workspace,
+        /// FusedA2A).  Returns true conservatively when the solution is unknown.
+        /// Shared by SynchronizerValidator (to decide whether to scan) and
+        /// DataInitialization (to decide whether to zero the buffer on a cache hit).
+        inline bool solutionMayUseSynchronizer(ContractionSolution const* solution)
+        {
+            if(solution == nullptr)
+                return true;
+
+            auto const& sm               = solution->sizeMapping;
+            auto const& ck               = solution->customKernel;
+            bool const  partialReduction = sm.requiresPartialReduction();
+            bool const  customStreamK    = ck.workspaceType == CustomWorkspaceType::StreamK
+                                        || ck.workspaceType == CustomWorkspaceType::StreamKWithReduction
+                                        || solution->usesRocRollerStreamK();
+            bool const  mbsk             = sm.globalAccumulation == 3 || sm.adaptiveGemmGSUA == 1;
+            bool const  handwritten      = !ck.name.empty() && !ck.generated;
+            bool const  customArg
+                = handwritten
+                  && std::any_of(ck.args.begin(), ck.args.end(), [](CustomArgDefinition const& a) {
+                         return a.semantic == CustomArgSemantic::AddressFlags
+                                || a.semantic == CustomArgSemantic::AddressSynchronizer
+                                || a.semantic == CustomArgSemantic::AmaxSync;
+                     });
+            return partialReduction || customStreamK || mbsk || customArg
+                   || solution->problemType.outputAmaxD
+                   || solution->problemType.fusedA2A != FusedA2A::Disabled;
+        }
+
         class ClientProblemFactory;
 
         class SynchronizerValidator : public RunListener
