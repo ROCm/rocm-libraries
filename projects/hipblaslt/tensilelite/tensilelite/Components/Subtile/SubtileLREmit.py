@@ -470,11 +470,17 @@ def _lraTileAssignment_fp8_legacy(writer, kernel, module):
 def _lraTileAssignment_fp6(writer, kernel, module):
   """fp6 LR offsets for MFMA 16x16x128.
 
-  A tile's LDS image is 1536 B, packed (see _grComputeOffsetsFp6Rows); lane l
-  reads row r = l % 16 and K group g = l / 16 (24 B).  Rows are packed at
-  96 B, and rows 8-15 are rotated by two groups, so the operand is at
+  A tile's LDS image is 1536 B, packed (see _grComputeOffsetsFp6Rows and
+  _grComputeOffsetsC0C1); lane l reads row r = l % 16 and K group g = l / 16
+  (24 B).
+
+  Canonical operand: rows are packed at 96 B, and rows 8-15 are rotated by
+  two groups, so the operand is at
       r * 96 + ((g + 2 * (r / 8)) % 4) * 24
   read as three b64 from offset[0].
+
+  c0c1 operand: the 16 B-per-lane plane then the 8 B-per-lane plane, each in
+  MFMA lane order; offset[0] = 16*lane and offset[1] = 1 KB + 8*lane.
   """
   tileInfoA = writer.states.a.tileInfo
   tileInfoB = writer.states.b.tileInfo
@@ -482,6 +488,7 @@ def _lraTileAssignment_fp6(writer, kernel, module):
   mi_m = tileInfoA.mmaTileShape[0]
   rowsPerBlock = mi_m // 2
   blockBytes = rowsPerBlock * tileInfoA.ldsRowBytes
+  c0PlaneBytes = wavesize * 16
   groupBytes = (tileInfoA.mmaTileShape[1] * 3 // 4) // (wavesize // mi_m)
   groups = wavesize // mi_m
   tmpVgpr = writer.vgprPool.checkOut(5, tag="_lraTileAssignment_fp6_tmpVgpr")
@@ -502,8 +509,17 @@ def _lraTileAssignment_fp6(writer, kernel, module):
   module.add(VLShiftLeftB32(dst=vgpr(tmp), shiftHex=hex(2), src=vgpr(tmp), comment=f"row in block * {groups * groupBytes}"))
   module.add(VAddU32(dst=vgpr(rows), src0=vgpr(tmp), src1=vgpr(rows), comment="canonical fp6 operand"))
   for tileInfo in (tileInfoA, tileInfoB):
-    for off in tileInfo.sharedVgprLROffset:
-      module.add(VMovB32(dst=vgpr(off), src=vgpr(rows), comment=f"{tileInfo.tc}: canonical operand"))
+    off0, off1 = tileInfo.sharedVgprLROffset
+    if tileInfo.isC0C1:
+      module.add(VLShiftLeftB32(dst=vgpr(off0), shiftHex=hex(4), src=vgpr(laneId),
+                 comment=f"{tileInfo.tc}: c0 = 16 * lane"))
+      module.add(VLShiftLeftB32(dst=vgpr(off1), shiftHex=hex(3), src=vgpr(laneId),
+                 comment=f"{tileInfo.tc}: 8 * lane"))
+      module.add(VAddU32(dst=vgpr(off1), src0=hex(c0PlaneBytes), src1=vgpr(off1),
+                 comment=f"{tileInfo.tc}: c1 = {c0PlaneBytes} + 8 * lane"))
+    else:
+      for off in (off0, off1):
+        module.add(VMovB32(dst=vgpr(off), src=vgpr(rows), comment=f"{tileInfo.tc}: canonical operand"))
   writer.vgprPool.checkIn(tmpVgpr)
   _lraWavePartitioning_legacy(module, writer, kernel)
   for off in tileInfoB.sharedVgprLROffset:
@@ -513,10 +529,19 @@ def _lraTileAssignment_fp6(writer, kernel, module):
 
 
 def _emitFp6TileDsRead(tileInfo, addrVgprs, dstVgpr, offset, tag):
-  """Read one fp6 MFMA operand (6 VGPRs): the 24 B packed in its row, as
-  three b64."""
+  """Read one fp6 MFMA operand (6 VGPRs).
+
+  c0c1: the 16 B plane as one b128 and the 8 B plane as one b64.
+  Canonical: the 24 B packed in its row, as three b64.
+  """
   module = Module()
-  slot0 = addrVgprs[0]
+  slot0, slot1 = addrVgprs
+  if tileInfo.isC0C1:
+    module.add(DSLoadB128(dst=vgpr(dstVgpr, 4), src=vgpr(slot0), ds=DSModifiers(offset=offset),
+                          comment="%s c0" % tag))
+    module.add(DSLoadB64(dst=vgpr(dstVgpr + 4, 2), src=vgpr(slot1), ds=DSModifiers(offset=offset),
+                         comment="%s c1" % tag))
+    return module
   for dw in range(0, 6, 2):
     module.add(DSLoadB64(dst=vgpr(dstVgpr + dw, 2), src=vgpr(slot0), ds=DSModifiers(offset=offset + 4 * dw),
                          comment="%s dw%u-%u" % (tag, dw, dw + 1)))
@@ -797,7 +822,7 @@ def _lraTileAssignment_legacy(writer, kernel):
       else:
         _lraTileAssignment_rowMajorSingle(writer, kernel, module, ti)
     return module
-  if tileInfoA.isFp6:  # fp6; also bpe == 1
+  if tileInfoA.isFp6:  # fp6 (canonical or c0c1); also bpe == 1
     return _lraTileAssignment_fp6(writer, kernel, module)
   if sharedSwizzleBpe(tileInfoA) == 1:  # FP8: block-swap swizzle, no VPermlane16Swap
     return _lraTileAssignment_fp8_legacy(writer, kernel, module)
