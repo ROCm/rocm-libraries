@@ -333,7 +333,9 @@ class MinGridPerCu:
 
     @property
     def name(self) -> str:
-        return f"{self.num / self.den:g}".replace(".", "p") + f"k{self.k_lo}to{self.k_hi}"
+        return (
+            f"{self.num / self.den:g}".replace(".", "p") + f"k{self.k_lo}to{self.k_hi}"
+        )
 
 
 # One workgroup per (batch, head): 2.75 workgroups per CU from seqlen_k 768, none at 128 or below.
