@@ -15,9 +15,9 @@
 
 #include <hipdnn_frontend.hpp>
 
-#include <algorithm>
 #include <cstdint>
 #include <memory>
+#include <utility>
 #include <vector>
 
 namespace miopen {
@@ -30,7 +30,7 @@ namespace fe = hipdnn_frontend;
 
 // Any distinct values would do; hipDNN only needs them to match between the
 // tensor attributes and the variant pack.
-constexpr int64_t kUidA    = 1; // x for fprop and wgrad, dy for dgrad
+constexpr int64_t kUidA    = 1; // x for fprop, dy for dgrad and wgrad
 constexpr int64_t kUidB    = 2; // w for fprop and dgrad, x for wgrad
 constexpr int64_t kUidOut  = 3;
 constexpr int64_t kUidBias = 4;
@@ -102,9 +102,52 @@ miopenStatus_t ReadConvolution(miopenConvolutionDescriptor_t desc, ConvInfo& out
 constexpr size_t kMinSpatialDims = 2;
 constexpr size_t kMaxSpatialDims = 3;
 
-// Returns why hipDNN cannot take this problem, or null when it can.
-const char* CheckSupported(const std::vector<TensorInfo>& tensors, const ConvInfo& conv)
+// hipDNN derives the group count as x channels / weight channels, so a mismatch would run with a
+// different count than the caller set. MIOpen checks the channel counts only for NCHW and its
+// vectorized layouts, not for NHWC or the 3-D layouts. The channel is dimension 1 in every
+// layout. `x` and `w` are the convolution's input and weight in every direction.
+const char* CheckGroupCount(const ConvProblem& problem)
 {
+    const TensorInfo* x = nullptr;
+    const TensorInfo* w = nullptr;
+    switch(problem.kind)
+    {
+    case GraphKind::ConvFprop:
+    case GraphKind::ConvBiasActivation:
+        x = &problem.tensors[0];
+        w = &problem.tensors[1];
+        break;
+    case GraphKind::ConvDgrad:
+        x = &problem.tensors[2];
+        w = &problem.tensors[1];
+        break;
+    case GraphKind::ConvWgrad:
+        x = &problem.tensors[1];
+        w = &problem.tensors[2];
+        break;
+    case GraphKind::BnFwdTraining:
+    case GraphKind::BnFwdInference:
+    case GraphKind::BnFwdInferenceInvVar:
+    case GraphKind::BnBackward:
+    case GraphKind::BnBackwardActivation: break;
+    }
+    if(x == nullptr || x->dims.size() < 2 || w->dims.size() < 2)
+        return "tensors need at least a batch and a channel dimension";
+    const int64_t groups = problem.conv.groupCount;
+    if(groups < 1)
+        return "the group count must be at least 1";
+    if(x->dims[1] != groups * w->dims[1] || w->dims[0] % groups != 0)
+        return "the channel counts do not fit the group count: one data tensor needs the group "
+               "count times the weight's second dimension as its channels, and the weight's first "
+               "dimension must divide by the group count";
+    return nullptr;
+}
+
+// Returns why hipDNN cannot take this problem, or null when it can.
+const char* CheckSupported(const ConvProblem& problem)
+{
+    const std::vector<TensorInfo>& tensors = problem.tensors;
+    const ConvInfo& conv                   = problem.conv;
     fe::DataType unused{};
     if(!ComputeTypeFor(tensors.front().dataType, unused))
         return "this data type has no hipDNN convolution";
@@ -115,14 +158,16 @@ const char* CheckSupported(const std::vector<TensorInfo>& tensors, const ConvInf
     }
     if(const char* reason = CheckTensorLayouts(tensors))
         return reason;
-    if(conv.groupCount != 1)
-        return "grouped convolution is not forwarded to hipDNN";
+    for(const TensorInfo& tensor : tensors)
+    {
+        // A hipDNN graph cannot convert a tensor, so forwarding would compute in the data type.
+        if(tensor.hasCastType)
+            return "a tensor cast type (miopenSetTensorCastType) is not forwarded to hipDNN";
+    }
     if(conv.pads.size() < kMinSpatialDims || conv.pads.size() > kMaxSpatialDims)
         return "only 2-D and 3-D convolutions are forwarded to hipDNN";
-    // A transposed convolution is not a forward-convolution op: it maps to the
-    // backward-data node and is a different graph.
-    if(conv.mode == miopenTranspose)
-        return "transposed convolution is not forwarded to hipDNN";
+    if(const char* reason = CheckGroupCount(problem))
+        return reason;
     // hipDNN has no setting for these, so a forwarded call would ignore them. Any
     // non-default value is declined: whether it changes the result depends on the
     // data type and device, and copying MIOpen's rules for that here would drift.
@@ -136,8 +181,6 @@ const char* CheckSupported(const std::vector<TensorInfo>& tensors, const ConvInf
     // MATH_TYPE is not checked: its non-default value only allows TF32, so the
     // full-precision result the default asks for satisfies both values. The
     // graph never uses TF32, though, so a caller who allows it gets no speed-up.
-    // A tensor's cast type is not checked either: no public getter reports it.
-    // A forwarded call with one runs in the data type instead of the cast type.
     return nullptr;
 }
 
@@ -271,6 +314,31 @@ miopenStatus_t RunProblem(miopenHandle_t handle,
         workspaceSize);
 }
 
+// MIOpen runs a transposed convolution as the ordinary one in the opposite direction, and
+// transposed backward weights as ordinary backward weights with x and dy swapped (see
+// convolution_api.cpp). Output padding needs nothing: hipDNN's shape rule rounds down by the
+// stride. Resetting the mode lets both forms share one cached plan.
+// Returns true when the two inputs were swapped, so the caller swaps their data too.
+bool ToOrdinaryRoles(ConvProblem& problem)
+{
+    if(problem.conv.mode != miopenTranspose)
+        return false;
+    problem.conv.mode = miopenConvolution;
+    switch(problem.kind)
+    {
+    case GraphKind::ConvFprop: problem.kind = GraphKind::ConvDgrad; return false;
+    case GraphKind::ConvDgrad: problem.kind = GraphKind::ConvFprop; return false;
+    case GraphKind::ConvWgrad: std::swap(problem.tensors[0], problem.tensors[1]); return true;
+    case GraphKind::ConvBiasActivation: break;
+    case GraphKind::BnFwdTraining:
+    case GraphKind::BnFwdInference:
+    case GraphKind::BnFwdInferenceInvVar:
+    case GraphKind::BnBackward:
+    case GraphKind::BnBackwardActivation: break;
+    }
+    return false;
+}
+
 // Shared tail of the three plain convolution entry points. `a`, `b` and `out`
 // are the node's inputs and result in node order.
 miopenStatus_t ForwardConvolution(miopenHandle_t handle,
@@ -299,6 +367,9 @@ miopenStatus_t ForwardConvolution(miopenHandle_t handle,
        ReadConvolution(convDesc, problem.conv) != miopenStatusSuccess)
         return RecordFailure(miopenStatusBadParm, "could not read the MIOpen descriptors");
 
+    if(ToOrdinaryRoles(problem))
+        std::swap(aData, bData);
+
     // MIOpen reads alpha and beta as the output tensor's type. Its own 2-D
     // convolution returns the same status.
     const miopenDataType_t scalarType = problem.tensors[2].dataType;
@@ -306,7 +377,7 @@ miopenStatus_t ForwardConvolution(miopenHandle_t handle,
         return RecordFailure(miopenStatusNotImplemented,
                              "hipDNN convolution supports only alpha=1, beta=0");
 
-    if(const char* reason = CheckSupported(problem.tensors, problem.conv))
+    if(const char* reason = CheckSupported(problem))
         return RecordFailure(miopenStatusUnsupportedOp, reason);
 
     VariantPack variantPack{
@@ -452,7 +523,12 @@ miopenStatus_t ConvolutionBiasActivationForward(miopenHandle_t handle,
         return RecordFailure(miopenStatusUnsupportedOp,
                              "hipDNN fused convolution supports only alpha2=0");
 
-    if(const char* reason = CheckSupported(problem.tensors, problem.conv))
+    // The fused graph is a forward convolution.
+    if(problem.conv.mode == miopenTranspose)
+        return RecordFailure(miopenStatusUnsupportedOp,
+                             "a transposed fused convolution is not forwarded to hipDNN");
+
+    if(const char* reason = CheckSupported(problem))
         return RecordFailure(miopenStatusUnsupportedOp, reason);
 
     if(ReadActivationMode(activationDesc, problem.act) != miopenStatusSuccess)

@@ -358,6 +358,8 @@ set(ROCSPARSE_UNIT_TEST_DEVICE_SOURCES
   # in below.
   unit_test_internal_level2_bsrsv_wide.cpp
   unit_test_internal_level2_bsrsv_analysis_reuse.cpp
+  # CSR nnz-split SpMV on every granularity and launch layout [AISPARSE-1099].
+  unit_test_internal_level2_csrmv_nnzsplit.cpp
 )
 
 list(APPEND ROCSPARSE_UNIT_TEST_DEVICE_SOURCES unit_test_host_conversion_spsort.cpp)
@@ -501,6 +503,12 @@ set(ROCSPARSE_UNIT_TEST_DEVICE_LIB_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level2/rocsparse_csrsv_buffer_size.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level1/rocsparse_gthr.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/conversion/rocsparse_gcsr2coo.cpp
+)
+
+# Keep f32 subnormals in convert_array, as library/CMakeLists.txt does for the library.
+set_source_files_properties(
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/conversion/rocsparse_convert_array.cpp PROPERTIES
+  COMPILE_OPTIONS "-fno-gpu-flush-denormals-to-zero"
 )
 
 # Internal rocsparse::primitives building blocks under test. Like the host-pure
