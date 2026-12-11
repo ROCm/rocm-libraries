@@ -69,11 +69,6 @@ int run_bench_test(Arguments&         arg,
     hipblaslt_cout << std::setiosflags(std::ios::fixed)
                    << std::setprecision(7); // Set precision to 7 digits
 
-    // disable unit_check in client benchmark, it is only used in gtest unit test
-    arg.unit_check = 0;
-
-    hipblaslt_bench_options::apply_to(arg);
-
     // enable timing check,otherwise no performance data collected
     arg.timing = 1;
 
@@ -97,6 +92,7 @@ int run_bench_test(Arguments&         arg,
         if(!strstr(function, filter.c_str()))
             return 0;
     }
+    hipblaslt_bench_options::validate_post_bench_verify(arg);
 
     // Leading dimensions and strides below packed storage are raised;
     // --any_stride keeps the given strides.
@@ -251,12 +247,11 @@ try
     std::string api_method_str  = "";
     std::string algo_method_str = "";
 
-    int         partitions_opt = 1;
-    std::string split_dim_str  = "N";
+    int         partitions_opt    = 1;
+    std::string split_dim_str     = "N";
     std::string part_place_str[4] = {"shared", "shared", "shared", "shared"};
 
-    bool verify = 0;
-    bool ulp    = 0;
+    bool ulp = 0;
 
     bool                  grouped_gemm;
     std::vector<int64_t>  m, n, k;
@@ -264,7 +259,8 @@ try
     std::vector<int64_t>  stride_a, stride_b, stride_c, stride_d, stride_e;
     std::vector<uint32_t> gsu_vector, wgm_vector;
     arg.init(); // set all defaults
-    const char* tuningEnv          = getenv("HIPBLASLT_TUNING_FILE");
+    arg.unit_check        = 0; // Direct benchmarks validate only when explicitly requested.
+    const char* tuningEnv = getenv("HIPBLASLT_TUNING_FILE");
     const char* tuningMaxWorkSpace = getenv("HIPBLASLT_TUNING_USER_MAX_WORKSPACE");
     if(tuningEnv)
     {
@@ -422,22 +418,17 @@ try
          value<bool>(&arg.HMM)->default_value(false),
          "Parameter requesting the use of HipManagedMemory")
 
-        ("verify,v",
-         value<bool>(&verify)->default_value(false),
-         "Validate GPU results with CPU?")
-
         ("verify_strict",
          value<bool>(&hipblaslt_bench_options::verify_strict())->default_value(false),
          "Exit with code 2 if a --verify check of D fails (norm_error above its limit, or allclose "
-         "failed). Checks D only. Implies --verify. Computes a CPU reference per problem and "
-         "copies and compares D on the host for each solution.")
+         "failed). Checks D only. Implies --verify. Compares each solution's validation launches "
+         "and its first cold launch with the CPU reference for the problem.")
 
         ("post_bench_verify_iters",
          value<int32_t>(&hipblaslt_bench_options::post_bench_verify_iters())->default_value(0),
          "After timing, relaunch each solution this many more times, untimed and without host "
          "synchronization between relaunches, and check on the GPU that every relaunch gives the "
-         "same D, bit for bit, as the first launch, which --verify compares with the CPU. The "
-         "timed launches are not checked. A difference counts as a failed check for "
+         "same D, bit for bit, as the first cold launch. A difference counts as a failed check for "
          "--verify_strict, but the solution stays in the ranking. 0 turns it off. Implies "
          "--verify, so it also runs the CPU reference.")
 
@@ -853,15 +844,34 @@ try
         }
     }
 
-    hipblaslt_print_version();
-
     if(vm.find("version") != vm.end())
     {
+        hipblaslt_print_version();
         return 0;
     }
 
+    if(hipblaslt_bench_options::post_bench_verify_iters() < 0)
+        throw std::invalid_argument("--post_bench_verify_iters must be 0 or more");
+
     if(!hipblaslt_timing_allowed_with_adaptive_sm_count())
         return EXIT_FAILURE;
+
+    if(auto parsed = string2hipblaslt_initialization(initialization))
+    {
+        arg.initialization = *parsed;
+    }
+    else
+    {
+        throw std::invalid_argument("Invalid value for --initialization " + initialization);
+    }
+
+    if(grouped_gemm
+       && (arg.initialization == hipblaslt_initialization::maf2_0
+           || arg.initialization == hipblaslt_initialization::maf2_0_unit_scale
+           || arg.initialization == hipblaslt_initialization::maf1_0))
+        throw std::invalid_argument("MAF initialization is not supported for grouped GEMM.");
+
+    hipblaslt_print_version();
 
     if(api_method_str.compare("c") == 0)
     {
@@ -1092,7 +1102,6 @@ try
                 = stride_e.size() >= length ? stride_e[i] : stride_e[stride_e.size() - 1];
     }
 
-    // Device Query
     hipDeviceProp_t props;
     int64_t         device_count = query_device_property(device_id, props);
 
@@ -1177,15 +1186,6 @@ try
         throw std::invalid_argument("Invalid value for --bias_type " + bias_type);
     else
         arg.bias_type = string_to_hip_datatype(bias_type);
-
-    if(auto parsed = string2hipblaslt_initialization(initialization))
-    {
-        arg.initialization = *parsed;
-    }
-    else
-    {
-        throw std::invalid_argument("Invalid value for --initialization " + initialization);
-    }
 
     if(vm["initialization"].defaulted()
        && (arg.a_type == HIP_R_4F_E2M1 || arg.b_type == HIP_R_4F_E2M1))
@@ -1389,21 +1389,11 @@ try
         throw std::invalid_argument(
             "Valid value for --skip_slow_solution_ratio is in range (0.0 ~ 1.0).");
 
-    if(hipblaslt_bench_options::post_bench_verify_iters() < 0)
-        throw std::invalid_argument("--post_bench_verify_iters must be 0 or more");
-    if(hipblaslt_bench_options::post_bench_verify_iters() > 0 && arg.c_equal_d && arg.beta != 0)
-        throw std::invalid_argument("--post_bench_verify_iters does not support --c_equal_d with "
-                                    "a nonzero beta, since each launch then reads the D the "
-                                    "previous launch wrote");
-
-    if(verify || ulp || hipblaslt_bench_options::post_bench_verify_iters() > 0)
+    if(ulp)
     {
         arg.norm_check     = 1;
         arg.allclose_check = 1;
-    }
-    if(ulp)
-    {
-        arg.ulp_check = 1;
+        arg.ulp_check      = 1;
     }
 
     arg.api_method = api_method;
@@ -1430,12 +1420,7 @@ try
     arg.norm_check_assert = false;
     return verification_exit(run_bench_test(arg, filter, any_stride, props));
 }
-catch(const std::invalid_argument& exp)
-{
-    hipblaslt_cerr << exp.what() << std::endl;
-    return -1;
-}
-catch(const std::runtime_error& exp)
+catch(const std::exception& exp)
 {
     hipblaslt_cerr << exp.what() << std::endl;
     return -1;

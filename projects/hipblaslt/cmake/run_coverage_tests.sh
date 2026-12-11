@@ -39,6 +39,26 @@ while IFS= read -r category; do
 done <<< "${TIER_CATEGORIES//,/$'\n'}"
 UNTIERED_FILTER+="StreamKNullStream.*"
 
+# Math CI narrows coverage to the pre_checkin data-driven cases. Keep focused
+# adapter and ownership tests in that run without changing unrestricted runs
+# or existing negative exclusions.
+POSITIVE_FILTER="${FILTER%%-*}"
+if [[ -n "${POSITIVE_FILTER}" && "${POSITIVE_FILTER}" != "*" ]]; then
+    for REQUIRED_FILTER in "*HostNumerics*" "HostUnitMatmul*" "HipBuffer.smoke_Move*"; do
+        if [[ "${POSITIVE_FILTER}" != *"${REQUIRED_FILTER}"* ]]; then
+            POSITIVE_FILTER="${POSITIVE_FILTER}:${REQUIRED_FILTER}"
+        fi
+    done
+
+    if [[ "${FILTER}" == *-* ]]; then
+        FILTER="${POSITIVE_FILTER}-${FILTER#*-}"
+    else
+        FILTER="${POSITIVE_FILTER}"
+    fi
+fi
+
+echo "Running coverage with GTEST_FILTER: $FILTER"
+
 SMOKE_MATMUL_FILTER="*matmul_test.matmul/smoke_*"
 
 export LLVM_PROFILE_FILE="${COVERAGE_DIR}/profraw/hipblaslt-coverage_%p.profraw"
@@ -54,8 +74,7 @@ run_pass() {
     local filter="$3"
     shift 3
     echo "Coverage pass '${name}' (${gating}): GTEST_FILTER=${filter} $*"
-    env "$@" "${TEST_BINARY}" --gtest_filter="${filter}" \
-        --precompile=hipblaslt-test-precompile.db
+    env "$@" "${TEST_BINARY}" --gtest_filter="${filter}"
     local status=$?
     summary+=("${name} (${gating}): exit ${status}")
     if [[ "${gating}" == "gating" ]] && (( status != 0 && exit_status == 0 )); then

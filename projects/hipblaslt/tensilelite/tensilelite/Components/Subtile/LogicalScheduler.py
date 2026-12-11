@@ -7750,7 +7750,7 @@ class LogicalScheduler:
         kernel keeps the original single-path layout, down to the label name.
         """
         from rocisa.code import Module, Label
-        from rocisa.instruction import SCmpEQU32, SCBranchSCC1, SBranch
+        from rocisa.instruction import SCmpEQU32, SCBranchSCC0, SCBranchSCC1, SBranch
         from rocisa.container import sgpr
 
         module = Module("Preloop")
@@ -7761,6 +7761,24 @@ class LogicalScheduler:
             # own cluster phase, so this belongs outside the emitted schedule.
             # Alpha-zero nonowners already wait and bypass this preloop entirely.
             module.add(subtileClusterBarrierWait(writer, kernel))
+        if kernel["NoTailLoop"]:
+            from .Kernel import initVgprTilesToZero
+            from rocisa.instruction import SMovB32
+
+            # A zero unroll count is possible even when K is a multiple of DepthU.
+            # This workgroup has no product, but still owns the normal epilogue.
+            hasIterations = Label("SubtileHasIterations", "")
+            module.add(SCmpEQU32(src0=sgpr("LoopCounterL"), src1=0,
+                                 comment="empty contraction slice?"))
+            module.add(SCBranchSCC0(labelName=hasIterations.getLabelName()))
+            module.add(initVgprTilesToZero(writer, kernel, self._emitter.dtileInfo))
+            if plsin:
+                module.add(SMovB32(dst=sgpr("PostLoopFusedStore"), src=0,
+                                   comment="no fused NLL store was issued"))
+            jump = Module("subtileEmptySlice_placeholder")
+            jump.addComment0("empty contraction: run the ordinary post-loop epilogue")
+            module.add(jump)
+            module.add(hasIterations)
         _mxf4 = isMxf4SubtilePath(kernel)
 
         skipGRLabel = Label("SkipPreloop" if _mxf4 else "SkipPreloopGR", "")
@@ -7884,9 +7902,14 @@ class LogicalScheduler:
             next_id = max(em.moduleId for em in em_list) + 1
 
             if plsin:
-                tailJump = writer.longBranchScc1(
+                from rocisa.instruction import SCMovB32
+
+                tailJump = Module("SkipNllStoreForTailOnly")
+                # The same SCC protects the jump: no main iteration means no NLL store.
+                tailJump.add(SCMovB32(dst=sgpr("PostLoopFusedStore"), src=0))
+                tailJump.add(writer.longBranchScc1(
                     endLabel, posNeg=1,
-                    comment="K < DepthU: jump to tail loop (long)")
+                    comment="K < DepthU: jump to tail loop (long)"))
             else:
                 tailJump = SCBranchSCC1(labelName=endLabel.getLabelName(),
                                         comment="K < DepthU: jump to tail loop")
@@ -8388,6 +8411,9 @@ class LogicalScheduler:
             checkLocalReadsRetireBeforeMfmas(path)
         self._mainLoopOrigins = {}
         self._fusedExitArms = {}
+        if kernel["NoTailLoop"]:
+            writer.updateBranchPlaceHolder(module, ["subtileEmptySlice_placeholder"],
+                                          [endLabel.label], ["SBranch"])
 
         return module
 

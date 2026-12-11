@@ -175,6 +175,16 @@ TEST(ScalarStorage, IntegerDestinationsUseIntegerOptions) {
     EXPECT_EQ(decodeScalar<int32_t>(ScalarType::Int4, storage, 2, exact), -2);
     EXPECT_EQ(decodeScalar<double>(ScalarType::Int4, storage, 3, exact), -2.0);
 
+    // The same nibble holds -1 in Int4 and 15 in UInt4.
+    encodeScalar(ScalarType::UInt4, storage, 0, -1, {TowardZero, ModuloWrap});
+    encodeScalar(ScalarType::UInt4, storage, 1, 16, {TowardZero, ModuloWrap});
+    encodeScalar(ScalarType::UInt4, storage, 2, 15.5, {NearestEven, Saturate});
+    encodeScalar(ScalarType::UInt4, storage, 3, -1, {TowardZero, Saturate});
+    EXPECT_EQ(byteAt(storage, 0), 0x0f);
+    EXPECT_EQ(byteAt(storage, 1), 0x0f);
+    EXPECT_EQ(decodeScalar<int32_t>(ScalarType::Int4, storage, 0, exact), -1);
+    EXPECT_EQ(decodeScalar<int32_t>(ScalarType::UInt4, storage, 0, exact), 15);
+
     encodeScalar(ScalarType::Int8, storage, 0, 128.5, {NearestEven, Saturate});
     encodeScalar(ScalarType::UInt8, storage, 1, 300, {TowardZero, ModuloWrap});
     EXPECT_EQ(decodeScalar<int64_t>(ScalarType::Int8, storage, 0, exact), 127);

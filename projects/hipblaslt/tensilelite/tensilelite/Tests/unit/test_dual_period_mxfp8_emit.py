@@ -801,6 +801,24 @@ def _mfma_scale_regs(code):
     return [ops[4].split()[0], ops[5].split()[0]]
 
 
+@pytest.mark.parametrize("clobber_scale", [True, False], ids=["scale-clear", "barrier"])
+def test_fp8_mask_provenance_rejects_non_data_effects(fused_6x4_src, clobber_scale):
+    from mxfp8_scale_provenance import Kernel
+    lines = fused_6x4_src.splitlines()
+    branch = next(i for i, line in enumerate(lines) if line.startswith("s_cbranch_execz"))
+    assert lines[branch + 1].startswith("v_mov_b64")
+    if clobber_scale:
+        mfma = next(line for line in lines[branch:] if line.startswith("v_mfma_scale"))
+        scale = int(_mfma_scale_regs(mfma)[0][1:])
+        lines[branch + 1] = f"v_mov_b64 v[{scale}:{scale + 1}], 0"
+        error = "without an A/B data load"
+    else:
+        lines[branch + 1] = "s_barrier"
+        error = "unexpected instruction in FP8 mask"
+    with pytest.raises(AssertionError, match=error):
+        Kernel("\n".join(lines)).run(32)
+
+
 def _wait_states(codes):
     n = 0
     for c in codes:

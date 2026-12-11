@@ -23,10 +23,10 @@
 
 #include <gtest/gtest.h>
 #include <hip/hip_bfloat16.h>
-#include <hip/hip_fp8.h>
 #include <hip/hip_runtime.h>
 #include <hipblaslt/hipblaslt-ext.hpp>
 #include <hipblaslt/hipblaslt.h>
+#include <roc/hostnumerics/generation.hpp>
 
 // hipblaslt-test links roc::tensilelite-host (through hipblaslt-clients-common),
 // so the solution metadata the launch gate reasons from is available here even
@@ -58,57 +58,31 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
-#include <functional>
 #include <ios>
 #include <iterator>
 #include <map>
 #include <memory>
 #include <ostream>
 #include <random>
+#include <span>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
 
-// The cancelling fill for E4M3 A and B, whose maximum is 448: small values
-// in [2^-6, 2^-3) of either sign, plus one large product at k = 0 and its
-// exact negation at k / 2 in every column of B. The large values are
-// ldexp(1 + i / 8, 8), at most 448, so E4M3 holds them exactly.
-static void fillCancellingE4m3(std::mt19937&       rng,
-                               int64_t             k,
-                               int64_t             n,
-                               std::vector<float>& aVector,
-                               std::vector<float>& hostB)
+namespace
 {
-    std::uniform_int_distribution<int32_t> exponentOf{-6, -4};
-    std::uniform_real_distribution<float>  mantissaOf{0.0f, 1.0f};
-    std::uniform_int_distribution<int32_t> signOf{0, 1};
-    std::uniform_int_distribution<int32_t> eighthsOf{0, 6};
-
-    std::function<float()> smallValue = [&] {
-        const float magnitude = std::ldexp(1.0f + mantissaOf(rng), exponentOf(rng));
-        return signOf(rng) ? magnitude : -magnitude;
-    };
-    std::function<float()> large = [&] {
-        return std::ldexp(1.0f + static_cast<float>(eighthsOf(rng)) / 8.0f, 8);
-    };
-
-    for(auto& value : aVector)
-        value = smallValue();
-    for(auto& value : hostB)
-        value = smallValue();
-    aVector[0] = aVector[static_cast<size_t>(k / 2)] = large();
-    for(int64_t col = 0; col < n; ++col)
-    {
-        const float value                           = large();
-        hostB[static_cast<size_t>(col * k)]         = value;
-        hostB[static_cast<size_t>(col * k + k / 2)] = -value;
-    }
-}
+    // Element conversions in these tests truncate and wrap, as a C++ cast does.
+    constexpr roc::hostnumerics::ScalarConversionOptions truncateAndWrap{
+        roc::hostnumerics::IntegerRounding::TowardZero,
+        roc::hostnumerics::IntegerOverflow::ModuloWrap};
+} // namespace
 
 // Scale bytes of one MXFP8 operand in the pre-swizzled 32-block E8M0 format,
 // padded as clients/common/include/hipblaslt_datatype2string.hpp
@@ -134,6 +108,9 @@ namespace
     constexpr size_t kMaxSweepCandidates     = 30;
     // Split dynamic StreamK solutions run per case.
     constexpr size_t kMaxDynamicSplitCandidates = 8;
+    constexpr uint64_t kOperandASeedOffset        = 0;
+    constexpr uint64_t kOperandBSeedOffset        = 1;
+    constexpr uint64_t kOperandLargeSeedOffset    = 2;
 
     bool gpuAvailable()
     {
@@ -397,41 +374,10 @@ namespace
         return true;
     }
 
-    // Wide dynamic range, mixed sign, non-dyadic. The rand_int fill hipBLASLt
-    // uses by default produces fp32 values in [-2,2], which sum exactly, so
-    // every summation order would agree and these tests would pass against a
-    // completely broken implementation. Magnitudes land in [2^-12, 2^13): with
-    // K up to 12288 the largest possible accumulator stays far below FLT_MAX and
-    // the smallest product far above the smallest normal, so neither overflow
-    // nor denormal flush can occur.
-    float wideRangeSample(std::mt19937& rng)
-    {
-        std::uniform_int_distribution<int>    exponentOf{-12, 12};
-        std::uniform_real_distribution<float> mantissaOf{0.0f, 1.0f};
-        std::uniform_int_distribution<int>    signOf{0, 1};
-
-        const int   exponent = exponentOf(rng);
-        const float mantissa = 1.0f + mantissaOf(rng);
-        const float sign     = signOf(rng) ? 1.0f : -1.0f;
-        return sign * std::ldexp(mantissa, exponent);
-    }
-
-    // The small values of the cancelling fill used with a 16-bit D, in
-    // [2^-4, 2^3) and of either sign.
-    float smallSample(std::mt19937& rng)
-    {
-        std::uniform_int_distribution<int>    exponentOf{-4, 2};
-        std::uniform_real_distribution<float> mantissaOf{0.0f, 1.0f};
-        std::uniform_int_distribution<int>    signOf{0, 1};
-
-        const float magnitude = std::ldexp(1.0f + mantissaOf(rng), exponentOf(rng));
-        return signOf(rng) ? magnitude : -magnitude;
-    }
-
     // The A/B storage type is a parameter because the only shipped shape known
     // to reach the newly admitted StreamK split regime through a public API
     // attribute is a bf16-in / f32-out entry; every pre-existing case stays on
-    // the fp32 default, for which the conversions below are the identity.
+    // the fp32 default.
     struct Problem
     {
         int64_t     m;
@@ -465,62 +411,180 @@ namespace
         bool scaleAB = false;
     };
 
-    size_t elementSizeOf(hipDataType type)
+    roc::hostnumerics::ScalarType hostnumericsOperandType(hipDataType type)
     {
         switch(type)
         {
         case HIP_R_32F:
-            return sizeof(float);
+            return roc::hostnumerics::ScalarType::Float32;
+        case HIP_R_16F:
+            return roc::hostnumerics::ScalarType::Float16;
+        case HIP_R_16BF:
+            return roc::hostnumerics::ScalarType::BFloat16;
         case HIP_R_8F_E4M3:
-            return sizeof(uint8_t);
+            return roc::hostnumerics::ScalarType::Float8E4M3;
         default:
-            return sizeof(uint16_t);
+            throw std::invalid_argument(
+                "Row-uniformity operands must be FP32, FP16, BF16 or FP8 E4M3");
         }
     }
 
-    // Rounds values in place to what the device will actually hold, then
-    // returns the byte image to upload. Rounding in place matters: the host
-    // reference below must see the same numbers the kernel does, or its
-    // order-sensitivity self-check describes a different problem.
-    //
-    // HIP_R_16BF uses hip_bfloat16, HIP_R_16F _Float16 and HIP_R_8F_E4M3 the OCP
-    // __hip_fp8_e4m3. hipBLASLt leaves mxDataGenerator off on Windows, so this
-    // harness cannot depend on DGen headers.
-    std::vector<uint8_t> encodeOperand(std::vector<float>& values, hipDataType type)
+    size_t encodedElementBytes(hipDataType type)
     {
-        std::vector<uint8_t> bytes(values.size() * elementSizeOf(type));
-        if(type == HIP_R_32F)
-        {
-            std::memcpy(bytes.data(), values.data(), bytes.size());
-            return bytes;
-        }
+        const auto& info = roc::hostnumerics::scalarTypeInfo(hostnumericsOperandType(type));
+        if(info.storageBits % 8 != 0)
+            throw std::invalid_argument("Row-uniformity operands must be byte-addressable");
+        return info.storageBits / 8;
+    }
 
-        if(type == HIP_R_8F_E4M3)
-        {
-            for(size_t idx = 0; idx < values.size(); ++idx)
-            {
-                const __hip_fp8_e4m3 packed{values[idx]};
-                bytes[idx]  = packed.__x;
-                values[idx] = static_cast<float>(packed);
-            }
-            return bytes;
-        }
+    // Wide dynamic range, mixed sign, non-dyadic. The rand_int fill hipBLASLt
+    // uses by default produces fp32 values in [-2,2], which sum exactly, so
+    // every summation order would agree and these tests would pass against a
+    // completely broken implementation. FP32 is the source encoding even for
+    // BF16 operands, so BF16 takes the same generate-then-round path as before.
+    // Magnitudes land in [2^-12, 2^13] after rounding: with K up to 12288 the
+    // largest possible accumulator stays far below FLT_MAX and the smallest
+    // product far above the smallest normal, so neither overflow nor denormal
+    // flush can occur.
+    // Random sign and mantissa, with a uniformly drawn exponent in [lower, upper].
+    roc::hostnumerics::Tensor generateOperand(
+        hipDataType type, size_t elementCount, uint64_t seed, int lowerExponent, int upperExponent)
+    {
+        using namespace roc::hostnumerics;
+        const auto recipe = GenerationRecipe::realOnly(
+            GenerationRecipe::randomEncodedExponent({.lowerUnbiasedExponent = lowerExponent,
+                                                     .upperUnbiasedExponent = upperExponent,
+                                                     .sourceType            = ScalarType::Float32}),
+            seed,
+            roc::hostnumerics::LastDimensionFastest{});
+        return generate(hostnumericsOperandType(type), Shape{elementCount}, recipe);
+    }
 
-        auto* out = reinterpret_cast<uint16_t*>(bytes.data());
-        for(size_t idx = 0; idx < values.size(); ++idx)
+    roc::hostnumerics::Tensor
+        generateWideRangeOperand(hipDataType type, size_t elementCount, uint64_t seed)
+    {
+        return generateOperand(type, elementCount, seed, -12, 12);
+    }
+
+    // The large values of the cancelling fill used with E4M3 A and B, whose maximum is 448:
+    // 32 * {8, ..., 14} = ldexp(1 + i / 8, 8), which E4M3 holds exactly.
+    roc::hostnumerics::Tensor generateLargeE4m3Operand(size_t elementCount, uint64_t seed)
+    {
+        using namespace roc::hostnumerics;
+        const auto recipe
+            = GenerationRecipe::realOnly(GenerationRecipe::uniformInteger({.lower = 8, .upper = 14})
+                                             .withAffineValueMapping({.scale = 32.0}),
+                                         seed,
+                                         roc::hostnumerics::LastDimensionFastest{});
+        return generate(ScalarType::Float8E4M3, Shape{elementCount}, recipe);
+    }
+
+    bool hasOrderSensitiveColumn(const Problem&                   problem,
+                                 const roc::hostnumerics::Tensor& aVector,
+                                 const roc::hostnumerics::Tensor& b)
+    {
+        for(int64_t col = 0; col < problem.n; ++col)
         {
-            if(type == HIP_R_16F)
+            const size_t columnOffset = static_cast<size_t>(col * problem.k);
+            auto         product      = [&](int64_t idx) {
+                const size_t k = static_cast<size_t>(idx);
+                return aVector.loadAs<float>({k}, truncateAndWrap)
+                       * b.loadAs<float>({columnOffset + k}, truncateAndWrap);
+            };
+
+            float forward = 0.0f;
+            for(int64_t idx = 0; idx < problem.k; ++idx)
+                forward += product(idx);
+
+            float reverse = 0.0f;
+            for(int64_t idx = problem.k - 1; idx >= 0; --idx)
+                reverse += product(idx);
+
+            if(problem.dType == HIP_R_32F)
             {
-                const _Float16 half = static_cast<_Float16>(values[idx]);
-                std::memcpy(&out[idx], &half, sizeof(half));
-                values[idx] = static_cast<float>(half);
+                if(std::memcmp(&forward, &reverse, sizeof(float)) != 0)
+                    return true;
                 continue;
             }
-            const hip_bfloat16 packed{values[idx]};
-            out[idx]     = packed.data;
-            values[idx]  = static_cast<float>(packed);
+
+            // The skinny kernels also split K over 64 lanes. Compare all three
+            // orders after rounding to the 16-bit output type.
+            float strided = 0.0f;
+            for(int64_t lane = 0; lane < 64; ++lane)
+            {
+                float part = 0.0f;
+                for(int64_t idx = lane; idx < problem.k; idx += 64)
+                    part += product(idx);
+                strided += part;
+            }
+            const std::array<float, 3> sums{forward, reverse, strided};
+            const auto                 held = roc::hostnumerics::Tensor::copyValuesWithConversion(
+                hostnumericsOperandType(problem.dType),
+                roc::hostnumerics::Shape{sums.size()},
+                std::span<const float>(sums),
+                truncateAndWrap);
+            const auto bytes = held.rawEncodedBackingStorage();
+            const auto size  = encodedElementBytes(problem.dType);
+            if(std::memcmp(bytes.data(), bytes.data() + size, size) != 0
+               || std::memcmp(bytes.data(), bytes.data() + 2 * size, size) != 0)
+                return true;
         }
-        return bytes;
+        return false;
+    }
+
+    TEST(RowUniformityData_pre_checkin, LaterColumnCanExposeSummationOrder)
+    {
+        using namespace roc::hostnumerics;
+        Problem                    problem{1, 2, 3};
+        const std::array<float, 3> ones{1, 1, 1};
+        const auto                 a = Tensor::copyNativeStorage(std::span<const float>(ones));
+        const std::array<float, 6> values{1, 1, 1, 0x1p25f, -0x1p25f, 1};
+
+        // The first column sums to three in any order. The second sums to one
+        // forwards and zero backwards. Both results are representable in BF16.
+        for(const auto dType : {HIP_R_32F, HIP_R_16BF})
+        {
+            problem.dType = dType;
+            auto b        = Tensor::copyNativeStorage(std::span<const float>(values));
+            EXPECT_TRUE(hasOrderSensitiveColumn(problem, a, b));
+            b.storeFrom({5}, 0.0f, truncateAndWrap);
+            EXPECT_FALSE(hasOrderSensitiveColumn(problem, a, b));
+        }
+    }
+
+    TEST(RowUniformityData_pre_checkin, SharedGenerationAndTensorCodecDefineOperands)
+    {
+        constexpr size_t   elementCount = 4096;
+        constexpr uint64_t seed         = 0x52755f31u;
+
+        const auto checkType = [&](hipDataType type) {
+            const auto sameStorage = [](const auto& left, const auto& right) {
+                const auto leftStorage  = left.rawEncodedBackingStorage();
+                const auto rightStorage = right.rawEncodedBackingStorage();
+                return leftStorage.size() == rightStorage.size()
+                       && std::equal(leftStorage.begin(), leftStorage.end(), rightStorage.begin());
+            };
+            const auto a = generateWideRangeOperand(type, elementCount, seed + kOperandASeedOffset);
+            const auto aRepeat
+                = generateWideRangeOperand(type, elementCount, seed + kOperandASeedOffset);
+            const auto b = generateWideRangeOperand(type, elementCount, seed + kOperandBSeedOffset);
+
+            EXPECT_TRUE(sameStorage(a, aRepeat));
+            EXPECT_FALSE(sameStorage(a, b));
+
+            const auto decoded
+                = a.copyConvertedTo(roc::hostnumerics::ScalarType::Float32, truncateAndWrap);
+            const auto roundTrip
+                = decoded.copyConvertedTo(hostnumericsOperandType(type), truncateAndWrap);
+            EXPECT_TRUE(sameStorage(a, roundTrip));
+
+            EXPECT_TRUE(hasOrderSensitiveColumn({1, 1, elementCount}, a, b))
+                << "The generated " << roc::hostnumerics::scalarTypeName(a.type())
+                << " sample does not expose summation-order changes";
+        };
+
+        checkType(HIP_R_32F);
+        checkType(HIP_R_16BF);
     }
 
     // Owns every device and host resource for one problem size and can replay
@@ -576,8 +640,8 @@ namespace
                 return false;
             }
 
-            const size_t abBytes = elementSizeOf(m_problem.abType);
-            const size_t dBytes  = elementSizeOf(m_problem.dType);
+            const size_t abBytes = encodedElementBytes(m_problem.abType);
+            const size_t dBytes  = encodedElementBytes(m_problem.dType);
             if(hipMalloc(&m_deviceA, static_cast<size_t>(m * k) * abBytes) != hipSuccess
                || hipMalloc(&m_deviceB, static_cast<size_t>(k * n) * abBytes) != hipSuccess
                || hipMalloc(&m_deviceD, static_cast<size_t>(m * n) * dBytes) != hipSuccess
@@ -591,7 +655,7 @@ namespace
 
             if(m_problem.useBias
                && hipMalloc(&m_deviceBias,
-                            static_cast<size_t>(m) * elementSizeOf(m_problem.biasType))
+                            static_cast<size_t>(m) * encodedElementBytes(m_problem.biasType))
                       != hipSuccess)
             {
                 skipReason = "hipMalloc failed for bias vector of length " + std::to_string(m);
@@ -659,8 +723,13 @@ namespace
             {
                 // Constant bias across rows: identical A rows + identical bias
                 // keeps the row-uniformity assertion meaningful.
-                std::vector<float>         bias(static_cast<size_t>(m), 0.125f);
-                const std::vector<uint8_t> biasBytes = encodeOperand(bias, m_problem.biasType);
+                using namespace roc::hostnumerics;
+                const auto recipe = GenerationRecipe::realOnly(
+                    GenerationRecipe::constant({.value = 0.125}), 0, LastDimensionFastest{});
+                const auto bias      = generate(hostnumericsOperandType(m_problem.biasType),
+                                           Shape{static_cast<size_t>(m)},
+                                           recipe);
+                const auto biasBytes = bias.rawEncodedBackingStorage();
                 if(hipMemcpy(
                        m_deviceBias, biasBytes.data(), biasBytes.size(), hipMemcpyHostToDevice)
                    != hipSuccess)
@@ -719,40 +788,9 @@ namespace
             return true;
         }
 
-        // The fill only means something if fp32 summation of this data actually
-        // depends on the order, as D holds it; otherwise every assertion below is
-        // vacuous.
         bool referenceOrderMatters() const
         {
-            auto product = [&](int64_t idx) {
-                return m_aVector[static_cast<size_t>(idx)] * m_hostB[static_cast<size_t>(idx)];
-            };
-
-            float forward = 0.0f;
-            for(int64_t idx = 0; idx < m_problem.k; ++idx)
-                forward += product(idx);
-
-            float reverse = 0.0f;
-            for(int64_t idx = m_problem.k - 1; idx >= 0; --idx)
-                reverse += product(idx);
-
-            if(m_problem.dType == HIP_R_32F)
-                return std::memcmp(&forward, &reverse, sizeof(float)) != 0;
-
-            // A 16-bit D must still tell some orders apart once rounded to it:
-            // these two, or K split over 64 lanes, as the skinny kernels split it.
-            float strided = 0.0f;
-            for(int64_t lane = 0; lane < 64; ++lane)
-            {
-                float part = 0.0f;
-                for(int64_t idx = lane; idx < m_problem.k; idx += 64)
-                    part += product(idx);
-                strided += part;
-            }
-            std::vector<float>         sums{forward, reverse, strided};
-            const std::vector<uint8_t> held = encodeOperand(sums, m_problem.dType);
-            return std::memcmp(held.data(), held.data() + 2, 2) != 0
-                   || std::memcmp(held.data(), held.data() + 4, 2) != 0;
+            return hasOrderSensitiveColumn(m_problem, m_aVector, m_hostB);
         }
 
         std::vector<hipblasLtMatmulHeuristicResult_t> candidateAlgos(
@@ -888,7 +926,7 @@ namespace
         int64_t firstNonUniformRowOfLastRun() const
         {
             const int64_t m    = m_problem.m;
-            const size_t  size = elementSizeOf(m_problem.dType);
+            const size_t  size = encodedElementBytes(m_problem.dType);
             for(int64_t col = 0; col < m_problem.n; ++col)
             {
                 const uint8_t* base = m_hostD.data() + static_cast<size_t>(col * m) * size;
@@ -1077,57 +1115,74 @@ namespace
             const int64_t n = m_problem.n;
             const int64_t k = m_problem.k;
 
-            std::mt19937 rng(0x52755f31u ^ static_cast<uint32_t>(m * 31 + n * 17 + k));
+            const uint64_t seed = 0x52755f31u ^ static_cast<uint32_t>(m * 31 + n * 17 + k);
 
-            m_aVector.resize(static_cast<size_t>(k));
-            m_hostB.resize(static_cast<size_t>(k * n));
-            if(m_problem.abType == HIP_R_8F_E4M3)
-                fillCancellingE4m3(rng, k, n, m_aVector, m_hostB);
-            else if(m_problem.dType == HIP_R_32F)
+            const bool e4m3 = m_problem.abType == HIP_R_8F_E4M3;
+            if(m_problem.dType == HIP_R_32F && !e4m3)
             {
-                for(auto& value : m_aVector)
-                    value = wideRangeSample(rng);
-                for(auto& value : m_hostB)
-                    value = wideRangeSample(rng);
+                m_aVector = generateWideRangeOperand(
+                    m_problem.abType, static_cast<size_t>(k), seed + kOperandASeedOffset);
+                m_hostB = generateWideRangeOperand(
+                    m_problem.abType, static_cast<size_t>(k * n), seed + kOperandBSeedOffset);
             }
             else
             {
                 // Sums of the wide-range fill differ between orders only in bits
                 // a 16-bit D rounds away. Instead, each column pairs one large
                 // product, at k = 0, with its exact negation at k / 2, among
-                // small ones: what the large product absorbs of the small ones
-                // while it is pending depends on the order, by far more than D's
-                // precision.
-                for(auto& value : m_aVector)
-                    value = smallSample(rng);
-                for(auto& value : m_hostB)
-                    value = smallSample(rng);
-                std::uniform_real_distribution<float> mantissaOf{1.0f, 2.0f};
-                m_aVector[0] = m_aVector[static_cast<size_t>(k / 2)]
-                    = std::ldexp(mantissaOf(rng), 12);
+                // small ones in [2^-4, 2^3): what the large product absorbs of the
+                // small ones while it is pending depends on the order, by far more
+                // than D's precision.
+                // E4M3, whose maximum is 448, takes small values in [2^-6, 2^-3]
+                // and the large values of generateLargeE4m3Operand.
+                const int smallLower = e4m3 ? -6 : -4;
+                const int smallUpper = e4m3 ? -4 : 2;
+                m_aVector            = generateOperand(m_problem.abType,
+                                            static_cast<size_t>(k),
+                                            seed + kOperandASeedOffset,
+                                            smallLower,
+                                            smallUpper);
+                m_hostB              = generateOperand(m_problem.abType,
+                                          static_cast<size_t>(k * n),
+                                          seed + kOperandBSeedOffset,
+                                          smallLower,
+                                          smallUpper);
+                const auto large     = e4m3 ? generateLargeE4m3Operand(static_cast<size_t>(n + 1),
+                                                                   seed + kOperandLargeSeedOffset)
+                                            : generateOperand(m_problem.abType,
+                                                          static_cast<size_t>(n + 1),
+                                                          seed + kOperandLargeSeedOffset,
+                                                          12,
+                                                          12);
+                const auto largeAt   = [&](int64_t index) {
+                    return std::fabs(
+                        large.loadAs<float>({static_cast<size_t>(index)}, truncateAndWrap));
+                };
+                m_aVector.storeFrom({0}, largeAt(n), truncateAndWrap);
+                m_aVector.storeFrom({static_cast<size_t>(k / 2)}, largeAt(n), truncateAndWrap);
                 for(int64_t col = 0; col < n; ++col)
                 {
-                    const float large                             = std::ldexp(mantissaOf(rng), 12);
-                    m_hostB[static_cast<size_t>(col * k)]         = large;
-                    m_hostB[static_cast<size_t>(col * k + k / 2)] = -large;
+                    m_hostB.storeFrom(
+                        {static_cast<size_t>(col * k)}, largeAt(col), truncateAndWrap);
+                    m_hostB.storeFrom(
+                        {static_cast<size_t>(col * k + k / 2)}, -largeAt(col), truncateAndWrap);
                 }
             }
 
-            const std::vector<uint8_t> bBytes = encodeOperand(m_hostB, m_problem.abType);
-            if(hipMemcpy(m_deviceB, bBytes.data(), bBytes.size(), hipMemcpyHostToDevice)
+            const auto bStorage = m_hostB.rawEncodedBackingStorage();
+            if(hipMemcpy(m_deviceB, bStorage.data(), bStorage.size(), hipMemcpyHostToDevice)
                != hipSuccess)
             {
                 skipReason = "hipMemcpy of B failed";
                 return false;
             }
 
-            const size_t abBytes = elementSizeOf(m_problem.abType);
+            const size_t abBytes = encodedElementBytes(m_problem.abType);
             if(m_problem.transA == HIPBLAS_OP_T)
             {
-                // Every column of a k x m A is the vector itself. encodeOperand
-                // rounds the reference vector to what the device will hold.
-                const std::vector<uint8_t> aColumn = encodeOperand(m_aVector, m_problem.abType);
-                std::vector<uint8_t>       aBytes(aColumn.size() * static_cast<size_t>(m));
+                // Every column of a k x m A is the vector itself.
+                const auto           aColumn = m_aVector.rawEncodedBackingStorage();
+                std::vector<uint8_t> aBytes(aColumn.size() * static_cast<size_t>(m));
                 for(int64_t col = 0; col < m; ++col)
                     std::memcpy(aBytes.data() + static_cast<size_t>(col) * aColumn.size(),
                                 aColumn.data(),
@@ -1143,18 +1198,19 @@ namespace
 
             // Column k of a column-major A is M copies of a[k], so A goes up one
             // column at a time and never needs an M*K host buffer.
-            std::vector<float>   column(static_cast<size_t>(m));
-            std::vector<uint8_t> aColumn;
+            roc::hostnumerics::Tensor column(hostnumericsOperandType(m_problem.abType),
+                                             roc::hostnumerics::Shape{static_cast<size_t>(m)});
             for(int64_t idx = 0; idx < k; ++idx)
             {
-                std::fill(column.begin(), column.end(), m_aVector[static_cast<size_t>(idx)]);
-                aColumn = encodeOperand(column, m_problem.abType);
-                // encodeOperand rounds in place, so the reference vector picks
-                // up the value the device will hold.
-                m_aVector[static_cast<size_t>(idx)] = column[0];
-                if(hipMemcpy(static_cast<uint8_t*>(m_deviceA) + static_cast<size_t>(idx * m) * abBytes,
-                             aColumn.data(),
-                             aColumn.size(),
+                const float value
+                    = m_aVector.loadAs<float>({static_cast<size_t>(idx)}, truncateAndWrap);
+                roc::hostnumerics::generate(
+                    column, [value](std::span<const size_t>) { return value; }, truncateAndWrap);
+                const auto columnStorage = column.rawEncodedBackingStorage();
+                if(hipMemcpy(static_cast<uint8_t*>(m_deviceA)
+                                 + static_cast<size_t>(idx * m) * abBytes,
+                             columnStorage.data(),
+                             columnStorage.size(),
                              hipMemcpyHostToDevice)
                    != hipSuccess)
                 {
@@ -1165,24 +1221,26 @@ namespace
             return true;
         }
 
-        Problem                 m_problem;
-        hipblasLtHandle_t       m_handle          = nullptr;
-        hipStream_t             m_stream          = nullptr;
-        hipblasLtMatrixLayout_t m_layoutA         = nullptr;
-        hipblasLtMatrixLayout_t m_layoutB         = nullptr;
-        hipblasLtMatrixLayout_t m_layoutD         = nullptr;
-        hipblasLtMatmulDesc_t   m_desc            = nullptr;
-        void*                   m_deviceA         = nullptr;
-        void*                   m_deviceB         = nullptr;
-        void*                   m_deviceD         = nullptr;
-        void*                   m_deviceBias      = nullptr;
-        void*                   m_deviceScales    = nullptr;
-        void*                   m_deviceScaleA    = nullptr;
-        void*                   m_deviceScaleB    = nullptr;
-        void*                   m_deviceWorkspace = nullptr;
-        std::vector<float>      m_aVector;
-        std::vector<float>      m_hostB;
-        std::vector<uint8_t>    m_hostD;
+        Problem                   m_problem;
+        hipblasLtHandle_t         m_handle          = nullptr;
+        hipStream_t               m_stream          = nullptr;
+        hipblasLtMatrixLayout_t   m_layoutA         = nullptr;
+        hipblasLtMatrixLayout_t   m_layoutB         = nullptr;
+        hipblasLtMatrixLayout_t   m_layoutD         = nullptr;
+        hipblasLtMatmulDesc_t     m_desc            = nullptr;
+        void*                     m_deviceA         = nullptr;
+        void*                     m_deviceB         = nullptr;
+        void*                     m_deviceD         = nullptr;
+        void*                     m_deviceBias      = nullptr;
+        void*                     m_deviceScales    = nullptr;
+        void*                     m_deviceScaleA    = nullptr;
+        void*                     m_deviceScaleB    = nullptr;
+        void*                     m_deviceWorkspace = nullptr;
+        roc::hostnumerics::Tensor m_aVector{roc::hostnumerics::ScalarType::Float32,
+                                            roc::hostnumerics::Shape{0}};
+        roc::hostnumerics::Tensor m_hostB{roc::hostnumerics::ScalarType::Float32,
+                                          roc::hostnumerics::Shape{0}};
+        std::vector<uint8_t>      m_hostD;
     };
 
     TensileLite::ContractionProblemGemm tensileProblemFor(const Problem& problem,
@@ -1214,8 +1272,8 @@ namespace
                 return;
 
             ASSERT_TRUE(harness.referenceOrderMatters())
-                << "Forward and reverse fp32 reference dot products are bitwise equal, so the "
-                   "fill is degenerate and this test cannot detect a summation-order change";
+                << "Every column has the same reference result in D across the tested summation "
+                   "orders";
         }
 
         void checkRowUniformity(const Problem& problem)

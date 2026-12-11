@@ -669,9 +669,11 @@ change; see the corrected rows in Known Risks and Gaps below.
 ### CPU reference GEMM tests
 
 The C++ reference has two numerical suites: gtests in `tensilelite-tests` and
-the `CPUGemm.*` cases registered for `cpu-gemm-driver`. The driver validates D
-and AMAX-D against its own scalar GEMM. Its cases cover fast and slow paths,
-data types, transposes, scaling, bias, activation and batching.
+the `CPUGemm.*` cases registered for `cpu-gemm-driver`. The driver validates the
+HostNumerics reference's D and AMAX-D against its own scalar GEMM. Its cases
+cover data types, transposes, scaling, bias, activation and batching; the
+`fast_` and `slow_` variants select the Blocked backend or automatic backend
+selection with `--tryFastPath`.
 
 Both executables and their CTest registrations install under
 `bin/hipblaslt-tensilelite/`. TheRock's TensileLite job runs that installed suite

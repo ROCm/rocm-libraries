@@ -9,6 +9,7 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 
 TEST(HipUtilsCopyTensor, CopiesContiguousSource)
 {
@@ -157,4 +158,63 @@ TEST(HipUtilsCopyTensor, VoidCopyOfAZeroStrideFirstDimensionKeepsTheOtherStrides
     ASSERT_EQ(hipStreamSynchronize(nullptr), hipSuccess);
 
     EXPECT_EQ(dst, (std::array<int32_t, 8>{1, -1, -1, -1, 5, -1, -1, -1}));
+}
+
+TEST(HipUtilsCopyTensor, CopiesTheUnionOfOverlappingRows)
+{
+    std::array<int32_t, 7> const        src{1, 2, 3, 4, 5, 6, 99};
+    std::array<int32_t, 7> const        expected{1, 2, 3, 4, 5, 6, -1};
+    TensileLite::TensorDescriptor const desc("overlap", rocisa::DataType::Int32, {4, 2}, {1, 2});
+    std::array<int32_t, 7>              dst;
+    dst.fill(-1);
+    TensileLite::hip::CopyTensorVoid(dst.data(), src.data(), desc, hipMemcpyHostToHost);
+    ASSERT_EQ(hipStreamSynchronize(nullptr), hipSuccess);
+    EXPECT_EQ(dst, expected);
+
+    dst.fill(-1);
+    TensileLite::hip::CopyTensor(dst.data(), src.data(), desc, hipMemcpyHostToHost);
+    ASSERT_EQ(hipStreamSynchronize(nullptr), hipSuccess);
+    EXPECT_EQ(dst, expected);
+}
+
+TEST(HipUtilsCopyTensor, PackedTransfersPreserveNeighboringNibblesOnTheRequestedStream)
+{
+    if(TensileLite::DataTypeInfo::Get(rocisa::DataType::Float4).elementSize != 0.5f)
+        GTEST_SKIP() << "requires packed FP4 storage";
+    int devices = 0;
+    if(hipGetDeviceCount(&devices) != hipSuccess || devices == 0)
+        GTEST_SKIP() << "requires a HIP device";
+
+    // The four coordinates occupy nibbles 0, 3, 5 and 8.
+    TensileLite::TensorDescriptor const desc("nibbles", rocisa::DataType::Float4, {2, 2}, {3, 5});
+    std::array<uint8_t, 5> const        src{0x12, 0x34, 0x56, 0x78, 0x9a};
+    std::array<uint8_t, 5> const        initial{0xab, 0xcd, 0xef, 0x01, 0x23};
+    std::array<uint8_t, 5> const        expected{0xa2, 0x3d, 0x5f, 0x01, 0x2a};
+
+    hipStream_t stream;
+    ASSERT_EQ(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking), hipSuccess);
+    std::unique_ptr<std::remove_pointer_t<hipStream_t>, decltype(&hipStreamDestroy)> ownedStream(
+        stream, hipStreamDestroy);
+    void* device;
+    ASSERT_EQ(hipMalloc(&device, src.size()), hipSuccess);
+    std::unique_ptr<void, decltype(&hipFree)> allocation(device, hipFree);
+
+    for(auto direction : {hipMemcpyHostToDevice, hipMemcpyDeviceToHost, hipMemcpyDefault})
+    {
+        SCOPED_TRACE(direction);
+        auto        actual = initial;
+        bool const  toHost = direction == hipMemcpyDeviceToHost;
+        auto const& upload = toHost ? src : initial;
+        ASSERT_EQ(
+            hipMemcpyAsync(device, upload.data(), upload.size(), hipMemcpyHostToDevice, stream),
+            hipSuccess);
+        TensileLite::hip::CopyTensorVoid(
+            toHost ? actual.data() : device, toHost ? device : src.data(), desc, direction, stream);
+        if(!toHost)
+            ASSERT_EQ(
+                hipMemcpyAsync(actual.data(), device, actual.size(), hipMemcpyDeviceToHost, stream),
+                hipSuccess);
+        ASSERT_EQ(hipStreamSynchronize(stream), hipSuccess);
+        EXPECT_EQ(actual, expected);
+    }
 }
