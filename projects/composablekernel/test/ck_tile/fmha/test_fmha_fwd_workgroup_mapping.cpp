@@ -1197,6 +1197,87 @@ TEST(FmhaFwdWorkgroupMapping, GroupKvHeadSwizzleBijectionAndXcdLocality)
     }
 }
 
+TEST(FmhaFwdWorkgroupMapping, UnmaskedNarrowHeadGroupKvHeadSwizzleCoalesces256BGl2cLines)
+{
+    // 1. Unmasked narrow-head D64 THD (OHeadBytes=128 < 256 B, !is_bhsd, !o_heads_line_isolated)
+    //    with HKV=8 >= 8 and R=4 swizzles kv_head so adjacent 128 B output heads (2k, 2k + 1)
+    //    sharing each 256 B GL2C line map to the same XCD.
+    FmhaFwdWorkgroupFeatures thd_d64{};
+    thd_d64.is_bhsd               = false;
+    thd_d64.uniform_lengths       = false;
+    thd_d64.o_heads_line_isolated = false;
+    const FmhaFwdWorkgroupGrid g_kv8{32, 8, 2, 1, false};
+    CheckCoverage(g_kv8, [&](auto grid, auto block) {
+        return MapFmhaFwdWorkgroup<false,
+                                   true,
+                                   false,
+                                   false,
+                                   false,
+                                   false,
+                                   false,
+                                   false,
+                                   FmhaFwdGroupWgpL2MultiWaveKind::None,
+                                   true,
+                                   128>(thd_d64, grid, block, 8, 4);
+    });
+    std::array<index_t, 32> head_xcd{};
+    head_xcd.fill(-1);
+    for(index_t l = 0; l < 32; ++l)
+    {
+        const auto out = MapFmhaFwdWorkgroup<false,
+                                             true,
+                                             false,
+                                             false,
+                                             false,
+                                             false,
+                                             false,
+                                             false,
+                                             FmhaFwdGroupWgpL2MultiWaveKind::None,
+                                             true,
+                                             128>(thd_d64, g_kv8, PhysicalBlock(l, g_kv8), 8, 4);
+        EXPECT_EQ(out.head / 4, l % 8);
+        head_xcd[static_cast<std::size_t>(out.head)] = l % 8;
+    }
+    for(std::size_t h = 0; h < 32; h += 2)
+        EXPECT_EQ(head_xcd[h], head_xcd[h + 1]);
+
+    // 2. Unmasked D64 THD with HKV=4 < 8 stays unswizzled on 8-XCC (preventing cross-die sharing),
+    //    and unmasked D64 HTD (is_bhsd=true) retains Path::HeadMajor.
+    const FmhaFwdWorkgroupGrid g_kv4{16, 8, 2, 1, false};
+    for(index_t l = 0; l < 16; ++l)
+    {
+        const auto out = MapFmhaFwdWorkgroup<false,
+                                             true,
+                                             false,
+                                             false,
+                                             false,
+                                             false,
+                                             false,
+                                             false,
+                                             FmhaFwdGroupWgpL2MultiWaveKind::None,
+                                             true,
+                                             128>(thd_d64, g_kv4, PhysicalBlock(l, g_kv4), 8, 4);
+        EXPECT_EQ(out.head, l);
+    }
+    FmhaFwdWorkgroupFeatures htd_unmasked{};
+    htd_unmasked.is_bhsd               = true;
+    htd_unmasked.uniform_lengths       = false;
+    htd_unmasked.o_heads_line_isolated = true;
+    const auto htd_l1 = MapFmhaFwdWorkgroup<false,
+                                            true,
+                                            false,
+                                            false,
+                                            false,
+                                            false,
+                                            false,
+                                            false,
+                                            FmhaFwdGroupWgpL2MultiWaveKind::None,
+                                            true,
+                                            128>(htd_unmasked, g_kv8, PhysicalBlock(1, g_kv8), 8, 4);
+    EXPECT_EQ(htd_l1.q_tile, 1);
+    EXPECT_EQ(htd_l1.head, 0);
+}
+
 TEST(FmhaFwdWorkgroupMapping, PersistentDoubleQHostAndDeviceMappingGridSweep)
 {
     // Regression check for B=1, H=HKV=512 (R=1), q_tiles=2 (max_seqlen_q=256): compressed T=1

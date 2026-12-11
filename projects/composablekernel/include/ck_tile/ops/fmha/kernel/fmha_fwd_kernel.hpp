@@ -295,9 +295,11 @@ struct FmhaFwdKernel
         !kMergeNumHeadGroupsSeqLenQ &&
         (FmhaPipeline::GetSmemSize() <= FmhaFwdGroupWgpL2Config::kMaxSmemTwoWgsPerCu) &&
         !(FmhaPipeline::kQKHeaddim == 64 && FmhaPipeline::kN0 == 64);
-    static constexpr bool kSupportsGroupKvHeadSwizzle = kIsGroupMode && kHasMask &&
-                                                        kPipelineName == "qr_tdm_sched" &&
-                                                        !kHasDropout && !kMergeNumHeadGroupsSeqLenQ;
+    static constexpr bool kSupportsGroupKvHeadSwizzle =
+        kIsGroupMode && kPipelineName == "qr_tdm_sched" && !kHasDropout &&
+        !kMergeNumHeadGroupsSeqLenQ &&
+        (kHasMask || (static_cast<index_t>(FmhaPipeline::kN1 * sizeof(ODataType)) <
+                      FmhaFwdGroupWgpL2Config::kGl2cCacheLineBytes));
     static constexpr bool kAllowPersistentDoubleQ =
         kIsGroupMode && kHasMask && kPipelineName == "qr_tdm_sched" && FmhaPipeline::kM0 == 128 &&
         ((FmhaPipeline::kQKHeaddim == 128 && FmhaPipeline::kN0 == 128) ||
@@ -2053,22 +2055,22 @@ struct FmhaFwdKernel
             {
                 features.unrestricted_causal =
                     (kargs.window_size_left < 0 && kargs.window_size_right == 0);
-                if constexpr(kEnableGroupKvHeadSwizzle)
+            }
+            if constexpr(kEnableGroupKvHeadSwizzle)
+            {
+                // Pass raw runtime XCC count (0 when unknown/disabled) so MapFmhaFwdWorkgroup
+                // is the sole evaluator of both num_xcds > 1 and pow2 swizzle eligibility.
+                // In group mode uniform_lengths is always false, so no other mapper branch
+                // reads num_xcds.
+                active_num_xcds = FmhaFwdFirstLane(static_cast<index_t>(kargs.group_num_xcds));
+                if constexpr(kGroupKvHeadSwizzleOHeadBytes <
+                             FmhaFwdGroupWgpL2Config::kGl2cCacheLineBytes)
                 {
-                    // Pass raw runtime XCC count (0 when unknown/disabled) so MapFmhaFwdWorkgroup
-                    // is the sole evaluator of both num_xcds > 1 and pow2 swizzle eligibility.
-                    // In group mode uniform_lengths is always false, so no other mapper branch
-                    // reads num_xcds.
-                    active_num_xcds = FmhaFwdFirstLane(static_cast<index_t>(kargs.group_num_xcds));
-                    if constexpr(kGroupKvHeadSwizzleOHeadBytes <
-                                 FmhaFwdGroupWgpL2Config::kGl2cCacheLineBytes)
-                    {
-                        features.o_heads_line_isolated =
-                            (kargs.stride_o == kargs.hdim_v) &&
-                            (static_cast<long_index_t>(kargs.nhead_stride_o) *
-                                 static_cast<long_index_t>(sizeof(ODataType)) >=
-                             FmhaFwdGroupWgpL2Config::kGl2cCacheLineBytes);
-                    }
+                    features.o_heads_line_isolated =
+                        (kargs.stride_o == kargs.hdim_v) &&
+                        (static_cast<long_index_t>(kargs.nhead_stride_o) *
+                             static_cast<long_index_t>(sizeof(ODataType)) >=
+                         FmhaFwdGroupWgpL2Config::kGl2cCacheLineBytes);
                 }
             }
         }

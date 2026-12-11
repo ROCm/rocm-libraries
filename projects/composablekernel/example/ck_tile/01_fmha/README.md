@@ -189,7 +189,9 @@ On multi-XCD `gfx125` topologies (`group_num_xcds > 1`, including 8-XCC, 6-XCC,
 `Path::HeadMajor` inside `MapFmhaFwdWorkgroup()` (preventing `tile % num_xcds`
 causal aliasing on HTD Q layouts). On runtime power-of-two multi-XCC `gfx125`
 topologies (`group_num_xcds` a power of two `> 1`, e.g. 8-XCC or 4-XCC),
-`Path::Grid` additionally applies zero-division power-of-two `kv_head`
+masked `Path::Grid` fallbacks and unmasked (`no_mask`) narrow-head (`< 256 B`
+output head, such as 16-bit D64) interleaved THD `qr_tdm_sched` launches that
+satisfy `CanSwizzleFmhaFwdGroupKvHead()` apply zero-division power-of-two `kv_head`
 swizzling so distinct KV heads map to distinct XCDs while remaining jagged-safe;
 when the per-head output width is narrower than one 256 B `GL2C` cache line
 (such as 16-bit D64 at 128 B/head) and `O` is not head-major non-interleaved
@@ -199,8 +201,8 @@ sharing each row's 256 B line stay on the same XCD and avoid per-row cross-XCD
 false sharing.
 Non-power-of-two multi-XCC topologies (such as 96-CU / 3-XCC and 192-CU / 6-XCC)
 retain plain `Path::Grid`, while single-XCD topologies (`group_num_xcds == 1`)
-disable both the multi-XCD HTD bypass and `kv_head` swizzling. The non-causal XCD
-path is unchanged. The BHSD and
+disable both the multi-XCD HTD bypass and `kv_head` swizzling. Batch-mode non-causal
+XCD paths are unchanged. The BHSD and
 general-grid XCD fallbacks have the same logical head-major order. They retain
 separate batch-first and tile-first arithmetic forms because merging them
 measured slower in the early gfx1250 standalone experiment. Both share the

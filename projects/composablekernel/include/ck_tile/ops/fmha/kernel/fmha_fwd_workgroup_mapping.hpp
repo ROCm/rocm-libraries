@@ -449,6 +449,38 @@ CK_TILE_HOST_DEVICE constexpr FmhaFwdTileIndex MapFmhaFwdGroupWgpL2Workgroup(
     return {0, 0, static_cast<index_t>(head), static_cast<index_t>(batch)};
 }
 
+// Shared eligibility predicate for power-of-two multi-XCD group-mode GQA kv_head swizzling,
+// enforcing whole-256B GL2C cache-line XCD ownership on narrow interleaved output heads.
+template <index_t OHeadBytes>
+CK_TILE_HOST_DEVICE constexpr bool CanSwizzleFmhaFwdGroupKvHead(bool o_heads_line_isolated,
+                                                                index_t num_xcds,
+                                                                index_t num_heads,
+                                                                index_t nhead_ratio_qk)
+{
+    static_assert(OHeadBytes > 0, "CanSwizzleFmhaFwdGroupKvHead requires positive OHeadBytes");
+    if(num_xcds <= 1 || !FmhaFwdIsPow2U32(static_cast<uint32_t>(num_xcds)) || num_heads <= 0 ||
+       nhead_ratio_qk <= 1)
+        return false;
+
+    const uint32_t h_total = static_cast<uint32_t>(FmhaFwdFirstLane(num_heads));
+    const uint32_t r       = static_cast<uint32_t>(FmhaFwdFirstLane(nhead_ratio_qk));
+    if(!FmhaFwdIsPow2U32(r))
+        return false;
+
+    const uint32_t r_sh       = FmhaFwdCtzU32(r);
+    const uint32_t hkv        = h_total >> r_sh;
+    constexpr bool kWideOHead = OHeadBytes >= FmhaFwdGroupWgpL2Config::kGl2cCacheLineBytes;
+    constexpr bool kDividesGl2cLine =
+        !kWideOHead && (FmhaFwdGroupWgpL2Config::kGl2cCacheLineBytes % OHeadBytes) == 0;
+    const bool o_line_safe =
+        kWideOHead || o_heads_line_isolated ||
+        (kDividesGl2cLine &&
+         (static_cast<uint64_t>(r) * static_cast<uint64_t>(OHeadBytes) >=
+          static_cast<uint64_t>(FmhaFwdGroupWgpL2Config::kGl2cCacheLineBytes)) &&
+         (hkv >= static_cast<uint32_t>(num_xcds)));
+    return FmhaFwdIsPow2U32(hkv) && hkv >= 2u && (hkv << r_sh) == h_total && o_line_safe;
+}
+
 // Shared Kargs-level contract check for persistent dual-Q launches, called by both
 // CanUseFmhaFwdPersistentDoubleQ and FmhaFwdKernel::IsSupportedArgument.
 CK_TILE_HOST_DEVICE constexpr bool CanExecuteFmhaFwdPersistentDoubleQ(bool enable_256cu_wgp_l2,
@@ -717,7 +749,7 @@ MapFmhaFwdWorkgroup(const FmhaFwdWorkgroupFeatures& features,
         batch                   = rest / grid.num_heads;
         head                    = rest - batch * grid.num_heads;
     }
-    else if constexpr(HasMask && EnableGroupKvHeadSwizzle)
+    else if constexpr(EnableGroupKvHeadSwizzle)
     {
         // Keep Path::Grid's jagged-safe XCD balance (head fastest; batch outermost for unpadded K,
         // tile outermost for padded K) while placing kv_head in the low bits of head on
@@ -758,37 +790,20 @@ MapFmhaFwdWorkgroup(const FmhaFwdWorkgroupFeatures& features,
         //     per-row head interleaving; an odd total_q can still share a single boundary line),
         //   - Narrow-head THD with whole-line same-XCD ownership (256 % OHeadBytes == 0,
         //     r * OHeadBytes >= 256, and hkv >= num_xcds).
-        if(path == Path::Grid && num_xcds > 1 &&
-           FmhaFwdIsPow2U32(static_cast<uint32_t>(num_xcds)) && grid.num_heads > 0 &&
-           nhead_ratio_qk > 1)
+        if(path == Path::Grid &&
+           (HasMask || !features.o_heads_line_isolated) &&
+           CanSwizzleFmhaFwdGroupKvHead<GroupKvHeadSwizzleOHeadBytes>(
+               features.o_heads_line_isolated, num_xcds, grid.num_heads, nhead_ratio_qk))
         {
             const uint32_t h_total = static_cast<uint32_t>(FmhaFwdFirstLane(grid.num_heads));
             const uint32_t r       = static_cast<uint32_t>(FmhaFwdFirstLane(nhead_ratio_qk));
-            if(FmhaFwdIsPow2U32(r))
-            {
-                const uint32_t r_sh = FmhaFwdCtzU32(r);
-                const uint32_t hkv  = h_total >> r_sh;
-                constexpr bool kWideOHead =
-                    GroupKvHeadSwizzleOHeadBytes >= FmhaFwdGroupWgpL2Config::kGl2cCacheLineBytes;
-                constexpr bool kDividesGl2cLine =
-                    !kWideOHead && (FmhaFwdGroupWgpL2Config::kGl2cCacheLineBytes %
-                                    GroupKvHeadSwizzleOHeadBytes) == 0;
-                const bool o_line_safe =
-                    kWideOHead || features.o_heads_line_isolated ||
-                    (kDividesGl2cLine &&
-                     (static_cast<uint64_t>(r) *
-                          static_cast<uint64_t>(GroupKvHeadSwizzleOHeadBytes) >=
-                      static_cast<uint64_t>(FmhaFwdGroupWgpL2Config::kGl2cCacheLineBytes)) &&
-                     (hkv >= static_cast<uint32_t>(num_xcds)));
-                if(FmhaFwdIsPow2U32(hkv) && hkv >= 2u && (hkv << r_sh) == h_total && o_line_safe)
-                {
-                    const uint32_t h_raw  = static_cast<uint32_t>(FmhaFwdFirstLane(head));
-                    const uint32_t hkv_sh = FmhaFwdCtzU32(hkv);
-                    const uint32_t kv     = h_raw & (hkv - 1u);
-                    const uint32_t gqa    = h_raw >> hkv_sh;
-                    head                  = static_cast<index_t>((kv << r_sh) | gqa);
-                }
-            }
+            const uint32_t r_sh    = FmhaFwdCtzU32(r);
+            const uint32_t hkv     = h_total >> r_sh;
+            const uint32_t h_raw   = static_cast<uint32_t>(FmhaFwdFirstLane(head));
+            const uint32_t hkv_sh  = FmhaFwdCtzU32(hkv);
+            const uint32_t kv      = h_raw & (hkv - 1u);
+            const uint32_t gqa     = h_raw >> hkv_sh;
+            head                   = static_cast<index_t>((kv << r_sh) | gqa);
         }
     }
 

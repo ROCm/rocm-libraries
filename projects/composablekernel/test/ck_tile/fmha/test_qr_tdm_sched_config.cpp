@@ -798,6 +798,67 @@ TEST(QrTdmSchedKernelContract, IsSupportedArgumentValidatesHeadDimsMasksM64SpanA
         auto with_win             = m128_kargs;
         with_win.window_size_left = 128;
         EXPECT_FALSE(M128Kernel::IsSupportedArgument(with_win));
+
+        // Unmasked group-mode narrow-head D64 M128xN128 topology plumbing: populates group_num_xcds
+        // for 256 B GL2C line coalescing while keeping wide-head D128 unmasked untouched.
+        using UnmaskedD64GroupProb =
+            typename test::Model<64, true, false, false, bf16_t, 128, 64, 128>::Problem;
+        using UnmaskedD64GroupKernel =
+            FmhaFwdKernel<BlockFmhaPipelineQRKSVSTdmSched<UnmaskedD64GroupProb>, EpilogueBf16>;
+        using UnmaskedD128GroupProb =
+            typename test::Model<128, true, false, false, bf16_t, 128, 128, 128>::Problem;
+        using UnmaskedD128GroupKernel =
+            FmhaFwdKernel<BlockFmhaPipelineQRKSVSTdmSched<UnmaskedD128GroupProb>, EpilogueBf16>;
+        {
+            ScopedFmhaFwdTestTopologyOverride guard_256{256u, 8u, true};
+            auto unmasked_args              = args;
+            unmasked_args.hdim_q            = 64;
+            unmasked_args.hdim_v            = 64;
+            unmasked_args.mask_type         = 0;
+            unmasked_args.window_size_left  = -1;
+            unmasked_args.window_size_right = -1;
+            auto [ug_256, ug_grids] =
+                fmha_fwd_create_kargs_and_grids<UnmaskedD64GroupKernel>(unmasked_args);
+            EXPECT_EQ(ug_256.group_num_xcds, 8u);
+            EXPECT_FALSE(ug_256.enable_256cu_wgp_l2);
+            EXPECT_FALSE(ug_256.double_q_tiles);
+            EXPECT_EQ(ug_grids.y, 16u);
+
+            auto unmasked_d128              = args;
+            unmasked_d128.mask_type         = 0;
+            unmasked_d128.window_size_left  = -1;
+            unmasked_d128.window_size_right = -1;
+            auto [ug_d128, _ug_gd128] =
+                fmha_fwd_create_kargs_and_grids<UnmaskedD128GroupKernel>(unmasked_d128);
+            EXPECT_EQ(ug_d128.group_num_xcds, 0u);
+            EXPECT_FALSE(ug_d128.enable_256cu_wgp_l2);
+        }
+        {
+            ScopedFmhaFwdTestTopologyOverride guard_96{96u, 3u, true};
+            auto unmasked_args              = args;
+            unmasked_args.hdim_q            = 64;
+            unmasked_args.hdim_v            = 64;
+            unmasked_args.mask_type         = 0;
+            unmasked_args.window_size_left  = -1;
+            unmasked_args.window_size_right = -1;
+            auto [ug_96, _ug_g96] =
+                fmha_fwd_create_kargs_and_grids<UnmaskedD64GroupKernel>(unmasked_args);
+            EXPECT_EQ(ug_96.group_num_xcds, 3u);
+            EXPECT_FALSE(ug_96.enable_256cu_wgp_l2);
+        }
+        {
+            ScopedFmhaFwdTestTopologyOverride guard_non_gfx125{256u, 8u, false};
+            auto unmasked_args              = args;
+            unmasked_args.hdim_q            = 64;
+            unmasked_args.hdim_v            = 64;
+            unmasked_args.mask_type         = 0;
+            unmasked_args.window_size_left  = -1;
+            unmasked_args.window_size_right = -1;
+            auto [ug_non, _ug_gnon] =
+                fmha_fwd_create_kargs_and_grids<UnmaskedD64GroupKernel>(unmasked_args);
+            EXPECT_EQ(ug_non.group_num_xcds, 0u);
+            EXPECT_FALSE(ug_non.enable_256cu_wgp_l2);
+        }
     }
 }
 

@@ -3104,6 +3104,44 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, DeviceGroupWgpL2KernelGetTileIndexAndTopologyCac
                 EXPECT_EQ(htd_gqa_96[l].head, l);
             }
         }
+
+        // 6. Unmasked narrow-head D64 group-mode qr_tdm_sched GetTileIndex on GPU: THD GQA with
+        //    HKV=8 >= 8 swizzles kv_head so adjacent 128 B output heads stay on the same XCD,
+        //    while HKV=4 < 8 keeps plain Path::Grid and HTD retains Path::HeadMajor.
+        {
+            using UnmaskedD64Prob =
+                typename ck_tile::test::Model<64, true, false, false, Data, 128, 64, 128>::Problem;
+            using UnmaskedD64Kernel =
+                ck_tile::FmhaFwdKernel<ck_tile::BlockFmhaPipelineQRKSVSTdmSched<UnmaskedD64Prob>,
+                                       Epilogue>;
+            auto thd_unmasked_gqa              = make_group_args(64, 1, 32, 8, 2048, 2048);
+            thd_unmasked_gqa.mask_type         = 0;
+            thd_unmasked_gqa.window_size_left  = -1;
+            thd_unmasked_gqa.window_size_right = -1;
+            const auto p_thd_gqa = run_probe(UnmaskedD64Kernel{}, thd_unmasked_gqa, 256u, 8u);
+            expect_bijection(p_thd_gqa, 1, 32, 16);
+            for(int l = 0; l < 32; ++l)
+                EXPECT_EQ(p_thd_gqa[l].head / 4, l % 8);
+
+            auto thd_unmasked_kv4              = make_group_args(64, 2, 16, 4, 2048, 4096);
+            thd_unmasked_kv4.mask_type         = 0;
+            thd_unmasked_kv4.window_size_left  = -1;
+            thd_unmasked_kv4.window_size_right = -1;
+            const auto p_thd_kv4 = run_probe(UnmaskedD64Kernel{}, thd_unmasked_kv4, 256u, 8u);
+            expect_bijection(p_thd_kv4, 2, 16, 16);
+            for(int l = 0; l < 16; ++l)
+                EXPECT_EQ(p_thd_kv4[l].head, l);
+
+            auto htd_unmasked_gqa              = make_group_htd_args(64, 1, 32, 8, 2048, 2048);
+            htd_unmasked_gqa.mask_type         = 0;
+            htd_unmasked_gqa.window_size_left  = -1;
+            htd_unmasked_gqa.window_size_right = -1;
+            const auto p_htd_gqa = run_probe(UnmaskedD64Kernel{}, htd_unmasked_gqa, 256u, 8u);
+            expect_bijection(p_htd_gqa, 1, 32, 16);
+            EXPECT_EQ(p_htd_gqa[0].q_tile, 0);
+            EXPECT_EQ(p_htd_gqa[1].q_tile, 1);
+            EXPECT_EQ(p_htd_gqa[1].head, 0);
+        }
     }
 }
 

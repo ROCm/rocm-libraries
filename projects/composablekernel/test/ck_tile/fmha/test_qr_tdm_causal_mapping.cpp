@@ -172,6 +172,7 @@ struct ScheduledEligibilityPipeline : ScheduledMappingKernel::FmhaPipeline
     };
     static constexpr auto kM0               = M;
     static constexpr auto kN0               = N;
+    static constexpr auto kN1               = HeadDim == 192 ? 128 : HeadDim;
     static constexpr bool kIsGroupMode      = Group;
     static constexpr bool kStoreLSE         = Traits_::kStoreLSE;
     static constexpr bool kHasDropout       = Traits_::kHasDropout;
@@ -365,6 +366,9 @@ struct GroupQrTdmEligibilityPipeline
 static_assert(kSupportsGroupKvSwizzle<GeometryEligibilityPipeline<128, 128, 128, true, true>>);
 static_assert(!kSupportsGroupKvSwizzle<GeometryEligibilityPipeline<128, 128, 128, true, false>>);
 static_assert(!kSupportsGroupKvSwizzle<GeometryEligibilityPipeline<128, 128, 128, false, true>>);
+static_assert(kSupportsGroupKvSwizzle<GeometryEligibilityPipeline<128, 128, 64, false, true>>);
+static_assert(!kSupportsGroupKvSwizzle<GeometryEligibilityPipeline<128, 128, 64, false, false>>);
+static_assert(!kSupportsGroupKvSwizzle<GeometryEligibilityPipeline<128, 128, 128, false, false>>);
 static_assert(!kSupportsGroupKvSwizzle<ScheduledEligibilityPipeline<EligibilityTraits<false, true>,
                                                                     bf16_t,
                                                                     bf16_t,
