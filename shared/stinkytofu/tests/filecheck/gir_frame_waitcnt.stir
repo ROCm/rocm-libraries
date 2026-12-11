@@ -30,6 +30,16 @@ requires  dst=701 src=700 gen=790 values=0,1
 requires  dst=702 src=700 gen=790 values=0,2
 requires  dst=705 src=704 gen=790 values=1
 requires  dst=706 src=704 gen=790 values=2
+gen 890  ring=3 entry=0
+gen 891  ring=3 entry=0
+incoming  dst=801 src=800 gen=890 value=1
+incoming  dst=802 src=800 gen=890 value=2
+incoming  dst=805 src=804 gen=891 value=1
+incoming  dst=806 src=804 gen=891 value=2
+requires  dst=801 src=800 gen=890 values=0,1
+requires  dst=802 src=800 gen=890 values=0,2
+requires  dst=805 src=804 gen=890 values=1
+requires  dst=806 src=804 gen=890 values=2
 }
 
 #
@@ -289,5 +299,55 @@ st.func @gir_frame_waitcnt_drain_goes_to_the_last_arm() {
 ^after:
   "st.tensor_load_to_lds"(s[16:19], s[20:27]) { mod.gir_action = { action = 707, anchor = 707, kind = tensor, access0_write = 1, access0_operand = 1, access0_ring = 2, access0_abs = 0 } }
   v[2:3] = "st.ds_load_b64"(v11) { mod.ds = { na = 1, offset = 0, gds = false }, mod.gir_action = { action = 708, anchor = 708, kind = ds, access0_write = 0, access0_operand = 0, access0_ring = 4, access0_abs = 0 } }
+^done:
+}
+
+#
+# A same-counter issue between a guard arm and the consumer.  This is the drain_goes_to_the_last_arm
+# fixture with its second copy moved from ^after into ^mid, so ^mid issues a tensor copy between the
+# short arm and the consumer in ^after.
+#
+# CHECK-LABEL: @gir_frame_waitcnt_same_counter_issue_before_consumer
+# CHECK: ^skip2:
+# CHECK-NEXT: s_nop
+# CHECK-NEXT: "st.s_wait_tensorcnt"(0)
+# CHECK-SAME: tlcnt = 0
+# CHECK: ^after:
+# CHECK-NEXT: "st.s_wait_tensorcnt"(3)
+# CHECK-SAME: tlcnt = 3
+# CHECK-NEXT: ds_load_b64
+
+st.func @gir_frame_waitcnt_same_counter_issue_before_consumer() {
+^entry:
+  "st.tensor_load_to_lds"(s[0:3], s[20:27]) { mod.gir_action = { action = 800, anchor = 800, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 4, access0_abs = 0 } }
+  "st.s_cbranch_scc1"("skip", SCC0)
+  Successors: ^peel, ^skip
+^peel:
+  "st.tensor_load_to_lds"(s[4:7], s[20:27]) { mod.gir_action = { action = 802, anchor = 802, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 4, access0_abs = 1 } }
+  "st.tensor_load_to_lds"(s[8:11], s[20:27]) { mod.gir_action = { action = 803, anchor = 803, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 4, access0_abs = 2 } }
+  "st.s_branch"("join")
+  Successors: ^join
+^skip:
+  "st.s_nop"(0) { mod.gir_action = { action = 801, anchor = 801, kind = other } }
+  "st.s_branch"("join")
+  Successors: ^join
+^join:
+  "st.s_nop"(0) { mod.gir_action = { action = 804, anchor = 804, kind = other } }
+  "st.s_cbranch_scc1"("skip2", SCC0)
+  Successors: ^peel2, ^skip2
+^peel2:
+  "st.s_nop"(0) { mod.gir_action = { action = 806, anchor = 806, kind = other } }
+  "st.s_branch"("mid")
+  Successors: ^mid
+^skip2:
+  "st.s_nop"(0) { mod.gir_action = { action = 805, anchor = 805, kind = other } }
+  "st.s_branch"("mid")
+  Successors: ^mid
+^mid:
+  "st.tensor_load_to_lds"(s[16:19], s[20:27]) { mod.gir_action = { action = 807, anchor = 807, kind = tensor, access0_write = 1, access0_operand = 1, access0_ring = 2, access0_abs = 0 } }
+  "st.s_cbranch_scc1"("done", SCC0)
+  Successors: ^done, ^after
+^after:
+  v[2:3] = "st.ds_load_b64"(v11) { mod.ds = { na = 1, offset = 0, gds = false }, mod.gir_action = { action = 808, anchor = 808, kind = ds, access0_write = 0, access0_operand = 0, access0_ring = 4, access0_abs = 0 } }
 ^done:
 }
