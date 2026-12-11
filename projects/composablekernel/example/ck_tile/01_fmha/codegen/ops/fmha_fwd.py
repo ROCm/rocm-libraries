@@ -2897,7 +2897,8 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                     if mask == "causal":
                         # Under -m generic, shifted-right causal (window_size_left < 0 &&
                         # window_size_right != 0) keeps qr_tdm; finite lower-left windows
-                        # (window_size_left >= 0) are rejected across all pipelines.
+                        # (window_size_left >= 0) are rejected across all fmha_fwd pipelines
+                        # (FmhaFwdKernel).
                         mask_sched_constraint = sched_constraint & CppConstraint(
                             "a.window_size_right == 0"
                         )

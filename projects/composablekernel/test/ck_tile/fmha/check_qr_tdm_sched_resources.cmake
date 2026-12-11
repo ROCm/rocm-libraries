@@ -13,7 +13,8 @@
 # .vgpr_spill_count == 0, and .vgpr_count <= tier ceiling for every scheduled kernel.
 #
 # Usage: cmake -DTEST_BINARY=<exe> -DLLVM_OBJDUMP=<llvm-objdump> -DLLVM_READELF=<llvm-readelf>
-#              [-DEXPECTED_MIN_KERNELS=<n>] [-DDELETE_ON_FAILURE=ON] -DWORK_DIR=<dir>
+#              [-DEXPECTED_MIN_KERNELS=<n>] [-DEXPECTED_MIN_D128_512_KERNELS=<n>]
+#              [-DDELETE_ON_FAILURE=ON] -DWORK_DIR=<dir>
 #              -P check_qr_tdm_sched_resources.cmake
 
 foreach(var TEST_BINARY LLVM_OBJDUMP LLVM_READELF WORK_DIR)
@@ -24,6 +25,9 @@ endforeach()
 
 if(NOT DEFINED EXPECTED_MIN_KERNELS OR "${EXPECTED_MIN_KERNELS}" STREQUAL "")
     set(EXPECTED_MIN_KERNELS 1)
+endif()
+if(NOT DEFINED EXPECTED_MIN_D128_512_KERNELS OR "${EXPECTED_MIN_D128_512_KERNELS}" STREQUAL "")
+    set(EXPECTED_MIN_D128_512_KERNELS 0)
 endif()
 
 macro(_fail_resource_check msg)
@@ -56,6 +60,7 @@ set(num_kernels 0)
 set(num_o1_kernels 0)
 set(num_o2_kernels 0)
 set(num_o3_kernels 0)
+set(num_d128_512_kernels 0)
 set(failures "")
 foreach(co ${code_objects})
     execute_process(COMMAND "${LLVM_READELF}" --notes "${co}"
@@ -90,6 +95,7 @@ foreach(co ${code_objects})
                     # VGPRs per wave on gfx125x (1,024 VGPRs/SIMD).
                     if(name MATCHES "sequenceIJLi(128|64)ELi128ELi32ELi128ELi32ELi128EEE")
                         set(vgpr_limit 512)
+                        math(EXPR num_d128_512_kernels "${num_d128_512_kernels} + 1")
                     else()
                         set(vgpr_limit 1024)
                     endif()
@@ -120,11 +126,17 @@ if(num_kernels LESS EXPECTED_MIN_KERNELS)
         "expected at least ${EXPECTED_MIN_KERNELS} BlockFmhaPipelineQRKSVSTdmSched kernels in "
         "${TEST_BINARY}, found ${num_kernels}")
 endif()
+if(num_d128_512_kernels LESS EXPECTED_MIN_D128_512_KERNELS)
+    _fail_resource_check(
+        "expected at least ${EXPECTED_MIN_D128_512_KERNELS} D128 {128,64}x128 512-VGPR "
+        "BlockFmhaPipelineQRKSVSTdmSched kernels in ${TEST_BINARY}, found ${num_d128_512_kernels}")
+endif()
 if(failures)
     string(REPLACE ";" "\n" failures "${failures}")
     _fail_resource_check("qr_tdm_sched kernels violate resource/spill budget:\n${failures}")
 endif()
 message(STATUS
     "qr_tdm_sched resources (${bin_name}): ${num_kernels} kernels "
-    "(o1=${num_o1_kernels}, o2=${num_o2_kernels}, o3=${num_o3_kernels}), "
+    "(o1=${num_o1_kernels} [d128_512=${num_d128_512_kernels}], o2=${num_o2_kernels}, "
+    "o3=${num_o3_kernels}), "
     "no scratch, no VGPR spills, within occupancy VGPR limits")

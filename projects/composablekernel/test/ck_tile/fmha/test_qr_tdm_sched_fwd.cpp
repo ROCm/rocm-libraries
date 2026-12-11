@@ -2680,7 +2680,8 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, DeviceGroupWgpL2KernelGetTileIndexAndTopologyCac
         ck_tile::Default2DEpilogue<ck_tile::Default2DEpilogueProblem<float, Data, true, true>>;
     alignas(16) char dummy_buf[64]{};
     int32_t dummy_starts[65]{};
-    ck_tile::DeviceMem out_dev(1024 * sizeof(ck_tile::FmhaFwdTileIndex));
+    constexpr std::size_t kMaxProbeWgs = 1024u;
+    ck_tile::DeviceMem out_dev(kMaxProbeWgs * sizeof(ck_tile::FmhaFwdTileIndex));
 
     auto make_group_args = [&](int dim, int b, int h, int hkv, int max_q, int sk) {
         const int dv = dim == 192 ? 128 : dim;
@@ -2719,6 +2720,9 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, DeviceGroupWgpL2KernelGetTileIndexAndTopologyCac
                 kargs.enable_256cu_wgp_l2 = true;
         }
         const std::size_t total = static_cast<std::size_t>(grids.x) * grids.y * grids.z;
+        [&]() { ASSERT_LE(total, kMaxProbeWgs); }();
+        if(::testing::Test::HasFatalFailure())
+            return std::vector<ck_tile::FmhaFwdTileIndex>{};
         const typename Probe::Args pargs{
             static_cast<ck_tile::FmhaFwdTileIndex*>(out_dev.GetDeviceBuffer()), kargs};
         ck_tile::launch_kernel(
@@ -2979,6 +2983,7 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, DeviceGroupWgpL2KernelGetTileIndexAndTopologyCac
                 make_group_htd_args(64, 2, 16, 2, 2048, 4096));
             EXPECT_EQ(k0.group_num_xcds, 0u);
             const std::size_t total0 = static_cast<std::size_t>(g0.x) * g0.y * g0.z;
+            ASSERT_LE(total0, kMaxProbeWgs);
             const typename Probe::Args pargs0{
                 static_cast<ck_tile::FmhaFwdTileIndex*>(out_dev.GetDeviceBuffer()), k0};
             ck_tile::launch_kernel(
@@ -2997,7 +3002,7 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, DeviceGroupWgpL2KernelGetTileIndexAndTopologyCac
         // - Q=HTD, O=THD (-iperm=1 -operm=0) with HKV=4 bypasses Path::HeadMajor (q_tile=15) while
         //   suppressing kv_head swizzle (head=l) because O heads are interleaved 128 B THD.
         // - Q=THD, O=HTD (-iperm=0 -operm=1) with HKV=2 activates kv_head swizzle because O heads
-        //   are separated across 256 B GL2C lines.
+        //   are contiguous per head (>= 256 B head stride, no per-row head interleaving).
         // - Discriminate both conjuncts and sizeof(ODataType) scaling in o_heads_line_isolated:
         //   (a) stride_o=64, nhead_stride_o=64 (1-row HTD, 128 B < 256 B) -> suppressed;
         //   (b) stride_o=64, nhead_stride_o=128 (2-row HTD, 256 B >= 256 B) -> swizzled;

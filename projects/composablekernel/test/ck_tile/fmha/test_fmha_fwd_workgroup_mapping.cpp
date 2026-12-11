@@ -554,7 +554,9 @@ void ExpectGroupWgpL2Bijection(index_t batch, index_t heads, index_t kv_heads, i
     ASSERT_TRUE((CanMapFmhaFwdGroupWgpL2<MultiWave>(features, grid, ratio)));
 
     const index_t total = batch * heads * q_tiles;
+    const index_t hkv   = heads / ratio;
     std::vector<int> seen(static_cast<std::size_t>(total), 0);
+    std::vector<int> group_domain(static_cast<std::size_t>(batch * hkv * q_tiles), -1);
     for(index_t l = 0; l < total; ++l)
     {
         const auto block = PhysicalBlock(l, grid);
@@ -570,6 +572,19 @@ void ExpectGroupWgpL2Bijection(index_t batch, index_t heads, index_t kv_heads, i
         ASSERT_LT(out.batch, batch);
         const index_t flat = (out.batch * heads + out.head) * q_tiles + out.q_tile;
         ++seen[static_cast<std::size_t>(flat)];
+        if(ratio >= 2 && batch * hkv >= 2)
+        {
+            const index_t xcc = l % 8;
+            // Measured 8-XCC gfx1250 GL2C/MALL sharing domains for linear dispatch L % 8:
+            // domain 0 = {0, 5, 6, 7}, domain 1 = {1, 2, 3, 4}.
+            const int dom               = (xcc == 0 || xcc == 5 || xcc == 6 || xcc == 7) ? 0 : 1;
+            const std::size_t group_idx = static_cast<std::size_t>(
+                (out.batch * hkv + (out.head / ratio)) * q_tiles + out.q_tile);
+            if(group_domain[group_idx] < 0)
+                group_domain[group_idx] = dom;
+            else
+                EXPECT_EQ(group_domain[group_idx], dom);
+        }
     }
     for(int count : seen)
         EXPECT_EQ(count, 1);
@@ -942,7 +957,7 @@ TEST(FmhaFwdWorkgroupMapping, GroupKvHeadSwizzleBijectionAndXcdLocality)
         // - THD with HKV >= num_xcds (HKV=8 on 8-XCC) activates swizzle so adjacent output heads
         //   (2k, 2k + 1) sharing each 256 B GL2C line map to the exact same XCD.
         // - HTD (is_bhsd) with HKV=2 keeps swizzle active because heads are separated by
-        //   total_q * OHeadBytes and never share a 256 B output line.
+        //   total_q * OHeadBytes (>= 256 B) without per-row head interleaving.
         // - Mixed Q/O permutations (-iperm != -operm): Q=HTD + O=THD bypasses HeadMajor to
         //   Path::Grid while suppressing swizzle (o_heads_line_isolated=false); Q=THD + O=HTD
         //   activates swizzle (o_heads_line_isolated=true).

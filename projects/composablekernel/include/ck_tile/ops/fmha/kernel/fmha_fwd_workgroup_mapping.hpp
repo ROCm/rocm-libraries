@@ -44,7 +44,7 @@ struct FmhaFwdWorkgroupFeatures
     bool square_causal   = false; // right window 0; finite left unless mask_type is MASK_GENERIC
     bool enable_256cu_wgp_l2   = false;
     bool unrestricted_causal   = false; // window_size_left < 0 && window_size_right == 0
-    bool o_heads_line_isolated = false; // O heads separated across 256 B GL2C lines
+    bool o_heads_line_isolated = false; // O head-major with >= 256 B head stride
 };
 
 enum class FmhaFwdGroupWgpL2MultiWaveKind
@@ -102,22 +102,34 @@ struct FmhaFwdGroupWgpL2Config
     static constexpr index_t kGfx1250LdsArenaB   = 320 * 1024;
     static constexpr index_t kMaxSmemTwoWgsPerCu = kGfx1250LdsArenaB / 2; // 163,840 B
 
-    // Nibble xcc (0..7) maps physical gfx1250 XCC id to logical XCC index lx (0..7) grouped into
-    // two 4-XCC die/MALL-L2 locality domains measured via cross-XCC L2 bandwidth probes on 8-XCC
-    // gfx1250:
-    //   physical XCC {0, 1, 2, 6} -> domain 0 (lx = 0, 1, 2, 3)
-    //   physical XCC {4, 5, 3, 7} -> domain 1 (lx = 4, 5, 6, 7)
+    // Nibble xcc (0..7, where xcc = L & 7) maps the linear-dispatch XCC slot on 256-CU / 8-XCC
+    // gfx1250 to logical XCC index lx (0..7), grouping co-dispatched workgroups into the two
+    // 4-XCC GL2C/MALL locality domains measured via cross-WGP pointer-chase L2 probes:
+    //   dispatch XCC (L % 8) {0, 5, 6, 7} -> domain 0 (lx = 0, 1, 2, 3)
+    //   dispatch XCC (L % 8) {1, 2, 3, 4} -> domain 1 (lx = 4, 5, 6, 7)
+    static constexpr uint32_t kDomain0XccMask =
+        (1u << 0) | (1u << 5) | (1u << 6) | (1u << 7); // 0xe1u
+    static constexpr uint32_t kDomain1XccMask =
+        (1u << 1) | (1u << 2) | (1u << 3) | (1u << 4); // 0x1eu
     static constexpr uint32_t kLogicalXccFromPhysicalLut = 0x32176540u;
 
     CK_TILE_HOST_DEVICE static constexpr bool ValidateXccDomainBijection()
     {
         uint32_t seen_mask = 0u;
+        uint32_t dom0_mask = 0u;
+        uint32_t dom1_mask = 0u;
         for(uint32_t xcc = 0u; xcc < kTargetXccs; ++xcc)
         {
             const uint32_t lx = (kLogicalXccFromPhysicalLut >> (xcc * 4u)) & kXccMask;
             seen_mask |= (1u << lx);
+            if((lx >> kDomainXccShift) == 0u)
+                dom0_mask |= (1u << xcc);
+            else if((lx >> kDomainXccShift) == 1u)
+                dom1_mask |= (1u << xcc);
         }
-        return seen_mask == ((1u << kTargetXccs) - 1u);
+        return seen_mask == ((1u << kTargetXccs) - 1u) && dom0_mask == kDomain0XccMask &&
+               dom1_mask == kDomain1XccMask && (dom0_mask & dom1_mask) == 0u &&
+               (dom0_mask | dom1_mask) == ((1u << kTargetXccs) - 1u);
     }
 };
 static_assert(
@@ -131,7 +143,8 @@ static_assert(
     (1u << FmhaFwdGroupWgpL2Config::kSuperGroupShift) == FmhaFwdGroupWgpL2Config::kSingleWaveWgs &&
     (1u << FmhaFwdGroupWgpL2Config::kWgsPerDomShift) == FmhaFwdGroupWgpL2Config::kWgsPerDomain);
 static_assert(FmhaFwdGroupWgpL2Config::ValidateXccDomainBijection(),
-              "kLogicalXccFromPhysicalLut must form a bijection on XCCs 0..7");
+              "kLogicalXccFromPhysicalLut must form a bijection on XCCs 0..7 with domain 0 = "
+              "{0,5,6,7} and domain 1 = {1,2,3,4}");
 
 template <typename T>
 CK_TILE_HOST_DEVICE constexpr T FmhaFwdFirstLane(T value)
@@ -741,7 +754,8 @@ MapFmhaFwdWorkgroup(const FmhaFwdWorkgroupFeatures& features,
         // active for:
         //   - OHeadBytes >= 256 B (e.g. 16-bit D128 and D192/V128, where each head fills >=1 line),
         //   - Head-major O layouts (features.o_heads_line_isolated: stride_o == hdim_v and
-        //     nhead_stride_o * sizeof(ODataType) >= 256 B, independent of Q layout),
+        //     nhead_stride_o * sizeof(ODataType) >= 256 B, independent of Q layout, avoiding
+        //     per-row head interleaving; an odd total_q can still share a single boundary line),
         //   - Narrow-head THD with whole-line same-XCD ownership (256 % OHeadBytes == 0,
         //     r * OHeadBytes >= 256, and hkv >= num_xcds).
         if(path == Path::Grid && num_xcds > 1 &&

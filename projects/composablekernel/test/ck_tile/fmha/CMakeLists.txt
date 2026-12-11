@@ -371,12 +371,18 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
 
     set(FMHA_QR_TDM_SCHED_RESOURCE_TARGETS)
     set(FMHA_QR_TDM_SCHED_RESOURCE_MIN_KERNELS)
+    set(FMHA_QR_TDM_SCHED_RESOURCE_MIN_D128_512_KERNELS)
     list(LENGTH FMHA_QR_TDM_SCHED_GPU_TARGETS _num_sched_gpu_targets)
     set(_prod_sched_kernel_count 1)
+    set(_prod_sched_d128_512_count 0)
     if(DEFINED production_fwd_blobs)
         set(_prod_sched_blobs ${production_fwd_blobs})
         list(FILTER _prod_sched_blobs INCLUDE REGEX "_qr_tdm_sched_.*_gfx125\\.cpp$")
         list(LENGTH _prod_sched_blobs _prod_sched_kernel_count)
+        set(_prod_sched_d128_512_blobs ${_prod_sched_blobs})
+        list(FILTER _prod_sched_d128_512_blobs INCLUDE REGEX
+            "_d128_.*_b(128|64)x128x32x128x32x128_.*_o1_qr_tdm_sched_")
+        list(LENGTH _prod_sched_d128_512_blobs _prod_sched_d128_512_count)
     endif()
     foreach(dtype IN ITEMS bf16 fp16)
         set(window_target test_ck_tile_fmha_qr_tdm_bhsd_window_${dtype})
@@ -389,6 +395,7 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
                 -mllvm -amdgpu-expert-scheduling-mode -fgpu-flush-denormals-to-zero)
             list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_TARGETS ${window_target})
             list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_KERNELS 2)
+            list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_D128_512_KERNELS 2)
         endif()
         if(TARGET ${FMHA_FWD_INSTANCES})
             if(production_fwd_blobs MATCHES "_${dtype}_" AND _prod_sched_kernel_count GREATER 0)
@@ -404,6 +411,8 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
                     target_compile_options(${target} PRIVATE -Wno-float-equal)
                     list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_TARGETS ${target})
                     list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_KERNELS ${_prod_sched_kernel_count})
+                    list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_D128_512_KERNELS
+                        ${_prod_sched_d128_512_count})
                 endif()
             endif()
 
@@ -422,8 +431,10 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
                     list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_TARGETS ${target})
                     if(suite STREQUAL "generic")
                         list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_KERNELS 80)
+                        list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_D128_512_KERNELS 16)
                     else()
                         list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_KERNELS 28)
+                        list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_D128_512_KERNELS 8)
                     endif()
                 endif()
             endforeach()
@@ -477,6 +488,11 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
                     -mllvm -amdgpu-expert-scheduling-mode -fgpu-flush-denormals-to-zero)
                 list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_TARGETS ${target})
                 list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_KERNELS 1)
+                if(geometry STREQUAL "d128_n128")
+                    list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_D128_512_KERNELS 1)
+                else()
+                    list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_D128_512_KERNELS 0)
+                endif()
             endif()
         endforeach()
     endforeach()
@@ -503,11 +519,14 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
         if(NOT CK_LLVM_READELF)
             find_program(CK_LLVM_READELF llvm-readelf REQUIRED)
         endif()
-        foreach(_sched_target _sched_min_per_arch IN ZIP_LISTS
+        foreach(_sched_target _sched_min_per_arch _sched_min_d128_512_per_arch IN ZIP_LISTS
                 FMHA_QR_TDM_SCHED_RESOURCE_TARGETS
-                FMHA_QR_TDM_SCHED_RESOURCE_MIN_KERNELS)
+                FMHA_QR_TDM_SCHED_RESOURCE_MIN_KERNELS
+                FMHA_QR_TDM_SCHED_RESOURCE_MIN_D128_512_KERNELS)
             math(EXPR _sched_expected_min
                  "${_sched_min_per_arch} * ${_num_sched_gpu_targets}")
+            math(EXPR _sched_expected_min_d128_512
+                 "${_sched_min_d128_512_per_arch} * ${_num_sched_gpu_targets}")
             # Enforce zero scratch/spills and occupancy VGPR budgets at link time so selective PR
             # builds (including header-only include/ck_tile/ops/fmha/** changes) fail immediately.
             add_custom_command(TARGET ${_sched_target} POST_BUILD
@@ -516,6 +535,7 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
                     -DLLVM_OBJDUMP=${CK_LLVM_OBJDUMP}
                     -DLLVM_READELF=${CK_LLVM_READELF}
                     -DEXPECTED_MIN_KERNELS=${_sched_expected_min}
+                    -DEXPECTED_MIN_D128_512_KERNELS=${_sched_expected_min_d128_512}
                     -DDELETE_ON_FAILURE=ON
                     -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/${_sched_target}_postbuild_resources
                     -P ${CMAKE_CURRENT_SOURCE_DIR}/check_qr_tdm_sched_resources.cmake
@@ -533,6 +553,7 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
                     -DLLVM_OBJDUMP=${CK_LLVM_OBJDUMP}
                     -DLLVM_READELF=${CK_LLVM_READELF}
                     -DEXPECTED_MIN_KERNELS=${_sched_expected_min}
+                    -DEXPECTED_MIN_D128_512_KERNELS=${_sched_expected_min_d128_512}
                     -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/${_sched_target}_resources
                     -P ${CMAKE_CURRENT_SOURCE_DIR}/check_qr_tdm_sched_resources.cmake)
             set_tests_properties(${_sched_check} PROPERTIES

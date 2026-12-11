@@ -1666,8 +1666,9 @@ struct FmhaFwdKernel
     {
         // Non-local CausalMask (IsLocal == false, emitted for mask_top_left / mask_bottom_right
         // under -m generic) hardcodes x_start = 0 and cannot enforce a finite lower-left window.
-        // Reject window_size_left >= 0 across all forward pipelines so -m generic callers fail
-        // visibly (-1) instead of silently computing unwindowed attention via a fallback pipeline.
+        // Reject window_size_left >= 0 across all fmha_fwd pipelines (FmhaFwdKernel) so -m generic
+        // callers fail visibly (-1) instead of silently computing unwindowed attention via a
+        // fallback pipeline.
         if constexpr(std::is_same_v<FmhaMask, GenericAttentionMask<true, false>>)
         {
             if(kargs.window_size_left >= 0)
@@ -3030,10 +3031,14 @@ struct FmhaFwdKernel
             constexpr bool kPrefillLdsPath = PrefillCase || kPipelineName == "qr_tdm_fp8_sched" ||
                                              kPipelineName == "qr_tdm_sched";
             // divide problem
-            const auto [i_tile_m_base, i_tile_n, i_nhead, i_batch] = GetTileIndex(kargs);
-            [[maybe_unused]] bool use_double_q                     = false;
-            [[maybe_unused]] index_t i_m0_alt                      = 0;
-            const index_t i_m0_first                               = [&]() {
+            const auto [tile_m_base, tile_n, nhead, batch] = GetTileIndex(kargs);
+            const index_t i_tile_m_base                    = tile_m_base;
+            const index_t i_tile_n                         = tile_n;
+            const index_t i_nhead                          = nhead;
+            const index_t i_batch                          = batch;
+            [[maybe_unused]] bool use_double_q             = false;
+            [[maybe_unused]] index_t i_m0_alt              = 0;
+            const index_t i_m0_first                       = [&]() {
                 if constexpr(kAllowPersistentDoubleQ)
                 {
                     use_double_q           = kargs.double_q_tiles;

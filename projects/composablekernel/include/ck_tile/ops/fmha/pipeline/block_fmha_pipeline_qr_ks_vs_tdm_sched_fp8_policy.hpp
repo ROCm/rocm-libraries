@@ -68,6 +68,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8Policy : BlockFmhaPipelineQRKSVSTdmDefa
     static constexpr index_t kVFootprintBytes =
         kVFootprintElements * sizeof(typename Geometry::VDataType);
     // The output rescale is fused into softmax part 2; taking the early slot skips the post pass.
+    static constexpr bool kStreamOutputRescale     = false;
     static constexpr bool kEarlyOutputRescale      = true;
     static constexpr bool kLeadFirstLoad           = false;
     static constexpr index_t kKPrefetchTensorCount = Tuning::kKWait;
