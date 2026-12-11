@@ -3580,16 +3580,6 @@ class KernelWriterAssembly(KernelWriter):
         moduleRegInit.add(SLShiftRightB32(dst=sgpr("StaggerU"), shiftHex=hex(16), src=sgpr("StaggerU")))
       if kernel["GlobalSplitU"] != 0 or kernel["AdaptiveGemmNTAB"] != 0:
         moduleRegInit.add(SAndB32(dst=sgpr("GSU"), src0=sgpr(sgprPackedArgs), src1=hex(0xFFFF), comment="Restore GSUConfig and GSU"))
-        if kernel["ProblemType"]["UseScaleAB"] == "Block" and kernel["GlobalSplitU"] != 0:
-          # Split K into contiguous ranges (GSUC) whatever the host asked for:
-          # the block-scale pointers step one group at a time, which an
-          # interleaved split would break whenever GSU*DepthU is not a whole
-          # number of groups. Only the K order differs; the partials are the same.
-          with self.allocTmpSgpr(1, tag="blockScaleGsuc") as tmpGsuc:
-            moduleRegInit.add(SAndB32(dst=sgpr(tmpGsuc.idx), src0=sgpr("GSU"), src1=self.gsuMaskHex(kernel), comment="GSU"))
-            moduleRegInit.add(SCmpGtU32(src0=sgpr(tmpGsuc.idx), src1=1, comment="split-K?"))
-            moduleRegInit.add(SCSelectB32(dst=sgpr(tmpGsuc.idx), src0=hex(0x8000), src1=0, comment="GSUC bit when split"))
-            moduleRegInit.add(SOrB32(dst=sgpr("GSU"), src0=sgpr("GSU"), src1=sgpr(tmpGsuc.idx), comment="block scale: contiguous split-K"))
 
       if scaleAlphaSupportsDeviceScalar(kernel["ProblemType"]["UseScaleAlphaVec"]):
         # Preserve internalArg0 bit 11 in an otherwise unused ArgType bit.

@@ -204,8 +204,7 @@ def test_block_dequant_solution_is_valid(toolchain):
         ({"glvwA": 64}, "one, two or four dwords per A load"),  # 8 dwords per load
         ({"problemType": {"TransposeA": False}}, "TransposeA"),
         ({"ConvertAfterDS": True}, "ConvertAfterDS"),
-        # Atomic split-K would round every partial; only buffered reductions.
-        ({"GlobalSplitU": 2, "GlobalSplitUAlgorithm": "SingleBuffer"}, "GlobalSplitUAlgorithm"),
+        ({"GlobalSplitU": 2}, "GlobalSplitU"),
         ({"StaggerU": 32}, "StaggerU"),
         # SIA=1 and PGR>=2 are each fine alone; only together do they
         # desynchronise the scale from the A data it scales.

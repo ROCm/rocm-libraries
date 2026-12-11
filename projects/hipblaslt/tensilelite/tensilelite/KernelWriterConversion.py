@@ -134,10 +134,8 @@ class KernelWriterConversion(KernelWriterBase):
         biasPtrStr = self.state["ProblemType"]["BiasDataType"].toDevice(self.language)
         kStr += "  " + biasPtrStr + "* " + "Bias;" + self.endLine
 
-    # ScaleAB. A Block scale is applied while dequantizing, before the partials
-    # are written, so the reduction takes no scale pointers -- and must not: its
-    # name carries no ScaleAB tag, so it is the same kernel a plain GEMM uses.
-    if self.state["ProblemType"]["UseScaleAB"] in ("Scalar", "Vector"):
+    # ScaleAB
+    if self.state["ProblemType"]["UseScaleAB"]:
       scalePtrStr = self.state["ProblemType"]["ComputeDataType"].toDevice(self.language)
       kStr += "  " + scalePtrStr + " * " + "ScaleA;" + self.endLine
       kStr += "  " + scalePtrStr + " * " + "ScaleB;" + self.endLine
