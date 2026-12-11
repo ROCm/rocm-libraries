@@ -6282,7 +6282,7 @@ class Solution(collections.abc.Mapping):
       # Select the gfx1250 mapping after the ordinary iterate/VW policy resolves widths.
       # The split term is kernel-wide and `any_split`: this layout needs PAIRED LDS buffers, and
       # pairing is skipped for a split on either operand.  A split A takes `portSplitA` instead.
-      state["_WaveTileContiguousA"] = (tuple(state["ISA"]) == (12, 5, 0)
+      state["_WaveTileContiguousA"] = (bool(isaInfoMap[isa].archCaps["UsesWaveTileContiguousAMapping"])
                                     and state["LDSSegmentInterleave"] != 0
                                     and state["EnableMatrixInstruction"]
                                     and state["MIWaveGroup"] == [2, 2]
