@@ -1,7 +1,7 @@
 // Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 #include "attention_dense_internal.hpp"
-#include "rocke/helper_helper_rocke.instances.gfx942.attention_tiled_2d.h"
+#include "rocke/helper_helper_rocke.helpers.attention.h"
 #include "rocke/helper_rocke.helpers.attention.h"
 #include "rocke/helper_rocke.helpers.mfma_attention.h"
 #include "rocke/helper_rocke.helpers.schedule.h"
@@ -541,7 +541,7 @@ struct Persistent
         if(!p.causal && !lower)
             return;
         V key0 = OP(mul, tile_idx, c(bn));
-        V query = OP(add, q_tok0, rocke__mfma_32x32_c_col(b, lane, 0));
+        V query = OP(add, q_tok0, rocke_mfma_32x32_c_col(b, lane, 0));
         V win_lo = lower ? OP(sub, query, c(sw)) : nullptr;
         V up_tok = right ? OP(add, query, c(right)) : query;
         for(int ns = 0; ns < n_sub; ++ns)
@@ -549,7 +549,7 @@ struct Persistent
             V base = OP(add, key0, c(ns * 32));
             for(int i = 0; i < 16; ++i)
             {
-                V ktok = OP(add, base, rocke__mfma_32x32_c_row(b, lane, i));
+                V ktok = OP(add, base, rocke_mfma_32x32_c_row(b, lane, i));
                 V& x = scores[ns * 16 + i];
                 if(upper && p.causal)
                     x = OP(select, OP(cmp_le, ktok, up_tok), x, neg_inf);
@@ -567,7 +567,7 @@ struct Persistent
             V base = OP(add, key0, c(ns * 32));
             for(int i = 0; i < 16; ++i)
             {
-                V ktok = OP(add, base, rocke__mfma_32x32_c_row(b, lane, i));
+                V ktok = OP(add, base, rocke_mfma_32x32_c_row(b, lane, i));
                 V& x = scores[ns * 16 + i];
                 x = OP(select, OP(cmp_lt, ktok, c(p.seqlen_kv)), x, neg_inf);
             }
@@ -947,14 +947,14 @@ struct Persistent
             // O from its own slab (the re-decoded batch and head) with its own token
             // stride; the row offset is slab relative.
             o_ptr = rocke_emit_dense_slab_ptr(b, &stride_args, o, e.bt, e.hq, ROCKE_DENSE_STRIDE_O);
-            V o_row = rocke__mfma_32x32_c_col(b, lane, 0);
+            V o_row = rocke_mfma_32x32_c_col(b, lane, 0);
             qtok = OP(add, q_tok0, o_row);
             row = dense_row_offset(b, s_o, o_row, qb, bm, wave);
         }
         else
         {
             V base = OP(add, OP(mul, OP(mul, e.bt, sq()), stride_q()), OP(mul, e.hq, c(d)));
-            qtok = OP(add, q_tok0, rocke__mfma_32x32_c_col(b, lane, 0));
+            qtok = OP(add, q_tok0, rocke_mfma_32x32_c_col(b, lane, 0));
             row = OP(add, base, OP(mul, qtok, stride_q()));
         }
         V d_half = OP(mul, lane_h, c(4));

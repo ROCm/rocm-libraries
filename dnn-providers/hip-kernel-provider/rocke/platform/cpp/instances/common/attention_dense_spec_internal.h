@@ -30,6 +30,9 @@ rocke_status_t kernel_name(const rocke_attention_dense_spec_t* s,
                            const char* kv_storage_token,
                            char* out,
                            size_t out_cap);
+rocke_status_t
+    grid(const rocke_attention_dense_spec_t* base, bool lookahead, int kv_segments, int out[3]);
+rocke_status_t block(const rocke_attention_dense_spec_t* base, int out[3]);
 } // namespace rocke_dense_detail
 
 #endif /* ROCKE_ATTENTION_DENSE_SPEC_INTERNAL_H */

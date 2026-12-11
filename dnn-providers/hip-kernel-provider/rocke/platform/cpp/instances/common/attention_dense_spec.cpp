@@ -1225,3 +1225,43 @@ bool rocke_attention_dense_check_kv_segments(const rocke_attention_dense_spec_t*
         reason[0] = '\0';
     return true;
 }
+
+namespace rocke_dense_detail
+{
+rocke_status_t
+    grid(const rocke_attention_dense_spec_t* base, bool lookahead, int kv_segments, int out[3])
+{
+    if(base == NULL || out == NULL)
+        return ROCKE_ERR_VALUE;
+    if(base->persistent)
+    {
+        out[0] = base->num_persistent;
+        out[1] = 1;
+        out[2] = 1;
+        return ROCKE_OK;
+    }
+    int g[3];
+    if(rocke_attention_dense_nonpersist_grid(base, lookahead, g) != ROCKE_OK)
+        return ROCKE_ERR_VALUE;
+    const int64_t x = (int64_t)g[0] * kv_segments;
+    if(x < 1 || x > INT_MAX)
+        return ROCKE_ERR_VALUE;
+    out[0] = (int)x;
+    out[1] = g[1];
+    out[2] = g[2];
+    return ROCKE_OK;
+}
+
+rocke_status_t block(const rocke_attention_dense_spec_t* base, int out[3])
+{
+    if(base == NULL || out == NULL)
+        return ROCKE_ERR_VALUE;
+    const int64_t threads = rocke_attention_dense_spec_num_waves(base) * 64LL;
+    if(threads < 1 || threads > INT_MAX)
+        return ROCKE_ERR_VALUE;
+    out[0] = (int)threads;
+    out[1] = 1;
+    out[2] = 1;
+    return ROCKE_OK;
+}
+} // namespace rocke_dense_detail

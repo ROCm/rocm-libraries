@@ -34,6 +34,7 @@
 #include <string.h>
 
 #include "rocke/error.hpp"
+#include "rocke/helper_helper_rocke.helpers.attention.h"
 #include "rocke/helper_helper_rocke.instances.gfx942.attention_tiled_2d.h"
 #include "rocke/helper_rocke.instances.common.attention_tiled_2d_rules.h" /* shared tiled-2D spec rules */
 #include "rocke/instance_attention_unified_internal.h" /* rocke_attn_unified_band_label */
@@ -689,151 +690,19 @@ bool rocke_unified_attention_2d_tiled_config_from_spec(
  * build feeds freed memory into calculate_x. So the cache is per-build, not
  * process-lifetime: rocke_attn2d_c32_dist_reset() clears it at each build entry.
  * Concurrent native builders must not share pointers into each other's arenas. */
-static thread_local const rocke_tile_distribution_t* g_c32_dist = NULL;
-
-/* Re-entrancy reset: drop the dangling per-build cache before a new build. */
 void rocke_attn2d_c32_dist_reset(void)
 {
-    g_c32_dist = NULL;
+    rocke_mfma_32x32_c_dist_reset();
 }
-
-static const rocke_tile_distribution_t* rocke_attn2d_c32_dist(rocke_ir_builder_t* b)
-{
-    const rocke_mfma_atom_t* atom;
-    const rocke_tile_distribution_encoding_t* enc;
-    const rocke_tile_distribution_t* dist;
-
-    if(g_c32_dist != NULL)
-    {
-        return g_c32_dist;
-    }
-    if(b == NULL)
-    {
-        return NULL;
-    }
-
-    atom = rocke_mfma_atom("f16", 32, 32, 16);
-    if(atom == NULL)
-    {
-        rocke_attn2d_set_err(b, ROCKE_ERR_VALUE, "_C32_DIST: no f16 32x32x16 MFMA atom");
-        return NULL;
-    }
-    enc = rocke_make_c_warp_dstr_encoding(b, atom);
-    if(enc == NULL)
-    {
-        return NULL;
-    }
-    dist = rocke_make_static_tile_distribution(b, enc);
-    if(dist == NULL)
-    {
-        return NULL;
-    }
-    g_c32_dist = dist;
-    return g_c32_dist;
-}
-
-/* ------------------------------------------------ _mfma_32x32_c_row / _col */
 
 rocke_value_t* rocke__mfma_32x32_c_row(rocke_ir_builder_t* b, rocke_value_t* lane, int elem_idx)
 {
-    const rocke_tile_distribution_t* dist;
-    rocke_value_t* m_blk;
-    rocke_value_t* n;
-    rocke_value_t* ys[2];
-    rocke_value_t* ps0[2];
-    rocke_value_t* const* ps[1];
-    int ps_counts[1];
-    rocke_value_t* out_x[2];
-
-    if(b == NULL)
-    {
-        return NULL;
-    }
-    /* if not (0 <= elem_idx < 16): raise ValueError */
-    if(!(elem_idx >= 0 && elem_idx < 16))
-    {
-        return (rocke_value_t*)rocke_attn2d_set_err(
-            b, ROCKE_ERR_VALUE, "mfma_32x32x16 elem_idx must be 0..15, got %d", elem_idx);
-    }
-
-    dist = rocke_attn2d_c32_dist(b);
-    if(dist == NULL)
-    {
-        return NULL;
-    }
-
-    /* m_blk = b.div(lane, 32); n = b.mod(lane, 32) */
-    m_blk = rocke_b_div(b, lane, rocke_b_const_i32(b, 32));
-    n = rocke_b_mod(b, lane, rocke_b_const_i32(b, 32));
-
-    /* y0 = const(elem_idx // 4); y1 = const(elem_idx % 4) */
-    ys[0] = rocke_b_const_i32(b, (int64_t)(elem_idx / 4));
-    ys[1] = rocke_b_const_i32(b, (int64_t)(elem_idx % 4));
-
-    /* ps=[[m_blk, n]] */
-    ps0[0] = m_blk;
-    ps0[1] = n;
-    ps[0] = ps0;
-    ps_counts[0] = 2;
-
-    /* row, _col = _C32_DIST.calculate_x(b, ys=[y0, y1], ps=[[m_blk, n]]) */
-    if(!rocke_tile_distribution_calculate_x(b, dist, ys, 2, ps, ps_counts, 1, out_x, 2))
-    {
-        return NULL;
-    }
-    return out_x[0]; /* row */
+    return rocke_mfma_32x32_c_row(b, lane, elem_idx);
 }
 
 rocke_value_t* rocke__mfma_32x32_c_col(rocke_ir_builder_t* b, rocke_value_t* lane, int n_tile32)
 {
-    const rocke_tile_distribution_t* dist;
-    rocke_value_t* m_blk;
-    rocke_value_t* n;
-    rocke_value_t* ys[2];
-    rocke_value_t* ps0[2];
-    rocke_value_t* const* ps[1];
-    int ps_counts[1];
-    rocke_value_t* out_x[2];
-    rocke_value_t* col;
-
-    if(b == NULL)
-    {
-        return NULL;
-    }
-
-    dist = rocke_attn2d_c32_dist(b);
-    if(dist == NULL)
-    {
-        return NULL;
-    }
-
-    /* m_blk = b.div(lane, 32); n = b.mod(lane, 32) */
-    m_blk = rocke_b_div(b, lane, rocke_b_const_i32(b, 32));
-    n = rocke_b_mod(b, lane, rocke_b_const_i32(b, 32));
-
-    /* ys=[const(0), const(0)] */
-    ys[0] = rocke_b_const_i32(b, 0);
-    ys[1] = rocke_b_const_i32(b, 0);
-
-    /* ps=[[m_blk, n]] */
-    ps0[0] = m_blk;
-    ps0[1] = n;
-    ps[0] = ps0;
-    ps_counts[0] = 2;
-
-    /* _row, col = _C32_DIST.calculate_x(b, ys=[0, 0], ps=[[m_blk, n]]) */
-    if(!rocke_tile_distribution_calculate_x(b, dist, ys, 2, ps, ps_counts, 1, out_x, 2))
-    {
-        return NULL;
-    }
-    col = out_x[1];
-
-    /* if n_tile32 == 0: return col; else return add(const(n_tile32*32), col) */
-    if(n_tile32 == 0)
-    {
-        return col;
-    }
-    return rocke_b_add(b, rocke_b_const_i32(b, (int64_t)(n_tile32 * 32)), col);
+    return rocke_mfma_32x32_c_col(b, lane, n_tile32);
 }
 
 /* NOTE: the kernel build entry ``rocke_build_unified_attention_2d_tiled_scalar``

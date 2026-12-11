@@ -12,6 +12,10 @@
  *   - rocke_binary_search_seq_idx_dyn (binary_search_seq_idx, runtime trip count)
  *   - rocke_binary_search_seq_idx_trip_count (binary_search_seq_idx_trip_count)
  *   - rocke_mfma_16x16x16_for_dtype   (mfma_16x16x16_for_dtype)
+ *   - rocke_mfma_32x32x8_for_dtype    (mfma_32x32x8_for_dtype)
+ *   - rocke_mfma_32x32_c_row          (_mfma_32x32_c_row)
+ *   - rocke_mfma_32x32_c_col          (_mfma_32x32_c_col)
+ *   - rocke_mfma_32x32_c_dist_reset   (per-build _C32_DIST cache reset)
  *   - rocke_wave64_reduce_max         (wave64_reduce_max)
  *   - rocke_wave64_reduce_sum         (wave64_reduce_sum)
  *
@@ -50,6 +54,26 @@ rocke_value_t* rocke_mfma_16x16x16_for_dtype(rocke_ir_builder_t* b,
                                              rocke_value_t* a,
                                              rocke_value_t* bv,
                                              rocke_value_t* c);
+
+/* mfma_32x32x8_for_dtype(b, dtype, a, bv, c): dispatch
+ * mfma_f32_32x32x8_<dtype> for f16 / bf16 (CDNA3 / gfx942 wide-K atom).
+ * Any other dtype sets the builder's sticky error (ROCKE_ERR_VALUE) and
+ * returns NULL. `dtype` must be non-NULL. */
+rocke_value_t* rocke_mfma_32x32x8_for_dtype(rocke_ir_builder_t* b,
+                                            const rocke_type_t* dtype,
+                                            rocke_value_t* a,
+                                            rocke_value_t* bv,
+                                            rocke_value_t* c);
+
+/* ------------------------------------------------ 32x32 MFMA C-warp mapping
+ *
+ * Shared C-accumulator lane-to-(row, col) mapping for the 32x32x8 and 32x32x16
+ * MFMA atoms (identical C layout). The per-thread cached tile distribution is
+ * arena-allocated off the active builder; call rocke_mfma_32x32_c_dist_reset()
+ * at each build entry before issuing calls. */
+void rocke_mfma_32x32_c_dist_reset(void);
+rocke_value_t* rocke_mfma_32x32_c_row(rocke_ir_builder_t* b, rocke_value_t* lane, int elem_idx);
+rocke_value_t* rocke_mfma_32x32_c_col(rocke_ir_builder_t* b, rocke_value_t* lane, int n_tile32);
 
 /* ------------------------------------------------- wave64 cross-lane reduction
  *

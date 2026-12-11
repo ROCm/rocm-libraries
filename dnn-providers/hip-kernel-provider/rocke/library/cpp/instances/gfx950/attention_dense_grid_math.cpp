@@ -1,7 +1,7 @@
 // Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 #include "attention_dense_grid.hpp"
-#include "rocke/helper_helper_rocke.instances.gfx942.attention_tiled_2d.h"
+#include "rocke/helper_helper_rocke.helpers.attention.h"
 #include "rocke/helper_rocke.helpers.attention.h"
 #include "rocke/helper_rocke.helpers.mfma_attention.h"
 #include "rocke/helper_rocke.helpers.schedule.h"
@@ -54,7 +54,7 @@ void Grid::do_mask(Scores& scores, V tile_idx, bool lower, bool upper)
     if(!causal && !lower)
         return;
     V tile = DENSE_OP(mul, tile_idx, DENSE_OP(const_i32, BN));
-    V q = DENSE_OP(add, q_tok0, rocke__mfma_32x32_c_col(b, lane, 0));
+    V q = DENSE_OP(add, q_tok0, rocke_mfma_32x32_c_col(b, lane, 0));
     if(DIAG_OFF)
         q = DENSE_OP(add, q, DENSE_OP(const_i32, DIAG_OFF));
     V lo = lower ? DENSE_OP(sub, q, DENSE_OP(const_i32, W)) : nullptr;
@@ -64,7 +64,7 @@ void Grid::do_mask(Scores& scores, V tile_idx, bool lower, bool upper)
         V base = DENSE_OP(add, tile, DENSE_OP(const_i32, n * 32));
         for(int i = 0; i < 16; ++i)
         {
-            V k = DENSE_OP(add, base, rocke__mfma_32x32_c_row(b, lane, i));
+            V k = DENSE_OP(add, base, rocke_mfma_32x32_c_row(b, lane, i));
             V& s = scores[n][i];
             if(upper && causal)
                 s = DENSE_OP(select, DENSE_OP(cmp_le, k, hi), s, neg_inf);
@@ -82,7 +82,7 @@ void Grid::do_kbound_mask(Scores& scores, V tile_idx)
         V base = DENSE_OP(add, tile, DENSE_OP(const_i32, n * 32));
         for(int i = 0; i < 16; ++i)
         {
-            V k = DENSE_OP(add, base, rocke__mfma_32x32_c_row(b, lane, i));
+            V k = DENSE_OP(add, base, rocke_mfma_32x32_c_row(b, lane, i));
             V keep = DENSE_OP(cmp_lt, k, DENSE_OP(const_i32, Skv));
             scores[n][i] = DENSE_OP(select, keep, scores[n][i], neg_inf);
         }
@@ -103,7 +103,7 @@ void Grid::add_bias(Scores& scores, V tile_idx)
     {
         // One bias pointer per KV tile at the lane's first key; the x4 loads read at
         // constant element offsets from it.
-        V key0 = DENSE_OP(add, tile, rocke__mfma_32x32_c_row(b, lane, 0));
+        V key0 = DENSE_OP(add, tile, rocke_mfma_32x32_c_row(b, lane, 0));
         tile_ptr = rocke_additive_bias_elem_ptr(b, &additive_bias, bias_row, key0);
     }
     for(int n = 0; n < N_SUB; ++n)
@@ -127,7 +127,7 @@ void Grid::add_bias(Scores& scores, V tile_idx)
         V base = DENSE_OP(add, tile, DENSE_OP(const_i32, n * 32));
         for(int i = 0; i < 16; ++i)
         {
-            V key = DENSE_OP(add, base, rocke__mfma_32x32_c_row(b, lane, i));
+            V key = DENSE_OP(add, base, rocke_mfma_32x32_c_row(b, lane, i));
             V in_range = nullptr;
             if(RAGGED)
             {

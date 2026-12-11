@@ -4,7 +4,7 @@
 
 #include "attention_dense_internal.hpp"
 #include "rocke/error_boundary.hpp"
-#include "rocke/helper_helper_rocke.instances.gfx942.attention_tiled_2d.h"
+#include "rocke/helper_helper_rocke.helpers.attention.h"
 #include "rocke/helper_rocke.helpers.attention_arch_caps.h"
 
 #include <cstring>
@@ -66,7 +66,7 @@ rocke_kernel_def_t* rocke_gfx950_build_attention_dense_new(
             ckc::raise_status(status, "could not encode gfx950 dense kernel name");
         if(rocke_ir_builder_init(b, name) != ROCKE_OK)
             return nullptr;
-        rocke_attn2d_c32_dist_reset();
+        rocke_mfma_32x32_c_dist_reset();
         if(spec->base.persistent)
             rocke_dense_gfx950::build_persistent(b, *spec);
         else
