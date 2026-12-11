@@ -13981,7 +13981,9 @@ class DirectDepthwiseSpatialSpec:
     block_waves: int = 1
     wave_size: int = 64
     # Default-off register-reduction knob: pack 16-bit weight & input tap pairs
-    # onto arith.fdot2 (gfx950).
+    # onto arith.fdot2 (gfx950). Also emits sched_barrier(0) after every row
+    # flush so the scheduler keeps each row's fdot2 chain and flush store in
+    # order.
     dot2: bool = False
 
     @property
@@ -14315,6 +14317,8 @@ def build_direct_depthwise_spatial(
 
             new_accs[P_FLUSH_j] = zero_f32  # unconditional static reset
             if spec.dot2:
+                # dot2 only: fence each row flush (store + reset) so the next
+                # row's fdot2 chain is not scheduled across it.
                 b.sched_barrier(0)
 
         # The accumulators pass through an empty asm into the next iteration,

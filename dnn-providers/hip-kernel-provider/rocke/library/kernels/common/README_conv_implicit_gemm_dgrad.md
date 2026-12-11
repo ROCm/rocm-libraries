@@ -309,10 +309,10 @@ every other `kpg`, so the binary serves the same problems. Both loops visit the
 same k values in the same order: with `split_k == 1`, `dX` is bit-identical to
 the plain loop's.
 
-Rejected with `pipeline="wavelet"`, which has its own K loop. The field
-defaults `False`; the sweep driver and AOT job generator take the default value
-from `DgradConvSpec.default_uniform_k_decode(*, arch, wave_size, pipeline)` (on
-for gfx950 wave64 outside the wavelet pipeline).
+Rejected with `pipeline="wavelet"`, which has its own K loop. **Not a knob**:
+the field defaults `False`, and the sweep driver and the AOT job generator take
+the value from `DgradConvSpec.default_uniform_k_decode(*, arch, wave_size,
+pipeline)` (on for gfx950 wave64 outside the wavelet pipeline).
 
 ## Stride-1 record from kernargs
 
