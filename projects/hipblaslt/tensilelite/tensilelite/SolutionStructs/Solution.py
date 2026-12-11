@@ -1698,7 +1698,7 @@ class Solution(collections.abc.Mapping):
     isa = tuple(state["ISA"])
     isgfx950 = isa[:2] == (9, 5)
     isgfx1250 = isa[:2] == (12, 5)
-    state["UseSubtileImpl"] = state["UseSubtileImpl"] and (isgfx950 or isgfx1250)
+    state["UseSubtileImpl"] = state["UseSubtileImpl"] and isaInfoMap[isa].archCaps["SupportsSubtileImpl"]
 
     if isgfx950 and (state["ProblemType"]["MXBlockA"] or state["ProblemType"]["MXBlockB"]) and not state["UseSubtileImpl"]:
         reject(state, printRejectionReason, "gfx950 MX requires UseSubtileImpl")

@@ -696,6 +696,15 @@ inline std::map<std::string, int> initArchCaps(const IsaVersion& isaVersion)
     // MIInputPerThread derivation and its two validation asserts).
     rv["UsesNaviWmmaInputPerThread"]  = isaVersion >= IsaVersion{{10, 0, 0}} && isaVersion <= IsaVersion{{11, 5, 3}};
 
+    // The subtile implementation (its own main-loop scheduler, edge masking and storeD path, see
+    // Components/Subtile) is only implemented on gfx950 and gfx1250, so Solution.py forces
+    // UseSubtileImpl off (ignoring the user request) on every other arch. Minor-wide on each:
+    // (9,5) and (12,5). Mirrors the old (isa[:2] == (9,5)) or (isa[:2] == (12,5)) gate in
+    // SolutionStructs/Solution.py's assignProblemIndependentDerivedParameters. (The gfx950-MX and
+    // gfx1250-SwizzleTensor reject() guards nearby read the derived UseSubtileImpl, not the arch.)
+    rv["SupportsSubtileImpl"]         = (isaVersion[0] == 9 && isaVersion[1] == 5)
+                                      || (isaVersion[0] == 12 && isaVersion[1] == 5);
+
     // gfx950 has v_permlane16_swap_b32, so its wave64 MI16 paired dwordx4 stores can assemble
     // the eight rows with two in-place permlane16 swaps instead of ds_bpermute x4 + s_waitcnt +
     // v_permlane32_swap x2. Other archs lack the instruction (or the matching lane layout) and
