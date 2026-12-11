@@ -26,20 +26,22 @@ void add_device_grouped_conv3d_bwd_data_xdl_ndhwgk_gkzyxc_ndhwgc_bf16_optimized_
     // 1. Default
     add_device_operation_instances(
         instances,
-        device_grouped_conv_bwd_data_xdl_bf16_optimized_loads_instances<3,
-                                                                        NDHWGK,
-                                                                        GKZYXC,
-                                                                        Empty_Tuple,
-                                                                        NDHWGC,
-                                                                        ConvBwdDataDefault>{});
+        device_grouped_conv_bwd_data_xdl_optimized_loads_instances<3,
+                                                                   NDHWGK,
+                                                                   GKZYXC,
+                                                                   Empty_Tuple,
+                                                                   NDHWGC,
+                                                                   BF16,
+                                                                   ConvBwdDataDefault>{});
     // 2. Filter1x1Stride1Pad0
     add_device_operation_instances(instances,
-                                   device_grouped_conv_bwd_data_xdl_bf16_optimized_loads_instances<
+                                   device_grouped_conv_bwd_data_xdl_optimized_loads_instances<
                                        3,
                                        NDHWGK,
                                        GKZYXC,
                                        Empty_Tuple,
                                        NDHWGC,
+                                       BF16,
                                        ConvBwdDataFilter1x1Stride1Pad0>{});
 }
 
