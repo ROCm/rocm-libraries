@@ -74,6 +74,7 @@
 #include "stinkytofu/transforms/asm/SwInstructionPrefetchRelDynamicPass.hpp"
 #include "stinkytofu/transforms/asm/SwInstructionPrefetchRelStaticPass.hpp"
 #include "stinkytofu/transforms/asm/TDMLoadWaveSyncPass.hpp"
+#include "stinkytofu/transforms/asm/WmmaInPlaceAccumulationCheckPass.hpp"
 #include "stinkytofu/transforms/asm/dag/SchedulingKnobHeuristics.hpp"
 
 namespace stinkytofu {
@@ -84,6 +85,7 @@ namespace {
 // pipeline, which is correct -- the two steppings differ in instruction timing,
 // not in which passes should run.
 constexpr std::array<int, 3> GFX1250_ARCH{12, 5, 0};
+constexpr std::array<int, 3> GFX1251_ARCH{12, 5, 1};
 
 bool shouldInsertGirFrameWaits(const StinkyAsmModule& module, bool enableWaitCnt) {
     const auto& options = module.getModuleOptions();
@@ -220,6 +222,8 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
                 passFeatureConfig.dagFeatures.lockDsReadOrder = moduleOptions.LockDsReadOrder;
                 passFeatureConfig.dagFeatures.evenSpreadFillers = moduleOptions.EvenSpreadFillers;
                 passFeatureConfig.dagFeatures.dsSpread = moduleOptions.DsSpread;
+                passFeatureConfig.dagFeatures.dsCatchUpMode =
+                    static_cast<PassFeatureConfig::DsCatchUpMode>(moduleOptions.DsCatchUpMode);
                 passFeatureConfig.dagFeatures.dsCatchUpPace = moduleOptions.DsCatchUpPace;
                 passFeatureConfig.dagFeatures.dsBatchWmmas = moduleOptions.DsBatchWmmas;
                 passFeatureConfig.dagFeatures.dsReadCyclesPerLoad =
@@ -229,6 +233,7 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
                     moduleOptions.EnableESM2 ? moduleOptions.WaitAluHoldStrictCount : -1;
                 passFeatureConfig.dagFeatures.waitAluScoreboard = moduleOptions.EnableESM2;
                 passFeatureConfig.dagFeatures.prefetchLeadWmmas = moduleOptions.PrefetchLeadWmmas;
+                passFeatureConfig.dagFeatures.prefetchLeadCycles = moduleOptions.PrefetchLeadCycles;
                 passFeatureConfig.dagFeatures.prefetchLeadMinStageWmmas =
                     moduleOptions.PrefetchLeadMinStageWmmas;
                 passFeatureConfig.dagFeatures.warGateWmmas = moduleOptions.WarGateWmmas;
@@ -350,6 +355,11 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
     if (runScheduler) {
         mpm.addPass(createFunctionToModuleAdaptor(createInsertDelayAluPass(/*minWavesPerSimd=*/2)));
     }
+    // Diagnostic only: reports WMMA in-place accumulation violations on the final WMMA order.
+    constexpr bool kCheckInPlaceAccumulation = false;
+    if constexpr (kCheckInPlaceAccumulation) {
+        mpm.addPass(createFunctionToModuleAdaptor(createWmmaInPlaceAccumulationCheckPass()));
+    }
 
     {
         PassManager pm = makeEntryPM(module, debugStreams);
@@ -463,8 +473,18 @@ struct Gfx1250Registrar {
     }
 };
 static Gfx1250Registrar s_gfx1250Registrar;
+
+struct Gfx1251Registrar {
+    Gfx1251Registrar() {
+        BackendRegistry::setArchPipeline(
+            GFX1251_ARCH,
+            {buildGfx1250Pipeline, {"loopWithPrefetch", "noLoadLoopBody", "globalWriteEpilogue"}});
+    }
+};
+static Gfx1251Registrar s_gfx1251Registrar;
 }  // namespace
 
 void anchorGfx1250Backend() {}  // NOLINT(misc-use-internal-linkage)
+void anchorGfx1251Backend() {}  // NOLINT(misc-use-internal-linkage)
 
 }  // namespace stinkytofu

@@ -24,7 +24,6 @@
  *
  *******************************************************************************/
 #include "utility.hpp"
-#include <hipblaslt/hipblaslt-opt-in-features.h>
 #include <sys/types.h>
 #include <time.h>
 
@@ -132,6 +131,10 @@ const char* hipDataType_to_bench_string(hipDataType type)
         return "f32_c";
     case HIP_C_64F:
         return "f64_c";    
+    case HIP_C_16F:
+        return "f16_c";
+    case HIP_C_16BF:
+        return "bf16_c";
     case HIP_R_16F:
         return "f16_r";
     case HIP_R_16BF:
@@ -305,12 +308,10 @@ const char* rocblaslt_matmul_desc_attributes_to_string(rocblaslt_matmul_desc_att
         return "MATMUL_DESC_STREAMK_TILE_SCHEDULING_EXT";
     case ROCBLASLT_MATMUL_DESC_UNIFORM_SUMMATION_ORDER_EXT:
         return "MATMUL_DESC_UNIFORM_SUMMATION_ORDER_EXT";
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
     case ROCBLASLT_MATMUL_DESC_FUSED_EPILOGUE:
         return "MATMUL_DESC_FUSED_EPILOGUE";
     case ROCBLASLT_MATMUL_DESC_FUSED_PROLOGUE:
         return "MATMUL_DESC_FUSED_PROLOGUE";
-#endif
     case ROCBLASLT_MATMUL_DESC_EMULATION_DESCRIPTOR:
         return "MATMUL_DESC_EMULATION_DESC";
     case ROCBLASLT_MATMUL_DESC_MAX:

@@ -24,6 +24,8 @@
 #include "enum.hpp"
 #include "instruction/instruction.hpp"
 
+#include <stdexcept>
+
 namespace rocisa
 {
     using ParamVariant = std::variant<std::shared_ptr<rocisa::Container>, int, std::string>;
@@ -80,6 +82,12 @@ namespace rocisa
         bool                               neg;
         bool                               reuseA = false;
         bool                               reuseB = false;
+        // Negate only the accumulator input (dst = a*b - acc2), printed as neg_lo:[0,0,1]. The
+        // kernel writer sets this on the WMMA forms of complex kernels that split interleaved
+        // operands (v_wmma_f32_16x16x32_f16 / _bf16 and v_wmma_f32_16x16x4_f32). It is
+        // accepted only on a WMMA with an f16, bf16 or f32 accumulator and never together with
+        // neg; see checkNegate().
+        bool                               negAcc = false;
 
         MFMAInstruction(InstType                                  instType,
                         InstType                                  accType,
@@ -147,6 +155,7 @@ namespace rocisa
             , neg(other.neg)
             , reuseA(other.reuseA)
             , reuseB(other.reuseB)
+            , negAcc(other.negAcc)
         {
         }
 
@@ -245,8 +254,7 @@ namespace rocisa
 
         std::vector<InstructionInput> getParams() const override
         {
-            std::string negStr
-                = !neg ? "" : (capOrDefault(getAsmCaps(), "HasWMMA_V1") ? " neg_lo:[1,1,1]" : " neg_lo:[1,1]");
+            std::string negStr = negModifier();
             return {acc, a, b, acc2.has_value() ? acc2.value() : InstructionInput(acc2_imm), negStr};
         }
 
@@ -272,7 +280,8 @@ namespace rocisa
                                      + "x" + std::to_string(variant[2]);
             if(capOrDefault(getAsmCaps(), "HasMFMA_explictB") && !mfma1k)
             {
-                std::string strB = variant[3] > 1 ? std::to_string(variant[3]) + "b_" : "";
+                int const   blocks = variant.size() > 3 ? variant[3] : 1;
+                std::string strB   = blocks > 1 ? std::to_string(blocks) + "b_" : "";
                 return "v_mfma_" + typeConvert(accType) + "_" + variantStr + "_" + strB
                        + typeConvert(instType);
             }
@@ -295,8 +304,7 @@ namespace rocisa
         std::string getArgStr() const
         {
             size_t      f4_t = capOrDefault(getAsmCaps(), "HasWMMA_V3") ? 32 : 0;
-            std::string negStr
-                = !neg ? "" : (capOrDefault(getAsmCaps(), "HasWMMA_V1") ? " neg_lo:[1,1,1]" : " neg_lo:[1,1]");
+            std::string negStr          = negModifier();
             std::string inputPermuteStr = "";
             std::string scaleStr        = "";
             // Only f8f6f4 opcodes use CBSZ/BLGP to select operand formats.
@@ -524,7 +532,11 @@ namespace rocisa
                 reuseStr += " matrix_b_reuse";
             return acc->toString() + ", " + a->toString() + ", " + b->toString() + ", "
                    + (!acc2.has_value() ? std::to_string(acc2_imm) : InstructionInputToString(acc2.value()))
-                   + scaleStr + negStr + inputPermuteStr + reuseStr;
+                   + scaleStr + (negAcc ? std::string() : negStr) + inputPermuteStr
+                   + reuseStr
+                   // The assembler accepts neg_lo only after the matrix reuse hints. The accumulator
+                   // negate is printed there; the operand negate keeps its position ahead of the hints.
+                   + (negAcc ? negStr : std::string());
         }
 
         std::string toString() const override
@@ -540,8 +552,39 @@ namespace rocisa
         {
             auto dataType = instTypeToDataType(instType);
             auto [issueLatency, miLatency]
-                = getMFMAIssueLatency<false>(dataType, variant[0], variant[3]);
+                = getMFMAIssueLatency<false>(dataType, variant[0], variant.size() > 3 ? variant[3] : 1);
             return issueLatency;
+        }
+
+        // Throw on a negAcc request that is not printed. negAcc prints neg_lo:[0,0,1], which the
+        // gfx1250 / gfx1251 assembler accepts on the WMMA forms with an f16, bf16 or f32
+        // accumulator; on those forms it rejects the operand bits, so negAcc and neg are not
+        // combined. MFMA targets (HasMFMA) and other accumulator types are refused. On gfx1250 /
+        // gfx1251 StinkyTofu's ToStinkyAsmPass applies the same rule (mfmaNegAccError); it also
+        // refuses every target older than gfx12, which this check does not.
+        void checkNegate() const
+        {
+            if(!negAcc)
+                return;
+            if(neg)
+                throw std::runtime_error("MFMA: negAcc cannot be combined with neg");
+            const bool floatAcc = accType == InstType::INST_F16 || accType == InstType::INST_BF16
+                                  || accType == InstType::INST_F32;
+            if(capOrDefault(getAsmCaps(), "HasMFMA") || !floatAcc)
+                throw std::runtime_error(
+                    "MFMA: negAcc needs a WMMA with an f16, bf16 or f32 accumulator");
+        }
+
+    private:
+        // Text of the neg_lo modifier, or empty. Throws on a negAcc request checkNegate() refuses.
+        std::string negModifier() const
+        {
+            checkNegate();
+            if(negAcc)
+                return " neg_lo:[0,0,1]";
+            if(!neg)
+                return "";
+            return capOrDefault(getAsmCaps(), "HasWMMA_V1") ? " neg_lo:[1,1,1]" : " neg_lo:[1,1]";
         }
     };
 
@@ -948,6 +991,11 @@ namespace rocisa
                 reuseStr += " matrix_a_reuse";
             if(reuseB)
                 reuseStr += " matrix_b_reuse";
+            // The scale operands are part of the MX instruction's syntax on every target;
+            // without them the text is not valid assembly.
+            if(!mxsa || !mxsb)
+                throw std::runtime_error(
+                    "MXMFMAInstruction needs both scale registers (mxsa and mxsb) to be printed");
             // MX scale-select (gfx1250): pick the partner scale slot from a single wave-split
             // ds_load. 0 is the default and emitted implicitly (no modifier).
             std::string scaleSelStr = "";
@@ -957,8 +1005,8 @@ namespace rocisa
                 scaleSelStr += " matrix_b_scale:" + std::to_string(mxScaleBSel);
             if(capOrDefault(getAsmCaps(), "HasMFMA"))
             {
-                std::string mxsaStr = mxsa ? mxsa->toString() : "";
-                std::string mxsbStr = mxsb ? mxsb->toString() : "";
+                std::string mxsaStr = mxsa->toString();
+                std::string mxsbStr = mxsb->toString();
                 // op_sel/op_sel_hi must appear before cbsz/blgp for the assembler
                 std::string result  = acc->toString() + ", " + a->toString() + ", " + b->toString() + ", "
                                     + (acc2==nullptr ? std::to_string(acc2_imm) : acc2->toString()) + ", "
@@ -1136,7 +1184,7 @@ namespace rocisa
         {
             auto dataType = instTypeToDataType(instType);
             auto [issueLatency, miLatency]
-                = getMFMAIssueLatency<true>(dataType, variant[0], variant[3]);
+                = getMFMAIssueLatency<true>(dataType, variant[0], variant.size() > 3 ? variant[3] : 1);
             return issueLatency;
         }
     };

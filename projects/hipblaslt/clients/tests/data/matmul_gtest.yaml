@@ -41,6 +41,17 @@ Definitions:
     - { transA: N, transB: C }
     - { transA: C, transB: C }
 
+  - &complex_lowp_transA_transB_range
+    - { transA: N, transB: N }
+    - { transA: N, transB: T }
+    - { transA: N, transB: C }
+    - { transA: T, transB: N }
+    - { transA: T, transB: T }
+    - { transA: T, transB: C }
+    - { transA: C, transB: N }
+    - { transA: C, transB: T }
+    - { transA: C, transB: C }
+
   - &complex_transA_transB_range_small
     - { transA: T, transB: C }
     - { transA: C, transB: N }
@@ -140,6 +151,218 @@ Tests:
   beta: [0, 2]
   batch_mode: [0, 1]
   batch_count: 1
+
+# The same shapes with the bias epilogue. A bias of D's type reaches the vLLM
+# wvSplitK kernels' bias epilogue on gfx950; an f32 bias, an activation or a
+# scale-alpha vector must fall through to other kernels. The bias tests add
+# shapes that reach every kernel with a bias epilogue, for each type, and the
+# chunked staging past the LDS stage with a bias (3 x 28672, and 5 x 16400 with
+# the last YTILE = 3 row tile partial for FP16). Alpha 2 checks that the bias is
+# added after alpha and unscaled; unit_check compares bitwise with the CPU
+# reference, so alpha has to keep alpha * dot exact.
+- name: matmul_skinny_bf16_tn_bias
+  category: pre_checkin
+  function:
+    matmul: *hpa_bf16_precision
+  transA: T
+  transB: N
+  matrix_size: &skinny_tn_bias_sizes
+    - { M: 1024, N: 1, K: 1024, lda: 1024, ldb: 1024, ldc: 1024, ldd: 1024 }
+    - { M: 1024, N: 2, K: 1024, lda: 1032, ldb: 1040, ldc: 1048, ldd: 1056 }
+    - { M: 1024, N: 3, K: 1024, lda: 1024, ldb: 1032, ldc: 1024, ldd: 1024 }
+    - { M: 1024, N: 4, K: 1024, lda: 1024, ldb: 1024, ldc: 1024, ldd: 1024 }
+    - { M: 1024, N: 5, K: 1024, lda: 1024, ldb: 1028, ldc: 1024, ldd: 1032 }
+    - { M: 8192, N: 1, K: 1024, lda: 1024, ldb: 1024, ldc: 8192, ldd: 8192 }
+    - { M: 12290, N: 4, K: 10248, lda: 10248, ldb: 10248, ldc: 12290, ldd: 12290 }
+    - { M: 1024, N: 3, K: 28672, lda: 28672, ldb: 28680, ldc: 1024, ldd: 1024 }
+    - { M: 1031, N: 2, K: 4104, lda: 4104, ldb: 4104, ldc: 1031, ldd: 1031 }
+    - { M: 2048, N: 3, K: 1032, lda: 1032, ldb: 1032, ldc: 2048, ldd: 2048 }
+    - { M: 1031, N: 4, K: 2056, lda: 2056, ldb: 2056, ldc: 1031, ldd: 1031 }
+    - { M: 1031, N: 5, K: 8200, lda: 8200, ldb: 8200, ldc: 1031, ldd: 1031 }
+    - { M: 2048, N: 3, K: 28672, lda: 28672, ldb: 28680, ldc: 2048, ldd: 2048 }
+    - { M: 4097, N: 5, K: 16400, lda: 16400, ldb: 16400, ldc: 4097, ldd: 4097 }
+  alpha: [1, 2]
+  beta: [0, 2]
+  batch_mode: [0, 1]
+  batch_count: 1
+  bias_vector: 1
+  bias_type: [bf16_r, f32_r]
+
+- name: matmul_skinny_bf16_tn_bias_epilogue
+  category: pre_checkin
+  function:
+    matmul: *hpa_bf16_precision
+  transA: T
+  transB: N
+  matrix_size: *skinny_tn_sizes
+  alpha: 1
+  beta: 0
+  batch_count: 1
+  bias_vector: 1
+  bias_type: bf16_r
+  activation_type: [none, gelu]
+  scaleAlpha_vector: [0, 1]
+  unit_check: 0
+  norm_check: 1
+
+- name: matmul_skinny_f16_tn_bias
+  category: pre_checkin
+  function:
+    matmul: *hpa_half_precision
+  transA: T
+  transB: N
+  matrix_size: *skinny_tn_bias_sizes
+  alpha: [1, 2]
+  beta: [0, 2]
+  batch_mode: [0, 1]
+  batch_count: 1
+  bias_vector: 1
+  bias_type: [f16_r, f32_r]
+
+- name: matmul_skinny_f16_tn_bias_epilogue
+  category: pre_checkin
+  function:
+    matmul: *hpa_half_precision
+  transA: T
+  transB: N
+  matrix_size: *skinny_tn_sizes
+  alpha: 1
+  beta: 0
+  batch_count: 1
+  bias_vector: 1
+  bias_type: f16_r
+  activation_type: [none, gelu]
+  scaleAlpha_vector: [0, 1]
+  unit_check: 0
+  norm_check: 1
+
+# Skinny FP8 TN GEMMs with scalar A and B scales that library logic routes to the
+# vLLM wvSplitKQ custom kernels on gfx950: padded leading dimensions they must honor
+# (ldb 2052 and 2056 also keep the tokens off 16-byte boundaries), m not a multiple
+# of the wave tile, K not a multiple of the 1024 bytes a wave loads per step with
+# weight rows off any boundary (lda 1043), a scale on only A or only B, n = 5, and
+# general-batched (pointer-array) problems they cannot run, which must fall back to
+# other kernels. The logic leaves n * K past the LDS stage (4 x 41984; 4 x 41008 with
+# lda 41011) to Tensile kernels; the TensileLite tests custom_vllm_wvsplitkq_f8_*
+# run the wvSplitKQ kernels there.
+- name: matmul_skinny_f8_tn_dst_bf16
+  category: pre_checkin
+  function:
+    matmul: *f8_precision_dst_bf16
+  transA: T
+  transB: N
+  matrix_size: &skinny_f8_tn_sizes
+    - { M: 1024, N: 1, K: 1024, lda: 1024, ldb: 1024, ldc: 1024, ldd: 1024 }
+    - { M: 1024, N: 2, K: 1024, lda: 1040, ldb: 1056, ldc: 1048, ldd: 1056 }
+    - { M: 1027, N: 3, K: 2048, lda: 2048, ldb: 2056, ldc: 1027, ldd: 1032 }
+    - { M: 1024, N: 4, K: 2048, lda: 2064, ldb: 2052, ldc: 1024, ldd: 1024 }
+    - { M: 1024, N: 5, K: 1024, lda: 1024, ldb: 1024, ldc: 1024, ldd: 1024 }
+    - { M: 8192, N: 1, K: 4096, lda: 4096, ldb: 4096, ldc: 8192, ldd: 8192 }
+    - { M: 1031, N: 4, K: 41984, lda: 41984, ldb: 41984, ldc: 1031, ldd: 1031 }
+    - { M: 1027, N: 2, K: 1040, lda: 1043, ldb: 1040, ldc: 1027, ldd: 1027 }
+    - { M: 1031, N: 4, K: 41008, lda: 41011, ldb: 41008, ldc: 1031, ldd: 1031 }
+  alpha: 1
+  beta: [0, 2]
+  scaleA: [0, 1]
+  scaleB: [0, 1]
+  batch_mode: [0, 1]
+  batch_count: 1
+  gpu_arch: '950'
+
+- name: matmul_skinny_f8_tn_dst_f16
+  category: pre_checkin
+  function:
+    matmul: *f8_precision_dst_fp16
+  transA: T
+  transB: N
+  matrix_size: *skinny_f8_tn_sizes
+  alpha: 1
+  beta: [0, 2]
+  scaleA: [0, 1]
+  scaleB: [0, 1]
+  batch_mode: [0, 1]
+  batch_count: 1
+  gpu_arch: '950'
+
+# The same FP8 shapes with the bias epilogue. A bias of D's type reaches the vLLM
+# wvSplitKQ kernels' bias epilogue on gfx950; an f32 bias, an activation or a
+# scale-alpha vector must fall through to other kernels.
+- name: matmul_skinny_f8_tn_dst_bf16_bias
+  category: pre_checkin
+  function:
+    matmul: *f8_precision_dst_bf16
+  transA: T
+  transB: N
+  matrix_size: *skinny_f8_tn_sizes
+  alpha: 1
+  beta: [0, 2]
+  scaleA: 1
+  scaleB: 1
+  batch_mode: [0, 1]
+  batch_count: 1
+  bias_vector: 1
+  bias_type: [bf16_r, f32_r]
+  gpu_arch: '950'
+
+- name: matmul_skinny_f8_tn_dst_bf16_bias_epilogue
+  category: pre_checkin
+  function:
+    matmul: *f8_precision_dst_bf16
+  transA: T
+  transB: N
+  matrix_size: *skinny_f8_tn_sizes
+  alpha: 1
+  beta: 0
+  scaleA: 1
+  scaleB: 1
+  batch_count: 1
+  bias_vector: 1
+  bias_type: bf16_r
+  activation_type: [none, gelu]
+  scaleAlpha_vector: [0, 1]
+  unit_check: 0
+  norm_check: 1
+  gpu_arch: '950'
+
+- name: matmul_skinny_f8_tn_dst_f16_bias
+  category: pre_checkin
+  function:
+    matmul: *f8_precision_dst_fp16
+  transA: T
+  transB: N
+  matrix_size: *skinny_f8_tn_sizes
+  alpha: 1
+  beta: [0, 2]
+  scaleA: 1
+  scaleB: 1
+  batch_mode: [0, 1]
+  batch_count: 1
+  bias_vector: 1
+  bias_type: [f16_r, f32_r]
+  gpu_arch: '950'
+
+- name: matmul_skinny_f8_tn_dst_f16_bias_epilogue
+  category: pre_checkin
+  function:
+    matmul: *f8_precision_dst_fp16
+  transA: T
+  transB: N
+  matrix_size: *skinny_f8_tn_sizes
+  alpha: 1
+  beta: 0
+  scaleA: 1
+  scaleB: 1
+  batch_count: 1
+  bias_vector: 1
+  bias_type: f16_r
+  activation_type: [none, gelu]
+  scaleAlpha_vector: [0, 1]
+  # rand_int data with a scale-alpha vector of up to 10 and A and B scales of up to 1
+  # overflow FP16 at K = 41984 and 41008, and the norm check fails on overflowed entries.
+  initialization: hpl
+  unit_check: 0
+  norm_check: 1
+  gpu_arch: '950'
 
 # Skinny MXFP8 TN GEMMs (f8 E4M3 A/B, E8M0 32-block pre-swizzled scales, bf16 D, f32 compute,
 # gfx950, batch 1). Only the Equality ExactLogic shard selects the five skinny kernels, by
@@ -412,8 +635,10 @@ Tests:
 - {name: alpha_beta_zero_NaN, category: pre_checkin, precision: *real_precisions,
    function: matmul, transA: N, transB: N, M: 256, N: 128, K:  64, alpha: [ .NaN, 2 ], beta: [ .NaN, 2 ] }
 
-# Special floating-point inputs on 64x64, FP types only. The inf, neg_inf and nan cases exercise
-# check_special_value_consistency(): CPU and GPU must agree on the IEEE class (no Inf->NaN).
+# Special floating-point inputs on 64x64, FP types only. The inf, neg_inf, inf_neg_inf and nan
+# cases exercise check_special_value_consistency(): CPU and GPU must agree on the IEEE class (no
+# Inf->NaN). inf_neg_inf (A = +Inf, B = -Inf) catches a kernel that sums the operand signs instead
+# of multiplying them (ROCM-35432), which A = B fills cannot.
 # The zero and neg_zero cases are ordinary initialization coverage that flows through the normal
 # unit check; the consistency check does not inspect the sign of zero.
 - name: matmul_special_fp_64x64
@@ -426,7 +651,7 @@ Tests:
   transB: N
   alpha: 1.0
   beta: 0.0
-  initialization: [ zero, neg_zero, inf, neg_inf, nan ]
+  initialization: [ zero, neg_zero, inf, neg_inf, nan, inf_neg_inf ]
 
 # ROCM-1545: hipblasLtMatmul with INF inputs and computeType HIPBLAS_COMPUTE_32F_FAST_TF32
 # returns NaN on gfx950 (MI355). This test expects correct behavior (no NaN in output).
@@ -719,6 +944,71 @@ Tests:
   batch_mode: [0, 1]
   gpu_arch: '9(42|50)|1250'
 
+
+# Complex fp16/bf16 (gfx1251): 4 type tuples, all 9 N/T/C pairs, complex alpha/beta;
+# then strided batch with a long K; both also with padded leading dimensions.
+- name: matmul_complex_lowp
+  category: quick
+  function:
+    - matmul: *complex_lowp_precisions
+  matrix_size:
+    - { M: 17, N: 19, K: 33 }
+    - { M: 33, N: 21, K: 47, lda: 64, ldb: 64, ldc: 40, ldd: 48 }
+  transA_transB: *complex_lowp_transA_transB_range
+  alpha_beta: *complex_alpha_beta_range
+  gpu_arch: '1251'
+
+- name: matmul_batch_complex_lowp
+  category: quick
+  function:
+    - matmul: *complex_lowp_precisions
+  matrix_size:
+    - { M: 64, N: 48, K: 1027 }
+    - { M: 33, N: 21, K: 47, lda: 64, ldb: 64, ldc: 40, ldd: 48 }
+  transA_transB: *complex_transA_transB_range_small
+  alpha_beta: *complex_alpha_beta_range_small
+  batch_count: 2
+  gpu_arch: '1251'
+
+# Complex fp16/bf16 f32-accumulation probe (fp16_accumulator_probe): the running sum exceeds fp16
+# range (CH) or bf16 precision (CBF), then cancels to an exact 0. NN only; even K >= 1024 (the bf16
+# loss must survive K chunks of up to 128).
+- name: matmul_complex_lowp_fp16_accumulator_probe
+  category: quick
+  function:
+    - matmul: *complex_lowp_precisions
+  matrix_size:
+    - { M: 16, N: 16, K: 1024 }
+    - { M: 128, N: 128, K: 1024 }
+    - { M: 64, N: 48, K: 2048 }
+  transA: N
+  transB: N
+  alpha: 1.0
+  beta: 0.0
+  initialization: fp16_accumulator_probe
+  unit_check: 1
+  gpu_arch: '1251'
+
+# Complex fp16/bf16 at the same sizes as matmul_medium_complex / matmul_batch_medium_complex
+# (strided batch only).
+- name: matmul_medium_complex_lowp
+  category: pre_checkin
+  function:
+    - matmul: *complex_lowp_precisions
+  matrix_size: *medium_matrix_size_range
+  transA_transB: *complex_lowp_transA_transB_range
+  alpha_beta: *complex_alpha_beta_range
+  gpu_arch: '1251'
+
+- name: matmul_batch_medium_complex_lowp
+  category: pre_checkin
+  function:
+    - matmul: *complex_lowp_precisions
+  matrix_size: *medium_matrix_size_range
+  transA_transB: *complex_lowp_transA_transB_range
+  alpha_beta: *complex_alpha_beta_range
+  batch_count: 10
+  gpu_arch: '1251'
 
 - name: matmul_medium_HMM
   category: HMM
@@ -1104,7 +1394,7 @@ Tests:
   #bias_vector: [0, 1]
   bias_type: bf16_r
   unit_check: 1
-  gpu_arch: '(950|1250)'
+  gpu_arch: '(950|125[01])'
 
 - name: matmul_f8_bf8_dst_bf16
   category: pre_checkin
@@ -1121,7 +1411,7 @@ Tests:
   #bias_vector: [0, 1]
   bias_type: bf16_r
   unit_check: 1
-  gpu_arch: '(950|1250)'
+  gpu_arch: '(950|125[01])'
 
 - name: matmul_f8_dst_bf16
   category: pre_checkin
@@ -1138,7 +1428,7 @@ Tests:
   bias_vector: [0, 1]
   bias_type: [f32_r, bf16_r]
   unit_check: 1
-  gpu_arch: '(950|1250)'
+  gpu_arch: '(950|125[01])'
 
 - name: matmul_f8_bf8_dst_f16
   category: pre_checkin
@@ -1155,7 +1445,7 @@ Tests:
   #bias_vector: [0, 1]
   bias_type: bf16_r
   unit_check: 1
-  gpu_arch: '(950|1250)'
+  gpu_arch: '(950|125[01])'
 
 - name: matmul_bf16_fp32dst
   category: quick
@@ -1168,7 +1458,7 @@ Tests:
     - { M:  512, N:  512, K:  512 }
     - { M:  960, N: 1024, K: 1024 }
     - { M: 1024, N: 1024, K: 1024 }
-  gpu_arch: '(90a|942|1250)'
+  gpu_arch: '90a|942|125[01]'
 
 - name: matmul_bf16_fp32dst_edge
   category: quick
@@ -1181,7 +1471,7 @@ Tests:
     - { M:  1, N:  1, K:  1 }
     - { M:  127, N:  127, K:  127 }
     - { M:  128, N:  128, K:  128 }
-  gpu_arch: '1250'
+  gpu_arch: '125[01]'
 
 - name: matmul_small2
   category: pre_checkin
@@ -1822,7 +2112,7 @@ Tests:
   bias_type: bf16_r
   unit_check: 0
   norm_check: 1
-  gpu_arch: ['^117[01]', '^12(0[01]|50)']
+  gpu_arch: ['^117[01]', '^12[05][01]']
 
 - name: matmul_f8_bf8_dst_fp16_gfx117x_gfx12
   category: pre_checkin
@@ -1839,7 +2129,7 @@ Tests:
   bias_vector: [0, 1]
   bias_type: f16_r
   unit_check: 1
-  gpu_arch: ['^117[01]', '^12(0[01]|50)']
+  gpu_arch: ['^117[01]', '^12[05][01]']
 
 - name: matmul_f8_bf8_dst_bf16_gfx117x_gfx12
   category: pre_checkin
@@ -1856,7 +2146,7 @@ Tests:
   bias_vector: [0, 1]
   bias_type: bf16_r
   unit_check: 1
-  gpu_arch: ['^117[01]', '^12(0[01]|50)']
+  gpu_arch: ['^117[01]', '^12[05][01]']
 
 #scale ab vector//no solution
 #  scaleA: [2]
@@ -1879,7 +2169,7 @@ Tests:
   bias_vector: [0, 1]
   bias_type: f16_r
   unit_check: 1
-  gpu_arch: ['^117[01]', '^12(0[01]|50)']
+  gpu_arch: ['^117[01]', '^12[05][01]']
 
 - name: matmul_real_1b_dst_f8_SCDNotInt_gfx117x_gfx12
   category: pre_checkin
@@ -1898,7 +2188,7 @@ Tests:
   bias_vector: [0, 1]
   bias_type: f16_r
   unit_check: 1
-  gpu_arch: ['^117[01]', '^12(0[01]|50)']
+  gpu_arch: ['^117[01]', '^12[05][01]']
 
 - name: matmul_one_real_precisions_1b_gfx117x_gfx12
   category: quick
@@ -1908,7 +2198,7 @@ Tests:
   transA_transB: *transA_transB_range
   alpha: [ 0.0, 1.0 ]
   beta: [ 0.0, 2.0 ]
-  gpu_arch: ['^117[01]', '^12(0[01]|50)']
+  gpu_arch: ['^117[01]', '^12[05][01]']
 
 - name: matmul_one_integer_precisions_i8_gfx117x_gfx12
   category: quick
@@ -2575,7 +2865,7 @@ Tests:
   bias_type: f32_r
   unit_check: 0
   norm_check: 1
-  gpu_arch: '1250'
+  gpu_arch: '125[01]'
 
 - name: matmul_drelu_bf16
   category: pre_checkin
@@ -2592,7 +2882,7 @@ Tests:
   activation_type: relu
   unit_check: 0
   norm_check: 1
-  gpu_arch: '1250'
+  gpu_arch: '125[01]'
 
 - name: matmul_dgelu_bf16
   category: pre_checkin
@@ -2609,7 +2899,7 @@ Tests:
   activation_type: gelu
   unit_check: 0
   norm_check: 1
-  gpu_arch: '1250'
+  gpu_arch: '125[01]'
 
 - name: matmul_drelu_bias_fp16
   category: pre_checkin
@@ -2647,7 +2937,7 @@ Tests:
   bias_type: f32_r
   unit_check: 0
   norm_check: 1
-  gpu_arch: '1250'
+  gpu_arch: '125[01]'
 
 - name: matmul_bgradb_f8_bf8_fnuz_dst_fp32
   category: pre_checkin
@@ -2700,7 +2990,7 @@ Tests:
   bias_type: f32_r
   bias_source: a
   unit_check: 1
-  gpu_arch: '1250'
+  gpu_arch: '125[01]'
 
 - name: matmul_bias_gelu_aux_fp32
   category: pre_checkin
@@ -2869,7 +3159,7 @@ Tests:
   bias_type: [bf16_r, f32_r]
   bias_source: b
   unit_check: 1
-  gpu_arch: '1250'
+  gpu_arch: '125[01]'
 
 - name: matmul_bgradb_f16
   category: pre_checkin
@@ -2950,7 +3240,7 @@ Tests:
   alpha: 1
   beta: [ 0.0, 2.0 ]
   unit_check: 1
-  gpu_arch: '(9(42|50)|1250)'
+  gpu_arch: '942|950|125[01]'
 
 - name: matmul_gemm_f32_fast_bf16
   category: pre_checkin
@@ -2978,7 +3268,7 @@ Tests:
   alpha: [1.0, 2.0]
   beta: [ 0.0, 2.0 ]
   unit_check: 1
-  gpu_arch: '1250'
+  gpu_arch: '125[01]'
 
 # maf1_0 (MAF1.0): A = sin(idx), B and C = cos(idx), idx = i + j*rows + b*rows*cols of the stored
 # matrix, rounded once from double. The trig sums are not exact, so validate with norm_check.
@@ -3732,7 +4022,7 @@ Tests:
   alpha: 1
   beta: 2.0
   unit_check: 1
-  gpu_arch: '1250'
+  gpu_arch: '125[01]'
 
 - name: matmul_extapi_algo_method_tuning_wgm
   category: pre_checkin
@@ -4672,6 +4962,57 @@ Tests:
   # shape on gfx1250-strict (hardware run on PR #13504).
   gpu_arch: '1201'
 
+# The gfx942/gfx950 tail-loop global read (tailLoopOptA/B) keeps its wide
+# loads, whose range check zeroes any dword that crosses the end of A or B, and re-reads
+# byte by byte the load tiles in which some lane's load crosses that end. It located the
+# end as rows * (K % DepthU), the size of a packed tile, so with 8-bit inputs, K = 1 and
+# a K-contiguous operand with ld = 2 it skipped the tile holding row M-2 (column N-2 for
+# B) whenever M = 1 (mod 8), and that row of D came back zero with a success status.
+# Every supported solution runs: 15 of the 16 heuristic picks for these shapes had it.
+# sparse_k keeps every element of A nonzero at K = 1, so a zeroed row of D always differs.
+# The ldb = 2 shapes use N = 33 and 41 because B's integer_exact value in column N-2 is 0
+# for N = 9, 17 and 25, which would hide a zeroed column.
+# Runtime on gfx942: 8 cases, about 17 s.
+- name: matmul_tail_reload_padded_ld_k1_1byte
+  category: pre_checkin
+  function:
+    matmul:
+      - *f8_fnuz_precision_dst_fp16
+      - *i8_precision_dst_i32
+  matrix_size: &tail_reload_padded_ld_k1_sizes
+    - { M: 17, N: 16, K: 1, lda: 2, ldb: 1, ldc: 17, ldd: 17 }
+    - { M: 41, N: 16, K: 1, lda: 2, ldb: 1, ldc: 41, ldd: 41 }
+    - { M: 16, N: 33, K: 1, lda: 1, ldb: 2, ldc: 16, ldd: 16 }
+    - { M: 16, N: 41, K: 1, lda: 1, ldb: 2, ldc: 16, ldd: 16 }
+  transA: T
+  transB: N
+  alpha: 1
+  beta: 0
+  algo_method: [1]
+  requested_solution_num: -1
+  initialization: integer_exact
+  integer_exact_pattern: sparse_k
+  unit_check: 1
+  gpu_arch: '942'
+
+- name: matmul_tail_reload_padded_ld_k1_1byte_ocp
+  category: pre_checkin
+  function:
+    matmul:
+      - *f8_precision_dst_fp16
+      - *i8_precision_dst_i32
+  matrix_size: *tail_reload_padded_ld_k1_sizes
+  transA: T
+  transB: N
+  alpha: 1
+  beta: 0
+  algo_method: [1]
+  requested_solution_num: -1
+  initialization: integer_exact
+  integer_exact_pattern: sparse_k
+  unit_check: 1
+  gpu_arch: '950'
+
 ###############################################################################
 # Checks of the outputs across solutions (ROCM-32357, ROCM-33792).
 #
@@ -5322,6 +5663,28 @@ Tests:
   algo_method: [1]
   requested_solution_num: -1
   fast_check_repeat: 3
+  initialization: integer_exact
+  unit_check: 0
+  fast_check: 1
+  gpu_arch: '950|1250'
+
+# Every PR: every supported xf32 solution on one small problem, in every layout. Heuristic cases
+# reach only a few kernels per shape, and the TF32 pack code differs from kernel to kernel: on
+# gfx1250's temp-register path, the first bf16 pack of each group of 8 writes the register its
+# first input came from. A pack-code change can then break some kernels and pass every heuristic
+# case (ROCM-35883). The nightly case above covers NN only, at a larger shape.
+# Runtime under the rocJitsu gfx1250 emulator: 4 cases, about 205 s.
+- name: matmul_fast_check_every_solution_xf32_small
+  category: pre_checkin
+  function:
+    matmul: *xf32_precision
+  matrix_size:
+    - { M: 64, N: 64, K: 64 }
+  transA_transB: *transA_transB_range
+  alpha: 2.0
+  beta: -2.0
+  algo_method: [1]
+  requested_solution_num: -1
   initialization: integer_exact
   unit_check: 0
   fast_check: 1
@@ -7164,5 +7527,277 @@ Tests:
   allow_no_solution: 1
   require_solution_chip_ids: [0x75a0, 0x75a3]
   gpu_arch: '950'
+
+# Skinny TN GEMMs that library logic routes to the gfx1201 vLLM wvSplitK custom
+# kernels (n = 1 to 5) on devices that report 32 CUs: a shape inside a row of
+# each kernel, padded leading dimensions they must honor (ldb K + 4 also keeps
+# the tokens off 16-byte boundaries, lda K + 9 the weights off any), m not a
+# multiple of the wave tile (1537, 3073 and 12289 with YTILE = 2, 12290 with
+# YTILE = 4), n * K past the 32K-element LDS stage (4 x 10248, 5 x 10248), and
+# problems that must fall back to other kernels: K % 8 != 0, n = 6, K below the
+# rows' 512, and general-batched (pointer-array) problems.
+- name: matmul_skinny_gfx1201_bf16_tn
+  category: pre_checkin
+  function:
+    matmul: *hpa_bf16_precision
+  transA: T
+  transB: N
+  matrix_size: &skinny_gfx1201_tn_sizes
+    - { M: 9, N: 1, K: 512, lda: 512, ldb: 512, ldc: 9, ldd: 9 }
+    - { M: 9, N: 2, K: 512, lda: 521, ldb: 516, ldc: 12, ldd: 16 }
+    - { M: 9, N: 3, K: 512, lda: 512, ldb: 512, ldc: 9, ldd: 9 }
+    - { M: 9, N: 4, K: 512, lda: 521, ldb: 516, ldc: 12, ldd: 16 }
+    - { M: 9, N: 5, K: 512, lda: 512, ldb: 512, ldc: 9, ldd: 9 }
+    - { M: 129, N: 1, K: 512, lda: 521, ldb: 516, ldc: 132, ldd: 136 }
+    - { M: 4097, N: 1, K: 4096, lda: 4105, ldb: 4100, ldc: 4097, ldd: 4104 }
+    - { M: 3073, N: 2, K: 512, lda: 512, ldb: 512, ldc: 3073, ldd: 3073 }
+    - { M: 3073, N: 5, K: 1288, lda: 1297, ldb: 1292, ldc: 3076, ldd: 3080 }
+    - { M: 1537, N: 1, K: 10248, lda: 10257, ldb: 10252, ldc: 1540, ldd: 1544 }
+    - { M: 1537, N: 4, K: 10248, lda: 10248, ldb: 10248, ldc: 1537, ldd: 1537 }
+    - { M: 513, N: 5, K: 10248, lda: 10257, ldb: 10252, ldc: 516, ldd: 520 }
+    - { M: 12289, N: 4, K: 512, lda: 521, ldb: 516, ldc: 12292, ldd: 12296 }
+    - { M: 12290, N: 3, K: 512, lda: 512, ldb: 512, ldc: 12290, ldd: 12290 }
+    - { M: 1024, N: 2, K: 1004, lda: 1004, ldb: 1004, ldc: 1024, ldd: 1024 }
+    - { M: 1024, N: 6, K: 1024, lda: 1024, ldb: 1024, ldc: 1024, ldd: 1024 }
+    - { M: 1024, N: 1, K: 256, lda: 256, ldb: 256, ldc: 1024, ldd: 1024 }
+  alpha: 1
+  beta: [0, 2]
+  batch_mode: [0, 1]
+  batch_count: 1
+  gpu_arch: '1201'
+
+- name: matmul_skinny_gfx1201_f16_tn
+  category: pre_checkin
+  function:
+    matmul: *hpa_half_precision
+  transA: T
+  transB: N
+  matrix_size: *skinny_gfx1201_tn_sizes
+  alpha: 1
+  beta: [0, 2]
+  batch_mode: [0, 1]
+  batch_count: 1
+  gpu_arch: '1201'
+
+# The same shapes with the bias epilogue. A bias of D's type reaches the gfx1201
+# kernels' bias epilogue; an f32 bias, an activation or a scale-alpha vector must
+# fall through to other kernels.
+- name: matmul_skinny_gfx1201_bf16_tn_bias
+  category: pre_checkin
+  function:
+    matmul: *hpa_bf16_precision
+  transA: T
+  transB: N
+  matrix_size: *skinny_gfx1201_tn_sizes
+  alpha: 1
+  beta: [0, 2]
+  batch_mode: [0, 1]
+  batch_count: 1
+  bias_vector: 1
+  bias_type: [bf16_r, f32_r]
+  gpu_arch: '1201'
+
+- name: matmul_skinny_gfx1201_bf16_tn_bias_epilogue
+  category: pre_checkin
+  function:
+    matmul: *hpa_bf16_precision
+  transA: T
+  transB: N
+  matrix_size: *skinny_gfx1201_tn_sizes
+  alpha: 1
+  beta: 0
+  batch_count: 1
+  bias_vector: 1
+  bias_type: bf16_r
+  activation_type: [none, gelu]
+  scaleAlpha_vector: [0, 1]
+  unit_check: 0
+  norm_check: 1
+  gpu_arch: '1201'
+
+- name: matmul_skinny_gfx1201_f16_tn_bias
+  category: pre_checkin
+  function:
+    matmul: *hpa_half_precision
+  transA: T
+  transB: N
+  matrix_size: *skinny_gfx1201_tn_sizes
+  alpha: 1
+  beta: [0, 2]
+  batch_mode: [0, 1]
+  batch_count: 1
+  bias_vector: 1
+  bias_type: [f16_r, f32_r]
+  gpu_arch: '1201'
+
+- name: matmul_skinny_gfx1201_f16_tn_bias_epilogue
+  category: pre_checkin
+  function:
+    matmul: *hpa_half_precision
+  transA: T
+  transB: N
+  matrix_size: *skinny_gfx1201_tn_sizes
+  alpha: 1
+  beta: 0
+  batch_count: 1
+  bias_vector: 1
+  bias_type: f16_r
+  activation_type: [none, gelu]
+  scaleAlpha_vector: [0, 1]
+  unit_check: 0
+  norm_check: 1
+  gpu_arch: '1201'
+
+# Skinny FP8 TN GEMMs with scalar A and B scales that library logic routes to the
+# gfx1201 vLLM wvSplitKQ custom kernels on devices that report 32 CUs: a shape
+# inside a row of each kernel, padded leading dimensions they must honor (ldb
+# K + 4 also keeps the tokens off 16-byte boundaries), m not a multiple of the
+# wave tile (9, 129 and 513 with YTILE = 2, 130, 1538 and 3074 with YTILE = 4),
+# n * K past the 64 KB LDS stage (4 x 20496; 4 x 16400 also ends the staged
+# tokens part way through a wave), K not a multiple of the 512 bytes a wave
+# loads per step with weight rows off any boundary (lda 529, 1043 and 16403), a
+# scale on only A or only B, n = 5 and K below the rows' 512, and general-batched
+# (pointer-array) problems, which must fall back to other kernels.
+- name: matmul_skinny_gfx1201_f8_tn_dst_bf16
+  category: pre_checkin
+  function:
+    matmul: *f8_precision_dst_bf16
+  transA: T
+  transB: N
+  matrix_size: &skinny_gfx1201_f8_tn_sizes
+    - { M: 9, N: 1, K: 512, lda: 512, ldb: 512, ldc: 9, ldd: 9 }
+    - { M: 9, N: 2, K: 512, lda: 529, ldb: 516, ldc: 12, ldd: 16 }
+    - { M: 9, N: 3, K: 512, lda: 512, ldb: 512, ldc: 9, ldd: 9 }
+    - { M: 9, N: 4, K: 512, lda: 529, ldb: 516, ldc: 12, ldd: 16 }
+    - { M: 9, N: 3, K: 1296, lda: 1296, ldb: 1296, ldc: 9, ldd: 9 }
+    - { M: 129, N: 3, K: 512, lda: 529, ldb: 516, ldc: 132, ldd: 136 }
+    - { M: 129, N: 4, K: 512, lda: 512, ldb: 512, ldc: 129, ldd: 129 }
+    - { M: 130, N: 1, K: 1296, lda: 1313, ldb: 1300, ldc: 133, ldd: 137 }
+    - { M: 1538, N: 2, K: 512, lda: 512, ldb: 512, ldc: 1538, ldd: 1538 }
+    - { M: 3074, N: 2, K: 512, lda: 529, ldb: 516, ldc: 3077, ldd: 3081 }
+    - { M: 3074, N: 3, K: 512, lda: 512, ldb: 512, ldc: 3074, ldd: 3074 }
+    - { M: 3074, N: 1, K: 512, lda: 529, ldb: 516, ldc: 3077, ldd: 3081 }
+    - { M: 1027, N: 2, K: 1040, lda: 1043, ldb: 1040, ldc: 1027, ldd: 1027 }
+    - { M: 513, N: 4, K: 20496, lda: 20496, ldb: 20496, ldc: 513, ldd: 513 }
+    - { M: 1031, N: 4, K: 16400, lda: 16403, ldb: 16400, ldc: 1031, ldd: 1031 }
+    - { M: 1024, N: 5, K: 1024, lda: 1024, ldb: 1024, ldc: 1024, ldd: 1024 }
+    - { M: 1024, N: 1, K: 256, lda: 256, ldb: 256, ldc: 1024, ldd: 1024 }
+  alpha: 1
+  beta: [0, 2]
+  scaleA: [0, 1]
+  scaleB: [0, 1]
+  batch_mode: [0, 1]
+  batch_count: 1
+  gpu_arch: '1201'
+
+- name: matmul_skinny_gfx1201_f8_tn_dst_f16
+  category: pre_checkin
+  function:
+    matmul: *f8_precision_dst_fp16
+  transA: T
+  transB: N
+  matrix_size: *skinny_gfx1201_f8_tn_sizes
+  alpha: 1
+  beta: [0, 2]
+  scaleA: [0, 1]
+  scaleB: [0, 1]
+  batch_mode: [0, 1]
+  batch_count: 1
+  gpu_arch: '1201'
+
+# The same FP8 shapes with the bias epilogue. A bias of D's type reaches the
+# gfx1201 wvSplitKQ kernels' bias epilogue; an f32 bias, an activation or a
+# scale-alpha vector must fall through to other kernels.
+- name: matmul_skinny_gfx1201_f8_tn_dst_bf16_bias
+  category: pre_checkin
+  function:
+    matmul: *f8_precision_dst_bf16
+  transA: T
+  transB: N
+  matrix_size: *skinny_gfx1201_f8_tn_sizes
+  alpha: 1
+  beta: [0, 2]
+  scaleA: 1
+  scaleB: 1
+  batch_mode: [0, 1]
+  batch_count: 1
+  bias_vector: 1
+  bias_type: [bf16_r, f32_r]
+  gpu_arch: '1201'
+
+- name: matmul_skinny_gfx1201_f8_tn_dst_bf16_bias_epilogue
+  category: pre_checkin
+  function:
+    matmul: *f8_precision_dst_bf16
+  transA: T
+  transB: N
+  matrix_size: *skinny_gfx1201_f8_tn_sizes
+  alpha: 1
+  beta: 0
+  scaleA: 1
+  scaleB: 1
+  batch_count: 1
+  bias_vector: 1
+  bias_type: bf16_r
+  activation_type: [none, gelu]
+  scaleAlpha_vector: [0, 1]
+  unit_check: 0
+  norm_check: 1
+  gpu_arch: '1201'
+
+- name: matmul_skinny_gfx1201_f8_tn_dst_f16_bias
+  category: pre_checkin
+  function:
+    matmul: *f8_precision_dst_fp16
+  transA: T
+  transB: N
+  matrix_size: *skinny_gfx1201_f8_tn_sizes
+  alpha: 1
+  beta: [0, 2]
+  scaleA: 1
+  scaleB: 1
+  batch_mode: [0, 1]
+  batch_count: 1
+  bias_vector: 1
+  bias_type: [f16_r, f32_r]
+  gpu_arch: '1201'
+
+# Without the shapes of K 16400 and 20496, where the kernels these problems fall
+# back to (they are not the wvSplitKQ kernels') sit at the norm check's tolerance
+# for FP16 D with a scale-alpha vector.
+- name: matmul_skinny_gfx1201_f8_tn_dst_f16_bias_epilogue
+  category: pre_checkin
+  function:
+    matmul: *f8_precision_dst_fp16
+  transA: T
+  transB: N
+  matrix_size:
+    - { M: 9, N: 1, K: 512, lda: 512, ldb: 512, ldc: 9, ldd: 9 }
+    - { M: 9, N: 2, K: 512, lda: 529, ldb: 516, ldc: 12, ldd: 16 }
+    - { M: 9, N: 3, K: 512, lda: 512, ldb: 512, ldc: 9, ldd: 9 }
+    - { M: 9, N: 4, K: 512, lda: 529, ldb: 516, ldc: 12, ldd: 16 }
+    - { M: 9, N: 3, K: 1296, lda: 1296, ldb: 1296, ldc: 9, ldd: 9 }
+    - { M: 129, N: 3, K: 512, lda: 529, ldb: 516, ldc: 132, ldd: 136 }
+    - { M: 129, N: 4, K: 512, lda: 512, ldb: 512, ldc: 129, ldd: 129 }
+    - { M: 130, N: 1, K: 1296, lda: 1313, ldb: 1300, ldc: 133, ldd: 137 }
+    - { M: 1538, N: 2, K: 512, lda: 512, ldb: 512, ldc: 1538, ldd: 1538 }
+    - { M: 3074, N: 2, K: 512, lda: 529, ldb: 516, ldc: 3077, ldd: 3081 }
+    - { M: 3074, N: 3, K: 512, lda: 512, ldb: 512, ldc: 3074, ldd: 3074 }
+    - { M: 3074, N: 1, K: 512, lda: 529, ldb: 516, ldc: 3077, ldd: 3081 }
+    - { M: 1027, N: 2, K: 1040, lda: 1043, ldb: 1040, ldc: 1027, ldd: 1027 }
+    - { M: 1024, N: 5, K: 1024, lda: 1024, ldb: 1024, ldc: 1024, ldd: 1024 }
+    - { M: 1024, N: 1, K: 256, lda: 256, ldb: 256, ldc: 1024, ldd: 1024 }
+  alpha: 1
+  beta: 0
+  scaleA: 1
+  scaleB: 1
+  batch_count: 1
+  bias_vector: 1
+  bias_type: f16_r
+  activation_type: [none, gelu]
+  scaleAlpha_vector: [0, 1]
+  unit_check: 0
+  norm_check: 1
+  gpu_arch: '1201'
 
 ...

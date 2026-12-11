@@ -35,14 +35,19 @@
 #include "DeviceContext.hpp"
 #include "Rotating.hpp"
 
+#if HIPBLASLT_ENABLE_MXDATAGENERATOR
 #include <mxDataGen.hpp>
+#endif
 
+#include <algorithm>
 #include <cstddef>
 #include <cstring>
 #include <map>
+#include <omp.h>
 #include <optional>
 #include <random>
 #include <stdexcept>
+#include <type_traits>
 
 #include "RunListener.hpp"
 #include "SwizzleStaging.hpp"
@@ -88,6 +93,21 @@ namespace TensileLite
         //   the maximum representable value of the target type. Only supported for
         //   low-precision packed types (FP4, FP6, BF6). Produces significantly fewer
         //   zeros than Random by covering the full representable range uniformly.
+        // Maf1_0 (28): MAF1.0 (MAF 2025) data init, no RNG. A = sin(idx), every other tensor
+        //   cos(idx), with idx = i + j*rows + b*rows*cols over the tensor's logical (unpadded)
+        //   layout, rounded once from double to nearest even. ScaleA/ScaleB are filled with
+        //   0.5. Block-scaled (MX) sides use mxDataGenerator Maf1_0: every block scale is 0.5
+        //   and the data codes are the rounded sin/cos (not divided by the scale).
+        // Maf2_0 (29): MAF2.0 data init. N(0,1) for the non-scaled types (Double, Float,
+        //   Half, BFloat16, FP8); block-scaled (MX) sides use mxDataGenerator Maf2_0 (E8M0:
+        //   2^Binomial scales, FP4 with E4M3/E5M3 scales: N(0.34375, 0.08) scales; data uniform
+        //   over the encodings). Deterministic with mxDataGenerator-style seeding;
+        //   problem-dependent so each problem's data does not depend on the other problems in
+        //   the run.
+        // Maf2_0UnitScale (30): the MAF2.0 X=1 rows: MX FP8 and FP4 sides get every block scale
+        //   1.0 and N(0,1) data; every other tensor is filled as Maf2_0.
+        // Grouped GEMM does not run mxDataGenerator, so it refuses Maf1_0, Maf2_0 and
+        //   Maf2_0UnitScale on a block-scaled (MX) side (its data or its block scales).
         enum class InitMode
         {
             Zero = 0, // 0
@@ -118,6 +138,9 @@ namespace TensileLite
             TrigIndAbsSin, // 25
             TrigIndAbsCos, // 26
             UniformLowPrecision, // 27
+            Maf1_0, // 28
+            Maf2_0, // 29
+            Maf2_0UnitScale, // 30
             Count
         };
 
@@ -133,7 +156,27 @@ namespace TensileLite
             return mode == InitMode::SerialIdx || mode == InitMode::SerialDim0
                    || mode == InitMode::SerialDim1 || mode == InitMode::Identity
                    || mode == InitMode::TrigSin || mode == InitMode::TrigCos
-                   || mode == InitMode::TrigAbsSin || mode == InitMode::TrigAbsCos;
+                   || mode == InitMode::TrigAbsSin || mode == InitMode::TrigAbsCos
+                   || mode == InitMode::Maf1_0 || mode == InitMode::Maf2_0
+                   || mode == InitMode::Maf2_0UnitScale;
+        }
+
+        // The MAF modes prescribe the data of every type, non-block-scaled FP8 included (trig,
+        // or N(0, 1)), so those operands always take initArray.
+        static bool IsMaf(InitMode const& mode)
+        {
+            return mode == InitMode::Maf1_0 || mode == InitMode::Maf2_0
+                   || mode == InitMode::Maf2_0UnitScale;
+        }
+
+        // Whether `elements` values of `dataType` fill whole bytes. Sub-byte types are packed back
+        // to back (Float4: 4 bits, Float6/BFloat6: 6 bits), so n values take n * bits / 8 bytes.
+        // DataTypeInfo's packing is the container size (32 for Float6), not a byte constraint.
+        static bool FillsWholeBytes(rocisa::DataType dataType, size_t elements)
+        {
+            auto const bits
+                = static_cast<size_t>(DataTypeInfo::Get(dataType).elementSize * 8.0f + 0.5f);
+            return elements * bits % 8 == 0;
         }
 
         static bool IsRandomLike(InitMode const& mode)
@@ -451,6 +494,14 @@ namespace TensileLite
                     // problem in a session is either swizzled or not.
                     : !m_problemDependentData;
 
+                // Rotation mode 1 is excluded for all GEMMs (not just swizzled):
+                // the slow path copies the output tensor D into rotating slots 1+
+                // so each slot starts with fresh validation sentinels.  The fast
+                // path's resetOutput() only restores slot 0.  Without the slow-path
+                // copy, slots 1+ keep the previous kernel's output, which can mask
+                // a buggy kernel that misses writes.  This is a pre-existing gap in
+                // the original plain-GEMM fast path that this PR fixes.  The cost is
+                // negligible: rotation mode 1 + validation is a debug scenario.
                 bool const fastPathEligible = m_curBoundsCheck == BoundsCheckMode::Disable
                                               && inputsUnchanged
                                               && !(m_verifyUploadSkip && swizzled)
@@ -462,6 +513,29 @@ namespace TensileLite
                     // The cached inputs point at the batched-pointer arrays, which still hold
                     // the previous problem's batches; skipped when they are unchanged.
                     initializeGPUBatchedInputs(problem);
+
+                    // The Synchronizer buffer is written by StreamK / GSU / amax
+                    // kernels during execution and must start as all-zeros for the
+                    // next launch.  The slow path clears it via copyInputs (which
+                    // copies the zero-initialized pristine buffer); the fast path
+                    // must zero it independently.  This is a small buffer (a few KB)
+                    // so the cost is negligible.
+                    {
+                        auto const& syncDesc
+                            = problem.tensors()[ContractionProblemGemm::TENSOR::Synchronizer];
+                        if(syncDesc.totalAllocatedBytes() > 0
+                           && m_gpuPtrs.size()
+                                  > static_cast<size_t>(
+                                      ContractionProblemGemm::TENSOR::Synchronizer)
+                           && m_gpuPtrs[ContractionProblemGemm::TENSOR::Synchronizer] != nullptr)
+                        {
+                            HIP_CHECK_EXC(hipMemset(
+                                m_gpuPtrs[ContractionProblemGemm::TENSOR::Synchronizer],
+                                0,
+                                syncDesc.totalAllocatedBytes()));
+                        }
+                    }
+
                     if(m_elementsToValidate)
                     {
                         ScopedTimer timer(gpuInputCategory("gpu_input_reset_fast_reset_output",
@@ -581,68 +655,80 @@ namespace TensileLite
                                          std::shared_ptr<ProblemInputs> inputs,
                                          hipStream_t                    stream);
 
+            // tensorIndex (ContractionProblemGemm::TENSOR) picks the Maf1_0 function and seeds
+            // Maf2_0 (initProblemTensor passes tensorIndex + 3 * batch for pointer-array batches).
             template <typename S>
-            void initArray(rocisa::DataType dataType, InitMode initMode, void* array, S descriptor)
+            void initArray(rocisa::DataType dataType,
+                           InitMode         initMode,
+                           void*            array,
+                           S                descriptor,
+                           size_t           tensorIndex = 0)
             {
                 switch(dataType)
                 {
                 case rocisa::DataType::Float:
-                    initArray<float>(initMode, static_cast<float*>(array), descriptor);
+                    initArray<float>(initMode, static_cast<float*>(array), descriptor, tensorIndex);
                     break;
                 case rocisa::DataType::Double:
-                    initArray<double>(initMode, static_cast<double*>(array), descriptor);
+                    initArray<double>(initMode, static_cast<double*>(array), descriptor, tensorIndex);
                     break;
                 case rocisa::DataType::Half:
-                    initArray<Half>(initMode, static_cast<Half*>(array), descriptor);
+                    initArray<Half>(initMode, static_cast<Half*>(array), descriptor, tensorIndex);
                     break;
                 case rocisa::DataType::Int32:
-                    initArray<int32_t>(initMode, static_cast<int32_t*>(array), descriptor);
+                    initArray<int32_t>(initMode, static_cast<int32_t*>(array), descriptor, tensorIndex);
                     break;
                 case rocisa::DataType::BFloat16:
-                    initArray<BFloat16>(initMode, static_cast<BFloat16*>(array), descriptor);
+                    initArray<BFloat16>(initMode, static_cast<BFloat16*>(array), descriptor, tensorIndex);
                     break;
                 case rocisa::DataType::Int8:
-                    initArray<int8_t>(initMode, static_cast<int8_t*>(array), descriptor);
+                    initArray<int8_t>(initMode, static_cast<int8_t*>(array), descriptor, tensorIndex);
                     break;
                 case rocisa::DataType::Float8:
-                    initArray<Float8>(initMode, static_cast<Float8*>(array), descriptor);
+                    initArray<Float8>(initMode, static_cast<Float8*>(array), descriptor, tensorIndex);
                     break;
                 case rocisa::DataType::BFloat8:
-                    initArray<BFloat8>(initMode, static_cast<BFloat8*>(array), descriptor);
+                    initArray<BFloat8>(initMode, static_cast<BFloat8*>(array), descriptor, tensorIndex);
                     break;
                 case rocisa::DataType::Float8_fnuz:
-                    initArray<Float8_fnuz>(initMode, static_cast<Float8_fnuz*>(array), descriptor);
+                    initArray<Float8_fnuz>(initMode, static_cast<Float8_fnuz*>(array), descriptor, tensorIndex);
                     break;
                 case rocisa::DataType::BFloat8_fnuz:
                     initArray<BFloat8_fnuz>(
-                        initMode, static_cast<BFloat8_fnuz*>(array), descriptor);
+                        initMode, static_cast<BFloat8_fnuz*>(array), descriptor, tensorIndex);
                     break;
 #ifndef _WIN32
                 case rocisa::DataType::Float6:
-                    initArray<Float6x32>(initMode, static_cast<Float6x32*>(array), descriptor);
+                    initArray<Float6x32>(initMode, static_cast<Float6x32*>(array), descriptor, tensorIndex);
                     break;
                 case rocisa::DataType::BFloat6:
-                    initArray<BFloat6x32>(initMode, static_cast<BFloat6x32*>(array), descriptor);
+                    initArray<BFloat6x32>(initMode, static_cast<BFloat6x32*>(array), descriptor, tensorIndex);
                     break;
                 case rocisa::DataType::Float4:
-                    initArray<Float4x2>(initMode, static_cast<Float4x2*>(array), descriptor);
+                    initArray<Float4x2>(initMode, static_cast<Float4x2*>(array), descriptor, tensorIndex);
                     break;
 #endif // !_WIN32
                 case rocisa::DataType::E8:
-                    initArray<E8>(initMode, static_cast<E8*>(array), descriptor);
+                    initArray<E8>(initMode, static_cast<E8*>(array), descriptor, tensorIndex);
                     break;
                 case rocisa::DataType::E5M3:
-                    initArray<E5M3>(initMode, static_cast<E5M3*>(array), descriptor);
+                    initArray<E5M3>(initMode, static_cast<E5M3*>(array), descriptor, tensorIndex);
                     break;
                 case rocisa::DataType::Int64:
                 case rocisa::DataType::XFloat32:
                 case rocisa::DataType::ComplexFloat:
-                    initArray<std::complex<float>>(initMode, static_cast<std::complex<float>*>(array), descriptor);
+                    initArray<std::complex<float>>(initMode, static_cast<std::complex<float>*>(array), descriptor, tensorIndex);
                     break;
                 case rocisa::DataType::ComplexDouble:
-                    initArray<std::complex<double>>(initMode, static_cast<std::complex<double>*>(array), descriptor);
+                    initArray<std::complex<double>>(initMode, static_cast<std::complex<double>*>(array), descriptor, tensorIndex);
                     break;
                 case rocisa::DataType::Int4:
+                case rocisa::DataType::ComplexHalf:
+                    initArray<ComplexHalf>(initMode, static_cast<ComplexHalf*>(array), descriptor);
+                    break;
+                case rocisa::DataType::ComplexBFloat16:
+                    initArray<ComplexBFloat16>(initMode, static_cast<ComplexBFloat16*>(array), descriptor);
+                    break;
                 case rocisa::DataType::Int8x4:
                 case rocisa::DataType::Count:
                 case rocisa::DataType::Float8BFloat8:
@@ -698,6 +784,11 @@ namespace TensileLite
                     return convertDoubleTo<T>(value);
                 case InitMode::UniformLowPrecision:
                     return getValue<T, InitMode::UniformLowPrecision>();
+                case InitMode::Maf1_0:
+                    throw std::runtime_error("Maf1_0 is not supported for scalar values.");
+                case InitMode::Maf2_0:
+                case InitMode::Maf2_0UnitScale:
+                    throw std::runtime_error("Maf2_0 is not supported for scalar values.");
                 case InitMode::SerialIdx:
                 case InitMode::SerialDim0:
                 case InitMode::SerialDim1:
@@ -732,7 +823,7 @@ namespace TensileLite
 
             // Fills max buffer size
             template <typename T>
-            void initArray(InitMode mode, T* array, size_t elements)
+            void initArray(InitMode mode, T* array, size_t elements, size_t tensorIndex = 0)
             {
                 switch(mode)
                 {
@@ -781,6 +872,13 @@ namespace TensileLite
                 case InitMode::UniformLowPrecision:
                     initArray<T, InitMode::UniformLowPrecision>(array, elements);
                     break;
+                case InitMode::Maf1_0:
+                    initArrayMaf1_0<T>(array, {elements}, {1}, tensorIndex);
+                    break;
+                case InitMode::Maf2_0:
+                case InitMode::Maf2_0UnitScale:
+                    initArrayMaf2_0<T>(array, elements, tensorIndex);
+                    break;
                 case InitMode::SerialIdx:
                     initArrayConvert<T>(array, elements);
                     break;
@@ -811,7 +909,10 @@ namespace TensileLite
 
             // For problem dependent data initialization
             template <typename T>
-            void initArray(InitMode mode, T* array, TensorDescriptor const& tensor)
+            void initArray(InitMode                mode,
+                           T*                      array,
+                           TensorDescriptor const& tensor,
+                           size_t                  tensorIndex = 0)
             {
                 switch(mode)
                 {
@@ -896,6 +997,13 @@ namespace TensileLite
                 case InitMode::UniformLowPrecision:
                     initArray<T, InitMode::UniformLowPrecision>(array, tensor);
                     break;
+                case InitMode::Maf1_0:
+                    initArrayMaf1_0<T>(array, tensor.sizes(), tensor.strides(), tensorIndex);
+                    break;
+                case InitMode::Maf2_0:
+                case InitMode::Maf2_0UnitScale:
+                    initArrayMaf2_0<T>(array, tensor.totalAllocatedElements(), tensorIndex);
+                    break;
                 case InitMode::Free:
                 case InitMode::Count:
                     throw std::runtime_error("Invalid InitMode.");
@@ -921,6 +1029,132 @@ namespace TensileLite
                 for(size_t i = 0; i < numPacks; i++)
                 {
                     array[i] = getValue<T, Mode>();
+                }
+            }
+
+            // Maf1_0 is closed-form, so nothing is seeded. Element coord of the tensor gets
+            // idx = coord[0] + coord[1]*sizes[0] + coord[2]*sizes[0]*sizes[1] + ... (the logical
+            // index, so i + j*rows + b*rows*cols for a matrix; stride padding is skipped and left
+            // untouched) and is stored at sum(coord[d] * strides[d]). A gets sin(idx), ScaleA and
+            // ScaleB get the MAF1.0 scale factor 0.5, and every other tensor gets cos(idx). A
+            // zero-stride (broadcast) dimension is filled from its coordinate 0 only, so shared
+            // storage is written once, with the first batch's values, as in hipBLASLt's maf1_0.
+            template <typename T>
+            static void initArrayMaf1_0(T*                         array,
+                                        std::vector<size_t> const& sizes,
+                                        std::vector<size_t> const& strides,
+                                        size_t                     tensorIndex)
+            {
+                if constexpr(std::is_same_v<T, double> || std::is_same_v<T, float>
+                             || std::is_same_v<T, Half> || std::is_same_v<T, BFloat16>
+                             || std::is_same_v<T, Float8> || std::is_same_v<T, BFloat8>
+                             || std::is_same_v<T, Float8_fnuz> || std::is_same_v<T, BFloat8_fnuz>)
+                {
+                    bool const isScale = tensorIndex == ContractionProblemGemm::TENSOR::SCALEA
+                                         || tensorIndex == ContractionProblemGemm::TENSOR::SCALEB;
+                    bool const   useCos = tensorIndex != ContractionProblemGemm::TENSOR::A;
+                    size_t const count  = CoordCount(sizes.begin(), sizes.end());
+                    // Nonzero strides that overlap (in stride order, a stride below the span of
+                    // the smaller ones, e.g. sizes {3, 4, 2} with strides {1, 3, 6}) map several
+                    // indices to one element. Fill those serially in logical order so the last
+                    // index wins every time, as hipBLASLt's maf1_0 fill does.
+                    std::vector<std::pair<size_t, size_t>> dims; // (stride, size)
+                    for(size_t d = 0; d < sizes.size(); d++)
+                        if(sizes[d] > 1 && strides[d] != 0)
+                            dims.emplace_back(strides[d], sizes[d]);
+                    std::sort(dims.begin(), dims.end());
+                    bool   overlap = false;
+                    size_t span    = 1;
+                    for(auto const& [stride, size] : dims)
+                    {
+                        overlap = overlap || stride < span;
+                        span    = std::max(span, stride * size);
+                    }
+#pragma omp parallel for schedule(static) if(!overlap)
+                    for(size_t idx = 0; idx < count; idx++)
+                    {
+                        size_t offset    = 0;
+                        size_t rest      = idx;
+                        bool   broadcast = false;
+                        for(size_t d = 0; d < sizes.size(); d++)
+                        {
+                            size_t const c = rest % sizes[d];
+                            broadcast      = broadcast || (strides[d] == 0 && c != 0);
+                            offset += c * strides[d];
+                            rest /= sizes[d];
+                        }
+                        if(broadcast)
+                            continue;
+                        double const x = static_cast<double>(idx);
+                        array[offset]  = roundMaf1_0<T>(isScale  ? 0.5
+                                                       : useCos ? std::cos(x)
+                                                                : std::sin(x));
+                    }
+                }
+                else
+                {
+                    throw std::runtime_error(
+                        "Maf1_0 init is not supported for this data type yet.");
+                }
+            }
+
+            // Rounds once from double to nearest even, saturating finite values to the largest
+            // finite one (Float, Half and the FP8 types convert straight from double). The
+            // BFloat16 constructor rounds to float first, so BFloat16 rounds the double to its 8
+            // significant bits here and converts the exact result.
+            template <typename T>
+            static T roundMaf1_0(double v)
+            {
+                if constexpr(std::is_same_v<T, BFloat16>)
+                {
+                    int e = 0;
+                    std::frexp(v, &e); // |v| < 2^e
+                    // ULP of the BF16 value: 2^(e-8), but not below the subnormal ULP 2^-133.
+                    int const    q       = std::max(e - 8, -133);
+                    double const r       = std::ldexp(std::nearbyint(std::ldexp(v, -q)), q);
+                    double const maxBf16 = std::ldexp(255.0, 120); // 0x7F7F
+                    return static_cast<BFloat16>(
+                        static_cast<float>(std::clamp(r, -maxBf16, maxBf16)));
+                }
+                else
+                {
+                    return static_cast<T>(v);
+                }
+            }
+
+            // Maf2_0 seeding mirrors mxDataGenerator (DataGenerator.hpp) so data is reproducible:
+            // one std::mt19937 per OpenMP thread seeded seed + tid, using
+            // min(32, omp_get_max_threads()) threads that each fill a contiguous chunk. Each tensor
+            // and pointer-array batch gets its own seed range, seed + 32 * seedIndex with seedIndex
+            // = tensorIndex + 3 * batch (batch 0 when strided), matching hipBLASLt's maf2_0.
+            template <typename T>
+            static void initArrayMaf2_0(T* array, size_t elements, size_t seedIndex)
+            {
+                // Draws in double and rounds each draw once to nearest even (roundMaf1_0; FP8
+                // saturates finite values to the largest finite one).
+                if constexpr(std::is_same_v<T, double> || std::is_same_v<T, float>
+                             || std::is_same_v<T, Half> || std::is_same_v<T, BFloat16>
+                             || std::is_same_v<T, Float8> || std::is_same_v<T, BFloat8>
+                             || std::is_same_v<T, Float8_fnuz> || std::is_same_v<T, BFloat8_fnuz>)
+                {
+                    constexpr uint32_t baseSeed = 1713573849u; // generateMXInput's fixed seed
+                    constexpr int      maxThreads = 32;
+                    const uint32_t     seed
+                        = baseSeed + maxThreads * static_cast<uint32_t>(seedIndex);
+                    const int numThreads = std::min(maxThreads, omp_get_max_threads());
+#pragma omp parallel num_threads(numThreads)
+                    {
+                        std::mt19937 gen(seed + static_cast<uint32_t>(omp_get_thread_num()));
+                        std::normal_distribution<double> dist(0.0, 1.0);
+#pragma omp for schedule(static)
+                        for(size_t i = 0; i < elements; i++)
+                            array[i] = roundMaf1_0<T>(dist(gen));
+                    }
+                }
+                else
+                {
+                    throw std::runtime_error(
+                        "Maf2_0 init is not supported for this data type yet.");
                 }
             }
 
@@ -1353,6 +1587,14 @@ namespace TensileLite
 
             void initializeMXData(ContractionProblemGemm const& problem);
 
+            // initArray for tensor i of problem. In pointer-array batch mode Maf2_0 fills A, B and
+            // C one batch at a time with seed index i + 3 * batch, as hipBLASLt does.
+            void initProblemTensor(ContractionProblemGemm const& problem,
+                                   rocisa::DataType              dataType,
+                                   InitMode                      initMode,
+                                   void*                         array,
+                                   size_t                        i);
+
             void initNonMXSideWithMXGenerator(int                     dataTensorEnum,
                                               int                     scaleTensorEnum,
                                               TensorDescriptor const& dataDesc,
@@ -1364,10 +1606,16 @@ namespace TensileLite
                 ContractionProblemGemm const& problem,
                 ContractionSolution const*    solution) const
             {
+#if HIPBLASLT_ENABLE_MXDATAGENERATOR
                 return isMXProblem(problem) && m_mxScaleFormat > 0
                        && m_mxScaleLayout == MXScaleLayout::GFX950
                        && solution != nullptr
                        && solution->problemType.mxScaleFormat == 1;
+#else
+                (void)problem;
+                (void)solution;
+                return false;
+#endif
             }
 
             // Number of elements of pristine unit p (tensor i) that hold the current problem's
@@ -1501,13 +1749,26 @@ namespace TensileLite
             // can restage with the correct layout.
             bool                          m_gpuSwizzlePadTo64          = true;
 
+            // True when this device swizzles MX scales (gfx950 or gfx1250 layout).
+            bool mxScalesSwizzledByArch() const
+            {
+#if HIPBLASLT_ENABLE_MXDATAGENERATOR
+                return m_mxScaleLayout == MXScaleLayout::GFX1250
+                       || m_mxScaleLayout == MXScaleLayout::GFX950;
+#else
+                return false;
+#endif
+            }
+
             int m_mxScaleFormat = 0;
             /// A/B data source. -1: mxDataGenerator for MX inputs only. 1: mxDataGenerator
             /// for A/B, MX or not (non-MX A/B must be FP8/BF8). 0: initArray for A/B, MX or not, with
             /// MX scales from init-mx-a/b (MX FP8/BF8/FP4 data). 1 and 0 give F8 and MXF8
             /// runs identical A/B bytes.
             int m_mxDataGenerator = -1;
+#if HIPBLASLT_ENABLE_MXDATAGENERATOR
             MXScaleLayout m_mxScaleLayout = MXScaleLayout::None;
+#endif
             // Set by initializeMXData when a preswizzled scale was uploaded
             // straight into gpuInput.valid (i.e. copySwizzledToGPUBuffer can
             // hand back gpuInput.valid as-is rather than re-swizzling).
@@ -4548,6 +4809,95 @@ namespace TensileLite
         inline E5M3 DataInitialization::convertDoubleTo<E5M3>(double value)
         {
             return static_cast<E5M3>(static_cast<float>(value));
+        }
+
+        // Construct each component using its own low-precision initializer so
+        // Max and denorm modes keep the fp16/bf16 range and representation.
+        template <typename T, InitMode Mode>
+        inline T DataInitialization::getValue()
+        {
+            static_assert(std::is_same_v<T, ComplexHalf>
+                              || std::is_same_v<T, ComplexBFloat16>,
+                          "No initializer for this tensor type.");
+            using Component = typename T::ComponentType;
+            if constexpr(Mode == InitMode::UniformLowPrecision)
+            {
+                throw std::runtime_error("UniformLowPrecision is not defined for complex tensor types.");
+            }
+            else if constexpr(Mode == InitMode::Zero || Mode == InitMode::One
+                              || Mode == InitMode::Two || Mode == InitMode::NegOne)
+            {
+                return T(static_cast<float>(getValue<Component, Mode>()), 0.0f);
+            }
+            else
+            {
+                return T(static_cast<float>(getValue<Component, Mode>()),
+                         static_cast<float>(getValue<Component, Mode>()));
+            }
+        }
+
+        template <>
+        inline ComplexHalf DataInitialization::ConvertTo<ComplexHalf>(size_t i)
+        {
+            return ComplexHalf(static_cast<float>(i), static_cast<float>(i));
+        }
+
+        template <>
+        inline ComplexBFloat16 DataInitialization::ConvertTo<ComplexBFloat16>(size_t i)
+        {
+            return ComplexBFloat16(static_cast<float>(i), static_cast<float>(i));
+        }
+
+        template <>
+        inline ComplexHalf DataInitialization::getTrigValue<ComplexHalf>(int idx, bool useCos, bool useAbs)
+        {
+            return ComplexHalf(getTrigValue<std::complex<float>>(idx, useCos, useAbs));
+        }
+
+        template <>
+        inline ComplexBFloat16 DataInitialization::getTrigValue<ComplexBFloat16>(int idx, bool useCos, bool useAbs)
+        {
+            return ComplexBFloat16(getTrigValue<std::complex<float>>(idx, useCos, useAbs));
+        }
+
+        template <>
+        inline ComplexHalf DataInitialization::convertDoubleTo<ComplexHalf>(double value)
+        {
+            return ComplexHalf(static_cast<float>(value), 0.0f);
+        }
+
+        template <>
+        inline ComplexBFloat16 DataInitialization::convertDoubleTo<ComplexBFloat16>(double value)
+        {
+            return ComplexBFloat16(static_cast<float>(value), 0.0f);
+        }
+
+        template <>
+        inline bool DataInitialization::isBadInput<ComplexHalf>(ComplexHalf value)
+        {
+            return std::isnan(static_cast<float>(value.real))
+                && std::isnan(static_cast<float>(value.imag));
+        }
+
+        template <>
+        inline bool DataInitialization::isBadInput<ComplexBFloat16>(ComplexBFloat16 value)
+        {
+            return std::isnan(static_cast<float>(value.real))
+                && std::isnan(static_cast<float>(value.imag));
+        }
+
+        template <>
+        inline bool DataInitialization::isBadOutput<ComplexHalf>(ComplexHalf value)
+        {
+            return std::isinf(static_cast<float>(value.real))
+                && std::isinf(static_cast<float>(value.imag));
+        }
+
+        template <>
+        inline bool DataInitialization::isBadOutput<ComplexBFloat16>(ComplexBFloat16 value)
+        {
+            return std::isinf(static_cast<float>(value.real))
+                && std::isinf(static_cast<float>(value.imag));
         }
     } // namespace Client
 } // namespace TensileLite

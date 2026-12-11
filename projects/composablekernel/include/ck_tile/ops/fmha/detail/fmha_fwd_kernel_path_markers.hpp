@@ -24,6 +24,9 @@ template <typename T>
 using has_tdm_affine_dram_path = decltype(T::kUsesTdmAffineDramPath);
 
 template <typename T>
+using has_batch_local_causal_order = decltype(T::kUsesBatchLocalCausalOrder);
+
+template <typename T>
 struct kernel_path_off_by_default : std::false_type
 {
 };
@@ -44,6 +47,17 @@ inline constexpr bool uses_tdm_affine_dram_path_v = []() {
         return Fallback<T>::value;
 }();
 
+// Opt-in marker for pipelines that use batch-local causal workgroup order
+// (Path::BatchCausal). Subclasses that change Pipeline::name (e.g. qr_tdm_pingpong)
+// fail closed unless they declare kUsesBatchLocalCausalOrder = true.
+template <typename T, template <typename> class Fallback = kernel_path_off_by_default>
+inline constexpr bool uses_batch_local_causal_order_v = []() {
+    if constexpr(is_detected<has_batch_local_causal_order, T>::value)
+        return static_cast<bool>(T::kUsesBatchLocalCausalOrder);
+    else
+        return Fallback<T>::value;
+}();
+
 template <typename Pipeline, typename = void>
 struct uses_qr_tdm_lds_arena : std::false_type
 {
@@ -57,6 +71,20 @@ struct uses_qr_tdm_lds_arena<Pipeline, std::void_t<decltype(Pipeline::kUsesLdsAr
 
 template <typename Pipeline>
 inline constexpr bool uses_qr_tdm_lds_arena_v = uses_qr_tdm_lds_arena<Pipeline>::value;
+
+template <typename Pipeline, typename = void>
+struct uses_tdm_o_store : std::false_type
+{
+};
+
+template <typename Pipeline>
+struct uses_tdm_o_store<Pipeline, std::void_t<decltype(Pipeline::kTdmOStore)>>
+    : std::bool_constant<Pipeline::kTdmOStore>
+{
+};
+
+template <typename Pipeline>
+inline constexpr bool uses_tdm_o_store_v = uses_tdm_o_store<Pipeline>::value;
 
 // Whether the K/V views take the NT_HT cache hint on gfx1250 (see
 // FmhaFwdKernel::kKVCoherence): TDM pipelines that stage K/V in their LDS arena,

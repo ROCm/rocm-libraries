@@ -15,6 +15,7 @@ if(NOT Catch2_FOUND)
 endif()
 
 add_executable(origami-tests)
+origami_add_version_resource(origami-tests "AMD Origami Tests")
 
 target_sources(
     origami-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/test_attention.cpp"
@@ -63,6 +64,22 @@ target_compile_definitions(
 
 target_include_directories(origami-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
 
+if(ORIGAMI_ENABLE_OLC)
+    target_sources(
+        origami-tests
+        PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/test_olc.cpp"
+                "${CMAKE_CURRENT_SOURCE_DIR}/test_olc_eval.cpp"
+                "${CMAKE_CURRENT_SOURCE_DIR}/test_olc_library.cpp"
+                "${CMAKE_CURRENT_SOURCE_DIR}/test_nn_olc.cpp"
+                "${CMAKE_CURRENT_SOURCE_DIR}/test_data.cpp"
+    )
+    get_filename_component(_origami_source_root "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
+    target_compile_definitions(
+        origami-tests PRIVATE ORIGAMI_OLC_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data/olc"
+                              ORIGAMI_OLC_SHIPPED_MODELS="${_origami_source_root}/data/nn/olc"
+    )
+endif()
+
 target_link_libraries(origami-tests PRIVATE roc::origami Catch2::Catch2WithMain)
 
 include(CTest)
@@ -84,21 +101,6 @@ set_tests_properties(origami-tests PROPERTIES
 
 ]=])
 
-if(ORIGAMI_ENABLE_PYTHON)
-    find_package(Python COMPONENTS Interpreter REQUIRED)
-
-    string(APPEND _ctest_content [=[
-# Python tests (using pytest)
-add_test(origami_python_tests python3 -m pytest "tests" -v)
-
-set_tests_properties(origami_python_tests PROPERTIES
-    LABELS "python"
-    SKIP_RETURN_CODE 5
-    ENVIRONMENT "LD_LIBRARY_PATH=../../@CMAKE_INSTALL_LIBDIR@:$ENV{LD_LIBRARY_PATH};PYTHONPATH=../../@CMAKE_INSTALL_LIBDIR@/python@Python_VERSION_MAJOR@.@Python_VERSION_MINOR@/site-packages:$ENV{PYTHONPATH}"
-)
-]=])
-endif()
-
 string(CONFIGURE "${_ctest_content}" _ctest_content @ONLY)
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/CTestTestfile.cmake.install" "${_ctest_content}")
 
@@ -106,6 +108,20 @@ if(ORIGAMI_ENABLE_NN)
     rocm_install(
         DIRECTORY "${_origami_tw_fixture_src}/"
         DESTINATION "${CMAKE_INSTALL_BINDIR}/origami-test-data/tilewright"
+        COMPONENT tests
+    )
+endif()
+
+if(ORIGAMI_ENABLE_OLC)
+    # Test data the installed origami-tests reads (test_data.cpp: <bindir>/origami/test-data).
+    rocm_install(
+        DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/data/olc/"
+        DESTINATION "${CMAKE_INSTALL_BINDIR}/origami/test-data/olc"
+        COMPONENT tests
+    )
+    rocm_install(
+        DIRECTORY "${_origami_source_root}/data/nn/olc/"
+        DESTINATION "${CMAKE_INSTALL_BINDIR}/origami/test-data/nn/olc"
         COMPONENT tests
     )
 endif()

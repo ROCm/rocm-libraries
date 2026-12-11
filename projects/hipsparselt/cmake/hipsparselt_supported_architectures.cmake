@@ -15,14 +15,15 @@ set(SUPPORTED_ARCHITECTURES "")
 # off. hipBLASLt's validation does not cover this module's list.
 if(HIPSPARSELT_ENABLE_ASAN OR BUILD_ADDRESS_SANITIZER OR THEROCK_SANITIZER STREQUAL "ASAN")
     list(APPEND BASE_ARCHITECTURES
-         "gfx942:xnack+" "gfx950:xnack+" "gfx1250:xnack+" "gfx1250-strict:xnack+")
+         "gfx942:xnack+" "gfx950:xnack+" "gfx1250:xnack+" "gfx1250-strict:xnack+" "gfx1251:xnack+")
     set(SUPPORTED_ARCHITECTURES ${BASE_ARCHITECTURES})
 else()
-    list(APPEND BASE_ARCHITECTURES "gfx942" "gfx950" "gfx1250" "gfx1250-strict")
+    list(APPEND BASE_ARCHITECTURES "gfx942" "gfx950" "gfx1250" "gfx1250-strict" "gfx1251")
 
     set(SUPPORTED_ARCHITECTURES ${BASE_ARCHITECTURES})
     list(APPEND SUPPORTED_ARCHITECTURES "gfx942:xnack+" "gfx942:xnack-" "gfx950:xnack+"
          "gfx950:xnack-" "gfx1250" "gfx1250-strict" "gfx1250:xnack-" "gfx1250-strict:xnack-"
+         "gfx1251:xnack-" "gfx1251:xnack+"
     )
 endif()
 
