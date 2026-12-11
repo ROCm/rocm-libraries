@@ -18,6 +18,18 @@ gen 300  ring=2 entry=0
 incoming  dst=301 src=300 gen=300 value=0
 incoming  dst=301 src=301 gen=300 value=1 relative=1
 gen 400  ring=4 entry=0
+gen 600  ring=4 entry=0
+gen 610  ring=2 entry=0
+gen 790  ring=3 entry=0
+gen 791  ring=3 entry=0
+incoming  dst=701 src=700 gen=790 value=1
+incoming  dst=702 src=700 gen=790 value=2
+incoming  dst=705 src=704 gen=791 value=1
+incoming  dst=706 src=704 gen=791 value=2
+requires  dst=701 src=700 gen=790 values=0,1
+requires  dst=702 src=700 gen=790 values=0,2
+requires  dst=705 src=704 gen=790 values=1
+requires  dst=706 src=704 gen=790 values=2
 }
 
 #
@@ -164,4 +176,118 @@ st.func @gir_frame_waitcnt_war_retire_depth() {
   v[2:3] = "st.ds_load_b64"(v10) { mod.ds = { na = 1, offset = 16, gds = false }, mod.gir_action = { action = 401, anchor = 400, kind = ds, access0_write = 0, access0_operand = 0, access0_ring = 4, access0_abs = 1 } }
   v[4:5] = "st.ds_load_b64"(v10) { mod.ds = { na = 1, offset = 32, gds = false }, mod.gir_action = { action = 402, anchor = 400, kind = ds, access0_write = 0, access0_operand = 0, access0_ring = 4, access0_abs = 2 } }
   "st.tensor_load_to_lds"(s[0:3], s[10:17]) { mod.gir_action = { action = 403, anchor = 400, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 4, access0_abs = 0 } }
+}
+
+#
+# A wait decided before any drain was placed must not stay.  The guard's short arm skips the peel,
+# so a copy issued before the branch has fewer issues behind it there than on the peel arm and asks
+# for a stricter wait at the block after the join.  The first closure runs with no drain anywhere,
+# so that still-undrained arm wins; the promotion round then puts the drain the join needs onto the
+# short arm's own edge, and from there the copy is retired before the later block is reached.  The
+# requirement loosens, and the decision has to follow it -- a closure that only ever lowers keeps
+# the strict value and serializes every kernel entered through a guard.
+#
+# ^skip's drain retires A0, and ^join's `3` retires it on the peel arm, so the only live producer
+# at ^after is A2 with A3 and B behind it: `s_wait_tensorcnt 2`.  Taking the short arm's
+# pre-drain answer instead gives `1`.
+#
+# CHECK-LABEL: @gir_frame_waitcnt_guard_drain_relaxes_a_later_wait
+# CHECK: ^skip:
+# CHECK: "st.s_wait_tensorcnt"(0)
+# CHECK: ^join:
+# CHECK-NEXT: "st.s_wait_tensorcnt"(3)
+# CHECK-SAME: tlcnt = 3
+# CHECK-NEXT: ds_load_b64
+# CHECK: ^after:
+# CHECK-NEXT: tensor_load_to_lds
+# CHECK-NEXT: "st.s_wait_tensorcnt"(2)
+# CHECK-SAME: tlcnt = 2
+# CHECK-NEXT: ds_load_b64
+
+st.func @gir_frame_waitcnt_guard_drain_relaxes_a_later_wait() {
+^entry:
+  "st.tensor_load_to_lds"(s[0:3], s[10:17]) { mod.gir_action = { action = 600, anchor = 600, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 4, access0_abs = 0 } }
+  "st.s_cbranch_scc1"("skip", SCC0)
+  Successors: ^peel, ^skip
+^peel:
+  "st.tensor_load_to_lds"(s[4:7], s[10:17]) { mod.gir_action = { action = 601, anchor = 601, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 4, access0_abs = 1 } }
+  "st.tensor_load_to_lds"(s[8:11], s[10:17]) { mod.gir_action = { action = 602, anchor = 602, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 4, access0_abs = 2 } }
+  "st.tensor_load_to_lds"(s[12:15], s[10:17]) { mod.gir_action = { action = 603, anchor = 603, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 4, access0_abs = 3 } }
+  "st.s_branch"("join")
+  Successors: ^join
+^skip:
+  "st.s_nop"(0) { mod.gir_action = { action = 604, anchor = 604, kind = other } }
+  "st.s_branch"("join")
+  Successors: ^join
+^join:
+  v[0:1] = "st.ds_load_b64"(v10) { mod.ds = { na = 1, offset = 0, gds = false }, mod.gir_action = { action = 605, anchor = 605, kind = ds, access0_write = 0, access0_operand = 0, access0_ring = 4, access0_abs = 0 } }
+  "st.s_branch"("after")
+  Successors: ^after
+^after:
+  "st.tensor_load_to_lds"(s[16:19], s[10:17]) { mod.gir_action = { action = 606, anchor = 606, kind = tensor, access0_write = 1, access0_operand = 1, access0_ring = 2, access0_abs = 0 } }
+  v[2:3] = "st.ds_load_b64"(v11) { mod.ds = { na = 1, offset = 0, gds = false }, mod.gir_action = { action = 607, anchor = 607, kind = ds, access0_write = 0, access0_operand = 0, access0_ring = 4, access0_abs = 0, access1_write = 0, access1_operand = 0, access1_ring = 4, access1_abs = 2 } }
+}
+
+#
+# WHICH arm a per-edge drain lands on, when the arm is alone for more than one block.  Two guards
+# test the same trip count, so the `requires` on the first one's generation carries its decision
+# into the second: the short trip reaches ^skip and ^skip2 and nothing else does.
+#
+# The drain belongs on the LAST of them.  At ^skip the peel's copies are still to come, and
+# retiring there would drain buffers this arm has no consumer for yet -- on a split descriptor
+# those are the other regions, and the short trip would run as though it had never split.
+#
+# A guard is also why a branch count cannot find the arm: the contract has already refused the
+# edge it decided against, so the node has ONE successor and what moves is the FRAME.
+#
+# ^mid is the block that makes this answerable only going forward.  It carries no action, so the
+# frame forwards through it, and it branches -- the loop opener's zero-trip test is the real one.
+# Reading ^after's predecessors finds ^mid alone and nothing that tells the arms apart.
+#
+# CHECK-LABEL: @gir_frame_waitcnt_drain_goes_to_the_last_arm
+# CHECK: ^skip:
+# CHECK-NOT: s_wait_tensorcnt
+# CHECK: ^skip2:
+# CHECK-NEXT: s_nop
+# CHECK-NEXT: "st.s_wait_tensorcnt"(0)
+# CHECK-SAME: tlcnt = 0
+# CHECK: ^after:
+# CHECK-NEXT: tensor_load_to_lds
+# CHECK-NEXT: "st.s_wait_tensorcnt"(3)
+# CHECK-SAME: tlcnt = 3
+# CHECK-NEXT: ds_load_b64
+
+st.func @gir_frame_waitcnt_drain_goes_to_the_last_arm() {
+^entry:
+  "st.tensor_load_to_lds"(s[0:3], s[20:27]) { mod.gir_action = { action = 700, anchor = 700, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 4, access0_abs = 0 } }
+  "st.s_cbranch_scc1"("skip", SCC0)
+  Successors: ^peel, ^skip
+^peel:
+  "st.tensor_load_to_lds"(s[4:7], s[20:27]) { mod.gir_action = { action = 702, anchor = 702, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 4, access0_abs = 1 } }
+  "st.tensor_load_to_lds"(s[8:11], s[20:27]) { mod.gir_action = { action = 703, anchor = 703, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 4, access0_abs = 2 } }
+  "st.s_branch"("join")
+  Successors: ^join
+^skip:
+  "st.s_nop"(0) { mod.gir_action = { action = 701, anchor = 701, kind = other } }
+  "st.s_branch"("join")
+  Successors: ^join
+^join:
+  "st.s_nop"(0) { mod.gir_action = { action = 704, anchor = 704, kind = other } }
+  "st.s_cbranch_scc1"("skip2", SCC0)
+  Successors: ^peel2, ^skip2
+^peel2:
+  "st.s_nop"(0) { mod.gir_action = { action = 706, anchor = 706, kind = other } }
+  "st.s_branch"("mid")
+  Successors: ^mid
+^skip2:
+  "st.s_nop"(0) { mod.gir_action = { action = 705, anchor = 705, kind = other } }
+  "st.s_branch"("mid")
+  Successors: ^mid
+^mid:
+  "st.s_cbranch_scc1"("done", SCC0)
+  Successors: ^done, ^after
+^after:
+  "st.tensor_load_to_lds"(s[16:19], s[20:27]) { mod.gir_action = { action = 707, anchor = 707, kind = tensor, access0_write = 1, access0_operand = 1, access0_ring = 2, access0_abs = 0 } }
+  v[2:3] = "st.ds_load_b64"(v11) { mod.ds = { na = 1, offset = 0, gds = false }, mod.gir_action = { action = 708, anchor = 708, kind = ds, access0_write = 0, access0_operand = 0, access0_ring = 4, access0_abs = 0 } }
+^done:
 }
