@@ -15,6 +15,7 @@ import zipfile
 _CANONICAL_PATHS = (
     Path("tensilelite"),
     Path("_tensilelite_client_binding.py"),
+    Path("tensilelite_cli.py"),
     Path("tensilelite_configure_client.py"),
     Path("tensilelite_verify_stinky_elf_text.py"),
 )

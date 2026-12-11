@@ -109,16 +109,16 @@ def test_wheel_metadata_does_not_require_unpublished_rocisa(tmp_path, monkeypatc
     parsed_entry_points.optionxform = str
     parsed_entry_points.read_string(entry_points)
     assert dict(parsed_entry_points["console_scripts"]) == {
-        "tensilelite": "tensilelite.cli:main",
+        "tensilelite": "tensilelite_cli:main",
         "Tensile": "tensilelite.run:main",
         "TensileCreateLibrary": "tensilelite.create_library:main",
-        "TensileVerifyStinkyElfText": "tensilelite_verify_stinky_elf_text:main",
         "TensileGetPath": "tensilelite:PrintTensileRoot",
         "TensileBenchmarkCluster": "tensilelite.benchmark_cluster:main",
         "TensileRetuneLibrary": "tensilelite.retune_library:main",
         "tensilelite-configure-client": "tensilelite_configure_client:main",
     }
     assert "_tensilelite_client_binding.py" in archived_names
+    assert "tensilelite_cli.py" in archived_names
     assert "tensilelite_configure_client.py" in archived_names
     assert "tensilelite_verify_stinky_elf_text.py" in archived_names
     _check_installed_elf_verifier(wheel, tmp_path)
@@ -154,25 +154,36 @@ def _check_installed_elf_verifier(wheel, tmp_path):
         "ROCM_PATH": str(tmp_path / "not-a-rocm-install"),
     }
 
-    commands = [
-        [str(env_dir / "bin/TensileVerifyStinkyElfText")],
-        [str(python), "-m", "tensilelite_verify_stinky_elf_text"],
-    ]
-    for command in commands:
-        for marker, expected_status, expected_message in (
-            (1, 0, "OK STINKY_TOTAL_INST_BYTES=1"),
-            (2, 1, "MISMATCH STINKY_TOTAL_INST_BYTES=2"),
-        ):
-            asm.write_text(f"# STINKY_TOTAL_INST_BYTES: {marker}\n", encoding="utf-8")
-            result = subprocess.run(
-                [*command, str(asm), str(obj)],
-                cwd=tmp_path,
-                env=env,
-                capture_output=True,
-                text=True,
-            )
-            assert result.returncode == expected_status, result.stderr
-            assert expected_message in result.stdout + result.stderr
+    cli = str(env_dir / "bin/tensilelite")
+    assert not (env_dir / "bin/TensileVerifyStinkyElfText").exists()
+
+    def run(*command):
+        return subprocess.run(
+            command, cwd=tmp_path, env=env, capture_output=True, text=True
+        )
+
+    command = (cli, "verify-stinky-elf-text")
+    help_result = run(*command, "--help")
+    assert help_result.returncode == 0, help_result.stderr
+    assert "usage: tensilelite verify-stinky-elf-text" in help_result.stdout
+
+    for marker, expected_status, expected_message in (
+        (1, 0, "OK STINKY_TOTAL_INST_BYTES=1"),
+        (2, 1, "MISMATCH STINKY_TOTAL_INST_BYTES=2"),
+    ):
+        asm.write_text(f"# STINKY_TOTAL_INST_BYTES: {marker}\n", encoding="utf-8")
+        result = run(*command, str(asm), str(obj))
+        assert result.returncode == expected_status, result.stderr
+        assert expected_message in result.stdout + result.stderr
+
+    missing = run(*command, str(asm), str(tmp_path / "missing.o"))
+    assert missing.returncode == 2, missing.stderr
+    assert "missing file" in missing.stderr
+
+    generator = run(cli, "create-library", "--help")
+    assert generator.returncode != 0
+    assert "ROCm installation not found" in generator.stderr
+    assert "explicit ROCM_PATH" in generator.stderr
 
 
 def _pip_wheel(source, out, env):

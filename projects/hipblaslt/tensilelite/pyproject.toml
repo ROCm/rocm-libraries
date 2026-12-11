@@ -4,7 +4,7 @@
 [tool.coverage.run]
 branch = true
 concurrency = ["multiprocessing", "thread"]
-source_pkgs = ["tensilelite_verify_stinky_elf_text"]
+source_pkgs = ["tensilelite_cli", "tensilelite_verify_stinky_elf_text"]
 omit = [
     "*/Tests/*",
     "*/tests/*",
@@ -84,11 +84,10 @@ dependencies = [
 ]
 
 [project.scripts]
-tensilelite = "tensilelite.cli:main"
+tensilelite = "tensilelite_cli:main"
 tensilelite-configure-client = "tensilelite_configure_client:main"
 Tensile = "tensilelite.run:main"
 TensileCreateLibrary = "tensilelite.create_library:main"
-TensileVerifyStinkyElfText = "tensilelite_verify_stinky_elf_text:main"
 TensileGetPath = "tensilelite:PrintTensileRoot"
 TensileBenchmarkCluster = "tensilelite.benchmark_cluster:main"
 TensileRetuneLibrary = "tensilelite.retune_library:main"
@@ -156,6 +155,7 @@ backend-path = ["packaging_backend"]
 include-package-data = false
 py-modules = [
     "_tensilelite_client_binding",
+    "tensilelite_cli",
     "tensilelite_configure_client",
     "tensilelite_verify_stinky_elf_text",
 ]
