@@ -796,6 +796,11 @@ inline std::map<std::string, int> initArchCaps(const IsaVersion& isaVersion)
     rv["SupportsOutputPeerD"]           = checkInList(isaVersion, {{12, 5, 0}});
     rv["AppliesFp4Fp6WmmaRestrictions"] = isaVersion[0] == 12 && isaVersion[1] == 5;
 
+    // Codegen-derivation capability: pick the gfx950 MX-block LocalReadVectorWidth derivation
+    // (calLRVWFor950MX: 6-bit-float widths + MIInputPerThread tie-in) over the generic calLRVW.
+    // Mirrors state["ISA"] == (9,5,0), positive-polarity exact.
+    rv["UsesMxBlockLrvwCalc"]           = checkInList(isaVersion, {{9, 5, 0}});
+
     // gfx950 has v_permlane16_swap_b32, so its wave64 MI16 paired dwordx4 stores can assemble
     // the eight rows with two in-place permlane16 swaps instead of ds_bpermute x4 + s_waitcnt +
     // v_permlane32_swap x2. Other archs lack the instruction (or the matching lane layout) and
