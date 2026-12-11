@@ -3258,6 +3258,33 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
     return iterCode
 
+  def deferSetupPastFirstTdm(self, kernel) -> bool:
+    """Whether prologue setup that the first TDM load does not read moves behind it.
+
+    The first tensor_load_to_lds of A and B is issued at the end of setupNewTile;
+    everything in front of it delays the load. Setup the load does not need can
+    run after it, at ShadowInitStart: the join of the paths with and without
+    prefetch, which precedes every reader of that setup (PGR2 loads, GL2
+    prefetches, local reads). Only non-persistent kernels with TDM A and B whose
+    shadow init also initializes C (doShadowInit 2): there ShadowInitStart runs
+    once per work-group and ValuC is still in the VGPR pool, as it was where the
+    setup used to run. UseLoopModel issues the first loads in the GIR prologue
+    after ShadowInitStart, so there is nothing to hide there and the setup keeps
+    the original order.
+    """
+    return bool(kernel["enableTDMA"] and kernel["enableTDMB"]) \
+        and not isPersistent(kernel) and not kernel["UseSubtileImpl"] \
+        and not kernel.get("UseLoopModel", False) \
+        and kernel["PrefetchGlobalRead"] >= 1 and self.states.doShadowInit == 2
+
+  def deferGL2PrefetchCalcAddr(self, kernel) -> bool:
+    """The PrefetchGL2 address setup moves behind the first TDM load (deferSetupPastFirstTdm).
+
+    No global_prefetch is issued before ShadowInitStart: the first ones follow
+    the PGR loads (after closeSumAtLeastUnroll) or sit in the loop.
+    """
+    return bool(kernel["PrefetchGL2"]) and self.deferSetupPastFirstTdm(kernel)
+
   ##############################################################################
   # returns list of modules or text
   ##############################################################################
@@ -3303,7 +3330,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         if tPMX is not None and mxFreePhase(kernel, tPMX["tensorChar"]):
           module.add(self.mxPhaseLraFixup(kernel, tPMX))
 
-    if kernel["PrefetchGL2"]:
+    if kernel["PrefetchGL2"] and not self.deferGL2PrefetchCalcAddr(kernel):
       module.add(self.gl2PrefetchCalcAddr(kernel, tensorParametersA, tensorParametersB))
 
     tdmA: bool = kernel["enableTDMA"]
@@ -6521,6 +6548,10 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     if kernel["PrefetchGlobalRead"]:
       if self.states.doShadowInit:
         module.add(self.openShadowInit())
+        # Setup moved behind the first TDM load (deferSetupPastFirstTdm); ahead of the
+        # SrdD/SrdC removal so it can still use them as temporaries, as it did before.
+        if self.deferGL2PrefetchCalcAddr(kernel):
+          module.add(self.gl2PrefetchCalcAddr(kernel, tensorParametersA, tensorParametersB))
         # SrdD/SrdC are used starting now, remove from sgpr pool
         self.removeSgprVarFromPool("SrdD")
         self.removeSgprVarFromPool("SrdC")
