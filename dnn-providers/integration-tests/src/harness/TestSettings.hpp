@@ -16,7 +16,7 @@
 #include <vector>
 
 #include <hipdnn_test_sdk/utilities/ArchMatch.hpp>
-#include <hipdnn_test_sdk/utilities/DynamicTolerancesConv.hpp>
+#include <hipdnn_test_sdk/utilities/DynamicTolerancesCommon.hpp>
 
 #include "common/PlatformUtils.hpp"
 
@@ -37,6 +37,54 @@
 namespace hipdnn_integration_tests
 {
 
+/// The operation kind for per-op dynamic tolerance coefficients; each has its own
+/// [<op>_tolerance] table in an engine's settings file.
+enum class OpToleranceKind
+{
+    CONV_FWD,
+    CONV_DGRAD,
+    CONV_WRW,
+    MATMUL,
+    REDUCTION,
+    RESAMPLE_FWD,
+    RESAMPLE_BWD,
+    POINTWISE,
+    BATCHNORM_INF,
+    BATCHNORM_TRAIN,
+    BATCHNORM_BWD,
+    LAYERNORM_FWD,
+    LAYERNORM_BWD,
+    RMSNORM_FWD,
+    RMSNORM_BWD,
+    SDPA_FWD,
+    SDPA_BWD,
+};
+
+/// The top-level tables of the settings file, indexed by OpToleranceKind.
+inline constexpr std::array<std::string_view, 17> K_OP_TOLERANCE_TABLES = {
+    "conv_fwd_tolerance",
+    "conv_dgrad_tolerance",
+    "conv_wrw_tolerance",
+    "matmul_tolerance",
+    "reduction_tolerance",
+    "resample_fwd_tolerance",
+    "resample_bwd_tolerance",
+    "pointwise_tolerance",
+    "batchnorm_inf_tolerance",
+    "batchnorm_train_tolerance",
+    "batchnorm_bwd_tolerance",
+    "layernorm_fwd_tolerance",
+    "layernorm_bwd_tolerance",
+    "rmsnorm_fwd_tolerance",
+    "rmsnorm_bwd_tolerance",
+    "sdpa_fwd_tolerance",
+    "sdpa_bwd_tolerance",
+};
+
+/// The output types an op tolerance table has a sub-table for.
+inline constexpr std::array<std::string_view, 3> K_OP_TOLERANCE_TYPES
+    = {"float", "half", "bfloat16"};
+
 /// The direction of a convolution; each has its own [conv_<direction>_tolerance] table in an
 /// engine's settings file.
 enum class ConvToleranceDirection
@@ -46,13 +94,12 @@ enum class ConvToleranceDirection
     WRW,
 };
 
-/// The top-level tables of the settings file, by ConvToleranceDirection.
+/// The top-level convolution tables of the settings file, by ConvToleranceDirection.
 inline constexpr std::array<std::string_view, 3> K_CONV_TOLERANCE_TABLES
     = {"conv_fwd_tolerance", "conv_dgrad_tolerance", "conv_wrw_tolerance"};
 
-/// The output types a table has a sub-table for.
-inline constexpr std::array<std::string_view, 3> K_CONV_TOLERANCE_TYPES
-    = {"float", "half", "bfloat16"};
+/// The output types a convolution tolerance table has a sub-table for.
+inline constexpr std::array<std::string_view, 3> K_CONV_TOLERANCE_TYPES = K_OP_TOLERANCE_TYPES;
 
 struct ToleranceOverride
 {
@@ -165,8 +212,8 @@ struct ValidatorOverride
 // 'lambda' are load errors. A matching [[tolerance_overrides]] entry still replaces the dynamic
 // tolerance as a whole. Only the bundle harness reads these tables.
 //
-// A top-level key other than meta, tolerance_overrides, validator_overrides, test_skips,
-// conv_fwd_tolerance, conv_dgrad_tolerance and conv_wrw_tolerance is a load error, so a misspelt
+// A top-level key other than meta, tolerance_overrides, validator_overrides, test_skips, or one
+// of the 17 [<op>_tolerance] tables in K_OP_TOLERANCE_TABLES is a load error, so a misspelt
 // section name cannot go unnoticed.
 //
 // Filters use GTest-style globs (globMatch with * wildcards).
@@ -231,14 +278,11 @@ public:
             }
         }
 
-        for(const auto direction : {ConvToleranceDirection::FWD,
-                                    ConvToleranceDirection::DGRAD,
-                                    ConvToleranceDirection::WRW})
+        for(size_t i = 0; i < K_OP_TOLERANCE_TABLES.size(); ++i)
         {
-            if(const auto convTolerance
-               = table[K_CONV_TOLERANCE_TABLES[static_cast<size_t>(direction)]])
+            if(const auto opTolerance = table[K_OP_TOLERANCE_TABLES[i]])
             {
-                parseConvTolerance(*convTolerance.node(), direction);
+                parseOpTolerance(*opTolerance.node(), static_cast<OpToleranceKind>(i));
             }
         }
     }
@@ -370,27 +414,30 @@ public:
         return std::nullopt;
     }
 
-    // The coefficients of the dynamic tolerance of a convolution of `direction` whose output is
-    // of `outputType` ("float", "half" or "bfloat16") on a device whose raw gcnArchName is `arch`
-    // (e.g. "gfx942:sramecc+:xnack-") that this engine's file sets; every one unset, which keeps
-    // the default of the harness, for another type or when it sets none. The table of an
-    // architecture that `arch` contains replaces the output type's own table whole. Throws when
-    // two arch tables of the output type both match `arch`: names that are not one inside the
-    // other cannot be checked for that before the device is known (the load rejects the others).
-    hipdnn_test_sdk::utilities::conv::ConvToleranceCoefficients convToleranceCoefficients(
-        ConvToleranceDirection direction, std::string_view outputType, std::string_view arch) const
+    // The coefficients of the dynamic tolerance of `kind` whose output is of `outputType`
+    // ("float", "half" or "bfloat16") on a device whose raw gcnArchName is `arch` (e.g.
+    // "gfx942:sramecc+:xnack-") that this engine's file sets; every one unset, which keeps the
+    // default of the harness, for another type or when it sets none. The table of an architecture
+    // that `arch` contains replaces the output type's own table whole. Throws when two arch tables
+    // of the output type both match `arch`: names that are not one inside the other cannot be
+    // checked for that before the device is known (the load rejects the others).
+    hipdnn_test_sdk::utilities::OpToleranceCoefficients opToleranceCoefficients(
+        OpToleranceKind kind, std::string_view outputType, std::string_view arch) const
     {
+        const auto kindIdx = static_cast<size_t>(kind);
+        if(kindIdx >= K_OP_TOLERANCE_TABLES.size())
+        {
+            return {};
+        }
         const auto typeIt
-            = std::find(K_CONV_TOLERANCE_TYPES.begin(), K_CONV_TOLERANCE_TYPES.end(), outputType);
-        if(typeIt == K_CONV_TOLERANCE_TYPES.end())
+            = std::find(K_OP_TOLERANCE_TYPES.begin(), K_OP_TOLERANCE_TYPES.end(), outputType);
+        if(typeIt == K_OP_TOLERANCE_TYPES.end())
         {
             return {};
         }
         const auto& table
-            = _convTolerance[static_cast<size_t>(direction)]
-                            [static_cast<size_t>(typeIt - K_CONV_TOLERANCE_TYPES.begin())];
-        const std::pair<std::string, hipdnn_test_sdk::utilities::conv::ConvToleranceCoefficients>*
-            matched
+            = _opTolerance[kindIdx][static_cast<size_t>(typeIt - K_OP_TOLERANCE_TYPES.begin())];
+        const std::pair<std::string, hipdnn_test_sdk::utilities::OpToleranceCoefficients>* matched
             = nullptr;
         for(const auto& entry : table.archTables)
         {
@@ -402,13 +449,13 @@ public:
             if(matched != nullptr)
             {
                 std::string message = "TestSettings: [";
-                message.append(K_CONV_TOLERANCE_TABLES[static_cast<size_t>(direction)])
+                message.append(K_OP_TOLERANCE_TABLES[kindIdx])
                     .append(".")
                     .append(outputType)
                     .append(".")
                     .append(matched->first)
                     .append("] and [")
-                    .append(K_CONV_TOLERANCE_TABLES[static_cast<size_t>(direction)])
+                    .append(K_OP_TOLERANCE_TABLES[kindIdx])
                     .append(".")
                     .append(outputType)
                     .append(".")
@@ -421,6 +468,27 @@ public:
             matched = &entry;
         }
         return matched != nullptr ? matched->second : table.coefficients;
+    }
+
+    hipdnn_test_sdk::utilities::OpToleranceCoefficients convToleranceCoefficients(
+        ConvToleranceDirection direction, std::string_view outputType, std::string_view arch) const
+    {
+        OpToleranceKind kind = OpToleranceKind::CONV_FWD;
+        switch(direction)
+        {
+        case ConvToleranceDirection::FWD:
+            kind = OpToleranceKind::CONV_FWD;
+            break;
+        case ConvToleranceDirection::DGRAD:
+            kind = OpToleranceKind::CONV_DGRAD;
+            break;
+        case ConvToleranceDirection::WRW:
+            kind = OpToleranceKind::CONV_WRW;
+            break;
+        default:
+            return {};
+        }
+        return opToleranceCoefficients(kind, outputType, arch);
     }
 
     size_t skipEntryCount() const
@@ -473,23 +541,23 @@ private:
     static void rejectUnknownTopLevelKeys(const toml::table& table,
                                           const std::filesystem::path& configPath)
     {
-        static constexpr std::array<std::string_view, 7> K_KNOWN = {"meta",
-                                                                    "tolerance_overrides",
-                                                                    "validator_overrides",
-                                                                    "test_skips",
-                                                                    "conv_fwd_tolerance",
-                                                                    "conv_dgrad_tolerance",
-                                                                    "conv_wrw_tolerance"};
+        static constexpr std::array<std::string_view, 4> K_KNOWN_FIXED
+            = {"meta", "tolerance_overrides", "validator_overrides", "test_skips"};
         for(const auto& entry : table)
         {
             const std::string_view key = entry.first.str();
-            if(std::find(K_KNOWN.begin(), K_KNOWN.end(), key) == K_KNOWN.end())
+            const bool isFixed
+                = std::find(K_KNOWN_FIXED.begin(), K_KNOWN_FIXED.end(), key) != K_KNOWN_FIXED.end();
+            const bool isOpTable
+                = std::find(K_OP_TOLERANCE_TABLES.begin(), K_OP_TOLERANCE_TABLES.end(), key)
+                  != K_OP_TOLERANCE_TABLES.end();
+            if(!isFixed && !isOpTable)
             {
                 throw std::runtime_error("TestSettings: unknown top-level key '" + std::string(key)
                                          + "' in " + configPath.string()
                                          + " (expected meta, tolerance_overrides, "
-                                           "validator_overrides, test_skips, conv_fwd_tolerance, "
-                                           "conv_dgrad_tolerance or conv_wrw_tolerance)");
+                                           "validator_overrides, test_skips or an "
+                                           "<op>_tolerance table)");
             }
         }
     }
@@ -634,19 +702,22 @@ private:
         return parsed;
     }
 
-    // The keys of one table of coefficients: [conv_<direction>_tolerance.<output type>], or a
-    // table of one architecture under it. Only the keys of ConvToleranceCoefficients exist,
-    // 'summation_order' for float only; anything else is a load error, so that a coefficient for
-    // a term the harness does not read cannot sit in a file unnoticed. A table-valued key that is
-    // not one of those keys is an arch table: it is handed to `archTables` when the caller takes
-    // them, and an error when it does not (no table nests under an arch table).
-    static hipdnn_test_sdk::utilities::conv::ConvToleranceCoefficients
-        parseConvCoefficients(const toml::table& table,
-                              const std::string& where,
-                              bool isFloat,
-                              std::vector<std::pair<std::string, const toml::table*>>* archTables)
+    // The keys of one table of coefficients: [<op>_tolerance.<output type>], or a table of one
+    // architecture under it. Only the keys of OpToleranceCoefficients exist, 'summation_order' only
+    // for float tables of operations whose model includes a summation-order term (it is rejected
+    // for batchnorm_inf_tolerance and pointwise_tolerance); anything else is a load error, so that
+    // a coefficient for a term the harness does not read cannot sit in a file unnoticed. A
+    // table-valued key that is not one of those keys is an arch table: it is handed to
+    // `archTables` when the caller takes them, and an error when it does not (no table nests
+    // under an arch table).
+    static hipdnn_test_sdk::utilities::OpToleranceCoefficients
+        parseOpCoefficients(const toml::table& table,
+                            const std::string& where,
+                            bool isFloat,
+                            bool allowSummationOrder,
+                            std::vector<std::pair<std::string, const toml::table*>>* archTables)
     {
-        hipdnn_test_sdk::utilities::conv::ConvToleranceCoefficients parsed;
+        hipdnn_test_sdk::utilities::OpToleranceCoefficients parsed;
         for(const auto& [key, value] : table)
         {
             const std::string keyName(key.str());
@@ -692,6 +763,11 @@ private:
                     throw std::runtime_error(where
                                              + " 'summation_order' is for float outputs only");
                 }
+                if(!allowSummationOrder)
+                {
+                    throw std::runtime_error(where
+                                             + " 'summation_order' is not used by this operation");
+                }
                 if(!std::isfinite(*number) || !(*number > 0.0))
                 {
                     throw std::runtime_error(where
@@ -734,13 +810,13 @@ private:
         return parsed;
     }
 
-    // [conv_<direction>_tolerance.<output type>] sets the coefficients of the dynamic tolerance
-    // of a convolution of that direction whose output is of that type, and the arch tables under
-    // it those of the devices of that architecture. Only the three output types exist; anything
-    // else is a load error.
-    void parseConvTolerance(const toml::node& node, ConvToleranceDirection direction)
+    // [<op>_tolerance.<output type>] sets the coefficients of the dynamic tolerance of that op
+    // whose output is of that type, and the arch tables under it those of the devices of that
+    // architecture. Only the three output types exist; anything else is a load error.
+    void parseOpTolerance(const toml::node& node, OpToleranceKind kind)
     {
-        const std::string_view tableName = K_CONV_TOLERANCE_TABLES[static_cast<size_t>(direction)];
+        const auto kindIdx = static_cast<size_t>(kind);
+        const std::string_view tableName = K_OP_TOLERANCE_TABLES[kindIdx];
         const std::string section = "TestSettings: [" + std::string(tableName) + "]";
 
         const auto* table = node.as_table();
@@ -751,8 +827,8 @@ private:
         for(const auto& [typeName, typeNode] : *table)
         {
             const auto typeIt = std::find(
-                K_CONV_TOLERANCE_TYPES.begin(), K_CONV_TOLERANCE_TYPES.end(), typeName.str());
-            if(typeIt == K_CONV_TOLERANCE_TYPES.end())
+                K_OP_TOLERANCE_TYPES.begin(), K_OP_TOLERANCE_TYPES.end(), typeName.str());
+            if(typeIt == K_OP_TOLERANCE_TYPES.end())
             {
                 throw std::runtime_error(section + " has unknown output type '"
                                          + std::string(typeName.str())
@@ -767,9 +843,12 @@ private:
             }
 
             const bool isFloat = *typeIt == "float";
+            const bool allowSummationOrder = isFloat && kind != OpToleranceKind::BATCHNORM_INF
+                                             && kind != OpToleranceKind::POINTWISE;
             std::vector<std::pair<std::string, const toml::table*>> archTables;
-            ConvToleranceTable parsed;
-            parsed.coefficients = parseConvCoefficients(*typeTable, where, isFloat, &archTables);
+            OpToleranceTable parsed;
+            parsed.coefficients
+                = parseOpCoefficients(*typeTable, where, isFloat, allowSummationOrder, &archTables);
             std::string typePath(tableName);
             typePath.append(".").append(typeName.str());
             const auto archTableName = [&typePath](const std::string& arch) {
@@ -781,8 +860,11 @@ private:
             {
                 parsed.archTables.emplace_back(
                     arch,
-                    parseConvCoefficients(
-                        *archTable, "TestSettings: " + archTableName(arch), isFloat, nullptr));
+                    parseOpCoefficients(*archTable,
+                                        "TestSettings: " + archTableName(arch),
+                                        isFloat,
+                                        allowSummationOrder,
+                                        nullptr));
             }
             // Every device that matches the longer of two names where one contains the other
             // matches the shorter too: the pair collides on each of them.
@@ -804,8 +886,7 @@ private:
                     }
                 }
             }
-            _convTolerance[static_cast<size_t>(direction)]
-                          [static_cast<size_t>(typeIt - K_CONV_TOLERANCE_TYPES.begin())]
+            _opTolerance[kindIdx][static_cast<size_t>(typeIt - K_OP_TOLERANCE_TYPES.begin())]
                 = std::move(parsed);
         }
     }
@@ -843,19 +924,18 @@ private:
     std::vector<OverrideEntry> _overrides;
     std::vector<ValidatorEntry> _validatorOverrides;
     std::vector<SkipEntry> _skips;
-    // One [conv_<direction>_tolerance.<output type>] table: its own coefficients, and the
-    // coefficients of each arch table under it by the arch name.
-    struct ConvToleranceTable
+    // One [<op>_tolerance.<output type>] table: its own coefficients, and the coefficients of each
+    // arch table under it by the arch name.
+    struct OpToleranceTable
     {
-        hipdnn_test_sdk::utilities::conv::ConvToleranceCoefficients coefficients;
-        std::vector<
-            std::pair<std::string, hipdnn_test_sdk::utilities::conv::ConvToleranceCoefficients>>
+        hipdnn_test_sdk::utilities::OpToleranceCoefficients coefficients;
+        std::vector<std::pair<std::string, hipdnn_test_sdk::utilities::OpToleranceCoefficients>>
             archTables;
     };
 
-    std::array<std::array<ConvToleranceTable, K_CONV_TOLERANCE_TYPES.size()>,
-               K_CONV_TOLERANCE_TABLES.size()>
-        _convTolerance{};
+    std::array<std::array<OpToleranceTable, K_OP_TOLERANCE_TYPES.size()>,
+               K_OP_TOLERANCE_TABLES.size()>
+        _opTolerance{};
 };
 
 } // namespace hipdnn_integration_tests

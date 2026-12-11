@@ -7,6 +7,8 @@
 #include <hipdnn_data_sdk/utilities/ShapeUtilities.hpp>
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
 #include <hipdnn_test_sdk/utilities/DynamicTolerances.hpp>
+#include <limits>
+#include <stdexcept>
 #include <vector>
 
 using namespace hipdnn_data_sdk::types;
@@ -392,4 +394,216 @@ TEST(TestCalculateMatmulTolerance, ThrowsOnOutputOverflow)
 
     // OutputType = half, so max ≈ 65504
     EXPECT_THROW((calculateMatmulTolerance<half, float, float>(a, b)), std::overflow_error);
+}
+
+// =================================================================================================
+// MatmulOutputToleranceFixture
+// =================================================================================================
+
+template <typename T>
+class MatmulOutputToleranceFixture : public ::testing::Test
+{
+};
+
+using MatmulOutputToleranceTypes = ::testing::Types<float, half, bfloat16>;
+// Empty third argument required for C++17 compatibility with TYPED_TEST_SUITE macro
+TYPED_TEST_SUITE(MatmulOutputToleranceFixture, MatmulOutputToleranceTypes, );
+
+TYPED_TEST(MatmulOutputToleranceFixture, ConstantsAtAFixedScale)
+{
+    using T = TypeParam;
+    constexpr uint64_t K = 64;
+    constexpr double SIGMA0 = 4.0;
+    const auto tol = calculateMatmulOutputTolerance<T>(K, SIGMA0);
+
+    const auto eps = static_cast<double>(std::numeric_limits<T>::epsilon());
+    const auto minNormal = static_cast<double>(std::numeric_limits<T>::min());
+    const double c = std::is_same_v<T, float> ? DEFAULT_FLOAT_SUMMATION_ORDER : 1.0;
+    const double summationError = c * 8.0 * std::ldexp(1.0, -24);
+    const double expectedRtol = 2.0 * eps + (std::is_same_v<T, float> ? summationError : 0.0);
+    const double expectedAtol = summationError * SIGMA0 + minNormal;
+
+    EXPECT_NEAR(tol.rtol, expectedRtol, 1e-15);
+    EXPECT_NEAR(tol.atol, expectedAtol, 1e-12);
+    if constexpr(std::is_same_v<T, float>)
+    {
+        EXPECT_GT(tol.rtol, 2.0 * eps);
+    }
+    else
+    {
+        EXPECT_DOUBLE_EQ(tol.rtol, 2.0 * eps);
+    }
+}
+
+TYPED_TEST(MatmulOutputToleranceFixture, RoundingPointsWidenAtolOnly)
+{
+    using T = TypeParam;
+    constexpr uint64_t K = 64;
+    constexpr double SIGMA0 = 4.0;
+    const auto without = calculateMatmulOutputTolerance<T>(K, SIGMA0);
+
+    const double bf16Eps = std::ldexp(1.0, -7);
+    const double halfEps = std::ldexp(1.0, -10);
+    const std::vector<RoundingPoint> points = {{bf16Eps, 3.0, 2.0}, {halfEps, 1.5, 0.5}};
+    const auto with = calculateMatmulOutputTolerance<T>(K, SIGMA0, points);
+
+    const double expectedDelta = 2.0 * bf16Eps * 3.0 + 0.5 * halfEps * 1.5;
+    EXPECT_NEAR(with.atol - without.atol, expectedDelta, 1e-12);
+    EXPECT_DOUBLE_EQ(with.rtol, without.rtol);
+}
+
+TYPED_TEST(MatmulOutputToleranceFixture, EngineCoefficientsAdjustAllowanceAndSummationOrder)
+{
+    using T = TypeParam;
+    const auto eps = static_cast<double>(std::numeric_limits<T>::epsilon());
+    const double u32 = std::ldexp(1.0, -24);
+    const double defaultC = std::is_same_v<T, float> ? DEFAULT_FLOAT_SUMMATION_ORDER : 1.0;
+
+    {
+        constexpr uint64_t K = 64;
+        constexpr double SIGMA0 = 4.0;
+        const auto base = calculateMatmulOutputTolerance<T>(K, SIGMA0);
+
+        MatmulToleranceCoefficients coeffs;
+        coeffs.summationOrder = 8.0;
+        const auto wider = calculateMatmulOutputTolerance<T>(K, SIGMA0, {}, coeffs);
+        const double perUnit = 8.0 * u32;
+        const double step = 8.0 - defaultC;
+        EXPECT_NEAR(wider.atol - base.atol, step * perUnit * SIGMA0, 1e-12);
+        if constexpr(std::is_same_v<T, float>)
+        {
+            EXPECT_NEAR(wider.rtol - base.rtol, step * perUnit, 1e-15);
+        }
+        else
+        {
+            EXPECT_DOUBLE_EQ(wider.rtol, base.rtol);
+        }
+    }
+
+    {
+        MatmulToleranceCoefficients coeffs;
+        coeffs.lambda = 2.0;
+        coeffs.lambdaPerQuarticRootK = 3.0;
+        coeffs.lambdaMax = 11.0;
+
+        constexpr double SIGMA0 = 5.0;
+        const auto base16 = calculateMatmulOutputTolerance<T>(16, SIGMA0);
+        const auto tol16 = calculateMatmulOutputTolerance<T>(16, SIGMA0, {}, coeffs);
+        EXPECT_NEAR(tol16.atol - base16.atol, 8.0 * eps * SIGMA0, 1e-12);
+        EXPECT_DOUBLE_EQ(tol16.rtol, base16.rtol);
+
+        const auto base256 = calculateMatmulOutputTolerance<T>(256, SIGMA0);
+        const auto tol256 = calculateMatmulOutputTolerance<T>(256, SIGMA0, {}, coeffs);
+        EXPECT_NEAR(tol256.atol - base256.atol, 11.0 * eps * SIGMA0, 1e-12);
+        EXPECT_DOUBLE_EQ(tol256.rtol, base256.rtol);
+    }
+}
+
+TYPED_TEST(MatmulOutputToleranceFixture, InvalidInputsAndOverflowAreRejected)
+{
+    using T = TypeParam;
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double inf = std::numeric_limits<double>::infinity();
+
+    EXPECT_THROW(calculateMatmulOutputTolerance<T>(0, 1.0), std::invalid_argument);
+
+    for(const double badSigma : {-1.0, nan, inf, -inf})
+    {
+        EXPECT_THROW(calculateMatmulOutputTolerance<T>(16, badSigma), std::invalid_argument);
+    }
+
+    for(const RoundingPoint& badPoint : {RoundingPoint{-0.1, 1.0, 1.0},
+                                         RoundingPoint{nan, 1.0, 1.0},
+                                         RoundingPoint{inf, 1.0, 1.0},
+                                         RoundingPoint{0.1, -1.0, 1.0},
+                                         RoundingPoint{0.1, nan, 1.0},
+                                         RoundingPoint{0.1, inf, 1.0},
+                                         RoundingPoint{0.1, 1.0, -1.0},
+                                         RoundingPoint{0.1, 1.0, nan},
+                                         RoundingPoint{0.1, 1.0, inf}})
+    {
+        EXPECT_THROW(calculateMatmulOutputTolerance<T>(16, 1.0, {badPoint}), std::invalid_argument);
+    }
+
+    for(const double badOrder : {0.0, -1.0, nan, inf, -inf})
+    {
+        MatmulToleranceCoefficients coeffs;
+        coeffs.summationOrder = badOrder;
+        EXPECT_THROW(calculateMatmulOutputTolerance<T>(16, 1.0, {}, coeffs), std::invalid_argument);
+    }
+
+    for(const double badLam : {-1.0, nan, inf, -inf})
+    {
+        MatmulToleranceCoefficients badLambda;
+        badLambda.lambda = badLam;
+        EXPECT_THROW(calculateMatmulOutputTolerance<T>(16, 1.0, {}, badLambda),
+                     std::invalid_argument);
+
+        MatmulToleranceCoefficients badPerK;
+        badPerK.lambda = 1.0;
+        badPerK.lambdaPerQuarticRootK = badLam;
+        EXPECT_THROW(calculateMatmulOutputTolerance<T>(16, 1.0, {}, badPerK),
+                     std::invalid_argument);
+
+        MatmulToleranceCoefficients badMax;
+        badMax.lambda = 1.0;
+        badMax.lambdaMax = badLam;
+        EXPECT_THROW(calculateMatmulOutputTolerance<T>(16, 1.0, {}, badMax), std::invalid_argument);
+    }
+
+    {
+        MatmulToleranceCoefficients perKAlone;
+        perKAlone.lambdaPerQuarticRootK = 1.0;
+        EXPECT_THROW(calculateMatmulOutputTolerance<T>(16, 1.0, {}, perKAlone),
+                     std::invalid_argument);
+
+        MatmulToleranceCoefficients maxAlone;
+        maxAlone.lambdaMax = 1.0;
+        EXPECT_THROW(calculateMatmulOutputTolerance<T>(16, 1.0, {}, maxAlone),
+                     std::invalid_argument);
+
+        MatmulToleranceCoefficients maxBelow;
+        maxBelow.lambda = 5.0;
+        maxBelow.lambdaMax = 4.5;
+        EXPECT_THROW(calculateMatmulOutputTolerance<T>(16, 1.0, {}, maxBelow),
+                     std::invalid_argument);
+    }
+
+    EXPECT_THROW(calculateMatmulOutputTolerance<T>(16, 1e100), std::overflow_error);
+
+    {
+        MatmulToleranceCoefficients hugeSummation;
+        hugeSummation.summationOrder = 1e308;
+        EXPECT_THROW(calculateMatmulOutputTolerance<T>(uint64_t{1} << 50, 0.0, {}, hugeSummation),
+                     std::overflow_error);
+    }
+
+    {
+        MatmulToleranceCoefficients hugeLambda;
+        hugeLambda.lambda = 1e308;
+        hugeLambda.lambdaPerQuarticRootK = 1e308;
+        EXPECT_THROW(calculateMatmulOutputTolerance<T>(16, 0.0, {}, hugeLambda),
+                     std::overflow_error);
+    }
+
+    EXPECT_THROW(calculateMatmulOutputTolerance<T>(16, 1.0, {{1e308, 0.0, 1e308}}),
+                 std::overflow_error);
+}
+
+TYPED_TEST(MatmulOutputToleranceFixture, BracketComparisonPassesInsideAndFailsOutside)
+{
+    using T = TypeParam;
+    const auto tol = calculateMatmulOutputTolerance<T>(64, 4.0);
+    constexpr double REF = 10.0;
+    const double bound = tol.atol + tol.rtol * std::abs(REF);
+    const double diffInside = 0.999 * bound;
+    const double diffOutside = 1.001 * bound;
+
+    EXPECT_LE(std::abs((REF + diffInside) - REF), bound);
+    EXPECT_GT(std::abs((REF + diffOutside) - REF), bound);
+
+    const auto zeroTol = calculateMatmulOutputTolerance<T>(64, 0.0);
+    const auto minNormal = static_cast<double>(std::numeric_limits<T>::min());
+    EXPECT_LE(0.5 * minNormal, zeroTol.atol);
+    EXPECT_GT(2.0 * minNormal, zeroTol.atol);
 }

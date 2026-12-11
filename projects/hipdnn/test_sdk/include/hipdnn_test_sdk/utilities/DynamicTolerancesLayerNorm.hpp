@@ -5,8 +5,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <stdexcept>
+#include <string>
+#include <type_traits>
+#include <vector>
 
 #include <hipdnn_data_sdk/types.hpp>
 #include <hipdnn_test_sdk/utilities/DynamicTolerancesCommon.hpp>
@@ -177,6 +181,272 @@ float calculateLayernormFpropTolerance(double xMin,
     validateToleranceRange<OutputType>(propagatedTolerance);
 
     return static_cast<float>(propagatedTolerance);
+}
+
+using hipdnn_test_sdk::utilities::AbsRelTolerance;
+using hipdnn_test_sdk::utilities::DEFAULT_FLOAT_SUMMATION_ORDER;
+using hipdnn_test_sdk::utilities::OpToleranceCoefficients;
+using hipdnn_test_sdk::utilities::RoundingPoint;
+using LayernormToleranceCoefficients = hipdnn_test_sdk::utilities::OpToleranceCoefficients;
+
+/**
+ * @brief Output tensor categories modeled for layer normalization dynamic tolerances.
+ */
+enum class LayernormOutputKind : uint8_t
+{
+    Y, ///< Normalized and affine-transformed forward output tensor
+    MEAN, ///< Saved per-instance mean over normalized dimensions
+    INV_VARIANCE, ///< Saved per-instance inverse standard deviation 1 / sqrt(var + eps)
+    DX, ///< Backward input gradient tensor
+    DSCALE, ///< Backward scale parameter gradient
+    DBIAS ///< Backward bias parameter gradient
+};
+
+/**
+ * @brief Physical parameters driving layer normalization forward per-element output tolerance.
+ */
+struct LayernormFwdToleranceParams
+{
+    /// Forward output tensor category to model.
+    LayernormOutputKind kind = LayernormOutputKind::Y;
+    /// Number of elements in the normalized inner dimensions M (element count; >= 1).
+    uint64_t normalizedSize = 1;
+    /// Root mean square of input tensor x (input units; finite and >= 0).
+    double rmsX = 0.0;
+    /// Population variance of input tensor x over normalized dimensions (squared input units; finite and >= 0).
+    double varX = 0.0;
+    /// Root mean square of scale tensor (scale units; finite and >= 0).
+    double rmsScale = 1.0;
+    /// Root mean square of bias tensor (output units; finite and >= 0).
+    double rmsBias = 0.0;
+    /// Layer normalization variance stabilization constant (squared input units; finite and > 0).
+    double epsilonLn = 1e-5;
+    /// Product of fused post-normalization multiplicative scales (dimensionless; finite and >= 0).
+    double outputScale = 1.0;
+    /// True if intermediate computation uses double (u = 2^-53), false for float (u = 2^-24).
+    bool computeInDouble = false;
+    /// Intermediate narrow-type rounding points along fused pointwise epilogues.
+    std::vector<RoundingPoint> roundingPoints;
+};
+
+/**
+ * @brief Physical parameters driving layer normalization backward per-element output tolerance.
+ */
+struct LayernormBwdToleranceParams
+{
+    /// Backward output tensor category to model.
+    LayernormOutputKind kind = LayernormOutputKind::DX;
+    /// Number of elements in the normalized inner dimensions M (element count; >= 1).
+    uint64_t normalizedSize = 1;
+    /// Number of outer elements reduced for DSCALE/DBIAS (total_elems / M; element count; >= 1).
+    uint64_t outerSize = 1;
+    /// Root mean square of output gradient dy (gradient units; finite and >= 0).
+    double rmsDy = 0.0;
+    /// Root mean square of scale tensor (scale units; finite and >= 0).
+    double rmsScale = 1.0;
+    /// Root mean square of saved inverse standard deviation (inverse input units; finite and >= 0).
+    double rmsInvVar = 1.0;
+    /// Root mean square of normalized activation (x - mean) * invVar (dimensionless; finite and >= 0).
+    double rmsXhat = 1.0;
+    /// True if intermediate computation uses double (u = 2^-53), false for float (u = 2^-24).
+    bool computeInDouble = false;
+    /// Intermediate narrow-type rounding points along fused pointwise prologues/epilogues.
+    std::vector<RoundingPoint> roundingPoints;
+};
+
+/**
+ * @brief Per-element tolerance for a layer normalization forward output (Y, MEAN, INV_VARIANCE)
+ * stored as half, bfloat16, or float.
+ *
+ * @tparam OutputType half, bfloat16, or float.
+ * @param params Physical parameters describing the forward output and input moments.
+ * @param coeffs Engine-set tolerance coefficients.
+ * @return atol and rtol for an allclose comparison.
+ * @throws std::invalid_argument if normalizedSize == 0, epsilonLn <= 0 or non-finite,
+ *         moments/rounding points are negative/non-finite, kind is unsupported for forward, or
+ *         coeffs are invalid.
+ * @throws std::overflow_error if atol exceeds OutputType::max(), atol is NaN, or rtol is
+ *         non-finite.
+ */
+template <typename OutputType>
+AbsRelTolerance calculateLayernormFwdOutputTolerance(const LayernormFwdToleranceParams& params,
+                                                     const LayernormToleranceCoefficients& coeffs
+                                                     = {})
+{
+    namespace detail_tol = hipdnn_test_sdk::utilities::dynamic_tolerance_detail;
+    detail_tol::validateModeledOutputType<OutputType>();
+    detail_tol::validateOpToleranceCoefficients(coeffs, "calculateLayernormFwdOutputTolerance");
+
+    if(params.normalizedSize == 0 || !std::isfinite(params.epsilonLn) || params.epsilonLn <= 0.0
+       || !detail_tol::isFiniteNonNegative(params.rmsX)
+       || !detail_tol::isFiniteNonNegative(params.varX)
+       || !detail_tol::isFiniteNonNegative(params.rmsScale)
+       || !detail_tol::isFiniteNonNegative(params.rmsBias)
+       || !detail_tol::isFiniteNonNegative(params.outputScale))
+    {
+        throw std::invalid_argument(
+            "calculateLayernormFwdOutputTolerance: normalizedSize must be >= 1, epsilonLn must be "
+            "finite and > 0, and moments and outputScale must be finite and not negative.");
+    }
+
+    const double roundingPointError = detail_tol::validateAndSumRoundingPoints(
+        params.roundingPoints, "calculateLayernormFwdOutputTolerance");
+
+    const double uC = params.computeInDouble ? std::ldexp(1.0, -53) : std::ldexp(1.0, -24);
+    const auto eps = static_cast<double>(std::numeric_limits<OutputType>::epsilon());
+    const auto minNormal = static_cast<double>(std::numeric_limits<OutputType>::min());
+    const double cAccum = coeffs.summationOrder.value_or(DEFAULT_FLOAT_SUMMATION_ORDER);
+    const auto mDouble = static_cast<double>(params.normalizedSize);
+    const double sqrtM = std::sqrt(mDouble);
+    const double sk = sqrtM * uC;
+    const double kappa = std::sqrt(std::max(params.rmsX * params.rmsX, 1e-12)
+                                   / std::max(params.varX + params.epsilonLn, 1e-12));
+    const double lam = detail_tol::resolveOpLambda(0.0, mDouble, coeffs);
+    const double lamEps = (lam == 0.0) ? 0.0 : lam * eps;
+
+    AbsRelTolerance tol;
+    switch(params.kind)
+    {
+    case LayernormOutputKind::MEAN:
+    {
+        tol.rtol = 2.0 * eps;
+        if constexpr(std::is_same_v<OutputType, float>)
+        {
+            tol.rtol += cAccum * sk + 2.0 * uC;
+        }
+        tol.atol = (cAccum * sk + lamEps) * (params.rmsX / sqrtM) + minNormal;
+        break;
+    }
+    case LayernormOutputKind::INV_VARIANCE:
+    {
+        const double invVarTyp = 1.0 / std::sqrt(params.varX + params.epsilonLn);
+        tol.rtol = 2.0 * eps;
+        if constexpr(std::is_same_v<OutputType, float>)
+        {
+            tol.rtol += cAccum * sk * kappa + 4.0 * uC;
+        }
+        tol.atol = (cAccum * sk * kappa + 4.0 * uC + lamEps) * invVarTyp + minNormal;
+        break;
+    }
+    case LayernormOutputKind::Y:
+    {
+        const double sigY = (params.rmsScale + params.rmsBias) * params.outputScale;
+        tol.rtol = 2.0 * eps;
+        if constexpr(std::is_same_v<OutputType, float>)
+        {
+            tol.rtol += cAccum * sk * kappa + 6.0 * uC;
+        }
+        tol.atol = cAccum * sk * kappa * params.rmsScale * params.outputScale + 6.0 * uC * sigY
+                   + lamEps * sigY + roundingPointError + minNormal;
+        break;
+    }
+    default:
+        throw std::invalid_argument(
+            "calculateLayernormFwdOutputTolerance: unsupported LayernormOutputKind.");
+    }
+
+    detail_tol::validateAbsRelTolerance<OutputType>(tol, "calculateLayernormFwdOutputTolerance");
+    return tol;
+}
+
+/**
+ * @brief Per-element tolerance for a layer normalization backward output (DX, DSCALE, DBIAS)
+ * stored as half, bfloat16, or float.
+ *
+ * @tparam OutputType half, bfloat16, or float.
+ * @param params Physical parameters describing the backward output and input moments.
+ * @param coeffs Engine-set tolerance coefficients.
+ * @return atol and rtol for an allclose comparison.
+ * @throws std::invalid_argument if normalizedSize == 0 or outerSize == 0, moments/rounding points
+ *         are negative/non-finite, kind is unsupported for backward, or coeffs are invalid.
+ * @throws std::overflow_error if atol exceeds OutputType::max(), atol is NaN, or rtol is
+ *         non-finite.
+ */
+template <typename OutputType>
+AbsRelTolerance calculateLayernormBwdOutputTolerance(const LayernormBwdToleranceParams& params,
+                                                     const LayernormToleranceCoefficients& coeffs
+                                                     = {})
+{
+    namespace detail_tol = hipdnn_test_sdk::utilities::dynamic_tolerance_detail;
+    detail_tol::validateModeledOutputType<OutputType>();
+    detail_tol::validateOpToleranceCoefficients(coeffs, "calculateLayernormBwdOutputTolerance");
+
+    if(params.normalizedSize == 0 || params.outerSize == 0
+       || !detail_tol::isFiniteNonNegative(params.rmsDy)
+       || !detail_tol::isFiniteNonNegative(params.rmsScale)
+       || !detail_tol::isFiniteNonNegative(params.rmsInvVar)
+       || !detail_tol::isFiniteNonNegative(params.rmsXhat))
+    {
+        throw std::invalid_argument(
+            "calculateLayernormBwdOutputTolerance: normalizedSize and outerSize must be >= 1 and "
+            "moments must be finite and not negative.");
+    }
+
+    const double roundingPointError = detail_tol::validateAndSumRoundingPoints(
+        params.roundingPoints, "calculateLayernormBwdOutputTolerance");
+
+    const double uC = params.computeInDouble ? std::ldexp(1.0, -53) : std::ldexp(1.0, -24);
+    const auto eps = static_cast<double>(std::numeric_limits<OutputType>::epsilon());
+    const auto minNormal = static_cast<double>(std::numeric_limits<OutputType>::min());
+    const double cAccum = coeffs.summationOrder.value_or(DEFAULT_FLOAT_SUMMATION_ORDER);
+    const auto mDouble = static_cast<double>(params.normalizedSize);
+    const auto oDouble = static_cast<double>(params.outerSize);
+
+    AbsRelTolerance tol;
+    switch(params.kind)
+    {
+    case LayernormOutputKind::DBIAS:
+    {
+        const double sqrtO = std::sqrt(oDouble);
+        const double sk = sqrtO * uC;
+        const double lam = detail_tol::resolveOpLambda(0.0, oDouble, coeffs);
+        const double lamEps = (lam == 0.0) ? 0.0 : lam * eps;
+        const double s0 = sqrtO * params.rmsDy;
+        tol.rtol = 2.0 * eps;
+        if constexpr(std::is_same_v<OutputType, float>)
+        {
+            tol.rtol += cAccum * sk;
+        }
+        tol.atol = (cAccum * sk + lamEps) * s0 + roundingPointError + minNormal;
+        break;
+    }
+    case LayernormOutputKind::DSCALE:
+    {
+        const double sqrtO = std::sqrt(oDouble);
+        const double sk = sqrtO * uC;
+        const double lam = detail_tol::resolveOpLambda(0.0, oDouble, coeffs);
+        const double lamEps = (lam == 0.0) ? 0.0 : lam * eps;
+        const double s0 = sqrtO * params.rmsXhat * params.rmsDy;
+        tol.rtol = 2.0 * eps;
+        if constexpr(std::is_same_v<OutputType, float>)
+        {
+            tol.rtol += cAccum * sk;
+        }
+        tol.atol = (cAccum * sk + lamEps) * s0 + roundingPointError + minNormal;
+        break;
+    }
+    case LayernormOutputKind::DX:
+    {
+        const double sk = std::sqrt(mDouble) * uC;
+        const double lam = detail_tol::resolveOpLambda(0.0, mDouble, coeffs);
+        const double lamEps = (lam == 0.0) ? 0.0 : lam * eps;
+        const double sigDx
+            = params.rmsScale * params.rmsInvVar * params.rmsDy * (1.0 + params.rmsXhat);
+        tol.rtol = 2.0 * eps;
+        if constexpr(std::is_same_v<OutputType, float>)
+        {
+            tol.rtol += cAccum * sk + 6.0 * uC;
+        }
+        tol.atol = (cAccum * sk + 6.0 * uC + lamEps) * sigDx + roundingPointError + minNormal;
+        break;
+    }
+    default:
+        throw std::invalid_argument(
+            "calculateLayernormBwdOutputTolerance: unsupported LayernormOutputKind.");
+    }
+
+    detail_tol::validateAbsRelTolerance<OutputType>(tol, "calculateLayernormBwdOutputTolerance");
+    return tol;
 }
 
 } // namespace hipdnn_test_sdk::utilities::layernorm

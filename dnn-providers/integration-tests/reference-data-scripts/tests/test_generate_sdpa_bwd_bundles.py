@@ -3,15 +3,16 @@
 # SPDX-License-Identifier: MIT
 """Unit tests for the SDPA backward bundle generator and its plan module.
 
-They check that the checked-in SdpaBackward sweeps and the generated block
-of ASM_SDPA_ENGINE.toml are what the generator writes, that the generator is
-deterministic, that every written case is legal and traceable to the plan,
-that the cases up to nightly cover every required pair of axis values, and
-that every case id resolves to exactly one tolerance row. The same generated
-block and its row resolution are checked in the FlyDSL backward engine TOML.
-They also check the engine TOML files of every provider: each entry has only
-the keys the harness reads, and each filter that names SdpaFwdPlan matches a
-checked-in case."""
+They check that the checked-in SdpaBackward sweeps and the generated block of
+hipkernel_flydsl_sdpa_bwd.toml are what the generator writes, that
+ASM_SDPA_ENGINE.toml uses dynamic tolerance tables instead of generated
+[[tolerance_overrides]] rows, that the generator is deterministic, that every
+written case is legal and traceable to the plan, that the cases up to nightly
+cover every required pair of axis values, and that every generated case id
+resolves to exactly one tolerance row in the generated TOML block (and in
+hipkernel_flydsl_sdpa_bwd.toml). They also check the engine TOML files of every
+provider: each entry has only the keys the harness reads, and each filter that
+names SdpaFwdPlan matches a checked-in case."""
 
 from __future__ import annotations
 
@@ -40,6 +41,12 @@ FLYDSL_TOML = (
     / "hip-kernel-provider"
     / "config"
     / "hipkernel_flydsl_sdpa_bwd.toml"
+)
+LAYERNORM_FWD_TOML = (
+    SCRIPTS.parents[1]
+    / "hip-kernel-provider"
+    / "config"
+    / "hipkernel_LayernormFwd.toml"
 )
 ENGINE_TIER_YAML = (
     SCRIPTS.parents[1]
@@ -128,12 +135,41 @@ def test_checked_in_sweeps_are_generated(files):
     ), f"stale generator files: {sorted(on_disk - allow_listed - set(files))}"
 
 
-@pytest.mark.parametrize("toml", [ENGINE_TOML, FLYDSL_TOML], ids=lambda p: p.name)
+@pytest.mark.parametrize("toml", [FLYDSL_TOML], ids=lambda p: p.name)
 def test_engine_toml_block_is_generated(toml):
     text = toml.read_text(encoding="utf-8")
     assert text.count(G.TOML_BEGIN) == 1
     i, j = text.index(G.TOML_BEGIN), text.index(G.TOML_END)
     assert text[i : j + len(G.TOML_END) + 1] == G.toml_block()
+
+
+def test_asm_sdpa_toml_uses_dynamic_tolerance_tables():
+    text = ENGINE_TOML.read_text(encoding="utf-8")
+    assert G.TOML_BEGIN not in text
+    assert G.TOML_END not in text
+    assert _toml_rows(text) == []
+    sections = {section for section, _, _ in _toml_entries(ENGINE_TOML)}
+    assert {
+        "sdpa_fwd_tolerance.bfloat16",
+        "sdpa_bwd_tolerance.half",
+        "sdpa_bwd_tolerance.bfloat16",
+    } <= sections
+
+
+def test_hipkernel_layernorm_fwd_toml_configures_single_precision_allowance():
+    entries = _toml_entries(LAYERNORM_FWD_TOML)
+    sections = [section for section, _, _ in entries]
+    assert "layernorm_fwd_tolerance.float" in sections
+    assert "layernorm_fwd_tolerance.half" not in sections
+    assert "layernorm_fwd_tolerance.bfloat16" not in sections
+    text = LAYERNORM_FWD_TOML.read_text(encoding="utf-8")
+    match = re.search(
+        r"^\[layernorm_fwd_tolerance\.float\]\s*\n\s*lambda\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*$",
+        text,
+        re.MULTILINE,
+    )
+    assert match is not None
+    assert float(match.group(1)) == pytest.approx(4.5)
 
 
 def test_calibration_has_no_stale_entries():
@@ -275,7 +311,7 @@ def _toml_rows(text):
 
 
 def test_every_case_id_matches_exactly_one_toml_row(cases):
-    rows = _toml_rows(ENGINE_TOML.read_text(encoding="utf-8"))
+    rows = _toml_rows(G.toml_block())
     assert rows
     for c in cases:
         name = G.gtest_name(c)
@@ -362,12 +398,17 @@ TOML_SECTION_KEYS = {
     "tolerance_overrides": {"filters", "atol", "rtol"},
     "validator_overrides": {"filters", "tensors", "validator", "rms_threshold"},
 }
-# [conv_<direction>_tolerance.<type>] and its optional per-arch table
-# [conv_<direction>_tolerance.<type>.<arch>]; 'summation_order' is for float only.
-_CONV_TOLERANCE_SECTION = re.compile(
-    r"conv_(?:fwd|dgrad|wrw)_tolerance\.(float|half|bfloat16)(?:\.[A-Za-z0-9_]+)?"
+# [<op>_tolerance.<type>] and its optional per-arch table
+# [<op>_tolerance.<type>.<arch>]; 'summation_order' is for float tables of
+# accumulating operations only (batchnorm_inf and pointwise do not use it).
+_NO_SUMMATION_ORDER_OPS = {"batchnorm_inf_tolerance", "pointwise_tolerance"}
+_OP_TOLERANCE_SECTION = re.compile(
+    r"((?:conv_fwd|conv_dgrad|conv_wrw|matmul|reduction|resample_fwd|resample_bwd"
+    r"|pointwise|batchnorm_inf|batchnorm_train|batchnorm_bwd|layernorm_fwd"
+    r"|layernorm_bwd|rmsnorm_fwd|rmsnorm_bwd|sdpa_fwd|sdpa_bwd)_tolerance)"
+    r"\.(float|half|bfloat16)(?:\.[A-Za-z0-9_]+)?"
 )
-_CONV_TOLERANCE_KEYS = {"lambda", "lambda_per_quartic_root_k", "lambda_max"}
+_OP_TOLERANCE_KEYS = {"lambda", "lambda_per_quartic_root_k", "lambda_max"}
 _TOML_HEADER = re.compile(r"^\[\[?([A-Za-z_]+(?:\.[A-Za-z0-9_]+)*)\]\]?$")
 _TOML_KEY = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*)\s*=")
 
@@ -376,12 +417,13 @@ def _section_keys(section):
     """The keys TestSettings.hpp accepts in `section`, or None for an unknown section."""
     if section in TOML_SECTION_KEYS:
         return TOML_SECTION_KEYS[section]
-    conv = _CONV_TOLERANCE_SECTION.fullmatch(section)
-    if conv is None:
+    op = _OP_TOLERANCE_SECTION.fullmatch(section)
+    if op is None:
         return None
-    return _CONV_TOLERANCE_KEYS | (
-        {"summation_order"} if conv.group(1) == "float" else set()
+    allow_summation = (
+        op.group(2) == "float" and op.group(1) not in _NO_SUMMATION_ORDER_OPS
     )
+    return _OP_TOLERANCE_KEYS | ({"summation_order"} if allow_summation else set())
 
 
 def _toml_entries(path):
@@ -497,7 +539,7 @@ def test_known_keys_check_fails_on_a_misspelled_key(tmp_path):
         _check_known_keys(path)
 
 
-_SYNTHETIC_CONV_TOLERANCE = """\
+_SYNTHETIC_OP_TOLERANCE = """\
 [{section}]
 {key} = 9.0
 """
@@ -519,6 +561,18 @@ _SYNTHETIC_CONV_TOLERANCE = """\
         ("conv_bwd_tolerance.float", "lambda", "'conv_bwd_tolerance.float'"),
         ("conv_fwd_tolerance.double", "lambda", "'conv_fwd_tolerance.double'"),
         ("conv_fwd_tolerance", "summation_order", "'conv_fwd_tolerance'"),
+        ("matmul_fwd_tolerance.float", "lambda", "'matmul_fwd_tolerance.float'"),
+        ("matmul_tolerance.half", "summation_order", "'summation_order'"),
+        ("sdpa_bwd_tolerance.bfloat16.gfx90a", "summation_order", "'summation_order'"),
+        ("batchnorm_inf_tolerance.float", "unknown_coeff", "'unknown_coeff'"),
+        ("batchnorm_inf_tolerance.float", "summation_order", "'summation_order'"),
+        (
+            "batchnorm_inf_tolerance.float.gfx942",
+            "summation_order",
+            "'summation_order'",
+        ),
+        ("pointwise_tolerance.float", "summation_order", "'summation_order'"),
+        ("pointwise_tolerance.float.gfx90a", "summation_order", "'summation_order'"),
     ],
 )
 def test_known_keys_check_fails_on_a_wrong_dotted_section_entry(
@@ -526,12 +580,12 @@ def test_known_keys_check_fails_on_a_wrong_dotted_section_entry(
 ):
     path = tmp_path / "engine.toml"
     path.write_text(
-        _SYNTHETIC_CONV_TOLERANCE.format(
+        _SYNTHETIC_OP_TOLERANCE.format(
             section="conv_fwd_tolerance.float", key="summation_order"
         )
     )
     _check_known_keys(path)
-    path.write_text(_SYNTHETIC_CONV_TOLERANCE.format(section=section, key=key))
+    path.write_text(_SYNTHETIC_OP_TOLERANCE.format(section=section, key=key))
     with pytest.raises(AssertionError, match=re.escape(rejected)):
         _check_known_keys(path)
 
@@ -547,6 +601,50 @@ def test_known_keys_check_accepts_every_conv_coefficient(tmp_path):
         "[conv_wrw_tolerance.half.gfx90a]\n"
         "lambda = 37.0\n"
         "lambda_max = 62.0\n"
+    )
+    _check_known_keys(path)
+
+
+@pytest.mark.parametrize(
+    "op_name",
+    [
+        "conv_fwd_tolerance",
+        "conv_dgrad_tolerance",
+        "conv_wrw_tolerance",
+        "matmul_tolerance",
+        "reduction_tolerance",
+        "resample_fwd_tolerance",
+        "resample_bwd_tolerance",
+        "pointwise_tolerance",
+        "batchnorm_inf_tolerance",
+        "batchnorm_train_tolerance",
+        "batchnorm_bwd_tolerance",
+        "layernorm_fwd_tolerance",
+        "layernorm_bwd_tolerance",
+        "rmsnorm_fwd_tolerance",
+        "rmsnorm_bwd_tolerance",
+        "sdpa_fwd_tolerance",
+        "sdpa_bwd_tolerance",
+    ],
+)
+def test_known_keys_check_accepts_every_op_tolerance_table(tmp_path, op_name):
+    path = tmp_path / "engine.toml"
+    summation_line = (
+        "" if op_name in _NO_SUMMATION_ORDER_OPS else "summation_order = 4.0\n"
+    )
+    path.write_text(
+        f"[{op_name}.float]\n"
+        f"{summation_line}"
+        "lambda = 1.0\n"
+        "lambda_per_quartic_root_k = 0.5\n"
+        "lambda_max = 10.0\n"
+        "\n"
+        f"[{op_name}.half.gfx90a]\n"
+        "lambda = 2.0\n"
+        "lambda_max = 5.0\n"
+        "\n"
+        f"[{op_name}.bfloat16]\n"
+        "lambda = 3.0\n"
     )
     _check_known_keys(path)
 

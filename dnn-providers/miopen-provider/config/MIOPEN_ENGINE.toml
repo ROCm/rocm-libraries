@@ -109,13 +109,40 @@ filters = ["*_BatchnormBackward_Default.1_16_8_112_112_*_ncdhw"]
 atol = 0.002
 rtol = 0.012
 
-# MatmulPointwise Variant3 bf16 swish — single-element ULP mismatch at
-# magnitude ~2.0 (diff=3.125e-2, one bf16 ULP). Default atol=0.01 is
-# tighter than bf16 precision allows at this magnitude.
+# Batchnorm training NCHW shapes with H*W > 4096 not divisible by 4 (65x65 and
+# 66x63), surfaced by the Batchnorm_Default / Batchnorm_Variant2 NCHW sweeps:
+# MIOpen's MIOpenBatchNormFwdTrainSpatialImpl<1> (variant 1, NOT variant 2, in
+# MIOpenBatchNormFwdTrainSpatial.cpp) is missing an `hw % 4 == 0` guard and
+# produces errors up to mean=5e-4, inv_var=1.3e-3, y=3.2e-3 (fp32) and 1-2 ULPs
+# at |y|>2 (bfp16), whereas hipkernel:BatchnormTraining passes the exact same
+# shapes at 3.7e-9..2.5e-6. Tracked in ALMIOPEN-3141 (draft PR #15372).
+# Split by dtype and quarantined narrowly to legacy fixed training tolerance
+# instead of widening [batchnorm_train_tolerance.*] globally:
+#   - fp32/fp16: 4e-3 / 4e-3 (zero widening vs base TestTolerances.hpp 4e-3 / 4e-3)
+#   - bfp16:     4e-3 / 8e-3 (tighter atol than base TestTolerances.hpp 8e-3 / 8e-3)
 [[tolerance_overrides]]
-filters = ["*_MatmulPointwise_Variant3.*bfp16*swish*"]
-atol = 0.035
-rtol = 0.01
+filters = [
+    "*_Batchnorm_*.1_32_65_65_fp32_nchw",
+    "*_Batchnorm_*.1_64_65_65_fp32_nchw",
+    "*_Batchnorm_*.2_16_65_65_fp32_nchw",
+    "*_Batchnorm_*.1_32_66_63_fp32_nchw",
+    "*_Batchnorm_*.1_32_65_65_fp16_nchw",
+    "*_Batchnorm_*.1_64_65_65_fp16_nchw",
+    "*_Batchnorm_*.2_16_65_65_fp16_nchw",
+    "*_Batchnorm_*.1_32_66_63_fp16_nchw",
+]
+atol = 4e-3
+rtol = 4e-3
+
+[[tolerance_overrides]]
+filters = [
+    "*_Batchnorm_*.1_32_65_65_bfp16_nchw",
+    "*_Batchnorm_*.1_64_65_65_bfp16_nchw",
+    "*_Batchnorm_*.2_16_65_65_bfp16_nchw",
+    "*_Batchnorm_*.1_32_66_63_bfp16_nchw",
+]
+atol = 4e-3
+rtol = 8e-3
 
 # -- Test Skips --
 # Skip tests on specific architectures (or globally if 'archs' is omitted).

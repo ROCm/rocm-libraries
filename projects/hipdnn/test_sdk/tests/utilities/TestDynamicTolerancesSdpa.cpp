@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include <cmath>
+#include <cstdint>
 #include <gtest/gtest.h>
 #include <hipdnn_data_sdk/types.hpp>
 #include <hipdnn_data_sdk/utilities/ShapeUtilities.hpp>
@@ -9,7 +10,10 @@
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceValidation.hpp>
 #include <hipdnn_test_sdk/utilities/DynamicTolerancesCommon.hpp>
 #include <hipdnn_test_sdk/utilities/DynamicTolerancesSdpa.hpp>
+#include <limits>
 #include <optional>
+#include <stdexcept>
+#include <type_traits>
 #include <vector>
 
 using namespace hipdnn_test_sdk::utilities::sdpa;
@@ -581,4 +585,744 @@ TEST(TestCalculateSdpaFwdTolerance, MinimalDimensions)
     // Should be nonzero but small
     EXPECT_GT(tol, 0.0f);
     EXPECT_LT(tol, 1e-5f) << "D=1, Skv=1 with FP32 should produce very small tolerance";
+}
+
+// =================================================================================================
+// SdpaFwdOutputToleranceFixture
+// =================================================================================================
+
+template <typename T>
+class SdpaFwdOutputToleranceFixture : public ::testing::Test
+{
+};
+
+using SdpaOutputToleranceTypes = ::testing::Types<float, half, bfloat16>;
+// Empty third argument required for C++17 compatibility with TYPED_TEST_SUITE macro
+TYPED_TEST_SUITE(SdpaFwdOutputToleranceFixture, SdpaOutputToleranceTypes, );
+
+TYPED_TEST(SdpaFwdOutputToleranceFixture, ClosedFormMatchesAllOutputKinds)
+{
+    using T = TypeParam;
+    const auto eps = static_cast<double>(std::numeric_limits<T>::epsilon());
+    const auto minNormal = static_cast<double>(std::numeric_limits<T>::min());
+    const double u32 = std::ldexp(1.0, -24);
+    const double c = std::is_same_v<T, float> ? DEFAULT_FLOAT_SUMMATION_ORDER : 1.0;
+
+    SdpaFwdToleranceParams baseParams;
+    baseParams.headDimQk = 64;
+    baseParams.effectiveSeqKv = 63.0;
+    baseParams.logitSpread = 1.5;
+    baseParams.vEffectiveRms = 2.5;
+    baseParams.hasFp8SoftmaxQuantization = false;
+
+    const double deltaS = c * 8.0 * u32 * 1.5;
+    const double logS = std::log2(64.0);
+    const double logSkv = std::log(63.0);
+    const double nEff = std::max(1.0, 1.0 + 62.0 * std::exp(-1.5 * std::sqrt(2.0 * logSkv)));
+    const double sigmaO = 2.5 / std::sqrt(nEff);
+    const double sqrtSEffU32 = std::sqrt(63.0) * u32;
+    const double alpha = std::min(1.0, 1.0 / std::sqrt(nEff));
+
+    {
+        auto params = baseParams;
+        params.kind = SdpaOutputKind::O;
+        const auto tol = calculateSdpaFwdOutputTolerance<T>(params);
+        const double expectedRtol = 2.0 * eps + (std::is_same_v<T, float> ? c * sqrtSEffU32 : 0.0);
+        const double expectedAtol
+            = alpha * deltaS * 2.5 + 4.0 * logS * u32 * 2.5 + c * sqrtSEffU32 * sigmaO + minNormal;
+        EXPECT_NEAR(tol.rtol, expectedRtol, 1e-15);
+        EXPECT_NEAR(tol.atol, expectedAtol, 1e-12);
+        if constexpr(std::is_same_v<T, float>)
+        {
+            EXPECT_GT(tol.rtol, 2.0 * eps);
+        }
+        else
+        {
+            EXPECT_DOUBLE_EQ(tol.rtol, 2.0 * eps);
+        }
+    }
+
+    {
+        auto params = baseParams;
+        params.kind = SdpaOutputKind::STATS;
+        const auto tol = calculateSdpaFwdOutputTolerance<T>(params);
+        const double expectedRtol = 2.0 * eps + (std::is_same_v<T, float> ? c * u32 : 0.0);
+        const double expectedAtol = deltaS + 4.0 * logS * u32 + minNormal;
+        EXPECT_NEAR(tol.rtol, expectedRtol, 1e-15);
+        EXPECT_NEAR(tol.atol, expectedAtol, 1e-12);
+        if constexpr(std::is_same_v<T, float>)
+        {
+            EXPECT_GT(tol.rtol, 2.0 * eps);
+        }
+        else
+        {
+            EXPECT_DOUBLE_EQ(tol.rtol, 2.0 * eps);
+        }
+    }
+
+    {
+        auto params = baseParams;
+        params.kind = SdpaOutputKind::MAX;
+        const auto tol = calculateSdpaFwdOutputTolerance<T>(params);
+        EXPECT_DOUBLE_EQ(tol.rtol, 2.0 * eps);
+        EXPECT_NEAR(tol.atol, deltaS + minNormal, 1e-12);
+    }
+
+    {
+        auto params = baseParams;
+        params.kind = SdpaOutputKind::SUM_EXP;
+        const auto tol = calculateSdpaFwdOutputTolerance<T>(params);
+        const double expectedRtol = 2.0 * eps + c * sqrtSEffU32 + u32;
+        const double expectedAtol = (c * sqrtSEffU32 + deltaS) * nEff + minNormal;
+        EXPECT_NEAR(tol.rtol, expectedRtol, 1e-15);
+        EXPECT_NEAR(tol.atol, expectedAtol, 1e-12);
+    }
+}
+
+TYPED_TEST(SdpaFwdOutputToleranceFixture, DiffuseAndPeakedSoftmaxRegimes)
+{
+    using T = TypeParam;
+    SdpaFwdToleranceParams diffuse;
+    diffuse.headDimQk = 64;
+    diffuse.effectiveSeqKv = 128.0;
+    diffuse.logitSpread = 0.2;
+    diffuse.vEffectiveRms = 2.0;
+
+    auto peaked = diffuse;
+    peaked.logitSpread = 4.0;
+
+    diffuse.kind = SdpaOutputKind::O;
+    peaked.kind = SdpaOutputKind::O;
+    const auto diffuseO = calculateSdpaFwdOutputTolerance<T>(diffuse);
+    const auto peakedO = calculateSdpaFwdOutputTolerance<T>(peaked);
+    EXPECT_GT(peakedO.atol, diffuseO.atol);
+    EXPECT_DOUBLE_EQ(peakedO.rtol, diffuseO.rtol);
+
+    diffuse.kind = SdpaOutputKind::SUM_EXP;
+    peaked.kind = SdpaOutputKind::SUM_EXP;
+    const auto diffuseSumExp = calculateSdpaFwdOutputTolerance<T>(diffuse);
+    const auto peakedSumExp = calculateSdpaFwdOutputTolerance<T>(peaked);
+    EXPECT_LT(peakedSumExp.atol, diffuseSumExp.atol);
+    EXPECT_DOUBLE_EQ(peakedSumExp.rtol, diffuseSumExp.rtol);
+}
+
+TYPED_TEST(SdpaFwdOutputToleranceFixture, Fp8SoftmaxQuantizationWidensOutputOnly)
+{
+    using T = TypeParam;
+    SdpaFwdToleranceParams withoutQuant;
+    withoutQuant.headDimQk = 64;
+    withoutQuant.effectiveSeqKv = 64.0;
+    withoutQuant.logitSpread = 1.2;
+    withoutQuant.vEffectiveRms = 2.4;
+    withoutQuant.hasFp8SoftmaxQuantization = false;
+
+    auto withQuant = withoutQuant;
+    withQuant.hasFp8SoftmaxQuantization = true;
+
+    withoutQuant.kind = SdpaOutputKind::O;
+    withQuant.kind = SdpaOutputKind::O;
+    const auto tolWithoutO = calculateSdpaFwdOutputTolerance<T>(withoutQuant);
+    const auto tolWithO = calculateSdpaFwdOutputTolerance<T>(withQuant);
+    EXPECT_NEAR(tolWithO.atol - tolWithoutO.atol, 0.0625 * 2.4, 1e-12);
+    EXPECT_DOUBLE_EQ(tolWithO.rtol, tolWithoutO.rtol);
+
+    for(const auto kind : {SdpaOutputKind::STATS, SdpaOutputKind::MAX, SdpaOutputKind::SUM_EXP})
+    {
+        withoutQuant.kind = kind;
+        withQuant.kind = kind;
+        const auto tolWithout = calculateSdpaFwdOutputTolerance<T>(withoutQuant);
+        const auto tolWith = calculateSdpaFwdOutputTolerance<T>(withQuant);
+        EXPECT_DOUBLE_EQ(tolWith.atol, tolWithout.atol);
+        EXPECT_DOUBLE_EQ(tolWith.rtol, tolWithout.rtol);
+    }
+}
+
+TYPED_TEST(SdpaFwdOutputToleranceFixture, EngineCoefficientsWidenAllKinds)
+{
+    using T = TypeParam;
+    const auto eps = static_cast<double>(std::numeric_limits<T>::epsilon());
+    const double u32 = std::ldexp(1.0, -24);
+    const double defaultC = std::is_same_v<T, float> ? DEFAULT_FLOAT_SUMMATION_ORDER : 1.0;
+
+    SdpaFwdToleranceParams params;
+    params.headDimQk = 64;
+    params.effectiveSeqKv = 16.0;
+    params.logitSpread = 1.5;
+    params.vEffectiveRms = 2.0;
+
+    SdpaToleranceCoefficients sumCoeffs;
+    sumCoeffs.summationOrder = 8.0;
+
+    SdpaToleranceCoefficients lamCoeffs;
+    lamCoeffs.lambda = 2.0;
+    lamCoeffs.lambdaPerQuarticRootK = 3.0;
+    lamCoeffs.lambdaMax = 7.0;
+    // At effectiveSeqKv = 16, 16^(1/4) = 2 -> lambda = min(2 + 3*2, 7) = 7.0
+    constexpr double EXPECTED_LAMBDA = 7.0;
+
+    for(const auto kind :
+        {SdpaOutputKind::O, SdpaOutputKind::STATS, SdpaOutputKind::MAX, SdpaOutputKind::SUM_EXP})
+    {
+        params.kind = kind;
+        const auto base = calculateSdpaFwdOutputTolerance<T>(params);
+        const auto widerSum = calculateSdpaFwdOutputTolerance<T>(params, sumCoeffs);
+        const auto widerLam = calculateSdpaFwdOutputTolerance<T>(params, lamCoeffs);
+
+        EXPECT_GT(widerSum.atol, base.atol);
+        EXPECT_GT(widerLam.atol, base.atol);
+        EXPECT_DOUBLE_EQ(widerLam.rtol, base.rtol);
+
+        if(kind == SdpaOutputKind::O)
+        {
+            EXPECT_NEAR(
+                widerLam.atol - base.atol, EXPECTED_LAMBDA * eps * params.vEffectiveRms, 1e-12);
+        }
+        else if(kind == SdpaOutputKind::SUM_EXP)
+        {
+            const double logSkv = std::log(16.0);
+            const double nEff
+                = std::max(1.0, 1.0 + 15.0 * std::exp(-1.5 * std::sqrt(2.0 * logSkv)));
+            EXPECT_NEAR(widerLam.atol - base.atol, EXPECTED_LAMBDA * eps * nEff, 1e-12);
+            EXPECT_NEAR(widerSum.rtol - base.rtol, (8.0 - defaultC) * 4.0 * u32, 1e-15);
+        }
+        else
+        {
+            EXPECT_NEAR(widerLam.atol - base.atol, EXPECTED_LAMBDA * eps, 1e-12);
+        }
+    }
+}
+
+// =================================================================================================
+// SdpaBwdOutputToleranceFixture
+// =================================================================================================
+
+template <typename T>
+class SdpaBwdOutputToleranceFixture : public ::testing::Test
+{
+};
+
+TYPED_TEST_SUITE(SdpaBwdOutputToleranceFixture, SdpaOutputToleranceTypes, );
+
+TYPED_TEST(SdpaBwdOutputToleranceFixture, ClosedFormMatchesAllOutputKinds)
+{
+    using T = TypeParam;
+    const auto eps = static_cast<double>(std::numeric_limits<T>::epsilon());
+    const auto minNormal = static_cast<double>(std::numeric_limits<T>::min());
+    const double u32 = std::ldexp(1.0, -24);
+    const double c = std::is_same_v<T, float> ? DEFAULT_FLOAT_SUMMATION_ORDER : 1.0;
+    const double cFloat = DEFAULT_FLOAT_SUMMATION_ORDER;
+
+    SdpaBwdToleranceParams baseParams;
+    baseParams.seqQ = 64;
+    baseParams.seqKv = 63;
+    baseParams.headDimQk = 64;
+    baseParams.headDimV = 32;
+    baseParams.gqaGroupSize = 4;
+    baseParams.batchSize = 2;
+    baseParams.dBiasBroadcastFactor = 8;
+    baseParams.scale = 0.125;
+    baseParams.rmsQ = 1.2;
+    baseParams.rmsK = 0.9;
+    baseParams.rmsV = 1.5;
+    baseParams.rmsDo = 2.0;
+    baseParams.hasWindowOrCausal = false;
+
+    const double sigmaS = 0.125 * 8.0 * 1.2 * 0.9;
+    const double rmsDp = std::sqrt(32.0) * 2.0 * 1.5;
+    const double dsCancel = cFloat * std::sqrt(32.0) * u32 * rmsDp;
+    const double logSkv = std::log(63.0);
+    const double nPeaked = 1.0 + 62.0 * std::exp(-sigmaS * std::sqrt(2.0 * logSkv));
+    const double nEffRow = std::max(2.0, nPeaked);
+    const double dsSig = std::sqrt(1.0 / nEffRow) * (1.0 - 1.0 / std::max(nEffRow, 2.0)) * rmsDp;
+
+    {
+        auto params = baseParams;
+        params.kind = SdpaBwdOutputKind::DV;
+        const auto tol = calculateSdpaBwdOutputTolerance<T>(params);
+        const double colL2 = std::sqrt((64.0 * 4.0) / std::max(1.0, nPeaked));
+        const double sig = std::max(colL2, std::sqrt((64.0 * 4.0) / 63.0)) * 2.0;
+        const double sk = std::sqrt(64.0 * 4.0) * u32;
+        const double expectedRtol = 2.0 * eps + (std::is_same_v<T, float> ? c * sk : 0.0);
+        const double expectedAtol = c * sk * sig + minNormal;
+        EXPECT_NEAR(tol.rtol, expectedRtol, 1e-15);
+        EXPECT_NEAR(tol.atol, expectedAtol, 1e-12);
+    }
+
+    {
+        auto params = baseParams;
+        params.kind = SdpaBwdOutputKind::DQ;
+        const auto tol = calculateSdpaBwdOutputTolerance<T>(params);
+        const double sig = dsSig * 0.9 * 0.125;
+        const double cancelAtol = dsCancel * 0.9 * 0.125;
+        const double sk = std::sqrt(63.0) * u32;
+        const double expectedRtol = 2.0 * eps + (std::is_same_v<T, float> ? c * sk : 0.0);
+        const double expectedAtol = c * sk * sig + cancelAtol + minNormal;
+        EXPECT_NEAR(tol.rtol, expectedRtol, 1e-15);
+        EXPECT_NEAR(tol.atol, expectedAtol, 1e-12);
+    }
+
+    {
+        auto params = baseParams;
+        params.kind = SdpaBwdOutputKind::DK;
+        const auto tol = calculateSdpaBwdOutputTolerance<T>(params);
+        const double colRows = std::max(1.0, 64.0 / std::max(1.0, nEffRow));
+        const double sig = std::sqrt(colRows * 4.0) * dsSig * 1.2 * 0.125;
+        const double cancelAtol = std::sqrt(64.0 * 4.0) * dsCancel * 1.2 * 0.125;
+        const double sk = std::sqrt(64.0 * 4.0) * u32;
+        const double expectedRtol = 2.0 * eps + (std::is_same_v<T, float> ? c * sk : 0.0);
+        const double expectedAtol = c * sk * sig + cancelAtol + minNormal;
+        EXPECT_NEAR(tol.rtol, expectedRtol, 1e-15);
+        EXPECT_NEAR(tol.atol, expectedAtol, 1e-12);
+    }
+
+    {
+        auto params = baseParams;
+        params.kind = SdpaBwdOutputKind::DBIAS;
+        const auto tol = calculateSdpaBwdOutputTolerance<T>(params);
+        const double sig = std::sqrt(8.0) * std::max(dsSig, dsCancel);
+        const double sk = std::sqrt(8.0) * u32;
+        const double expectedRtol = 2.0 * eps + (std::is_same_v<T, float> ? c * sk : 0.0);
+        const double expectedAtol = c * sk * sig + minNormal;
+        EXPECT_NEAR(tol.rtol, expectedRtol, 1e-15);
+        EXPECT_NEAR(tol.atol, expectedAtol, 1e-12);
+    }
+
+    {
+        auto params = baseParams;
+        params.kind = SdpaBwdOutputKind::DSINK;
+        const auto tol = calculateSdpaBwdOutputTolerance<T>(params);
+        const double kDs = 2.0 * 64.0;
+        const double sig = std::sqrt(kDs) * rmsDp / std::max(1.0, nEffRow);
+        const double sk = std::sqrt(kDs) * u32;
+        const double expectedRtol = 2.0 * eps + (std::is_same_v<T, float> ? c * sk : 0.0);
+        const double expectedAtol = c * sk * sig + minNormal;
+        EXPECT_NEAR(tol.rtol, expectedRtol, 1e-15);
+        EXPECT_NEAR(tol.atol, expectedAtol, 1e-12);
+    }
+}
+
+TYPED_TEST(SdpaBwdOutputToleranceFixture, CausalAndPeakedRegimesShiftGradients)
+{
+    using T = TypeParam;
+    SdpaBwdToleranceParams diffuse;
+    diffuse.seqQ = 64;
+    diffuse.seqKv = 64;
+    diffuse.headDimQk = 64;
+    diffuse.headDimV = 64;
+    diffuse.gqaGroupSize = 2;
+    diffuse.scale = 0.05;
+    diffuse.rmsQ = 1.0;
+    diffuse.rmsK = 1.0;
+    diffuse.rmsV = 1.5;
+    diffuse.rmsDo = 1.5;
+    diffuse.hasWindowOrCausal = false;
+
+    auto causal = diffuse;
+    causal.hasWindowOrCausal = true;
+
+    auto peaked = diffuse;
+    peaked.scale = 1.0;
+
+    diffuse.kind = SdpaBwdOutputKind::DQ;
+    causal.kind = SdpaBwdOutputKind::DQ;
+    peaked.kind = SdpaBwdOutputKind::DQ;
+    EXPECT_GT(calculateSdpaBwdOutputTolerance<T>(causal).atol,
+              calculateSdpaBwdOutputTolerance<T>(diffuse).atol);
+    EXPECT_GT(calculateSdpaBwdOutputTolerance<T>(peaked).atol,
+              calculateSdpaBwdOutputTolerance<T>(diffuse).atol);
+
+    diffuse.kind = SdpaBwdOutputKind::DK;
+    causal.kind = SdpaBwdOutputKind::DK;
+    peaked.kind = SdpaBwdOutputKind::DK;
+    EXPECT_GT(calculateSdpaBwdOutputTolerance<T>(causal).atol,
+              calculateSdpaBwdOutputTolerance<T>(diffuse).atol);
+    EXPECT_GT(calculateSdpaBwdOutputTolerance<T>(peaked).atol,
+              calculateSdpaBwdOutputTolerance<T>(diffuse).atol);
+
+    diffuse.kind = SdpaBwdOutputKind::DV;
+    causal.kind = SdpaBwdOutputKind::DV;
+    peaked.kind = SdpaBwdOutputKind::DV;
+    EXPECT_LT(calculateSdpaBwdOutputTolerance<T>(causal).atol,
+              calculateSdpaBwdOutputTolerance<T>(diffuse).atol);
+    EXPECT_GT(calculateSdpaBwdOutputTolerance<T>(peaked).atol,
+              calculateSdpaBwdOutputTolerance<T>(diffuse).atol);
+}
+
+TYPED_TEST(SdpaBwdOutputToleranceFixture, SingleKeySeqPreservesCancellationFloor)
+{
+    using T = TypeParam;
+    const auto eps = static_cast<double>(std::numeric_limits<T>::epsilon());
+    const auto minNormal = static_cast<double>(std::numeric_limits<T>::min());
+    const double u32 = std::ldexp(1.0, -24);
+    const double c = std::is_same_v<T, float> ? DEFAULT_FLOAT_SUMMATION_ORDER : 1.0;
+
+    SdpaBwdToleranceParams params;
+    params.seqQ = 32;
+    params.seqKv = 1;
+    params.headDimQk = 64;
+    params.headDimV = 32;
+    params.gqaGroupSize = 2;
+    params.scale = 0.25;
+    params.rmsQ = 1.5;
+    params.rmsK = 1.2;
+    params.rmsV = 2.0;
+    params.rmsDo = 1.8;
+
+    const double rmsDp = std::sqrt(32.0) * 1.8 * 2.0;
+    // dP - D cancellation always computes in float even for half / bfloat16 outputs
+    const double dsCancel = DEFAULT_FLOAT_SUMMATION_ORDER * std::sqrt(32.0) * u32 * rmsDp;
+
+    params.kind = SdpaBwdOutputKind::DQ;
+    const auto tolDq = calculateSdpaBwdOutputTolerance<T>(params);
+    const double expectedDqAtol = dsCancel * params.rmsK * params.scale + minNormal;
+    EXPECT_NEAR(tolDq.atol, expectedDqAtol, 1e-12);
+    EXPECT_GT(tolDq.atol, minNormal);
+    EXPECT_NEAR(tolDq.rtol, 2.0 * eps + (std::is_same_v<T, float> ? c * u32 : 0.0), 1e-15);
+
+    params.kind = SdpaBwdOutputKind::DK;
+    const auto tolDk = calculateSdpaBwdOutputTolerance<T>(params);
+    const double sqrtSqG = std::sqrt(32.0 * 2.0);
+    const double expectedDkAtol = sqrtSqG * dsCancel * params.rmsQ * params.scale + minNormal;
+    EXPECT_NEAR(tolDk.atol, expectedDkAtol, 1e-12);
+    EXPECT_NEAR(
+        tolDk.rtol, 2.0 * eps + (std::is_same_v<T, float> ? c * sqrtSqG * u32 : 0.0), 1e-15);
+
+    params.kind = SdpaBwdOutputKind::DV;
+    const auto tolDv = calculateSdpaBwdOutputTolerance<T>(params);
+    const double expectedDvAtol = c * (sqrtSqG * u32) * (sqrtSqG * params.rmsDo) + minNormal;
+    EXPECT_NEAR(tolDv.atol, expectedDvAtol, 1e-12);
+
+    auto zeroV = params;
+    zeroV.rmsV = 0.0;
+    zeroV.kind = SdpaBwdOutputKind::DQ;
+    EXPECT_DOUBLE_EQ(calculateSdpaBwdOutputTolerance<T>(zeroV).atol, minNormal);
+    zeroV.kind = SdpaBwdOutputKind::DK;
+    EXPECT_DOUBLE_EQ(calculateSdpaBwdOutputTolerance<T>(zeroV).atol, minNormal);
+}
+
+TYPED_TEST(SdpaBwdOutputToleranceFixture, BroadcastAndBatchScaleBiasAndSink)
+{
+    using T = TypeParam;
+    SdpaBwdToleranceParams biasParams;
+    biasParams.kind = SdpaBwdOutputKind::DBIAS;
+    biasParams.seqQ = 32;
+    biasParams.seqKv = 32;
+    biasParams.headDimQk = 64;
+    biasParams.headDimV = 64;
+    biasParams.rmsQ = 1.0;
+    biasParams.rmsK = 1.0;
+    biasParams.rmsV = 1.5;
+    biasParams.rmsDo = 1.5;
+
+    biasParams.dBiasBroadcastFactor = 1;
+    const auto bias1 = calculateSdpaBwdOutputTolerance<T>(biasParams);
+    biasParams.dBiasBroadcastFactor = 4;
+    const auto bias4 = calculateSdpaBwdOutputTolerance<T>(biasParams);
+    biasParams.dBiasBroadcastFactor = 16;
+    const auto bias16 = calculateSdpaBwdOutputTolerance<T>(biasParams);
+    EXPECT_GT(bias4.atol, bias1.atol);
+    EXPECT_GT(bias16.atol, bias4.atol);
+    // Without minNormal, atol scales linearly with kDb (= sqrt(kDb) in sig * sqrt(kDb) in sk)
+    const auto minNormal = static_cast<double>(std::numeric_limits<T>::min());
+    EXPECT_NEAR((bias16.atol - minNormal) / (bias4.atol - minNormal), 4.0, 1e-12);
+
+    auto sinkParams = biasParams;
+    sinkParams.kind = SdpaBwdOutputKind::DSINK;
+    sinkParams.batchSize = 1;
+    sinkParams.seqQ = 16;
+    const auto sinkSmall = calculateSdpaBwdOutputTolerance<T>(sinkParams);
+    sinkParams.batchSize = 4;
+    sinkParams.seqQ = 64;
+    const auto sinkLarge = calculateSdpaBwdOutputTolerance<T>(sinkParams);
+    EXPECT_GT(sinkLarge.atol, sinkSmall.atol);
+    EXPECT_NEAR((sinkLarge.atol - minNormal) / (sinkSmall.atol - minNormal), 16.0, 1e-12);
+}
+
+TYPED_TEST(SdpaBwdOutputToleranceFixture, EngineCoefficientsAdjustAllBackwardKinds)
+{
+    using T = TypeParam;
+    SdpaBwdToleranceParams params;
+    params.seqQ = 16;
+    params.seqKv = 16;
+    params.headDimQk = 64;
+    params.headDimV = 64;
+    params.gqaGroupSize = 2;
+    params.batchSize = 2;
+    params.dBiasBroadcastFactor = 4;
+    params.scale = 0.25;
+    params.rmsQ = 1.1;
+    params.rmsK = 1.1;
+    params.rmsV = 1.5;
+    params.rmsDo = 1.5;
+
+    SdpaToleranceCoefficients sumCoeffs;
+    sumCoeffs.summationOrder = 8.0;
+
+    SdpaToleranceCoefficients lamCoeffs;
+    lamCoeffs.lambda = 2.0;
+    lamCoeffs.lambdaPerQuarticRootK = 3.0;
+    lamCoeffs.lambdaMax = 10.0;
+
+    for(const auto kind : {SdpaBwdOutputKind::DQ,
+                           SdpaBwdOutputKind::DK,
+                           SdpaBwdOutputKind::DV,
+                           SdpaBwdOutputKind::DBIAS,
+                           SdpaBwdOutputKind::DSINK})
+    {
+        params.kind = kind;
+        const auto base = calculateSdpaBwdOutputTolerance<T>(params);
+        const auto widerSum = calculateSdpaBwdOutputTolerance<T>(params, sumCoeffs);
+        const auto widerLam = calculateSdpaBwdOutputTolerance<T>(params, lamCoeffs);
+
+        EXPECT_GT(widerSum.atol, base.atol);
+        EXPECT_GT(widerLam.atol, base.atol);
+        EXPECT_DOUBLE_EQ(widerLam.rtol, base.rtol);
+        if constexpr(std::is_same_v<T, float>)
+        {
+            EXPECT_GT(widerSum.rtol, base.rtol);
+        }
+        else
+        {
+            EXPECT_DOUBLE_EQ(widerSum.rtol, base.rtol);
+        }
+    }
+}
+
+// =================================================================================================
+// TestSdpaOutputToleranceValidation
+// =================================================================================================
+
+TEST(TestSdpaOutputToleranceValidation, RejectsInvalidForwardParams)
+{
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double inf = std::numeric_limits<double>::infinity();
+
+    {
+        SdpaFwdToleranceParams bad;
+        bad.headDimQk = 0;
+        EXPECT_THROW(calculateSdpaFwdOutputTolerance<float>(bad), std::invalid_argument);
+        EXPECT_THROW(calculateSdpaFwdOutputTolerance<half>(bad), std::invalid_argument);
+        EXPECT_THROW(calculateSdpaFwdOutputTolerance<bfloat16>(bad), std::invalid_argument);
+    }
+
+    for(const double badSeq : {0.99, 0.0, -1.0, nan, inf, -inf})
+    {
+        SdpaFwdToleranceParams bad;
+        bad.effectiveSeqKv = badSeq;
+        EXPECT_THROW(calculateSdpaFwdOutputTolerance<float>(bad), std::invalid_argument);
+    }
+
+    for(const double badVal : {-0.1, nan, inf, -inf})
+    {
+        SdpaFwdToleranceParams badSpread;
+        badSpread.logitSpread = badVal;
+        EXPECT_THROW(calculateSdpaFwdOutputTolerance<float>(badSpread), std::invalid_argument);
+
+        SdpaFwdToleranceParams badRmsV;
+        badRmsV.vEffectiveRms = badVal;
+        EXPECT_THROW(calculateSdpaFwdOutputTolerance<float>(badRmsV), std::invalid_argument);
+    }
+
+    SdpaFwdToleranceParams badKind;
+    badKind.kind = static_cast<SdpaOutputKind>(255);
+    EXPECT_THROW(calculateSdpaFwdOutputTolerance<float>(badKind), std::invalid_argument);
+}
+
+TEST(TestSdpaOutputToleranceValidation, RejectsInvalidBackwardParams)
+{
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double inf = std::numeric_limits<double>::infinity();
+
+    {
+        SdpaBwdToleranceParams bad;
+        bad.seqQ = 0;
+        EXPECT_THROW(calculateSdpaBwdOutputTolerance<float>(bad), std::invalid_argument);
+    }
+    {
+        SdpaBwdToleranceParams bad;
+        bad.seqKv = 0;
+        EXPECT_THROW(calculateSdpaBwdOutputTolerance<float>(bad), std::invalid_argument);
+    }
+    {
+        SdpaBwdToleranceParams bad;
+        bad.headDimQk = 0;
+        EXPECT_THROW(calculateSdpaBwdOutputTolerance<float>(bad), std::invalid_argument);
+    }
+    {
+        SdpaBwdToleranceParams bad;
+        bad.headDimV = 0;
+        EXPECT_THROW(calculateSdpaBwdOutputTolerance<float>(bad), std::invalid_argument);
+    }
+    {
+        SdpaBwdToleranceParams bad;
+        bad.gqaGroupSize = 0;
+        EXPECT_THROW(calculateSdpaBwdOutputTolerance<float>(bad), std::invalid_argument);
+    }
+    {
+        SdpaBwdToleranceParams bad;
+        bad.batchSize = 0;
+        EXPECT_THROW(calculateSdpaBwdOutputTolerance<float>(bad), std::invalid_argument);
+    }
+    {
+        SdpaBwdToleranceParams bad;
+        bad.dBiasBroadcastFactor = 0;
+        EXPECT_THROW(calculateSdpaBwdOutputTolerance<float>(bad), std::invalid_argument);
+    }
+
+    for(const double badVal : {-0.1, nan, inf, -inf})
+    {
+        SdpaBwdToleranceParams badScale;
+        badScale.scale = badVal;
+        EXPECT_THROW(calculateSdpaBwdOutputTolerance<float>(badScale), std::invalid_argument);
+
+        SdpaBwdToleranceParams badQ;
+        badQ.rmsQ = badVal;
+        EXPECT_THROW(calculateSdpaBwdOutputTolerance<float>(badQ), std::invalid_argument);
+
+        SdpaBwdToleranceParams badK;
+        badK.rmsK = badVal;
+        EXPECT_THROW(calculateSdpaBwdOutputTolerance<float>(badK), std::invalid_argument);
+
+        SdpaBwdToleranceParams badV;
+        badV.rmsV = badVal;
+        EXPECT_THROW(calculateSdpaBwdOutputTolerance<float>(badV), std::invalid_argument);
+
+        SdpaBwdToleranceParams badDo;
+        badDo.rmsDo = badVal;
+        EXPECT_THROW(calculateSdpaBwdOutputTolerance<float>(badDo), std::invalid_argument);
+    }
+
+    SdpaBwdToleranceParams badKind;
+    badKind.kind = static_cast<SdpaBwdOutputKind>(255);
+    EXPECT_THROW(calculateSdpaBwdOutputTolerance<float>(badKind), std::invalid_argument);
+}
+
+TEST(TestSdpaOutputToleranceValidation, RejectsInvalidCoefficients)
+{
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double inf = std::numeric_limits<double>::infinity();
+    const SdpaFwdToleranceParams fwdParams{};
+    const SdpaBwdToleranceParams bwdParams{};
+
+    for(const double badOrder : {0.0, -1.0, nan, inf, -inf})
+    {
+        SdpaToleranceCoefficients coeffs;
+        coeffs.summationOrder = badOrder;
+        EXPECT_THROW(calculateSdpaFwdOutputTolerance<float>(fwdParams, coeffs),
+                     std::invalid_argument);
+        EXPECT_THROW(calculateSdpaBwdOutputTolerance<float>(bwdParams, coeffs),
+                     std::invalid_argument);
+    }
+
+    for(const double badLam : {-1.0, nan, inf, -inf})
+    {
+        SdpaToleranceCoefficients badLambda;
+        badLambda.lambda = badLam;
+        EXPECT_THROW(calculateSdpaFwdOutputTolerance<float>(fwdParams, badLambda),
+                     std::invalid_argument);
+        EXPECT_THROW(calculateSdpaBwdOutputTolerance<float>(bwdParams, badLambda),
+                     std::invalid_argument);
+
+        SdpaToleranceCoefficients badPerK;
+        badPerK.lambda = 1.0;
+        badPerK.lambdaPerQuarticRootK = badLam;
+        EXPECT_THROW(calculateSdpaFwdOutputTolerance<float>(fwdParams, badPerK),
+                     std::invalid_argument);
+        EXPECT_THROW(calculateSdpaBwdOutputTolerance<float>(bwdParams, badPerK),
+                     std::invalid_argument);
+
+        SdpaToleranceCoefficients badMax;
+        badMax.lambda = 1.0;
+        badMax.lambdaMax = badLam;
+        EXPECT_THROW(calculateSdpaFwdOutputTolerance<float>(fwdParams, badMax),
+                     std::invalid_argument);
+        EXPECT_THROW(calculateSdpaBwdOutputTolerance<float>(bwdParams, badMax),
+                     std::invalid_argument);
+    }
+
+    {
+        SdpaToleranceCoefficients perKAlone;
+        perKAlone.lambdaPerQuarticRootK = 1.0;
+        EXPECT_THROW(calculateSdpaFwdOutputTolerance<float>(fwdParams, perKAlone),
+                     std::invalid_argument);
+        EXPECT_THROW(calculateSdpaBwdOutputTolerance<float>(bwdParams, perKAlone),
+                     std::invalid_argument);
+
+        SdpaToleranceCoefficients maxAlone;
+        maxAlone.lambdaMax = 1.0;
+        EXPECT_THROW(calculateSdpaFwdOutputTolerance<float>(fwdParams, maxAlone),
+                     std::invalid_argument);
+        EXPECT_THROW(calculateSdpaBwdOutputTolerance<float>(bwdParams, maxAlone),
+                     std::invalid_argument);
+
+        SdpaToleranceCoefficients maxBelow;
+        maxBelow.lambda = 5.0;
+        maxBelow.lambdaMax = 4.5;
+        EXPECT_THROW(calculateSdpaFwdOutputTolerance<float>(fwdParams, maxBelow),
+                     std::invalid_argument);
+        EXPECT_THROW(calculateSdpaBwdOutputTolerance<float>(bwdParams, maxBelow),
+                     std::invalid_argument);
+    }
+}
+
+TEST(TestSdpaOutputToleranceValidation, ThrowsOnOutputOverflow)
+{
+    {
+        SdpaFwdToleranceParams hugeFwd;
+        hugeFwd.headDimQk = 64;
+        hugeFwd.effectiveSeqKv = 64.0;
+        hugeFwd.vEffectiveRms = 1e12;
+        hugeFwd.kind = SdpaOutputKind::O;
+        EXPECT_THROW(calculateSdpaFwdOutputTolerance<half>(hugeFwd), std::overflow_error);
+
+        hugeFwd.kind = SdpaOutputKind::SUM_EXP;
+        hugeFwd.logitSpread = 0.0;
+        hugeFwd.vEffectiveRms = 1e12;
+        hugeFwd.effectiveSeqKv = 1e12;
+        EXPECT_THROW(calculateSdpaFwdOutputTolerance<half>(hugeFwd), std::overflow_error);
+
+        hugeFwd.kind = SdpaOutputKind::O;
+        hugeFwd.effectiveSeqKv = 64.0;
+        hugeFwd.vEffectiveRms = 1e100;
+        EXPECT_THROW(calculateSdpaFwdOutputTolerance<float>(hugeFwd), std::overflow_error);
+    }
+
+    {
+        SdpaBwdToleranceParams hugeBwd;
+        hugeBwd.seqQ = 64;
+        hugeBwd.seqKv = 64;
+        hugeBwd.headDimQk = 64;
+        hugeBwd.headDimV = 64;
+        hugeBwd.rmsDo = 1e12;
+        for(const auto kind : {SdpaBwdOutputKind::DV,
+                               SdpaBwdOutputKind::DQ,
+                               SdpaBwdOutputKind::DK,
+                               SdpaBwdOutputKind::DBIAS,
+                               SdpaBwdOutputKind::DSINK})
+        {
+            hugeBwd.kind = kind;
+            EXPECT_THROW(calculateSdpaBwdOutputTolerance<half>(hugeBwd), std::overflow_error);
+        }
+
+        hugeBwd.kind = SdpaBwdOutputKind::DQ;
+        hugeBwd.rmsDo = 1e100;
+        EXPECT_THROW(calculateSdpaBwdOutputTolerance<float>(hugeBwd), std::overflow_error);
+    }
+
+    {
+        SdpaToleranceCoefficients hugeSummation;
+        hugeSummation.summationOrder = 1e308;
+
+        SdpaFwdToleranceParams fwdParams;
+        fwdParams.effectiveSeqKv = static_cast<double>(uint64_t{1} << 50);
+        fwdParams.kind = SdpaOutputKind::O;
+        EXPECT_THROW(calculateSdpaFwdOutputTolerance<float>(fwdParams, hugeSummation),
+                     std::overflow_error);
+
+        SdpaBwdToleranceParams bwdParams;
+        bwdParams.seqKv = uint64_t{1} << 50;
+        bwdParams.kind = SdpaBwdOutputKind::DQ;
+        EXPECT_THROW(calculateSdpaBwdOutputTolerance<float>(bwdParams, hugeSummation),
+                     std::overflow_error);
+    }
 }

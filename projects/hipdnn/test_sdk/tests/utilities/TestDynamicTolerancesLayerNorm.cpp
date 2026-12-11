@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include <cmath>
+#include <cstdint>
 #include <gtest/gtest.h>
 #include <hipdnn_data_sdk/types.hpp>
 #include <hipdnn_data_sdk/utilities/ShapeUtilities.hpp>
@@ -9,6 +10,9 @@
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceValidation.hpp>
 #include <hipdnn_test_sdk/utilities/DynamicTolerancesCommon.hpp>
 #include <hipdnn_test_sdk/utilities/DynamicTolerancesLayerNorm.hpp>
+#include <limits>
+#include <stdexcept>
+#include <type_traits>
 #include <vector>
 
 using namespace hipdnn_test_sdk::utilities::layernorm;
@@ -483,4 +487,610 @@ TEST(TestCalculateLayernormFpropTolerance, ToleranceScalesWithM)
 
     const auto ratioBf16 = static_cast<double>(tolBf16M5) / static_cast<double>(tolBf16M1);
     EXPECT_GT(ratioBf16, 1.5) << "BF16: ratio M5/M1 should reflect sqrt(M) growth";
+}
+
+// =================================================================================================
+// LayernormOutputToleranceFixture
+// =================================================================================================
+
+using hipdnn_test_sdk::utilities::DEFAULT_FLOAT_SUMMATION_ORDER;
+using hipdnn_test_sdk::utilities::RoundingPoint;
+
+template <typename T>
+class LayernormOutputToleranceFixture : public ::testing::Test
+{
+};
+
+using LayernormOutputToleranceTypes = ::testing::Types<float, half, bfloat16>;
+// Empty third argument required for C++17 compatibility with TYPED_TEST_SUITE macro
+TYPED_TEST_SUITE(LayernormOutputToleranceFixture, LayernormOutputToleranceTypes, );
+
+TYPED_TEST(LayernormOutputToleranceFixture, ForwardClosedFormExactForAllOutputKinds)
+{
+    using T = TypeParam;
+    const auto eps = static_cast<double>(std::numeric_limits<T>::epsilon());
+    const auto minNormal = static_cast<double>(std::numeric_limits<T>::min());
+    const double u32 = std::ldexp(1.0, -24);
+    const double cAccum = DEFAULT_FLOAT_SUMMATION_ORDER;
+
+    // Uniform [0, 2]: mean = 1.0, var = 1/3, rms = sqrt(4/3)
+    LayernormFwdToleranceParams baseParams;
+    baseParams.normalizedSize = 64;
+    baseParams.rmsX = std::sqrt(4.0 / 3.0);
+    baseParams.varX = 1.0 / 3.0;
+    baseParams.rmsScale = 1.25;
+    baseParams.rmsBias = 0.5;
+    baseParams.epsilonLn = 1e-5;
+    baseParams.outputScale = 1.5;
+
+    const double sqrtM = 8.0;
+    const double sk = sqrtM * u32;
+    const double kappa = std::sqrt((4.0 / 3.0) / (1.0 / 3.0 + 1e-5));
+    const double invVarTyp = 1.0 / std::sqrt(1.0 / 3.0 + 1e-5);
+    const double sigY = (baseParams.rmsScale + baseParams.rmsBias) * baseParams.outputScale;
+
+    {
+        auto pMean = baseParams;
+        pMean.kind = LayernormOutputKind::MEAN;
+        const auto tol = calculateLayernormFwdOutputTolerance<T>(pMean);
+        const double expectedRtol
+            = 2.0 * eps + (std::is_same_v<T, float> ? (cAccum * sk + 2.0 * u32) : 0.0);
+        const double expectedAtol = cAccum * sk * (baseParams.rmsX / sqrtM) + minNormal;
+        EXPECT_NEAR(tol.rtol, expectedRtol, 1e-15);
+        EXPECT_NEAR(tol.atol, expectedAtol, 1e-12);
+    }
+
+    {
+        auto pInvVar = baseParams;
+        pInvVar.kind = LayernormOutputKind::INV_VARIANCE;
+        const auto tol = calculateLayernormFwdOutputTolerance<T>(pInvVar);
+        const double expectedRtol
+            = 2.0 * eps + (std::is_same_v<T, float> ? (cAccum * sk * kappa + 4.0 * u32) : 0.0);
+        const double expectedAtol = (cAccum * sk * kappa + 4.0 * u32) * invVarTyp + minNormal;
+        EXPECT_NEAR(tol.rtol, expectedRtol, 1e-15);
+        EXPECT_NEAR(tol.atol, expectedAtol, 1e-12);
+    }
+
+    {
+        auto pY = baseParams;
+        pY.kind = LayernormOutputKind::Y;
+        const auto tol = calculateLayernormFwdOutputTolerance<T>(pY);
+        const double expectedRtol
+            = 2.0 * eps + (std::is_same_v<T, float> ? (cAccum * sk * kappa + 6.0 * u32) : 0.0);
+        const double expectedAtol
+            = cAccum * sk * kappa * baseParams.rmsScale * baseParams.outputScale + 6.0 * u32 * sigY
+              + minNormal;
+        EXPECT_NEAR(tol.rtol, expectedRtol, 1e-15);
+        EXPECT_NEAR(tol.atol, expectedAtol, 1e-12);
+    }
+}
+
+TYPED_TEST(LayernormOutputToleranceFixture, BackwardClosedFormExactForAllOutputKinds)
+{
+    using T = TypeParam;
+    const auto eps = static_cast<double>(std::numeric_limits<T>::epsilon());
+    const auto minNormal = static_cast<double>(std::numeric_limits<T>::min());
+    const double u32 = std::ldexp(1.0, -24);
+    const double cAccum = DEFAULT_FLOAT_SUMMATION_ORDER;
+
+    LayernormBwdToleranceParams baseParams;
+    baseParams.normalizedSize = 64;
+    baseParams.outerSize = 144;
+    baseParams.rmsDy = std::sqrt(4.0 / 3.0);
+    baseParams.rmsScale = 1.25;
+    baseParams.rmsInvVar = std::sqrt(3.0);
+    baseParams.rmsXhat = 1.1;
+
+    const double sqrtM = 8.0;
+    const double sqrtO = 12.0;
+    const double skM = sqrtM * u32;
+    const double skO = sqrtO * u32;
+
+    {
+        auto pDbias = baseParams;
+        pDbias.kind = LayernormOutputKind::DBIAS;
+        const auto tol = calculateLayernormBwdOutputTolerance<T>(pDbias);
+        const double expectedRtol = 2.0 * eps + (std::is_same_v<T, float> ? (cAccum * skO) : 0.0);
+        const double expectedAtol = cAccum * skO * (sqrtO * baseParams.rmsDy) + minNormal;
+        EXPECT_NEAR(tol.rtol, expectedRtol, 1e-15);
+        EXPECT_NEAR(tol.atol, expectedAtol, 1e-12);
+
+        // DBIAS uses outerSize, independent of normalizedSize
+        pDbias.normalizedSize = 4096;
+        const auto tolDiffM = calculateLayernormBwdOutputTolerance<T>(pDbias);
+        EXPECT_DOUBLE_EQ(tolDiffM.atol, tol.atol);
+        EXPECT_DOUBLE_EQ(tolDiffM.rtol, tol.rtol);
+    }
+
+    {
+        auto pDscale = baseParams;
+        pDscale.kind = LayernormOutputKind::DSCALE;
+        const auto tol = calculateLayernormBwdOutputTolerance<T>(pDscale);
+        const double expectedRtol = 2.0 * eps + (std::is_same_v<T, float> ? (cAccum * skO) : 0.0);
+        const double expectedAtol
+            = cAccum * skO * (sqrtO * baseParams.rmsXhat * baseParams.rmsDy) + minNormal;
+        EXPECT_NEAR(tol.rtol, expectedRtol, 1e-15);
+        EXPECT_NEAR(tol.atol, expectedAtol, 1e-12);
+
+        // DSCALE uses outerSize, independent of normalizedSize
+        pDscale.normalizedSize = 4096;
+        const auto tolDiffM = calculateLayernormBwdOutputTolerance<T>(pDscale);
+        EXPECT_DOUBLE_EQ(tolDiffM.atol, tol.atol);
+        EXPECT_DOUBLE_EQ(tolDiffM.rtol, tol.rtol);
+    }
+
+    {
+        auto pDx = baseParams;
+        pDx.kind = LayernormOutputKind::DX;
+        const auto tol = calculateLayernormBwdOutputTolerance<T>(pDx);
+        const double sigDx = baseParams.rmsScale * baseParams.rmsInvVar * baseParams.rmsDy
+                             * (1.0 + baseParams.rmsXhat);
+        const double expectedRtol
+            = 2.0 * eps + (std::is_same_v<T, float> ? (cAccum * skM + 6.0 * u32) : 0.0);
+        const double expectedAtol = (cAccum * skM + 6.0 * u32) * sigDx + minNormal;
+        EXPECT_NEAR(tol.rtol, expectedRtol, 1e-15);
+        EXPECT_NEAR(tol.atol, expectedAtol, 1e-12);
+
+        // DX uses normalizedSize, independent of outerSize
+        pDx.outerSize = 4096;
+        const auto tolDiffO = calculateLayernormBwdOutputTolerance<T>(pDx);
+        EXPECT_DOUBLE_EQ(tolDiffO.atol, tol.atol);
+        EXPECT_DOUBLE_EQ(tolDiffO.rtol, tol.rtol);
+    }
+}
+
+TYPED_TEST(LayernormOutputToleranceFixture, ConditioningKappaAmplifiesForwardInvVarianceAndOutput)
+{
+    using T = TypeParam;
+    const auto minNormal = static_cast<double>(std::numeric_limits<T>::min());
+    const double u32 = std::ldexp(1.0, -24);
+
+    LayernormFwdToleranceParams wellConditioned;
+    wellConditioned.normalizedSize = 64;
+    wellConditioned.rmsX = std::sqrt(1.0 / 3.0);
+    wellConditioned.varX = 1.0 / 3.0;
+    wellConditioned.rmsScale = 1.0;
+    wellConditioned.epsilonLn = 1e-5;
+
+    auto illConditioned = wellConditioned;
+    illConditioned.rmsX = std::sqrt(1e7 + 1.0 / 3.0);
+
+    const double kappaWell = std::sqrt((1.0 / 3.0) / (1.0 / 3.0 + 1e-5));
+    const double kappaIll = std::sqrt((1e7 + 1.0 / 3.0) / (1.0 / 3.0 + 1e-5));
+    const double invVarTyp = 1.0 / std::sqrt(1.0 / 3.0 + 1e-5);
+    const double sk = 8.0 * u32;
+
+    wellConditioned.kind = LayernormOutputKind::INV_VARIANCE;
+    illConditioned.kind = LayernormOutputKind::INV_VARIANCE;
+    const auto tolInvWell = calculateLayernormFwdOutputTolerance<T>(wellConditioned);
+    const auto tolInvIll = calculateLayernormFwdOutputTolerance<T>(illConditioned);
+    EXPECT_GT(tolInvIll.atol, tolInvWell.atol * 100.0);
+    EXPECT_NEAR((tolInvIll.atol - minNormal - 4.0 * u32 * invVarTyp)
+                    / (tolInvWell.atol - minNormal - 4.0 * u32 * invVarTyp),
+                kappaIll / kappaWell,
+                1e-9);
+
+    wellConditioned.kind = LayernormOutputKind::Y;
+    illConditioned.kind = LayernormOutputKind::Y;
+    const auto tolYWell = calculateLayernormFwdOutputTolerance<T>(wellConditioned);
+    const auto tolYIll = calculateLayernormFwdOutputTolerance<T>(illConditioned);
+    EXPECT_GT(tolYIll.atol, tolYWell.atol * 100.0);
+    EXPECT_NEAR(tolYIll.atol - tolYWell.atol,
+                DEFAULT_FLOAT_SUMMATION_ORDER * sk * (kappaIll - kappaWell),
+                1e-12);
+}
+
+TYPED_TEST(LayernormOutputToleranceFixture, ComputeInDoubleTightensForwardAndBackward)
+{
+    using T = TypeParam;
+
+    {
+        LayernormFwdToleranceParams fwdFloat;
+        fwdFloat.normalizedSize = 64;
+        fwdFloat.rmsX = std::sqrt(4.0 / 3.0);
+        fwdFloat.varX = 1.0 / 3.0;
+        fwdFloat.rmsScale = 1.5;
+        fwdFloat.rmsBias = 0.5;
+        auto fwdDouble = fwdFloat;
+        fwdDouble.computeInDouble = true;
+
+        for(const auto kind :
+            {LayernormOutputKind::Y, LayernormOutputKind::MEAN, LayernormOutputKind::INV_VARIANCE})
+        {
+            fwdFloat.kind = kind;
+            fwdDouble.kind = kind;
+            const auto tolF = calculateLayernormFwdOutputTolerance<T>(fwdFloat);
+            const auto tolD = calculateLayernormFwdOutputTolerance<T>(fwdDouble);
+            EXPECT_LT(tolD.atol, tolF.atol);
+            if constexpr(std::is_same_v<T, float>)
+            {
+                EXPECT_LT(tolD.rtol, tolF.rtol);
+            }
+            else
+            {
+                EXPECT_DOUBLE_EQ(tolD.rtol, tolF.rtol);
+            }
+        }
+    }
+
+    {
+        LayernormBwdToleranceParams bwdFloat;
+        bwdFloat.normalizedSize = 64;
+        bwdFloat.outerSize = 64;
+        bwdFloat.rmsDy = std::sqrt(4.0 / 3.0);
+        bwdFloat.rmsScale = 1.5;
+        bwdFloat.rmsInvVar = std::sqrt(3.0);
+        bwdFloat.rmsXhat = 1.1;
+        auto bwdDouble = bwdFloat;
+        bwdDouble.computeInDouble = true;
+
+        for(const auto kind :
+            {LayernormOutputKind::DX, LayernormOutputKind::DSCALE, LayernormOutputKind::DBIAS})
+        {
+            bwdFloat.kind = kind;
+            bwdDouble.kind = kind;
+            const auto tolF = calculateLayernormBwdOutputTolerance<T>(bwdFloat);
+            const auto tolD = calculateLayernormBwdOutputTolerance<T>(bwdDouble);
+            EXPECT_LT(tolD.atol, tolF.atol);
+            if constexpr(std::is_same_v<T, float>)
+            {
+                EXPECT_LT(tolD.rtol, tolF.rtol);
+            }
+            else
+            {
+                EXPECT_DOUBLE_EQ(tolD.rtol, tolF.rtol);
+            }
+        }
+    }
+}
+
+TYPED_TEST(LayernormOutputToleranceFixture, OutputScaleAndRoundingPointsPriceAdditively)
+{
+    using T = TypeParam;
+    const auto minNormal = static_cast<double>(std::numeric_limits<T>::min());
+    const double bf16Eps = std::ldexp(1.0, -7);
+    const double halfEps = std::ldexp(1.0, -10);
+    const std::vector<RoundingPoint> points = {{bf16Eps, 2.0, 1.5}, {halfEps, 1.0, 0.5}};
+    const double expectedPointDelta = 1.5 * bf16Eps * 2.0 + 0.5 * halfEps * 1.0;
+
+    {
+        LayernormFwdToleranceParams fwdParams;
+        fwdParams.kind = LayernormOutputKind::Y;
+        fwdParams.normalizedSize = 64;
+        fwdParams.rmsX = std::sqrt(4.0 / 3.0);
+        fwdParams.varX = 1.0 / 3.0;
+        fwdParams.rmsScale = 1.5;
+        fwdParams.rmsBias = 0.5;
+        fwdParams.outputScale = 1.0;
+        const auto scale1 = calculateLayernormFwdOutputTolerance<T>(fwdParams);
+        fwdParams.outputScale = 2.5;
+        const auto scale25 = calculateLayernormFwdOutputTolerance<T>(fwdParams);
+        EXPECT_NEAR((scale25.atol - minNormal) / (scale1.atol - minNormal), 2.5, 1e-12);
+
+        fwdParams.roundingPoints = points;
+        const auto withPoints = calculateLayernormFwdOutputTolerance<T>(fwdParams);
+        EXPECT_NEAR(withPoints.atol - scale25.atol, expectedPointDelta, 1e-12);
+        EXPECT_DOUBLE_EQ(withPoints.rtol, scale25.rtol);
+    }
+
+    {
+        LayernormBwdToleranceParams bwdParams;
+        bwdParams.normalizedSize = 64;
+        bwdParams.outerSize = 64;
+        bwdParams.rmsDy = std::sqrt(4.0 / 3.0);
+        bwdParams.rmsScale = 1.5;
+        bwdParams.rmsInvVar = std::sqrt(3.0);
+        bwdParams.rmsXhat = 1.1;
+
+        for(const auto kind :
+            {LayernormOutputKind::DX, LayernormOutputKind::DSCALE, LayernormOutputKind::DBIAS})
+        {
+            bwdParams.kind = kind;
+            bwdParams.roundingPoints.clear();
+            const auto without = calculateLayernormBwdOutputTolerance<T>(bwdParams);
+            bwdParams.roundingPoints = points;
+            const auto with = calculateLayernormBwdOutputTolerance<T>(bwdParams);
+            EXPECT_NEAR(with.atol - without.atol, expectedPointDelta, 1e-12);
+            EXPECT_DOUBLE_EQ(with.rtol, without.rtol);
+        }
+    }
+}
+
+TYPED_TEST(LayernormOutputToleranceFixture, EngineCoefficientsAdjustAccumulationAndLambda)
+{
+    using T = TypeParam;
+    const auto eps = static_cast<double>(std::numeric_limits<T>::epsilon());
+
+    LayernormToleranceCoefficients sumCoeffs;
+    sumCoeffs.summationOrder = 8.0;
+
+    LayernormToleranceCoefficients lamCoeffs;
+    lamCoeffs.lambda = 2.0;
+    lamCoeffs.lambdaPerQuarticRootK = 3.0;
+    lamCoeffs.lambdaMax = 9.0;
+
+    {
+        LayernormFwdToleranceParams fwdParams;
+        fwdParams.normalizedSize = 16;
+        fwdParams.rmsX = std::sqrt(4.0 / 3.0);
+        fwdParams.varX = 1.0 / 3.0;
+        fwdParams.rmsScale = 1.25;
+        fwdParams.rmsBias = 0.5;
+
+        for(const auto kind :
+            {LayernormOutputKind::Y, LayernormOutputKind::MEAN, LayernormOutputKind::INV_VARIANCE})
+        {
+            fwdParams.kind = kind;
+            const auto base = calculateLayernormFwdOutputTolerance<T>(fwdParams);
+            const auto sumWider = calculateLayernormFwdOutputTolerance<T>(fwdParams, sumCoeffs);
+            const auto lamWider = calculateLayernormFwdOutputTolerance<T>(fwdParams, lamCoeffs);
+            EXPECT_GT(sumWider.atol, base.atol);
+            EXPECT_GT(lamWider.atol, base.atol);
+            EXPECT_DOUBLE_EQ(lamWider.rtol, base.rtol);
+            if constexpr(std::is_same_v<T, float>)
+            {
+                EXPECT_GT(sumWider.rtol, base.rtol);
+            }
+            else
+            {
+                EXPECT_DOUBLE_EQ(sumWider.rtol, base.rtol);
+            }
+        }
+
+        fwdParams.kind = LayernormOutputKind::Y;
+        const double sigY = (fwdParams.rmsScale + fwdParams.rmsBias) * fwdParams.outputScale;
+        fwdParams.normalizedSize = 16;
+        const auto base16 = calculateLayernormFwdOutputTolerance<T>(fwdParams);
+        const auto lam16 = calculateLayernormFwdOutputTolerance<T>(fwdParams, lamCoeffs);
+        EXPECT_NEAR(lam16.atol - base16.atol, 8.0 * eps * sigY, 1e-12);
+
+        fwdParams.normalizedSize = 256;
+        const auto base256 = calculateLayernormFwdOutputTolerance<T>(fwdParams);
+        const auto lam256 = calculateLayernormFwdOutputTolerance<T>(fwdParams, lamCoeffs);
+        EXPECT_NEAR(lam256.atol - base256.atol, 9.0 * eps * sigY, 1e-12);
+    }
+
+    {
+        LayernormBwdToleranceParams bwdParams;
+        bwdParams.normalizedSize = 16;
+        bwdParams.outerSize = 256;
+        bwdParams.rmsDy = std::sqrt(4.0 / 3.0);
+        bwdParams.rmsScale = 1.25;
+        bwdParams.rmsInvVar = std::sqrt(3.0);
+        bwdParams.rmsXhat = 1.1;
+
+        // DX uses normalizedSize=16 -> lambda=8; DBIAS/DSCALE use outerSize=256 -> capped lambda=9
+        bwdParams.kind = LayernormOutputKind::DX;
+        const double sigDx = bwdParams.rmsScale * bwdParams.rmsInvVar * bwdParams.rmsDy
+                             * (1.0 + bwdParams.rmsXhat);
+        const auto baseDx = calculateLayernormBwdOutputTolerance<T>(bwdParams);
+        const auto lamDx = calculateLayernormBwdOutputTolerance<T>(bwdParams, lamCoeffs);
+        EXPECT_NEAR(lamDx.atol - baseDx.atol, 8.0 * eps * sigDx, 1e-12);
+
+        bwdParams.kind = LayernormOutputKind::DBIAS;
+        const double sDbias = std::sqrt(256.0) * bwdParams.rmsDy;
+        const auto baseDbias = calculateLayernormBwdOutputTolerance<T>(bwdParams);
+        const auto lamDbias = calculateLayernormBwdOutputTolerance<T>(bwdParams, lamCoeffs);
+        EXPECT_NEAR(lamDbias.atol - baseDbias.atol, 9.0 * eps * sDbias, 1e-12);
+
+        bwdParams.kind = LayernormOutputKind::DSCALE;
+        const double sDscale = std::sqrt(256.0) * bwdParams.rmsXhat * bwdParams.rmsDy;
+        const auto baseDscale = calculateLayernormBwdOutputTolerance<T>(bwdParams);
+        const auto lamDscale = calculateLayernormBwdOutputTolerance<T>(bwdParams, lamCoeffs);
+        EXPECT_NEAR(lamDscale.atol - baseDscale.atol, 9.0 * eps * sDscale, 1e-12);
+    }
+}
+
+// =================================================================================================
+// TestLayernormOutputToleranceValidation
+// =================================================================================================
+
+TEST(TestLayernormOutputToleranceValidation, RejectsInvalidForwardParams)
+{
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double inf = std::numeric_limits<double>::infinity();
+
+    {
+        LayernormFwdToleranceParams p;
+        p.normalizedSize = 0;
+        EXPECT_THROW(calculateLayernormFwdOutputTolerance<float>(p), std::invalid_argument);
+    }
+
+    for(const double badEps : {0.0, -1e-5, nan, inf, -inf})
+    {
+        LayernormFwdToleranceParams p;
+        p.epsilonLn = badEps;
+        EXPECT_THROW(calculateLayernormFwdOutputTolerance<float>(p), std::invalid_argument);
+    }
+
+    for(const double badVal : {-0.1, nan, inf, -inf})
+    {
+        LayernormFwdToleranceParams p;
+        p.rmsX = badVal;
+        EXPECT_THROW(calculateLayernormFwdOutputTolerance<float>(p), std::invalid_argument);
+
+        p = {};
+        p.varX = badVal;
+        EXPECT_THROW(calculateLayernormFwdOutputTolerance<float>(p), std::invalid_argument);
+
+        p = {};
+        p.rmsScale = badVal;
+        EXPECT_THROW(calculateLayernormFwdOutputTolerance<float>(p), std::invalid_argument);
+
+        p = {};
+        p.rmsBias = badVal;
+        EXPECT_THROW(calculateLayernormFwdOutputTolerance<float>(p), std::invalid_argument);
+
+        p = {};
+        p.outputScale = badVal;
+        EXPECT_THROW(calculateLayernormFwdOutputTolerance<float>(p), std::invalid_argument);
+
+        p = {};
+        p.roundingPoints = {{badVal, 1.0, 1.0}};
+        EXPECT_THROW(calculateLayernormFwdOutputTolerance<float>(p), std::invalid_argument);
+    }
+
+    for(const auto badKind : {LayernormOutputKind::DX,
+                              LayernormOutputKind::DSCALE,
+                              LayernormOutputKind::DBIAS,
+                              static_cast<LayernormOutputKind>(255)})
+    {
+        LayernormFwdToleranceParams p;
+        p.kind = badKind;
+        EXPECT_THROW(calculateLayernormFwdOutputTolerance<float>(p), std::invalid_argument);
+    }
+}
+
+TEST(TestLayernormOutputToleranceValidation, RejectsInvalidBackwardParams)
+{
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double inf = std::numeric_limits<double>::infinity();
+
+    {
+        LayernormBwdToleranceParams p;
+        p.normalizedSize = 0;
+        EXPECT_THROW(calculateLayernormBwdOutputTolerance<float>(p), std::invalid_argument);
+
+        p = {};
+        p.outerSize = 0;
+        EXPECT_THROW(calculateLayernormBwdOutputTolerance<float>(p), std::invalid_argument);
+    }
+
+    for(const double badVal : {-0.1, nan, inf, -inf})
+    {
+        LayernormBwdToleranceParams p;
+        p.rmsDy = badVal;
+        EXPECT_THROW(calculateLayernormBwdOutputTolerance<float>(p), std::invalid_argument);
+
+        p = {};
+        p.rmsScale = badVal;
+        EXPECT_THROW(calculateLayernormBwdOutputTolerance<float>(p), std::invalid_argument);
+
+        p = {};
+        p.rmsInvVar = badVal;
+        EXPECT_THROW(calculateLayernormBwdOutputTolerance<float>(p), std::invalid_argument);
+
+        p = {};
+        p.rmsXhat = badVal;
+        EXPECT_THROW(calculateLayernormBwdOutputTolerance<float>(p), std::invalid_argument);
+
+        p = {};
+        p.roundingPoints = {{0.1, 1.0, badVal}};
+        EXPECT_THROW(calculateLayernormBwdOutputTolerance<float>(p), std::invalid_argument);
+    }
+
+    for(const auto badKind : {LayernormOutputKind::Y,
+                              LayernormOutputKind::MEAN,
+                              LayernormOutputKind::INV_VARIANCE,
+                              static_cast<LayernormOutputKind>(255)})
+    {
+        LayernormBwdToleranceParams p;
+        p.kind = badKind;
+        EXPECT_THROW(calculateLayernormBwdOutputTolerance<float>(p), std::invalid_argument);
+    }
+}
+
+TEST(TestLayernormOutputToleranceValidation, RejectsInvalidCoefficients)
+{
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double inf = std::numeric_limits<double>::infinity();
+    const LayernormFwdToleranceParams fwdParams{};
+    const LayernormBwdToleranceParams bwdParams{};
+
+    for(const double badOrder : {0.0, -1.0, nan, inf, -inf})
+    {
+        LayernormToleranceCoefficients coeffs;
+        coeffs.summationOrder = badOrder;
+        EXPECT_THROW(calculateLayernormFwdOutputTolerance<float>(fwdParams, coeffs),
+                     std::invalid_argument);
+        EXPECT_THROW(calculateLayernormBwdOutputTolerance<float>(bwdParams, coeffs),
+                     std::invalid_argument);
+    }
+
+    for(const double badLam : {-1.0, nan, inf, -inf})
+    {
+        LayernormToleranceCoefficients badLambda;
+        badLambda.lambda = badLam;
+        EXPECT_THROW(calculateLayernormFwdOutputTolerance<float>(fwdParams, badLambda),
+                     std::invalid_argument);
+        EXPECT_THROW(calculateLayernormBwdOutputTolerance<float>(bwdParams, badLambda),
+                     std::invalid_argument);
+
+        LayernormToleranceCoefficients badPerK;
+        badPerK.lambda = 1.0;
+        badPerK.lambdaPerQuarticRootK = badLam;
+        EXPECT_THROW(calculateLayernormFwdOutputTolerance<float>(fwdParams, badPerK),
+                     std::invalid_argument);
+        EXPECT_THROW(calculateLayernormBwdOutputTolerance<float>(bwdParams, badPerK),
+                     std::invalid_argument);
+
+        LayernormToleranceCoefficients badMax;
+        badMax.lambda = 1.0;
+        badMax.lambdaMax = badLam;
+        EXPECT_THROW(calculateLayernormFwdOutputTolerance<float>(fwdParams, badMax),
+                     std::invalid_argument);
+        EXPECT_THROW(calculateLayernormBwdOutputTolerance<float>(bwdParams, badMax),
+                     std::invalid_argument);
+    }
+
+    {
+        LayernormToleranceCoefficients perKAlone;
+        perKAlone.lambdaPerQuarticRootK = 1.0;
+        EXPECT_THROW(calculateLayernormFwdOutputTolerance<float>(fwdParams, perKAlone),
+                     std::invalid_argument);
+        EXPECT_THROW(calculateLayernormBwdOutputTolerance<float>(bwdParams, perKAlone),
+                     std::invalid_argument);
+
+        LayernormToleranceCoefficients maxAlone;
+        maxAlone.lambdaMax = 1.0;
+        EXPECT_THROW(calculateLayernormFwdOutputTolerance<float>(fwdParams, maxAlone),
+                     std::invalid_argument);
+        EXPECT_THROW(calculateLayernormBwdOutputTolerance<float>(bwdParams, maxAlone),
+                     std::invalid_argument);
+
+        LayernormToleranceCoefficients maxBelow;
+        maxBelow.lambda = 5.0;
+        maxBelow.lambdaMax = 4.5;
+        EXPECT_THROW(calculateLayernormFwdOutputTolerance<float>(fwdParams, maxBelow),
+                     std::invalid_argument);
+        EXPECT_THROW(calculateLayernormBwdOutputTolerance<float>(bwdParams, maxBelow),
+                     std::invalid_argument);
+    }
+}
+
+TEST(TestLayernormOutputToleranceValidation, ThrowsOnOutputOverflow)
+{
+    {
+        LayernormFwdToleranceParams hugeHalf;
+        hugeHalf.kind = LayernormOutputKind::Y;
+        hugeHalf.normalizedSize = 64;
+        hugeHalf.rmsX = std::sqrt(4.0 / 3.0);
+        hugeHalf.varX = 1.0 / 3.0;
+        hugeHalf.rmsScale = 1e12;
+        EXPECT_THROW(calculateLayernormFwdOutputTolerance<half>(hugeHalf), std::overflow_error);
+
+        LayernormFwdToleranceParams hugeFloat = hugeHalf;
+        hugeFloat.rmsScale = 1e100;
+        EXPECT_THROW(calculateLayernormFwdOutputTolerance<float>(hugeFloat), std::overflow_error);
+    }
+
+    {
+        LayernormBwdToleranceParams hugeHalf;
+        hugeHalf.kind = LayernormOutputKind::DX;
+        hugeHalf.normalizedSize = 64;
+        hugeHalf.outerSize = 64;
+        hugeHalf.rmsDy = 1e12;
+        EXPECT_THROW(calculateLayernormBwdOutputTolerance<half>(hugeHalf), std::overflow_error);
+
+        LayernormBwdToleranceParams hugeFloat = hugeHalf;
+        hugeFloat.rmsDy = 1e100;
+        EXPECT_THROW(calculateLayernormBwdOutputTolerance<float>(hugeFloat), std::overflow_error);
+
+        LayernormToleranceCoefficients hugeSummation;
+        hugeSummation.summationOrder = 1e308;
+        LayernormBwdToleranceParams rtolInf;
+        rtolInf.normalizedSize = uint64_t{1} << 50;
+        EXPECT_THROW(calculateLayernormBwdOutputTolerance<float>(rtolInf, hugeSummation),
+                     std::overflow_error);
+    }
 }
