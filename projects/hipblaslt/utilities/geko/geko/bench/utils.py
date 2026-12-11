@@ -67,9 +67,29 @@ def is_built_custom_library(custom_lib_dir: str | Path) -> bool:
     )
     return any(any(custom_lib_dir.glob(pattern)) for pattern in patterns)
 
+# Printed by hipblaslt-bench, which still exits 0, for every size without a solution.
+_NO_SOLUTION_MESSAGE = "NO solution found"
+
+# DataFrame attribute holding how many sizes of the parsed output had no solution.
+NO_SOLUTION_ATTR = "no_solution_count"
+
+
+def _empty_benchmark_frame(no_solution_count: int) -> pd.DataFrame:
+    """Return a zero-row frame with the identity, performance and kernel columns of a parsed output."""
+    columns = list(GEMM_FIELDS) + list(PERF_FIELDS) + ["kernel", "solution", "solutionIdx"]
+    df = pd.DataFrame({c: pd.Series(dtype=object) for c in columns})
+    df.attrs[NO_SOLUTION_ATTR] = no_solution_count
+    return df
+
+
 def parse_benchmark_output(file: str | Path) -> pd.DataFrame:
     """
     Parse hipBLASLt benchmark output file into a pandas DataFrame.
+
+    Sizes for which hipblaslt-bench reported "NO solution found" have no result
+    block, so they are absent from the DataFrame. An output where that holds for
+    every size yields a DataFrame with no rows. The number of such sizes is in
+    ``df.attrs["no_solution_count"]``.
 
     Args:
         file (str | Path): Path to the hipBLASLt benchmark output file.
@@ -83,7 +103,12 @@ def parse_benchmark_output(file: str | Path) -> pd.DataFrame:
     """
 
     with open(file) as f:
-        blocks = f.read().split("]:")[1:]
+        text = f.read()
+    blocks = text.split("]:")[1:]
+
+    no_solution_count = text.count(_NO_SOLUTION_MESSAGE)
+    if len(blocks) == 0 and no_solution_count > 0:
+        return _empty_benchmark_frame(no_solution_count)
 
     if len(blocks) == 0:
         raise ValueError("The benchmark output file does not have the correct format")
@@ -112,6 +137,7 @@ def parse_benchmark_output(file: str | Path) -> pd.DataFrame:
         if solution_idx_col:
             df["solutionIdx"] = solution_idx_col
 
+        df.attrs[NO_SOLUTION_ATTR] = no_solution_count
         ensure_scale_columns(df)
         required_cols = list(GEMM_FIELDS) + list(PERF_FIELDS)
         if not all(c in df.columns for c in required_cols) or df[required_cols].isnull().values.any():

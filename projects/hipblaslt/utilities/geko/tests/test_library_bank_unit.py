@@ -283,3 +283,27 @@ def test_min_assignment_infeasible_returns_original(monkeypatch: pytest.MonkeyPa
     assert out_sizes == sizes
     assert out_sols is not sols
     assert out_sizes is not sizes
+
+
+def test_min_assignment_raises_when_the_pruning_benchmark_has_no_solution(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    bench_file = tmp_path / "bench.yaml"
+    bench_file.write_text("[]\n", encoding="utf-8")
+    lib = _FakeLib(
+        solutions=[{"SolutionIndex": 0, "MacroTile0": 64, "MacroTile1": 64, "DepthU": 16}],
+        sizes=[[[16, 16, 1, 16], [0, 0.0]]],
+        bench_file=bench_file,
+    )
+    empty = pd.DataFrame({c: [] for c in ("solutionIdx", "hipblaslt-Gflops", *_bank.GEMM_FIELDS)})
+
+    monkeypatch.setattr(_bank.bench.log, "parse", lambda _p: [{"M": 16, "N": 16, "K": 16, "batch_count": 1}])
+    monkeypatch.setattr(_bank.bench.log, "update", lambda data, **_k: (data,))
+    monkeypatch.setattr(_bank.bench.log, "dump", lambda *_a, **_k: None)
+    monkeypatch.setattr(_bank.bench.utils, "parse_benchmark_output", lambda _p: empty)
+    monkeypatch.setattr(_bank.bench, "run", lambda *_a, **_k: empty)
+
+    with pytest.raises(ValueError, match="found no solution"):
+        _bank.min_assigment(
+            hipblaslt_path=tmp_path, lib=lib, cluster_dir=tmp_path, custom_lib_dir=tmp_path, devices=[0]
+        )
