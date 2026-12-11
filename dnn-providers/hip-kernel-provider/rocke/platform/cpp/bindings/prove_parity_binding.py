@@ -164,10 +164,29 @@ def cfgs_layernorm2d():
         (8192, 256, 8, "bf16", True),
         (66560, 512, 2, "f16", False),
         (133120, 512, 4, "bf16", True),
+        # dynamic, fast_reduce, cheap_reduce, and the two together (configs
+        # 35-42 of tests/parity/layernorm2d_emit.py); (dynamic, fast, cheap)
+        (4096, 256, 4, "f16", False, True),
+        (2048, 128, 4, "bf16", True, True),
+        (4096, 256, 4, "f16", False, False, True),
+        (4096, 256, 4, "f16", False, True, True),
+        (4096, 256, 4, "f16", False, False, False, True),
+        (4096, 256, 4, "f16", False, True, False, True),
+        (4096, 256, 4, "f16", False, False, True, True),
+        (4096, 256, 4, "bf16", True, True, True, True),
     ]
     return [
-        dict(n_per_block=n, block_size=b, vec=v, dtype=d, save_mean_invstd=s)
-        for (n, b, v, d, s) in rows
+        dict(
+            n_per_block=n,
+            block_size=b,
+            vec=v,
+            dtype=d,
+            save_mean_invstd=s,
+            dynamic=(levers[0] if len(levers) > 0 else False),
+            fast_reduce=(levers[1] if len(levers) > 1 else False),
+            cheap_reduce=(levers[2] if len(levers) > 2 else False),
+        )
+        for (n, b, v, d, s, *levers) in rows
     ]
 
 
