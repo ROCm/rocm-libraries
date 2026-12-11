@@ -465,8 +465,12 @@ namespace TensileLite
                 // first eval of each new problem always takes the slow path, since
                 // m_gpuInit is a client-lifetime flag that never resets per problem.
                 bool const swizzled = needSwizzle || needMXSwizzle;
+#if HIPBLASLT_ENABLE_MXDATAGENERATOR
                 bool mxInputsReusable = !needMXSwizzle
                     || m_mxScaleLayout == MXScaleLayout::GFX1250;
+#else
+                bool mxInputsReusable = !needMXSwizzle;
+#endif
                 int currentMxScaleFormat
                     = (m_currentSolution && needMXSwizzle)
                           ? m_currentSolution->problemType.mxScaleFormat : -1;
