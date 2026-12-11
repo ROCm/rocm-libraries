@@ -197,6 +197,7 @@ Integration tests are device tests. They require a physical AMD GPU matching the
 | Reduction | `rank{1-6}_reduction_test` | All rank/type combinations |
 | Reduction — CPU impl | `reduction_cpu_impl_test` | CPU reference validation (host test) |
 | Reduction — output keeps every mode | `reduction_keep_all_modes_test` | A reduction whose output keeps every mode of A computes `D = alpha * opA(A) + beta * opC(C)` whatever the reduction operator, at rank 0 (a scalar), rank 1 and rank 8 with the output's modes reversed (FP32, checked exactly), without reading C when beta is 0 (C full of NaNs), and logs a performance trace with `HIPTENSOR_LOG_LEVEL_PERF_TRACE`; an output of rank 9, or FP32 tensors with an FP16 compute type, returns `NOT_SUPPORTED` from `hiptensorCreatePlan` and `hiptensorEstimateWorkspaceSize`. Pins the Composable Kernel backend; launches kernels |
+| Reduction — zero scaling factors | `reduction_zero_scales_test` | With alpha 0, `hiptensorReduce` does not read A (NaN and Inf in A don't reach D, and A may be `NULL`): D = beta * C; with beta 0, it reads neither C nor the previous contents of D (NaNs), and C may be `NULL`, also when C is D; with both 0, D is zero; a `NULL` A or C with a nonzero scaling factor returns `NOT_INITIALIZED`. A reduction of a rank-2 tensor along one mode and one whose output keeps every mode of A (FP32, checked exactly). Pins the Composable Kernel backend; launches kernels |
 
 All device tests compare GPU results against a CPU reference implementation using a per-type tolerance.
 

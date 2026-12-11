@@ -596,6 +596,7 @@ set(_HIPTENSOR_DEVICE_TESTS
   "rank5_reduction_test|03_reduction/rank5_test_params.yaml"
   "rank6_reduction_test|03_reduction/rank6_test_params.yaml"
   "reduction_keep_all_modes_test|NONE"
+  "reduction_zero_scales_test|NONE"
 )
 
 # Bench (performance) tests encoded as "binary|config". Same encoding as
