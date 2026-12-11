@@ -35,6 +35,8 @@ F8_DATA_TYPES = ("F8", "F8N", "F8B8", "B8F8")
 
 # K covered by one HostPreSwizzle scale swizzle tile, TL's dual-period scale period.
 MX_SCALE_SWIZZLE_K = 256
+# Elements one lane reads from a pre-shuffled FP8 A row (TL swizzleGeometry laneSize).
+SWIZZLE_LANE_ELEMENTS = 16
 # PrefetchGlobalRead 3 keeps three LDS buffers; gfx950 has 160 KiB of LDS.
 PGR3_LDS_BUFFERS = 3
 LDS_BYTES = 160 * 1024
@@ -592,8 +594,8 @@ class MIDesign:
   ) -> List[Tuple[int, bool]]:
     """Return the valid (DepthU, pin_pgr2) pairs of one MFMA candidate.
 
-    Validates the subtile LocalSplitU thread rules (reject4), the accumulator VGPR budget (reject5), the DepthU unit (reject3) and the
-    MXSA/MXSB scale loading (reject1/reject2). pin_pgr2 marks the dual-period DepthU, which TL
+    Validates the subtile LocalSplitU thread rules (reject4), the accumulator VGPR budget (reject5), the DepthU unit (reject3),
+    the swizzled A load count (reject6) and the MXSA/MXSB scale loading (reject1/reject2). pin_pgr2 marks the dual-period DepthU, which TL
     only accepts with PrefetchGlobalRead 2.
     """
     if not depthu_values:
@@ -634,6 +636,16 @@ class MIDesign:
         if depthu % depthu_unit != 0:
           logger.debug("reject3: DepthU=%d not multiple of %d for MI mfma=%s, LSU=%d",
                        depthu, depthu_unit, mfma, mfma_cand.LSU)
+          continue
+
+      # reject6: TL reads a swizzled A one 16-element lane row per thread (Solution.py totalVectorsA),
+      # so MT0 * dataDepthU / 16 has to be a multiple of NumThreads.
+      if self._subtile_enabled and self._gt.swizzle_a:
+        multi_du = self._is_multi_du(mfma_cand, depthu, dual_period)
+        data_depthu = depthu * mfma.K // MX_SCALE_SWIZZLE_K if multi_du else depthu
+        if (mfma_cand.MT0 * data_depthu // SWIZZLE_LANE_ELEMENTS) % num_threads != 0:
+          logger.debug("reject6: swizzled A DepthU=%d: MT0=%d does not split into %d threads for mfma=%s",
+                       depthu, mfma_cand.MT0, num_threads, mfma)
           continue
 
       # reject1/reject2: bytesLoaded >= required bytes for MXSA/MXSB.
