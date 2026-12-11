@@ -2328,7 +2328,7 @@ struct DeviceGroupedConvBwdDataMultipleD_Xdl_CShuffleV3
             << (get_warp_size() != 64 ? "_WmmaPorted" : "")
             << (DirectLoad ? "_DirectLoad" : "")
             << (UseTdmB ? "_Tdm" : "")
-            << (UseTdmA ? "A" : "")
+            << (UseTdmA ? "_Tdm_Gather" : "")
             << (MergeLoadWaves ? "_MergedWaves" : "")
             << (UseNamedBarrier ? "_PingPong" : "")
             << (LargeTensors ? "_Large_Tensor" : "")

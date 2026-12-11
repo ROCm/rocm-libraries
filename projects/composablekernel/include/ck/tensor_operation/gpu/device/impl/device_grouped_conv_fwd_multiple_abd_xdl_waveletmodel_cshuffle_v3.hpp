@@ -2062,7 +2062,7 @@ struct DeviceGroupedConvFwdMultipleABD_WaveletModel_Xdl_CShuffle_V3
 
         if constexpr(UseTdmA)
         {
-            str << "A";
+            str << "_Tdm_Gather";
         }
 
         if constexpr(MergeLoadWaves)

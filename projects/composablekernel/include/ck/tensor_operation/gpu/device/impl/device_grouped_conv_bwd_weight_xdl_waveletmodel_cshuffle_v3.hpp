@@ -1478,7 +1478,7 @@ struct DeviceGroupedConvBwdWeight_Xdl_WaveletModel_CShuffleV3
         }
         if constexpr(UseTdmB)
         {
-            str << "_TdmB";
+            str << "_Tdm_Gather";
         }
         if constexpr(MergeLoadWaves)
         {
