@@ -296,12 +296,6 @@ static void rocblas_set_test_device()
  *****************/
 int main(int argc, char** argv)
 {
-    // ROCBLAS-1467 diag (DIAGNOSTIC BRANCH ONLY - do not merge): route device<->host
-    // copies through blit kernels instead of the SDMA engines, to test whether the
-    // intermittent scal failures depend on SDMA. Must be set before the HIP/HSA runtime
-    // initializes. An existing HSA_ENABLE_SDMA setting is respected (overwrite = 0).
-    setenv("HSA_ENABLE_SDMA", "0", 0);
-
     client_omp_manager::limit_by_processor_count();
     rocblas_client_init();
 
