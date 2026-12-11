@@ -35,7 +35,9 @@ extern "C" {
 
 /* NOLINTNEXTLINE(modernize-macro-to-enum): public constant; clients may test it with #if */
 #define JITKC_API_VERSION \
-    7 /* 7: jitkcContextJitAvailable; the worker is also searched beside the executable and in the
+    8 /* 8: on Windows, file paths in and out of the API are UTF-8 (they were the ANSI code page);
+                              a path that is not valid UTF-8 is still read in the ANSI code page
+                              7: jitkcContextJitAvailable; the worker is also searched beside the executable and in the
                               install directory
                               6: names follow hipDNN's C API style: jitkcCamelCase functions, jitkc*_t types,
                               JITKC_STATUS_* status codes, camelCase option fields

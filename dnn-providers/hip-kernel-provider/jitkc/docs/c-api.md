@@ -33,7 +33,7 @@ signature; a complete program is in [`examples/c_api_vecadd/main.c`](../examples
   for paths the code page can represent.
 - Option structs start with `structSize`. Set it to `sizeof` the struct and zero the rest; zero fields take the
   defaults. This lets the structs grow without breaking callers.
-- `jitkcApiVersion()` returns the API version (`JITKC_API_VERSION`, currently 7) and `jitkcBuildId()` the compiler
+- `jitkcApiVersion()` returns the API version (`JITKC_API_VERSION`, currently 8) and `jitkcBuildId()` the compiler
   build: `jitkc-<version>+<commit>`, the last commit that touched the jitkc sources, with `-dirty` when they were
   modified (or an id the packager set). The build identity is part of every content key, so two compiler builds never share
   keys.
