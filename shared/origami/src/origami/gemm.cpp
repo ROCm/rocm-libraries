@@ -1579,6 +1579,9 @@ operand_traffic_t compute_operand_traffic(const problem_t& problem,
   // MX block scales, one byte per mx_block_size elements of the WG's A (MT_M x K) and B
   // (MT_N x K) panels.  Unlike the operands, the scale tensor is not read in transaction-aligned
   // rows: its bytes are counted as they are.
+  // NOTE: this assumes every scale is one byte (E8M0, E4M3 and E5M3 scales are all 8 bits), so
+  // the scale count is also the scale byte count.  A wider scale type would need a bytes-per-scale
+  // factor here.
   if (problem.a_mx_block_size != 0)
     traffic.a_scale_iter_bytes =
         std::ceil(mt_m_active * k_per_wg / static_cast<double>(problem.a_mx_block_size)) /
