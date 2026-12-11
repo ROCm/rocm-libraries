@@ -24,34 +24,37 @@ void add_device_grouped_conv2d_fwd_clamp_xdl_nhwgc_gkyxc_nhwgk_bf16_16x16_instan
                                                                 Clamp>>>& instances)
 {
     add_device_operation_instances(instances,
-                                   device_grouped_conv_fwd_xdl_bf16_16x16_instances<2,
-                                                                                    NHWGC,
-                                                                                    GKYXC,
-                                                                                    Tuple<>,
-                                                                                    NHWGK,
-                                                                                    ConvFwdDefault,
-                                                                                    Tuple<>,
-                                                                                    Clamp>{});
+                                   device_grouped_conv_fwd_xdl_16x16_instances<2,
+                                                                               NHWGC,
+                                                                               GKYXC,
+                                                                               Tuple<>,
+                                                                               NHWGK,
+                                                                               BF16,
+                                                                               ConvFwdDefault,
+                                                                               Tuple<>,
+                                                                               Clamp>{});
 
     add_device_operation_instances(instances,
-                                   device_grouped_conv_fwd_xdl_bf16_16x16_instances<2,
-                                                                                    NHWGC,
-                                                                                    GKYXC,
-                                                                                    Tuple<>,
-                                                                                    NHWGK,
-                                                                                    ConvFwd1x1P0,
-                                                                                    Tuple<>,
-                                                                                    Clamp>{});
+                                   device_grouped_conv_fwd_xdl_16x16_instances<2,
+                                                                               NHWGC,
+                                                                               GKYXC,
+                                                                               Tuple<>,
+                                                                               NHWGK,
+                                                                               BF16,
+                                                                               ConvFwd1x1P0,
+                                                                               Tuple<>,
+                                                                               Clamp>{});
 
     add_device_operation_instances(instances,
-                                   device_grouped_conv_fwd_xdl_bf16_16x16_instances<2,
-                                                                                    NHWGC,
-                                                                                    GKYXC,
-                                                                                    Tuple<>,
-                                                                                    NHWGK,
-                                                                                    ConvFwd1x1S1P0,
-                                                                                    Tuple<>,
-                                                                                    Clamp>{});
+                                   device_grouped_conv_fwd_xdl_16x16_instances<2,
+                                                                               NHWGC,
+                                                                               GKYXC,
+                                                                               Tuple<>,
+                                                                               NHWGK,
+                                                                               BF16,
+                                                                               ConvFwd1x1S1P0,
+                                                                               Tuple<>,
+                                                                               Clamp>{});
 }
 
 } // namespace instance

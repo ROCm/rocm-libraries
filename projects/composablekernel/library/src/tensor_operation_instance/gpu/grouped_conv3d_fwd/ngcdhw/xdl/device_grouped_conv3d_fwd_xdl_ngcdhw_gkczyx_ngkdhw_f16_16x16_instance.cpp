@@ -23,30 +23,31 @@ void add_device_grouped_conv3d_fwd_xdl_ngcdhw_gkczyx_ngkdhw_f16_16x16_instances(
                                                                 PassThrough,
                                                                 PassThrough>>>& instances)
 {
-    add_device_operation_instances(
-        instances,
-        device_grouped_conv_fwd_xdl_f16_16x16_instances<3,
-                                                        NGCDHW,
-                                                        GKCZYX,
-                                                        Empty_Tuple,
-                                                        NGKDHW,
-                                                        ConvFwdDefault>{});
+    add_device_operation_instances(instances,
+                                   device_grouped_conv_fwd_xdl_16x16_instances<3,
+                                                                               NGCDHW,
+                                                                               GKCZYX,
+                                                                               Empty_Tuple,
+                                                                               NGKDHW,
+                                                                               F16,
+                                                                               ConvFwdDefault>{});
 
     add_device_operation_instances(instances,
-                                   device_grouped_conv_fwd_xdl_f16_16x16_instances<3,
-                                                                                   NGCDHW,
-                                                                                   GKCZYX,
-                                                                                   Empty_Tuple,
-                                                                                   NGKDHW,
-                                                                                   ConvFwd1x1P0>{});
-    add_device_operation_instances(
-        instances,
-        device_grouped_conv_fwd_xdl_f16_16x16_instances<3,
-                                                        NGCDHW,
-                                                        GKCZYX,
-                                                        Empty_Tuple,
-                                                        NGKDHW,
-                                                        ConvFwd1x1S1P0>{});
+                                   device_grouped_conv_fwd_xdl_16x16_instances<3,
+                                                                               NGCDHW,
+                                                                               GKCZYX,
+                                                                               Empty_Tuple,
+                                                                               NGKDHW,
+                                                                               F16,
+                                                                               ConvFwd1x1P0>{});
+    add_device_operation_instances(instances,
+                                   device_grouped_conv_fwd_xdl_16x16_instances<3,
+                                                                               NGCDHW,
+                                                                               GKCZYX,
+                                                                               Empty_Tuple,
+                                                                               NGKDHW,
+                                                                               F16,
+                                                                               ConvFwd1x1S1P0>{});
 
     add_device_operation_instances(
         instances,

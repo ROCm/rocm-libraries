@@ -24,26 +24,29 @@ void add_device_grouped_conv1d_fwd_xdl_gnwc_gkxc_gnwk_f16_instances(
                                                                 PassThrough>>>& instances)
 {
     add_device_operation_instances(instances,
-                                   device_grouped_conv_fwd_xdl_f16_instances<1,
-                                                                             GNWC,
-                                                                             GKXC,
-                                                                             Empty_Tuple,
-                                                                             GNWK,
-                                                                             ConvFwdDefault>{});
+                                   device_grouped_conv_fwd_xdl_instances<1,
+                                                                         GNWC,
+                                                                         GKXC,
+                                                                         Empty_Tuple,
+                                                                         GNWK,
+                                                                         F16,
+                                                                         ConvFwdDefault>{});
     add_device_operation_instances(instances,
-                                   device_grouped_conv_fwd_xdl_f16_instances<1,
-                                                                             GNWC,
-                                                                             GKXC,
-                                                                             Empty_Tuple,
-                                                                             GNWK,
-                                                                             ConvFwd1x1P0>{});
+                                   device_grouped_conv_fwd_xdl_instances<1,
+                                                                         GNWC,
+                                                                         GKXC,
+                                                                         Empty_Tuple,
+                                                                         GNWK,
+                                                                         F16,
+                                                                         ConvFwd1x1P0>{});
     add_device_operation_instances(instances,
-                                   device_grouped_conv_fwd_xdl_f16_instances<1,
-                                                                             GNWC,
-                                                                             GKXC,
-                                                                             Empty_Tuple,
-                                                                             GNWK,
-                                                                             ConvFwd1x1S1P0>{});
+                                   device_grouped_conv_fwd_xdl_instances<1,
+                                                                         GNWC,
+                                                                         GKXC,
+                                                                         Empty_Tuple,
+                                                                         GNWK,
+                                                                         F16,
+                                                                         ConvFwd1x1S1P0>{});
 }
 
 } // namespace instance
