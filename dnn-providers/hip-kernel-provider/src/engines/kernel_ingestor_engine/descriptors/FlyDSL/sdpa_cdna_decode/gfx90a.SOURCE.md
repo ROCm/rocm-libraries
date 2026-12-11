@@ -24,7 +24,7 @@ instance list is untouched.
 | flydsl_kernels_commit | `89ad52fbbb9e252396829a8a44b12e18b7acd970` |
 | flydsl_kernels_describe | `v0.3.4.1-19-g89ad52f` |
 | rocm_version | `10.3.0` |
-| inputs_sha256 | `e161162f1931b7adb2ae5cacac4a8a59d13a659f8e2ad18a0dda2c3ed0c39597` |
+| inputs_sha256 | `45b91b8569f374e5fc5566014246ff863ea7ffd074084d4e35b759a9e92a9a8a` |
 
 ## Instances
 
@@ -33,27 +33,27 @@ changes when the object does. The full record is `gfx90a/manifest.json`.
 
 | Instance | Priority | VGPRs | LDS | SHA256 |
 | --- | ---: | ---: | ---: | --- |
-| `sdpa_cdna_decode_bf16_d64_causal0_bm64` | 90 | 193 | 17152 | `e967be25e8665c4a` |
-| `sdpa_cdna_decode_bf16_d64_causal1_bm64` | 90 | 158 | 17152 | `91c3ee470153438a` |
-| `sdpa_cdna_decode_bf16_d128_causal0_bm64` | 90 | 286 | 33792 | `b41582dd5e900ffd` |
-| `sdpa_cdna_decode_bf16_d128_causal1_bm64` | 90 | 267 | 33792 | `0810abe22654e708` |
-| `sdpa_cdna_decode_bf16_d256_causal0_bm128` | 90 | 407 | 65536 | `aab7188d238a6cd6` |
-| `sdpa_cdna_decode_bf16_d256_causal1_bm128` | 90 | 428 | 65536 | `b5ba822809c8df63` |
-| `sdpa_cdna_decode_bf16_d64_causal0_bm64_sink1` | 90 | 193 | 17152 | `bc32315fe1ee1c90` |
-| `sdpa_cdna_decode_bf16_d64_causal1_bm64_sink1` | 90 | 158 | 17152 | `3cd975c577ea520f` |
-| `sdpa_cdna_decode_bf16_d128_causal0_bm64_sink1` | 90 | 286 | 33792 | `071cadcc38f08b07` |
-| `sdpa_cdna_decode_bf16_d128_causal1_bm64_sink1` | 90 | 267 | 33792 | `0b3dfc7f5be9a03b` |
-| `sdpa_cdna_decode_bf16_d768_causal0_bm64_gpf0_vd512_qkm1_dv4_kc256` | 100 | 360 | 50176 | `a64ce1d912c9b943` |
-| `sdpa_cdna_decode_bf16_d768_causal1_bm64_gpf0_vd512_qkm1_dv4_kc256` | 100 | 329 | 50176 | `97fb71acf711a5c2` |
-| `sdpa_cdna_decode_f16_d64_causal0_bm64` | 90 | 191 | 17152 | `155f1c4eaad60c80` |
-| `sdpa_cdna_decode_f16_d64_causal1_bm64` | 90 | 160 | 17152 | `37d3546962dca23d` |
-| `sdpa_cdna_decode_f16_d128_causal0_bm64` | 90 | 288 | 33792 | `12e5b24cf119b104` |
-| `sdpa_cdna_decode_f16_d128_causal1_bm64` | 90 | 267 | 33792 | `93cac9c14cbed650` |
-| `sdpa_cdna_decode_f16_d256_causal0_bm128` | 90 | 395 | 65536 | `750f30f7e1846a9f` |
-| `sdpa_cdna_decode_f16_d256_causal1_bm128` | 90 | 389 | 65536 | `bffb5bb2cc1fea6c` |
-| `sdpa_cdna_decode_f16_d64_causal0_bm64_sink1` | 90 | 191 | 17152 | `ae14f5563e712310` |
-| `sdpa_cdna_decode_f16_d64_causal1_bm64_sink1` | 90 | 160 | 17152 | `933fdb6753a4878f` |
-| `sdpa_cdna_decode_f16_d128_causal0_bm64_sink1` | 90 | 288 | 33792 | `c3966354d0d5a91f` |
-| `sdpa_cdna_decode_f16_d128_causal1_bm64_sink1` | 90 | 267 | 33792 | `b362280c2618860a` |
-| `sdpa_cdna_decode_f16_d768_causal0_bm64_gpf0_vd512_qkm1_dv4_kc256` | 100 | 360 | 50176 | `21e77ae0e67a4a03` |
-| `sdpa_cdna_decode_f16_d768_causal1_bm64_gpf0_vd512_qkm1_dv4_kc256` | 100 | 329 | 50176 | `8058393496c66dc3` |
+| `sdpa_cdna_decode_bf16_d64_causal0_bm64` | 90 | 193 | 17152 | `8f907834c9bd7610` |
+| `sdpa_cdna_decode_bf16_d64_causal1_bm64` | 90 | 158 | 17152 | `c569e2f358b1afaa` |
+| `sdpa_cdna_decode_bf16_d128_causal0_bm64` | 90 | 286 | 33792 | `304e784153c72b0d` |
+| `sdpa_cdna_decode_bf16_d128_causal1_bm64` | 90 | 267 | 33792 | `068145edf3467170` |
+| `sdpa_cdna_decode_bf16_d256_causal0_bm128` | 90 | 407 | 65536 | `d40fd5022b04321d` |
+| `sdpa_cdna_decode_bf16_d256_causal1_bm128` | 90 | 428 | 65536 | `06a0d5f71dcdd578` |
+| `sdpa_cdna_decode_bf16_d64_causal0_bm64_sink1` | 90 | 193 | 17152 | `c8095439d7109243` |
+| `sdpa_cdna_decode_bf16_d64_causal1_bm64_sink1` | 90 | 158 | 17152 | `44b9a8663d0e6a49` |
+| `sdpa_cdna_decode_bf16_d128_causal0_bm64_sink1` | 90 | 286 | 33792 | `967ba2aa17166597` |
+| `sdpa_cdna_decode_bf16_d128_causal1_bm64_sink1` | 90 | 267 | 33792 | `c1a1ca95c8d0855e` |
+| `sdpa_cdna_decode_bf16_d768_causal0_bm64_gpf0_vd512_qkm1_dv4_kc256` | 100 | 360 | 50176 | `1e64adc1fc43992d` |
+| `sdpa_cdna_decode_bf16_d768_causal1_bm64_gpf0_vd512_qkm1_dv4_kc256` | 100 | 329 | 50176 | `24874ddf64244010` |
+| `sdpa_cdna_decode_f16_d64_causal0_bm64` | 90 | 191 | 17152 | `d68810c49af0570c` |
+| `sdpa_cdna_decode_f16_d64_causal1_bm64` | 90 | 160 | 17152 | `33fc8ae8981d07fd` |
+| `sdpa_cdna_decode_f16_d128_causal0_bm64` | 90 | 288 | 33792 | `5945d2014c6d170b` |
+| `sdpa_cdna_decode_f16_d128_causal1_bm64` | 90 | 267 | 33792 | `c04bd155da06c703` |
+| `sdpa_cdna_decode_f16_d256_causal0_bm128` | 90 | 395 | 65536 | `6c3cdbd78d9c58e3` |
+| `sdpa_cdna_decode_f16_d256_causal1_bm128` | 90 | 389 | 65536 | `acd664388a29338f` |
+| `sdpa_cdna_decode_f16_d64_causal0_bm64_sink1` | 90 | 191 | 17152 | `d5483a7131ec54d1` |
+| `sdpa_cdna_decode_f16_d64_causal1_bm64_sink1` | 90 | 160 | 17152 | `e3a17e5509afd12a` |
+| `sdpa_cdna_decode_f16_d128_causal0_bm64_sink1` | 90 | 288 | 33792 | `4e8e557889494dc9` |
+| `sdpa_cdna_decode_f16_d128_causal1_bm64_sink1` | 90 | 267 | 33792 | `fa6fe19e1ee577a8` |
+| `sdpa_cdna_decode_f16_d768_causal0_bm64_gpf0_vd512_qkm1_dv4_kc256` | 100 | 360 | 50176 | `cff750a093fc0b4e` |
+| `sdpa_cdna_decode_f16_d768_causal1_bm64_gpf0_vd512_qkm1_dv4_kc256` | 100 | 329 | 50176 | `9d70fcc31a602f0f` |
