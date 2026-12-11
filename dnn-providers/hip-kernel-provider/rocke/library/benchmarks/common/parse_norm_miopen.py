@@ -16,12 +16,14 @@ Not every MIOpenDriver line is runnable by the current kernel families -- see
 ``run_norm_shards.py``'s module docstring (and the plan this was built from)
 for the exact scope:
 
-* ``bnormfp16``/``bnormbfp16`` + ``--layout NCHW`` + ``--forw 1`` (training)
-  or ``--forw 2`` (inference) + ``--mode 1`` (spatial -- the only mode
-  rocke's one-CTA-per-channel batchnorm2d implements; ``--mode 0``,
-  per-activation, is a different normalization entirely). Bare ``bnorm``
-  (fp32), ``--layout NHWC``/``NCDHW``, ``--forw 0`` (backward), and a fused
-  ``--activ_mode`` (anything but ``0``, no fusion) are out of scope.
+* ``bnormfp16``/``bnormbfp16``/bare ``bnorm`` (fp32) + ``--layout NCHW`` (or
+  ``NCDHW`` with ``-D``, depth folded into the height) + ``--forw 1``
+  (training) or ``--forw 2`` (inference) + ``--mode 1`` (spatial -- the only
+  mode rocke's one-CTA-per-channel batchnorm2d implements; ``--mode 0``,
+  per-activation, is a different normalization entirely). ``--layout NHWC``
+  and ``--forw 0`` (backward) only when the caller opts in (see
+  :func:`parse_bnorm_line`); a fused ``--activ_mode`` (anything but ``0``, no
+  fusion) is out of scope.
 * ``layernormbfp16`` + ``-L NW`` + ``-F 1`` (forward) + ``--mode 1``
   (weight-and-bias, matching rocke's gamma/beta affine) + a
   ``--normalized_dim`` of ``1`` (the only axis ``NW``'s layout admits that
@@ -87,8 +89,9 @@ class ParsedCase:
     dims: Tuple[
         Tuple[str, int], ...
     ]  # sorted dims.items(), e.g. (("c", 64), ("h", 28), ...)
-    dtype: str  # "fp16" | "bf16"
-    mode: str  # "training" | "inference" (bnorm) | "forward" (lnorm)
+    dtype: str  # "fp16" | "bf16" | "fp32" (bnorm)
+    mode: str  # "training" | "inference" | "backward" (bnorm) | "forward" (lnorm)
+    layout: str = "NCHW"  # "NHWC" only from parse_bnorm_line(..., nhwc=True)
 
     @property
     def dims_dict(self) -> Dict[str, int]:
@@ -118,6 +121,7 @@ class ParsedCase:
                 "--training" if self.mode == "training" else "--inference",
                 "--dtype",
                 self.dtype,
+                *(("--layout", self.layout) if self.layout != "NCHW" else ()),
                 "--arch",
                 arch,
             ]
@@ -156,6 +160,7 @@ class ParsedCase:
             "dims": [list(kv) for kv in self.dims],
             "dtype": self.dtype,
             "mode": self.mode,
+            "layout": self.layout,
         }
 
     @classmethod
@@ -165,30 +170,36 @@ class ParsedCase:
             dims=tuple((k, v) for k, v in d["dims"]),
             dtype=d["dtype"],
             mode=d["mode"],
+            layout=d.get("layout", "NCHW"),
         )
 
 
-_BNORM_DTYPES = {"bnormfp16": "fp16", "bnormbfp16": "bf16"}
+BNORM_DTYPES = {"bnormfp16": "fp16", "bnormbfp16": "bf16", "bnorm": "fp32"}
 _LNORM_DTYPES = {"layernormfp16": "fp16", "layernormbfp16": "bf16"}
 
 
-def parse_bnorm_line(line: str):
-    """One ``MIOpenDriver bnorm*`` line to a :class:`ParsedCase`, or a skip reason."""
+def parse_bnorm_line(line: str, backward: bool = False, nhwc: bool = False):
+    """One ``MIOpenDriver bnorm*`` line to a :class:`ParsedCase`, or a skip reason.
+
+    ``backward=True`` additionally accepts ``--forw 0 -b 1`` rows (mode ``"backward"``);
+    ``nhwc=True`` accepts ``--layout NHWC`` rows (``ParsedCase.layout == "NHWC"``)."""
     m = re.match(r"\s*(?:MIOpenDriver\s+)?(\S+)", line)
     if not m:
         return None, "unparseable"
     token = m.group(1)
-    dtype = _BNORM_DTYPES.get(token)
+    dtype = BNORM_DTYPES.get(token)
     if dtype is None:
-        return None, (
-            "unsupported-dtype(fp32)" if token == "bnorm" else f"unknown-token({token})"
-        )
+        return None, f"unknown-token({token})"
 
     layout = _str_flag(line, "L", "layout") or "NCHW"
-    if layout != "NCHW":
+    depth = _int_flag(line, "D", "in_d")
+    if layout == "NCDHW":
+        if depth is None:
+            return None, "missing-dims"
+    elif layout == "NHWC" and nhwc and depth is None:
+        pass
+    elif layout != "NCHW" or depth is not None:
         return None, f"unsupported-layout({layout})"
-    if re.search(r"-{1,2}(?:D|in_d)\s+\d+", line):
-        return None, "unsupported-layout(3D)"
 
     forw = _int_flag(line, "F", "forw")
     if forw == 2:
@@ -196,7 +207,9 @@ def parse_bnorm_line(line: str):
     elif forw == 1:
         mode = "training"
     elif forw == 0:
-        return None, "backward-only(forw=0)"
+        if not (backward and _letter_flag(line, "b") == 1):
+            return None, "backward-only(forw=0)"
+        mode = "backward"
     else:
         return None, f"unknown-forw({forw})"
 
@@ -217,8 +230,20 @@ def parse_bnorm_line(line: str):
     n, c, h, w = (_letter_flag(line, letter) for letter in ("n", "c", "H", "W"))
     if None in (n, c, h, w):
         return None, "missing-dims"
+    if layout == "NCDHW":
+        # NCDHW is contiguous N,C,(D,H,W): the same memory as NCHW with the depth folded into the height.
+        h *= depth
     dims = tuple(sorted({"n": n, "c": c, "h": h, "w": w}.items()))
-    return ParsedCase(family="bnorm", dims=dims, dtype=dtype, mode=mode), None
+    return (
+        ParsedCase(
+            family="bnorm",
+            dims=dims,
+            dtype=dtype,
+            mode=mode,
+            layout="NHWC" if layout == "NHWC" else "NCHW",
+        ),
+        None,
+    )
 
 
 def parse_lnorm_line(line: str):

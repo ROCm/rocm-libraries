@@ -1618,9 +1618,9 @@ def _bn_reference(x_ref, gamma, beta, mean, var, eps: float):
 def run_batchnorm_config(cfg: BatchNormCfg, arch: str = "gfx950") -> NumericResult:
     """Build+launch one batchnorm2d instance, compare vs a numpy reference.
 
-    Training mode also checks the updated RunningMean/RunningVar against the
-    expected EMA update -- the kernel writes those in place, same buffers
-    passed in as inputs.
+    Training mode also checks the updated running mean / variance against the
+    expected EMA update -- the kernel writes those in place (the In and Out
+    pointers are the same buffers).
     """
     from rocke.core.arch import ArchTarget as _ArchTarget
     from rocke.helpers.compile import compile_kernel
@@ -1689,14 +1689,15 @@ def run_batchnorm_config(cfg: BatchNormCfg, arch: str = "gfx950") -> NumericResu
         rng.standard_normal((cfg.n, cfg.c, cfg.h, cfg.w)) * 0.5 + cfg.mean_offset,
         tol_key,
     )
-    gamma_host = encode(rng.standard_normal(cfg.c) * 0.1 + 1.0, tol_key)
-    beta_host = encode(rng.standard_normal(cfg.c) * 0.1, tol_key)
+    # Gamma / Beta and every statistic buffer are f32 (the MIOpen / hipDNN contract).
+    gamma_host = (rng.standard_normal(cfg.c) * 0.1 + 1.0).astype(np.float32)
+    beta_host = (rng.standard_normal(cfg.c) * 0.1).astype(np.float32)
     x_ref = decode(x_host, tol_key).astype(np.float64)
-    gamma_ref = decode(gamma_host, tol_key).astype(np.float64)
-    beta_ref = decode(beta_host, tol_key).astype(np.float64)
+    gamma_ref = gamma_host.astype(np.float64)
+    beta_ref = beta_host.astype(np.float64)
     X = DeviceArray(x_host, tol_key)
-    Gamma = DeviceArray(gamma_host, tol_key)
-    Beta = DeviceArray(beta_host, tol_key)
+    Gamma = DeviceArray(gamma_host)
+    Beta = DeviceArray(beta_host)
     # NaN-filled, not zeroed: an element the kernel never writes then fails
     # the comparison (NaN margin is not finite) instead of matching a
     # near-zero reference.
@@ -1744,15 +1745,27 @@ def run_batchnorm_config(cfg: BatchNormCfg, arch: str = "gfx950") -> NumericResu
         "Gamma": Gamma,
         "Beta": Beta,
         "Y": Y,
-        "RunningMean": RunningMean,
-        "RunningVar": RunningVar,
         "N": cfg.n,
         "C": cfg.c,
         "H": cfg.h,
         "W": cfg.w,
         "eps": eps,
-        "momentum": cfg.momentum,
     }
+    if cfg.training:
+        # running statistics updated in place (In == Out); saved statistics not requested
+        values.update(
+            {
+                "RunningMeanIn": RunningMean,
+                "RunningVarIn": RunningVar,
+                "RunningMeanOut": RunningMean,
+                "RunningVarOut": RunningVar,
+                "SavedMean": 0,
+                "SavedInvStd": 0,
+                "momentum": cfg.momentum,
+            }
+        )
+    else:
+        values.update({"Mean": RunningMean, "VarOrInvVar": RunningVar, "inv_var": 0})
 
     try:
         launcher = KernelLauncher(
@@ -1940,14 +1953,15 @@ def run_batchnorm_split_config(
 
     rng = np.random.default_rng(0xC0FFEE)
     x_host = encode(rng.standard_normal((cfg.n, cfg.c, cfg.h, cfg.w)) * 0.5, tol_key)
-    gamma_host = encode(rng.standard_normal(cfg.c) * 0.1 + 1.0, tol_key)
-    beta_host = encode(rng.standard_normal(cfg.c) * 0.1, tol_key)
+    # Gamma / Beta and every statistic buffer are f32 (the MIOpen / hipDNN contract).
+    gamma_host = (rng.standard_normal(cfg.c) * 0.1 + 1.0).astype(np.float32)
+    beta_host = (rng.standard_normal(cfg.c) * 0.1).astype(np.float32)
     x_ref = decode(x_host, tol_key).astype(np.float64)
-    gamma_ref = decode(gamma_host, tol_key).astype(np.float64)
-    beta_ref = decode(beta_host, tol_key).astype(np.float64)
+    gamma_ref = gamma_host.astype(np.float64)
+    beta_ref = beta_host.astype(np.float64)
     X = DeviceArray(x_host, tol_key)
-    Gamma = DeviceArray(gamma_host, tol_key)
-    Beta = DeviceArray(beta_host, tol_key)
+    Gamma = DeviceArray(gamma_host)
+    Beta = DeviceArray(beta_host)
     # NaN-filled, not zeroed: an element the kernel never writes then fails
     # the comparison (NaN margin is not finite) instead of matching a
     # near-zero reference.
@@ -2006,8 +2020,14 @@ def run_batchnorm_split_config(
                 "Gamma": Gamma,
                 "Beta": Beta,
                 "Y": Y,
-                "RunningMean": RunningMean,
-                "RunningVar": RunningVar,
+                # running statistics updated in place (In == Out); saved
+                # statistics not requested
+                "RunningMeanIn": RunningMean,
+                "RunningVarIn": RunningVar,
+                "RunningMeanOut": RunningMean,
+                "RunningVarOut": RunningVar,
+                "SavedMean": 0,
+                "SavedInvStd": 0,
                 "N": cfg.n,
                 "C": cfg.c,
                 "H": cfg.h,

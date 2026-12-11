@@ -409,13 +409,13 @@ Contract:
 
 ```text
 X: [N, C, H, W]   (NCHW)
-gamma: [C]
-beta: [C]
-Y: [N, C, H, W]
-running_mean: [C]  (f32, read in inference, read-modify-write in training)
-running_var:  [C]  (f32, read in inference, read-modify-write in training)
-optional mean: [C]      (f32, training only)
-optional invstd: [C]    (f32, training only)
+gamma: [C]        (f32)
+beta: [C]         (f32)
+Y: [N, C, H, W]   (X dtype, or f32 with `out_dtype`)
+inference: mean [C] and var_or_inv_var [C] (variance, or inverse standard deviation when the runtime `inv_var` argument is non-zero), all f32, read only
+training:  running_mean_in / running_var_in [C] (f32, read), running_mean_out / running_var_out [C]
+           (f32, written, may alias the inputs; null skips the update)
+           optional saved mean [C] and inv_std [C] (f32; null skips the stores)
 ```
 
 Own dispatch family (`dispatch/families/batchnorm.py`), not a third `kind` in
@@ -444,10 +444,11 @@ Pass 1 (N-loop of per-sample row sweeps):
    mean = sum / (N*H*W)
    variance = Welford-combined M2 / (N*H*W)
    inv_std = rsqrt(variance + epsilon)
-3. Update running stats (EMA): running = (1 - momentum) * running + momentum * batch_stat,
+3. Update running stats (EMA): running = (1 - momentum) * running_in + momentum * batch_stat,
    where RunningVar takes the unbiased batch variance var * M / (M - 1), M = N*H*W
-   (PyTorch's and MIOpen's convention; training refuses M == 1)
-4. Optionally store mean and invstd.
+   (PyTorch's and MIOpen's convention; training refuses M == 1); skipped when
+   RunningMeanOut is null.
+4. Optionally store mean and invstd (skipped when SavedMean is null).
 
 Pass 2 (N-loop of per-sample row writes):
 5. For each n in range(N): y = (x - mean) * inv_std * gamma + beta
@@ -455,7 +456,7 @@ Pass 2 (N-loop of per-sample row writes):
 ```
 
 `training=False` (inference) skips the reduction entirely: no LDS, no sync —
-`mean`/`inv_std` are read directly from `running_mean`/`running_var`, and the
+`mean` / `var_or_inv_var` are read directly from the supplied statistics, and the
 kernel degenerates to the elementwise pass-2 affine transform only. Gamma and
 Beta are per-channel scalars (constant for the whole CTA in both modes), so
 they're loaded once per kernel invocation rather than once per swept chunk
@@ -575,6 +576,32 @@ tested -- unlike `channels_per_block`/`n_groups`, this is not a
 shape-specific lever: it never regressed on any shape tried. See
 `platform/python/rocke/instances/SUPPORT_MATRIX.md` for the full table.
 
+**`reg_chunks` (register-cached single-pass training forward, dynamic only, `build_batchnorm2d_train_cached`).**
+`BatchNorm2DSpec.reg_chunks > 0` (default `0`, other kernels unchanged) builds a one-CTA-per-channel
+training kernel whose threads load their `reg_chunks` vector chunks of the channel's `X` up front (every
+load in flight at once, clamped in bounds), reduce two shifted sums in ONE round (`sum(x - s)`,
+`sum((x - s)^2)`, `s` = the channel's first sample, the shift of every training kernel, so the
+variance keeps the large-mean stability of the Welford kernels; `fast_reduce` = wave butterflies + one
+barrier, else one paired LDS tree) and write `Y` from the same registers. The channel is read from memory
+once and the load latency is paid once, where the streaming dynamic kernel re-reads `X` in a second
+runtime loop and pays a dependent load wait per loop trip and masked scalar tails. In a block of up to 512
+threads the running statistics are read (by the thread that writes them) next to the chunk loads, so their
+latency overlaps the reduction, and `Y` is stored before the statistics epilogue (a 1024-thread block has
+128 VGPRs per thread; the extra live values spill the deep caches, so it keeps the epilogue first). Admission (`train_cached_admits`):
+`H*W % vec == 0` and `N*H*W <= reg_chunks * block_size * vec`; one channel per CTA and one group; `vec` 1
+is a cached-only width. `ragged=True` lifts the `H*W % vec` condition (`H*W >= vec`, `vec > 1`,
+`N * ceil(H*W / vec) <= reg_chunks * block_size`): a row is covered by `ceil(H*W / vec)` chunks, the last of a
+row is loaded end-aligned (it overlaps the previous chunk and stays inside the row), its overlapped lanes
+are masked out of the sums, and its stores rewrite the previous chunk's values; vector accesses then carry
+element alignment only (the backend still emits `global_load_dwordx4`). Same kernel arguments and ABI as the
+dynamic training kernel (null `Y` = statistics-only launch, optional running / saved outputs); candidates
+`batchnorm_dyn_b{bs}_v{vec}_k{reg_chunks}[_rg][_fr]` (opt-in, shipped subset in
+`dynamic_batchnorm_train_cached_candidates`, every geometry with `all_geometries=True`). On gfx950 it
+replaces the best streaming kernel on about half of the 452 corpus training rows (N >= 4, 4k..51k
+elements per channel: 0.6-0.8x of MIOpen -> 1.0-1.3x; odd `H*W` such as 17x17 / 35x35 / 65x65: up to 6x).
+The same `ragged` option exists on the register-cached backward (`BatchNorm2DBwdSpec.ragged`); only its
+fused-statistics (no saved statistics) form ships a subset, the saved-statistics form gained under 1 %.
+
 **HW scalar tail (`n_groups=1` row sweep, always on -- not a spec flag).**
 Every registered candidate used to require `H*W % (block_size * vec) == 0`,
 with `block_size * vec` always a power of two (minimum 128) -- real conv
@@ -668,7 +695,7 @@ to a multi-kernel candidate is a bigger, cross-family change than this
 feature's scope. Callers build and launch the two kernels directly, in
 order, sharing one `Workspace` buffer sized by
 `batchnorm2d_split_workspace_floats` (`C * split_hw * 3` f32 elements).
-Training-only; does not support `save_mean_invstd`.
+Training-only; the running-statistics update and the saved-statistics store are optional at run time (null pointers).
 
 Byte-identity-verified in both engines (18 new parity configs across both
 kernels -- training, `N>1`, `channels_per_block>1`, `fast_reduce`, and a
@@ -681,6 +708,207 @@ benchmark-measured** -- this round's deliverable is infrastructure proven
 correct by construction; a GPU-available follow-up should add GPU-numeric
 coverage, an example two-launch orchestration, and measure against the
 single-kernel path on the shapes it targets.
+
+### BatchNorm2D: modes, layouts, dtypes, backward and dispatch
+
+Beyond the single-kernel NCHW forward above, the family has these kernel kinds. All
+of them are AOT-generic: `N`, `C`, `H`, `W` (and the launch geometry of the multi-CTA
+kinds) are runtime kernel arguments, so one compiled binary serves any shape that
+its runtime admission check accepts.
+
+Dtypes: `f16`, `bf16` and `f32` for every kind. `f32` uses vector widths 2 and 4
+(the NHWC kinds, flat inference and the register-cached backward also 1); 16-bit
+data uses 2 to 8 (the same kinds also 1). Only `X` / `Y` / `dY` / `dX` use a data dtype (see mixed output dtype
+below): `Gamma`, `Beta`, `Scale`
+and every statistic (inference `Mean` / `VarOrInvVar`, running statistics, saved
+mean / inverse standard deviation of a training forward and those a backward reads)
+are always `f32`, the MIOpen / hipDNN contract. A tensor of `N*C*H*W >= 2**31`
+elements is refused by every kind (flat `i32` element indexes); this is a documented
+limit, not a gap.
+
+ABI of the forward kinds (`hipkg-batchnorm2d/v5`). Training: `X, Gamma, Beta, Y,
+RunningMeanIn, RunningVarIn, RunningMeanOut, RunningVarOut, SavedMean, SavedInvStd,
+N, C, H, W, eps, momentum` (the multi-launch kinds add their workspace / geometry).
+The In and Out running buffers may alias (every channel is read, then written, by the
+same thread). A null `RunningMeanOut` skips the running update, a null `SavedMean`
+skips both saved-statistic stores; the pointers are tested at run time, so one binary
+serves all four combinations. Inference kernels take `Mean`, one `VarOrInvVar`
+statistic, and always `eps` followed by a uniform runtime `inv_var` (`i32`) argument:
+`inv_var == 0` computes `rsqrt(VarOrInvVar + eps)` (no `fabs`), non-zero reads
+`VarOrInvVar` as the inverse standard deviation. The choice is a per-channel select,
+so one kernel serves both statistic forms and the form is not part of any spec or
+kernel name (a request still carries `stat_form` and passes the flag at launch).
+Inference kernels have no `momentum` argument. Every ABI choice that changes the code
+(mode, output dtype) is part of the kernel name.
+
+| Kind | Spec | Direction | Launches |
+|---|---|---|---|
+| Dynamic single kernel (`channels_per_block`, `n_groups`, `fast_reduce`) | `BatchNorm2DSpec(dynamic=True)` | infer, train | 1 |
+| Flat elementwise inference | `BatchNorm2DFlatInferSpec` | infer | 1 |
+| Dynamic split reduction | `BatchNorm2DSplitDynSpec` | train | 2 (reduce, apply) |
+| Single-launch backward | `BatchNorm2DBwdSpec` | backward | 1 |
+| Fused-statistics backward (no saved statistics) | `BatchNorm2DBwdSpec(recompute_stats=True)` | backward | 1 |
+| Register-cached single-pass backward | `BatchNorm2DBwdSpec(reg_chunks=k)` | backward | 1 |
+| Split backward | `BatchNorm2DBwdSplitSpec` | backward | 2 |
+| Channels-last (NHWC) | `BatchNorm2DNhwcSpec` | infer, train, backward | 1 or 2 |
+| Multi-channel-per-wave | `BatchNorm2DMcwSpec` | train, backward | 1 |
+| Read-once persistent grid | `BatchNorm2DRoSpec` | train, backward | 1 |
+
+Semantics shared by the training kinds: `Y` and the saved inverse standard
+deviation use the biased variance; the running variance is updated with the
+unbiased variance (every kind), `var * M / max(M - 1, 1)` for `M = N*H*W` samples
+per channel, and the running mean with the batch mean. Every forward kind can save
+`Mean` / `InvStd` in `f32` and every backward kind reads them as `f32`, so the saved buffers of a forward launch feed backward directly. A thread that owns no elements
+contributes an empty Welford partial (not NaN). Backward takes the saved `Mean` / `InvStd` and
+produces `dX`, `dScale`, `dBias`.
+
+Stable batch variance: no training kind computes the variance as
+`E[x^2] - E[x]^2` of raw values, which loses every significant bit when the mean dwarfs
+the spread. The sums are taken of `x - s`, where `s` is the first sample of the channel
+(sample 0, pixel 0; one broadcast load, identical in every thread and block of the channel).
+The per-thread `(mean, M2, count)` triples are merged in the shifted frame (Welford /
+Chan merge), and the true mean is `s` plus the merged shifted mean. Split kinds store the
+true mean of each partial in the workspace, so the combine kernel is unchanged. The NHWC,
+multi-channel-per-wave and read-once kinds use the same shift. The backward kinds read
+the saved statistics; without them they run the training twin, or the fused-statistics
+kernels compute them in the backward CTA with the same shift.
+The remaining error at a large mean is the `f32` rounding of the mean itself.
+
+Backward:
+
+```text
+xhat   = (x - mean) * invstd
+dbias  = sum(dy)               dscale = sum(dy * xhat)
+dx     = scale * invstd / M * (M * dy - dbias - xhat * dscale)
+```
+
+Both reductions are plain sums, so the partials of any split merge by addition.
+
+**Mixed output dtype.** For an `f16` / `bf16` `X` the activation-sized output stream
+may be `f32`: `Y` of every forward kind (training, both inference statistic forms) and
+`dY`, the gradient the backward kinds read (`dX` keeps the `X` dtype). The spec field
+`out_dtype` (empty = same as `dtype`) and `BatchNormRequest.out_dtype` select it for
+every kind (one-block dynamic and static, flat inference, dynamic split, single-launch
+and split backward, NHWC, multi-channel-per-wave, read-once); an `f32` `X` with a
+narrower stream, and `f16` with `bf16`, are refused. Only the pointer element type
+of `Y` / `dY` changes, so a mixed kernel is the same-dtype kernel with that stream
+widened: every thread handles the same number of elements of both streams, so the
+`f32` stream moves twice the bytes per access (`vec` stays the number of elements per
+thread, e.g. 8 x `f32` = two 16-byte accesses). A mixed kernel carries `_of32` in its
+name; same-dtype kernels keep their names and code, and the forward statistics-reduce
+kernels (no `Y`) are shared with the same-dtype spec. The statistics pass of a
+backward without saved statistics reads no `dY`, so it is always the same-dtype
+training kernel. `BatchNormRequest.normalized()` omits `out_dtype` when it equals
+`dtype`, so same-dtype cache keys are unchanged.
+
+**Backward without saved statistics.** The backward kernels always read `f32`
+`Mean` / `InvStd`. When either saved tensor is absent, both are recomputed from `x`:
+a statistics pass runs in front of the backward launch(es) and writes
+`mean` and `invstd = rsqrt(var + eps)` (biased variance, caller-supplied `eps`,
+default `1e-5`) into a workspace the backward kernels then read. The pass is the
+training twin of the backward candidate (same block / vec / tile geometry and the same
+launch plan) launched with a null `Y`, null running statistics and `SavedMean` /
+`SavedInvStd` pointing into the workspace; the training kernels that serve as twins
+(one-block dynamic, dynamic split, NHWC, multi-channel-per-wave, read-once) skip their
+write pass when `Y` is null (ABI `v3`; `Gamma` / `Beta` are still loaded and must be
+valid pointers). `bwd_recompute_plan` returns the extra launches and the workspace:
+`bwd_stats_floats(C)` words (`Mean` then `InvStd`) followed by the split partials both
+phases share (the larger of the training and backward partials); read-once kinds need
+two zeroed barrier regions (`sync_ints`). Launch count is that of the backward
+candidate plus that of its twin (single launch 2, split 4, NHWC split 4, multi-channel
+2, read-once 2). `BatchNormRequest(backward=True, saved=False, eps=...)` selects this
+path; the backward candidate lists and plans are the same as with saved statistics.
+`norm_split_launch.bwd_recompute_run` composes the passes for the benchmark and the
+validators.
+
+Two kernels serve a backward without saved statistics in ONE launch, with no
+workspace and no statistics pass (`bwd_recompute_plan` returns zero extra launches):
+
+- **Fused statistics** (`recompute_stats=True`, spec ids `batchnorm_bwd_rs_dyn_*`):
+  the single-launch backward that first reduces its channel's shifted sums
+  (the dynamic training kernel's Welford merge) to `mean` / `invstd`, then runs the
+  backward. The kernel has no `Mean` / `InvStd` arguments and takes `eps` after `W`:
+  `X, dY, Scale, dX, dScale, dBias, N, C, H, W, eps`. It reads `X` once more than the
+  saved-statistics kernel and serves only `saved=False` requests.
+- **Register-cached single pass** (`reg_chunks = k`, `k` in 1/2/3/4/6/8/12/16): one
+  CTA per channel (`channels_per_block = n_groups = 1`); every thread issues the
+  loads of its `k` chunks of `X` and `dY` up front and keeps them in registers, so
+  the channel is read from memory once. One block reduction round: four sums of the
+  shifted values (`sum(d)`, `sum(d^2)`, `sum(dy)`, `sum(dy * d)`, `d = x - s`) with
+  `recompute_stats`, or the two backward sums with saved statistics (then it takes
+  the saved-statistics ABI). Admitted at run time when `H*W % vec == 0` and
+  `N*H*W <= k * block_size * vec` (`bwd_cached_admits`); `vec = 1` is allowed.
+
+- **Flat inference.** A pure elementwise stream over the whole tensor (grid sized
+  from the element count), `unroll` vectors per thread. `aligned=True` needs
+  `H*W % vec == 0`; `aligned=False` is for `H*W % vec != 0` rows. `f32` uses
+  vectors 1 / 2 / 4 (16-byte accesses). Never trains.
+- **Dynamic split.** Reduce kernel: one CTA per `(channel, split)`, `Workspace`
+  receives one `(mean, M2, count)` per split. Apply kernel: merges the splits of its
+  channel, updates the running statistics, writes `Y`. The split geometry
+  (`NChunk`, `HwChunk`, `SplitN`, `SplitHw`) is a runtime plan from
+  `batchnorm2d_split_plan` (spatial chunk a multiple of `block_size * vec`, at
+  least two and at most `block_size` splits); the grid is `(C, SplitN, SplitHw)` and
+  the workspace is `batchnorm2d_split_dyn_workspace_floats`. The backward pair
+  shares the geometry; its workspace holds the two sums per split.
+- **NHWC.** Memory order `(N, H, W, C)`; a CTA owns a channel tile and a range of
+  rows. Infer is one streaming kernel; train / backward are a reduce + apply pair
+  around an `f32` workspace of `2 * C * splits`; a fused single launch (one CTA per
+  channel tile owns every row) serves tensors with at least four tiles or at most
+  4096 rows. `f16`, `bf16` and `f32` `X` (`f32` vectors 1 / 2 / 4, 16-bit 1 / 2 / 4 / 8).
+  Runtime admission: `C % vec == 0` and the channel tile no more than twice `C`.
+  An odd or small `C` (1, 3, 5, 17, ...) is served by the `vec = 1` geometries, whose
+  channel tile is `tx` channels wide (`tx = 1` serves `C = 1`); tiny `N * H * W` by
+  the fused plans. When few channel tiles cannot reach the split CTA floor (e.g. `C = 3`
+  with a large `N * H * W`) the plan list falls back to the finest split.
+- **Tiny tensors.** A training forward with `N * spatial == 1` (one sample per
+  channel, no batch variance) is refused at the dispatch entry points
+  (`batchnorm_request_errors`, `bn_train_rows_error`), as the hipDNN / MIOpen contract
+  requires `N * spatial > 1` there; the kernels and candidates themselves accept it.
+  Inference and backward (with or without saved statistics) have no such limit; the
+  Bessel factor of the running variance is `M / max(M - 1, 1)`. Candidates that
+  cannot hold the shape (split plans needing at least two row splits and enough
+  CTAs, read-once residency, `waves > n` for multi-channel-per-wave) are not
+  admitted, and the one-block dynamic, NHWC fused or multi-channel kinds serve it.
+- **Multi-channel-per-wave.** Small tensors: a wave covers `cpw` channels, the whole
+  channel group is held in registers, one launch. Geometry (`waves`, `npw` samples
+  per wave, `slots`, `vec`) is part of the candidate, and a candidate admits only the
+  shapes it was sized for (`mcw_admits`). The default candidate set is a fixed
+  greedy cover per `(dtype, mode)`; the full space stays reachable for sweeps.
+- **Read-once.** A persistent grid: every channel's data is read from memory once and
+  held in registers, partial sums are exchanged through a global barrier built from
+  `global_atomic_add` (with a sync `scope`) and `global_flag_wait_ge_bounded`. The
+  grid is a whole number of channel groups that must all be co-resident, so the plan
+  takes the device's co-resident CTA capacity (`max_resident`) and a launch with a
+  larger grid is refused. Every wait is bounded; a barrier that gives up increments
+  `Err[0]` instead of hanging. Barrier words are `batchnorm2d_ro_sync_ints(C)` int32
+  and are zeroed once, or the `Epoch` argument grows per launch.
+
+Dispatch. The auto-selected default stays the single-kernel NCHW forward; every
+other kind is an opt-in candidate set, never auto-selected, enumerated per row by its
+runtime admission:
+
+- dynamic single-kernel and flat inference: any shape whose channel / sample counts
+  divide `channels_per_block` / `n_groups` (flat: the alignment rules above);
+- split: a plan whose CTA count `C * splits` lies in `[256, 16384]`;
+- backward (request flag `backward=True`): single-launch candidates by the same
+  divisibility rules, split pairs by plan;
+- NHWC: per mode, a fixed set of tile geometries (16-bit, `vec = 1`, f32-only infer
+  and fused) crossed with the runtime plans;
+- multi-channel-per-wave: the shipped candidates that admit the shape;
+- read-once (NCHW / NCDHW, `f16`, `bf16` and `f32`): only where the x tensor is at least
+  8,000,000 bytes and the per-channel split satisfies `2 <= SplitN * SplitHw <= 16`
+  (`BatchNormRoCandidate.plans(rule=True)`); `rule=False` gives the full sweep space.
+
+NCDHW tensors are handled as NCHW with the depth folded into the height.
+
+Verification: byte identity and parity in both engines
+(`platform/tests/instances/parity/batchnorm2d_*_emit.py` / `.c`), host tests of the
+specs, plans and candidate sets
+(`platform/tests/dispatch/dispatch_tests/batchnorm/test_batchnorm_coverage.py`), and
+GPU numeric tests of every kernel kind against an fp64 numpy reference, no torch
+(`platform/tests/numeric/test_batchnorm_numeric.py`; reference in
+`rocke.numeric.batchnorm_reference`).
 
 ## Transpose2D
 

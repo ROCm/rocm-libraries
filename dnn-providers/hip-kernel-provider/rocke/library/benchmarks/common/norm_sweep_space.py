@@ -27,6 +27,14 @@ from typing import Sequence, Tuple
 
 from rocke.dispatch.families.batchnorm import (
     BatchNormRequest,
+    dynamic_batchnorm_bwd_cached_candidates,
+    dynamic_batchnorm_bwd_ragged_candidates,
+    dynamic_batchnorm_bwd_candidates,
+    dynamic_batchnorm_bwd_recompute_candidates,
+    dynamic_batchnorm_bwd_split_candidates,
+    dynamic_batchnorm_candidates,
+    dynamic_batchnorm_train_cached_candidates,
+    dynamic_batchnorm_split_candidates,
     registered_batchnorm_combos,
 )
 from rocke.dispatch.families.norm import (
@@ -51,11 +59,28 @@ def norm_combos(
 
 
 def batchnorm_combos(
-    *, n: int, c: int, h: int, w: int, dtype: str, arch: str, training: bool
+    *,
+    n: int,
+    c: int,
+    h: int,
+    w: int,
+    dtype: str,
+    arch: str,
+    training: bool,
+    stat_form: str = "var_eps",
+    out_dtype: str = "",
 ) -> Sequence[Combo]:
     """Every static ``(candidate, spec)`` pair the batchnorm2d family admits for this shape."""
     req = BatchNormRequest(
-        n=n, c=c, h=h, w=w, arch=arch, training=training, dtype=dtype
+        n=n,
+        c=c,
+        h=h,
+        w=w,
+        arch=arch,
+        training=training,
+        dtype=dtype,
+        stat_form=stat_form,
+        out_dtype=out_dtype,
     )
     return _split(registered_batchnorm_combos(req), dynamic=False)
 
@@ -70,11 +95,182 @@ def norm_dynamic_combos(
 
 
 def batchnorm_dynamic_combos(
-    *, n: int, c: int, h: int, w: int, dtype: str, arch: str, training: bool
+    *,
+    n: int,
+    c: int,
+    h: int,
+    w: int,
+    dtype: str,
+    arch: str,
+    training: bool,
+    stat_form: str = "var_eps",
+    out_dtype: str = "",
 ) -> Sequence[Combo]:
-    """Every dynamic (AOT-generic, ``opt_in``) ``(candidate, spec)`` pair
-    admitting this shape -- the counterpart of :func:`batchnorm_combos`."""
+    """Every dynamic (AOT-generic) ``(candidate, spec)`` pair admitting this
+    shape -- the counterpart of :func:`batchnorm_combos`: the registry's
+    dynamic candidates and the flat inference ones
+    (``dynamic_batchnorm_candidates``), plus, for training, every
+    register-cached geometry.
+    """
     req = BatchNormRequest(
-        n=n, c=c, h=h, w=w, arch=arch, training=training, dtype=dtype
+        n=n,
+        c=c,
+        h=h,
+        w=w,
+        arch=arch,
+        training=training,
+        dtype=dtype,
+        stat_form=stat_form,
+        out_dtype=out_dtype,
     )
-    return _split(registered_batchnorm_combos(req), dynamic=True)
+    out = []
+    for candidate in (
+        *dynamic_batchnorm_candidates(),
+        *(
+            dynamic_batchnorm_train_cached_candidates(all_geometries=True)
+            if training
+            else ()
+        ),
+    ):
+        ok, _why = candidate.admits(req)
+        if ok:
+            out.append((candidate, candidate.select_spec(req)))
+    return out
+
+
+def batchnorm_split_combos(
+    *, n: int, c: int, h: int, w: int, dtype: str, arch: str, out_dtype: str = ""
+) -> Sequence[Tuple[object, object]]:
+    """Every ``(split candidate, split plan)`` pair admitting this training
+    shape (dynamic cross-CTA split reduction; two launches per pair)."""
+    req = BatchNormRequest(
+        n=n, c=c, h=h, w=w, arch=arch, training=True, dtype=dtype, out_dtype=out_dtype
+    )
+    out = []
+    for candidate in dynamic_batchnorm_split_candidates():
+        for plan in candidate.plans(req):
+            out.append((candidate, plan))
+    return out
+
+
+def batchnorm_bwd_dynamic_combos(
+    *, n: int, c: int, h: int, w: int, dtype: str, arch: str, out_dtype: str = ""
+) -> Sequence[Combo]:
+    """Every single-launch dynamic backward ``(candidate, spec)`` pair admitting this shape."""
+    req = BatchNormRequest(
+        n=n,
+        c=c,
+        h=h,
+        w=w,
+        arch=arch,
+        dtype=dtype,
+        backward=True,
+        out_dtype=out_dtype,
+    )
+    out = []
+    for candidate in (
+        *dynamic_batchnorm_bwd_candidates(),
+        *dynamic_batchnorm_bwd_cached_candidates(False),
+        *dynamic_batchnorm_bwd_ragged_candidates(False, all_geometries=True),
+    ):
+        ok, _why = candidate.admits(req)
+        if ok:
+            out.append((candidate, candidate.select_spec(req)))
+    return out
+
+
+def batchnorm_bwd_recompute_combos(
+    *, n: int, c: int, h: int, w: int, dtype: str, arch: str, out_dtype: str = ""
+) -> Sequence[Combo]:
+    """Every fused (statistics + backward in one launch) no-saved ``(candidate, spec)`` pair."""
+    req = BatchNormRequest(
+        n=n,
+        c=c,
+        h=h,
+        w=w,
+        arch=arch,
+        dtype=dtype,
+        backward=True,
+        saved=False,
+        out_dtype=out_dtype,
+    )
+    out = []
+    for candidate in (
+        *dynamic_batchnorm_bwd_recompute_candidates(),
+        *dynamic_batchnorm_bwd_cached_candidates(True),
+        *dynamic_batchnorm_bwd_ragged_candidates(True, all_geometries=True),
+    ):
+        ok, _why = candidate.admits(req)
+        if ok:
+            out.append((candidate, candidate.select_spec(req)))
+    return out
+
+
+def batchnorm_bwd_split_combos(
+    *, n: int, c: int, h: int, w: int, dtype: str, arch: str, out_dtype: str = ""
+) -> Sequence[Tuple[object, object]]:
+    """Every ``(split backward candidate, split plan)`` pair admitting this shape."""
+    req = BatchNormRequest(
+        n=n,
+        c=c,
+        h=h,
+        w=w,
+        arch=arch,
+        dtype=dtype,
+        backward=True,
+        out_dtype=out_dtype,
+    )
+    out = []
+    for candidate in dynamic_batchnorm_bwd_split_candidates():
+        for plan in candidate.plans(req):
+            out.append((candidate, plan))
+    return out
+
+
+def batchnorm_nhwc_combos(
+    *,
+    n: int,
+    c: int,
+    h: int,
+    w: int,
+    dtype: str,
+    arch: str,
+    mode: str,
+    out_dtype: str = "",
+) -> Sequence[Tuple[object, object]]:
+    """Every NHWC ``(candidate, launch plan)`` pair admitting this shape.
+
+    ``mode`` is ``"infer"``, ``"train"`` or ``"bwd"``; each pair is one
+    launch (infer, fused) or one two-launch sequence (split)."""
+    from rocke.dispatch.families.batchnorm import dynamic_batchnorm_nhwc_candidates
+
+    out = []
+    for candidate in dynamic_batchnorm_nhwc_candidates(mode):
+        for plan in candidate.plans(n, c, h, w, dtype, arch, out_dtype=out_dtype):
+            out.append((candidate, plan))
+    return out
+
+
+def batchnorm_mcw_combos(
+    *,
+    n: int,
+    c: int,
+    h: int,
+    w: int,
+    dtype: str,
+    arch: str,
+    mode: str,
+    full: bool = False,
+    out_dtype: str = "",
+) -> Sequence[object]:
+    """Multi-channel-per-wave candidates of ``mode`` ("train" / "bwd") admitting this shape.
+
+    The shipped set by default; ``full=True`` gives the whole sweep space."""
+    from rocke.dispatch.families.batchnorm import dynamic_batchnorm_mcw_candidates
+
+    return [
+        cand
+        for cand in dynamic_batchnorm_mcw_candidates(mode)
+        if (full or cand.shipped(dtype))
+        and cand.admits(n, c, h, w, dtype, arch, out_dtype)
+    ]

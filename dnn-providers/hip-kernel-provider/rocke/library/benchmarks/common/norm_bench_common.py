@@ -58,7 +58,7 @@ from rocke.runtime import time_launches, time_launches_staged
 # gate flags normal bf16 rounding as a false failure (observed: a bf16
 # layernorm2d case at max_abs=0.0078125, exactly 1 bf16 ULP, failing a flat
 # 5e-3 gate).
-VALIDATE_TOL = {"fp16": 5e-3, "bf16": 4e-2}
+VALIDATE_TOL = {"fp16": 5e-3, "bf16": 4e-2, "fp32": 1e-4}
 
 
 def uniform_device_array(rng, shape, dtype: str, lo: float, hi: float):
@@ -207,6 +207,12 @@ def miopen_argv(case: Any) -> List[str]:
     dtype_token = "fp16" if case.dtype == "fp16" else "bfp16"
     dims = case.dims_dict
     if case.family == "bnorm":
+        # MIOpenDriver spells the fp32 driver plainly ``bnorm`` (no dtype suffix).
+        from benchmarks.common.parse_norm_miopen import BNORM_DTYPES
+
+        dtype_token = {v: k[len("bnorm") :] for k, v in BNORM_DTYPES.items()}[
+            case.dtype
+        ]
         forw = "2" if case.mode == "inference" else "1"
         save = "1" if case.mode == "training" else "0"
         return [

@@ -178,8 +178,13 @@ extern "C" {
  *     leaves the new fields unset.
  * 24: rocke_layernorm2d_spec_t gained wave_size and dynamic at its end (after
  *     save_mean_invstd, before name), which changes its size and the offset
- *     of name. */
-#define ROCKE_ABI_VERSION 24
+ *     of name.
+ * 25: rocke_batchnorm2d_spec_t lost save_mean_invstd (the saved statistics
+ *     are optional kernel arguments, written when non-null) and gained
+ *     out_dtype after dtype and reg_chunks / ragged at its end (after name);
+ *     rocke_batchnorm2d_split_spec_t gained out_dtype. Both change their size
+ *     and field offsets. */
+#define ROCKE_ABI_VERSION 25
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.
  * 2: list-tagged ("l") kernel attrs such as cluster_dims; level-1 engines drop them.

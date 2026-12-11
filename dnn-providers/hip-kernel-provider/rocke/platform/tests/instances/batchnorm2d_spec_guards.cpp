@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: MIT
 /*
  * Host-only spec-validation test for batchnorm2d: every refusal of
- * rocke_batchnorm2d_is_valid_spec and rocke_batchnorm2d_is_valid_split_spec,
- * with its reason string. The byte-identity gate only compares specs both
+ * rocke_batchnorm2d_is_valid_spec, rocke_batchnorm2d_is_valid_split_spec and
+ * rocke_batchnorm2d_is_valid_bwd_spec, with its reason string, and the
+ * runtime-shape admission of the register-cached kernels. The byte-identity gate only compares specs both
  * engines accept, so it cannot see an accept/reject or reason-text drift.
  *
  * It also checks the grid helpers refuse a channel count the kernel would not
@@ -12,10 +13,12 @@
  * rather than reading and freeing an uninitialised builder, when the kernel
  * name does not fit the builder's name buffer.
  *
- * The cases mirror SPEC_REFUSALS / SPLIT_SPEC_REFUSALS in
+ * The cases mirror SPEC_REFUSALS / SPLIT_SPEC_REFUSALS / BWD_SPEC_REFUSALS /
+ * CACHED_ADMITS in
  * tests/dispatch/dispatch_tests/batchnorm/test_batchnorm.py case for case:
  * each reason below is the one batchnorm2d.is_valid_spec /
- * is_valid_split_spec returns for the same spec. The Python-only field-type
+ * is_valid_split_spec / is_valid_bwd_spec / train_cached_admits /
+ * bwd_cached_admits returns for the same spec. The Python-only field-type
  * refusals have no twin here: the C struct's fields are typed.
  */
 #include <stdio.h>
@@ -26,6 +29,7 @@
 #include <vector>
 
 #include "rocke/instance_batchnorm2d.h"
+#include "rocke/instance_batchnorm2d_bwd.h"
 #include "rocke/instance_layernorm2d.h"
 
 namespace
@@ -145,14 +149,14 @@ int main()
          },
          "",
          false},
-        {"save stats in inference",
+        {"f32 x with an f16 out stream",
          "gfx950",
          [](S& s) {
-             s.training = false;
-             s.save_mean_invstd = true;
+             s.dtype = "f32";
+             s.out_dtype = "f16";
          },
-         "save_mean_invstd requires training=True (inference has no batch mean/var to save)",
-         false},
+         "only the f32 upcast of an f16 / bf16 tensor is",
+         true},
         {"cpb 0",
          "gfx950",
          [](S& s) { s.channels_per_block = 0; },
@@ -220,8 +224,262 @@ int main()
          "block_size 32 not in",
          true},
         {"unknown arch", "gfx000", [](S&) {}, "unknown gfx target 'gfx000'", true},
+        /* register-cached training forward (reg_chunks) and its ragged form */
+        {"cached",
+         "gfx950",
+         [](S& s) {
+             s.reg_chunks = 2;
+             s.dynamic = true;
+         },
+         "",
+         false},
+        {"cached ragged",
+         "gfx950",
+         [](S& s) {
+             s.reg_chunks = 2;
+             s.dynamic = true;
+             s.ragged = true;
+         },
+         "",
+         false},
+        {"cached vec 1",
+         "gfx950",
+         [](S& s) {
+             s.reg_chunks = 2;
+             s.dynamic = true;
+             s.vec = 1;
+         },
+         "",
+         false},
+        {"vec 1 uncached", "gfx950", [](S& s) { s.vec = 1; }, "vec 1 not in", true},
+        {"cached f32 vec 8",
+         "gfx950",
+         [](S& s) {
+             s.reg_chunks = 2;
+             s.dynamic = true;
+             s.dtype = "f32";
+             s.vec = 8;
+         },
+         "vec 8 not in",
+         true},
+        {"cached depth",
+         "gfx950",
+         [](S& s) {
+             s.reg_chunks = 5;
+             s.dynamic = true;
+         },
+         "reg_chunks must be one of 1/2/3/4/6/8/12/16",
+         false},
+        {"cached static",
+         "gfx950",
+         [](S& s) { s.reg_chunks = 2; },
+         "register-cached forward is the dynamic training kind",
+         false},
+        {"cached inference",
+         "gfx950",
+         [](S& s) {
+             s.reg_chunks = 2;
+             s.dynamic = true;
+             s.training = false;
+         },
+         "register-cached forward is the dynamic training kind",
+         false},
+        {"cached cpb",
+         "gfx950",
+         [](S& s) {
+             s.reg_chunks = 2;
+             s.dynamic = true;
+             s.channels_per_block = 2;
+         },
+         "register-cached forward is one channel per CTA, one group",
+         false},
+        {"cached ng",
+         "gfx950",
+         [](S& s) {
+             s.reg_chunks = 2;
+             s.dynamic = true;
+             s.n_groups = 2;
+         },
+         "register-cached forward is one channel per CTA, one group",
+         false},
+        {"cached partial wave",
+         "gfx950",
+         [](S& s) {
+             s.reg_chunks = 2;
+             s.dynamic = true;
+             s.block_size = 96;
+         },
+         "block_size must be a wave multiple",
+         false},
+        {"cached wave 0",
+         "gfx950",
+         [](S& s) {
+             s.reg_chunks = 2;
+             s.dynamic = true;
+             s.wave_size = 0;
+         },
+         "wave_size 0 must be a positive power of two",
+         false},
+        {"ragged uncached",
+         "gfx950",
+         [](S& s) { s.ragged = true; },
+         "ragged applies to the register-cached forward only",
+         false},
     };
     run("spec", base, spec_cases, rocke_batchnorm2d_is_valid_spec);
+
+    using B = rocke_batchnorm2d_bwd_spec_t;
+    B bbase = rocke_batchnorm2d_bwd_spec_default();
+    bbase.block_size = 256;
+    bbase.vec = 4;
+
+    const std::vector<Case<B>> bwd_cases = {
+        {"accepted", "gfx950", [](B&) {}, "", false},
+        {"cached", "gfx950", [](B& s) { s.reg_chunks = 2; }, "", false},
+        {"cached ragged",
+         "gfx950",
+         [](B& s) {
+             s.reg_chunks = 2;
+             s.ragged = true;
+         },
+         "",
+         false},
+        {"cached vec 1",
+         "gfx950",
+         [](B& s) {
+             s.reg_chunks = 2;
+             s.vec = 1;
+         },
+         "",
+         false},
+        {"cached f32 vec 8",
+         "gfx950",
+         [](B& s) {
+             s.reg_chunks = 2;
+             s.dtype = "f32";
+             s.vec = 8;
+         },
+         "vec 8 not in",
+         true},
+        {"cached depth",
+         "gfx950",
+         [](B& s) { s.reg_chunks = 5; },
+         "reg_chunks must be one of 1/2/3/4/6/8/12/16",
+         false},
+        {"cached cpb",
+         "gfx950",
+         [](B& s) {
+             s.reg_chunks = 2;
+             s.channels_per_block = 2;
+         },
+         "register-cached backward is one channel per CTA, one group",
+         false},
+        {"cached ng",
+         "gfx950",
+         [](B& s) {
+             s.reg_chunks = 2;
+             s.n_groups = 2;
+         },
+         "register-cached backward is one channel per CTA, one group",
+         false},
+        {"cached partial wave",
+         "gfx950",
+         [](B& s) {
+             s.reg_chunks = 2;
+             s.block_size = 96;
+         },
+         "block_size must be a wave multiple",
+         false},
+        {"wave 0",
+         "gfx950",
+         [](B& s) { s.wave_size = 0; },
+         "wave_size must be a positive power of two",
+         false},
+        {"ragged uncached",
+         "gfx950",
+         [](B& s) { s.ragged = true; },
+         "ragged applies to the register-cached backward only",
+         false},
+    };
+    run("bwd", bbase, bwd_cases, rocke_batchnorm2d_is_valid_bwd_spec);
+
+    /* Runtime-shape admission of the register-cached kernels (CACHED_ADMITS in
+     * test_batchnorm.py): the base caches reg_chunks * block_size = 128
+     * chunks of vec = 2 elements. */
+    {
+        struct Admit
+        {
+            const char* label;
+            bool ragged;
+            int vec, reg_chunks, block_size;
+            long long n, c, h, w;
+            const char* reason;
+        };
+        const Admit admits[] = {
+            {"fits", false, 2, 2, 64, 2, 8, 8, 8, ""},
+            {"fits exactly", false, 2, 2, 64, 4, 8, 8, 8, ""},
+            {"over the cache",
+             false,
+             2,
+             2,
+             64,
+             5,
+             8,
+             8,
+             8,
+             "channel does not fit the register cache"},
+            {"hw not a vec multiple", false, 2, 2, 64, 1, 8, 7, 7, "H*W not a multiple of vec"},
+            {"ragged", true, 2, 2, 64, 1, 8, 7, 7, ""},
+            {"ragged over the cache",
+             true,
+             2,
+             2,
+             64,
+             6,
+             8,
+             7,
+             7,
+             "channel does not fit the register cache"},
+            {"ragged vec 1", true, 1, 2, 64, 1, 8, 7, 7, "ragged needs vec > 1"},
+            {"ragged hw below vec", true, 2, 2, 64, 4, 8, 1, 1, "H*W below vec"},
+            {"i32 range", false, 8, 16, 1024, 1, 30000, 300, 300, "element count out of i32 range"},
+        };
+        for(const Admit& a : admits)
+        {
+            S f = rocke_batchnorm2d_spec_default();
+            f.n = f.c = f.h = f.w = 1;
+            f.dynamic = true;
+            f.ragged = a.ragged;
+            f.vec = a.vec;
+            f.reg_chunks = a.reg_chunks;
+            f.block_size = a.block_size;
+            B g = rocke_batchnorm2d_bwd_spec_default();
+            g.ragged = a.ragged;
+            g.vec = a.vec;
+            g.reg_chunks = a.reg_chunks;
+            g.block_size = a.block_size;
+            char why_f[256] = "unset", why_b[256] = "unset";
+            bool ok_f = rocke_batchnorm2d_train_cached_admits(
+                &f, a.n, a.c, a.h, a.w, why_f, sizeof why_f);
+            bool ok_b
+                = rocke_batchnorm2d_bwd_cached_admits(&g, a.n, a.c, a.h, a.w, why_b, sizeof why_b);
+            bool want_ok = a.reason[0] == '\0';
+            if(ok_f != want_ok || strcmp(why_f, a.reason) != 0 || ok_b != want_ok
+               || strcmp(why_b, a.reason) != 0)
+            {
+                fprintf(stderr,
+                        "FAIL admits/%s: fwd %d '%s', bwd %d '%s' (want %d '%s')\n",
+                        a.label,
+                        ok_f,
+                        why_f,
+                        ok_b,
+                        why_b,
+                        want_ok,
+                        a.reason);
+                ++g_failures;
+            }
+        }
+    }
 
     using T = rocke_batchnorm2d_split_spec_t;
     T sbase = rocke_batchnorm2d_split_spec_default();

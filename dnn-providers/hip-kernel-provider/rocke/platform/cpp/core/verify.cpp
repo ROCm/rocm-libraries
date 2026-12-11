@@ -317,6 +317,7 @@ static const char* const* required_attrs(rocke_opcode_t o, int* n)
         return asm_keys;
     case ROCKE_OP_MEMREF_FENCE:
     case ROCKE_OP_MEMREF_GLOBAL_FLAG_STORE:
+    case ROCKE_OP_MEMREF_GLOBAL_FLAG_WAIT_GE_BOUNDED:
         *n = 2;
         return scope_order_keys;
     case ROCKE_OP_MEMREF_GLOBAL_FLAG_WAIT_EQ:
@@ -337,6 +338,7 @@ static void check_op(verifier_t* v, const rocke_op_t* op);
 static const char* const k_fence_scopes[] = {"workgroup", "agent", "system", NULL};
 static const char* const k_fence_orderings[] = {"acquire", "release", "acq_rel", "seq_cst", NULL};
 static const char* const k_flag_store_orderings[] = {"monotonic", "release", "seq_cst", NULL};
+static const char* const k_flag_load_orderings[] = {"monotonic", "acquire", "seq_cst", NULL};
 
 static bool in_set(const char* s, const char* const* set)
 {
@@ -649,6 +651,35 @@ static void check_contract(verifier_t* v, const rocke_op_t* op)
         }
         check_sync_attrs(
             v, op, o == ROCKE_OP_MEMREF_GLOBAL_FLAG_STORE ? k_flag_store_orderings : NULL);
+    }
+    else if(o == ROCKE_OP_MEMREF_GLOBAL_FLAG_WAIT_GE_BOUNDED)
+    {
+        if(op->num_operands != 4 || op->num_results != 1)
+        {
+            v_errf(v,
+                   op,
+                   "%s: expected 4 operands / 1 result, got %d / %d",
+                   name,
+                   op->num_operands,
+                   op->num_results);
+            return;
+        }
+        const rocke_type_t* pt = op->operands[0]->type;
+        if(!pt || pt->kind != ROCKE_TYPE_PTR || !pt->space || strcmp(pt->space, "global")
+           || strcmp(tn(pt->pointee), "i32"))
+        {
+            v_errf(v, op, "%s: expected a global i32 pointer, got %s", name, tn(pt));
+        }
+        const char* what[] = {"index", "expect", "max_polls"};
+        for(int i = 0; i < 3; ++i)
+        {
+            const rocke_type_t* t = op->operands[i + 1]->type;
+            if(strcmp(tn(t), "i32"))
+            {
+                v_errf(v, op, "%s: %s must be i32, got %s", name, what[i], tn(t));
+            }
+        }
+        check_sync_attrs(v, op, k_flag_load_orderings);
     }
     else if(o == ROCKE_OP_TILE_SMEM_STORE_VN)
     {

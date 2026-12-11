@@ -71,9 +71,9 @@ std::string run(int block_size, int wave_size)
     return err;
 }
 
-/* The older wave-prologue reduction shares the warp XOR butterfly; return its
- * sticky error for one wave_size ("" on success). */
-std::string run_block_lds(int wave_size)
+/* The older wave-prologue reduction refuses the same geometries; return its
+ * sticky error for one (block_size, wave_size) ("" on success). */
+std::string run_block_lds(int block_size, int wave_size)
 {
     rocke_ir_builder_t b = {};
     std::string err;
@@ -82,14 +82,14 @@ std::string run_block_lds(int wave_size)
         return "builder init failed";
     }
     rocke_value_t* res = ckc::guard_builder(&b, [&]() -> rocke_value_t* {
-        int shape[1] = {256};
+        int shape[1] = {block_size > 0 ? block_size : 1};
         rocke_tensor_view_t lds;
         rocke_make_lds_view(&b, &lds, rocke_f32(), shape, 1, "lds", NULL);
         return rocke_block_lds_reduce_with_wave_prologue(&b,
                                                          rocke_b_const_f32(&b, 1.0),
                                                          lds.base,
                                                          rocke_b_thread_id_x(&b),
-                                                         256,
+                                                         block_size,
                                                          ROCKE_REDUCE_SUM,
                                                          wave_size);
     });
@@ -120,15 +120,29 @@ int main()
     expect_refused(32, 64, "block_size 32 is smaller than wave_size 64");
     expect_refused(96, 64, "block_size 96 is not a multiple of wave_size 64");
 
-    for(int wave : {0, -32})
     {
-        std::string got = run_block_lds(wave);
-        std::string want = "wave_size " + std::to_string(wave) + " must be positive";
-        expect(got.find(want) != std::string::npos,
-               "block_lds wave " + std::to_string(wave) + ": error '" + got + "' lacks '" + want
-                   + "'");
+        struct Case
+        {
+            int block, wave;
+            const char* want;
+        };
+        const Case bad[] = {
+            {256, 0, "wave_size 0 must be positive"},
+            {256, -32, "wave_size -32 must be positive"},
+            {192, 48, "wave_size 48 is not a power of two"},
+            {32, 64, "block_size 32 is smaller than wave_size 64"},
+            {96, 64, "block_size 96 is not a multiple of wave_size 64"},
+        };
+        for(const auto& c : bad)
+        {
+            std::string got = run_block_lds(c.block, c.wave);
+            expect(got.find(c.want) != std::string::npos,
+                   "block_lds block " + std::to_string(c.block) + " wave " + std::to_string(c.wave)
+                       + ": error '" + got + "' lacks '" + c.want + "'");
+        }
     }
-    expect(run_block_lds(64).empty(), "block_lds wave 64 refused");
+    expect(run_block_lds(256, 64).empty(), "block_lds 256/64 refused");
+    expect(run_block_lds(96, 32).empty(), "block_lds 96/32 refused");
 
     const int ok_cases[][2] = {{64, 64}, {256, 64}, {32, 32}, {96, 32}};
     for(const auto& c : ok_cases)

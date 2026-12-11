@@ -389,6 +389,10 @@ def block_lds_reduce_with_wave_prologue(
     type (f32 or f64); reuse the kernel's existing ``block_size``-element
     LDS allocation so the kernel's LDS footprint doesn't change.
 
+    Raises ``ValueError`` unless ``wave_size`` is a positive power of two and
+    ``block_size`` a whole number (at least one) of waves; the same refusals,
+    with the same texts, as :func:`welford_block_reduce_stable_wave_prologue`.
+
     Promoted from ``instances/reduce.py::_block_tile_reduce`` (P20).
     """
     if val.type.name not in ("f32", "f64"):
@@ -396,6 +400,8 @@ def block_lds_reduce_with_wave_prologue(
             "block_lds_reduce_with_wave_prologue expects f32 or f64 input, "
             f"got {val.type.name}"
         )
+
+    _check_wave_prologue_geometry(block_size, wave_size)
 
     warp_partial = _warp_xor_reduce(b, val, combine=combine, wave_size=wave_size)
 

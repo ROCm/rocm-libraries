@@ -238,6 +238,43 @@ rocke_value_t* rocke_butterfly_allreduce(
     return value;
 }
 
+/* Python reduction.py::_check_wave_prologue_geometry: refuse a (block_size,
+ * wave_size) the wave prologue cannot reduce, with the same texts. Returns 1
+ * when the geometry is fine, 0 after setting the builder error. */
+static int
+    rocke_red_check_wave_prologue_geometry(rocke_ir_builder_t* b, int block_size, int wave_size)
+{
+    if(wave_size <= 0)
+    {
+        rocke_red_set_err(b, ROCKE_ERR_VALUE, "wave_size %d must be positive", wave_size);
+        return 0;
+    }
+    if(wave_size & (wave_size - 1))
+    {
+        rocke_red_set_err(b, ROCKE_ERR_VALUE, "wave_size %d is not a power of two", wave_size);
+        return 0;
+    }
+    if(block_size < wave_size)
+    {
+        rocke_red_set_err(b,
+                          ROCKE_ERR_VALUE,
+                          "block_size %d is smaller than wave_size %d",
+                          block_size,
+                          wave_size);
+        return 0;
+    }
+    if(block_size % wave_size != 0)
+    {
+        rocke_red_set_err(b,
+                          ROCKE_ERR_VALUE,
+                          "block_size %d is not a multiple of wave_size %d",
+                          block_size,
+                          wave_size);
+        return 0;
+    }
+    return 1;
+}
+
 /* _warp_xor_reduce(b, val, combine, wave_size): wave-internal XOR butterfly
  * reduce -- no LDS round-trip. Mirrors reduction.py::_warp_xor_reduce. */
 static rocke_value_t* rocke_red_warp_xor_reduce(rocke_ir_builder_t* b,
@@ -263,6 +300,14 @@ static rocke_value_t* rocke_red_warp_xor_reduce(rocke_ir_builder_t* b,
                                      rocke_red_combine_cb,
                                      (void*)(intptr_t)combine,
                                      rocke_red_bit_length(wave_size) - 1);
+}
+
+rocke_value_t* rocke_warp_xor_reduce(rocke_ir_builder_t* b,
+                                     rocke_value_t* val,
+                                     rocke_reduce_combine_t combine,
+                                     int wave_size)
+{
+    return rocke_red_warp_xor_reduce(b, val, combine, wave_size);
 }
 
 /* --------------------------------------------------------- block_lds_reduce */
@@ -454,6 +499,9 @@ rocke_value_t* rocke_block_lds_reduce_with_wave_prologue(rocke_ir_builder_t* b,
             "block_lds_reduce_with_wave_prologue expects f32 or f64 input, got %s",
             (val && val->type) ? val->type->name : "<null>");
     }
+
+    if(!rocke_red_check_wave_prologue_geometry(b, block_size, wave_size))
+        return NULL;
 
     warp_partial = rocke_red_warp_xor_reduce(b, val, combine, wave_size);
 
@@ -754,34 +802,8 @@ int rocke_welford_block_reduce_stable_wave_prologue(rocke_ir_builder_t* b,
      * power-of-two test (0 & -1 == 0) and then divides by zero below; a
      * block_size that is not a whole number (at least one) of waves gives a
      * num_warps that drops the partial wave's lanes or is 0. */
-    if(wave_size <= 0)
-    {
-        rocke_red_set_err(b, ROCKE_ERR_VALUE, "wave_size %d must be positive", wave_size);
+    if(!rocke_red_check_wave_prologue_geometry(b, block_size, wave_size))
         return 0;
-    }
-    if(wave_size & (wave_size - 1))
-    {
-        rocke_red_set_err(b, ROCKE_ERR_VALUE, "wave_size %d is not a power of two", wave_size);
-        return 0;
-    }
-    if(block_size < wave_size)
-    {
-        rocke_red_set_err(b,
-                          ROCKE_ERR_VALUE,
-                          "block_size %d is smaller than wave_size %d",
-                          block_size,
-                          wave_size);
-        return 0;
-    }
-    if(block_size % wave_size != 0)
-    {
-        rocke_red_set_err(b,
-                          ROCKE_ERR_VALUE,
-                          "block_size %d is not a multiple of wave_size %d",
-                          block_size,
-                          wave_size);
-        return 0;
-    }
 
     mean_w = mean_val;
     m2_w = m2_val;

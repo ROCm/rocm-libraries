@@ -557,6 +557,17 @@ class KernelLauncher:
     def cluster_dims(self) -> Optional[Tuple[int, int, int]]:
         return self._cluster_dims
 
+    def max_active_blocks_per_cu(
+        self, block_size: int, dynamic_smem_bytes: int = 0
+    ) -> int:
+        """Blocks of this kernel with ``block_size`` threads (and
+        ``dynamic_smem_bytes`` of dynamic LDS) one compute unit holds at once."""
+        from .hip_module import module_occupancy_max_active_blocks
+
+        return module_occupancy_max_active_blocks(
+            self._live_fn(), block_size, dynamic_smem_bytes
+        )
+
     def _live_fn(self):
         """The kernel handle, or a clear error if :meth:`unload` took it."""
         if self._fn is None:

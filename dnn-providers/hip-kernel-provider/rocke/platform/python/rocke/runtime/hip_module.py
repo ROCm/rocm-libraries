@@ -184,6 +184,13 @@ _hipDrvLaunchKernelEx = _b(
     ctypes.POINTER(ctypes.c_void_p),
     ctypes.POINTER(ctypes.c_void_p),
 )
+_hipModuleOccupancyMaxActiveBlocksPerMultiprocessor = _b(
+    "hipModuleOccupancyMaxActiveBlocksPerMultiprocessor",
+    ctypes.POINTER(ctypes.c_int),
+    _HipFunctionHandle,
+    ctypes.c_int,
+    ctypes.c_size_t,
+)
 _hipMalloc = _b("hipMalloc", ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t)
 _hipFree = _b("hipFree", ctypes.c_void_p)
 _hipHostMalloc = _b(
@@ -415,6 +422,23 @@ def get_device_num_cus(device: int = 0) -> Optional[int]:
     except (AttributeError, OSError):
         return None
     return int(v.value) if rc == 0 and v.value > 0 else None
+
+
+def module_occupancy_max_active_blocks(
+    function: _HipFunctionHandle, block_size: int, dynamic_smem_bytes: int = 0
+) -> int:
+    """Blocks of a loaded kernel ``function`` with ``block_size`` threads and
+    ``dynamic_smem_bytes`` of dynamic LDS that one compute unit holds at once
+    (``hipModuleOccupancyMaxActiveBlocksPerMultiprocessor``). Raises
+    :class:`HipError` when the runtime refuses the query."""
+    blocks = ctypes.c_int(0)
+    _check(
+        _hipModuleOccupancyMaxActiveBlocksPerMultiprocessor(
+            ctypes.byref(blocks), function, int(block_size), int(dynamic_smem_bytes)
+        ),
+        "hipModuleOccupancyMaxActiveBlocksPerMultiprocessor",
+    )
+    return int(blocks.value)
 
 
 def _device_memory_info() -> tuple[int, int] | None:

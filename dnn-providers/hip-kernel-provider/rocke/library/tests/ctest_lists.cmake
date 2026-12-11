@@ -139,6 +139,7 @@ set(_ROCKE_LIBRARY_CONV_TESTS
     "test_module_cache.py"
     "test_run_conv_shards.py"
     "test_run_norm_shards.py"
+    "test_norm_kernel_cache.py"
     "test_convolution_backward_data_aot_packaging.py"
     "test_conv_abi.py"
     "test_conv_batch_and_miopen_parse.py"
