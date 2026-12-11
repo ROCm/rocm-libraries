@@ -96,6 +96,14 @@ class FmhaFwdFp8Spec:
 _FNUZ_FP8_TARGET_FAMILIES = frozenset({"gfx9_mfma"})
 
 
+def fp8_is_fnuz(arch: str) -> bool:
+    """Whether ``arch`` decodes FP8 bytes as FNUZ (e4m3fnuz / e5m2fnuz) rather
+    than OCP. Raises ``KeyError`` for an arch ``ArchTarget`` does not know."""
+    from rocke.core.arch import ArchTarget
+
+    return ArchTarget.from_gfx(arch).target_family in _FNUZ_FP8_TARGET_FAMILIES
+
+
 def is_valid_spec(spec: FmhaFwdFp8Spec, arch: str = "gfx950") -> Tuple[bool, str]:
     """Return ``(ok, reason)`` for one FP8 FMHA fwd config on ``arch``.
 

@@ -8,8 +8,10 @@ from __future__ import annotations
 import json
 
 import pytest
+from unittest import mock
 
 from dispatch.attention_spec import load_spec
+from dispatch.attention_spec import target as target_mod
 from dispatch.attention_spec.explain import explain_bwd, supports_bwd
 
 
@@ -116,7 +118,9 @@ class TestDeclined:
         assert info["candidates"]  # still reported
 
     def test_spec_the_request_cannot_carry(self):
-        assert supports_bwd(_spec(target=None)) == (
+        with mock.patch.object(target_mod, "detected_arch", return_value=None):
+            got = supports_bwd(_spec(target=None))
+        assert got == (
             False,
             "target.arch: required to tailor without a device (give target.arch or pass arch=)",
         )

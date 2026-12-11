@@ -35,7 +35,8 @@ from typing import Any
 
 from rocke.numeric.sdpa_reference import hipdnn_left_to_window
 
-from .spec import AttentionSpec, Mask, SpecError, Target
+from .spec import AttentionSpec, Mask, SpecError
+from .target import resolve_target
 
 __all__ = [
     "bwd_band_fields",
@@ -151,29 +152,6 @@ def bwd_strides(spec: AttentionSpec) -> dict[str, tuple[int, int, int, int]]:
     return out
 
 
-def _resolve_target(
-    spec: AttentionSpec, arch: str | None, num_cus: int | None
-) -> tuple[str, int | None]:
-    """The arch (canonical) and CU count: an argument wins over ``spec.target``.
-
-    Without either, the arch is an error rather than a guess; ``num_cus`` may stay
-    ``None`` (the backward plans then apply no grid-fill heuristics).
-    """
-    target = spec.target or Target()
-    if arch is not None or num_cus is not None:
-        with_args = Target(
-            arch=arch if arch is not None else target.arch,
-            num_cus=num_cus if num_cus is not None else target.num_cus,
-        )
-        target = with_args
-    if target.arch is None:
-        raise SpecError(
-            "target.arch",
-            "required to tailor without a device (give target.arch or pass arch=)",
-        )
-    return target.arch, target.num_cus
-
-
 def _features(spec: AttentionSpec) -> dict[str, Any]:
     """The fields both backward requests share, from the spec's features."""
     bwd = spec.bwd
@@ -286,16 +264,17 @@ def tailor_bwd(
 ):
     """The :class:`AttentionBwdRequest` of ``spec``'s backward problem.
 
-    ``arch`` / ``num_cus`` override ``spec.target``; the arch must come from one
-    of them. ``expert.algorithm`` / ``expert.spec_id`` pin the candidate
-    (``"auto"`` otherwise). Raises :class:`SpecError` for a spec without a
+    ``arch`` / ``num_cus`` override ``spec.target``; without either the arch is
+    the device's (:func:`.target.resolve_target`), and ``num_cus`` stays
+    ``None`` (no grid-fill heuristics). ``expert.algorithm`` /
+    ``expert.spec_id`` pin the candidate (``"auto"`` otherwise). Raises :class:`SpecError` for a spec without a
     ``bwd`` block and for expert pins the backward request cannot carry.
     """
     from dispatch.attention_bwd.registry import ALGORITHMS, AttentionBwdRequest
 
     if spec.bwd is None:
         raise SpecError("bwd", "the spec has no backward block")
-    arch, num_cus = _resolve_target(spec, arch, num_cus)
+    arch, num_cus = resolve_target(spec, arch, num_cus)
     pins = {"algorithm": "auto", "spec_id": "auto"}
     if spec.expert is not None:
         for name in ("tuning_id", "knobs"):

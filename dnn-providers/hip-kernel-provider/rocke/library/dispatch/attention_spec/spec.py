@@ -610,7 +610,7 @@ class BwdBlock:
 @dataclass(frozen=True)
 class Target:
     """The device. Needed for GPU-less explain, CPU tests and reproducible benchmarks;
-    ``run()`` detects it when absent. ``arch`` is stored canonical, exactly as
+    tailoring detects it when absent. ``arch`` is stored canonical, exactly as
     ``dispatch.attention.common.canonical_arch`` would store it (``GFX950:sramecc+``
     → ``gfx950``, ``gfx1250-strict`` → ``gfx1250``)."""
 

@@ -12,9 +12,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from unittest import mock
 
 from dispatch.attention_bwd.registry import AttentionBwdRequest, dispatch_attention_bwd
 from dispatch.attention_spec import SpecError, Strides, load_spec
+from dispatch.attention_spec import target as target_mod
 from dispatch.attention_spec.tailor_bwd import (
     bwd_band_fields,
     bwd_strides,
@@ -398,8 +400,14 @@ class TestPaged:
 
 class TestTarget:
     def test_arch_is_required(self):
-        with pytest.raises(SpecError, match=r"^target\.arch: required"):
-            tailor_bwd(_spec(target=None))
+        with mock.patch.object(target_mod, "detected_arch", return_value=None):
+            with pytest.raises(SpecError, match=r"^target\.arch: required"):
+                tailor_bwd(_spec(target=None))
+
+    def test_device_arch_is_the_fallback(self):
+        with mock.patch.object(target_mod, "detected_arch", return_value="gfx942"):
+            req = tailor_bwd(_spec(target=None))
+        assert (req.arch, req.problem.num_cus) == ("gfx942", None)
 
     def test_arguments_override_the_spec(self):
         req = tailor_bwd(

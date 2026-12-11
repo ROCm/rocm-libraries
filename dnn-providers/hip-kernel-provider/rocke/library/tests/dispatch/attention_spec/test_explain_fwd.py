@@ -1,0 +1,229 @@
+# Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+"""``explain_fwd`` / ``supports_fwd`` and the combined ``explain`` / ``supports``."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from dispatch.attention_spec import load_spec
+from dispatch.attention_spec.explain import explain, explain_fwd, supports, supports_fwd
+
+EXAMPLES = (
+    Path(__file__).resolve().parents[3] / "dispatch" / "attention_spec" / "examples"
+)
+
+
+def _spec(**fields):
+    base = {
+        "schema_version": 1,
+        "dtype": "bf16",
+        "batch": 2,
+        "heads": {"q": 32, "kv": 8},
+        "seq_len": {"q": 1024},
+        "head_dim": 128,
+        "mask": "causal",
+        "fwd": {},
+        "target": {"arch": "gfx950", "num_cus": 256},
+    }
+    base.update(fields)
+    return load_spec({k: v for k, v in base.items() if v is not None})
+
+
+class TestSupported:
+    def test_shape(self):
+        info = explain_fwd(_spec())
+        assert set(info) == {
+            "direction",
+            "target",
+            "request",
+            "declines",
+            "candidates",
+            "supported",
+            "reason",
+            "selected",
+        }
+        assert (
+            info["direction"],
+            info["supported"],
+            info["reason"],
+            info["declines"],
+        ) == ("fwd", True, "ok", [])
+        assert info["target"] == {"arch": "gfx950", "num_cus": 256}
+        assert set(info["selected"]) == {
+            "candidate",
+            "algorithm",
+            "spec_id",
+            "path",
+            "kernel",
+            "kernel_id",
+            "explanation",
+        }
+        assert json.loads(json.dumps(info)) == info
+
+    def test_unified_path_and_launched_kernel(self):
+        sel = explain_fwd(_spec())["selected"]
+        assert (sel["candidate"], sel["path"]) == ("attention_unified_2d", "2d")
+        assert sel["kernel"].startswith("rocke_uattn2d_tiled_d128")
+        sel = explain_fwd(
+            _spec(seq_len={"q": 1, "kv": 4096}, kv_cache={"paged": True})
+        )["selected"]
+        assert (sel["candidate"], sel["path"], sel["kernel"]) == (
+            "attention_unified_3d",
+            "3d",
+            "3d",
+        )
+
+    def test_standalone_kernel_name(self):
+        sel = explain_fwd(_spec(), arch="gfx1151")["selected"]
+        assert (sel["candidate"], sel["path"]) == ("attention_rdna_wmma_prefill", "")
+        assert sel["kernel"].startswith("rocke_wmma_fmha_fwd_v2_bf16_d128")
+
+    def test_supports(self):
+        assert supports_fwd(_spec()) == (True, "ok")
+
+
+class TestDeclined:
+    def test_spec_feature_without_a_request_field(self):
+        info = explain_fwd(_spec(dropout={"p": 0.1}))
+        assert (info["supported"], info["reason"]) == (
+            False,
+            "dropout: NOT_YET_IMPLEMENTED: no forward kernel implements dropout",
+        )
+        assert "selected" not in info
+
+    def test_kernel_decline(self):
+        """The band arches' production route does not declare softcap."""
+        ok, why = supports_fwd(_spec(softcap=30.0))
+        assert not ok and "softcap" in why
+
+    def test_unsupported_source_fields(self):
+        info = explain_fwd(_spec(), unsupported=["block_mask: no field"])
+        assert (info["supported"], info["unsupported"]) == (
+            False,
+            ["block_mask: no field"],
+        )
+
+
+class TestKernelName:
+    def test_fp8_prefill_names_the_split_kv_kernel_auto_runs(self):
+        """gfx942 has no FP8 tiled 2D kernel: the dispatcher's path is 2D, but
+        the production ``auto`` route runs FP8 K/V prefill on split-KV."""
+        sel = explain_fwd(
+            _spec(
+                seq_len={"q": 2048, "kv": 4096},
+                kv_cache={"paged": True},
+                fp8={"kv": True},
+                target={"arch": "gfx942", "num_cus": 304},
+            )
+        )["selected"]
+        assert (sel["candidate"], sel["path"], sel["kernel"]) == (
+            "attention_unified_2d",
+            "2d",
+            "3d",
+        )
+
+    def test_pinned_tuning_spec_names_its_own_kernel(self):
+        from dispatch.attention import dispatch_attention
+        from dispatch.attention_spec.tailor_fwd import tailor_fwd
+
+        spec_id = "gfx942_u2d_narrow_nw1_mw16_t1xb_llvm"
+        spec = _spec(
+            expert={"algorithm": "unified_tuning", "spec_id": spec_id},
+            target={"arch": "gfx942", "num_cus": 304},
+        )
+        sel = explain_fwd(spec)["selected"]
+        pinned = dispatch_attention(tailor_fwd(spec)).spec
+        assert sel["candidate"] == f"attention_{spec_id}"
+        assert sel["kernel"] == pinned.kernel_name()
+        # Not the default route's kernel for the same problem.
+        default = explain_fwd(_spec(target={"arch": "gfx942", "num_cus": 304}))
+        assert sel["kernel"] != default["selected"]["kernel"]
+
+
+class TestMaskTheKernelComputes:
+    """Admission is not enough: the selected kernel must keep the keys the
+    spec's mask names (hipDNN's SDPA gates make the same check)."""
+
+    @pytest.mark.parametrize("arch", ["gfx942", "gfx1250", "gfx90a"])
+    def test_full_attention_where_the_kernels_are_causal_only(self, arch):
+        info = explain_fwd(
+            _spec(mask="none", seq_len={"q": 64}, target={"arch": arch, "num_cus": 304})
+        )
+        assert info["supported"] is False
+        assert info["reason"].startswith("mask: ")
+        assert "for the spec's full attention" in info["reason"]
+
+    @pytest.mark.parametrize(
+        "mask",
+        [
+            {"type": "causal", "align": "top_left"},
+            {"type": "sliding_window", "left": 8, "right": 4},
+            {"type": "sliding_window", "left": 8, "align": "top_left"},
+        ],
+        ids=["top_left_cross_length", "window", "top_left_window"],
+    )
+    def test_gfx90a_bands_other_than_bottom_right_causal(self, mask):
+        info = explain_fwd(
+            _spec(
+                mask=mask,
+                seq_len={"q": 64, "kv": 96},
+                target={"arch": "gfx90a", "num_cus": 104},
+            )
+        )
+        assert info["supported"] is False
+        assert info["reason"].startswith("mask: ")
+
+    @pytest.mark.parametrize("arch", ["gfx942", "gfx90a"])
+    def test_same_keys_in_another_form_is_served(self, arch):
+        """Square, fixed lengths: top-left causal keeps the bottom-right keys;
+        and a bottom-right causal window is what these kernels compute."""
+        for mask in (
+            {"type": "causal", "align": "top_left"},
+            {"type": "sliding_window", "left": 8},
+        ):
+            info = explain_fwd(
+                _spec(
+                    mask=mask, seq_len={"q": 64}, target={"arch": arch, "num_cus": 304}
+                )
+            )
+            assert info["supported"], (mask, info["reason"])
+
+    def test_gfx950_serves_every_band(self):
+        for mask in ("none", {"type": "sliding_window", "left": 8, "right": 4}):
+            assert explain_fwd(_spec(mask=mask))["supported"]
+
+
+class TestCombined:
+    def test_one_entry_per_direction(self):
+        info = explain(_spec(bwd={}))
+        assert set(info) == {"fwd", "bwd"}
+        assert info["fwd"]["request"]["emit_lse"] is True
+        assert supports(_spec(bwd={})) == (True, "ok")
+
+    def test_first_declined_direction_is_named(self):
+        ok, why = supports(_spec(bwd={"deterministic": True}))
+        assert not ok and why.startswith("bwd: DETERMINISTIC")
+        ok, why = supports(_spec(dropout={"p": 0.1}, bwd={}))
+        assert not ok and why.startswith("fwd: dropout")
+
+    @pytest.mark.parametrize("arch", ["gfx942", "gfx950", "gfx1151"])
+    @pytest.mark.parametrize(
+        "name",
+        sorted(
+            p.stem
+            for p in EXAMPLES.glob("*.json")
+            if not p.stem.startswith("spec_list")
+        ),
+    )
+    def test_examples_explain(self, name, arch):
+        """Every example explains on every target; all but softcap_sinks (no
+        band-arch softcap) run there."""
+        info = explain(load_spec(EXAMPLES / f"{name}.json"), arch=arch, num_cus=256)
+        assert json.loads(json.dumps(info)) == info
+        ok = all(i["supported"] for i in info.values())
+        assert ok == (name != "softcap_sinks" or arch == "gfx1151"), info

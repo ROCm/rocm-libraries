@@ -3,31 +3,135 @@
 
 """Ask whether rocKE runs a spec, and which kernel it picks, without a GPU.
 
-``supports_bwd`` / ``explain_bwd`` tailor the spec's backward problem
-(:func:`.tailor_bwd.tailor_bwd`) and run the backward dispatcher on it
-(:func:`dispatch.attention_bwd.registry.dispatch_attention_bwd`). Dispatch only
-plans launches, so it needs the target's arch (``target.arch`` or ``arch=``)
-but no device.
+``explain(spec)`` / ``supports(spec)`` cover every direction the spec runs;
+``explain_fwd`` / ``explain_bwd`` (and ``supports_*``) one each. Each tailors
+the direction's request (:mod:`.tailor_fwd`, :mod:`.tailor_bwd`) and runs that
+direction's dispatcher on it (``dispatch_attention`` /
+``dispatch_attention_bwd``). Dispatch only plans, so it needs the target's
+arch (``target.arch``, ``arch=``, or the device) but no GPU.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .spec import AttentionSpec, SpecError
 from .tailor_bwd import tailor_bwd
+from .tailor_fwd import fwd_declines, tailor_fwd
+from .target import is_rdna
 
-__all__ = ["explain_bwd", "explain_hipdnn_bwd", "supports_bwd"]
+
+def _plain(value: Any) -> Any:
+    """``value`` as plain JSON (lists, not tuples), so an explain dict compares
+    equal to itself after a JSON round trip."""
+    return json.loads(json.dumps(value, default=str))
 
 
-def _bwd_arches() -> tuple[str, ...]:
-    from dispatch.attention_bwd.registry import ATTENTION_BWD_REGISTRY
+__all__ = [
+    "explain",
+    "explain_bwd",
+    "explain_fwd",
+    "explain_hipdnn_bwd",
+    "explain_hipdnn_fwd",
+    "supports",
+    "supports_bwd",
+    "supports_fwd",
+]
 
+
+def _arches(registry) -> tuple[str, ...]:
     return tuple(
-        sorted({a for c in ATTENTION_BWD_REGISTRY.candidates() for a in c.capability.arches})  # type: ignore[union-attr]
+        sorted(
+            {
+                a
+                for c in registry.candidates()
+                if c.capability
+                for a in c.capability.arches
+            }
+        )
     )
+
+
+def _explain(
+    direction: str,
+    req,
+    num_cus: int | None,
+    *,
+    registry,
+    dispatch,
+    unsupported: Sequence[str],
+    declines: Sequence[str] = (),
+    check=None,
+    selected,
+) -> dict[str, Any]:
+    """The explain dict both directions share.
+
+    ``registry`` / ``dispatch``: the direction's registry and dispatcher.
+    ``declines``: spec features the request cannot carry (forward only, also
+    listed under ``declines``). ``check(result)``: a decline reason for a
+    dispatched result, or ``None``. ``selected(result)``: the ``selected``
+    entry.
+    """
+    out: dict[str, Any] = {
+        "direction": direction,
+        "target": {"arch": req.arch, "num_cus": num_cus},
+        "request": _plain(req.normalized()),
+    }
+    if direction == "fwd":
+        out["declines"] = list(declines)
+    declared = registry.for_arch(req.arch)
+    out["candidates"] = [
+        {"name": c.name, "admits": ok, "reason": why}
+        for c in declared
+        for ok, why in (c.admits(req),)
+    ]
+    if unsupported:
+        out.update(
+            supported=False,
+            unsupported=list(unsupported),
+            reason="not representable as a spec: " + "; ".join(unsupported),
+        )
+        return out
+    if declines:
+        out.update(supported=False, reason="; ".join(declines))
+        return out
+    word = "forward" if direction == "fwd" else "backward"
+    if not declared:
+        out.update(
+            supported=False,
+            reason=(
+                f"target.arch: {req.arch} has no {word} kernel ({word} targets: "
+                f"{', '.join(_arches(registry))})"
+            ),
+        )
+        return out
+    try:
+        result = dispatch(req)
+    except ValueError as ex:
+        out.update(supported=False, reason=str(ex))
+        return out
+    refusal = check(result) if check is not None else None
+    if refusal is not None:
+        out.update(supported=False, reason=refusal)
+        return out
+    out.update(supported=True, reason="ok", selected=selected(result))
+    return out
+
+
+def _bwd_selected(result) -> dict[str, Any]:
+    plan = result.spec
+    return {
+        "candidate": result.candidate.name,
+        "algorithm": result.candidate.algorithm,
+        "route": plan.route,
+        "route_tag": plan.route_tag,
+        "perf_status": plan.perf_status,
+        "kernel_id": _plain(dataclasses.asdict(result.kernel_id)),
+        "explanation": list(result.explanation),
+    }
 
 
 def explain_bwd(
@@ -62,53 +166,15 @@ def explain_bwd(
     )
 
     req = tailor_bwd(spec, arch=arch, num_cus=num_cus)
-    out: dict[str, Any] = {
-        "direction": "bwd",
-        "target": {"arch": req.arch, "num_cus": req.problem.num_cus},
-        "request": req.normalized(),
-    }
-    declared = ATTENTION_BWD_REGISTRY.for_arch(req.arch)
-    out["candidates"] = [
-        {"name": c.name, "admits": ok, "reason": why}
-        for c in declared
-        for ok, why in (c.admits(req),)
-    ]
-    if unsupported:
-        out.update(
-            supported=False,
-            unsupported=list(unsupported),
-            reason="not representable as a spec: " + "; ".join(unsupported),
-        )
-        return out
-    if not declared:
-        out.update(
-            supported=False,
-            reason=(
-                f"target.arch: {req.arch} has no backward kernel (backward targets: "
-                f"{', '.join(_bwd_arches())})"
-            ),
-        )
-        return out
-    try:
-        result = dispatch_attention_bwd(req)
-    except ValueError as ex:
-        out.update(supported=False, reason=str(ex))
-        return out
-    plan = result.spec
-    out.update(
-        supported=True,
-        reason="ok",
-        selected={
-            "candidate": result.candidate.name,
-            "algorithm": result.candidate.algorithm,
-            "route": plan.route,
-            "route_tag": plan.route_tag,
-            "perf_status": plan.perf_status,
-            "kernel_id": dataclasses.asdict(result.kernel_id),
-            "explanation": list(result.explanation),
-        },
+    return _explain(
+        "bwd",
+        req,
+        req.problem.num_cus,
+        registry=ATTENTION_BWD_REGISTRY,
+        dispatch=dispatch_attention_bwd,
+        unsupported=unsupported,
+        selected=_bwd_selected,
     )
-    return out
 
 
 def supports_bwd(
@@ -128,6 +194,18 @@ def supports_bwd(
     return info["supported"], info["reason"]
 
 
+def _explain_hipdnn(direction: str, graph_json, arch: str, num_cus) -> dict[str, Any]:
+    from .from_hipdnn import spec_from_hipdnn_bwd_graph, spec_from_hipdnn_graph
+
+    translate = (
+        spec_from_hipdnn_graph if direction == "fwd" else spec_from_hipdnn_bwd_graph
+    )
+    spec, unsupported = translate(graph_json, arch)
+    info = _EXPLAIN[direction](spec, num_cus=num_cus, unsupported=unsupported)
+    info["spec"] = spec.to_json()
+    return info
+
+
 def explain_hipdnn_bwd(
     graph_json: Mapping[str, Any], arch: str, *, num_cus: int | None = None
 ) -> dict[str, Any]:
@@ -138,9 +216,213 @@ def explain_hipdnn_bwd(
     a decline rather than a silently different problem. The result also carries
     the translated ``spec`` (its JSON form).
     """
-    from .from_hipdnn import spec_from_hipdnn_bwd_graph
+    return _explain_hipdnn("bwd", graph_json, arch, num_cus)
 
-    spec, unsupported = spec_from_hipdnn_bwd_graph(graph_json, arch)
-    info = explain_bwd(spec, num_cus=num_cus, unsupported=unsupported)
-    info["spec"] = spec.to_json()
-    return info
+
+def explain_hipdnn_fwd(
+    graph_json: Mapping[str, Any], arch: str, *, num_cus: int | None = None
+) -> dict[str, Any]:
+    """:func:`explain_fwd` of a hipDNN graph's ``SdpaAttributes`` node, with the
+    translation's ``unsupported`` list passed on (see :func:`explain_hipdnn_bwd`)."""
+    return _explain_hipdnn("fwd", graph_json, arch, num_cus)
+
+
+def _asked_band(spec: AttentionSpec):
+    """The band ``spec.mask`` names, in ``AttentionBand`` terms (``left = L``
+    keeps L keys in both)."""
+    from dispatch.attention.common import Alignment, AttentionBand
+
+    mask = spec.mask
+    align = Alignment.TOP_LEFT if mask.align == "top_left" else Alignment.BOTTOM_RIGHT
+    if mask.type == "none":
+        return AttentionBand(None, None, Alignment.BOTTOM_RIGHT)
+    if mask.type == "causal":
+        return AttentionBand(None, 0, align)
+    return AttentionBand(mask.left, mask.right, align)
+
+
+def _computed_band(result):
+    """The band the selected kernel computes: the RDNA kernels' runtime mask
+    arguments, a dense kernel's spec, else the unified problem's band
+    (``dispatch.sdpa.bind_shared.computed_band``, which also covers the arches
+    whose unified kernels are bottom-right causal only)."""
+    from dispatch.attention.common import Alignment, AttentionBand
+    from dispatch.sdpa.bind_shared import computed_band
+
+    req = result.request
+    if is_rdna(req.arch):
+        from dispatch.attention.gfx1151 import mask_arguments
+
+        bottom_right, left, right = mask_arguments(req)
+        return AttentionBand(
+            None if left < 0 else left + 1,  # window_left W keeps W + 1 keys
+            None if right < 0 else right,
+            Alignment.BOTTOM_RIGHT if bottom_right else Alignment.TOP_LEFT,
+        )
+    if getattr(result.spec, "path", "") == "dense":
+        from dispatch.sdpa.bind_dense import dense_spec_band
+
+        return dense_spec_band(result.spec.kernel_spec)
+    return computed_band(req)
+
+
+def _band_refusal(spec: AttentionSpec, result) -> str | None:
+    """Why the selected kernel would keep other keys than ``spec.mask`` names
+    (the check hipDNN's SDPA gates make with ``keeps_asked_keys``), or None."""
+    from dispatch.sdpa.bind_shared import band_text, keeps_band_keys
+
+    asked, band = _asked_band(spec), _computed_band(result)
+    if keeps_band_keys(
+        asked,
+        band,
+        spec.max_seq_q,
+        spec.max_seq_kv,
+        fixed_lengths=spec.varlen is None,
+    ):
+        return None
+    return (
+        f"mask: {result.candidate.name} on {result.request.arch} computes "
+        f"{band_text(band)} for the spec's {band_text(asked)}"
+    )
+
+
+def _kernel_name(result, path: str) -> str:
+    """The kernel the selected candidate launches.
+
+    The generic unified route (``attention_unified_2d`` / ``_3d``) has no
+    launcher of its own: its callers run ``run_unified_attention_torch`` with
+    ``backend="auto"``, so the name follows that route's own choice, FP8 and
+    split-KV fallbacks included (:func:`dispatch.attention.common.unified_kernel_name`
+    with ``"auto"``). Another unified-route spec runs on its own ``path``. A
+    pinned tuning spec, and every other candidate's spec, names its own kernel.
+    """
+    from dispatch.attention import UNIFIED_2D_ALGORITHM, UNIFIED_3D_ALGORITHM
+    from dispatch.attention.common import (
+        AttentionSpec as UnifiedRouteSpec,
+        attention_problem,
+        unified_kernel_name,
+    )
+
+    spec, request = result.spec, result.request
+    if (
+        type(spec) is UnifiedRouteSpec
+        and path in ("2d", "3d")
+        and not spec.kernel_name_override
+    ):
+        generic = result.candidate.algorithm in (
+            UNIFIED_2D_ALGORITHM,
+            UNIFIED_3D_ALGORITHM,
+        )
+        return unified_kernel_name(
+            attention_problem(request), "auto" if generic else path, request.arch
+        )
+    name = getattr(spec, "kernel_name", None)
+    if callable(name):
+        try:
+            return str(name())
+        except TypeError:
+            pass
+    return str(getattr(spec, "name", type(spec).__name__))
+
+
+def _fwd_selected(result) -> dict[str, Any]:
+    path = str(getattr(result.spec, "path", "") or "")
+    return {
+        "candidate": result.candidate.name,
+        "algorithm": result.candidate.algorithm,
+        "spec_id": result.candidate.spec_id,
+        "path": path,
+        "kernel": _kernel_name(result, path),
+        "kernel_id": _plain(dataclasses.asdict(result.kernel_id)),
+        "explanation": list(result.explanation),
+    }
+
+
+def explain_fwd(
+    spec: AttentionSpec,
+    *,
+    arch: str | None = None,
+    num_cus: int | None = None,
+    unsupported: Sequence[str] = (),
+) -> dict[str, Any]:
+    """How the forward dispatcher treats ``spec``, as a JSON-ready dict.
+
+    The keys of :func:`explain_bwd`, plus ``declines`` (spec features no
+    forward kernel implements, e.g. ``dropout``). ``selected`` holds the
+    candidate, algorithm, ``spec_id``, the dispatcher's unified ``path``
+    (``"2d"`` / ``"3d"``, ``""`` for a standalone kernel), the ``kernel`` the
+    launch runs (for the generic unified route, the one
+    ``run_unified_attention_torch``'s ``auto`` route picks, which may differ
+    from ``path``: e.g. FP8 K/V prefill without a tiled 2D kernel runs
+    split-KV), the kernel id and the dispatcher's explanation lines.
+
+    A dispatched kernel that would keep other keys than the spec's mask (e.g.
+    the arches whose unified kernels are bottom-right causal only) is a
+    ``mask:`` decline. ``unsupported`` is the list a translation into the spec
+    returned (:func:`.from_hipdnn.spec_from_hipdnn`).
+    """
+    from dispatch.attention import ATTENTION_REGISTRY, dispatch_attention
+
+    req = tailor_fwd(spec, arch=arch, num_cus=num_cus)
+    return _explain(
+        "fwd",
+        req,
+        req.num_cus,
+        registry=ATTENTION_REGISTRY,
+        dispatch=dispatch_attention,
+        unsupported=unsupported,
+        declines=fwd_declines(spec),
+        check=lambda result: _band_refusal(spec, result),
+        selected=_fwd_selected,
+    )
+
+
+def supports_fwd(
+    spec: AttentionSpec,
+    *,
+    arch: str | None = None,
+    num_cus: int | None = None,
+    unsupported: Sequence[str] = (),
+) -> tuple[bool, str]:
+    """``(True, "ok")`` when a forward kernel serves ``spec``, else
+    ``(False, reason)``."""
+    try:
+        info = explain_fwd(spec, arch=arch, num_cus=num_cus, unsupported=unsupported)
+    except SpecError as ex:
+        return False, str(ex)
+    return info["supported"], info["reason"]
+
+
+_EXPLAIN = {"fwd": explain_fwd, "bwd": explain_bwd}
+
+
+def explain(
+    spec: AttentionSpec,
+    *,
+    arch: str | None = None,
+    num_cus: int | None = None,
+    unsupported: Sequence[str] = (),
+) -> dict[str, dict[str, Any]]:
+    """``{"fwd": ..., "bwd": ...}``: :func:`explain_fwd` / :func:`explain_bwd`
+    of each direction ``spec`` runs."""
+    return {
+        d: _EXPLAIN[d](spec, arch=arch, num_cus=num_cus, unsupported=unsupported)
+        for d in spec.directions
+    }
+
+
+def supports(
+    spec: AttentionSpec,
+    *,
+    arch: str | None = None,
+    num_cus: int | None = None,
+    unsupported: Sequence[str] = (),
+) -> tuple[bool, str]:
+    """``(True, "ok")`` when a kernel serves every direction ``spec`` runs, else
+    ``(False, "<direction>: <reason>")`` for the first that is declined."""
+    for d in spec.directions:
+        check = supports_fwd if d == "fwd" else supports_bwd
+        ok, why = check(spec, arch=arch, num_cus=num_cus, unsupported=unsupported)
+        if not ok:
+            return False, f"{d}: {why}"
+    return True, "ok"
