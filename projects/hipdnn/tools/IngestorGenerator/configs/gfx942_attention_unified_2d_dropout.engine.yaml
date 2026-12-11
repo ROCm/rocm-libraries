@@ -287,13 +287,8 @@ reduction:
     ignored: [num_seqs, waves_per_eu, use_conflict_free_v_store_split, use_conflict_free_v, use_mfma_32x32, use_register_pv, use_transposed_scalar_state, use_transposed_mask_once, use_transposed_half_local_pv, use_mfma32_skip_legacy_qreg, use_grouped_kv2_softmax, use_fast_paged_kv_desc, use_early_v_schedule, use_agpr_alloc_zero, use_k_single_buffer, ring_depth, k_slice_hd, use_k_sliced_ldsseq, use_iglp_opt, use_qk_pv_sched_group_barrier, use_v_hbm_direct, use_global_load_lds_k, kv_cache_policy, use_q_major_grid, use_causal_mask_phase_split]
   aot_budget_per_arch: 1000
 
-# How owner benchmark rows become hipDNN graphs (tools/ground_truth.py graphs).
-ground_truth:
-  graph_template: templates/attention_sdpa_fwd.graph.json
-  value_map:
-    dtype: {bf16: bfloat16, fp16: half}
-    mask_type:
-      BOTTOM_RIGHT_CAUSAL: {/nodes/sdpa_node/attributes/causal_mask_bottom_right: true}
+# No ground_truth: the graph template has no seed, offset or rng_dump tensors, so owner
+# benchmark rows would become graphs without dropout, which only the home's kernels serve.
 
 # Launch-surface audit (`tools/launch_surface.py --check <this file>`).
 launch_surface:

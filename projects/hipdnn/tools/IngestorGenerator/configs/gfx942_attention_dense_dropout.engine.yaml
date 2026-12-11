@@ -473,16 +473,8 @@ reduction:
   # Bounds the enumerated (swept) catalog; the shipped catalog is a reduced subset.
   aot_budget_per_arch: 1600
 
-# How owner benchmark rows become hipDNN graphs (tools/ground_truth.py graphs).
-# The home's value_map, checked against the first section's cells (both dtypes and
-# masks); the template graph has no dropout attribute to patch.
-ground_truth:
-  graph_template: templates/attention_sdpa_fwd.graph.json
-  value_map:
-    dtype: {bf16: bfloat16, fp16: half}
-    mask_type:
-      TOP_LEFT_CAUSAL: {/nodes/sdpa_node/attributes/causal_mask: true}
-      NO_MASK: {/nodes/sdpa_node/attributes/causal_mask: false}
+# No ground_truth: the graph template has no seed, offset or rng_dump tensors, so owner
+# benchmark rows would become graphs without dropout, which only the home's kernels serve.
 
 # Launch-surface audit (`tools/launch_surface.py --check <this file>`).
 launch_surface:
