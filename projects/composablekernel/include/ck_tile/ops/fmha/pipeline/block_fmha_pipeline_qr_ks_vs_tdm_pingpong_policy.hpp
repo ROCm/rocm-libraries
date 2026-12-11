@@ -55,14 +55,6 @@ struct q_input_data<Problem, true>
 template <typename Problem>
 using q_input_data_t = typename q_input_data<Problem>::type;
 
-// A K tile of 64 KB or more (MX d512: 128 keys of 512 bytes, its PV slice) leaves room for
-// one K and one V buffer only: two of either would take the arena past two resident blocks.
-template <typename Problem>
-inline constexpr bool is_qr_tdm_pingpong_wide_k_tile_v =
-    Problem::BlockFmhaShape::kN0 * Problem::BlockFmhaShape::kSubQKHeaddim *
-        static_cast<index_t>(sizeof(typename Problem::KDataType)) >=
-    64 * 1024;
-
 // V gets a second LDS buffer (V_{i+1} is issued a whole trip ahead of its PV gemm) where
 // it pays off: the 128-row tiles, whose occupancy is VGPR bound so the extra LDS is free,
 // the d64 masked 64-row tile, whose earlier V outweighs one fewer resident block, and the
@@ -73,8 +65,7 @@ inline constexpr bool is_qr_tdm_pingpong_double_v_v =
     Problem::BlockFmhaShape::kM0 >= 128 ||
     (Problem::BlockFmhaShape::kM0 >= 64 && Problem::BlockFmhaShape::kSubQKHeaddim <= 64 &&
      Problem::FmhaMask::IsMasking) ||
-    (Problem::BlockFmhaShape::kM0 >= 64 && Problem::BlockFmhaShape::kSubQKHeaddim >= 512 &&
-     !is_qr_tdm_pingpong_wide_k_tile_v<Problem>);
+    (Problem::BlockFmhaShape::kM0 >= 64 && Problem::BlockFmhaShape::kSubQKHeaddim >= 512);
 
 // A power-of-2 row is padded once, at its end: a row stride, with affine reader address
 // math (no merge/unmerge div/mod). Other rows (96, 160, 192 columns) take qr_tdm's
@@ -109,7 +100,7 @@ CK_TILE_HOST_DEVICE constexpr auto make_qr_tdm_pingpong_lds_descriptor()
 // others every power-of-2 interval, as qr_tdm pads them.
 template <typename Problem>
 inline constexpr bool is_qr_tdm_pingpong_padding_enabled_v =
-    is_qr_tdm_padding_supported_arch_v && Problem::BlockFmhaShape::IsVLayoutRowMajor &&
+    is_qr_tdm_padding_supported_arch_v &&
     (Problem::BlockFmhaShape::kSubQKHeaddim * sizeof(typename Problem::KDataType)) %
             kQrTdmLdsAccessBytes ==
         0 &&
@@ -122,7 +113,7 @@ inline constexpr bool is_qr_tdm_pingpong_padding_enabled_v =
 
 // 16 B per Q and K row (row-strided ds_load_b128), 16 lanes' banks per V row for the
 // transposed ds_load_tr: 32 B (16-bit tr16_b128) or 16 B (fp8 tr8_b64), as qr_tdm pads
-// it; only a row-major V is padded.
+// it.
 template <typename Problem, bool Enabled = is_qr_tdm_pingpong_padding_enabled_v<Problem>>
 struct QrTdmPingPongPadding
 {
@@ -207,8 +198,8 @@ struct QrTdmPingPongLdsArenaLayout
         KPadding::kEnabled ? max(kRegionAlignment, KPadding::kIntervalBytes) : kRegionAlignment;
     // The short-query tiles (decode) hold one K buffer: their QK gemm is short, so the next
     // K goes out once it has read the current one, and the buffer it saves leaves room for
-    // another resident block (see the pipeline's kSingleK); so does a wide K tile.
-    static constexpr bool kSingleK = Shape::kM0 <= 16 || is_qr_tdm_pingpong_wide_k_tile_v<Problem>;
+    // another resident block (see the pipeline's kSingleK).
+    static constexpr bool kSingleK     = Shape::kM0 <= 16;
     static constexpr index_t kK0Offset = 0;
     static constexpr index_t kK1Offset =
         kSingleK ? kK0Offset : integer_least_multiple(kK0Offset + kKBytes, kKAlignment);
@@ -345,18 +336,11 @@ struct BlockFmhaPipelineQRKSVSTdmPingPongPolicy : BlockFmhaPipelineQRKSVSTdmPing
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr auto MakeVLdsBlockDescriptor()
     {
-        // row-major V: [kN0][kN1]; column-major V: [kN1][kN0] (unpadded, so the arena's
-        // kVBytes holds either way)
-        if constexpr(Problem::BlockFmhaShape::IsVLayoutRowMajor)
-            return detail::make_qr_tdm_pingpong_lds_descriptor<typename Problem::VDataType,
-                                                               Problem::BlockFmhaShape::kN0,
-                                                               Problem::BlockFmhaShape::kN1,
-                                                               LdsPaddingConfigV<Problem>>();
-        else
-            return detail::make_qr_tdm_pingpong_lds_descriptor<typename Problem::VDataType,
-                                                               Problem::BlockFmhaShape::kN1,
-                                                               Problem::BlockFmhaShape::kN0,
-                                                               LdsPaddingConfigV<Problem>>();
+        // [kN0][kN1]
+        return detail::make_qr_tdm_pingpong_lds_descriptor<typename Problem::VDataType,
+                                                           Problem::BlockFmhaShape::kN0,
+                                                           Problem::BlockFmhaShape::kN1,
+                                                           LdsPaddingConfigV<Problem>>();
     }
 
     template <typename Problem>

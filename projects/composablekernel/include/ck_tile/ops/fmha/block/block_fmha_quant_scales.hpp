@@ -93,7 +93,7 @@ struct BlockFmhaQuantScales
         index_t rows_per_head = 1;
         index_t rows          = 1;
         const float* sink     = nullptr;
-        // O's factor: per-tensor/per-head v descale (and dropout's 1 / (1 - p_drop))
+        // O's factor: per-tensor/per-head v descale
         float o = 1.f;
         // block / merged per-head: float q descales at q[head * q_head_stride + query / q_block];
         // MX: E8M0 rows at q[head * q_head_stride + query * stride_q]

@@ -212,47 +212,16 @@ struct BlockFmhaPipelineQRKSVSTdmPingPongBase
 
     static constexpr index_t kAlignmentQ = Policy::template GetAlignmentQ<Problem>();
     static constexpr index_t kAlignmentK = Policy::template GetAlignmentK<Problem>();
-    static constexpr index_t kAlignmentV = []() {
-        if constexpr(std::is_same_v<VLayout, ck_tile::tensor_layout::gemm::RowMajor>)
-            return Policy::template GetAlignmentV<Problem>();
-        else
-            return kPadSeqLenK ? 1 : Policy::template GetAlignmentV<Problem>();
-    }();
+    static constexpr index_t kAlignmentV = Policy::template GetAlignmentV<Problem>();
 
     static constexpr index_t kAlignmentO    = Policy::template GetAlignmentO<Problem>();
     static constexpr index_t kAlignmentOacc = Policy::template GetAlignmentO<Problem>();
 
     static constexpr index_t kAlignmentBias =
         kPadSeqLenK ? 1 : Policy::template GetAlignmentBias<Problem>();
-    // V's sequence axis is its rows when row-major, its columns when column-major. A
-    // column-major V is staged [kN1][kN0] and is already K-contiguous for gemm_1's B
-    // operand, so it is read like K (no transposed LDS read).
-    static constexpr bool kVColMajor = !BlockFmhaShape::IsVLayoutRowMajor;
-    CK_TILE_HOST_DEVICE static constexpr auto VSeqOffset(index_t n)
-    {
-        if constexpr(kVColMajor)
-            return multi_index<2>{0, n};
-        else
-            return multi_index<2>{n, 0};
-    }
-    CK_TILE_HOST_DEVICE static constexpr auto VReadLengths()
-    {
-        if constexpr(kVColMajor)
-            return make_tuple(number<kN1>{}, number<kK1>{});
-        else
-            return make_tuple(number<kK1>{}, number<kN1>{});
-    }
-    template <typename VLdsReadWindow>
-    CK_TILE_DEVICE static auto LoadVTile(const VLdsReadWindow& window)
-    {
-        if constexpr(kVColMajor)
-            return load_tile(window);
-        else
-            return load_tile_transpose(window);
-    }
-
-    static constexpr index_t kAlignmentRandVal =
-        kPadSeqLenK ? 1 : Policy::template GetAlignmentRandVal<Problem>();
+    // V is staged [kN0][kN1] (its sequence axis is its rows) and read through the
+    // transposed LDS read.
+    static_assert(BlockFmhaShape::IsVLayoutRowMajor, "qr_tdm_pingpong: V is row-major");
 
     CK_TILE_HOST_DEVICE static constexpr ck_tile::index_t GetSmemSize()
     {
@@ -275,14 +244,10 @@ struct BlockFmhaPipelineQRKSVSTdmPingPongBase
             }
             else if constexpr(kQKHeaddim <= 128)
             {
-                if constexpr(BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS || kM0 >= 256)
+                if constexpr(BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS)
                     return 1;
                 else
                     return 2;
-            }
-            else if constexpr(kQKHeaddim <= 256)
-            {
-                return 1;
             }
             else
             {
@@ -372,10 +337,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     using Base::kStoreLSE;
     using Base::kSubQKHeaddim;
 
-    using Base::LoadVTile;
     using Base::ReduceRowSync;
-    using Base::VReadLengths;
-    using Base::VSeqOffset;
 
     static constexpr const char* name = "qr_tdm_pingpong";
 
@@ -383,7 +345,6 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     static constexpr bool kUsesUntransposedVKernelPath = true;
     static constexpr bool kUsesTdmAffineDramPath       = true;
 
-    static constexpr bool kKLoadOnce = true;
     // Square causal grids visit the longest query tiles of all batches and heads first.
     static constexpr bool kUsesGlobalCausalOrder = true;
 
@@ -414,9 +375,9 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     // smallest p round to zero or to e4m3's subnormal steps, which drops a long row's tail
     // and sharpens its softmax; the larger the offset, the less of the tail that is (2^8
     // keeps O within the reference's systematic-gain bound on long rows, 2^7 does not).
-    // Dropout does not scale an fp8 P by 1/(1 - p_drop) (the kernel puts it on O's factor),
-    // so the kept p stays in that range.
-    static constexpr bool kFp8P           = std::is_same_v<PDataType, fp8_t>;
+    // Dropout's 1/(1 - p_drop) would take the kept p out of that range: an fp8 P has none.
+    static constexpr bool kFp8P = std::is_same_v<PDataType, fp8_t>;
+    static_assert(!kFp8P || !Base::kHasDropout, "qr_tdm_pingpong: no dropout on an fp8 P");
     static constexpr index_t kPExp2Offset = kFp8P ? 8 : 0;
     // Dynamic Q (a split-KV problem's option, detail::problem_dynamic_q_v): the bf16 Q read is
     // quantized per row to fp8 before the main loop (QuantizeQRows), and each row's dequant
@@ -438,13 +399,13 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                                  !kHasLogitsSoftCap && !Base::kHasDropout),
                   "qr_tdm_pingpong dynamic Q: no sink, bias, soft cap or dropout");
     // ds reads per B fragment of a main-loop WMMA (16 columns of kK, over 32 lanes):
-    // ds_load_b128 for K and a column-major V; a row-major V goes through the transposed
-    // read, ds_load_tr16_b128 at 16 bits, ds_load_tr8_b64 at fp8.
+    // ds_load_b128 for K; V goes through the transposed read, ds_load_tr16_b128 at 16 bits,
+    // ds_load_tr8_b64 at fp8.
     static constexpr index_t kKReadsPerFragment =
         BlockFmhaShape::Gemm0WarpTile::at(number<2>{}) * 16 * sizeof(KDataType) / 32 / 16;
-    static constexpr index_t kVReadsPerFragment =
-        BlockFmhaShape::Gemm1WarpTile::at(number<2>{}) * 16 * sizeof(VDataType) / 32 /
-        ((!Base::kVColMajor && sizeof(VDataType) == 1) ? 8 : 16);
+    static constexpr index_t kVReadsPerFragment = BlockFmhaShape::Gemm1WarpTile::at(number<2>{}) *
+                                                  16 * sizeof(VDataType) / 32 /
+                                                  (sizeof(VDataType) == 1 ? 8 : 16);
     static_assert(!Problem::kUseDoubleKVLdsBuffer && !Problem::kProgressiveDsLoadK,
                   "qr_tdm_pingpong has its own K/V buffering");
 
@@ -525,8 +486,6 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     // the matrix unit: P times a column of ones, whole rows that need no lane sync (a VALU
     // sum of the rounded values would load the softmax's VALU). The unrounded sum would count
     // what e4m3 flushes (p below 2^-16 of the row max) and bias long, flat rows low.
-    // With dropout l sums the undropped rounded P (dropout only zeroes an fp8 P, which
-    // commutes with the rounding).
     // The LSE is log sum exp of the scores: it takes the row sum of the unrounded P, kept
     // beside l when l sums the rounded one.
     static constexpr bool kLseRowSum = kFp8P && kStoreLSE;
@@ -543,16 +502,8 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     // The short-query tile keeps the whole-gemm read-ahead: its slices are a single
     // WMMA row. The plain 128-row tiles take the slice prefetch at two waves per SIMD,
     // K two slices ahead.
-    // MX tiles on 128-deep PV warp gemms (the scaled WMMA's K; kMxWidePv) hold twice the P
-    // and V registers of the 64-key trips. Up to d64 they run three waves a SIMD, which
-    // leaves no registers for the read-ahead below (the next slice, V before the softmax):
-    // either read-ahead would spill at three waves, and three waves without them outrun two
-    // waves with both.
-    static constexpr bool kMxWidePv = Base::QScaleEnum == BlockAttentionQuantScaleEnum::MX &&
-                                      BlockFmhaShape::kM0 >= 64 && BlockFmhaShape::kK1 >= 128;
-    static constexpr bool kThreeWavesNoReadAhead = kMxWidePv && kQKHeaddim <= 64;
     static constexpr bool kPrefetchNextSlice =
-        !kThreeWavesNoReadAhead && BlockFmhaShape::kM0 >= 64 &&
+        BlockFmhaShape::kM0 >= 64 &&
         ((kPlainSoftmaxTile && BlockFmhaShape::kM0 >= 128) ||
          (LdsReadSchedule::kPrefetchNextSliceMinRows > 0 &&
           BlockFmhaShape::kM0 >= LdsReadSchedule::kPrefetchNextSliceMinRows));
@@ -567,7 +518,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
         kPrefetchNextSlice && kPlainSoftmaxTile && kQKHeaddim / kK0 >= 3 &&
         !(kQKHeaddim == 128 && BlockFmhaShape::kN0 == 128 && sizeof(KDataType) == 2);
     static constexpr bool kReadVBeforeSoftmax =
-        !kThreeWavesNoReadAhead && LdsReadSchedule::kReadVBeforeSoftmaxMinRows > 0 &&
+        LdsReadSchedule::kReadVBeforeSoftmaxMinRows > 0 &&
         BlockFmhaShape::kM0 >= LdsReadSchedule::kReadVBeforeSoftmaxMinRows&& kDoubleV;
     // Split-off edge trips (the score mask) read V after the softmax: the mask's indices would
     // otherwise share the registers of V's early slice and cost the tile a wave a SIMD.
@@ -583,15 +534,11 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     // The plain 128-row tiles of d33..d64 (and the unmasked d32 one) take four waves per
     // SIMD, the other 128-row tiles of d32..d96 three; d128 and up take two waves with the
     // slice prefetch.
-    // MX on 128-deep PV warp gemms (kMxWidePv): three waves to d64 without the read-ahead
-    // (kThreeWavesNoReadAhead), two to d128.
     // The decode tile's registers are budgeted for two blocks a CU (see the codegen's decode
     // tile), qr_tdm's three to d64.
     static constexpr index_t kBlockPerCuTile = []() {
         if constexpr(BlockFmhaShape::kM0 <= 16)
             return max(index_t{2}, Base::kBlockPerCu);
-        else if constexpr(kMxWidePv && kQKHeaddim <= 128)
-            return kThreeWavesNoReadAhead ? index_t{3} : index_t{2};
         else if constexpr(kPlainSoftmaxTile && BlockFmhaShape::kM0 >= 128 && kQKHeaddim <= 64 &&
                           (kQKHeaddim > 32 || !FmhaMask::IsMasking))
             return index_t{4};
@@ -601,9 +548,8 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                           kQKHeaddim <= 128)
             return index_t{3};
         // past d128 the 128-row tiles run two blocks too, the pipeline's premise: one block
-        // a CU would let them past 512 VGPRs, one wave a SIMD. MX's 128-deep PV slices take
-        // them past it either way: one block.
-        else if constexpr(BlockFmhaShape::kM0 >= 128 && kQKHeaddim > 128 && kK1 < 128)
+        // a CU would let them past 512 VGPRs, one wave a SIMD.
+        else if constexpr(BlockFmhaShape::kM0 >= 128 && kQKHeaddim > 128)
             return index_t{2};
         else
             return Base::kBlockPerCu;
@@ -800,13 +746,10 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     // A priority switch bounds the compiler's scheduling regions, which costs registers: it
     // rides on V-before-softmax, already on only where the tile's registers have room (the
     // other tiles would spill). Long dense trips (128 keys, no mask) run without it: their
-    // gemm phases are long enough that the switch only costs them. MX on 128-deep PV warp
-    // gemms (kMxWidePv) take it on every trip: their two or three waves a SIMD contend for
-    // the WMMAs and the exps without it.
+    // gemm phases are long enough that the switch only costs them.
     template <bool kEdgeTrip>
     static constexpr bool kGemmPriority =
-        kMxWidePv ||
-        (kReadVBeforeSoftmaxOn<kEdgeTrip> && !(BlockFmhaShape::kN0 >= 128 && !FmhaMask::IsMasking));
+        kReadVBeforeSoftmaxOn<kEdgeTrip> && !(BlockFmhaShape::kN0 >= 128 && !FmhaMask::IsMasking);
 
     // Marks the start (kGemm) or end of a gemm phase of a trip: see kGemmPriority.
     template <bool kGemm, bool kEdgeTrip>
@@ -871,15 +814,10 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     // A finite sink's score in the row max's domain.
     CK_TILE_DEVICE static SMPLComputeDataType SinkRowMax(float sink_v, float scale_s)
     {
-#if CK_TILE_FMHA_FWD_FAST_EXP2
         if constexpr(kScaledScores)
             return sink_v * scale_s * C_LOG2E;
         else
             return sink_v * C_LOG2E;
-#else
-        ignore = scale_s;
-        return sink_v;
-#endif
     }
 
     // Initial row max: the scores' alone (a sink logit joins the row sums after the main
@@ -1109,11 +1047,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                 load_tile(bias_dram_window, number<-1>{}, bool_constant<false>{});
             tile_elementwise_inout(
                 [](auto& x, const auto& y) {
-#if !CK_TILE_FMHA_FWD_FAST_EXP2
-                    x += type_convert<SaccDataType>(y);
-#else
                     x += log2e_v<SaccDataType> * type_convert<SaccDataType>(y);
-#endif
                 },
                 s_acc,
                 bias_tile);
@@ -1361,21 +1295,17 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
             return mask.IsEdgeTile(q_row0, k_start, number<kM0>{}, number<kN0>{});
     }
 
-    // The key split's merge (kKeySplit): each warp's row maxima m_base, row sums l (and
-    // l_lse) and o_acc cover its own keys; the block's are M = max over the warps of
+    // The key split's merge (kKeySplit): each warp's row maxima m_base, row sums l and
+    // o_acc cover its own keys; the block's are M = max over the warps of
     // m_base and the sums of l and O, each warp's scaled by 2^(m_base - M) (0 for a warp
     // whose rows saw no score). Through LDS, once after the main loop; every warp ends up
     // with the merged values of its V columns (o_acc is replicated over the key warps).
     template <typename RowTile, typename OAccTile>
-    CK_TILE_DEVICE static void MergeKeySplit(RowTile& m_base,
-                                             RowTile& l,
-                                             RowTile& l_lse,
-                                             OAccTile& o_acc,
-                                             void* smem_arena,
-                                             float scale_s,
-                                             float o_unit)
+    CK_TILE_DEVICE static void MergeKeySplit(
+        RowTile& m_base, RowTile& l, OAccTile& o_acc, void* smem_arena, float scale_s, float o_unit)
     {
-        constexpr index_t kRowStats = kLseRowSum ? 3 : 2;
+        static_assert(!kLseRowSum, "qr_tdm_pingpong: the key split merges no fp8 LSE row sum");
+        constexpr index_t kRowStats = 2;
         constexpr index_t kRowBytes = kKeyWarps * kRowStats * kM0 * sizeof(float);
         // O rows padded by 16 bytes: a lane's 16-byte accesses walk the rows, which at a
         // power-of-two stride all fall in the same banks (d128: the merge took ~15k cycles)
@@ -1423,8 +1353,6 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
             const index_t row    = row_of(idx0);
             stat(warp, 0, row)   = m_base[i_idx];
             stat(warp, 1, row)   = l[i_idx];
-            if constexpr(kLseRowSum)
-                stat(warp, 2, row) = l_lse[i_idx];
         });
         auto o_mine = o_window(warp);
         // this warp's o_acc in plain units (block v descales hold it in its last block's)
@@ -1456,14 +1384,8 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                 const bool scored = m_w != -numeric<SMPLComputeDataType>::infinity();
                 const auto factor = scored ? exp2(to_exp2(m_w - big_m)) : SMPLComputeDataType{0};
                 if constexpr(decltype(w)::value == 0)
-                {
                     l(i_idx) = 0;
-                    if constexpr(kLseRowSum)
-                        l_lse(i_idx) = 0;
-                }
                 l(i_idx) += scored ? stat(w, 1, row) * factor : SMPLComputeDataType{0};
-                if constexpr(kLseRowSum)
-                    l_lse(i_idx) += scored ? stat(w, 2, row) * factor : SMPLComputeDataType{0};
                 if constexpr(decltype(w)::value == kKeyWarps - 1)
                     m_base(i_idx) = big_m;
                 sweep_tile_span(o_spans[I1], [&](auto idx1) {
@@ -1562,9 +1484,8 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                 std::is_same_v<VDataType, remove_cvref_t<typename VDramBlockWindowTmp::DataType>>,
             "wrong!");
 
-        // Q, K and V all go through the TDM (box-major LDS write); a row-major V is read
-        // back with ds_load_tr (transposed), a column-major one with plain LDS loads (see
-        // LoadVTile). V dram window keeps (kN1, kK1) shape.
+        // Q, K and V all go through the TDM (box-major LDS write); V is read back with
+        // ds_load_tr (transposed). V dram window keeps (kN1, kK1) shape.
         static_assert(kM0 == QDramBlockWindowTmp{}.get_window_lengths()[I0] &&
                           kSubQKHeaddim == QDramBlockWindowTmp{}.get_window_lengths()[I1] &&
                           kN0 == KDramBlockWindowTmp{}.get_window_lengths()[I0] &&
@@ -1748,11 +1669,10 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
         // V tile in LDS
         auto v_dram_window =
             make_tile_window(v_dram_block_window_tmp,
-                             VSeqOffset(kv_load_start),
+                             multi_index<2>{kv_load_start, 0},
                              Policy::template MakeVDramTileDistribution<Problem>());
 
-        // written by the TDM, read back through the same descriptor (LoadVTile: ds_load_tr
-        // for a row-major V, plain LDS loads for a column-major one)
+        // written by the TDM, read back through the same descriptor (ds_load_tr)
         VDataType* const v_smem_buf0 =
             reinterpret_cast<VDataType*>(static_cast<char*>(smem_arena) + Layout::kV0Offset);
         [[maybe_unused]] VDataType* const v_smem_buf1 =
@@ -1763,7 +1683,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
             v_lds_view, Policy::template MakeVLdsBlockDescriptor<Problem>().get_lengths(), {0, 0});
         auto v_lds_read_window =
             make_tile_window(v_lds_view,
-                             VReadLengths(),
+                             make_tuple(number<kK1>{}, number<kN1>{}),
                              {0, 0},
                              Policy::template MakeVRegTileDistribution<Problem>());
 
@@ -1774,13 +1694,13 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
             if constexpr(Carry::kEnabled)
             {
                 // the carried Q, K_0 and V_0 landed
-                move_tile_window(v_dram_window, VSeqOffset(kN0));
+                move_tile_window(v_dram_window, multi_index<2>{kN0, 0});
                 s_wait_tensorcnt_barrier<0>();
             }
             else
             {
                 load_tile_tdm(tdm_config_v, v_lds_write_window, v_dram_window);
-                move_tile_window(v_dram_window, VSeqOffset(kN0));
+                move_tile_window(v_dram_window, multi_index<2>{kN0, 0});
                 s_wait_tensorcnt_barrier<2>();
             }
         }
@@ -1793,13 +1713,14 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
         auto q_tile                     = LoadQTile(q_lds_read_window, scale_s, row_scale);
         quant_scales.template Begin<decltype(q_tile),
                                     decltype(load_tile(k_lds_read_window)),
-                                    decltype(LoadVTile(v_lds_read_window))>(q_origin.at(I0));
+                                    decltype(load_tile_transpose(v_lds_read_window))>(
+            q_origin.at(I0));
         if constexpr(Layout::kQOnBothV)
         {
             // Q spans both V buffers: V0 goes out once every wave holds its Q
             block_sync_lds();
             load_tile_tdm(tdm_config_v, v_lds_write_window, v_dram_window);
-            move_tile_window(v_dram_window, VSeqOffset(kN0));
+            move_tile_window(v_dram_window, multi_index<2>{kN0, 0});
         }
 
         // dropout's randval window walks the keys with the loop (BlockDropout::Run moves it)
@@ -1879,14 +1800,14 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                 {
                     if(i_total_loops == num_sink_loop - 1)
                         move_tile_window(v_dram_window,
-                                         VSeqOffset(physical_seqlen_k_start - sink_seq_end));
+                                         multi_index<2>{physical_seqlen_k_start - sink_seq_end, 0});
                 }
                 if(has_next_tile)
                 {
                     v_lds_write_window.set_bottom_tensor_view_data_ptr(k_buf_is_even ? v_smem_buf1
                                                                                      : v_smem_buf0);
                     load_tile_tdm(tdm_config_v, v_lds_write_window, v_dram_window);
-                    move_tile_window(v_dram_window, VSeqOffset(kN0));
+                    move_tile_window(v_dram_window, multi_index<2>{kN0, 0});
                 }
                 else if constexpr(Carry::kEnabled)
                     carry.issue_next_v(k_buf_is_even ? v_smem_buf1 : v_smem_buf0);
@@ -1896,7 +1817,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
             else
             {
                 load_tile_tdm(tdm_config_v, v_lds_write_window, v_dram_window);
-                move_tile_window(v_dram_window, VSeqOffset(kN0));
+                move_tile_window(v_dram_window, multi_index<2>{kN0, 0});
             }
 
             // Next K, into the buffer the last trip's gemm_0 read: the barrier above
@@ -2029,10 +1950,10 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
             }
             // V_i's first slice (see kReadVBeforeSoftmax);
             // the sched_barrier keeps the reads ahead of the softmax.
-            auto v_tile = decltype(LoadVTile(v_lds_read_window)){};
+            auto v_tile = decltype(load_tile_transpose(v_lds_read_window)){};
             if constexpr(kReadVBeforeSoftmaxOn<kEdgeTrip>)
             {
-                v_tile = LoadVTile(v_lds_read_window);
+                v_tile = load_tile_transpose(v_lds_read_window);
                 __builtin_amdgcn_sched_barrier(0);
             }
 
@@ -2069,7 +1990,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                 {
                     if constexpr(!kDoubleV)
                         move_tile_window(v_dram_window,
-                                         VSeqOffset(physical_seqlen_k_start - sink_seq_end));
+                                         multi_index<2>{physical_seqlen_k_start - sink_seq_end, 0});
                     move_tile_window(bias_dram_window, {0, physical_seqlen_k_start - sink_seq_end});
                 }
             }
@@ -2264,18 +2185,12 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
             };
             if constexpr(Base::kHasDropout)
             {
-                // l{j} sums the undropped P; dropout then scales the kept P by 1/(1-p) (an
-                // fp8 P's 1/(1-p) is on O, see the kernel)
-                if constexpr(kFp8P)
-                    accumulate_row_sums(make_p_tile());
-                else
-                {
-                    const auto rowsum_p = BlockRowSum(p_compute);
-                    sweep_tile_span(o_spans[I0], [&](auto idx0) {
-                        constexpr auto i_idx = make_tuple(idx0);
-                        l(i_idx) += rowsum_p[i_idx];
-                    });
-                }
+                // l{j} sums the undropped P; dropout then scales the kept P by 1/(1-p)
+                const auto rowsum_p = BlockRowSum(p_compute);
+                sweep_tile_span(o_spans[I0], [&](auto idx0) {
+                    constexpr auto i_idx = make_tuple(idx0);
+                    l(i_idx) += rowsum_p[i_idx];
+                });
                 if constexpr(kHasSink)
                 {
                     // past the sink tiles the keys jump to physical_seqlen_k_start
@@ -2323,7 +2238,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
             }
 
             if constexpr(!kReadVBeforeSoftmaxOn<kEdgeTrip>)
-                v_tile = LoadVTile(v_lds_read_window);
+                v_tile = load_tile_transpose(v_lds_read_window);
             SetGemmPriority<true, kEdgeTrip>();
 
             // One kK1 slice of the PV gemm.
@@ -2348,8 +2263,8 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                     if constexpr(kPrefetchNextSlice)
                     {
                         // the next slice's reads go out before this slice's WMMAs
-                        move_tile_window(v_lds_read_window, VSeqOffset(kK1));
-                        auto v_tile_next = LoadVTile(v_lds_read_window);
+                        move_tile_window(v_lds_read_window, multi_index<2>{kK1, 0});
+                        auto v_tile_next = load_tile_transpose(v_lds_read_window);
                         gemm_1_slice(i_k1, v_tile);
                         SchedSliceUnderNextSliceReads<Gemm1T::MIterPerWarp,
                                                       kWmmaPerPvSlice,
@@ -2362,12 +2277,12 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                         gemm_1_slice(i_k1, v_tile);
 
                         // loop over along the [V]alue Sequence length
-                        move_tile_window(v_lds_read_window, VSeqOffset(kK1));
-                        v_tile = LoadVTile(v_lds_read_window);
+                        move_tile_window(v_lds_read_window, multi_index<2>{kK1, 0});
+                        v_tile = load_tile_transpose(v_lds_read_window);
                     }
                 });
                 // move back to the origin
-                move_tile_window(v_lds_read_window, VSeqOffset(-kK1 * (k1_loops - 1)));
+                move_tile_window(v_lds_read_window, multi_index<2>{-kK1 * (k1_loops - 1), 0});
             }
 
             // The persistent option's last tile: a slice wholly past seqlen_k (its P 0, V the
@@ -2436,7 +2351,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
         if constexpr(kLseRowSum)
             ReduceRowSync(l_lse, [](auto e0, auto e1) { return e0 + e1; });
         if constexpr(kKeySplit)
-            MergeKeySplit(m_base, l, l_lse, o_acc, smem_arena, scale_s, quant_scales.TakeOUnit());
+            MergeKeySplit(m_base, l, o_acc, smem_arena, scale_s, quant_scales.TakeOUnit());
         if(__builtin_isinf_sign(sink_v) >= 0)
         {
             constexpr auto o_spans = decltype(o_acc)::get_distributed_spans();
@@ -2700,7 +2615,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
             {
                 auto window =
                     make_tile_window(item_views(next).at(number<4>{}),
-                                     VSeqOffset(0),
+                                     multi_index<2>{0, 0},
                                      Policy::template MakeVDramTileDistribution<Problem>());
                 v_lds_window.set_bottom_tensor_view_data_ptr(buf);
                 load_tile_tdm(tdm_config_v, v_lds_window, window);

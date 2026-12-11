@@ -1635,9 +1635,8 @@ struct FmhaFwdKernel
         }
     }
 
-    // The randval output window of head i_nhead from query row i_m0 (kM0 x kN0, kVectorSize
-    // elements per store, padded as kPadQ/kPadK), or a null window without dropout.
-    template <index_t kVectorSize, bool kPadQ, bool kPadK>
+    // The randval output window of head i_nhead from query row i_m0 (kM0 x kN0, an element
+    // per store, padded on both axes), or a null window without dropout.
     CK_TILE_DEVICE static auto
     MakeRandValDramWindow([[maybe_unused]] const Kargs& kargs,
                           [[maybe_unused]] index_t i_nhead,
@@ -1657,10 +1656,10 @@ struct FmhaFwdKernel
                                     rand_val_ptr,
                                     make_tuple(kargs.seqlen_q, kargs.seqlen_k),
                                     make_tuple(kargs.stride_randval, 1),
-                                    number<kVectorSize>{},
+                                    number<1>{},
                                     number<1>{}),
                                 lengths,
-                                sequence<kPadQ, kPadK>{});
+                                sequence<true, true>{});
             return make_tile_window(randval_dram, lengths, {i_m0, 0});
         }
         else
@@ -1671,24 +1670,6 @@ struct FmhaFwdKernel
 
     // GQA's query heads of a KV head in clusters along grid x (0: none)
     static constexpr index_t kHeadCluster = detail::head_cluster_v<FmhaPipeline>;
-
-    // qr_tdm_pingpong's dropout: its fp8 P takes the keep mask unscaled, the 1/(1 - p_drop)
-    // on O (kDropoutScaleOnO): scaled, the kept p could pass e4m3's largest value
-    static constexpr bool kDropoutScaleOnO =
-        kPipelineName == "qr_tdm_pingpong" && kHasDropout &&
-        std::is_same_v<typename FmhaPipeline::PDataType, fp8_t>;
-    CK_TILE_DEVICE static auto
-    MakePingPongDropout(const Kargs& kargs, index_t i_batch, index_t i_nhead)
-    {
-        if constexpr(kDropoutScaleOnO)
-        {
-            auto unscaled      = kargs;
-            unscaled.rp_undrop = 1.f;
-            return MakeBlockDropout(unscaled, i_batch, i_nhead);
-        }
-        else
-            return MakeBlockDropout(kargs, i_batch, i_nhead);
-    }
 
     CK_TILE_HOST static bool IsSupportedArgument([[maybe_unused]] const Kargs& kargs)
     {
@@ -3732,142 +3713,127 @@ struct FmhaFwdKernel
                 }
             }();
 
-            const auto make_v_dram = [&](const VDataType* data, auto length) {
-                // column-major V, [hdim_v][seqlen_k]: qr_tdm_pingpong stages it as it is
-                if constexpr(kPipelineName == "qr_tdm_pingpong" &&
-                             std::is_same_v<VLayout, ck_tile::tensor_layout::gemm::ColumnMajor>)
+            const auto make_v_dram = [&](const VDataType* data, index_t length) {
+                const auto v_dram_naive = make_naive_tensor_view<address_space_enum::global,
+                                                                 memory_operation_enum::set,
+                                                                 kKVCoherence>(
+                    data, // will update this pointer if using paged-kvcache
+                    make_tuple(length, kargs.hdim_v),
+                    make_tuple(kargs.stride_v, 1),
+                    number<FmhaPipeline::kAlignmentV>{},
+                    number<1>{});
+
+                // TODO: Add kVHeadDim
+                constexpr index_t XorGroupSize =
+                    FmhaPipeline::Problem::BlockFmhaShape::Gemm1WarpTile::at(number<0>{});
+
+                const auto v_dram_pad = pad_tensor_view(
+                    v_dram_naive,
+                    make_tuple(number<FmhaPipeline::kK1>{}, number<FmhaPipeline::kN1>{}),
+                    sequence<kPadSeqLenK, false>{});
+
+                // TDM needs affine DRAM strides and the logical sequence bounds;
+                // software padding would make invalid V rows readable by DMA.
+                // LDS padding is configured separately by the pipeline policy.
+                if constexpr(kUsesTdmAffineDramPath)
                 {
-                    return make_naive_tensor_view<address_space_enum::global,
-                                                  memory_operation_enum::set,
-                                                  kKVCoherence>(data,
-                                                                make_tuple(kargs.hdim_v, length),
-                                                                make_tuple(kargs.stride_v, 1),
-                                                                number<FmhaPipeline::kAlignmentV>{},
-                                                                number<1>{});
+                    return v_dram_naive;
                 }
                 else
                 {
-                    const auto v_dram_naive = make_naive_tensor_view<address_space_enum::global,
-                                                                     memory_operation_enum::set,
-                                                                     kKVCoherence>(
-                        data, // will update this pointer if using paged-kvcache
-                        make_tuple(length, kargs.hdim_v),
-                        make_tuple(kargs.stride_v, 1),
-                        number<FmhaPipeline::kAlignmentV>{},
-                        number<1>{});
+#if CK_TILE_FMHA_HANDLE_XOR_LENGTH_FOLD
+                    constexpr index_t LDSLayerSize =
+                        256 * numeric_traits<VDataType>::PackedSize / sizeof(VDataType);
+                    constexpr index_t XorLengthFold = LDSLayerSize / (FmhaPipeline::kQKHeaddim);
 
-                    // TODO: Add kVHeadDim
-                    constexpr index_t XorGroupSize =
-                        FmhaPipeline::Problem::BlockFmhaShape::Gemm1WarpTile::at(number<0>{});
-
-                    const auto v_dram_pad = pad_tensor_view(
-                        v_dram_naive,
-                        make_tuple(number<FmhaPipeline::kK1>{}, number<FmhaPipeline::kN1>{}),
-                        sequence<kPadSeqLenK, false>{});
-
-                    // TDM needs affine DRAM strides and the logical sequence bounds;
-                    // software padding would make invalid V rows readable by DMA.
-                    // LDS padding is configured separately by the pipeline policy.
-                    if constexpr(kUsesTdmAffineDramPath)
+                    if constexpr(XorLengthFold > 1)
                     {
-                        return v_dram_naive;
+                        const auto v_dram_unmerged = transform_tensor_view(
+                            v_dram_pad,
+                            make_tuple(
+                                make_unmerge_transform(
+                                    make_tuple(length / XorLengthFold, XorLengthFold)),
+                                make_pass_through_transform(number<FmhaPipeline::kQKHeaddim>{})),
+                            make_tuple(sequence<0>{}, sequence<1>{}),
+                            make_tuple(sequence<0, 1>{}, sequence<2>{}));
+
+                        const auto v_dram_merged = transform_tensor_view(
+                            v_dram_unmerged,
+                            make_tuple(make_pass_through_transform(length / XorLengthFold),
+                                       make_merge_transform_v3_division_mod(make_tuple(
+                                           XorLengthFold, number<FmhaPipeline::kQKHeaddim>{}))),
+                            make_tuple(sequence<0>{}, sequence<1, 2>{}),
+                            make_tuple(sequence<0>{}, sequence<1>{}));
+
+                        const auto v_dram_unmerged_xor = transform_tensor_view(
+                            v_dram_merged,
+                            make_tuple(make_pass_through_transform(length / XorLengthFold),
+                                       make_unmerge_transform(
+                                           make_tuple(number<LDSLayerSize / XorGroupSize>{},
+                                                      number<XorGroupSize>{}))),
+                            make_tuple(sequence<0>{}, sequence<1>{}),
+                            make_tuple(sequence<0>{}, sequence<1, 2>{}));
+
+                        const auto v_dram_permuted = transform_tensor_view(
+                            v_dram_unmerged_xor,
+                            make_tuple(
+                                make_xor_transform(make_tuple(
+                                    length / XorLengthFold, number<LDSLayerSize / XorGroupSize>{})),
+                                make_pass_through_transform(number<XorGroupSize>{})),
+                            make_tuple(sequence<0, 1>{}, sequence<2>{}),
+                            make_tuple(sequence<0, 1>{}, sequence<2>{}));
+
+                        const auto v_dram_tmp = transform_tensor_view(
+                            v_dram_permuted,
+                            make_tuple(make_pass_through_transform(length / XorLengthFold),
+                                       make_unmerge_transform(make_tuple(
+                                           number<XorLengthFold>{},
+                                           number<FmhaPipeline::kQKHeaddim / XorGroupSize>{})),
+                                       make_pass_through_transform(number<XorGroupSize>{})),
+                            make_tuple(sequence<0>{}, sequence<1>{}, sequence<2>{}),
+                            make_tuple(sequence<0>{}, sequence<1, 2>{}, sequence<3>{}));
+
+                        return transform_tensor_view(
+                            v_dram_tmp,
+                            make_tuple(make_merge_transform_v3_division_mod(make_tuple(
+                                           length / XorLengthFold, number<XorLengthFold>{})),
+                                       make_merge_transform_v3_division_mod(make_tuple(
+                                           number<FmhaPipeline::kQKHeaddim / XorGroupSize>{},
+                                           number<XorGroupSize>{}))),
+                            make_tuple(sequence<0, 1>{}, sequence<2, 3>{}),
+                            make_tuple(sequence<0>{}, sequence<1>{}));
                     }
                     else
-                    {
-#if CK_TILE_FMHA_HANDLE_XOR_LENGTH_FOLD
-                        constexpr index_t LDSLayerSize =
-                            256 * numeric_traits<VDataType>::PackedSize / sizeof(VDataType);
-                        constexpr index_t XorLengthFold = LDSLayerSize / (FmhaPipeline::kQKHeaddim);
-
-                        if constexpr(XorLengthFold > 1)
-                        {
-                            const auto v_dram_unmerged = transform_tensor_view(
-                                v_dram_pad,
-                                make_tuple(make_unmerge_transform(
-                                               make_tuple(length / XorLengthFold, XorLengthFold)),
-                                           make_pass_through_transform(
-                                               number<FmhaPipeline::kQKHeaddim>{})),
-                                make_tuple(sequence<0>{}, sequence<1>{}),
-                                make_tuple(sequence<0, 1>{}, sequence<2>{}));
-
-                            const auto v_dram_merged = transform_tensor_view(
-                                v_dram_unmerged,
-                                make_tuple(make_pass_through_transform(length / XorLengthFold),
-                                           make_merge_transform_v3_division_mod(make_tuple(
-                                               XorLengthFold, number<FmhaPipeline::kQKHeaddim>{}))),
-                                make_tuple(sequence<0>{}, sequence<1, 2>{}),
-                                make_tuple(sequence<0>{}, sequence<1>{}));
-
-                            const auto v_dram_unmerged_xor = transform_tensor_view(
-                                v_dram_merged,
-                                make_tuple(make_pass_through_transform(length / XorLengthFold),
-                                           make_unmerge_transform(
-                                               make_tuple(number<LDSLayerSize / XorGroupSize>{},
-                                                          number<XorGroupSize>{}))),
-                                make_tuple(sequence<0>{}, sequence<1>{}),
-                                make_tuple(sequence<0>{}, sequence<1, 2>{}));
-
-                            const auto v_dram_permuted = transform_tensor_view(
-                                v_dram_unmerged_xor,
-                                make_tuple(make_xor_transform(
-                                               make_tuple(length / XorLengthFold,
-                                                          number<LDSLayerSize / XorGroupSize>{})),
-                                           make_pass_through_transform(number<XorGroupSize>{})),
-                                make_tuple(sequence<0, 1>{}, sequence<2>{}),
-                                make_tuple(sequence<0, 1>{}, sequence<2>{}));
-
-                            const auto v_dram_tmp = transform_tensor_view(
-                                v_dram_permuted,
-                                make_tuple(make_pass_through_transform(length / XorLengthFold),
-                                           make_unmerge_transform(make_tuple(
-                                               number<XorLengthFold>{},
-                                               number<FmhaPipeline::kQKHeaddim / XorGroupSize>{})),
-                                           make_pass_through_transform(number<XorGroupSize>{})),
-                                make_tuple(sequence<0>{}, sequence<1>{}, sequence<2>{}),
-                                make_tuple(sequence<0>{}, sequence<1, 2>{}, sequence<3>{}));
-
-                            return transform_tensor_view(
-                                v_dram_tmp,
-                                make_tuple(make_merge_transform_v3_division_mod(make_tuple(
-                                               length / XorLengthFold, number<XorLengthFold>{})),
-                                           make_merge_transform_v3_division_mod(make_tuple(
-                                               number<FmhaPipeline::kQKHeaddim / XorGroupSize>{},
-                                               number<XorGroupSize>{}))),
-                                make_tuple(sequence<0, 1>{}, sequence<2, 3>{}),
-                                make_tuple(sequence<0>{}, sequence<1>{}));
-                        }
-                        else
 #endif // CK_TILE_FMHA_HANDLE_XOR_LENGTH_FOLD
-                        {
-                            const auto v_dram_unmerged = transform_tensor_view(
-                                v_dram_pad,
-                                make_tuple(make_pass_through_transform(length),
-                                           make_unmerge_transform(make_tuple(
-                                               number<FmhaPipeline::kQKHeaddim / XorGroupSize>{},
-                                               number<XorGroupSize>{}))),
-                                make_tuple(sequence<0>{}, sequence<1>{}),
-                                make_tuple(sequence<0>{}, sequence<1, 2>{}));
+                    {
+                        const auto v_dram_unmerged = transform_tensor_view(
+                            v_dram_pad,
+                            make_tuple(make_pass_through_transform(length),
+                                       make_unmerge_transform(make_tuple(
+                                           number<FmhaPipeline::kQKHeaddim / XorGroupSize>{},
+                                           number<XorGroupSize>{}))),
+                            make_tuple(sequence<0>{}, sequence<1>{}),
+                            make_tuple(sequence<0>{}, sequence<1, 2>{}));
 
-                            const auto v_dram_permuted = transform_tensor_view(
-                                v_dram_unmerged,
-                                make_tuple(
-                                    make_xor_transform(make_tuple(
-                                        length, number<FmhaPipeline::kQKHeaddim / XorGroupSize>{})),
-                                    make_pass_through_transform(number<XorGroupSize>{})),
-                                make_tuple(sequence<0, 1>{}, sequence<2>{}),
-                                make_tuple(sequence<0, 1>{}, sequence<2>{}));
+                        const auto v_dram_permuted = transform_tensor_view(
+                            v_dram_unmerged,
+                            make_tuple(
+                                make_xor_transform(make_tuple(
+                                    length, number<FmhaPipeline::kQKHeaddim / XorGroupSize>{})),
+                                make_pass_through_transform(number<XorGroupSize>{})),
+                            make_tuple(sequence<0, 1>{}, sequence<2>{}),
+                            make_tuple(sequence<0, 1>{}, sequence<2>{}));
 
-                            return transform_tensor_view(
-                                v_dram_permuted,
-                                make_tuple(make_pass_through_transform(length),
-                                           make_merge_transform_v3_division_mod(make_tuple(
-                                               number<FmhaPipeline::kQKHeaddim / XorGroupSize>{},
-                                               number<XorGroupSize>{}))),
-                                make_tuple(sequence<0>{}, sequence<1, 2>{}),
-                                make_tuple(sequence<0>{}, sequence<1>{}));
-                        }
-                    } // end else (affine-TDM dispatch above returns v_dram_naive early)
-                }
+                        return transform_tensor_view(
+                            v_dram_permuted,
+                            make_tuple(make_pass_through_transform(length),
+                                       make_merge_transform_v3_division_mod(make_tuple(
+                                           number<FmhaPipeline::kQKHeaddim / XorGroupSize>{},
+                                           number<XorGroupSize>{}))),
+                            make_tuple(sequence<0>{}, sequence<1, 2>{}),
+                            make_tuple(sequence<0>{}, sequence<1>{}));
+                    }
+                } // end else (affine-TDM dispatch above returns v_dram_naive early)
             };
 
             const auto v_dram = [&]() {
@@ -4138,8 +4104,6 @@ struct FmhaFwdKernel
                             quant.sink = static_cast<const float*>(kargs.sink_ptr) + i_nhead_q;
                     }
                     quant.o = v_descale;
-                    if constexpr(kDropoutScaleOnO)
-                        quant.o *= kargs.rp_undrop;
                     if constexpr(kMergedRowQScale || kMxScales)
                     {
                         quant.q = static_cast<const char*>(kargs.q_descale_ptr) +
@@ -4182,13 +4146,13 @@ struct FmhaFwdKernel
                     // a buffer store checks only its first element, so a vector would spill
                     // past seqlen_k; the instances are unpadded for any length (the TDM bounds
                     // the K/V reads), so the randval stores are always bounded
-                    return FmhaPipeline{}(static_cast<decltype(args)&&>(args)...,
-                                          soft_cap,
-                                          soft_cap_rcp,
-                                          MakeRandValDramWindow<1, true, true>(
-                                              kargs, i_nhead_, batch_offset_randval, i_m0),
-                                          MakePingPongDropout(kargs, i_batch_, i_nhead_),
-                                          quant);
+                    return FmhaPipeline{}(
+                        static_cast<decltype(args)&&>(args)...,
+                        soft_cap,
+                        soft_cap_rcp,
+                        MakeRandValDramWindow(kargs, i_nhead_, batch_offset_randval, i_m0),
+                        MakeBlockDropout(kargs, i_batch_, i_nhead_),
+                        quant);
                 }
                 else if constexpr(kMergeNumHeadGroupsSeqLenQ)
                 {
@@ -4510,8 +4474,7 @@ struct FmhaFwdKernel
                 // qr_tdm_pingpong's sequence-padded instances: a query tile whole within its
                 // sequence stores O unchecked, as the unpadded instances do (only a
                 // sequence's last tile can be partial).
-                if constexpr(kPipelineName == "qr_tdm_pingpong" && kPadSeqLenQ && !kPadHeadDimV &&
-                             !(kUseAsyncLdsOStore && PrefillCase))
+                if constexpr(kPipelineName == "qr_tdm_pingpong" && kPadSeqLenQ && !kPadHeadDimV)
                 {
                     if(i_m0 + FmhaPipeline::kM0 <= num_rows_q)
                     {
@@ -4524,12 +4487,8 @@ struct FmhaFwdKernel
                                 number<1>{}),
                             make_tuple(number<FmhaPipeline::kM0>{}, number<FmhaPipeline::kN1>{}),
                             {i_m0, i_n1});
-                        if constexpr(!detail::epilogue_uses_smem_v<EpiloguePipeline>)
-                            EpiloguePipeline{}(o_dram_window, o_acc_tile, nullptr);
-                        else if constexpr(kPipelineDeclaresLds)
-                            EpiloguePipeline{}(o_dram_window, o_acc_tile, nullptr, nullptr);
-                        else
-                            EpiloguePipeline{}(o_dram_window, o_acc_tile, nullptr, smem_ptr);
+                        // its epilogue shuffles through the LDS the pipeline is done with
+                        EpiloguePipeline{}(o_dram_window, o_acc_tile, nullptr, smem_ptr);
                     }
                     else
                         store_output(number<FmhaPipeline::kAlignmentOacc>{});

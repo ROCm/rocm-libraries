@@ -760,14 +760,42 @@ TEST_P(QrTdmPingPongEdges, DataTypeConfig)
     }
 }
 
+// Whether this build's instance list has the head dim's own instances (the test's CMake reads
+// the generated sources): a build without them runs a narrower head dim padded on the next
+// one up, or has no instance at all.
+inline bool BuildHasHeadDim(int hdim)
+{
+    switch(hdim)
+    {
+    case 96:
+#ifdef CK_TILE_TEST_FMHA_HAS_D96
+        return true;
+#else
+        return false;
+#endif
+    case 160:
+#ifdef CK_TILE_TEST_FMHA_HAS_D160
+        return true;
+#else
+        return false;
+#endif
+    case 512:
+#ifdef CK_TILE_TEST_FMHA_HAS_D512
+        return true;
+#else
+        return false;
+#endif
+    default: return true;
+    }
+}
+
 // gfx125x-only: qr_tdm correctness at the head dims this PR added but that the
 // generic General sweep does not cover -- (160,160) and (96,96). The generic
 // suite already exercises 32/64/128/192-128 through qr_tdm but never asserts
 // the pipeline, and never requests 160 or the true 96/96 tile. Non-multiple
 // seqlens select the seqlen-padded instances.
 //
-// In batch mode these cases also lock the bm0 crossover: seqlen_q below the
-// measured N=128 (see GFX125_QR_TDM_BM0_CROSSOVER_MAX_SEQLEN_Q in fmha_fwd.py)
+// In batch mode these cases also lock the bm0 crossover: seqlen_q below N=128
 // must select the bm0=64 tile, and at/above N=128 the bm0=128 tile. seqlen_q=128
 // covers the boundary; 99/127 cover below it. Group mode keys dispatch on the
 // packed total q length, not this seqlen, so the bm0 assertion is batch-only.
@@ -796,6 +824,8 @@ TEST_P(QrTdmNewHeadDim, DataTypeConfig)
 
         auto [mode, dims]                                   = GetParam();
         auto [hdim_q, hdim_v, seqlen_q, seqlen_k, mask_str] = dims;
+        if(!BuildHasHeadDim(hdim_q))
+            GTEST_SKIP() << "This build has no d" << hdim_q << " instances";
 
         std::string selected_kernel;
         auto result = fmha_fwd_run<DataTypeConfig>(mode,
@@ -835,9 +865,8 @@ TEST_P(QrTdmNewHeadDim, DataTypeConfig)
         ASSERT_EQ(result, fwd_result::success);
         EXPECT_NE(selected_kernel.find("_qr_tdm_"), std::string::npos);
 
-        // bm0 crossover at max_seqlen_q == 128 (measured; see
-        // GFX125_QR_TDM_BM0_CROSSOVER_MAX_SEQLEN_Q in fmha_fwd.py). The tile is
-        // embedded in the kernel name as "_b<bm0>x<bn0>x...". Only assert in batch
+        // bm0 crossover at max_seqlen_q == 128. The tile is embedded in the kernel
+        // name as "_b<bm0>x<bn0>x...". Only assert in batch
         // mode: there a.max_seqlen_q == seqlen_q, so the input directly drives tile
         // selection. In group mode a.max_seqlen_q is the packed total q length across
         // the batch (sum of per-sequence lengths), not the per-sequence seqlen, so a
@@ -917,6 +946,8 @@ TEST_P(QrTdmLargeHeadDim, DataTypeConfig)
         auto [hdim, seqlen_q, seqlen_k, mask_str, bias_str, lse, perm] = dims;
 
         const int adjusted_hdim = adjust_hdim(hdim);
+        if(!BuildHasHeadDim(hdim))
+            GTEST_SKIP() << "This build has no d" << hdim << " instances";
 
         std::string selected_kernel;
         auto result = fmha_fwd_run<DataTypeConfig>(mode,
@@ -1183,11 +1214,12 @@ void ExpectFp8Sched(const std::string& kernel_name, bool is_v_rowmajor)
     } while(0)
 
 // Whether this build's instance list has the FP8 scale kind at the head dim: a build may hold
-// the per-head and block descales at d128 only (the test's CMake reads the generated sources).
+// the per-head and block descales at d128 only (the test's CMake reads the generated sources),
+// which serves every head dim above 64 up to 128.
 inline bool BuildHasFp8Scale(std::string_view qscale, int hdim)
 {
 #ifdef CK_TILE_TEST_FMHA_FP8_HEAD_BLOCK_SCALES_D128_ONLY
-    if((qscale == "ph" || qscale == "bs") && hdim != 128)
+    if((qscale == "ph" || qscale == "bs") && (hdim <= 64 || hdim > 128))
         return false;
 #endif
     ck_tile::ignore = qscale;

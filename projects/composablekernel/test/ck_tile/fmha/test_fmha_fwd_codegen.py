@@ -108,7 +108,7 @@ _PINGPONG_LSE_DROPOUT = (
 )
 _PINGPONG_D512_EXCHANGE_LSE = (
     "fmha_fwd_d512_bf16_batch_b16x32x32x512x32x512_r1x2x1_r1x2x1_w16x16x32_w16x16x32_"
-    "qr_tdm_pingpong_vc_pssk_nlogits_nbias_mc_lse_ndropout_nskip_nqscale_ntrload_nsink_"
+    "qr_tdm_pingpong_vr_pssk_nlogits_nbias_mc_lse_ndropout_nskip_nqscale_ntrload_nsink_"
     "gfx125.cpp"
 )
 _PINGPONG_D128_KEY_SPLIT_LSE = (
@@ -138,7 +138,7 @@ _D192_SCHED_FILENAME = re.compile(
     r"^fmha_fwd_d192_bf16_.*_qr_tdm_sched_.*_gfx125\.cpp$"
 )
 # The features qr_tdm_sched and qr_tdm_pingpong took before they also took the logits
-# soft cap, biases, dropout, sink tokens and (pingpong) col-major V.
+# soft cap, biases, dropout and sink tokens.
 _BASE_FEATURES = dict(
     logits="f",
     bias="no",
@@ -3398,19 +3398,6 @@ class TestGfx125V128Codegen(unittest.TestCase):
         # no scheduled tiles at 16 bits or at d192
         for changes in (dict(dtype="bf16"), dict(hdim=192)):
             self.assertFalse(sched_rule(replace(problem, **changes), sched_context))
-        for pipeline_changes in (
-            dict(F_vlayout="col"),
-            dict(F_packgqa="t"),
-        ):
-            self.assertFalse(
-                sched_rule(
-                    problem,
-                    replace(
-                        sched_context,
-                        pipeline=replace(sched.F_pipeline, **pipeline_changes),
-                    ),
-                )
-            )
         self.assertFalse(
             sched_rule(
                 problem,
@@ -5459,8 +5446,8 @@ class TestGfx125QrReplacement(unittest.TestCase):
         # the current counts: pruning passes, and a bound moves up only with the change
         # that explains the growth.
         for mask, total in (
-            ("simplified", 10716),
-            ("generic", 14276),
+            ("simplified", 10708),
+            ("generic", 14268),
         ):
             with self.subTest(mask=mask):
                 _, kernels = get_fwd_blobs(["gfx1250"], None, 0, [-1], mask)

@@ -10,7 +10,7 @@
 
 // qr_tdm_pingpong's gemms, register layouts and LDS descriptors: qr_tdm's policy
 // (BlockFmhaPipelineQRKSVSTdmDefaultPolicy, whose LDS helpers it shares) extended to the key
-// split over warps, column-major V, quantized P and dropout. qr_tdm's own policy is untouched.
+// split over warps, quantized P and dropout. qr_tdm's own policy is untouched.
 
 namespace ck_tile {
 
@@ -105,30 +105,6 @@ struct BlockFmhaPipelineQRKSVSTdmPingPongBasePolicy : BlockFmhaPipelineQRKSVSTdm
             decltype(GetQKBlockGemm<Problem, Problem::BlockFmhaShape::kSubQKHeaddim>())>;
         return make_static_tile_distribution(
             remove_cvref_t<decltype(BlockGemm::MakeABlockDistributionEncode())>{});
-    }
-
-    template <typename Problem, bool Xor = false>
-    CK_TILE_HOST_DEVICE static constexpr auto MakeVLdsBlockDescriptor()
-    {
-        constexpr index_t kNPerBlock = Problem::BlockFmhaShape::kN1;
-        constexpr index_t kKPerBlock = Problem::BlockFmhaShape::kN0;
-        using DataType               = typename Problem::VDataType;
-        using Padding                = LdsPaddingConfigV<Problem>;
-
-        static_assert(!Xor, "qr_tdm V LDS descriptor must remain row-major");
-        // row-major V: [kN0][kN1]; column-major V: [kN1][kN0], as it sits in memory
-        if constexpr(Problem::BlockFmhaShape::IsVLayoutRowMajor)
-            return detail::make_qr_tdm_row_major_lds_descriptor<DataType,
-                                                                kKPerBlock,
-                                                                kNPerBlock,
-                                                                Padding,
-                                                                detail::kQrTdmLdsAccessBytes>();
-        else
-            return detail::make_qr_tdm_row_major_lds_descriptor<DataType,
-                                                                kNPerBlock,
-                                                                kKPerBlock,
-                                                                Padding,
-                                                                detail::kQrTdmLdsAccessBytes>();
     }
 
     // The warps of gemm_1 on K (Gemm1BlockWarps' third entry): each warp takes its own
@@ -229,58 +205,6 @@ struct BlockFmhaPipelineQRKSVSTdmPingPongBasePolicy : BlockFmhaPipelineQRKSVSTdm
             remove_cvref_t<decltype(BlockGemm::MakeBBlockDistributionEncode())>{});
     }
 
-    // V dram dist for the TDM writer path. Trivial tile-major mirrors the
-    // K dist (MakeKDramTileDistribution above): warp-split V's seq dim
-    // (kKPerBlock=kN0) into warpNum chunks; each thread loads the full V
-    // hdim vector (kNPerBlock=kN1). IsWarpLevelParallelOnly=true matches K.
-    //
-    // The baseline B1 5D async-style scatter dist is incompatible with TDM
-    // box-major writes -- the dist projection scatters thread bytes to LDS
-    // positions that ds_load_tr_b128 reads as garbage. The trivial tile-major
-    // form produces a plain row-major LDS layout that the read view + standard
-    // MakeVRegTileDistribution can consume correctly.
-    template <typename Problem>
-    CK_TILE_DEVICE static constexpr auto MakeVDramTileDistribution()
-    {
-        constexpr index_t kBlockSize = Problem::kBlockSize;
-        constexpr index_t kNPerBlock = Problem::BlockFmhaShape::kN1; // V hdim,    128
-        constexpr index_t kKPerBlock = Problem::BlockFmhaShape::kN0; // V seq dim, 64
-        constexpr index_t warpNum    = kBlockSize / get_warp_size();
-
-        if constexpr(!Problem::BlockFmhaShape::IsVLayoutRowMajor)
-        {
-            // column-major V: the hdim rows split over the warps
-            static_assert(kNPerBlock % warpNum == 0);
-            return make_static_tile_distribution(
-                tile_distribution_encoding<
-                    sequence<>,
-                    tuple<sequence<warpNum, kNPerBlock / warpNum>, sequence<kKPerBlock>>,
-                    tuple<sequence<1>>,
-                    tuple<sequence<0>>,
-                    sequence<1, 2>,
-                    sequence<1, 0>>{},
-                bool_constant<true>{});
-        }
-        else
-        {
-            static_assert(kKPerBlock % warpNum == 0,
-                          "V kN0 (seq) must be divisible by warpNum for trivial tile-major V dist");
-
-            return make_static_tile_distribution(
-                tile_distribution_encoding<
-                    sequence<>,                                    // R: empty
-                    tuple<sequence<warpNum, kKPerBlock / warpNum>, // X[0]: V seq dim, warp split
-                                                                   // (8, 8)
-                          sequence<kNPerBlock>>, // X[1]: V hdim, single full vector per thread
-                                                 // (128)
-                    tuple<sequence<1>>,          // PsToRH: warp dim mapping
-                    tuple<sequence<0>>,          // PsToRH_lid
-                    sequence<1, 2>,              // YsToD outer
-                    sequence<1, 0>>{},           // YsToD inner
-                bool_constant<true>{});          // IsWarpLevelParallelOnly
-        }
-    }
-
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr auto MakePRegTileDistribution()
     {
@@ -300,22 +224,10 @@ struct BlockFmhaPipelineQRKSVSTdmPingPongBasePolicy : BlockFmhaPipelineQRKSVSTdm
         constexpr auto v_block_dstr_encode =
             remove_cvref_t<decltype(BlockGemm::MakeBBlockDistributionEncode())>{};
 
-        // a column-major V is read as it is ([kN1][kN0], K-contiguous); a row-major one
-        // through the transposed LDS read
-        if constexpr(!Problem::BlockFmhaShape::IsVLayoutRowMajor)
-            return make_static_tile_distribution(v_block_dstr_encode);
-        else
-            return make_static_tile_distribution(
-                typename InputTileDistributionTraits<
-                    decltype(v_block_dstr_encode),
-                    typename Problem::VDataType>::TransposedDstrEncode{});
-    }
-
-    template <typename Problem>
-    CK_TILE_HOST_DEVICE static constexpr ck_tile::index_t GetSmemSizeV()
-    {
-        return MakeVLdsBlockDescriptor<Problem>().get_element_space_size() *
-               sizeof(typename Problem::VDataType);
+        // V is read through the transposed LDS read
+        return make_static_tile_distribution(typename InputTileDistributionTraits<
+                                             decltype(v_block_dstr_encode),
+                                             typename Problem::VDataType>::TransposedDstrEncode{});
     }
 
     template <typename Problem>

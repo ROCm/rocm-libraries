@@ -58,7 +58,8 @@ with tile i + 1; the 128-row tiles do the same for V. Two or more resident
 blocks per CU overlap one block's softmax with another's gemms, where
 `qr_tdm_sched` prefetches and schedules within one block.
 
-Every head dim and data type has the same three tiles:
+Every head dim and data type has the same three tiles (MX at d64, d128 and d256
+only the 16-row one: `qr_tdm_fp8_sched` runs their prefill):
 
 | Q tile | queries |
 |---|---|
@@ -66,7 +67,7 @@ Every head dim and data type has the same three tiles:
 | 64 rows | 17 to 127 rows, and masks with windows of fewer than 512 keys |
 | 128 rows | 128 rows or more; none for Q/K rows of 512 bytes or more (16-bit d256, d512) |
 
-d96, d160, d192/128 and MX above d64 keep the 128-row tile under any window.
+d96, d160 and d192/128 keep the 128-row tile under any window.
 
 The 16-row tile splits each trip's keys over its warps (flash decoding within
 the block; not at d512): every warp runs its own online softmax and the warps
@@ -74,8 +75,7 @@ merge through LDS after the K loop. At d128, FP16/BF16 and FP8 have a second
 16-row tile with longer trips for long key ranges. GQA decode also folds the
 query heads of a K/V head into one tile's rows (`_packgqa` instances,
 `fmha_fwd_can_merge_head_groups`), so each K/V tile is read once per group. MX
-uses the same tiles on the scaled WMMA (16x16x128, one E8M0 scale per 32
-elements).
+runs its tiles on the scaled WMMA (16x16x128, one E8M0 scale per 32 elements).
 
 FP16/BF16 d64, d128 and d192/128 have four more tiles for prefill:
 
@@ -98,7 +98,9 @@ has neither dropout nor ALiBi, D512 no dropout, soft cap or group skip); FP8 als
 has an elementwise bias. Bias, ALiBi, dropout, the soft cap and group skip run
 on a head dim's last (128-row, or where there is none 64-row) tile at any query
 length. V is row-major. FP16/BF16 takes any head dim up to the bucket's; FP8 and MX take head
-dims of whole 8-element rows.
+dims of whole 8-element rows. MX prefill at d64, d128 and d256 has `qr_tdm_fp8_sched`'s
+instances only: the bucket's own head dim, with descale pointers and strides aligned to its
+E8M0 rows.
 
 It takes every forward call of its head dims except:
 
