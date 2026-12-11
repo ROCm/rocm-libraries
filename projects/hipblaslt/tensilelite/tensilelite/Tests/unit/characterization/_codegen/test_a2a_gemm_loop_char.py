@@ -264,6 +264,8 @@ def test_a2a_gemm_gfx950_emits_assembly(group):
         assert_assembles(src, base)
         missing = [m for m in _A2A_GEMM_MARKERS if m not in src]
         assert not missing, f"Kernel {base!r}: missing A2AGemm markers {missing}"
+        shared = [m for m in ("a2a_ring_share", "a2a_settle", "a2a_shared_ring") if m in src]
+        assert not shared, f"Kernel {base!r}: gfx1250 ring sharing emitted: {shared}"
         subRounds = _SUB_ROUNDS.search(src)
         assert subRounds, f"Kernel {base!r}: no AASR<n> in the kernel name"
         pgr = int(_PGR.search(src).group(1))
