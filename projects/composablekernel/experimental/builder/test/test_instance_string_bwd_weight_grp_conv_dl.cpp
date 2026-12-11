@@ -11,13 +11,14 @@ namespace {
 
 namespace ckr = ck_tile::reflect;
 
-// Use the first instance from device_grouped_conv_bwd_weight_dl_f16_instances
+// Use the first instance from device_grouped_conv_bwd_weight_dl_instances
 using InstanceTuple =
-    ck::tensor_operation::device::instance::device_grouped_conv_bwd_weight_dl_f16_instances<
+    ck::tensor_operation::device::instance::device_grouped_conv_bwd_weight_dl_instances<
         2,                                     // NDimSpatial
         ck::tensor_layout::convolution::GNHWC, // ALayout (InLayout)
         ck::tensor_layout::convolution::GKYXC, // BLayout (WeiLayout)
         ck::tensor_layout::convolution::GNHWK, // ELayout (OutLayout)
+        ck::half_t,                            // DataType
         ck::tensor_operation::device::ConvolutionBackwardWeightSpecialization::Default>;
 
 using DeviceInstance = typename std::tuple_element<0, InstanceTuple>::type;
