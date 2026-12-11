@@ -78,6 +78,7 @@ struct ResampleGraph
     bool sourceVirtual = false;
     data_objects::DataType computeType = data_objects::DataType::FLOAT;
     bool twoNodes = false;
+    data_objects::DataType indexType = data_objects::DataType::INT32;
     // The forward's x and y (the backward's dx and dy), and the window over them.
     std::vector<int64_t> inputDims = INPUT_DIMS;
     std::vector<int64_t> outputDims = OUTPUT_DIMS;
@@ -113,13 +114,8 @@ flatbuffers::FlatBufferBuilder buildResampleGraph(const ResampleGraph& spec)
                                                                  false));
     if(spec.withIndex)
     {
-        tensors.push_back(data_objects::CreateTensorAttributesDirect(builder,
-                                                                     INDEX_UID,
-                                                                     nullptr,
-                                                                     data_objects::DataType::INT32,
-                                                                     &indexStrides,
-                                                                     &spec.outputDims,
-                                                                     false));
+        tensors.push_back(data_objects::CreateTensorAttributesDirect(
+            builder, INDEX_UID, nullptr, spec.indexType, &indexStrides, &spec.outputDims, false));
     }
 
     const std::vector<int64_t> pads = {spec.pad, spec.pad};
@@ -618,6 +614,56 @@ TEST(TestHipMlopsResampleDevice, MaxpoolIndexAndBackwardMatchTheReference)
         buildResampleGraph(backward),
         {{SOURCE_UID, dy.get()}, {RESULT_UID, dx.get()}, {INDEX_UID, indexBuffer.get()}}));
     expectNear(dx.read(), backwardReference(dyValues, data_objects::ResampleMode::MAXPOOL, index));
+}
+
+// MIOpen's 1-byte index reaches the engines as DataType::INT8. A 15 x 17 identity max pool gives
+// every position its own index, 0..254, so forward writes and backward reads positions above 127
+// through the byte and the gradient must land back where it came from.
+TEST(TestHipMlopsResampleDevice, Int8IndexCarriesPositionsAbove127ThroughForwardAndBackward)
+{
+    SKIP_IF_NO_DEVICES();
+
+    constexpr int64_t H = 15;
+    constexpr int64_t W = 17;
+    const std::vector<int64_t> dims = {1, 1, H, W};
+    const auto count = elementCount(dims);
+    ASSERT_EQ(count, 255U);
+
+    ResampleGraph forward;
+    forward.withIndex = true;
+    forward.indexType = data_objects::DataType::INT8;
+    forward.inputDims = dims;
+    forward.outputDims = dims;
+    forward.window = 1;
+    forward.stride = 1;
+    forward.pad = 0;
+
+    const auto x = deterministicValues(count, 0.9f);
+    const DeviceBuffer<float> xBuffer(count, x);
+    const DeviceBuffer<float> yBuffer(count);
+    const DeviceBuffer<uint8_t> indexBuffer(count);
+    ASSERT_NO_FATAL_FAILURE(executeThroughTheEngine(RESAMPLE_FWD_ENGINE,
+                                                    buildResampleGraph(forward),
+                                                    {{SOURCE_UID, xBuffer.get()},
+                                                     {RESULT_UID, yBuffer.get()},
+                                                     {INDEX_UID, indexBuffer.get()}}));
+    expectNear(yBuffer.read(), x);
+    const auto index = indexBuffer.read();
+    for(size_t i = 0; i < index.size(); ++i)
+    {
+        EXPECT_EQ(index[i], i) << "position " << i;
+    }
+
+    auto backward = forward;
+    backward.backward = true;
+    const auto dyValues = deterministicValues(count, 1.7f);
+    const DeviceBuffer<float> dy(count, dyValues);
+    const DeviceBuffer<float> dx(count);
+    ASSERT_NO_FATAL_FAILURE(executeThroughTheEngine(
+        RESAMPLE_BWD_ENGINE,
+        buildResampleGraph(backward),
+        {{SOURCE_UID, dy.get()}, {RESULT_UID, dx.get()}, {INDEX_UID, indexBuffer.get()}}));
+    expectNear(dx.read(), dyValues);
 }
 
 TEST(TestHipMlopsResampleDevice, TheProviderAdvertisesTheBlockKnob)
