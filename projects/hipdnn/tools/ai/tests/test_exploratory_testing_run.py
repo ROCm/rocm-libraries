@@ -154,6 +154,7 @@ def test_init_create_duplicate_and_runner_parsing(tmp_path):
     assert data["window_start"] is None
     assert data["status"] == {"cycle": 0, "phase": "pin", "wave": 0}
     assert data["runners"] == {"gpu": ["/opt/bin/gpu-runner.sh", "--arch", "gfx942"]}
+    assert data["smoke_engines"] == {}
     assert data["lanes_spec"] == ["BB_Ops", "-WB_Backend", "T_TSAN"]
     assert data["black_box"] == 3
     assert data["white_box"] == 3
@@ -1097,3 +1098,156 @@ def test_concurrent_lock_run_contention(tmp_path):
     assert len(data["lanes"]) == n_lanes
     for i in range(n_lanes):
         assert f"L_{i}" in data["lanes"]
+
+
+def test_valid_phases_includes_critical_review_and_resume_fallback(tmp_path):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("xt_run", SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert len(mod.VALID_PHASES) == 14
+    assert list(mod.VALID_PHASES[-4:]) == [
+        "triage",
+        "critical-review",
+        "awaiting-user",
+        "closed",
+    ]
+
+    rd = tmp_path / "run_cr"
+    run_cli(
+        "init",
+        rd,
+        "--run",
+        "r-cr",
+        "--head",
+        HEAD_A,
+        "--evidence",
+        tmp_path / "ev",
+        "--scratch",
+        tmp_path / "sc",
+    )
+    run_cli("set-status", rd, "--phase", "critical-review", "--cycle", "1")
+    res = run_cli("resume", rd)
+    assert "action: critical-review" in res.stdout
+    assert "detail: continue phase critical-review" in res.stdout
+
+
+def test_dispose_allows_dismissed_and_merged(tmp_path):
+    rd = tmp_path / "run_disp_cr"
+    ledger = tmp_path / "ledger.json"
+    run_cli(
+        "init",
+        rd,
+        "--run",
+        "r-disp-cr",
+        "--head",
+        HEAD_A,
+        "--evidence",
+        tmp_path / "ev",
+        "--scratch",
+        tmp_path / "sc",
+    )
+    drafts = rd / "lanes" / "BB_Ops" / "drafts"
+    drafts.mkdir(parents=True, exist_ok=True)
+    for idx, status in enumerate(("DISMISSED", "MERGED:XT-001"), start=1):
+        draft_name = f"draft_{idx}"
+        (drafts / f"{draft_name}.cpp").write_text("// cpp\n", encoding="utf-8")
+        ledger.write_text(
+            json.dumps(
+                {
+                    "schema_version": 2,
+                    "entries": [
+                        {"id": f"XT-00{idx + 1}", "test": draft_name, "status": status}
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        res = run_cli(
+            "dispose", rd, "BB_Ops", draft_name, "--ledger", ledger, "--final"
+        )
+        assert f"disposed: BB_Ops/{draft_name} files=1" in res.stdout
+        assert not (drafts / f"{draft_name}.cpp").exists()
+        assert (rd / "lanes" / "BB_Ops" / "disposed" / f"{draft_name}.cpp").exists()
+
+
+def test_smoke_engines_validation_backfill_and_per_runner_replace(tmp_path):
+    rd = tmp_path / "run_se"
+    # Rejected on fresh init
+    bad_fresh = run_cli(
+        "init",
+        rd,
+        "--run",
+        "r-se",
+        "--head",
+        HEAD_A,
+        "--evidence",
+        tmp_path / "ev",
+        "--scratch",
+        tmp_path / "sc",
+        "--runner",
+        "r1 /bin/r1",
+        "--smoke-engines",
+        "r1=EngA",
+        check=False,
+    )
+    assert bad_fresh.returncode == 1
+    assert "--smoke-engines requires --update" in bad_fresh.stderr
+
+    # Fresh init succeeds and initializes smoke_engines to {}
+    run_cli(
+        "init",
+        rd,
+        "--run",
+        "r-se",
+        "--head",
+        HEAD_A,
+        "--evidence",
+        tmp_path / "ev",
+        "--scratch",
+        tmp_path / "sc",
+        "--runner",
+        "r1 /bin/r1",
+    )
+    assert read_run(rd)["smoke_engines"] == {}
+
+    # Legacy v2 run.json lacking smoke_engines gets backfilled on init --update
+    legacy = read_run(rd)
+    del legacy["smoke_engines"]
+    write_run(rd, legacy)
+    run_cli("init", rd, "--update", "--install", "/opt/hipdnn")
+    assert read_run(rd)["smoke_engines"] == {}
+
+    # --runner and --smoke-engines in same --update call: runner updated BEFORE validation
+    run_cli(
+        "init",
+        rd,
+        "--update",
+        "--runner",
+        "r2 /bin/r2",
+        "--smoke-engines",
+        "r1= EngB , EngA , EngB , ",
+        "--smoke-engines",
+        "r2=EngX",
+    )
+    assert read_run(rd)["smoke_engines"] == {
+        "r1": ["EngA", "EngB"],
+        "r2": ["EngX"],
+    }
+
+    # Updating r1 replaces r1's engines while preserving r2
+    run_cli("init", rd, "--update", "--smoke-engines", "r1=EngC")
+    assert read_run(rd)["smoke_engines"] == {
+        "r1": ["EngC"],
+        "r2": ["EngX"],
+    }
+
+    # Invalid specs rejected
+    for bad_spec in ("r1", "unknown=EngA", "r1=", "r1= , , "):
+        bad = run_cli("init", rd, "--update", "--smoke-engines", bad_spec, check=False)
+        assert bad.returncode == 1, f"expected failure for {bad_spec!r}"
+    assert read_run(rd)["smoke_engines"] == {
+        "r1": ["EngC"],
+        "r2": ["EngX"],
+    }

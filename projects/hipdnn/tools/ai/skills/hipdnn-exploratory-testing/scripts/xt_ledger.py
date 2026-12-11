@@ -11,6 +11,9 @@ Usage: xt_ledger.py run-id        <evidence-dir> --head H [--date D]
        xt_ledger.py update        <ledger.json> [<outcomes.tsv>...] --head H [--repo DIR]
        xt_ledger.py update        <ledger.json> --set-triage XT-NNN --introduced V
                                   --window inside|outside|n/a
+       xt_ledger.py review        <ledger.json> <id> --verdict confirmed|adjusted|dismissed|merged
+                                  [--severity S] [--component C] [--merged-into XT-NNN]
+                                  --reason TEXT
        xt_ledger.py verdict       <lane> <draft> <outcomes.tsv>...
        xt_ledger.py diff-outcomes --earlier-run <prev-run-dir> <current-outcomes.tsv>...
        xt_ledger.py render        <ledger.json> [--md <LEDGER.md>] [--known-blackbox <file>]
@@ -36,6 +39,19 @@ GENERATED_HEADER = "<!-- Generated from ledger.json — do not edit by hand -->"
 SEVERITIES = ("Critical", "High", "Medium", "Low")
 INITIAL_STATUS = ("PENDING-DEVICE", "UNVERIFIED")
 WINDOW_CHOICES = ("inside", "outside", "n/a")
+VALID_COMPONENTS = (
+    "hipdnn-frontend",
+    "hipdnn-backend",
+    "hipdnn-sdk",
+    "hipdnn-python",
+    "miopen-provider",
+    "hip-kernel-provider",
+    "hipblaslt-provider",
+    "delegated-library",
+    "docs",
+    "other",
+)
+VALID_REVIEW_VERDICTS = ("confirmed", "adjusted", "dismissed", "merged")
 VALID_OUTCOMES = frozenset({"PASS", "FAIL", "SKIP", "ERROR"})
 WORST_FIRST = ("FAIL", "ERROR", "PASS", "SKIP")
 ID_RE = re.compile(r"XT-(\d+)")
@@ -52,8 +68,12 @@ LEDGER_COLS = (
     "window",
     "test",
     "known-ref",
+    "component",
+    "review",
 )
-KNOWN_BLACKBOX_COLS = [c for c in LEDGER_COLS if c not in ("introduced", "window")]
+KNOWN_BLACKBOX_COLS = [
+    c for c in LEDGER_COLS if c not in ("introduced", "window", "component", "review")
+]
 RUNS_COLS = (
     "run",
     "head",
@@ -189,8 +209,8 @@ def format_arches(arches):
 
 def _cell_out(value):
     value = str(value)
-    if "\n" in value:
-        raise XtError(f"table cell contains a newline: {value!r}")
+    if "\n" in value or "\r" in value:
+        raise XtError(f"table cell contains a newline or carriage return: {value!r}")
     return value.replace("|", "\\|") if value else "-"
 
 
@@ -202,6 +222,9 @@ def render_table(columns, entries):
         "|" + "---|" * len(columns),
     ]
     for e in entries:
+        verdict = e.get("review_verdict", "")
+        note = e.get("review_note", "")
+        review = f"{verdict}: {note}" if verdict and note else verdict or note
         row = {
             "id": e.get("id", ""),
             "title": e.get("title", ""),
@@ -214,6 +237,8 @@ def render_table(columns, entries):
             "window": e.get("window", ""),
             "test": e.get("test", ""),
             "known-ref": e.get("known_ref", ""),
+            "component": e.get("component", ""),
+            "review": review,
         }
         lines.append("| " + " | ".join(_cell_out(row[c]) for c in columns) + " |")
     return "\n".join(lines) + "\n"
@@ -354,6 +379,9 @@ def update_ledger(entries, outcomes, head, repo):
     h = head12(head)
     changed = []
     for entry in entries:
+        old = entry["status"]
+        if old == "DISMISSED" or old.startswith("MERGED:"):
+            continue
         per_arch = draft_outcomes(outcomes, entry["lane"], entry["test"])
         if not per_arch:
             continue
@@ -364,10 +392,12 @@ def update_ledger(entries, outcomes, head, repo):
             if outcome == "FAIL":
                 failed.add(arch)
             arches = apply_arch(arches, arch, outcome, h, arch in lane_wide)
-        old = entry["status"]
         entry["arches"] = arches
         entry["status"] = summarize(old, arches, failed, h, repo)
         if entry["status"] != old:
+            if entry["status"] == "OPEN":
+                entry["review_verdict"] = ""
+                entry["review_note"] = ""
             changed.append((entry["id"], old, entry["status"]))
     return changed
 
@@ -422,6 +452,9 @@ def cmd_add(a):
                 "window": a.window or "",
                 "test": a.test,
                 "known_ref": a.known_ref or "",
+                "component": "",
+                "review_verdict": "",
+                "review_note": "",
             }
         )
         save_ledger(a.ledger, data)
@@ -459,6 +492,74 @@ def cmd_update(a):
         save_ledger(a.ledger, data)
     for entry_id, old, new in changed:
         print(f"{entry_id}\t{old}\t{new}")
+
+
+def cmd_review(a):
+    """Record a critical-review verdict, optional component/severity, and reason for an OPEN entry."""
+    reason = a.reason.strip()
+    if not reason:
+        raise XtError("--reason must be non-empty")
+    if a.verdict == "adjusted":
+        if a.severity is None:
+            raise XtError("--verdict adjusted requires --severity")
+    elif a.severity is not None:
+        raise XtError(
+            f"--severity is only allowed with --verdict adjusted, not {a.verdict}"
+        )
+    if a.verdict == "merged":
+        if not a.merged_into:
+            raise XtError("--verdict merged requires --merged-into")
+        if a.merged_into == a.id:
+            raise XtError(f"cannot merge {a.id} into itself")
+    elif a.merged_into is not None:
+        raise XtError(
+            f"--merged-into is only allowed with --verdict merged, not {a.verdict}"
+        )
+
+    with ledger_lock(a.ledger):
+        data = load_ledger(a.ledger)
+        entries_list = data["entries"]
+        entry = next((e for e in entries_list if e.get("id") == a.id), None)
+        if entry is None:
+            raise XtError(f"entry {a.id!r} not found in {a.ledger}")
+        if entry.get("status") != "OPEN":
+            raise XtError(
+                f"entry {a.id} has status {entry.get('status')!r}; only OPEN entries can be reviewed"
+            )
+        if a.verdict in ("dismissed", "merged"):
+            dependents = [
+                e.get("id", "?")
+                for e in entries_list
+                if e.get("status") == f"MERGED:{a.id}"
+            ]
+            if dependents:
+                raise XtError(
+                    f"cannot mark {a.id} as {a.verdict}: {', '.join(dependents)} already merged into {a.id}"
+                )
+        if a.verdict == "merged":
+            target = next(
+                (e for e in entries_list if e.get("id") == a.merged_into), None
+            )
+            if target is None:
+                raise XtError(
+                    f"--merged-into target {a.merged_into!r} not found in {a.ledger}"
+                )
+            if target.get("status") != "OPEN":
+                raise XtError(
+                    f"--merged-into target {a.merged_into} has status {target.get('status')!r}; target must be OPEN"
+                )
+            entry["status"] = f"MERGED:{a.merged_into}"
+        elif a.verdict == "dismissed":
+            entry["status"] = "DISMISSED"
+        elif a.verdict == "adjusted":
+            entry["severity"] = a.severity
+
+        entry["review_verdict"] = a.verdict
+        entry["review_note"] = reason
+        if a.component is not None:
+            entry["component"] = a.component
+        save_ledger(a.ledger, data)
+    print(f"{entry['id']}\t{entry['status']}\t{entry['severity']}\t{a.verdict}")
 
 
 def cmd_verdict(a):
@@ -577,6 +678,25 @@ def cmd_runs_append(a):
     atomic_write(path, existing + "\t".join(cells) + "\n")
 
 
+def _normalize_dash_values(raw_argv):
+    """Bind leading-dash values (e.g. `--reason "-inf ..."`) with `=` so argparse accepts them."""
+    dash_opts = ("--reason", "--title")
+    out, i = [], 0
+    while i < len(raw_argv):
+        tok = raw_argv[i]
+        if (
+            tok in dash_opts
+            and i + 1 < len(raw_argv)
+            and raw_argv[i + 1].startswith("-")
+        ):
+            out.append(f"{tok}={raw_argv[i + 1]}")
+            i += 2
+        else:
+            out.append(tok)
+            i += 1
+    return out
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -614,6 +734,15 @@ def main(argv=None):
     s.add_argument("--introduced")
     s.add_argument("--window", choices=WINDOW_CHOICES)
 
+    s = add("review", cmd_review)
+    s.add_argument("ledger")
+    s.add_argument("id")
+    s.add_argument("--verdict", required=True, choices=VALID_REVIEW_VERDICTS)
+    s.add_argument("--severity", choices=SEVERITIES)
+    s.add_argument("--component", choices=VALID_COMPONENTS)
+    s.add_argument("--merged-into")
+    s.add_argument("--reason", required=True)
+
     s = add("verdict", cmd_verdict)
     s.add_argument("lane")
     s.add_argument("draft")
@@ -639,7 +768,8 @@ def main(argv=None):
     s.add_argument("--lanes-worked", required=True)
     s.add_argument("--findings", required=True)
 
-    args = p.parse_args(argv)
+    raw = list(sys.argv[1:] if argv is None else argv)
+    args = p.parse_args(_normalize_dash_values(raw))
     try:
         args.fn(args)
     except XtError as e:

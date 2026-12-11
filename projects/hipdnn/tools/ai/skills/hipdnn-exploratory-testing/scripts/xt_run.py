@@ -35,6 +35,7 @@ VALID_PHASES = (
     "testing",
     "gating",
     "triage",
+    "critical-review",
     "awaiting-user",
     "closed",
 )
@@ -535,6 +536,8 @@ def cmd_init(a):
     rd, rj, lock = run_paths(a.run_dir)
     if a.update and not rj.exists():
         raise XtError(f"run.json does not exist in {rd}; omit --update to initialize")
+    if not a.update and a.smoke_engines:
+        raise XtError("--smoke-engines requires --update")
     rd.mkdir(parents=True, exist_ok=True)
     with file_lock(lock):
         if a.update:
@@ -566,6 +569,7 @@ def cmd_init(a):
                     f"cannot modify immutable flag(s) with --update: {', '.join(immutable)}"
                 )
             data = read_json(rj, "run.json")
+            data.setdefault("smoke_engines", {})
             if a.install is not None:
                 data["install"] = a.install
             if a.install_flags is not None:
@@ -578,6 +582,26 @@ def cmd_init(a):
                     name, argv = parse_runner_spec(spec)
                     runners[name] = argv
                 data["runners"] = runners
+            if a.smoke_engines:
+                smoke_engines = dict(data.get("smoke_engines", {}))
+                runners_map = data.get("runners", {})
+                for spec in a.smoke_engines:
+                    runner, sep, csv = spec.partition("=")
+                    if not sep or not runner.strip():
+                        raise XtError(
+                            f"bad --smoke-engines {spec!r}: expected '<runner>=<csv>'"
+                        )
+                    if runner not in runners_map:
+                        raise XtError(f"--smoke-engines unknown runner {runner!r}")
+                    engines = sorted(
+                        {part.strip() for part in csv.split(",") if part.strip()}
+                    )
+                    if not engines:
+                        raise XtError(
+                            f"bad --smoke-engines {spec!r}: empty engine list"
+                        )
+                    smoke_engines[runner] = engines
+                data["smoke_engines"] = smoke_engines
             if a.black_box is not None:
                 if a.black_box < 0:
                     raise XtError("--black-box must be >= 0")
@@ -672,6 +696,7 @@ def cmd_init(a):
                 a.therock_revision if a.therock_revision is not None else ""
             ),
             "runners": runners,
+            "smoke_engines": {},
             "describe": {},
             "known": list(a.known or ()),
             "hazard_knowledge": a.hazard_knowledge,
@@ -1064,12 +1089,16 @@ def cmd_dispose(a):
         if ledger_path.exists():
             ledger = read_json(ledger_path, "ledger.json")
             for entry in ledger.get("entries", []):
-                if entry.get("test") == a.draft and not str(
-                    entry.get("status", "")
-                ).startswith("FIXED"):
-                    raise XtError(
-                        f"cannot dispose {a.draft}: ledger entry {entry.get('id', '?')} has status {entry.get('status')}"
-                    )
+                if entry.get("test") == a.draft:
+                    status = str(entry.get("status", ""))
+                    if not (
+                        status.startswith("FIXED")
+                        or status == "DISMISSED"
+                        or status.startswith("MERGED:")
+                    ):
+                        raise XtError(
+                            f"cannot dispose {a.draft}: ledger entry {entry.get('id', '?')} has status {entry.get('status')}"
+                        )
 
         matching = (
             [
@@ -1122,6 +1151,7 @@ def build_parser():
     sp.add_argument("--agents", type=int, default=None)
     sp.add_argument("--cores", type=int, default=None)
     sp.add_argument("--runner", action="append", default=None)
+    sp.add_argument("--smoke-engines", action="append", default=None)
     sp.add_argument("--since", default=None)
     sp.add_argument("--repo", default=None)
     sp.add_argument("--black-box", type=int, default=None)

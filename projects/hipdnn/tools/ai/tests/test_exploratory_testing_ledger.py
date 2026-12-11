@@ -148,6 +148,9 @@ def test_add_renders_ledger_md_with_header_and_respects_status_rules(xl, tmp_pat
     add_entry(xl, ledger, arches=("gfx942",))
     e0 = entry(ledger, 0)
     assert e0["id"] == "XT-001"
+    assert e0["component"] == ""
+    assert e0["review_verdict"] == ""
+    assert e0["review_note"] == ""
     assert e0["status"] == "OPEN"
     assert e0["arches"] == [
         {"arch": "gfx942", "state": "OPEN", "reason": "", "head": "a" * 12}
@@ -862,3 +865,575 @@ def test_runs_append_validation_errors(xl, tmp_path, capsys):
             argv += [flag, val]
         assert xl.main(argv) == 1
         assert "RUNS.tsv row contains tab or newline" in capsys.readouterr().err
+
+
+def test_review_verdicts_cross_flags_dash_values_and_rendering(xl, tmp_path, capsys):
+    ledger = tmp_path / "ledger.json"
+    assert (
+        xl.main(
+            [
+                "add",
+                str(ledger),
+                "--title",
+                "-inf clip bound fails",
+                "--severity",
+                "High",
+                "--reachable",
+                "yes",
+                "--lane",
+                "BB_Ops",
+                "--test",
+                "Issue_BB_Ops_01_clip",
+                "--arch",
+                "gfx942",
+                "--head",
+                H1,
+            ]
+        )
+        == 0
+    )
+    assert entry(ledger, 0)["title"] == "-inf clip bound fails"
+    add_entry(xl, ledger, test="Issue_WB_HKP_02_dup")
+    add_entry(xl, ledger, test="Issue_WB_HKP_03_false")
+    capsys.readouterr()
+
+    # confirmed with component and dash-prefixed reason
+    assert (
+        xl.main(
+            [
+                "review",
+                str(ledger),
+                "XT-001",
+                "--verdict",
+                "confirmed",
+                "--component",
+                "hipdnn-frontend",
+                "--reason",
+                "-inf mask triggers wrong output",
+            ]
+        )
+        == 0
+    )
+    assert capsys.readouterr().out == "XT-001\tOPEN\tHigh\tconfirmed\n"
+    e0 = entry(ledger, 0)
+    assert e0["component"] == "hipdnn-frontend"
+    assert e0["review_verdict"] == "confirmed"
+    assert e0["review_note"] == "-inf mask triggers wrong output"
+
+    # adjusted without --component preserves existing component
+    assert (
+        xl.main(
+            [
+                "review",
+                str(ledger),
+                "XT-001",
+                "--verdict",
+                "adjusted",
+                "--severity",
+                "Critical",
+                "--reason",
+                "  calibrated to Critical  ",
+            ]
+        )
+        == 0
+    )
+    assert capsys.readouterr().out == "XT-001\tOPEN\tCritical\tadjusted\n"
+    e0 = entry(ledger, 0)
+    assert e0["component"] == "hipdnn-frontend"
+    assert e0["severity"] == "Critical"
+    assert e0["review_verdict"] == "adjusted"
+    assert e0["review_note"] == "calibrated to Critical"
+
+    # merged into XT-001
+    assert (
+        xl.main(
+            [
+                "review",
+                str(ledger),
+                "XT-002",
+                "--verdict",
+                "merged",
+                "--merged-into",
+                "XT-001",
+                "--component",
+                "hip-kernel-provider",
+                "--reason",
+                "duplicate of XT-001",
+            ]
+        )
+        == 0
+    )
+    assert capsys.readouterr().out == "XT-002\tMERGED:XT-001\tHigh\tmerged\n"
+    assert entry(ledger, 1)["status"] == "MERGED:XT-001"
+
+    # dismissed
+    assert (
+        xl.main(
+            [
+                "review",
+                str(ledger),
+                "XT-003",
+                "--verdict",
+                "dismissed",
+                "--component",
+                "delegated-library",
+                "--reason",
+                "fixed in head",
+            ]
+        )
+        == 0
+    )
+    assert capsys.readouterr().out == "XT-003\tDISMISSED\tHigh\tdismissed\n"
+    assert entry(ledger, 2)["status"] == "DISMISSED"
+
+    # 13-col LEDGER.md and 9-col known-blackbox.md
+    assert len(xl.LEDGER_COLS) == 13
+    assert xl.LEDGER_COLS[-2:] == ("component", "review")
+    assert len(xl.KNOWN_BLACKBOX_COLS) == 9
+    assert set(xl.KNOWN_BLACKBOX_COLS).isdisjoint(
+        {"introduced", "window", "component", "review"}
+    )
+    md = (tmp_path / "LEDGER.md").read_text(encoding="utf-8")
+    assert "| component | review |" in md
+    assert "| hipdnn-frontend | adjusted: calibrated to Critical |" in md
+    kb = tmp_path / "known-blackbox.md"
+    assert xl.main(["render", str(ledger), "--known-blackbox", str(kb)]) == 0
+    kb_text = kb.read_text(encoding="utf-8")
+    assert "component" not in kb_text
+    assert "review" not in kb_text
+    assert "MERGED:XT-001" in kb_text
+    assert "DISMISSED" in kb_text
+
+    # Cross-flag and validation errors
+    for bad_argv in (
+        ["review", str(ledger), "XT-001", "--verdict", "adjusted", "--reason", "r"],
+        [
+            "review",
+            str(ledger),
+            "XT-001",
+            "--verdict",
+            "confirmed",
+            "--severity",
+            "Low",
+            "--reason",
+            "r",
+        ],
+        [
+            "review",
+            str(ledger),
+            "XT-001",
+            "--verdict",
+            "dismissed",
+            "--severity",
+            "Low",
+            "--reason",
+            "r",
+        ],
+        [
+            "review",
+            str(ledger),
+            "XT-001",
+            "--verdict",
+            "merged",
+            "--merged-into",
+            "XT-001",
+            "--severity",
+            "Low",
+            "--reason",
+            "r",
+        ],
+        ["review", str(ledger), "XT-001", "--verdict", "merged", "--reason", "r"],
+        [
+            "review",
+            str(ledger),
+            "XT-001",
+            "--verdict",
+            "confirmed",
+            "--merged-into",
+            "XT-002",
+            "--reason",
+            "r",
+        ],
+        [
+            "review",
+            str(ledger),
+            "XT-001",
+            "--verdict",
+            "adjusted",
+            "--severity",
+            "Low",
+            "--merged-into",
+            "XT-002",
+            "--reason",
+            "r",
+        ],
+        [
+            "review",
+            str(ledger),
+            "XT-001",
+            "--verdict",
+            "dismissed",
+            "--merged-into",
+            "XT-002",
+            "--reason",
+            "r",
+        ],
+        [
+            "review",
+            str(ledger),
+            "XT-001",
+            "--verdict",
+            "confirmed",
+            "--reason",
+            "   ",
+        ],
+        [
+            "review",
+            str(ledger),
+            "XT-001",
+            "--verdict",
+            "merged",
+            "--merged-into",
+            "XT-001",
+            "--reason",
+            "self",
+        ],
+        [
+            "review",
+            str(ledger),
+            "XT-001",
+            "--verdict",
+            "dismissed",
+            "--reason",
+            "has dependent MERGED:XT-001",
+        ],
+    ):
+        assert xl.main(bad_argv) == 1, f"expected failure for {bad_argv}"
+        capsys.readouterr()
+    add_entry(xl, ledger, test="Issue_WB_HKP_04_independent")
+    capsys.readouterr()
+    assert (
+        xl.main(
+            [
+                "review",
+                str(ledger),
+                "XT-004",
+                "--verdict",
+                "merged",
+                "--merged-into",
+                "XT-999",
+                "--reason",
+                "missing target",
+            ]
+        )
+        == 1
+    )
+    assert "not found" in capsys.readouterr().err
+    assert (
+        xl.main(
+            [
+                "review",
+                str(ledger),
+                "XT-999",
+                "--verdict",
+                "confirmed",
+                "--reason",
+                "missing id",
+            ]
+        )
+        == 1
+    )
+    assert "not found" in capsys.readouterr().err
+
+    # Reject \r in _cell_out preserving "newline" and leaving ledger uncorrupted
+    before = ledger.read_text(encoding="utf-8")
+    assert (
+        xl.main(
+            [
+                "review",
+                str(ledger),
+                "XT-001",
+                "--verdict",
+                "confirmed",
+                "--reason",
+                "bad\rreason",
+            ]
+        )
+        == 1
+    )
+    assert "newline" in capsys.readouterr().err
+    assert ledger.read_text(encoding="utf-8") == before
+
+
+def test_review_open_only_guards_and_legacy_v2_compat(xl, tmp_path, capsys):
+    ledger = tmp_path / "ledger.json"
+    # Legacy v2 ledger without component/review_verdict/review_note
+    ledger.write_text(
+        json.dumps(
+            {
+                "schema_version": 2,
+                "entries": [
+                    {
+                        "id": "XT-001",
+                        "title": "open",
+                        "severity": "High",
+                        "reachable": "yes",
+                        "lane": "WB_HKP",
+                        "status": "OPEN",
+                        "arches": [
+                            {
+                                "arch": "gfx942",
+                                "state": "OPEN",
+                                "reason": "",
+                                "head": H1[:12],
+                            }
+                        ],
+                        "introduced": "",
+                        "window": "",
+                        "test": "T1",
+                        "known_ref": "",
+                    },
+                    {
+                        "id": "XT-002",
+                        "title": "fixed",
+                        "severity": "High",
+                        "reachable": "yes",
+                        "lane": "WB_HKP",
+                        "status": f"FIXED@{H1[:12]}",
+                        "arches": [],
+                        "introduced": "",
+                        "window": "",
+                        "test": "T2",
+                        "known_ref": "",
+                    },
+                    {
+                        "id": "XT-003",
+                        "title": "pending",
+                        "severity": "High",
+                        "reachable": "yes",
+                        "lane": "WB_HKP",
+                        "status": "PENDING-DEVICE",
+                        "arches": [],
+                        "introduced": "",
+                        "window": "",
+                        "test": "T3",
+                        "known_ref": "",
+                    },
+                    {
+                        "id": "XT-004",
+                        "title": "unverified",
+                        "severity": "High",
+                        "reachable": "yes",
+                        "lane": "WB_HKP",
+                        "status": "UNVERIFIED",
+                        "arches": [],
+                        "introduced": "",
+                        "window": "",
+                        "test": "T4",
+                        "known_ref": "",
+                    },
+                    {
+                        "id": "XT-005",
+                        "title": "unconfirmed",
+                        "severity": "High",
+                        "reachable": "yes",
+                        "lane": "WB_HKP",
+                        "status": "UNCONFIRMED",
+                        "arches": [],
+                        "introduced": "",
+                        "window": "",
+                        "test": "T5",
+                        "known_ref": "",
+                    },
+                    {
+                        "id": "XT-006",
+                        "title": "dismissed",
+                        "severity": "High",
+                        "reachable": "yes",
+                        "lane": "WB_HKP",
+                        "status": "DISMISSED",
+                        "arches": [],
+                        "introduced": "",
+                        "window": "",
+                        "test": "T6",
+                        "known_ref": "",
+                    },
+                    {
+                        "id": "XT-007",
+                        "title": "merged",
+                        "severity": "High",
+                        "reachable": "yes",
+                        "lane": "WB_HKP",
+                        "status": "MERGED:XT-002",
+                        "arches": [],
+                        "introduced": "",
+                        "window": "",
+                        "test": "T7",
+                        "known_ref": "",
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert xl.main(["render", str(ledger)]) == 0
+
+    for non_open in ("XT-002", "XT-003", "XT-004", "XT-005", "XT-006", "XT-007"):
+        assert (
+            xl.main(
+                [
+                    "review",
+                    str(ledger),
+                    non_open,
+                    "--verdict",
+                    "confirmed",
+                    "--reason",
+                    "should fail",
+                ]
+            )
+            == 1
+        )
+        assert "only OPEN entries can be reviewed" in capsys.readouterr().err
+        assert (
+            xl.main(
+                [
+                    "review",
+                    str(ledger),
+                    "XT-001",
+                    "--verdict",
+                    "merged",
+                    "--merged-into",
+                    non_open,
+                    "--reason",
+                    "should fail",
+                ]
+            )
+            == 1
+        )
+        assert "target must be OPEN" in capsys.readouterr().err
+
+    # Positive case: review succeeds on legacy v2 OPEN entry lacking review fields
+    assert (
+        xl.main(
+            [
+                "review",
+                str(ledger),
+                "XT-001",
+                "--verdict",
+                "confirmed",
+                "--component",
+                "hipdnn-backend",
+                "--reason",
+                "legacy entry confirmed",
+            ]
+        )
+        == 0
+    )
+    assert capsys.readouterr().out == "XT-001\tOPEN\tHigh\tconfirmed\n"
+    e0 = entry(ledger, 0)
+    assert e0["component"] == "hipdnn-backend"
+    assert e0["review_verdict"] == "confirmed"
+    assert e0["review_note"] == "legacy entry confirmed"
+
+
+def test_update_ledger_skips_terminal_and_clears_review_on_reopen(xl, tmp_path, repo):
+    r, c1, c2, c3, _ = repo
+    ledger = tmp_path / "ledger.json"
+    add_entry(xl, ledger, test="T_open", arches=("gfx942",), head=c1)
+    add_entry(xl, ledger, test="T_dismissed", arches=("gfx942",), head=c1)
+    add_entry(xl, ledger, test="T_merged", arches=("gfx942",), head=c1)
+    add_entry(xl, ledger, test="T_fixed", arches=("gfx942",), head=c1)
+    add_entry(xl, ledger, test="T_pending", arches=(), status="PENDING-DEVICE", head=c1)
+    add_entry(
+        xl, ledger, test="T_unver", arches=("gfx942",), status="UNVERIFIED", head=c1
+    )
+    add_entry(xl, ledger, test="T_unconf", arches=("gfx942",), head=c1)
+
+    # Review XT-001 (stays OPEN), XT-002 (DISMISSED), XT-003 (MERGED:XT-001)
+    assert (
+        xl.main(
+            [
+                "review",
+                str(ledger),
+                "XT-001",
+                "--verdict",
+                "confirmed",
+                "--reason",
+                "keep",
+            ]
+        )
+        == 0
+    )
+    assert (
+        xl.main(
+            [
+                "review",
+                str(ledger),
+                "XT-002",
+                "--verdict",
+                "dismissed",
+                "--reason",
+                "false",
+            ]
+        )
+        == 0
+    )
+    assert (
+        xl.main(
+            [
+                "review",
+                str(ledger),
+                "XT-003",
+                "--verdict",
+                "merged",
+                "--merged-into",
+                "XT-001",
+                "--reason",
+                "dup",
+            ]
+        )
+        == 0
+    )
+
+    # Transition XT-004 to FIXED@c2 and XT-007 to UNCONFIRMED (with stale review_* fields)
+    out1 = outcomes(
+        tmp_path,
+        [
+            ("WB_HKP/T_fixed", "gfx942", "PASS"),
+            ("WB_HKP/T_unconf", "gfx942", "SKIP"),
+        ],
+        "o1.tsv",
+    )
+    assert update(xl, ledger, out1, c2, r) == 0
+    data = json.loads(ledger.read_text(encoding="utf-8"))
+    for idx in (3, 4, 5, 6):
+        data["entries"][idx]["review_verdict"] = "confirmed"
+        data["entries"][idx]["review_note"] = "stale"
+    ledger.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    # Now FAIL all 7 at c3:
+    # - XT-001 stays OPEN, keeps review_verdict/review_note
+    # - XT-002 (DISMISSED) and XT-003 (MERGED:XT-001) are skipped
+    # - XT-004..XT-007 transition into OPEN and clear review_verdict/review_note
+    out2 = outcomes(
+        tmp_path,
+        [
+            ("WB_HKP/T_open", "gfx942", "FAIL"),
+            ("WB_HKP/T_dismissed", "gfx942", "FAIL"),
+            ("WB_HKP/T_merged", "gfx942", "FAIL"),
+            ("WB_HKP/T_fixed", "gfx942", "FAIL"),
+            ("WB_HKP/T_pending", "gfx942", "FAIL"),
+            ("WB_HKP/T_unver", "gfx942", "FAIL"),
+            ("WB_HKP/T_unconf", "gfx942", "FAIL"),
+        ],
+        "o2.tsv",
+    )
+    assert update(xl, ledger, out2, c3, r) == 0
+    assert entry(ledger, 0)["review_verdict"] == "confirmed"
+    assert entry(ledger, 0)["review_note"] == "keep"
+    assert entry(ledger, 1)["status"] == "DISMISSED"
+    assert entry(ledger, 2)["status"] == "MERGED:XT-001"
+    for idx in (3, 4, 5, 6):
+        assert entry(ledger, idx)["status"] == "OPEN"
+        assert entry(ledger, idx)["review_verdict"] == ""
+        assert entry(ledger, idx)["review_note"] == ""
