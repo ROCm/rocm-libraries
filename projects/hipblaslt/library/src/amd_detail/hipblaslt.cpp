@@ -369,7 +369,8 @@ struct hipblasLtExperimentalFusionDescriptor
 
     // HIPBLASLT_EXPERIMENTAL_FUSEABLE_PROLOGUE_A2A_PREFIX parameters.
     std::vector<void*> a2a_peer_b_ptrs;
-    void*              a2a_gather_buffer = nullptr;
+    void*              a2a_staging_buffer = nullptr;
+    bool               a2a_staging_keep   = false;
 };
 
 namespace
@@ -603,9 +604,15 @@ namespace
             }
         }
 
-        if(desc->a2a_gather_buffer == nullptr)
+        if(desc->a2a_staging_buffer == nullptr)
         {
-            log_error(__func__, "all-to-all prologue is missing its gather buffer");
+            log_error(__func__, "all-to-all prologue is missing its staging buffer");
+            return HIPBLAS_STATUS_INVALID_VALUE;
+        }
+
+        if(desc->a2a_staging_keep && world < 2)
+        {
+            log_error(__func__, "all-to-all staging keep needs a world of at least 2");
             return HIPBLAS_STATUS_INVALID_VALUE;
         }
 
@@ -717,7 +724,8 @@ bool rocblaslt_resolve_fusion(const hipblasLtExperimentalFusionDescriptor* epilo
     out.a2aRecvPtrs       = desc->a2a_recv_ptrs.empty() ? nullptr : desc->a2a_recv_ptrs.data();
     out.a2aPeerBPtrs      = desc->a2a_peer_b_ptrs.empty() ? nullptr : desc->a2a_peer_b_ptrs.data();
     out.a2aPeerBCount     = desc->a2a_peer_b_ptrs.size();
-    out.a2aGatherBuffer   = desc->a2a_gather_buffer;
+    out.a2aStagingBuffer  = desc->a2a_staging_buffer;
+    out.a2aStagingKeep    = desc->a2a_staging_keep;
     out.a2aExtent         = desc->a2a_extent;
     out.a2aCompletionMode = desc->a2a_completion;
     out.commChannel       = desc->comm_channel;
@@ -1322,11 +1330,11 @@ try
         memcpy(desc->a2a_peer_b_ptrs.data(), buf, sizeInBytes);
         break;
     }
-    case HIPBLASLT_EXPERIMENTAL_FUSION_A2A_GATHER_BUFFER:
+    case HIPBLASLT_EXPERIMENTAL_FUSION_A2A_STAGING_BUFFER:
     {
         if(sizeInBytes < sizeof(void*))
         {
-            log_error(__func__, "invalid all-to-all gather buffer buf size", sizeInBytes);
+            log_error(__func__, "invalid all-to-all staging buffer buf size", sizeInBytes);
             status = HIPBLAS_STATUS_INVALID_VALUE;
             break;
         }
@@ -1334,11 +1342,24 @@ try
         memcpy(&buffer, buf, sizeof(buffer));
         if(reinterpret_cast<uintptr_t>(buffer) % 128 != 0)
         {
-            log_error(__func__, "all-to-all gather buffer must be 128-byte aligned");
+            log_error(__func__, "all-to-all staging buffer must be 128-byte aligned");
             status = HIPBLAS_STATUS_INVALID_VALUE;
             break;
         }
-        desc->a2a_gather_buffer = buffer;
+        desc->a2a_staging_buffer = buffer;
+        break;
+    }
+    case HIPBLASLT_EXPERIMENTAL_FUSION_A2A_STAGING_KEEP:
+    {
+        if(sizeInBytes < sizeof(uint32_t))
+        {
+            log_error(__func__, "invalid all-to-all staging keep buf size", sizeInBytes);
+            status = HIPBLAS_STATUS_INVALID_VALUE;
+            break;
+        }
+        uint32_t keep = 0;
+        memcpy(&keep, buf, sizeof(keep));
+        desc->a2a_staging_keep = keep != 0;
         break;
     }
     default:

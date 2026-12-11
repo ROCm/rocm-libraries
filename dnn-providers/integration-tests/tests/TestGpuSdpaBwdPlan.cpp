@@ -1,7 +1,7 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier:  MIT
 
-// GPU SDPA backward plan: registry lookup, applicability, and a graph run through the GPU
+// GPU SDPA backward plan: applicability, and a graph run through the GPU
 // reference executor compared with the CPU reference executor on the same graph. Dropout
 // probability 0 is no dropout (isSdpaZeroProbabilityDropout, shared with the CPU plans): the GPU
 // gradients are bit-identical to the same graph without dropout fields.
@@ -29,10 +29,10 @@
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceValidation.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/CpuReferenceGraphExecutor.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/SdpaBwdSignatureKey.hpp>
+#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/SdpaBwdPlan.hpp>
 
 #include "harness/gpu-graph-executor/GpuReferenceGraphExecutor.hpp"
-#include "harness/gpu-graph-executor/detail/GpuSdpaBwdSignatureKey.hpp"
+#include "harness/gpu-graph-executor/detail/GpuSdpaBwdPlan.hpp"
 
 using namespace hipdnn_flatbuffers_sdk::data_objects;
 using namespace hipdnn_integration_tests::gpu_graph_executor::detail;
@@ -237,19 +237,15 @@ flatbuffers::FlatBufferBuilder makeRawSdpaBwdGraph(const RawBwdSpec& spec)
     return builder;
 }
 
-// Whether the registry of SignatureKey (GPU or CPU) has a builder for the graph's dtypes that
-// accepts it.
-template <typename SignatureKey>
+// Whether the plan builder accepts the graph.
+template <typename PlanBuilder>
 bool applicable(const RawBwdSpec& spec)
 {
     const auto graph = makeRawSdpaBwdGraph(spec);
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper(
         graph.GetBufferPointer(), graph.GetSize());
-    const auto& node = wrapper.getNode(0);
-    const SignatureKey key(node, wrapper.getTensorMap());
-    auto builders = SignatureKey::getPlanBuilders();
-    const auto it = builders.find(key);
-    return it != builders.end() && it->second->isApplicable(node, wrapper.getTensorMap());
+    const PlanBuilder builder;
+    return builder.isApplicable(wrapper.getNode(0), wrapper.getTensorMap());
 }
 
 RawBwdSpec editedSpec(const std::function<void(RawBwdSpec&)>& edit)
@@ -261,21 +257,33 @@ RawBwdSpec editedSpec(const std::function<void(RawBwdSpec&)>& edit)
 
 } // namespace
 
-TEST(TestGpuSdpaBwdSignatureKey, EveryCpuDtypeHasABuilder)
+// The dtypes of Q/K/V/O/dO/dQ/dK/dV and the mask are read at run time: every FLOAT, HALF and
+// BFLOAT16 combination is applicable, with and without a mask.
+TEST(TestGpuSdpaBwdPlanBuilder, EveryFloatDtypeCombinationIsApplicable)
 {
-    const auto builders = GpuSdpaBwdSignatureKey::getPlanBuilders();
     for(const auto io : {DataType::FLOAT, DataType::HALF, DataType::BFLOAT16})
     {
         for(const auto mask :
             {DataType::UNSET, DataType::FLOAT, DataType::HALF, DataType::BFLOAT16})
         {
-            EXPECT_NE(builders.find(GpuSdpaBwdSignatureKey(io, mask)), builders.end())
+            RawBwdSpec spec;
+            spec.io = io;
+            if(mask == DataType::UNSET)
+            {
+                spec.bias = false;
+                spec.dBias = false;
+            }
+            else
+            {
+                spec.biasType = mask;
+            }
+            EXPECT_TRUE(applicable<GpuSdpaBwdPlanBuilder>(spec))
                 << "io=" << static_cast<int>(io) << " mask=" << static_cast<int>(mask);
         }
     }
 }
 
-// The GPU registry accepts exactly the graphs the CPU registry accepts, each with its expected
+// The GPU plan builder accepts exactly the graphs the CPU one accepts, each with its expected
 // verdict.
 TEST(TestGpuSdpaBwdPlanBuilder, ApplicabilityMirrorsCpuPlan)
 {
@@ -389,15 +397,15 @@ TEST(TestGpuSdpaBwdPlanBuilder, ApplicabilityMirrorsCpuPlan)
     for(const auto& c : cases)
     {
         SCOPED_TRACE(c.name);
-        const bool gpu = applicable<GpuSdpaBwdSignatureKey>(c.spec);
-        EXPECT_EQ(gpu, applicable<hipdnn_test_sdk::detail::SdpaBwdSignatureKey>(c.spec));
+        const bool gpu = applicable<GpuSdpaBwdPlanBuilder>(c.spec);
+        EXPECT_EQ(gpu, applicable<hipdnn_test_sdk::detail::SdpaBwdPlanBuilder>(c.spec));
         EXPECT_EQ(gpu, c.expected);
     }
 }
 
-// Each gate arm of the sink, dSink and rng_dump fields declines on the GPU registry exactly as on
-// the CPU registry (the GPU builders call the shared isSupportedSdpaBwdNode; a builder that
-// dropped the call would accept a graph the CPU declines).
+// Each gate arm of the sink, dSink and rng_dump fields declines on the GPU plan builder exactly as
+// on the CPU one (both call the shared SDPA data-type rule and isSupportedSdpaBwdNode; a builder
+// that dropped either call would accept a graph the other declines).
 TEST(TestGpuSdpaBwdPlan, DeclinesLikeCpu)
 {
     struct Case
@@ -497,8 +505,8 @@ TEST(TestGpuSdpaBwdPlan, DeclinesLikeCpu)
     for(const auto& c : cases)
     {
         SCOPED_TRACE(c.name);
-        const bool gpu = applicable<GpuSdpaBwdSignatureKey>(c.spec);
-        EXPECT_EQ(gpu, applicable<hipdnn_test_sdk::detail::SdpaBwdSignatureKey>(c.spec));
+        const bool gpu = applicable<GpuSdpaBwdPlanBuilder>(c.spec);
+        EXPECT_EQ(gpu, applicable<hipdnn_test_sdk::detail::SdpaBwdPlanBuilder>(c.spec));
         EXPECT_EQ(gpu, c.expected);
     }
 }

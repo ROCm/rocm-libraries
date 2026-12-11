@@ -813,8 +813,11 @@ TEST(Sk3Sk5OffPartition512Test, NativeSk3MatchesSk5OffHostPack)
     auto hardware = hip::GetCurrentDevice();
     ASSERT_NE(hardware, nullptr);
 
-    auto* amdgpu = dynamic_cast<AMDGPU*>(hardware.get());
-    ASSERT_NE(amdgpu, nullptr);
+    auto* hipAMDGPU = dynamic_cast<hip::HipAMDGPU*>(hardware.get());
+    ASSERT_NE(hipAMDGPU, nullptr);
+    if(hipAMDGPU->analyticalHardware == nullptr)
+        GTEST_SKIP() << "Origami has no analytical model for " << hipAMDGPU->archName()
+                     << "; the StreamK reduction and grid choices need one";
 
     ContractionSolution sk3Solution;
     ContractionSolution sk5Solution;

@@ -464,7 +464,7 @@ namespace
                   HIPBLAS_STATUS_SUCCESS);
         std::swap(prologue, noQueues);
         ASSERT_EQ(setPeerBPtrs({reinterpret_cast<void*>(0x100000)}), HIPBLAS_STATUS_SUCCESS);
-        ASSERT_EQ(setGatherBuffer(reinterpret_cast<void*>(0x200000)), HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(setStagingBuffer(reinterpret_cast<void*>(0x200000)), HIPBLAS_STATUS_SUCCESS);
         ASSERT_EQ(attach(HIPBLASLT_EXPERIMENTAL_MATMUL_DESC_FUSED_PROLOGUE, prologue),
                   HIPBLAS_STATUS_SUCCESS);
         EXPECT_EQ(hipblasLtExperimentalFusionDestroy(noQueues), HIPBLAS_STATUS_SUCCESS);
@@ -575,7 +575,7 @@ namespace
         DeviceBuffer a(kK * kM * 2), b(kK * kN * 2), d(kM * kN * 2), gather(kK * kN * 2);
         ASSERT_TRUE(a.ptr && b.ptr && d.ptr && gather.ptr);
         ASSERT_EQ(setPeerBPtrs({b.ptr}), HIPBLAS_STATUS_SUCCESS);
-        ASSERT_EQ(setGatherBuffer(gather.ptr), HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(setStagingBuffer(gather.ptr), HIPBLAS_STATUS_SUCCESS);
         ASSERT_EQ(attach(HIPBLASLT_EXPERIMENTAL_MATMUL_DESC_FUSED_PROLOGUE, prologue),
                   HIPBLAS_STATUS_SUCCESS);
         EXPECT_EQ(matmul(a.ptr, b.ptr, d.ptr), HIPBLAS_STATUS_INVALID_VALUE);

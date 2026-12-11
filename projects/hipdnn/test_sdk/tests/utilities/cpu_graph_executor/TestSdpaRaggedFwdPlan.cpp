@@ -32,6 +32,7 @@
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceSdpaRagged.hpp>
+#include <hipdnn_test_sdk/utilities/FlatbufferDatatypeMapping.hpp>
 #include <hipdnn_test_sdk/utilities/FloatOperandTestUtils.hpp>
 #include <hipdnn_test_sdk/utilities/RaggedLayoutTestSupport.hpp>
 #include <hipdnn_test_sdk/utilities/RaggedSdpaGraphTestUtils.hpp>
@@ -78,16 +79,20 @@ constexpr float O_SENTINEL = -7.0f;
 constexpr float LSE_SENTINEL = -99.0f;
 constexpr float SCALE_VALUE = 0.3f;
 
-using Bf16Builder = SdpaRaggedFwdPlanBuilder<DataType::BFLOAT16,
-                                             DataType::BFLOAT16,
-                                             DataType::BFLOAT16,
-                                             DataType::BFLOAT16>;
-using Fp8Builder = SdpaRaggedFwdPlanBuilder<DataType::FP8_E4M3,
-                                            DataType::FP8_E4M3,
-                                            DataType::FP8_E4M3,
-                                            DataType::BFLOAT16>;
-using Fp32Builder
-    = SdpaRaggedFwdPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT>;
+// The native element types of one Q/K/V/O data-type combination, which type the host buffers of a
+// run. The builder reads the data types from the graph; it needs no such combination.
+template <DataType QEnum, DataType KEnum, DataType VEnum, DataType OEnum>
+struct RaggedTypeSet
+{
+    using QDataType = DataTypeToNative<QEnum>;
+    using KDataType = DataTypeToNative<KEnum>;
+    using VDataType = DataTypeToNative<VEnum>;
+    using ODataType = DataTypeToNative<OEnum>;
+};
+using Bf16TypeSet
+    = RaggedTypeSet<DataType::BFLOAT16, DataType::BFLOAT16, DataType::BFLOAT16, DataType::BFLOAT16>;
+using Fp8TypeSet
+    = RaggedTypeSet<DataType::FP8_E4M3, DataType::FP8_E4M3, DataType::FP8_E4M3, DataType::BFLOAT16>;
 
 int64_t maxOf(const std::vector<int64_t>& values)
 {
@@ -279,23 +284,21 @@ flatbuffers::DetachedBuffer withSeqLens(const flatbuffers::FlatBufferBuilder& gr
     return builder.Release();
 }
 
-template <typename Builder>
 bool accepts(const void* graph, size_t size)
 {
     const GraphWrapper graphWrapper(graph, size);
-    return Builder().isApplicable(graphWrapper.getNode(0), graphWrapper.getTensorMap());
+    return SdpaRaggedFwdPlanBuilder().isApplicable(graphWrapper.getNode(0),
+                                                   graphWrapper.getTensorMap());
 }
 
-template <typename Builder>
 bool accepts(const flatbuffers::FlatBufferBuilder& graph)
 {
-    return accepts<Builder>(graph.GetBufferPointer(), graph.GetSize());
+    return accepts(graph.GetBufferPointer(), graph.GetSize());
 }
 
-template <typename Builder>
 bool accepts(const flatbuffers::DetachedBuffer& graph)
 {
-    return accepts<Builder>(graph.data(), graph.size());
+    return accepts(graph.data(), graph.size());
 }
 
 // Deterministic values in [-1, 1). A local LCG keeps the data identical across platforms.
@@ -362,17 +365,17 @@ ShallowRaggedTensor<T>
 // Builds the graph, runs it through the plan (or the executor) on host buffers, and runs the
 // direct reference on the same inputs. O and LSE start at sentinels on both sides, so pad rows
 // and empty batches must stay untouched by both.
-template <typename Builder>
+template <typename TypeSet>
 RunResult runPlanAndDirect(const RaggedShape& shape,
                            DataType inputDataType,
                            const RaggedSdpaFwdGraphOptions& options,
                            const MaskParams& mask = {},
                            Runner runner = Runner::PLAN)
 {
-    using QType = typename Builder::QDataType;
-    using KType = typename Builder::KDataType;
-    using VType = typename Builder::VDataType;
-    using OType = typename Builder::ODataType;
+    using QType = typename TypeSet::QDataType;
+    using KType = typename TypeSet::KDataType;
+    using VType = typename TypeSet::VDataType;
+    using OType = typename TypeSet::ODataType;
 
     const auto qDims = shape.qDims();
     const auto kDims = shape.kDims();
@@ -471,7 +474,7 @@ RunResult runPlanAndDirect(const RaggedShape& shape,
     if(runner == Runner::PLAN)
     {
         const GraphWrapper graphWrapper(graph.GetBufferPointer(), graph.GetSize());
-        const Builder builder;
+        const SdpaRaggedFwdPlanBuilder builder;
         EXPECT_TRUE(builder.isApplicable(graphWrapper.getNode(0), graphWrapper.getTensorMap()));
         const auto plan = builder.buildNodePlan(graphWrapper, graphWrapper.getNode(0));
         plan->execute(variantPack);
@@ -576,7 +579,7 @@ TEST(TestSdpaRaggedFwdPlan, ExecuteBottomRightCausalGqaWithElementOffsetsMatches
     auto options = wideCausalOptions();
     options.raggedOffsetVUid = RAGGED_OFFSET_V_UID;
     options.raggedOffsetOUid = RAGGED_OFFSET_O_UID;
-    expectPlanMatchesDirect(runPlanAndDirect<Bf16Builder>(
+    expectPlanMatchesDirect(runPlanAndDirect<Bf16TypeSet>(
         WIDE_SHAPE, DataType::BFLOAT16, options, BOTTOM_RIGHT_CAUSAL));
 }
 
@@ -586,7 +589,7 @@ TEST(TestSdpaRaggedFwdPlan, ExecuteBottomRightCausalGqaWithTokenOffsetsMatchesDi
 {
     auto options = wideCausalOptions();
     options.tokenOffsets = true;
-    expectPlanMatchesDirect(runPlanAndDirect<Bf16Builder>(
+    expectPlanMatchesDirect(runPlanAndDirect<Bf16TypeSet>(
         WIDE_SHAPE, DataType::BFLOAT16, options, BOTTOM_RIGHT_CAUSAL));
 }
 
@@ -598,7 +601,7 @@ TEST(TestSdpaRaggedFwdPlan, ExecuteBottomRightSlidingWindowMatchesDirectCall)
     options.attrs.diagonal_alignment = DiagonalAlignment::BOTTOM_RIGHT;
     options.attrs.left_bound = 1;
     options.attrs.right_bound = 0;
-    expectPlanMatchesDirect(runPlanAndDirect<Bf16Builder>(
+    expectPlanMatchesDirect(runPlanAndDirect<Bf16TypeSet>(
         SMALL_SHAPE, DataType::BFLOAT16, options, MaskParams{1, 0, false}));
 }
 
@@ -607,20 +610,20 @@ TEST(TestSdpaRaggedFwdPlan, ExecuteDeprecatedCausalFlagMatchesDirectCall)
 {
     SdpaAttributesT attrs;
     attrs.causal_mask = true;
-    expectPlanMatchesDirect(runPlanAndDirect<Bf16Builder>(
+    expectPlanMatchesDirect(runPlanAndDirect<Bf16TypeSet>(
         SMALL_SHAPE, DataType::BFLOAT16, withAttrs(attrs), MaskParams{-1, 0, true}));
 }
 
 // Dense [B, H, Sq_max, 1] LSE: batch b starts at b * H * Sq_max, not at its first packed token.
 TEST(TestSdpaRaggedFwdPlan, ExecuteDenseLseMatchesDirectCall)
 {
-    expectPlanMatchesDirect(runPlanAndDirect<Bf16Builder>(
+    expectPlanMatchesDirect(runPlanAndDirect<Bf16TypeSet>(
         SMALL_SHAPE, DataType::BFLOAT16, lseOptions(RaggedStatsLayout::DENSE)));
 }
 
 TEST(TestSdpaRaggedFwdPlan, ExecutePackedLseMatchesDirectCall)
 {
-    expectPlanMatchesDirect(runPlanAndDirect<Bf16Builder>(
+    expectPlanMatchesDirect(runPlanAndDirect<Bf16TypeSet>(
         SMALL_SHAPE, DataType::BFLOAT16, lseOptions(RaggedStatsLayout::PACKED)));
 }
 
@@ -660,8 +663,11 @@ TEST(TestSdpaRaggedFwdPlan, ExecuteBindsSeqLenFromTheVariantPack)
         {SEQ_LEN_Q_UID, seqLenQ.data()},
         {SEQ_LEN_KV_UID, seqLenKv.data()}};
     const GraphWrapper graphWrapper(graph.data(), graph.size());
-    const Fp32Builder builder;
-    ASSERT_TRUE(builder.isApplicable(graphWrapper.getNode(0), graphWrapper.getTensorMap()));
+    // The plan itself runs any dtype; only the native builder's data-type rule is bf16/fp8, so
+    // build the FLOAT plan directly and keep the shared structural gate as the precondition.
+    const SdpaRaggedFwdPlanBuilder builder;
+    const auto* sdpaAttributes = graphWrapper.getNode(0).attributes_as_SdpaAttributes();
+    ASSERT_TRUE(isSupportedRaggedSdpaFwdNode(*sdpaAttributes, graphWrapper.getTensorMap()));
     builder.buildNodePlan(graphWrapper, graphWrapper.getNode(0))->execute(variantPack);
 
     const auto view = [](float* data,
@@ -699,7 +705,7 @@ TEST(TestSdpaRaggedFwdPlan, ExecuteBindsSeqLenFromTheVariantPack)
 // The ragged LSE's token table is scaled by its own multiplier (H).
 TEST(TestSdpaRaggedFwdPlan, ExecutePackedLseWithTokenOffsetsMatchesDirectCall)
 {
-    expectPlanMatchesDirect(runPlanAndDirect<Bf16Builder>(
+    expectPlanMatchesDirect(runPlanAndDirect<Bf16TypeSet>(
         SMALL_SHAPE,
         DataType::BFLOAT16,
         lseOptions(RaggedStatsLayout::PACKED, /*tokenOffsets=*/true)));
@@ -707,37 +713,37 @@ TEST(TestSdpaRaggedFwdPlan, ExecutePackedLseWithTokenOffsetsMatchesDirectCall)
 
 TEST(TestSdpaRaggedFwdPlan, ExecuteWithoutScaleMatchesDirectCallWithUnitScale)
 {
-    expectPlanMatchesDirect(runPlanAndDirect<Bf16Builder>(SMALL_SHAPE, DataType::BFLOAT16, {}));
+    expectPlanMatchesDirect(runPlanAndDirect<Bf16TypeSet>(SMALL_SHAPE, DataType::BFLOAT16, {}));
 }
 
 TEST(TestSdpaRaggedFwdPlan, ExecuteBakedScaleTensorMatchesDirectCall)
 {
-    expectPlanMatchesDirect(runPlanAndDirect<Bf16Builder>(
+    expectPlanMatchesDirect(runPlanAndDirect<Bf16TypeSet>(
         SMALL_SHAPE, DataType::BFLOAT16, scaleOptions(OperandStorage::BAKED)));
 }
 
 TEST(TestSdpaRaggedFwdPlan, ExecuteRuntimePassByValueScaleMatchesDirectCall)
 {
-    expectPlanMatchesDirect(runPlanAndDirect<Bf16Builder>(
+    expectPlanMatchesDirect(runPlanAndDirect<Bf16TypeSet>(
         SMALL_SHAPE, DataType::BFLOAT16, scaleOptions(OperandStorage::RUNTIME_PASS_BY_VALUE)));
 }
 
 // An ordinary FLOAT [1] scale tensor: its variant-pack slot is a host buffer on the CPU.
 TEST(TestSdpaRaggedFwdPlan, ExecuteOrdinaryScaleTensorMatchesDirectCall)
 {
-    expectPlanMatchesDirect(runPlanAndDirect<Bf16Builder>(
+    expectPlanMatchesDirect(runPlanAndDirect<Bf16TypeSet>(
         SMALL_SHAPE, DataType::BFLOAT16, scaleOptions(OperandStorage::TENSOR)));
 }
 
 TEST(TestSdpaRaggedFwdPlan, ExecuteFp8BakedDescalesMatchesDirectCall)
 {
-    expectPlanMatchesDirect(runPlanAndDirect<Fp8Builder>(
+    expectPlanMatchesDirect(runPlanAndDirect<Fp8TypeSet>(
         SMALL_SHAPE, DataType::FP8_E4M3, fp8Options(OperandStorage::BAKED, {1})));
 }
 
 TEST(TestSdpaRaggedFwdPlan, ExecuteFp8RuntimePassByValueDescalesMatchesDirectCall)
 {
-    expectPlanMatchesDirect(runPlanAndDirect<Fp8Builder>(
+    expectPlanMatchesDirect(runPlanAndDirect<Fp8TypeSet>(
         SMALL_SHAPE, DataType::FP8_E4M3, fp8Options(OperandStorage::RUNTIME_PASS_BY_VALUE, {1})));
 }
 
@@ -745,14 +751,14 @@ TEST(TestSdpaRaggedFwdPlan, ExecuteFp8RuntimePassByValueDescalesMatchesDirectCal
 TEST(TestSdpaRaggedFwdPlan, ExecuteFp8PerKvHeadDescalesMatchesDirectCall)
 {
     const std::vector<int64_t> perKvHead = {SMALL_SHAPE.batch(), SMALL_SHAPE.numHeadsKv, 1, 1};
-    expectPlanMatchesDirect(runPlanAndDirect<Fp8Builder>(
+    expectPlanMatchesDirect(runPlanAndDirect<Fp8TypeSet>(
         SMALL_SHAPE, DataType::FP8_E4M3, fp8Options(OperandStorage::TENSOR, perKvHead)));
 }
 
 // The executor must route a fully ragged node to the ragged plan, not the dense one.
 TEST(TestSdpaRaggedFwdPlan, ExecutorRunsFullyRaggedGraph)
 {
-    expectPlanMatchesDirect(runPlanAndDirect<Bf16Builder>(SMALL_SHAPE,
+    expectPlanMatchesDirect(runPlanAndDirect<Bf16TypeSet>(SMALL_SHAPE,
                                                           DataType::BFLOAT16,
                                                           lseOptions(RaggedStatsLayout::PACKED),
                                                           MaskParams{},
@@ -763,7 +769,7 @@ TEST(TestSdpaRaggedFwdPlan, ExecutorRunsFullyRaggedGraph)
 // are absent from the variant pack, so the executor path must resolve them from the graph.
 TEST(TestSdpaRaggedFwdPlan, ExecutorRunsFp8RaggedGraph)
 {
-    expectPlanMatchesDirect(runPlanAndDirect<Fp8Builder>(SMALL_SHAPE,
+    expectPlanMatchesDirect(runPlanAndDirect<Fp8TypeSet>(SMALL_SHAPE,
                                                          DataType::FP8_E4M3,
                                                          fp8Options(OperandStorage::BAKED, {1}),
                                                          MaskParams{},
@@ -790,7 +796,10 @@ TEST(TestSdpaRaggedFwdPlan, ExecutorDeclinesPartlyRaggedGraph)
 TEST(TestSdpaRaggedFwdPlan, ExecutorRunsUnregisteredRaggedDtypeThroughDenseRewrite)
 {
     const auto graph = makeGraph(GATE_SHAPE, DataType::FLOAT);
-    ASSERT_TRUE(accepts<Fp32Builder>(graph));
+    const GraphWrapper graphWrapper(graph.GetBufferPointer(), graph.GetSize());
+    const auto* sdpaAttributes = graphWrapper.getNode(0).attributes_as_SdpaAttributes();
+    ASSERT_TRUE(isSupportedRaggedSdpaFwdNode(*sdpaAttributes, graphWrapper.getTensorMap()));
+    EXPECT_FALSE(accepts(graph)) << "the native ragged builder takes bf16 and fp8 only";
 
     CpuReferenceGraphExecutor executor;
     EXPECT_TRUE(executor.isApplicable(graph.GetBufferPointer(), graph.GetSize()));
@@ -798,35 +807,32 @@ TEST(TestSdpaRaggedFwdPlan, ExecutorRunsUnregisteredRaggedDtypeThroughDenseRewri
 
 TEST(TestSdpaRaggedFwdPlanBuilder, IsApplicableForBf16RaggedGraph)
 {
-    EXPECT_TRUE(accepts<Bf16Builder>(makeBf16GateGraph()));
+    EXPECT_TRUE(accepts(makeBf16GateGraph()));
 }
 
 TEST(TestSdpaRaggedFwdPlanBuilder, DenseBuilderDeclinesRaggedGraph)
 {
-    using DenseBf16Builder = SdpaFwdPlanBuilder<DataType::BFLOAT16,
-                                                DataType::BFLOAT16,
-                                                DataType::BFLOAT16,
-                                                DataType::BFLOAT16>;
-    EXPECT_FALSE(accepts<DenseBf16Builder>(makeBf16GateGraph()));
+    const auto graph = makeBf16GateGraph();
+    const GraphWrapper graphWrapper(graph.GetBufferPointer(), graph.GetSize());
+    EXPECT_FALSE(
+        SdpaFwdPlanBuilder().isApplicable(graphWrapper.getNode(0), graphWrapper.getTensorMap()));
 }
 
 TEST(TestSdpaRaggedFwdPlanBuilder, IsNotApplicableForDenseGraph)
 {
     const auto dense = withoutRaggedOffsets(makeBf16GateGraph(), {Q_UID, K_UID, V_UID, O_UID});
-    EXPECT_FALSE(accepts<Bf16Builder>(dense));
+    EXPECT_FALSE(accepts(dense));
 }
 
 TEST(TestSdpaRaggedFwdPlanBuilder, IsNotApplicableForPartlyRaggedGraph)
 {
     const auto partlyRagged = withoutRaggedOffsets(makeBf16GateGraph(), {K_UID, V_UID, O_UID});
-    EXPECT_FALSE(accepts<Bf16Builder>(partlyRagged));
+    EXPECT_FALSE(accepts(partlyRagged));
 }
 
 TEST(TestSdpaRaggedFwdPlanBuilder, IsNotApplicableForOtherDtypeBuilder)
 {
-    using HalfBuilder
-        = SdpaRaggedFwdPlanBuilder<DataType::HALF, DataType::HALF, DataType::HALF, DataType::HALF>;
-    EXPECT_FALSE(accepts<HalfBuilder>(makeBf16GateGraph()));
+    EXPECT_FALSE(accepts(makeGraph(GATE_SHAPE, DataType::HALF)));
 }
 
 TEST(TestSdpaRaggedFwdPlanBuilder, IsNotApplicableForUnsupportedAttributes)
@@ -861,7 +867,7 @@ TEST(TestSdpaRaggedFwdPlanBuilder, IsNotApplicableForUnsupportedAttributes)
     {
         SdpaAttributesT attrs;
         edit(attrs);
-        EXPECT_FALSE(accepts<Bf16Builder>(makeBf16GateGraph(withAttrs(attrs)))) << name;
+        EXPECT_FALSE(accepts(makeBf16GateGraph(withAttrs(attrs)))) << name;
     }
 }
 
@@ -873,7 +879,7 @@ TEST(TestSdpaRaggedFwdPlanBuilder, IsNotApplicableForNonInt32Offset)
             tensor.data_type = DataType::INT64;
         }
     });
-    EXPECT_FALSE(accepts<Bf16Builder>(graph));
+    EXPECT_FALSE(accepts(graph));
 }
 
 // RFC-0014 requires ragged_offset_multiplier >= 1.
@@ -885,7 +891,7 @@ TEST(TestSdpaRaggedFwdPlanBuilder, IsNotApplicableForZeroOffsetMultiplier)
             tensor.ragged_offset_multiplier = 0;
         }
     });
-    EXPECT_FALSE(accepts<Bf16Builder>(graph));
+    EXPECT_FALSE(accepts(graph));
 }
 
 // Contiguous [B, H, S, D] strides are the head-major layout (L6): a ragged tensor can address it.
@@ -897,7 +903,7 @@ TEST(TestSdpaRaggedFwdPlanBuilder, IsApplicableForHeadMajorLayout)
             tensor.strides = generateStrides(tensor.dims);
         }
     });
-    EXPECT_TRUE(accepts<Bf16Builder>(graph));
+    EXPECT_TRUE(accepts(graph));
 }
 
 // A head stride below one head's feature span makes the heads alias each other's features.
@@ -913,7 +919,7 @@ TEST(TestSdpaRaggedFwdPlanBuilder, IsNotApplicableForAliasingStrides)
                           = {64, 4, 16, 1}; // [B, H, S, D] = [1, 2, 4, 8]: H stride 4 < 8
                   }
               });
-        EXPECT_FALSE(accepts<Bf16Builder>(aliasingHeads)) << "aliasing heads on uid " << uid;
+        EXPECT_FALSE(accepts(aliasingHeads)) << "aliasing heads on uid " << uid;
 
         const auto negativeStride
             = rewriteTensors(makeBf16GateGraph(), [uid](TensorAttributesT& tensor) {
@@ -922,7 +928,7 @@ TEST(TestSdpaRaggedFwdPlanBuilder, IsNotApplicableForAliasingStrides)
                       tensor.strides = {64, 8, -16, 1};
                   }
               });
-        EXPECT_FALSE(accepts<Bf16Builder>(negativeStride)) << "negative stride on uid " << uid;
+        EXPECT_FALSE(accepts(negativeStride)) << "negative stride on uid " << uid;
     }
 }
 
@@ -932,7 +938,7 @@ TEST(TestSdpaRaggedFwdPlanBuilder, IsNotApplicableForNonScalarHostDescale)
     {
         auto options = fp8Options(OperandStorage::TENSOR, {1});
         options.descaleQ = operandSpec(DESCALE_Q_UID, storage, 0.5f, {2});
-        EXPECT_FALSE(accepts<Fp8Builder>(makeGraph(GATE_SHAPE, DataType::FP8_E4M3, options)))
+        EXPECT_FALSE(accepts(makeGraph(GATE_SHAPE, DataType::FP8_E4M3, options)))
             << "storage " << static_cast<int>(storage);
     }
 }
@@ -946,22 +952,22 @@ TEST(TestSdpaRaggedFwdPlanBuilder, IsNotApplicableForNonFloatStats)
                                               tensor.data_type = DataType::HALF;
                                           }
                                       });
-    EXPECT_FALSE(accepts<Bf16Builder>(graph));
+    EXPECT_FALSE(accepts(graph));
 }
 
 // A ragged LSE needs the same INT32 aux and ragged_offset_multiplier >= 1 as the primaries.
 TEST(TestSdpaRaggedFwdPlanBuilder, IsNotApplicableForMalformedPackedStats)
 {
     const auto packed = makeBf16GateGraph(lseOptions(RaggedStatsLayout::PACKED));
-    ASSERT_TRUE(accepts<Bf16Builder>(packed));
+    ASSERT_TRUE(accepts(packed));
 
-    EXPECT_FALSE(accepts<Bf16Builder>(rewriteTensors(packed, [](TensorAttributesT& tensor) {
+    EXPECT_FALSE(accepts(rewriteTensors(packed, [](TensorAttributesT& tensor) {
         if(tensor.uid == RAGGED_OFFSET_STATS_UID)
         {
             tensor.data_type = DataType::INT64;
         }
     })));
-    EXPECT_FALSE(accepts<Bf16Builder>(rewriteTensors(packed, [](TensorAttributesT& tensor) {
+    EXPECT_FALSE(accepts(rewriteTensors(packed, [](TensorAttributesT& tensor) {
         if(tensor.uid == STATS_UID)
         {
             tensor.ragged_offset_multiplier = 0;
@@ -974,9 +980,9 @@ TEST(TestSdpaRaggedFwdPlanBuilder, IsNotApplicableForNonFloatDescale)
 {
     const auto graph
         = makeGraph(GATE_SHAPE, DataType::FP8_E4M3, fp8Options(OperandStorage::TENSOR, {1}));
-    ASSERT_TRUE(accepts<Fp8Builder>(graph));
+    ASSERT_TRUE(accepts(graph));
 
-    EXPECT_FALSE(accepts<Fp8Builder>(rewriteTensors(graph, [](TensorAttributesT& tensor) {
+    EXPECT_FALSE(accepts(rewriteTensors(graph, [](TensorAttributesT& tensor) {
         if(tensor.uid == DESCALE_K_UID)
         {
             tensor.data_type = DataType::HALF;
@@ -988,7 +994,7 @@ TEST(TestSdpaRaggedFwdPlanBuilder, IsNotApplicableForTwoElementScale)
 {
     RaggedSdpaFwdGraphOptions options;
     options.scale = operandSpec(SCALE_UID, OperandStorage::TENSOR, SCALE_VALUE, {2});
-    EXPECT_FALSE(accepts<Bf16Builder>(makeBf16GateGraph(options)));
+    EXPECT_FALSE(accepts(makeBf16GateGraph(options)));
 }
 
 // A non-finite baked attn_scale_value turns every output into NaN, so it is declined.
@@ -999,7 +1005,7 @@ TEST(TestSdpaRaggedFwdPlanBuilder, IsNotApplicableForNonFiniteBakedScale)
     {
         SdpaAttributesT attrs;
         attrs.attn_scale_value = value;
-        EXPECT_EQ(accepts<Bf16Builder>(makeBf16GateGraph(withAttrs(attrs))), std::isfinite(value))
+        EXPECT_EQ(accepts(makeBf16GateGraph(withAttrs(attrs))), std::isfinite(value))
             << "attn_scale_value " << value;
     }
 }
@@ -1014,7 +1020,7 @@ TEST(TestSdpaRaggedFwdPlanBuilder, IsNotApplicableForNonFloatOrdinaryScale)
                                               tensor.data_type = DataType::HALF;
                                           }
                                       });
-    EXPECT_FALSE(accepts<Bf16Builder>(graph));
+    EXPECT_FALSE(accepts(graph));
 }
 
 TEST(TestSdpaRaggedFwdPlanBuilder, IsApplicableForEveryScaleStorage)
@@ -1022,15 +1028,15 @@ TEST(TestSdpaRaggedFwdPlanBuilder, IsApplicableForEveryScaleStorage)
     for(const auto storage :
         {OperandStorage::TENSOR, OperandStorage::BAKED, OperandStorage::RUNTIME_PASS_BY_VALUE})
     {
-        EXPECT_TRUE(accepts<Bf16Builder>(makeBf16GateGraph(scaleOptions(storage))))
+        EXPECT_TRUE(accepts(makeBf16GateGraph(scaleOptions(storage))))
             << "storage " << static_cast<int>(storage);
     }
 }
 
 TEST(TestSdpaRaggedFwdPlanBuilder, IsApplicableForDenseAndPackedStats)
 {
-    EXPECT_TRUE(accepts<Bf16Builder>(makeBf16GateGraph(lseOptions(RaggedStatsLayout::DENSE))));
-    EXPECT_TRUE(accepts<Bf16Builder>(makeBf16GateGraph(lseOptions(RaggedStatsLayout::PACKED))));
+    EXPECT_TRUE(accepts(makeBf16GateGraph(lseOptions(RaggedStatsLayout::DENSE))));
+    EXPECT_TRUE(accepts(makeBf16GateGraph(lseOptions(RaggedStatsLayout::PACKED))));
 }
 
 TEST(TestSdpaRaggedFwdPlanBuilder, BuildNodePlanRejectsBoundBelowMinusOne)
@@ -1039,7 +1045,7 @@ TEST(TestSdpaRaggedFwdPlanBuilder, BuildNodePlanRejectsBoundBelowMinusOne)
     attrs.left_bound = -2;
     const auto graph = makeBf16GateGraph(withAttrs(attrs));
     const GraphWrapper graphWrapper(graph.GetBufferPointer(), graph.GetSize());
-    const Bf16Builder builder;
+    const SdpaRaggedFwdPlanBuilder builder;
     EXPECT_THROW(builder.buildNodePlan(graphWrapper, graphWrapper.getNode(0)),
                  std::invalid_argument);
 }
@@ -1051,7 +1057,7 @@ TEST(TestSdpaRaggedFwdPlanBuilder, BuildNodePlanRejectsBothCausalFlags)
     attrs.causal_mask_bottom_right = true;
     const auto graph = makeBf16GateGraph(withAttrs(attrs));
     const GraphWrapper graphWrapper(graph.GetBufferPointer(), graph.GetSize());
-    const Bf16Builder builder;
+    const SdpaRaggedFwdPlanBuilder builder;
     EXPECT_THROW(builder.buildNodePlan(graphWrapper, graphWrapper.getNode(0)),
                  std::invalid_argument);
 }
@@ -1061,15 +1067,15 @@ TEST(TestSdpaRaggedFwdPlanBuilder, BuildNodePlanRejectsBothCausalFlags)
 TEST(TestSdpaRaggedFwdPlanBuilder, PackedStatsLayouts)
 {
     const auto packed = makeBf16GateGraph(lseOptions(RaggedStatsLayout::PACKED));
-    ASSERT_TRUE(accepts<Bf16Builder>(packed));
+    ASSERT_TRUE(accepts(packed));
 
-    EXPECT_TRUE(accepts<Bf16Builder>(rewriteTensors(packed, [](TensorAttributesT& tensor) {
+    EXPECT_TRUE(accepts(rewriteTensors(packed, [](TensorAttributesT& tensor) {
         if(tensor.uid == STATS_UID)
         {
             tensor.strides = generateStrides(tensor.dims);
         }
     })));
-    EXPECT_FALSE(accepts<Bf16Builder>(rewriteTensors(packed, [](TensorAttributesT& tensor) {
+    EXPECT_FALSE(accepts(rewriteTensors(packed, [](TensorAttributesT& tensor) {
         if(tensor.uid == STATS_UID)
         {
             tensor.strides = {8, 4, 0, 1};
@@ -1082,16 +1088,16 @@ TEST(TestSdpaRaggedFwdPlanBuilder, PackedStatsLayouts)
 TEST(TestSdpaRaggedFwdPlanBuilder, SeqLenPairIsAccepted)
 {
     const auto graph = makeBf16GateGraph();
-    EXPECT_TRUE(accepts<Bf16Builder>(withSeqLens(graph, 1)));
+    EXPECT_TRUE(accepts(withSeqLens(graph, 1)));
 
     SdpaAttributesT padded;
     padded.padding_mask = true;
-    EXPECT_TRUE(accepts<Bf16Builder>(withSeqLens(makeBf16GateGraph(withAttrs(padded)), 1)));
+    EXPECT_TRUE(accepts(withSeqLens(makeBf16GateGraph(withAttrs(padded)), 1)));
 
-    EXPECT_FALSE(accepts<Bf16Builder>(withSeqLens(graph, 1, true, false)));
-    EXPECT_FALSE(accepts<Bf16Builder>(withSeqLens(graph, 1, false, true)));
-    EXPECT_FALSE(accepts<Bf16Builder>(withSeqLens(graph, 1, true, true, DataType::INT64)));
-    EXPECT_FALSE(accepts<Bf16Builder>(makeBf16GateGraph(withAttrs(padded))));
+    EXPECT_FALSE(accepts(withSeqLens(graph, 1, true, false)));
+    EXPECT_FALSE(accepts(withSeqLens(graph, 1, false, true)));
+    EXPECT_FALSE(accepts(withSeqLens(graph, 1, true, true, DataType::INT64)));
+    EXPECT_FALSE(accepts(makeBf16GateGraph(withAttrs(padded))));
 }
 
 // The native plan still declines ragged Max and Sum_exp even with seq_len: the executor serves
@@ -1103,7 +1109,7 @@ TEST(TestSdpaRaggedFwdPlanBuilder, MaxAndSumExpStayDeclinedWithSeqLen)
     {
         SdpaAttributesT attrs;
         edit(attrs);
-        EXPECT_FALSE(accepts<Bf16Builder>(withSeqLens(makeBf16GateGraph(withAttrs(attrs)), 1)));
+        EXPECT_FALSE(accepts(withSeqLens(makeBf16GateGraph(withAttrs(attrs)), 1)));
     }
 }
 
@@ -1118,7 +1124,7 @@ TEST(TestSdpaRaggedFwdPlanBuilder, IsNotApplicableWhenALookedUpTensorIsMissingFr
     options.raggedOffsetStatsUid = RAGGED_OFFSET_STATS_UID;
     const auto graph = makeGraph(GATE_SHAPE, DataType::FP8_E4M3, options);
     const GraphWrapper graphWrapper(graph.GetBufferPointer(), graph.GetSize());
-    const Fp8Builder builder;
+    const SdpaRaggedFwdPlanBuilder builder;
     ASSERT_TRUE(builder.isApplicable(graphWrapper.getNode(0), graphWrapper.getTensorMap()));
 
     for(const auto uid :

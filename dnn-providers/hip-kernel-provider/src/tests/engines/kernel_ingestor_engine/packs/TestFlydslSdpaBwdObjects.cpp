@@ -711,6 +711,84 @@ TEST_F(TestGpuFlydslSdpaBwdSplitDispatchFp32, HeadDimOf37AtAPaddedRowStrideMatch
     expectCase(SPLIT_ENGINE, headDimCase(DataType::FLOAT, 37));
 }
 
+TEST_F(TestGpuFlydslSdpaBwdSplitDispatchFp32, UnequalHeadDims64And32MatchesTheReference)
+{
+    BwdCase c = plainCase(DataType::FLOAT);
+    c.headDim = 64;
+    c.headDimV = 32;
+    expectCase(SPLIT_ENGINE, c);
+}
+
+TEST_F(TestGpuFlydslSdpaBwdSplitDispatchFp32, UnequalHeadDims64And96MatchesTheReference)
+{
+    BwdCase c = plainCase(DataType::FLOAT);
+    c.headDim = 64;
+    c.headDimV = 96;
+    expectCase(SPLIT_ENGINE, c);
+}
+
+TEST_F(TestGpuFlydslSdpaBwdSplitDispatchFp32, UnequalHeadDims32And24MatchesTheReference)
+{
+    BwdCase c = plainCase(DataType::FLOAT);
+    c.headDim = 32;
+    c.headDimV = 24;
+    expectCase(SPLIT_ENGINE, c);
+}
+
+TEST_F(TestGpuFlydslSdpaBwdSplitDispatchFp32, VarlenUnequalHeadDims64And32MatchesTheReference)
+{
+    BwdCase c = paddedCase(DataType::FLOAT);
+    c.packed = true;
+    c.layout = BwdLayout::SEQ_MAJOR;
+    c.headDim = 64;
+    c.headDimV = 32;
+    expectCase(SPLIT_ENGINE, c);
+}
+
+TEST_F(TestGpuFlydslSdpaBwdSplitDispatchFp32, VarlenUnequalHeadDims64And96MatchesTheReference)
+{
+    BwdCase c = paddedCase(DataType::FLOAT);
+    c.packed = true;
+    c.layout = BwdLayout::SEQ_MAJOR;
+    c.headDim = 64;
+    c.headDimV = 96;
+    expectCase(SPLIT_ENGINE, c);
+}
+
+TEST_F(TestGpuFlydslSdpaBwdSplitDispatchFp32, VarlenUnequalHeadDims32And24MatchesTheReference)
+{
+    BwdCase c = paddedCase(DataType::FLOAT);
+    c.packed = true;
+    c.layout = BwdLayout::SEQ_MAJOR;
+    c.headDim = 32;
+    c.headDimV = 24;
+    expectCase(SPLIT_ENGINE, c);
+}
+
+TEST_F(TestGpuFlydslSdpaBwdSplitDispatchFp32, RaggedBatch65536MatchesTheReference)
+{
+    BwdCase c = plainCase(DataType::FLOAT);
+    c.batch = 65536;
+    c.heads = 1;
+    c.kvHeads = 1;
+    c.seqQ = 2;
+    c.seqKv = 2;
+    c.headDim = 8;
+    c.headDimV = 8;
+    c.packed = true;
+    c.layout = BwdLayout::SEQ_MAJOR;
+    c.mask = BwdMask::BOTTOM_RIGHT;
+    c.lengthsQ.resize(65536);
+    c.lengthsKv.resize(65536);
+    for(size_t b = 0; b < 65536; ++b)
+    {
+        const int32_t len = (b == 65535 || (b % 3 != 0)) ? 2 : 1;
+        c.lengthsQ[b] = len;
+        c.lengthsKv[b] = len;
+    }
+    expectCase(SPLIT_ENGINE, c);
+}
+
 TEST_F(TestGpuFlydslSdpaBwdSplitDispatch, DeclinesBiasBesideAPaddingMask)
 {
     expectDeclined(SPLIT_ENGINE, biasWithPaddingSpec());
@@ -840,6 +918,14 @@ TEST_F(TestGpuFlydslSdpaBwdMergedLargeRowBroadcastBiasFp16, GradientsAreFiniteAn
 TEST_F(TestGpuFlydslSdpaBwdMergedLargeRowBroadcastBiasBfp16, GradientsAreFiniteAndMatchTheReference)
 {
     expectLargeRowBroadcastBias(MERGED_ENGINE, DataType::BFLOAT16, 90.0);
+}
+
+TEST_F(TestGpuFlydslSdpaBwdMergedLargeRowBroadcastBiasBfp16,
+       DropoutGradientsAreFiniteAndMatchTheReference)
+{
+    BwdCase c = largeRowBroadcastBiasCase(DataType::BFLOAT16, 90.0, 100);
+    c.dropout = 0.2F;
+    expectCase(MERGED_ENGINE, c);
 }
 
 TEST_F(TestGpuFlydslSdpaBwdSplitLargeRowBroadcastBiasFp16, GradientsAreFiniteAndMatchTheReference)

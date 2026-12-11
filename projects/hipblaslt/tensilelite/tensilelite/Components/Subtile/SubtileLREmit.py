@@ -28,7 +28,7 @@ from rocisa.instruction import (
 )
 
 from .SubtileGeometry import (
-    LRTag_1x1, LRTag_1x2, LRTag_TLU1,
+    LRTag_1x1, LRTag_1x2, LRTag_TLU1, sharedSwizzleBpe,
 )
 from .SubtileLsu import (emitAddLsuVgprOffset, ldsGroupStride, lsuEnabled,
                          wavesPerLsuGroup)
@@ -740,7 +740,7 @@ def _lraTileAssignment_legacy(writer, kernel):
       else:
         _lraTileAssignment_rowMajorSingle(writer, kernel, module, ti)
     return module
-  if tileInfoA.bpe == 1:  # FP8: block-swap swizzle, no VPermlane16Swap
+  if sharedSwizzleBpe(tileInfoA) == 1:  # FP8: block-swap swizzle, no VPermlane16Swap
     return _lraTileAssignment_fp8_legacy(writer, kernel, module)
   subIterKBytes = tileInfoA.subIterKBytes
   wavesize = kernel["WavefrontSize"]

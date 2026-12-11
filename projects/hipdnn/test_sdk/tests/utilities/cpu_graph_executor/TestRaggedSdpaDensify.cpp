@@ -26,7 +26,7 @@
 #include <hipdnn_test_sdk/utilities/RaggedLayoutTestSupport.hpp>
 #include <hipdnn_test_sdk/utilities/RaggedSdpaDensifyTestGraphs.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/CpuReferenceGraphExecutor.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/SdpaRaggedFwdSignatureKey.hpp>
+#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/SdpaRaggedFwdPlan.hpp>
 #include <hipdnn_test_sdk/utilities/detail/RaggedSdpaDensify.hpp>
 
 using namespace hipdnn_flatbuffers_sdk::data_objects;
@@ -181,23 +181,19 @@ void expectSameOutputs(const std::pair<std::vector<T>, std::vector<float>>& nati
 
 } // namespace
 
-// The native ragged registry holds all-BF16 and FP8 E4M3 -> BF16 only, so with BF16 data the
+// The native ragged rule accepts all-BF16 and FP8 E4M3 -> BF16 only, so with BF16 data the
 // unbiased arm runs SdpaRaggedFwdPlan and the zero-bias arm runs the dense rewrite.
 TEST(TestRaggedSdpaDensify, ZeroBiasThroughTheRewriteEqualsTheNativeRaggedPlan)
 {
     using hipdnn_data_sdk::types::bfloat16;
 
     // The unbiased graph is the native plan's; the biased one is not (it takes the rewrite).
-    const auto builders = hipdnn_test_sdk::detail::SdpaRaggedFwdSignatureKey::getPlanBuilders();
-    const auto builderIt = builders.find(hipdnn_test_sdk::detail::SdpaRaggedFwdSignatureKey(
-        DataType::BFLOAT16, DataType::BFLOAT16, DataType::BFLOAT16, DataType::BFLOAT16));
-    ASSERT_NE(builderIt, builders.end());
+    const hipdnn_test_sdk::detail::SdpaRaggedFwdPlanBuilder builder;
     for(const bool bias : {false, true})
     {
         const auto graph = raggedGraph(false, bias, /*ragged=*/true, DataType::BFLOAT16);
         const GraphWrapper wrapper(graph.data(), graph.size());
-        EXPECT_EQ(builderIt->second->isApplicable(wrapper.getNode(0), wrapper.getTensorMap()),
-                  !bias)
+        EXPECT_EQ(builder.isApplicable(wrapper.getNode(0), wrapper.getTensorMap()), !bias)
             << (bias ? "zero-bias graph" : "unbiased graph");
     }
 
