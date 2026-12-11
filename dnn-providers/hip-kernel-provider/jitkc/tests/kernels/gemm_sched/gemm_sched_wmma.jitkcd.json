@@ -1,0 +1,37 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "gemm_sched_wmma",
+  "std": "1",
+  "kernel": "gemm_sched_wmma.jitkc",
+  "doc": "C = A * B^T (A M x K, B N x K, row-major) on WMMA targets (gfx11, gfx12, gfx1250): std.block.gemm over a std.wmma atom, 4 wave32 waves, two LDS buffers, register prefetch depth 2, with the main loop's derived hot-loop schedule (std.sched.hotloop). sched = auto: the target's default (std.target sched_hotloop); hotloop: always; none: no hints.",
+  "params": [
+    {"name": "a", "type": "ptr<${dtype},global>", "noalias": true, "readonly": true, "align": 16, "doc": "M x K row-major"},
+    {"name": "b", "type": "ptr<${dtype},global>", "noalias": true, "readonly": true, "align": 16, "doc": "N x K row-major (B transposed)",
+     "tensor": {"dims": ["K", "N"], "strides": ["1", "K"]}},
+    {"name": "c", "type": "ptr<${dtype},global>", "noalias": true, "writeonly": true, "doc": "M x N row-major"},
+    {"name": "M", "type": "i32", "facts": ["M >= 1"]},
+    {"name": "N", "type": "i32", "facts": ["N >= 1"]},
+    {"name": "K", "type": "i32", "facts": ["K >= 1"]}
+  ],
+  "knobs": [
+    {"name": "dtype", "type": "enum", "values": ["f16", "bf16"], "default": "f16", "role": "semantic"},
+    {"name": "bm", "type": "int", "values": [64, 128], "default": 128},
+    {"name": "bn", "type": "int", "values": [64, 128], "default": 64},
+    {"name": "bk", "type": "int", "values": [32, 64], "default": 32},
+    {"name": "sched", "type": "enum", "values": ["auto", "hotloop", "none"], "default": "auto",
+     "doc": "main-loop schedule hints (std.block.gemm)"}
+  ],
+  "constraints": [
+    "target.wmma_layout == \"gfx11\" || target.wmma_layout == \"gfx12\" || target.wmma_layout == \"gfx1250\"",
+    "(bm + bn) * (bk + 8) * 4 <= target.lds_bytes"
+  ],
+  "applicability": [
+    "M % bm == 0", "N % bn == 0", "K % bk == 0", "(K / bk) % 2 == 0",
+    "M * K < 2147483647", "N * K < 2147483647", "M * N < 2147483647"
+  ],
+  "launch": {
+    "workgroup": [128],
+    "grid": ["(N / bn) * (M / bm)"]
+  },
+  "op": {"name": "gemm"}
+}

@@ -32,6 +32,13 @@
 --   buffer_rsrc_word3    the compiler's default resource flags (target.buffer_rsrc_word3)
 --   buffer_whole_vector_range  a buffer load's range check covers its whole vector: one straddling num_records
 --                        reads all zeros (gfx1250, SOURCED kb/gpu/gfx1250.md); elsewhere each dword is checked
+--   sched_hotloop        "auto" schedule hints of std.block.gemm's main loop (std.sched.hotloop), set from
+--                        measurement only (tests/kernels/gemm_sched, hotloop against none, interleaved, bit-identical
+--                        outputs; kb/playbooks/gemm-wmma.md §Derived hot-loop schedule): false (never), or the least
+--                        MMA issue cycles per wave and K tile (A.issue_cycles x MMAs) at which hints are used.
+--                        gfx90a 0 (faster in all 24 measured configurations, 1.05-1.33x); gfx942 1024 (1.03-1.09x in
+--                        every configuration with >= 1024 cycles; at 512, 128x128x32 with 16x16x16 ran 0.85-1.05x);
+--                        false where no tile class won throughout (gfx950, gfx1151, gfx1201) and where never measured
 -- Labels per fact: kb/gpu/gfx942.md, gfx950.md, gfx1151.md, matrix-instructions.md (VERIFIED or SOURCED
 -- there), and src/core/intrinsics.cpp (what the compiler admits; a fact here never admits an intrinsic
 -- the table refuses).
@@ -42,7 +49,7 @@
 -- Targets: the target table except gfx906 and gfx9-4-generic (no facts yet: an error, like an unknown target).
 
 local M = {}
-M.VERSION = 3
+M.VERSION = 4
 
 local function base_name()
   local n = target.name
@@ -104,6 +111,7 @@ function M.facts()
     has_fdot2 = n == "gfx908" or n == "gfx90a" or n == "gfx942" or n == "gfx950" or target.is_rdna,
     buffer_rsrc_word3 = target.buffer_rsrc_word3,
     buffer_whole_vector_range = n == "gfx1250",
+    sched_hotloop = (n == "gfx90a" and 0) or (n == "gfx942" and 1024) or false,
   }
   return cache
 end

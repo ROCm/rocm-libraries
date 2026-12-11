@@ -1,0 +1,18 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# C = A * B^T on CDNA through std.block.gemm over a std.mfma atom, with the main loop's hot-loop schedule
+# (std.sched.hotloop, knob sched): the test kernel of the derived MFMA schedule. tests/test_gemm_sched.cpp checks
+# it against a CPU product; kb/playbooks/gemm-wmma.md (Derived hot-loop schedule) records its timing per target.
+kernel: gemm_sched_mfma
+language: jkl
+code:
+  local mfma, gemm, grid = jitkc.import("std.mfma"), jitkc.import("std.block.gemm"), jitkc.import("std.grid")
+  local A = mfma.atom{ab = knob.dtype, shape = knob.shape}
+  local tid = jitkc.thread_id(0)
+  local m0, n0 = grid.grouped(jitkc.block_id(0), {tiles_m = M / knob.bm, tiles_n = N / knob.bn, group_m = 8,
+                                                 bm = knob.bm, bn = knob.bn})
+  local G = gemm.new{atom = A, bm = knob.bm, bn = knob.bn, bk = knob.bk, waves_m = 2, waves_n = 2, stages = 2,
+                     tid = tid, a = a, lda = K, b = b, ldb = K, m0 = m0, n0 = n0}
+  G:mainloop(0, K / knob.bk, {depth = 2, sched = knob.sched})
+  G:store{ptr = c, ld = N, dtype = knob.dtype}

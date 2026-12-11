@@ -76,6 +76,63 @@ loads) timed in the same process, interleaved, random data.
   registers +10%, no epilogue +2-5%, both loads removed +25%, WMMA alone (no LDS, no barriers) 1.8x. No
   single lever owns the gap; at bk=32, stages 2 vs 1 is +18% (the barrier matters there).
 
+## Derived hot-loop schedule
+
+`std.block.gemm`'s main loop takes `sched` (`"none"` default, `"auto"`, `"hotloop"`): `std.sched.hotloop` turns
+one K tile's instruction counts (MMAs and fragment loads per wave, global loads and LDS stores per thread) and the
+atom's `issue_cycles` into a `sched_group_barrier` pattern, one fenced schedule region per pipeline step. `"auto"`
+follows `std.target` `sched_hotloop`, which is set from the measurements below only. Test kernels:
+`tests/kernels/gemm_sched`.
+
+- **Prefetch depth 2.** With depth 1 the LDS stores write the registers this body loaded, so the pattern can only
+  put them after the last MMAs, each behind a `vmcnt` wait: the loop is latency-bound whatever the order (gfx942,
+  32x32x8 f16, 128x128x32: loads issued late, `vmcnt(3..0)` before every store). With depth 2 the stores write
+  the previous step's registers. VERIFIED(compiler, gfx942 LLVM 24).
+- **The reads lead each K step.** CK's comp_v3 MFMAs consume fragments read in the previous iteration;
+  `std.block.gemm` reads and consumes a tile's fragments in one body, so the derived pattern issues step 0's reads
+  first and the next step's reads in the shadow of the current step's MFMAs.
+- **Fence each step.** Without `sched.barrier(0)` around a region, the second step's groups also claim the first
+  step's instructions (both precede them in one scheduling region): with prefetch depth 2 the second step's 15
+  MFMAs ended up after its barrier. VERIFIED(compiler, gfx942).
+- **Register guard.** Forcing the order keeps two K steps of fragments and the loads in flight live together. On
+  gfx1151 at 128x64x64 (gfx11 fragments are 16 values, replicated across the half-waves) the pattern spilled 90
+  VGPRs and ran 2.0-2.5x slower than `none`; gfx1201 128x64x64 spilled 7 at an estimate of 256.
+  `std.block.gemm` estimates accumulators + 2 steps of fragments + load registers + 48 and gives the loop no hints
+  when that reaches the register file (256 VGPRs wave32, 512 CDNA). VERIFIED(timing, compiler).
+- **Global loads early.** The step's global loads are spread over its first K step's MMAs, so each has the rest of
+  the body to arrive before its store waits on it.
+- **Store after the new loads.** CK stores a step's registers before the loads that refill them; the store must
+  then wait for every load in flight (`s_wait_loadcnt 1-2`), so no load overlaps the wait. On gfx1201 at
+  128x64x32 that ran 0.63x of `none` at 8192^3 (26.4 against 16.6 ms; 0.95x at 4096^3) with the same occupancy (4),
+  no spills and nearly the same instruction count; `none` issues the new loads first and waits with
+  `loadcnt 6-11`. The pattern now stores after all of the step's loads are issued (`loadcnt 11..6`, as `none`):
+  0.86x there (19.3 against 16.5 ms). VERIFIED(ISA, timing).
+- **A/B** (patterns as now; 2048 / 4096 / 8192 cubes, f16 and bf16; speedup = `none` time / `hotloop` time,
+  min / median / max; MMA issue cycles per wave and K tile = `issue_cycles` x MMAs):
+  | Target | n | Speedup | By tile class |
+  |---|---|---|---|
+  | gfx90a (MI210) | 24 | 1.05 / 1.11 / 1.33 | every configuration |
+  | gfx942 (MI325X) | 24 | 0.85 / 1.06 / 1.16 | 1024 cycles (256x128x32): 1.03-1.09; 512: 128x128x32 32x32x8 1.04-1.16, 16x16x16 0.85-1.05 |
+  | gfx950 (MI355X) | 72 | 0.93 / 1.04 / 1.25 | bk 64 (128x128x64, every atom): 1.01-1.25; bk 32: 0.93-1.24, losses at 8192^3 in 128x128x32 16x16x32 / 32x32x16 and 256x128x32 32x32x8 |
+  | gfx1201 | 18 | 0.86 / 0.97 / 1.00 | no class wins; 128x64x64 is under the register guard (no hints) |
+  | gfx1151 | 18 | 0.95 / 1.00 / 1.05 | neutral; 128x64x64 under the register guard |
+  `auto` follows these (std.target `sched_hotloop`): gfx90a always, gfx942 from 1024 MMA issue cycles per wave
+  and K tile, every other target never.
+- **Open: gfx1201 128x64x32 at 8192^3 (0.86x).** With the store order fixed the two loops match in occupancy (4),
+  spills (none), waits (`loadcnt 11..6` before the stores, `dscnt` before the WMMAs) and instruction count (182
+  against 188); VGPRs are 175 against 202. What still differs is issue order: `none` issues the step's 6 global
+  loads and 12 LDS reads back to back after the barrier, the pattern spreads the loads over the first K step's WMMAs
+  and the reads one step ahead. The loss appears only at 8192^3 (0.97 at 4096^3), where DRAM latency dominates, so
+  the later issue of the last loads is the leading suspect; UNVERIFIED, not measured.
+- **Open: gfx950 bk 64.** Every bk 64 configuration won (1.01-1.25x, 4 atom shapes, one tile size); `auto` keeps the
+  target off until a second tile size confirms a bk rule.
+- **Attained, best configuration per target:** gfx950 950 TFLOP/s (bf16 256x128x32 16x16x32 `hotloop`, 8192^3),
+  gfx942 470 (f16 256x128x32 16x16x16 `hotloop`, 8192^3), gfx90a 107 (bf16 256x128x32 16x16x16 `hotloop`, 8192^3),
+  gfx1201 98 (bf16 128x64x32 `none`, 2048^3), gfx1151 19 (bf16 128x64x64, 8192^3). Against the products' dense 16-bit
+  peaks (MI355X ~2.5 PFLOP/s, MI325X ~1.3, MI210 ~181 TFLOP/s, RX 9070 XT ~195, gfx1151 ~59 from this page): roughly
+  38%, 36%, 59%, 50% and 32%. `std.block.gemm` is the portable form, far from the ceiling on CDNA3/4 (no
+  direct-to-LDS loads, no LDS swizzle, 4 waves): beating `none` is a low bar. Peaks SOURCED(product specs).
+
 ## Quantized / dequant GEMM
 
 WMMA runs on the vector ALU, so dequantization serializes with it: measure VALU per WMMA in the inner loop

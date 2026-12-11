@@ -896,16 +896,24 @@ def cli(build):
                 "rejected before the GPU lock: %s (%.1f s) %s"
                 % (what, dt, "" if ok else json.dumps(rec)[:400]),
             )
-        # dry runs (validate + compile + bind, no GPU) for every test kernel jitkc-tools run can check
+        # dry runs (validate + compile + bind, no GPU) for every test kernel jitkc-tools run can check: on
+        # gfx1151, or on gfx942 for a kernel whose constraints decline gfx1151 (an MFMA-only kernel)
         for desc in ops.runnable_under([KERNELS]):
             name = os.path.basename(desc)[: -len(".jitkcd.json")]
+            tgt = "gfx1151"
             code, rec, dt = jitkc_tools_run(
-                build, "--target", "gfx1151", desc, "--dry-run", lock_path=lk
+                build, "--target", tgt, desc, "--dry-run", lock_path=lk
             )
+            err = rec.get("error") or {}
+            if code != 0 and err.get("stage") == "constraints":
+                tgt = "gfx942"
+                code, rec, dt = jitkc_tools_run(
+                    build, "--target", tgt, desc, "--dry-run", lock_path=lk
+                )
             check(
                 code == 0 and rec.get("phase") == "compiled",
-                "dry run %s on gfx1151 (%.1f s) %s"
-                % (name, dt, "" if code == 0 else json.dumps(rec.get("error"))),
+                "dry run %s on %s (%.1f s) %s"
+                % (name, tgt, dt, "" if code == 0 else json.dumps(rec.get("error"))),
             )
         code, rec, _ = jitkc_tools_run(
             build, kdesc("vadd"), "--validate-only", lock_path=lk

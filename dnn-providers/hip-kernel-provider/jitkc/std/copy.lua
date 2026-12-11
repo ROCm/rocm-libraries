@@ -37,8 +37,9 @@
 -- jitkc.barrier("lds"). "dma" / "async": a wait on the vector-memory counter publishes them (jitkc.barrier(),
 -- jitkc.barrier("lds") on CDNA, or jitkc.wait{vm = 0} + jitkc.barrier("lds_nowait")); jitkc.barrier("lds_nowait")
 -- alone leaves them in flight (the prefetch of the next tile across a compute barrier).
--- Targets: "regs" all (VERIFIED(hw) gfx1151 through gemm_wmma_lds' identical plan; gfx942 / gfx950
--- through gemm_mfma); "dma" CDNA (COMPILED; the same intrinsic is VERIFIED(hw) in flydsl_sdpa_cdna);
+-- Targets: "regs" all (VERIFIED(hw) gfx1151, gfx942, gfx950 through the GEMM kernels std was extracted from,
+-- since removed; in tree: tests/kernels/gemm_blocks and gemm_sched through std.block.gemm); "dma" CDNA
+-- (COMPILED; the same intrinsic is VERIFIED(hw) in flydsl_sdpa_cdna);
 -- "async" CDNA (VERIFIED(hw) gfx942 / gfx950 by tests/std/selftest/buffer.jitkc).
 -- Do not use when: the tile needs a transform on the way (convert, transpose): issue, transform the
 -- registers, then commit.

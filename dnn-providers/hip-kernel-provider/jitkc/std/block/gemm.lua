@@ -7,7 +7,7 @@
 --   local A = jitkc.import("std.mma").atom{ab = T}
 --   local G = gemm.new{atom = A, bm = 128, bn = 128, bk = 32, waves_m = 2, waves_n = 2, tid = tid,
 --                      a = a, lda = K, b = b, ldb = K, m0 = m0, n0 = n0, pad = 8, stages = 2}   -- top level
---   G:mainloop(k_begin, ktiles, {depth = 2})   -- std.pipeline.kloop over issue / commit / compute
+--   G:mainloop(k_begin, ktiles, {depth = 2, sched = "auto"})   -- std.pipeline.kloop over issue / commit / compute
 --   G:store{ptr = c, ld = N, dtype = T, hook = "c"}           -- or G.C (a std.frag) for a custom epilogue
 --
 -- C (bm x bn, f32 accumulators) += A[m0.., k] * B[n0.., k]^T: A is M x K row-major, B is N x K row-major
@@ -20,15 +20,21 @@
 -- bytes for a std.lds arena plan). Barrier contract: commit ends with jitkc.barrier("lds"); compute
 -- emits none; mainloop's prime commits tile 0 with its barrier.
 -- Hook contract: store passes every f32 element through jitkc.epilogue(hook, v, {m = row, n = col}).
--- Evidence: the test kernel tests/kernels/gemm_blocks (all matrix-core families, split-K by two passes).
+-- Schedule (mainloop opts.sched): "none" (default: no hints) | "auto" (the target's measured rule, std.target
+-- facts().sched_hotloop: never, or tiles with at least that many MMA issue cycles per wave and K tile) |
+-- "hotloop" (always). "hotloop" makes the steady-state body one schedule region with
+-- the pattern std.sched.hotloop derives from this tile (G:hotloop(): MFMAs and fragment loads per wave, global
+-- loads and LDS stores per thread, the atom's issue_cycles), unless the register guard at sched_of says the
+-- pattern would not fit the register file; numerically a no-op.
+-- Evidence: the test kernels tests/kernels/gemm_blocks (all matrix-core families, split-K by two passes) and
+-- tests/kernels/gemm_sched (gemm_sched_mfma, gemm_sched_wmma: the schedule's ISA order and timing).
 -- Targets: wmma_gfx11, wmma_gfx12, wmma_gfx1250 (COMPILED), mfma (any std.mma matrix atom); "dot" declines
--- (jitkc.require). Parity with tuned kernels needs schedule control (R-SCHED): this block is the portable,
--- correct form; gemm_mfma / gemm_wmma_lds keep their hand-scheduled loops.
+-- (jitkc.require).
 -- Do not use when: K is not a multiple of bk (no K tail masking), or the operands need a transform on
 -- the way to LDS (issue, transform, commit by hand).
 
 local M = {}
-M.VERSION = 1
+M.VERSION = 2
 
 local lds_mod, copy, frag, pipeline = jitkc.import("std.lds"), jitkc.import("std.copy"), jitkc.import("std.frag"),
                                       jitkc.import("std.pipeline")
@@ -93,12 +99,60 @@ function G:compute(buf)
   end
 end
 
+-- One K tile's schedule (std.sched.hotloop) from this block's geometry: per wave tm x tn atoms over bk / k K
+-- steps, one fragment load per atom row / column and K step, the copy plans' chunks per thread; depth (the
+-- main loop's register prefetch) >= 2 means each LDS store writes registers loaded one step earlier.
+function G:hotloop(depth)
+  local A = self.atom
+  local ksteps = self.bk // A.k
+  local fbytes = types.bytes(A.frag_type)
+  local function reads(n) return n * ksteps * ((fbytes + 15) // 16) end
+  return jitkc.import("std.sched").hotloop{
+    mma = self.tm * self.tn * ksteps, ksteps = ksteps, mma_cycles = A.issue_cycles, carried = (depth or 1) >= 2,
+    ds_read = {reads(self.tm), reads(self.tn)}, read_bytes = {math.min(16, fbytes), math.min(16, fbytes)},
+    vmem = {#self.cpA.entries, #self.cpB.entries}, ds_write = {#self.cpA.entries, #self.cpB.entries},
+  }
+end
+
+-- The schedule mode of opts.sched: nil when the main loop gets no hints.
+local function sched_of(self, opts)
+  local mode = (opts and opts.sched) or "none"
+  if mode == "none" then return nil end
+  if mode == "auto" then
+    -- the target's measured rule: never (false), or from this many MMA issue cycles per wave and K tile
+    local min = jitkc.import("std.target").facts().sched_hotloop
+    if min == false then return nil end
+    local A = self.atom
+    if (A.issue_cycles or 0) * self.tm * self.tn * (self.bk // A.k) < min then return nil end
+  elseif mode ~= "hotloop" then
+    error("std.block.gemm: sched must be \"none\", \"auto\" or \"hotloop\", got " .. tostring(mode))
+  end
+  local depth = (opts and opts.depth) or 1
+  -- Register guard: the pattern keeps two K steps of fragments and the global loads in flight live at once. When
+  -- accumulators + 2 steps of fragments + the load registers (x2 when carried) + 48 for addresses and temporaries
+  -- reach the lane's register file (256 VGPRs wave32, 512 VGPRs + AGPRs CDNA), the loop gets no hints. Measured:
+  -- gfx1151 128 x 64 x 64 (estimate 304) spilled 90 VGPRs with the pattern and ran 2.0-2.5x slower than none;
+  -- gfx1201 128 x 64 x 64 (estimate 256) spilled 7 (VERIFIED(compiler)).
+  local A = self.atom
+  local fbytes = types.bytes(A.frag_type)
+  local chunks = #self.cpA.entries + #self.cpB.entries
+  local need = self.tm * self.tn * A.acc_slots + 2 * (self.tm + self.tn) * (fbytes // 4)
+               + (depth >= 2 and 2 or 1) * chunks * 4 + 48
+  if need >= (A.wave == 64 and 512 or 256) then
+    jitkc.note("std.sched.hotloop", {form = "off", registers = need})
+    return nil
+  end
+  local H = self:hotloop(depth)
+  jitkc.note("std.sched.hotloop", {form = H.form, registers = need, pattern = H.pattern})
+  return H
+end
+
 -- ktiles (device) tiles of bk starting at element k_begin; opts.depth = register prefetch (std.pipeline.kloop;
--- ktiles must be a multiple of depth and >= depth: put it in the descriptor's applicability).
+-- ktiles must be a multiple of depth and >= depth: put it in the descriptor's applicability); opts.sched (header).
 function G:mainloop(k_begin, ktiles, opts)
   local ST = self.stages
   pipeline.kloop{
-    tiles = ktiles, depth = (opts and opts.depth) or 1,
+    tiles = ktiles, depth = (opts and opts.depth) or 1, schedule = sched_of(self, opts),
     load = function(t) return self:issue(k_begin + t * self.bk) end,
     compute = function(t) self:compute(ST == 1 and 0 or t % ST) end,
     commit = function(t, regs) self:commit(ST == 1 and 0 or t % ST, regs) end,

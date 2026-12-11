@@ -21,8 +21,10 @@
 --   | C/D f32 slot r | row 2r + half, column idx      | row r + 8*half, column idx | row r + 8*half, column idx       | as 16-bit             |
 --
 -- gfx11: VERIFIED on gfx1151 (kb/gpu/gfx1151.md, probe:wmma_layout). gfx12: VERIFIED(hw-test) on
--- gfx1201 (RX 9070 XT, nightly LLVM 24): jitkc_test_gemm_wmma, gemm_wmma_lds f16/bf16 and the fused
--- epilogue, all PASS. gfx1250: SOURCED (CK Tile WmmaTraits<gfx125_t> over WmmaTraitsBase<gfx12_t> with
+-- gfx1201 (RX 9070 XT, nightly LLVM 24) by the WMMA GEMM kernels std was extracted from (since removed from
+-- the tree); in-tree checks: tests/std/selftest/mma.jitkc (jitkc_test_std) and tests/kernels/gemm_sched
+-- (jitkc_test_gemm_sched).
+-- gfx1250: SOURCED (CK Tile WmmaTraits<gfx125_t> over WmmaTraitsBase<gfx12_t> with
 -- LayoutFromDataType: 16-bit K1PerLane 8, KLane 2, K0PerLane 2; f32 K1PerLane 2), COMPILED; no hardware run.
 -- a_coord / b_coord give the hardware map above.
 -- Loads: one contiguous run of `k_per_lane` elements per lane, at W:lane_offset(ln, ld) (K from W:k0(ln)), on
@@ -39,6 +41,7 @@
 -- a renamed or retyped intrinsic is one more row, not a kernel edit. gfx1250 entries take the operand
 -- modifiers (neg_a, A, neg_b, B, c_mod, C, reuse_a, reuse_b; `mods`), all off here.
 -- The integer (iu8/iu4) and fp8 forms are not here yet.
+-- Issue cycles: nil (no sourced WMMA number; std.sched.hotloop spreads a WMMA step's reads by count).
 -- Targets: gfx11 (RDNA3/3.5) VERIFIED(hw) gfx1151; gfx12 VERIFIED(hw) gfx1201; gfx1250 COMPILED; every
 -- other target declines (jitkc.require).
 -- Do not use when: the kernel should run on MFMA / dot targets too: use std.mma (same contract).

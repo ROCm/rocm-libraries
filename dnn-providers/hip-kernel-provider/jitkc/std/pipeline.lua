@@ -13,6 +13,7 @@
 --     prime   = function(t, regs) end,          -- optional: the first write (tile 0); default commit
 --     primed  = function() end,                 -- optional: after the prologue (e.g. jitkc.barrier("lds"))
 --     issued  = function() end,                 -- optional: after each steady-state load (e.g. a sched fence)
+--     schedule = H,                             -- optional: std.sched.hotloop result for one tile
 --   }
 --
 -- Schedule (P = depth; "slot" = registers carried across device-loop iterations):
@@ -25,7 +26,12 @@
 -- The steady loop is unrolled by P (modulo variable expansion), so an in-flight tile is never
 -- copied between registers (a copy would wait on its load). Each tile is loaded once, P tiles
 -- ahead of its compute, and written to LDS one tile ahead. Trip count tiles >= P is required.
--- Targets: all (control flow only). VERIFIED(hw) gfx1151 (gemm_wmma_lds).
+-- schedule = H (std.sched.hotloop{...}: {pattern, fence}): each steady-state step (load, issued, compute,
+-- commit of one tile) becomes one schedule region (jitkc.schedule) with H.pattern, so a step must be
+-- straight-line code (no device if inside load / compute / commit). Absent: no hints, the same code as
+-- without the option.
+-- Targets: all (control flow only). VERIFIED(hw) gfx908 / gfx90a / gfx942 through tests/kernels/gemm_blocks
+-- (jitkc_test_mfma); schedule regions through tests/kernels/gemm_sched (jitkc_test_gemm_sched).
 --
 -- Ping-pong (two wave groups take turns: one runs its memory stage while the other runs its MMA stage):
 --   pipeline.pingpong{group = wave_id // half,   -- device i32, 0 or 1, wave-uniform
@@ -42,7 +48,7 @@
 -- Do not use when: the loop carries more than staged tiles and no explicit carry fits: write the loop.
 
 local M = {}
-M.VERSION = 2
+M.VERSION = 3
 
 -- Keys of a table in a deterministic order (integers ascending, then strings sorted): jkl's
 -- pairs() order for string keys varies between runs, and op order must not.
@@ -95,15 +101,19 @@ function M.kloop(p)
   end
   if p.primed then p.primed() end
   -- Steady state.
+  local S = p.schedule
   jitkc.for_(0, p.tiles - P, P, function(t)
     local cur = {}
     for q = 1, P - 1 do cur[q] = M.get(slots[q]) end
     local issued = {}
     for j = 0, P - 1 do
-      issued[j] = p.load(t + j + P)
-      if p.issued then p.issued() end
-      p.compute(t + j)
-      p.commit(t + j + 1, j + 1 <= P - 1 and cur[j + 1] or issued[0])
+      local function step()
+        issued[j] = p.load(t + j + P)
+        if p.issued then p.issued() end
+        p.compute(t + j)
+        p.commit(t + j + 1, j + 1 <= P - 1 and cur[j + 1] or issued[0])
+      end
+      if S then jitkc.schedule(S.pattern, step, {fence = S.fence or false}) else step() end
     end
     for q = 1, P - 1 do M.set(slots[q], issued[q]) end
   end)

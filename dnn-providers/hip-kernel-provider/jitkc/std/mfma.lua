@@ -35,12 +35,13 @@
 -- drops the low 13 mantissa bits; A:round(v) rounds f32 values to nearest-even TF32 first (NaN stays a
 -- quiet NaN, inf stays inf), once where a fragment is loaded, not at every MFMA that reuses it.
 -- Modifiers (cbsz, abid, blgp): always 0 here. opts.mods = "const" creates one i32 0 at atom()
--- and passes it three times (gemm_mfma's form); "inline" (default) passes jkl 0s (a fresh constant per
+-- and passes it three times (one shared constant); "inline" (default) passes jkl 0s (a fresh constant per
 -- call, the FlyDSL ports' form). Same instruction; the BIR text (and so the byte-identity of a
 -- migration) depends on it.
 -- Contract fields (std.mma): family = "mfma", wave = 64, m, n, k, k_per_lane, frag_type, operand_type,
 -- acc_type, acc_slots, intrinsic, k_lane_invariant, ab_replicated = false, c_layout = "mfma"; also
--- math (ab, or "xf32") and blocks (1, or 16 for 4x4x4: std.block.gemm and std.frag decline it).
+-- math (ab, or "xf32"), blocks (1, or 16 for 4x4x4: std.block.gemm and std.frag decline it) and issue_cycles
+-- (matrix-pipe cycles of one atom, std.sched.hotloop; sources at issue_cycles below).
 -- Sparse atoms (mfma.sparse_atom{ab = "f16" | "bf16"}; shape "16x16x32"): v_smfmac_f32_16x16x32, gfx942
 -- and gfx950. B is dense as for a 16x16 atom (kpl = 8: K grp * 8 ..). A holds 4 values a lane: its 8 K
 -- elements are two groups of 4, each with at most 2 nonzeros, kept in ascending K order; values 0, 1
@@ -101,6 +102,21 @@ end
 local Atom = {}
 Atom.__index = Atom
 
+-- Matrix-pipe cycles of one atom (A.issue_cycles; std.sched.hotloop's MFMA shadow). The ISA reference's
+-- pipeline depths (kb/gpu/cdna-common.md, SOURCED): f16 / bf16 16x16x16 16, 32x32x8 32; fp8 16x16x32 16,
+-- 32x32x16 32; f32 16x16x4 32, 32x32x2 64; f8f6f4 16x16x128 16 (32 when A or B is 8-bit), 32x32x64 32 (64).
+-- Every other shape takes CK's C_MFMA_Inst_Cycle closed form (blkgemmpipe_scheduler.hpp, via rocKE
+-- helpers/atoms.py mfma_cycle: 16 for n = 16, 32 for n = 32; SOURCED(CK), not an ISA number); 4x4x4 8
+-- (UNVERIFIED: CK has no 4x4 entry).
+local function issue_cycles(m, k, math, wide8)
+  if m == 4 then return 8 end
+  if math == "f32" then return m == 32 and 64 or 32 end
+  local c = m == 32 and 32 or 16
+  if wide8 then return 2 * c end
+  return c
+end
+M.issue_cycles = issue_cycles
+
 -- The default shape for an element type on this target.
 function M.default_shape(ab, name)
   if ab == "xf32" then return "32x32x4" end
@@ -155,6 +171,7 @@ function M.atom(p, acc, shape)
     acc_slots = m * n * blocks // 64,
     intrinsic = "llvm.amdgcn.mfma.f32." .. e[1],
     k_lane_invariant = groups == 1, ab_replicated = false, c_layout = "mfma",
+    issue_cycles = issue_cycles(m, k, ab, false),
   }, Atom)
   if p.mods == "const" then a.mod0 = jitkc.const("i32", 0) end
   return a
@@ -300,6 +317,7 @@ function M.sparse_atom(p)
     acc_type = "vec<f32,4>", acc_slots = 4,
     intrinsic = "llvm.amdgcn.smfmac.f32.16x16x32." .. ab,
     k_lane_invariant = false, ab_replicated = false, c_layout = "mfma",
+    issue_cycles = 16,
   }, Sparse)
   if p.mods == "const" then s.mod0 = jitkc.const("i32", 0) end
   return s

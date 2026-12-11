@@ -5,6 +5,15 @@ One line per API change: `[major|minor|patch] module: change`. The library versi
 
 ## Unreleased
 
+- [minor] sched (3), pipeline (3), block.gemm (2), target (4), mfma, mma: hot-loop schedules derived from tile
+  geometry. `std.sched.hotloop{...}` turns one K tile's instruction counts (MMAs, fragment loads, global loads, LDS
+  stores) and the atom's issue cycles into a `jitkc.schedule` pattern (after rocKE / CK comp_v3: ds_read2 pairing,
+  ds_read issue cycles, reads per MFMA shadow). `std.pipeline.kloop{schedule = H}` makes each steady-state step a
+  fenced schedule region. `G:mainloop(..., {sched = "none" | "auto" | "hotloop"})` (default "none"; "auto" reads the
+  new std.target fact `sched_hotloop`, a rule set from measurement: gfx90a always, gfx942 from 1024 MMA issue cycles
+  per wave and K tile, never elsewhere; a register guard drops the hints when the pattern would not fit the
+  register file) and `G:hotloop(depth)`. std.mfma atoms carry
+  `issue_cycles` (optional std.mma contract field). Code objects that do not set `sched` are unchanged.
 - [patch] buffer: `Resource:load_partial`'s dword loads take opaque offsets (as `store_partial`), so LLVM cannot merge
   them back into one straddling vector load on gfx1250. Other targets' code objects are unchanged.
 - [minor] buffer (5): `Resource:store_partial(off, v)` for a vector store that may straddle the end of the resource

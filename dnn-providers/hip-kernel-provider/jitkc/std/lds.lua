@@ -47,7 +47,7 @@
 -- `threads`, the last round carries `valid` (i1) and the caller must guard it (see :store, which
 -- redirects idle stores to `dummy` when given).
 -- Targets: all (plain offsets and loads); frag_base / frag_at / load_frag take any std.mma atom.
--- VERIFIED(hw) gfx1151 (gemm_wmma_lds, std self-test).
+-- VERIFIED(hw) gfx1151 (std self-test; tests/kernels/gemm_blocks and gemm_sched through std.block.gemm).
 -- Do not use when: the tile is written by buffer -> LDS DMA (lane-contiguous destinations: swizzle the
 -- source address instead, kb/gpu/gfx950.md).
 

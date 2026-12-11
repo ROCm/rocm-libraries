@@ -1,0 +1,291 @@
+// Copyright © Advanced Micro Devices, Inc., or its affiliates.
+// SPDX-License-Identifier: MIT
+// jitkc-ctest: dir=tests/kernels/gemm_sched
+// std.block.gemm's derived hot-loop schedule (std.sched.hotloop) on the device, against a CPU product.
+//   jitkc_test_gemm_sched <tests/kernels/gemm_sched dir> [target]
+//
+// The target's test kernel (gemm_sched_mfma on CDNA, gemm_sched_wmma on WMMA targets) runs C = A B^T
+// (256 x 256 x 512, f16 and bf16) with sched = "none", "hotloop" and "auto":
+//   - small-integer inputs: the output equals the CPU product bit for bit (gfx11: within the f32 bound, as random
+//     inputs: its WMMA is not exact on integer inputs, an exact 0 sum came out -7.9e-6 on gfx1151; the std.mma
+//     self-test records the same, tests/std/selftest/mma.jitkc);
+//   - random inputs: within the rounding bound of the output type and f32 accumulation;
+//   - the three schedules give the same output bits (a schedule hint never changes the arithmetic: each
+//     accumulator sees its MFMAs / WMMAs in the same order).
+// Exit 77 (skipped) on a target with neither kernel.
+#include "jitkc/jitkc.h"
+
+#include <hip/hip_runtime_api.h>
+
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "common/test_util.h"
+
+using jitkc_test::Buf;
+
+namespace
+{
+
+struct Loaded
+{
+    jitkcArtifact_t* art = nullptr;
+    hipModule_t mod{};
+    hipFunction_t fn{};
+};
+
+// 0 compiled and loaded, 1 error, 2 declined (UNSUPPORTED).
+int build(jitkcContext_t* ctx,
+          const std::string& desc,
+          const std::string& knobs,
+          const std::string& target,
+          Loaded& l,
+          std::string& why)
+{
+    jitkcKernel_t* k = nullptr;
+    jitkcDiag_t* d = nullptr;
+    if(jitkcKernelLoadFile(ctx, desc.c_str(), &k, &d) != JITKC_STATUS_SUCCESS)
+    {
+        why = std::string("load: ") + jitkcDiagMessage(d);
+        return 1;
+    }
+    jitkcKnobs_t* kn = nullptr;
+    jitkcKnobsCreate(k, &kn);
+    if(jitkcKnobsSetJson(kn, knobs.c_str(), &d) != JITKC_STATUS_SUCCESS)
+    {
+        why = std::string("knobs: ") + jitkcDiagMessage(d);
+        jitkcKnobsDestroy(kn);
+        jitkcKernelDestroy(k);
+        return 1;
+    }
+    const jitkcStatus_t s = jitkcCompile(ctx, k, kn, target.c_str(), nullptr, &l.art, &d);
+    jitkcKnobsDestroy(kn);
+    jitkcKernelDestroy(k);
+    if(s != JITKC_STATUS_SUCCESS)
+    {
+        why = jitkcDiagMessage(d);
+        return s == JITKC_STATUS_UNSUPPORTED ? 2 : 1;
+    }
+    const void* co = nullptr;
+    size_t cosz = 0;
+    jitkcArtifactCodeObject(l.art, &co, &cosz);
+    HIP_OK(hipModuleLoadData(&l.mod, co));
+    HIP_OK(hipModuleGetFunction(&l.fn, l.mod, jitkcArtifactSymbol(l.art)));
+    return 0;
+}
+
+void launch(Loaded& l, jitkcArgs_t* a)
+{
+    size_t ks = 0;
+    jitkcArtifactPackKernargs(l.art, a, nullptr, 0, &ks, nullptr);
+    std::vector<uint8_t> kbuf(ks);
+    jitkcArtifactPackKernargs(l.art, a, kbuf.data(), ks, &ks, nullptr);
+    std::array<uint32_t, 3> grid{};
+    std::array<uint32_t, 3> block{};
+    uint32_t lds = 0;
+    jitkcArtifactLaunchDims(l.art, a, grid.data(), block.data(), &lds, nullptr);
+    std::array<void*, 5> cfg = {HIP_LAUNCH_PARAM_BUFFER_POINTER,
+                                kbuf.data(),
+                                HIP_LAUNCH_PARAM_BUFFER_SIZE,
+                                &ks,
+                                HIP_LAUNCH_PARAM_END};
+    HIP_OK(hipModuleLaunchKernel(l.fn,
+                                 grid[0],
+                                 grid[1],
+                                 grid[2],
+                                 block[0],
+                                 block[1],
+                                 block[2],
+                                 lds,
+                                 nullptr,
+                                 nullptr,
+                                 cfg.data()));
+    HIP_OK(hipDeviceSynchronize());
+}
+
+void unload(Loaded& l)
+{
+    (void)hipModuleUnload(l.mod);
+    jitkcArtifactDestroy(l.art);
+}
+
+uint64_t splitmix(uint64_t& s)
+{
+    uint64_t z = (s += 0x9E3779B97F4A7C15ull);
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+    return z ^ (z >> 31);
+}
+
+uint64_t fnv(const std::vector<uint8_t>& b)
+{
+    uint64_t h = 1469598103934665603ull;
+    for(const uint8_t x : b)
+    {
+        h = (h ^ x) * 1099511628211ull;
+    }
+    return h;
+}
+
+constexpr int M = 256;
+constexpr int N = 256;
+constexpr int K = 512;
+
+// One run: fills A and B (exact: small integers), checks C against the CPU, returns C's bytes in `out`.
+int run(Loaded& l,
+        const std::string& dt,
+        bool exact,
+        bool bitExact,
+        const std::string& label,
+        std::vector<uint8_t>& out)
+{
+    Buf a(dt, static_cast<size_t>(M) * K);
+    Buf b(dt, static_cast<size_t>(N) * K);
+    Buf c(dt, static_cast<size_t>(M) * N);
+    uint64_t s = 7;
+    const auto value = [&](size_t i, int mul, int add, int mod) {
+        if(exact)
+        {
+            const int half = mod / 2;
+            return static_cast<float>(static_cast<int>((i * mul + add) % mod) - half);
+        }
+        return static_cast<float>(static_cast<double>(splitmix(s) >> 11) * 0x1.0p-52 - 1.0);
+    };
+    for(size_t i = 0; i < a.n; ++i)
+    {
+        a.set(i, value(i, 7, 3, 5));
+    }
+    for(size_t i = 0; i < b.n; ++i)
+    {
+        b.set(i, value(i, 5, 1, 3));
+    }
+    a.up();
+    b.up();
+    c.up();
+    jitkcArgs_t* args = nullptr;
+    jitkcArgsCreate(&args);
+    jitkcArgsSetPtr(args, "a", a.dev);
+    jitkcArgsSetPtr(args, "b", b.dev);
+    jitkcArgsSetPtr(args, "c", c.dev);
+    jitkcArgsSetInt(args, "M", M);
+    jitkcArgsSetInt(args, "N", N);
+    jitkcArgsSetInt(args, "K", K);
+    launch(l, args);
+    jitkcArgsDestroy(args);
+    c.down();
+    const double eps = dt == "f16" ? 0x1.0p-11 : 0x1.0p-8; // half an ulp of the output, relative
+    Buf want(dt, c.n);
+    int bad = 0;
+    for(int i = 0; i < M; ++i)
+    {
+        for(int j = 0; j < N; ++j)
+        {
+            double ref = 0.0;
+            double mag = 0.0;
+            for(int kk = 0; kk < K; ++kk)
+            {
+                const double x = a.get(static_cast<size_t>(i) * K + kk);
+                const double y = b.get(static_cast<size_t>(j) * K + kk);
+                ref += x * y;
+                mag += std::fabs(x * y);
+            }
+            const size_t o = static_cast<size_t>(i) * N + j;
+            want.set(o, static_cast<float>(ref));
+            const double got = c.get(o);
+            const bool ok
+                = exact && bitExact
+                      ? std::memcmp(&c.host[o * c.esz()], &want.host[o * c.esz()], c.esz()) == 0
+                      : std::fabs(got - ref) <= eps * std::fabs(ref) + 2.0 * K * 0x1.0p-24 * mag;
+            if(!ok)
+            {
+                if(bad < 3)
+                {
+                    std::printf("    C[%d][%d]: got %.9g want %.9g\n", i, j, got, ref);
+                }
+                ++bad;
+            }
+        }
+    }
+    std::printf("  %-8s %-4s %s: %s (hash %016llx)\n",
+                label.c_str(),
+                dt.c_str(),
+                exact ? "integers" : "random  ",
+                bad != 0 ? "FAIL" : "PASS",
+                static_cast<unsigned long long>(fnv(c.host)));
+    out = c.host;
+    return static_cast<int>(bad != 0);
+}
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+    const std::string dir = argc > 1 ? argv[1] : "tests/kernels/gemm_sched";
+    const std::string target = argc > 2 ? argv[2] : "gfx942";
+    const bool gfx11 = target.starts_with("gfx11");
+    jitkcContext_t* ctx = nullptr;
+    jitkcContextCreate(nullptr, &ctx);
+    int failures = 0;
+    int ran = 0;
+    for(const char* kernel : {"gemm_sched_mfma", "gemm_sched_wmma"})
+    {
+        const std::string desc = dir + "/" + kernel + ".jitkcd.json";
+        for(const char* dt : {"f16", "bf16"})
+        {
+            std::array<std::vector<uint8_t>, 2> base{};
+            for(const char* sched : {"none", "hotloop", "auto"})
+            {
+                Loaded l;
+                std::string why;
+                const std::string knobs
+                    = std::string(R"({"dtype":")") + dt + R"(","sched":")" + sched + "\"}";
+                const int r = build(ctx, desc, knobs, target, l, why);
+                if(r == 2)
+                {
+                    break; // this kernel is not for this target
+                }
+                const std::string label = std::string(kernel).substr(11) + "/" + sched;
+                if(r != 0)
+                {
+                    std::printf("  %s %s: FAIL (%s)\n", label.c_str(), dt, why.c_str());
+                    ++failures;
+                    continue;
+                }
+                ++ran;
+                for(int e = 0; e < 2; ++e)
+                {
+                    std::vector<uint8_t> out;
+                    failures += run(l, dt, e == 0, !gfx11, label, out);
+                    if(std::string(sched) == "none")
+                    {
+                        base.at(static_cast<size_t>(e)) = out;
+                    }
+                    else if(out != base.at(static_cast<size_t>(e)))
+                    {
+                        std::printf("  %s %s: FAIL (output bits differ from sched none)\n",
+                                    label.c_str(),
+                                    dt);
+                        ++failures;
+                    }
+                }
+                unload(l);
+            }
+        }
+    }
+    jitkcContextDestroy(ctx);
+    if(ran == 0)
+    {
+        std::printf("skipped: no gemm_sched kernel for %s\n", target.c_str());
+        return jitkc_test::SKIP_EXIT;
+    }
+    std::printf("%s on %s: %d failure(s)\n",
+                failures != 0 ? "FAILED" : "ALL PASS",
+                target.c_str(),
+                failures);
+    return failures != 0 ? 1 : 0;
+}

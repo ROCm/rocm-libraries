@@ -33,6 +33,8 @@
 --   run_is_hw       (WMMA only; nil elsewhere = true) false when a contiguous run load is a K permutation of the
 --                   hardware map shared by A and B (gfx1250 16-bit): products unchanged, A:k_run(ln, e) gives the
 --                   memory K, a_coord / b_coord the hardware K
+--   issue_cycles    (optional) matrix-pipe cycles of one atom (std.mfma; nil on WMMA and "dot": no sourced
+--                   number), read by std.sched.hotloop
 -- and methods: lanes(tid_or_lane), zero_acc(), operand(v), mma(a, b, c), k0(ln), lane_offset(ln, ld),
 -- a_coord(ln, e) -> row, k;  b_coord(ln, e) -> k, col;  c_coord(ln, i) -> row, col;
 -- c_row(ln, i [, base]), c_col(ln [, base]).
