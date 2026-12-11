@@ -553,11 +553,57 @@ TEST_P(TestAttentionDenseMatch, BindsTheDropoutDumpAndNeedsTheDumpOpInTheShard)
     EXPECT_TRUE(matchesKernel(arch(), dumping, withDropoutDumpPack(kernel)));
 }
 
-TEST_P(TestAttentionDenseMatch, DeclinesADropoutDumpWithoutDropout)
+namespace
 {
-    EXPECT_EQ(loggedDecline(arch(), withDropoutDump(baseGraph())).cause, "dropout_dump");
-    EXPECT_EQ(loggedDecline(arch(), withDropoutDump(withMaskDropout(baseGraph()))).cause,
-              "dropout");
+
+/// A dropout request the kernels cannot serve, the cause graph match logs for it, and its
+/// control: the same request without the defect, which must be served, so the case cannot
+/// pass on an earlier, unrelated decline.
+struct DropoutDecline
+{
+    const char* name;
+    GraphSpec graph;
+    std::string cause;
+    GraphSpec control;
+};
+
+std::vector<DropoutDecline> dropoutDeclines()
+{
+    const auto base = baseGraph();
+    auto maskWithProbability = withMaskDropout(base);
+    maskWithProbability.dropoutProbability = 0.2F;
+    auto probabilityAlone = base;
+    probabilityAlone.dropoutProbability = 0.2F;
+    const auto zeroProbability = withPhiloxDropout(base, false, 0.0F);
+    return {
+        {"DumpWithoutDropout", withDropoutDump(base), "dropout_dump", base},
+        {"DumpOfAnExplicitMask",
+         withDropoutDump(withMaskDropout(base)),
+         "dropout",
+         withDropoutDump(withPhiloxDropout(base))},
+        {"DumpAtProbabilityZero",
+         withDropoutDump(zeroProbability),
+         "dropout",
+         withDropoutDump(withPhiloxDropout(base))},
+        {"MaskWithAProbability", maskWithProbability, "dropout", withMaskDropout(base)},
+        {"ProbabilityWithoutSeedAndOffset", probabilityAlone, "dropout", withPhiloxDropout(base)},
+        {"ProbabilityOne",
+         withPhiloxDropout(base, false, 1.0F),
+         "dropout",
+         withPhiloxDropout(base)},
+    };
+}
+
+} // namespace
+
+TEST_P(TestAttentionDenseMatch, DeclinesEachDropoutTheKernelsCannotServeByItsCause)
+{
+    for(const auto& decline : dropoutDeclines())
+    {
+        SCOPED_TRACE(decline.name);
+        ASSERT_TRUE(matchGraph(arch(), decline.control).has_value());
+        EXPECT_EQ(loggedDecline(arch(), decline.graph).cause, decline.cause);
+    }
 }
 
 INSTANTIATE_TEST_SUITE_P(,

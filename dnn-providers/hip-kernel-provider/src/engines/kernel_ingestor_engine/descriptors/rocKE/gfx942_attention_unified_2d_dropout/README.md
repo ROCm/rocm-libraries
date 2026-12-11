@@ -14,6 +14,9 @@ the same engine, dispatch and KMD (the descriptors live there), with a KDP of it
   explicit mask (KMD `dropout_mask` 1, `..._dropout_mask.gfx942`); the native matcher pairs a graph only with kernels of
   its form (`packs/AttentionDropout.hpp`). No LSE output, as in the home.
 - A Philox graph may also name an `rng_dump`, written after the attention launch by `../attention_dropout_dump/`.
+- Dropout requests these kernels cannot serve are declined at graph match; the cases, each beside an accepted
+  control, are `DeclinesEachDropoutTheKernelsCannotServe` in
+  `src/tests/engines/kernel_ingestor_engine/packs/TestUnifiedAttention2DDropout.cpp`.
 
 ## Files
 

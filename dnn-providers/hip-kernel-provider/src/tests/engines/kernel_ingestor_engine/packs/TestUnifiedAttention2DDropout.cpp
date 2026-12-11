@@ -6,6 +6,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -371,6 +372,53 @@ TYPED_TEST(UnifiedAttention2DDropoutByArch, DeclinesADropoutDumpWithoutPhilox)
         spec.dropoutDump = true;
         EXPECT_FALSE(TypeParam::match(typename TypeParam::Graph(spec)).has_value())
             << static_cast<int>(form);
+    }
+}
+
+/// Each dropout request the kernels cannot serve, beside its control: the same request
+/// without the defect, which must be served, so a case cannot pass on an unrelated decline.
+TYPED_TEST(UnifiedAttention2DDropoutByArch, DeclinesEachDropoutTheKernelsCannotServe)
+{
+    using Spec = typename TypeParam::GraphSpec;
+    struct Case
+    {
+        const char* name;
+        std::function<void(Spec&)> apply;
+        std::function<void(Spec&)> control;
+    };
+    const std::vector<Case> cases{
+        {"DumpAtProbabilityZero",
+         [](Spec& s) {
+             s.dropout = DropoutForm::PHILOX;
+             s.dropoutProbability = 0.0F;
+             s.dropoutDump = true;
+         },
+         [](Spec& s) {
+             s.dropout = DropoutForm::PHILOX;
+             s.dropoutDump = true;
+         }},
+        {"MaskWithAProbability",
+         [](Spec& s) {
+             s.dropout = DropoutForm::MASK;
+             s.extra = [](auto& b) { b.add_dropout_probability(0.2F); };
+         },
+         [](Spec& s) { s.dropout = DropoutForm::MASK; }},
+        {"ProbabilityOne",
+         [](Spec& s) {
+             s.dropout = DropoutForm::PHILOX;
+             s.dropoutProbability = 1.0F;
+         },
+         [](Spec& s) { s.dropout = DropoutForm::PHILOX; }},
+    };
+    for(const auto& c : cases)
+    {
+        SCOPED_TRACE(c.name);
+        Spec control;
+        c.control(control);
+        ASSERT_TRUE(TypeParam::match(typename TypeParam::Graph(control)).has_value());
+        Spec spec;
+        c.apply(spec);
+        EXPECT_FALSE(TypeParam::match(typename TypeParam::Graph(spec)).has_value());
     }
 }
 

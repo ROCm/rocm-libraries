@@ -15,6 +15,9 @@ engine, dispatch and KMD (the descriptors live there), with a KDP of its own. Bu
   its form (`packs/AttentionDropout.hpp`). The `emit_lse` variants write the pre-dropout LSE.
 - Plans save under `hipkernel.gfx942_attention_dense.dispatch.dropout.v1` and `.dispatch.dropout_mask.v1`; a graph
   that also writes an `rng_dump` (`../attention_dropout_dump/`) is saved without its plan.
+- Dropout requests these kernels cannot serve are declined at graph match, with the cause in the log; the cases,
+  each beside an accepted control, are `DeclinesEachDropoutTheKernelsCannotServeByItsCause` in
+  `src/tests/engines/kernel_ingestor_engine/packs/TestAttentionDenseMatchers.cpp`.
 
 ## Files
 
