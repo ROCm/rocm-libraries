@@ -27,8 +27,8 @@
 //
 // Multi-process: ROCFFT_MPI_ENABLE is independent of ROCFFT_RCCL_ENABLE.
 // Build with ROCFFT_MPI_ENABLE alone and run with --mp_lib mpi for the MPI
-// paths (all-to-all, or point-to-point when a rank's bricks span more than
-// one device). A build with both ROCFFT_MPI_ENABLE and ROCFFT_RCCL_ENABLE
+// paths (all-to-all among ranks owning one brick per field, point-to-point
+// otherwise). A build with both ROCFFT_MPI_ENABLE and ROCFFT_RCCL_ENABLE
 // uses RCCL for the transpose only when every rank's bricks use one device;
 // multi-device-per-rank plans still use MPI point-to-point.
 
@@ -496,6 +496,9 @@ static const auto multi_gpu_tokens = {
     "real_inverse_len_256_double_op_batch_4_ifield_brick_lower_0_0_upper_4_129_stride_129_1_dev_1_ofield_brick_lower_0_0_upper_4_256_stride_256_1_dev_1",
     // same, with a Bluestein length requiring work memory
     "complex_forward_len_10007_single_op_batch_2_ifield_brick_lower_0_0_upper_2_10007_stride_10007_1_dev_1_ofield_brick_lower_0_0_upper_2_10007_stride_10007_1_dev_1",
+    // in-place, on device 1 so that RCCL gets a communicator, to check that a transposition
+    // waits for an earlier FFT still reading the buffer it writes to
+    "complex_forward_len_262144_256_single_ip_batch_1_ifield_brick_lower_0_0_0_upper_1_1024_256_stride_262144_256_1_dev_1_brick_lower_0_1024_0_upper_1_262144_256_stride_66846720_256_1_dev_1_ofield_brick_lower_0_0_0_upper_1_262144_1_stride_262144_1_1_dev_1_brick_lower_0_0_1_upper_1_262144_256_stride_66846720_1_262144_dev_1",
     // 2D, both input bricks on device 0 needing work memory, output split over 2 devices
     "complex_forward_len_8_16384_double_op_batch_1_ifield_brick_lower_0_0_0_upper_1_4_16384_stride_65536_16384_1_dev_0_brick_lower_0_4_0_upper_1_8_16384_stride_65536_16384_1_dev_0_ofield_brick_lower_0_0_0_upper_1_8_8192_stride_65536_8192_1_dev_0_brick_lower_0_0_8192_upper_1_8_16384_stride_65536_8192_1_dev_1",
     // same, with padded input strides

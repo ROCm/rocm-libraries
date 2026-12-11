@@ -30,6 +30,7 @@
 #include "../../../shared/array_predicate.h"
 #include "../../../shared/rocfft_complex.h"
 #include "rocfft/rocfft.h"
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 #include <stdexcept>
@@ -281,34 +282,27 @@ inline MPI_Datatype rocfft_type_to_mpi_type(rocfft_precision precision, rocfft_a
     }
 }
 
+// Collective over parent_comm, so every rank calls it once, with the sorted
+// ranks of its own group (groups are disjoint), or with no ranks if it
+// belongs to none. Returns the communicator of the caller's group, whose
+// ranks follow the order of parent_comm, or an empty wrapper if the
+// caller belongs to no group.
 inline MPI_Comm_wrapper_t make_subcommunicator(MPI_Comm parent_comm, const std::vector<int>& ranks)
 {
-    if(ranks.empty())
-        return MPI_Comm_wrapper_t{};
+    int  parent_rank = -1;
+    auto rcmpi       = MPI_Comm_rank(parent_comm, &parent_rank);
+    if(rcmpi != MPI_SUCCESS)
+        throw std::runtime_error("MPI_Comm_rank failed with code: " + std::to_string(rcmpi));
+    if(!ranks.empty() && std::find(ranks.begin(), ranks.end(), parent_rank) == ranks.end())
+        throw std::invalid_argument("make_subcommunicator: calling rank "
+                                    + std::to_string(parent_rank) + " is not in its group");
 
-    MPI_Group parent_group = MPI_GROUP_NULL, sub_group = MPI_GROUP_NULL;
+    // disjoint groups are told apart by their lowest rank
+    const int color    = ranks.empty() ? MPI_UNDEFINED : ranks.front();
     MPI_Comm  new_comm = MPI_COMM_NULL;
-
-    auto rcmpi = MPI_Comm_group(parent_comm, &parent_group);
+    rcmpi              = MPI_Comm_split(parent_comm, color, parent_rank, &new_comm);
     if(rcmpi != MPI_SUCCESS)
-        throw std::runtime_error("MPI_Comm_group failed with code: " + std::to_string(rcmpi));
-
-    rcmpi = MPI_Group_incl(parent_group, static_cast<int>(ranks.size()), ranks.data(), &sub_group);
-    MPI_Group_free(&parent_group);
-    if(rcmpi != MPI_SUCCESS)
-    {
-        if(sub_group != MPI_GROUP_NULL)
-            MPI_Group_free(&sub_group);
-        throw std::runtime_error("MPI_Group_incl failed with code: " + std::to_string(rcmpi));
-    }
-
-    rcmpi = MPI_Comm_create(parent_comm, sub_group, &new_comm);
-    MPI_Group_free(&sub_group);
-    if(rcmpi != MPI_SUCCESS)
-        throw std::runtime_error("MPI_Comm_create failed with code: " + std::to_string(rcmpi));
-
-    if(new_comm == MPI_COMM_NULL)
-        return MPI_Comm_wrapper_t{};
+        throw std::runtime_error("MPI_Comm_split failed with code: " + std::to_string(rcmpi));
 
     return MPI_Comm_wrapper_t::from_raw(new_comm);
 }

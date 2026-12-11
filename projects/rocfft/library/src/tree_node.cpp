@@ -1373,6 +1373,14 @@ void CommAllToAll::Print(rocfft_ostream& os, const int indent) const
     os << indentStr << "CommAllToAll " << precision_name(precision) << " "
        << PrintArrayType(arrayType) << (uniform_counts ? " (MPI_Ialltoall)" : " (MPI_Ialltoallv)")
        << ":\n";
+    os << indentStr << " ranks:";
+    for(auto rank : ranks)
+        os << " " << rank;
+    os << "\n";
+
+    // counts are empty if the local rank is not in the group
+    if(sendCounts.empty())
+        return;
 
     if(uniform_counts)
     {

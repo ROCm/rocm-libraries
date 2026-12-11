@@ -110,7 +110,9 @@ public:
     // multi-process communicator. comm_locations must contain every
     // participating (mpi_comm rank, device); this rank initializes only
     // locations whose comm_rank == local_comm_rank. Collective on mpi_comm:
-    // unique id is broadcast from rank 0, then every rank calls ncclCommInitRank.
+    // unique id is broadcast from the lowest participating rank, then every
+    // participating rank calls ncclCommInitRank. Ranks of mpi_comm owning no
+    // location take part too, and get a handle with no local participant.
     static rocfft_rccl_comm_t create(MPI_Comm                           mpi_comm,
                                      int                                local_comm_rank,
                                      const std::set<rocfft_location_t>& comm_locations);

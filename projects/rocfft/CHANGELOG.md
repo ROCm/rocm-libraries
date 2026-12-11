@@ -5,6 +5,12 @@ Documentation for rocFFT is available at
 
 ## (Unreleased) rocFFT 1.0.43
 
+### Changed
+
+* Multi-device plans now move data between bricks separately for each group of ranks or devices that
+  exchange data only with each other, such as the rows or columns of a pencil decomposition. RCCL may
+  also be used for these groups.
+
 ### Optimized
 
 * Improved performance on devices with at least 320KiB of LDS for some lengths of large 1D FFTs.
@@ -33,6 +39,8 @@ Documentation for rocFFT is available at
 ### Resolved issues
 
 * Updated the documentation on setting input and output fields for in-place transforms, which was outdated.
+* Fixed multi-device plans using RCCL that could overwrite data before earlier operations finished
+  reading it, which could give incorrect results.
 
 ## rocFFT 1.0.42 for ROCm 10.3
 

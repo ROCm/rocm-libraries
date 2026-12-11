@@ -1515,6 +1515,9 @@ struct CommRCCLAllToAll : public MultiPlanItem
                 "CommRCCLAllToAll: agents.size() (" + std::to_string(agents.size())
                 + ") must match rccl.num_ranks() (" + std::to_string(nranks) + ")");
 
+        for(const auto& loc : rccl.get_locations())
+            member_ranks.insert(loc.comm_rank);
+
         for(const auto& loc : rccl.get_local_locations())
         {
             const int            r = rccl.get_rank(loc);
@@ -1554,19 +1557,21 @@ struct CommRCCLAllToAll : public MultiPlanItem
 
     // ncclAlltoAll is collective: every rank that owns a participating
     // location must launch its local participant(s).
-    bool ExecutesOnRank(int) const override
+    bool ExecutesOnRank(int comm_rank) const override
     {
-        return true;
+        return member_ranks.contains(comm_rank);
     }
 
 private:
-    const rocfft_rccl_comm_t& rccl;
+    const rocfft_rccl_comm_t rccl;
 
     const rocfft_precision  precision;
     const rocfft_array_type arrayType;
     const size_t            count_per_rank;
 
     std::vector<agent_t> agents;
+    // ranks of the plan's communicator owning a location of rccl
+    std::set<int> member_ranks;
 };
 
 // kind of point-to-point RCCL transfer issued by CommRCCLGrouped
@@ -1579,9 +1584,9 @@ enum class rccl_op
 // RCCL-based grouped send/recv for non-uniform patterns
 struct CommRCCLGrouped : public MultiPlanItem
 {
-    CommRCCLGrouped(rocfft_rccl_comm_t& _rccl,
-                    rocfft_precision    _precision,
-                    rocfft_array_type   _arrayType)
+    CommRCCLGrouped(const rocfft_rccl_comm_t& _rccl,
+                    rocfft_precision          _precision,
+                    rocfft_array_type         _arrayType)
         : rccl(_rccl)
         , precision(_precision)
         , arrayType(_arrayType)
@@ -1680,10 +1685,10 @@ private:
         hipEvent_wrapper_t event;
     };
 
-    const rocfft_rccl_comm_t& rccl;
-    const rocfft_precision    precision;
-    const rocfft_array_type   arrayType;
-    std::vector<Transfer>     transfers;
+    const rocfft_rccl_comm_t rccl;
+    const rocfft_precision   precision;
+    const rocfft_array_type  arrayType;
+    std::vector<Transfer>    transfers;
 };
 #endif // ROCFFT_RCCL_ENABLE
 
@@ -1903,14 +1908,17 @@ private:
     std::vector<hipEvent_wrapper_t> events;
 };
 
-// Send data from all ranks to all ranks in the plan.  Each rank must
-// send from/to a single buffer (with different read/write offsets
-// for each other rank).
+// Send data from all ranks to all ranks of a group of the plan's ranks.
+// Each rank must send from/to a single buffer (with different read/write
+// offsets for each other rank).
 // The all-to-all communication is performed using MPI_Ialltoall or MPI_Ialltoallv.
 // The former is preferable, as it is usually more optimized.
 struct CommAllToAll : public MultiPlanItem
 {
-
+    // Offsets and counts are the local rank's, indexed by position in
+    // _ranks (the sorted ranks of the plan's communicator in the group), and
+    // empty if the local rank is not in the group. _subcomm spans _ranks,
+    // unless the group is the whole plan communicator.
     CommAllToAll(rocfft_precision                    _precision,
                  rocfft_array_type                   _arrayType,
                  const std::vector<size_t>&          _sendOffsets,
@@ -1919,9 +1927,11 @@ struct CommAllToAll : public MultiPlanItem
                  const std::vector<size_t>&          _recvCounts,
                  BufferPtr                           _sendBuf,
                  BufferPtr                           _recvBuf,
-                 std::optional<MPI_Comm_wrapper_t>&& _subcomm)
+                 std::optional<MPI_Comm_wrapper_t>&& _subcomm,
+                 const std::vector<int>&             _ranks)
         : precision(_precision)
         , arrayType(_arrayType)
+        , ranks(_ranks.begin(), _ranks.end())
         , sendOffsets(_sendOffsets)
         , sendCounts(_sendCounts)
         , recvOffsets(_recvOffsets)
@@ -1987,13 +1997,15 @@ struct CommAllToAll : public MultiPlanItem
 
     bool ExecutesOnRank(int comm_rank) const override
     {
-        // runs on all ranks
-        return true;
+        return ranks.contains(comm_rank);
     }
 
 private:
     const rocfft_precision  precision;
     const rocfft_array_type arrayType;
+
+    // ranks of the plan's communicator taking part in the all-to-all
+    const std::set<int> ranks;
 
     // counts and offsets are all in elements (where element size is
     // knowable from precision + array type), for the current rank

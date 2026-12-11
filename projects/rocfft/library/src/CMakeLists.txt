@@ -256,6 +256,7 @@ add_custom_command(
 set( rocfft_source
   auxiliary.cpp
   exec_info.cpp
+  field_transposition_items.cpp
   plan.cpp
   transform.cpp
   repo.cpp
@@ -329,6 +330,11 @@ add_library( rocfft-data-set OBJECT
   data_set.cpp
 )
 
+# decisions of field transpositions (groups and transports), free of any backend
+add_library( rocfft-field-transposition OBJECT
+  field_transposition.cpp
+)
+
 # generating kernels from TreeNodes and launching them
 add_library( rocfft-rtc-launch OBJECT
   rtc_kernel.cpp
@@ -361,6 +367,7 @@ foreach( target
   rocfft-rtc-gen
   rocfft-rtc-cache
   rocfft-data-set
+  rocfft-field-transposition
   rocfft-rtc-launch
   rocfft-solution-map
   rocfft-tuning-helper
@@ -516,6 +523,7 @@ endforeach()
 rocfft_link_internal_lib( rocfft generator )
 rocfft_link_internal_lib( rocfft rocfft-function-pool )
 rocfft_link_internal_lib( rocfft rocfft-data-set )
+rocfft_link_internal_lib( rocfft rocfft-field-transposition )
 rocfft_link_internal_lib( rocfft rocfft-rtc-launch )
 rocfft_link_internal_lib( rocfft rocfft-solution-map )
 rocfft_link_internal_lib( rocfft rocfft-tuning-helper )

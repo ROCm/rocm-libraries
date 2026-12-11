@@ -46,6 +46,7 @@
 
 #include <algorithm>
 #include <assert.h>
+#include <cctype>
 #include <cstring>
 #include <functional>
 #include <iterator>
@@ -803,21 +804,20 @@ NodeMetaData
     return root_plan;
 }
 
-// return an ExecPlan that transposes a brick
-static std::unique_ptr<ExecPlan> transpose_brick(int                        local_comm_rank,
-                                                 rocfft_location_t          location,
-                                                 const std::vector<size_t>& length,
-                                                 rocfft_precision           precision,
-                                                 rocfft_array_type          arrayType,
-                                                 BufferPtr                  inputPtr,
-                                                 size_t                     offsetIn,
-                                                 const std::vector<size_t>& strideIn,
-                                                 BufferPtr                  outputPtr,
-                                                 size_t                     offsetOut,
-                                                 const std::vector<size_t>& strideOut,
-                                                 std::string&&              description,
-                                                 std::optional<LoadOps>     loadOps  = std::nullopt,
-                                                 std::optional<StoreOps>    storeOps = std::nullopt)
+std::unique_ptr<ExecPlan> transpose_brick(int                        local_comm_rank,
+                                          rocfft_location_t          location,
+                                          const std::vector<size_t>& length,
+                                          rocfft_precision           precision,
+                                          rocfft_array_type          arrayType,
+                                          BufferPtr                  inputPtr,
+                                          size_t                     offsetIn,
+                                          const std::vector<size_t>& strideIn,
+                                          BufferPtr                  outputPtr,
+                                          size_t                     offsetOut,
+                                          const std::vector<size_t>& strideOut,
+                                          std::string&&              description,
+                                          std::optional<LoadOps>     loadOps,
+                                          std::optional<StoreOps>    storeOps)
 {
     auto      execPlanMultiItem = std::make_unique<ExecPlan>(local_comm_rank, true, location);
     ExecPlan& execPlan          = *execPlanMultiItem;
@@ -2515,447 +2515,6 @@ static rocfft_field_t MakeFieldDimContiguous(const rocfft_field_t&      field,
     return rocfft_field_t{std::move(out_bricks)};
 }
 
-std::vector<size_t> rocfft_plan_t::GlobalTranspose(const field_view_t&        input,
-                                                   const field_view_t&        output,
-                                                   const std::vector<size_t>& antecedents)
-{
-    if(input.precision != output.precision)
-        throw std::invalid_argument(
-            "Inconsistent precisions between input and output field views given to "
-            + ROCFFT_CURRENT_FUNCTION);
-    if(array_type_is_complex(input.array_type) != array_type_is_complex(output.array_type))
-        throw std::invalid_argument(
-            "Inconsistent array types between input and output field views given to "
-            + ROCFFT_CURRENT_FUNCTION);
-    if(input.field.get_global_data_range() != output.field.get_global_data_range())
-        throw std::invalid_argument(
-            "Inconsistent full data ranges between input and output field views given to "
-            + ROCFFT_CURRENT_FUNCTION);
-
-#ifdef ROCFFT_RCCL_ENABLE
-    // prefer RCCL when a communicator is available; on any failure
-    // (e.g. mismatch between brick locations and the RCCL communicator's locations) fall
-    // through to the P2P / A2A paths below.
-    if(rccl)
-    {
-        // GlobalTransposeRCCL appends to multiPlan as it builds,
-        // on failure roll back to this size so the fallback path does not
-        // run alongside orphaned RCCL items
-        const size_t multiPlanRollback = multiPlan.size();
-        // orphaned temp buffers would still be counted in the work size
-        const size_t        tempBuffersRollback = tempBuffers.size();
-        std::vector<size_t> ret;
-        int                 rccl_ok = 0;
-        try
-        {
-            ret     = GlobalTransposeRCCL(input, output, antecedents);
-            rccl_ok = 1;
-        }
-        catch(const std::exception& e)
-        {
-            if(LOG_PLAN_ENABLED())
-                *LogSingleton::GetInstance().GetPlanOS()
-                    << "GlobalTransposeRCCL could not be used, falling back to P2P/A2A: "
-                    << e.what() << std::endl;
-        }
-        catch(...)
-        {
-            if(LOG_PLAN_ENABLED())
-                *LogSingleton::GetInstance().GetPlanOS()
-                    << "Unexpected exception type thrown by GlobalTransposeRCCL, "
-                       "falling back to P2P/A2A"
-                    << std::endl;
-        }
-#ifdef ROCFFT_MPI_ENABLE
-        // all ranks must pick the same path, else RCCL and MPI peers wait on each other
-        if(desc.get_local_comm_size() > 1)
-        {
-            if(MPI_Allreduce(MPI_IN_PLACE, &rccl_ok, 1, MPI_INT, MPI_MIN, desc.mpi_comm)
-               != MPI_SUCCESS)
-                throw std::runtime_error("MPI_Allreduce failed in " + ROCFFT_CURRENT_FUNCTION);
-            if(!rccl_ok && LOG_PLAN_ENABLED())
-                *LogSingleton::GetInstance().GetPlanOS()
-                    << "GlobalTransposeRCCL failed on some ranks, falling back to P2P/A2A"
-                    << std::endl;
-        }
-#endif
-        if(rccl_ok)
-            return ret;
-
-        // discard any partially-built RCCL items before falling back
-        multiPlan.resize(multiPlanRollback);
-        multiPlanAntecedents.resize(multiPlanRollback);
-        tempBuffers.truncate(tempBuffersRollback);
-    }
-#endif
-
-    // GlobalTransposeA2A keeps a single send/recv slot per peer rank and throws on ranks
-    // with nothing to send or receive: each rank must own exactly one brick on either side
-    const auto comm_size = static_cast<size_t>(desc.get_local_comm_size());
-    if(comm_size > 1 && input.field.num_bricks() == comm_size
-       && output.field.num_bricks() == comm_size && input.field.ranks().size() == comm_size
-       && output.field.ranks().size() == comm_size)
-    {
-        // GlobalTransposeA2A will use MPI_Ialltoall when possible,
-        // falling back to MPI_Ialltoallv otherwise
-        return GlobalTransposeA2A(input, output, antecedents);
-    }
-    return GlobalTransposeP2P(input, output, antecedents);
-}
-
-#ifdef ROCFFT_RCCL_ENABLE
-std::vector<size_t> rocfft_plan_t::GlobalTransposeRCCL(const field_view_t&        input,
-                                                       const field_view_t&        output,
-                                                       const std::vector<size_t>& antecedents)
-{
-    const auto        elem_size       = element_size(precision, input.array_type);
-    const auto        local_comm_rank = desc.get_local_comm_rank();
-    const std::string itemGroup
-        = "rccl_transpose_from_" + input.group_name + "_into_" + output.group_name;
-    std::vector<size_t> ret;
-
-    const size_t nbricks_in  = input.field.num_bricks();
-    const size_t nbricks_out = output.field.num_bricks();
-
-    // dependencies of an op that reads input brick i: the subset of
-    // antecedents that write to that brick's buffer.  matches the
-    // pattern used in GlobalTransposeP2P.
-    auto deps_reading_input = [&](size_t inBrickIdx) {
-        std::vector<size_t> deps;
-        std::for_each(antecedents.begin(), antecedents.end(), [&](const size_t& item) {
-            if(multiPlan[item]->WritesToBuffer(input.buffers[inBrickIdx]))
-                deps.push_back(item);
-        });
-        return deps;
-    };
-
-    // compute all input/output brick intersections and check alltoall eligibility.
-    // alltoall eligibility requires:
-    //   (a) same brick count on input and output (>= 2),
-    //   (b) one brick per location on both sides (no duplicates),
-    //   (c) input and output cover the same set of locations,
-    //   (d) the RCCL communicator covers exactly that location set,
-    //   (e) the intersection pattern is a complete N x N exchange with
-    //       a uniform per-pair element count.
-    struct IntersectionInfo
-    {
-        size_t     inBrickIdx;
-        size_t     outBrickIdx;
-        data_set_t intersection;
-    };
-    std::vector<IntersectionInfo> intersections;
-
-    std::set<rocfft_location_t> in_locs, out_locs;
-    for(const auto& brick : input.field.get_bricks())
-        in_locs.insert(brick.location);
-    for(const auto& brick : output.field.get_bricks())
-        out_locs.insert(brick.location);
-
-    const auto                        rccl_locs_vec = rccl.get_locations();
-    const std::set<rocfft_location_t> rccl_locs(rccl_locs_vec.begin(), rccl_locs_vec.end());
-
-    bool alltoall_eligible = (nbricks_in == nbricks_out) && (nbricks_in >= 2)
-                             && (in_locs.size() == nbricks_in) && (out_locs.size() == nbricks_in)
-                             && (in_locs == out_locs) && (rccl_locs == in_locs);
-
-    size_t uniform_count      = 0;
-    size_t cross_device_count = 0;
-
-    for(size_t inBrickIdx = 0; inBrickIdx < nbricks_in; ++inBrickIdx)
-    {
-        const auto& inBrick = input.field.get_brick(inBrickIdx);
-        for(size_t outBrickIdx = 0; outBrickIdx < nbricks_out; ++outBrickIdx)
-        {
-            const auto& outBrick = output.field.get_brick(outBrickIdx);
-
-            auto xsect
-                = data_set_t::make_contiguous_intersection_of(inBrick.layout, outBrick.layout);
-            if(xsect.is_empty())
-                continue;
-
-            const bool   same_dev = (inBrick.location == outBrick.location);
-            const size_t count    = xsect.logical_count();
-            intersections.push_back({inBrickIdx, outBrickIdx, std::move(xsect)});
-
-            if(!same_dev)
-            {
-                ++cross_device_count;
-                if(uniform_count == 0)
-                    uniform_count = count;
-                else if(count != uniform_count)
-                    alltoall_eligible = false;
-            }
-        }
-    }
-
-    // (e): with (b)-(c) above this guarantees that each ordered pair
-    // of distinct devices contributes exactly one cross-device
-    // intersection of size uniform_count.
-    if(cross_device_count != nbricks_in * (nbricks_in - 1))
-        alltoall_eligible = false;
-
-    // two RCCL collective strategies are supported:
-    // 1. ncclAlltoAll with disjoint per-device send/recv buffers.
-    //    used when the transpose pattern is alltoall_eligible.
-    // 2. grouped ncclSend/ncclRecv with per-transfer pack/recv
-    //    buffers.  used whenever the pattern is not alltoall_eligible:
-    //    2D/3D grid decompositions, non-uniform brick sizes, or sparse
-    //    intersection patterns.
-    // ROCFFT_RCCL_BACKEND=grouped overrides the selection and forces
-    // the grouped path even when alltoall is eligible.
-    enum class RcclBackend
-    {
-        AllToAll,
-        Grouped,
-    };
-    static const RcclBackend backend_choice = []() {
-        auto v = rocfft_getenv("ROCFFT_RCCL_BACKEND");
-        std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c) {
-            return static_cast<char>(std::tolower(c));
-        });
-        if(v == "grouped" || v == "send_recv")
-            return RcclBackend::Grouped;
-        return RcclBackend::AllToAll;
-    }();
-
-    const bool use_alltoall = alltoall_eligible && backend_choice == RcclBackend::AllToAll;
-
-    if(LOG_PLAN_ENABLED())
-    {
-        if(use_alltoall)
-            log_plan("RCCL backend: using ncclAlltoAll (disjoint buffers, "
-                     "uniform count_per_rank="
-                     + std::to_string(uniform_count) + ", nbricks_in=" + std::to_string(nbricks_in)
-                     + ")\n");
-        else
-        {
-            const char* reason = (backend_choice == RcclBackend::Grouped)
-                                     ? (alltoall_eligible ? ", forced via ROCFFT_RCCL_BACKEND" : "")
-                                     : ", pattern not alltoall-eligible";
-            log_plan(std::string("RCCL backend: using grouped ncclSend/ncclRecv (")
-                     + std::to_string(cross_device_count) + " cross-device transfers, "
-                     + std::to_string(nbricks_in) + " input bricks" + reason + ")\n");
-        }
-    }
-
-    // same-device intersections are handled identically by both paths.
-    for(const auto& info : intersections)
-    {
-        const auto& inBrick  = input.field.get_brick(info.inBrickIdx);
-        const auto& outBrick = output.field.get_brick(info.outBrickIdx);
-        if(!(inBrick.location == outBrick.location))
-            continue;
-
-        auto transposeIdx
-            = AddMultiPlanItem(transpose_brick(local_comm_rank,
-                                               inBrick.location,
-                                               info.intersection.lengths_and_batches(),
-                                               precision,
-                                               input.array_type,
-                                               input.buffers[info.inBrickIdx],
-                                               info.intersection.offset_in(inBrick.layout),
-                                               inBrick.layout.strides_and_distances(),
-                                               output.buffers[info.outBrickIdx],
-                                               info.intersection.offset_in(outBrick.layout),
-                                               outBrick.layout.strides_and_distances(),
-                                               "local transpose"),
-                               deps_reading_input(info.inBrickIdx));
-        multiPlan[transposeIdx]->group = itemGroup;
-        ret.push_back(transposeIdx);
-    }
-
-    if(use_alltoall)
-    {
-        // a2aSendBufs / a2aRecvBufs are indexed by NCCL rank: entry r
-        // lives on rccl_locs_vec[r]. Remote ranks get placeholder leases.
-        //   a2aSendBufs[r]: slot[dst_rank] at offset dst_rank * uniform_count
-        //   a2aRecvBufs[r]: slot[src_rank] at offset src_rank * uniform_count
-        const size_t           nranks = rccl_locs_vec.size();
-        std::vector<BufferPtr> a2aSendBufs;
-        std::vector<BufferPtr> a2aRecvBufs;
-        a2aSendBufs.reserve(nranks);
-        a2aRecvBufs.reserve(nranks);
-        for(size_t r = 0; r < nranks; ++r)
-        {
-            a2aSendBufs.emplace_back(
-                tempBuffers.emplace(rccl_locs_vec[r], nranks * uniform_count * elem_size));
-            a2aRecvBufs.emplace_back(
-                tempBuffers.emplace(rccl_locs_vec[r], nranks * uniform_count * elem_size));
-        }
-
-        std::vector<size_t> packItems;
-
-        for(const auto& info : intersections)
-        {
-            const auto& inBrick  = input.field.get_brick(info.inBrickIdx);
-            const auto& outBrick = output.field.get_brick(info.outBrickIdx);
-            if(inBrick.location == outBrick.location)
-                continue;
-
-            const int src_rank = rccl.get_rank(inBrick.location);
-            const int dst_rank = rccl.get_rank(outBrick.location);
-
-            auto packIdx
-                = AddMultiPlanItem(transpose_brick(local_comm_rank,
-                                                   inBrick.location,
-                                                   info.intersection.lengths_and_batches(),
-                                                   precision,
-                                                   input.array_type,
-                                                   input.buffers[info.inBrickIdx],
-                                                   info.intersection.offset_in(inBrick.layout),
-                                                   inBrick.layout.strides_and_distances(),
-                                                   a2aSendBufs[src_rank],
-                                                   dst_rank * uniform_count,
-                                                   info.intersection.strides_and_distances(),
-                                                   "pack for ncclAlltoAll"),
-                                   deps_reading_input(info.inBrickIdx));
-            multiPlan[packIdx]->group = itemGroup;
-            packItems.push_back(packIdx);
-        }
-
-        // a2aSendBufs/a2aRecvBufs are already in RCCL-rank order, so
-        // build the agents vector directly.
-        std::vector<CommRCCLAllToAll::agent_t> agents(nranks);
-        for(size_t r = 0; r < nranks; ++r)
-        {
-            agents[r].sendBuffer = a2aSendBufs[r];
-            agents[r].recvBuffer = a2aRecvBufs[r];
-        }
-
-        auto rcclAllToAll = std::make_unique<CommRCCLAllToAll>(
-            rccl, precision, input.array_type, uniform_count, std::move(agents));
-        rcclAllToAll->group       = itemGroup;
-        rcclAllToAll->description = "RCCL ncclAlltoAll";
-
-        auto a2aIdx              = AddMultiPlanItem(std::move(rcclAllToAll), packItems);
-        multiPlan[a2aIdx]->group = itemGroup;
-
-        for(const auto& info : intersections)
-        {
-            const auto& inBrick  = input.field.get_brick(info.inBrickIdx);
-            const auto& outBrick = output.field.get_brick(info.outBrickIdx);
-            if(inBrick.location == outBrick.location)
-                continue;
-
-            const int src_rank = rccl.get_rank(inBrick.location);
-            const int dst_rank = rccl.get_rank(outBrick.location);
-
-            auto unpackIdx
-                = AddMultiPlanItem(transpose_brick(local_comm_rank,
-                                                   outBrick.location,
-                                                   info.intersection.lengths_and_batches(),
-                                                   precision,
-                                                   input.array_type,
-                                                   a2aRecvBufs[dst_rank],
-                                                   src_rank * uniform_count,
-                                                   info.intersection.strides_and_distances(),
-                                                   output.buffers[info.outBrickIdx],
-                                                   info.intersection.offset_in(outBrick.layout),
-                                                   outBrick.layout.strides_and_distances(),
-                                                   "unpack from ncclAlltoAll"),
-                                   {a2aIdx});
-            multiPlan[unpackIdx]->group = itemGroup;
-            ret.push_back(unpackIdx);
-        }
-    }
-    else
-    {
-        // grouped send/recv path (general case). every brick must live
-        // on a location known to the RCCL communicator; rccl.get_rank()
-        // called inside CommRCCLGrouped at execute time would throw
-        // otherwise.
-        auto validate_brick_location = [&](const rocfft_brick_t& brick, const char* which) {
-            if(rccl_locs.count(brick.location) == 0)
-                throw std::runtime_error(std::string("GlobalTransposeRCCL grouped: ") + which
-                                         + " brick location " + brick.location.str()
-                                         + " is not in the RCCL communicator");
-        };
-        for(const auto& brick : input.field.get_bricks())
-            validate_brick_location(brick, "input");
-        for(const auto& brick : output.field.get_bricks())
-            validate_brick_location(brick, "output");
-
-        auto rcclGrouped   = std::make_unique<CommRCCLGrouped>(rccl, precision, input.array_type);
-        rcclGrouped->group = itemGroup;
-        rcclGrouped->description = "RCCL grouped send/recv";
-
-        std::vector<size_t> packItems;
-        // unpack items that need to wait for the grouped send/recv to
-        // complete, tracked separately so we don't wrongly add the RCCL
-        // antecedent to same-device transposes already pushed to ret.
-        std::vector<size_t> groupedUnpackItems;
-
-        for(const auto& info : intersections)
-        {
-            const auto& inBrick  = input.field.get_brick(info.inBrickIdx);
-            const auto& outBrick = output.field.get_brick(info.outBrickIdx);
-            if(inBrick.location == outBrick.location)
-                continue;
-            const size_t count = info.intersection.logical_count();
-
-            const auto pack = tempBuffers.emplace(inBrick.location, count * elem_size);
-            const auto recv = tempBuffers.emplace(outBrick.location, count * elem_size);
-
-            auto packIdx
-                = AddMultiPlanItem(transpose_brick(local_comm_rank,
-                                                   inBrick.location,
-                                                   info.intersection.lengths_and_batches(),
-                                                   precision,
-                                                   input.array_type,
-                                                   input.buffers[info.inBrickIdx],
-                                                   info.intersection.offset_in(inBrick.layout),
-                                                   inBrick.layout.strides_and_distances(),
-                                                   pack,
-                                                   0,
-                                                   info.intersection.strides_and_distances(),
-                                                   "pack brick for RCCL transpose"),
-                                   deps_reading_input(info.inBrickIdx));
-            multiPlan[packIdx]->group = itemGroup;
-            packItems.push_back(packIdx);
-
-            // send pack -> peer that owns outBrick; recv into recv buffer
-            // from peer that owns inBrick. brick locations were validated
-            // against the RCCL communicator above.
-            rcclGrouped->AddTransfer<rccl_op::send>(
-                outBrick.location, inBrick.location, pack, 0 /* offset */, count, local_comm_rank);
-            rcclGrouped->AddTransfer<rccl_op::recv>(
-                inBrick.location, outBrick.location, recv, 0 /* offset */, count, local_comm_rank);
-
-            auto unpackIdx
-                = AddMultiPlanItem(transpose_brick(local_comm_rank,
-                                                   outBrick.location,
-                                                   info.intersection.lengths_and_batches(),
-                                                   precision,
-                                                   input.array_type,
-                                                   recv,
-                                                   0,
-                                                   info.intersection.strides_and_distances(),
-                                                   output.buffers[info.outBrickIdx],
-                                                   info.intersection.offset_in(outBrick.layout),
-                                                   outBrick.layout.strides_and_distances(),
-                                                   "unpack brick for RCCL transpose"),
-                                   {}); // rcclIdx added as antecedent below
-            multiPlan[unpackIdx]->group = itemGroup;
-            ret.push_back(unpackIdx);
-            groupedUnpackItems.push_back(unpackIdx);
-        }
-
-        if(rcclGrouped->HasTransfers())
-        {
-            auto rcclIdx              = AddMultiPlanItem(std::move(rcclGrouped), packItems);
-            multiPlan[rcclIdx]->group = itemGroup;
-
-            // every grouped unpack must wait for the ncclSend/ncclRecv
-            // group to complete.
-            for(auto unpackIdx : groupedUnpackItems)
-                AddAntecedent(unpackIdx, rcclIdx);
-        }
-    }
-
-    return ret;
-}
-#endif // ROCFFT_RCCL_ENABLE
-
 void rocfft_plan_t::GlobalTranspose(size_t                     elem_size,
                                     const rocfft_field_t&      inField,
                                     const rocfft_field_t&      outField,
@@ -2979,389 +2538,6 @@ void rocfft_plan_t::GlobalTranspose(size_t                     elem_size,
                      precision,
                      "output_field_for_transpose_" + std::to_string(transposeNumber)),
         inputAntecedents);
-}
-
-std::vector<size_t> rocfft_plan_t::GlobalTransposeP2P(const field_view_t&        input,
-                                                      const field_view_t&        output,
-                                                      const std::vector<size_t>& antecedents)
-{
-    const auto elem_size = element_size(precision, input.array_type);
-
-    const auto        local_comm_rank = desc.get_local_comm_rank();
-    const std::string itemGroup
-        = "p2p_transpose_from_" + input.group_name + "_into_" + output.group_name;
-    std::vector<size_t> ret;
-
-    // loop over each input brick, finding the intersection of it with
-    // every output brick
-    for(size_t inBrickIdx = 0; inBrickIdx < input.field.num_bricks(); ++inBrickIdx)
-    {
-        const auto& inBrick = input.field.get_brick(inBrickIdx);
-        for(size_t outBrickIdx = 0; outBrickIdx < output.field.num_bricks(); ++outBrickIdx)
-        {
-            const auto& outBrick = output.field.get_brick(outBrickIdx);
-
-            const auto intersection
-                = data_set_t::make_contiguous_intersection_of(inBrick.layout, outBrick.layout);
-            if(intersection.is_empty())
-                continue;
-
-            // pack data for communication
-            const auto pack
-                = tempBuffers.emplace(inBrick.location, intersection.logical_count() * elem_size);
-            const auto recv
-                = tempBuffers.emplace(outBrick.location, intersection.logical_count() * elem_size);
-            std::vector<size_t> pack_dependencies;
-            std::for_each(antecedents.begin(), antecedents.end(), [&](const size_t& item) {
-                if(multiPlan[item]->WritesToBuffer(input.buffers[inBrickIdx]))
-                    pack_dependencies.push_back(item);
-            });
-            auto packIdx              = AddMultiPlanItem(transpose_brick(local_comm_rank,
-                                                            inBrick.location,
-                                                            intersection.lengths_and_batches(),
-                                                            precision,
-                                                            input.array_type,
-                                                            input.buffers[inBrickIdx],
-                                                            intersection.offset_in(inBrick.layout),
-                                                            inBrick.layout.strides_and_distances(),
-                                                            pack,
-                                                            0,
-                                                            intersection.strides_and_distances(),
-                                                            "pack brick for global transpose"),
-                                            pack_dependencies);
-            multiPlan[packIdx]->group = itemGroup;
-            multiPlan[packIdx]->description
-                = "pack " + std::to_string(inBrickIdx) + " + " + std::to_string(outBrickIdx);
-
-            // send packed data
-            auto sendOp = std::make_unique<CommPointToPoint>(local_comm_rank,
-                                                             precision,
-                                                             input.array_type,
-                                                             intersection.logical_count(),
-                                                             inBrick.location,
-                                                             pack,
-                                                             0,
-                                                             outBrick.location,
-                                                             recv,
-                                                             0);
-
-            auto sendIdx              = AddMultiPlanItem(std::move(sendOp), {packIdx});
-            multiPlan[sendIdx]->group = itemGroup;
-            multiPlan[sendIdx]->description
-                = "send " + std::to_string(inBrickIdx) + " + " + std::to_string(outBrickIdx);
-
-            std::vector<size_t> unpack_dependencies = {sendIdx};
-            std::for_each(antecedents.begin(), antecedents.end(), [&](const size_t& item) {
-                if(multiPlan[item]->ReadsFromBuffer(output.buffers[outBrickIdx]))
-                    unpack_dependencies.push_back(item);
-            });
-
-            // unpack data on destination to output
-            auto unpackIdx
-                = AddMultiPlanItem(transpose_brick(local_comm_rank,
-                                                   outBrick.location,
-                                                   intersection.lengths_and_batches(),
-                                                   precision,
-                                                   output.array_type,
-                                                   recv,
-                                                   0,
-                                                   intersection.strides_and_distances(),
-                                                   output.buffers[outBrickIdx],
-                                                   intersection.offset_in(outBrick.layout),
-                                                   outBrick.layout.strides_and_distances(),
-                                                   "unpack brick for global transpose"),
-                                   unpack_dependencies);
-            multiPlan[unpackIdx]->group = itemGroup;
-            multiPlan[unpackIdx]->description
-                = "unpack " + std::to_string(inBrickIdx) + " + " + std::to_string(outBrickIdx);
-            ret.push_back(unpackIdx);
-        }
-    }
-    return ret;
-}
-
-// Helper to compute disjoint sets of ranks that need to collectively
-// communicate (e.g. during an all-to-all operation).  This
-// information can be used to partition the global communicator into
-// sub-communicators.
-struct ConnectedRanks
-{
-    // Initialize parent array - each rank begins as its own parent
-    ConnectedRanks(int comm_size)
-        : parent(comm_size)
-    {
-        std::iota(parent.begin(), parent.end(), 0);
-    }
-    std::vector<int> parent;
-
-    // Get the root parent of a rank
-    int get_root(int rank)
-    {
-        // If rank is its own parent, that's the root.
-        // Otherwise, follow the links until we get to the root
-        if(parent[rank] != rank)
-            parent[rank] = get_root(parent[rank]);
-        return parent[rank];
-    }
-
-    // Add a connection between rankA and rankB
-    void add_connection(int rankA, int rankB)
-    {
-        // A and B are now part of the same set, so give them the same
-        // root
-        auto rootA = get_root(rankA);
-        auto rootB = get_root(rankB);
-        if(rootA != rootB)
-            parent[rootA] = parent[rootB];
-    }
-
-    // Get the set of ranks that's connected to a specified rank.
-    // MPI requires that the ranks in a sub-communicator be listed in
-    // the same order on all ranks in that sub-communicator, so a
-    // std::set helps ensure this ordering.
-    std::set<int> get_connected(int rank)
-    {
-        // Compress the paths in the parent array so that each rank
-        // points to its root parent
-        for(int i = 0; i < static_cast<int>(parent.size()); ++i)
-        {
-            parent[i] = get_root(i);
-        }
-
-        // Return ranks that have the same parent
-        std::set<int> ret;
-        for(int i = 0; i < static_cast<int>(parent.size()); ++i)
-        {
-            if(parent[i] == parent[rank])
-                ret.insert(i);
-        }
-        return ret;
-    }
-};
-
-std::vector<size_t> rocfft_plan_t::GlobalTransposeA2A(const field_view_t&        input,
-                                                      const field_view_t&        output,
-                                                      const std::vector<size_t>& antecedents)
-{
-    const auto        elem_size       = element_size(precision, input.array_type);
-    const auto        local_comm_rank = desc.get_local_comm_rank();
-    const auto        local_comm_size = desc.get_local_comm_size();
-    const std::string itemGroup
-        = "a2a_transpose_from_" + input.group_name + "_into_" + output.group_name;
-
-    // for us to be attempting an AlltoAll, bricks send/received
-    // from/to the local rank should be on only one device
-    std::optional<int> local_send_device;
-    std::optional<int> local_recv_device;
-
-    // keep track of the things this rank will need to send/receive,
-    // as we will be allocating a single buffer for each of
-    // send+receive, and then sending/receiving to/from multiple
-    // ranks into offsets of that buffer.
-    size_t              cumulative_send_elems = 0;
-    std::vector<size_t> send_offsets(local_comm_size);
-    std::vector<size_t> send_counts(local_comm_size);
-    size_t              cumulative_recv_elems = 0;
-    std::vector<size_t> recv_offsets(local_comm_size);
-    std::vector<size_t> recv_counts(local_comm_size);
-
-    // pack operations before the all-to-all communication
-    std::vector<size_t> pack_ops;
-    // unpack operations after the all-to-all communication
-    std::vector<size_t> unpack_ops;
-
-    ConnectedRanks conn(local_comm_size);
-
-    // loop over each input brick, finding the intersection of it with
-    // every output brick
-    for(size_t inBrickIdx = 0; inBrickIdx < input.field.num_bricks(); ++inBrickIdx)
-    {
-        const auto& inBrick = input.field.get_brick(inBrickIdx);
-        const auto  inRank  = inBrick.location.comm_rank;
-        for(size_t outBrickIdx = 0; outBrickIdx < output.field.num_bricks(); ++outBrickIdx)
-        {
-            const auto& outBrick = output.field.get_brick(outBrickIdx);
-            const auto  outRank  = outBrick.location.comm_rank;
-
-            const auto intersection
-                = data_set_t::make_contiguous_intersection_of(inBrick.layout, outBrick.layout);
-            if(intersection.is_empty())
-                continue;
-
-            conn.add_connection(inRank, outRank);
-
-            const auto elems = intersection.logical_count();
-
-            if(inRank == local_comm_rank)
-            {
-                // assert that all send bricks on this rank use the
-                // same device
-                if(local_send_device && *local_send_device != inBrick.location.device)
-                    throw std::runtime_error("multiple devices for send during AlltoAll");
-                local_send_device     = inBrick.location.device;
-                send_offsets[outRank] = cumulative_send_elems;
-                send_counts[outRank]  = elems;
-                cumulative_send_elems += elems;
-            }
-            if(outRank == local_comm_rank)
-            {
-                if(local_recv_device && *local_recv_device != outBrick.location.device)
-                    throw std::runtime_error("multiple devices for recv during AlltoAll");
-                local_recv_device    = outBrick.location.device;
-                recv_offsets[inRank] = cumulative_recv_elems;
-                recv_counts[inRank]  = elems;
-                cumulative_recv_elems += elems;
-            }
-        }
-    }
-
-    // ensure that we actually found send/recv devices
-    if(!local_send_device)
-        throw std::runtime_error("no local send device for all-to-all communication");
-    if(!local_recv_device)
-        throw std::runtime_error("no local recv device for all-to-all communication");
-
-    // now we know how much we'll need to send/recv in total on this
-    // rank.  allocate send/receive buffers.
-    const auto send_buf = tempBuffers.emplace({local_comm_rank, *local_send_device},
-                                              cumulative_send_elems * elem_size);
-    const auto recv_buf = tempBuffers.emplace({local_comm_rank, *local_recv_device},
-                                              cumulative_recv_elems * elem_size);
-
-    // go over all the intersections of in/out bricks again, this
-    // time packing/unpacking the data to/from the newly-allocated
-    // send/recv buffers
-    for(size_t inBrickIdx = 0; inBrickIdx < input.field.num_bricks(); ++inBrickIdx)
-    {
-        const auto& inBrick = input.field.get_brick(inBrickIdx);
-        const auto  inRank  = inBrick.location.comm_rank;
-        for(size_t outBrickIdx = 0; outBrickIdx < output.field.num_bricks(); ++outBrickIdx)
-        {
-            const auto& outBrick = output.field.get_brick(outBrickIdx);
-            const auto  outRank  = outBrick.location.comm_rank;
-
-            const auto intersection
-                = data_set_t::make_contiguous_intersection_of(inBrick.layout, outBrick.layout);
-            if(intersection.is_empty())
-                continue;
-
-            // this transpose will only actually run if inRank ==
-            // local_comm_rank, but adding it to the plan so all
-            // ranks see a consistent plan.
-            //
-            // if(inRank == local_comm_rank)
-            {
-                std::vector<size_t> pack_dependencies;
-                std::for_each(antecedents.begin(), antecedents.end(), [&](const size_t& item) {
-                    if(multiPlan[item]->WritesToBuffer(input.buffers[inBrickIdx]))
-                        pack_dependencies.push_back(item);
-                });
-                auto pack_op
-                    = AddMultiPlanItem(transpose_brick(local_comm_rank,
-                                                       inBrick.location,
-                                                       intersection.lengths_and_batches(),
-                                                       precision,
-                                                       input.array_type,
-                                                       input.buffers[inBrickIdx],
-                                                       intersection.offset_in(inBrick.layout),
-                                                       inBrick.layout.strides_and_distances(),
-                                                       send_buf,
-                                                       send_offsets[outRank],
-                                                       intersection.strides_and_distances(),
-                                                       "pack brick for global transpose"),
-                                       pack_dependencies);
-                multiPlan[pack_op]->group = itemGroup;
-                multiPlan[pack_op]->description
-                    = "pack " + std::to_string(inBrickIdx) + " + " + std::to_string(outBrickIdx);
-
-                pack_ops.push_back(pack_op);
-            }
-            // this transpose will only actually run if outRank ==
-            // local_comm_rank, but adding it to the plan so all
-            // ranks see a consistent plan
-            //
-            // if(outRank == local_comm_rank)
-            {
-                std::vector<size_t> unpack_dependencies;
-                std::for_each(antecedents.begin(), antecedents.end(), [&](const size_t& item) {
-                    if(multiPlan[item]->ReadsFromBuffer(output.buffers[outBrickIdx]))
-                        unpack_dependencies.push_back(item);
-                });
-                auto unpack_op
-                    = AddMultiPlanItem(transpose_brick(local_comm_rank,
-                                                       outBrick.location,
-                                                       intersection.lengths_and_batches(),
-                                                       precision,
-                                                       output.array_type,
-                                                       recv_buf,
-                                                       recv_offsets[inRank],
-                                                       intersection.strides_and_distances(),
-                                                       output.buffers[outBrickIdx],
-                                                       intersection.offset_in(outBrick.layout),
-                                                       outBrick.layout.strides_and_distances(),
-                                                       "unpack brick for global transpose"),
-                                       unpack_dependencies);
-                multiPlan[unpack_op]->group = itemGroup;
-                multiPlan[unpack_op]->description
-                    = "unpack " + std::to_string(inBrickIdx) + " + " + std::to_string(outBrickIdx);
-                unpack_ops.push_back(unpack_op);
-            }
-        }
-    }
-
-    // get the set of ranks that this rank needs to communicate with
-    std::set<int> comm_ranks = conn.get_connected(local_comm_rank);
-
-    // if the set of ranks we need to communicate with is a subset,
-    // narrow the AllToAll to just that set
-    std::optional<MPI_Comm_wrapper_t> subcomm;
-#ifdef ROCFFT_MPI_ENABLE
-    if(comm_ranks.size() < static_cast<size_t>(local_comm_size))
-    {
-        // go backwards through the ranks
-        for(int i = local_comm_size - 1; i >= 0; --i)
-        {
-            if(comm_ranks.find(i) == comm_ranks.end())
-            {
-                send_counts.erase(send_counts.begin() + i);
-                send_offsets.erase(send_offsets.begin() + i);
-                recv_counts.erase(recv_counts.begin() + i);
-                recv_offsets.erase(recv_offsets.begin() + i);
-            }
-        }
-
-        // create a subcommunicator with this subset - preserve order
-        // enforced by the std::set so that all ranks see the same
-        // ordering
-        std::vector<int> comm_ranks_vec;
-        std::copy(comm_ranks.begin(), comm_ranks.end(), std::back_inserter(comm_ranks_vec));
-        subcomm = make_subcommunicator(desc.mpi_comm, comm_ranks_vec);
-    }
-#endif
-
-    // add the all-to-all op itself, which depends on pack ops
-    auto alltoall_ptr = std::make_unique<CommAllToAll>(precision,
-                                                       input.array_type,
-                                                       send_offsets,
-                                                       send_counts,
-                                                       recv_offsets,
-                                                       recv_counts,
-                                                       send_buf,
-                                                       recv_buf,
-                                                       std::move(subcomm));
-
-    auto alltoall_op                    = AddMultiPlanItem(std::move(alltoall_ptr), pack_ops);
-    multiPlan[alltoall_op]->group       = itemGroup;
-    multiPlan[alltoall_op]->description = "all-to-all communication";
-
-    // update the unpack ops to depend on the all-to-all
-    for(auto op : unpack_ops)
-    {
-        AddAntecedent(op, alltoall_op);
-    }
-
-    // subsequent operations can depend on the unpack ops
-    return unpack_ops;
 }
 
 // geometry handling helpers for brick and field manipulation
@@ -3777,7 +2953,7 @@ rocfft_plan_t::field_view_t rocfft_plan_t::field_view_t::get_embedding_view() co
 #ifdef ROCFFT_RCCL_ENABLE
 void rocfft_plan_t::InitRCCLCommunicator() noexcept
 {
-    // any failure here leaves rccl empty so the caller falls back to the P2P / A2A paths
+    // any failure here leaves rccl empty so that field transpositions do not use RCCL
     try
     {
         if(desc.inFields.empty() || desc.outFields.empty())
@@ -3800,6 +2976,13 @@ void rocfft_plan_t::InitRCCLCommunicator() noexcept
 
         const bool env_disabled = (rocfft_getenv("ROCFFT_RCCL_DISABLE") == "1");
 
+        // ROCFFT_RCCL_BACKEND=grouped (or send_recv) forbids ncclAllToAll
+        auto backend = rocfft_getenv("ROCFFT_RCCL_BACKEND");
+        std::transform(backend.begin(), backend.end(), backend.begin(), [](unsigned char c) {
+            return static_cast<char>(std::tolower(c));
+        });
+        rccl_alltoall = backend != "grouped" && backend != "send_recv";
+
         if(local_comm_size == 1)
         {
             if(env_disabled)
@@ -3815,11 +2998,14 @@ void rocfft_plan_t::InitRCCLCommunicator() noexcept
         if(desc.comm_type != rocfft_comm_mpi || !desc.mpi_comm)
             return;
 
-        MPI_Comm comm     = desc.mpi_comm;
-        int      disabled = env_disabled ? 1 : 0;
-        if(MPI_Allreduce(MPI_IN_PLACE, &disabled, 1, MPI_INT, MPI_MAX, comm) != MPI_SUCCESS)
+        // the environment of any rank applies to all of them, as ranks must make the
+        // same choices (bit 0 means RCCL is disabled, bit 1 means no ncclAllToAll)
+        MPI_Comm comm  = desc.mpi_comm;
+        int      flags = (env_disabled ? 1 : 0) | (rccl_alltoall ? 0 : 2);
+        if(MPI_Allreduce(MPI_IN_PLACE, &flags, 1, MPI_INT, MPI_BOR, comm) != MPI_SUCCESS)
             return;
-        if(disabled)
+        rccl_alltoall = !(flags & 2);
+        if(flags & 1)
             return;
 
         // phase 1: every rank's bricks must use exactly one device
@@ -4015,7 +3201,8 @@ try
     std::vector<BufferPtr> currentBufs        = inputFFTBufs;
     std::vector<size_t>    currentAntecedents = inputFFTItems;
 
-    // using MPI sub-communicators for optimized pencil-to-pencil
+    // pencil-to-pencil transposes only exchange data within rows or columns of
+    // the grid, for which field transpositions create subcommunicators
     if(pencil_to_pencil)
     {
         // plan global transposes and local FFTs
@@ -4097,7 +3284,7 @@ try
             currentAntecedents    = fftItems;
         }
     }
-    // default general decomposition without sub-communicators
+    // default general decomposition
     else
     {
         // transpose non-contiguous dims to be contiguous and
@@ -5041,8 +4228,8 @@ static rocfft_status rocfft_plan_create_internal(rocfft_plan                   p
         {
 #ifdef ROCFFT_RCCL_ENABLE
             // communications may be required: init rccl before any plan-building
-            // path is chosen. On failure it leaves rccl empty and we fall back to
-            // the P2P / A2A paths
+            // path is chosen. On failure it leaves rccl empty and field
+            // transpositions do not use RCCL
             plan->InitRCCLCommunicator();
 #endif
             // Construct the plan

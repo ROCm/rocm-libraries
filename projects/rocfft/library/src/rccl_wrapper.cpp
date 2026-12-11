@@ -231,8 +231,10 @@ rocfft_rccl_comm_t rocfft_rccl_comm_t::create_from_locs(const std::set<rocfft_lo
     // the cache and NCCL ranks use MPI_COMM_WORLD ranks, so communicators
     // over different processes never share an RCCL comm
     rocfft_rccl_comm_t new_comm;
+    bool               multi_process = false;
 #ifdef ROCFFT_MPI_ENABLE
-    if(mpi_comm != MPI_COMM_NULL)
+    multi_process = (mpi_comm != MPI_COMM_NULL);
+    if(multi_process)
     {
         int world_rank = -1;
         int comm_size  = 0;
@@ -259,8 +261,18 @@ rocfft_rccl_comm_t rocfft_rccl_comm_t::create_from_locs(const std::set<rocfft_lo
     std::lock_guard<std::mutex> lock(comm_cache_mutex);
 
     // reuse only the shared state; world_ranks belongs to this plan's communicator
-    auto it = comm_cache.find(world_locs);
-    if(it != comm_cache.end())
+    auto it     = comm_cache.find(world_locs);
+    int  cached = it != comm_cache.end() ? 1 : 0;
+#ifdef ROCFFT_MPI_ENABLE
+    // every rank of mpi_comm takes part in a creation, so the cached communicator is
+    // reused only if all of them have it, since a rank missing it would otherwise wait
+    // in a creation that the others skip (the cache is keyed by MPI_COMM_WORLD locations,
+    // not by mpi_comm, so plans over different communicators can share entries)
+    if(multi_process
+       && MPI_Allreduce(MPI_IN_PLACE, &cached, 1, MPI_INT, MPI_MIN, mpi_comm) != MPI_SUCCESS)
+        throw std::runtime_error(ROCFFT_CURRENT_FUNCTION + ": MPI_Allreduce failed");
+#endif
+    if(cached)
     {
         new_comm.pimpl = it->second.pimpl;
         return new_comm;
@@ -274,7 +286,6 @@ rocfft_rccl_comm_t rocfft_rccl_comm_t::create_from_locs(const std::set<rocfft_lo
             = static_cast<int>(r);
 
 #ifdef ROCFFT_MPI_ENABLE
-    const bool multi_process = (mpi_comm != MPI_COMM_NULL);
     if(multi_process)
     {
         int mpi_rank = 0;
@@ -287,21 +298,23 @@ rocfft_rccl_comm_t rocfft_rccl_comm_t::create_from_locs(const std::set<rocfft_lo
                                         + std::to_string(local_comm_rank) + ") != MPI rank ("
                                         + std::to_string(mpi_rank) + ")");
 
-        int id_ok = 1;
-        if(mpi_rank == 0)
+        // the unique id comes from a participant, as mpi_comm may have other ranks
+        const int root  = locs.begin()->comm_rank;
+        int       id_ok = 1;
+        if(mpi_rank == root)
         {
             auto result = ncclGetUniqueId(&new_comm.pimpl->uniqueId);
             if(result != ncclSuccess)
                 id_ok = 0;
         }
-        if(MPI_Bcast(&id_ok, 1, MPI_INT, 0, mpi_comm) != MPI_SUCCESS)
+        if(MPI_Bcast(&id_ok, 1, MPI_INT, root, mpi_comm) != MPI_SUCCESS)
             throw std::runtime_error(ROCFFT_CURRENT_FUNCTION + ": MPI_Bcast of id_ok failed");
         if(!id_ok)
             throw std::runtime_error("ncclGetUniqueId failed in " + ROCFFT_CURRENT_FUNCTION);
         if(MPI_Bcast(&new_comm.pimpl->uniqueId,
                      static_cast<int>(sizeof(ncclUniqueId)),
                      MPI_BYTE,
-                     0,
+                     root,
                      mpi_comm)
            != MPI_SUCCESS)
             throw std::runtime_error(ROCFFT_CURRENT_FUNCTION
@@ -347,7 +360,8 @@ rocfft_rccl_comm_t rocfft_rccl_comm_t::create_from_locs(const std::set<rocfft_lo
             if(loc.comm_rank == new_comm.pimpl->local_world_rank)
                 new_comm.pimpl->device_to_state.try_emplace(loc.device, loc.device);
         }
-        if(new_comm.pimpl->device_to_state.empty())
+        // ranks of mpi_comm owning no location take part without a local participant
+        if(new_comm.pimpl->device_to_state.empty() && !multi_process)
             throw std::runtime_error(current_function + ": no local locations to initialize");
     });
 
@@ -374,7 +388,12 @@ rocfft_rccl_comm_t rocfft_rccl_comm_t::create_from_locs(const std::set<rocfft_lo
 void rocfft_rccl_comm_t::reset_all()
 {
     std::lock_guard<std::mutex> lock(comm_cache_mutex);
-    comm_cache.clear();
+    // destroying a communicator is collective over its members, so the ranks sharing
+    // communicators must destroy them in the same order, by key (MPI_COMM_WORLD location
+    // set), which is identical on all of them. clear() destroys in an order that
+    // depends on the shape of the map.
+    while(!comm_cache.empty())
+        comm_cache.erase(comm_cache.begin());
 }
 
 ncclComm_t rocfft_rccl_comm_t::get_comm(int device_id) const

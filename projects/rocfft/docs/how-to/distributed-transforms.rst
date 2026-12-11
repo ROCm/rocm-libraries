@@ -26,12 +26,11 @@ fields.
 
    When built with ``ROCFFT_RCCL_ENABLE=ON``, rocfft plans may use the
    ROCm Communication Collectives Library (RCCL) for inter-device
-   communication. For efficiency reasons, rocfft reuses the same RCCL
-   communicator across plans that share the same set of devices. RCCL
-   communicators are not safe for concurrent use, so any two such plans
-   must be executed serially: If you need to execute multiple plans
-   concurrently on the same device set, serialize the calls or use
-   distinct device subsets.
+   communication. For efficiency reasons, rocfft reuses RCCL
+   communicators across plans. RCCL communicators are not safe for
+   concurrent use, so any two plans with bricks on the same device must
+   be executed serially: If you need to execute multiple plans
+   concurrently, serialize the calls or use disjoint sets of devices.
 
 Support for single-process multi-device transforms was introduced in
 ROCm 6.0 with rocFFT 1.0.25.
@@ -58,12 +57,12 @@ and to bootstrap the RCCL communicator.
 
 .. warning::
 
-   An RCCL communicator is not safe for concurrent use, so plans that
-   share one must be executed serially. Create plans one at a time as
-   well. Under ``MPI_THREAD_MULTIPLE``, concurrent
+   RCCL communicators are not safe for concurrent use, so plans with
+   bricks on the same device must be executed serially. Create plans
+   one at a time as well. Under ``MPI_THREAD_MULTIPLE``, concurrent
    :cpp:func:`rocfft_plan_create` calls on communicators that share
    processes can deadlock: plan creation holds a process-wide lock
-   across the collective calls that set up the RCCL communicator.
+   across the collective calls that set up the RCCL communicators.
 
 Support for MPI transforms was introduced in ROCm 6.3 with rocFFT
 1.0.29.

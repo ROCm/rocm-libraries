@@ -37,6 +37,7 @@
 #include "exec_info.h"
 #include "function_pool.h"
 #include "load_store_ops.h"
+#include "rocfft_brick.h"
 #include "rocfft_mpi.h"
 #include "tree_node.h"
 
@@ -56,6 +57,11 @@ constexpr size_t PowMax()
     return u;
 }
 
+namespace field_transposition
+{
+    class plan_items_t;
+}
+
 // types of grid layouts for global transpositions
 enum class grid_layout
 {
@@ -73,45 +79,6 @@ static inline bool IsPow(size_t u)
     constexpr size_t max = PowMax<base>(); //Practically, we could save this by using 3486784401
     return (u > 0 && max % u == 0);
 }
-
-struct rocfft_brick_t
-{
-    // no default constructor
-    rocfft_brick_t() = delete;
-    // default move and copy constructors
-    rocfft_brick_t(const rocfft_brick_t&) = default;
-    rocfft_brick_t& operator=(const rocfft_brick_t&) = default;
-    rocfft_brick_t(rocfft_brick_t&&)                 = default;
-    rocfft_brick_t& operator=(rocfft_brick_t&&) = default;
-
-    // all vectors here are column-major, with same size as FFT
-    // rank + 1 (batch axis last)
-    rocfft_brick_t(const std::vector<size_t>& field_lower,
-                   const std::vector<size_t>& field_upper,
-                   const std::vector<size_t>& brick_stride,
-                   const rocfft_location_t&   location)
-        : layout(field_lower, field_upper, brick_stride)
-        , location(location)
-    {
-    }
-    rocfft_brick_t(const data_set_t& brick_layout, const rocfft_location_t& location)
-        : layout(brick_layout)
-        , location(location)
-    {
-    }
-
-    // Data set of the brick
-    data_set_t layout;
-    // Location of the brick
-    rocfft_location_t location;
-
-    bool operator==(const rocfft_brick_t& other) const
-    {
-        return layout == other.layout && location == other.location;
-    }
-
-    std::string str() const;
-};
 
 struct rocfft_field_t
 {
@@ -501,12 +468,16 @@ struct rocfft_plan_t
     rocfft_plan_description_t desc;
 
 #ifdef ROCFFT_RCCL_ENABLE
-    // RCCL communicator used by GlobalTransposeRCCL.  Populated for
+    // RCCL communicator spanning the plan's locations.  Populated for
     // single-process multi-GPU plans, and for multi-process plans when
     // every MPI rank's bricks use exactly one device. Empty otherwise,
-    // in which case GlobalTransposeP2P / GlobalTransposeA2A handle the
-    // transpose.
+    // in which case field transpositions do not use RCCL.  Field
+    // transpositions use RCCL between locations of this communicator,
+    // with subcommunicators for groups of fewer locations.
     rocfft_rccl_comm_t rccl;
+    // false if ncclAllToAll must not be used (ROCFFT_RCCL_BACKEND=grouped).
+    // Set along with rccl, and the same on every rank of a multi-process plan.
+    bool rccl_alltoall = true;
 #endif
 
     rocfft_plan_t() = default;
@@ -548,7 +519,7 @@ struct rocfft_plan_t
     // before any plan-building path is chosen. empty when not applicable.
     // multi-process init is collective; local failure is synchronized so
     // no rank enters ncclCommInitRank alone. on failure rccl is left
-    // empty so the caller falls back to P2P / A2A.
+    // empty so that field transpositions do not use RCCL.
     void InitRCCLCommunicator() noexcept;
 #endif
 
@@ -812,32 +783,30 @@ private:
     std::vector<size_t> create_plan_items_for(const embarrassingly_parallel_fft& parallel_fft,
                                               const std::vector<size_t>&         antecedents);
 
-    // Transpose the input field to the output field by adding work items
-    // to the plan.  Antecedents are provided as a vector of item
-    // indexes, one per brick.  Final work item per brick (that future
-    // per-brick operations can depend on) is returned in outputItems.
+    /**
+     * @brief Adds the items of a field transposition, i.e., of moving the data of the
+     * input field view into the output field view, to the plan.
+     *
+     * The transports and communicators are chosen by the field transposition module
+     * (see field_transposition.h), from the plan's backends and the views' bricks.
+     * Items wait for every earlier item of the plan accessing the same buffers as they
+     * do, which includes the antecedents.
+     *
+     * @param[in] input source field view.
+     * @param[in] output destination field view, covering the same global data range.
+     * @param[in] antecedents earlier items that the transposition follows.
+     * @return The indices of the items that later operations on the output view may
+     * depend on.
+      * @throw An invalid_argument exception is thrown if views are inconsistent, or if a
+     * buffer is both read and written by the transposition (other than for data that
+     * is already in place).
+     */
     std::vector<size_t> GlobalTranspose(const field_view_t&        input,
                                         const field_view_t&        output,
                                         const std::vector<size_t>& antecedents);
 
-    // default global all-to-all transpose
-    std::vector<size_t> GlobalTransposeA2A(const field_view_t&        input,
-                                           const field_view_t&        output,
-                                           const std::vector<size_t>& antecedents);
-
-#ifdef ROCFFT_RCCL_ENABLE
-    // RCCL-based global transpose. Dispatches to ncclAlltoAll for
-    // uniform NxN patterns and to grouped ncclSend/ncclRecv otherwise.
-    std::vector<size_t> GlobalTransposeRCCL(const field_view_t&        input,
-                                            const field_view_t&        output,
-                                            const std::vector<size_t>& antecedents);
-#endif
-
-    // fallback case for global transpose that uses point-to-point
-    // communications, for when all-to-all isn't possible.
-    std::vector<size_t> GlobalTransposeP2P(const field_view_t&        input,
-                                           const field_view_t&        output,
-                                           const std::vector<size_t>& antecedents);
+    // creates a field transposition's communicators and items
+    friend class field_transposition::plan_items_t;
 
     // Pre-existing signature, to be used only for complex fields only! (Note: this will be removed eventually)
     void GlobalTranspose(size_t                     elem_size,
@@ -853,5 +822,22 @@ private:
 bool PlanPowX(ExecPlan& execPlan);
 bool GetTuningKernelInfo(ExecPlan& execPlan);
 void RuntimeCompilePlan(ExecPlan& execPlan);
+
+// return an ExecPlan that copies (and possibly transposes) a strided brick
+// into another one on the same location
+std::unique_ptr<ExecPlan> transpose_brick(int                        local_comm_rank,
+                                          rocfft_location_t          location,
+                                          const std::vector<size_t>& length,
+                                          rocfft_precision           precision,
+                                          rocfft_array_type          arrayType,
+                                          BufferPtr                  inputPtr,
+                                          size_t                     offsetIn,
+                                          const std::vector<size_t>& strideIn,
+                                          BufferPtr                  outputPtr,
+                                          size_t                     offsetOut,
+                                          const std::vector<size_t>& strideOut,
+                                          std::string&&              description,
+                                          std::optional<LoadOps>     loadOps  = std::nullopt,
+                                          std::optional<StoreOps>    storeOps = std::nullopt);
 
 #endif // PLAN_H

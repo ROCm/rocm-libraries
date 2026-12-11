@@ -22,6 +22,7 @@ include( ../../../cmake/sqlite.cmake )
 
 add_executable( rocfft-internal-test
   data_set_test.cpp
+  field_transposition_test.cpp
   function_pool_test.cpp
   internal_test_main.cpp
   kernel_name_test.cpp
@@ -60,6 +61,7 @@ target_link_libraries( rocfft-internal-test PRIVATE
   rocfft-rtc-compile
   rocfft-rtc-gen
   rocfft-data-set
+  rocfft-field-transposition
   rocfft-rtc-launch
   rocfft-rtc-subprocess
   rocfft-solution-map
