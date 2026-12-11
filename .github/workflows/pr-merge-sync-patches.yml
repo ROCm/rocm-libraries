@@ -28,21 +28,38 @@ jobs:
       contents: read
       pull-requests: read
     steps:
+      - name: Checkout mirror tooling and pushed history
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          sparse-checkout: .github
+          sparse-checkout-cone-mode: true
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: List sub-repos that receive patches
+        id: targets
+        run: |
+          # One repository name per line, e.g. "Tensile", for every
+          # repos-config.json entry with auto_subtree_push enabled.
+          {
+            echo "repos<<EOF"
+            jq -r '.repositories[] | select(.auto_subtree_push) | .url | split("/")[1]' \
+              .github/repos-config.json
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Generate a token
         id: generate-token
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
           app-id: ${{ secrets.APP_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-
-      - name: Checkout mirror tooling and pushed history
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          sparse-checkout: .github
-          sparse-checkout-cone-mode: true
-          token: ${{ steps.generate-token.outputs.token }}
-          fetch-depth: 0
+          repositories: |
+            ${{ github.event.repository.name }}
+            ${{ steps.targets.outputs.repos }}
+          permission-contents: write
+          permission-workflows: write
+          permission-pull-requests: read
 
       - name: Set up Python
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
