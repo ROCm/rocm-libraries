@@ -7105,7 +7105,7 @@ class Solution(collections.abc.Mapping):
           return
 
       # Default LocalReadVectorWidth
-      if state["ISA"] == IsaVersion(9,5,0) and (state["ProblemType"]["MXBlockA"] or state["ProblemType"]["MXBlockB"]):
+      if isaInfoMap[isa].archCaps["UsesMxBlockLrvwCalc"] and (state["ProblemType"]["MXBlockA"] or state["ProblemType"]["MXBlockB"]):
         calLRVWFor950MX()
       else:
         calLRVW()
