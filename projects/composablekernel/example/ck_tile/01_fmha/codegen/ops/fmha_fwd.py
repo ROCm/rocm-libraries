@@ -2682,7 +2682,7 @@ def gfx125_qr_tdm_pingpong_fp8_prefill(hdim_pair, pipeline) -> Optional[str]:
 # those not listed; MX: per GFX125_QR_TDM_PINGPONG_MX_DECODE_BLOCKS_A_CU where listed): a
 # grid of more runs in rounds.
 GFX125_QR_TDM_PINGPONG_FP8_DECODE_BLOCKS_A_CU = {
-    (64, 64): 4,
+    (64, 64): 3,
     (128, 128): 2,
 }
 GFX125_QR_TDM_PINGPONG_MX_DECODE_BLOCKS_A_CU = {(64, 64): 3}
@@ -2695,8 +2695,10 @@ def gfx125_qr_tdm_pingpong_fp8_decode_grid(hdim_pair, pipeline) -> str:
     """The grids an fp8-family qr_tdm_pingpong 16-row instance takes.
     - Unmerged GQA at the tile's own head dims, without a bias (its merged rows pass 16,
       and the pipelines behind fold them into a longer tile, one workgroup a KV head): a
-      single round of workgroups, a workgroup a query head. Not MX at
-      GFX125_QR_TDM_PINGPONG_MX_PREFILL_HDIMS, whose longer tiles are next in line.
+      single round of workgroups, a workgroup a query head. The padded instance takes the
+      same line at those head dims, and any grid at the smaller ones, which the pipelines
+      behind do not fold. Not MX at GFX125_QR_TDM_PINGPONG_MX_PREFILL_HDIMS, whose longer
+      tiles are next in line.
     - MX at GFX125_QR_TDM_PINGPONG_MX_DECODE_SECOND_ROUND: one round, or more workgroups
       than the listed number a CU (a workgroup a KV head on the merged instances)."""
     p = pipeline
@@ -2709,11 +2711,13 @@ def gfx125_qr_tdm_pingpong_fp8_decode_grid(hdim_pair, pipeline) -> str:
     if (
         not merged
         and p.F_bias == "no"
-        and p.F_dpad == "f"
         and not (mx and hdim_pair in GFX125_QR_TDM_PINGPONG_MX_PREFILL_HDIMS)
     ):
+        hdim, hdim_v = hdim_pair
+        smaller = f"a.hdim_q != {hdim} || a.hdim_v != {hdim_v} || " if p.F_dpad == "t" else ""
         grids.append(
-            f"(a.nhead_q == a.nhead_k || 1LL * a.batch * a.nhead_q <= {blocks}LL * num_cus)"
+            f"({smaller}a.nhead_q == a.nhead_k"
+            f" || 1LL * a.batch * a.nhead_q <= {blocks}LL * num_cus)"
         )
     if mx and hdim_pair in GFX125_QR_TDM_PINGPONG_MX_DECODE_SECOND_ROUND:
         heads = "a.nhead_k" if merged else "a.nhead_q"
@@ -2782,10 +2786,13 @@ GFX125_QR_TDM_PINGPONG_M64_SHORT_ROWS = ((128, 128),)
 # The queries the 128-row tile takes there. Below 640 rows the last tile has to be more than
 # half full: a 64-row tile covers the same rows with one block less of work. A causal mask
 # needs more than one tile of rows: on a single one the 64-row tiles skip the masked
-# quarter of the keys, which the 128-row tile visits.
+# quarter of the keys, which the 128-row tile visits. On two tiles of rows they skip a
+# sixth, which the 128-row tile makes up for only while the grid stays within two blocks
+# a CU.
 GFX125_QR_TDM_PINGPONG_M128_ROWS = (
     "(a.max_seqlen_q >= 640 || (a.max_seqlen_q - 1) % 128 >= 64)"
-    " && (t.mask_type == mask_enum::no_mask || a.max_seqlen_q > 128)"
+    " && (t.mask_type == mask_enum::no_mask || a.max_seqlen_q > 256"
+    " || (a.max_seqlen_q > 128 && 1LL * a.batch * a.nhead_q <= 2LL * num_cus))"
 )
 # 16-bit head dims whose 128-row tile takes 128-key trips without a left window: a trip's
 # sync and K/V transfers pay off half as often.
