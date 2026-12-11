@@ -111,6 +111,18 @@ using ScheduledMappingKernel = ck_tile::FmhaFwdKernel<
     ck_tile::Default2DEpilogue<
         ck_tile::Default2DEpilogueProblem<float, ck_tile::bf16_t, false, false>>>;
 
+using ScheduledLseMappingKernel = ck_tile::FmhaFwdKernel<
+    ck_tile::BlockFmhaPipelineQRKSVSTdmSched<
+        MappingProblem<128,
+                       true,
+                       true,
+                       ck_tile::bf16_t,
+                       ck_tile::BlockAttentionBiasEnum::NO_BIAS,
+                       false,
+                       128>>,
+    ck_tile::Default2DEpilogue<
+        ck_tile::Default2DEpilogueProblem<float, ck_tile::bf16_t, false, false>>>;
+
 // Bias, dropout, softcap and quantization are rejected by the scheduled pipeline
 // itself. These probes inherit a valid pipeline and override only eligibility
 // facts; they exercise the real FmhaFwdKernel predicate without GPU computation.
@@ -181,8 +193,9 @@ using DefaultEligibilityTraits = EligibilityTraits<>;
 
 // Pin each exclusion independently: removing any one gate must fail compilation.
 static_assert(ScheduledMappingKernel::kSupportsXcdCausalOrder);
+static_assert(ScheduledLseMappingKernel::kSupportsXcdCausalOrder);
 static_assert(kSupportsXcdCausal<ScheduledEligibilityPipeline<>>);
-static_assert(!kSupportsXcdCausal<ScheduledEligibilityPipeline<EligibilityTraits<true>>>);
+static_assert(kSupportsXcdCausal<ScheduledEligibilityPipeline<EligibilityTraits<true>>>);
 static_assert(!kSupportsXcdCausal<ScheduledEligibilityPipeline<EligibilityTraits<false, true>>>);
 static_assert(
     !kSupportsXcdCausal<ScheduledEligibilityPipeline<EligibilityTraits<false, false, true>>>);
@@ -794,6 +807,42 @@ TEST(QrTdmCausalMapping, ScheduledXcdCausalGroupsKeepWholeHeadsInBothLayouts)
                 }
                 EXPECT_EQ(actual, expected);
             }
+}
+
+TEST(QrTdmCausalMapping, ScheduledLseXcdCausalMatchesNonLseXcdCausal)
+{
+    if(!ck_tile::is_gfx125_supported())
+        GTEST_SKIP();
+    if(compiled_xcd_count() != 8 || !compiled_xcd_causal_enabled())
+        GTEST_SKIP();
+    for(bool bhsd : {true, false})
+    {
+        constexpr int batches = 32;
+        constexpr int tiles   = 8;
+        typename ScheduledLseMappingKernel::Kargs args{};
+        args.hdim_q = args.hdim_v = 128;
+        args.seqlen_q = args.seqlen_k = tiles * 128;
+        args.num_head_q = args.num_head_q_total = 2;
+        args.nhead_ratio_qk                     = 1;
+        args.stride_q                           = bhsd ? 128 : 256;
+        args.nhead_stride_q                     = bhsd ? args.seqlen_q * 128 : 128;
+        args.window_size_left                   = -1;
+        args.window_size_right                  = 0;
+        args.mask_type        = ck_tile::GenericAttentionMaskEnum::MASK_FROM_TOP_LEFT;
+        const auto grid       = ScheduledLseMappingKernel::GridSize(batches, 2, args.seqlen_q, 128);
+        std::vector<int> actual(batches * 2 * tiles * 4);
+        ck_tile::DeviceMem device(actual.size() * sizeof(int));
+        hipLaunchKernelGGL(capture_mapping<ScheduledLseMappingKernel>,
+                           grid,
+                           dim3(32),
+                           0,
+                           0,
+                           args,
+                           static_cast<int*>(device.GetDeviceBuffer()));
+        EXPECT_EQ(hipGetLastError(), hipSuccess);
+        device.FromDevice(actual.data());
+        EXPECT_EQ(actual, capture_scheduled(bhsd, tiles, 1, 0, batches));
+    }
 }
 
 TEST(QrTdmCausalMapping, ScheduledVarlenGqaAndLongSequencesRetainTheirFallbacks)

@@ -164,7 +164,7 @@ batch mode with a single V tile. Top-left/bottom-right finite left windows with
 right window 0 count as square causal for both orders; `MASK_GENERIC` finite
 windows keep the existing order because they were not measured.
 This path requires eight XCDs, 2–16 Q tiles, a batch/head product divisible by 32,
-and no bias, dropout, LSE, sink, softcap, or quantization scale. Groups contain
+and no bias, dropout, sink, softcap, or quantization scale. Groups contain
 4, 8, or 16 (batch, head) rows; heavy Q tiles run first within each group.
 Larger sequences and other cases retain the existing mapping. The opt-in paired-XCC experiment,
 including its fallback order, takes precedence over this grouping.

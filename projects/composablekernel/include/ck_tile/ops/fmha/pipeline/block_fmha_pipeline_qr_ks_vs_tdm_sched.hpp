@@ -78,6 +78,8 @@ struct BlockFmhaPipelineQRKSVSTdmSched
     static constexpr bool kHasSink           = Problem::kHasSink;
     static constexpr bool kEnableVirtualSink = EnableVirtualSink_;
     static constexpr auto QScaleEnum         = Problem::QScaleEnum;
+    static constexpr float kLog2e            = log2e_v<float>;
+    static constexpr float kInvLog2e         = static_cast<float>(1.0 / C_LOG2E);
 
     static_assert(CK_TILE_FMHA_FWD_FAST_EXP2,
                   "qr_tdm_sched: every softmax site calls exp2, so log2(e) must be folded into "
@@ -306,7 +308,7 @@ struct BlockFmhaPipelineQRKSVSTdmSched
         }
         else if(__builtin_isinf_sign(sink_v) >= 0)
         {
-            set_tile(m, sink_v * C_LOG2E);
+            set_tile(m, sink_v * kLog2e);
             set_tile(l, SMPLComputeDataType{1.0f});
         }
         else
@@ -1096,11 +1098,11 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                     if constexpr(BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS ||
                                  BiasEnum == BlockAttentionBiasEnum::ALIBI)
                     {
-                        lse_acc(i_idx) = m_[i_idx] / C_LOG2E + log(l_[i_idx]);
+                        lse_acc(i_idx) = m_[i_idx] * kInvLog2e + log(l_[i_idx]);
                     }
                     else
                     {
-                        lse_acc(i_idx) = m_[i_idx] * scale_s / C_LOG2E + log(l_[i_idx]);
+                        lse_acc(i_idx) = m_[i_idx] * scale_s * kInvLog2e + log(l_[i_idx]);
                     }
                 });
 
@@ -1132,7 +1134,7 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                 auto lse_acc =
                     make_static_distributed_tensor<LSEDataType>(m.get_tile_distribution());
                 const float sink_natural = sink_v * scale_s;
-                const float sink_log2    = sink_natural * C_LOG2E;
+                const float sink_log2    = sink_natural * kLog2e;
                 sweep_tile_span(o_spans[I0], [&](auto idx0) {
                     constexpr auto i_idx = make_tuple(idx0);
                     float output_scale;
@@ -1155,7 +1157,7 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                         const float sink_weight = SplitSoftmax::Exp2(sink_log2 - merged_max);
                         const float merged_sum = __builtin_fmaf(l[i_idx], real_weight, sink_weight);
                         output_scale           = real_weight / merged_sum;
-                        merged_lse             = merged_max / C_LOG2E + log(merged_sum);
+                        merged_lse             = merged_max * kInvLog2e + log(merged_sum);
                     }
                     if constexpr(kStoreLSE)
                         lse_acc(i_idx) = merged_lse;

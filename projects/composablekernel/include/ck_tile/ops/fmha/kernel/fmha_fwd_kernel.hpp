@@ -318,14 +318,13 @@ struct FmhaFwdKernel
     static constexpr bool kUseBatchLocalCausalOrder =
         detail::uses_batch_local_causal_order_v<FmhaPipeline, detail::is_named_qr_tdm>;
 
-    // This family was measured without LSE output. Keep LSE-writing variants
-    // on their existing mapping until their performance is validated separately.
+    // Scheduled BF16 D128 M128xN128 batch-mode causal XCD grouping (both LSE-off and FP32 LSE-on).
     // GetTileIndex applies architecture and runtime layout/length/topology gates per workgroup.
     static constexpr bool kSupportsXcdCausalOrder =
         kHasMask && !kIsGroupMode && kIsTdmSchedD128 && FmhaPipeline::kM0 == 128 &&
         FmhaPipeline::kN0 == 128 && std::is_same_v<QDataType, ck_tile::bf16_t> &&
         std::is_same_v<KDataType, ck_tile::bf16_t> && std::is_same_v<VDataType, ck_tile::bf16_t> &&
-        !kStoreLSE && !kHasDropout && !kHasSink && !kHasLogitsSoftCap &&
+        !kHasDropout && !kHasSink && !kHasLogitsSoftCap &&
         BiasEnum == BlockAttentionBiasEnum::NO_BIAS &&
         QScaleEnum == BlockAttentionQuantScaleEnum::NO_SCALE;
 

@@ -89,6 +89,8 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
     static constexpr bool kHasSink           = Problem::kHasSink;
     static constexpr bool kEnableVirtualSink = EnableVirtualSink_;
     static constexpr auto QScaleEnum         = Problem::QScaleEnum;
+    static constexpr float kLog2e            = log2e_v<float>;
+    static constexpr float kInvLog2e         = static_cast<float>(1.0 / C_LOG2E);
     // Query rows fold the heads of one KV head: row = g * seqlen_q + s.
     static constexpr bool kMergeHeads = Problem::kMergeNumHeadGroupsSeqLenQ;
 
@@ -2183,11 +2185,11 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                     constexpr auto i_idx = make_tuple(idx0);
                     if constexpr(BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS)
                     {
-                        lse_acc(i_idx) = m_[i_idx] / C_LOG2E + log(l_[i_idx]);
+                        lse_acc(i_idx) = m_[i_idx] * kInvLog2e + log(l_[i_idx]);
                     }
                     else
                     {
-                        lse_acc(i_idx) = m_[i_idx] * scale_of(i_idx) / C_LOG2E + log(l_[i_idx]);
+                        lse_acc(i_idx) = m_[i_idx] * scale_of(i_idx) * kInvLog2e + log(l_[i_idx]);
                     }
                 });
 
@@ -2219,7 +2221,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                 auto lse_acc =
                     make_static_distributed_tensor<LSEDataType>(m.get_tile_distribution());
                 const float sink_natural = sink_v * scale_s;
-                const float sink_log2    = sink_natural * C_LOG2E;
+                const float sink_log2    = sink_natural * kLog2e;
                 sweep_tile_span(o_spans[I0], [&](auto idx0) {
                     constexpr auto i_idx         = make_tuple(idx0);
                     const float row_sink_natural = [&] {
@@ -2230,7 +2232,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                             return sink_natural;
                     }();
                     const float row_sink_log2 =
-                        kMergeHeads ? row_sink_natural * C_LOG2E : sink_log2;
+                        kMergeHeads ? row_sink_natural * kLog2e : sink_log2;
                     float output_scale;
                     float merged_lse;
                     if(__builtin_isnan(row_sink_natural))
@@ -2254,7 +2256,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                         const float sink_weight = SplitSoftmax::Exp2(row_sink_log2 - merged_max);
                         const float merged_sum = __builtin_fmaf(l[i_idx], real_weight, sink_weight);
                         output_scale           = real_weight / merged_sum;
-                        merged_lse             = merged_max / C_LOG2E + log(merged_sum);
+                        merged_lse             = merged_max * kInvLog2e + log(merged_sum);
                     }
                     if constexpr(kStoreLSE)
                         lse_acc(i_idx) = merged_lse;
