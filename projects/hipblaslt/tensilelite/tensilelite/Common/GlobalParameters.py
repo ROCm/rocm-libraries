@@ -483,6 +483,10 @@ globalParameters["StinkyTofuTimePasses"] = False
 # see stinkytofu docs/user/scheduler-tuning-parameters.md.
 globalParameters["StinkyTofuModuleOptions"] = {}
 
+# Whether forks whose derived states agree on what tier 0 reads (expand.TIER0_INPUTS) share one
+# LoopModelAutoSelect ranking.  False ranks every fork on its own, to check that list.
+globalParameters["LoopModelAutoSelectShare"] = True
+
 # Directory for StinkyTofu per-kernel instruction-cost output files (empty = disabled).
 # When set, each kernel's StinkyTofu module writes its cost file here via
 # StinkyTofuModule.setOutputDir (see KernelWriter._convertToStinkyTofu).
@@ -741,6 +745,7 @@ defaultBenchmarkCommonParameters = [
     {"ReuseAcrossPersistent": [0]},
     {"UseCustomMainLoopSchedule": [-1]},
     {"UseLoopModel": [False]},
+    {"LoopModelAutoSelect": [0]},
     {"WmmaInnerOrder": [-1]},
     {"WmmaOuterOrder": [-1]},
     {"WmmaFactorM": [-1]},
@@ -763,8 +768,8 @@ defaultBenchmarkCommonParameters = [
     {"UsePLRPack": [0]},
     {"TDMInst": [0]},
     {"TDMSplit": [False]},
-    {"TDMSplitA": [0]},
-    {"TDMSplitB": [0]},
+    {"TDMSplitA": [-1]},
+    {"TDMSplitB": [-1]},
     {"TDMLoadWaveSync": [False]},
     {"TDMStoreInst": [False]},
     {"MXScaleFormat": ["Auto"]},

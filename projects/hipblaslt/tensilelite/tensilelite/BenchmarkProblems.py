@@ -66,7 +66,7 @@ from .Toolchain.Assembly import AssemblyToolchain
 from .Toolchain.Source import SourceToolchain
 from .Common import HR, print1, print2, IsaInfo, IsaVersion, \
         printExit, printWarning, ensurePath, tqdm, state, \
-        BENCHMARK_PROBLEMS_DIR, BENCHMARK_DATA_DIR
+        BENCHMARK_PROBLEMS_DIR, BENCHMARK_DATA_DIR, ParallelMap2
 from .Common.Architectures import (ARCH_CAP_OVERRIDES, archNamesByIsa, capOverrideKeyOf,
                                    isaToGfx, gfxToVariants, xnackQualifierOf)
 from .Common.GlobalParameters import globalParameters, startTime
@@ -348,8 +348,201 @@ def _build_and_validate_solution(solution, assembler, debugConfig, isaInfoMap, s
             print(f"Error processing permutation: {e}")
     return None
 
+def _auto_select_pristine(perm, problemType, constantParams, isaInfoMap):
+    isa = next(iter(isaInfoMap.keys()))
+    pristine = {"ProblemType": deepcopy(problemType.state), "ISA": isa}
+    pristine.update(constantParams)
+    pristine.update(perm)
+    return pristine
+
+
+def _auto_select_stated(perm, pristine, n, choices, result):
+    """What `LoopModelAutoSelect: N` states for `perm`, one dict for each fork that replaces it,
+    from `expand.ForkPlan.finish`'s `(choices, result)`: the N candidates kept of those that
+    build and emit (tier 0's first N).  A fork with no such candidate is dropped with the reason
+    (no dict); when Solution refuses every starting derivation, it is kept with the search
+    cleared so that Solution rejects it with its own reason."""
+    from .Components.LoopModel.Auto import expand
+
+    if result is not None:
+        print1(result.summary(top=len(result.ranked)))
+    if not choices:
+        if result.everySplitRefused():
+            return [{expand.KEY: 0}]
+        printWarning("fork %s: %s" % (perm, result.reason()))
+        return []
+    if len(choices) < n:
+        printWarning("fork %s: LoopModelAutoSelect asked for %d candidates, %d build and emit"
+                     % (perm, n, len(choices)))
+    return [dict(chosen, **{expand.KEY: 0}) for chosen in choices]
+
+
+def _auto_select_plan(perm, problemType, constantParams, assembler, debugConfig, isaInfoMap,
+                      rocIsaData=None, problems=None):
+    """`LoopModelAutoSelect: N` of `perm` up to its first candidate built:
+    `(perm, pristine, n, plan)`, where `plan` is the search's `expand.ForkPlan`, or
+    `(perm, pristine, n, stated)` when there is nothing left to build -- no free parameter,
+    or no UseLoopModel."""
+    from .Components.LoopModel.Auto import expand
+
+    n = expand.count(dict(constantParams, **perm))
+    if rocIsaData is not None:
+        rocisa.rocIsa.getInstance().setData(rocIsaData)
+    pristine = _auto_select_pristine(perm, problemType, constantParams, isaInfoMap)
+    if not pristine.get("UseLoopModel", False):
+        printWarning("fork %s: LoopModelAutoSelect requires UseLoopModel" % perm)
+        return perm, pristine, n, []
+
+    def build(state):
+        return _build_and_validate_solution(state, assembler, debugConfig, isaInfoMap, silent=True)
+
+    plan = expand.planFork(pristine, n, build, isaInfoMap[pristine["ISA"]].asmCaps,
+                           problems=problems)
+    if plan is None:
+        return perm, pristine, n, _auto_select_stated(perm, pristine, n, [{}], None)
+    return perm, pristine, n, plan
+
+
+def _auto_select_inputs(perm, problemType, constantParams, assembler, debugConfig, isaInfoMap,
+                        rocIsaData=None, problems=None):
+    """`expand.tier0Inputs` of `perm`, or None for a fork ranked on its own (no UseLoopModel)."""
+    from .Components.LoopModel.Auto import expand
+
+    if rocIsaData is not None:
+        rocisa.rocIsa.getInstance().setData(rocIsaData)
+    pristine = _auto_select_pristine(perm, problemType, constantParams, isaInfoMap)
+    if not pristine.get("UseLoopModel", False):
+        return None
+
+    def build(state):
+        return _build_and_validate_solution(state, assembler, debugConfig, isaInfoMap, silent=True)
+
+    return expand.tier0Inputs(pristine, expand.count(dict(constantParams, **perm)), build)
+
+
+def _auto_select_share(perm, plan, problemType, constantParams, assembler, debugConfig,
+                       isaInfoMap, rocIsaData=None, problems=None):
+    """`_auto_select_plan`'s tuple for `perm`, a fork with `plan`'s `expand.tier0Inputs`:
+    `plan`'s tier 0 ranking, judged with `perm`'s own Solution (`expand.ForkPlan.share`)."""
+    if rocIsaData is not None:
+        rocisa.rocIsa.getInstance().setData(rocIsaData)
+    pristine = _auto_select_pristine(perm, problemType, constantParams, isaInfoMap)
+
+    def build(state):
+        return _build_and_validate_solution(state, assembler, debugConfig, isaInfoMap, silent=True)
+
+    return perm, pristine, plan.n, plan.share(pristine, build)
+
+
+def _auto_select_candidate(pristine, params, assembler, debugConfig, isaInfoMap,
+                           rocIsaData=None):
+    """`expand.candidateStage` of `params` in `pristine`, with the writer's emit as the gate."""
+    from .Components.LoopModel.Auto import expand
+
+    if rocIsaData is not None:
+        rocisa.rocIsa.getInstance().setData(rocIsaData)
+
+    def build(state):
+        return _build_and_validate_solution(state, assembler, debugConfig, isaInfoMap, silent=True)
+
+    def emits(solution):
+        return expand.emitsApart(solution, assembler)[0]
+
+    return expand.candidateStage(pristine, params, build, emits)
+
+
+def _auto_select_waves(acceptances, assembler, debugConfig, isaInfoMap, rocIsaData):
+    """Run acceptance generators (`expand.ForkPlan.acceptance`)
+    together: each wave builds and emits every generator's batch in one parallel map, so the
+    candidates of one search are emitted side by side as well as those of different ones.
+    `acceptances` is `[(pristine, generator)]`."""
+    pending = []
+    for pristine, acceptance in acceptances:
+        try:
+            pending.append((pristine, acceptance, next(acceptance)))
+        except StopIteration:
+            pass
+    while pending:
+        tasks = [(pristine, params) for pristine, _acceptance, batch in pending for params in batch]
+        stages = ParallelMap2(_auto_select_candidate,
+                              ((pristine, params, assembler, debugConfig, isaInfoMap, rocIsaData)
+                               for pristine, params in tasks),
+                              "LoopModelAutoSelect (emit)", return_as="list", count=len(tasks))
+        waiting, at = [], 0
+        for pristine, acceptance, batch in pending:
+            mine, at = stages[at:at + len(batch)], at + len(batch)
+            try:
+                waiting.append((pristine, acceptance, acceptance.send(mine)))
+            except StopIteration:
+                pass
+        pending = waiting
+
+
+def _auto_select_forks(problemType, constantParams, forks, assembler, debugConfig, isaInfoMap,
+                       problemSizes=None):
+    """The forks to benchmark in place of `forks`: each `LoopModelAutoSelect: N` fork replaced
+    by the candidates its search keeps, the others as given.  `problemSizes` (the step's
+    `ProblemSizes`) give the search its DRAM bound."""
+    from .Components.LoopModel.Auto import expand
+
+    if not expand.wanted(constantParams, forks):
+        return forks
+    print1("# Expanding LoopModelAutoSelect into its best candidates")
+    problems = tuple(tuple(p.sizes) for p in problemSizes.problems) if problemSizes else None
+    perms = list(forks)
+    common = (problemType, constantParams, assembler, debugConfig, isaInfoMap,
+              rocisa.rocIsa.getInstance().getData(), problems)
+    # Forks whose derived states agree on what tier 0 reads are ranked once
+    # (expand.searches); each of the others judges that ranking with its own build and emit.
+    asking = [index for index, perm in enumerate(perms)
+              if expand.count(dict(constantParams, **perm)) > 0]
+    keys = [None] * len(asking)
+    if expand.sharing() and len(asking) > 1:
+        keys = ParallelMap2(_auto_select_inputs, ((perms[index],) + common for index in asking),
+                            "LoopModelAutoSelect (tier 0 inputs)", return_as="list",
+                            count=len(asking))
+    groups = [(asking[first], [asking[at] for at in indices])
+              for first, indices in expand.searches(keys)]
+    # Tier 0 of each search in parallel, then every fork's candidates built and emitted
+    # together (_auto_select_waves), rather than each fork's one by one.
+    planned = ParallelMap2(_auto_select_plan,
+                           ((perms[first],) + common for first, _indices in groups),
+                           "LoopModelAutoSelect", return_as="list", count=len(groups))
+    firsts = {first: at for at, (first, _indices) in enumerate(groups)}
+    sharers = [(index, planned[firsts[first]][3]) for first, indices in groups
+               for index in indices if index != first]
+    nothingToBuild = [(index, plan) for index, plan in sharers
+                      if not isinstance(plan, expand.ForkPlan)]
+    sharing = [(index, plan) for index, plan in sharers if isinstance(plan, expand.ForkPlan)]
+    if sharers:
+        print1("LoopModelAutoSelect: %d search(es) for %d fork(s); the others agree with a "
+               "searched fork on what tier 0 reads (expand.tier0Inputs) and judge its "
+               "ranking" % (len(groups), len(groups) + len(sharers)))
+    if sharing:
+        planned += ParallelMap2(_auto_select_share,
+                                ((perms[index], plan) + common for index, plan in sharing),
+                                "LoopModelAutoSelect (shared)", return_as="list",
+                                count=len(sharing))
+    _auto_select_waves([(plan.pristine, plan.acceptance())
+                        for _perm, _pristine, _n, plan in planned
+                        if isinstance(plan, expand.ForkPlan)],
+                       *common[2:6])
+    indices = [first for first, _indices in groups] + [index for index, _plan in sharing]
+    expanded = [[perm] for perm in perms]
+    for index, (perm, pristine, n, plan) in zip(indices, planned):
+        stated = (_auto_select_stated(perm, pristine, n, *plan.finish())
+                  if isinstance(plan, expand.ForkPlan) else plan)
+        expanded[index] = [dict(perm, **chosen) for chosen in stated]
+    # A search with nothing to build (no UseLoopModel, or nothing free) states the same for
+    # every fork that shares it.
+    for index, stated in nothingToBuild:
+        expanded[index] = [dict(perms[index], **chosen) for chosen in stated]
+    return [perm for perms_ in expanded for perm in perms_]
+
+
 def _candidateSolutionStages(problemType, constantParams, permutations, assembler, debugConfig,
-                             isaInfoMap, customNames=(), internalSupportParams=None, failOnMismatch=False):
+                             isaInfoMap, customNames=(), internalSupportParams=None, failOnMismatch=False,
+                             problemSizes=None):
     """Yield one derivation stage for the step's fork permutations and custom kernel names.
 
     Return the valid fork solutions in input order, keeping the first of each
@@ -366,7 +559,8 @@ def _candidateSolutionStages(problemType, constantParams, permutations, assemble
                                                   failOnMismatch, assembler, debugConfig, isaInfoMap)
         return deriveFork(candidate)
 
-    forks = list(permutations)
+    forks = _auto_select_forks(problemType, constantParams, list(permutations), assembler,
+                               debugConfig, isaInfoMap, problemSizes)
     category = None
     if forks and customNames:
         category = "python_solution_generation"

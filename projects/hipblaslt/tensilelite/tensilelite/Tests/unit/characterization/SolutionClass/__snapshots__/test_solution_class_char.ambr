@@ -198,6 +198,7 @@
       'LocalWriteUseSgprB',
       'LocalWriteUseSgprMetadata',
       'LoopIters',
+      'LoopModelAutoSelect',
       'LoopOrder',
       'LoopUnroll',
       'MFMA_BF16_1K',

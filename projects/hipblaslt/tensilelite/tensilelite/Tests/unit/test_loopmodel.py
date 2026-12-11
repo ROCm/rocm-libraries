@@ -4030,3 +4030,145 @@ def test_shape_policy_does_not_hide_legacy_decoder_helpers_in_new_modules():
         "def _schedule_refill_run",
     ):
         assert legacy not in source
+
+
+class _ScaleType:
+    def numBytes(self):
+        return 1
+
+
+def _tile_span_mx_kernel():
+    # MI K 128 / MXBlock 32 = 4-element scale tiles.  MIWaveTile 4 / VectorWidthMXSA 2 = 2
+    # vectors, and MatrixInstM 16 == WavefrontSize / 2, so gfx1250 InMemorySwizzle pairs them.
+    return {
+        "ProblemType": {"MXBlockA": 32, "DataTypeMXSA": _ScaleType()},
+        "MatrixInstK": 128, "MatrixInstM": 16, "WavefrontSize": 32,
+        "LocalReadVectorWidthMXS": 4, "VectorWidthA": 4, "VectorWidthMXSA": 2,
+        "MIWaveTile": [4, 4], "ISA": (12, 5, 0), "MXScaleFormat": "InMemorySwizzle",
+    }
+
+
+def test_loop_model_target_pairs_the_scale_tiles_from_the_state_alone():
+    # What the LoopModel parameter search builds theta from: the Solution state, the ISA's asmCaps
+    # and the TileSpan gate of the LocalRead component a matrix-instruction kernel always has.
+    from tensilelite.Components.LocalRead import LocalReadMFMA
+    from tensilelite.Components.LoopModel.Theta import loopModelTarget
+
+    caps = {"HasWMMA_V3": True}
+    kernel = _tile_span_mx_kernel()
+    spans = {"MXSA": LocalReadMFMA.getMxsTileSpanInfo(kernel, "MXSA", 0, caps)}
+    assert loopModelTarget(kernel, caps, spans) == {
+        "ReadVectorElems": {"MXSA": 2},
+        "ReadInstances": {"MXSA": 2},
+        "ReadAgentGroup": {"MXSA": 2},
+    }
+    unpaired = loopModelTarget(kernel, caps, {})
+    assert unpaired["ReadInstances"] == {"MXSA": 1}
+    assert unpaired["ReadAgentGroup"] == {"MXSA": 0}
+
+
+def _local_read_prefetch_state(numBytes=2, **overrides):
+    dataType = SimpleNamespace(numBytes=lambda: numBytes, is8bitFloat=lambda: False)
+    state = {
+        "EnableMatrixInstruction": True, "PrefetchLocalRead": 1, "ClusterLocalRead": 1,
+        "LoopIters": 4, "MatrixInstK": 16, "UseF32XEmulation": False,
+        "ProblemType": {"Sparse": 0, "DataType": dataType,
+                        "DataTypeA": dataType, "DataTypeB": dataType,
+                        "MacDataTypeA": dataType, "MacDataTypeB": dataType},
+        "LocalReadVectorWidthA": 8, "MIInputPerThreadA": 8,
+        "LocalReadVectorWidthB": 8, "MIInputPerThreadB": 8,
+    }
+    state.update(overrides)
+    return state
+
+
+def test_local_read_prefetch_rejections_are_callable_without_a_solution():
+    from tensilelite.SolutionStructs.Validators.LocalReadPrefetch import (
+        localReadPrefetchRejections)
+
+    assert list(localReadPrefetchRejections(_local_read_prefetch_state(), False)) == []
+    assert list(localReadPrefetchRejections(
+        _local_read_prefetch_state(PrefetchLocalRead=0, LocalReadVectorWidthA=4), False)) == []
+
+    (reason, stop), = localReadPrefetchRejections(
+        _local_read_prefetch_state(numBytes=1, PrefetchLocalRead=2, ClusterLocalRead=0), False)
+    assert stop and "does not support LoopIters>=4" in reason
+
+    # A too narrow stops before B is judged; under WMMA V3 the width rule does not apply.
+    (reason, stop), = localReadPrefetchRejections(
+        _local_read_prefetch_state(LocalReadVectorWidthA=4, LocalReadVectorWidthB=4), False)
+    assert stop and reason.startswith("LocalReadVectorWidthA 4 is less than MIInputA")
+    assert list(localReadPrefetchRejections(
+        _local_read_prefetch_state(LocalReadVectorWidthA=4), True)) == []
+
+    # The LoopIters rules carry on to B.
+    reasons = [stop for _reason, stop in localReadPrefetchRejections(
+        _local_read_prefetch_state(LoopIters=3, LocalReadVectorWidthA=16,
+                                   LocalReadVectorWidthB=16), False)]
+    assert reasons == [False, False]
+
+
+def _split_state(**overrides):
+    state = {"MIWaveTile": [4, 4], "VectorWidthA": 1, "VectorWidthB": 1,
+             "MatrixInstruction": [16, 16, 128, 1, 1, 4, 4, 1, 1], "MIWaveGroup": [1, 1],
+             "DepthU": 256, "MatrixInstK": 128, "LDSSegmentInterleave": 0, "TDMFuse": 0,
+             "ProblemType": {"Sparse": 0, "MXBlockA": 0, "MXBlockB": 0}}
+    state.update(overrides)
+    return state
+
+
+def test_tdm_split_rules_are_callable_without_a_solution():
+    from tensilelite.SolutionStructs.Validators import TDMSplit as rules
+
+    assert rules.tdmSplitRejection(_split_state()) is None
+    assert rules.tdmSplitRejection(_split_state(TDMSplitA=1, TDMSplitB=2)) is None
+
+    odd = rules.waveTileSplitRejection(_split_state(TDMSplitA=1, MIWaveTile=[3, 4]))
+    assert odd.startswith("UseLoopModel requires TDMSplit must factorize MIWaveTileA exactly")
+
+    slab = rules.duSplitQuantumRejection(_split_state(TDMSplitB=2, DepthU=128))
+    assert slab.startswith("TDMSplitB=2 (DU split by 2) leaves 64 unroll elements")
+    assert rules.segmentInterleaveSplitRejection(
+        _split_state(TDMSplitA=2, LDSSegmentInterleave=1)).startswith(
+            "LDSSegmentInterleave=1 with a DU split (TDMSplitA=2/TDMSplitB=0)")
+
+    # The combined ask answers with Solution's first rejection.
+    both = _split_state(TDMSplitA=1, MIWaveTile=[3, 4], TDMSplitB=2, DepthU=128)
+    assert rules.tdmSplitRejection(both) == rules.waveTileSplitRejection(both)
+
+
+def _tdm_split_state(**overrides):
+    state = {
+        "ProblemType": {"Sparse": 0, "MXBlockA": 0, "MXBlockB": 0},
+        "MIWaveTile": [4, 4], "MIWaveGroup": [1, 1],
+        "MatrixInstruction": [16, 16, 128, 1, 1, 4, 4, 1, 1],
+        "LDSSegmentInterleave": 0, "DepthU": 256, "MatrixInstK": 128, "TDMFuse": 0,
+    }
+    state.update(overrides)
+    return state
+
+
+def test_tdm_split_rejections_are_callable_without_a_solution():
+    from tensilelite.SolutionStructs.Validators.TDMSplit import tdmSplitRejection
+
+    assert tdmSplitRejection(_tdm_split_state()) is None
+    assert tdmSplitRejection(_tdm_split_state(TDMSplitA=1, TDMSplitB=2)) is None
+    assert tdmSplitRejection(_tdm_split_state(TDMSplitA=1, MIWaveTile=[3, 4])) == (
+        "UseLoopModel requires TDMSplit must factorize MIWaveTileA exactly: "
+        "extent 3 is not divisible by split 2")
+    assert tdmSplitRejection(_tdm_split_state(TDMSplitB=2, DepthU=128)).startswith(
+        "TDMSplitB=2 (DU split by 2) leaves 64 unroll elements per storage region")
+    assert tdmSplitRejection(_tdm_split_state(TDMSplitB=2, LDSSegmentInterleave=1)).startswith(
+        "LDSSegmentInterleave=1 with a DU split (TDMSplitA=0/TDMSplitB=2)")
+
+
+def test_a_fused_group_may_pair_a_split_member_with_an_unsplit_one(monkeypatch):
+    from tensilelite.SolutionStructs.Validators import TDMSplit as validator
+
+    monkeypatch.setattr(validator, "tdmFusedGroups", lambda state: (("A", "B"),))
+    assert validator.fusedRegionRejection(_tdm_split_state(TDMSplitA=1)) is None
+    assert validator.fusedRegionRejection(_tdm_split_state(TDMSplitA=1, TDMSplitB=2)) is None
+    monkeypatch.setattr(validator.TDMSplit, "split_of",
+                        lambda state, tc: ({"A": 2, "B": 4}[tc], None))
+    assert "DIFFERENT REGION COUNTS (A=2, B=4)" in validator.fusedRegionRejection(
+        _tdm_split_state(TDMFuse=1))

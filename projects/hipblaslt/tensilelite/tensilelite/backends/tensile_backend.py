@@ -83,7 +83,8 @@ class TensileBackend(OptimizationBackend):
                                     if forkParametersEnabled else [])
             return (yield from _candidateSolutionStages(
                 problemType, benchmarkStep.constantParams, permutations, assembler, debugConfig, isaInfoMap,
-                benchmarkStep.customKernels, benchmarkStep.internalSupportParams, not benchmarkStep.customKernelWildcard))
+                benchmarkStep.customKernels, benchmarkStep.internalSupportParams, not benchmarkStep.customKernelWildcard,
+                getattr(benchmarkStep, "problemSizes", None)))
 
         return solutions(), isCached
 
