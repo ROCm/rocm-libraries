@@ -3307,7 +3307,7 @@ rocblaslt_status rocblaslt_matmul_is_algo_supported(rocblaslt_handle        hand
     auto alphaTypeStatus = validateDeviceScalarAlphaType(matmul_descr);
     if(alphaTypeStatus != rocblaslt_status_continue)
         return alphaTypeStatus;
-    auto scaleTypeStatus = validateComplexScaleType(matmul_descr, matA->type);
+    auto scaleTypeStatus = validateMatmulScaleType(matmul_descr, matA->type);
     if(scaleTypeStatus != rocblaslt_status_continue)
         return scaleTypeStatus;
 
@@ -3395,7 +3395,8 @@ rocblaslt_status
                                                            requestedAlgoCount,
                                                            heuristicResultsArray,
                                                            returnAlgoCount);
-    auto scaleTypeStatus = validateComplexScaleType(matmul_desc, matA->type);
+    auto scaleTypeStatus
+        = validateMatmulScaleType(matmul_desc, matA->type, /*check_real_host_scale=*/true);
     if(scaleTypeStatus != rocblaslt_status_continue)
         return scaleTypeStatus;
     /* Clamp the workspace limit for native kernel paths (which use 32-bit byte
@@ -4102,7 +4103,7 @@ extern "C" int rocblaslt_matmul_is_tuned(rocblaslt_handle        handle,
     }
 
     if(validateDeviceScalarAlphaType(matmul_descr) != rocblaslt_status_continue
-       || validateComplexScaleType(matmul_descr, matA->type) != rocblaslt_status_continue)
+       || validateMatmulScaleType(matmul_descr, matA->type) != rocblaslt_status_continue)
         return -1;
 
     hipDataType            a_type              = matA->type;

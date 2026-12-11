@@ -1654,6 +1654,22 @@ try
     auto               layoutB = (rocblaslt_matrix_layout)matB;
     auto               layoutC = (rocblaslt_matrix_layout)matC;
     auto               layoutD = (rocblaslt_matrix_layout)matD;
+    // Validate the declared scale before the argument checks or logger read host scalars.
+    if(handle && desc && layoutA && layoutB && layoutC && layoutD
+       && layoutA->batch_mode != HIPBLASLT_BATCH_MODE_GROUPED
+       && layoutB->batch_mode != HIPBLASLT_BATCH_MODE_GROUPED
+       && layoutC->batch_mode != HIPBLASLT_BATCH_MODE_GROUPED
+       && layoutD->batch_mode != HIPBLASLT_BATCH_MODE_GROUPED)
+    {
+        const auto status
+            = validateMatmulScaleType(desc, layoutA->type, /*check_real_host_scale=*/true);
+        if(status != rocblaslt_status_continue)
+        {
+            rocblaslt::Debug::Instance().markerStop();
+            return RocBlasLtStatusToHIPStatus(status);
+        }
+    }
+
     ColumnMajorProblem columnMajor;
     bool               rewritten = false;
     if(matmul_arguments_present(handle,

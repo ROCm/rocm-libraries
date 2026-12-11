@@ -1258,8 +1258,21 @@ hipblasStatus_t hipblasLtMatrixLayoutGetAttribute(hipblasLtMatrixLayout_t       
  *  computeType  Enumerant that specifies the data precision for the matrix
  * multiply descriptor this function creates. See hipblasComputeType_t.
  *  @param[in]
- *  scaleType  Enumerant that specifies the data precision for the matrix
- * transform descriptor this function creates. See hipDataType.
+ *  scaleType  Data type of the alpha and beta scalars. See hipDataType.
+ *
+ *  For real matrices with host scalars and non-grouped layouts, use
+ *  ``HIP_R_32F`` with ``HIPBLAS_COMPUTE_32F``, ``HIPBLAS_COMPUTE_32F_FAST_TF32``,
+ *  or ``HIPBLAS_COMPUTE_32F_EMULATED_FIXEDPOINT``, and ``HIP_R_64F`` with
+ *  ``HIPBLAS_COMPUTE_64F`` or ``HIPBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT``.
+ *  For these compute types, pairing a different real scale type returns
+ *  ``HIPBLAS_STATUS_INVALID_VALUE`` from \ref hipblasLtMatmulAlgoGetHeuristic
+ *  and \ref hipblasLtMatmul. For INT8 inputs, this check does not reject
+ *  ``HIP_R_32I`` with ``HIPBLAS_COMPUTE_32F`` and does not check the scale for
+ *  fast TF32 or emulated FP32. Both functions also return
+ *  ``HIPBLAS_STATUS_INVALID_VALUE`` for a scale type of
+ *  ``HIP_R_64F`` with ``HIPBLAS_COMPUTE_16F`` or ``HIPBLAS_COMPUTE_32I``, and
+ *  for ``HIP_R_32I`` with ``HIPBLAS_COMPUTE_16F`` or ``HIP_R_16F`` with
+ *  ``HIPBLAS_COMPUTE_32I``.
  *
  *  \retval HIPBLAS_STATUS_SUCCESS If the descriptor was created successfully.
  *  \retval HIPBLAS_STATUS_ALLOC_FAILED If the memory could not be allocated.

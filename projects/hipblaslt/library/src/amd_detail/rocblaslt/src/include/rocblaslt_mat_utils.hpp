@@ -184,18 +184,59 @@ inline rocblaslt_status validateDeviceScalarAlphaType(const rocblaslt_matmul_des
     return rocblaslt_status_continue;
 }
 
-// Complex GEMMs read alpha and beta as complex scalars of the matrix precision, so the
-// descriptor must declare that scale type.
-inline rocblaslt_status validateComplexScaleType(const rocblaslt_matmul_desc descriptor,
-                                                 hipDataType                 a_type)
+inline rocblaslt_status validateMatmulScaleType(const rocblaslt_matmul_desc descriptor,
+                                                hipDataType                 a_type,
+                                                bool check_real_host_scale = false)
 {
-    if((a_type == HIP_C_32F || a_type == HIP_C_64F) && descriptor->scale_type != a_type)
+    const auto scale_type = descriptor->scale_type;
+    if(a_type == HIP_C_32F || a_type == HIP_C_64F)
     {
-        log_error(
-            __func__, "complex matrices require a complex scale type", descriptor->scale_type);
+        if(scale_type == a_type)
+            return rocblaslt_status_continue;
+        log_error(__func__, "complex matrices require a complex scale type", scale_type);
         return rocblaslt_status_invalid_value;
     }
-    return rocblaslt_status_continue;
+
+    // Only the native entry points for ordinary matrix layouts pass the user's scalar
+    // descriptor here. Internal queries and the grouped-layout API can synthesize one.
+    if(!check_real_host_scale || descriptor->pointermode != rocblaslt_pointer_mode_host
+       || (scale_type != HIP_R_16F && scale_type != HIP_R_32F && scale_type != HIP_R_64F
+           && scale_type != HIP_R_32I))
+        return rocblaslt_status_continue;
+
+    switch(descriptor->compute_type_original)
+    {
+    case rocblaslt_compute_f16:
+        // Existing FP16 fallback clients declare FP32 but supply half scalars.
+        if(scale_type == HIP_R_16F || scale_type == HIP_R_32F)
+            return rocblaslt_status_continue;
+        break;
+    case rocblaslt_compute_f32:
+        // Existing INT8 solutions can consume INT32 scalars with FP32 compute.
+        if(scale_type == HIP_R_32F || (a_type == HIP_R_8I && scale_type == HIP_R_32I))
+            return rocblaslt_status_continue;
+        break;
+    case rocblaslt_compute_f32_fast_xf32:
+    case rocblaslt_compute_f32_emulated_fixedpoint:
+        if(scale_type == HIP_R_32F || a_type == HIP_R_8I)
+            return rocblaslt_status_continue;
+        break;
+    case rocblaslt_compute_f64:
+    case rocblaslt_compute_f64_emulated_fixedpoint:
+        if(scale_type == HIP_R_64F)
+            return rocblaslt_status_continue;
+        break;
+    case rocblaslt_compute_i32:
+        // cuBLASLt supports FP32 scalars with INT8 output. Do not reject this pair.
+        if(scale_type == HIP_R_32I || scale_type == HIP_R_32F)
+            return rocblaslt_status_continue;
+        break;
+    default:
+        return rocblaslt_status_continue;
+    }
+
+    log_error(__func__, "unsupported compute and scale type pair", scale_type);
+    return rocblaslt_status_invalid_value;
 }
 
 inline bool isFp6Datatype(hipDataType datatype)
@@ -1002,7 +1043,7 @@ inline rocblaslt_status rocblaslt_matmul_valid_args(const rocblaslt_matmul_desc 
     if(alphaTypeStatus != rocblaslt_status_continue)
         return alphaTypeStatus;
 
-    auto scaleTypeStatus = validateComplexScaleType(matmul_descr, matA->type);
+    auto scaleTypeStatus = validateMatmulScaleType(matmul_descr, matA->type);
     if(scaleTypeStatus != rocblaslt_status_continue)
         return scaleTypeStatus;
 
