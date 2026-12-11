@@ -132,10 +132,8 @@ class InstalledTensileLiteTest(unittest.TestCase):
             self.assertEqual(
                 python_command[:4], [sys.executable, "-m", "tensilelite", "run"]
             )
-            self.assertEqual(
-                python_command[python_command.index("--prebuilt-client") + 1],
-                str(client),
-            )
+            self.assertNotIn("--prebuilt-client", python_command)
+            self.assertEqual(env["ROCM_PATH"], str(prefix))
             self.assertEqual(env["PYTHONPATH"].split(os.pathsep)[0], str(package_root))
 
 
