@@ -310,18 +310,17 @@ namespace TensileLite
             break;
             default:
             {
-                if(m_bufferLength >= 16) // For complex
+                if(m_type == rocisa::DataType::ComplexFloat
+                   && m_bufferLength >= sizeof(std::complex<float>))
                 {
-                    if(m_type == rocisa::DataType::ComplexFloat)
-                    {
-                        std::complex<float>* c_buffer = (std::complex<float>*)m_buffer;
-                        os << *c_buffer;
-                    }
-                    else if(m_type == rocisa::DataType::ComplexDouble)
-                    {
-                        std::complex<double>* z_buffer = (std::complex<double>*)m_buffer;
-                        os << *z_buffer;
-                    }
+                    os << *(std::complex<float>*)m_buffer;
+                    return;
+                }
+                if(m_type == rocisa::DataType::ComplexDouble
+                   && m_bufferLength >= sizeof(std::complex<double>))
+                {
+                    os << *(std::complex<double>*)m_buffer;
+                    return;
                 }
                 throw std::runtime_error("Unsupported ConstantVariant append type.");
             }
@@ -5774,7 +5773,15 @@ namespace TensileLite
         }
         else if(auto groupedProblem = dynamic_cast<ContractionProblemGroupedGemm const*>(&problem))
         {
-            if(gemmProblem->getParams().gsu() != 0)
+            // Tuning parameters are carried by each gemm of the group.
+            bool customGsu = false;
+            bool customWgm = false;
+            for(auto const& gemm : groupedProblem->gemms)
+            {
+                customGsu = customGsu || gemm.getParams().gsu() != 0;
+                customWgm = customWgm || gemm.getParams().wgm() != 0;
+            }
+            if(customGsu)
             {
                 if(debug)
                 {
@@ -5783,7 +5790,7 @@ namespace TensileLite
                 }
                 pass = false;
             }
-            if(!internalArgsSupport.wgm && gemmProblem->getParams().wgm() != 0)
+            if(!internalArgsSupport.wgm && customWgm)
             {
                 if(debug)
                 {
