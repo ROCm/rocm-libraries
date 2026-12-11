@@ -1,15 +1,12 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-#include <miopen/pooling/solvers.hpp>
-
-#include <algorithm>
+#include "launch2d.hpp"
 
 #include <miopen/pooling/invoke_params.hpp>
 #include <miopen/datatype.hpp>
 #include <miopen/pooling.hpp>
 #include <miopen/kernel_build_params.hpp>
-#include <miopen/hipoc_kernel.hpp>
 #include <miopen/mlo_internal.hpp>
 #include <miopen/target_properties.hpp>
 #include <miopen/solver/implicitgemm_util.hpp>
@@ -21,41 +18,6 @@ namespace solver {
 namespace pooling {
 
 namespace {
-
-struct kernel_params
-{
-    int kernel_size_h;
-    int kernel_size_w;
-    int kernel_stride_h;
-    int kernel_stride_w;
-    int out_pix_tile0;
-    int out_pix_tile1;
-    std::size_t batch_sz;
-    std::size_t n_inputs;
-    std::size_t in_height;
-    std::size_t in_width;
-    std::size_t grp_tile0;
-    std::size_t grp_tile1;
-
-    kernel_params(const miopen::pooling::ProblemDescription& problem,
-                  const PerformanceConfigPooling2dBackward& config)
-    {
-        const auto& pd = problem.GetPooling();
-
-        kernel_size_w   = pd.lens[1];
-        kernel_size_h   = pd.lens[0];
-        kernel_stride_w = pd.strides[1];
-        kernel_stride_h = pd.strides[0];
-
-        std::tie(batch_sz, n_inputs, in_height, in_width) =
-            miopen::tien<4>(problem.GetXDesc().GetLengths(), 1);
-
-        out_pix_tile0 = config.out_pix_tile0;
-        out_pix_tile1 = config.out_pix_tile1;
-        grp_tile0     = config.local_size0;
-        grp_tile1     = config.local_size1;
-    }
-};
 
 std::size_t sizeof_kernel_FLOAT(const miopen::pooling::ProblemDescription& problem)
 {
@@ -79,17 +41,15 @@ inline std::size_t RoundUpToMultiple(std::size_t v, std::size_t m)
 std::size_t sizeof_local_memory(const miopen::pooling::ProblemDescription& problem,
                                 const PerformanceConfigPooling2dBackward& config)
 {
-    const kernel_params kp(problem, config);
-
-    // aliases to ease programming
-    const auto& MLO_POOLING_KERNEL_SZ0      = kp.kernel_size_w;
-    const auto& MLO_POOLING_KERNEL_SZ1      = kp.kernel_size_h;
-    const auto& MLO_POOLBWD_N_HORIZ_OUT_PIX = kp.out_pix_tile0;
-    const auto& MLO_POOLBWD_N_VERT_OUT_PIX  = kp.out_pix_tile1;
-    const auto& MLO_POOLING_STRIDE0         = kp.kernel_stride_w;
-    const auto& MLO_POOLING_STRIDE1         = kp.kernel_stride_h;
-    const auto& MLO_POOLBWD_GROUP_SZ0       = kp.grp_tile0;
-    const auto& MLO_POOLBWD_GROUP_SZ1       = kp.grp_tile1;
+    const auto& pd                        = problem.GetPooling();
+    const auto MLO_POOLING_KERNEL_SZ0      = pd.lens[1];
+    const auto MLO_POOLING_KERNEL_SZ1      = pd.lens[0];
+    const auto MLO_POOLBWD_N_HORIZ_OUT_PIX = config.out_pix_tile0;
+    const auto MLO_POOLBWD_N_VERT_OUT_PIX  = config.out_pix_tile1;
+    const auto MLO_POOLING_STRIDE0         = pd.strides[1];
+    const auto MLO_POOLING_STRIDE1         = pd.strides[0];
+    const auto MLO_POOLBWD_GROUP_SZ0       = config.local_size0;
+    const auto MLO_POOLBWD_GROUP_SZ1       = config.local_size1;
 
     const auto MLO_POOLBWD_LCL_DATA_WIDTH =
         (static_cast<std::size_t>(MLO_POOLBWD_GROUP_SZ0) * MLO_POOLBWD_N_HORIZ_OUT_PIX +
@@ -126,12 +86,12 @@ std::size_t sizeof_local_memory(const miopen::pooling::ProblemDescription& probl
 
 } // namespace
 
-bool PoolingBackward2d::IsApplicable(const ExecutionContext&,
+bool PoolingBackward2d::IsApplicable(const ExecutionContext& context,
                                      const miopen::pooling::ProblemDescription& problem) const
 {
     static const auto strict = TensorDescriptor::LayoutValidationMode::StrictDecreasingStrides;
 
-    return problem.GetDirection() == miopen::pooling::Direction::Backward &&
+    return IsPooling2dProblem<OperationType::Backward>(problem) &&
            problem.GetXDesc().GetType() == problem.GetYDesc().GetType() &&
            (problem.GetXDesc().GetType() == miopenFloat ||
             problem.GetXDesc().GetType() == miopenHalf ||
@@ -139,27 +99,22 @@ bool PoolingBackward2d::IsApplicable(const ExecutionContext&,
            (problem.GetPooling().GetMode() == miopenPoolingMax ||
             problem.GetPooling().GetMode() == miopenPoolingAverage ||
             problem.GetPooling().GetMode() == miopenPoolingAverageInclusive) &&
-           problem.GetXDesc().GetNumDims() == 4 &&
            problem.GetXDesc().IsPossibleLayout4D5D("NCHW", strict) &&
-           problem.GetYDesc().IsPossibleLayout4D5D("NCHW", strict);
+           problem.GetYDesc().IsPossibleLayout4D5D("NCHW", strict) &&
+           FindPooling2dConfig<PerformanceConfigPooling2dBackward>(context, problem).has_value();
 }
 
 ConvSolution PoolingBackward2d::GetSolution(const ExecutionContext& context,
                                             const miopen::pooling::ProblemDescription& problem,
                                             const PerformanceConfigPooling2dBackward& config) const
 {
-    // check local memory requirement
-    if(sizeof_local_memory(problem, config) > TargetProperties::GetMaxLocalMemorySize())
-    {
-        MIOPEN_THROW(
-            "The local memory requirement in PoolingBackward2d solver exceeds the device limit.");
-    }
+    const auto launch = GetPooling2dLaunch(context, problem, config);
+    if(!launch)
+        return ConvSolution{miopenStatusNotImplemented};
 
     auto result = ConvSolution{miopenStatusSuccess};
 
-    const kernel_params kp(problem, config);
-    const int tile_w = kp.grp_tile0 * kp.out_pix_tile0;
-    const int tile_h = kp.grp_tile1 * kp.out_pix_tile1;
+    const auto& pd = problem.GetPooling();
 
     {
         auto kernel = KernelInfo{};
@@ -182,26 +137,17 @@ ConvSolution PoolingBackward2d::GetSolution(const ExecutionContext& context,
                                               ? MLO_POOLING_OP_AVE
                                               : MLO_POOLING_OP_AVE_INCLUSIVE);
 
-        const int g_wk_width  = (kp.in_width + tile_w - 1) / tile_w;
-        const int g_wk_height = (kp.in_height + tile_h - 1) / tile_h;
-
-        // The Y workgroups are the vertical tiles, the Z workgroups are batch * channel. gfx12 has
-        // 16-bit Y/Z workgroup IDs: when the original grid does not fit, use the linear variant.
-        const std::size_t n_channel_batch = static_cast<std::size_t>(kp.n_inputs) * kp.batch_sz;
-        const bool linear_grid            = std::max<std::size_t>(g_wk_height, n_channel_batch) >
-                                 GetMaxWorkgroupsYZ(context.GetStream().GetDeviceName());
-
         auto build_params =
             KernelBuildParameters{
                 {"MLO_POOLING_OP_ID", pooling_method},
-                {"MLO_POOLING_KERNEL_SZ1", kp.kernel_size_h},
-                {"MLO_POOLING_STRIDE1", kp.kernel_stride_h},
-                {"MLO_POOLING_KERNEL_SZ0", kp.kernel_size_w},
-                {"MLO_POOLING_STRIDE0", kp.kernel_stride_w},
-                {"MLO_POOLBWD_N_HORIZ_OUT_PIX", kp.out_pix_tile0},
-                {"MLO_POOLBWD_N_VERT_OUT_PIX", kp.out_pix_tile1},
-                {"MLO_POOLBWD_GROUP_SZ0", kp.grp_tile0},
-                {"MLO_POOLBWD_GROUP_SZ1", kp.grp_tile1},
+                {"MLO_POOLING_KERNEL_SZ1", pd.lens[0]},
+                {"MLO_POOLING_STRIDE1", pd.strides[0]},
+                {"MLO_POOLING_KERNEL_SZ0", pd.lens[1]},
+                {"MLO_POOLING_STRIDE0", pd.strides[1]},
+                {"MLO_POOLBWD_N_HORIZ_OUT_PIX", launch->pix_x},
+                {"MLO_POOLBWD_N_VERT_OUT_PIX", launch->pix_y},
+                {"MLO_POOLBWD_GROUP_SZ0", launch->local[0]},
+                {"MLO_POOLBWD_GROUP_SZ1", launch->local[1]},
                 {"MLO_POOLING_INDEX_TYPE",
                  get_pooling_index_type_name(problem.GetPooling().GetIndexType())},
                 {"USE_IMG_INDEX",
@@ -211,45 +157,22 @@ ConvSolution PoolingBackward2d::GetSolution(const ExecutionContext& context,
             }
             << GetDataTypeKBP(problem.GetXDesc().GetType(), context.GetStream().GetDeviceName());
 
-        if(linear_grid)
+        if(launch->linear_grid)
             build_params << KernelBuildParameters{{"MLO_POOLBWD_LINEAR_GRID", 1}};
 
         kernel.comp_options = build_params.GenerateFor(kbp::HIP{});
 
-        kernel.l_wk = {kp.grp_tile0, kp.grp_tile1, 1};
-        // The original grid is (tiles_x * grp_tile0, tiles_y * grp_tile1, N * C) work-items. In the
-        // linear variant all workgroups go to X, in (batch * channel, vertical tile, horizontal
-        // tile) order, and X carries tiles * N * C * grp_tile0 work-items. That reaches 2^32 for
-        // tensors of a few hundred MiB when the planes are tiny (for example N * C = 2^27 with
-        // a 32-wide tile configuration), and ValidateGlobalWorkSize() then rejects the launch
-        // with miopenStatusInternalError, where the original grid would have wrapped silently.
-        // Otherwise nothing differs from the original launch.
-        if(linear_grid)
-        {
-            kernel.g_wk = {static_cast<std::size_t>(g_wk_width) * g_wk_height * n_channel_batch *
-                               kp.grp_tile0,
-                           kp.grp_tile1,
-                           1};
-        }
-        else
-        {
-            kernel.g_wk = {static_cast<std::size_t>(g_wk_width) * kp.grp_tile0,
-                           static_cast<std::size_t>(g_wk_height) * kp.grp_tile1,
-                           n_channel_batch};
-        }
+        kernel.l_wk.assign(launch->local.begin(), launch->local.end());
+        kernel.g_wk.assign(launch->global.begin(), launch->global.end());
 
-        result.construction_params.push_back(kernel);
+        result.construction_params.push_back(std::move(kernel));
     }
 
-    result.invoker_factory = [tile_w, tile_h](const std::vector<Kernel>& kernels) {
+    result.invoker_factory = [n_x_tiles = launch->tiles_x, n_y_tiles = launch->tiles_y](
+                                 const std::vector<Kernel>& kernels) {
         return [=](const Handle& handle_, const AnyInvokeParams& raw_params) {
             decltype(auto) kernel = handle_.Run(kernels.front());
             decltype(auto) params = raw_params.CastTo<miopen::pooling::BwdInvokeParams>();
-
-            const int n_x_tiles =
-                (static_cast<int>(params.dxDesc.GetLengths()[3]) + tile_w - 1) / tile_w;
-            const int n_y_tiles =
-                (static_cast<int>(params.dxDesc.GetLengths()[2]) + tile_h - 1) / tile_h;
 
             if(params.pooling.GetMode() == miopenPoolingMax)
             {
@@ -309,6 +232,9 @@ bool PerformanceConfigPooling2dBackward::IsValidValue(
         return false;
     if(!IsTwoPower<min_local_size1, max_local_size1>(local_size1))
         return false;
+    const auto& pd = problem.GetPooling();
+    if(pd.lens.size() != 2 || pd.strides.size() != 2 || pd.strides[0] <= 0 || pd.strides[1] <= 0)
+        return false;
     // this constraint is enforced to avoid exceedance of local memory limit
     if(sizeof_local_memory(problem, *this) > TargetProperties::GetMaxLocalMemorySize())
         return false;
@@ -333,11 +259,19 @@ bool PoolingBackward2d::IsValidPerformanceConfig(
 }
 
 PerformanceConfigPooling2dBackward PoolingBackward2d::GetDefaultPerformanceConfig(
-    const ExecutionContext&, const miopen::pooling::ProblemDescription& problem) const
+    const ExecutionContext& context, const miopen::pooling::ProblemDescription& problem) const
 {
-    PerformanceConfigPooling2dBackward config;
-    config.HeuristicInit(problem);
-    return config;
+    if(const auto config = FindPooling2dConfig<PerformanceConfigPooling2dBackward>(context, problem))
+        return *config;
+    MIOPEN_THROW(miopenStatusNotImplemented, "No legal PoolingBackward2d launch configuration");
+}
+
+PerformanceConfigPooling2dBackward
+PoolingBackward2d::Search(const ExecutionContext& context,
+                          const miopen::pooling::ProblemDescription& problem,
+                          const AnyInvokeParams& invoke_context) const
+{
+    return GenericSearch(*this, context, problem, invoke_context);
 }
 
 } // namespace pooling

@@ -303,6 +303,14 @@ PerformanceConfigPoolingNdBackward PoolingBackwardNd::GetDefaultPerformanceConfi
     return config;
 }
 
+PerformanceConfigPoolingNdBackward
+PoolingBackwardNd::Search(const ExecutionContext& context,
+                          const miopen::pooling::ProblemDescription& problem,
+                          const AnyInvokeParams& invoke_context) const
+{
+    return GenericSearch(*this, context, problem, invoke_context);
+}
+
 } // namespace pooling
 
 } // namespace solver

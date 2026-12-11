@@ -77,7 +77,7 @@ bool PerformanceConfigPoolingNd<OpType>::operator==(
 
 // explict template instantiation
 template struct PerformanceConfigPoolingNd<OperationType::Forward>;
-template struct PerformanceConfigPoolingNd<OperationType::Backward>;
+template struct MIOPEN_INTERNALS_EXPORT PerformanceConfigPoolingNd<OperationType::Backward>;
 
 } // namespace pooling
 

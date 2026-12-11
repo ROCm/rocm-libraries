@@ -880,6 +880,8 @@ struct TransposingSolverGetSolution<Derived, Base, Problem, InvokeParams, Inner,
 
         auto transposed_problem = Derived::Transpose(problem);
         ConvSolution sln        = Inner{}.GetSolution(ctx, transposed_problem, config);
+        if(!sln.Succeeded())
+            return ConvSolution{std::move(sln)};
         return static_cast<const Derived*>(this)->WrapSolutionWithTranspose(
             ctx, problem, transposed_problem, std::move(sln));
     }
