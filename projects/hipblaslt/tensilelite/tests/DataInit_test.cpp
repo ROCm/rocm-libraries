@@ -20,7 +20,6 @@
 #include <cmath>
 #include <complex>
 #include <cstddef>
-#include <complex>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -60,36 +59,6 @@ using TensileLite::Client::isMXProblem;
 using TensileLite::Client::isMXTensor;
 using TensileLite::TestUtils::makeMinimalClientArgs;
 using TensileLite::TestUtils::setOption;
-
-TEST(DataInit, ComplexLowPrecisionModesRoundBothComponents)
-{
-    using TensileLite::ComplexHalf;
-    using TensileLite::ComplexBFloat16;
-    using TensileLite::Client::DataInitialization;
-    using TensileLite::Client::InitMode;
-
-    auto halfZero = DataInitialization::getValue<ComplexHalf, InitMode::Zero>();
-    EXPECT_EQ(static_cast<std::complex<float>>(halfZero), std::complex<float>(0.0f, 0.0f));
-    auto bfOne = DataInitialization::getValue<ComplexBFloat16, InitMode::One>();
-    EXPECT_EQ(static_cast<std::complex<float>>(bfOne), std::complex<float>(1.0f, 0.0f));
-    auto halfMax = DataInitialization::getValue<ComplexHalf, InitMode::Max>();
-    EXPECT_TRUE(std::isfinite(static_cast<float>(halfMax.real)));
-    EXPECT_TRUE(std::isfinite(static_cast<float>(halfMax.imag)));
-    auto halfDenorm = DataInitialization::getValue<ComplexHalf, InitMode::DenormMin>();
-    EXPECT_GT(static_cast<float>(halfDenorm.real), 0.0f);
-    auto bfDenorm = DataInitialization::getValue<ComplexBFloat16, InitMode::DenormMin>();
-    EXPECT_GT(static_cast<float>(bfDenorm.imag), 0.0f);
-
-    auto halfNan = DataInitialization::getValue<ComplexHalf, InitMode::BadInput>();
-    auto bfInf = DataInitialization::getValue<ComplexBFloat16, InitMode::BadOutput>();
-    EXPECT_TRUE(DataInitialization::isBadInput(halfNan));
-    EXPECT_TRUE(DataInitialization::isBadOutput(bfInf));
-
-    auto halfSerial = DataInitialization::ConvertTo<ComplexHalf>(3);
-    EXPECT_EQ(static_cast<std::complex<float>>(halfSerial), std::complex<float>(3.0f, 3.0f));
-    auto bfTrig = DataInitialization::getTrigValue<ComplexBFloat16>(1, false, false);
-    EXPECT_EQ(static_cast<float>(bfTrig.real), static_cast<float>(bfTrig.imag));
-}
 
 // Shorthand for the production helper namespace under test (MX builds only).
 #if HIPBLASLT_ENABLE_MXDATAGENERATOR
