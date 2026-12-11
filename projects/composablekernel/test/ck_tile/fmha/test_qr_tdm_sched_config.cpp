@@ -387,8 +387,8 @@ TEST(QrTdmSchedKernelContract, IsSupportedArgumentValidatesHeadDimsMasksM64SpanA
     }
 
     // 2. Non-local GenericAttentionMask<true, false> (CausalMask) rejects finite lower-left
-    // windows across all forward pipelines, while shifted-right causal (left < 0, right != 0)
-    // rejects qr_tdm_sched and stays valid on qr_tdm.
+    // windows across all fmha_fwd pipelines (FmhaFwdKernel), while shifted-right causal
+    // (left < 0, right != 0) rejects qr_tdm_sched and stays valid on qr_tdm.
     {
         using Shape     = TileFmhaShape<sequence<128, 128, 32, 128, 32, 128>,
                                         sequence<4, 1, 1>,

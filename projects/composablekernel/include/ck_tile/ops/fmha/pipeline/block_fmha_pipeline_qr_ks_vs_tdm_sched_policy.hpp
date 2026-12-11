@@ -121,12 +121,12 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
     // PV WMMAs, and materialize converted P fragments upfront so v_cvt_pk_bf16/fp16_f32 frees
     // FP32 score registers before PV begins. Two-WG-per-CU M128 tiles (D128 128x128 and D192
     // 128x64 / 128x96) assign wave priorities QK=2, Softmax=0, PV=1.
+    static constexpr bool kStreamOutputRescale =
+        std::is_same_v<Geometry, FmhaTdmSchedBf16D192N128Geometry>;
     static constexpr bool kEarlyOutputRescale =
-        (kDefaultWmmaSourceKeepDepth > 0) &&
-        !std::is_same_v<Geometry, FmhaTdmSchedBf16D192N128Geometry>;
+        (kDefaultWmmaSourceKeepDepth > 0) && !kStreamOutputRescale;
     static constexpr bool kMaterializePvOperandA =
-        (kDefaultWmmaSourceKeepDepth > 0) &&
-        !std::is_same_v<Geometry, FmhaTdmSchedBf16D192N128Geometry>;
+        (kDefaultWmmaSourceKeepDepth > 0) && !kStreamOutputRescale;
     static constexpr bool kUseAsymmetricWavePriority =
         (Geometry::kHeadDimQK == 192 && Geometry::kM == 128 &&
          (Geometry::kN == 64 || Geometry::kN == 96)) ||

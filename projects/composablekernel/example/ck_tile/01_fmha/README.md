@@ -76,9 +76,10 @@ Generated `qr_tdm_sched` requires a null runtime `sink_ptr`; a finite virtual-si
 logit uses the existing `qr_tdm` fallback. This runtime pointer is independent
 of the compile-time sink-token flag. In `-m generic` builds, the non-local
 `CausalMask` specialization (`GenericAttentionMask<true, false>`) rejects finite
-lower-left attention windows (`window_size_left >= 0`) across all forward
-pipelines in `IsSupportedArgument` (returning `-1` from `fmha_fwd` rather than
-ignoring the window; shifted-right causal with `window_size_left < 0` and
+lower-left attention windows (`window_size_left >= 0`) across all `fmha_fwd`
+pipelines (`FmhaFwdKernel`) in `IsSupportedArgument` (returning `-1` from
+`fmha_fwd` rather than ignoring the window; shifted-right causal with
+`window_size_left < 0` and
 `window_size_right != 0` falls back from `qr_tdm_sched` to `qr_tdm`).
 
 The generated API tries matching scheduled traits first, ordered by ascending
@@ -191,10 +192,11 @@ topologies (`group_num_xcds` a power of two `> 1`, e.g. 8-XCC or 4-XCC),
 `Path::Grid` additionally applies zero-division power-of-two `kv_head`
 swizzling so distinct KV heads map to distinct XCDs while remaining jagged-safe;
 when the per-head output width is narrower than one 256 B `GL2C` cache line
-(such as 16-bit D64 at 128 B/head) and `O` is not head-major isolated across
-256 B lines (`stride_o == hdim_v` with `nhead_stride_o * sizeof(ODataType) >= 256 B`),
+(such as 16-bit D64 at 128 B/head) and `O` is not head-major non-interleaved
+(`stride_o == hdim_v` with `nhead_stride_o * sizeof(ODataType) >= 256 B`),
 the swizzle requires `nhead_k >= group_num_xcds` so adjacent output heads
-sharing a 256 B line stay on the same XCD and avoid cross-XCD false sharing.
+sharing each row's 256 B line stay on the same XCD and avoid per-row cross-XCD
+false sharing.
 Non-power-of-two multi-XCC topologies (such as 96-CU / 3-XCC and 192-CU / 6-XCC)
 retain plain `Path::Grid`, while single-XCD topologies (`group_num_xcds == 1`)
 disable both the multi-XCD HTD bypass and `kv_head` swizzling. The non-causal XCD

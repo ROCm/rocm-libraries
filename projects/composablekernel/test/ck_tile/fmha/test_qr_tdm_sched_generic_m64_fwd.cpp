@@ -433,9 +433,12 @@ TEST_F(QrTdmSchedGenericCausalReject, NonLocalCausalMaskRejectsFiniteWindow)
     const auto q128     = MakeInput(kRows, kHeads, kD128, 0);
     const auto k128     = MakeInput(kRows, kHeads, kD128, 1);
     const auto v128     = MakeInput(kRows, kHeads, kD128, 2);
-    q_d.ToDevice(q128.data());
-    k_d.ToDevice(k128.data());
-    v_d.ToDevice(v128.data());
+    ASSERT_LE(q128.size() * sizeof(Data), q_d.GetBufferSize());
+    ASSERT_LE(k128.size() * sizeof(Data), k_d.GetBufferSize());
+    ASSERT_LE(v128.size() * sizeof(Data), v_d.GetBufferSize());
+    q_d.ToDevice(q128.data(), q128.size() * sizeof(Data));
+    k_d.ToDevice(k128.data(), k128.size() * sizeof(Data));
+    v_d.ToDevice(v128.data(), v128.size() * sizeof(Data));
     const float nan                 = std::numeric_limits<float>::quiet_NaN();
     const auto q128_f               = Decode(q128);
     const auto k128_f               = Decode(k128);

@@ -136,9 +136,8 @@ struct FmhaTdmSchedMode
     using SelectedPolicy = Policy;
     using Geometry       = typename Policy::Geometry;
 
-    static constexpr bool kStreamOutputRescale =
-        std::is_same_v<Geometry, FmhaTdmSchedBf16D192N128Geometry>;
-    static constexpr bool kEarlyOutputRescale = Policy::kEarlyOutputRescale;
+    static constexpr bool kStreamOutputRescale = Policy::kStreamOutputRescale;
+    static constexpr bool kEarlyOutputRescale  = Policy::kEarlyOutputRescale;
     static constexpr bool kPostSoftmaxFragmentRescale =
         !kEarlyOutputRescale && !kStreamOutputRescale;
     static constexpr bool kDeferTensorReady = Policy::template DeferTensorReady<Problem>();
