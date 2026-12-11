@@ -375,8 +375,18 @@ def default_xt_writer(
     Picks the widest global vector (``vec_d``) that still leaves each unit at
     least two sequence rows (so the transposed store is at least 4 bytes), and
     up to four sequence rows per unit (8-byte stores) when the tile is large
-    enough to keep every thread busy.
+    enough to keep every thread busy. Raises ``ValueError`` for a thread count
+    or element size that is not positive.
     """
+    if threads <= 0:
+        raise ValueError(
+            f"default_xt_writer failed - threads={threads}, expected a positive count"
+        )
+    if elem_bytes <= 0:
+        raise ValueError(
+            f"default_xt_writer failed - elem_bytes={elem_bytes}, expected a positive "
+            "size"
+        )
     max_vec = max(1, max_vec_bytes // elem_bytes)
     per_thread = max(1, (seq * depth) // threads)
     vec_d = min(max_vec, depth)

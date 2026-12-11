@@ -38,6 +38,8 @@ BUILD_TIME_PACKAGES = (kernels, dispatch)
 HOST_ARRAY_MODULES = {
     "kernels.common._sdpa_seqlen": "hipDNN sequence-length tensor adapter",
     "dispatch.sdpa": "hipDNN SDPA host binding",
+    "dispatch.attention_bwd.hipdnn": "hipDNN SDPA backward host binding",
+    "dispatch.attention_bwd.hipdnn_catalog": "hipDNN SDPA backward kernel catalog",
 }
 
 # Runs in the child: argv[1] = JSON {package, roots, allowed}. Prints one JSON

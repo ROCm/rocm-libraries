@@ -34,6 +34,9 @@
 #   REFUSAL_MISMATCH   both rejected, but with different messages, in a family
 #                      whose refusals are compared (REFUSAL_COMPARED_FAMILIES)
 #                                                              (drift)
+#   REJECTION_MISMATCH a config the Python emitter lists in _EXPECTED_REJECTIONS
+#                      that was not rejected by both engines with stderr
+#                      matching the listed regex                (drift)
 #   ASYMMETRIC         one empty / rc disagree                 (drift)
 #   CRASH              either side died on a signal (rc < 0)   (drift)
 #   END                both report "unknown config" (range end; stops the family)
@@ -47,12 +50,15 @@
 # Build output goes to /tmp (repo tree is slow NFS). No git operations.
 
 import argparse
-from collections.abc import Iterable
+import ast
+from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
 import json
+import math
 import os
 import queue
+import re
 import shutil
 import subprocess
 import sys
@@ -174,6 +180,26 @@ def golden_kind(mode, canonical):
 # How an emitter process is told which LLVM flavor to write IR for.
 FLAVOR_ENV = "ROCKE_LLVM_FLAVOR"
 
+# Emitters that build no kernel: they print host tables, so they have no
+# hip-case output (test_hip_source_identity.py) and print the same text at
+# every LLVM flavor. A golden run emits them at its first flavor only
+# (emission_flavors) and holds that output to every flavor's golden.
+NO_KERNEL_FAMILIES = {
+    "attention_bwd_layout": "prints the backward host decision tables, not a kernel",
+    "attention_bwd_sched": "prints the backward stage tables, not a kernel",
+    "attention_bwd_sched_params": "prints the backward stage tables, not a kernel",
+    "attention_bwd_spec": "prints the backward spec decisions, not a kernel",
+    "attention_bwd_spec_extra": "prints the backward spec decisions, not a kernel",
+    "conv_abi": "prints kernel argument lists, not a kernel",
+}
+
+
+def emission_flavors(family: str, flavors: Sequence[str]) -> list[str]:
+    """The flavors of a run's ``flavors`` that ``family`` is emitted at: the
+    first only for a family that builds no kernel (``NO_KERNEL_FAMILIES``),
+    whose output the flavor does not change; every one for any other."""
+    return list(flavors[:1]) if family in NO_KERNEL_FAMILIES else list(flavors)
+
 
 def _llvm_flavors() -> tuple[str, ...]:
     if str(PY_REF_ROOT) not in sys.path:
@@ -229,13 +255,85 @@ def collect_ref_shas(results):
 
 MAX_CFG = 256  # default cap on config enumeration per family
 # conv_direct_grouped's fp32 / tf32 configs start at index 201 and run past 256.
-FAMILY_MAX_CFG = {"gfx1250_lowering": 512, "conv_direct_grouped": 512}
+# A family past its cap fails check_native_golden.py (it asks for one more
+# config), so raise the cap here rather than dropping configs.
+FAMILY_MAX_CFG = {
+    "attention_bwd_body": 512,
+    "attention_bwd_spec": 512,
+    "attention_bwd_unified_main": 512,
+    "conv_direct_grouped": 512,
+    "gfx1250_lowering": 512,
+}
 TIMEOUT = 120  # seconds per emitter invocation
 
 
 def config_limit(family: str) -> int:
     """Share enumeration caps so every differential path covers the same configs."""
     return FAMILY_MAX_CFG.get(family, MAX_CFG)
+
+
+# About how many configs one emitter process runs when a run splits a family's
+# configs over processes (config_chunks). A check runs its processes in a pool
+# of at most MAX_FAMILY_WORKERS, so splitting lets a family of a few hundred
+# configs use several CPUs instead of holding one after the rest of the check
+# has finished; 48 keeps a process's start (importing rocke and the family's
+# builders) small against its run.
+CONFIGS_PER_PROCESS = 48
+
+
+def anchored_golden_files(
+    families: Iterable[tuple[str, Path]],
+) -> dict[Path, set[str]]:
+    """Each golden file that anchors some of ``families`` (``golden_file_for``,
+    beside their emitters), with the families it anchors."""
+    files: dict[Path, set[str]] = {}
+    for name, src_dir in families:
+        files.setdefault(golden_file_for(src_dir), set()).add(name)
+    return files
+
+
+def blessed_config_ends(golden_files: Mapping[Path, Iterable[str]]) -> dict[str, int]:
+    """Each family's ``GoldenStore.config_end`` in the golden file that holds it,
+    from ``{golden file: its families}`` (``anchored_golden_files``, or a run's
+    --golden-file for every family), reading each file once."""
+    config_ends: dict[str, int] = {}
+    for golden_file, names in golden_files.items():
+        store = GoldenStore.load(golden_file)
+        for name in names:
+            config_ends[name] = store.config_end(name)
+    return config_ends
+
+
+def config_chunks(family: str, blessed_end: int) -> list[range]:
+    """The configs a run emits for ``family``, split over one emitter process
+    per range: enough processes that each runs about CONFIGS_PER_PROCESS of the
+    configs below ``blessed_end`` (``blessed_config_ends``), and process ``k``
+    of ``n`` runs every ``n``-th config from config ``k``, so configs that
+    neighbour each other in the list, which are often alike in cost, spread
+    over the processes. Each range runs on to ``config_limit(family)``, where
+    its process stops at the end of the emitter's list, so configs past the
+    blessed ones still run. A family with no blessed config is one range."""
+    limit = config_limit(family)
+    blessed = min(blessed_end, limit)
+    processes = max(1, math.ceil(blessed / CONFIGS_PER_PROCESS))
+    return [range(start, limit, processes) for start in range(processes)]
+
+
+def golden_emitter_tasks(
+    families: Iterable[tuple[str, Path]],
+    flavors: Sequence[str],
+    config_ends: Mapping[str, int],
+) -> list[tuple[str, Path, str, range]]:
+    """The emitter processes a golden run of ``families`` at ``flavors`` starts:
+    ``(family, emitter directory, flavor, configs)``, one per ``config_chunks``
+    range of each (family, flavor) pair it emits (``emission_flavors``), with
+    each family's blessed config end from ``config_ends`` (0 when absent)."""
+    return [
+        (name, src_dir, flavor, configs)
+        for name, src_dir in families
+        for flavor in emission_flavors(name, flavors)
+        for configs in config_chunks(name, config_ends.get(name, 0))
+    ]
 
 
 def _reference_python_on_path() -> None:
@@ -802,12 +900,47 @@ def _same_refusal(c_emission: Emission, p_emission: Emission) -> bool:
     return native is not None and native == python_refusal_message(p_emission)
 
 
+def expected_rejections(py_emitter: Path) -> dict[int, str]:
+    """``_EXPECTED_REJECTIONS`` ({config index: regex}) from a Python emitter.
+
+    Read with ``ast`` rather than imported: importing an emitter pulls in the
+    whole engine. A missing table means no config has a pinned reason."""
+    tree = ast.parse(py_emitter.read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id == "_EXPECTED_REJECTIONS"
+            for t in node.targets
+        ):
+            return {int(k): str(v) for k, v in ast.literal_eval(node.value).items()}
+    return {}
+
+
+def check_expected_rejection(
+    verdict: str, c_emission: Emission, p_emission: Emission, pattern: str
+) -> str:
+    """Hold a config with a pinned rejection to that reason.
+
+    BOTH_REJECTED only says both engines exited non-zero; it stays green for any
+    reason, including a typo. A listed config must be rejected by both engines
+    with stderr matching ``pattern``; otherwise it is REJECTION_MISMATCH.
+    Verdicts that are already drift are kept as they are."""
+    if verdict == "BOTH_REJECTED":
+        rx = re.compile(pattern)
+        if rx.search(c_emission.error) and rx.search(p_emission.error):
+            return verdict
+        return "REJECTION_MISMATCH"
+    if verdict == "IDENTICAL":
+        return "REJECTION_MISMATCH"
+    return verdict
+
+
 # Per-config verdicts that force the family to DRIFT: the engines disagreed, or
 # one of them misbehaved outright (CRASH is either side dying, CANON_ERROR is the
 # canonicalizer refusing the text). STRUCT_DRIFT/CANON_ERROR/CANON_EQUAL come
 # from the canonical re-triage in the hashed family comparison.
 DRIFT_VERDICTS = (
     "MISMATCH",
+    "REJECTION_MISMATCH",
     "ASYMMETRIC",
     "REFUSAL_MISMATCH",
     "STRUCT_DRIFT",
@@ -891,6 +1024,7 @@ def _batch_complete(emissions: list[Emission], mode: str, limit: int = MAX_CFG) 
 def _run_family_hashed(name, binpath, mode, canonical, src_dir, flavor=None):
     """Run both emitters once when comparison needs hashes, not raw text."""
     limit = config_limit(name)
+    rejections = expected_rejections(src_dir / f"{name}_emit.py")
     emitter_workers = min(2, available_cpus())
     with ThreadPoolExecutor(max_workers=emitter_workers) as emitters:
         c_future = emitters.submit(
@@ -953,11 +1087,17 @@ def _run_family_hashed(name, binpath, mode, canonical, src_dir, flavor=None):
         verdict, shas = classify_emissions(
             c_emission, p_emission, name in REFUSAL_COMPARED_FAMILIES
         )
+        if idx in rejections:
+            verdict = check_expected_rejection(
+                verdict, c_emission, p_emission, rejections[idx]
+            )
         if canonical and _canonical_form_missing(c_emission, p_emission):
             # Equal bytes do not excuse it: there is no canonical hash to
             # compare, record or check.
             verdict = "CANON_ERROR"
-        elif canonical and verdict == "MISMATCH":
+        # A pinned rejection that both engines built stays a failure: canonical
+        # re-triage must not turn it into the passing CANON_EQUAL.
+        elif canonical and verdict == "MISMATCH" and idx not in rejections:
             if c_emission.canonical_sha == p_emission.canonical_sha:
                 verdict = "CANON_EQUAL"
             else:
@@ -1166,25 +1306,36 @@ PARITY_CHILDREN_PER_TASK = 2
 GOLDEN_CHILDREN_PER_TASK = 1
 
 
+# At most this many tasks run at once, whatever the host: each keeps an emitter
+# process of a few hundred MB, so a many-core workstation does not run hundreds.
+# It is the CPU count of a CI runner's job, so a CI golden check fills its CPUs.
+MAX_FAMILY_WORKERS = 16
+
+
 def _default_family_workers(task_count: int, children_per_task: int) -> int:
     """Size the outer pool from the child processes each task keeps busy."""
     return min(
         task_count,
         max(1, available_cpus() // children_per_task),
-        8,
+        MAX_FAMILY_WORKERS,
     )
 
 
-def python_reference_shas(name, mode, canonical, src_dir, flavor=None):
+def python_reference_shas(
+    name, mode, canonical, src_dir, flavor=None, configs: Sequence[int] | None = None
+):
     """One family's Python reference hashes, {config index: sha}, without the
-    C++ engine: what a golden records, for LLVM flavor ``flavor``. Returns
+    C++ engine: what a golden records, for LLVM flavor ``flavor``. One emitter
+    process runs ``configs`` in order (default: every config up to
+    ``config_limit``) and stops at the end of the emitter's list. Returns
     (shas, error); a family whose emitter does not accept the mode yields
     ({}, None). With ``canonical``, an output without a canonical form is an
     error: no hash stands in for it."""
-    limit = config_limit(name)
+    if configs is None:
+        configs = range(config_limit(name))
     batch = _run_python_batch(
         name,
-        range(limit),
+        configs,
         mode,
         src_dir=src_dir,
         canonical=canonical,
@@ -1194,11 +1345,11 @@ def python_reference_shas(name, mode, canonical, src_dir, flavor=None):
     if batch.error:
         return {}, f"Python batch failed: {batch.error}"
     emissions = batch.emissions
-    if not _batch_complete(emissions, mode, limit):
+    if not _batch_complete(emissions, mode, len(configs)):
         detail = f": {emissions[-1].error}" if emissions and emissions[-1].error else ""
         return {}, f"Python returned {len(emissions)} records{detail}"
     shas = {}
-    for idx, emission in enumerate(emissions):
+    for idx, emission in zip(configs, emissions):
         if mode != "ll" and mode_unsupported(emission):
             return {}, None
         if is_end_emission(emission):
@@ -1213,30 +1364,58 @@ def python_reference_shas(name, mode, canonical, src_dir, flavor=None):
     return shas, None
 
 
-def python_reference_families(families, flavors, mode, canonical, family_workers):
-    """`python_reference_shas` for every (family, flavor) pair, in one pool:
-    no flavor waits for another flavor's slowest family. Returns
-    {flavor: ({family: {idx: sha}}, [(family, error)])} for each of
-    ``flavors``."""
+def python_reference_families(
+    families,
+    flavors,
+    mode,
+    canonical,
+    family_workers,
+    config_ends: Mapping[str, int] | None = None,
+):
+    """`python_reference_shas` for every emitter process of
+    ``golden_emitter_tasks``, in one pool of ``family_workers``: no flavor
+    waits for another flavor's slowest family, and no family's configs wait
+    for one process. ``config_ends`` holds each family's blessed config end
+    (default: ``blessed_config_ends`` of the golden files that anchor them).
+    Returns {flavor: ({family: {idx: sha}}, [(family, error)])} for each of
+    ``flavors``; a family emitted at one flavor fills every one."""
     results = {flavor: ({}, []) for flavor in flavors}
     if not families:
         return results
+    if config_ends is None:
+        config_ends = blessed_config_ends(anchored_golden_files(families))
+    emitted: dict[tuple[str, str], tuple[dict[str, str], list[str]]] = {}
     with ThreadPoolExecutor(max_workers=family_workers) as pool:
         futures = {
             pool.submit(
-                python_reference_shas, name, mode, canonical, src_dir, flavor
+                python_reference_shas,
+                name,
+                mode,
+                canonical,
+                src_dir,
+                flavor,
+                configs=configs,
             ): (name, flavor)
-            for name, src_dir in families
-            for flavor in flavors
+            for name, src_dir, flavor, configs in golden_emitter_tasks(
+                families, flavors, config_ends
+            )
         }
         for future in as_completed(futures):
-            name, flavor = futures[future]
-            shas, errors = results[flavor]
-            family_shas, error = future.result()
+            chunk_shas, error = future.result()
+            family_shas, family_errors = emitted.setdefault(futures[future], ({}, []))
+            family_shas.update(chunk_shas)
             if error:
-                errors.append((name, error))
+                family_errors.append(error)
+    for (name, emitted_flavor), (family_shas, family_errors) in emitted.items():
+        # A family that builds no kernel is emitted once, for every flavor.
+        covered = flavors if name in NO_KERNEL_FAMILIES else [emitted_flavor]
+        for flavor in covered:
+            shas, errors = results[flavor]
+            errors.extend((name, error) for error in family_errors)
             if family_shas:
-                shas[name] = family_shas
+                shas[name] = dict(
+                    sorted(family_shas.items(), key=lambda item: int(item[0]))
+                )
     for _shas, errors in results.values():
         errors.sort()
     return results
@@ -1329,9 +1508,9 @@ def main():
         type=int,
         default=0,
         help="emitter tasks to run concurrently: families for a parity run, "
-        "(family, flavor) pairs for --python-only (default: at most 8, and "
-        "no more than the available CPUs hold at one or two emitter processes "
-        "per task)",
+        "emitter processes (one config_chunks range of a family at one flavor) "
+        f"for --python-only (default: at most {MAX_FAMILY_WORKERS}, and no more "
+        "than the available CPUs hold at one or two emitter processes per task)",
     )
     ap.add_argument(
         "--record-golden",
@@ -1438,15 +1617,19 @@ def main():
         if args.shard_from_gtest_env:
             print(header_line(shard))
         if shard is not None:
-            print(shard.split_line(name for name, _ in fams))
+            # Split by family, counted by case, as the key listing names them.
+            cases = _shard_key_listing(args, kind, flavors, fams).key_of_case
+            print(shard.split_line(cases.values()))
             run_fams = [(name, d) for name, d in fams if shard.owns(name)]
         status = 0
         selected = list(dict.fromkeys(selected_llvm_flavor(f) for f in flavors))
+        config_ends = blessed_config_ends(_golden_files(args, run_fams))
         jobs = args.jobs or _default_family_workers(
-            len(run_fams) * len(selected), GOLDEN_CHILDREN_PER_TASK
+            len(golden_emitter_tasks(run_fams, selected, config_ends)),
+            GOLDEN_CHILDREN_PER_TASK,
         )
         references = python_reference_families(
-            run_fams, selected, args.mode, args.canonical, jobs
+            run_fams, selected, args.mode, args.canonical, jobs, config_ends
         )
         for flavor in selected:
             print(
@@ -1574,10 +1757,7 @@ def _golden_files(args, fams) -> dict[Path, set[str]]:
     an explicit --golden-file takes every family."""
     if _explicit_golden_file(args):
         return {Path(args.golden_file): {name for name, _ in fams}}
-    files: dict[Path, set[str]] = {}
-    for name, src_dir in fams:
-        files.setdefault(golden_file_for(src_dir), set()).add(name)
-    return files
+    return anchored_golden_files(fams)
 
 
 def _misrouted_families(kind, flavor, fams) -> list[str]:
@@ -1648,14 +1828,16 @@ def _golden_step(args, kind, flavor, cur, scope, failures, fams, shard=None):
 def _shard_key_listing(args, kind, flavors, fams) -> ShardKeyListing:
     """The cases a sharded golden check splits, keyed by family as the shards
     split them: each blessed config of each selected family at each flavor the
-    run checks. A family with no blessed config is one case."""
+    run emits it at (``emission_flavors``). A family with no blessed config is
+    one case."""
     key_of_case = {}
     files = _golden_files(args, fams)
-    for flavor in dict.fromkeys(selected_llvm_flavor(f) for f in flavors):
-        for golden_file, names in files.items():
-            section = GoldenStore.load(golden_file).section(kind, flavor)
-            for family in sorted(names):
-                configs = section.get(family) or {"": ""}
+    selected = list(dict.fromkeys(selected_llvm_flavor(f) for f in flavors))
+    for golden_file, names in files.items():
+        store = GoldenStore.load(golden_file)
+        for family in sorted(names):
+            for flavor in emission_flavors(family, selected):
+                configs = store.section(kind, flavor).get(family) or {"": ""}
                 for config in configs:
                     key_of_case[f"{family}/{flavor}/{config}"] = family
     return ShardKeyListing(key_of_case)

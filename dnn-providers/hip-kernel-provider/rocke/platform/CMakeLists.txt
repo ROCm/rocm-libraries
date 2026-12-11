@@ -184,14 +184,10 @@ endfunction()
 set(_ROCKE_INSTALLED_PYTEST
     "python -m pytest -p rocke.tests.ctest_shard --rocke-shard-from-gtest-env")
 
-# A pytest entry whose share of a CI shard takes more than a few seconds and
-# whose tests launch kernels in few or none of them puts this text right after
-# ${_ROCKE_INSTALLED_PYTEST}: CTest runs a shard's entries one at a time, and
-# the rocke.tests.ctest_workers plugin runs the entry's share in worker
-# processes, each on its own block of the CPUs; the few GPU tests of such an
-# entry share the shard's GPU among the workers. rocke_library_gpu_pytest and
-# rocke_platform_gpu_pytest take it too, their workers sharing the shard's GPU:
-# their tests compile their kernels on the CPU before they launch them.
+# The text a pytest entry puts right after ${_ROCKE_INSTALLED_PYTEST} to run its
+# share of a CI shard in worker processes (rocke.tests.ctest_workers), each on
+# its own block of the CPUs. TESTING.md section 5.0.2 ("Worker processes within
+# a CI shard") says which entries take it.
 set(_ROCKE_INSTALLED_PYTEST_WORKERS "-p rocke.tests.ctest_workers --rocke-workers 4")
 
 # The marker filter and per-test limit of every rocke_pytest_<part>. The
@@ -439,6 +435,9 @@ include(CTest)
 # The CTest TIMEOUT of every test entry, one limit per resource class. Outside
 # BUILD_TESTING: the installed test text below uses the limits too.
 include("${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/TestTimeouts.cmake")
+# The installed entries Windows leaves out until a Windows CI job times them
+# (rocke_registers_installed_entry).
+include("${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/WindowsUntimedEntries.cmake")
 # The shape of every installed pytest entry (rocke_installed_pytest_entry).
 include("${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/InstalledPytestEntry.cmake")
 
@@ -635,6 +634,7 @@ if(ROCKE_INSTALL_TESTS)
                   "${_ROCKE_DIFFERENTIAL_DIR}/python_batch_worker.py"
                   "${_ROCKE_DIFFERENTIAL_DIR}/golden_store.py"
                   "${_ROCKE_DIFFERENTIAL_DIR}/test_hip_source_identity.py"
+                  "${_ROCKE_DIFFERENTIAL_DIR}/check_native_golden.py"
             DESTINATION ${ROCKE_TEST_INSTALL_DIR}/tests/instances/differential)
     install(FILES "${_ROCKE_DIFFERENTIAL_DIR}/golden/llvm_gfx_all.json"
             DESTINATION ${ROCKE_TEST_INSTALL_DIR}/tests/instances/differential/golden)
@@ -673,6 +673,11 @@ if(ROCKE_INSTALL_TESTS)
               REGEX "\\.pyc$" EXCLUDE
               PATTERN "*.c" EXCLUDE
               PATTERN "reference_bundles" EXCLUDE)
+      # test_attention_bwd_layout_spill_rows.py (rocke_library_attention_cpu_pytest)
+      # parses this one parity emitter's C config table, so install it despite
+      # the *.c exclude above.
+      install(FILES "${_ROCKE_LIBRARY_DIR}/tests/parity/attention_bwd_spec_emit.c"
+              DESTINATION "${ROCKE_TEST_INSTALL_DIR}/tests/library/tests/parity")
 
     else()
       message(WARNING
@@ -697,6 +702,7 @@ if(ROCKE_INSTALL_TESTS)
     # check is installed separately above), the WaveScope sidecar,
     # LDS analyzer and dsl_probes tests (load tools from the adjacent dsl_doc
     # source tree), the arch-table parity test (reads cpp/core/arch/data.cpp),
+    # the LDS profile parity test (reads cpp/analysis/lds/profiles.cpp),
     # the MMA catalog cross-check unit tests (load tools/ from the source tree),
     # the tree-wide checks of rocke.tests.torch_uses and
     # rocke.tests.toolchain_pins and their allowlists (they list the source
@@ -729,6 +735,7 @@ if(ROCKE_INSTALL_TESTS)
               PATTERN "test_dsl_probes.py" EXCLUDE
               PATTERN "test_arch_domain_artifact.py" EXCLUDE
               PATTERN "test_arch_table_engine_parity.py" EXCLUDE
+              PATTERN "test_lds_profile_engine_parity.py" EXCLUDE
               PATTERN "test_gemm_spec_dict_binding_parity.py" EXCLUDE
               PATTERN "test_check_mma_catalog.py" EXCLUDE
               PATTERN "test_gpu_references.py" EXCLUDE
@@ -755,6 +762,16 @@ if(ROCKE_INSTALL_TESTS)
     else()
       message(STATUS
               "rocKE: top-level run_checks.py not found; skipping its test-only install")
+    endif()
+
+    # Same for the CI-matched venv setup script and its unit tests.
+    set(_ROCKE_SETUP_DEV_ENV "${CMAKE_CURRENT_SOURCE_DIR}/../tools/setup_dev_env.py")
+    if(EXISTS "${_ROCKE_SETUP_DEV_ENV}")
+      install(FILES "${_ROCKE_SETUP_DEV_ENV}"
+              DESTINATION "${ROCKE_TEST_INSTALL_DIR}/tests/tools")
+    else()
+      message(STATUS
+              "rocKE: top-level setup_dev_env.py not found; skipping its test-only install")
     endif()
 
     # The golden tool and its index: tests/tools/test_golden_tool.py checks the
@@ -811,6 +828,10 @@ if(ROCKE_INSTALL_TESTS)
   set(_ROCKE_INSTALLED_CTEST_ENTRIES "")
   get_property(_ROCKE_INSTALL_TEST_TARGETS GLOBAL PROPERTY ROCKE_INSTALL_TEST_TARGETS)
   foreach(_test_target ${_ROCKE_INSTALL_TEST_TARGETS})
+    rocke_registers_installed_entry(_rocke_registered ${_test_target})
+    if(NOT _rocke_registered)
+      continue()
+    endif()
     rocke_cxx_test_installed_name(_rocke_installed_name ${_test_target})
     string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
            "add_test(${_test_target} \"${ROCKE_CXX_TEST_CTEST_REL}${_rocke_installed_name}\")\n")
@@ -923,11 +944,13 @@ if(ROCKE_INSTALL_TESTS)
     endif()
 
     # Compiler tool locations for Python entries that compile and disassemble
-    # kernels: hipcc in ROCm's bin/, llvm-objdump and llvm-readelf in its
-    # lib/llvm/bin/ (neither is on the CI image's PATH), and the device-library
-    # bitcode. CTest resolves these lists at test time; they stay empty off Linux
-    # or without ROCM_PATH. Tool discovery is separate from enforcement policy:
-    # only entries whose compiler checks must run append the requirement list.
+    # kernels: hipcc in ROCm's bin/, llvm-objdump and llvm-readelf in llvm/bin/ or
+    # lib/llvm/bin/ (ROCm's installer has used either layout; neither is on the CI
+    # image's PATH, and rocke.tests.llc's own discovery tries llvm/bin first), and
+    # the device-library bitcode. CTest resolves these lists at test time; they
+    # stay empty off Linux or without ROCM_PATH. Tool discovery is separate from
+    # enforcement policy: only entries whose compiler checks must run append the
+    # requirement list.
     # Contract: tests/test_engine_linkage.py::
     # test_installed_ctest_entries_get_scoped_environment_contracts.
     string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
@@ -935,7 +958,7 @@ if(ROCKE_INSTALL_TESTS)
            "set(_rocke_compiler_requirement_environment)\n"
            "if(CMAKE_HOST_SYSTEM_NAME STREQUAL \"Linux\" AND NOT \"\$ENV{ROCM_PATH}\" STREQUAL \"\")\n"
            "  list(APPEND _rocke_compiler_tool_environment\n"
-           "       \"PATH=\$ENV{ROCM_PATH}/bin:\$ENV{ROCM_PATH}/lib/llvm/bin:\$ENV{PATH}\"\n"
+           "       \"PATH=\$ENV{ROCM_PATH}/bin:\$ENV{ROCM_PATH}/llvm/bin:\$ENV{ROCM_PATH}/lib/llvm/bin:\$ENV{PATH}\"\n"
            "       \"HIP_DEVICE_LIB_PATH=\$ENV{ROCM_PATH}/lib/llvm/amdgcn/bitcode\")\n"
            "  list(APPEND _rocke_compiler_requirement_environment\n"
            "       \"ROCKE_REQUIRE_COMPILER_TOOLS=1\")\n"
@@ -1046,6 +1069,27 @@ if(ROCKE_INSTALL_TESTS)
         ENVIRONMENT "PYTHONPATH=${_ROCKE_INSTALLED_PYTHONPATH};${_ROCKE_IR_LOWER_CLI_ENVIRONMENT}"
         TIMEOUT ${ROCKE_TEST_TIMEOUT_TOOLCHAIN})
       string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES "${_rocke_pytest_entry}")
+    endif()
+
+    # The C++ side of the same golden: the parity emitters built and installed
+    # by tests/cmake/NativeGoldenTests.cmake, checked against the hashes the
+    # Python reference is checked against above. Both passing means C++ == Python.
+    get_property(_ROCKE_NATIVE_GOLDEN_EMITTERS GLOBAL PROPERTY ROCKE_INSTALL_NATIVE_GOLDEN_EMITTERS)
+    rocke_registers_installed_entry(_rocke_registered rocke_native_golden_ll)
+    if(_ROCKE_NATIVE_GOLDEN_EMITTERS AND _rocke_registered)
+      set(_rocke_native_golden_args "")
+      foreach(_rocke_emitter ${_ROCKE_NATIVE_GOLDEN_EMITTERS})
+        string(REPLACE "=" ";" _rocke_emitter "${_rocke_emitter}")
+        list(GET _rocke_emitter 0 _rocke_emitter_family)
+        list(GET _rocke_emitter 1 _rocke_emitter_target)
+        rocke_cxx_test_installed_name(_rocke_installed_name ${_rocke_emitter_target})
+        string(APPEND _rocke_native_golden_args
+               " \"${_rocke_emitter_family}=${ROCKE_CXX_TEST_CTEST_REL}${_rocke_installed_name}${CMAKE_EXECUTABLE_SUFFIX}\"")
+      endforeach()
+      string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
+             "add_test(rocke_native_golden_ll python \"${ROCKE_TEST_CTEST_REL}tests/instances/differential/check_native_golden.py\" --flavor llvm20,llvm22,llvm23,llvm24 --rocke-shard-from-gtest-env${_rocke_native_golden_args})\n")
+      string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
+             "set_tests_properties(rocke_native_golden_ll PROPERTIES LABELS \"ckc;python;golden;host;standard\" ENVIRONMENT \"PYTHONPATH=${_ROCKE_INSTALLED_PYTHONPATH}\" TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})\n")
     endif()
 
     if(ROCKE_INSTALL_PLATFORM_PYTEST)

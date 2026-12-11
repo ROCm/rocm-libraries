@@ -100,13 +100,22 @@ Each executable candidate expands into many concrete specs through its
 `sweep_space` / `sample_space`; how that space is built is the next section.
 Production `algorithm="auto"` selection never sees the opt-in candidates, with
 one exception: on gfx942 and gfx950 an unpinned request that declares
-contiguous tensors (`layout="dense"`) and has more than one query row is
+dense tensors (`layout="dense"`) and has more than one query row is
 pinned to the arch's dense kernel at its default spec (the gfx950 body --
 grid, persistent, or persistent with wide DMA -- comes from
 `gfx950_dense.dense_auto_order`). A single-row `layout="dense"` request goes
-to `attention_strided_decode`, which reads the contiguous K/V as a strided view
+to `attention_strided_decode`, which reads K/V as a strided view
 and takes the dense tensor ABI (`q`/`k`/`v`/`out`, BSHD or BHSD). Paged or
 unspecified layouts keep the unified route.
+
+The dense kernels take the Q/K/V/O strides at launch
+([launch-time strides](../../../platform/dsl_docs/instances/attention.md#launch-time-strides)
+owns the contract and the admission rules). The request carries no stride field and
+the pinned spec does not change. The binding (`bind_dense_attention_torch`) hands the
+tensor views, in logical `[B, S, H, D]` order, to `run_attention_dense_torch`, which
+launches the layouts `admit_dense_launch_strides` accepts and raises `ValueError` with
+the decline reason for any other. A request with `use_attn_bias=True` needs packed
+Q, K, V and O.
 
 ## Tuning knob space
 
@@ -349,6 +358,28 @@ Selection pins a spec the same way for dense and unified:
   The caller passes the buffer to `bind_torch` as `tensors["lse"]`; the runner
   validates its shape, dtype, device and overlap. The unified layout is
   `[total_q, Hq, 1]`.
+- `use_attn_bias=True` (fp32 `attn_bias_dtype` only) is served on gfx950 dense by
+  the grid candidates alone (`gfx950_dense_grid` and `gfx950_dense_qbminor`, the
+  one the hipDNN ingestor pins); the persistent ones do not
+  declare `attn_bias`. It is a problem field (`DENSE_ARCH_PROBLEM_FIELDS`), so
+  sweeps never vary it. gfx942 dense serves it through the tuned candidate
+  (`gfx942_dense`) and the grid candidate the hipDNN ingestor pins
+  (`gfx942_dense_qbminor`); the persistent `*_aot` grids do not declare
+  `attn_bias`. The tuned candidate serves it on the default and the persistent
+  grid alike: the factory never turns on the KV-segment split for a bias request, and the kernel refuses the K
+  double-buffer / V register-prefetch pipeline. A bias request over equal lengths with
+  a full or causal band, no sliding window and no sinks is built on a measured
+  geometry (128-row query blocks on the non-persistent grid, a 32-key tile at D128 and
+  a 64-key tile at D64), except fp16 at D64 under a causal band; the other bias
+  requests keep the default one. gfx942's bias load width (`use_bias_x4`) is a
+  problem field too: the kernel's policy resolves it (4-wide for every bias body), and
+  no tuning id names it. The caller passes the `[B|1, Hq|1, Sq|1, Skv]` bias to
+  `bind_torch` as `tensors["attn_bias"]`; the dense runner derives its strides
+  (0 on a broadcast axis) and refuses a malformed one. One concept, one name per
+  layer: hipDNN's `attn_mask` tensor is the request's `use_attn_bias` /
+  `attn_bias_dtype` and the binding's `tensors["attn_bias"]` (also the candidate
+  feature `attn_bias`), the runner's `additive_bias` argument and kernel params
+  `additive_bias_*`, and the spec field `use_additive_bias`.
 
 A candidate resolves a request once: `support` and `select_spec` share a
 per-candidate cache, so a pin is not resolved twice.
@@ -480,7 +511,10 @@ bound. `use_attn_bias=True` adds the `attn_bias` feature and requires an
 spelling, or a flag that is not a real bool, raises `ValueError` when the
 request is built. Broadcast, expanded, permuted, and row-padded views are
 accepted without copies; invalid dtype, rank, extent, or key stride raises
-`ValueError`. `emit_lse=True`
+`ValueError`. (This contract is the RDNA WMMA candidates'; the gfx950 unified
+2D/3D path also takes a bias, f32 only, and needs a pinned tuning spec that
+declares `attn_bias` -- see `AttentionRequest.use_attn_bias`'s comment in
+`common.py`.) `emit_lse=True`
 requires a caller-owned FP32 `lse` tensor; direct dispatch accepts
 `[B,Hq,Sq]`, `[Hq,total_q]`, and layout-shaped forms, while the hipDNN graph
 contract uses rank-4 stats. Fully masked rows store `-inf` (the sink with

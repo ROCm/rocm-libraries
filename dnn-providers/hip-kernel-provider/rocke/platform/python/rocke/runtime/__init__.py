@@ -88,6 +88,10 @@ edge:
                           way hipDNN's benchmark times a call; for
                           numbers compared against hipDNN or MIOpen.
 
+  - ``byte_spans``  : :func:`byte_spans_overlap`, the one test of whether
+                      two ``[start, end)`` byte spans of device memory share
+                      a byte (standard library only). Import it directly.
+
   - ``device_array``: :class:`DeviceArray` (a typed device copy of a numpy
                       array, passable wherever a launch helper takes a
                       device tensor) and :func:`array_info`, the one

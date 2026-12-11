@@ -20,7 +20,13 @@ from dataclasses import replace
 import numpy as np
 import pytest
 from rocke.numeric.sdpa_reference import hipdnn_left_to_window, sdpa_reference
-from rocke.runtime.device_array import DeviceArray, host_values
+from rocke.numeric.storage import encode
+from rocke.runtime.device_array import (
+    DeviceArray,
+    array_info,
+    host_values,
+    strided_view,
+)
 from rocke.tests.gpu import current_device_arch
 
 from dispatch.sdpa.bind_unified import (
@@ -66,11 +72,28 @@ def fake_kernel(plan, req):
     def tokens(cache, b, n):
         return cache[table[b]].reshape(-1, *cache.shape[2:])[:n]
 
+    bias = None
+    if plan.bias is not None:
+        args = plan.bias.kernel_args()
+        db, dh, dq, _ = array_info(plan.bias.src).shape
+        bias = host_float64(
+            strided_view(
+                args["additive_bias"],
+                (db, dh, dq, req.s_kv),
+                (
+                    args["additive_bias_batch_stride"],
+                    args["additive_bias_head_stride"],
+                    args["additive_bias_sq_stride"],
+                    1,
+                ),
+            )
+        )
     o, lse = sdpa_reference(
         host_float64(kt["q"]),
         np.concatenate([tokens(k_cache, b, n) for b, n in enumerate(used)]),
         np.concatenate([tokens(v_cache, b, n) for b, n in enumerate(used)]),
         scale=float(req.scale),
+        bias=bias,
         left_bound=hipdnn_left_to_window(req.left_bound),
         right_bound=req.right_bound,
         top_left=req.diagonal == "top_left",
@@ -479,3 +502,104 @@ def test_the_table_binds_k_and_v_both_in_place_and_copied():
         if seen == {True, False}:
             return
     pytest.fail(f"the case table binds K only with k_inplace in {seen}")
+
+
+# --- additive bias: in-place choice and refusals ---------------------------------
+
+
+def _bias_array(dims, dtype: str) -> DeviceArray:
+    """A device bias of ``dims`` holding random values, stored as ``dtype``."""
+    values = np.random.default_rng(len(dims)).standard_normal(dims)
+    return DeviceArray(encode(values, dtype), dtype)
+
+
+def _bias_plan(bias_dtype="fp32", dims=(2, 4, 8, 8), bias_array=None):
+    from dispatch.sdpa import SdpaBias
+
+    req = make_request(d=64, bias=SdpaBias(packed(dims, bias_dtype)))
+    tensors = {n: strided_array(getattr(req, n)) for n in ("q", "k", "v", "o")}
+    tensors["bias"] = (
+        _bias_array(dims, bias_dtype) if bias_array is None else bias_array
+    )
+    return _LaunchPlan(req, tensors), tensors["bias"]
+
+
+def test_an_f32_bias_is_used_in_place():
+    plan, bias = _bias_plan("fp32")
+    assert plan.bias.ws is None
+    args = plan.bias.kernel_args()
+    assert args["additive_bias"].data_ptr() == bias.data_ptr()
+    assert args["additive_bias_sq_stride"] == 8
+
+
+class _BiasInOutputMemory:
+    """An f32 bias described at the address of the output O: a bias view cut out
+    of O's storage. Only its description is read; nothing writes through it."""
+
+    def __init__(self, bias: DeviceArray, data_ptr: int) -> None:
+        self._info = replace(array_info(bias), data_ptr=data_ptr)
+
+    def info(self):
+        return self._info
+
+    def values(self):
+        raise AssertionError("the bias is read on the device only")
+
+
+def test_an_f32_bias_that_shares_the_outputs_memory_is_converted_not_read_in_place():
+    """The kernel writes O in place while other workgroups still read the bias, so
+    a bias whose bytes meet O's goes through the f32 workspace, a copy made before
+    the launch, instead of being read in place."""
+    from dispatch.sdpa import SdpaBias
+
+    dims = (2, 4, 8, 8)
+    req = make_request(d=64, bias=SdpaBias(packed(dims, "fp32")))
+    tensors = {n: strided_array(getattr(req, n)) for n in ("q", "k", "v", "o")}
+    out_start = array_info(tensors["o"]).data_ptr
+    tensors["bias"] = _BiasInOutputMemory(_bias_array(dims, "fp32"), out_start)
+    plan = _LaunchPlan(req, tensors)
+    assert plan.o_inplace
+    assert plan.bias.ws is not None
+    assert plan.bias.kernel_args()["additive_bias"] is plan.bias.ws
+
+
+@pytest.mark.parametrize("dtype", ["fp16", "bf16"])
+def test_a_half_precision_bias_is_converted_into_an_f32_workspace(dtype):
+    plan, bias = _bias_plan(dtype)
+    assert plan.bias.ws is not None and array_info(plan.bias.ws).dtype == "fp32"
+    plan.pack()
+    np.testing.assert_array_equal(host_float64(plan.bias.ws), host_float64(bias))
+
+
+def test_a_bias_key_dim_of_one_is_expanded_into_the_workspace():
+    plan, bias = _bias_plan("fp32", dims=(1, 1, 8, 1))
+    assert array_info(plan.bias.ws).shape == (1, 1, 8, 8)
+    plan.pack()
+    np.testing.assert_array_equal(
+        host_float64(plan.bias.ws),
+        np.broadcast_to(host_float64(bias), (1, 1, 8, 8)),
+    )
+
+
+def test_a_bias_that_is_not_key_contiguous_is_copied_not_refused():
+    wide = _bias_array((2, 4, 8, 16), "fp32").view((2, 4, 8, 8), (512, 128, 16, 2))
+    plan, _ = _bias_plan("fp32", bias_array=wide)
+    assert plan.bias.ws is not None
+    plan.pack()
+    np.testing.assert_array_equal(host_float64(plan.bias.ws), host_float64(wide))
+
+
+def test_a_request_with_a_bias_needs_the_bias_tensor():
+    from dispatch.sdpa import SdpaBias
+
+    req = make_request(d=64, bias=SdpaBias(packed((2, 4, 8, 8), "fp32")))
+    tensors = {n: strided_array(getattr(req, n)) for n in ("q", "k", "v", "o")}
+    with pytest.raises(ValueError, match="no 'bias'"):
+        _LaunchPlan(req, tensors)
+
+
+def test_a_bias_of_the_wrong_dtype_or_shape_is_refused():
+    with pytest.raises(ValueError, match="must be"):
+        _bias_plan("fp32", bias_array=_bias_array((2, 4, 8, 8), "fp16"))
+    with pytest.raises(ValueError, match="not the request's dims"):
+        _bias_plan("fp32", bias_array=_bias_array((2, 4, 8, 9), "fp32"))

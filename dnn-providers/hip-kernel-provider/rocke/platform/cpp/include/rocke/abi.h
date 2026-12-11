@@ -163,8 +163,25 @@ extern "C" {
  *     rocke_build_f64_mma_probe takes the target as a fourth argument
  *     (const char* arch, required), which changes its signature. The per-part
  *     XCD-count macros of rocke/helper_rocke.helpers.grid.h are replaced by
- *     ROCKE_NUM_XCDS_GFX942 and ROCKE_NUM_XCDS_GFX950. */
-#define ROCKE_ABI_VERSION 21
+ *     ROCKE_NUM_XCDS_GFX942 and ROCKE_NUM_XCDS_GFX950.
+ * 22: rocke_unified_attention_problem_t (renamed from rocke_unified_attn_problem_t)
+ *     gained use_additive_bias, fp8_fnuz, target_ctas, causal_top_left,
+ *     right_bound and emit_lse, which changes its size and field offsets;
+ *     rocke_attention_tiled_2d_spec_t gained the kq_lds_pad, mask phase split,
+ *     causal mask phase split, mask-band and use_additive_bias fields at its
+ *     end, and the gfx942 / gfx950 rocke_unified_attention_3d_tiled_spec_t
+ *     gained kv_layout, the mask-band fields and use_additive_bias, which
+ *     changes their sizes; kv_layout selects the strided K/V layout, so
+ *     rocke_build_unified_attention_3d_tiled_strided_gfx942 and
+ *     rocke_build_unified_attention_3d_tiled_strided_gfx950 are gone;
+ *     rocke_gfx942_attention_tiled_2d_supports_args_t
+ *     gained use_d256_fast; the unified-attention selectors take an explicit
+ *     arch argument, and rocke_unified_attn_set_resolved_arch is gone;
+ *     rocke_gfx950_attention_dense_spec_t gained use_additive_bias and
+ *     rocke_gfx950_dense_runtime_args_t holds 23 items (the 12 dense strides
+ *     follow the shape kernargs), which changes their sizes, and
+ *     rocke_attention_dense_check_kv_segments takes the additive bias. */
+#define ROCKE_ABI_VERSION 22
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.
  * 2: list-tagged ("l") kernel attrs such as cluster_dims; level-1 engines drop them.

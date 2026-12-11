@@ -3,7 +3,7 @@
  *
  * rocke/instance_gfx950_attention_tiled_2d.h -- PUBLIC C99 surface for the gfx950
  * (CDNA4) WIDE-ATOM tiled-2D unified-attention kernel INSTANCE BUILDER
- * (rocke/instances/gfx950/attention_tiled_2d.py, 3818 LOC).
+ * (library/kernels/gfx950/attention_tiled_2d.py).
  *
  *   Python (gfx950/attention_tiled_2d.py)            C99 (this header)
  *   ------------------------------------------- --------------------------------------------------
@@ -171,6 +171,29 @@ rocke_gfx950_attention_tiled_2d_supports_args_t
 
 bool rocke_gfx950_attention_tiled_2d_supports(
     const rocke_gfx950_attention_tiled_2d_supports_args_t* args, char* reason, size_t reason_cap);
+
+/* ============================================================ *
+ * UnifiedAttention2DTiledSpec.__post_init__   (the spec's own rules)
+ * ============================================================ *
+ *
+ * Every rule the gfx950 Python spec raises when it is constructed, in its order
+ * and with its text: the LSE layout, KQ LDS pad width and band; the warp
+ * geometry; the 32x32 atom, transposed softmax, additive-bias and grouped-KV2 /
+ * early-V rules; V double-buffer, staggered wait, Q re-read, direct-to-register
+ * Q and the mask phase split; the K/V ring depth; K single-buffer; the fast
+ * paged-KV descriptor, AGPR alloc-zero, the fp8 K/V knobs and register-P; and
+ * tile_size. Python raises NotImplementedError for a ring depth other than 2 or
+ * 3 and ValueError for every other rule; this returns ROCKE_ERR_NOTIMPL and
+ * ROCKE_ERR_VALUE for them, with the text in the caller-owned ``reason``
+ * (rocke_spec_set_reason rules), or ROCKE_OK. The fields the C struct carries
+ * and the Python spec does not (the gfx942 direct K/V reads) are not checked.
+ *
+ * The tiled 2D build and the fastKV register-P build run it before their own
+ * checks, as Python constructs the spec before building; the unified selectors'
+ * LDS-budget resolver runs it on every lever candidate, which Python builds with
+ * dataclasses.replace(). Pure: emits no IR. */
+rocke_status_t rocke_gfx950_attention_tiled_2d_validate_spec(
+    const rocke_attention_tiled_2d_spec_t* spec, char* reason, size_t reason_cap);
 
 /* ============================================================ *
  * build_unified_attention_2d_tiled(spec, arch="gfx950")   (lines 711-3818)

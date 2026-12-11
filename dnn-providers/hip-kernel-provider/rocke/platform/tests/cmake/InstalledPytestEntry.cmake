@@ -11,6 +11,9 @@
 # _ROCKE_INSTALLED_PYTEST_GPU_TEST_POLICY, _ROCKE_INSTALLED_PYTEST_GPU_TEST_LIMIT
 # and _ROCKE_INSTALLED_GPU_RESOURCE_LOCK.
 
+# Which installed entries this configure registers (rocke_registers_installed_entry).
+include("${CMAKE_CURRENT_LIST_DIR}/WindowsUntimedEntries.cmake")
+
 #   rocke_installed_pytest_entry(<out_var> <name>
 #       [PYTEST_CONFIG <file>]
 #       [TESTS <path>...]
@@ -22,7 +25,9 @@
 #       [WORKERS] [GPU | GPU_OWN_TEST_LIMIT]
 #       [COMPILER_TOOLS] [COMPILER_REQUIREMENT])
 #
-# Sets <out_var> to the installed-CTestTestfile text that registers <name>.
+# Sets <out_var> to the installed-CTestTestfile text that registers <name>, or
+# to nothing where rocke_registers_installed_entry leaves <name> out
+# (tests/cmake/WindowsUntimedEntries.cmake).
 # The command is ${_ROCKE_INSTALLED_PYTEST}, then -c and PYTEST_CONFIG when it
 # is given (the pytest configuration file of an entry that collects a directory
 # with none above it), the worker plugin when WORKERS is given, then each of
@@ -59,6 +64,11 @@ function(rocke_installed_pytest_entry out_var name)
     endif()
   endforeach()
   _rocke_refuse_repeated_tests(${name} ${_entry_TESTS})
+  rocke_registers_installed_entry(_registered ${name})
+  if(NOT _registered)
+    set(${out_var} "" PARENT_SCOPE)
+    return()
+  endif()
   _rocke_installed_pytest_gpu_text(_gpu_text ${name} "${_entry_GPU}"
                                    "${_entry_GPU_OWN_TEST_LIMIT}" ${_entry_ARGUMENTS})
 

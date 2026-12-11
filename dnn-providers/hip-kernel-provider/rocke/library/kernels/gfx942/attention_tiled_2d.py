@@ -80,6 +80,7 @@ from rocke.helpers.attention import (
     warp_xor_reduce_sum,
     warp_xor_reduce_sum_32lane,
 )
+from rocke.helpers.attention_arch_caps import attn_arch_caps
 from rocke.helpers.distribution import make_static_tile_distribution
 from rocke.helpers.layouts import TransposeLdsReader
 from rocke.helpers.mfma_gemm_inner import decode_mfma_lanes
@@ -90,6 +91,13 @@ from rocke.helpers.transforms import (
     embed,
     indirect,
     unmerge,
+)
+
+from kernels.common._attention_paged_kv_copies import PagedKVCopies
+from kernels.common._attention_kv_seq_tail import (
+    block_table_max_idx as block_table_max_idx_of,
+    tile_page_id,
+    VTileBound,
 )
 
 
@@ -520,6 +528,8 @@ class UnifiedAttention2DTiledSpec:
         # Every flag changes the kernel or its ABI: a truthy non-bool such as
         # "false" must be refused, not read as True.
         require_annotated_bool_fields(self)
+        if self.block_size <= 0:
+            raise ValueError(f"block_size must be positive, got {self.block_size}")
         # gfx942 (CDNA3) variant: the narrow ``16x16x16`` default path only.
         # The wide-K (32x32x16 migration) and transpose-read / native-fp8
         # experimental knobs all depend on gfx950-only ISA (wide-K MFMA atoms,
@@ -587,7 +597,7 @@ class UnifiedAttention2DTiledSpec:
                 f"Other counts would need new MFMA distribution logic. "
                 f"num_warps=8 (BLOCK_M=128, THREADS=512) matches the BLOCK_M "
                 f"the production Triton 2D kernel uses for high-q prefill "
-                f"shapes; both are well within gfx950's 1024-thread CTA cap."
+                f"shapes; both are well within the 1024-thread CTA cap."
             )
         if self.block_m_per_warp not in (16, 32):
             raise ValueError(
@@ -795,6 +805,17 @@ class UnifiedAttention2DTiledSpec:
                 f"kv_cache_policy must be one of {', '.join(CACHE_POLICY_NAMES)} "
                 f"(got {self.kv_cache_policy!r})"
             )
+        # A direct K or V read is an i32 offset into the one cache buffer
+        # resource, so it cannot reach the pages past 2 GiB that i64 addressing
+        # exists for: they would read as zero.
+        for flag, operand in (("use_k_hbm_direct", "K"), ("use_v_hbm_direct", "V")):
+            if getattr(self, flag) and self.use_i64_kv_addr:
+                raise ValueError(
+                    f"gfx942 tiled 2D spec failed - use_i64_kv_addr=True with "
+                    f"{flag}=True, expected {flag}=False: the direct {operand} read "
+                    f"is an i32 offset into one {operand} cache buffer resource, "
+                    "which cannot reach pages past 2 GiB"
+                )
         if self.use_k_hbm_direct:
             if not (self.use_mfma_32x32x8 and self.use_transposed_qk_32x32):
                 raise ValueError(
@@ -809,16 +830,6 @@ class UnifiedAttention2DTiledSpec:
             if self.use_global_load_lds_k:
                 raise ValueError(
                     "use_k_hbm_direct is mutually exclusive with use_global_load_lds_k"
-                )
-            # The direct K read is an i32 offset into the one K cache buffer
-            # resource, so it cannot reach the pages past 2 GiB that i64
-            # addressing exists for: they would read as zero.
-            if self.use_i64_kv_addr:
-                raise ValueError(
-                    "gfx942 tiled 2D spec failed - use_i64_kv_addr=True with "
-                    "use_k_hbm_direct=True, expected use_k_hbm_direct=False: the "
-                    "direct K read is an i32 offset into one K cache buffer "
-                    "resource, which cannot reach pages past 2 GiB"
                 )
         if self.use_global_load_lds_k and self.kv_storage_dtype is not None:
             raise ValueError("use_global_load_lds_k v1 supports bf16/fp16 KV only")
@@ -852,6 +863,12 @@ class UnifiedAttention2DTiledSpec:
                     f"use_v_hbm_direct={self.use_v_hbm_direct}, expected both "
                     "False: the direct K and V reads address the cache through the "
                     "paged-KV descriptor, which the fast descriptor path does not build"
+                )
+            # The sliced-K loads address pages only through the generic paged
+            # descriptor, which the fast path does not build.
+            if self.use_k_sliced_ring:
+                raise ValueError(
+                    "use_fast_paged_kv_desc does not support use_k_sliced_ring"
                 )
         if self.use_agpr_alloc_zero:
             _agpr0_r4_s1mask_hlpv = (
@@ -1505,11 +1522,10 @@ def build_unified_attention_2d_tiled(
     # deposit stays lane-contiguous, so the [T, HD] K_lds / V_lds layout
     # (and the strided-V B-operand math that depends on it) is unchanged.
     #
-    # There is no catalog field for this today: ``memory.buffer_load_max_dwords``
-    # describes the *register* vector buffer-load width (4 on both gfx942 and
-    # gfx950) and does NOT capture the narrower load-*to-LDS* limit, so we
-    # encode the gfx942-specific value here rather than touching core/arch/.
-    ASYNC_LDS_MAX_DWORDS = 1
+    # The width comes from the attention capability table (the catalog's
+    # ``async_lds_max_dwords``), not ``memory.buffer_load_max_dwords``: that is
+    # the *register* vector buffer-load width (4 on both gfx942 and gfx950).
+    ASYNC_LDS_MAX_DWORDS = attn_arch_caps("gfx942").max_lds_dma_dwords
     ASYNC_LDS_MAX_BYTES_PER_LANE = ASYNC_LDS_MAX_DWORDS * 4
     BLOCK_M_PER_WARP = spec.block_m_per_warp
     # Number of stacked MFMA-M=16 atoms per warp's M dimension. For
@@ -2462,12 +2478,8 @@ def build_unified_attention_2d_tiled(
         # dwords in {1, 3, 4}; on CDNA3 only 1 (4 bytes/lane) legalises for
         # the load-*to-LDS* form, so the candidate list is clamped here.
         tile_bytes = T * HD  # 1 byte per fp8 element
-        fp8_dword_candidates = [
-            (d, by)
-            for (d, by) in [(4, 16), (3, 12), (1, 4)]
-            if d <= ASYNC_LDS_MAX_DWORDS
-        ]
-        for dwords_try, bytes_per_lane in fp8_dword_candidates:
+        for dwords_try in sorted(attn_arch_caps("gfx942").lds_dma_dwords, reverse=True):
+            bytes_per_lane = dwords_try * 4
             payload = THREADS * bytes_per_lane
             if tile_bytes >= payload and tile_bytes % payload == 0:
                 K_FP8_DWORDS = dwords_try
@@ -2592,19 +2604,12 @@ def build_unified_attention_2d_tiled(
     # ``indirect()`` table lookup inside the paged-KV descriptor doesn't
     # re-materialise the base into a VGPR.
     seq_base = b.to_sgpr_u32(b.mul(seq_idx, bt_stride_p))
-    # Block-table bounds. The paged-KV descriptor over-fetches
-    # ``N_BLOCKS_PER_TILE`` entries per tile from ``block_tables`` (one
-    # ``tile_idx`` worth, regardless of how many of those entries the
-    # current seq actually owns). For short ``kv_len[i]`` (e.g.
-    # decode with ``kv_len = 1`` and ``T = 64``) the over-fetched
-    # indices land past the end of ``block_tables`` -- the values read
-    # are uninitialised memory that, with bad luck, are >= num_blocks
-    # and route the downstream ``buffer_load`` to an unmapped page,
-    # crashing with "Memory access fault by GPU". GUARD the indirect
-    # lookup with the total block-table footprint so OOB lookups
-    # return ``0`` (a guaranteed-valid block id). Downstream causal /
-    # in_prefix masks already discard the bogus tokens.
-    block_table_max_idx = b.to_sgpr_u32(b.mul(num_seqs_p, bt_stride_p))
+    # A tile's block-table entries past the sequence's own read block 0
+    # (_attention_kv_seq_tail): with short sequences (decode, kv_len = 1,
+    # T = 64) they lie past the table's end, where a stale id faulted.
+    block_table_max_idx = block_table_max_idx_of(
+        b, seq_base, seq_len, BS, num_seqs_p, bt_stride_p
+    )
     if FAST_PAGED_KV_DESC:
         # Two logical blocks per tile (T=64 = 2 * BS=32). On gfx942 the
         # 1-dword async DMA needs ``FAST_CALLS_PER_BLOCK`` calls to drain one
@@ -2617,27 +2622,19 @@ def build_unified_attention_2d_tiled(
         assert kv_calls_per_tile == 2 * FAST_CALLS_PER_BLOCK
 
         def _fast_paged_kv_blocks(kv_tile_idx: Value) -> tuple[Value, Value]:
-            logical_block0 = b.mul(kv_tile_idx, b.const_i32(2))
-            logical_block1 = b.add(logical_block0, b.const_i32(1))
-            idx0 = b.add(seq_base, logical_block0)
-            idx1 = b.add(seq_base, logical_block1)
-            block0 = b.masked_global_load(
-                block_tables,
-                idx0,
-                b.cmp_lt(idx0, block_table_max_idx),
-                b.const_i32(0),
-                dtype=I32,
-                align=4,
+            block0, block1 = (
+                tile_page_id(
+                    b,
+                    block_tables,
+                    seq_base,
+                    block_table_max_idx,
+                    kv_tile_idx,
+                    blk,
+                    2,
+                )
+                for blk in range(2)
             )
-            block1 = b.masked_global_load(
-                block_tables,
-                idx1,
-                b.cmp_lt(idx1, block_table_max_idx),
-                b.const_i32(0),
-                dtype=I32,
-                align=4,
-            )
-            return b.to_sgpr_u32(block0), b.to_sgpr_u32(block1)
+            return block0, block1
 
         def _fast_paged_kv_voff(call: int, block0: Value, block1: Value):
             # ``FAST_CALLS_PER_BLOCK`` consecutive calls drain one logical
@@ -2702,74 +2699,127 @@ def build_unified_attention_2d_tiled(
                 ),
             )
 
-    # i64 K/V addressing: load the tile's page ids once and build one buffer
-    # resource per page. A resource per copy would reload its page id and wait
-    # on it, and since vmcnt drains in order, those waits also drain the copies
-    # issued before it. The non-fast K/V loaders below are i32-only otherwise.
+    # Tiles whose copies keep a wave's part in one page address each bf16/fp16
+    # K/V copy by its page (_attention_paged_kv_copies), through one buffer
+    # resource per page under i32 and i64 alike: on gfx942 that measured faster
+    # than the whole-cache resource with the page base in an offset. Each page
+    # id is read once per tile, a tile ahead (PAGE_PREFETCH). The K slices of the
+    # sliced ring stay on the paged-KV descriptor (see
+    # ``_issue_k_slice_load_runtime``).
+    page_copies = PagedKVCopies(
+        b,
+        block_size=BS,
+        head_size=HD,
+        halves_per_call=KV_HALVES_PER_CALL,
+        num_warps=NUM_WARPS,
+        blocks_per_tile=N_BLOCKS_PER_TILE,
+        calls_per_tile=kv_calls_per_tile,
+        kv_bytes=KV_BYTES,
+        head_stride_b=kv_stride_h_b,
+        lane_half_base=lane_half_base,
+        wave_id=wave_id if NUM_WARPS > 1 else None,
+        kv_head=kv_head_idx,
+        token_stride_b=kv_stride_tok_b,
+        page_stride_b=kv_stride_blk_b,
+        page_bytes=kv_block_bytes_c,
+        zero_soff=zero_soff,
+        i64=I64_KV_ADDR,
+        page_base_in_soffset=False,
+        page_resources=True,
+        cache_bytes=big_bytes,
+    )
+    KV_PAGES = not FAST_PAGED_KV_DESC and page_copies.wave_part_in_page
+    if I64_KV_ADDR and not FAST_PAGED_KV_DESC and not KV_PAGES:
+        # The descriptor K loaders below are i32-only. Raised, not asserted, so
+        # python -O cannot emit 32-bit offsets into a larger cache.
+        raise ValueError(
+            f"i64 K/V copies need a wave's part of a copy in one page "
+            f"(BS={BS}, HD={HD}, halves per wave={page_copies.wave_halves})"
+        )
+    # The bf16/fp16 async K and V loaders take page copies; the register V
+    # loaders, the K slice ring and fp8 keep their own addressing.
+    K_PAGE_COPIES = KV_PAGES and not (
+        K_SLICED_ACTIVE or K_HBM_DIRECT or K_FP8_MFMA or KV_FP8
+    )
+    V_PAGE_COPIES = KV_PAGES and not (
+        V_HBM_DIRECT or PV_FP8_MFMA or KV_FP8 or TRANSPOSED_V
+    )
+    PAGE_COPIES = K_PAGE_COPIES or V_PAGE_COPIES
+    # The loop carries the page ids of the current and the next tile and reads
+    # those of the tile after next one iteration ahead, right after the
+    # iteration-start drain, so no copy waits on a page-id load. Grouped KV2
+    # loads two tiles ahead and reads in place, as do tiles of more than 16
+    # pages, which the C++ twin's carry arrays bound, and tiles whose copies
+    # take their page from the wave.
+    PAGE_PREFETCH = (
+        PAGE_COPIES
+        and page_copies.uniform_blocks
+        and not GROUPED_KV2
+        and N_BLOCKS_PER_TILE <= 16
+    )
+    if PAGE_COPIES:
+        page_copies.emit_offsets()
+
+    def _tile_page_ids(kv_tile_idx: Value) -> list[Value]:
+        """The tile's page ids, one block-table read each, bounded by the
+        sequence's own entries (_attention_kv_seq_tail)."""
+        return [
+            tile_page_id(
+                b,
+                block_tables,
+                seq_base,
+                block_table_max_idx,
+                kv_tile_idx,
+                blk,
+                N_BLOCKS_PER_TILE,
+            )
+            for blk in range(N_BLOCKS_PER_TILE)
+        ]
+
+    def _tile_copy_pages(kv_tile_idx: Value, pages: Optional[list] = None):
+        """Each copy's block and the tile's page ids: ``pages`` when the loop
+        carries them for this tile, else read once before the copies."""
+        return page_copies.tile_pages(
+            lambda blk: tile_page_id(
+                b,
+                block_tables,
+                seq_base,
+                block_table_max_idx,
+                kv_tile_idx,
+                blk,
+                N_BLOCKS_PER_TILE,
+            ),
+            pages,
+        )
+
+    def _kv_head_page_b() -> Value:
+        """The kv head's byte offset within a page."""
+        return b.mul(kv_head_idx, b.const_i32(kv_stride_h_b))
+
+    def _kv_page_off(token: Value, dim: Value, kv_head_b: Value) -> Value:
+        """Byte offset of K/V[token, dim] within its page."""
+        return b.add(
+            b.add(b.mul(token, kv_stride_tok_b), kv_head_b),
+            b.mul(dim, b.const_i32(KV_BYTES)),
+        )
+
+    # i64 cfvst V loads: one page pointer per page of the tile, from one page-id
+    # load each, and an i32 offset within the page.
     PAGE_RSRC_I64 = I64_KV_ADDR and not FAST_PAGED_KV_DESC
     if PAGE_RSRC_I64:
-        # The spec and supports_tiled_2d guarantee both: tile_size is a multiple
-        # of block_size, and a copy (at most 8 warps x 64 lanes x 2 halves) never
-        # exceeds a page (at least 16 x 64 halves), all powers of two. Raised,
-        # not asserted, so python -O cannot emit copies that straddle pages.
-        if T % BS != 0 or (BS * HD) % KV_HALVES_PER_CALL != 0:
-            raise ValueError(
-                f"i64 K/V copies need whole pages per tile and per copy "
-                f"(T={T}, BS={BS}, HD={HD}, halves per copy={KV_HALVES_PER_CALL})"
-            )
-        CALLS_PER_PAGE = (BS * HD) // KV_HALVES_PER_CALL
 
         def _tile_page_ptrs(src: Value, kv_tile_idx: Value) -> list[Value]:
-            """Base pointers of the tile's pages, from one page-id load each."""
-            first = b.add(seq_base, b.mul(kv_tile_idx, b.const_i32(N_BLOCKS_PER_TILE)))
-            ptrs = []
-            for page in range(N_BLOCKS_PER_TILE):
-                idx = b.add(first, b.const_i32(page))
-                physical = b.masked_global_load(
-                    block_tables,
-                    idx,
-                    b.cmp_lt(idx, block_table_max_idx),
-                    b.const_i32(0),
-                    dtype=I32,
-                    align=4,
+            """Base pointers of the tile's pages (cfvst), one page-id read each."""
+            return [
+                b.global_ptr_add(
+                    src, b.mul(b.zext(page, I64), b.zext(kv_stride_blk_b, I64))
                 )
-                base = b.mul(
-                    b.zext(b.to_sgpr_u32(physical), I64), b.zext(kv_stride_blk_b, I64)
-                )
-                ptrs.append(b.global_ptr_add(src, base))
-            return ptrs
+                for page in _tile_page_ids(kv_tile_idx)
+            ]
 
-        def _kv_head_page_b() -> Value:
-            # The kv head's byte offset within a page.
-            return b.mul(kv_head_idx, b.const_i32(kv_stride_h_b))
-
-        def _kv_page_off(token: Value, dim: Value, kv_head_b: Value) -> Value:
-            # Byte offset of K/V[token, dim] within its page; shared with cfvst.
-            return b.add(
-                b.add(b.mul(token, kv_stride_tok_b), kv_head_b),
-                b.mul(dim, b.const_i32(KV_BYTES)),
-            )
-
-        def _tile_pages(
-            src: Value, kv_tile_idx: Value
-        ) -> tuple[list[Value], list[Value], Value]:
-            """Base pointers and buffer resources of the tile's pages, and the
-            kv head's byte offset within a page."""
-            ptrs = _tile_page_ptrs(src, kv_tile_idx)
-            rsrcs = [b.buffer_rsrc(ptr, kv_block_bytes_c) for ptr in ptrs]
-            return ptrs, rsrcs, _kv_head_page_b()
-
-        def _page_voff(call: int, kv_head_b: Value) -> Value:
-            # Byte offset of this lane's halves within the call's page.
-            half = b.add(
-                b.const_i32((call % CALLS_PER_PAGE) * KV_HALVES_PER_CALL),
-                lane_half_base,
-            )
-            token = b.div(half, b.const_i32(HD))
-            dim = b.mod(half, b.const_i32(HD))
-            return _kv_page_off(token, dim, kv_head_b)
-
-    def _issue_k_load_runtime(kv_tile_idx: Value, buf_idx: Value) -> None:
+    def _issue_k_load_runtime(
+        kv_tile_idx: Value, buf_idx: Value, pages: Optional[list] = None
+    ) -> None:
         """Issue async K loads for one tile into K_lds[buf_idx].
 
         CK's QRKSVSAsync pipeline deliberately makes K the early-prefetch
@@ -2790,20 +2840,27 @@ def build_unified_attention_2d_tiled(
         K_wave_base = b.smem_ptr_add(K_buf_base, wave_lds_offset_i64)
         if FAST_PAGED_KV_DESC:
             fast_block0, fast_block1 = _fast_paged_kv_blocks(kv_tile_idx)
-        if PAGE_RSRC_I64:
-            page_ptrs, page_rsrcs, kv_head_b = _tile_pages(key, kv_tile_idx)
+        elif K_PAGE_COPIES:
+            blocks, tile_ids = _tile_copy_pages(kv_tile_idx, pages)
+            page_copies.build_resources(blocks, tile_ids, key)
         for call in range(kv_calls_per_tile):
             k_rsrc = key_rsrc
             k_ptr = key
+            k_soff = zero_soff
             if FAST_PAGED_KV_DESC:
                 base_i64, voff = _fast_paged_kv_voff(call, fast_block0, fast_block1)
                 if base_i64 is not None:  # I64_KV_ADDR: per-block 64-bit base
                     k_ptr = b.global_ptr_add(key, base_i64)
                     k_rsrc = b.buffer_rsrc(k_ptr, kv_block_bytes_c)
-            elif PAGE_RSRC_I64:
-                k_ptr = page_ptrs[call // CALLS_PER_PAGE]
-                k_rsrc = page_rsrcs[call // CALLS_PER_PAGE]
-                voff = _page_voff(call, kv_head_b)
+            elif K_PAGE_COPIES:
+                k_ptr, k_rsrc, voff, k_soff = page_copies.copy(
+                    call, blocks, tile_ids, key, key_rsrc
+                )
+                if USE_GLOBAL_LOAD_LDS_K and k_soff is not zero_soff:
+                    # global_load_lds takes no soffset: the copy's part goes
+                    # into the scalar pointer.
+                    k_ptr = b.global_ptr_add(k_ptr, b.zext(k_soff, I64))
+                    k_soff = zero_soff
             else:
                 linear_half = b.add(
                     b.const_i32(call * KV_HALVES_PER_CALL), lane_half_base
@@ -2828,7 +2885,7 @@ def build_unified_attention_2d_tiled(
                     k_rsrc,
                     k_dst,
                     voff,
-                    zero_soff,
+                    k_soff,
                     ASYNC_LDS_MAX_DWORDS,
                     coherency=kv_cache_aux,
                 )
@@ -2867,6 +2924,9 @@ def build_unified_attention_2d_tiled(
         slot_off_i64 = b.const_i64(slot_idx * K_BUF_BYTES)
         K_slot_base = b.smem_ptr_add(K_lds_addr, slot_off_i64)
         K_wave_base = b.smem_ptr_add(K_slot_base, wave_lds_offset_i64)
+        # K slices stay on the paged-KV descriptor: page copies measured slower on
+        # the K ring (a page read per slice drains the slices in flight; one read
+        # shared by a tile's slices spills VGPRs on the depth-2 ring).
         for call in range(K_SLICE_CALLS_PER_TILE):
             linear_local = b.add(b.const_i32(call * KV_HALVES_PER_CALL), lane_half_base)
             token = b.div(linear_local, b.const_i32(K_SLICE_HD))
@@ -2911,7 +2971,12 @@ def build_unified_attention_2d_tiled(
                     coherency=kv_cache_aux,
                 )
 
-    def _issue_v_load_runtime(kv_tile_idx: Value, buf_idx: Value) -> None:
+    def _issue_v_load_runtime(
+        kv_tile_idx: Value,
+        buf_idx: Value,
+        v_tail: bool = True,
+        pages: Optional[list] = None,
+    ) -> None:
         """Issue async V loads for one tile into V_lds[0] (single-buffered).
 
         ``buf_idx`` is ignored -- V is single-buffered (safe because PV[i]
@@ -2925,19 +2990,41 @@ def build_unified_attention_2d_tiled(
         V_wave_base = b.smem_ptr_add(V_lds_addr, v_wave_lds_offset_i64)
         if FAST_PAGED_KV_DESC:
             fast_block0, fast_block1 = _fast_paged_kv_blocks(kv_tile_idx)
-        if PAGE_RSRC_I64:
-            _, page_rsrcs, kv_head_b = _tile_pages(value, kv_tile_idx)
+        elif V_PAGE_COPIES:
+            blocks, tile_ids = _tile_copy_pages(kv_tile_idx, pages)
+            page_copies.build_resources(blocks, tile_ids, value)
+        # Rows past the sequence load zero: see _attention_kv_seq_tail. Page
+        # copies through per-page i64 resources without global_load_lds K bound
+        # per lane, the faster form there.
+        v_lane_bound = V_PAGE_COPIES and I64_KV_ADDR and not USE_GLOBAL_LOAD_LDS_K
+        v_bound = (
+            VTileBound(
+                b,
+                seq_len,
+                kv_tile_idx,
+                T,
+                HD,
+                KV_HALVES_PER_CALL,
+                lane_half_base,
+                uniform=not v_lane_bound,
+            )
+            if v_tail
+            else None
+        )
         for call in range(kv_calls_per_tile):
             v_rsrc = value_rsrc
+            v_soff = zero_soff
+            linear_half = None
             if FAST_PAGED_KV_DESC:
                 base_i64, voff = _fast_paged_kv_voff(call, fast_block0, fast_block1)
                 if base_i64 is not None:
                     v_rsrc = b.buffer_rsrc(
                         b.global_ptr_add(value, base_i64), kv_block_bytes_c
                     )
-            elif PAGE_RSRC_I64:
-                v_rsrc = page_rsrcs[call // CALLS_PER_PAGE]
-                voff = _page_voff(call, kv_head_b)
+            elif V_PAGE_COPIES:
+                _, v_rsrc, voff, v_soff = page_copies.copy(
+                    call, blocks, tile_ids, value, value_rsrc
+                )
             else:
                 linear_half = b.add(
                     b.const_i32(call * KV_HALVES_PER_CALL), lane_half_base
@@ -2948,6 +3035,8 @@ def build_unified_attention_2d_tiled(
                     linear_half=linear_half,
                     kv_head=kv_head_idx,
                 )
+            if v_bound is not None:
+                voff = v_bound(voff, call, linear_half=linear_half)
             v_dst = b.smem_ptr_add(
                 V_wave_base, b.const_i64(call * V_BYTES_PER_CALL_SWZ)
             )
@@ -2958,7 +3047,7 @@ def build_unified_attention_2d_tiled(
                 v_rsrc,
                 v_dst,
                 voff,
-                zero_soff,
+                v_soff,
                 ASYNC_LDS_MAX_DWORDS,
                 coherency=kv_cache_aux,
             )
@@ -3736,7 +3825,7 @@ def build_unified_attention_2d_tiled(
                 fp8_elems_per_chunk,
             )
 
-    def _issue_k(tile_idx: Value, buf_idx: Value) -> None:
+    def _issue_k(tile_idx: Value, buf_idx: Value, pages: Optional[list] = None) -> None:
         """Issue a K load into the appropriate LDS slab.
 
         Three paths:
@@ -3758,9 +3847,14 @@ def build_unified_attention_2d_tiled(
         elif KV_FP8:
             _issue_fp8_dequant_loads(tile_idx, buf_idx, "K")
         else:
-            _issue_k_load_runtime(tile_idx, buf_idx)
+            _issue_k_load_runtime(tile_idx, buf_idx, pages)
 
-    def _issue_v(tile_idx: Value, buf_idx: Value) -> None:
+    def _issue_v(
+        tile_idx: Value,
+        buf_idx: Value,
+        v_tail: bool = True,
+        pages: Optional[list] = None,
+    ) -> None:
         """Issue a V load (single-buffered). See `_issue_k` for FP8 notes.
 
         ``V_lds`` is allocated with ``V_BUFS=1`` so only slot 0 is valid.
@@ -3789,7 +3883,7 @@ def build_unified_attention_2d_tiled(
         elif TRANSPOSED_V:
             _issue_v_transposed(tile_idx)
         else:
-            _issue_v_load_runtime(tile_idx, buf_idx)
+            _issue_v_load_runtime(tile_idx, buf_idx, v_tail, pages)
 
     def _read_k8_mfma_operand(
         buf_idx: Value, k_row: Value, k_off: Value, frag: int = 8
@@ -3993,8 +4087,17 @@ def build_unified_attention_2d_tiled(
     # the next thing scheduled, so this ordering is naturally
     # correct in the IR.
 
+    if PAGE_PREFETCH:
+        # Page ids of the first tile and of the one after it, carried into the
+        # loop; iteration i then reads the ids of tile i + 2.
+        start_next_raw = b.add(tile_start, b.const_i32(1))
+        start_next = b.select(
+            b.cmp_lt(start_next_raw, tile_end), start_next_raw, tile_start
+        )
+        start_pages = _tile_page_ids(tile_start)
+        start_next_pages = _tile_page_ids(start_next)
     # Prefetch tile_start's K into buffer 0 BEFORE the loop.
-    _issue_k(tile_start, b.const_i32(0))
+    _issue_k(tile_start, b.const_i32(0), start_pages if PAGE_PREFETCH else None)
 
     # ---------------- KV tile loop ----------------
     # Double-buffered: we carry ``cur_buf`` (the buffer that holds tile i's
@@ -4011,6 +4114,11 @@ def build_unified_attention_2d_tiled(
     #   6. Yield ``(m, l, acc, nxt_buf)`` so the next iter consumes nxt_buf.
     cur_buf_init = b.const_i32(0)
     iter_args.append(("cur_buf", cur_buf_init))
+    if PAGE_PREFETCH:
+        for j in range(N_BLOCKS_PER_TILE):
+            iter_args.append((f"page_cur{j}", start_pages[j]))
+        for j in range(N_BLOCKS_PER_TILE):
+            iter_args.append((f"page_next{j}", start_next_pages[j]))
 
     # ---------------- LICM hoist: per-reg invariants ----------------
     # ``qp_r``, ``qh_r``, ``row_ok``, ``causal_lim``, and ``alibi_per_row``
@@ -4116,7 +4224,7 @@ def build_unified_attention_2d_tiled(
     # Kept as a single masked loop. ``skip_mask`` is wired through (always
     # False here) so the experiment can be re-tried behind a flag if a future
     # change makes the kernel throughput-bound.
-    def _emit_kv_body(kv_tile_iv, carry, skip_mask):
+    def _emit_kv_body(kv_tile_iv, carry, skip_mask, v_tail=True):
         _cur_kv_tile[0] = kv_tile_iv
         if USE_IGLP_OPT:
             b.iglp_opt(1)
@@ -4134,6 +4242,14 @@ def build_unified_attention_2d_tiled(
             return acc_vals[n * ACC_M_ATOMS + atom]
 
         cur_buf = carry[ml_count + ACC_N_TILES * ACC_M_ATOMS]
+        if PAGE_PREFETCH:
+            pages_at = ml_count + ACC_N_TILES * ACC_M_ATOMS + 1
+            cur_pages = list(carry[pages_at : pages_at + N_BLOCKS_PER_TILE])
+            next_pages = list(
+                carry[pages_at + N_BLOCKS_PER_TILE : pages_at + 2 * N_BLOCKS_PER_TILE]
+            )
+        else:
+            cur_pages = next_pages = None
         # Single-buffered K: there is only slot 0, so the "next" buffer IS the
         # current one. (cur_buf is also pinned to 0 by the const-0 carry init +
         # the const-0 yield below.) Double-buffered K alternates 0<->1.
@@ -4202,11 +4318,20 @@ def build_unified_attention_2d_tiled(
         # the previous iteration waited all async loads before PV.
         b.s_waitcnt(vmcnt=0, lgkmcnt=0)
         b.sync()
+        if PAGE_PREFETCH:
+            # Read the page ids of the tile after next now, right after the
+            # iteration-start drain, so they arrive long before next iteration's
+            # copies need them. That tile is next iteration's safe_next_tile.
+            after_next_raw = b.add(kv_tile_iv, b.const_i32(2))
+            after_next = b.select(
+                b.cmp_lt(after_next_raw, tile_end), after_next_raw, next_tile_iv_raw
+            )
+            after_next_pages = _tile_page_ids(after_next)
         if EARLY_V_SCHEDULE:
             # V_lds is single-buffered. The iter-start full drain guarantees
             # the previous PV's V reads retired, so current V can be issued
             # before QK and overlap with QK + softmax.
-            _issue_v(kv_tile_iv, cur_buf)
+            _issue_v(kv_tile_iv, cur_buf, v_tail, cur_pages)
         if GROUPED_KV2:
             # Prototype schedule: while QK0 reads cur_buf, prefetch QK1 into
             # nxt_buf. This keeps the two K tiles resident simultaneously but
@@ -4698,18 +4823,29 @@ def build_unified_attention_2d_tiled(
                     S32_n[n] = acc32
         else:
             S_n = [[None] * QK_N_TILES for _ in range(M_ATOMS_PER_WARP)]
+
+            def _qk_b(n, k):
+                # 16x16x16 B (K^T) operand per lane: col = n*16 + lane%16,
+                # K = k*16 + lane_rg*4 + 0..3 (<4 x dtype>). K-step is 16 on
+                # gfx942 (no wide-K atom), so the per-lane column base is
+                # lane_rg*4 and each load is <4 x dtype>.
+                kc_off = b.add(b.const_i32(k * 16), b.mul(lane_rg, b.const_i32(4)))
+                k_row = b.add(b.const_i32(n * 16), lane_col)
+                return b.smem_load_vN(K_lds, cur_buf, k_row, kc_off, dtype=dtype, n=4)
+
+            # Read every K operand of QK before the first MFMA. Interleaved, LLVM
+            # can schedule each read right before its MFMAs and wait on it alone
+            # (seen when the K copies' page ids are loop-carried), paying one LDS
+            # round trip per read instead of one for the batch.
+            qk_b_all = {
+                (n, k): _qk_b(n, k)
+                for n in range(QK_N_TILES)
+                for k in range(QK_K_ITERS)
+            }
             for n in range(QK_N_TILES):
                 acc_per_atom = [b.zero_vec_f32(4) for _ in range(M_ATOMS_PER_WARP)]
                 for k in range(QK_K_ITERS):
-                    # 16x16x16 B (K^T) operand per lane: col = n*16 + lane%16,
-                    # K = k*16 + lane_rg*4 + 0..3 (<4 x dtype>). K-step is 16 on
-                    # gfx942 (no wide-K atom), so the per-lane column base is
-                    # lane_rg*4 and each load is <4 x dtype>.
-                    kc_off = b.add(b.const_i32(k * 16), b.mul(lane_rg, b.const_i32(4)))
-                    k_row = b.add(b.const_i32(n * 16), lane_col)
-                    B_v = b.smem_load_vN(
-                        K_lds, cur_buf, k_row, kc_off, dtype=dtype, n=4
-                    )
+                    B_v = qk_b_all[(n, k)]
                     for atom in range(M_ATOMS_PER_WARP):
                         acc_per_atom[atom] = _mfma_16x16x16(
                             b, dtype, A_kits[atom][k], B_v, acc_per_atom[atom]
@@ -4739,22 +4875,22 @@ def build_unified_attention_2d_tiled(
             elif not EARLY_V_SCHEDULE:
                 # When EARLY_V is set, V was already issued at iter start; do not
                 # re-issue (it would double-load and race the in-flight V).
-                _issue_v(kv_tile_iv, cur_buf)
-            _issue_k(safe_next_tile, nxt_buf)
+                _issue_v(kv_tile_iv, cur_buf, v_tail, cur_pages)
+            _issue_k(safe_next_tile, nxt_buf, next_pages)
         elif GROUPED_KV2:
-            _issue_v(kv_tile_iv, cur_buf)
+            _issue_v(kv_tile_iv, cur_buf, v_tail, cur_pages)
             # Both K buffers have been consumed by QK0/QK1. Refill cur_buf
             # with the next group's first K tile and carry cur_buf forward.
-            _issue_k(safe_next_tile, cur_buf)
+            _issue_k(safe_next_tile, cur_buf, next_pages)
         elif EARLY_V_SCHEDULE:
-            _issue_k(safe_next_tile, nxt_buf)
+            _issue_k(safe_next_tile, nxt_buf, next_pages)
         elif TRANSPOSED_V_STORE and _CFV_STORE_SPLIT:
             # Store-path cfv has already published V_lds during the transposed
             # softmax block. Keep the next-K prefetch schedule unchanged.
-            _issue_k(safe_next_tile, nxt_buf)
+            _issue_k(safe_next_tile, nxt_buf, next_pages)
         else:
-            _issue_v(kv_tile_iv, cur_buf)
-            _issue_k(safe_next_tile, nxt_buf)
+            _issue_v(kv_tile_iv, cur_buf, v_tail, cur_pages)
+            _issue_k(safe_next_tile, nxt_buf, next_pages)
 
         # ---- mask / scale / softcap / alibi / qq-bias ----
         # ALiBi and QQ-bias mirror Triton's apply-before-mask-result semantics:
@@ -5258,7 +5394,7 @@ def build_unified_attention_2d_tiled(
                     # accumulate tile1's PV into the already scaled block acc.
                     b.s_waitcnt(lgkmcnt=0)
                     b.sync()
-                    _issue_v(safe_tile1, nxt_buf)
+                    _issue_v(safe_tile1, nxt_buf, v_tail)
                     b.s_waitcnt(vmcnt=0, lgkmcnt=0)
                     b.sync()
                     for n in range(ACC_N_TILES):
@@ -5547,6 +5683,9 @@ def build_unified_attention_2d_tiled(
             for atom in range(ACC_M_ATOMS):
                 yields.append(new_acc[n * ACC_M_ATOMS + atom])
         yields.append(cur_buf if GROUPED_KV2 else nxt_buf)
+        if PAGE_PREFETCH:
+            yields.extend(next_pages)
+            yields.extend(after_next_pages)
         b.scf_yield(*yields)
 
     # ---- drive the (one or two) KV-loop phases ----
@@ -5576,7 +5715,8 @@ def build_unified_attention_2d_tiled(
             tile_start, _split, kv_step, _iter_args_u, iv_name="kv_tile_u"
         )
         with _ph1 as (kv_tile_iv, carry):
-            _emit_kv_body(kv_tile_iv, carry, True)
+            # Its tiles lie inside the sequence: V needs no tail handling there.
+            _emit_kv_body(kv_tile_iv, carry, True, v_tail=False)
         _iter_args2 = [(nm, res) for (nm, _i), res in zip(iter_args, _ph1.results)]
         kvloop = b.scf_for_iter(
             _split, tile_end, kv_step, _iter_args2, iv_name="kv_tile"
@@ -6423,7 +6563,6 @@ def build_gfx942_4warp_gqa(
         b.cmp_ge(qbase, qlen)
     ):  # padding q-block (AITER +num_seqs over-alloc) -> skip
         b.ret()
-
     V_lds = b.smem_alloc(
         dtype, [64, HD], name_hint="Vlds"
     )  # D128: 2x 32-key buffers (swizzled); D256: 64-key single
@@ -6461,15 +6600,13 @@ def build_gfx942_4warp_gqa(
         strides=(b.mul(hq_p, b.const_i32(HD)), HD, 1),
     )
 
-    # Every Q row is bounded by the last token of its sequence and every K/V page by
-    # its last page: the TOKBLK-row Q block and the KV tiles otherwise read Q rows
-    # and block-table entries past the sequence when its length is not a tile
-    # multiple (decode reads 127 Q rows past a 1-token sequence, off the end of the
-    # Q tensor). Unlike the lean body this clamps the page, not the key, so the
-    # per-lane page/offset split stays out of the KV loop (a per-tile key clamp
-    # was measurably slower on the fold cohort); keys past klen read rows of the
-    # last valid page. Those keys are masked to -inf (P = 0) and clamped rows are
-    # never stored, so only the addresses change.
+    # Every Q row is bounded by the last token of its sequence: the TOKBLK-row Q block
+    # otherwise reads rows past the sequence when its length is not a tile multiple
+    # (decode reads 127 Q rows past a 1-token sequence, off the end of the Q tensor).
+    # Clamped rows are never stored. Interior KV tiles bound their block-table page by
+    # the last page, which keeps the per-lane page/offset split out of the KV loop (a
+    # per-tile key clamp was measurably slower on the fold cohort); the masked tiles,
+    # which reach past klen, clamp the key instead (below).
     k_last_page = b.lshr(b.sub(klen, b.const_i32(1)), b.const_i32(BS_LOG2))
     q_last = b.sub(cu_q_stop, b.const_i32(1))
     # This lane's clamped Q row is loop-invariant, so it is computed once here
@@ -6489,11 +6626,27 @@ def build_gfx942_4warp_gqa(
         q_row = _clamp_to_last(b, q_row, q_last)
         q_row_head = qhead
 
-    def phys_key(kv, keytile):
-        page = b.add(b.mul(kv, b.const_i32(BPT)), b.div(keytile, b.const_i32(BS)))
-        lblk = b.add(b.mul(sid, bt_stride_p), b.smin(page, k_last_page))
-        pb = b.global_load_i32(BT, lblk)
-        return b.add(b.mul(pb, b.const_i32(BS)), b.mod(keytile, b.const_i32(BS)))
+    # The page clamp keeps the block-table read in bounds, but keys past klen in the
+    # last page still read its unused slots, and 0 * NaN is NaN in P @ V: tiles of the
+    # masked loops (the only ones that reach past klen) clamp the key to the
+    # sequence's last key instead, which also bounds its page.
+    k_last = b.sub(klen, b.const_i32(1))
+
+    def phys_key(kv, keytile, clamp):
+        if clamp:
+            key = _clamp_to_last(b, b.add(b.mul(kv, b.const_i32(BN)), keytile), k_last)
+            page = b.div(key, b.const_i32(BS))
+            slot = b.mod(key, b.const_i32(BS))
+        else:
+            page = b.add(b.mul(kv, b.const_i32(BPT)), b.div(keytile, b.const_i32(BS)))
+            page = b.smin(page, k_last_page)
+            slot = b.mod(keytile, b.const_i32(BS))
+        pb = b.global_load_i32(BT, b.add(b.mul(sid, bt_stride_p), page))
+        return b.add(b.mul(pb, b.const_i32(BS)), slot)
+
+    def kv_elem(kv, keytile, dim, clamp):
+        pk = phys_key(kv, keytile, clamp)
+        return b.add(b.mul(b.add(b.mul(pk, hkv_p), kvh), b.const_i32(HD)), dim)
 
     sc = b.fmul(scale_p, b.const_f32(_4WGQA_LOG2E))
     ninf = b.const_f32(-1e30)
@@ -6591,13 +6744,12 @@ def build_gfx942_4warp_gqa(
                     _rnb = b.add(b.const_i32(_kk * K), b.add(_kbapl, b.const_i32(_j)))
                     SWZ_V[(_kk, _nt, _j)] = swz(_rnb, _colv)
 
-    def fill_tile(tkv, buf_off):
+    def fill_tile(tkv, buf_off, clamp):
         for c in range(v_fill_nloads):
             lin = b.add(b.mul(tid, b.const_i32(v_fill_epw)), b.const_i32(c * 8))
             key = b.div(lin, b.const_i32(HD))
             hd = b.mod(lin, b.const_i32(HD))
-            pk = phys_key(tkv, key)
-            velem = b.add(b.mul(b.add(b.mul(pk, hkv_p), kvh), b.const_i32(HD)), hd)
+            velem = kv_elem(tkv, key, hd, clamp)
             row = b.add(buf_off, key)
             b.smem_store_vN(
                 V_lds,
@@ -6614,15 +6766,14 @@ def build_gfx942_4warp_gqa(
                 )
 
     def fill_load(
-        tkv,
+        tkv, clamp
     ):  # PREFETCH phase 1: issue global loads early -> latency hides under compute
         pf = []
         for c in range(v_fill_nloads):
             lin = b.add(b.mul(tid, b.const_i32(v_fill_epw)), b.const_i32(c * 8))
             key = b.div(lin, b.const_i32(HD))
             hd = b.mod(lin, b.const_i32(HD))
-            pk = phys_key(tkv, key)
-            velem = b.add(b.mul(b.add(b.mul(pk, hkv_p), kvh), b.const_i32(HD)), hd)
+            velem = kv_elem(tkv, key, hd, clamp)
             vr = b.global_load_vN(Vp, velem, dtype, 8, align=16)
             kr = b.global_load_vN(Kp, velem, dtype, 8, align=16)
             pf.append((vr, kr, key, hd))
@@ -6645,7 +6796,7 @@ def build_gfx942_4warp_gqa(
             buf_off = b.mul(
                 b.mod(kv, b.const_i32(2)), b.const_i32(32)
             )  # prefilled buffer (pipeline)
-            pk_kt = None
+            k_row = None
             knext = b.select(
                 b.cmp_lt(b.add(kv, b.const_i32(1)), kvend),
                 b.add(kv, b.const_i32(1)),
@@ -6655,15 +6806,20 @@ def build_gfx942_4warp_gqa(
                 b.mod(b.add(kv, b.const_i32(1)), b.const_i32(2)), b.const_i32(32)
             )
             pf = fill_load(
-                knext
+                knext, masked
             )  # issue next-tile loads NOW (hide under this tile's QK/softmax/PV)
         else:
             buf_off = b.const_i32(0)  # D256: single buffer, fill current tile in-body
             b.sync()  # D256 WAR: guard prev-iter PV V_lds reads before overwrite
-            fill_tile(kv, buf_off)
+            fill_tile(kv, buf_off, masked)
             b.sync()  # D256 RAW: V_lds ready
-            pk_kt = [
-                phys_key(kv, b.add(b.const_i32(kt * 32), ld.m_in_atom))
+            k_row = [
+                kv_elem(
+                    kv,
+                    b.add(b.const_i32(kt * 32), ld.m_in_atom),
+                    b.const_i32(0),
+                    masked,
+                )
                 for kt in range(NKEYT)
             ]
         S_T = [at.zero_acc(b) for _ in range(NKEYT)]
@@ -6679,13 +6835,7 @@ def build_gfx942_4warp_gqa(
                     _kcol = SWZ_K[(h, kt)] if _SWZH else swz(row_k, koff)
                     kf = b.smem_load_vN(K_lds, row_k, _kcol, dtype=dtype, n=APL)
                 else:
-                    kelem = b.add(
-                        b.mul(
-                            b.add(b.mul(pk_kt[kt], hkv_p), kvh),
-                            b.const_i32(HD),
-                        ),
-                        koff,
-                    )
+                    kelem = b.add(k_row[kt], koff)
                     kf = b.global_load_vN(Kp, kelem, dtype, APL, align=APL * 2)
                 S_T[kt] = at.emit(b, kf, q, S_T[kt])
         Sm = [[None] * CPL for _ in range(NKEYT)]
@@ -6809,17 +6959,26 @@ def build_gfx942_4warp_gqa(
 
     if HD128_PIPE:  # pipeline prologue: prefill first tile (D256/bs64 fills in-body)
         with b.scf_if(b.cmp_lt(kvstart, kvend)):
-            fill_tile(kvstart, b.mul(b.mod(kvstart, b.const_i32(2)), b.const_i32(32)))
+            fill_tile(
+                kvstart, b.mul(b.mod(kvstart, b.const_i32(2)), b.const_i32(32)), True
+            )
         b.sync()
     l1 = run_loop(kvstart, _a, iters, True, "kva")
     it1 = [("m2", l1.results[0]), ("l2", l1.results[1])] + [
         (f"b{nt}", l1.results[2 + nt]) for nt in range(NDdim)
     ]
-    l2 = run_loop(_a, _bnd, it1, False, "kvb")
+    # The D128 pipe prefetches tile kv+1 unclamped in the interior loop, so that loop stops one
+    # tile early: its last prefetch would be the first masked tile.
+    _bnd2 = (
+        b.select(b.cmp_lt(_a, _bnd), b.sub(_bnd, b.const_i32(1)), _bnd)
+        if HD128_PIPE
+        else _bnd
+    )
+    l2 = run_loop(_a, _bnd2, it1, False, "kvb")
     it2 = [("m3", l2.results[0]), ("l3", l2.results[1])] + [
         (f"c{nt}", l2.results[2 + nt]) for nt in range(NDdim)
     ]
-    l3 = run_loop(_bnd, kvend, it2, True, "kvc")
+    l3 = run_loop(_bnd2, kvend, it2, True, "kvc")
     m_f = l3.results[0]
     l_f = l3.results[1]
     accs_f = l3.results[2:]

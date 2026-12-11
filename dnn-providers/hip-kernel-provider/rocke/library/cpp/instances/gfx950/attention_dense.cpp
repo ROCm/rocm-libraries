@@ -5,6 +5,7 @@
 #include "attention_dense_internal.hpp"
 #include "rocke/error_boundary.hpp"
 #include "rocke/helper_helper_rocke.instances.gfx942.attention_tiled_2d.h"
+#include "rocke/helper_rocke.helpers.attention_arch_caps.h"
 
 #include <cstring>
 
@@ -22,6 +23,24 @@ const Spec& checked_native_tile(Builder* b, const Spec& spec)
                         spec.base.head_size,
                         max_head_size);
     return spec;
+}
+
+LdsDmaDwords lds_dma_dwords(Builder* b)
+{
+    rocke_attn_arch_caps_t caps;
+    char err[ROCKE_ERR_MSG_CAP];
+    if(!rocke_attn_arch_caps("gfx950", &caps, err, sizeof(err)))
+        rocke_i_set_err(b, ROCKE_ERR_VALUE, "%s", err);
+    // Ascending, so the first entry is the narrowest width.
+    const LdsDmaDwords dwords{caps.lds_dma_dwords[0], rocke_attn_caps_max_lds_dma_dwords(&caps)};
+    if(dwords.narrow != 1 || dwords.wide != 4)
+        rocke_i_set_err(b,
+                        ROCKE_ERR_VALUE,
+                        "gfx950 dense attention lane addressing assumes LDS-DMA widths (1, 4); "
+                        "the capability table gives (%d, %d)",
+                        dwords.narrow,
+                        dwords.wide);
+    return dwords;
 }
 } // namespace rocke_dense_gfx950
 

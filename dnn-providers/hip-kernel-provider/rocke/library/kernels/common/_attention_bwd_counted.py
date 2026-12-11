@@ -3,7 +3,9 @@
 
 """Counted in-loop waits of the attention backward q step (``loop_sync = "counted"``).
 
-Family glue for the backward kernels (Python-only, no C++ twin). Under
+Family glue for the backward kernels (C++ twin:
+``helper_rocke.instances.common._attention_bwd_counted.h``, byte-identical by
+``tests/parity/attention_bwd_counted_emit``). Under
 ``loop_sync = "counted"`` the q step changes its issue order and the wait of its
 in-loop barriers; the math, the LDS buffers and every accumulator chain stay
 those of the default step, so dK / dV and every dQ partial are bit for bit
@@ -214,11 +216,15 @@ class CountedWaits:
         self._issued += n
 
     def end_step(self) -> None:
-        """Check that the step issued exactly ``n_atomics`` atomics."""
+        """Check that the step issued exactly ``n_atomics`` atomics.
+
+        Raises ``ValueError`` otherwise: the waits counted so far assume
+        ``n_atomics``, so a step that issued another number would wait on the
+        wrong loads."""
         if self._issued != self.n_atomics:
-            raise AssertionError(
-                f"the q step issued {self._issued} dQ atomics, the count model "
-                f"assumes {self.n_atomics}"
+            raise ValueError(
+                f"counted q step failed - issued_atomics={self._issued}, "
+                f"expected n_atomics={self.n_atomics}"
             )
 
     def barrier(self, b: IRBuilder) -> None:

@@ -13,7 +13,7 @@ tuning geometry: ``spec_id`` names it and ``tuning_id`` names one
 configuration from its knob space -- the tile (``block_m`` / ``block_n``)
 included -- with ``auto`` being the candidate's default spec. The candidates
 are opt-in: only an explicit ``algorithm`` + ``spec_id`` selects one, except
-that an unpinned request for contiguous tensors (``layout='dense'``) with more
+that an unpinned request for dense tensors (``layout='dense'``) with more
 than one query row is pinned to the body :func:`dense_auto_order` names (see
 :func:`dispatch.attention.dispatch_attention`). Admission is the kernel's own
 ``supports_attention_dense``; dispatch adds no stricter gate.
@@ -31,7 +31,7 @@ from .candidate import (
     DENSE_PERSIST_ALGORITHM,
     make_dense_candidate,
 )
-from .common import AttentionRequest, normalize_band
+from .common import AttentionRequest, f32_bias_refusal, normalize_band
 from .dense_rules import (
     dense_kv_segments,
     dense_paged_fields,
@@ -85,18 +85,22 @@ GFX950_DENSE_VARIANTS: Tuple[Gfx950DenseVariant, ...] = (
         DENSE_GRID_ALGORITHM,
         persistent=False,
         wide_lds_dma=False,
-        # fp8 KV is grid-only -- the spec rejects persistent/paged (so the
-        # persistent variants do not advertise it).
-        features=_FEATURES | {"causal_bottom_right", "layout_paged", "fp8"},
+        # Additive bias is grid-body only, and fp32 only (see _base_spec). fp8 KV is
+        # grid-only too -- the spec rejects persistent/paged (so the persistent
+        # variants advertise neither). The spec also rejects bias with paged K/V or
+        # fp8 KV, so the candidates declare both features and a request for either
+        # pair is reported as a refused pin.
+        features=_FEATURES
+        | {"causal_bottom_right", "attn_bias", "layout_paged", "fp8"},
     ),
     # The grid body at the qb_minor block order: the grid the hipDNN kernel ingestor
-    # launches.
+    # launches, so it serves hipDNN's fp32 attn_mask too.
     Gfx950DenseVariant(
         "qbminor",
         DENSE_GRID_ALGORITHM,
         persistent=False,
         wide_lds_dma=False,
-        features=_FEATURES | {"causal_bottom_right", "layout_paged"},
+        features=_FEATURES | {"causal_bottom_right", "attn_bias", "layout_paged"},
         nonpersist_decode="qb_minor",
     ),
     Gfx950DenseVariant(
@@ -209,6 +213,10 @@ def _base_spec(req: AttentionRequest, variant: Gfx950DenseVariant):
         raise ValueError(
             f"gfx950 dense spec factory requires arch='gfx950', got {req.arch!r}"
         )
+    use_bias = req.use_attn_bias  # a bool: AttentionRequest refuses anything else
+    refusal = f32_bias_refusal(req, "gfx950 dense")
+    if refusal is not None:
+        raise ValueError(refusal)
     sq, sk = int(req.seqlen_q), int(req.seqlen_k)
     window = int(req.sliding_window)
     shared_bm = int(DENSE_TILE_GEOMETRIES[_DENSE_TILE]["block_m"])
@@ -237,6 +245,7 @@ def _base_spec(req: AttentionRequest, variant: Gfx950DenseVariant):
         and not variant.persistent
         and not req.use_sinks
         and not req.emit_lse
+        and not use_bias
     ):
         # A short query chunk over a long KV prefix launches few CTAs: halve the
         # query tile, then split each work item's KV range so the grid covers the
@@ -303,13 +312,14 @@ def _base_spec(req: AttentionRequest, variant: Gfx950DenseVariant):
         emit_lse=bool(req.emit_lse),
         right_bound=right_bound,
         kv_segments=kv_segments,
+        use_additive_bias=use_bias,
         **dense_paged_fields(req),
         kv_storage_dtype="fp8e4m3" if req.use_fp8 else None,
     )
 
 
 def dense_auto_order(req: AttentionRequest) -> Tuple[str, ...]:
-    """Candidate names, best first, for an unpinned contiguous-layout request.
+    """Candidate names, best first, for an unpinned dense-layout request.
 
     The persistent body pays off once the default tile yields at least one
     work item per persistent CTA and the causal diagonal is fixed (the moving

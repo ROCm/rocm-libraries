@@ -12,16 +12,13 @@ from __future__ import annotations
 
 from typing import Callable, Mapping, Optional
 
-from kernels.common.attention_unified import (
-    supports_native_unified_attention_coverage,
-    unified_lse_path_gate,
-)
 from rocke.dispatch.core import Capability, KernelCandidate, ShapeRange
 from rocke.dispatch.tuning import make_tuned_candidate
 
 from .common import (
     ATTENTION_ABI_VERSION,
     ATTENTION_FEATURES,
+    DENSE_ATTENTION_ABI_VERSION,
     FAMILY,
     UNIFIED_BLOCK_SIZES,
     UNIFIED_DTYPES,
@@ -30,6 +27,7 @@ from .common import (
     _dense_kernel_module,
     _request_errors,
     _tuning_problem,
+    _unified_path_coverage,
 )
 from .dense_rules import DenseSpace, DenseSupports
 from .unified_rules import TUNING_ALGORITHM, AttentionGeometryVariant, unified_space
@@ -52,23 +50,24 @@ DENSE_ALGORITHMS = frozenset(
 
 
 def _tuning_precheck(variant: AttentionGeometryVariant):
-    """Coverage for one geometry variant. The scalar coverage check refuses LSE
-    (the scalar kernel writes none), so it is asked about the LSE-off problem
-    and an LSE request must also pass the gate of the variant's own path: the
-    split-KV or tiled 2D gate owns which arches and features can write LSE."""
-    path_gate = unified_lse_path_gate(variant.path)
+    """Coverage for one geometry variant, judged by ``_unified_path_coverage``
+    on the variant's own path: the scalar check with the tiled-only features
+    (additive bias, LSE) stripped, then that path's gate for those features."""
 
     def precheck(req):
         problem = _tuning_problem(req)
-        ok, why = supports_native_unified_attention_coverage(problem, arch=variant.arch)
-        if ok and problem.emit_lse:
-            return path_gate(problem, arch=variant.arch)
-        return ok, why
+        return _unified_path_coverage(req, problem, variant.path, variant.arch)
 
     return precheck
 
 
-def make_tuning_candidate(variant: AttentionGeometryVariant) -> KernelCandidate:
+def make_tuning_candidate(
+    variant: AttentionGeometryVariant, extra_features: frozenset = frozenset()
+) -> KernelCandidate:
+    """One unified tuning candidate. ``extra_features`` are request features the
+    arch module declares for this variant's geometry on top of the common ones
+    (e.g. ``attn_bias``)."""
+
     def build(spec, arch):
         from .tuning_specs import validate_explicit_fp8_encoding
 
@@ -85,16 +84,20 @@ def make_tuning_candidate(variant: AttentionGeometryVariant) -> KernelCandidate:
             tiled_3d_signatures,
         )
 
+        # Only the gfx950 specs declare the field.
+        bias = bool(getattr(spec.kernel_spec, "use_additive_bias", False))
         if spec.path == "3d":
             segment, _ = tiled_3d_signatures(
                 spec.arch,
                 spec.kernel_spec.dtype,
                 kv_dtype=spec.kernel_spec.kv_storage_dtype,
+                include_additive_bias=bias,
             )
             return segment
         return tiled_2d_signature(
             spec.arch,
             spec.kernel_spec.dtype,
+            include_additive_bias=bias,
             kv_dtype=spec.kernel_spec.kv_storage_dtype,
             emit_lse=bool(getattr(spec.kernel_spec, "emit_lse", False)),
         )
@@ -127,7 +130,8 @@ def make_tuning_candidate(variant: AttentionGeometryVariant) -> KernelCandidate:
                 ATTENTION_FEATURES
                 if variant.builder_kind == "gfx942_4warp_gqa"
                 else ATTENTION_FEATURES | {"lse"}
-            ),
+            )
+            | frozenset(extra_features),
         ),
         space=unified_space(variant),
         base=_tuning_problem,
@@ -155,17 +159,19 @@ def make_dense_candidate(
         Callable[[object, Mapping[str, object]], Mapping[str, object]]
     ] = None,
     axis_names: Optional[frozenset] = None,
+    pinned_axes: frozenset = frozenset(),
 ) -> KernelCandidate:
     """One dense candidate. ``base_spec(req)`` is its default kernel spec (raise
     ``ValueError`` when the request cannot have one); ``supports`` is the
     kernel's own validator; ``features`` is the capability's feature set
-    (``layout_dense`` is added: every dense kernel reads contiguous tensors);
+    (``layout_dense`` is added: every dense kernel reads ``[B, S, H, D]`` tensors);
     ``algorithm`` the selector a pin names it by; ``recorded`` names the
     fields ``base_spec`` resolves per problem (see
     :meth:`rocke.dispatch.tuning.KnobSpace.recorded`); ``derived`` recomputes
     problem fields that depend on the knobs (see :class:`.DenseSpace`);
     ``axis_names`` limits the knobs the candidate takes (``None``: every
-    declared dense axis; empty: its default spec only)."""
+    declared dense axis; empty: its default spec only); ``pinned_axes`` names the
+    axes its grid fixes for every problem (see :class:`.DenseSpace`)."""
 
     def bind_torch(request, spec, tensors, **kwargs):
         from .bindings import bind_dense_attention_torch
@@ -177,7 +183,7 @@ def make_dense_candidate(
         family=FAMILY,
         algorithm=algorithm,
         spec_id=spec_id,
-        abi_version=ATTENTION_ABI_VERSION,
+        abi_version=DENSE_ATTENTION_ABI_VERSION,
         priority=3,
         capability=Capability(
             arches=(arch,),
@@ -185,7 +191,7 @@ def make_dense_candidate(
             supports_features=frozenset(features) | {"layout_dense"},
         ),
         space=DenseSpace(
-            abi=ATTENTION_ABI_VERSION,
+            abi=DENSE_ATTENTION_ABI_VERSION,
             arch=arch,
             path="dense",
             variant_id=variant_id,
@@ -194,6 +200,7 @@ def make_dense_candidate(
             recorded_fields=frozenset(recorded),
             derived=derived,
             axis_names=axis_names,
+            pinned_axes=frozenset(pinned_axes),
         ),
         base=base_spec,
         request_errors=_request_errors,

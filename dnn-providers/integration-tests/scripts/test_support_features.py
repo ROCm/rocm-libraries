@@ -1097,6 +1097,25 @@ def _packed_strides(order: tuple[int, ...]):
 
 _bhsd_strides = _packed_strides((0, 1, 2, 3))
 _bshd_strides = _packed_strides((0, 2, 1, 3))
+_sbhd_strides = _packed_strides((2, 0, 1, 3))
+
+
+def _padded_token_strides(dims: list[int]) -> list[int]:
+    """bshd with 64 spare elements after every token's heads."""
+    b, h, s, d = dims
+    return [s * (h * d + 64), d, h * d + 64, 1]
+
+
+def _batch_slice_strides(dims: list[int]) -> list[int]:
+    """bhsd viewing every second batch of a larger buffer."""
+    b, h, s, d = dims
+    return [2 * h * s * d, s * d, d, 1]
+
+
+def _packed_qkv_strides(dims: list[int]) -> list[int]:
+    """bshd with k and v of the same head count stored after q in each token."""
+    b, h, s, d = dims
+    return [s * 3 * h * d, d, 3 * h * d, 1]
 
 
 def _sdpa(
@@ -1228,6 +1247,88 @@ class TestSdpaExtract:
         with pytest.raises(FeatureError, match="stride order"):
             self._extract(strides=lambda dims: [1, 2, 3, 4])
 
+    def test_sbhd_layout(self) -> None:
+        assert self._group("layout", strides=_sbhd_strides) == "layout:sbhd"
+
+    @pytest.mark.parametrize(
+        "q_dims, k_dims, strides, expected",
+        [
+            ((2, 8, 128, 128), (2, 8, 128, 128), _padded_token_strides, "bshd_padded"),
+            ((2, 8, 128, 128), (2, 8, 128, 128), _packed_qkv_strides, "bshd_padded"),
+            # Packed GQA: the token holds q's 16 heads and k's and v's 4 each.
+            ((2, 16, 128, 128), (2, 4, 128, 128), _packed_qkv_strides, "bshd_padded"),
+            ((2, 8, 128, 128), (2, 8, 128, 128), _batch_slice_strides, "bhsd_padded"),
+        ],
+    )
+    def test_padded_layouts(self, q_dims, k_dims, strides, expected: str) -> None:
+        layout = self._group("layout", q_dims=q_dims, k_dims=k_dims, strides=strides)
+        assert layout == f"layout:{expected}"
+
+    @pytest.mark.parametrize(
+        "q_dims, strides, expected",
+        [
+            # Dims of extent one tie in the stride order, whatever their strides.
+            ((2, 1, 512, 64), [32768, 64, 64, 1], "bhsd"),
+            ((2, 8, 1, 128), [1024, 128, 1024, 1], "bshd"),
+            ((1, 8, 128, 128), _bshd_strides((1, 8, 128, 128)), "bshd"),
+            ((1, 8, 128, 128), [8 * 128 * 128, 128 * 128, 128, 1], "bhsd"),
+        ],
+    )
+    def test_extent_one_dims_do_not_pad(self, q_dims, strides, expected: str) -> None:
+        if callable(strides):
+            strides = strides(list(q_dims))
+        layout = self._group(
+            "layout",
+            q_dims=q_dims,
+            k_dims=q_dims,
+            strides=lambda dims: strides,
+        )
+        assert layout == f"layout:{expected}"
+
+    @pytest.mark.parametrize(
+        "strides, expected",
+        [
+            # Rows overlap: the token stride is below the heads it holds.
+            (
+                lambda dims: [dims[2] * dims[1] * dims[3], dims[3], dims[3], 1],
+                "layout:overlapping",
+            ),
+            (
+                lambda dims: [
+                    dims[1] * dims[3] + 64,
+                    dims[3],
+                    2 * _sbhd_strides(dims)[2],
+                    1,
+                ],
+                "layout:sbhd_padded",
+            ),
+            # A head-dim stride of 2 pads each row.
+            (
+                lambda dims: [2 * s for s in _packed_strides((0, 2, 3, 1))(dims)],
+                "layout:bsdh_padded",
+            ),
+        ],
+    )
+    def test_overlapping_and_padded_layouts_of_every_order(
+        self, strides, expected: str
+    ) -> None:
+        assert self._group("layout", strides=strides) == expected
+
+    def test_catalog_lists_the_new_layouts(self) -> None:
+        ids = {f.id for f in sdpa.FEATURES}
+        assert {
+            "layout:bhsd",
+            "layout:bshd",
+            "layout:bsdh",
+            "layout:sbhd",
+            "layout:bhsd_padded",
+            "layout:bshd_padded",
+            "layout:bsdh_padded",
+            "layout:sbhd_padded",
+            "layout:overlapping",
+            "layout:ragged",
+        } <= ids
+
     @pytest.mark.parametrize("order", list(sdpa.LAYOUTS))
     @pytest.mark.parametrize(
         "q_dims, zero_dim", [((2, 8, 64, 128), 2), ((2, 8, 1, 128), 1)]
@@ -1288,6 +1389,22 @@ class TestSdpaExtract:
         features = sdpa.extract(node, tensors)
         assert expected in features
         assert not any(f.startswith("broadcast:") for f in features)
+
+    @pytest.mark.parametrize(
+        "strides, expected",
+        [
+            (_batch_slice_strides, "layout:bhsd_padded"),
+            (_packed_qkv_strides, "layout:bshd_padded"),
+            (_padded_token_strides, "layout:bshd_padded"),
+        ],
+    )
+    def test_broadcast_q_keeps_its_padded_layout(self, strides, expected: str) -> None:
+        # The zeroed s fills its gap: the padding is in the other strides.
+        node, tensors = _sdpa(strides=strides)
+        tensors[1]["strides"][2] = 0
+        features = sdpa.extract(node, tensors)
+        assert expected in features
+        assert "broadcast:q" in features
 
     @pytest.mark.parametrize(
         "strides", [_bshd_strides, _bhsd_strides, lambda dims: [1, 2, 3, 4]]
@@ -1492,6 +1609,9 @@ class TestSdpaExtract:
             },
             {"dtype": "fp8_e5m2", "o_dtype": "bfloat16"},
             {"dtype": "fp8_e5m2_fnuz", "o_dtype": "bfloat16"},
+            {"strides": _sbhd_strides},
+            {"strides": _batch_slice_strides},
+            {"strides": _packed_qkv_strides},
             {
                 "dtype": "fp8_e4m3_fnuz",
                 "strides": _bshd_strides,
@@ -1538,6 +1658,12 @@ class TestSdpaExtract:
         reached |= sdpa.extract(node, tensors)
         for order in sdpa.LAYOUTS:
             reached |= self._extract(strides=_packed_strides(order))
+            reached |= self._extract(
+                strides=lambda dims, order=order: [
+                    2 * s for s in _strides_for_order(dims, order)
+                ]
+            )
+        reached |= self._extract(strides=lambda dims: [1, 1, 1, 1])
         node, tensors = _sdpa()
         for uid in (1, 2, 8):
             tensors[uid]["strides"][2] = 0
@@ -1619,6 +1745,25 @@ class TestSdpaBackwardExtract:
     def test_fp8_raises(self) -> None:
         with pytest.raises(FeatureError, match="dtype 'fp8_e4m3'"):
             self._extract(dtype="fp8_e4m3")
+
+    @pytest.mark.parametrize(
+        "strides, expected",
+        [
+            (_padded_token_strides, "layout:bshd"),
+            (_packed_qkv_strides, "layout:bshd"),
+            (_batch_slice_strides, "layout:bhsd"),
+        ],
+    )
+    def test_padded_layouts_keep_their_plain_name(self, strides, expected: str) -> None:
+        assert self._group("layout", strides=strides) == expected
+
+    def test_sbhd_is_not_a_backward_layout(self) -> None:
+        with pytest.raises(FeatureError, match="stride order"):
+            self._extract(strides=_sbhd_strides)
+
+    def test_catalog_has_no_forward_only_layout(self) -> None:
+        layouts = {f.id for f in sdpa_backward.FEATURES if f.id.startswith("layout:")}
+        assert layouts == {"layout:bhsd", "layout:bshd", "layout:ragged"}
 
     def test_kv_dtype_not_q_raises(self) -> None:
         node, tensors = _sdpa_backward()
@@ -7653,6 +7798,55 @@ class TestRealBundleTree:
         counted = sum(op.graphs for op in coverage.ops.values())
         assert units
         assert counted >= len(units)
+
+    def test_dense_sdpa_graphs_keep_their_plain_layout(
+        self, units: list[ClaimUnit]
+    ) -> None:
+        """Adding the padded and overlapping names moved no dense committed bundle.
+
+        A q whose strides are the dense strides of its order keeps its plain
+        name in both catalogs, as before; the forward catalog names a larger
+        stride ``_padded`` and a smaller one ``overlapping``; a backward q is
+        never given a forward-only name. A broadcast q's stride-0 dims have no
+        dense stride to compare, so only its name's order is checked here.
+        """
+        checked = {"SdpaAttributes": 0, "SdpaBackwardAttributes": 0}
+        for unit in units:
+            tensors = {t["uid"]: t for t in unit.graph.get("tensors") or []}
+            for node in unit.graph.get("nodes") or []:
+                node_type = node.get("type")
+                if node_type not in checked:
+                    continue
+                q = tensors[node["inputs"]["q_tensor_uid"]]
+                if q.get("ragged_offset_tensor_uid") is not None:
+                    continue
+                dims, strides = q["dims"], q["strides"]
+                module = sdpa if node_type == "SdpaAttributes" else sdpa_backward
+                order = sdpa.stride_order(dims, strides, module.LAYOUTS)
+                layouts = {
+                    f for f in module.extract(node, tensors) if f.startswith("layout:")
+                }
+                plain = module.LAYOUTS.get(order)
+                assert plain, f"{unit.bundle}: q stride order {order}"
+                checked[node_type] += 1
+                if node_type == "SdpaBackwardAttributes":
+                    assert layouts == {f"layout:{plain}"}, unit.bundle
+                    continue
+                if sdpa.broadcast(q):
+                    names = {f"layout:{plain}", f"layout:{plain}_padded"}
+                    assert len(layouts) == 1 and layouts <= names, unit.bundle
+                    continue
+                inner = [
+                    math.prod(dims[dim] for dim in order[i + 1 :]) for i in range(4)
+                ]
+                real = [(i, dim) for i, dim in enumerate(order) if dims[dim] != 1]
+                if any(strides[dim] < inner[i] for i, dim in real):
+                    assert layouts == {"layout:overlapping"}, unit.bundle
+                elif all(strides[dim] == inner[i] for i, dim in real):
+                    assert layouts == {f"layout:{plain}"}, unit.bundle
+                else:
+                    assert layouts == {f"layout:{plain}_padded"}, unit.bundle
+        assert all(checked.values()), checked
 
     def test_feature_matrix_knows_every_claimed_arch(
         self, units: list[ClaimUnit]

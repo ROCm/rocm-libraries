@@ -145,6 +145,18 @@ def test_registry_axes():
         assert not axis.applies(other, {"loop_sync": "counted"})
 
 
+@pytest.mark.parametrize("issued", [7, 9])
+def test_a_step_with_another_atomic_count_is_refused(issued):
+    waits = CountedWaits(8)
+    waits.step_entry()
+    waits.atomics(issued)
+    with pytest.raises(
+        ValueError,
+        match=rf"counted q step failed - issued_atomics={issued}, expected n_atomics=8",
+    ):
+        waits.end_step()
+
+
 @pytest.mark.parametrize("arch", MFMA_ARCHS)
 @pytest.mark.parametrize("head", HEADS)
 def test_vmcnt_field_bounds_representative_geometry(arch, head):

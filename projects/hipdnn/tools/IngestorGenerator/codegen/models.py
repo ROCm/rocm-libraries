@@ -504,6 +504,12 @@ class EngineSpec:
     #: that keeps them would leave a stale model ranking silently; the regeneration gates
     #: (tests/test_trained_rankers.py) fail instead.
     trained_catalog_sha256: dict[str, str] = field(default_factory=dict)
+    #: ``engine.trained_codegen``: arch -> ``{llvm_flavor, sha256}``, `tools/codegen_fingerprint.py`'s
+    #: hash of the LLVM IR the catalog's kernels lowered to when those models were trained.
+    #: The catalog fingerprint hashes descriptor fields only, so a builder or lowering edit
+    #: under unchanged specs would leave a stale model ranking silently; the regeneration
+    #: gates (tests/test_trained_rankers.py) fail instead.
+    trained_codegen: dict[str, dict[str, str]] = field(default_factory=dict)
 
     @property
     def namespace(self) -> str:
@@ -563,6 +569,12 @@ class SlotSpec:
     #: The slot's own ``specialization`` block: it partitions this slot's
     #: ``kmd_fields``.
     specialization: dict = field(default_factory=dict)
+    #: Trained rankers `uhd_gen promote` bound for this slot, role -> arch -> UHD
+    #: ids (only ``sort_kernel_catalog``); they follow the native ``default``.
+    heuristics: dict = field(default_factory=dict)
+    #: arch -> `tools/catalog_fingerprint.py` hash of this slot's catalog the models
+    #: bound under ``heuristics.sort_kernel_catalog.<arch>`` were trained on.
+    trained_catalog_sha256: dict = field(default_factory=dict)
 
 
 @dataclass

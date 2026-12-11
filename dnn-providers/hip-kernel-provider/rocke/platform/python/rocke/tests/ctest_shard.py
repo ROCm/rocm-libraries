@@ -22,6 +22,14 @@ this shard. The shard sources and this rule live in ``rocke.tests.ci_shard``,
 which runners that are not pytest share. The key is the module path plus the
 parameter id, so all tests of one parameter set run in the same shard.
 
+A module whose tests share costly work by some of their parameters, as GPU
+tests that compile one kernel per value of the parameters that select it, says
+which with ``@pytest.mark.rocke_shard_group(name, ...)`` (on a function, a
+class or a module's ``pytestmark``): the key is then the module path plus the
+values of those parameters only, so every test of the module that has the same
+values, whatever its function, runs in the same shard and the work is done once
+per run.
+
 A heavy test declares its cost with ``@pytest.mark.rocke_shard_cost(seconds)``
 (on a function, a class, a module's ``pytestmark`` or one ``pytest.param``; the
 closest mark wins). A shard key's cost is the sum over its tests, and the keys
@@ -93,11 +101,12 @@ __all__ = [
     "GTEST_TOTAL_ENV",
     "PLUGIN_NAME",
     "SHARD_COST_MARKER",
+    "SHARD_GROUP_MARKER",
     "SHARD_ENV",
     "drifted_cost_marks",
     "owns_selection",
     "parse_shard",
-    "register_shard_cost_marker",
+    "register_shard_markers",
     "resolve_shard",
     "select_items",
     "shard_costs",
@@ -108,26 +117,50 @@ __all__ = [
 
 PLUGIN_NAME = "rocke.tests.ctest_shard"
 SHARD_COST_MARKER = "rocke_shard_cost"
+SHARD_GROUP_MARKER = "rocke_shard_group"
 COST_MARK_TOLERANCE = 2.0
 
 
 def shard_key(item) -> str:
     """Module path plus parameter id (the test function name drops out, so
     the tests of one parameter set share a shard); the node id without
-    parameters."""
+    parameters. With a ``rocke_shard_group`` mark, module path plus the values
+    of the parameters it names, in its order (a parameter the test lacks drops
+    out)."""
     callspec = getattr(item, "callspec", None)
     if callspec is None:
         return item.nodeid
-    return f"{item.nodeid.split('::', 1)[0]}[{callspec.id}]"
+    module = item.nodeid.split("::", 1)[0]
+    grouping = item.get_closest_marker(SHARD_GROUP_MARKER)
+    if grouping is None:
+        return f"{module}[{callspec.id}]"
+    if grouping.kwargs or not grouping.args:
+        raise pytest.UsageError(
+            f"{item.nodeid}: {SHARD_GROUP_MARKER} takes the names of the parameters "
+            f"to group by, got args={grouping.args!r} kwargs={grouping.kwargs!r}"
+        )
+    values = [
+        f"{name}={callspec.params[name]!r}"
+        for name in grouping.args
+        if name in callspec.params
+    ]
+    return f"{module}[{','.join(values)}]"
 
 
-def register_shard_cost_marker(config) -> None:
-    """Declare the ``rocke_shard_cost`` mark, so a run that marks tests
-    without loading this plugin does not warn about an unknown mark."""
+def register_shard_markers(config) -> None:
+    """Declare the ``rocke_shard_cost`` and ``rocke_shard_group`` marks, so a
+    run that marks tests without loading this plugin does not warn about an
+    unknown mark."""
     config.addinivalue_line(
         "markers",
         f"{SHARD_COST_MARKER}(seconds): the rough cost of a heavy test, which "
         "places its shard key by cost instead of by hash (rocke.tests.ctest_shard)",
+    )
+    config.addinivalue_line(
+        "markers",
+        f"{SHARD_GROUP_MARKER}(name, ...): key the test's shard by the values of "
+        "these parameters only, so tests that share them share a shard "
+        "(rocke.tests.ctest_shard)",
     )
 
 
@@ -315,7 +348,7 @@ def pytest_addoption(parser):
 
 
 def pytest_configure(config):
-    register_shard_cost_marker(config)
+    register_shard_markers(config)
     try:
         resolved = resolve_shard(from_gtest=config.getoption(ACTIVATION_FLAG))
     except ValueError as error:

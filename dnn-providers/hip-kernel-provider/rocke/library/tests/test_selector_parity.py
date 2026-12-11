@@ -11,8 +11,9 @@ required.
 These tests encode the expected routing decisions so a selector change that
 moves a cohort onto another kernel is caught on any developer machine. The C++
 twin (``attention_unified_selectors.cpp``) must make the same decisions;
-``test_selector_cpp_parity.py`` compares the two engines through the
-``rocke_engine`` binding on a grid that includes the biased combo cohort below.
+``test_selector_cpp_parity.py`` and ``test_attention_selector_cpp_parity.py``
+compare the two engines through the ``rocke_engine`` binding on grids that
+include the biased combo cohort below.
 
 Biased combo geometry (ALiBi, QQ bias or softcap) rides the combo: the transposed
 softmax body applies the bias per score. Only the no-window VALU sub-flags that
@@ -21,6 +22,7 @@ cannot fold it (mask-once, mask-limit) turn off.
 
 from __future__ import annotations
 
+import os
 import unittest
 from contextlib import contextmanager
 from dataclasses import asdict, fields, replace
@@ -50,7 +52,6 @@ from kernels.gfx950.attention_tiled_2d import (
 from kernels.gfx1250.attention_tiled_2d import (
     UnifiedAttention2DTiledSpec as Gfx1250TiledSpec,
 )
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -480,6 +481,68 @@ class TestI64KvAddr(unittest.TestCase):
                     self.assertEqual(meta.kv_addr_limit, limit)
                     _au._check_kv_addr_width(p, _kv_cache(n, p), limit)
 
+    @staticmethod
+    def _decode_prob(num_kv_blocks: int) -> UnifiedAttentionProblem:
+        # 16 tokens x 8 kv-heads x 128 dims x 2 bytes = 32 KiB blocks, like the
+        # combo shape, so the same block counts straddle the i32 buffer range.
+        return _prob(
+            128,
+            16,
+            32,
+            8,
+            max_seqlen_q=1,
+            max_seqlen_k=8192,
+            num_seqs=4,
+            total_q=4,
+            num_kv_blocks=num_kv_blocks,
+        )
+
+    _GFX942_3D_I64_REASON = (
+        "gfx942 tiled 3D does not support i64 KV addressing "
+        "(paged KV cache past what its K/V loader reads) yet"
+    )
+
+    def test_gfx942_3d_gate_rejects_i64_kv(self):
+        # The gfx942 3D spec has no i64 KV path. Rejecting at the gate lets auto
+        # dispatch fall back to 2D for a decode problem select_path() sends to
+        # 3D, instead of raising from the spec. 65537 blocks are past 2^31 bytes,
+        # beyond every gfx942 3D K/V loader.
+        small = self._decode_prob(_AT_I32_LIMIT)
+        large = self._decode_prob(65537)
+        self.assertEqual(large.select_path(), "3d")
+        for arch in ("gfx942", "gfx942:sramecc+"):
+            with self.subTest(arch=arch):
+                ok, _ = _au.supports_native_unified_attention_3d_tiled(small, arch)
+                self.assertTrue(ok)
+                self.assertEqual(
+                    _au.supports_native_unified_attention_3d_tiled(large, arch),
+                    (False, self._GFX942_3D_I64_REASON),
+                )
+        ok, _ = _au.supports_native_unified_attention_tiled(large, "gfx942")
+        self.assertTrue(ok)
+
+    def test_gfx942_3d_gate_follows_the_kv_loader(self):
+        # Past the i32 buffer range but within 2^31 bytes: the wide K/V loader
+        # reads it with i32 offsets, so the 3D spec needs no i64 and the gate
+        # admits it. The async copies are bounded by the buffer range, so with
+        # the wide loader off the spec would need i64 and the gate rejects it.
+        for n in (_OVER_I32_LIMIT, 65536):
+            p = self._decode_prob(n)
+            with self.subTest(num_kv_blocks=n):
+                ok, _ = _au.supports_native_unified_attention_3d_tiled(p, "gfx942")
+                self.assertTrue(ok)
+                with mock.patch.dict(os.environ, {"HIPDNN_GFX942_3D_WKV": "0"}):
+                    self.assertEqual(
+                        _au.supports_native_unified_attention_3d_tiled(p, "gfx942"),
+                        (False, self._GFX942_3D_I64_REASON),
+                    )
+
+    def test_gfx950_3d_gate_admits_i64_kv(self):
+        ok, _ = _au.supports_native_unified_attention_3d_tiled(
+            self._decode_prob(_OVER_I32_LIMIT), "gfx950"
+        )
+        self.assertTrue(ok)
+
 
 # d128 bs16 4-kv-head bf16 blocks are 16 KiB, so 131072 blocks are exactly 2^31
 # bytes: 64 sequences of 32768 tokens.
@@ -760,6 +823,7 @@ class TestKvAddrLimit(unittest.TestCase):
             "use_sinks",
             "use_alibi",
             "use_qq_bias",
+            # Loads only the separate bias tensor.
             "use_additive_bias",
             "use_transposed_scalar_state",
             "use_transposed_invariant_hoist",
@@ -877,6 +941,33 @@ class TestKvAddrLimit(unittest.TestCase):
         # an i64 branch: an i64 problem gets no cache limit.
         p = _cfvst_prob(num_kv_blocks=_OVER_I32_LIMIT)
         with _patch_arch("gfx942"), _clear_launch_memos():
+            spec = _asb._tiled_spec_from_problem(p, "gfx942")
+            self.assertTrue(spec.use_i64_kv_addr)
+            self.assertTrue(spec.use_conflict_free_v_store)
+            meta = _au._get_2d_launch_meta(
+                p, _au._tiled_cache_key(p, "gfx942"), arch="gfx942"
+            )
+        self.assertIsNone(meta.kv_addr_limit)
+
+    def test_gfx942_decode_refused_by_3d_falls_back_to_i64_cfvst(self):
+        # fp16 D64 decode with equal head counts on a cache past 2 GiB: the 3D
+        # gate refuses i64 on gfx942, so this launches 2D, and that spec must be
+        # an i64 kernel with no cache limit rather than an i32 one that refuses.
+        block_bytes = 32 * 32 * 64 * 2
+        p = _prob(
+            64,
+            32,
+            32,
+            32,
+            dtype="fp16",
+            max_seqlen_q=1,
+            num_seqs=8,
+            total_q=8,
+            num_kv_blocks=2**31 // block_bytes + 1,
+        )
+        with _patch_arch("gfx942"), _clear_launch_memos():
+            ok, _ = _au.supports_native_unified_attention_3d_tiled(p, "gfx942")
+            self.assertFalse(ok)
             spec = _asb._tiled_spec_from_problem(p, "gfx942")
             self.assertTrue(spec.use_i64_kv_addr)
             self.assertTrue(spec.use_conflict_free_v_store)

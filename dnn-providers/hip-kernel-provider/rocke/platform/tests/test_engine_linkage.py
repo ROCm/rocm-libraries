@@ -864,6 +864,7 @@ def test_installed_ctest_entries_get_scoped_environment_contracts(
                 "PATH": os.pathsep.join(
                     [
                         str(rocm_path / "bin"),
+                        str(rocm_path / "llvm/bin"),
                         str(rocm_path / "lib/llvm/bin"),
                         ctest_env.get("PATH", ""),
                     ]
@@ -905,6 +906,12 @@ def test_installed_ctest_entries_get_scoped_environment_contracts(
                     environment_for(tests, "rocke_library_gdn_pytest")
                     == expected_mla_environment
                 )
+            # The attention CPU entry takes no compiler tools: its cases that
+            # need them skip, waiting for the CI test environment's tools, and
+            # rocke_library_attention_builds_pytest is the entry that has them.
+            assert environment_for(tests, "rocke_library_attention_cpu_pytest") == {
+                "PYTHONPATH": f"{test_ctest_rel}tests/library"
+            }
             assert (
                 environment_for(tests, "rocke_library_runner_contract_pytest")
                 == expected_runner_environment

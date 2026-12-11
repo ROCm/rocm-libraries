@@ -109,6 +109,7 @@ __all__ = [
     "DeviceMem",
     "KernelLauncher",
     "LaunchConfig",
+    "LaunchRecord",
     "LaunchSummary",
     "PipelineLauncher",
     "StreamConfig",
@@ -118,10 +119,12 @@ __all__ = [
     "launch_kernel",
     "make_kernel",
     "no_fence",
+    "observe_launches",
     "release_retained_for_stream",
     "retain_for_stream",
     "synchronize_and_release",
     "time_launches",
+    "use_runtime",
 ]
 
 
@@ -332,13 +335,81 @@ class WorkspaceSpec:
 # (everything lives on HIP itself); subclassing Runtime to add hooks
 # would still share the singleton.
 _HIP_RUNTIME: Optional[Runtime] = None
+# The runtime use_runtime routes this module's calls to, in its scope.
+_runtime_override: contextvars.ContextVar[Runtime | None] = contextvars.ContextVar(
+    "rocke_launcher_runtime_override", default=None
+)
 
 
 def _runtime() -> Runtime:
     global _HIP_RUNTIME
+    override = _runtime_override.get()
+    if override is not None:
+        return override
     if _HIP_RUNTIME is None:
         _HIP_RUNTIME = Runtime()
     return _HIP_RUNTIME
+
+
+@contextmanager
+def use_runtime(runtime: Runtime) -> Iterator[None]:
+    """Context: every launch, allocation and stream call of this module inside
+    goes to ``runtime`` instead of the process's HIP :class:`Runtime`.
+
+    ``runtime`` is a :class:`Runtime`, or an object with the :class:`Runtime`
+    methods the calls inside the scope make (a recorder that captures launches
+    without a GPU implements ``load_module``, ``launch``, ``launch_blocking``
+    and ``retain_for_stream``). The previous runtime is back on exit, also when
+    the body raises; scopes nest, and each thread or task sees only its own (a
+    context variable). An object built inside the scope keeps what ``runtime``
+    gave it: a :class:`KernelLauncher` keeps the module ``load_module``
+    returned, so drop launchers built under a recorder with the scope."""
+    token = _runtime_override.set(runtime)
+    try:
+        yield
+    finally:
+        _runtime_override.reset(token)
+
+
+@dataclass(frozen=True)
+class LaunchRecord:
+    """One launch a :class:`KernelLauncher` accepted, as :func:`observe_launches`
+    hands it over: the kernel (``kernel_name``, its code object ``hsaco``, its
+    ``signature``), the ``values`` it was given and the ``kernarg`` bytes they
+    pack to, and the geometry and stream it goes out with."""
+
+    kernel_name: str
+    hsaco: bytes
+    signature: tuple[Mapping[str, Any], ...]
+    values: Mapping[str, Any]
+    kernarg: bytes
+    grid: tuple[int, int, int]
+    block: tuple[int, int, int]
+    cluster: tuple[int, int, int] | None
+    shared_bytes: int
+    stream: int
+
+
+# The observer observe_launches hands each accepted launch to, in its scope.
+_launch_observer: contextvars.ContextVar[Callable[[LaunchRecord], None] | None] = (
+    contextvars.ContextVar("rocke_launch_observer", default=None)
+)
+
+
+@contextmanager
+def observe_launches(observer: Callable[[LaunchRecord], None]) -> Iterator[None]:
+    """Context: each launch a :class:`KernelLauncher` accepts inside is handed to
+    ``observer`` as one :class:`LaunchRecord`, once every check that can refuse
+    it has passed and before it goes to the runtime. That holds for a call and
+    for :meth:`KernelLauncher.bind` (observed once, when it binds). A recorder
+    that stands in for the runtime (:func:`use_runtime`) records launches from
+    it. The previous observer is back on exit, also when the body raises; scopes
+    nest, and each thread or task sees only its own (a context variable)."""
+    token = _launch_observer.set(observer)
+    try:
+        yield
+    finally:
+        _launch_observer.reset(token)
 
 
 def retain_for_stream(stream: int, *objects: Any) -> None:
@@ -583,14 +654,16 @@ class KernelLauncher:
             )
         return cluster
 
-    def _checked_launch(
+    def _accepted_launch(
         self, values: Mapping[str, Any], config: LaunchConfig
-    ) -> tuple[bytes, tuple[int, int, int], tuple[int, int, int] | None]:
+    ) -> tuple[Any, bytes, tuple[int, int, int], tuple[int, int, int] | None, int]:
         """The one check-and-pack step of every launch: check the contract (when
-        the launcher holds one), resolve the block and the cluster, and pack.
+        the launcher holds one), resolve the block and the cluster, pack, take the
+        kernel handle and resolve the stream; then hand the launch to the
+        :func:`observe_launches` observer, if one is set.
 
-        Returns ``(packed arguments, block, cluster)``; raises
-        :class:`LaunchRefused` before anything is packed when a row fails.
+        Returns ``(kernel handle, packed arguments, block, cluster, stream)``;
+        raises :class:`LaunchRefused` before anything is packed when a row fails.
         """
         if self._contract is not None:
             support = self._contract.check(values, block=config.block, at_launch=True)
@@ -598,7 +671,26 @@ class KernelLauncher:
                 raise LaunchRefused.of(self._kernel_name, support.reasons)
         block = self._resolve_block(config)
         cluster = self._resolve_cluster(config)
-        return self._packer(values), block, cluster
+        args = self._packer(values)
+        fn = self._live_fn()
+        stream = resolve_stream(config.stream)
+        observer = _launch_observer.get()
+        if observer is not None:
+            observer(
+                LaunchRecord(
+                    kernel_name=self._kernel_name,
+                    hsaco=self._hsaco,
+                    signature=tuple(self._signature),
+                    values=dict(values),
+                    kernarg=bytes(args),
+                    grid=tuple(config.grid),
+                    block=tuple(block),
+                    cluster=cluster,
+                    shared_bytes=int(config.shared_bytes),
+                    stream=stream,
+                )
+            )
+        return fn, args, block, cluster, stream
 
     def __call__(
         self,
@@ -607,8 +699,7 @@ class KernelLauncher:
         config: LaunchConfig,
     ) -> LaunchSummary:
         rt = _runtime()
-        args, block, cluster = self._checked_launch(values, config)
-        stream = resolve_stream(config.stream)
+        fn, args, block, cluster, stream = self._accepted_launch(values, config)
         fence = _resolved_fence(config.fence)
 
         if fence:
@@ -622,7 +713,7 @@ class KernelLauncher:
             # there's no bucket growth and no need to attach tensor
             # refs to a completion event.
             rt.launch_blocking(
-                self._live_fn(),
+                fn,
                 config.grid,
                 block,
                 args,
@@ -643,7 +734,7 @@ class KernelLauncher:
         # us and ~1 us per launch in tight benchmark loops, and
         # multiple-percent on tiny kernels like the conv bake-off.
         rt.launch(
-            self._live_fn(),
+            fn,
             config.grid,
             block,
             args,
@@ -674,14 +765,14 @@ class KernelLauncher:
         The arguments are checked once, when they are packed, exactly as a
         call checks them.
         """
-        args, block, cluster = self._checked_launch(values, config)
+        fn, args, block, cluster, stream = self._accepted_launch(values, config)
         launch = _runtime().prepare_launch(
-            self._live_fn(),
+            fn,
             config.grid,
             block,
             args,
             shared_bytes=config.shared_bytes,
-            stream=resolve_stream(config.stream),
+            stream=stream,
             cluster=cluster,
         )
         keep = tuple(values.values())

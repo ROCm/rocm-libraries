@@ -160,6 +160,11 @@ the strategy's biggest holes live (see
   [`instances/differential/numeric.py`](platform/tests/instances/differential/numeric.py))
   drive kernels on device and check the result within tolerance. Model-glue lanes
   exercise end-to-end kernel wiring for real model shapes.
+- **A GPU test of a library kernel reaches it through the dispatcher.** It asks
+  the dispatch factory for a real problem's spec and launches that, so it
+  checks the kernel users get; pinning knobs on the dispatched spec (the grid, a
+  tile, a load form) keeps that. A spec built by hand checks a kernel the shipped
+  path may never select.
 - **How a GPU numeric test bounds the error.** Hold each output element to its
   own bound, `|out - ref| <= atol + rtol * |ref|` (`Tolerance` and
   `assert_within_tolerance` in `rocke.numeric.compare`). A bound on the
@@ -831,6 +836,16 @@ their presence in the source tree nor their installation makes them gated.
 Coverage gaps in [§7](#7-current-state-vs-target-the-gap-registry-wip) therefore
 need to be checked against both registration and the selected CI tier.
 
+**Advisory-wrapper source tests.**
+[`library/tests/test_static_analysis_checks.py`](library/tests/test_static_analysis_checks.py)
+covers the non-blocking pre-push wrapper in `tools/static_analysis/` (see the
+[guide](docs/static-analysis.md)); it runs under `--noconftest`, so it needs no
+kernel or GPU fixtures. No CI job runs it: it reads the wrapper and the files git
+lists, which the installed test tree has neither of, so it is not part of
+installed-artifact CTest, and `library/tests/run_all.py` runs it from a source
+checkout (its record in `pending_lanes.py` says so). It does not run the advisory
+hooks on PR code or enforce analyzer findings.
+
 Installed library GPU selection includes attention tests, but their Torch and
 architecture gates can still skip all numeric execution. The pinned SDPA lane
 uses an independently qualified bundle to run its enrolled cases without Torch.
@@ -884,7 +899,13 @@ in seconds with `@pytest.mark.rocke_shard_cost(seconds)`; the keys that carry
 a cost are then spread over the CI shards heaviest first, each onto the CI
 shard with the least declared cost so far (`rocke.tests.ci_shard.place_keys`).
 Keys without a cost keep the hash. Mark only the few groups that unbalance an
-entry, measured with `--durations`.
+entry, measured with `--durations`. Tests that share costly work by some of
+their parameters, such as GPU tests that compile one kernel per value of the
+parameters that select it, or rows that check the same inputs against one
+memoized reference, say which with
+`@pytest.mark.rocke_shard_group(name, ...)`: their key is then the module path
+plus the values of those parameters only, so they run on one CI shard, in one
+worker, and the work is done once.
 
 **How an entry turns on sharding.** `platform/CMakeLists.txt` defines
 `_ROCKE_INSTALLED_PYTEST` as
@@ -968,8 +989,10 @@ code when they cannot run on this machine.
 
 **Worker processes within a CI shard.** CTest runs a CI shard's entries one at a
 time, so one pytest entry runs on one CPU of the shard's machine. A pytest entry
-that takes more than a few seconds of a shard and launches kernels in few or
-none of its tests gives `WORKERS` to `rocke_installed_pytest_entry`, which
+that takes more than a few seconds of a shard gives `WORKERS` to
+`rocke_installed_pytest_entry` when its tests launch kernels in few or none of
+them, or when they compile their kernels on the CPU before they launch them (a
+GPU entry), which
 follows `_ROCKE_INSTALLED_PYTEST` with `_ROCKE_INSTALLED_PYTEST_WORKERS` (`-p
 rocke.tests.ctest_workers --rocke-workers 4`, `platform/CMakeLists.txt`). The
 entry's process then starts up to four pytest workers on its own command line,
@@ -979,10 +1002,10 @@ with their combined status. Each worker keeps the same items the CI shard keeps,
 then its own part of them: the costed keys heaviest first, the others by a hash
 salted apart from the shard's. Each item runs in exactly one worker. The entry's
 log shows each worker's output as it comes, every line prefixed with
-`[w<index>]`. The few GPU tests of such an entry (the platform pytest parts have
-some) share the shard's GPU among the workers. `rocke_library_gpu_pytest` takes
-workers too, its workers sharing the shard's GPU: its tests compile their
-kernels on the CPU before they launch them. Mark a test `rocke_run_alone` when
+`[w<index>]`. The GPU tests of such an entry share the shard's GPU among the
+workers. A GPU entry whose tests share a compiled kernel across parameter sets
+keys its shards by the parameters that select the kernel
+(`rocke_shard_group`, above), so each kernel compiles in one worker. Mark a test `rocke_run_alone` when
 another process using the device at the same time can change its result, as when
 it needs most of the device's memory or reads the free memory. No worker runs
 it: when the CI shard selects such tests, the entry runs them one after another
@@ -1170,6 +1193,22 @@ outside the CTest directory. There, entries that put only `tests/library` on
 
 ### 5.0.3 Choosing a tier and an entry for a test
 
+**Adding a test.** Each step's rule lives in the section it links to.
+
+1. Place it: the cheapest level that proves the claim, a tier and an existing
+   CTest entry (this section), or a registry record with its lane, a live
+   ticket and an expiry ([§5.4](#54-tests-that-do-not-run-normally-one-registry)).
+2. No torch ([§6](#6-invariants--contracts)).
+3. Make it prove its claim: against an independent reference, not the kernel
+   or spec under test ([§3.1](#31-are-the-kernels-correct)), and failing on a
+   planted bug ("Make the test prove the claim", below).
+4. Reach a library kernel through the dispatcher
+   ([§3.1](#31-are-the-kernels-correct)).
+5. A test for a target nobody has run it on ships disabled, with a record
+   ([§5.4](#54-tests-that-do-not-run-normally-one-registry)).
+6. When the test grows an entry, re-record the entry's time ([Budgets](#budgets)).
+7. Run the pre-commit hooks ([What CI checks today](#what-ci-checks-today)).
+
 A test that no CTest entry runs does not run in CI, so choosing its place is
 part of writing it. [§5.0.1](#501-unit-discovery-versus-explicit-resource-gates)
 and [§5.0.2](#502-ci-shards-and-rocke-item-sharding) say how tests are
@@ -1221,8 +1260,11 @@ what the level below cannot see.
 **Make the test prove the claim.** Each new refusal has a test that asserts the
 error's type and message. A claim people rely on has a test that fails if the
 claim is false: assert the property claimed (the `align N` of a load, not only
-its vector type). Use real inputs, not stubs. A one-time claim (a measurement,
-"IR unchanged") needs evidence in the PR instead. Drop a claim you can't back.
+its vector type). Use real inputs, not stubs. A test that would still pass with a
+bug planted in the code it covers proves nothing: an assertion that cannot fail,
+a sweep whose every case can skip, an empty parametrization. A one-time claim (a
+measurement, "IR unchanged") needs evidence in the PR instead. Drop a claim you
+can't back.
 
 The golden entries lower with the Python engine only. The byte-identity
 gate over the kernel families runs in `tests/run_all.py`, through
@@ -1420,13 +1462,13 @@ show on that shard. It fails when:
   tier's budget (60 s quick, 1080 s standard; `TIMEOUT_CAP_FACTOR`);
 - the column's `sources` misdescribe its times: each timed entry sits under
   exactly one source, the description of the run that measured it;
-- a collected split pytest entry selects more tests than its recorded time
-  covers (the column's `test_counts`; the check lists the cases of split
-  entries only, so an unsplit entry's growth is not judged). The projection
-  divides an entry's recorded time over its shards, so tests added to an entry
-  would not move it: the grown entry fails until its time is re-recorded from
-  a run of its current tests. An entry without a recorded count (a column
-  recorded before counts existed, a runner that is not pytest, or one whose
+- a collected split entry selects more cases than its recorded time covers
+  (the column's `test_counts`; the check lists the cases of split entries only,
+  so an unsplit entry's growth is not judged). The projection divides an
+  entry's recorded time over its shards, so cases added to an entry would not
+  move it: the grown entry fails until its time is re-recorded from a run of its
+  current cases. An entry without a recorded count (a column recorded before
+  counts existed, an unsplit runner that is not pytest, or a pytest entry whose
   logs hold no whole run) is named as not judged and fails nothing. A build
   that makes the C++ engine's Python modules (`ROCKE_BUILD_PYBIND` on) passes
   `--build-makes-engine-modules`: CI's build does not make them, so there
@@ -1439,10 +1481,11 @@ until the tier has a budget.
 
 `check_entry_times.py record --column <os> --source "<what these runs are>"
 LOG...` records times from `ctest -V` logs and moves each recorded entry under
-its `--source` text in the column's `sources`. With each pytest entry's time it
-records the tests that time covers, its `test_counts`: the tests every process
-of every shard of a whole run reports in its summary line (passed, failed,
-skipped, xfailed, xpassed, errors), added up; `--entry <name>` records only the
+its `--source` text in the column's `sources`. With each entry's time it
+records the cases that time covers, its `test_counts`: for a pytest entry, the
+tests every process of every shard of a whole run reports in its summary line
+(passed, failed, skipped, xfailed, xpassed, errors), added up; for a split
+runner that is not pytest, the cases its split line says the run splits; `--entry <name>` records only the
 named entries, so an entry that outgrew its time is re-recorded alone. It
 refuses a time below half of the entry's previous time (by at least 1 s) and
 writes nothing, since a run that skipped most of an entry's tests still passes;
@@ -1453,7 +1496,12 @@ gives the `check`, `record`, `prune` and `lower-ceiling` commands.
 A new entry gets its first time before it lands: run the installed entry with
 `ctest -V -R '^<entry>$'` in `<install>/bin/hip_kernel_provider` and record that
 log, with a `--source` that says it is a local run; then re-record it from a
-CI log once one exists.
+CI log once one exists. An entry with no Windows time yet is left out of the
+Windows registration: `platform/tests/cmake/WindowsUntimedEntries.cmake` lists
+those entries. A Windows host configured with
+`-DROCKE_REGISTER_WINDOWS_UNTIMED_ENTRIES=ON` registers them, so it can run one
+and record its first Windows time as above; the entry is then removed from the
+list, and a Windows CI log re-records its time.
 
 The check needs a provider install on the operating system it judges, because
 the tier labels and the tests it collects exist only there; run
@@ -1758,6 +1806,18 @@ The current installed compiler-tool contract is:
 | Linux without `ROCM_PATH` | no | no |
 | Windows | no Unix-derived paths | no inferred requirement |
 
+Every `rocke_pytest_*` part takes the compiler paths. Any other entry takes the
+paths when its registration passes `COMPILER_TOOLS`, and the requirement when it
+passes `COMPILER_REQUIREMENT` (`rocke_installed_pytest_entry` in
+`platform/CMakeLists.txt`, `rocke_library_pytest_entry` in
+`library/tests/ctest_lists.cmake`); the registrations are the list. Tests apply the
+requirement through one helper, `require_tools_or_skip` in
+`platform/python/rocke/tests/compiler_tools.py`.
+`rocke_library_attention_cpu_pytest` takes neither: the reduce-LDS cases of
+`test_attention_tiled_3d_reduce_lds.py` that read a code object need `llvm-objdump`,
+which this entry's CI environment does not put on `PATH`, so they skip there as
+waiting for a build variant (their record in `pending_lanes.py`).
+
 The table describes values added by the generated manifest. CTest still passes
 through its parent process environment, so a caller that explicitly exports
 `ROCKE_REQUIRE_COMPILER_TOOLS=1` opts into strict checks independently of this
@@ -1895,6 +1955,9 @@ it shows up in limbo until it is fixed or quarantined. A case that can never run
 the owner's review it is left out of the parametrization, or the test is
 deleted. A case that waits for hardware, engine support or data that has not
 landed is kept on purpose, under a ticket record that says what it waits for.
+A test for a target nobody has run it on ships disabled: its cases for that
+target skip under a record until their first green run on that target enables
+them.
 
 The pytest roots of `platform/tests`, `library/tests` and the tiling tests
 (`platform/python/rocke/tests/helpers/tiling`, which its CI entries collect on
@@ -2039,7 +2102,7 @@ Read coverage from the emitter configs ([`platform/tests/README.md`](platform/te
 
 | # | Gap | Impact | Target |
 |---|---|---|---|
-| G6 | **Partially enrolled `library/` behavioral pytest** | Installed CTest registers explicit attention, convolution, DSA, MLA, GDN/KDA, library-host (`rocke_library_host_pytest`: shared dispatch helpers, benchmark early stop, occupancy calibration), reference-contract, and GPU cohorts, plus the comprehensive-tier `rocke_library_conv_exhaustive_pytest` for the `exhaustive` items of the conv files, but source tests outside the explicit CMake selections remain ungated; the C++/Python engine parity files (`test_selector_cpp_parity.py`, `test_attention_ir_cpp_parity.py`, `test_gdn_decode_ir_cpp_parity.py`) run in `rocke_library_engine_parity_pytest`, not registered on Windows, where provider builds make no C++ engine; on Linux the attention and GDN/KDA files lower through the shared engine (`librocke`), which a provider build installs, while the selector file needs the engine's Python module, which only a configure with `ROCKE_BUILD_PYBIND=ON` builds and a provider build does not (it uses no pybind11), so its cases skip there; the selector's full grid runs in the comprehensive-tier `rocke_library_engine_parity_exhaustive_pytest`, registered only in a build with that module; the standard-tier `rocke_engine_modules_check` reports that reason (it reads the configure's marker `tests/rocke_engine_modules.json`, and fails instead when a module the build made does not import or the `cpp` backend falls back to the Python engine); registration or adding a file under `library/tests/` does not establish CI coverage; the GDN/KDA host entry `rocke_library_gdn_pytest` is not registered on Windows (a slow case in `test_gdn_decode_fused.py`), so Windows runs no GDN/KDA decode host pytest (the KDA chunkwise IR hashes stay covered by `rocke_golden_static`); the TF32 conv build-and-lower matrices and comgr ISA checks (`rocke_library_conv_tf32_lowering_pytest`) are not registered on Windows either, to fit the Windows shard time, so Windows runs only the representative TF32 builds in `rocke_library_conv_tf32_pytest`; on Windows, `rocke_library_attention_cpu_pytest` leaves out the gfx942 dense prefill host tests and their IR golden; the GDN/KDA GPU numeric files skip on the Windows GPU lanes, which lack gfx950/gfx942 devices | Audit registered-but-unselected entries and unregistered files; enroll each in an owned CTest tier or document why it remains manual |
+| G6 | **Partially enrolled `library/` behavioral pytest** | Installed CTest registers explicit attention, convolution, DSA, MLA, GDN/KDA, library-host (`rocke_library_host_pytest`: shared dispatch helpers, benchmark early stop, occupancy calibration), reference-contract, and GPU cohorts, plus the comprehensive-tier `rocke_library_conv_exhaustive_pytest` for the `exhaustive` items of the conv files, but source tests outside the explicit CMake selections remain ungated; the C++/Python engine parity files (`test_selector_cpp_parity.py`, the unified-attention `test_attention_*_cpp_parity.py` files, `test_attention_binding_spec_fields.py`, `test_attention_ir_cpp_parity.py`, `test_gdn_decode_ir_cpp_parity.py`) run in `rocke_library_engine_parity_pytest`, not registered on Windows, where provider builds make no C++ engine; on Linux the attention and GDN/KDA files lower through the shared engine (`librocke`), which a provider build installs, while the selector file needs the engine's Python module, which only a configure with `ROCKE_BUILD_PYBIND=ON` builds and a provider build does not (it uses no pybind11), so its cases skip there; the selector's full grid runs in the comprehensive-tier `rocke_library_engine_parity_exhaustive_pytest`, registered only in a build with that module; the standard-tier `rocke_engine_modules_check` reports that reason (it reads the configure's marker `tests/rocke_engine_modules.json`, and fails instead when a module the build made does not import or the `cpp` backend falls back to the Python engine); registration or adding a file under `library/tests/` does not establish CI coverage; the GDN/KDA host entry `rocke_library_gdn_pytest` is not registered on Windows (a slow case in `test_gdn_decode_fused.py`), so Windows runs no GDN/KDA decode host pytest (the KDA chunkwise IR hashes stay covered by `rocke_golden_static`); the TF32 conv build-and-lower matrices and comgr ISA checks (`rocke_library_conv_tf32_lowering_pytest`) are not registered on Windows either, to fit the Windows shard time, so Windows runs only the representative TF32 builds in `rocke_library_conv_tf32_pytest`; on Windows, `rocke_library_attention_cpu_pytest` leaves out the gfx942 dense prefill host tests and their IR golden; the GDN/KDA GPU numeric files skip on the Windows GPU lanes, which lack gfx950/gfx942 devices | Audit registered-but-unselected entries and unregistered files; enroll each in an owned CTest tier or document why it remains manual |
 | G7 | **Orphaned `platform/python` pytest** (heuristics, benchmark) | `platform/python/rocke/tests/in_tree_suites.py` lists the in-package directories `platform/tests/in_tree` runs; every test file that is assigned to no CI entry is in `platform/python/rocke/tests/pending_lanes.py` with its reason and the lane it waits for | Enrol each listed file as its lane lands |
 | G9 | **Legacy discovered pytest contains resource-bound work** | The affordable runner now excludes the largest marked matrices from execution and isolates selected files, but collection still imports and parameterizes every discovered module; additional unmarked structural/compiler cohorts remain in the default lane | Move each remaining resource-bound cohort behind a named structural/compiler CTest, then remove its transitional `exhaustive` marker |
 | G10 | **No CI job runs the byte-identity gate** ([§4.3](#43-do-the-two-implementations-agree-the-migration-gate)) | Only `tests/run_all.py` runs `tools/check_byte_identity.py`; no CTest entry or workflow does. Where the build made no engine modules (see G6), the C++-engine cases of the installed IR tests skip. A pull request whose author skipped the developer gate can merge with the two engines emitting different IR | Run the gate in pull-request CI (tracked in AICK-2301) and on each merge to develop (tracked in AICK-2929) |

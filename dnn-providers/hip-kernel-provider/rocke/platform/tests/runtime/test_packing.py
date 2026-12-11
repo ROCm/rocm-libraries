@@ -14,7 +14,7 @@ from rocke.analysis import parse_kernel_arguments
 from rocke.core.ir import F32, I32, I64, IRBuilder, PtrType
 from rocke.helpers.compile import compile_kernel
 from rocke.helpers.spec import sig_param, sig_scalar
-from rocke.runtime.packing import compile_packer, pack_args
+from rocke.runtime.packing import compile_packer, kernarg_slots, pack_args
 from rocke.tests.comgr import require_comgr_target
 from rocke.tests.llc import code_object_notes
 
@@ -105,3 +105,37 @@ def test_packed_arguments_sit_at_the_offsets_the_compiler_records(arch):
         assert unpacked == value, f"{name} at offset {arg.offset}"
     last = recorded[-1]
     assert len(packed) == last.offset + last.size
+    assert [
+        (slot.name, slot.offset, slot.size) for slot in kernarg_slots(signature)
+    ] == [(arg.name, arg.offset, arg.size) for arg in recorded]
+
+
+def test_kernarg_slots_align_each_argument_to_its_own_size():
+    """The layout both packers pack: a pointer or i64 at an 8-byte boundary,
+    an i32 or f32 at a 4-byte one, padding only where alignment needs it."""
+    signature = [
+        sig_scalar("n", "i32"),
+        sig_param("x", "f32"),
+        sig_scalar("scale", "f32"),
+        sig_scalar("count", "i64"),
+        sig_scalar("m", "i32"),
+    ]
+    slots = kernarg_slots(signature)
+    assert [(s.name, s.offset, s.size, s.fmt) for s in slots] == [
+        ("n", 0, 4, "i"),
+        ("x", 8, 8, "Q"),
+        ("scale", 16, 4, "f"),
+        ("count", 24, 8, "q"),
+        ("m", 32, 4, "i"),
+    ]
+    values = {"n": 1, "x": 0x1000, "scale": 0.5, "count": 7, "m": -2}
+    packed = pack_args(signature, values)
+    assert len(packed) == 36
+    for slot in slots:
+        (unpacked,) = struct.unpack_from("<" + slot.fmt, packed, slot.offset)
+        assert unpacked == values[slot.name], slot.name
+
+
+def test_kernarg_slots_refuse_an_argument_type_no_packer_takes():
+    with pytest.raises(ValueError, match=r"unsupported kernel arg type 'f16' for h"):
+        kernarg_slots([{"name": "h", "type": "f16"}])

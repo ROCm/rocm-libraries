@@ -785,8 +785,8 @@ def _waiting_tests(
     return tuple(ticket.waiting(path, reason, team, node=node) for node in nodes)
 
 
-# The attention backward device twins left out of its GPU entries.
-_ATTENTION_BWD_ENTRIES = LaneTicket("AICK-3259", TICKET, "2026-12-31")
+# The attention backward device twins left out of the library GPU entries.
+_ATTENTION_BWD_ENTRIES = LaneTicket("AICK-3662", TICKET, "2027-02-26")
 # The cases that take torch tensors or capture a graph, until they run without
 # torch.
 _TORCH_CASES = LaneTicket("AICK-3408", TICKET, "2027-01-08")
@@ -962,6 +962,17 @@ PENDING: tuple[PendingTest, ...] = (
         _LIBRARY,
         node="TestConvDgradCorrectnessFullSample",
     ),
+    *_waiting_tests(
+        _SCHEDULED_TIERS,
+        "a slow direct dgrad case left out of the pull-request tier, which runs its "
+        "shape in the other dtype: the pull-request entries deselect it "
+        "(-m 'not exhaustive') and rocke_library_conv_dgrad_sweep_gpu_pytest, a "
+        "comprehensive-tier entry, runs it",
+        _LIBRARY,
+        "library/tests/test_direct_conv_correctness.py",
+        "TestDirectConvDgradCorrectness::test_dgrad[bf16-dg_asym_cpg16_kpg32_g4]",
+        "TestDirectConvDgradCorrectness::test_dgrad[fp16-dg_32c_N2H8W8_g8]",
+    ),
     _TORCH_CASES.waiting(
         "library/tests/test_attention_bwd_bench.py",
         "its reference cases compare against torch autograd or build torch tensors, "
@@ -1064,11 +1075,28 @@ PENDING: tuple[PendingTest, ...] = (
     ),
     *_waiting(
         _SOURCE_CHECKOUT,
+        "it checks tools/static_analysis/static_analysis_checks.py over the files git "
+        "lists, which the installed test tree has neither of; run_all.py runs it",
+        _LIBRARY,
+        "library/tests/test_static_analysis_checks.py",
+        whole_file=True,
+    ),
+    *_waiting(
+        _SOURCE_CHECKOUT,
         "its source-tree cases (they read platform tools, C++ sources, docs or the "
         "git history, which the installed test tree omits) skip in CI; run_all.py "
         "runs them",
         _LIBRARY,
         "library/tests/test_reference_common.py",
+    ),
+    *_waiting(
+        _SOURCE_CHECKOUT,
+        "its cases that read the hip-kernel-provider source tree or export the rocKE "
+        "source tree to a subprocess skip in the installed test tree; run_all.py runs "
+        "them",
+        _LIBRARY,
+        "library/tests/test_attention_dense_decode.py",
+        "library/tests/test_attention_dense_strided_ab_dryrun.py",
     ),
     *_waiting(
         _SOURCE_CHECKOUT,
@@ -1078,6 +1106,7 @@ PENDING: tuple[PendingTest, ...] = (
         "platform/python/rocke/benchmark/perf/tests/test_wavescope_pmc.py",
         "platform/tests/instances/differential/test_canonical_text.py",
         "platform/tests/instances/differential/test_check_byte_identity_progress.py",
+        "platform/tests/instances/differential/test_check_native_golden.py",
         "platform/tests/instances/differential/test_gate_verdict.py",
         "platform/tests/instances/differential/test_gfx950_scaled_mfma_emit.py",
         "platform/tests/instances/differential/test_golden_store.py",
@@ -1154,6 +1183,9 @@ PENDING: tuple[PendingTest, ...] = (
         "without it, and no CI build makes it (a provider build does not set "
         "ROCKE_BUILD_PYBIND)",
         _LIBRARY,
+        "library/tests/test_attention_routing_cpp_parity.py",
+        "library/tests/test_attention_selector_cpp_parity.py",
+        "library/tests/test_attention_spec_cpp_parity.py",
         "library/tests/test_selector_cpp_parity.py",
     ),
     *_waiting(
@@ -1161,6 +1193,7 @@ PENDING: tuple[PendingTest, ...] = (
         "its cases that lower through the C++ engine's shared library (librocke) skip "
         "where the build installs none (the Windows provider build)",
         _LIBRARY,
+        "library/tests/test_attention_bwd_ir_cpp_parity.py",
         "library/tests/test_attention_bwd_lds_alignment.py",
         "library/tests/test_attention_ir_cpp_parity.py",
         "library/tests/test_gdn_decode_ir_cpp_parity.py",
@@ -1183,6 +1216,9 @@ PENDING: tuple[PendingTest, ...] = (
         "rocke_library_engine) skip in CI, whose build's Python has no pybind11 to "
         "build them",
         _LIBRARY,
+        "library/tests/test_attention_4warp_gqa_cpp_parity.py",
+        "library/tests/test_attention_additive_bias_routes.py",
+        "library/tests/test_attention_binding_spec_fields.py",
         "library/tests/test_attention_tiled_3d_kv_lds_swizzle.py",
         "library/tests/test_attention_tiled_3d_running_max.py",
         "library/tests/test_attention_tiled_3d_wave_page_id_load.py",
@@ -1261,6 +1297,7 @@ PENDING: tuple[PendingTest, ...] = (
         "build them",
         _PLATFORM,
         "platform/tests/core/test_f64_mma.py",
+        "platform/tests/helpers/test_attention_arch_caps.py",
         "platform/tests/instances/test_block_scale_gemm_scales.py",
         "platform/tests/instances/test_gemm_tdm_padding.py",
         "platform/tests/instances/test_gemm_tdm_traits_cpp_engine.py",
@@ -1396,7 +1433,10 @@ PENDING: tuple[PendingTest, ...] = (
         "its device cases need gfx950, which no pull-request runner has",
         _LIBRARY,
         "library/tests/test_attention_additive_bias_gfx950_numeric.py",
+        "library/tests/test_attention_dense_bias_gfx950_gpu.py",
         "library/tests/test_attention_dense_gfx950_numeric.py",
+        "library/tests/test_attention_dense_strided_numeric.py",
+        "library/tests/test_attention_kv_tail_numeric.py",
         "library/tests/test_attention_tiled_2d_gfx950_biased_numeric.py",
         "library/tests/test_attention_tiled_3d_kv_lds_swizzle.py",
         "library/tests/test_attention_tiled_3d_wave_page_id_load.py",

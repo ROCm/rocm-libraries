@@ -9,7 +9,8 @@ compiler whose LLVM major the table records as refusing the option
 (``CompilerOptionNotAccepted``), or one the table has no answer for (a plain
 ``ValueError``). These tests pin that a refusal skips, that it fails when
 ``ROCKE_REQUIRE_COMPILER_TOOLS=1`` requires the tools, and that no other error
-is turned into a skip. They also pin that ``compile_or_skip``, the compile
+is turned into a skip, and the same two outcomes for a missing tool reported
+straight to ``require_tools_or_skip``. They also pin that ``compile_or_skip``, the compile
 helper of the attention backward tests, applies the same policy to a real
 ``compile_kernel`` call, that ``compiled_resources``, the GDN/KDA one,
 applies it where no ``llvm-objdump`` can read the code object, and that
@@ -31,7 +32,11 @@ from rocke.runtime import comgr
 from rocke.runtime.comgr import CompilerInfo
 from rocke.runtime.compiler_options import measured_answers, require_accepted
 from rocke.tests.comgr import compile_kernel_or_skip
-from rocke.tests.compiler_tools import REQUIRE_COMPILER_TOOLS_ENV, require_hipcc
+from rocke.tests.compiler_tools import (
+    REQUIRE_COMPILER_TOOLS_ENV,
+    require_hipcc,
+    require_tools_or_skip,
+)
 from rocke.tests.lanes import BUILD_VARIANT, skip_until_reason
 
 from . import _parallel_compile
@@ -48,6 +53,28 @@ REFUSAL = f"kernel 'probe' needs the compiler option '-mllvm {OPTION}'"
 SKIP_REASON = f"loaded compiler cannot build this kernel: {REFUSAL}"
 # A missing or refusing tool skips as waiting for the CI test environment.
 TOOLS_SKIP = skip_until_reason(BUILD_VARIANT, reason=SKIP_REASON)
+MISSING_TOOL = "llvm-objdump not found"
+
+
+def test_missing_tool_skips(monkeypatch):
+    monkeypatch.delenv(REQUIRE_COMPILER_TOOLS_ENV, raising=False)
+    expected = skip_until_reason(BUILD_VARIANT, reason=MISSING_TOOL)
+    with pytest.raises(unittest.SkipTest, match=f"^{re.escape(expected)}$"):
+        require_tools_or_skip(MISSING_TOOL)
+
+
+def test_missing_tool_fails_where_tools_are_required(monkeypatch):
+    monkeypatch.setenv(REQUIRE_COMPILER_TOOLS_ENV, "1")
+    try:
+        with pytest.raises(
+            AssertionError,
+            match=f"^{REQUIRE_COMPILER_TOOLS_ENV}=1 but {MISSING_TOOL}$",
+        ):
+            require_tools_or_skip(MISSING_TOOL)
+    except unittest.SkipTest as skipped:
+        # A skip escaping here would be reported as a skip, not a failure,
+        # hiding a helper that lost its fail branch.
+        pytest.fail(f"skipped where the tools are required: {skipped}")
 
 
 def _compiler(llvm_major: int) -> CompilerInfo:

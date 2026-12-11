@@ -51,6 +51,14 @@ exclude: |
     projects/hipdnn/tools/uhd_gen/_generated/.*|
     # Generated hip-kernel-provider FlatBuffers header
     dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/serialization/ingestor_plan_generated\.h|
+    # Generated replay corpus of hipkernel:AttentionGeneralBwd (written by
+    # descriptor-packaging/tools/general_bwd_corpus.py, checked for staleness by
+    # test_attention_general_bwd_corpus.py); each file is over check-added-large-files'
+    # limit.
+    dnn-providers/hip-kernel-provider/src/tests/fixtures/attention_general_bwd/.*\.jsonl$|
+    # Its generated IngestorGenerator config (written and checked by
+    # descriptor-packaging/tools/general_bwd_catalog.py), also over that limit.
+    projects/hipdnn/tools/IngestorGenerator/configs/attention_general_bwd\.yaml$|
     # Reference data (auto-generated). The generic hooks would fight the
     # generators: some graph JSON is written without a final newline, which
     # end-of-file-fixer would rewrite, and sweep manifests run past 1 MB, over
@@ -700,9 +708,11 @@ repos:
       # changed. Needs cmake, ctest and a C++ compiler on PATH.
       # The pattern takes what can change the entries' outcome: the CMake files
       # the configure reads and the platform's cmake/ helpers, the engine's and
-      # the test programs' C++ sources, the build steps' generators and their
-      # inputs, the arch data the programs read at run time, and the runner
-      # with the modules it imports beyond what import rocke loads.
+      # the test programs' C++ sources, every file of the parity directory (the
+      # native golden emitters take it as an include directory for
+      # parity_stdio.h), the build steps' generators and their inputs, the arch
+      # data the programs read at run time, and the runner with the modules it
+      # imports beyond what import rocke loads.
       # test_emitter_pair_hook_files.py holds it to what the configure reads,
       # what the programs compile and what the runner imports.
       - id: rocke-native-unit-tests
@@ -711,15 +721,19 @@ repos:
         language: python
         additional_dependencies: *rocke_dependencies
         files: |
-          (?x)^dnn-providers/hip-kernel-provider/rocke/platform/(
+          (?x)^dnn-providers/hip-kernel-provider/rocke/(
+            library/tests/parity/[^/]+_emit\.c|
+            platform/(
             CMakeLists\.txt|cmake/[^/]+|tests/CMakeLists\.txt|tests/cmake/[^/]+|
             tests/golden/attention_dense(_gfx950)?_spec_vectors\.json|
             cpp/(?!bindings/).+(?<!\.md)|
             tests/.+\.(c|cc|cpp|h|hpp|inc)|
+            tests/instances/parity/[^/]+|
             tools/(gen_arch_domain_cpp|gen_cxx_keywords_cpp|run_build_tree_ctest)\.py|
             python/rocke/core/(cxx_keywords|arch/domain)\.py|
             python/rocke/core/arch/data/[^/]+|
             python/rocke/tests/(__init__|ctest_listing|host_cpus|platform_build)\.py
+            )
           )$
         pass_filenames: false
 
@@ -754,7 +768,7 @@ repos:
               tools/(precommit_hooks|run_hook_on_deletion)\.py|
               platform/python/rocke/tests/(__init__|cmake_file_api|cmake_generator|
                 ctest_listing|host_cpus|import_closure|lanes|platform_build|
-                provider_categories|source_modules)\.py|
+                provider_categories|source_modules|source_tree)\.py|
               platform/tests/support/test_(cmake_file_api|import_closure)\.py|
               platform/tests/tools/test_(emitter_pair_hook_files|precommit_hooks|
                 run_hook_on_deletion)\.py

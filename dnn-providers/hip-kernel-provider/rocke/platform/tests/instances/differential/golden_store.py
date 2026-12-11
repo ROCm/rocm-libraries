@@ -197,6 +197,21 @@ class GoldenStore:
         """Every family the file names: in any section or the fingerprints."""
         return set(self.fingerprints()) | set(self.recorded_fingerprints)
 
+    def config_end(self, family: str) -> int:
+        """One past the highest config index `family` has a hash for, in any
+        section: how far its emitter's configs reached when it was recorded
+        (0 for a family the file does not name). A refused config has no hash,
+        and neither has one past the last with output, so this is not a count of
+        the emitter's configs."""
+        sections = (*self.ll.values(), self.ir_canonical)
+        indices = [
+            int(idx)
+            for section in sections
+            for idx in section.get(family, {})
+            if idx.isdigit()
+        ]
+        return max(indices, default=-1) + 1
+
     # ---- sections ---------------------------------------------------------
 
     def section(self, kind: str, flavor: str | None) -> FamilyShas:

@@ -310,8 +310,26 @@ extern const char* const ROCKE_DENSE_SEGMENT_PARAMS[3];
 bool rocke_attention_dense_check_kv_segments(const rocke_attention_dense_spec_t* spec,
                                              int segments,
                                              bool emit_lse,
+                                             bool additive_bias,
                                              char* reason,
                                              size_t reason_cap);
+
+/* Host-only part of common/_attention_dense_strides.py and
+ * common/_attention_additive_bias.py: the trailing kernarg names every dense
+ * body declares, and the values a launch of packed [B, S, H, D] tensors passes. */
+#define ROCKE_DENSE_STRIDE_COUNT 12
+/* stride_<t>_<axis> for t in q, k, v, o and axis in batch, head, token. */
+extern const char* const ROCKE_DENSE_STRIDE_PARAMS[ROCKE_DENSE_STRIDE_COUNT];
+/* The additive bias's batch, head and query-row strides, after its pointer. */
+extern const char* const ROCKE_DENSE_ADDITIVE_BIAS_STRIDE_PARAMS[3];
+/* packed_launch_strides: the strides of packed [B, S, H, D] tensors, an extent-1
+ * axis in canonical form (batch and head 0, token the head size), in
+ * ROCKE_DENSE_STRIDE_PARAMS order. False, with the reason, for a value at or past
+ * 2^31 (the kernargs are i32). */
+bool rocke_attention_dense_packed_launch_strides(const rocke_attention_dense_spec_t* spec,
+                                                 int32_t out[ROCKE_DENSE_STRIDE_COUNT],
+                                                 char* reason,
+                                                 size_t reason_cap);
 
 #ifdef __cplusplus
 } /* extern "C" */

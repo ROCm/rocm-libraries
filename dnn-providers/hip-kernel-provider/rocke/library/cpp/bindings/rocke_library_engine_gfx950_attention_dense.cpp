@@ -135,6 +135,7 @@ struct DenseSpec
         field("emit_lse", spec.emit_lse);
         field("right_bound", spec.right_bound);
         field("kv_segments", spec.kv_segments);
+        field("use_additive_bias", spec.use_additive_bias);
         field("lds_num_buffers", spec.lds_num_buffers);
         field("lds_k_row_pad", spec.lds_k_row_pad);
         field("lazy_rescale_threshold", spec.lazy_rescale_threshold);

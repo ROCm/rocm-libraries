@@ -7,6 +7,13 @@
 
 namespace rocke_dense_gfx950::grid
 {
+// The grid body's mask sentinel. With bias on, every finite biased score sits
+// strictly above it and a live row's max strictly above the live-row threshold
+// (Python's check_bias_constants against _MASK_SENTINEL).
+inline constexpr double mask_sentinel = -0x1p99;
+static_assert(mask_sentinel < ROCKE_ADDITIVE_BIAS_LIVE_ROW_MIN
+                  && ROCKE_ADDITIVE_BIAS_LIVE_ROW_MIN < ROCKE_ADDITIVE_BIAS_FLOOR * log2e,
+              "bias constants must satisfy mask_sentinel < live-row min < floor * log2e");
 
 void Grid::configure()
 {
@@ -36,6 +43,7 @@ void Grid::configure()
     KV_FP8 = rocke_gfx950_attention_dense_kv_elem_bytes(&spec) == 1;
     kv_dtype = KV_FP8 ? rocke_fp8e4m3() : dtype;
     use_sinks = base.use_sinks;
+    USE_BIAS = spec.use_additive_bias;
     KVS = spec.kv_segments;
     runtime_shape = rocke_gfx950_attention_dense_runtime_shape(&spec);
     LAZY_RESCALE = base.lazy_rescale;
@@ -48,7 +56,11 @@ void Grid::configure()
     D_TILES = D / 32;
     N_SUB = BN / 32;
     KK_STEPS = BN / 16;
-    ROWS_PER_INSTR = 128 / D;
+    // One LDS-DMA instruction moves 64 lanes x DMA_DWORDS.narrow dwords of 2-byte
+    // elements: 128 elements, one D128 row or 128 / D packed rows.
+    DMA_DWORDS = lds_dma_dwords(b);
+    ROWS_PER_INSTR = (64 * DMA_DWORDS.narrow * 2) / D;
+    STRIDED = reads_dense_strides(spec);
     n_per = BLOCK_M / BN;
     n_ktiles = RAGGED ? static_cast<int>((int64_t(Skv) + BN - 1) / BN) : Skv / BN;
     RAG_KBOUND = RAGGED && Skv % BN && (!causal || int64_t(Sq) + RIGHT > Skv);
@@ -96,6 +108,12 @@ void Grid::declare_params()
         lse = pointer_param(b, "lse_ptr", rocke_f32(), true, 4);
     if(KVS > 1)
         workspace = segment_params(b);
+    // After every other param; the signature appends the same four.
+    if(USE_BIAS)
+        additive_bias = rocke_declare_additive_bias_params(b);
+    // The 12 Q/K/V/O element strides, the constant tail of every dense ABI. Only the
+    // STRIDED bodies address through them; the others ignore them.
+    stride_args = rocke_declare_dense_stride_params(b);
 }
 
 void Grid::decode()
@@ -107,7 +125,11 @@ void Grid::decode()
     lane_m = DENSE_OP(mod, lane, DENSE_OP(const_i32, 32));
     lane_h = DENSE_OP(div, lane, DENSE_OP(const_i32, 32));
     d_base = DENSE_OP(mul, lane_h, DENSE_OP(const_i32, 8));
-    neg_inf = DENSE_OP(const_f32, -0x1p99);
+    // Taken at kernel entry under full EXEC: the strided K/V LDS-DMA destinations
+    // are formed from it.
+    if(STRIDED)
+        wave_s = DENSE_OP(to_sgpr_u32, wave);
+    neg_inf = DENSE_OP(const_f32, mask_sentinel);
     if(use_sinks)
     {
         rcp_ln2 = DENSE_OP(const_f32, log2e);
@@ -141,7 +163,20 @@ void Grid::decode()
     q_tok0 = DENSE_OP(add,
                       DENSE_OP(mul, qb, DENSE_OP(const_i32, BLOCK_M)),
                       DENSE_OP(mul, wave, DENSE_OP(const_i32, 32)));
-    if(varlen)
+    if(STRIDED)
+    {
+        // Per-tensor slab bases (query head for Q and O, KV head for K and V); each
+        // tensor addresses its rows with its own token stride.
+        q_slab = rocke_emit_dense_slab_ptr(b, &stride_args, q, bt, hq, ROCKE_DENSE_STRIDE_Q);
+        k_slab = rocke_emit_dense_slab_ptr(b, &stride_args, k, bt, hkv, ROCKE_DENSE_STRIDE_K);
+        v_slab = rocke_emit_dense_slab_ptr(b, &stride_args, v, bt, hkv, ROCKE_DENSE_STRIDE_V);
+        o_slab = rocke_emit_dense_slab_ptr(b, &stride_args, o, bt, hq, ROCKE_DENSE_STRIDE_O);
+        s_q = rocke_dense_stride(&stride_args, ROCKE_DENSE_STRIDE_Q, ROCKE_DENSE_STRIDE_TOKEN);
+        s_k = rocke_dense_stride(&stride_args, ROCKE_DENSE_STRIDE_K, ROCKE_DENSE_STRIDE_TOKEN);
+        s_v = rocke_dense_stride(&stride_args, ROCKE_DENSE_STRIDE_V, ROCKE_DENSE_STRIDE_TOKEN);
+        s_o = rocke_dense_stride(&stride_args, ROCKE_DENSE_STRIDE_O, ROCKE_DENSE_STRIDE_TOKEN);
+    }
+    else if(varlen)
     {
         q_seq0 = DENSE_OP(global_load_i32, cu_q, bt, 4);
         V q_seq1 = DENSE_OP(global_load_i32, cu_q, DENSE_OP(add, bt, DENSE_OP(const_i32, 1)), 4);
@@ -167,6 +202,19 @@ void Grid::decode()
         k_base = DENSE_OP(add,
                           DENSE_OP(mul, DENSE_OP(mul, bt, seqlen_kv_p), stride_k()),
                           DENSE_OP(mul, hkv, DENSE_OP(const_i32, D)));
+    }
+
+    if(USE_BIAS)
+    {
+        // The lane's bias row base: key 0 of its query, which is the lane's column of
+        // the transposed QK output. Varlen indexes by the in-sequence position.
+        V bias_q_row = DENSE_OP(add, q_tok0, rocke__mfma_32x32_c_col(b, lane, 0));
+        bias_row = rocke_additive_bias_row(b, &additive_bias, bt, hq, bias_q_row);
+        bias_log2e = DENSE_OP(const_f32, log2e);
+        bias_floor = rocke_make_bias_floor(b, ROCKE_ADDITIVE_BIAS_FLOOR, log2e);
+        // Only the ragged body visits rows and keys past the real extents.
+        if(RAGGED)
+            bias_row_ok = DENSE_OP(cmp_lt, bias_q_row, DENSE_OP(const_i32, Sq));
     }
 }
 
@@ -202,6 +250,18 @@ void Grid::pipeline()
                                   start_tile,
                                   DENSE_OP(const_i32, n_ktiles - 1));
         }
+        else if(USE_BIAS)
+        {
+            // The bias is a plain global load, so a start tile past the keys would read
+            // past it: pin it to the last real tile (not below 0). Every key of that
+            // tile fails the window compare, so its rows stay dead.
+            V last = DENSE_OP(sub, tiles, DENSE_OP(const_i32, 1));
+            last = DENSE_OP(select,
+                            DENSE_OP(cmp_lt, last, DENSE_OP(const_i32, 0)),
+                            DENSE_OP(const_i32, 0),
+                            last);
+            start_tile = DENSE_OP(select, DENSE_OP(cmp_lt, start_tile, last), start_tile, last);
+        }
     }
     else if(KVS > 1)
     {
@@ -221,6 +281,8 @@ void Grid::pipeline()
     DENSE_OP(s_barrier_bare);
 
     Scores s0 = do_qk(buf);
+    if(USE_BIAS)
+        add_bias(s0, start_tile);
     do_mask(s0, start_tile, W > 0, W > 0 ? causal : true);
     if(RAG_KBOUND)
         do_kbound_mask(s0, start_tile);
@@ -233,7 +295,7 @@ void Grid::pipeline()
     Scores p0{};
     for(int n = 0; n < N_SUB; ++n)
         for(int i = 0; i < 16; ++i)
-            p0[n][i] = exp2(DENSE_OP(fma, s0[n][i], qk_scale, neg_m));
+            p0[n][i] = p_exp(s0[n][i], neg_m);
     V local = DENSE_OP(const_f32, 0.0);
     for(int n = 0; n < N_SUB; ++n)
         for(V p : p0[n])
@@ -285,21 +347,51 @@ void Grid::epilogue(V m, V l, Acc& o_acc, const Packs& p_prev)
         denom = DENSE_OP(select, positive, l, DENSE_OP(const_f32, 1.0));
     }
     V rcp_l = DENSE_OP(rcp, denom);
-    if(EMPTY_ROWS && !runtime_shape)
+    // Bias on, the live-row test below replaces this threshold on unscaled maxima.
+    if(EMPTY_ROWS && !USE_BIAS && !runtime_shape)
         rcp_l = DENSE_OP(select,
                          DENSE_OP(fcmp, "ogt", m, DENSE_OP(const_f32, -0x1p33)),
                          rcp_l,
                          DENSE_OP(const_f32, 0.0));
-    V base = DENSE_OP(add,
-                      DENSE_OP(mul, varlen ? q_seq0 : DENSE_OP(mul, bt, seqlen_q_p), stride_q()),
-                      DENSE_OP(mul, hq, DENSE_OP(const_i32, D)));
-    V qtok = DENSE_OP(add, q_tok0, rocke__mfma_32x32_c_col(b, lane, 0));
-    V row = DENSE_OP(add, base, DENSE_OP(mul, qtok, stride_q()));
+    V bias_row_live = nullptr;
+    if(USE_BIAS)
+    {
+        // A row with no live key stores zeros (and LSE -inf). A NaN l keeps a row of
+        // NaN keys live, so its output and LSE stay NaN.
+        bias_row_live
+            = DENSE_OP(fcmp, "ogt", m, DENSE_OP(const_f32, ROCKE_ADDITIVE_BIAS_LIVE_ROW_MIN));
+        bias_row_live = DENSE_OP(lor, bias_row_live, DENSE_OP(fcmp, "uno", l, l));
+        if(!spec.emit_lse)
+            rcp_l = DENSE_OP(select, bias_row_live, rcp_l, DENSE_OP(const_f32, 0.0));
+    }
+    V o_ptr = o, qtok, row;
+    if(STRIDED)
+    {
+        // O from its own slab with its own token stride; qtok still names the row
+        // for the LSE and key predicates.
+        V o_row = rocke__mfma_32x32_c_col(b, lane, 0);
+        qtok = DENSE_OP(add, q_tok0, o_row);
+        row = dense_row_offset(b, s_o, o_row, qb, BLOCK_M, wave);
+        o_ptr = o_slab;
+    }
+    else
+    {
+        V base
+            = DENSE_OP(add,
+                       DENSE_OP(mul, varlen ? q_seq0 : DENSE_OP(mul, bt, seqlen_q_p), stride_q()),
+                       DENSE_OP(mul, hq, DENSE_OP(const_i32, D)));
+        qtok = DENSE_OP(add, q_tok0, rocke__mfma_32x32_c_col(b, lane, 0));
+        row = DENSE_OP(add, base, DENSE_OP(mul, qtok, stride_q()));
+    }
     V d_half = DENSE_OP(mul, lane_h, DENSE_OP(const_i32, 4));
     V has_key = nullptr;
     if(spec.emit_lse || (WINDOW_EMPTY && runtime_shape))
+    {
         has_key = rocke_dense_row_has_key(
             b, qtok, varlen ? seqlen_kv_b : seqlen_kv_p, causal, DIAG_OFF, W, RIGHT);
+        if(USE_BIAS)
+            has_key = DENSE_OP(land, has_key, bias_row_live);
+    }
     V exists = nullptr;
     if(spec.emit_lse)
     {
@@ -321,7 +413,7 @@ void Grid::epilogue(V m, V l, Acc& o_acc, const Packs& p_prev)
         guard = DENSE_OP(scf_if, exists).then_region;
     if(guard)
         rocke_b_region_enter(b, guard);
-    emit_o_store(b, o, row, d_half, output, rcp_l, dtype, spec.o_store_width, has_key);
+    emit_o_store(b, o_ptr, row, d_half, output, rcp_l, dtype, spec.o_store_width, has_key);
     if(guard)
         rocke_b_region_leave(b);
     DENSE_OP(ret);

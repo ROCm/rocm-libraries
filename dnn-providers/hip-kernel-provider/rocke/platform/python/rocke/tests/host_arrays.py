@@ -37,7 +37,10 @@ class HostArray:
     of ``shape`` in ``dtype``'s host type (:func:`rocke.numeric.storage.host_dtype`);
     without them :meth:`values` raises. ``strides`` (elements) default to row-major
     dense; ``device`` is the HIP ordinal the array claims, or ``None`` for host
-    memory. The claimed allocation is exactly what the strides reach.
+    memory. The claimed allocation is what the strides reach, or
+    ``backed_elements`` when given (a check that bounds a reach by the
+    allocation can then be shown one too small, or one past what the shape
+    needs).
     """
 
     def __init__(
@@ -48,6 +51,7 @@ class HostArray:
         values: Sequence | np.ndarray | None = None,
         strides: Sequence[int] | None = None,
         device: int | None = 0,
+        backed_elements: int | None = None,
     ) -> None:
         self.shape = tuple(int(extent) for extent in shape)
         self.dtype = dtype_info(dtype).name
@@ -70,6 +74,11 @@ class HostArray:
                     f"HostArray failed - values shape {self._values.shape}, expected "
                     f"{self.shape}"
                 )
+        self._backed_elements = (
+            strided_extent(self.shape, self._strides)
+            if backed_elements is None
+            else int(backed_elements)
+        )
         self._data_ptr = next(_addresses) * _ADDRESS_STRIDE
 
     def info(self) -> ArrayInfo:
@@ -80,7 +89,7 @@ class HostArray:
             element_size=element_bytes(self.dtype),
             data_ptr=self._data_ptr,
             device=self.device,
-            backed_elements=strided_extent(self.shape, self._strides),
+            backed_elements=self._backed_elements,
         )
 
     def values(self) -> np.ndarray:

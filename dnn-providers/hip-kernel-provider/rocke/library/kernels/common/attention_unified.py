@@ -45,6 +45,7 @@ from rocke.helpers.attention import (
     select_3d_config,
     use_2d_kernel,
 )
+from rocke.helpers.attention_arch_caps import attn_arch_caps
 from rocke.helpers.compile import compile_kernel
 from rocke.helpers.magic_division import calculate_magic_numbers, do_magic_division
 from rocke.helpers.spec import require_annotated_bool_fields
@@ -66,7 +67,15 @@ from rocke.runtime.launcher import (
 )
 from rocke.runtime.torch_interop import is_torch_tensor
 
-from ._attention_additive_bias import append_additive_bias_signature
+from kernels.common.attention_dense_kv_split import max_segments_for_extent
+
+from ._attention_additive_bias import (
+    ADDITIVE_BIAS_INDEX_LIMIT,
+    append_additive_bias_signature,
+    check_additive_bias_reach,
+    check_additive_bias_tensor,
+)
+from ._launch_aliasing import refuse_output_aliasing
 from ._lse_store import validate_unified_lse
 
 __all__ = [
@@ -95,11 +104,9 @@ __all__ = [
     "select_auto_path",
     "supports_native_unified_attention",
     "supports_native_unified_attention_3d_tiled",
-    "supports_native_unified_attention_coverage",
     "supports_native_unified_attention_tiled",
     "tiled_2d_signature",
     "tiled_3d_signatures",
-    "unified_lse_path_gate",
 ]
 
 # Alias the promoted log2-domain softcap helper under the local name used by
@@ -627,6 +634,12 @@ _GFX942_4WARP_LSE_REFUSAL = (
 )
 
 
+def _scalar_additive_bias_refusal(kind: str) -> str:
+    """Why the scalar ``kind`` ("2D" or "3D") kernel refuses an additive-bias
+    problem: it has no bias score site, so it would drop the bias silently."""
+    return f"scalar {kind} kernel: additive bias runs on the gfx950 tiled kernels only"
+
+
 def supports_native_unified_attention(
     problem: UnifiedAttentionProblem,
     arch: str,
@@ -675,7 +688,7 @@ def supports_native_unified_attention(
     if problem.use_qq_bias:
         return False, "QQ bias is not enabled in CK DSL attention yet"
     if problem.use_additive_bias:
-        return False, "Additive bias is not enabled in CK DSL attention yet"
+        return False, _scalar_additive_bias_refusal("2D")
     rejected = _reject_mask_semantics(problem)
     if rejected is not None:
         return rejected
@@ -697,6 +710,9 @@ def supports_native_unified_attention_tiled(
         or _reject_mask_semantics(problem)
         or _reject_mask_on_arch(problem, arch)
     )
+    if rejected is not None:
+        return rejected
+    rejected = _reject_fp8_format_arch_mismatch(problem, arch)
     if rejected is not None:
         return rejected
     if arch == "gfx1250" and problem.softcap > 0:
@@ -782,11 +798,6 @@ def supports_native_unified_attention_tiled(
             if arch == "gfx942"
             else {}
         ),
-        # Additive bias is gfx950-only for now. Passed only for gfx950 for the same
-        # reason as above: no other arch's supports_tiled_2d declares it.
-        **(
-            {"use_additive_bias": problem.use_additive_bias} if arch == "gfx950" else {}
-        ),
     )
 
 
@@ -811,6 +822,12 @@ def supports_native_unified_attention_3d_tiled(
         return rejected
     if problem.use_additive_bias and arch != "gfx950":
         return False, "additive bias is only implemented on gfx950"
+    # Rejected here rather than by the spec, so auto dispatch falls back to 2D.
+    if arch == "gfx942" and _enable_i64_kv_addr_3d(problem, arch):
+        return False, (
+            "gfx942 tiled 3D does not support i64 KV addressing "
+            "(paged KV cache past what its K/V loader reads) yet"
+        )
     *_, supports_tiled_3d = _tiled_3d_impl(arch)
     return supports_tiled_3d(
         head_size=problem.head_size,
@@ -823,33 +840,7 @@ def supports_native_unified_attention_3d_tiled(
         q_dtype=problem.q_dtype,
         kv_storage_dtype=_kv_storage_dtype(problem),
         arch=arch,
-        **(
-            {"use_additive_bias": problem.use_additive_bias} if arch == "gfx950" else {}
-        ),
     )
-
-
-def supports_native_unified_attention_coverage(
-    problem: UnifiedAttentionProblem,
-    arch: str,
-) -> Tuple[bool, str]:
-    """The scalar coverage gate (head size, block size, dtype, features), asked
-    about the LSE-off problem.
-
-    The scalar kernel writes no LSE, so the scalar gate refuses ``emit_lse``. The
-    path's own gate (:func:`unified_lse_path_gate`) rules on LSE; this one never does.
-    """
-    if problem.emit_lse:
-        problem = replace(problem, emit_lse=False)
-    return supports_native_unified_attention(problem, arch=arch)
-
-
-def unified_lse_path_gate(path: str) -> Callable[..., Tuple[bool, str]]:
-    """The gate of ``path`` (``"3d"`` split-KV, else tiled 2D). It owns which
-    arches and features can write LSE."""
-    if path == "3d":
-        return supports_native_unified_attention_3d_tiled
-    return supports_native_unified_attention_tiled
 
 
 _ATTN_CACHE: Dict[Tuple, bytes] = {}
@@ -2026,8 +2017,9 @@ def _fp8_qk_loader_fits(
 ) -> bool:
     """True iff the async-fp8 K loader can tile the per-iter K bytes.
 
-    ``raw.ptr.buffer.load.lds`` accepts dwords ∈ {1, 3, 4} = {4, 12, 16}
-    bytes per lane (a hardware quirk -- dwords=2 is rejected). We need
+    The loader exists only in the gfx950 tiled-2D kernel, so the per-lane
+    payloads are gfx950's LDS-DMA widths from the attention capability table
+    (dwords {1, 3, 4} = {4, 12, 16} bytes; there is no 2-dword form). We need
     one of those per-call payloads to evenly tile ``T*HD`` bytes given
     ``num_warps * 64`` lanes per CTA. ``tile_size`` / ``num_warps`` take the
     already-resolved selector outputs when the caller has them.
@@ -2038,8 +2030,8 @@ def _fp8_qk_loader_fits(
         num_warps = _select_2d_num_warps(problem, arch)
     tile_bytes = tile_size * problem.head_size
     threads = num_warps * 64
-    for bpl in (16, 12, 4):
-        payload = threads * bpl
+    for dwords in sorted(attn_arch_caps("gfx950").lds_dma_dwords, reverse=True):
+        payload = threads * dwords * 4
         if tile_bytes >= payload and tile_bytes % payload == 0:
             return True
     return False
@@ -2648,9 +2640,9 @@ def _select_gfx942_flash_num_warps(problem: UnifiedAttentionProblem, arch: str) 
     Mirrors attention_spec_builder._tiled_spec_from_problem so the launch-meta
     grid/block matches the geometry the launcher actually builds:
       * ring active (fp16, or bf16 D64/D128 prefill): the wide sliced-K ring
-        geometry -> _gfx942_flash_wide_setting() (nw=4 by default; 2 or 0 via
-        HIPDNN_GFX942_FLASH_WIDE). A 0/disabled setting means the L4 (WG=64)
-        fallback, i.e. num_warps=1.
+        geometry -> _gfx942_flash_wide_setting() (nw=4 by default; 2 via
+        HIPDNN_GFX942_FLASH_WIDE). A 0/disabled setting turns the ring off and
+        selects the L4 (WG=64) fallback, i.e. num_warps=1 for fp16.
       * bf16 without the ring: the legacy bf16-wide geometry (nw=2, or the
         smalltile double-K nw).
     D64 and D128 prefill share the wide (num_warps=4) sliced-K ring path (the ring
@@ -2775,6 +2767,10 @@ def _enable_gfx942_flash_k_sliced_ring(
         )
         and problem.head_size in (64, 128)
     ):
+        return False
+    # The ring needs the wide cfvst geometry; HIPDNN_GFX942_FLASH_WIDE=0 selects
+    # the non-ring L4 fallback, so the ring is off even when forced on.
+    if _gfx942_flash_wide_setting() == 0:
         return False
     env = (
         __import__("os").environ.get("HIPDNN_GFX942_K_SLICED_RING", "").strip().lower()
@@ -3639,6 +3635,40 @@ def _pre_bump_segments(
 
 
 def _num_segments(problem: UnifiedAttentionProblem, arch: str) -> int:
+    """Segments for ``problem``: the AITER-mirrored count, capped to what the
+    kernels can address.
+
+    The count below is a performance choice made without reference to the
+    segment workspace it implies, and the workspace grows with it, so on a long
+    prefill the preferred count can put ``segm_output``'s last index past i32
+    (gfx942 ``backend="auto"`` LSE at 65536 tokens x 32 heads x D256 prefers 8,
+    whose index is twice the limit). Nobody picked that count, so refusing the
+    launch would refuse a shape that runs perfectly well at 4: cap instead, and
+    leave the refusal to ``_check_3d_workspace_addr_width`` for a count the
+    caller pinned through a tuning spec.
+
+    Shares the dense bodies' search (``max_segments_for_extent``). The two
+    workspaces have the same layout, but the extent each route allows differs
+    for now: this one takes the measured fault boundary, the dense route stays
+    one element stricter until its own kernel pair is measured there.
+
+    A count that already fits is returned untouched, including a non-power-of-two
+    one. Only when the preferred count overruns does the shared rule pick the
+    largest power of two below it, so the cap never lowers a working choice.
+    """
+    want = _num_segments_unbounded(problem, arch)
+    if _3d_workspace_max_index(problem, want) < _WORKSPACE_I32_INDEX_LIMIT:
+        return want
+    return max_segments_for_extent(
+        problem.total_q,
+        problem.num_query_heads,
+        problem.head_size,
+        max_segments=want,
+        max_extent=_WORKSPACE_I32_INDEX_LIMIT,
+    )
+
+
+def _num_segments_unbounded(problem: UnifiedAttentionProblem, arch: str) -> int:
     """Mirror AITER ``select_3d_config`` num_segments derivation exactly."""
     attn_cfg, _ = problem.select_3d()
     segments = attn_cfg.NUM_SEGMENTS_PER_SEQ
@@ -4863,6 +4893,12 @@ def _run_3d_tiled_on_stream(
     else:
         num_segments = _num_segments(problem, _launch_arch)
         cache_key = _tiled_3d_cache_key(problem, _launch_arch)
+    # Both branches: a pinned count is refused outright, and a capped one is
+    # refused only when no split fits, since ``_num_segments`` floors at one
+    # segment and a single segment can still overrun on a long enough prefill.
+    # Lowering the count is the only lever either branch has, so there is
+    # nothing left to try at that point.
+    _check_3d_workspace_addr_width(problem, num_segments)
     # The spec saw problem.num_kv_blocks, which a caller can leave stale, so
     # check the real paged cache. gfx1250's 3D spec makes no i64 decision.
     if kv_cache_layout is None and _launch_arch in ("gfx942", "gfx950"):
@@ -5695,6 +5731,78 @@ def _attention_3d_workspace_specs(
     )
 
 
+# One past the largest element offset a signed 32-bit index reaches. The
+# additive-bias check carries its own copy of this value: same number, different
+# contract (that one bounds a caller's bias layout, this one the workspace the
+# launcher allocates), and sharing a name would couple two unrelated limits.
+_WORKSPACE_I32_INDEX_LIMIT = 2**31
+
+
+def _3d_workspace_max_index(problem: UnifiedAttentionProblem, num_segments: int) -> int:
+    """Largest element index the 3D pipeline forms into the segment workspace.
+
+    ``segm_output`` is ``[total_q, num_query_heads, num_segments, head_size]``
+    and dominates ``segm_{max,expsum}``, which share its three outer axes and
+    drop ``head_size``. Both kernels address it with the i32 strides built in
+    their ``segm_output`` / ``segm_ml`` descriptors, so the reach of the
+    contiguous layout is ``numel - 1``.
+
+    The product is written out rather than read off
+    ``_attention_3d_workspace_specs``, which would keep the two in step by
+    construction but is much more expensive per call: it builds three
+    ``WorkspaceSpec`` objects, and both the split rule and the dispatcher's
+    ``validate`` call this on every candidate. ``test_max_index_matches_the_workspace_specs`` pins the two
+    forms together instead.
+    """
+    return (
+        problem.total_q * problem.num_query_heads * num_segments * problem.head_size
+    ) - 1
+
+
+def _check_3d_workspace_addr_width(
+    problem: UnifiedAttentionProblem, num_segments: int
+) -> None:
+    """Refuse a split-KV launch whose segment workspace overruns i32 addressing.
+
+    The segment kernel stores ``segm_output`` (and the reduce reads it back)
+    through i32 element offsets, so an index at or past ``2**31`` wraps
+    negative and the store lands outside the allocation: an illegal access,
+    not a wrong number. Measured on gfx942: a workspace of exactly ``2**31``
+    elements reaches index ``2**31 - 1`` and runs clean, one query token more
+    faults with ``hipErrorIllegalAddress``. The bound is therefore on the
+    index, not the element count, and it is the same rule
+    ``_validate_additive_bias`` applies to the bias tensor.
+
+    This is the last gate and it runs on both branches of the launch, but it
+    should rarely fire on the heuristic one. A count nobody chose is capped
+    first: the split rule caps its own result (``_num_segments``) and the
+    dispatcher's ``validate`` skips a fixed-segment variant whose workspace
+    overruns, so the default route normally runs at a smaller split instead of
+    refusing. ``select_auto_path`` sends an LSE request the tiled 2D gate
+    declines to split-KV, so ``backend="auto"`` on gfx942 D256 block-size 32
+    reaches these sizes: a 65536-token, 32-head prefill prefers 8 segments,
+    twice the bound, and now runs at 4.
+
+    Two cases still reach the raise. A count pinned through a tuning spec is
+    refused outright, because silently running a different one would make the
+    measurement meaningless. And a capped count is refused when even a single
+    segment overruns, which a long enough prefill does (32 seqs of 8193 tokens
+    at Hq 32, D256 is past the bound at one segment): the cap floors at one, so
+    there is no smaller split left to fall back to.
+    """
+    max_idx = _3d_workspace_max_index(problem, num_segments)
+    if max_idx >= _WORKSPACE_I32_INDEX_LIMIT:
+        nbytes = (max_idx + 1) * 4
+        raise NotImplementedError(
+            f"split-KV 3D segment workspace max element index {max_idx} "
+            f"exceeds the kernels' i32 addressing (< 2**31): "
+            f"total_q={problem.total_q} x num_query_heads="
+            f"{problem.num_query_heads} x num_segments={num_segments} x "
+            f"head_size={problem.head_size} is {nbytes / 2**30:.2f} GiB of f32. "
+            "Lower num_segments or split the launch"
+        )
+
+
 def attention_3d_workspace_nbytes(
     problem: UnifiedAttentionProblem,
     *,
@@ -6210,9 +6318,6 @@ def _require_additive_bias(problem: UnifiedAttentionProblem, additive_bias) -> N
         )
 
 
-_I32_LIMIT = 2**31
-
-
 def _validate_additive_bias(
     problem: UnifiedAttentionProblem,
     additive_bias,
@@ -6249,14 +6354,8 @@ def _validate_additive_bias(
     _require_additive_bias(problem, additive_bias)
     from rocke.runtime.device_array import array_info
 
+    check_additive_bias_tensor(additive_bias, q_device)
     bias = array_info(additive_bias)
-    if bias.dtype != "fp32":
-        raise ValueError(f"additive_bias must be float32, got {bias.dtype}")
-    if q_device is not None and bias.device != q_device:
-        raise ValueError(
-            f"additive_bias must be on the same device as q, got "
-            f"{bias.device} vs {q_device}"
-        )
     if bias.strides[-1] != 1:
         raise ValueError(
             "additive_bias must be contiguous along Sk (stride(-1) == 1), "
@@ -6279,7 +6378,7 @@ def _validate_additive_bias(
         ("additive_bias_head_stride", head_stride),
         ("additive_bias_sq_stride", sq_stride),
     ):
-        if not 0 <= stride < _I32_LIMIT:
+        if not 0 <= stride < ADDITIVE_BIAS_INDEX_LIMIT:
             raise ValueError(f"{name}={stride} must be in [0, 2**31)")
     max_idx = (
         (problem.num_seqs - 1) * batch_stride
@@ -6287,19 +6386,9 @@ def _validate_additive_bias(
         + (problem.max_seqlen_q - 1) * sq_stride
         + (problem.max_seqlen_k - 1)
     )
-    if max_idx >= _I32_LIMIT:
-        raise NotImplementedError(
-            f"additive_bias max element index {max_idx} exceeds the kernels' "
-            "i32 bias addressing (< 2**31, i.e. 8 GiB of f32); broadcast a "
-            "dimension (stride 0) or split the launch"
-        )
-    # Strides are passed separately from the array, so a mismatch would read
-    # past its allocation; check the reach against the elements actually backed.
-    if max_idx >= bias.backed_elements:
-        raise ValueError(
-            f"additive_bias strides reach element {max_idx} but the array "
-            f"only backs {bias.backed_elements} elements from its start"
-        )
+    # Strides are passed separately from the tensor, so a mismatch would read
+    # past its storage; the reach check catches that too.
+    check_additive_bias_reach(additive_bias, max_idx)
     return sq_stride
 
 
@@ -6460,6 +6549,18 @@ def run_unified_attention_torch(
         additive_bias_head_stride,
         additive_bias_sq_stride,
         q_device,
+    )
+    # The kernels write O while other workgroups still read these optional
+    # inputs (a bias view cut from O's storage, say).
+    refuse_output_aliasing(
+        "out",
+        out,
+        {
+            "sinks": sinks,
+            "alibi_slopes": alibi_slopes,
+            "qq_bias": qq_bias,
+            "additive_bias": additive_bias,
+        },
     )
 
     if kv_layout not in ("paged", "strided"):
@@ -6963,6 +7064,8 @@ def build_unified_attention_2d(
     p = spec.problem
     if p.dtype not in ("fp16", "bf16"):
         raise ValueError("scalar 2D kernel currently supports fp16/bf16")
+    if p.use_additive_bias:
+        raise ValueError(_scalar_additive_bias_refusal("2D"))
     dtype = spec.dtype_ir
     kv_dtype = FP8E4M3 if p.use_fp8 else dtype
     kv_vec_align = 8 if p.use_fp8 else 16
@@ -7185,6 +7288,8 @@ def build_unified_attention_3d(
     """
     validate_arch(arch)
     p = spec.problem
+    if p.use_additive_bias:
+        raise ValueError(_scalar_additive_bias_refusal("3D"))
     dtype = spec.dtype_ir
     b = IRBuilder(spec.kernel_name())
     b.kernel.attrs["max_workgroup_size"] = 64
