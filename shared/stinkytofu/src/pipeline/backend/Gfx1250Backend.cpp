@@ -85,7 +85,6 @@ namespace {
 // pipeline, which is correct -- the two steppings differ in instruction timing,
 // not in which passes should run.
 constexpr std::array<int, 3> GFX1250_ARCH{12, 5, 0};
-constexpr std::array<int, 3> GFX1251_ARCH{12, 5, 1};
 
 bool shouldInsertGirFrameWaits(const StinkyAsmModule& module, bool enableWaitCnt) {
     const auto& options = module.getModuleOptions();
@@ -473,18 +472,8 @@ struct Gfx1250Registrar {
     }
 };
 static Gfx1250Registrar s_gfx1250Registrar;
-
-struct Gfx1251Registrar {
-    Gfx1251Registrar() {
-        BackendRegistry::setArchPipeline(
-            GFX1251_ARCH,
-            {buildGfx1250Pipeline, {"loopWithPrefetch", "noLoadLoopBody", "globalWriteEpilogue"}});
-    }
-};
-static Gfx1251Registrar s_gfx1251Registrar;
 }  // namespace
 
 void anchorGfx1250Backend() {}  // NOLINT(misc-use-internal-linkage)
-void anchorGfx1251Backend() {}  // NOLINT(misc-use-internal-linkage)
 
 }  // namespace stinkytofu

@@ -117,7 +117,6 @@ from .Components.NonTemporal import decodeNonTemporal, forceCoherentNonTemporal,
 from .Common.DataType import DataType
 from .Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar
 from .Common.LdsReadPlan import fp32_lds_read_bytes, validate_gfx1250_fp32_lds_read_width
-from .Common.Utilities import complexWmmaSplitSupported as _complexWmmaSplitSupported
 from .Common.MatrixInstructionNaming import dataTypeNameAbbrevToInstType, matrixInstructionTypes
 from .Common.RegisterPool import RegisterPool, allocTmpGpr, allocTmpGprList, tmpGprStart
 from .Components.WorkGroupMappingAlgos import DefaultWGM, wgmXCC, SpaceFillingCurveWalk, \
@@ -217,16 +216,6 @@ def _fp8D16UsesHighWord(isCvtHighBits, inTailLoop, tailPacksPairs):
   # A packed tail read writes each pair to the low word of its own VGPR; other
   # reads alternate d16/d16_hi destinations.
   return isCvtHighBits and not (inTailLoop and tailPacksPairs)
-
-def _complexHoistVgprNeed(tilesA, tilesB, ccWidth, negPerA):
-  """Return the VGPRs kept checked out by hoisted complex WMMA operands: a planar real/imaginary
-  copy of every A and B wave-tile operand plus negPerA negated parts of every A operand."""
-  return (tilesA + tilesB) * 2 * ccWidth + tilesA * negPerA * ccWidth
-
-# Slack on top of the hoist estimate: the first aligned checkout at the pool tail can pad by up to its
-# alignment minus one registers (ccWidth-1 for packed halves, 2*ccWidth-1 for one register per half), which
-# the free-tail count does not include; the rest is reserve for other temporaries of the emission.
-_COMPLEX_HOIST_VGPR_MARGIN = 16
 
 from math import ceil, floor, log, prod
 from contextlib import contextmanager
@@ -3063,15 +3052,6 @@ class KernelWriterAssembly(KernelWriter):
     module.setNoOpt(True)
     return module
 
-  def vgprBudgetPerThread(self, kernel) -> int:
-    """Return the VGPRs one thread of a workgroup may use before the workgroup no longer fits its
-    execution unit: a WGP (2 CUs, 4 SIMDs) on RDNA, a CU elsewhere."""
-    physicalMaxVgpr = self.states.regCaps["PhysicalMaxVgprCU"]
-    if self.states.asmCaps["HasWMMA"]:
-      # RDNA: workgroup executes on a WGP (2 CUs, 4 SIMDs)
-      physicalMaxVgpr *= 2
-    return physicalMaxVgpr // kernel["NumThreads"]
-
   def checkResources(self, kernel, mkb: KernelBody):
     # The LSU verdict is judged first so that it, and anything code generation
     # already reached, outranks the register budget: judgeRegisterBudget adds a
@@ -3113,7 +3093,13 @@ class KernelWriterAssembly(KernelWriter):
     if kernel["_ScheduleIterAlg"] == 2 and kernel["CUOccupancy"] < 2:
       verdict = 6
 
-    numWorkGroupsPerExecUnit = self.vgprBudgetPerThread(kernel) // mkb.getNextFreeVgpr()
+    if self.states.asmCaps["HasWMMA"]:
+      # RDNA: workgroup executes on a WGP (2 CUs, 4 SIMDs)
+      physicalMaxVgprPerWGP = self.states.regCaps["PhysicalMaxVgprCU"] * 2
+      vgprBudgetPerThread = physicalMaxVgprPerWGP // kernel["NumThreads"]
+    else:
+      vgprBudgetPerThread = self.states.regCaps["PhysicalMaxVgprCU"] // kernel["NumThreads"]
+    numWorkGroupsPerExecUnit = vgprBudgetPerThread // mkb.getNextFreeVgpr()
     if numWorkGroupsPerExecUnit < 1:
       verdict = 4
 
@@ -4326,10 +4312,6 @@ class KernelWriterAssembly(KernelWriter):
             moduleRegInit.add(SMovB32(dst=sgpr("WorkGroup0"), src="ttmp9", comment=""))
             moduleRegInit.add(SAndB32(dst=sgpr("WorkGroup1"), src0=hex(0xFFFF), src1="ttmp7", comment=""))
             moduleRegInit.add(SLShiftRightB32(dst=sgpr("WorkGroup2"), shiftHex=hex(0x10), src="ttmp7"))
-            # Launched without a cluster: the cluster position below is not valid.
-            clusterComp = ClusterLoadTDM.find(self)
-            if kernel["Multicast"] and clusterComp:
-              moduleRegInit.add(clusterComp.zeroMasks(self, kernel))
             moduleRegInit.add(SBranch(label_calculate_workgroup_done.getLabelName()))
             moduleRegInit.add(label_enable_cluster)
             moduleRegInit.add(SMovB32(dst=sgpr(sTmp+0), src="ttmp6", comment="Read TTMP6 register"))
@@ -13316,7 +13298,6 @@ class KernelWriterAssembly(KernelWriter):
     is_wmma_v1       = self.states.asmCaps["HasWMMA_V1"]
     is_wmma_v2       = self.states.asmCaps["HasWMMA_V2"]
     is_wmma_v3       = self.states.asmCaps["HasWMMA_V3"]
-    packedComplexWmma = is_wmma_v3 and kernel["ProblemType"]["DataType"].isLowPrecisionComplex()
     numRegistersInA  = miInputTypeA.numRegisters()
     numRegistersInB  = miInputTypeB.numRegisters()
     # TODO: Consider correctness of tail-loop
@@ -13461,9 +13442,7 @@ class KernelWriterAssembly(KernelWriter):
           elif is_wmma_v2 and vgprPerInUnrollA > 2:
             vgprPerSet0Group = 4
           else:
-            if packedComplexWmma or (is_wmma_v3 and kernel["UseF32XEmulation"]):
-              # Each register holds one complete complex K element. The real
-              # f16/bf16 WMMA mask groups multiple K elements per register.
+            if is_wmma_v3 and kernel["UseF32XEmulation"]:
               vgprPerSet0Group = 1
             elif kernel["ProblemType"]["DataType"].is6bitFloat():
               vgprPerSet0Group = 3
@@ -13486,8 +13465,6 @@ class KernelWriterAssembly(KernelWriter):
                   multiplyBy = numMIInUnroll // blocksPerTGroupSMFMAA
                 elif kernel["ProblemType"]["Sparse"] and not self.states.asmCaps["HasSWMMAC_gfx1250"]:
                   multiplyBy = numMIInUnroll // blocksPerTGroupSMFMAA
-                elif packedComplexWmma:
-                  multiplyBy = numMIInUnroll * numReadsIterCoalescedA
                 elif is_wmma_v3 and kernel["UseF32XEmulation"]:
                   vgprLayout = wmmaV3InputVgprLayout(kernel["MatrixInstruction"], tPA["bpe"] * 8)
                   multiplyBy = vgprLayout[-1] // vgprLayout[2]
@@ -13498,10 +13475,6 @@ class KernelWriterAssembly(KernelWriter):
                   multiplyBy = numMIInUnroll // 2
 
                 shiftK.add(vectorStaticMultiply(vgpr(kReg_first), vgpr(kReg_first), multiplyBy, tmpSgprInfo))
-                if packedComplexWmma:
-                  kStepForCoalescedA = (u % numReadsIterCoalescedA) * numMIInUnroll
-                  if kStepForCoalescedA:
-                    shiftK.add(VAddU32(vgpr(kReg_first), kStepForCoalescedA, vgpr(kReg_first), "coalesced complex K offset"))
                 shiftK.add(VAddU32(vgpr(kReg), vgpr(kReg_first), 0, ""))
               elif is_wmma_v3 and kernel["UseF32XEmulation"]:
                 vgprLayout = wmmaV3InputVgprLayout(kernel["MatrixInstruction"], tPA["bpe"] * 8)
@@ -13521,7 +13494,7 @@ class KernelWriterAssembly(KernelWriter):
                 kIncA = numMIInUnroll // numSet0GroupA
                 if kernel["ProblemType"]["Sparse"]:
                   kIncA = kIncA
-                elif is_wmma_v3 and not packedComplexWmma:
+                elif is_wmma_v3:
                   bpe = tPA["bpe"]
                   vgprLayout = wmmaV3InputVgprLayout(kernel["MatrixInstruction"], tPA["bpe"] * 8)
                   miVectorWidth = vgprLayout[-1]
@@ -13569,7 +13542,7 @@ class KernelWriterAssembly(KernelWriter):
           else:
             shiftK.add(vectorStaticRemainder(dummy, kReg_first, "Serial", kernel["WavefrontSize"], tmpVgpr, tmpSgprInfo))
             shiftK.add(vectorStaticDivide(kReg_first, kReg_first, dividerFortidInK, tmpVgpr))
-            if packedComplexWmma or (is_wmma_v3 and kernel["UseF32XEmulation"]):
+            if is_wmma_v3 and kernel["UseF32XEmulation"]:
               vgprPerSet0Group = 1
             elif kernel["ProblemType"]["DataType"].is6bitFloat():
               vgprPerSet0Group = 3
@@ -13592,8 +13565,6 @@ class KernelWriterAssembly(KernelWriter):
                   multiplyBy = numMIInUnroll // blocksPerTGroupSMFMAB
                 elif kernel["ProblemType"]["Sparse"] and not self.states.asmCaps["HasSWMMAC_gfx1250"]:
                   multiplyBy = numMIInUnroll // blocksPerTGroupSMFMAB
-                elif packedComplexWmma:
-                  multiplyBy = numMIInUnroll * numReadsIterCoalescedB
                 elif is_wmma_v3 and kernel["UseF32XEmulation"]:
                   vgprLayout = wmmaV3InputVgprLayout(kernel["MatrixInstruction"], tPB["bpe"] * 8)
                   multiplyBy = vgprLayout[-1] // vgprLayout[2]
@@ -13603,10 +13574,6 @@ class KernelWriterAssembly(KernelWriter):
                 elif vgprPerInUnrollB == 8 and not is_wmma_v2:
                   multiplyBy = numMIInUnroll//2
                 shiftK.add(vectorStaticMultiply(vgpr(kReg_first), vgpr(kReg_first), multiplyBy, tmpSgprInfo))
-                if packedComplexWmma:
-                  kStepForCoalescedB = (u % numReadsIterCoalescedB) * numMIInUnroll
-                  if kStepForCoalescedB:
-                    shiftK.add(VAddU32(vgpr(kReg_first), kStepForCoalescedB, vgpr(kReg_first), "coalesced complex K offset"))
                 shiftK.add(VAddU32(vgpr(kReg), vgpr(kReg_first), 0, ""))
               elif is_wmma_v3 and kernel["UseF32XEmulation"]:
                 vgprLayout = wmmaV3InputVgprLayout(kernel["MatrixInstruction"], tPB["bpe"] * 8)
@@ -13624,7 +13591,7 @@ class KernelWriterAssembly(KernelWriter):
                 kIncB = numMIInUnroll//numSet0GroupB
                 if kernel["ProblemType"]["Sparse"]:
                   kIncB = kIncB
-                elif is_wmma_v3 and not packedComplexWmma:
+                elif is_wmma_v3:
                   bpe = tPB["bpe"]
                   vgprLayout = wmmaV3InputVgprLayout(kernel["MatrixInstruction"], tPB["bpe"] * 8)
                   miVectorWidth = vgprLayout[-1]
@@ -13659,10 +13626,10 @@ class KernelWriterAssembly(KernelWriter):
                     shiftK.add(VCndMaskB32(dst=mxsbStr, src0=mxsbStr, src1=0, src2=sgpr(tmpSgprX2, self.states.laneSGPRCount), comment=""))
 
           # replace elements with 0 for same thread, this conducting shift and mask between numElementsPerRead
-          # XF32 emulation and packed low-precision complex each put one K
-          # element in a register; Phase 1 already masks every element.
+          # Skip when numRegistersIn >= 1 on wmma_v3 with XF32 emulation: each element fills a full register,
+          # so Phase 1 per-element masking (vgprPerSet0Group=1) already handles all cases.
           if numMIInUnroll > 1 and kernel["AssertSummationElementMultiple"] < 32 and tPA["bpe"] != 0.75 and tPB["bpe"] != 0.75 \
-              and not (packedComplexWmma or (is_wmma_v3 and kernel["UseF32XEmulation"])):
+              and not (is_wmma_v3 and kernel["UseF32XEmulation"]):
             alignment = vgprPerInUnroll if is_wmma_v2 else (2 if vgprPerInUnroll > 1 else 1)
             abReg   = self.vgprPool.checkOutAligned(vgprPerInUnroll, alignment, tag="mfmaIter_abReg")
             if (vgprPerInUnroll < 4 and is_mfma) or is_wmma_v2:
@@ -13991,18 +13958,6 @@ class KernelWriterAssembly(KernelWriter):
         iuiM_new_offset = iui%self.states.numReadsIterCoalescedMetadata*vgprPerInputM
 
       zgemmVaddSrcCheck = [[], [], []] # to avoid generating redundant v_add
-      # Complex WMMA with de-interleaved operands: hoist the de-interleave/negate out of the per-subtile
-      # code. Each A/B wave-tile operand this call visits is split into planar real/imaginary registers
-      # (and negated where the conjugation pattern needs a negated operand) once per call of this function
-      # and inner-unroll iteration, and reused by every subtile that reads it. When the main loop is split
-      # into sub-iterations, each of them is one call and splits the operands of its own tiles. Falls back
-      # to the per-subtile split when the planar operands do not fit in the kernel's VGPR budget (decided
-      # below, once per inner-unroll iteration).
-      complexHoist = True
-      hoistSplitCache = {} # keyed by the symbolic base of the interleaved operand
-      hoistNegCache = {} # keyed by the planar source register index
-      hoistRegs = []
-      hoistChecked = False
       outer = 1
       loopSwap = False
       # complex case, swap inner loop and outer loop so that idxA comes outer
@@ -14100,6 +14055,7 @@ class KernelWriterAssembly(KernelWriter):
           if kernel["ProblemType"]["DataType"].isComplex():
             # override because complex mul is emulated by 4 mfma insts
             # TODO: adopt component system
+            miInInstType = miOutInstType #"f32" for SingleComplex, "f64" for DoubleComplex
             ccA = kernel["ProblemType"]["ComplexConjugateA"]
             ccB = kernel["ProblemType"]["ComplexConjugateB"]
             ccVgprs = [None]*3 # three terms that can be negated: [real1, imag0, imag1]
@@ -14113,85 +14069,17 @@ class KernelWriterAssembly(KernelWriter):
             # the matrix op needs planar [r0,r1] / [i0,i1], so de-interleave into temps.
             # MFMA (K=1) keeps the original in-place operands.
             deinterleaveComplex = (not is_mfma) and (numMIInputA > 1)
-            # packedLowpComplex selects the split and the negation of 16-bit halves packed in one register
-            # (v_perm_b32, v_xor_b32); the other form has one register per half (v_mov_b32, v_add_f32).
-            packedLowpComplex = kernel["ProblemType"]["DataType"].isLowPrecisionComplex()
-            # The hoist and the accumulator negate apply to every kernel that de-interleaves. They do not
-            # depend on the element type: they reuse the planar registers of _deinterleave and the negated
-            # copies of _negateOperand, sized by ccWidth. A complex type takes part by having its element
-            # layout handled by those two and by ccWidth, and a WMMA form on which the assembler accepts
-            # neg_lo for the accumulator input alone. A layout they do not handle stops the generation
-            # here, so it cannot reach the splits of another layout.
-            if deinterleaveComplex and not _complexWmmaSplitSupported(numRegistersInA, numRegistersInB, packedLowpComplex):
-              printExit("Complex WMMA operand split does not support %s/%s operands (%s and %s registers per element) for DataType %s" \
-                        % (miInputTypeA, miInputTypeB, numRegistersInA, numRegistersInB, kernel["ProblemType"]["DataType"]))
-            ccWidth = ((numMIInputA // 2) if packedLowpComplex else numMIInputA) if deinterleaveComplex else numRegistersOut
+            ccWidth = numMIInputA if deinterleaveComplex else numRegistersOut
             deintTmps = []
-            # Instead of negating an operand (v_xor_b32 / v_add_f32 into a scratch copy), negate the
-            # accumulator input of two consecutive matrix instructions:  C = X - C ; C = Y - C  ==>  C + Y - X.
-            # The assembler accepts neg_lo on the accumulator source alone for the floating-point WMMA forms
-            # emitted here. The real part needs it when ccA == ccB (Ar*Br - Ai*Bi), the imaginary part when
-            # exactly one of ccA/ccB is set. With both set (CC) the imaginary part keeps the operand negation.
-            # The two instructions of a pair must stay adjacent and in order: the subtracted product first.
-            negAccReal = deinterleaveComplex and (ccA == ccB)
-            negAccImag = deinterleaveComplex and (ccA != ccB)
-            # The operand negations that remain: -Ai for the real part (only without the accumulator
-            # negate, i.e. on the in-place MFMA path), -Ai and -Ar for the imaginary part (both operands
-            # conjugated). The hoist estimate and the emission below read the same three flags.
-            negOpAiReal = (ccA == ccB) and not negAccReal
-            negOpAiImag = ccA and not negAccImag
-            negOpArImag = ccB and not negAccImag
-            if complexHoist and deinterleaveComplex and not hoistChecked:
-              hoistChecked = True
-              # Decide once per inner-unroll iteration whether the hoisted operands fit. The hoist keeps 2*ccWidth
-              # registers per A and per B wave-tile (plus one negated copy per A wave-tile for each operand negation
-              # the conjugation pattern requires) checked out for the whole iteration. If that is estimated to push
-              # the kernel past its VGPR budget, fall back to the per-subtile split.
-              # The limit is the hard VGPR cap (MaxVgpr and the per-thread budget) only. The hoisted block can raise
-              # the pool's high-water mark and therefore the recorded CUOccupancy; occupancy is not weighed here
-              # because later phases (the store code) grow the pool independently of this decision.
-              # Count the wave tiles this call iterates (a sub-iteration visits only part of them), mapped to A
-              # and B the same way the loop body maps idx0/idx1 to idxA/idxB.
-              hoistTiles0 = idxInner_stop - idxInner_start
-              hoistTiles1 = idxOuter_stop - idxOuter_start
-              if loopSwap:
-                hoistTiles0, hoistTiles1 = hoistTiles1, hoistTiles0
-              hoistTilesA = hoistTiles0 if tPB["tile01Idx"] else hoistTiles1
-              hoistTilesB = hoistTiles1 if tPB["tile01Idx"] else hoistTiles0
-              # One negated copy per A operand for each of -Ai and -Ar the products below read. With the
-              # accumulator negate that is only when both operands are conjugated (both copies).
-              hoistNegPerA = int(negOpAiReal or negOpAiImag) + int(negOpArImag)
-              hoistNeed = _complexHoistVgprNeed(hoistTilesA, hoistTilesB, ccWidth, hoistNegPerA)
-              hoistLimit = min(self.states.regCaps["MaxVgpr"], self.vgprBudgetPerThread(kernel))
-              hoistHeadroom = hoistLimit - self.vgprPool.size() + self.vgprPool.availableBlockAtEnd()
-              if hoistNeed + _COMPLEX_HOIST_VGPR_MARGIN > hoistHeadroom:
-                complexHoist = False
             if deinterleaveComplex:
               def _deinterleave(srcBase, numRegistersIn, tag):
-                if complexHoist and srcBase in hoistSplitCache:
-                  return hoistSplitCache[srcBase]
-                planarAlign = ccWidth if packedLowpComplex else 2 * numMIInputA
-                planar = self.vgprPool.checkOutAligned(2 * ccWidth, planarAlign, tag)
-                if complexHoist:
-                  hoistRegs.append(planar)
-                  hoistSplitCache[srcBase] = (planar, planar + ccWidth)
-                else:
-                  deintTmps.append(planar)
+                planar = self.vgprPool.checkOutAligned(2 * numMIInputA, 2 * numMIInputA, tag)
+                deintTmps.append(planar)
                 reBase = planar
-                imBase = planar + ccWidth
-                for k in range(ccWidth):
-                  if packedLowpComplex:
-                    first = vgpr(srcBase + "+%u" % (2*k))
-                    second = vgpr(srcBase + "+%u" % (2*k + 1))
-                    # v_perm_b32 numbers src1 bytes 0..3 and src0 bytes 4..7.
-                    # Each input dword contains [real:16, imag:16].
-                    imod.add(VPermB32(dst=vgpr(reBase + k), src0=second, src1=first,
-                                      src2=0x05040100, comment="pack %s real[%u:%u]" % (tag, 2*k, 2*k+1)))
-                    imod.add(VPermB32(dst=vgpr(imBase + k), src0=second, src1=first,
-                                      src2=0x07060302, comment="pack %s imag[%u:%u]" % (tag, 2*k, 2*k+1)))
-                  else:
-                    imod.add(VMovB32(dst=vgpr(reBase + k), src=vgpr(srcBase + "+%u"%(k*numRegistersIn)),   comment="deint %s re[%u]"%(tag, k)))
-                    imod.add(VMovB32(dst=vgpr(imBase + k), src=vgpr(srcBase + "+%u"%(k*numRegistersIn+1)), comment="deint %s im[%u]"%(tag, k)))
+                imBase = planar + numMIInputA
+                for k in range(numMIInputA):
+                  imod.add(VMovB32(dst=vgpr(reBase + k), src=vgpr(srcBase + "+%u"%(k*numRegistersIn)),   comment="deint %s re[%u]"%(tag, k)))
+                  imod.add(VMovB32(dst=vgpr(imBase + k), src=vgpr(srcBase + "+%u"%(k*numRegistersIn+1)), comment="deint %s im[%u]"%(tag, k)))
                 return reBase, imBase
               arBase, aiBase = _deinterleave(aStr_base, numRegistersInA, "A")
               brBase, biBase = _deinterleave(bStr_base, numRegistersInB, "B")
@@ -14211,76 +14099,49 @@ class KernelWriterAssembly(KernelWriter):
             else:
               printExit("Unsupported v_add type %s"%miOutInstType)
             offsetVgpr = [0,0,0]
-            # always generate negate on the per-subtile path, where ccVgprs are checked in/out each iteration
-            # (hoisted copies are cached per operand above and do not use this flag)
-            forceGenerate = True
+            forceGenerate = True # always generate negate since ccVgprs are checked in/out each iteration
             # Negate a whole operand into dst. Planar (WMMA K>1) negates each of the
             # ccWidth f32 elements; the MFMA in-place path is one numRegistersOut-wide op.
             def _negateOperand(dst, srcBase, srcMinus, comment):
               if deinterleaveComplex:
                 insts = Module("negate")
                 for e in range(ccWidth):
-                  if packedLowpComplex:
-                    insts.add(VXorB32(dst=vgpr(dst + e), src0=vgpr(srcBase + e),
-                                      src1=0x80008000, comment=comment))
-                  else:
-                    insts.add(VAddX(dst=vgpr(dst + e), src0=vgpr(srcBase + e).getMinus(), src1=0, comment=comment))
+                  insts.add(VAddX(dst=vgpr(dst + e), src0=vgpr(srcBase + e).getMinus(), src1=0, comment=comment))
                 return insts
               return VAddX(dst=vgpr(dst + offsetVgpr[arrayIndex], numRegistersOut), src0=srcMinus, src1=0, comment=comment)
             for arrayIndex, cond, srcBase, src, srcMinus, tag in (
-                (0, negOpAiReal, aiBase, ai, minus_ai, "negate r1"),
-                (1, negOpAiImag, aiBase, ai, minus_ai, "negate i0"),
-                (2, negOpArImag, arBase, ar, minus_ar, "negate i1")):
+                (0, ccA == ccB, aiBase, ai, minus_ai, "negate r1"),
+                (1, ccA,        aiBase, ai, minus_ai, "negate i0"),
+                (2, ccB,        arBase, ar, minus_ar, "negate i1")):
               if not cond:
-                continue
-              if complexHoist and deinterleaveComplex:
-                if srcBase not in hoistNegCache:
-                  hoistNegCache[srcBase] = self.vgprPool.checkOutAligned(ccWidth, ccWidth, tag)
-                  hoistRegs.append(hoistNegCache[srcBase])
-                  ccInsts[arrayIndex] = _negateOperand(hoistNegCache[srcBase], srcBase, srcMinus,
-                                                       "Ar=-Ar" if arrayIndex == 2 else "Ai=-Ai")
-                ccVgprs[arrayIndex] = hoistNegCache[srcBase]
                 continue
               ccVgprs[arrayIndex] = self.vgprPool.checkOutAligned(ccWidth, ccWidth, tag)
               if forceGenerate or (src not in zgemmVaddSrcCheck[arrayIndex]):
                 cmt = "Ar=-Ar" if arrayIndex == 2 else "Ai=-Ai"
                 ccInsts[arrayIndex] = _negateOperand(ccVgprs[arrayIndex], srcBase, srcMinus, cmt)
                 zgemmVaddSrcCheck[arrayIndex].append(src)
-            variant = [kernel["MIBlock"][0], kernel["MIBlock"][1], kernel["MatrixInstK"], kernel["MatrixInstB"]]
-            def _cwmma(dstOff, srcOffStart, srcOffEnd, opA, opB, comment, negAcc=False):
-              (s0, s1) = (opB, opA) if kernel["SourceSwap"] else (opA, opB)
-              inst = MFMAInstruction(instType=miInInstType, accType=miOutInstType, variant=variant, mfma1k=False, \
-                       acc=self.accVgprReadWriteIndex(kernel, dstOff, (accEnd-accStart+1)), a=s0, b=s1, \
-                       acc2=self.accVgprReadWriteIndex(kernel, srcOffStart, (srcOffEnd-srcOffStart+1)), comment=comment)
-              if negAcc:
-                inst.negAcc = True
-              imod.add(inst)
+            (src0, src1) = (br, ar) if kernel["SourceSwap"] else (ar, br)
             for inst in ccInsts:
               if inst is not None:
                 imod.add(inst)
-            aiR = vgpr(ccVgprs[0] + offsetVgpr[0], ccWidth) if ccVgprs[0] is not None else ai
-            aiI = vgpr(ccVgprs[1] + offsetVgpr[1], ccWidth) if ccVgprs[1] is not None else ai
-            arI = vgpr(ccVgprs[2] + offsetVgpr[2], ccWidth) if ccVgprs[2] is not None else ar
-            if negAccReal:
-              # Cr = Ai*Bi - Cr ; Cr = Ar*Br - Cr  ==>  Cr + Ar*Br - Ai*Bi
-              _cwmma(accStart, accStart, accEnd, ai, bi, "Cr = Ai*Bi - Cr", negAcc=True)
-              _cwmma(accStart+accStoreCIdx, accStart, accEnd, ar, br, "Cr = Ar*Br - Cr", negAcc=True)
-            else:
-              _cwmma(accStart, accStart, accEnd, ar, br, "Cr += Ar*Br")
-              _cwmma(accStart+accStoreCIdx, accStart, accEnd, aiR, bi, "Cr += %sAi*Bi"%("-" if ccVgprs[0] is not None else ""))
-            if negAccImag:
-              # the negative product first: Ci = Xneg - Ci ; Ci = Xpos - Ci  ==>  Ci + Xpos - Xneg
-              if ccA:
-                _cwmma(accStart+accImOffset, accStartSrcImg, accEndSrcImg, ai, br, "Ci = Ai*Br - Ci", negAcc=True)
-                _cwmma(accStart+accImOffset+accStoreCIdx, accStartSrcImg, accEndSrcImg, ar, bi, "Ci = Ar*Bi - Ci", negAcc=True)
-              else:
-                _cwmma(accStart+accImOffset, accStartSrcImg, accEndSrcImg, ar, bi, "Ci = Ar*Bi - Ci", negAcc=True)
-                _cwmma(accStart+accImOffset+accStoreCIdx, accStartSrcImg, accEndSrcImg, ai, br, "Ci = Ai*Br - Ci", negAcc=True)
-            else:
-              _cwmma(accStart+accImOffset, accStartSrcImg, accEndSrcImg, aiI, br, "Ci += %sAi*Br"%("-" if ccVgprs[1] is not None else ""))
-              _cwmma(accStart+accImOffset+accStoreCIdx, accStartSrcImg, accEndSrcImg, arI, bi, "Ci += %sAr*Bi"%("-" if ccVgprs[2] is not None else ""))
+            variant = [kernel["MIBlock"][0], kernel["MIBlock"][1], kernel["MatrixInstK"], kernel["MatrixInstB"]]
+            imod.add(MFMAInstruction(instType=miInInstType, accType=miOutInstType, variant=variant, mfma1k=False, \
+                     acc=self.accVgprReadWriteIndex(kernel, accStart, (accEnd-accStart+1)), a=src0, b=src1, acc2=self.accVgprReadWriteIndex(kernel, accStart, (accEnd-accStart+1)), \
+                     comment="Cr += Ar*Br"))
+            (src0, src1) = (bi, (vgpr(ccVgprs[0] + offsetVgpr[0], ccWidth) if ccVgprs[0] else ai)) if kernel["SourceSwap"] else ((vgpr(ccVgprs[0] + offsetVgpr[0], ccWidth) if ccVgprs[0] else ai), bi)
+            imod.add(MFMAInstruction(instType=miInInstType, accType=miOutInstType, variant=variant, mfma1k=False, \
+                     acc=self.accVgprReadWriteIndex(kernel, (accStart+accStoreCIdx), (accEnd-accStart+1)), a=src0, b=src1, acc2=self.accVgprReadWriteIndex(kernel, accStart, (accEnd-accStart+1)), \
+                     comment="Cr += %sAi*Bi"%("-" if ccVgprs[0] else "")))
+            (src0, src1) = (br, (vgpr(ccVgprs[1] + offsetVgpr[1], ccWidth) if ccVgprs[1] else ai)) if kernel["SourceSwap"] else ((vgpr(ccVgprs[1] + offsetVgpr[1], ccWidth) if ccVgprs[1] else ai), br)
+            imod.add(MFMAInstruction(instType=miInInstType, accType=miOutInstType, variant=variant, mfma1k=False, \
+                     acc=self.accVgprReadWriteIndex(kernel, (accStart+accImOffset), (accEnd-accStart+1)), a=src0, b=src1, acc2=self.accVgprReadWriteIndex(kernel, accStartSrcImg, (accEndSrcImg-accStartSrcImg+1)), \
+                     comment="Ci += %sAi*Br"%("-" if ccVgprs[1] else "")))
+            (src0, src1) = (bi, (vgpr(ccVgprs[2] + offsetVgpr[2], ccWidth) if ccVgprs[2] else ar)) if kernel["SourceSwap"] else ((vgpr(ccVgprs[2] + offsetVgpr[2], ccWidth) if ccVgprs[2] else ar), bi)
+            imod.add(MFMAInstruction(instType=miInInstType, accType=miOutInstType, variant=variant, mfma1k=False, \
+                     acc=self.accVgprReadWriteIndex(kernel, (accStart+accImOffset+accStoreCIdx), (accEnd-accStart+1)), a=src0, b=src1, acc2=self.accVgprReadWriteIndex(kernel, accStartSrcImg, (accEndSrcImg-accStartSrcImg+1)), \
+                     comment="Ci += %sAr*Bi"%("-" if ccVgprs[2] else "")))
             for v in ccVgprs:
-              if v is not None and v not in hoistRegs: self.vgprPool.checkIn(v)
+              if v is not None: self.vgprPool.checkIn(v)
             for v in deintTmps:
               self.vgprPool.checkIn(v)
           else:
@@ -14390,8 +14251,6 @@ class KernelWriterAssembly(KernelWriter):
 
       if kernel["ExpertSchedulingMode"] > 0:
         imod.add(SWaitAlu(va_vdst=0, comment="wait for the current iter's writes to complete"))
-      for v in hoistRegs:
-        self.vgprPool.checkIn(v)
 
     # release register
     if kReg_first is not None: self.vgprPool.checkIn(kReg_first)
@@ -15008,7 +14867,7 @@ class KernelWriterAssembly(KernelWriter):
     isTr = (tc == "A" or tc == "B") and kernel["enableGLTr%s"%tc]
 
     # For example, it replaces buffer_load_b128 with 4 buffer_load_b32 if HasPartialOOB is false.
-    tailGRVW = kernel["GlobalReadVectorWidth%s"%tc] if self.states.archCaps["HasPartialOOB"] else 1
+    tailGRVW = kernel["GlobalReadVectorWidth%s"%tc] if self.states.asmCaps["HasPartialOOB"] else 1
 
     ########################################
     # Calculate Max Addr
@@ -15277,7 +15136,7 @@ class KernelWriterAssembly(KernelWriter):
                 elif dataType.is6bitFloat():
                   numElementsPerLoad = 16
                   regIdx = r // 4
-                elif dataType.isInt8x4() or dataType.isSingle() or dataType.isLowPrecisionComplex():
+                elif dataType.isInt8x4() or dataType.isSingle():
                   if kernel["BufferLoad"] or tP["tlu"]:
                     numElementsPerLoad = tailGRVW
                   regIdx = r
@@ -22433,8 +22292,6 @@ class KernelWriterAssembly(KernelWriter):
         if kernel["ActivationFuncCall"]:
           gwvwVgpr += actPCMaxTempVgpr + actPCGwvwVgpr
         numTmpVgpr = max(numTmpVgpr, gwvwVgpr)
-      if kernel["ProblemType"]["DestDataType"].isLowPrecisionComplex() and kernel["ProblemType"]["UseBeta"]:
-        numTmpVgpr += 1  # dedicated, non-aliasing scratch for sequential C.imag unpack
       tmpVgpr = self.vgprPool.checkOutAligned(numTmpVgpr, maxAlign, "store tmps")
       tmpVgpr = ContinuousRegister(idx=tmpVgpr, size=numTmpVgpr)
 
@@ -24049,10 +23906,6 @@ class KernelWriterAssembly(KernelWriter):
         module.add(self.chooseGlobalWrite(useBuffer, bps, sumIdx, rpv, \
             addr0, addr1, globalOffset, soffset=wsOffset, \
             glc=isGlc, slc=isSlc, nt=isNT, dlc=isDlc, comment=comment, scope=scope, th=th, nv=nv))
-      elif dataType.isLowPrecisionComplex():
-        module.add(self.chooseGlobalWrite(useBuffer, bps, sumIdx*2, rpv, \
-            addr0, addr1, globalOffset, soffset=wsOffset, \
-            glc=isGlc, slc=isSlc, nt=isNT, dlc=isDlc, comment=comment, scope=scope, th=th, nv=nv))
       elif dataType.isDouble() or dataType.isSingleComplex():
         module.add(self.chooseGlobalWrite(useBuffer, bps, sumIdx*2, rpv, \
             addr0, addr1, globalOffset, soffset=wsOffset, \
@@ -24149,7 +24002,6 @@ class KernelWriterAssembly(KernelWriter):
     elif dataType.isBFloat16() or \
          dataType.isInt32() or \
          dataType.isSingle() or \
-         dataType.isLowPrecisionComplex() or \
          dataType.isDouble() or \
          dataType.isSingleComplex() or \
          dataType.isDoubleComplex():

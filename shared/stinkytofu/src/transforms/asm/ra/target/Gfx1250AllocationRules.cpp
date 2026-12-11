@@ -226,8 +226,6 @@ void tieMatrixProducerShapes(const Function& function, std::vector<TupleRun>& /*
 // into a Gfx1250v0-only build where that enumerator does not exist, and keying
 // on {12,5,0} is what gives v0 the same rules as v1.
 constexpr std::array<int, 3> GFX1250_ARCH{12, 5, 0};
-// gfx1251 runs the gfx1250 pipeline (Gfx1250Backend.cpp), so it needs the same rules.
-constexpr std::array<int, 3> GFX1251_ARCH{12, 5, 1};
 
 AllocationRules buildGfx1250Rules(const AsmCapsConfig& caps) {
     /// Replay re-reads the address, so an access whose destination covers its
@@ -332,7 +330,6 @@ AllocationRules buildGfx1250Rules(const AsmCapsConfig& caps) {
 struct Gfx1250RulesRegistrar {
     Gfx1250RulesRegistrar() {
         AllocationRulesRegistry::setArch(GFX1250_ARCH, buildGfx1250Rules);
-        AllocationRulesRegistry::setArch(GFX1251_ARCH, buildGfx1250Rules);
     }
 };
 static Gfx1250RulesRegistrar s_gfx1250RulesRegistrar;

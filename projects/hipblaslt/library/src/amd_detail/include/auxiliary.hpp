@@ -130,10 +130,6 @@ constexpr const char* hip_datatype_to_string(hipDataType type)
         return "f32_c";
     case HIP_C_64F: 
         return "f64_c";    
-    case HIP_C_16F:
-        return "f16_c";
-    case HIP_C_16BF:
-        return "bf16_c";
     case HIP_R_32I:
         return "i32_r";
     case HIP_R_8F_E4M3_FNUZ:
@@ -201,7 +197,6 @@ constexpr const char* hipblas_computetype_to_string(hipblasComputeType_t type)
 }
 
 // clang-format off
-
 HIPBLASLT_EXPORT
 constexpr hipDataType string_to_hip_datatype_assert(const std::string& value)
 {
