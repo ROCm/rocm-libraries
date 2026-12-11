@@ -475,13 +475,26 @@ class GemmSearchAdapter:
         with self._build_outputs_lock():
             return self._build_and_store(cands)
 
+    def _build_configs(self, cands: Sequence[Candidate]) -> list:
+        """The configs ``hooks.build`` builds for ``cands``: a launch variant
+        builds its kernel."""
+        return [c.original_config.kernel_config for c in cands]
+
+    def _entry_bytes(self, problem) -> int:
+        """``host_entry_bytes`` of ``problem`` for this run's dtype."""
+        return host_entry_bytes(problem, self.args.dtype)
+
+    def _compute_bytes(self, problem) -> int:
+        """``host_compute_bytes`` of ``problem`` for this run's dtype."""
+        return host_compute_bytes(problem, self.args.dtype)
+
     def _build_and_store(self, cands: Sequence[Candidate]) -> Dict[str, BuildResult]:
         errors: Dict[str, str] = {}
         limit = self._build_timeout_for(cands)
         with adaptive_search.host_lock(False, _log,
                                        "another search run's host data preparation"):
-            paths = self.hooks.build(  # a launch variant builds its kernel
-                [c.original_config.kernel_config for c in cands], verbose=True,
+            paths = self.hooks.build(
+                self._build_configs(cands), verbose=True,
                 max_workers=self.args.workers, errors=errors, build_timeout=limit,
             )
         if len(paths) != len(cands):
@@ -540,15 +553,14 @@ class GemmSearchAdapter:
         self.checked.update(first)
         dtype, records = self.args.dtype, []
         to_come = functools.partial(adaptive_search.entries_to_come, self.host_cache,
-                                    entry_bytes=lambda p: host_entry_bytes(p, dtype))
+                                    entry_bytes=self._entry_bytes)
         if self.host_cache:
             limits = {k: adaptive_search.prepare_limit_s(
                 verify_allowance_s(self.problems[k], dtype)) for k in first}
             # On a tmpfs an entry the cache may store stays in RAM: its
             # preparation needs it too.
             keeps = {k: to_come({k: self.problems[k]}) if self.tmpfs else 0 for k in first}
-            needs = {k: host_compute_bytes(self.problems[k], dtype) + keeps[k]
-                     for k in first}
+            needs = {k: self._compute_bytes(self.problems[k]) + keeps[k] for k in first}
             print(f"  [search] {name}: preparing the host data of {len(first)} "
                   f"problem(s) (limit {max(limits.values())} s)", flush=True)
             with adaptive_search.host_lock(True, _log,
@@ -580,7 +592,7 @@ class GemmSearchAdapter:
             stored = self.prepared.get(k, {}).get("stored")
             why = k not in self.skipped and adaptive_search.calls_memory_error(
                 len(self.devices), host_read_bytes(self.problems[k]) if stored
-                else host_compute_bytes(self.problems[k], dtype), stored, budget, kept)
+                else self._compute_bytes(self.problems[k]), stored, budget, kept)
             if why:
                 self._skip(k, why)
                 if stored:  # no call will read it

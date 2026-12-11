@@ -758,8 +758,9 @@ Node caveats:
 - The example's pipeline filter omits `comp_tdm_v3`; its bridge is available,
   so add it to `--pipelines` to include it from the full default config.
 - Not covered: `preshuffle_tdm` (the `gemm_preshuffle` variant; a search takes
-  `gemm_universal` and `gemm_streamk` only), and the MX, batched, grouped and
-  quant TDM kernels. The Stream-K TDM kernels are below.
+  `gemm_universal` and `gemm_streamk` only), and the batched, grouped and
+  quant TDM kernels. The Stream-K TDM kernels are below, the MX GEMM kernels
+  after them.
 
 #### Stream-K (`--variant gemm_streamk`)
 
@@ -840,6 +841,59 @@ names instead, including in `--list-pairs`/`winners.json` files accepted by
 `--pairs`. These are distinct output contracts, not interchangeable CSVs.
 `run_one_streamk_gemm_kernel.py` remains a compatibility entrypoint to the
 common worker for existing callers.
+
+#### MX GEMM (`mx_gemm_full_benchmark.py`)
+
+The MX driver takes the same `--search-config` and `--search-output-dir`
+(`mx_gemm_search.py` binds it to the search) and a `--pairs` file, such as a
+search's `winners.json`. The candidates of a problem are the pairs a plain
+run of the same configs measures: the sweep configs expanded (with
+`--max-kernels` and `--max-instances` if given), then, with
+`--shape-specialize`, the shape traits of each `comp_tdm_scheduled` config
+fitted to the problem, dropping the configs that cannot run it. A search
+record holds the tile, waves, warp tile, `k_block_per_cu`, pipeline, epilogue,
+scheduler, padding and `persistent`, plus every key of the pipeline
+extension's `tuning_keys`, normalized as the codegen reads them; a tuple
+becomes one field per position (`cluster_dim_0`, `cluster_dim_1`, ...). A knob
+added to or renamed in the extension changes the search space without a
+change here, and the shape keys (`edge_m`, `wide_b`, `tail_steps`, ...) are
+fixed within a problem, so they are not search dimensions.
+
+```bash
+RUN="my_mxfp4_sweep.json --arch gfx1250 --dtype fp4 --problems problems.json"
+python mx_gemm_full_benchmark.py $RUN --devices 6,7 --workers 64 \
+    --kernel-timeout 600 \
+    --search-config mx_gemm/configs/search_settings_gfx1250_mx_tdm_scheduled.json \
+    --search-output-dir runs/mx-fp4-001
+python mx_gemm_full_benchmark.py $RUN --devices 6,7 --workers 64 \
+    --kernel-timeout 600 --pairs runs/mx-fp4-001/winners.json --verify --csv recheck.csv
+```
+
+`mx_gemm/configs/search_settings_gfx1250_mx_tdm_scheduled.json`: `tpe`,
+`shared`, 100 trials per problem, `batch_per_problem` 8, `warm_start.cover`
+`["split_b_lds_read", "cluster_dim_0"]` (both `split_b_lds_read` values and
+each cluster size are tried on each problem first), `new_builds_per_run` 3840
+(about 60 per problem for 64 problems; scale it with your problem count, at
+least `trials_per_problem`) and `build_timeout_s` 300 for each of the codegen
+and the hipcc step (a placeholder to calibrate as in the TDM section). Its
+`cover` fields are `comp_tdm_scheduled` knobs, so a sweep without that pipeline
+(the gfx950 pipelines, `comp_tdm`, `comp_async`, ...) needs settings of its
+own, with `"cover": "pipeline"` or no `cover` (the search itself takes every
+MX pipeline, fp4 and fp8).
+
+- A search builds into `<search-output-dir>/build` unless `--output-dir` is
+  given. The `.so` cache only checks that a file exists, so reuse a build
+  directory only for kernels built from the current sources.
+- Every kernel of a problem sees the same seeded inputs (`--init grid` or
+  `trig`). The search measures one kernel per call and keeps each problem's
+  packed A and B, scales and fp16 reference in the host cache, so a large-K
+  problem computes its reference once instead of in every trial. When the
+  host cache stores nothing (its filesystem under 10% free), every trial
+  computes the reference again: raise `--kernel-timeout` for large-K problems,
+  or keep them out of the run.
+- The worker refuses a library whose kernel name is not the requested one,
+  and a kernel that rejects the shape is recorded as `unsupported`.
+- `--compile-only` is refused with `--search-config`.
 
 ### Multi-GPU parallelism
 
