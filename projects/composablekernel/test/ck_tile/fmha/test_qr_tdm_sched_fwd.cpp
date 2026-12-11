@@ -2722,7 +2722,7 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, DeviceGroupWgpL2KernelGetTileIndexAndTopologyCac
         const std::size_t total = static_cast<std::size_t>(grids.x) * grids.y * grids.z;
         [&]() { ASSERT_LE(total, kMaxProbeWgs); }();
         if(::testing::Test::HasFatalFailure())
-            return std::vector<ck_tile::FmhaFwdTileIndex>{};
+            return std::vector<ck_tile::FmhaFwdTileIndex>(total);
         const typename Probe::Args pargs{
             static_cast<ck_tile::FmhaFwdTileIndex*>(out_dev.GetDeviceBuffer()), kargs};
         ck_tile::launch_kernel(

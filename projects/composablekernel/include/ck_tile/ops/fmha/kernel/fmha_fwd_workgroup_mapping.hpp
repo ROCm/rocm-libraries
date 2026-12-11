@@ -111,7 +111,7 @@ struct FmhaFwdGroupWgpL2Config
         (1u << 0) | (1u << 5) | (1u << 6) | (1u << 7); // 0xe1u
     static constexpr uint32_t kDomain1XccMask =
         (1u << 1) | (1u << 2) | (1u << 3) | (1u << 4); // 0x1eu
-    static constexpr uint32_t kLogicalXccFromPhysicalLut = 0x32176540u;
+    static constexpr uint32_t kLogicalXccFromDispatchSlotLut = 0x32176540u;
 
     CK_TILE_HOST_DEVICE static constexpr bool ValidateXccDomainBijection()
     {
@@ -120,7 +120,7 @@ struct FmhaFwdGroupWgpL2Config
         uint32_t dom1_mask = 0u;
         for(uint32_t xcc = 0u; xcc < kTargetXccs; ++xcc)
         {
-            const uint32_t lx = (kLogicalXccFromPhysicalLut >> (xcc * 4u)) & kXccMask;
+            const uint32_t lx = (kLogicalXccFromDispatchSlotLut >> (xcc * 4u)) & kXccMask;
             seen_mask |= (1u << lx);
             if((lx >> kDomainXccShift) == 0u)
                 dom0_mask |= (1u << xcc);
@@ -143,8 +143,8 @@ static_assert(
     (1u << FmhaFwdGroupWgpL2Config::kSuperGroupShift) == FmhaFwdGroupWgpL2Config::kSingleWaveWgs &&
     (1u << FmhaFwdGroupWgpL2Config::kWgsPerDomShift) == FmhaFwdGroupWgpL2Config::kWgsPerDomain);
 static_assert(FmhaFwdGroupWgpL2Config::ValidateXccDomainBijection(),
-              "kLogicalXccFromPhysicalLut must form a bijection on XCCs 0..7 with domain 0 = "
-              "{0,5,6,7} and domain 1 = {1,2,3,4}");
+              "kLogicalXccFromDispatchSlotLut must form a bijection on dispatch XCC slots (L % 8) "
+              "0..7 with domain 0 = {0,5,6,7} and domain 1 = {1,2,3,4}");
 
 template <typename T>
 CK_TILE_HOST_DEVICE constexpr T FmhaFwdFirstLane(T value)
@@ -398,7 +398,7 @@ CK_TILE_HOST_DEVICE constexpr FmhaFwdTileIndex MapFmhaFwdGroupWgpL2Workgroup(
     const uint32_t bhkv   = B * HKV;
     const uint32_t hkv_sh = FmhaFwdCtzU32(HKV);
     const uint32_t xcc    = L & Config::kXccMask;
-    const uint32_t lx     = (Config::kLogicalXccFromPhysicalLut >> (xcc * 4u)) & Config::kXccMask;
+    const uint32_t lx = (Config::kLogicalXccFromDispatchSlotLut >> (xcc * 4u)) & Config::kXccMask;
     const uint32_t dom_id = lx >> Config::kDomainXccShift;
     const uint32_t in_dom =
         (((L >> Config::kXccShift) & Config::kCusPerXccMask) << Config::kDomainXccShift) |
