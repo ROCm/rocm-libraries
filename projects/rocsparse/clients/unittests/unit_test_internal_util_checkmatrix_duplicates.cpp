@@ -1428,6 +1428,107 @@ TEST_F(CheckMatrixDefects, EllUnsortedBatchFitsSortLaunch)
     }
 }
 
+// The public buffer size stage for an ELL width above the 2^32 - 1 entries of one unsorted
+// batch. The stage reads no matrix data, so the arrays are one-element placeholders and
+// these descriptors never reach the compute stage.
+TEST_F(CheckMatrixDefects, EllWidthLimitBufferSizeStage)
+{
+    const int64_t          width    = int64_t(1) << 32;
+    const size_t           sentinel = 12345;
+    device_vector<int64_t> col(std::vector<int64_t>{0});
+    device_vector<float>   val(std::vector<float>{1.0f});
+    const auto             query = [&](int64_t m, rocsparse_storage_mode storage, size_t* bytes) {
+        Spmat      descr;
+        const auto created = rocsparse_create_ell_descr(&descr,
+                                                        m,
+                                                        width + 1,
+                                                        col.ptr,
+                                                        val.ptr,
+                                                        width,
+                                                        rocsparse_indextype_i64,
+                                                        rocsparse_index_base_zero,
+                                                        rocsparse_datatype_f32_r);
+        EXPECT_EQ(created, rocsparse_status_success);
+        if(created != rocsparse_status_success)
+            return created;
+        set_spmat(descr, rocsparse_matrix_type_general, rocsparse_fill_mode_lower, storage);
+        rocsparse_data_status data = k_fill;
+        return rocsparse_check_spmat(
+            handle, descr, &data, rocsparse_check_spmat_stage_buffer_size, bytes, nullptr);
+    };
+
+    size_t bytes = sentinel;
+    EXPECT_EQ(query(1, rocsparse_storage_mode_unsorted, &bytes), rocsparse_status_not_implemented);
+    EXPECT_EQ(bytes, sentinel);
+
+    bytes = sentinel;
+    EXPECT_EQ(query(1, rocsparse_storage_mode_sorted, &bytes), rocsparse_status_success);
+    EXPECT_EQ(bytes, size_t(256));
+
+    for(auto storage : {rocsparse_storage_mode_sorted, rocsparse_storage_mode_unsorted})
+    {
+        SCOPED_TRACE("zero rows, storage " + std::to_string(storage));
+        bytes = sentinel;
+        EXPECT_EQ(query(0, storage, &bytes), rocsparse_status_success);
+        EXPECT_EQ(bytes, size_t(0));
+    }
+}
+
+// rocsparse_check_spmat selects the stage by `stage` only. The buffer size stage needs
+// buffer_size, and an ELL compute call needs temp_buffer even for an empty matrix, while a
+// COO matrix without entries needs no buffer. None of these calls launches a kernel.
+TEST_F(CheckMatrixDefects, CheckSpmatBuffersByStage)
+{
+    const auto compute = rocsparse_check_spmat_stage_compute;
+    const auto query   = rocsparse_check_spmat_stage_buffer_size;
+
+    device_vector<rocsparse_int> col(std::vector<rocsparse_int>{0});
+    device_vector<float>         val(std::vector<float>{1.0f});
+    device_vector<char>          buffer(256);
+    for(int64_t m : {1, 0})
+    {
+        SCOPED_TRACE("ELL rows " + std::to_string(m));
+        Spmat ell;
+        ASSERT_EQ(rocsparse_create_ell_descr(&ell,
+                                             m,
+                                             1,
+                                             col.ptr,
+                                             val.ptr,
+                                             1,
+                                             rocsparse_indextype_i32,
+                                             rocsparse_index_base_zero,
+                                             rocsparse_datatype_f32_r),
+                  rocsparse_status_success);
+        rocsparse_data_status data  = k_fill;
+        size_t                bytes = 0;
+        EXPECT_EQ(rocsparse_check_spmat(handle, ell, &data, compute, &bytes, nullptr),
+                  rocsparse_status_invalid_pointer);
+        EXPECT_EQ(rocsparse_check_spmat(handle, ell, &data, query, nullptr, buffer.ptr),
+                  rocsparse_status_invalid_pointer);
+    }
+
+    // create_coo_descr rejects null index pointers, including nnz = 0.
+    Spmat coo;
+    ASSERT_EQ(rocsparse_create_coo_descr(&coo,
+                                         2,
+                                         2,
+                                         0,
+                                         col.ptr,
+                                         col.ptr,
+                                         val.ptr,
+                                         rocsparse_indextype_i32,
+                                         rocsparse_index_base_zero,
+                                         rocsparse_datatype_f32_r),
+              rocsparse_status_success);
+    rocsparse_data_status data  = k_fill;
+    size_t                bytes = 0;
+    EXPECT_EQ(rocsparse_check_spmat(handle, coo, &data, compute, &bytes, nullptr),
+              rocsparse_status_success);
+    EXPECT_EQ(data, k_ok);
+    EXPECT_EQ(rocsparse_check_spmat(handle, coo, &data, compute, nullptr, nullptr),
+              rocsparse_status_invalid_pointer);
+}
+
 // A HYB matrix whose ELL and COO parts both span more than one block of 256 threads.
 TEST_F(CheckMatrixDefects, HybScale)
 {
