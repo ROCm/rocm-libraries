@@ -9,6 +9,7 @@
 --   if f.mma == "mfma" then ... end
 --   T.require(f.has_permlanex16, "std.x: needs v_permlanex16")   -- clean decline, with the target named
 --   T.status("std.mfma")          -- "VERIFIED(hw)" | "COMPILED" | "SOURCED" for this target
+--   local m = T.lds()             -- the target's LDS bank-conflict model (block "LDS bank-conflict models" below)
 --
 -- Facts (a jkl table; every field is present on every target, false/0/"" when absent):
 --   name           base processor ("gfx942" for "gfx942:sramecc+")
@@ -46,7 +47,8 @@
 -- that GPU; COMPILED = compiles there, never run; SOURCED = from documents only.
 -- Do not use for: facts the compiler already exposes (wave_size, lds_bytes, has_wmma, has_mfma,
 -- has_packed_fp32: v_pk_fma_f32 and the other packed f32 ops); read `target` for those.
--- Targets: the target table except gfx906 and gfx9-4-generic (no facts yet: an error, like an unknown target).
+-- Targets: the target table except gfx906 and gfx9-4-generic (no facts yet: an error, like an unknown target);
+-- lds(): every table target.
 
 local M = {}
 M.VERSION = 4
@@ -115,6 +117,176 @@ function M.facts()
   }
   return cache
 end
+
+-- ---- LDS bank-conflict models ---------------------------------------------------------------------------
+-- One row per processor (every table target, gfx906 too), one entry per LDS access class:
+--   read_b32 / b64 / b96 / b128, write_b32 / b64 / b96 / b128   ds_read_b* / ds_write_b* (ds_load / ds_store)
+--   read2_b32, write2_b32   ds_read2_b32 / ds_write2_b32 with adjacent offsets (8 bytes at 4-byte alignment)
+--   read_tr16_b64           ds_read_b64_tr_b16 (gfx950)
+-- Entry: phase = lane masks (two lanes share a phase when parity(lane & m) agrees for every m; {} = the whole
+-- wave), period = bytes (in one phase, different dwords with equal (dword * 4) % period conflict; one dword read
+-- by several lanes is one access), passes (default 1; read2/write2: the two offsets are two passes), floor (default
+-- 0: the fewest cycles one instruction takes). Cost of one instruction = sum over passes and phases of the largest
+-- number of distinct dwords on one bank, at least floor.
+-- `like` copies another row; a row's `label` replaces the copied labels it does not outrank (never an upgrade);
+-- entries in the row override. Labels: VERIFIED(probe ...) = measured (kb/tools/jitkc_lds_data.json), SOURCED(...)
+-- = a named source, UNVERIFIED(...) = assumed. kb/tools/jitkc_lds.py parses this block (literal tables, strings,
+-- integers only) and gates it (--self-test); std.lds derives layouts from it (M.lds()).
+-- BEGIN LDS MODELS
+local LDS = {
+  -- CDNA: measured on gfx906, gfx908, gfx90a (MI210), gfx942 (MI325X) and gfx950 (MI355X). Reads follow rocKE's
+  -- gfx90a rules; gfx950's b64 / b128 reads (and ds_read_b64_tr_b16) have a 256-byte period, its b96 reads the gfx90a
+  -- rule. Writes have a throughput floor (cycles an instruction takes at least): b32 4, b64 6, b96 10, b128 13
+  -- (10 on gfx906 / gfx908), write2 6; conflicts add above it. With the floor a 2-way b32 write costs no more than a
+  -- conflict-free one, so the probe cannot tell the b32 write phases (lane bit 5) from one whole-wave phase: rocKE's
+  -- phases are kept.
+  gfx942 = {wave = 64, label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json)",
+    read_b32 = {phase = {32}, period = 128}, read_b64 = {phase = {32, 16}, period = 128},
+    read_b96 = {phase = {32, 20, 8}, period = 128}, read_b128 = {phase = {32, 20, 8}, period = 128},
+    read2_b32 = {phase = {32}, period = 128, passes = 2},
+    write_b32 = {phase = {32}, period = 128, floor = 4}, write_b64 = {phase = {32, 16}, period = 128, floor = 6},
+    write_b96 = {phase = {32, 16, 8}, period = 128, floor = 10}, write_b128 = {phase = {32, 16, 8}, period = 128, floor = 13},
+    write2_b32 = {phase = {32}, period = 128, passes = 2, floor = 6}},
+  gfx90a = {like = "gfx942", label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json)"},
+  gfx950 = {like = "gfx942", label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json)",
+    read_b64 = {phase = {32}, period = 256}, read_b128 = {phase = {32, 28}, period = 256},
+    read_tr16_b64 = {phase = {32}, period = 256}},
+  gfx908 = {like = "gfx942", label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json)",
+    write_b128 = {phase = {32, 16, 8}, period = 128, floor = 10}},
+  gfx906 = {like = "gfx908", label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json)"},
+  ["gfx9-4-generic"] = {like = "gfx942", label = "UNVERIFIED(generic: gfx942 rules; gfx950 wide reads differ)"},
+  -- RDNA4: rocKE's gfx1201 profile, measured on gfx1200 and gfx1201.
+  gfx1201 = {wave = 32, label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json)",
+    read_b32 = {phase = {}, period = 128},
+    read_b64 = {phase = {16}, period = 128},
+    read_b96 = {phase = {16, 8}, period = 128},
+    read_b128 = {phase = {16, 8}, period = 128},
+    read2_b32 = {phase = {}, period = 128, passes = 2},
+    write_b32 = {phase = {}, period = 128, label = "SOURCED(rocKE analysis/lds gfx1201 profile; this GPU's probe drifted up to 15%: gfx1200 measures the same rule)"},
+    write_b64 = {phase = {16}, period = 128, label = "SOURCED(rocKE analysis/lds gfx1201 profile; this GPU's probe drifted up to 15%: gfx1200 measures the same rule)"},
+    write_b96 = {phase = {16, 8}, period = 128, label = "SOURCED(rocKE analysis/lds gfx1201 profile; this GPU's probe drifted up to 15%: gfx1200 measures the same rule)"},
+    write_b128 = {phase = {16, 8}, period = 128},
+    write2_b32 = {phase = {}, period = 128, passes = 2, label = "UNVERIFIED(this GPU's probe fits within 17% only; gfx1200 measures two b32 passes)"}},
+  gfx1200 = {wave = 32, label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json)",
+    read_b32 = {phase = {}, period = 128},
+    read_b64 = {phase = {16}, period = 128},
+    read_b96 = {phase = {16, 8}, period = 128},
+    read_b128 = {phase = {16, 8}, period = 128},
+    read2_b32 = {phase = {}, period = 128, passes = 2},
+    write_b32 = {phase = {}, period = 128, label = "UNVERIFIED(probe: fits within 5%, drift 5.3%)"},
+    write_b64 = {phase = {16}, period = 128},
+    write_b96 = {phase = {16, 8}, period = 128},
+    write_b128 = {phase = {16, 8}, period = 128},
+    write2_b32 = {phase = {}, period = 128, passes = 2}},
+  ["gfx12-generic"] = {like = "gfx1201", label = "UNVERIFIED(generic: gfx1201 rules)"},
+  gfx1250 = {like = "gfx1201", label = "UNVERIFIED(gfx12 heritage: gfx1201 rules; no hardware)"},
+  -- RDNA2 / RDNA3 / RDNA3.5: measured on gfx1030, gfx1101, gfx1150 and gfx1151. b96 / b128 loads serve 8 lanes a
+  -- phase like CDNA reads (lane bit 4 ^ bit 2, bit 3), not RDNA4's consecutive groups of 8; the rest as gfx1201.
+  gfx1151 = {wave = 32, label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json)",
+    read_b32 = {phase = {}, period = 128},
+    read_b64 = {phase = {16}, period = 128},
+    read_b96 = {phase = {20, 8}, period = 128},
+    read_b128 = {phase = {20, 8}, period = 128},
+    read2_b32 = {phase = {}, period = 128, passes = 2},
+    write_b32 = {phase = {}, period = 128},
+    write_b64 = {phase = {16}, period = 128, label = "UNVERIFIED(probe: fits within 5%, drift 6.7%)"},
+    write_b96 = {phase = {16, 8}, period = 128},
+    write_b128 = {phase = {16, 8}, period = 128},
+    write2_b32 = {phase = {}, period = 128, passes = 2}},
+  gfx1101 = {wave = 32, label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json)",
+    read_b32 = {phase = {}, period = 128},
+    read_b64 = {phase = {16}, period = 128},
+    read_b96 = {phase = {20, 8}, period = 128},
+    read_b128 = {phase = {20, 8}, period = 128},
+    read2_b32 = {phase = {}, period = 128, passes = 2},
+    write_b32 = {phase = {}, period = 128},
+    write_b64 = {phase = {16}, period = 128},
+    write_b96 = {phase = {16, 8}, period = 128},
+    write_b128 = {phase = {16, 8}, period = 128},
+    write2_b32 = {phase = {}, period = 128, passes = 2}},
+  gfx1150 = {wave = 32, label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json)",
+    read_b32 = {phase = {}, period = 128},
+    read_b64 = {phase = {16}, period = 128},
+    read_b96 = {phase = {20, 8}, period = 128},
+    read_b128 = {phase = {20, 8}, period = 128},
+    read2_b32 = {phase = {}, period = 128, passes = 2},
+    write_b32 = {phase = {}, period = 128},
+    write_b64 = {phase = {16}, period = 128},
+    write_b96 = {phase = {16, 8}, period = 128},
+    write_b128 = {phase = {16, 8}, period = 128},
+    write2_b32 = {phase = {}, period = 128, passes = 2}},
+  gfx1030 = {wave = 32, label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json)",
+    read_b32 = {phase = {}, period = 128},
+    read_b64 = {phase = {16}, period = 128},
+    read_b96 = {phase = {20, 8}, period = 128},
+    read_b128 = {phase = {20, 8}, period = 128},
+    read2_b32 = {phase = {}, period = 128, passes = 2},
+    write_b32 = {phase = {}, period = 128},
+    write_b64 = {phase = {16}, period = 128},
+    write_b96 = {phase = {16, 8}, period = 128},
+    write_b128 = {phase = {16, 8}, period = 128},
+    write2_b32 = {phase = {}, period = 128, passes = 2}},
+  gfx1100 = {like = "gfx1101", label = "UNVERIFIED(family: measured on gfx1101 / gfx1150 / gfx1151)"},
+  gfx1102 = {like = "gfx1101", label = "UNVERIFIED(family: measured on gfx1101 / gfx1150 / gfx1151)"},
+  gfx1103 = {like = "gfx1101", label = "UNVERIFIED(family: measured on gfx1101 / gfx1150 / gfx1151)"},
+  gfx1152 = {like = "gfx1150", label = "UNVERIFIED(family: measured on gfx1101 / gfx1150 / gfx1151)"},
+  gfx1153 = {like = "gfx1150", label = "UNVERIFIED(family: measured on gfx1101 / gfx1150 / gfx1151)"},
+  ["gfx11-generic"] = {like = "gfx1101", label = "UNVERIFIED(generic: measured on gfx1101 / gfx1150 / gfx1151)"},
+  gfx1031 = {like = "gfx1030", label = "UNVERIFIED(family: measured on gfx1030)"},
+  gfx1032 = {like = "gfx1030", label = "UNVERIFIED(family: measured on gfx1030)"},
+  gfx1033 = {like = "gfx1030", label = "UNVERIFIED(family: measured on gfx1030)"},
+  gfx1034 = {like = "gfx1030", label = "UNVERIFIED(family: measured on gfx1030)"},
+  gfx1035 = {like = "gfx1030", label = "UNVERIFIED(family: measured on gfx1030)"},
+  gfx1036 = {like = "gfx1030", label = "UNVERIFIED(family: measured on gfx1030)"},
+}
+-- END LDS MODELS
+
+local LDS_CLASSES = {"read_b32", "read_b64", "read_b96", "read_b128", "read2_b32", "read_tr16_b64",
+                     "write_b32", "write_b64", "write_b96", "write_b128", "write2_b32"}
+local LABEL_RANK = {UNVERIFIED = 0, SOURCED = 1, VERIFIED = 2}
+local function label_rank(l)
+  for i = 1, #l do if l:sub(i, i) == "(" then return LABEL_RANK[l:sub(1, i - 1)] end end
+  return LABEL_RANK[l]
+end
+
+local lds_rows = {}
+local function lds_row(name, depth)
+  if lds_rows[name] then return lds_rows[name] end
+  local raw = LDS[name]
+  if not raw or (depth or 0) > 8 then error("std.target: no LDS model for target " .. name .. " (add a row to std/target.lua)") end
+  local row = {wave = raw.wave, label = raw.label}
+  if raw.like then
+    local base = lds_row(raw.like, (depth or 0) + 1)
+    row.wave = row.wave or base.wave
+    for _, c in ipairs(LDS_CLASSES) do
+      local e = base[c]
+      if e then
+        local lab = e.label
+        if raw.label and label_rank(raw.label) <= label_rank(lab) then lab = raw.label end
+        row[c] = {phase = e.phase, period = e.period, passes = e.passes, floor = e.floor, label = lab}
+      end
+    end
+  end
+  for _, c in ipairs(LDS_CLASSES) do
+    local e = raw[c]
+    if e then
+      row[c] = {phase = e.phase, period = e.period, passes = e.passes or 1, floor = e.floor or 0, label = e.label or raw.label}
+    end
+  end
+  lds_rows[name] = row
+  return row
+end
+
+-- The LDS bank-conflict model of the target being compiled: {wave, label, <class> = {phase, period, passes,
+-- label}} (the block above, `like` resolved). An error on a target without a row.
+function M.lds()
+  local row = lds_row(base_name())
+  if row.wave ~= target.wave_size then
+    error("std.target: the LDS model of " .. target.name .. " is for wave" .. row.wave .. ", the target runs wave" .. target.wave_size)
+  end
+  return row
+end
+M.LDS_CLASSES = LDS_CLASSES
 
 -- jitkc.require with the target named in the message.
 function M.require(cond, why)

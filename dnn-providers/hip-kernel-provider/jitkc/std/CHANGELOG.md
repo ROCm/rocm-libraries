@@ -24,6 +24,11 @@ One line per API change: `[major|minor|patch] module: change`. The library versi
   per wave and K tile, never elsewhere; a register guard drops the hints when the pattern would not fit the
   register file) and `G:hotloop(depth)`. std.mfma atoms carry
   `issue_cycles` (optional std.mma contract field). Code objects that do not set `sched` are unchanged.
+- [minor] target (4): `lds()`: the target's LDS bank-conflict model (phase lane masks, conflict period, passes and
+  throughput floor per access class, each with its evidence label), one row per table target, gfx906 included;
+  `LDS_CLASSES`. Rows measured with the lds_banks probe (gfx906, gfx908, gfx90a, gfx942, gfx950, gfx1030, gfx1101,
+  gfx1150, gfx1151, gfx1200, gfx1201) are VERIFIED where every pattern fits.
+  kb/tools/jitkc_lds.py reads and gates the same rows. No code object changes.
 - [patch] buffer: `Resource:load_partial`'s dword loads take opaque offsets (as `store_partial`), so LLVM cannot merge
   them back into one straddling vector load on gfx1250. Other targets' code objects are unchanged.
 - [minor] buffer (5): `Resource:store_partial(off, v)` for a vector store that may straddle the end of the resource
