@@ -2848,11 +2848,13 @@ class KernelWriterAssembly(KernelWriter):
         if kernel["ProblemType"]["MXBlock%s" % tc[-1]]:
           module.add(RegSet("s", "sgprScaleGroupSpan%s" % tc, "sgprStrides%s" % tc, 0))
 
+    # Beta is named Betapad when UseBeta is False.
+    betaSgprName = "sgprBeta" if kernel["ProblemType"]["UseBeta"] else "sgprBetapad"
     if self.states.tileProcessing.emitsParallelReductionSgprAliases:
       module.addSpaceLine()
       module.addComment0("StreamK Parallel Reduction Assignments")
       module.add(RegSet("s", "sgprSkSplit", "sgprskTiles", 0))
-      module.add(RegSet("s", "sgprSkPartialIdx", "sgprBeta", 0))
+      module.add(RegSet("s", "sgprSkPartialIdx", betaSgprName, 0))
       if hasHybridAssignment(kernel):
         # SK5 hybrid: the kernel only declares the 6 SK3-named kernarg slots
         # (see KernelWriter.py SK5 defineSgpr block). The SK4 code path still
@@ -2874,7 +2876,7 @@ class KernelWriterAssembly(KernelWriter):
         module.add(RegSet("s", "sgprPersistentIteration",    "sgprStreamKTileIdx",    0))
         module.add(RegSet("s", "sgprPersistentIterationEnd", "sgprStreamKPartialIdx", 0))
     elif hasDynamicAssignment(kernel):
-      module.add(RegSet("s", "sgprSkPartialIdx", "sgprBeta", 0))
+      module.add(RegSet("s", "sgprSkPartialIdx", betaSgprName, 0))
 
     module.addSpaceLine()
     module.addComment0("Size Assignments")
