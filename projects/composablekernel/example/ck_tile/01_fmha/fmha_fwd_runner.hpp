@@ -4044,6 +4044,20 @@ fwd_result fmha_fwd_run(mode_enum mode,
                 // P on the host, so both sides deviate from exact independently. The derived
                 // bound below models a quantized-descale path, so these keep the original
                 // tolerance.
+                // The other types take the scale for their own P rounding (see the OUT check).
+                if constexpr(!supports_qscale)
+                {
+                    ck_tile::reference_batched_gemm<SMPLComputeDataType,
+                                                    VDataType,
+                                                    OaccDataType,
+                                                    OaccDataType>(p_host_ref_f32,
+                                                                  abs_of_v(),
+                                                                  absmag_ref,
+                                                                  ck_tile::identity{},
+                                                                  ck_tile::identity{},
+                                                                  oacc_element_func);
+                    have_absmag = true;
+                }
             }
 
             ck_tile::HostTensor<ODataType> o_host_result({nhead, real_seqlen_q, hdim_v});
@@ -4197,7 +4211,32 @@ fwd_result fmha_fwd_run(mode_enum mode,
             }
             else
             {
-                cur_pass = stock_check();
+                // The reference rounds the normalized P to PDataType and the kernel rounds
+                // exp(s - m), which it divides by the row's sum afterwards: two independent
+                // half-ULP roundings of every P, a ULP of (P|V|)/l between the two outputs
+                // on top of the stock tolerance. Where O cancels far below (P|V|)/l, that
+                // term is the larger one.
+                auto [rtol, atol] = get_elimit<DataTypeConfig>(init_method);
+                const double u_p  = std::pow(2.0, -ck_tile::numeric_traits<PDataType>::mant);
+                int over          = 0;
+                double worst      = 0;
+                o_host_result.ForEach([&](auto& self, auto idx) {
+                    const double o   = ck_tile::type_convert<float>(self(idx));
+                    const double r   = ck_tile::type_convert<float>(o_host_ref(idx));
+                    const double c   = std::abs(ck_tile::type_convert<float>(absmag_ref(idx)));
+                    const double lim = atol + rtol * std::abs(r) + u_p * c;
+                    const double err = std::abs(o - r);
+                    if(err / lim > worst)
+                        worst = err / lim;
+                    // Negated so that a NaN, which compares false either way, is caught.
+                    if(!(err <= lim))
+                        ++over;
+                });
+                cur_pass = over == 0;
+                if(!cur_pass)
+                    std::cerr << "OUT Error: Incorrect results! " << over
+                              << " elements over the tolerance, worst " << worst << "x"
+                              << std::endl;
             }
             pass &= cur_pass;
             if(!cur_pass)
