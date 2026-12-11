@@ -1288,6 +1288,8 @@ rocke_layernorm2d_spec_t ln_build_spec(const py::dict& d, std::deque<std::string
     s.block_size = dict_int(d, "block_size", s.block_size);
     s.vec = dict_int(d, "vec", s.vec);
     s.save_mean_invstd = dict_bool(d, "save_mean_invstd", s.save_mean_invstd);
+    s.wave_size = dict_int(d, "wave_size", s.wave_size);
+    s.dynamic = dict_bool(d, "dynamic", s.dynamic);
     {
         std::string v;
         if(dict_str(d, "dtype", v))

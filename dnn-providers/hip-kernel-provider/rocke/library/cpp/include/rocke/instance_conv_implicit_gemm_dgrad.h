@@ -165,7 +165,9 @@ typedef struct rocke_dgrad_conv_spec
      * N = Y*X*C, K = K. The record is the pointwise problem's, so the K loop
      * is unchanged; the dX store splits column n into (y, x*C + c) and lands
      * y*Wi*C + x*C + c past the patch's first element. MFMA only; rejected
-     * with split_k > 1, wavelet and groups > 1. Mirrors DgradConvSpec.patch.
+     * with split_k > 1 unless the epilogue is cshuffle, wavelet and groups > 1.
+     * chiplet_swizzle applies to patch only (XCD-grouped tile order over the
+     * one record's tiles). Mirrors DgradConvSpec.patch.
      * Appended last; default false: every existing config is byte-identical. */
     bool patch; /* default false */
     /* tap_outer_k: stride-1 K loop as (filter tap outer) x (output-channel
@@ -194,6 +196,14 @@ typedef struct rocke_dgrad_conv_spec
     int dy_halo_setprio;
     int dy_halo_kouter_pad;
     int halo_max_wo;
+
+    /* prefetch_global_regs (WIP): the register-prefetch form of the
+     * uniform_k_decode loop: tile k+1's global reads are issued into VGPRs
+     * right after tile k is published to LDS and stay in flight under tile k's
+     * MFMAs (LDS-only barriers). Needs uniform_k_decode; rejected with
+     * async_dma, unroll_k, wavelet, tap_outer_k and dy_halo. Tags the kernel
+     * name "_pgr". Mirrors DgradConvSpec.prefetch_global_regs. Appended last. */
+    bool prefetch_global_regs; /* default false */
 } rocke_dgrad_conv_spec_t;
 
 /* Default-constructed spec (every field == Python dataclass default). */

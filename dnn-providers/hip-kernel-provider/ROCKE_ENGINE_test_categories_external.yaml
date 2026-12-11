@@ -95,6 +95,7 @@ test_categories:
       - "rocke_conv_implicit_gemm_spec_guards"
       - "rocke_spec_refusal_guards"
       - "rocke_conv_direct_fwd_pp_mfma_host"
+      - "rocke_conv_direct_pp_mfma_host"
       - "rocke_conv_direct_fwd_flex_mfma_host"
       - "rocke_conv_direct_wgrad_refusals_host"
       - "rocke_mx_gemm_host"
@@ -130,6 +131,8 @@ test_categories:
       - "rocke_mx_scale_decode"
       - "rocke_dense_fp8_k128_hip"
       - "rocke_gemm_universal_spec_guards"
+      - "rocke_batchnorm2d_spec_guards"
+      - "rocke_welford_wave_prologue_geometry"
       - "rocke_value_names"
       - "rocke_buffer_rsrc_hip"
       - "rocke_attention_dense_spec"
@@ -369,6 +372,8 @@ test_categories:
       - "rocke_library_attention_biased_mixes_gpu_pytest"
       # GPU; the fp32/tf32 direct-conv sweep sampler (its fixed cases run in standard).
       - "rocke_library_conv_sweep_gpu_pytest"
+      # GPU; the gfx950 WIP-cell numeric check against the reference.
+      - "rocke_library_conv_gfx950_wip_gpu_pytest"
       # GPU; the conv dgrad sweep's full sample (the first candidates of each
       # pipeline and epilogue class run in standard).
       - "rocke_library_conv_dgrad_sweep_gpu_pytest"

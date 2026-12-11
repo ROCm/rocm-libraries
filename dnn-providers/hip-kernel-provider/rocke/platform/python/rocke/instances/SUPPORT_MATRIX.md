@@ -25,6 +25,7 @@ atom (CDNA: `pipeline=mem`/`compv*`; gfx1151: `pipeline=mem`, `epilogue=default`
 | `reduce2d` | ✅ | ✅ | ✅ |
 | `rmsnorm2d` | ✅ | ✅ | ✅ |
 | `layernorm2d` | ✅ | ✅ | ✅ |
+| `batchnorm2d` | ✅ | ✅ | ✅ |
 | `add_rmsnorm2d_bf16` | ✅ | ✅ | ✅ |
 | `add_rmsnorm2d_rdquant` | ✅ | ✅ | ✅ |
 | `smoothquant` | ✅ | ✅ | ✅ |
@@ -104,12 +105,13 @@ be smaller than 2 GiB.
 | `conv_implicit_gemm` / `_dgrad` / `_wgrad` TF32 (`mma_dtype="tf32"`, fp32 storage) | ✅ | ✅ | ❌ | gfx942 native XF32 16x16x8 / 32x32x4; gfx950 BF16x3 emulation 16x16x32 / 32x32x16; MFMA only, M-outer LDS (no `lds_k_outer` / wgrad `async_dma`); dgrad 2-D only, as for every dtype |
 | `direct_conv_16c` | ❌ | ✅ | ❌ | `fold_k32` needs 16x16x32 atom (CDNA4) |
 | `direct_conv_4c` | ✅ | ✅ | ❌ | 4x4x4 MFMA atom not in WMMA catalog; fp16 and bf16 (`_1k` atom); no fp32 / TF32 (no 4x4 atom: those problems use the generic kernel) |
-| `direct_conv_4c` dgrad (`direct_grouped_dgrad_4c`) | ✅ | ✅ | ❌ | `cpg=kpg=4`, 1x1/3x3 "same" padding, stride 1, fused weights (no pre-pass); LDS-staged weights and `stage_rows` need `ds_read_b64_tr_b16` (gfx950). In the AOT direct cache and registered in the dispatcher through the gfx950 backward-data instance list |
-| `direct_conv` (generic) dgrad, fused weights (`direct_grouped_dgrad_fused`) | ✅ | ✅ | ❌ | stride 1, "same" padding, 1x1..7x7, `cpg`/`kpg` multiples of 4 up to 32 (`cpg != kpg` too), single kernel (no pre-pass); LDS-staged weights need `ds_read_b64_tr_b16` (gfx950), `fold_k32` the 16x16x32 atom; row-stream knobs (`prefetch_rows`, `lds_only_sync`, `waves_m`, `lds_pad`, `stage_out`, `row_exit`), `xcd_tiles` gfx950 only. In the AOT direct cache and registered in the dispatcher through the gfx950 backward-data instance list |
-| `direct_depthwise_dgrad_win` | ✅ | ✅ | ❌ | `cpg=kpg=1`, stride 1, any padding; VALU form (scalar FMA, channel vectors); `dot2` tap pairing (`arith.fdot2`) and the Toeplitz MFMA form (`mfma_f32_16x16x32`, `groups % 8 == 0`) gfx950 only; the same Toeplitz form on the wave32 WMMA (`wmma_f32_16x16x32`, `mfma` at `wave_size=32`) gfx1250 only, dgrad and the depthwise stride-1 `fwd` (the kernel of `conv_direct_dw_fwd_wmma`); with `fwd=True` (rotated filter, square filter only) the MFMA form runs the depthwise or grouped (`cpg=kpg` a multiple of 8 up to `DW_WIN_MAX_GROUP_CH`) forward at stride 1 or 2 (`out_stride=2` keeps every 2nd row/col) (AOT variant `direct_depthwise_win`, in the gfx950 fwd dispatcher list). The dgrad forms are in the AOT direct cache and registered in the dispatcher through the gfx950 and gfx1250 backward-data instance lists (`grouped_convolution_instances/<arch>_dgrad.json`) |
-| `direct_depthwise_dgrad` (`DirectDepthwiseDgradStreamSpec`) | ✅ | ✅ | ❌ | `cpg=kpg=1`, any stride and padding; row-streaming scalar FMA at the target's wave size (wave64, or wave32 on gfx1250); `cpl` 2/4/8 channels per lane with packed `<2 x f32>` FMAs (`groups % cpl == 0`, `cpl*KH*KW <= 200`, `cpl*block_w*KH <= 192`). In the AOT direct cache and registered in the dispatcher through the gfx950 and gfx1250 backward-data instance lists (`grouped_convolution_instances/<arch>_dgrad.json`) |
+| `direct_conv_4c` dgrad (`direct_grouped_dgrad_4c`) | ✅ | ✅ | ❌ | `cpg=kpg=4`, 1x1/3x3 "same" padding, stride 1, fused weights (no pre-pass); LDS-staged weights and `stage_rows` need `ds_read_b64_tr_b16` (gfx950). In the AOT direct cache and registered in the dispatcher through the gfx950 and gfx942 backward-data instance lists (`grouped_convolution_instances/<arch>_dgrad.json`) |
+| `direct_conv` (generic) dgrad, fused weights (`direct_grouped_dgrad_fused`) | ✅ | ✅ | ❌ | stride 1, "same" padding, 1x1..7x7, `cpg`/`kpg` multiples of 4 up to 32 (`cpg != kpg` too), single kernel (no pre-pass); LDS-staged weights need `ds_read_b64_tr_b16` (gfx950), `fold_k32` the 16x16x32 atom; row-stream knobs (`prefetch_rows`, `lds_only_sync`, `waves_m`, `lds_pad`, `stage_out`, `row_exit`), `xcd_tiles` gfx950 only. In the AOT direct cache and registered in the dispatcher through the gfx950 and gfx942 backward-data instance lists (`grouped_convolution_instances/<arch>_dgrad.json`) |
+| `direct_depthwise_dgrad_win` | ✅ | ✅ | ❌ | `cpg=kpg=1`, stride 1, any padding; VALU form (scalar FMA, channel vectors); `dot2` tap pairing (`arith.fdot2`) and the Toeplitz MFMA form (`mfma_f32_16x16x32`, `groups % 8 == 0`) gfx950 only; the same Toeplitz form on the wave32 WMMA (`wmma_f32_16x16x32`, `mfma` at `wave_size=32`) gfx1250 only, dgrad and the depthwise stride-1 `fwd` (the kernel of `conv_direct_dw_fwd_wmma`); with `fwd=True` (rotated filter, square filter only) the MFMA form runs the depthwise or grouped (`cpg=kpg` a multiple of 8 up to `DW_WIN_MAX_GROUP_CH`) forward at stride 1 or 2 (`out_stride=2` keeps every 2nd row/col) (AOT variant `direct_depthwise_win`, in the gfx950 fwd dispatcher list). The dgrad forms are in the AOT direct cache and registered in the dispatcher through the gfx950, gfx942 and gfx1250 backward-data instance lists (`grouped_convolution_instances/<arch>_dgrad.json`) |
+| `direct_depthwise_dgrad` (`DirectDepthwiseDgradStreamSpec`) | ✅ | ✅ | ❌ | `cpg=kpg=1`, any stride and padding; row-streaming scalar FMA at the target's wave size (wave64, or wave32 on gfx1250); `cpl` 2/4/8 channels per lane with packed `<2 x f32>` FMAs (`groups % cpl == 0`, `cpl*KH*KW <= 200`, `cpl*block_w*KH <= 192`). In the AOT direct cache and registered in the dispatcher through the gfx950, gfx942 and gfx1250 backward-data instance lists (`grouped_convolution_instances/<arch>_dgrad.json`) |
 | `direct_depthwise_tiled_dgrad` (`DirectDepthwiseTiledSpec(dgrad=True)`) | ✅ | ✅ | ❌ | `cpg=kpg=1`, stride 1, the forward tiled kernel with the filter rotated by 180 degrees; filters up to 64 on a side incl. non-square (51x5 / 5x51), per-axis padding (`pad_w`) with `PAD <= KH-1`, `PAD_W <= KW-1`. Served by the direct-conv AOT cache, not the dispatcher |
-| `conv_implicit_gemm_dgrad` stride-1 knobs | ✅ | ✅ | ❌ | folded sub-GEMM record (stride capability), `tap_outer_k` (wave64 MFMA, `kpg % tile_k == 0`), `dy_halo` / `dy_halo_setprio` / `dy_halo_kouter_pad` / `halo_max_wo` (on the tap-outer path, `Ho == Hi`, `Wo == Wi`; the pad needs `lds_k_outer`, gfx950); `xcd_tile_order` remaps only on gfx950. AOT grid: stride-1 tap-outer binaries next to the tilde ones, halo sub-grid on gfx950; registered in the dispatcher through the gfx950 backward-data instance list |
+| `conv_implicit_gemm` / `_wgrad` `prefetch_global_regs` (register-prefetch K loop) | ✅ | ✅ | ❌ | MFMA only; the synchronous `mem`/`compv3`/`compv4`/`basic` loop (not `async_dma`, `unroll_k`, wavelet, wgrad `prefetch_addr` / stream-K); at most 32 global loads per thread per operand. AOT grid: gfx950 only, on the `CACHE_FWD_PREFETCH_GLOBAL_REGS_GEOMETRIES` / `CACHE_WGRAD_PREFETCH_GLOBAL_REGS_GEOMETRIES` covers; served from the AOT cache |
+| `conv_implicit_gemm_dgrad` stride-1 knobs | ✅ | ✅ | ❌ | folded sub-GEMM record (stride capability), `tap_outer_k` (wave64 MFMA, `kpg % tile_k == 0`), `dy_halo` / `dy_halo_setprio` / `dy_halo_kouter_pad` / `halo_max_wo` (on the tap-outer path, `Ho == Hi`, `Wo == Wi`; the pad needs `lds_k_outer`, gfx950); `xcd_tile_order` remaps only on gfx950. AOT grid: stride-1 tap-outer binaries next to the tilde ones, halo sub-grid on gfx950; registered in the dispatcher through the gfx950 and gfx942 backward-data instance lists |
 | direct conv fp32 / TF32 (`dtype="fp32"` / `"tf32"`, fp32 storage) | ✅ | ✅ | ❌ | 16c, 8c, 32c, generic, MFMA dgrad, direct wgrad, nongrouped: TF32 atoms (gfx942 native XF32, gfx950 BF16x3), `fp32` uses the exact fp32 atoms; scalar-FMA depthwise / scalar dgrad run fp32 math for both, one channel per lane (the channel-packed `cpl > 1` depthwise kernels are fp16 / bf16 only) |
 | `conv_implicit_gemm_wgrad` | ✅ | ✅ | ✅ | gfx1151/gfx1201/gfx1250: WMMA, `mem` with the `default` or `cshuffle` epilogue (gfx1250 adds the `async_dma` K loop over `global_load_async_to_lds`); split-K (WMMA packed atomic, cshuffle, or two-stage f32 workspace) on gfx1250 only, automatic for bf16/fp16/fp32, `split_k=1` on gfx1151/gfx1201 |
 | `conv_implicit_gemm_wgrad` stream-K | ✅ | ✅ | ❌ | CK iteration-balanced partition; `linear`/`tree` deterministic fixups need the cross-workgroup flag ops |
@@ -269,6 +271,169 @@ parity runs on the matching device and is not implied by the ✅ here.
   `log2(wave_size)` shuffle stages, so a `wave_size=64` build issues a
   lane-mask-32 shuffle that is invalid on wave32 hardware and silently
   corrupts the result.
+- **`batchnorm2d`** is a new family (own dispatch family, NCHW layout, one CTA
+  per channel — see `platform/dsl_docs/instances/small_ops.md`). Its Python/C++
+  byte-identity parity (`batchnorm2d_emit.py`/`.c`) is GREEN at all 4 LLVM
+  flavors, its dispatch tests pass, and its GPU-numeric differential cases
+  (`differential/numeric.py::BATCHNORM_CONFIGS`, both training and inference,
+  both dtypes) are GREEN on gfx950 (max_rel ≤ 1.1e-2, well inside the
+  `rtol=2e-1` tolerance; training mode's in-place `RunningMean`/`RunningVar`
+  EMA update also verified against a non-trivial prior).
+  - **`channels_per_block`** (default `1`, byte-identical when `1`) is a
+    default-off grid lever: `>1` groups multiple channels into one CTA,
+    processed sequentially, shrinking the grid (`C // channels_per_block`
+    CTAs). Implemented + byte-identity-verified (16 parity configs, all 4
+    LLVM flavors) + GPU-numeric-verified (including training-mode LDS reuse
+    across channels within one CTA). Measured on gfx950 against the two
+    known-weak shapes (`n16c256h16w16`, `n16c256h32w32`, both train/infer):
+    **every `channels_per_block>1` value measured slower than `=1`**,
+    monotonically so (larger `channels_per_block` measured slower than
+    smaller) — shrinking the grid does not help here, so the dispatcher never
+    auto-selects it (lowest priority, reachable only by pinning `spec_id`).
+    The weak shapes' actual bottleneck is still open; this lever is real,
+    correct infrastructure that did not pan out for the cases it targeted.
+  - **`n_groups`** (default `1`, byte-identical when `1`) is a default-off
+    thread-decomposition lever, supporting both `training=False` and
+    `training=True`: `>1` splits one CTA's `block_size` threads into
+    `n_groups` sub-groups of `block_size // n_groups` threads, each sweeping
+    a *different* `N` sample's `H*W` row concurrently instead of every
+    thread sweeping the same row one sample at a time — mirroring MIOpen's
+    spatial-batchnorm thread mapping (threads split across both the spatial
+    and batch dimensions). Targets shapes whose `H*W` is small enough to
+    structurally cap `block_size` well below what the hardware can usefully
+    run. A masked scalar tail (same idiom as the `n_groups=1` HW tail below,
+    scoped to `hw_threads = block_size // n_groups` instead of
+    `block_size`) means `H*W` no longer needs to divide `hw_threads * vec`
+    exactly either, reaching shapes (e.g. `7x7=49`) no power-of-two
+    `hw_threads` can tile exactly. Implemented in both engines
+    (byte-identity-verified: 3 new parity configs, all 4 LLVM flavors, see
+    `batchnorm2d_emit.py`/`.c` configs 16-18) + GPU-numeric-verified
+    (`differential/numeric.py::BATCHNORM_CONFIGS`, `ng=2`/`ng=4`, both
+    dtypes, including combined with `channels_per_block>1`) + dispatch-wired
+    as a new candidate axis (default/auto-selected priority stays at
+    `n_groups=1`, same pattern as `channels_per_block`). Measured on gfx950,
+    staged protocol, against the actual dispatcher-selected `n_groups=1`
+    candidate vs. every registered `n_groups>1` candidate for the same
+    shape: **no measurable win on the originally-targeted weak shape**
+    (`n16c256h16w16`, inference, both dtypes — every candidate landed at the
+    measurement floor, indistinguishable from the default), nor on
+    its small-grid variant (`n16c16h16w16`) or the larger-`H*W` neighbors
+    (`n16c256h32w32`, `n32c64h32w32`, `n16c128h32w32` — within noise,
+    with several `n_groups>1` candidates measurably *worse*).
+    The lever **does** produce a real win when `N` is large enough to give
+    each thread sub-group multiple `og` outer-loop iterations to amortize
+    the decomposition over: `n64c256h16w16` (same `C`/`H`/`W`, `N` bumped
+    from 16 to 64) measured faster at `n_groups=4`. Like `channels_per_block`, this is correct,
+    GPU-numeric-verified infrastructure that does not pan out for the
+    narrow shape it was built to target — the original weak case's
+    bottleneck remains open — but it is a real, measured win for
+    large-`N`/small-`H*W` shapes, left registered as an opt-in lever
+    (reachable by pinning `spec_id`, e.g. `batchnorm_b256_v4_ng4`).
+
+    Since adding the masked tail above, this lever also now reaches the
+    *training*, non-exactly-dividing small-`H*W` shapes that motivated the
+    HW scalar tail in the first place (real conv feature maps whose `H*W`
+    has no power-of-two divisor, e.g. `14x14=196`, `7x7=49`) — the
+    `n_groups=1` path alone still falls into its own all-scalar tail for
+    these, which trails MIOpen. Not yet measured against the best
+    pre-existing candidate for these shapes (only against the dispatcher's
+    naive default, which overstates the win) -- see the follow-up measurement
+    task before citing a number here.
+  - **`fast_reduce`** (default `false`, byte-identical when `false`) is a
+    default-off, **training-only** (`training=False` + `fast_reduce=True` is
+    rejected by `is_valid_spec`) reduction-shape lever: replaces the flat
+    `block_size`-wide LDS Welford tree
+    (`welford_block_reduce_stable`; 9 barriers / 3 LDS buffers for
+    `block_size=256`) with a wave-shuffle-first reduction
+    (`welford_block_reduce_stable_wave_prologue`): a butterfly-shuffle merge
+    of the `(mean, M2, count)` triple inside each wavefront (no LDS, no
+    barrier) followed by a small cross-warp LDS merge (`num_warps` slots, 1
+    barrier) — mirroring MIOpen's `shfl_interleaved_reduction_welford` +
+    `lds_reduce2_welford` spatial-batchnorm reduction shape, investigated
+    after `channels_per_block` and `n_groups` both failed to close the
+    `n16c256h16w16` gap against MIOpen. Implemented in both engines
+    (byte-identity-verified: 3 new parity configs covering the single-wave
+    trivial path, the cross-warp path, and composition with
+    `channels_per_block`, all 4 LLVM flavors, see `batchnorm2d_emit.py`/`.c`
+    configs 19-21) + GPU-numeric-verified
+    (`differential/numeric.py::BATCHNORM_CONFIGS`, both dtypes, both the
+    single-wave and cross-warp shapes) + dispatch-wired as a new candidate
+    axis (default/auto-selected priority stays at `fast_reduce=false`, same
+    pattern as `channels_per_block`/`n_groups`). Staged-protocol measurement
+    on gfx950 against the dispatcher-selected training candidate for the
+    same `(block_size, vec)` found a reproducible, small win on every
+    training shape tested, with no regression observed on any shape tried --
+    still left as an opt-in lever (reachable by pinning `spec_id`, e.g.
+    `batchnorm_b128_v2_fr`) rather than promoted to the auto-selected
+    default, pending a wider shape sweep.
+  - **HW scalar tail** (`n_groups=1` only; always on, no spec flag): the row
+    sweep no longer requires `H*W` to be divisible by `block_size * vec`.
+    Real conv feature maps (`56x56`, `24x24`, `14x14`, ...) have no
+    power-of-two divisor large enough to satisfy that old requirement, so
+    `is_valid_spec` used to reject every registered candidate for them --
+    the op was simply unusable on these shapes. The vectorized main sweep is
+    unchanged; the remainder (`< block_size * vec` elements) is handled by a
+    small scalar pass per row. Pass 1's reduction contribution is
+    branch-free (masked via `select`, not a guarded branch, since an
+    out-of-range lane's zeroed contribution is harmless to a sum/count);
+    pass 2's write-back uses a real guarded branch (a masked/clamped store
+    would let multiple out-of-range lanes race to write the same element).
+    Implemented in both engines (byte-identity-verified: 7 new parity
+    configs spanning training/inference, `N>1`, `channels_per_block>1`, and
+    `fast_reduce`, all 4 LLVM flavors, see `batchnorm2d_emit.py`/`.c` configs
+    22-28) and dispatch-tested (`combos()`/`batchnorm_sweep_space` non-empty
+    for `14x14`/`24x24`/`56x56`). The dispatcher's default candidate
+    ranking now also accounts for whether a given `(block_size, vec)` would
+    need this tail for the request's actual `H*W`, so an exact-fit `vec`
+    still outranks a wider `vec` that would only "work" via the tail, inside
+    the same `(channels_per_block, n_groups, fast_reduce)` priority tier --
+    without this, relaxing the old hard divisibility check would have let
+    dispatch regress already-exact-fit shapes toward a needlessly
+    tail-heavy candidate. `n_groups>1` now shares this same masked-tail
+    support, scoped to `hw_threads = block_size // n_groups` (see the
+    `n_groups` entry above).
+  - **Cross-CTA spatial-split reduction** (new, standalone -- not wired
+    into `dispatch_batchnorm`): a two-kernel, workspace-based design
+    targeting the opposite gap from the tail -- large-`H*W`/small-`C`
+    shapes (e.g. `N=1,C=16,H=640,W=640`) where one CTA per channel leaves
+    most of the device idle (as few as 16 CTAs on gfx950's 256 CUs) and
+    there is no axis to split one channel's spatial reduction across more
+    CTAs. Unlike GEMM split-K (plain float accumulation, composes under a
+    single atomic add), a Welford `(mean, M2, count)` triple does not
+    compose under atomics, so this needs two kernels, not an epilogue
+    tweak: `build_batchnorm2d_reduce_partial` (one CTA per
+    `(channel-group, spatial split)`, writes a partial `(mean, M2, count)`
+    to a caller-owned workspace, every read masked via `select`/`smin`) and
+    `build_batchnorm2d_combine_apply` (one CTA per channel-group, merges
+    that channel's `split_hw` partials with the SAME
+    `welford_block_reduce_stable`/`_wave_prologue` primitive the
+    single-kernel path's reduction already uses, then performs the normal
+    pass-2 normalize+write, including the HW scalar tail above).
+    Implemented in both engines, byte-identity-verified (18 new parity
+    configs across both kernels, `N>1`, `channels_per_block>1`,
+    `fast_reduce`, and a non-divisible-by-`split_hw` shape, all 4 LLVM
+    flavors, see `batchnorm2d_split_emit.py`/`.c`). The split-Welford merge
+    math was also independently cross-checked against a direct batch
+    mean/variance computation in plain numpy (not GPU execution) and found
+    numerically identical to float64 precision. **Deliberately not wired
+    into `dispatch_batchnorm`/`KernelCandidate`**: that abstraction assumes
+    one candidate = one kernel launch with no inter-kernel workspace
+    contract, and extending it to a multi-kernel candidate is a bigger,
+    cross-family change than this feature's scope -- callers build and
+    launch the two kernels directly, in order, sharing one `Workspace`
+    buffer sized by `batchnorm2d_split_workspace_floats`. Training-only (no
+    batch reduction to split in inference); does not support
+    `save_mean_invstd`. **Not GPU-verified this round**: no GPU-numeric
+    test harness was added for this two-kernel-launch-plus-workspace shape
+    (the existing single-kernel-launch harness in `differential/numeric.py`
+    does not fit it without its own orchestration logic, which needs a live
+    GPU to validate rather than write blind), and it is **not
+    dispatch- or benchmark-measured** -- this is infrastructure proven
+    correct by construction (byte-identity in both engines + an independent
+    numpy cross-check of the split-Welford merge math against a direct
+    batch mean/variance) and ready for a GPU-available follow-up to add
+    GPU-numeric coverage, wire up an example two-launch orchestration, and
+    measure against the single-kernel path on the shapes it targets.
 - **`add_rmsnorm2d_rdquant` on gfx1151 (RDNA):** only `out_dtype="i8"` is
   supported. fp8/bf8 output needs the CDNA-only `v_cvt_pk_{fp8,bf8}_f32`
   conversion, so fp8/bf8 specs are rejected by the validator on non-CDNA

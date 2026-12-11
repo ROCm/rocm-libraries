@@ -976,6 +976,13 @@ PENDING: tuple[PendingTest, ...] = (
         node="TestNongroupedF32Gpu::test_sweep_candidates",
     ),
     _SCHEDULED_TIERS.waiting(
+        "library/tests/test_conv_gfx950_wip_cells_numeric.py",
+        "it builds about 900 conv kernels and needs gfx950: it runs only in "
+        "rocke_library_conv_gfx950_wip_gpu_pytest, a comprehensive-tier entry",
+        _LIBRARY,
+        whole_file=True,
+    ),
+    _SCHEDULED_TIERS.waiting(
         "library/tests/test_attention_tiled_cache_key.py",
         "the invariant sweep runs only in "
         "rocke_library_attention_cache_key_sweep_pytest, a comprehensive-tier entry",
