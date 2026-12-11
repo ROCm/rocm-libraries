@@ -138,8 +138,7 @@ _D192_SCHED_SELECTOR = "a.hdim_q == 192 && a.hdim_v == 128"
 _D192_SCHED_FILENAME = re.compile(
     r"^fmha_fwd_d192_bf16_.*_qr_tdm_sched_.*_gfx125\.cpp$"
 )
-# The features qr_tdm_sched and qr_tdm_pingpong took before they also took the logits
-# soft cap, biases, dropout and sink tokens.
+# The base feature set: none of the logits soft cap, bias, dropout and sink tokens.
 _BASE_FEATURES = dict(
     logits="f",
     bias="no",
@@ -219,6 +218,10 @@ struct gfx125_t {};
 inline std::string get_device_name() {
     const char* value = std::getenv("FMHA_TEST_DEVICE");
     return value == nullptr ? "gfx1250" : value;
+}
+inline int get_max_cluster_size() {
+    const char* value = std::getenv("FMHA_TEST_MAX_CLUSTER");
+    return value == nullptr ? 16 : std::atoi(value);
 }
 template <bool> struct SimplifiedGenericAttentionMask {};
 enum class BlockFmhaPipelineEnum { QRKSVS, QRKSVS_TDM, QRKSVS_TDM_SCHED, QRKSVS_TDM_PINGPONG, QRKSVS_TDM_SCHED_FP8 };
@@ -574,7 +577,7 @@ class _CompiledDispatcher:
         case.update(changes)
         return case
 
-    def run(self, device="gfx1250", num_cus=None, **changes):
+    def run(self, device="gfx1250", num_cus=None, max_cluster=16, **changes):
         case = self.case(**changes)
         if num_cus is None:
             num_cus = 256
@@ -609,6 +612,7 @@ class _CompiledDispatcher:
             ROCR_VISIBLE_DEVICES="",
             FMHA_TEST_DEVICE=device,
             FMHA_TEST_NUM_CUS=str(num_cus),
+            FMHA_TEST_MAX_CLUSTER=str(max_cluster),
         )
         result = subprocess.run(
             [str(self.binary)],
@@ -2668,8 +2672,9 @@ class TestGfx125V128Codegen(unittest.TestCase):
 
     def test_soft_cap_and_skip_take_the_fallback_tile_only(self):
         # The logits soft cap and group mode's skip_min_seqlen_q are generated on a head
-        # dim's last, unconstrained qr_tdm_pingpong tile only; the tuned tiles ahead of it
-        # (decode, 64-row, idle-grid, 128-key-trip, persistent, head-cluster) take neither.
+        # dim's last, unconstrained qr_tdm_pingpong tile only; the specialized tiles ahead of
+        # it (decode, 64-row, idle-grid, 128-key-trip, persistent, head-cluster) take
+        # neither.
         _, kernels = get_fwd_blobs(["gfx1250"], "", 0, [-1], "simplified")
         rare = [
             k
@@ -3560,8 +3565,9 @@ class TestGfx125V128Codegen(unittest.TestCase):
                         for k in pingpong
                         if k.F_pipeline.F_packgqa == "f"
                     }
-                    # packed-GQA decode: mask (none, causal, window) x sink (no LSE: the
-                    # FP8 family's regular forward stores none)
+                    # packed-GQA decode: mask (none, causal, window), no sink tokens (the
+                    # pipelines behind take those) and no LSE (the FP8 family's regular
+                    # forward stores none)
                     self.assertEqual(
                         len(
                             {
@@ -3574,11 +3580,13 @@ class TestGfx125V128Codegen(unittest.TestCase):
                                 if k.F_pipeline.F_packgqa == "t"
                             }
                         ),
-                        6,
+                        3,
                     )
-                    # mode x mask x sink, no LSE; the causal band variants have no sink (the
-                    # generic mask serves it)
-                    self.assertEqual(len(variants), 2 * 3 * 2 - 2)
+                    # mode x mask, no LSE; sink tokens on d192's prefill tiles only, whose
+                    # causal band variants have none (the generic mask serves it)
+                    self.assertEqual(
+                        len(variants), 2 * 3 * 2 - 2 if hdim == 192 else 2 * 3
+                    )
                     self.assertEqual(
                         {k.F_tile.F_bm0 > 16 for k in pingpong},
                         {False, True} if hdim == 192 else {False},
@@ -3800,7 +3808,7 @@ class TestGfx125V128Codegen(unittest.TestCase):
             d128 + ".backup",
             "fmha_fwd_api.cpp",
             "mha_fwd.cu",
-            # Every head dimension the tuned pipelines serve uses expert scheduling.
+            # Every head dimension the gfx125 TDM pipelines serve uses expert scheduling.
             d64,
             d64.replace("bf16", "fp16"),
             # every qr_tdm_pingpong instance, with or without LSE, at any head dimension
@@ -4237,8 +4245,8 @@ int main() {
             for qscale, block, bias, sink, has_sink_ptr, prefill, decode in (
                 (pertensor, 0, 0, 0, 0, sched, pingpong),
                 (pertensor, 0, 1, 0, 0, pingpong, pingpong),
-                (pertensor, 0, 0, 1, 1, sched, pingpong),
-                (pertensor, 0, 0, 0, 1, tdm, pingpong),
+                (pertensor, 0, 0, 1, 1, sched, sched),
+                (pertensor, 0, 0, 0, 1, pingpong, pingpong),
                 (blockscale, 256, 0, 0, 0, sched, pingpong),
                 (blockscale, 128, 0, 0, 0, sched, pingpong),
                 (blockscale, 128, 1, 0, 0, sched, sched),
@@ -5058,6 +5066,10 @@ int main() {
                 [kernel(head_cluster=4)],
                 heads,
             )
+        # a device whose cluster launch holds fewer than 4 workgroups: the plain tile
+        self.assertEqual(run(**gqa, **causal, max_cluster=4), [kernel(head_cluster=4)])
+        for max_cluster in (1, 3):
+            self.assertEqual(run(**gqa, **causal, max_cluster=max_cluster), [kernel()])
         # other head ratios, and MHA: the plain tile
         for heads in ((32, 32), (6, 2), (4, 2), (10, 2)):
             self.assertEqual(
@@ -5548,7 +5560,9 @@ def _unsupported(kernel, call):
         return "causal kernel under a window"
     # query rows the tile takes
     if packed:
-        if group or call["bias"] or ratio < 2:
+        # (a one-wavefront tile's packed instance also takes MHA)
+        one_wave = t.F_rm0 * t.F_rn0 * t.F_rk0 == 1
+        if group or call["bias"] or ratio < (1 if one_wave else 2):
             return "packed GQA outside batch-mode GQA without a bias"
         if call["seqlen_q"] * ratio > t.F_bm0 or (masked and call["seqlen_q"] != 1):
             return "packed rows past the tile"
@@ -5576,7 +5590,7 @@ def _unsupported(kernel, call):
 
 @unittest.skipUnless(_HOST_CXX, "a C++17 host compiler is required")
 class TestCompiledGfx125DispatchInvariants(unittest.TestCase):
-    """Whatever the tuning, dispatch gives every call of the generated scope an instance,
+    """Dispatch gives every call of the generated scope an instance,
     and the instance it selects supports the call (_unsupported)."""
 
     MASKS = (
@@ -5857,7 +5871,8 @@ class TestGfx125PaddingPruning(unittest.TestCase):
         )
 
     def test_receipts_retain_twins_and_explicit_filters(self):
-        for receipt in (0, 4, 5, 100, 600, 888):
+        # Receipt 200 is group mode only: it has no batch-mode twins to prune.
+        for receipt in (0, 2, 3, 4, 5, 100, 600, 700, 888):
             with self.subTest(receipt=receipt):
                 options = dict(receipt=receipt, pattern="*_ndropout_*", dims=[-1])
                 _, original = self.unpruned(**options)
@@ -6058,11 +6073,10 @@ class TestGfx125QrReplacement(unittest.TestCase):
 
     def test_instance_budget(self):
         # The forward inventory: gfx1250, receipt 0, --optdim=-1, no filter. The bounds are
-        # the current counts: pruning passes, and a bound moves up only with the change
-        # that explains the growth.
+        # the instance counts of this inventory.
         for mask, total in (
-            ("simplified", 12338),
-            ("generic", 16130),
+            ("simplified", 12056),
+            ("generic", 15848),
         ):
             with self.subTest(mask=mask):
                 _, kernels = get_fwd_blobs(["gfx1250"], None, 0, [-1], mask)
@@ -6363,7 +6377,7 @@ class SplitKVDecodeDispatch(unittest.TestCase):
 
 @unittest.skipUnless(_HOST_CXX, "a C++17 host compiler is required")
 class TestCompiledGfx125D64N128Dispatch(unittest.TestCase):
-    """N128 is tried before N64 only inside its measured contract."""
+    """N128 is tried before N64 only inside its dispatch constraint."""
 
     def compile(self, mutate=None):
         pool, kernels = get_fwd_blobs(
@@ -6494,7 +6508,7 @@ class TestCompiledGfx125D64N128Dispatch(unittest.TestCase):
                 result = dispatch.run(dtype=dtype, **args)
                 if args.get("seqlen_q") == 127:
                     self.assertNotIn(result[0], self.n64_ids(dispatch, dtype=dtype))
-                    continue  # The existing short-Q fallback has M64.
+                    continue  # The short-Q fallback has M64.
                 fields = dict(mask="s_mask" if args.get("mask", 0) else "s_no")
                 if args.get("group"):
                     fields.update(mode="group", spad="t")
@@ -6632,8 +6646,8 @@ class TestCompiledGfx125D64N128Dispatch(unittest.TestCase):
                 self.assertEqual(
                     result[0] in self.pingpong_ids(dispatch), pingpong, heads
                 )
-            # Only check N128 exclusion: upstream generic causal with a finite left
-            # window is unsupported, so the current fallback is not a correctness oracle.
+            # Only check N128 exclusion: the generic causal mask takes no finite left
+            # window, so the selected instance is not asserted.
             result = dispatch.run(
                 dtype=dtype,
                 **self.case()

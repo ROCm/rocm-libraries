@@ -69,12 +69,11 @@ struct qr_tdm_band_mask<SimplifiedGenericAttentionMask<true>> : std::true_type
  *                            (QK) or kK1 (PV) slice run, the reads of the next slice are
  *                            already in flight; each slice is its own scheduling region,
  *                            so the compiler cannot pull a WMMA ahead onto a read issued
- *                            just before it. Costs a second slice of B fragments in VGPRs,
- *                            which can drop a smaller tile's occupancy.
+ *                            just before it. Holds a second slice of B fragments in VGPRs.
  * @tparam ReadVBeforeSoftmaxMinRows_ Tiles of at least this many query rows (0: none) with
  *                            two V buffers, where V_i is in LDS from the loop head on, read
  *                            its first kK1 slice right after the QK gemm, so the softmax
- *                            covers the read instead of the PV gemm waiting on it. Costs
+ *                            covers the read instead of the PV gemm waiting on it. Holds
  *                            that slice's B fragments in VGPRs across the softmax.
  */
 template <index_t PrefetchNextSliceMinRows_ = 0, index_t ReadVBeforeSoftmaxMinRows_ = 0>
@@ -114,9 +113,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPongBase
     using VLayout                    = remove_cvref_t<typename BlockFmhaShape::VLayout>;
     static constexpr bool kQLoadOnce = true; // if q_tile load whole block length (hdim) at once
     static_assert(kQLoadOnce == Policy::QLoadOnce);
-    // Both paths stage a whole (kN0 x kSubQKHeaddim) K tile per LDS buffer, so
-    // the progressive reload -- which walks that tile slice by slice -- no
-    // longer depends on K/V double buffering.
+    // K is staged whole: one (kN0 x kSubQKHeaddim) tile per LDS buffer.
     static constexpr bool kKLoadOnce = true;
 
     static constexpr index_t kBlockSize = Problem::kBlockSize;
@@ -196,9 +193,9 @@ struct BlockFmhaPipelineQRKSVSTdmPingPongBase
                   "qr_tdm_pingpong: FAST_EXP2=0 has no code path here - log2(e) is never folded "
                   "into scale_s, so the kernel would return 2^logit instead of e^logit");
 
-    // Bias, sink tokens, the logits soft cap and dropout are supported (mirrors baseline
-    // qr_ks_vs logic). The soft cap is applied here, not through an attention variant, and
-    // only in its tanh form (see detail::kQrTdmLogitsSoftCapIsTanh).
+    // Bias, sink tokens, the logits soft cap and dropout are supported. The soft cap is
+    // applied here, not through an attention variant, and only in its tanh form (see
+    // detail::kQrTdmLogitsSoftCapIsTanh).
     static_assert(!kHasLogitsSoftCap || detail::kQrTdmLogitsSoftCapIsTanh,
                   "qr_tdm_pingpong: the logits soft cap is implemented only as tanh; "
                   "CK_TILE_ATTENTION_LOGITS_SOFT_CAP_DEFAULT must be "
@@ -278,8 +275,9 @@ struct BlockFmhaPipelineQRKSVSTdmPingPongBase
 // buffer (i & 1) while the TDM fills the other with tile i + 1 (the decode tiles hold one K
 // buffer, refilled once the QK gemm has read it). V streams through one buffer under
 // the QK gemm, or, where is_qr_tdm_pingpong_double_v_v holds, through two with V_{i+1} issued a
-// whole trip ahead. It shares qr_tdm's problem, gemms and register layouts; only the LDS layout
-// (see BlockFmhaPipelineQRKSVSTdmPingPongPolicy) and the main loop differ.
+// whole trip ahead. It shares qr_tdm's problem; the gemms, register layouts and LDS layout
+// (see BlockFmhaPipelineQRKSVSTdmPingPongPolicy and its base policy) and the main loop are its
+// own.
 template <typename Problem_,
           typename Policy_          = BlockFmhaPipelineQRKSVSTdmPingPongPolicy,
           typename LdsReadSchedule_ = QrTdmPingPongLdsReadSchedule<>>
@@ -364,8 +362,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     // finite 448, with its normal range reaching 2^-6 / 2^kPExp2Offset. l sums the same
     // scaled p, so O / l cancels the factor; the LSE and a sink's seed take it out. The
     // smallest p round to zero or to e4m3's subnormal steps, which drops a long row's tail
-    // and sharpens its softmax; the larger the offset, the less of the tail that is (2^8
-    // keeps O within the reference's systematic-gain bound on long rows, 2^7 does not).
+    // and sharpens its softmax; the larger the offset, the less of the tail that is.
     // Dropout's 1/(1 - p_drop) would take the kept p out of that range: an fp8 P has none.
     static constexpr bool kFp8P = std::is_same_v<PDataType, fp8_t>;
     static_assert(!kFp8P || !Base::kHasDropout, "qr_tdm_pingpong: no dropout on an fp8 P");
@@ -416,7 +413,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     // the d128 128-row tile and the d256/d512 64-row tiles, capped at three (two at d512)
     // waves per SIMD by their O accumulators, and the masked 128-row tiles, whose per-tile
     // mask work stretches the trip. The other tiles keep one fragment: deeper read-ahead
-    // costs them VGPRs they need for occupancy.
+    // takes VGPRs their occupancy needs.
     static constexpr index_t kReadAheadWmma =
         (BlockFmhaShape::kM0 >= 128 && (kSubQKHeaddim >= 128 || FmhaMask::IsMasking)) ||
                 (BlockFmhaShape::kM0 >= 64 && kSubQKHeaddim >= 256)
@@ -474,9 +471,9 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     // part of l; the lanes are synced once, after the main loop.
     static constexpr bool kRowMaxBySum = !kExchangeS && !Base::kHasDropout;
     // An fp8 P (kFp8P) is rounded for gemm_1, and l sums the rounded values gemm_1 takes, on
-    // the matrix unit: P times a column of ones, whole rows that need no lane sync (a VALU
-    // sum of the rounded values would load the softmax's VALU). The unrounded sum would count
-    // what e4m3 flushes (p below 2^-16 of the row max) and bias long, flat rows low.
+    // the matrix unit: P times a column of ones, whole rows that need no lane sync. The
+    // unrounded sum would count what e4m3 flushes (p below 2^-16 of the row max) and bias
+    // long, flat rows low.
     // The LSE is log sum exp of the scores: it takes the row sum of the unrounded P, kept
     // beside l when l sums the rounded one.
     static constexpr bool kLseRowSum = kFp8P && kStoreLSE;
@@ -512,13 +509,13 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
         LdsReadSchedule::kReadVBeforeSoftmaxMinRows > 0 &&
         BlockFmhaShape::kM0 >= LdsReadSchedule::kReadVBeforeSoftmaxMinRows&& kDoubleV;
     // Split-off edge trips (the score mask) read V after the softmax: the mask's indices would
-    // otherwise share the registers of V's early slice and cost the tile a wave a SIMD.
+    // otherwise share the registers of V's early slice and take a wave a SIMD from the tile.
     // Unsplit trips keep the early read.
     template <bool kEdgeTrip>
     static constexpr bool kReadVBeforeSoftmaxOn =
         kReadVBeforeSoftmax && !(kEdgeTrip && kSplitEdgeTrips);
     // P goes to PDataType right after the exps, which frees the fp32 P's registers ahead of
-    // the PV gemm (a wave a SIMD on the windowed d96 tile); the plain tiles with the slice
+    // the PV gemm; the plain tiles with the slice
     // prefetch convert under the PV WMMAs.
     static constexpr bool kEarlyPConvert =
         kRowMaxBySum && (!kPlainSoftmaxTile || !kPrefetchNextSlice);
@@ -526,7 +523,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     // SIMD, the other 128-row tiles of d32..d96 three; d128 and up take two waves with the
     // slice prefetch.
     // The decode tile's registers are budgeted for two blocks a CU (see the codegen's decode
-    // tile), qr_tdm's three to d64.
+    // tile).
     // An fp8 128-row tile of d65..d128 with a score bias holds more live state than the waves
     // below leave registers for: it takes a wave fewer.
     static constexpr bool kFp8WideTile = kFp8P && BlockFmhaShape::kM0 >= 128 && kQKHeaddim > 64 &&
@@ -606,9 +603,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     }
 
     // P in PDataType. An fp8 P converts eight values per v_cvt_scalef32_pk8_fp8_f32, which
-    // also lets the exps write P in place: for the two-value convert, which takes any register
-    // pair, the compiler streams every exp through one temporary, a pk_fma -> exp -> nop
-    // chain.
+    // also lets the exps write P in place.
     template <typename PComputeTensor>
     CK_TILE_DEVICE static auto CastP(const PComputeTensor& p_compute)
     {
@@ -629,9 +624,8 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     }
 
     // Row sum of P as a pairwise tree per thread, then (kSyncLanes) the cross-lane sync.
-    // The serial fold of block_tile_reduce is a dependent v_add_f32 chain the
-    // scheduler interleaves with the PV WMMAs, paying v_nop hazards for it; the
-    // tree has depth log2(n) and pairs operands for v_pk_add_f32.
+    // The tree has depth log2(n) and pairs operands for v_pk_add_f32; the serial fold of
+    // block_tile_reduce is one dependent v_add_f32 chain.
     template <bool kSyncLanes = true, typename PComputeTensor>
     CK_TILE_DEVICE static auto BlockRowSum(const PComputeTensor& p_compute)
     {
@@ -658,8 +652,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                     {
                         // the row summed as register pairs (v_pk_add_f32 of
                         // neighbouring registers): pair j of the row is the thread-buffer
-                        // elements offs[2j], offs[2j + 1] (built from the two elements:
-                        // reading them through thread_buffer::get_as moved the schedule)
+                        // elements offs[2j], offs[2j + 1] (built from the two elements)
                         constexpr auto offs = SortedRowOffsets<PComputeTensor>(idx0, ids);
                         const auto& buf     = p_compute.get_thread_buffer();
                         const auto pair     = [&](auto j) {
@@ -740,10 +733,8 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
 
     // The fp8 128-row tiles to d128 rank a trip's four phases instead of its gemms against
     // the rest (kGemmPriority below): the PV gemm first, then the QK gemm, the exps, the row
-    // maxima. An fp8 WMMA covers twice the keys of a 16-bit one, so the softmax between the
-    // gemms is the longer part of their trip, and a wave already at its exps is closer to its
-    // next WMMA than one still at its row maxima. Past d128 the gemms are the longer part
-    // again and the tile keeps kGemmPriority's two ranks.
+    // maxima: a wave already at its exps is closer to its next WMMA than one still at its row
+    // maxima. Past d128 the tile keeps kGemmPriority's two ranks.
     static constexpr bool kPhasePriority = kFp8P && BlockFmhaShape::kM0 >= 128 && kQKHeaddim <= 128;
     enum class TripPhase : int16_t
     {
@@ -762,10 +753,9 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     // Each SIMD runs a wave of every resident block, with the blocks out of phase: one in
     // its gemms while another runs its softmax. The waves in their gemms take priority, so
     // their WMMAs issue back to back and the softmax's VALU work fills the gaps between them.
-    // A priority switch bounds the compiler's scheduling regions, which costs registers: it
+    // A priority switch bounds the compiler's scheduling regions, which takes registers: it
     // rides on V-before-softmax, already on only where the tile's registers have room (the
-    // other tiles would spill). Long dense trips (128 keys, no mask) run without it: their
-    // gemm phases are long, and the switch would only take registers there.
+    // other tiles would spill). Long dense trips (128 keys, no mask) run without it.
     template <bool kEdgeTrip>
     static constexpr bool kGemmPriority =
         kReadVBeforeSoftmaxOn<kEdgeTrip> && !(BlockFmhaShape::kN0 >= 128 && !FmhaMask::IsMasking);
@@ -1190,7 +1180,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     // score's diagonal c - r is linear in the lane and the register (tile distributions
     // unmerge the lane and register indices into rows and columns): a lane part, the same for
     // all of a thread's scores, plus a constant per register. The lane part less the bound
-    // is taken once a trip, opaque, so a score costs a compare against its constant and a
+    // is taken once a trip, opaque, so a score takes a compare against its constant and a
     // select; left visible, the compiler hoists every score's lane part plus constant out of
     // the loop, a VGPR each.
     template <typename SaccTile>
@@ -1422,8 +1412,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
         constexpr auto lse_acc_spans = decltype(lse_acc)::get_distributed_spans();
         sweep_tile_span(lse_acc_spans[I0], [&](auto idx0) {
             constexpr auto i_idx = make_tuple(idx0);
-            // ln(2^m * l) in fp32: one v_log_f32 and an fma (a division by the double
-            // C_LOG2E is the f64 divide sequence per row). l carries an fp8 P's
+            // ln(2^m * l) in fp32: one v_log_f32 and an fma. l carries an fp8 P's
             // 2^kPExp2Offset, taken off in the log2 domain.
             constexpr float kLn2 = log2e_rcp_v<float>;
             const auto log2_l    = log2(l[i_idx]) - kPExp2Offset;
@@ -1449,8 +1438,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                     return l[i_idx] == 0.f ? 0.f : v_descale * __builtin_amdgcn_rcpf(l[i_idx]);
                 }
                 else
-                    // the hardware reciprocal (1 ulp; O is rounded to 16 bits): a division
-                    // is the f32 divide sequence per row
+                    // the hardware reciprocal (1 ulp; O is rounded to 16 bits)
                     return v_descale * __builtin_amdgcn_rcpf(l[i_idx]);
             }();
             sweep_tile_span(o_spans[I1], [&](auto idx1) {
@@ -2097,10 +2085,9 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
             // kPExp2Offset), and a row's largest p is 1 (exact in the 16-bit P) unless its
             // max rose less than that, when the old largest still weighs over half of it. A
             // base that trails the row max further would leave the largest p well above 1,
-            // rounded in the 16-bit P, which shows against the reference at d512; rebasing on
-            // every raise would lengthen the causal tiles' trips. The gap uses the raw maxima:
-            // a row whose m_base is -inf always rebases, a fully masked row (NaN gap) never
-            // does.
+            // rounded in the 16-bit P; a raise below the threshold keeps the base. The gap
+            // uses the raw maxima: a row whose m_base is -inf always rebases, a fully masked
+            // row (NaN gap) never does.
             const auto row_gap = [&](auto i_idx) {
                 if constexpr(kScaledScores)
                     return m[i_idx] - m_base[i_idx];
@@ -2135,9 +2122,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
 
             constexpr auto p_spans = decltype(p_compute)::get_distributed_spans();
             const auto compute_p   = [&](const auto& s_in) {
-                // scale_s in one VGPR, which v_pk_fma_f32 broadcasts: from its SGPR the
-                // compiler builds four equal SGPR pairs, spilled to VGPR lanes and read back
-                // every trip
+                // scale_s in one VGPR, which v_pk_fma_f32 broadcasts
                 auto scale_v = scale_s;
                 asm volatile("" : "+v"(scale_v));
                 sweep_tile_span(p_spans[I0], [&](auto idx0) {
@@ -2303,7 +2288,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
             }
 
             // The persistent option's last tile: a slice wholly past seqlen_k (its P 0, V the
-            // transfer's fill) is skipped, its WMMAs a quarter of the trip's. The QK warp gemms
+            // transfer's fill) is skipped. The QK warp gemms
             // of such key blocks are not: skipping them would split the trip's schedule at
             // every block.
             if constexpr(kPersistent && k1_loops > 1)

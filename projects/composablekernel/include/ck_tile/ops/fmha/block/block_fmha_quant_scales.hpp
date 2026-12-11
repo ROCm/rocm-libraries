@@ -29,11 +29,10 @@ namespace ck_tile {
 // buffers in turn:
 // the block copies trip i + 2's with async global->LDS loads in trip i, once trip i - 1 has
 // read the buffer and trip i its own (IssueTrip), and the barrier of trip i + 2 makes them
-// visible (WaitTrip before it). Two trips cover the copies' global latency; one does not.
+// visible (WaitTrip before it). The copies are issued two trips ahead of their barrier.
 // The copies go out once the trip has read its own scales (ReadTrip, PinTrip): read at the
 // gemms instead, each read's dscnt wait would also retire the K/V fragment reads ahead of it,
-// and the reads could not move above copies into the same LDS. A global load per trip, the
-// other way to get them, would stall the gemm on its latency.
+// and the reads could not move above copies into the same LDS.
 template <typename Problem, typename QkGemm, typename PvGemm>
 struct BlockFmhaQuantScales
 {
@@ -291,8 +290,7 @@ struct BlockFmhaQuantScales
 
     // Before the barrier of a trip: its copies landed (the barrier shares them); the next
     // trip's, issued a trip later, may still be in flight. The last trip has no next one in
-    // flight, so it waits for every copy (with <1> its own stayed outstanding, read early:
-    // intermittent errors on a single trip, MX packed GQA d64, 77 keys).
+    // flight, so it waits for every copy.
     CK_TILE_DEVICE static void WaitTrip(bool last_trip)
     {
         if constexpr(kStagesTrips)

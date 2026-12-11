@@ -3,7 +3,7 @@
 
 function(ck_tile_fmha_fwd_get_source_compile_options fwd_blob_name out_var)
   set(compile_options)
-  # Keep the compiler scheduling mode used by the validated qr_tdm_sched (fp16/bf16) and
+  # Keep the compiler scheduling mode used by the qr_tdm_sched (fp16/bf16) and
   # qr_tdm_fp8_sched instances, and use it for the forward qr_tdm_pingpong ones at either
   # input width, but the 16-bit ones that store the LSE and sync an fp32 row sum across
   # lanes every trip: dropout's, and the 16-row tiles that exchange S (d512's). Built in this

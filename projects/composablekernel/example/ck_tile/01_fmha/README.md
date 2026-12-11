@@ -116,11 +116,13 @@ For FP8 and MX the generated API tries its instances ahead of
 - FP8 without scales or with per-tensor or per-head scales, from 17 query rows
   on: calls with an elementwise bias; head dims below the bucket's (such as d96
   in the d128 bucket and d160 in the d256 one, where the build generates no
-  bucket of their own); and unmasked calls and causal ones without a window
-  whose grid fills the CUs with 128-row query blocks: at d256 from 128 query
-  rows and two blocks per CU on and, in batch mode with per-tensor or per-head
-  scales, at d128 from 128 rows and eight blocks per CU with as many keys as
-  query rows, at d64 from 2048 rows and eight blocks per CU;
+  bucket of their own) and a sink logit (`sink_ptr`) without sink tokens, in
+  the d256 bucket both under a mask only; and unmasked calls and causal ones
+  without a window whose grid fills the CUs with 128-row query blocks: at d256
+  from 128 query rows and two blocks per CU on and, in batch mode with
+  per-tensor or per-head scales, at d128 from 128 rows and eight blocks per CU
+  with as many keys as query rows, at d64 from 2048 rows and eight blocks per
+  CU;
 - MX at d192/128 from 17 query rows on, except 128 rows or more on fewer than
   two 128-row query blocks per CU.
 
@@ -260,8 +262,8 @@ tile-first arithmetic forms because merging them measured slower in the early
 gfx1250 standalone experiment.
 Both share the corrected Q/V decoding: masking reverses the Q dimension only.
 Unit tests check the complete mapping; GPU tests exercise `GetTileIndex()`
-thresholds and fallbacks. The launch interface is unchanged; `fmha_fwd_args` and the
-group-mode Kargs carry the `uniform_seqlens` hint.
+thresholds and fallbacks. `fmha_fwd_args` and the group-mode Kargs carry the
+`uniform_seqlens` hint.
 
 The mapper's coordinate coverage does not expand a pipeline's supported head
 dimensions. In particular, the QR TDM paths still assume a single V tile when

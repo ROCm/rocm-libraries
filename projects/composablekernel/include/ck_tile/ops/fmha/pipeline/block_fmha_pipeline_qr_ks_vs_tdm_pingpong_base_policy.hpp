@@ -10,7 +10,7 @@
 
 // qr_tdm_pingpong's gemms, register layouts and LDS descriptors: qr_tdm's policy
 // (BlockFmhaPipelineQRKSVSTdmDefaultPolicy, whose LDS helpers it shares) extended to the key
-// split over warps, quantized P and dropout. qr_tdm's own policy is untouched.
+// split over warps, quantized P and dropout.
 
 namespace ck_tile {
 

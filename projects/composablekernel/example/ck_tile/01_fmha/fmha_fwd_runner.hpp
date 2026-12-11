@@ -3848,8 +3848,9 @@ fwd_result fmha_fwd_run(mode_enum mode,
                     ck_tile::identity{},
                     ck_tile::identity{},
                     oacc_element_func);
-                // MX fp8: the device quantizes P to fp8 (per 32 keys, or at a fixed 2^7
-                // offset): the same P|V| bound and floor as the fp8 scales' (see the OUT check).
+                // MX fp8: the device quantizes P to fp8 (per 32 keys, or at a fixed
+                // power-of-two offset): the same P|V| bound and floor as the fp8 scales' (see
+                // the OUT check).
                 // MX fp4's P rounds far coarser than that floor: it keeps the stock check.
                 if constexpr(!std::is_same_v<QDataType, ck_tile::pk_fp4_t>)
                 {

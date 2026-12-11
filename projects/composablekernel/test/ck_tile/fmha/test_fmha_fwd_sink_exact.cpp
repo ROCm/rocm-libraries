@@ -85,7 +85,8 @@ SinkExactResult run_sink_exact(int hdim,
                                int seqlen_q,
                                float sink,
                                int pattern             = kFlat,
-                               quant_scale_enum qscale = quant_scale_enum::pertensor)
+                               quant_scale_enum qscale = quant_scale_enum::pertensor,
+                               bool sink_tokens_trait  = true)
 {
     SinkExactResult result;
 
@@ -169,7 +170,7 @@ SinkExactResult run_sink_exact(int hdim,
                            false, // no dropout
                            qscale,
                            false, // no skip_min_seqlen_q
-                           has_sink};
+                           has_sink && sink_tokens_trait};
 
     if(fmha_fwd(traits, args, ck_tile::stream_config{nullptr, false}) < 0)
         return result; // dispatched stays false: no instance for this trait set
@@ -240,6 +241,32 @@ TEST_P(SinkExact, MatchesExactAttention)
 
     EXPECT_TRUE(result.all_finite);
     // kFlat puts every P on 256, a grid point, so P-rounding is structurally zero here.
+    EXPECT_LT(result.max_relative_error, kOutputBound);
+}
+
+// A sink logit on a call without the sink-token trait: the selected instance has to take the
+// logit from sink_ptr.
+// hdim, seqlen_k, seqlen_q, sink
+class SinkLogitWithoutSinkTokens : public ::testing::TestWithParam<std::tuple<int, int, int, float>>
+{
+};
+
+INSTANTIATE_TEST_SUITE_P(TestCkTileFmhaFwd,
+                         SinkLogitWithoutSinkTokens,
+                         ::testing::Combine(::testing::Values(64, 128, 256),
+                                            ::testing::Values(128, 500),
+                                            ::testing::Values(63, 128),
+                                            ::testing::Values(0.5f, 4.f)));
+
+TEST_P(SinkLogitWithoutSinkTokens, MatchesExactAttention)
+{
+    const auto [hdim, seqlen_k, seqlen_q, sink] = GetParam();
+
+    const auto result = run_sink_exact(
+        hdim, seqlen_k, seqlen_q, sink, kFlat, quant_scale_enum::pertensor, false);
+    REQUIRE_DISPATCHED(result, hdim);
+
+    EXPECT_TRUE(result.all_finite);
     EXPECT_LT(result.max_relative_error, kOutputBound);
 }
 

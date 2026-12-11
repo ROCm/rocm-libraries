@@ -1931,9 +1931,7 @@ struct FmhaFwdKernel
         if constexpr(detail::is_persistent_v<FmhaPipeline>)
         {
             // A workgroup a slot (kBlockPerCu a CU), the batches split evenly between them (see
-            // run_persistent_): a workgroup's start (its arguments, the batch starts, the first
-            // transfers) and end (its last O copy) are waits nothing covers, so there is one
-            // round of workgroups. Jagged batches past 128 keys a batch
+            // run_persistent_): one round of workgroups. Jagged batches past 128 keys a batch
             // (keys_per_batch_, the average) even out over kRounds of them, which the
             // dispatcher hands out as slots free up; uniform_lengths_ (the caller's hint)
             // keeps one.
@@ -1971,9 +1969,8 @@ struct FmhaFwdKernel
     // unbalanced; qr_tdm_pingpong takes the partitioning when the caller vouches for
     // about equal lengths (uniform_seqlens). There the round-robin would spread
     // the m-tiles of a (batch, head) over the XCDs, and each XCD's L2 would fetch
-    // their K/V again. The caller decides, not the kernel: checking the lengths
-    // here (seqstart against the longest) would add two scalar loads to every
-    // workgroup ahead of its tile index.
+    // their K/V again. The caller decides, not the kernel, which does not read the
+    // lengths ahead of its tile index.
     CK_TILE_DEVICE static bool HasUniformSequenceLengths([[maybe_unused]] const Kargs& kargs)
     {
         if constexpr(kIsGroupMode && kHasPingPongGroupKargs)
@@ -2085,7 +2082,7 @@ struct FmhaFwdKernel
                 }
             }
             // A cluster is kHeadCluster heads along grid x of one (batch, query tile). The
-            // longest-first order above keeps the heads fastest, so its clusters are the
+            // longest-first order above keeps the heads innermost, so its clusters are the
             // heads of one KV head too; the other orders do not: the grid's own order
             // (GridSize).
             if constexpr(kHeadCluster > 1)
@@ -2251,8 +2248,7 @@ struct FmhaFwdKernel
             const index_t run      = static_cast<index_t>(blockIdx.x) / num_head;
             const index_t i_nhead  = static_cast<index_t>(blockIdx.x) - run * num_head;
             // the batches split evenly over the runs, the first num_batch % num_runs of them
-            // one more (a rounded-up share a run left the last runs without batches: 1152
-            // batches over 512 runs, a quarter of the slots idle)
+            // one more
             const index_t per_run   = kargs.num_batch / num_runs;
             const index_t more_runs = kargs.num_batch - per_run * num_runs;
             const index_t run_begin = run * per_run + min(run, more_runs);

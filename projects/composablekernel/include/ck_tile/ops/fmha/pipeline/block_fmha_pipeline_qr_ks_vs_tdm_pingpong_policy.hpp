@@ -137,8 +137,7 @@ struct QrTdmPingPongPadding<Problem, true>
 
     using Q = LdsPaddingConfig<true, kInterval<kQRow>, kQrTdmLdsAccessBytes>;
     using K = LdsPaddingConfig<true, kInterval<kKRow>, kQrTdmLdsAccessBytes>;
-    // As in qr_tdm, a 160-column V row skips padding: its 64-byte interval bloats LDS more
-    // than it saves in bank conflicts.
+    // As in qr_tdm, a 160-column V row is not padded.
     using V = std::conditional_t<
         Shape::kN1 == 160,
         LdsPaddingConfig<false, 0, 0>,
@@ -407,9 +406,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPongHeadClusterPolicy
 // (BlockFmhaPipelineQRKSVSTdmPingPong::RunItems), the transfers carried across the items: the
 // next item's Q goes out once every wave holds the current one, the current item's last trip
 // issues the next item's first K and V, and an item's O leaves through LDS, not waited for.
-// With few keys an item (jagged attention: 128 queries over 1 .. 2000 keys) a workgroup per
-// item is mostly its start (the kernel arguments, the first transfers) and its end (waiting
-// for its O store), not its gemms. Unmasked softmax, group mode, an item's query rows one
+// Unmasked softmax, group mode, an item's query rows one
 // tile (max_seqlen_q <= kM0).
 struct BlockFmhaPipelineQRKSVSTdmPingPongPersistentPolicy : BlockFmhaPipelineQRKSVSTdmPingPongPolicy
 {
