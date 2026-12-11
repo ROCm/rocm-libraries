@@ -6918,198 +6918,45 @@ class KernelWriterAssembly(KernelWriter):
     return module
 
   def blockScaleADequant(self, kernel, tP, destVgprPrefix, g2lIdx, loadIdx, numSrcDwords):
-    """Expand `numSrcDwords` dwords of packed signed int4 into bf16, scaled by
+    """Expand `numSrcDwords` dwords of packed int4 into the MAC type, scaled by
     this load's group scale.
 
     Source dword d sits at G2L[g2lIdx + shiftGR + d] and holds 8 int4 in
     little-endian nibble order (element 2n in the low nibble of byte n). Each
-    source dword produces 4 destination dwords of 2 bf16 each, written back
+    source dword produces 4 destination dwords of 2 elements each, written back
     over G2L[g2lIdx ...] where the ds_write will pick them up.
     """
     if self.blockDequantBf16Lift(kernel):
       return self.blockScaleADequantBf16(kernel, tP, destVgprPrefix, g2lIdx, loadIdx, numSrcDwords)
+    assert blockDequantPackedFp16A(kernel["ProblemType"]), "W4A16 dequantize: bf16 lift or packed fp16"
     module = Module("blockScaleADequant")
     scaleVgpr = "G2LScaleA+%u" % loadIdx
-    scaleIsHalf = kernel["ProblemType"]["DataTypeB"].isHalf()
-    isBf16Scale = (not scaleIsHalf) \
-                  and kernel["ProblemType"]["DataTypeB"].numBytes() == 2
-    # The MAC type decides what the dequantized pair has to be packed back into.
-    macIsHalf = kernel["ProblemType"]["MacDataTypeA"].isHalf()
     zeroPoint = kernel["ProblemType"]["ScaleZeroPointA"]
-    encoding  = kernel["ProblemType"]["Int4EncodingA"]
-    unsigned  = encoding != "Signed"
-
-    biasedSymmetric = unsigned and not zeroPoint and not macIsHalf
-    implicitZ = 8.0 if unsigned and not biasedSymmetric else 0.0
-    needBias = zeroPoint or implicitZ
-    wantBias = zeroPoint or (unsigned and not biasedSymmetric)
+    unsigned  = kernel["ProblemType"]["Int4EncodingA"] != "Signed"
 
     # FP16 uses exact packed subtraction followed by rounded scaling.
-    fp16Pk = blockDequantPackedFp16A(kernel["ProblemType"])
+    tmp = self.vgprPool.checkOut(6 + self.FP16_PK_CHAINS, tag="blockScaleADequant_tmp")
+    vLo, vSrc, vScale, vNegZS = tmp, tmp + 2, tmp + 3, tmp + 4
 
-    # 2 f32 lanes + 1 saved source dword + 1 f32 scale (+ 1 f32 -z*s bias),
-    # plus the open-coded pack's scratch and its two round/Nan constants.
-    needRneScratch = not macIsHalf
-    numTmp = (5 if wantBias else 4) + (0 if not needRneScratch else 3)
-    # The packed lowering carries one bias per lift instead of a single -z*s.
-    if fp16Pk:
-      numTmp = max(numTmp, 6 + self.FP16_PK_CHAINS)
-    tmp = self.vgprPool.checkOut(numTmp, tag="blockScaleADequant_tmp")
-    vLo, vHi, vSrc, vScale = tmp, tmp + 1, tmp + 2, tmp + 3
-    vNegZS = tmp + 4 if wantBias or fp16Pk else None
-
-    vRnd = vBf16Inc = vFp32Nan = None
-    tmpSgprNan = None
-    if needRneScratch:
-      base = tmp + (5 if wantBias else 4)
-      vRnd, vBf16Inc, vFp32Nan = base, base + 1, base + 2
-      tmpSgprNan = self.sgprPool.checkOut(self.states.laneSGPRCount,
-                                          tag="blockScaleADequant_nan",
-                                          preventOverflow=False)
-      module.add(VMovB32(dst=vgpr(vBf16Inc), src="0x7fff",
-                         comment="w4a16: round-to-nearest-even bias for bf16"))
-      module.add(VMovB32(dst=vgpr(vFp32Nan), src="0x7fff0000",
-                         comment="w4a16: bf16 Nan pattern"))
-
-    def packPair(dst, srcLo, srcHi):
-      """dst = the packed MacDataTypeA pair {hi:srcHi, lo:srcLo}, RNE.
-
-      fp16 has a real f32 -> f16 convert, so that case is three instructions.
-      bf16 is open-coded below.
-      """
-      if macIsHalf:
-        return [VCvtF32toF16(dst=vgpr(srcLo), src=vgpr(srcLo), comment="w4a16: f32 -> fp16"),
-                VCvtF32toF16(dst=vgpr(srcHi), src=vgpr(srcHi), comment="w4a16: f32 -> fp16"),
-                VPackF16toB32(dst=vgpr(dst), src0=vgpr(srcLo), src1=vgpr(srcHi),
-                              comment="w4a16: pack 2 fp16")]
-      return packToBf16(dst, srcLo, srcHi)
-
-    def packToBf16(dst, srcLo, srcHi):
-      """dst = {bf16(srcHi) : bf16(srcLo)}, round-to-nearest-even.
-
-      (q-z)*s is exact in f32 -- (q-z) needs <=5 mantissa bits and a bf16 scale
-      8, so <=13 of f32's 24 -- which makes this pack the only rounding in the
-      whole dequantize. Truncating here instead would bias every weight toward
-      zero and that bias accumulates over K, so round to nearest even.
-      """
-      insts = []
-      for src in (srcLo, srcHi):
-        # Same sequence the bias/global-write epilogue uses for f32 -> bf16.
-        insts.append(VCmpUF32(dst=sgpr(tmpSgprNan, self.states.laneSGPRCount),
-                              src0=vgpr(src), src1=vgpr(src), comment="w4a16: check Nan"))
-        insts.append(VBfeU32(dst=vgpr(vRnd), src0=vgpr(src), src1=16, src2=1,
-                             comment="w4a16: lsb of the bf16 mantissa"))
-        insts.append(VAdd3U32(dst=vgpr(vRnd), src0=vgpr(src), src1=vgpr(vRnd),
-                              src2=vgpr(vBf16Inc), comment="w4a16: add lsb + rounding bias"))
-        insts.append(VCndMaskB32(dst=vgpr(src), src0=vgpr(vRnd), src1=vgpr(vFp32Nan),
-                                 src2=sgpr(tmpSgprNan, self.states.laneSGPRCount),
-                                 comment="w4a16: keep Nan"))
-      insts.append(VPermB32(dst=vgpr(dst), src0=vgpr(srcHi), src1=vgpr(srcLo),
-                                 src2="0x07060302",
-                                 comment="w4a16: pack 2 bf16"))
-      return insts
-
-    if fp16Pk and dot2PostScaleA(kernel):
-      # The MAC applies the scale to the slot's partial sums (Dot2PostScaleA).
-      module.add(VCvtF16toF32(dst=vgpr(scaleVgpr), src=vgpr(scaleVgpr), comment="scaleA: fp16 -> f32, for the MAC"))
-    if fp16Pk and not dot2PostScaleA(kernel):
-      module.add(VPackF16toB32(dst=vgpr(vScale), src0=vgpr(scaleVgpr), src1=vgpr(scaleVgpr),
-                               comment="scaleA: duplicate fp16 scale"))
-    if fp16Pk:
-      if zeroPoint:
-        module.add(VAndB32(dst=vgpr(vLo), src0=1,
-                           src1=vgpr("GlobalReadOffsetScaleZeroA+%u" % loadIdx)))
-        module.add(VLShiftLeftB32(dst=vgpr(vLo), shiftHex=2, src=vgpr(vLo)))
-        module.add(VBfeU32(dst=vgpr(vLo), src0=vgpr("G2LScaleZeroA+%u" % loadIdx),
-                           src1=vgpr(vLo), src2=4))
-        if not unsigned:
-          module.add(VXorB32(dst=vgpr(vLo), src0=8, src1=vgpr(vLo)))
-        module.add(VOrB32(dst=vgpr(vNegZS), src0=hex(self.fp16PkSubtrahend(0)), src1=vgpr(vLo),
-                          comment="scaleZeroA: -(1024 + c)"))
-        module.add(VLShiftLeftOrB32(dst=vgpr(vNegZS), shiftHex=20, src0=vgpr(vLo), src1=vgpr(vNegZS),
-                                    comment="scaleZeroA: -(64 + c) : -(1024 + c)"))
-    elif scaleIsHalf:
-      module.add(VCvtF16toF32(dst=vgpr(vScale), src=vgpr(scaleVgpr),
-                              comment="scaleA: fp16 -> f32"))
-    elif isBf16Scale:
-      # bf16 -> f32 is a 16-bit left shift; the loaded ushort is already zero-extended.
-      module.add(VLShiftLeftB32(dst=vgpr(vScale), shiftHex=16, src=vgpr(scaleVgpr),
-                                comment="scaleA: bf16 -> f32"))
-    else:
-      module.add(VMovB32(dst=vgpr(vScale), src=vgpr(scaleVgpr), comment="scaleA: f32 scale"))
-
-    if needBias and not fp16Pk:
-      # w = (q - z)*s = q*s + (-z*s). Forming -z*s once per load keeps the
-      # per-element cost at one FMA.
-      if zeroPoint:
-        # The nibble to select is bit 0 of the zero-point offset register, which
-        # under the pack-along-M layout is just the thread's row parity, so it is
-        # the same on every K iteration and needs no per-iteration fixup.
-        module.add(VAndB32(dst=vgpr(vNegZS), src0=1,
-                           src1=vgpr("GlobalReadOffsetScaleZeroA+%u" % loadIdx),
-                           comment="scaleZeroA: 0 or 1 from row parity"))
-        module.add(VLShiftLeftB32(dst=vgpr(vNegZS), shiftHex=2, src=vgpr(vNegZS),
-                                  comment="scaleZeroA: -> nibble shift 0 or 4"))
-        # Read the stored zero-point in the same domain as the weights: signed
-        # for the two's-complement encoding, raw [0,15] for UnsignedBias8.
-        BfeZ = VBfeU32 if unsigned else VBfeI32
-        module.add(BfeZ(dst=vgpr(vLo), src0=vgpr("G2LScaleZeroA+%u" % loadIdx),
-                        src1=vgpr(vNegZS), src2=hex(4),
-                        comment="scaleZeroA: extract the selected nibble (%s)"
-                                % ("unsigned" if unsigned else "sign-extended")))
-        module.add(VCvtI32toF32(dst=vgpr(vLo), src=vgpr(vLo),
-                                comment="scaleZeroA: int4 -> f32"))
-        module.add(VMulF32(dst=vgpr(vNegZS), src0=vgpr(vScale), src1=vgpr(vLo),
-                           comment="scaleZeroA: z*s"))
-      else:
-        # Nothing per-group to read: the whole bias is a compile-time constant.
-        module.add(VMulF32(dst=vgpr(vNegZS), src0=hex(self.floatBits(implicitZ)),
-                           src1=vgpr(vScale),
-                           comment="w4a16: %g*s (implicit zero-point)" % implicitZ))
-      module.add(VXorB32(dst=vgpr(vNegZS), src0=hex(0x80000000), src1=vgpr(vNegZS),
-                         comment="w4a16: negate -> -z*s"))
-
-    if fp16Pk:
-      module.add(self.blockScaleADequantFp16Pk(
-          kernel, tP, destVgprPrefix, g2lIdx, loadIdx, numSrcDwords,
-          vSrc, [tmp + 6 + i for i in range(self.FP16_PK_CHAINS)],
-          vScale, vNegZS))
-      self.vgprPool.checkIn(tmp)
-      return module
-
-    for d in range(numSrcDwords):
-      src = destVgprPrefix + "+%u+%u" % (g2lIdx + tP["shiftGR"], d)
-      # The expansion overwrites the source register, so stash it first.
-      if biasedSymmetric:
-        module.add(VXorB32(dst=vgpr(vSrc), src0="0x88888888", src1=vgpr(src),
-                           comment="w4a16: save packed int4 dword %u, biased to signed" % d))
-      else:
-        module.add(VMovB32(dst=vgpr(vSrc), src=vgpr(src),
-                           comment="w4a16: save packed int4 dword %u" % d))
-      for pair in range(4):
-        Bfe = VBfeU32 if unsigned and not biasedSymmetric else VBfeI32
-        how = "zero-extend" if unsigned and not biasedSymmetric else "sign-extend"
-        module.add(Bfe(dst=vgpr(vLo), src0=vgpr(vSrc), src1=hex(8 * pair + 0), src2=hex(4),
-                       comment="w4a16: %s int4 #%u" % (how, 2 * pair)))
-        module.add(Bfe(dst=vgpr(vHi), src0=vgpr(vSrc), src1=hex(8 * pair + 4), src2=hex(4),
-                       comment="w4a16: %s int4 #%u" % (how, 2 * pair + 1)))
-        module.add(VCvtI32toF32(dst=vgpr(vLo), src=vgpr(vLo), comment="w4a16: int4 -> f32"))
-        module.add(VCvtI32toF32(dst=vgpr(vHi), src=vgpr(vHi), comment="w4a16: int4 -> f32"))
-        if needBias:
-          module.add(VFmaF32(dst=vgpr(vLo), src0=vgpr(vLo), src1=vgpr(vScale),
-                             src2=vgpr(vNegZS), comment="w4a16: q*s - z*s"))
-          module.add(VFmaF32(dst=vgpr(vHi), src0=vgpr(vHi), src1=vgpr(vScale),
-                             src2=vgpr(vNegZS), comment="w4a16: q*s - z*s"))
-        else:
-          module.add(VMulF32(dst=vgpr(vLo), src0=vgpr(vScale), src1=vgpr(vLo),
-                             comment="w4a16: dequantize"))
-          module.add(VMulF32(dst=vgpr(vHi), src0=vgpr(vScale), src1=vgpr(vHi),
-                             comment="w4a16: dequantize"))
-        for inst in packPair(destVgprPrefix + "+%u+%u" % (g2lIdx, d * 4 + pair), vLo, vHi):
-          module.add(inst)
+    module.add(VPackF16toB32(dst=vgpr(vScale), src0=vgpr(scaleVgpr), src1=vgpr(scaleVgpr),
+                             comment="scaleA: duplicate fp16 scale"))
+    if zeroPoint:
+      module.add(VAndB32(dst=vgpr(vLo), src0=1,
+                         src1=vgpr("GlobalReadOffsetScaleZeroA+%u" % loadIdx)))
+      module.add(VLShiftLeftB32(dst=vgpr(vLo), shiftHex=2, src=vgpr(vLo)))
+      module.add(VBfeU32(dst=vgpr(vLo), src0=vgpr("G2LScaleZeroA+%u" % loadIdx),
+                         src1=vgpr(vLo), src2=4))
+      if not unsigned:
+        module.add(VXorB32(dst=vgpr(vLo), src0=8, src1=vgpr(vLo)))
+      module.add(VOrB32(dst=vgpr(vNegZS), src0=hex(self.fp16PkSubtrahend(0)), src1=vgpr(vLo),
+                        comment="scaleZeroA: -(1024 + c)"))
+      module.add(VLShiftLeftOrB32(dst=vgpr(vNegZS), shiftHex=20, src0=vgpr(vLo), src1=vgpr(vNegZS),
+                                  comment="scaleZeroA: -(64 + c) : -(1024 + c)"))
+    module.add(self.blockScaleADequantFp16Pk(
+        kernel, tP, destVgprPrefix, g2lIdx, loadIdx, numSrcDwords,
+        vSrc, [tmp + 6 + i for i in range(self.FP16_PK_CHAINS)],
+        vScale, vNegZS))
     self.vgprPool.checkIn(tmp)
-    if tmpSgprNan is not None:
-      self.sgprPool.checkIn(tmpSgprNan)
     return module
 
   ##############################################################################
