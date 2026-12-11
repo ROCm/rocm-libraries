@@ -1487,8 +1487,8 @@ class Solution(collections.abc.Mapping):
       # which leaves gfx1250 MX-fp8 below one tile per scale read and makes those
       # kernels fail to generate at all, so keep it on the path that wants it.
       # UseSubtileImpl is still the requested value here (the ISA restriction runs
-      # further down), hence the explicit gfx950 check.
-      if isMxf4SubtilePath(state) and tuple(state["ISA"])[:2] == (9, 5):
+      # further down), hence the gfx950 gate -- now the PinsMxScaleInputPerThread archCap.
+      if isMxf4SubtilePath(state) and isaInfoMap[tuple(state["ISA"])].archCaps["PinsMxScaleInputPerThread"]:
         if state["ProblemType"]["MXBlockA"]:
           state['MIInputPerThreadMXSA'] = 1
         if state["ProblemType"]["MXBlockB"]:

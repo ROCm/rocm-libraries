@@ -668,6 +668,16 @@ inline std::map<std::string, int> initArchCaps(const IsaVersion& isaVersion)
     // old kernel["ISA"][:2] == (9,5) gate in Components/LraTileAssignment.
     rv["HasUnpackedMFMALocalRead"]    = isaVersion[0] == 9 && isaVersion[1] == 5;
 
+    // gfx950's MXF4 subtile scale path reads exactly one scale per thread per MFMA, so
+    // Solution.py pins MIInputPerThreadMXSA/B to 1 (which collapses LocalReadVectorWidthMXS).
+    // Doing this for every MX kernel would drop gfx1250 MX-fp8 below one tile per scale read
+    // and make those kernels fail to generate, so it is restricted to gfx950. Distinct behavior
+    // from HasUnpackedMXScale (scale operand layout) and HasUnpackedMFMALocalRead (MFMA tile
+    // layout) even though all three key on (9,5) today -- kept separate so they can diverge.
+    // Mirrors the old tuple(state["ISA"])[:2] == (9,5) gate (alongside isMxf4SubtilePath) in
+    // SolutionStructs/Solution.py's assignProblemIndependentDerivedParameters.
+    rv["PinsMxScaleInputPerThread"]   = isaVersion[0] == 9 && isaVersion[1] == 5;
+
     // Non-MFMA HPA dot2 (v_dot2) path, gated per data type because the arch set differs:
     //   - half: gfx942 (9,4,2), gfx950 (9,5,0), and any gfx11 (Navi3)
     //   - bf16: gfx950 (9,5,0) and any gfx11 -- gfx942 has no bf16 dot2
