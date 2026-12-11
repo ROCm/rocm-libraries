@@ -30,9 +30,11 @@
  * compiler failure would surface, so a typo in the source would otherwise be found on the first
  * plan build of a GPU run.
  *
- * Those device cases are in the `StandardTestMetadataFillHiprtc` suite: the `Standard` prefix
- * keeps them out of the host-only quick tier (HIP_KERNEL_PROVIDER_test_categories.yaml) and in
- * the standard tier. The registration check is host-only and stays in `TestMetadataFillHiprtc`.
+ * Those device cases are the parameterised suites `TestMetadataFillHiprtcDevice` and
+ * `TestMetadataFillHiprtcRejectedArch`, instantiated with the `Standard` prefix (the test-name
+ * validator allows a tier word only there): the `Standard*` exclusion keeps them out of the
+ * host-only quick tier (HIP_KERNEL_PROVIDER_test_categories.yaml) and they run in the standard
+ * tier. The registration check is host-only and stays in `TestMetadataFillHiprtc`.
  */
 namespace hip_kernel_provider::kernel_ingestor_engine::testing
 {
@@ -63,19 +65,23 @@ void expectCompiles(const std::string& arch)
 
 } // namespace
 
-TEST(StandardTestMetadataFillHiprtc, EmbeddedSourceCompilesForGfx942)
+class TestMetadataFillHiprtcDevice : public ::testing::TestWithParam<std::string>
+{
+};
+
+TEST_P(TestMetadataFillHiprtcDevice, EmbeddedSourceCompiles)
 {
     SKIP_IF_NO_DEVICES();
 
-    expectCompiles("gfx942");
+    expectCompiles(GetParam());
 }
 
-TEST(StandardTestMetadataFillHiprtc, EmbeddedSourceCompilesForGfx950)
-{
-    SKIP_IF_NO_DEVICES();
-
-    expectCompiles("gfx950");
-}
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         TestMetadataFillHiprtcDevice,
+                         ::testing::Values("gfx942", "gfx950"),
+                         [](const ::testing::TestParamInfo<std::string>& info) {
+                             return info.param;
+                         });
 
 TEST(TestMetadataFillHiprtc, EmbeddedSourceAndContractAreRegistered)
 {
@@ -91,19 +97,28 @@ TEST(TestMetadataFillHiprtc, EmbeddedSourceAndContractAreRegistered)
     EXPECT_NE(contract.find("struct Args"), std::string_view::npos);
 }
 
+class TestMetadataFillHiprtcRejectedArch : public ::testing::TestWithParam<std::string>
+{
+};
+
 // A compiler failure is reported through the result, not thrown, because the cache turns it
 // into the refusal that names the kernel, the status and the log.
-TEST(StandardTestMetadataFillHiprtc, ACompilerFailureComesBackAsAStatusNotAnException)
+TEST_P(TestMetadataFillHiprtcRejectedArch, ACompilerFailureComesBackAsAStatusNotAnException)
 {
     SKIP_IF_NO_DEVICES();
 
     MetadataFillCompileResult result;
-    ASSERT_NO_THROW(result = compileMetadataFillWithHiprtc("gfx0000-not-an-architecture"));
+    ASSERT_NO_THROW(result = compileMetadataFillWithHiprtc(GetParam()));
 
     EXPECT_NE(result.status, 0);
     EXPECT_FALSE(result.statusName.empty());
     EXPECT_TRUE(result.codeObject.empty());
 }
+
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         TestMetadataFillHiprtcRejectedArch,
+                         ::testing::Values("gfx0000-not-an-architecture"),
+                         [](const ::testing::TestParamInfo<std::string>&) { return "NoSuchArch"; });
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine::testing
 
