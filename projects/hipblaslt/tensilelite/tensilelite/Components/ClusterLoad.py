@@ -10,14 +10,14 @@ Capability-selected (``HasTDM`` + ``TDMInst == 3``), like ``TensorDataMoverLoad`
 """
 
 from ..Component import ClusterLoad
-from ..Common import clusterEnabled, persistentSpatialCluster, \
+from ..Common import clusterEnabled, log2, persistentSpatialCluster, \
     persistentMulticast
 from .TDMFuse import tdmMemberIsLive, tdmWavePartition
 from typing import Mapping
 from rocisa.code import Module, Label
 from rocisa.container import sgpr
 from rocisa.instruction import SLShiftLeftB32, SMulI32, SBitcmp1B32, SCBranchSCC1, SBranch, \
-    SMovB32, SAndB32
+    SMovB32, SAndB32, SSubU32, SMinU32, SBfmB32, SCmpLgU32, SCMovB32, SOrB32
 
 
 class ClusterLoadTDM(ClusterLoad):
@@ -222,13 +222,82 @@ class ClusterLoadTDM(ClusterLoad):
 
     # -- descriptor attach ---------------------------------------------------
 
+    def usesPerTileMask(self, kernel: Mapping, *, subtile: bool = False) -> bool:
+        """True when the multicast mask is reduced to each tile's real peers.
+
+        A persistent spatial cluster walks padded ``Cs x Ck`` blocks, so a peer of
+        a boundary block can sit past the tile edge (a phantom tile, see
+        ``ClusterTileMapping.materialize``). Its coordinates are clamped to the
+        edge tile, so a load from it would request the same data as the real
+        peers under another mask. Such a peer issues a NULL tensor instead, and
+        the real peers' mask keeps only the real peers of the block, the per-tile
+        equivalent of ``computeMulticastMaskReduction``.
+
+        The subtile descriptors keep the prologue mask.
+        """
+        return bool(persistentMulticast(kernel)) and not subtile
+
+    @staticmethod
+    def _maskFollowsA(kernel: Mapping, mask: str) -> bool:
+        """Whether ``mask`` broadcasts along Y, like A (else along X, like B)."""
+        if mask == "MulticastMaskMetadata":
+            return kernel["ProblemType"]["Sparse"] == 1
+        return mask == "MulticastMaskA"
+
+    def perTileMask(self, kernel: Mapping, mask: str, sBits: int, sValid: int) -> Module:
+        """Reduce ``mask`` to the real peers of the current tile's block.
+
+        Writes the result to ``sBits`` (0 on a phantom tile) with ``sValid`` as
+        scratch, from the tile's ``WorkGroup0/1``, ``NumWorkGroups0/1`` and
+        ``PersistentPhantomTile``. Returns with SCC set on a phantom tile.
+        """
+        cs, ck = kernel["ClusterDim"]
+        mod = Module("per-tile multicast mask")
+        if self._maskFollowsA(kernel, mask):
+            # A is shared along Y: keep rows below validY.
+            mod.add(SAndB32(dst=sgpr(sValid), src0=sgpr("WorkGroup1"), src1=hex(0xFFFFFFFF & ~(ck - 1)), comment="blockBaseY"))
+            mod.add(SSubU32(dst=sgpr(sValid), src0=sgpr("NumWorkGroups1"), src1=sgpr(sValid), comment="tilesN - blockBaseY"))
+            mod.add(SMinU32(dst=sgpr(sValid), src0=sgpr(sValid), src1=ck, comment="validY"))
+            mod.add(SLShiftLeftB32(dst=sgpr(sValid), shiftHex=hex(log2(cs)), src=sgpr(sValid), comment="validY * Cs"))
+            mod.add(SBfmB32(dst=sgpr(sBits), src0=sgpr(sValid), src1=0, comment="bits of the real rows"))
+        else:
+            # B is shared along X: keep the low validX bits of this row.
+            mod.add(SAndB32(dst=sgpr(sValid), src0=sgpr("WorkGroup0"), src1=hex(0xFFFFFFFF & ~(cs - 1)), comment="blockBaseX"))
+            mod.add(SSubU32(dst=sgpr(sValid), src0=sgpr("NumWorkGroups0"), src1=sgpr(sValid), comment="tilesM - blockBaseX"))
+            mod.add(SMinU32(dst=sgpr(sValid), src0=sgpr(sValid), src1=cs, comment="validX"))
+            mod.add(SAndB32(dst=sgpr(sBits), src0=sgpr("WorkGroup1"), src1=hex(ck - 1), comment="peerY"))
+            mod.add(SLShiftLeftB32(dst=sgpr(sBits), shiftHex=hex(log2(cs)), src=sgpr(sBits), comment="peerY * Cs"))
+            mod.add(SBfmB32(dst=sgpr(sBits), src0=sgpr(sValid), src1=sgpr(sBits), comment="bits of the real columns of this row"))
+        mod.add(SAndB32(dst=sgpr(sBits), src0=sgpr(sBits), src1=sgpr(mask), comment="mask of the real peers"))
+        mod.add(SCmpLgU32(src0=sgpr("PersistentPhantomTile"), src1=0, comment="phantom tile?"))
+        mod.add(SCMovB32(dst=sgpr(sBits), src=0, comment="phantom: no multicast"))
+        return mod
+
+    @staticmethod
+    def nullPhantomDescriptors(enableWords, *, compare: bool = True) -> Module:
+        """Turn the descriptors of a phantom tile into NULL tensors (count 0).
+
+        ``enableWords`` are Group0 word-0 SGPR names. The load still issues and
+        still retires, it moves nothing. ``compare=False`` reuses the SCC that
+        ``perTileMask`` left.
+        """
+        mod = Module("phantom tile: NULL tensor")
+        if compare:
+            mod.add(SCmpLgU32(src0=sgpr("PersistentPhantomTile"), src1=0, comment="phantom tile?"))
+        for name in enableWords:
+            mod.add(SCMovB32(dst=sgpr(name), src=0, comment="phantom: NULL tensor, load nothing"))
+        return mod
+
     def applyToDescriptor(self, writer: "KernelWriterAssembly", kernel: Mapping,
                           group1: int | str, tc: str, *, subtile: bool = False,
-                          waveSeparated: bool = False) -> Module:
+                          waveSeparated: bool = False, group0: int | str | None = None) -> Module:
         """OR the multicast mask into descriptor ``Group1[word0]``.
 
         Folds the ``Multicast and enableCluster`` gate, mask-name choice, and the
         ``SOrB32`` attach; returns an empty ``Module`` when the gate is not met.
+        With a per-tile mask (``usesPerTileMask``) it attaches the reduced mask
+        and turns a phantom tile's descriptor into a NULL tensor through
+        ``group0``, which is then required.
         """
         from .TensorDataMover import TensorDataMoverLoad
         mod = Module()
@@ -238,7 +307,21 @@ class ClusterLoadTDM(ClusterLoad):
             # persistentDropsSelfOnlyMaskA): with Ck == 1 the A mask carries no
             # multicast peers, so re-applying it is a no-op. Skip it so the freed
             # SGPR is not referenced across the persistent-loop refresh.
-            if self.persistentDropsSelfOnlyMaskA(kernel) and mask == "MulticastMaskA":
+            dropMaskA = self.persistentDropsSelfOnlyMaskA(kernel) and mask == "MulticastMaskA"
+            if self.usesPerTileMask(kernel, subtile=subtile):
+                if group0 is None:
+                    raise ValueError(f"per-tile multicast mask for {tc} needs the descriptor's Group0")
+                enable = [f"{group0}+0"]
+                if dropMaskA:
+                    mod.add(self.nullPhantomDescriptors(enable))
+                    return mod
+                with writer.allocTmpSgpr(2, tag="perTileMulticastMask") as tmp:
+                    sValid, sBits = tmp.idx, tmp.idx + 1
+                    mod.add(self.perTileMask(kernel, mask, sBits, sValid))
+                    mod.add(self.nullPhantomDescriptors(enable, compare=False))
+                    mod.add(SOrB32(sgpr(f"{group1}"), sgpr(f"{group1}"), sgpr(sBits), "per-tile multicast mask"))
+                return mod
+            if dropMaskA:
                 return mod
             tdm = TensorDataMoverLoad.find(writer)
             mod.add(tdm.setMulticastMask(group1, mask, writer))

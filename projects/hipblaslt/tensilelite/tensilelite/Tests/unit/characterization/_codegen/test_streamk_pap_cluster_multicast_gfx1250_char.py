@@ -31,6 +31,7 @@ import pytest
 
 from config_harness import (
     assert_assembles,
+    assert_per_tile_multicast_masks,
     assert_real_gfx1250_kernels,
     emit_kernels_from_config,
     golden_digest,
@@ -52,9 +53,6 @@ _CONFIG = os.path.join(
 
 _SGPR_BUDGET = 106
 _NEXT_FREE_SGPR = re.compile(r"\.amdhsa_next_free_sgpr\s+(\d+)")
-
-_A_ATTACH = "s[sgprtdmAGroup1], s[sgprtdmAGroup1], s[sgprMulticastMaskA]"
-_B_ATTACH = "s[sgprtdmBGroup1], s[sgprtdmBGroup1], s[sgprMulticastMaskB]"
 
 # (ClusterDim, is A a real multicast that must survive the PAP refresh?)
 _SHAPES = [((4, 1), False), ((2, 2), True)]
@@ -95,20 +93,10 @@ def test_streamk_pap_cluster_multicast_gfx1250_mask_liveness(cluster_dim, a_has_
         assert_assembles(src, base)
         src = with_symbol_names(src)
         _assert_pap_handoff(src)
-        # B broadcasts along Cs in both shapes, so it is always re-applied.
-        assert _B_ATTACH in src, (
-            f"Kernel {base!r} dropped the B-multicast mask (MulticastMaskB)"
-        )
-        if a_has_peers:
-            assert _A_ATTACH in src, (
-                f"Kernel {base!r} dropped a real A-multicast mask under PAP "
-                f"(ClusterDim={list(cluster_dim)} gives A peers along Ck)"
-            )
-        else:
-            assert _A_ATTACH not in src, (
-                f"Kernel {base!r} still attaches the self-only A mask under PAP; "
-                "its SGPR is freed, so the reference would not assemble"
-            )
+        # B broadcasts along Cs, so it is always re-applied. A is re-applied only
+        # when Ck > 1 gives it peers; its freed self-only mask must not be
+        # referenced, or the kernel would not assemble.
+        assert_per_tile_multicast_masks(src, base, a_has_peers=a_has_peers)
 
         assert src.count("s_barrier_signal -3") >= 1, (
             f"Kernel {base!r} missing cluster barrier arrive (s_barrier_signal -3)"

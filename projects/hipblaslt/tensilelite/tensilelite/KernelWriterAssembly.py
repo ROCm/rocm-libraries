@@ -3763,9 +3763,9 @@ class KernelWriterAssembly(KernelWriter):
     Writes the reduced-bit masks into maskColSgpr/maskRowSgpr and returns True;
     returns False (no write) where the caller must fall back to the full mask.
 
-    Persistent kernels keep the full mask: their launch has no padded peers, and a
-    DataParallel cluster peer past the tile edge still issues its multicast loads
-    (see DataParallel.tileIndexToWorkGroup).
+    Persistent kernels keep the full mask here: their launch has no padded peers,
+    and which peers sit past the tile edge changes from block to block. They
+    reduce the mask for each tile instead (see ClusterLoadTDM.usesPerTileMask).
     """
     cx = kernel["ClusterDim"][0]
     cy = kernel["ClusterDim"][1]
@@ -9893,6 +9893,13 @@ class KernelWriterAssembly(KernelWriter):
                                                tmpTag="tdmMetadataNullParityHplr")
                 module.add(SCMovB32(dst=sgpr("tdmMetadataGroup0+0"), src=0,
                                     comment="odd wave: NULL metadata descriptor (count = 0)"))
+            clusterComp = ClusterLoadTDM.find(self)
+            if clusterComp and clusterComp.usesPerTileMask(kernel):
+              # A phantom tile's descriptors stay NULL through the K tail.
+              reenabled = list(self.tdmHalfPlrReenableSgprs(kernel, tPA, tPB))
+              if kernel["enableTDMMetadata"]:
+                reenabled.append("tdmMetadataGroup0+0")
+              module.add(clusterComp.nullPhantomDescriptors(reenabled))
             # The write descriptor is one LDS buffer ahead of the local reads here, so
             # advance the reads to meet it instead of moving the writes back.
             # localReadSwapOffsets rotates modulo numLDSBlk for 3+ buffers and xors
@@ -26382,7 +26389,7 @@ class KernelWriterAssembly(KernelWriter):
     mod.add(comp.setDataType(dtype, descSgprName(1), isMetadata))
     clusterComp = ClusterLoadTDM.find(self)
     if clusterComp:
-      mod.add(clusterComp.applyToDescriptor(self, kernel, descSgprName(1), tc))
+      mod.add(clusterComp.applyToDescriptor(self, kernel, descSgprName(1), tc, group0=descSgprName(0)))
 
     with self.allocTmpSgpr(max(2, self.states.laneSGPRCount),
                            tag="initTDMDescriptor_tmpSgprRes") as tmpSgprRes:
@@ -26696,13 +26703,16 @@ class KernelWriterAssembly(KernelWriter):
       # Group0 only: the stash's Group1 fields are rewritten into its resident's set at each issue.
       for i in range(comp.GROUP0_NUM_SGPR):
         mod.add(SMovB32(sgpr(f"{descSgprName(0)}+{i}"), 1 if i == 0 else 0))
+      clusterComp = ClusterLoadTDM.find(self)
+      if clusterComp and clusterComp.usesPerTileMask(kernel):
+        mod.add(clusterComp.nullPhantomDescriptors([f"{descSgprName(0)}+0"]))
     else:
       # Group 3 aliases Group 2; skip the redundant alias-side zero-init.
       mod.add(comp.initOperands(descSgprName(0), descSgprName(1), group2Name, None))
       mod.add(comp.setDataType(dtype, descSgprName(1), tc == "Metadata"))
       clusterComp = ClusterLoadTDM.find(self)
       if clusterComp:
-        mod.add(clusterComp.applyToDescriptor(self, kernel, descSgprName(1), tc, waveSeparated=True))
+        mod.add(clusterComp.applyToDescriptor(self, kernel, descSgprName(1), tc, waveSeparated=True, group0=descSgprName(0)))
 
     with self.allocTmpSgpr(max(2, self.states.laneSGPRCount),
                            tag="initTDMDescriptorWaveSeparatedImpl_tmpSgprRes") as tmpSgprRes:
@@ -27123,9 +27133,18 @@ class KernelWriterAssembly(KernelWriter):
     if a["dtype"] != b["dtype"]:
       mod.add(comp.setDataType(b["dtype"], group1))
     if a["mask"] != b["mask"]:
-      for mask in (a["mask"], b["mask"]):
-        if mask is not None:
-          mod.add(SXorB32(sgpr(group1), sgpr(group1), sgpr(mask), f"multicast mask {mask}"))
+      clusterComp = ClusterLoadTDM.find(self)
+      if clusterComp.usesPerTileMask(kernel):
+        # Group1 holds the source's per-tile mask, not its mask SGPR, so replace the field.
+        mod.add(SAndB32(sgpr(group1), sgpr(group1), hex(0xFFFF0000), "clear the multicast mask"))
+        if b["mask"] is not None:
+          with self.allocTmpSgpr(2, tag="tdmRewriteScaleMask") as maskTmp:
+            mod.add(clusterComp.perTileMask(kernel, b["mask"], maskTmp.idx + 1, maskTmp.idx))
+            mod.add(SOrB32(sgpr(group1), sgpr(group1), sgpr(maskTmp.idx + 1), f"per-tile multicast mask {b['mask']}"))
+      else:
+        for mask in (a["mask"], b["mask"]):
+          if mask is not None:
+            mod.add(SXorB32(sgpr(group1), sgpr(group1), sgpr(mask), f"multicast mask {mask}"))
     return mod
 
   def _addTdmStashedIssuesAfter(self, mod, kernel, owner, comp) -> None:

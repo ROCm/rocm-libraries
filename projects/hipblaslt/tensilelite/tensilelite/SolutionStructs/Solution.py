@@ -653,7 +653,8 @@ def _validateStreamKMulticast(state, printRejectionReason, isaInfoMap):
   M-adjacent peers share B and N-adjacent peers share A over the same K
   interval. DataParallel assigns complete blocks; StreamK splits
   block K ranges between logical cluster workers. Boundary peers retain their
-  phantom identity, participate in loads, and suppress every completion path.
+  phantom identity, issue NULL loads (subtile: the edge tile's loads), and suppress
+  every completion path.
   """
   if isStreamKSpatialCluster(state):
     constraints = (

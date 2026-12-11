@@ -44,7 +44,7 @@ from config_harness import (
     assert_assembles,
     assert_cluster_barrier_balanced,
     assert_real_gfx1250_kernels,
-    assert_split_multicast_masks,
+    assert_per_tile_multicast_masks,
     emit_kernels_from_config,
     golden_digest,
     with_symbol_names,
@@ -136,11 +136,7 @@ def test_streamk_cluster_multicast_gfx1250_emits_assembly(pgr, cluster_dim):
         )
         # B broadcasts along Cs and is bound for every tile. A is bound too unless
         # Ck == 1, where its self-only mask is freed after the prologue.
-        assert "s[sgprtdmBGroup1], s[sgprtdmBGroup1], s[sgprMulticastMaskB]" in src, (
-            f"Kernel {base!r} missing B-broadcast mask on the B descriptor"
-        )
-        if cluster_dim[1] > 1:
-            assert_split_multicast_masks(src, base)
+        assert_per_tile_multicast_masks(src, base, a_has_peers=cluster_dim[1] > 1)
         mask_a = _MASK_A[cluster_dim]
         assert f"s[sgprMulticastMaskA], {mask_a}" in src, (
             f"Kernel {base!r} A mask is not {mask_a} for ClusterDim={list(cluster_dim)}"

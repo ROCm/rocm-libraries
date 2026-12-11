@@ -24,6 +24,7 @@ import pytest
 from config_harness import (
     assert_assembles,
     assert_cluster_barrier_balanced,
+    assert_per_tile_multicast_masks,
     assert_real_gfx1250_kernels,
     emit_kernels_from_config,
     with_symbol_names,
@@ -62,9 +63,7 @@ def test_streamk_cluster_coop_load_gfx1250_emits_assembly():
         )
         # Auto-derived cooperative multicast: B broadcasts along Cs. With Ck == 1
         # the A mask is self-only and freed after the prologue, so only B is bound.
-        assert "s[sgprtdmBGroup1], s[sgprtdmBGroup1], s[sgprMulticastMaskB]" in src, (
-            f"Kernel {base!r} missing B-broadcast mask on the B descriptor"
-        )
+        assert_per_tile_multicast_masks(src, base, a_has_peers=False)
         # The multicast loads carry the cluster-scope barrier handshake
         # (s_barrier_signal/wait -3) that keeps the C cluster peers in lockstep.
         assert "s_barrier_signal -3" in src, (

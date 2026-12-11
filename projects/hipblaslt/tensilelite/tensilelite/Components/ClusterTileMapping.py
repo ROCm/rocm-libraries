@@ -57,9 +57,10 @@ class ClusterTileMapping:
             module.add(SLShiftLeftB32(dst=sgpr("WorkGroup1"), shiftHex=hex(log2(ck)), src=sgpr("WorkGroup1"), comment="blockN * Ck"))
             module.add(SLShiftRightB32(dst=sgpr(sPeer), shiftHex=hex(log2(cs)), src=sgpr(sPeer), comment="peerY"))
             module.add(SAddU32(dst=sgpr("WorkGroup1"), src0=sgpr("WorkGroup1"), src1=sgpr(sPeer), comment="N tile = blockN*Ck + peerY"))
-            # A peer past the tile edge of a boundary block still issues the same
-            # multicast loads as its partners, so it aliases the edge tile and
-            # only skips the store.
+            # A peer past the tile edge of a boundary block is a phantom tile. It
+            # keeps in-range coordinates by aliasing the edge tile and skips the
+            # store. Outside the subtile path it also loads nothing
+            # (ClusterLoadTDM.usesPerTileMask).
             module.add(SCmpGeU32(src0=sgpr("WorkGroup0"), src1=sgpr("NumWorkGroups0"), comment="M tile past the edge?"))
             module.add(SCSelectB32(dst=sgpr("PersistentPhantomTile"), src0=1, src1=0))
             module.add(SCmpGeU32(src0=sgpr("WorkGroup1"), src1=sgpr("NumWorkGroups1"), comment="N tile past the edge?"))

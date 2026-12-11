@@ -9,7 +9,8 @@ import re
 import pytest
 import yaml
 
-from config_harness import assert_assembles, assert_real_gfx1250_kernels, emit_kernels_from_config
+from config_harness import assert_assembles, assert_per_tile_multicast_masks, assert_real_gfx1250_kernels, \
+    emit_kernels_from_config
 
 pytestmark = pytest.mark.unit
 _COMMON = Path(__file__).resolve().parents[3] / "common"
@@ -141,9 +142,7 @@ def test_streamk_cluster_completion_assembles(tmp_path, feature, cluster, pgr, t
         _assert_phantom_completion(source)
         assert ("Tree reduction" in source) == bool(tree)
         _assert_multicast_completion(source)
-        assert "s[sgprtdmBGroup1], s[sgprtdmBGroup1], s[sgprMulticastMaskB]" in source
-        a_mask = "s[sgprtdmAGroup1], s[sgprtdmAGroup1], s[sgprMulticastMaskA]"
-        assert (a_mask in source) == (cluster[1] > 1)
+        assert_per_tile_multicast_masks(source, base, a_has_peers=cluster[1] > 1)
         if not tree:
             code = _assembly_code(source)
             fixup = code[code.index("\nlabel_SK_Fixup:\n"):]

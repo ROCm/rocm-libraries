@@ -749,18 +749,33 @@ def with_symbol_names(src):
     return "".join(out)
 
 
-def assert_split_multicast_masks(src, base):
-    """Split topology: each operand carries its own mask on its own descriptor.
+def assert_per_tile_multicast_masks(src, base, *, a_has_peers=True):
+    """Persistent cluster: each descriptor carries its mask reduced to the tile's real peers.
 
-    B broadcasts along Cs and A along Ck; when Ck == 1 the A mask degenerates to
-    the self bit but is still bound, so both attaches are expected either way.
+    B broadcasts along Cs and A along Ck. The mask SGPR is ANDed into a scratch
+    register that is ORed into the descriptor, never ORed in whole, and a phantom
+    tile turns both descriptors into NULL tensors. With Ck == 1 the self-only A
+    mask is freed, so A carries no mask.
     """
-    assert "s[sgprtdmBGroup1], s[sgprtdmBGroup1], s[sgprMulticastMaskB]" in src, (
-        f"Kernel {base!r} missing B-broadcast mask on the B descriptor"
-    )
-    assert "s[sgprtdmAGroup1], s[sgprtdmAGroup1], s[sgprMulticastMaskA]" in src, (
-        f"Kernel {base!r} missing the A mask on the A descriptor"
-    )
+    for tc in ("A", "B"):
+        full = f"s[sgprtdm{tc}Group1], s[sgprtdm{tc}Group1], s[sgprMulticastMask{tc}]"
+        assert full not in src, (
+            f"Kernel {base!r} attaches the whole {tc} mask, phantom peers included"
+        )
+        assert re.search(rf"s_cmov_b32 s\[sgprtdm{tc}Group0\+0\], 0\b", src), (
+            f"Kernel {base!r} does not NULL the {tc} descriptor of a phantom tile"
+        )
+        reduced = re.search(rf"s_and_b32 ([^,\s]+), \1, s\[sgprMulticastMask{tc}\]", src)
+        if tc == "A" and not a_has_peers:
+            assert reduced is None, (
+                f"Kernel {base!r} references the freed self-only A mask"
+            )
+            continue
+        assert reduced, f"Kernel {base!r} does not reduce the {tc} mask to the tile's real peers"
+        attach = rf"s_or_b32 s\[sgprtdm{tc}Group1\], s\[sgprtdm{tc}Group1\], {re.escape(reduced.group(1))}\b"
+        assert re.search(attach, src), (
+            f"Kernel {base!r} missing the per-tile {tc} mask on the {tc} descriptor"
+        )
 
 
 # --- in-file smoke runner ---------------------------------------------------

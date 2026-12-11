@@ -220,7 +220,8 @@ class TestDeclareUndeclare:
         component.undeclareSgprs(w, kernel)
         live = {name for name, _ in w.defined} - set(w.undefined)
         assert "MulticastMaskMetadata" in live
-        refresh = str(component.applyToDescriptor(w, kernel, "tdmMetadataGroup1", "Metadata"))
+        refresh = str(component.applyToDescriptor(w, kernel, "tdmMetadataGroup1", "Metadata",
+                                                  group0="tdmMetadataGroup0"))
         assert "s[sgprMulticastMaskMetadata]" in refresh
 
     def test_undeclare_noop_when_multicast_off(self):
@@ -255,7 +256,8 @@ class TestDeclareUndeclare:
         expected = {"MulticastMaskB"} | ({"MulticastMaskA"} if cluster[1] > 1 else set())
         assert {name for name, _ in w.defined} - set(w.undefined) == expected
         for tc in ("A", "B", "MXSA", "MXSB"):
-            refresh = str(component.applyToDescriptor(w, kernel, f"tdm{tc}Group1", tc))
+            refresh = str(component.applyToDescriptor(w, kernel, f"tdm{tc}Group1", tc,
+                                                      group0=f"tdm{tc}Group0"))
             assert ("s[sgprMulticastMaskB]" in refresh) == tc.endswith("B")
             assert ("s[sgprMulticastMaskA]" in refresh) == (cluster[1] > 1 and tc.endswith("A"))
 
@@ -335,17 +337,9 @@ class TestApplyToDescriptor:
         ({"multicast": False}, "tdmAGroup1", "A", {}, None),
         # empty when cluster disabled
         ({"clusterDim": (1, 1)}, "tdmAGroup1", "A", {}, None),
-        # PAP+StreamK: self-only A mask is freed -> emit nothing for A
-        ({"streamKMulticast": True, "pap": True, "clusterDim": (2, 1)}, "tdmAGroup1", "A", {}, None),
-        # PAP+StreamK: B broadcast mask still applied (stays live)
-        ({"streamKMulticast": True, "pap": True, "clusterDim": (2, 1)}, "tdmBGroup1", "B", {},
+        # persistent subtile: the prologue mask, like the dense subtile
+        ({"streamKMulticast": True, "useSubtile": True}, "tdmBGroup1", "B", {"subtile": True},
          "s_or_b32 s[sgprtdmBGroup1], s[sgprtdmBGroup1], s[sgprMulticastMaskB]"),
-        # no PAP: the persistent self-only A mask is freed too -> emit nothing for A
-        ({"streamKMulticast": True, "pap": False, "clusterDim": (2, 1)}, "tdmAGroup1", "A", {}, None),
-        # Ck > 1: A is a real multicast across the Ck peers -> applied
-        ({"streamKMulticast": True, "pap": True, "clusterDim": (2, 2)},
-         "tdmAGroup1", "A", {},
-         "s_or_b32 s[sgprtdmAGroup1], s[sgprtdmAGroup1], s[sgprMulticastMaskA]"),
     ])
     def test_apply_to_descriptor(self, kkwargs, group1, tc, call_kwargs, expected):
         mod = _c().applyToDescriptor(_StubWriter(), _kernel(**kkwargs), group1, tc, **call_kwargs)
@@ -353,6 +347,168 @@ class TestApplyToDescriptor:
             assert str(mod).strip() == ""
         else:
             assert expected in str(mod)
+
+
+# --- per-tile mask of a persistent cluster ----------------------------------
+
+_MASK16 = 0xFFFF
+
+
+def _run(src, regs):
+    """Execute the scalar instructions of an emitted module on ``regs``."""
+    def val(tok):
+        tok = tok.strip()
+        return regs[tok] if tok.startswith("s") else int(tok, 0) & 0xFFFFFFFF
+
+    scc = False
+    for line in str(src).splitlines():
+        code = line.split("//")[0].strip()
+        if not code.startswith("s_"):
+            continue
+        op, _, rest = code.partition(" ")
+        args = [a.strip() for a in rest.split(",")]
+        if op == "s_and_b32":
+            regs[args[0]] = val(args[1]) & val(args[2])
+        elif op == "s_or_b32":
+            regs[args[0]] = val(args[1]) | val(args[2])
+        elif op == "s_sub_u32":
+            regs[args[0]] = (val(args[1]) - val(args[2])) & 0xFFFFFFFF
+        elif op == "s_min_u32":
+            regs[args[0]] = min(val(args[1]), val(args[2]))
+        elif op == "s_lshl_b32":
+            regs[args[0]] = (val(args[1]) << (val(args[2]) & 31)) & 0xFFFFFFFF
+        elif op == "s_bfm_b32":
+            regs[args[0]] = (((1 << (val(args[1]) & 31)) - 1) << (val(args[2]) & 31)) & 0xFFFFFFFF
+        elif op == "s_cmp_lg_u32":
+            scc = val(args[0]) != val(args[1])
+        elif op == "s_cmov_b32":
+            if scc:
+                regs[args[0]] = val(args[1])
+        else:
+            raise AssertionError(f"unexpected instruction: {code}")
+    return regs
+
+
+def _persistent(clusterDim, **kwargs):
+    return _kernel(streamKMulticast=True, clusterDim=clusterDim, **kwargs)
+
+
+class TestPerTileMask:
+    """A persistent cluster reduces each descriptor's mask to the tile's real
+    peers and loads nothing on a phantom tile."""
+
+    def test_only_persistent_non_subtile(self):
+        c = _c()
+        assert c.usesPerTileMask(_persistent((2, 2)))
+        assert not c.usesPerTileMask(_persistent((2, 2)), subtile=True)
+        assert not c.usesPerTileMask(_persistent((2, 2), multicast=False))
+        assert not c.usesPerTileMask(_kernel(clusterDim=(2, 2)))
+
+    def test_needs_group0(self):
+        with pytest.raises(ValueError):
+            _c().applyToDescriptor(_StubWriter(), _persistent((2, 2)), "tdmAGroup1", "A")
+
+    def test_a_follows_rows(self):
+        src = str(_c().applyToDescriptor(_StubWriter(), _persistent((2, 4)), "tdmAGroup1", "A",
+                                         group0="tdmAGroup0"))
+        lines = [l.split("//")[0].strip() for l in src.splitlines() if l.strip().startswith("s_")]
+        assert lines == [
+            "s_and_b32 s64, s[sgprWorkGroup1], 0xfffffffc",
+            "s_sub_u32 s64, s[sgprNumWorkGroups1], s64",
+            "s_min_u32 s64, s64, 4",
+            "s_lshl_b32 s64, s64, 0x1",
+            "s_bfm_b32 s65, s64, 0",
+            "s_and_b32 s65, s65, s[sgprMulticastMaskA]",
+            "s_cmp_lg_u32 s[sgprPersistentPhantomTile], 0",
+            "s_cmov_b32 s65, 0",
+            "s_cmov_b32 s[sgprtdmAGroup0+0], 0",
+            "s_or_b32 s[sgprtdmAGroup1], s[sgprtdmAGroup1], s65",
+        ]
+
+    def test_b_follows_columns(self):
+        src = str(_c().applyToDescriptor(_StubWriter(), _persistent((2, 4)), "tdmBGroup1", "B",
+                                         group0="tdmBGroup0"))
+        lines = [l.split("//")[0].strip() for l in src.splitlines() if l.strip().startswith("s_")]
+        assert lines == [
+            "s_and_b32 s64, s[sgprWorkGroup0], 0xfffffffe",
+            "s_sub_u32 s64, s[sgprNumWorkGroups0], s64",
+            "s_min_u32 s64, s64, 2",
+            "s_and_b32 s65, s[sgprWorkGroup1], 0x3",
+            "s_lshl_b32 s65, s65, 0x1",
+            "s_bfm_b32 s65, s64, s65",
+            "s_and_b32 s65, s65, s[sgprMulticastMaskB]",
+            "s_cmp_lg_u32 s[sgprPersistentPhantomTile], 0",
+            "s_cmov_b32 s65, 0",
+            "s_cmov_b32 s[sgprtdmBGroup0+0], 0",
+            "s_or_b32 s[sgprtdmBGroup1], s[sgprtdmBGroup1], s65",
+        ]
+
+    @pytest.mark.parametrize("pap", [False, True])
+    def test_self_only_a_mask_is_not_referenced(self, pap):
+        # Ck == 1 frees the self-only A mask; a phantom tile still loads nothing.
+        src = str(_c().applyToDescriptor(_StubWriter(), _persistent((2, 1), pap=pap), "tdmAGroup1", "A",
+                                         group0="tdmAGroup0"))
+        lines = [l.split("//")[0].strip() for l in src.splitlines() if l.strip().startswith("s_")]
+        assert lines == [
+            "s_cmp_lg_u32 s[sgprPersistentPhantomTile], 0",
+            "s_cmov_b32 s[sgprtdmAGroup0+0], 0",
+        ]
+
+    @pytest.mark.parametrize("sparse, tile", [(1, "WorkGroup1"), (2, "WorkGroup0")])
+    def test_metadata_follows_its_sparse_operand(self, sparse, tile):
+        k = _persistent((2, 2), sparse=sparse, tdmMeta=True)
+        src = str(_c().applyToDescriptor(_StubWriter(), k, "tdmMetadataGroup1", "Metadata",
+                                         group0="tdmMetadataGroup0"))
+        assert f"s_and_b32 s64, s[sgpr{tile}], 0xfffffffe" in src
+        assert "s_and_b32 s65, s65, s[sgprMulticastMaskMetadata]" in src
+        assert "s_cmov_b32 s[sgprtdmMetadataGroup0+0], 0" in src
+
+    def test_null_phantom_descriptors(self):
+        c = _c()
+        src = str(c.nullPhantomDescriptors(["tdmAGroup0+0", "tdmBGroup0+0"]))
+        assert src.count("s_cmp_lg_u32 s[sgprPersistentPhantomTile], 0") == 1
+        assert "s_cmov_b32 s[sgprtdmAGroup0+0], 0" in src
+        assert "s_cmov_b32 s[sgprtdmBGroup0+0], 0" in src
+        assert "s_cmp" not in str(c.nullPhantomDescriptors(["tdmAGroup0+0"], compare=False))
+
+    @pytest.mark.parametrize("cs, ck", [(2, 1), (4, 1), (8, 1), (2, 2), (2, 4), (4, 2), (4, 4), (1, 4)])
+    def test_masks_name_exactly_the_real_peers(self, cs, ck):
+        # Walk every block shape a tile grid can end on and every peer of it.
+        c, kernel = _c(), _persistent((cs, ck))
+        maskA = sum(1 << (y * cs) for y in range(ck))
+        maskB = (1 << cs) - 1
+        group1Fields = 0x10000
+        for tilesM in range(1, 2 * cs + 1):
+            for tilesN in range(1, 2 * ck + 1):
+                blockM, blockN = (tilesM - 1) // cs, (tilesN - 1) // ck
+                for px in range(cs):
+                    for py in range(ck):
+                        m, n = blockM * cs + px, blockN * ck + py
+                        phantom = m >= tilesM or n >= tilesN
+                        real = lambda x, y: blockM * cs + x < tilesM and blockN * ck + y < tilesN
+                        expected = {
+                            "A": 0 if phantom else sum(1 << (y * cs + px) for y in range(ck) if real(px, y)),
+                            "B": 0 if phantom else sum(1 << (py * cs + x) for x in range(cs) if real(x, py)),
+                        }
+                        if ck == 1:
+                            expected["A"] = 0  # self-only: no mask
+                        for tc in ("A", "B"):
+                            regs = {
+                                "s[sgprWorkGroup0]": min(m, tilesM - 1),
+                                "s[sgprWorkGroup1]": min(n, tilesN - 1),
+                                "s[sgprNumWorkGroups0]": tilesM,
+                                "s[sgprNumWorkGroups1]": tilesN,
+                                "s[sgprPersistentPhantomTile]": int(phantom),
+                                "s[sgprMulticastMaskA]": (maskA << px) & _MASK16,
+                                "s[sgprMulticastMaskB]": (maskB << (py * cs)) & _MASK16,
+                                f"s[sgprtdm{tc}Group0+0]": 1,
+                                f"s[sgprtdm{tc}Group1]": group1Fields,
+                            }
+                            _run(c.applyToDescriptor(_StubWriter(), kernel, f"tdm{tc}Group1", tc,
+                                                     group0=f"tdm{tc}Group0"), regs)
+                            where = (cs, ck, tilesM, tilesN, px, py, tc)
+                            assert regs[f"s[sgprtdm{tc}Group1]"] == group1Fields | expected[tc], where
+                            assert regs[f"s[sgprtdm{tc}Group0+0]"] == int(not phantom), where
 
 
 _CLUSTERS = [(2, 4), (4, 2), (4, 4)]
