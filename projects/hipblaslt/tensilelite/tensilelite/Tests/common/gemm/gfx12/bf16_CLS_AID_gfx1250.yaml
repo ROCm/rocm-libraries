@@ -201,15 +201,16 @@ BenchmarkProblems:
         - CompactLoopStore: [true]
         - LDSTrInst: [true, false]
         - StreamK: [0]
+        - ClusterAIDMapping: [-2]
         - Groups:
           -
-            - {StreamK: 3, TDMInst: 0, ClusterDim: [1,1]}
+            - {StreamK: 3, TDMInst: 3}
             - GlobalSplitUAlgorithm: MultipleBuffer
             - GlobalSplitUAlgorithm: MultipleBufferSingleKernel
-            - {StreamK: 3, TDMInst: 0, SourceSwap: true, ClusterDim: [1,1]}
+            - {StreamK: 3, TDMInst: 3, SourceSwap: true}
             - {GlobalSplitUAlgorithm: MultipleBuffer, SourceSwap: true}
             - {GlobalSplitUAlgorithm: MultipleBufferSingleKernel, SourceSwap: true}
-            - {StreamK: 3, TDMInst: 0, StoreRemapVectorWidth: -1, VectorWidthA: 1, VectorWidthB: 1, ClusterDim: [1,1]}
+            - {StreamK: 3, TDMInst: 3, StoreRemapVectorWidth: -1, VectorWidthA: 1, VectorWidthB: 1}
             - {GlobalSplitUAlgorithm: MultipleBuffer, StoreRemapVectorWidth: -1, VectorWidthA: 1, VectorWidthB: 1}
             - {GlobalSplitUAlgorithm: MultipleBufferSingleKernel, StoreRemapVectorWidth: -1, VectorWidthA: 1, VectorWidthB: 1}
       BenchmarkJoinParameters:
@@ -392,15 +393,16 @@ BenchmarkProblems:
         - CompactLoopStore: [true]
         - LDSTrInst: [true, false]
         - StreamK: [0]
+        - ClusterAIDMapping: [-2]
         - Groups:
           -
-            - {StreamK: 3, TDMInst: 0, ClusterDim: [1,1]}
+            - {StreamK: 3, TDMInst: 3}
             - GlobalSplitUAlgorithm: MultipleBuffer
             - GlobalSplitUAlgorithm: MultipleBufferSingleKernel
-            - {StreamK: 3, TDMInst: 0, SourceSwap: true, ClusterDim: [1,1]}
+            - {StreamK: 3, TDMInst: 3, SourceSwap: true}
             - {GlobalSplitUAlgorithm: MultipleBuffer, SourceSwap: true}
             - {GlobalSplitUAlgorithm: MultipleBufferSingleKernel, SourceSwap: true}
-            - {StreamK: 3, TDMInst: 0, StoreRemapVectorWidth: -1, VectorWidthA: 1, VectorWidthB: 1, ClusterDim: [1,1]}
+            - {StreamK: 3, TDMInst: 3, StoreRemapVectorWidth: -1, VectorWidthA: 1, VectorWidthB: 1}
             - {GlobalSplitUAlgorithm: MultipleBuffer, StoreRemapVectorWidth: -1, VectorWidthA: 1, VectorWidthB: 1}
             - {GlobalSplitUAlgorithm: MultipleBufferSingleKernel, StoreRemapVectorWidth: -1, VectorWidthA: 1, VectorWidthB: 1}
       BenchmarkJoinParameters:
