@@ -542,12 +542,18 @@ struct GridwiseGemmMergedWave<TileLoadThreadGroup, 1>
         // Initialize C
         c_thread_buf.Clear();
 
-        // prologue: tile 0 -> buffer 0, indices of tile 1
+        // The window of the transfers must not be moved past the last tile, its coordinates would
+        // leave the domain bounded by the host checks.
+
+        // prologue: tile 0 -> buffer 0, indices of tile 1 (if there is one)
         if(is_load_wave)
         {
             load_steps.InitialComputeIndices();
             load_steps.LoadBufs(I0);
-            load_steps.ComputeIndices();
+            if constexpr(HasMainLoop || TailNum == TailNumber::Even)
+            {
+                load_steps.ComputeIndices();
+            }
         }
 
         if constexpr(HasMainLoop)
@@ -569,7 +575,19 @@ struct GridwiseGemmMergedWave<TileLoadThreadGroup, 1>
                 if(is_load_wave)
                 {
                     load_steps.LoadBufs(I0); // tile i + 2 -> buffer 0
-                    load_steps.ComputeIndices();
+                    if constexpr(TailNum == TailNumber::Odd)
+                    {
+                        // with an odd number of tiles, tile i + 2 is the last tile in the last
+                        // iteration: indices of tile i + 3 only if it exists
+                        if(i + 3 < num_loop)
+                        {
+                            load_steps.ComputeIndices();
+                        }
+                    }
+                    else
+                    {
+                        load_steps.ComputeIndices();
+                    }
                 }
                 gemm(I1); // GEMM of tile i + 1
 
