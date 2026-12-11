@@ -182,14 +182,18 @@ struct rocfft_field_t
      * locations and precision, and their array type unless @p len_dims selects fewer
      * axes than this field has: Hermitian bricks then get the complex counterpart.
      *
+     * @note Subsets of a Hermitian field are relabeled complex because the original
+     * conjugate symmetry would otherwise couple length and batch axes, violating the
+     * convention that elements with different batch coordinates are independent.
+     *
      * @param[in] len_dims indices of the length axes to be kept as length axes.
      *
      * @throw std::invalid_argument if @p len_dims is empty or has out-of-bounds indices.
      */
-    rocfft_field_t get_field_for_lengths(const std::set<size_t>& len_dims) const;
+    rocfft_field_t get_field_for_len_axes(const std::set<size_t>& len_dims) const;
 
     /**
-     * @return This field if none of its bricks is embedded (see
+     * @return This field if its bricks are not embedded (see
      * `data_set_t::is_embedded`). Otherwise, the field made of the bricks'
      * embedding layouts (same locations), with the complex counterpart of a Hermitian
      * array type (complex-conjugate symmetry relationships no longer hold upon
@@ -197,14 +201,6 @@ struct rocfft_field_t
      * `data_set_t::get_embedding_data_set`).
      */
     rocfft_field_t get_embedding_field() const;
-
-    /**
-     * @return `true` iff both fields have identical bricks once hermitian bricks are
-     * relabeled as complex bricks of the same format (interleaved or planar), i.e., this
-     * tolerates hermitian/complex relabelings of the same data.
-     */
-    bool is_same_up_to_hermitian_relabel(const rocfft_field_t& other) const;
-
     /**
      * @brief Returns the corresponding input or output field for an
      * embarrassingly-parallel Fourier transform. All length axes must be
@@ -248,13 +244,13 @@ struct rocfft_field_t
      *
      * @param[in] field_bricks vector of bricks composing the field. Must be
      * non-empty and dimensionally consistent (all bricks must have the same
-     * length rank and batch rank), and all bricks must have the same, set
-     * array type and precision.
+     * length rank, batch rank, and embedding), and all bricks must have the same,
+     * set array type and precision.
      *
      * @throw std::invalid_argument if @p field_bricks is empty, if any brick has
-     * an unset array type or precision, if bricks have different array types or
-     * precisions, if bricks are not dimensionally consistent, or if the bricks do
-     * not form a valid tessellation of the field's global data range.
+     * an unset array type or precision, if bricks have different array types,
+     * precisions, or embeddings, if bricks are not dimensionally consistent, or if
+     * the bricks do not form a valid tessellation of the field's global data range.
      */
     rocfft_field_t(std::vector<rocfft_brick_t> field_bricks);
 
@@ -289,11 +285,6 @@ struct rocfft_field_t
     {
         require_finalized();
         return bricks.size();
-    }
-    inline bool empty() const
-    {
-        require_finalized();
-        return bricks.empty();
     }
 
     inline std::set<size_t> ranks() const
@@ -809,16 +800,13 @@ private:
                      const std::vector<BufferPtr>& buffers_,
                      const std::string&            group_name_ = "");
 
-        field_view_t get_view_for_lengths(const std::set<size_t>& len_dims) const;
+        field_view_t get_view_for_len_axes(const std::set<size_t>& len_dims) const;
         field_view_t get_embedding_view() const;
 
         inline bool operator==(const field_view_t& other) const
         {
             // group_name is irrelevant for logical comparisons of field views
-            // Do not use a strict equality of the fields' array types as that would prevent
-            // simple re-interpretation of `rocfft_array_type_hermitian_interleaved` into
-            // `rocfft_array_type_complex_interleaved` and vice-versa.
-            return field.is_same_up_to_hermitian_relabel(other.field) && buffers == other.buffers;
+            return field == other.field && buffers == other.buffers;
         }
         inline bool operator!=(const field_view_t& other) const
         {
