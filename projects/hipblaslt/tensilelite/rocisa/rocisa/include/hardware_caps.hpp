@@ -719,6 +719,12 @@ inline std::map<std::string, int> initArchCaps(const IsaVersion& isaVersion)
     // Exact (9,5,0); mirrors the old isa == (9,5,0) literal there.
     rv["TunesMinGRIncPerMfma"]        = checkInList(isaVersion, {{9, 5, 0}});
 
+    // gfx1200 (Navi4, (12,0)) needs the Expert-Scheduling-Mode runtime gate: when ESM is on, the
+    // kernel emits an extra runtime check (see KernelWriterAssembly / Signature, keyed on
+    // ExpertSchedulingMode > 0 && ESMRuntimeGate). Minor-wide (12,0); distinct from gfx1250 (12,5).
+    // Mirrors the old tuple(state["ISA"])[:2] == (12,0) literal in Solution.py's ESMRuntimeGate.
+    rv["NeedsEsmRuntimeGate"]         = isaVersion[0] == 12 && isaVersion[1] == 0;
+
     // gfx950 has v_permlane16_swap_b32, so its wave64 MI16 paired dwordx4 stores can assemble
     // the eight rows with two in-place permlane16 swaps instead of ds_bpermute x4 + s_waitcnt +
     // v_permlane32_swap x2. Other archs lack the instruction (or the matching lane layout) and

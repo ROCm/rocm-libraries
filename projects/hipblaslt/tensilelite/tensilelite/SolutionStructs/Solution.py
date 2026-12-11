@@ -4831,7 +4831,7 @@ class Solution(collections.abc.Mapping):
     state["EnableESM2TrackValuVsrc"] = evaluateEnableESM2TrackValuVsrc()
     state["DisableXdlArbStall"] = evaluateDisableXdlArbStall()
 
-    state["ESMRuntimeGate"] = tuple(state["ISA"])[:2] == (12, 0)
+    state["ESMRuntimeGate"] = isaInfoMap[isa].archCaps["NeedsEsmRuntimeGate"]
 
     # A 2D scaling tile divides the free dimension of the scale tensor, so a
     # partial last tile would need a scale covering fewer than MXBlockFree
