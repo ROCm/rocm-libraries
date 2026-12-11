@@ -127,6 +127,7 @@ Tests:
   batch_count: [ 2 ]
   atomics_mode: [ 1 ]
 
+# Uninitialized x1/x2 in the lower double-buffered irregular tile cause 0*Inf=NaN via atomicAdd.
 - name: symv_inf
   category: quick
   function: symv
