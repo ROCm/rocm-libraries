@@ -16,6 +16,7 @@ import gc
 import weakref
 
 import pytest
+from rocke.runtime import hip_module
 from rocke.runtime.stall_gate import (
     StallTimeout,
     time_launches_direct,
@@ -274,6 +275,65 @@ def test_ext_a_raise_drains_before_it_propagates():
             runtime=rt,
         )
     assert rt.log[-3:] == ["device_sync", "destroy:start", "destroy:stop"]
+
+
+class _HandleEvent:
+    """An event whose handle ``prepare_launch`` passes on untouched."""
+
+    def __init__(self):
+        self.handle = hip_module._HipEventHandle(None)
+
+
+def _runtime_recording_ext_launches(monkeypatch):
+    """A bare :class:`Runtime` whose ``hipExtModuleLaunchKernel`` is a recorder."""
+    launched = []
+    monkeypatch.setattr(
+        hip_module, "_hipExtModuleLaunchKernel", lambda *a: launched.append(a) or 0
+    )
+    monkeypatch.setattr(hip_module, "_check", lambda rc, name: None)
+    return hip_module.Runtime.__new__(hip_module.Runtime), launched
+
+
+def test_prepare_launch_with_events_enqueues_one_ext_launch(monkeypatch):
+    rt, launched = _runtime_recording_ext_launches(monkeypatch)
+    start, stop = _HandleEvent(), _HandleEvent()
+    enqueue = rt.prepare_launch(
+        object(),
+        (2, 1, 1),
+        (64, 1, 1),
+        b"\x01\x02",
+        stream=_STREAM,
+        events=(start, stop),
+    )
+    assert launched == []  # preparing enqueues nothing
+    enqueue()
+    enqueue()
+    assert len(launched) == 2
+    args = launched[0]
+    assert [a.value for a in args[1:4]] == [2 * 64, 1, 1]  # global size in threads
+    assert args[-3] is start.handle and args[-2] is stop.handle
+
+
+def test_prepare_launch_events_may_leave_a_side_unrecorded(monkeypatch):
+    rt, launched = _runtime_recording_ext_launches(monkeypatch)
+    stop = _HandleEvent()
+    rt.prepare_launch(object(), (1, 1, 1), (64, 1, 1), b"", events=(None, stop))()
+    assert launched[0][-2] is stop.handle
+    assert launched[0][-3].p is None  # the start side is the null event
+
+
+def test_prepare_launch_events_refuse_a_cluster(monkeypatch):
+    rt, launched = _runtime_recording_ext_launches(monkeypatch)
+    with pytest.raises(ValueError, match="events cannot time a cluster launch"):
+        rt.prepare_launch(
+            object(),
+            (1, 1, 1),
+            (64, 1, 1),
+            b"",
+            events=(_HandleEvent(), _HandleEvent()),
+            cluster=(1, 1, 1),
+        )
+    assert launched == []
 
 
 @pytest.mark.gpu
