@@ -11,7 +11,7 @@ decides from the full spec (``kernels.<arch>.attention_dense.body_serves_strides
 script asks rocKE, for the engine's census to compare.
 
     gfx950=PATH gfx942=PATH      each PATH a shipped ``*_attention_dense.kdp.json`` of the arch (one
-                                 argument per pack: the home catalog and its ALiBi satellite)
+                                 argument per pack)
 
 Rows, one per line, ``{arch, kernel, variant, {overrides}, served}``:
 

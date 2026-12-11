@@ -157,7 +157,7 @@ foreach(_arch gfx950 gfx942)
         file(GLOB_RECURSE _kdp
              "${HIPKERNELPROVIDER_PRODUCTION_SOURCE_ROOT}/*${_arch}_attention_dense.kdp.json")
     endif()
-    # The engine loads every pack of the arch (the ALiBi satellite's KDP has the home's file
+    # The engine loads every pack of the arch (another bundle's KDP may have the home's file
     # name), and the census requires a row for each kernel it loads.
     list(SORT _kdp)
     foreach(_one IN LISTS _kdp)

@@ -48,10 +48,10 @@ inline std::string describeKey(const MetadataKey& key)
     return text;
 }
 
-// Whether kernel carries every field of key at the key's value. A home bundle's descriptors omit
-// use_alibi (builder_default: only its ALiBi satellite builds the field) and an ALiBi satellite's
-// omit use_additive_bias (matcher-only there: no ALiBi kernel adds a bias); the engine completes
-// either omitted field to the KMD default 0, so a kernel without it carries 0.
+// Whether kernel carries every field of key at the key's value. A plain kernel's descriptor omits
+// use_alibi (builder_default) and an ALiBi kernel's omits use_additive_bias (no ALiBi kernel adds
+// a bias); the engine completes either omitted field to the KMD default 0, so a kernel without it
+// carries 0.
 inline bool carriesKey(const hipdnn_plugin_sdk::ingestor::KernelDescriptor& kernel,
                        const MetadataKey& key)
 {

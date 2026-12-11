@@ -40,8 +40,10 @@ engine:
       gfx950:
       - af8bdded-7551-437e-82d9-2c2f7c070dca
       - d83da43e-f23a-4216-ba8a-8c047880a8f2
+  # Recorded over the catalog with its ALiBi kernels, which the models were not trained on;
+  # kernel matching leaves them only for ALiBi graphs, so plain graphs rank as before.
   trained_catalog_sha256:
-    gfx950: 4fabc35df9a992176a08839d0176e2dc16183cd63854bc545d4f78ac8fa2a1bd
+    gfx950: 48841c95a8676e572206cd10b409e0eb39f1cb1b55abb8debc9d02c417f33dac
 kmd_fields:
 - name: dtype
   type: string
@@ -99,8 +101,8 @@ kmd_fields:
 - name: emit_lse
   type: int
   default_value: 0
-# 1 for a kernel that adds hipDNN's ALiBi (satellite bundle gfx950_attention_unified_2d_alibi);
-# builder_default keeps it out of this bundle's descriptors.
+# 1 for a kernel that adds hipDNN's ALiBi (the `_alibi` section of enumerate.also);
+# builder_default: a kernel built before the field states 0, the builder's default.
 - name: use_alibi
   type: int
   default_value: 0
@@ -121,8 +123,8 @@ specialization:
   - use_mfma_32x32
   - use_transposed_qk_32x32
   - emit_lse
-  # The ALiBi satellite's field: no kernel here is built with it (builder_default).
-  matcher_only_fields: [use_alibi]
+  - use_alibi
+  matcher_only_fields: []
   vocabulary:
     dtype:
       bf16: BF16
@@ -156,6 +158,8 @@ specialization:
       field: use_transposed_qk_32x32
     emit_lse:
       field: emit_lse
+    use_alibi:
+      field: use_alibi
 kernel_source_kind: rocke
 workspace_policy: derived
 
@@ -222,6 +226,9 @@ enumerate:
       values: [bf16, fp16]
     - fields: [mask_type]
       values: [NO_MASK, TOP_LEFT_CAUSAL, BOTTOM_RIGHT_CAUSAL]
+    # Every section crosses the same fields; the ALiBi section below turns it on.
+    - fields: [use_alibi]
+      values: [false]
   sweep_level: production
   # Full space per geometry: every production sweep spec sharing the cell's feature
   # fields. The codegen flag stacks and waves_per_eu are held at the registry default
@@ -229,8 +236,8 @@ enumerate:
   # variant reduction chooses among the geometries.
   space: full
   spec_fields: &spec_fields [head_size, block_size, num_query_heads, num_kv_heads, dtype, use_sinks, sliding_window, has_softcap, num_seqs, num_warps, block_m_per_warp, tile_size, causal_top_left, right_bound, use_mfma_32x32, use_transposed_qk_32x32, use_i64_kv_addr]
-  # Every section crosses the primary's cells (the same 198), so each cell has one kernel
-  # per geometry and one default (the primary's).
+  # Every geometry section crosses the primary's cells (the same 198), so each cell has one
+  # kernel per geometry and one default (the primary's).
   also:
     # A smaller CTA on the narrow path: 2 warps x 16 rows (BLOCK_M 32), 2-page KV tile.
     - pin: {algorithm: unified_tuning, spec_id: gfx950_u2d_narrow_nw2_mw16_t2xb_llvm}
@@ -275,6 +282,8 @@ enumerate:
           values: [bf16, fp16]
         - fields: [mask_type]
           values: [NO_MASK, TOP_LEFT_CAUSAL, BOTTOM_RIGHT_CAUSAL]
+        - fields: [use_alibi]
+          values: [false]
       spec_fields: *spec_fields
     # The 32x32 MFMA path with a wide (row-major) QK tile: 4 warps x 32 rows, 4-page tile.
     - pin: {algorithm: unified_tuning, spec_id: gfx950_u2d_wide32_nw4_mw32_t4xb_llvm}
@@ -297,11 +306,31 @@ enumerate:
       spec_fields: *spec_fields
       spec_overrides: {emit_lse: true, lse_layout: head_major}
       kernel_name_template: attention_unified_2d.{dtype}_d{head_size}_hq{num_query_heads}_kv{num_kv_heads}_m{mask_type}_bs{block_size}_t{tile_size}_nw{num_warps}_mw{block_m_per_warp}_x{use_mfma_32x32}{use_transposed_qk_32x32}_lsehm.gfx950
+    # hipDNN's ALiBi (SEM-021: top-left causal only) at the baseline geometry, one kernel
+    # per head row and dtype, named apart by `_alibi`. The registry never selects
+    # use_alibi, so the section sets it; the register-P/V path has no ALiBi term, so it is
+    # off here.
+    - pin: {algorithm: unified_tuning, spec_id: gfx950_u2d_narrow_nw4_mw16_t4xb_llvm}
+      fixed: {arch: gfx950, kv_block_size: 16, batch: 511, seqlen_q: 512, seqlen_k: 512}
+      cells:
+        - fields: [hdim_q, hdim_v, nhead_q, nhead_k]
+          values: *head_cells
+        - fields: [dtype]
+          values: [bf16, fp16]
+        - fields: [mask_type]
+          values: [TOP_LEFT_CAUSAL]
+        - fields: [use_alibi]
+          values: [true]
+      space: slice
+      spec_fields: [head_size, block_size, num_query_heads, num_kv_heads, dtype, use_sinks, sliding_window, has_softcap, num_seqs, num_warps, block_m_per_warp, tile_size, causal_top_left, right_bound, use_mfma_32x32, use_transposed_qk_32x32, use_i64_kv_addr, use_alibi]
+      spec_overrides: {use_alibi: true, use_register_pv: false}
+      kernel_name_template: attention_unified_2d.{dtype}_d{head_size}_hq{num_query_heads}_kv{num_kv_heads}_m{mask_type}_bs{block_size}_t{tile_size}_nw{num_warps}_mw{block_m_per_warp}_x{use_mfma_32x32}{use_transposed_qk_32x32}_alibi.gfx950
+      max_kernels: 66
 
 reduction:
   fields:
     # Spec fields: the mask kind is the spec's (causal_top_left, right_bound) pair.
-    feature: [dtype, head_size, num_query_heads, num_kv_heads, causal_top_left, right_bound, sliding_window, block_size, num_seqs, emit_lse]
+    feature: [dtype, head_size, num_query_heads, num_kv_heads, causal_top_left, right_bound, sliding_window, block_size, num_seqs, emit_lse, use_alibi]
     # The geometry: constant within a section, so variant reduction compares sections.
     performance:
       - {name: tile_size}
@@ -312,7 +341,8 @@ reduction:
     # Codegen flag stacks and the occupancy hint the production sweep varies inside one
     # geometry; held at the registry default.
     ignored: [waves_per_eu, use_v_double_buffer, use_staggered_iter_wait, use_sched_barrier, sched_barrier_mask, use_register_pv, use_early_v_schedule, kv_ring_depth, use_kq_lds_pad, kq_lds_pad_halves, use_transposed_scalar_state, use_transposed_invariant_hoist, use_transposed_mask_once, use_transposed_half_local_pv, use_mfma32_skip_legacy_qreg, use_transposed_mask_limit, use_grouped_kv2_softmax, use_agpr_alloc_zero, use_k_single_buffer, use_q_direct_reg, use_softmax_mfma_interleave, softmax_interleave_mode, use_mask_phase_split]
-  aot_budget_per_arch: 1000
+  # 990 plain and LSE kernels plus the 66 ALiBi kernels of the last also section.
+  aot_budget_per_arch: 1100
 
 ground_truth:
   graph_template: templates/attention_sdpa_fwd.graph.json
@@ -322,6 +352,9 @@ ground_truth:
       NO_MASK: {/nodes/sdpa_node/attributes/causal_mask: false}
       TOP_LEFT_CAUSAL: {/nodes/sdpa_node/attributes/causal_mask: true}
       BOTTOM_RIGHT_CAUSAL: {/nodes/sdpa_node/attributes/causal_mask_bottom_right: true}
+    use_alibi:
+      false: {}
+      true: {/nodes/sdpa_node/attributes/alibi_mask: true}
 
 # Launch-surface audit (`tools/launch_surface.py --check <this file>`).
 launch_surface:

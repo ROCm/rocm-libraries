@@ -552,7 +552,7 @@ std::vector<KnobCase> alibiKnobCases()
     constexpr bool FORCED = true;
     constexpr bool COLD = false;
     return {
-        // ALiBi: one forced case per (head size, dtype, tile) class of the ALiBi satellite, plus
+        // ALiBi: one forced case per (head size, dtype, tile) class of the ALiBi kernels, plus
         // two cold cases. Non-power-of-two Hq takes hipDNN's second slope series for the heads
         // past the largest power of two. Both top-left causal spellings (bounds and the flag)
         // appear.
@@ -660,7 +660,7 @@ std::vector<KnobCase> alibiKnobCases()
          withAlibi(makeShape(FP16, 128, 24, 8, Mask::CAUSAL_MASK_FLAG, MMA_UNSET, 1, 256, 256)),
          FORCED,
          Tile{256, 128}},
-        // Cold: the ALiBi satellite ranks with the home catalog's trained model, not with
+        // Cold: the ALiBi kernels rank with the catalog's trained model, not with
         // preferredTile, so the tiles below are that model's picks.
         // What is checked is that the cold path lands on an ALiBi kernel and that its result
         // is correct. See Cold_MmaBfloat16.
@@ -852,8 +852,8 @@ TEST_F(IntegrationGpuGfx950AttentionDenseKnobCoverage, CoversEveryCatalogKernelC
             const auto* causal = intField("causal");
             const auto* blockM = intField("block_m");
             const auto* blockN = intField("block_n");
-            // A record without use_additive_bias (the ALiBi satellite's) or use_alibi (the
-            // home's) carries 0, the KMD default.
+            // A record without use_additive_bias (an ALiBi kernel's) or use_alibi (a plain
+            // kernel's) carries 0, the KMD default.
             const auto* biasField = intField("use_additive_bias");
             const int64_t bias = biasField == nullptr ? 0 : *biasField;
             const auto* alibiField = intField("use_alibi");

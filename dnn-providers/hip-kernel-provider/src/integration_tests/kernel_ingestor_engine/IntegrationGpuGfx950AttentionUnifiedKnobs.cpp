@@ -606,8 +606,8 @@ std::vector<std::string> kernelIdsFor(const KnobCase& knobCase)
     std::vector<std::string> ids;
     forEachServedKernel(
         knobCase.engine, [&key, &ids](const hipdnn_plugin_sdk::ingestor::KernelDescriptor& kernel) {
-            // Unified2D's home descriptors omit use_alibi (builder_default: only the ALiBi
-            // satellite builds it); detail::carriesKey completes it to the KMD default 0.
+            // Unified2D's plain descriptors omit use_alibi (builder_default); detail::carriesKey
+            // completes it to the KMD default 0.
             if(detail::carriesKey(kernel, key))
             {
                 ids.push_back(hipdnn_plugin_sdk::ingestor::toString(kernel.id));

@@ -44,14 +44,14 @@ builder `build_attention_dense`). Engine: `hipkernel:Gfx942AttentionDense`.
   score like any other (a row of them gets the uniform softmax), and a NaN on a visible
   key makes its row NaN, as in the reference.
 - ALiBi (`alibi_mask`, SdpaSemanticsRegister SEM-021): the `use_alibi` variants (KMD field
-  `use_alibi` 1, name slot `_alibi`; 88 kernels in the satellite bundle `../gfx942_attention_dense_alibi/`,
-  same engine and KMD, KDP of its own) add hipDNN's ALiBi term with slopes the kernel
+  `use_alibi` 1, name slot `_alibi`; 88 kernels at the 128/64 and 256/64 tiles, appended to
+  this catalog) add hipDNN's ALiBi term with slopes the kernel
   computes from the query head count; the launch passes a null `alibi_slopes_ptr` after
   the shape and any fast-division pairs, before `lse_ptr` and the twelve strides. hipDNN
   defines ALiBi only on the top-left causal band (any left window, no right bound), so an ALiBi graph with no
   mask or a bottom-right diagonal is declined. An ALiBi graph is served only by them and
   every other graph only by the `use_alibi` 0 variants (a record without the field is
-  one). Coverage (tiles, grids, windows, seqlen multiples): `../gfx942_attention_dense_alibi/README.md`.
+  one). Coverage (tiles, grids, windows): the manifest's `enumerate.also` sections.
   Their plans save under `hipkernel.gfx942_attention_dense.dispatch.alibi.v1`, which records the twelve
   strides as `dispatch.v3` does. ALiBi does not depend on the operand layout: an ALiBi variant reads the
   strides under the same rule as its plain twin (see Layouts).

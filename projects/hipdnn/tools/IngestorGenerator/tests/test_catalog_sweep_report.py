@@ -302,9 +302,14 @@ def _shipped_kdp(arch: str) -> Path:
 
 
 def _in_recipe_slice(entry: dict) -> bool:
-    """Whether the sweep recipe measures the entry: no LSE twin, no sliding window."""
+    """Whether the sweep recipe measures the entry: no LSE twin, no sliding window, no
+    ALiBi (the recipe's graphs carry no alibi_mask)."""
     spec = entry["kernel_source"]["spec"]
-    return not spec.get("emit_lse") and not spec["sliding_window"]
+    return (
+        not spec.get("emit_lse")
+        and not spec["sliding_window"]
+        and not spec.get("use_alibi")
+    )
 
 
 def _binaries(entries, defaults: dict | None = None) -> dict:
@@ -383,16 +388,20 @@ def _scratch_arm(tmp_path, arch):
     """Kernels and spec defaults of the full-space arm the F recipe builds, with the
     spec defaults of its manifest. The recipe cuts the head cells to two head pairs,
     keeps only the window-free mask cells (a window is a baked field, so each size is a
-    binary of its own) and drops the LSE twins; the additive-bias cells stay.
+    binary of its own) and drops the LSE twins and the ALiBi sections; the additive-bias
+    cells stay.
     """
     manifest = yaml.safe_load(
         (_CONFIGS / f"{arch}_attention_dense.engine.yaml").read_text()
     )
     enum = manifest["enumerate"]
+    enum.pop("also", None)
     enum |= dict(space="full", max_kernels=100000)
     manifest["reduction"]["aot_budget_per_arch"] = 100000
     block = manifest["ground_truth"]
     block["graph_template"] = str(_CONFIGS / block["graph_template"])
+    # Without the ALiBi sections no cell declares use_alibi true.
+    block.get("value_map", {}).pop("use_alibi", None)
     for group in enum["cells"]:
         fields = group["fields"]
         if "nhead_q" in fields:

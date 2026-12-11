@@ -82,8 +82,10 @@ engine:
       gfx950:
       - a1e85dc0-4c37-495a-b8d3-5b49a1b5f8f8
       - 83088640-725f-4fd2-8e3b-1259b7ebb898
+  # Recorded over the catalog with its ALiBi kernels, which the models were not trained on;
+  # kernel matching leaves them only for ALiBi graphs, so plain graphs rank as before.
   trained_catalog_sha256:
-    gfx950: 520640f58adf672d3d0c56cb986c07b034b8490f8af09d26668aa74152ffc675
+    gfx950: 16709a38023a283ff1b18b19ccf1678bb97b2189e16eda73951dc69028d38e64
 kmd_fields:
 - name: dtype
   type: string
@@ -123,8 +125,8 @@ kmd_fields:
 - name: use_additive_bias
   type: int
   default_value: 0
-# 1 for a kernel that adds hipDNN's ALiBi (satellite bundle gfx950_attention_dense_alibi);
-# builder_default keeps it out of this bundle's descriptors.
+# 1 for a kernel that adds hipDNN's ALiBi (the `_alibi` variants below);
+# builder_default: a kernel built before the field states 0, the builder's default.
 - name: use_alibi
   type: int
   default_value: 0
@@ -142,8 +144,8 @@ specialization:
   - block_m
   - block_n
   - use_additive_bias
-  # The ALiBi satellite's field: no kernel here is built with it (builder_default).
-  matcher_only_fields: [use_alibi]
+  - use_alibi
+  matcher_only_fields: []
   vocabulary:
     dtype:
       bf16: BF16
@@ -171,12 +173,14 @@ specialization:
       field: block_n
     use_additive_bias:
       field: use_additive_bias
+    use_alibi:
+      field: use_alibi
 kernel_source_kind: rocke
 workspace_policy: none
 # A copy of the manifest's `reduction` block.
 reduction:
   fields:
-    feature: [dtype, head_size, causal, sliding_window, ragged, batch, seqlen_q, seqlen_kv, use_additive_bias]
+    feature: [dtype, head_size, causal, sliding_window, ragged, batch, seqlen_q, seqlen_kv, use_additive_bias, use_alibi]
     performance:
       - {name: block_m, divides: seqlen_q}
       - {name: block_n, divides: seqlen_kv}
@@ -213,7 +217,8 @@ packs:
   #   D64:  {bf16, fp16} x {causal, non-causal} x 7 tiles = 28
   #   D128: {bf16, fp16} x {causal, non-causal} x 6 tiles = 24
   #   Bias: {bf16, fp16} x {causal, non-causal} x 2 head sizes at the 128/64 tile only = 8
-  #   total 60
+  #   ALiBi: {bf16, fp16} x causal x 7 (D64) or 6 (D128) tiles = 26
+  #   total 86
   # One kernel per head size: num_query_heads / num_kv_heads are runtime kernargs read
   # from the graph, so they are not metadata. The spec still carries them (hkp_pack
   # hydrates Spec(**fields)) at the canonical 8 / 8, set in spec_defaults.
@@ -223,7 +228,7 @@ packs:
   # Every entry is a runtime-shape instance built at the canonical B1/Sq512/Skv512;
   # the catalog is aligned-only (ragged 0 throughout).
   - name: attention_dense.{dtype}_d{head_size}_c{causal}_bm{block_m}_bn{block_n}.gfx950
-    metadata: [dtype, head_size, causal, ragged, sliding_window, batch, seqlen_q, seqlen_kv, block_m, block_n, use_additive_bias]
+    metadata: [dtype, head_size, causal, ragged, sliding_window, batch, seqlen_q, seqlen_kv, block_m, block_n, use_additive_bias, use_alibi]
     vocabulary:
       dtype: {bf16: BF16, fp16: FP16}
     spec_order: [dtype, head_size, num_query_heads, num_kv_heads, causal, batch, seqlen_q, seqlen_kv, sliding_window, ragged, varlen, paged, persistent, block_m, block_n, waves_per_eu, lds_k_group_pad, lds_v_row_pad, lazy_rescale, wide_lds_dma, interleave, persist_decode, nonpersist_decode, num_persistent, block_size, num_kv_blocks, use_sinks, use_additive_bias]
@@ -262,12 +267,12 @@ packs:
       - {block_m: 256, block_n: 128}
       - {block_m: 256, block_n: 256}
     shapes:
-    - {dtype: bf16, causal: true, knobs: d64_tiles}
-    - {dtype: bf16, causal: false, knobs: d64_tiles}
-    - {dtype: fp16, causal: true, knobs: d64_tiles}
-    - {dtype: fp16, causal: false, knobs: d64_tiles}
+    - {dtype: bf16, causal: true, knobs: d64_tiles, resolved: {use_alibi: 0}}
+    - {dtype: bf16, causal: false, knobs: d64_tiles, resolved: {use_alibi: 0}}
+    - {dtype: fp16, causal: true, knobs: d64_tiles, resolved: {use_alibi: 0}}
+    - {dtype: fp16, causal: false, knobs: d64_tiles, resolved: {use_alibi: 0}}
   - name: attention_dense.{dtype}_d{head_size}_c{causal}_bm{block_m}_bn{block_n}.gfx950
-    metadata: [dtype, head_size, causal, ragged, sliding_window, batch, seqlen_q, seqlen_kv, block_m, block_n, use_additive_bias]
+    metadata: [dtype, head_size, causal, ragged, sliding_window, batch, seqlen_q, seqlen_kv, block_m, block_n, use_additive_bias, use_alibi]
     vocabulary:
       dtype: {bf16: BF16, fp16: FP16}
     spec_order: [dtype, head_size, num_query_heads, num_kv_heads, causal, batch, seqlen_q, seqlen_kv, sliding_window, ragged, varlen, paged, persistent, block_m, block_n, waves_per_eu, lds_k_group_pad, lds_v_row_pad, lazy_rescale, wide_lds_dma, interleave, persist_decode, nonpersist_decode, num_persistent, block_size, num_kv_blocks, use_sinks, use_additive_bias]
@@ -305,14 +310,14 @@ packs:
       - {block_m: 256, block_n: 32}
       - {block_m: 256, block_n: 128}
     shapes:
-    - {dtype: bf16, causal: true, knobs: d128_tiles}
-    - {dtype: bf16, causal: false, knobs: d128_tiles}
-    - {dtype: fp16, causal: true, knobs: d128_tiles}
-    - {dtype: fp16, causal: false, knobs: d128_tiles}
+    - {dtype: bf16, causal: true, knobs: d128_tiles, resolved: {use_alibi: 0}}
+    - {dtype: bf16, causal: false, knobs: d128_tiles, resolved: {use_alibi: 0}}
+    - {dtype: fp16, causal: true, knobs: d128_tiles, resolved: {use_alibi: 0}}
+    - {dtype: fp16, causal: false, knobs: d128_tiles, resolved: {use_alibi: 0}}
   # Additive bias: the 128/64 tile of every head size, dtype and mask
   # (enumerate.feature_fields.use_additive_bias in the manifest selects it).
   - name: attention_dense.{dtype}_d{head_size}_c{causal}_bm{block_m}_bn{block_n}_addb.gfx950
-    metadata: [dtype, head_size, causal, ragged, sliding_window, batch, seqlen_q, seqlen_kv, block_m, block_n, use_additive_bias]
+    metadata: [dtype, head_size, causal, ragged, sliding_window, batch, seqlen_q, seqlen_kv, block_m, block_n, use_additive_bias, use_alibi]
     vocabulary:
       dtype: {bf16: BF16, fp16: FP16}
     spec_order: [dtype, head_size, num_query_heads, num_kv_heads, causal, batch, seqlen_q, seqlen_kv, sliding_window, ragged, varlen, paged, persistent, block_m, block_n, waves_per_eu, lds_k_group_pad, lds_v_row_pad, lazy_rescale, wide_lds_dma, interleave, persist_decode, nonpersist_decode, num_persistent, block_size, num_kv_blocks, use_sinks, use_additive_bias]
@@ -347,5 +352,51 @@ packs:
       dtype: [bf16, fp16]
       causal: [true, false]
     shapes:
-    - {head_size: 64, knobs: bias_tile}
-    - {head_size: 128, knobs: bias_tile}
+    - {head_size: 64, knobs: bias_tile, resolved: {use_alibi: 0}}
+    - {head_size: 128, knobs: bias_tile, resolved: {use_alibi: 0}}
+  # ALiBi (SEM-021: top-left causal only): every tile of each head size and dtype
+  # (the manifest's enumerate.also section).
+  - name: attention_{tag}_d{head_size}_c1_bm{block_m}_bn{block_n}_alibi.gfx950
+    metadata: [dtype, head_size, causal, ragged, sliding_window, batch, seqlen_q, seqlen_kv, block_m, block_n, use_additive_bias, use_alibi]
+    spec_order: [dtype, head_size, num_query_heads, num_kv_heads, causal, batch, seqlen_q, seqlen_kv, sliding_window, ragged, varlen, paged, persistent, block_m, block_n, waves_per_eu, lds_k_group_pad, lds_v_row_pad, lazy_rescale, wide_lds_dma, interleave, persist_decode, nonpersist_decode, num_persistent, block_size, num_kv_blocks, use_sinks, use_additive_bias, use_alibi]
+    vocabulary:
+      dtype:
+        bf16: BF16
+        fp16: FP16
+    spec_defaults: {num_query_heads: 8, num_kv_heads: 8, causal: true, batch: 1, seqlen_q: 512, seqlen_kv: 512, sliding_window: 0, ragged: false, varlen: false, paged: false, persistent: false, waves_per_eu: 2, lds_k_group_pad: 8, lds_v_row_pad: 32, lazy_rescale: true, wide_lds_dma: false, interleave: false, persist_decode: auto, nonpersist_decode: qb_minor, num_persistent: 256, block_size: 0, num_kv_blocks: 0, use_sinks: false, use_additive_bias: false, use_alibi: true}
+    knob_sets:
+      knobs0:
+      - {block_m: 256, block_n: 64, tag: dense.bf16, default: true}
+      - {block_m: 128, block_n: 32, tag: dense.bf16}
+      - {block_m: 128, block_n: 64, tag: dense.bf16}
+      - {block_m: 128, block_n: 128, tag: dense.bf16}
+      - {block_m: 256, block_n: 32, tag: dense.bf16}
+      - {block_m: 256, block_n: 128, tag: dense.bf16}
+      - {block_m: 256, block_n: 256, tag: dense.bf16}
+      knobs1:
+      - {block_m: 256, block_n: 64, tag: dense.fp16, default: true}
+      - {block_m: 128, block_n: 32, tag: dense.fp16}
+      - {block_m: 128, block_n: 64, tag: dense.fp16}
+      - {block_m: 128, block_n: 128, tag: dense.fp16}
+      - {block_m: 256, block_n: 32, tag: dense.fp16}
+      - {block_m: 256, block_n: 128, tag: dense.fp16}
+      - {block_m: 256, block_n: 256, tag: dense.fp16}
+      knobs2:
+      - {block_m: 256, block_n: 64, tag: dense.bf16, default: true}
+      - {block_m: 128, block_n: 32, tag: dense.bf16}
+      - {block_m: 128, block_n: 64, tag: dense.bf16}
+      - {block_m: 128, block_n: 128, tag: dense.bf16}
+      - {block_m: 256, block_n: 32, tag: dense.bf16}
+      - {block_m: 256, block_n: 128, tag: dense.bf16}
+      knobs3:
+      - {block_m: 256, block_n: 64, tag: dense.fp16, default: true}
+      - {block_m: 128, block_n: 32, tag: dense.fp16}
+      - {block_m: 128, block_n: 64, tag: dense.fp16}
+      - {block_m: 128, block_n: 128, tag: dense.fp16}
+      - {block_m: 256, block_n: 32, tag: dense.fp16}
+      - {block_m: 256, block_n: 128, tag: dense.fp16}
+    shapes:
+    - {dtype: bf16, head_size: 64, knobs: knobs0, resolved: {use_additive_bias: 0}}
+    - {dtype: fp16, head_size: 64, knobs: knobs1, resolved: {use_additive_bias: 0}}
+    - {dtype: bf16, head_size: 128, knobs: knobs2, resolved: {use_additive_bias: 0}}
+    - {dtype: fp16, head_size: 128, knobs: knobs3, resolved: {use_additive_bias: 0}}

@@ -32,8 +32,10 @@ engine:
       gfx950:
       - a1e85dc0-4c37-495a-b8d3-5b49a1b5f8f8
       - 83088640-725f-4fd2-8e3b-1259b7ebb898
+  # Recorded over the catalog with its ALiBi kernels, which the models were not trained on;
+  # kernel matching leaves them only for ALiBi graphs, so plain graphs rank as before.
   trained_catalog_sha256:
-    gfx950: 520640f58adf672d3d0c56cb986c07b034b8490f8af09d26668aa74152ffc675
+    gfx950: 16709a38023a283ff1b18b19ccf1678bb97b2189e16eda73951dc69028d38e64
 kmd_fields:
 - name: dtype
   type: string
@@ -75,8 +77,8 @@ kmd_fields:
 - name: use_additive_bias
   type: int
   default_value: 0
-# 1 for a kernel that adds hipDNN's ALiBi (satellite bundle gfx950_attention_dense_alibi);
-# builder_default keeps it out of this bundle's descriptors.
+# 1 for a kernel that adds hipDNN's ALiBi (the `_alibi` section of enumerate.also);
+# builder_default: a kernel built before the field states 0, the builder's default.
 - name: use_alibi
   type: int
   default_value: 0
@@ -94,8 +96,8 @@ specialization:
   - block_m
   - block_n
   - use_additive_bias
-  # The ALiBi satellite's field: no kernel here is built with it (builder_default).
-  matcher_only_fields: [use_alibi]
+  - use_alibi
+  matcher_only_fields: []
   vocabulary:
     dtype:
       bf16: BF16
@@ -123,6 +125,8 @@ specialization:
       field: block_n
     use_additive_bias:
       field: use_additive_bias
+    use_alibi:
+      field: use_alibi
 kernel_source_kind: rocke
 workspace_policy: none
 
@@ -160,6 +164,9 @@ enumerate:
       values: [TOP_LEFT_CAUSAL, NO_MASK]
     - fields: [use_attn_bias]
       values: [false, true]
+    # Every section crosses the same fields; the ALiBi section below turns it on.
+    - fields: [use_alibi]
+      values: [false]
   # Bias kernels ship at one tile, 128/64: one per head size, dtype and mask (8), which keeps
   # the catalog small. 128/64 rather than the default 256/64 because kernel_match needs
   # Sq % block_m == 0, and every Sq a 256 tile serves a 128 tile serves too, plus the odd
@@ -194,18 +201,41 @@ enumerate:
   # (g1) and diffs the enumeration against the shipped catalog on the shipped fields
   # (g3, a subset check under `space: full`).
   spec_fields: [dtype, head_size, num_query_heads, num_kv_heads, causal, batch, seqlen_q, seqlen_kv, sliding_window, ragged, varlen, paged, persistent, block_m, block_n, waves_per_eu, lds_k_group_pad, lds_v_row_pad, lds_k_row_pad, lazy_rescale, wide_lds_dma, interleave, persist_decode, nonpersist_decode, num_persistent, block_size, num_kv_blocks, use_sinks, use_additive_bias]
-  # Frozen build cost: 52 bias-off kernels plus 8 bias kernels. The enumerator does not
+  # Frozen build cost: 52 bias-off kernels plus 8 bias kernels (the primary section). The enumerator does not
   # enforce this under `space: full`, so what holds the number is
   # test_the_gfx950_dense_enumeration_is_its_frozen_build_cost in
   # tests/test_registry_full_space.py, which fails if the enumeration moves off it.
   # Changing the catalog means changing both, deliberately.
   max_kernels: 60
+  # hipDNN's ALiBi kernels (SEM-021: top-left causal only), named apart by `_alibi`. The
+  # tile is the only knob this section varies; it holds the primary's knobs, so the
+  # ALiBi kernels keep the plain ones' tuning.
+  also:
+    - pin: {algorithm: attention_dense_grid, spec_id: gfx950_dense_qbminor}
+      fixed: {arch: gfx950, batch: 1, seqlen_q: 512, seqlen_k: 512}
+      cells:
+        - fields: [hdim_q, hdim_v, nhead_q, nhead_k]
+          values:
+            - [64, 64, 8, 8]
+            - [128, 128, 8, 8]
+        - fields: [dtype]
+          values: [bf16, fp16]
+        - fields: [mask_type, use_attn_bias, use_alibi]
+          values:
+            - [TOP_LEFT_CAUSAL, false, true]
+      space: full
+      kernel_name_template: attention_dense.{dtype}_d{head_size}_c{causal}_bm{block_m}_bn{block_n}_alibi.gfx950
+      # The primary's list plus use_alibi. use_additive_bias stays (off here) because
+      # every section names the enumerate.feature_fields.
+      spec_fields: [dtype, head_size, num_query_heads, num_kv_heads, causal, batch, seqlen_q, seqlen_kv, sliding_window, ragged, varlen, paged, persistent, block_m, block_n, waves_per_eu, lds_k_group_pad, lds_v_row_pad, lds_k_row_pad, lazy_rescale, wide_lds_dma, interleave, persist_decode, nonpersist_decode, num_persistent, block_size, num_kv_blocks, use_sinks, use_additive_bias, use_alibi]
+      # Frozen build cost, held by test_registry_full_space.py like the primary's.
+      max_kernels: 26
 
 # How the variant space is reduced; copied verbatim into the generated config.
 # Feature fields define a cell; performance knobs are the tuning arms, in priority order.
 reduction:
   fields:
-    feature: [dtype, head_size, causal, sliding_window, ragged, batch, seqlen_q, seqlen_kv, use_additive_bias]
+    feature: [dtype, head_size, causal, sliding_window, ragged, batch, seqlen_q, seqlen_kv, use_additive_bias, use_alibi]
     performance:
       - {name: block_m, divides: seqlen_q}
       - {name: block_n, divides: seqlen_kv}
@@ -248,6 +278,9 @@ ground_truth:
     mask_type:
       TOP_LEFT_CAUSAL: {/nodes/sdpa_node/attributes/causal_mask: true}
       NO_MASK: {/nodes/sdpa_node/attributes/causal_mask: false}
+    use_alibi:
+      false: {}
+      true: {/nodes/sdpa_node/attributes/alibi_mask: true}
 
 # Launch-surface audit (`tools/launch_surface.py --check <this file>`).
 launch_surface:

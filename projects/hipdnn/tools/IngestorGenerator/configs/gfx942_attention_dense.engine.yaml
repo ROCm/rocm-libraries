@@ -21,8 +21,7 @@
 # (alibi_mask, SdpaSemanticsRegister SEM-021) with slopes it computes from the query head
 # count, so its launch passes one null alibi_slopes_ptr. hipDNN defines ALiBi only on the
 # top-left causal band (any left window, no right bound), so only the causal cells carry
-# ALiBi kernels, at the 128/64 and 256/64 tiles, in the satellite bundle gfx942_attention_dense_alibi
-# (configs/gfx942_attention_dense_alibi.engine.yaml).
+# ALiBi kernels, at the 128/64 and 256/64 tiles (the enumerate.also sections).
 #
 # emit_lse is a compile-time variant: an emit_lse kernel also writes the softmax
 # log-sum-exp (the graph's stats output) through one trailing lse_ptr argument. It is a
@@ -79,8 +78,10 @@ engine:
   heuristics:
     sort_kernel_catalog:
       gfx942: [948543e3-03a7-4ff1-b8bc-50424275b002]
+  # Recorded over the catalog with its ALiBi kernels, which the models were not trained on;
+  # kernel matching leaves them only for ALiBi graphs, so plain graphs rank as before.
   trained_catalog_sha256:
-    gfx942: 60c6e2fac82bc93cc3979d2d5de44a48ffca3d6febf604fbc1f46cf81cde3ea9
+    gfx942: 2c226500b79e6e80346ec7e7223ec064e228db88cb539b1184d364c2076169ec
 kmd_fields:
 - name: dtype
   type: string
@@ -191,8 +192,8 @@ kmd_fields:
   default_value: 0
 # 1: the kernel adds ALiBi with hipDNN's slopes, computed in the kernel from the query head
 # count (SdpaSemanticsRegister SEM-021), and serves only alibi_mask graphs; 0: neither. A
-# record omitting it completes to the plain kernel. Only the satellite bundle
-# gfx942_attention_dense_alibi builds it; builder_default keeps it out of this bundle's descriptors.
+# record omitting it completes to the plain kernel (builder_default), which is how the
+# plain kernels state it.
 - name: use_alibi
   type: int
   default_value: 0
@@ -228,8 +229,8 @@ specialization:
   - use_cfvst
   - use_exp2_fast
   - use_additive_bias
-  # The ALiBi satellite's field: no kernel here is built with it (builder_default).
-  matcher_only_fields: [use_alibi]
+  - use_alibi
+  matcher_only_fields: []
   vocabulary:
     dtype:
       bf16: BF16
@@ -293,6 +294,8 @@ specialization:
       method: resolved_use_exp2_fast
     use_additive_bias:
       field: use_additive_bias
+    use_alibi:
+      field: use_alibi
 kernel_source_kind: rocke
 workspace_policy: none
 
@@ -343,16 +346,17 @@ enumerate:
     # two window-free masks carry it, so a bias cell is D64/D128 x dtype x
     # {causal, none} x LSE on/off (16). A bias graph with a window, or with no
     # matching bias kernel, misses like any other graph the catalog does not cover.
-    - fields: [mask_type, sliding_window, use_attn_bias]
+    # use_alibi: every section crosses the same fields; the also sections turn it on.
+    - fields: [mask_type, sliding_window, use_attn_bias, use_alibi]
       values:
-        - [TOP_LEFT_CAUSAL, 0, false]
-        - [NO_MASK, 0, false]
-        - [TOP_LEFT_CAUSAL, 128, false]
-        - [TOP_LEFT_CAUSAL, 512, false]
-        - [TOP_LEFT_CAUSAL, 1024, false]
-        - [TOP_LEFT_CAUSAL, 2048, false]
-        - [TOP_LEFT_CAUSAL, 0, true]
-        - [NO_MASK, 0, true]
+        - [TOP_LEFT_CAUSAL, 0, false, false]
+        - [NO_MASK, 0, false, false]
+        - [TOP_LEFT_CAUSAL, 128, false, false]
+        - [TOP_LEFT_CAUSAL, 512, false, false]
+        - [TOP_LEFT_CAUSAL, 1024, false, false]
+        - [TOP_LEFT_CAUSAL, 2048, false, false]
+        - [TOP_LEFT_CAUSAL, 0, true, false]
+        - [NO_MASK, 0, true, false]
     # Innermost: each kernel's LSE twin follows it. The twin differs only in the trailing
     # lse_ptr store, so it shares the cell's knob space.
     - fields: [emit_lse]
@@ -375,7 +379,7 @@ enumerate:
   space: full
   # Fields of the registry spec every generated kernel carries: the whole
   # Gfx942AttentionDenseSpec, so hkp_pack hydrates nothing from a changed default,
-  # except use_alibi (off in this catalog; the ALiBi satellite carries it) and
+  # except use_alibi (off in this section; the also sections carry it) and
   # alibi_mode (its default "auto" lets the spec pick the ALiBi mode).
   # use_bias_x4 is carried as null like the other policy fields (the kernel's policy
   # resolves it); an explicit value would rename the symbol (`_bx41`), and the
@@ -384,12 +388,197 @@ enumerate:
   # Frozen build cost of a `space: slice` enumeration (unused under `space: full`, whose
   # bound is reduction.aot_budget_per_arch).
   max_kernels: 1600
+  # hipDNN's ALiBi kernels (SEM-021: top-left causal only, any left window), named apart
+  # by `_alibi`: the grids of the causal kernels above at the 128/64 and 256/64 tiles,
+  # emit_lse twins throughout. Each section is its grid's default spec but the tile and
+  # the resolved use_cfvst/use_exp2_fast (spec_overrides): a `space: slice` section does
+  # not resolve unset knobs into metadata, so it pins them, and its name template spells
+  # out the tokens the primary's `space: full` projects into its names.
+  also:
+    - pin: {algorithm: attention_dense, spec_id: gfx942_dense_qbminor}
+      fixed: {arch: gfx942, batch: 1, nhead_k: 8, nhead_q: 8, seqlen_k: 512, seqlen_q: 512}
+      cells:
+        - fields: [hdim_q, hdim_v]
+          values: [[64, 64]]
+        - fields: [dtype]
+          values: [bf16, fp16]
+        - fields: [mask_type, sliding_window, use_attn_bias, use_alibi]
+          values: [[TOP_LEFT_CAUSAL, 0, false, true], [TOP_LEFT_CAUSAL, 128, false, true], [TOP_LEFT_CAUSAL, 512, false, true], [TOP_LEFT_CAUSAL, 1024, false, true], [TOP_LEFT_CAUSAL, 2048, false, true]]
+        - fields: [emit_lse]
+          values: [false, true]
+      spec_overrides: {block_m: 128, block_n: 64, use_cfvst: false, use_exp2_fast: true}
+      space: slice
+      kernel_name_template: "attention_dense.{dtype}_d{head_size}_c{causal}_swa{sliding_window}_lse{emit_lse}_bm{block_m}_bn{block_n}_lds_row_pad{lds_row_pad}_pv_priority{pv_priority}_persistent{persistent}_persist_decode{persist_decode}_nonpersist_decode{nonpersist_decode}_lds_num_buffers{lds_num_buffers}_v_reg_prefetch{v_reg_prefetch}_causal_diag_split{causal_diag_split}_o_store_width{o_store_width}_pv_loop_order{pv_loop_order}_use_cfvstu{use_cfvst}_use_exp2_fastu{use_exp2_fast}_lds_k_group_pad{lds_k_group_pad}_alibi.gfx942"
+      # The full spec but use_bias_x4 (null in the primary); use_additive_bias (off here)
+      # because every section names the enumerate.feature_fields.
+      spec_fields: &alibi_spec_fields [dtype, head_size, num_query_heads, num_kv_heads, causal, batch, seqlen_q, seqlen_kv, sliding_window, ragged, varlen, paged, persistent, block_m, block_n, waves_per_eu, lds_k_group_pad, lazy_rescale, interleave, persist_decode, num_persistent, block_size, num_kv_blocks, use_sinks, causal_bottom_right, lds_row_pad, v_row_pad, use_cfvst, use_v_swizzle, use_exp2_fast, iglp, lds_num_buffers, iglp_mode, pv_loop_order, o_store_width, pv_priority, pv_sched_fence_mask, causal_diag_split, emit_lse, nonpersist_decode, kv_segments, window_wave_skip, v_reg_prefetch, chiplet_num_xcds, use_additive_bias, use_alibi]
+      max_kernels: 20
+    - pin: {algorithm: attention_dense, spec_id: gfx942_dense_qbminor}
+      fixed: {arch: gfx942, batch: 1, nhead_k: 8, nhead_q: 8, seqlen_k: 512, seqlen_q: 512}
+      cells:
+        - fields: [hdim_q, hdim_v]
+          values: [[128, 128]]
+        - fields: [dtype]
+          values: [bf16]
+        - fields: [mask_type, sliding_window, use_attn_bias, use_alibi]
+          values: [[TOP_LEFT_CAUSAL, 0, false, true], [TOP_LEFT_CAUSAL, 128, false, true], [TOP_LEFT_CAUSAL, 512, false, true], [TOP_LEFT_CAUSAL, 1024, false, true], [TOP_LEFT_CAUSAL, 2048, false, true]]
+        - fields: [emit_lse]
+          values: [false, true]
+      spec_overrides: {block_m: 128, block_n: 64, use_cfvst: true, use_exp2_fast: false}
+      space: slice
+      kernel_name_template: "attention_dense.{dtype}_d{head_size}_c{causal}_swa{sliding_window}_lse{emit_lse}_bm{block_m}_bn{block_n}_lds_row_pad{lds_row_pad}_pv_priority{pv_priority}_persistent{persistent}_persist_decode{persist_decode}_nonpersist_decode{nonpersist_decode}_lds_num_buffers{lds_num_buffers}_v_reg_prefetch{v_reg_prefetch}_causal_diag_split{causal_diag_split}_o_store_width{o_store_width}_pv_loop_order{pv_loop_order}_use_cfvstu{use_cfvst}_use_exp2_fastu{use_exp2_fast}_lds_k_group_pad{lds_k_group_pad}_alibi.gfx942"
+      spec_fields: *alibi_spec_fields
+      max_kernels: 10
+    - pin: {algorithm: attention_dense, spec_id: gfx942_dense_qbminor}
+      fixed: {arch: gfx942, batch: 1, nhead_k: 8, nhead_q: 8, seqlen_k: 512, seqlen_q: 512}
+      cells:
+        - fields: [hdim_q, hdim_v]
+          values: [[128, 128]]
+        - fields: [dtype]
+          values: [fp16]
+        - fields: [mask_type, sliding_window, use_attn_bias, use_alibi]
+          values: [[TOP_LEFT_CAUSAL, 0, false, true], [TOP_LEFT_CAUSAL, 128, false, true], [TOP_LEFT_CAUSAL, 512, false, true], [TOP_LEFT_CAUSAL, 1024, false, true], [TOP_LEFT_CAUSAL, 2048, false, true]]
+        - fields: [emit_lse]
+          values: [false, true]
+      spec_overrides: {block_m: 128, block_n: 64, use_cfvst: true, use_exp2_fast: true}
+      space: slice
+      kernel_name_template: "attention_dense.{dtype}_d{head_size}_c{causal}_swa{sliding_window}_lse{emit_lse}_bm{block_m}_bn{block_n}_lds_row_pad{lds_row_pad}_pv_priority{pv_priority}_persistent{persistent}_persist_decode{persist_decode}_nonpersist_decode{nonpersist_decode}_lds_num_buffers{lds_num_buffers}_v_reg_prefetch{v_reg_prefetch}_causal_diag_split{causal_diag_split}_o_store_width{o_store_width}_pv_loop_order{pv_loop_order}_use_cfvstu{use_cfvst}_use_exp2_fastu{use_exp2_fast}_lds_k_group_pad{lds_k_group_pad}_alibi.gfx942"
+      spec_fields: *alibi_spec_fields
+      max_kernels: 10
+    - pin: {algorithm: attention_dense, spec_id: gfx942_dense_persist_aot}
+      fixed: {arch: gfx942, batch: 1, nhead_k: 8, nhead_q: 8, seqlen_k: 512, seqlen_q: 512}
+      cells:
+        - fields: [hdim_q, hdim_v]
+          values: [[128, 128]]
+        - fields: [dtype]
+          values: [bf16, fp16]
+        - fields: [mask_type, sliding_window, use_attn_bias, use_alibi]
+          values: [[TOP_LEFT_CAUSAL, 0, false, true]]
+        - fields: [emit_lse]
+          values: [false, true]
+      spec_overrides: {block_m: 128, block_n: 64, use_cfvst: true, use_exp2_fast: true}
+      space: slice
+      kernel_name_template: "attention_dense.{dtype}_d{head_size}_c{causal}_swa{sliding_window}_lse{emit_lse}_bm{block_m}_bn{block_n}_lds_row_pad{lds_row_pad}_pv_priority{pv_priority}_persistent{persistent}_persist_decode{persist_decode}_nonpersist_decode{nonpersist_decode}_lds_num_buffers{lds_num_buffers}_v_reg_prefetch{v_reg_prefetch}_causal_diag_split{causal_diag_split}_o_store_width{o_store_width}_pv_loop_order{pv_loop_order}_use_cfvstu{use_cfvst}_use_exp2_fastu{use_exp2_fast}_lds_k_group_pad{lds_k_group_pad}_alibi.gfx942"
+      spec_fields: *alibi_spec_fields
+      max_kernels: 4
+    - pin: {algorithm: attention_dense, spec_id: gfx942_dense_qbminor}
+      fixed: {arch: gfx942, batch: 1, nhead_k: 8, nhead_q: 8, seqlen_k: 512, seqlen_q: 512}
+      cells:
+        - fields: [hdim_q, hdim_v]
+          values: [[64, 64]]
+        - fields: [dtype]
+          values: [bf16, fp16]
+        - fields: [mask_type, sliding_window, use_attn_bias, use_alibi]
+          values: [[TOP_LEFT_CAUSAL, 128, false, true], [TOP_LEFT_CAUSAL, 512, false, true], [TOP_LEFT_CAUSAL, 1024, false, true], [TOP_LEFT_CAUSAL, 2048, false, true]]
+        - fields: [emit_lse]
+          values: [false, true]
+      spec_overrides: {block_m: 256, block_n: 64, use_cfvst: false, use_exp2_fast: true}
+      space: slice
+      kernel_name_template: "attention_dense.{dtype}_d{head_size}_c{causal}_swa{sliding_window}_lse{emit_lse}_bm{block_m}_bn{block_n}_lds_row_pad{lds_row_pad}_pv_priority{pv_priority}_persistent{persistent}_persist_decode{persist_decode}_nonpersist_decode{nonpersist_decode}_lds_num_buffers{lds_num_buffers}_v_reg_prefetch{v_reg_prefetch}_causal_diag_split{causal_diag_split}_o_store_width{o_store_width}_pv_loop_order{pv_loop_order}_use_cfvstu{use_cfvst}_use_exp2_fastu{use_exp2_fast}_lds_k_group_pad{lds_k_group_pad}_alibi.gfx942"
+      spec_fields: *alibi_spec_fields
+      max_kernels: 16
+    - pin: {algorithm: attention_dense, spec_id: gfx942_dense_btminor_aot}
+      fixed: {arch: gfx942, batch: 1, nhead_k: 8, nhead_q: 8, seqlen_k: 512, seqlen_q: 512}
+      cells:
+        - fields: [hdim_q, hdim_v]
+          values: [[64, 64]]
+        - fields: [dtype]
+          values: [bf16, fp16]
+        - fields: [mask_type, sliding_window, use_attn_bias, use_alibi]
+          values: [[TOP_LEFT_CAUSAL, 0, false, true]]
+        - fields: [emit_lse]
+          values: [false, true]
+      spec_overrides: {block_m: 256, block_n: 64, use_cfvst: false, use_exp2_fast: true}
+      space: slice
+      kernel_name_template: "attention_dense.{dtype}_d{head_size}_c{causal}_swa{sliding_window}_lse{emit_lse}_bm{block_m}_bn{block_n}_lds_row_pad{lds_row_pad}_pv_priority{pv_priority}_persistent{persistent}_persist_decode{persist_decode}_nonpersist_decode{nonpersist_decode}_lds_num_buffers{lds_num_buffers}_v_reg_prefetch{v_reg_prefetch}_causal_diag_split{causal_diag_split}_o_store_width{o_store_width}_pv_loop_order{pv_loop_order}_use_cfvstu{use_cfvst}_use_exp2_fastu{use_exp2_fast}_lds_k_group_pad{lds_k_group_pad}_alibi.gfx942"
+      spec_fields: *alibi_spec_fields
+      max_kernels: 4
+    - pin: {algorithm: attention_dense, spec_id: gfx942_dense_qbminor}
+      fixed: {arch: gfx942, batch: 1, nhead_k: 8, nhead_q: 8, seqlen_k: 512, seqlen_q: 512}
+      cells:
+        - fields: [hdim_q, hdim_v]
+          values: [[128, 128]]
+        - fields: [dtype]
+          values: [bf16]
+        - fields: [mask_type, sliding_window, use_attn_bias, use_alibi]
+          values: [[TOP_LEFT_CAUSAL, 128, false, true], [TOP_LEFT_CAUSAL, 512, false, true], [TOP_LEFT_CAUSAL, 1024, false, true], [TOP_LEFT_CAUSAL, 2048, false, true]]
+        - fields: [emit_lse]
+          values: [false, true]
+      spec_overrides: {block_m: 256, block_n: 64, use_cfvst: true, use_exp2_fast: false}
+      space: slice
+      kernel_name_template: "attention_dense.{dtype}_d{head_size}_c{causal}_swa{sliding_window}_lse{emit_lse}_bm{block_m}_bn{block_n}_lds_row_pad{lds_row_pad}_pv_priority{pv_priority}_persistent{persistent}_persist_decode{persist_decode}_nonpersist_decode{nonpersist_decode}_lds_num_buffers{lds_num_buffers}_v_reg_prefetch{v_reg_prefetch}_causal_diag_split{causal_diag_split}_o_store_width{o_store_width}_pv_loop_order{pv_loop_order}_use_cfvstu{use_cfvst}_use_exp2_fastu{use_exp2_fast}_lds_k_group_pad{lds_k_group_pad}_alibi.gfx942"
+      spec_fields: *alibi_spec_fields
+      max_kernels: 8
+    - pin: {algorithm: attention_dense, spec_id: gfx942_dense_btminor_aot}
+      fixed: {arch: gfx942, batch: 1, nhead_k: 8, nhead_q: 8, seqlen_k: 512, seqlen_q: 512}
+      cells:
+        - fields: [hdim_q, hdim_v]
+          values: [[128, 128]]
+        - fields: [dtype]
+          values: [bf16]
+        - fields: [mask_type, sliding_window, use_attn_bias, use_alibi]
+          values: [[TOP_LEFT_CAUSAL, 0, false, true]]
+        - fields: [emit_lse]
+          values: [false, true]
+      spec_overrides: {block_m: 256, block_n: 64, use_cfvst: true, use_exp2_fast: false}
+      space: slice
+      kernel_name_template: "attention_dense.{dtype}_d{head_size}_c{causal}_swa{sliding_window}_lse{emit_lse}_bm{block_m}_bn{block_n}_lds_row_pad{lds_row_pad}_pv_priority{pv_priority}_persistent{persistent}_persist_decode{persist_decode}_nonpersist_decode{nonpersist_decode}_lds_num_buffers{lds_num_buffers}_v_reg_prefetch{v_reg_prefetch}_causal_diag_split{causal_diag_split}_o_store_width{o_store_width}_pv_loop_order{pv_loop_order}_use_cfvstu{use_cfvst}_use_exp2_fastu{use_exp2_fast}_lds_k_group_pad{lds_k_group_pad}_alibi.gfx942"
+      spec_fields: *alibi_spec_fields
+      max_kernels: 2
+    - pin: {algorithm: attention_dense, spec_id: gfx942_dense_qbminor}
+      fixed: {arch: gfx942, batch: 1, nhead_k: 8, nhead_q: 8, seqlen_k: 512, seqlen_q: 512}
+      cells:
+        - fields: [hdim_q, hdim_v]
+          values: [[128, 128]]
+        - fields: [dtype]
+          values: [fp16]
+        - fields: [mask_type, sliding_window, use_attn_bias, use_alibi]
+          values: [[TOP_LEFT_CAUSAL, 128, false, true], [TOP_LEFT_CAUSAL, 512, false, true], [TOP_LEFT_CAUSAL, 1024, false, true], [TOP_LEFT_CAUSAL, 2048, false, true]]
+        - fields: [emit_lse]
+          values: [false, true]
+      spec_overrides: {block_m: 256, block_n: 64, use_cfvst: true, use_exp2_fast: true}
+      space: slice
+      kernel_name_template: "attention_dense.{dtype}_d{head_size}_c{causal}_swa{sliding_window}_lse{emit_lse}_bm{block_m}_bn{block_n}_lds_row_pad{lds_row_pad}_pv_priority{pv_priority}_persistent{persistent}_persist_decode{persist_decode}_nonpersist_decode{nonpersist_decode}_lds_num_buffers{lds_num_buffers}_v_reg_prefetch{v_reg_prefetch}_causal_diag_split{causal_diag_split}_o_store_width{o_store_width}_pv_loop_order{pv_loop_order}_use_cfvstu{use_cfvst}_use_exp2_fastu{use_exp2_fast}_lds_k_group_pad{lds_k_group_pad}_alibi.gfx942"
+      spec_fields: *alibi_spec_fields
+      max_kernels: 8
+    - pin: {algorithm: attention_dense, spec_id: gfx942_dense_btminor_aot}
+      fixed: {arch: gfx942, batch: 1, nhead_k: 8, nhead_q: 8, seqlen_k: 512, seqlen_q: 512}
+      cells:
+        - fields: [hdim_q, hdim_v]
+          values: [[128, 128]]
+        - fields: [dtype]
+          values: [fp16]
+        - fields: [mask_type, sliding_window, use_attn_bias, use_alibi]
+          values: [[TOP_LEFT_CAUSAL, 0, false, true]]
+        - fields: [emit_lse]
+          values: [false, true]
+      spec_overrides: {block_m: 256, block_n: 64, use_cfvst: true, use_exp2_fast: true}
+      space: slice
+      kernel_name_template: "attention_dense.{dtype}_d{head_size}_c{causal}_swa{sliding_window}_lse{emit_lse}_bm{block_m}_bn{block_n}_lds_row_pad{lds_row_pad}_pv_priority{pv_priority}_persistent{persistent}_persist_decode{persist_decode}_nonpersist_decode{nonpersist_decode}_lds_num_buffers{lds_num_buffers}_v_reg_prefetch{v_reg_prefetch}_causal_diag_split{causal_diag_split}_o_store_width{o_store_width}_pv_loop_order{pv_loop_order}_use_cfvstu{use_cfvst}_use_exp2_fastu{use_exp2_fast}_lds_k_group_pad{lds_k_group_pad}_alibi.gfx942"
+      spec_fields: *alibi_spec_fields
+      max_kernels: 2
+    - pin: {algorithm: attention_dense, spec_id: gfx942_dense_persist_aot}
+      fixed: {arch: gfx942, batch: 1, nhead_k: 8, nhead_q: 8, seqlen_k: 512, seqlen_q: 512}
+      cells:
+        - fields: [hdim_q, hdim_v]
+          values: [[128, 128]]
+        - fields: [dtype]
+          values: [bf16, fp16]
+        - fields: [mask_type, sliding_window, use_attn_bias, use_alibi]
+          values: [[TOP_LEFT_CAUSAL, 0, false, true]]
+        - fields: [emit_lse]
+          values: [false, true]
+      spec_overrides: {block_m: 256, block_n: 64, use_cfvst: true, use_exp2_fast: true}
+      space: slice
+      kernel_name_template: "attention_dense.{dtype}_d{head_size}_c{causal}_swa{sliding_window}_lse{emit_lse}_bm{block_m}_bn{block_n}_lds_row_pad{lds_row_pad}_pv_priority{pv_priority}_persistent{persistent}_persist_decode{persist_decode}_nonpersist_decode{nonpersist_decode}_lds_num_buffers{lds_num_buffers}_v_reg_prefetch{v_reg_prefetch}_causal_diag_split{causal_diag_split}_o_store_width{o_store_width}_pv_loop_order{pv_loop_order}_use_cfvstu{use_cfvst}_use_exp2_fastu{use_exp2_fast}_lds_k_group_pad{lds_k_group_pad}_alibi.gfx942"
+      spec_fields: *alibi_spec_fields
+      max_kernels: 4
 
 # How the variant space is reduced; copied verbatim into the generated config.
 # Feature fields define a cell; performance knobs are the tuning arms, in priority order.
 reduction:
   fields:
-    feature: [dtype, head_size, num_query_heads, num_kv_heads, causal, sliding_window, emit_lse, use_additive_bias, ragged, batch, seqlen_q, seqlen_kv]
+    feature: [dtype, head_size, num_query_heads, num_kv_heads, causal, sliding_window, emit_lse, use_additive_bias, ragged, batch, seqlen_q, seqlen_kv, use_alibi]
     performance:
       - {name: block_m, divides: seqlen_q}
       - {name: block_n, divides: seqlen_kv}
@@ -413,8 +602,9 @@ reduction:
     # pv_sched_fence_mask).
     ignored: [waves_per_eu, num_persistent, interleave, iglp, iglp_mode, pv_sched_fence_mask, v_row_pad, use_v_swizzle, kv_segments, window_wave_skip, chiplet_num_xcds]
   # Bounds the enumerated (swept) catalog; the shipped catalog is a reduced subset.
-  # 1500 bias-off kernels plus the bias cells' tile sweep (88 at the current dispatch).
-  aot_budget_per_arch: 1600
+  # 1500 bias-off kernels plus the bias cells' tile sweep (88 at the current dispatch)
+  # plus the 88 ALiBi kernels of the also sections.
+  aot_budget_per_arch: 1700
 
 # How owner benchmark rows become hipDNN graphs (tools/ground_truth.py graphs).
 ground_truth:

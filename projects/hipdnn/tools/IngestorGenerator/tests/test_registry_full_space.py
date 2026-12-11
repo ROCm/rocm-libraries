@@ -20,7 +20,6 @@ sys.path.insert(0, str(_ROOT / "tools"))
 import registry_enumerator as re_  # noqa: E402
 
 _MANIFEST = _ROOT / "configs" / "gfx950_attention_dense.engine.yaml"
-_ALIBI_MANIFEST = _ROOT / "configs" / "gfx950_attention_dense_alibi.engine.yaml"
 _ROCKE_LIBRARY = (
     re_._REPO / "dnn-providers" / "hip-kernel-provider" / "rocke" / "library"
 )
@@ -55,6 +54,9 @@ def manifest() -> dict:
     # bias-cell test's slice copy would be refused outright, since hold_fields is only
     # legal on a `space: full` section.
     manifest["enumerate"].pop("hold_fields", None)
+    # The ALiBi section crosses the shipped cells, which the narrowed ones below no
+    # longer are; these tests are about the primary section's projection.
+    manifest["enumerate"].pop("also", None)
     manifest["enumerate"]["cells"] = [
         {
             "fields": ["hdim_q", "hdim_v", "nhead_q", "nhead_k"],
@@ -187,30 +189,20 @@ def test_a_full_space_bias_cell_is_narrowed_as_the_slice_narrows_it(manifest, en
     assert {n: spec[n] for n in wanted} == wanted
 
 
-@pytest.mark.parametrize(
-    "manifest_path", [_MANIFEST, _ALIBI_MANIFEST], ids=lambda p: p.name.split(".")[0]
-)
-def test_the_gfx950_dense_enumeration_is_its_frozen_build_cost(manifest_path):
+def test_the_gfx950_dense_enumeration_is_its_frozen_build_cost():
     """``max_kernels`` is the declared build cost, and under ``space: full`` the enumerator
     does not enforce it. Nothing else does either along the tile axes: g2 never reads the
     enumeration and g3 is a subset check, so a new block_m or block_n in rocKE's geometry
     would grow this catalog silently. This pin is what refuses that. It reads the shipped
-    manifests (the engine and its ALiBi satellite) rather than the narrowed fixture above,
-    so it counts what actually ships."""
-    manifest = re_.load_manifest(str(manifest_path))
+    manifest rather than the narrowed fixture above, so it counts what actually ships:
+    the primary section and the ALiBi also section, each at its own max_kernels."""
+    manifest = re_.load_manifest(str(_MANIFEST))
     if not _ROCKE_LIBRARY.is_dir():
         pytest.skip(f"rocKE library not in this checkout: {_ROCKE_LIBRARY}")
     re_.bind_provider(manifest.get("provider_root"))
     rows = re_.enumerate_space(manifest).rows
-    assert len(rows) == manifest["enumerate"]["max_kernels"], len(rows)
-
-
-def test_the_alibi_satellite_holds_the_fields_its_home_holds():
-    """The ALiBi satellite builds the same kernels with ALiBi on, so it keeps the home
-    engine's tuning: a knob held or freed in one manifest only must change in both."""
-    home = re_.load_manifest(str(_MANIFEST))["enumerate"]["hold_fields"]
-    satellite = re_.load_manifest(str(_ALIBI_MANIFEST))["enumerate"]["hold_fields"]
-    assert set(satellite) == set(home)
+    sections = [manifest["enumerate"], *manifest["enumerate"].get("also", [])]
+    assert len(rows) == sum(s["max_kernels"] for s in sections), len(rows)
 
 
 def test_a_budget_overrun_warns_and_exits_0(manifest, tmp_path, capsys):

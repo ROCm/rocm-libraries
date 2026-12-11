@@ -244,7 +244,11 @@ def ground_truth_block(manifest: dict, manifest_path) -> tuple:
         not isinstance(v, dict) for v in value_map.values()
     ):
         raise GroundTruthError("ground_truth.value_map must map field -> {value: x}")
-    check_value_map_cells(cell_groups(manifest["enumerate"].get("cells")), value_map)
+    # Every section's cells, as the enumerator checks them: a field an `also` section
+    # turns on (use_alibi) maps a value the primary never declares.
+    sections = [manifest["enumerate"], *(manifest["enumerate"].get("also") or [])]
+    groups = [g for section in sections for g in cell_groups(section.get("cells"))]
+    check_value_map_cells(groups, value_map)
     return template, value_map
 
 
