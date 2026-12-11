@@ -761,6 +761,22 @@ TEST(TestKernelIngestorEngine, NoEngineRevisionsWhenTheSelectorCannotBeDigested)
     EXPECT_FALSE(engineRevisions(set).has_value());
 }
 
+TEST(TestKernelIngestorEngine, EngineRevisionsTrackMissingArtifactsAndDeclineUnidentifiedOnes)
+{
+    DescriptorSet unhashed
+        = withRecordedCodeObjects(setWithKernels({{KernelSourceKind::KPACK}}, CONV_FWD.dispatch));
+    auto& ranker = unhashed.heuristic.emplace();
+    ranker.adapter = hipdnn_plugin_sdk::ingestor::UhdAdapter::TREE_DATA;
+    ranker.modelArtifactPath = "/nonexistent/hipdnn_test_missing_model.bin";
+    EXPECT_FALSE(engineRevisions(unhashed).has_value());
+
+    DescriptorSet awaiting = unhashed;
+    awaiting.heuristic->modelHash = std::string(64, 'a');
+    const auto awaitingRev = engineRevisions(awaiting);
+    ASSERT_TRUE(awaitingRev.has_value());
+    EXPECT_NE(awaitingRev->selector, hipdnn_plugin_sdk::ingestor::engineSelectorRevision(awaiting));
+}
+
 TEST(TestKernelIngestorEngine, ReportsTheSerializationNoteOnlyOnSaveableEngines)
 {
     // getDetails reads the knob values from the device.

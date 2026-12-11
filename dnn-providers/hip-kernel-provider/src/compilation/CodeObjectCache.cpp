@@ -3,8 +3,11 @@
 
 #include "CodeObjectCache.hpp"
 
+#include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
 #include <hipdnn_data_sdk/utilities/Sha256.hpp>
 #include <hipdnn_data_sdk/utilities/cache/CacheKeyBuilder.hpp>
+
+#include <cctype>
 
 namespace hip_kernel_provider::compilation
 {
@@ -26,6 +29,69 @@ std::optional<std::string_view> offloadTarget(const std::vector<std::string>& op
         }
     }
     return std::nullopt;
+}
+
+namespace
+{
+
+bool startsWith(std::string_view text, std::string_view prefix) noexcept
+{
+    return text.size() >= prefix.size() && text.substr(0, prefix.size()) == prefix;
+}
+
+bool isDebugOrSaveTempsToken(std::string_view token) noexcept
+{
+    if(token == "-g" || token == "-g1" || token == "-g2" || token == "-g3"
+       || token == "--gpu-debug")
+    {
+        return true;
+    }
+    if(token == "-g0" || token == "-gno-record-gcc-switches")
+    {
+        return false;
+    }
+    return startsWith(token, "-ggdb") || startsWith(token, "-gdwarf") || startsWith(token, "-gline")
+           || startsWith(token, "-gcolumn") || startsWith(token, "-gsplit-dwarf")
+           || startsWith(token, "-save-temps") || startsWith(token, "--save-temps");
+}
+
+bool envStringHasDebugOrSaveTemps(std::string_view value) noexcept
+{
+    size_t i = 0;
+    while(i < value.size())
+    {
+        while(i < value.size() && std::isspace(static_cast<unsigned char>(value[i])))
+        {
+            ++i;
+        }
+        const size_t start = i;
+        while(i < value.size() && !std::isspace(static_cast<unsigned char>(value[i])))
+        {
+            ++i;
+        }
+        if(start < i && isDebugOrSaveTempsToken(value.substr(start, i - start)))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
+
+bool embedsPerCompilePath(const std::vector<std::string>& options)
+{
+    for(const auto& option : options)
+    {
+        if(isDebugOrSaveTempsToken(option))
+        {
+            return true;
+        }
+    }
+    using hipdnn_data_sdk::utilities::getSecureEnv;
+    return !getSecureEnv("AMD_COMGR_SAVE_LLVM_TEMPS").empty()
+           || envStringHasDebugOrSaveTemps(getSecureEnv("HIPRTC_COMPILE_OPTIONS_APPEND"))
+           || envStringHasDebugOrSaveTemps(getSecureEnv("AMD_COMGR_DRIVER_OPTIONS_APPEND"));
 }
 
 std::vector<uint8_t> codeObjectKey(std::string_view targetId,
@@ -59,6 +125,10 @@ std::shared_ptr<Program> loadProgram(const std::string& programName,
     return loadThroughCodeObjectCache<Program>(
         programName,
         [&]() -> std::optional<std::vector<uint8_t>> {
+            if(embedsPerCompilePath(options))
+            {
+                return std::nullopt;
+            }
             const auto targetId = offloadTarget(options);
             if(!targetId.has_value())
             {

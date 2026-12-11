@@ -8,6 +8,7 @@
 #include <hipdnn_plugin_sdk/PluginCache.hpp>
 #include <hipdnn_plugin_sdk/PluginCacheApi.h>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
+#include <hipdnn_test_sdk/utilities/ScopedEnvironmentVariableSetter.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 
 #include <gtest/gtest.h>
@@ -145,6 +146,31 @@ TEST(TestOffloadTarget, IsTheValueOfTheOffloadArchOption)
     EXPECT_EQ(offloadTarget(sampleOptions()).value_or(""), "gfx942:sramecc+:xnack-");
     EXPECT_FALSE(offloadTarget({"-O3", "-DFLOAT=float"}).has_value());
     EXPECT_FALSE(offloadTarget({"--offload-arch"}).has_value());
+}
+
+TEST(TestEmbedsPerCompilePath, DetectsDebugAndSaveTempsOptionsOrEnvironment)
+{
+    using hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter;
+    const ScopedEnvironmentVariableSetter clearHiprtc("HIPRTC_COMPILE_OPTIONS_APPEND", "");
+    const ScopedEnvironmentVariableSetter clearComgr("AMD_COMGR_DRIVER_OPTIONS_APPEND", "");
+    const ScopedEnvironmentVariableSetter clearTemps("AMD_COMGR_SAVE_LLVM_TEMPS", "");
+
+    EXPECT_FALSE(embedsPerCompilePath(sampleOptions()));
+    EXPECT_FALSE(embedsPerCompilePath({"-g0", "--offload-arch=gfx942"}));
+    EXPECT_TRUE(embedsPerCompilePath({"-g", "--offload-arch=gfx942"}));
+    EXPECT_TRUE(embedsPerCompilePath({"-ggdb", "--offload-arch=gfx942"}));
+    EXPECT_TRUE(embedsPerCompilePath({"-gline-tables-only", "--offload-arch=gfx942"}));
+    EXPECT_TRUE(embedsPerCompilePath({"-save-temps=obj", "--offload-arch=gfx942"}));
+
+    {
+        const ScopedEnvironmentVariableSetter hiprtcDebug("HIPRTC_COMPILE_OPTIONS_APPEND",
+                                                          "-O2 -g");
+        EXPECT_TRUE(embedsPerCompilePath(sampleOptions()));
+    }
+    {
+        const ScopedEnvironmentVariableSetter comgrTemps("AMD_COMGR_SAVE_LLVM_TEMPS", "1");
+        EXPECT_TRUE(embedsPerCompilePath(sampleOptions()));
+    }
 }
 
 // The key covers exactly the headers the compile hands hiprtc, so a new embedded header is

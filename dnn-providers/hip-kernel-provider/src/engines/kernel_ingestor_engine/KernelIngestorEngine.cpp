@@ -19,6 +19,7 @@
 #include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
 #include <hipdnn_plugin_sdk/BehaviorNote.h>
 #include <hipdnn_plugin_sdk/PluginLogging.hpp>
+#include <hipdnn_plugin_sdk/heuristics/FeatureSemantics.hpp>
 #include <hipdnn_plugin_sdk/ingestor/DescriptorLoader.hpp>
 #include <hipdnn_plugin_sdk/ingestor/MakeEngine.hpp>
 #include <hipdnn_plugin_sdk/ingestor/NativeRegistry.hpp>
@@ -370,6 +371,11 @@ std::optional<EngineRevisions>
 {
     namespace ingestor = hipdnn_plugin_sdk::ingestor;
 
+    if(!ingestor::engineContentIdentified(set))
+    {
+        return std::nullopt;
+    }
+
     // engineCodegenRevision digests each launch's sha256, which only a kpack entry records.
     const auto isRecordedCodeObject = [](const ingestor::KernelSource& source) {
         return source.kind == ingestor::KernelSourceKind::KPACK && !source.sha256.empty();
@@ -388,10 +394,64 @@ std::optional<EngineRevisions>
         }
     }
 
+    bool usesPublishedFeatures = false;
+    std::vector<std::string> awaitingIds;
+    const auto inspectRanker = [&](const ingestor::HeuristicDescriptor& descriptor) {
+        if(!descriptor.featuresSignature.empty())
+        {
+            usesPublishedFeatures = true;
+        }
+        if(!descriptor.modelArtifactPath.empty())
+        {
+            const auto resolved = std::filesystem::path(descriptor.modelArtifactPath).is_absolute()
+                                      ? std::filesystem::path(descriptor.modelArtifactPath)
+                                      : descriptor.baseDir / descriptor.modelArtifactPath;
+            std::error_code error;
+            if(!std::filesystem::exists(resolved, error) || error)
+            {
+                awaitingIds.push_back(ingestor::toString(descriptor.id));
+            }
+        }
+    };
+    const auto inspectScope = [&](const auto& byMetric, const auto& fallback) {
+        for(const auto& [metric, byArch] : byMetric)
+        {
+            for(const auto& [arch, descriptor] : byArch)
+            {
+                inspectRanker(descriptor);
+            }
+        }
+        if(fallback)
+        {
+            inspectRanker(*fallback);
+        }
+    };
+    inspectScope(set.heuristicsByMetric, set.heuristic);
+    for(const auto& slot : set.slots)
+    {
+        inspectScope(slot.heuristicsByMetric, slot.heuristic);
+    }
+    std::sort(awaitingIds.begin(), awaitingIds.end());
+    awaitingIds.erase(std::unique(awaitingIds.begin(), awaitingIds.end()), awaitingIds.end());
+
     try
     {
-        return EngineRevisions{ingestor::engineSelectorRevision(set),
-                               ingestor::engineCodegenRevision(set)};
+        auto selector = ingestor::engineSelectorRevision(set);
+        if(usesPublishedFeatures)
+        {
+            selector += ";fsr="
+                        + std::to_string(hipdnn_plugin_sdk::heuristics::FEATURE_SEMANTICS_REVISION);
+        }
+        if(!awaitingIds.empty())
+        {
+            std::string joined;
+            for(const auto& id : awaitingIds)
+            {
+                joined.append(id).push_back(',');
+            }
+            selector += ";awaiting=" + hipdnn_data_sdk::utilities::sha256Hex(joined);
+        }
+        return EngineRevisions{std::move(selector), ingestor::engineCodegenRevision(set)};
     }
     catch(const std::exception& error)
     {

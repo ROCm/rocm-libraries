@@ -52,6 +52,10 @@ CodeObjectCacheCounters& codeObjectCacheCounters();
 /// The target ID hiprtc compiles for: the value of the first `--offload-arch=` option, or
 /// nullopt if there is none. Every option is in the key too, so a later one is still covered.
 std::optional<std::string_view> offloadTarget(const std::vector<std::string>& options);
+/// True when @p options or the hipRTC/comgr append environment variables enable debug symbols or
+/// LLVM temp-saving (`-g*`, `--gpu-debug`, `-save-temps*`), which embed a random per-compile path
+/// into the code object and so keep the compile in process memory only (RFC 0026 §7.1, §10.1).
+bool embedsPerCompilePath(const std::vector<std::string>& options);
 
 /// The cache key of the code object compiled from @p sources as @p programName for
 /// @p targetId with @p options, in that order.
