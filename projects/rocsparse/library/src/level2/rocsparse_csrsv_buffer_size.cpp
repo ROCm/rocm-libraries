@@ -28,13 +28,13 @@
 #include "rocsparse_primitives.hpp"
 #include "rocsparse_utility.hpp"
 
-rocsparse_status rocsparse::csrsv_analysis_workspace_bytes(rocsparse_handle    handle,
-                                                           rocsparse_operation trans,
-                                                           int64_t             m,
-                                                           int64_t             nnz,
-                                                           rocsparse_indextype row_type,
-                                                           rocsparse_indextype col_type,
-                                                           size_t&             buffer_size)
+rocsparse_status rocsparse::csrsv_analysis_required_buffer_size(rocsparse_handle    handle,
+                                                                rocsparse_operation trans,
+                                                                int64_t             m,
+                                                                int64_t             nnz,
+                                                                rocsparse_indextype row_type,
+                                                                rocsparse_indextype col_type,
+                                                                size_t&             buffer_size)
 {
     // Quick return if possible
     if(m == 0)
@@ -110,17 +110,17 @@ rocsparse_status rocsparse::csrsv_analysis_buffer_size(rocsparse_handle         
                        (A->descr->storage_mode != rocsparse_storage_mode_sorted),
                        rocsparse_status_requires_sorted_storage);
 
-    return rocsparse::csrsv_analysis_workspace_bytes(
+    return rocsparse::csrsv_analysis_required_buffer_size(
         handle, trans, A->rows, A->nnz, A->row_type, A->col_type, buffer_size[0]);
 }
 
-rocsparse_status rocsparse::csrsv_solve_workspace_bytes(rocsparse_operation trans,
-                                                        int64_t             m,
-                                                        int64_t             batch_count,
-                                                        int64_t             matrix_batch_count,
-                                                        int64_t             nnz,
-                                                        rocsparse_datatype  data_type,
-                                                        size_t&             buffer_size)
+rocsparse_status rocsparse::csrsv_solve_required_buffer_size(rocsparse_operation trans,
+                                                             int64_t             m,
+                                                             int64_t             batch_count,
+                                                             int64_t             matrix_batch_count,
+                                                             int64_t             nnz,
+                                                             rocsparse_datatype  data_type,
+                                                             size_t&             buffer_size)
 {
     // Quick return if possible
     if(m == 0)
@@ -177,6 +177,6 @@ rocsparse_status rocsparse::csrsv_solve_buffer_size(rocsparse_handle            
 
     // The batch count of the right hand side, as the solve uses it.
     const int64_t batch_count = (y) ? y->batch_count : A->batch_count;
-    return rocsparse::csrsv_solve_workspace_bytes(
+    return rocsparse::csrsv_solve_required_buffer_size(
         op, A->rows, batch_count, A->batch_count, A->nnz, A->data_type, buffer_size[0]);
 }

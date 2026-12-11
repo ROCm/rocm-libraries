@@ -62,29 +62,28 @@ namespace rocsparse
         return rocsparse_status_success;
     }
 
-    // csrsv_*_workspace_bytes form the total workspace size in bytes from plain dimensions, with
-    // the overflow-checked helpers, and take no descriptors. csrsv_*_buffer_size (above) are the
-    // descriptor entry points of the buffer-size query: they check the matrix descriptor of A and
-    // pass its dimensions (and the batch count of y) to csrsv_*_workspace_bytes.
-    // csrsv_analysis (through gtrm_analysis) and csrsv_solve call csrsv_*_workspace_bytes
-    // directly, since they already know the dimensions. A total that is not representable is
-    // therefore rejected before the first write. They form the sizes of the individual regions of
-    // the layout again with the same helpers: keep those in step with the total.
-    rocsparse_status csrsv_analysis_workspace_bytes(rocsparse_handle    handle,
-                                                    rocsparse_operation trans,
-                                                    int64_t             m,
-                                                    int64_t             nnz,
-                                                    rocsparse_indextype row_type,
-                                                    rocsparse_indextype col_type,
-                                                    size_t&             buffer_size);
+    // csrsv_*_required_buffer_size compute the size in bytes of the temporary buffer of
+    // csrsv_analysis and csrsv_solve from plain dimensions, with the overflow-checked
+    // helpers. The buffer-size queries csrsv_*_buffer_size (above) check the descriptors and
+    // report this size. csrsv_analysis (through gtrm_analysis) and csrsv_solve compute it again
+    // from the dimensions they already know, so a size that is not representable is rejected
+    // before the first write. They also form the sizes of the individual regions of the buffer
+    // with the same helpers: keep those in step with the total.
+    rocsparse_status csrsv_analysis_required_buffer_size(rocsparse_handle    handle,
+                                                         rocsparse_operation trans,
+                                                         int64_t             m,
+                                                         int64_t             nnz,
+                                                         rocsparse_indextype row_type,
+                                                         rocsparse_indextype col_type,
+                                                         size_t&             buffer_size);
 
-    rocsparse_status csrsv_solve_workspace_bytes(rocsparse_operation trans,
-                                                 int64_t             m,
-                                                 int64_t             batch_count,
-                                                 int64_t             matrix_batch_count,
-                                                 int64_t             nnz,
-                                                 rocsparse_datatype  data_type,
-                                                 size_t&             buffer_size);
+    rocsparse_status csrsv_solve_required_buffer_size(rocsparse_operation trans,
+                                                      int64_t             m,
+                                                      int64_t             batch_count,
+                                                      int64_t             matrix_batch_count,
+                                                      int64_t             nnz,
+                                                      rocsparse_datatype  data_type,
+                                                      size_t&             buffer_size);
 
     rocsparse_status csrsv_analysis(rocsparse_handle            handle,
                                     rocsparse_operation         trans,
