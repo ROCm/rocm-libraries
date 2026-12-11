@@ -6392,7 +6392,8 @@ class Solution(collections.abc.Mapping):
 
       # Check the final widths after iterate/VW resolution. Only mode 2 can select WTCB.
       mode = state["LDSSegmentInterleave"]
-      state["_WaveTileContiguousA"] = (mode in (-1, 1) and tuple(state["ISA"]) == (12, 5, 0)
+      state["_WaveTileContiguousA"] = (mode in (-1, 1)
+                                      and bool(isaInfoMap[isa].archCaps["UsesWaveTileContiguousAMapping"])
                                       and state["EnableMatrixInstruction"]
                                       and state["MIWaveGroup"] == [2, 2]
                                       and not TDMSplit.any_split(state)
