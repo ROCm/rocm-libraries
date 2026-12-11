@@ -787,6 +787,15 @@ inline std::map<std::string, int> initArchCaps(const IsaVersion& isaVersion)
     rv["SupportsSmallKInt8Mfma"] = !(isaVersion[0] == 9 && isaVersion[1] == 4);
     rv["SupportsMfma4x4x4x4"]    = checkInList(isaVersion, {{9, 0, 10}});
 
+    // Bucket-A (reject-guard) misc-validation capabilities. One cap per feature.
+    //   - SupportsOutputPeerD           : the OutputPeerD second-D (system-scope) store is validated
+    //                                     only on gfx1250. Mirrors state["ISA"] == (12,5,0), exact.
+    //   - AppliesFp4Fp6WmmaRestrictions : gfx1250 Assembly fp4/fp6 (WMMA) kernels carry the edge/tail
+    //                                     element-multiple + LDSTr restrictions (and the fp4 32x16
+    //                                     opcode gate). Mirrors isa[:2] == (12,5), positive wide.
+    rv["SupportsOutputPeerD"]           = checkInList(isaVersion, {{12, 5, 0}});
+    rv["AppliesFp4Fp6WmmaRestrictions"] = isaVersion[0] == 12 && isaVersion[1] == 5;
+
     // gfx950 has v_permlane16_swap_b32, so its wave64 MI16 paired dwordx4 stores can assemble
     // the eight rows with two in-place permlane16 swaps instead of ds_bpermute x4 + s_waitcnt +
     // v_permlane32_swap x2. Other archs lack the instruction (or the matching lane layout) and
