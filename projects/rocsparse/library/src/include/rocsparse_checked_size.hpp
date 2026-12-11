@@ -25,9 +25,11 @@
 #pragma once
 
 #include "rocsparse_common.hpp"
+#include "rocsparse_utility.hpp"
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 
 namespace rocsparse
 {
@@ -51,8 +53,8 @@ namespace rocsparse
     // Each helper computes into a local and assigns its output only on success, so a
     // failing call leaves its output argument exactly as it was on entry.
     //
-    // This header depends only on rocsparse_common.hpp, so any source can use it
-    // without depending on the csrsm sources.
+    // The checked rounding reuses rocsparse::align_size from rocsparse_utility.hpp, so
+    // any source can use this header without depending on the csrsm sources.
     //
 
     //
@@ -97,20 +99,20 @@ namespace rocsparse
         return true;
     }
 
-    // out = size rounded up to a multiple of VALUE, the rounding of
-    // rocsparse::align_size<VALUE> (rocsparse_utility.hpp) with an overflow check. A
-    // size of 0 gives 0. A size above SIZE_MAX - (VALUE - 1) is rejected: it is exactly
-    // the sizes for which align_size<VALUE> wraps around to 0.
+    // out = rocsparse::align_size<VALUE>(size), size rounded up to a multiple of VALUE.
+    // A size of 0 gives 0, because VALUE is a power of two. A size above
+    // SIZE_MAX - (VALUE - 1) is rejected: it is exactly the sizes for which
+    // align_size<VALUE> wraps around to 0.
     template <uint32_t VALUE = 256>
     inline bool check_align_for_overflow(size_t size, size_t& out)
     {
-        static_assert(VALUE > 0, "the alignment must be positive");
-        size_t rounded{};
-        if(!rocsparse::check_add_for_overflow(size, static_cast<size_t>(VALUE - 1), rounded))
+        static_assert(VALUE > 0 && (VALUE & (VALUE - 1)) == 0,
+                      "the alignment must be a power of two");
+        if(size > std::numeric_limits<size_t>::max() - (VALUE - 1))
         {
             return false;
         }
-        out = (rounded / VALUE) * VALUE;
+        out = rocsparse::align_size<VALUE>(size);
         return true;
     }
 
