@@ -1128,9 +1128,6 @@
     },
     "tests_measured": [
       "rocke_contracts_pytest"
-    ],
-    "test_counts": {
-      "rocke_oracle_free_structured_logit_cpu_pytest": 352
-    }
+    ]
   }
 }
