@@ -187,19 +187,25 @@ def test_all_three_are_empty_when_both_gates_decline(arch, feature):
     assert dispatch_sdpa_all(req) == ()
 
 
-def test_a_bias_reaches_the_unified_combos_where_the_arch_has_bias():
-    """gfx950 serves a bias through the unified tuning variants (the dense gate
-    still declines it); gfx942 has no bias kernel, so nothing serves it."""
+def test_a_bias_reaches_the_dense_and_the_unified_combos_where_the_arch_has_bias():
+    """gfx950 serves a bias through the unified tuning variants and through the
+    dense candidates that declare it; gfx942 has no unified bias kernel, so only
+    its dense candidates serve it (at a shape they tile)."""
     req = replace(_ADMITTED["gfx950"], bias=SdpaBias(packed((2, 4, 8, 8))))
     assert sdpa_unified_candidates(req)
-    assert not sdpa_dense_candidates(req)
+    dense = sdpa_dense_candidates(req)
+    assert dense
     combos = registered_sdpa_combos(req)
-    assert combos
-    assert {c.algorithm for c, _ in combos} == {TUNING_ALGORITHM}
+    assert TUNING_ALGORITHM in {c.algorithm for c, _ in combos}
+    assert {c.name for c, _ in combos if c.algorithm != TUNING_ALGORITHM} == set(dense)
 
-    req = replace(_ADMITTED["gfx942"], bias=SdpaBias(packed((2, 4, 8, 8))))
-    assert not _gate_names(req)
-    assert registered_sdpa_combos(req) == ()
+    req = replace(
+        _request(arch="gfx942", s_q=256, s_kv=256, right_bound=0),
+        bias=SdpaBias(packed((2, 4, 256, 256))),
+    )
+    assert not sdpa_unified_candidates(req)
+    assert sdpa_dense_candidates(req)
+    assert {c.algorithm for c, _ in registered_sdpa_combos(req)} == {"attention_dense"}
 
 
 def test_all_three_are_empty_for_something_that_is_not_an_sdpa_request():

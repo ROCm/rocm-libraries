@@ -27,6 +27,7 @@ from dispatch.sdpa.common import (
     SdpaBias,
     SdpaDropout,
     SdpaFp8,
+    SdpaTensor,
 )
 from tests.sdpa.request_cases import (
     bhsd,
@@ -90,18 +91,6 @@ def test_decline_reasons_start_with_their_feature():
         assert reason.startswith(f"{feature}: "), feature
 
 
-@pytest.mark.parametrize("arch", ARCHES)
-def test_bias_declines_do_not_deny_that_dense_candidates_declare_attn_bias(arch):
-    """The shared bias text says no candidate declares additive-bias support. Some
-    dense candidates do (``attn_bias``); the refusal is this binding's, so the dense
-    text must not deny it, and must stop saying "declare" if none ever does."""
-    assert any(
-        "attn_bias" in c.capability.supports_features for c in _dense_candidates(arch)
-    )
-    for feature in ("bias", "bias_broadcast"):
-        assert "no dense candidate declares" not in _DECLINED[feature]
-
-
 _BASE = _dense_request(right_bound=0)
 _LENS = packed((2, 1, 1, 1), "int32")
 _DECLINED_CASES = {
@@ -110,8 +99,6 @@ _DECLINED_CASES = {
     "dtype_mixed": replace(_BASE, o=bshd(2, 4, S, 128, "fp32")),
     "compute_dtype": replace(_BASE, compute_dtype="fp16"),
     "scale_tensor": replace(_BASE, scale_source="tensor", scale_tensor=packed((1,))),
-    "bias": replace(_BASE, bias=SdpaBias(packed((2, 4, S, S)))),
-    "bias_broadcast": replace(_BASE, bias=SdpaBias(packed((S, S)))),
     "alibi": replace(_BASE, alibi=True),
     "sinks": replace(_BASE, sink_token=packed((1, 4, 1, 1))),
     "padded": replace(_BASE, padding_mask=True, seq_len_q=_LENS, seq_len_kv=_LENS),
@@ -150,12 +137,10 @@ def test_declined_feature_is_declined_with_a_declined_features_reason(feature):
 # A NOT_YET_IMPLEMENTED decline names an implementation shortcut with its own
 # follow-on (a reference oracle, a schema), not a permanent kernel/ABI limit.
 # Same set as the unified gate (bind_shared.declined_table shares the
-# wording): nothing about the dense hardware or ABI rules out bias/alibi
-# either, so they are tagged here too, not called permanent.
+# wording): nothing about the dense hardware or ABI rules out alibi either, so
+# it is tagged here too, not called permanent.
 _NOT_YET_IMPLEMENTED_FEATURES = {
     "scale_tensor",
-    "bias",
-    "bias_broadcast",
     "alibi",
     "sinks",
     "dropout",
@@ -283,6 +268,73 @@ def test_lse_is_admitted(arch):
 )
 def test_layouts_and_gqa_are_admitted(req):
     _admitted(req)
+
+
+# --- bias --------------------------------------------------------------------
+
+
+def _biased(tensor, arch="gfx950"):
+    return _dense_request(arch=arch, right_bound=0, bias=SdpaBias(tensor))
+
+
+def _bias_reaching(max_idx):
+    """A ``(2, 4, S, S)`` bias whose largest element index is ``max_idx``."""
+    tail = 3 * S * S + (S - 1) * S + (S - 1)
+    return SdpaTensor("fp32", (2, 4, S, S), (max_idx - tail, S * S, S, 1))
+
+
+_BIAS_ADMITTED = {
+    "full": packed((2, 4, S, S)),
+    "batch_head_broadcast": packed((1, 1, S, S)),
+    "per_key": packed((1, 1, 1, S)),
+    "rank_2": packed((S, S)),
+    "expanded": SdpaTensor("fp32", (2, 4, S, S), (0, 0, S, 1)),
+}
+
+
+@pytest.mark.parametrize("arch", ARCHES)
+@pytest.mark.parametrize("bias", _BIAS_ADMITTED.values(), ids=list(_BIAS_ADMITTED))
+def test_an_fp32_bias_is_admitted_by_the_candidates_that_declare_attn_bias(arch, bias):
+    req = _biased(bias, arch)
+    assert "bias" in req.features()
+    declaring = {
+        c.name
+        for c in _dense_candidates(arch)
+        if "attn_bias" in c.capability.supports_features
+    }
+    assert set(_admitted(req)) <= declaring
+
+
+# id -> (bias, text its decline reason must carry)
+_BIAS_DECLINED = {
+    "fp16": (packed((2, 4, S, S), "fp16"), "fp32 bias in place; fp16 is not converted"),
+    "bf16": (packed((2, 4, S, S), "bf16"), "fp32 bias in place; bf16 is not converted"),
+    "key_broadcast": (packed((2, 4, S, 1)), f"key dim must equal seqlen_kv={S}, got 1"),
+    # A [B, H, S_kv, S_q] tensor transposed to [B, H, S_q, S_kv].
+    "key_stride": (
+        SdpaTensor("fp32", (2, 4, S, S), (4 * S * S, S * S, 1, S)),
+        "contiguous along Skv",
+    ),
+    "past_i32": (_bias_reaching(2**31), "past the kernels' i32 bias addressing"),
+}
+
+
+@pytest.mark.parametrize("arch", ARCHES)
+@pytest.mark.parametrize("bias,why", _BIAS_DECLINED.values(), ids=list(_BIAS_DECLINED))
+def test_a_bias_the_kernels_cannot_read_in_place_is_declined_with_its_reason(
+    arch, bias, why
+):
+    reason = _declined(_biased(bias, arch))
+    assert reason.startswith("bias: ")
+    assert why in reason
+
+
+def test_the_i32_bias_limit_is_on_the_largest_element_index():
+    _admitted(_biased(_bias_reaching(2**31 - 1)))
+
+
+def test_a_ragged_bias_is_declined_as_ragged():
+    assert _declined(_biased(_ragged(packed((2, 4, S, S))))).startswith("ragged:")
 
 
 # --- band ----------------------------------------------------------------------

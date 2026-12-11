@@ -13,8 +13,9 @@ This module adds no shape, dtype or head-size rule of its own: "can it run"
 is the candidates' own ``admits()``. What it adds is the guarantee that
 nothing is admitted and then dropped: every feature in ``SDPA_FEATURES`` is
 either carried (:data:`SDPA_DENSE_FEATURES`) or declined with a reason; a
-scale outside the kernel's own range is declined, because an
-``AttentionRequest`` does not carry the scale; and a candidate counts only
+scale outside the kernel's own range, and a bias the kernels cannot read in
+place (:func:`_bias_reject`), are declined, because an ``AttentionRequest``
+carries neither the scale nor the bias layout; and a candidate counts only
 when the band in the spec it builds keeps the keys the request asks for.
 
 :func:`sdpa_dense_bind` launches the first admitting candidate, in registry
@@ -26,6 +27,10 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
+from kernels.common._attention_additive_bias import (
+    ADDITIVE_BIAS_INDEX_LIMIT,
+    additive_bias_layout,
+)
 from rocke.core.arch import known_arches
 from rocke.dispatch.core import TorchBinding, opt_in_probe
 from rocke.runtime.torch_interop import empty_workspace, torch_dtype
@@ -89,6 +94,8 @@ SDPA_DENSE_FEATURES = frozenset(
         "window_br",
         "noncausal_window",
         "lse",
+        "bias",
+        "bias_broadcast",
         "mma_core_mode",
         "implementation_hint",
     }
@@ -98,8 +105,7 @@ SDPA_DENSE_FEATURES = frozenset(
 # bind_shared.py, so the unified and dense wording cannot drift apart; a
 # dense-only feature like d_v_differs/padded/ragged keeps its own text in
 # ``overrides`` since unified does not decline it at all -- it carries it
-# instead -- and bias/bias_broadcast keep theirs because the shared reason is
-# untrue for dense). Checked in this order, so the reported reason is deterministic.
+# instead). Checked in this order, so the reported reason is deterministic.
 _DECLINED = declined_table(
     "dense",
     (
@@ -108,8 +114,6 @@ _DECLINED = declined_table(
         "dtype_mixed",
         "compute_dtype",
         "scale_tensor",
-        "bias",
-        "bias_broadcast",
         "alibi",
         "sinks",
         "padded",
@@ -122,19 +126,6 @@ _DECLINED = declined_table(
         "max_sum_exp",
     ),
     overrides={
-        # Some dense candidates declare ``attn_bias``, so the shared "no candidate
-        # declares additive-bias support" would be untrue here: it is this binding that
-        # has no bias operand to pass on (``_DensePlan``), and nothing in the gate maps
-        # an SdpaRequest's bias onto ``AttentionRequest.use_attn_bias``.
-        "bias": (
-            "bias: NOT_YET_IMPLEMENTED: the dense SDPA binding passes no additive bias "
-            "to the dense kernels, although some dense candidates declare attn_bias"
-        ),
-        "bias_broadcast": (
-            "bias_broadcast: NOT_YET_IMPLEMENTED: the dense SDPA binding passes no "
-            "additive bias to the dense kernels, although some dense candidates "
-            "declare attn_bias"
-        ),
         "d_v_differs": "d_v_differs: the dense kernels take one head size for Q/K and V",
         "padded": "padded: the dense candidates take one sequence length per batch",
         "ragged": "ragged: the dense candidates take one sequence length per batch",
@@ -185,6 +176,44 @@ def _scale_reject(req: SdpaRequest) -> tuple[bool, str] | None:
     return None
 
 
+def _bias_reject(req: SdpaRequest) -> tuple[bool, str] | None:
+    """Decline a bias the dense kernels cannot read in place.
+
+    The kernels read an fp32 bias at ``seq * batch_stride + head * head_stride +
+    row * sq_stride + key`` straight from the caller's tensor, so a bias in
+    another dtype, or in a layout their validator refuses (the key dim
+    broadcast, a non-unit key stride), is declined: nothing converts or expands
+    it. The layout rules are
+    :func:`~kernels.common._attention_additive_bias.additive_bias_layout`'s. A
+    ragged bias never gets here: it makes the request ``ragged``.
+    """
+    if req.bias is None:
+        return None
+    bias = req.bias.tensor
+    if bias.dtype != "fp32":
+        return False, (
+            f"bias: the dense kernels read an fp32 bias in place; {bias.dtype} is "
+            "not converted"
+        )
+    try:
+        _, max_idx = additive_bias_layout(
+            bias.dims,
+            bias.strides,
+            batch=req.batch,
+            num_query_heads=req.h_q,
+            seqlen_q=req.s_q,
+            seqlen_kv=req.s_kv,
+        )
+    except ValueError as exc:
+        return False, f"bias: {exc}"
+    if max_idx >= ADDITIVE_BIAS_INDEX_LIMIT:
+        return False, (
+            f"bias: dims {bias.dims} with strides {bias.strides} reach element "
+            f"{max_idx}, past the kernels' i32 bias addressing (2**31)"
+        )
+    return None
+
+
 def _sdpa_dense_rejects(req: SdpaRequest) -> tuple[bool, str] | None:
     """Return ``(False, reason)`` if this request cannot be served, else ``None``.
 
@@ -201,6 +230,9 @@ def _sdpa_dense_rejects(req: SdpaRequest) -> tuple[bool, str] | None:
         if feature in features:
             return False, reason
 
+    rejected = _bias_reject(req)
+    if rejected is not None:
+        return rejected
     rejected = value_rejects(req, "dense")
     if rejected is not None:
         return rejected
@@ -270,13 +302,16 @@ class _DensePlan:
 
     An operand already in that form is used in place; any other is copied
     through a buffer allocated once, at bind time (Q/K/V in before each
-    launch, O and LSE out after).
+    launch, O and LSE out after). The additive bias is always read in place
+    (the admission gate has declined any layout the kernels cannot).
     """
 
     def __init__(self, req: SdpaRequest, tensors: Mapping[str, Any]) -> None:
         dtype = torch_dtype(TORCH_DTYPES[req.dtype])
         device = tensors["q"].device
-        for name in ("k", "v", "o", "stats"):
+        if req.bias is not None and "bias" not in tensors:
+            raise ValueError("the request has a bias, but tensors has no 'bias'")
+        for name in ("k", "v", "o", "stats", "bias"):
             if name in tensors and tensors[name].device != device:
                 raise ValueError(
                     f"{name}: expected a tensor on {device}, got {tensors[name].device}"
@@ -296,6 +331,13 @@ class _DensePlan:
                     bshd.shape, dtype=dtype, device=device
                 )
                 self.copied.add(name)
+
+        self.bias = None
+        if req.bias is not None:
+            bias = tensors["bias"]
+            if bias.dim() < 4:
+                bias = bias[(None,) * (4 - bias.dim())]
+            self.bias = Operand("bias", req.bias.tensor, bias).tensor
 
         self.stats = None
         self.lse = None
@@ -320,6 +362,8 @@ class _DensePlan:
         }
         if self.lse is not None:
             out["lse"] = self.lse
+        if self.bias is not None:
+            out["attn_bias"] = self.bias
         return out
 
     def pack(self) -> None:
@@ -338,7 +382,9 @@ def sdpa_dense_bind(req: SdpaRequest, tensors: Mapping[str, Any]) -> TorchBindin
     """Bind an admitted request and its device tensors to a dense launch.
 
     ``tensors`` holds ``q``, ``k``, ``v``, ``o`` (each its logical BHSD tensor
-    with the request's strides) and ``stats`` when the request sets it. The
+    with the request's strides), ``stats`` when the request sets it and ``bias``
+    when it has one (an fp32 tensor with the request's dims and strides, rank
+    below 4 right-aligned as the request does; the kernels read it in place). The
     launch runs the first dense candidate that serves the request, at its
     default spec, on Torch's current stream, with the request's scale.
     Every tensor's dtype must be the one its request descriptor names.

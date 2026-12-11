@@ -21,9 +21,10 @@ both); :func:`additive_bias_elem_ptr` builds one 64-bit pointer per KV tile and
 body); :func:`load_additive_bias_x4_at` and :func:`apply_additive_bias_x4` are its
 two halves, for a caller that issues the loads apart from the arithmetic.
 Host side: :func:`append_additive_bias_signature` adds the launcher
-entries; :func:`additive_bias_strides` (strides derived from a tensor) or the
-unified kernels' ``_validate_additive_bias`` (strides passed by the caller)
-validates a launch, both through :func:`check_additive_bias_tensor` and
+entries; :func:`additive_bias_strides` (strides derived from a tensor, its layout
+rules those of :func:`additive_bias_layout`, which a gate can ask with no tensor)
+or the unified kernels' ``_validate_additive_bias`` (strides passed by the
+caller) validates a launch, both through :func:`check_additive_bias_tensor` and
 :func:`check_additive_bias_reach`; :func:`validate_dense_additive_bias` is the
 dense runners' entry point (presence and strides; a varlen runner also bounds
 its offsets by the spec maxima); :func:`additive_bias_launch_values` packs it.
@@ -355,6 +356,61 @@ def check_additive_bias_reach(bias: Any, max_idx: int) -> None:
         )
 
 
+def additive_bias_layout(
+    shape: Sequence[int],
+    strides: Sequence[int],
+    *,
+    batch: int,
+    num_query_heads: int,
+    seqlen_q: int,
+    seqlen_kv: int,
+) -> tuple[tuple[int, int, int], int]:
+    """The layout rules of a rank-4 ``[B|1, Hq|1, Sq|1, Skv]`` bias, from its
+    ``shape`` and element ``strides`` alone (no tensor, so a gate can ask before
+    one exists): returns the ``(batch, head, sq)`` element strides, 0 on each
+    broadcast (size-1) axis, and the largest element index a launch reads.
+
+    Raises ``ValueError`` for a layout the kernels refuse. The caller bounds the
+    returned index (:func:`check_additive_bias_reach`, or a gate's own limit).
+    """
+    shape = tuple(int(n) for n in shape)
+    if len(shape) != 4:
+        raise ValueError(
+            f"additive_bias must be rank-4 [B|1, Hq|1, Sq|1, Skv], got {shape}"
+        )
+    for axis, (extent, full, label) in enumerate(
+        (
+            (shape[0], batch, "batch"),
+            (shape[1], num_query_heads, "query head"),
+            (shape[2], seqlen_q, "query"),
+        )
+    ):
+        if extent not in (1, full):
+            raise ValueError(
+                f"additive_bias dim {axis} ({label}) must be 1 or {full}, got {extent}"
+            )
+    if shape[3] != seqlen_kv:
+        raise ValueError(
+            f"additive_bias key dim must equal seqlen_kv={seqlen_kv}, got {shape[3]}"
+        )
+    # A single-key axis is never stepped along, so its torch stride is meaningless.
+    if seqlen_kv > 1 and int(strides[3]) != 1:
+        raise ValueError(
+            "additive_bias must be contiguous along Skv (stride(3) == 1), "
+            f"got strides {tuple(int(s) for s in strides)}"
+        )
+    elem_strides = tuple(0 if shape[a] == 1 else int(strides[a]) for a in range(3))
+    # Each stride is an i32 kernarg; on a full axis max_idx >= stride (torch strides
+    # are never negative), so the reach check also bounds every stride.
+    max_idx = (
+        (batch - 1) * elem_strides[0]
+        + (num_query_heads - 1) * elem_strides[1]
+        + (seqlen_q - 1) * elem_strides[2]
+        + (seqlen_kv - 1)
+    )
+    return elem_strides, max_idx
+
+
 def additive_bias_strides(
     bias: Any,
     *,
@@ -377,40 +433,13 @@ def additive_bias_strides(
     checks.
     """
     check_additive_bias_tensor(bias, device)
-    shape = tuple(int(n) for n in bias.shape)
-    if len(shape) != 4:
-        raise ValueError(
-            f"additive_bias must be rank-4 [B|1, Hq|1, Sq|1, Skv], got {shape}"
-        )
-    for axis, (extent, full, label) in enumerate(
-        (
-            (shape[0], batch, "batch"),
-            (shape[1], num_query_heads, "query head"),
-            (shape[2], seqlen_q, "query"),
-        )
-    ):
-        if extent not in (1, full):
-            raise ValueError(
-                f"additive_bias dim {axis} ({label}) must be 1 or {full}, got {extent}"
-            )
-    if shape[3] != seqlen_kv:
-        raise ValueError(
-            f"additive_bias key dim must equal seqlen_kv={seqlen_kv}, got {shape[3]}"
-        )
-    # A single-key axis is never stepped along, so its torch stride is meaningless.
-    if seqlen_kv > 1 and int(bias.stride(3)) != 1:
-        raise ValueError(
-            "additive_bias must be contiguous along Skv (stride(3) == 1), "
-            f"got strides {tuple(bias.stride())}"
-        )
-    strides = tuple(0 if shape[a] == 1 else int(bias.stride(a)) for a in range(3))
-    # Each stride is an i32 kernarg; on a full axis max_idx >= stride (torch strides
-    # are never negative), so the reach check also bounds every stride.
-    max_idx = (
-        (batch - 1) * strides[0]
-        + (num_query_heads - 1) * strides[1]
-        + (seqlen_q - 1) * strides[2]
-        + (seqlen_kv - 1)
+    strides, max_idx = additive_bias_layout(
+        bias.shape,
+        bias.stride(),
+        batch=batch,
+        num_query_heads=num_query_heads,
+        seqlen_q=seqlen_q,
+        seqlen_kv=seqlen_kv,
     )
     check_additive_bias_reach(bias, max_idx)
     return strides
