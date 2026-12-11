@@ -4527,7 +4527,7 @@ class Solution(collections.abc.Mapping):
       state["ValidDepthU"] = True
       state.pop(Solution.DCP_LDS_CAPACITY_REFUSED, None)
       state["DepthU"]      = depthuList[index[0]]
-      if (layoutInputs is None and tuple(state["ISA"]) == (12, 5, 0)
+      if (layoutInputs is None and isaInfoMap[isa].archCaps["UsesWaveTileContiguousAMapping"]
           and state["LDSSegmentInterleave"] != 0):
         layoutInputs = copy.deepcopy(state)
       selected, output = state, ""
@@ -8078,7 +8078,7 @@ class Solution(collections.abc.Mapping):
     # lds max occupancy
     # MaxOccupancy counts workgroups per CU (CDNA) / per WGP (RDNA), so the floor must divide
     # the same pool getOccupancy does: gfx11 shares one 128 KB pool per WGP (2x DeviceLDS).
-    ldsPoolOccupancy = (2 if isa[0] == 11 else 1) * isaInfoMap[isa].archCaps["DeviceLDS"]
+    ldsPoolOccupancy = (2 if isaInfoMap[isa].archCaps["SharesLdsPoolAcrossWGP"] else 1) * isaInfoMap[isa].archCaps["DeviceLDS"]
     ldsSizeOccupancy = ldsPoolOccupancy // state["MaxOccupancy"]
     ldsNumBytesOccupancy = ldsSizeOccupancy
 
