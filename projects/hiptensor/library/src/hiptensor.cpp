@@ -161,9 +161,8 @@ static hiptensorStatus_t checkReductionModes(char const*                      ap
             {
                 snprintf(msg,
                          sizeof(msg),
-                         "Reduction where mode '%c' (%d) is repeated within %s is not supported",
-                         mode,
-                         mode,
+                         "Reduction where mode %s is repeated within %s is not supported",
+                         hiptensor::modeName(mode).c_str(),
                          name);
                 logger.logError(apiFuncName, msg);
                 return HIPTENSOR_STATUS_NOT_SUPPORTED;
@@ -178,10 +177,9 @@ static hiptensorStatus_t checkReductionModes(char const*                      ap
         {
             snprintf(msg,
                      sizeof(msg),
-                     "Reduction where C and D carry mode '%c' (%d) that A does not carry is not "
+                     "Reduction where C and D carry mode %s that A does not carry is not "
                      "supported",
-                     modeC[i],
-                     modeC[i]);
+                     hiptensor::modeName(modeC[i]).c_str());
             logger.logError(apiFuncName, msg);
             return HIPTENSOR_STATUS_NOT_SUPPORTED;
         }
@@ -191,9 +189,8 @@ static hiptensorStatus_t checkReductionModes(char const*                      ap
         {
             snprintf(msg,
                      sizeof(msg),
-                     "Mode '%c' (%d) has extent %zu in A but extent %zu in C and D",
-                     modeC[i],
-                     modeC[i],
+                     "Mode %s has extent %zu in A but extent %zu in C and D",
+                     hiptensor::modeName(modeC[i]).c_str(),
                      extentA,
                      descC.mLengths[i]);
             logger.logError(apiFuncName, msg);
