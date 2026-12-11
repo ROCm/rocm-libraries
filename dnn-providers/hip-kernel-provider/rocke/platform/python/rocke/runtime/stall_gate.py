@@ -52,6 +52,7 @@ from contextlib import contextmanager
 from typing import Callable, List, Optional
 
 from .hip_module import (
+    Event,
     HipError,
     Runtime,
     _check,
@@ -62,7 +63,14 @@ from .hip_module import (
     _hipStreamWaitValue32,
 )
 
-__all__ = ["StallGate", "StallTimeout", "default_gate", "time_launches_staged"]
+__all__ = [
+    "StallGate",
+    "StallTimeout",
+    "default_gate",
+    "time_launches_staged",
+    "time_launches_direct",
+    "time_launches_ext",
+]
 
 # hipDeviceAttributeCanUseStreamWaitValue (AMD-specific block of the
 # hipDeviceAttribute_t enum), hipMallocSignalMemory, hipStreamWaitValueGte.
@@ -251,6 +259,62 @@ def _automatic_gc_paused() -> Iterator[None]:
             gc.enable()
 
 
+def _resolve_launch_stream(stream: int) -> int:
+    """The stream the timing functions launch on (the one
+    :func:`~rocke.runtime.time_launches` resolves)."""
+    from .torch_interop import resolve_stream
+
+    return resolve_stream(stream)
+
+
+def _time_per_sample_loop(
+    rt: Runtime,
+    stream: int,
+    start: Event,
+    stop: Event,
+    make_action: Callable[[], Callable[[], None]],
+    *,
+    warmup: int,
+    iters: int,
+    post_check: Optional[Callable[[], None]] = None,
+) -> List[float]:
+    """Shared per-sample device-timing loop behind the three protocols below.
+
+    ``make_action`` is called once (inside the same try/except as the loop,
+    so a failure there gets the same cleanup) to produce the per-sample
+    callable; each sample then runs it, waits on ``stop``, runs the optional
+    ``post_check`` (:func:`time_launches_staged`'s :class:`StallTimeout`
+    check), and -- past ``warmup`` samples -- records the elapsed span. This
+    owns everything the three protocols share: the GC pause, ``no_fence``,
+    exception handling, event teardown and the final stream drain.
+    """
+    from .launcher import no_fence
+
+    out: List[float] = []
+    try:
+        action = make_action()
+        rt.sync()
+        with _automatic_gc_paused(), no_fence():
+            for i in range(int(warmup) + int(iters)):
+                action()
+                stop.synchronize()
+                if post_check is not None:
+                    post_check()
+                if i >= warmup:
+                    out.append(start.elapsed_to(stop))
+    except Exception:
+        try:
+            rt.sync()
+        except Exception:  # noqa: BLE001, S110 - the call's error is the one to see
+            pass
+        raise
+    finally:
+        start.destroy()
+        stop.destroy()
+    rt.wait_stream(stream)
+    return out
+
+
 def time_launches_staged(
     fn: Callable[[], None],
     *,
@@ -278,42 +342,115 @@ def time_launches_staged(
     the host on the stalled stream (the watchdog released it); the device is
     drained before any exception propagates.
     """
-    from .launcher import no_fence
-    from .torch_interop import resolve_stream
-
     rt = runtime if runtime is not None else Runtime()
-    stream = resolve_stream(stream)
+    stream = _resolve_launch_stream(stream)
     g = default_gate() if gate is None else gate
     start = rt.event()
     stop = rt.event()
-    out: List[float] = []
-    try:
-        rt.sync()
-        with _automatic_gc_paused(), no_fence():
-            for i in range(int(warmup) + int(iters)):
-                g.arm(stream)
-                try:
-                    start.record(stream=stream)
-                    fn()
-                    stop.record(stream=stream)
-                finally:
-                    g.release()
-                stop.synchronize()
-                if g.timed_out():
-                    raise StallTimeout(
-                        "the measured call blocked the host on the stalled "
-                        "stream; the stall watchdog released it"
-                    )
-                if i >= warmup:
-                    out.append(start.elapsed_to(stop))
-    except Exception:
-        try:
-            rt.sync()
-        except Exception:  # noqa: BLE001, S110 - the call's error is the one to see
-            pass
-        raise
-    finally:
-        start.destroy()
-        stop.destroy()
-    rt.wait_stream(stream)
-    return out
+
+    def make_action() -> Callable[[], None]:
+        def action() -> None:
+            g.arm(stream)
+            try:
+                start.record(stream=stream)
+                fn()
+                stop.record(stream=stream)
+            finally:
+                g.release()
+
+        return action
+
+    def post_check() -> None:
+        if g.timed_out():
+            raise StallTimeout(
+                "the measured call blocked the host on the stalled "
+                "stream; the stall watchdog released it"
+            )
+
+    return _time_per_sample_loop(
+        rt,
+        stream,
+        start,
+        stop,
+        make_action,
+        warmup=warmup,
+        iters=iters,
+        post_check=post_check,
+    )
+
+
+def time_launches_direct(
+    fn: Callable[[], None],
+    *,
+    warmup: int,
+    iters: int,
+    stream: int = 0,
+    runtime: Optional[Runtime] = None,
+) -> List[float]:
+    """Per-call device times of ``fn`` in milliseconds, no :class:`StallGate`.
+
+    Same per-sample shape as :func:`time_launches_staged` -- record the start
+    event, call ``fn``, record the stop event, wait on the stop event -- but
+    without arming/releasing a gate around it. This is MIOpen's own protocol
+    (``HIPOCKernelInvoke::run`` under ``MIOPEN_GPU_SYNC``/profiling: one
+    ``hipEventRecord``/``hipEventRecord``/``hipEventSynchronize`` per call,
+    no stream-wait-value isolation): MIOpen does not pay a gate's host-side
+    arm/release round trip or its enqueued ``hipStreamWaitValue32`` packet, so
+    a number meant to isolate "does our launch overhead match MIOpen's own
+    floor" has to drop the gate the same way, or it is comparing a stricter
+    protocol against a looser one.
+
+    :func:`time_launches_staged` stays the default for sweep-vs-MIOpen
+    reporting: the gate is what makes its device-time span gap-free and
+    immune to queue-overlap artifacts between consecutive samples, a
+    guarantee this function does not make. Use this one only to isolate the
+    gate's own contribution to a measured floor.
+    """
+    rt = runtime if runtime is not None else Runtime()
+    stream = _resolve_launch_stream(stream)
+    start = rt.event()
+    stop = rt.event()
+
+    def make_action() -> Callable[[], None]:
+        def action() -> None:
+            start.record(stream=stream)
+            fn()
+            stop.record(stream=stream)
+
+        return action
+
+    return _time_per_sample_loop(
+        rt, stream, start, stop, make_action, warmup=warmup, iters=iters
+    )
+
+
+def time_launches_ext(
+    bind: Callable[[Event, Event], Callable[[], None]],
+    *,
+    warmup: int,
+    iters: int,
+    stream: int = 0,
+    runtime: Optional[Runtime] = None,
+) -> List[float]:
+    """Per-call kernel times in milliseconds, events on the dispatch packet.
+
+    MIOpen times a kernel (``HIPOCKernelInvoke::run``) by handing its event
+    pair to ``hipExtModuleLaunchKernel``, which records them on the kernel's
+    own dispatch packet. :func:`time_launches_direct` records them as two
+    separate marker packets around the launch instead, and those packets add
+    device time to every sample -- for a kernel of a few microseconds, a
+    large share of the span, which makes a small kernel look slower than
+    MIOpen under the other two protocols.
+
+    ``bind(start, stop)`` returns the launch, with those events attached
+    (``KernelLauncher.bind(..., events=(start, stop))``); it is called once.
+    Each sample is one launch and a wait on the stop event.
+    """
+    rt = runtime if runtime is not None else Runtime()
+    stream = _resolve_launch_stream(stream)
+    start = rt.event()
+    stop = rt.event()
+
+    return _time_per_sample_loop(
+        rt, stream, start, stop, lambda: bind(start, stop), warmup=warmup, iters=iters
+    )

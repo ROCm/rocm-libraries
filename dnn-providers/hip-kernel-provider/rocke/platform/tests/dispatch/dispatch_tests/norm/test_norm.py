@@ -7,6 +7,7 @@ from __future__ import annotations
 import unittest
 
 from rocke.dispatch.families.norm import (
+    NORM_REGISTRY,
     NormRequest,
     dispatch_norm,
     dispatch_norm_all,
@@ -103,6 +104,29 @@ class TestNormDispatch(unittest.TestCase):
         names = [c.name for c in norm_candidates()]
         self.assertEqual(len(names), len(set(names)))
 
+    def test_lever_candidates_are_opt_in_not_auto_visible(self):
+        """fast_reduce / cheap_reduce candidates never surface for 'auto'.
+
+        They are default-OFF levers reachable only by pinning spec_id or
+        algorithm explicitly (see the module docstring's _FAST_REDUCE /
+        _CHEAP_REDUCE note); 'auto' must never see or pick one.
+        """
+        for arch in COVERED_ARCHES:
+            with self.subTest(arch=arch):
+                req = _ln(4096, 4096, arch)
+                supported = NORM_REGISTRY.supported(req)
+                self.assertTrue(supported)
+                for c in supported:
+                    self.assertFalse(
+                        c.spec_id.endswith("_fr")
+                        or c.spec_id.endswith("_cr")
+                        or c.spec_id.endswith("_fr_cr"),
+                        f"{c.spec_id} is a lever candidate but was auto-visible",
+                    )
+                winner = dispatch_norm(req)
+                self.assertNotIn("_fr", winner.candidate.spec_id)
+                self.assertNotIn("_cr", winner.candidate.spec_id)
+
     def test_explicit_spec_id_selects_that_candidate(self):
         for arch in COVERED_ARCHES:
             with self.subTest(arch=arch):
@@ -135,7 +159,7 @@ class TestDynamicLayerNormCandidates(unittest.TestCase):
 
     def test_registered_opt_in_layernorm_only(self):
         dyn = dynamic_norm_candidates()
-        self.assertEqual(len(dyn), 15)  # 5 block sizes x 3 vecs
+        self.assertEqual(len(dyn), 60)  # 5 block sizes x 3 vecs x 4 lever combos
         for c in dyn:
             with self.subTest(candidate=c.name):
                 self.assertTrue(c.opt_in)
@@ -146,7 +170,8 @@ class TestDynamicLayerNormCandidates(unittest.TestCase):
         for cols in (100, 4096, 5000):
             with self.subTest(cols=cols):
                 admitted = dynamic_norm_candidates_for(_ln(8, cols, "gfx950"))
-                self.assertEqual(len(admitted), 15)
+                # 5 block sizes x 3 vecs x 4 (fast_reduce, cheap_reduce) combos
+                self.assertEqual(len(admitted), 60)
                 for c in admitted:
                     self.assertTrue(c.select_spec(_ln(8, cols, "gfx950")).dynamic)
 

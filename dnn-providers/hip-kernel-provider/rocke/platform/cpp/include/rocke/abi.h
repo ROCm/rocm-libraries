@@ -178,8 +178,11 @@ extern "C" {
  *     leaves the new fields unset.
  * 24: rocke_layernorm2d_spec_t gained wave_size and dynamic at its end (after
  *     save_mean_invstd, before name), which changes its size and the offset
- *     of name. */
-#define ROCKE_ABI_VERSION 24
+ *     of name.
+ * 25: rocke_layernorm2d_spec_t gained fast_reduce and cheap_reduce after
+ *     dynamic, in its former padding: size and the offset of name are
+ *     unchanged, but a caller built against 24 leaves them unset. */
+#define ROCKE_ABI_VERSION 25
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.
  * 2: list-tagged ("l") kernel attrs such as cluster_dims; level-1 engines drop them.

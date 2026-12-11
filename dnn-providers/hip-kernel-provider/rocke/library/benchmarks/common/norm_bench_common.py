@@ -45,9 +45,23 @@ from typing import Any, List, Mapping, Optional, Sequence, Tuple
 
 import statistics
 
+from benchmarks.common.batched_timing import TIMINGS as _BATCHED_TIMINGS
+from benchmarks.common.batched_timing import time_launches_hcbatch
 from rocke.helpers.compile import compile_kernel
 from rocke.runtime.launcher import KernelLauncher, LaunchConfig
-from rocke.runtime import time_launches, time_launches_staged
+from rocke.runtime import (
+    time_launches,
+    time_launches_direct,
+    time_launches_ext,
+    time_launches_staged,
+)
+
+#: The per-call protocols the norm sweeps add to
+#: :data:`~benchmarks.common.batched_timing.TIMINGS` (which ranking knows).
+PER_CALL_TIMINGS = ("direct", "ext")
+#: Every ``--timing`` a norm / batchnorm sweep takes, in one place: the
+#: ``choices=`` of its flag and the membership tests below.
+NORM_TIMINGS = _BATCHED_TIMINGS + PER_CALL_TIMINGS
 
 # Per-dtype ``--validate`` tolerance (max abs error vs a numpy reference, both
 # compared in fp32): fp16's 5e-3 is ``ck_tile_parity``'s own calibrated
@@ -149,20 +163,95 @@ def time_candidate(
     its own stalled sample, the reported number is the median -- this is what
     ``batched_timing``'s docstring calls "what a number compared against
     hipDNN or MIOpen has to be," so a comparison against MIOpenDriver must use
-    this protocol, not ``block``.
+    this protocol, not ``block``. ``timing="direct"`` is
+    :func:`rocke.runtime.time_launches_direct`: the same one-sample-per-call
+    shape as ``staged`` but without :class:`~rocke.runtime.StallGate` --
+    MIOpen's own timing loop (``HIPOCKernelInvoke::run``) has no equivalent
+    gate, so ``direct`` isolates the gate's own contribution to a ``staged``
+    floor from a candidate that is genuinely launch-bound.
+    ``timing="ext"`` is :func:`rocke.runtime.time_launches_ext`: the events
+    ride on the kernel's own dispatch packet, exactly as MIOpen records them,
+    so it carries none of the marker-packet cost the other two
+    per-call protocols add -- the like-for-like protocol against MIOpen's
+    reported kernel time.
     """
-    launcher = KernelLauncher.from_artifact(artifact)
-    config = LaunchConfig(grid=grid, block=block)
+    return time_sequence(
+        [(artifact, grid, block, args)], warmup=warmup, iters=iters, timing=timing
+    )
 
-    def call_once() -> None:
-        launcher(args, config=config)
+
+# One launch of a multi-kernel sequence: artifact, grid, block, kernarg dict.
+Step = Tuple[Any, Tuple[int, int, int], Tuple[int, int, int], Any]
+
+
+def time_sequence(
+    steps: Sequence[Step],
+    *,
+    warmup: int = 5,
+    iters: int = 25,
+    timing: str = "staged",
+) -> float:
+    """Time ``steps`` launched back to back as one sample, in ms.
+
+    The multi-kernel form of :func:`time_candidate` (which is this with one
+    step), for an operator that is several kernels -- the layernorm2d
+    backward's ``dx`` / ``dwdb`` / ``dwdb_reduce``. Every protocol treats
+    the whole sequence as one call; ``timing="ext"`` records the start
+    event on the first kernel's dispatch packet and the stop event on the
+    last's, which is how MIOpen times its own multi-kernel solvers (one
+    event pair spanning every kernel of the invoker).
+    """
+    bound = [
+        (
+            KernelLauncher.from_artifact(artifact),
+            LaunchConfig(grid=grid, block=block),
+            args,
+        )
+        for artifact, grid, block, args in steps
+    ]
+    last = len(bound) - 1
+
+    def chain(calls):
+        if len(calls) == 1:
+            return calls[0]
+
+        def run() -> None:
+            for call in calls:
+                call()
+
+        return run
+
+    if timing == "ext":
+
+        def bind(start, stop):
+            return chain(
+                [
+                    launcher.bind(
+                        args,
+                        config=config,
+                        events=(start if i == 0 else None, stop if i == last else None),
+                    )
+                    for i, (launcher, config, args) in enumerate(bound)
+                ]
+            )
+
+        samples = time_launches_ext(bind, warmup=warmup, iters=iters)
+        return statistics.median(samples)
+    call_once = chain(
+        [launcher.bind(args, config=config) for launcher, config, args in bound]
+    )
 
     if timing == "block":
         return time_launches(call_once, warmup=warmup, iters=iters)
+    if timing == "hcbatch":
+        return time_launches_hcbatch(call_once, warmup=warmup, iters=iters)
     if timing == "staged":
         samples = time_launches_staged(call_once, warmup=warmup, iters=iters)
         return statistics.median(samples)
-    raise ValueError(f"unknown timing protocol: {timing!r}")
+    if timing == "direct":
+        samples = time_launches_direct(call_once, warmup=warmup, iters=iters)
+        return statistics.median(samples)
+    raise ValueError(f"timing must be one of {NORM_TIMINGS}, got {timing!r}")
 
 
 # --------------------------------------------------------------------- #
@@ -186,6 +275,11 @@ MIOPEN_BN_RE = re.compile(
 )
 MIOPEN_LN_RE = re.compile(
     r"GPU Kernel Time Forward LayerNorm Elapsed:\s*([0-9.]+)\s*ms"
+)
+# ``-F 0`` prints both lines (MIOpenDriver runs forward, then backward); a
+# backward case must read this one, not the forward line above.
+MIOPEN_LN_BWD_RE = re.compile(
+    r"GPU Kernel Time Backward LayerNorm Elapsed:\s*([0-9.]+)\s*ms"
 )
 
 
@@ -239,7 +333,7 @@ def miopen_argv(case: Any) -> List[str]:
     return [
         f"layernorm{dtype_token}",
         "-F",
-        "1",
+        "0" if case.mode == "backward" else "1",
         "-N",
         str(dims["rows"]),
         "-C",
@@ -268,7 +362,9 @@ def miopen_argv(case: Any) -> List[str]:
 
 
 def miopen_result_pattern(case: Any):
-    return MIOPEN_BN_RE if case.family == "bnorm" else MIOPEN_LN_RE
+    if case.family == "bnorm":
+        return MIOPEN_BN_RE
+    return MIOPEN_LN_BWD_RE if case.mode == "backward" else MIOPEN_LN_RE
 
 
 def run_miopen_find(case: Any, *, timeout: int = 120) -> Optional[float]:
@@ -346,11 +442,7 @@ def rank_candidates(plans: Sequence[Plan], *, args: Any, timing: str) -> List[An
         _label, artifact, grid, block, call_args = plans[i]
         launcher = KernelLauncher.from_artifact(artifact)
         config = LaunchConfig(grid=grid, block=block)
-
-        def run() -> None:
-            launcher(call_args, config=config)
-
-        return run
+        return launcher.bind(call_args, config=config)
 
     def on_probe(r) -> None:
         if r.failed:
@@ -358,6 +450,8 @@ def rank_candidates(plans: Sequence[Plan], *, args: Any, timing: str) -> List[An
         label = plans[r.index][0]
         print(f"  [{r.index + 1}/{n}] probe {r.probe_ms:8.3f} ms  {label}", flush=True)
 
+    # batched_timing ranks only its own protocols; a per-call protocol it
+    # lacks ranks under staged, then re-times its finalists under the real one.
     ranked = batched_timing.rank(
         n,
         make_run,
@@ -368,9 +462,22 @@ def rank_candidates(plans: Sequence[Plan], *, args: Any, timing: str) -> List[An
         finalists=args.fast_rank_finalists,
         chunk=args.fast_rank_chunk,
         primer=args.fast_rank_primer,
-        timing=timing,
+        timing=timing if timing in batched_timing.TIMINGS else "staged",
         on_probe=on_probe,
     )
+    if timing in PER_CALL_TIMINGS:
+        for r in ranked:
+            if r.ms is not None:
+                _label, artifact, grid, block, call_args = plans[r.index]
+                r.ms = time_candidate(
+                    artifact,
+                    grid=grid,
+                    block=block,
+                    args=call_args,
+                    warmup=args.warmup,
+                    iters=args.iters,
+                    timing=timing,
+                )
     n_probed = sum(1 for r in ranked if r.probe_ms is not None)
     n_final = sum(1 for r in ranked if r.is_finalist)
     print(

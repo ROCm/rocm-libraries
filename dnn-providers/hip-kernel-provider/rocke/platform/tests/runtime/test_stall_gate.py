@@ -16,7 +16,13 @@ import gc
 import weakref
 
 import pytest
-from rocke.runtime.stall_gate import StallTimeout, time_launches_staged
+from rocke.runtime import hip_module
+from rocke.runtime.stall_gate import (
+    StallTimeout,
+    time_launches_direct,
+    time_launches_ext,
+    time_launches_staged,
+)
 from rocke.tests.gpu import current_device_arch
 
 _STREAM = 5
@@ -178,8 +184,9 @@ _BUSY_KERNEL_SLEEPS = 64
 
 
 def _busy_launch():
-    """A launch of a kernel that sleeps for a measurable time on the current
-    GPU, or skip when there is no GPU or no kernel can be built."""
+    """A launch factory for a kernel that sleeps for a measurable time on the
+    current GPU (keywords go to ``prepare_launch``), or skip when there is no
+    GPU or no kernel can be built."""
     import struct
 
     from rocke.runtime.hip_module import Runtime
@@ -211,7 +218,179 @@ def _busy_launch():
         pytest.skip(f"cannot build a kernel here: {e}")
     rt = Runtime()
     fn = rt.load_module(hsaco).get_function("busy")
-    return rt, rt.prepare_launch(fn, (1, 1, 1), (64, 1, 1), struct.pack("<Q", 0))
+    return rt, lambda **kw: rt.prepare_launch(
+        fn, (1, 1, 1), (64, 1, 1), struct.pack("<Q", 0), **kw
+    )
+
+
+def test_direct_times_every_call_with_no_gate():
+    """Same per-sample shape as staged timing, minus every gate step."""
+    rt = _FakeRuntime()
+    out = time_launches_direct(
+        _fn(rt.log), warmup=1, iters=2, stream=_STREAM, runtime=rt
+    )
+    one = ["record:start", "fn", "record:stop", "sync:stop"]
+    assert rt.log == ["device_sync"] + one * 3 + [
+        "destroy:start",
+        "destroy:stop",
+        "wait_stream",
+    ]
+    assert out == [2.0, 2.0]
+
+
+def test_direct_a_raise_drains_before_it_propagates():
+    rt = _FakeRuntime()
+    with pytest.raises(RuntimeError, match="launch failed"):
+        time_launches_direct(_fn(rt.log, raise_on=2), warmup=0, iters=3, runtime=rt)
+    assert rt.log[-3:] == ["device_sync", "destroy:start", "destroy:stop"]
+
+
+def test_ext_binds_once_and_times_every_call_with_no_marker_packets():
+    """The events ride on the launch itself: no record, one wait per sample."""
+    rt = _FakeRuntime()
+    bound = []
+
+    def bind(start, stop):
+        bound.append((start, stop))
+        return _fn(rt.log)
+
+    out = time_launches_ext(bind, warmup=1, iters=2, stream=_STREAM, runtime=rt)
+    assert len(bound) == 1
+    one = ["fn", "sync:stop"]
+    assert rt.log == ["device_sync"] + one * 3 + [
+        "destroy:start",
+        "destroy:stop",
+        "wait_stream",
+    ]
+    assert out == [2.0, 2.0]
+
+
+def test_ext_a_raise_drains_before_it_propagates():
+    rt = _FakeRuntime()
+    with pytest.raises(RuntimeError, match="launch failed"):
+        time_launches_ext(
+            lambda start, stop: _fn(rt.log, raise_on=2),
+            warmup=0,
+            iters=3,
+            runtime=rt,
+        )
+    assert rt.log[-3:] == ["device_sync", "destroy:start", "destroy:stop"]
+
+
+class _HandleEvent:
+    """An event whose handle ``prepare_launch`` passes on untouched."""
+
+    def __init__(self):
+        self.handle = hip_module._HipEventHandle(None)
+
+
+def _runtime_recording_ext_launches(monkeypatch):
+    """A bare :class:`Runtime` whose ``hipExtModuleLaunchKernel`` is a recorder."""
+    launched = []
+    monkeypatch.setattr(
+        hip_module, "_hipExtModuleLaunchKernel", lambda *a: launched.append(a) or 0
+    )
+    monkeypatch.setattr(hip_module, "_check", lambda rc, name: None)
+    return hip_module.Runtime.__new__(hip_module.Runtime), launched
+
+
+def test_prepare_launch_with_events_enqueues_one_ext_launch(monkeypatch):
+    rt, launched = _runtime_recording_ext_launches(monkeypatch)
+    start, stop = _HandleEvent(), _HandleEvent()
+    enqueue = rt.prepare_launch(
+        object(),
+        (2, 1, 1),
+        (64, 1, 1),
+        b"\x01\x02",
+        stream=_STREAM,
+        events=(start, stop),
+    )
+    assert launched == []  # preparing enqueues nothing
+    enqueue()
+    enqueue()
+    assert len(launched) == 2
+    args = launched[0]
+    assert [a.value for a in args[1:4]] == [2 * 64, 1, 1]  # global size in threads
+    assert args[-3] is start.handle and args[-2] is stop.handle
+
+
+def test_prepare_launch_events_may_leave_a_side_unrecorded(monkeypatch):
+    rt, launched = _runtime_recording_ext_launches(monkeypatch)
+    stop = _HandleEvent()
+    rt.prepare_launch(object(), (1, 1, 1), (64, 1, 1), b"", events=(None, stop))()
+    assert launched[0][-2] is stop.handle
+    assert launched[0][-3].p is None  # the start side is the null event
+
+
+def test_prepare_launch_events_refuse_a_cluster(monkeypatch):
+    rt, launched = _runtime_recording_ext_launches(monkeypatch)
+    with pytest.raises(ValueError, match="events cannot time a cluster launch"):
+        rt.prepare_launch(
+            object(),
+            (1, 1, 1),
+            (64, 1, 1),
+            b"",
+            events=(_HandleEvent(), _HandleEvent()),
+            cluster=(1, 1, 1),
+        )
+    assert launched == []
+
+
+@pytest.mark.gpu
+def test_real_ext_times_every_call():
+    _rt, prep = _busy_launch()
+    out = time_launches_ext(
+        lambda start, stop: prep(events=(start, stop)), warmup=2, iters=5
+    )
+    assert len(out) == 5
+    assert all(ms > 0 for ms in out)
+
+
+@pytest.mark.gpu
+def test_real_ext_spans_a_multi_kernel_sequence():
+    """Start on the first launch's packet, stop on the last's: the sample
+    spans the whole sequence, and is never shorter than one launch."""
+    _rt, prep = _busy_launch()
+
+    def bind(start, stop):
+        first = prep(events=(start, None))
+        middle = prep()
+        last = prep(events=(None, stop))
+
+        def run():
+            first()
+            middle()
+            last()
+
+        return run
+
+    seq = time_launches_ext(bind, warmup=2, iters=9)
+    one = time_launches_ext(
+        lambda start, stop: prep(events=(start, stop)), warmup=2, iters=9
+    )
+    assert len(seq) == 9
+    assert sorted(seq)[4] > sorted(one)[4]
+
+
+@pytest.mark.gpu
+def test_real_ext_refuses_a_cluster_launch():
+    rt, prep = _busy_launch()
+    start, stop = rt.event(), rt.event()
+    try:
+        with pytest.raises(ValueError, match="cluster"):
+            prep(events=(start, stop), cluster=(1, 1, 1))
+    finally:
+        start.destroy()
+        stop.destroy()
+
+
+@pytest.mark.gpu
+def test_real_direct_times_every_call():
+    _rt, prep = _busy_launch()
+    run = prep()
+    out = time_launches_direct(run, warmup=2, iters=5)
+    assert len(out) == 5
+    assert all(ms > 0 for ms in out)
 
 
 @pytest.mark.gpu
@@ -219,7 +398,8 @@ def test_real_gate_times_every_call():
     """Each call gets its own reading, and each reading covers the kernel: the
     kernel runs far longer than one timer tick, so a reading of 0 means the
     event pair did not bracket the launch."""
-    _rt, run = _busy_launch()
+    _rt, prep = _busy_launch()
+    run = prep()
     out = time_launches_staged(run, warmup=2, iters=5)
     assert len(out) == 5
     assert all(ms > 0 for ms in out), out
@@ -229,7 +409,8 @@ def test_real_gate_times_every_call():
 def test_real_watchdog_unblocks_a_call_that_waits_on_the_stalled_stream():
     from rocke.runtime.stall_gate import StallGate
 
-    rt, run = _busy_launch()
+    rt, prep = _busy_launch()
+    run = prep()
 
     def blocking():
         run()
@@ -247,7 +428,8 @@ def test_real_device_free_inside_the_call_is_a_stall_timeout():
     from rocke.runtime.launcher import DeviceMem
     from rocke.runtime.stall_gate import StallGate
 
-    _rt, run = _busy_launch()
+    _rt, prep = _busy_launch()
+    run = prep()
     buffers = [DeviceMem(256)]
 
     def run_then_free():
@@ -265,7 +447,8 @@ def test_real_garbage_holding_device_memory_is_not_freed_inside_a_sample():
     from rocke.runtime.launcher import DeviceMem
     from rocke.runtime.stall_gate import StallGate
 
-    _rt, run = _busy_launch()
+    _rt, prep = _busy_launch()
+    run = prep()
     alive_inside = []
     with StallGate(timeout_s=0.2) as gate:
         # Start the collector's counts at zero, so the cycle below is still in

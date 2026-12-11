@@ -37,6 +37,7 @@ from rocke.numeric.references import batchnorm2d_reference
 
 from benchmarks.common.norm_bench_common import (
     VALIDATE_TOL,
+    NORM_TIMINGS,
     JsonlResultsWriter,
     add_fast_rank_args,
     case_key,
@@ -90,10 +91,16 @@ def _parse_args(argv):
     p.add_argument("--iters", type=int, default=25)
     p.add_argument(
         "--timing",
-        choices=("block", "staged"),
+        choices=NORM_TIMINGS,
         default="staged",
         help="'staged' (default) is the protocol comparable to MIOpen/hipDNN; "
-        "'block' amortises per-call event overhead across a launch loop",
+        "'block' amortises per-call event overhead across a launch loop; "
+        "'hcbatch' is batched_timing's sustained ~5 ms-batch protocol; "
+        "'direct' is 'staged' without the StallGate (MIOpen's own protocol "
+        "has no equivalent gate), to isolate the gate's own cost from a "
+        "candidate that is genuinely launch-bound; 'ext' records the "
+        "events on the kernel's own dispatch packet, as MIOpen does, "
+        "and is the like-for-like protocol against MIOpen kernel times",
     )
     p.add_argument(
         "--validate",

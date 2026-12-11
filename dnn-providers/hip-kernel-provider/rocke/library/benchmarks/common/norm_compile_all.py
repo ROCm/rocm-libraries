@@ -94,6 +94,22 @@ def _admitted_dynamic(case: ParsedCase, arch: str) -> frozenset:
             arch=arch,
             training=case.mode == "training",
         )
+    elif case.mode == "backward":
+        from rocke.dispatch.families.norm import (
+            NormRequest,
+            dynamic_norm_bwd_candidates,
+        )
+
+        req = NormRequest(
+            rows=d["rows"],
+            cols=d["cols"],
+            arch=arch,
+            kind="layernorm",
+            dtype=case.dtype,
+        )
+        return frozenset(
+            c.name for c in dynamic_norm_bwd_candidates() if c.admits(req)[0]
+        )
     else:
         combos = norm_dynamic_combos(
             rows=d["rows"],
@@ -107,14 +123,14 @@ def _admitted_dynamic(case: ParsedCase, arch: str) -> frozenset:
 
 def dynamic_cover(cases: list, *, arch: str, admitted=_admitted_dynamic) -> list:
     """``[(key, case, new_names)]``: per ``(dtype, mode)`` key (``mode`` is
-    ``None`` for ``lnorm``), real cases whose admitted dynamic candidates
+    training/inference for ``bnorm``, forward/backward for ``lnorm`` -- the
+    layernorm backward is a different candidate set), real cases whose admitted dynamic candidates
     together cover the union every case with that key admits. ``new_names``
     are the candidates a chosen case adds to the cover. Keys come out sorted;
     a key whose cases admit no dynamic candidate contributes nothing."""
     by_key: dict = {}
     for case in cases:
-        mode = case.mode if case.family == "bnorm" else None
-        by_key.setdefault((case.dtype, mode), []).append(case)
+        by_key.setdefault((case.dtype, case.mode), []).append(case)
     out = []
     for key in sorted(by_key, key=lambda k: (k[0], k[1] or "")):
         sets = [(case, admitted(case, arch)) for case in by_key[key]]
