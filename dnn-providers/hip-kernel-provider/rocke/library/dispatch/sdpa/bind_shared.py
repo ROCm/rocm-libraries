@@ -195,8 +195,6 @@ _SHARED_DECLINE_REASONS = {
     "dtype_mixed": "the {family} kernels read and write one dtype",
     "compute_dtype": "the {family} kernels accumulate in fp32 only",
     "scale_tensor": "NOT_YET_IMPLEMENTED: the {family} kernels take only a scalar scale",
-    "bias": "NOT_YET_IMPLEMENTED: no {family} candidate declares additive-bias support",
-    "bias_broadcast": "NOT_YET_IMPLEMENTED: no {family} candidate declares additive-bias support",
     "alibi": "NOT_YET_IMPLEMENTED: no {family} candidate declares alibi support",
     "sinks": "NOT_YET_IMPLEMENTED: no reference oracle for sink tokens",
     "dropout": "NOT_YET_IMPLEMENTED: the {family} kernels have no dropout",
