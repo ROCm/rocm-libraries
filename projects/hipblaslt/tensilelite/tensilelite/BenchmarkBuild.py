@@ -34,8 +34,9 @@ class Phase(IntEnum):
 class BuildStage:
     """One group's inputs to a phase, mapped through function(item).
 
-    batchLimit caps how many adjacent items run in one worker invocation. The
-    workflow receives the full list of results in input order at the phase barrier.
+    Adjacent items are batched by group size and pool width. An optional
+    batchLimit caps the number of items in one worker invocation. The workflow
+    receives the full list of results in input order at the phase barrier.
     When passThreads is set, each invocation receives (item, threads) where threads
     divides the phase's CPU budget across its concurrent items. When priorityKey
     is set, items are ordered highest-key-first across all groups in the phase as
@@ -45,7 +46,7 @@ class BuildStage:
     phase: Phase
     function: Callable
     items: list
-    batchLimit: int = 1
+    batchLimit: Optional[int] = None
     passThreads: bool = False
     timingCategory: Optional[str] = None
     priorityKey: Optional[Callable] = None
@@ -170,7 +171,10 @@ def _runPhase(groups, executor, width, threads):
                 break
             stage = group.stage
             stageThreads = threads if stage.passThreads else None
-            size = max(1, min(stage.batchLimit, (len(stage.items) + 4 * width - 1) // (4 * width)))
+            size = (len(stage.items) + 4 * width - 1) // (4 * width)
+            if stage.batchLimit is not None:
+                size = min(size, stage.batchLimit)
+            size = max(1, size)
             for start in range(0, len(stage.items), size):
                 if skipped(group):
                     break

@@ -212,6 +212,28 @@ def test_singleton_can_expand_to_the_available_budget(monkeypatch):
     assert getPool.call_args.kwargs["n_jobs"] == 4
 
 
+@pytest.mark.parametrize(
+    "width, stageOptions, expectedBatchSize",
+    [(2, {}, 4), (4, {}, 2), (2, {"batchLimit": 1}, 1)],
+)
+def test_derive_batches_automatically_unless_capped(monkeypatch, width, stageOptions, expectedBatchSize):
+    items = list(range(32))
+
+    def workflow():
+        return (yield Build.BuildStage(Build.Phase.DERIVE, int, items, **stageOptions))
+
+    with ThreadPoolExecutor(width) as pool:
+        submit = MagicMock(wraps=pool.submit)
+        monkeypatch.setattr(pool, "submit", submit)
+        monkeypatch.setattr(Build, "get_memmapping_executor", lambda **_: pool)
+        monkeypatch.setattr(Build, "_liveExecutorWidth", lambda: 0)
+        assert Build.runBuildStages([workflow()], width)[0].result() == items
+
+    assert [len(call.args[2]) for call in submit.call_args_list] == [expectedBatchSize] * (
+        len(items) // expectedBatchSize
+    )
+
+
 def test_worker_failure_stops_only_its_own_step(monkeypatch):
     def valid():
         return (yield Build.BuildStage(Build.Phase.DERIVE, int, ["4"]))

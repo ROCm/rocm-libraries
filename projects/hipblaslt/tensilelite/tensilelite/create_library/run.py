@@ -1191,7 +1191,7 @@ def benchmarkKernelStages(build: BenchmarkKernelBuild):
     """
     generate = functools.partial(_writeBenchmarkSource, build.kernelWriterAssembly, build.rocisaData,
                                  build.outOptions, build.splitGSU, build.assemblyTmpPath)
-    results = yield BuildStage(Phase.GENERATE, generate, build.asmKernels)
+    results = yield BuildStage(Phase.GENERATE, generate, build.asmKernels, batchLimit=1)
 
     with timing_context("python_kernel_validate"):
         allGroups = list(build.asmGroups)
@@ -1206,7 +1206,7 @@ def benchmarkKernelStages(build: BenchmarkKernelBuild):
 
     assemble = functools.partial(_assembleBenchmarkSource, build.asmToolchain.assembler, build.archNames,
                                  build.assemblyTmpPath, build.removeTemporaries)
-    assembled = yield BuildStage(Phase.ASSEMBLE, assemble, results)
+    assembled = yield BuildStage(Phase.ASSEMBLE, assemble, results, batchLimit=1)
     failed = {group.key for group, ok in zip(build.asmGroups, assembled) if not ok}
     if failed:
         build.asmGroups[:] = [g for g in build.asmGroups if g.key not in failed]

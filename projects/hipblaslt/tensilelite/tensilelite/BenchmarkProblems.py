@@ -381,7 +381,7 @@ def _candidateSolutionStages(problemType, constantParams, permutations, assemble
     forks = list(permutations)
     category = "python_solgen_forked_solutions" if forks else ("python_solgen_custom_kernels" if customNames else None)
     raw = yield BuildStage(Phase.DERIVE, derive if customNames else deriveFork,
-                           forks + list(customNames), batchLimit=32, timingCategory=category)
+                           forks + list(customNames), timingCategory=category)
 
     # Filter out None and duplicates. Solutions compare by name, and that name
     # records only the register-allocation mode, so two configs with one mode
@@ -567,7 +567,7 @@ def _loadSolutionPool(solutionPoolFiles):
     Each file is parsed once; the parsed data is cached for later solution construction.
     """
     def indexFiles():
-        entries = yield BuildStage(Phase.INDEX, _parsePoolFile, list(solutionPoolFiles))
+        entries = yield BuildStage(Phase.INDEX, _parsePoolFile, list(solutionPoolFiles), batchLimit=1)
         poolIndex = {}
         for ptStr, poolFile, data in entries:
             print2("# Pool file {}: ProblemType={}, {} solutions".format(poolFile, ptStr, len(data["Solutions"])))
