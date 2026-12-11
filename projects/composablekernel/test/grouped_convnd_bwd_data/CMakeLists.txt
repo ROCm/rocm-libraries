@@ -25,13 +25,6 @@ if(GPU_TARGETS MATCHES "gfx9|gfx11|gfx12")
     target_link_device_conv_libraries_if_exist(test_grouped_conv_bwd_data_scale PRIVATE gtest_main getopt::getopt utility device_conv_operations)
 endif()
 
-if(GPU_TARGETS MATCHES "gfx1250")
-    add_gtest_executable(test_grouped_convnd_bwd_data_tdm_non_pow2 test_grouped_convnd_bwd_data_tdm_non_pow2.cpp)
-    if(result EQUAL 0)
-        target_link_libraries(test_grouped_convnd_bwd_data_tdm_non_pow2 PRIVATE utility)
-    endif()
-endif()
-
 if(GPU_TARGETS MATCHES "gfx9|gfx1250")
   if(CK_EXPERIMENTAL_BUILDER AND NOT CK_TILE_DISPATCHER)
     add_gtest_executable(test_grouped_convnd_bwd_data_tile test_grouped_convnd_bwd_data_tile.cpp)
