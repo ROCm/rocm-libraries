@@ -687,6 +687,15 @@ inline std::map<std::string, int> initArchCaps(const IsaVersion& isaVersion)
     rv["HasDotInstructionHalf"]       = checkInList(isaVersion, {{9, 4, 2}, {9, 5, 0}}) || isaVersion[0] == 11;
     rv["HasDotInstructionBF16"]       = checkInList(isaVersion, {{9, 5, 0}}) || isaVersion[0] == 11;
 
+    // Navi (gfx10 / gfx11, up to and including (11,5,3)) WMMA reads MIInputPerThread == mi[2]
+    // (MatrixInstK) per thread, instead of the MFMA mi[0]*mi[2]*mi[3]/wavefrontSize formula used
+    // everywhere else. gfx12 WMMA (HasWMMA_V3) is deliberately EXCLUDED by the (11,5,3) upper
+    // bound -- it takes the MFMA-style count. Read together with the orthogonal asmCaps gate
+    // (not HasMFMA) && HasWMMA. Mirrors the old IsaVersion(10,0,0) <= isa <= IsaVersion(11,5,3)
+    // range used in three places in SolutionStructs/Validators/MatrixInstruction.py (the
+    // MIInputPerThread derivation and its two validation asserts).
+    rv["UsesNaviWmmaInputPerThread"]  = isaVersion >= IsaVersion{{10, 0, 0}} && isaVersion <= IsaVersion{{11, 5, 3}};
+
     // gfx950 has v_permlane16_swap_b32, so its wave64 MI16 paired dwordx4 stores can assemble
     // the eight rows with two in-place permlane16 swaps instead of ds_bpermute x4 + s_waitcnt +
     // v_permlane32_swap x2. Other archs lack the instruction (or the matching lane layout) and
