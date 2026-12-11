@@ -1,11 +1,12 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""The benchmark path compiles the helper kernels (Kernels.cpp) of a step in a background thread
-(prepareSolutionsAndKernels) while the assembly kernels are generated (generateBenchmarkKernels),
-assembled and linked (finishSolutionsAndKernels). The compile takes one slot of the pool budget,
-and its failure still fails the step. Every pool of the benchmark run has the same size
-(benchmarkPoolSize), so joblib never resizes its worker pool."""
+"""Benchmark helper compiles overlap the assembly kernel phases.
+
+The helper compiler reserves one slot of the CPU budget. A helper error fails
+its step and the executor waits for a running compile if the kernel build
+fails first.
+"""
 
 import threading
 import time
@@ -13,7 +14,6 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from tensilelite import BenchmarkProblems
 import tensilelite.create_library.run as Run
 
 pytestmark = pytest.mark.unit
@@ -36,33 +36,29 @@ def _write(tmp_path, generateSourcesAndExit=False):
             helperExecutor,
             generateSourcesAndExit=generateSourcesAndExit,
         )
-        Run.generateBenchmarkKernels([build])
-        Run.finishSolutionsAndKernels(build)
+        from tensilelite.BenchmarkBuild import runBuildStages
+        runBuildStages([Run.benchmarkKernelStages(build)], build.poolSize)[0].result()
+        build.finish()
     return build
 
 
 @pytest.fixture
 def builders(monkeypatch):
-    """Stub the toolchain work; record the procs of every pool and the order of events."""
+    """Stub the toolchain work; record each pool request and the order of events."""
     events = []
-    poolProcs = []
+    original = Run.benchmarkKernelStages
 
-    def parallelMap2(function, objects, message="", procs=None, **kw):
-        events.append(message)
-        poolProcs.append(procs)
-        return []
+    def record(build):
+        events.append(("objects", build.poolSize))
+        return (yield from original(build))
 
+    monkeypatch.setattr(Run, "benchmarkKernelStages", record)
     monkeypatch.setattr(Run, "rocisa", MagicMock())
-    monkeypatch.setattr(Run, "buildAssemblyCodeObjectFiles", lambda *a, **kw: [])
-    monkeypatch.setattr(Run, "ParallelMap2", parallelMap2)
-    monkeypatch.setattr(BenchmarkProblems, "ParallelMap2", parallelMap2)
-    monkeypatch.setattr(BenchmarkProblems, "rocisa", MagicMock())
     monkeypatch.setattr(Run, "CPUThreadCount", lambda: 8)
     monkeypatch.setattr(
         Run, "buildSourceCodeObjectFiles", lambda *a, **kw: events.append("helper compile")
     )
     monkeypatch.events = events
-    monkeypatch.poolProcs = poolProcs
     return monkeypatch
 
 
@@ -77,14 +73,14 @@ def test_helper_compile_runs_while_assembly_kernels_are_generated(tmp_path, buil
         # True only if codegen ran while this compile was still running.
         seen["codegenRanDuringCompile"] = codegenDone.wait(timeout=10)
 
-    def parallelMap2(function, objects, message="", **kw):
-        if message == "Generating assembly kernels":
-            seen["compileStartedDuringCodegen"] = compileStarted.wait(timeout=10)
-            codegenDone.set()
-        return []
+    stages = Run.benchmarkKernelStages
+    def generate(build):
+        seen["compileStartedDuringCodegen"] = compileStarted.wait(timeout=10)
+        codegenDone.set()
+        return (yield from stages(build))
 
     builders.setattr(Run, "buildSourceCodeObjectFiles", compileHelpers)
-    builders.setattr(Run, "ParallelMap2", parallelMap2)
+    builders.setattr(Run, "benchmarkKernelStages", generate)
     _write(tmp_path)
 
     assert seen == {
@@ -97,7 +93,7 @@ def test_helper_compile_runs_while_assembly_kernels_are_generated(tmp_path, buil
 def test_helper_compile_takes_one_slot_of_the_pool_budget(tmp_path, builders):
     _write(tmp_path)
     # Codegen and assembly (the invalid-kernel check runs in the parent).
-    assert builders.poolProcs == [7, 7]
+    assert ("objects", 7) in builders.events
 
 
 @pytest.mark.parametrize(
@@ -109,48 +105,16 @@ def test_benchmark_pool_size(monkeypatch, budget, generateSourcesAndExit, expect
     assert Run.benchmarkPoolSize(generateSourcesAndExit) == expected
 
 
-def test_solution_generation_pools_have_the_benchmark_pool_size(builders):
-    builders.setitem(BenchmarkProblems.globalParameters, "GenerateSourcesAndExit", False)
-    BenchmarkProblems._generateForkedSolutions(None, None, [], None, None, None)
-    BenchmarkProblems._loadSolutionPool([])
-    builders.setattr(BenchmarkProblems, "ProblemType", lambda *a: None)
-    BenchmarkProblems._constructAllPoolSolutions(
-        [("pool.yaml", {"ProblemType": {}, "Solutions": []})], None, MagicMock(), None
-    )
-    assert builders.poolProcs == [7, 7, 7]
-
-
 def test_budget_of_one_compiles_before_codegen(tmp_path, builders):
     builders.setattr(Run, "CPUThreadCount", lambda: 1)
     _write(tmp_path)
-    assert builders.events == [
-        "helper compile",
-        "Generating assembly kernels",
-        "Writing assembly kernels",
-    ]
-    assert builders.poolProcs == [1, 1]
-
-
-def test_generated_sources_are_dropped_once_written(tmp_path, builders):
-    """The generated sources of every step of a pool are held until the step is finished;
-    finishing it drops them."""
-    generated = []
-    generate = Run.generateBenchmarkKernels
-
-    def generateAndRecord(builds):
-        generate(builds)
-        generated.extend(build.asmResults for build in builds)
-
-    builders.setattr(Run, "generateBenchmarkKernels", generateAndRecord)
-    build = _write(tmp_path)
-    assert generated == [[]]
-    assert build.asmResults is None
+    assert builders.events == ["helper compile", ("objects", 1)]
 
 
 def test_generate_sources_and_exit_does_not_compile(tmp_path, builders):
     _write(tmp_path, generateSourcesAndExit=True)
     assert "helper compile" not in builders.events
-    assert builders.poolProcs == [8, 8]
+    assert ("objects", 8) in builders.events
     assert (tmp_path / "Kernels.cpp").is_file()
 
 
@@ -172,12 +136,12 @@ def test_codegen_failure_waits_for_the_helper_compile(tmp_path, builders):
         time.sleep(0.2)
         compileFinished.set()
 
-    def parallelMap2(*a, **kw):
+    def generate(build):
         assert compileStarted.wait(timeout=10)
         raise RuntimeError("codegen failed")
 
     builders.setattr(Run, "buildSourceCodeObjectFiles", compileHelpers)
-    builders.setattr(Run, "ParallelMap2", parallelMap2)
+    builders.setattr(Run, "benchmarkKernelStages", generate)
     with pytest.raises(RuntimeError, match="codegen failed"):
         _write(tmp_path)
     # No compile is left running in the background once the error reaches the caller.

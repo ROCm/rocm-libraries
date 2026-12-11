@@ -920,6 +920,14 @@ TEST_F(TestGpuFlydslSdpaBwdMergedLargeRowBroadcastBiasBfp16, GradientsAreFiniteA
     expectLargeRowBroadcastBias(MERGED_ENGINE, DataType::BFLOAT16, 90.0);
 }
 
+TEST_F(TestGpuFlydslSdpaBwdMergedLargeRowBroadcastBiasBfp16,
+       DropoutGradientsAreFiniteAndMatchTheReference)
+{
+    BwdCase c = largeRowBroadcastBiasCase(DataType::BFLOAT16, 90.0, 100);
+    c.dropout = 0.2F;
+    expectCase(MERGED_ENGINE, c);
+}
+
 TEST_F(TestGpuFlydslSdpaBwdSplitLargeRowBroadcastBiasFp16, GradientsAreFiniteAndMatchTheReference)
 {
     expectLargeRowBroadcastBias(SPLIT_ENGINE, DataType::HALF, 16.0);

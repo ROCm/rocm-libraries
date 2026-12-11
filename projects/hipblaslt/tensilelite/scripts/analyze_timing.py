@@ -67,7 +67,7 @@ TIMING_HIERARCHY = {
             "python_kernel_write_assemble": {},
             "python_kernel_write_helpers": {},
             "python_kernel_build_co": {},
-            # The helper-kernel compile (python_kernel_build_src_co, in OVERLAPPING_TOTALS) runs
+            # The helper-kernel compile (python_kernel_build_src_co, in the overlapping totals) runs
             # in a background thread during codegen; this is the time the build then waits for it.
             "python_kernel_build_src_co_wait": {},
             "python_kernel_bench_postprocess": {
@@ -561,6 +561,14 @@ OVERLAPPING_TOTALS_ORDER = [
     "python_kernel_build_src_co.cache_populate",
 ]
 OVERLAPPING_TOTALS = set(OVERLAPPING_TOTALS_ORDER)
+
+
+def _overlapping_categories(timings):
+    """List recorded totals that overlap other timers, including per-step build intervals."""
+    return [c for c in OVERLAPPING_TOTALS_ORDER if c in timings] + sorted(
+        c for c in timings if c.startswith("benchmark_step.")
+    )
+
 
 # Named constants for commonly-referenced hierarchy points (used in tests)
 SOLUTION_GENERATION_PARENT = "python_solution_generation"
@@ -1081,9 +1089,9 @@ def timings_to_tree(timings: Dict[str, List[float]]) -> dict:
     def flat(name: str) -> dict:
         return {"count": len(timings[name]), "total_ms": sum(timings[name])}
 
-    overlapping = {c: flat(c) for c in OVERLAPPING_TOTALS_ORDER if c in timings}
+    overlapping = {c: flat(c) for c in _overlapping_categories(timings)}
     unknown = {c: flat(c) for c in sorted(timings)
-               if c not in ALL_KNOWN_CATEGORIES and c not in OVERLAPPING_TOTALS}
+               if c not in ALL_KNOWN_CATEGORIES and c not in overlapping}
     return {"phases": phases, "overlapping_totals": overlapping, "unknown_categories": unknown}
 
 
@@ -1242,9 +1250,9 @@ def print_summary(timings: Dict[str, List[float]], problem_timings: List[Problem
         return (cat, count, total_ms, mean_ms, as_percentage(total_ms, wall_clock_ms))
 
     # Rows shown below the trees: categories the hierarchy does not know, and the overlapping totals.
-    unknown_rows = [extra_row(c) for c in sorted(
-        set(timings.keys()) - ALL_KNOWN_CATEGORIES - OVERLAPPING_TOTALS)]
-    overlapping_rows = [extra_row(c) for c in OVERLAPPING_TOTALS_ORDER if c in timings]
+    overlapping = _overlapping_categories(timings)
+    unknown_rows = [extra_row(c) for c in sorted(set(timings) - ALL_KNOWN_CATEGORIES - set(overlapping))]
+    overlapping_rows = [extra_row(c) for c in overlapping]
 
     # One layout for every table so their columns line up.
     layout = _table_layout([n for _, tree, _ in tables for n in tree],

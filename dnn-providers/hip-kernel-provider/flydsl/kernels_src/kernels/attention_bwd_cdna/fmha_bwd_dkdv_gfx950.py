@@ -194,20 +194,15 @@ _waitcnt_vm_n = dualwave._waitcnt_vm_n
 _COMPILED = weakref.WeakKeyDictionary()
 
 
-# No `grow-region-complexity-budget` bound here, unlike the dQ and merged
-# modules (see `fmha_bwd_dq_gfx950._COMPILE_HINTS`). That bound exists because
-# the SGPR-tuple spill defect leaves the dQ element-exact tail store losing
-# valid stores on padded dropout objects. This module's docstring records that
-# nothing in this file reaches the underlying backend defect (only a backend
-# fix closes it), so a region-split bound is no lever here; and no dK/dV store
-# has been lost on device: 439/439 padded-dropout dK/dV repeat launches with
-# alternating poison passed (Slurm jobs 68663288 and 68696737).
+# `grow-region-complexity-budget: 1` bounds LLVM 24's region-growth split pass so the
+# dK/dV backward kernel matches the dQ and merged modules' register-pressure behavior.
 _COMPILE_HINTS = {
     "fast_fp_math": True,
     "unsafe_fp_math": True,
     "llvm_options": {
         "enable-post-misched": False,
         "lsr-drop-solution": True,
+        "grow-region-complexity-budget": 1,
     },
 }
 
