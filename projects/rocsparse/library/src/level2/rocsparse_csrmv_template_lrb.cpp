@@ -35,6 +35,8 @@
 #include "csrmv_device.h"
 
 #include <algorithm>
+#include <iterator>
+#include <utility>
 
 #define BLOCK_MULTIPLIER 3
 #define WG_SIZE 256
@@ -56,6 +58,58 @@
 #define VEC_THRESHOLD 5
 #define CSRMV_LRB_SHORT_ROWS_2_LDS_ELEMS 1024
 
+namespace
+{
+    // The state an LRB analysis builds before it hands it to the csrmv info. If the analysis
+    // fails first, the device buffers are freed on the handle stream, after any kernel that uses
+    // them, without waiting for the device or throwing.
+    struct lrb_analysis_buffers
+    {
+        explicit lrb_analysis_buffers(hipStream_t stream_)
+            : stream(stream_)
+        {
+        }
+
+        ~lrb_analysis_buffers()
+        {
+            free_async(this->wg_flags, this->stream);
+            free_async(this->rows_offsets_scratch, this->stream);
+            free_async(this->rows_bins, this->stream);
+            free_async(this->n_rows_bins, this->stream);
+        }
+
+        lrb_analysis_buffers(const lrb_analysis_buffers&) = delete;
+
+        lrb_analysis_buffers& operator=(const lrb_analysis_buffers&) = delete;
+
+        void release_to(_rocsparse_lrb_info& lrb)
+        {
+            lrb.rows_offsets_scratch = std::exchange(this->rows_offsets_scratch, nullptr);
+            lrb.rows_bins            = std::exchange(this->rows_bins, nullptr);
+            lrb.n_rows_bins          = std::exchange(this->n_rows_bins, nullptr);
+            lrb.wg_flags             = std::exchange(this->wg_flags, nullptr);
+            lrb.size                 = this->size;
+            std::copy(std::begin(this->nRowsBins), std::end(this->nRowsBins), lrb.nRowsBins);
+        }
+
+        static void free_async(void* ptr, hipStream_t stream)
+        {
+            if(ptr != nullptr)
+            {
+                WARNING_IF_HIP_ERROR(rocsparse_hipFreeAsync(ptr, stream));
+            }
+        }
+
+        hipStream_t stream{};
+        void*       rows_offsets_scratch{};
+        void*       rows_bins{};
+        void*       n_rows_bins{};
+        uint32_t*   wg_flags{};
+        size_t      size{};
+        int64_t     nRowsBins[rocsparse::lrb_num_bins]{};
+    };
+}
+
 template <typename I, typename J, typename A>
 rocsparse_status rocsparse::csrmv_analysis_lrb_template_dispatch(rocsparse_handle          handle,
                                                                  rocsparse_operation       trans,
@@ -70,45 +124,49 @@ rocsparse_status rocsparse::csrmv_analysis_lrb_template_dispatch(rocsparse_handl
 {
     ROCSPARSE_ROUTINE_TRACE;
 
-    p_csrmv_info[0]                 = new _rocsparse_csrmv_info();
-    rocsparse_csrmv_info csrmv_info = p_csrmv_info[0];
+    // The caller gets an info only from a successful analysis.
+    const auto create_csrmv_info = [&]() {
+        rocsparse_csrmv_info csrmv_info = new _rocsparse_csrmv_info();
 
-    // Store some pointers to verify correct execution
-    csrmv_info->trans       = trans;
-    csrmv_info->m           = m;
-    csrmv_info->n           = n;
-    csrmv_info->nnz         = nnz;
-    csrmv_info->descr       = descr;
-    csrmv_info->csr_row_ptr = csr_row_ptr;
-    csrmv_info->csr_col_ind = csr_col_ind;
+        // Store some pointers to verify correct execution
+        csrmv_info->trans       = trans;
+        csrmv_info->m           = m;
+        csrmv_info->n           = n;
+        csrmv_info->nnz         = nnz;
+        csrmv_info->descr       = descr;
+        csrmv_info->csr_row_ptr = csr_row_ptr;
+        csrmv_info->csr_col_ind = csr_col_ind;
 
-    csrmv_info->index_type_I = rocsparse::get_indextype<I>();
-    csrmv_info->index_type_J = rocsparse::get_indextype<J>();
+        csrmv_info->index_type_I = rocsparse::get_indextype<I>();
+        csrmv_info->index_type_J = rocsparse::get_indextype<J>();
+
+        return csrmv_info;
+    };
 
     // The LRB compute kernels support only rocsparse_operation_none, so no kernel reads the bins
     // of any other operation.
     if(trans != rocsparse_operation_none)
     {
+        p_csrmv_info[0] = create_csrmv_info();
         return rocsparse_status_success;
     }
 
     // Stream
     hipStream_t stream = handle->stream;
 
-    RETURN_IF_HIP_ERROR(
-        rocsparse_hipMallocAsync(&csrmv_info->lrb.rows_offsets_scratch, sizeof(J) * m, stream));
-    RETURN_IF_HIP_ERROR(
-        rocsparse_hipMallocAsync(&csrmv_info->lrb.rows_bins, sizeof(J) * m, stream));
+    lrb_analysis_buffers lrb(stream);
+
+    RETURN_IF_HIP_ERROR(rocsparse_hipMallocAsync(&lrb.rows_offsets_scratch, sizeof(J) * m, stream));
+    RETURN_IF_HIP_ERROR(rocsparse_hipMallocAsync(&lrb.rows_bins, sizeof(J) * m, stream));
     // Counters past lrb_num_bins exist only so that phase 1 stays in bounds for rows LRB rejects.
     RETURN_IF_HIP_ERROR(rocsparse_hipMallocAsync(
-        &csrmv_info->lrb.n_rows_bins, sizeof(J) * rocsparse::lrb_num_bin_counters, stream));
+        &lrb.n_rows_bins, sizeof(J) * rocsparse::lrb_num_bin_counters, stream));
 
     RETURN_IF_HIP_ERROR(
-        rocsparse_hipMemsetAsync(csrmv_info->lrb.rows_offsets_scratch, 0, sizeof(J) * m, stream));
-    RETURN_IF_HIP_ERROR(
-        rocsparse_hipMemsetAsync(csrmv_info->lrb.rows_bins, 0, sizeof(J) * m, stream));
+        rocsparse_hipMemsetAsync(lrb.rows_offsets_scratch, 0, sizeof(J) * m, stream));
+    RETURN_IF_HIP_ERROR(rocsparse_hipMemsetAsync(lrb.rows_bins, 0, sizeof(J) * m, stream));
     RETURN_IF_HIP_ERROR(rocsparse_hipMemsetAsync(
-        csrmv_info->lrb.n_rows_bins, 0, sizeof(J) * rocsparse::lrb_num_bin_counters, stream));
+        lrb.n_rows_bins, 0, sizeof(J) * rocsparse::lrb_num_bin_counters, stream));
 
     dim3 blocks(256);
     dim3 threads(WG_SIZE);
@@ -120,8 +178,8 @@ rocsparse_status rocsparse::csrmv_analysis_lrb_template_dispatch(rocsparse_handl
         stream,
         m,
         csr_row_ptr,
-        static_cast<J*>(csrmv_info->lrb.rows_offsets_scratch),
-        static_cast<J*>(csrmv_info->lrb.n_rows_bins));
+        static_cast<J*>(lrb.rows_offsets_scratch),
+        static_cast<J*>(lrb.n_rows_bins));
 
     // Copy bin sizes to CPU for later workgroup size determination.
     // If we modify the phase-2 and phase-3 preprocessing kernels so we don't directly reuse
@@ -130,7 +188,7 @@ rocsparse_status rocsparse::csrmv_analysis_lrb_template_dispatch(rocsparse_handl
     // size and then do more in the (SpMV) kernels to compute intra-kernel iteration bounds.
     J temp[rocsparse::lrb_num_bin_counters];
     RETURN_IF_HIP_ERROR(rocsparse_hipMemcpyAsync(temp,
-                                                 csrmv_info->lrb.n_rows_bins,
+                                                 lrb.n_rows_bins,
                                                  sizeof(J) * rocsparse::lrb_num_bin_counters,
                                                  hipMemcpyDeviceToHost,
                                                  stream));
@@ -140,17 +198,15 @@ rocsparse_status rocsparse::csrmv_analysis_lrb_template_dispatch(rocsparse_handl
                    temp + rocsparse::lrb_num_bin_counters,
                    [](J count) { return count != 0; }))
     {
-        delete csrmv_info;
-        p_csrmv_info[0] = nullptr;
         RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(
             rocsparse_status_not_implemented,
-            "the LRB algorithm does not support rows with more than 2^31 non-zeros; use the row "
-            "split algorithm instead");
+            "the LRB algorithm does not support a CSR row or CSC column with more than 2^31 "
+            "non-zeros; use the row split algorithm instead");
     }
 
     for(int i = 0; i < rocsparse::lrb_num_bins; i++)
     {
-        csrmv_info->lrb.nRowsBins[i] = temp[i];
+        lrb.nRowsBins[i] = temp[i];
     }
 
     RETURN_IF_HIPLAUNCHKERNELGGL_ERROR((rocsparse::csrmvn_preprocess_device_32_bins_3phase_phase2),
@@ -158,7 +214,7 @@ rocsparse_status rocsparse::csrmv_analysis_lrb_template_dispatch(rocsparse_handl
                                        1,
                                        0,
                                        stream,
-                                       static_cast<J*>(csrmv_info->lrb.n_rows_bins));
+                                       static_cast<J*>(lrb.n_rows_bins));
 
     RETURN_IF_HIPLAUNCHKERNELGGL_ERROR(
         (rocsparse::csrmvn_preprocess_device_32_bins_3phase_phase3<WG_SIZE>),
@@ -168,9 +224,9 @@ rocsparse_status rocsparse::csrmv_analysis_lrb_template_dispatch(rocsparse_handl
         stream,
         m,
         csr_row_ptr,
-        static_cast<J*>(csrmv_info->lrb.rows_offsets_scratch),
-        static_cast<J*>(csrmv_info->lrb.n_rows_bins),
-        static_cast<J*>(csrmv_info->lrb.rows_bins));
+        static_cast<J*>(lrb.rows_offsets_scratch),
+        static_cast<J*>(lrb.n_rows_bins),
+        static_cast<J*>(lrb.rows_bins));
 
     // Optionally, sort bins (adds preprocessing cost, but often substantially reduces SpMV consumer-kernel time)
     /*if(true)
@@ -249,18 +305,22 @@ rocsparse_status rocsparse::csrmv_analysis_lrb_template_dispatch(rocsparse_handl
         uint32_t block_size      = WG_SIZE;
         uint32_t bin_max_row_len = (1 << j);
         uint32_t num_wgs_per_row = (bin_max_row_len - 1) / (BLOCK_MULTIPLIER * block_size) + 1;
-        int64_t  grid_size = static_cast<int64_t>(csrmv_info->lrb.nRowsBins[j]) * num_wgs_per_row;
+        int64_t  grid_size       = static_cast<int64_t>(lrb.nRowsBins[j]) * num_wgs_per_row;
 
         max_required_grid = rocsparse::max(grid_size, max_required_grid);
     }
 
     if(max_required_grid != 0)
     {
-        csrmv_info->lrb.size = max_required_grid;
+        lrb.size = max_required_grid;
 
-        RETURN_IF_HIP_ERROR(rocsparse_hipMallocAsync(
-            &csrmv_info->lrb.wg_flags, sizeof(uint32_t) * csrmv_info->lrb.size, stream));
+        RETURN_IF_HIP_ERROR(
+            rocsparse_hipMallocAsync(&lrb.wg_flags, sizeof(uint32_t) * lrb.size, stream));
     }
+
+    rocsparse_csrmv_info csrmv_info = create_csrmv_info();
+    lrb.release_to(csrmv_info->lrb);
+    p_csrmv_info[0] = csrmv_info;
 
     return rocsparse_status_success;
 }
