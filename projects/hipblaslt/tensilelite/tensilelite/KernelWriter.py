@@ -3867,11 +3867,18 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       if papPrefetchUsesStagger:
         module.add(self.declareStaggerParms(kernel))
       skip2ndWaitForDtl = kernel["DirectToLds%s" % tensorParameters1st["tensorChar"]]
-      _emitGlobalReadsSplatFirst(
-        kernel, tensorParameters1st, tensorParameters2nd,
-        lambda: emitTensorLoad(tensorParameters1st),
-        lambda tP: emitTensorLoad(tP["MX"], skipWait=True),
-        lambda: emitTensorLoad(tensorParameters2nd, skipWait=skip2ndWaitForDtl))
+      # Tag the loads with the bank they write (_papWriteToken); the token
+      # state after the issue is unchanged.
+      previousToken = self.states.ldsTensorTokenIdx
+      self.states.ldsTensorTokenIdx = self._papWriteToken(kernel)
+      try:
+        _emitGlobalReadsSplatFirst(
+          kernel, tensorParameters1st, tensorParameters2nd,
+          lambda: emitTensorLoad(tensorParameters1st),
+          lambda tP: emitTensorLoad(tP["MX"], skipWait=True),
+          lambda: emitTensorLoad(tensorParameters2nd, skipWait=skip2ndWaitForDtl))
+      finally:
+        self.states.ldsTensorTokenIdx = previousToken
 
     # A next K range holding only the partial last iteration runs no unrolled
     # iteration, so its first PGR group is never consumed. Its full-DepthU TDM
@@ -12652,6 +12659,37 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       and (stOptLevel == 3 or dcpThickGateFromTokenPasses(kernel)) \
       and kernel["enableTDMA"] and kernel["enableTDMB"] \
       and numWaves > 1
+
+  def _papWriteToken(self, kernel):
+    """Token of the LDS bank a PAP group writes.
+
+    The group refills the bank the trip before it read: the NGLL with PGR2,
+    the last main-loop iteration with PGR1, the last RAP k-tile, or the
+    HalfPLR loop copy. The reads after it use the other bank. With
+    numItersPLR == 0 the read token still names that bank at the issue, since
+    the next trip swaps it at the start of its body. With numItersPLR >= 1 the
+    read-ahead has already swapped it to the bank read next, so the group
+    writes the other one. ldsTensorTokenIdx is no guide: no load advances it
+    in the NLLs.
+    The token barrier planner drops the barrier ahead of the issue and rebuilds
+    barriers from the tags alone, so a tag naming the other bank hides the other
+    waves' reads of this one from it.
+    The HalfPLR body, shared by every loop copy, has no single static bank; each
+    entry follows its copy's own TDM issue and the barrier ahead of it, after
+    which the copy reads only the other bank.
+    A spatial cluster keeps ldsTensorTokenIdx: persistentClusterPrefetchHandoff
+    already drains the reads, barriers and syncs the cluster ahead of the
+    group, and a bank tag would make the planner and the cluster barrier pass
+    add a second barrier and cluster sync of their own.
+    The decoupled-wave token mode tags from ldsTensorTokenIdxA/B, which this
+    does not touch; PAP rejects it.
+    """
+    assert not self.states.dcpTokenGate, "PAP write tag: decoupled-wave tokens are not supported"
+    if persistentSpatialCluster(kernel):
+      return self.states.ldsTensorTokenIdx
+    if self.states.numItersPLR == 0:
+      return self.states.ldsReadTokenIdx
+    return self._nextLdsToken(self.states.ldsReadTokenIdx)
 
   def _needsSingleLoopPGRSync(self, kernel):
     # PGL1+ and a pre-loop local-read transition drain tensorcnt and barrier
