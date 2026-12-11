@@ -3611,11 +3611,45 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                 return True
             return kernel_ctx.pipeline.F_dpad == "t"
 
+        def check_fp8_reachable_behind_pingpong(
+            problem_ctx: ProblemContext, kernel_ctx: KernelContext
+        ) -> bool:
+            # qr_tdm_pingpong's FP8 instances are tried first, so at its head dims the other
+            # TDM pipelines keep only what it leaves (gfx125_qr_tdm_pingpong_fp8_prefill):
+            # block scales, the bucket's own head dims without a bias and, on qr_tdm, the
+            # runtime sink logit without sink tokens.
+            hdim_pair = (problem_ctx.hdim, problem_ctx.hdim_v)
+            pipeline = kernel_ctx.pipeline
+            if problem_ctx.dtype in cls._DT_MXFP8:
+                # Packed GQA merges under 128 rows, which its MX tiles take unmerged.
+                return not (
+                    hdim_pair in GFX125_QR_TDM_PINGPONG_MX_PREFILL_HDIMS
+                    and pipeline.tag == "qr_tdm_fp8_sched"
+                    and pipeline.F_packgqa == "t"
+                )
+            if (
+                problem_ctx.dtype not in cls._DT_FP8_FP8BF16
+                or hdim_pair not in GFX125_QR_TDM_PINGPONG_FP8_HDIMS
+            ):
+                return True
+            if (
+                pipeline.tag not in ("qr_tdm", "qr_tdm_fp8_sched")
+                or pipeline.F_qscale == "blockscale"
+            ):
+                return True
+            # Its unconstrained 128-row tile takes every elementwise bias.
+            if pipeline.F_bias != "no":
+                return False
+            # With sink tokens qr_tdm_fp8_sched takes the bucket's own head dims and
+            # qr_tdm_pingpong every narrower one, which leaves qr_tdm none.
+            return not (pipeline.tag == "qr_tdm" and pipeline.F_sink == "t")
+
         rules.extend(
             [
                 check_gemm0_k,
                 check_qr_tdm_unpadded_head_reachable,
                 check_qr_d32_d96_padded,
+                check_fp8_reachable_behind_pingpong,
                 check_tile_owner,
                 check_persistent_tile,
                 check_qr_tdm_fp8_sched_codegen_compatibility,

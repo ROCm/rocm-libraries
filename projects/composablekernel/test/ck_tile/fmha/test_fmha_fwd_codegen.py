@@ -318,7 +318,7 @@ bool run_one() {
          >> has_cu_sk >> has_sk_ptr >> has_sink_ptr >> o_offset >> a.stride_o
          >> a.nhead_stride_o >> a.batch_stride_o >> a.block_scale_size_q
          >> a.block_scale_size_kv
-         >> layout >> has_cu_sq >> has_sq_ptr)) return false;
+         >> layout >> has_cu_sq >> has_sq_ptr >> a.stride_k_descale)) return false;
     t.mask_type = static_cast<mask_enum>(mask);
     t.bias_type = static_cast<bias_enum>(bias);
     t.qscale_type = static_cast<quant_scale_enum>(scale);
@@ -565,6 +565,7 @@ class _CompiledDispatcher:
             layout=-1,
             has_cu_sq=0,
             has_sq_ptr=0,
+            stride_k_descale=4,
         )
         if changes.keys() - case.keys():
             raise ValueError(
@@ -2909,7 +2910,8 @@ class TestGfx125V128Codegen(unittest.TestCase):
                     ["gfx1250"], f"*d128_{dtype}_batch*", 0, [128], "simplified"
                 )
                 sched = [k for k in kernels if _is_plain_fp8_sched(k)]
-                per_lse = 2 if dtype == "mxfp8" else 16
+                # per mask: sinks x (four scale kinds, and block scales with a bias)
+                per_lse = 2 if dtype == "mxfp8" else 10
                 self.assertEqual(
                     Counter((k.F_pipeline.F_mask, k.F_pipeline.F_lse) for k in sched),
                     Counter(
@@ -2990,7 +2992,7 @@ class TestGfx125V128Codegen(unittest.TestCase):
                         ["gfx1250"], f"*d128_{dtype}_batch*", 0, [128], mask_impl
                     )
                     sched = [k for k in kernels if _is_plain_fp8_sched(k)]
-                    per_mask = 2 if dtype == "mxfp8" else 16
+                    per_mask = 2 if dtype == "mxfp8" else 10
                     self.assertEqual(
                         Counter(k.F_pipeline.F_mask for k in sched),
                         Counter({mask: per_mask for mask in masks}),
@@ -3060,11 +3062,22 @@ class TestGfx125V128Codegen(unittest.TestCase):
                 }
                 self.assertTrue(by_bias["no"])
                 self.assertFalse(by_bias["alibi"])
-                # MX + bias is not implemented; the other dtypes mirror the no-bias set.
+                # MX + bias is not implemented. Elsewhere qr_tdm_pingpong takes the bias
+                # ahead of this pipeline but under block scales, which mirror the no-bias
+                # set.
                 if dtype == "mxfp8":
                     self.assertFalse(by_bias["bias"])
                 else:
-                    self.assertEqual(by_bias["bias"], by_bias["no"])
+                    self.assertEqual(
+                        by_bias["bias"],
+                        Counter(
+                            {
+                                variant: count
+                                for variant, count in by_bias["no"].items()
+                                if variant[1] == "blockscale"
+                            }
+                        ),
+                    )
                     self.assertIn("bias_enum::elementwise_bias", pool.render("test"))
                 for k in sched:
                     if k.F_pipeline.F_bias == "bias":
@@ -3233,10 +3246,19 @@ class TestGfx125V128Codegen(unittest.TestCase):
                     {k.F_pipeline.tag for k in d192_all},
                     {"qr_tdm_pingpong", fp8_sched, "qr_tdm"},
                 )
-                self.assertEqual(
-                    Counter(key(k) for k in d192),
-                    Counter(key(k) for k in d128 if k.F_pipeline.tag == fp8_sched),
+                expected = Counter(
+                    key(k) for k in d128 if k.F_pipeline.tag == fp8_sched
                 )
+                if dtype.startswith("mx"):
+                    # qr_tdm_pingpong's MX tiles at D192/V128 take what packed GQA merges
+                    expected = Counter(
+                        {
+                            variant: count
+                            for variant, count in expected.items()
+                            if not variant[0].startswith("packgqa")
+                        }
+                    )
+                self.assertEqual(Counter(key(k) for k in d192), expected)
                 for k in d192:
                     t = k.F_tile
                     one_wave = _fp8_sched_kind(k) == "packgqa_32row"
@@ -5631,6 +5653,122 @@ class TestCompiledGfx125DispatchInvariants(unittest.TestCase):
                 # the FP8 head dims of partial 8-element rows, which the sweep leaves out)
                 self.assertEqual(used, {k.F_pipeline.tag for k in kernels} - {"qr"})
 
+    # Reachability witnesses: query rows, keys and (batch, query heads, KV heads).
+    WITNESS_ROWS = (1, 16, 17, 24, 64, 128, 1024)
+    WITNESS_KEYS = (100, 512)
+    WITNESS_GRIDS = ((1, 1, 1), (2, 8, 2), (64, 8, 8), (1, 32, 8), (1, 64, 1))
+    WITNESS_MASKS = {
+        "no": (dict(mask=0),),
+        "s_no": (dict(mask=0),),
+        "causal": (
+            dict(mask=2, window_size_left=-1, window_size_right=0),
+            dict(mask=1, window_size_left=-1, window_size_right=0),
+        ),
+        "s_mask": (
+            dict(mask=2, window_size_left=-1, window_size_right=0),
+            dict(mask=2, window_size_left=100, window_size_right=0),
+        ),
+        "generic": (
+            dict(mask=2, window_size_left=100, window_size_right=0),
+            dict(mask=3, window_size_left=700, window_size_right=20),
+        ),
+    }
+    # (q, k/v) block sizes: whole and partial 128-row / 32-key chunks
+    WITNESS_BLOCK_SCALES = ((128, 128), (64, 128), (128, 48), (1, 32))
+
+    def witnesses(self, kernel):
+        """Calls (case() fields) an FP8-family instance's traits take, spread over what the
+        dispatch conditions ahead of it test."""
+        p, t = kernel.F_pipeline, kernel.F_tile
+        group = kernel.F_mode == "group"
+        # the tile's head dims and, with head-dim padding, narrower ones of whole and of
+        # partial 8-element rows
+        head_dims = [(kernel.F_hdim, t.F_bn1)]
+        if p.F_dpad == "t":
+            head_dims += [(kernel.F_hdim - n, t.F_bn1 - n) for n in (8, 4)]
+        qscale = {name: code for code, name in _QSCALE_NAMES.items()}[p.F_qscale]
+        if p.F_qscale == "blockscale":
+            scales = [
+                dict(qscale=qscale, block_scale_size_q=q, block_scale_size_kv=kv)
+                for q, kv in self.WITNESS_BLOCK_SCALES
+            ]
+        elif p.F_qscale == "mx":
+            # E8M0 descales on even and on odd pitches
+            scales = [dict(qscale=qscale, stride_k_descale=n) for n in (4, 1)]
+        else:
+            # a block size left set does not change the scale kind
+            scales = [dict(qscale=qscale, block_scale_size_q=q) for q in (0, 64)]
+        if p.F_sink == "t":
+            sinks = (dict(sink=1, has_sink_ptr=1), dict(sink=1))
+        else:
+            sinks = (dict(), dict(has_sink_ptr=1))
+        bias = {name: code for code, name in _BIAS_NAMES.items()}[p.F_bias]
+        for (hq, hv), mask, scale, sink, rows, keys, grid, layout in product(
+            head_dims,
+            self.WITNESS_MASKS[p.F_mask],
+            scales,
+            sinks,
+            self.WITNESS_ROWS,
+            self.WITNESS_KEYS,
+            self.WITNESS_GRIDS,
+            (0, 1),
+        ):
+            batch, nhead_q, nhead_k = grid
+            yield dict(
+                dtype=kernel.F_dtype,
+                hdim_q=hq,
+                hdim_v=hv,
+                group=int(group),
+                batch=batch,
+                nhead_q=nhead_q,
+                nhead_k=nhead_k,
+                seqlen_q=rows * batch if group else rows,
+                seqlen_k=keys * batch if group else keys,
+                max_seqlen_q=rows,
+                layout=layout,
+                bias=bias,
+                **mask,
+                **scale,
+                **sink,
+            )
+
+    def test_fp8_instances_reachable(self):
+        """At the FP8 family's default head dims (qr_tdm_pingpong's), dispatch selects every
+        generated instance for some call: none sits behind instances that take all of its
+        calls."""
+        for mask_impl, dtype, hdim_pair in product(
+            ("simplified", "generic"),
+            ("fp8", "fp8bf16", "mxfp8", "mxfp8bf16"),
+            _GFX125_HDIMS_FP8,
+        ):
+            hdim = hdim_pair[0]
+            with self.subTest(mask=mask_impl, dtype=dtype, hdim=hdim):
+                pool, kernels = get_fwd_blobs(
+                    ["gfx1250"], f"fmha_fwd_d{hdim}_{dtype}_*", 0, [hdim], mask_impl
+                )
+                kernels = [k for k in kernels if k.F_dtype == dtype]
+                self.assertTrue(kernels)
+                dispatch = _CompiledDispatcher(
+                    self, pool, kernels, filter_fn=lambda trait: True
+                )
+                calls = {
+                    tuple(sorted(call.items())): call
+                    for kernel in kernels
+                    for call in self.witnesses(kernel)
+                }
+                calls = list(calls.values())
+                selected = set()
+                for num_cus in (16, 256):
+                    selected.update(dispatch.run_many(calls, num_cus=num_cus))
+                self.assertEqual(
+                    [
+                        k.name
+                        for k, index in dispatch.kernel_ids
+                        if index not in selected
+                    ],
+                    [],
+                )
+
     def test_bf16(self):
         self.check("bf16")
 
@@ -5862,35 +6000,23 @@ class TestGfx125QrReplacement(unittest.TestCase):
                 for dtype, by_dim in by_dtype.items():
                     for (hdim, _), traits in by_dim.items():
                         max_bm0 = max(t.bm0 for t in traits)
-                        seen = {}
+                        seen = set()
                         for trait in traits:
                             condition = condition_template.format(
                                 F_if="if",
                                 **api_trait_fmt_args(arch, dtype, hdim, trait, max_bm0),
                             )
                             condition = re.sub(r"/\*.*?\*/|\s+", "", condition)
-                            first = seen.setdefault(condition, trait)
-                            if first is not trait:
-                                # qr_tdm_pingpong takes the FP8 elementwise bias ahead of
-                                # qr_tdm: its fully padded instance has qr_tdm's condition.
-                                self.assertIn("fp8", dtype, trait)
-                                self.assertEqual(
-                                    (
-                                        first.pipeline_tag,
-                                        trait.pipeline_tag,
-                                        trait.bias,
-                                    ),
-                                    ("qr_tdm_pingpong", "qr_tdm", "bias"),
-                                    trait,
-                                )
+                            self.assertNotIn(condition, seen, trait)
+                            seen.add(condition)
 
     def test_instance_budget(self):
         # The forward inventory: gfx1250, receipt 0, --optdim=-1, no filter. The bounds are
         # the current counts: pruning passes, and a bound moves up only with the change
         # that explains the growth.
         for mask, total in (
-            ("simplified", 13152),
-            ("generic", 17196),
+            ("simplified", 12316),
+            ("generic", 16092),
         ):
             with self.subTest(mask=mask):
                 _, kernels = get_fwd_blobs(["gfx1250"], None, 0, [-1], mask)
