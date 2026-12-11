@@ -90,7 +90,6 @@ list(REMOVE_DUPLICATES STINKYTOFU_ARCHS_TO_BUILD)
 # cost table by identity (threaded from the conversion entry as ModuleOptions.ArchName),
 # not by resolving the shared triple. The pipeline stays keyed on the triple and is shared. So the
 # pair is allowed here; the identity, not a first-match triple lookup, keeps their costs apart.
-# Gfx1251 has its own {12,5,1} triple, so it can share a library with either stepping.
 
 foreach(arch ${STINKYTOFU_ARCHS_TO_BUILD})
     list(APPEND STINKYTOFU_ARCHS "${arch}")
@@ -221,14 +220,13 @@ endif()
 option(STINKYTOFU_BUILD_TESTS "Build StinkyTofu unit tests" ${_stinkytofu_build_tests_default})
 
 # The test suite names GfxArchID::Gfx1250 in roughly two dozen files, so it needs the v1 stepping
-# to be present. The default build (Gfx1250 + Gfx1250v0 + Gfx1251) satisfies that, and so does a
-# Gfx1250-only build; a build without Gfx1250 (v0-only or Gfx1251-only) lacks the enumerator and
-# would fail in a pile of compile errors.
+# to be present. The default build (Gfx1250 + Gfx1250v0) satisfies that, and so does a Gfx1250-only
+# build; only a v0-*only* build lacks the enumerator and would fail in a pile of compile errors.
 if(STINKYTOFU_BUILD_TESTS AND NOT "Gfx1250" IN_LIST STINKYTOFU_ARCHS_TO_BUILD)
     message(FATAL_ERROR
         "The test suite is written against GfxArchID::Gfx1250, so it needs Gfx1250 in "
         "STINKYTOFU_ARCHS_TO_BUILD (the default 'all' includes it). Add Gfx1250, or set "
-        "-DSTINKYTOFU_BUILD_TESTS=OFF for a build without it.")
+        "-DSTINKYTOFU_BUILD_TESTS=OFF for a v0-only build.")
 endif()
 
 # dladdr() used in IntrinsicRegistry.cpp requires -ldl

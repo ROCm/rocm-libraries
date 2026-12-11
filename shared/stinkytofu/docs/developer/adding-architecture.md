@@ -17,11 +17,8 @@ Adding a new architecture involves:
 
 | Architecture | Type | `DEF_ARCH` defaults | Notes |
 |--------------|------|--------------------|-------|
-| **Gfx1250** | RDNA4 | cycle=1, latency=1, VGPR=256, SGPR=102, AGPR=0 | v1 silicon (shipping stepping); in `"all"` |
-| **Gfx1250v0** | RDNA4 | same | v0 stepping of the same chip; cost-only delta; in `"all"` |
-| **Gfx1251** | RDNA4 | same, `{12,5,1}` triple | gfx1250 derivative: adds f64 WMMA, higher WMMA costs; shares the gfx1250 pipeline and allocation rules; in `"all"` |
-
-`"all"` (the default `STINKYTOFU_ARCHS_TO_BUILD`) builds Gfx1250, Gfx1250v0 and Gfx1251.
+| **Gfx1250** | RDNA4 | cycle=1, latency=1, VGPR=256, SGPR=102, AGPR=0 | v1 silicon (shipping stepping); what `"all"` builds |
+| **Gfx1250v0** | RDNA4 | same | v0 stepping of the same chip; opt-in, cost-only delta, cannot share a build with Gfx1250 |
 
 Gfx1250v0 is not a separate ISA: it shares Gfx1250's entire instruction set (same
 mnemonics, opcodes and encodings, same `DEF_ARCH` metadata and `{12,5,0}` triple). It differs
@@ -48,7 +45,6 @@ via `-DSTINKYTOFU_ARCHS_TO_BUILD=...`.
 set(STINKYTOFU_ALL_ARCHS
     Gfx1250
     Gfx1250v0
-    Gfx1251
     GfxYourArch    # <-- Add here (or leave out to keep it opt-in)
 )
 ```
