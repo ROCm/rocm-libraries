@@ -4,6 +4,7 @@
 """Tests for tools/make_bn_aot_test_vectors.py (no compile, no GPU)."""
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -153,28 +154,104 @@ def test_the_rendering_states_every_instance_and_problem(op, specs, problems, re
     assert f"RO_CAPACITY = {tool.RO_CAPACITY};" in rendered
 
 
-def test_served_digests_match_the_plans(op, specs, problems):
+_SERVED_ROW = re.compile(
+    r'^        \{\{([-0-9, ]+)\}, "((?:[^"\\]|\\.)*)", "([01]*)", (\d+)ULL, (\d+)ULL, (-?\d+)\},$',
+    re.M,
+)
+_FULL_ROW = re.compile(r"^        \{(\d+), (\d+), \{([^}]*)\}\},$", re.M)
+
+
+def _fnv1a64(words) -> int:
+    """FNV-1a 64 over 64-bit words, each as 8 little-endian bytes, written out here so the
+    test does not reuse the tool's fold."""
+    h = 0xCBF29CE484222325
+    for word in words:
+        for shift in range(0, 64, 8):
+            h = ((h ^ ((word >> shift) & 0xFF)) * 0x100000001B3) % (1 << 64)
+    return h
+
+
+def _served_rows(rendered):
+    block = rendered[rendered.index("servedMatrix()") : rendered.index("fullPlans()")]
+    return _SERVED_ROW.findall(block)
+
+
+def _full_rows(rendered):
+    return _FULL_ROW.findall(rendered[rendered.index("fullPlans()") :])
+
+
+def _int64_word(text: str) -> int:
+    return -(1 << 63) if text == "INT64_MIN" else int(text.removesuffix("LL"))
+
+
+def test_served_digests_match_the_plans(op, specs, problems, rendered):
+    from builders.common import batchnorm as adapter
+
+    rows = _served_rows(rendered)
+    assert len(rows) == len(problems)
+    by_dtype = {d: [s for s in specs if s.dtype == d] for d in _cfg.DTYPES}
+    checked = list(range(60)) + list(
+        range(len(problems) - len(tool.refusal_problems(op)), len(problems))
+    )
+    for index in checked:
+        problem = problems[index]
+        values, reason, served, digest, _, _ = rows[index]
+        assert [int(v) for v in values.split(", ")] == tool._problem_values(problem)
+        assert reason.replace('\\"', '"').replace("\\\\", "\\") == (
+            adapter.problem_refusal(problem, "gfx950")
+        )
+        plans = [
+            adapter.batchnorm_aot_plan(spec, problem, max_resident=tool.RO_CAPACITY)[0]
+            for spec in by_dtype[problem.dtype]
+        ]
+        assert served == "".join("0" if plan is None else "1" for plan in plans)
+        assert int(digest) == _fnv1a64(
+            plan.digest() for plan in plans if plan is not None
+        )
+
+
+def _plan_kind(spec, plan) -> tuple:
+    """What makes a plan's shape differ: family, mode, role, statistics pre-pass,
+    zero-fills, launch count and a non-best launch geometry."""
+    return (
+        spec.kernel_family,
+        spec.mode,
+        spec.role,
+        plan.stats_launches > 0,
+        bool(plan.memsets),
+        plan.launches,
+        spec.geom_rank > 0,
+    )
+
+
+def test_full_plans_cover_the_kinds(op, specs, problems, rendered):
     from builders.common import batchnorm as adapter
 
     by_dtype = {d: [s for s in specs if s.dtype == d] for d in _cfg.DTYPES}
-    for problem in problems[:60]:
-        digests = []
+    expected_kinds = set()
+    for problem in problems:
         for spec in by_dtype[problem.dtype]:
             plan, _ = adapter.batchnorm_aot_plan(
                 spec, problem, max_resident=tool.RO_CAPACITY
             )
             if plan is not None:
-                digests.append(plan.digest())
-        assert tool._fold(digests) == tool._fold(list(digests))
-    assert tool._fold([]) == 0xCBF29CE484222325
-    assert tool._fold([1]) != tool._fold([2])
-
-
-def test_full_plans_cover_the_kinds(op, rendered):
-    start = rendered.index("fullPlans()")
-    body = rendered[start:]
-    assert body.count("        {") >= 3
-    assert "INT64_MIN" not in body or "0x" not in body
+                expected_kinds.add(_plan_kind(spec, plan))
+    rows = _full_rows(rendered)
+    kinds = []
+    for row, instance, serialized in rows:
+        problem = problems[int(row)]
+        spec = by_dtype[problem.dtype][int(instance)]
+        plan, _ = adapter.batchnorm_aot_plan(
+            spec, problem, max_resident=tool.RO_CAPACITY
+        )
+        assert plan is not None
+        expected = [
+            v - (1 << 64) if v >= 1 << 63 else v
+            for v in (x & 0xFFFFFFFFFFFFFFFF for x in plan.serialize())
+        ]
+        assert [_int64_word(v) for v in serialized.split(", ")] == expected
+        kinds.append(_plan_kind(spec, plan))
+    assert sorted(kinds, key=repr) == sorted(expected_kinds, key=repr)
 
 
 def test_helper_and_arg_order_tables(op, specs, rendered):
