@@ -342,8 +342,40 @@ class CppConstraint:
         return CppConstraint(f"({str(self)}) && ({str(other)})")
 
 
+def qr_tdm_cr_default_range() -> CppConstraint:
+    layouts = []
+    for bshd in (True, False):
+        strides = []
+        for tensor, heads, length, dim in (
+            ("q", "nhead_q", "seqlen_q", "hdim_q"),
+            ("k", "nhead_k", "seqlen_k", "hdim_q"),
+            ("v", "nhead_k", "seqlen_k", "hdim_v"),
+            ("o", "nhead_q", "seqlen_q", "hdim_v"),
+        ):
+            strides.extend(
+                (
+                    f"a.stride_{tensor} == "
+                    + (f"int64_t{{a.{heads}}} * a.{dim}" if bshd else f"a.{dim}"),
+                    f"a.nhead_stride_{tensor} == "
+                    + (f"a.{dim}" if bshd else f"int64_t{{a.{length}}} * a.{dim}"),
+                    f"a.batch_stride_{tensor} == int64_t{{a.{length}}} * a.{heads} * a.{dim}",
+                )
+            )
+        layouts.append("(" + " && ".join(strides) + ")")
+    contiguous = " || ".join(layouts)
+    # Short dense queries with sparse heads or padded layouts favor the fallback.
+    # Multi-batch causal MHA also falls back once its M128 grid reaches two blocks per CU.
+    return CppConstraint(
+        "!(a.max_seqlen_q <= 2048 && "
+        f"((a.mask_type == 0 && (int64_t{{a.batch}} * a.nhead_q <= 32 || !({contiguous}))) || "
+        "(a.mask_type != 0 && a.window_size_left < 0 && a.window_size_right == 0 && "
+        "a.seqlen_q == a.seqlen_k && a.batch > 1 && a.nhead_q == a.nhead_k && "
+        "int64_t{a.batch} * a.nhead_q <= 32 && get_num_blocks(128) >= 2 * num_cus)))"
+    )
+
+
 def qr_tdm_cr_masked_m128_preference() -> CppConstraint:
-    """Prefer M128 for wide masked views with at least two blocks per CU."""
+    """Prefer M128 at one block per CU for single-batch strided views, two otherwise."""
     return CppConstraint(
         "!t.is_group_mode && a.mask_type != 0 && "
         "a.window_size_right == 0 && (a.window_size_left < 0 || a.window_size_left >= 2048) && "
@@ -351,7 +383,8 @@ def qr_tdm_cr_masked_m128_preference() -> CppConstraint:
         "a.cu_seqlen_q_ptr == nullptr && a.cu_seqlen_k_ptr == nullptr && "
         "int64_t{a.batch} * a.nhead_q <= 32 && "
         "a.sink_ptr == nullptr && a.scale_s > 0 && ck_tile::detail::fmha_fwd_cr_preferred_args(a) && "
-        "get_num_blocks(128) >= 2 * num_cus"
+        "get_num_blocks(128) >= "
+        "((a.batch == 1 && !ck_tile::detail::fmha_fwd_cr_compact_args(a)) ? 1 : 2) * num_cus"
     )
 
 
@@ -815,15 +848,7 @@ class FmhaFwdApiPool:
                         }.get(trait.pipeline_tag, 1),
                     )
                     if not cr_only:
-                        # Contiguous dense B2/H8/S2048 views favor sched.
-                        default_cr = CppConstraint(
-                            "!(a.mask_type == 0 && "
-                            "a.batch == 2 && a.nhead_q == 8 && a.nhead_k == 8 && "
-                            "a.seqlen_q == 2048 && a.seqlen_k == 2048 && "
-                            "((a.stride_q == 128 && a.stride_k == 128 && "
-                            "a.stride_v == 128 && a.stride_o == 128) || "
-                            "ck_tile::detail::fmha_fwd_cr_compact_args(a)))"
-                        )
+                        default_cr = qr_tdm_cr_default_range()
                         traits = [
                             replace(trait, constraint=trait.constraint & default_cr)
                             if trait.pipeline_tag == "qr_tdm_cr"

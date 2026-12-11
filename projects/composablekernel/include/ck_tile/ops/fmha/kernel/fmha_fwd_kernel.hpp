@@ -2859,17 +2859,17 @@ struct FmhaFwdKernel : FmhaFwdKernelLaunchPolicy<FmhaPipeline_, EpiloguePipeline
             {
                 const index_t query_start_row = kargs.seqstart_q_ptr[i_batch];
                 const index_t key_start_row   = kargs.seqstart_k_ptr[i_batch];
-                auto query_length             = [&] {
+                auto query_length             = [&, batch_index = i_batch] {
                     return detail::fmha_fwd_sequence_length(true,
-                                                            i_batch,
+                                                            batch_index,
                                                             kargs.seqlen_q,
                                                             kargs.seqlen_q_ptr,
                                                             kargs.cu_seqlen_q_ptr,
                                                             kargs.seqstart_q_ptr);
                 };
-                auto key_length = [&] {
+                auto key_length = [&, batch_index = i_batch] {
                     return detail::fmha_fwd_sequence_length(true,
-                                                            i_batch,
+                                                            batch_index,
                                                             kargs.seqlen_k,
                                                             kargs.seqlen_k_ptr,
                                                             kargs.cu_seqlen_k_ptr,

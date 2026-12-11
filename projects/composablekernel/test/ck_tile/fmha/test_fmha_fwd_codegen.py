@@ -561,17 +561,120 @@ class TestGfx125TdmCrCodegen(unittest.TestCase):
             layout=1,
             mask=0,
         )
-        for layout in (0, 1):
-            case = args | dict(bshd=layout + 1, layout=layout)
-            actual = default.run(**case)[0]
-            previous = original.run(**case)[0]
-            self.assertIn("_qr_tdm_sched_", names[0][actual])
-            self.assertEqual(names[0][actual], names[1][previous])
-            explicit = cr_only.run(**case)[0]
-            self.assertIn("_qr_tdm_cr_", names[2][explicit])
-        padded = args | dict(bshd=1, layout=0, input_padding=64)
-        actual = default.run(**padded)[0]
-        self.assertIn("_qr_tdm_cr_", names[0][actual])
+        for layout, cus, padding in itertools.product((0, 1), (96, 256), (0, 64)):
+            for batch, heads, kv_heads, length, use_cr in (
+                (2, 8, 8, 2048, False),
+                (2, 16, 16, 2048, False),
+                (4, 8, 2, 2048, False),
+                (1, 16, 16, 2048, False),
+                (1, 32, 8, 1024, False),
+                (1, 32, 8, 2048, False),
+                (3, 11, 11, 2048, True),
+                (3, 16, 8, 2048, True),
+                (3, 16, 16, 2048, True),
+                (1, 32, 8, 2176, True),
+                (2, 24, 24, 256, True),
+            ):
+                case = args | dict(
+                    bshd=layout + 1,
+                    layout=layout,
+                    num_cus=cus,
+                    input_padding=padding,
+                    batch=batch,
+                    nhead_q=heads,
+                    nhead_k=kv_heads,
+                    seqlen_q=length,
+                    seqlen_k=length,
+                    max_seqlen_q=length,
+                )
+                with self.subTest(**case):
+                    actual = default.run(**case)[0]
+                    explicit = cr_only.run(**case)[0]
+                    self.assertGreater(actual, 0)
+                    self.assertIn("_qr_tdm_cr_", names[2][explicit])
+                    if use_cr and not (padding and length <= 2048):
+                        self.assertEqual(names[0][actual], names[2][explicit])
+                        self.assertIn("_batch_b128x128x", names[0][actual])
+                    else:
+                        previous = original.run(**case)[0]
+                        self.assertEqual(names[0][actual], names[1][previous])
+                        self.assertNotIn("_qr_tdm_cr_", names[0][actual])
+
+        for cus, layout in itertools.product((96, 256), (0, 1)):
+            for batch, heads, kv_heads, length, left, fallback_cus in (
+                (1, 16, 16, 2048, -1, ()),
+                (2, 16, 16, 2048, -1, (96, 256)),
+                (4, 8, 8, 2048, -1, (96, 256)),
+                (2, 12, 12, 2048, -1, (96,)),
+                (2, 8, 8, 2048, -1, (96,)),
+                (2, 16, 8, 2048, -1, ()),
+                (2, 16, 16, 2176, -1, ()),
+                (2, 16, 16, 2048, 2048, ()),
+            ):
+                case = args | dict(
+                    num_cus=cus,
+                    bshd=layout + 1,
+                    layout=layout,
+                    batch=batch,
+                    nhead_q=heads,
+                    nhead_k=kv_heads,
+                    seqlen_q=length,
+                    seqlen_k=length,
+                    max_seqlen_q=length,
+                    mask=2,
+                    window_size_left=left,
+                    window_size_right=0,
+                )
+                with self.subTest(**case):
+                    actual = names[0][default.run(**case)[0]]
+                    explicit = names[2][cr_only.run(**case)[0]]
+                    self.assertIn("_qr_tdm_cr_", explicit)
+                    expected = (
+                        names[1][original.run(**case)[0]]
+                        if cus in fallback_cus
+                        else explicit
+                    )
+                    self.assertEqual(actual, expected)
+
+        for length in (2048, 2176):
+            packed = args | dict(
+                batch=3,
+                nhead_q=16,
+                nhead_k=8,
+                seqlen_q=length,
+                seqlen_k=length,
+                max_seqlen_q=length,
+                bshd=1,
+                layout=-1,
+                stride_o=16 * 128,
+                nhead_stride_o=128,
+                batch_stride_o=length * 16 * 128,
+            )
+            for changes, contiguous in (
+                ({}, True),
+                (dict(input_padding=64), False),
+                (dict(stride_o=128, nhead_stride_o=length * 128), False),
+                (
+                    dict(
+                        stride_o=16 * 192,
+                        nhead_stride_o=192,
+                        batch_stride_o=length * 16 * 192,
+                    ),
+                    False,
+                ),
+                (dict(batch_stride_o=length * 16 * 128 + 128), False),
+            ):
+                case = packed | changes
+                with self.subTest(**case):
+                    actual = names[0][default.run(**case)[0]]
+                    explicit = names[2][cr_only.run(**case)[0]]
+                    self.assertIn("_qr_tdm_cr_", explicit)
+                    expected = (
+                        explicit
+                        if contiguous or length > 2048
+                        else names[1][original.run(**case)[0]]
+                    )
+                    self.assertEqual(actual, expected)
 
     def test_bf16_masked_m128_priority_and_fallback(self):
         pool, kernels = get_fwd_blobs(
@@ -638,10 +741,37 @@ class TestGfx125TdmCrCodegen(unittest.TestCase):
                             self.assertIn("_qr_tdm_cr_", names[selected])
                             self.assertIn("_batch_b64x64x", original_names[previous])
                             self.assertIn("_qr_tdm_cr_", original_names[previous])
+            for heads, length, mask, layout, expected_m in (
+                (8, 2048, 2, 1, 64),
+                (8, 4096, 2, 1, 128),
+                (16, 2048, 2, 1, 128),
+                (20, 2048, 2, 1, 128),
+                (24, 2048, 2, 1, 128),
+                (28, 2048, 2, 1, 128),
+                (16, 2048, 2, 0, 64),
+                (24, 2048, 2, 0, 64),
+                (24, 2048, 3, 0, 128),
+            ):
+                case = base | dict(
+                    nhead_q=heads,
+                    nhead_k=heads,
+                    seqlen_q=length,
+                    seqlen_k=length,
+                    max_seqlen_q=length,
+                    mask=mask,
+                    window_size_left=2048 if mask == 3 else -1,
+                    bshd=layout + 1,
+                    layout=layout,
+                )
+                with self.subTest(cr_only=filter_fn is not None, **case):
+                    selected = names[dispatch.run(**case)[0]]
+                    self.assertIn(f"_batch_b{expected_m}x{expected_m}x", selected)
+                    self.assertIn("_qr_tdm_cr_", selected)
+
             for changes in (
                 dict(batch=2),
-                dict(nhead_q=8, nhead_k=8),
-                dict(num_cus=512),
+                dict(nhead_q=4, nhead_k=4),
+                dict(num_cus=1024),
                 dict(window_size_left=31),
                 dict(window_size_left=2047),
                 dict(window_size_left=2048, window_size_right=1),
