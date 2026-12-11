@@ -190,6 +190,34 @@ def test_embedded_build_stages_available_assets(rocke: Path, tmp_path: Path) -> 
         assert "--rocke-require-hipdnn-assets" in line
 
 
+def test_missing_backward_helper_keeps_the_forward_assets(
+    rocke: Path, tmp_path: Path
+) -> None:
+    """A moved SdpaBackward JSON helper drops only the backward assets: the
+    forward ones are still staged, and the require flag stays on so the
+    require-mode tests fail on the missing helper instead of skipping."""
+    repository = tmp_path / "repository root"
+    assets = _write_repository_assets(repository)
+    assets["bwd_helper"].unlink()
+    build = tmp_path / "build directory"
+
+    result = _configure_embedded(rocke, build, repository)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "SdpaBackward JSON helper is missing" in result.stderr
+    install_text = _generated_text(build, "cmake_install.cmake")
+    for name in ("template", "graph", "default"):
+        assert assets[name].as_posix() in install_text
+    for name in ("bwd_helper", "bwd_graph"):
+        assert assets[name].as_posix() not in install_text
+    ctest_text = _generated_text(build, "CTestTestfile.cmake.install")
+    for entry in ("rocke_library_attention_pytest", "rocke_library_sdpa_pytest"):
+        line = next(
+            line for line in ctest_text.splitlines() if f"add_test({entry} " in line
+        )
+        assert "--rocke-require-hipdnn-assets" in line
+
+
 def test_source_relative_fallback_stages_available_headers(
     rocke: Path, tmp_path: Path
 ) -> None:
