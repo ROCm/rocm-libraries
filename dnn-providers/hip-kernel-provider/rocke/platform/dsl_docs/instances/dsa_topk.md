@@ -192,6 +192,19 @@ would pass unnoticed; poison turns it into an immediate failure.
 Grid is `(seqlen_q, 1, 1)`, one workgroup per query row; block is
 `(block_size, 1, 1)`.
 
+## Known limitations
+
+These are implementation shortcuts, not hardware limits. Each is refused with a
+`NOT_YET_IMPLEMENTED:` prefix so a caller can tell "we have not built this yet"
+from "this cannot work".
+
+| Limit | Why | What lifting it costs |
+|---|---|---|
+| `seqlen_q * seqlen_k < 2^31` | The score read index `q*seqlen_k + s` and the write index `q*k + slot` are computed in i32 on device | 64-bit offsets through the index arithmetic. The write-offset gate is unreachable today because `seqlen_k > k` is refused first, so the score gate always fires before it |
+| `bits_per_pass` in (4, 8) | `32 % w == 0` also admits 1, 2, 16 and 32, and the kernel would lower them, but nothing records or runs those | Golden and GPU numeric cases for the new width, then widening `TOPK_BITS_PER_PASS` |
+| Block size must be a power of two | The compaction's chunk walk is only built and tested at power-of-two widths, though any multiple of wave_size clears the wave check | A numeric case at a non-power-of-two block, for example 192 |
+| Standalone only | Fusing selection onto the indexer's score loop is a later phase | The `_emit_score` seam exists for it |
+
 ## Coverage
 
 gfx942 and gfx950, f32 scores. The body is arch-neutral: no matrix cores, only

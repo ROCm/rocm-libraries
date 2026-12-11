@@ -135,12 +135,41 @@ def test_a_causal_base_before_the_sequence_start_selects_nothing(arch):
     """
     if arch not in _gpu_arch():
         pytest.skip(f"needs a {arch} GPU")
-    summary = _launch(
-        arch, 4, 256, 32, 256, 8, -4096, allow_negative_q_pos_base=True
-    )
+    summary = _launch(arch, 4, 256, 32, 256, 8, -4096, allow_negative_q_pos_base=True)
     assert summary.bad_count == 0, (
         f"{arch}: {summary.bad_count}/{summary.total} entries differ; a row whose "
         f"causal bound precedes the sequence must report count 0 and all sentinel"
+    )
+
+
+@pytest.mark.parametrize("arch", _ARCHES)
+def test_a_positive_nan_fails_the_gate_on_device(arch):
+    """The one NaN the exact-match gate catches, asserted on hardware.
+
+    This test expects a FAILURE, which is the point. Scores are finite by
+    contract and the kernel runs no ``fcmp uno``, so it neither rejects nor
+    keeps NaN. A positive NaN keeps its bits through the key mapping and ranks
+    above every real score, while the oracle sorts on the floats and ranks any
+    NaN last, so the two disagree and the mismatch surfaces. The host test
+    pins the key arithmetic; this pins that the device agrees with it.
+
+    A negative NaN is NOT caught: it takes the inverting branch, ranks below
+    every score, and the oracle also ranks it last, so both agree and the row
+    silently drops a key. That half is documented in
+    ``test_dsa_topk_spec.test_a_negative_nan_slips_through_the_exact_match_gate``
+    and is deliberately not closed here.
+
+    If this ever passes, somebody made the kernel NaN-aware without saying so,
+    or the key mapping's sign branch changed. Either way, re-read the numerics
+    contract before touching this test.
+    """
+    if arch not in _gpu_arch():
+        pytest.skip(f"needs a {arch} GPU")
+    summary = _launch(arch, 4, 256, 32, 256, 8, 1024, inject_nan=True)
+    assert summary.bad_count > 0, (
+        f"{arch}: a positive NaN in the scores must break the exact-match gate; "
+        f"it passed, so the kernel and the oracle now agree about NaN and the "
+        f"only NaN this stage detects would slip through"
     )
 
 

@@ -83,11 +83,14 @@ def _emit_row_key(
     row. Callers predicate on the real in-range test separately, so the clamped
     lane's key is computed and then discarded.
 
-    Both ends are clamped. The load is unconditional, so the upper clamp alone
-    would still read ``row_base - 1`` whenever ``n_valid`` is 0, which for row 0
-    is before the start of the score allocation. A row with no candidates is
-    reachable from a causal base that sits before the start of the sequence, so
-    this is a real out-of-bounds read rather than an unreachable branch.
+    Both ends are clamped. The upper clamp alone computes ``n_valid - 1``, which
+    is -1 for a row with no candidates, and the load is unconditional *within*
+    the loop body. Today both callers' loops run zero times at ``n_valid == 0``,
+    so no such load is actually issued and the lower clamp costs an ``smax`` to
+    close a hole nothing currently falls into. It stays because the guarantee
+    this helper's contract makes is about the address it forms, not about how
+    its callers happen to be bounded, and a row with no candidates is reachable
+    from a causal base before the start of the sequence.
     """
     c_zero = b.const_i32(0)
     safe = b.smax(c_zero, b.smin(pos, b.sub(n_valid, b.const_i32(1))))

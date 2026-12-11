@@ -172,6 +172,109 @@ def test_signature_carries_runtime_shape_and_k() -> None:
 
 
 # --------------------------------------------------------------------------
+# Launch-time gates
+#
+# These bound the three runtime kernel arguments and the causal base, the only
+# inputs a launch can breach after the binary exists. They had no tests at all
+# while the indexer's equivalents did, which is how the causal ceiling shipped
+# one too loose: the arithmetic was transcribed from a kernel that adds no
+# "+ 1", and nothing asserted the boundary either side.
+# --------------------------------------------------------------------------
+
+
+def test_causal_base_ceiling_is_tight_against_the_count_not_the_position() -> None:
+    """``hi`` must bound ``q_pos_base + seqlen_q``, one tighter than the position.
+
+    The kernel's candidate count is ``q_pos_base + q + 1``. A ceiling computed
+    for ``q_pos_base + q`` lets the last row's count reach 2**31 and wrap. Both
+    sides of the boundary are pinned, because an off-by-one that only moves the
+    ceiling by one is invisible to a test that checks a single value.
+    """
+    from kernels.common.dsa_topk import validate_causal_base
+
+    seqlen_q = 8
+    hi = (2**31 - 1) - seqlen_q
+    ok, _ = validate_causal_base(hi, seqlen_q)
+    assert ok, "the largest base whose count still fits must be admitted"
+    ok, why = validate_causal_base(hi + 1, seqlen_q)
+    assert not ok, "one past the ceiling makes the last row's count wrap"
+    assert "q_pos_base" in why
+    # The looser ceiling this used to carry, inherited from the indexer, whose
+    # kernel adds no "+ 1". It must now be refused.
+    assert not validate_causal_base((2**31 - 1) - (seqlen_q - 1), seqlen_q)[0]
+
+
+def test_a_negative_causal_base_is_refused_unless_a_test_asks_for_it() -> None:
+    from kernels.common.dsa_topk import validate_causal_base
+
+    ok, why = validate_causal_base(-1, 8)
+    assert not ok
+    assert "out of range" in why
+    # The device clamps it, and the escape exists so the clamp's own GPU test
+    # can reach the device. The ceiling still applies through the escape.
+    assert validate_causal_base(-4096, 8, allow_negative=True)[0]
+    assert not validate_causal_base(2**31 - 1, 8, allow_negative=True)[0]
+
+
+@pytest.mark.parametrize(
+    "dims,needle",
+    [
+        # The score read index is q*seqlen_k + s, computed in i32 on device.
+        ((2**20, 2**11, 64), "score-matrix offset"),
+        ((256, 256, 256), "dense fallback"),
+        ((0, 1024, 64), "must be positive"),
+        ((8, 1024, 0), "k must be positive"),
+    ],
+)
+def test_runtime_dim_gates_refuse_a_launch_shape(dims, needle) -> None:
+    """``--shape`` can replace the shape the spec was validated against."""
+    from kernels.common.dsa_topk import validate_runtime_dims
+
+    ok, why = validate_runtime_dims(*dims)
+    assert not ok, f"{dims} should be refused"
+    assert needle in why, why
+
+
+def test_the_topk_idx_offset_gate_is_unreachable_while_sk_exceeds_k() -> None:
+    """Dead today, kept on purpose, and pinned so the reason is not lost.
+
+    ``seqlen_q*k`` cannot overflow before ``seqlen_q*seqlen_k`` does, because
+    ``seqlen_k > k`` is refused earlier, so the score-matrix gate always fires
+    first. The branch is retained because that dominance is a consequence of
+    the dense-fallback refusal, not of the ABI: review has already proposed
+    moving that refusal out to dispatch, and the day it moves this gate becomes
+    the only thing standing between a wide-k launch and a wrapped write offset.
+
+    If this test starts failing, the ordering changed and the gate is live
+    again. Do not delete it then.
+    """
+    from kernels.common.dsa_topk import validate_runtime_dims
+
+    # Every shape that overflows the output offset overflows the score offset
+    # too, so the message names the score matrix.
+    ok, why = validate_runtime_dims(2**20, 2**11 + 1, 2**11)
+    assert not ok
+    assert "score-matrix offset" in why, why
+
+
+def test_the_manifest_raises_rather_than_returning_a_reason() -> None:
+    """The two call styles must stay in step: the kernel returns, the manifest
+    raises. A launch path that silently ignored a returned reason would be the
+    same hole these gates exist to close."""
+    from builders.common.dsa.topk_manifest import (
+        _validate_offsets,
+        _validate_q_pos_base,
+    )
+
+    with pytest.raises(ValueError, match="dense fallback"):
+        _validate_offsets(8, 256, 256)
+    with pytest.raises(ValueError, match="q_pos_base"):
+        _validate_q_pos_base(-1, 8)
+    with pytest.raises(ValueError, match="q_pos_base"):
+        _validate_q_pos_base((2**31 - 1) - 7, 8)
+
+
+# --------------------------------------------------------------------------
 # The order-preserving key
 # --------------------------------------------------------------------------
 

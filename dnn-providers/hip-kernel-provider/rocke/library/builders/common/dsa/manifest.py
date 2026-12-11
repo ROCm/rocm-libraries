@@ -15,7 +15,7 @@ CLI forwards); ``index_head_dim`` and ``q_pos_base`` live on the manifest.
 
 from __future__ import annotations
 
-from .launch_common import I32_MAX, with_size_bytes
+from .launch_common import I32_MAX, resolve_shape, with_size_bytes
 
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
@@ -38,7 +38,6 @@ _DEFAULT_SHAPE = (8, 64, 4)
 # operands, so real error is ~1e-4; 1e-3 leaves margin without letting a dropped
 # head or a broken causal mask pass.
 _DEFAULT_TOL = 1e-3
-
 
 
 def _validate_q_pos_base(q_pos_base: int, seqlen_q: int) -> None:
@@ -127,17 +126,6 @@ def make_lightning_indexer_manifest(
     )
 
 
-def _shape(
-    manifest: dict, shape: Optional[Tuple[int, int, int]]
-) -> Tuple[int, int, int]:
-    if shape is None or shape == (0, 0, 0):
-        ds = manifest.get("default_shape", list(_DEFAULT_SHAPE))
-        if len(ds) != 3:
-            raise ValueError(f"{KIND} default_shape must be [Q, Sk, HI], got {ds!r}")
-        return int(ds[0]), int(ds[1]), int(ds[2])
-    return int(shape[0]), int(shape[1]), int(shape[2])
-
-
 def run_lightning_indexer_manifest_problem(
     manifest: dict, shape: Optional[Tuple[int, int, int]], verify: bool
 ) -> tuple:
@@ -149,7 +137,7 @@ def run_lightning_indexer_manifest_problem(
     )
 
     np = require_numpy()
-    Q, Sk, HI = _shape(manifest, shape)
+    Q, Sk, HI = resolve_shape(manifest, shape, kind=KIND, dims="Q, Sk, HI")
     D_I = int(manifest["index_head_dim"])
     # n_index_heads and index_head_dim are compiled into the kernel (head loop
     # bound, buffer strides, grid name), so --shape must not change them: a

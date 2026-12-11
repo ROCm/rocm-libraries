@@ -19,8 +19,8 @@ forwards); ``q_pos_base`` lives on the manifest.
 
 from __future__ import annotations
 
-from .launch_common import I32_MAX, with_size_bytes
-from kernels.common.dsa_topk import validate_runtime_dims
+from .launch_common import I32_MAX, resolve_shape, with_size_bytes
+from kernels.common.dsa_topk import validate_causal_base, validate_runtime_dims
 
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
@@ -52,28 +52,16 @@ _POISON_SCORE = 1.0e30
 def _validate_q_pos_base(
     q_pos_base: int, seqlen_q: int, *, allow_negative: bool = False
 ) -> None:
-    """Reject a causal base that makes the kernel's causal count wrap i32.
+    """Raise if the causal base would wrap the kernel's i32 candidate count.
 
-    The bound is on ``q_pos_base + q + 1``, not on ``q_pos_base + q``. The
-    kernel's candidate count is the position plus one, so the last row needs
-    ``q_pos_base + seqlen_q`` to fit, one tighter than the position alone.
-    The device clamps its base before that add and so no longer depends on this
-    check, but the two must still agree about what a legal launch is.
-
-    ``allow_negative`` drops the lower bound only. It exists so a test can
-    actually launch the device clamp it is asserting: with the bound in place
-    the floor at zero was unreachable on GPU and only the numpy oracle ever
-    exercised it. It is not a production escape, and the upper bound still
-    applies, because no clamp can recover a base that wrapped before the kernel
-    saw it.
+    The bound lives with the kernel, in
+    :func:`kernels.common.dsa_topk.validate_causal_base`, and is not restated
+    here. It used to be, and the transcription is how it inherited the
+    indexer's looser ceiling.
     """
-    lo = -(2**31) if allow_negative else 0
-    hi = I32_MAX - max(int(seqlen_q), 1)
-    if not lo <= int(q_pos_base) <= hi:
-        raise ValueError(
-            f"q_pos_base {q_pos_base} out of range [{lo}, {hi}] for seqlen_q "
-            f"{seqlen_q}: pos(q) = q_pos_base + q must fit i32"
-        )
+    ok, why = validate_causal_base(q_pos_base, seqlen_q, allow_negative=allow_negative)
+    if not ok:
+        raise ValueError(why)
 
 
 def _validate_offsets(seqlen_q: int, seqlen_k: int, k: int) -> None:
@@ -91,6 +79,7 @@ def _validate_offsets(seqlen_q: int, seqlen_k: int, k: int) -> None:
     if not ok:
         raise ValueError(why)
 
+
 def make_scores(
     seqlen_q: int,
     seqlen_k: int,
@@ -99,6 +88,7 @@ def make_scores(
     seed: int = 0,
     ties: bool = False,
     signed_zeros: bool = False,
+    inject_nan: bool = False,
 ):
     """Build a score matrix with the future-key region poisoned.
 
@@ -128,6 +118,17 @@ def make_scores(
     positions = np.arange(seqlen_k, dtype=np.int64)[None, :]
     bound = (q_pos_base + np.arange(seqlen_q, dtype=np.int64))[:, None]
     scores[positions > bound] = np.float32(_POISON_SCORE)
+    if inject_nan:
+        # One positive NaN per row, inside the causally valid prefix so the
+        # kernel actually ranks it. Out of contract on purpose: this exists to
+        # assert that the exact-match gate FAILS, which is the only half of a
+        # NaN breach this stage detects. See validate the claim in
+        # test_dsa_topk_spec.test_a_negative_nan_slips_through_the_exact_match_gate
+        # for the half it does not.
+        for q in range(seqlen_q):
+            valid = int(min(seqlen_k, max(0, q_pos_base + q + 1)))
+            if valid > 0:
+                scores[q, valid // 2] = np.float32("nan")
     return scores
 
 
@@ -140,6 +141,7 @@ def make_dsa_topk_manifest(
     default_shape: Sequence[int] = _DEFAULT_SHAPE,
     ties: bool = False,
     signed_zeros: bool = False,
+    inject_nan: bool = False,
     allow_negative_q_pos_base: bool = False,
     warmup_iters: int = 5,
     timed_iters: int = 100,
@@ -184,20 +186,10 @@ def make_dsa_topk_manifest(
             "q_pos_base": int(q_pos_base),
             "ties": bool(ties),
             "signed_zeros": bool(signed_zeros),
+            "inject_nan": bool(inject_nan),
             "allow_negative_q_pos_base": bool(allow_negative_q_pos_base),
         },
     )
-
-
-def _shape(
-    manifest: dict, shape: Optional[Tuple[int, int, int]]
-) -> Tuple[int, int, int]:
-    if shape is None or shape == (0, 0, 0):
-        ds = manifest.get("default_shape", list(_DEFAULT_SHAPE))
-        if len(ds) != 3:
-            raise ValueError(f"{KIND} default_shape must be [Q, Sk, k], got {ds!r}")
-        return int(ds[0]), int(ds[1]), int(ds[2])
-    return int(shape[0]), int(shape[1]), int(shape[2])
 
 
 def run_dsa_topk_manifest_problem(
@@ -207,7 +199,7 @@ def run_dsa_topk_manifest_problem(
     from kernels.common.dsa_topk import TopkSpec, TopkTileSpec, dsa_topk_grid
 
     np = require_numpy()
-    Q, Sk, K = _shape(manifest, shape)
+    Q, Sk, K = resolve_shape(manifest, shape, kind=KIND, dims="Q, Sk, k")
     q_pos_base = int(manifest.get("q_pos_base", 0))
     _validate_q_pos_base(
         q_pos_base,
@@ -230,9 +222,17 @@ def run_dsa_topk_manifest_problem(
         )
     ties = bool(manifest.get("ties", False))
     signed_zeros = bool(manifest.get("signed_zeros", False))
+    inject_nan = bool(manifest.get("inject_nan", False))
     signature = list(manifest["args_signature"])
 
-    scores = make_scores(Q, Sk, q_pos_base, ties=ties, signed_zeros=signed_zeros)
+    scores = make_scores(
+        Q,
+        Sk,
+        q_pos_base,
+        ties=ties,
+        signed_zeros=signed_zeros,
+        inject_nan=inject_nan,
+    )
     topk_idx = np.full((Q, K), TOPK_SENTINEL, dtype=np.int32)
     topk_count = np.zeros(Q, dtype=np.int32)
     ref_idx, ref_count = ref_topk_select(scores, K, q_pos_base)
