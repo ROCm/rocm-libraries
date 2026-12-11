@@ -27,6 +27,7 @@ try
     int         a2a_world  = 0;
     int         sdmaRotate = kSdmaRotateDefault;
     std::string a2a_mode;
+    std::string a2a_completion;
 
     options_description desc("hipblaslt-bench-a2a command line options");
     desc.add_options()
@@ -47,6 +48,11 @@ try
          value<std::string>(&a2a_mode)->default_value(kCollectiveGemmA2A),
          "gemm-a2a: all-to-all of D's leading features after the GEMM;"
          " a2a-gemm: all-to-all of B before the GEMM")
+
+        ("a2a_completion",
+         value<std::string>(&a2a_completion)->default_value("in-kernel"),
+         "in-kernel: the matmul retires with this rank's receive buffer full;"
+         " deferred: gemm-a2a only, each matmul is followed by hipblasLtExperimentalDeviceCommWait")
 
         ("a2a_extent",
          value<int64_t>(&arg.a2a_extent)->default_value(10240),
@@ -125,6 +131,22 @@ try
         arg.a2a_extent = arg.K[0];
     }
 
+    hipblasLtExperimentalA2ACompletionMode_t completion
+        = HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_IN_KERNEL_FULL;
+    if(a2a_completion == "deferred")
+        completion = HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_DEFERRED;
+    else if(a2a_completion != "in-kernel")
+    {
+        hipblaslt_cerr << "error: unknown --a2a_completion " << a2a_completion << "\n";
+        return 1;
+    }
+    if(completion == HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_DEFERRED
+       && collective != Collective::GemmA2A)
+    {
+        hipblaslt_cerr << "error: --a2a_completion deferred supports only --a2a_mode gemm-a2a\n";
+        return 1;
+    }
+
     arg.timing = timing ? 1 : 0;
     if(verify)
         arg.norm_check = arg.allclose_check = 1;
@@ -149,6 +171,7 @@ try
     RankResources res;
     res.rendezvous = &rendezvous;
     res.collective = collective;
+    res.completion  = completion;
     res.stagingKeep = stagingKeep;
     if(!setup_rank(env, arg, res, sdmaRotate))
         return 1;
