@@ -657,13 +657,22 @@ void validateOperand(const StinkyRegister& operand, const HwInstDesc& desc,
         operand.reg.type == RegType::V && operand.reg.idx == 254 && operand.reg.num == 4;
     validateRegisterRange(operand, archInfo, location, itemIndex,
                           auditedDsLoadB128BoundaryCrossing);
-    const bool auditedNegatedVfmaSrc0 =
-        std::string_view(desc.mnemonic) == "v_fma_f32" && !isDest && operandIndex == 0 &&
-        operand.reg.type == RegType::V && operand.reg.isMinus && !operand.reg.isAbs;
-    if ((operand.reg.isMinus || operand.reg.isAbs) && !auditedNegatedVfmaSrc0)
+    // The float forms whose NEG bits are audited: a negated VGPR source at
+    // these positions.
+    const std::string_view mnemonic(desc.mnemonic);
+    const bool auditedNegatedFloatSource =
+        !isDest && operand.reg.type == RegType::V && operand.reg.isMinus && !operand.reg.isAbs &&
+        ((mnemonic == "v_fma_f32" && operandIndex <= 2) ||
+         ((mnemonic == "v_add_f32" || mnemonic == "v_mul_f32" || mnemonic == "v_max_num_f32") &&
+          operandIndex <= 1) ||
+         (mnemonic == "v_exp_f32" && operandIndex == 0));
+    if ((operand.reg.isMinus || operand.reg.isAbs) && !auditedNegatedFloatSource)
         fail(itemIndex, location +
-                            " per-operand negate/absolute flags are unsupported outside the "
-                            "audited v_fma_f32 VGPR src0 form");
+                            " per-operand negate/absolute flags are "
+                            "unsupported outside the audited "
+                            "VGPR sources of v_add_f32, v_exp_f32, "
+                            "v_fma_f32, v_max_num_f32 and "
+                            "v_mul_f32");
     if (fieldRequiresVgpr(field.fieldType) && operand.reg.type != RegType::V)
         fail(itemIndex, location + " field requires a VGPR");
     if (fieldRequiresScalar(field.fieldType) && field.fieldType != FieldType::sreg_m0 &&
