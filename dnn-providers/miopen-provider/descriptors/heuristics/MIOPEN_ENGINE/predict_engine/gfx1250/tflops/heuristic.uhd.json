@@ -1,0 +1,2768 @@
+{
+  "version": "1.0",
+  "id": "420a9516-6437-40fd-9d91-3eabb0798fab",
+  "name": "Generated UHD",
+  "adapter": "tree_data",
+  "features_signature": [
+    "$graph.arithmetic_intensity",
+    "$graph.flops",
+    "$graph.flops_by_type.ConvolutionBwdAttributes",
+    "$graph.flops_by_type.ConvolutionFwdAttributes",
+    "$graph.flops_by_type.ConvolutionWrwAttributes",
+    "$graph.logical_bytes",
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dilation[0]",
+        1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dilation[1]",
+        1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dilation[2]",
+        1
+      ]
+    },
+    "$graph.nodes[0].flops",
+    {
+      "value_or_default": [
+        "$graph.nodes[0].post_padding[0]",
+        0
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].post_padding[1]",
+        0
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].post_padding[2]",
+        0
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].pre_padding[0]",
+        0
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].pre_padding[1]",
+        0
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].pre_padding[2]",
+        0
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].stride[0]",
+        1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].stride[1]",
+        1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].stride[2]",
+        1
+      ]
+    },
+    "$graph.nodes[0].type",
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dw.data_type",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dw.dims[0]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dw.dims[1]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dw.dims[2]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dw.dims[3]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dw.rank",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dw.strides[0]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dw.strides[1]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dw.strides[2]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dw.strides[3]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dx.data_type",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dx.dims[0]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dx.dims[1]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dx.dims[2]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dx.dims[3]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dx.rank",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dx.strides[0]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dx.strides[1]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dx.strides[2]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dx.strides[3]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dy.data_type",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dy.dims[0]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dy.dims[1]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dy.dims[2]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dy.dims[3]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dy.rank",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dy.strides[0]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dy.strides[1]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dy.strides[2]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dy.strides[3]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].w.data_type",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].w.dims[0]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].w.dims[1]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].w.dims[2]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].w.dims[3]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].w.rank",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].w.strides[0]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].w.strides[1]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].w.strides[2]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].w.strides[3]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].x.data_type",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].x.dims[0]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].x.dims[1]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].x.dims[2]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].x.dims[3]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].x.rank",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].x.strides[0]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].x.strides[1]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].x.strides[2]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].x.strides[3]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].y.data_type",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].y.dims[0]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].y.dims[1]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].y.dims[2]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].y.dims[3]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].y.rank",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].y.strides[0]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].y.strides[1]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].y.strides[2]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].y.strides[3]",
+        -1
+      ]
+    },
+    {
+      "if": [
+        {
+          "or": [
+            {
+              "present": [
+                "$graph.nodes[0].w.dims[0]"
+              ]
+            },
+            {
+              "present": [
+                "$graph.nodes[0].dw.dims[0]"
+              ]
+            }
+          ]
+        },
+        {
+          "if": [
+            {
+              "present": [
+                "$graph.nodes[0].dw.dims[0]"
+              ]
+            },
+            {
+              "/": [
+                {
+                  "value_or_default": [
+                    "$graph.nodes[0].w.dims[0]",
+                    {
+                      "value_or_default": [
+                        "$graph.nodes[0].dw.dims[0]",
+                        0
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "/": [
+                    {
+                      "value_or_default": [
+                        "$graph.nodes[0].x.dims[1]",
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].dx.dims[1]",
+                            0
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "value_or_default": [
+                        "$graph.nodes[0].w.dims[1]",
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].dw.dims[1]",
+                            0
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "present": [
+                "$graph.nodes[0].dx.dims[0]"
+              ]
+            },
+            {
+              "*": [
+                {
+                  "value_or_default": [
+                    "$graph.nodes[0].x.dims[0]",
+                    {
+                      "value_or_default": [
+                        "$graph.nodes[0].dx.dims[0]",
+                        0
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "*": [
+                    {
+                      "value_or_default": [
+                        "$graph.nodes[0].x.dims[2]",
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].dx.dims[2]",
+                            0
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "value_or_default": [
+                        "$graph.nodes[0].x.dims[3]",
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].dx.dims[3]",
+                            1
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "value_or_default": [
+                        "$graph.nodes[0].x.dims[4]",
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].dx.dims[4]",
+                            1
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "*": [
+                {
+                  "value_or_default": [
+                    "$graph.nodes[0].x.dims[0]",
+                    {
+                      "value_or_default": [
+                        "$graph.nodes[0].dx.dims[0]",
+                        0
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "*": [
+                    {
+                      "value_or_default": [
+                        "$graph.nodes[0].y.dims[2]",
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].dy.dims[2]",
+                            0
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "value_or_default": [
+                        "$graph.nodes[0].y.dims[3]",
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].dy.dims[3]",
+                            1
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "value_or_default": [
+                        "$graph.nodes[0].y.dims[4]",
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].dy.dims[4]",
+                            1
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        -1
+      ]
+    },
+    {
+      "if": [
+        {
+          "or": [
+            {
+              "present": [
+                "$graph.nodes[0].w.dims[0]"
+              ]
+            },
+            {
+              "present": [
+                "$graph.nodes[0].dw.dims[0]"
+              ]
+            }
+          ]
+        },
+        {
+          "if": [
+            {
+              "present": [
+                "$graph.nodes[0].dw.dims[0]"
+              ]
+            },
+            {
+              "*": [
+                {
+                  "value_or_default": [
+                    "$graph.nodes[0].w.dims[1]",
+                    {
+                      "value_or_default": [
+                        "$graph.nodes[0].dw.dims[1]",
+                        0
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "*": [
+                    {
+                      "value_or_default": [
+                        "$graph.nodes[0].w.dims[2]",
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].dw.dims[2]",
+                            0
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "value_or_default": [
+                        "$graph.nodes[0].w.dims[3]",
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].dw.dims[3]",
+                            1
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "value_or_default": [
+                        "$graph.nodes[0].w.dims[4]",
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].dw.dims[4]",
+                            1
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "present": [
+                "$graph.nodes[0].dx.dims[0]"
+              ]
+            },
+            {
+              "value_or_default": [
+                "$graph.nodes[0].w.dims[1]",
+                {
+                  "value_or_default": [
+                    "$graph.nodes[0].dw.dims[1]",
+                    0
+                  ]
+                }
+              ]
+            },
+            {
+              "/": [
+                {
+                  "value_or_default": [
+                    "$graph.nodes[0].w.dims[0]",
+                    {
+                      "value_or_default": [
+                        "$graph.nodes[0].dw.dims[0]",
+                        0
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "/": [
+                    {
+                      "value_or_default": [
+                        "$graph.nodes[0].x.dims[1]",
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].dx.dims[1]",
+                            0
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "value_or_default": [
+                        "$graph.nodes[0].w.dims[1]",
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].dw.dims[1]",
+                            0
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        -1
+      ]
+    },
+    {
+      "if": [
+        {
+          "or": [
+            {
+              "present": [
+                "$graph.nodes[0].w.dims[0]"
+              ]
+            },
+            {
+              "present": [
+                "$graph.nodes[0].dw.dims[0]"
+              ]
+            }
+          ]
+        },
+        {
+          "if": [
+            {
+              "present": [
+                "$graph.nodes[0].dw.dims[0]"
+              ]
+            },
+            {
+              "*": [
+                {
+                  "value_or_default": [
+                    "$graph.nodes[0].x.dims[0]",
+                    {
+                      "value_or_default": [
+                        "$graph.nodes[0].dx.dims[0]",
+                        0
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "*": [
+                    {
+                      "value_or_default": [
+                        "$graph.nodes[0].y.dims[2]",
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].dy.dims[2]",
+                            0
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "value_or_default": [
+                        "$graph.nodes[0].y.dims[3]",
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].dy.dims[3]",
+                            1
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "value_or_default": [
+                        "$graph.nodes[0].y.dims[4]",
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].dy.dims[4]",
+                            1
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "present": [
+                "$graph.nodes[0].dx.dims[0]"
+              ]
+            },
+            {
+              "*": [
+                {
+                  "/": [
+                    {
+                      "value_or_default": [
+                        "$graph.nodes[0].w.dims[0]",
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].dw.dims[0]",
+                            0
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "/": [
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].x.dims[1]",
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].dx.dims[1]",
+                                0
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].w.dims[1]",
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].dw.dims[1]",
+                                0
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "*": [
+                    {
+                      "value_or_default": [
+                        "$graph.nodes[0].w.dims[2]",
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].dw.dims[2]",
+                            0
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "value_or_default": [
+                        "$graph.nodes[0].w.dims[3]",
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].dw.dims[3]",
+                            1
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "value_or_default": [
+                        "$graph.nodes[0].w.dims[4]",
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].dw.dims[4]",
+                            1
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "*": [
+                {
+                  "value_or_default": [
+                    "$graph.nodes[0].w.dims[1]",
+                    {
+                      "value_or_default": [
+                        "$graph.nodes[0].dw.dims[1]",
+                        0
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "*": [
+                    {
+                      "value_or_default": [
+                        "$graph.nodes[0].w.dims[2]",
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].dw.dims[2]",
+                            0
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "value_or_default": [
+                        "$graph.nodes[0].w.dims[3]",
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].dw.dims[3]",
+                            1
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "value_or_default": [
+                        "$graph.nodes[0].w.dims[4]",
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].dw.dims[4]",
+                            1
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        -1
+      ]
+    },
+    {
+      "if": [
+        {
+          "or": [
+            {
+              "present": [
+                "$graph.nodes[0].w.dims[0]"
+              ]
+            },
+            {
+              "present": [
+                "$graph.nodes[0].dw.dims[0]"
+              ]
+            }
+          ]
+        },
+        {
+          "/": [
+            {
+              "value_or_default": [
+                "$graph.nodes[0].x.dims[1]",
+                {
+                  "value_or_default": [
+                    "$graph.nodes[0].dx.dims[1]",
+                    0
+                  ]
+                }
+              ]
+            },
+            {
+              "value_or_default": [
+                "$graph.nodes[0].w.dims[1]",
+                {
+                  "value_or_default": [
+                    "$graph.nodes[0].dw.dims[1]",
+                    0
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        -1
+      ]
+    },
+    {
+      "if": [
+        {
+          "or": [
+            {
+              "present": [
+                "$graph.nodes[0].w.dims[0]"
+              ]
+            },
+            {
+              "present": [
+                "$graph.nodes[0].dw.dims[0]"
+              ]
+            }
+          ]
+        },
+        {
+          "value_or_default": [
+            "$graph.nodes[0].w.dims[1]",
+            {
+              "value_or_default": [
+                "$graph.nodes[0].dw.dims[1]",
+                0
+              ]
+            }
+          ]
+        },
+        -1
+      ]
+    },
+    {
+      "if": [
+        {
+          "or": [
+            {
+              "present": [
+                "$graph.nodes[0].w.dims[0]"
+              ]
+            },
+            {
+              "present": [
+                "$graph.nodes[0].dw.dims[0]"
+              ]
+            }
+          ]
+        },
+        {
+          "/": [
+            {
+              "value_or_default": [
+                "$graph.nodes[0].w.dims[0]",
+                {
+                  "value_or_default": [
+                    "$graph.nodes[0].dw.dims[0]",
+                    0
+                  ]
+                }
+              ]
+            },
+            {
+              "/": [
+                {
+                  "value_or_default": [
+                    "$graph.nodes[0].x.dims[1]",
+                    {
+                      "value_or_default": [
+                        "$graph.nodes[0].dx.dims[1]",
+                        0
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "value_or_default": [
+                    "$graph.nodes[0].w.dims[1]",
+                    {
+                      "value_or_default": [
+                        "$graph.nodes[0].dw.dims[1]",
+                        0
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        -1
+      ]
+    },
+    {
+      "if": [
+        {
+          "or": [
+            {
+              "present": [
+                "$graph.nodes[0].w.dims[0]"
+              ]
+            },
+            {
+              "present": [
+                "$graph.nodes[0].dw.dims[0]"
+              ]
+            }
+          ]
+        },
+        {
+          "*": [
+            {
+              "value_or_default": [
+                "$graph.nodes[0].w.dims[2]",
+                {
+                  "value_or_default": [
+                    "$graph.nodes[0].dw.dims[2]",
+                    0
+                  ]
+                }
+              ]
+            },
+            {
+              "value_or_default": [
+                "$graph.nodes[0].w.dims[3]",
+                {
+                  "value_or_default": [
+                    "$graph.nodes[0].dw.dims[3]",
+                    1
+                  ]
+                }
+              ]
+            },
+            {
+              "value_or_default": [
+                "$graph.nodes[0].w.dims[4]",
+                {
+                  "value_or_default": [
+                    "$graph.nodes[0].dw.dims[4]",
+                    1
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        -1
+      ]
+    },
+    {
+      "if": [
+        {
+          "or": [
+            {
+              "present": [
+                "$graph.nodes[0].w.dims[0]"
+              ]
+            },
+            {
+              "present": [
+                "$graph.nodes[0].dw.dims[0]"
+              ]
+            }
+          ]
+        },
+        {
+          "*": [
+            {
+              "value_or_default": [
+                "$graph.nodes[0].x.dims[2]",
+                {
+                  "value_or_default": [
+                    "$graph.nodes[0].dx.dims[2]",
+                    0
+                  ]
+                }
+              ]
+            },
+            {
+              "value_or_default": [
+                "$graph.nodes[0].x.dims[3]",
+                {
+                  "value_or_default": [
+                    "$graph.nodes[0].dx.dims[3]",
+                    1
+                  ]
+                }
+              ]
+            },
+            {
+              "value_or_default": [
+                "$graph.nodes[0].x.dims[4]",
+                {
+                  "value_or_default": [
+                    "$graph.nodes[0].dx.dims[4]",
+                    1
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        -1
+      ]
+    },
+    {
+      "if": [
+        {
+          "or": [
+            {
+              "present": [
+                "$graph.nodes[0].w.dims[0]"
+              ]
+            },
+            {
+              "present": [
+                "$graph.nodes[0].dw.dims[0]"
+              ]
+            }
+          ]
+        },
+        {
+          "*": [
+            {
+              "value_or_default": [
+                "$graph.nodes[0].y.dims[2]",
+                {
+                  "value_or_default": [
+                    "$graph.nodes[0].dy.dims[2]",
+                    0
+                  ]
+                }
+              ]
+            },
+            {
+              "value_or_default": [
+                "$graph.nodes[0].y.dims[3]",
+                {
+                  "value_or_default": [
+                    "$graph.nodes[0].dy.dims[3]",
+                    1
+                  ]
+                }
+              ]
+            },
+            {
+              "value_or_default": [
+                "$graph.nodes[0].y.dims[4]",
+                {
+                  "value_or_default": [
+                    "$graph.nodes[0].dy.dims[4]",
+                    1
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        -1
+      ]
+    },
+    {
+      "if": [
+        {
+          "or": [
+            {
+              "present": [
+                "$graph.nodes[0].w.dims[0]"
+              ]
+            },
+            {
+              "present": [
+                "$graph.nodes[0].dw.dims[0]"
+              ]
+            }
+          ]
+        },
+        {
+          "*": [
+            {
+              "/": [
+                {
+                  "value_or_default": [
+                    "$graph.nodes[0].x.dims[1]",
+                    {
+                      "value_or_default": [
+                        "$graph.nodes[0].dx.dims[1]",
+                        0
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "value_or_default": [
+                    "$graph.nodes[0].w.dims[1]",
+                    {
+                      "value_or_default": [
+                        "$graph.nodes[0].dw.dims[1]",
+                        0
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "ceil_div": [
+                {
+                  "if": [
+                    {
+                      "present": [
+                        "$graph.nodes[0].dw.dims[0]"
+                      ]
+                    },
+                    {
+                      "/": [
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].w.dims[0]",
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].dw.dims[0]",
+                                0
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "/": [
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].x.dims[1]",
+                                {
+                                  "value_or_default": [
+                                    "$graph.nodes[0].dx.dims[1]",
+                                    0
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].w.dims[1]",
+                                {
+                                  "value_or_default": [
+                                    "$graph.nodes[0].dw.dims[1]",
+                                    0
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "present": [
+                        "$graph.nodes[0].dx.dims[0]"
+                      ]
+                    },
+                    {
+                      "*": [
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].x.dims[0]",
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].dx.dims[0]",
+                                0
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "*": [
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].x.dims[2]",
+                                {
+                                  "value_or_default": [
+                                    "$graph.nodes[0].dx.dims[2]",
+                                    0
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].x.dims[3]",
+                                {
+                                  "value_or_default": [
+                                    "$graph.nodes[0].dx.dims[3]",
+                                    1
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].x.dims[4]",
+                                {
+                                  "value_or_default": [
+                                    "$graph.nodes[0].dx.dims[4]",
+                                    1
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "*": [
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].x.dims[0]",
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].dx.dims[0]",
+                                0
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "*": [
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].y.dims[2]",
+                                {
+                                  "value_or_default": [
+                                    "$graph.nodes[0].dy.dims[2]",
+                                    0
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].y.dims[3]",
+                                {
+                                  "value_or_default": [
+                                    "$graph.nodes[0].dy.dims[3]",
+                                    1
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].y.dims[4]",
+                                {
+                                  "value_or_default": [
+                                    "$graph.nodes[0].dy.dims[4]",
+                                    1
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                128
+              ]
+            },
+            {
+              "ceil_div": [
+                {
+                  "if": [
+                    {
+                      "present": [
+                        "$graph.nodes[0].dw.dims[0]"
+                      ]
+                    },
+                    {
+                      "*": [
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].w.dims[1]",
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].dw.dims[1]",
+                                0
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "*": [
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].w.dims[2]",
+                                {
+                                  "value_or_default": [
+                                    "$graph.nodes[0].dw.dims[2]",
+                                    0
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].w.dims[3]",
+                                {
+                                  "value_or_default": [
+                                    "$graph.nodes[0].dw.dims[3]",
+                                    1
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].w.dims[4]",
+                                {
+                                  "value_or_default": [
+                                    "$graph.nodes[0].dw.dims[4]",
+                                    1
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "present": [
+                        "$graph.nodes[0].dx.dims[0]"
+                      ]
+                    },
+                    {
+                      "value_or_default": [
+                        "$graph.nodes[0].w.dims[1]",
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].dw.dims[1]",
+                            0
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "/": [
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].w.dims[0]",
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].dw.dims[0]",
+                                0
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "/": [
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].x.dims[1]",
+                                {
+                                  "value_or_default": [
+                                    "$graph.nodes[0].dx.dims[1]",
+                                    0
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].w.dims[1]",
+                                {
+                                  "value_or_default": [
+                                    "$graph.nodes[0].dw.dims[1]",
+                                    0
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                128
+              ]
+            }
+          ]
+        },
+        -1
+      ]
+    },
+    {
+      "if": [
+        {
+          "or": [
+            {
+              "present": [
+                "$graph.nodes[0].w.dims[0]"
+              ]
+            },
+            {
+              "present": [
+                "$graph.nodes[0].dw.dims[0]"
+              ]
+            }
+          ]
+        },
+        {
+          "/": [
+            {
+              "*": [
+                {
+                  "if": [
+                    {
+                      "present": [
+                        "$graph.nodes[0].dw.dims[0]"
+                      ]
+                    },
+                    {
+                      "/": [
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].w.dims[0]",
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].dw.dims[0]",
+                                0
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "/": [
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].x.dims[1]",
+                                {
+                                  "value_or_default": [
+                                    "$graph.nodes[0].dx.dims[1]",
+                                    0
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].w.dims[1]",
+                                {
+                                  "value_or_default": [
+                                    "$graph.nodes[0].dw.dims[1]",
+                                    0
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "present": [
+                        "$graph.nodes[0].dx.dims[0]"
+                      ]
+                    },
+                    {
+                      "*": [
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].x.dims[0]",
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].dx.dims[0]",
+                                0
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "*": [
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].x.dims[2]",
+                                {
+                                  "value_or_default": [
+                                    "$graph.nodes[0].dx.dims[2]",
+                                    0
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].x.dims[3]",
+                                {
+                                  "value_or_default": [
+                                    "$graph.nodes[0].dx.dims[3]",
+                                    1
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].x.dims[4]",
+                                {
+                                  "value_or_default": [
+                                    "$graph.nodes[0].dx.dims[4]",
+                                    1
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "*": [
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].x.dims[0]",
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].dx.dims[0]",
+                                0
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "*": [
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].y.dims[2]",
+                                {
+                                  "value_or_default": [
+                                    "$graph.nodes[0].dy.dims[2]",
+                                    0
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].y.dims[3]",
+                                {
+                                  "value_or_default": [
+                                    "$graph.nodes[0].dy.dims[3]",
+                                    1
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].y.dims[4]",
+                                {
+                                  "value_or_default": [
+                                    "$graph.nodes[0].dy.dims[4]",
+                                    1
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "if": [
+                    {
+                      "present": [
+                        "$graph.nodes[0].dw.dims[0]"
+                      ]
+                    },
+                    {
+                      "*": [
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].w.dims[1]",
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].dw.dims[1]",
+                                0
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "*": [
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].w.dims[2]",
+                                {
+                                  "value_or_default": [
+                                    "$graph.nodes[0].dw.dims[2]",
+                                    0
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].w.dims[3]",
+                                {
+                                  "value_or_default": [
+                                    "$graph.nodes[0].dw.dims[3]",
+                                    1
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].w.dims[4]",
+                                {
+                                  "value_or_default": [
+                                    "$graph.nodes[0].dw.dims[4]",
+                                    1
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "present": [
+                        "$graph.nodes[0].dx.dims[0]"
+                      ]
+                    },
+                    {
+                      "value_or_default": [
+                        "$graph.nodes[0].w.dims[1]",
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].dw.dims[1]",
+                            0
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "/": [
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].w.dims[0]",
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].dw.dims[0]",
+                                0
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "/": [
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].x.dims[1]",
+                                {
+                                  "value_or_default": [
+                                    "$graph.nodes[0].dx.dims[1]",
+                                    0
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].w.dims[1]",
+                                {
+                                  "value_or_default": [
+                                    "$graph.nodes[0].dw.dims[1]",
+                                    0
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "if": [
+                {
+                  "present": [
+                    "$graph.nodes[0].dw.dims[0]"
+                  ]
+                },
+                {
+                  "*": [
+                    {
+                      "value_or_default": [
+                        "$graph.nodes[0].x.dims[0]",
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].dx.dims[0]",
+                            0
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "*": [
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].y.dims[2]",
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].dy.dims[2]",
+                                0
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].y.dims[3]",
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].dy.dims[3]",
+                                1
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].y.dims[4]",
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].dy.dims[4]",
+                                1
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "present": [
+                    "$graph.nodes[0].dx.dims[0]"
+                  ]
+                },
+                {
+                  "*": [
+                    {
+                      "/": [
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].w.dims[0]",
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].dw.dims[0]",
+                                0
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "/": [
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].x.dims[1]",
+                                {
+                                  "value_or_default": [
+                                    "$graph.nodes[0].dx.dims[1]",
+                                    0
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].w.dims[1]",
+                                {
+                                  "value_or_default": [
+                                    "$graph.nodes[0].dw.dims[1]",
+                                    0
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "*": [
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].w.dims[2]",
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].dw.dims[2]",
+                                0
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].w.dims[3]",
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].dw.dims[3]",
+                                1
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].w.dims[4]",
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].dw.dims[4]",
+                                1
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "*": [
+                    {
+                      "value_or_default": [
+                        "$graph.nodes[0].w.dims[1]",
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].dw.dims[1]",
+                            0
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "*": [
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].w.dims[2]",
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].dw.dims[2]",
+                                0
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].w.dims[3]",
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].dw.dims[3]",
+                                1
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].w.dims[4]",
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].dw.dims[4]",
+                                1
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        -1
+      ]
+    },
+    {
+      "if": [
+        {
+          "or": [
+            {
+              "present": [
+                "$graph.nodes[0].w.dims[0]"
+              ]
+            },
+            {
+              "present": [
+                "$graph.nodes[0].dw.dims[0]"
+              ]
+            }
+          ]
+        },
+        {
+          "+": [
+            {
+              "if": [
+                {
+                  "divisible": [
+                    {
+                      "value_or_default": [
+                        "$graph.nodes[0].w.dims[1]",
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].dw.dims[1]",
+                            0
+                          ]
+                        }
+                      ]
+                    },
+                    2
+                  ]
+                },
+                1,
+                0
+              ]
+            },
+            {
+              "if": [
+                {
+                  "divisible": [
+                    {
+                      "value_or_default": [
+                        "$graph.nodes[0].w.dims[1]",
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].dw.dims[1]",
+                            0
+                          ]
+                        }
+                      ]
+                    },
+                    4
+                  ]
+                },
+                1,
+                0
+              ]
+            },
+            {
+              "if": [
+                {
+                  "divisible": [
+                    {
+                      "value_or_default": [
+                        "$graph.nodes[0].w.dims[1]",
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].dw.dims[1]",
+                            0
+                          ]
+                        }
+                      ]
+                    },
+                    8
+                  ]
+                },
+                1,
+                0
+              ]
+            },
+            {
+              "if": [
+                {
+                  "divisible": [
+                    {
+                      "value_or_default": [
+                        "$graph.nodes[0].w.dims[1]",
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].dw.dims[1]",
+                            0
+                          ]
+                        }
+                      ]
+                    },
+                    16
+                  ]
+                },
+                1,
+                0
+              ]
+            },
+            {
+              "if": [
+                {
+                  "divisible": [
+                    {
+                      "value_or_default": [
+                        "$graph.nodes[0].w.dims[1]",
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].dw.dims[1]",
+                            0
+                          ]
+                        }
+                      ]
+                    },
+                    32
+                  ]
+                },
+                1,
+                0
+              ]
+            },
+            {
+              "if": [
+                {
+                  "divisible": [
+                    {
+                      "value_or_default": [
+                        "$graph.nodes[0].w.dims[1]",
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].dw.dims[1]",
+                            0
+                          ]
+                        }
+                      ]
+                    },
+                    64
+                  ]
+                },
+                1,
+                0
+              ]
+            }
+          ]
+        },
+        -1
+      ]
+    },
+    {
+      "if": [
+        {
+          "or": [
+            {
+              "present": [
+                "$graph.nodes[0].w.dims[0]"
+              ]
+            },
+            {
+              "present": [
+                "$graph.nodes[0].dw.dims[0]"
+              ]
+            }
+          ]
+        },
+        {
+          "+": [
+            {
+              "if": [
+                {
+                  "divisible": [
+                    {
+                      "/": [
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].w.dims[0]",
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].dw.dims[0]",
+                                0
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "/": [
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].x.dims[1]",
+                                {
+                                  "value_or_default": [
+                                    "$graph.nodes[0].dx.dims[1]",
+                                    0
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].w.dims[1]",
+                                {
+                                  "value_or_default": [
+                                    "$graph.nodes[0].dw.dims[1]",
+                                    0
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    2
+                  ]
+                },
+                1,
+                0
+              ]
+            },
+            {
+              "if": [
+                {
+                  "divisible": [
+                    {
+                      "/": [
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].w.dims[0]",
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].dw.dims[0]",
+                                0
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "/": [
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].x.dims[1]",
+                                {
+                                  "value_or_default": [
+                                    "$graph.nodes[0].dx.dims[1]",
+                                    0
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].w.dims[1]",
+                                {
+                                  "value_or_default": [
+                                    "$graph.nodes[0].dw.dims[1]",
+                                    0
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    4
+                  ]
+                },
+                1,
+                0
+              ]
+            },
+            {
+              "if": [
+                {
+                  "divisible": [
+                    {
+                      "/": [
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].w.dims[0]",
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].dw.dims[0]",
+                                0
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "/": [
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].x.dims[1]",
+                                {
+                                  "value_or_default": [
+                                    "$graph.nodes[0].dx.dims[1]",
+                                    0
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].w.dims[1]",
+                                {
+                                  "value_or_default": [
+                                    "$graph.nodes[0].dw.dims[1]",
+                                    0
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    8
+                  ]
+                },
+                1,
+                0
+              ]
+            },
+            {
+              "if": [
+                {
+                  "divisible": [
+                    {
+                      "/": [
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].w.dims[0]",
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].dw.dims[0]",
+                                0
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "/": [
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].x.dims[1]",
+                                {
+                                  "value_or_default": [
+                                    "$graph.nodes[0].dx.dims[1]",
+                                    0
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].w.dims[1]",
+                                {
+                                  "value_or_default": [
+                                    "$graph.nodes[0].dw.dims[1]",
+                                    0
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    16
+                  ]
+                },
+                1,
+                0
+              ]
+            },
+            {
+              "if": [
+                {
+                  "divisible": [
+                    {
+                      "/": [
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].w.dims[0]",
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].dw.dims[0]",
+                                0
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "/": [
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].x.dims[1]",
+                                {
+                                  "value_or_default": [
+                                    "$graph.nodes[0].dx.dims[1]",
+                                    0
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].w.dims[1]",
+                                {
+                                  "value_or_default": [
+                                    "$graph.nodes[0].dw.dims[1]",
+                                    0
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    32
+                  ]
+                },
+                1,
+                0
+              ]
+            },
+            {
+              "if": [
+                {
+                  "divisible": [
+                    {
+                      "/": [
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].w.dims[0]",
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].dw.dims[0]",
+                                0
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "/": [
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].x.dims[1]",
+                                {
+                                  "value_or_default": [
+                                    "$graph.nodes[0].dx.dims[1]",
+                                    0
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "value_or_default": [
+                                "$graph.nodes[0].w.dims[1]",
+                                {
+                                  "value_or_default": [
+                                    "$graph.nodes[0].dw.dims[1]",
+                                    0
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    64
+                  ]
+                },
+                1,
+                0
+              ]
+            }
+          ]
+        },
+        -1
+      ]
+    },
+    {
+      "if": [
+        {
+          "or": [
+            {
+              "present": [
+                "$graph.nodes[0].w.dims[0]"
+              ]
+            },
+            {
+              "present": [
+                "$graph.nodes[0].dw.dims[0]"
+              ]
+            }
+          ]
+        },
+        {
+          "if": [
+            {
+              "==": [
+                {
+                  "value_or_default": [
+                    "$graph.nodes[0].w.dims[1]",
+                    {
+                      "value_or_default": [
+                        "$graph.nodes[0].dw.dims[1]",
+                        0
+                      ]
+                    }
+                  ]
+                },
+                1
+              ]
+            },
+            1,
+            0
+          ]
+        },
+        -1
+      ]
+    },
+    {
+      "if": [
+        {
+          "or": [
+            {
+              "present": [
+                "$graph.nodes[0].w.dims[0]"
+              ]
+            },
+            {
+              "present": [
+                "$graph.nodes[0].dw.dims[0]"
+              ]
+            }
+          ]
+        },
+        {
+          "if": [
+            {
+              "and": [
+                {
+                  "==": [
+                    {
+                      "value_or_default": [
+                        "$graph.nodes[0].w.dims[2]",
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].dw.dims[2]",
+                            0
+                          ]
+                        }
+                      ]
+                    },
+                    3
+                  ]
+                },
+                {
+                  "==": [
+                    {
+                      "value_or_default": [
+                        "$graph.nodes[0].w.dims[3]",
+                        {
+                          "value_or_default": [
+                            "$graph.nodes[0].dw.dims[3]",
+                            0
+                          ]
+                        }
+                      ]
+                    },
+                    3
+                  ]
+                },
+                {
+                  "==": [
+                    {
+                      "value_or_default": [
+                        "$graph.nodes[0].stride[0]",
+                        1
+                      ]
+                    },
+                    1
+                  ]
+                },
+                {
+                  "==": [
+                    {
+                      "value_or_default": [
+                        "$graph.nodes[0].dilation[0]",
+                        1
+                      ]
+                    },
+                    1
+                  ]
+                }
+              ]
+            },
+            1,
+            0
+          ]
+        },
+        -1
+      ]
+    }
+  ],
+  "features_hash": "sha256:972ece83f4475cb4",
+  "trained_against": {
+    "selector_revision": "miopen-provider/0.2.0/MIOPEN_ENGINE-untuned-v2/miopen-3.6.4",
+    "feature_semantics_revision": 2,
+    "x-restamps": [
+      {
+        "member": "selector_revision",
+        "from": "miopen-provider/0.2.0/MIOPEN_ENGINE-untuned-v2/miopen-3.6.3",
+        "to": "miopen-provider/0.2.0/MIOPEN_ENGINE-untuned-v2/miopen-3.6.4",
+        "proof": "forced",
+        "reason": "MIOpen version bump 3.6.3->3.6.4 (#16838) only; rows measured on MIOpen 3.6.3 (develop 2026-12-03, image 20261203-db74f9db8688), model trained 2026-12-11 on image 20261211-59b72ea7606b. Hand-applied: uhd_gen restamp has no selector-document rule for MIOpen string revisions.",
+        "unproven": [
+          "no re-measurement on MIOpen 3.6.4"
+        ]
+      }
+    ],
+    "x-find-mode": "DYNAMIC_HYBRID",
+    "x-find-mode-note": "collected with MIOPEN_FIND_MODE=DYNAMIC_HYBRID (bench_env FAST pin overridden), MIOPEN_FIND_ENFORCE=NONE, HIPDNN_FORCE_BENCHMARKING=0; label untuned-v2 kept so it binds with the shipped provider"
+  },
+  "objective": "max",
+  "score": {
+    "metric": "tflops",
+    "calibrated": true,
+    "transform": "log"
+  },
+  "tree_data": {
+    "artifact": "model.bin",
+    "hash": "0cc0f72370eae24f257835c4ff4d81253c0d6424c03e5d8ae60d361c678722f6"
+  }
+}
