@@ -7356,6 +7356,24 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
             skInputs.Synchronizer
                 = synchronizerForSolution(*solution, prob.streamKFlags, prob.Synchronizer);
             auto kernels = solution->solve(data->problem, skInputs, *hardware);
+
+            std::optional<PendingCommWait> pendingWait;
+            RocblasltFusionInfo            fusedInfo;
+            if(rocblaslt_resolve_fused_a2a(prob, fusedInfo)
+               && fusedInfo.mode == RocblasltFusionInfo::Mode::GemmA2A
+               && fusedInfo.a2aCompletionMode == HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_DEFERRED)
+            {
+                if(kernels.size() != 1)
+                {
+                    log_error(__func__, "a deferred all-to-all expects exactly one kernel");
+                    return rocblaslt_status_internal_error;
+                }
+                pendingWait.emplace();
+                pendingWait->stream = prob.stream;
+                pendingWait->kernels.push_back(
+                    solution->generateCommWaitCall(data->problem, skInputs));
+            }
+
             // Remove this after supports getting comgr buffers from hip.
             bool isPreloaded = false;
             if(rocblaslt::Debug::Instance().preload())
@@ -7412,6 +7430,8 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
                       && std::any_of(kernels.begin(), kernels.end(), [](auto const& k) {
                              return k.occupancyProbe;
                          });
+            if(pendingWait && status == rocblaslt_status_success)
+                handle->pending_comm_wait[fusedInfo.commChannel] = std::move(pendingWait);
             if(rocblaslt::Debug::Instance().printLogAsMarker())
                 rocblaslt::Debug::Instance().logMarkerStop();
         }
@@ -7447,6 +7467,35 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
     }
 
     return status;
+}
+
+rocblaslt_status rocblaslt_device_comm_wait(rocblaslt_handle handle,
+                                            uint32_t         channel,
+                                            hipStream_t      stream)
+{
+    try
+    {
+        auto  adapter = get_library_and_adapter(nullptr, nullptr, nullptr, handle->device);
+        auto& pending = handle->pending_comm_wait[channel];
+        for(auto const& kernel : pending->kernels)
+        {
+            const hipError_t err = adapter->launchKernel(kernel, stream, nullptr, nullptr);
+            if(err != hipSuccess)
+                return hip2RocStatus(err);
+        }
+        pending.reset();
+        return rocblaslt_status_success;
+    }
+    catch(const std::exception& e)
+    {
+        log_error(__func__, e.what());
+        return rocblaslt_status_internal_error;
+    }
+    catch(...)
+    {
+        log_error(__func__, "unknown exception");
+        return rocblaslt_status_internal_error;
+    }
 }
 
 rocblaslt_status gemmCreate(RocblasltContractionProblem const& problem,

@@ -35,6 +35,7 @@
 #include <hip/hip_runtime_api.h>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <vector>
 
 /** Value of HIPBLASLT_EMULATION_DESC_SPECIAL_VALUES_SUPPORT that means
@@ -95,6 +96,17 @@ private:
     size_t _data_size = 0;
 };
 
+namespace TensileLite
+{
+    struct KernelInvocation;
+}
+
+struct PendingCommWait
+{
+    hipStream_t                                stream;
+    std::vector<TensileLite::KernelInvocation> kernels;
+};
+
 /********************************************************************************
  * \brief rocblaslt_handle is a structure holding the rocblaslt library context.
  * It must be initialized using rocblaslt_create_handle()
@@ -108,6 +120,8 @@ struct _rocblaslt_handle
     _rocblaslt_handle();
     // destructor
     ~_rocblaslt_handle();
+
+    void reset_pending_comm_wait(size_t channels);
 
     // device id
     int device;
@@ -321,6 +335,9 @@ struct _rocblaslt_handle
     // process. The caller allocated and mapped every entry and keeps them alive;
     // the handle only borrows them.
     void* device_comm_peer_flags[HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD] = {};
+
+    // Indexed by channel, sized to device_comm_channels at registration.
+    std::vector<std::optional<PendingCommWait>> pending_comm_wait;
 
     // A GemmA2A epilogue writes rank j with kernel stores, not an SDMA queue.
     bool device_comm_direct[HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD] = {};

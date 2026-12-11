@@ -123,6 +123,14 @@ rocblaslt_status rocblaslt_get_sm_count_target(rocblaslt_handle handle,
 size_t rocblaslt_device_comm_flag_block_bytes(void);
 
 /*! \ingroup aux_module
+ *  \brief Enqueue the pending deferred-completion wait of a communicator channel on a stream.
+ *  See hipblasLtExperimentalDeviceCommWait.
+ */
+rocblaslt_status rocblaslt_device_comm_wait(rocblaslt_handle handle,
+                                            uint32_t         channel,
+                                            hipStream_t      stream);
+
+/*! \ingroup aux_module
  *  \brief Set the handle-level uniform-summation-order request.
  *  See hipblasLtSetUniformSummationOrder.
  */

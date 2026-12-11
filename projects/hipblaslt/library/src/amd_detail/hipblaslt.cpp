@@ -38,6 +38,7 @@
 
 #include <hip/hip_runtime_api.h>
 #include <iostream>
+#include <optional>
 #include <rocblaslt.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -602,6 +603,14 @@ namespace
                 log_error(__func__, "null all-to-all peer-B pointer for rank", (int)j);
                 return HIPBLAS_STATUS_INVALID_VALUE;
             }
+        }
+
+        if(desc->a2a_completion != HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_IN_KERNEL_FULL)
+        {
+            log_error(__func__,
+                      "all-to-all prologue supports only the in-kernel completion mode",
+                      (int)desc->a2a_completion);
+            return HIPBLAS_STATUS_INVALID_VALUE;
         }
 
         if(desc->a2a_staging_buffer == nullptr)
@@ -1264,7 +1273,8 @@ try
         hipblasLtExperimentalA2ACompletionMode_t mode
             = HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_IN_KERNEL_FULL;
         memcpy(&mode, buf, sizeof(mode));
-        if(mode != HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_IN_KERNEL_FULL)
+        if(mode != HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_IN_KERNEL_FULL
+           && mode != HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_DEFERRED)
         {
             log_error(__func__, "unsupported all-to-all completion mode", (int)mode);
             status = HIPBLAS_STATUS_INVALID_VALUE;
@@ -1483,11 +1493,75 @@ try
         h->device_comm_peer_flags[j] = peerFlags[j];
     h->device_comm_rank     = rank;
     h->device_comm_channels = nChannels;
+    h->reset_pending_comm_wait(nChannels);
     // Last, and what makes the handle registered: every peer's region is in hand.
     h->device_comm_world = world;
 
     rocblaslt::Debug::Instance().markerStop();
     return HIPBLAS_STATUS_SUCCESS;
+}
+catch(...)
+{
+    return exception_to_hipblas_status();
+}
+
+hipblasStatus_t hipblasLtExperimentalDeviceCommWait(hipblasLtHandle_t handle,
+                                                    uint32_t          channel,
+                                                    uint32_t          flags,
+                                                    hipStream_t       stream)
+try
+{
+    rocblaslt::Debug::Instance().markerStart("hipblasLtExperimentalDeviceCommWait");
+
+    if(handle == nullptr)
+    {
+        rocblaslt::Debug::Instance().markerStop();
+        return HIPBLAS_STATUS_NOT_INITIALIZED;
+    }
+
+    rocblaslt_handle h = (rocblaslt_handle)handle;
+
+    if(h->device_comm_world == 0)
+    {
+        log_error(__func__, "this handle carries no communicator");
+        rocblaslt::Debug::Instance().markerStop();
+        return HIPBLAS_STATUS_INVALID_VALUE;
+    }
+
+    if(channel >= h->device_comm_channels)
+    {
+        log_error(__func__, "comm channel out of range", (int)channel);
+        rocblaslt::Debug::Instance().markerStop();
+        return HIPBLAS_STATUS_INVALID_VALUE;
+    }
+
+    if(flags != 0)
+    {
+        log_error(__func__, "flags must be zero", (int)flags);
+        rocblaslt::Debug::Instance().markerStop();
+        return HIPBLAS_STATUS_INVALID_VALUE;
+    }
+
+    const std::optional<PendingCommWait>& pending = h->pending_comm_wait[channel];
+    if(!pending)
+    {
+        log_error(__func__, "no deferred operation is waiting on channel", (int)channel);
+        rocblaslt::Debug::Instance().markerStop();
+        return HIPBLAS_STATUS_INVALID_VALUE;
+    }
+
+    if(pending->stream != stream)
+    {
+        log_error(__func__, "stream differs from the deferred operation's stream");
+        rocblaslt::Debug::Instance().markerStop();
+        return HIPBLAS_STATUS_INVALID_VALUE;
+    }
+
+    const hipblasStatus_t status
+        = RocBlasLtStatusToHIPStatus(rocblaslt_device_comm_wait(h, channel, stream));
+
+    rocblaslt::Debug::Instance().markerStop();
+    return status;
 }
 catch(...)
 {

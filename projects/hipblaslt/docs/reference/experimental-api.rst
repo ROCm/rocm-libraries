@@ -282,6 +282,14 @@ Every rank of a group does the following on its own handle:
    ``hipblasLtMatmulAlgoGetHeuristic`` and ``hipblasLtMatmul`` as usual. Every rank of the group
    launches the same matmul.
 
+An epilogue may instead set ``HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_DEFERRED``: its kernel may then
+retire before this rank's receive buffer is full, so the next work on the stream can overlap the
+tail of the transfer. The caller follows every such matmul with one
+``hipblasLtExperimentalDeviceCommWait`` on the same handle, channel and stream, and until that
+wait it neither reads the receive buffer, nor writes D, nor starts another collective on the
+channel. A missing wait is not detected and leaves a kernel spinning on the GPU forever;
+operations in flight at the same time need distinct channels and disjoint SDMA queue sets.
+
 The two attributes are experimental values of ``hipblasLtMatmulDescAttributes_t`` (see
 `Experimental enumerators`_). ``clients/samples/30_hipblaslt_a2a_sdma`` runs the whole sequence
 with real SDMA queues across processes, including the revision checks, and
@@ -317,6 +325,8 @@ only with ``-DHIPBLASLT_ENABLE_A2A_SDMA_CLIENTS=ON`` (the sample also needs
 .. doxygenfunction:: hipblasLtExperimentalDeviceCommFlagBytes
 
 .. doxygenfunction:: hipblasLtExperimentalSetDeviceComm_v2
+
+.. doxygenfunction:: hipblasLtExperimentalDeviceCommWait
 
 .. doxygenfunction:: hipblasLtExperimentalFusionCreate
 

@@ -101,8 +101,8 @@ typedef enum {
   HIPBLASLT_EXPERIMENTAL_FUSION_A2A_SDMA_QUEUES = 7, /**<Required by a solution using the SDMA transport. Host array of ``world`` ``hipblasLtExperimentalSdmaQueue_t`` entries; entry ``j`` is this device's copy-engine queue targeting rank ``j``, with ``j == rank`` the loopback queue. On gfx942 and gfx950 every other queue must be on an even xGMI SDMA engine in 2..14. On a gfx1250 epilogue the entries of this rank and of the ``HIPBLASLT_EXPERIMENTAL_PEER_SAME_CARD`` ranks given to ``hipblasLtExperimentalSetDeviceComm_v2`` are not used and may be all null: this rank's kernel stores their tiles straight into their receive buffers, which must then be writable by this device's kernels. On a prologue the entry ``j == rank`` is not used and may be all null, and without this attribute ``hipblasLtMatmulAlgoGetHeuristic`` returns no algorithm. The library copies the entries and never interprets the addresses, so the caller's array need not outlive the call - but the queues themselves must outlive the launch group. Data type: ``const hipblasLtExperimentalSdmaQueue_t*``.*/
   HIPBLASLT_EXPERIMENTAL_FUSION_A2A_RECV_PTRS = 8, /**<Required on an epilogue; not used on a prologue. Host array of ``world`` pointers in rank order; entry ``j`` is the address, in this process, of rank ``j``'s receive buffer. The buffer holds ``world * N * (AM / world)`` elements of D's type, laid out ``[source, token, feature]`` with feature contiguous and the unpadded ``N`` as the source stride. Data type: ``void* const*``.*/
   HIPBLASLT_EXPERIMENTAL_FUSION_A2A_EXTENT = 9, /**<Required on an epilogue; optional on a prologue. ``AM``, the number of leading free-0 (feature) positions of D that are redistributed; the per-rank shard is ``AM / world``. Must be positive and divide by ``world``. This participates in solution selection, so it has the same standing as M, N, and K: setting it after ``hipblasLtMatmulAlgoGetHeuristic`` invalidates the returned algo. On a prologue it is ``AK``, the number of leading K positions gathered, defaulting to K; it must equal K in this release. Data type: ``int64_t``.*/
-  HIPBLASLT_EXPERIMENTAL_FUSION_A2A_COMPLETION_MODE = 10, /**<Optional. How receive completion is established. ``HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_IN_KERNEL_FULL`` is the only accepted value in this release, and the default. Data type: ``hipblasLtExperimentalA2ACompletionMode_t``.*/
-  HIPBLASLT_EXPERIMENTAL_FUSION_COMM_CHANNEL = 11, /**<Optional, default ``0``. Which of the communicator's ``nChannels`` flag channels this operation uses. Concurrent operations need distinct channels and disjoint queue sets; those on different streams additionally need separate handles, since a ``hipblasLtHandle_t`` is not safe for concurrent use across multiple HIP streams. Reuse requires every rank's previous operation on the channel to have retired, which a stream sync does not establish; recv buffers carry the same requirement. Epilogue and prologue operations share the channels, so the reuse rule applies across both. Every rank of one launch group must pass the same channel, which the library cannot verify. Data type: ``uint32_t``.*/
+  HIPBLASLT_EXPERIMENTAL_FUSION_A2A_COMPLETION_MODE = 10, /**<Optional. How receive completion is established. ``HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_IN_KERNEL_FULL`` is the default; ``HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_DEFERRED`` is accepted on an epilogue only, and a prologue that carries it is rejected with ``HIPBLAS_STATUS_INVALID_VALUE`` by ``hipblasLtMatmulAlgoGetHeuristic``, ``hipblasLtMatmulAlgoCheck`` and ``hipblasLtMatmul``. Data type: ``hipblasLtExperimentalA2ACompletionMode_t``.*/
+  HIPBLASLT_EXPERIMENTAL_FUSION_COMM_CHANNEL = 11, /**<Optional, default ``0``. Which of the communicator's ``nChannels`` flag channels this operation uses. Concurrent operations need distinct channels and disjoint queue sets; those on different streams additionally need separate handles, since a ``hipblasLtHandle_t`` is not safe for concurrent use across multiple HIP streams. Reuse requires every rank's previous operation on the channel to have retired, which a stream sync does not establish; recv buffers carry the same requirement. Epilogue and prologue operations share the channels, so the reuse rule applies across both. A channel carries at most one deferred operation in flight: from the matmul that carries ``HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_DEFERRED`` until its ``hipblasLtExperimentalDeviceCommWait``, a ``hipblasLtMatmul`` on the same handle that uses the channel returns ``HIPBLAS_STATUS_INVALID_VALUE`` and launches nothing. Every rank of one launch group must pass the same channel, which the library cannot verify. Data type: ``uint32_t``.*/
   HIPBLASLT_EXPERIMENTAL_FUSION_A2A_PEER_B_PTRS = 12, /**<Required on a prologue. Host array of ``world`` pointers in rank order; entry ``j`` is the address, in this process, of rank ``j``'s B. The entry ``j == rank`` is not used and may be null; this rank's B is the one passed to ``hipblasLtMatmul``, and it must be the allocation every peer holds as its entry ``rank``, which the library does not check. Each rank's B holds ``world * N * (K / world)`` elements of B's type laid out ``[destination, token, k]`` with k contiguous; block ``d`` is the part rank ``d`` consumes. The B layout passed to the matmul is nominal (``K x N``, column-major, ``ldb == K``) and does not describe this memory. This is the layout of an epilogue's receive buffer with ``AM == K``, so B can be allocated and IPC-mapped the same way. Every rank's B must be written and visible to its peers before any rank launches, which the library does not establish: for example, each rank synchronizes the stream that writes its B and then joins a host barrier. Once this rank's stream is synchronized after the call, its B may be overwritten. Data type: ``void* const*``.*/
   HIPBLASLT_EXPERIMENTAL_FUSION_A2A_STAGING_BUFFER = 18, /**<Required on a prologue. Device buffer of at least ``N * K`` elements of B's type that receives the blocks gathered from the other ranks. Its base must be 128-byte aligned and it must not overlap A, B, C, or D. Its contents after the call are undefined unless ``HIPBLASLT_EXPERIMENTAL_FUSION_A2A_STAGING_KEEP`` is set. Data type: ``void*``.*/
   HIPBLASLT_EXPERIMENTAL_FUSION_A2A_STAGING_KEEP = 19, /**<Prologue only; optional, default ``0``. Nonzero: the call also writes this rank's own part of the gathered operand into ``HIPBLASLT_EXPERIMENTAL_FUSION_A2A_STAGING_BUFFER``, so that afterwards the buffer holds the whole gathered operand, laid out as the prologue stage describes. Work ordered after the call on this rank's stream may read the staging buffer, until the next call that uses it. Requires ``world >= 2``. Data type: ``uint32_t``.*/
@@ -113,9 +113,7 @@ typedef enum {
  */
 typedef enum {
   HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_IN_KERNEL_FULL = 14, /**<The kernel does not retire until this rank's receive buffer is fully populated and this rank's engines have finished reading \p D, so ordinary stream semantics cover the collective: once this rank's stream is synchronized the receive buffer is safe to read and \p D is safe to overwrite. On a prologue, the kernel does not retire until every peer's engines have finished reading this rank's \p B, so once this rank's stream is synchronized \p B is safe to overwrite; every rank of the launch group must launch the call.*/
-
-  /* A deferred mode, where the kernel retires before inbound data lands, will ship with the
-     primitive a caller waits on. */
+  HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_DEFERRED = 20, /**<The kernel may retire before this rank's receive buffer is fully populated and before this rank's engines have finished reading \p D. ``hipblasLtExperimentalDeviceCommWait`` establishes both, with the guarantees of ``HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_IN_KERNEL_FULL``. Accepted on an epilogue only. See ``hipblasLtExperimentalDeviceCommWait`` for the caller obligations.*/
 } hipblasLtExperimentalA2ACompletionMode_t;
 
 /*! \ingroup experimental_module
@@ -227,8 +225,9 @@ hipblasStatus_t hipblasLtExperimentalDeviceCommFlagBytes(uint32_t nChannels, siz
  *  - be aligned to ``HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_FLAG_ALIGNMENT`` bytes;
  *  - be zero-filled, and every write to it complete, before the first collective that uses it;
  *  - not be written by the caller while a collective that uses it is in flight on any rank.
- *    The kernel sets each flag back to zero when a collective completes, so another handle
- *    can register the same region later. If a collective does not complete, stop all ranks
+ *    The kernel sets each flag back to zero when a collective completes, or, for a deferred
+ *    collective, when the matching ``hipblasLtExperimentalDeviceCommWait`` completes, so another
+ *    handle can register the same region later. If a collective does not complete, stop all ranks
  *    and zero-fill the region again before a handle registers it; and
  *  - outlive every handle that registered it, and every collective launched on those handles.
  *
@@ -288,6 +287,60 @@ hipblasStatus_t
                                           uint32_t                                   nChannels,
                                           void* const*                               peerFlags,
                                           const hipblasLtExperimentalPeerRelation_t* peerRelation);
+
+/*! \ingroup experimental_module
+ *  \brief Wait, in stream order, for a deferred collective on a channel to complete.
+ *
+ *  \details
+ *  Completes a ``hipblasLtMatmul`` that carried
+ *  ``HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_DEFERRED`` on channel \p channel of \p handle. The
+ *  call returns to the host at once; the wait itself runs on \p stream. Work ordered after it on
+ *  \p stream sees this rank's receive buffer fully populated, and may overwrite \p D, as it
+ *  would after the same matmul with ``HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_IN_KERNEL_FULL``.
+ *
+ *  \p handle and \p channel identify the matmul: a channel carries at most one deferred
+ *  collective at a time. Call this exactly once per deferred matmul, on the stream that matmul was
+ *  launched on; pass the same ``hipStream_t`` value, since a null stream and an explicit default
+ *  stream are different values here even where HIP treats them as aliases. A second call for the
+ *  same matmul returns an error, and so does a ``hipblasLtMatmul`` on the channel before this
+ *  call. The library can only check this within \p handle. A missing wait, a wait made on
+ *  another handle, and a graph replay that runs the operations in a different order than they
+ *  were captured are not detected, and the consequence is a kernel that spins on the GPU
+ *  forever.
+ *
+ *  The caller must, for every deferred matmul, (1) call this function exactly once, on the same
+ *  stream and with the same handle and channel; (2) before that wait, in stream order, not read
+ *  this rank's receive buffer, not write \p D, not start another collective, epilogue or
+ *  prologue, on the channel, and not free or IPC-close the buffers involved; (3) issue the
+ *  matmul on every rank of the launch group, in the same order and on the same channel.
+ *  Deferred operations on different channels may be in flight together and be waited on in any
+ *  order.
+ *
+ *  Under stream capture, the matmul and its wait must be captured into the same graph in stream
+ *  order. Each replay runs the wait again; the library cannot check that a replay runs every
+ *  deferred matmul's wait.
+ *
+ *  @param[in]
+ *  handle      hipBLASLt library context that carries a communicator.
+ *  @param[in]
+ *  channel     the channel of the deferred matmul; less than the communicator's ``nChannels``.
+ *  @param[in]
+ *  flags       reserved; must be ``0``.
+ *  @param[in]
+ *  stream      the stream the deferred matmul was launched on.
+ *
+ *  \retval HIPBLAS_STATUS_SUCCESS         the wait is enqueued on \p stream.
+ *  \retval HIPBLAS_STATUS_NOT_INITIALIZED \p handle is null.
+ *  \retval HIPBLAS_STATUS_INVALID_VALUE   \p handle carries no communicator, \p channel is not
+ *                                         less than ``nChannels``, \p flags is not zero, no
+ *                                         deferred matmul is pending on \p channel, or \p stream
+ *                                         is not the stream of that matmul.
+ */
+HIPBLASLT_EXPORT
+hipblasStatus_t hipblasLtExperimentalDeviceCommWait(hipblasLtHandle_t handle,
+                                                    uint32_t          channel,
+                                                    uint32_t          flags,
+                                                    hipStream_t       stream);
 
 /*! \ingroup experimental_module
  *  \brief Create a fusion descriptor.

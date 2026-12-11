@@ -31,6 +31,8 @@
 #include "rocblaslt_secure_env.hpp"
 #include "rocroller_host.hpp"
 
+#include <Tensile/Tensile.hpp>
+
 #include <hip/hip_runtime.h>
 #include <algorithm>
 #include <cctype>
@@ -230,6 +232,11 @@ _rocblaslt_handle::_rocblaslt_handle()
         const std::string s = rocblaslt::normalizeEnv(cs);
         check_synchronizer  = (s == "1" || s == "on" || s == "true");
     }
+}
+
+void _rocblaslt_handle::reset_pending_comm_wait(size_t channels)
+{
+    pending_comm_wait.assign(channels, std::nullopt);
 }
 
 _rocblaslt_handle::~_rocblaslt_handle()
