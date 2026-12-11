@@ -331,6 +331,8 @@ class StateValues:
   scheduleIterAlg: int                   = 0
   ## ShadowInit
   doShadowInit: int                      = 0
+  # LocalReadAddr/LocalWriteAddr emitted at ShadowInitStart, not in the prologue (deferLdsAddrsPastFirstTdm)
+  deferLdsAddrs: bool                    = False
   ## Loop
   actualSummationLoops: int              = 0
   otherSummationLoops: int               = 0
@@ -3284,6 +3286,19 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     the PGR loads (after closeSumAtLeastUnroll) or sit in the loop.
     """
     return bool(kernel["PrefetchGL2"]) and self.deferSetupPastFirstTdm(kernel)
+
+  def deferLdsAddrsPastFirstTdm(self, kernel, tPA) -> bool:
+    """The local read/write address VALU moves behind the first TDM load (deferSetupPastFirstTdm).
+
+    Nothing in between reads LocalReadAddr/LocalWriteAddr when setupNewTile leaves
+    them alone: no MX scales (mxPhaseLraFixup), no sparse metadata, no
+    IncLdsBufSwitch, and one-offset local reads (localReadInitPointers then emits
+    no instruction). With TDM A and B localWriteAddresses emits nothing for A/B.
+    """
+    return self.deferSetupPastFirstTdm(kernel) \
+        and not kernel["ProblemType"]["MXBlockA"] and not kernel["ProblemType"]["MXBlockB"] \
+        and not kernel["ProblemType"]["Sparse"] and not self.states.IncLdsBufSwitch \
+        and tPA["localReadInstruction"].numOffsets == 1
 
   ##############################################################################
   # returns list of modules or text
@@ -6552,6 +6567,9 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         # SrdD/SrdC removal so it can still use them as temporaries, as it did before.
         if self.deferGL2PrefetchCalcAddr(kernel):
           module.add(self.gl2PrefetchCalcAddr(kernel, tensorParametersA, tensorParametersB))
+        if self.states.deferLdsAddrs:
+          module.add(self.localReadAddresses(kernel, tensorParametersA, tensorParametersB, tPM))
+          module.add(self.localWriteAddresses(kernel, tensorParametersA, tensorParametersB, tPM))
         # SrdD/SrdC are used starting now, remove from sgpr pool
         self.removeSgprVarFromPool("SrdD")
         self.removeSgprVarFromPool("SrdC")
