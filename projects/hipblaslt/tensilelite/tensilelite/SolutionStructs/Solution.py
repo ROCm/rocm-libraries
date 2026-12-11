@@ -526,14 +526,6 @@ def _disableRuntimeStaggerU(state):
   state["InternalSupportParams"]["SupportCustomStaggerU"] = False
 
 
-def staggerUUnsupported(state):
-  """Whether the solution's named parameters rule StaggerU out."""
-  return bool((state["PrefetchAcrossPersistent"] and state["TDMInst"] == 3)
-              or state.get("ReuseAcrossPersistent", 0)
-              or state["PrefetchGL2"] > 0
-              or state["ProblemType"]["FusedA2A"] == "A2AGemm")
-
-
 def _disableUnsupportedRuntimeStaggerU(state):
   # PAP+TDM StaggerU is not implemented (the staggered TDM descriptor isn't carried
   # across the PAP persistent-tile handoff), so force runtime StaggerU off.

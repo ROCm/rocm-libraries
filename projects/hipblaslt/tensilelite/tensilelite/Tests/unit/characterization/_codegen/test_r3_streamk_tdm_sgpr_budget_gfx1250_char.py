@@ -141,7 +141,6 @@ def _emit_with_reg_state(config_path, arch, limit):
     from tensilelite.Common.Types import DebugConfig
     from tensilelite.KernelWriterAssembly import KernelWriterAssembly
     from tensilelite.SolutionStructs.Naming import getKernelFileBase
-    from tensilelite.SolutionStructs.Solution import staggerUUnsupported
     from tensilelite.create_library.run import (
         generateKernelObjectsFromSolutions,
         processKernelSource,
@@ -171,7 +170,7 @@ def _emit_with_reg_state(config_path, arch, limit):
                     "waveSeparated": bool(
                         kernel["enableTDMA"] and kernel["enableTDMB"] and kernel["NumWaves"] > 1
                     ),
-                    "staggerUUnsupported": staggerUUnsupported(kernel),
+                    "staggerUCode": kwa.states.staggerUCode,
                     "runtimeStaggerU": bool(
                         kernel["StaggerU"] or kernel["InternalSupportParams"]["SupportCustomStaggerU"]
                     ),
@@ -312,7 +311,7 @@ def test_streamk_tdm_stagger_prologue_keeps_cheap_parity_read(emitted):
     silently downgrade the prologue to the vgpr("Serial") recompute.
     """
     for r in emitted:
-        if r["staggerUUnsupported"]:
+        if not r["staggerUCode"]:
             continue
         src, variant = r["src"], r["variant"]
         undef = _UNDEF_RE.search(src)
@@ -329,9 +328,9 @@ def test_staggeru_code_follows_the_named_parameters(emitted):
     and derivation has turned the run-time StaggerU off everywhere else."""
     for r in emitted:
         variant = r["variant"]
-        assert r["staggerUUnsupported"] == (not variant.startswith("PAP0/PGL0/")), variant
-        assert ("sgprStaggerUIter" in r["src"]) == (not r["staggerUUnsupported"]), variant
-        assert not (r["staggerUUnsupported"] and r["runtimeStaggerU"]), variant
+        assert r["staggerUCode"] == variant.startswith("PAP0/PGL0/"), variant
+        assert ("sgprStaggerUIter" in r["src"]) == r["staggerUCode"], variant
+        assert r["staggerUCode"] or not r["runtimeStaggerU"], variant
 
 
 def test_streamk_tdm_wrapua_hoisted_before_kloop(emitted):
@@ -346,7 +345,7 @@ def test_streamk_tdm_wrapua_hoisted_before_kloop(emitted):
         begin = _LOOP_BEGIN_RE.search(src)
         assert begin is not None, f"{variant}: missing label_LoopBeginL"
         prologue = src[: begin.start()]
-        if not r["staggerUUnsupported"]:
+        if r["staggerUCode"]:
             assert "hoist: WrapUA = parity ? WrapUB" in prologue, (
                 f"{variant}: WrapUA wave-parity select was not hoisted before the K-loop"
             )
@@ -386,10 +385,10 @@ def test_streamk_tdm_kloop_has_no_serial_readfirstlane(emitted):
             f"{variant}: in-loop Serial v_readfirstlane "
             f"(serial={serial_rfl}, get tId={get_tid})"
         )
-        assert ("hoist: WrapUA = parity ? WrapUB" in src) == (not r["staggerUUnsupported"]), (
+        assert ("hoist: WrapUA = parity ? WrapUB" in src) == r["staggerUCode"], (
             f"{variant}: WrapUA hoist comment"
         )
-        if not r["staggerUUnsupported"]:
+        if r["staggerUCode"]:
             assert re.search(r"s_bitcmp1_b32 s\[sgprArgType\],\s*(?:8|0x8)\b", body), (
                 f"{variant}: MX/loop parity did not use s_bitcmp1 ArgType bit 8"
             )
