@@ -349,24 +349,8 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                     auto lse_acc =
                         make_static_distributed_tensor<LSEDataType>(m.get_tile_distribution());
 
-                    if constexpr(is_fmha_row_sink_v<SinkValue>)
-                    {
-                        sweep_tile_span(lse_acc.get_distributed_spans()[I0], [&](auto idx0) {
-                            const float sink = FmhaRowSink(sink_v, lse_acc, q_origin.at(I0), idx0);
-                            lse_acc(make_tuple(idx0)) =
-                                __builtin_isinf_sign(sink) >= 0
-                                    ? SMPLComputeDataType{sink * scale_s}
-                                    : -numeric<SMPLComputeDataType>::infinity();
-                        });
-                    }
-                    else if(__builtin_isinf_sign(sink_v) >= 0)
-                    {
-                        set_tile(lse_acc, SMPLComputeDataType{sink_v * scale_s});
-                    }
-                    else
-                    {
-                        set_tile(lse_acc, -numeric<SMPLComputeDataType>::infinity());
-                    }
+                    FmhaFillEmptyRowLse<SMPLComputeDataType>(
+                        lse_acc, sink_v, scale_s, [&] { return q_origin.at(I0); });
 
                     store_tile(lse_acc_dram_window_tmp, lse_acc);
                 }

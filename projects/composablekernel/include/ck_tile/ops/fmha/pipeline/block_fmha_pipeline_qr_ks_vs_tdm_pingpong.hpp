@@ -84,6 +84,8 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong : BlockFmhaPipelineQRKSVSTdm<Problem_,
     static constexpr index_t kRebaseThreshold = kFp8P ? 0 : 8;
     static_assert(kFp8P == (kRebaseThreshold == 0), "fp8 P overflows unless p <= 1");
     static_assert(!kFp8P || !kRowSumOnMatrixUnit, "the matrix-unit row sum would sum kPScale * p");
+    // The sink seed of m carries scale_s where the scores do: the bias paths of qr_tdm and fp8 P.
+    static constexpr bool kSeedScaledMax = Base::kScaledMax || kFp8P;
 
     // Dynamic Q (see detail::problem_dynamic_q_v): bf16 Q is quantized per row to fp8 before the
     // loop, and the row's dequant scale joins scale_s on the scores (see ApplyScaleAndBias).
@@ -214,54 +216,6 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong : BlockFmhaPipelineQRKSVSTdm<Problem_,
         return config;
     }
 
-    // Initial row max and row sum: a finite sink pre-seeds them. A per-row sink (host-packed GQA)
-    // seeds each row with the sink of its Q head; q_row0 is the first row of the Q tile.
-    template <typename RowTile, typename SinkValue>
-    CK_TILE_DEVICE static void
-    InitRowMaxSum(RowTile& m, RowTile& l, SinkValue sink_v, float scale_s, index_t q_row0)
-    {
-        if constexpr(is_fmha_row_sink_v<SinkValue>)
-        {
-            sweep_tile_span(RowTile::get_distributed_spans()[I0], [&](auto idx0) {
-                constexpr auto i_idx = make_tuple(idx0);
-                const float sink     = FmhaRowSink(sink_v, m, q_row0, idx0);
-#if CK_TILE_FMHA_FWD_FAST_EXP2
-                if constexpr(BiasEnum == BlockAttentionBiasEnum::ALIBI ||
-                             BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS ||
-                             kHasLogitsSoftCap)
-                    m(i_idx) = sink * scale_s * C_LOG2E;
-                else
-                    m(i_idx) = sink * C_LOG2E;
-#else
-                ignore = scale_s;
-                m(i_idx) = sink;
-#endif
-                l(i_idx) = __builtin_isinf_sign(sink) >= 0 ? SMPLComputeDataType{1.0f}
-                                                           : SMPLComputeDataType{0.0f};
-            });
-        }
-        else if(__builtin_isinf_sign(sink_v) >= 0)
-        {
-#if CK_TILE_FMHA_FWD_FAST_EXP2
-            if constexpr(BiasEnum == BlockAttentionBiasEnum::ALIBI ||
-                         BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS ||
-                         kHasLogitsSoftCap || kFp8P)
-                set_tile(m, sink_v * scale_s * C_LOG2E);
-            else
-                set_tile(m, sink_v * C_LOG2E);
-#else
-            ignore = scale_s;
-            set_tile(m, sink_v);
-#endif
-            set_tile(l, SMPLComputeDataType{1.0f});
-        }
-        else
-        {
-            set_tile(m, -numeric<SMPLComputeDataType>::infinity());
-            clear_tile(l);
-        }
-    }
-
     // Sink-aware K tile range of the block's rows: (sink_seq_end, seqlen_k_start,
     // seqlen_k_end). For non-sink, sink_seq_end is always 0.
     template <typename QOrigin>
@@ -286,17 +240,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong : BlockFmhaPipelineQRKSVSTdm<Problem_,
                                                    index_t q_row0)
     {
         auto lse_acc = make_static_distributed_tensor<LSEDataType>(m.get_tile_distribution());
-        if constexpr(is_fmha_row_sink_v<SinkValue>)
-            sweep_tile_span(lse_acc.get_distributed_spans()[I0], [&](auto idx0) {
-                const float sink          = FmhaRowSink(sink_v, lse_acc, q_row0, idx0);
-                lse_acc(make_tuple(idx0)) = __builtin_isinf_sign(sink) >= 0
-                                                ? SMPLComputeDataType{sink * scale_s}
-                                                : -numeric<SMPLComputeDataType>::infinity();
-            });
-        else if(__builtin_isinf_sign(sink_v) >= 0)
-            set_tile(lse_acc, SMPLComputeDataType{sink_v * scale_s});
-        else
-            set_tile(lse_acc, -numeric<SMPLComputeDataType>::infinity());
+        FmhaFillEmptyRowLse<SMPLComputeDataType>(lse_acc, sink_v, scale_s, [&] { return q_row0; });
         store_tile(lse_acc_dram_window, lse_acc);
     }
 
@@ -644,7 +588,9 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong : BlockFmhaPipelineQRKSVSTdm<Problem_,
         auto m_base = MLBlockTileType{};
 
         clear_tile(o_acc);
-        InitRowMaxSum(m, l, sink_v, scale_s, q_dram_block_window_tmp.get_window_origin().at(I0));
+        FmhaSeedRowMaxSum<kSeedScaledMax, /*kDeferSink=*/false>(m, l, sink_v, scale_s, [&] {
+            return q_dram_block_window_tmp.get_window_origin().at(I0);
+        });
         m_base = m;
         if constexpr(kSeparateLseSum)
             l_lse = l;

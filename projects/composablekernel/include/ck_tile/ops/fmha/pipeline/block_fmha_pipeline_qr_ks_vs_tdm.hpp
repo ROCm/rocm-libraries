@@ -216,6 +216,10 @@ struct BlockFmhaPipelineQRKSVSTdm
                                           BlockFmhaShape::Gemm1WarpTile::at(number<2>{}) == 128;
 
     static constexpr bool kDeferSink = kHwGemm1Scale && kHasSink;
+    // The bias paths carry scale_s inside m; the plain path applies it in the exponent.
+    static constexpr bool kScaledMax = BiasEnum == BlockAttentionBiasEnum::ALIBI ||
+                                       BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS ||
+                                       kHasLogitsSoftCap;
 
     static constexpr index_t kScaleBytes        = 4;
     static constexpr index_t kGemm1KPerByte     = kK1 / kScaleBytes;
@@ -464,15 +468,9 @@ struct BlockFmhaPipelineQRKSVSTdm
     {
         if constexpr(kDeferSink)
         {
-            static_assert(!is_fmha_row_sink_v<SinkValue>,
-                          "a deferred sink is merged with a scalar sink logit");
             if(__builtin_isinf_sign(sink_v) >= 0)
             {
-                // Same split the pre-seed used: the bias paths carry scale_s inside m, the
-                // plain path applies it when the exponent is evaluated.
-                constexpr bool kScaledMax = BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS ||
-                                            BiasEnum == BlockAttentionBiasEnum::ALIBI ||
-                                            kHasLogitsSoftCap;
+                // Same split as the pre-seed (kScaledMax).
                 const float sink_m = kScaledMax ? sink_v * scale_s * C_LOG2E : sink_v * C_LOG2E;
                 const float exponent_scale = kScaledMax ? 1.0f : scale_s;
 
@@ -625,48 +623,9 @@ struct BlockFmhaPipelineQRKSVSTdm
             clear_tile(l_quant);
 
         clear_tile(o_acc);
-        // kDeferSink folds to false at compile time for every non-deferred instance; the
-        // else branch below must stay reachable in both cases, so this is one runtime if.
-        if constexpr(is_fmha_row_sink_v<SinkValue>)
-        {
-            // Host-packed GQA: each row seeds m/l with the sink of its own Q head.
-            static_assert(!kDeferSink, "a deferred sink is merged with a scalar sink logit");
-            const index_t q_row0 = q_dram_block_window_tmp.get_window_origin().at(I0);
-            sweep_tile_span(MLBlockTileType::get_distributed_spans()[I0], [&](auto idx0) {
-                constexpr auto i_idx = make_tuple(idx0);
-                const float sink     = FmhaRowSink(sink_v, m, q_row0, idx0);
-#if CK_TILE_FMHA_FWD_FAST_EXP2
-                if constexpr(BiasEnum == BlockAttentionBiasEnum::ALIBI ||
-                             BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS ||
-                             kHasLogitsSoftCap)
-                    m(i_idx) = sink * scale_s * C_LOG2E;
-                else
-                    m(i_idx) = sink * C_LOG2E;
-#else
-                m(i_idx) = sink;
-#endif
-                l(i_idx) = __builtin_isinf_sign(sink) >= 0 ? SMPLComputeDataType{1.0f}
-                                                           : SMPLComputeDataType{0.0f};
-            });
-        }
-        else if(!kDeferSink && __builtin_isinf_sign(sink_v) >= 0)
-        {
-#if CK_TILE_FMHA_FWD_FAST_EXP2
-            if constexpr(BiasEnum == BlockAttentionBiasEnum::ALIBI ||
-                         BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS || kHasLogitsSoftCap)
-                set_tile(m, sink_v * scale_s * C_LOG2E);
-            else
-                set_tile(m, sink_v * C_LOG2E);
-#else
-            set_tile(m, sink_v);
-#endif
-            set_tile(l, SMPLComputeDataType{1.0f});
-        }
-        else
-        {
-            set_tile(m, -numeric<SMPLComputeDataType>::infinity());
-            clear_tile(l);
-        }
+        FmhaSeedRowMaxSum<kScaledMax, kDeferSink>(m, l, sink_v, scale_s, [&] {
+            return q_dram_block_window_tmp.get_window_origin().at(I0);
+        });
 
         const auto q_origin = q_dram_block_window_tmp.get_window_origin();
 
@@ -703,25 +662,9 @@ struct BlockFmhaPipelineQRKSVSTdm
                     auto lse_acc =
                         make_static_distributed_tensor<LSEDataType>(m.get_tile_distribution());
 
-                    if constexpr(is_fmha_row_sink_v<SinkValue>)
-                    {
-                        const index_t q_row0 = q_dram_block_window_tmp.get_window_origin().at(I0);
-                        sweep_tile_span(lse_acc.get_distributed_spans()[I0], [&](auto idx0) {
-                            const float sink = FmhaRowSink(sink_v, lse_acc, q_row0, idx0);
-                            lse_acc(make_tuple(idx0)) =
-                                __builtin_isinf_sign(sink) >= 0
-                                    ? SMPLComputeDataType{sink * scale_s}
-                                    : -numeric<SMPLComputeDataType>::infinity();
-                        });
-                    }
-                    else if(__builtin_isinf_sign(sink_v) >= 0)
-                    {
-                        set_tile(lse_acc, SMPLComputeDataType{sink_v * scale_s});
-                    }
-                    else
-                    {
-                        set_tile(lse_acc, -numeric<SMPLComputeDataType>::infinity());
-                    }
+                    FmhaFillEmptyRowLse<SMPLComputeDataType>(lse_acc, sink_v, scale_s, [&] {
+                        return q_dram_block_window_tmp.get_window_origin().at(I0);
+                    });
 
                     store_tile(lse_acc_dram_window_tmp, lse_acc);
                 }
@@ -1498,48 +1441,9 @@ struct BlockFmhaPipelineQRKSVSTdm
             clear_tile(l_quant);
 
         clear_tile(o_acc);
-        // kDeferSink folds to false at compile time for every non-deferred instance; the
-        // else branch below must stay reachable in both cases, so this is one runtime if.
-        if constexpr(is_fmha_row_sink_v<SinkValue>)
-        {
-            // Host-packed GQA: each row seeds m/l with the sink of its own Q head.
-            static_assert(!kDeferSink, "a deferred sink is merged with a scalar sink logit");
-            const index_t q_row0 = q_dram_block_window_tmp.get_window_origin().at(I0);
-            sweep_tile_span(MLBlockTileType::get_distributed_spans()[I0], [&](auto idx0) {
-                constexpr auto i_idx = make_tuple(idx0);
-                const float sink     = FmhaRowSink(sink_v, m, q_row0, idx0);
-#if CK_TILE_FMHA_FWD_FAST_EXP2
-                if constexpr(BiasEnum == BlockAttentionBiasEnum::ALIBI ||
-                             BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS ||
-                             kHasLogitsSoftCap)
-                    m(i_idx) = sink * scale_s * C_LOG2E;
-                else
-                    m(i_idx) = sink * C_LOG2E;
-#else
-                m(i_idx) = sink;
-#endif
-                l(i_idx) = __builtin_isinf_sign(sink) >= 0 ? SMPLComputeDataType{1.0f}
-                                                           : SMPLComputeDataType{0.0f};
-            });
-        }
-        else if(!kDeferSink && __builtin_isinf_sign(sink_v) >= 0)
-        {
-#if CK_TILE_FMHA_FWD_FAST_EXP2
-            if constexpr(BiasEnum == BlockAttentionBiasEnum::ALIBI ||
-                         BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS || kHasLogitsSoftCap)
-                set_tile(m, sink_v * scale_s * C_LOG2E);
-            else
-                set_tile(m, sink_v * C_LOG2E);
-#else
-            set_tile(m, sink_v);
-#endif
-            set_tile(l, SMPLComputeDataType{1.0f});
-        }
-        else
-        {
-            set_tile(m, -numeric<SMPLComputeDataType>::infinity());
-            clear_tile(l);
-        }
+        FmhaSeedRowMaxSum<kScaledMax, kDeferSink>(m, l, sink_v, scale_s, [&] {
+            return q_dram_block_window_tmp.get_window_origin().at(I0);
+        });
 
         const auto q_origin = q_dram_block_window_tmp.get_window_origin();
 
@@ -1573,25 +1477,9 @@ struct BlockFmhaPipelineQRKSVSTdm
                     auto lse_acc =
                         make_static_distributed_tensor<LSEDataType>(m.get_tile_distribution());
 
-                    if constexpr(is_fmha_row_sink_v<SinkValue>)
-                    {
-                        const index_t q_row0 = q_dram_block_window_tmp.get_window_origin().at(I0);
-                        sweep_tile_span(lse_acc.get_distributed_spans()[I0], [&](auto idx0) {
-                            const float sink = FmhaRowSink(sink_v, lse_acc, q_row0, idx0);
-                            lse_acc(make_tuple(idx0)) =
-                                __builtin_isinf_sign(sink) >= 0
-                                    ? SMPLComputeDataType{sink * scale_s}
-                                    : -numeric<SMPLComputeDataType>::infinity();
-                        });
-                    }
-                    else if(__builtin_isinf_sign(sink_v) >= 0)
-                    {
-                        set_tile(lse_acc, SMPLComputeDataType{sink_v * scale_s});
-                    }
-                    else
-                    {
-                        set_tile(lse_acc, -numeric<SMPLComputeDataType>::infinity());
-                    }
+                    FmhaFillEmptyRowLse<SMPLComputeDataType>(lse_acc, sink_v, scale_s, [&] {
+                        return q_dram_block_window_tmp.get_window_origin().at(I0);
+                    });
 
                     store_tile(lse_acc_dram_window_tmp, lse_acc);
                 }
