@@ -45,7 +45,10 @@ belongs with, so the rules below place it explicitly.
    share of its stage's ds_loads (`ceil(stage loads / stage batches)`, a stage running between
    the two barriers a load sits behind and feeds), so the stream stays even and the
    tensor_load is not pushed a window late. A held ds_load is released early only when no WMMA
-   is ready in its place. See `DsSpreadPacer.hpp` and `DsSpread` in
+   is ready in its place. A region whose ds_loads all carry `NoDsSpreadData` (the
+   `noDsSpread` group: TensileLite's no-load loop, and the no-global-load loop without
+   local-read prefetch) is not paced: it runs once and its loads feed its own WMMAs, so only the
+   credit queue applies. See `DsSpreadPacer.hpp` and `DsSpread` in
    [scheduler-tuning-parameters](../user/scheduler-tuning-parameters.md); the
    [spread plan](wmma-batch-ds-spread-plan.md) is the earlier slot design.
 4. **Critical chains.** A filler whose consumer (prefetch, tensor_load, ds_load) is planned

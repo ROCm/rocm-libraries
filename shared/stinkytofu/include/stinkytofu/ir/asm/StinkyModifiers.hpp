@@ -316,6 +316,7 @@ struct Modifier {
         EXEC_GROUP,
         TENSOR,
         GIR_ACTION,
+        NO_DS_SPREAD,
     };
 
     Modifier(Type type) : type(type) {}
@@ -1191,6 +1192,21 @@ struct WmmaPoolData : public TypedModifier<WmmaPoolData> {
     uint32_t poolIndex = 0;
 
     explicit WmmaPoolData(uint32_t idx) : TypedModifier<WmmaPoolData>(), poolIndex(idx) {}
+};
+
+/// Name of the rocisa Module (an instruction group) whose ds_loads the DAG scheduler issues as
+/// soon as they are ready instead of spreading them over the WMMAs (DsSpread). TensileLite puts
+/// the no-load loop there, and the no-global-load loop of a kernel with no local-read prefetch:
+/// both run once and their ds_loads feed their own WMMAs, so there is no next trip whose WMMAs
+/// could cover a load that was held back.
+inline constexpr const char* kNoDsSpreadGroupName = "noDsSpread";
+
+/// Marks a ds_load emitted inside kNoDsSpreadGroupName. Set during rocisa -> StinkyTofu
+/// conversion; a region whose ds_loads all carry it is not paced by DsSpread.
+struct NoDsSpreadData : public TypedModifier<NoDsSpreadData> {
+    static constexpr Modifier::Type Type = Modifier::Type::NO_DS_SPREAD;
+
+    NoDsSpreadData() : TypedModifier<NoDsSpreadData>() {}
 };
 
 /// Holds raw (non-owning) pointers to the original instructions grouped into an
