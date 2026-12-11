@@ -6157,10 +6157,12 @@ class KernelWriterAssembly(KernelWriter):
                                  comment="StrideScaleA = ceil(SizeL/%u) scale elements" % blockSize))
 
       # Byte offset of this workgroup's first row: WorkGroup0*MacroTile0 rows.
-      module.add(SMulI32(dst=sgpr(tmp), src0=sgpr("WorkGroup0"), src1=sgpr("StrideScaleA"),
-                         comment="scaleA: workgroup * row stride"))
-      module.add(SMulI32(dst=sgpr(tmp), src0=sgpr(tmp), src1=kernel["MacroTile0"] * bpe,
-                         comment="scaleA: * MT0 rows, elements -> bytes"))
+      module.add(SMulI32(dst=sgpr(tmp), src0=sgpr("WorkGroup0"), src1=kernel["MacroTile0"],
+                         comment="scaleA: workgroup row origin"))
+      module.add(SMulI32(dst=sgpr(tmp), src0=sgpr(tmp), src1=sgpr("StrideScaleA"),
+                         comment="scaleA: * row stride"))
+      module.add(SMulI32(dst=sgpr(tmp), src0=sgpr(tmp), src1=bpe,
+                         comment="scaleA: elements -> bytes"))
 
       # Limit: whole tensor in bytes, minus what the base already skipped, so a
       # thread whose row is past M reads 0 (matching what the A SRD does). A
@@ -6209,45 +6211,11 @@ class KernelWriterAssembly(KernelWriter):
 
     if kernel["ProblemType"]["ScaleZeroPointA"]:
       module.add(self.blockScaleZeroAComputeSrd(kernel))
-    if kernel["GlobalSplitU"] != 0:
-      module.add(self.blockScaleAGsuOffset(kernel))
-    elif isStreamK(kernel) and not isPersistentDataParallel(kernel):
+    if isStreamK(kernel) and not isPersistentDataParallel(kernel):
       # A Stream-K work item covers iterations [StreamKLocalStart, StreamKLocalEnd)
       # of its tile; A's SRD starts at StreamKLocalStart*DepthU (StreamK.py).
       with self.allocTmpSgpr(2, tag="blockScaleASkOffset") as tmpSgprInfo:
         module.add(self.blockScaleASkipIters(kernel, "StreamKLocalStart", tmpSgprInfo.idx))
-    return module
-
-  def blockScaleAGsuOffset(self, kernel):
-    """Start the scale pointers at this split-K workgroup's first K group.
-
-    Under split-K (always contiguous for block scale, see the GSUC bit set at
-    kernel entry) the workgroup's K range begins at iteration iterOffset, the
-    same offset computeLoadSrd added to A's SRD. The scale (and zero-point)
-    SRDs skip the groups before it, and when DepthU < G the group counter
-    starts at the iteration's position inside its group so the first advance
-    still lands on the group boundary.
-    """
-    module = Module("blockScaleAGsuOffset")
-    blockSize = min(kernel["ProblemType"]["ScaleBlockSizesA"])
-    bpe       = self.blockScaleABytesPerElement(kernel)
-    runtimeGroup = len(kernel["ProblemType"]["ScaleBlockSizesA"]) > 1
-    itersPerGroup = self.blockScaleAItersPerGroup(kernel)
-    depthU = kernel["DepthU"]
-    skip = Label(label=self.labels.getNameInc("ScaleAGsuOffset_End"), comment="")
-
-    with self.allocTmpSgpr(4, tag="blockScaleAGsuOffset") as tmpSgprInfo:
-      t = tmpSgprInfo.idx
-      module.add(SAndB32(dst=sgpr(t), src0=sgpr("GSU"), src1=self.gsuMaskHex(kernel), comment="GSU"))
-      module.add(SCmpEQU32(src0=sgpr(t), src1=1, comment="GSU == 1 ?"))
-      module.add(SCBranchSCC1(labelName=skip.getLabelName(), comment="no split: scale SRDs start at K=0"))
-      module.add(SLShiftRightB32(dst=sgpr(t), src=sgpr("SizesSum"), shiftHex=log2(depthU),
-                                 comment="scaleA: K iterations"))
-      module.add(self.calculateLoopNumIterOffsetGsu(kernel, t, ContinuousRegister(idx=t + 1, size=2)))
-      iterOffset = t + 1
-      module.add(SMovB32(dst=sgpr(t), src=sgpr(iterOffset), comment="scaleA: first iteration of this split"))
-      module.add(self.blockScaleASkipIters(kernel, t, t + 1))
-    module.add(skip)
     return module
 
   def blockScaleASkipIters(self, kernel, iterOffset, t):
