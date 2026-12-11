@@ -813,6 +813,11 @@ def require_fp8_kv_scale(name: str, value, label: str) -> float:
     return float(value)
 
 
+# Default-off dense codegen flags omitted from cache keys and tuning defaults
+# fingerprints while False, so existing stored spec hashes and pins stay valid.
+DEFAULT_OFF_DENSE_OPTIONS = ("scalar_dma_offset", "scalar_mask_key")
+
+
 def attention_dense_cache_key(spec: AttentionDenseSpec, *, arch: str) -> tuple:
     """Cache identity: the arch, the concrete spec type, and every spec field
     that affects codegen.
@@ -848,7 +853,10 @@ def attention_dense_cache_key(spec: AttentionDenseSpec, *, arch: str) -> tuple:
         return getattr(spec, name)
 
     rest = tuple(
-        (f.name, _value(f.name)) for f in _dataclass_fields(spec) if f.name not in skip
+        (f.name, _value(f.name))
+        for f in _dataclass_fields(spec)
+        if f.name not in skip
+        and not (f.name in DEFAULT_OFF_DENSE_OPTIONS and _value(f.name) is False)
     )
     return (arch, type(spec), rest)
 
@@ -965,6 +973,7 @@ def check_dense_spec_preflight(spec: AttentionDenseSpec) -> tuple[bool, str]:
 __all__ = [
     "AttentionDenseSpec",
     "DEFAULT_DENSE_TILE_GEOMETRY",
+    "DEFAULT_OFF_DENSE_OPTIONS",
     "DENSE_MAX_SCALE",
     "DENSE_MIN_SCALE",
     "DENSE_TILE_GEOMETRIES",

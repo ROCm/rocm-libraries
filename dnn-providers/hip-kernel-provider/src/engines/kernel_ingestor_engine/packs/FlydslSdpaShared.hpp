@@ -105,9 +105,9 @@ using sdpa_graph::computesInFloat;
  *
  * The engines claim every graph schema through 1.6.0 (their UEDs' `sdk_version`), so every
  * field up to it is gated: these two here, and the rest where each tensor is read --
- * pass-by-value (1.2.0), ragged offsets and declared alignments (1.3.0), and a ragged
- * tensor's multiplier (1.4.0, isPackedThrough); cumulative sequence lengths (1.6.0) are declined
- * in the CDNA and RDNA matchers.
+ * pass-by-value (1.2.0), ragged offsets and declared alignments (1.3.0), ragged offset
+ * multipliers (1.4.0, >= 1 on forward prefill and backward engines), and cumulative sequence
+ * lengths (1.6.0, served by forward prefill/aiw/head-pad and declined by decode/dualwave).
  */
 inline bool usesUnreadSchemaFields(const MatchContext& context)
 {
@@ -130,8 +130,8 @@ inline bool usesUnreadSchemaFields(const MatchContext& context)
 /**
  * @brief Whether an output UID (`o`, and `stats` and `rng_dump` when present) aliases another
  *        output, an input or auxiliary operand (q, k, v, attn_mask, scale, seq_len_q,
- *        seq_len_kv, seed, offset, sink_token), or the ragged offset table of q, k, v, o or
- *        stats.
+ *        seq_len_kv, cu_seq_len_q, cu_seq_len_kv, seed, offset, sink_token), or the ragged
+ *        offset table of q, k, v, o or stats.
  *
  * Input-input aliasing (k == v, q == k) is allowed: the kernels only read those operands.
  * Every optional UID is gated on `has_value()`, so no UID value is reserved as "absent".
@@ -165,6 +165,8 @@ inline bool hasAliasedOutputUid(const MatchContext& context,
                                    attributes.scale_tensor_uid(),
                                    attributes.seq_len_q_tensor_uid(),
                                    attributes.seq_len_kv_tensor_uid(),
+                                   attributes.cu_seq_len_q_tensor_uid(),
+                                   attributes.cu_seq_len_kv_tensor_uid(),
                                    attributes.seed_tensor_uid(),
                                    attributes.offset_tensor_uid(),
                                    attributes.sink_token_tensor_uid()})

@@ -386,6 +386,25 @@ TEST(PredictionLibraryTest, Gfx1250KnobsReachOrigamiConfig)
     EXPECT_EQ(config.cache_hints_d, 4);
 }
 
+// The Stream-K launch inputs Origami models the launch with (and OLC's features read) are the
+// kernel's own: its per-element workspace and whether it hands out per-tile extra iterations.
+TEST(PredictionLibraryTest, StreamKLaunchInputsReachOrigamiConfig)
+{
+    auto plain                                     = makeMappedSolution(7);
+    auto streamK                                   = makeMappedSolution(8);
+    streamK->sizeMapping.workspaceSizePerElemC     = 4;
+    streamK->internalArgsSupport.perTileExtraIters = true;
+
+    SolutionMap<ContractionSolution>    solutions{{7, plain}, {8, streamK}};
+    ContractionProblemPredictionLibrary lib;
+    loadPredictionLibrary({7, 8}, solutions, lib);
+    ASSERT_EQ(lib.origami_config_list.size(), 2u);
+    EXPECT_EQ(lib.origami_config_list[0].workspace_size_per_elem_c, 0u);
+    EXPECT_FALSE(lib.origami_config_list[0].tensile().stream_k_per_tile_extra_iters);
+    EXPECT_EQ(lib.origami_config_list[1].workspace_size_per_elem_c, 4u);
+    EXPECT_TRUE(lib.origami_config_list[1].tensile().stream_k_per_tile_extra_iters);
+}
+
 // Without TemporalHint the hints are unknown, so Origami sees -1 for all three.
 TEST(PredictionLibraryTest, MissingTemporalHintReachesOrigamiAsUnknown)
 {
