@@ -790,11 +790,10 @@ class Emitter:
                 self.w("            hashAppend(hasher, items->Get(index), canon);")
             elif element == "String":
                 self.w("            const auto* item = items->Get(index);")
-                self.w(
-                    "            hasher.raw(static_cast<uint32_t>(item == nullptr ? 0 : item->size()));"
-                )
+                self.w("            hasher.tag(item != nullptr ? 1 : 0);")
                 self.w("            if(item != nullptr)")
                 self.w("            {")
+                self.w("                hasher.raw(static_cast<uint32_t>(item->size()));")
                 self.w("                for(char character : *item)")
                 self.w("                {")
                 self.w(
@@ -811,11 +810,10 @@ class Emitter:
         elif base == "String":
             self.w(f"    {{")
             self.w(f"        const auto* text = {get};")
-            self.w(
-                "        hasher.raw(static_cast<uint32_t>(text == nullptr ? 0 : text->size()));"
-            )
+            self.w("        hasher.tag(text != nullptr ? 1 : 0);")
             self.w("        if(text != nullptr)")
             self.w("        {")
+            self.w("            hasher.raw(static_cast<uint32_t>(text->size()));")
             self.w("            for(char character : *text)")
             self.w("            {")
             self.w("                hasher.tag(static_cast<uint8_t>(character));")
@@ -836,6 +834,8 @@ class Emitter:
             self.w("        {")
             if uid:
                 self.w("            hashAppend(hasher, canon(*optional));")
+            elif ftype.get("index", -1) >= 0:
+                self.w("            hasher.raw(static_cast<int64_t>(*optional));")
             else:
                 self.w("            hasher.raw(*optional);")
             self.w("        }")

@@ -54,12 +54,15 @@ std::optional<Sha256Digest> fileDigest(UnifiedCache& cache, const std::filesyste
 /// not a little-endian ELF file or carries no build ID.
 std::optional<std::vector<uint8_t>> elfBuildId(const std::filesystem::path& file);
 
+/// The CodeView RSDS PDB GUID and age (20 bytes) of the PE/COFF file @p file. Nothing if the
+/// file is not a PE image or carries no RSDS debug entry.
+std::optional<std::vector<uint8_t>> peCodeViewId(const std::filesystem::path& file);
+
 /// The engine revision for an engine whose plugin reports none: the plugin library's ELF build
-/// ID ("build-id:<hex>"), else the SHA-256 of its bytes ("sha256:<hex>"). Nothing if neither
-/// can be computed.
+/// ID ("build-id:<hex>"), else its PE CodeView PDB GUID and age ("pe-cv:<hex>"), else the SHA-256
+/// of its bytes ("sha256:<hex>"). Nothing if none can be computed.
 std::optional<std::string> libraryRevisionFallback(UnifiedCache& cache,
                                                    const std::filesystem::path& library);
-
 /// A compiler library under the name it is hashed as: a fixed logical stem ("amd_comgr",
 /// "hiprtc", "hiprtc-builtins"), so "libhiprtc.so.7" and "libhiprtc.so.7.1.70100" holding the
 /// same bytes give the same fingerprint.
@@ -86,13 +89,13 @@ struct CompilerInputs
     DeviceBitcode bitcode;
 };
 
-/// The device-library bitcode for libraries installed in @p libraryDirectory: the first
-/// existing directory of HIP_DEVICE_LIB_PATH (read with getSecureEnv, as clang's driver
-/// honours it), then "<libdir>/llvm/amdgcn/bitcode" (TheRock wheels), then
-/// "<libdir>/../amdgcn/bitcode" (classic /opt/rocm). On Windows the DLL directory is "bin", so
-/// the wheel layout is "<dir>/../lib/llvm/amdgcn/bitcode". The .bc files are sorted by path.
-DeviceBitcode findDeviceBitcode(const std::filesystem::path& libraryDirectory);
-
+/// The device-library bitcode for libraries installed in @p libraryDirectory: if
+/// HIP_DEVICE_LIB_PATH is set (via getSecureEnv), that directory alone (failing closed with
+/// std::nullopt if missing or unreadable, matching clang's driver); otherwise the first existing
+/// directory of "<libdir>/llvm/amdgcn/bitcode" ("<dir>/../lib/llvm/amdgcn/bitcode" on Windows)
+/// then "<libdir>/../amdgcn/bitcode", or "none" when neither exists. Returns std::nullopt if a
+/// directory cannot be inspected or listed.
+std::optional<DeviceBitcode> findDeviceBitcode(const std::filesystem::path& libraryDirectory);
 /// The comgr and hipRTC libraries (and hipRTC's builtin headers) that the loaded HIP runtime
 /// uses, and the device-library bitcode beside them (findDeviceBitcode). A library already
 /// loaded is used as loaded; one not yet loaded is the file the HIP runtime will load from its

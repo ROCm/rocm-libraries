@@ -6,11 +6,13 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <iterator>
 #include <link.h>
 #include <string>
 #include <string_view>
 #include <sys/stat.h>
 #include <system_error>
+#include <tuple>
 #include <utility>
 
 namespace hipdnn_backend::cache
@@ -63,6 +65,24 @@ std::optional<fs::path> findLoaded(const std::vector<fs::path>& objects, std::st
         if(isVersionedLibrary(object.filename().string(), stem))
         {
             return canonicalOf(object);
+        }
+    }
+    return std::nullopt;
+}
+
+/// Matches dynamically linked LLVM or clang-cpp shared libraries on distro builds where comgr
+/// does not statically link LLVM (e.g. "libLLVM.so.20.1", "libLLVM-20.so", "libclang-cpp.so.20").
+std::optional<std::string> dynamicLlvmStem(const std::string& filename)
+{
+    for(const auto& [prefix, logical] :
+        std::array<std::pair<std::string_view, std::string_view>, 2>{
+            {{"libLLVM", "llvm"}, {"libclang-cpp", "clang-cpp"}}})
+    {
+        if(filename.size() > prefix.size() && filename.compare(0, prefix.size(), prefix) == 0
+           && (filename[prefix.size()] == '.' || filename[prefix.size()] == '-')
+           && filename.find(".so") != std::string::npos)
+        {
+            return std::string(logical);
         }
     }
     return std::nullopt;
@@ -153,10 +173,45 @@ std::optional<CompilerInputs> compilerFiles()
             }
             inputs.libraries.push_back({std::string(logicalName), std::move(*library)});
         }
+        // Include dynamically linked libLLVM / libclang-cpp when loaded (distro builds).
+        std::vector<CompilerLibrary> dynamicLlvm;
+        for(const auto& object : objects)
+        {
+            if(auto logical = dynamicLlvmStem(object.filename().string()))
+            {
+                auto resolved = canonicalOf(object);
+                if(!resolved)
+                {
+                    return std::nullopt;
+                }
+                const bool seen = std::any_of(
+                    dynamicLlvm.begin(),
+                    dynamicLlvm.end(),
+                    [&resolved](const CompilerLibrary& lib) { return lib.path == *resolved; });
+                if(!seen)
+                {
+                    dynamicLlvm.push_back({std::move(*logical), std::move(*resolved)});
+                }
+            }
+        }
+        std::sort(dynamicLlvm.begin(),
+                  dynamicLlvm.end(),
+                  [](const CompilerLibrary& lhs, const CompilerLibrary& rhs) {
+                      return std::tie(lhs.logicalName, lhs.path)
+                             < std::tie(rhs.logicalName, rhs.path);
+                  });
+        inputs.libraries.insert(inputs.libraries.end(),
+                                std::make_move_iterator(dynamicLlvm.begin()),
+                                std::make_move_iterator(dynamicLlvm.end()));
 
         // Device-library bitcode, when installed; comgr also embeds its own copy, which its
         // identity already covers (RFC 0026 §7.1).
-        inputs.bitcode = findDeviceBitcode(directory);
+        auto bitcode = findDeviceBitcode(directory);
+        if(!bitcode)
+        {
+            return std::nullopt;
+        }
+        inputs.bitcode = std::move(*bitcode);
         return inputs;
     }
     catch(...)

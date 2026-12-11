@@ -236,6 +236,55 @@ const std::vector<uint8_t> BUILD_ID = {0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x23, 0x45,
 constexpr uint32_t ELF_NT_GNU_BUILD_ID = 3;
 constexpr uint32_t ELF_NT_GNU_PROPERTY_TYPE_0 = 5;
 
+/// Minimal PE32 / PE32+ image carrying one `.rdata` section with an RSDS CodeView record.
+std::vector<uint8_t> peWithCodeView(bool isPe64, const std::array<uint8_t, 16>& guid, uint32_t age)
+{
+    constexpr size_t PE_OFFSET = 0x80;
+    const size_t optionalSize = isPe64 ? 240U : 224U;
+    const size_t sectionTableOffset = PE_OFFSET + 24U + optionalSize;
+    const size_t sectionRawOffset = 0x200U;
+    constexpr uint32_t SECTION_RVA = 0x1000U;
+    constexpr uint32_t DEBUG_DIR_SIZE = 28U;
+    constexpr uint32_t RSDS_SIZE = 28U; // "RSDS" + GUID(16) + Age(4) + "a.pdb\0"
+    const uint32_t sectionRawSize = DEBUG_DIR_SIZE + RSDS_SIZE;
+
+    std::vector<uint8_t> out(sectionRawOffset + sectionRawSize, 0);
+    out[0] = 'M';
+    out[1] = 'Z';
+    putLittleEndian(out, 0x3C, PE_OFFSET, 4);
+    out[PE_OFFSET + 0] = 'P';
+    out[PE_OFFSET + 1] = 'E';
+    putLittleEndian(out, PE_OFFSET + 6, 1, 2); // NumberOfSections
+    putLittleEndian(out, PE_OFFSET + 20, optionalSize, 2);
+
+    const size_t opt = PE_OFFSET + 24U;
+    putLittleEndian(out, opt, isPe64 ? 0x20BU : 0x10BU, 2);
+    putLittleEndian(out, opt + (isPe64 ? 108U : 92U), 16U, 4); // NumberOfRvaAndSizes
+    const size_t debugDataDir = opt + (isPe64 ? 112U : 96U) + 6U * 8U;
+    putLittleEndian(out, debugDataDir, SECTION_RVA, 4);
+    putLittleEndian(out, debugDataDir + 4U, DEBUG_DIR_SIZE, 4);
+
+    putLittleEndian(out, sectionTableOffset + 8U, sectionRawSize, 4); // VirtualSize
+    putLittleEndian(out, sectionTableOffset + 12U, SECTION_RVA, 4); // VirtualAddress
+    putLittleEndian(out, sectionTableOffset + 16U, sectionRawSize, 4); // SizeOfRawData
+    putLittleEndian(out, sectionTableOffset + 20U, sectionRawOffset, 4); // PointerToRawData
+
+    const size_t dbg = sectionRawOffset;
+    putLittleEndian(out, dbg + 12U, 2U, 4); // IMAGE_DEBUG_TYPE_CODEVIEW
+    putLittleEndian(out, dbg + 16U, RSDS_SIZE, 4);
+    putLittleEndian(out, dbg + 20U, SECTION_RVA + DEBUG_DIR_SIZE, 4);
+    putLittleEndian(out, dbg + 24U, sectionRawOffset + DEBUG_DIR_SIZE, 4);
+
+    const size_t cv = sectionRawOffset + DEBUG_DIR_SIZE;
+    out[cv + 0] = 'R';
+    out[cv + 1] = 'S';
+    out[cv + 2] = 'D';
+    out[cv + 3] = 'S';
+    std::copy(guid.begin(), guid.end(), out.begin() + static_cast<std::ptrdiff_t>(cv + 4U));
+    putLittleEndian(out, cv + 20U, age, 4);
+    out[cv + 24U] = 'a';
+    return out;
+}
 TEST_F(TestCodeIdentity, FileDigestIsTheSha256OfTheBytes)
 {
     const auto file = writeFile("lib.so", "library bytes");
@@ -323,6 +372,42 @@ TEST_F(TestCodeIdentity, TheRevisionFallbackPrefersTheBuildIdOverTheBytes)
               "sha256:" + hipdnn_data_sdk::utilities::sha256Hex("a library without a build ID"));
 
     EXPECT_FALSE(libraryRevisionFallback(*cache, _dir / "missing.so").has_value());
+}
+
+TEST_F(TestCodeIdentity, PeCodeViewIdSurvivesAuthenticodeAppendedBytes)
+{
+    const std::array<uint8_t, 16> guid = {0x01,
+                                          0x23,
+                                          0x45,
+                                          0x67,
+                                          0x89,
+                                          0xAB,
+                                          0xCD,
+                                          0xEF,
+                                          0x10,
+                                          0x20,
+                                          0x30,
+                                          0x40,
+                                          0x50,
+                                          0x60,
+                                          0x70,
+                                          0x80};
+    for(const bool isPe64 : {true, false})
+    {
+        auto pe = peWithCodeView(isPe64, guid, 1U);
+        const auto unsignedDll = writeFile(isPe64 ? "u64.dll" : "u32.dll", pe);
+        const auto id = peCodeViewId(unsignedDll);
+        ASSERT_TRUE(id.has_value());
+        EXPECT_EQ(id->size(), 20U);
+
+        // Appending signature bytes changes file SHA-256 without changing the CodeView record.
+        pe.insert(pe.end(), {0xDE, 0xAD, 0xBE, 0xEF});
+        const auto signedDll = writeFile(isPe64 ? "s64.dll" : "s32.dll", pe);
+        auto cache = makeCache();
+        EXPECT_EQ(libraryRevisionFallback(*cache, unsignedDll),
+                  libraryRevisionFallback(*cache, signedDll));
+        EXPECT_EQ(libraryRevisionFallback(*cache, signedDll)->rfind("pe-cv:", 0), 0U);
+    }
 }
 
 using hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter;
@@ -421,10 +506,11 @@ TEST_F(TestCodeIdentity, BitcodeIsFoundInTheWheelLayoutFirst)
     writeFile("amdgcn/bitcode/ocml.bc", "classic ocml");
 
     const auto bitcode = findDeviceBitcode(libraryDirectory);
-    EXPECT_EQ(bitcode.source, "llvm/amdgcn/bitcode");
+    ASSERT_TRUE(bitcode.has_value());
+    EXPECT_EQ(bitcode->source, "llvm/amdgcn/bitcode");
     const std::vector<fs::path> expected = {libraryDirectory / "llvm/amdgcn/bitcode/ockl.bc",
                                             libraryDirectory / "llvm/amdgcn/bitcode/ocml.bc"};
-    EXPECT_EQ(bitcode.files, expected);
+    EXPECT_EQ(bitcode->files, expected);
 }
 
 TEST_F(TestCodeIdentity, BitcodeFallsBackToTheClassicLayout)
@@ -434,8 +520,9 @@ TEST_F(TestCodeIdentity, BitcodeFallsBackToTheClassicLayout)
     const auto classic = writeFile("amdgcn/bitcode/ocml.bc", "classic ocml");
 
     const auto bitcode = findDeviceBitcode(_dir / "lib");
-    EXPECT_EQ(bitcode.source, "amdgcn/bitcode");
-    EXPECT_EQ(bitcode.files, std::vector<fs::path>{classic});
+    ASSERT_TRUE(bitcode.has_value());
+    EXPECT_EQ(bitcode->source, "amdgcn/bitcode");
+    EXPECT_EQ(bitcode->files, std::vector<fs::path>{classic});
 }
 #endif
 
@@ -448,17 +535,44 @@ TEST_F(TestCodeIdentity, HipDeviceLibPathWinsOverTheInstalledBitcode)
                                                      (_dir / "custom").string());
 
     const auto bitcode = findDeviceBitcode(_dir / "lib");
-    EXPECT_EQ(bitcode.source, "HIP_DEVICE_LIB_PATH");
-    EXPECT_EQ(bitcode.files, std::vector<fs::path>{custom});
+    ASSERT_TRUE(bitcode.has_value());
+    EXPECT_EQ(bitcode->source, "HIP_DEVICE_LIB_PATH");
+    EXPECT_EQ(bitcode->files, std::vector<fs::path>{custom});
 }
+
+TEST_F(TestCodeIdentity, InvalidHipDeviceLibPathFailsClosedWithoutFallingBack)
+{
+    writeFile("lib/llvm/amdgcn/bitcode/ocml.bc", "wheel ocml");
+    const ScopedEnvironmentVariableSetter badPath("HIP_DEVICE_LIB_PATH",
+                                                  (_dir / "does_not_exist").string());
+    EXPECT_FALSE(findDeviceBitcode(_dir / "lib").has_value());
+}
+
+#if defined(__linux__)
+TEST_F(TestCodeIdentity, UnreadableBitcodeDirectoryFailsClosed)
+{
+    if(::geteuid() == 0)
+    {
+        GTEST_SKIP() << "root reads mode-0000 directories";
+    }
+    const ScopedEnvironmentVariableSetter noOverride("HIP_DEVICE_LIB_PATH", "");
+    writeFile("lib/llvm/amdgcn/bitcode/ocml.bc", "wheel ocml");
+    const auto bitcodeDir = _dir / "lib/llvm/amdgcn/bitcode";
+    fs::permissions(bitcodeDir, fs::perms::none);
+    const auto result = findDeviceBitcode(_dir / "lib");
+    fs::permissions(bitcodeDir, fs::perms::owner_all);
+    EXPECT_FALSE(result.has_value());
+}
+#endif
 
 TEST_F(TestCodeIdentity, MissingBitcodeIsRecordedAsNone)
 {
     const ScopedEnvironmentVariableSetter noOverride("HIP_DEVICE_LIB_PATH", "");
     fs::create_directories(_dir / "lib");
     const auto bitcode = findDeviceBitcode(_dir / "lib");
-    EXPECT_EQ(bitcode.source, "none");
-    EXPECT_TRUE(bitcode.files.empty());
+    ASSERT_TRUE(bitcode.has_value());
+    EXPECT_EQ(bitcode->source, "none");
+    EXPECT_TRUE(bitcode->files.empty());
 }
 
 TEST_F(TestCodeIdentity, CodegenEnvironmentChangesTheFingerprintButLoggingDoesNot)
@@ -480,6 +594,12 @@ TEST_F(TestCodeIdentity, CodegenEnvironmentChangesTheFingerprintButLoggingDoesNo
     EXPECT_NE(std::find(environment.begin(), environment.end(), "GPU_ENABLE_WGP_MODE=0"),
               environment.end());
     EXPECT_NE(compilerFingerprintOf(*cache, inputs, environment), baseline);
+
+    const ScopedEnvironmentVariableSetter noDefaultCfg("CLANG_NO_DEFAULT_CONFIG", "1");
+    const auto cfgEnv = compilerEnvironment();
+    EXPECT_NE(std::find(cfgEnv.begin(), cfgEnv.end(), "CLANG_NO_DEFAULT_CONFIG=1"), cfgEnv.end());
+    EXPECT_NE(compilerFingerprintOf(*cache, inputs, cfgEnv),
+              compilerFingerprintOf(*cache, inputs, environment));
 }
 
 #if defined(__linux__)
@@ -488,7 +608,7 @@ TEST_F(TestCodeIdentity, CompilerFilesAreTheOnesBesideTheLoadedHipRuntime)
     const auto inputs = compilerFiles();
     ASSERT_TRUE(inputs.has_value()) << "comgr and hipRTC were not found beside libamdhip64";
     const auto& found = inputs->libraries;
-    ASSERT_EQ(found.size(), 3U);
+    ASSERT_GE(found.size(), 3U);
     EXPECT_EQ(found[0].logicalName, "amd_comgr");
     EXPECT_EQ(found[1].logicalName, "hiprtc");
     EXPECT_EQ(found[2].logicalName, "hiprtc-builtins");

@@ -978,5 +978,65 @@ TEST(TestGraphContentKey, AnUnusableKeyHasNoCanonicalBytes)
     EXPECT_TRUE(GraphContentKey{graph}.canonicalBytes().empty());
 }
 
+TEST(TestGraphContentKey, NullAndEmptyStringFieldsProduceDistinctCanonicalBytes)
+{
+    const auto buildCustomOpGraph = [](bool includeEmptyId) {
+        flatbuffers::FlatBufferBuilder builder;
+        const auto customOpId = includeEmptyId ? builder.CreateString("")
+                                               : flatbuffers::Offset<flatbuffers::String>{};
+        const auto inputs = builder.CreateVector(std::vector<int64_t>{1});
+        const auto outputs = builder.CreateVector(std::vector<int64_t>{2});
+        hipdnn_flatbuffers_sdk::data_objects::CustomOpAttributesBuilder attrBuilder(builder);
+        if(includeEmptyId)
+        {
+            attrBuilder.add_custom_op_id(customOpId);
+        }
+        attrBuilder.add_input_tensor_uids(inputs);
+        attrBuilder.add_output_tensor_uids(outputs);
+        const auto attrs = attrBuilder.Finish();
+
+        const auto node = hipdnn_flatbuffers_sdk::data_objects::CreateNode(
+            builder,
+            0,
+            hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
+            hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::CustomOpAttributes,
+            attrs.Union());
+        const auto nodes = builder.CreateVector(
+            std::vector<flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Node>>{node});
+
+        const auto dims = builder.CreateVector(std::vector<int64_t>{4});
+        const auto strides = builder.CreateVector(std::vector<int64_t>{1});
+        const auto t1 = hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributes(
+            builder, 1, 0, hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT, strides, dims);
+        const auto t2 = hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributes(
+            builder, 2, 0, hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT, strides, dims);
+        const auto tensors = builder.CreateVector(
+            std::vector<
+                flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::TensorAttributes>>{t1,
+                                                                                             t2});
+
+        const auto graph = hipdnn_flatbuffers_sdk::data_objects::CreateGraph(
+            builder,
+            0,
+            hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
+            hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
+            hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
+            tensors,
+            nodes);
+        builder.Finish(graph);
+        return std::vector<uint8_t>(builder.GetBufferPointer(),
+                                    builder.GetBufferPointer() + builder.GetSize());
+    };
+
+    const auto withoutIdBuf = buildCustomOpGraph(false);
+    const auto emptyIdBuf = buildCustomOpGraph(true);
+    const GraphWrapper withoutIdGraph(withoutIdBuf.data(), withoutIdBuf.size());
+    const GraphWrapper emptyIdGraph(emptyIdBuf.data(), emptyIdBuf.size());
+    const GraphContentKey withoutId{withoutIdGraph};
+    const GraphContentKey emptyId{emptyIdGraph};
+    EXPECT_NE(withoutId, emptyId);
+    EXPECT_NE(withoutId.canonicalBytes(), emptyId.canonicalBytes());
+}
+
 } // namespace
 } // namespace hipdnn_flatbuffers_sdk::flatbuffer_utilities::testing

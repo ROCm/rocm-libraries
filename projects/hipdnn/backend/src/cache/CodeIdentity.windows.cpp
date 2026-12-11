@@ -183,7 +183,12 @@ std::optional<CompilerInputs> compilerFiles()
                 {fs::path(std::wstring(stem)).string(), std::move(*library)});
         }
 
-        inputs.bitcode = findDeviceBitcode(directory);
+        auto bitcode = findDeviceBitcode(directory);
+        if(!bitcode)
+        {
+            return std::nullopt;
+        }
+        inputs.bitcode = std::move(*bitcode);
         return inputs;
     }
     catch(...)

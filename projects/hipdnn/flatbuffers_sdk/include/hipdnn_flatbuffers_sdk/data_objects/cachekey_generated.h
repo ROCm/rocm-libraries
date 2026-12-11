@@ -1523,9 +1523,10 @@ inline void hashAppend(Hasher& hasher, const CustomOpAttributes* value, const Ui
     hasher.tag(1);
     {
         const auto* text = value->custom_op_id();
-        hasher.raw(static_cast<uint32_t>(text == nullptr ? 0 : text->size()));
+        hasher.tag(text != nullptr ? 1 : 0);
         if(text != nullptr)
         {
+            hasher.raw(static_cast<uint32_t>(text->size()));
             for(char character : *text)
             {
                 hasher.tag(static_cast<uint8_t>(character));

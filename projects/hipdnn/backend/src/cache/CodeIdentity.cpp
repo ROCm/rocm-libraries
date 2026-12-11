@@ -254,12 +254,167 @@ std::optional<std::vector<uint8_t>> elfBuildId(const std::filesystem::path& file
     }
 }
 
+std::optional<std::vector<uint8_t>> peCodeViewId(const std::filesystem::path& file)
+{
+    try
+    {
+        std::ifstream in(file, std::ios::binary);
+        if(!in)
+        {
+            return std::nullopt;
+        }
+        const auto readAt = [&in](uint64_t offset, size_t size, uint8_t* out) {
+            in.clear();
+            in.seekg(static_cast<std::streamoff>(offset));
+            in.read(reinterpret_cast<char*>(out), static_cast<std::streamsize>(size));
+            return in.gcount() == static_cast<std::streamsize>(size);
+        };
+
+        std::array<uint8_t, 64> dos{};
+        if(!readAt(0, dos.size(), dos.data()) || dos[0] != 'M' || dos[1] != 'Z')
+        {
+            return std::nullopt;
+        }
+        const uint64_t peOffset = littleEndian(&dos[0x3C], 4);
+        std::array<uint8_t, 24> peHeader{};
+        if(!readAt(peOffset, peHeader.size(), peHeader.data()) || peHeader[0] != 'P'
+           || peHeader[1] != 'E' || peHeader[2] != 0 || peHeader[3] != 0)
+        {
+            return std::nullopt;
+        }
+        const uint64_t sectionCount = littleEndian(&peHeader[6], 2);
+        const uint64_t optionalSize = littleEndian(&peHeader[20], 2);
+        constexpr uint64_t MAX_PE_SECTIONS = 512;
+        if(sectionCount == 0 || sectionCount > MAX_PE_SECTIONS || optionalSize < 96
+           || optionalSize > 4096)
+        {
+            return std::nullopt;
+        }
+
+        std::vector<uint8_t> optional(optionalSize);
+        const uint64_t optionalOffset = peOffset + peHeader.size();
+        if(!readAt(optionalOffset, optional.size(), optional.data()))
+        {
+            return std::nullopt;
+        }
+        const uint64_t magic = littleEndian(optional.data(), 2);
+        const bool isPe64 = magic == 0x20BU;
+        if(!isPe64 && magic != 0x10BU)
+        {
+            return std::nullopt;
+        }
+        const size_t rvaCountOffset = isPe64 ? 108U : 92U;
+        const size_t dataDirOffset = isPe64 ? 112U : 96U;
+        constexpr size_t DEBUG_DIR_INDEX = 6U;
+        if(optional.size() < dataDirOffset + (DEBUG_DIR_INDEX + 1U) * 8U)
+        {
+            return std::nullopt;
+        }
+        const uint64_t rvaCount = littleEndian(&optional[rvaCountOffset], 4);
+        if(rvaCount <= DEBUG_DIR_INDEX)
+        {
+            return std::nullopt;
+        }
+        const uint64_t debugRva = littleEndian(&optional[dataDirOffset + DEBUG_DIR_INDEX * 8U], 4);
+        const uint64_t debugSize
+            = littleEndian(&optional[dataDirOffset + DEBUG_DIR_INDEX * 8U + 4U], 4);
+        constexpr uint64_t DEBUG_ENTRY_BYTES = 28U;
+        constexpr uint64_t MAX_DEBUG_DIR_BYTES = 65536U;
+        if(debugRva == 0 || debugSize < DEBUG_ENTRY_BYTES || debugSize > MAX_DEBUG_DIR_BYTES)
+        {
+            return std::nullopt;
+        }
+
+        std::vector<uint8_t> sections(sectionCount * 40U);
+        if(!readAt(optionalOffset + optionalSize, sections.size(), sections.data()))
+        {
+            return std::nullopt;
+        }
+        const auto rvaToOffset
+            = [&sections, sectionCount](uint64_t rva, uint64_t length) -> std::optional<uint64_t> {
+            for(uint64_t i = 0; i < sectionCount; ++i)
+            {
+                const uint8_t* sec = &sections[i * 40U];
+                const uint64_t virtualAddress = littleEndian(&sec[12], 4);
+                const uint64_t rawSize = littleEndian(&sec[16], 4);
+                const uint64_t rawPointer = littleEndian(&sec[20], 4);
+                if(rva >= virtualAddress && (rva - virtualAddress) <= rawSize
+                   && length <= rawSize - (rva - virtualAddress))
+                {
+                    return rawPointer + (rva - virtualAddress);
+                }
+            }
+            return std::nullopt;
+        };
+
+        const auto debugFileOffset = rvaToOffset(debugRva, debugSize);
+        if(!debugFileOffset)
+        {
+            return std::nullopt;
+        }
+        std::vector<uint8_t> debugDir(debugSize);
+        if(!readAt(*debugFileOffset, debugDir.size(), debugDir.data()))
+        {
+            return std::nullopt;
+        }
+
+        constexpr uint64_t IMAGE_DEBUG_TYPE_CODEVIEW_ID = 2U;
+        constexpr size_t RSDS_HEADER_BYTES = 24U; // "RSDS" (4) + GUID (16) + Age (4)
+        const uint64_t entryCount = debugSize / DEBUG_ENTRY_BYTES;
+        for(uint64_t i = 0; i < entryCount; ++i)
+        {
+            const uint8_t* entry = &debugDir[i * DEBUG_ENTRY_BYTES];
+            if(littleEndian(&entry[12], 4) != IMAGE_DEBUG_TYPE_CODEVIEW_ID)
+            {
+                continue;
+            }
+            const uint64_t dataSize = littleEndian(&entry[16], 4);
+            const uint64_t dataRva = littleEndian(&entry[20], 4);
+            const uint64_t dataPtr = littleEndian(&entry[24], 4);
+            if(dataSize < RSDS_HEADER_BYTES || dataSize > MAX_DEBUG_DIR_BYTES)
+            {
+                continue;
+            }
+            uint64_t cvOffset = dataPtr;
+            if(cvOffset == 0)
+            {
+                const auto mapped = rvaToOffset(dataRva, RSDS_HEADER_BYTES);
+                if(!mapped)
+                {
+                    continue;
+                }
+                cvOffset = *mapped;
+            }
+            std::array<uint8_t, RSDS_HEADER_BYTES> rsds{};
+            if(!readAt(cvOffset, rsds.size(), rsds.data()) || rsds[0] != 'R' || rsds[1] != 'S'
+               || rsds[2] != 'D' || rsds[3] != 'S')
+            {
+                continue;
+            }
+            std::vector<uint8_t> id(rsds.begin() + 4, rsds.end());
+            if(std::any_of(id.begin(), id.end(), [](uint8_t b) { return b != 0; }))
+            {
+                return id;
+            }
+        }
+        return std::nullopt;
+    }
+    catch(...)
+    {
+        return std::nullopt;
+    }
+}
+
 std::optional<std::string> libraryRevisionFallback(UnifiedCache& cache,
                                                    const std::filesystem::path& library)
 {
     if(const auto id = elfBuildId(library))
     {
         return "build-id:" + hexOf(id->data(), id->size());
+    }
+    if(const auto cv = peCodeViewId(library))
+    {
+        return "pe-cv:" + hexOf(cv->data(), cv->size());
     }
     if(const auto digest = fileDigest(cache, library))
     {
@@ -268,13 +423,36 @@ std::optional<std::string> libraryRevisionFallback(UnifiedCache& cache,
     return std::nullopt;
 }
 
-DeviceBitcode findDeviceBitcode(const std::filesystem::path& libraryDirectory)
+std::optional<DeviceBitcode> findDeviceBitcode(const std::filesystem::path& libraryDirectory)
 {
     namespace fs = std::filesystem;
-    DeviceBitcode result;
     try
     {
-        std::vector<std::pair<std::string, fs::path>> candidates;
+        const auto listBitcode = [](const std::string& source,
+                                    const fs::path& directory) -> std::optional<DeviceBitcode> {
+            std::error_code error;
+            if(!fs::is_directory(directory, error) || error)
+            {
+                return std::nullopt;
+            }
+            DeviceBitcode out;
+            out.source = source;
+            for(fs::directory_iterator it(directory, error), end; !error && it != end;
+                it.increment(error))
+            {
+                if(it->path().extension() == ".bc")
+                {
+                    out.files.push_back(it->path());
+                }
+            }
+            if(error)
+            {
+                return std::nullopt;
+            }
+            std::sort(out.files.begin(), out.files.end());
+            return out;
+        };
+
 #ifdef _WIN32
         const auto overridePath
             = fs::path(hipdnn_data_sdk::utilities::getSecureEnvW(L"HIP_DEVICE_LIB_PATH"));
@@ -284,10 +462,12 @@ DeviceBitcode findDeviceBitcode(const std::filesystem::path& libraryDirectory)
 #endif
         if(!overridePath.empty())
         {
-            candidates.emplace_back("HIP_DEVICE_LIB_PATH", overridePath);
+            // Clang's RocmInstallationDetector never falls back when HIP_DEVICE_LIB_PATH is set.
+            return listBitcode("HIP_DEVICE_LIB_PATH", overridePath);
         }
+
+        std::vector<std::pair<std::string, fs::path>> candidates;
 #ifdef _WIN32
-        // DLLs live in "bin"; a wheel keeps its bitcode under "lib/llvm".
         candidates.emplace_back("lib/llvm/amdgcn/bitcode",
                                 libraryDirectory.parent_path() / "lib" / "llvm" / "amdgcn"
                                     / "bitcode");
@@ -300,30 +480,24 @@ DeviceBitcode findDeviceBitcode(const std::filesystem::path& libraryDirectory)
 
         for(const auto& [name, directory] : candidates)
         {
-            std::error_code error;
-            if(!fs::is_directory(directory, error))
+            std::error_code existsError;
+            const bool present = fs::exists(directory, existsError);
+            if(existsError)
+            {
+                return std::nullopt;
+            }
+            if(!present)
             {
                 continue;
             }
-            result.source = name;
-            for(fs::directory_iterator it(directory, error), end; !error && it != end;
-                it.increment(error))
-            {
-                if(it->path().extension() == ".bc")
-                {
-                    result.files.push_back(it->path());
-                }
-            }
-            std::sort(result.files.begin(), result.files.end());
-            return result;
+            return listBitcode(name, directory);
         }
+        return DeviceBitcode{};
     }
     catch(...)
     {
-        // Missing bitcode is not an error: comgr embeds its own device libraries.
-        return DeviceBitcode{};
+        return std::nullopt;
     }
-    return result;
 }
 
 std::vector<std::string> compilerEnvironment()
@@ -344,11 +518,15 @@ std::vector<std::string> compilerEnvironment()
     // already content-hashed. Logging, save-temps, cache, VFS and timing variables
     // (AMD_COMGR_SAVE_TEMPS, AMD_COMGR_LOG_LEVEL, AMD_COMGR_CACHE*, AMD_COMGR_USE_VFS,
     // AMD_COMGR_TIME_STATISTICS, AMD_LOG_LEVEL, ...) do not change output and are left out.
-    static constexpr std::array<const char*, 5> NAMES = {"AMD_COMGR_DRIVER_OPTIONS_APPEND",
+    static constexpr std::array<const char*, 9> NAMES = {"AMD_COMGR_DRIVER_OPTIONS_APPEND",
                                                          "AMD_COMGR_USE_EMBEDDED_LIBCXX",
+                                                         "AMD_COMGR_SAVE_LLVM_TEMPS",
                                                          "GPU_ENABLE_WGP_MODE",
                                                          "HIPRTC_COMPILE_OPTIONS_APPEND",
-                                                         "HIPRTC_LINK_OPTIONS_APPEND"};
+                                                         "HIPRTC_LINK_OPTIONS_APPEND",
+                                                         "LLVM_PATH",
+                                                         "CLANG_NO_DEFAULT_CONFIG",
+                                                         "CLANG_CONFIG_PATH"};
     std::vector<std::string> inputs;
     for(const char* name : NAMES)
     {
