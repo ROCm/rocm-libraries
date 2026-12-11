@@ -104,7 +104,7 @@ def subtileGroupStride(tileInfo, macroTile: int, ldsRowBankSize: int) -> int:
   ``TileInfo.__init__``), so this is the whole region when LSU is 1.
   """
   numStrips = int(tileInfo.globalSubtileGrid[0] * tileInfo.globalSubtileGrid[1])
-  payload = (int(numStrips * tileInfo.subtileSize)
+  payload = (int(numStrips * tileInfo.ldsSubtileSize)
              + int(tileInfo.ldsRowPadBytes) * macroTile
              + swizzlePadPerStrip(tileInfo) * numStrips)
 
@@ -113,7 +113,7 @@ def subtileGroupStride(tileInfo, macroTile: int, ldsRowBankSize: int) -> int:
   # subtile per write there is nothing to round.  Floor at an LDS bank row either
   # way, so the swizzle maps the same way in every region.
   subtilesPerWrite = tileInfo.loadRatioGR
-  writeGroupBytes = (int(math.ceil(subtilesPerWrite) * tileInfo.subtileSize)
+  writeGroupBytes = (int(math.ceil(subtilesPerWrite) * tileInfo.ldsSubtileSize)
                      if subtilesPerWrite > 1 else 0)
   return roundUpToNearestMultiple(payload, max(writeGroupBytes, int(ldsRowBankSize)))
 
