@@ -568,6 +568,13 @@ inline std::map<std::string, int> initArchCaps(const IsaVersion& isaVersion)
     // gfx125x packs the low 7 bits of a buffer descriptor's num_records into Srd+1[31:25]
     // (a 25-bit split encoding), so the SRD shift/restore/null-check paths repack accordingly.
     rv["PacksSrdNumRecordsIntoSrd1"] = isaVersion[0] == 12 && isaVersion[1] == 5;
+    // gfx125x can hide the device scalar-alpha value load behind the strided-batch setup and
+    // drain it with a single kmcnt=0 just before its first consumer, so KWA schedules the load
+    // early (reserving the pointer SGPR pair) and emits the deferred wait. Other archs load it
+    // inline and never defer. Distinct behavior from the SRD/no-op-atomic caps above even though
+    // all key on (12,5). Mirrors the old self.states.version[:2] == (12,5) in KWA's
+    // deferDeviceScalarAlphaWait.
+    rv["DefersDeviceScalarAlphaLoad"] = isaVersion[0] == 12 && isaVersion[1] == 5;
     // gfx1250 has s_prefetch_inst[_pc_rel] software instruction prefetch, which is a no-op
     // unless MODE.SCALAR_PREFETCH_EN (hwreg 1, bit 24) is set. KernelWriter emits that
     // s_setreg, resolves the rel/abs enable pair, and reserves the abs base SGPR triple only

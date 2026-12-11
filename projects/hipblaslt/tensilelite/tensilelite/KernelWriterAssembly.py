@@ -3554,7 +3554,7 @@ class KernelWriterAssembly(KernelWriter):
     """Whether gfx125x can hide the scalar-value load behind strided setup."""
     return (scaleAlphaSupportsDeviceScalar(kernel["ProblemType"]["UseScaleAlphaVec"])
             and kernel["ProblemType"]["StridedBatched"]
-            and self.states.version[:2] == (12, 5))
+            and self.states.archCaps["DefersDeviceScalarAlphaLoad"])
 
   def waitForDeviceScalarAlpha(self, kernel):
     """Drain a scheduled device-alpha value load before its first consumer."""
