@@ -302,6 +302,15 @@ class actCacheInfo:
             (self.enableGuard == enableGuard) and (self.prefix == prefix) and \
             (self.isAlt == isAlt) and (self.target == target)
 
+
+@dataclass
+class InPlaceActivationTemplate:
+    module: Module
+    valueRegisters: List[RegisterContainer]
+    vgprCounter: int
+    sgprCounter: int
+
+
 ActivationMagicNumbers = {"FloatGeluK0": 0x3f4c422a, \
                           "FloatGeluK1": 0x3d372713, \
                           "Float16GeluK1": 0x29b9, \
@@ -349,6 +358,7 @@ class ActivationModule:
         self.needCombine = False
         # Cache
         self.cacheDict = {}
+        self.inPlaceCache = {}
         self.useCache = False
         self.labelCounter = 0
 
@@ -401,8 +411,7 @@ class ActivationModule:
             return Module("%s not implemented"%activationType)
 
         module = self.postProcess(cDataType, module)
-        # Only create cache when In != Out else will cause an error
-        if self.useCache and (vgprIn != vgprOut):
+        if self.useCache:
             self.createCache(cDataType, activationType, vgprIn, vgprOut, module)
         return module
 
@@ -991,7 +1000,49 @@ class ActivationModule:
     ################################################################################
     ################################################################################
 
+    def _inPlaceCacheKey(self, cDataType: DataType, vgprIdx):
+        # FP32 activations use one value VGPR. Wider types can also refer to
+        # adjacent registers and need a different rebinding rule.
+        if not cDataType.isSingle() or not isinstance(vgprIdx, int):
+            return None
+        if self.vgprPrefixFormat and not self.vgprPrefixFormat.endswith("+%u"):
+            return None
+        isa = tuple(rocIsa.getInstance().getKernel().isa)
+        return (isa, self.usePK, self.saturateI8, self.enableGuard,
+                self.isAlt, self.vgprPrefixFormat)
+
+    def _createInPlaceCache(self, cDataType: DataType, activationType: str, vgprIdx, module: Module):
+        # Reuse the work of combining compound activations. Short sequences
+        # such as ReLU are cheaper to build directly than to copy and rebind.
+        if not self.needCombine:
+            return
+        key = self._inPlaceCacheKey(cDataType, vgprIdx)
+        if key is None:
+            return
+        copied = deepcopy(module)
+        valueRegisters = []
+        prefix = self.vgprPrefixFormat[:-3]
+        for item in copied.flatitems():
+            if not isinstance(item, Instruction):
+                continue
+            for reg in item.getParams():
+                if not isinstance(reg, RegisterContainer) or isinstance(reg, HolderContainer):
+                    continue
+                if reg.regType != "v":
+                    continue
+                name = reg.regName
+                if prefix:
+                    if name and name.name == prefix and name.getOffsets() == [vgprIdx]:
+                        valueRegisters.append(reg)
+                elif name is None and reg.regIdx == vgprIdx:
+                    valueRegisters.append(reg)
+        self.inPlaceCache.setdefault(activationType, {})[key] = InPlaceActivationTemplate(
+            copied, valueRegisters, self.vgprCounter, self.sgprCounter)
+
     def createCache(self, cDataType: DataType, activationType: str, vgprIn, vgprOut, module: Module):
+        if vgprIn == vgprOut:
+            self._createInPlaceCache(cDataType, activationType, vgprIn, module)
+            return
         typeChar = cDataType.toChar()
         if activationType not in self.cacheDict:
             self.cacheDict[activationType] = {}
@@ -1032,6 +1083,21 @@ class ActivationModule:
                         self.vgprCounter = actInfo.vgprCounter
                         self.sgprCounter = actInfo.sgprCounter
                         return deepcopy(actInfo.module)
+        # Keep the existing two-register cache's lookup behavior for its callers.
+        inPlaceTemplates = self.inPlaceCache.get(activationType)
+        if inPlaceTemplates is not None and vgprIn == vgprOut:
+            key = self._inPlaceCacheKey(cDataType, vgprIn)
+            template = inPlaceTemplates.get(key)
+            if template is not None:
+                if self.vgprPrefixFormat:
+                    for reg in template.valueRegisters:
+                        reg.regName.setOffset(0, vgprIn)
+                else:
+                    for reg in template.valueRegisters:
+                        reg.regIdx = vgprIn
+                self.vgprCounter = template.vgprCounter
+                self.sgprCounter = template.sgprCounter
+                return deepcopy(template.module)
         return None
 
 ################################################################################
