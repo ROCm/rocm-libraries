@@ -92,8 +92,9 @@ foreach(co ${code_objects})
                 elseif(name MATCHES "6kentry(INS_8gfx125_tE|I)Li1EN")
                     # Co-resident 140 KiB D128 {128,64}x128 tiles launch at kBlockPerCu = 1 but
                     # pair two workgroups per CU (GroupWgpL2 / 2-WG residency), requiring <= 512
-                    # VGPRs per wave on gfx125x (1,024 VGPRs/SIMD).
-                    if(name MATCHES "sequenceIJLi(128|64)ELi128ELi32ELi128ELi32ELi128EEE")
+                    # VGPRs per wave on gfx125x (1,024 VGPRs/SIMD); 8-wave D128 256x128 also
+                    # places 2 waves/SIMD within one workgroup (<= 512 VGPRs/wave).
+                    if(name MATCHES "sequenceIJLi(256|128|64)ELi128ELi32ELi128ELi32ELi128EEE")
                         set(vgpr_limit 512)
                         math(EXPR num_d128_512_kernels "${num_d128_512_kernels} + 1")
                     else()

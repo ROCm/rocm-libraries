@@ -412,7 +412,11 @@ class FmhaFwdApiTrait:
             assert False
 
     def seqtune(self, max_bm0: int) -> str:
-        if self.bm0 == max_bm0 or self.bm0 == 64:
+        if (
+            self.bm0 == max_bm0
+            or self.bm0 == 64
+            or (self.arch.name == "gfx125" and self.bm0 >= 128)
+        ):
             return "true/*fall back to largest tile*/"
         else:
             if self.mode == "group":
@@ -771,10 +775,20 @@ class FmhaFwdApiPool:
                     item for item in pool_by_dtype.items() if has_traits(item[1])
                 ):
                     # First match wins: the sched pipelines go first; stable sort keeps tile order.
+                    # Within qr_tdm_sched, constrained M64 and M256 overrides precede unconstrained
+                    # M128 fallbacks so M128 remains a universal fallback under --filter builds.
                     traits = sorted(
                         (trait for trait in pool_by_hdim if filter_fn(trait)),
-                        key=lambda trait: trait.pipeline_tag
-                        not in ("qr_tdm_sched", "qr_tdm_fp8_sched"),
+                        key=lambda trait: (
+                            trait.pipeline_tag not in ("qr_tdm_sched", "qr_tdm_fp8_sched"),
+                            1
+                            if (
+                                trait.pipeline_tag == "qr_tdm_sched"
+                                and int(hdim) == 128
+                                and trait.bm0 == 128
+                            )
+                            else 0,
+                        ),
                     )
                     max_bm0 = max((trait.bm0 for trait in traits), default=0)
                     inners = str()
@@ -2140,6 +2154,18 @@ GFX125_D128_SCHED_M64_N256_CONSTRAINT = CppConstraint(
     f" && {_LL}(a.seqlen_k) >= {_LL}(4) * a.max_seqlen_q * (t.is_group_mode ? a.batch : 1)"
 )
 
+# D128 scheduled 8-wave M256xN128: 3-slot (210 KiB LDS) 1-barrier PV(u-1)+QK(u) anti-phase LO/HI
+# specialization for unmasked Dense launches with >= 1 M256 workgroup per CU and >= 16384 average
+# K (without K length pointers). Crossovers measured on gfx1250 256-CU BF16 Dense (clang 24,
+# 2026-12-11): M128xN128 wins below 16k, while M256xN128 wins at 16k-128k (+0.5%..+4.1%).
+GFX125_D128_SCHED_M256_N128_CONSTRAINT = CppConstraint(
+    "t.mask_type == mask_enum::no_mask"
+    " && a.seqlen_k_ptr == nullptr && a.cu_seqlen_k_ptr == nullptr"
+    " && a.max_seqlen_q >= 256"
+    " && get_num_blocks(256) >= num_cus"
+    f" && {_LL}(a.seqlen_k) >= {_LL}(16384) * (t.is_group_mode ? a.batch : 1)"
+)
+
 # D192 scheduled M128xN96: 129 KiB LDS fits at occupancy 2 on multi-wave group-mode dense or
 # unrestricted causal launches with >= 4096 average K prefix beyond Q (from 128 query rows).
 # Crossovers measured on gfx1250 256-CU and 96-CU BF16 group prefill (clang 24, 2026-11-29/30).
@@ -2267,6 +2293,13 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                 16, 16, 32, 16, 16, 32,
                 1,
                 F_constraint=GFX125_D128_SCHED_M64_CONSTRAINT,
+            ),
+            FmhaFwdTileSize(
+                256, 128, 32, 128, 32, 128,
+                8, 1, 1, 8, 1, 1,
+                16, 16, 32, 16, 16, 32,
+                1,
+                F_constraint=GFX125_D128_SCHED_M256_N128_CONSTRAINT,
             ),
         ),
         (192, 128): (
@@ -2613,6 +2646,14 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                 # D192 N96/N128 and D128 M64xN256 runtime constraints exclude finite
                 # windows, so generic-window specializations cannot be selected.
                 return False
+
+            if problem_ctx.hdim == 128 and kernel_ctx.tile.F_bm0 == 256:
+                # Slice 1 M256xN128 serves unmasked sink-free Dense only.
+                if (
+                    kernel_ctx.pipeline.F_mask not in ("no", "s_no")
+                    or kernel_ctx.pipeline.F_sink == "t"
+                ):
+                    return False
 
             # Group lengths live in device memory, so dispatch cannot prove all
             # Q/K lengths are tile aligned. Batch D128 keeps its measured padded

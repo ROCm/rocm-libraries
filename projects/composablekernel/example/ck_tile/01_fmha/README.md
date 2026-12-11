@@ -112,7 +112,11 @@ launches without K length pointers and average K length is at least
 `max(4096, 4 * max_seqlen_q)`, otherwise tries its group-mode 64-by-128 tile
 when the 128-row grid leaves CUs idle or fills each CU once with at least 2048
 query rows on `no_mask` (including zero-initialized `window_size_left >= 0`) or
-unrestricted causal launches (`GFX125_D128_SCHED_M64_CONSTRAINT`), and
+unrestricted causal launches (`GFX125_D128_SCHED_M64_CONSTRAINT`), tries an
+8-wave 256-by-128 tile (`GFX125_D128_SCHED_M256_N128_CONSTRAINT`, 3-slot
+210 KiB LDS ring with 1-barrier `PV(u-1)+QK(u)` anti-phase `LO/HI` execution) on
+unmasked launches without K length pointers when `max_seqlen_q >= 256`,
+`get_num_blocks(256) >= num_cus`, and average K length is at least 16384, and
 falls back to a 128-by-128 tile (in batch mode yielding queries shorter than 640
 rows on large grids to `qr_tdm_pingpong`, while in group mode `qr_tdm_sched`
 runs from 128 rows and unsupported features fall through to `qr_tdm_pingpong` or

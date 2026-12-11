@@ -138,6 +138,17 @@ static inline constexpr bool is_using_trload_v = has_use_trload_flag<T>::value;
 template <typename T>
 using has_fixed_segmented_lds_arena = decltype(T::kUsesFixedSegmentedLdsArena);
 
+template <typename T>
+using has_num_kv_lds_slots = decltype(T::Policy::kNumKvLdsSlots);
+
+template <typename T>
+static inline constexpr index_t num_kv_lds_slots_v = []() -> index_t {
+    if constexpr(is_detected<has_num_kv_lds_slots, T>::value)
+        return static_cast<index_t>(T::Policy::kNumKvLdsSlots);
+    else
+        return 2;
+}();
+
 // Kernel-path marker fallback: qr_tdm used these paths before opt-in markers
 // were introduced.
 template <typename T>
@@ -4119,19 +4130,40 @@ struct FmhaFwdKernel
                             static_assert(FmhaPipeline::GetSmemSize() == Policy::GetLdsArenaSize());
                             alignas(16) __shared__ char smem_arena[Policy::GetLdsArenaSize()];
                             o_lds_staging = smem_arena + Policy::GetLdsOffsetK0();
-                            return invoke_fmha_pipeline(q_dram_window,
-                                                        k_dram_window,
-                                                        v_dram_window,
-                                                        bias_dram_window,
-                                                        lse_dram_window,
-                                                        mask,
-                                                        position_encoding,
-                                                        scale_s,
-                                                        sink_value,
-                                                        smem_arena + Policy::GetLdsOffsetK0(),
-                                                        smem_arena + Policy::GetLdsOffsetK1(),
-                                                        smem_arena + Policy::GetLdsOffsetV0(),
-                                                        smem_arena + Policy::GetLdsOffsetV1());
+                            if constexpr(detail::num_kv_lds_slots_v<FmhaPipeline> == 3)
+                            {
+                                return invoke_fmha_pipeline(q_dram_window,
+                                                            k_dram_window,
+                                                            v_dram_window,
+                                                            bias_dram_window,
+                                                            lse_dram_window,
+                                                            mask,
+                                                            position_encoding,
+                                                            scale_s,
+                                                            sink_value,
+                                                            smem_arena + Policy::GetLdsOffsetK0(),
+                                                            smem_arena + Policy::GetLdsOffsetK1(),
+                                                            smem_arena + Policy::GetLdsOffsetK2(),
+                                                            smem_arena + Policy::GetLdsOffsetV0(),
+                                                            smem_arena + Policy::GetLdsOffsetV1(),
+                                                            smem_arena + Policy::GetLdsOffsetV2());
+                            }
+                            else
+                            {
+                                return invoke_fmha_pipeline(q_dram_window,
+                                                            k_dram_window,
+                                                            v_dram_window,
+                                                            bias_dram_window,
+                                                            lse_dram_window,
+                                                            mask,
+                                                            position_encoding,
+                                                            scale_s,
+                                                            sink_value,
+                                                            smem_arena + Policy::GetLdsOffsetK0(),
+                                                            smem_arena + Policy::GetLdsOffsetK1(),
+                                                            smem_arena + Policy::GetLdsOffsetV0(),
+                                                            smem_arena + Policy::GetLdsOffsetV1());
+                            }
                         }
                         else if constexpr(detail::uses_qr_tdm_lds_arena_v<FmhaPipeline>)
                         {

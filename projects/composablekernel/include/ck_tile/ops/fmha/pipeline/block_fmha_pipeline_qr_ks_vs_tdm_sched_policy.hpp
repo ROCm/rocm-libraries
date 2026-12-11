@@ -94,6 +94,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
     static constexpr index_t kDefaultWmmaSourceKeepDepth =
         (Geometry::kHeadDimQK == 64 && Geometry::kN == 64)                               ? 0
         : (Geometry::kHeadDimQK == 64 && Geometry::kQkMIter == 1 && Geometry::kN == 128) ? 2
+        : (Geometry::kHeadDimQK == 128 && Geometry::kM == 256 && Geometry::kN == 128)    ? 2
         : (Geometry::kHeadDimQK == 128 && Geometry::kM == 64 && Geometry::kN == 256)     ? 4
                                                                                          : 3;
 
@@ -130,12 +131,14 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
     static constexpr bool kUseAsymmetricWavePriority =
         (Geometry::kHeadDimQK == 192 && Geometry::kM == 128 &&
          (Geometry::kN == 64 || Geometry::kN == 96)) ||
-        (Geometry::kHeadDimQK == 128 && Geometry::kM == 128 && Geometry::kN == 128);
+        (Geometry::kHeadDimQK == 128 && (Geometry::kM == 128 || Geometry::kM == 256) &&
+         Geometry::kN == 128);
     static constexpr short kQkWavePriority    = kUseAsymmetricWavePriority ? 2 : 0;
     static constexpr short kScoreWavePriority = 0;
     static constexpr short kPvWavePriority    = kUseAsymmetricWavePriority ? 1 : 0;
     static constexpr bool kLeadFirstLoad      = Geometry::kHeadDimQK == 128;
-    static constexpr bool kTrackRescaleSkip   = Geometry::kHeadDimQK == 128 && Geometry::kM == 128;
+    static constexpr bool kTrackRescaleSkip =
+        Geometry::kHeadDimQK == 128 && (Geometry::kM == 128 || Geometry::kM == 256);
     static constexpr index_t kKPrefetchTensorCount = Tuning::kKWait;
     static constexpr index_t kVPrefetchTensorCount = Tuning::kVWait;
     static constexpr bool kPrefetchTailDrain       = Tuning::kTailDrain;
@@ -241,6 +244,66 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
         }
     }
 
+    // Separate PV(u-1) and QK(u) LDS read-base preparation for the 3-slot M256 software-pipelined
+    // loop, where PV reads V(u-1) (v_prev_ptr) + K(u) stage 0 (k_curr_ptr) while QK reads K(u)
+    // stage 1 (k_curr_ptr) + V(u) stage 0 (v_curr_ptr).
+    template <typename Problem, typename VTileWindow, typename KTileView>
+    CK_TILE_DEVICE static PreparedLdsReadContext
+    PreparePvSlotLdsReads(const VTileWindow& v_prev_window,
+                          const KTileView& k_lds_read_view,
+                          typename Geometry::KDataType* k_curr_ptr)
+    {
+        PreparedLdsReadContext ctx{};
+        if constexpr(UseEarlyLdsBases<Problem>())
+        {
+            ctx.v0 = FmhaTdmPreparedKRead::Prepare<0>(v_prev_window);
+            asm volatile("" : "+v"(ctx.v0.byte_address));
+            if constexpr(kNeedsMidTileVBase)
+            {
+                ctx.v_hi = ctx.v0;
+                ctx.v_hi.byte_address += 4 * Problem::BlockFmhaShape::kK1 * kVPhysicalStride *
+                                         sizeof(typename Geometry::VDataType);
+                asm volatile("" : "+v"(ctx.v_hi.byte_address));
+            }
+            if(k_curr_ptr != nullptr)
+            {
+                auto pv_k_window = make_tile_window(
+                    k_lds_read_view,
+                    make_tuple(number<Geometry::kQkSuColumns>{}, number<Geometry::kHeadDimQK>{}),
+                    {0, 0},
+                    MakeKSuRegTileDistribution<Problem>());
+                pv_k_window.set_bottom_tensor_view_data_ptr(k_curr_ptr);
+                ctx.pv_k0 = FmhaTdmPreparedKRead::Prepare<0>(pv_k_window);
+                if constexpr(!kNeedsMidTileVBase)
+                    asm volatile("" : "+v"(ctx.pv_k0.byte_address));
+            }
+        }
+        return ctx;
+    }
+
+    template <typename Problem, typename KTileView, typename VTileWindow>
+    CK_TILE_DEVICE static PreparedLdsReadContext
+    PrepareQkSlotLdsReads(const KTileView& k_lds_read_view,
+                          typename Geometry::KDataType* k_curr_ptr,
+                          const VTileWindow& v_curr_window)
+    {
+        PreparedLdsReadContext ctx{};
+        auto next_su_window = make_tile_window(
+            k_lds_read_view,
+            make_tuple(number<Geometry::kQkSuColumns>{}, number<Geometry::kHeadDimQK>{}),
+            {Geometry::kQkSuColumns, 0},
+            MakeKSuRegTileDistribution<Problem>());
+        next_su_window.set_bottom_tensor_view_data_ptr(k_curr_ptr);
+        ctx.qk_stage0 = FmhaTdmPreparedKRead::Prepare<0>(next_su_window);
+        if constexpr(UseEarlyLdsBases<Problem>())
+        {
+            ctx.v0 = FmhaTdmPreparedKRead::Prepare<0>(v_curr_window);
+            asm volatile("" : "+v"(ctx.qk_stage0.byte_address));
+            asm volatile("" : "+v"(ctx.v0.byte_address));
+        }
+        return ctx;
+    }
+
     template <index_t Stage>
     CK_TILE_HOST_DEVICE static constexpr index_t GetQkTailDsCount()
     {
@@ -267,11 +330,18 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
         s_wait_dscnt<GetPvTailDsCount<Stage>()>();
     }
 
-    static constexpr index_t kLdsOffsetK0  = 0;
-    static constexpr index_t kLdsOffsetK1  = kLdsOffsetK0 + kKFootprintBytes;
-    static constexpr index_t kLdsOffsetV0  = kLdsOffsetK1 + kKFootprintBytes;
-    static constexpr index_t kLdsOffsetV1  = kLdsOffsetV0 + kVFootprintBytes;
-    static constexpr index_t kLdsArenaSize = kLdsOffsetV1 + kVFootprintBytes;
+    static constexpr index_t kNumKvLdsSlots = Geometry::kM == 256 ? 3 : 2;
+    static constexpr index_t kLdsOffsetK0   = 0;
+    static constexpr index_t kLdsOffsetK1   = kLdsOffsetK0 + kKFootprintBytes;
+    static constexpr index_t kLdsOffsetK2 =
+        kNumKvLdsSlots == 3 ? (kLdsOffsetK1 + kKFootprintBytes) : kLdsOffsetK1;
+    static constexpr index_t kLdsOffsetV0 =
+        (kNumKvLdsSlots == 3 ? kLdsOffsetK2 : kLdsOffsetK1) + kKFootprintBytes;
+    static constexpr index_t kLdsOffsetV1 = kLdsOffsetV0 + kVFootprintBytes;
+    static constexpr index_t kLdsOffsetV2 =
+        kNumKvLdsSlots == 3 ? (kLdsOffsetV1 + kVFootprintBytes) : kLdsOffsetV1;
+    static constexpr index_t kLdsArenaSize =
+        (kNumKvLdsSlots == 3 ? kLdsOffsetV2 : kLdsOffsetV1) + kVFootprintBytes;
 
     using OutputFragments =
         FmhaTdmSchedOutputFragmentsFor<Geometry::kPvNIter / 2, Geometry::kPvMIter>;
@@ -300,7 +370,9 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
     static_assert(Geometry::kM * Geometry::kHeadDimQK * sizeof(typename Geometry::QDataType) <=
                   2 * kKFootprintBytes);
     static_assert(kLdsOffsetK0 % 16 == 0 && kLdsOffsetK1 % 16 == 0 && kLdsOffsetV0 % 16 == 0 &&
-                  kLdsOffsetV1 % 16 == 0);
+                  kLdsOffsetV1 % 16 == 0 && kLdsOffsetK2 % 16 == 0 && kLdsOffsetV2 % 16 == 0);
+    static_assert(kLdsArenaSize <= 320 * 1024,
+                  "qr_tdm_sched LDS arena exceeds gfx125 320 KiB per-CU limit");
 
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr auto GetQKBlockGemmSu()
@@ -1145,8 +1217,10 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
 
     CK_TILE_HOST_DEVICE static constexpr index_t GetLdsOffsetK0() { return kLdsOffsetK0; }
     CK_TILE_HOST_DEVICE static constexpr index_t GetLdsOffsetK1() { return kLdsOffsetK1; }
+    CK_TILE_HOST_DEVICE static constexpr index_t GetLdsOffsetK2() { return kLdsOffsetK2; }
     CK_TILE_HOST_DEVICE static constexpr index_t GetLdsOffsetV0() { return kLdsOffsetV0; }
     CK_TILE_HOST_DEVICE static constexpr index_t GetLdsOffsetV1() { return kLdsOffsetV1; }
+    CK_TILE_HOST_DEVICE static constexpr index_t GetLdsOffsetV2() { return kLdsOffsetV2; }
     CK_TILE_HOST_DEVICE static constexpr index_t GetLdsArenaSize() { return kLdsArenaSize; }
 
     template <typename Problem, bool LoadOnce = true>
@@ -1272,7 +1346,8 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
     }
 
     template <typename Problem>
-    static constexpr bool kUsePaddedQ = Geometry::kHeadDimQK <= 128 && Geometry::kM == 128;
+    static constexpr bool kUsePaddedQ =
+        Geometry::kHeadDimQK <= 128 && (Geometry::kM == 128 || Geometry::kM == 256);
 
     template <typename Problem>
     using LdsPaddingConfigQ = std::conditional_t<

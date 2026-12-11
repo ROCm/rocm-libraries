@@ -352,6 +352,89 @@ TYPED_TEST(QrTdmSplitKVConfig, SplitTailIsAlwaysPredicated)
     EXPECT_EQ(Pipeline::kM0, 64);
 }
 
+template <typename T>
+struct M256Config
+{
+    using Shape   = TileFmhaShape<sequence<256, 128, 32, 128, 32, 128>,
+                                  sequence<8, 1, 1>,
+                                  sequence<16, 16, 32>,
+                                  sequence<8, 1, 1>,
+                                  sequence<16, 16, 32>,
+                                  true>;
+    using Traits  = TileFmhaTraits<true,
+                                   true,
+                                   true,
+                                   true,
+                                   false,
+                                   BlockAttentionBiasEnum::NO_BIAS,
+                                   false,
+                                   true,
+                                   false,
+                                   BlockAttentionQuantScaleEnum::NO_SCALE,
+                                   1,
+                                   false,
+                                   false>;
+    using Problem = BlockFmhaPipelineProblem<T,
+                                             T,
+                                             T,
+                                             float,
+                                             float,
+                                             T,
+                                             std::uint8_t,
+                                             float,
+                                             T,
+                                             float,
+                                             T,
+                                             Shape,
+                                             false,
+                                             ComposedAttention<0, CK_TILE_FMHA_FWD_FAST_EXP2>,
+                                             SimplifiedGenericAttentionMask<false>,
+                                             false,
+                                             Traits>;
+    using Geometry = FmhaTdmSchedGeometryFor<Problem>;
+    using Policy   = FmhaTdmSchedPolicyFor<Problem>;
+};
+
+using M256Configs = ::testing::Types<M256Config<bf16_t>, M256Config<half_t>>;
+
+template <typename T>
+class QrTdmSchedM256Config : public ::testing::Test
+{
+};
+TYPED_TEST_SUITE(QrTdmSchedM256Config, M256Configs);
+
+TYPED_TEST(QrTdmSchedM256Config, EightWaveThreeSlotLdsAndPolicyContract)
+{
+    using G        = typename TypeParam::Geometry;
+    using P        = typename TypeParam::Policy;
+    using Problem  = typename TypeParam::Problem;
+    using Pipeline = BlockFmhaPipelineQRKSVSTdmSched<Problem>;
+    EXPECT_EQ(G::kM, 256);
+    EXPECT_EQ(G::kN, 128);
+    EXPECT_EQ(G::kDv, 128);
+    EXPECT_EQ(G::kHeadDimQK, 128);
+    EXPECT_EQ(G::kWaves, 8);
+    EXPECT_EQ(G::kQueryRowsPerWave, 32);
+    EXPECT_EQ(G::kQkMIter, 2);
+    EXPECT_EQ(G::kPvMIter, 2);
+    EXPECT_EQ(P::kNumKvLdsSlots, 3);
+    EXPECT_EQ(P::kBlockPerCu, 1);
+    EXPECT_EQ(P::kLdsOffsetK0, 0);
+    EXPECT_EQ(P::kLdsOffsetK1, P::kKFootprintBytes);
+    EXPECT_EQ(P::kLdsOffsetK2, 2 * P::kKFootprintBytes);
+    EXPECT_EQ(P::kLdsOffsetV0, 3 * P::kKFootprintBytes);
+    EXPECT_EQ(P::kLdsOffsetV1, P::kLdsOffsetV0 + P::kVFootprintBytes);
+    EXPECT_EQ(P::kLdsOffsetV2, P::kLdsOffsetV1 + P::kVFootprintBytes);
+    EXPECT_EQ(P::kLdsArenaSize, 3 * (P::kKFootprintBytes + P::kVFootprintBytes));
+    EXPECT_EQ(P::kLdsArenaSize, 215040);
+    EXPECT_EQ(Pipeline::GetSmemSize(), 215040);
+    EXPECT_LE(P::template GetSmemSizeQ<Problem>(), P::kLdsArenaSize - P::kLdsOffsetV1);
+    EXPECT_EQ((P::template GetWmmaSourceKeepDepth<Problem>()), 2);
+    EXPECT_TRUE(P::kUseAsymmetricWavePriority);
+    EXPECT_TRUE(P::kTrackRescaleSkip);
+    EXPECT_TRUE((P::template IsSupportedProblem<Problem>()));
+}
+
 TEST(QrTdmSchedKernelContract, IsSupportedArgumentValidatesHeadDimsMasksM64SpanAndDualQ)
 {
     using EpilogueBf16 = Default2DEpilogue<Default2DEpilogueProblem<float, bf16_t, true, true>>;
