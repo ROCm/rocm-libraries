@@ -2625,28 +2625,29 @@ a tuned value the request cannot take).
 | 2 | `ARCH_NOT_VALIDATED` | the arch is in the policy's `not_validated_archs` (empty in the shipped policy) |
 | 3 | `DROPOUT`, `BIAS_IN_BACKWARD`, `DBIAS`, `ALIBI`, `PAGED`, `FP8`, `DETERMINISTIC`, `UNSUPPORTED_FEATURE` | the feature is requested (in this order; `DETERMINISTIC` not under a policy with `deterministic = True` on gfx942 / gfx950, section 10) |
 | 4 | `SCALE_DEVICE_TENSOR` | scale is a device-buffer tensor |
-| 5 | `DTYPE` | Q, K, V, O, dO not all fp16 or all bf16 |
-| 6 | `OUT_DTYPE` | dQ, dK, dV differ from the input dtype |
-| 7 | `LSE_FORMAT` | stats not fp32 or not in a form of 12.1 |
-| 8 | `DQK_NE_DV` | `d_qk != d_v` |
-| 9 | `HEAD_DIM_256_BWD` | d == 256 (not implemented yet in the backward; the forward serves d = 256) |
-| 10 | `HEAD_DIM` | d not in {32, 64, 128} |
-| 11 | `GQA_RATIO` | `h_q % h_k != 0` or `h_q % h_v != 0` |
-| 12 | `BAND_BOUND` | a bound `< -1` or `>= 2^30`; both causal booleans; a causal boolean with explicit bounds |
-| 13 | `STRIDE_FORMAT` | a stride tuple without exactly four integer entries `(B, H, S, D)` |
-| 14 | `STRIDE_D` | a D stride != 1 |
-| 15 | `STRIDE_NEGATIVE` | a negative stride |
-| 16 | `OUTPUT_OVERLAP` | two distinct indices of dQ, dK or dV share an element (a sorted-extent test proves most layouts disjoint, the rest are decided by enumerating index differences; beyond the enumeration budget the layout is declined conservatively) |
-| 17 | `STRIDE_ALIGN` | base alignment below 2 bytes |
-| 18 | `INDEX_RANGE` | `S_max * stride_s + D >= 2^31` for a tensor; `S_q * stride_t + 1 >= 2^31` for the LSE; an i64 stride or byte offset `>= 2^63`; `rows_q >= 2^31`; `rows_kv >= 2^31` (atomic mode); `S_max * D >= 2^31`; `S_max >= 2^30` |
-| 19 | `GRID_LIMIT` | `B > 65535`; main units `> 65535`; prep y `> 65535`; prep / convert x `>= 2^31` |
-| 20 | `SEQ_LEN_FORMAT` | SEQ_LEN tensors without `padding_mask`; padding without both tensors; not int32 `(B, 1, 1, 1)` |
-| 21 | `RAGGED_FORMAT` | THD offsets not int32 / int64 `[B + 1]`; q-side or kv-side tensors not on one table; multiplier or token stride outside `[1, 2^31)`; a supplied `max_total_*` below 1 for a non-empty problem |
-| 22 | `EMPTY` | B, a head count, a sequence dim or D is 0 |
-| 23 | `INSTANCE_UNAVAILABLE` | the serving instance failed the resource gate, or the plan of the request's route does not build (see above) |
-| 24 | `PERF_BELOW_BASELINE` | opt-in performance gate only (`AttnBwdPolicy.perf_gate`, off in the shipped policy): the request's performance class on its route is `below_baseline` |
-| 25 | `PERF_UNVERIFIED` | opt-in performance gate only: the class is `unverified` and the policy does not waive unverified classes |
-| 26 | `NOT_YET_DECLARED` | the request needs a functional feature group whose correctness gate has not passed |
+| 5 | `SCALE_RANGE` | the resolved scale is NaN or infinite, or `abs(scale) > 16` (`BWD_MAX_ABS_SCALE`, the forward dense family's bound; zero, negative and subnormal scales match the oracle on gfx942 / gfx950, and large scales lose fp32 precision in the near one-hot softmax) |
+| 6 | `DTYPE` | Q, K, V, O, dO not all fp16 or all bf16 |
+| 7 | `OUT_DTYPE` | dQ, dK, dV differ from the input dtype |
+| 8 | `LSE_FORMAT` | stats not fp32 or not in a form of 12.1 |
+| 9 | `DQK_NE_DV` | `d_qk != d_v` |
+| 10 | `HEAD_DIM_256_BWD` | d == 256 (not implemented yet in the backward; the forward serves d = 256) |
+| 11 | `HEAD_DIM` | d not in {32, 64, 128} |
+| 12 | `GQA_RATIO` | `h_q % h_k != 0` or `h_q % h_v != 0` |
+| 13 | `BAND_BOUND` | a bound `< -1` or `>= 2^30`; both causal booleans; a causal boolean with explicit bounds |
+| 14 | `STRIDE_FORMAT` | a stride tuple without exactly four integer entries `(B, H, S, D)` |
+| 15 | `STRIDE_D` | a D stride != 1 |
+| 16 | `STRIDE_NEGATIVE` | a negative stride |
+| 17 | `OUTPUT_OVERLAP` | two distinct indices of dQ, dK or dV share an element (a sorted-extent test proves most layouts disjoint, the rest are decided by enumerating index differences; beyond the enumeration budget the layout is declined conservatively) |
+| 18 | `STRIDE_ALIGN` | base alignment below 2 bytes |
+| 19 | `INDEX_RANGE` | `S_max * stride_s + D >= 2^31` for a tensor; `S_q * stride_t + 1 >= 2^31` for the LSE; an i64 stride or byte offset `>= 2^63`; `rows_q >= 2^31`; `rows_kv >= 2^31` (atomic mode); `S_max * D >= 2^31`; `S_max >= 2^30` |
+| 20 | `GRID_LIMIT` | `B > 65535`; main units `> 65535`; prep y `> 65535`; prep / convert x `>= 2^31` |
+| 21 | `SEQ_LEN_FORMAT` | SEQ_LEN tensors without `padding_mask`; padding without both tensors; not int32 `(B, 1, 1, 1)` |
+| 22 | `RAGGED_FORMAT` | THD offsets not int32 / int64 `[B + 1]`; q-side or kv-side tensors not on one table; multiplier or token stride outside `[1, 2^31)`; a supplied `max_total_*` below 1 for a non-empty problem |
+| 23 | `EMPTY` | B, a head count, a sequence dim or D is 0 |
+| 24 | `INSTANCE_UNAVAILABLE` | the serving instance failed the resource gate, or the plan of the request's route does not build (see above) |
+| 25 | `PERF_BELOW_BASELINE` | opt-in performance gate only (`AttnBwdPolicy.perf_gate`, off in the shipped policy): the request's performance class on its route is `below_baseline` |
+| 26 | `PERF_UNVERIFIED` | opt-in performance gate only: the class is `unverified` and the policy does not waive unverified classes |
+| 27 | `NOT_YET_DECLARED` | the request needs a functional feature group whose correctness gate has not passed |
 | - | `OK` | otherwise |
 
 Functional feature groups, in gate order (all declared in the shipped

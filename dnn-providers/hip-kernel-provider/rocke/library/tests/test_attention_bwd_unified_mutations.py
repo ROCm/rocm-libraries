@@ -37,7 +37,6 @@ from .sdpa.bwd_unified_cases import get_unified_case
 
 pytestmark = [
     pytest.mark.gpu,
-    pytest.mark.exhaustive,
     pytest.mark.skipif(
         ARCH not in DEVICE_ARCHS,
         reason=f"needs gfx942/gfx950/gfx1151/gfx1201; device is {ARCH}",

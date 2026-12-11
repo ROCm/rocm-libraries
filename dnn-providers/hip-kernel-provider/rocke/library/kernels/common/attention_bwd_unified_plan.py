@@ -97,6 +97,7 @@ from kernels.common.attention_bwd_plan import (
     attn_bwd_stage_vec,
     check_field_types,
     decline_verdict,
+    scale_range_detail,
 )
 from kernels.common.attention_bwd_unified import (
     ATTN_BWD_UNIFIED_ABI,
@@ -144,6 +145,7 @@ REASON_CODES = (
     "ARCH_NOT_VALIDATED",
     *FEATURE_DECLINES,
     "SCALE_DEVICE_TENSOR",
+    "SCALE_RANGE",
     "DTYPE",
     "OUT_DTYPE",
     "LSE_FORMAT",
@@ -774,6 +776,9 @@ def _request_checks(
         return v
     if req.scale_is_device_tensor:
         return _decline("SCALE_DEVICE_TENSOR", "scale is a device-buffer tensor")
+    why = scale_range_detail(req.resolved_scale())
+    if why is not None:
+        return _decline("SCALE_RANGE", why)
     ins = [req.dtype, req.k_dtype, req.v_dtype, req.o_dtype, req.do_dtype]
     ins = [req.dtype if x is None else x for x in ins]
     if req.dtype not in BWD_DTYPES or any(x != req.dtype for x in ins):

@@ -85,6 +85,7 @@ CODE_REQUESTS = {
     "DETERMINISTIC": ("gfx942", dict(deterministic=True)),
     "UNSUPPORTED_FEATURE": ("gfx942", dict(qq_bias=True)),
     "SCALE_DEVICE_TENSOR": ("gfx942", dict(scale_is_device_tensor=True)),
+    "SCALE_RANGE": ("gfx942", dict(scale=float("inf"))),
     "DTYPE": ("gfx942", dict(k_dtype="fp16")),
     "OUT_DTYPE": ("gfx942", dict(dq_dtype="fp32")),
     "LSE_FORMAT": ("gfx942", dict(lse_dtype="fp16")),
