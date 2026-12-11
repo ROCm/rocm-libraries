@@ -24,12 +24,13 @@ void add_device_grouped_conv3d_fwd_wmma_cshufflev3_large_tensor_ndhwgc_gkzyxc_nd
 {
     add_device_operation_instances(
         instances,
-        device_grouped_conv_fwd_wmma_large_tensor_bf16_instances<3,
-                                                                 NDHWGC,
-                                                                 GKZYXC,
-                                                                 Empty_Tuple,
-                                                                 NDHWGK,
-                                                                 ConvFwdDefault>{});
+        device_grouped_conv_fwd_wmma_large_tensor_instances<3,
+                                                            NDHWGC,
+                                                            GKZYXC,
+                                                            Empty_Tuple,
+                                                            NDHWGK,
+                                                            BF16,
+                                                            ConvFwdDefault>{});
 }
 
 } // namespace instance
