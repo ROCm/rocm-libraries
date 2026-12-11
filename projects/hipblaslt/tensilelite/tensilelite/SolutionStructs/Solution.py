@@ -1853,6 +1853,19 @@ class Solution(collections.abc.Mapping):
       reject(state, printRejectionReason,
               "Currently ClusterDim = 16x1 and 1x16 are not supported")
 
+    # PGR0 has no prefetch prologue, so every tensor load sits inside the main
+    # loop and the cluster handshake that the run-up normally pairs (Rule 1
+    # arrival / Rule 2 first-load wait in InsertClusterBarrierPass) has no run-up
+    # to land in: the loop ends up waiting on a signal nobody posts and hangs from
+    # the second iteration. PGR0 already forgoes the load/compute overlap that
+    # clustering is meant to amortise, so the combination is not worth supporting.
+    # Subtile builds its own cluster barrier and handles PGR0 separately.
+    if clusterEnabled(state["ClusterDim"]) and state["PrefetchGlobalRead"] == 0 \
+        and not state.get("UseSubtileImpl", False):
+      reject(state, printRejectionReason,
+             "ClusterDim != [1, 1] requires PrefetchGlobalRead >= 1 "
+             "(PrefetchGlobalRead=0 is not supported with workgroup clusters)")
+
     # Persistent spatial clusters keep their peers on neighbouring Cs x Ck tiles.
     # DataParallel processes whole blocks and StreamK shares a K interval within
     # each block, so both preserve the physical peers used by multicast masks.
