@@ -62,6 +62,7 @@ from kernels.common.conv_direct_fwd_wmma import (
     _tdm_ring_wait,
 )
 from kernels.common.conv_direct_grouped import (
+    DIRECT_MAX_GRID_DIM,
     DirectConvProblem,
     _io_type,
     _trunc_f32,
@@ -78,8 +79,9 @@ from kernels.common.conv_fwd_wmma_gate import (
 SMALL_WMMA_VGPR_BUDGET = 448
 SMALLC_MAX_C = 4
 SMALLK_MAX_K = 8
-# Hardware cap on gridDim.y: the small-C grid Y is ceil(total_k / block_k).
-SMALL_WMMA_MAX_GRID_DIM = 65535
+# Hardware cap on gridDim.y (the direct family's, DIRECT_MAX_GRID_DIM): the small-C
+# grid Y is ceil(total_k / block_k).
+SMALL_WMMA_MAX_GRID_DIM = DIRECT_MAX_GRID_DIM
 
 
 def _common_reason(

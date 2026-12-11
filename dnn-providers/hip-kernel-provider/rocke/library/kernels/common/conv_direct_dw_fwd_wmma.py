@@ -40,6 +40,7 @@ from rocke.core.ir import KernelDef
 from rocke.helpers.spec import ceil_div
 
 from kernels.common.conv_direct_grouped import (
+    DIRECT_MAX_GRID_DIM,
     DW_DGRAD_MFMA_CH,
     DW_DGRAD_MFMA_LDS_BUDGET,
     DW_DGRAD_MFMA_MAX_PREFETCH_ROWS,
@@ -70,8 +71,8 @@ DW_FWD_WMMA_WIDE_FRAG_VGPRS = 112
 # Statically unrolled WMMAs per wave (rows x KH x passes): a whole 56..64-row
 # map in one tile.
 DW_FWD_WMMA_MAX_UNROLL = 1024
-# Hardware cap on gridDim.z.
-DW_FWD_WMMA_MAX_GRID_DIM = 65535
+# Hardware cap on gridDim.z: the direct family's (DIRECT_MAX_GRID_DIM).
+DW_FWD_WMMA_MAX_GRID_DIM = DIRECT_MAX_GRID_DIM
 
 
 @dataclass(frozen=True)

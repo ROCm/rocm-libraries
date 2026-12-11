@@ -36,8 +36,9 @@
 #define FSW_VGPR_BUDGET 448
 #define FSW_SMALLC_MAX_C 4
 #define FSW_SMALLK_MAX_K 8
-/* conv_fwd_small_wmma.SMALL_WMMA_MAX_GRID_DIM: the hardware cap on gridDim.y. */
-#define FSW_MAX_GRID_DIM 65535
+/* conv_fwd_small_wmma.SMALL_WMMA_MAX_GRID_DIM: the hardware cap on gridDim.y, the
+ * direct family's (ROCKE_DCONV_MAX_GRID_DIM). */
+#define FSW_MAX_GRID_DIM ROCKE_DCONV_MAX_GRID_DIM
 
 /* _common_shape_reason(p, square): the problem shapes small C and small K
  * both serve (square=false: small K, rectangular filters too). On failure
