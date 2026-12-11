@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import os
 import shutil
+import subprocess
 import unittest
+from pathlib import Path
 from typing import NoReturn
 
 from ..analysis.isa import missing_hsaco_tools
@@ -23,6 +25,7 @@ from .lanes import BUILD_VARIANT, skip_until_reason
 
 __all__ = [
     "REQUIRE_COMPILER_TOOLS_ENV",
+    "assert_hipcc_accepts",
     "require_hipcc",
     "require_hsaco_tools",
     "require_tools_or_skip",
@@ -65,3 +68,25 @@ def require_hipcc() -> None:
     which every test environment has."""
     if shutil.which("hipcc") is None:
         require_tools_or_skip("hipcc is not on PATH (compile_kernel_via_hipcc runs it)")
+
+
+def assert_hipcc_accepts(source: str, arch: str, tmp_path: Path) -> None:
+    """Fail with hipcc's diagnostics unless it accepts the HIP ``source`` for
+    ``arch``. Only the device front end runs (``-fsyntax-only``), so no GPU is
+    needed; without hipcc the test skips (see :func:`require_hipcc`)."""
+    require_hipcc()
+    path = tmp_path / "kernel.hip"
+    path.write_text(source)
+    result = subprocess.run(
+        [
+            "hipcc",
+            f"--offload-arch={arch}",
+            "--cuda-device-only",
+            "-fsyntax-only",
+            str(path),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr

@@ -310,6 +310,7 @@ _ROCKE_VEC(float, f32x, 8); _ROCKE_VEC(float, f32x, 16);
 _ROCKE_VEC(double, f64x, 1); _ROCKE_VEC(double, f64x, 2); _ROCKE_VEC(double, f64x, 4);
 _ROCKE_VEC(int, i32x, 1); _ROCKE_VEC(int, i32x, 2); _ROCKE_VEC(int, i32x, 3);
 _ROCKE_VEC(int, i32x, 4); _ROCKE_VEC(int, i32x, 8); _ROCKE_VEC(int, i32x, 16);
+_ROCKE_VEC(unsigned int, u32x, 2); _ROCKE_VEC(unsigned int, u32x, 4);
 _ROCKE_VEC(int16_t, i16x, 1); _ROCKE_VEC(int16_t, i16x, 2);
 _ROCKE_VEC(int16_t, i16x, 4); _ROCKE_VEC(int16_t, i16x, 8);
 _ROCKE_VEC(int8_t, i8x, 1); _ROCKE_VEC(int8_t, i8x, 2);
@@ -380,8 +381,8 @@ _HIP_BUFFER_ACCESS = {
     1: ("_b8", "unsigned char"),
     2: ("_b16", "unsigned short"),
     4: ("_b32", "int"),
-    8: ("_b64", "i32x2"),
-    16: ("_b128", "i32x4"),
+    8: ("_b64", "u32x2"),
+    16: ("_b128", "u32x4"),
 }
 
 
@@ -1420,14 +1421,14 @@ class _Lowerer:
     def _op_tile_buffer_load_vN_f16(self, op: Op) -> None:
         # Lowers to ``__builtin_amdgcn_raw_buffer_load_b{32,64,128}``,
         # which on ROCm 7 / clang 20 takes ``__amdgpu_buffer_rsrc_t`` (aka
-        # ``rsrc_t`` in the prologue) and returns the matching i32 /
-        # i32x2 / i32x4 raw payload. We then bitcast to ``f16xN`` via
+        # ``rsrc_t`` in the prologue) and returns the matching u32 /
+        # u32x2 / u32x4 raw payload. We then bitcast to ``f16xN`` via
         # memcpy because that's the canonical ABI-safe punning in HIP C++.
         rsrc, voffset, soffset = op.operands
         dwords = int(op.attrs["dwords"])
         halves = dwords * 2
         b_suffix = {1: "_b32", 2: "_b64", 4: "_b128"}[dwords]
-        raw_t = "int" if dwords == 1 else f"i32x{dwords}"
+        raw_t = "int" if dwords == 1 else f"u32x{dwords}"
         tmp = f"_blraw_{_name(op.result).lstrip('%')}"
         self._emit(
             f"{raw_t} {tmp} = __builtin_amdgcn_raw_buffer_load{b_suffix}("
@@ -1530,7 +1531,7 @@ class _Lowerer:
         else:
             b_suffix = {2: "_b64", 4: "_b128"}[dwords]
             self._emit(
-                f"i32x{dwords} {tmp}; "
+                f"u32x{dwords} {tmp}; "
                 f"__builtin_memcpy(&{tmp}, &{_name(val)}, {dwords * 4}); "
                 f"__builtin_amdgcn_raw_buffer_store{b_suffix}({tmp}, "
                 f"{_name(rsrc)}, {_name(voffset)}, {_name(soffset)}, 0);"
@@ -1564,7 +1565,7 @@ class _Lowerer:
         dwords = int(op.attrs["dwords"])
         halves = dwords * 2
         b_suffix = {1: "_b32", 2: "_b64", 4: "_b128"}[dwords]
-        raw_t = "int" if dwords == 1 else f"i32x{dwords}"
+        raw_t = "int" if dwords == 1 else f"u32x{dwords}"
         tmp = f"_blraw_{_name(op.result).lstrip('%')}"
         self._emit(
             f"{raw_t} {tmp} = __builtin_amdgcn_raw_buffer_load{b_suffix}("
@@ -1599,7 +1600,7 @@ class _Lowerer:
         else:
             b_suffix = {2: "_b64", 4: "_b128"}[dwords]
             self._emit(
-                f"i32x{dwords} {tmp}; "
+                f"u32x{dwords} {tmp}; "
                 f"__builtin_memcpy(&{tmp}, &{_name(val)}, {dwords * 4}); "
                 f"__builtin_amdgcn_raw_buffer_store{b_suffix}({tmp}, "
                 f"{_name(rsrc)}, {_name(voffset)}, {_name(soffset)}, 0);"
@@ -1629,7 +1630,7 @@ class _Lowerer:
         else:
             b_suffix = {2: "_b64", 4: "_b128"}[dwords]
             self._emit(
-                f"i32x{dwords} {tmp}; "
+                f"u32x{dwords} {tmp}; "
                 f"__builtin_memcpy(&{tmp}, &{_name(val)}, {dwords * 4}); "
                 f"__builtin_amdgcn_raw_buffer_store{b_suffix}({tmp}, "
                 f"{_name(rsrc)}, {_name(voffset)}, {_name(soffset)}, 0);"
@@ -2397,9 +2398,9 @@ class _Lowerer:
         """
         ptr, idx, val = op.operands
         self._emit(
-            f"bf16x2 {_name(op.result)} = "
+            f"bf16x2 {_name(op.result)} = __builtin_bit_cast(bf16x2, "
             f"__builtin_amdgcn_global_atomic_fadd_v2bf16("
-            f"{_name(ptr)} + {_name(idx)}, {_name(val)});"
+            f"{_name(ptr)} + {_name(idx)}, {_name(val)}));"
         )
 
     def _op_memref_global_atomic_add_pk_f16(self, op: Op) -> None:
