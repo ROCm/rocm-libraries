@@ -13,20 +13,21 @@ namespace ckr = ck_tile::reflect;
 
 // Use the template helper to get a working instance configuration
 using InstanceTuple =
-    ck::tensor_operation::device::instance::device_grouped_conv2d_fwd_dl_f16_instances<
+    ck::tensor_operation::device::instance::device_grouped_conv2d_fwd_dl_instances<
         ck::tensor_operation::device::instance::GNHWC,           // InLayout
         ck::tensor_operation::device::instance::GKYXC,           // WeiLayout
         ck::tensor_operation::device::instance::Empty_Tuple,     // DsLayout
         ck::tensor_operation::device::instance::GNHWK,           // OutLayout
         ck::Tuple<>,                                             // DsDatatype
         ck::tensor_operation::element_wise::PassThrough,         // CDEElementOp
+        ck::half_t,                                              // DataType
         ck::tensor_operation::device::instance::ConvFwdDefault>; // ConvSpec
 
 // Get the first instance from the tuple
 using DeviceInstance = typename std::tuple_element<0, InstanceTuple>::type;
 
 // Expected complete instance string based on the first instance from
-// device_grouped_conv2d_fwd_dl_f16_instances
+// device_grouped_conv2d_fwd_dl_instances
 std::string expected_str = "DeviceGroupedConvFwdDlMultipleD_NHWC_KYXC_NHWK"
                            "<2"                // NDimSpatial
                            ",fp16"             // ADataType
