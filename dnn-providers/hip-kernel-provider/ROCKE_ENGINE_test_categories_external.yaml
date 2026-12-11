@@ -209,6 +209,11 @@ test_categories:
       # parser ignores a listed name that has no registered test.
       - "rocke_library_conv_tf32_lowering_pytest"
       - "rocke_library_conv_fwd_aot_packaging_pytest"
+      # The CPU contracts of the oracle-free structured-logit check
+      # (rocke/library/tests/oracle_free/README_structured.md): exact rational
+      # arithmetic over every output coordinate. Its launches run in
+      # rocke_oracle_free_pytest.
+      - "rocke_oracle_free_structured_logit_cpu_pytest"
       - "rocke_library_attention_cpu_pytest"
       - "rocke_library_gfx950_dense_builder_pytest"
       # Not registered on Windows (see rocke/library/tests/ctest_lists.cmake); the

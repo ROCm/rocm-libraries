@@ -70,13 +70,27 @@ function(rocke_library_pytest_entry name)
 endfunction()
 
 # Oracle-free launches of the shipped dense kernels: the uniform-probability
-# gate and the key-permutation relation. Only the GPU modules run here; their
-# CPU contracts run in the attention CPU lane.
+# gate, the key-permutation relation and the structured-logit check
+# (tests/oracle_free/README_structured.md). Only the GPU modules run here. The
+# CPU contracts of the first two run in the attention CPU lane; those of the
+# structured-logit check have the entry below.
 rocke_library_pytest_entry(rocke_oracle_free_pytest GPU
   TESTS oracle_free/test_analytical_dense.py oracle_free/test_permutation_dense.py
+        oracle_free/test_structured_analytical_gfx942.py
   ARGUMENTS -v -rs
   LABELS ckc python gpu standard
   TIMEOUT ${ROCKE_TEST_TIMEOUT_GPU})
+
+# CPU contracts of the oracle-free structured-logit check. Their own entry
+# because of their cost: they prove the prediction, which is exact rational
+# arithmetic over every output coordinate of the eight cases, so they would
+# multiply the time of the attention CPU lane. No test depends on another
+# test, so the shard plugin and the workers may split them.
+rocke_library_pytest_entry(rocke_oracle_free_structured_logit_cpu_pytest WORKERS
+  TESTS oracle_free/test_structured_contracts.py
+  ARGUMENTS -v -rs --timeout=60
+  LABELS ckc python attention host standard
+  TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 
 # Library conv CPU tests (no GPU required; dispatch selection + signature guards).
 # The test environment installs the platform wheel. PYTHONPATH puts the staged
