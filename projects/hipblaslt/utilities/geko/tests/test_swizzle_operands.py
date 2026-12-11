@@ -294,6 +294,13 @@ def test_list_yaml_swizzle_a_flows_through_rows(tmp_path: Path) -> None:
     assert gc.name == "F8BS_MXE8B32_TN_STA"
 
 
+def test_list_yaml_swizzle_a_with_32x32_a_scale(tmp_path: Path) -> None:
+    rows, _ = cli._rows_from_gemm_config_yaml(_write_cfg(tmp_path, MX_A_2D=True, SWIZZLE_A=True), "gfx950")
+    assert [(r["scaleA"], r["scaleB"], r["swizzle_a"]) for r in rows] == [(1020, 1001, 1)] * 2
+    (gc,) = gemm_configs_from_gemm_dataframe(pd.DataFrame(rows))
+    assert gc.name == "F8BS_MXAE8B32x32_MXBE8B32_TN_STA"
+
+
 def test_list_yaml_swizzle_b(tmp_path: Path) -> None:
     sizes = [[256, 1152, 1, 5120]]
     rows, _ = cli._rows_from_gemm_config_yaml(_write_cfg(tmp_path, SWIZZLE_B=True, Sizes=sizes), "gfx950")
@@ -614,6 +621,15 @@ def test_create_bench_input_emits_swizzle_from_problem_type(tmp_path: Path, prob
     for path in (bench_file, verify_file):
         (row,) = yaml.safe_load(Path(path).read_text())
         assert {k: row[k] for k in SWIZZLE_FIELDS if k in row} == keys
+
+
+def test_create_bench_input_emits_32x32_a_scale_with_swizzled_a(tmp_path: Path) -> None:
+    lib = _mk_mx_lib(MXBlockA=32, MXBlockFreeA=32, MXBlockB=32, MXBlockFreeB=1, SwizzleTensorA=True)
+    bench_file, verify_file = lib.create_bench_input(tmp_path, verify=True)
+    for path in (bench_file, verify_file):
+        (row,) = yaml.safe_load(Path(path).read_text())
+        assert (row["scaleA"], row["scaleB"]) == (1020, 1001)
+        assert row["swizzle_a"] == 1 and "swizzle_b" not in row
 
 
 # ---------------------------------------------------------------------------
