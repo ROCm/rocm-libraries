@@ -8481,6 +8481,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # - StreamK + MX (not enough sgpr. gfx950 only for now)
     # - BufferLoad=0 (stagger uses SRD increment which only exists in buffer mode)
     # - MX PAP without TDM/DTL (not enough sgpr)
+    # - no runtime stagger (see mayStagger)
     # - workgroup cluster: staggerU offsets each WG's K start so WGs sharing the
     #   same B never request the same address at the same time, which defeats
     #   cross-WG multicast. Disable stagger so K phases stay aligned.
@@ -8490,6 +8491,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
        (isPersistent(kernel) and \
         hasMx and isgfx950) or \
        disableStaggerForMxPap or \
+       not self.mayStagger(kernel) or \
        kernel["UseSubtileImpl"] or \
        clusterEnabled(kernel["ClusterDim"]):
       self.states.staggerUCode = False
@@ -11853,6 +11855,19 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
   ##############################################################################
   # Allocate GR Address Resources
   ##############################################################################
+  def mayStagger(self, kernel) -> bool:
+    """Whether the stagger can be nonzero, so the stagger code is live.
+
+    The kernel reads its stagger only from the runtime internal argument, and the
+    host writes that field only for SupportCustomStaggerU; StaggerU itself never
+    reaches the assembly. SupportCustomStaggerU is not in the kernel name either,
+    so create_library's groupKernelRecords builds a group that mixes it from a
+    member with it on. Custom main-loop schedules (gfx950) slot the stagger-path
+    increments one by one, so they keep the stagger code.
+    """
+    return bool(kernel["InternalSupportParams"]["SupportCustomStaggerU"]
+                or kernel["UseCustomMainLoopSchedule"])
+
   @abc.abstractmethod
   def removeGROffsetsVariableSgprsFromPool(self, kernel):
     return ""

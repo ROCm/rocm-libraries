@@ -20,17 +20,17 @@ sub-module names:
    says nothing about symbol liveness -- an unaccounted-for parity consumer
    emitting a symbolic read past the undefine has to be caught explicitly here.
 
-Scoped to the wave-separated stagger path (``enableTDMA and enableTDMB and
+Scoped to the wave-separated TDM path (``enableTDMA and enableTDMB and
 NumWaves > 1``), since the plain TDM path legitimately reads WaveIdx once and
 then undefines it in the same prologue.
 
 Run for MX-FP8 and MX-FP4 inputs, matching the two GPU tests that regressed. Both
-currently land on the same pool sizes (93/97/101/105 of 106); FP4 is covered because
+currently land on the same pool sizes (83/87/92/97 of 106); FP4 is covered because
 it reaches them through a different allocation path -- different global-read widths,
 LDS layout and scale-block bookkeeping -- that could drift away from FP8.
 
-NOTE on the tight corner: PGL1/StrategyStreamK/PGR1/SIA0 sits at 105 of 106, i.e. one
-spare SGPR. The uniform-summation-order selector (bit 29 of
+NOTE on the tight corner: PGL1/StrategyStreamK/PGR1/SIA0 is the largest pool
+(97 of 106 now that PAP + TDM emits no stagger code; 105 with it). The uniform-summation-order selector (bit 29 of
 ``MagicShiftItersPerTile``, which chooses between the historical global "first-E"
 Stream-K K-split mapping and the per-tile extra-iters mapping) deliberately does
 NOT consume one: it is tested in place with ``s_bitcmp1_b32`` at each of the three
@@ -38,8 +38,7 @@ divergence sites in ``Components/StreamK.py`` rather than held in a persistent
 register. On this VGPR-cache path the ``v_readfirstlane_b32`` target is a transient
 released before ``skTiles``/``skGrid`` are acquired, so it does not raise the peak
 either. The assertions below deliberately pin only ``<= MaxSgpr`` and
-``overflowedResources == 0``, never the exact sizes, but headroom here is one
-register: anything that adds two persistent SGPRs on this path will overflow.
+``overflowedResources == 0``, never the exact sizes.
 
 CPU-only: no GPU required.
 """
@@ -93,8 +92,8 @@ _EXPECTED_VARIANTS = frozenset(
 # permutations are never emitted.
 _EXPECTED_KERNELS = len(_EXPECTED_VARIANTS)
 
-# The tightest variant: 105 of 106 SGPRs once WaveIdx is released before the loop,
-# 107 while it is held. If this one is ever missing from the sweep, the budget
+# The tightest variant: 97 of 106 SGPRs (105 with stagger code, 107 with stagger
+# code and WaveIdx held across the loop). If this one is ever missing from the sweep, the budget
 # assertion is running with spare headroom and proves nothing.
 _TIGHT_VARIANT = "PGL1/StrategyStreamK/PGR1/SIA0"
 
@@ -304,28 +303,13 @@ def test_streamk_tdm_stagger_prologue_keeps_cheap_parity_read(emitted):
         )
 
 
-def test_streamk_tdm_wrapua_hoisted_before_kloop(emitted):
-    """A/B WrapU is selected once before the unroll loop, while WaveIdx is live.
-
-    MX scale WrapUMXSA/WrapUMXSB stay in-loop (hoistedWrapUSel=False): those
-    offsets use scale strides, so an A/B-selected WrapU would wrap the scale
-    descriptor to the wrong address. Peak SGPR must stay at the 106 cap.
-    """
+def test_streamk_tdm_emits_no_dead_stagger_code(emitted):
+    """PAP + TDM turns SupportCustomStaggerU off, so the host never writes the
+    runtime stagger and it is always 0: no StaggerUIter or WrapU state."""
     for r in emitted:
         src, variant = r["src"], r["variant"]
-        begin = _LOOP_BEGIN_RE.search(src)
-        assert begin is not None, f"{variant}: missing label_LoopBeginL"
-        prologue = src[: begin.start()]
-        assert "hoist: WrapUA = parity ? WrapUB" in prologue, (
-            f"{variant}: WrapUA wave-parity select was not hoisted before the K-loop"
-        )
-        if variant == _TIGHT_VARIANT:
-            assert r["poolSize"] <= 106, (
-                f"{variant}: poolSize={r['poolSize']} exceeds MaxSgpr 106"
-            )
-            assert r["overflowed"] == 0, (
-                f"{variant}: overflowedResources={r['overflowed']}"
-            )
+        for name in ("sgprStaggerUIter", "sgprWrapUA", "sgprWrapUB", "sgprWrapUMXSA"):
+            assert name not in src, f"{variant}: dead stagger state {name}"
 
 
 def _unroll_loop_body(src):
@@ -336,10 +320,8 @@ def _unroll_loop_body(src):
 
 
 def test_streamk_tdm_kloop_has_no_serial_readfirstlane(emitted):
-    """WrapUA hoist + ArgType bit-8 pack: zero Serial v_readfirstlane in the K-loop.
-
-    A/B wrap is preselected into WrapUA; MX (and remaining parity sites) use
-    s_bitcmp1 ArgType, 8. Peak must stay <= 106 on the tight variant.
+    """Zero Serial v_readfirstlane in the K-loop. Peak must stay <= 106 on the
+    tight variant.
     """
     for r in emitted:
         src, variant = r["src"], r["variant"]
@@ -352,12 +334,6 @@ def test_streamk_tdm_kloop_has_no_serial_readfirstlane(emitted):
         assert not serial_rfl and not get_tid, (
             f"{variant}: in-loop Serial v_readfirstlane "
             f"(serial={serial_rfl}, get tId={get_tid})"
-        )
-        assert "hoist: WrapUA = parity ? WrapUB" in src, (
-            f"{variant}: missing WrapUA hoist comment"
-        )
-        assert re.search(r"s_bitcmp1_b32 s\[sgprArgType\],\s*(?:8|0x8)\b", body), (
-            f"{variant}: MX/loop parity did not use s_bitcmp1 ArgType bit 8"
         )
         if variant == _TIGHT_VARIANT:
             assert r["poolSize"] <= 106, (

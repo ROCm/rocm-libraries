@@ -828,7 +828,11 @@ def test_generated_kernels_read_stagger_from_the_packed_argument(rel, tmp_path):
     packed field, leaving it 0.  It does not mean the kernel took its stagger
     from somewhere the clamp cannot reach.  If the generator ever learns to bake
     a literal StaggerU into a wrap site, this fails and the clause has to widen
-    again."""
+    again.
+
+    Without SupportCustomStaggerU the generator emits no stagger code at all,
+    whatever StaggerU says, except under a custom main-loop schedule, which keeps
+    it and must still unpack the packed argument."""
     logic = os.path.join(_FIXTURE_DIR, rel)
     if not os.path.isdir(_CODEGEN_DIR):
         pytest.skip("the code generation harness is not present")
@@ -857,9 +861,11 @@ def test_generated_kernels_read_stagger_from_the_packed_argument(rel, tmp_path):
         assert err == 0 and source, f"{name}: code generation returned {err}"
 
         code = _analyzeSource(name, source, workDir)
-        assert code.staggers, (
-            f"{name} declares StaggerU: {solution.get('StaggerU')} but the generated code has no "
-            f"wrap site, so this solution no longer exercises the check"
+        customSchedule = bool(solution.get("UseCustomMainLoopSchedule"))
+        assert code.staggers == customSchedule, (
+            f"{name} declares StaggerU: {solution.get('StaggerU')} without SupportCustomStaggerU "
+            f"and UseCustomMainLoopSchedule: {solution.get('UseCustomMainLoopSchedule')}, but the "
+            f"generated code {'has' if code.staggers else 'has no'} wrap site"
         )
         unreachable = clampCannotReach(
             code,

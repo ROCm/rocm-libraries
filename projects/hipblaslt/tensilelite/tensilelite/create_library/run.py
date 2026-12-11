@@ -307,15 +307,32 @@ def groupKernelRecords(kernels, splitGSU: bool):
                 "aliases": [kernel],
                 "symbol": symbol,
                 "base": base,
+                "customStaggerU": _supportsCustomStaggerU(kernel),
+                "mixedCustomStaggerU": False,
             }
             continue
         group = groups[key]
         if group["symbol"] != symbol or group["base"] != base:
             raise RuntimeError(f"Compile key {key!r} maps to inconsistent kernel names")
         merges.add(group["representative"], kernel, symbol)
+        # SupportCustomStaggerU decides whether the stagger code is emitted, but the
+        # name does not record it. A group that mixes it is built from a member with
+        # it on: the others never have their runtime stagger written, so it stays 0.
+        if _supportsCustomStaggerU(kernel) != group["customStaggerU"]:
+            group["mixedCustomStaggerU"] = True
+            if not group["customStaggerU"]:
+                kernel["BaseName"] = base
+                group["representative"] = kernel
+                group["customStaggerU"] = True
         if all(alias is not kernel for alias in group["aliases"]):
             group["aliases"].append(kernel)
     merges.warn("Their solutions run that kernel.")
+    for group in groups.values():
+        if group["mixedCustomStaggerU"]:
+            printWarning(
+                f"Kernel {group['symbol']} is shared by solutions with and without "
+                f"SupportCustomStaggerU, which the name does not record; it is built "
+                f"with the stagger code, from the first solution with it on.")
     return [
         KernelCompileGroup(
             key,
@@ -325,6 +342,12 @@ def groupKernelRecords(kernels, splitGSU: bool):
         )
         for key, group in groups.items()
     ]
+
+
+def _supportsCustomStaggerU(kernel) -> bool:
+    # Not .get(): tests pass MagicMock kernels, whose .get() ignores the default.
+    isp = kernel["InternalSupportParams"] if "InternalSupportParams" in kernel else {}
+    return bool(isp.get("SupportCustomStaggerU", False))
 
 
 def _normalizeKernelGroups(kernelsOrGroups, splitGSU: bool):
@@ -1285,7 +1308,9 @@ def generateKernelObjectsFromSolutions(solutions):
     for solution in solutions:
         solutionKernels = solution.getKernels()
         for kernel in solutionKernels:
-            kName = _dedupeKey(kernel, False)
+            # SupportCustomStaggerU changes the code but not the key, so both
+            # settings reach groupKernelRecords, which builds the stagger code.
+            kName = (_dedupeKey(kernel, False), _supportsCustomStaggerU(kernel))
             if kName not in kernelNames:
                 kernels.append(kernel)
                 kernelNames.add(kName)
