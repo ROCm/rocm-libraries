@@ -54,8 +54,11 @@ endfunction()
 set(CPPFILES "handle_api.cpp" "handle_host.cpp")
 # Addition of Tensor Outer API CPP files
 file(GLOB TENSOR_CPPFILES "tensor/*.cpp" )
+# Addition of Features Outer API CPP files
+file(GLOB FEATURES_CPPFILES "features/*.cpp" )
 list(APPEND Rpp_Source ${CPPFILES})
 list(APPEND Rpp_Source ${TENSOR_CPPFILES})
+list(APPEND Rpp_Source ${FEATURES_CPPFILES})
 
 if("${TIME_INFO}" STREQUAL "1")
     add_definitions(-DTIME_INFO)
@@ -71,7 +74,9 @@ if( "${BACKEND}" STREQUAL "HIP")
     set(MOD_HIP_CPP "handle_hip.cpp" "rocfft_dlopen/rocfft_runtime.cpp")
     file(GLOB MOD_HIP_CPP_TENSOR_KERNELS "tensor/hip/kernel/*.cpp" )
     file(GLOB MOD_HOST_CPP_TENSOR_KERNELS "tensor/cpu/kernel/*.cpp" )
-    list(APPEND Rpp_Source ${CPPFILES} ${MOD_HIP_CPP} ${MOD_HIP_ERRORS_CPP} ${MOD_HIP_CPP_TENSOR_KERNELS} ${MOD_HOST_CPP_TENSOR_KERNELS})
+    file(GLOB MOD_HIP_CPP_FEATURES_KERNELS "features/hip/*.cpp" )
+    file(GLOB MOD_HOST_CPP_FEATURES_KERNELS "features/cpu/*.cpp" )
+    list(APPEND Rpp_Source ${CPPFILES} ${MOD_HIP_CPP} ${MOD_HIP_ERRORS_CPP} ${MOD_HIP_CPP_TENSOR_KERNELS} ${MOD_HOST_CPP_TENSOR_KERNELS} ${MOD_HIP_CPP_FEATURES_KERNELS} ${MOD_HOST_CPP_FEATURES_KERNELS})
     message("-- ${Green}HIP kernels added${ColourReset}")
 
     add_fma_property()
@@ -82,7 +87,8 @@ if( "${BACKEND}" STREQUAL "HIP")
 elseif( "${BACKEND}" STREQUAL "CPU")
     # Add CPU specific includes
     file(GLOB MOD_HOST_CPP_TENSOR_KERNELS "tensor/cpu/kernel/*.cpp" )
-    list(APPEND Rpp_Source ${CPPFILES} ${MOD_HOST_CPP_TENSOR_KERNELS})
+    file(GLOB MOD_HOST_CPP_FEATURES_KERNELS "features/cpu/*.cpp" )
+    list(APPEND Rpp_Source ${CPPFILES} ${MOD_HOST_CPP_TENSOR_KERNELS} ${MOD_HOST_CPP_FEATURES_KERNELS})
     message("-- ${Green}HOST kernels added${ColourReset}")
     set(INCLUDE_LIST ${RPP_SOURCE_DIR}/src/include/common/)
     add_fma_property()
@@ -106,6 +112,7 @@ target_include_directories( ${PROJECT_NAME}
         ${RPP_SOURCE_DIR}/src/include/common
         ${RPP_SOURCE_DIR}/src/include/common/cpu
         ${RPP_SOURCE_DIR}/src/include/tensor
+        ${RPP_SOURCE_DIR}/src/include/features
         ${INCLUDE_LIST}
 )
 

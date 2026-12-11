@@ -530,6 +530,43 @@ typedef enum {
           // 2595 * log10(1 + (f/700))
 } RpptMelScaleFormula;
 
+/*! \brief RPPT FAST corner detector type
+ * \ingroup group_rppdefs
+ */
+typedef enum {
+    RPPT_FAST_TYPE_5_8 = 0,  // 8-pixel circle, 5 contiguous pixels required
+    RPPT_FAST_TYPE_7_12,     // 12-pixel circle, 7 contiguous pixels required
+    RPPT_FAST_TYPE_9_16      // 16-pixel circle, 9 contiguous pixels required (default)
+} RpptFastType;
+
+/*! \brief RPPT ORB score type for keypoint ranking
+ * \ingroup group_rppdefs
+ */
+typedef enum {
+    RPPT_ORB_HARRIS_SCORE = 0,  // Use Harris corner response for ranking (default)
+    RPPT_ORB_FAST_SCORE         // Use FAST corner response for ranking (faster)
+} RpptOrbScoreType;
+
+/*! \brief RPPT Keypoint structure for feature detection
+ * \ingroup group_rppdefs
+ */
+typedef struct {
+    Rpp32f x;         // X coordinate in pixels
+    Rpp32f y;         // Y coordinate in pixels
+    Rpp32f scale;     // Scale level (octave + sub-octave)
+    Rpp32f angle;     // Orientation in degrees [0, 360)
+    Rpp32f response;  // Corner response strength
+} RpptKeypoint;
+
+/*! \brief RPPT Descriptor description for feature descriptors
+ * \ingroup group_rppdefs
+ */
+typedef struct {
+    Rpp32u numDescriptors;  // Number of descriptors in batch
+    Rpp32u descriptorSize;  // Size per descriptor in bytes (32 for ORB)
+    Rpp32u batchSize;       // Number of images in batch
+} RpptDescriptorDesc;
+
 /*! \brief RPPT Image 2D cartesian point type struct
  * \ingroup group_rppdefs
  */
