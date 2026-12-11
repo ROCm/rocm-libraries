@@ -26,20 +26,22 @@ void add_device_grouped_conv3d_bwd_data_xdl_ngkdhw_gkczyx_ngcdhw_bf16_instances(
 {
     add_device_operation_instances(
         instances,
-        device_grouped_conv_bwd_data_xdl_bf16_instances<3,
+        device_grouped_conv_bwd_data_xdl_instances<3,
+                                                   NGKDHW,
+                                                   GKCZYX,
+                                                   Empty_Tuple,
+                                                   NGCDHW,
+                                                   BF16,
+                                                   ConvBwdDataDefault>{});
+    add_device_operation_instances(
+        instances,
+        device_grouped_conv_bwd_data_xdl_nchw_instances<3,
                                                         NGKDHW,
                                                         GKCZYX,
                                                         Empty_Tuple,
                                                         NGCDHW,
-                                                        ConvBwdDataDefault>{});
-    add_device_operation_instances(
-        instances,
-        device_grouped_conv_bwd_data_xdl_bf16_nchw_instances<3,
-                                                             NGKDHW,
-                                                             GKCZYX,
-                                                             Empty_Tuple,
-                                                             NGCDHW,
-                                                             ConvBwdDataFilter1x1Stride1Pad0>{});
+                                                        BF16,
+                                                        ConvBwdDataFilter1x1Stride1Pad0>{});
 }
 
 } // namespace instance
