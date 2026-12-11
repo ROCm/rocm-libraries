@@ -24,19 +24,21 @@ void add_device_grouped_conv3d_bwd_weight_dl_gndhwc_gkzyxc_gndhwk_f16_instances(
     // 1. Default
     add_device_operation_instances(
         instances,
-        device_grouped_conv_bwd_weight_dl_f16_instances<3,
-                                                        GNDHWC,
-                                                        GKZYXC,
-                                                        GNDHWK,
-                                                        ConvBwdWeightDefault>{});
+        device_grouped_conv_bwd_weight_dl_instances<3,
+                                                    GNDHWC,
+                                                    GKZYXC,
+                                                    GNDHWK,
+                                                    F16,
+                                                    ConvBwdWeightDefault>{});
     // 2. Filter1x1Stride1Pad0
     add_device_operation_instances(
         instances,
-        device_grouped_conv_bwd_weight_dl_f16_instances<3,
-                                                        GNDHWC,
-                                                        GKZYXC,
-                                                        GNDHWK,
-                                                        ConvBwdWeightFilter1x1Stride1Pad0>{});
+        device_grouped_conv_bwd_weight_dl_instances<3,
+                                                    GNDHWC,
+                                                    GKZYXC,
+                                                    GNDHWK,
+                                                    F16,
+                                                    ConvBwdWeightFilter1x1Stride1Pad0>{});
 }
 
 } // namespace instance
