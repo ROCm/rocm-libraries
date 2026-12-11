@@ -25,10 +25,12 @@
 #include "testing_gemv_batched.hpp"
 #include "testing_gemv_strided_batched.hpp"
 
-#define INSTANTIATE(T_)                 \
-    INSTANTIATE_TESTS(gemv, T_)         \
-    INSTANTIATE_TESTS(gemv_batched, T_) \
-    INSTANTIATE_TESTS(gemv_strided_batched, T_)
+#define INSTANTIATE(T_)                                                       \
+    INSTANTIATE_TESTS(gemv, T_)                                               \
+    INSTANTIATE_TESTS(gemv_batched, T_)                                       \
+    INSTANTIATE_TESTS(gemv_strided_batched, T_)                               \
+    template void testing_gemv_internal_interfaces<T_>(const Arguments& arg); \
+    template void testing_gemv_batched_internal_interfaces<T_>(const Arguments& arg);
 
 INSTANTIATE(float)
 INSTANTIATE(double)
