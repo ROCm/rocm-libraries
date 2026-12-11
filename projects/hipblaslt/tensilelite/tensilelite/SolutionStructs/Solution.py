@@ -349,6 +349,20 @@ def _validateMX2DFreeTile(state, printRejectionReason):
   return True
 
 
+# K extent of one HostPreSwizzle MX scale swizzle tile.
+MX_SCALE_SWIZZLE_K = 256
+
+
+def mxDepthUFinerThanScaleSwizzleTile(depthU) -> bool:
+  """The data unroll divides the scale swizzle tile at least twice.
+
+  This is the DepthU condition of the dual-period MXFP8 path (ScaleReuse >= 2,
+  i.e. DepthU 128): only then does one scale epoch span the whole swizzle tile
+  instead of DepthU.  The one-load scale check and depthUIteration both ask it.
+  """
+  return depthU > 0 and MX_SCALE_SWIZZLE_K % depthU == 0 and MX_SCALE_SWIZZLE_K // depthU >= 2
+
+
 def mxScaleOverOneLoad(state, scalePeriodK):
   """Name of the first MX scale tensor ("MXSA" / "MXSB") that one subtile scale load cannot bring in, or None.
 
@@ -356,7 +370,10 @@ def mxScaleOverOneLoad(state, scalePeriodK):
   and scale epoch (SubtileScaleEmit.emitScaleGRLoad), and the LDS scale region
   is sized to exactly that (SubtileLdsLayout._mxScaleRegionSize).  One epoch of
   scalePeriodK K needs scalePeriodK / MXBlock bytes per row, for the macro tile
-  rounded up to whole 32-row swizzle groups.
+  rounded up to whole 32-row swizzle groups: the scales are swizzled in groups
+  of 32 rows and the load brings in whole groups, so a tile that ends inside a
+  group still needs that group.  For a macro tile that is a multiple of 32
+  (every even MIWaveTile) this is the macro tile itself.
   """
   bytesLoaded = state["NumThreads"] * 16
   for tc, macroTile in (("A", state["MacroTile0"]), ("B", state["MacroTile1"])):
@@ -1866,9 +1883,8 @@ class Solution(collections.abc.Mapping):
       # kernel; sizing it at 256 K let through kernels whose scale read reaches
       # past what the one load brought in (wrong results, no error).
       depthUForLoad = state["DepthU"]
-      dualPeriodForLoad = (dualPeriodMXFP8 and depthUForLoad > 0
-                           and 256 % depthUForLoad == 0 and 256 // depthUForLoad >= 2)
-      overTc = mxScaleOverOneLoad(state, 256 if dualPeriodForLoad else depthUForLoad)
+      dualPeriodForLoad = dualPeriodMXFP8 and mxDepthUFinerThanScaleSwizzleTile(depthUForLoad)
+      overTc = mxScaleOverOneLoad(state, MX_SCALE_SWIZZLE_K if dualPeriodForLoad else depthUForLoad)
       if overTc:
         reject(state, printRejectionReason, "Unable to load %s scales using one load per wave" % overTc)
 
@@ -5151,12 +5167,10 @@ class Solution(collections.abc.Mapping):
       # DepthU=256 (reuse 1) stays on the legacy multi-DU path, which rejects
       # PGR2 exactly as before.  Keep the state flag in sync so downstream
       # codegen reads the authoritative value.
-      SCALE_SWIZZLE_K = 256
+      SCALE_SWIZZLE_K = MX_SCALE_SWIZZLE_K
       dualPeriodMXFP8 = (state.get("_DualPeriodMXFP8", False)
                          and state["MXScaleFormat"] == "HostPreSwizzle"
-                         and depthU > 0
-                         and SCALE_SWIZZLE_K % depthU == 0
-                         and SCALE_SWIZZLE_K // depthU >= 2)
+                         and mxDepthUFinerThanScaleSwizzleTile(depthU))
 
       # PrefetchLocalRead is not a gate. The dual-period schedule pins its own
       # plr=0 base and applies for both PLR0 and PLR1, matching the baseline.
