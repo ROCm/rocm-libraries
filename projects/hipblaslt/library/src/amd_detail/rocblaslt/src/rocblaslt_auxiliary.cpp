@@ -1099,7 +1099,7 @@ rocblaslt_status rocblaslt_emulation_desc_get_attribute(hipblasLtEmulationDesc_t
     const size_t required = (attr == HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_BIT_COUNT_POINTER)
                                 ? sizeof(int32_t*)
                                 : sizeof(int32_t);
-    if(sizeWritten)
+    if(sizeInBytes != 0 && sizeWritten)
         *sizeWritten = required;
     if(sizeInBytes != 0 && sizeInBytes < required)
         return rocblaslt_status_invalid_value;
@@ -1138,6 +1138,9 @@ rocblaslt_status rocblaslt_emulation_desc_get_attribute(hipblasLtEmulationDesc_t
     default:
         return rocblaslt_status_invalid_value;
     }
+    // A size query reports a size only for a valid attribute.
+    if(sizeInBytes == 0)
+        *sizeWritten = required;
     return rocblaslt_status_success;
 }
 

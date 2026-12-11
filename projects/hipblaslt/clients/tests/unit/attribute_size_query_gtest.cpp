@@ -148,16 +148,37 @@ namespace
                 continue;
 
             sizeWritten = 0;
-            EXPECT_EQ(get(c.attr, nullptr, 0, &sizeWritten), HIPBLAS_STATUS_SUCCESS);
-            EXPECT_EQ(sizeWritten, c.size);
+            ASSERT_EQ(get(c.attr, nullptr, 0, &sizeWritten), HIPBLAS_STATUS_SUCCESS);
+            ASSERT_EQ(sizeWritten, c.size);
 
             EXPECT_EQ(get(c.attr, nullptr, 0, nullptr), HIPBLAS_STATUS_INVALID_VALUE);
 
             // A buffer of the reported size reads the value.
+            const size_t queriedSize = sizeWritten;
             sizeWritten = 0;
-            EXPECT_EQ(get(c.attr, buf.data(), c.size, &sizeWritten), HIPBLAS_STATUS_SUCCESS);
+            EXPECT_EQ(get(c.attr, buf.data(), queriedSize, &sizeWritten), HIPBLAS_STATUS_SUCCESS);
             EXPECT_EQ(sizeWritten, c.size);
         }
+    }
+
+    template <typename T>
+    void expectEmulationRoundTrip(hipblasLtEmulationDesc_t           desc,
+                                  hipblasLtEmulationDescAttributes_t attr,
+                                  T                                  expected)
+    {
+        ASSERT_EQ(hipblasLtEmulationDescSetAttribute(desc, attr, &expected, sizeof(T)),
+                  HIPBLAS_STATUS_SUCCESS);
+        size_t queriedSize = 0;
+        ASSERT_EQ(hipblasLtEmulationDescGetAttribute(desc, attr, nullptr, 0, &queriedSize),
+                  HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(queriedSize, sizeof(T));
+
+        T      value{};
+        size_t sizeWritten = 0;
+        EXPECT_EQ(hipblasLtEmulationDescGetAttribute(desc, attr, &value, queriedSize, &sizeWritten),
+                  HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(sizeWritten, queriedSize);
+        EXPECT_EQ(value, expected);
     }
 
     TEST(HostUnitAttributeSizeQuery, smoke_PreferenceReportsEverySize)
@@ -203,37 +224,56 @@ namespace
             kEmulationSizes, [&](auto attr, void* buf, size_t size, size_t* written) {
                 return hipblasLtEmulationDescGetAttribute(desc, attr, buf, size, written);
             });
+        expectEmulationRoundTrip(desc, HIPBLASLT_EMULATION_DESC_STRATEGY, int32_t{1});
+        // The descriptor stores this pointer as-is and does not dereference it.
+        int32_t mantissaBits = 8;
+        expectEmulationRoundTrip(
+            desc, HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_BIT_COUNT_POINTER, &mantissaBits);
         EXPECT_EQ(hipblasLtEmulationDescDestroy(desc), HIPBLAS_STATUS_SUCCESS);
     }
 
     // The values one past each enum's last attribute stay inside the enum's range of values.
     TEST(HostUnitAttributeSizeQuery, smoke_UnknownAttributeFails)
     {
-        size_t sizeWritten = 0;
+        constexpr size_t sentinel    = 123;
+        size_t           sizeWritten = sentinel;
 
         hipblasLtMatmulPreference_t pref = nullptr;
         ASSERT_EQ(hipblasLtMatmulPreferenceCreate(&pref), HIPBLAS_STATUS_SUCCESS);
         EXPECT_EQ(hipblasLtMatmulPreferenceGetAttribute(
                       pref, HIPBLASLT_MATMUL_PREF_MAX, nullptr, 0, &sizeWritten),
                   HIPBLAS_STATUS_INVALID_VALUE);
+        EXPECT_EQ(sizeWritten, sentinel);
         EXPECT_EQ(hipblasLtMatmulPreferenceDestroy(pref), HIPBLAS_STATUS_SUCCESS);
 
         hipblasLtMatrixLayout_t layout = nullptr;
         ASSERT_EQ(hipblasLtMatrixLayoutCreate(&layout, HIP_R_16F, 8, 8, 8), HIPBLAS_STATUS_SUCCESS);
         const auto unknownLayoutAttr = static_cast<hipblasLtMatrixLayoutAttribute_t>(
             HIPBLASLT_GROUPED_MATRIX_LAYOUT_LD_ARRAY_INTEGER_WIDTH + 1);
+        sizeWritten = sentinel;
         EXPECT_EQ(
             hipblasLtMatrixLayoutGetAttribute(layout, unknownLayoutAttr, nullptr, 0, &sizeWritten),
             HIPBLAS_STATUS_INVALID_VALUE);
+        EXPECT_EQ(sizeWritten, sentinel);
         EXPECT_EQ(hipblasLtMatrixLayoutDestroy(layout), HIPBLAS_STATUS_SUCCESS);
 
         hipblasLtEmulationDesc_t desc = nullptr;
         ASSERT_EQ(hipblasLtEmulationDescCreate(&desc), HIPBLAS_STATUS_SUCCESS);
         const auto unknownEmulationAttr = static_cast<hipblasLtEmulationDescAttributes_t>(
             HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_BIT_COUNT_POINTER + 1);
+        sizeWritten = sentinel;
         EXPECT_EQ(hipblasLtEmulationDescGetAttribute(
                       desc, unknownEmulationAttr, nullptr, 0, &sizeWritten),
                   HIPBLAS_STATUS_INVALID_VALUE);
+        EXPECT_EQ(sizeWritten, sentinel);
+
+        // Nonzero reads retain the existing size write even for an unknown attribute.
+        int32_t value = -1;
+        EXPECT_EQ(hipblasLtEmulationDescGetAttribute(
+                      desc, unknownEmulationAttr, &value, sizeof(value), &sizeWritten),
+                  HIPBLAS_STATUS_INVALID_VALUE);
+        EXPECT_EQ(sizeWritten, sizeof(value));
+        EXPECT_EQ(value, -1);
         EXPECT_EQ(hipblasLtEmulationDescDestroy(desc), HIPBLAS_STATUS_SUCCESS);
     }
 } // namespace
