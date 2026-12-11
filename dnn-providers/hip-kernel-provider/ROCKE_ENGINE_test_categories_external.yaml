@@ -140,6 +140,7 @@ test_categories:
       - "rocke_yield_rules"
       - "rocke_buffer_load_hip"
       - "rocke_attention_dense_gfx950_spec"
+      - "rocke_attention_dense_gfx942_spec"
       - "rocke_sha256"
       - "rocke_tiled_attention_2d_reentrancy"
       - "rocke_tiled_attention_2d_gfx950_fp8_k_read"
@@ -197,6 +198,7 @@ test_categories:
     description: "rocKE native host checks that start at the standard tier, not quick"
     test_patterns:
       - "rocke_gfx950_attention_dense_builder_host"
+      - "rocke_gfx942_attention_dense_builder_host"
     labels:
       - "standard"
       - "comprehensive"
@@ -221,6 +223,7 @@ test_categories:
       - "rocke_library_conv_fwd_aot_packaging_pytest"
       - "rocke_library_attention_cpu_pytest"
       - "rocke_library_gfx950_dense_builder_pytest"
+      - "rocke_library_gfx942_dense_builder_pytest"
       # Not registered on Windows (see rocke/library/tests/ctest_lists.cmake); the
       # parser ignores a listed name that has no registered test.
       - "rocke_library_attention_bwd_cpu_pytest"

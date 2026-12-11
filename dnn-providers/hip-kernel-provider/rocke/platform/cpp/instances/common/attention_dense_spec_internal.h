@@ -4,6 +4,7 @@
 #define ROCKE_ATTENTION_DENSE_SPEC_INTERNAL_H
 
 #include "rocke/instance_attention_dense_spec.h"
+#include <string>
 
 /* Per-spec storage hooks. The public base C API uses two-byte K/V and no
  * storage name token; a concrete spec supplies its own answers here. */
@@ -33,6 +34,7 @@ rocke_status_t kernel_name(const rocke_attention_dense_spec_t* s,
 rocke_status_t
     grid(const rocke_attention_dense_spec_t* base, bool lookahead, int kv_segments, int out[3]);
 rocke_status_t block(const rocke_attention_dense_spec_t* base, int out[3]);
+std::string partial_tile_reason(const rocke_attention_dense_spec_t* base);
 } // namespace rocke_dense_detail
 
 #endif /* ROCKE_ATTENTION_DENSE_SPEC_INTERNAL_H */

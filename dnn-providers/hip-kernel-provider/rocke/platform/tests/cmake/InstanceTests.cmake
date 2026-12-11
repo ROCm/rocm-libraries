@@ -378,6 +378,8 @@ rocke_add_embedded_vectors_test(rocke_attention_dense_spec
   instances/test_attention_dense_spec.cpp golden/attention_dense_spec_vectors.json)
 rocke_add_embedded_vectors_test(rocke_attention_dense_gfx950_spec
   instances/test_attention_dense_gfx950_spec.cpp golden/attention_dense_gfx950_spec_vectors.json)
+rocke_add_embedded_vectors_test(rocke_attention_dense_gfx942_spec
+  instances/test_attention_dense_gfx942_spec.cpp golden/attention_dense_gfx942_spec_vectors.json)
 
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/instances/test_sha256.cpp")
   add_executable(rocke_sha256 instances/test_sha256.cpp)

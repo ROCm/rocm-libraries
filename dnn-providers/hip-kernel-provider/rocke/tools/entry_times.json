@@ -167,6 +167,11 @@
       ],
       "one gfx942 pybind11 run of the four standard shards at b10fe865e92 in the CI container": [
         "rocke_library_engine_parity_pytest"
+      ],
+      "Linux x64 installed host tests (WSL2, GCC 15.2, Python 3.14), unsharded, 2026-12-09 (AICK-2710)": [
+        "rocke_attention_dense_gfx942_spec",
+        "rocke_gfx942_attention_dense_builder_host",
+        "rocke_library_gfx942_dense_builder_pytest"
       ]
     },
     "seconds": {
@@ -177,6 +182,7 @@
       "rocke_attention_bwd_dma_slab_int64": 0.0,
       "rocke_attention_bwd_ring_slot_schedule": 0.0,
       "rocke_attention_bwd_spec_reinit": 0.01,
+      "rocke_attention_dense_gfx942_spec": 0.02,
       "rocke_attention_dense_gfx950_spec": 0.01,
       "rocke_attention_dense_spec": 0.01,
       "rocke_attention_tiled_2d_gfx942_spec_guards": 0.02,
@@ -218,6 +224,7 @@
       "rocke_gfx1250_wmma_ops": 0.01,
       "rocke_gfx12_wmma_ops": 0.1,
       "rocke_gfx942_attention_4warp_gqa_lower_to_llvm": 0.02,
+      "rocke_gfx942_attention_dense_builder_host": 0.03,
       "rocke_gfx942_attention_tiled_2d_hbm_knobs": 0.04,
       "rocke_gfx950_attention_dense_builder_host": 0.0,
       "rocke_gfx950_f8f6f4_mfma_ops": 0.64,
@@ -251,6 +258,7 @@
       "rocke_library_dsa_pytest": 3.0,
       "rocke_library_engine_parity_pytest": 109.99,
       "rocke_library_gdn_pytest": 60.13,
+      "rocke_library_gfx942_dense_builder_pytest": 14.02,
       "rocke_library_gfx950_dense_builder_pytest": 9.17,
       "rocke_library_gpu_pytest": 490.73,
       "rocke_library_host_pytest": 5.8,
@@ -900,6 +908,7 @@
       "rocke_library_dsa_pytest": 49,
       "rocke_library_engine_parity_pytest": 441,
       "rocke_library_gdn_pytest": 1324,
+      "rocke_library_gfx942_dense_builder_pytest": 100,
       "rocke_library_gfx950_dense_builder_pytest": 100,
       "rocke_library_gpu_pytest": 3854,
       "rocke_library_host_pytest": 62,
