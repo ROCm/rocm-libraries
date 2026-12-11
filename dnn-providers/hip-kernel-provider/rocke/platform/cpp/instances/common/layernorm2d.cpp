@@ -227,7 +227,13 @@ bool rocke_layernorm2d_is_valid_spec(const rocke_layernorm2d_spec_t* spec,
 
     if(spec->fast_reduce && spec->block_size % spec->wave_size != 0)
     {
-        ln_set_reason(reason, reason_cap, "fast_reduce requires block_size divisible by wave_size");
+        char msg[128];
+        snprintf(msg,
+                 sizeof msg,
+                 "fast_reduce requires block_size %d divisible by wave_size %d",
+                 spec->block_size,
+                 spec->wave_size);
+        ln_set_reason(reason, reason_cap, msg);
         return false;
     }
 
@@ -597,29 +603,38 @@ static rocke_kernel_def_t* rocke_build_layernorm2d_dynamic(rocke_ir_builder_t* b
         rocke_value_t* total_sumsq = NULL;
         if(spec->fast_reduce)
         {
-            rocke_block_lds_reduce_pair_with_wave_prologue(b, sum_p, sumsq_p, lds_mean, lds_m2,
-                                                           tid, BS, ROCKE_REDUCE_SUM,
-                                                           ROCKE_REDUCE_SUM, spec->wave_size,
-                                                           &total_sum, &total_sumsq);
+            rocke_block_lds_reduce_pair_with_wave_prologue(b,
+                                                           sum_p,
+                                                           sumsq_p,
+                                                           lds_mean,
+                                                           lds_m2,
+                                                           tid,
+                                                           BS,
+                                                           ROCKE_REDUCE_SUM,
+                                                           ROCKE_REDUCE_SUM,
+                                                           spec->wave_size,
+                                                           &total_sum,
+                                                           &total_sumsq);
         }
         else
         {
-            rocke_block_lds_reduce_pair(b, sum_p, sumsq_p, lds_mean, lds_m2, tid, BS,
-                                         ROCKE_REDUCE_SUM, ROCKE_REDUCE_SUM,
-                                         &total_sum, &total_sumsq);
+            rocke_block_lds_reduce_pair(b,
+                                        sum_p,
+                                        sumsq_p,
+                                        lds_mean,
+                                        lds_m2,
+                                        tid,
+                                        BS,
+                                        ROCKE_REDUCE_SUM,
+                                        ROCKE_REDUCE_SUM,
+                                        &total_sum,
+                                        &total_sumsq);
         }
         rocke_value_t* one_f32 = rocke_b_const_f32(b, 1.0);
         rocke_value_t* cols_f32 = rocke_b_sitofp_f32(b, cols);
         rocke_value_t* inv_cols = rocke_b_fdiv(b, one_f32, cols_f32);
-        mean = rocke_b_fmul(b, total_sum, inv_cols);
-        rocke_value_t* sq_mean = rocke_b_fmul(b, total_sumsq, inv_cols);
-        /* E[X^2] - E[X]^2 can go slightly negative under f16 rounding
-         * (large mean, small true variance); clamp before rsqrt so that
-         * case reports var=0 instead of NaN. */
-        rocke_value_t* mean_sq = rocke_b_fmul(b, mean, mean);
-        rocke_value_t* var_raw = rocke_b_fsub(b, sq_mean, mean_sq);
-        rocke_value_t* var_zero = rocke_b_const_f32(b, 0.0);
-        var = rocke_b_fmax(b, var_raw, var_zero);
+        /* Clamped at 0 (see the helper): NaN-free for a large-mean row. */
+        rocke_naive_mean_var_clamped(b, total_sum, total_sumsq, inv_cols, &mean, &var);
     }
     else
     {
@@ -638,9 +653,18 @@ static rocke_kernel_def_t* rocke_build_layernorm2d_dynamic(rocke_ir_builder_t* b
 
         if(spec->fast_reduce)
         {
-            rocke_welford_block_reduce_stable_wave_prologue(
-                b, mean_p, m2_p, count_p, lds_mean, lds_m2, lds_count, tid, BS, spec->wave_size,
-                &mean, &var);
+            rocke_welford_block_reduce_stable_wave_prologue(b,
+                                                            mean_p,
+                                                            m2_p,
+                                                            count_p,
+                                                            lds_mean,
+                                                            lds_m2,
+                                                            lds_count,
+                                                            tid,
+                                                            BS,
+                                                            spec->wave_size,
+                                                            &mean,
+                                                            &var);
         }
         else
         {
@@ -900,8 +924,16 @@ rocke_kernel_def_t* rocke_build_layernorm2d(rocke_ir_builder_t* b,
          *     sum_p, sumsq_p, elems, lds_mean, lds_m2, tid, block_size=BS) */
         if(spec->fast_reduce)
         {
-            rocke_welford_block_reduce_wave_prologue(b, p1.sum_p, p1.sumsq_p, elems, lds_mean,
-                                                     lds_m2, tid, BS, spec->wave_size, &mean,
+            rocke_welford_block_reduce_wave_prologue(b,
+                                                     p1.sum_p,
+                                                     p1.sumsq_p,
+                                                     elems,
+                                                     lds_mean,
+                                                     lds_m2,
+                                                     tid,
+                                                     BS,
+                                                     spec->wave_size,
+                                                     &mean,
                                                      &var);
         }
         else
