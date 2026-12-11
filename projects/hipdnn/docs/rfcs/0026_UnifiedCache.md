@@ -675,9 +675,9 @@ A networked store (§8.3) can follow at any point after step 1, behind its CMake
 | `keys` | `dff022a` | Step 1: compiler fingerprint, canonical graph bytes, library build-ID fallback |
 | `plugin-callbacks` | `e009fa0` | Step 2: callback set, bridge to the core, engine-revisions export |
 | `hip-mlops-jit` | `e82c9e3` | Step 3: `hip_mlops` code objects through the cache, hermetic compiles, sorted options; hip-kernel-provider engine revisions |
-| `store-plugins` | `d99e226` | Step 8 in part: cache-store plugin C ABI (`CachePluginApi.h`), adapter, C9 back-off, `HIPDNN_CACHE_STORE_URL` (§8.3) |
-| `postgres-store` | `7166d04` | `libhipdnn_cache_postgres` cache-store plugin (§8.3) |
-| `l2` | `6fb020c` | Step 8 in part: L2 sources, runtime writer, six maintenance calls, per-arch shipped entries, local-only namespaces, multi-node tests (§16.5) |
+| `l2` | `b3c4206` | Step 8 in part: `file://` L2 sources, runtime writer, six maintenance calls, per-arch shipped entries, local-only namespaces, C9 back-off |
+| `store-plugins` | `bd47799` | Step 8 in part: cache-store plugin C ABI (`CachePluginApi.h`), adapter, `HIPDNN_CACHE_STORE_URL` and L2/maintenance plugin routing (§8.3) |
+| `postgres-store` | `197785f` | `libhipdnn_cache_postgres` cache-store plugin (§8.3) and multi-node Slurm tests (§16.5) |
 
 Decided above but not yet on the branches: the info and clear calls, the configuration and writer calls, the Python module and command line, and steps 4-7.
 
