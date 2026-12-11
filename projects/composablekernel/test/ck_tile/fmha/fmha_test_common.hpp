@@ -22,7 +22,7 @@ template <int HeadDim,
           int M         = 128>
 struct Model
 {
-    // Copy of the qr_tdm_sched occupancy in _QR_TDM_SCHED_TILES (codegen/ops/fmha_fwd.py).
+    // Instantiation parameter: workgroups per CU the tests build this pipeline with.
     static constexpr int kBlockPerCu = HeadDim == 64                            ? (N == 256 ? 2 : 3)
                                        : HeadDim == 192 && (N == 64 || N == 96) ? 2
                                                                                 : 1;
