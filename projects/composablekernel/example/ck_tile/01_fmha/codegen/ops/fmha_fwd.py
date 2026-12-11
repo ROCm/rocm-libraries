@@ -2518,7 +2518,7 @@ GFX125_QR_TDM_PINGPONG_FP8_TWO_BLOCKS_A_CU = (
 # Head dims whose own-width fp8 prefill qr_tdm_pingpong takes, unmasked or under the causal
 # mask's kernel (no window): (query rows, 128-row query blocks a CU, modes, scales, extra
 # condition) of the calls. Its tile keeps more blocks resident in a CU than
-# qr_tdm_fp8_sched's, which pays once the grid fills them several times over: at d64 on long
+# qr_tdm_fp8_sched's, so it takes the grids that fill them several times over: at d64 on long
 # queries only, at d128 with keys of the query's length only, and with descales at both.
 # Group mode's packed grids take d256's rule alone.
 GFX125_QR_TDM_PINGPONG_FP8_PREFILL_GRID = {
@@ -2795,8 +2795,8 @@ GFX125_QR_TDM_PINGPONG_MX_64_KEY_TRIPS = ((160, 160), (192, 128))
 # more blocks resident against the few keys a block visits; the 128-row tile halves the
 # K/V LDS reads per row.
 GFX125_QR_TDM_PINGPONG_M128_MIN_WINDOW = 512
-# Head-dim pairs whose 128-row tile takes every window from 128 query rows on: with slice
-# prefetch, wide rows make the 64-row tile's doubled K/V LDS reads the larger cost. MX takes
+# Head-dim pairs whose 128-row tile takes every window from 128 query rows on: the 64-row
+# tile reads each K/V row from LDS twice as often, and these rows are wide. MX takes
 # it at every head dim above d64, under narrow windows too: its 64-row tiles run 128-key
 # trips.
 GFX125_QR_TDM_PINGPONG_M128_ANY_WINDOW = ((96, 96), (160, 160), (192, 128))
@@ -3062,9 +3062,8 @@ def _gfx125_qr_tdm_pingpong_tiles(hdim_pair, fp8, mx):
     # whole range
     wide_rows = k_row_bytes >= 512
     m64 = "true" if wide_rows else f"!({m128})"
-    # A narrow V (d32) leaves a trip little work against its fixed cost (loop-head
-    # barrier, K/V transfers, row-max rescale): it stages 128 keys per trip, which the
-    # whole-tile K buffers hold easily.
+    # A narrow V (d32) stages 128 keys per trip, which the whole-tile K buffers hold: each
+    # trip has a loop-head barrier, K/V transfers and a row-max rescale whatever its width.
     bn0 = max(128 if hdim_v < 64 else 64, pv_k)
     if mx and hdim_pair not in GFX125_QR_TDM_PINGPONG_MX_PREFILL_HDIMS:
         return short_tiles
@@ -3132,10 +3131,14 @@ def _gfx125_qr_tdm_pingpong_tiles(hdim_pair, fp8, mx):
 # where a workgroup a query tile is mostly its start and its end. Up to
 # GFX125_QR_TDM_PINGPONG_PERSISTENT_MAX_KEYS keys a batch on average: its K / V transfers
 # skip the near cache, which long key ranges read ahead in, so the plain tile takes those.
-# Its own occupancy (the trait's) keeps it apart from the plain 128-row tile.
+# From GFX125_QR_TDM_PINGPONG_PERSISTENT_MIN_QUERIES_A_CU (batch, head) queries a CU on: with
+# fewer, a workgroup has no run of queries to chain and the plain tile's workgroup a query
+# spreads them over the CUs. Its own occupancy (the trait's) keeps it apart from the plain
+# 128-row tile.
 GFX125_QR_TDM_PINGPONG_PERSISTENT_HDIMS = ((64, 64),)
 GFX125_QR_TDM_PINGPONG_PERSISTENT_OCCUPANCY = 4
 GFX125_QR_TDM_PINGPONG_PERSISTENT_MAX_KEYS = 960
+GFX125_QR_TDM_PINGPONG_PERSISTENT_MIN_QUERIES_A_CU = 6
 
 
 def _gfx125_persistent_keys(max_keys):
@@ -3144,10 +3147,13 @@ def _gfx125_persistent_keys(max_keys):
     over the batches (a caller's longest length can be a bucket's bound, far above the
     batches' keys), without logical length pointers (the kernel takes a batch's query and
     key rows from seqstart_q / seqstart_k, IsSupportedArgument) and without a sink logit
-    (RunItems merges none)."""
+    (RunItems merges none), on a grid of GFX125_QR_TDM_PINGPONG_PERSISTENT_MIN_QUERIES_A_CU
+    queries a CU and more."""
     return (
         "a.max_seqlen_q <= 128 && a.seqlen_k > 0 && "
         f"a.seqlen_k <= {max_keys}LL * a.batch"
+        " && 1LL * a.batch * a.nhead_q >= "
+        f"{GFX125_QR_TDM_PINGPONG_PERSISTENT_MIN_QUERIES_A_CU}LL * num_cus"
         " && a.seqlen_q_ptr == nullptr && a.cu_seqlen_q_ptr == nullptr"
         " && a.seqlen_k_ptr == nullptr && a.cu_seqlen_k_ptr == nullptr"
         " && a.sink_ptr == nullptr"

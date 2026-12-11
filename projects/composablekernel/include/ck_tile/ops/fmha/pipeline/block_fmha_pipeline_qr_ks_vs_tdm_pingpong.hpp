@@ -1149,8 +1149,8 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                 }
                 // no mask, the persistent option (short key ranges, a masked tile an item): the
                 // keys past seqlen_k of the tile that crosses it, by column block (the plain tiles
-                // keep the per-score mask: their one masked trip in many does not pay the
-                // registers of the block test)
+                // keep the per-score mask: the block test holds registers through every trip
+                // and only their last one is masked)
                 if constexpr(!FmhaMask::IsMasking && !kHasSink && kPersistent)
                 {
                     MaskColumns(s_acc, mask.GetXTotal() - k0);

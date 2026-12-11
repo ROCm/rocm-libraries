@@ -68,7 +68,9 @@ FP16/BF16 has the same three tiles at every head dim. FP8 has the 16-row and the
 | 64 rows | 17 to 127 rows, and masks with windows of fewer than 512 keys |
 | 128 rows | 128 rows or more; none for Q/K rows of 512 bytes or more (16-bit d256, d512) |
 
-d96, d160 and d192/128 keep the 128-row tile under any window.
+d96, d160 and d192/128 keep the 128-row tile under any window. FP16/BF16 d128
+also runs the 64-row tile on queries of up to 256 rows and, below 640 rows, on
+those whose last 128-row block would hold 64 rows or fewer.
 
 The 16-row tile splits each trip's keys over its warps (flash decoding within
 the block; not at d512): every warp runs its own online softmax and the warps
@@ -89,8 +91,9 @@ FP16/BF16 d64, d128 and d192/128 have four more tiles for prefill:
   multiple of 4): the query heads of a K/V head run in clusters of four and
   share its K/V transfers;
 - a persistent tile (d64 group mode without a mask or sink logit, a longest
-  query of 128 rows, up to 960 keys a batch on average): a workgroup runs
-  several (batch, head) queries one after another.
+  query of 128 rows, up to 960 keys a batch on average, six (batch, head)
+  queries a CU and more): a workgroup runs several (batch, head) queries one
+  after another.
 
 It supports masks and sink tokens at every data type. FP16/BF16 also has LSE,
 logits soft cap, elementwise bias, ALiBi, dropout and group-mode

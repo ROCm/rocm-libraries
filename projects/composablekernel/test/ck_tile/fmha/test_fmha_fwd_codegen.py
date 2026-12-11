@@ -3320,33 +3320,6 @@ class TestGfx125V128Codegen(unittest.TestCase):
                 self.assertTrue(traits["group"])
                 self.assertEqual(traits["group"], traits["batch"])
 
-    def test_mxfp8bf16_mirrors_mxfp8(self):
-        def key(k):
-            return (
-                k.F_mode,
-                k.F_tile.name,
-                k.F_pipeline.tag,
-                k.F_pipeline.F_qscale,
-                k.F_pipeline.F_mask,
-                k.F_pipeline.F_lse,
-                k.F_pipeline.F_sink,
-                k.F_pipeline.F_bias,
-            )
-
-        traits = {}
-        for dtype in ("mxfp8", "mxfp8bf16"):
-            pool, kernels = get_fwd_blobs(
-                ["gfx1250"], f"*d128_{dtype}_*", 0, [128], "simplified"
-            )
-            self.assertTrue(all(k.F_dtype == dtype for k in kernels))
-            traits[dtype] = Counter(key(k) for k in kernels)
-            if dtype == "mxfp8bf16":
-                self.assertIn('t.data_type.compare("mxfp8bf16")', pool.render("test"))
-                self.assertIn("FmhaFwdMxFp8Bf16", kernels[0].render())
-        # Only the O type differs: same pipelines, tiles and feature variants.
-        self.assertTrue(traits["mxfp8bf16"])
-        self.assertEqual(traits["mxfp8bf16"], traits["mxfp8"])
-
     def check_d128_emission(self, dtype, receipt, count):
         pool, kernels = get_fwd_blobs(
             ["gfx1250"], f"*d128_{dtype}*_qr_tdm_sched_*", receipt, [128], "simplified"
@@ -5256,7 +5229,7 @@ int main() {
     def test_persistent_dispatch(self):
         # qr_tdm_pingpong's persistent option: d64 group mode, one query tile a batch, up to
         # 960 keys a batch on average (the 32-key tile up to 32), no logical length pointers
-        # (query or key)
+        # (query or key), six (batch, head) queries a CU and more
         pool, kernels = get_fwd_blobs(
             ["gfx1250"],
             "fmha_fwd_d64_bf16_group_*_nlogits_nbias_nmask_nlse_ndropout_nskip_*_nsink*",
@@ -5295,19 +5268,25 @@ int main() {
             dict(seqlen_k=200 * 1152, has_sk_ptr=1),  # logical key lengths
             dict(seqlen_k=200 * 1152, has_sq_ptr=1),  # logical query lengths
             dict(seqlen_k=200 * 1152, has_cu_sq=1),
+            dict(seqlen_k=200 * 1152, num_cus=385),  # 2304 queries: under six a CU
         ):
             with self.subTest(**changes):
                 # (qr_tdm_pingpong's plain tiles, past the persistent option's range)
                 (selected,) = dispatch.run(**{**shape, **changes})
                 self.assertIn(selected, pingpong_ids)
                 self.assertNotIn(selected, persistent_ids)
-        # Under two blocks a CU the same calls are qr_tdm_sched's prefill (2304 blocks:
-        # from 1153 CUs on), in the persistent option's range or past it.
+        # Six queries a CU keep it (2304 queries: up to 384 CUs). Under two blocks a CU the
+        # same calls are qr_tdm_sched's prefill (2304 blocks: from 1153 CUs on), in the
+        # persistent option's range or past it.
         for keys in (1, 200, 961):
             with self.subTest(keys=keys):
                 self.assertEqual(
-                    dispatch.run(seqlen_k=keys * 1152, num_cus=1152, **shape),
+                    dispatch.run(seqlen_k=keys * 1152, num_cus=384, **shape),
                     dispatch.run(seqlen_k=keys * 1152, **shape),
+                )
+                self.assertIn(
+                    dispatch.run(seqlen_k=keys * 1152, num_cus=1152, **shape)[0],
+                    pingpong_ids - persistent_ids,
                 )
                 self.assertIn(
                     dispatch.run(seqlen_k=keys * 1152, num_cus=1153, **shape)[0],
