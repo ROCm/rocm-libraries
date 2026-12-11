@@ -223,6 +223,14 @@ callback.
   // parameter.  The callback can then cast that pointer from 'void*' to
   // 'load_callback_data*' and access the filter.
 
+Because :cpp:func:`rocfft_execute` returns before the transform
+completes, any device memory that callbacks access through
+``callback_data`` (such as ``cbdata_device`` and the filter in the
+example above) must remain valid until the transform has completed.
+To wait for completion of the transform, synchronize the streams
+set with :cpp:func:`rocfft_execution_info_set_stream`, or synchronize
+the devices if no streams were set.
+
 Considerations for multi-device transforms
 ------------------------------------------
 
