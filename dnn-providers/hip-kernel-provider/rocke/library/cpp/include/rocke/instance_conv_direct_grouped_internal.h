@@ -1355,6 +1355,10 @@ rocke_value_t* rocke_dconv_mma_f32_chain(rocke_ir_builder_t* b,
  * channel pairs; fp32 / tf32 storage runs one channel per lane. */
 #define ROCKE_DCONV_CPL_16BIT_ONLY "cpl > 1 packs 16-bit channel pairs; fp32 and tf32 need cpl=1"
 
+/* _grid_z_reason: true (and `reason`) when a launch grid Z of `grid_z` blocks
+ * exceeds ROCKE_DCONV_MAX_GRID_DIM. */
+bool rocke_dconv_grid_z_reason(long long grid_z, char* reason, size_t reason_cap);
+
 /* _scalar_dtype_reason: true (and `why`) when `kernel` cannot take `dtype`. */
 bool rocke_dconv_scalar_dtype_reason(const char* kernel,
                                      const char* dtype,

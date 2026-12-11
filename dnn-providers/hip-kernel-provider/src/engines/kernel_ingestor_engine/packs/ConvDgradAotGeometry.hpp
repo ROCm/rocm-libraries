@@ -44,30 +44,15 @@ using conv_aot::MagicDivision;
 using conv_aot::magicDivision;
 using conv_aot::wideProduct;
 
-constexpr int64_t I32_MAX = std::numeric_limits<int32_t>::max();
-constexpr int64_t I32_MIN = std::numeric_limits<int32_t>::min();
-/// The hardware cap of grid y and z, and of every axis of the DirectConvSpec compute grids.
-constexpr int64_t MAX_GRID_DIM = 65535;
-/// A dispatch's x extent in work-items is 32-bit.
-constexpr int64_t MAX_DISPATCH_ITEMS = (int64_t{1} << 32) - 1;
-constexpr int64_t MAX_BLOCK_THREADS = 1024;
-
-/// One architecture's packaged dgrad engine (TARGETS in convolution_backward_data.py):
-/// its wave size, LDS per workgroup (ArchTarget.lds_capacity_bytes), and whether it has
-/// the instructions fold_k32 (the 16x16x32 MFMA) and dgrad_weights_lds
-/// (ds_read_b64_tr_b16) emit (_instruction_error).
-struct Target
-{
-    std::string_view arch;
-    int64_t waveSize;
-    int64_t ldsCapacityBytes;
-    bool hasMfma16x16x32;
-    bool hasDsReadTr;
-};
-
-inline constexpr Target GFX950{"gfx950", 64, 163840, true, true};
-inline constexpr Target GFX942{"gfx942", 64, 65536, false, false};
-inline constexpr Target GFX1250{"gfx1250", 32, 327680, false, false};
+using conv_aot::GFX1250;
+using conv_aot::GFX942;
+using conv_aot::GFX950;
+using conv_aot::I32_MAX;
+using conv_aot::I32_MIN;
+using conv_aot::MAX_BLOCK_THREADS;
+using conv_aot::MAX_DISPATCH_ITEMS;
+using conv_aot::MAX_GRID_DIM;
+using conv_aot::Target;
 
 /// Record and magic-table widths of the implicit-GEMM sub_gemm_buf, in i32
 /// (SUB_GEMM_RECORD_FIELDS, SUB_GEMM_MAGIC_FIELDS in convolution_backward_data.py).

@@ -149,7 +149,8 @@ set(_ROCKE_LIBRARY_CONV_TESTS
     "test_conv_wgrad_group_merge_gate.py"
     "test_direct_depthwise_col_validate.py"
     "test_fwd_merge_window.py"
-    "test_kernel_label.py")
+    "test_kernel_label.py"
+    "test_gfx1250_conv_fwd_aot_packaging.py")
 # pytest-timeout applies per test item and is intentionally well below the
 # CTest limit so a hung import or structural check produces pytest diagnostics.
 # CTest remains the hard backstop for collection, cumulative runtime, and
@@ -192,10 +193,12 @@ rocke_library_pytest_entry(rocke_library_host_pytest
 # (building and comparing IR for a sampled instance) exceed the shared entry's
 # per-test pytest-timeout; the dgrad twin above stays in the shared entry only
 # because its own sample is smaller. Its exhaustive items (the whole bf16 sweep)
-# run in rocke_library_conv_exhaustive_pytest above.
+# run in rocke_library_conv_exhaustive_pytest above. It prints every test's time,
+# so check_entry_times.py record can read each from a CI log: the time check places
+# this entry's cases by them.
 rocke_library_pytest_entry(rocke_library_conv_fwd_aot_packaging_pytest WORKERS
   TESTS test_convolution_forward_aot_packaging.py
-  ARGUMENTS -m "not exhaustive" -v -rs --timeout=600
+  ARGUMENTS -m "not exhaustive" -v -rs --timeout=600 --durations=0 --durations-min=0
   LABELS ckc python conv host
   TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 

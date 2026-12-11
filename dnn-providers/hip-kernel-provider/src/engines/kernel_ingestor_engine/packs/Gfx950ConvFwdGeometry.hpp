@@ -23,9 +23,12 @@ using conv_aot::ceilDiv;
 using conv_aot::DIRECT_KERNARG_NAMES;
 using conv_aot::DW_DGRAD_MFMA_CH;
 using conv_aot::DW_DGRAD_WIN_MAX_TENSOR_BYTES;
+using conv_aot::IMPLICIT_GEMM_KERNARG_NAMES;
 using conv_aot::LaunchGeometry;
 using conv_aot::MagicDivision;
 using conv_aot::magicDivision;
+using conv_aot::outputExtent;
+using conv_aot::tensorByteSize;
 
 /// Logical NCHW/KCYX dimensions. The kernel stores A as NHWC, B as KYXC, D as NHWK.
 /// C and K are totals across all groups; B holds C / groups channels per filter.
@@ -61,46 +64,6 @@ inline bool bufferRangesDoNotOverlap(const std::array<uintptr_t, 3>& addresses,
                                      const std::array<int32_t, 3>& bytes)
 {
     return conv_aot::bufferRangesDoNotOverlap(addresses, {bytes[0], bytes[1], bytes[2]});
-}
-
-/// The builder's A_bytes/B_bytes/D_bytes arguments and indexing use signed i32.
-inline std::optional<int32_t> tensorByteSize(const std::array<int64_t, 4>& dims)
-{
-    int64_t bytes = 2; // Both supported storage types, fp16 and bf16, occupy two bytes.
-    for(const auto extent : dims)
-    {
-        if(extent <= 0 || extent > std::numeric_limits<int32_t>::max() / bytes)
-        {
-            return std::nullopt;
-        }
-        bytes *= extent;
-    }
-    return static_cast<int32_t>(bytes);
-}
-
-inline std::optional<int64_t>
-    outputExtent(int64_t input, int64_t filter, int64_t stride, int64_t pad, int64_t dilation)
-{
-    constexpr auto MAX_INDEX = std::numeric_limits<int32_t>::max();
-    if(input <= 0 || input > MAX_INDEX || filter <= 0 || filter > MAX_INDEX || stride <= 0
-       || stride > MAX_INDEX || pad < 0 || pad > MAX_INDEX || dilation <= 0 || dilation > MAX_INDEX)
-    {
-        return std::nullopt;
-    }
-
-    // Check before multiplying: both the host arithmetic and the builder's i32
-    // coordinate transforms must represent the padded and dilated extents.
-    if(pad > (MAX_INDEX - input) / 2 || filter - 1 > (MAX_INDEX - 1) / dilation)
-    {
-        return std::nullopt;
-    }
-    const auto padded = input + 2 * pad;
-    const auto effectiveFilter = (filter - 1) * dilation + 1;
-    if(padded < effectiveFilter)
-    {
-        return std::nullopt;
-    }
-    return (padded - effectiveFilter) / stride + 1;
 }
 
 inline std::optional<Geometry> deriveGeometry(const Problem& problem)
@@ -168,50 +131,6 @@ inline std::optional<LaunchGeometry> launchGeometry(const Problem& problem,
 /// rocKE's ConvArgs refuses a reduction extent Y * X * C / groups at or above this
 /// (conv_args.MUL24_REDUCTION_LIMIT).
 constexpr int64_t MUL24_REDUCTION_LIMIT = int64_t{1} << 23;
-
-/// The AOT problem block that follows (A*, B*, D*, A_bytes, B_bytes, D_bytes) in the 2D
-/// forward implicit-GEMM ABI, in order: _fwd_arg_names in
-/// rocke/library/kernels/common/conv_abi.py. The kernel packs these positionally, so the
-/// names exist to be compared against the packaged symbol's recorded arguments.
-constexpr std::array<std::string_view, 39> IMPLICIT_GEMM_KERNARG_NAMES{"p_N",
-                                                                       "p_Hi",
-                                                                       "p_Wi",
-                                                                       "p_C",
-                                                                       "p_K",
-                                                                       "p_Y",
-                                                                       "p_X",
-                                                                       "p_sH",
-                                                                       "p_sW",
-                                                                       "p_pH",
-                                                                       "p_pW",
-                                                                       "p_dH",
-                                                                       "p_dW",
-                                                                       "p_groups",
-                                                                       "p_Ho",
-                                                                       "p_Wo",
-                                                                       "p_cpg",
-                                                                       "p_kpg",
-                                                                       "p_K_gemm",
-                                                                       "p_M",
-                                                                       "p_A_stride_n",
-                                                                       "p_A_stride_hi",
-                                                                       "p_A_stride_wi",
-                                                                       "p_B_stride_k",
-                                                                       "p_B_stride_y",
-                                                                       "p_B_stride_x",
-                                                                       "p_D_stride_n",
-                                                                       "p_D_stride_ho",
-                                                                       "p_D_stride_wo",
-                                                                       "p_magic_m_Ho_mult",
-                                                                       "p_magic_m_Ho_shift",
-                                                                       "p_magic_m_Wo_mult",
-                                                                       "p_magic_m_Wo_shift",
-                                                                       "p_magic_k_X_mult",
-                                                                       "p_magic_k_X_shift",
-                                                                       "p_magic_k_cpg_mult",
-                                                                       "p_magic_k_cpg_shift",
-                                                                       "p_num_pid_m",
-                                                                       "p_num_pid_n"};
 
 using ImplicitGemmKernargs = std::array<int32_t, IMPLICIT_GEMM_KERNARG_NAMES.size()>;
 
@@ -376,7 +295,7 @@ struct AotInstance
 
 /// The launch of a group-merged @p instance on @p problem. Mirrors the merged rules of
 /// rocKE's identity_supports_problem (_group_merge_fits and _grid_fits in
-/// kernels/conv/kernel_identity.py), which gfx950_conv_fwd_aot_serves applies: a
+/// kernels/conv/kernel_identity.py), which conv_fwd_aot_serves applies: a
 /// depthwise problem (cpg = kpg = 1), a merge degree that divides the group count, and a
 /// merged GEMM N (kpg * groupMerge) that fits one tile. The grid tiles that merged GEMM N
 /// and launches groups / groupMerge z slices (implicit_gemm_conv_grid); the kernel
@@ -409,7 +328,7 @@ inline std::optional<LaunchGeometry> mergedInstanceLaunch(const Problem& problem
 }
 
 /// The launch of @p instance on @p problem, or std::nullopt when the binary cannot
-/// compute it. Mirrors gfx950_conv_fwd_aot_serves in convolution_forward.py, the forward
+/// compute it. Mirrors conv_fwd_aot_serves in convolution_forward.py, the forward
 /// subset of rocKE's KernelCache.supports_problem: implicitGemmServes with the widths the
 /// identity records (A and B both run along C / groups, so both divide it exactly when
 /// their lcm does; the 3x3 probe is never the pointwise GEMM), an async chunk divides

@@ -864,8 +864,18 @@ class DirectConv16cSpec:
 # (and their C++ builders) keep in 32 bits must not exceed it.
 I32_MAX = (1 << 31) - 1
 
-# HIP's cap on the y and z grid axes.
-GRID_YZ_MAX = 65535
+#: Hardware cap on gridDim.y and gridDim.z. The scalar depthwise forward and the
+#: depthwise dgrad validators (scalar, streaming, windowed) refuse a problem
+#: whose grid Z (batch, times the row tiles where the kernel tiles rows)
+#: exceeds it.
+DIRECT_MAX_GRID_DIM = 65535
+
+
+def _grid_z_reason(grid_z: int) -> Optional[str]:
+    """Why a launch grid Z of ``grid_z`` blocks does not fit, or None."""
+    if grid_z > DIRECT_MAX_GRID_DIM:
+        return f"grid Z {grid_z} exceeds the hardware cap of {DIRECT_MAX_GRID_DIM}"
+    return None
 
 
 def channel_totals_reason(p: "DirectConvProblem") -> Optional[str]:
@@ -9998,6 +10008,10 @@ def is_valid_depthwise_dgrad_spec(
         return False, why
     if p.cpg != 1 or p.kpg != 1:
         return False, f"requires cpg=kpg=1 (got {p.cpg}, {p.kpg})"
+    # Grid Z = N (direct_launch_geometry).
+    why = _grid_z_reason(p.N)
+    if why is not None:
+        return False, why
     return True, "ok"
 
 
@@ -10307,6 +10321,10 @@ def is_valid_depthwise_dgrad_stream_spec(
             f"{spec.cpl * spec.block_w * p.KH} accumulator-rows per lane "
             f"(max {_DW_MAX_PRELOAD_TAPS} / {_DW_DGRAD_CPL_MAX_ACC})"
         )
+    # Grid Z = N (direct_launch_geometry).
+    why = _grid_z_reason(p.N)
+    if why is not None:
+        return False, why
     return True, "ok"
 
 
@@ -11532,6 +11550,11 @@ def _depthwise_dgrad_win_check(
             f"unrolled body too large ({spec.unrolled_fmas()} FMAs > "
             f"{DW_DGRAD_WIN_MAX_UNROLL}); lower block_w or block_h"
         )
+    # Grid Z = n_tiles * h_tiles (grid()): images (w_fold per tile in the MFMA
+    # form) times the row tiles of H.
+    why = _grid_z_reason(spec.n_tiles * spec.h_tiles)
+    if why is not None:
+        return False, why
     return True, "ok"
 
 
@@ -12795,6 +12818,10 @@ def is_valid_depthwise_spec(
             f"{spec.cpl * spec.block_w * p.KH} accumulator-rows per lane "
             f"(max {_DW_MAX_PRELOAD_TAPS} / {_DW_CPL_MAX_ACC})"
         )
+    # Grid Z = N (direct_launch_geometry).
+    why = _grid_z_reason(p.N)
+    if why is not None:
+        return False, why
     return True, "ok"
 
 
@@ -13599,6 +13626,10 @@ def is_valid_depthwise_tiled_spec(
             f"unrolling the filter-row loop emits {spec.unrolled_fmas} FMAs "
             f"(max {_DW_TILED_UNROLL_MAX_FMAS})"
         )
+    # Grid Z = N * ceil(out_h / block_h) (direct_launch_geometry).
+    why = _grid_z_reason(p.N * ceil_div(spec.out_hw[0], spec.block_h))
+    if why is not None:
+        return False, why
     return True, "ok"
 
 
@@ -14280,6 +14311,10 @@ def is_valid_depthwise_col_spec(
             f"{spec.block_h}*{spec.block_w} + {p.KH}) exceeds max_live_f32="
             f"{allowed} on {arch}; lower block_h or block_w"
         )
+    # Grid Z = N * ceil(Ho / block_h) (direct_launch_geometry).
+    why = _grid_z_reason(p.N * ceil_div(p.Ho, spec.block_h))
+    if why is not None:
+        return False, why
     return True, "ok"
 
 
@@ -14604,8 +14639,9 @@ def is_valid_depthwise_spatial_spec(
     # bz = image * row tiles + row tile (direct_launch_geometry): a small
     # block_h on a large N * Ho would launch past the z cap.
     grid_z = p.N * (ceil_div(p.Ho, spec.block_h) if spec.block_h else 1)
-    if grid_z > GRID_YZ_MAX:
-        return False, f"grid z {grid_z} > {GRID_YZ_MAX} (N * row tiles)"
+    why = _grid_z_reason(grid_z)
+    if why:
+        return False, why
     return True, "ok"
 
 

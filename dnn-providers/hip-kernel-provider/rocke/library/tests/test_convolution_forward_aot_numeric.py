@@ -5,7 +5,7 @@
 
 A packaged AOT instance is built once, for its probe problem, and the native
 pack then launches that one binary on every runtime problem
-``gfx950_conv_fwd_aot_serves`` accepts, with the arguments of
+``conv_fwd_aot_serves`` accepts, with the arguments of
 ``Gfx950ConvFwdAotSpec.launch_values`` over the grid of ``launch_step``.
 ``test_convolution_forward_aot_packaging.py`` checks those verdicts and
 arguments on the host; this file runs the binary on the GPU for several served
@@ -30,7 +30,7 @@ from builders.common.convolution_forward import (
     Gfx950ConvFwdAotSpec,
     Gfx950ConvFwdSpec,
     build_gfx950_conv_fwd_aot,
-    gfx950_conv_fwd_aot_serves,
+    conv_fwd_aot_serves,
     gfx950_conv_fwd_aot_spec_for_identity,
 )
 from kernels.conv.kernel_identity import KernelIdentity
@@ -170,7 +170,7 @@ def test_one_packaged_binary_computes_every_served_problem_on_gpu(gpu_arch, labe
     )
     for index, fields in enumerate(problems):
         problem = Gfx950ConvFwdSpec(dtype=spec.dtype, **fields)
-        assert gfx950_conv_fwd_aot_serves(spec, problem) == (True, "ok"), problem
+        assert conv_fwd_aot_serves(spec, problem) == (True, "ok"), problem
         case = Case(name=f"served-{index}", dtype=spec.dtype, **fields)
         inputs, out = _run(artifact, spec, problem, case)
         got = decode(out, spec.dtype)

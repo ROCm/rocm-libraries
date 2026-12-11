@@ -36,6 +36,9 @@
 #define FSW_VGPR_BUDGET 448
 #define FSW_SMALLC_MAX_C 4
 #define FSW_SMALLK_MAX_K 8
+/* conv_fwd_small_wmma.SMALL_WMMA_MAX_GRID_DIM: the hardware cap on gridDim.y, the
+ * direct family's (ROCKE_DCONV_MAX_GRID_DIM). */
+#define FSW_MAX_GRID_DIM ROCKE_DCONV_MAX_GRID_DIM
 
 /* _common_shape_reason(p, square): the problem shapes small C and small K
  * both serve (square=false: small K, rectangular filters too). On failure
@@ -354,6 +357,21 @@ bool rocke_fwd_smallc_wmma_is_valid_spec(const rocke_fwd_smallc_wmma_spec_t* spe
     }
     if(rocke_scheduler_strategy_reason(spec->sched, reason, reason_cap))
         return false;
+    {
+        /* Grid Y = ceil(total_k / block_k) must fit the hardware cap. */
+        const long long grid_y = rocke_ceil_div(rocke_direct_conv_problem_total_k(p),
+                                                rocke_fwd_smallc_wmma_block_k(spec));
+        if(grid_y > FSW_MAX_GRID_DIM)
+        {
+            snprintf(msg,
+                     sizeof msg,
+                     "grid Y %lld exceeds the hardware cap of %d",
+                     grid_y,
+                     FSW_MAX_GRID_DIM);
+            rocke_spec_set_reason(reason, reason_cap, msg);
+            return false;
+        }
+    }
     rocke_spec_set_reason(reason, reason_cap, "ok");
     return true;
 }
