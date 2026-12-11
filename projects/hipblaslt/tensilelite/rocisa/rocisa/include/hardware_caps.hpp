@@ -772,6 +772,21 @@ inline std::map<std::string, int> initArchCaps(const IsaVersion& isaVersion)
     rv["SupportsHostPreSwizzleMxScale"] = checkInList(isaVersion, {{9, 5, 0}});
     rv["RequiresSubtileImplForMxScale"] = isaVersion[0] == 9 && isaVersion[1] == 5;
 
+    // Bucket-A (reject-guard) MFMA / A2A instruction-legality capabilities. One cap per feature.
+    //   - SupportsFusedA2A      : the non-Gemm FusedA2A SdmaPacketEmitter packet layout is gfx9
+    //                             only (gfx94x/gfx95x). Mirrors isa[:2] in {(9,4),(9,5)}, positive.
+    //   - SupportsGemmA2A       : the GemmA2A FusedA2A variant additionally runs on gfx1250.
+    //                             Mirrors isa[:2] in {(9,4),(9,5),(12,5)}, positive.
+    //   - SupportsSmallKInt8Mfma: v_mfma_i32_32x32x8 / v_mfma_i32_16x16x16. Deprecated on gfx94x,
+    //                             still available elsewhere -> negative-polarity on (9,4).
+    //   - SupportsMfma4x4x4x4    : the [4,4,4,4] MFMA shape (double, SIA3) is enabled only on
+    //                             gfx90a. Mirrors state["ISA"] == (9,0,10), positive-polarity exact.
+    rv["SupportsFusedA2A"]       = isaVersion[0] == 9 && (isaVersion[1] == 4 || isaVersion[1] == 5);
+    rv["SupportsGemmA2A"]        = (isaVersion[0] == 9 && (isaVersion[1] == 4 || isaVersion[1] == 5))
+                                   || (isaVersion[0] == 12 && isaVersion[1] == 5);
+    rv["SupportsSmallKInt8Mfma"] = !(isaVersion[0] == 9 && isaVersion[1] == 4);
+    rv["SupportsMfma4x4x4x4"]    = checkInList(isaVersion, {{9, 0, 10}});
+
     // gfx950 has v_permlane16_swap_b32, so its wave64 MI16 paired dwordx4 stores can assemble
     // the eight rows with two in-place permlane16 swaps instead of ds_bpermute x4 + s_waitcnt +
     // v_permlane32_swap x2. Other archs lack the instruction (or the matching lane layout) and

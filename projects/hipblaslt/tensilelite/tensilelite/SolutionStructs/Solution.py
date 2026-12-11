@@ -3098,11 +3098,11 @@ class Solution(collections.abc.Mapping):
 
     fusedA2A = state["ProblemType"]["FusedA2A"]
     if fusedA2A != "Disabled":
-      if fusedA2A == "GemmA2A" and isa[:2] not in ((9, 4), (9, 5), (12, 5)):
+      if fusedA2A == "GemmA2A" and not isaInfoMap[isa].archCaps["SupportsGemmA2A"]:
         reject(state, printRejectionReason,
                "FusedA2A=GemmA2A requires a gfx94x/gfx95x/gfx1250 ISA")
         return
-      if fusedA2A != "GemmA2A" and isa[:2] not in ((9, 4), (9, 5)):
+      if fusedA2A != "GemmA2A" and not isaInfoMap[isa].archCaps["SupportsFusedA2A"]:
         reject(state, printRejectionReason,
                "FusedA2A=%s requires a gfx94x/gfx95x ISA" % fusedA2A)
         return
@@ -3510,13 +3510,13 @@ class Solution(collections.abc.Mapping):
         reject(state, printRejectionReason, "Matrix instruction doesn't support InterleaveAlpha")
         return
       if state["ProblemType"]["DataType"].isInt8():
-        if isa[:2] == (9, 4):
+        if not isaInfoMap[isa].archCaps["SupportsSmallKInt8Mfma"]:
           if tuple(state["MatrixInstruction"])[:3] in ((32, 32, 8), (16, 16, 16)):
             reject(state, printRejectionReason, "v_mfma_i32_32x32x8 and v_mfma_i32_16x16x16 have been deprecated in gfx94x")
             return
       if state["ProblemType"]["ComputeDataType"].isDouble():
         # See [4,4,4,4] snop for more info
-        if state["MatrixInstruction"] == [4,4,4,4] and (not state['ISA'] == IsaVersion(9,0,10)) and state["_ScheduleIterAlg"] == 3:
+        if state["MatrixInstruction"] == [4,4,4,4] and (not isaInfoMap[isa].archCaps["SupportsMfma4x4x4x4"]) and state["_ScheduleIterAlg"] == 3:
           reject(state, printRejectionReason, "Currently Matrix instructions [4,4,4,4] is disabled.")
           return
       if state["UseF32XEmulation"]:
