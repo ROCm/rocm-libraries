@@ -52,6 +52,7 @@ typedef enum
     HIPDNN_PLUGIN_TYPE_UNSPECIFIED = 0, // Unspecified plugin type
     HIPDNN_PLUGIN_TYPE_ENGINE = 1, // Plugin with engines
     HIPDNN_PLUGIN_TYPE_HEURISTIC = 2, // Plugin with heuristic policies
+    HIPDNN_PLUGIN_TYPE_CACHE = 3, ///< Plugin providing cache stores
 } hipdnnPluginType_t;
 
 /**

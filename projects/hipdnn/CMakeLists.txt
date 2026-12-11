@@ -177,6 +177,23 @@ set(HIPDNN_RELATIVE_INSTALL_PLUGIN_HEURISTIC_DIR
     "${HIPDNN_PLUGIN_ROOTDIR}/${HIPDNN_PLUGIN_HEURISTIC_SUBDIR}"
     CACHE STRING "Relative install directory for official hipDNN heuristic plugins"
 )
+set(HIPDNN_PLUGIN_CACHE_SUBDIR "hipdnn_plugins/cache"
+    CACHE STRING "Subdirectory for official hipDNN cache-store plugins"
+)
+set(HIPDNN_BUILD_PLUGIN_CACHE_DIR
+    "${CMAKE_BINARY_DIR}/${HIPDNN_PLUGIN_ROOTDIR}/${HIPDNN_PLUGIN_CACHE_SUBDIR}"
+    CACHE PATH "Build directory for official hipDNN cache-store plugins"
+)
+set(HIPDNN_FULL_INSTALL_PLUGIN_CACHE_DIR
+    "${HIPDNN_PLUGIN_FULL_ROOTDIR}/${HIPDNN_PLUGIN_CACHE_SUBDIR}"
+    CACHE
+        STRING
+        "Full install directory for official hipDNN cache-store plugins. Uses the CMAKE_INSTALL_PREFIX set at configure time (defaults to /opt/rocm/)."
+)
+set(HIPDNN_RELATIVE_INSTALL_PLUGIN_CACHE_DIR
+    "${HIPDNN_PLUGIN_ROOTDIR}/${HIPDNN_PLUGIN_CACHE_SUBDIR}"
+    CACHE STRING "Relative install directory for official hipDNN cache-store plugins"
+)
 set(HIPDNN_TEST_PLUGIN_DIR "${CMAKE_BINARY_DIR}/${HIPDNN_PLUGIN_ROOTDIR}/test_plugins"
     CACHE INTERNAL "Build directory for test plugins"
 )

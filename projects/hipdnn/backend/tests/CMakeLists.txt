@@ -22,6 +22,7 @@ add_executable(
     cache/TestCacheConfig.cpp
     cache/TestCachePlacement.cpp
     cache/TestCodeIdentity.cpp
+    cache/TestCacheStorePlugin.cpp
     cache/TestCacheStoreContract.cpp
     cache/TestFileCacheStore.cpp
     cache/TestPluginCacheBridge.cpp
@@ -353,6 +354,36 @@ foreach(_fixture ${TEST_ENGINE_PLUGIN1_NAME} ${TEST_ENGINE_REVISIONS_FIXTURE_NAM
 endforeach()
 target_compile_definitions(
     ${TEST_ENGINE_REVISIONS_FIXTURE_NAME} PRIVATE CODEGEN_FIXTURE_REPORTS_REVISIONS
+)
+
+# Cache-store plugin fixtures (RFC 0026 §8.3)
+foreach(_cs_fixture ${TEST_CACHE_STORE_PLUGIN_NAME} ${TEST_CACHE_STORE_DUPLICATE_PLUGIN_NAME})
+    set(_cs_output_dir "${HIPDNN_TEST_PLUGIN_DIR}/cache_store_fixture")
+    set(_cs_install_dir "${HIPDNN_TEST_PLUGIN_INSTALL_DIR}/cache_store_fixture")
+
+    add_library(${_cs_fixture} SHARED plugins/cache_store_fixture/CacheStoreFixturePlugin.cpp)
+    target_link_libraries(${_cs_fixture} PRIVATE hipdnn_data_sdk hipdnn_plugin_sdk)
+    set_target_properties(${_cs_fixture} PROPERTIES CXX_VISIBILITY_PRESET hidden)
+    target_compile_options(${_cs_fixture} PRIVATE ${HIPDNN_WARNING_COMPILE_OPTIONS})
+    target_compile_definitions(${_cs_fixture} PRIVATE HIPDNN_COMPONENT_NAME="cacheStoreFixture")
+    clang_tidy_check(${_cs_fixture})
+    add_dependencies(hipdnn_backend_tests ${_cs_fixture})
+
+    set_target_properties(
+        ${_cs_fixture}
+        PROPERTIES
+            LIBRARY_OUTPUT_DIRECTORY "${_cs_output_dir}"
+            RUNTIME_OUTPUT_DIRECTORY "${_cs_output_dir}"
+            ARCHIVE_OUTPUT_DIRECTORY "${_cs_output_dir}"
+            THEROCK_INSTALL_RPATH_ORIGIN "${_cs_install_dir}"
+    )
+
+    install(TARGETS ${_cs_fixture} LIBRARY DESTINATION ${_cs_install_dir}
+            RUNTIME DESTINATION ${_cs_install_dir}
+    )
+endforeach()
+target_compile_definitions(
+    ${TEST_CACHE_STORE_DUPLICATE_PLUGIN_NAME} PRIVATE CACHE_STORE_FIXTURE_DUPLICATE
 )
 
 # Add dependencies on test plugins built in tests/test_plugins/

@@ -1,6 +1,9 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier:  MIT
 
+#include "../TestPluginConstants.hpp"
+#include "PlatformUtils.hpp"
+#include "cache/CacheStorePluginManager.hpp"
 #include "cache/FileCacheStore.hpp"
 #include "cache/MemoryCacheStore.hpp"
 
@@ -50,6 +53,7 @@ enum class StoreKind
 {
     MEMORY,
     FILE,
+    PLUGIN,
 };
 
 class TestCacheStoreContract : public ::testing::TestWithParam<StoreKind>
@@ -57,15 +61,25 @@ class TestCacheStoreContract : public ::testing::TestWithParam<StoreKind>
 protected:
     void SetUp() override
     {
+        std::random_device device;
+        const auto unique = std::to_string(device()) + "_" + std::to_string(device());
         if(GetParam() == StoreKind::MEMORY)
         {
             _store = std::make_unique<MemoryCacheStore>();
             return;
         }
-        std::random_device device;
-        _root = std::filesystem::temp_directory_path()
-                / ("hipdnn_store_contract_" + std::to_string(device()) + "_"
-                   + std::to_string(device()));
+        if(GetParam() == StoreKind::PLUGIN)
+        {
+            const auto fixtureDir
+                = hipdnn_backend::platform_utilities::getCurrentModuleDirectory().parent_path()
+                  / hipdnn_backend::plugin_constants::getTestPluginDefaultDir()
+                  / "cache_store_fixture";
+            CacheStorePluginManager manager({fixtureDir});
+            _store = manager.open("testmem-alias://contract_" + unique, true);
+            ASSERT_NE(_store, nullptr);
+            return;
+        }
+        _root = std::filesystem::temp_directory_path() / ("hipdnn_store_contract_" + unique);
         std::filesystem::create_directories(_root);
         FileStoreOptions options;
         options.root = _root;
@@ -88,10 +102,17 @@ protected:
 
 INSTANTIATE_TEST_SUITE_P(Stores,
                          TestCacheStoreContract,
-                         ::testing::Values(StoreKind::MEMORY, StoreKind::FILE),
+                         ::testing::Values(StoreKind::MEMORY, StoreKind::FILE, StoreKind::PLUGIN),
                          [](const ::testing::TestParamInfo<StoreKind>& info) {
-                             return info.param == StoreKind::MEMORY ? std::string("Memory")
-                                                                    : std::string("File");
+                             if(info.param == StoreKind::MEMORY)
+                             {
+                                 return std::string("Memory");
+                             }
+                             if(info.param == StoreKind::PLUGIN)
+                             {
+                                 return std::string("Plugin");
+                             }
+                             return std::string("File");
                          });
 
 TEST_P(TestCacheStoreContract, GetReturnsTheWholeValueOfTheLastPut)

@@ -1,7 +1,10 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier:  MIT
 
+#include "../TestPluginConstants.hpp"
+#include "PlatformUtils.hpp"
 #include "cache/BackoffCacheStore.hpp"
+#include "cache/CacheStorePluginManager.hpp"
 #include "cache/CodeIdentity.hpp"
 #include "cache/FileCacheStore.hpp"
 #include "cache/MemoryCacheStore.hpp"
@@ -12,6 +15,7 @@
 #include <hipdnn_data_sdk/utilities/cache/CacheEntryFraming.hpp>
 
 #include <gtest/gtest.h>
+#include <hipdnn_test_sdk/utilities/ScopedEnvironmentVariableSetter.hpp>
 
 #include <atomic>
 #include <chrono>
@@ -2642,6 +2646,46 @@ TEST(TestUnifiedCache, PublishMakesANewFileDestinationReadableByItsGroup)
     EXPECT_NE(std::filesystem::status(team).permissions() & groupRead, perms::none);
 }
 #endif
+
+TEST(TestUnifiedCache, PluginStoreServesL2ReadsWriterAllAndPublishWithoutPostgres)
+{
+    const auto fixtureDir
+        = (hipdnn_backend::platform_utilities::getCurrentModuleDirectory().parent_path()
+           / hipdnn_backend::plugin_constants::getTestPluginDefaultDir() / "cache_store_fixture")
+              .u8string();
+    const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter pluginEnv(
+        "HIPDNN_CACHE_PLUGIN_DIR", fixtureDir);
+
+    // Node 1 writes to L2 (`testmem-alias://`) in `all` writer mode via hipdnnCachePluginOpen.
+    Harness writerNode;
+    writerNode.realSources = openSharedSource;
+    writerNode.config.l2Sources = {"testmem-alias://l2-plugin-demo"};
+    writerNode.config.l2Writer = L2WriterMode::ALL;
+    auto writer = writerNode.makeCache();
+    EXPECT_EQ(writer->put(codeSpec(), KEY, bytesOf("plugin-l2-code")), CacheWrite::STORED);
+    EXPECT_EQ(writer->counters("plugins/test/code").writesL2, 1U);
+    EXPECT_TRUE(writer->info().l2WriterRefusal.empty());
+
+    // Node 2 reads through the minimal read-only `testro://` scheme (only get + release populated)
+    // into a node-local FileCacheStore L1.
+    const ScopedDirectory l1Dir;
+    Harness readerNode;
+    FileStoreOptions fileOptions;
+    fileOptions.root = l1Dir.path;
+    readerNode.l1 = std::make_shared<FileCacheStore>(fileOptions);
+    readerNode.realSources = openSharedSource;
+    readerNode.config.l2Sources = {"testro://l2-plugin-demo"};
+    auto reader = readerNode.makeCache();
+    EXPECT_EQ(textOf(reader->get(codeSpec(), KEY)), "plugin-l2-code");
+    EXPECT_EQ(reader->counters("plugins/test/code").hitsL2, 1U);
+
+    // Maintenance `publish` also writes into a plugin-backed store URL.
+    MaintenanceReport report;
+    const auto pub = reader->publish(
+        "", "testmem-alias://l2-published-demo", {"plugins/test/code"}, false, report);
+    ASSERT_EQ(pub.status, MaintenanceStatus::OK) << pub.message;
+    EXPECT_EQ(report.added, 1U);
+}
 
 } // namespace
 } // namespace hipdnn_backend::cache

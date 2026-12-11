@@ -3,7 +3,7 @@
 
 #include "cache/UnifiedCache.hpp"
 
-#include "cache/BackoffCacheStore.hpp"
+#include "cache/CacheStorePluginManager.hpp"
 #include "cache/CodeIdentity.hpp"
 #include "cache/FileCacheStore.hpp"
 #include "cache/StoreMerge.hpp"
@@ -223,9 +223,12 @@ Placement defaultPlacement(const CacheConfig& config)
 
 std::unique_ptr<ICacheStore> networkedStore(const std::string& url)
 {
-    HIPDNN_BACKEND_LOG_WARN(
-        "unified cache: no store for {} in this build; caching in process memory only",
-        redactStoreUrl(url));
+    if(auto store = CacheStorePluginManager::defaultInstance().open(url, true))
+    {
+        return store;
+    }
+    HIPDNN_BACKEND_LOG_WARN("unified cache: no store plugin for {}; caching in process memory only",
+                            redactStoreUrl(url));
     return nullptr;
 }
 
@@ -349,7 +352,7 @@ std::unique_ptr<ICacheStore> openSharedSource(const std::string& url, bool writa
             options.groupReadable = writable;
             return std::make_unique<FileCacheStore>(std::move(options));
         }
-        return nullptr;
+        return CacheStorePluginManager::defaultInstance().open(url, writable);
     }
     catch(...)
     {
