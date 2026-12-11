@@ -872,8 +872,8 @@ against the artifacts of an existing Multi-Arch CI run:
 | Input | Example | Meaning |
 | --- | --- | --- |
 | `artifact_run_id` | `45422994674` | The Multi-Arch CI run whose build to test. |
-| `linux_amdgpu_families` | `gfx90a,gfx94X,gfx950` | Linux families, same names as Multi-Arch CI. One dispatch runs each of them. |
-| `windows_amdgpu_families` | `none` | Same input name as Multi-Arch CI. Only `none` is accepted. |
+| `linux_amdgpu_families` | `gfx90a,gfx94X,gfx950` or `all` | Linux families, same names as Multi-Arch CI (`gfx94X` or `gfx94X-dcgpu`). `all` runs every family that has a Linux test runner. `none` skips Linux. |
+| `windows_amdgpu_families` | `none` or `all` | Windows families, same names as Multi-Arch CI. `all` runs every family that has a Windows test runner. `none` skips Windows. |
 | `components` | `miopenprovider,hipkernelprovider` | Any of `hipdnn-integration-tests`, `miopenprovider`, `hipkernelprovider`, `hipblasltprovider`. |
 | `test_type` | `standard` | Tier. The run is cumulative, as in CI: `standard` also runs the `quick` suites of the selected ops. |
 | `ops` | `BatchnormInference,BatchnormInferencePointwise` | Bundle operation directories (globs allowed). Each must exist in the selected tiers. |

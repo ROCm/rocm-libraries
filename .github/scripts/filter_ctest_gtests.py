@@ -192,7 +192,9 @@ def parse_commands(text: str) -> list[Command]:
             continue
         match = name_re.match(text, pos)
         if not match:
-            raise FilterError(f"unexpected CMake text at offset {pos}: {text[pos:pos+40]!r}")
+            raise FilterError(
+                f"unexpected CMake text at offset {pos}: {text[pos:pos+40]!r}"
+            )
         name = match.group(0)
         cursor = match.end()
         while cursor < len(text) and text[cursor] in " \t":
@@ -257,7 +259,9 @@ def _parse_args(text: str, pos: int) -> tuple[list[Arg], int]:
             pos = end
         else:
             end = pos
-            while end < len(text) and not text[end].isspace() and text[end] not in "()#\"":
+            while (
+                end < len(text) and not text[end].isspace() and text[end] not in '()#"'
+            ):
                 end += 1
             args.append(Arg(text[pos:end], text[pos:end]))
             pos = end
@@ -293,7 +297,9 @@ class Entry:
 
     def signature(self) -> tuple[str, ...]:
         """The command without its gtest filter, to find entries that repeat each other."""
-        return tuple(a.value for a in self.command_args if not a.value.startswith(FILTER_FLAG))
+        return tuple(
+            a.value for a in self.command_args if not a.value.startswith(FILTER_FLAG)
+        )
 
 
 def _entries(commands: list[Command]) -> dict[str, Entry]:
@@ -314,7 +320,8 @@ def _entries(commands: list[Command]) -> dict[str, Entry]:
                 (
                     i
                     for i, a in enumerate(rest)
-                    if a.value in ("WORKING_DIRECTORY", "CONFIGURATIONS", "COMMAND_EXPAND_LISTS")
+                    if a.value
+                    in ("WORKING_DIRECTORY", "CONFIGURATIONS", "COMMAND_EXPAND_LISTS")
                 ),
                 len(rest),
             )
@@ -417,7 +424,10 @@ def process_text(text: str, plan: Plan) -> tuple[str, list[str]]:
             seen_signatures.add(signature)
         kept[entry.name] = new_value
 
-    out = [_leading_comments(text), "# Narrowed by filter_ctest_gtests.py (workflow-selected tests)."]
+    out = [
+        _leading_comments(text),
+        "# Narrowed by filter_ctest_gtests.py (workflow-selected tests).",
+    ]
     report = []
     for name, value in kept.items():
         entry = entries[name]
@@ -448,16 +458,24 @@ def wanted_suite_patterns(ops: list[str], tier: str, tier_only: bool) -> list[st
     """``<tier>_<Op>_*`` for each tier and op. Ops may use ``*`` and ``?``."""
     for op in ops:
         if not OP_PATTERN_RE.match(op):
-            raise FilterError(f"invalid op {op!r}: use letters, digits, '_', '*' and '?'")
+            raise FilterError(
+                f"invalid op {op!r}: use letters, digits, '_', '*' and '?'"
+            )
     return [f"{t}_{op}_*" for t in tiers_up_to(tier, tier_only) for op in ops]
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--test-dir", required=True, type=Path, help="component ctest directory")
+    parser.add_argument(
+        "--test-dir", required=True, type=Path, help="component ctest directory"
+    )
     parser.add_argument("--tier", required=True, choices=TIERS)
-    parser.add_argument("--ops", default="", help="comma-separated bundle ops, globs allowed")
-    parser.add_argument("--gtest-filter", default="", help="gtest filter used instead of --ops")
+    parser.add_argument(
+        "--ops", default="", help="comma-separated bundle ops, globs allowed"
+    )
+    parser.add_argument(
+        "--gtest-filter", default="", help="gtest filter used instead of --ops"
+    )
     parser.add_argument("--tier-only", action="store_true", help="skip the lower tiers")
     parser.add_argument("--dry-run", action="store_true", help="report without writing")
     args = parser.parse_args(argv)
@@ -488,7 +506,9 @@ def run(args: argparse.Namespace) -> int:
     total = 0
     for path in files:
         new_text, report = process_text(path.read_text(encoding="utf-8"), plan)
-        print(f"{path}: kept {len(report)} test entr{'y' if len(report) == 1 else 'ies'}")
+        print(
+            f"{path}: kept {len(report)} test entr{'y' if len(report) == 1 else 'ies'}"
+        )
         for line in report:
             print(f"  {line}")
         total += len(report)

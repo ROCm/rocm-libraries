@@ -16,7 +16,7 @@
 #
 # Example (hipDNN bundle ops, standard tier, MIOpen + hipKernel providers):
 #   artifact_run_id:          <Multi-Arch CI run id>
-#   linux_amdgpu_families:    gfx90a,gfx94X,gfx950
+#   linux_amdgpu_families:    all
 #   windows_amdgpu_families:  none
 #   components:               miopenprovider,hipkernelprovider
 #   test_type:                standard
@@ -49,15 +49,17 @@ on:
         default: "48484458624"
       linux_amdgpu_families:
         description: >-
-          Comma-separated Linux families, same names as Multi-Arch CI:
-          gfx90a, gfx94X, gfx950
+          Comma-separated Linux families, same names as Multi-Arch CI
+          (gfx94X or gfx94X-dcgpu). Use "all" for every family that has a
+          Linux test runner, or "none" to skip Linux.
         required: true
         type: string
         default: gfx90a,gfx94X,gfx950
       windows_amdgpu_families:
         description: >-
-          Same input name as Multi-Arch CI. Only "none" is accepted; this
-          workflow does not run Windows.
+          Comma-separated Windows families, same names as Multi-Arch CI.
+          Use "all" for every family that has a Windows test runner, or
+          "none" to skip Windows.
         required: true
         type: string
         default: none
@@ -153,7 +155,7 @@ jobs:
         id: labels
         run: python .github/scripts/filtered_tests_matrix.py labels
 
-      - name: Build a test matrix for each Linux family
+      - name: Build a test matrix for each family
         id: matrix
         working-directory: TheRock
         env:
@@ -161,40 +163,53 @@ jobs:
         run: |
           python - << 'PY'
           import json, os, subprocess, sys
-          if os.environ["WINDOWS_AMDGPU_FAMILIES"] != "none":
-              print("::error::windows_amdgpu_families must be none", file=sys.stderr)
+          sys.path.insert(0, "build_tools")
+          sys.path.insert(0, "../.github/scripts")
+          from github_actions.amdgpu_family_matrix import (  # noqa: E402
+              get_all_families_for_trigger_types,
+              get_cpu_test_runner,
+          )
+          import filtered_tests_matrix as filt_matrix  # noqa: E402
+
+          try:
+              matrix = get_all_families_for_trigger_types([])
+              selected = []
+              for platform, raw in (
+                  ("linux", os.environ["LINUX_AMDGPU_FAMILIES"]),
+                  ("windows", os.environ["WINDOWS_AMDGPU_FAMILIES"]),
+              ):
+                  selected.extend(filt_matrix.resolve_families(raw, platform, matrix))
+          except filt_matrix.MatrixError as error:
+              print(f"::error::{error}", file=sys.stderr)
               sys.exit(1)
-          families = {
-              "gfx94X": ("gfx94X-dcgpu", "gfx942", "linux-gfx942-1gpu-ccs-csp-ossci-rocm"),
-              "gfx94X-dcgpu": ("gfx94X-dcgpu", "gfx942", "linux-gfx942-1gpu-ccs-csp-ossci-rocm"),
-              "gfx950": ("gfx950-dcgpu", "gfx950", "linux-gfx950-1gpu-ccs-ossci-rocm"),
-              "gfx950-dcgpu": ("gfx950-dcgpu", "gfx950", "linux-gfx950-1gpu-ccs-ossci-rocm"),
-              "gfx90a": ("gfx90a", "gfx90a", "linux-gfx90a-1gpu-ossci-rocm"),
+          if not selected:
+              print("::error::no families selected", file=sys.stderr)
+              sys.exit(1)
+          cpu_runners = {
+              "linux": "ubuntu-24.04",
+              "windows": get_cpu_test_runner("windows"),
           }
-          requested = [item.strip() for item in os.environ["LINUX_AMDGPU_FAMILIES"].split(",") if item.strip()]
-          if not requested:
-              print("::error::linux_amdgpu_families is empty", file=sys.stderr)
-              sys.exit(1)
           combined = []
-          for name in requested:
-              spec = families.get(name)
-              if spec is None:
-                  print(f"::error::Unsupported linux_amdgpu_families entry {name}", file=sys.stderr)
-                  sys.exit(1)
-              family, targets, runner = spec
-              fetched = os.environ["RUNNER_TEMP"] + f"/fetched-{family}.txt"
+          for spec in selected:
+              family = spec["amdgpu_family"]
+              platform = spec["platform"]
+              fetched = os.environ["RUNNER_TEMP"] + f"/fetched-{platform}-{family}.txt"
               env = os.environ.copy()
               env.update(
                   AMDGPU_FAMILIES=family,
-                  AMDGPU_TARGETS=targets,
-                  TEST_RUNS_ON=runner,
-                  TEST_RUNS_ON_CPU="ubuntu-24.04",
+                  AMDGPU_TARGETS=spec["amdgpu_targets"],
+                  TEST_RUNS_ON=spec["test_runs_on"],
+                  TEST_RUNS_ON_CPU=cpu_runners[platform],
                   BUILD_VARIANT="release",
                   SKIP_STAGES="",
                   GITHUB_OUTPUT=fetched,
               )
               subprocess.run(
-                  ["python", "build_tools/github_actions/fetch_test_configurations.py", "--platform=linux"],
+                  [
+                      "python",
+                      "build_tools/github_actions/fetch_test_configurations.py",
+                      f"--platform={platform}",
+                  ],
                   check=True,
                   env=env,
               )
@@ -203,7 +218,9 @@ jobs:
                   if line.startswith("components="):
                       components = line.split("=", 1)[1].strip()
               env["COMPONENTS_JSON"] = components
-              env["GITHUB_OUTPUT"] = os.environ["RUNNER_TEMP"] + f"/narrowed-{family}.txt"
+              env["GITHUB_OUTPUT"] = (
+                  os.environ["RUNNER_TEMP"] + f"/narrowed-{platform}-{family}.txt"
+              )
               narrowed = subprocess.run(
                   ["python", "../.github/scripts/filtered_tests_matrix.py", "matrix"],
                   env=env,
@@ -214,12 +231,14 @@ jobs:
                   sys.stderr.write(narrowed.stdout + narrowed.stderr)
                   sys.exit(narrowed.returncode)
               for item in json.loads(narrowed.stdout):
+                  item["platform"] = platform
                   item["amdgpu_family"] = family
-                  item["amdgpu_targets"] = targets
+                  item["amdgpu_targets"] = spec["amdgpu_targets"]
                   combined.append(item)
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as handle:
               handle.write("components=" + json.dumps(combined) + "\n")
-          print(f"scheduled {len(combined)} jobs across {', '.join(requested)}")
+          described = ", ".join(f"{spec['platform']}:{spec['amdgpu_family']}" for spec in selected)
+          print(f"scheduled {len(combined)} jobs across {described}")
           PY
 
   test:
@@ -240,7 +259,7 @@ jobs:
       amdgpu_families: ${{ matrix.components.amdgpu_family }}
       amdgpu_targets: ${{ matrix.components.amdgpu_targets }}
       test_runs_on: ${{ matrix.components.test_runner }}
-      platform: linux
+      platform: ${{ matrix.components.platform }}
       component: ${{ toJSON(matrix.components) }}
       release_type: ci
       repository: ROCm/TheRock

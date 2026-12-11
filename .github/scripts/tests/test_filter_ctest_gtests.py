@@ -65,14 +65,18 @@ def filters_of(text):
 
 class GlobTests(unittest.TestCase):
     def test_matches(self):
-        self.assertTrue(filt.glob_matches("quick_*", "quick_BatchnormInference_Default"))
+        self.assertTrue(
+            filt.glob_matches("quick_*", "quick_BatchnormInference_Default")
+        )
         self.assertTrue(filt.glob_matches("a?c", "abc"))
         self.assertFalse(filt.glob_matches("quick_*", "standard_X"))
 
     def test_intersection(self):
         self.assertTrue(filt.globs_intersect("quick_*", "quick_BatchnormInference_*"))
         self.assertTrue(filt.globs_intersect("*Sdpa*", "quick_Sdpa_Default"))
-        self.assertFalse(filt.globs_intersect("standard_*", "quick_BatchnormInference_*"))
+        self.assertFalse(
+            filt.globs_intersect("standard_*", "quick_BatchnormInference_*")
+        )
 
     def test_split_join_round_trip(self):
         positive, negative = filt.split_filter("a:b-c:d")
@@ -82,12 +86,16 @@ class GlobTests(unittest.TestCase):
 
     def test_narrow_keeps_original_when_it_is_narrower(self):
         self.assertEqual(
-            filt.narrow_positive(["quick_BatchnormInference_Default.*"], ["quick_BatchnormInference_*"]),
+            filt.narrow_positive(
+                ["quick_BatchnormInference_Default.*"], ["quick_BatchnormInference_*"]
+            ),
             ["quick_BatchnormInference_Default.*"],
         )
 
     def test_narrow_drops_disjoint(self):
-        self.assertEqual(filt.narrow_positive(["Smoke/*"], ["quick_BatchnormInference_*"]), [])
+        self.assertEqual(
+            filt.narrow_positive(["Smoke/*"], ["quick_BatchnormInference_*"]), []
+        )
 
 
 class ParserTests(unittest.TestCase):
@@ -102,15 +110,23 @@ class ParserTests(unittest.TestCase):
     def test_non_bundle_entries_are_not_bundle_entries(self):
         entries = filt._entries(filt.parse_commands(ENGINE_CTEST + GOLDEN_CTEST))
         self.assertFalse(filt.is_bundle_entry(entries["miopen-provider-unit"]))
-        self.assertFalse(filt.is_bundle_entry(entries["hipdnn_gpu_ref_tests_quick_suite"]))
         self.assertFalse(
-            filt.is_bundle_entry(entries["hipdnn_integration_tests_benchmark_reference_refusal"])
+            filt.is_bundle_entry(entries["hipdnn_gpu_ref_tests_quick_suite"])
+        )
+        self.assertFalse(
+            filt.is_bundle_entry(
+                entries["hipdnn_integration_tests_benchmark_reference_refusal"]
+            )
         )
 
     def test_comment_with_add_test_text_is_ignored(self):
         text = '# add_test(fake "x")\nadd_test(real "../exe" "--gtest_filter=a")\n'
         self.assertEqual(
-            [c.name.lower() for c in filt.parse_commands(text) if c.name.lower() == "add_test"],
+            [
+                c.name.lower()
+                for c in filt.parse_commands(text)
+                if c.name.lower() == "add_test"
+            ],
             ["add_test"],
         )
 
@@ -122,7 +138,9 @@ class RewriteTests(unittest.TestCase):
             plan_for("standard", ["BatchnormInference", "BatchnormInferencePointwise"]),
         )
         filters = filters_of(text)
-        self.assertEqual(list(filters), ["miopen-provider-external-integration_standard_suite"])
+        self.assertEqual(
+            list(filters), ["miopen-provider-external-integration_standard_suite"]
+        )
         value = filters["miopen-provider-external-integration_standard_suite"]
         positive, negative = filt.split_filter(value)
         self.assertEqual(
@@ -139,7 +157,9 @@ class RewriteTests(unittest.TestCase):
         self.assertEqual(len(report), 1)
 
     def test_ops_drop_non_bundle_and_census_entries(self):
-        text, _ = filt.process_text(ENGINE_CTEST, plan_for("standard", ["BatchnormInference"]))
+        text, _ = filt.process_text(
+            ENGINE_CTEST, plan_for("standard", ["BatchnormInference"])
+        )
         self.assertNotIn("miopen-provider-unit", text)
         self.assertNotIn("benchmark_reference", text)
         self.assertNotIn("census_", text)
@@ -160,15 +180,21 @@ class RewriteTests(unittest.TestCase):
         self.assertEqual(len(filters_of(text)), 1)
         self.assertEqual(len(report), 1)
         self.assertEqual(
-            list(filters_of(text).values())[0], "quick_BatchnormInference_Default.*-*DISABLED*"
+            list(filters_of(text).values())[0],
+            "quick_BatchnormInference_Default.*-*DISABLED*",
         )
 
     def test_properties_only_reference_kept_tests(self):
-        text, _ = filt.process_text(GOLDEN_CTEST, plan_for("standard", ["BatchnormInference"]))
+        text, _ = filt.process_text(
+            GOLDEN_CTEST, plan_for("standard", ["BatchnormInference"])
+        )
         entries = filt._entries(filt.parse_commands(text))
         self.assertEqual(
             set(entries),
-            {"hipdnn_golden_data_tests_quick_suite", "hipdnn_golden_data_tests_standard_suite"},
+            {
+                "hipdnn_golden_data_tests_quick_suite",
+                "hipdnn_golden_data_tests_standard_suite",
+            },
         )
         for entry in entries.values():
             self.assertIn("standard", entry.labels)
@@ -180,13 +206,31 @@ class RewriteTests(unittest.TestCase):
             )
             with self.assertRaises(filt.FilterError):
                 filt.run(
-                    filt.parse_args(["--test-dir", tmp, "--tier", "quick", "--ops", "BatchnormInference"])
+                    filt.parse_args(
+                        [
+                            "--test-dir",
+                            tmp,
+                            "--tier",
+                            "quick",
+                            "--ops",
+                            "BatchnormInference",
+                        ]
+                    )
                 )
 
     def test_rejects_unsafe_filter_value(self):
         with self.assertRaises(filt.FilterError):
             filt.build_plan(
-                filt.parse_args(["--test-dir", ".", "--tier", "quick", "--gtest-filter", "a]]; rm -rf /"])
+                filt.parse_args(
+                    [
+                        "--test-dir",
+                        ".",
+                        "--tier",
+                        "quick",
+                        "--gtest-filter",
+                        "a]]; rm -rf /",
+                    ]
+                )
             )
 
     def test_requires_exactly_one_selector(self):
@@ -197,18 +241,39 @@ class RewriteTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "CTestTestfile.cmake"
             path.write_text(GOLDEN_CTEST, encoding="utf-8")
-            args = ["--test-dir", tmp, "--tier", "standard", "--ops", "BatchnormInference"]
+            args = [
+                "--test-dir",
+                tmp,
+                "--tier",
+                "standard",
+                "--ops",
+                "BatchnormInference",
+            ]
             self.assertEqual(filt.main(args + ["--dry-run"]), 0)
             self.assertEqual(path.read_text(encoding="utf-8"), GOLDEN_CTEST)
             self.assertEqual(filt.main(args), 0)
-            self.assertIn("standard_BatchnormInference_*", path.read_text(encoding="utf-8"))
+            self.assertIn(
+                "standard_BatchnormInference_*", path.read_text(encoding="utf-8")
+            )
 
     @unittest.skipUnless(shutil.which("ctest"), "ctest not installed")
     def test_ctest_accepts_the_rewritten_file(self):
         with tempfile.TemporaryDirectory() as tmp:
-            Path(tmp, "CTestTestfile.cmake").write_text(ENGINE_CTEST.replace('subdirs("sub")\n', ""), encoding="utf-8")
+            Path(tmp, "CTestTestfile.cmake").write_text(
+                ENGINE_CTEST.replace('subdirs("sub")\n', ""), encoding="utf-8"
+            )
             self.assertEqual(
-                filt.main(["--test-dir", tmp, "--tier", "standard", "--ops", "BatchnormInference"]), 0
+                filt.main(
+                    [
+                        "--test-dir",
+                        tmp,
+                        "--tier",
+                        "standard",
+                        "--ops",
+                        "BatchnormInference",
+                    ]
+                ),
+                0,
             )
             result = subprocess.run(
                 ["ctest", "-N", "-L", "^standard$", "-LE", "ex_gpu", "--test-dir", tmp],
@@ -223,15 +288,34 @@ class RewriteTests(unittest.TestCase):
 class MatrixTests(unittest.TestCase):
     COMPONENTS = json.dumps(
         [
-            {"job_name": "miopenprovider", "test_script": "python run.py", "total_shards": 4, "shard_arr": [1, 2, 3, 4]},
-            {"job_name": "hipkernelprovider", "test_script": "python run.py", "total_shards": 2, "shard_arr": [1, 2]},
+            {
+                "job_name": "miopenprovider",
+                "test_script": "python run.py",
+                "total_shards": 4,
+                "shard_arr": [1, 2, 3, 4],
+            },
+            {
+                "job_name": "hipkernelprovider",
+                "test_script": "python run.py",
+                "total_shards": 2,
+                "shard_arr": [1, 2],
+            },
             {"job_name": "rocblas", "test_script": "python run.py"},
         ]
     )
 
-    def build(self, requested, ops="BatchnormInference", gtest_filter="", tier_only=False):
+    def build(
+        self, requested, ops="BatchnormInference", gtest_filter="", tier_only=False
+    ):
         return matrix.build_matrix(
-            self.COMPONENTS, requested, "standard", ops, gtest_filter, tier_only, "ROCm/rocm-libraries", "a" * 40
+            self.COMPONENTS,
+            requested,
+            "standard",
+            ops,
+            gtest_filter,
+            tier_only,
+            "ROCm/rocm-libraries",
+            "a" * 40,
         )
 
     def test_only_requested_components_with_one_shard(self):
@@ -242,8 +326,12 @@ class MatrixTests(unittest.TestCase):
         self.assertEqual(result[0]["test_type"], "standard")
 
     def test_script_fetches_filters_then_runs_the_original(self):
-        script = self.build(["miopenprovider"], ops="BatchnormInference,BatchnormInferencePointwise")[0]["test_script"]
-        self.assertIn("raw.githubusercontent.com/ROCm/rocm-libraries/" + "a" * 40, script)
+        script = self.build(
+            ["miopenprovider"], ops="BatchnormInference,BatchnormInferencePointwise"
+        )[0]["test_script"]
+        self.assertIn(
+            "raw.githubusercontent.com/ROCm/rocm-libraries/" + "a" * 40, script
+        )
         self.assertIn('"$THEROCK_BIN_DIR/miopen_plugin"', script)
         self.assertIn("--ops BatchnormInference,BatchnormInferencePointwise", script)
         self.assertTrue(script.endswith("&& python run.py"))
@@ -254,7 +342,12 @@ class MatrixTests(unittest.TestCase):
         self.assertIn("'Batch*;touch x'", script)
 
     def test_gtest_filter_and_tier_only_flags(self):
-        script = self.build(["hipkernelprovider"], ops="", gtest_filter="quick_BatchnormInference_Default.*", tier_only=True)[0]["test_script"]
+        script = self.build(
+            ["hipkernelprovider"],
+            ops="",
+            gtest_filter="quick_BatchnormInference_Default.*",
+            tier_only=True,
+        )[0]["test_script"]
         self.assertIn("--gtest-filter 'quick_BatchnormInference_Default.*'", script)
         self.assertIn("--tier-only", script)
 
@@ -277,18 +370,25 @@ class MatrixTests(unittest.TestCase):
             matrix.validate_components([])
 
     def test_validate_ops_checks_bundle_directories(self):
-        listing = {"quick": ["BatchnormInference", "SdpaFwd"], "standard": ["BatchnormInference"]}
+        listing = {
+            "quick": ["BatchnormInference", "SdpaFwd"],
+            "standard": ["BatchnormInference"],
+        }
 
         def list_dir(_repo, _ref, path):
             return listing[path.rsplit("/", 1)[1]]
 
-        matrix.validate_ops(["Batchnorm*"], "standard", False, "r/r", "x" * 40, list_dir)
+        matrix.validate_ops(
+            ["Batchnorm*"], "standard", False, "r/r", "x" * 40, list_dir
+        )
         with self.assertRaises(matrix.MatrixError):
             matrix.validate_ops(["Nope"], "standard", False, "r/r", "x" * 40, list_dir)
         # SdpaFwd exists only in quick: fine with the cascade, not with --tier-only.
         matrix.validate_ops(["SdpaFwd"], "standard", False, "r/r", "x" * 40, list_dir)
         with self.assertRaises(matrix.MatrixError):
-            matrix.validate_ops(["SdpaFwd"], "standard", True, "r/r", "x" * 40, list_dir)
+            matrix.validate_ops(
+                ["SdpaFwd"], "standard", True, "r/r", "x" * 40, list_dir
+            )
 
     def test_main_writes_outputs(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -329,6 +429,88 @@ class MatrixTests(unittest.TestCase):
         with mock.patch.dict(os.environ, env, clear=True):
             self.assertEqual(matrix.main(["labels"]), 1)
             self.assertEqual(matrix.main([]), 2)
+
+
+FAMILIES = {
+    "gfx94x": {
+        "linux": {
+            "family": "gfx94X-dcgpu",
+            "fetch-gfx-targets": ["gfx942"],
+            "test-runs-on": "linux-gfx942",
+            "build_variants": ["release"],
+        }
+    },
+    "gfx90a": {
+        "linux": {
+            "family": "gfx90a",
+            "fetch-gfx-targets": ["gfx90a"],
+            "test-runs-on": "linux-gfx90a",
+            "build_variants": ["release"],
+        },
+        "windows": {
+            "family": "gfx90a",
+            "fetch-gfx-targets": ["gfx90a"],
+            "test-runs-on": "",
+            "build_variants": ["release"],
+        },
+    },
+    "gfx110x": {
+        "linux": {
+            "family": "gfx110X-all",
+            "fetch-gfx-targets": ["gfx1100", "gfx1101"],
+            "test-runs-on": "linux-gfx110X",
+            "build_variants": ["release"],
+        },
+        "windows": {
+            "family": "gfx110X-all",
+            "fetch-gfx-targets": ["gfx1100", "gfx1101"],
+            "test-runs-on": "windows-gfx110X",
+            "build_variants": ["release"],
+        },
+    },
+    "gfx900": {
+        "linux": {
+            "family": "gfx900",
+            "fetch-gfx-targets": ["gfx900"],
+            "test-runs-on": "",
+            "build_variants": ["release"],
+        }
+    },
+}
+
+
+class FamilyTests(unittest.TestCase):
+    def test_all_keeps_families_with_a_runner(self):
+        selected = matrix.resolve_families("all", "linux", FAMILIES)
+        self.assertEqual(
+            [item["amdgpu_family"] for item in selected],
+            ["gfx94X-dcgpu", "gfx90a", "gfx110X-all"],
+        )
+        gfx110 = selected[-1]
+        self.assertEqual(gfx110["platform"], "linux")
+        self.assertEqual(gfx110["amdgpu_targets"], "gfx1100,gfx1101")
+        self.assertEqual(gfx110["test_runs_on"], "linux-gfx110X")
+
+    def test_all_on_windows_skips_families_without_a_runner(self):
+        selected = matrix.resolve_families("all", "windows", FAMILIES)
+        self.assertEqual([item["amdgpu_family"] for item in selected], ["gfx110X-all"])
+
+    def test_none_selects_nothing(self):
+        self.assertEqual(matrix.resolve_families("none", "linux", FAMILIES), [])
+        self.assertEqual(matrix.resolve_families("", "windows", FAMILIES), [])
+
+    def test_alias_and_key_dedupe(self):
+        selected = matrix.resolve_families("gfx94X,gfx94X-dcgpu", "linux", FAMILIES)
+        self.assertEqual(len(selected), 1)
+        self.assertEqual(selected[0]["matrix_key"], "gfx94x")
+
+    def test_unknown_family_is_an_error(self):
+        with self.assertRaises(matrix.MatrixError):
+            matrix.resolve_families("gfx999", "linux", FAMILIES)
+
+    def test_explicit_family_with_no_runner_is_an_error(self):
+        with self.assertRaises(matrix.MatrixError):
+            matrix.resolve_families("gfx900", "linux", FAMILIES)
 
 
 if __name__ == "__main__":

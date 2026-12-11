@@ -68,6 +68,88 @@ def parse_list(value: str) -> list[str]:
     return [item.strip() for item in value.split(",") if item.strip()]
 
 
+def lookup_family(token: str, families: dict) -> str:
+    """Match a Multi-Arch family token to a matrix key.
+
+    Accepts the matrix key (``gfx94x``) or the artifact family string
+    (``gfx94X-dcgpu``). Comparison is case-insensitive, as in
+    TheRock's ``configure_multi_arch_ci.py``.
+    """
+    key = token.strip().lower()
+    if key in families:
+        return key
+    matches = [
+        name
+        for name, config in families.items()
+        if any(
+            isinstance(info, dict) and str(info.get("family", "")).lower() == key
+            for info in config.values()
+        )
+    ]
+    if len(matches) == 1:
+        return matches[0]
+    known = ", ".join(sorted(families))
+    raise MatrixError(f"unsupported GPU family {token!r}; known families: {known}")
+
+
+def resolve_families(requested: str, platform: str, families: dict) -> list[dict]:
+    """Resolve one platform's family input into runnable test targets.
+
+    ``all`` expands to every family in ``families`` that has this platform, a
+    ``release`` build, and a test runner. ``none`` (or an empty value) selects
+    nothing. Any other comma-separated list is matched with ``lookup_family``.
+    Families with no runner are skipped, the same way Multi-Arch builds them
+    but does not test them. An explicit list that resolves to nothing is an
+    error, so a typo cannot schedule an empty run.
+    """
+    tokens = parse_list(requested)
+    lowered = [token.lower() for token in tokens]
+    if not tokens or lowered == ["none"]:
+        return []
+    expand_all = lowered == ["all"]
+    names = (
+        list(families)
+        if expand_all
+        else [lookup_family(token, families) for token in tokens]
+    )
+
+    resolved: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    for name in names:
+        info = families[name].get(platform)
+        if not isinstance(info, dict):
+            if expand_all:
+                continue
+            print(f"skip {name} on {platform}: no {platform} entry")
+            continue
+        if "release" not in info.get("build_variants", ["release"]):
+            print(f"skip {name} on {platform}: no release build")
+            continue
+        runner = info.get("test-runs-on") or ""
+        if not runner:
+            print(f"skip {name} on {platform}: no test runner")
+            continue
+        artifact = info["family"]
+        if (platform, artifact) in seen:
+            continue
+        seen.add((platform, artifact))
+        resolved.append(
+            {
+                "platform": platform,
+                "matrix_key": name,
+                "amdgpu_family": artifact,
+                "amdgpu_targets": ",".join(info["fetch-gfx-targets"]),
+                "test_runs_on": runner,
+            }
+        )
+    if not expand_all and tokens and not resolved:
+        raise MatrixError(
+            f"{platform}_amdgpu_families={requested!r} matched no family with a "
+            f"{platform} test runner"
+        )
+    return resolved
+
+
 def validate_components(requested: list[str]) -> list[str]:
     if not requested:
         raise MatrixError("no component requested")
