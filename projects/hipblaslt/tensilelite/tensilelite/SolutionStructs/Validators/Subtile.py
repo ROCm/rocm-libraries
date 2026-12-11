@@ -13,8 +13,8 @@ known bug. They answer in rejection-reason strings -- ``None`` means the
 geometry is fine -- because the same predicates drive the stack-height backoff
 ladder and produce the message the caller rejects with.
 
-Public entry points: :func:`subtileStackForTLU1`, :func:`subtileTLU1StackReason`
-and :func:`validateSubtileGRKPartition`.
+Public entry points: :func:`subtileStackForTLU1`, :func:`subtileTLU1StackReason`,
+:func:`validateSubtileGRKPartition` and :func:`validateDualPeriodPartitionPrefetch`.
 """
 
 from ..Utilities import reject
@@ -218,3 +218,34 @@ def validateSubtileGRKPartition(state, printRejectionReason):
              % (tc, loadRatioGR, localSubtileGrid[0], state["MIWaveGroup"][d]))
       return False
   return True
+
+
+def validateDualPeriodPartitionPrefetch(state, printRejectionReason):
+  # Dual-period MXFP8 always schedules partition-directed prefetch, which needs
+  # at least two partitions.  The scheduler halves each per-wave MFMA tile dim in
+  # multiples of the scale LR granularity (mainLoop's forced split), so a tile
+  # where neither dim splits asserts at codegen; reject it here instead.
+  if not state.get("_DualPeriodMXFP8"):
+    return True
+  # Lazy import for the same reason as validateSubtileGRKPartition.
+  from ...Components.Subtile.Kernel import (TileInfo, partitionPrefetchGranularity,
+                                            selectABGeometry, selectMXScaleGeometry)
+  from ...Components.Subtile.LogicalScheduler import SchedulerConfig
+  numTiles = []
+  granularity = []
+  numPartitions = 1
+  for tc in ("A", "B"):
+    tiles = int(TileInfo(selectABGeometry(state, tc), tc, None, state).localMMATileGrid[0])
+    scaleGeometry = (selectMXScaleGeometry(state, "MXS" + tc)
+                     if state["ProblemType"]["MXBlock" + tc] else None)
+    mn = partitionPrefetchGranularity(scaleGeometry)
+    numPartitions *= SchedulerConfig.evenSplitPartitionCount(tiles, mn)
+    numTiles.append(tiles)
+    granularity.append(mn)
+  if numPartitions > 1:
+    return True
+  reject(state, printRejectionReason,
+         "UseSubtileImpl=1 dual-period MXFP8 needs more than one prefetch partition: "
+         "per-wave MFMA tile grid %dx%d does not split at scale local-read granularity %dx%d"
+         % (numTiles[0], numTiles[1], granularity[0], granularity[1]))
+  return False

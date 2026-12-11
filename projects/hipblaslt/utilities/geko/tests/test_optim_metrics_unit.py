@@ -28,6 +28,8 @@ def _gemm_row(**overrides):
         "compute_type": "f32_r",
         "scaleA": 1,
         "scaleB": 1,
+        "swizzle_a": 0,
+        "swizzle_b": 0,
     }
     row.update(overrides)
     return row

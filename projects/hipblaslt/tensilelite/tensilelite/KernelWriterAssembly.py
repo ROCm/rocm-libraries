@@ -85,7 +85,6 @@ from .Components.GlobalWriteBatch import GlobalWriteBatchWriter, emitFusedA2AGat
 from .Components.Subtile import SubtileModTileStore
 from .Components.Subtile.SubtileScaleEmit import modTileDim, modTileRequire, OddScaleSchemeError
 from .Components.Subtile.SubtileLdsBuffers import rotationSgprNames
-from .Components.Subtile.LogicalScheduler import ScheduleNotConverged
 from .Components.Signature import FUSED_A2A_A2AGEMM_DONE_OFFSET, FUSED_A2A_A2AGEMM_FLAG_OFFSET, \
     FUSED_A2A_CURSOR_BYTES, FUSED_A2A_DRAIN_SEND, FUSED_A2A_LINE_BYTES, FUSED_A2A_MAX_RANKS, \
     FUSED_A2A_TAIL_COPY_BYTES, PEER_GROUP_BYTES, fusedA2AKernArgLayout
@@ -307,6 +306,9 @@ def _scaffoldRecordsReads(writer) -> bool:
 ################################################################################
 class KernelWriterAssembly(KernelWriter):
 
+  # Class-level default so writers built without __init__ (unit tests) stay strict.
+  errorTolerant: bool = False
+
   ##############################################################################
   # Init
   ##############################################################################
@@ -314,8 +316,10 @@ class KernelWriterAssembly(KernelWriter):
       self,
       assembler: Assembler,
       debugConfig: DebugConfig,
+      errorTolerant: bool = False,
     ):
     super(KernelWriterAssembly, self).__init__(assembler, debugConfig)
+    self.errorTolerant = errorTolerant
     self.globalread_gpr_record = GlobalReadGprRecord()
     # TailFolding: GSU split starts of paired-parity TDM sets applied once after the pair (see
     # initTDMDescriptorWaveSeparated); reset per kernel in getSourceFileString
@@ -434,8 +438,7 @@ class KernelWriterAssembly(KernelWriter):
         code = self._getKernelSource(kernel)
       code = applyDebugDisableInstrMask(code, kernel.get("DebugDisableInstrMask", 0))
       errcode = 0
-    # ScheduleNotConverged is deliberately not a RuntimeError, so it is listed here: a candidate that does not schedule is skipped.
-    except (RuntimeError, ScheduleNotConverged) as e:
+    except RuntimeError as e:
       printWarning(f"Failed to generate assembly source code for {kernel}: {e}")
       code = ""
       errcode = -2
@@ -3305,6 +3308,10 @@ class KernelWriterAssembly(KernelWriter):
     which any change to the kernarg layout or to the store epilogue's peak
     can undo -- so for these kernels make it loud rather than silent.
 
+    Library builds exit. An error tolerant writer (tuning) raises RuntimeError
+    instead, so getSourceFileString drops the candidate (error -2): aborting
+    the whole run costs more than losing one candidate.
+
     judgeRegisterBudget calls this with the counts it judges, and
     stopOnOverflowedResources with the pool sizes before it stops a kernel
     early, so stopping early cannot drop such a kernel either.
@@ -3319,19 +3326,25 @@ class KernelWriterAssembly(KernelWriter):
     """
     if not self.states.postLoopStoreInNll or self.states.dropsOnRegisterOverflow:
       return
+    msg = None
     if totalVgprs > self.states.regCaps["MaxVgpr"]:
-      printExit("PostLoopStoreInNll kernel %s needs %u VGPRs against a cap of %u. "
-                "It would be emitted as an empty shell and silently dropped from "
-                "the library."
-                % (self.states.kernelName, totalVgprs,
-                   self.states.regCaps["MaxVgpr"]))
+      msg = ("PostLoopStoreInNll kernel %s needs %u VGPRs against a cap of %u. "
+             "It would be emitted as an empty shell and silently dropped from "
+             "the library."
+             % (self.states.kernelName, totalVgprs,
+                self.states.regCaps["MaxVgpr"]))
     elif totalSgprs > self.states.regCaps["MaxSgpr"]:
-      printExit("PostLoopStoreInNll kernel %s needs %u SGPRs against a cap of %u. "
-                "It would be emitted as an empty shell and silently dropped from "
-                "the library. Re-check the persistent constant park set "
-                "against the current SGPR peak."
-                % (self.states.kernelName, totalSgprs,
-                   self.states.regCaps["MaxSgpr"]))
+      msg = ("PostLoopStoreInNll kernel %s needs %u SGPRs against a cap of %u. "
+             "It would be emitted as an empty shell and silently dropped from "
+             "the library. Re-check the persistent constant park set "
+             "against the current SGPR peak."
+             % (self.states.kernelName, totalSgprs,
+                self.states.regCaps["MaxSgpr"]))
+    if msg is None:
+      return
+    if self.errorTolerant:
+      raise RuntimeError(msg)
+    printExit(msg)
 
   ##############################################################################
   # deferRegisterOverflowForAllocation

@@ -10,7 +10,7 @@ import yaml
 
 from geko.bench.log import parse
 from geko import schemas
-from geko.constants import GEMM_LOG_FIELDS
+from geko.constants import GEMM_LOG_FIELDS, SWIZZLE_FIELDS
 from geko.schemas import GemmConfig, GemmType, RunState
 
 
@@ -47,7 +47,7 @@ def test_tensile_triple_xf32():
 def test_workload_log_rows_keys_and_sample_values():
     gt = GemmType.from_tensile("N", "T", "B", "B", "S")
     row = GemmConfig(gt, [[1024, 1024, 1, 1024]]).workload_log_rows()[0]
-    assert set(row) == set(GEMM_LOG_FIELDS)
+    assert set(row) == set(GEMM_LOG_FIELDS) - set(SWIZZLE_FIELDS)
     assert row["M"] == 1024 and row["transB"] == "T"
 
 
@@ -82,7 +82,7 @@ def test_workload_log_rows_tensile_only():
     gt = GemmType.from_tensile("N", "N", "B", "B", "S")
     rows = GemmConfig(gt, [[64, 64, 1, 64]]).workload_log_rows()
     assert len(rows) == 1
-    assert set(rows[0]) == set(GEMM_LOG_FIELDS)
+    assert set(rows[0]) == set(GEMM_LOG_FIELDS) - set(SWIZZLE_FIELDS)
 
 
 def test_workload_log_rows_with_logical():

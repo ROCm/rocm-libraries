@@ -15,6 +15,7 @@ from typing import Iterable
 import numpy as np
 import pandas as pd
 
+from geko.bench.utils import ensure_scale_columns
 from geko.constants import GEMM_FIELDS, MX_SCALING_FORMAT_PRESWIZZLED
 from geko.gemm_metrics import arithmetic_intensity, categorize, categorize_2
 
@@ -74,7 +75,7 @@ def _load_and_normalize_weights(
     if not path.is_file():
         logger.warning(f"Summary file '{path}' not found; skipping weighted metrics")
         return None
-    weights = _canonical_scale_codes(pd.read_csv(path))
+    weights = _canonical_scale_codes(ensure_scale_columns(pd.read_csv(path)))
 
     if "compute_type" in weights.columns:
         weights["compute_type"] = (

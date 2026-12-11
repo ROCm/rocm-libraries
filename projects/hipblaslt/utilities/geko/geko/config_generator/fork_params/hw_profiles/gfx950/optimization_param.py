@@ -5,6 +5,7 @@ import warnings
 from typing import Any, Dict, List, Optional, Tuple
 
 from geko.config_generator.constants import dataSize
+from geko.constants import SWIZZLE_FREE_MULTIPLE, SWIZZLE_K_MULTIPLE
 from geko.config_generator.fork_params.optimization_param import (
     BaseOptimizationParams,
     param,
@@ -530,6 +531,11 @@ class GFX950GAParams(BaseOptimizationParams):
         ]
 
 
+# TensileLite's swizzleTensorMaxDepthU (Common/Utilities.py) for a pre-shuffled MXFP8
+# operand: (4096 // 16) elements per 16-row block, divided by 1 byte per element.
+SWIZZLE_MAX_DEPTH_U = 256
+
+
 class GFX950SubtileParams(BaseOptimizationParams):
     """GFX950 subtile profile — UseSubtileImpl=1 variants.
 
@@ -538,6 +544,8 @@ class GFX950SubtileParams(BaseOptimizationParams):
     The ranges cover every value the shipped gfx950 MXFP8 subtile logic uses
     (checked by a unit test) plus the DepthU 1024 / WorkGroupMapping values that
     win for skinny shapes.
+    A pre-shuffled (swizzled) operand additionally caps DepthU and asserts
+    the padding of K and of the swizzled free dimension.
     """
 
     @param
@@ -546,7 +554,28 @@ class GFX950SubtileParams(BaseOptimizationParams):
 
     @param
     def depth_u(self, ctx: SizeContext) -> ForkParameter:
-        return self._make_param("DepthU", [64, 128, 256, 512, 1024])
+        depth_u = [64, 128, 256, 512, 1024]
+        if self._gt.swizzle_a or self._gt.swizzle_b:
+            depth_u = [d for d in depth_u if d <= SWIZZLE_MAX_DEPTH_U]
+        return self._make_param("DepthU", depth_u)
+
+    @param
+    def assert_summation_element_multiple(self, ctx: SizeContext) -> Optional[ForkParameter]:
+        if not (self._gt.swizzle_a or self._gt.swizzle_b):
+            return None
+        return self._make_param("AssertSummationElementMultiple", [SWIZZLE_K_MULTIPLE])
+
+    @param
+    def assert_free0_element_multiple(self, ctx: SizeContext) -> Optional[ForkParameter]:
+        if not self._gt.swizzle_a:
+            return None
+        return self._make_param("AssertFree0ElementMultiple", [SWIZZLE_FREE_MULTIPLE])
+
+    @param
+    def assert_free1_element_multiple(self, ctx: SizeContext) -> Optional[ForkParameter]:
+        if not self._gt.swizzle_b:
+            return None
+        return self._make_param("AssertFree1ElementMultiple", [SWIZZLE_FREE_MULTIPLE])
 
     @param
     def global_read_vector_width_a(self, ctx: SizeContext) -> ForkParameter:

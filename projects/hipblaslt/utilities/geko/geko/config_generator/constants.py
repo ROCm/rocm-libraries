@@ -556,6 +556,13 @@ _CONFIG_OPTIONAL_COMMON = {
     # A uses one scale per 32x32 block (hipBLASLt scale mode 1020, B stays 1001).
     # Only gfx950 F8 TN; turns MX on.
     "MX_A_2D": False,
+    # Pre-shuffled ("swizzled") operands, TensileLite SwizzleTensorA / SwizzleTensorB, for an
+    # explicit Sizes / grid list (SIZE_OPTION 0 / 1); a workload log (SIZE_OPTION 2) carries
+    # its own swizzleA / swizzleB. MXFP8 TN on gfx950 only: SWIZZLE_A needs TRANSA T, SWIZZLE_B
+    # needs TRANSB N, and every size needs K % 128 == 0 and M % 16 == 0 (A) / N % 16 == 0 (B).
+    # Swizzled GEMMs are tuned in the subtile search space, which becomes the default for them.
+    "SWIZZLE_A": False,
+    "SWIZZLE_B": False,
     "search_space": None,
     "MACROTILE_OPT": False,
     "MT_DU": None,
@@ -588,9 +595,10 @@ ENV_UPDATABLE_KEYS = {
 # Input-config keys that ``geko --tune --list`` carries into optim.configure.
 # That path reduces the YAML to workload rows and rebuilds the config from
 # ARCH / backend / search_space, so these keys, which decide what gets tuned,
-# would otherwise fall back to their defaults. The MX format needs no entry:
-# each row carries it as its hipBLASLt scaleA / scaleB value, which is decoded
-# again when the rows are grouped into GemmConfigs, as for a workload log.
+# would otherwise fall back to their defaults. The MX format and the swizzled
+# operands need no entry: each row carries them as its hipBLASLt scaleA / scaleB
+# value and swizzle_a / swizzle_b flag, which are decoded again when the rows are
+# grouped into GemmConfigs, as for a workload log.
 LIST_FORWARDED_KEYS = (
     "StreamK",
     "LIBRARY_TYPE",

@@ -388,6 +388,18 @@ def selectMXScaleGeometry(kernel: dict, tc: str) -> MXScaleTilePair:
   raise NotImplementedError(f"selectMXScaleGeometry: unsupported dtype {dtype} for tc={tc}")
 
 
+def partitionPrefetchGranularity(scaleGeometry: Optional[MXScaleTilePair]) -> int:
+  """MFMA tiles a dual-period prefetch partition must be a multiple of, per dim.
+
+  A partition narrower than one MX scale local read would emit under-sized
+  scale LRs.  Takes the geometry, not a TileInfo, so Solution validation can
+  share it with mainLoop before any scale TileInfo exists.
+  """
+  if scaleGeometry is None:
+    return 1
+  return max(1, int(scaleGeometry.lr.subtileShape[0]))
+
+
 AB_GEOMETRY_MAP = {
   "AB_B16":      AB_B16,
   "AB_B16_2x2":  AB_B16_2x2,
@@ -1592,8 +1604,8 @@ def mainLoop(writer, kernel):
       # is 2-coloured by partition-index parity and an odd cycle would make the
       # last partition prefetch into the set it is still reading.  See
       # MFMASchedulerConfig._even_split_size.
-      mnM = max(1, int(lrSAGran.mn) if lrSAGran else 1)
-      mnN = max(1, int(lrSBGran.mn) if lrSBGran else 1)
+      mnM = partitionPrefetchGranularity(scaleTiA.geometry if scaleTiA else None)
+      mnN = partitionPrefetchGranularity(scaleTiB.geometry if scaleTiB else None)
       forcedPartition = (MFMASchedulerConfig._even_split_size(M, mnM),
                          MFMASchedulerConfig._even_split_size(N, mnN))
 

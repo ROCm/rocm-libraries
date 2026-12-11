@@ -13,6 +13,7 @@ __all__ = [
     "load_prepared_config_from_yaml",
     "validate_input_config",
     "validate_mx_arch_support",
+    "validate_swizzle_arch_support",
     "resolve_mx_defaults",
     "apply_input_config_defaults",
     "get_gemm_problem",
@@ -50,6 +51,9 @@ from geko.constants import GEMM_TYPE_FIELDS, MX_SCALING_FORMAT_PRESWIZZLED, cano
 from geko.schemas import GemmConfig, GemmType
 
 logger = logging.getLogger("GEKO")
+
+# Arches with the subtile search space, the only one that tunes swizzled operands.
+_SUBTILE_ARCHES = ("gfx950", "gfx950_128cu")
 
 
 def _coerce_env_value(key: str, raw_value: str, current_value: Any) -> Any:
@@ -123,11 +127,12 @@ def _apply_env_config_overrides(config: Dict[str, Any]) -> None:
 def gemm_configs_from_gemm_dataframe(
     df: pd.DataFrame,
 ) -> List[GemmConfig]:
-    """Group df by GEMM_TYPE_FIELDS + MX format; sizes use M,N,K or m,n,k.
+    """Group df by GEMM_TYPE_FIELDS + MX format + swizzled operands; sizes use M,N,K or m,n,k.
 
     Each row's MX format is decoded from its scaleA/scaleB value
     (mx_format_from_scale_code). MX-only data types (F4) auto-enable MX in
-    GemmConfig regardless.
+    GemmConfig regardless. Swizzled operands are read from the swizzle_a /
+    swizzle_b columns (swizzleA / swizzleB in a raw log); absent means not swizzled.
 
     Args:
         df: Non-empty GEMM table; empty or None yields [].
@@ -152,10 +157,14 @@ def gemm_configs_from_gemm_dataframe(
         df["_mx_scale"] = [scale for _, scale in formats]
         df["_mx_a_2d"] = [a_2d for _, a_2d in decoded]
 
-    group_cols = list(GEMM_TYPE_FIELDS) + ["_mx_block", "_mx_scale", "_mx_a_2d"]
+    for operand in ("a", "b"):
+        column = next((c for c in (f"swizzle_{operand}", f"swizzle{operand.upper()}") if c in df.columns), None)
+        df[f"_swizzle_{operand}"] = df[column].fillna(0).astype(bool) if column else False
+
+    group_cols = list(GEMM_TYPE_FIELDS) + ["_mx_block", "_mx_scale", "_mx_a_2d", "_swizzle_a", "_swizzle_b"]
     gemm_configs: List[GemmConfig] = []
     for group_key, gby in df.groupby(group_cols, sort=False):
-        *type_vals, mx_block, mx_scale, a_2d = group_key
+        *type_vals, mx_block, mx_scale, a_2d, swizzle_a, swizzle_b = group_key
         sizes = gby[size_cols].values.tolist()
         fields = dict(zip(GEMM_TYPE_FIELDS, type_vals))
         gt = GemmType.from_hipblaslt(
@@ -165,6 +174,8 @@ def gemm_configs_from_gemm_dataframe(
             fields["b_type"],
             fields["c_type"],
             fields["compute_type"],
+            swizzle_a=bool(swizzle_a),
+            swizzle_b=bool(swizzle_b),
         )
         gemm_configs.append(
             GemmConfig(
@@ -265,6 +276,26 @@ def validate_mx_arch_support(gemm_configs: List[GemmConfig], arch: str) -> None:
         )
 
 
+def _swizzle_arch_error(arch: str) -> ValueError:
+    return ValueError(
+        f"Swizzled operands (SWIZZLE_A / SWIZZLE_B, the inline 'SWIZZLE_A' / 'SWIZZLE_B' args, "
+        f"swizzleA / swizzleB in a workload log) are only supported on {' / '.join(_SUBTILE_ARCHES)}, "
+        f"got ARCH '{arch}'"
+    )
+
+
+def validate_swizzle_arch_support(gemm_configs: List[GemmConfig], arch: str) -> None:
+    """Raise if any GemmConfig has a swizzled operand on an arch other than gfx950.
+
+    Raises:
+        ValueError: If a swizzled GemmConfig targets an arch outside gfx950 / gfx950_128cu.
+    """
+    if arch in _SUBTILE_ARCHES:
+        return
+    if any(gc.gemm_type.swizzle_a or gc.gemm_type.swizzle_b for gc in gemm_configs):
+        raise _swizzle_arch_error(arch)
+
+
 def get_gemm_problem(config: dict) -> None:
     """Set config['GemmProblems'] to a one-element list from YAML GEMM fields.
 
@@ -285,6 +316,8 @@ def get_gemm_problem(config: dict) -> None:
         str(config["DataType"]),
         str(config["DestDataType"]),
         str(config["ComputeDataType"]),
+        swizzle_a=config.get("SWIZZLE_A", False),
+        swizzle_b=config.get("SWIZZLE_B", False),
     )
     sizes = get_sizes(config)
     gemm_config = GemmConfig(
@@ -411,13 +444,56 @@ def _resolve_search_space(config: Dict[str, Any]) -> str:
             )
         if ss == "subtile":
             arch = config.get("ARCH", "")
-            if arch not in ("gfx950", "gfx950_128cu"):
+            if arch not in _SUBTILE_ARCHES:
                 raise ValueError(
                     f"search_space 'subtile' is only supported for gfx950 / gfx950_128cu, got '{arch}'"
                 )
 
     config["search_space"] = ss
     return ss
+
+
+def _config_swizzle_flags(config: Dict[str, Any]) -> List[bool]:
+    """Whether each GEMM of the config has a swizzled operand, before GemmProblems may exist."""
+    if config.get("GemmProblems"):
+        return [gc.gemm_type.swizzle_a or gc.gemm_type.swizzle_b for gc in config["GemmProblems"]]
+    # Other arches reject swizzled operands later; no need to read the log for that.
+    if config.get("SIZE_OPTION") == 2 and config.get("GEMM_LOG_PATH") and config["ARCH"] in _SUBTILE_ARCHES:
+        problems = gemm_configs_from_gemm_log_path(config["GEMM_LOG_PATH"])
+        return [gc.gemm_type.swizzle_a or gc.gemm_type.swizzle_b for gc in problems]
+    return [bool(config.get("SWIZZLE_A") or config.get("SWIZZLE_B"))]
+
+
+def _resolve_swizzle_search_space(config: Dict[str, Any]) -> None:
+    """Validate swizzled operands and make the subtile search space, their only one, the default.
+
+    Raises:
+        ValueError: If the ARCH is not gfx950, the search space is set to
+            something else than subtile, or swizzled and unswizzled GEMMs are
+            mixed without an explicit search space.
+    """
+    flags = _config_swizzle_flags(config)
+    if not any(flags):
+        return
+    if config["ARCH"] not in _SUBTILE_ARCHES:
+        raise _swizzle_arch_error(config["ARCH"])
+    ss = config.get("search_space")
+    if ss is None:
+        if not all(flags):
+            raise ValueError(
+                "Swizzled and unswizzled GEMMs need different search spaces; tune them separately "
+                "or pass search_space 'subtile' (--search-space subtile) for all of them"
+            )
+        config["search_space"] = "subtile"
+    elif ss.lower() != "subtile":
+        raise ValueError(f"Swizzled operands require search_space 'subtile', got '{ss}'")
+
+
+def _validate_swizzle_keys(config: Dict[str, Any]) -> None:
+    """Reject SWIZZLE_A / SWIZZLE_B values that are not booleans."""
+    for key in ("SWIZZLE_A", "SWIZZLE_B"):
+        if not isinstance(config[key], bool):
+            raise ValueError(f"{key} must be true or false, got {config[key]!r}")
 
 
 _DATA_INIT_KEY = re.compile(r"DataInitType\w+|DataInitSeed")
@@ -472,6 +548,8 @@ def apply_input_config_defaults(config: Dict[str, Any]) -> None:
         config.setdefault(key, default)
     _validate_gsu_and_data_init(config)
     _validate_rotating_buffer(config)
+    _validate_swizzle_keys(config)
+    _resolve_swizzle_search_space(config)
 
     _apply_arch_hardware_defaults(config)
 
@@ -567,5 +645,6 @@ def load_prepared_config_from_yaml(
         get_gemm_problem(config)
 
     validate_mx_arch_support(config["GemmProblems"], config["ARCH"])
+    validate_swizzle_arch_support(config["GemmProblems"], config["ARCH"])
 
     return config

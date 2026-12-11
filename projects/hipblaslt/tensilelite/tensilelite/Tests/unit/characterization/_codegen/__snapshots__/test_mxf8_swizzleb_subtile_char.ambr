@@ -1,0 +1,33 @@
+# serializer version: 1
+# name: test_control_golden[dual_period]
+  list([
+    dict({
+      'basename': 'Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_UserArgR-AKIjbYgMEmJS48UJDBja6zXSC_Z9CCJ2DVcpBPkWY=',
+      'err': 0,
+    }),
+  ])
+# ---
+# name: test_control_golden[multi_du]
+  list([
+    dict({
+      'basename': 'Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_UserArgJFrFI7nJzx5eV_Ak0-MaTSWvRcWBduX3eoXMzENn4og=',
+      'err': 0,
+    }),
+  ])
+# ---
+# name: test_mxf8_swizzleb_golden[dual_period]
+  list([
+    dict({
+      'basename': 'Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_STB_BH_UseN0jUscH9pXPMX96sg31BfJ1JKzI8KzIXgLv5DvYx11g=',
+      'err': 0,
+    }),
+  ])
+# ---
+# name: test_mxf8_swizzleb_golden[multi_du]
+  list([
+    dict({
+      'basename': 'Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_STB_BH_Useo9gNIWnqAyxkvfyHlZDiHq4cgO98b6qI58q78jiOvKU=',
+      'err': 0,
+    }),
+  ])
+# ---

@@ -1012,9 +1012,10 @@ def test_modtile_single_period(gp_gfx950, gfx950_iim, assembler):
 
 
 def test_partition_candidate_that_does_not_converge(gp_gfx950, gfx950_iim, assembler, monkeypatch, capsys):
-    """The scheduler says "no schedule for this candidate" with its own exception, and the search does not go on to the next candidate."""
+    """The scheduler says "no schedule for this candidate" with UnschedulableKernelError, a RuntimeError that getSourceFileString turns into a per-kernel error, and the search does not go on to the next candidate."""
     import tensilelite.Components.Subtile.LogicalScheduler as LS
-    assert not issubclass(LS.ScheduleNotConverged, (AssertionError, RuntimeError))
+    assert issubclass(LS.UnschedulableKernelError, RuntimeError)
+    assert not issubclass(LS.UnschedulableKernelError, AssertionError)
     mi = [16, 16, 128, 1, 1, 13, 5, 2, 2]
     with monkeypatch.context() as m:
         m.setattr(LS.LogicalScheduler, "_assign_vgpr_tiles_free_list_pass", lambda self, pad_short_partitions: False)

@@ -389,7 +389,7 @@ See [`tests/README.md`](tests/README.md) for further details on the test layout.
 |------|-------------|
 | `--workload-log PATH` | hipBLASLt GEMM log YAML (typically captured with `HIPBLASLT_LOG_MASK=64`). |
 | `--list PATH` | Generator tuning YAML. See [Specifying GEMMs via a Tuning List (`--list`)](#specifying-gemms-via-a-tuning-list---list) and [`geko/config_generator/config.yaml`](geko/config_generator/config.yaml). |
-| `--inline M N batch K DataType DestDataType ComputeDataType transA transB` | Single GEMM on the command line, e.g. `--inline 1024 1024 1 1024 B B S N T`. `transA`/`transB` must each be `N` or `T`. Optional 10th arg `MX` enables Microscaling mode (F4/F8 only) and requires `--arch`. |
+| `--inline M N batch K DataType DestDataType ComputeDataType transA transB [MX] [SWIZZLE_A] [SWIZZLE_B]` | Single GEMM on the command line, e.g. `--inline 1024 1024 1 1024 B B S N T`. `transA`/`transB` must each be `N` or `T`. The optional trailing args, each at most once and in any order (case-insensitive): `MX` enables Microscaling mode (F4/F8 only) and requires `--arch`; `SWIZZLE_A` / `SWIZZLE_B` tune a pre-shuffled operand, see [Swizzled (pre-shuffled) operands](#swizzled-pre-shuffled-operands). Example: `--inline 8192 128 1 8192 F8 B S T N MX SWIZZLE_A --arch gfx950`. |
 
 ### Common options (apply to all modes)
 | Flag | Default | Description |
@@ -427,12 +427,13 @@ See [`tests/README.md`](tests/README.md) for further details on the test layout.
 ### Validation rules (enforced by the parser)
 - `--hipblaslt` must point to an existing directory.
 - `--workload-log` and `--list` paths must exist.
-- `--inline` requires integer M, N, batch, K and `transA`/`transB` ∈ {`N`, `T`}.
+- `--inline` requires integer M, N, batch, K and `transA`/`transB` ∈ {`N`, `T`}; its optional trailing args must be `MX`, `SWIZZLE_A` or `SWIZZLE_B`, each at most once.
 - `--arch` is required with `--tune`.
 - `--arch` is also required whenever `--inline ... MX` is used (needed to resolve the correct MX scale value).
 - `MX: True` (or an MX-only data type such as F4) combined with an ARCH that doesn't support Microscaling (e.g. the gfx942 family) raises an error.
 - `MX_A_2D: True` (list YAML) tunes MXFP8 with one E8 scale per 32x32 block of A (hipBLASLt scale mode 1020), paired with B at 1001. A workload log row with `scaleA: 1020, scaleB: 1001` decodes to the same GEMM; any other pairing with 1020 is rejected. It needs gfx950 and F8 with TRANSA T / TRANSB N, turns MX on, and its files are tagged `F8BS_MXAE8B32x32_MXBE8B32_TN`.
 - With an MX GEMM on gfx950 and no explicit `--search-space`, the `subtile` search space is used, as TensileLite builds gfx950 MX kernels only with `UseSubtileImpl`.
+- A swizzled operand needs MXFP8, `gfx950` / `gfx950_128cu`, `transA T` (A) / `transB N` (B), `K % 128 == 0` and `M % 16 == 0` (A) / `N % 16 == 0` (B) for every size; anything else raises an error.
 
 ---
 
@@ -489,6 +490,29 @@ Save it as e.g. `my_gemm_list.yaml` and pass it to any mode:
 ```
 
 The full template (StreamK, search space, MI filtering, `SIZE_OPTION=1` grid mode, etc.) lives at `geko/config_generator/config.yaml`. Multiple sizes per GEMM type and multiple GEMM problems per file are supported. See [Workload Input Options](#workload-input-options) for the complete set of input flags.
+
+#### Swizzled (pre-shuffled) operands
+
+geko can tune MXFP8 GEMMs whose A and/or B operand the application pre-shuffles (TensileLite `SwizzleTensorA` / `SwizzleTensorB`, `hipblaslt-bench --swizzleA` / `--swizzleB`):
+
+- **Where to say it.** `--list`: `SWIZZLE_A: True` / `SWIZZLE_B: True` next to `MX: True` (explicit size lists; with `SIZE_OPTION: 2` the log rows carry their own). `--inline`: the `SWIZZLE_A` / `SWIZZLE_B` trailing args. `--workload-log`: the log's `swizzleA` / `swizzleB` columns are honored (geko sends them to the bench as `swizzle_a` / `swizzle_b`, the names `hipblaslt-bench --yaml` takes). A swizzled F8 log row must carry its MX scale (`scaleA` / `scaleB` 1001), since the config's MX keys cannot be applied to a row that is rejected before.
+- **Constraints.** MXFP8 (`F8` with MX) on `gfx950` / `gfx950_128cu` only; `SWIZZLE_A` needs `transA T`, `SWIZZLE_B` needs `transB N`; every size needs `K % 128 == 0` and `M % 16 == 0` (A) / `N % 16 == 0` (B), because TensileLite does not bound the reads past the shuffled blocks. geko emits `AssertSummationElementMultiple: 128` and `AssertFree0ElementMultiple: 16` (A) / `AssertFree1ElementMultiple: 16` (B) and caps `DepthU` at 256, the most a swizzled FP8 operand allows.
+- **Search space.** Swizzled kernels exist only in the `subtile` search space, which is selected automatically when every GEMM is swizzled. Swizzled and unswizzled GEMMs cannot share a run unless `--search-space subtile` is given; tune them separately otherwise.
+- **Names.** A swizzled GEMM is a different GEMM than the plain one: its config files and directories carry `_STA` / `_STB` (e.g. `F8BS_MXE8B32_TN_STA_0.yaml`), and the tuned library carries the `Swizzle` ProblemType, so TensileLite names it `..._STA_...` and it merges into the existing `_STA_` / `_STB_` libraries. The benchmark inputs set `swizzle_a` / `swizzle_b`, so the reference and the tuned kernels are both measured on pre-shuffled operands.
+
+```yaml
+ARCH: gfx950
+TRANSA: T
+TRANSB: N
+DataType: F8
+DestDataType: B
+ComputeDataType: S
+MX: True
+SWIZZLE_A: True
+Sizes:
+  - [8192, 128, 1, 8192]
+  - [1152, 32, 1, 5120]
+```
 
 ---
 

@@ -544,6 +544,11 @@ class Library:
         if self.problem.get("MXBlockFreeA", 1) == 32:
             common["scaleA"] = MX_SCALING_FORMAT_BLK32X32
 
+        # The bench has to pre-shuffle the operand the library's kernels expect pre-shuffled.
+        for operand in ("A", "B"):
+            if self.problem.get(f"SwizzleTensor{operand}"):
+                common[f"swizzle_{operand.lower()}"] = 1
+
         gemms = []
         latency = []
         for size in self.sizes:

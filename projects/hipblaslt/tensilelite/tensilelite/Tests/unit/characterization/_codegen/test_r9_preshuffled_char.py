@@ -537,12 +537,90 @@ def test_r9_depth_u_ceiling_follows_the_dtl_immediate():
         assert rows * (maxDepthU + 1) * bpe > SWIZZLE_DTL_OFFSET12_MAX + 1
 
 
-def test_r9_swizzled_tensor_gate_is_the_subtile_operand_read():
-    """The gate answers "subtile pre-swizzled A or B", not "pre-swizzled anything".
+def _gateKernel(dtA="F4", dtB=None, dest="bfloat16", mx=True, tn=(True, False), subtile=True):
+    """``_streamk_kernel`` with the operand types, scales, layout and output overridden."""
+    from tensilelite.Common.DataType import DataType
 
-    It currently delegates to ``isMxf4SubtilePath`` because MXFP8 and BF16 are
-    untuned here, so it must answer alike on every input rather than drift.
+    kernel = _streamk_kernel(swizzleB=True)
+    pt = kernel["ProblemType"]
+    pt["DataTypeA"] = DataType(dtA)
+    pt["DataTypeB"] = DataType(dtB or dtA)
+    pt["DestDataType"] = DataType(dest)
+    pt["TransposeA"], pt["TransposeB"] = tn
+    if mx:
+        pt["MXBlockA"] = pt["MXBlockB"] = 32
+    kernel["UseSubtileImpl"] = subtile
+    return kernel
+
+
+def _gateMissing(key, inProblemType):
+    kernel = _gateKernel("F8")
+    (kernel["ProblemType"] if inProblemType else kernel).pop(key)
+    return kernel
+
+
+def _gateOneScale():
+    kernel = _gateKernel("F8")
+    kernel["ProblemType"]["MXBlockB"] = 0
+    return kernel
+
+
+def _gateNoProblemType():
+    kernel = _gateKernel("F8")
+    del kernel["ProblemType"]
+    return kernel
+
+
+@pytest.mark.parametrize(
+    "kernel,expected",
+    [
+        (_gateKernel("F4"), True),
+        (_gateKernel("F4", mx=False), True),
+        (_gateKernel("F8"), True),
+        (_gateKernel("B8"), True),
+        (_gateKernel("F8", "B8"), True),
+        (_gateKernel("B8", "F8"), True),
+        (_gateKernel("F8", mx=False), False),
+        (_gateKernel("B8", "F8", mx=False), False),
+        (_gateOneScale(), False),
+        (_gateMissing("MXBlockA", True), False),
+        (_gateKernel("F8", dest="S"), False),
+        (_gateKernel("F8", dest="H"), False),
+        (_gateKernel("F4", "F8"), False),
+        (_gateKernel("F8", "F4"), False),
+        (_gateKernel("F8N"), False),
+        (_gateKernel("B8N"), False),
+        (_gateKernel("F8", tn=(False, False)), False),
+        (_gateKernel("F8", tn=(True, True)), False),
+        (_gateKernel("F8", subtile=False), False),
+        (_gateMissing("UseSubtileImpl", False), False),
+        (_gateMissing("DataTypeB", True), False),
+        (_gateMissing("DestDataType", True), False),
+        (_gateMissing("TransposeA", True), False),
+        (_gateNoProblemType(), False),
+    ],
+    ids=[
+        "fp4", "fp4-no-scales", "e4m3", "e5m2", "e4m3-x-e5m2", "e5m2-x-e4m3",
+        "fp8-no-scales", "mixed-fp8-no-scales", "fp8-one-scale", "fp8-scale-key-absent",
+        "fp8-f32-out", "fp8-f16-out", "fp4-x-fp8", "fp8-x-fp4", "fnuz-e4m3", "fnuz-e5m2",
+        "NN", "TT", "no-subtile", "no-subtile-key", "no-dtB", "no-dest", "no-transA",
+        "no-problem-type",
+    ],
+)
+def test_r9_swizzled_tensor_gate_truth_table(kernel, expected):
+    """The gate answers "subtile pre-swizzled A or B": fp4, or MX fp8, TN, bf16 out.
+
+    The read is a function of element size and instruction, so MX fp8 shares it
+    with fp4. Plain fp8, fnuz fp8, mixed fp4 and fp8, other outputs and other
+    layouts stay on the classic path.
     """
+    from tensilelite.Common.Utilities import isSubtileSwizzledTensor
+
+    assert isSubtileSwizzledTensor(kernel) is expected
+
+
+def test_r9_swizzled_tensor_gate_matches_mxf4_path_on_fp4():
+    """No fp4 kernel's answer may move off ``isMxf4SubtilePath``, whatever is missing."""
     from tensilelite.Common.Utilities import isMxf4SubtilePath, isSubtileSwizzledTensor
 
     kernels = [_streamk_kernel(swizzleA=True), _streamk_kernel(swizzleB=True), _kernel()]
@@ -554,3 +632,101 @@ def test_r9_swizzled_tensor_gate_is_the_subtile_operand_read():
 
     for kernel in kernels:
         assert isSubtileSwizzledTensor(kernel) == isMxf4SubtilePath(kernel)
+
+
+def test_r9_stream_k_start_offset_scales_for_mx_fp8():
+    """MX fp8 shares the pre-shuffled read, so its StreamK start scales the same way."""
+    from tensilelite.Common.DataType import DataType
+    from tensilelite.Components.StreamK import StreamK
+
+    def fp8Kernel(mx=True, **kwargs):
+        kernel = _streamk_kernel(**kwargs)
+        pt = kernel["ProblemType"]
+        pt["DataTypeA"] = pt["DataTypeB"] = DataType("F8")
+        if mx:
+            pt["MXBlockA"] = pt["MXBlockB"] = 32
+        return kernel
+
+    kernel = fp8Kernel(swizzleA=True)
+    assert StreamK._preShuffleRows(kernel, "A") == 16
+    assert StreamK._preShuffleRows(kernel, "B") == 1
+    assert StreamK._preShuffleRows(kernel, "MXSA") == 1
+
+    kernel = fp8Kernel(swizzleB=True)
+    assert StreamK._preShuffleRows(kernel, "B") == kernel["MatrixInstN"]
+    assert StreamK._preShuffleRows(kernel, "A") == 1
+
+    assert StreamK._preShuffleRows(fp8Kernel(), "A") == 1
+    assert StreamK._preShuffleRows(fp8Kernel(mx=False, swizzleA=True), "A") == 1
+
+
+_MX_FP8_SWIZZLE_B_CONFIG = """\
+GlobalParameters:
+  MXScaleFormat: 1
+  PrintSolutionRejectionReason: True
+BenchmarkProblems:
+  -
+    - OperationType: GEMM
+      DataType: F8
+      DestDataType: B
+      ComputeDataType: S
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      SwizzleTensorB: True
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 16, 4, 1, 4]
+        - DepthU: [%(depthU)d]
+        - AssertSummationElementMultiple: [256]
+        - PrefetchGlobalRead: [1]
+        - PrefetchLocalRead: [1]
+        - ScheduleIterAlg: [3]
+        - DirectToLds: [1]
+        - TransposeLDS: [1]
+        - GlobalSplitU: [1]
+        - GlobalSplitUAlgorithm: [SingleBuffer]
+        - StreamK: [0]
+        - StaggerU: [0]
+        - InnerUnroll: [1]
+        - UseSubtileImpl: [True]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 512]
+"""
+
+
+def _deriveMxFp8SwizzleB(depthU, tmp_path, monkeypatch, capsys):
+    """Reject lines from deriving a gfx950 MX fp8 swizzled-B subtile solution."""
+    import tensilelite.BenchmarkProblems as benchmarkProblems
+    from config_harness import solutions_from_config
+
+    monkeypatch.setattr(benchmarkProblems, "ParallelMap2",
+                        lambda function, objects, *_args, **_kwargs: [function(*args) for args in objects])
+    config = tmp_path / "mxfp8_swizzleb.yaml"
+    config.write_text(_MX_FP8_SWIZZLE_B_CONFIG % {"depthU": depthU})
+    solutions_from_config(str(config), arch="gfx950")
+    return [line for line in capsys.readouterr().out.splitlines() if line.startswith("reject:")]
+
+
+@pytest.mark.parametrize("depthU,rejected", [(256, False), (512, True)])
+def test_r9_mx_fp8_swizzle_depthu_ceiling_at_derivation(depthU, rejected, tmp_path, monkeypatch, capsys):
+    """Derivation applies the subtile DepthU ceiling to a swizzled MX fp8 operand.
+
+    A 16-row fp8 block rides 256 in the MUBUF immediate; anything deeper must be
+    rejected rather than emitted with a truncated offset.
+    """
+    rejects = _deriveMxFp8SwizzleB(depthU, tmp_path, monkeypatch, capsys)
+    ceilingRejects = [line for line in rejects if "SwizzleTensorB doesn't support DepthU" in line]
+    if rejected:
+        assert ceilingRejects == ["reject: SwizzleTensorB doesn't support DepthU 512 > 256"]
+        return
+    assert not ceilingRejects
