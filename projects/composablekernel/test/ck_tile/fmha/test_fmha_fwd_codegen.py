@@ -4520,21 +4520,20 @@ int main() {
                             lse="t" if lse else "f",
                             sink="f",
                         )
-                        # pingpong's 128-row tile, at any mask (no sliding window; d128 its
-                        # 128-key trips); d128's masked batch-mode calls in head clusters
-                        # (the default 8 / 2 heads: 4 a KV head)
+                        # pingpong's tile for the default 128 rows, at any mask (no sliding
+                        # window): d192's 128-row one, d128's 64-row one (its 128-row tile
+                        # starts past two tiles of rows)
                         pingpong = dispatch.expected_id(
                             hdim=dim,
                             pipeline="qr_tdm_pingpong",
-                            bm0=128,
-                            **({"bn0": 128} if dim == 128 else {}),
-                            head_cluster=4 if dim == 128 and mask and not group else 0,
+                            bm0=64 if dim == 128 else 128,
+                            **({"bn0": 64} if dim == 128 else {}),
                             spad="t" if group else "f",
                             dpad="f",
                             **features,
                         )
                         # qr_tdm_sched takes the 128 rows of the default 2 x 8 heads, but
-                        # d128's masked batch-mode GQA (pingpong's head clusters).
+                        # d128's masked batch-mode calls (pingpong's).
                         # Group-mode D128: 2 x 8 heads x 1 Q tile, far below 256 CUs -> M64.
                         clusters = dim == 128 and mask and not group
                         sched = dict(
@@ -4552,20 +4551,8 @@ int main() {
                         )
                         args = dict(hdim_q=dim, group=group, mask=mask, lse=lse)
                         self.assertEqual(dispatch.run(**args), [candidate])
-                        # pingpong takes a sink pointer without sink tokens: d128's
-                        # masked group-mode call, one tile of rows, on the 64-row tile
-                        # (GFX125_QR_TDM_PINGPONG_M128_ROWS)
+                        # pingpong takes a sink pointer without sink tokens
                         with_sink = pingpong
-                        if dim == 128 and mask and group:
-                            with_sink = dispatch.expected_id(
-                                hdim=dim,
-                                pipeline="qr_tdm_pingpong",
-                                bm0=64,
-                                bn0=64,
-                                spad="t",
-                                dpad="f",
-                                **features,
-                            )
                         self.assertEqual(
                             dispatch.run(**args, has_sink_ptr=1), [with_sink]
                         )
@@ -4583,7 +4570,8 @@ int main() {
                                 dispatch.run(**args, batch=256, num_cus=2048), [m128]
                             )
                         for changes in (
-                            dict(seqlen_q=127),
+                            # (pingpong's 64-row tile takes 127 rows too)
+                            *(() if clusters else (dict(seqlen_q=127),)),
                             dict(arg_q=160),
                             dict(arg_v=192),
                             dict(hdim_q=160),
@@ -4801,13 +4789,13 @@ int main() {
                             lse=lse,
                         )
                         self.assertEqual(dispatch.run(**args), [expected], size)
-            # (the default 2 x 8 heads x 128 rows: an idle grid, batch mode's 64-row tile)
+            # (the default 2 x 8 heads x 128 rows: a 64-row tile, batch mode's idle-grid one)
             candidate = dispatch.expected_id(
                 mode=mode,
                 hdim=128,
                 pipeline="qr_tdm_pingpong",
-                bm0=128 if group else 64,
-                bn0=128,
+                bm0=64,
+                bn0=64 if group else 128,
                 spad="t" if group else "f",
                 dpad="f",
                 mask="s_no",
@@ -4822,7 +4810,8 @@ int main() {
                 dict(arg_v=192),
                 dict(hdim_q=192),
                 dict(hdim_v=192),
-                dict(seqlen_q=127),
+                # (the 64-row tile of group mode takes 127 rows too)
+                *(() if group else (dict(seqlen_q=127),)),
             ):
                 args = dict(group=group, hdim_q=128, hdim_v=128)
                 args.update(changes)
@@ -5403,6 +5392,7 @@ int main() {
                     qscale=qscale,
                     nhead_k=8,
                     batch=64,
+                    seqlen_q=384,
                 )
                 if padded == "sched":
                     self.assertEqual(
