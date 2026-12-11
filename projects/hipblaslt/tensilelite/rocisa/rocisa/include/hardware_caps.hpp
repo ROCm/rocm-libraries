@@ -761,6 +761,17 @@ inline std::map<std::string, int> initArchCaps(const IsaVersion& isaVersion)
     rv["SupportsSubtileSwizzleTensor"] = !(isaVersion[0] == 12 && isaVersion[1] == 5);
     rv["SupportsOneSidedMxScale"]      = isaVersion[0] == 12 && isaVersion[1] == 5;
 
+    // Bucket-A (reject-guard) gfx950 MX-pipeline capabilities. One cap per feature.
+    //   - SupportsHostPreSwizzleMxScale: the HostPreSwizzle (host pre-swizzled BufferLoad) MX scale
+    //                                   pipeline. gfx950 is the only arch that implements it, so
+    //                                   positive-polarity on exactly (9,5,0) -- mirrors Solution.py's
+    //                                   isGfx950 == (9,5,0), which both picks the HostPreSwizzle
+    //                                   default and gates the "only on gfx950" reject.
+    //   - RequiresSubtileImplForMxScale: on gfx950, MX (MXBlock) solutions must use UseSubtileImpl;
+    //                                   mirrors isa[:2] == (9,5), positive-polarity (9,5) wide.
+    rv["SupportsHostPreSwizzleMxScale"] = checkInList(isaVersion, {{9, 5, 0}});
+    rv["RequiresSubtileImplForMxScale"] = isaVersion[0] == 9 && isaVersion[1] == 5;
+
     // gfx950 has v_permlane16_swap_b32, so its wave64 MI16 paired dwordx4 stores can assemble
     // the eight rows with two in-place permlane16 swaps instead of ds_bpermute x4 + s_waitcnt +
     // v_permlane32_swap x2. Other archs lack the instruction (or the matching lane layout) and

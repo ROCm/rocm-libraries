@@ -151,9 +151,9 @@ def _deriveAndValidateMXScaleLayoutAndTransport(state, asmCaps, archCaps, printR
       reject was emitted, in which case ``state["Valid"]`` is also ``False``
       and the caller should propagate the early return upstream.
   """
-  hasMXBlock   = bool(state["ProblemType"]["MXBlockA"] or state["ProblemType"]["MXBlockB"])
-  hasMxSwizCap = bool(archCaps.get("HasMXScaleSwizzle", False))
-  isGfx950     = state["ISA"] == (9, 5, 0)
+  hasMXBlock      = bool(state["ProblemType"]["MXBlockA"] or state["ProblemType"]["MXBlockB"])
+  hasMxSwizCap    = bool(archCaps.get("HasMXScaleSwizzle", False))
+  hasHostPreSwiz  = bool(archCaps.get("SupportsHostPreSwizzleMxScale", False))
 
   if not validateHostPreSwizzle128x4(state, False, printRejectionReason):
     return False
@@ -189,7 +189,7 @@ def _deriveAndValidateMXScaleLayoutAndTransport(state, asmCaps, archCaps, printR
   if state["MXScaleFormat"] == "Auto":
     if state["MXLoadInst"] == "TDM":
       state["MXScaleFormat"] = "InMemorySwizzle"
-    elif hasMXBlock and isGfx950:
+    elif hasMXBlock and hasHostPreSwiz:
       state["MXScaleFormat"] = "HostPreSwizzle"
     else:
       state["MXScaleFormat"] = "NoSwizzle"
@@ -212,7 +212,7 @@ def _deriveAndValidateMXScaleLayoutAndTransport(state, asmCaps, archCaps, printR
       reject(state, printRejectionReason,
              "MXScaleFormat=HostPreSwizzle requires MXLoadInst=BufferLoad")
       return False
-    if state["MXScaleFormat"] == "HostPreSwizzle" and not isGfx950:
+    if state["MXScaleFormat"] == "HostPreSwizzle" and not hasHostPreSwiz:
       reject(state, printRejectionReason,
              "MXScaleFormat=HostPreSwizzle is only implemented on the gfx950 host pipeline")
       return False
@@ -1699,7 +1699,8 @@ class Solution(collections.abc.Mapping):
     isgfx950 = isa[:2] == (9, 5)
     state["UseSubtileImpl"] = state["UseSubtileImpl"] and isaInfoMap[isa].archCaps["SupportsSubtileImpl"]
 
-    if isgfx950 and (state["ProblemType"]["MXBlockA"] or state["ProblemType"]["MXBlockB"]) and not state["UseSubtileImpl"]:
+    if isaInfoMap[isa].archCaps["RequiresSubtileImplForMxScale"] \
+        and (state["ProblemType"]["MXBlockA"] or state["ProblemType"]["MXBlockB"]) and not state["UseSubtileImpl"]:
         reject(state, printRejectionReason, "gfx950 MX requires UseSubtileImpl")
 
     # The subtile swizzle (K stride = the pre-shuffled block stride, swizzleGeometry layoutK) is validated on
