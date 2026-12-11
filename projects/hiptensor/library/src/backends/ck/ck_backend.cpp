@@ -59,6 +59,10 @@ hiptensorStatus_t contractionCheckPlan(const hiptensorOperationDescriptor_t desc
 // (elementwise/elementwise_check_plan.cpp).
 hiptensorStatus_t elementwiseCheckPlan(const hiptensorOperationDescriptor_t desc,
                                        char const*                          apiFuncName);
+// Whether the CK reduction kernels serve a reduction's data types and, when it reduces at least
+// one mode, its rank and number of reduced modes (reduction/reduction_check_plan.cpp).
+hiptensorStatus_t reductionCheckPlan(const hiptensorOperationDescriptor_t desc,
+                                     char const*                          apiFuncName);
 // Whether the CK path can run a reduction whose output keeps every mode of A
 // (reduction/hiptensor_reduction.cpp).
 hiptensorStatus_t reductionKeepAllModesCheckPlan(const hiptensorOperationDescriptor_t desc,
@@ -230,7 +234,11 @@ namespace hiptensor
                         status = elementwiseCheckPlan(desc, "hiptensorCreatePlan");
                         break;
                     case OpKind::Reduction:
-                        status = reductionKeepAllModesCheckPlan(desc, "hiptensorCreatePlan");
+                        status = reductionCheckPlan(desc, "hiptensorCreatePlan");
+                        if(status == HIPTENSOR_STATUS_SUCCESS)
+                        {
+                            status = reductionKeepAllModesCheckPlan(desc, "hiptensorCreatePlan");
+                        }
                         break;
                     case OpKind::Contraction:
                         status = contractionCheckPlan(desc, "hiptensorCreatePlan");
@@ -324,12 +332,21 @@ namespace hiptensor
                     default:
                         // Elementwise operations and reductions need no workspace, but a problem
                         // the plan would refuse has no estimate either.
-                        if(auto status
-                           = problem.kind == OpKind::Reduction
-                                 ? reductionKeepAllModesCheckPlan(desc,
-                                                                  "hiptensorEstimateWorkspaceSize")
-                                 : elementwiseCheckPlan(desc, "hiptensorEstimateWorkspaceSize");
-                           status != HIPTENSOR_STATUS_SUCCESS)
+                        auto status = HIPTENSOR_STATUS_SUCCESS;
+                        if(problem.kind == OpKind::Reduction)
+                        {
+                            status = reductionCheckPlan(desc, "hiptensorEstimateWorkspaceSize");
+                            if(status == HIPTENSOR_STATUS_SUCCESS)
+                            {
+                                status = reductionKeepAllModesCheckPlan(
+                                    desc, "hiptensorEstimateWorkspaceSize");
+                            }
+                        }
+                        else
+                        {
+                            status = elementwiseCheckPlan(desc, "hiptensorEstimateWorkspaceSize");
+                        }
+                        if(status != HIPTENSOR_STATUS_SUCCESS)
                         {
                             reason = "the CK kernels do not support the problem";
                             return status;

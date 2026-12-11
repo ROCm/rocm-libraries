@@ -44,6 +44,7 @@
 #include "reduction_solution.hpp"
 #include "reduction_solution_instances.hpp"
 #include "reduction_solution_registry.hpp"
+#include "reduction_type_support.hpp"
 
 #include "hiptensor_options.hpp"
 #include "plancache_autotune.hpp"
@@ -53,32 +54,6 @@ using namespace ck::tensor_operation::device;
 
 namespace
 {
-    // Whether the reduction kernels serve these data types of A, C and D and compute type.
-    bool isSupportedReductionTypes(hiptensorDataType_t          typeA,
-                                   hiptensorDataType_t          typeC,
-                                   hiptensorDataType_t          typeD,
-                                   hiptensorComputeDescriptor_t typeCompute)
-    {
-        const hiptensor::Hash            hashGenerator;
-        const std::unordered_set<size_t> supportedTypes = {
-            hashGenerator(
-                HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_COMPUTE_DESC_16F),
-            hashGenerator(
-                HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_COMPUTE_DESC_32F),
-            hashGenerator(
-                HIPTENSOR_R_16BF, HIPTENSOR_R_16BF, HIPTENSOR_R_16BF, HIPTENSOR_COMPUTE_DESC_16BF),
-            hashGenerator(
-                HIPTENSOR_R_16BF, HIPTENSOR_R_16BF, HIPTENSOR_R_16BF, HIPTENSOR_COMPUTE_DESC_32F),
-            hashGenerator(
-                HIPTENSOR_R_32F, HIPTENSOR_R_32F, HIPTENSOR_R_32F, HIPTENSOR_COMPUTE_DESC_32F),
-            hashGenerator(
-                HIPTENSOR_R_64F, HIPTENSOR_R_64F, HIPTENSOR_R_64F, HIPTENSOR_COMPUTE_DESC_64F),
-        };
-
-        return supportedTypes.find(hashGenerator(typeA, typeC, typeD, typeCompute))
-               != supportedTypes.end();
-    }
-
     hiptensorStatus_t checkReductionInputData(const hiptensorHandle_t           handle,
                                               const void*                       alpha,
                                               const void*                       A,
@@ -135,7 +110,8 @@ namespace
             return checkResult;
         }
 
-        if(!isSupportedReductionTypes(descA->mType, descC->mType, descD->mType, typeCompute))
+        if(!hiptensor::isSupportedReductionTypeCombination(
+               descA->mType, descC->mType, descD->mType, typeCompute))
         {
             auto errorCode = HIPTENSOR_STATUS_NOT_SUPPORTED;
             snprintf(msg,
@@ -228,7 +204,7 @@ hiptensorStatus_t reductionKeepAllModesCheckPlan(const hiptensorOperationDescrip
         return HIPTENSOR_STATUS_SUCCESS;
     }
 
-    if(!isSupportedReductionTypes(
+    if(!hiptensor::isSupportedReductionTypeCombination(
            desc->mDescA->mType, desc->mDescC->mType, desc->mDescD->mType, desc->mDescCompute))
     {
         auto errorCode = HIPTENSOR_STATUS_NOT_SUPPORTED;
@@ -535,12 +511,7 @@ hiptensorStatus_t hiptensor::ckbackend::reduce(hiptensorHandle_t            hand
     auto ADataType    = descA->mType;
     auto DDataType    = descD->mType;
 
-    auto internalTypeCompute = typeCompute;
-    if(typeCompute == HIPTENSOR_COMPUTE_DESC_16F || typeCompute == HIPTENSOR_COMPUTE_DESC_16BF)
-    {
-        // CK does not support f16 or bf16 as compute type
-        internalTypeCompute = HIPTENSOR_COMPUTE_DESC_32F;
-    }
+    auto internalTypeCompute = hiptensor::reductionKernelComputeType(typeCompute);
 
     auto trial = autotuneMgr->setAutotune<hiptensor::ReductionSolution>(
         hiptensor::AutotuneOps::Autotune_Redution, handle, plan);
