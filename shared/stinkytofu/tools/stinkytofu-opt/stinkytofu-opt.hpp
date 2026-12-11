@@ -51,6 +51,7 @@
 #include "stinkytofu/transforms/asm/InsertCoexecHazardPass.hpp"
 #include "stinkytofu/transforms/asm/InsertDelayAluPass.hpp"
 #include "stinkytofu/transforms/asm/InsertInitialUnclausedVmemPass.hpp"
+#include "stinkytofu/transforms/asm/InsertTensorOpVNopPass.hpp"
 #include "stinkytofu/transforms/asm/InsertVgprMsbPass.hpp"
 #include "stinkytofu/transforms/asm/InsertWaitAluPass.hpp"
 #include "stinkytofu/transforms/asm/LongBranchLoweringPass.hpp"
@@ -308,6 +309,7 @@ const std::vector<PassInfo> availablePasses = {
     {"InsertVgprMsbPass", [](const auto&) { return createInsertVgprMsbPass(); }},
     {"InsertInitialUnclausedVmemPass",
      [](const auto&) { return createInsertInitialUnclausedVmemPass(); }},
+    {"InsertTensorOpVNopPass", [](const auto&) { return createInsertTensorOpVNopPass(); }},
     {"PrefetchBridgeSubstitutionPass",
      [](const auto&) { return createPrefetchBridgeSubstitutionPass(); }},
     {"LongBranchLoweringPass", [](const auto&) { return createLongBranchLoweringPass(); }},
