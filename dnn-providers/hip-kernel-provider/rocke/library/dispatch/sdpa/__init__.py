@@ -27,6 +27,10 @@ where SDPA's default is 1.0. To run an SDPA request on its own tensors, use
 :func:`sdpa_unified_bind` or :func:`sdpa_dense_bind`, which translate the
 operands and pass the request's scale.
 
+``dispatch.attention_spec.from_hipdnn`` turns the same hipDNN node into an
+attention spec, so ``rocke-attention-spec explain`` / ``run`` can answer and
+reproduce a hipDNN graph's attention without hipDNN.
+
 See ``KERNEL_AUTHORING.md`` sections E and F for the request-contract and
 operand-routing rules this module follows, and its attention appendix
 ("Route a family over ``dispatch.attention``") for the binding-layer checklist

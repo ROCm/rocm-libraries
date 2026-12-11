@@ -298,6 +298,12 @@ handling of it must stay in step.
       case-table entries that use it, including broadcast and edge cases.
 - [ ] **Case table and support matrix.** A case for the operand exists in the
       case table, and the support matrix lists which families now serve it.
+- [ ] **Attention spec (attention only).** The feature has a spec field and a
+      row in the mapping tables of
+      [dispatch/attention_spec/README.md](library/dispatch/attention_spec/README.md),
+      a row in `attention_spec/features.py`, and the regenerated
+      [FEATURES.md](library/dispatch/attention_spec/FEATURES.md); once `run()`
+      can launch it, an example spec under `attention_spec/examples/`.
 
 ## Local testing matrix (platforms)
 
