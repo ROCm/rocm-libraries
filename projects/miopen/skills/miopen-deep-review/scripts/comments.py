@@ -11,6 +11,7 @@ Exits 1 with a one-line reason on failure.
 """
 
 import argparse
+import hashlib
 import json
 import re
 import sys
@@ -26,6 +27,20 @@ ANCHOR = re.compile(r"^\s*`?([^\s:`,$]+):(\d+)")
 # `$HEAD:path:line` anchors a head-side line; `$BASE:` content is removed, so it stays General.
 HEAD_ANCHOR = re.compile(r"^(\s*`?)\$HEAD:")
 BASE_ANCHOR = re.compile(r"^\s*`?\$BASE:([^\s:`,$]+):(\d+)")
+PR_URL = re.compile(r"^(https?://[^/\s]+/[^/\s]+/[^/\s]+/pull/\d+)\b")
+
+
+def pr_anchor_link(pr_url, head, path, line, inside):
+    """Hybrid GitHub link suffix for PR mode: `[diff]` for in-hunk lines, `[file]` otherwise."""
+    if not pr_url:
+        return ""
+    if inside:
+        digest = hashlib.sha256(path.encode("utf-8")).hexdigest()
+        return f" ([diff]({pr_url}/files#diff-{digest}R{line}))"
+    if head:
+        repo_url = pr_url.rsplit("/pull/", 1)[0]
+        return f" ([file]({repo_url}/blob/{head}/{path}#L{line}))"
+    return ""
 # Review-process references that mean nothing to the PR author: provisional IDs, lane
 # reports, evidence paths and the $HEAD:/$BASE: prefixes of inline references.
 _LANES = "|".join(partition.REPORT_LANES)
@@ -163,6 +178,9 @@ def cmd_draft(a):
     pins = {k: rl.pin_value(rp, k) for k in ("CLONE", "BASE", "HEAD")}
     if not all(pins.values()):
         raise rl.Fail("PIN.md lacks CLONE, BASE or HEAD")
+    change = rl.pin_value(rp, "Change") or ""
+    pr_match = PR_URL.match(change)
+    pr_url = pr_match.group(1) if pr_match else ""
     tables = ledger.load_ledger(a.evidence)
     blocks = finding_blocks(a.evidence)
     ranges = {}
@@ -206,18 +224,30 @@ def cmd_draft(a):
                         rl.TIERS.index(tier),
                         path,
                         line,
-                        f"### {path}:{line} ({fid}, {tier}){note}\n\n"
+                        f"### {path}:{line}"
+                        f"{pr_anchor_link(pr_url, pins['HEAD'], path, line, True)}"
+                        f" ({fid}, {tier}){note}\n\n"
                         + "\n\n".join(body),
                     )
                 )
             else:
+                link = (
+                    pr_anchor_link(pr_url, pins["HEAD"], m.group(1), int(m.group(2)), False)
+                    if m
+                    else ""
+                )
                 general.append(
-                    f"- {anchor or fid} ({fid}, {tier}; not in a changed hunk){note}: {claim}"
+                    f"- {anchor or fid}{link} ({fid}, {tier}; not in a changed hunk){note}: {claim}"
                     + fix_text
                 )
         else:
+            link = (
+                pr_anchor_link(pr_url, pins["HEAD"], m.group(1), int(m.group(2)), False)
+                if m
+                else ""
+            )
             groups.setdefault((tier, row["Kind"]), []).append(
-                f"- {anchor or fid} ({fid}): {claim}{fix_text}"
+                f"- {anchor or fid}{link} ({fid}): {claim}{fix_text}"
             )
     out = ["# Draft comments (nothing posted)", ""]
     for entry in sorted(inline, key=lambda e: e[:3]):
