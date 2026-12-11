@@ -157,7 +157,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPongBase
 
     // A paired-half wave32 reduction has one partial in each 16-lane half.
     // Exchange those partials on VALU instead of putting a bpermute in the
-    // LDS dependency queue. Other distributions retain the generic path.
+    // LDS dependency queue. Every row reduction here is of that form.
     template <typename Tensor, typename ReduceFunc>
     CK_TILE_DEVICE static void ReduceRowSync(Tensor& tensor, const ReduceFunc& reduce)
     {
@@ -178,23 +178,17 @@ struct BlockFmhaPipelineQRKSVSTdmPingPongBase
             });
             return supported && lane_reductions == 1;
         }();
-        if constexpr(paired_halves)
-        {
-            using DataType = typename Tensor::DataType;
+        static_assert(paired_halves, "qr_tdm_pingpong: a row reduction pairs the 16-lane halves");
+        using DataType = typename Tensor::DataType;
 
-            static_assert(get_warp_size() == 32);
-            static_assert(sizeof(DataType) == sizeof(int32_t));
-            static_for<0, Tensor::get_thread_buffer_size(), 1>{}([&](auto i) {
-                const auto local              = tensor.get_thread_buffer()[i];
-                const auto remote             = bit_cast<DataType>(__builtin_amdgcn_permlanex16(
-                    0, bit_cast<int32_t>(local), 0x76543210, 0xfedcba98, false, true));
-                tensor.get_thread_buffer()(i) = reduce(local, remote);
-            });
-        }
-        else
-        {
-            block_tile_reduce_sync(tensor, reduce, bool_constant<false>{});
-        }
+        static_assert(get_warp_size() == 32);
+        static_assert(sizeof(DataType) == sizeof(int32_t));
+        static_for<0, Tensor::get_thread_buffer_size(), 1>{}([&](auto i) {
+            const auto local              = tensor.get_thread_buffer()[i];
+            const auto remote             = bit_cast<DataType>(__builtin_amdgcn_permlanex16(
+                0, bit_cast<int32_t>(local), 0x76543210, 0xfedcba98, false, true));
+            tensor.get_thread_buffer()(i) = reduce(local, remote);
+        });
     }
 
     // Every softmax site here calls exp2 directly; there is no exp() path to fall back to.
@@ -533,19 +527,16 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     // slice prefetch.
     // The decode tile's registers are budgeted for two blocks a CU (see the codegen's decode
     // tile), qr_tdm's three to d64.
-    // An fp8 128-row tile with block scales (a descale per key block and PV slice), or d128's
-    // with a score bias, holds more live state than the waves below leave registers for: it
-    // takes a wave fewer, down to one block a CU past d192.
-    static constexpr bool kFp8WideTile =
-        kFp8P && BlockFmhaShape::kM0 >= 128 &&
-        (Base::QScaleEnum == BlockAttentionQuantScaleEnum::BLOCKSCALE ||
-         (kQKHeaddim > 64 && kQKHeaddim <= 128 &&
-          BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS));
+    // An fp8 128-row tile of d65..d128 with a score bias holds more live state than the waves
+    // below leave registers for: it takes a wave fewer.
+    static constexpr bool kFp8WideTile = kFp8P && BlockFmhaShape::kM0 >= 128 && kQKHeaddim > 64 &&
+                                         kQKHeaddim <= 128 &&
+                                         BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS;
     static constexpr index_t kBlockPerCuTile = []() {
         if constexpr(BlockFmhaShape::kM0 <= 16)
             return max(index_t{2}, Base::kBlockPerCu);
         else if constexpr(kFp8WideTile)
-            return kQKHeaddim <= 64 ? index_t{3} : kQKHeaddim <= 192 ? index_t{2} : index_t{1};
+            return index_t{2};
         else if constexpr(kPlainSoftmaxTile && BlockFmhaShape::kM0 >= 128 && kQKHeaddim <= 64 &&
                           (kQKHeaddim > 32 || !FmhaMask::IsMasking))
             return index_t{4};
@@ -799,15 +790,12 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     // shared by the warp's MIterPerWarp WMMAs (one K iteration per warp gemm).
     template <index_t kMIterPerWarp,
               index_t kNumWmma,
-              index_t kAheadWmma        = 2,
-              index_t kReadsPerFragment = 2>
+              index_t kAheadWmma,
+              index_t kReadsPerFragment>
     CK_TILE_DEVICE static void SchedReadsAheadOfWmma()
     {
         static_assert(kMIterPerWarp == 1 || kMIterPerWarp == 2,
                       "read groups are sized for one or two MIters per B fragment");
-        // a single WMMA (fp8 short-query tiles: one 64-deep slice a warp) has no read ahead
-        if constexpr(kNumWmma < 2)
-            return;
         constexpr index_t kReadsPerWmma = kReadsPerFragment / kMIterPerWarp;
         constexpr index_t kAhead        = kAheadWmma < kNumWmma ? kAheadWmma : kNumWmma;
         __builtin_amdgcn_sched_group_barrier(
@@ -1335,6 +1323,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
         RowTile& m_base, RowTile& l, OAccTile& o_acc, void* smem_arena, float scale_s, float o_unit)
     {
         static_assert(!kLseRowSum, "qr_tdm_pingpong: the key split merges no fp8 LSE row sum");
+        static_assert(!kScaledScores, "qr_tdm_pingpong: the key split takes plain scores");
         constexpr index_t kRowStats = 2;
         constexpr index_t kRowBytes = kKeyWarps * kRowStats * kM0 * sizeof(float);
         // O rows padded by 16 bytes: a lane's 16-byte accesses walk the rows, which at a
@@ -1391,12 +1380,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
         store_tile(o_mine, o_acc);
         block_sync_lds();
 
-        const auto to_exp2 = [&](auto d) {
-            if constexpr(kScaledScores)
-                return d;
-            else
-                return scale_s * d;
-        };
+        const auto to_exp2 = [&](auto d) { return scale_s * d; };
         clear_tile(o_acc);
         static_for<0, kKeyWarps, 1>{}([&](auto w) {
             auto o_w_window = o_window(w);
@@ -2348,11 +2332,9 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
             // right edge, a partial last tile); the interior trips run unmasked.
             const auto is_edge_trip = [&](index_t i) {
                 const index_t k_start = physical_seqlen_k_start + i * kN0;
-                bool edge             = i == num_total_loop - 1 &&
-                            (physical_seqlen_k_end - physical_seqlen_k_start) % kN0 != 0;
-                if constexpr(kPadSeqLenK || FmhaMask::IsMasking)
-                    edge = edge || NeedsScoreMask(mask, q_origin.at(I0), k_start);
-                return edge;
+                const bool edge       = i == num_total_loop - 1 &&
+                                  (physical_seqlen_k_end - physical_seqlen_k_start) % kN0 != 0;
+                return edge || NeedsScoreMask(mask, q_origin.at(I0), k_start);
             };
             index_t num_trailing_edge = 0;
             while(num_trailing_edge < num_total_loop &&
