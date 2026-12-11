@@ -26,20 +26,22 @@ void add_device_grouped_conv2d_bwd_data_wmma_v3_nhwgk_gkyxc_nhwgc_bf16_large_til
     // 1. Default
     add_device_operation_instances(
         instances,
-        device_grouped_conv_bwd_data_wmma_v3_bf16_large_tiles_instances<2,
-                                                                        NHWGK,
-                                                                        GKYXC,
-                                                                        Empty_Tuple,
-                                                                        NHWGC,
-                                                                        ConvBwdDataDefault>{});
+        device_grouped_conv_bwd_data_wmma_v3_large_tiles_instances<2,
+                                                                   NHWGK,
+                                                                   GKYXC,
+                                                                   Empty_Tuple,
+                                                                   NHWGC,
+                                                                   BF16,
+                                                                   ConvBwdDataDefault>{});
     // 2. Filter1x1Stride1Pad0
     add_device_operation_instances(instances,
-                                   device_grouped_conv_bwd_data_wmma_v3_bf16_large_tiles_instances<
+                                   device_grouped_conv_bwd_data_wmma_v3_large_tiles_instances<
                                        2,
                                        NHWGK,
                                        GKYXC,
                                        Empty_Tuple,
                                        NHWGC,
+                                       BF16,
                                        ConvBwdDataFilter1x1Stride1Pad0>{});
 }
 
