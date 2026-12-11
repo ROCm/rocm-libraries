@@ -864,9 +864,6 @@ class DirectConv16cSpec:
 # (and their C++ builders) keep in 32 bits must not exceed it.
 I32_MAX = (1 << 31) - 1
 
-# HIP's cap on the y and z grid axes.
-GRID_YZ_MAX = 65535
-
 #: Hardware cap on gridDim.y and gridDim.z. The scalar depthwise forward and the
 #: depthwise dgrad validators (scalar, streaming, windowed) refuse a problem
 #: whose grid Z (batch, times the row tiles where the kernel tiles rows)
@@ -14642,8 +14639,9 @@ def is_valid_depthwise_spatial_spec(
     # bz = image * row tiles + row tile (direct_launch_geometry): a small
     # block_h on a large N * Ho would launch past the z cap.
     grid_z = p.N * (ceil_div(p.Ho, spec.block_h) if spec.block_h else 1)
-    if grid_z > GRID_YZ_MAX:
-        return False, f"grid z {grid_z} > {GRID_YZ_MAX} (N * row tiles)"
+    why = _grid_z_reason(grid_z)
+    if why:
+        return False, why
     return True, "ok"
 
 

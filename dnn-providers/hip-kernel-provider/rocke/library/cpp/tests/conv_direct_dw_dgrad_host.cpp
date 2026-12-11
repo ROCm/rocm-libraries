@@ -1400,9 +1400,9 @@ static void test_spatial_row_tile_refused(void)
         const char* reason; /* NULL: accepted */
     } cases[] = {
         {2, -1, "block_h must be >= 0 (got -1)"},
-        {4096, 1, "grid z 262144 > 65535 (N * row tiles)"},
-        {4096, 4, "grid z 65536 > 65535 (N * row tiles)"},
-        {65536, 0, "grid z 65536 > 65535 (N * row tiles)"},
+        {4096, 1, "grid Z 262144 exceeds the hardware cap of 65535"},
+        {4096, 4, "grid Z 65536 exceeds the hardware cap of 65535"},
+        {65536, 0, "grid Z 65536 exceeds the hardware cap of 65535"},
         {4096, 8, NULL},
         {65535, 0, NULL},
         {1023, 64, NULL},
