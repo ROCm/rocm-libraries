@@ -504,6 +504,41 @@ def test_emit_asm_supports_wide_scalar_arithmetic_and_float_multiply(target):
     ]
 
 
+@pytest.mark.parametrize("target", ["gfx1250", "gfx1250v0", "gfx1250-strict"])
+def test_emit_asm_supports_integer_or_arithmetic_shift_and_signed_min(target):
+    _skip_unbuilt(target)
+    assembly = emit_asm(
+        target,
+        32,
+        [
+            {
+                "kind": "instruction",
+                "mnemonic": "v_or_b32",
+                "dst": [vgpr(6)],
+                "src": [sgpr(10), vgpr(1)],
+            },
+            {
+                "kind": "instruction",
+                "mnemonic": "v_ashrrev_i32",
+                "dst": [vgpr(3)],
+                "src": [Register(31), vgpr(2)],
+            },
+            {
+                "kind": "instruction",
+                "mnemonic": "v_min_i32",
+                "dst": [vgpr(1)],
+                "src": [sgpr(2), vgpr(3)],
+            },
+        ],
+    )
+    lines = [line.strip() for line in assembly.splitlines() if line.strip()]
+    assert lines == [
+        "v_or_b32 v6, s10, v1",
+        "v_ashrrev_i32 v3, 31, v2",
+        "v_min_i32 v1, s2, v3",
+    ]
+
+
 def _skip_unbuilt(target):
     try:
         _raw_emit_asm(target, 32, [])
