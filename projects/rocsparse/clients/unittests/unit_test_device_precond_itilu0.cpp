@@ -312,13 +312,27 @@ namespace
         rocsparse_int nfreeiter = 0;
     };
 
+    // Outcome of one async_split compute: sweep count, history as queried (2 * nmaxiter
+    // entries, -1 where the query wrote nothing), its correction and residual norms
+    // (nsweeps each) and the verbose output.
     template <typename T>
-    void check_async_split_x(rocsparse_handle     handle,
-                             const csr_matrix<T>& a,
-                             const x_options&     opt,
-                             const std::string&   what)
+    struct x_run
     {
-        SCOPED_TRACE(what);
+        rocsparse_int           nsweeps = -1;
+        std::vector<real_of<T>> hist, corr, residual;
+        std::string             log_text;
+    };
+
+    // async_split through the x interface with L (unit diagonal, rows), U (columns) and D,
+    // starting from the matching parts of A, checked against the exact ILU(0) factor. The
+    // work buffer starts filled with NaN, so a history entry the compute does not write
+    // reads back as NaN.
+    template <typename T>
+    void run_async_split_x(rocsparse_handle     handle,
+                           const csr_matrix<T>& a,
+                           const x_options&     opt,
+                           x_run<T>&            run)
+    {
         using I = rocsparse_int;
         using J = rocsparse_int;
 
@@ -327,21 +341,17 @@ namespace
         const I               nnz  = a.nnz();
         const I               lnnz = static_cast<I>(split.lind.size());
         const I               unnz = static_cast<I>(split.uind.size());
-        // The starting iterate is the matching part of A.
-        const std::vector<T> l0 = gather(a.val, split.lpos);
-        const std::vector<T> u0 = gather(a.val, split.upos);
-        const std::vector<T> d0 = gather(a.val, split.dpos);
 
         device_vector<I> dptr{as_rocsparse_int(a.ptr)};
         device_vector<J> dind{as_rocsparse_int(a.ind)};
         device_vector<T> dval{a.val};
         device_vector<I> dlptr{as_rocsparse_int(split.lptr)};
         device_vector<J> dlind{as_rocsparse_int(split.lind)};
-        device_vector<T> dlval{l0};
+        device_vector<T> dlval{gather(a.val, split.lpos)};
         device_vector<I> duptr{as_rocsparse_int(split.uptr)};
         device_vector<J> duind{as_rocsparse_int(split.uind)};
-        device_vector<T> duval{u0};
-        device_vector<T> ddval{d0};
+        device_vector<T> duval{gather(a.val, split.upos)};
+        device_vector<T> ddval{gather(a.val, split.dpos)};
         ASSERT_TRUE(dptr.ptr && dind.ptr && dval.ptr && dlptr.ptr && dlind.ptr && dlval.ptr
                     && duptr.ptr && duind.ptr && duval.ptr && ddval.ptr);
 
@@ -372,6 +382,7 @@ namespace
                   rocsparse_status_success);
         device_vector<char> buffer{buffer_size ? buffer_size : size_t{1}};
         ASSERT_TRUE(buffer.ptr);
+        ASSERT_EQ(hipMemset(buffer.ptr, 0xFF, buffer_size), hipSuccess);
 
         ASSERT_EQ((rocsparse::csritilu0x_preprocess_impl<I, J>(handle,
                                                                alg,
@@ -402,17 +413,15 @@ namespace
                                                                buffer.ptr)),
                   rocsparse_status_success);
 
-        J                nsweeps = opt.nmaxiter;
-        const real_of<T> tol     = std::is_same_v<real_of<T>, float> ? 1.0e-6f : 1.0e-12;
-        const bool       verbose = (opt.options & rocsparse_itilu0_option_verbose) != 0;
+        const bool verbose = (opt.options & rocsparse_itilu0_option_verbose) != 0;
         if(verbose)
-        {
             testing::internal::CaptureStdout();
-        }
+        run.nsweeps                   = opt.nmaxiter;
+        const real_of<T>       tol    = std::is_same_v<real_of<T>, float> ? 1.0e-6f : 1.0e-12;
         const rocsparse_status status = rocsparse::csritilu0x_compute_impl<T, I, J>(handle,
                                                                                     alg,
                                                                                     opt.options,
-                                                                                    &nsweeps,
+                                                                                    &run.nsweeps,
                                                                                     opt.nfreeiter,
                                                                                     tol,
                                                                                     m,
@@ -441,44 +450,24 @@ namespace
                                                                                     ddval.ptr,
                                                                                     buffer_size,
                                                                                     buffer.ptr);
-        std::string            log_text;
         if(verbose)
-        {
-            log_text = testing::internal::GetCapturedStdout();
-        }
+            run.log_text = testing::internal::GetCapturedStdout();
         ASSERT_EQ(status, rocsparse_status_success);
         ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
-        EXPECT_GE(nsweeps, 1);
-        EXPECT_LE(nsweeps, opt.nmaxiter);
-
-        if(verbose)
-        {
-            // One header line per sweep.
-            size_t headers = 0;
-            for(size_t at = log_text.find("residual"); at != std::string::npos;
-                at        = log_text.find("residual", at + 1))
-                ++headers;
-            EXPECT_EQ(headers, static_cast<size_t>(nsweeps));
-        }
+        ASSERT_GE(run.nsweeps, 1);
+        ASSERT_LE(run.nsweeps, opt.nmaxiter);
 
         if((opt.options & rocsparse_itilu0_option_convergence_history) != 0)
         {
-            // The history reports the sweep count. Without a norm option nothing is
-            // logged, so the history array keeps its content.
-            rocsparse_int           niter = -1;
-            std::vector<real_of<T>> hist(2 * static_cast<size_t>(opt.nmaxiter), real_of<T>(-1));
+            rocsparse_int niter = -1;
+            run.hist.assign(2 * static_cast<size_t>(opt.nmaxiter), real_of<T>(-1));
             ASSERT_EQ((rocsparse::csritilu0x_history_template<real_of<T>, J>(
-                          handle, alg, &niter, hist.data(), buffer_size, buffer.ptr)),
+                          handle, alg, &niter, run.hist.data(), buffer_size, buffer.ptr)),
                       rocsparse_status_success);
-            EXPECT_EQ(niter, nsweeps);
-            if((opt.options
-                & (rocsparse_itilu0_option_compute_nrm_residual
-                   | rocsparse_itilu0_option_compute_nrm_correction))
-               == 0)
-            {
-                for(size_t i = 0; i < hist.size(); ++i)
-                    EXPECT_EQ(hist[i], real_of<T>(-1)) << "history[" << i << "]";
-            }
+            ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+            ASSERT_EQ(niter, run.nsweeps);
+            run.corr.assign(run.hist.begin(), run.hist.begin() + niter);
+            run.residual.assign(run.hist.begin() + niter, run.hist.begin() + 2 * niter);
         }
 
         const std::vector<T> ref = host_ilu0(a);
@@ -486,6 +475,38 @@ namespace
         expect_close(to_host(dlval), gather(ref, split.lpos), rel_tol);
         expect_close(to_host(duval), gather(ref, split.upos), rel_tol);
         expect_close(to_host(ddval), gather(ref, split.dpos), rel_tol);
+    }
+
+    template <typename T>
+    void check_async_split_x(rocsparse_handle     handle,
+                             const csr_matrix<T>& a,
+                             const x_options&     opt,
+                             const std::string&   what)
+    {
+        SCOPED_TRACE(what);
+        x_run<T> run;
+        ASSERT_NO_FATAL_FAILURE(run_async_split_x(handle, a, opt, run));
+
+        if((opt.options & rocsparse_itilu0_option_verbose) != 0)
+        {
+            // One header line per sweep.
+            size_t headers = 0;
+            for(size_t at = run.log_text.find("residual"); at != std::string::npos;
+                at        = run.log_text.find("residual", at + 1))
+                ++headers;
+            EXPECT_EQ(headers, static_cast<size_t>(run.nsweeps));
+        }
+
+        // Without a norm option nothing is logged, so the history array keeps its content.
+        if((opt.options & rocsparse_itilu0_option_convergence_history) != 0
+           && (opt.options
+               & (rocsparse_itilu0_option_compute_nrm_residual
+                  | rocsparse_itilu0_option_compute_nrm_correction))
+                  == 0)
+        {
+            for(size_t i = 0; i < run.hist.size(); ++i)
+                EXPECT_EQ(run.hist[i], real_of<T>(-1)) << "history[" << i << "]";
+        }
     }
 
     // The four algorithms of the public interface.
@@ -672,171 +693,6 @@ namespace
         return corr / nrm_a;
     }
 
-    // Outcome of one async_split compute: sweep count, history (correction norms, then
-    // residual norms, nsweeps each) and the factor.
-    template <typename T>
-    struct x_run
-    {
-        rocsparse_int           nsweeps = -1;
-        std::vector<real_of<T>> corr, residual;
-        std::string             log_text;
-    };
-
-    // async_split through the x interface with L (unit diagonal, rows), U (columns) and D.
-    // The work buffer starts filled with NaN, so a history entry the compute does not
-    // write reads back as NaN.
-    template <typename T>
-    void run_async_split_x(rocsparse_handle     handle,
-                           const csr_matrix<T>& a,
-                           rocsparse_int        options,
-                           rocsparse_int        nmaxiter,
-                           x_run<T>&            run)
-    {
-        using I = rocsparse_int;
-        using J = rocsparse_int;
-
-        const split_matrix<T> split(a);
-        const I               m    = a.n;
-        const I               nnz  = a.nnz();
-        const I               lnnz = static_cast<I>(split.lind.size());
-        const I               unnz = static_cast<I>(split.uind.size());
-
-        device_vector<I> dptr{as_rocsparse_int(a.ptr)};
-        device_vector<J> dind{as_rocsparse_int(a.ind)};
-        device_vector<T> dval{a.val};
-        device_vector<I> dlptr{as_rocsparse_int(split.lptr)};
-        device_vector<J> dlind{as_rocsparse_int(split.lind)};
-        device_vector<T> dlval{gather(a.val, split.lpos)};
-        device_vector<I> duptr{as_rocsparse_int(split.uptr)};
-        device_vector<J> duind{as_rocsparse_int(split.uind)};
-        device_vector<T> duval{gather(a.val, split.upos)};
-        device_vector<T> ddval{gather(a.val, split.dpos)};
-        ASSERT_TRUE(dptr.ptr && dind.ptr && dval.ptr && dlptr.ptr && dlind.ptr && dlval.ptr
-                    && duptr.ptr && duind.ptr && duval.ptr && ddval.ptr);
-
-        const auto ldiag = rocsparse_diag_type_unit;
-        const auto udiag = rocsparse_diag_type_non_unit;
-        const auto ldir  = rocsparse_direction_row;
-        const auto udir  = rocsparse_direction_column;
-        const auto base  = rocsparse_index_base_zero;
-        const auto alg   = rocsparse_itilu0_alg_async_split;
-
-        size_t buffer_size = 0;
-        ASSERT_EQ((rocsparse::csritilu0x_buffer_size_impl<I, J>(handle,
-                                                                alg,
-                                                                options,
-                                                                nmaxiter,
-                                                                m,
-                                                                nnz,
-                                                                dptr.ptr,
-                                                                dptr.ptr + 1,
-                                                                dind.ptr,
-                                                                base,
-                                                                ldiag,
-                                                                ldir,
-                                                                udiag,
-                                                                udir,
-                                                                dt_of<T>(),
-                                                                &buffer_size)),
-                  rocsparse_status_success);
-        device_vector<char> buffer{buffer_size};
-        ASSERT_TRUE(buffer.ptr);
-        ASSERT_EQ(hipMemset(buffer.ptr, 0xFF, buffer_size), hipSuccess);
-
-        ASSERT_EQ((rocsparse::csritilu0x_preprocess_impl<I, J>(handle,
-                                                               alg,
-                                                               options,
-                                                               nmaxiter,
-                                                               m,
-                                                               nnz,
-                                                               dptr.ptr,
-                                                               dptr.ptr + 1,
-                                                               dind.ptr,
-                                                               base,
-                                                               ldiag,
-                                                               ldir,
-                                                               lnnz,
-                                                               dlptr.ptr,
-                                                               dlptr.ptr + 1,
-                                                               dlind.ptr,
-                                                               base,
-                                                               udiag,
-                                                               udir,
-                                                               unnz,
-                                                               duptr.ptr,
-                                                               duptr.ptr + 1,
-                                                               duind.ptr,
-                                                               base,
-                                                               dt_of<T>(),
-                                                               buffer_size,
-                                                               buffer.ptr)),
-                  rocsparse_status_success);
-
-        const bool verbose = (options & rocsparse_itilu0_option_verbose) != 0;
-        if(verbose)
-            testing::internal::CaptureStdout();
-        run.nsweeps                   = nmaxiter;
-        const real_of<T>       tol    = std::is_same_v<real_of<T>, float> ? 1.0e-6f : 1.0e-12;
-        const rocsparse_status status = rocsparse::csritilu0x_compute_impl<T, I, J>(handle,
-                                                                                    alg,
-                                                                                    options,
-                                                                                    &run.nsweeps,
-                                                                                    0,
-                                                                                    tol,
-                                                                                    m,
-                                                                                    nnz,
-                                                                                    dptr.ptr,
-                                                                                    dptr.ptr + 1,
-                                                                                    dind.ptr,
-                                                                                    dval.ptr,
-                                                                                    base,
-                                                                                    ldiag,
-                                                                                    ldir,
-                                                                                    lnnz,
-                                                                                    dlptr.ptr,
-                                                                                    dlptr.ptr + 1,
-                                                                                    dlind.ptr,
-                                                                                    dlval.ptr,
-                                                                                    base,
-                                                                                    udiag,
-                                                                                    udir,
-                                                                                    unnz,
-                                                                                    duptr.ptr,
-                                                                                    duptr.ptr + 1,
-                                                                                    duind.ptr,
-                                                                                    duval.ptr,
-                                                                                    base,
-                                                                                    ddval.ptr,
-                                                                                    buffer_size,
-                                                                                    buffer.ptr);
-        if(verbose)
-            run.log_text = testing::internal::GetCapturedStdout();
-        ASSERT_EQ(status, rocsparse_status_success);
-        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
-        ASSERT_GE(run.nsweeps, 1);
-        ASSERT_LE(run.nsweeps, nmaxiter);
-
-        if((options & rocsparse_itilu0_option_convergence_history) != 0)
-        {
-            rocsparse_int           niter = -1;
-            std::vector<real_of<T>> hist(2 * static_cast<size_t>(nmaxiter), real_of<T>(-1));
-            ASSERT_EQ((rocsparse::csritilu0x_history_template<real_of<T>, J>(
-                          handle, alg, &niter, hist.data(), buffer_size, buffer.ptr)),
-                      rocsparse_status_success);
-            ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
-            ASSERT_EQ(niter, run.nsweeps);
-            run.corr.assign(hist.begin(), hist.begin() + niter);
-            run.residual.assign(hist.begin() + niter, hist.begin() + 2 * niter);
-        }
-
-        const std::vector<T> ref     = host_ilu0(a);
-        const bool           stops   = (options & rocsparse_itilu0_option_stopping_criteria) != 0;
-        const double         rel_tol = iterative_tolerance<T>(stops, max_row_length(a));
-        expect_close(to_host(dlval), gather(ref, split.lpos), rel_tol);
-        expect_close(to_host(duval), gather(ref, split.upos), rel_tol);
-        expect_close(to_host(ddval), gather(ref, split.dpos), rel_tol);
-    }
-
     // Relative accuracy of a correction norm computed in T against the host value.
     template <typename T>
     double norm_tolerance()
@@ -857,7 +713,7 @@ namespace
 
         // Fixed sweep count: the history holds the correction of every sweep.
         x_run<T> fixed;
-        run_async_split_x(handle, a, nrm_correction | history_opt | extra, 5, fixed);
+        run_async_split_x(handle, a, x_options{nrm_correction | history_opt | extra, 5}, fixed);
         ASSERT_EQ(fixed.nsweeps, 5);
         ASSERT_EQ(fixed.corr.size(), size_t{5});
         EXPECT_NEAR(fixed.corr[0], first, norm_tolerance<T>() * first);
@@ -866,8 +722,9 @@ namespace
 
         // Stopping on the correction: the second sweep is the first with a zero correction.
         x_run<T> stop;
-        run_async_split_x(handle, a, nrm_correction | stopping | history_opt | extra, 40, stop);
-        EXPECT_EQ(stop.nsweeps, 2);
+        run_async_split_x(
+            handle, a, x_options{nrm_correction | stopping | history_opt | extra, 40}, stop);
+        ASSERT_EQ(stop.nsweeps, 2);
         ASSERT_EQ(stop.corr.size(), static_cast<size_t>(stop.nsweeps));
         EXPECT_NEAR(stop.corr[0], first, norm_tolerance<T>() * first);
         EXPECT_EQ(stop.corr[1], real_of<T>(0));
@@ -883,7 +740,8 @@ namespace
                      + (is_single_precision<T> ? "single" : "double"));
         const csr_matrix<T> a = make_band_matrix<T>(48, 3);
         x_run<T>            run;
-        run_async_split_x(handle, a, nrm_correction | stopping | history_opt | extra, 80, run);
+        run_async_split_x(
+            handle, a, x_options{nrm_correction | stopping | history_opt | extra, 80}, run);
         EXPECT_GT(run.nsweeps, 2);
         const size_t n = static_cast<size_t>(run.nsweeps);
         ASSERT_EQ(run.corr.size(), n);
@@ -1953,12 +1811,15 @@ TEST_F(PrecondItilu0, x_async_split_correction_norm)
     check_stopping_history<float>(handle, 0);
 
     x_run<double> plain;
-    run_async_split_x(handle, make_band_matrix<double>(48, 3), nrm_correction, 80, plain);
+    run_async_split_x(
+        handle, make_band_matrix<double>(48, 3), x_options{nrm_correction, 80}, plain);
     EXPECT_EQ(plain.nsweeps, 80);
 
     x_run<double> verbose;
-    run_async_split_x(
-        handle, make_band_matrix<double>(32, 2), nrm_correction | verbose_opt, 30, verbose);
+    run_async_split_x(handle,
+                      make_band_matrix<double>(32, 2),
+                      x_options{nrm_correction | verbose_opt, 30},
+                      verbose);
     EXPECT_EQ(verbose.nsweeps, 30);
     size_t tables = 0;
     for(size_t pos = verbose.log_text.find("corr"); pos != std::string::npos;
