@@ -88,7 +88,7 @@ We have an alternative implementation under `alternative_impl/` folder, that can
 - [05_reduce](../05_reduce/README.md): Reductions with tiles
 - [35_batched_transpose](../35_batched_transpose/README.md): Batched transpose with tiles
 
-For distribution, `include/ck_tile/tile_program/tile_distribution/`.
+For distribution, `include/ck_tile/core/tensor/`.
 
 ---
 [Back to CK Tile Examples](../README.md)

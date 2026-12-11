@@ -13,7 +13,7 @@ CK uses two concepts to achieve performance portability and code maintainability
 * Algorithm complexity reduction for complex machine learning (ML) operators. This uses an innovative
    technique called *Tensor Coordinate Transformation*.
 
-![ALT](/docs/data/ck_component.png "CK Components")
+![ALT](docs/data/ck_component.png "CK Components")
 
 The current CK library is structured into four layers:
 
@@ -22,7 +22,7 @@ The current CK library is structured into four layers:
 * Instantiated Kernel and Invoker
 * Client API
 
-![ALT](/docs/data/ck_layer.png "CK Layers")
+![ALT](docs/data/ck_layer.png "CK Layers")
 
 ## General information
 
@@ -33,10 +33,10 @@ The current CK library is structured into four layers:
 * [CK profiler](profiler/README.md)
 * [Examples (Custom use of CK supported operations)](example/README.md)
 * [Client examples (Use of CK supported operations with instance factory)](client_example/README.md)
-* [Terminology](/TERMINOLOGY.md)
-* [Contributors](/CONTRIBUTORS.md)
+* [Terminology](TERMINOLOGY.md)
+* [Contributors](CONTRIBUTORS.md)
 
-CK is released under the **[MIT license](/LICENSE)**.
+CK is released under the **[MIT license](LICENSE)**.
 
 ## Building CK
 
@@ -89,7 +89,7 @@ Docker images are available on [DockerHub](https://hub.docker.com/r/rocm/composa
     Tests and examples will only get built if the GPU_TARGETS is set by the user on the cmake command line.
 
     NOTE: If you try setting `GPU_TARGETS` to a list of architectures, the build will only work if the 
-    architectures are similar, e.g., `gfx908;gfx90a`, or `gfx1100;gfx1101;gfx11012`. Otherwise, if you 
+    architectures are similar, e.g., `gfx908;gfx90a`, or `gfx1100;gfx1101;gfx1102`. Otherwise, if you 
     want to build the library for a list of different architectures,
     you should use the `GPU_ARCHS` build argument, for example `GPU_ARCHS=gfx908;gfx1030;gfx1100;gfx942`.
 
@@ -182,7 +182,7 @@ Use Ninja to build either the whole library or individual targets.
     make -j check
     ```
 
-    You can find instructions for running each individual example in [example](/example).
+    You can find instructions for running each individual example in [example](example).
 
 * Build and run smoke/regression examples and tests:
 
@@ -199,7 +199,7 @@ Use Ninja to build either the whole library or individual targets.
     make -j ckProfiler
     ```
 
-    You can find instructions for running ckProfiler in [profiler](/profiler).
+    You can find instructions for running ckProfiler in [profiler](profiler).
 
 * Build our documentation locally:
 
@@ -254,7 +254,7 @@ advantage of the sccache during subsequent builds.
 
 ## Using CK as pre-built kernel library
 
-You can find instructions for using CK as a pre-built kernel library in [client_example](/client_example).
+You can find instructions for using CK as a pre-built kernel library in [client_example](client_example).
 
 ## Contributing to CK
 

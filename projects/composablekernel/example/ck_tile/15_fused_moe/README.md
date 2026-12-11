@@ -168,7 +168,7 @@ args:
 - [09_topk_softmax](../09_topk_softmax/README.md): TopK-Softmax for MoE gating
 - [03_gemm](../03_gemm/README.md): GEMM with tiles
 
-For distribution, see [`include/ck_tile/tile_program/tile_distribution/`](../../../include/ck_tile/tile_program/tile_distribution/).
+For distribution, see [`include/ck_tile/core/tensor/`](../../../include/ck_tile/core/tensor/).
 
 ---
 [Back to CK Tile Examples](../README.md)

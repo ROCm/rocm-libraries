@@ -77,7 +77,7 @@ args:
 - [06_permute](../06_permute/README.md): Generic permutation with tiles
 - [03_gemm](../03_gemm/README.md): GEMM with tiles
 
-For tile engine and distribution, see [`include/ck_tile/tile_engine/`](../../../include/ck_tile/tile_engine/) and [`include/ck_tile/tile_program/tile_distribution/`](../../../include/ck_tile/tile_program/tile_distribution/).
+For tile engine and distribution, see [`tile_engine/`](../../../tile_engine/) and [`include/ck_tile/core/tensor/`](../../../include/ck_tile/core/tensor/).
 
 ---
 [Back to CK Tile Examples](../README.md)

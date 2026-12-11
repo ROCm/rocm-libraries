@@ -72,7 +72,7 @@ args:
 - [12_smoothquant](../12_smoothquant/README.md): SmoothQuant with tiles
 - [02_layernorm2d](../02_layernorm2d/README.md): LayerNorm2D with tiles
 
-For distribution, see [`include/ck_tile/tile_program/tile_distribution/`](../../../include/ck_tile/tile_program/tile_distribution/).
+For distribution, see [`include/ck_tile/core/tensor/`](../../../include/ck_tile/core/tensor/).
 
 ---
 [Back to CK Tile Examples](../README.md)

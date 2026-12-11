@@ -99,7 +99,7 @@ args:
 - [18_flatmm](../18_flatmm/README.md): Preshuffled GEMM alternative solution
 - [16_batched_gemm](../16_batched_gemm/README.md): Batched GEMM with tiles
 
-For distribution, see `include/ck_tile/tile_program/tile_distribution/`.
+For distribution, see `include/ck_tile/core/tensor/`.
 
 ---
 [Back to CK Tile Examples](../README.md)

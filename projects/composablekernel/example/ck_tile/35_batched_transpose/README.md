@@ -78,7 +78,7 @@ args:
 - [03_gemm](../03_gemm/README.md): GEMM with tiles
 - [16_batched_gemm](../16_batched_gemm/README.md): Batched GEMM with tiles
 
-For distribution, see [`include/ck_tile/tile_program/tile_distribution/`](../../../include/ck_tile/tile_program/tile_distribution/).
+For distribution, see [`include/ck_tile/core/tensor/`](../../../include/ck_tile/core/tensor/).
 
 ---
 [Back to CK Tile Examples](../README.md)

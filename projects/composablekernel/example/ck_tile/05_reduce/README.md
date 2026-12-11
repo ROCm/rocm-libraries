@@ -47,7 +47,7 @@ make tile_example_reduce -j
 - [04_img2col](../04_img2col/README.md): im2col transformation
 - [06_permute](../06_permute/README.md): Permutation with tiles
 
-For distribution, see `include/ck_tile/tile_program/tile_distribution/`.
+For distribution, see `include/ck_tile/core/tensor/`.
 
 ---
 [Back to CK Tile Examples](../README.md)

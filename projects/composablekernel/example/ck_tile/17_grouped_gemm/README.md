@@ -98,7 +98,7 @@ stride_C[i] = N[i]
 - [15_fused_moe](../15_fused_moe/README.md): Fused MoE block (uses grouped GEMM)
 - [03_gemm](../03_gemm/README.md): Single GEMM with tiles
 
-For distribution, see [`include/ck_tile/tile_program/tile_distribution/`](../../../include/ck_tile/tile_program/tile_distribution/).
+For distribution, see [`include/ck_tile/core/tensor/`](../../../include/ck_tile/core/tensor/).
 
 ---
 [Back to CK Tile Examples](../README.md)

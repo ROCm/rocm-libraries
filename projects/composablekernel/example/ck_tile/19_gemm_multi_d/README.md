@@ -91,7 +91,7 @@ args:
 - [16_batched_gemm](../16_batched_gemm/README.md): Batched GEMM with tiles
 - [17_grouped_gemm](../17_grouped_gemm/README.md): Grouped GEMM with tiles
 
-For distribution, see [`include/ck_tile/tile_engine/`](../../../include/ck_tile/tile_engine/) and [`include/ck_tile/tile_program/tile_distribution/`](../../../include/ck_tile/tile_program/tile_distribution/).
+For distribution, see [`tile_engine/`](../../../tile_engine/) and [`include/ck_tile/core/tensor/`](../../../include/ck_tile/core/tensor/).
 
 ---
 [Back to CK Tile Examples](../README.md)

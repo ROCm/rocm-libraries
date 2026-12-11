@@ -69,11 +69,11 @@ args:
 
 ## Related CK Tile Examples
 
-- [03_gemm](../03_gemm/README.md): GEMM with tiles
-- [35_batched_transpose](../35_batched_transpose/README.md): Batched transpose with tiles
-- [06_permute](../06_permute/README.md): Generic permutation with tiles
+- [03_gemm](../../../example/ck_tile/03_gemm/README.md): GEMM with tiles
+- [35_batched_transpose](../../../example/ck_tile/35_batched_transpose/README.md): Batched transpose with tiles
+- [06_permute](../../../example/ck_tile/06_permute/README.md): Generic permutation with tiles
 
-For distribution, see [`include/ck_tile/tile_program/tile_distribution/`](../../../include/ck_tile/tile_program/tile_distribution/).
+For distribution, see [`include/ck_tile/core/tensor/`](../../../include/ck_tile/core/tensor/).
 
 ---
 [Back to CK Tile Examples](../README.md)
