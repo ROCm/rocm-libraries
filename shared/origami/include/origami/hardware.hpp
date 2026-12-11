@@ -68,6 +68,7 @@ class ORIGAMI_EXPORT hardware_t {
     gfx1152,
     gfx1153,
     gfx1250,
+    gfx1251,
     Count
   };
 
@@ -92,6 +93,7 @@ class ORIGAMI_EXPORT hardware_t {
     if (str == "gfx1152") return architecture_t::gfx1152;
     if (str == "gfx1153") return architecture_t::gfx1153;
     if (str == "gfx1250") return architecture_t::gfx1250;
+    if (str == "gfx1251") return architecture_t::gfx1251;
     return architecture_t::Count;
   }
 
@@ -117,6 +119,7 @@ class ORIGAMI_EXPORT hardware_t {
       case architecture_t::gfx1152: return "gfx1152";
       case architecture_t::gfx1153: return "gfx1153";
       case architecture_t::gfx1250: return "gfx1250";
+      case architecture_t::gfx1251: return "gfx1251";
       default: return "unknown";
     }
   }
@@ -386,6 +389,13 @@ class ORIGAMI_EXPORT hardware_t {
         return {0.240, NO_MALL_AVAILABLE, 0.066, 2, std::make_tuple(0, 0.19, 0), 1.5, 2, 32 * 1024};
       case architecture_t::gfx1250:
         return get_gfx1250_arch_constants(n_cu);
+      case architecture_t::gfx1251: {
+        // TODO: Update with real gfx125x constants when available
+        auto c                       = get_gfx950_arch_constants(std::nullopt);
+        c.mem2_perf_ratio            = NO_MALL_AVAILABLE;
+        c.mem_bw_per_wg_coefficients = std::make_tuple(0, 0.016, 0);
+        return c;
+      }
       default: return {0, 0, 0, 0, std::make_tuple(0, 0, 0), 0, 4, 32 * 1024};
     }
   }
@@ -839,6 +849,87 @@ class ORIGAMI_EXPORT hardware_t {
              {matrix_instruction(16, 16, 32, data_type_t::XFloat32), 8 * 3},
 
              // TODO:
+             // BF6
+             // DOT2
+         }},
+        {architecture_t::gfx1251,
+         {
+             // F64
+             // DGEMM: V_WMMA_F64_16x16x4_F64, 16x4 F64 x 4x16 F64 = 16x16 F64
+             {matrix_instruction(16, 16, 4, data_type_t::Double), 16},
+
+             // F32
+             // SGEMM: V_WMMA_F32_16X16X4_F32, 16x4 F32 x 4x16 F32 = 16x16 F32
+             {matrix_instruction(16, 16, 4, data_type_t::Float), 16},
+
+             // F16
+             // HHS: V_WMMA_F16_16X16X32_F16, 16x32 F16 x 32x16 F16 = 16x16 F16
+             // HSS: V_WMMA_F32_16X16X32_F16, 16x32 F16 x 32x16 F16 = 16x16 F32
+             {matrix_instruction(16, 16, 32, data_type_t::Half), 16},
+
+             // BF16
+             // BBS:   V_WMMA_BF16_16X16X32_BF16,    16x32 BF16 x 32x16 BF16 = 16x16 BF16
+             // BSS:   V_WMMA_F32_16X16X32_BF16,     16x32 BF16 x 32x16 BF16 = 16x16 F32
+             // BBSB?: V_WMMA_BF16F32_16X16X32_BF16, 16x32 BF16 x 32x16 BF16 + 16x16 C F32 = 16x16 D BF16
+             {matrix_instruction(16, 16, 32, data_type_t::BFloat16), 16},
+
+             // F8
+             // F8SS: V_WMMA_F32_16X16X64_FP8_FP8,  16x64  FP8 x 64x16  FP8 = 16x16 F32
+             //       V_WMMA_F32_16X16X128_FP8_FP8, 16x128 FP8 x 128x16 FP8 = 16x16 F32
+             // F8HS: V_WMMA_F16_16X16X64_FP8_FP8,  16x64  FP8 x 64x16  FP8 = 16x16 F16
+             //       V_WMMA_F16_16X16X128_FP8_FP8  16x128 FP8 x 128x16 FP8 = 16x16 F16
+             {matrix_instruction(16, 16, 64, data_type_t::Float8), 16},
+             {matrix_instruction(16, 16, 128, data_type_t::Float8), 32},
+
+             // BF8
+             // B8SS: V_WMMA_F32_16X16X64_BF8_BF8,  16x64  BF8 x 64x16  BF8 = 16x16 F32
+             //       V_WMMA_F32_16X16X128_BF8_BF8, 16x128 BF8 x 128x16 BF8 = 16x16 F32
+             // B8HS: V_WMMA_F16_16X16X64_BF8_BF8,  16x64  BF8 x 64x16  BF8 = 16x16 F16
+             //       V_WMMA_F16_16X16X128_BF8_BF8, 16x128 BF8 x 128x16 BF8 = 16x16 F16
+             {matrix_instruction(16, 16, 64, data_type_t::BFloat8), 16},
+             {matrix_instruction(16, 16, 128, data_type_t::BFloat8), 32},
+
+             // F8B8
+             // F8B8SS: V_WMMA_F32_16X16X64_FP8_BF8,  16x64  FP8 x 64x16  BF8 = 16x16 F32
+             //         V_WMMA_F32_16X16X128_FP8_BF8, 16x128 FP8 x 128x16 BF8 = 16x16 F32
+             // F8B8HS: V_WMMA_F16_16X16X64_FP8_BF8,  16x64  FP8 x 64x16  BF8 = 16x16 F16
+             //         V_WMMA_F16_16X16X128_FP8_BF8  16x128 FP8 x 128x16 BF8 = 16x16 F16
+             {matrix_instruction(16, 16, 64, data_type_t::Float8BFloat8), 16},
+             {matrix_instruction(16, 16, 128, data_type_t::Float8BFloat8), 32},
+
+             // B8F8
+             // B8F8SS: V_WMMA_F32_16X16X64_BF8_FP8, 16x64 BF8 x 64x16 FP8 = 16x16 F32
+             //         V_WMMA_F32_16X16X128_BF8_FP8, 16x128 BF8 x 128x16 FP8 = 16x16 F32
+             // B8F8HS: V_WMMA_F16_16X16X64_BF8_FP8, 16x64 BF8 x 64x16 FP8 = 16x16 F16
+             //         V_WMMA_F16_16X16X128_BF8_FP8, 16x128 BF8 x 128x16 FP8 = 16x16 F16
+             {matrix_instruction(16, 16, 64, data_type_t::BFloat8Float8), 16},
+             {matrix_instruction(16, 16, 128, data_type_t::BFloat8Float8), 32},
+
+             // MXF8  TODO this is same as above?
+             // V_WMMA_F32_16x16x128_F8F6F4,  16x128 FP4/6/8 x 128x16 FP4/6/8 = 16x16 F32
+             // {matrix_instruction(16, 16, 128, data_type_t::Float8), 8},
+
+             // F6
+             // V_WMMA_F32_16x16x128_F8F6F4,  16x128 FP4/6/8 x 128x16 FP4/6/8 = 16x16 F32
+             {matrix_instruction(16, 16, 128, data_type_t::Float6), 32},
+
+             // F4
+             // V_WMMA_F32_16x16x128_F8F6F4,  16x128 FP4/6/8 x 128x16 FP4/6/8 = 16x16 F32
+             // V_WMMA_F32_32x16x128_F4
+             {matrix_instruction(16, 16, 128, data_type_t::Float4), 16},
+             {matrix_instruction(32, 16, 128, data_type_t::Float4), 32},
+
+             // I8
+             // V_WMMA_I32_16X16X64_IU8, 16x64 IU8 x 64x16 IU8 = 16x16 I32
+             {matrix_instruction(16, 16, 64, data_type_t::Int8), 32},
+
+             // XF32
+             // x3 emulation: 3 x V_WMMA_BF16_16X16X32_BF16
+             {matrix_instruction(16, 16, 32, data_type_t::XFloat32), 16 * 3},
+
+             // TODO:
+             // ComplexFloat
+             // ComplexDouble
              // BF6
              // DOT2
          }}};

@@ -8,6 +8,18 @@ Documentation for rocRAND is available at
 ### Added
 
 * gfx1251 support.
+* Added `CODE_COVERAGE` summary if `BUILD_TEST=ON`.
+
+### Changed
+* Renamed the CMake option `CODE_COVERAGE` to `ROCRAND_ENABLE_COVERAGE`.
+
+### Changed
+
+* Documented that `rocrand_set_stream` does not order the new stream after work already queued on the previous stream. Before switching, synchronize the old stream or make the new stream wait for it with an event.
+
+### Resolved Issues
+
+* Fixed a data race in the `poisson` distribution when `rocrand_set_stream` is called while a Poisson table update is still pending on the previous stream.
 
 ## rocRAND 5.3.0 for ROCm 10.3.0
 

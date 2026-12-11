@@ -19,7 +19,7 @@ Approach:
   code into isAutoLRVW which computes LRVW from MIInputPerThread.
 
   We call Solution() directly in the test process (not via the parallel
-  _generateForkedSolutions worker) so coverage is captured by pytest-cov.
+  _candidateSolutionStages worker) so coverage is captured by pytest-cov.
 
 CPU-only. No GPU, no device compilation, no hardware access.
 """
