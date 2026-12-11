@@ -32,14 +32,13 @@ def detected_arch() -> str | None:
 
 
 def is_rdna(arch: str) -> bool:
-    """Whether ``arch`` is served by the RDNA WMMA candidates (gfx11 / gfx12,
-    except gfx1250, which the band arches cover)."""
-    from dispatch.attention.common import _BAND_ARCHES
-    from rocke.core.arch.target import generic_arch_from_target_id
+    """Whether ``arch`` is served by the RDNA WMMA candidates: an arch their
+    ``RDNA_WMMA_ARCHES`` list covers (gfx11 / gfx12; gfx1250, a band arch, has
+    its own facts)."""
+    from dispatch.attention.gfx1151 import RDNA_WMMA_ARCHES
+    from rocke.core.arch.target import listed_arch_for
 
-    if arch in _BAND_ARCHES:
-        return False
-    return generic_arch_from_target_id(arch) in ("gfx11-generic", "gfx12-generic")
+    return listed_arch_for(arch, RDNA_WMMA_ARCHES) is not None
 
 
 def resolve_target(
@@ -64,11 +63,7 @@ def resolve_target(
 
 def forward_num_cus(request) -> int:
     """The CU count dispatch resolves for ``request`` (an ``AttentionRequest``
-    with ``num_cus = 0``): the RDNA candidates' own resolver (WGPs x 2 on the
-    device, else the reference part), the shared one elsewhere (the live count on
-    a matching gfx942 / gfx950, else the documented placeholder)."""
-    if is_rdna(request.arch):
-        from dispatch.attention.gfx1151 import _resolve_num_cus
-    else:
-        from dispatch.attention.common import _resolve_num_cus
-    return int(_resolve_num_cus(request))
+    with ``num_cus = 0``); see :func:`dispatch.attention.resolved_num_cus`."""
+    from dispatch.attention import resolved_num_cus
+
+    return resolved_num_cus(request)

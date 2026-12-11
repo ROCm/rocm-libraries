@@ -472,7 +472,13 @@ FP16/BF16 Q/O and head widths that are multiples of 8 up to 256 (Q/K and V/O
 widths may differ) are supported. Legacy `sliding_window` remains the left
 width; `window_right` supplies an optional runtime right bound, while
 `window_bottom_right=True` bottom-right-aligns a `SLIDING_WINDOW` request.
-Masks are runtime arguments: one prefill object per mask class (`none`, or
+The band arches' cuDNN fields are translated, not dropped: with `right_bound`
+or `diagonal_alignment` set (and no `window_*` field), `right_bound` is the
+right bound (`-1` unbounded, so `sliding_window` alone no longer implies the
+causal right side) and `diagonal_alignment` the diagonal, as `normalize_band`
+reads them (`gfx1151.mask_arguments`). The values `normalize_band` rejects (a
+`right_bound` on a causal kind, an alignment contradicting it) are declined,
+also by the bindings. Masks are runtime arguments: one prefill object per mask class (`none`, or
 `causal` for every causal/window request) and one decode object serve every
 bound. `use_attn_bias=True` adds the `attn_bias` feature and requires an
 `attn_bias` tensor `[B|1, H|1, Sq|1, Sk]` with a unit-stride key dimension;

@@ -915,8 +915,13 @@ def _rdna_validate_and_collect(
 ) -> Dict[str, Any]:
     """Validate one launch and collect the runtime arguments both RDNA kernels
     share (pointers, shape, mask, strides, feature operands)."""
-    from .gfx1151 import mask_arguments
+    from .gfx1151 import _band_field_refusal, mask_arguments
 
+    # A bound request skips candidate support, so refuse the band fields that
+    # name no band here too rather than launch a different mask.
+    refusal = _band_field_refusal(request)
+    if refusal is not None:
+        raise ValueError(refusal)
     view = _rdna_view(spec)
     layout = view.layout
     if layout not in ("dense", "ragged", "paged"):

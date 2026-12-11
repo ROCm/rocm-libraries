@@ -846,20 +846,30 @@ def attention_problem(req: AttentionRequest) -> UnifiedAttentionProblem:
 
 
 def unified_kernel_name(problem: UnifiedAttentionProblem, path: str, arch: str) -> str:
-    """The kernel the unified production route launches for ``problem`` on
-    ``path`` (``"2d"`` / ``"3d"``), as ``run_unified_attention_torch`` names its
-    instance: the tiled 2D kernel's name, ``"3d"`` for the native split-KV
-    kernel, and ``"scalar"`` when the native kernel declines the problem.
+    """The kernel ``run_unified_attention_torch`` launches for ``problem`` on
+    ``path``: ``"2d"`` / ``"3d"`` (an explicit backend), or ``"auto"`` (the
+    production route: no tuning spec, ``backend="auto"``, whose choice
+    :func:`kernels.common.attention_unified.auto_launch_path` owns).
+
+    Named as the runner names its instance: the tiled 2D kernel's name,
+    ``"3d"`` for the native split-KV kernel, and ``"scalar"`` when the native
+    kernel declines the problem.
     """
+    from kernels import (
+        supports_native_unified_attention_3d_tiled,
+        supports_native_unified_attention_tiled,
+    )
+
+    if path == "auto":
+        from kernels.common.attention_unified import auto_launch_path
+
+        path = auto_launch_path(problem, arch)
     if path == "2d":
-        from kernels import supports_native_unified_attention_tiled
         from kernels.common.attention_unified import _tiled_spec_from_problem
 
         ok, _ = supports_native_unified_attention_tiled(problem, arch)
         return _tiled_spec_from_problem(problem, arch).kernel_name() if ok else "scalar"
     if path == "3d":
-        from kernels import supports_native_unified_attention_3d_tiled
-
         ok, _ = supports_native_unified_attention_3d_tiled(problem, arch)
         return "3d" if ok else "scalar"
     return "scalar"

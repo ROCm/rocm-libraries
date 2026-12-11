@@ -14,6 +14,7 @@ import json
 import pytest
 
 from dispatch.attention import dispatch_attention
+from dispatch.attention.common import attention_problem, unified_kernel_name
 from dispatch.attention_spec import Bias, Mask, Strides, load_spec
 from dispatch.attention_spec.explain import explain_fwd, explain_hipdnn_fwd
 from dispatch.attention_spec.from_hipdnn import (
@@ -23,6 +24,7 @@ from dispatch.attention_spec.from_hipdnn import (
 )
 from dispatch.sdpa import from_hipdnn_graph
 from dispatch.sdpa.bind_shared import to_attention_request
+from dispatch.sdpa.bind_unified import sdpa_unified_candidates
 from tests.sdpa import hipdnn_assets
 from tests.sdpa.test_sdpa_from_hipdnn import B, D, H, S, _graph, _tensor
 
@@ -169,7 +171,7 @@ class TestMapping:
         assert (spec.dropout.p, unsupported) == (pytest.approx(0.1), ())
         # The spec holds it; no forward kernel implements it.
         assert explain_fwd(spec)["declines"] == [
-            "dropout: no forward kernel implements dropout"
+            "dropout: NOT_YET_IMPLEMENTED: no forward kernel implements dropout"
         ]
 
     @pytest.mark.parametrize(
@@ -203,6 +205,25 @@ class TestMapping:
                     "tensors": [_tensor(10, (B, H, S, 1), "float")],
                 },
                 "max / sum_exp",
+            ),
+            (
+                {
+                    "attributes": {"generate_stats": True},
+                    "outputs": {"stats_tensor_uid": 10},
+                    "tensors": [_tensor(10, (B, H, S, 1), "half")],
+                },
+                "stats",
+            ),
+            (
+                {
+                    "attributes": {"generate_stats": True},
+                    "outputs": {"stats_tensor_uid": 10},
+                    # BSHD-ordered LSE: [B, H, S, 1] dims, S outer to H.
+                    "tensors": [
+                        _tensor(10, (B, H, S, 1), "float", strides=[S * H, 1, H, 1])
+                    ],
+                },
+                "stats",
             ),
             ({"attributes": {"implementation": "UNIFIED"}}, "implementation"),
             ({"attributes": {"mma_core_mode": "half"}}, "mma_core_mode"),
@@ -248,9 +269,14 @@ _BUNDLES = hipdnn_assets.golden_bundle_root()
 @pytest.mark.skipif(not _GRAPHS, reason=hipdnn_assets.SKIP_REASON)
 @pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
 def test_golden_regression(arch):
-    """Every hipDNN forward golden the spec can hold selects, through the spec,
-    the candidate and path hipDNN's own lowering selects today; the rest list
-    why and are declined. Nothing changes kernel."""
+    """Against hipDNN's own SDPA route: every forward golden the spec can hold
+    is supported through the spec exactly when hipDNN's unified gate
+    (``sdpa_unified_candidates``, which checks the band the kernels compute)
+    admits it, and then selects the same candidate and path and launches the
+    same kernel (the ``auto`` route ``sdpa_unified_bind`` runs). The rest list
+    why and are declined; that includes goldens only an opt-in dense kernel
+    serves (e.g. gfx942 full attention: its unified kernels are bottom-right
+    causal only), which a spec reaches through an ``expert`` pin."""
     same = 0
     for path in _GRAPHS:
         graph = json.loads(path.read_text())
@@ -265,19 +291,20 @@ def test_golden_regression(arch):
         info = explain_fwd(spec, unsupported=unsupported)
         assert json.loads(json.dumps(info)) == info
         name = str(path.relative_to(_BUNDLES))
-        if unsupported:
-            assert info["supported"] is False, name
-            continue
-        try:
-            want = dispatch_attention(to_attention_request(sdpa))
-        except ValueError:
+        if unsupported or not sdpa_unified_candidates(sdpa):
             assert info["supported"] is False, name
             continue
         assert info["supported"], (name, info["reason"])
+        want = dispatch_attention(to_attention_request(sdpa))
         got = info["selected"]
         assert (got["candidate"], got["path"]) == (
             want.candidate.name,
             getattr(want.spec, "path", ""),
         ), name
+        assert got["kernel"] == unified_kernel_name(
+            attention_problem(want.request), "auto", arch
+        ), name
         same += 1
-    assert same >= 20, same  # 26 per arch when written
+    # 12 on gfx942 (its full-attention goldens go to the dense kernels), 27 on
+    # gfx950, when written.
+    assert same >= {"gfx942": 10, "gfx950": 20}[arch], same

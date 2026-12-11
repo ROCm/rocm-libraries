@@ -461,6 +461,19 @@ def dispatch_attention(
     )
 
 
+def resolved_num_cus(req: AttentionRequest) -> int:
+    """The CU count dispatch plans ``req`` with: its own ``num_cus`` when
+    positive, else what its arch's candidates resolve. The RDNA WMMA arches
+    (``gfx1151.RDNA_WMMA_ARCHES``) count twice the device's WGPs on a matching
+    device, else the reference part; the others take the live count on a
+    matching gfx942 / gfx950, else the documented placeholder."""
+    from rocke.core.arch.target import listed_arch_for
+
+    if listed_arch_for(req.arch, gfx1151.RDNA_WMMA_ARCHES) is not None:
+        return int(gfx1151._resolve_num_cus(req))
+    return int(_resolve_num_cus(req))
+
+
 def dispatch_for_arches(
     req: AttentionRequest,
     arches: str | Sequence[str],
@@ -598,5 +611,6 @@ __all__ = [
     "iter_registered_attention_combos",
     "priority_ranker",
     "registered_attention_combos",
+    "resolved_num_cus",
     "tuning_spec_with_knobs",
 ]

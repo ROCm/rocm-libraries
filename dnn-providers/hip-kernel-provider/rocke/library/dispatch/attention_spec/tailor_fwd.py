@@ -3,8 +3,8 @@
 
 """Tailor a spec's forward problem into an :class:`AttentionRequest`.
 
-The request is the one today's callers build by hand, so dispatch picks the same
-kernel:
+The request is the one today's callers build by hand, so dispatch picks the
+same kernel:
 
 - **Layout, band arches** (gfx942 / gfx950 / gfx1250): always
   ``layout="auto"``, plus ``kv_block_size`` = the page size when paged. That is
@@ -15,18 +15,21 @@ kernel:
   kernels stay behind ``expert`` pins.
 - **Layout, RDNA**: the explicit ``dense`` / ``ragged`` / ``paged`` (and
   ``tensor_layout`` for dense), as the gfx1151 benchmark passes it.
-- **Mask, band arches** (gfx942 / gfx950 / gfx1250): ``mask_type`` plus
-  ``sliding_window`` / ``right_bound`` / ``diagonal_alignment``, exactly as
-  ``dispatch.sdpa.bind_shared.to_attention_request`` lowers hipDNN's band. The
-  spec's ``left = L`` and ``sliding_window = L`` both keep L keys.
-- **Mask, RDNA**: the RDNA candidates read only ``mask_type``,
-  ``sliding_window`` and the explicit ``window_left`` / ``window_right`` /
-  ``window_bottom_right``, so a window uses those. ``window_left`` is
-  FlashAttention's window (``W`` keeps ``W + 1`` keys), so it is ``L - 1``.
+- **Mask, band arches**: ``mask_type`` plus ``sliding_window`` /
+  ``right_bound`` / ``diagonal_alignment`` from
+  ``dispatch.sdpa.bind_shared.band_request_fields``, the lowering hipDNN's
+  band takes. The spec's ``left = L`` and ``sliding_window = L`` both keep L
+  keys. A bottom-right causal mask on a square problem with fixed lengths is
+  top-left causal, as hipDNN classifies it (both keep the same keys; gfx950
+  has a separate top-left kernel).
+- **Mask, RDNA**: a window as the explicit ``window_left`` / ``window_right``
+  / ``window_bottom_right`` fields. ``window_left`` is FlashAttention's window
+  (``W`` keeps ``W + 1`` keys), so it is ``L - 1``
+  (``hipdnn_left_to_window``).
 - **CU count**: never 0; see :func:`.target.forward_num_cus`.
 
-A spec feature with no forward request field (``dropout``, ``packed_qkv``) is
-not dropped: it is returned as a ``field: reason`` decline.
+A spec feature with no forward kernel (``dropout``, ``packed_qkv``) is not
+dropped: it is returned as a ``field: NOT_YET_IMPLEMENTED: reason`` decline.
 """
 
 from __future__ import annotations
@@ -34,61 +37,79 @@ from __future__ import annotations
 import dataclasses
 from typing import Any
 
+from rocke.numeric.sdpa_reference import hipdnn_left_to_window
+
 from .spec import AttentionSpec, Mask, SpecError
 from .target import forward_num_cus, is_rdna, resolve_target
 
-__all__ = ["fp8_fnuz", "fwd_declines", "fwd_mask_fields", "tailor_fwd"]
+__all__ = ["fwd_declines", "fwd_mask_fields", "tailor_fwd"]
 
 
-def fp8_fnuz(arch: str) -> bool:
-    """Whether ``arch``'s FP8 bytes are FNUZ (gfx942) rather than OCP."""
-    from kernels.common.fmha_fwd_fp8 import _FNUZ_FP8_TARGET_FAMILIES
-    from rocke.core.arch import ArchTarget
+def fwd_mask_fields(
+    mask: Mask, arch: str, *, square_fixed_lengths: bool = False
+) -> dict[str, Any]:
+    """The ``AttentionRequest`` mask fields of ``mask`` on ``arch``.
 
-    try:
-        return ArchTarget.from_gfx(arch).target_family in _FNUZ_FP8_TARGET_FAMILIES
-    except KeyError:
-        return False
-
-
-def fwd_mask_fields(mask: Mask, arch: str) -> dict[str, Any]:
-    """The ``AttentionRequest`` mask fields of ``mask`` on ``arch``."""
+    ``square_fixed_lengths``: the problem is square (``max_seq_q ==
+    max_seq_kv``) with every sequence at that length (no varlen, no paged KV),
+    so a bottom-right causal mask on a band arch is tailored top-left.
+    """
     from dispatch.attention import AttentionMaskType
+    from dispatch.sdpa.bind_shared import band_request_fields
 
-    if mask.type == "none":
-        return {"mask_type": AttentionMaskType.NO_MASK}
     bottom_right = mask.align == "bottom_right"
-    if mask.type == "causal":
-        return {
-            "mask_type": (
-                AttentionMaskType.BOTTOM_RIGHT_CAUSAL
-                if bottom_right
-                else AttentionMaskType.TOP_LEFT_CAUSAL
-            )
-        }
-    if is_rdna(arch):
-        return {
-            "mask_type": AttentionMaskType.SLIDING_WINDOW,
-            "window_left": -1 if mask.left is None else mask.left - 1,
-            "window_right": -1 if mask.right is None else mask.right,
-            "window_bottom_right": bottom_right,
-        }
+    if mask.type == "none":
+        mask_type = AttentionMaskType.NO_MASK
+    elif mask.type == "causal":
+        if bottom_right and square_fixed_lengths and not is_rdna(arch):
+            bottom_right = False
+        mask_type = (
+            AttentionMaskType.BOTTOM_RIGHT_CAUSAL
+            if bottom_right
+            else AttentionMaskType.TOP_LEFT_CAUSAL
+        )
+    else:
+        mask_type = AttentionMaskType.SLIDING_WINDOW
+    if not is_rdna(arch):
+        return band_request_fields(
+            mask_type,
+            -1 if mask.left is None else mask.left,
+            -1 if mask.right is None else mask.right,
+            bottom_right,
+        )
+    if mask_type != AttentionMaskType.SLIDING_WINDOW:
+        return {"mask_type": mask_type}
     return {
-        "mask_type": AttentionMaskType.SLIDING_WINDOW,
-        "sliding_window": 0 if mask.left is None else mask.left,
-        "right_bound": -1 if mask.right is None else mask.right,
-        "diagonal_alignment": 1 if bottom_right else 0,
+        "mask_type": mask_type,
+        "window_left": hipdnn_left_to_window(-1 if mask.left is None else mask.left),
+        "window_right": -1 if mask.right is None else mask.right,
+        "window_bottom_right": bottom_right,
     }
 
 
 def fwd_declines(spec: AttentionSpec) -> tuple[str, ...]:
-    """``field: reason`` for each spec feature no forward request can carry."""
+    """``field: reason`` for each spec feature no forward kernel implements yet
+    (tagged ``NOT_YET_IMPLEMENTED``, as ``dispatch.sdpa.bind_shared`` tags its
+    declines)."""
     out = []
     if spec.dropout is not None:
-        out.append("dropout: no forward kernel implements dropout")
+        out.append("dropout: NOT_YET_IMPLEMENTED: no forward kernel implements dropout")
     if spec.layout == "packed_qkv":
-        out.append("layout: packed_qkv has no forward request equivalent")
+        out.append(
+            "layout: NOT_YET_IMPLEMENTED: no forward kernel reads a packed QKV tensor"
+        )
     return tuple(out)
+
+
+def _fp8_fnuz(arch: str) -> bool:
+    from kernels.common.fmha_fwd_fp8 import fp8_is_fnuz
+
+    try:
+        return fp8_is_fnuz(arch)
+    except KeyError as ex:
+        raise SpecError(
+            "target.arch", f"{arch}: unknown arch, so its FP8 encoding is unknown"
+        ) from ex
 
 
 def _layout_fields(spec: AttentionSpec, arch: str) -> dict[str, Any]:
@@ -161,10 +182,18 @@ def tailor_fwd(
         "use_alibi": spec.alibi,
         "use_softcap": spec.softcap is not None,
         "use_fp8": spec.fp8 is not None,
-        "fp8_fnuz": spec.fp8 is not None and fp8_fnuz(arch),
+        "fp8_fnuz": spec.fp8 is not None and _fp8_fnuz(arch),
         # A spec that also runs backward writes the LSE backward reads.
         "emit_lse": spec.fwd.lse or spec.bwd is not None,
-        **fwd_mask_fields(spec.mask, arch),
+        **fwd_mask_fields(
+            spec.mask,
+            arch,
+            square_fixed_lengths=(
+                spec.max_seq_q == spec.max_seq_kv
+                and spec.varlen is None
+                and spec.kv_cache is None
+            ),
+        ),
         **_layout_fields(spec, arch),
         **_expert_fields(spec),
     }

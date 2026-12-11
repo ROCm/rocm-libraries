@@ -92,7 +92,7 @@ class TestDeclined:
         info = explain_fwd(_spec(dropout={"p": 0.1}))
         assert (info["supported"], info["reason"]) == (
             False,
-            "dropout: no forward kernel implements dropout",
+            "dropout: NOT_YET_IMPLEMENTED: no forward kernel implements dropout",
         )
         assert "selected" not in info
 
@@ -107,6 +107,95 @@ class TestDeclined:
             False,
             ["block_mask: no field"],
         )
+
+
+class TestKernelName:
+    def test_fp8_prefill_names_the_split_kv_kernel_auto_runs(self):
+        """gfx942 has no FP8 tiled 2D kernel: the dispatcher's path is 2D, but
+        the production ``auto`` route runs FP8 K/V prefill on split-KV."""
+        sel = explain_fwd(
+            _spec(
+                seq_len={"q": 2048, "kv": 4096},
+                kv_cache={"paged": True},
+                fp8={"kv": True},
+                target={"arch": "gfx942", "num_cus": 304},
+            )
+        )["selected"]
+        assert (sel["candidate"], sel["path"], sel["kernel"]) == (
+            "attention_unified_2d",
+            "2d",
+            "3d",
+        )
+
+    def test_pinned_tuning_spec_names_its_own_kernel(self):
+        from dispatch.attention import dispatch_attention
+        from dispatch.attention_spec.tailor_fwd import tailor_fwd
+
+        spec_id = "gfx942_u2d_narrow_nw1_mw16_t1xb_llvm"
+        spec = _spec(
+            expert={"algorithm": "unified_tuning", "spec_id": spec_id},
+            target={"arch": "gfx942", "num_cus": 304},
+        )
+        sel = explain_fwd(spec)["selected"]
+        pinned = dispatch_attention(tailor_fwd(spec)).spec
+        assert sel["candidate"] == f"attention_{spec_id}"
+        assert sel["kernel"] == pinned.kernel_name()
+        # Not the default route's kernel for the same problem.
+        default = explain_fwd(_spec(target={"arch": "gfx942", "num_cus": 304}))
+        assert sel["kernel"] != default["selected"]["kernel"]
+
+
+class TestMaskTheKernelComputes:
+    """Admission is not enough: the selected kernel must keep the keys the
+    spec's mask names (hipDNN's SDPA gates make the same check)."""
+
+    @pytest.mark.parametrize("arch", ["gfx942", "gfx1250", "gfx90a"])
+    def test_full_attention_where_the_kernels_are_causal_only(self, arch):
+        info = explain_fwd(
+            _spec(mask="none", seq_len={"q": 64}, target={"arch": arch, "num_cus": 304})
+        )
+        assert info["supported"] is False
+        assert info["reason"].startswith("mask: ")
+        assert "for the spec's full attention" in info["reason"]
+
+    @pytest.mark.parametrize(
+        "mask",
+        [
+            {"type": "causal", "align": "top_left"},
+            {"type": "sliding_window", "left": 8, "right": 4},
+            {"type": "sliding_window", "left": 8, "align": "top_left"},
+        ],
+        ids=["top_left_cross_length", "window", "top_left_window"],
+    )
+    def test_gfx90a_bands_other_than_bottom_right_causal(self, mask):
+        info = explain_fwd(
+            _spec(
+                mask=mask,
+                seq_len={"q": 64, "kv": 96},
+                target={"arch": "gfx90a", "num_cus": 104},
+            )
+        )
+        assert info["supported"] is False
+        assert info["reason"].startswith("mask: ")
+
+    @pytest.mark.parametrize("arch", ["gfx942", "gfx90a"])
+    def test_same_keys_in_another_form_is_served(self, arch):
+        """Square, fixed lengths: top-left causal keeps the bottom-right keys;
+        and a bottom-right causal window is what these kernels compute."""
+        for mask in (
+            {"type": "causal", "align": "top_left"},
+            {"type": "sliding_window", "left": 8},
+        ):
+            info = explain_fwd(
+                _spec(
+                    mask=mask, seq_len={"q": 64}, target={"arch": arch, "num_cus": 304}
+                )
+            )
+            assert info["supported"], (mask, info["reason"])
+
+    def test_gfx950_serves_every_band(self):
+        for mask in ("none", {"type": "sliding_window", "left": 8, "right": 4}):
+            assert explain_fwd(_spec(mask=mask))["supported"]
 
 
 class TestCombined:

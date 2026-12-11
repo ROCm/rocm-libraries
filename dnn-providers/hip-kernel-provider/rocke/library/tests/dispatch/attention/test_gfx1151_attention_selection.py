@@ -437,45 +437,108 @@ class TestRdnaAttentionSelection(unittest.TestCase):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 dispatch_attention(_request(**fields))
 
-    def test_band_fields_the_kernels_do_not_read_are_declined(self):
-        """``mask_arguments`` reads only mask_type, sliding_window and the
-        explicit window fields; a right_bound or a contradicting alignment
-        would be dropped and a different mask computed, so it is declined."""
-        window = dict(
-            layout="dense",
-            mask_type=AttentionMaskType.SLIDING_WINDOW,
-            sliding_window=32,
-        )
-        declined = (
-            {**window, "right_bound": 4},
-            {**window, "diagonal_alignment": 1},
-            {
-                "layout": "dense",
-                "mask_type": AttentionMaskType.TOP_LEFT_CAUSAL,
-                "diagonal_alignment": 1,
-            },
-        )
-        for changes in declined:
-            with self.subTest(changes=changes), self.assertRaisesRegex(
-                ValueError, "not read by the RDNA kernels"
-            ):
-                dispatch_attention(_request(**changes))
-        admitted = (
-            {**window, "diagonal_alignment": 0},
-            {
-                "layout": "dense",
-                "mask_type": AttentionMaskType.BOTTOM_RIGHT_CAUSAL,
-                "diagonal_alignment": 1,
-            },
-            # No bound on either side: the alignment is moot.
-            {"layout": "dense", "diagonal_alignment": 1},
-            {**window, "window_right": 4, "sliding_window": 0, "window_left": 31},
-        )
-        for changes in admitted:
+    def test_band_fields_are_translated_into_the_window_arguments(self):
+        """``right_bound`` / ``diagonal_alignment`` (the band arches' cuDNN
+        vocabulary) become the kernels' window arguments, so the RDNA kernels
+        compute the band ``normalize_band`` names: a right bound is kept, an
+        unbounded right side stays unbounded (not the legacy causal window),
+        and the alignment picks the diagonal."""
+        sw = AttentionMaskType.SLIDING_WINDOW
+        for changes, bounds in (
+            (dict(mask_type=sw, sliding_window=32, right_bound=4), (False, 31, 4)),
+            (
+                dict(
+                    mask_type=sw, sliding_window=32, right_bound=4, diagonal_alignment=1
+                ),
+                (True, 31, 4),
+            ),
+            # Right side unbounded in the band vocabulary.
+            (
+                dict(mask_type=sw, sliding_window=32, diagonal_alignment=0),
+                (False, 31, -1),
+            ),
+            (
+                dict(mask_type=sw, sliding_window=32, diagonal_alignment=1),
+                (True, 31, -1),
+            ),
+            (dict(mask_type=sw, sliding_window=32, right_bound=0), (False, 31, 0)),
+            (dict(right_bound=4), (False, -1, 4)),
+            # The causal kinds keep their right bound of 0 and own alignment.
+            (
+                dict(mask_type=AttentionMaskType.TOP_LEFT_CAUSAL, right_bound=0),
+                (False, -1, 0),
+            ),
+            (
+                dict(
+                    mask_type=AttentionMaskType.BOTTOM_RIGHT_CAUSAL,
+                    right_bound=0,
+                    diagonal_alignment=1,
+                ),
+                (True, -1, 0),
+            ),
+            # No bound on either side: full attention, the alignment is moot.
+            (dict(diagonal_alignment=1), (True, -1, -1)),
+            # Without the band fields the legacy window is unchanged: causal.
+            (dict(mask_type=sw, sliding_window=32), (False, 31, 0)),
+        ):
             with self.subTest(changes=changes):
-                self.assertEqual(
-                    dispatch_attention(_request(**changes)).candidate.name, PREFILL
-                )
+                request = _request(layout="dense", **changes)
+                self.assertEqual(mask_arguments(request), bounds)
+                self.assertEqual(dispatch_attention(request).candidate.name, PREFILL)
+
+    def test_band_fields_that_name_no_band_are_declined(self):
+        """The values ``normalize_band`` rejects are refused here too, not
+        silently replaced by another mask."""
+        for changes, reason in (
+            (
+                dict(mask_type=AttentionMaskType.TOP_LEFT_CAUSAL, diagonal_alignment=1),
+                "contradicts mask_type TOP_LEFT_CAUSAL",
+            ),
+            (
+                dict(
+                    mask_type=AttentionMaskType.BOTTOM_RIGHT_CAUSAL,
+                    diagonal_alignment=0,
+                ),
+                "contradicts mask_type BOTTOM_RIGHT_CAUSAL",
+            ),
+            (
+                dict(mask_type=AttentionMaskType.TOP_LEFT_CAUSAL, right_bound=4),
+                "the causal mask kinds fix it at 0",
+            ),
+            (
+                dict(mask_type=AttentionMaskType.SLIDING_WINDOW, right_bound=0),
+                "names a band",
+            ),
+            (
+                dict(mask_type=AttentionMaskType.SLIDING_WINDOW, diagonal_alignment=1),
+                "at least one finite bound",
+            ),
+            (dict(right_bound=-2), "right_bound must be >= -1"),
+            (dict(diagonal_alignment=2), "diagonal_alignment must be 0"),
+        ):
+            with self.subTest(changes=changes), self.assertRaisesRegex(
+                ValueError, reason
+            ):
+                dispatch_attention(_request(layout="dense", **changes))
+
+    def test_bindings_refuse_band_fields_that_name_no_band(self):
+        """A request bound directly skips candidate support, so the binding
+        refuses the same band fields before it computes the mask."""
+        from dispatch.attention.bindings import (
+            bind_rdna_decode_torch,
+            bind_rdna_prefill_torch,
+        )
+
+        request = _request(
+            layout="dense",
+            mask_type=AttentionMaskType.TOP_LEFT_CAUSAL,
+            right_bound=4,
+        )
+        for bind in (bind_rdna_prefill_torch, bind_rdna_decode_torch):
+            with self.subTest(bind=bind.__name__), self.assertRaisesRegex(
+                ValueError, "the causal mask kinds fix it at 0"
+            ):
+                bind(request, None, {})
 
     def test_lse_reuses_the_same_code_object(self):
         for make in (_request, _decode_request):

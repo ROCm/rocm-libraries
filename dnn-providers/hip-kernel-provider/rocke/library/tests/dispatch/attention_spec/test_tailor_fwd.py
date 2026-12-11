@@ -16,7 +16,9 @@ from dispatch.attention_spec import SpecError, load_spec
 from dispatch.attention_spec import target as target_mod
 from dispatch.attention_spec.explain import explain_fwd
 from dispatch.attention_spec.tailor import Tailored, tailor
-from dispatch.attention_spec.tailor_fwd import fp8_fnuz, fwd_declines, tailor_fwd
+from dispatch.attention_spec.tailor_fwd import fwd_declines, tailor_fwd
+from kernels.common.fmha_fwd_fp8 import fp8_is_fnuz
+from rocke.runtime import hip_module
 from rocke.numeric.sdpa_reference import keep
 
 BAND = ("gfx942", "gfx950", "gfx1250")
@@ -102,19 +104,24 @@ class TestLayout:
     def test_page_size(self, arch):
         assert _req(arch, kv_cache={"paged": True, "page_size": 64}).kv_block_size == 64
 
-    @pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
-    @pytest.mark.parametrize("layout", ["bshd", "bhsd"])
-    def test_dense_layout_does_not_move_the_route(self, arch, layout):
-        """bshd and bhsd specs select the same production kernel."""
-        got = dispatch_attention(_req(arch, layout=layout, mask="causal"))
-        want = dispatch_attention(_req(arch, mask="causal"))
-        assert (got.candidate.name, got.spec) == (want.candidate.name, want.spec)
+    @pytest.mark.parametrize("arch", BAND)
+    def test_dense_layout_does_not_move_the_route(self, arch):
+        """A bhsd spec tailors the request a bshd spec does (the band arches'
+        unified ABI takes either), so both select the same kernel."""
+        bshd = _req(arch, layout="bshd", mask="causal")
+        assert _req(arch, layout="bhsd", mask="causal") == bshd
+        assert _spec(layout="bhsd").layout != _spec(layout="bshd").layout
 
 
 # The spec's masks: (JSON, band-arch fields, RDNA mask_arguments).
 _MASKS = [
-    ("none", {"mask_type": 0, "sliding_window": 0, "right_bound": -1}, (False, -1, -1)),
-    ("causal", {"mask_type": 2}, (True, -1, 0)),
+    (
+        "none",
+        {"mask_type": 0, "sliding_window": 0, "right_bound": -1},
+        (False, -1, -1),
+    ),
+    # Square with fixed lengths: top-left on the band arches (see TestSquareCausal).
+    ("causal", {"mask_type": 1}, (True, -1, 0)),
     ({"type": "causal", "align": "top_left"}, {"mask_type": 1}, (False, -1, 0)),
     (
         {"type": "sliding_window", "left": 16},
@@ -212,6 +219,36 @@ class TestMask:
                 )
 
 
+class TestSquareCausal:
+    """Bottom-right causal on a square problem with fixed lengths keeps the
+    top-left keys; the band arches tailor it top-left, as hipDNN classifies it
+    (``causal_tl``), so the spec and hipDNN launch the same gfx950 kernel."""
+
+    @pytest.mark.parametrize("arch", BAND)
+    def test_folds_to_top_left(self, arch):
+        assert _req(arch, mask="causal").mask_type == AttentionMaskType.TOP_LEFT_CAUSAL
+
+    @pytest.mark.parametrize("arch", BAND)
+    @pytest.mark.parametrize(
+        "fields",
+        [
+            {"seq_len": {"q": 64, "kv": 96}},
+            {"batch": None, "seq_len": None, "varlen": {"seq_lens_q": [5, 9]}},
+            {"kv_cache": {"paged": True, "page_size": 32}},
+        ],
+        ids=["not_square", "varlen", "paged"],
+    )
+    def test_moving_diagonal_stays_bottom_right(self, arch, fields):
+        r = _req(arch, mask="causal", **fields)
+        assert r.mask_type == AttentionMaskType.BOTTOM_RIGHT_CAUSAL
+
+    @pytest.mark.parametrize("arch", RDNA)
+    def test_rdna_keeps_the_alignment(self, arch):
+        """The RDNA kernels take the alignment as a runtime argument of one code
+        object, so nothing is folded there."""
+        assert mask_arguments(_req(arch, mask="causal")) == (True, -1, 0)
+
+
 class TestFeatures:
     def test_defaults(self):
         r = _req()
@@ -257,7 +294,7 @@ class TestFeatures:
         [("gfx942", True), ("gfx950", False), ("gfx1151", False), ("gfx1250", False)],
     )
     def test_fp8_encoding_follows_the_arch(self, arch, fnuz):
-        assert fp8_fnuz(arch) is fnuz
+        assert fp8_is_fnuz(arch) is fnuz
         r = _req(arch, fp8={"kv": True})
         assert (r.use_fp8, r.fp8_fnuz) == (True, fnuz)
 
@@ -282,7 +319,12 @@ class TestFeatures:
     )
     def test_declines(self, fields, field):
         (decline,) = fwd_declines(_spec(**fields))
-        assert decline.startswith(f"{field}: ")
+        assert decline.startswith(f"{field}: NOT_YET_IMPLEMENTED: ")
+
+    def test_fp8_on_an_unknown_arch_is_an_error(self):
+        """No silent OCP guess: an arch with no known FP8 encoding is refused."""
+        with pytest.raises(SpecError, match=r"^target\.arch: gfx9999"):
+            _req("gfx9999", fp8={"kv": True})
 
 
 class TestTarget:
@@ -292,8 +334,18 @@ class TestTarget:
 
     @pytest.mark.parametrize("arch, cus", [("gfx950", 120), ("gfx1151", 40)])
     def test_unset_cu_count_is_what_dispatch_resolves(self, arch, cus):
-        """Never 0: the arch's own resolver fills it (CPU: its placeholder)."""
-        with mock.patch.object(target_mod, "detected_arch", return_value=None):
+        """Never 0: the arch's own resolver fills it. With no visible GPU (every
+        device query the resolvers make fails, as on a CPU-only box) that is
+        its placeholder, whatever the runner's own device is."""
+
+        def no_gpu(*_args, **_kwargs):
+            raise RuntimeError("no GPU (simulated)")
+
+        with (
+            mock.patch.object(hip_module, "get_device_arch", side_effect=no_gpu),
+            mock.patch.object(hip_module, "get_device_num_cus", side_effect=no_gpu),
+            mock.patch.object(hip_module, "get_device_target_id", side_effect=no_gpu),
+        ):
             r = tailor_fwd(_spec(target={"arch": arch}))
         assert r.num_cus == cus
 
@@ -317,14 +369,17 @@ class TestTailor:
 
     def test_declines_ride_along(self):
         assert tailor(_spec(dropout={"p": 0.1}))["fwd"].declines == (
-            "dropout: no forward kernel implements dropout",
+            "dropout: NOT_YET_IMPLEMENTED: no forward kernel implements dropout",
         )
 
 
 # --- routing ------------------------------------------------------------------------
 #
-# One spec on each side of each production routing decision (the 2D / 3D table in
-# the AICK-3316 notes), at a fixed CU count (target = 4 x 64 CTAs).
+# One spec on each side of each production routing decision, at a fixed CU count
+# (target = 4 x 64 CTAs). The rules live in ``UnifiedAttentionProblem.select_path``
+# (kernels/common/attention_unified.py): Skv <= 512 -> 2D; a sliding window -> 2D;
+# otherwise 2D only when its CTAs fill the target; and short paged decode -> 3D
+# per arch (``_decode_prefers_3d``).
 
 
 def _route(arch, **fields):

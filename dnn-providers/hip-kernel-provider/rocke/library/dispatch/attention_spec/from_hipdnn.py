@@ -482,6 +482,17 @@ def spec_from_sdpa_request(req) -> tuple[AttentionSpec, tuple[str, ...]]:
         unsupported.append(
             "max / sum_exp: only the LSE output has a spec field (fwd.lse)"
         )
+    if req.stats is not None:
+        # As the backward translator checks its stats input: fwd.lse is a
+        # packed fp32 [B, H, S, 1] LSE.
+        stats = req.stats
+        if stats.dtype != "fp32":
+            unsupported.append(f"stats: dtype {stats.dtype}; the LSE is fp32")
+        if stats.strides != (req.h_q * req.s_q, req.s_q, 1, 1):
+            unsupported.append(
+                f"stats: strides {list(stats.strides)}; the spec takes a packed "
+                "[B, H, S, 1] LSE"
+            )
     if req.mma_core_mode is not None:
         unsupported.append(
             f"mma_core_mode: {req.mma_core_mode}; the spec has no MMA precision hint"
