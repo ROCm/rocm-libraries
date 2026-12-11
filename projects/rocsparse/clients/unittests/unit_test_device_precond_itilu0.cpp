@@ -1861,3 +1861,98 @@ TEST_F(PrecondItilu0, correction_norm_needs_the_buffer_size_with_the_option)
     EXPECT_EQ(sized.compute(handle, default_tol<double>()).compute_status,
               rocsparse_status_success);
 }
+
+// The copy of the factor holds nnz values: the analysis of the public interface requires
+// every diagonal entry, so L, U and D have nnz entries together. The convergence info is a
+// multiple of the 256-byte alignment, so the copy adds exactly nnz values.
+TEST_F(PrecondItilu0, correction_norm_buffer_holds_nnz_values)
+{
+    using I            = rocsparse_int;
+    using J            = rocsparse_int;
+    const auto       a = make_band_matrix<double>(16, 0);
+    device_vector<I> dptr{as_rocsparse_int(a.ptr)};
+    device_vector<J> dind{as_rocsparse_int(a.ind)};
+    ASSERT_TRUE(dptr.ptr && dind.ptr);
+    auto size_of = [&](rocsparse_int options) {
+        size_t size = 0;
+        EXPECT_EQ((rocsparse::csritilu0x_buffer_size_impl<I, J>(handle,
+                                                                rocsparse_itilu0_alg_async_split,
+                                                                options,
+                                                                10,
+                                                                a.n,
+                                                                a.nnz(),
+                                                                dptr.ptr,
+                                                                dptr.ptr + 1,
+                                                                dind.ptr,
+                                                                rocsparse_index_base_zero,
+                                                                rocsparse_diag_type_unit,
+                                                                rocsparse_direction_row,
+                                                                rocsparse_diag_type_non_unit,
+                                                                rocsparse_direction_column,
+                                                                rocsparse_datatype_f64_r,
+                                                                &size)),
+                  rocsparse_status_success);
+        return size;
+    };
+    EXPECT_EQ(size_of(nrm_correction) - size_of(0), sizeof(double) * a.nnz());
+}
+
+// The analysis keeps the size of its buffer, but the compute only has the size it is
+// given: a compute-time size too small for the copy of the factor is rejected.
+TEST_F(PrecondItilu0, correction_norm_with_a_shortened_compute_buffer_size)
+{
+    const auto         alg = rocsparse_itilu0_alg_async_split;
+    const auto         a   = make_band_matrix<double>(48, 3);
+    itilu0_run<double> r;
+    r.prepare(handle, alg, a, nrm_correction, 10);
+    const size_t full  = r.buffer_size;
+    size_t       plain = 0;
+    ASSERT_EQ(rocsparse_csritilu0_buffer_size(handle,
+                                              alg,
+                                              0,
+                                              10,
+                                              a.n,
+                                              a.nnz(),
+                                              r.drow,
+                                              r.dcol,
+                                              rocsparse_index_base_zero,
+                                              dt_of<double>(),
+                                              &plain),
+              rocsparse_status_success);
+    ASSERT_LT(plain, full);
+
+    r.buffer_size = plain;
+    EXPECT_EQ(r.compute(handle, default_tol<double>()).compute_status,
+              rocsparse_status_invalid_size);
+    r.buffer_size = full;
+    EXPECT_EQ(r.compute(handle, default_tol<double>()).compute_status, rocsparse_status_success);
+}
+
+// A compute rejected for its buffer size leaves the buffer as it was: the history still
+// describes the previous compute.
+TEST_F(PrecondItilu0, history_after_a_compute_rejected_for_its_buffer_size)
+{
+    const auto         alg = rocsparse_itilu0_alg_async_split;
+    itilu0_run<double> r;
+    r.prepare(handle, alg, make_band_matrix<double>(48, 3), nrm_residual | history_opt, 5);
+    ASSERT_EQ(r.compute(handle, default_tol<double>()).compute_status, rocsparse_status_success);
+    rocsparse_int       niter = -1;
+    std::vector<double> before(10, -1.0);
+    ASSERT_EQ(history<double>(handle, alg, &niter, before.data(), r.buffer_size, r.buffer.ptr),
+              rocsparse_status_success);
+    ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+    ASSERT_EQ(niter, 5);
+
+    // The buffer has no room for the copy of the factor.
+    r.options |= nrm_correction;
+    EXPECT_EQ(r.compute(handle, default_tol<double>()).compute_status,
+              rocsparse_status_invalid_size);
+
+    niter = -1;
+    std::vector<double> after(10, -1.0);
+    ASSERT_EQ(history<double>(handle, alg, &niter, after.data(), r.buffer_size, r.buffer.ptr),
+              rocsparse_status_success);
+    ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+    EXPECT_EQ(niter, 5);
+    EXPECT_EQ(after, before);
+}

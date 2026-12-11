@@ -568,12 +568,14 @@ public:
 
             //
             // The sweep updates L, U and D in place: the correction norm needs a copy of
-            // them from before the sweep (L and U are strictly triangular parts of A).
+            // them from before the sweep. L and U are the strictly triangular parts of A
+            // and rocsparse_csritilu0_preprocess requires every diagonal entry, so the copy
+            // has nnz entries (the compute checks the actual size).
             //
             if((options_ & rocsparse_itilu0_option_compute_nrm_correction) > 0)
             {
                 buffer_size = rocsparse::align_size(buffer_size);
-                buffer_size += datasizeof * (static_cast<size_t>(nnz_) + m_);
+                buffer_size += datasizeof * static_cast<size_t>(nnz_);
             }
 
             *buffer_size_ = buffer_size;
@@ -666,15 +668,32 @@ public:
 
             const I nmaxiter = nmaxiter_[0];
 
-            void*   buffer = buffer_;
-            const I mean   = rocsparse::max(nnz_ / m_, static_cast<I>(1));
+            const I mean = rocsparse::max(nnz_ / m_, static_cast<I>(1));
+
+            //
+            // The copy of L, U and D for the correction norm follows the convergence info.
+            // Check that it fits before the convergence info is written.
+            //
+            const size_t offset_prev = rocsparse::align_size(
+                rocsparse::itilu0x_convergence_info_t<floating_data_t<T>, J>::size(nmaxiter,
+                                                                                   options_));
+            if(compute_nrm_corr)
+            {
+                RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(
+                    (buffer_size_
+                     < offset_prev + sizeof(T) * (static_cast<size_t>(lnnz_) + unnz_ + m_))
+                        ? rocsparse_status_invalid_size
+                        : rocsparse_status_success,
+                    "the buffer is too small for rocsparse_itilu0_option_compute_nrm_correction; "
+                    "query the buffer size with the same options");
+            }
 
             //
             // Initialize the convergence info.
             //
             rocsparse::itilu0x_convergence_info_t<floating_data_t<T>, J> setup;
 
-            buffer = setup.init(handle_, buffer, nmaxiter, options_);
+            setup.init(handle_, buffer_, nmaxiter, options_);
 
             floating_data_t<T>* p_nrm_matrix
                 = (compute_nrm_residual || compute_nrm_corr) ? setup.info.nrm_matrix : nullptr;
@@ -694,16 +713,7 @@ public:
             T* dval_prev = nullptr;
             if(compute_nrm_corr)
             {
-                const size_t offset = rocsparse::align_size(
-                    static_cast<size_t>(static_cast<char*>(buffer) - static_cast<char*>(buffer_)));
-                RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(
-                    (buffer_size_ < offset + sizeof(T) * (static_cast<size_t>(lnnz_) + unnz_ + m_))
-                        ? rocsparse_status_invalid_size
-                        : rocsparse_status_success,
-                    "the buffer is too small for rocsparse_itilu0_option_compute_nrm_correction; "
-                    "query the buffer size with the same options");
-
-                lval_prev = reinterpret_cast<T*>(static_cast<char*>(buffer_) + offset);
+                lval_prev = reinterpret_cast<T*>(static_cast<char*>(buffer_) + offset_prev);
                 uval_prev = lval_prev + lnnz_;
                 dval_prev = uval_prev + unnz_;
             }
