@@ -1775,7 +1775,7 @@ namespace hipblaslt_ext
 
     int getIndexFromAlgo(hipblasLtMatmulAlgo_t& algo)
     {
-        return rocblaslt::algo::buildIndex(*reinterpret_cast<const rocblaslt_matmul_algo*>(&algo));
+        return rocblaslt::algo::buildIndex(algo);
     }
 
     std::string getSolutionNameFromAlgo(hipblasLtHandle_t handle, hipblasLtMatmulAlgo_t& algo)

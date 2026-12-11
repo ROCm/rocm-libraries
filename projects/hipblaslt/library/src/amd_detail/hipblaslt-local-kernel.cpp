@@ -87,8 +87,7 @@ try
     if(!algo || !isLocalKernel)
         return HIPBLAS_STATUS_INVALID_VALUE;
 
-    const int index
-        = rocblaslt::algo::buildIndex(*reinterpret_cast<const rocblaslt_matmul_algo*>(algo));
+    const int index = rocblaslt::algo::buildIndex(*algo);
     *isLocalKernel = rocblaslt_is_local_kernel_index(index) ? 1 : 0;
 
     return HIPBLAS_STATUS_SUCCESS;

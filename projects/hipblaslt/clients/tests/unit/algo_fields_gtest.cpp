@@ -58,7 +58,24 @@ namespace
         uint64_t fromPublic;
         std::memcpy(&fromPublic, pub.data + 8, sizeof(fromPublic));
         EXPECT_EQ(fromPublic, kUid);
-        EXPECT_NE(pub.data[c_flagsByte] & c_uidPresent, 0);
+        // Literal values, not the library's constants, so a change to the
+        // layout fails here: the UID-present flag is byte 4, value 0x02.
+        EXPECT_EQ(pub.data[4], 0x02);
+    }
+
+    TEST(HostUnitAlgoFields, smoke_BuildIndexOfPublicStruct)
+    {
+        for(int32_t index : {0, 482365, -1, INT32_MIN, int32_t(0x80000123u)})
+        {
+            hipblasLtMatmulAlgo_t pub{};
+            std::memcpy(pub.data, &index, sizeof(index));
+            pub.data[4] = 0xFF;
+            EXPECT_EQ(buildIndex(pub), index);
+
+            rocblaslt_matmul_algo algo;
+            std::memcpy(&algo, &pub, sizeof(algo));
+            EXPECT_EQ(buildIndex(algo), index);
+        }
     }
 
     TEST(HostUnitAlgoFields, smoke_ZeroInitializedAlgoHasNoUid)

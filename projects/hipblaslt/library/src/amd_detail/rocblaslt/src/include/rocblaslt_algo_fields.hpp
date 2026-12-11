@@ -18,8 +18,7 @@
 //   Bytes 8-15   uint64 SolutionUID, valid only when byte 4 bit 1 is set
 //   Bytes 16-23  max_workspace_bytes
 //
-// rocblaslt-types.h checks the offsets with static_assert. The design is
-// AIHPBLAS-6076 ("hipBLASLt: SolutionUID as the Public Solution Identifier").
+// rocblaslt-types.h checks the offsets with static_assert.
 
 #include "rocblaslt-types.h"
 
@@ -41,15 +40,35 @@ namespace rocblaslt::algo
 
     static_assert((c_adaptiveSmTagged & c_uidPresent) == 0, "flag bits overlap");
 
+    namespace detail
+    {
+        // Bytes 0-3 of either struct's data array.
+        inline int32_t readBuildIndex(const uint8_t* data)
+        {
+            int32_t index;
+            std::memcpy(&index, data, sizeof(index));
+            return index;
+        }
+    } // namespace detail
+
     /**
      * The solution's index in this build of the library, from bytes 0-3.
-     * Negative for an algo that names no solution.
+     * The sign does not tell if the index is valid: a rocRoller index sets
+     * bit 31, so a valid rocRoller index is negative.
      */
     inline int32_t buildIndex(const rocblaslt_matmul_algo& algo)
     {
-        int32_t index;
-        std::memcpy(&index, algo.data, sizeof(index));
-        return index;
+        return detail::readBuildIndex(algo.data);
+    }
+
+    /**
+     * The same bytes, read from the public struct through its own data array,
+     * so a caller that holds a hipblasLtMatmulAlgo_t does not cast it to
+     * rocblaslt_matmul_algo.
+     */
+    inline int32_t buildIndex(const hipblasLtMatmulAlgo_t& algo)
+    {
+        return detail::readBuildIndex(algo.data);
     }
 
     /**
@@ -63,9 +82,9 @@ namespace rocblaslt::algo
 
     /**
      * The SolutionUID stored in the algo, or 0 when the UID-present bit is
-     * clear. The bit, not a non-zero value, decides validity: an algo declared
-     * in C is not zero-initialized, and an algo built by writing only bytes 0-3
-     * can have anything in bytes 8-15.
+     * clear. The bit, not a non-zero value, decides validity: an algo built by
+     * writing only bytes 0-3 can have anything in bytes 8-15. The bit is only
+     * trustworthy in an algo that came from the library or was zero-initialized.
      */
     inline uint64_t uid(const rocblaslt_matmul_algo& algo)
     {
