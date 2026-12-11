@@ -259,6 +259,14 @@ def _automatic_gc_paused() -> Iterator[None]:
             gc.enable()
 
 
+def _resolve_launch_stream(stream: int) -> int:
+    """The stream the timing functions launch on (the one
+    :func:`~rocke.runtime.time_launches` resolves)."""
+    from .torch_interop import resolve_stream
+
+    return resolve_stream(stream)
+
+
 def _time_per_sample_loop(
     rt: Runtime,
     stream: int,
@@ -334,10 +342,8 @@ def time_launches_staged(
     the host on the stalled stream (the watchdog released it); the device is
     drained before any exception propagates.
     """
-    from .torch_interop import resolve_stream
-
     rt = runtime if runtime is not None else Runtime()
-    stream = resolve_stream(stream)
+    stream = _resolve_launch_stream(stream)
     g = default_gate() if gate is None else gate
     start = rt.event()
     stop = rt.event()
@@ -362,7 +368,14 @@ def time_launches_staged(
             )
 
     return _time_per_sample_loop(
-        rt, stream, start, stop, make_action, warmup=warmup, iters=iters, post_check=post_check
+        rt,
+        stream,
+        start,
+        stop,
+        make_action,
+        warmup=warmup,
+        iters=iters,
+        post_check=post_check,
     )
 
 
@@ -393,10 +406,8 @@ def time_launches_direct(
     guarantee this function does not make. Use this one only to isolate the
     gate's own contribution to a measured floor.
     """
-    from .torch_interop import resolve_stream
-
     rt = runtime if runtime is not None else Runtime()
-    stream = resolve_stream(stream)
+    stream = _resolve_launch_stream(stream)
     start = rt.event()
     stop = rt.event()
 
@@ -408,7 +419,9 @@ def time_launches_direct(
 
         return action
 
-    return _time_per_sample_loop(rt, stream, start, stop, make_action, warmup=warmup, iters=iters)
+    return _time_per_sample_loop(
+        rt, stream, start, stop, make_action, warmup=warmup, iters=iters
+    )
 
 
 def time_launches_ext(
@@ -433,10 +446,8 @@ def time_launches_ext(
     (``KernelLauncher.bind(..., events=(start, stop))``); it is called once.
     Each sample is one launch and a wait on the stop event.
     """
-    from .torch_interop import resolve_stream
-
     rt = runtime if runtime is not None else Runtime()
-    stream = resolve_stream(stream)
+    stream = _resolve_launch_stream(stream)
     start = rt.event()
     stop = rt.event()
 

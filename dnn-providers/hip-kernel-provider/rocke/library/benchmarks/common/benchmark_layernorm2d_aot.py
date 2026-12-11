@@ -234,7 +234,7 @@ def _validate_backward(
     steps, *, x, dy, gamma, mean, rstd, dx, dw, db, dtype, key, writer
 ):
     """Relaunch one backward sequence and check dX / dgamma / dbeta against
-    a torch reference built from the same (rounded) saved mean / rstd."""
+    a numpy reference built from the same (rounded) saved mean / rstd."""
     from rocke.runtime.launcher import (
         KernelLauncher,
         LaunchConfig,
@@ -247,16 +247,17 @@ def _validate_backward(
         )
     synchronize_and_release()
 
-    xf, dyf, gf = x.float(), dy.float(), gamma.float()
-    m, r = mean.float()[:, None], rstd.float()[:, None]
+    xf, dyf, gf = (read_fp32(a, dtype).astype(np.float64) for a in (x, dy, gamma))
+    m = read_fp32(mean, dtype).astype(np.float64)[:, None]
+    r = read_fp32(rstd, dtype).astype(np.float64)[:, None]
     xhat = (xf - m) * r
     dyg = dyf * gf
     ref = {
         "dx": r
         * (
             dyg
-            - dyg.mean(-1, keepdim=True)
-            - xhat * (dyg * xhat).mean(-1, keepdim=True)
+            - dyg.mean(-1, keepdims=True)
+            - xhat * (dyg * xhat).mean(-1, keepdims=True)
         ),
         "dgamma": (dyf * xhat).sum(0),
         "dbeta": dyf.sum(0),
@@ -265,8 +266,8 @@ def _validate_backward(
     tol = BWD_VALIDATE_REL_TOL[dtype]
     rel = {
         name: float(
-            (got[name].float() - ref[name]).abs().max().item()
-            / max(float(ref[name].abs().max().item()), 1e-12)
+            np.abs(read_fp32(got[name], dtype) - ref[name]).max()
+            / max(float(np.abs(ref[name]).max()), 1e-12)
         )
         for name in ref
     }
@@ -287,6 +288,7 @@ def _run_backward(args) -> int:
     from rocke.dispatch.families.norm import NormRequest, dynamic_norm_bwd_candidates
     from rocke.instances.common.layernorm2d_bwd import (
         PARTS,
+        check_buffers,
         default_row_splits,
         layernorm2d_bwd_grid,
         layernorm2d_bwd_workspace_bytes,
@@ -332,17 +334,26 @@ def _run_backward(args) -> int:
         print(f"compiled {n_total} candidate(s)")
         return 0
 
-    num_cus = args.num_cus or torch.cuda.get_device_properties(0).multi_processor_count
-    torch_dtype = torch.float16 if args.dtype == "fp16" else torch.bfloat16
-    x = torch.empty(rows, cols, dtype=torch_dtype, device="cuda").uniform_(-1.0, 1.0)
-    dy = torch.empty_like(x).uniform_(-1.0, 1.0)
-    gamma = torch.empty(cols, dtype=torch_dtype, device="cuda").uniform_(0.5, 1.5)
-    xf = x.float()
-    mean = xf.mean(-1).to(torch_dtype)
-    rstd = torch.rsqrt(xf.var(-1, unbiased=False) + 1e-5).to(torch_dtype)
-    dx = torch.empty_like(x)
-    dw = torch.empty_like(gamma)
-    db = torch.empty_like(gamma)
+    from rocke.numeric.storage import encode
+    from rocke.runtime.device_array import DeviceArray
+    from rocke.runtime.hip_module import get_device_num_cus
+
+    num_cus = args.num_cus or get_device_num_cus(0)
+    if not num_cus:
+        print("cannot query the device's CU count; pass --num-cus", file=sys.stderr)
+        return 1
+    rng = np.random.default_rng(0)
+    x = uniform_device_array(rng, (rows, cols), args.dtype, -1.0, 1.0)
+    dy = uniform_device_array(rng, (rows, cols), args.dtype, -1.0, 1.0)
+    gamma = uniform_device_array(rng, (cols,), args.dtype, 0.5, 1.5)
+    xf = read_fp32(x, args.dtype)
+    mean = DeviceArray(encode(xf.mean(-1), args.dtype), args.dtype)
+    rstd = DeviceArray(
+        encode(1.0 / np.sqrt(xf.var(-1) + np.float32(1e-5)), args.dtype), args.dtype
+    )
+    dx = DeviceArray.zeros((rows, cols), args.dtype)
+    dw = DeviceArray.zeros((cols,), args.dtype)
+    db = DeviceArray.zeros((cols,), args.dtype)
 
     def block_of(spec):
         return (spec.block_size, 1, 1)
@@ -400,10 +411,15 @@ def _run_backward(args) -> int:
         )
         splits_seen.update(_bwd_row_split_options(rows=rows, default=p0))
     max_splits = max(splits_seen)
-    ws = torch.empty(
-        max(1, layernorm2d_bwd_workspace_bytes(cols=cols, splits=max_splits) // 4),
-        dtype=torch.float32,
-        device="cuda",
+    ws_bytes = layernorm2d_bwd_workspace_bytes(cols=cols, splits=max_splits)
+    ws = DeviceArray.zeros((max(1, ws_bytes // 4),), "fp32")
+    check_buffers(
+        rows=rows,
+        cols=cols,
+        splits=max_splits,
+        mean_len=mean.numel(),
+        rstd_len=rstd.numel(),
+        workspace_bytes=ws.nbytes,
     )
     for candidate, spec, artifact in dwdb_arts:
         p0 = default_row_splits(

@@ -4,9 +4,9 @@
 
 The structure / validity / dispatch-admission tests need no GPU. The numeric
 test launches all three parts (``dx``, ``dwdb``, ``dwdb_reduce``) against a
-torch reference, for both the direct (``P == 1``) and the workspace
+numpy reference, for both the direct (``P == 1``) and the workspace
 (``P > 1``) dgamma / dbeta paths and a row width with a masked ``dx`` tail; it
-is skipped without torch or a GPU. Byte-identity with the C++ engine is
+is marked ``gpu`` and skipped without a device. Byte-identity with the C++ engine is
 covered by ``parity/layernorm2d_bwd_emit.{py,c}``.
 """
 
@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import unittest
 
+import numpy as np
+import pytest
 from rocke.core.verify import verify
 from rocke.dispatch.families.norm import NormRequest, dynamic_norm_bwd_candidates
 from rocke.instances.common.layernorm2d_bwd import (
@@ -192,40 +194,41 @@ class LaunchValidationTest(unittest.TestCase):
                 check_buffers(**{**ok, **bad})
 
 
+@pytest.mark.gpu
 class NumericTest(unittest.TestCase):
     def setUp(self):
-        try:
-            import torch
-        except ImportError:
-            self.skipTest("torch not installed")
-        if not torch.cuda.is_available():
+        from rocke.runtime.hip_module import get_device_arch
+
+        if not get_device_arch(0):
             self.skipTest("no GPU")
-        self.torch = torch
 
     def _run(self, rows, cols, dtype, splits, dx_kw, w_kw):
-        torch = self.torch
         from rocke.helpers.compile import compile_kernel
+        from rocke.numeric.storage import decode, encode
+        from rocke.runtime.device_array import DeviceArray
         from rocke.runtime.launcher import (
             KernelLauncher,
             LaunchConfig,
             synchronize_and_release,
         )
 
-        tdt = torch.bfloat16 if dtype == "bf16" else torch.float16
-        gen = torch.Generator(device="cuda").manual_seed(rows * 7919 + cols)
-        x = torch.randn(rows, cols, device="cuda", generator=gen).to(tdt)
-        dy = torch.randn(rows, cols, device="cuda", generator=gen).to(tdt)
-        g = (torch.rand(cols, device="cuda", generator=gen) + 0.5).to(tdt)
-        xf = x.float()
-        mean = xf.mean(-1).to(tdt)
-        rstd = torch.rsqrt(xf.var(-1, unbiased=False) + 1e-5).to(tdt)
-        dx = torch.empty_like(x)
-        dw = torch.empty_like(g)
-        db = torch.empty_like(g)
-        ws = torch.zeros(
-            max(1, layernorm2d_bwd_workspace_bytes(cols=cols, splits=splits) // 4),
-            device="cuda",
-        )
+        rng = np.random.default_rng(rows * 7919 + cols)
+        storage = {"f16": "fp16", "bf16": "bf16"}[dtype]  # the storage codec's names
+
+        def upload(host):
+            return DeviceArray(encode(host, storage), storage)
+
+        x = upload(rng.standard_normal((rows, cols)))
+        dy = upload(rng.standard_normal((rows, cols)))
+        g = upload(rng.random(cols) + 0.5)
+        xf = decode(x.read(), storage).astype(np.float64)
+        mean = upload(xf.mean(-1))
+        rstd = upload(1.0 / np.sqrt(xf.var(-1) + 1e-5))
+        dx = DeviceArray.zeros((rows, cols), storage)
+        dw = DeviceArray.zeros((cols,), storage)
+        db = DeviceArray.zeros((cols,), storage)
+        ws_bytes = layernorm2d_bwd_workspace_bytes(cols=cols, splits=splits)
+        ws = DeviceArray.zeros((max(1, ws_bytes // 4),), "fp32")
 
         launches = [
             (
@@ -278,18 +281,21 @@ class NumericTest(unittest.TestCase):
             )
         synchronize_and_release()
 
-        m, r = mean.float()[:, None], rstd.float()[:, None]
+        def host(array):
+            return decode(array.read(), storage).astype(np.float64)
+
+        m, r = host(mean)[:, None], host(rstd)[:, None]
         xhat = (xf - m) * r
-        dyf = dy.float()
-        dyg = dyf * g.float()
+        dyf = host(dy)
+        dyg = dyf * host(g)
         refs = {
             "dx": (
                 dx,
                 r
                 * (
                     dyg
-                    - dyg.mean(-1, keepdim=True)
-                    - xhat * (dyg * xhat).mean(-1, keepdim=True)
+                    - dyg.mean(-1, keepdims=True)
+                    - xhat * (dyg * xhat).mean(-1, keepdims=True)
                 ),
             ),
             "dgamma": (dw, (dyf * xhat).sum(0)),
@@ -297,7 +303,7 @@ class NumericTest(unittest.TestCase):
         }
         tol = 1.6e-2 if dtype == "bf16" else 2e-3
         for name, (got, ref) in refs.items():
-            rel = float((got.float() - ref).abs().max() / ref.abs().max())
+            rel = float(np.abs(host(got) - ref).max() / np.abs(ref).max())
             self.assertLessEqual(rel, tol, f"{name} rows={rows} cols={cols} P={splits}")
 
     def test_numeric(self):
