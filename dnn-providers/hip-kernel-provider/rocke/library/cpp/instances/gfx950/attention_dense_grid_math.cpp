@@ -57,6 +57,31 @@ void Grid::do_mask(Scores& scores, V tile_idx, bool lower, bool upper)
     V q = DENSE_OP(add, q_tok0, rocke__mfma_32x32_c_col(b, lane, 0));
     if(DIAG_OFF)
         q = DENSE_OP(add, q, DENSE_OP(const_i32, DIAG_OFF));
+    if(spec.scalar_mask_key)
+    {
+        V lane_row_off = rocke__mfma_32x32_c_row(b, lane, 0);
+        V lo = lower ? DENSE_OP(sub, DENSE_OP(sub, q, DENSE_OP(const_i32, W)), lane_row_off)
+                     : nullptr;
+        V hi = (upper && causal)
+                   ? DENSE_OP(sub,
+                              RIGHT ? DENSE_OP(add, q, DENSE_OP(const_i32, RIGHT)) : q,
+                              lane_row_off)
+                   : nullptr;
+        for(int n = 0; n < N_SUB; ++n)
+        {
+            for(int i = 0; i < 16; ++i)
+            {
+                const int elem_off = rocke__mfma_32x32_c_row_elem_offset(i);
+                V k = DENSE_OP(add, tile, DENSE_OP(const_i32, n * 32 + elem_off));
+                V& s = scores[n][i];
+                if(upper && causal)
+                    s = DENSE_OP(select, DENSE_OP(cmp_le, k, hi), s, neg_inf);
+                if(lower)
+                    s = DENSE_OP(select, DENSE_OP(cmp_gt, k, lo), s, neg_inf);
+            }
+        }
+        return;
+    }
     V lo = lower ? DENSE_OP(sub, q, DENSE_OP(const_i32, W)) : nullptr;
     V hi = RIGHT ? DENSE_OP(add, q, DENSE_OP(const_i32, RIGHT)) : q;
     for(int n = 0; n < N_SUB; ++n)
@@ -77,6 +102,21 @@ void Grid::do_mask(Scores& scores, V tile_idx, bool lower, bool upper)
 void Grid::do_kbound_mask(Scores& scores, V tile_idx)
 {
     V tile = DENSE_OP(mul, tile_idx, DENSE_OP(const_i32, BN));
+    if(spec.scalar_mask_key)
+    {
+        V skv_thresh = DENSE_OP(sub, DENSE_OP(const_i32, Skv), rocke__mfma_32x32_c_row(b, lane, 0));
+        for(int n = 0; n < N_SUB; ++n)
+        {
+            for(int i = 0; i < 16; ++i)
+            {
+                const int elem_off = rocke__mfma_32x32_c_row_elem_offset(i);
+                V k = DENSE_OP(add, tile, DENSE_OP(const_i32, n * 32 + elem_off));
+                V keep = DENSE_OP(cmp_lt, k, skv_thresh);
+                scores[n][i] = DENSE_OP(select, keep, scores[n][i], neg_inf);
+            }
+        }
+        return;
+    }
     for(int n = 0; n < N_SUB; ++n)
     {
         V base = DENSE_OP(add, tile, DENSE_OP(const_i32, n * 32));

@@ -18,6 +18,9 @@ Documentation for rocThrust available at
 * Add `thrust::shuffle_iterator`.
 * Add `thrust::transform_n` and `thrust::transform_if_n`.
 
+### Fixed
+* Use `thrust::` when calling `make_zip_iterator` in `thrust/system/hip/detail/extrema.h` to prevent `error: call to 'make_zip_iterator' is ambiguous`.
+
 ### Changed
 
 * Replaced bad_alloc, cassert, cfloat, cmath, complex, cstddef, cstdint, cstring, initializer_list, limits, move and type_traits operators with `hip::std` operators.

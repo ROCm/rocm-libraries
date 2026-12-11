@@ -447,6 +447,20 @@ class M16SoftmaxHelper(dualwave.DualwaveKernelContext):
         )
         return [base + fx.Index(i) for i in range_constexpr(ACC16)]
 
+    def local_q_rows(self, sub):
+        """Tile-relative 32-bit q rows (`0..BLOCK_Q-1`) for this sub-block's 4 elements."""
+        base = fx.Int32((sub // 2) * MFMA16_K + (sub % 2) * 4) + fx.Int32(
+            self.lane // fx.Index(MFMA16_M)
+        ) * fx.Int32(8)
+        if const_expr(self.traits.HEAD_DIM >= 224):
+            base_i32 = as_mlir_value(base)
+            base = fx.Int32(
+                dualwave.llvm.inline_asm(
+                    base_i32.type, [base_i32], "", "=v,0", has_side_effects=True
+                )
+            )
+        return [base + fx.Int32(i) for i in range_constexpr(ACC16)]
+
     def probabilities(self, v_s, lse_term, bias2=None):
         """`P = exp2(qk_scale * S - log2(e) * LSE)`, or with a bias `exp2((sm_scale * S + bias - LSE) * log2(e))`.
 
@@ -780,6 +794,19 @@ class M16TileBody(dualwave.DualwaveKernelContext):
         want_dk = traits.KV_ROLE != "dv"
         p_packs = [None] * n_grp
         ds_packs = [None] * n_grp
+        bias_rsrc = (
+            ctx.bias_tile_rsrc(tile_idx)
+            if const_expr(
+                traits.BIAS_TYPE and not ctx.GQA_PACK and traits.HEAD_DIM < 224
+            )
+            else None
+        )
+        f16_d32_bias = (
+            traits.BIAS_TYPE
+            and not ctx.GQA_PACK
+            and traits.HEAD_DIM <= 32
+            and traits.DTYPE_STR == "f16"
+        )
         for g in range_constexpr(n_grp):
             p_half = []
             ds_half = []
@@ -797,12 +824,24 @@ class M16TileBody(dualwave.DualwaveKernelContext):
                 # Folded into the exponent, so it lands before `P` exists.
                 bias2 = None
                 if const_expr(traits.BIAS_TYPE):
-                    bias2 = self.bias_fn(ctx, self.softmax.q_rows(tile_idx, sub))
+                    bias2 = self.bias_fn(
+                        ctx,
+                        (
+                            self.softmax.q_rows(tile_idx, sub)
+                            if const_expr(ctx.GQA_PACK)
+                            else self.softmax.local_q_rows(sub)
+                        ),
+                        tile_idx,
+                        rsrc=bias_rsrc,
+                        tie_col=f16_d32_bias,
+                    )
+                delta = None
+                if const_expr(want_dk and f16_d32_bias):
+                    delta = self.load_delta(tile_idx, tile_base, sub, do_base, do_scope)
                 p_list = self.softmax.probabilities(s, lse_term, bias2)
                 if const_expr(traits.CAUSAL):
                     p_list = self.softmax.mask_if_clipped(p_list, tile_idx, sub)
-                delta = None
-                if const_expr(want_dk):
+                if const_expr(want_dk and not f16_d32_bias):
                     delta = self.load_delta(tile_idx, tile_base, sub, do_base, do_scope)
                 # After the row sum, before the accumulation (the ordering the 32-row family uses).
                 keep = None

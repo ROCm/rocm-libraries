@@ -59,6 +59,7 @@ from kernels.gfx950.attention_tiled_3d import (
 )
 from kernels.gfx950.attention_tiled_3d import (
     UnifiedAttentionReduceTiledSpec as Gfx950ReduceSpec,
+    build_unified_attention_reduce_tiled as build_gfx950_reduce_3d,
 )
 from kernels.gfx1151.wmma_fmha_decode import WmmaFmhaDecodeSpec
 from kernels.gfx1151.wmma_fmha_fwd_v2 import WmmaFmhaFwdV2Spec
@@ -988,6 +989,87 @@ def test_3d_entries_refuse_a_non_bool_reduce_emit_lse_like_python(
     with pytest.raises(ValueError) as cpp_err:
         getattr(rocke_engine, f"{binding}_lower_llvm")(fields, arch)
     assert str(cpp_err.value) == str(py_err.value)
+
+
+@pytest.mark.parametrize("bad", _NOT_BOOLS)
+def test_gfx950_3d_entry_refuses_a_non_bool_reduce_use_scalar_reduce_like_python(
+    rocke_engine, bad
+):
+    """The dict carries the gfx950 split-KV reduce spec's ``use_scalar_reduce``
+    as ``reduce_use_scalar_reduce``; a non-bool is refused like Python."""
+    segment = Gfx950Spec3D(
+        num_query_heads=8, num_kv_heads=2, num_segments=16, **_PROBLEM
+    )
+    with pytest.raises(ValueError) as py_err:
+        Gfx950ReduceSpec(
+            head_size=segment.head_size,
+            num_query_heads=segment.num_query_heads,
+            num_kv_heads=segment.num_kv_heads,
+            dtype=segment.dtype,
+            num_segments=segment.num_segments,
+            use_scalar_reduce=bad,
+        )
+    assert str(py_err.value) == bool_flag_refusal(
+        "use_scalar_reduce", bad, what=Gfx950ReduceSpec.__name__
+    )
+    fields = {**dataclasses.asdict(segment), "reduce_use_scalar_reduce": bad}
+    with pytest.raises(ValueError) as cpp_err:
+        rocke_engine.gfx950_attention_tiled_3d_lower_llvm(fields, "gfx950")
+    assert str(cpp_err.value) == str(py_err.value)
+
+
+def test_gfx942_3d_entry_refuses_reduce_use_scalar_reduce(rocke_engine):
+    """gfx942 shares rocke_unified_attention_reduce_tiled_spec_t but does not
+    implement use_scalar_reduce; setting it must fail loudly with the Python
+    reason rather than kernel_name encode failure or being ignored."""
+    segment = Gfx942Spec3D(
+        num_query_heads=8, num_kv_heads=2, num_segments=16, **_PROBLEM
+    )
+    reduce_spec = Gfx950ReduceSpec(
+        head_size=segment.head_size,
+        num_query_heads=segment.num_query_heads,
+        num_kv_heads=segment.num_kv_heads,
+        dtype=segment.dtype,
+        num_segments=segment.num_segments,
+        use_scalar_reduce=True,
+    )
+    with pytest.raises(ValueError) as py_err:
+        build_gfx950_reduce_3d(reduce_spec, arch="gfx942")
+    fields = {**dataclasses.asdict(segment), "reduce_use_scalar_reduce": True}
+    with pytest.raises(RuntimeError) as cpp_err:
+        rocke_engine.gfx942_attention_tiled_3d_lower_llvm(fields, "gfx942")
+    assert str(py_err.value) in str(cpp_err.value)
+    bad_fields = {**dataclasses.asdict(segment), "reduce_use_scalar_reduce": 1}
+    with pytest.raises(ValueError, match="use_scalar_reduce"):
+        rocke_engine.gfx942_attention_tiled_3d_lower_llvm(bad_fields, "gfx942")
+
+
+def test_gfx950_3d_entry_refuses_reduce_use_scalar_reduce_on_gfx942_like_python(
+    rocke_engine,
+):
+    """The gfx950 reduce builder accepts arch='gfx942' for default reduce, but
+    must refuse use_scalar_reduce=True on gfx942 with the exact Python error."""
+    segment = Gfx950Spec3D(
+        num_query_heads=8, num_kv_heads=2, num_segments=16, **_PROBLEM
+    )
+    reduce_spec = Gfx950ReduceSpec(
+        head_size=segment.head_size,
+        num_query_heads=segment.num_query_heads,
+        num_kv_heads=segment.num_kv_heads,
+        dtype=segment.dtype,
+        num_segments=segment.num_segments,
+        use_scalar_reduce=True,
+    )
+    with pytest.raises(ValueError) as py_err:
+        build_gfx950_reduce_3d(reduce_spec, arch="gfx942")
+    off_fields = {**dataclasses.asdict(segment), "reduce_use_scalar_reduce": False}
+    assert rocke_engine.gfx950_attention_tiled_3d_reduce_lower_llvm(
+        off_fields, "gfx942"
+    )
+    fields = {**dataclasses.asdict(segment), "reduce_use_scalar_reduce": True}
+    with pytest.raises(RuntimeError) as cpp_err:
+        rocke_engine.gfx950_attention_tiled_3d_reduce_lower_llvm(fields, "gfx942")
+    assert str(py_err.value) in str(cpp_err.value)
 
 
 # The FMHA entries take the common spec's fields flattened beside the shape.

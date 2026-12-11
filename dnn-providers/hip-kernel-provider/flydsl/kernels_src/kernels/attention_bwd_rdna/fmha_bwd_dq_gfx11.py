@@ -664,7 +664,7 @@ def build_fmha_bwd_dq_gfx11_module_primary(meta, knobs, runtime_axes=()):
             # Mask semantics of the gfx950 kernels: key c is visible to row q iff q - wl <= c <= q + wr and c < seqlen_k, with the TOPLEFT / BOTRIGHT
             # sentinels resolved against this sequence. The clamps keep every derived i32 in range without changing the visible set.
             _wl, _wr = fmha.resolve_window(
-                window_left, window_right, seqlen_q_i32, seqlen_k_i32
+                window_left, window_right, seqlen_q_i32, seqlen_k_i32, varlen_bits
             )
             _wl = common_utils.smin(
                 common_utils.smax(_wl, fx.Int32(0) - seqlen_k_i32), seqlen_q_i32

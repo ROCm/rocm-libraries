@@ -137,11 +137,6 @@ public:
 
     void validate_fields() const override
     {
-        // rocFFT requires explicit bricks and cannot decide on
-        // multi-GPU decomposition itself
-        if(multiGPU > 1)
-            throw std::runtime_error("library-decomposed multi-GPU is unsupported");
-
         validate_brick_volume();
     }
 
