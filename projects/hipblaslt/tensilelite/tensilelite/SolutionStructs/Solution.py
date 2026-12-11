@@ -6872,7 +6872,9 @@ class Solution(collections.abc.Mapping):
       if state["StoreRemapVectorWidth"] > 0:
         reject(state, printRejectionReason, "TODO: LSU doesn't support StoreRemapVectorWidth>0.")
         return
-      if state["NumThreads"] % state["MacroTile0"] != 0:
+      # The sideways store layout (NumThreads*VWB/MT0 rows per step) only exists in the non-MFMA path;
+      # the MFMA store derives coordinates from wave id / lane, so it does not need this.
+      if not state["EnableMatrixInstruction"] and state["NumThreads"] % state["MacroTile0"] != 0:
         reject(state, printRejectionReason, "LocalSplitU but NumThreads=%u not divisible by MT0=%u for sideways store" \
             % (state["NumThreads"], state["MacroTile0"]))
         return
