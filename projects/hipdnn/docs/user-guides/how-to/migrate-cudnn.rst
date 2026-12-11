@@ -84,16 +84,15 @@ declared alignment (16 bytes by default, see ``TensorAttributes::set_alignment``
 values are device data, so neither graph build nor execute validates them. A violation is
 undefined: wrong results without an error, or a fault.
 
-The FlyDSL and ASM SDPA forward engines additionally require the multiplier to equal the
-tensor's sequence stride: their kernels read the offsets as token counts (a ``cu_seqlens`` table)
-and scale them by the sequence stride themselves. The offsets give the sequence lengths only
-where no length tensor is bound: the FlyDSL engines read sequence b as ``seq_len[b]`` tokens from
-``offset[b]`` when both length tensors are bound (with ``seq_len_kv`` alone, the query lengths come
-from Q's table), and the ASM forward engine reads logical lengths from
-``cu_seq_len_q``/``cu_seq_len_kv`` when provided and uses the ragged offsets as batch start
-addresses. They decline element-unit (multiplier 1) ragged Q, K, V and O, and no hipDNN SDPA
-forward engine serves them today. The FlyDSL SDPA backward engines accept element-unit offsets
-(multiplier 1) as well as multipliers greater than 1 as a hipDNN extension under the precondition above
+Both the FlyDSL SDPA backward engines and the FlyDSL SDPA forward prefill engines (``sdpa_cdna``,
+``sdpa_rdna``, ``sdpa_aiw``, ``sdpa_head_pad``) serve independent per-operand tables, element-unit
+offsets (multiplier 1) as well as multipliers greater than 1 (``<= INT32_LIMIT`` on CDNA forward)
+as a hipDNN extension under the alignment precondition above, and ``cu_seq_len_q``/``cu_seq_len_kv``
+cumulative sequence lengths (including mixed per-side forms with ``seq_len_*``). The offsets give
+the sequence lengths only where no length tensor is bound: with ``seq_len_kv`` alone (``seqused_k``),
+query lengths are derived from Q's offset table. ``ASM_SDPA_ENGINE`` still requires Q/O and K/V to
+share tables with a multiplier equal to the tensor's sequence stride (declining element-unit
+offsets) and reads ``cu_seq_len_q``/``cu_seq_len_kv`` only when set on both sides
 (`SDPA ragged offsets in element units <https://github.com/ROCm/rocm-libraries/blob/develop/projects/hipdnn/docs/KNOWN_DIVERGENCES.md#sdpa-ragged-offsets-in-element-units>`__).
 
 Compile cuDNN frontend source with the compatibility layer
