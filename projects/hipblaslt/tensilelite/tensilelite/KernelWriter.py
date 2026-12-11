@@ -1492,6 +1492,10 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       else:
         instPerRegPackA = 1 if (kernel["ProblemType"]["MacDataTypeA"].numRegisters() == 0.25) else 0
         instPerRegPackB = 1 if (kernel["ProblemType"]["MacDataTypeB"].numRegisters() == 0.25) else 0
+        if self._wideTileReadNeedsPack(kernel, "A"):
+          instPerRegPackA = 1 / kernel["ProblemType"]["MacDataTypeA"].numRegisters() - 1
+        if self._wideTileReadNeedsPack(kernel, "B"):
+          instPerRegPackB = 1 / kernel["ProblemType"]["MacDataTypeB"].numRegisters() - 1
       instPerPackA    = 0 if kernel["UnrollMajorLDSA"] else int(kernel["MIInputPerThreadA"] * kernel["ProblemType"]["MacDataTypeA"].numRegisters() * instPerRegPackA)
       instPerPackB    = 0 if kernel["UnrollMajorLDSB"] else int(kernel["MIInputPerThreadB"] * kernel["ProblemType"]["MacDataTypeB"].numRegisters() * instPerRegPackB)
       packItems = []
@@ -1549,18 +1553,20 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
             packAIdx = packAIdx if tPA["bpe"] < 4 and not kernel["UnrollMajorLDSA"] else 0
             packBIdx = packBIdx if tPB["bpe"] < 4 and not kernel["UnrollMajorLDSB"] else 0
           else:
-            packAIdx = packAIdx if tPA["localReadInstruction"].blockWidth == 0.25 else 0
-            packBIdx = packAIdx if tPB["localReadInstruction"].blockWidth == 0.25 else 0
+            packAIdx = packAIdx if (tPA["localReadInstruction"].blockWidth == 0.25 or self._wideTileReadNeedsPack(kernel, "A")) else 0
+            packBIdx = packBIdx if self._wideTileReadNeedsPack(kernel, "B") else (packAIdx if tPB["localReadInstruction"].blockWidth == 0.25 else 0)
 
           numPack = (packAIdx + packBIdx)
           iterCode.addComment0("pack scheduling: packAIdx:%u, packBIdx:%u" %(packAIdx,packBIdx))
           # we put 2 pack in each mfma, "2" means A & B
-          if packItems:
-            for j in range(instPerPackA):
+          # A and B can need a different number of pack instructions per
+          # tile, so the list can run out inside a group: check before each pop.
+          for j in range(instPerPackA):
+            if packItems:
               iterCode.add(packItems.pop(0))
               curPackIdx += 1
-          if packItems:
-            for j in range(instPerPackB):
+          for j in range(instPerPackB):
+            if packItems:
               iterCode.add(packItems.pop(0))
               curPackIdx += 1
           # since packed register need to wait 2 quad cycle to finish packing
@@ -1568,11 +1574,13 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           while curPackIdx < numPack+2:
             if packItems:
               for j in range(instPerPackA):
-                iterCode.add(packItems.pop(0))
-                curPackIdx += 1
+                if packItems:
+                  iterCode.add(packItems.pop(0))
+                  curPackIdx += 1
               for j in range(instPerPackB):
-                iterCode.add(packItems.pop(0))
-                curPackIdx += 1
+                if packItems:
+                  iterCode.add(packItems.pop(0))
+                  curPackIdx += 1
             else:
               iterCode.add(SNop(waitState=0, comment="VALU packing writes to be consumed by matrix instruction"))
               curPackIdx += 1
@@ -1702,6 +1710,10 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       else:
         instPerRegPackA = 1 if (kernel["ProblemType"]["MacDataTypeA"].numRegisters() == 0.25) else 0
         instPerRegPackB = 1 if (kernel["ProblemType"]["MacDataTypeB"].numRegisters() == 0.25) else 0
+        if self._wideTileReadNeedsPack(kernel, "A"):
+          instPerRegPackA = 1 / kernel["ProblemType"]["MacDataTypeA"].numRegisters() - 1
+        if self._wideTileReadNeedsPack(kernel, "B"):
+          instPerRegPackB = 1 / kernel["ProblemType"]["MacDataTypeB"].numRegisters() - 1
         instPerRegPackMX = 1
       instPerPackMXSA = 0
       instPerPackMXSB = 0
@@ -2547,8 +2559,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
             packMXSAIdx = packMXSAIdx if ("MX" in tPA) and (not kernel["UnrollMajorLDSMXSA"] or mxUnitA == 1) else 0
             packMXSBIdx = packMXSBIdx if ("MX" in tPB) and (not kernel["UnrollMajorLDSMXSB"] or mxUnitB == 1) else 0
           else:
-            packAIdx = packAIdx if tPA["localReadInstruction"].blockWidth == 0.25 else 0
-            packBIdx = packBIdx if tPB["localReadInstruction"].blockWidth == 0.25 else 0
+            packAIdx = packAIdx if (tPA["localReadInstruction"].blockWidth == 0.25 or self._wideTileReadNeedsPack(kernel, "A")) else 0
+            packBIdx = packBIdx if (tPB["localReadInstruction"].blockWidth == 0.25 or self._wideTileReadNeedsPack(kernel, "B")) else 0
             packMXSAIdx = 0
             packMXSBIdx = 0
           numPack = (packAIdx + packBIdx + packMXSAIdx + packMXSBIdx)
@@ -8360,6 +8372,15 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
   ##############################################################################
   # Init Kernel
   ##############################################################################
+  def _wideTileReadNeedsPack(self, kernel, tc):
+    """gfx11 (WMMA_V1, no ECC): a tile-major LDS read wider than one element of a
+    sub-dword type returns [tile elements] per K and must be transposed."""
+    if self.states.archCaps["HasEccHalf"] or not self.states.asmCaps["HasWMMA_V1"]:
+      return False
+    lrvwTile = self.states.lrvwTileA if tc == "A" else self.states.lrvwTileB
+    return (kernel["ProblemType"]["MacDataType%s" % tc].numRegisters() < 1
+            and not kernel["UnrollMajorLDS%s" % tc] and lrvwTile > 1)
+
   def _initKernel(self, kernel, tensorParametersA, tensorParametersB):
     assert kernel["KernelLanguage"] == "Assembly"
     if isPersistentDataParallel(kernel):
