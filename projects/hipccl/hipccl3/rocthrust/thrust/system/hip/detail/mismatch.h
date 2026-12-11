@@ -47,6 +47,7 @@
 #  include _THRUST_STD_INCLUDE(__functional/operations.h)
 #  include _THRUST_STD_INCLUDE(__iterator/distance.h)
 #  include _THRUST_STD_INCLUDE(__utility/pair.h)
+#  include _THRUST_STD_INCLUDE(algorithm)
 
 THRUST_NAMESPACE_BEGIN
 namespace hip_rocprim
@@ -73,7 +74,7 @@ mismatch(execution_policy<Derived>& policy, InputIt1 first1, InputIt1 last1, Inp
   const auto n            = _THRUST_STD::distance(first1, last1);
   const auto first        = _THRUST_LIBCXX::make_zip_iterator(first1, first2);
   const auto last         = _THRUST_LIBCXX::make_zip_iterator(last1, first2 + n);
-  const auto mismatch_pos = hip_rocprim::find_if_not(policy, first, last, _THRUST_LIBCXX::zip_function(binary_pred));
+  const auto mismatch_pos = _THRUST_STD::find_if_not(policy, first, last, _THRUST_LIBCXX::zip_function(binary_pred));
   const auto dist         = _THRUST_STD::distance(first, mismatch_pos);
   return _THRUST_STD::make_pair(first1 + dist, first2 + dist);
 }

@@ -47,6 +47,7 @@
 
 #  include _THRUST_STD_INCLUDE(__functional/not_fn.h)
 #  include _THRUST_STD_INCLUDE(__iterator/distance.h)
+#  include _THRUST_STD_INCLUDE(algorithm)
 
 // rocprim include
 #  include <rocprim/rocprim.hpp>
@@ -88,7 +89,7 @@ find_if_n_impl(execution_policy<Derived>& policy, InputIt first, Size num_items,
     using adjusted_size_type = std::size_t;
 
     std::size_t tmp_size = 0;
-    auto status          = ::rocprim::find_if(
+    auto status          = _THRUST_STD::find_if(
       nullptr, tmp_size, first, static_cast<adjusted_size_type*>(nullptr), num_items_fixed, predicate, stream);
     hip_rocprim::throw_on_error(status, "find_if: failed to get temp storage size");
 
@@ -99,7 +100,7 @@ find_if_n_impl(execution_policy<Derived>& policy, InputIt first, Size num_items,
     adjusted_size_type* result_ptr = thrust::detail::aligned_reinterpret_cast<adjusted_size_type*>(tmp.data().get());
     void* tmp_ptr                  = static_cast<void*>((tmp.data() + sizeof(adjusted_size_type)).get());
 
-    status = ::rocprim::find_if(tmp_ptr, tmp_size, first, result_ptr, num_items_fixed, predicate, stream);
+    status = _THRUST_STD::find_if(tmp_ptr, tmp_size, first, result_ptr, num_items_fixed, predicate, stream);
     hip_rocprim::throw_on_error(status, "find_if: failed to run algorithm");
 
     return static_cast<Size>(hip_rocprim::get_value(policy, result_ptr));
@@ -149,14 +150,14 @@ find_if_n(execution_policy<Derived>& policy, InputIt first, Size num_items, Pred
 template <class Derived, class InputIt, class Predicate>
 InputIt THRUST_HOST_DEVICE find_if(execution_policy<Derived>& policy, InputIt first, InputIt last, Predicate predicate)
 {
-  return hip_rocprim::find_if_n(policy, first, _THRUST_STD::distance(first, last), predicate);
+  return _THRUST_STD::find_if_n(policy, first, _THRUST_STD::distance(first, last), predicate);
 }
 
 template <class Derived, class InputIt, class Predicate>
 InputIt THRUST_HOST_DEVICE
 find_if_not(execution_policy<Derived>& policy, InputIt first, InputIt last, Predicate predicate)
 {
-  return hip_rocprim::find_if(policy, first, last, _THRUST_STD::not_fn(predicate));
+  return _THRUST_STD::find_if(policy, first, last, _THRUST_STD::not_fn(predicate));
 }
 
 template <class Derived, class InputIt, class T>
@@ -164,7 +165,7 @@ InputIt THRUST_HOST_DEVICE find(execution_policy<Derived>& policy, InputIt first
 {
   using thrust::placeholders::_1;
 
-  return hip_rocprim::find_if(policy, first, last, _1 == value);
+  return _THRUST_STD::find_if(policy, first, last, _1 == value);
 }
 
 } // namespace hip_rocprim
