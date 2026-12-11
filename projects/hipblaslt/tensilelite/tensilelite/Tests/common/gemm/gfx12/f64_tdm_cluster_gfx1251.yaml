@@ -1,0 +1,399 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+TestParameters:
+  marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx950, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250, skip-gfx1250-strict, emu_full] # gfx1251 only: FP64 WMMA + TDM multicast in workgroup clusters
+
+GlobalParameters:
+  SyncsPerBenchmark: 0
+  NumElementsToValidate: -1
+  BoundsCheck: 0
+  PrintSolutionRejectionReason: True
+  ValidationMaxToPrint: 4      # maximum number of mismatches to print
+  ValidationPrintValids: False # print matches too
+  PruneSparseMode: 0
+  DataInitTypeA: 12
+  DataInitTypeB: 13
+  NumWarmups: 0                # FFM: skip warmup launches
+  EnqueuesPerSync: 1
+  PrintWinnersOnly: False
+  Architecture: gfx1251
+  KeepBuildTmp: True
+
+BenchmarkProblems:
+  #######################################
+  # TN - v_wmma_f64_16x16x4_f64 + TDM, workgroup clusters + multicast
+  #######################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: d
+      DestDataType: d
+      ComputeDataType: d
+      HighPrecisionAccumulate: False
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      Activation: False
+      SupportUserArgs: True
+      UseBias: 0
+
+    - # BenchmarkProblemSizeGroup: basic: ClusterDim 1x1 (baseline)/2x1/1x2/2x2/4x2, full + partial edge clusters
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 4, 1,  1,  2, 1,  2, 1]
+          - [16, 16, 4, 1,  1,  1, 1,  2, 2]
+        - DepthU: [16]
+        - TransposeLDS: [-1]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LDSTrInst: [False]
+        - TDMInst: [3]
+        - TDMIterateMode: [-1]       # auto resolves to 0 for these LDS block sizes
+        - StaggerU: [0]                # forced off for clusters (breaks cross-WG multicast)
+        - StaggerUMapping: [0]
+        - ScheduleIterAlg: [4]
+        - PrefetchLocalRead: [1]
+        - PrefetchGlobalRead: [2]
+        - StoreRemapVectorWidth: [0]
+        - GlobalSplitU: [1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer]
+        - GlobalReadVectorWidthA: [-1]
+        - GlobalReadVectorWidthB: [-1]
+        - 1LDSBuffer: [0]
+        - WorkGroupMapping: [1]
+        - StoreVectorWidth: [-1]
+        - DirectToVgprA: [False]
+        - DirectToVgprB: [False]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [-1]
+        - SourceSwap: [false]
+        - WavefrontSize: [32]
+        - ExpandPointerSwap: [false]
+        - GroupLoadStore: [False]
+        - AssertFree0ElementMultiple: [1]
+        - AssertFree1ElementMultiple: [1]
+        - AssertSummationElementMultiple: [4]
+        # ClusterDim != [1,1] auto-enables TDM multicast and the cluster barrier.
+        # [1,1] is the non-cluster baseline for the same kernels.
+        - ClusterDim: [[1, 1], [2, 1], [1, 2], [2, 2], [4, 2]]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 256]   # WG grid divisible by every cluster shape
+          - Exact: [224, 160, 1, 128]   # partial clusters at the grid edge (multicast mask reduction)
+          - Exact: [200, 136, 1, 132]   # partial clusters + M/N edges + K tail
+
+    - # BenchmarkProblemSizeGroup: large grids: 4096x4096 (1024 4x4 clusters), partial edge clusters, long K
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 4, 1,  1,  1, 1,  2, 2]
+        - DepthU: [16]
+        - TransposeLDS: [-1]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LDSTrInst: [False]
+        - TDMInst: [3]
+        - TDMIterateMode: [-1]       # auto resolves to 0 for these LDS block sizes
+        - StaggerU: [0]                # forced off for clusters (breaks cross-WG multicast)
+        - StaggerUMapping: [0]
+        - ScheduleIterAlg: [4]
+        - PrefetchLocalRead: [1]
+        - PrefetchGlobalRead: [2]
+        - StoreRemapVectorWidth: [0]
+        - GlobalSplitU: [1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer]
+        - GlobalReadVectorWidthA: [-1]
+        - GlobalReadVectorWidthB: [-1]
+        - 1LDSBuffer: [0]
+        - WorkGroupMapping: [1]
+        - StoreVectorWidth: [-1]
+        - DirectToVgprA: [False]
+        - DirectToVgprB: [False]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [-1]
+        - SourceSwap: [false]
+        - WavefrontSize: [32]
+        - ExpandPointerSwap: [false]
+        - GroupLoadStore: [False]
+        - AssertFree0ElementMultiple: [1]
+        - AssertFree1ElementMultiple: [1]
+        - AssertSummationElementMultiple: [4]
+        # ClusterDim != [1,1] auto-enables TDM multicast and the cluster barrier.
+        # [1,1] is the non-cluster baseline for the same kernels.
+        - ClusterDim: [[1, 1], [4, 4]]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1024, 1024, 1, 1024]   # long K with clusters
+          - Exact: [4096, 4096, 1,  256]   # 128x128 WG grid = 1024 4x4 clusters, short K
+          - Exact: [4064, 4000, 1,  256]   # 127x125 WGs: partial clusters on both edges
+
+  #######################################
+  # NN - v_wmma_f64_16x16x4_f64 + TDM, workgroup clusters + multicast
+  #######################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: d
+      DestDataType: d
+      ComputeDataType: d
+      HighPrecisionAccumulate: False
+      TransposeA: False
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      Activation: False
+      SupportUserArgs: True
+      UseBias: 0
+
+    - # BenchmarkProblemSizeGroup: variants: 1-D, non-pow2 and 16-WG clusters, DepthU 8/16, SIA 3/4, batch
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 4, 1,  1,  2, 1,  2, 1]
+          - [16, 16, 4, 1,  1,  1, 1,  2, 2]
+        - DepthU: [8, 16]
+        - TransposeLDS: [-1]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LDSTrInst: [False]
+        - TDMInst: [3]
+        - TDMIterateMode: [-1]       # auto resolves to 0 for these LDS block sizes
+        - StaggerU: [0]                # forced off for clusters (breaks cross-WG multicast)
+        - StaggerUMapping: [0]
+        - ScheduleIterAlg: [3, 4]
+        - PrefetchLocalRead: [1]
+        - PrefetchGlobalRead: [2]
+        - StoreRemapVectorWidth: [0]
+        - GlobalSplitU: [1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer]
+        - GlobalReadVectorWidthA: [-1]
+        - GlobalReadVectorWidthB: [-1]
+        - 1LDSBuffer: [0]
+        - WorkGroupMapping: [1]
+        - StoreVectorWidth: [-1]
+        - DirectToVgprA: [False]
+        - DirectToVgprB: [False]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [-1]
+        - SourceSwap: [false]
+        - WavefrontSize: [32]
+        - ExpandPointerSwap: [false]
+        - GroupLoadStore: [False]
+        - AssertFree0ElementMultiple: [1]
+        - AssertFree1ElementMultiple: [1]
+        - AssertSummationElementMultiple: [4]
+        # ClusterDim != [1,1] auto-enables TDM multicast and the cluster barrier.
+        # [1,1] is the non-cluster baseline for the same kernels.
+        - ClusterDim: [[1, 1], [4, 1], [1, 4], [2, 3], [3, 2], [4, 4], [8, 2], [2, 8]]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 128]
+          - Exact: [200, 136, 1, 132]   # partial clusters + edges + K tail
+          - Exact: [128, 128, 3,  64]   # batch > 1 with clusters
+
+  #######################################
+  # NT - v_wmma_f64_16x16x4_f64 + TDM, workgroup clusters + multicast
+  #######################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: d
+      DestDataType: d
+      ComputeDataType: d
+      HighPrecisionAccumulate: False
+      TransposeA: False
+      TransposeB: True
+      UseBeta: True
+      Batched: True
+      Activation: False
+      SupportUserArgs: True
+      UseBias: 0
+
+    - # BenchmarkProblemSizeGroup: basic: ClusterDim 1x1 (baseline)/2x1/1x2/2x2/4x2, full + partial edge clusters
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 4, 1,  1,  2, 1,  2, 1]
+          - [16, 16, 4, 1,  1,  1, 1,  2, 2]
+        - DepthU: [16]
+        - TransposeLDS: [-1]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LDSTrInst: [False]
+        - TDMInst: [3]
+        - TDMIterateMode: [-1]       # auto resolves to 0 for these LDS block sizes
+        - StaggerU: [0]                # forced off for clusters (breaks cross-WG multicast)
+        - StaggerUMapping: [0]
+        - ScheduleIterAlg: [4]
+        - PrefetchLocalRead: [1]
+        - PrefetchGlobalRead: [2]
+        - StoreRemapVectorWidth: [0]
+        - GlobalSplitU: [1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer]
+        - GlobalReadVectorWidthA: [-1]
+        - GlobalReadVectorWidthB: [-1]
+        - 1LDSBuffer: [0]
+        - WorkGroupMapping: [1]
+        - StoreVectorWidth: [-1]
+        - DirectToVgprA: [False]
+        - DirectToVgprB: [False]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [-1]
+        - SourceSwap: [false]
+        - WavefrontSize: [32]
+        - ExpandPointerSwap: [false]
+        - GroupLoadStore: [False]
+        - AssertFree0ElementMultiple: [1]
+        - AssertFree1ElementMultiple: [1]
+        - AssertSummationElementMultiple: [4]
+        # ClusterDim != [1,1] auto-enables TDM multicast and the cluster barrier.
+        # [1,1] is the non-cluster baseline for the same kernels.
+        - ClusterDim: [[1, 1], [2, 1], [1, 2], [2, 2], [4, 2]]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 256]   # WG grid divisible by every cluster shape
+          - Exact: [224, 160, 1, 128]   # partial clusters at the grid edge (multicast mask reduction)
+          - Exact: [200, 136, 1, 132]   # partial clusters + M/N edges + K tail
+
+    - # BenchmarkProblemSizeGroup: large grids: 4096x4096 (1024 4x4 clusters), partial edge clusters, long K
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 4, 1,  1,  1, 1,  2, 2]
+        - DepthU: [16]
+        - TransposeLDS: [-1]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LDSTrInst: [False]
+        - TDMInst: [3]
+        - TDMIterateMode: [-1]       # auto resolves to 0 for these LDS block sizes
+        - StaggerU: [0]                # forced off for clusters (breaks cross-WG multicast)
+        - StaggerUMapping: [0]
+        - ScheduleIterAlg: [4]
+        - PrefetchLocalRead: [1]
+        - PrefetchGlobalRead: [2]
+        - StoreRemapVectorWidth: [0]
+        - GlobalSplitU: [1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer]
+        - GlobalReadVectorWidthA: [-1]
+        - GlobalReadVectorWidthB: [-1]
+        - 1LDSBuffer: [0]
+        - WorkGroupMapping: [1]
+        - StoreVectorWidth: [-1]
+        - DirectToVgprA: [False]
+        - DirectToVgprB: [False]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [-1]
+        - SourceSwap: [false]
+        - WavefrontSize: [32]
+        - ExpandPointerSwap: [false]
+        - GroupLoadStore: [False]
+        - AssertFree0ElementMultiple: [1]
+        - AssertFree1ElementMultiple: [1]
+        - AssertSummationElementMultiple: [4]
+        # ClusterDim != [1,1] auto-enables TDM multicast and the cluster barrier.
+        # [1,1] is the non-cluster baseline for the same kernels.
+        - ClusterDim: [[1, 1], [4, 4]]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1024, 1024, 1, 1024]   # long K with clusters
+          - Exact: [4096, 4096, 1,  256]   # 128x128 WG grid = 1024 4x4 clusters, short K
+          - Exact: [4064, 4000, 1,  256]   # 127x125 WGs: partial clusters on both edges
+
+  #######################################
+  # TT - v_wmma_f64_16x16x4_f64 + TDM, workgroup clusters + multicast
+  #######################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: d
+      DestDataType: d
+      ComputeDataType: d
+      HighPrecisionAccumulate: False
+      TransposeA: True
+      TransposeB: True
+      UseBeta: True
+      Batched: True
+      Activation: False
+      SupportUserArgs: True
+      UseBias: 0
+
+    - # BenchmarkProblemSizeGroup: variants: 1-D, non-pow2 and 16-WG clusters, DepthU 8/16, SIA 3/4, batch
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 4, 1,  1,  2, 1,  2, 1]
+          - [16, 16, 4, 1,  1,  1, 1,  2, 2]
+        - DepthU: [8, 16]
+        - TransposeLDS: [-1]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LDSTrInst: [False]
+        - TDMInst: [3]
+        - TDMIterateMode: [-1]       # auto resolves to 0 for these LDS block sizes
+        - StaggerU: [0]                # forced off for clusters (breaks cross-WG multicast)
+        - StaggerUMapping: [0]
+        - ScheduleIterAlg: [3, 4]
+        - PrefetchLocalRead: [1]
+        - PrefetchGlobalRead: [2]
+        - StoreRemapVectorWidth: [0]
+        - GlobalSplitU: [1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer]
+        - GlobalReadVectorWidthA: [-1]
+        - GlobalReadVectorWidthB: [-1]
+        - 1LDSBuffer: [0]
+        - WorkGroupMapping: [1]
+        - StoreVectorWidth: [-1]
+        - DirectToVgprA: [False]
+        - DirectToVgprB: [False]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [-1]
+        - SourceSwap: [false]
+        - WavefrontSize: [32]
+        - ExpandPointerSwap: [false]
+        - GroupLoadStore: [False]
+        - AssertFree0ElementMultiple: [1]
+        - AssertFree1ElementMultiple: [1]
+        - AssertSummationElementMultiple: [4]
+        # ClusterDim != [1,1] auto-enables TDM multicast and the cluster barrier.
+        # [1,1] is the non-cluster baseline for the same kernels.
+        - ClusterDim: [[1, 1], [4, 1], [1, 4], [2, 3], [3, 2], [4, 4], [8, 2], [2, 8]]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 128]
+          - Exact: [200, 136, 1, 132]   # partial clusters + edges + K tail
+          - Exact: [128, 128, 3,  64]   # batch > 1 with clusters
+

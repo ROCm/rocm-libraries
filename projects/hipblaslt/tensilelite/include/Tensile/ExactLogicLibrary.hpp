@@ -26,6 +26,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <optional>
 #include <set>
@@ -105,18 +106,7 @@ namespace TensileLite
         {
             std::shared_ptr<MySolution> fallbackRv;
             const bool                  streamK = Debug::Instance().useExperimentalSelection() == 2;
-
-            const bool meshbasedLib = Debug::Instance().useMeshBasedLibrary();
-            bool       hasMeshBased = false;
-            if(meshbasedLib)
-            {
-                for(auto const& r : rows)
-                    if(r.first.value->type() == "MeshBasedMatching")
-                    {
-                        hasMeshBased = true;
-                        break;
-                    }
-            }
+            const bool predictionOnly           = Debug::Instance().usePredictionLibrary();
 
             // Return exact match immediately; otherwise keep first successful fallback.
             for(auto const& row : rows)
@@ -124,10 +114,8 @@ namespace TensileLite
                 if(row.first.value->type() == "ExperimentalStreamK" && !streamK)
                     continue;
 
-                if(!meshbasedLib && row.first.value->type() == "MeshBasedMatching")
-                    continue;
-
-                if(hasMeshBased && row.first.value->type() == "PredictionMatching")
+                // TENSILE_PREDICTION_LIB drops the mesh, whatever TENSILE_USE_MESHBASED says.
+                if(predictionOnly && row.first.value->type() == "MeshBasedMatching")
                     continue;
 
                 if(!row.first(problem, hardware))
@@ -309,19 +297,12 @@ namespace TensileLite
             const bool effectiveDynamic =
                 (forceDynamic == 1) ||
                 (forceDynamic != 0 && problem.getParams().streamKTileSchedulingMode() != 0);
-            const bool                 predictionLib = Debug::Instance().usePredictionLibrary() || effectiveDynamic;
+            const bool                 predictionOnly = Debug::Instance().usePredictionLibrary();
+            const bool                 predictionLib  = predictionOnly || effectiveDynamic;
 
-            const bool meshbasedLib = Debug::Instance().useMeshBasedLibrary();
-            bool       hasMeshBased = false;
-            if(meshbasedLib)
-            {
-                for(auto const& r : rows)
-                    if(r.first.value->type() == "MeshBasedMatching")
-                    {
-                        hasMeshBased = true;
-                        break;
-                    }
-            }
+            // The mesh supplies at most one kernel per request, even when several mesh rows
+            // match; the libraries after it fill the rest of the list.
+            bool meshSupplied = false;
 
             for(auto const& row : rows)
             {
@@ -333,16 +314,22 @@ namespace TensileLite
                        || (row.first.value->type() == "RangeMatching")))
                     continue;
 
-                if(!meshbasedLib && row.first.value->type() == "MeshBasedMatching")
-                    continue;
-
-                if(hasMeshBased && row.first.value->type() == "PredictionMatching")
+                // TENSILE_PREDICTION_LIB also drops the mesh from lists, whatever
+                // TENSILE_USE_MESHBASED says.
+                const bool mesh = row.first.value->type() == "MeshBasedMatching";
+                if(mesh && (meshSupplied || predictionOnly))
                     continue;
 
                 if(row.first(problem, hardware))
                 {
-                    solutions
-                        = row.second->findTopSolutions(problem, hardware, numSolutions - rv.size());
+                    const int wanted = mesh ? std::min<int>(numSolutions - rv.size(), 1)
+                                            : numSolutions - rv.size();
+
+                    solutions = row.second->findTopSolutions(problem, hardware, wanted);
+                    if(mesh && solutions.size() > static_cast<size_t>(wanted))
+                        solutions.resize(wanted);
+                    if(mesh && !solutions.empty())
+                        meshSupplied = true;
 
                     // hipblaslt_ext::matmulIsTuned() -> rocblaslt_matmul_is_tuned() needs this Equal test
                     if(dynamic_cast<Predicates::Contraction::EqualityMatching*>(

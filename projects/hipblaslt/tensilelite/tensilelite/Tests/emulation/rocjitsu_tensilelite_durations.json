@@ -24,7 +24,7 @@
   "test_config[tensilelite/Tests/common/gemm/gfx12/batched_edge.yaml]": 6,
   "test_config[tensilelite/Tests/common/gemm/gfx12/bbs_bias_gelu_aux_cls_gfx1250.yaml]": 55,
   "test_config[tensilelite/Tests/common/gemm/gfx12/beta_zero_one.yaml]": 6,
-  "test_config[tensilelite/Tests/common/gemm/gfx12/bf16_CLS_gfx1250.yaml]": 14400,
+  "test_config[tensilelite/Tests/common/gemm/gfx12/bf16_CLS_AID_gfx1250.yaml]": 14400,
   "test_config[tensilelite/Tests/common/gemm/gfx12/bf16_gfx1250.yaml]": 81,
   "test_config[tensilelite/Tests/common/gemm/gfx12/bf6_gfx1250.yaml]": 30,
   "test_config[tensilelite/Tests/common/gemm/gfx12/bf6_tdm_gfx1250.yaml]": 8,
