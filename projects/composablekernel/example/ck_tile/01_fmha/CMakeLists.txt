@@ -134,8 +134,8 @@ elseif(BUILD_TESTING)
   # also pulls in the soft-cap instances without a sink, for 524 more instances.
   set(FMHA_FWD_DEFAULT_FILTER "*_nlogits*_nskip*")
   if(FMHA_FWD_HAS_GFX125 AND FMHA_FWD_CODEGEN_RECEIPT EQUAL 0)
-    # FP8's per-head and block descales are tested at d128 only (the other head dims share
-    # their code; the tests skip a missing instance).
+    # FP8's per-head descales are tested at d128 and its block descales at d64 and d128 (the
+    # other head dims share their code; the tests skip a missing instance).
     string(JOIN "|" FMHA_FWD_DEFAULT_FILTER
       "*_fp16_*_nlogits*_ndropout*_nskip*"
       "*_bf16_*_nlogits*_ndropout*_nskip*"
@@ -143,6 +143,7 @@ elseif(BUILD_TESTING)
       "*_fp8*_nlogits*_nbias*_nskip_pertensor_*"
       "fmha_fwd_d128_fp8*_nlogits*_nbias*_nskip_perhead_*"
       "fmha_fwd_d128_fp8*_nlogits*_nbias*_nskip_blockscale_*"
+      "fmha_fwd_d64_fp8*_nlogits*_nbias*_nskip_blockscale_*"
       "*_mxfp8*_nlogits*_nbias*_nskip*")
   endif()
   list(APPEND FMHA_FWD_CODE_GEN_COMMON_ARGS --filter "${FMHA_FWD_DEFAULT_FILTER},*@*logits*_nbias*,*,*_nlogits*_nskip*_pagedkv*")

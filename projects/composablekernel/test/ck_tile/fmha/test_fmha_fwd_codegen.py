@@ -3249,15 +3249,6 @@ class TestGfx125V128Codegen(unittest.TestCase):
                 expected = Counter(
                     key(k) for k in d128 if k.F_pipeline.tag == fp8_sched
                 )
-                if dtype.startswith("mx"):
-                    # qr_tdm_pingpong's MX tiles at D192/V128 take what packed GQA merges
-                    expected = Counter(
-                        {
-                            variant: count
-                            for variant, count in expected.items()
-                            if not variant[0].startswith("packgqa")
-                        }
-                    )
                 self.assertEqual(Counter(key(k) for k in d192), expected)
                 for k in d192:
                     t = k.F_tile
@@ -4771,13 +4762,10 @@ int main() {
                         idle_grid = (
                             not group and size >= 128 and 2 * 8 * -(-size // 128) < 256
                         )
-                        # the 128-row tile: below 640 rows a last tile more than half
-                        # full, a causal mask past one tile of rows; the head clusters'
-                        # calls (masked batch mode, 8 / 2 heads) at any length
-                        full_rows = size >= 640 or (size - 1) % 128 >= 64
-                        m128 = size >= 128 and (
-                            (mask and not group)
-                            or (full_rows and (not mask or size > 128))
+                        # the 128-row tile: more than two tiles of rows and, below 640
+                        # rows, a last tile more than half full
+                        m128 = size > 256 and (
+                            size >= 640 or (size - 1) % 128 >= 64
                         )
                         bm0 = (
                             16 if size <= 16 else 128 if m128 and not idle_grid else 64
@@ -5738,7 +5726,14 @@ class TestCompiledGfx125DispatchInvariants(unittest.TestCase):
     WITNESS_ROWS = (1, 16, 17, 24, 64, 128, 1024, 2048)
     # (128 keys: d128's fp8 prefill of the grid above takes as many keys as query rows)
     WITNESS_KEYS = (100, 128, 512)
-    WITNESS_GRIDS = ((1, 1, 1), (2, 8, 2), (64, 8, 8), (1, 32, 8), (1, 64, 1))
+    WITNESS_GRIDS = (
+        (1, 1, 1),
+        (2, 8, 2),
+        (64, 8, 8),
+        (1, 32, 8),
+        (1, 24, 1),
+        (1, 64, 1),
+    )
     WITNESS_MASKS = {
         "no": (dict(mask=0),),
         "s_no": (dict(mask=0),),
@@ -6097,8 +6092,8 @@ class TestGfx125QrReplacement(unittest.TestCase):
         # the current counts: pruning passes, and a bound moves up only with the change
         # that explains the growth.
         for mask, total in (
-            ("simplified", 12334),
-            ("generic", 16118),
+            ("simplified", 12338),
+            ("generic", 16130),
         ):
             with self.subTest(mask=mask):
                 _, kernels = get_fwd_blobs(["gfx1250"], None, 0, [-1], mask)
