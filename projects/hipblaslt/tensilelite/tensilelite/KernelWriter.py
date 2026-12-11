@@ -11314,13 +11314,15 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           requiredUnalignedSgprVar.append("LocalWriteBaseAddrMXSB")
         requiredUnalignedSgprVar.append("SwapA")
         requiredUnalignedSgprVar.append("SwapB")
-        # Pre-shuffled fp6: the byte offset of each later 128-K step of a DepthU
-        # (Fp6KStepBytes<tc><s>, s * rows * 96), and the bytes of one DepthU.
+        # Pre-shuffled fp6: the bytes of one 16-row panel (Fp6PanelBytes<tc>,
+        # 12 * K), and the offset of each K step of a DepthU too far for a load's
+        # 12-bit immediate (Fp6KStepBytes<tc><s>, s * 1536).
         for tc in ("A", "B"):
           if isSubtileC0C1Tensor(kernel, tc):
+            requiredUnalignedSgprVar.append("Fp6PanelBytes%s" % tc)
             for step in range(1, kernel["DepthU"] // 128):
-              requiredUnalignedSgprVar.append("Fp6KStepBytes%s%u" % (tc, step))
-            requiredUnalignedSgprVar.append("Fp6DUBytes%s" % tc)
+              if step * 1536 > 4095:
+                requiredUnalignedSgprVar.append("Fp6KStepBytes%s%u" % (tc, step))
         if kernel["ProblemType"]["MXBlockA"]:
           requiredUnalignedSgprVar.append("SwapMXSA")
         if kernel["ProblemType"]["MXBlockB"]:

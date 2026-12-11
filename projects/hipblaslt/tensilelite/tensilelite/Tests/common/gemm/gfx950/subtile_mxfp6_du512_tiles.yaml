@@ -6,10 +6,10 @@
 # tiles for problems with one small dimension, in 2x2, 4x1, 1x4 and 2x1 wave
 # groups, and 320-row tiles. With 4x1 waves canonical B is loaded two tiles per
 # round; a 512-row side or two waves take two scale loads per thread, and a
-# 320-row side a partial second one. A is pre-shuffled (Tile16K128: per 128-K
-# step, every 16-row MFMA tile as its two lane-order planes) and B canonical.
-# The K sizes cover each tail length. No library phases, as in the other fp6
-# suites.
+# 320-row side a partial second one. A is pre-shuffled (Panel16K128: per 16-row
+# panel, its 128-K steps in turn, each as two lane-order planes) and B
+# canonical. The K sizes cover each tail length. No library phases, as in the
+# other fp6 suites.
 
 TestParameters:
   marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250, skip-gfx1250-strict] # not supported by arch

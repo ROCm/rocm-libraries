@@ -6287,8 +6287,8 @@ class KernelWriterAssembly(KernelWriter):
     useFixedSrd2 = useSubtile
     isPreShuffledAB = tc in ("A", "B") and kernel["ProblemType"].get("SwizzleTensor%s" % tc, False)
     isSwizzledSubtile = (isMxSwizzledScaleLayout or isPreShuffledAB) and useSubtile
-    # Pre-shuffled fp6 (Tile16K128) is K step major: the SRD starts at the macro
-    # tile's first 16-row tile of K step 0, and a K step is a runtime stride.
+    # Pre-shuffled fp6 (Panel16K128) is panel major: the SRD starts at the macro
+    # tile's first 16-row panel, and panels are a runtime stride (12 * K) apart.
     isC0C1 = tc in ("A", "B") and isSubtileC0C1Tensor(kernel, tc)
     if isMxSwizzledScaleLayout:
       useFixedSrd2 = True
@@ -6351,31 +6351,32 @@ class KernelWriterAssembly(KernelWriter):
         if isC0C1:
           freeIdx = kernel["ProblemType"]["Index0" if tc == "A" else "Index1"]
           kSteps = kernel["DepthU"] // TILE16_K
-          rowBytes = TILE16_BYTES // TILE16_ROWS
           assert kernel["DepthU"] % TILE16_K == 0
-          # One 128-K step of every row, kept for each later step of a DepthU so
-          # the loads take it as soffset with no arithmetic in the loop.
-          module.add(SMulI32(dst=sgpr(stmp+1), src0=self.sizeRef(freeIdx), src1=rowBytes,
-                             comment="%s: bytes of one 128-K step = rows * %u" % (tc, rowBytes)))
+          # A 16-row panel holds every K step of its rows, strideF (K aligned to
+          # 128) elements a row: 12 * K bytes.
+          panelBytes = TILE16_ROWS * 3 // 4
+          module.add(SMulI32(dst=sgpr("Fp6PanelBytes%s"%tc), src0=strideF, src1=panelBytes,
+                             comment="%s: bytes of a 16-row panel = K * %u" % (tc, panelBytes)))
           for step in range(1, kSteps):
-            module.add(SMulI32(dst=sgpr("Fp6KStepBytes%s%u"%(tc, step)), src0=sgpr(stmp+1), src1=step,
-                               comment="%s: offset of K step %u" % (tc, step)))
-          module.add(SMulI32(dst=sgpr("Fp6DUBytes%s"%tc), src0=sgpr(stmp+1), src1=kSteps,
-                             comment="%s: bytes of one DepthU = %u K steps" % (tc, kSteps)))
-          # The window one DepthU reads: whole K steps of every row before the
-          # last, then the tile's rows that exist.
+            if step * TILE16_BYTES > 4095:
+              module.add(SMovB32(dst=sgpr("Fp6KStepBytes%s%u"%(tc, step)), src=step * TILE16_BYTES,
+                                 comment="%s: offset of K step %u" % (tc, step)))
+          # The window one DepthU reads: one DepthU of each of the tile's panels
+          # that exist.
           module.add(SSubU32(dst=sgpr(stmp+0), src0=self.sizeRef(freeIdx), src1=sgpr(tileStart+0),
                              comment="%s: rows left = size - WG*MT" % tc))
           module.add(SMinU32(dst=sgpr(stmp+0), src0=sgpr(stmp+0), src1=kernel[tP["mt"]],
                              comment="%s: min(rows left, MT)" % tc))
-          module.add(SMulI32(dst=sgpr(stmp+0), src0=sgpr(stmp+0), src1=rowBytes, comment="%s: * %u" % (tc, rowBytes)))
-          module.add(SMulI32(dst=sgpr(stmp+1), src0=sgpr(stmp+1), src1=kSteps - 1,
-                             comment="%s: earlier K steps of the window" % tc))
-          module.add(SAddU32(dst=sgpr("Srd%s+2"%tc), src0=sgpr(stmp+0), src1=sgpr(stmp+1),
+          module.add(SLShiftRightB32(dst=sgpr(stmp+0), src=sgpr(stmp+0), shiftHex=log2(TILE16_ROWS),
+                                     comment="%s: panels" % tc))
+          module.add(SSubU32(dst=sgpr(stmp+0), src0=sgpr(stmp+0), src1=1, comment="%s: panels - 1" % tc))
+          module.add(SMulI32(dst=sgpr(stmp+0), src0=sgpr(stmp+0), src1=sgpr("Fp6PanelBytes%s"%tc),
+                             comment="%s: start of the last panel" % tc))
+          module.add(SAddU32(dst=sgpr("Srd%s+2"%tc), src0=sgpr(stmp+0), src1=kSteps * TILE16_BYTES,
                              comment="buffer_load limit for %s (pre-shuffled fp6, one DepthU)" % tc))
-          # tileStart in elements: a row of one K step is 128 elements.
-          module.add(SLShiftLeftB32(dst=sgpr(tileStart+0), src=sgpr(tileStart+0), shiftHex=log2(TILE16_K),
-                                    comment="%s: WG*MT rows * %u elements" % (tc, TILE16_K)))
+          # tileStart in elements: WG*MT rows of strideF elements, as row-major.
+          module.addModuleAsFlatItems(self.s_mul_u64_u32(sgpr(tileStart), sgpr(tileStart+1), sgpr(tileStart+0),
+                    strideF, comment="%s: WG*MT rows * K elements" % tc))
         elif not self.isConstUnitStride(strideF):
           if useFixedSrd2:
             # Tile-boundary SRD+2 for UseSubtileImpl (unified for MX scale and data A/B).

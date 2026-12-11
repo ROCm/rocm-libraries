@@ -3,12 +3,12 @@
 
 # MXFP6 (E2M3) TN through UseSubtileImpl on gfx950 at MT256x256 and DepthU 512
 # with PGR1: canonical B as single-buffered line planes, pre-shuffled A (and B)
-# as a two-slot K-step ring, each K step copied verbatim. A is pre-shuffled
-# (Tile16K128: per 128-K step, every 16-row MFMA tile as its two lane-order
-# planes); B is pre-shuffled in the first problem type and canonical in the
-# second. With AssertSummationElementMultiple 128 the kernels also take K that
-# is not a whole DepthU, the rest in a tail of one to three K steps. No library
-# phases, as in the other fp6 suites.
+# as a two-slot K-step ring, filled tile by tile. A is pre-shuffled
+# (Panel16K128: per 16-row panel, its 128-K steps in turn, each as two
+# lane-order planes); B is pre-shuffled in the first problem type and canonical
+# in the second. With AssertSummationElementMultiple 128 the kernels also take
+# K that is not a whole DepthU, the rest in a tail of one to three K steps. No
+# library phases, as in the other fp6 suites.
 
 TestParameters:
   marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250, skip-gfx1250-strict] # not supported by arch

@@ -582,8 +582,7 @@ def _emitLinePlaneTileDsRead(tileInfo, dstVgpr, tileOffset, kStep, tag):
 def _emitFp6TileDsRead(tileInfo, addrVgprs, dstVgpr, offset, tag, sId0=0, sId1=0):
   """Read one fp6 MFMA operand (6 VGPRs).
 
-  c0c1: the 16 B plane as one b128 and the 8 B plane as one b64; a linear
-  image (TileInfo.c0c1Linear) steps them 1 KB and 512 B per tile.
+  c0c1: the 16 B plane as one b128 and the 8 B plane as one b64.
   Canonical: the 24 B packed in its row, as three b64.
   """
   module = Module()

@@ -3451,13 +3451,13 @@ namespace TensileLite
 
                 void* ptr{};
 
-                if(needSwizzle && detail::isTile16K128Fp6(desc.dataType()))
+                if(needSwizzle && detail::isPanel16K128Fp6(desc.dataType()))
                 {
-                    if(!detail::canTileTile16K128Fp6(desc))
+                    if(!detail::canTilePanel16K128Fp6(desc))
                         throw std::runtime_error(
-                            "Tile16K128 needs rows % 16 == 0 and K % 128 == 0: " + desc.getName());
+                            "Panel16K128 needs rows % 16 == 0 and K % 128 == 0: " + desc.getName());
                     using Tensor = Tensor::Manipulation::Tensor;
-                    // padUnitK 0 marks the Tile16K128 image in the shared cache key.
+                    // padUnitK 0 marks the Panel16K128 image in the shared cache key.
                     auto swizzleKey = std::make_tuple(i,
                                                       toBitWidth(desc.dataType()),
                                                       Size(desc.sizes()[0]),
@@ -3476,7 +3476,7 @@ namespace TensileLite
                         if(!g_swizzleCache.count(swizzleKey))
                             g_swizzleCache.emplace(
                                 swizzleKey,
-                                detail::stageTile16K128Fp6(desc, p.cpuInput.valid.get()));
+                                detail::stagePanel16K128Fp6(desc, p.cpuInput.valid.get()));
                         Tensor& staged = g_swizzleCache.at(swizzleKey);
                         invalidateGPUValid(p);
                         ptr = copyInputBuffers(desc,

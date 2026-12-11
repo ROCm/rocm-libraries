@@ -4,8 +4,8 @@
 # MXFP6 TN through UseSubtileImpl on gfx950 at MT256x256, the shapes the other
 # fp6 tests leave out: N that is not a multiple of the macro tile (canonical B
 # rows past N), batches, E3M2 data and E2M3 A with E3M2 B. Covers DepthU 512
-# with and without a K tail. A is pre-shuffled (Tile16K128: per 128-K step,
-# every 16-row MFMA tile as its two lane-order planes); B is canonical. No
+# with and without a K tail. A is pre-shuffled (Panel16K128: per 16-row panel,
+# its 128-K steps in turn, each as two lane-order planes); B is canonical. No
 # library phases, as in the other fp6 suites.
 
 TestParameters:

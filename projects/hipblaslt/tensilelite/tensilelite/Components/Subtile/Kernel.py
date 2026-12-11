@@ -15,7 +15,7 @@ from .LogicalScheduler import (
 from ...Common import printWarning, roundUp, print2, DebugConfig, DataDirection, \
   INDEX_CHARS, IsaVersion, ceilDivide, plsinBlockSchedTile, isMxf4SubtilePath
 from ...Common.MxScaleLayout import splatFirst
-from ...Common.Utilities import TILE16_BYTES, TILE16_ROWS, isSubtileC0C1Tensor
+from ...Common.Utilities import isSubtileC0C1Tensor
 
 
 from rocisa.code import Module, TextBlock, StructuredModule, KernelBody, Label
@@ -478,9 +478,8 @@ class TileInfo:
     # apply the ordinary LDS swizzle to these tensors.
     self.isPreShuffled = isAB and kernel["ProblemType"].get(
         "SwizzleTensor%s" % _tc, False)
-    # fp6 pre-shuffling is the Tile16K128 layout of two-plane (c0c1) tiles
-    # rather than the 16-row interleave; a K step of the macro tile is one
-    # contiguous range, a runtime stride from the next.
+    # fp6 pre-shuffling is the Panel16K128 layout of two-plane (c0c1) blocks:
+    # a 16-row panel's K steps are consecutive, panels a runtime stride apart.
     self.isC0C1 = isAB and isSubtileC0C1Tensor(kernel, _tc)
 
     # --- Extract kernel config ---
@@ -696,8 +695,6 @@ class TileInfo:
     self.isLinePlanes = False  # set by _initLdsImage
     self.kRingSlots = 0        # set by _initLdsImage
     self.kRingSlotBytes = 0    # LDS bytes between ring slots
-    self.c0c1Linear = False    # set by _initLdsImage
-    self.c0c1LinearChunks = 0  # wave loads in one K step of a linear image
     self.grLoadsPerAtom = None # buffer_loads per scheduler GR atom when not 1/loadRatioGR
     self.grAddrVgpr = None     # per-load GR address VGPR (SubtileGREmit._grLoadAddress)
     if isinstance(geometry, ABTilePair):
@@ -786,20 +783,6 @@ class TileInfo:
       # steps ahead of its read.
       self.kRingSlots = K_RING_SLOTS
       self.kRingSlotBytes = int(self.globalSubtileGrid[0]) * self.ldsSubtileSize
-      loadBytes = self.waveSize * self.loadWidthGR
-      if self.isC0C1:
-        # A pre-shuffled K step of any macro tile is its tiles' images back to
-        # back, the LDS slot's layout, so the waves copy it verbatim, wave w
-        # taking every numWaves-th KB.
-        stepBytes = self.macroTile // TILE16_ROWS * TILE16_BYTES
-        assert stepBytes % loadBytes == 0
-        self.c0c1Linear = True
-        self.c0c1LinearChunks = stepBytes // loadBytes
-        self.grLoadsPerAtom = -(-self.c0c1LinearChunks // self.numWaves)
-        self.numGRTotal = self.grLoadsPerAtom * int(self.localSubtileGrid[1])
-        # A last round that is not every wave's lands its extra loads in the
-        # slot's padding, which nothing reads.
-        self.kRingSlotBytes = self.grLoadsPerAtom * self.numWaves * loadBytes
 
   def ldsSubtileOffset(self, sId0, sId1):
     """LDS byte offset of subtile (sId0, sId1), sId1 being the K window (the
@@ -1586,11 +1569,6 @@ def mainLoop(writer, kernel):
     grBGran = ReadGranularity(mn=tiB.localMMATileGrid[0], k=tiB.localMMATileGrid[1])
   else:
     grBGran = ReadGranularity(mn=grMNB, k=grKB) if tiB.loadRatioGR <= 1.0 else ReadGranularity(mn=2*grMNB, k=grKB)
-  # A linear c0c1 copy is one GR atom per wave per K step over all its tiles.
-  if tiA.c0c1Linear:
-    grAGran = ReadGranularity(mn=tiA.localMMATileGrid[0], k=1)
-  if tiB.c0c1Linear:
-    grBGran = ReadGranularity(mn=tiB.localMMATileGrid[0], k=1)
   # Line planes load by plane rather than by K step.
   if tiA.isLinePlanes:
     grAGran = PlaneReadGranularity(mn=grAGran.mn, k=1, planes=tuple(tiA.linePlaneKRanges))

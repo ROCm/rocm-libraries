@@ -15,9 +15,8 @@ being the smallest, a PGR1 kernel switches to a pipeline built around lines:
                        done.
   the other operand    a ring of K_RING_SLOTS K-step slots: the GR of K step
                        k fills slot k % R, R K steps before its LRs.  A
-                       pre-shuffled (Tile16K128) operand's K step is a
-                       contiguous image at any macro tile, which the waves
-                       copy verbatim (c0c1Linear).
+                       pre-shuffled (Panel16K128) operand fills a slot tile
+                       by tile.
 
 Scheduling (LogicalScheduler): a slot's GRs that overwrite nothing its own
 LRs read are "early": they issue between its LRs instead of after a barrier
