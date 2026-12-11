@@ -629,6 +629,12 @@ namespace TensileLite
                     initArray<std::complex<double>>(initMode, static_cast<std::complex<double>*>(array), descriptor, tensorIndex);
                     break;
                 case rocisa::DataType::Int4:
+                case rocisa::DataType::ComplexHalf:
+                    initArray<ComplexHalf>(initMode, static_cast<ComplexHalf*>(array), descriptor);
+                    break;
+                case rocisa::DataType::ComplexBFloat16:
+                    initArray<ComplexBFloat16>(initMode, static_cast<ComplexBFloat16*>(array), descriptor);
+                    break;
                 case rocisa::DataType::Int8x4:
                 case rocisa::DataType::Count:
                 case rocisa::DataType::Float8BFloat8:
@@ -4690,6 +4696,95 @@ namespace TensileLite
         inline E5M3 DataInitialization::convertDoubleTo<E5M3>(double value)
         {
             return static_cast<E5M3>(static_cast<float>(value));
+        }
+
+        // Construct each component using its own low-precision initializer so
+        // Max and denorm modes keep the fp16/bf16 range and representation.
+        template <typename T, InitMode Mode>
+        inline T DataInitialization::getValue()
+        {
+            static_assert(std::is_same_v<T, ComplexHalf>
+                              || std::is_same_v<T, ComplexBFloat16>,
+                          "No initializer for this tensor type.");
+            using Component = typename T::ComponentType;
+            if constexpr(Mode == InitMode::UniformLowPrecision)
+            {
+                throw std::runtime_error("UniformLowPrecision is not defined for complex tensor types.");
+            }
+            else if constexpr(Mode == InitMode::Zero || Mode == InitMode::One
+                              || Mode == InitMode::Two || Mode == InitMode::NegOne)
+            {
+                return T(static_cast<float>(getValue<Component, Mode>()), 0.0f);
+            }
+            else
+            {
+                return T(static_cast<float>(getValue<Component, Mode>()),
+                         static_cast<float>(getValue<Component, Mode>()));
+            }
+        }
+
+        template <>
+        inline ComplexHalf DataInitialization::ConvertTo<ComplexHalf>(size_t i)
+        {
+            return ComplexHalf(static_cast<float>(i), static_cast<float>(i));
+        }
+
+        template <>
+        inline ComplexBFloat16 DataInitialization::ConvertTo<ComplexBFloat16>(size_t i)
+        {
+            return ComplexBFloat16(static_cast<float>(i), static_cast<float>(i));
+        }
+
+        template <>
+        inline ComplexHalf DataInitialization::getTrigValue<ComplexHalf>(int idx, bool useCos, bool useAbs)
+        {
+            return ComplexHalf(getTrigValue<std::complex<float>>(idx, useCos, useAbs));
+        }
+
+        template <>
+        inline ComplexBFloat16 DataInitialization::getTrigValue<ComplexBFloat16>(int idx, bool useCos, bool useAbs)
+        {
+            return ComplexBFloat16(getTrigValue<std::complex<float>>(idx, useCos, useAbs));
+        }
+
+        template <>
+        inline ComplexHalf DataInitialization::convertDoubleTo<ComplexHalf>(double value)
+        {
+            return ComplexHalf(static_cast<float>(value), 0.0f);
+        }
+
+        template <>
+        inline ComplexBFloat16 DataInitialization::convertDoubleTo<ComplexBFloat16>(double value)
+        {
+            return ComplexBFloat16(static_cast<float>(value), 0.0f);
+        }
+
+        template <>
+        inline bool DataInitialization::isBadInput<ComplexHalf>(ComplexHalf value)
+        {
+            return std::isnan(static_cast<float>(value.real))
+                && std::isnan(static_cast<float>(value.imag));
+        }
+
+        template <>
+        inline bool DataInitialization::isBadInput<ComplexBFloat16>(ComplexBFloat16 value)
+        {
+            return std::isnan(static_cast<float>(value.real))
+                && std::isnan(static_cast<float>(value.imag));
+        }
+
+        template <>
+        inline bool DataInitialization::isBadOutput<ComplexHalf>(ComplexHalf value)
+        {
+            return std::isinf(static_cast<float>(value.real))
+                && std::isinf(static_cast<float>(value.imag));
+        }
+
+        template <>
+        inline bool DataInitialization::isBadOutput<ComplexBFloat16>(ComplexBFloat16 value)
+        {
+            return std::isinf(static_cast<float>(value.real))
+                && std::isinf(static_cast<float>(value.imag));
         }
     } // namespace Client
 } // namespace TensileLite

@@ -178,7 +178,7 @@ namespace TensileLite
         bool        m_benchmark           = false;
         bool        m_gridbasedKdTree     = false;
         bool        m_gridbasedBatchExp   = false;
-        bool        m_meshbasedLib        = false;
+        bool        m_meshbasedLib        = true;
         bool        m_printMarker         = false;
         bool        m_disableStaggerU     = false;
         bool        m_usoBypassRefusals   = false;

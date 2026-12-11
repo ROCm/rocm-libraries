@@ -97,6 +97,7 @@ Use it to see the full picture of an engine. Do not use it to reproduce a tier.
 | hip-kernel-provider | `hip-kernel-provider-mlops-<operation>-external-integration-check` | `hipkernel:ResampleFwd`, `hipkernel:LayernormBwd`, … (one per HIP MLOps operation) | each runs only its operation's bundle folders; built with the kernel ingestor (the default) when its production descriptor root ships the HipMlops bundles |
 | hip-kernel-provider | `hip-kernel-provider-asm-sdpa-external-integration-check` | `ASM_SDPA_ENGINE` | |
 | hipblaslt-provider, hip-kernel-provider | `<lane stem>-graph-capture-external-integration-check` | each engine that reports `SUPPORTS_GRAPH_CAPTURE` | runs a few quick suites with `--graph-capture`; see [Check stream capture](#5-check-stream-capture---graph-capture) |
+| hip-kernel-provider | `<lane stem>-graph-capture-first-execute-external-integration-check` | each hip-kernel-provider engine that has a graph-capture lane | runs a few quick suites with `--graph-capture-first-execute`; hipblaslt-provider has no such lane; see [First execute](#first-execute---graph-capture-first-execute) |
 | hip-kernel-provider | `hip_kernel_provider_asm_sdpa_gpu_ref_integration_tests` | `ASM_SDPA_ENGINE` | GPU reference, C++ SDPA tests only, no tiers |
 
 A lane registered without a tier YAML, like the last row, is a single CTest
@@ -255,29 +256,102 @@ build/bin/hipdnn_integration_tests \
 - The test fails with `graph capture failed: …` when a HIP step fails. The
   message names the step and the `hip` error. The harness ends the capture
   before it returns, so the stream is never left capturing.
-- A replay output that differs from the oracle fails the test. The failure is
-  tagged `graph-capture replay`.
+- Under `--graph-capture`, a replay output that differs from the oracle fails
+  the test. The failure is tagged `graph-capture replay`.
 - Only a test that verifies its outputs and reaches the capture step prints a
   `[ CAPTURE ]` line. A pass at an enforcement-level rung (APPLICABLE or
   BUILDABLE) and a skip are not captured, so count the `[ CAPTURE ]` lines.
 - Each captured test prints a `[ CAPTURE ]` line and records the `graph_capture`
   property (`replayed`, `declined`, `failed` or `mismatch`) in `--gtest_output`
-  files. The coverage summary counts them on a `Graph capture:` line.
+  files. Under `--graph-capture-first-execute` a test whose `Global` capture passes
+  at verified depth records `graph_capture_global`, `graph_capture_thread_local`
+  and `graph_capture_relaxed` instead; any other test records
+  `graph_capture_global` at most. Their value can also be `allocated` or
+  `mismatch,allocated`. The coverage summary counts them on a
+  `Graph capture:` line, which includes an `allocated` count. Only
+  `--graph-capture-first-execute` can make that count non-zero.
 - A run in which tests passed but no graph was replayed fails with
-  `FATAL: --graph-capture is active ...`: every pass stopped short of the
-  capture step, so the run checked nothing it was asked to. Expected-rejection
-  passes do not count, because any engine passes them by declining the graph.
-  A run in which every test skipped does not fail.
-- It cannot be combined with `--benchmark`: autotune synchronizes and times
-  with events, which a capturing stream forbids.
+  `FATAL: <flag> is active ...`, where `<flag>` is the capture flag that you
+  passed: every pass stopped short of the capture step, so the run checked
+  nothing it was asked to. Expected-rejection passes do not count, because any
+  engine passes them by declining the graph. A run in which every test skipped
+  does not fail.
+- Neither capture flag can be combined with `--benchmark`: autotune
+  synchronizes and times with events, which a capturing stream forbids.
+- Neither capture flag stages a bundle's [`start_offsets`](file-formats.md#tensors-that-start-past-an-aligned-address--start_offsets).
+  A normal run moves those tensors past the aligned address before the engine
+  runs. Under `--graph-capture` the eager run is staged in that way, but the
+  captured execute and its replays use aligned (unstaged) buffers. Under
+  `--graph-capture-first-execute` all three modes are captured on aligned
+  buffers.
 
-Every engine that reports the note and has a lane also has a graph-capture lane,
-`<lane stem>-graph-capture-external-integration-check`, in the `standard`,
-`comprehensive` and `full` tiers but not in `quick` or `ffm-quick`. It runs a
-few quick bundle suites with `--graph-capture`. Its
-suites are in `GRAPH_CAPTURE_test_categories_integration.yaml`
-(hip-kernel-provider) and `test_categories_graph_capture.yaml`
-(hipblaslt-provider). To add one, see
+#### First execute (`--graph-capture-first-execute`)
+
+`--graph-capture-first-execute` checks that the first `execute()` of a freshly
+built plan can be captured, with no eager execute before it. For each bundle
+test, the harness builds a plan and captures its first execute into a HIP graph
+in `Global` stream capture mode. This capture is the verified run: the harness
+instantiates the graph, replays it, resets the output tensors before each
+replay, and verifies the replayed outputs with the same oracle and tolerance as
+a normal run. The verdict of the test comes from that replay. Only when that
+capture passes at verified depth, the harness builds two further fresh plans,
+each in a session of its own, and captures and verifies the first execute of
+each in `ThreadLocal` and in `Relaxed` mode.
+
+```bash
+build/bin/hipdnn_integration_tests \
+    --test-article build/lib/hipdnn_plugins/engines/libhip_kernel_provider.so \
+    --test-engine  hipkernel:Gfx950AttentionDense \
+    --gtest_filter='quick_*' \
+    --graph-capture-first-execute
+```
+
+- The bullets above apply to this flag as well: it needs a GPU, an engine
+  without the `SUPPORTS_GRAPH_CAPTURE` behavior note is skipped, and the
+  harness allocates the workspace before capture begins.
+- Only this flag compares the free device memory (`hipMemGetInfo`) before and
+  after each captured `execute()`; `--graph-capture` does not measure it. A
+  change fails the test with `graph capture detected an allocation or free
+  during execute(): free device memory changed by …` and the state
+  `allocated`. The query covers the whole device, so another process on the
+  same GPU can change the value and fail a capture that allocated nothing.
+  Read such a failure as a candidate and run the test again on an otherwise
+  idle GPU.
+- `HIPBLASLT_ENGINE` loads its kernel code object on the first `execute()`,
+  which allocates device memory, so it would fail the free-memory check. It is
+  a known violation, pending a hipBLASLt API that loads the code object of the
+  selected GEMM without running a GEMM. The engine has no first-execute lane.
+- A test that passes at verified depth prints one `[ CAPTURE ]` line per mode,
+  and the message names the mode, for example `[ CAPTURE ] <test>: replayed
+  (first execute, Global)`. Any other test prints the `Global` line at most. A
+  free-memory change prints `allocated (first execute, <mode>: free device
+  memory changed by …)`.
+- The three capture modes run in one process, so the free-memory check is
+  meaningful for the first capture that loads each kernel code object in the
+  process. The `ThreadLocal` and `Relaxed` captures verify capturability and
+  replay.
+- A replay output that differs from the oracle fails the test. A mismatch in
+  the `Global`-mode capture, which is the verified run, fails as an ordinary
+  verification mismatch, with no capture tag and no `[ CAPTURE ] …: mismatch`
+  line. A mismatch in the `ThreadLocal` or `Relaxed` capture is tagged
+  `graph-capture first-execute replay` and prints `[ CAPTURE ] …: mismatch`.
+- It cannot be combined with `--graph-capture`: that flag replays an
+  already-executed plan, this one captures a freshly built plan. Run the two
+  lanes separately. The other conflicts are those of `--graph-capture`.
+
+Every engine that reports the note and has a lane also has a
+`--graph-capture` lane, in the `standard`, `comprehensive` and `full` tiers but
+not in `quick` or `ffm-quick`:
+`<lane stem>-graph-capture-external-integration-check`. Each hip-kernel-provider
+engine that has a `--graph-capture` lane also has a first-execute lane,
+`<lane stem>-graph-capture-first-execute-external-integration-check`, which
+passes `--graph-capture-first-execute`. The hipblaslt-provider has only the
+`--graph-capture` lane. Each lane runs a few quick bundle suites. The suites of
+the `--graph-capture` lane are in
+`GRAPH_CAPTURE_test_categories_integration.yaml` (hip-kernel-provider) and
+`test_categories_graph_capture.yaml` (hipblaslt-provider); those of the
+first-execute lane are in
+`GRAPH_CAPTURE_FIRST_EXECUTE_test_categories_integration.yaml`. To add one, see
 [Add a graph-capture lane](adding-tests.md#add-a-graph-capture-lane).
 
 ### 6. Time the reference (`--benchmark-reference`)
@@ -407,6 +481,7 @@ Otherwise, you test the old tree.
 | `--benchmark-iterations` | | 20 | Timed executions per test. Requires `--benchmark`. |
 | `--benchmark-warmup` | | 30 | Untimed executions before timing. Requires `--benchmark`. |
 | `--graph-capture` | | off | Capture each verified bundle test into a HIP graph and replay it. See [Check stream capture](#5-check-stream-capture---graph-capture). |
+| `--graph-capture-first-execute` | | off | Capture the first execute of a freshly built plan in the Global, ThreadLocal and Relaxed stream capture modes and replay it. Fails the test if free device memory changes across the captured `execute()`. See [First execute](#first-execute---graph-capture-first-execute). |
 | `--benchmark-reference` | | off | Time reference preparation, compute or golden-output loading, and expected-output transfers. See [Time the reference](#6-time-the-reference---benchmark-reference). |
 | `--gtest_*` | | | Passed through to GTest. |
 
@@ -422,9 +497,10 @@ The binary refuses these flag combinations (exit 1):
 - `--benchmark` or `--benchmark-reference` together with
   `--skip-graph-validation`, `--capture-bundles` or `--write-support-claims`.
   These modes do not execute the graph or the reference.
-- `--graph-capture` together with `--benchmark`, `--skip-graph-validation`,
-  `--capture-bundles`, `--write-support-claims`, `--no-bundles` or
-  `HIPDNN_TEST_ALLOW_BUNDLES=0`.
+- `--graph-capture` or `--graph-capture-first-execute` together with
+  `--benchmark`, `--skip-graph-validation`, `--capture-bundles`,
+  `--write-support-claims`, `--no-bundles` or `HIPDNN_TEST_ALLOW_BUNDLES=0`.
+- `--graph-capture` together with `--graph-capture-first-execute`.
 - `--benchmark-reference` with bundle tests off (`--no-bundles` or
   `HIPDNN_TEST_ALLOW_BUNDLES=0`). The flag measures bundle tests only.
 

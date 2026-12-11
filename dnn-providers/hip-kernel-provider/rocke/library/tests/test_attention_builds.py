@@ -3559,6 +3559,12 @@ class TestAttentionDenseGfx950CodegenKnobs(unittest.TestCase):
         return Gfx950AttentionDenseSpec(**base, **over)
 
     @staticmethod
+    def _build(spec):
+        from kernels.gfx950.attention_dense import build_attention_dense
+
+        return build_attention_dense(spec, arch="gfx950")
+
+    @staticmethod
     def _lower(spec) -> str:
         from rocke.core.lower_llvm import lower_kernel_to_llvm
         from kernels.gfx950.attention_dense import build_attention_dense
@@ -3673,6 +3679,8 @@ class TestAttentionDenseGfx950CodegenKnobs(unittest.TestCase):
             ("grid", self._GRID, dict(causal_diag_split=False), None),
             ("grid", self._GRID, dict(o_store_width=2), None),
             ("grid", self._GRID, dict(o_store_width=1), None),
+            ("grid", self._GRID, dict(scalar_dma_offset=True), None),
+            ("grid", self._GRID, dict(scalar_mask_key=True), None),
             (
                 "persistent",
                 dict(self._GRID, persistent=True, num_persistent=16),
@@ -3683,6 +3691,18 @@ class TestAttentionDenseGfx950CodegenKnobs(unittest.TestCase):
                 "persistent",
                 dict(self._GRID, persistent=True, num_persistent=16),
                 dict(causal_diag_split=False),
+                None,
+            ),
+            (
+                "persistent",
+                dict(self._GRID, persistent=True, num_persistent=16),
+                dict(scalar_dma_offset=True),
+                None,
+            ),
+            (
+                "persistent",
+                dict(self._GRID, persistent=True, num_persistent=16),
+                dict(scalar_mask_key=True),
                 None,
             ),
             ("wide", self._WIDE, dict(pv_loop_order="d_major"), None),
@@ -3740,6 +3760,416 @@ class TestAttentionDenseGfx950CodegenKnobs(unittest.TestCase):
             self._spec(self._GRID, lds_k_row_pad=12)
         with self.assertRaisesRegex(ValueError, "wide_lds_dma"):
             self._spec(self._WIDE, lds_k_row_pad=16)
+
+    def test_scalar_knobs_default_off_and_reject_non_bool(self):
+        from rocke.core.ir_serialize import serialize
+
+        for base in (
+            self._GRID,
+            dict(self._GRID, persistent=True, num_persistent=16),
+            self._WIDE,
+        ):
+            default = self._spec(base)
+            self.assertFalse(default.scalar_dma_offset)
+            self.assertFalse(default.scalar_mask_key)
+            explicit_off = self._spec(
+                base, scalar_dma_offset=False, scalar_mask_key=False
+            )
+            self.assertEqual(default.kernel_name(), explicit_off.kernel_name())
+            self.assertEqual(
+                serialize(self._build(default)),
+                serialize(self._build(explicit_off)),
+            )
+            self.assertEqual(self._lower(default), self._lower(explicit_off))
+        for name in ("scalar_dma_offset", "scalar_mask_key"):
+            for bad in (1, 0, "true", "false", None):
+                with self.subTest(**{name: bad}):
+                    with self.assertRaises(ValueError):
+                        self._spec(self._GRID, **{name: bad})
+
+    def test_scalar_dma_offset_reaches_grid_and_persistent_d64_d128(self):
+        from rocke.core.verify import verify
+
+        def _walk(region):
+            for op in region.ops:
+                yield op
+                for inner in op.regions:
+                    yield from _walk(inner)
+
+        def _wave_readfirstlanes(kernel):
+            count = 0
+            for op in _walk(kernel.body):
+                if op.name != "tile.readfirstlane":
+                    continue
+                src = op.operands[0].op
+                if (
+                    src is not None
+                    and src.name == "arith.div"
+                    and src.operands[0].op is not None
+                    and src.operands[0].op.name == "gpu.thread_id"
+                    and src.operands[1].op is not None
+                    and src.operands[1].op.name == "arith.constant"
+                    and src.operands[1].op.attrs["value"] == 64
+                ):
+                    count += 1
+            return count
+
+        for persistent in (False, True):
+            for head_size in (64, 128):
+                base = dict(self._GRID, head_size=head_size)
+                if persistent:
+                    base.update(persistent=True, num_persistent=16)
+                with self.subTest(persistent=persistent, head_size=head_size):
+                    off = self._spec(base)
+                    on = self._spec(base, scalar_dma_offset=True)
+                    off_kernel = self._build(off)
+                    on_kernel = self._build(on)
+                    self.assertEqual(verify(on_kernel), [])
+                    self.assertEqual(_wave_readfirstlanes(off_kernel), 0)
+                    self.assertGreater(_wave_readfirstlanes(on_kernel), 0)
+                    off_ir = self._lower(off)
+                    on_ir = self._lower(on)
+                    self.assertNotEqual(
+                        on_ir.replace(on.kernel_name(), off.kernel_name()),
+                        off_ir,
+                    )
+                    self.assertGreater(
+                        on_ir.count("call i32 @llvm.amdgcn.readfirstlane.i32"),
+                        1,
+                    )
+                    if not (persistent and head_size == 128):
+                        self.assertGreater(
+                            on_ir.count("llvm.amdgcn.readfirstlane"),
+                            off_ir.count("llvm.amdgcn.readfirstlane"),
+                        )
+                    # scalar_dma_offset rebases a per-wave buffer descriptor
+                    # (base += soff, num_records clamped) and keeps soffset=0 so
+                    # gfx950 raw MUBUF bounds checking stays active.
+                    self.assertIn("raw.ptr.buffer.load.lds", on_ir)
+                    self.assertEqual(
+                        off_ir.count("i32 0, i32 0, i32 0)"),
+                        on_ir.count("i32 0, i32 0, i32 0)"),
+                    )
+                    self.assertGreater(
+                        on_ir.count("llvm.amdgcn.make.buffer.rsrc"),
+                        off_ir.count("llvm.amdgcn.make.buffer.rsrc"),
+                    )
+                    self.assertIn("getelementptr i8, ptr addrspace(1)", on_ir)
+
+        # Incompatible loaders must be rejected at spec construction rather than
+        # silently ignored.
+        incompatible = (
+            (
+                "paged",
+                dict(self._GRID, paged=True, block_size=16, num_kv_blocks=64),
+                "paged=True",
+            ),
+            ("wide_lds_dma", self._WIDE, "wide_lds_dma=True"),
+            ("fp8e4m3", dict(self._GRID, kv_storage_dtype="fp8e4m3"), "fp8e4m3"),
+        )
+        for label, base, needle in incompatible:
+            with self.subTest(incompatible=label):
+                with self.assertRaisesRegex(ValueError, needle):
+                    self._spec(base, scalar_dma_offset=True)
+
+    def test_scalar_dma_offset_prefetch_headroom_preflight(self):
+        from kernels.gfx950.attention_dense import (
+            Gfx950AttentionDenseSpec,
+            supports_attention_dense,
+        )
+
+        # Exact prefetch headroom boundary for D=64, Hkv=1, bf16 (128 B/row),
+        # block_n=64 => 2*block_n = 128 rows headroom.
+        # 16_777_088 + 128 = 16_777_216 = 2^31 / 128 -> refused;
+        # 16_777_024 + 128 = 16_777_152 < 16_777_216 -> admitted.
+        for skv, ragged, expect_on_ok in (
+            (16_777_024, False, True),
+            (16_777_088, False, False),
+            (16_777_152, False, False),
+            (16_777_215, True, False),
+        ):
+            spec_on = Gfx950AttentionDenseSpec(
+                batch=1,
+                seqlen_q=128,
+                seqlen_kv=skv,
+                num_query_heads=1,
+                num_kv_heads=1,
+                head_size=64,
+                block_m=128,
+                block_n=64,
+                dtype="bf16",
+                causal=False,
+                ragged=ragged,
+                scalar_dma_offset=True,
+            )
+            ok, reason = supports_attention_dense(spec_on)
+            if expect_on_ok:
+                self.assertTrue(ok, reason)
+            else:
+                self.assertFalse(ok)
+                self.assertIn("scalar_dma_offset", reason)
+            spec_off = Gfx950AttentionDenseSpec(
+                batch=1,
+                seqlen_q=128,
+                seqlen_kv=skv,
+                num_query_heads=1,
+                num_kv_heads=1,
+                head_size=64,
+                block_m=128,
+                block_n=64,
+                dtype="bf16",
+                causal=False,
+                ragged=ragged,
+                scalar_dma_offset=False,
+            )
+            ok_off, _ = supports_attention_dense(spec_off)
+            self.assertTrue(ok_off)
+
+    def test_scalar_mask_key_covers_causal_window_and_ragged_kbound(self):
+        from rocke.core.verify import verify
+
+        cases = (
+            ("grid_window_right", dict(self._GRID, sliding_window=128, right_bound=64)),
+            (
+                "grid_ragged_kbound",
+                dict(
+                    self._GRID,
+                    seqlen_q=500,
+                    seqlen_kv=500,
+                    ragged=True,
+                    causal=False,
+                ),
+            ),
+            (
+                "persist_window",
+                dict(
+                    self._GRID,
+                    persistent=True,
+                    num_persistent=16,
+                    sliding_window=128,
+                ),
+            ),
+            (
+                "persist_ragged_kbound",
+                dict(
+                    self._GRID,
+                    persistent=True,
+                    num_persistent=16,
+                    seqlen_q=500,
+                    seqlen_kv=500,
+                    ragged=True,
+                    causal=False,
+                ),
+            ),
+        )
+        for label, base in cases:
+            with self.subTest(case=label):
+                off = self._spec(base)
+                on = self._spec(base, scalar_mask_key=True)
+                on_kernel = self._build(on)
+                self.assertEqual(verify(on_kernel), [])
+                off_ir = self._lower(off)
+                on_ir = self._lower(on)
+                self.assertNotEqual(
+                    on_ir.replace(on.kernel_name(), off.kernel_name()),
+                    off_ir,
+                )
+
+    def test_scalar_dma_offset_ir_byte_offsets_match_default(self):
+        """Evaluate emitted IR address expressions for every K/V async DMA load
+        and prove flag-on (base_offset + voff + soff) equals flag-off byte offset
+        and preserves the clamped remaining byte extent across D=64/128,
+        grid/persistent, and runtime/baked-shape modes."""
+        from kernels.gfx950.attention_dense import attention_dense_runtime_args
+
+        def _walk(region):
+            for op in region.ops:
+                yield op
+                for inner in op.regions:
+                    yield from _walk(inner)
+
+        def _eval_int(val, env):
+            if id(val) in env:
+                return env[id(val)]
+            if val.name in env:
+                return env[val.name]
+            op = val.op
+            if op is None:
+                raise AssertionError(f"unbound IR parameter {val.name}")
+            name = op.name
+            if name == "arith.constant":
+                res = int(op.attrs["value"])
+            elif name == "gpu.thread_id":
+                res = env["tid"]
+            elif name == "gpu.block_id":
+                res = env[f"bid_{op.attrs['axis']}"]
+            elif name == "tile.lane_id":
+                res = env["tid"] % 64
+            elif name in ("arith.zext", "tile.readfirstlane", "tile.pin_sgpr"):
+                res = _eval_int(op.operands[0], env)
+            elif name == "arith.add":
+                res = _eval_int(op.operands[0], env) + _eval_int(op.operands[1], env)
+            elif name == "arith.sub":
+                res = _eval_int(op.operands[0], env) - _eval_int(op.operands[1], env)
+            elif name == "arith.mul":
+                res = _eval_int(op.operands[0], env) * _eval_int(op.operands[1], env)
+            elif name == "arith.div":
+                a, c = _eval_int(op.operands[0], env), _eval_int(op.operands[1], env)
+                res = int(a / c)  # C/LLVM sdiv truncates toward zero
+            elif name == "arith.mod":
+                a, c = _eval_int(op.operands[0], env), _eval_int(op.operands[1], env)
+                res = a - int(a / c) * c
+            elif name == "arith.shl":
+                res = _eval_int(op.operands[0], env) << _eval_int(op.operands[1], env)
+            elif name == "arith.lshr":
+                a = _eval_int(op.operands[0], env) & 0xFFFFFFFF
+                res = a >> _eval_int(op.operands[1], env)
+            elif name == "arith.umul_hi_i32":
+                a = _eval_int(op.operands[0], env) & 0xFFFFFFFF
+                c = _eval_int(op.operands[1], env) & 0xFFFFFFFF
+                res = (a * c) >> 32
+            elif name == "arith.smax":
+                res = max(
+                    _eval_int(op.operands[0], env), _eval_int(op.operands[1], env)
+                )
+            elif name == "arith.cmp":
+                a, c = _eval_int(op.operands[0], env), _eval_int(op.operands[1], env)
+                pred = op.attrs["pred"]
+                if pred == "lt":
+                    res = int(a < c)
+                elif pred == "le":
+                    res = int(a <= c)
+                elif pred == "gt":
+                    res = int(a > c)
+                elif pred == "ge":
+                    res = int(a >= c)
+                elif pred == "eq":
+                    res = int(a == c)
+                else:
+                    raise AssertionError(f"unexpected cmp pred {pred}")
+            elif name == "arith.select":
+                cond = _eval_int(op.operands[0], env)
+                res = (
+                    _eval_int(op.operands[1], env)
+                    if cond
+                    else _eval_int(op.operands[2], env)
+                )
+            elif name == "tile.smem_ptr_add":
+                res = _eval_int(op.operands[1], env)
+            elif name == "scf.for":
+                # Bind loop IV / iter_args directly via env[id(val)] below.
+                raise AssertionError(f"unbound scf.for value {val.name}")
+            else:
+                raise AssertionError(f"unexpected IR op in DMA address chain: {name}")
+            env[id(val)] = res
+            return res
+
+        def _bind_loop_ivs(kernel, env, iv_values):
+            idx = 0
+            for op in _walk(kernel.body):
+                if op.name == "scf.for":
+                    env[op.attrs["iv"]] = iv_values[idx % len(iv_values)]
+                    idx += 1
+                    for arg in op.attrs.get("iter_args", ()):
+                        # Buffer-index iter_args alternate 0/1; pin deterministically.
+                        env[arg["name"]] = 1
+
+        cases = (
+            ("grid_d64", dict(self._GRID, head_size=64)),
+            ("grid_d128", dict(self._GRID, head_size=128)),
+            (
+                "persist_d64",
+                dict(self._GRID, head_size=64, persistent=True, num_persistent=16),
+            ),
+            (
+                "persist_d128",
+                dict(self._GRID, head_size=128, persistent=True, num_persistent=16),
+            ),
+            (
+                "persist_ragged_d128",
+                dict(
+                    self._GRID,
+                    seqlen_q=500,
+                    seqlen_kv=500,
+                    ragged=True,
+                    causal=False,
+                    persistent=True,
+                    num_persistent=16,
+                ),
+            ),
+        )
+        for label, base in cases:
+            with self.subTest(case=label):
+                spec_base = {**base, "batch": 2}
+                off_spec = self._spec(spec_base, scalar_dma_offset=False)
+                on_spec = self._spec(spec_base, scalar_dma_offset=True)
+                off_k = self._build(off_spec)
+                on_k = self._build(on_spec)
+                off_loads = [
+                    op
+                    for op in _walk(off_k.body)
+                    if op.name == "tile.async_buffer_load_lds_addr"
+                ]
+                on_loads = [
+                    op
+                    for op in _walk(on_k.body)
+                    if op.name == "tile.async_buffer_load_lds_addr"
+                ]
+                self.assertEqual(len(on_loads), len(off_loads))
+                self.assertGreater(len(on_loads), 0)
+
+                rt_args = attention_dense_runtime_args(off_spec)
+                base_params = {f"%{k}": int(v) for k, v in rt_args.items()}
+                for wave in (0, 1, 3):
+                    for lane in (0, 1, 31, 32, 63):
+                        tid = wave * 64 + lane
+                        for bid_x, bid_y, bid_z, ivs in (
+                            (0, 0, 0, (0, 1)),
+                            (1, 3, 1, (2, 3)),
+                        ):
+                            off_env = {
+                                **base_params,
+                                "tid": tid,
+                                "bid_x": bid_x,
+                                "bid_y": bid_y,
+                                "bid_z": bid_z,
+                            }
+                            on_env = dict(off_env)
+                            _bind_loop_ivs(off_k, off_env, ivs)
+                            _bind_loop_ivs(on_k, on_env, ivs)
+
+                            for off_ld, on_ld in zip(off_loads, on_loads):
+                                off_rsrc = off_ld.operands[0].op
+                                on_rsrc = on_ld.operands[0].op
+                                self.assertEqual(off_rsrc.name, "tile.buffer_rsrc")
+                                self.assertEqual(on_rsrc.name, "tile.buffer_rsrc")
+                                on_ptr_op = on_rsrc.operands[0].op
+                                self.assertEqual(
+                                    on_ptr_op.name, "tile.global_ptr_offset"
+                                )
+                                self.assertEqual(
+                                    on_ptr_op.operands[0].name,
+                                    off_rsrc.operands[0].name,
+                                )
+
+                                off_lds = _eval_int(off_ld.operands[1], off_env)
+                                on_lds = _eval_int(on_ld.operands[1], on_env)
+                                self.assertEqual(on_lds, off_lds)
+
+                                off_byte = _eval_int(
+                                    off_ld.operands[2], off_env
+                                ) + _eval_int(off_ld.operands[3], off_env)
+                                on_base_off = _eval_int(on_ptr_op.operands[1], on_env)
+                                on_voff = _eval_int(on_ld.operands[2], on_env)
+                                on_soff = _eval_int(on_ld.operands[3], on_env)
+                                self.assertEqual(on_soff, 0)
+                                self.assertEqual(on_base_off + on_voff, off_byte)
+
+                                off_bound = _eval_int(off_rsrc.operands[1], off_env)
+                                on_bound = _eval_int(on_rsrc.operands[1], on_env)
+                                self.assertEqual(
+                                    on_bound, max(off_bound - on_base_off, 0)
+                                )
 
 
 # ---------------------------------------------------------------------
