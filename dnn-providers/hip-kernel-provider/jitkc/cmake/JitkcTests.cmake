@@ -74,6 +74,10 @@ if(Python3_FOUND)
   add_test(NAME jitkc_check_gfx1250 COMMAND ${_py} ${_B}/tests/gfx1250/check_gfx1250.py ${CMAKE_BINARY_DIR})
   set_tests_properties(jitkc_check_gfx1250 PROPERTIES LABELS "nogpu" TIMEOUT 600
                        ENVIRONMENT "ROCM_PATH=${ROCM_PATH}")
+  # std's low-precision matrix atoms: every form compiles exactly where std documents it and declines elsewhere.
+  add_test(NAME jitkc_check_mma_lp COMMAND ${_py} ${_B}/tests/mma_lp/check_mma_lp.py ${CMAKE_BINARY_DIR})
+  set_tests_properties(jitkc_check_mma_lp PROPERTIES LABELS "nogpu" TIMEOUT 1200
+                       ENVIRONMENT "ROCM_PATH=${ROCM_PATH}")
   # Device loop exits (while_, break_, continue_): every case on every target, layout, ISA, diagnostics.
   add_test(NAME jitkc_check_ctl COMMAND ${_py} ${_B}/tests/ctl/check_ctl.py ${CMAKE_BINARY_DIR})
   set_tests_properties(jitkc_check_ctl PROPERTIES LABELS "nogpu" TIMEOUT 600)

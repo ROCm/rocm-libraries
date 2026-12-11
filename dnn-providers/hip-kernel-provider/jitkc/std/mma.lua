@@ -18,6 +18,10 @@
 --   "dot"                       VALU, one C element per lane, k = 2 (f16: v_dot2_f32_f16) or 1
 --                               (bf16 / f32: fma); wave32 or 64        COMPILED (gfx1030); any target
 --   "wmma_gfx1250"              std.wmma, 16x16x32 f16 / bf16 and exact-fp32 16x16x4, wave32  COMPILED (no hw)
+-- Low-precision A / B ("fp8", "bf8", "i8"; WMMA also "u8", "i4", "u4"): the backend's atoms (8-bit MFMA on CDNA,
+-- fp8 / iu8 / iu4 WMMA), acc "f32" (floats) or "i32" (integers); fields bits (element width), lowp = true,
+-- b_math (B's type), and load_row(bp, rowbase, ln) for K-contiguous packed rows. The scaled f8f6f4 forms
+-- (std.mfma.scaled_atom, std.wmma.scaled_atom) take scale operands and are not std.mma atoms.
 -- opts.family forces a family ("dot" works everywhere: the portable fallback).
 -- opts.shape picks an MFMA shape (std.mfma); WMMA has one shape.
 --
@@ -103,15 +107,16 @@ function Dot:c_col(_, base) return base or 0 end
 
 -- ---- dispatch --------------------------------------------------------------------------------
 
--- mma.atom{ab, acc = "f32" [, family, shape, mods]}.
+-- mma.atom{ab, acc = "f32" [, family, shape, mods, b, k]} (b: B's type for mixed low-precision pairs; k: the
+-- WMMA K of a low-precision form; std.mfma / std.wmma headers).
 function M.atom(p)
   local ab, acc = p.ab, p.acc or "f32"
   local fam = p.family or M.family()
   local A
   if fam == "wmma_gfx11" or fam == "wmma_gfx12" or fam == "wmma_gfx1250" then
-    A = jitkc.import("std.wmma").atom(ab, acc)
+    A = jitkc.import("std.wmma").atom(ab, p.acc, {b = p.b, k = p.k})
   elseif fam == "mfma" then
-    A = jitkc.import("std.mfma").atom{ab = ab, acc = acc, shape = p.shape, mods = p.mods}
+    A = jitkc.import("std.mfma").atom{ab = ab, b = p.b, acc = p.acc, shape = p.shape, mods = p.mods}
   elseif fam == "dot" then
     A = dot_atom(ab, acc)
   else

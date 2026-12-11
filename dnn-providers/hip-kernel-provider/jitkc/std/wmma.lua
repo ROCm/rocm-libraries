@@ -22,8 +22,8 @@
 --
 -- gfx11: VERIFIED on gfx1151 (kb/gpu/gfx1151.md, probe:wmma_layout). gfx12: VERIFIED(hw-test) on
 -- gfx1201 (RX 9070 XT, nightly LLVM 24) by the WMMA GEMM kernels std was extracted from (since removed from
--- the tree); in-tree checks: tests/std/selftest/mma.jitkc (jitkc_test_std) and tests/kernels/gemm_sched
--- (jitkc_test_gemm_sched).
+-- the tree); in-tree checks: tests/std/selftest/mma.jitkc (jitkc_test_std), tests/kernels/gemm_sched
+-- (jitkc_test_gemm_sched) and, for the low-precision atoms, tests/mma_lp (jitkc_test_mma_lp).
 -- gfx1250: SOURCED (CK Tile WmmaTraits<gfx125_t> over WmmaTraitsBase<gfx12_t> with
 -- LayoutFromDataType: 16-bit K1PerLane 8, KLane 2, K0PerLane 2; f32 K1PerLane 2), COMPILED; no hardware run.
 -- a_coord / b_coord give the hardware map above.
@@ -40,14 +40,28 @@
 -- LLVM wins. No f16/bf16 WMMA spelling has changed through LLVM 24, so every entry starts at 0;
 -- a renamed or retyped intrinsic is one more row, not a kernel edit. gfx1250 entries take the operand
 -- modifiers (neg_a, A, neg_b, B, c_mod, C, reuse_a, reuse_b; `mods`), all off here.
--- The integer (iu8/iu4) and fp8 forms are not here yet.
+-- Low-precision atoms (wmma.atom(ab, acc, {b, k})): 8-bit floats "fp8" (E4M3) / "bf8" (E5M2), OCP encoding, A and
+-- B independently (opts.b), f32 accumulation: gfx12 16x16x16, gfx1250 16x16x64 (k = 64, default) and fp8 x fp8
+-- 16x16x128 (k = 128). Integers "i8" / "u8" (iu8) and "i4" / "u4" (iu4), signedness per operand (opts.b), i32
+-- accumulation (no clamp): gfx11 and gfx12 16x16x16, and gfx12 iu4 16x16x32 (k = 32). Their A / B have no jitkc
+-- element type: frag_type and operand_type are the packed words (vec<i32,w> or i32), `bits` the element width,
+-- A:load_row(bp, rowbase, ln) loads a lane's operand from a K-contiguous packed row (LSB first).
+-- Their lane maps: gfx11 every lane holds K 0..k-1 (halves replicated); gfx12 half h holds K kpl h .. (as 16-bit);
+-- gfx1250 8-bit: runs of 16 bytes as the 16-bit atoms (k_hw below), so a contiguous run load is again a K
+-- permutation shared by A and B. Labels: gfx11 iu8 / iu4 VERIFIED(hw) on gfx1151 and every gfx12 form (fp8 / bf8,
+-- iu8, iu4 16x16x16 and 16x16x32) VERIFIED(hw) on gfx1201 by jitkc_test_mma_lp (every code decoded bit for bit,
+-- exact and random products; 2026-12-11); gfx1250 8-bit UNVERIFIED (by analogy), COMPILED.
+-- Scaled atoms (gfx1250, wmma.scaled_atom{a, b, block = 32 | 16}): v_wmma_scale[16]_f32_16x16x128_f8f6f4, A and B
+-- each fp8 / bf8 / fp6 / bf6 / fp4, E8M0 scales per (row, K block of 32 or 16); lane l % 16 supplies row l % 16's
+-- scales, byte j = K block j (i32 for block 32, i64 for 16; scale select 0). SOURCED(rocKE target.py
+-- _wmma_gfx1250_a_scale); COMPILED, UNVERIFIED.
 -- Issue cycles: nil (no sourced WMMA number; std.sched.hotloop spreads a WMMA step's reads by count).
 -- Targets: gfx11 (RDNA3/3.5) VERIFIED(hw) gfx1151; gfx12 VERIFIED(hw) gfx1201; gfx1250 COMPILED; every
 -- other target declines (jitkc.require).
 -- Do not use when: the kernel should run on MFMA / dot targets too: use std.mma (same contract).
 
 local M = {}
-M.VERSION = 3
+M.VERSION = 4
 
 local INTRINSICS = {
   gfx11 = {
@@ -71,6 +85,28 @@ local INTRINSICS = {
                       k = 4, mods = true}},
   },
 }
+
+-- Low-precision forms: family -> key -> {k, kpl, words, name template ("%a" / "%b" the operand types), call kind}.
+-- Keys: "f8" (fp8 / bf8 -> f32), "iu8", "iu4" (-> i32); k as listed (the first is the default).
+local LOWP = {
+  gfx11 = {
+    iu8 = {{k = 16, kpl = 16, words = 4, name = "llvm.amdgcn.wmma.i32.16x16x16.iu8.v8i32.v4i32", call = "iu"}},
+    iu4 = {{k = 16, kpl = 16, words = 2, name = "llvm.amdgcn.wmma.i32.16x16x16.iu4.v8i32.v2i32", call = "iu"}},
+  },
+  gfx12 = {
+    f8  = {{k = 16, kpl = 8, words = 2, name = "llvm.amdgcn.wmma.f32.16x16x16.%a.%b.v8f32.v2i32", call = "plain"}},
+    iu8 = {{k = 16, kpl = 8, words = 2, name = "llvm.amdgcn.wmma.i32.16x16x16.iu8.v8i32.v2i32", call = "iu"}},
+    iu4 = {{k = 16, kpl = 8, words = 1, name = "llvm.amdgcn.wmma.i32.16x16x16.iu4.v8i32.i32", call = "iu"},
+           {k = 32, kpl = 16, words = 2, name = "llvm.amdgcn.wmma.i32.16x16x32.iu4.v8i32.v2i32", call = "iu"}},
+  },
+  gfx1250 = {
+    f8  = {{k = 64, kpl = 32, words = 8, name = "llvm.amdgcn.wmma.f32.16x16x64.%a.%b.v8f32.v8i32", call = "modsC"},
+           {k = 128, kpl = 64, words = 16, name = "llvm.amdgcn.wmma.f32.16x16x128.%a.%b.v8f32.v16i32", call = "modsC",
+            only = "fp8.fp8"}},
+  },
+}
+local LOWP_TYPES = {fp8 = {"f8", 8}, bf8 = {"f8", 8}, i8 = {"iu8", 8}, u8 = {"iu8", 8}, i4 = {"iu4", 4},
+                    u4 = {"iu4", 4}}
 
 -- "gfx11" | "gfx12" | "gfx1250" | nil for the target being compiled, from the target table's wmma_layout fact
 -- ("" means no WMMA: nil).
@@ -107,14 +143,64 @@ local function check_k_maps(A)
   for k = 0, A.k - 1 do assert(hw[k] and run[k], "std.wmma: K map misses K " .. k) end
 end
 
--- wmma.atom(ab [, acc]): the atom for A/B dtype `ab` ("f16" | "bf16"; "f32" on gfx1250) and accumulator
--- `acc` ("f32" default; "f16" on gfx11): 16x16x16 on gfx11 / gfx12, 16x16x32 (16-bit) or 16x16x4 (f32)
--- on gfx1250. Rejects the compile (jitkc.require) when the target has no such WMMA.
-function M.atom(ab, acc)
-  acc = acc or "f32"
+-- A low-precision atom (header): opts.b (B's type, default ab), opts.k.
+local function lowp_atom(fam, ab, acc, opts)
+  local b = opts.b or ab
+  local ta, tb = LOWP_TYPES[ab], LOWP_TYPES[b]
+  if not tb or ta[1] ~= tb[1] then error("std.wmma.atom: B type " .. tostring(b) .. " does not pair with " .. ab) end
+  local cls, bits = ta[1], ta[2]
+  local want_acc = cls == "f8" and "f32" or "i32"
+  if (acc or want_acc) ~= want_acc then
+    error("std.wmma.atom: the " .. ab .. " atom accumulates in " .. want_acc .. " (acc = \"" .. want_acc .. "\")")
+  end
+  local forms = LOWP[fam] and LOWP[fam][cls]
+  local who = ab .. (b ~= ab and (" x " .. b) or "")
+  jitkc.require(forms ~= nil, "std.wmma: no " .. who .. " WMMA on " .. target.name)
+  local e
+  for _, x in ipairs(forms) do
+    if (opts.k == nil or x.k == opts.k) and (x.only == nil or x.only == ab .. "." .. b) then e = e or x end
+  end
+  jitkc.require(e ~= nil, "std.wmma: no " .. who .. " WMMA with k = " .. tostring(opts.k) .. " on " .. target.name)
+  local wt = e.words == 1 and "i32" or ("vec<i32," .. e.words .. ">")
+  local name = e.name
+  if cls == "f8" then
+    local i = 1
+    local out = ""
+    while i <= #name do
+      local two = name:sub(i, i + 1)
+      if two == "%a" then out = out .. ab; i = i + 2
+      elseif two == "%b" then out = out .. b; i = i + 2
+      else out = out .. name:sub(i, i); i = i + 1 end
+    end
+    name = out
+  end
+  local A = setmetatable({
+    family = fam, kind = "wmma_" .. fam, wave = 32,
+    k_lane_invariant = fam == "gfx11", ab_replicated = fam == "gfx11",
+    c_layout = fam == "gfx11" and "row_pairs" or "row_blocks",
+    run_is_hw = not (fam == "gfx1250"),
+    ab = ab, b_math = b, acc = want_acc, bits = bits, lowp = true,
+    a_signed = ab == "i8" or ab == "i4", b_signed = b == "i8" or b == "i4",
+    m = 16, n = 16, k = e.k,
+    k_per_lane = e.kpl,
+    frag_type = wt, operand_type = wt,
+    acc_type = "vec<" .. want_acc .. ",8>", acc_slots = 8,
+    intrinsic = name, call = e.call,
+  }, Atom)
+  if fam ~= "gfx11" then check_k_maps(A) end
+  return A
+end
+
+-- wmma.atom(ab [, acc [, opts]]): the atom for A/B dtype `ab` ("f16" | "bf16"; "f32" on gfx1250; the
+-- low-precision types of the header) and accumulator `acc` ("f32" default; "f16" on gfx11; "i32" for integers):
+-- 16x16x16 on gfx11 / gfx12, 16x16x32 (16-bit) or 16x16x4 (f32) on gfx1250. Rejects the compile (jitkc.require)
+-- when the target has no such WMMA.
+function M.atom(ab, acc, opts)
   local fam = M.family()
   jitkc.require(target.has_wmma and target.wave_size == 32 and fam ~= nil,
               "std.wmma: no wave32 WMMA atom described for " .. target.name)
+  if LOWP_TYPES[ab] then return lowp_atom(fam, ab, acc, opts or {}) end
+  acc = acc or "f32"
   local key = ab .. "->" .. acc
   local entries = INTRINSICS[fam][key]
   jitkc.require(entries ~= nil, "std.wmma: no " .. key .. " WMMA on " .. target.name)
@@ -166,8 +252,9 @@ end
 -- The hardware map (header table); k_run is the memory K of element e under a contiguous run load.
 function Atom:k_hw(ln, e)
   if self.run_is_hw then return self:k0(ln) + e end
-  local hi = e // 8                                 -- jkl integer e: which run of 8
-  return ln.half * 8 + hi * 16 + (e - hi * 8)
+  local run = 128 // (self.bits or 16)              -- elements in a 16-byte run (8 for 16-bit, 16 for 8-bit)
+  local hi = e // run                               -- jkl integer e: which run
+  return ln.half * run + hi * 2 * run + (e - hi * run)
 end
 function Atom:k_run(ln, e) return self:k0(ln) + e end
 function Atom:a_coord(ln, e) return ln.idx, self:k_hw(ln, e) end
@@ -181,6 +268,7 @@ function Atom:zero_acc() return self:zero() end
 -- Accumulator zero.
 function Atom:zero()
   if self.acc == "f32" then return jitkc.splat(jitkc.const("f32", 0.0), 8) end
+  if self.acc == "i32" then return jitkc.splat(jitkc.const("i32", 0), 8) end
   return jitkc.splat(jitkc.const("f16", 0.0), 16)
 end
 
@@ -192,6 +280,15 @@ end
 
 -- D = A * B + C.
 function Atom:mma(a, b, c)
+  if self.call == "iu" then
+    return jitkc.intrinsic(self.intrinsic, self.acc_type, self.a_signed, self:operand(a), self.b_signed,
+                           self:operand(b), c, false)
+  elseif self.call == "plain" then
+    return jitkc.intrinsic(self.intrinsic, self.acc_type, self:operand(a), self:operand(b), c)
+  elseif self.call == "modsC" then
+    return jitkc.intrinsic(self.intrinsic, self.acc_type, self:operand(a), self:operand(b), jitkc.const("i16", 0), c,
+                           false, false)
+  end
   if self.mods then
     return jitkc.intrinsic(self.intrinsic, self.acc_type, false, self:operand(a), false, self:operand(b),
                            jitkc.const("i16", 0), c, false, false)
@@ -213,6 +310,31 @@ end
 function Atom:lane_offset(ln, ld)
   if self.family == "gfx11" then return ln.idx * ld end
   return ln.idx * ld + ln.half * self.k_per_lane
+end
+
+-- This lane's runs of contiguous K in hardware order: {{k0, len}, ...}.
+function Atom:runs(ln)
+  if self.run_is_hw then return {{self:k0(ln), self.k_per_lane}} end
+  local run = 128 // (self.bits or 16)
+  local t = {}
+  for r = 0, self.k_per_lane // run - 1 do t[#t + 1] = {ln.half * run + r * 2 * run, run} end
+  return t
+end
+
+-- Low-precision atoms: this lane's A operand (or B stored N x K) from a K-contiguous row of `bits`-bit elements
+-- packed from the low bit, starting at byte `rowbase` of the byte pointer `bp`: one load per hardware run.
+function Atom:load_row(bp, rowbase, ln)
+  local words = {}
+  for _, r in ipairs(self:runs(ln)) do
+    local nw = r[2] * self.bits // 32
+    local v = bp:load(rowbase + r[1] * self.bits // 8, "vec<i8," .. 4 * nw .. ">", math.min(16, 4 * nw))
+    v = v:bitcast(nw == 1 and "i32" or ("vec<i32," .. nw .. ">"))
+    if nw == 1 then words[#words + 1] = v else
+      for i = 0, nw - 1 do words[#words + 1] = v:extract(i) end
+    end
+  end
+  if #words == 1 then return words[1] end
+  return jitkc.vec(table.unpack(words))
 end
 
 -- Loads an A/B fragment (frag_type) at element offset `off` of `ptr` (global or LDS). `align`
@@ -271,6 +393,84 @@ function Atom:acc_to_b(vals, how, ln)
     out[#out + 1] = shuffle.perm(x, w, sel.hi)                            -- keys {4m + 2, 4m + 3}
   end
   return self:operand(jitkc.vec(table.unpack(out)))
+end
+
+-- ---- gfx1250 scaled f8f6f4 atoms ---------------------------------------------------------------
+
+-- {format code (matrix_a_fmt / matrix_b_fmt), bits}; the scales are E8M0.
+local F8F6F4 = {fp8 = {0, 8}, bf8 = {1, 8}, fp6 = {2, 6}, bf6 = {3, 6}, fp4 = {4, 4}}
+M.F8F6F4 = F8F6F4
+
+local Scaled = {}
+Scaled.__index = Scaled
+
+-- wmma.scaled_atom{a, b = a, block = 32 | 16}: D = (A scale_a)(B scale_b) + C, 16x16x128, f32 (gfx1250).
+function M.scaled_atom(p)
+  local fa, fb = p.a, p.b or p.a
+  jitkc.require(M.family() == "gfx1250", "std.wmma: the scaled f8f6f4 atoms exist on gfx1250 only, not " .. target.name)
+  if not F8F6F4[fa] or not F8F6F4[fb] then
+    error("std.wmma.scaled_atom: a and b are fp8, bf8, fp6, bf6 or fp4; got " .. tostring(fa) .. ", " .. tostring(fb))
+  end
+  local blk = p.block or 32
+  if blk ~= 32 and blk ~= 16 then error("std.wmma.scaled_atom: block is 32 or 16") end
+  local ba, bb = F8F6F4[fa][2], F8F6F4[fb][2]
+  local wa, wb = 2 * ba, 2 * bb            -- 64 values a lane: 2 bits words
+  return setmetatable({
+    family = "gfx1250", kind = "wmma_scale", wave = 32,
+    a_fmt = fa, b_fmt = fb, a_bits = ba, b_bits = bb, scale_block = blk,
+    m = 16, n = 16, k = 128, k_per_lane = 64,
+    a_type = "vec<i32," .. wa .. ">", b_type = "vec<i32," .. wb .. ">",
+    scale_type = blk == 32 and "i32" or "i64",
+    acc = "f32", acc_slots = 8, acc_type = "vec<f32,8>", c_layout = "row_blocks",
+    intrinsic = "llvm.amdgcn.wmma." .. (blk == 32 and "scale" or "scale16") .. ".f32.16x16x128.f8f6f4.v8f32.v"
+                .. wa .. "i32.v" .. wb .. "i32",
+  }, Scaled)
+end
+
+function Scaled:lanes(tid) return M.lanes(tid) end
+function Scaled:lanes_static(lane) return {lane = lane & 31, idx = lane & 15, half = (lane >> 4) & 1} end
+function Scaled:zero_acc() return jitkc.splat(jitkc.const("f32", 0.0), 8) end
+-- Value e (0..63) of this lane's `bits`-bit operand -> K: runs of 16 (8-bit) or 32 (6-, 4-bit) K, the two
+-- half-waves taking them in turn. SOURCED(rocKE core/arch/mfma_scale.py: CK's gfx1250 runs).
+local function scaled_k(ln, e, bits)
+  local run = bits == 8 and 16 or 32
+  local hi = e // run
+  return ln.half * run + hi * 2 * run + (e - hi * run)
+end
+function Scaled:a_coord(ln, e) return ln.idx, scaled_k(ln, e, self.a_bits) end
+function Scaled:b_coord(ln, e) return scaled_k(ln, e, self.b_bits), ln.idx end
+-- The scales this lane supplies: A row idx (B column idx); byte j of its scale word is K block j.
+function Scaled:scale_coord(ln) return ln.idx end
+function Scaled:c_row(ln, r, base)
+  if base then return base + ln.half * 8 + r end
+  return ln.half * 8 + r
+end
+function Scaled:c_col(ln, base)
+  if base then return base + ln.idx end
+  return ln.idx
+end
+function Scaled:c_coord(ln, r) return self:c_row(ln, r), ln.idx end
+function Scaled:runs(ln, bits)
+  local run = bits == 8 and 16 or 32
+  local t = {}
+  for r = 0, 64 // run - 1 do t[#t + 1] = {ln.half * run + r * 2 * run, run} end
+  return t
+end
+function Scaled:load_row(bp, rowbase, ln, which)
+  local bits = which == "b" and self.b_bits or self.a_bits
+  local words = {}
+  for _, r in ipairs(self:runs(ln, bits)) do
+    local nw = r[2] * bits // 32
+    local v = bp:load(rowbase + r[1] * bits // 8, "vec<i8," .. 4 * nw .. ">", bits == 6 and 8 or 16)
+    v = v:bitcast("vec<i32," .. nw .. ">")
+    for i = 0, nw - 1 do words[#words + 1] = v:extract(i) end
+  end
+  return jitkc.vec(table.unpack(words))
+end
+-- D = (A scale_a)(B scale_b) + C; sa / sb: this lane's scale words (scale_type).
+function Scaled:mma(a, b, c, sa, sb)
+  return jitkc.intrinsic(self.intrinsic, self.acc_type, F8F6F4[self.a_fmt][1], a, F8F6F4[self.b_fmt][1], b,
+                         jitkc.const("i16", 0), c, 0, 0, sa, 0, 0, sb, false, false)
 end
 
 return M

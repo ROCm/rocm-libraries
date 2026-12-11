@@ -5,6 +5,16 @@ One line per API change: `[major|minor|patch] module: change`. The library versi
 
 ## Unreleased
 
+- [minor] mfma (3), wmma (4), mma, block.gemm: low-precision matrix atoms. std.mfma: fp8 / bf8 (A and B
+  independently, `opts.b`; FNUZ on gfx942, OCP on gfx950) at 32x32x16 / 16x16x32, i8 -> i32 (32x32x8, 16x16x16 on
+  gfx908 / gfx90a; 32x32x16, 16x16x32 on gfx942 / gfx950; 32x32x32, 16x16x64 on gfx950; 4x4x4 everywhere),
+  `mfma.scaled_atom{a, b, shape}` (gfx950 f8f6f4 with E8M0 scales, every fp8 / bf8 / fp6 / bf6 / fp4 pair), and
+  the cbsz / abid / blgp modifiers as `mods = {cbsz, abid, blgp}` with `M.blgp_src` / `A:a_src_block` (blgp on a
+  single-block shape declines on gfx942 / gfx950, where the instruction does not do the documented remap). std.wmma:
+  fp8 / bf8 on gfx12 (16x16x16) and gfx1250 (16x16x64, fp8 x fp8 16x16x128), iu8 / iu4 (i8, u8, i4, u4 per
+  operand) on gfx11 and gfx12 (iu4 also 16x16x32 on gfx12), `wmma.scaled_atom{a, b, block}` (gfx1250 scale /
+  scale16). Low-precision atoms carry `bits`, `lowp`, `b_math`, `runs(ln)` and `load_row(bp, rowbase, ln)`;
+  std.mma.atom passes `b` and `k`; std.block.gemm declines them. Every other atom's code is unchanged.
 - [minor] sched (3), pipeline (3), block.gemm (2), target (4), mfma, mma: hot-loop schedules derived from tile
   geometry. `std.sched.hotloop{...}` turns one K tile's instruction counts (MMAs, fragment loads, global loads, LDS
   stores) and the atom's issue cycles into a `jitkc.schedule` pattern (after rocKE / CK comp_v3: ds_read2 pairing,
