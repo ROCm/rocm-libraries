@@ -15,8 +15,9 @@
 # Tier behaviour (cumulative — each tier is a superset of the ones below it):
 #   - quick: host unit tests only. Excludes Comprehensive* and Full* parameterised
 #     expansions, Standard*-prefixed expansions, and every FlyDSL device suite
-#     (TestGpuFlydsl*, IntegrationGpuFlydsl*, with or without an instantiation prefix).
-#   - standard: quick coverage plus the FlyDSL device tests: the Standard*-prefixed
+#     (TestGpuFlydsl*, IntegrationGpuFlydsl*, with or without an instantiation prefix),
+#     plus the standalone-pointwise device suite.
+#   - standard: quick coverage plus the standalone-pointwise and FlyDSL device tests: the Standard*-prefixed
 #     expansions and the unprefixed TestGpuFlydsl* / IntegrationGpuFlydsl* cases, at
 #     small shapes that give per-feature signal on every PR. Excludes Comprehensive*
 #     and Full* parameterised expansions.
@@ -39,15 +40,17 @@
 # because they have different GTest naming conventions.
 #
 # Excluded from quick and ffm-quick: disabled tests, the higher tiers' expansions, every
-# FlyDSL device suite, and the FlyDSL SDPA backward Philox host suite, which reads the loaded
-# aiw pack set and the staged shard and so is not a basic test. A gtest full name is
-# "Suite.Case" or "Prefix/Suite.Case/Param", so "TestGpuFlydsl*" matches a bare suite and
-# "*/TestGpuFlydsl*" a prefixed one; the same holds for IntegrationGpuFlydsl*.
+# FlyDSL device suite, the standalone-pointwise device suite, and the FlyDSL SDPA backward
+# Philox host suite, which reads the loaded aiw pack set and the staged shard and so is not
+# a basic test. A gtest full name is "Suite.Case" or "Prefix/Suite.Case/Param", so
+# "TestGpuFlydsl*" matches a bare suite and "*/TestGpuFlydsl*" a prefixed one; the same holds
+# for IntegrationGpuFlydsl*.
 _quick_excludes: &quick_excludes
   - "*DISABLED*"
   - "Comprehensive*"
   - "Full*"
   - "Standard*"
+  - "TestGpuStandalonePointwiseV2Plan.*"
   - "TestGpuFlydsl*"
   - "*/TestGpuFlydsl*"
   - "IntegrationGpuFlydsl*"
@@ -56,7 +59,7 @@ _quick_excludes: &quick_excludes
 
 test_categories:
   quick:
-    description: "Fast sanity checks (target: < 5 min) - host unit tests only: excludes FlyDSL device suites and Standard*, Comprehensive* and Full* parameterised expansions"
+    description: "Fast sanity checks (target: < 5 min) - host unit tests only: excludes standalone-pointwise and FlyDSL device suites and Standard*, Comprehensive* and Full* parameterised expansions"
     test_patterns:
       - "*"
     exclude: *quick_excludes
@@ -66,7 +69,7 @@ test_categories:
       - "smoke"
 
   standard:
-    description: "Pre-checkin validation (cumulative: runs quick coverage plus the FlyDSL device tests and Standard* expansions) - excludes Comprehensive* and Full* parameterised expansions"
+    description: "Pre-checkin validation (cumulative: runs quick coverage plus standalone-pointwise and FlyDSL device tests and Standard* expansions) - excludes Comprehensive* and Full* parameterised expansions"
     test_patterns:
       - "*"
     exclude:
