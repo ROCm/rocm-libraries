@@ -582,13 +582,20 @@ def _emitLinePlaneTileDsRead(tileInfo, dstVgpr, tileOffset, kStep, tag):
 def _emitFp6TileDsRead(tileInfo, addrVgprs, dstVgpr, offset, tag, sId0=0, sId1=0):
   """Read one fp6 MFMA operand (6 VGPRs).
 
-  c0c1: the 16 B plane as one b128 and the 8 B plane as one b64.
+  c0c1: the 16 B plane as one b128 and the 8 B plane as one b64.  In a paired
+  ring (TileInfo.c0c1Paired) a pair of tiles is its two c0 planes then its two
+  c1 planes side by side, so the second tile's c0 sits 512 B before its
+  1536 B place and the first tile's c1 1 KB after.
   Canonical: the 24 B packed in its row, as three b64.
   """
   module = Module()
   slot0, slot1 = addrVgprs
   if tileInfo.isC0C1:
     off0 = off1 = offset
+    if tileInfo.c0c1Paired:
+      second = sId0 % 2
+      off0 = offset - 512 * second
+      off1 = offset + 1024 * (1 - second)
     module.add(DSLoadB128(dst=vgpr(dstVgpr, 4), src=vgpr(slot0), ds=DSModifiers(offset=off0),
                           comment="%s c0" % tag))
     module.add(DSLoadB64(dst=vgpr(dstVgpr + 4, 2), src=vgpr(slot1), ds=DSModifiers(offset=off1),

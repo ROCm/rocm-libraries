@@ -15,7 +15,7 @@ from .LogicalScheduler import (
 from ...Common import printWarning, roundUp, print2, DebugConfig, DataDirection, \
   INDEX_CHARS, IsaVersion, ceilDivide, plsinBlockSchedTile, isMxf4SubtilePath
 from ...Common.MxScaleLayout import splatFirst
-from ...Common.Utilities import isSubtileC0C1Tensor
+from ...Common.Utilities import TILE16_BYTES, isSubtileC0C1Tensor
 
 
 from rocisa.code import Module, TextBlock, StructuredModule, KernelBody, Label
@@ -696,6 +696,7 @@ class TileInfo:
     self.kRingSlots = 0        # set by _initLdsImage
     self.kRingSlotBytes = 0    # LDS bytes between ring slots
     self.grLoadsPerAtom = None # buffer_loads per scheduler GR atom when not 1/loadRatioGR
+    self.c0c1Paired = False    # set by _initLdsImage
     self.grAddrVgpr = None     # per-load GR address VGPR (SubtileGREmit._grLoadAddress)
     if isinstance(geometry, ABTilePair):
       self.loadWidthGR = geometry.gr.loadWidth
@@ -783,6 +784,32 @@ class TileInfo:
       # steps ahead of its read.
       self.kRingSlots = K_RING_SLOTS
       self.kRingSlotBytes = int(self.globalSubtileGrid[0]) * self.ldsSubtileSize
+    if self.isC0C1:
+      self._initC0C1Pairs()
+
+  def _initC0C1Pairs(self):
+    """A pre-shuffled K step is filled in 1 KB chunks, one load each with no
+    overlap: tiles in pairs, each pair 3 chunks, its two c0 planes then the two
+    c1 planes side by side.  Chunk c goes to c KB of the K step's slot, and
+    wave w copies chunks w, w + numWaves, ... (SubtileGREmit), so a last round
+    that is not every wave's lands its extra loads in the slot's padding.
+
+    Pairs need single-tile subtiles and an even tile count per wave, so a
+    wave's reads start on a pair; otherwise each tile is two overlapping loads
+    (ldsLoadBackoff).
+    """
+    tiles = int(self.globalSubtileGrid[0])
+    loadBytes = self.waveSize * self.loadWidthGR
+    if tuple(self.subtileShape) != (1, 1) or tiles % 2 or int(self.localSubtileGrid[0]) % 2 \
+        or 2 * TILE16_BYTES != 3 * loadBytes:
+      return
+    self.c0c1Paired = True
+    self.c0c1PairedChunks = tiles // 2 * 3
+    self.grLoadsPerAtom = -(-self.c0c1PairedChunks // self.numWaves)
+    self.numGRTotal = self.grLoadsPerAtom * int(self.localSubtileGrid[1])
+    self.c0c1SlotBytes = self.grLoadsPerAtom * self.numWaves * loadBytes
+    if self.kRingSlots:
+      self.kRingSlotBytes = self.c0c1SlotBytes
 
   def ldsSubtileOffset(self, sId0, sId1):
     """LDS byte offset of subtile (sId0, sId1), sId1 being the K window (the
@@ -791,6 +818,8 @@ class TileInfo:
       return int(sId0 * self.ldsSubtileSize + sId1 * self.linePlaneBytes)
     if self.kRingSlots:
       return int(sId0 * self.ldsSubtileSize + (sId1 % self.kRingSlots) * self.kRingSlotBytes)
+    if self.c0c1Paired:
+      return int(sId0 * self.ldsSubtileSize + sId1 * self.c0c1SlotBytes)
     return int((sId0 + sId1 * self.globalSubtileGrid[0]) * self.ldsSubtileSize)
 
   def ldsLoadOffset(self, i):
@@ -1569,6 +1598,11 @@ def mainLoop(writer, kernel):
     grBGran = ReadGranularity(mn=tiB.localMMATileGrid[0], k=tiB.localMMATileGrid[1])
   else:
     grBGran = ReadGranularity(mn=grMNB, k=grKB) if tiB.loadRatioGR <= 1.0 else ReadGranularity(mn=2*grMNB, k=grKB)
+  # A paired c0c1 ring copies a K step of every tile in one atom per wave.
+  if tiA.c0c1Paired:
+    grAGran = ReadGranularity(mn=tiA.localMMATileGrid[0], k=1)
+  if tiB.c0c1Paired:
+    grBGran = ReadGranularity(mn=tiB.localMMATileGrid[0], k=1)
   # Line planes load by plane rather than by K step.
   if tiA.isLinePlanes:
     grAGran = PlaneReadGranularity(mn=grAGran.mn, k=1, planes=tuple(tiA.linePlaneKRanges))

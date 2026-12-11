@@ -109,6 +109,8 @@ def subtileGroupStride(tileInfo, macroTile: int, ldsRowBankSize: int) -> int:
     image = tileInfo.numLinePlanes * tileInfo.linePlaneBytes
   elif tileInfo.kRingSlots:
     image = tileInfo.kRingSlots * tileInfo.kRingSlotBytes
+  elif tileInfo.c0c1Paired:
+    image = int(tileInfo.globalSubtileGrid[1]) * tileInfo.c0c1SlotBytes
   else:
     image = numStrips * tileInfo.ldsSubtileSize
   payload = (int(image)
