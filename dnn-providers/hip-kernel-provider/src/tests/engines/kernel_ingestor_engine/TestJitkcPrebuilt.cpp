@@ -324,6 +324,25 @@ TEST(TestJitkcPrebuilt, DotDotPrefixedDirectoryIsInsideTheTree)
     EXPECT_EQ(checkJitkcMatch(context.get(), kernel, *rmsnormProblem()), "");
 }
 
+// The descriptor path goes to jitkc as UTF-8: a tree under a directory the Windows ANSI code page
+// cannot represent still loads.
+TEST(TestJitkcPrebuilt, NonAsciiDirectoryLoads)
+{
+    const auto directory = rmsnormSourceDirectory();
+    SKIP_WITHOUT_RMSNORM_SOURCE(directory);
+    const auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectory("jitkcprebuilt");
+    const std::filesystem::path tree
+        = scratch.path() / std::filesystem::path(u8"caf\u00e9-\u65e5\u672c");
+    ASSERT_NO_THROW(copyRmsnormBundle(directory, tree / "bundle"));
+
+    const Context context("gfx942");
+    auto kernel = aotDefinition(tree, 0x0F, "gfx942", defaultKnobs());
+    kernel.originDirectory = tree;
+    kernel.treeRoot = tree;
+    kernel.metadata["jitkc_descriptor"] = std::string("bundle/rmsnorm.jitkcd.json");
+    EXPECT_EQ(checkJitkcMatch(context.get(), kernel, *rmsnormProblem()), "");
+}
+
 TEST(TestJitkcPrebuilt, JitkcFieldsAreAbsentFromEveryKey)
 {
     const auto directory = rmsnormSourceDirectory();

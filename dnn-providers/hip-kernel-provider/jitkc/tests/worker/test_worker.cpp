@@ -126,6 +126,7 @@ struct CtxOpts
     std::string workerPath;
     uint32_t pool = 0, deadlineMs = 0;
     uint64_t memoryCap = 0;
+    std::string stdDir; // UTF-8; empty = the embedded std
 };
 
 jitkcContext_t* makeCtx(const CtxOpts& o)
@@ -139,6 +140,7 @@ jitkcContext_t* makeCtx(const CtxOpts& o)
     // (JITKC_WORKER_PATH, as testUnavailable sets it) still overrides it.
     const std::string& path = (o.workerPath.empty() && !o.local) ? gWorker : o.workerPath;
     co.workerPath = path.empty() ? nullptr : path.c_str();
+    co.stdDir = o.stdDir.empty() ? nullptr : o.stdDir.c_str();
     jitkcContext_t* c = nullptr;
     if((o.local ? jitkc::api::contextCreate(&co, jitkc::localCompiler(), &c)
                 : jitkcContextCreate(&co, &c))
@@ -1952,6 +1954,179 @@ int testDllDirs()
                   r.st,
                   r.diag.c_str());
             jitkcContextDestroy(c);
+        }
+        // A digest-pinned jitkc_modules bundle beside that descriptor is read: a pin that does not
+        // match the module is refused instead of the module being taken unpinned.
+        {
+            const fs::path modDir = nonAsciiDir / "mod";
+            const fs::path bundle = modDir / "jitkc_modules";
+            fs::create_directories(bundle / "diagmod");
+            fs::copy_file(modDir / "modules" / "diagmod" / "good.lua",
+                          bundle / "diagmod" / "good.lua",
+                          fs::copy_options::overwrite_existing,
+                          ce);
+            CHECK(!ce, "copying good.lua: %s", ce.message().c_str());
+            std::ofstream(bundle / "digests.json", std::ios::binary)
+                << R"({"modules":{"diagmod.good":"0000"}})";
+            jitkcContext_t* c = makeCtx({});
+            const Res r = compileDesc(c, proc::pathToUtf8(modDir / "mod.jitkcd.json"), "gfx1151");
+            CHECK(r.st != JITKC_STATUS_SUCCESS
+                      && r.diag.find("does not have the digest") != std::string::npos,
+                  "non-ASCII module bundle pin: %d %s",
+                  r.st,
+                  r.diag.c_str());
+            jitkcContextDestroy(c);
+            fs::remove_all(bundle, ce);
+        }
+        // A non-ASCII kernel file name and a non-ASCII context stdDir: "std.*" imports resolve
+        // under that directory, its VERSION is read, and every reported path is UTF-8.
+        {
+            const fs::path probeDir = nonAsciiDir / "stdprobe";
+            const fs::path stdDir = nonAsciiDir / "std";
+            fs::create_directories(probeDir);
+            fs::create_directories(stdDir);
+            std::ofstream(stdDir / "VERSION", std::ios::binary) << "9.9.9-nonascii\n";
+            std::ofstream(stdDir / "shadowtest.lua", std::ios::binary) << "return {}\n";
+            const std::string kernelName
+                = reinterpret_cast<const char*>(u8"k\u00e9rnel-\u65e5\u672c.jitkc");
+            std::ofstream(probeDir / proc::pathFromUtf8(kernelName), std::ios::binary)
+                << "kernel: stdprobe\nlanguage: jkl\ncode:\n"
+                   "  jitkc.import(\"std.shadowtest\")\n"
+                   "  x[jitkc.thread_id(0)] = 1.0\n";
+            const json descriptor
+                = {{"schema", "jitkc.descriptor/v0"},
+                   {"name", "stdprobe"},
+                   {"kernel", kernelName},
+                   {"params", json::array({{{"name", "x"}, {"type", "ptr<f32,global>"}}})},
+                   {"launch", {{"workgroup", json::array({64})}, {"grid", json::array({"1"})}}}};
+            std::ofstream(probeDir / "stdprobe.jitkcd.json", std::ios::binary) << descriptor.dump();
+            const std::string stdUtf8 = proc::pathToUtf8(stdDir);
+            jitkcContext_t* c = makeCtx({.stdDir = stdUtf8});
+            jitkcKernel_t* k = nullptr;
+            jitkcDiag_t* d = nullptr;
+            const jitkcStatus_t st = jitkcKernelLoadFile(
+                c, proc::pathToUtf8(probeDir / "stdprobe.jitkcd.json").c_str(), &k, &d);
+            CHECK(st == JITKC_STATUS_SUCCESS,
+                  "non-ASCII kernel file name: %d %s",
+                  st,
+                  (d != nullptr) ? jitkcDiagMessage(d) : "");
+            jitkcDiagDestroy(d);
+            d = nullptr;
+            if(st == JITKC_STATUS_SUCCESS)
+            {
+                const char* mj = nullptr;
+                const jitkcStatus_t ms = jitkcKernelModulesJson(c, k, &mj, &d);
+                const json mods = (ms == JITKC_STATUS_SUCCESS) ? json::parse(mj) : json();
+                const bool found
+                    = mods.contains("modules")
+                      && std::ranges::any_of(mods["modules"], [&](const json& m) {
+                             return m["name"] == "std.shadowtest"
+                                    && m["path"].get<std::string>().starts_with(stdUtf8);
+                         });
+                CHECK(found && mods["std_version"] == "9.9.9-nonascii",
+                      "non-ASCII stdDir: %d %s %s",
+                      ms,
+                      (mj != nullptr) ? mj : "",
+                      (d != nullptr) ? jitkcDiagMessage(d) : "");
+                jitkcDiagDestroy(d);
+                d = nullptr;
+                jitkcKernelDestroy(k);
+            }
+            // A missing non-ASCII kernel file is an I/O error that names the file in UTF-8.
+            json missing = descriptor;
+            missing["kernel"] = reinterpret_cast<const char*>(u8"m\u00e9ss-\u65e5\u672c.jitkc");
+            std::ofstream(probeDir / "missing.jitkcd.json", std::ios::binary) << missing.dump();
+            k = nullptr;
+            const jitkcStatus_t mst = jitkcKernelLoadFile(
+                c, proc::pathToUtf8(probeDir / "missing.jitkcd.json").c_str(), &k, &d);
+            const std::string msg = (d != nullptr) ? jitkcDiagMessage(d) : "";
+            CHECK(mst == JITKC_STATUS_IO_ERROR
+                      && msg.find(missing["kernel"].get<std::string>()) != std::string::npos,
+                  "missing non-ASCII kernel file: %d %s",
+                  mst,
+                  msg.c_str());
+            jitkcDiagDestroy(d);
+            jitkcKernelDestroy(k);
+            jitkcContextDestroy(c);
+        }
+        // An ANSI (CP_ACP) descriptorPath that is not valid UTF-8 still loads through the documented
+        // fallback. Needs a non-UTF-8 code page and a name it can represent whose bytes are not UTF-8.
+        if(GetACP() != CP_UTF8)
+        {
+            std::string ansiPath;
+            fs::path ansiDir;
+            for(const wchar_t* name :
+                {L"ansi-caf\u00e9", L"ansi-\u65e5\u672c", L"ansi-\u00fc\u00f1"})
+            {
+                const fs::path dir = root / name;
+                const std::wstring w = (dir / "mod.jitkcd.json").wstring();
+                BOOL lossy = FALSE;
+                const int n = WideCharToMultiByte(CP_ACP,
+                                                  WC_NO_BEST_FIT_CHARS,
+                                                  w.data(),
+                                                  static_cast<int>(w.size()),
+                                                  nullptr,
+                                                  0,
+                                                  nullptr,
+                                                  &lossy);
+                if(n <= 0 || lossy)
+                {
+                    continue;
+                }
+                std::string bytes(static_cast<size_t>(n), '\0');
+                WideCharToMultiByte(CP_ACP,
+                                    WC_NO_BEST_FIT_CHARS,
+                                    w.data(),
+                                    static_cast<int>(w.size()),
+                                    bytes.data(),
+                                    n,
+                                    nullptr,
+                                    nullptr);
+                if(MultiByteToWideChar(CP_UTF8,
+                                       MB_ERR_INVALID_CHARS,
+                                       bytes.data(),
+                                       static_cast<int>(bytes.size()),
+                                       nullptr,
+                                       0)
+                   > 0)
+                {
+                    continue; // these bytes would be read as UTF-8
+                }
+                ansiPath = std::move(bytes);
+                ansiDir = dir;
+                break;
+            }
+            if(ansiPath.empty())
+            {
+                std::printf(
+                    "  dll_dirs: no ANSI test name for code page %u; ANSI fallback not checked\n",
+                    GetACP());
+            }
+            else
+            {
+                const fs::path fixture = proc::pathFromUtf8(gKernels) / ".." / "diagnostics";
+                fs::create_directories(ansiDir);
+                for(const char* f : {"mod.jitkcd.json", "mod.jitkc"})
+                {
+                    fs::copy_file(
+                        fixture / f, ansiDir / f, fs::copy_options::overwrite_existing, ce);
+                    CHECK(!ce, "copying %s: %s", f, ce.message().c_str());
+                }
+                fs::copy(fixture / "modules",
+                         ansiDir / "modules",
+                         fs::copy_options::recursive | fs::copy_options::overwrite_existing,
+                         ce);
+                CHECK(!ce, "copying modules: %s", ce.message().c_str());
+                jitkcContext_t* c = makeCtx({});
+                const Res r = compileDesc(c, ansiPath, "gfx1151");
+                CHECK(r.st == JITKC_STATUS_SUCCESS
+                          && r.md.find("diagmod.good") != std::string::npos,
+                      "ANSI descriptorPath (code page %u): %d %s",
+                      GetACP(),
+                      r.st,
+                      r.diag.c_str());
+                jitkcContextDestroy(c);
+            }
         }
         // JITKC_HIP_RUNTIME naming a DLL there is loaded; it lacks the HIP entry points, so the error
         // says so instead of "could not be loaded". The runtime is resolved once per process, and
