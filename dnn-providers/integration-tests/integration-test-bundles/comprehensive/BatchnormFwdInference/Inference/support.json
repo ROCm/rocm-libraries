@@ -71,6 +71,21 @@
           ]
         }
       }
+    ],
+    "hipkernel:Gfx950BatchnormInferAot": [
+      {
+        "cases": [
+          "nchw_bfp16_n1_c3_h14_w14",
+          "nchw_bfp16_upcast_n1_c3_h14_w14",
+          "nchw_fp16_n1_c3_h14_w14",
+          "nchw_fp16_upcast_n1_c3_h14_w14"
+        ],
+        "support": {
+          "gfx950": [
+            "linux"
+          ]
+        }
+      }
     ]
   },
   "version": 1

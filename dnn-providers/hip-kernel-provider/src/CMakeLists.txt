@@ -610,6 +610,57 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
                        "gfx950-conv-fwd-aot-external-integration-check")
     endif()
 
+    # The three packaged batchnorm AOT-instance engines' own external-integration-check, one per
+    # engine, as the forward convolution engine's above: the cross-provider bundles'
+    # support claims (integration-test-bundles/*/Batchnorm*/) name hipkernel:Gfx950Batchnorm
+    # {Infer,FwdTrain,Bwd}Aot, and this target is what checks them, routed into gfx950's own
+    # census shard and categorized. Gated on hkp_product_ships_engine_for_arch for gfx950.
+    foreach(_hkp_bn_op IN ITEMS Infer FwdTrain Bwd)
+        string(TOUPPER "${_hkp_bn_op}" _hkp_bn_upper)
+        string(REPLACE "FWDTRAIN" "FWD_TRAIN" _hkp_bn_upper "${_hkp_bn_upper}")
+        string(TOLOWER "${_hkp_bn_op}" _hkp_bn_lower)
+        string(REPLACE "fwdtrain" "fwd-train" _hkp_bn_lower "${_hkp_bn_lower}")
+        set(_hkp_bn_engine "Gfx950Batchnorm${_hkp_bn_op}Aot")
+        set(_hkp_bn_available FALSE)
+        if(HIPDNN_ENABLE_KERNEL_INGESTOR)
+            hkp_product_ships_engine_for_arch(_hkp_bn_available "hipkernel:${_hkp_bn_engine}" gfx950)
+        endif()
+        if(_hkp_bn_available AND TARGET hipdnn_integration_tests)
+            _hkp_census_external_test_file(_hkp_bn_shard_ctest gfx950)
+            set(_hkp_bn_config "${CMAKE_CURRENT_SOURCE_DIR}/../config/hipkernel_${_hkp_bn_engine}.toml")
+            hkp_reserve_census_shard(_hkp_bn_shard_dest gfx950 FILES "${_hkp_bn_config}")
+
+            set(_hkp_bn_category_args "")
+            if(HIPKERNELPROVIDER_YAML_CATEGORIZATION_ENABLED)
+                list(APPEND _hkp_bn_category_args
+                    TEST_CATEGORIES_YAML "${HIPKERNELPROVIDER_GFX950_BATCHNORM_${_hkp_bn_upper}_AOT_INTEGRATION_CATEGORIES_YAML}"
+                    INSTALL_TEST_FILE "${_hkp_bn_shard_ctest}"
+                    TEST_NAME_PREFIX ${PROJECT_NAME}-gfx950-batchnorm-${_hkp_bn_lower}-aot-external-integration
+                )
+            endif()
+
+            add_external_integration_test_target(
+                TARGET_NAME    ${PROJECT_NAME}-gfx950-batchnorm-${_hkp_bn_lower}-aot-external-integration-check
+                PLUGIN_TARGET  hip_kernel_provider
+                ENGINE_NAME    "hipkernel:${_hkp_bn_engine}"
+                INSTALL_SUBDIR hip_kernel_provider
+                INSTALL_DESTINATION "${_hkp_bn_shard_dest}"
+                INSTALL_STAGING_KEY hkp_census_gfx950
+                TEST_CONFIG    "${_hkp_bn_config}"
+                ENVIRONMENT    ${TEST_ENVIRONMENT}
+                ENVIRONMENT_MODIFICATION ${TEST_ENVIRONMENT_MODIFICATION}
+                ${_hkp_bn_category_args}
+            )
+            message(STATUS "Created ${PROJECT_NAME}-gfx950-batchnorm-${_hkp_bn_lower}-aot-external-integration-check target")
+        elseif(NOT _hkp_bn_available)
+            message(STATUS "hipkernel:${_hkp_bn_engine} not shipped by this configuration - "
+                           "skipping gfx950-batchnorm-${_hkp_bn_lower}-aot-external-integration-check")
+        else()
+            message(STATUS "hipdnn_integration_tests not found - skipping "
+                           "gfx950-batchnorm-${_hkp_bn_lower}-aot-external-integration-check")
+        endif()
+    endforeach()
+
     # One engine-pinned external integration entry per HKP_PINNED_ATTENTION_ENGINES engine,
     # serving the bundles its filter variable names (the unified 3D engines serve only
     # their decode, seqlen_q 1, cases and decline the rest).

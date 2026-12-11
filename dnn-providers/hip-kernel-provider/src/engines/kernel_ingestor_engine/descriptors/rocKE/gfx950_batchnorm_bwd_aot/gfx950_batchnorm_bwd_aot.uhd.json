@@ -1,0 +1,10 @@
+{
+  "version": "1.0",
+  "id": "10123f95-1318-4e04-b9c9-afa48a092787",
+  "name": "Gfx950BatchnormBwdAot selector",
+  "adapter": "native",
+  "objective": "max",
+  "native": {
+    "symbol": "hipkernel.gfx950_batchnorm_bwd_aot.score"
+  }
+}

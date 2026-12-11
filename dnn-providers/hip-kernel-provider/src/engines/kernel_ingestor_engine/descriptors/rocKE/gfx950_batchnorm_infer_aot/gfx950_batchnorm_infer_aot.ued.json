@@ -1,0 +1,37 @@
+{
+  "version": "1.0",
+  "id": "a8a1693b-a14c-4f2b-9476-0020e164d1a1",
+  "name": "hipkernel:Gfx950BatchnormInferAot",
+  "sdk_version": "1.3.0",
+  "graph_match": {
+    "native": "hipkernel.gfx950_batchnorm_infer_aot.graph_match"
+  },
+  "metadata": "41d73b80-cf2b-421b-9e9d-db8ef5ba2aad",
+  "sort_kernel_catalog": {
+    "default": "641239a0-40e6-4672-a894-441fe8e61b26"
+  },
+  "knobs": [
+    "kernel_family",
+    "mode",
+    "role",
+    "helper",
+    "out_dtype",
+    "block_size",
+    "vec",
+    "channels_per_block",
+    "n_groups",
+    "fast_reduce",
+    "unroll",
+    "aligned",
+    "tx",
+    "regs",
+    "waves",
+    "cpw",
+    "npw",
+    "slots",
+    "geom_rank",
+    "reg_chunks",
+    "recompute_stats",
+    "ragged"
+  ]
+}

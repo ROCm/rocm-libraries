@@ -1,0 +1,7 @@
+outs:
+- md5: 203fc06b47548690ca074d631c04c9f8.dir
+  size: 243893
+  nfiles: 3
+  hash: md5
+  path: artifacts
+  remote: ingestor

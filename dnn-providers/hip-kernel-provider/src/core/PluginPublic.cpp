@@ -87,4 +87,16 @@ extern "C" HIPDNN_PLUGIN_EXPORT int64_t
 {
     return hip_kernel_provider::kernel_ingestor_engine::convDgradAotImplicitLaunchCountForTesting();
 }
+
+/// Sets the co-resident CTA capacity the gfx950 batchnorm AOT engines (hipkernel:Gfx950Batchnorm
+/// InferAot, FwdTrainAot and BwdAot) match and plan their read-once (persistent-grid) kernels
+/// with, inside this loaded plugin, so a graph exercises a low-capacity plan (more rows per CTA,
+/// or the split fallback) without a device that really holds so few. 0 restores the default. FOR
+/// TESTS ONLY, exported for the same reason as the hooks above: the override lives in a
+/// function-local static of the plugin, and a test in another TU would set its own copy.
+extern "C" HIPDNN_PLUGIN_EXPORT void
+    hipdnnEnginePluginSetBatchnormAotResidentCtasForTesting(int64_t ctas)
+{
+    hip_kernel_provider::kernel_ingestor_engine::setBatchnormAotResidentCtasForTesting(ctas);
+}
 #endif // HIPDNN_ENABLE_KERNEL_INGESTOR

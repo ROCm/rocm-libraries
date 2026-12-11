@@ -42,7 +42,11 @@ where = ["."]
 include = ["kernels*", "builders*", "dispatch*", "benchmarks*"]
 
 [tool.setuptools.package-data]
-dispatch = ["grouped_convolution_instances/*.json"]
+dispatch = [
+  "grouped_convolution_instances/*.json",
+  "batchnorm_instances/*.json",
+  "batchnorm_default_order/*.json",
+]
 
 [project.scripts]
 rocke-attention-combo-sweep = "benchmarks.common.attention_combo_sweep:main"

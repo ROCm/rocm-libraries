@@ -182,6 +182,23 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
             PRIVATE HKP_TEST_GFX942_CONV_DGRAD_AOT=1
         )
     endif()
+    # The three gfx950 batchnorm AOT-instance engines are product bundles of their own, each
+    # gated and defined like the dgrad one; they need no SDPA.
+    foreach(_hkp_bn_suite IN ITEMS
+            "Infer|INFER" "FwdTrain|FWD_TRAIN" "Bwd|BWD")
+        string(REPLACE "|" ";" _hkp_bn_parts "${_hkp_bn_suite}")
+        list(GET _hkp_bn_parts 0 _hkp_bn_engine)
+        list(GET _hkp_bn_parts 1 _hkp_bn_define)
+        hkp_product_offers_engine(_hkp_bn_bundle "hipkernel:Gfx950Batchnorm${_hkp_bn_engine}Aot")
+        if(_hkp_bn_bundle)
+            target_sources(hip_kernel_provider_integration_tests PRIVATE
+                kernel_ingestor_engine/IntegrationGpuGfx950Batchnorm${_hkp_bn_engine}.cpp
+            )
+            target_compile_definitions(hip_kernel_provider_integration_tests
+                PRIVATE HKP_TEST_GFX950_BATCHNORM_${_hkp_bn_define}_AOT=1
+            )
+        endif()
+    endforeach()
     hkp_product_offers_engine(_hkp_gfx1250_conv_dgrad_aot_bundle "hipkernel:Gfx1250ConvDgradAot")
     if(_hkp_gfx1250_conv_dgrad_aot_bundle)
         target_sources(hip_kernel_provider_integration_tests PRIVATE

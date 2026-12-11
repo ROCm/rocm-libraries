@@ -1,0 +1,10 @@
+# Integration test configuration for hipkernel:Gfx950BatchnormInferAot.
+# Filters use GTest-style globs: * matches any sequence of characters
+
+[meta]
+version = 1
+
+# No skips or tolerance overrides: the engine's bundles (dnn-providers/integration-tests/
+# integration-test-bundles/*/BatchnormInference/, */BatchnormFwdInference/ and
+# */BatchnormInferenceAttributesVarianceExt/) use the cross-provider reference executor's
+# default batchnorm tolerance.

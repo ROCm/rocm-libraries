@@ -102,6 +102,9 @@ compilation::KpackModuleCache& gfx950AttentionUnified3DKpackModuleCache();
 compilation::KpackModuleCache& gfx942AttentionUnified2DKpackModuleCache();
 compilation::KpackModuleCache& gfx950ConvFwdAotKpackModuleCache();
 compilation::KpackModuleCache& gfx942AttentionDenseKpackModuleCache();
+compilation::KpackModuleCache& gfx950BatchnormInferAotKpackModuleCache();
+compilation::KpackModuleCache& gfx950BatchnormFwdTrainAotKpackModuleCache();
+compilation::KpackModuleCache& gfx950BatchnormBwdAotKpackModuleCache();
 
 /// What a kpack kernel needs to be loaded again for another device, or read again for a
 /// save: the archive it was resolved to, the entry inside it, and the declared digest the

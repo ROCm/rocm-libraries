@@ -898,6 +898,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
         "${CMAKE_CURRENT_SOURCE_DIR}/engines/kernel_ingestor_engine/packs/TestGfx942AttentionDenseModelBinding.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/engines/kernel_ingestor_engine/packs/TestGfx942ConvDgradAotModelBinding.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/engines/kernel_ingestor_engine/packs/TestGfx1250ConvDgradAotModelBinding.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/engines/kernel_ingestor_engine/packs/TestGfx950BatchnormAotModelBinding.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/engines/kernel_ingestor_engine/packs/TestFlydslModelBinding.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/engines/kernel_ingestor_engine/packs/TestShippedEnginePredictors.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/engines/kernel_ingestor_engine/packs/TestModelBindingSupport.cpp"
@@ -1190,6 +1191,44 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
             "hkp: this configuration does not ship hipkernel:Gfx1250ConvDgradAot for "
             "gfx1250, so its census is not registered.")
     endif()
+
+    # Census for the three gfx950 batchnorm AOT-instance engines. Per engine: the generated
+    # pack inventory, then the hand-written instance-count / helper split / native-symbol
+    # suite and the ranking binding (the native selector, no trained ranker).
+    foreach(_hkp_bn_op IN ITEMS Infer FwdTrain Bwd)
+        hkp_product_ships_engine_for_arch(_hkp_gfx950_batchnorm_aot
+                                          "hipkernel:Gfx950Batchnorm${_hkp_bn_op}Aot" gfx950)
+        if(_hkp_gfx950_batchnorm_aot)
+            hkp_register_census_tests(
+                TARGET hip_kernel_provider_census_tests
+                PACK_NAME product
+                ARCHES gfx950
+                SUITES TestGfx950Batchnorm${_hkp_bn_op}AotPacks
+                EXPECTED_CASES ${_hkp_generated_packs_cases}
+            )
+            hkp_register_census_tests(
+                TARGET hip_kernel_provider_census_tests
+                PACK_NAME product
+                ARCHES gfx950
+                SUITES TestGfx950Batchnorm${_hkp_bn_op}AotCensus
+                EXPECTED_CASES
+                    ShipsTheExpectedInstanceCount
+                    SplitsPrimariesFromHelpers
+                    ResolvesEveryNativeSymbolItsDescriptorsName
+            )
+            hkp_register_census_tests(
+                TARGET hip_kernel_provider_census_tests
+                PACK_NAME product
+                ARCHES gfx950
+                SUITES TestGfx950Batchnorm${_hkp_bn_op}AotModelBinding
+                EXPECTED_CASES BindsTheNativeSelectorAndNoTrainedModel
+            )
+        else()
+            message(STATUS
+                "hkp: this configuration does not ship hipkernel:Gfx950Batchnorm${_hkp_bn_op}Aot "
+                "for gfx950, so its census is not registered.")
+        endif()
+    endforeach()
 
 endif()
 

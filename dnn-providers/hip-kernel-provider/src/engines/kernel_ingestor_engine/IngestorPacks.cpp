@@ -105,6 +105,15 @@ const std::vector<IngestorPack>& ingestorPacks()
         {"hipkernel:Gfx1250ConvDgradAot",
          &registerGfx1250ConvDgradAotSymbols,
          &resetGfx1250ConvDgradAotModuleCache},
+        {"hipkernel:Gfx950BatchnormInferAot",
+         &registerGfx950BatchnormInferAotSymbols,
+         &resetGfx950BatchnormInferAotModuleCache},
+        {"hipkernel:Gfx950BatchnormFwdTrainAot",
+         &registerGfx950BatchnormFwdTrainAotSymbols,
+         &resetGfx950BatchnormFwdTrainAotModuleCache},
+        {"hipkernel:Gfx950BatchnormBwdAot",
+         &registerGfx950BatchnormBwdAotSymbols,
+         &resetGfx950BatchnormBwdAotModuleCache},
     };
     return s_packs;
 }

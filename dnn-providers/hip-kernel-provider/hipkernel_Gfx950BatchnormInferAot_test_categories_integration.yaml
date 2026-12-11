@@ -1,0 +1,84 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+#
+# hip-kernel-provider hipkernel:Gfx950BatchnormInferAot external integration test categories.
+#
+# Pinned to hipkernel:Gfx950BatchnormInferAot via --test-engine. Selects the cross-provider
+# integration-test-bundles/*/BatchnormInference/, */BatchnormFwdInference/ and
+# */BatchnormInferenceAttributesVarianceExt/ bundles of batchnorm inference by
+# suite name (the operation directory), tier by tier. Engine pinning and support claims do the
+# rest: a claimed case the engine declines fails its lane, an unclaimed one it declines skips,
+# and an unclaimed one it accepts runs and is reported as unclaimed support. The fused
+# batchnorm + pointwise bundles are not selected: no single-node engine claims them.
+#
+# Tiers cascade: standard runs quick + standard, comprehensive runs quick + standard +
+# comprehensive; only "full" runs the full-tier bundles.
+
+_common_excludes: &common_excludes
+  - "*DISABLED*"
+
+test_categories:
+  quick:
+    description: "Quick gfx950 batchnorm inference AOT coverage"
+    test_patterns:
+      - "quick_BatchnormInference_*"
+      - "quick_BatchnormFwdInference_*"
+      - "quick_BatchnormInferenceAttributesVarianceExt_*"
+    exclude: *common_excludes
+    labels:
+      - "quick"
+      - "pre-commit"
+      - "smoke"
+
+  standard:
+    description: "Standard gfx950 batchnorm inference AOT coverage: quick + standard-tier bundles"
+    test_patterns:
+      - "quick_BatchnormInference_*"
+      - "quick_BatchnormFwdInference_*"
+      - "quick_BatchnormInferenceAttributesVarianceExt_*"
+      - "standard_BatchnormInference_*"
+      - "standard_BatchnormFwdInference_*"
+      - "standard_BatchnormInferenceAttributesVarianceExt_*"
+    exclude: *common_excludes
+    labels:
+      - "standard"
+      - "pr"
+      - "precheckin"
+
+  comprehensive:
+    description: "Comprehensive gfx950 batchnorm inference AOT coverage: quick + standard + comprehensive-tier bundles"
+    test_patterns:
+      - "quick_BatchnormInference_*"
+      - "quick_BatchnormFwdInference_*"
+      - "quick_BatchnormInferenceAttributesVarianceExt_*"
+      - "standard_BatchnormInference_*"
+      - "standard_BatchnormFwdInference_*"
+      - "standard_BatchnormInferenceAttributesVarianceExt_*"
+      - "comprehensive_BatchnormInference_*"
+      - "comprehensive_BatchnormFwdInference_*"
+      - "comprehensive_BatchnormInferenceAttributesVarianceExt_*"
+    exclude: *common_excludes
+    labels:
+      - "comprehensive"
+      - "nightly"
+      - "extended"
+
+  full:
+    description: "Full gfx950 batchnorm inference AOT coverage"
+    test_patterns:
+      - "*_BatchnormInference_*"
+      - "*_BatchnormFwdInference_*"
+      - "*_BatchnormInferenceAttributesVarianceExt_*"
+    exclude: *common_excludes
+    labels:
+      - "full"
+      - "all"
+
+execution_settings:
+  default_timeout: 300
+  timeout_multiplier: 1
+  category_timeouts:
+    quick: 600
+    standard: 3600
+    comprehensive: 7200
+    full: 14400

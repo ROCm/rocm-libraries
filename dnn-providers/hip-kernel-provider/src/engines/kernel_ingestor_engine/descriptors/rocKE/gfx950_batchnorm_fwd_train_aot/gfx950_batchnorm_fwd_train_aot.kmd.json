@@ -1,0 +1,111 @@
+{
+  "version": "1.0",
+  "id": "df3ddd74-59a7-4ac8-8834-bb28d1ab10e9",
+  "name": "Gfx950BatchnormFwdTrainAot variant fields",
+  "fields": [
+    {
+      "name": "dtype",
+      "type": "string"
+    },
+    {
+      "name": "kernel_family",
+      "type": "string"
+    },
+    {
+      "name": "mode",
+      "type": "string"
+    },
+    {
+      "name": "role",
+      "type": "string"
+    },
+    {
+      "name": "helper",
+      "type": "int"
+    },
+    {
+      "name": "layout",
+      "type": "string"
+    },
+    {
+      "name": "out_dtype",
+      "type": "string"
+    },
+    {
+      "name": "wave_size",
+      "type": "int"
+    },
+    {
+      "name": "instance_id",
+      "type": "string"
+    },
+    {
+      "name": "block_size",
+      "type": "int"
+    },
+    {
+      "name": "vec",
+      "type": "int"
+    },
+    {
+      "name": "channels_per_block",
+      "type": "int"
+    },
+    {
+      "name": "n_groups",
+      "type": "int"
+    },
+    {
+      "name": "fast_reduce",
+      "type": "int"
+    },
+    {
+      "name": "unroll",
+      "type": "int"
+    },
+    {
+      "name": "aligned",
+      "type": "int"
+    },
+    {
+      "name": "tx",
+      "type": "int"
+    },
+    {
+      "name": "regs",
+      "type": "int"
+    },
+    {
+      "name": "waves",
+      "type": "int"
+    },
+    {
+      "name": "cpw",
+      "type": "int"
+    },
+    {
+      "name": "npw",
+      "type": "int"
+    },
+    {
+      "name": "slots",
+      "type": "int"
+    },
+    {
+      "name": "geom_rank",
+      "type": "int"
+    },
+    {
+      "name": "reg_chunks",
+      "type": "int"
+    },
+    {
+      "name": "recompute_stats",
+      "type": "int"
+    },
+    {
+      "name": "ragged",
+      "type": "int"
+    }
+  ]
+}

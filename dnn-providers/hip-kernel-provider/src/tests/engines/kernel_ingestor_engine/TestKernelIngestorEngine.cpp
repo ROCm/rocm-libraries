@@ -780,6 +780,9 @@ TEST(TestKernelIngestorEngine, EveryHandlerReportsSupportsSavingExactlyWhenItSav
         "hipkernel.gfx942_attention_dense.dispatch",
         "hipkernel.gfx1151_wmma_attention.dispatch",
         "hipkernel.gfx1151_wmma_attention_decode.dispatch",
+        "hipkernel.gfx950_batchnorm_infer_aot.dispatch",
+        "hipkernel.gfx950_batchnorm_fwd_train_aot.dispatch",
+        "hipkernel.gfx950_batchnorm_bwd_aot.dispatch",
     };
     EXPECT_EQ(packDispatchSymbols.size(), ingestorPacks().size())
         << "add the dispatch symbol of each new pack to this list";

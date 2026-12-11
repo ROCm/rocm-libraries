@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "1be53181-42f7-4282-b9aa-40c0f6816e2b",
+  "name": "Gfx950BatchnormBwdAot dispatch",
+  "dispatch_symbol": "hipkernel.gfx950_batchnorm_bwd_aot.dispatch"
+}

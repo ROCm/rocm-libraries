@@ -53,6 +53,11 @@
       "gfx950": [
         "linux"
       ]
+    },
+    "hipkernel:Gfx950BatchnormInferAot": {
+      "gfx950": [
+        "linux"
+      ]
     }
   },
   "version": 1

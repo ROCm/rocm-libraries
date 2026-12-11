@@ -37,6 +37,12 @@ inline bool undefinedOnNegatives(hipdnn_flatbuffers_sdk::data_objects::Pointwise
 
 /// @brief The uids of the tensors an operation undefined on negative values reads in @p graph.
 ///
+/// Batch normalization reads statistics that are non-negative by definition: the variance of
+/// the VarianceExt inference node (which also feeds a square root, so a negative one gives
+/// NaN), the inverse standard deviation of the inference and backward nodes, and the previous
+/// running variance of the training node. The fill keeps them positive, so every input is one
+/// the operation can be given.
+///
 /// The fill keeps those it writes positive. One it does not write -- a tensor the graph
 /// computes -- can be negative, so a NaN there may be the correct answer.
 inline std::set<int64_t>
@@ -47,12 +53,35 @@ inline std::set<int64_t>
     {
         return reads;
     }
+    const auto addOptional = [&reads](flatbuffers::Optional<int64_t> uid) {
+        if(uid.has_value())
+        {
+            reads.insert(*uid);
+        }
+    };
     for(const auto* node : *graph.nodes())
     {
         const auto* pointwise = node->attributes_as_PointwiseAttributes();
         if(pointwise != nullptr && undefinedOnNegatives(pointwise->operation()))
         {
             reads.insert(pointwise->in_0_tensor_uid());
+        }
+        if(const auto* inference = node->attributes_as_BatchnormInferenceAttributes())
+        {
+            reads.insert(inference->inv_variance_tensor_uid());
+        }
+        else if(const auto* withVariance
+                = node->attributes_as_BatchnormInferenceAttributesVarianceExt())
+        {
+            reads.insert(withVariance->variance_tensor_uid());
+        }
+        else if(const auto* training = node->attributes_as_BatchnormAttributes())
+        {
+            addOptional(training->prev_running_variance_tensor_uid());
+        }
+        else if(const auto* backward = node->attributes_as_BatchnormBackwardAttributes())
+        {
+            addOptional(backward->inv_variance_tensor_uid());
         }
     }
     return reads;

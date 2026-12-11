@@ -150,7 +150,6 @@
       "Linux gfx94X CI test jobs (4 shards), PR 16862 run 48574982676, 2026-12-10": [
         "rocke_batchnorm2d_spec_guards",
         "rocke_flag_wait_ordering",
-        "rocke_library_conv_pytest",
         "rocke_library_sdpa_pytest",
         "rocke_platform_gpu_pytest",
         "rocke_pytest_instances_dispatch",
@@ -159,6 +158,9 @@
       ],
       "Linux gfx94X CI test jobs (4 shards, installed provider), PR 16862 run on b4e006c174d, 2026-12-10": [
         "rocke_hip_source_identity"
+      ],
+      "Linux gfx94X CI test jobs (4 shards), PR 16862 run 48574982676, 2026-12-10, plus the batchnorm AOT packaging tests it gained (8.2 s on a CPU-only node, scaled by 1.35, the ratio of the CI time to the same entry on that node), 2026-12-11; test count from the local run (to be re-recorded from a CI log)": [
+        "rocke_library_conv_pytest"
       ]
     },
     "seconds": {
@@ -227,7 +229,7 @@
       "rocke_library_attention_pytest": 41.34,
       "rocke_library_conv_fwd_aot_packaging_pytest": 103.67,
       "rocke_library_conv_ir_pytest": 19.77,
-      "rocke_library_conv_pytest": 151.74,
+      "rocke_library_conv_pytest": 162.85,
       "rocke_library_conv_tf32_lowering_pytest": 21.83,
       "rocke_library_conv_tf32_pytest": 35.13,
       "rocke_library_dsa_pytest": 3.0,
@@ -853,7 +855,7 @@
       "rocke_library_attention_pytest": 998,
       "rocke_library_conv_fwd_aot_packaging_pytest": 116,
       "rocke_library_conv_ir_pytest": 390,
-      "rocke_library_conv_pytest": 2057,
+      "rocke_library_conv_pytest": 2291,
       "rocke_library_conv_tf32_lowering_pytest": 12,
       "rocke_library_conv_tf32_pytest": 258,
       "rocke_library_dsa_pytest": 49,

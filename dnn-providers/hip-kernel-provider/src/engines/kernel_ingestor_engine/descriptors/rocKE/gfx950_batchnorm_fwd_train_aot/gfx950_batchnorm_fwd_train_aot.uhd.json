@@ -1,0 +1,10 @@
+{
+  "version": "1.0",
+  "id": "8c52d97a-50ee-4612-8ed2-bb3c9d0d406b",
+  "name": "Gfx950BatchnormFwdTrainAot selector",
+  "adapter": "native",
+  "objective": "max",
+  "native": {
+    "symbol": "hipkernel.gfx950_batchnorm_fwd_train_aot.score"
+  }
+}

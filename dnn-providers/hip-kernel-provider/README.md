@@ -29,6 +29,7 @@ HipKernelEngine
     - **ASM SDPA engine** (`src/engines/asm_sdpa_engine/`): Assembly kernels to do scaled dot-product attention (SDPA). Enabled via `ENABLE_ASM_SDPA_ENGINE` (on by default). Data-type contract: [asm_kernels/README.md](src/engines/asm_sdpa_engine/asm/asm_kernels/README.md#data-type-contract)
     - **HIP Flash2 engine** (`src/engines/hip_flash2_engine/`): Flash-Attention 2 V7 SDPA kernel using precompiled `.co` files for gfx942/gfx950 (FP16). Enabled via `ENABLE_HIP_FLASH2_ENGINE` (off by default)
     - **Packaged gfx950 convolution** (`hipkernel:Gfx950ConvFwdAot`): rocKE forward convolution with FP16/BF16 channels-last storage. See the [integration guide](docs/gfx950_conv_fwd/README.md) for catalog scope, packaging, and tests.
+    - **Packaged gfx950 batch normalization** (`hipkernel:Gfx950BatchnormInferAot`, `hipkernel:Gfx950BatchnormFwdTrainAot`, `hipkernel:Gfx950BatchnormBwdAot`): rocKE batchnorm inference, forward training and backward with FP16/BF16/FP32 storage, channel-first or channel-last. See the [integration guide](docs/gfx950_batchnorm/README.md) for the graph contract, plans, workspace, kernel selection, and known limits.
 - **HIP Infrastructure** (`src/hip/`): HIPRTC wrapper classes for compilation and execution
 - **Kernels** (`kernels/`): Device-side kernel source code embedded at build time
 - **Plugin SDK Integration**: Implements `IPlan`, `IPlanBuilder`, `IEngine` interfaces

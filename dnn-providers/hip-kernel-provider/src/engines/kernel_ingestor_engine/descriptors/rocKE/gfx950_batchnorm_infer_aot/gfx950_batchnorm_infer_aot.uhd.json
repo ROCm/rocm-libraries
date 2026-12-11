@@ -1,0 +1,10 @@
+{
+  "version": "1.0",
+  "id": "641239a0-40e6-4672-a894-441fe8e61b26",
+  "name": "Gfx950BatchnormInferAot selector",
+  "adapter": "native",
+  "objective": "max",
+  "native": {
+    "symbol": "hipkernel.gfx950_batchnorm_infer_aot.score"
+  }
+}

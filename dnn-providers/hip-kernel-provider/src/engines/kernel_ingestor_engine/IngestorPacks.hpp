@@ -373,6 +373,23 @@ void setConvDgradAotBatchChunkByteLimitForTesting(int64_t limit);
 /// process, one per batch slice: how a test sees that a plan ran sliced. FOR TESTS ONLY.
 int64_t convDgradAotImplicitLaunchCountForTesting();
 
+/// @see packs/BatchnormAotNative.cpp, which serves the three gfx950 batchnorm engines
+/// (hipkernel:Gfx950BatchnormInferAot, hipkernel:Gfx950BatchnormFwdTrainAot,
+/// hipkernel:Gfx950BatchnormBwdAot)
+void registerGfx950BatchnormInferAotSymbols(
+    hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
+void resetGfx950BatchnormInferAotModuleCache();
+void registerGfx950BatchnormFwdTrainAotSymbols(
+    hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
+void resetGfx950BatchnormFwdTrainAotModuleCache();
+void registerGfx950BatchnormBwdAotSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
+void resetGfx950BatchnormBwdAotModuleCache();
+
+/// Sets the co-resident CTA capacity every read-once batchnorm kernel is matched and planned
+/// with (0, the default: matched with the nominal capacity, dispatched with the loaded kernel's
+/// own occupancy), in the provider's own copy of that seam. FOR TESTS ONLY.
+void setBatchnormAotResidentCtasForTesting(int64_t ctas);
+
 /// Drops every pack's cached kpack modules and closes every kpack archive
 /// SharedKpackArchives retains, so the next dispatch re-reads its archive from disk. Leases
 /// stay held: the archive that next dispatch opens is retained again.

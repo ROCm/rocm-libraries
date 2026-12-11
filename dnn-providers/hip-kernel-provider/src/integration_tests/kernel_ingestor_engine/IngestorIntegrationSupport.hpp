@@ -208,6 +208,39 @@ inline std::string setProviderDgradBatchChunkByteLimit(int64_t limit)
     return {};
 }
 
+// Sets the co-resident CTA capacity the loaded provider's batchnorm AOT engines match and plan
+// their read-once kernels with (0 restores the default), through the plugin's exported
+// hipdnnEnginePluginSetBatchnormAotResidentCtasForTesting: the override is a function-local
+// static of the plugin, so a test in another TU would set its own copy. Returns a description
+// of the failure, or an empty string.
+inline std::string setProviderBatchnormResidentCtas(int64_t ctas)
+{
+    const auto pluginPath = loadedProviderPluginPath();
+
+    auto* library = hipdnn_data_sdk::utilities::openLoadedLibrary(pluginPath);
+    if(library == nullptr)
+    {
+        return "the provider at " + pluginPath.string()
+               + " is not loaded, so there is no resident-CTA capacity to set";
+    }
+
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+    auto* setCtas = reinterpret_cast<void (*)(int64_t)>(hipdnn_data_sdk::utilities::getSymbol(
+        library, "hipdnnEnginePluginSetBatchnormAotResidentCtasForTesting"));
+    if(setCtas == nullptr)
+    {
+        hipdnn_data_sdk::utilities::closeLibrary(library);
+        return "the provider at " + pluginPath.string()
+               + " exports no hipdnnEnginePluginSetBatchnormAotResidentCtasForTesting; it was "
+                 "built without HIPDNN_ENABLE_KERNEL_INGESTOR, or the test-only hook was removed";
+    }
+
+    setCtas(ctas);
+
+    hipdnn_data_sdk::utilities::closeLibrary(library);
+    return {};
+}
+
 // The loaded provider's count of implicit-GEMM launches by every dgrad AOT engine
 // (hipkernel:Gfx950ConvDgradAot, hipkernel:Gfx942ConvDgradAot and
 // hipkernel:Gfx1250ConvDgradAot) together, one per batch slice (exported as
