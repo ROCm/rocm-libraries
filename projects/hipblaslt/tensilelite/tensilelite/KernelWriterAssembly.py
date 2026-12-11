@@ -6157,12 +6157,10 @@ class KernelWriterAssembly(KernelWriter):
                                  comment="StrideScaleA = ceil(SizeL/%u) scale elements" % blockSize))
 
       # Byte offset of this workgroup's first row: WorkGroup0*MacroTile0 rows.
-      module.add(SMulI32(dst=sgpr(tmp), src0=sgpr("WorkGroup0"), src1=kernel["MacroTile0"],
-                         comment="scaleA: workgroup row origin"))
-      module.add(SMulI32(dst=sgpr(tmp), src0=sgpr(tmp), src1=sgpr("StrideScaleA"),
-                         comment="scaleA: * row stride"))
-      module.add(SMulI32(dst=sgpr(tmp), src0=sgpr(tmp), src1=bpe,
-                         comment="scaleA: elements -> bytes"))
+      module.add(SMulI32(dst=sgpr(tmp), src0=sgpr("WorkGroup0"), src1=sgpr("StrideScaleA"),
+                         comment="scaleA: workgroup * row stride"))
+      module.add(SMulI32(dst=sgpr(tmp), src0=sgpr(tmp), src1=kernel["MacroTile0"] * bpe,
+                         comment="scaleA: * MT0 rows, elements -> bytes"))
 
       # Limit: whole tensor in bytes, minus what the base already skipped, so a
       # thread whose row is past M reads 0 (matching what the A SRD does). A
