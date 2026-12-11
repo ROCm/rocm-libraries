@@ -693,6 +693,19 @@ def test_fold_step_not_derivable_keeps_tail_loop(tmp_path, monkeypatch, kind):
         assert CEIL not in assembly and "TailFolding:" not in assembly and "label_TailLoopBeginL" in assembly
 
 
+def test_mirrored_k_keeps_its_increment_sgpr(tmp_path):
+    # StreamK with buffer loads and PrefetchGL2 has no StaggerU code and takes the constant global-read
+    # increments: B's is an assembler symbol, A's, whose K is mirrored, stays in an SGPR.
+    config = _config([("TDMInst", 0), ("PrefetchGL2", 1), ("ClusterDim", [1, 1]), ("TileProcessingStrategy", "StreamK"),
+                      ("WorkAssignment", "StaticGrid")])
+    config["BenchmarkProblems"][0][0]["MirrorDimsA"] = [3]
+    asm = _emit_one(tmp_path, config, "mirror_k_gl2.yaml")
+    assert "sgprStaggerUIter" not in asm
+    assert re.search(r"^\.set GlobalReadIncsB,", asm, re.M) and not re.search(r"^\.set GlobalReadIncsA,", asm, re.M)
+    assert re.search(r"^s_mov_b32 s\[sgprGlobalReadIncsA\+0\], -\d+", asm, re.M)
+    _assemble(tmp_path, asm)
+
+
 def _mixed_bytes_config():
     config = _config()
     config["BenchmarkProblems"][0][0].update(DataTypeA="f8", DataTypeB="b")
