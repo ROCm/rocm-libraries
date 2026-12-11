@@ -4955,6 +4955,45 @@ namespace TensileLite
         return rv;
     }
 
+    KernelInvocation ContractionSolution::generateCommWaitCall(Problem const&           problem,
+                                                               ContractionInputs const& inputs) const
+    {
+        if(problemType.fusedA2A != FusedA2A::GemmA2A || problem.fusedA2A() != FusedA2A::GemmA2A)
+            throw std::runtime_error("[fused-a2a] CommWait requires a GemmA2A solution and problem");
+
+        const uint32_t world = problem.world();
+        if(!fusedA2AWorldSizeValid(static_cast<int>(world)) || inputs.fusedA2AMyRank >= world)
+            throw std::runtime_error("[fused-a2a] CommWait: invalid world "
+                                     + std::to_string(world) + " or rank "
+                                     + std::to_string(inputs.fusedA2AMyRank));
+
+        void* flagBlock = inputs.fusedA2APeers[inputs.fusedA2AMyRank][FUSED_A2A_SLOT_FLAG_PTR];
+        if(flagBlock == nullptr)
+            throw std::runtime_error("[fused-a2a] CommWait: null local flag pointer");
+
+        const uint32_t amTiles = fusedA2AAmTiles(static_cast<uint32_t>(problem.fusedA2AExtent()),
+                                                 sizeMapping.macroTile.x);
+        const uint32_t skip    = (amTiles == 0 || problem.freeSizeB(0) == 0) ? 1u : 0u;
+
+        KernelInvocation rv;
+        rv.args = KernelArguments(false);
+        rv.args.reserve(32, 4);
+
+        rv.kernelName    = FUSED_A2A_COMM_WAIT_KERNEL;
+        rv.workGroupSize = dim3(FUSED_A2A_COMM_WAIT_THREADS, 1, 1);
+        rv.numWorkGroups = dim3(1, 1, 1);
+        rv.numWorkItems  = dim3(FUSED_A2A_COMM_WAIT_THREADS, 1, 1);
+
+        rv.args.append<void*>("flagBlock", flagBlock);
+        rv.args.append<uint32_t>("world", world);
+        rv.args.append<uint32_t>("skip", skip);
+
+        rv.codeObjectFile = codeObjectFilename.load();
+        rv.isHelperKernel = true;
+
+        return rv;
+    }
+
     std::string ContractionSolution::outputReductionKernelName(Problem const&           problem,
                                                                ContractionInputs const& inputs,
                                                                size_t                   mt0,

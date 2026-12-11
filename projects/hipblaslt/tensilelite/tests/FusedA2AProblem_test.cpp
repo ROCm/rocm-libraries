@@ -14,6 +14,7 @@
 #include <Tensile/KernelArguments.hpp>
 #include <Tensile/SolutionLibrary.hpp>
 
+#include <cstring>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -365,4 +366,92 @@ TEST(FusedA2AClientProblemFactory, A2AGemmAcceptsKBeyondM)
     Client::ClientProblemFactory factory(args);
     ASSERT_EQ(factory.problems().size(), 1u);
     EXPECT_EQ(gemmAt(factory, 0).fusedA2AExtent(), 2048);
+}
+
+namespace
+{
+    void setCommWaitSolution(ContractionSolution& solution,
+                             FusedA2A             mode = FusedA2A::GemmA2A,
+                             size_t               mt0  = 256)
+    {
+        solution.problemType.fusedA2A  = mode;
+        solution.sizeMapping.macroTile = TensileLite::dim3(mt0, 128, 1);
+    }
+
+    ContractionInputs commWaitInputs(uint32_t rank, void* flag)
+    {
+        ContractionInputs inputs;
+        inputs.fusedA2AMyRank = rank;
+        for(size_t j = 0; j < FUSED_A2A_MAX_RANKS; j++)
+            inputs.fusedA2APeers[j][FUSED_A2A_SLOT_FLAG_PTR] = reinterpret_cast<void*>(0x1000 * (j + 1));
+        inputs.fusedA2APeers[rank][FUSED_A2A_SLOT_FLAG_PTR] = flag;
+        return inputs;
+    }
+
+    template <typename T>
+    T commWaitArg(KernelInvocation const& kernel, size_t offset)
+    {
+        T value;
+        std::memcpy(&value, static_cast<uint8_t const*>(kernel.args.data()) + offset, sizeof(T));
+        return value;
+    }
+}
+
+TEST(FusedA2AProblem, CommWaitCallCarriesTheLocalFlagBlockWorldAndSkip)
+{
+    void* flag     = reinterpret_cast<void*>(0xABC000);
+    ContractionSolution solution;
+    setCommWaitSolution(solution);
+    auto inputs = commWaitInputs(1, flag);
+
+    auto kernel = solution.generateCommWaitCall(fusedProblem(3072, 512, 3072, 4, 2048), inputs);
+    ASSERT_EQ(kernel.args.size(), 16u);
+    EXPECT_EQ(commWaitArg<void*>(kernel, 0), flag);
+    EXPECT_EQ(commWaitArg<uint32_t>(kernel, 8), 4u);
+    EXPECT_EQ(commWaitArg<uint32_t>(kernel, 12), 0u);
+}
+
+TEST(FusedA2AProblem, CommWaitCallSkipsWhenNoTileIsPushed)
+{
+    ContractionSolution solution;
+    setCommWaitSolution(solution);
+    auto inputs = commWaitInputs(0, reinterpret_cast<void*>(0xABC000));
+
+    auto fewRows = solution.generateCommWaitCall(fusedProblem(3072, 512, 3072, 2, 128), inputs);
+    EXPECT_EQ(commWaitArg<uint32_t>(fewRows, 12), 1u);
+
+    auto noColumns = solution.generateCommWaitCall(fusedProblem(3072, 0, 3072, 2, 2048), inputs);
+    EXPECT_EQ(commWaitArg<uint32_t>(noColumns, 12), 1u);
+}
+
+TEST(FusedA2AProblem, CommWaitCallRejectsWhatItCannotWaitOn)
+{
+    auto problem = fusedProblem(3072, 512, 3072, 4, 2048);
+    auto flag    = reinterpret_cast<void*>(0xABC000);
+
+    ContractionSolution solution;
+    setCommWaitSolution(solution, FusedA2A::Disabled);
+    EXPECT_THROW(solution.generateCommWaitCall(problem, commWaitInputs(0, flag)),
+                 std::runtime_error);
+    setCommWaitSolution(solution, FusedA2A::A2AGemm);
+    EXPECT_THROW(solution.generateCommWaitCall(problem, commWaitInputs(0, flag)),
+                 std::runtime_error);
+
+    setCommWaitSolution(solution);
+    auto plain = problem;
+    plain.setFusedA2A(FusedA2A::Disabled);
+    EXPECT_THROW(solution.generateCommWaitCall(plain, commWaitInputs(0, flag)),
+                 std::runtime_error);
+
+    EXPECT_THROW(solution.generateCommWaitCall(problem, commWaitInputs(4, flag)),
+                 std::runtime_error);
+    auto badWorld = fusedProblem(3072, 512, 3072, 9, 2304);
+    EXPECT_THROW(solution.generateCommWaitCall(badWorld, commWaitInputs(0, flag)),
+                 std::runtime_error);
+    EXPECT_THROW(solution.generateCommWaitCall(problem, commWaitInputs(0, nullptr)),
+                 std::runtime_error);
+
+    setCommWaitSolution(solution, FusedA2A::GemmA2A, 192);
+    EXPECT_THROW(solution.generateCommWaitCall(problem, commWaitInputs(0, flag)),
+                 std::runtime_error);
 }

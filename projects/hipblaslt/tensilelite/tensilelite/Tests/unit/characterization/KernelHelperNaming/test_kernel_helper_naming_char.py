@@ -10,9 +10,12 @@ activation-function / reduction / beta-only), driven over a real solution +
 flag-toggled variants. The ``init*`` object-construction functions build
 ``KernelWriter*`` instances (out-of-scope codegen) — see target.md (D6)."""
 
+import copy
 import importlib
 
 import pytest
+
+from tensilelite.Common.DataType import DataType
 
 K = importlib.import_module("tensilelite.KernelHelperNaming")
 
@@ -86,3 +89,46 @@ def test_beta_only_kernel_names_gsu(solution, snapshot):
     # GlobalSplitU > 1 -> beta-only kernels emitted (per bias dtype since UseBias).
     solution["GlobalSplitU"] = 2
     assert len(K.betaOnlyKernelNames(solution)) == snapshot
+
+
+def test_comm_wait_kernel_names_gemm_a2a(solution):
+    solution["ProblemType"]["FusedA2A"] = "GemmA2A"
+    assert K.commWaitKernelNames(solution) == ["CommWait_GemmA2A"]
+
+
+@pytest.mark.parametrize("mode", ["Disabled", "A2AGemm"])
+def test_comm_wait_kernel_names_not_gemm_a2a(solution, mode):
+    solution["ProblemType"]["FusedA2A"] = mode
+    assert K.commWaitKernelNames(solution) == []
+
+
+def test_init_comm_wait_kernel_objects(solution):
+    assert K.initCommWaitKernelObjects(solution) == []
+    solution["ProblemType"]["FusedA2A"] = "GemmA2A"
+    objects = K.initCommWaitKernelObjects(solution)
+    assert [o.getKernelName() for o in objects] == K.commWaitKernelNames(solution)
+
+
+def test_init_helper_kernel_objects_registers_comm_wait(solution, cxx_compiler, isa_info_map):
+
+    def names(mode, kind):
+        solution["ProblemType"]["FusedA2A"] = mode
+        return [o.getKernelName() for o in K.initHelperKernelObjects(solution, kind, cxx_compiler, isa_info_map)]
+
+    for kind in (K.KernelHelperEnum.CommWait, K.KernelHelperEnum.All):
+        assert "CommWait_GemmA2A" in names("GemmA2A", kind)
+        assert "CommWait_GemmA2A" not in names("Disabled", kind)
+    assert "CommWait_GemmA2A" not in names("GemmA2A", K.KernelHelperEnum.BetaOnly)
+
+
+def test_comm_wait_deduplicated_across_solutions(solution, cxx_compiler, isa_info_map):
+    first, second = copy.deepcopy(solution), copy.deepcopy(solution)
+    first["ProblemType"]["FusedA2A"] = second["ProblemType"]["FusedA2A"] = "GemmA2A"
+    second["ProblemType"]["DataType"] = DataType("b")
+    objects = [
+        o
+        for s in (first, second)
+        for o in K.initHelperKernelObjects(s, K.KernelHelperEnum.CommWait, cxx_compiler, isa_info_map)
+    ]
+    assert len(objects) == 2
+    assert len(dict.fromkeys(objects)) == 1

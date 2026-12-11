@@ -6,6 +6,7 @@
 #include <utility>
 
 #include <Tensile/ContractionSolution.hpp>
+#include <Tensile/FusedA2AKernArg.hpp>
 #include <Tensile/hip/HipHardware.hpp>
 #include <gtest/gtest.h>
 
@@ -54,6 +55,27 @@ TEST(HelperKernelInvocation, BuildersMarkTheirKernelsAsHelpers)
     };
     for(auto const& [name, kernel] : kernels)
         EXPECT_TRUE(kernel.isHelperKernel) << name;
+}
+
+TEST(HelperKernelInvocation, CommWaitIsAHelperLaunchedAsOneWorkGroup)
+{
+    ContractionSolution solution;
+    solution.problemType.fusedA2A  = FusedA2A::GemmA2A;
+    solution.sizeMapping.macroTile = TensileLite::dim3(256, 128, 1);
+    auto problem                   = helperProblem();
+    problem.setFusedA2A(FusedA2A::GemmA2A);
+    problem.setWorld(2);
+    problem.setFusedA2AExtent(256);
+    ContractionInputs inputs;
+    inputs.fusedA2APeers[0][FUSED_A2A_SLOT_FLAG_PTR] = reinterpret_cast<void*>(0x1000);
+
+    auto kernel = solution.generateCommWaitCall(problem, inputs);
+    EXPECT_TRUE(kernel.isHelperKernel);
+    EXPECT_EQ(kernel.kernelName, FUSED_A2A_COMM_WAIT_KERNEL);
+    EXPECT_EQ(kernel.workGroupSize, TensileLite::dim3(FUSED_A2A_MAX_RANKS, 1, 1));
+    EXPECT_EQ(kernel.numWorkGroups, TensileLite::dim3(1, 1, 1));
+    EXPECT_EQ(kernel.numWorkItems, TensileLite::dim3(FUSED_A2A_MAX_RANKS, 1, 1));
+    EXPECT_EQ(kernel.clusterDim, TensileLite::dim3(1, 1, 1));
 }
 
 // The grouped output conversion for user arguments launches in one dimension.

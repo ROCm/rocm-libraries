@@ -1521,6 +1521,9 @@ namespace TensileLite
                                                   bool           isKernelLoaded,
                                                   EventRecording recording)
         {
+            if(kernels.empty())
+                return hipSuccess;
+
             auto first = kernels.begin();
             auto last  = kernels.end() - 1;
 

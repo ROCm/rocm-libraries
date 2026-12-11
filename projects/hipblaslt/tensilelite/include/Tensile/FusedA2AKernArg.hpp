@@ -52,6 +52,21 @@ namespace TensileLite
 
     constexpr size_t FUSED_A2A_TAIL_COPY_BYTES = 65536;
 
+    constexpr const char* FUSED_A2A_COMM_WAIT_KERNEL  = "CommWait_GemmA2A";
+    constexpr uint32_t    FUSED_A2A_COMM_WAIT_THREADS = FUSED_A2A_MAX_RANKS;
+
+    // Number of output tiles along the fused extent, as the kernel computes it.
+    inline uint32_t fusedA2AAmTiles(uint32_t am, uint32_t mt0)
+    {
+        if(mt0 == 0 || (mt0 & (mt0 - 1)) != 0)
+            throw std::runtime_error("[fused-a2a] MT0 " + std::to_string(mt0)
+                                     + " is not a power of two");
+        uint32_t shift = 0;
+        while((mt0 >> shift) != 1)
+            shift++;
+        return am >> shift;
+    }
+
     // One group per peer: flag base, buffer base, then the queue pointers.
     // Order is the contract with SdmaRingEmitter.py FUSED_A2A_PEER_FIELDS.
     enum FusedA2APeerSlot : size_t

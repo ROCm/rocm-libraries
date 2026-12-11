@@ -1756,3 +1756,27 @@ TEST(SolutionQueries, UniformSummationOrderSelectionTally)
     EXPECT_EQ(report, "CustomKernel:2,CompiledInStaggerU:1");
     uniformSummationOrderSelectionTallyReset();
 }
+
+TEST(HelperKernelCalls, GemmA2ASolveReturnsOneKernelAlsoWithoutColumns)
+{
+    Buffers buf;
+    for(size_t n : {64u, 0u})
+    {
+        SCOPED_TRACE(n);
+        auto problem = makeProblem(256, n, 128, 1, DT::BFloat16);
+        problem.setFusedA2A(FusedA2A::GemmA2A);
+        problem.setWorld(2);
+        problem.setFusedA2AExtent(256);
+        auto inputs = buf.inputs();
+        for(size_t j = 0; j < FUSED_A2A_MAX_RANKS; j++)
+            inputs.fusedA2APeers[j][FUSED_A2A_SLOT_FLAG_PTR] = buf.peer.data();
+
+        ContractionSolution s;
+        configure(s, problem, 1, 0, 128);
+        s.problemType.fusedA2A = FusedA2A::GemmA2A;
+        auto calls             = s.solve(problem, inputs, gpu());
+        ASSERT_EQ(calls.size(), 1u);
+        EXPECT_FALSE(calls[0].isHelperKernel);
+        EXPECT_EQ(calls[0].numWorkGroups.x * calls[0].numWorkGroups.y, n == 0 ? 0u : 2u * 1u);
+    }
+}

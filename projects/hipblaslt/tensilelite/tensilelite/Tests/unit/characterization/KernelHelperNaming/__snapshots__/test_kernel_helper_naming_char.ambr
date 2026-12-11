@@ -23,6 +23,7 @@
     'ActivationFunction': 3,
     'All': 5,
     'BetaOnly': 0,
+    'CommWait': 6,
     'Conversion': 1,
     'Reduction': 4,
   })
@@ -48,6 +49,10 @@
     tuple(
       0,
       'betaOnlyKernelNames',
+    ),
+    tuple(
+      6,
+      'commWaitKernelNames',
     ),
   ])
 # ---

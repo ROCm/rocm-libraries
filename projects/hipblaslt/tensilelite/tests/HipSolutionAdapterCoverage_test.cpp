@@ -719,6 +719,17 @@ TEST_F(SolutionAdapterFakeModuleTest, SkipLaunchKnobReturnsWithoutLookingUpTheKe
     ::testing::internal::GetCapturedStdout();
 }
 
+TEST_F(SolutionAdapterFakeModuleTest, EmptyBatchLaunchesNothing)
+{
+    SolutionAdapter adapter(api());
+    std::vector<KernelInvocation> none;
+    EXPECT_EQ(adapter.launchKernels(none), hipSuccess);
+    EXPECT_EQ(adapter.launchKernels(
+                  none, nullptr, nullptr, nullptr, false, EventRecording::BestEffort),
+              hipSuccess);
+    EXPECT_EQ(state.loads, 0u);
+}
+
 TEST_F(SolutionAdapterFakeModuleTest, EarlyReturnsAndArgumentChecks)
 {
     SolutionAdapter adapter(api());

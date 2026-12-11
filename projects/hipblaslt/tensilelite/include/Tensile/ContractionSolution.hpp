@@ -1025,6 +1025,9 @@ namespace TensileLite
         KernelInvocation generateReductionCall(Problem const&           problem,
                                                ContractionInputs const& inputs) const;
 
+        KernelInvocation generateCommWaitCall(Problem const&           problem,
+                                              ContractionInputs const& inputs) const;
+
         std::string outputReductionKernelName(Problem const&           problem,
                                               ContractionInputs const& inputs,
                                               size_t                   mt0,
