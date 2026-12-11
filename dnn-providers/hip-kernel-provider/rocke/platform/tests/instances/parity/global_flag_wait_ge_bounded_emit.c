@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 /* Native C counterpart of global_flag_wait_ge_bounded_emit.py (config table
  * must match). */
+#include "parity_stdio.h"
 #include "rocke/ir.h"
 #include "rocke/ir_serialize.h"
 #include "rocke/lower_llvm.h"
@@ -45,6 +46,7 @@ static void build_flag_wait(rocke_ir_builder_t* b, const flag_case_t* c)
 
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     if(argc < 2)
     {
         fprintf(stderr, "usage: %s <config_index 0..%d> [ll|ir|verify]\n", argv[0], NUM_CASES - 1);
