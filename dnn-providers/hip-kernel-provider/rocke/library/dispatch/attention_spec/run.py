@@ -781,7 +781,7 @@ def _run_fwd(
         candidate=result.candidate.name,
         algorithm=result.candidate.algorithm,
         path=path,
-        kernels=(_kernel_name(result.request, result.spec, path),),
+        kernels=(_kernel_name(result, path),),
         tuning_id=getattr(result.spec, "tuning_id", None) or None,
         us=us,
         samples_us=samples,
