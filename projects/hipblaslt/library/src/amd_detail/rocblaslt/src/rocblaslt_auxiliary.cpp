@@ -674,6 +674,28 @@ namespace
         std::unordered_map<TensileLite::ProblemOverride, std::shared_ptr<ReplayCandidates>> m_byKey;
     };
 
+    // Probe the same solution in FP32 without changing the saved XF32 problem.
+    bool supports_xf32_fallback(rocblaslt_handle                   handle,
+                                const RocblasltContractionProblem& problem,
+                                const std::shared_ptr<void>&       gemmData,
+                                rocblaslt_matmul_algo*             algo,
+                                size_t*                            workspaceSizeInBytes)
+    {
+        if(problem.compute_type != rocblaslt_compute_f32_fast_xf32)
+            return false;
+
+        RocblasltContractionProblem fallback = problem;
+        fallback.compute_type                = rocblaslt_compute_f32;
+        size_t required                      = 0;
+        if(isSolutionSupportedNoMutation(handle, fallback, gemmData, algo, &required)
+               != rocblaslt_status_success
+           || required > algo->max_workspace_bytes)
+            return false;
+
+        *workspaceSizeInBytes = required;
+        return true;
+    }
+
     /** Whether an index supports this call within the workspace, filling *algo to launch it. */
     bool index_supports_call(rocblaslt_handle                   handle,
                              int                                index,
@@ -693,21 +715,7 @@ namespace
            && required <= max_workspace_bytes)
             return true;
 
-        // The heuristic replay's XF32 fallback, as a pure probe: the call may
-        // go on to launch some other algorithm, which must not find gemmData
-        // left in FP32 mode.
-        if(problem.compute_type == rocblaslt_compute_f32_fast_xf32)
-        {
-            RocblasltContractionProblem supportProblem = problem;
-            supportProblem.compute_type                = rocblaslt_compute_f32;
-            required                                   = 0;
-            if(rocblaslt_status_success
-                   == isSolutionSupportedNoMutation(
-                       handle, supportProblem, gemmData, algo, &required)
-               && required <= max_workspace_bytes)
-                return true;
-        }
-        return false;
+        return supports_xf32_fallback(handle, problem, gemmData, algo, &required);
     }
 
     /** The first candidate that supports this call, with the algo to launch it, or -1. */
@@ -3464,6 +3472,9 @@ rocblaslt_status rocblaslt_matmul_is_algo_supported(rocblaslt_handle        hand
         if(fused_a2a_lacks_sdma_queues(prob))
             return rocblaslt_status_invalid_value;
         status = isSolutionSupported(handle, prob, gemmData, algo, workspaceSizeInBytes);
+        if(status == rocblaslt_status_invalid_value
+           && supports_xf32_fallback(handle, prob, gemmData, algo, workspaceSizeInBytes))
+            return rocblaslt_status_success;
 
         if(status != rocblaslt_status_success)
         {
