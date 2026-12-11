@@ -513,11 +513,28 @@ bool allowsTtmp(const HwInstDesc& desc, bool isDest, size_t operandIndex,
            mnemonic == "s_mov_b32";
 }
 
-bool allowsM0(const HwInstDesc& desc, bool isDest, size_t operandIndex,
-              FieldType fieldType) {
+// A source field that encodes any scalar source code: the SALU ssrc and the VALU src. M0 and null
+// are source codes there (CDNA5 ISA tables 27 and 33).
+bool isScalarSourceField(const HwInstDesc& desc, const HwInstDesc::OperandFieldDesc& field,
+                         bool isDest, size_t operandIndex) {
+    if (isDest || (field.fieldType != FieldType::ssrc && field.fieldType != FieldType::src))
+        return false;
+    // The first source of these forms is a VGPR although the field is typed src (llvm-mc rejects
+    // m0 and null there).
     const std::string_view mnemonic(desc.mnemonic);
-    if (mnemonic == "s_mov_b32")
-        return isDest && operandIndex == 0 && fieldType == FieldType::sdst;
+    return operandIndex != 0 ||
+           (mnemonic != "v_permlanex16_b32" && mnemonic != "v_permlane16_swap_b32");
+}
+
+bool allowsM0(const HwInstDesc& desc, bool isDest, size_t operandIndex,
+              const HwInstDesc::OperandFieldDesc& field) {
+    const FieldType fieldType = field.fieldType;
+    // llvm-mc rejects m0 in every 64-bit source of the allowlisted instructions.
+    if (isScalarSourceField(desc, field, isDest, operandIndex) && field.fieldSizeBits != 64)
+        return true;
+    // M0 is also a scalar destination code, except for a 64-bit destination.
+    if (isDest && fieldType == FieldType::sdst && field.fieldSizeBits != 64) return true;
+    const std::string_view mnemonic(desc.mnemonic);
     if (mnemonic == "s_prefetch_inst")
         return !isDest && operandIndex == 2 && fieldType == FieldType::smem_offset_nok;
     return fieldType == FieldType::sreg_m0;
@@ -582,6 +599,9 @@ void validateOperand(const StinkyRegister& operand, const HwInstDesc& desc,
         if (operand.literalValue == "off" && field.encodeField == EncodeField::saddr &&
             (mnemonic == "flat_load_b32" || mnemonic == "flat_store_b32"))
             return;
+        if (operand.literalValue == "null" &&
+            isScalarSourceField(desc, field, isDest, operandIndex))
+            return;
         if (!isNamedScalarSpecial(operand.literalValue) ||
             !allowsTtmp(desc, isDest, operandIndex, field.fieldType))
             fail(itemIndex, location +
@@ -613,7 +633,9 @@ void validateOperand(const StinkyRegister& operand, const HwInstDesc& desc,
     }
 
     if (isM0(operand)) {
-        if (!allowsM0(desc, isDest, operandIndex, field.fieldType))
+        if (operand.reg.isMinus || operand.reg.isAbs)
+            fail(itemIndex, location + " m0 does not take a negate or absolute flag");
+        if (!allowsM0(desc, isDest, operandIndex, field))
             fail(itemIndex, location + " m0 is not valid for this operand field");
         return;
     }

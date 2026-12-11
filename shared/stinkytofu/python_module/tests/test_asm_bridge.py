@@ -580,6 +580,192 @@ def test_emit_asm_supports_wide_scalar_arithmetic_and_float_multiply(target):
 
 
 @pytest.mark.parametrize("target", ["gfx1250", "gfx1250v0", "gfx1250-strict"])
+def test_emit_asm_takes_m0_and_null_as_scalar_and_vector_sources(target):
+    # The expected lines were checked against llvm-mc -mcpu=gfx1250.
+    _skip_unbuilt(target)
+    m0, null = Register("m", 0, 1), Register("null")
+    items = [
+        ("s_and_b32", None, sgpr(0), [sgpr(1), m0]),
+        ("s_and_b32", None, sgpr(0), [m0, Register(1)]),
+        ("s_and_b32", None, sgpr(0), [null, sgpr(2)]),
+        ("s_mov_b32", None, sgpr(0), [m0]),
+        ("s_cmp_lt_i32", None, None, [m0, sgpr(2)]),
+        ("v_add_nc_u32", None, vgpr(0), [m0, vgpr(2)]),
+        ("v_add_nc_u32", "gfx1250::v_add_nc_u32::vop3", vgpr(0), [vgpr(2), null]),
+        ("v_fma_f32", None, vgpr(0), [null, vgpr(2), m0]),
+    ]
+    records = []
+    for mnemonic, form, destination, sources in items:
+        record = {"kind": "instruction", "mnemonic": mnemonic, "src": sources}
+        if destination is not None:
+            record["dst"] = [destination]
+        if form is not None:
+            record["form"] = form
+        records.append(record)
+    assembly = emit_asm(target, 32, records)
+    lines = [line.strip() for line in assembly.splitlines() if line.strip()]
+    assert lines == [
+        "s_and_b32 s0, s1, m0",
+        "s_and_b32 s0, m0, 1",
+        "s_and_b32 s0, null, s2",
+        "s_mov_b32 s0, m0",
+        "s_cmp_lt_i32 m0, s2",
+        "v_add_nc_u32 v0, m0, v2",
+        "v_add_nc_u32_e64 v0, v2, null",
+        "v_fma_f32 v0, null, v2, m0",
+    ]
+
+
+def test_emit_asm_rejects_m0_as_a_64_bit_source():
+    _skip_unbuilt("gfx1250")
+    with pytest.raises(Exception, match="m0 is not valid for this operand field"):
+        _emit(
+            [
+                {
+                    "kind": "instruction",
+                    "mnemonic": "s_add_nc_u64",
+                    "dst": [sgpr(0, 2)],
+                    "src": [sgpr(2, 2), Register("m", 0, 1)],
+                }
+            ]
+        )
+
+
+@pytest.mark.parametrize("target", ["gfx1250", "gfx1250v0", "gfx1250-strict"])
+def test_emit_asm_takes_m0_as_a_scalar_destination(target):
+    # The expected lines were checked against llvm-mc -mcpu=gfx1250.
+    _skip_unbuilt(target)
+    m0 = Register("m", 0, 1)
+    two_sources = (
+        "s_mul_i32",
+        "s_and_b32",
+        "s_or_b32",
+        "s_lshl_b32",
+        "s_lshr_b32",
+        "s_ashr_i32",
+        "s_min_i32",
+        "s_max_i32",
+        "s_mul_f32",
+    )
+    if target == "gfx1250":
+        # s_add_co_i32 and s_sub_co_i32 are defined for gfx1250 only.
+        two_sources = ("s_add_co_i32", "s_sub_co_i32") + two_sources
+    records = [
+        {
+            "kind": "instruction",
+            "mnemonic": mnemonic,
+            "dst": [m0],
+            "src": [sgpr(1), sgpr(2)],
+        }
+        for mnemonic in two_sources
+    ]
+    records.append(
+        {"kind": "instruction", "mnemonic": "s_mov_b32", "dst": [m0], "src": [sgpr(1)]}
+    )
+    assembly = emit_asm(target, 32, records)
+    lines = [line.strip() for line in assembly.splitlines() if line.strip()]
+    assert lines == [f"{mnemonic} m0, s1, s2" for mnemonic in two_sources] + [
+        "s_mov_b32 m0, s1"
+    ]
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        {"mnemonic": "s_and_b64", "dst": [None], "src": [sgpr(2, 2), sgpr(4, 2)]},
+        {"mnemonic": "s_load_b32", "dst": [None], "src": [sgpr(2, 2), Register(0)]},
+    ],
+    ids=["64_bit_destination", "load_destination"],
+)
+def test_emit_asm_rejects_m0_as_a_destination_llvm_mc_refuses(item):
+    _skip_unbuilt("gfx1250")
+    record = {"kind": "instruction", **item, "dst": [Register("m", 0, 1)]}
+    with pytest.raises(
+        Exception, match=r"dst\[0\] m0 is not valid for this operand field"
+    ):
+        _emit([record])
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        {"mnemonic": "s_and_b32", "dst": [sgpr(0)], "src": [sgpr(1), None]},
+        {"mnemonic": "v_add_nc_u32", "dst": [vgpr(0)], "src": [None, vgpr(2)]},
+    ],
+    ids=["scalar_source", "vector_source"],
+)
+def test_emit_asm_rejects_a_negated_m0_source(item):
+    # The bridge refuses a negated m0 source; llvm-mc rejects it in scalar and integer sources.
+    _skip_unbuilt("gfx1250")
+    m0 = Register("m", 0, 1)
+    m0.set_minus(True)
+    record = {
+        "kind": "instruction",
+        **item,
+        "src": [m0 if x is None else x for x in item["src"]],
+    }
+    with pytest.raises(
+        Exception, match=r"src\[\d\] m0 does not take a negate or absolute flag"
+    ):
+        _emit([record])
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        {"mnemonic": "s_and_b32", "dst": [sgpr(0)], "src": [sgpr(1), None]},
+        {"mnemonic": "v_add_nc_u32", "dst": [vgpr(0)], "src": [None, vgpr(2)]},
+    ],
+    ids=["scalar_source", "vector_source"],
+)
+def test_emit_asm_rejects_an_absolute_m0_source(item):
+    # llvm-mc rejects an absolute m0 source in scalar and integer sources.
+    _skip_unbuilt("gfx1250")
+    m0 = Register("m", 0, 1)
+    m0.set_abs(True)
+    record = {
+        "kind": "instruction",
+        **item,
+        "src": [m0 if x is None else x for x in item["src"]],
+    }
+    with pytest.raises(
+        Exception, match=r"src\[\d\] m0 does not take a negate or absolute flag"
+    ):
+        _emit([record])
+
+
+@pytest.mark.parametrize(
+    "special", [Register("m", 0, 1), Register("null")], ids=["m0", "null"]
+)
+@pytest.mark.parametrize(
+    "item",
+    [
+        {
+            "mnemonic": "v_permlanex16_b32",
+            "dst": [vgpr(0)],
+            "src": [None, sgpr(2), sgpr(3)],
+        },
+        {
+            "mnemonic": "v_permlane16_swap_b32",
+            "form": "gfx1250::v_permlane16_swap_b32::vop3",
+            "dst": [vgpr(0)],
+            "src": [None],
+        },
+    ],
+    ids=["v_permlanex16_b32", "v_permlane16_swap_b32"],
+)
+def test_emit_asm_rejects_m0_and_null_as_the_vgpr_only_first_source(item, special):
+    # llvm-mc rejects m0 and null as the first source of these forms.
+    _skip_unbuilt("gfx1250")
+    record = {"kind": "instruction", **item, "src": [special, *item["src"][1:]]}
+    with pytest.raises(
+        Exception,
+        match=r"src\[0\] (m0 is not valid for this operand field|string literals are only allowed)",
+    ):
+        _emit([record])
+
+
+@pytest.mark.parametrize("target", ["gfx1250", "gfx1250v0", "gfx1250-strict"])
 def test_emit_asm_supports_integer_or_arithmetic_shift_and_signed_min(target):
     _skip_unbuilt(target)
     assembly = emit_asm(
@@ -1454,8 +1640,6 @@ def test_emit_asm_supports_two_source_tensor_shapes():
            "src": [Register("ttmp16"), Register(1)]}], "audited TTMP"),
         ([{"kind": "instruction", "mnemonic": "v_add_f32", "dst": [vgpr(0)],
            "src": [Register("ttmp3"), vgpr(1)]}], "audited TTMP"),
-        ([{"kind": "instruction", "mnemonic": "s_and_b32", "dst": [sgpr(0)],
-           "src": [Register("m", 0, 1), Register(1)]}], "m0 is not valid"),
         ([{"kind": "instruction", "mnemonic": "s_wait_alu", "src": [Register(0)],
            "modifiers": {"waitalu": {"hold_cnt": 2}}}], "hardware range"),
     ],
