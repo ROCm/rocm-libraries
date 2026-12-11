@@ -410,6 +410,8 @@ globalParameters["IcacheRotateSize"] = 64
 
 # Fused GEMM+A2A: benchmark only the problems whose world is listed; [] runs all.
 globalParameters["WorldFilter"] = []
+# A2AGemm: every problem keeps the whole gathered B in its staging buffer, which is validated.
+globalParameters["A2AStagingKeep"] = False
 
 globalParameters["BuildIdKind"] = "sha1"
 globalParameters["AsmDebug"] = (

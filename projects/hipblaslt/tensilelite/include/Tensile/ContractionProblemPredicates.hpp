@@ -3600,8 +3600,7 @@ namespace TensileLite
                     auto const&   b        = problem.b();
                     const int64_t rowBytes = (k / world) * (int64_t)b.elementBytes();
                     return problem.fusedA2AExtent() == k && k % (world * value) == 0
-                           && rowBytes / 16 <= (1 << 14)
-                           && ((int64_t)problem.freeSizeB(0) * rowBytes) % 128 == 0
+                           && rowBytes / 16 <= (1 << 14) && rowBytes % 128 == 0
                            && b.strides()[problem.boundIndices()[0].b] == 1
                            && (int64_t)b.strides()[problem.freeIndicesB()[0].i] == k;
                 }
@@ -3626,7 +3625,7 @@ namespace TensileLite
                             << " gsuc=" << problem.getParams().gsuc()
                             << " batchMode=" << problem.batchMode()
                             << " (need world >= 1, extent == K, K % (world*DU*S) == 0,"
-                               " (K/world)*bpeB/16 <= 2^14, N*(K/world)*bpeB % 128 == 0,"
+                               " (K/world)*bpeB/16 <= 2^14, (K/world)*bpeB % 128 == 0,"
                                " strideBK == 1, strideBN == K, batch == 1, gsuc == 0,"
                                " batchMode == 0 (strided))";
                     PredicateDebugger::printRow(stream, rv, this->type(), details.str());
