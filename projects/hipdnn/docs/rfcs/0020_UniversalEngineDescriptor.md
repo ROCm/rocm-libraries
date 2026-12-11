@@ -2,7 +2,7 @@
 
 - Contributors: TBD
 - **Status**: In progress
-- **Status notes**: The UED loads and registers a generic engine, with only the `native` arm of `graph_match` (`plugin_sdk/include/hipdnn_plugin_sdk/ingestor/DescriptorLoader.hpp`; #10606, #10679, #10850, #11033). The loader reads the three role-scoped heuristic maps and the runtime resolves them by arch (#13028). The `nodes` pattern, the op-schema registry, the root-opcode index, and the JSON Schema file are not built.
+- **Status notes**: The UED loads and registers a generic engine, with only the `native` arm of `graph_match` (`plugin_sdk/include/hipdnn_plugin_sdk/ingestor/DescriptorLoader.hpp`; #10606, #10679, #10850, #11033). The loader reads the three role-scoped heuristic maps and the runtime resolves them by arch (#13028). The `nodes` pattern, the op-schema registry, the root-opcode index, and the JSON Schema file are not built. [RFC 0028](0028_LazyEngineLoading.md) amends § 4.2 and § 11 to § 15 (the `operations` and `operations_match` keys and advertise-then-complete engine loading); those amendments are not yet built.
 - **Last verified**: 2026-11-10 against `develop` (1c63e26254a)
 - **Follows**: [RFC 0017](0017_UniversalKernelDescriptor.md) (Universal Kernel Descriptors). This is the "UED + graph matching" follow-up named in RFC 0017 § 14.2: the engine format together with the graph-matching specification: the `nodes` structural pattern, the symbols matching publishes, and the op-schema registry behind them.
 
@@ -219,6 +219,8 @@ structure, and it holds whichever of the two arms (§ 4.3, § 4.5) this engine m
 
 **Field specification (normative).**
 
+Not yet built: a check in this table that resolves another descriptor (the UHD ids of `sort_kernel_catalog`, `predict_engine` and `predict_applicable_kernels`, the KMD of `metadata`, the `knobs` subset against the KMD) runs at the engine's completion; "at load" in those rows reads as "at completion". The two kinds of failure have different outcomes ([RFC 0028 § 4.2](0028_LazyEngineLoading.md#42-advertise-then-complete-and-decline-semantics)). A `metadata` KMD that does not resolve, or a `knobs` element that names no KMD field, declines the engine. A UHD reference failure in `sort_kernel_catalog`, `predict_engine` or `predict_applicable_kernels` (a missing or invalid UHD, a missing `score.metric` where one is required, a provenance mismatch, two UHDs for one metric) disables only the affected `(metric, arch)` pairs or, for `predict_applicable_kernels`, that entry; the engine stays available with the declared-order fallback, as the eager loader leaves it, except that a slot ranker in `sort_kernel_catalog` that declares `score.metric` declines the engine (RFC 0021 § 7).
+
 | Field | Req. | JSON type | Value constraints |
 |---|---|---|---|
 | `version` | yes | string | `<major>.<minor>`, both numeric, and one of the values the schema enumerates (§ 14.3), e.g. `1.0`. The compatibility field the accept rule gates on (§ 14). |
@@ -228,11 +230,13 @@ structure, and it holds whichever of the two arms (§ 4.3, § 4.5) this engine m
 | `sort_kernel_catalog` | no | object (arch → UUID or [UUID]) | The **kernel-selection heuristic** map (§ 4.6): each key a plausible gfx arch base id or the literal `default`, each value a UHD UUID, or a non-empty list of them with no duplicates — at most one per ranking metric (RFC 0019 § 3.1, § 4.4). Each id must resolve at load (§ 13.2). Absent => the engine ships no kernel-selection heuristic and its catalog is ordered by the declared fallback, `priority` then descriptor `id` (§ 8, RFC 0017 § 5). An empty map or an empty list is a load error. |
 | `predict_engine` | no | object (arch → UUID or [UUID]) | Optional **engine-estimate** map (§ 4.6): cheap `f(graph) → expected metric value` UHDs, one per ranking metric, consulted at engine selection, before any catalog is ranked. Same arch-key form and resolution. Each UHD must declare a `score.metric`. |
 | `predict_applicable_kernels` | no | object (arch → UUID) | Optional **candidate-generator** map (§ 4.6): a UHD producing the applicable candidate set for a combinatorial/JIT space, which `sort_kernel_catalog` then ranks. Same arch-key form; one UUID per key. The loader validates it. No runtime component consumes it. |
-| `metadata` | yes | string | UUID of this engine's one KMD. Must resolve to a loadable KMD at load (§ 13.2). |
+| `metadata` | yes | string | UUID of this engine's one KMD. Must resolve to a loadable KMD at load (§ 13.2). Not yet built: the resolution runs at the engine's completion, and a failure declines the engine ([RFC 0028 § 4.2](0028_LazyEngineLoading.md#42-advertise-then-complete-and-decline-semantics)). |
 | `graph_match` | no | object | Stage one: how this engine decides a graph and binds the tokens every later stage reads (§ 6, § 7). Exactly one arm, and they are mutually exclusive: **`nodes`**, the declarative pattern of **§ 4.3** (not yet built; the loader rejects it as an unknown key), or **`native`**, the escape-hatch symbol of **§ 4.5**. Absent => the engine binds nothing, publishes an empty symbol table, and is admitted or declined by its packs' UMDs alone. |
 | `knobs` | no | array of string | Each element is a field name declared in the referenced KMD (§ 8). No duplicates. Absent or `[]` => engine exposes no descriptor knobs. Every element must match a KMD field or it is a load error (§ 13.2). |
 | `behavior_notes` | no | array of string | hipDNN behavior-note tags ([RFC 0010](0010_BehaviorNotes.md)), each mapped to a `hipdnnBackendBehaviorNote_t` value. The loader accepts `runtime_compilation` and `supports_graph_capture` and rejects any other tag. No duplicates. Absent => none. |
 | `numerical_notes` | no | array of string | hipDNN numerical-note tags ([RFC 0025](0025_NumericalNotes.md), § 9). Any of the ten cuDNN note names, lowercase: `tensor_core`, `down_convert_inputs`, `reduced_precision_reduction`, `fft`, `nondeterministic`, `winograd`, `winograd_tile_4x4`, `winograd_tile_6x6`, `winograd_tile_13x13`, `strict_nan_prop`. The loader rejects an unknown name and a duplicate. Absent => `NONDETERMINISTIC`: results are not guaranteed bitwise reproducible. `[]` => the engine claims determinism, which a provider does only when a test proves bitwise-reproducible results. |
+| `operations` | no | array of string | Not yet built. The operation families the engine can serve, each an opcode of [RFC 0028 § 2.3](0028_LazyEngineLoading.md#23-opcode-vocabulary): by default the engine is considered for a graph only if the graph holds a node of at least one listed family (`operations_match`). A non-empty list with no duplicate and no unknown opcode; the loader drops an engine that violates this with an error ([RFC 0028 § 2.2](0028_LazyEngineLoading.md#22-validation-and-versioning)). Absent => the engine is considered for every graph; absence is the only wildcard. Introduced in UED 1.2 ([RFC 0028 § 2.2](0028_LazyEngineLoading.md#22-validation-and-versioning)). Adding an opcode is not a version event ([RFC 0028 § 2.3](0028_LazyEngineLoading.md#23-opcode-vocabulary)). |
+| `operations_match` | no | string | Not yet built. `"any"` or `"only"`: `"any"` considers the engine for a graph that holds a node of at least one family in `operations`; `"only"` considers it only for a graph that holds at least one node and whose every node is in a family in `operations`. A graph holding a node of an unknown arm is considered by both. Absent => `"any"`. Requires `operations`; the loader drops an engine that violates this, or that carries another value, with an error ([RFC 0028 § 2.2](0028_LazyEngineLoading.md#22-validation-and-versioning)). Introduced in UED 1.2 ([RFC 0028 § 2.2](0028_LazyEngineLoading.md#22-validation-and-versioning)). |
 
 Every field but `version`, `id`, `name`, and `metadata` may be omitted; a valid engine can expose
 no knobs, carry no notes, default its graph-schema floor, and ship no heuristic. `graph_match` is
@@ -252,7 +256,9 @@ major. Every field is present, with fields introduced after the earliest version
 structurally but does not, on its own, enforce which fields are required or forbidden at a specific
 version. Confirming whether a given field is permitted or required at the UED's declared version is
 possible from the `addedInVersion` data but is not part of this schema's own validation (§ 13.1,
-§ 14).
+§ 14). The inline copy enumerates only `1.0` and does not yet carry the fields of later minor
+versions, such as `operations` (UED 1.2, [RFC 0028 § 2.2](0028_LazyEngineLoading.md#22-validation-and-versioning)); those fields
+and versions are added when the schema file is built.
 
 The schema is also the limit of what a structural check can do for `graph_match`: it fixes the
 arms' *shape* — that exactly one is present, the node members, the binding-form spelling, the
@@ -1019,10 +1025,14 @@ A UED may reach the provider by either RFC 0017 ingestion path, build-time (AOT)
 drop-in (§ 15), and both converge on the same UED schema, validation (§ 13), and registration
 (§ 12) defined here. A load always builds the **complete** descriptor set from scratch rather than
 merging into an in-memory set, so every UED is validated against every other on each load
-(§ 13.2.1); a drop-in descriptor is picked up by the next such load. What triggers a load, where
-descriptors live, how they are discovered, and how a file is recognized as a UED (the descriptor
-kind is tracked externally, not in-band, § 4) are part of the loading mechanism and are out of
-scope for this RFC.
+(§ 13.2.1); a drop-in descriptor is picked up by the next such load. Not yet built: a load validates
+in two stages ([RFC 0028 § 3](0028_LazyEngineLoading.md#3-lazy-loading-architecture)). The UED stage reads every UED when the
+plugin loads and validates each against every other (§ 13.2.1); completion reads and validates an
+engine's other descriptors when the engine is first needed, so a descriptor added after the
+descriptor index is built is picked up by the next load of the plugin library. What triggers a load,
+where descriptors live, how they are discovered, and how a file is recognized as a UED (the
+descriptor kind is tracked externally, not in-band, § 4) are part of the loading mechanism and are
+out of scope for this RFC.
 
 ### 11.2 Registration timing
 
@@ -1031,13 +1041,19 @@ The one timing guarantee this RFC fixes is that every valid UED is registered (n
 select among. Registration of the loaded UED set therefore completes before engine enumeration or
 selection begins. A KDP's `engine` reference correspondingly resolves against an
 already-registered UED; how a provider orders UED and KDP loading to guarantee that is a mechanism
-detail.
+detail. Not yet built: the guarantee is that every valid UED is advertised before any graph is
+served; construction of the engine may be deferred, and an advertised engine whose completion fails
+declines every later request ([RFC 0028 § 4.2](0028_LazyEngineLoading.md#42-advertise-then-complete-and-decline-semantics)). A KDP's `engine`
+reference then resolves against an already-advertised UED at the engine's completion.
 
 ### 11.3 Concurrency
 
 Engine registration occurs on the provider's plugin-load path, which is already serialized, so it
 introduces no new concurrency model and requires no additional locking beyond that existing
-serialization.
+serialization. Not yet built: registration of the UED set is the UED stage on that path
+([RFC 0028 § 3.1](0028_LazyEngineLoading.md#31-tier-0-ued-stage-at-plugin-load)), and an engine's completion runs on query threads
+behind once-latches, one per engine, one per proxy engine and one for the descriptor index
+([RFC 0028 § 4.4](0028_LazyEngineLoading.md#44-proxy-engine-concurrency-and-lifetime)); the shared state it yields is immutable.
 
 ## 12. Engine Registration
 
@@ -1060,6 +1076,10 @@ hand-written engine-registration path. For each UED that passes validation (§ 1
    name the op-schema registry does not declare is a **load error naming the UED and the node**,
    not a first-graph surprise; the compiled form then sits in the descriptor cache that 0017 § 8.1
    reads from. Either way the failure is at registration, before the engine's id is advertised.
+   Not yet built: this step runs in the UED stage, when the UED is read, so the failure still
+   precedes the engine's id being advertised. The matcher, dispatch and score symbols the loader
+   checks with it are checked at the engine's completion
+   ([RFC 0028 § 4.2](0028_LazyEngineLoading.md#42-advertise-then-complete-and-decline-semantics)).
 3. **Instantiates one generic engine** (`GenericEngine.hpp`, built by `makeEngine()` in
    `MakeEngine.hpp`): a single engine implementation that satisfies hipDNN's existing engine
    contract from descriptor data rather than hand-written code, one instance per UED, bound to
@@ -1075,6 +1095,12 @@ hand-written engine-registration path. For each UED that passes validation (§ 1
 
 A UED that fails step 2 registers no engine at all (§ 15): a match that does not resolve cannot
 decline a graph honestly, so the engine is dropped rather than exposed as one that never matches.
+Not yet built: registration is staged ([RFC 0028 § 4.2](0028_LazyEngineLoading.md#42-advertise-then-complete-and-decline-semantics)). Steps 1 and 2
+and the name -> id record of step 5 run when the UED is read, and the proxy engine of
+[RFC 0028 § 4.4](0028_LazyEngineLoading.md#44-proxy-engine-concurrency-and-lifetime) holds the advertised engine's place in the provider's
+engine list; step 3 runs at the engine's first completion. A failure at completion cannot
+un-advertise an engine whose id the host already holds, so the engine declines every later request
+instead of being dropped.
 
 Nothing in the host-facing engine contract changes: a descriptor-backed engine is selected and
 driven exactly as a hand-written one (RFC 0017 § 3, § 8). This RFC specifies registration (how
@@ -1090,6 +1116,11 @@ catches errors before shipping; run-time validation ensures integrity of the loa
 **required** for drop-in UEDs (§ 11), which never pass through the build. The checks divide into
 **structural** (the field contract of § 4.2) and **semantic** (cross-descriptor); the
 implementation may fold them into one pass.
+
+Not yet built: when each check runs is fixed by [RFC 0028 § 4.2](0028_LazyEngineLoading.md#42-advertise-then-complete-and-decline-semantics). A
+check that reads only the UED runs when the UED is read; a check that reads another descriptor runs
+at the engine's first completion, where a failure that would drop the engine declines it instead
+([RFC 0028 § 3.3](0028_LazyEngineLoading.md#33-tier-2-per-engine-completion), [§ 4.2](0028_LazyEngineLoading.md#42-advertise-then-complete-and-decline-semantics)).
 
 ### 13.1 Structural validation
 
@@ -1143,6 +1174,8 @@ performed at build time and run time alike:
   (`sort_kernel_catalog`, `predict_engine`, `predict_applicable_kernels`; § 4.6) must resolve to a
   loaded UHD. A dangling or unusable UHD disables that role for that arch key and metric, and the
   loader logs it. The engine stays available, with the declared fallback order.
+  Not yet built: a dangling `metadata` reference is found at the engine's completion and declines
+  the engine ([RFC 0028 § 4.2](0028_LazyEngineLoading.md#42-advertise-then-complete-and-decline-semantics)).
 - **One model per metric per key.** Within one arch key of `sort_kernel_catalog` or `predict_engine`,
   no two UHDs may declare the same `score.metric`, and at most one `sort_kernel_catalog` UHD may declare
   none (the default ranker); every `predict_engine` UHD must declare one (RFC 0019 § 3.1, § 4.4). This
@@ -1162,6 +1195,9 @@ performed at build time and run time alike:
   half-ships never advertises an engine it cannot serve. The diagnostic names the UED and the
   symbol. The loader checks this together with the match, dispatch, and score symbols, so no
   exception is raised when the match is first attempted.
+  Not yet built: only the `graph_match` symbol is checked when the UED is read; the match,
+  dispatch, and score symbols are checked at the engine's completion
+  ([RFC 0028 § 4.2](0028_LazyEngineLoading.md#42-advertise-then-complete-and-decline-semantics)).
 - **The published symbol set is validated per consumer pair** (declarative arm only). Not yet built. A pattern
   publishes a set (§ 6.1), and every descriptor written against it — a UMD listed by a pack naming
   this engine, that pack's UDD, and the engine's own UHD `features_signature` — is checked against
@@ -1249,6 +1285,10 @@ place the boundary:
 
 This boundary is guidance, not a hard split; a shared loader may fold both into one pass.
 
+Not yet built: the checks of § 13.1-13.2 that read another descriptor run at the engine's
+completion, and only the checks that read the UED alone belong at UED load
+([RFC 0028 § 4.2](0028_LazyEngineLoading.md#42-advertise-then-complete-and-decline-semantics)).
+
 ## 14. Versioning and Compatibility
 
 A UED's compatibility is carried by its `version` field (`major.minor`). Each descriptor file type
@@ -1292,6 +1332,9 @@ a requirement.
 - **Major bump: everything else** (removing, renaming, retyping, making an optional field
   required, or changing a field's meaning/permitted values). These are the changes where an old
   reader would misinterpret a file, which the hard `major ==` break (§ 14.1) prevents.
+- Not yet built: the `operations` vocabulary is an exception. Adding an opcode is not a version
+  event; renaming or removing one is a major-version event
+  ([RFC 0028 § 2.3](0028_LazyEngineLoading.md#23-opcode-vocabulary)).
 
 **`ued/1.0` is this rule applied to this RFC's own change.** Both members this RFC adds are
 **additive and absence-safe**, so the format stays on the `1.0` line and no shipped UED is
@@ -1339,8 +1382,11 @@ any version-accurate check be performed.
   skipped**; the provider does not hard-fail, and the skipped UED registers no engine. This
   matches RFC 0017's "reported in load diagnostics like any other exclusion" and the
   duplicate-key "logged and dropped" pattern.
+  Not yet built: a failure at an engine's completion declines the engine instead of skipping it
+  ([RFC 0028 § 4.2](0028_LazyEngineLoading.md#42-advertise-then-complete-and-decline-semantics)).
 - **Concurrency => the guarded plugin-load path** (§ 11.3), not a per-handle resource manager.
-  Engine registration adds no new concurrency model.
+  Engine registration adds no new concurrency model. Not yet built: completion runs on query
+  threads behind once-latches (§ 11.3; [RFC 0028 § 4.4](0028_LazyEngineLoading.md#44-proxy-engine-concurrency-and-lifetime)).
 - **`HIPDNN_DISABLE_ENGINES` => skip at load.** A disabled engine is skipped before registration:
   it never loads and never claims its name or id. A list entry may be any of three identifiers
   (the UED `name`, its 64-bit hash, or the UED UUID `id`), and the loader checks all three.
