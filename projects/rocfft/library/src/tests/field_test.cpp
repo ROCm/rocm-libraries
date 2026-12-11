@@ -188,43 +188,13 @@ namespace
         padded_real
     };
 
-    // One of two (untyped) bricks splitting a 3D field of lengths {4, 6, 8} (batch 1)
-    // along its outermost length axis, at index `split`
-    rocfft_brick_t split_brick(size_t half, size_t split)
+    rocfft_array_type complex_counterpart(rocfft_array_type type)
     {
-        const size_t lower = half ? split : 0;
-        const size_t upper = half ? 8 : split;
-        return {data_set_t({0, 0, lower, 0}, {4, 6, upper, 1}, {1, 4, 24, 24 * (upper - lower)}),
-                rocfft_location_t(0, static_cast<int>(half))};
-    }
-
-    rocfft_field_t
-        field_3d(rocfft_precision precision, rocfft_array_type array_type, size_t split = 4)
-    {
-        return rocfft_field_t(
-            {split_brick(0, split), split_brick(1, split)}, array_type, precision);
-    }
-
-    // Expects `sub` to be `field.get_field_for_lengths(len_dims)` with bricks of array type
-    // `array_type` (and the original precision and locations)
-    void expect_field_for_lengths(const rocfft_field_t&   field,
-                                  const std::set<size_t>& len_dims,
-                                  rocfft_array_type       array_type)
-    {
-        const auto sub = field.get_field_for_lengths(len_dims);
-        EXPECT_EQ(sub.get_array_type(), array_type);
-        EXPECT_EQ(sub.get_precision(), field.get_precision());
-        EXPECT_EQ(sub.get_global_data_range().get_len_rank(), len_dims.size());
-        ASSERT_EQ(sub.num_bricks(), field.num_bricks());
-        for(size_t b = 0; b < field.num_bricks(); b++)
-        {
-            const auto& brick = field.get_brick(b);
-            EXPECT_EQ(
-                sub.get_brick(b),
-                rocfft_brick_t(
-                    brick.layout.get_data_set_for_len_axes(len_dims).reinterpret_as(array_type),
-                    brick.location));
-        }
+        if(type == rocfft_array_type_hermitian_interleaved)
+            return rocfft_array_type_complex_interleaved;
+        if(type == rocfft_array_type_hermitian_planar)
+            return rocfft_array_type_complex_planar;
+        return type;
     }
 }
 
@@ -353,10 +323,8 @@ TEST_F(field_test, unfinalized_field_rejects_operations)
         EXPECT_THROW(field.get_array_type(), std::logic_error);
         EXPECT_THROW(field.get_precision(), std::logic_error);
         EXPECT_THROW(field.reinterpret_as(rocfft_array_type_complex_interleaved), std::logic_error);
-        EXPECT_THROW(field.get_field_for_lengths({0}), std::logic_error);
+        EXPECT_THROW(field.get_field_for_len_axes({0}), std::logic_error);
         EXPECT_THROW(field.get_embedding_field(), std::logic_error);
-        EXPECT_THROW(field.is_same_up_to_hermitian_relabel(finalized), std::logic_error);
-        EXPECT_THROW(finalized.is_same_up_to_hermitian_relabel(field), std::logic_error);
         EXPECT_THROW(field.get_other_embarrassingly_parallel_io_field(rocfft_placement_inplace),
                      std::logic_error);
         EXPECT_THROW(field.get_other_embarrassingly_parallel_io_field(rocfft_placement_notinplace),
@@ -367,7 +335,6 @@ TEST_F(field_test, unfinalized_field_rejects_operations)
         EXPECT_THROW(field.get_bricks(), std::logic_error);
         EXPECT_THROW(field.get_brick(0), std::logic_error);
         EXPECT_THROW(field.num_bricks(), std::logic_error);
-        EXPECT_THROW(field.empty(), std::logic_error);
         EXPECT_THROW(field.ranks(), std::logic_error);
         EXPECT_THROW(field_test_access::erase_unit_length_axis(field, 0), std::logic_error);
         EXPECT_THROW(field_test_access::reorder_length_axes(field, order), std::logic_error);
@@ -654,72 +621,173 @@ TEST_F(field_test, counterpart_field_types)
     }
 }
 
-TEST_F(field_test, field_for_lengths_passes_array_type_and_precision_through)
+TEST_F(field_test, constructor_rejects_inconsistent_embeddings)
 {
-    for(const auto array_type : {rocfft_array_type_real, rocfft_array_type_complex_interleaved})
+    for(size_t i = 0; i < num_random_cases; i++)
     {
-        const auto field = field_3d(rocfft_precision_double, array_type);
-        for(const auto& len_dims :
-            std::vector<std::set<size_t>>{{0}, {1}, {2}, {0, 1}, {0, 2}, {1, 2}, {0, 1, 2}})
-            expect_field_for_lengths(field, len_dims, array_type);
-        EXPECT_THROW(field.get_field_for_lengths({}), std::invalid_argument);
-        EXPECT_THROW(field.get_field_for_lengths({3}), std::invalid_argument);
+        const auto lengths   = random_lengths(2);
+        auto       bricks    = random_bricks(lengths, 2);
+        const auto precision = random_precision();
+        set_brick_types(bricks, rocfft_array_type_complex_interleaved, precision);
+
+        // Embedded vs non-embedded bricks with identical length and batch ranks
+        auto       mixed_embedded = bricks;
+        const auto emb_batch_rank = mixed_embedded[0].layout.get_full_rank() - 1;
+        mixed_embedded[0].layout  = mixed_embedded[0].layout.get_data_set_for_len_axes({0});
+        for(size_t b = 1; b < mixed_embedded.size(); b++)
+        {
+            const auto& lay          = mixed_embedded[b].layout;
+            mixed_embedded[b].layout = with_type(
+                data_set_t(lay.lower(), lay.upper(), lay.strides_and_distances(), emb_batch_rank),
+                rocfft_array_type_complex_interleaved,
+                precision);
+        }
+        EXPECT_THROW(rocfft_field_t{mixed_embedded}, std::invalid_argument);
+        // Same length rank but different embedded axis subsets
+        auto diff_axes      = bricks;
+        diff_axes[0].layout = diff_axes[0].layout.get_data_set_for_len_axes({0});
+        for(size_t b = 1; b < diff_axes.size(); b++)
+            diff_axes[b].layout = diff_axes[b].layout.get_data_set_for_len_axes({1});
+        EXPECT_THROW(rocfft_field_t{diff_axes}, std::invalid_argument);
     }
 }
 
-TEST_F(field_test, field_for_lengths_relabels_hermitian_for_fewer_axes)
+TEST_F(field_test, field_for_len_axes_and_embedding_round_trip)
 {
-    const auto field = field_3d(rocfft_precision_single, rocfft_array_type_hermitian_interleaved);
-    for(const auto& len_dims : std::vector<std::set<size_t>>{{0}, {1}, {2}, {0, 1}, {0, 2}, {1, 2}})
-        expect_field_for_lengths(field, len_dims, rocfft_array_type_complex_interleaved);
-}
-
-TEST_F(field_test, field_for_all_lengths_keeps_hermitian)
-{
-    const auto field = field_3d(rocfft_precision_single, rocfft_array_type_hermitian_interleaved);
-    EXPECT_EQ(field.get_field_for_lengths({0, 1, 2}), field);
-}
-
-TEST_F(field_test, embedding_field_relabels_hermitian_and_restores_lengths)
-{
-    const auto hermitian = field_3d(rocfft_precision_half, rocfft_array_type_hermitian_interleaved);
-    const auto complex   = field_3d(rocfft_precision_half, rocfft_array_type_complex_interleaved);
-    for(const auto& len_dims : std::vector<std::set<size_t>>{{0}, {0, 1}, {1, 2}, {2}})
+    for(size_t i = 0; i < num_random_cases; i++)
     {
-        EXPECT_EQ(hermitian.get_field_for_lengths(len_dims).get_embedding_field(), complex);
-        EXPECT_EQ(complex.get_field_for_lengths(len_dims).get_embedding_field(), complex);
+        const auto lengths  = random_lengths(i == 0 ? 3 : 1);
+        const auto len_rank = lengths.size();
+        const auto bricks   = random_bricks(lengths);
+
+        std::set<size_t> all_axes;
+        for(size_t d = 0; d < len_rank; d++)
+            all_axes.insert(d);
+
+        std::vector<std::set<size_t>> subsets{all_axes};
+        if(len_rank > 1)
+        {
+            // Include one proper subset containing axis 0 and one excluding axis 0.
+            std::set<size_t> with_axis0{0};
+            std::set<size_t> without_axis0;
+            for(size_t d = 1; d < len_rank; d++)
+            {
+                if(uniform(0, 1))
+                    with_axis0.insert(d);
+                if(uniform(0, 1))
+                    without_axis0.insert(d);
+            }
+            if(with_axis0.size() == len_rank)
+                with_axis0.erase(len_rank - 1);
+            if(without_axis0.empty())
+                without_axis0.insert(uniform(1, len_rank - 1));
+            subsets.push_back(std::move(with_axis0));
+            subsets.push_back(std::move(without_axis0));
+        }
+
+        for(size_t a = 1; a < std::size(all_array_types); a++)
+        {
+            const auto type = all_array_types[a];
+            for(size_t p = 1; p < std::size(all_precisions); p++)
+            {
+                const auto           precision = *all_precisions[p];
+                const rocfft_field_t field(bricks, type, precision);
+                SCOPED_TRACE(testing::Message()
+                             << "case " << i << ", type " << a << ", precision " << p);
+
+                EXPECT_THROW(field.get_field_for_len_axes({}), std::invalid_argument);
+                EXPECT_THROW(field.get_field_for_len_axes({len_rank}), std::invalid_argument);
+
+                // Non-embedded field returns an identical copy (preserving Hermitian types).
+                const auto same_embedding = field.get_embedding_field();
+                EXPECT_EQ(same_embedding, field);
+                expect_types(same_embedding, type, precision);
+
+                for(const auto& len_dims : subsets)
+                {
+                    const bool is_full       = len_dims.size() == len_rank;
+                    const auto expected_type = is_full ? type : complex_counterpart(type);
+                    const auto sub           = field.get_field_for_len_axes(len_dims);
+
+                    expect_types(sub, expected_type, precision);
+                    EXPECT_EQ(sub.get_global_data_range().get_len_rank(), len_dims.size());
+                    ASSERT_EQ(sub.num_bricks(), field.num_bricks());
+                    for(size_t b = 0; b < field.num_bricks(); b++)
+                    {
+                        EXPECT_EQ(sub.get_brick(b).location, field.get_brick(b).location);
+                        expect_layout(
+                            sub.get_brick(b).layout,
+                            field.get_brick(b).layout.get_data_set_for_len_axes(len_dims));
+                    }
+                    if(is_full)
+                        EXPECT_EQ(sub, field);
+
+                    const auto emb          = sub.get_embedding_field();
+                    const auto expected_emb = is_full ? field : field.reinterpret_as(expected_type);
+                    EXPECT_EQ(emb, expected_emb);
+                    expect_types(emb, expected_type, precision);
+                    EXPECT_EQ(emb.get_undistributed_length_dimensions(),
+                              field.get_undistributed_length_dimensions());
+                }
+            }
+        }
     }
-    const auto real = field_3d(rocfft_precision_half, rocfft_array_type_real);
-    EXPECT_EQ(real.get_field_for_lengths({1}).get_embedding_field(), real);
 }
 
-TEST_F(field_test, embedding_field_of_non_embedded_field_is_identical)
+TEST_F(field_test, field_for_undistributed_len_axes_is_undistributed)
 {
-    const auto field = field_3d(rocfft_precision_half, rocfft_array_type_hermitian_interleaved);
-    EXPECT_EQ(field.get_embedding_field(), field);
-    EXPECT_EQ(field.get_embedding_field().get_array_type(),
-              rocfft_array_type_hermitian_interleaved);
-}
+    for(size_t i = 0; i < num_random_cases; i++)
+    {
+        // Build a field with at least one distributed length axis and at least one
+        // undistributed length axis by splitting along a chosen subset of length axes.
+        auto       lengths    = random_lengths(2);
+        const auto len_rank   = lengths.size();
+        const auto split_axis = uniform(0, len_rank - 1);
+        lengths[split_axis]   = std::max<size_t>(lengths[split_axis], 2);
 
-TEST_F(field_test, is_same_up_to_hermitian_relabel)
-{
-    const auto hermitian
-        = field_3d(rocfft_precision_double, rocfft_array_type_hermitian_interleaved);
-    const auto complex = field_3d(rocfft_precision_double, rocfft_array_type_complex_interleaved);
-    EXPECT_TRUE(hermitian.is_same_up_to_hermitian_relabel(complex));
-    EXPECT_TRUE(complex.is_same_up_to_hermitian_relabel(hermitian));
-    EXPECT_TRUE(hermitian.is_same_up_to_hermitian_relabel(hermitian));
-    EXPECT_TRUE(field_3d(rocfft_precision_double, rocfft_array_type_hermitian_planar)
-                    .is_same_up_to_hermitian_relabel(
-                        field_3d(rocfft_precision_double, rocfft_array_type_complex_planar)));
+        auto                        bricks = random_bricks(lengths, 1, false, brick_layout::packed);
+        const auto                  cut    = uniform(1, lengths[split_axis] - 1);
+        std::vector<rocfft_brick_t> split_bricks;
+        split_bricks.reserve(bricks.size() * 2);
+        for(const auto& brick : bricks)
+        {
+            auto lower_lo         = brick.layout.lower();
+            auto lower_hi         = brick.layout.upper();
+            auto upper_lo         = lower_lo;
+            auto upper_hi         = lower_hi;
+            lower_hi[split_axis]  = cut;
+            upper_lo[split_axis]  = cut;
+            const auto batch_rank = brick.layout.get_batch_rank();
+            const auto strides    = brick.layout.strides_and_distances();
+            split_bricks.emplace_back(data_set_t(lower_lo, lower_hi, strides, batch_rank),
+                                      brick.location);
+            split_bricks.emplace_back(data_set_t(upper_lo, upper_hi, strides, batch_rank),
+                                      rocfft_location_t(0, static_cast<int>(split_bricks.size())));
+        }
 
-    // real vs complex, interleaved vs planar, precision and bounds still matter
-    EXPECT_FALSE(field_3d(rocfft_precision_double, rocfft_array_type_real)
-                     .is_same_up_to_hermitian_relabel(complex));
-    EXPECT_FALSE(hermitian.is_same_up_to_hermitian_relabel(
-        field_3d(rocfft_precision_double, rocfft_array_type_complex_planar)));
-    EXPECT_FALSE(hermitian.is_same_up_to_hermitian_relabel(
-        field_3d(rocfft_precision_single, rocfft_array_type_complex_interleaved)));
-    EXPECT_FALSE(hermitian.is_same_up_to_hermitian_relabel(
-        field_3d(rocfft_precision_double, rocfft_array_type_complex_interleaved, 2)));
+        for(size_t a = 1; a < std::size(all_array_types); a++)
+        {
+            const auto type = all_array_types[a];
+            for(size_t p = 1; p < std::size(all_precisions); p++)
+            {
+                const auto           precision = *all_precisions[p];
+                const rocfft_field_t field(split_bricks, type, precision);
+                const auto&          undist = field.get_undistributed_length_dimensions();
+
+                ASSERT_FALSE(field.has_undistributed_length_axes());
+                ASSERT_FALSE(undist.empty());
+                ASSERT_FALSE(undist.contains(split_axis));
+
+                const auto sub = field.get_field_for_len_axes(undist);
+                EXPECT_TRUE(sub.has_undistributed_length_axes());
+                EXPECT_EQ(sub.get_undistributed_length_dimensions().size(), undist.size());
+                expect_types(sub, complex_counterpart(type), precision);
+
+                // Selecting only the split axis keeps it distributed.
+                const auto split_sub = field.get_field_for_len_axes({split_axis});
+                EXPECT_FALSE(split_sub.has_undistributed_length_axes());
+                EXPECT_TRUE(split_sub.get_undistributed_length_dimensions().empty());
+            }
+        }
+    }
 }

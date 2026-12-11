@@ -1971,12 +1971,6 @@ rocfft_plan_t::embarrassingly_parallel_fft::embarrassingly_parallel_fft(
     , input(input_view_)
     , output(output_view_)
 {
-    // validate object:
-    if(input.field.empty())
-    {
-        throw std::invalid_argument("Empty input field view given to " + ROCFFT_CURRENT_FUNCTION);
-    }
-
     if(!input.field.get_global_data_range().is_dimensionally_consistent_with(
            output.field.get_global_data_range()))
     {
@@ -2356,15 +2350,6 @@ std::vector<size_t> rocfft_plan_t::GlobalTranspose(const field_view_t&        in
                                                    const field_view_t&        output,
                                                    const std::vector<size_t>& antecedents)
 {
-    if(input.field.get_precision() != output.field.get_precision())
-        throw std::invalid_argument(
-            "Inconsistent precisions between input and output field views given to "
-            + ROCFFT_CURRENT_FUNCTION);
-    // input and output describe the same data (see data_set_t::make_contiguous_intersection_of)
-    if(input.field.get_array_type() != output.field.get_array_type())
-        throw std::invalid_argument(
-            "Inconsistent array types between input and output field views given to "
-            + ROCFFT_CURRENT_FUNCTION);
     if(input.field.get_global_data_range() != output.field.get_global_data_range())
         throw std::invalid_argument(
             "Inconsistent full data ranges between input and output field views given to "
@@ -2806,19 +2791,11 @@ void rocfft_plan_t::GlobalTranspose(size_t                     elem_size,
 {
     if(elem_size != element_size(precision, rocfft_array_type_complex_interleaved))
         throw std::invalid_argument("Invalid elem_size given to " + ROCFFT_CURRENT_FUNCTION);
-    // complex-only path: hermitian-labeled fields are explicitly relabeled as complex
-    const auto as_complex = [](const rocfft_field_t& field) {
-        if(field.get_array_type() == rocfft_array_type_hermitian_interleaved)
-            return field.reinterpret_as(rocfft_array_type_complex_interleaved);
-        return field;
-    };
     outputItems = GlobalTranspose(
-        field_view_t(as_complex(inField),
-                     input,
-                     "input_field_for_transpose_" + std::to_string(transposeNumber)),
-        field_view_t(as_complex(outField),
-                     output,
-                     "output_field_for_transpose_" + std::to_string(transposeNumber)),
+        field_view_t(
+            inField, input, "input_field_for_transpose_" + std::to_string(transposeNumber)),
+        field_view_t(
+            outField, output, "output_field_for_transpose_" + std::to_string(transposeNumber)),
         inputAntecedents);
 }
 
@@ -3419,7 +3396,7 @@ rocfft_plan_t::embarrassingly_parallel_fft
                   || user_field_io_label == io_data_label::OUTPUT);
 
     const auto embedded_io_field_view
-        = make_user_field_view<user_field_io_label>().get_view_for_lengths(fft_len_dims);
+        = make_user_field_view<user_field_io_label>().get_view_for_len_axes(fft_len_dims);
     // If one of the fft length dimensions is the plan's innermost length dimensions,
     // the type of transform must match the plan's. Otherwise, sub-dimensional transforms
     // are always complex.
@@ -3543,9 +3520,9 @@ rocfft_plan_t::field_view_t::field_view_t(const rocfft_field_t&         field_,
 }
 
 rocfft_plan_t::field_view_t
-    rocfft_plan_t::field_view_t::get_view_for_lengths(const std::set<size_t>& len_dims) const
+    rocfft_plan_t::field_view_t::get_view_for_len_axes(const std::set<size_t>& len_dims) const
 {
-    return field_view_t(field.get_field_for_lengths(len_dims), buffers, group_name);
+    return field_view_t(field.get_field_for_len_axes(len_dims), buffers, group_name);
 }
 
 rocfft_plan_t::field_view_t rocfft_plan_t::field_view_t::get_embedding_view() const
@@ -4074,7 +4051,7 @@ try
     //              sequence_of_sub_ffts.front().output.get_embedding_view(),
     //              sequence_of_sub_ffts.back().input.get_embedding_view(),
     //              partial_axes)
-    //              .get_view_for_lengths(partial_axes);
+    //              .get_view_for_len_axes(partial_axes);
     //    // Intermediary view is always complex and internally-defined: in-place is always possible
     //    sequence_of_sub_ffts.insert(
     //        std::next(sequence_of_sub_ffts.begin()),
