@@ -20,7 +20,7 @@
 # CTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ################################################################################
 
-from ..ExecutionPolicy import isStreamKSpatialCluster, isPersistent, isPersistentDataParallel, hasStaticAssignment, hasDynamicAssignment, hasDynamicPath, hasHybridAssignment, usesStreamKArrivalFixup
+from ..ExecutionPolicy import isStreamKSpatialCluster, isPersistent, isPersistentDataParallel, hasStaticAssignment, hasDynamicAssignment, hasDynamicPath, hasHybridAssignment, usesStreamKArrivalFixup, usesStreamKDynamicParallel
 from rocisa.enum import CacheScope
 from rocisa.code import Module, Label, RegSet
 from rocisa.container import vgpr, sgpr, mgpr, SMEMModifiers, MUBUFModifiers, DSModifiers, replaceHolder, EXEC, VOP3PModifiers, ContinuousRegister
@@ -199,12 +199,23 @@ def skPaddedItersPerTileTmp(writer, kernel, module, sIpt,
 #     in storeBranches) are of this form; SK5's skTileIndex additionally
 #     pre-masks with 0x8000001F for the SKTiles-overlay reason below.
 #   * SK5 aliases sgprSKTiles onto sgprMagicShiftItersPerTile. Every SKTiles
-#     read is on the dynamic (SK4-style) arm, and the host never sets bit 29 on
-#     the dynamic sub-path -- it packs skTiles | 0x40000000 and asserts
-#     (skTiles & 0xE0000000) == 0 (ContractionSolution.cpp). So the alias only
+#     read is on the dynamic arm, where the host sets bit 29 only for kernels
+#     with SupportStreamKDynamicParallel, which clear it first
+#     (_HYBRID_DYNAMIC_PARALLEL_BIT). The host also asserts skTiles clears
+#     StreamK::Slot2Bits::TileReservedMask when it packs it. So the alias only
 #     ever sees a clean tile count.
 #   * _emitModeExtraction touches bit 30 only.
 _SK_USO_BIT = 29
+
+# Hybrid dynamic sub-mode: the same bit selects the parallel (PostGSU)
+# reduction; see the SKTiles alias note above.
+_HYBRID_DYNAMIC_PARALLEL_BIT = _SK_USO_BIT
+# WorkAssignmentMode bits 0-7 hold the sub-mode (0 static, 1 dynamic); bit 8
+# flags the parallel reduction and is set only on the dynamic arm, so every
+# "== 0" dispatch still takes the dynamic path. Compare a specific sub-mode only
+# after masking with _HYBRID_SUBMODE_MASK.
+_HYBRID_SUBMODE_MASK = 0xFF
+_HYBRID_PARALLEL_REDUCTION_FLAG_BIT = 8
 
 
 class StreamKMemoryOrdering(Component):
@@ -831,6 +842,17 @@ class StreamK(TileProcessingStrategy):
         # StreamKLocalEnd is always ItersPerTile. These SGPRs are not allocated
         # in DP-only mode; readers use the constants directly.
         module.add(SSubU32(dst=sgpr("StreamKLocalStart"), src0=sgpr("PersistentIteration"), src1=sgpr(sTmp+1), comment="Local iteration start"))
+        # A start inside an epoch selects the wrong half of every scale and
+        # flips the dual-period tail's parity. The host packs SKItersPerWG so
+        # this cannot happen; the assert catches a host built without it.
+        if g > 1 and writer.asmAssert.enableAsserts:
+            sPhase = writer.sgprPool.checkOut(1, "skLocalStartPhase", preventOverflow=False)
+            vAssert = writer.vgprPool.checkOut(2, "skLocalStartEpochAssert")
+            module.add(SAndB32(dst=sgpr(sPhase), src0=sgpr("StreamKLocalStart"), src1=g - 1,
+                               comment="assert: local start on a scale epoch"))
+            module.add(writer.asmAssert.eq(sgpr(sPhase), 0, vAssert))
+            writer.vgprPool.checkIn(vAssert)
+            writer.sgprPool.checkIn(sPhase)
         # local end (SK tile)
         module.add(SMinU32(dst=sgpr("StreamKLocalEnd"), src0=sgpr("PersistentIterationEnd"), src1=sgpr(sRealEnd), comment="1. (Local) iteration end (SK tile)"))
         module.add(SSubU32(dst=sgpr("StreamKLocalEnd"), src0=sgpr("StreamKLocalEnd"), src1=sgpr(sTmp+1), comment="2. Local iteration end (SK tile)"))
@@ -1200,6 +1222,13 @@ class StreamK(TileProcessingStrategy):
         # Check for parallel reduction
         # Paralell reduction stores to SrdD in split format, fixup happens in post kernel
         skSplitSrd = Label("SK_SplitSrd", "")
+        # Dynamic parallel reduction: always split, SkPartialIdx set per work
+        # item (selectDynamicParallelSlot).
+        dynamicParallel = self.usesDynamicParallel(writer, kernel)
+        if dynamicParallel:
+            skParallelSrd = Label(writer.labels.getNameInc("SK_ParallelSrd"), "")
+            self.emitDynamicParallelBranch(writer, kernel, module, skParallelSrd,
+                                           "dynamic parallel reduction: per-part output buffer")
         module.add(SCmpEQU64(src0=sgpr("AddressFlags", 2), src1=hex(0), comment="Check for synchronizer"))
         module.add(SCBranchSCC0(labelName=skSplitSrd.getLabelName(), comment="Skip this block if using single-kernel stream-k fixup"))
         # Alpha/Beta will be applied in post kernel if necessary
@@ -1215,6 +1244,8 @@ class StreamK(TileProcessingStrategy):
         module.add(SCmpEQU32(src0=sgpr(sSkt), src1=1, comment="split == 1 ?"))
         writer.releasePersistentConstSgpr(sSkt)
         module.add(SCBranchSCC1(labelName=skSplitSrd.getLabelName(), comment="branch if split == 1"))
+        if dynamicParallel:
+            module.add(skParallelSrd)
         # Parallel reduction: adjust output buffer address to per split buffer
         # One aligned pair and two single registers. When one block of 4 misses the SGPR limit
         # while free slots remain lower in the pool, each takes its own slot.
@@ -1898,6 +1929,20 @@ class StreamK(TileProcessingStrategy):
             writer.sgprPool.checkIn(tmpLocal)
 
         return module
+
+    def emitDynamicParallelBranch(self, writer, kernel, module, label, comment="", long=False):
+        """Branch to ``label`` in the dynamic sub-mode with parallel reduction
+        (``long`` for targets beyond the s_cbranch range); nothing for kernels
+        without it. Store sites test this, not AddressFlags == 0, which the
+        work queues keep non-zero."""
+        if not self.usesDynamicParallel(writer, kernel):
+            return
+        module.add(SBitcmp1B32(src0=sgpr("WorkAssignmentMode"), src1=_HYBRID_PARALLEL_REDUCTION_FLAG_BIT,
+                               comment="dynamic with parallel reduction?"))
+        if long:
+            module.add(writer.longBranchScc1(label, posNeg=0, comment=comment))
+        else:
+            module.add(SCBranchSCC1(labelName=label.getLabelName(), comment=comment))
 
     def partialsWriteProcedure(self, writer, kernel, vectorWidths, elements, alpha, beta, edge, tmpVgpr, cvtVgprStruct, endLabel):
         module = Module("StreamK Common partialsWriteProcedure")
@@ -4362,7 +4407,8 @@ class StreamKHybrid(StreamK):
     which path executes. The bit is extracted once at preLoop entry into
     the WorkAssignmentMode SGPR; every divergent SK3-vs-SK4 callsite emits
     both fragments back-to-back gated by an s_cmp_eq_u32 + s_cbranch on
-    that single SGPR.
+    that single SGPR. On the dynamic arm, bit 8 of WorkAssignmentMode also
+    flags the parallel reduction (_HYBRID_PARALLEL_REDUCTION_FLAG_BIT).
 
     Kernel-argument layout (see tensilelite/Components/Signature.py SK5 branch
     and tensilelite/src/ContractionSolution.cpp SK5 branch):
@@ -4400,6 +4446,7 @@ class StreamKHybrid(StreamK):
     def initializePartition(self, writer, kernel):
         module = Module("StreamK hybrid partition")
         def emitDynamicPreLoop(mod):
+            mod.add(self.extractDynamicParallelMode(writer, kernel))
             sk4InitDone = Label(writer.labels.getNameInc("SK_InitDone"), "")
             mod.add(sk4InitDone)
 
@@ -4682,12 +4729,18 @@ class StreamKHybrid(StreamK):
         mod = Module("StreamK hybrid partition activation")
 
         mod.add(self._computeNextTileIdentity(writer, kernel, sWorkItemIdx))
+        mod.add(self.selectDynamicParallelSlot(writer, kernel))
 
         # alpha == 0 short-circuit
         alphaLabelD = Label(writer.labels.getNameInc("SKAlphaCheck"), "")
         mod.add(BranchIfNotZero("Alpha",
                                    kernel["ProblemType"]["ComputeDataType"].toEnum(),
                                    alphaLabelD))
+        # Parallel reduction: the PostGSU kernel reads every slot, so with
+        # alpha == 0 every part still stores its partial; PostGSU scales the sum
+        # by alpha.
+        self.emitDynamicParallelBranch(writer, kernel, mod, alphaLabelD,
+                                       "parallel: every part stores its slot")
         mod.add(SCmpEQU32(src0=sgpr("StreamKLocalStart"), src1=0,
                              comment="does wg start tile?"))
         skCloseLoopLabelD = Label("PersistentLoopClose", "")
@@ -4836,6 +4889,55 @@ class StreamKHybrid(StreamK):
                            src0=sgpr(sPartialIdx), src1=sgpr("StreamKPartialIdx"),
                            comment="Offset to correct partials tile"))
         return module
+
+    # ------------------------------------------------------------------
+    # Dynamic parallel reduction (PostGSU): every work item is one part of a
+    # split tile and stores its unscaled partial to its part's workspace slot
+    # through the static parallel reduction's GSU store, then returns to its
+    # queue; the PostGSU kernel sums the slots and applies the epilogue.
+    # ------------------------------------------------------------------
+    def extractDynamicParallelMode(self, writer, kernel):
+        """Dynamic preLoop: move _HYBRID_DYNAMIC_PARALLEL_BIT of SKTiles into
+        the WorkAssignmentMode flag _HYBRID_PARALLEL_REDUCTION_FLAG_BIT and
+        clear it. Must run before anything reads the tile count."""
+        mod = Module("Hybrid dynamic parallel mode")
+        if not self.usesDynamicParallel(writer, kernel):
+            return mod
+        mod.add(SBitcmp1B32(src0=sgpr("SKTiles"), src1=_HYBRID_DYNAMIC_PARALLEL_BIT,
+                            comment="parallel reduction bit"))
+        with writer.allocTmpSgpr(1, tag="dynParallelFlag") as tmpRes:
+            mod.add(SCSelectB32(dst=sgpr(tmpRes.idx), src0=hex(1 << _HYBRID_PARALLEL_REDUCTION_FLAG_BIT),
+                                src1=0, comment="parallel reduction flag"))
+            mod.add(SOrB32(dst=sgpr("WorkAssignmentMode"), src0=sgpr("WorkAssignmentMode"),
+                           src1=sgpr(tmpRes.idx), comment="set the parallel reduction flag"))
+        mod.add(SAndB32(dst=sgpr("SKTiles"), src0=sgpr("SKTiles"),
+                        src1=hex(~(1 << _HYBRID_DYNAMIC_PARALLEL_BIT) & 0xFFFFFFFF),
+                        comment="clear the parallel reduction bit from SKTiles"))
+        return mod
+
+    def selectDynamicParallelSlot(self, writer, kernel):
+        """Per work item: the parallel store indexes the workspace slot by
+        SkPartialIdx, as the static parallel path does. SkPartialIdx aliases
+        Beta, which no parallel store reads (the PostGSU kernel applies it).
+        With the flag set this overwrites Beta for the rest of the kernel, which
+        is safe only because every tile is split, so no work item stores a whole
+        tile with Beta; the host asserts SKTiles == tiles before it sets the
+        mode bit."""
+        mod = Module("Hybrid dynamic parallel slot")
+        if not self.usesDynamicParallel(writer, kernel):
+            return mod
+        mod.add(SBitcmp1B32(src0=sgpr("WorkAssignmentMode"), src1=_HYBRID_PARALLEL_REDUCTION_FLAG_BIT,
+                            comment="dynamic with parallel reduction?"))
+        mod.add(SCSelectB32(dst=sgpr("SkPartialIdx"), src0=sgpr("StreamKPartialIdx"),
+                            src1=sgpr("SkPartialIdx"), comment="parallel: output slot = part"))
+        return mod
+
+    def usesDynamicParallel(self, writer, kernel):
+        uses = usesStreamKDynamicParallel(kernel["DebugStreamK"], kernel["StreamKAtomic"],
+                                          writer.isPrefetchAcrossPersistentEnabled(kernel))
+        # Must match the SupportStreamKDynamicParallel the host sets the bit on.
+        _assertAdvertised(kernel, "SupportStreamKDynamicParallel", uses)
+        return uses
 
     # ------------------------------------------------------------------
     # storeBranches: runtime dispatch between SK4 inlined body and SK3

@@ -510,7 +510,8 @@ std::vector<Solution> Problem::FindSolutionsImpl(const Handle& handle,
     auto ctx = ExecutionContext{&handle};
     conv_problem.SetupFloats(ctx);
     conv_problem.SetupComputeType(ctx);
-    ctx.do_search = options.exhaustive_search;
+    ctx.do_search                        = options.exhaustive_search;
+    ctx.attach_strided_transpose_kernels = options.attach_binaries;
 
     const auto invoke_ctx =
         MakeConvInvokeParams(x_desc, x, w_desc, w, y_desc, y, workspace, workspace_size);

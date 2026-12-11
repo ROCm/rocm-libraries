@@ -466,6 +466,9 @@ struct _rocblaslt_matmul_desc
     const struct hipblasLtEmulationDescriptor* emulation_desc = nullptr;
 
     std::shared_ptr<void> m_data; // Tensile data
+    // Only the original problem data is eligible for recycling.
+    const void* m_data_acquired = nullptr;
+    int         m_data_pool_key = -1;
 
     void copy(const _rocblaslt_matmul_desc& src)
     {

@@ -115,6 +115,7 @@ __all__ = [
     "TransposedTiling",
     "read_transposed",
     "publish_transposed",
+    "lds_barrier",
     "lds_f32_ptr",
     "lds_f32_store",
     "lds_f32_load",
@@ -1186,6 +1187,17 @@ def lds_f32_load(lds_byte_base, byte0, index):
     ).result
 
 
+def lds_barrier():
+    """Workgroup barrier scoped to LDS (workgroup address space) only.
+
+    Synchronizes workgroup LDS writes/reads (`s_wait_dscnt 0x0` + `s_barrier`)
+    without draining in-flight global K/V prefetches or emitting SE-wide L0
+    global cache invalidation (`global_inv scope:SCOPE_SE`) on gfx12.
+    """
+    ws = ir.ArrayAttr.get([ir.Attribute.parse("#gpu.address_space<workgroup>")])
+    return gpu.barrier(address_spaces=ws)
+
+
 def reduce_s_across_shards(
     s_accs,
     *,
@@ -1223,7 +1235,7 @@ def reduce_s_across_shards(
         lds_f32_store(
             lds_byte_base, byte0, own + fx.Index(e * warp_size) + lane, s_flat[e]
         )
-    gpu.barrier()
+    lds_barrier()
 
     base_group = q_tile_in_block * fx.Index(num_shards * f32_per_wave)
     for e in range_constexpr(len(s_flat)):
@@ -1239,7 +1251,7 @@ def reduce_s_across_shards(
                 ),
             )
         s_flat[e] = acc
-    gpu.barrier()
+    lds_barrier()
 
     return [
         Vec.from_elements(

@@ -11,45 +11,97 @@
 #include <nlohmann/detail/macro_scope.hpp>
 #include <nlohmann/json.hpp>
 
+#include <cstddef>
 #include <initializer_list>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
 
-// The first entry is the writer's fallback, not a default for unrecognized input.
-#define HIPDNN_JSON_SERIALIZE_ENUM(EnumType, ...)                                            \
-    inline constexpr std::initializer_list<std::pair<EnumType, std::string_view>>            \
-        EnumType##JsonNames = __VA_ARGS__;                                                   \
-    template <typename BasicJsonType>                                                        \
-    inline void to_json(BasicJsonType& json, const EnumType& value)                          \
-    {                                                                                        \
-        for(const auto& [entry, name] : EnumType##JsonNames)                                 \
-        {                                                                                    \
-            if(entry == value)                                                               \
-            {                                                                                \
-                json = name;                                                                 \
-                return;                                                                      \
-            }                                                                                \
-        }                                                                                    \
-        json = EnumType##JsonNames.begin()->second;                                          \
-    }                                                                                        \
-    template <typename BasicJsonType>                                                        \
-    inline void from_json(const BasicJsonType& json, EnumType& value)                        \
-    {                                                                                        \
-        const auto* text = json.template get_ptr<const typename BasicJsonType::string_t*>(); \
-        if(text != nullptr)                                                                  \
-        {                                                                                    \
-            const std::string_view wireName{text->data(), text->size()};                     \
-            for(const auto& [entry, name] : EnumType##JsonNames)                             \
-            {                                                                                \
-                if(wireName == name)                                                         \
-                {                                                                            \
-                    value = entry;                                                           \
-                    return;                                                                  \
-                }                                                                            \
-            }                                                                                \
-        }                                                                                    \
-        throw std::invalid_argument("Invalid JSON value for " #EnumType);                    \
+namespace hipdnn_flatbuffers_sdk::json::detail
+{
+
+// Locale-independent: only 'A'-'Z' change; bytes outside ASCII are returned unchanged.
+constexpr char toLowerAscii(char c)
+{
+    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+}
+
+constexpr bool equalsIgnoringAsciiCase(std::string_view lhs, std::string_view rhs)
+{
+    if(lhs.size() != rhs.size())
+    {
+        return false;
+    }
+    for(std::size_t i = 0; i < lhs.size(); ++i)
+    {
+        if(toLowerAscii(lhs[i]) != toLowerAscii(rhs[i]))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+template <typename Enum>
+constexpr bool
+    namesUniqueIgnoringAsciiCase(std::initializer_list<std::pair<Enum, std::string_view>> names)
+{
+    for(const auto* first = names.begin(); first != names.end(); ++first)
+    {
+        for(const auto* second = first + 1; second != names.end(); ++second)
+        {
+            if(equalsIgnoringAsciiCase(first->second, second->second))
+            {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+}
+
+// The reader matches a JSON string against the table names ignoring ASCII case and throws
+// std::invalid_argument for any other string or a non-string value. The writer emits the table
+// spelling. Names must be unique ignoring ASCII case. The first entry is the writer's fallback
+// for a value missing from the table, not a default for unrecognized input.
+#define HIPDNN_JSON_SERIALIZE_ENUM(EnumType, ...)                                                  \
+    inline constexpr std::initializer_list<std::pair<EnumType, std::string_view>>                  \
+        EnumType##JsonNames = __VA_ARGS__;                                                         \
+    static_assert(                                                                                 \
+        ::hipdnn_flatbuffers_sdk::json::detail::namesUniqueIgnoringAsciiCase(EnumType##JsonNames), \
+        #EnumType " JSON names must be unique ignoring ASCII case");                               \
+    template <typename BasicJsonType>                                                              \
+    inline void to_json(BasicJsonType& json, const EnumType& value)                                \
+    {                                                                                              \
+        for(const auto& [entry, name] : EnumType##JsonNames)                                       \
+        {                                                                                          \
+            if(entry == value)                                                                     \
+            {                                                                                      \
+                json = name;                                                                       \
+                return;                                                                            \
+            }                                                                                      \
+        }                                                                                          \
+        json = EnumType##JsonNames.begin()->second;                                                \
+    }                                                                                              \
+    template <typename BasicJsonType>                                                              \
+    inline void from_json(const BasicJsonType& json, EnumType& value)                              \
+    {                                                                                              \
+        const auto* text = json.template get_ptr<const typename BasicJsonType::string_t*>();       \
+        if(text != nullptr)                                                                        \
+        {                                                                                          \
+            using ::hipdnn_flatbuffers_sdk::json::detail::equalsIgnoringAsciiCase;                 \
+            const std::string_view wireName{text->data(), text->size()};                           \
+            for(const auto& [entry, name] : EnumType##JsonNames)                                   \
+            {                                                                                      \
+                if(equalsIgnoringAsciiCase(wireName, name))                                        \
+                {                                                                                  \
+                    value = entry;                                                                 \
+                    return;                                                                        \
+                }                                                                                  \
+            }                                                                                      \
+        }                                                                                          \
+        throw std::invalid_argument("Invalid JSON value for " #EnumType);                          \
     }
 
 // NOLINTBEGIN(readability-identifier-naming)
