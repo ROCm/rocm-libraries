@@ -614,8 +614,9 @@ namespace
         hipDeviceProp_t props{};
         ASSERT_EQ(hipGetDevice(&device), hipSuccess);
         ASSERT_EQ(hipGetDeviceProperties(&props, device), hipSuccess);
-        if(std::string(props.gcnArchName).find("gfx1250") != std::string::npos)
-            GTEST_SKIP() << "gfx1250 handles never use rocRoller";
+        if(std::string(props.gcnArchName).find("gfx1250") != std::string::npos
+           || std::string(props.gcnArchName).find("gfx1251") != std::string::npos)
+            GTEST_SKIP() << "gfx1250 and gfx1251 handles never use rocRoller";
 
         using HandlePtr = std::unique_ptr<void, decltype(&hipblasLtDestroy)>;
         auto createWith = [](const char* useRocRoller) {
@@ -700,8 +701,9 @@ namespace
         hipDeviceProp_t props{};
         ASSERT_EQ(hipGetDevice(&device), hipSuccess);
         ASSERT_EQ(hipGetDeviceProperties(&props, device), hipSuccess);
-        if(std::string(props.gcnArchName).find("gfx1250") != std::string::npos)
-            GTEST_SKIP() << "gfx1250 handles never use rocRoller";
+        if(std::string(props.gcnArchName).find("gfx1250") != std::string::npos
+           || std::string(props.gcnArchName).find("gfx1251") != std::string::npos)
+            GTEST_SKIP() << "gfx1250 and gfx1251 handles never use rocRoller";
 
         hipblasLtHandle_t rocroller = nullptr;
         {
@@ -800,8 +802,9 @@ namespace
         hipDeviceProp_t props{};
         ASSERT_EQ(hipGetDevice(&device), hipSuccess);
         ASSERT_EQ(hipGetDeviceProperties(&props, device), hipSuccess);
-        if(std::string(props.gcnArchName).find("gfx1250") != std::string::npos)
-            GTEST_SKIP() << "gfx1250 handles never use rocRoller";
+        if(std::string(props.gcnArchName).find("gfx1250") != std::string::npos
+           || std::string(props.gcnArchName).find("gfx1251") != std::string::npos)
+            GTEST_SKIP() << "gfx1250 and gfx1251 handles never use rocRoller";
 
         hipblasLtHandle_t rocroller = nullptr;
         {
@@ -1923,7 +1926,7 @@ namespace
                   HIPBLAS_STATUS_SUCCESS);
         // Rank rejects bias before the architecture gate, so a routed problem
         // comes back invalid. The Windows library stubs the ranker, gfx1250
-        // forces rocRoller off, and HIPBLASLT_USE_ROCROLLER other than 1 does
+        // and gfx1251 force rocRoller off, and HIPBLASLT_USE_ROCROLLER other than 1 does
         // the same: the ranker is not called, and the heuristic reports no
         // algorithm.
         const hipblasStatus_t biasStatus = hipblasLtMatmulAlgoGetHeuristic(
@@ -1934,6 +1937,7 @@ namespace
         const bool routed = false;
 #else
         const bool routed = arch.find("gfx1250") == std::string::npos
+                            && arch.find("gfx1251") == std::string::npos
                             && !(rocRollerEnv != nullptr && rocRollerEnv[0] != '1');
 #endif
         EXPECT_EQ(biasStatus,

@@ -41,6 +41,17 @@ Definitions:
     - { transA: N, transB: C }
     - { transA: C, transB: C }
 
+  - &complex_lowp_transA_transB_range
+    - { transA: N, transB: N }
+    - { transA: N, transB: T }
+    - { transA: N, transB: C }
+    - { transA: T, transB: N }
+    - { transA: T, transB: T }
+    - { transA: T, transB: C }
+    - { transA: C, transB: N }
+    - { transA: C, transB: T }
+    - { transA: C, transB: C }
+
   - &complex_transA_transB_range_small
     - { transA: T, transB: C }
     - { transA: C, transB: N }
@@ -934,6 +945,71 @@ Tests:
   gpu_arch: '9(42|50)|1250'
 
 
+# Complex fp16/bf16 (gfx1251): 4 type tuples, all 9 N/T/C pairs, complex alpha/beta;
+# then strided batch with a long K; both also with padded leading dimensions.
+- name: matmul_complex_lowp
+  category: quick
+  function:
+    - matmul: *complex_lowp_precisions
+  matrix_size:
+    - { M: 17, N: 19, K: 33 }
+    - { M: 33, N: 21, K: 47, lda: 64, ldb: 64, ldc: 40, ldd: 48 }
+  transA_transB: *complex_lowp_transA_transB_range
+  alpha_beta: *complex_alpha_beta_range
+  gpu_arch: '1251'
+
+- name: matmul_batch_complex_lowp
+  category: quick
+  function:
+    - matmul: *complex_lowp_precisions
+  matrix_size:
+    - { M: 64, N: 48, K: 1027 }
+    - { M: 33, N: 21, K: 47, lda: 64, ldb: 64, ldc: 40, ldd: 48 }
+  transA_transB: *complex_transA_transB_range_small
+  alpha_beta: *complex_alpha_beta_range_small
+  batch_count: 2
+  gpu_arch: '1251'
+
+# Complex fp16/bf16 f32-accumulation probe (fp16_accumulator_probe): the running sum exceeds fp16
+# range (CH) or bf16 precision (CBF), then cancels to an exact 0. NN only; even K >= 1024 (the bf16
+# loss must survive K chunks of up to 128).
+- name: matmul_complex_lowp_fp16_accumulator_probe
+  category: quick
+  function:
+    - matmul: *complex_lowp_precisions
+  matrix_size:
+    - { M: 16, N: 16, K: 1024 }
+    - { M: 128, N: 128, K: 1024 }
+    - { M: 64, N: 48, K: 2048 }
+  transA: N
+  transB: N
+  alpha: 1.0
+  beta: 0.0
+  initialization: fp16_accumulator_probe
+  unit_check: 1
+  gpu_arch: '1251'
+
+# Complex fp16/bf16 at the same sizes as matmul_medium_complex / matmul_batch_medium_complex
+# (strided batch only).
+- name: matmul_medium_complex_lowp
+  category: pre_checkin
+  function:
+    - matmul: *complex_lowp_precisions
+  matrix_size: *medium_matrix_size_range
+  transA_transB: *complex_lowp_transA_transB_range
+  alpha_beta: *complex_alpha_beta_range
+  gpu_arch: '1251'
+
+- name: matmul_batch_medium_complex_lowp
+  category: pre_checkin
+  function:
+    - matmul: *complex_lowp_precisions
+  matrix_size: *medium_matrix_size_range
+  transA_transB: *complex_lowp_transA_transB_range
+  alpha_beta: *complex_alpha_beta_range
+  batch_count: 10
+  gpu_arch: '1251'
+
 - name: matmul_medium_HMM
   category: HMM
   function:
@@ -1318,7 +1394,7 @@ Tests:
   #bias_vector: [0, 1]
   bias_type: bf16_r
   unit_check: 1
-  gpu_arch: '(950|1250)'
+  gpu_arch: '(950|125[01])'
 
 - name: matmul_f8_bf8_dst_bf16
   category: pre_checkin
@@ -1335,7 +1411,7 @@ Tests:
   #bias_vector: [0, 1]
   bias_type: bf16_r
   unit_check: 1
-  gpu_arch: '(950|1250)'
+  gpu_arch: '(950|125[01])'
 
 - name: matmul_f8_dst_bf16
   category: pre_checkin
@@ -1352,7 +1428,7 @@ Tests:
   bias_vector: [0, 1]
   bias_type: [f32_r, bf16_r]
   unit_check: 1
-  gpu_arch: '(950|1250)'
+  gpu_arch: '(950|125[01])'
 
 - name: matmul_f8_bf8_dst_f16
   category: pre_checkin
@@ -1369,7 +1445,7 @@ Tests:
   #bias_vector: [0, 1]
   bias_type: bf16_r
   unit_check: 1
-  gpu_arch: '(950|1250)'
+  gpu_arch: '(950|125[01])'
 
 - name: matmul_bf16_fp32dst
   category: quick
@@ -1382,7 +1458,7 @@ Tests:
     - { M:  512, N:  512, K:  512 }
     - { M:  960, N: 1024, K: 1024 }
     - { M: 1024, N: 1024, K: 1024 }
-  gpu_arch: '(90a|942|1250)'
+  gpu_arch: '90a|942|125[01]'
 
 - name: matmul_bf16_fp32dst_edge
   category: quick
@@ -1395,7 +1471,7 @@ Tests:
     - { M:  1, N:  1, K:  1 }
     - { M:  127, N:  127, K:  127 }
     - { M:  128, N:  128, K:  128 }
-  gpu_arch: '1250'
+  gpu_arch: '125[01]'
 
 - name: matmul_small2
   category: pre_checkin
@@ -2036,7 +2112,7 @@ Tests:
   bias_type: bf16_r
   unit_check: 0
   norm_check: 1
-  gpu_arch: ['^117[01]', '^12(0[01]|50)']
+  gpu_arch: ['^117[01]', '^12[05][01]']
 
 - name: matmul_f8_bf8_dst_fp16_gfx117x_gfx12
   category: pre_checkin
@@ -2053,7 +2129,7 @@ Tests:
   bias_vector: [0, 1]
   bias_type: f16_r
   unit_check: 1
-  gpu_arch: ['^117[01]', '^12(0[01]|50)']
+  gpu_arch: ['^117[01]', '^12[05][01]']
 
 - name: matmul_f8_bf8_dst_bf16_gfx117x_gfx12
   category: pre_checkin
@@ -2070,7 +2146,7 @@ Tests:
   bias_vector: [0, 1]
   bias_type: bf16_r
   unit_check: 1
-  gpu_arch: ['^117[01]', '^12(0[01]|50)']
+  gpu_arch: ['^117[01]', '^12[05][01]']
 
 #scale ab vector//no solution
 #  scaleA: [2]
@@ -2093,7 +2169,7 @@ Tests:
   bias_vector: [0, 1]
   bias_type: f16_r
   unit_check: 1
-  gpu_arch: ['^117[01]', '^12(0[01]|50)']
+  gpu_arch: ['^117[01]', '^12[05][01]']
 
 - name: matmul_real_1b_dst_f8_SCDNotInt_gfx117x_gfx12
   category: pre_checkin
@@ -2112,7 +2188,7 @@ Tests:
   bias_vector: [0, 1]
   bias_type: f16_r
   unit_check: 1
-  gpu_arch: ['^117[01]', '^12(0[01]|50)']
+  gpu_arch: ['^117[01]', '^12[05][01]']
 
 - name: matmul_one_real_precisions_1b_gfx117x_gfx12
   category: quick
@@ -2122,7 +2198,7 @@ Tests:
   transA_transB: *transA_transB_range
   alpha: [ 0.0, 1.0 ]
   beta: [ 0.0, 2.0 ]
-  gpu_arch: ['^117[01]', '^12(0[01]|50)']
+  gpu_arch: ['^117[01]', '^12[05][01]']
 
 - name: matmul_one_integer_precisions_i8_gfx117x_gfx12
   category: quick
@@ -2789,7 +2865,7 @@ Tests:
   bias_type: f32_r
   unit_check: 0
   norm_check: 1
-  gpu_arch: '1250'
+  gpu_arch: '125[01]'
 
 - name: matmul_drelu_bf16
   category: pre_checkin
@@ -2806,7 +2882,7 @@ Tests:
   activation_type: relu
   unit_check: 0
   norm_check: 1
-  gpu_arch: '1250'
+  gpu_arch: '125[01]'
 
 - name: matmul_dgelu_bf16
   category: pre_checkin
@@ -2823,7 +2899,7 @@ Tests:
   activation_type: gelu
   unit_check: 0
   norm_check: 1
-  gpu_arch: '1250'
+  gpu_arch: '125[01]'
 
 - name: matmul_drelu_bias_fp16
   category: pre_checkin
@@ -2861,7 +2937,7 @@ Tests:
   bias_type: f32_r
   unit_check: 0
   norm_check: 1
-  gpu_arch: '1250'
+  gpu_arch: '125[01]'
 
 - name: matmul_bgradb_f8_bf8_fnuz_dst_fp32
   category: pre_checkin
@@ -2914,7 +2990,7 @@ Tests:
   bias_type: f32_r
   bias_source: a
   unit_check: 1
-  gpu_arch: '1250'
+  gpu_arch: '125[01]'
 
 - name: matmul_bias_gelu_aux_fp32
   category: pre_checkin
@@ -3083,7 +3159,7 @@ Tests:
   bias_type: [bf16_r, f32_r]
   bias_source: b
   unit_check: 1
-  gpu_arch: '1250'
+  gpu_arch: '125[01]'
 
 - name: matmul_bgradb_f16
   category: pre_checkin
@@ -3164,7 +3240,7 @@ Tests:
   alpha: 1
   beta: [ 0.0, 2.0 ]
   unit_check: 1
-  gpu_arch: '(9(42|50)|1250)'
+  gpu_arch: '942|950|125[01]'
 
 - name: matmul_gemm_f32_fast_bf16
   category: pre_checkin
@@ -3192,7 +3268,7 @@ Tests:
   alpha: [1.0, 2.0]
   beta: [ 0.0, 2.0 ]
   unit_check: 1
-  gpu_arch: '1250'
+  gpu_arch: '125[01]'
 
 # maf1_0 (MAF1.0): A = sin(idx), B and C = cos(idx), idx = i + j*rows + b*rows*cols of the stored
 # matrix, rounded once from double. The trig sums are not exact, so validate with norm_check.
@@ -3946,7 +4022,7 @@ Tests:
   alpha: 1
   beta: 2.0
   unit_check: 1
-  gpu_arch: '1250'
+  gpu_arch: '125[01]'
 
 - name: matmul_extapi_algo_method_tuning_wgm
   category: pre_checkin
