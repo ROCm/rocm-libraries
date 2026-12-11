@@ -803,12 +803,15 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                 else if constexpr(BiasEnum == BlockAttentionBiasEnum::ALIBI)
                 {
                     const auto current_k_origin = [&]() {
-                        const bool in_sink = (num_sink_loop > i_total_loops);
-                        if(in_sink)
-                            return make_tuple(kN0 * i_total_loops + kv_load_start, 0);
-                        else
-                            return make_tuple(
-                                kN0 * (i_total_loops - num_sink_loop) + physical_seqlen_k_start, 0);
+                        const index_t cur_loop    = i_total_loops;
+                        const index_t sink_loops  = num_sink_loop;
+                        const index_t sink_start  = kv_load_start;
+                        const index_t range_start = physical_seqlen_k_start;
+                        const bool in_sink        = (sink_loops > cur_loop);
+                        return make_tuple(kN0 * cur_loop + (in_sink
+                                                                ? sink_start
+                                                                : range_start - kN0 * sink_loops),
+                                          0);
                     }();
                     constexpr auto s_spans = decltype(s_acc)::get_distributed_spans();
                     sweep_tile_span(s_spans[number<0>{}], [&](auto idx0) {
@@ -835,17 +838,31 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                         // V's window already points one prefetched tile ahead.
                         return make_tuple(v_dram_window.get_window_origin().at(I0) - kN0, 0);
                     }
-                    const bool in_sink_phase = (num_sink_loop > i_total_loops);
-                    if(in_sink_phase)
-                        return make_tuple(kN0 * i_total_loops + kv_load_start, 0);
-                    else
-                        return make_tuple(
-                            kN0 * (i_total_loops - num_sink_loop) + physical_seqlen_k_start, 0);
+                    // Load captured scalars into SSA temporaries before the ternary so SimplifyCFG
+                    // selects values rather than reference-capture stack pointers (preserving SROA
+                    // and zero scratch on sink/bias specializations).
+                    const index_t cur_loop    = i_total_loops;
+                    const index_t sink_loops  = num_sink_loop;
+                    const index_t sink_start  = kv_load_start;
+                    const index_t range_start = physical_seqlen_k_start;
+                    const bool in_sink_phase  = (sink_loops > cur_loop);
+                    return make_tuple(kN0 * cur_loop + (in_sink_phase
+                                                            ? sink_start
+                                                            : range_start - kN0 * sink_loops),
+                                      0);
                 }();
                 if constexpr(kUseCountdownLoop)
                 {
+                    // Under kRowRangeMask (SimplifiedGenericAttentionMask<true> and
+                    // GenericAttentionMask<true, IsLocal> without sinks), GetTileRangeAlongX rounds
+                    // physical_seqlen_k_start down and physical_seqlen_k_end up to multiples of kN0
+                    // (after the empty-range early exit above), so k_origin + kN0 ==
+                    // physical_seqlen_k_end on remaining_loops == 1, while IsEdgeTileForValidRows +
+                    // ApplyRowRangeMask already mask columns >= x_total. Omitting the unreachable
+                    // need_split_check block prevents clang 24 LICM from hoisting per-column
+                    // (physical_seqlen_k_end - 1 - col_offset) VGPRs across mainloop.
                     bool need_split_check = false;
-                    if constexpr(kHasUnevenSplits)
+                    if constexpr(kHasUnevenSplits && !kRowRangeMask)
                     {
                         const bool needs_tail_predicate =
                             k_origin.at(I0) + kN0 > physical_seqlen_k_end;
@@ -860,33 +877,33 @@ struct BlockFmhaPipelineQRKSVSTdmSched
 
                     if constexpr(FmhaMask::IsMasking)
                     {
-                        // Under masking the edge test also covers the KV tail (the tile range is
-                        // rounded up to a tile), so only the mask predicate can fire; the two
-                        // predicates stay separate to keep each one cheap.
-                        if(__builtin_expect(need_split_check, false))
-                        {
-                            set_tile_if(s_acc,
-                                        -numeric<SMPLComputeDataType>::infinity(),
-                                        [&](auto tile_idx) {
-                                            const auto col = k_origin.at(I0) + tile_idx.at(I1);
-                                            return physical_seqlen_k_end <= col;
-                                        });
-                        }
                         if constexpr(kRowRangeMask)
                         {
                             if(__builtin_expect(need_mask_check, false))
                                 ApplyRowRangeMask(s_acc, mask, q_origin.at(I0), k_origin.at(I0));
                         }
-                        else if(__builtin_expect(need_mask_check, false))
+                        else
                         {
-                            // Generic mask (the countdown loop excludes sinks).
-                            set_tile_if(s_acc,
-                                        -numeric<SMPLComputeDataType>::infinity(),
-                                        [&](auto tile_idx) {
-                                            const auto row = q_origin.at(I0) + tile_idx.at(I0);
-                                            const auto col = k_origin.at(I0) + tile_idx.at(I1);
-                                            return mask.IsOutOfBound(row, col);
-                                        });
+                            if(__builtin_expect(need_split_check, false))
+                            {
+                                set_tile_if(s_acc,
+                                            -numeric<SMPLComputeDataType>::infinity(),
+                                            [&](auto tile_idx) {
+                                                const auto col = k_origin.at(I0) + tile_idx.at(I1);
+                                                return physical_seqlen_k_end <= col;
+                                            });
+                            }
+                            if(__builtin_expect(need_mask_check, false))
+                            {
+                                // Non-row-range masks (the countdown loop excludes sinks).
+                                set_tile_if(s_acc,
+                                            -numeric<SMPLComputeDataType>::infinity(),
+                                            [&](auto tile_idx) {
+                                                const auto row = q_origin.at(I0) + tile_idx.at(I0);
+                                                const auto col = k_origin.at(I0) + tile_idx.at(I1);
+                                                return mask.IsOutOfBound(row, col);
+                                            });
+                            }
                         }
                     }
                     else if(__builtin_expect(need_split_check || need_mask_check, false))
