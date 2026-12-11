@@ -124,32 +124,34 @@ bool isSupportedTypedInstruction(const std::string& mnemonic) {
         "buffer_store_b32", "buffer_store_b64",
         "ds_load_b128", "ds_load_tr16_b128", "ds_store_b128", "ds_store_b32",
         "flat_load_b32", "flat_store_b32", "global_prefetch_b8", "s_add_co_ci_u32",
-        "s_add_co_i32", "s_add_co_u32", "s_add_i32", "s_add_u32",
-        "s_addk_co_i32", "s_and_b32", "s_ashr_i32", "s_barrier_signal",
+        "s_add_co_i32", "s_add_co_u32", "s_add_i32", "s_add_nc_u64", "s_add_u32",
+        "s_addk_co_i32", "s_and_b32", "s_and_b64", "s_ashr_i32", "s_barrier_signal",
         "s_barrier_wait", "s_bfe_u32", "s_bitcmp1_b32", "s_bitset0_b32",
         "s_bitset1_b32", "s_cselect_b32", "s_cmp_eq_i32", "s_cmp_eq_u32", "s_cmp_ge_i32",
-        "s_cmp_ge_u32", "s_cmp_le_i32", "s_cmp_lt_i32", "s_cmp_lt_u32",
+        "s_cmp_ge_u32", "s_cmp_le_i32", "s_cmp_lg_u32", "s_cmp_lt_i32", "s_cmp_lt_u32",
         "s_code_end", "s_endpgm", "s_getpc_b64",
-        "s_lshl2_add_u32", "s_lshl_b32", "s_lshr_b32", "s_load_b32", "s_load_b64",
-        "s_max_i32", "s_min_i32", "s_min_u32", "s_mov_b32", "s_mul_hi_u32",
-        "s_mul_i32", "s_nop", "s_or_b32", "s_prefetch_inst", "s_setreg_IMM32_b32",
+        "s_lshl2_add_u32", "s_lshl_b32", "s_lshr_b32", "s_lshr_b64", "s_load_b32", "s_load_b64",
+        "s_max_i32", "s_min_i32", "s_min_u32", "s_mov_b32", "s_mul_f32", "s_mul_hi_u32",
+        "s_mul_i32", "s_mul_u64", "s_nop", "s_or_b32", "s_or_b64", "s_prefetch_inst", "s_setreg_IMM32_b32",
         "s_sub_co_i32", "s_sub_i32", "s_sub_u32", "s_version", "s_wait_alu", "s_wait_dscnt",
         "s_wait_idle", "s_wait_kmcnt", "s_wait_loadcnt", "s_wait_storecnt",
         "s_wait_tensorcnt", "s_waitcnt", "s_xor_b32",
         "tensor_load_to_lds", "tensor_store_from_lds", "v_add_co_ci_u32", "v_add_co_u32",
-        "v_add_f32", "v_add_nc_i32", "v_add_nc_u32", "v_add_nc_u64", "v_and_b32",
-        "v_cmp_eq_f32", "v_cmp_gt_i32", "v_cmp_le_u32", "v_cmp_lt_i32",
-        "v_cmp_lt_u32", "v_cndmask_b32", "v_cvt_f32_bf16", "v_cvt_f32_i32", "v_cvt_f32_u32",
+        "v_add_f32", "v_add_nc_i32", "v_add_nc_u32", "v_add_nc_u64", "v_and_b32", "v_ashrrev_i32",
+        "v_cmp_eq_f32", "v_cmp_eq_u64", "v_cmp_ge_i64", "v_cmp_gt_i32", "v_cmp_gt_i64", "v_cmp_le_i32",
+        "v_cmp_le_i64", "v_cmp_le_u32", "v_cmp_lt_f32", "v_cmp_lt_i32", "v_cmp_lt_i64",
+        "v_cmp_lt_u32", "v_cmp_ne_u32", "v_cmp_ne_u64", "v_cndmask_b32", "v_cvt_f32_bf16", "v_cvt_f32_i32", "v_cvt_f32_u32",
         "v_cvt_pk_bf16_f32",
-        "v_cvt_u32_f32", "v_exp_f32", "v_fma_f32", "v_log_f32", "v_lshlrev_b32",
+        "v_cvt_scalef32_pk8_fp8_f32", "v_cvt_u32_f32", "v_exp_f32", "v_fma_f32", "v_log_f32", "v_lshlrev_b32",
         "v_lshrrev_b32", "v_mad_co_u64_u32", "v_max3_num_f32", "v_max_i32", "v_max_num_f32",
-        "v_mov_b32",
+        "v_min_i32", "v_mov_b32",
         "v_mov_b64",
         "v_mul_f32", "v_mul_hi_u32", "v_mul_i32_i24", "v_mul_lo_u32",
         "v_mul_u32_u24", "v_nop", "v_permlane16_swap_b32", "v_permlanex16_b32",
-        "v_perm_b32", "v_pk_add_f32", "v_pk_mul_f32", "v_rcp_f32", "v_rcp_iflag_f32", "v_readfirstlane_b32",
+        "v_or_b32", "v_perm_b32", "v_pk_add_f32", "v_pk_mul_f32", "v_rcp_f32", "v_rcp_iflag_f32", "v_readfirstlane_b32",
         "v_readlane_b32", "v_sub_f32", "v_sub_nc_i32", "v_sub_u32", "v_subrev_nc_u32",
-        "v_swap_b32", "v_tanh_f32", "v_wmma_f32_16x16x32_bf16", "v_writelane_b32", "v_xor3_b32",
+        "v_swap_b32", "v_tanh_f32", "v_wmma_f32_16x16x32_bf16", "v_wmma_f32_16x16x64_fp8_fp8",
+        "v_writelane_b32", "v_xor3_b32",
         "v_xor_b32",
         // Structural records selected by the target lowering.
         "s_branch", "s_cbranch_execnz", "s_cbranch_execz", "s_cbranch_scc0",
@@ -511,11 +513,28 @@ bool allowsTtmp(const HwInstDesc& desc, bool isDest, size_t operandIndex,
            mnemonic == "s_mov_b32";
 }
 
-bool allowsM0(const HwInstDesc& desc, bool isDest, size_t operandIndex,
-              FieldType fieldType) {
+// A source field that encodes any scalar source code: the SALU ssrc and the VALU src. M0 and null
+// are source codes there (CDNA5 ISA tables 27 and 33).
+bool isScalarSourceField(const HwInstDesc& desc, const HwInstDesc::OperandFieldDesc& field,
+                         bool isDest, size_t operandIndex) {
+    if (isDest || (field.fieldType != FieldType::ssrc && field.fieldType != FieldType::src))
+        return false;
+    // The first source of these forms is a VGPR although the field is typed src (llvm-mc rejects
+    // m0 and null there).
     const std::string_view mnemonic(desc.mnemonic);
-    if (mnemonic == "s_mov_b32")
-        return isDest && operandIndex == 0 && fieldType == FieldType::sdst;
+    return operandIndex != 0 ||
+           (mnemonic != "v_permlanex16_b32" && mnemonic != "v_permlane16_swap_b32");
+}
+
+bool allowsM0(const HwInstDesc& desc, bool isDest, size_t operandIndex,
+              const HwInstDesc::OperandFieldDesc& field) {
+    const FieldType fieldType = field.fieldType;
+    // llvm-mc rejects m0 in every 64-bit source of the allowlisted instructions.
+    if (isScalarSourceField(desc, field, isDest, operandIndex) && field.fieldSizeBits != 64)
+        return true;
+    // M0 is also a scalar destination code, except for a 64-bit destination.
+    if (isDest && fieldType == FieldType::sdst && field.fieldSizeBits != 64) return true;
+    const std::string_view mnemonic(desc.mnemonic);
     if (mnemonic == "s_prefetch_inst")
         return !isDest && operandIndex == 2 && fieldType == FieldType::smem_offset_nok;
     return fieldType == FieldType::sreg_m0;
@@ -580,6 +599,9 @@ void validateOperand(const StinkyRegister& operand, const HwInstDesc& desc,
         if (operand.literalValue == "off" && field.encodeField == EncodeField::saddr &&
             (mnemonic == "flat_load_b32" || mnemonic == "flat_store_b32"))
             return;
+        if (operand.literalValue == "null" &&
+            isScalarSourceField(desc, field, isDest, operandIndex))
+            return;
         if (!isNamedScalarSpecial(operand.literalValue) ||
             !allowsTtmp(desc, isDest, operandIndex, field.fieldType))
             fail(itemIndex, location +
@@ -611,7 +633,9 @@ void validateOperand(const StinkyRegister& operand, const HwInstDesc& desc,
     }
 
     if (isM0(operand)) {
-        if (!allowsM0(desc, isDest, operandIndex, field.fieldType))
+        if (operand.reg.isMinus || operand.reg.isAbs)
+            fail(itemIndex, location + " m0 does not take a negate or absolute flag");
+        if (!allowsM0(desc, isDest, operandIndex, field))
             fail(itemIndex, location + " m0 is not valid for this operand field");
         return;
     }
@@ -655,13 +679,22 @@ void validateOperand(const StinkyRegister& operand, const HwInstDesc& desc,
         operand.reg.type == RegType::V && operand.reg.idx == 254 && operand.reg.num == 4;
     validateRegisterRange(operand, archInfo, location, itemIndex,
                           auditedDsLoadB128BoundaryCrossing);
-    const bool auditedNegatedVfmaSrc0 =
-        std::string_view(desc.mnemonic) == "v_fma_f32" && !isDest && operandIndex == 0 &&
-        operand.reg.type == RegType::V && operand.reg.isMinus && !operand.reg.isAbs;
-    if ((operand.reg.isMinus || operand.reg.isAbs) && !auditedNegatedVfmaSrc0)
+    // The float forms whose NEG bits are audited: a negated VGPR source at
+    // these positions.
+    const std::string_view mnemonic(desc.mnemonic);
+    const bool auditedNegatedFloatSource =
+        !isDest && operand.reg.type == RegType::V && operand.reg.isMinus && !operand.reg.isAbs &&
+        ((mnemonic == "v_fma_f32" && operandIndex <= 2) ||
+         ((mnemonic == "v_add_f32" || mnemonic == "v_mul_f32" || mnemonic == "v_max_num_f32") &&
+          operandIndex <= 1) ||
+         (mnemonic == "v_exp_f32" && operandIndex == 0));
+    if ((operand.reg.isMinus || operand.reg.isAbs) && !auditedNegatedFloatSource)
         fail(itemIndex, location +
-                            " per-operand negate/absolute flags are unsupported outside the "
-                            "audited v_fma_f32 VGPR src0 form");
+                            " per-operand negate/absolute flags are "
+                            "unsupported outside the audited "
+                            "VGPR sources of v_add_f32, v_exp_f32, "
+                            "v_fma_f32, v_max_num_f32 and "
+                            "v_mul_f32");
     if (fieldRequiresVgpr(field.fieldType) && operand.reg.type != RegType::V)
         fail(itemIndex, location + " field requires a VGPR");
     if (fieldRequiresScalar(field.fieldType) && field.fieldType != FieldType::sreg_m0 &&
