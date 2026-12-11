@@ -58,10 +58,11 @@ _SRC = re.compile(r"^;\s*(.+):(\d+)\s*$")
 _REG = re.compile(r"(?<![\w.])([va])(?:(\d+)|\[(\d+):(\d+)\])(?![\w])")
 _ARCH = re.compile(r"amdhsa\.target:\s+\S*?(gfx[0-9a-z-]+)")
 _KV = re.compile(r"^(?:  - |    )\.(\w+):\s*(.+?)\s*$", re.M)
-_PART_OP = re.compile(
-    r"writelane|mac|dot\d*c|mfma|_dpp|_sdwa|swap|permlane"
-    r"|_[fiub]16\b|_[fiub]16_|_sr_|_fp8_|_bf8_|_fp4_"
-)
+_PART_OP = re.compile(r"writelane|mac|dot\d*c|mfma|_dpp|_sdwa|swap|permlane")
+# Result type = first type token of the mnemonic (v_<op>_<dst>[_<src>]); a
+# pk/pkN/NxpkM token before it (or a v_pk_* op) packs that many elements.
+_TYPE_TOK = re.compile(r"(?:[fiub]|bf|fp)(\d+)")
+_PACK_TOK = re.compile(r"(?:(\d+)x)?pk(\d*)[a-z]*")
 _DS_LD = re.compile(r"^ds_(read|bpermute|permute|swizzle|consume|append)")
 
 
@@ -215,6 +216,17 @@ def parse_disassembly(text: str, kernel: str) -> list[Insn]:
     return funcs[kernel]
 
 
+def narrow_dst(op: str) -> bool:
+    """True when a VALU result type fills under 32 bits (e.g. f16, packed fp8)."""
+    toks = op.split("_")
+    for i, tok in enumerate(toks[1:], 1):
+        if m := _TYPE_TOK.fullmatch(tok):
+            pk = _PACK_TOK.fullmatch(toks[i - 1]) or _PACK_TOK.fullmatch(toks[1])
+            count = int(pk[1] or 1) * int(pk[2] or 2) if pk else 1
+            return count * int(m[1]) < 32
+    return False
+
+
 def use_def(op: str, args: str) -> tuple[int, int, bool, bool]:
     """Return (uses_mask, defs_mask, partial_write, unknown_regs)."""
     if op.startswith("s_"):
@@ -227,7 +239,7 @@ def use_def(op: str, args: str) -> tuple[int, int, bool, bool]:
         dst = reg_mask(ops[0])
         if op.startswith("v_mfma") and len(ops) >= 4 and reg_mask(ops[3]) != dst:
             return reg_mask(", ".join(ops[1:])), dst, False, False
-        part = bool(_PART_OP.search(op))
+        part = bool(_PART_OP.search(op)) or narrow_dst(op)
         if "swap" in op or "permlane" in op:
             dst = reg_mask(" ".join(ops[:2]))
         return reg_mask(", ".join(ops[1:])) | (dst if part else 0), dst, part, False

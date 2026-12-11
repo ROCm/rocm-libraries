@@ -259,7 +259,27 @@ def test_vgpr_and_agpr_ranges_are_counted_separately(rr):
         ),
         ("v_mad_u16 v1, v2, v2, v2 op_sel:[0,0,0,1]", 2),
         ("v_cvt_f16_f32_e32 v1, v2", 2),
+        ("v_lshlrev_b16_e32 v1, v2, v2", 2),
+        ("v_cvt_pk_fp8_f32 v1, v2, v2", 2),
+        ("v_cvt_sr_fp8_f32 v1, v2, v2", 2),
+        ("v_cvt_scalef32_pk_fp4_f32 v1, v2, v2, v2", 2),
         ("v_add_f32_e32 v1, v2, v2", 1),
+        # Full 32-bit results from narrow sources (destination type decides).
+        ("v_cvt_f32_f16_e32 v1, v2", 1),
+        ("v_cvt_f32_bf16_e32 v1, v2", 1),
+        ("v_pk_add_f16 v1, v2, v2", 1),
+        ("v_pk_fma_f16 v1, v2, v2, v2", 1),
+        ("v_dot2_f32_f16 v1, v2, v2, v2", 1),
+        ("v_cvt_pkrtz_f16_f32 v1, v2, v2", 1),
+        ("v_mad_u32_u16 v1, v2, v2, v2", 1),
+        ("v_cvt_f32_fp8_e32 v1, v2", 1),
+        ("v_cvt_f32_bf8_e32 v1, v2", 1),
+        ("v_cvt_scalef32_pk_f16_fp8 v1, v2, v2", 1),
+        ("v_cvt_sr_pk_f16_f32 v1, v2, v2, v2", 1),
+        # Wide multi-register destinations: v0 is never read, so it stays dead.
+        ("v_cvt_pk_f32_fp8_e32 v[0:1], v2", 1),
+        ("v_cvt_pk_f32_bf8_e32 v[0:1], v2", 1),
+        ("v_cvt_scalef32_2xpk16_fp6_f32 v[0:5], v[2:17], v[2:17], v2", 1),
     ],
 )
 def test_partial_vs_full_write_liveness(rr, op, expected_held_before):
