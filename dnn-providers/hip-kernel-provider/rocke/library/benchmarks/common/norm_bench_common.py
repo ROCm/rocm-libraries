@@ -45,6 +45,8 @@ from typing import Any, List, Mapping, Optional, Sequence, Tuple
 
 import statistics
 
+from benchmarks.common.batched_timing import TIMINGS as _BATCHED_TIMINGS
+from benchmarks.common.batched_timing import time_launches_hcbatch
 from rocke.helpers.compile import compile_kernel
 from rocke.runtime.launcher import KernelLauncher, LaunchConfig
 from rocke.runtime import (
@@ -53,6 +55,13 @@ from rocke.runtime import (
     time_launches_ext,
     time_launches_staged,
 )
+
+#: The per-call protocols the norm sweeps add to
+#: :data:`~benchmarks.common.batched_timing.TIMINGS` (which ranking knows).
+PER_CALL_TIMINGS = ("direct", "ext")
+#: Every ``--timing`` a norm / batchnorm sweep takes, in one place: the
+#: ``choices=`` of its flag and the membership tests below.
+NORM_TIMINGS = _BATCHED_TIMINGS + PER_CALL_TIMINGS
 
 # Per-dtype ``--validate`` tolerance (max abs error vs a numpy reference, both
 # compared in fp32): fp16's 5e-3 is ``ck_tile_parity``'s own calibrated
@@ -234,13 +243,15 @@ def time_sequence(
 
     if timing == "block":
         return time_launches(call_once, warmup=warmup, iters=iters)
+    if timing == "hcbatch":
+        return time_launches_hcbatch(call_once, warmup=warmup, iters=iters)
     if timing == "staged":
         samples = time_launches_staged(call_once, warmup=warmup, iters=iters)
         return statistics.median(samples)
     if timing == "direct":
         samples = time_launches_direct(call_once, warmup=warmup, iters=iters)
         return statistics.median(samples)
-    raise ValueError(f"unknown timing protocol: {timing!r}")
+    raise ValueError(f"timing must be one of {NORM_TIMINGS}, got {timing!r}")
 
 
 # --------------------------------------------------------------------- #
@@ -439,8 +450,8 @@ def rank_candidates(plans: Sequence[Plan], *, args: Any, timing: str) -> List[An
         label = plans[r.index][0]
         print(f"  [{r.index + 1}/{n}] probe {r.probe_ms:8.3f} ms  {label}", flush=True)
 
-    # batched_timing only knows block/staged; a per-call protocol it lacks
-    # ranks under staged, then re-times its finalists under the real one.
+    # batched_timing ranks only its own protocols; a per-call protocol it
+    # lacks ranks under staged, then re-times its finalists under the real one.
     ranked = batched_timing.rank(
         n,
         make_run,
@@ -451,10 +462,10 @@ def rank_candidates(plans: Sequence[Plan], *, args: Any, timing: str) -> List[An
         finalists=args.fast_rank_finalists,
         chunk=args.fast_rank_chunk,
         primer=args.fast_rank_primer,
-        timing=timing if timing in ("block", "staged") else "staged",
+        timing=timing if timing in batched_timing.TIMINGS else "staged",
         on_probe=on_probe,
     )
-    if timing not in ("block", "staged"):
+    if timing in PER_CALL_TIMINGS:
         for r in ranked:
             if r.ms is not None:
                 _label, artifact, grid, block, call_args = plans[r.index]
