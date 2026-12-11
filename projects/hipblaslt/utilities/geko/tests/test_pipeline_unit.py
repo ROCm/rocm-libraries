@@ -230,6 +230,28 @@ def test_run_configure_device_alias_overrides_devices(monkeypatch: pytest.Monkey
     assert called["adaptive"] is False
 
 
+@pytest.mark.parametrize(
+    "config, expected",
+    [({"EPILOGUES": False}, False), ({"EPILOGUES": True}, True), ({}, True)],
+)
+def test_run_configure_stores_epilogues_in_state(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, config: dict, expected: bool
+) -> None:
+    hip = tmp_path / "hip"
+    hip.mkdir()
+    workload = _make_workload(tmp_path / "wkld.yaml")
+    workdir = tmp_path / "w"
+
+    monkeypatch.setattr(pipeline.bench.log, "summarize", lambda *_a, **_k: (pd.DataFrame(), pd.DataFrame([{"M": 16}])))
+    monkeypatch.setattr(pipeline, "gemm_configs_from_gemm_dataframe", lambda _df: [MagicMock()])
+    monkeypatch.setattr(pipeline.optim, "configure", lambda *_a, **_k: config)
+
+    pipeline.run_configure(str(hip), str(workload), devices=[0], workdir=str(workdir))
+    state = RunState.load(workdir / "run_state.json")
+    assert state.configured
+    assert state.epilogues is expected
+
+
 def test_run_configure_rejects_mx_on_unsupported_arch(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     from geko.schemas import GemmConfig, GemmType
 
@@ -795,6 +817,45 @@ def test_run_optimize_success_writes_final_libs(monkeypatch: pytest.MonkeyPatch,
 
     pipeline.run_optimize(str(hip), workdir=str(workdir), devices=[0])
     assert (workdir / "final_libs" / "lib.yaml").is_file()
+
+
+@pytest.mark.parametrize("epilogues", [True, False])
+def test_run_optimize_passes_epilogues_to_library_steps(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, epilogues: bool
+) -> None:
+    hip = tmp_path / "hip"
+    hip.mkdir()
+    workdir = tmp_path / "w"
+    (workdir / "optimizations").mkdir(parents=True)
+
+    state = RunState.create(_make_workload(tmp_path / "wkld.yaml"))
+    state.configured = True
+    state.epilogues = epilogues
+    state.dump(workdir / "run_state.json")
+
+    monkeypatch.setattr(
+        pipeline.optim.utils,
+        "check_progress",
+        MagicMock(side_effect=[(1, 1, 0), (1, 1, 0)]),
+    )
+    monkeypatch.setattr(pipeline.optim, "run", lambda *_a, **_k: None)
+    monkeypatch.setattr(pipeline.optim, "process_duplicates", lambda *_a, **_k: None)
+
+    merge = MagicMock()
+    full = MagicMock()
+    monkeypatch.setattr(pipeline.library, "merge_solutions", merge)
+    monkeypatch.setattr(pipeline.library, "from_full_dataframe", full)
+    monkeypatch.setattr(
+        pipeline.optim,
+        "analyze",
+        lambda *_a, **_k: (None, pd.DataFrame([{"winner": "reference"}, {"winner": "tuned"}])),
+    )
+    install_codec(monkeypatch)
+
+    pipeline.run_optimize(str(hip), workdir=str(workdir), devices=[0])
+
+    assert merge.call_args.kwargs["epilogues"] is epilogues
+    assert full.call_args.kwargs["epilogues"] is epilogues
 
 
 def test_run_optimize_success_without_analysis_result(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

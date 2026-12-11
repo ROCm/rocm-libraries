@@ -91,7 +91,7 @@ If the YAML omits them, these are filled from `HARDWARE_MAP[ARCH]` in [`load_inp
 | `ONE_SIZE_PER_CONFIG` | One size per output config file |
 | `CMS` / `CMS_PRIORITY` | CMS optimization / tile priority (defaults **on** for `gfx950`, **off** for gfx942 family) |
 | `MI_FILTER` | MI filtering: `0` none, `1` moderate, `2` aggressive |
-| `EPILOGUES` | Include epilogues |
+| `EPILOGUES` | Include epilogues (default `True`). `False` comments out bias, activation, ScaleAlphaVec and ScaleAB in the ProblemType (`UseBeta` stays `True`) and benchmarks with beta 0. With `--tune` the merged libraries then keep the epilogue-off ProblemType and names, and sizes where the shipped kernel wins are left out of `full_libs`: use the tuned library together with the shipped one, since epilogue-off kernels are only selected by calls without bias, activation and scale-alpha vector |
 | `GSU_PER_MI` | `True` gives each MI group the `GlobalSplitU` MIDesign picks for it (the smallest GSU that fills the CUs), with or without `StreamK`. `False` (default) leaves the gfx1250 generic space on one `GlobalSplitU: [-1]`, which Tensile resolves at run time |
 | `DATA_INIT` | Map of Tensile `DataInitType*` / `DataInitSeed` overrides for the emitted `GlobalParameters`, e.g. `{DataInitTypeC: 3, DataInitTypeD: 2, DataInitSeed: 0}` to initialise buffers like a hand-written Tensile config. Default: none (A/B/C/D TrigSin/TrigCos, seed 1) |
 | `ROTATING_BUFFER` | Size in MB of the TensileLite rotating buffer, an integer in 0..2047 (0 disables it). Default: automatic, 1024 MB, except that `search_space: subtile` uses 0 when a size's tensors (A, B, C, D, MX scales) do not fit in 1024 MB; set it to override |

@@ -544,6 +544,8 @@ class RunState:
     - creation timestamp.
     - last modification timestamp.
     - whether configuration and optimization steps are complete.
+    - whether the tuning configs include epilogues (EPILOGUES key); older state
+      files without it load as True.
     """
 
     input_sha256: str
@@ -552,6 +554,7 @@ class RunState:
     last_modified: str
     configured: bool = False
     optimized: bool = False
+    epilogues: bool = True
 
     @classmethod
     def create(cls, input_path: str | Path) -> "RunState":

@@ -622,6 +622,7 @@ def from_full_dataframe(
     lib_dir: str | Path,
     match_table_path: str | Path,
     type_override: str = None,
+    epilogues: bool = True,
 ) -> LibraryCollection:
     """Create full libraries from a DataFrame of solutions.
 
@@ -633,13 +634,18 @@ def from_full_dataframe(
         match_table_path (str | Path): Path to the MatchTable.yaml file.
         type_override (str, optional): Library type to override (e.g., "Equality").
             Defaults to None.
+        epilogues (bool, optional): Whether the tuned libraries carry epilogues. The
+            shipped reference kernels have epilogues, so when False they belong to a
+            different ProblemType: sizes won by the reference are left out, and a
+            library left without sizes is omitted. Defaults to True.
 
     Raises:
         ValueError: If DataFrame missing necessary columns or solution count mismatch.
         ImportError: If ``tensilelite`` is not installed.
 
     Returns:
-        LibraryCollection: LibraryCollection with all solutions / sizes in the DataFrame.
+        LibraryCollection: LibraryCollection with all solutions / sizes in the DataFrame
+        (without the reference-won sizes when ``epilogues`` is False).
     Note:
         Groups solutions by GEMM type and creates separate library files
         with the best of tuned, reference solutions and their corresponding sizes.
@@ -660,6 +666,8 @@ def from_full_dataframe(
         match_table = yaml.load(f, Loader=SafeLoader)
 
     lib_dir = Path(lib_dir)
+    if not epilogues:
+        df = df[df["winner"] != "reference"]
     n_sols = len(df)
 
     ref_libs = {}

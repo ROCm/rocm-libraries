@@ -3,6 +3,7 @@
 
 """Tensile and hipBLASLt workload rows; compatibility with bench.log.parse."""
 
+import json
 from pathlib import Path
 
 import pytest
@@ -240,3 +241,20 @@ def test_zgemm_hipblaslt_roundtrip() -> None:
     assert a_t == "f64_c" and b_t == "f64_c" and c_t == "f64_c" and comp == "f64_r"
     gt = GemmType.from_hipblaslt("N", "N", a_t, b_t, c_t, comp)
     assert (gt.data_type, gt.dest_data_type, gt.compute_data_type) == ("Z", "Z", "Z")
+
+
+def test_runstate_epilogues_default_round_trip_and_legacy_file(tmp_path: Path) -> None:
+    input_file = tmp_path / "in.yaml"
+    input_file.write_text("x\n")
+    state = RunState.create(input_file)
+    assert state.epilogues is True
+
+    out = tmp_path / "run_state.json"
+    state.epilogues = False
+    state.dump(out)
+    assert RunState.load(out).epilogues is False
+
+    data = json.loads(out.read_text())
+    del data["epilogues"]
+    out.write_text(json.dumps(data))
+    assert RunState.load(out).epilogues is True
