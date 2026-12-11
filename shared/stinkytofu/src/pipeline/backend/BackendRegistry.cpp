@@ -106,9 +106,11 @@ bool BackendRegistry::parseArchKey(const std::string& archStr, std::array<int, 3
 
 // Anchor declarations — one per backend TU. Adding a new backend? Add its anchor here.
 void anchorGfx1250Backend();
+void anchorGfx1251Backend();
 
 void BackendRegistry::registerAllBackends() {
     anchorGfx1250Backend();
+    anchorGfx1251Backend();
 }
 
 }  // namespace stinkytofu

@@ -1368,6 +1368,33 @@ void hipblaslt_init_device(ABC_dims                 abc,
     }
 }
 
+// Complex fp16/bf16 accumulator probe on interleaved components: A = 1+1i, C = 0 and B real,
+// +c for the first half of K and -c for the second. The exact result is 0, but the running sum
+// leaves fp16 range (CH) or bf16 precision (CBF) before it cancels, also when a kernel keeps its
+// accumulator in reduced precision only between K chunks of up to 128 (K >= 1024).
+template <typename T>
+static void fill_complex_lowp_accumulator_probe(
+    ABC_dims abc, T* A, size_t M, size_t N, size_t lda, size_t stride, size_t batch_count, float c)
+{
+    const size_t ld = 2 * lda; // component view: 2*M real components per column
+    if(abc != ABC_dims::B)
+    {
+        const float v = abc == ABC_dims::A ? 1.f : 0.f;
+        fill_batch(A, 2 * M, N, ld, 2 * stride, batch_count,
+                   [v] __host__ __device__(size_t) -> T { return T(v); });
+        return;
+    }
+    // Match fp16_accumulator_probe B: a nonzero stride spanning each slab. For B, M is K.
+    const size_t eff = stride ? std::max(2 * stride, ld * N) : ld * N;
+    auto value = [eff, ld, M, c] __host__ __device__(size_t idx) -> T {
+        const size_t r = (idx % eff) % ld;
+        if(r & 1)
+            return T(0.f); // imaginary part of B
+        return T(r / 2 < M / 2 ? c : -c);
+    };
+    fill_batch(A, 2 * M, N, ld, eff, batch_count, value);
+}
+
 void hipblaslt_init_device(ABC_dims                 abc,
                            hipblaslt_initialization init,
                            bool                     is_nan,
@@ -1485,6 +1512,31 @@ void hipblaslt_init_device(ABC_dims                 abc,
                                                     lda,
                                                     stride,
                                                     batch_count);
+        break;
+    case HIP_C_16F:
+    case HIP_C_16BF:
+        if(init == hipblaslt_initialization::fp16_accumulator_probe)
+        {
+            if(type == HIP_C_16F) // 32 * 2048 already exceeds the fp16 range; K >= 1024 for both
+                fill_complex_lowp_accumulator_probe(
+                    abc, static_cast<hipblasLtHalf*>(A), M, N, lda, stride, batch_count, 2048.f);
+            else // multiples of 1 + 2^-7 need more than bf16's 8 significant bits
+                fill_complex_lowp_accumulator_probe(
+                    abc, static_cast<hip_bfloat16*>(A), M, N, lda, stride, batch_count, 1.0078125f);
+            break;
+        }
+        // Interleaved complex fp16/bf16: initialize as 2*M real components per column.
+        hipblaslt_init_device(abc,
+                              init,
+                              is_nan,
+                              A,
+                              2 * M,
+                              N,
+                              2 * lda,
+                              type == HIP_C_16F ? HIP_R_16F : HIP_R_16BF,
+                              2 * stride,
+                              batch_count,
+                              norm_dist_one_special_type);
         break;
     default:
         hipblaslt_cerr << "Error type in hipblaslt_init_device" << std::endl;
