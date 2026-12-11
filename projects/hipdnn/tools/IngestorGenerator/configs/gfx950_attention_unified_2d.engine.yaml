@@ -5,6 +5,8 @@
 # space is reduced. The shipped kernel set is configs/gfx950_attention_unified_2d.yaml;
 # tests/test_registry_regeneration.py gates it against this manifest.
 #
+# The same manifest also enumerates the dropout kernels (spec fields dropout, dropout_mask).
+#
 #     python tools/registry_enumerator.py --manifest configs/gfx950_attention_unified_2d.engine.yaml --out <scratch>/config.yaml
 #
 # The kernel is rocKE's gfx950 paged unified-attention 2D prefill (vLLM
@@ -41,7 +43,7 @@ engine:
       - af8bdded-7551-437e-82d9-2c2f7c070dca
       - d83da43e-f23a-4216-ba8a-8c047880a8f2
   trained_catalog_sha256:
-    gfx950: 4fabc35df9a992176a08839d0176e2dc16183cd63854bc545d4f78ac8fa2a1bd
+    gfx950: f74c7cc5e36122da67b6db2cb5496d7ac2ed1f6d937695d927030a4a58102e2e
 kmd_fields:
 - name: dtype
   type: string
@@ -101,8 +103,8 @@ kmd_fields:
   type: int
   default_value: 0
 # 1 for a kernel built with dropout on P, in Philox form (dropout) or reading an explicit
-# mask (dropout_mask); those kernels live in the satellite bundle
-# gfx950_attention_unified_2d_dropout. A kernel that omits the field was built without it (builder_default).
+# mask (dropout_mask); this bundle holds both kinds. A kernel that omits the field was built
+# without it (builder_default).
 - name: dropout
   type: int
   default_value: 0
@@ -127,8 +129,10 @@ specialization:
   - use_mfma_32x32
   - use_transposed_qk_32x32
   - emit_lse
-  # The dropout satellite's fields: no kernel here is built with them (builder_default).
-  matcher_only_fields: [dropout, dropout_mask]
+  # The dropout kernels' form (builder_default 0 for the others).
+  - dropout
+  - dropout_mask
+  matcher_only_fields: []
   vocabulary:
     dtype:
       bf16: BF16
@@ -162,6 +166,10 @@ specialization:
       field: use_transposed_qk_32x32
     emit_lse:
       field: emit_lse
+    dropout:
+      field: dropout
+    dropout_mask:
+      field: dropout_mask
 kernel_source_kind: rocke
 workspace_policy: derived
 
@@ -228,6 +236,9 @@ enumerate:
       values: [bf16, fp16]
     - fields: [mask_type]
       values: [NO_MASK, TOP_LEFT_CAUSAL, BOTTOM_RIGHT_CAUSAL]
+    # Every section crosses the same fields: the plain kernels' request has no dropout.
+    - fields: [dropout_p, dropout_mask]
+      values: [[0.0, false]]
   sweep_level: production
   # Full space per geometry: every production sweep spec sharing the cell's feature
   # fields. The codegen flag stacks and waves_per_eu are held at the registry default
@@ -281,6 +292,9 @@ enumerate:
           values: [bf16, fp16]
         - fields: [mask_type]
           values: [NO_MASK, TOP_LEFT_CAUSAL, BOTTOM_RIGHT_CAUSAL]
+        # Every section crosses the same fields: the plain kernels' request has no dropout.
+        - fields: [dropout_p, dropout_mask]
+          values: [[0.0, false]]
       spec_fields: *spec_fields
     # The 32x32 MFMA path with a wide (row-major) QK tile: 4 warps x 32 rows, 4-page tile.
     - pin: {algorithm: unified_tuning, spec_id: gfx950_u2d_wide32_nw4_mw32_t4xb_llvm}
@@ -303,11 +317,146 @@ enumerate:
       spec_fields: *spec_fields
       spec_overrides: {emit_lse: true, lse_layout: head_major}
       kernel_name_template: attention_unified_2d.{dtype}_d{head_size}_hq{num_query_heads}_kv{num_kv_heads}_m{mask_type}_bs{block_size}_t{tile_size}_nw{num_warps}_mw{block_m_per_warp}_x{use_mfma_32x32}{use_transposed_qk_32x32}_lsehm.gfx950
+    # Dropout kernels (spec dropout: Philox, name token _dropout; dropout_mask: explicit mask, _dropout_mask), one section per form and tile.
+    # Philox form.
+    - kernel_name_template: attention_unified_2d.{dtype}_d{head_size}_hq{num_query_heads}_kv{num_kv_heads}_m{mask_type}_bs{block_size}_t{tile_size}_nw{num_warps}_mw{block_m_per_warp}_x{use_mfma_32x32}{use_transposed_qk_32x32}_dropout.gfx950
+      pin: {algorithm: unified_tuning, spec_id: gfx950_u2d_narrow_nw4_mw16_t4xb_llvm}
+      fixed: {arch: gfx950, kv_block_size: 16, batch: 511, seqlen_q: 512, seqlen_k: 512}
+      cells:
+        - fields: [hdim_q, hdim_v, nhead_q, nhead_k, dtype, mask_type, dropout_p, dropout_mask]
+          values:
+            - [128, 128, 128, 8, bf16, NO_MASK, 0.1, false]
+            - [128, 128, 128, 8, bf16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+            - [128, 128, 28, 4, bf16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+            - [128, 128, 32, 32, bf16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+            - [128, 128, 32, 8, bf16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+            - [128, 128, 40, 40, bf16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+            - [128, 128, 40, 8, bf16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+            - [128, 128, 48, 8, bf16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+            - [128, 128, 64, 4, bf16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+            - [128, 128, 64, 8, bf16, NO_MASK, 0.1, false]
+            - [128, 128, 64, 8, bf16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+            - [128, 128, 96, 8, bf16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+            - [64, 64, 64, 8, bf16, NO_MASK, 0.1, false]
+            - [64, 64, 64, 8, bf16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+            - [128, 128, 128, 8, fp16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+            - [128, 128, 28, 4, fp16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+            - [128, 128, 32, 32, fp16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+            - [128, 128, 32, 8, fp16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+            - [128, 128, 40, 40, fp16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+            - [128, 128, 40, 8, fp16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+            - [128, 128, 64, 4, fp16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+            - [128, 128, 64, 8, fp16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+      space: slice
+      free_fields: []
+      spec_fields: [head_size, block_size, num_query_heads, num_kv_heads, dtype, use_sinks, sliding_window, has_softcap, num_seqs, num_warps, block_m_per_warp, tile_size, causal_top_left, right_bound, use_mfma_32x32, use_transposed_qk_32x32, use_i64_kv_addr, dropout, dropout_mask]
+      max_kernels: 22
+    # Philox form, LSE twin.
+    - kernel_name_template: attention_unified_2d.{dtype}_d{head_size}_hq{num_query_heads}_kv{num_kv_heads}_m{mask_type}_bs{block_size}_t{tile_size}_nw{num_warps}_mw{block_m_per_warp}_x{use_mfma_32x32}{use_transposed_qk_32x32}_lsehm_dropout.gfx950
+      pin: {algorithm: unified_tuning, spec_id: gfx950_u2d_narrow_nw4_mw16_t4xb_llvm}
+      fixed: {arch: gfx950, kv_block_size: 16, batch: 511, seqlen_q: 512, seqlen_k: 512}
+      cells:
+        - fields: [hdim_q, hdim_v, nhead_q, nhead_k, dtype, mask_type, dropout_p, dropout_mask]
+          values:
+            - [128, 128, 128, 8, bf16, NO_MASK, 0.1, false]
+            - [128, 128, 128, 8, bf16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+            - [128, 128, 28, 4, bf16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+            - [128, 128, 32, 32, bf16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+            - [128, 128, 32, 8, bf16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+            - [128, 128, 40, 40, bf16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+            - [128, 128, 40, 8, bf16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+            - [128, 128, 48, 8, bf16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+            - [128, 128, 64, 4, bf16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+            - [128, 128, 64, 8, bf16, NO_MASK, 0.1, false]
+            - [128, 128, 64, 8, bf16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+            - [128, 128, 96, 8, bf16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+            - [64, 64, 64, 8, bf16, NO_MASK, 0.1, false]
+            - [64, 64, 64, 8, bf16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+            - [128, 128, 128, 8, fp16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+            - [128, 128, 28, 4, fp16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+            - [128, 128, 32, 32, fp16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+            - [128, 128, 32, 8, fp16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+            - [128, 128, 40, 40, fp16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+            - [128, 128, 40, 8, fp16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+            - [128, 128, 64, 4, fp16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+            - [128, 128, 64, 8, fp16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+      spec_overrides: {emit_lse: true, lse_layout: head_major}
+      space: slice
+      free_fields: []
+      spec_fields: [head_size, block_size, num_query_heads, num_kv_heads, dtype, use_sinks, sliding_window, has_softcap, num_seqs, num_warps, block_m_per_warp, tile_size, causal_top_left, right_bound, use_mfma_32x32, use_transposed_qk_32x32, use_i64_kv_addr, dropout, dropout_mask]
+      max_kernels: 22
+    # Explicit-mask form.
+    - kernel_name_template: attention_unified_2d.{dtype}_d{head_size}_hq{num_query_heads}_kv{num_kv_heads}_m{mask_type}_bs{block_size}_t{tile_size}_nw{num_warps}_mw{block_m_per_warp}_x{use_mfma_32x32}{use_transposed_qk_32x32}_dropout_mask.gfx950
+      pin: {algorithm: unified_tuning, spec_id: gfx950_u2d_narrow_nw4_mw16_t4xb_llvm}
+      fixed: {arch: gfx950, kv_block_size: 16, batch: 511, seqlen_q: 512, seqlen_k: 512}
+      cells:
+        - fields: [hdim_q, hdim_v, nhead_q, nhead_k, dtype, mask_type, dropout_p, dropout_mask]
+          values:
+            - [128, 128, 128, 8, bf16, NO_MASK, 0.0, true]
+            - [128, 128, 128, 8, bf16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+            - [128, 128, 28, 4, bf16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+            - [128, 128, 32, 32, bf16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+            - [128, 128, 32, 8, bf16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+            - [128, 128, 40, 40, bf16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+            - [128, 128, 40, 8, bf16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+            - [128, 128, 48, 8, bf16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+            - [128, 128, 64, 4, bf16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+            - [128, 128, 64, 8, bf16, NO_MASK, 0.0, true]
+            - [128, 128, 64, 8, bf16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+            - [128, 128, 96, 8, bf16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+            - [64, 64, 64, 8, bf16, NO_MASK, 0.0, true]
+            - [64, 64, 64, 8, bf16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+            - [128, 128, 128, 8, fp16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+            - [128, 128, 28, 4, fp16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+            - [128, 128, 32, 32, fp16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+            - [128, 128, 32, 8, fp16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+            - [128, 128, 40, 40, fp16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+            - [128, 128, 40, 8, fp16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+            - [128, 128, 64, 4, fp16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+            - [128, 128, 64, 8, fp16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+      space: slice
+      free_fields: []
+      spec_fields: [head_size, block_size, num_query_heads, num_kv_heads, dtype, use_sinks, sliding_window, has_softcap, num_seqs, num_warps, block_m_per_warp, tile_size, causal_top_left, right_bound, use_mfma_32x32, use_transposed_qk_32x32, use_i64_kv_addr, dropout, dropout_mask]
+      max_kernels: 22
+    # Explicit-mask form, LSE twin.
+    - kernel_name_template: attention_unified_2d.{dtype}_d{head_size}_hq{num_query_heads}_kv{num_kv_heads}_m{mask_type}_bs{block_size}_t{tile_size}_nw{num_warps}_mw{block_m_per_warp}_x{use_mfma_32x32}{use_transposed_qk_32x32}_lsehm_dropout_mask.gfx950
+      pin: {algorithm: unified_tuning, spec_id: gfx950_u2d_narrow_nw4_mw16_t4xb_llvm}
+      fixed: {arch: gfx950, kv_block_size: 16, batch: 511, seqlen_q: 512, seqlen_k: 512}
+      cells:
+        - fields: [hdim_q, hdim_v, nhead_q, nhead_k, dtype, mask_type, dropout_p, dropout_mask]
+          values:
+            - [128, 128, 128, 8, bf16, NO_MASK, 0.0, true]
+            - [128, 128, 128, 8, bf16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+            - [128, 128, 28, 4, bf16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+            - [128, 128, 32, 32, bf16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+            - [128, 128, 32, 8, bf16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+            - [128, 128, 40, 40, bf16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+            - [128, 128, 40, 8, bf16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+            - [128, 128, 48, 8, bf16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+            - [128, 128, 64, 4, bf16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+            - [128, 128, 64, 8, bf16, NO_MASK, 0.0, true]
+            - [128, 128, 64, 8, bf16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+            - [128, 128, 96, 8, bf16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+            - [64, 64, 64, 8, bf16, NO_MASK, 0.0, true]
+            - [64, 64, 64, 8, bf16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+            - [128, 128, 128, 8, fp16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+            - [128, 128, 28, 4, fp16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+            - [128, 128, 32, 32, fp16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+            - [128, 128, 32, 8, fp16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+            - [128, 128, 40, 40, fp16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+            - [128, 128, 40, 8, fp16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+            - [128, 128, 64, 4, fp16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+            - [128, 128, 64, 8, fp16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+      spec_overrides: {emit_lse: true, lse_layout: head_major}
+      space: slice
+      free_fields: []
+      spec_fields: [head_size, block_size, num_query_heads, num_kv_heads, dtype, use_sinks, sliding_window, has_softcap, num_seqs, num_warps, block_m_per_warp, tile_size, causal_top_left, right_bound, use_mfma_32x32, use_transposed_qk_32x32, use_i64_kv_addr, dropout, dropout_mask]
+      max_kernels: 22
 
 reduction:
   fields:
     # Spec fields: the mask kind is the spec's (causal_top_left, right_bound) pair.
-    feature: [dtype, head_size, num_query_heads, num_kv_heads, causal_top_left, right_bound, sliding_window, block_size, num_seqs, emit_lse]
+    feature: [dtype, head_size, num_query_heads, num_kv_heads, causal_top_left, right_bound, sliding_window, block_size, num_seqs, emit_lse, dropout, dropout_mask]
     # The geometry: constant within a section, so variant reduction compares sections.
     performance:
       - {name: tile_size}
@@ -318,7 +467,8 @@ reduction:
     # Codegen flag stacks and the occupancy hint the production sweep varies inside one
     # geometry; held at the registry default.
     ignored: [waves_per_eu, use_v_double_buffer, use_staggered_iter_wait, use_sched_barrier, sched_barrier_mask, use_register_pv, use_early_v_schedule, kv_ring_depth, use_kq_lds_pad, kq_lds_pad_halves, use_transposed_scalar_state, use_transposed_invariant_hoist, use_transposed_mask_once, use_transposed_half_local_pv, use_mfma32_skip_legacy_qreg, use_transposed_mask_limit, use_grouped_kv2_softmax, use_agpr_alloc_zero, use_k_single_buffer, use_q_direct_reg, use_softmax_mfma_interleave, softmax_interleave_mode, use_mask_phase_split]
-  aot_budget_per_arch: 1000
+  # Plain and dropout kernels together: 990 + 88.
+  aot_budget_per_arch: 1100
 
 ground_truth:
   graph_template: templates/attention_sdpa_fwd.graph.json
@@ -395,3 +545,19 @@ launch_surface:
       block_table_stride, qq_bias_stride0). Validated at prepare() time by
       buildIngestorKernelCode(..., expectedSignature); names are load-bearing.
     test: dnn-providers/hip-kernel-provider/src/tests/engines/kernel_ingestor_engine/packs/TestGfx950AttentionUnified2DSignature.cpp
+
+  # A dropout kernel's form and its launch block (dispatch.dropout.v1 / .dropout_mask.v1).
+  - name: dropout
+    python_source: kernels/common/attention_unified.py:_attn_signature
+    cpp_mirror: dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/AttentionDropout.hpp
+    kmd_fields: [dropout, dropout_mask]
+    guard: >
+      candidateDropoutForm() reads dropout and dropout_mask as 0 or 1 (absent is 0, the
+      KMD default) and answers nullopt for any other value or for both set, which
+      kernelMatches() declines; the gfx950 candidate parse also declines a dropout form on
+      the non-transposed 32x32 body. kernelMatches() admits a candidate only when its form
+      is the one the graph's dropout attributes ask for (admitDropout: probability, seed
+      and offset for Philox; the mask and scale tensors for the explicit mask), and a graph
+      without dropout only a candidate with neither field set. The dropout block is
+      appended after the 18 arguments; the plan is saved under the form's contract.
+    test: dnn-providers/hip-kernel-provider/src/tests/engines/kernel_ingestor_engine/packs/TestGfx950AttentionUnified2DMatchers.cpp

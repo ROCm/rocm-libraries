@@ -495,8 +495,8 @@ const hipdnn_plugin_sdk::ingestor::DescriptorCatalog& runtimeCatalog()
 }
 
 /// Calls @p visit for every kernel runtimeCatalog() serves @p engine with on SERVED_ARCH, except
-/// the dropout satellite's: no case here builds a dropout graph, and a satellite kernel's other
-/// metadata equals a home kernel's.
+/// the ones built with dropout: no case here builds a dropout graph, and such a kernel's other
+/// metadata equals a plain kernel's.
 template <typename Visit>
 void forEachServedKernel(const char* engine, Visit&& visit)
 {

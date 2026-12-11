@@ -47,6 +47,8 @@ def manifest() -> dict:
         pytest.skip(f"rocKE library not in this checkout: {_ROCKE_LIBRARY}")
     re_.bind_provider(manifest.get("provider_root"))
     manifest["enumerate"]["space"] = "full"
+    # The dropout sections cross their own cells; these tests read the primary grid only.
+    manifest["enumerate"].pop("also", None)
     manifest["enumerate"]["cells"] = [
         {
             "fields": ["hdim_q", "hdim_v", "nhead_q", "nhead_k"],

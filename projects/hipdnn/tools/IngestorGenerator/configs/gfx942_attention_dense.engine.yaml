@@ -5,6 +5,8 @@
 # space is reduced. The shipped kernel set is configs/gfx942_attention_dense.yaml;
 # tests/test_registry_regeneration.py gates it against this manifest.
 #
+# The same manifest also enumerates the dropout kernels (spec fields dropout, dropout_mask).
+#
 #     python tools/registry_enumerator.py --manifest configs/gfx942_attention_dense.engine.yaml --out <scratch>/config.yaml
 #
 # The generated packs/Gfx942AttentionDenseNative.cpp and
@@ -68,7 +70,7 @@ engine:
     sort_kernel_catalog:
       gfx942: [18bb432e-d871-4290-9ae8-f5111aaf2ffe]
   trained_catalog_sha256:
-    gfx942: 380a508ad8566e3be17143aae7cec238e5f796bce2538a11c409a1075b5539e4
+    gfx942: 97960b5138813bf22913e09e8fb08ae211215780a3fe1f2cd4757923171eb0b2
 kmd_fields:
 - name: dtype
   type: string
@@ -174,8 +176,8 @@ kmd_fields:
 - name: use_exp2_fast
   type: int
 # 1 for a kernel built with dropout on P, in Philox form (dropout) or reading an explicit
-# mask (dropout_mask); those kernels live in the satellite bundle
-# gfx942_attention_dense_dropout. A kernel that omits the field was built without it (builder_default).
+# mask (dropout_mask); this bundle holds both kinds. A kernel that omits the field was built
+# without it (builder_default).
 - name: dropout
   type: int
   default_value: 0
@@ -214,8 +216,10 @@ specialization:
   - lds_k_group_pad
   - use_cfvst
   - use_exp2_fast
-  # The dropout satellite's fields: no kernel here is built with them (builder_default).
-  matcher_only_fields: [dropout, dropout_mask]
+  # The dropout kernels' form (builder_default 0 for the others).
+  - dropout
+  - dropout_mask
+  matcher_only_fields: []
   vocabulary:
     dtype:
       bf16: BF16
@@ -277,6 +281,10 @@ specialization:
       method: resolved_use_cfvst
     use_exp2_fast:
       method: resolved_use_exp2_fast
+    dropout:
+      field: dropout
+    dropout_mask:
+      field: dropout_mask
 kernel_source_kind: rocke
 workspace_policy: none
 
@@ -332,6 +340,9 @@ enumerate:
         - [TOP_LEFT_CAUSAL, 2048]
     # Innermost: each kernel's LSE twin follows it. The twin differs only in the trailing
     # lse_ptr store, so it shares the cell's knob space.
+    # Every section crosses the same fields: the plain kernels' request has no dropout.
+    - fields: [dropout_p, dropout_mask]
+      values: [[0.0, false]]
     - fields: [emit_lse]
       values: [false, true]
   sweep_level: production
@@ -344,12 +355,176 @@ enumerate:
   # Frozen build cost of a `space: slice` enumeration (unused under `space: full`, whose
   # bound is reduction.aot_budget_per_arch).
   max_kernels: 1600
+  also:
+  # Dropout kernels (spec dropout: Philox, name token _dropout; dropout_mask: explicit mask, _dropout_mask), one section per form and tile.
+  # Philox form: D128 on the persistent grid at 128/64.
+  - kernel_name_template: "attention_dense.{dtype}_d{head_size}_c{causal}_swa{sliding_window}_lse{emit_lse}_bm{block_m}_bn{block_n}_lds_row_pad{lds_row_pad}_pv_priority{pv_priority}_persistent{persistent}_persist_decode{persist_decode}_nonpersist_decode{nonpersist_decode}_lds_num_buffers{lds_num_buffers}_v_reg_prefetch{v_reg_prefetch}_causal_diag_split{causal_diag_split}_o_store_width{o_store_width}_pv_loop_order{pv_loop_order}_use_cfvstu{use_cfvst}_use_exp2_fastu{use_exp2_fast}_lds_k_group_pad{lds_k_group_pad}_dropout.gfx942"
+    pin: {algorithm: attention_dense, spec_id: gfx942_dense_persist_aot}
+    fixed: {arch: gfx942, batch: 1, seqlen_q: 512, seqlen_k: 512, nhead_q: 8, nhead_k: 8}
+    cells:
+      - fields: [hdim_q, hdim_v, dtype, mask_type, sliding_window, dropout_p, dropout_mask]
+        values:
+          - [128, 128, bf16, TOP_LEFT_CAUSAL, 0, 0.1, false]
+          - [128, 128, bf16, NO_MASK, 0, 0.1, false]
+          - [128, 128, fp16, TOP_LEFT_CAUSAL, 0, 0.1, false]
+      - fields: [emit_lse]
+        values: [false, true]
+    spec_overrides: {block_m: 128, use_cfvst: true, use_exp2_fast: true}
+    space: slice
+    free_fields: []
+    spec_fields: [dtype, head_size, num_query_heads, num_kv_heads, causal, batch, seqlen_q, seqlen_kv, sliding_window, ragged, varlen, paged, persistent, block_m, block_n, waves_per_eu, lds_k_group_pad, lazy_rescale, interleave, persist_decode, num_persistent, block_size, num_kv_blocks, use_sinks, causal_bottom_right, lds_row_pad, v_row_pad, use_cfvst, use_v_swizzle, use_exp2_fast, iglp, lds_num_buffers, iglp_mode, pv_loop_order, o_store_width, pv_priority, pv_sched_fence_mask, causal_diag_split, emit_lse, nonpersist_decode, kv_segments, window_wave_skip, v_reg_prefetch, chiplet_num_xcds, dropout, dropout_mask]
+    max_kernels: 6
+  # Philox form: D64 on the qb_minor grid at 128/64.
+  - kernel_name_template: "attention_dense.{dtype}_d{head_size}_c{causal}_swa{sliding_window}_lse{emit_lse}_bm{block_m}_bn{block_n}_lds_row_pad{lds_row_pad}_pv_priority{pv_priority}_persistent{persistent}_persist_decode{persist_decode}_nonpersist_decode{nonpersist_decode}_lds_num_buffers{lds_num_buffers}_v_reg_prefetch{v_reg_prefetch}_causal_diag_split{causal_diag_split}_o_store_width{o_store_width}_pv_loop_order{pv_loop_order}_use_cfvstu{use_cfvst}_use_exp2_fastu{use_exp2_fast}_lds_k_group_pad{lds_k_group_pad}_dropout.gfx942"
+    pin: {algorithm: attention_dense, spec_id: gfx942_dense_qbminor}
+    fixed: {arch: gfx942, batch: 1, seqlen_q: 512, seqlen_k: 512, nhead_q: 8, nhead_k: 8}
+    cells:
+      - fields: [hdim_q, hdim_v, dtype, mask_type, sliding_window, dropout_p, dropout_mask]
+        values:
+          - [64, 64, bf16, TOP_LEFT_CAUSAL, 0, 0.1, false]
+          - [64, 64, bf16, NO_MASK, 0, 0.1, false]
+      - fields: [emit_lse]
+        values: [false, true]
+    spec_overrides: {block_m: 128, use_cfvst: false, use_exp2_fast: true}
+    space: slice
+    free_fields: []
+    spec_fields: [dtype, head_size, num_query_heads, num_kv_heads, causal, batch, seqlen_q, seqlen_kv, sliding_window, ragged, varlen, paged, persistent, block_m, block_n, waves_per_eu, lds_k_group_pad, lazy_rescale, interleave, persist_decode, num_persistent, block_size, num_kv_blocks, use_sinks, causal_bottom_right, lds_row_pad, v_row_pad, use_cfvst, use_v_swizzle, use_exp2_fast, iglp, lds_num_buffers, iglp_mode, pv_loop_order, o_store_width, pv_priority, pv_sched_fence_mask, causal_diag_split, emit_lse, nonpersist_decode, kv_segments, window_wave_skip, v_reg_prefetch, chiplet_num_xcds, dropout, dropout_mask]
+    max_kernels: 4
+  # Philox form: D64 on the qb_minor grid at the default 256/64.
+  - kernel_name_template: "attention_dense.{dtype}_d{head_size}_c{causal}_swa{sliding_window}_lse{emit_lse}_bm{block_m}_bn{block_n}_lds_row_pad{lds_row_pad}_pv_priority{pv_priority}_persistent{persistent}_persist_decode{persist_decode}_nonpersist_decode{nonpersist_decode}_lds_num_buffers{lds_num_buffers}_v_reg_prefetch{v_reg_prefetch}_causal_diag_split{causal_diag_split}_o_store_width{o_store_width}_pv_loop_order{pv_loop_order}_use_cfvstu{use_cfvst}_use_exp2_fastu{use_exp2_fast}_lds_k_group_pad{lds_k_group_pad}_dropout.gfx942"
+    pin: {algorithm: attention_dense, spec_id: gfx942_dense_qbminor}
+    fixed: {arch: gfx942, batch: 1, seqlen_q: 512, seqlen_k: 512, nhead_q: 8, nhead_k: 8}
+    cells:
+      - fields: [hdim_q, hdim_v, dtype, mask_type, sliding_window, dropout_p, dropout_mask]
+        values:
+          - [64, 64, bf16, TOP_LEFT_CAUSAL, 0, 0.1, false]
+      - fields: [emit_lse]
+        values: [false, true]
+    spec_overrides: {use_cfvst: false, use_exp2_fast: true}
+    space: slice
+    free_fields: []
+    spec_fields: [dtype, head_size, num_query_heads, num_kv_heads, causal, batch, seqlen_q, seqlen_kv, sliding_window, ragged, varlen, paged, persistent, block_m, block_n, waves_per_eu, lds_k_group_pad, lazy_rescale, interleave, persist_decode, num_persistent, block_size, num_kv_blocks, use_sinks, causal_bottom_right, lds_row_pad, v_row_pad, use_cfvst, use_v_swizzle, use_exp2_fast, iglp, lds_num_buffers, iglp_mode, pv_loop_order, o_store_width, pv_priority, pv_sched_fence_mask, causal_diag_split, emit_lse, nonpersist_decode, kv_segments, window_wave_skip, v_reg_prefetch, chiplet_num_xcds, dropout, dropout_mask]
+    max_kernels: 2
+  # Philox form: D128 on the persistent grid at the default 256/64.
+  - kernel_name_template: "attention_dense.{dtype}_d{head_size}_c{causal}_swa{sliding_window}_lse{emit_lse}_bm{block_m}_bn{block_n}_lds_row_pad{lds_row_pad}_pv_priority{pv_priority}_persistent{persistent}_persist_decode{persist_decode}_nonpersist_decode{nonpersist_decode}_lds_num_buffers{lds_num_buffers}_v_reg_prefetch{v_reg_prefetch}_causal_diag_split{causal_diag_split}_o_store_width{o_store_width}_pv_loop_order{pv_loop_order}_use_cfvstu{use_cfvst}_use_exp2_fastu{use_exp2_fast}_lds_k_group_pad{lds_k_group_pad}_dropout.gfx942"
+    pin: {algorithm: attention_dense, spec_id: gfx942_dense_persist_aot}
+    fixed: {arch: gfx942, batch: 1, seqlen_q: 512, seqlen_k: 512, nhead_q: 8, nhead_k: 8}
+    cells:
+      - fields: [hdim_q, hdim_v, dtype, mask_type, sliding_window, dropout_p, dropout_mask]
+        values:
+          - [128, 128, bf16, TOP_LEFT_CAUSAL, 0, 0.1, false]
+          - [128, 128, fp16, TOP_LEFT_CAUSAL, 0, 0.1, false]
+      - fields: [emit_lse]
+        values: [false, true]
+    spec_overrides: {use_cfvst: true, use_exp2_fast: true}
+    space: slice
+    free_fields: []
+    spec_fields: [dtype, head_size, num_query_heads, num_kv_heads, causal, batch, seqlen_q, seqlen_kv, sliding_window, ragged, varlen, paged, persistent, block_m, block_n, waves_per_eu, lds_k_group_pad, lazy_rescale, interleave, persist_decode, num_persistent, block_size, num_kv_blocks, use_sinks, causal_bottom_right, lds_row_pad, v_row_pad, use_cfvst, use_v_swizzle, use_exp2_fast, iglp, lds_num_buffers, iglp_mode, pv_loop_order, o_store_width, pv_priority, pv_sched_fence_mask, causal_diag_split, emit_lse, nonpersist_decode, kv_segments, window_wave_skip, v_reg_prefetch, chiplet_num_xcds, dropout, dropout_mask]
+    max_kernels: 4
+  # Philox form: D128 on the persistent grid at 256/64 with the causal diagonal split: rocKE's pick for
+  # the corpus's bottom-right causal rows; the engine declines bottom-right bands with
+  # seqlen_q != seqlen_kv, so here it is a top-left arm, as in the home.
+  - kernel_name_template: "attention_dense.{dtype}_d{head_size}_c{causal}_swa{sliding_window}_lse{emit_lse}_bm{block_m}_bn{block_n}_lds_row_pad{lds_row_pad}_pv_priority{pv_priority}_persistent{persistent}_persist_decode{persist_decode}_nonpersist_decode{nonpersist_decode}_lds_num_buffers{lds_num_buffers}_v_reg_prefetch{v_reg_prefetch}_causal_diag_split{causal_diag_split}_o_store_width{o_store_width}_pv_loop_order{pv_loop_order}_use_cfvstu{use_cfvst}_use_exp2_fastu{use_exp2_fast}_lds_k_group_pad{lds_k_group_pad}_dropout.gfx942"
+    pin: {algorithm: attention_dense, spec_id: gfx942_dense_persist_aot}
+    fixed: {arch: gfx942, batch: 1, seqlen_q: 512, seqlen_k: 512, nhead_q: 8, nhead_k: 8}
+    cells:
+      - fields: [hdim_q, hdim_v, dtype, mask_type, sliding_window, dropout_p, dropout_mask]
+        values:
+          - [128, 128, bf16, TOP_LEFT_CAUSAL, 0, 0.1, false]
+      - fields: [emit_lse]
+        values: [false, true]
+    spec_overrides: {causal_diag_split: true, use_cfvst: true, use_exp2_fast: true}
+    space: slice
+    free_fields: []
+    spec_fields: [dtype, head_size, num_query_heads, num_kv_heads, causal, batch, seqlen_q, seqlen_kv, sliding_window, ragged, varlen, paged, persistent, block_m, block_n, waves_per_eu, lds_k_group_pad, lazy_rescale, interleave, persist_decode, num_persistent, block_size, num_kv_blocks, use_sinks, causal_bottom_right, lds_row_pad, v_row_pad, use_cfvst, use_v_swizzle, use_exp2_fast, iglp, lds_num_buffers, iglp_mode, pv_loop_order, o_store_width, pv_priority, pv_sched_fence_mask, causal_diag_split, emit_lse, nonpersist_decode, kv_segments, window_wave_skip, v_reg_prefetch, chiplet_num_xcds, dropout, dropout_mask]
+    max_kernels: 2
+  # Explicit-mask form: D128 on the persistent grid at 128/64.
+  - kernel_name_template: "attention_dense.{dtype}_d{head_size}_c{causal}_swa{sliding_window}_lse{emit_lse}_bm{block_m}_bn{block_n}_lds_row_pad{lds_row_pad}_pv_priority{pv_priority}_persistent{persistent}_persist_decode{persist_decode}_nonpersist_decode{nonpersist_decode}_lds_num_buffers{lds_num_buffers}_v_reg_prefetch{v_reg_prefetch}_causal_diag_split{causal_diag_split}_o_store_width{o_store_width}_pv_loop_order{pv_loop_order}_use_cfvstu{use_cfvst}_use_exp2_fastu{use_exp2_fast}_lds_k_group_pad{lds_k_group_pad}_dropout_mask.gfx942"
+    pin: {algorithm: attention_dense, spec_id: gfx942_dense_persist_aot}
+    fixed: {arch: gfx942, batch: 1, seqlen_q: 512, seqlen_k: 512, nhead_q: 8, nhead_k: 8}
+    cells:
+      - fields: [hdim_q, hdim_v, dtype, mask_type, sliding_window, dropout_p, dropout_mask]
+        values:
+          - [128, 128, bf16, TOP_LEFT_CAUSAL, 0, 0.0, true]
+          - [128, 128, bf16, NO_MASK, 0, 0.0, true]
+          - [128, 128, fp16, TOP_LEFT_CAUSAL, 0, 0.0, true]
+      - fields: [emit_lse]
+        values: [false, true]
+    spec_overrides: {block_m: 128, use_cfvst: true, use_exp2_fast: true}
+    space: slice
+    free_fields: []
+    spec_fields: [dtype, head_size, num_query_heads, num_kv_heads, causal, batch, seqlen_q, seqlen_kv, sliding_window, ragged, varlen, paged, persistent, block_m, block_n, waves_per_eu, lds_k_group_pad, lazy_rescale, interleave, persist_decode, num_persistent, block_size, num_kv_blocks, use_sinks, causal_bottom_right, lds_row_pad, v_row_pad, use_cfvst, use_v_swizzle, use_exp2_fast, iglp, lds_num_buffers, iglp_mode, pv_loop_order, o_store_width, pv_priority, pv_sched_fence_mask, causal_diag_split, emit_lse, nonpersist_decode, kv_segments, window_wave_skip, v_reg_prefetch, chiplet_num_xcds, dropout, dropout_mask]
+    max_kernels: 6
+  # Explicit-mask form: D64 on the qb_minor grid at 128/64.
+  - kernel_name_template: "attention_dense.{dtype}_d{head_size}_c{causal}_swa{sliding_window}_lse{emit_lse}_bm{block_m}_bn{block_n}_lds_row_pad{lds_row_pad}_pv_priority{pv_priority}_persistent{persistent}_persist_decode{persist_decode}_nonpersist_decode{nonpersist_decode}_lds_num_buffers{lds_num_buffers}_v_reg_prefetch{v_reg_prefetch}_causal_diag_split{causal_diag_split}_o_store_width{o_store_width}_pv_loop_order{pv_loop_order}_use_cfvstu{use_cfvst}_use_exp2_fastu{use_exp2_fast}_lds_k_group_pad{lds_k_group_pad}_dropout_mask.gfx942"
+    pin: {algorithm: attention_dense, spec_id: gfx942_dense_qbminor}
+    fixed: {arch: gfx942, batch: 1, seqlen_q: 512, seqlen_k: 512, nhead_q: 8, nhead_k: 8}
+    cells:
+      - fields: [hdim_q, hdim_v, dtype, mask_type, sliding_window, dropout_p, dropout_mask]
+        values:
+          - [64, 64, bf16, TOP_LEFT_CAUSAL, 0, 0.0, true]
+          - [64, 64, bf16, NO_MASK, 0, 0.0, true]
+      - fields: [emit_lse]
+        values: [false, true]
+    spec_overrides: {block_m: 128, use_cfvst: false, use_exp2_fast: true}
+    space: slice
+    free_fields: []
+    spec_fields: [dtype, head_size, num_query_heads, num_kv_heads, causal, batch, seqlen_q, seqlen_kv, sliding_window, ragged, varlen, paged, persistent, block_m, block_n, waves_per_eu, lds_k_group_pad, lazy_rescale, interleave, persist_decode, num_persistent, block_size, num_kv_blocks, use_sinks, causal_bottom_right, lds_row_pad, v_row_pad, use_cfvst, use_v_swizzle, use_exp2_fast, iglp, lds_num_buffers, iglp_mode, pv_loop_order, o_store_width, pv_priority, pv_sched_fence_mask, causal_diag_split, emit_lse, nonpersist_decode, kv_segments, window_wave_skip, v_reg_prefetch, chiplet_num_xcds, dropout, dropout_mask]
+    max_kernels: 4
+  # Explicit-mask form: D64 on the qb_minor grid at the default 256/64.
+  - kernel_name_template: "attention_dense.{dtype}_d{head_size}_c{causal}_swa{sliding_window}_lse{emit_lse}_bm{block_m}_bn{block_n}_lds_row_pad{lds_row_pad}_pv_priority{pv_priority}_persistent{persistent}_persist_decode{persist_decode}_nonpersist_decode{nonpersist_decode}_lds_num_buffers{lds_num_buffers}_v_reg_prefetch{v_reg_prefetch}_causal_diag_split{causal_diag_split}_o_store_width{o_store_width}_pv_loop_order{pv_loop_order}_use_cfvstu{use_cfvst}_use_exp2_fastu{use_exp2_fast}_lds_k_group_pad{lds_k_group_pad}_dropout_mask.gfx942"
+    pin: {algorithm: attention_dense, spec_id: gfx942_dense_qbminor}
+    fixed: {arch: gfx942, batch: 1, seqlen_q: 512, seqlen_k: 512, nhead_q: 8, nhead_k: 8}
+    cells:
+      - fields: [hdim_q, hdim_v, dtype, mask_type, sliding_window, dropout_p, dropout_mask]
+        values:
+          - [64, 64, bf16, TOP_LEFT_CAUSAL, 0, 0.0, true]
+      - fields: [emit_lse]
+        values: [false, true]
+    spec_overrides: {use_cfvst: false, use_exp2_fast: true}
+    space: slice
+    free_fields: []
+    spec_fields: [dtype, head_size, num_query_heads, num_kv_heads, causal, batch, seqlen_q, seqlen_kv, sliding_window, ragged, varlen, paged, persistent, block_m, block_n, waves_per_eu, lds_k_group_pad, lazy_rescale, interleave, persist_decode, num_persistent, block_size, num_kv_blocks, use_sinks, causal_bottom_right, lds_row_pad, v_row_pad, use_cfvst, use_v_swizzle, use_exp2_fast, iglp, lds_num_buffers, iglp_mode, pv_loop_order, o_store_width, pv_priority, pv_sched_fence_mask, causal_diag_split, emit_lse, nonpersist_decode, kv_segments, window_wave_skip, v_reg_prefetch, chiplet_num_xcds, dropout, dropout_mask]
+    max_kernels: 2
+  # Explicit-mask form: D128 on the persistent grid at the default 256/64.
+  - kernel_name_template: "attention_dense.{dtype}_d{head_size}_c{causal}_swa{sliding_window}_lse{emit_lse}_bm{block_m}_bn{block_n}_lds_row_pad{lds_row_pad}_pv_priority{pv_priority}_persistent{persistent}_persist_decode{persist_decode}_nonpersist_decode{nonpersist_decode}_lds_num_buffers{lds_num_buffers}_v_reg_prefetch{v_reg_prefetch}_causal_diag_split{causal_diag_split}_o_store_width{o_store_width}_pv_loop_order{pv_loop_order}_use_cfvstu{use_cfvst}_use_exp2_fastu{use_exp2_fast}_lds_k_group_pad{lds_k_group_pad}_dropout_mask.gfx942"
+    pin: {algorithm: attention_dense, spec_id: gfx942_dense_persist_aot}
+    fixed: {arch: gfx942, batch: 1, seqlen_q: 512, seqlen_k: 512, nhead_q: 8, nhead_k: 8}
+    cells:
+      - fields: [hdim_q, hdim_v, dtype, mask_type, sliding_window, dropout_p, dropout_mask]
+        values:
+          - [128, 128, bf16, TOP_LEFT_CAUSAL, 0, 0.0, true]
+          - [128, 128, fp16, TOP_LEFT_CAUSAL, 0, 0.0, true]
+      - fields: [emit_lse]
+        values: [false, true]
+    spec_overrides: {use_cfvst: true, use_exp2_fast: true}
+    space: slice
+    free_fields: []
+    spec_fields: [dtype, head_size, num_query_heads, num_kv_heads, causal, batch, seqlen_q, seqlen_kv, sliding_window, ragged, varlen, paged, persistent, block_m, block_n, waves_per_eu, lds_k_group_pad, lazy_rescale, interleave, persist_decode, num_persistent, block_size, num_kv_blocks, use_sinks, causal_bottom_right, lds_row_pad, v_row_pad, use_cfvst, use_v_swizzle, use_exp2_fast, iglp, lds_num_buffers, iglp_mode, pv_loop_order, o_store_width, pv_priority, pv_sched_fence_mask, causal_diag_split, emit_lse, nonpersist_decode, kv_segments, window_wave_skip, v_reg_prefetch, chiplet_num_xcds, dropout, dropout_mask]
+    max_kernels: 4
+  # Explicit-mask form: D128 on the persistent grid at 256/64 with the causal diagonal split: rocKE's pick for
+  # the corpus's bottom-right causal rows; the engine declines bottom-right bands with
+  # seqlen_q != seqlen_kv, so here it is a top-left arm, as in the home.
+  - kernel_name_template: "attention_dense.{dtype}_d{head_size}_c{causal}_swa{sliding_window}_lse{emit_lse}_bm{block_m}_bn{block_n}_lds_row_pad{lds_row_pad}_pv_priority{pv_priority}_persistent{persistent}_persist_decode{persist_decode}_nonpersist_decode{nonpersist_decode}_lds_num_buffers{lds_num_buffers}_v_reg_prefetch{v_reg_prefetch}_causal_diag_split{causal_diag_split}_o_store_width{o_store_width}_pv_loop_order{pv_loop_order}_use_cfvstu{use_cfvst}_use_exp2_fastu{use_exp2_fast}_lds_k_group_pad{lds_k_group_pad}_dropout_mask.gfx942"
+    pin: {algorithm: attention_dense, spec_id: gfx942_dense_persist_aot}
+    fixed: {arch: gfx942, batch: 1, seqlen_q: 512, seqlen_k: 512, nhead_q: 8, nhead_k: 8}
+    cells:
+      - fields: [hdim_q, hdim_v, dtype, mask_type, sliding_window, dropout_p, dropout_mask]
+        values:
+          - [128, 128, bf16, TOP_LEFT_CAUSAL, 0, 0.0, true]
+      - fields: [emit_lse]
+        values: [false, true]
+    spec_overrides: {causal_diag_split: true, use_cfvst: true, use_exp2_fast: true}
+    space: slice
+    free_fields: []
+    spec_fields: [dtype, head_size, num_query_heads, num_kv_heads, causal, batch, seqlen_q, seqlen_kv, sliding_window, ragged, varlen, paged, persistent, block_m, block_n, waves_per_eu, lds_k_group_pad, lazy_rescale, interleave, persist_decode, num_persistent, block_size, num_kv_blocks, use_sinks, causal_bottom_right, lds_row_pad, v_row_pad, use_cfvst, use_v_swizzle, use_exp2_fast, iglp, lds_num_buffers, iglp_mode, pv_loop_order, o_store_width, pv_priority, pv_sched_fence_mask, causal_diag_split, emit_lse, nonpersist_decode, kv_segments, window_wave_skip, v_reg_prefetch, chiplet_num_xcds, dropout, dropout_mask]
+    max_kernels: 2
 
 # How the variant space is reduced; copied verbatim into the generated config.
 # Feature fields define a cell; performance knobs are the tuning arms, in priority order.
 reduction:
   fields:
-    feature: [dtype, head_size, num_query_heads, num_kv_heads, causal, sliding_window, emit_lse, ragged, batch, seqlen_q, seqlen_kv]
+    feature: [dtype, head_size, num_query_heads, num_kv_heads, causal, sliding_window, emit_lse, ragged, batch, seqlen_q, seqlen_kv, dropout, dropout_mask]
     performance:
       - {name: block_m, divides: seqlen_q}
       - {name: block_n, divides: seqlen_kv}
@@ -580,3 +755,19 @@ launch_surface:
       BAD_PARAM and restore refuses the plan. Checked against Gfx942AttentionDenseSpec
       construction and fastdiv_kernargs over a shape table.
     test: dnn-providers/hip-kernel-provider/src/tests/engines/kernel_ingestor_engine/packs/TestAttentionDensePersistent.cpp
+
+  # A dropout kernel's form and its launch block (dispatch.dropout.v1 / .dropout_mask.v1).
+  - name: dropout
+    python_source: kernels/gfx942/attention_dense.py:attention_dense_signature
+    cpp_mirror: dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/AttentionDropout.hpp
+    kmd_fields: [dropout, dropout_mask]
+    guard: >
+      candidateDropoutForm() reads dropout and dropout_mask as 0 or 1 (absent is 0, the
+      KMD default) and answers nullopt for any other value or for both set, which
+      kernelMatches() declines. kernelMatches() admits a candidate only when its form is
+      the one the graph's dropout attributes ask for (admitDropout: probability, seed and
+      offset for Philox; the mask and scale tensors for the explicit mask), and a graph
+      without dropout only a candidate with neither field set. The dropout block is
+      appended after the v1 arguments (after lse_ptr on an emit_lse kernel); the plan is
+      saved under the form's contract.
+    test: dnn-providers/hip-kernel-provider/src/tests/engines/kernel_ingestor_engine/packs/TestAttentionDenseMatchers.cpp

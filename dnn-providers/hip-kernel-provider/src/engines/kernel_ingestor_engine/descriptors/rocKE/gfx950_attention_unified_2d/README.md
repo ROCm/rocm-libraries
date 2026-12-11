@@ -19,8 +19,10 @@ plan's workspace (`packs/Gfx950AttentionUnified2DGeometry.hpp`).
   - 198 LSE-on twins (`*_lsehm`, KMD `emit_lse` 1): each cell's default-geometry kernel, which
     also writes the SDPA stats output head-major ([B, Hq, S, 1], `lse_layout` head_major). A
     graph that asks for stats matches only these; any other graph matches only the rest.
-- Dropout (`dropout`, `dropout_mask`): the 88 kernels live in the satellite bundle
-  `../gfx950_attention_unified_2d_dropout/` (same engine and KMD, KDP of its own).
+- Dropout (`dropout`, `dropout_mask`): 88 of this KDP's kernels are built with dropout on P.
+  Dropout requests these kernels cannot serve are declined at graph match; the cases, each beside an
+  accepted control, are `DeclinesEachDropoutTheKernelsCannotServe` in
+  `src/tests/engines/kernel_ingestor_engine/packs/TestUnifiedAttention2DDropout.cpp`.
 - dtype: bf16, fp16. head_size: 64, 128 (D256 prefill is deferred).
 - mask: no mask, top-left causal, bottom-right causal (KMD `mask_type` 0, 1, 2).
 - Query heads 4 to 128 and KV heads 1 to 128, varying per variant (group of 1 to 16).
@@ -67,8 +69,8 @@ agree.
 
 | File | In | Notes |
 |---|---|---|
-| `artifacts/gfx950_attention_unified_2d.kdp.json` | DVC | 0.58 MB, the 420 variants. Pointer: `artifacts.dvc` (one artifact for the folder) |
-| `gfx950_attention_unified_2d.kmd.json` | git | variant fields (`dropout`, `dropout_mask`: the satellite's) |
+| `artifacts/gfx950_attention_unified_2d.kdp.json` | DVC | 0.58 MB, the 420 plain and 88 dropout variants. Pointer: `artifacts.dvc` (one artifact for the folder) |
+| `gfx950_attention_unified_2d.kmd.json` | git | variant fields (`dropout`, `dropout_mask`: 1 on the dropout kernels) |
 | `gfx950_attention_unified_2d.udd.json` | git | dispatch symbol |
 | `gfx950_attention_unified_2d.ued.json` | git | engine, knobs `tile_size`, `num_warps`, `block_m_per_warp`, `use_mfma_32x32`, `use_transposed_qk_32x32` |
 | `gfx950_attention_unified_2d.uhd.json` | git | native selector |

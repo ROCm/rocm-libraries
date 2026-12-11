@@ -5,6 +5,8 @@
 # space is reduced. The shipped kernel set is configs/gfx942_attention_unified_2d.yaml;
 # tests/test_registry_regeneration.py gates it against this manifest.
 #
+# The same manifest also enumerates the dropout kernels (spec fields dropout, dropout_mask).
+#
 #     python tools/registry_enumerator.py --manifest configs/gfx942_attention_unified_2d.engine.yaml --out <scratch>/config.yaml
 #     python tools/registry_enumerator.py --manifest configs/gfx942_attention_unified_2d.engine.yaml --plan-space
 #
@@ -142,8 +144,8 @@ kmd_fields:
   type: int
   default_value: 0
 # 1 for a kernel built with dropout on P, in Philox form (dropout) or reading an explicit
-# mask (dropout_mask); those kernels live in the satellite bundle
-# gfx942_attention_unified_2d_dropout. A kernel that omits the field was built without it (builder_default).
+# mask (dropout_mask); this bundle holds both kinds. A kernel that omits the field was built
+# without it (builder_default).
 - name: dropout
   type: int
   default_value: 0
@@ -170,8 +172,10 @@ specialization:
   - use_conflict_free_v_store
   - use_transposed_mask_limit
   - use_transposed_invariant_hoist
-  # The dropout satellite's fields: no kernel here is built with them (builder_default).
-  matcher_only_fields: [dropout, dropout_mask]
+  # The dropout kernels' form (builder_default 0 for the others).
+  - dropout
+  - dropout_mask
+  matcher_only_fields: []
   vocabulary:
     dtype:
       bf16: BF16
@@ -209,6 +213,10 @@ specialization:
       field: use_transposed_mask_limit
     use_transposed_invariant_hoist:
       field: use_transposed_invariant_hoist
+    dropout:
+      field: dropout
+    dropout_mask:
+      field: dropout_mask
 kernel_source_kind: rocke
 workspace_policy: derived
 
@@ -244,6 +252,9 @@ enumerate:
       values: [bf16, fp16]
     - fields: [mask_type]
       values: [BOTTOM_RIGHT_CAUSAL]
+    # Every section crosses the same fields: the plain kernels' request has no dropout.
+    - fields: [dropout_p, dropout_mask]
+      values: [[0.0, false]]
   sweep_level: production
   # Full space per geometry. The five codegen stack fields (hold_fields) are held at each
   # geometry's default spec, and the rest of the flag stacks and waves_per_eu are held at
@@ -283,6 +294,9 @@ enumerate:
           values: [bf16, fp16]
         - fields: [mask_type]
           values: [BOTTOM_RIGHT_CAUSAL]
+        # Every section crosses the same fields: the plain kernels' request has no dropout.
+        - fields: [dropout_p, dropout_mask]
+          values: [[0.0, false]]
       spec_fields: *spec_fields
       neutral_fields: *neutral
     # The rest of D64's five, in the sweep's order.
@@ -342,6 +356,9 @@ enumerate:
           values: [bf16, fp16]
         - fields: [mask_type]
           values: [BOTTOM_RIGHT_CAUSAL]
+        # Every section crosses the same fields: the plain kernels' request has no dropout.
+        - fields: [dropout_p, dropout_mask]
+          values: [[0.0, false]]
       spec_overrides:
         waves_per_eu: 2
         use_transposed_scalar_state: true
@@ -366,6 +383,9 @@ enumerate:
           values: [fp16]
         - fields: [mask_type]
           values: [BOTTOM_RIGHT_CAUSAL]
+        # Every section crosses the same fields: the plain kernels' request has no dropout.
+        - fields: [dropout_p, dropout_mask]
+          values: [[0.0, false]]
       spec_overrides:
         tile_size: 64
         waves_per_eu: 2
@@ -390,6 +410,9 @@ enumerate:
           values: [bf16]
         - fields: [mask_type]
           values: [BOTTOM_RIGHT_CAUSAL]
+        # Every section crosses the same fields: the plain kernels' request has no dropout.
+        - fields: [dropout_p, dropout_mask]
+          values: [[0.0, false]]
       spec_overrides:
         tile_size: 64
         waves_per_eu: 2
@@ -401,12 +424,82 @@ enumerate:
         kv_cache_policy: all
       spec_fields: *production_spec_fields
       neutral_fields: *neutral
+    # Dropout kernels (spec dropout: Philox, name token _dropout; dropout_mask: explicit mask, _dropout_mask), one section per form and tile.
+    # Philox form, D128 cells.
+    - kernel_name_template: attention_unified_2d.{dtype}_d{head_size}_g{num_queries_per_kv}_m{mask_type}_bs{block_size}_t{tile_size}_nw{num_warps}_mw{block_m_per_warp}_x{use_mfma_32x32x8}{use_transposed_qk_32x32}_f{use_k_sliced_ring}{use_q_direct_global}{use_conflict_free_v_store}{use_transposed_mask_limit}{use_transposed_invariant_hoist}_dropout.gfx942
+      pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_transposed_x8_nw2_mw32_t2xb_llvm}
+      fixed: {arch: gfx942, kv_block_size: 16, batch: 4, seqlen_q: 512, seqlen_k: 512}
+      cells:
+        - fields: [hdim_q, hdim_v, nhead_q, nhead_k, dtype, mask_type, dropout_p, dropout_mask]
+          values:
+            - [128, 128, 8, 8, bf16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+            - [128, 128, 32, 8, bf16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+            - [128, 128, 64, 8, bf16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+            - [128, 128, 128, 8, bf16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+            - [128, 128, 8, 8, fp16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+            - [128, 128, 32, 8, fp16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+            - [128, 128, 64, 8, fp16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+            - [128, 128, 128, 8, fp16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+      space: slice
+      hold_fields: []
+      free_fields: []
+      spec_fields: [head_size, block_size, num_query_heads, num_kv_heads, dtype, use_sinks, sliding_window, has_softcap, num_seqs, num_warps, block_m_per_warp, tile_size, use_mfma_32x32x8, use_transposed_qk_32x32, use_q_direct_global, use_conflict_free_v_store, use_i64_kv_addr, use_k_sliced_ring, use_transposed_mask_limit, use_transposed_invariant_hoist, dropout, dropout_mask]
+      max_kernels: 8
+    # Philox form, D64 cells.
+    - kernel_name_template: attention_unified_2d.{dtype}_d{head_size}_g{num_queries_per_kv}_m{mask_type}_bs{block_size}_t{tile_size}_nw{num_warps}_mw{block_m_per_warp}_x{use_mfma_32x32x8}{use_transposed_qk_32x32}_f{use_k_sliced_ring}{use_q_direct_global}{use_conflict_free_v_store}{use_transposed_mask_limit}{use_transposed_invariant_hoist}_dropout.gfx942
+      pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_transposed_x8_nw4_mw32_t4xb_llvm}
+      fixed: {arch: gfx942, kv_block_size: 16, batch: 4, seqlen_q: 512, seqlen_k: 512}
+      cells:
+        - fields: [hdim_q, hdim_v, nhead_q, nhead_k, dtype, mask_type, dropout_p, dropout_mask]
+          values:
+            - [64, 64, 64, 8, bf16, BOTTOM_RIGHT_CAUSAL, 0.1, false]
+      space: slice
+      hold_fields: []
+      free_fields: []
+      spec_fields: [head_size, block_size, num_query_heads, num_kv_heads, dtype, use_sinks, sliding_window, has_softcap, num_seqs, num_warps, block_m_per_warp, tile_size, use_mfma_32x32x8, use_transposed_qk_32x32, use_q_direct_global, use_conflict_free_v_store, use_i64_kv_addr, use_k_sliced_ring, use_transposed_mask_limit, use_transposed_invariant_hoist, dropout, dropout_mask]
+      neutral_fields: [num_seqs, num_query_heads, num_kv_heads]
+      max_kernels: 1
+    # Explicit-mask form, D128 cells.
+    - kernel_name_template: attention_unified_2d.{dtype}_d{head_size}_g{num_queries_per_kv}_m{mask_type}_bs{block_size}_t{tile_size}_nw{num_warps}_mw{block_m_per_warp}_x{use_mfma_32x32x8}{use_transposed_qk_32x32}_f{use_k_sliced_ring}{use_q_direct_global}{use_conflict_free_v_store}{use_transposed_mask_limit}{use_transposed_invariant_hoist}_dropout_mask.gfx942
+      pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_transposed_x8_nw2_mw32_t2xb_llvm}
+      fixed: {arch: gfx942, kv_block_size: 16, batch: 4, seqlen_q: 512, seqlen_k: 512}
+      cells:
+        - fields: [hdim_q, hdim_v, nhead_q, nhead_k, dtype, mask_type, dropout_p, dropout_mask]
+          values:
+            - [128, 128, 8, 8, bf16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+            - [128, 128, 32, 8, bf16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+            - [128, 128, 64, 8, bf16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+            - [128, 128, 128, 8, bf16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+            - [128, 128, 8, 8, fp16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+            - [128, 128, 32, 8, fp16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+            - [128, 128, 64, 8, fp16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+            - [128, 128, 128, 8, fp16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+      space: slice
+      hold_fields: []
+      free_fields: []
+      spec_fields: [head_size, block_size, num_query_heads, num_kv_heads, dtype, use_sinks, sliding_window, has_softcap, num_seqs, num_warps, block_m_per_warp, tile_size, use_mfma_32x32x8, use_transposed_qk_32x32, use_q_direct_global, use_conflict_free_v_store, use_i64_kv_addr, use_k_sliced_ring, use_transposed_mask_limit, use_transposed_invariant_hoist, dropout, dropout_mask]
+      neutral_fields: [num_seqs, num_query_heads, num_kv_heads]
+      max_kernels: 8
+    # Explicit-mask form, D64 cells.
+    - kernel_name_template: attention_unified_2d.{dtype}_d{head_size}_g{num_queries_per_kv}_m{mask_type}_bs{block_size}_t{tile_size}_nw{num_warps}_mw{block_m_per_warp}_x{use_mfma_32x32x8}{use_transposed_qk_32x32}_f{use_k_sliced_ring}{use_q_direct_global}{use_conflict_free_v_store}{use_transposed_mask_limit}{use_transposed_invariant_hoist}_dropout_mask.gfx942
+      pin: {algorithm: unified_tuning, spec_id: gfx942_u2d_transposed_x8_nw4_mw32_t4xb_llvm}
+      fixed: {arch: gfx942, kv_block_size: 16, batch: 4, seqlen_q: 512, seqlen_k: 512}
+      cells:
+        - fields: [hdim_q, hdim_v, nhead_q, nhead_k, dtype, mask_type, dropout_p, dropout_mask]
+          values:
+            - [64, 64, 64, 8, bf16, BOTTOM_RIGHT_CAUSAL, 0.0, true]
+      space: slice
+      hold_fields: []
+      free_fields: []
+      spec_fields: [head_size, block_size, num_query_heads, num_kv_heads, dtype, use_sinks, sliding_window, has_softcap, num_seqs, num_warps, block_m_per_warp, tile_size, use_mfma_32x32x8, use_transposed_qk_32x32, use_q_direct_global, use_conflict_free_v_store, use_i64_kv_addr, use_k_sliced_ring, use_transposed_mask_limit, use_transposed_invariant_hoist, dropout, dropout_mask]
+      neutral_fields: [num_seqs, num_query_heads, num_kv_heads]
+      max_kernels: 1
 
 reduction:
   fields:
     # Spec fields and the ratio property the cells are keyed by. The mask is constant
     # (bottom-right causal) until the gfx942 body gains other bands.
-    feature: [dtype, head_size, num_queries_per_kv, sliding_window, block_size]
+    feature: [dtype, head_size, num_queries_per_kv, sliding_window, block_size, dropout, dropout_mask]
     # The geometry: constant within a section, so variant reduction compares sections.
     performance:
       - {name: tile_size}
@@ -494,3 +587,19 @@ launch_surface:
       sliding_window as i32). Validated at prepare() time by
       buildIngestorKernelCode(..., expectedSignature); names are load-bearing.
     test: dnn-providers/hip-kernel-provider/src/tests/engines/kernel_ingestor_engine/packs/TestGfx942AttentionUnified2DSignature.cpp
+
+  # A dropout kernel's form and its launch block (dispatch.dropout.v1 / .dropout_mask.v1).
+  - name: dropout
+    python_source: kernels/common/attention_unified.py:tiled_2d_signature
+    cpp_mirror: dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/AttentionDropout.hpp
+    kmd_fields: [dropout, dropout_mask]
+    guard: >
+      candidateDropoutForm() reads dropout and dropout_mask as 0 or 1 (absent is 0, the
+      KMD default) and answers nullopt for any other value or for both set, which
+      kernelMatches() declines; the gfx942 candidate parse also declines a dropout form on
+      the non-transposed 32x32x8 body. kernelMatches() admits a candidate only when its form
+      is the one the graph's dropout attributes ask for (admitDropout: probability, seed
+      and offset for Philox; the mask and scale tensors for the explicit mask), and a graph
+      without dropout only a candidate with neither field set. The dropout block is
+      appended after the 21 arguments; the plan is saved under the form's contract.
+    test: dnn-providers/hip-kernel-provider/src/tests/engines/kernel_ingestor_engine/packs/TestGfx942AttentionUnified2DMatchers.cpp

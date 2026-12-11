@@ -70,7 +70,7 @@ inline constexpr std::string_view DROPOUT_DUMP_OP = "attention_dropout_dump";
  *        `<family>/attention_dropout_dump/attention_dropout_dump.kdp.json`.
  *
  * `<family>` is the folder of the attention bundle, which holds the KDP itself or in its
- * `artifacts/` folder (a home bundle or a satellite); the packer mirrors that layout into
+ * `artifacts/` folder; the packer mirrors that layout into
  * each shard.
  */
 inline std::filesystem::path

@@ -92,6 +92,10 @@ def score_rows():
     seen_persist = set()
     for (cell, spec, is_default), kernel in zip(enumeration.rows, kernels):
         md = kernel["metadata"]
+        # The cold ranking scores plain kernels; dropout kernels come from the manifest's
+        # own sections, whose cells are not the primary grid's.
+        if md.get("dropout") or md.get("dropout_mask"):
+            continue
         assert all(md[k] == v for k, v in CANONICAL.items()), kernel["name"]
         index = cell_index(cell)
         persistent_policy = persist_base.get(index) == spec

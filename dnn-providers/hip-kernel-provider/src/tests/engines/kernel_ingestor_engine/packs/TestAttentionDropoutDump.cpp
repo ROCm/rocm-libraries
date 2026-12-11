@@ -220,15 +220,14 @@ TEST(TestAttentionDropoutDump, TheDumpOpsEngineServesNoGraph)
 // The dump op's pack
 // ---------------------------------------------------------------------------
 
-/// The packer mirrors the authored layout into each shard: a home bundle holds its KDP, a
-/// satellite its `artifacts/` folder, and the dump op sits beside both.
+/// The packer mirrors the authored layout into each shard, and the dump op sits beside the
+/// attention bundle.
 TEST(TestAttentionDropoutDump, FindsThePackBesideTheAttentionBundle)
 {
     const std::filesystem::path family = "/shard/rocKE";
     const auto expected = family / "attention_dropout_dump" / "attention_dropout_dump.kdp.json";
     for(const auto& origin : {family / "gfx950_attention_dense",
-                              family / "gfx950_attention_dense" / "",
-                              family / "gfx950_attention_dense_dropout" / "artifacts"})
+                              family / "gfx950_attention_dense" / ""})
     {
         KernelDefinition kernel;
         kernel.originDirectory = origin;

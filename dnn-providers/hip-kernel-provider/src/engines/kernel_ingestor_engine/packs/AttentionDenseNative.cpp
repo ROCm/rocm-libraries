@@ -61,7 +61,7 @@
  *
  * Every KMD field read here is one both engine manifests declare, except kv_segments,
  * which only gfx942's declares (KV_SEGMENTS_FIELD), and dropout and dropout_mask, which
- * only the dropout catalogs' manifests declare (candidateDropoutForm).
+ * only the dropout kernels set (candidateDropoutForm).
  */
 namespace hip_kernel_provider::kernel_ingestor_engine::attention_dense
 {

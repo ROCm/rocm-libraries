@@ -25,10 +25,6 @@ from codegen.generator import resolve_ids
 
 _CONFIGS = Path(__file__).resolve().parents[1] / "configs"
 _MANIFEST_SUFFIX = ".engine.yaml"
-_DESCRIPTORS = (
-    Path(__file__).resolve().parents[5]
-    / "dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/descriptors"
-)
 
 
 def shipped_bundles() -> tuple:
@@ -48,16 +44,6 @@ def shipped_bundles() -> tuple:
 #: enumerate), so ``shipped_bundles()`` cannot list them; the census and descriptor
 #: regeneration gates add them by name.
 MANIFESTLESS_BUNDLES = ("attention_dropout_dump",)
-
-
-def is_satellite(authored_subpath) -> bool:
-    """Whether the bundle installed at ``authored_subpath`` is a satellite: its
-    directory holds its KDP but no UED (generator README, "More than one bundle for one
-    engine"), so its engine files are its home's."""
-    if not authored_subpath:
-        return False
-    installed = _DESCRIPTORS / authored_subpath
-    return installed.is_dir() and not any(installed.glob("*.ued.json"))
 
 
 def shipped_bundle_params(known_failures: dict) -> list:

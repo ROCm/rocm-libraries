@@ -54,6 +54,9 @@ def classes() -> list:
     rows = set()
     for kernel in load_config(SELECTION).packs[0].kernels:
         m = kernel.metadata
+        # The suite's graphs have no dropout, which only the plain kernels serve.
+        if m.get("dropout") or m.get("dropout_mask"):
+            continue
         persistent = bool(m["persistent"])
         rows.add(
             (

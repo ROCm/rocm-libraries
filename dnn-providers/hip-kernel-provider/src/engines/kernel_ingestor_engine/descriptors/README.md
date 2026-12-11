@@ -9,15 +9,11 @@ under `HIPKERNELPROVIDER_ENABLE_TESTS`. It holds the rocKE bundles below, plus
 |---|---|---|
 | [`hip/standalone_pointwise/`](hip/standalone_pointwise/README.md) | `hipkernel:StandalonePointwise` | `packs/StandalonePointwiseNative.cpp` |
 | `rocKE/gfx950_attention_dense/` | `hipkernel:Gfx950AttentionDense` | `packs/Gfx950AttentionDenseNative.cpp` |
-| `rocKE/gfx950_attention_dense_dropout/` | `hipkernel:Gfx950AttentionDense` | satellite of `rocKE/gfx950_attention_dense/` (its dropout kernels: a KDP only, served by the home's pack) |
 | `rocKE/gfx950_attention_unified_2d/` | `hipkernel:Gfx950AttentionUnified2D` | `packs/Gfx950AttentionUnified2DNative.cpp` |
-| `rocKE/gfx950_attention_unified_2d_dropout/` | `hipkernel:Gfx950AttentionUnified2D` | satellite of `rocKE/gfx950_attention_unified_2d/` (its dropout kernels: a KDP only, served by the home's pack) |
 | `rocKE/gfx950_attention_unified_3d/` | `hipkernel:Gfx950AttentionUnified3D` | `packs/Gfx950AttentionUnified3DNative.cpp` |
 | `rocKE/gfx942_attention_unified_2d/` | `hipkernel:Gfx942AttentionUnified2D` | `packs/Gfx942AttentionUnified2DNative.cpp` |
-| `rocKE/gfx942_attention_unified_2d_dropout/` | `hipkernel:Gfx942AttentionUnified2D` | satellite of `rocKE/gfx942_attention_unified_2d/` (its dropout kernels: a KDP only, served by the home's pack) |
 | `rocKE/gfx942_attention_unified_3d/` | `hipkernel:Gfx942AttentionUnified3d` | `packs/Gfx942AttentionUnified3dNative.cpp` |
 | `rocKE/gfx942_attention_dense/` | `hipkernel:Gfx942AttentionDense` | `packs/Gfx942AttentionDenseNative.cpp` (shares `packs/AttentionDenseNative.cpp` with gfx950) |
-| `rocKE/gfx942_attention_dense_dropout/` | `hipkernel:Gfx942AttentionDense` | satellite of `rocKE/gfx942_attention_dense/` (its dropout kernels: a KDP only, served by the home's pack) |
 | [`rocKE/attention_dropout_dump/`](rocKE/attention_dropout_dump/README.md) | `hipkernel:AttentionDropoutDump` | `packs/AttentionDropoutDumpNative.cpp` (declines every graph; the attention engines with dropout launch its kernel for a graph's `rng_dump`) |
 | `rocKE/gfx1151_wmma_attention/` | `hipkernel:Gfx1151WmmaAttention` | `packs/Gfx1151WmmaAttentionNative.cpp` |
 | `rocKE/gfx1151_wmma_attention_decode/` | `hipkernel:Gfx1151WmmaAttentionDecode` | `packs/Gfx1151WmmaAttentionNative.cpp` |
@@ -26,8 +22,7 @@ under `HIPKERNELPROVIDER_ENABLE_TESTS`. It holds the rocKE bundles below, plus
 | `rocKE/gfx1250_conv_dgrad_aot/` | `hipkernel:Gfx1250ConvDgradAot` | `packs/ConvDgradAotNative.cpp` (shared with gfx950) |
 
 The `gfx950_attention_dense`, `gfx950_attention_unified_2d`, `gfx950_attention_unified_3d`,
-`gfx942_attention_unified_2d`, `gfx942_attention_unified_3d`, `gfx942_attention_dense`, the
-four `*_dropout` satellites,
+`gfx942_attention_unified_2d`, `gfx942_attention_unified_3d`, `gfx942_attention_dense`,
 `gfx950_conv_fwd_aot`, `gfx950_conv_dgrad_aot` and `gfx1250_conv_dgrad_aot` KDPs are stored in
 DVC (see [Large rocKE files live in DVC](#large-rocke-files-live-in-dvc) below) and declare
 gfx950, gfx942 or gfx1250 only; the `attention_dropout_dump` KDP is in git and declares gfx942

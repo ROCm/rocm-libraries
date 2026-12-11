@@ -13,16 +13,13 @@ engine:
   - use_mfma_32x32
   - use_transposed_qk_32x32
   heuristic: native
-  # Trained sort_kernel_catalog models (tflops, time) for gfx950, beside the native
-  # default, and the catalog they were trained on; retrain when it changes
-  # (tests/test_trained_rankers.py, README "Shipping a trained model").
   heuristics:
     sort_kernel_catalog:
       gfx950:
       - af8bdded-7551-437e-82d9-2c2f7c070dca
       - d83da43e-f23a-4216-ba8a-8c047880a8f2
   trained_catalog_sha256:
-    gfx950: 4fabc35df9a992176a08839d0176e2dc16183cd63854bc545d4f78ac8fa2a1bd
+    gfx950: f74c7cc5e36122da67b6db2cb5496d7ac2ed1f6d937695d927030a4a58102e2e
 kmd_fields:
 - name: dtype
   type: string
@@ -65,9 +62,6 @@ kmd_fields:
 - name: emit_lse
   type: int
   default_value: 0
-# 1 for a kernel built with dropout on P, in Philox form (dropout) or reading an explicit
-# mask (dropout_mask); those kernels live in the satellite bundle
-# gfx950_attention_unified_2d_dropout. A kernel that omits the field was built without it (builder_default).
 - name: dropout
   type: int
   default_value: 0
@@ -92,8 +86,9 @@ specialization:
   - use_mfma_32x32
   - use_transposed_qk_32x32
   - emit_lse
-  # The dropout satellite's fields: no kernel here is built with them (builder_default).
-  matcher_only_fields: [dropout, dropout_mask]
+  - dropout
+  - dropout_mask
+  matcher_only_fields: []
   vocabulary:
     dtype:
       bf16: BF16
@@ -127,6 +122,10 @@ specialization:
       field: use_transposed_qk_32x32
     emit_lse:
       field: emit_lse
+    dropout:
+      field: dropout
+    dropout_mask:
+      field: dropout_mask
 kernel_source_kind: rocke
 workspace_policy: derived
 reduction:
@@ -142,6 +141,8 @@ reduction:
     - block_size
     - num_seqs
     - emit_lse
+    - dropout
+    - dropout_mask
     performance:
     - name: tile_size
     - name: num_warps
@@ -172,7 +173,7 @@ reduction:
     - use_softmax_mfma_interleave
     - softmax_interleave_mode
     - use_mask_phase_split
-  aot_budget_per_arch: 1000
+  aot_budget_per_arch: 1100
 packs:
 - name: gfx950_attention_unified_2d
   arch:
@@ -183,7 +184,7 @@ packs:
     builder: build_unified_attention_2d_tiled
   variants:
   - name: attention_unified_{tag}_d{head_size}_hq{num_query_heads}_kv{num_kv_heads}_m{md_mask_type}_bs16_t{tile_size}_nw{num_warps}_mw16_x00.gfx950
-    metadata: [dtype, head_size, num_query_heads, num_kv_heads, block_size, mask_type, sliding_window, num_seqs, tile_size, num_warps, block_m_per_warp, use_mfma_32x32, use_transposed_qk_32x32, emit_lse]
+    metadata: [dtype, head_size, num_query_heads, num_kv_heads, block_size, mask_type, sliding_window, num_seqs, tile_size, num_warps, block_m_per_warp, use_mfma_32x32, use_transposed_qk_32x32, emit_lse, dropout, dropout_mask]
     spec_order: [head_size, block_size, num_query_heads, num_kv_heads, dtype, use_sinks, sliding_window, has_softcap, num_seqs, num_warps, block_m_per_warp, tile_size, causal_top_left, right_bound, use_mfma_32x32, use_transposed_qk_32x32, use_i64_kv_addr]
     vocabulary:
       dtype:
@@ -192,215 +193,215 @@ packs:
     spec_defaults: {block_size: 16, use_sinks: false, sliding_window: 0, has_softcap: false, num_seqs: 511, use_i64_kv_addr: false}
     knob_sets:
       knobs0:
-      - {tile_size: 64, num_warps: 4, block_m_per_warp: 16, use_mfma_32x32: false, use_transposed_qk_32x32: false, tag: 2d.bf16, default: true, metadata: {emit_lse: 0}}
+      - {tile_size: 64, num_warps: 4, block_m_per_warp: 16, use_mfma_32x32: false, use_transposed_qk_32x32: false, tag: 2d.bf16, default: true}
       knobs1:
-      - {tile_size: 64, num_warps: 4, block_m_per_warp: 16, use_mfma_32x32: false, use_transposed_qk_32x32: false, tag: 2d.fp16, default: true, metadata: {emit_lse: 0}}
+      - {tile_size: 64, num_warps: 4, block_m_per_warp: 16, use_mfma_32x32: false, use_transposed_qk_32x32: false, tag: 2d.fp16, default: true}
       knobs2:
-      - {tile_size: 32, num_warps: 2, block_m_per_warp: 16, use_mfma_32x32: false, use_transposed_qk_32x32: false, tag: 2d.bf16, metadata: {emit_lse: 0}}
+      - {tile_size: 32, num_warps: 2, block_m_per_warp: 16, use_mfma_32x32: false, use_transposed_qk_32x32: false, tag: 2d.bf16}
     shapes:
-    - {head_size: 64, num_query_heads: 8, num_kv_heads: 1, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 64, num_query_heads: 8, num_kv_heads: 1, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 64, num_query_heads: 8, num_kv_heads: 1, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 64, num_query_heads: 8, num_kv_heads: 1, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 64, num_query_heads: 8, num_kv_heads: 1, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 64, num_query_heads: 8, num_kv_heads: 1, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 64, num_query_heads: 8, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 64, num_query_heads: 8, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 64, num_query_heads: 8, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 64, num_query_heads: 8, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 64, num_query_heads: 8, num_kv_heads: 8, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 64, num_query_heads: 8, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 64, num_query_heads: 10, num_kv_heads: 10, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 64, num_query_heads: 10, num_kv_heads: 10, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 64, num_query_heads: 10, num_kv_heads: 10, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 64, num_query_heads: 10, num_kv_heads: 10, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 64, num_query_heads: 10, num_kv_heads: 10, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 64, num_query_heads: 10, num_kv_heads: 10, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 64, num_query_heads: 12, num_kv_heads: 12, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 64, num_query_heads: 12, num_kv_heads: 12, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 64, num_query_heads: 12, num_kv_heads: 12, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 64, num_query_heads: 12, num_kv_heads: 12, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 64, num_query_heads: 12, num_kv_heads: 12, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 64, num_query_heads: 12, num_kv_heads: 12, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 64, num_query_heads: 16, num_kv_heads: 2, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 64, num_query_heads: 16, num_kv_heads: 2, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 64, num_query_heads: 16, num_kv_heads: 2, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 64, num_query_heads: 16, num_kv_heads: 2, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 64, num_query_heads: 16, num_kv_heads: 2, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 64, num_query_heads: 16, num_kv_heads: 2, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 64, num_query_heads: 16, num_kv_heads: 16, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 64, num_query_heads: 16, num_kv_heads: 16, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 64, num_query_heads: 16, num_kv_heads: 16, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 64, num_query_heads: 16, num_kv_heads: 16, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 64, num_query_heads: 16, num_kv_heads: 16, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 64, num_query_heads: 16, num_kv_heads: 16, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 64, num_query_heads: 20, num_kv_heads: 20, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 64, num_query_heads: 20, num_kv_heads: 20, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 64, num_query_heads: 20, num_kv_heads: 20, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 64, num_query_heads: 20, num_kv_heads: 20, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 64, num_query_heads: 20, num_kv_heads: 20, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 64, num_query_heads: 20, num_kv_heads: 20, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 64, num_query_heads: 32, num_kv_heads: 4, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 64, num_query_heads: 32, num_kv_heads: 4, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 64, num_query_heads: 32, num_kv_heads: 4, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 64, num_query_heads: 32, num_kv_heads: 4, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 64, num_query_heads: 32, num_kv_heads: 4, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 64, num_query_heads: 32, num_kv_heads: 4, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 64, num_query_heads: 32, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 64, num_query_heads: 32, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 64, num_query_heads: 32, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 64, num_query_heads: 32, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 64, num_query_heads: 32, num_kv_heads: 8, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 64, num_query_heads: 32, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 64, num_query_heads: 32, num_kv_heads: 32, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 64, num_query_heads: 32, num_kv_heads: 32, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 64, num_query_heads: 32, num_kv_heads: 32, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 64, num_query_heads: 32, num_kv_heads: 32, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 64, num_query_heads: 32, num_kv_heads: 32, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 64, num_query_heads: 32, num_kv_heads: 32, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 64, num_query_heads: 64, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 64, num_query_heads: 64, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 64, num_query_heads: 64, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 64, num_query_heads: 64, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 64, num_query_heads: 64, num_kv_heads: 8, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 64, num_query_heads: 64, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 64, num_query_heads: 128, num_kv_heads: 128, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 64, num_query_heads: 128, num_kv_heads: 128, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 64, num_query_heads: 128, num_kv_heads: 128, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 64, num_query_heads: 128, num_kv_heads: 128, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 64, num_query_heads: 128, num_kv_heads: 128, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 64, num_query_heads: 128, num_kv_heads: 128, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 24, num_kv_heads: 24, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 24, num_kv_heads: 24, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 24, num_kv_heads: 24, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 24, num_kv_heads: 24, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 24, num_kv_heads: 24, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 24, num_kv_heads: 24, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 4, num_kv_heads: 4, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 4, num_kv_heads: 4, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 4, num_kv_heads: 4, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 4, num_kv_heads: 4, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 4, num_kv_heads: 4, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 4, num_kv_heads: 4, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 8, num_kv_heads: 1, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 8, num_kv_heads: 1, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 8, num_kv_heads: 1, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 8, num_kv_heads: 1, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 8, num_kv_heads: 1, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 8, num_kv_heads: 1, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 8, num_kv_heads: 2, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 8, num_kv_heads: 2, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 8, num_kv_heads: 2, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 8, num_kv_heads: 2, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 8, num_kv_heads: 2, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 8, num_kv_heads: 2, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 8, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 8, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 8, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 8, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 8, num_kv_heads: 8, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 8, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 9, num_kv_heads: 9, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 9, num_kv_heads: 9, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 9, num_kv_heads: 9, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 9, num_kv_heads: 9, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 9, num_kv_heads: 9, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 9, num_kv_heads: 9, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 16, num_kv_heads: 2, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 16, num_kv_heads: 2, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 16, num_kv_heads: 2, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 16, num_kv_heads: 2, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 16, num_kv_heads: 2, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 16, num_kv_heads: 2, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 16, num_kv_heads: 16, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 16, num_kv_heads: 16, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 16, num_kv_heads: 16, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 16, num_kv_heads: 16, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 16, num_kv_heads: 16, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 16, num_kv_heads: 16, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 28, num_kv_heads: 4, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 28, num_kv_heads: 4, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 28, num_kv_heads: 4, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 28, num_kv_heads: 4, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 28, num_kv_heads: 4, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 28, num_kv_heads: 4, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 32, num_kv_heads: 4, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 32, num_kv_heads: 4, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 32, num_kv_heads: 4, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 32, num_kv_heads: 4, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 32, num_kv_heads: 4, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 32, num_kv_heads: 4, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 32, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 32, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 32, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 32, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 32, num_kv_heads: 8, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 32, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 32, num_kv_heads: 32, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 32, num_kv_heads: 32, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 32, num_kv_heads: 32, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 32, num_kv_heads: 32, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 32, num_kv_heads: 32, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 32, num_kv_heads: 32, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 40, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 40, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 40, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 40, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 40, num_kv_heads: 8, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 40, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 40, num_kv_heads: 10, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 40, num_kv_heads: 10, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 40, num_kv_heads: 10, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 40, num_kv_heads: 10, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 40, num_kv_heads: 10, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 40, num_kv_heads: 10, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 40, num_kv_heads: 40, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 40, num_kv_heads: 40, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 40, num_kv_heads: 40, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 40, num_kv_heads: 40, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 40, num_kv_heads: 40, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 40, num_kv_heads: 40, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 48, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 48, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 48, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 48, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 48, num_kv_heads: 8, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 48, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 64, num_kv_heads: 4, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 64, num_kv_heads: 4, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 64, num_kv_heads: 4, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 64, num_kv_heads: 4, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 64, num_kv_heads: 4, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 64, num_kv_heads: 4, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 64, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 64, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 64, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 64, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 64, num_kv_heads: 8, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 64, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 64, num_kv_heads: 64, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 64, num_kv_heads: 64, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 64, num_kv_heads: 64, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 64, num_kv_heads: 64, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 64, num_kv_heads: 64, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 64, num_kv_heads: 64, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 96, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 96, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 96, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 96, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 96, num_kv_heads: 8, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 96, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 128, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 128, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 128, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 128, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 128, num_kv_heads: 8, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 128, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 32, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs2, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 32, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs2, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 40, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs2, resolved: {mask_type: 1}}
+    - {head_size: 64, num_query_heads: 8, num_kv_heads: 1, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 8, num_kv_heads: 1, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 8, num_kv_heads: 1, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 8, num_kv_heads: 1, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 8, num_kv_heads: 1, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 8, num_kv_heads: 1, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 8, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 8, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 8, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 8, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 8, num_kv_heads: 8, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 8, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 10, num_kv_heads: 10, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 10, num_kv_heads: 10, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 10, num_kv_heads: 10, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 10, num_kv_heads: 10, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 10, num_kv_heads: 10, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 10, num_kv_heads: 10, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 12, num_kv_heads: 12, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 12, num_kv_heads: 12, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 12, num_kv_heads: 12, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 12, num_kv_heads: 12, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 12, num_kv_heads: 12, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 12, num_kv_heads: 12, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 16, num_kv_heads: 2, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 16, num_kv_heads: 2, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 16, num_kv_heads: 2, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 16, num_kv_heads: 2, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 16, num_kv_heads: 2, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 16, num_kv_heads: 2, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 16, num_kv_heads: 16, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 16, num_kv_heads: 16, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 16, num_kv_heads: 16, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 16, num_kv_heads: 16, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 16, num_kv_heads: 16, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 16, num_kv_heads: 16, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 20, num_kv_heads: 20, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 20, num_kv_heads: 20, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 20, num_kv_heads: 20, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 20, num_kv_heads: 20, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 20, num_kv_heads: 20, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 20, num_kv_heads: 20, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 32, num_kv_heads: 4, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 32, num_kv_heads: 4, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 32, num_kv_heads: 4, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 32, num_kv_heads: 4, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 32, num_kv_heads: 4, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 32, num_kv_heads: 4, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 32, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 32, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 32, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 32, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 32, num_kv_heads: 8, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 32, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 32, num_kv_heads: 32, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 32, num_kv_heads: 32, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 32, num_kv_heads: 32, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 32, num_kv_heads: 32, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 32, num_kv_heads: 32, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 32, num_kv_heads: 32, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 64, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 64, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 64, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 64, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 64, num_kv_heads: 8, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 64, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 128, num_kv_heads: 128, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 128, num_kv_heads: 128, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 128, num_kv_heads: 128, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 128, num_kv_heads: 128, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 128, num_kv_heads: 128, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 128, num_kv_heads: 128, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 24, num_kv_heads: 24, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 24, num_kv_heads: 24, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 24, num_kv_heads: 24, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 24, num_kv_heads: 24, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 24, num_kv_heads: 24, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 24, num_kv_heads: 24, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 4, num_kv_heads: 4, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 4, num_kv_heads: 4, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 4, num_kv_heads: 4, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 4, num_kv_heads: 4, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 4, num_kv_heads: 4, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 4, num_kv_heads: 4, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 8, num_kv_heads: 1, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 8, num_kv_heads: 1, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 8, num_kv_heads: 1, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 8, num_kv_heads: 1, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 8, num_kv_heads: 1, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 8, num_kv_heads: 1, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 8, num_kv_heads: 2, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 8, num_kv_heads: 2, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 8, num_kv_heads: 2, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 8, num_kv_heads: 2, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 8, num_kv_heads: 2, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 8, num_kv_heads: 2, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 8, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 8, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 8, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 8, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 8, num_kv_heads: 8, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 8, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 9, num_kv_heads: 9, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 9, num_kv_heads: 9, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 9, num_kv_heads: 9, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 9, num_kv_heads: 9, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 9, num_kv_heads: 9, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 9, num_kv_heads: 9, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 16, num_kv_heads: 2, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 16, num_kv_heads: 2, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 16, num_kv_heads: 2, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 16, num_kv_heads: 2, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 16, num_kv_heads: 2, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 16, num_kv_heads: 2, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 16, num_kv_heads: 16, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 16, num_kv_heads: 16, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 16, num_kv_heads: 16, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 16, num_kv_heads: 16, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 16, num_kv_heads: 16, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 16, num_kv_heads: 16, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 28, num_kv_heads: 4, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 28, num_kv_heads: 4, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 28, num_kv_heads: 4, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 28, num_kv_heads: 4, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 28, num_kv_heads: 4, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 28, num_kv_heads: 4, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 4, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 4, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 4, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 4, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 4, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 4, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 8, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 32, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 32, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 32, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 32, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 32, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 32, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 8, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 10, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 10, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 10, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 10, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 10, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 10, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 40, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 40, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 40, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 40, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 40, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 40, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 48, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 48, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 48, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 48, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 48, num_kv_heads: 8, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 48, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 4, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 4, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 4, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 4, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 4, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 4, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 8, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 64, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 64, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 64, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 64, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 64, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 64, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 96, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 96, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 96, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 96, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 96, num_kv_heads: 8, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 96, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 128, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 128, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 128, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 128, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 128, num_kv_heads: 8, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 128, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs2, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs2, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs2, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
   - name: attention_unified_{tag}_d{head_size}_hq{num_query_heads}_kv{num_kv_heads}_m{md_mask_type}_bs16_t64_nw4_mw32_x11.gfx950
-    metadata: [dtype, head_size, num_query_heads, num_kv_heads, block_size, mask_type, sliding_window, num_seqs, tile_size, num_warps, block_m_per_warp, use_mfma_32x32, use_transposed_qk_32x32, emit_lse]
+    metadata: [dtype, head_size, num_query_heads, num_kv_heads, block_size, mask_type, sliding_window, num_seqs, tile_size, num_warps, block_m_per_warp, use_mfma_32x32, use_transposed_qk_32x32, emit_lse, dropout, dropout_mask]
     spec_order: [head_size, block_size, num_query_heads, num_kv_heads, dtype, use_sinks, sliding_window, has_softcap, num_seqs, num_warps, block_m_per_warp, tile_size, causal_top_left, right_bound, use_mfma_32x32, use_transposed_qk_32x32, use_i64_kv_addr]
     vocabulary:
       dtype:
@@ -409,35 +410,33 @@ packs:
     spec_defaults: {block_size: 16, use_sinks: false, sliding_window: 0, has_softcap: false, num_seqs: 511, use_i64_kv_addr: false}
     knob_sets:
       knobs0:
-      - {tile_size: 64, num_warps: 4, block_m_per_warp: 32, use_mfma_32x32: true, use_transposed_qk_32x32: true, tag: 2d.bf16, metadata: {emit_lse: 0}}
+      - {tile_size: 64, num_warps: 4, block_m_per_warp: 32, use_mfma_32x32: true, use_transposed_qk_32x32: true, tag: 2d.bf16}
       knobs1:
-      - {tile_size: 64, num_warps: 4, block_m_per_warp: 32, use_mfma_32x32: true, use_transposed_qk_32x32: true, tag: 2d.fp16, metadata: {emit_lse: 0}}
+      - {tile_size: 64, num_warps: 4, block_m_per_warp: 32, use_mfma_32x32: true, use_transposed_qk_32x32: true, tag: 2d.fp16}
     shapes:
-    - {head_size: 64, num_query_heads: 64, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 24, num_kv_heads: 24, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 28, num_kv_heads: 4, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 32, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 32, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 32, num_kv_heads: 8, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 32, num_kv_heads: 32, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 32, num_kv_heads: 32, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 40, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 40, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 40, num_kv_heads: 8, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 40, num_kv_heads: 40, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 40, num_kv_heads: 40, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 64, num_kv_heads: 4, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 64, num_kv_heads: 4, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 64, num_kv_heads: 4, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 64, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 64, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 64, num_kv_heads: 8, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 128, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 128, num_kv_heads: 8, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-  # The LSE-on twin of each cell's baseline-geometry kernel (the manifest's spec_overrides
-  # section): it also writes the SDPA stats output head-major.
-  - name: attention_unified_{tag}_d{head_size}_hq{num_query_heads}_kv{num_kv_heads}_m{md_mask_type}_bs16_t{tile_size}_nw{num_warps}_mw16_x00_lsehm.gfx950
-    metadata: [dtype, head_size, num_query_heads, num_kv_heads, block_size, mask_type, sliding_window, num_seqs, tile_size, num_warps, block_m_per_warp, use_mfma_32x32, use_transposed_qk_32x32, emit_lse]
+    - {head_size: 64, num_query_heads: 64, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 24, num_kv_heads: 24, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 28, num_kv_heads: 4, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 8, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 32, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 32, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 8, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 40, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 40, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 4, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 4, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 4, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 8, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 128, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 128, num_kv_heads: 8, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, emit_lse: 0, dropout: 0, dropout_mask: 0}}
+  - name: attention_unified_{tag}_d{head_size}_hq{num_query_heads}_kv{num_kv_heads}_m{md_mask_type}_bs16_t64_nw4_mw16_x00_lsehm.gfx950
+    metadata: [dtype, head_size, num_query_heads, num_kv_heads, block_size, mask_type, sliding_window, num_seqs, tile_size, num_warps, block_m_per_warp, use_mfma_32x32, use_transposed_qk_32x32, emit_lse, dropout, dropout_mask]
     spec_order: [head_size, block_size, num_query_heads, num_kv_heads, dtype, use_sinks, sliding_window, has_softcap, num_seqs, num_warps, block_m_per_warp, tile_size, causal_top_left, right_bound, use_mfma_32x32, use_transposed_qk_32x32, use_i64_kv_addr, emit_lse, lse_layout]
     vocabulary:
       dtype:
@@ -450,201 +449,345 @@ packs:
       knobs1:
       - {tile_size: 64, num_warps: 4, block_m_per_warp: 16, use_mfma_32x32: false, use_transposed_qk_32x32: false, tag: 2d.fp16, default: true}
     shapes:
-    - {head_size: 64, num_query_heads: 8, num_kv_heads: 1, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 64, num_query_heads: 8, num_kv_heads: 1, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 64, num_query_heads: 8, num_kv_heads: 1, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 64, num_query_heads: 8, num_kv_heads: 1, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 64, num_query_heads: 8, num_kv_heads: 1, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 64, num_query_heads: 8, num_kv_heads: 1, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 64, num_query_heads: 8, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 64, num_query_heads: 8, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 64, num_query_heads: 8, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 64, num_query_heads: 8, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 64, num_query_heads: 8, num_kv_heads: 8, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 64, num_query_heads: 8, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 64, num_query_heads: 10, num_kv_heads: 10, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 64, num_query_heads: 10, num_kv_heads: 10, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 64, num_query_heads: 10, num_kv_heads: 10, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 64, num_query_heads: 10, num_kv_heads: 10, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 64, num_query_heads: 10, num_kv_heads: 10, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 64, num_query_heads: 10, num_kv_heads: 10, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 64, num_query_heads: 12, num_kv_heads: 12, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 64, num_query_heads: 12, num_kv_heads: 12, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 64, num_query_heads: 12, num_kv_heads: 12, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 64, num_query_heads: 12, num_kv_heads: 12, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 64, num_query_heads: 12, num_kv_heads: 12, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 64, num_query_heads: 12, num_kv_heads: 12, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 64, num_query_heads: 16, num_kv_heads: 2, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 64, num_query_heads: 16, num_kv_heads: 2, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 64, num_query_heads: 16, num_kv_heads: 2, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 64, num_query_heads: 16, num_kv_heads: 2, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 64, num_query_heads: 16, num_kv_heads: 2, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 64, num_query_heads: 16, num_kv_heads: 2, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 64, num_query_heads: 16, num_kv_heads: 16, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 64, num_query_heads: 16, num_kv_heads: 16, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 64, num_query_heads: 16, num_kv_heads: 16, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 64, num_query_heads: 16, num_kv_heads: 16, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 64, num_query_heads: 16, num_kv_heads: 16, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 64, num_query_heads: 16, num_kv_heads: 16, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 64, num_query_heads: 20, num_kv_heads: 20, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 64, num_query_heads: 20, num_kv_heads: 20, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 64, num_query_heads: 20, num_kv_heads: 20, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 64, num_query_heads: 20, num_kv_heads: 20, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 64, num_query_heads: 20, num_kv_heads: 20, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 64, num_query_heads: 20, num_kv_heads: 20, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 64, num_query_heads: 32, num_kv_heads: 4, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 64, num_query_heads: 32, num_kv_heads: 4, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 64, num_query_heads: 32, num_kv_heads: 4, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 64, num_query_heads: 32, num_kv_heads: 4, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 64, num_query_heads: 32, num_kv_heads: 4, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 64, num_query_heads: 32, num_kv_heads: 4, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 64, num_query_heads: 32, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 64, num_query_heads: 32, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 64, num_query_heads: 32, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 64, num_query_heads: 32, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 64, num_query_heads: 32, num_kv_heads: 8, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 64, num_query_heads: 32, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 64, num_query_heads: 32, num_kv_heads: 32, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 64, num_query_heads: 32, num_kv_heads: 32, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 64, num_query_heads: 32, num_kv_heads: 32, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 64, num_query_heads: 32, num_kv_heads: 32, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 64, num_query_heads: 32, num_kv_heads: 32, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 64, num_query_heads: 32, num_kv_heads: 32, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 64, num_query_heads: 64, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 64, num_query_heads: 64, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 64, num_query_heads: 64, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 64, num_query_heads: 64, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 64, num_query_heads: 64, num_kv_heads: 8, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 64, num_query_heads: 64, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 64, num_query_heads: 128, num_kv_heads: 128, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 64, num_query_heads: 128, num_kv_heads: 128, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 64, num_query_heads: 128, num_kv_heads: 128, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 64, num_query_heads: 128, num_kv_heads: 128, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 64, num_query_heads: 128, num_kv_heads: 128, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 64, num_query_heads: 128, num_kv_heads: 128, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 24, num_kv_heads: 24, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 24, num_kv_heads: 24, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 24, num_kv_heads: 24, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 24, num_kv_heads: 24, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 24, num_kv_heads: 24, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 24, num_kv_heads: 24, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 4, num_kv_heads: 4, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 4, num_kv_heads: 4, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 4, num_kv_heads: 4, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 4, num_kv_heads: 4, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 4, num_kv_heads: 4, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 4, num_kv_heads: 4, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 8, num_kv_heads: 1, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 8, num_kv_heads: 1, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 8, num_kv_heads: 1, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 8, num_kv_heads: 1, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 8, num_kv_heads: 1, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 8, num_kv_heads: 1, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 8, num_kv_heads: 2, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 8, num_kv_heads: 2, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 8, num_kv_heads: 2, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 8, num_kv_heads: 2, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 8, num_kv_heads: 2, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 8, num_kv_heads: 2, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 8, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 8, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 8, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 8, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 8, num_kv_heads: 8, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 8, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 9, num_kv_heads: 9, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 9, num_kv_heads: 9, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 9, num_kv_heads: 9, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 9, num_kv_heads: 9, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 9, num_kv_heads: 9, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 9, num_kv_heads: 9, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 16, num_kv_heads: 2, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 16, num_kv_heads: 2, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 16, num_kv_heads: 2, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 16, num_kv_heads: 2, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 16, num_kv_heads: 2, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 16, num_kv_heads: 2, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 16, num_kv_heads: 16, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 16, num_kv_heads: 16, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 16, num_kv_heads: 16, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 16, num_kv_heads: 16, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 16, num_kv_heads: 16, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 16, num_kv_heads: 16, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 28, num_kv_heads: 4, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 28, num_kv_heads: 4, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 28, num_kv_heads: 4, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 28, num_kv_heads: 4, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 28, num_kv_heads: 4, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 28, num_kv_heads: 4, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 32, num_kv_heads: 4, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 32, num_kv_heads: 4, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 32, num_kv_heads: 4, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 32, num_kv_heads: 4, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 32, num_kv_heads: 4, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 32, num_kv_heads: 4, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 32, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 32, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 32, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 32, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 32, num_kv_heads: 8, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 32, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 32, num_kv_heads: 32, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 32, num_kv_heads: 32, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 32, num_kv_heads: 32, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 32, num_kv_heads: 32, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 32, num_kv_heads: 32, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 32, num_kv_heads: 32, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 40, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 40, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 40, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 40, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 40, num_kv_heads: 8, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 40, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 40, num_kv_heads: 10, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 40, num_kv_heads: 10, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 40, num_kv_heads: 10, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 40, num_kv_heads: 10, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 40, num_kv_heads: 10, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 40, num_kv_heads: 10, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 40, num_kv_heads: 40, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 40, num_kv_heads: 40, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 40, num_kv_heads: 40, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 40, num_kv_heads: 40, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 40, num_kv_heads: 40, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 40, num_kv_heads: 40, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 48, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 48, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 48, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 48, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 48, num_kv_heads: 8, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 48, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 64, num_kv_heads: 4, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 64, num_kv_heads: 4, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 64, num_kv_heads: 4, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 64, num_kv_heads: 4, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 64, num_kv_heads: 4, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 64, num_kv_heads: 4, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 64, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 64, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 64, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 64, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 64, num_kv_heads: 8, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 64, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 64, num_kv_heads: 64, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 64, num_kv_heads: 64, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 64, num_kv_heads: 64, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 64, num_kv_heads: 64, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 64, num_kv_heads: 64, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 64, num_kv_heads: 64, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 96, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 96, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 96, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 96, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 96, num_kv_heads: 8, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 96, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 128, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 128, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 128, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
-    - {head_size: 128, num_query_heads: 128, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0}}
-    - {head_size: 128, num_query_heads: 128, num_kv_heads: 8, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1}}
-    - {head_size: 128, num_query_heads: 128, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
+    - {head_size: 64, num_query_heads: 8, num_kv_heads: 1, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 8, num_kv_heads: 1, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 8, num_kv_heads: 1, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 8, num_kv_heads: 1, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 8, num_kv_heads: 1, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 8, num_kv_heads: 1, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 8, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 8, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 8, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 8, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 8, num_kv_heads: 8, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 8, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 10, num_kv_heads: 10, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 10, num_kv_heads: 10, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 10, num_kv_heads: 10, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 10, num_kv_heads: 10, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 10, num_kv_heads: 10, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 10, num_kv_heads: 10, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 12, num_kv_heads: 12, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 12, num_kv_heads: 12, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 12, num_kv_heads: 12, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 12, num_kv_heads: 12, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 12, num_kv_heads: 12, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 12, num_kv_heads: 12, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 16, num_kv_heads: 2, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 16, num_kv_heads: 2, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 16, num_kv_heads: 2, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 16, num_kv_heads: 2, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 16, num_kv_heads: 2, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 16, num_kv_heads: 2, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 16, num_kv_heads: 16, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 16, num_kv_heads: 16, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 16, num_kv_heads: 16, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 16, num_kv_heads: 16, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 16, num_kv_heads: 16, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 16, num_kv_heads: 16, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 20, num_kv_heads: 20, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 20, num_kv_heads: 20, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 20, num_kv_heads: 20, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 20, num_kv_heads: 20, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 20, num_kv_heads: 20, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 20, num_kv_heads: 20, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 32, num_kv_heads: 4, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 32, num_kv_heads: 4, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 32, num_kv_heads: 4, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 32, num_kv_heads: 4, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 32, num_kv_heads: 4, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 32, num_kv_heads: 4, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 32, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 32, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 32, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 32, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 32, num_kv_heads: 8, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 32, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 32, num_kv_heads: 32, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 32, num_kv_heads: 32, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 32, num_kv_heads: 32, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 32, num_kv_heads: 32, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 32, num_kv_heads: 32, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 32, num_kv_heads: 32, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 64, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 64, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 64, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 64, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 64, num_kv_heads: 8, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 64, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 128, num_kv_heads: 128, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 128, num_kv_heads: 128, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 128, num_kv_heads: 128, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 128, num_kv_heads: 128, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 128, num_kv_heads: 128, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 128, num_kv_heads: 128, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 24, num_kv_heads: 24, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 24, num_kv_heads: 24, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 24, num_kv_heads: 24, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 24, num_kv_heads: 24, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 24, num_kv_heads: 24, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 24, num_kv_heads: 24, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 4, num_kv_heads: 4, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 4, num_kv_heads: 4, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 4, num_kv_heads: 4, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 4, num_kv_heads: 4, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 4, num_kv_heads: 4, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 4, num_kv_heads: 4, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 8, num_kv_heads: 1, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 8, num_kv_heads: 1, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 8, num_kv_heads: 1, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 8, num_kv_heads: 1, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 8, num_kv_heads: 1, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 8, num_kv_heads: 1, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 8, num_kv_heads: 2, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 8, num_kv_heads: 2, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 8, num_kv_heads: 2, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 8, num_kv_heads: 2, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 8, num_kv_heads: 2, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 8, num_kv_heads: 2, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 8, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 8, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 8, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 8, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 8, num_kv_heads: 8, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 8, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 9, num_kv_heads: 9, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 9, num_kv_heads: 9, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 9, num_kv_heads: 9, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 9, num_kv_heads: 9, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 9, num_kv_heads: 9, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 9, num_kv_heads: 9, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 16, num_kv_heads: 2, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 16, num_kv_heads: 2, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 16, num_kv_heads: 2, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 16, num_kv_heads: 2, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 16, num_kv_heads: 2, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 16, num_kv_heads: 2, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 16, num_kv_heads: 16, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 16, num_kv_heads: 16, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 16, num_kv_heads: 16, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 16, num_kv_heads: 16, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 16, num_kv_heads: 16, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 16, num_kv_heads: 16, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 28, num_kv_heads: 4, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 28, num_kv_heads: 4, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 28, num_kv_heads: 4, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 28, num_kv_heads: 4, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 28, num_kv_heads: 4, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 28, num_kv_heads: 4, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 4, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 4, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 4, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 4, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 4, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 4, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 8, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 32, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 32, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 32, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 32, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 32, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 32, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 8, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 10, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 10, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 10, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 10, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 10, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 10, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 40, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 40, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 40, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 40, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 40, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 40, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 48, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 48, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 48, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 48, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 48, num_kv_heads: 8, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 48, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 4, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 4, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 4, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 4, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 4, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 4, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 8, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 64, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 64, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 64, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 64, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 64, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 64, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 96, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 96, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 96, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 96, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 96, num_kv_heads: 8, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 96, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 128, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 128, num_kv_heads: 8, dtype: bf16, causal_top_left: true, right_bound: 0, knobs: knobs0, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 128, num_kv_heads: 8, dtype: bf16, causal_top_left: false, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 128, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: -1, knobs: knobs1, resolved: {mask_type: 0, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 128, num_kv_heads: 8, dtype: fp16, causal_top_left: true, right_bound: 0, knobs: knobs1, resolved: {mask_type: 1, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 128, num_kv_heads: 8, dtype: fp16, causal_top_left: false, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, dropout: 0, dropout_mask: 0}}
+  - name: attention_unified_{tag}_d{head_size}_hq{num_query_heads}_kv{num_kv_heads}_m{md_mask_type}_bs16_t64_nw4_mw16_x00_dropout.gfx950
+    metadata: [dtype, head_size, num_query_heads, num_kv_heads, block_size, mask_type, sliding_window, num_seqs, tile_size, num_warps, block_m_per_warp, use_mfma_32x32, use_transposed_qk_32x32, emit_lse, dropout, dropout_mask]
+    spec_order: [head_size, block_size, num_query_heads, num_kv_heads, dtype, use_sinks, sliding_window, has_softcap, num_seqs, num_warps, block_m_per_warp, tile_size, causal_top_left, right_bound, use_mfma_32x32, use_transposed_qk_32x32, use_i64_kv_addr, dropout, dropout_mask]
+    vocabulary:
+      dtype:
+        bf16: BF16
+        fp16: FP16
+    spec_defaults: {block_size: 16, use_sinks: false, sliding_window: 0, has_softcap: false, num_seqs: 511, causal_top_left: false, use_i64_kv_addr: false, dropout: true, dropout_mask: false}
+    knob_sets:
+      knobs0:
+      - {tile_size: 64, num_warps: 4, block_m_per_warp: 16, use_mfma_32x32: false, use_transposed_qk_32x32: false, tag: 2d.bf16, default: true}
+      knobs1:
+      - {tile_size: 64, num_warps: 4, block_m_per_warp: 16, use_mfma_32x32: false, use_transposed_qk_32x32: false, tag: 2d.fp16, default: true}
+    shapes:
+    - {head_size: 128, num_query_heads: 128, num_kv_heads: 8, dtype: bf16, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, emit_lse: 0}}
+    - {head_size: 128, num_query_heads: 128, num_kv_heads: 8, dtype: bf16, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0}}
+    - {head_size: 128, num_query_heads: 28, num_kv_heads: 4, dtype: bf16, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 32, dtype: bf16, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 8, dtype: bf16, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 40, dtype: bf16, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 8, dtype: bf16, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0}}
+    - {head_size: 128, num_query_heads: 48, num_kv_heads: 8, dtype: bf16, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 4, dtype: bf16, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 8, dtype: bf16, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, emit_lse: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 8, dtype: bf16, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0}}
+    - {head_size: 128, num_query_heads: 96, num_kv_heads: 8, dtype: bf16, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0}}
+    - {head_size: 64, num_query_heads: 64, num_kv_heads: 8, dtype: bf16, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, emit_lse: 0}}
+    - {head_size: 64, num_query_heads: 64, num_kv_heads: 8, dtype: bf16, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0}}
+    - {head_size: 128, num_query_heads: 128, num_kv_heads: 8, dtype: fp16, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, emit_lse: 0}}
+    - {head_size: 128, num_query_heads: 28, num_kv_heads: 4, dtype: fp16, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, emit_lse: 0}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 32, dtype: fp16, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, emit_lse: 0}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 8, dtype: fp16, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, emit_lse: 0}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 40, dtype: fp16, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, emit_lse: 0}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 8, dtype: fp16, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, emit_lse: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 4, dtype: fp16, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, emit_lse: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 8, dtype: fp16, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, emit_lse: 0}}
+  - name: attention_unified_{tag}_d{head_size}_hq{num_query_heads}_kv{num_kv_heads}_m{md_mask_type}_bs16_t64_nw4_mw16_x00_lsehm_dropout.gfx950
+    metadata: [dtype, head_size, num_query_heads, num_kv_heads, block_size, mask_type, sliding_window, num_seqs, tile_size, num_warps, block_m_per_warp, use_mfma_32x32, use_transposed_qk_32x32, emit_lse, dropout, dropout_mask]
+    spec_order: [head_size, block_size, num_query_heads, num_kv_heads, dtype, use_sinks, sliding_window, has_softcap, num_seqs, num_warps, block_m_per_warp, tile_size, causal_top_left, right_bound, use_mfma_32x32, use_transposed_qk_32x32, use_i64_kv_addr, dropout, dropout_mask, emit_lse, lse_layout]
+    vocabulary:
+      dtype:
+        bf16: BF16
+        fp16: FP16
+    spec_defaults: {block_size: 16, use_sinks: false, sliding_window: 0, has_softcap: false, num_seqs: 511, causal_top_left: false, use_i64_kv_addr: false, dropout: true, dropout_mask: false, emit_lse: true, lse_layout: head_major}
+    knob_sets:
+      knobs0:
+      - {tile_size: 64, num_warps: 4, block_m_per_warp: 16, use_mfma_32x32: false, use_transposed_qk_32x32: false, tag: 2d.bf16, default: true}
+      knobs1:
+      - {tile_size: 64, num_warps: 4, block_m_per_warp: 16, use_mfma_32x32: false, use_transposed_qk_32x32: false, tag: 2d.fp16, default: true}
+    shapes:
+    - {head_size: 128, num_query_heads: 128, num_kv_heads: 8, dtype: bf16, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
+    - {head_size: 128, num_query_heads: 128, num_kv_heads: 8, dtype: bf16, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
+    - {head_size: 128, num_query_heads: 28, num_kv_heads: 4, dtype: bf16, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 32, dtype: bf16, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 8, dtype: bf16, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 40, dtype: bf16, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 8, dtype: bf16, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
+    - {head_size: 128, num_query_heads: 48, num_kv_heads: 8, dtype: bf16, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 4, dtype: bf16, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 8, dtype: bf16, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 8, dtype: bf16, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
+    - {head_size: 128, num_query_heads: 96, num_kv_heads: 8, dtype: bf16, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
+    - {head_size: 64, num_query_heads: 64, num_kv_heads: 8, dtype: bf16, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
+    - {head_size: 64, num_query_heads: 64, num_kv_heads: 8, dtype: bf16, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
+    - {head_size: 128, num_query_heads: 128, num_kv_heads: 8, dtype: fp16, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
+    - {head_size: 128, num_query_heads: 28, num_kv_heads: 4, dtype: fp16, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 32, dtype: fp16, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 8, dtype: fp16, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 40, dtype: fp16, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 8, dtype: fp16, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 4, dtype: fp16, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 8, dtype: fp16, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
+  - name: attention_unified_{tag}_d{head_size}_hq{num_query_heads}_kv{num_kv_heads}_m{md_mask_type}_bs16_t64_nw4_mw16_x00_dropout_mask.gfx950
+    metadata: [dtype, head_size, num_query_heads, num_kv_heads, block_size, mask_type, sliding_window, num_seqs, tile_size, num_warps, block_m_per_warp, use_mfma_32x32, use_transposed_qk_32x32, emit_lse, dropout, dropout_mask]
+    spec_order: [head_size, block_size, num_query_heads, num_kv_heads, dtype, use_sinks, sliding_window, has_softcap, num_seqs, num_warps, block_m_per_warp, tile_size, causal_top_left, right_bound, use_mfma_32x32, use_transposed_qk_32x32, use_i64_kv_addr, dropout, dropout_mask]
+    vocabulary:
+      dtype:
+        bf16: BF16
+        fp16: FP16
+    spec_defaults: {block_size: 16, use_sinks: false, sliding_window: 0, has_softcap: false, num_seqs: 511, causal_top_left: false, use_i64_kv_addr: false, dropout: false, dropout_mask: true}
+    knob_sets:
+      knobs0:
+      - {tile_size: 64, num_warps: 4, block_m_per_warp: 16, use_mfma_32x32: false, use_transposed_qk_32x32: false, tag: 2d.bf16, default: true}
+      knobs1:
+      - {tile_size: 64, num_warps: 4, block_m_per_warp: 16, use_mfma_32x32: false, use_transposed_qk_32x32: false, tag: 2d.fp16, default: true}
+    shapes:
+    - {head_size: 128, num_query_heads: 128, num_kv_heads: 8, dtype: bf16, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, emit_lse: 0}}
+    - {head_size: 128, num_query_heads: 128, num_kv_heads: 8, dtype: bf16, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0}}
+    - {head_size: 128, num_query_heads: 28, num_kv_heads: 4, dtype: bf16, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 32, dtype: bf16, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 8, dtype: bf16, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 40, dtype: bf16, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 8, dtype: bf16, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0}}
+    - {head_size: 128, num_query_heads: 48, num_kv_heads: 8, dtype: bf16, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 4, dtype: bf16, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 8, dtype: bf16, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, emit_lse: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 8, dtype: bf16, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0}}
+    - {head_size: 128, num_query_heads: 96, num_kv_heads: 8, dtype: bf16, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0}}
+    - {head_size: 64, num_query_heads: 64, num_kv_heads: 8, dtype: bf16, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0, emit_lse: 0}}
+    - {head_size: 64, num_query_heads: 64, num_kv_heads: 8, dtype: bf16, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2, emit_lse: 0}}
+    - {head_size: 128, num_query_heads: 128, num_kv_heads: 8, dtype: fp16, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, emit_lse: 0}}
+    - {head_size: 128, num_query_heads: 28, num_kv_heads: 4, dtype: fp16, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, emit_lse: 0}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 32, dtype: fp16, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, emit_lse: 0}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 8, dtype: fp16, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, emit_lse: 0}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 40, dtype: fp16, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, emit_lse: 0}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 8, dtype: fp16, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, emit_lse: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 4, dtype: fp16, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, emit_lse: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 8, dtype: fp16, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2, emit_lse: 0}}
+  - name: attention_unified_{tag}_d{head_size}_hq{num_query_heads}_kv{num_kv_heads}_m{md_mask_type}_bs16_t64_nw4_mw16_x00_lsehm_dropout_mask.gfx950
+    metadata: [dtype, head_size, num_query_heads, num_kv_heads, block_size, mask_type, sliding_window, num_seqs, tile_size, num_warps, block_m_per_warp, use_mfma_32x32, use_transposed_qk_32x32, emit_lse, dropout, dropout_mask]
+    spec_order: [head_size, block_size, num_query_heads, num_kv_heads, dtype, use_sinks, sliding_window, has_softcap, num_seqs, num_warps, block_m_per_warp, tile_size, causal_top_left, right_bound, use_mfma_32x32, use_transposed_qk_32x32, use_i64_kv_addr, dropout, dropout_mask, emit_lse, lse_layout]
+    vocabulary:
+      dtype:
+        bf16: BF16
+        fp16: FP16
+    spec_defaults: {block_size: 16, use_sinks: false, sliding_window: 0, has_softcap: false, num_seqs: 511, causal_top_left: false, use_i64_kv_addr: false, dropout: false, dropout_mask: true, emit_lse: true, lse_layout: head_major}
+    knob_sets:
+      knobs0:
+      - {tile_size: 64, num_warps: 4, block_m_per_warp: 16, use_mfma_32x32: false, use_transposed_qk_32x32: false, tag: 2d.bf16, default: true}
+      knobs1:
+      - {tile_size: 64, num_warps: 4, block_m_per_warp: 16, use_mfma_32x32: false, use_transposed_qk_32x32: false, tag: 2d.fp16, default: true}
+    shapes:
+    - {head_size: 128, num_query_heads: 128, num_kv_heads: 8, dtype: bf16, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
+    - {head_size: 128, num_query_heads: 128, num_kv_heads: 8, dtype: bf16, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
+    - {head_size: 128, num_query_heads: 28, num_kv_heads: 4, dtype: bf16, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 32, dtype: bf16, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 8, dtype: bf16, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 40, dtype: bf16, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 8, dtype: bf16, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
+    - {head_size: 128, num_query_heads: 48, num_kv_heads: 8, dtype: bf16, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 4, dtype: bf16, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 8, dtype: bf16, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 8, dtype: bf16, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
+    - {head_size: 128, num_query_heads: 96, num_kv_heads: 8, dtype: bf16, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
+    - {head_size: 64, num_query_heads: 64, num_kv_heads: 8, dtype: bf16, right_bound: -1, knobs: knobs0, resolved: {mask_type: 0}}
+    - {head_size: 64, num_query_heads: 64, num_kv_heads: 8, dtype: bf16, right_bound: 0, knobs: knobs0, resolved: {mask_type: 2}}
+    - {head_size: 128, num_query_heads: 128, num_kv_heads: 8, dtype: fp16, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
+    - {head_size: 128, num_query_heads: 28, num_kv_heads: 4, dtype: fp16, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 32, dtype: fp16, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
+    - {head_size: 128, num_query_heads: 32, num_kv_heads: 8, dtype: fp16, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 40, dtype: fp16, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
+    - {head_size: 128, num_query_heads: 40, num_kv_heads: 8, dtype: fp16, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 4, dtype: fp16, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}
+    - {head_size: 128, num_query_heads: 64, num_kv_heads: 8, dtype: fp16, right_bound: 0, knobs: knobs1, resolved: {mask_type: 2}}

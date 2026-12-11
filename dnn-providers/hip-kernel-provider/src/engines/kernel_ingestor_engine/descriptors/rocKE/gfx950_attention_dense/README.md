@@ -17,15 +17,17 @@ builder `build_attention_dense`). Engine: `hipkernel:Gfx950AttentionDense`.
   built at the canonical 8 / 8 (a spec field, not metadata).
 - Fixed in every variant: batch 1, seqlen_q 512, seqlen_kv 512, no sliding window, not ragged,
   not varlen, not paged, not persistent.
-- Dropout (`dropout`, `dropout_mask`): the 14 kernels live in the satellite bundle
-  `../gfx950_attention_dense_dropout/` (same engine and KMD, KDP of its own).
+- Dropout (`dropout`, `dropout_mask`): 14 of this KDP's kernels are built with dropout on P.
+  Dropout requests these kernels cannot serve are declined at graph match; the cases, each beside an
+  accepted control, are `DeclinesEachDropoutTheKernelsCannotServeByItsCause` in
+  `src/tests/engines/kernel_ingestor_engine/packs/TestAttentionDenseMatchers.cpp`.
 
 ## Files
 
 | File | In | Notes |
 |---|---|---|
-| `artifacts/gfx950_attention_dense.kdp.json` | DVC | 76 KB, the 52 variants. Pointer: `artifacts.dvc` (one artifact for the folder) |
-| `gfx950_attention_dense.kmd.json` | git | variant fields (`dropout`, `dropout_mask`: the satellite's) |
+| `artifacts/gfx950_attention_dense.kdp.json` | DVC | 76 KB, the 52 plain and 14 dropout variants. Pointer: `artifacts.dvc` (one artifact for the folder) |
+| `gfx950_attention_dense.kmd.json` | git | variant fields (`dropout`, `dropout_mask`: 1 on the dropout kernels) |
 | `gfx950_attention_dense.udd.json` | git | dispatch symbol |
 | `gfx950_attention_dense.ued.json` | git | engine, knobs `block_m`, `block_n` |
 | `gfx950_attention_dense.uhd.json` | git | native selector |

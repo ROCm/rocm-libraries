@@ -24,9 +24,11 @@ builder `build_attention_dense`). Engine: `hipkernel:Gfx942AttentionDense`.
   other graph only by the `emit_lse` 0 variants. The LSE cells are reduced on their own
   timings, so they need not mirror the non-LSE cells. Max, Sum_exp and any other stats
   layout or dtype are declined.
-- Dropout (`dropout`, `dropout_mask`): the 36 kernels live in the satellite bundle
-  `../gfx942_attention_dense_dropout/` (same engine and KMD, KDP of its own); an `rng_dump`
+- Dropout (`dropout`, `dropout_mask`): 36 of this KDP's kernels are built with dropout on P; an `rng_dump`
   is written by `../attention_dropout_dump/`.
+  Dropout requests these kernels cannot serve are declined at graph match; the cases, each beside an
+  accepted control, are `DeclinesEachDropoutTheKernelsCannotServeByItsCause` in
+  `src/tests/engines/kernel_ingestor_engine/packs/TestAttentionDenseMatchers.cpp`.
 - Launch grids: the one-CTA-per-block grid at the `qb_minor` block order (every cell),
   `bt_hkv_minor` and `hq_minor_swz` where the reduction kept them, and at D128 without a
   window the persistent grid: 304 CTAs (`num_persistent`) striding over the work items in
@@ -88,7 +90,7 @@ builder `build_attention_dense`). Engine: `hipkernel:Gfx942AttentionDense`.
 | File | In | Notes |
 |---|---|---|
 | `artifacts/gfx942_attention_dense.kdp.json` | DVC | the variants. Pointer: `artifacts.dvc` (one artifact for the folder) |
-| `gfx942_attention_dense.kmd.json` | git | variant fields (`dropout`, `dropout_mask`: the satellite's) |
+| `gfx942_attention_dense.kmd.json` | git | variant fields (`dropout`, `dropout_mask`: 1 on the dropout kernels) |
 | `gfx942_attention_dense.udd.json` | git | dispatch symbol |
 | `gfx942_attention_dense.ued.json` | git | engine, knobs `block_m`, `block_n`, `lds_row_pad`, `pv_priority`, `persistent`, `persist_decode`, `nonpersist_decode`, `lds_num_buffers`, `v_reg_prefetch`, `causal_diag_split`, `o_store_width`, `pv_loop_order`, `use_cfvst`, `use_exp2_fast`, `lds_k_group_pad` |
 | `gfx942_attention_dense.uhd.json` | git | native selector |

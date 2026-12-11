@@ -66,9 +66,6 @@ kmd_fields:
 - name: use_transposed_invariant_hoist
   type: int
   default_value: 0
-# 1 for a kernel built with dropout on P, in Philox form (dropout) or reading an explicit
-# mask (dropout_mask); those kernels live in the satellite bundle
-# gfx942_attention_unified_2d_dropout. A kernel that omits the field was built without it (builder_default).
 - name: dropout
   type: int
   default_value: 0
@@ -95,8 +92,9 @@ specialization:
   - use_conflict_free_v_store
   - use_transposed_mask_limit
   - use_transposed_invariant_hoist
-  # The dropout satellite's fields: no kernel here is built with them (builder_default).
-  matcher_only_fields: [dropout, dropout_mask]
+  - dropout
+  - dropout_mask
+  matcher_only_fields: []
   vocabulary:
     dtype:
       bf16: BF16
@@ -134,6 +132,10 @@ specialization:
       field: use_transposed_mask_limit
     use_transposed_invariant_hoist:
       field: use_transposed_invariant_hoist
+    dropout:
+      field: dropout
+    dropout_mask:
+      field: dropout_mask
 kernel_source_kind: rocke
 workspace_policy: derived
 reduction:
@@ -144,6 +146,8 @@ reduction:
     - num_queries_per_kv
     - sliding_window
     - block_size
+    - dropout
+    - dropout_mask
     performance:
     - name: tile_size
     - name: num_warps
@@ -192,7 +196,7 @@ packs:
     builder: build_unified_attention_2d_tiled
   variants:
   - name: attention_unified_2d.bf16_d64_g1_m2_bs16_t64_nw4_mw32_x11_f00000.gfx942
-    metadata: [dtype, head_size, num_queries_per_kv, block_size, mask_type, sliding_window, tile_size, num_warps, block_m_per_warp, use_mfma_32x32x8, use_transposed_qk_32x32, use_k_sliced_ring, use_q_direct_global, use_conflict_free_v_store, use_transposed_mask_limit, use_transposed_invariant_hoist]
+    metadata: [dtype, head_size, num_queries_per_kv, block_size, mask_type, sliding_window, tile_size, num_warps, block_m_per_warp, use_mfma_32x32x8, use_transposed_qk_32x32, use_k_sliced_ring, use_q_direct_global, use_conflict_free_v_store, use_transposed_mask_limit, use_transposed_invariant_hoist, dropout, dropout_mask]
     spec_order: [head_size, block_size, num_query_heads, num_kv_heads, dtype, use_sinks, sliding_window, has_softcap, num_seqs, num_warps, block_m_per_warp, tile_size, use_mfma_32x32x8, use_transposed_qk_32x32, use_q_direct_global, use_conflict_free_v_store, use_i64_kv_addr, use_k_sliced_ring, use_transposed_mask_limit, use_transposed_invariant_hoist]
     vocabulary:
       dtype:
@@ -203,9 +207,9 @@ packs:
       knobs0:
       - {tile_size: 64, num_warps: 4, block_m_per_warp: 32, use_mfma_32x32x8: true, use_transposed_qk_32x32: true, use_k_sliced_ring: false, use_q_direct_global: false, use_conflict_free_v_store: false, use_transposed_mask_limit: false, use_transposed_invariant_hoist: false, default: true}
     shapes:
-    - {knobs: knobs0, resolved: {num_queries_per_kv: 1, mask_type: 2}}
+    - {knobs: knobs0, resolved: {num_queries_per_kv: 1, mask_type: 2, dropout: 0, dropout_mask: 0}}
   - name: attention_unified_{tag}_d{head_size}_g{md_num_queries_per_kv}_m2_bs16_t{tile_size}_nw{num_warps}_mw32_x11_f00000.gfx942
-    metadata: [dtype, head_size, num_queries_per_kv, block_size, mask_type, sliding_window, tile_size, num_warps, block_m_per_warp, use_mfma_32x32x8, use_transposed_qk_32x32, use_k_sliced_ring, use_q_direct_global, use_conflict_free_v_store, use_transposed_mask_limit, use_transposed_invariant_hoist]
+    metadata: [dtype, head_size, num_queries_per_kv, block_size, mask_type, sliding_window, tile_size, num_warps, block_m_per_warp, use_mfma_32x32x8, use_transposed_qk_32x32, use_k_sliced_ring, use_q_direct_global, use_conflict_free_v_store, use_transposed_mask_limit, use_transposed_invariant_hoist, dropout, dropout_mask]
     spec_order: [head_size, block_size, num_query_heads, num_kv_heads, dtype, use_sinks, sliding_window, has_softcap, num_seqs, num_warps, block_m_per_warp, tile_size, use_mfma_32x32x8, use_transposed_qk_32x32, use_q_direct_global, use_conflict_free_v_store, use_i64_kv_addr, use_k_sliced_ring, use_transposed_mask_limit, use_transposed_invariant_hoist]
     vocabulary:
       dtype:
@@ -222,27 +226,27 @@ packs:
       knobs3:
       - {tile_size: 32, num_warps: 2, block_m_per_warp: 32, use_mfma_32x32x8: true, use_transposed_qk_32x32: true, use_k_sliced_ring: false, use_q_direct_global: false, use_conflict_free_v_store: false, use_transposed_mask_limit: false, use_transposed_invariant_hoist: false, tag: 2d.fp16, default: true}
     shapes:
-    - {head_size: 64, num_query_heads: 8, dtype: fp16, knobs: knobs0, resolved: {num_queries_per_kv: 1, mask_type: 2}}
-    - {head_size: 64, num_query_heads: 16, dtype: bf16, knobs: knobs1, resolved: {num_queries_per_kv: 2, mask_type: 2}}
-    - {head_size: 64, num_query_heads: 16, dtype: fp16, knobs: knobs0, resolved: {num_queries_per_kv: 2, mask_type: 2}}
-    - {head_size: 64, num_query_heads: 32, dtype: bf16, knobs: knobs1, resolved: {num_queries_per_kv: 4, mask_type: 2}}
-    - {head_size: 64, num_query_heads: 32, dtype: fp16, knobs: knobs0, resolved: {num_queries_per_kv: 4, mask_type: 2}}
-    - {head_size: 64, num_query_heads: 64, dtype: bf16, knobs: knobs1, resolved: {num_queries_per_kv: 8, mask_type: 2}}
-    - {head_size: 64, num_query_heads: 64, dtype: fp16, knobs: knobs0, resolved: {num_queries_per_kv: 8, mask_type: 2}}
-    - {head_size: 64, num_query_heads: 128, dtype: bf16, knobs: knobs1, resolved: {num_queries_per_kv: 16, mask_type: 2}}
-    - {head_size: 64, num_query_heads: 128, dtype: fp16, knobs: knobs0, resolved: {num_queries_per_kv: 16, mask_type: 2}}
-    - {head_size: 128, num_query_heads: 8, dtype: bf16, knobs: knobs2, resolved: {num_queries_per_kv: 1, mask_type: 2}}
-    - {head_size: 128, num_query_heads: 8, dtype: fp16, knobs: knobs3, resolved: {num_queries_per_kv: 1, mask_type: 2}}
-    - {head_size: 128, num_query_heads: 16, dtype: bf16, knobs: knobs2, resolved: {num_queries_per_kv: 2, mask_type: 2}}
-    - {head_size: 128, num_query_heads: 16, dtype: fp16, knobs: knobs3, resolved: {num_queries_per_kv: 2, mask_type: 2}}
-    - {head_size: 128, num_query_heads: 32, dtype: bf16, knobs: knobs2, resolved: {num_queries_per_kv: 4, mask_type: 2}}
-    - {head_size: 128, num_query_heads: 32, dtype: fp16, knobs: knobs3, resolved: {num_queries_per_kv: 4, mask_type: 2}}
-    - {head_size: 128, num_query_heads: 64, dtype: bf16, knobs: knobs2, resolved: {num_queries_per_kv: 8, mask_type: 2}}
-    - {head_size: 128, num_query_heads: 64, dtype: fp16, knobs: knobs3, resolved: {num_queries_per_kv: 8, mask_type: 2}}
-    - {head_size: 128, num_query_heads: 128, dtype: bf16, knobs: knobs2, resolved: {num_queries_per_kv: 16, mask_type: 2}}
-    - {head_size: 128, num_query_heads: 128, dtype: fp16, knobs: knobs3, resolved: {num_queries_per_kv: 16, mask_type: 2}}
+    - {head_size: 64, num_query_heads: 8, dtype: fp16, knobs: knobs0, resolved: {num_queries_per_kv: 1, mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 16, dtype: bf16, knobs: knobs1, resolved: {num_queries_per_kv: 2, mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 16, dtype: fp16, knobs: knobs0, resolved: {num_queries_per_kv: 2, mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 32, dtype: bf16, knobs: knobs1, resolved: {num_queries_per_kv: 4, mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 32, dtype: fp16, knobs: knobs0, resolved: {num_queries_per_kv: 4, mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 64, dtype: bf16, knobs: knobs1, resolved: {num_queries_per_kv: 8, mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 64, dtype: fp16, knobs: knobs0, resolved: {num_queries_per_kv: 8, mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 128, dtype: bf16, knobs: knobs1, resolved: {num_queries_per_kv: 16, mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 64, num_query_heads: 128, dtype: fp16, knobs: knobs0, resolved: {num_queries_per_kv: 16, mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 8, dtype: bf16, knobs: knobs2, resolved: {num_queries_per_kv: 1, mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 8, dtype: fp16, knobs: knobs3, resolved: {num_queries_per_kv: 1, mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 16, dtype: bf16, knobs: knobs2, resolved: {num_queries_per_kv: 2, mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 16, dtype: fp16, knobs: knobs3, resolved: {num_queries_per_kv: 2, mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 32, dtype: bf16, knobs: knobs2, resolved: {num_queries_per_kv: 4, mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 32, dtype: fp16, knobs: knobs3, resolved: {num_queries_per_kv: 4, mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 64, dtype: bf16, knobs: knobs2, resolved: {num_queries_per_kv: 8, mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 64, dtype: fp16, knobs: knobs3, resolved: {num_queries_per_kv: 8, mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 128, dtype: bf16, knobs: knobs2, resolved: {num_queries_per_kv: 16, mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {head_size: 128, num_query_heads: 128, dtype: fp16, knobs: knobs3, resolved: {num_queries_per_kv: 16, mask_type: 2, dropout: 0, dropout_mask: 0}}
   - name: attention_unified_2d.bf16_d64_g1_m2_bs16_t64_nw2_mw16_x00_f00000.gfx942
-    metadata: [dtype, head_size, num_queries_per_kv, block_size, mask_type, sliding_window, tile_size, num_warps, block_m_per_warp, use_mfma_32x32x8, use_transposed_qk_32x32, use_k_sliced_ring, use_q_direct_global, use_conflict_free_v_store, use_transposed_mask_limit, use_transposed_invariant_hoist]
+    metadata: [dtype, head_size, num_queries_per_kv, block_size, mask_type, sliding_window, tile_size, num_warps, block_m_per_warp, use_mfma_32x32x8, use_transposed_qk_32x32, use_k_sliced_ring, use_q_direct_global, use_conflict_free_v_store, use_transposed_mask_limit, use_transposed_invariant_hoist, dropout, dropout_mask]
     spec_order: [head_size, block_size, num_query_heads, num_kv_heads, dtype, use_sinks, sliding_window, has_softcap, num_seqs, num_warps, block_m_per_warp, tile_size, use_mfma_32x32x8, use_transposed_qk_32x32, use_q_direct_global, use_conflict_free_v_store, use_i64_kv_addr, use_k_sliced_ring, use_transposed_mask_limit, use_transposed_invariant_hoist]
     vocabulary:
       dtype:
@@ -253,9 +257,9 @@ packs:
       knobs0:
       - {tile_size: 64, num_warps: 2, block_m_per_warp: 16, use_mfma_32x32x8: false, use_transposed_qk_32x32: false, use_k_sliced_ring: false, use_q_direct_global: false, use_conflict_free_v_store: false, use_transposed_mask_limit: false, use_transposed_invariant_hoist: false}
     shapes:
-    - {knobs: knobs0, resolved: {num_queries_per_kv: 1, mask_type: 2}}
+    - {knobs: knobs0, resolved: {num_queries_per_kv: 1, mask_type: 2, dropout: 0, dropout_mask: 0}}
   - name: attention_unified_2d.fp16_d64_g1_m2_bs16_t64_nw2_mw16_x00_f00000.gfx942
-    metadata: [dtype, head_size, num_queries_per_kv, block_size, mask_type, sliding_window, tile_size, num_warps, block_m_per_warp, use_mfma_32x32x8, use_transposed_qk_32x32, use_k_sliced_ring, use_q_direct_global, use_conflict_free_v_store, use_transposed_mask_limit, use_transposed_invariant_hoist]
+    metadata: [dtype, head_size, num_queries_per_kv, block_size, mask_type, sliding_window, tile_size, num_warps, block_m_per_warp, use_mfma_32x32x8, use_transposed_qk_32x32, use_k_sliced_ring, use_q_direct_global, use_conflict_free_v_store, use_transposed_mask_limit, use_transposed_invariant_hoist, dropout, dropout_mask]
     spec_order: [head_size, block_size, num_query_heads, num_kv_heads, dtype, use_sinks, sliding_window, has_softcap, num_seqs, num_warps, block_m_per_warp, tile_size, use_mfma_32x32x8, use_transposed_qk_32x32, use_q_direct_global, use_conflict_free_v_store, use_i64_kv_addr, use_k_sliced_ring, use_transposed_mask_limit, use_transposed_invariant_hoist]
     vocabulary:
       dtype:
@@ -266,9 +270,9 @@ packs:
       knobs0:
       - {tile_size: 64, num_warps: 2, block_m_per_warp: 16, use_mfma_32x32x8: false, use_transposed_qk_32x32: false, use_k_sliced_ring: false, use_q_direct_global: false, use_conflict_free_v_store: false, use_transposed_mask_limit: false, use_transposed_invariant_hoist: false}
     shapes:
-    - {knobs: knobs0, resolved: {num_queries_per_kv: 1, mask_type: 2}}
+    - {knobs: knobs0, resolved: {num_queries_per_kv: 1, mask_type: 2, dropout: 0, dropout_mask: 0}}
   - name: attention_unified_2d.bf16_d128_g{md_num_queries_per_kv}_m2_bs16_t{tile_size}_nw{num_warps}_mw{block_m_per_warp}_{tag}_f00000.gfx942
-    metadata: [dtype, head_size, num_queries_per_kv, block_size, mask_type, sliding_window, tile_size, num_warps, block_m_per_warp, use_mfma_32x32x8, use_transposed_qk_32x32, use_k_sliced_ring, use_q_direct_global, use_conflict_free_v_store, use_transposed_mask_limit, use_transposed_invariant_hoist]
+    metadata: [dtype, head_size, num_queries_per_kv, block_size, mask_type, sliding_window, tile_size, num_warps, block_m_per_warp, use_mfma_32x32x8, use_transposed_qk_32x32, use_k_sliced_ring, use_q_direct_global, use_conflict_free_v_store, use_transposed_mask_limit, use_transposed_invariant_hoist, dropout, dropout_mask]
     spec_order: [head_size, block_size, num_query_heads, num_kv_heads, dtype, use_sinks, sliding_window, has_softcap, num_seqs, num_warps, block_m_per_warp, tile_size, use_mfma_32x32x8, use_transposed_qk_32x32, use_q_direct_global, use_conflict_free_v_store, use_i64_kv_addr, use_k_sliced_ring, use_transposed_mask_limit, use_transposed_invariant_hoist]
     vocabulary:
       dtype:
@@ -285,18 +289,18 @@ packs:
       knobs3:
       - {tile_size: 16, num_warps: 2, block_m_per_warp: 16, use_mfma_32x32x8: false, use_transposed_qk_32x32: false, use_k_sliced_ring: false, use_q_direct_global: false, use_conflict_free_v_store: false, use_transposed_mask_limit: false, use_transposed_invariant_hoist: false, tag: x00}
     shapes:
-    - {num_query_heads: 8, knobs: knobs0, resolved: {num_queries_per_kv: 1, mask_type: 2}}
-    - {num_query_heads: 16, knobs: knobs0, resolved: {num_queries_per_kv: 2, mask_type: 2}}
-    - {num_query_heads: 32, knobs: knobs0, resolved: {num_queries_per_kv: 4, mask_type: 2}}
-    - {num_query_heads: 64, knobs: knobs0, resolved: {num_queries_per_kv: 8, mask_type: 2}}
-    - {num_query_heads: 128, knobs: knobs0, resolved: {num_queries_per_kv: 16, mask_type: 2}}
-    - {num_query_heads: 16, knobs: knobs1, resolved: {num_queries_per_kv: 2, mask_type: 2}}
-    - {num_query_heads: 64, knobs: knobs1, resolved: {num_queries_per_kv: 8, mask_type: 2}}
-    - {num_query_heads: 8, knobs: knobs2, resolved: {num_queries_per_kv: 1, mask_type: 2}}
-    - {num_query_heads: 32, knobs: knobs2, resolved: {num_queries_per_kv: 4, mask_type: 2}}
-    - {num_query_heads: 8, knobs: knobs3, resolved: {num_queries_per_kv: 1, mask_type: 2}}
+    - {num_query_heads: 8, knobs: knobs0, resolved: {num_queries_per_kv: 1, mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {num_query_heads: 16, knobs: knobs0, resolved: {num_queries_per_kv: 2, mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {num_query_heads: 32, knobs: knobs0, resolved: {num_queries_per_kv: 4, mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {num_query_heads: 64, knobs: knobs0, resolved: {num_queries_per_kv: 8, mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {num_query_heads: 128, knobs: knobs0, resolved: {num_queries_per_kv: 16, mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {num_query_heads: 16, knobs: knobs1, resolved: {num_queries_per_kv: 2, mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {num_query_heads: 64, knobs: knobs1, resolved: {num_queries_per_kv: 8, mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {num_query_heads: 8, knobs: knobs2, resolved: {num_queries_per_kv: 1, mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {num_query_heads: 32, knobs: knobs2, resolved: {num_queries_per_kv: 4, mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {num_query_heads: 8, knobs: knobs3, resolved: {num_queries_per_kv: 1, mask_type: 2, dropout: 0, dropout_mask: 0}}
   - name: attention_unified_{tag}_d128_g{md_num_queries_per_kv}_m2_bs16_t16_nw2_mw16_x00_f00000.gfx942
-    metadata: [dtype, head_size, num_queries_per_kv, block_size, mask_type, sliding_window, tile_size, num_warps, block_m_per_warp, use_mfma_32x32x8, use_transposed_qk_32x32, use_k_sliced_ring, use_q_direct_global, use_conflict_free_v_store, use_transposed_mask_limit, use_transposed_invariant_hoist]
+    metadata: [dtype, head_size, num_queries_per_kv, block_size, mask_type, sliding_window, tile_size, num_warps, block_m_per_warp, use_mfma_32x32x8, use_transposed_qk_32x32, use_k_sliced_ring, use_q_direct_global, use_conflict_free_v_store, use_transposed_mask_limit, use_transposed_invariant_hoist, dropout, dropout_mask]
     spec_order: [head_size, block_size, num_query_heads, num_kv_heads, dtype, use_sinks, sliding_window, has_softcap, num_seqs, num_warps, block_m_per_warp, tile_size, use_mfma_32x32x8, use_transposed_qk_32x32, use_q_direct_global, use_conflict_free_v_store, use_i64_kv_addr, use_k_sliced_ring, use_transposed_mask_limit, use_transposed_invariant_hoist]
     vocabulary:
       dtype:
@@ -309,11 +313,11 @@ packs:
       knobs1:
       - {tile_size: 16, num_warps: 2, block_m_per_warp: 16, use_mfma_32x32x8: false, use_transposed_qk_32x32: false, use_k_sliced_ring: false, use_q_direct_global: false, use_conflict_free_v_store: false, use_transposed_mask_limit: false, use_transposed_invariant_hoist: false, tag: 2d.bf16}
     shapes:
-    - {num_query_heads: 8, dtype: fp16, knobs: knobs0, resolved: {num_queries_per_kv: 1, mask_type: 2}}
-    - {num_query_heads: 32, dtype: bf16, knobs: knobs1, resolved: {num_queries_per_kv: 4, mask_type: 2}}
-    - {num_query_heads: 64, dtype: bf16, knobs: knobs1, resolved: {num_queries_per_kv: 8, mask_type: 2}}
+    - {num_query_heads: 8, dtype: fp16, knobs: knobs0, resolved: {num_queries_per_kv: 1, mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {num_query_heads: 32, dtype: bf16, knobs: knobs1, resolved: {num_queries_per_kv: 4, mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {num_query_heads: 64, dtype: bf16, knobs: knobs1, resolved: {num_queries_per_kv: 8, mask_type: 2, dropout: 0, dropout_mask: 0}}
   - name: attention_unified_2d.bf16_d64_g1_m2_bs16_t64_nw4_mw32_x11_f11111.gfx942
-    metadata: [dtype, head_size, num_queries_per_kv, block_size, mask_type, sliding_window, tile_size, num_warps, block_m_per_warp, use_mfma_32x32x8, use_transposed_qk_32x32, use_k_sliced_ring, use_q_direct_global, use_conflict_free_v_store, use_transposed_mask_limit, use_transposed_invariant_hoist]
+    metadata: [dtype, head_size, num_queries_per_kv, block_size, mask_type, sliding_window, tile_size, num_warps, block_m_per_warp, use_mfma_32x32x8, use_transposed_qk_32x32, use_k_sliced_ring, use_q_direct_global, use_conflict_free_v_store, use_transposed_mask_limit, use_transposed_invariant_hoist, dropout, dropout_mask]
     spec_order: [head_size, block_size, num_query_heads, num_kv_heads, dtype, use_sinks, sliding_window, has_softcap, num_seqs, num_warps, block_m_per_warp, tile_size, use_mfma_32x32x8, use_transposed_qk_32x32, use_q_direct_global, use_conflict_free_v_store, use_i64_kv_addr, use_k_sliced_ring, use_transposed_mask_limit, use_transposed_invariant_hoist, waves_per_eu, use_transposed_scalar_state, use_transposed_mask_once, use_k_single_buffer, ring_depth, k_slice_hd, kv_cache_policy]
     vocabulary:
       dtype:
@@ -324,9 +328,9 @@ packs:
       knobs0:
       - {tile_size: 64, num_warps: 4, block_m_per_warp: 32, use_mfma_32x32x8: true, use_transposed_qk_32x32: true, use_k_sliced_ring: true, use_q_direct_global: true, use_conflict_free_v_store: true, use_transposed_mask_limit: true, use_transposed_invariant_hoist: true}
     shapes:
-    - {knobs: knobs0, resolved: {num_queries_per_kv: 1, mask_type: 2}}
+    - {knobs: knobs0, resolved: {num_queries_per_kv: 1, mask_type: 2, dropout: 0, dropout_mask: 0}}
   - name: attention_unified_{tag}_d64_g{md_num_queries_per_kv}_m2_bs16_t64_nw4_mw32_x11_f11111.gfx942
-    metadata: [dtype, head_size, num_queries_per_kv, block_size, mask_type, sliding_window, tile_size, num_warps, block_m_per_warp, use_mfma_32x32x8, use_transposed_qk_32x32, use_k_sliced_ring, use_q_direct_global, use_conflict_free_v_store, use_transposed_mask_limit, use_transposed_invariant_hoist]
+    metadata: [dtype, head_size, num_queries_per_kv, block_size, mask_type, sliding_window, tile_size, num_warps, block_m_per_warp, use_mfma_32x32x8, use_transposed_qk_32x32, use_k_sliced_ring, use_q_direct_global, use_conflict_free_v_store, use_transposed_mask_limit, use_transposed_invariant_hoist, dropout, dropout_mask]
     spec_order: [head_size, block_size, num_query_heads, num_kv_heads, dtype, use_sinks, sliding_window, has_softcap, num_seqs, num_warps, block_m_per_warp, tile_size, use_mfma_32x32x8, use_transposed_qk_32x32, use_q_direct_global, use_conflict_free_v_store, use_i64_kv_addr, use_k_sliced_ring, use_transposed_mask_limit, use_transposed_invariant_hoist, waves_per_eu, use_transposed_scalar_state, use_transposed_mask_once, use_k_single_buffer, ring_depth, k_slice_hd, kv_cache_policy]
     vocabulary:
       dtype:
@@ -339,17 +343,17 @@ packs:
       knobs1:
       - {tile_size: 64, num_warps: 4, block_m_per_warp: 32, use_mfma_32x32x8: true, use_transposed_qk_32x32: true, use_k_sliced_ring: true, use_q_direct_global: true, use_conflict_free_v_store: true, use_transposed_mask_limit: true, use_transposed_invariant_hoist: true, tag: 2d.bf16}
     shapes:
-    - {num_query_heads: 8, dtype: fp16, knobs: knobs0, resolved: {num_queries_per_kv: 1, mask_type: 2}}
-    - {num_query_heads: 16, dtype: bf16, knobs: knobs1, resolved: {num_queries_per_kv: 2, mask_type: 2}}
-    - {num_query_heads: 16, dtype: fp16, knobs: knobs0, resolved: {num_queries_per_kv: 2, mask_type: 2}}
-    - {num_query_heads: 32, dtype: bf16, knobs: knobs1, resolved: {num_queries_per_kv: 4, mask_type: 2}}
-    - {num_query_heads: 32, dtype: fp16, knobs: knobs0, resolved: {num_queries_per_kv: 4, mask_type: 2}}
-    - {num_query_heads: 64, dtype: bf16, knobs: knobs1, resolved: {num_queries_per_kv: 8, mask_type: 2}}
-    - {num_query_heads: 64, dtype: fp16, knobs: knobs0, resolved: {num_queries_per_kv: 8, mask_type: 2}}
-    - {num_query_heads: 128, dtype: bf16, knobs: knobs1, resolved: {num_queries_per_kv: 16, mask_type: 2}}
-    - {num_query_heads: 128, dtype: fp16, knobs: knobs0, resolved: {num_queries_per_kv: 16, mask_type: 2}}
+    - {num_query_heads: 8, dtype: fp16, knobs: knobs0, resolved: {num_queries_per_kv: 1, mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {num_query_heads: 16, dtype: bf16, knobs: knobs1, resolved: {num_queries_per_kv: 2, mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {num_query_heads: 16, dtype: fp16, knobs: knobs0, resolved: {num_queries_per_kv: 2, mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {num_query_heads: 32, dtype: bf16, knobs: knobs1, resolved: {num_queries_per_kv: 4, mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {num_query_heads: 32, dtype: fp16, knobs: knobs0, resolved: {num_queries_per_kv: 4, mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {num_query_heads: 64, dtype: bf16, knobs: knobs1, resolved: {num_queries_per_kv: 8, mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {num_query_heads: 64, dtype: fp16, knobs: knobs0, resolved: {num_queries_per_kv: 8, mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {num_query_heads: 128, dtype: bf16, knobs: knobs1, resolved: {num_queries_per_kv: 16, mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {num_query_heads: 128, dtype: fp16, knobs: knobs0, resolved: {num_queries_per_kv: 16, mask_type: 2, dropout: 0, dropout_mask: 0}}
   - name: attention_unified_2d.fp16_d128_g{md_num_queries_per_kv}_m2_bs16_t64_nw4_mw32_x11_f10111.gfx942
-    metadata: [dtype, head_size, num_queries_per_kv, block_size, mask_type, sliding_window, tile_size, num_warps, block_m_per_warp, use_mfma_32x32x8, use_transposed_qk_32x32, use_k_sliced_ring, use_q_direct_global, use_conflict_free_v_store, use_transposed_mask_limit, use_transposed_invariant_hoist]
+    metadata: [dtype, head_size, num_queries_per_kv, block_size, mask_type, sliding_window, tile_size, num_warps, block_m_per_warp, use_mfma_32x32x8, use_transposed_qk_32x32, use_k_sliced_ring, use_q_direct_global, use_conflict_free_v_store, use_transposed_mask_limit, use_transposed_invariant_hoist, dropout, dropout_mask]
     spec_order: [head_size, block_size, num_query_heads, num_kv_heads, dtype, use_sinks, sliding_window, has_softcap, num_seqs, num_warps, block_m_per_warp, tile_size, use_mfma_32x32x8, use_transposed_qk_32x32, use_q_direct_global, use_conflict_free_v_store, use_i64_kv_addr, use_k_sliced_ring, use_transposed_mask_limit, use_transposed_invariant_hoist, waves_per_eu, use_transposed_scalar_state, use_transposed_mask_once, use_k_single_buffer, ring_depth, k_slice_hd, kv_cache_policy]
     vocabulary:
       dtype:
@@ -360,8 +364,58 @@ packs:
       knobs0:
       - {tile_size: 64, num_warps: 4, block_m_per_warp: 32, use_mfma_32x32x8: true, use_transposed_qk_32x32: true, use_k_sliced_ring: true, use_q_direct_global: false, use_conflict_free_v_store: true, use_transposed_mask_limit: true, use_transposed_invariant_hoist: true}
     shapes:
-    - {num_query_heads: 8, knobs: knobs0, resolved: {num_queries_per_kv: 1, mask_type: 2}}
-    - {num_query_heads: 16, knobs: knobs0, resolved: {num_queries_per_kv: 2, mask_type: 2}}
-    - {num_query_heads: 32, knobs: knobs0, resolved: {num_queries_per_kv: 4, mask_type: 2}}
-    - {num_query_heads: 64, knobs: knobs0, resolved: {num_queries_per_kv: 8, mask_type: 2}}
-    - {num_query_heads: 128, knobs: knobs0, resolved: {num_queries_per_kv: 16, mask_type: 2}}
+    - {num_query_heads: 8, knobs: knobs0, resolved: {num_queries_per_kv: 1, mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {num_query_heads: 16, knobs: knobs0, resolved: {num_queries_per_kv: 2, mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {num_query_heads: 32, knobs: knobs0, resolved: {num_queries_per_kv: 4, mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {num_query_heads: 64, knobs: knobs0, resolved: {num_queries_per_kv: 8, mask_type: 2, dropout: 0, dropout_mask: 0}}
+    - {num_query_heads: 128, knobs: knobs0, resolved: {num_queries_per_kv: 16, mask_type: 2, dropout: 0, dropout_mask: 0}}
+  - name: attention_unified_{tag}_d{head_size}_g{md_num_queries_per_kv}_m2_bs16_t{tile_size}_nw{num_warps}_mw32_x11_f00000_dropout.gfx942
+    metadata: [dtype, head_size, num_queries_per_kv, block_size, mask_type, sliding_window, tile_size, num_warps, block_m_per_warp, use_mfma_32x32x8, use_transposed_qk_32x32, use_k_sliced_ring, use_q_direct_global, use_conflict_free_v_store, use_transposed_mask_limit, use_transposed_invariant_hoist, dropout, dropout_mask]
+    spec_order: [head_size, block_size, num_query_heads, num_kv_heads, dtype, use_sinks, sliding_window, has_softcap, num_seqs, num_warps, block_m_per_warp, tile_size, use_mfma_32x32x8, use_transposed_qk_32x32, use_q_direct_global, use_conflict_free_v_store, use_i64_kv_addr, use_k_sliced_ring, use_transposed_mask_limit, use_transposed_invariant_hoist, dropout, dropout_mask]
+    vocabulary:
+      dtype:
+        bf16: BF16
+        fp16: FP16
+    spec_defaults: {block_size: 16, num_kv_heads: 8, use_sinks: false, sliding_window: 0, has_softcap: false, num_seqs: 4, use_i64_kv_addr: false, dropout: true, dropout_mask: false}
+    knob_sets:
+      knobs0:
+      - {tile_size: 32, num_warps: 2, block_m_per_warp: 32, use_mfma_32x32x8: true, use_transposed_qk_32x32: true, use_k_sliced_ring: false, use_q_direct_global: false, use_conflict_free_v_store: false, use_transposed_mask_limit: false, use_transposed_invariant_hoist: false, tag: 2d.bf16, default: true}
+      knobs1:
+      - {tile_size: 32, num_warps: 2, block_m_per_warp: 32, use_mfma_32x32x8: true, use_transposed_qk_32x32: true, use_k_sliced_ring: false, use_q_direct_global: false, use_conflict_free_v_store: false, use_transposed_mask_limit: false, use_transposed_invariant_hoist: false, tag: 2d.fp16, default: true}
+      knobs2:
+      - {tile_size: 64, num_warps: 4, block_m_per_warp: 32, use_mfma_32x32x8: true, use_transposed_qk_32x32: true, use_k_sliced_ring: false, use_q_direct_global: false, use_conflict_free_v_store: false, use_transposed_mask_limit: false, use_transposed_invariant_hoist: false, tag: 2d.bf16, default: true}
+    shapes:
+    - {head_size: 128, num_query_heads: 8, dtype: bf16, knobs: knobs0, resolved: {num_queries_per_kv: 1, mask_type: 2}}
+    - {head_size: 128, num_query_heads: 32, dtype: bf16, knobs: knobs0, resolved: {num_queries_per_kv: 4, mask_type: 2}}
+    - {head_size: 128, num_query_heads: 64, dtype: bf16, knobs: knobs0, resolved: {num_queries_per_kv: 8, mask_type: 2}}
+    - {head_size: 128, num_query_heads: 128, dtype: bf16, knobs: knobs0, resolved: {num_queries_per_kv: 16, mask_type: 2}}
+    - {head_size: 128, num_query_heads: 8, dtype: fp16, knobs: knobs1, resolved: {num_queries_per_kv: 1, mask_type: 2}}
+    - {head_size: 128, num_query_heads: 32, dtype: fp16, knobs: knobs1, resolved: {num_queries_per_kv: 4, mask_type: 2}}
+    - {head_size: 128, num_query_heads: 64, dtype: fp16, knobs: knobs1, resolved: {num_queries_per_kv: 8, mask_type: 2}}
+    - {head_size: 128, num_query_heads: 128, dtype: fp16, knobs: knobs1, resolved: {num_queries_per_kv: 16, mask_type: 2}}
+    - {head_size: 64, num_query_heads: 64, dtype: bf16, knobs: knobs2, resolved: {num_queries_per_kv: 8, mask_type: 2}}
+  - name: attention_unified_{tag}_d{head_size}_g{md_num_queries_per_kv}_m2_bs16_t{tile_size}_nw{num_warps}_mw32_x11_f00000_dropout_mask.gfx942
+    metadata: [dtype, head_size, num_queries_per_kv, block_size, mask_type, sliding_window, tile_size, num_warps, block_m_per_warp, use_mfma_32x32x8, use_transposed_qk_32x32, use_k_sliced_ring, use_q_direct_global, use_conflict_free_v_store, use_transposed_mask_limit, use_transposed_invariant_hoist, dropout, dropout_mask]
+    spec_order: [head_size, block_size, num_query_heads, num_kv_heads, dtype, use_sinks, sliding_window, has_softcap, num_seqs, num_warps, block_m_per_warp, tile_size, use_mfma_32x32x8, use_transposed_qk_32x32, use_q_direct_global, use_conflict_free_v_store, use_i64_kv_addr, use_k_sliced_ring, use_transposed_mask_limit, use_transposed_invariant_hoist, dropout, dropout_mask]
+    vocabulary:
+      dtype:
+        bf16: BF16
+        fp16: FP16
+    spec_defaults: {block_size: 16, num_kv_heads: 8, use_sinks: false, sliding_window: 0, has_softcap: false, num_seqs: 4, use_i64_kv_addr: false, dropout: false, dropout_mask: true}
+    knob_sets:
+      knobs0:
+      - {tile_size: 32, num_warps: 2, block_m_per_warp: 32, use_mfma_32x32x8: true, use_transposed_qk_32x32: true, use_k_sliced_ring: false, use_q_direct_global: false, use_conflict_free_v_store: false, use_transposed_mask_limit: false, use_transposed_invariant_hoist: false, tag: 2d.bf16, default: true}
+      knobs1:
+      - {tile_size: 32, num_warps: 2, block_m_per_warp: 32, use_mfma_32x32x8: true, use_transposed_qk_32x32: true, use_k_sliced_ring: false, use_q_direct_global: false, use_conflict_free_v_store: false, use_transposed_mask_limit: false, use_transposed_invariant_hoist: false, tag: 2d.fp16, default: true}
+      knobs2:
+      - {tile_size: 64, num_warps: 4, block_m_per_warp: 32, use_mfma_32x32x8: true, use_transposed_qk_32x32: true, use_k_sliced_ring: false, use_q_direct_global: false, use_conflict_free_v_store: false, use_transposed_mask_limit: false, use_transposed_invariant_hoist: false, tag: 2d.bf16, default: true}
+    shapes:
+    - {head_size: 128, num_query_heads: 8, dtype: bf16, knobs: knobs0, resolved: {num_queries_per_kv: 1, mask_type: 2}}
+    - {head_size: 128, num_query_heads: 32, dtype: bf16, knobs: knobs0, resolved: {num_queries_per_kv: 4, mask_type: 2}}
+    - {head_size: 128, num_query_heads: 64, dtype: bf16, knobs: knobs0, resolved: {num_queries_per_kv: 8, mask_type: 2}}
+    - {head_size: 128, num_query_heads: 128, dtype: bf16, knobs: knobs0, resolved: {num_queries_per_kv: 16, mask_type: 2}}
+    - {head_size: 128, num_query_heads: 8, dtype: fp16, knobs: knobs1, resolved: {num_queries_per_kv: 1, mask_type: 2}}
+    - {head_size: 128, num_query_heads: 32, dtype: fp16, knobs: knobs1, resolved: {num_queries_per_kv: 4, mask_type: 2}}
+    - {head_size: 128, num_query_heads: 64, dtype: fp16, knobs: knobs1, resolved: {num_queries_per_kv: 8, mask_type: 2}}
+    - {head_size: 128, num_query_heads: 128, dtype: fp16, knobs: knobs1, resolved: {num_queries_per_kv: 16, mask_type: 2}}
+    - {head_size: 64, num_query_heads: 64, dtype: bf16, knobs: knobs2, resolved: {num_queries_per_kv: 8, mask_type: 2}}

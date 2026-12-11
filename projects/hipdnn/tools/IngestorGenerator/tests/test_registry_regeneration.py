@@ -23,10 +23,9 @@ from pathlib import Path
 import pytest
 import yaml
 
-from codegen import prior_ids
 from codegen.config_loader import load_config
 from codegen.generator import IngestorGenerator, resolve_ids
-from tests.helpers import MANIFESTLESS_BUNDLES, is_satellite
+from tests.helpers import MANIFESTLESS_BUNDLES
 
 _ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_ROOT / "tools"))
@@ -78,24 +77,7 @@ def shipped(manifest, selection) -> tuple:
     kdp = directory / "artifacts" / f"{slug}.kdp.json"
     if not kdp.is_file():
         pytest.skip(f"shipped KDP not in this checkout: {kdp}")
-    kmd = directory / f"{slug}.kmd.json"
-    if not kmd.is_file():
-        # A satellite: the engine's KMD is its home's.
-        homes = _engine_ids_from(selection, directory)
-        assert len(homes) == 1, f"{directory} holds no KMD and has no single home"
-        kmd = homes[0] / kmd.name
-    return directory, kdp, kmd
-
-
-def _engine_ids_from(config, shipped_dir: Path) -> list[Path]:
-    """A satellite bundle holds only its KDP (generator README, "More than one bundle
-    for one engine"), so its engine ids come from the engine's other installed
-    bundles; a home holds its UED and needs none."""
-    if not is_satellite(config.authored_subpath):
-        return []
-    return prior_ids.discover_siblings(
-        shipped_dir.parent, config.engine.name, shipped_dir
-    )
+    return directory, kdp, directory / f"{slug}.kmd.json"
 
 
 @pytest.fixture(scope="module")
@@ -320,17 +302,12 @@ def test_g2_the_shipped_catalog_is_generated_from_the_selection(
         selection,
         out,
         resolution=resolve_ids(
-            selection,
-            out,
-            ids_from=shipped_dir,
-            engine_ids_from=_engine_ids_from(selection, shipped_dir),
-            generated_from=stamp,
+            selection, out, ids_from=shipped_dir, generated_from=stamp
         ),
     )
     descriptors = out / selection.descriptor_dir
     (kdp,) = descriptors.glob("*.kdp.json")
-    # A satellite writes only its KDP; its KMD is the home's.
-    (kmd,) = list(descriptors.glob("*.kmd.json")) or [shipped_kmd]
+    (kmd,) = descriptors.glob("*.kmd.json")
     # --strict-spec: compare the FULL spec dict of every entry, not just the
     # intersection of spec keys present in the shipped catalog.  Without it,
     # a newly added spec field that hkp_pack would hydrate (and that changes
@@ -352,8 +329,7 @@ def test_g2_the_shipped_catalog_is_generated_from_the_selection(
             "--shipped-descriptors",
             str(shipped_kmd.parent),
             "--regenerated-descriptors",
-            # A satellite generates no engine files: its home's are checked for it.
-            str(kmd.parent),
+            str(descriptors),
         ]
     )
     report = capsys.readouterr()
@@ -615,17 +591,11 @@ def test_g3_the_enumerated_registry_reproduces_the_shipped_catalog(
     IngestorGenerator(_ROOT / "templates").render(
         config,
         generated_root,
-        resolution=resolve_ids(
-            config,
-            generated_root,
-            ids_from=shipped_dir,
-            engine_ids_from=_engine_ids_from(config, shipped_dir),
-        ),
+        resolution=resolve_ids(config, generated_root, ids_from=shipped_dir),
     )
     descriptors = generated_root / config.descriptor_dir
     (kdp,) = descriptors.glob("*.kdp.json")
-    # A satellite writes only its KDP; its KMD is the home's.
-    (kmd,) = list(descriptors.glob("*.kmd.json")) or [shipped_kmd]
+    (kmd,) = descriptors.glob("*.kmd.json")
     rc = catalog_diff.main(
         [
             "--shipped",
@@ -640,8 +610,7 @@ def test_g3_the_enumerated_registry_reproduces_the_shipped_catalog(
             "--shipped-descriptors",
             str(shipped_kmd.parent),
             "--regenerated-descriptors",
-            # A satellite generates no engine files: its home's are checked for it.
-            str(kmd.parent),
+            str(descriptors),
         ]
         + (["--subset"] if _full_space(manifest) else [])
     )
@@ -813,11 +782,8 @@ def test_g6_every_shipped_spec_hydrates_and_passes_the_builders_predicate(
 #: needs an entry here.
 # Keyed by builder, or by pack where two packs share a builder name.
 _PREDICATE_DECLINES = {
-    # gfx942 dense declines varlen in its predicate. Its dropout satellite's first kernel is
-    # persistent, which the spec refuses with varlen before the predicate runs; it shares the
-    # builder name with gfx950 dense, whose block_m 64 decline gfx942 builds.
+    # gfx942 dense declines varlen in its predicate.
     "gfx942_attention_dense": {"varlen": True},
-    "gfx942_attention_dense_dropout": {"varlen": True, "persistent": False},
     # gfx950 dense ships block_m 128 and 256 only.
     "build_attention_dense": {"block_m": 64},
     # The tiled 2D/3D kernels and the gfx950 and gfx942 split-KV modules (segment +
@@ -883,17 +849,28 @@ def test_g6_catches_a_renamed_field_and_a_declined_spec(manifest, registry_confi
     assert all("spec rejected by" in f for f in by_kernel["declined"]), failures
 
 
-def _pinned_resolved_knobs(manifest: dict) -> dict:
-    """Field -> resolving method for each knob a section pins in spec_overrides that the
-    kernel would otherwise resolve itself (a binding with a method)."""
-    sections = [manifest["enumerate"], *manifest["enumerate"].get("also", [])]
+def _pinned_resolved_knobs(manifest: dict) -> list:
+    """(kernel name pattern, field -> resolving method) per section that pins, in
+    spec_overrides, a knob the kernel would otherwise resolve itself (a binding with a
+    method). The pattern is the section's own name template: a home's sections ship
+    their kernels beside the primary section's, whose tuned arms may state the same
+    knob away from its resolved value."""
+    template = manifest.get("kernel_name_template", "")
     bindings = manifest["specialization"]["bindings"]
-    return {
-        field: bindings[field]["method"]
-        for section in sections
-        for field in section.get("spec_overrides") or {}
-        if "method" in (bindings.get(field) or {})
-    }
+    pinned = []
+    for section in [manifest["enumerate"], *manifest["enumerate"].get("also", [])]:
+        fields = {
+            field: bindings[field]["method"]
+            for field in section.get("spec_overrides") or {}
+            if "method" in (bindings.get(field) or {})
+        }
+        if fields:
+            own = section.get("kernel_name_template") or template
+            pattern = re.compile(
+                ".+".join(re.escape(part) for part in re.split(r"\{[^}]*\}", own))
+            )
+            pinned.append((pattern, fields))
+    return pinned
 
 
 # Collected only for the manifests that pin such a knob: a skip for the others would
@@ -929,7 +906,13 @@ def test_g6_a_pinned_resolved_knob_is_what_the_kernel_resolves(
     failures = []
     for kernel in _selection_kernels(selection):
         spec = dict(kernel.kernel_source.spec)
-        for field, method in pinned.items():
+        fields = {
+            field: method
+            for pattern, section in pinned
+            if pattern.fullmatch(kernel.name)
+            for field, method in section.items()
+        }
+        for field, method in fields.items():
             resolved = getattr(
                 rocke_compile.build_spec(spec_cls, {**spec, field: None}), method
             )()

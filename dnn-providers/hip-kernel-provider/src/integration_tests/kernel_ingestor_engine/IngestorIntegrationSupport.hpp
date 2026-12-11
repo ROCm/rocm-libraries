@@ -286,8 +286,8 @@ inline const hipdnn_plugin_sdk::ingestor::DescriptorCatalog& runtimeCatalog()
     return s_catalog;
 }
 
-// A kernel built with dropout lives in a dropout satellite bundle and serves only graphs with
-// dropout, which no catalog scan here builds, while its other metadata equals a home kernel's.
+// A kernel built with dropout serves only graphs with dropout, which no catalog scan here
+// builds, while its other metadata equals a plain kernel's.
 inline constexpr std::array<const char*, 2> DROPOUT_FIELDS{"dropout", "dropout_mask"};
 
 inline bool builtWithDropout(const hipdnn_plugin_sdk::ingestor::KernelDescriptor& kernel)
