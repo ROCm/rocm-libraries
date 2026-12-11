@@ -410,7 +410,7 @@ TEST(TestHipMlopsLayernormFwdKnob, TheDefaultWorkgroupRanksFirst)
         ASSERT_EQ(offered.size(), LOCAL_SIZES.size());
         EXPECT_EQ(
             offered.front(),
-            layernorm::rowLocalSize(static_cast<int64_t>(elementCount(normalizedDims(spec)))));
+            hip_kernel_provider::rowLocalSize(static_cast<int64_t>(elementCount(normalizedDims(spec)))));
         EXPECT_EQ(std::set<int64_t>(offered.begin(), offered.end()), LOCAL_SIZES);
     }
 }
@@ -431,14 +431,14 @@ TEST(TestHipMlopsLayernormFwdKnob, TheDefaultWorkgroupOfAShortStridedRowIsTheWid
     longRow.dims = {2, 32, 3, 4096};
     const auto longKernels = rankedKernels(engineFor(longRow), buildLayernormGraph(longRow));
     ASSERT_FALSE(longKernels.empty());
-    EXPECT_EQ(knobValues(longKernels, "local_size").front(), layernorm::rowLocalSize(4096));
+    EXPECT_EQ(knobValues(longKernels, "local_size").front(), hip_kernel_provider::rowLocalSize(4096));
 
     LayernormGraph contiguous;
     contiguous.dims = {2, 3, 2, 3};
     const auto contiguousKernels
         = rankedKernels(engineFor(contiguous), buildLayernormGraph(contiguous));
     ASSERT_FALSE(contiguousKernels.empty());
-    EXPECT_EQ(knobValues(contiguousKernels, "local_size").front(), layernorm::rowLocalSize(12));
+    EXPECT_EQ(knobValues(contiguousKernels, "local_size").front(), hip_kernel_provider::rowLocalSize(12));
 }
 
 TEST(TestHipMlopsLayernormFwdKnob, PinningAWorkgroupBuildsIt)
