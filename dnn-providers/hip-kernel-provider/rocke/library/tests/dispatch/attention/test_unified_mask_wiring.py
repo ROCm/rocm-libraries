@@ -510,12 +510,14 @@ class TestBandNormalization(unittest.TestCase):
                 dict(mask_type=NO_MASK),
                 dict(mask_type=SLIDING_WINDOW, sliding_window=256),
             ):
-                with self.subTest(case=name, **kw):
-                    req = _req(**base, **kw, right_bound=2**31 - 1)
-                    band = attention_band(req)
-                    self.assertIsNone(band.right_bound)
-                    self.assertEqual(band.kernel_right_bound, -1)
-                    self.assertEqual(attention_problem(req).right_bound, -1)
+                for right in (I32_FAR, 2**31 - 1):
+                    with self.subTest(case=name, right_bound=right, **kw):
+                        req = _req(**base, **kw, right_bound=right)
+                        band = attention_band(req)
+                        self.assertIsNone(band.right_bound)
+                        self.assertEqual(band.kernel_right_bound, -1)
+                        self.assertEqual(attention_problem(req).right_bound, -1)
+                with self.subTest(case=name, right_bound=I32_FAR - 1, **kw):
                     kept = attention_band(_req(**base, **kw, right_bound=I32_FAR - 1))
                     self.assertEqual(kept.kernel_right_bound, I32_FAR - 1)
 
@@ -933,6 +935,10 @@ class TestBandOffGfx950(unittest.TestCase):
                 dict(mask_type=NO_MASK, right_bound=16),
                 dict(mask_type=NO_MASK, sliding_window=256, right_bound=64),
                 dict(mask_type=SLIDING_WINDOW, sliding_window=256),
+                # The I32_FAR fold runs after this arch gate: folded first, these
+                # would take the legacy causal body here.
+                dict(mask_type=NO_MASK, right_bound=2**31 - 1),
+                dict(mask_type=NO_MASK, sliding_window=256, right_bound=I32_FAR),
             ):
                 with self.subTest(arch=arch, **kw):
                     with self.assertRaisesRegex(ValueError, "gfx950 only"):
