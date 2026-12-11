@@ -1612,9 +1612,11 @@ static std::string
     {
         return {};
     }
+    // Kernel integers are signed (jkl's arithmetic and comparisons, nsw by default): a value past the
+    // type's signed maximum would read as negative. An i1 takes 0 and 1.
     const int64_t v = it->second.i;
-    const int64_t lo = -(int64_t(1) << (bits - 1));
-    const int64_t hi = (int64_t(1) << bits) - 1;
+    const int64_t lo = bits == 1 ? 0 : -(int64_t(1) << (bits - 1));
+    const int64_t hi = bits == 1 ? 1 : (int64_t(1) << (bits - 1)) - 1;
     if(v >= lo && v <= hi)
     {
         return {};
