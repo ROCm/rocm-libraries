@@ -274,7 +274,13 @@ def test_the_committed_header_is_what_the_tool_writes(op, specs, rendered):
     assert path.read_text(encoding="utf-8") == rendered
 
 
-@pytest.mark.skipif(shutil.which("g++") is None, reason="no host C++ compiler")
+# The build's ctest puts the compiler that builds the tree (clang++ on the lanes) on PATH.
+_HOST_CXX = shutil.which("g++") or shutil.which("clang++")
+
+
+@pytest.mark.skipif(
+    _HOST_CXX is None, reason="no host C++ compiler (g++/clang++) on PATH"
+)
 def test_the_header_is_valid_cpp(op, rendered, tmp_path):
     header = tmp_path / "vectors.hpp"
     header.write_text(rendered, encoding="utf-8")
@@ -285,7 +291,7 @@ def test_the_header_is_valid_cpp(op, rendered, tmp_path):
         " return v::servedMatrix().empty() || v::catalogInstances().empty() ? 1 : 0; }\n"
     )
     result = subprocess.run(
-        ["g++", "-std=c++17", "-fsyntax-only", f"-I{tmp_path}", str(source)],
+        [_HOST_CXX, "-std=c++17", "-fsyntax-only", f"-I{tmp_path}", str(source)],
         capture_output=True,
         text=True,
     )
