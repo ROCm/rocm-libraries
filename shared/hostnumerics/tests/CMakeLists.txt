@@ -41,6 +41,8 @@ add_executable(
     generation_test.cpp
     hostnumerics_test.cpp
     operation_aliasing_test.cpp
+    scalar_ulp_test.cpp
+    sentinel_test.cpp
     shape_visitation_test.cpp
     reduction_test.cpp
     reference_gemm_test.cpp
@@ -213,7 +215,7 @@ if(TARGET hostnumerics-blas)
     )
 endif()
 
-add_executable(hostnumerics-mx-tests block_dequantization_test.cpp mx_test.cpp)
+add_executable(hostnumerics-mx-tests block_dequantization_test.cpp mx_storage_test.cpp mx_test.cpp)
 target_link_libraries(
     hostnumerics-mx-tests
     PRIVATE

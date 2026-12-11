@@ -99,8 +99,8 @@ struct MxTensor {
     // decode them as zero; E8M0 decodes them as 2^-127, its smallest scale.
     // A partial final block has its own scale. For example, shape [3, 2] with
     // leading dimension 5, block axis 0 and block size 2 has five bytes of
-    // Float4E2M1 data and scale shape [2, 2]. MxTutorial in mx_test.cpp fills
-    // such an operand.
+    // Float4E2M1 data and scale shape [2, 2]. MxTutorial in mx_storage_test.cpp
+    // fills such an operand.
     //
     // Data types Float4E2M1, Float6E2M3, Float6E3M2, Float8E4M3 and Float8E5M2
     // accept E8M0 or E8M0Zero scales; Float4E2M1 also accepts E4M3 or E5M3.
