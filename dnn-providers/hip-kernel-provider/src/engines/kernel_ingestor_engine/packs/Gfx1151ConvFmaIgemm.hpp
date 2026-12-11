@@ -36,7 +36,9 @@ namespace hip_kernel_provider::kernel_ingestor_engine::gfx1151_conv::fma_igemm
 inline constexpr unsigned int BLOCK_SIZE = 256;
 
 /// The output channels per workgroup the variant for @p problem has: the narrowest tile that
-/// holds one group's channels.
+/// holds one group's channels, or a narrower one that splits them over several workgroups
+/// while the launch stays small enough for the added workgroups to cost no time. A function of
+/// the saved problem values alone, so a restored plan takes the tile its kernel was built for.
 int64_t tileN(const ConvProblem& problem);
 
 int64_t gridXBlocks(const ConvProblem& problem);

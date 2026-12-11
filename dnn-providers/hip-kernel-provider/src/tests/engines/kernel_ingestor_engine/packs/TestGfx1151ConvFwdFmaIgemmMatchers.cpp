@@ -346,33 +346,62 @@ TEST(TestGfx1151ConvFwdFmaIgemmKernelMatcher, AdmitsOnlyTheGraphsDtypeLayoutAndT
     EXPECT_FALSE(admits(nhwcHalf, fmaKernel("HALF", false, 32)));
 }
 
-class TestGfx1151ConvFwdFmaIgemmTile : public ::testing::TestWithParam<std::pair<int64_t, int64_t>>
+/// Output channels per group, groups, output tiles (of 128 outputs each) and the tile expected.
+struct TileCase
+{
+    int64_t outChannelsPerGroup;
+    int64_t groups;
+    int64_t outputTiles;
+    int64_t expectedTile;
+};
+
+class TestGfx1151ConvFwdFmaIgemmTile : public ::testing::TestWithParam<TileCase>
 {
 };
 
-// The narrowest of 32, 64 and 128 that holds one group's output channels, and exactly one.
-TEST_P(TestGfx1151ConvFwdFmaIgemmTile, PicksTheNarrowestTileHoldingAGroup)
+// The narrowest of 32, 64 and 128 that holds one group's output channels or keeps the launch
+// (output tiles x groups x channel tiles per group) within 20 workgroups, and exactly one.
+TEST_P(TestGfx1151ConvFwdFmaIgemmTile, PicksTheTileByGroupWidthAndWorkgroups)
 {
-    const auto [outChannelsPerGroup, expectedTile] = GetParam();
+    const TileCase tileCase = GetParam();
     GraphSpec spec;
-    spec.c = 16;
-    spec.groups = 2;
-    spec.k = outChannelsPerGroup * 2;
+    spec.n = tileCase.outputTiles;
+    spec.in = {8, 16}; // padding 1 keeps the output size: 128 outputs per image.
+    spec.c = 8 * tileCase.groups;
+    spec.groups = tileCase.groups;
+    spec.k = tileCase.outChannelsPerGroup * tileCase.groups;
     for(const int64_t tile : {32, 64, 128})
     {
-        EXPECT_EQ(admits(spec, fmaKernel("FLOAT", false, tile)), tile == expectedTile)
-            << outChannelsPerGroup << " output channels per group, tile " << tile;
+        EXPECT_EQ(admits(spec, fmaKernel("FLOAT", false, tile)), tile == tileCase.expectedTile)
+            << tileCase.outChannelsPerGroup << " output channels per group, " << tileCase.groups
+            << " groups, " << tileCase.outputTiles << " output tiles, tile " << tile;
     }
 }
 
 INSTANTIATE_TEST_SUITE_P(,
                          TestGfx1151ConvFwdFmaIgemmTile,
-                         ::testing::Values(std::make_pair(16, 32),
-                                           std::make_pair(32, 32),
-                                           std::make_pair(33, 64),
-                                           std::make_pair(64, 64),
-                                           std::make_pair(65, 128),
-                                           std::make_pair(200, 128)));
+                         ::testing::Values(
+                             // A group fits the narrowest tile, however large the launch.
+                             TileCase{16, 2, 1, 32},
+                             TileCase{32, 2, 30, 32},
+                             // Too many workgroups to narrow: the tile holding a group.
+                             TileCase{33, 2, 6, 64},
+                             TileCase{64, 2, 6, 64},
+                             TileCase{65, 2, 6, 128},
+                             TileCase{200, 2, 6, 128},
+                             // Tile 32 while it takes at most 20 workgroups.
+                             TileCase{33, 2, 5, 32},
+                             TileCase{64, 1, 10, 32},
+                             TileCase{64, 1, 11, 64},
+                             TileCase{96, 1, 6, 32},
+                             TileCase{200, 1, 1, 32},
+                             // Else tile 64 while it takes at most 20 workgroups.
+                             TileCase{96, 1, 7, 64},
+                             TileCase{96, 1, 10, 64},
+                             TileCase{96, 1, 11, 128},
+                             TileCase{200, 1, 3, 64},
+                             TileCase{200, 1, 5, 64},
+                             TileCase{200, 1, 6, 128}));
 
 // ---------------------------------------------------------------------------
 // Saved launch values

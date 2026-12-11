@@ -396,6 +396,7 @@ TEST(TestGfx1151ConvFwdBiasFmaIgemmKernelMatcher, AdmitsOnlyTheGraphsDtypeLayout
     nhwcHalf.channelsLast = true;
     nhwcHalf.dtype = data_objects::DataType::HALF;
     nhwcHalf.k = 100;
+    nhwcHalf.n = 16; // Enough workgroups that a narrower tile is not taken.
     EXPECT_TRUE(admits(nhwcHalf, fmaKernel("HALF", true, 128)));
     EXPECT_FALSE(admits(nhwcHalf, fmaKernel("HALF", true, 64)));
 }

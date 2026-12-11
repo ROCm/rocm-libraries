@@ -33,6 +33,9 @@ constexpr int64_t TILE_C = 16;
 constexpr int64_t MIN_OUT_CHANNELS_PER_GROUP = 16;
 constexpr int64_t MAX_GRID_X_BLOCKS = 0x7fffffff / BLOCK_SIZE;
 constexpr int64_t MAX_GRID_Y = 0xffff;
+// On gfx1151 the time of a launch does not grow with its workgroups up to this many, so a
+// launch within it runs faster over more workgroups of a narrower channel tile.
+constexpr int64_t MAX_FLAT_TIME_WORKGROUPS = 20;
 
 constexpr std::string_view DTYPE_FIELD = "dtype";
 constexpr std::string_view CHANNELS_LAST_FIELD = "channels_last";
@@ -82,16 +85,28 @@ bool kLoopFits(const ConvProblem& problem)
            <= INT_LIMIT;
 }
 
+/// The workgroups @p problem launches with the channel tile @p tile, saturating past
+/// MAX_FLAT_TIME_WORKGROUPS.
+int64_t workgroups(const ConvProblem& problem, int64_t tile)
+{
+    const int64_t channelTiles = (problem.outChannelsPerGroup() + tile - 1) / tile;
+    return cappedProduct({gridXBlocks(problem), problem.groups, channelTiles},
+                         MAX_FLAT_TIME_WORKGROUPS);
+}
+
 } // namespace
 
 int64_t tileN(const ConvProblem& problem)
 {
     const int64_t kPerGroup = problem.outChannelsPerGroup();
-    if(kPerGroup <= 32)
+    for(const int64_t tile : {int64_t{32}, int64_t{64}})
     {
-        return 32;
+        if(kPerGroup <= tile || workgroups(problem, tile) <= MAX_FLAT_TIME_WORKGROUPS)
+        {
+            return tile;
+        }
     }
-    return kPerGroup <= 64 ? 64 : 128;
+    return 128;
 }
 
 /// ceil(N x Do x Ho x Wo / TILE_M). Saturates past MAX_GRID_X_BLOCKS, so extents near INT_MAX

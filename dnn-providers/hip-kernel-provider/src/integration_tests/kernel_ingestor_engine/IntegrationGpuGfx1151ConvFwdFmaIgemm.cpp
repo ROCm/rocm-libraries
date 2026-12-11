@@ -32,8 +32,9 @@
 // checks it against the CPU reference graph executor. The cases cover 1-D (rank 3, and as
 // H = 1), 2-D
 // and 3-D problems, both packed layouts, stride, padding, asymmetric padding, dilation,
-// non-square filters, groups, each channel tile width (K per group up to 32, up to 64,
-// above 64), channel counts that leave a partial 16-channel chunk, and every dtype.
+// non-square filters, groups, each channel tile width (32, 64 and 128, both as the tile that
+// holds a group and as the narrower one a launch of few workgroups splits a group over),
+// channel counts that leave a partial 16-channel chunk, and every dtype.
 // Depthwise graphs must be declined.
 
 namespace hip_kernel_provider::kernel_ingestor_engine::integration
@@ -188,8 +189,8 @@ const std::vector<ConvCase>& cases()
         {"F32Dilation2",        F32, false, 1,  4,   8, 1, {16, 16},     {3, 3},    {2, 2},    {2, 2},    {1, 1},    {2, 2}},
         {"F32AsymPad1x5",       F32, false, 1,  4,   4, 1, {10, 20},     {1, 5},    {0, 2},    {0, 1},    {1, 2},    {1, 1}},
         {"F32Stem7x7Stride2",   F32, false, 1,  3,   8, 1, {32, 32},     {7, 7},    {3, 3},    {3, 3},    {2, 2},    {1, 1}},
-        {"F32TileN64C40",       F32, false, 2, 40,  48, 1, {12, 12},     {3, 3},    {1, 1},    {1, 1},    {1, 1},    {1, 1}},
-        {"F32TileN128K200",     F32, false, 1, 64, 200, 1, {10, 10},     {3, 3},    {1, 1},    {1, 1},    {1, 1},    {1, 1}},
+        {"F32TileN64C40",       F32, false, 2, 40,  48, 1, {26, 26},     {3, 3},    {1, 1},    {1, 1},    {1, 1},    {1, 1}},
+        {"F32TileN128K200",     F32, false, 1, 64, 200, 1, {26, 26},     {3, 3},    {1, 1},    {1, 1},    {1, 1},    {1, 1}},
         {"F32Groups4Dil2",      F32, false, 1, 32,  64, 4, {20, 20},     {3, 3},    {2, 2},    {2, 2},    {1, 1},    {2, 2}},
         {"F32Groups2K96",       F32, false, 2, 48, 192, 2, {9, 11},      {3, 3},    {1, 1},    {1, 1},    {2, 1},    {1, 1}},
         {"F32Conv1dDil3",       F32, false, 2, 32,  32, 1, {1, 300},     {1, 7},    {0, 9},    {0, 9},    {1, 1},    {1, 3}},
@@ -204,12 +205,16 @@ const std::vector<ConvCase>& cases()
         {"F16Pad1",             F16, false, 2,  8,  16, 1, {14, 14},     {3, 3},    {1, 1},    {1, 1},    {1, 1},    {1, 1}},
         {"F16Stride2Dil2",      F16, false, 1,  4,   8, 1, {19, 19},     {3, 3},    {2, 2},    {2, 2},    {2, 2},    {2, 2}},
         {"F16Groups8K128",      F16, false, 1, 64, 128, 8, {16, 16},     {3, 3},    {1, 1},    {1, 1},    {1, 1},    {1, 1}},
-        {"F16NhwcTileN128",     F16, true,  1, 48, 160, 1, {12, 12},     {3, 3},    {1, 1},    {1, 1},    {1, 1},    {1, 1}},
+        {"F16NhwcTileN128",     F16, true,  1, 48, 160, 1, {28, 28},     {3, 3},    {1, 1},    {1, 1},    {1, 1},    {1, 1}},
         {"F16Conv3dPad1",       F16, false, 1, 16,  32, 1, {6, 10, 12},  {3, 3, 3}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}},
         {"Bf16Pad1",            BF16, false, 2,  8,  16, 1, {14, 14},    {3, 3},    {1, 1},    {1, 1},    {1, 1},    {1, 1}},
         {"Bf16Pointwise1x1",    BF16, false, 4, 16,  32, 1, {7, 7},      {1, 1},    {0, 0},    {0, 0},    {1, 1},    {1, 1}},
-        {"Bf16TileN128C72",     BF16, false, 1, 72, 160, 1, {14, 14},    {3, 3},    {1, 1},    {1, 1},    {1, 1},    {1, 1}},
+        {"Bf16TileN128C72",     BF16, false, 1, 72, 160, 1, {28, 28},    {3, 3},    {1, 1},    {1, 1},    {1, 1},    {1, 1}},
         {"Bf16NdhwcConv3d",     BF16, true,  1, 24,  48, 1, {4, 8, 8},   {3, 3, 3}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}},
+        {"F32TileN64K200",      F32, false, 1, 24, 200, 1, {19, 19},     {3, 3},    {1, 1},    {1, 1},    {1, 1},    {1, 1}},
+        {"F32NhwcTileN64",      F32, true,  1, 24,  56, 1, {36, 36},     {3, 3},    {1, 1},    {1, 1},    {1, 1},    {1, 1}},
+        {"F16NhwcTileN64",      F16, true,  1, 16,  64, 1, {36, 36},     {3, 3},    {1, 1},    {1, 1},    {1, 1},    {1, 1}},
+        {"Bf16NhwcTileN64",     BF16, true,  1, 24,  48, 1, {36, 36},    {3, 3},    {1, 1},    {1, 1},    {1, 1},    {1, 1}},
     };
     // clang-format on
     return s_cases;
