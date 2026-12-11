@@ -108,6 +108,7 @@ def build_conv(
     split_k_cluster=0,
     dtype="fp16",
     tf32=False,
+    prefetch_global_regs=False,
 ):
     def _build():
         from kernels.common.conv_implicit_gemm import (
@@ -138,6 +139,7 @@ def build_conv(
             group_merge=group_merge,
             split_k=split_k,
             split_k_cluster=split_k_cluster,
+            prefetch_global_regs=prefetch_global_regs,
         )
         return build_implicit_gemm_conv(spec, arch=arch)
 
@@ -1364,6 +1366,34 @@ def cases():
                 epilogue="cshuffle",
                 split_k=2,
                 dtype=dtype,
+            ),
+        )
+    # gfx950 register-prefetch K loop (prefetch_global_regs): tile k+1's reads
+    # held in VGPRs under tile k's MFMAs, behind LDS-only barriers. compv3 fp16
+    # with the 16x16x32 atom, compv4 bf16 with the 32x32x16 one.
+    for tag, pipeline, dtype, wt in (
+        ("pgr_compv3_fp16", "compv3", "fp16", (16, 16, 32)),
+        ("pgr_compv4_bf16", "compv4", "bf16", (32, 32, 16)),
+    ):
+        add(
+            "conv",
+            f"conv/gfx950/n1h7c256k64r3/{tag}",
+            "gfx950",
+            build_conv(
+                "irhash_conv_950_" + tag,
+                "gfx950",
+                conv_small_m,
+                wave_size=64,
+                wtm=wt[0],
+                wtn=wt[1],
+                wtk=wt[2],
+                tile_m=64,
+                tile_n=64,
+                tile_k=64,
+                pipeline=pipeline,
+                epilogue="cshuffle",
+                dtype=dtype,
+                prefetch_global_regs=True,
             ),
         )
     # Its Stage 2: the runtime slab loop and the degree-unrolled fold.
@@ -3560,6 +3590,97 @@ def cases():
             f"conv_direct_fwd_{_kind}_mfma/gfx950/{_case_id}",
             "gfx950",
             build_fwd_small_mfma_case(_kind, _prob, **_over),
+        )
+
+    # --- conv_direct_fwd_pp_mfma: LDS-DMA ping-pong MFMA forward (gfx950) ---
+    # buffer_load ... lds staging, two wave ranks with s_setprio ping-pong,
+    # per-buffer LDS alias scopes. The C++ twin is gated (every knob, both
+    # dtypes) by library/tests/parity/conv_direct_fwd_pp_mfma_emit.*.
+    def build_fwd_pp_mfma_case(dtype, KH, block_k):
+        def _build():
+            from kernels.common.conv_direct_fwd_pp_mfma import (
+                FwdPpMfmaSpec,
+                build_fwd_pp_mfma,
+            )
+            from kernels.common.conv_direct_grouped import DirectConvProblem
+
+            p = DirectConvProblem(
+                N=2,
+                H=20,
+                W=24,
+                groups=1,
+                cpg=72,
+                kpg=96,
+                KH=KH,
+                KW=KH,
+                PAD=(KH - 1) // 2,
+                stride=1,
+                dtype=dtype,
+            )
+            return build_fwd_pp_mfma(
+                FwdPpMfmaSpec(problem=p, block_k=block_k), arch="gfx950"
+            )
+
+        return _build
+
+    for _case_id, _dtype, _KH, _bk in (
+        ("bf16_k3_bk64", "bf16", 3, 64),
+        ("fp16_k3_bk128", "fp16", 3, 128),
+        ("bf16_k3_bk256", "bf16", 3, 256),
+    ):
+        add(
+            "conv_direct_fwd_pp_mfma",
+            f"conv_direct_fwd_pp_mfma/gfx950/{_case_id}",
+            "gfx950",
+            build_fwd_pp_mfma_case(_dtype, _KH, _bk),
+        )
+
+    # --- conv_direct_fwd_flex_mfma: flattened-pixel implicit-GEMM forward
+    # (gfx950). LDS-DMA staging of both operands, two ping-pong wave groups
+    # over a persistent grid, tap skipping and the split-C fp32 slabs. The C++
+    # twin is gated (every knob, both dtypes) by
+    # library/tests/parity/conv_direct_fwd_flex_mfma_emit.*.
+    def build_fwd_flex_mfma_case(dtype, geom, bk, split_c):
+        def _build():
+            from kernels.common.conv_direct_fwd_flex_mfma import (
+                FwdFlexMfmaSpec,
+                build_fwd_flex_mfma,
+            )
+            from kernels.common.conv_direct_grouped import DirectConvProblem
+
+            KH, KW, PAD, pad_w, stride, dil = geom
+            p = DirectConvProblem(
+                N=2,
+                H=20,
+                W=24,
+                groups=1,
+                cpg=512,
+                kpg=96,
+                KH=KH,
+                KW=KW,
+                PAD=PAD,
+                pad_w=pad_w,
+                stride=stride,
+                dil_h=dil,
+                dil_w=dil,
+                dtype=dtype,
+            )
+            return build_fwd_flex_mfma(
+                FwdFlexMfmaSpec(problem=p, bk=bk, split_c=split_c), arch="gfx950"
+            )
+
+        return _build
+
+    for _case_id, _dtype, _geom, _bk, _sc in (
+        ("bf16_k3s2_bk256_sc1", "bf16", (3, 3, 1, -1, 2, 1), 256, 1),
+        ("fp16_k1x7_bk128_sc2", "fp16", (1, 7, 0, 3, 1, 1), 128, 2),
+        ("bf16_k3d12_bk256_sc4", "bf16", (3, 3, 12, -1, 1, 12), 256, 4),
+    ):
+        add(
+            "conv_direct_fwd_flex_mfma",
+            f"conv_direct_fwd_flex_mfma/gfx950/{_case_id}",
+            "gfx950",
+            build_fwd_flex_mfma_case(_dtype, _geom, _bk, _sc),
         )
 
     # --- conv_direct_fwd_tapouter_wmma: tap-outer forward of large dilations

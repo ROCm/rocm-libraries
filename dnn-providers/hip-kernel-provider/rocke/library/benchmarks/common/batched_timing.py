@@ -97,7 +97,7 @@ DEFAULT_PROBE_ITERS = 2
 #: How a reported time is measured; see "Timing the finalists like hipDNN"
 #: above. The sweeps' ``--timing`` flag picks one for every reported number,
 #: ranked or not (:meth:`benchmarks.common.early_stop.EarlyStop.measure`).
-TIMINGS = ("block", "staged")
+TIMINGS = ("block", "staged", "hcbatch")
 DEFAULT_TIMING = "staged"
 #: The protocol of :func:`rocke.runtime.time_launches`, and of every result
 #: recorded before the choice existed.
@@ -275,6 +275,206 @@ def time_batch(
             out.extend(
                 _time_one_by_one(part, warmup=warmup, iters=iters, stream=stream)
             )
+    return out
+
+
+# hcbatch: the reference-library driver's --bench protocol (its docs/benchmarking.md), so a time compares with
+# the reference library's like for like: --warmup launches, HCBATCH_WARMUP_MS of warm-up batches, then batches until
+# HCBATCH_BENCH_MS of GPU time and --iters launches have run; each batch is about HCBATCH_BATCH_MS of
+# back-to-back launches between its own event pair, the next batch is queued before the current one
+# is waited on, and the result is the median batch's time per launch.
+HCBATCH_WARMUP_MS = 200.0
+HCBATCH_BENCH_MS = 300.0
+HCBATCH_BATCH_MS = 5.0
+
+
+# The reference driver issues its batch from C++, so a kernel shorter than the host's per-launch cost still
+# times as the GPU. A Python loop of ``run()`` cannot: through ctypes one launch costs ~4.2 us on
+# the host, so a kernel with a shorter period (a 3.5 us direct conv) is timed as the host. The
+# batch is therefore replayed from a few lines of C that issue the same ops -- every kernel
+# launch and ``memset_async`` of one ``run()``, in order -- back to back with no Python in the
+# loop. ``ROCKE_HCBATCH_HOST=python`` restores the Python loop; so does any run the recorder
+# cannot capture (a cluster or GPU-checked launch, a blocking call) and a missing ``gcc``.
+_HCB_C = r"""
+#include <stddef.h>
+typedef int (*lk_t)(void*, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned,
+                    void*, void**, void**);
+typedef int (*ms_t)(void*, int, size_t, void*);
+typedef struct {
+  int kind, val; unsigned g[3], b[3], shared; size_t n;
+  void *fn, *stream, *extra, *ptr;
+} op_t;
+int rk_replay(lk_t lk, ms_t ms, const op_t *ops, int nops, int reps) {
+  for (int r = 0; r < reps; ++r)
+    for (int i = 0; i < nops; ++i) {
+      const op_t *o = ops + i;
+      int rc = o->kind == 0
+          ? lk(o->fn, o->g[0], o->g[1], o->g[2], o->b[0], o->b[1], o->b[2], o->shared,
+               o->stream, 0, (void**)o->extra)
+          : ms(o->ptr, o->val, o->n, o->stream);
+      if (rc) return rc;
+    }
+  return 0;
+}
+"""
+
+
+def _hcb_native(run):
+    """``replay(n)`` issuing ``n`` x the ops of ``run()`` from C, or ``None`` to use ``run``."""
+    import ctypes
+    import hashlib
+    import os
+    import subprocess
+    import tempfile
+
+    if os.environ.get("ROCKE_HCBATCH_HOST", "").lower() == "python":
+        return None
+    from rocke.runtime import hip_module as hm
+
+    try:
+        with hm.record_launches() as rec:
+            run()
+    except Exception:  # noqa: BLE001 - any trouble: time the Python loop
+        return None
+    if not rec.ok or not rec.ops:
+        return None
+
+    tag = hashlib.sha1(_HCB_C.encode()).hexdigest()[:12]
+    so = os.path.join(tempfile.gettempdir(), f"rocke_hcb_{os.getuid()}_{tag}.so")
+    if not os.path.exists(so):
+        src = so + f".{os.getpid()}.c"
+        try:
+            with open(src, "w") as f:
+                f.write(_HCB_C)
+            subprocess.run(
+                ["gcc", "-O2", "-shared", "-fPIC", "-o", so + f".{os.getpid()}", src],
+                check=True,
+                capture_output=True,
+            )
+            os.replace(so + f".{os.getpid()}", so)
+        except (OSError, subprocess.CalledProcessError):
+            return None
+        finally:
+            if os.path.exists(src):
+                os.remove(src)
+    lib = ctypes.CDLL(so)
+    lib.rk_replay.restype = ctypes.c_int
+
+    class Op(ctypes.Structure):
+        _fields_ = [
+            ("kind", ctypes.c_int),
+            ("val", ctypes.c_int),
+            ("g", ctypes.c_uint * 3),
+            ("b", ctypes.c_uint * 3),
+            ("shared", ctypes.c_uint),
+            ("n", ctypes.c_size_t),
+            ("fn", ctypes.c_void_p),
+            ("stream", ctypes.c_void_p),
+            ("extra", ctypes.c_void_p),
+            ("ptr", ctypes.c_void_p),
+        ]
+
+    ops = (Op * len(rec.ops))()
+    for o, t in zip(ops, rec.ops):
+        if t[0] == "k":
+            _, fn, grid, block, shared, stream, extra = t
+            o.kind, o.shared = 0, shared
+            o.g[:], o.b[:] = list(grid), list(block)
+            o.fn, o.stream = fn.p, stream
+            o.extra = ctypes.addressof(extra)
+        else:
+            _, ptr, value, nbytes, stream = t
+            o.kind, o.ptr, o.val, o.n, o.stream = 1, ptr, value, nbytes, stream
+    hip = hm._resolve_hip()
+    lk = ctypes.cast(hip.hipModuleLaunchKernel, ctypes.c_void_p).value
+    ms = ctypes.cast(hip.hipMemsetAsync, ctypes.c_void_p).value
+    keep = (ops, rec.ops, lib)  # the ops hold addresses into the recorded ``extra`` arrays
+
+    def replay(n: int) -> None:
+        rc = lib.rk_replay(
+            ctypes.c_void_p(lk), ctypes.c_void_p(ms), ops, len(ops), int(n)
+        )
+        if rc:
+            raise hm.HipError(f"hcbatch replay: hipError({rc})")
+        keep  # noqa: B018 - closure keeps the buffers alive
+
+    return replay
+
+
+def time_launches_hcbatch(
+    run: Callable[[], None], *, warmup: int = 0, iters: int = 10, stream: int = 0
+) -> float:
+    """Median per-launch time of ``run`` over ~5 ms batches (the reference library's --bench)."""
+    from statistics import median
+
+    from rocke.runtime import resolve_stream
+    from rocke.runtime.hip_module import Runtime
+    from rocke.runtime.launcher import no_fence
+
+    rt = Runtime()
+    resolved = resolve_stream(stream)
+    live = []
+    replay = _hcb_native(run)
+
+    def queue(n):
+        start, end = rt.event(), rt.event()
+        live.append((start, end))
+        start.record(stream=resolved)
+        if replay is not None:
+            replay(n)
+        else:
+            for _ in range(n):
+                run()
+        end.record(stream=resolved)
+        return start, end, n
+
+    try:
+        with no_fence():
+            for _ in range(int(warmup)):
+                run()
+            warm_ms = bench_ms = 0.0
+            launches = 0
+            samples: List[float] = []
+            n = 1
+            pending = queue(n)
+            while True:
+                nxt = queue(n)
+                start, end, k = pending
+                end.synchronize()
+                ms = start.elapsed_to(end)
+                per = ms / k
+                if warm_ms < HCBATCH_WARMUP_MS:
+                    warm_ms += ms
+                else:
+                    bench_ms += ms
+                    launches += k
+                    samples.append(per)
+                    if bench_ms >= HCBATCH_BENCH_MS and launches >= int(iters):
+                        break
+                n = max(1, int(round(HCBATCH_BATCH_MS / max(per, 1e-6))))
+                pending = nxt
+            rt.sync()
+    except Exception as exc:  # noqa: BLE001 - re-raised after the drain
+        _drain_after_failure(rt, exc)
+        _destroy(live)
+        raise
+    _destroy(live)
+    rt.wait_stream(resolved)
+    return median(samples)
+
+
+def _time_each_hcbatch(runs, *, warmup, iters, stream) -> List[Optional[float]]:
+    """:func:`time_launches_hcbatch` per candidate; ``None`` for one whose launch raised."""
+    from rocke.runtime import synchronize_and_release
+    from rocke.runtime.hip_module import HipError
+
+    out: List[Optional[float]] = []
+    for run in runs:
+        try:
+            out.append(time_launches_hcbatch(run, warmup=warmup, iters=iters, stream=stream))
+        except (HipError, RuntimeError):
+            synchronize_and_release(stream)
+            out.append(None)
     return out
 
 
@@ -478,6 +678,8 @@ def rank(
     finals = [kept[i] for i in order]
     if timing == "staged":
         times = time_batch_staged(finals, warmup=warmup, iters=iters, stream=stream)
+    elif timing == "hcbatch":
+        times = _time_each_hcbatch(finals, warmup=warmup, iters=iters, stream=stream)
     else:
         times = time_batch(
             finals, warmup=warmup, iters=iters, stream=stream, chunk=chunk
