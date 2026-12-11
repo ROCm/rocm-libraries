@@ -150,8 +150,8 @@ rocKE/<bundle>/
 One pointer per bundle keeps the pointer count and the pull small, and the whole bundle
 updates atomically. Files are stored uncompressed, one blob each. `gfx950_attention_dense`,
 `gfx942_attention_unified_3d`, `gfx950_conv_fwd_aot`, `gfx950_conv_dgrad_aot` and the three
-`gfx950_batchnorm_*_aot` bundles (`gfx950_conv_fwd_aot`, `gfx950_conv_dgrad_aot` and
-`gfx950_batchnorm_fwd_train_aot` with `heuristics.dvc`) use this layout. A single large file with its own
+`gfx950_batchnorm_*_aot` bundles (`gfx950_conv_fwd_aot` and `gfx950_conv_dgrad_aot` with
+`heuristics.dvc`) use this layout. A single large file with its own
 `<name>.kdp.json.dvc` pointer is also
 accepted.
 

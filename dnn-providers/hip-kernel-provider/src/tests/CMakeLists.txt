@@ -1194,7 +1194,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
 
     # Census for the three gfx950 batchnorm AOT-instance engines. Per engine: the generated
     # pack inventory, then the hand-written instance-count / helper split / native-symbol
-    # suite and the ranking binding (native selector only until a model ships).
+    # suite and the ranking binding (the native selector, no trained ranker).
     foreach(_hkp_bn_op IN ITEMS Infer FwdTrain Bwd)
         hkp_product_ships_engine_for_arch(_hkp_gfx950_batchnorm_aot
                                           "hipkernel:Gfx950Batchnorm${_hkp_bn_op}Aot" gfx950)
@@ -1216,14 +1216,12 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                     SplitsPrimariesFromHelpers
                     ResolvesEveryNativeSymbolItsDescriptorsName
             )
-            # All three engines bind the native selector alone, no trained ranker.
-            set(_hkp_bn_binding_cases BindsTheNativeSelectorAndNoTrainedModel)
             hkp_register_census_tests(
                 TARGET hip_kernel_provider_census_tests
                 PACK_NAME product
                 ARCHES gfx950
                 SUITES TestGfx950Batchnorm${_hkp_bn_op}AotModelBinding
-                EXPECTED_CASES ${_hkp_bn_binding_cases}
+                EXPECTED_CASES BindsTheNativeSelectorAndNoTrainedModel
             )
         else()
             message(STATUS

@@ -109,12 +109,9 @@ same result. The engines keep no state across executions.
   plan. Ties break by catalog order. The model is data in rocKE
   (`rocke/library/dispatch/batchnorm_default_order/`).
   `tools/make_bn_default_order.py` flattens it into `packs/BatchnormAotOrderModel.hpp`.
-- No engine binds a trained L2 ranker. The forward-training and backward order models were
-  refitted on the measured times of every catalog instance of the swept graphs (100 trees,
-  depth 8; the graphs the register-cached and ragged kernels serve were swept again with them
-  in the catalog); the forward-training one replaces the earlier bound `tflops` ranker. The
-  inference engine keeps its static order, which a retrained model did not beat on held-out
-  graphs.
+- No engine binds a trained L2 ranker. The forward-training and backward order models are
+  fitted on the measured times of every catalog instance on the swept graphs (100 trees,
+  depth 8).
 - Autotuning (`BenchmarkPlan`) times every serving instance and replaces both.
 
 ## Catalog and regeneration
