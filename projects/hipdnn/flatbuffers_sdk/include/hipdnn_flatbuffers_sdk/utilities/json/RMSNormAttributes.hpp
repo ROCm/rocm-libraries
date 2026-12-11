@@ -86,7 +86,9 @@ inline auto to<data_objects::RMSNormAttributes>(flatbuffers::FlatBufferBuilder& 
         const auto* name = entry.at(keys::FORWARD_PHASE).get_ptr<const nlohmann::json::string_t*>();
         const auto& phases = data_objects::EnumValuesNormFwdPhase();
         const auto* match = std::find_if(std::begin(phases), std::end(phases), [name](auto phase) {
-            return name != nullptr && *name == data_objects::EnumNameNormFwdPhase(phase);
+            return name != nullptr
+                   && ::hipdnn_flatbuffers_sdk::json::detail::equalsIgnoringAsciiCase(
+                       *name, data_objects::EnumNameNormFwdPhase(phase));
         });
         if(match == std::end(phases))
         {
