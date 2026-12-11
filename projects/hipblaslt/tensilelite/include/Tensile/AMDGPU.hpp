@@ -90,7 +90,8 @@ namespace TensileLite
             gfx1171 = 1171,
             gfx1200 = 1200,
             gfx1201 = 1201,
-            gfx1250 = 1250
+            gfx1250 = 1250,
+            gfx1251 = 1251
         };
 
         static Processor toProcessor(std::string archName)
@@ -195,6 +196,10 @@ namespace TensileLite
             {
                 return Processor::gfx1201;
             }
+            else if(archName.find("gfx1251") != std::string::npos)
+            {
+                return Processor::gfx1251;
+            }
             else if(archName.find("gfx1250") != std::string::npos)
             {
                 return Processor::gfx1250;
@@ -258,6 +263,8 @@ namespace TensileLite
                 return "gfx1201";
             case AMDGPU::Processor::gfx1250:
                 return "gfx1250";
+            case AMDGPU::Processor::gfx1251:
+                return "gfx1251";
             case AMDGPU::Processor::gfx000:
                 return "gfx000";
             }

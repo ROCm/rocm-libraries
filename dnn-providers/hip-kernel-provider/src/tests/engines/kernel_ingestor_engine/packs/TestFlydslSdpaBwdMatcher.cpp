@@ -469,7 +469,10 @@ TEST(TestFlydslSdpaBwdMatcher, DT9SlabAbove32BitByteOffsetsDeclines)
         return baseline().withEdit(
             [seqStride](SdpaBwdGraph& g) { g.tensor("q").strides[2] = seqStride; });
     };
-    declined(withQStride(134217728), "layout", "32-bit byte offset limit");
+    // 255 * 8421504 + 64 = 2147483584 -> 4294967168 B (< 2^32); 8421512 -> 4294971248 B (>= 2^32).
+    declined(withQStride(134217728), "layout", "4 GiB byte offset limit");
+    EXPECT_TRUE(accepted(withQStride(8421504)));
+    declined(withQStride(8421512), "layout", "4 GiB byte offset limit");
     EXPECT_TRUE(accepted(withQStride(1048576)));
 
     for(const auto& operand : OPERANDS)
@@ -485,10 +488,12 @@ TEST(TestFlydslSdpaBwdMatcher, DT9SlabAbove32BitByteOffsetsDeclines)
                 [tensor, seqStride](SdpaBwdGraph& g) { g.tensor(tensor).strides[2] = seqStride; });
         };
         declined(withSeqStride(134217728), "layout", std::string(operand.label) + " (uid ");
-        declined(withSeqStride(134217728), "layout", "32-bit byte offset limit");
-        EXPECT_TRUE(accepted(withSeqStride(1048576)));
+        declined(withSeqStride(134217728), "layout", "4 GiB byte offset limit");
+        EXPECT_TRUE(accepted(withSeqStride(8421504)));
+        declined(withSeqStride(8421512), "layout", "4 GiB byte offset limit");
     }
 
+    // Bias and dBias keep the signed 32-bit bound (< 2^31): (255 * 4210752 + 256) * 2 = 2^31.
     const auto withBiasStride = [](int64_t seqStride, bool dbias) {
         return baseline().withEdit([seqStride, dbias](SdpaBwdGraph& g) {
             addBias(g);
@@ -505,18 +510,20 @@ TEST(TestFlydslSdpaBwdMatcher, DT9SlabAbove32BitByteOffsetsDeclines)
     };
     declined(withBiasStride(134217728, false), "layout", "bias (uid 11) per-head slab");
     declined(withBiasStride(134217728, true), "layout", "dBias (uid 12) per-head slab");
-    EXPECT_TRUE(accepted(withBiasStride(1048576, false)));
-    EXPECT_TRUE(accepted(withBiasStride(1048576, true)));
+    EXPECT_TRUE(accepted(withBiasStride(4210744, false)));
+    EXPECT_TRUE(accepted(withBiasStride(4210744, true)));
+    declined(withBiasStride(4210752, false), "layout", "bias (uid 11) per-head slab");
+    declined(withBiasStride(4210752, true), "layout", "dBias (uid 12) per-head slab");
 }
 
 TEST(TestFlydslSdpaBwdMatcher, DT9SlabCountsTheRowsTheKernelsAddressPastTheSequence)
 {
-    // One head of Sq = Skv = 1000 at head dim 64, f16. The query axis addresses 1216 rows (1000 rounded up
-    // to 64, plus three tiles of 64) and the key axis 1024 (1000 rounded up to 128). Each pair
-    // below is the largest row stride that fits and the next multiple of 8 above it: the
-    // counted rows are the bound, not the 999 real ones (999 rows would serve both).
-    // Stride 883736: (1215 * 883736 + 64) * 2 bytes <= 2^31 - 1.
-    // Stride 1049600: (1023 * 1049600 + 64) * 2 bytes <= 2^31 - 1.
+    // One head of Sq = Skv = 1000 at head dim 64, f16. The query axis addresses 1216 rows (1000
+    // rounded up to 64, plus three tiles of 64) and the key axis 1024 (1000 rounded up to 128).
+    // Data tensors fit below 2^32 bytes; bias, dBias and stats keep the 2^31 - 1 byte limit.
+    // Query data stride 1767472: (1215 * 1767472 + 64) * 2 = 4294957088 < 2^32.
+    // Key data stride 2099200: (1023 * 2099200 + 64) * 2 = 4294963328 < 2^32.
+    // Bias stride 883736: (1215 * 883736 + 1024) * 2 <= 2^31 - 1.
     const auto longSequence = [] {
         SdpaBwdSpec spec;
         spec.batch = 1;
@@ -533,14 +540,14 @@ TEST(TestFlydslSdpaBwdMatcher, DT9SlabCountsTheRowsTheKernelsAddressPastTheSeque
     for(const char* tensor : {"q", "o", "do", "dq"})
     {
         SCOPED_TRACE(tensor);
-        EXPECT_TRUE(accepted(withSeqStride(tensor, 883736)));
-        declined(withSeqStride(tensor, 883744), "layout", "1216 addressed rows");
+        EXPECT_TRUE(accepted(withSeqStride(tensor, 1767472)));
+        declined(withSeqStride(tensor, 1767480), "layout", "1216 addressed rows");
     }
     for(const char* tensor : {"k", "v", "dk", "dv"})
     {
         SCOPED_TRACE(tensor);
-        EXPECT_TRUE(accepted(withSeqStride(tensor, 1049600)));
-        declined(withSeqStride(tensor, 1049608), "layout", "1024 addressed rows");
+        EXPECT_TRUE(accepted(withSeqStride(tensor, 2099200)));
+        declined(withSeqStride(tensor, 2099208), "layout", "1024 addressed rows");
     }
 
     // Bias and dBias: 1216 query rows by 1024 key columns, at 2 bytes: stride 883736.
@@ -589,6 +596,99 @@ TEST(TestFlydslSdpaBwdMatcher, DT9SequenceExtentNearInt64MaxDeclinesAtTheSlab)
     };
     declined(withExtent({"q", "o", "do", "dq", "stats"}), "layout", "Q (uid 1) per-head slab of");
     declined(withExtent({"k", "v", "dk", "dv"}), "layout", "K (uid 2) per-head slab of");
+}
+
+TEST(TestFlydslSdpaBwdMatcher, DT9AcceptsBshdSlabsBetweenTwoAndFourGiB)
+{
+    const auto bshd = [](data_objects::DataType dtype,
+                         int64_t batch,
+                         int64_t heads,
+                         int64_t kvHeads,
+                         int64_t seqQ,
+                         int64_t seqKv,
+                         int64_t headDim,
+                         bool causal) {
+        SdpaBwdSpec spec;
+        spec.dtype = dtype;
+        spec.batch = batch;
+        spec.heads = heads;
+        spec.kvHeads = kvHeads;
+        spec.seqQ = seqQ;
+        spec.seqKv = seqKv;
+        spec.headDimQk = headDim;
+        spec.headDimV = headDim;
+        return spec.withEdit([=](SdpaBwdGraph& g) {
+            g.attributes.causalMask = causal;
+            const int64_t qSeqStride = heads * headDim;
+            const int64_t kvSeqStride = kvHeads * headDim;
+            for(const char* name : {"q", "o", "do", "dq"})
+            {
+                g.tensor(name).strides = {seqQ * qSeqStride, headDim, qSeqStride, 1};
+            }
+            for(const char* name : {"k", "v", "dk", "dv"})
+            {
+                g.tensor(name).strides = {seqKv * kvSeqStride, headDim, kvSeqStride, 1};
+            }
+            g.tensor("stats").strides = {heads * seqQ, seqQ, 1, 1};
+        });
+    };
+
+    EXPECT_TRUE(
+        accepted(bshd(data_objects::DataType::BFLOAT16, 2, 128, 1, 16384, 16384, 512, true)));
+    EXPECT_TRUE(
+        accepted(bshd(data_objects::DataType::BFLOAT16, 1, 128, 1, 32768, 32768, 256, true)));
+    EXPECT_TRUE(
+        accepted(bshd(data_objects::DataType::BFLOAT16, 2, 128, 1, 16383, 16383, 512, true)));
+    EXPECT_TRUE(accepted(bshd(data_objects::DataType::FLOAT, 1, 128, 1, 8192, 8192, 512, false),
+                         ACCEPT_FLOAT));
+}
+
+TEST(TestFlydslSdpaBwdMatcher, DT9KeyAxisStoreSuppressionSentinelBelow32BitLimit)
+{
+    // BSHD f16 with Hkv=32, D=60 (padded to 64), headStride=64, seqStride=2048:
+    // at Skv = 2^20, addressedKeyRows(Skv) == Skv and ((2^20 - 1) * 2048 + 64) * 2 < 2^32,
+    // while the gfx950 dK/dV store-suppression sentinel 2^20 * 2048 * 2 == 2^32.
+    const auto makeBshdSpec = [](int64_t seqKv, bool allKeyStrides2048) {
+        SdpaBwdSpec spec;
+        spec.dtype = data_objects::DataType::HALF;
+        spec.batch = 1;
+        spec.heads = 32;
+        spec.kvHeads = 32;
+        spec.seqQ = 64;
+        spec.seqKv = seqKv;
+        spec.headDimQk = 60;
+        spec.headDimV = 60;
+        return spec.withEdit([seqKv, allKeyStrides2048](SdpaBwdGraph& g) {
+            for(const char* name : {"q", "o", "do", "dq"})
+            {
+                g.tensor(name).strides = {int64_t{64} * 2048, 64, 2048, 1};
+            }
+            for(const char* name : {"k", "v", "dk", "dv"})
+            {
+                g.tensor(name).strides
+                    = allKeyStrides2048 ? std::vector<int64_t>{seqKv * 2048, 64, 2048, 1}
+                                        : std::vector<int64_t>{seqKv * 32 * 64, seqKv * 64, 64, 1};
+            }
+            g.tensor("stats").strides = {int64_t{32} * 64, 64, 1, 1};
+        });
+    };
+
+    constexpr int64_t SENTINEL_LIMIT_SKV = int64_t{1} << 20;
+    declined(makeBshdSpec(SENTINEL_LIMIT_SKV, true), "layout", "4 GiB byte offset limit");
+    ASSERT_TRUE(accepted(makeBshdSpec(SENTINEL_LIMIT_SKV, false)));
+    for(const auto& [tensor, label] :
+        {std::pair{"k", "K"}, std::pair{"v", "V"}, std::pair{"dk", "dK"}, std::pair{"dv", "dV"}})
+    {
+        const char* const tensorName = tensor;
+        SCOPED_TRACE(tensorName);
+        const auto singleKey
+            = makeBshdSpec(SENTINEL_LIMIT_SKV, false).withEdit([tensorName](SdpaBwdGraph& g) {
+                  g.tensor(tensorName).strides = {g.seqKv * 2048, 64, 2048, 1};
+              });
+        declined(singleKey, "layout", std::string(label) + " (uid ");
+        declined(singleKey, "layout", "4 GiB byte offset limit");
+    }
+    EXPECT_TRUE(accepted(makeBshdSpec(SENTINEL_LIMIT_SKV - 128, true)));
 }
 
 TEST(TestFlydslSdpaBwdMatcherFp32, DT8HeadDimNotAMultipleOf4NeedsRowStrideOfThePaddedWidth)
@@ -647,27 +747,48 @@ TEST(TestFlydslSdpaBwdMatcherFp32, LY3StrideOfANonUnitAxisNeedsAMultipleOf4)
 TEST(TestFlydslSdpaBwdMatcherFp32, DT9SlabIsBoundedByTheByteOffsetAtFourBytesPerElement)
 {
     // 255 rows at the stride plus the 64-element row (the 16 query rows plus the kernels'
-    // padding, 256 addressed rows): 4-byte elements reach 2^31 bytes at half the stride 2-byte
-    // elements do, so 2105376 serves f16 and declines FLOAT.
+    // padding, 256 addressed rows): 4-byte elements reach 2^32 bytes at half the stride 2-byte
+    // elements do. Stride 4210752 hits exactly 2^32 bytes for FLOAT and fits for f16.
     const auto withQStride = [](const SdpaBwdSpec& spec, int64_t seqStride) {
         return spec.withEdit(
             [seqStride](SdpaBwdGraph& g) { g.tensor("q").strides[2] = seqStride; });
     };
-    EXPECT_TRUE(accepted(withQStride(fp32Spec(), 2105372), ACCEPT_FLOAT));
-    declined(withQStride(fp32Spec(), 2105376),
+    EXPECT_TRUE(accepted(withQStride(fp32Spec(), 4210748), ACCEPT_FLOAT));
+    declined(withQStride(fp32Spec(), 4210752),
              "layout",
              "Q (uid 1) per-head slab of 256 addressed rows (16 plus the kernels' padding) at "
-             "stride 2105376 exceeds the 32-bit byte offset limit",
+             "stride 4210752 exceeds the 4 GiB byte offset limit",
              ACCEPT_FLOAT);
-    EXPECT_TRUE(accepted(withQStride(baseline(), 2105376)));
+    EXPECT_TRUE(accepted(withQStride(baseline(), 4210752)));
 
     const auto withBiasStride = [](int64_t seqStride) {
         return fp32Spec().withEdit(
             [seqStride](SdpaBwdGraph& g) { addBias(g).strides[2] = seqStride; });
     };
-    // 255 rows at the stride plus the 256 addressed key columns, at 4 bytes each.
+    // 255 rows at the stride plus the 256 addressed key columns, at 4 bytes each (< 2^31).
     EXPECT_TRUE(accepted(withBiasStride(2105372), ACCEPT_FLOAT));
     declined(withBiasStride(2105376), "layout", "bias (uid 11) per-head slab", ACCEPT_FLOAT);
+}
+
+TEST(TestFlydslSdpaBwdMatcherFp32, DT5UnequalQkAndVHeadDimsAcceptDenseAndRagged)
+{
+    for(const auto& [qk, v] : {std::pair<int64_t, int64_t>{64, 32}, {64, 96}, {32, 24}})
+    {
+        SCOPED_TRACE(std::to_string(qk) + "/" + std::to_string(v));
+        SdpaBwdSpec dense = fp32Spec();
+        dense.headDimQk = qk;
+        dense.headDimV = v;
+        const auto denseProblem = accepted(dense, flydsl_sdpa_bwd::SPLIT_MATCH_OPTIONS);
+        ASSERT_TRUE(denseProblem.has_value());
+        EXPECT_EQ(denseProblem->headDimQk, qk);
+        EXPECT_EQ(denseProblem->headDimV, v);
+
+        const auto ragged = raggedOf(dense);
+        const auto raggedProblem = accepted(ragged, flydsl_sdpa_bwd::SPLIT_MATCH_OPTIONS);
+        ASSERT_TRUE(raggedProblem.has_value());
+        EXPECT_EQ(raggedProblem->headDimQk, qk);
+        EXPECT_EQ(raggedProblem->headDimV, v);
+    }
 }
 
 TEST(TestFlydslSdpaBwdMatcher, SH1ShapeDisagreementDeclines)
@@ -1303,18 +1424,7 @@ SdpaBwdSpec raggedSpec(const std::vector<std::string>& names,
                        int64_t multiplier = 1,
                        const SdpaBwdSpec& base = baseline())
 {
-    return base.withEdit([names, multiplier](SdpaBwdGraph& g) {
-        addSeqLens(g);
-        for(const auto& name : names)
-        {
-            addRagged(g, name, multiplier);
-            if(name == "q")
-            {
-                addRagged(g, "stats");
-                g.tensor("stats").strides = {int64_t{1} << 20, g.batch * g.seqQ, 1, 1};
-            }
-        }
-    });
+    return raggedOf(base, names, multiplier);
 }
 
 TEST(TestFlydslSdpaBwdMatcher, PV3EveryDataTensorMayBeRaggedWithAnOffsetTensorOfItsOwn)

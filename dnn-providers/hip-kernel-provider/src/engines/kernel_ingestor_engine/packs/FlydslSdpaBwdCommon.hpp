@@ -267,6 +267,8 @@ inline constexpr uint32_t DIM_AXIS = 3;
 
 using compilation::launchAxisFits;
 using sdpa_graph::INT32_LIMIT;
+inline constexpr int64_t UINT32_BYTES_LIMIT = int64_t{1} << 32;
+inline constexpr int64_t INT32_BYTES_LIMIT = int64_t{1} << 31;
 inline constexpr int64_t STATS_BYTES_PER_ELEMENT = 4; // stats is FLOAT
 inline constexpr int64_t INT32_BYTES = 4;
 inline constexpr int64_t INT64_BYTES = 8;
@@ -849,18 +851,22 @@ private:
     }
 
     /// DT-9: whether a per-(batch, head) slab of @p rows + 1 rows at @p rowStride elements, the
-    /// last @p width elements wide, of elements @p elementBytes wide, fits the kernels' 32-bit
-    /// byte offsets. Callers pass the rows the kernels address (addressedQueryRows,
-    /// addressedKeyRows), padding included. DT-7: this is the only bound on sequence length
-    /// and tensor size; a tensor larger than 4 GiB in total is served when every slab fits.
-    static bool slabFits(int64_t rows, int64_t rowStride, int64_t width, uint32_t elementBytes)
+    /// last @p width elements wide, of elements @p elementBytes wide, fits below @p byteLimit
+    /// (4 GiB for data tensors, 2 GiB for bias and dBias). Callers pass the rows the kernels
+    /// address (addressedQueryRows, addressedKeyRows), padding included, and on the key axis
+    /// also the store-suppression sentinel row (seqlen_kv, width 0). DT-7: this is the only
+    /// bound on sequence length and tensor size; a tensor larger than 4 GiB in total is served
+    /// when every slab fits.
+    static bool slabFits(
+        int64_t rows, int64_t rowStride, int64_t width, uint32_t elementBytes, int64_t byteLimit)
     {
-        const auto reach = checkedProduct({rows, rowStride});
-        if(!reach.has_value() || *reach > INT32_LIMIT)
+        const auto elements = slabElements(rows, rowStride, width);
+        if(!elements.has_value())
         {
             return false;
         }
-        return (*reach + width) * static_cast<int64_t>(elementBytes) <= INT32_LIMIT;
+        const auto bytes = checkedProduct({*elements, static_cast<int64_t>(elementBytes)});
+        return bytes.has_value() && *bytes < byteLimit;
     }
 
     /// LY-2: the last stride is 1, the others are independent. LY-3: every stride of an axis of
@@ -868,8 +874,8 @@ private:
     /// more than one row has a non-zero stride on every operand (padding rows read zero through
     /// the row bound, and an aliased row would feed them data). DT-8: a head dim that is not a
     /// multiple of 8 (4 for FLOAT) needs a smallest stride of at least ceil8(D) (ceil4(D)).
-    /// DT-9: the per-head slab,
-    /// padding rows included, fits. LY-5: output elements do not overlap.
+    /// DT-9: the per-head slab, padding rows and (on the key axis) the store-suppression
+    /// sentinel included, fits. LY-5: output elements do not overlap.
     Verdict checkTensorLayout(
         const Operand& operand, int64_t headDim, bool isOutput, bool ragged, bool queryAxis)
     {
@@ -941,14 +947,28 @@ private:
         }
         const int64_t addressed = queryAxis ? addressedQueryRows(dims.Get(SEQ_AXIS))
                                             : addressedKeyRows(dims.Get(SEQ_AXIS));
-        if(!slabFits(addressed - 1, strides.Get(SEQ_AXIS), padded, _problem.elementBytes))
+        // The gfx950 dK/dV D-tail store-suppression sentinel (seqlen_kv * stride_seq) is a
+        // 32-bit byte offset and must stay below 2^32 bytes even when addressedKeyRows(seqlen_kv)
+        // == seqlen_kv and stride > padded (query axis already satisfies this because
+        // addressedQueryRows(Sq) >= Sq + 192).
+        if(!slabFits(addressed - 1,
+                     strides.Get(SEQ_AXIS),
+                     padded,
+                     _problem.elementBytes,
+                     UINT32_BYTES_LIMIT)
+           || (!queryAxis
+               && !slabFits(dims.Get(SEQ_AXIS),
+                            strides.Get(SEQ_AXIS),
+                            0,
+                            _problem.elementBytes,
+                            UINT32_BYTES_LIMIT)))
         {
             return Decline{"layout",
                            describe(operand) + " per-head slab of " + std::to_string(addressed)
                                + " addressed rows (" + std::to_string(dims.Get(SEQ_AXIS))
                                + " plus the kernels' padding) at stride "
                                + std::to_string(strides.Get(SEQ_AXIS))
-                               + " exceeds the 32-bit byte offset limit"};
+                               + " exceeds the 4 GiB byte offset limit"};
         }
         if(isOutput && !elementsDoNotOverlap(*operand.tensor, ragged))
         {
@@ -1490,8 +1510,11 @@ private:
         const auto biasSlabRows
             = view.dims[SEQ_AXIS] > 1 ? addressedQueryRows(_problem.seqLenQ) - 1 : int64_t{0};
         const auto biasSlabWidth = addressedKeyRows(_problem.seqLenKv);
-        if(!slabFits(
-               biasSlabRows, view.strides[SEQ_AXIS], biasSlabWidth, _problem.biasElementBytes))
+        if(!slabFits(biasSlabRows,
+                     view.strides[SEQ_AXIS],
+                     biasSlabWidth,
+                     _problem.biasElementBytes,
+                     INT32_BYTES_LIMIT))
         {
             return Decline{"layout",
                            describe(bias) + " per-head slab at row stride "
@@ -1576,8 +1599,11 @@ private:
             dbiasView.dims[axis] = view.dims[axis];
             dbiasView.strides[axis] = axis < lead ? 0 : dbiasStrides.Get(axis - lead);
         }
-        if(!slabFits(
-               biasSlabRows, dbiasView.strides[SEQ_AXIS], biasSlabWidth, _problem.biasElementBytes))
+        if(!slabFits(biasSlabRows,
+                     dbiasView.strides[SEQ_AXIS],
+                     biasSlabWidth,
+                     _problem.biasElementBytes,
+                     INT32_BYTES_LIMIT))
         {
             return Decline{"layout",
                            describe(dbias) + " per-head slab at row stride "
