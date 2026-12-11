@@ -60,18 +60,32 @@ def gfx1250_lds_offset_bytes(*,
                              vectorWidth: int,
                              bpeDS: float,
                              unrollMajorLDS: bool,
-                             isMXS: bool = False) -> int:
-  if isMXS:
-    incOffset = rIdx * numElementPerRead * unrollStrideElements
-  elif unrollMajorLDS:
-    incOffset = rIdx * numElementPerRead * unrollStrideElements * 2
-    incOffset += tiIdx * matrixInstTO * vectorWidth * tileStrideElements
-  else:
-    incOffset = ((rIdx // localReadVectorWidth)
-                 * unrollStrideElements * localReadVectorWidth)
-    incOffset += rIdx * numElementPerRead * unrollStrideElements
-  return int(
-      (incOffset + tileOffsetElements + localReadOffsetElements) * bpeDS)
+                             isMXS: bool = False,
+                             splitInnerExtent: int = 0,
+                             nsplit: int = 1,
+                             splitAxis=None,
+                             splitBoundaryBytes: int = 0,
+                             withRegion: bool = False):
+  """The gfx1250 LDS address. ``withRegion`` also returns the packed-split jump.
+
+  Callers that only want the historical scalar leave ``withRegion`` false.
+  ``nsplit == 1`` makes that jump 0.
+  """
+  from ..Lowering.lds_geometry import AXIS_MT, gfx1250_lds_address
+  offset, region = gfx1250_lds_address(
+      r_idx=rIdx, ti_idx=tiIdx, tile_offset=tileOffsetElements,
+      local_read_offset=localReadOffsetElements,
+      local_read_vector_width=localReadVectorWidth,
+      num_element_per_read=numElementPerRead,
+      unroll_stride=unrollStrideElements, tile_stride=tileStrideElements,
+      matrix_inst_to=matrixInstTO, vector_width=vectorWidth, bpe_ds=bpeDS,
+      unroll_major=unrollMajorLDS, is_mxs=isMXS,
+      split_inner_extent=splitInnerExtent, nsplit=nsplit,
+      split_axis=AXIS_MT if splitAxis is None else splitAxis,
+      split_boundary_bytes=splitBoundaryBytes)
+  if withRegion:
+    return offset, region
+  return offset
 
 
 def force_lrvw_tile_one(macDataTypeBytes: float,

@@ -365,7 +365,27 @@ SpanResult walkSpan(const GirFrameAnalysis::Result& frames, CounterKind counter,
             if (!holds(successor)) continue;
             const int advance = costOf(successor);
             if (step.steps + advance > span) continue;
-            Step next{successor, 0, step.steps + advance, step.count, step.node.block, step.spent};
+            // Which ARM this path took, recorded going forward, because that is the direction the
+            // walk runs. The block one step back is not it: a branch's arms rejoin before the
+            // anchor through blocks the model forwards over, so reading the anchor's predecessors
+            // finds the block they share and nothing that tells them apart.
+            //
+            // Every edge where this path parts from another names a new arm, and the LAST one
+            // wins: that is the last point the path is still alone, and a drain any earlier
+            // retires copies the arm has not reached its consumer for yet. On a split descriptor
+            // those are the other regions, so draining at the first guard would leave the short
+            // trip running as if it had never split.
+            //
+            // Two kinds of parting, because a guard shows up as neither branch nor frame alone: a
+            // node with several successors is one the frame keeps open, while a guard has already
+            // refused the arm it decided against, leaving one successor whose FRAME has moved.
+            // The anchor's own block is never an arm -- entering a loop body is a choice both arms
+            // face, and taking it would name the block the wait is already in.
+            const bool parts = successors->second.size() > 1 ||        // a branch the frame keeps
+                               !(successor.frame == step.node.frame);  // or one a guard decided
+            BasicBlock* arm =
+                parts && successor.block != anchorNode.block ? successor.block : step.pred;
+            Step next{successor, 0, step.steps + advance, step.count, arm, step.spent};
             if (visited.insert(stateKey(next)).second) work.push_back(std::move(next));
         }
     }
@@ -511,6 +531,31 @@ struct PromotionPlan {
     TailKindMap tailKinds;
 };
 
+bool forwardReaches(BasicBlock* from, BasicBlock* to) {
+    std::set<BasicBlock*> seen{from};
+    std::deque<BasicBlock*> work{from};
+    while (!work.empty()) {
+        BasicBlock* here = work.front();
+        work.pop_front();
+        for (BasicBlock* successor : here->getSuccessors()) {
+            if (successor == to) return true;
+            if (seen.insert(successor).second) work.push_back(successor);
+        }
+    }
+    return false;
+}
+
+/// May a wait at the end of \p arm answer for the paths through it into \p block?
+///
+/// Every path from \p arm into \p block runs that wait, so the requirement is covered; a path
+/// out of \p arm that goes elsewhere -- the loop opener's zero-trip exit is one -- never runs the
+/// consumer, so the wait is early there and nothing more. What the wait must NOT do is end up
+/// inside the loop it is waiting for, so \p arm has to be a block \p block cannot reach back to.
+bool armOnlyReaches(BasicBlock* arm, BasicBlock* block) {
+    if (arm == block) return false;
+    return forwardReaches(arm, block) && !forwardReaches(block, arm);
+}
+
 PromotionPlan derivePromotions(const RequirementMap& requirements, const DecisionMap& decisions,
                                const std::function<bool(const BasicBlock&)>& covers) {
     PromotionPlan result;
@@ -518,13 +563,12 @@ PromotionPlan derivePromotions(const RequirementMap& requirements, const Decisio
         auto current = decisions.find(site);
         if (current == decisions.end() || summary.strictest == WaitCountSpec::kUnused) continue;
         BasicBlock* block = site.anchor->getParent();
-        const auto& predecessors = block->getPredecessors();
-        size_t constrainedPredecessors = 0;
-        for (const auto& [pred, wait] : summary.byPred) {
+        size_t constrainedArms = 0;
+        for (const auto& [arm, wait] : summary.byPred) {
             (void)wait;
-            if (pred) ++constrainedPredecessors;
+            if (arm) ++constrainedArms;
         }
-        if (predecessors.size() <= 1 || constrainedPredecessors < 2) continue;
+        if (constrainedArms < 2) continue;
 
         const auto [prefixIssues, prefixHasWait] = prefixIssuesBefore(site.anchor, site.counter);
         if (prefixHasWait) continue;
@@ -538,8 +582,7 @@ PromotionPlan derivePromotions(const RequirementMap& requirements, const Decisio
         bool valid = true;
         for (const auto& [pred, need] : summary.byPred) {
             if (!pred || need >= common) continue;
-            if (!covers(*pred) || pred->getSuccessors().size() != 1 ||
-                pred->getSuccessors().front() != block) {
+            if (!covers(*pred) || !armOnlyReaches(pred, block)) {
                 valid = false;
                 break;
             }
@@ -898,6 +941,14 @@ WaitInsertionPlan buildGirFrameWaitPlan(
         for (const auto& [site, edgeKinds] : promotions.tailKinds)
             tailKinds[site].insert(edgeKinds.begin(), edgeKinds.end());
         if (!changed) break;
+        // Closure only ever LOWERS a site, and the first one ran with no drain placed anywhere.
+        // A path that was still undrained then forced its anchor low, and the drain this round
+        // puts on that path makes the requirement looser -- which a falling-only decision can
+        // never take back. Re-derive every site this round did not promote: starting from unused
+        // is the fixpoint for the drains now in hand, and the promoted ones are the values this
+        // round just asserted.
+        for (auto& [site, wait] : decisions)
+            if (!promotions.anchors.contains(site)) wait = WaitCountSpec::kUnused;
         requirements = closeDecisions(function, frames, potentials, decisions, tailDecisions);
     }
 

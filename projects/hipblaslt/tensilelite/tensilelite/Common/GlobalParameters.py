@@ -269,6 +269,11 @@ globalParameters["CMakeCFlags"] = ""  # pass flags to cmake
 globalParameters["AsanBuild"] = False  # build with asan
 #globalParameters["SaveTemps"] = False  # Generate intermediate results of hip kernels
 globalParameters["KeepBuildTmp"] = False  # If true, do not remove artifacts in build_tmp
+globalParameters["OutputLoopIR"] = False  # If true, also dump the LoopModel θ-IR to a sibling ir/ dir
+globalParameters["LoopModelIRVerify"] = False  # Set True for verifying LoopModel IR.
+globalParameters["LoopModelIRVerifyOnly"] = False  # Verify LoopModel IR without emitting assembly.
+globalParameters["GIRScheduleDumpPath"] = ""  # Directory for editable per-kernel GIR schedules.
+globalParameters["GIRScheduleLoadPath"] = ""  # Directory containing edited GIR schedules.
 
 # debug for assembly
 #globalParameters["SplitGSU"] = False  # Split GSU kernel into GSU1 and GSUM
@@ -478,6 +483,10 @@ globalParameters["StinkyTofuTimePasses"] = False
 # see stinkytofu docs/user/scheduler-tuning-parameters.md.
 globalParameters["StinkyTofuModuleOptions"] = {}
 
+# Whether forks whose derived states agree on what tier 0 reads (expand.TIER0_INPUTS) share one
+# LoopModelAutoSelect ranking.  False ranks every fork on its own, to check that list.
+globalParameters["LoopModelAutoSelectShare"] = True
+
 # Directory for StinkyTofu per-kernel instruction-cost output files (empty = disabled).
 # When set, each kernel's StinkyTofu module writes its cost file here via
 # StinkyTofuModule.setOutputDir (see KernelWriter._convertToStinkyTofu).
@@ -607,6 +616,14 @@ defaultBenchmarkCommonParameters = [
     {"PrefetchGL2Inc64Bit": [False]},
     {"PrefetchGL2SAddr": [False]},
     {"ClusterLocalRead": [1]},
+    {"PrefetchLocalReadA": [-1]},
+    {"PrefetchLocalReadB": [-1]},
+    {"ClusterLocalReadA": [-1]},
+    {"ClusterLocalReadB": [-1]},
+    {"VgprGroupA": [-1]},
+    {"VgprGroupB": [-1]},
+    {"VgprAllocA": [-1]},
+    {"VgprAllocB": [-1]},
     {"SuppressNoLoadLoop": [False]},
     {"ExpandPointerSwap": [True]},
     {"ScheduleGlobalRead": [1]},
@@ -727,6 +744,13 @@ defaultBenchmarkCommonParameters = [
     {"PrefetchAcrossPersistent": [0]},
     {"ReuseAcrossPersistent": [0]},
     {"UseCustomMainLoopSchedule": [-1]},
+    {"UseLoopModel": [False]},
+    {"LoopModelAutoSelect": [0]},
+    {"WmmaInnerOrder": [-1]},
+    {"WmmaOuterOrder": [-1]},
+    {"WmmaFactorM": [-1]},
+    {"WmmaFactorN": [-1]},
+    {"WmmaFactorK": [-1]},
     {"SpaceFillingAlgo": [[]]},
     {"SFCWGM": [[[1,1],[1,1]]]},
     {"AdaptiveGemm": [0]},
@@ -744,6 +768,8 @@ defaultBenchmarkCommonParameters = [
     {"UsePLRPack": [0]},
     {"TDMInst": [0]},
     {"TDMSplit": [False]},
+    {"TDMSplitA": [-1]},
+    {"TDMSplitB": [-1]},
     {"TDMLoadWaveSync": [False]},
     {"TDMStoreInst": [False]},
     {"MXScaleFormat": ["Auto"]},
@@ -1085,6 +1111,28 @@ def assignGlobalParameters(config, isaInfoMap: Dict[IsaVersion, IsaInfo]):
 
     if "KeepBuildTmp" in config:
         globalParameters["KeepBuildTmp"] = config["KeepBuildTmp"]
+
+    if "OutputLoopIR" in config:
+        globalParameters["OutputLoopIR"] = config["OutputLoopIR"]
+
+    if "LoopModelIRVerify" in config:
+        globalParameters["LoopModelIRVerify"] = config["LoopModelIRVerify"]
+
+    if "LoopModelIRVerifyOnly" in config:
+        globalParameters["LoopModelIRVerifyOnly"] = config["LoopModelIRVerifyOnly"]
+
+    if globalParameters["LoopModelIRVerifyOnly"]:
+        globalParameters["LoopModelIRVerify"] = True
+
+    dumpSchedule = config.get("GIRScheduleDumpPath", "")
+    loadSchedule = config.get("GIRScheduleLoadPath", "")
+    if dumpSchedule and loadSchedule:
+        raise RuntimeError(
+            "GIRScheduleDumpPath and GIRScheduleLoadPath are mutually exclusive")
+    globalParameters["GIRScheduleDumpPath"] = (
+        os.path.abspath(os.path.expanduser(str(dumpSchedule))) if dumpSchedule else "")
+    globalParameters["GIRScheduleLoadPath"] = (
+        os.path.abspath(os.path.expanduser(str(loadSchedule))) if loadSchedule else "")
 
     if "CodeObjectVersion" in config:
         globalParameters["CodeObjectVersion"] = config["CodeObjectVersion"]

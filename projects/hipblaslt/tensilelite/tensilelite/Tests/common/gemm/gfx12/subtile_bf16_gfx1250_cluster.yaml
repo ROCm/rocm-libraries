@@ -59,6 +59,7 @@ BenchmarkProblems:
         # Clustered launch (ClusterDim != [1,1]) automatically enables both the
         # cluster-scope barrier and TDM multicast for subtile; both are derived.
         - ClusterDim: [[2, 2]]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkFinalParameters:
@@ -109,6 +110,7 @@ BenchmarkProblems:
         - GlobalSplitU: [1]
         - PreloadKernArgs: [False]
         - ClusterDim: [[2, 2]]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkFinalParameters:
@@ -155,6 +157,7 @@ BenchmarkProblems:
         - GlobalSplitU: [1]
         - PreloadKernArgs: [False]
         - ClusterDim: [[2, 2]]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkFinalParameters:
@@ -202,6 +205,7 @@ BenchmarkProblems:
         - GlobalSplitU: [1]
         - PreloadKernArgs: [False]
         - ClusterDim: [[2, 2]]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkFinalParameters:
