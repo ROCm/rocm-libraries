@@ -213,9 +213,12 @@ TEST_CASE("a group-writable library root is disabled", "[jit-cpu]")
 
 TEST_CASE("a rewritten content hash is not reused in this revision", "[jit-gpu]")
 {
-    const auto root = fs::u8path(HIPBLASLT_JIT_LAUNCH_SCRATCH) / "entry-hash";
-    fs::remove_all(root);
-    const auto scratch = root / "scratch";
+    const auto base = fs::u8path(HIPBLASLT_JIT_LAUNCH_SCRATCH) / "entry-hash";
+    fs::remove_all(base);
+    // JitLibrary creates root with mode 0700. A root created here would take
+    // the umask, and a group-writable root is disabled.
+    const auto root    = base / "library";
+    const auto scratch = base / "scratch";
     fs::create_directories(scratch);
 
     Published published;
@@ -239,9 +242,12 @@ TEST_CASE("a rewritten content hash is not reused in this revision", "[jit-gpu]"
 
 TEST_CASE("an entry that lost AddressD is not reused in this revision", "[jit-gpu]")
 {
-    const auto root = fs::u8path(HIPBLASLT_JIT_LAUNCH_SCRATCH) / "entry-address-d";
-    fs::remove_all(root);
-    const auto scratch = root / "scratch";
+    const auto base = fs::u8path(HIPBLASLT_JIT_LAUNCH_SCRATCH) / "entry-address-d";
+    fs::remove_all(base);
+    // JitLibrary creates root with mode 0700. A root created here would take
+    // the umask, and a group-writable root is disabled.
+    const auto root    = base / "library";
+    const auto scratch = base / "scratch";
     fs::create_directories(scratch);
 
     Published published;

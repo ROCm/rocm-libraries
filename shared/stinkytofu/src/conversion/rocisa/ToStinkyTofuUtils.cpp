@@ -1177,11 +1177,14 @@ void applyLogicalPayload(LogicalInstruction* logical, const rocisa::Instruction*
         std::string fmtA;
         std::string fmtB;
         if (hasF8) matrixFmtsFromText(mfma->toString(), fmtA, fmtB);
+        // Throws on a negAcc request rocisa does not print (with neg, or on a form other than a
+        // WMMA with an f16, bf16 or f32 accumulator), as printing the instruction does.
+        mfma->checkNegate();
         const int negSrcs = mfma->neg ? (asmCap(asmCaps, "HasWMMA_V1") ? 3 : 2) : 0;
-        logical->setSpecialData(new MFMAData(mfma->typeConvert(mfma->instType),
-                                             mfma->typeConvert(mfma->accType), m, n, k, blocks,
-                                             mfma->mfma1k, mfma->neg, mfma->reuseA, mfma->reuseB,
-                                             fmtA, fmtB, scaled, scaled && hasF8, negSrcs));
+        logical->setSpecialData(
+            new MFMAData(mfma->typeConvert(mfma->instType), mfma->typeConvert(mfma->accType), m, n,
+                         k, blocks, mfma->mfma1k, mfma->neg, mfma->reuseA, mfma->reuseB, fmtA, fmtB,
+                         scaled, scaled && hasF8, negSrcs, mfma->negAcc));
     } else if (const auto* mxmfma = dynamic_cast<const rocisa::MXMFMAInstruction*>(inst)) {
         const int m = mxmfma->variant.size() > 0 ? mxmfma->variant[0] : 0;
         const int n = mxmfma->variant.size() > 1 ? mxmfma->variant[1] : 0;
@@ -2270,6 +2273,20 @@ void init_stinkytofu(nb::module_ m) {  // NOLINT(misc-use-internal-linkage)
             moduleOptions.DsReadOrder = -1;
             if (nb::isinstance<nb::dict>(options_obj)) {
                 nb::dict options = nb::cast<nb::dict>(options_obj);
+                // Yaml may pass DsCatchUpMode as "Manual" or "Auto", but the module option is an
+                // int (0 or 1), so rewrite a recognized token before the options are read.
+                if (options.contains("DsCatchUpMode")) {
+                    std::string token;
+                    if (nb::try_cast<std::string>(options["DsCatchUpMode"], token)) {
+                        if (const auto mode = stinkytofu::parseDsCatchUpModeToken(token)) {
+                            options["DsCatchUpMode"] = *mode;
+                        } else {
+                            std::cerr << "[StinkyTofu] WARNING: module option 'DsCatchUpMode' "
+                                         "expects Manual or Auto and is ignored\n";
+                            options.attr("pop")("DsCatchUpMode");
+                        }
+                    }
+                }
 
                 bool hasSetOptions = false;
                 std::unordered_set<std::string> knownOptions;

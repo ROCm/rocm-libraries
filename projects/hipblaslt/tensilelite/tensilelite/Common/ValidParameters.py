@@ -22,7 +22,6 @@
 #
 ################################################################################
 
-import math
 from functools import lru_cache
 from typing import Any, Union
 
@@ -131,7 +130,6 @@ validISA.extend(SUPPORTED_ISA)
 for i in validMacroTileSides:
     for j in validMacroTileSides:
         validMacroTiles.append([i, j])
-validTT = 32
 
 maxWGsInCluster = 16
 # 2D [x, y] only — z is always 1 (hardcoded in HipSolutionAdapter); C++ uses dim3 for HIP API compat.
@@ -220,26 +218,6 @@ def makeValidMFMA():
     validMFMA["B6F4"] = [[16,16,128,1], [32,32,64,1]]
     validMFMA["F4B6"] = [[16,16,128,1], [32,32,64,1]]
     validMFMA["F4F4"] = [[16,16,128,1], [32,32,64,1]]
-    validMFMA["_format9"] = []
-
-    for MFMA in [
-        validMFMA["HH"],
-        validMFMA["SS"],
-        validMFMA["BB"],
-        validMFMA["DD"],
-        validMFMA["XX"],
-        validMFMA["F8F8"],
-        makeValidWMMA(),
-    ]:
-        for MI in MFMA:
-            for bm in range(int(math.log(MI[3], 2)) + 1):
-                for tt0 in range(1, validTT + 1):
-                    for tt1 in range(1, validTT + 1):
-                        for wave_m in range(3):
-                            for wave_n in range(3):
-                                validMFMA["_format9"].append(
-                                    [MI[0], MI[1], MI[2], MI[3], 2**bm, tt0, tt1, 2**wave_m, 2**wave_n]
-                                )
     return validMFMA
 
 @lru_cache
@@ -261,25 +239,15 @@ def makeValidSMFMA():
     validSMFMA["B8F8NB8F8N"] = validSMFMA["B8F8"]
     validSMFMA["F8B8NB8F8N"] = validSMFMA["F8B8"]
     validSMFMA["B8F8NF8B8N"] = validSMFMA["F8B8"]
-    validSMFMA["_format9"] = []
-    for SMFMA in [validSMFMA["HH"], validSMFMA["BB"], validSMFMA["4xi84xi8"], validSMFMA["F8NF8N"], makeValidSWMMAC()]:
-        for MI in SMFMA:
-            for bm in range(int(math.log(MI[3], 2)) + 1):
-                for tt0 in range(1, validTT + 1):
-                    for tt1 in range(1, validTT + 1):
-                        for wave_m in range(3):
-                            for wave_n in range(3):
-                                validSMFMA["_format9"].append(
-                                    [MI[0], MI[1], MI[2], MI[3], 2**bm, tt0, tt1, 2**wave_m, 2**wave_n]
-                                )
     return validSMFMA
 
 @lru_cache
 def makeValidMatrixInstructions():
+    """Base instruction shapes. YAML layouts are split into shape and tiling before validation."""
     mfma = makeValidMFMA()
     smfma = makeValidSMFMA()
     wmma = makeValidWMMA()
-    validMatrixInstructions = (
+    return (
         [[], [-1]]
         + mfma["HH"]
         + mfma["SS"]
@@ -292,7 +260,6 @@ def makeValidMatrixInstructions():
         + smfma["4xi84xi8"]
         + wmma
     )
-    return validMatrixInstructions + mfma["_format9"] + smfma["_format9"]
 
 
 validParameters = { # we need to make sure this matches develop
@@ -1466,15 +1433,16 @@ validParameters = { # we need to make sure this matches develop
 def validParametersForArch(gfxName: str) -> dict:
     """validParameters, widened where an architecture needs it.
 
-    Only gfx1250 resolves LdsPad and LdsBlockSizePerPad through a solver, and
-    only a config targeting it may name what that solver reports. Every other
+    Only the WMMA_V3 targets (gfx1250, gfx1251) resolve LdsPad and
+    LdsBlockSizePerPad through a solver, and only a config targeting them may
+    name what that solver reports. Every other
     architecture reads the table above, so a yaml for one can still name only
     what it could before.
 
     Returns a new dict rather than editing the table, which is a module-level
     object every other reader shares.
     """
-    if not gfxName.startswith("gfx1250"):
+    if not gfxName.startswith(("gfx1250", "gfx1251")):
         return validParameters
     wider = dict(validParameters)
     pads = sorted(set(validLdsPad) | ldsPadValues())

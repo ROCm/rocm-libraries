@@ -841,8 +841,8 @@ def main(argv=None):
             config["GlobalParameters"].get("Architecture", ""), isaList, archNames
         )
 
-    if IsaVersion(9, 5, 0) in isaList or IsaVersion(12, 5, 0) in isaList:
-        printWarning("HardwareMonitor currently disabled for gfx950 and gfx1250")
+    if IsaVersion(9, 5, 0) in isaList or IsaVersion(12, 5, 0) in isaList or IsaVersion(12, 5, 1) in isaList:
+        printWarning("HardwareMonitor currently disabled for gfx950, gfx1250, and gfx1251")
         globalParameters["HardwareMonitor"] = False
 
     isaInfoMap = makeIsaInfoMap(isaList, cxxCompiler)
