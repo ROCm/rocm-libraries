@@ -6309,9 +6309,14 @@ class KernelWriterAssembly(KernelWriter):
           kSteps = kernel["DepthU"] // C0C1_BLOCK_K
           rowBytes = TILE16_BYTES // TILE16_ROWS
           assert kernel["DepthU"] % C0C1_BLOCK_K == 0
-          module.add(SMulI32(dst=sgpr("Fp6KStepBytes%s"%tc), src0=self.sizeRef(freeIdx), src1=rowBytes,
+          # One 128-K step of every row, kept for each later step of a DepthU so
+          # the loads take it as soffset with no arithmetic in the loop.
+          module.add(SMulI32(dst=sgpr(stmp+1), src0=self.sizeRef(freeIdx), src1=rowBytes,
                              comment="%s: bytes of one 128-K step = rows * %u" % (tc, rowBytes)))
-          module.add(SMulI32(dst=sgpr("Fp6DUBytes%s"%tc), src0=sgpr("Fp6KStepBytes%s"%tc), src1=kSteps,
+          for step in range(1, kSteps):
+            module.add(SMulI32(dst=sgpr("Fp6KStepBytes%s%u"%(tc, step)), src0=sgpr(stmp+1), src1=step,
+                               comment="%s: offset of K step %u" % (tc, step)))
+          module.add(SMulI32(dst=sgpr("Fp6DUBytes%s"%tc), src0=sgpr(stmp+1), src1=kSteps,
                              comment="%s: bytes of one DepthU = %u K steps" % (tc, kSteps)))
           # The window one DepthU reads: whole K steps of every row before the
           # last, then the tile's rows that exist.
@@ -6320,7 +6325,7 @@ class KernelWriterAssembly(KernelWriter):
           module.add(SMinU32(dst=sgpr(stmp+0), src0=sgpr(stmp+0), src1=kernel[tP["mt"]],
                              comment="%s: min(rows left, MT)" % tc))
           module.add(SMulI32(dst=sgpr(stmp+0), src0=sgpr(stmp+0), src1=rowBytes, comment="%s: * %u" % (tc, rowBytes)))
-          module.add(SMulI32(dst=sgpr(stmp+1), src0=sgpr("Fp6KStepBytes%s"%tc), src1=kSteps - 1,
+          module.add(SMulI32(dst=sgpr(stmp+1), src0=sgpr(stmp+1), src1=kSteps - 1,
                              comment="%s: earlier K steps of the window" % tc))
           module.add(SAddU32(dst=sgpr("Srd%s+2"%tc), src0=sgpr(stmp+0), src1=sgpr(stmp+1),
                              comment="buffer_load limit for %s (Tile16K128, one DepthU)" % tc))

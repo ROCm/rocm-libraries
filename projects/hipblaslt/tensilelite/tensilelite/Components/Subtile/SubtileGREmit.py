@@ -1924,41 +1924,44 @@ def emitSingleBufferLoad(tileInfo, kernel, sId0, sId1, writer=None, mt=None):
   if tileInfo.c0c1Linear:
     # One atom per K step: the wave's loads of the block image, each at its
     # place in it plus the K step, an address built per load in a VGPR.
-    # Tile16K128's K step rides in soffset.
     stride = _c0c1LinearWaveBytes(tileInfo)
     base = tileInfo.ldsSubtileOffset(0, sId1)
     mubuf = MUBUFModifiers(offen=True, glc=isGlc, slc=isSlc, nt=isNT, lds=True)
-    soffset = 0
-    if isTile16 and sId1 > 0:
-      kWindowSoffset = writer.sgprPool.checkOut(1, tag="grKWindowSoffset%s" % tc,
-                                                preventOverflow=False)
-      module.add(SMulI32(dst=sgpr(kWindowSoffset), src0=sgpr("Fp6KStepBytes%s" % tc), src1=sId1,
-                         comment="%s: K step %u" % (tc, sId1)))
-      soffset = sgpr(kWindowSoffset)
     for i in range(tileInfo.grLoadsPerAtom):
       vaddr = tileInfo.sharedVgprGROffset[0]
-      if offsetK + i * stride or not isTile16:
+      if isTile16:
+        # The K step is a runtime stride, so it goes into the address rather
+        # than soffset (an SGPR soffset costs the load issue cycles), and each
+        # later load steps the address a round on.
+        addr = vgpr(tileInfo.grAddrVgpr)
+        if i == 0 and sId1 > 0:
+          module.add(VAddU32(dst=addr, src0=sgpr("Fp6KStepBytes%s%u" % (tc, sId1)), src1=vgpr(vaddr),
+                             comment="%s: K step %u, load 0" % (tc, sId1)))
+          vaddr = tileInfo.grAddrVgpr
+        elif i == 1 and sId1 == 0:
+          module.add(VAddU32(dst=addr, src0=hex(stride), src1=vgpr(vaddr), comment="%s: load 1" % tc))
+          vaddr = tileInfo.grAddrVgpr
+        elif i:
+          module.add(VAddU32(dst=addr, src0=hex(stride), src1=addr, comment="%s: load %u" % (tc, i)))
+          vaddr = tileInfo.grAddrVgpr
+      else:
         module.add(VAddU32(dst=vgpr(tileInfo.grAddrVgpr), src0=hex(offsetK + i * stride),
                            src1=vgpr(tileInfo.sharedVgprGROffset[0]),
                            comment="%s: K block %u, load %u" % (tc, sId1, i)))
         vaddr = tileInfo.grAddrVgpr
       module.add(SAddU32(dst=mgpr(0), src0=sgpr(WriteBaseAddr), src1=base + i * stride))
       module.add(BufferLoadB128(dst=None, vaddr=vgpr(vaddr),
-                                saddr=sgpr("Srd%s" % tc, 4), soffset=soffset, mubuf=mubuf,
+                                saddr=sgpr("Srd%s" % tc, 4), soffset=0, mubuf=mubuf,
                                 comment="c0c1 linear K %u load %u" % (sId1, i)))
-    if kWindowSoffset is not None:
-      writer.sgprPool.checkIn(kWindowSoffset)
     return module
-  if isC0C1 and sId1 > 0:
+  if isTile16 and sId1 > 0:
+    kWindowSoffset = "Fp6KStepBytes%s%u" % (tc, sId1)
+  elif isC0C1 and sId1 > 0:
     assert writer is not None, "c0c1 K-window GR load needs writer for an soffset SGPR"
     kWindowSoffset = writer.sgprPool.checkOut(1, tag="grKWindowSoffset%s" % tc,
                                               preventOverflow=False)
-    if isTile16:
-      module.add(SMulI32(dst=sgpr(kWindowSoffset), src0=sgpr("Fp6KStepBytes%s" % tc), src1=sId1,
-                         comment="%s: K step %u" % (tc, sId1)))
-    else:
-      module.add(SMovB32(dst=sgpr(kWindowSoffset), src=hex(offsetK),
-                 comment="%s: c0c1 K block %u" % (tc, sId1)))
+    module.add(SMovB32(dst=sgpr(kWindowSoffset), src=hex(offsetK),
+               comment="%s: c0c1 K block %u" % (tc, sId1)))
   for i in range(tileInfo.numGRPerSubtile):
     if isTLU1:
       m0Offset = int(i * subtileOffset
@@ -1997,7 +2000,7 @@ def emitSingleBufferLoad(tileInfo, kernel, sId0, sId1, writer=None, mt=None):
       loadComment = "%s%s tile=%u K=%u i=%u" % (tc, mt_s, sId0, sId1, i)
     module.add(BufferLoadB128(dst=None, vaddr=vgpr(voff), saddr=sgpr("Srd%s"%tc, 4), soffset=soffset, mubuf=mubuf, comment=loadComment))
 
-  if kWindowSoffset is not None:
+  if isinstance(kWindowSoffset, int):
     writer.sgprPool.checkIn(kWindowSoffset)
 
   return module

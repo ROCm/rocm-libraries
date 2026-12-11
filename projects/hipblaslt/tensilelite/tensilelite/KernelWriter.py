@@ -11016,10 +11016,12 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           requiredUnalignedSgprVar.append("LocalWriteBaseAddrMXSB")
         requiredUnalignedSgprVar.append("SwapA")
         requiredUnalignedSgprVar.append("SwapB")
-        # Tile16K128 fp6: bytes of one 128-K step of every row, and of one DepthU.
+        # Tile16K128 fp6: the byte offset of each later 128-K step of a DepthU
+        # (Fp6KStepBytes<tc><s>, s * rows * 96), and the bytes of one DepthU.
         for tc in ("A", "B"):
           if isSubtileTile16Tensor(kernel, tc):
-            requiredUnalignedSgprVar.append("Fp6KStepBytes%s" % tc)
+            for step in range(1, kernel["DepthU"] // 128):
+              requiredUnalignedSgprVar.append("Fp6KStepBytes%s%u" % (tc, step))
             requiredUnalignedSgprVar.append("Fp6DUBytes%s" % tc)
         if kernel["ProblemType"]["MXBlockA"]:
           requiredUnalignedSgprVar.append("SwapMXSA")
