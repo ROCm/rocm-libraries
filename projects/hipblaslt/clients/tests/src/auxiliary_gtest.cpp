@@ -51,6 +51,8 @@ namespace
         hipblaslt_local_handle       handle;
         hipblaslt_local_matmul_descr desc(
             HIPBLAS_OP_N, HIPBLAS_OP_N, HIPBLAS_COMPUTE_32F_FAST_TF32, HIP_R_32F);
+        hipblaslt_local_matmul_descr fp32(
+            HIPBLAS_OP_N, HIPBLAS_OP_N, HIPBLAS_COMPUTE_32F, HIP_R_32F);
         hipblaslt_local_matrix_layout a(m, k, m, HIP_R_32F), b(k, n, k, HIP_R_32F),
             cd(m, n, m, HIP_R_32F);
         hipblaslt_local_preference pref;
@@ -79,6 +81,16 @@ namespace
 
             if(result.workspaceSize != 0)
             {
+                // Only the FP32 fallback has the explicit cap check. Native TF32
+                // candidates still use their original support checks.
+                auto   fp32Algo      = result.algo;
+                size_t fp32Workspace = 0;
+                if(hipblaslt_ext::matmulIsAlgoSupported(
+                       handle, fp32, &alpha, a, b, &beta, cd, cd, fp32Algo, fp32Workspace)
+                   != HIPBLAS_STATUS_SUCCESS)
+                    continue;
+
+                EXPECT_EQ(workspace, fp32Workspace);
                 auto tooSmall                = result.algo;
                 tooSmall.max_workspace_bytes = result.workspaceSize - 1;
                 EXPECT_EQ(hipblaslt_ext::matmulIsAlgoSupported(
