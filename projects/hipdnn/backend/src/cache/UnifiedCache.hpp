@@ -49,6 +49,8 @@ struct NamespaceSpec
     bool replaceable = false;
     /// Values are code that runs on the GPU; under secure execution they stay in memory (§9.3).
     bool code = false;
+    /// Keep entries in process memory (L0) only, never writing or reading persistent tiers.
+    bool memoryOnly = false;
     /// A larger value is not stored. 0 picks the default for records or code (§8.7).
     uint64_t maxEntryBytes = 0;
     /// getOrCreate() does not persist a value whose producer ran faster than this (§12).
@@ -292,6 +294,9 @@ private:
     uint64_t _l0Bytes = 0;
 
     std::map<std::string, std::shared_ptr<InFlight>> _inFlight;
+    /// Cached values seen by get() under HIPDNN_CACHE_VERIFY=1, awaiting comparison at put().
+    static constexpr size_t MAX_PENDING_VERIFY = 4096;
+    std::unordered_map<std::string, CachedValue> _pendingVerify;
 
     /// Striped by key, so merges of different keys rarely wait on each other.
     static constexpr size_t MERGE_LOCK_STRIPES = 64;

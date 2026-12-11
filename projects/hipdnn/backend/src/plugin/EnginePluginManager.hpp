@@ -34,6 +34,10 @@ public:
     {
     }
 
+    ~EnginePluginManager() override
+    {
+        markCacheContextsDead();
+    }
     /// @brief Every engine that survived load-time admission, by engine ID.
     ///
     /// An engine is dropped when its plugin-reported name does not hash to its
@@ -287,6 +291,11 @@ protected:
         attachCache(plugin);
     }
 
+    void actionBeforeClearing() override
+    {
+        markCacheContextsDead();
+    }
+
     void actionAfterClearing() override
     {
         _engineOwner.clear();
@@ -297,14 +306,18 @@ protected:
             const std::lock_guard<std::mutex> lock(_libraryRevisionsMutex);
             _libraryRevisions.clear();
         }
+        markCacheContextsDead();
+        _cacheContexts.clear();
+    }
 
-        // A plugin can outlive the list (descriptors hold it by shared_ptr) and keeps its table;
-        // from now on that table only misses and drops.
+    void markCacheContextsDead()
+    {
+        // A plugin can outlive the list (descriptors hold it by shared_ptr) and keeps its table,
+        // or invoke it from a destructor during eager unload; from now on it only misses and drops.
         for(const auto& entry : _cacheContexts)
         {
             entry.second->markDead();
         }
-        _cacheContexts.clear();
     }
 
     /// The cache context for @p plugin over the process-wide cache (never freed). Tests override

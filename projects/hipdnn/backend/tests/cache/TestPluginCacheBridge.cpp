@@ -6,6 +6,7 @@
 #include "cache/UnifiedCache.hpp"
 
 #include <gtest/gtest.h>
+#include <hipdnn_data_sdk/utilities/cache/CacheEntryFraming.hpp>
 
 #include <array>
 #include <atomic>
@@ -472,7 +473,7 @@ TEST_F(TestPluginCacheBridge, CodeIdentityIsComputedOnceAndOnlyForCode)
     EXPECT_EQ(identity.buildIdCalls->load(), 1);
 }
 
-TEST_F(TestPluginCacheBridge, CodeIsOffWhenItsIdentityIsUnknown)
+TEST_F(TestPluginCacheBridge, CodeRunsMemoryOnlyWhenItsIdentityIsUnknown)
 {
     Identity noFingerprint;
     noFingerprint.fingerprint.reset();
@@ -482,13 +483,52 @@ TEST_F(TestPluginCacheBridge, CodeIsOffWhenItsIdentityIsUnknown)
     for(const auto& identity : {noFingerprint, noBuildId})
     {
         const auto context = makeContext("Test.Plugin", "1.0.0", identity);
-        EXPECT_EQ(put(*context, "code", "kernel", "code object"), HIPDNN_PLUGIN_CACHE_MISS);
-        EXPECT_EQ(get(*context, "code", "kernel").status, HIPDNN_PLUGIN_CACHE_MISS);
-        // Records do not need the identity.
+        EXPECT_EQ(put(*context, "code", "kernel", "code object"), HIPDNN_PLUGIN_CACHE_HIT);
+        EXPECT_EQ(get(*context, "code", "kernel").value, "code object");
+        // Isolated per context and never persisted to L1 (§7.1).
+        const auto otherContext = makeContext("Test.Plugin", "1.0.0", identity);
+        EXPECT_EQ(get(*otherContext, "code", "kernel").status, HIPDNN_PLUGIN_CACHE_MISS);
         EXPECT_EQ(put(*context, "records", "key", "value"), HIPDNN_PLUGIN_CACHE_HIT);
     }
     EXPECT_EQ(_harness.entriesIn("plugins/test_plugin/code"), 0U);
     EXPECT_EQ(_cache->counters("plugins/test_plugin/code").writes, 0U);
+}
+
+TEST_F(TestPluginCacheBridge, VerificationModeRecomputesAndCountsMismatches)
+{
+    _harness.config.verify = true;
+    _cache = _harness.makeCache();
+    const auto context = makeContext();
+
+    EXPECT_EQ(get(*context, "code", "kernel").status, HIPDNN_PLUGIN_CACHE_MISS);
+    ASSERT_EQ(put(*context, "code", "kernel", "compiled v1"), HIPDNN_PLUGIN_CACHE_HIT);
+    EXPECT_EQ(_cache->counters("plugins/test_plugin/code").verifyMismatches, 0U);
+
+    // In verification mode get() misses so the plugin recompiles, and put() compares bytes.
+    EXPECT_EQ(get(*context, "code", "kernel").status, HIPDNN_PLUGIN_CACHE_MISS);
+    ASSERT_EQ(put(*context, "code", "kernel", "compiled v1"), HIPDNN_PLUGIN_CACHE_HIT);
+    EXPECT_EQ(_cache->counters("plugins/test_plugin/code").verifyMismatches, 0U);
+
+    EXPECT_EQ(get(*context, "code", "kernel").status, HIPDNN_PLUGIN_CACHE_MISS);
+    ASSERT_EQ(put(*context, "code", "kernel", "compiled differently"), HIPDNN_PLUGIN_CACHE_HIT);
+    EXPECT_EQ(_cache->counters("plugins/test_plugin/code").verifyMismatches, 1U);
+}
+
+TEST_F(TestPluginCacheBridge, IfAbsentPreservesReplaceableFlagInStoredFrame)
+{
+    const auto context = makeContext();
+    ASSERT_EQ(put(*context, "winners", "k", "first", HIPDNN_PLUGIN_CACHE_FLAG_IF_ABSENT),
+              HIPDNN_PLUGIN_CACHE_HIT);
+    std::vector<Sha256Digest> digests;
+    ASSERT_EQ(_harness.l1->enumerate("plugins/test_plugin/winners", digests), StoreStatus::OK);
+    ASSERT_EQ(digests.size(), 1U);
+    std::vector<uint8_t> framed;
+    ASSERT_EQ(_harness.l1->get({"plugins/test_plugin/winners", digests.front(), false}, framed),
+              StoreStatus::OK);
+    const auto entry = hipdnn_data_sdk::utilities::cache::readFramedCacheEntry(
+        framed, "plugins/test_plugin/winners", SCHEMA, std::string_view("k"));
+    ASSERT_EQ(entry.check, hipdnn_data_sdk::utilities::cache::FrameCheck::OK);
+    EXPECT_NE(entry.flags & hipdnn_data_sdk::utilities::cache::CACHE_ENTRY_REPLACEABLE, 0U);
 }
 
 TEST_F(TestPluginCacheBridge, ADeadContextMissesAndDropsWrites)

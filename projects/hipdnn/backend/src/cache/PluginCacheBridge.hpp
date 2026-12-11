@@ -157,10 +157,9 @@ private:
     /// The spec for @p nsSuffix, or nothing (logged once) if the arguments are invalid.
     std::optional<NamespaceSpec> specFor(
         void* scope, const char* nsSuffix, uint32_t schema, const void* key, size_t keySize);
-    /// The key the cache sees: the plugin's key for records, the wrapped key for code; nothing
-    /// if the code identity cannot be computed.
-    std::optional<std::vector<uint8_t>>
-        cacheKeyFor(const NamespaceSpec& spec, const void* key, size_t keySize);
+    /// The key the cache sees: the plugin's key for records, the wrapped key for code (falling
+    /// back to a memory-only per-context key when the code identity cannot be computed, §7.1).
+    std::vector<uint8_t> cacheKeyFor(NamespaceSpec& spec, const void* key, size_t keySize);
     const std::optional<CodeIdentity>& codeIdentity();
     void logBadArgumentsOnce(const char* what);
 

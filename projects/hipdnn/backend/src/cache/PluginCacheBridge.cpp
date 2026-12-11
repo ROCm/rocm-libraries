@@ -9,6 +9,7 @@
 #include <hipdnn_data_sdk/utilities/cache/CacheEntryFraming.hpp>
 #include <hipdnn_data_sdk/utilities/cache/CacheKeyBuilder.hpp>
 
+#include <cstdint>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -259,23 +260,23 @@ const std::optional<PluginCacheContext::CodeIdentity>& PluginCacheContext::codeI
                 return;
             }
             HIPDNN_BACKEND_LOG_WARN(
-                "Plugin '{}': the {} cannot be computed, so its code cache namespace is off: every "
-                "get is a miss and every put is dropped.",
+                "Plugin '{}': the {} cannot be computed, so its code cache namespace runs in "
+                "process memory (L0) only.",
                 _name,
                 fingerprint ? "plugin library build ID" : "compiler fingerprint");
         }
         catch(...)
         {
             HIPDNN_BACKEND_LOG_WARN("Plugin '{}': computing the code cache identity failed, so "
-                                    "its code cache namespace is off.",
+                                    "its code cache namespace runs in process memory (L0) only.",
                                     _name);
         }
     });
     return _identity;
 }
 
-std::optional<std::vector<uint8_t>>
-    PluginCacheContext::cacheKeyFor(const NamespaceSpec& spec, const void* key, size_t keySize)
+std::vector<uint8_t>
+    PluginCacheContext::cacheKeyFor(NamespaceSpec& spec, const void* key, size_t keySize)
 {
     const ConstBytes pluginKey(static_cast<const uint8_t*>(key), keySize);
     if(!spec.code)
@@ -285,7 +286,12 @@ std::optional<std::vector<uint8_t>>
     const auto& identity = codeIdentity();
     if(!identity)
     {
-        return std::nullopt;
+        spec.memoryOnly = true;
+        return CacheKeyBuilder(CODE_KEY_TAG)
+            .addString("memory-only:" + std::to_string(reinterpret_cast<uintptr_t>(this)))
+            .addString(_version)
+            .addBytes(pluginKey)
+            .take();
     }
     return CacheKeyBuilder(CODE_KEY_TAG)
         .addDigest(identity->fingerprint)
@@ -308,7 +314,7 @@ hipdnnPluginCacheStatus_t PluginCacheContext::get(void* scope,
         logBadArgumentsOnce("a null output value");
         return HIPDNN_PLUGIN_CACHE_ERROR;
     }
-    const auto spec = specFor(scope, nsSuffix, schema, key, keySize);
+    auto spec = specFor(scope, nsSuffix, schema, key, keySize);
     if(!spec)
     {
         return HIPDNN_PLUGIN_CACHE_ERROR;
@@ -318,12 +324,8 @@ hipdnnPluginCacheStatus_t PluginCacheContext::get(void* scope,
         return HIPDNN_PLUGIN_CACHE_MISS;
     }
     const auto cacheKey = cacheKeyFor(*spec, key, keySize);
-    if(!cacheKey)
-    {
-        return HIPDNN_PLUGIN_CACHE_MISS;
-    }
 
-    const auto found = _cache.get(*spec, *cacheKey);
+    const auto found = _cache.get(*spec, cacheKey);
     if(!found || !found->bytes)
     {
         return HIPDNN_PLUGIN_CACHE_MISS;
@@ -347,7 +349,7 @@ hipdnnPluginCacheStatus_t PluginCacheContext::put(void* scope,
                                                   size_t valueSize,
                                                   uint32_t flags)
 {
-    const auto spec = specFor(scope, nsSuffix, schema, key, keySize);
+    auto spec = specFor(scope, nsSuffix, schema, key, keySize);
     if(!spec)
     {
         return HIPDNN_PLUGIN_CACHE_ERROR;
@@ -367,32 +369,15 @@ hipdnnPluginCacheStatus_t PluginCacheContext::put(void* scope,
         return HIPDNN_PLUGIN_CACHE_MISS;
     }
     const auto cacheKey = cacheKeyFor(*spec, key, keySize);
-    if(!cacheKey)
-    {
-        return HIPDNN_PLUGIN_CACHE_MISS;
-    }
 
     const ConstBytes bytes(static_cast<const uint8_t*>(value), valueSize);
     const auto extraFlags = (flags & HIPDNN_PLUGIN_CACHE_FLAG_NEGATIVE) != 0
                                 ? static_cast<uint16_t>(CACHE_ENTRY_NEGATIVE)
                                 : uint16_t{0};
-
-    if(spec->replaceable && (flags & HIPDNN_PLUGIN_CACHE_FLAG_IF_ABSENT) != 0)
-    {
-        // UnifiedCache::put() always publishes the new value to L0, so a write-once spec alone
-        // would keep an existing L1 entry but replace the one in process memory. Look first,
-        // through both tiers.
-        if(_cache.get(*spec, *cacheKey))
-        {
-            return HIPDNN_PLUGIN_CACHE_HIT;
-        }
-        // Same address (namespace, schema and key; `replaceable` is not part of it), but an
-        // IF_ABSENT store write, so an entry another process wrote meanwhile is kept in L1.
-        auto keepExisting = *spec;
-        keepExisting.replaceable = false;
-        return statusOf(_cache.put(keepExisting, *cacheKey, bytes, extraFlags));
-    }
-    return statusOf(_cache.put(*spec, *cacheKey, bytes, extraFlags));
+    const std::optional<PutMode> modeOverride = (flags & HIPDNN_PLUGIN_CACHE_FLAG_IF_ABSENT) != 0
+                                                    ? std::optional<PutMode>(PutMode::IF_ABSENT)
+                                                    : std::nullopt;
+    return statusOf(_cache.put(*spec, cacheKey, bytes, extraFlags, modeOverride));
 }
 
 hipdnnPluginCacheStatus_t PluginCacheContext::getCallback(void* userData,
