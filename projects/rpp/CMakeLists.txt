@@ -201,7 +201,14 @@ message("-- ${Cyan}     -D CODE_COVERAGE=${CODE_COVERAGE} [Select RPP code cover
 message("-- ${Cyan}     -D RPP_HIP_FATBIN_LAYOUT=${RPP_HIP_FATBIN_LAYOUT} [Select RPP HIP fat binary section placement [options:ON/OFF](default:ON)]${ColourReset}")
 
 # OpenMP
-include("${ROCM_LIBRARIES_ROOT}/cmake/modules/rocm_find_openmp.cmake")
+set(RPP_FIND_OPENMP_MODULE "${ROCM_LIBRARIES_ROOT}/cmake/modules/rocm_find_openmp.cmake")
+if(NOT EXISTS "${RPP_FIND_OPENMP_MODULE}")
+    message(FATAL_ERROR
+        "rpp: ${RPP_FIND_OPENMP_MODULE} not found. "
+        "Set -DROCM_LIBRARIES_ROOT or include cmake/modules "
+        "in a sparse checkout.")
+endif()
+include("${RPP_FIND_OPENMP_MODULE}")
 rocm_find_openmp(REQUIRED COMPONENTS CXX)
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${OpenMP_CXX_FLAGS}")
 

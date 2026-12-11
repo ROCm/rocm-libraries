@@ -92,7 +92,15 @@ if(NOT TARGET rpp)
             get_filename_component(ROCM_LIBRARIES_ROOT
                 "${CMAKE_CURRENT_SOURCE_DIR}/../../../../" ABSOLUTE)
         endif()
-        include("${ROCM_LIBRARIES_ROOT}/cmake/modules/rocm_find_openmp.cmake")
+        set(RPP_TEST_FIND_OPENMP_MODULE
+            "${ROCM_LIBRARIES_ROOT}/cmake/modules/rocm_find_openmp.cmake")
+        if(NOT EXISTS "${RPP_TEST_FIND_OPENMP_MODULE}")
+            message(FATAL_ERROR
+                "rpp_tests: ${RPP_TEST_FIND_OPENMP_MODULE} not found. A standalone build "
+                "needs to set -DROCM_LIBRARIES_ROOT or include cmake/modules in a "
+                "sparse checkout.")
+        endif()
+        include("${RPP_TEST_FIND_OPENMP_MODULE}")
     endif()
     rocm_find_openmp(CONFIG REQUIRED COMPONENTS CXX)
 
