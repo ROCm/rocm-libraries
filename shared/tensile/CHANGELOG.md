@@ -2,6 +2,11 @@
 
 ## Tensile 4.51.0
 
+### Added
+
+- Added support for gfx1251 in the architecture list, assembler capability checks, and library serialization.
+- gfx90c is its own architecture name, so `TensileCreateLibrary` emits a `TensileLibrary_*_gfx90c` catalog instead of the gfx900 one. The kernels are the gfx900 (vega10) assembly kernels.
+
 ## Tensile 4.50.0
 
 ## Tensile 4.49.0
