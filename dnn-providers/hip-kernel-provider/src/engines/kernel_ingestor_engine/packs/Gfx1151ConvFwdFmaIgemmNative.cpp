@@ -43,8 +43,8 @@
  * The engine serves a graph of exactly one conv-forward node on gfx1151
  * with the FMA implicit-GEMM kernel (Gfx1151ConvFmaIgemm.hpp):
  * 1-D, 2-D and 3-D problems, packed NC[D][H]W or N[D][H]WC, FLOAT / HALF / BFLOAT16, any stride,
- * dilation and padding, and groups of at least 16 output channels. The matcher refuses
- * everything else, so another engine gets the plan.
+ * dilation and padding, and, with more than one group, groups of at least 16 output channels.
+ * The matcher refuses everything else, so another engine gets the plan.
  */
 namespace hip_kernel_provider::kernel_ingestor_engine
 {

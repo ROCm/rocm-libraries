@@ -347,7 +347,7 @@ std::optional<ConvResidualMatch> matchConvResidual(const MatchContext& context)
     {
         return std::nullopt;
     }
-    // conv, then a chain of two or three pointwise nodes: [ADD(bias)], ADD(residual) and an
+    // conv, then a chain of one to three pointwise nodes: [ADD(bias)], ADD(residual) and an
     // optional activation before or after it.
     const uint32_t nodes = context.graph.nodeCount();
     if(nodes < 2 || nodes > 4)

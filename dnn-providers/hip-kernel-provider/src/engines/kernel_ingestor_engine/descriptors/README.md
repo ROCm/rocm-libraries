@@ -44,7 +44,7 @@ walk) and whose GPU targets include an arch its KDP declares; for gfx950, gfx942
 gfx1250 the DVC KDPs must also have been pulled. `gfx950_conv_fwd_aot`'s heuristic model is
 described in `docs/gfx950_conv_fwd/aot_instances.md`.
 
-The two gfx1151 engines declare engine knobs in their UEDs (set in the IngestorGenerator
+The two gfx1151 attention engines declare engine knobs in their UEDs (set in the IngestorGenerator
 configs, not by hand): the prefill bundle `rocKE/gfx1151_wmma_attention/` declares
 `head_size` and `head_size_v`, and the decode bundle `rocKE/gfx1151_wmma_attention_decode/`
 declares `head_size`. A knob value is the bucket width a kernel serves, not an exact size,
