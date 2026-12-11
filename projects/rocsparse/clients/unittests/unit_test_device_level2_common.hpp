@@ -165,6 +165,7 @@ namespace level2
         }
         created(const created&) = delete;
         created& operator=(const created&) = delete;
+        
         operator D() const
         {
             return d;
@@ -222,7 +223,7 @@ namespace level2
 
         scoped_pointer_mode(rocsparse_handle h, bool device)
             : scoped_pointer_mode(
-                  h, device ? rocsparse_pointer_mode_device : rocsparse_pointer_mode_host)
+                h, device ? rocsparse_pointer_mode_device : rocsparse_pointer_mode_host)
         {
         }
 
