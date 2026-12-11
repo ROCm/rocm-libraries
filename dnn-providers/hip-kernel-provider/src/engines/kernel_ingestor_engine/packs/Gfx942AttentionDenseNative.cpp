@@ -280,9 +280,9 @@ int64_t gridRank(const attention_dense::AttentionDenseGrid& grid,
     const bool persistentFirst
         = headSize == PERSISTENT_HEAD_SIZE && (window == 0 || window > NARROW_WINDOW)
           && multiProcessorCount > 0 && CATALOG_NUM_PERSISTENT % multiProcessorCount == 0;
-    // The three block orders, and up to five persistent decode ranks (0, then 1 + index).
+    // The three block orders, and up to six persistent decode ranks (0, then 1 + index).
     constexpr int64_t ORDERS = 3;
-    constexpr int64_t DECODE_RANKS = 5;
+    constexpr int64_t DECODE_RANKS = 6;
     if(!grid.persistent())
     {
         const auto orderRank = static_cast<int64_t>(grid.order);
@@ -381,7 +381,8 @@ double scoreKernel(const MatchContext& context,
     }
 
     // block_m <= 512 and block_n <= block_m, both multiples of 32: at most 17 * 17 tiles.
-    constexpr int64_t GRID_SPAN = 8;
+    // ORDERS + DECODE_RANKS = 9 grid ranks, held in the next power of two.
+    constexpr int64_t GRID_SPAN = 16;
     constexpr int64_t TILE_SPAN = 512;
     constexpr int64_t PAD_SPAN = 16;
     constexpr int64_t PRIORITY_SPAN = 8;

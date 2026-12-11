@@ -329,9 +329,9 @@ hipdnn_plugin_sdk::ingestor::MetadataValues launchValues(const AttentionDenseBin
  * An arch that serves stats also reads `stats.uid`, which must be ATTENTION_DENSE_NO_STATS
  * or a uid (non-negative). An arch that serves grids also reads `grid_order`, which must
  * name one; on the persistent grid `persist_decode` must name a decode the kernel reads the
- * shape for at run time (qb_major, hkv_major, bt_hkv_minor or hq_minor_swz; never `auto`
- * or gqa_pair*) and `num_persistent` be in [1, INT32_MAX], and off it they must be empty
- * and 0. The grid must be legal at the saved shape (AttentionDensePersistent.hpp
+ * shape for at run time (qb_major, hkv_major, bt_hkv_minor, hq_minor_swz or xcd_local;
+ * never `auto` or gqa_pair*) and `num_persistent` be in [1, INT32_MAX], and off it they
+ * must be empty and 0. The grid must be legal at the saved shape (AttentionDensePersistent.hpp
  * gridIllegality). The restore selects the kernel's argument list from the saved stats uid
  * and grid before this reader runs, so its signature check, which this reader does not
  * see, refuses a kernel whose LSE output or grid disagrees with the plan.

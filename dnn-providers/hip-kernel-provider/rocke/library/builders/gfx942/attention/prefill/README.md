@@ -194,12 +194,15 @@ magnitudes live outside the repo per `AGENTS.md`.
 ### Opt-in (off by default)
 
 Measurements, static register and ISA counts, and methodology are in the
-[bf16 D128 CFVST / K double buffering / V prefetch case study](gfx942_dense_cfvst_kdb_vprefetch_case_study.md).
+[bf16 D128 CFVST / K double buffering / V prefetch case study](gfx942_dense_cfvst_kdb_vprefetch_case_study.md)
+and the [QK lookahead / `xcd_local` case study](gfx942_dense_qk_lookahead_case_study.md).
 
 | Lever | Config | Mechanism | Verdict |
 |---|---|---|---|
 | K-only LDS double buffering (`lds_num_buffers=2`) | bf16 D128 CFVST causal, `persistent=True`, `block_n=64` only | allocates two K LDS slots while keeping one V LDS slot | **opt-in** — independent of V register prefetch. Not validated at `block_n=32` |
 | V register prefetch (`v_reg_prefetch=True`) | bf16 D128 CFVST causal, `persistent=True`, `block_n=64` only | loads V for the next tile into registers before the current PV; V LDS stays single-buffered | **opt-in** — independent of K LDS buffering; can also be combined with `lds_num_buffers=2` |
+| QK lookahead (`qk_lookahead=True`) | bf16 D128 top-left causal, `persistent=True` on the `xcd_local` decode, `block_m=256`, `block_n=64`, with `lds_num_buffers=2`, `v_reg_prefetch=True`, `causal_diag_split=True` and `lds_row_pad=0` | software-pipelines QK of the next tile under the current tile's softmax and follows each MFMA with one chunk of VALU/LDS work; two K and two V^T LDS slots leave one barrier per tile; O is stored through LDS | **opt-in** — no candidate; reached by pinning `qk_lookahead` and the six knobs listed besides `persistent=True` and `block_n=64` (seven in all) on `gfx942_dense`, whose default spec already sets those two in the measured layouts. See the [QK lookahead case study](gfx942_dense_qk_lookahead_case_study.md) |
+| XCD-local persistent decode (`persist_decode="xcd_local"`) | gfx942 persistent grid; Hq and `num_persistent` divisible by `chiplet_num_xcds` | each XCD owns Hq / `chiplet_num_xcds` Q heads and deals its work items longest query block first to its own CTAs | **opt-in** — legal on its own; `qk_lookahead` requires it |
 
 ### Evaluated and rejected
 
@@ -230,6 +233,11 @@ python attention_dense_prefill.py --nonpersist-decode hq_minor_swz  # pin the de
 Full-cohort parity and perf are driven by the live harness at
 `benchmarks/gfx942/attention/prefill/benchmark_dense_prefill_live.py` (`--mode all`),
 which is the numeric gate for this kernel — the same role the bench plays on gfx950.
+
+The Step-0 lever sweep for bf16 D128 causal prefill is
+[`benchmarks/gfx942/attention/prefill/dense_step0_lever_sweep.py`](../../../../benchmarks/gfx942/attention/prefill/dense_step0_lever_sweep.py)
+(subcommands `staged`, `ok`, `stage2`, `table` / `update`, `compare`); method and commands are in the
+[QK lookahead case study](gfx942_dense_qk_lookahead_case_study.md#staged-sweep-methodology).
 
 `_occupancy_probe.py` is the static resource guard (VGPR / AGPR / spill / LDS, comgr only,
 no GPU): re-run it after any lever change to confirm 0 spill and to see which resource

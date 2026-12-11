@@ -490,12 +490,18 @@ TEST_F(TestIngestorPlanRestoreChecks, Gfx942AttentionDenseRestoresThePersistentF
             AttentionDensePersistDecode::HQ_MINOR_SWZ, {"nqb", "num_query_heads", "gqa"}, lse);
         swz.launchValues["block_m"] = int64_t{48};
         expectRefusal(swz, HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE, "launch value 'block_m'");
+
+        auto xcdLocal = gfx942PersistentPayload(
+            AttentionDensePersistDecode::XCD_LOCAL, {"nqb", "num_query_heads", "gqa"}, lse);
+        xcdLocal.launchValues["block_m"] = int64_t{48};
+        expectRefusal(xcdLocal, HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE, "launch value 'block_m'");
     }
 }
 
 // A code object whose arguments disagree with the saved grid is refused by the signature
 // check: a grid kernel under a persistent plan, a persistent one under a grid plan, and
-// another decode's pairs.
+// another decode's pairs (hq_minor_swz and xcd_local pass the same pairs, so the check
+// does not tell those two apart).
 TEST_F(TestIngestorPlanRestoreChecks, Gfx942AttentionDenseRefusesAKernelThatDisagreesWithItsGrid)
 {
     using attention_dense::AttentionDensePersistDecode;

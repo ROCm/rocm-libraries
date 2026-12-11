@@ -27,12 +27,13 @@ builder `build_attention_dense`). Engine: `hipkernel:Gfx942AttentionDense`.
 - Launch grids: the one-CTA-per-block grid at the `qb_minor` block order (every cell),
   `bt_hkv_minor` and `hq_minor_swz` where the reduction kept them, and at D128 without a
   window the persistent grid: 304 CTAs (`num_persistent`) striding over the work items in
-  a pinned `persist_decode` order (`qb_major`, `bt_hkv_minor`, `hkv_major` or
-  `hq_minor_swz`, as kept), with a fast-division magic/shift pair per decode divisor as
-  kernel arguments. KMD fields `persistent`, `num_persistent`, `persist_decode`,
-  `nonpersist_decode` and `kv_segments` (always 1: split KV is not served).
-  `hq_minor_swz` serves only graphs with Hq a multiple of 8 (and on the persistent grid an
-  even query-block count under causal balancing); a persistent decode only where its
+  a pinned `persist_decode` order (`qb_major`, `bt_hkv_minor`, `hkv_major`,
+  `hq_minor_swz` or `xcd_local`, as kept), with a fast-division magic/shift pair per
+  decode divisor as kernel arguments. KMD fields `persistent`, `num_persistent`,
+  `persist_decode`, `nonpersist_decode` and `kv_segments` (always 1: split KV is not
+  served). `hq_minor_swz` serves only graphs with Hq a multiple of 8 (and on the
+  persistent grid an even query-block count under causal balancing), and `xcd_local`
+  only graphs with Hq a multiple of 8; a persistent decode only where its
   fast-division dividends stay below 2^30. The cold score prefers
   the persistent grid at D128 without a narrow window when 304 is a multiple of the
   device's CU count, and the `qb_minor` grid otherwise.

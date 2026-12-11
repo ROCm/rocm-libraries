@@ -816,7 +816,7 @@ TEST(TestGfx942AttentionDenseKernelMatch, ServesEveryGridWhereItsDecodeIsLegal)
     {
         EXPECT_TRUE(matches(baseGraph(), gridKernel(order))) << order;
     }
-    for(const char* decode : {"qb_major", "hkv_major", "bt_hkv_minor", "hq_minor_swz"})
+    for(const char* decode : {"qb_major", "hkv_major", "bt_hkv_minor", "hq_minor_swz", "xcd_local"})
     {
         EXPECT_TRUE(matches(baseGraph(), persistentKernel(decode))) << decode;
     }
@@ -843,6 +843,22 @@ TEST(TestGfx942AttentionDenseKernelMatch, DeclinesHqMinorSwzWhereItIsNotABijecti
     EXPECT_FALSE(matches(oddBlocks, persistentKernel("hq_minor_swz")));
     EXPECT_TRUE(matches(oddBlocks, gridKernel("hq_minor_swz")));
     EXPECT_TRUE(matches(oddBlocks, persistentKernel("qb_major")));
+}
+
+// xcd_local gives each of the 8 XCDs a band of Hq / 8 heads and an eighth of the CTAs: at
+// Hq % 8 != 0 it drops and repeats work items with a success status, so it declines such a
+// graph. Unlike persistent hq_minor_swz it serves an odd query-block count.
+TEST(TestGfx942AttentionDenseKernelMatch, DeclinesXcdLocalWhereItIsNotABijection)
+{
+    EXPECT_FALSE(matches(headsGraph(12, 4), persistentKernel("xcd_local")));
+    EXPECT_TRUE(matches(headsGraph(12, 4), persistentKernel("qb_major")));
+    EXPECT_TRUE(matches(headsGraph(16, 2), persistentKernel("xcd_local")));
+
+    // Sq 768 over 256-row blocks: three query blocks, causal and no window.
+    auto oddBlocks = headsGraph(16, 2);
+    oddBlocks.seqLenQ = 768;
+    oddBlocks.seqLenKv = 768;
+    EXPECT_TRUE(matches(oddBlocks, persistentKernel("xcd_local")));
 }
 
 // bt_hkv_minor divides gqa * t by Hq: with Hq = 32768 over one KV head that dividend reaches
@@ -951,7 +967,7 @@ TEST(TestGfx942AttentionDenseScore, EveryGridAndPipelineArmScoresDistinctly)
     {
         grids.push_back(gridKernel(order));
     }
-    for(const char* decode : {"qb_major", "hkv_major", "bt_hkv_minor", "hq_minor_swz"})
+    for(const char* decode : {"qb_major", "hkv_major", "bt_hkv_minor", "hq_minor_swz", "xcd_local"})
     {
         grids.push_back(persistentKernel(decode));
     }
@@ -992,7 +1008,7 @@ TEST(TestGfx942AttentionDenseScore, EveryGridAndPipelineArmScoresDistinctly)
 // qb_major elsewhere.
 TEST(TestGfx942AttentionDenseScore, ThePinnedDecodeLeadsThePersistentArms)
 {
-    for(const char* other : {"qb_major", "hkv_major", "hq_minor_swz"})
+    for(const char* other : {"qb_major", "hkv_major", "hq_minor_swz", "xcd_local"})
     {
         EXPECT_GT(scoreOf(persistentKernel("bt_hkv_minor"), 304),
                   scoreOf(persistentKernel(other), 304))
@@ -1001,7 +1017,7 @@ TEST(TestGfx942AttentionDenseScore, ThePinnedDecodeLeadsThePersistentArms)
     auto unmasked = baseGraph();
     unmasked.leftBound.reset();
     unmasked.rightBound.reset();
-    for(const char* other : {"bt_hkv_minor", "hkv_major", "hq_minor_swz"})
+    for(const char* other : {"bt_hkv_minor", "hkv_major", "hq_minor_swz", "xcd_local"})
     {
         auto pinned = persistentKernel("qb_major");
         pinned.causal = 0;

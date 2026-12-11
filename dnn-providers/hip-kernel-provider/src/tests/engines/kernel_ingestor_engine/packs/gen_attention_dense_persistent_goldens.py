@@ -46,6 +46,7 @@ GRIDS = (
     ("persistent/hkv_major", True, "hkv_major"),
     ("persistent/bt_hkv_minor", True, "bt_hkv_minor"),
     ("persistent/hq_minor_swz", True, "hq_minor_swz"),
+    ("persistent/xcd_local", True, "xcd_local"),
 )
 
 

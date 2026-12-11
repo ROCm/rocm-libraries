@@ -52,6 +52,14 @@ def balance_causal(spec) -> bool:
     return spec.causal and not 0 < spec.sliding_window < spec.seqlen_kv
 
 
+def heads_and_ctas_split_over_xcds(spec) -> bool:
+    """Whether ``num_query_heads`` and ``num_persistent`` both divide by
+    ``chiplet_num_xcds``: the rule of every persistent decode that gives each XCD
+    its own band of Q heads and an equal share of the CTAs."""
+    X = spec.chiplet_num_xcds
+    return spec.num_query_heads % X == 0 and spec.num_persistent % X == 0
+
+
 class DecodeShape:
     """The problem shape as the decodes see it.
 
@@ -506,7 +514,7 @@ class PersistHqMinorSwz(PersistDecode):
 
     def check(self, spec):
         M = spec.chiplet_num_xcds
-        if spec.num_query_heads % M != 0 or spec.num_persistent % M != 0:
+        if not heads_and_ctas_split_over_xcds(spec):
             return (
                 f"{self.name} needs num_query_heads and num_persistent divisible by {M}"
             )
@@ -544,6 +552,77 @@ class PersistHqMinorSwz(PersistDecode):
         )
         bt = shape.div(hb, "num_query_heads", M)
         return Decoded(qb, hq, bt)
+
+
+class PersistXcdLocal(PersistDecode):
+    """XCD-local load balance. With X = ``chiplet_num_xcds``, C = NP / X CTAs per
+    XCD and H = Hq / X Q heads per XCD, XCD ``wi % X`` owns Q heads
+    ``H*(wi % X) .. +H-1`` (and so their kv heads) and walks its own stream
+    ``wi // X`` (``cta_id // X + round * C``, since ``wi = cta_id + round * NP``);
+    ``wi < W`` iff ``stream < B * NQB * H``. Per batch, the stream ranks the XCD's
+    ``NQB * H`` items longest query block first, rotating the H heads, and deals
+    the ranks to its C CTAs as a snake (odd rounds reversed, a short/long slot
+    permutation, a partial final round), so per-CTA causal cost stays balanced.
+    The rank is a bijection on ``[0, NQB * H)`` for any C, so every layout that
+    passes :meth:`check` is exact; NP and X only move the balance. Not
+    auto-selected; only gfx942 accepts it (gfx942 ``qk_lookahead`` runs on it)."""
+
+    name = "xcd_local"
+    tag = "xcdlb"
+    fastdiv_divisors = ("nqb", "num_query_heads", "gqa")
+
+    def check(self, spec):
+        X = spec.chiplet_num_xcds
+        if not heads_and_ctas_split_over_xcds(spec):
+            return (
+                f"{self.name} needs num_query_heads and num_persistent divisible "
+                f"by chiplet_num_xcds {X}, got num_query_heads "
+                f"{spec.num_query_heads}, num_persistent {spec.num_persistent}"
+            )
+        return None
+
+    def emit_decode(self, shape, wi):
+        b, spec = shape.b, shape.spec
+        c = b.const_i32
+        X = spec.chiplet_num_xcds
+        C = spec.num_persistent // X  # CTAs per XCD
+        H = shape.val("num_query_heads", X)  # Q heads per XCD
+
+        def div_h(n):  # n // H == (n*X) // Hq, via the num_query_heads fastdiv
+            return shape.div(n, "num_query_heads", X)
+
+        owner = b.mod(wi, c(X))  # XCD: H Q heads
+        stream = b.div(wi, c(X))
+        nqb = shape.val("nqb")
+        per_bt = b.mul(nqb, H)  # this XCD's work per batch
+        base_jobs = b.div(per_bt, c(C))
+        n_long = b.mod(per_bt, c(C))
+        n_short = b.sub(c(C), n_long)
+        # floor(stream / (NQB*H)) == floor((stream // H) / NQB).
+        bt = shape.div(div_h(stream), "nqb")
+        local = b.sub(stream, b.mul(bt, per_bt))
+        rnd = b.div(local, c(C))
+        slot = b.mod(local, c(C))
+        # Capacity-aware C-worker snake: short/long slot permutation and a
+        # partial final round.
+        base_pos = b.select(
+            b.cmp_lt(slot, n_long), b.add(n_short, slot), b.sub(slot, n_long)
+        )
+        even = b.cmp_eq(b.mod(rnd, c(2)), c(0))
+        full_rank = b.add(
+            b.mul(rnd, c(C)), b.select(even, base_pos, b.sub(c(C - 1), base_pos))
+        )
+        part_rank = b.add(
+            b.mul(base_jobs, c(C)),
+            b.select(even, slot, b.sub(b.sub(n_long, c(1)), slot)),
+        )
+        rank = b.select(b.cmp_lt(rnd, base_jobs), full_rank, part_rank)
+        # Longest query block first, rotating the XCD's H local Q heads.
+        rank_h = div_h(rank)
+        qb = b.sub(b.sub(nqb, c(1)), rank_h)
+        lhq = b.sub(rank, b.mul(rank_h, H))
+        hq = b.add(b.mul(owner, H), lhq)
+        return Decoded(qb, hq, bt)  # the caller derives the kv head as hq // gqa
 
 
 def _aligned_causal_error(spec, name: str):
@@ -655,6 +734,7 @@ PERSIST_DECODES = _registry(
     PersistHqMinorSwz,
     PersistGqaPair,
     PersistGqaPair2Phase,
+    PersistXcdLocal,
 )
 
 

@@ -16,6 +16,7 @@
 
 #include <initializer_list>
 #include <string>
+#include <vector>
 
 namespace
 {
@@ -348,6 +349,17 @@ rocke_attention_dense_traits_t rocke_gfx950_attention_dense_traits(void)
     t.type_name = "Gfx950AttentionDenseSpec";
     t.supports_noncausal_window = true;
     t.supports_noncausal_cross_length_ragged = true;
+    // xcd_local is gfx942-only: Gfx950AttentionDenseSpec.supported_persist_decodes()
+    // omits it, so the base list it inherits is filtered here.
+    static const std::vector<const char*> persist_decodes = [&t] {
+        std::vector<const char*> names;
+        for(size_t i = 0; i < t.num_persist_decodes; ++i)
+            if(!streq(t.persist_decodes[i], "xcd_local"))
+                names.push_back(t.persist_decodes[i]);
+        return names;
+    }();
+    t.persist_decodes = persist_decodes.data();
+    t.num_persist_decodes = persist_decodes.size();
     return t;
 }
 

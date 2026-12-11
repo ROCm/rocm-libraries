@@ -289,10 +289,18 @@ bool check_np_hq_minor_swz(const rocke_attention_dense_spec_t* s, bool, char* re
     return true;
 }
 
+/* heads_and_ctas_split_over_xcds: num_query_heads and num_persistent both divide
+ * by chiplet_num_xcds, the rule of every decode that gives each XCD its own band
+ * of Q heads and an equal share of the CTAs. */
+bool heads_and_ctas_split_over_xcds(const rocke_attention_dense_spec_t* s)
+{
+    return s->num_query_heads % s->chiplet_num_xcds == 0
+           && s->num_persistent % s->chiplet_num_xcds == 0;
+}
+
 bool check_hq_minor_swz(const rocke_attention_dense_spec_t* s, bool, char* reason, size_t cap)
 {
-    if(s->num_query_heads % s->chiplet_num_xcds != 0
-       || s->num_persistent % s->chiplet_num_xcds != 0)
+    if(!heads_and_ctas_split_over_xcds(s))
         ROCKE_SPEC_FAIL(reason,
                         cap,
                         "hq_minor_swz needs num_query_heads and num_persistent divisible by %d",
@@ -302,6 +310,19 @@ bool check_hq_minor_swz(const rocke_attention_dense_spec_t* s, bool, char* reaso
                         cap,
                         "hq_minor_swz needs an even number of query blocks under causal "
                         "masking without a sliding window");
+    return true;
+}
+
+bool check_xcd_local(const rocke_attention_dense_spec_t* s, bool, char* reason, size_t cap)
+{
+    if(!heads_and_ctas_split_over_xcds(s))
+        ROCKE_SPEC_FAIL(reason,
+                        cap,
+                        "xcd_local needs num_query_heads and num_persistent divisible by "
+                        "chiplet_num_xcds %d, got num_query_heads %d, num_persistent %d",
+                        s->chiplet_num_xcds,
+                        s->num_query_heads,
+                        s->num_persistent);
     return true;
 }
 
@@ -374,6 +395,7 @@ const DecodeInfo k_persist_decodes[] = {
     {"hq_minor_swz", "hqminswz", check_hq_minor_swz, NULL, {&k_nqb, &k_heads, &k_gqa}, false},
     {"gqa_pair", "gqapair", check_gqa_pair, NULL, {NULL, NULL, NULL}, false},
     {"gqa_pair_2phase", "gqapair2", check_gqa_pair_2phase, NULL, {NULL, NULL, NULL}, false},
+    {"xcd_local", "xcdlb", check_xcd_local, NULL, {&k_nqb, &k_heads, &k_gqa}, false},
 };
 const DecodeInfo k_nonpersist_decodes[] = {
     {"qb_minor", "", NULL, grid_qb_minor, {NULL, NULL, NULL}, false},

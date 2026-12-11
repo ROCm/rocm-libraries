@@ -146,6 +146,7 @@ _CASES: tuple[dict, ...] = (
     dict(chiplet_num_xcds=-1),
     dict(nonpersist_decode="hq_minor_swz", num_query_heads=7, num_kv_heads=1),
     dict(persistent=True, persist_decode="hq_minor_swz", num_persistent=257),
+    dict(persistent=True, persist_decode="xcd_local", num_persistent=257),
     dict(
         persistent=True, persist_decode="hq_minor_swz", num_persistent=256, seqlen_q=768
     ),
@@ -365,6 +366,7 @@ _CASES: tuple[dict, ...] = (
     ),
     dict(persistent=True, num_persistent=4, persist_decode="gqa_pair"),
     dict(persistent=True, num_persistent=8, persist_decode="gqa_pair_2phase"),
+    dict(persistent=True, num_persistent=256, persist_decode="xcd_local"),
     dict(batch=64, seqlen_q=4096, num_query_heads=8, num_kv_heads=8),
     # The auto persist decode one CTA either side of its threshold.
     dict(persistent=True, num_persistent=32, batch=8),
@@ -478,6 +480,8 @@ _HOOK_CASES: dict[type, tuple[dict, ...]] = {
             persistent=True, num_persistent=4, persist_decode="gqa_pair", right_bound=64
         ),
         dict(persist_decode="bogus"),  # the gfx950 decode set, in the reason
+        # gfx950's persist set has no xcd_local: rejected where the base accepts.
+        dict(persistent=True, num_persistent=256, persist_decode="xcd_local"),
         dict(lds_k_row_pad=16, lds_v_row_pad=16),  # layout parts; shape parts off
         dict(right_bound=64),  # band part
         dict(sliding_window=256, right_bound=64),  # band part with shape parts on
@@ -512,6 +516,7 @@ _HOOK_CASES: dict[type, tuple[dict, ...]] = {
         dict(persistent=True, num_persistent=4, persist_decode="gqa_pair"),
         dict(persistent=True, num_persistent=8, persist_decode="gqa_pair_2phase"),
         dict(persistent=True, num_persistent=256, persist_decode="hq_minor_swz"),
+        dict(persistent=True, num_persistent=256, persist_decode="xcd_local"),
         dict(persistent=True, num_persistent=304),
         dict(nonpersist_decode="bt_hkv_minor"),
         dict(causal=False, sliding_window=128),  # no noncausal window on gfx942
@@ -1412,8 +1417,16 @@ def test_gfx950_vectors_cover_host_boundaries():
     ]
     supported = [c for c in cases if c["expect"]["supports"]]
     for persistent, key, decodes in (
-        (True, "resolved_persist_decode", PERSIST_DECODES),
-        (False, "resolved_nonpersist_decode", NONPERSIST_DECODES),
+        (
+            True,
+            "resolved_persist_decode",
+            Gfx950AttentionDenseSpec.supported_persist_decodes() - {"auto"},
+        ),
+        (
+            False,
+            "resolved_nonpersist_decode",
+            Gfx950AttentionDenseSpec.supported_nonpersist_decodes() - {"auto"},
+        ),
     ):
         got = {
             c["expect"][key] for c in supported if c["spec"]["persistent"] == persistent

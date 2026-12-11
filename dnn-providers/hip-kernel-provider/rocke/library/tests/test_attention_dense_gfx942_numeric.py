@@ -2267,5 +2267,264 @@ def test_cfvst_kdb_vpf_pipeline_reuses_runtime_shape_binary():
             _DENSE_LAUNCHER_CACHE[keys[0]] = old_entry
 
 
+# --------------------------------------------------------------------------- #
+# QK lookahead (qk_lookahead) and the xcd_local persistent decode
+# --------------------------------------------------------------------------- #
+# (batch, S, Hkv): one query block (S 256), several with unmasked tiles, and
+# work counts below and far above the 304 persistent CTAs (many grid-stride
+# rounds). Hq 32: the measured layout.
+_QKLA_SHAPES = [
+    (1, 256, 8),
+    (1, 1024, 8),
+    (1, 2048, 16),
+    (2, 1536, 16),
+    (16, 1024, 8),
+    (16, 512, 16),
+]
+
+
+def _qkla_request(batch, sq, hkv, spec_id, skv=None, hq=32):
+    from dispatch.attention import AttentionRequest
+
+    return AttentionRequest(
+        batch=batch,
+        nhead_q=hq,
+        nhead_k=hkv,
+        seqlen_q=sq,
+        seqlen_k=sq if skv is None else skv,
+        hdim_q=128,
+        hdim_v=128,
+        arch="gfx942",
+        mask_type=1,
+        dtype="bf16",
+        spec_id=spec_id,
+    )
+
+
+# The QK-lookahead pipeline as a gfx942_dense knob pin: the flag, its prerequisites
+# and the xcd_local decode it runs on.
+_QKLA_KNOBS = dict(
+    qk_lookahead=True,
+    block_m=256,
+    lds_num_buffers=2,
+    v_reg_prefetch=True,
+    causal_diag_split=True,
+    lds_row_pad=0,
+    persist_decode="xcd_local",
+)
+
+
+def _qkla_spec(batch, sq, hkv, skv=None, hq=32):
+    """The QK-lookahead spec, through dispatch: ``_QKLA_KNOBS`` pinned on
+    ``gfx942_dense``."""
+    from dispatch.attention import tuning_spec_with_knobs
+
+    spec = tuning_spec_with_knobs(
+        _qkla_request(batch, sq, hkv, "gfx942_dense", skv, hq),
+        "gfx942_dense",
+        _QKLA_KNOBS,
+    ).kernel_spec
+    assert spec.qk_lookahead
+    return spec
+
+
+def _run_bf16(spec, batch, sq, hkv, *, skv=None, scale=None, seed=0, hq=32):
+    """Run ``spec`` on random bf16 inputs; the output starts as NaN so a tile the
+    kernel never writes fails the comparison."""
+    skv = sq if skv is None else skv
+    rng = np.random.default_rng(seed)
+    q = operand(rng, (batch, sq, hq, 128), "bf16")
+    k = operand(rng, (batch, skv, hkv, 128), "bf16")
+    v = operand(rng, (batch, skv, hkv, 128), "bf16")
+    out = filled((batch, sq, hq, 128), "bf16")
+    scale = 1.0 / math.sqrt(128) if scale is None else scale
+    run_attention_dense_torch(spec=spec, q=q, k=k, v=v, out=out, scale=scale)
+    return q, k, v, out, scale
+
+
+def _assert_close_to_sdpa(
+    spec, batch, sq, hkv, label, *, skv=None, scale=None, seed=0, hq=32
+):
+    """``spec`` against the float64 reference with the top-left causal mask (Skv
+    may differ from Sq)."""
+    skv = sq if skv is None else skv
+    q, k, v, out, scale = _run_bf16(
+        spec, batch, sq, hkv, skv=skv, scale=scale, seed=seed, hq=hq
+    )
+    assert_close(
+        out,
+        dense_reference(q, k, v, scale, causal=True)[0],
+        attention_tolerance("bf16"),
+        f"{label} b{batch} Sq{sq} Skv{skv} Hq{hq} Hkv{hkv} ({spec.kernel_name()})",
+    )
+
+
+@requires_gfx942_gpu
+@pytest.mark.gpu
+@pytest.mark.parametrize("batch,sq,hkv", _QKLA_SHAPES)
+def test_qk_lookahead_xcd_local_numeric_vs_fp32_sdpa(batch, sq, hkv):
+    """The QK-lookahead spec (on xcd_local, the only decode it runs on) against
+    fp32 SDPA."""
+    spec = _qkla_spec(batch, sq, hkv)
+    assert spec.persist_decode == "xcd_local"
+    _assert_close_to_sdpa(spec, batch, sq, hkv, "qk_lookahead/xcd_local")
+
+
+# Free knobs the qk_lookahead gate accepts and that change its IR.
+_QKLA_FREE_KNOBS = [
+    pytest.param({"use_exp2_fast": False}, id="plain_exp2"),
+    pytest.param({"pv_loop_order": "k_major"}, id="kmajor"),
+]
+
+
+@requires_gfx942_gpu
+@pytest.mark.gpu
+@pytest.mark.parametrize("knobs", _QKLA_FREE_KNOBS)
+@pytest.mark.parametrize("batch,sq,hkv", [(1, 1024, 8), (16, 1024, 8)])
+def test_qk_lookahead_free_knobs_numeric_vs_fp32_sdpa(batch, sq, hkv, knobs):
+    """Every knob the qk_lookahead gate leaves free and that changes its IR is
+    checked against fp32 SDPA."""
+    spec = dataclasses.replace(_qkla_spec(batch, sq, hkv), **knobs)
+    ok, why = supports_attention_dense(spec, arch="gfx942")
+    assert ok, f"gate no longer accepts a row it used to open: {why}"
+    _assert_close_to_sdpa(spec, batch, sq, hkv, f"qk_lookahead {knobs}")
+
+
+def test_qk_lookahead_shapes_cover_multiple_grid_stride_rounds():
+    """Anti-vacuity: at least one numeric shape gives each of the 304 CTAs more
+    than two work items with a ragged last round, so the hand-off between items
+    on one CTA runs."""
+    np_ = 304
+    works = [-(-sq // 256) * 32 * batch for batch, sq, _ in _QKLA_SHAPES]
+    assert any(w > 2 * np_ and w % np_ for w in works), works
+
+
+# (Sq, Skv) with Skv != Sq, top-left causal. Skv 64 and 192 give an odd number of
+# K tiles, so the last tile lands in the other K/V slot.
+_QKLA_CROSS_LENGTHS = [(256, 64), (256, 192), (512, 192), (512, 1024), (1024, 512)]
+
+
+@requires_gfx942_gpu
+@pytest.mark.gpu
+@pytest.mark.parametrize("sq,skv", _QKLA_CROSS_LENGTHS)
+def test_qk_lookahead_cross_length_numeric_vs_fp32_sdpa(sq, skv):
+    spec = _qkla_spec(4, sq, 8, skv)
+    assert spec.seqlen_q == sq and spec.seqlen_kv == skv
+    _assert_close_to_sdpa(spec, 4, sq, 8, "qk_lookahead cross-length", skv=skv)
+
+
+@requires_gfx942_gpu
+@pytest.mark.gpu
+@pytest.mark.parametrize("scale", [0.5, 1.0])
+def test_qk_lookahead_non_default_scale(scale):
+    """Softmax scales well above 1/sqrt(D), at the bound
+    test_dense_non_default_scale uses."""
+    spec = _qkla_spec(16, 1024, 8)
+    _assert_close_to_sdpa(spec, 16, 1024, 8, f"qk_lookahead scale={scale}", scale=scale)
+
+
+@requires_gfx942_gpu
+@pytest.mark.gpu
+def test_qk_lookahead_reuses_runtime_shape_binary():
+    """One qk_lookahead launcher serves different B/S/Hkv with distinct inputs."""
+    from kernels.common.attention_dense_spec import attention_dense_cache_key
+    from kernels.gfx942.attention_dense import _DENSE_LAUNCHER_CACHE
+
+    # (batch, S, Hq, Hkv): the head counts change between launches too.
+    shape_rows = [
+        (1, 512, 32, 8),
+        (2, 1024, 32, 16),
+        (2, 1024, 8, 1),
+        (1, 768, 64, 4),
+    ]
+    specs = [_qkla_spec(batch, sq, hkv, hq=hq) for batch, sq, hq, hkv in shape_rows]
+    assert all(s.runtime_shape for s in specs)
+    keys = [attention_dense_cache_key(s, arch="gfx942") for s in specs]
+    assert len(set(keys)) == 1, "same runtime-shape kernel must have one cache key"
+    old_entry = _DENSE_LAUNCHER_CACHE.pop(keys[0], None)
+    try:
+        launchers = []
+        for i, (spec, (batch, sq, hq, hkv)) in enumerate(zip(specs, shape_rows)):
+            _assert_close_to_sdpa(
+                spec, batch, sq, hkv, "qk_lookahead reuse", seed=61 + i, hq=hq
+            )
+            launchers.append(_launcher_for(spec))
+        assert launchers[0] is not None
+        assert all(
+            lau is launchers[0] for lau in launchers
+        ), "qk_lookahead recompiled across shapes"
+    finally:
+        _DENSE_LAUNCHER_CACHE.pop(keys[0], None)
+        if old_entry is not None:
+            _DENSE_LAUNCHER_CACHE[keys[0]] = old_entry
+
+
+@requires_gfx942_gpu
+@pytest.mark.gpu
+@pytest.mark.parametrize("batch,sq,hkv", [(1, 2048, 8), (16, 1024, 16)])
+def test_xcd_local_default_body_numeric_vs_fp32_sdpa(batch, sq, hkv):
+    """xcd_local is a plain persist_decode value, so it also runs the default
+    body (no qk_lookahead)."""
+    spec = dataclasses.replace(
+        _spec("bf16", 128, 32, hkv, True, batch=batch, sq=sq),
+        persist_decode="xcd_local",
+    )
+    assert not spec.qk_lookahead and spec.num_persistent == 304
+    _assert_close_to_sdpa(spec, batch, sq, hkv, "xcd_local/default body")
+
+
+# (batch, S, Hq, Hkv) beyond Hq 32. xcd_local gives each of the 8 XCDs Hq / 8 Q
+# heads, so these cover a GQA ratio below, equal to and above Hq / 8 (a kv head
+# spread over several XCDs), MQA, Hq 64 and an odd query-block count (S 768).
+_QKLA_HEAD_LAYOUTS = [
+    (1, 1024, 8, 8),
+    (2, 1024, 8, 1),
+    (4, 1536, 16, 4),
+    (1, 768, 64, 8),
+    (16, 512, 64, 4),
+]
+
+
+@requires_gfx942_gpu
+@pytest.mark.gpu
+@pytest.mark.parametrize("batch,sq,hq,hkv", _QKLA_HEAD_LAYOUTS)
+def test_qk_lookahead_head_layouts_numeric_vs_fp32_sdpa(batch, sq, hq, hkv):
+    spec = _qkla_spec(batch, sq, hkv, hq=hq)
+    assert spec.persist_decode == "xcd_local" and spec.runtime_shape
+    _assert_close_to_sdpa(spec, batch, sq, hkv, "qk_lookahead/head layout", hq=hq)
+
+
+# (batch, S, Hq, Hkv) one xcd_local binary serves, straddling the 304 CTAs the
+# way the other decodes' sets do. W = NQB * Hq * B:
+#   W=40   < NP, NQB 1, GQA 5 (a non-power-of-2 magic), 5 heads per XCD
+#   W=320  in (NP, 2*NP)
+#   W=384  MHA
+#   W=608  == 2*NP, odd B, GQA 4 above Hq / 8 = 2
+#   W=1536 > 2*NP, W % NP = 16, Hq 64
+#   W=24   odd NQB 3, MQA, one head per XCD
+_XCD_LOCAL_CONFIGS = (
+    (1, 256, 40, 8),
+    (2, 1024, 40, 8),
+    (2, 1536, 32, 32),
+    (19, 512, 16, 4),
+    (3, 2048, 64, 8),
+    (1, 768, 8, 1),
+)
+
+
+@requires_gfx942_gpu
+@pytest.mark.gpu
+@pytest.mark.parametrize(
+    "dtype,window",
+    [pytest.param("fp16", 0, id="fp16"), pytest.param("bf16", 1024, id="swa1024")],
+)
+def test_xcd_local_one_persistent_binary_serves_every_head_layout(dtype, window):
+    """The one-binary check the other persistent decodes run, on xcd_local: one
+    binary, runtime B / S / Hq / Hkv, every layout against fp32 SDPA."""
+    test_one_persistent_binary_serves_every_shape_and_head_config(
+        dtype, "xcd_local", False, window, _XCD_LOCAL_CONFIGS
+    )
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))

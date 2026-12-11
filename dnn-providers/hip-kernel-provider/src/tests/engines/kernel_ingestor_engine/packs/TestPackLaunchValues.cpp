@@ -602,7 +602,8 @@ TEST(TestPackLaunchValues, Gfx942AttentionDenseGridRoundTripsThroughItsValues)
     for(const auto decode : {AttentionDensePersistDecode::QB_MAJOR,
                              AttentionDensePersistDecode::HKV_MAJOR,
                              AttentionDensePersistDecode::BT_HKV_MINOR,
-                             AttentionDensePersistDecode::HQ_MINOR_SWZ})
+                             AttentionDensePersistDecode::HQ_MINOR_SWZ,
+                             AttentionDensePersistDecode::XCD_LOCAL})
     {
         AttentionDenseGrid grid;
         grid.order = AttentionDenseGridOrder::PERSISTENT;

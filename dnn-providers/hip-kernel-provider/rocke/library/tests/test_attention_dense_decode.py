@@ -105,8 +105,8 @@ def _fastdiv(launched, dividends, runtime_args=attention_dense_runtime_args):
 _SHAPES = ((32, 8, 2, 2048), (64, 64, 1, 1024), (40, 8, 3, 512))
 
 
-def _spec(Hq, Hkv, B, S, causal, **over):
-    return Gfx950AttentionDenseSpec(
+def _spec(Hq, Hkv, B, S, causal, spec_cls=Gfx950AttentionDenseSpec, **over):
+    return spec_cls(
         batch=B,
         seqlen_q=S,
         seqlen_kv=S,
@@ -117,6 +117,14 @@ def _spec(Hq, Hkv, B, S, causal, **over):
         dtype="fp16",
         **over,
     )
+
+
+def _persist_spec_cls(name):
+    """An arch spec that accepts persist decode ``name``: gfx950's, which takes
+    every shared decode but xcd_local, else gfx942's."""
+    if name in Gfx950AttentionDenseSpec.supported_persist_decodes():
+        return Gfx950AttentionDenseSpec
+    return Gfx942AttentionDenseSpec
 
 
 def _block_linear(spec, qb, hq, bt, nqb):
@@ -224,7 +232,8 @@ def _persist_specs():
 
 
 def _iter_persist_specs():
-    for name in sorted(Gfx950AttentionDenseSpec.supported_persist_decodes() - {"auto"}):
+    for name in sorted(PERSIST_DECODES):
+        spec_cls = _persist_spec_cls(name)
         for shape, causal in itertools.product(_SHAPES, (True, False)):
             Hq, Hkv, B, S = shape
             nqb = S // 256
@@ -237,6 +246,7 @@ def _iter_persist_specs():
                     spec = _spec(
                         *shape,
                         causal,
+                        spec_cls,
                         persistent=True,
                         num_persistent=num_persistent,
                         persist_decode=name,
@@ -322,6 +332,7 @@ def _gfx942_persist(*args, **kw):
 _PERSIST_LAUNCHES = (
     (32, 8, 1, 512),
     (32, 8, 2, 2048),
+    (32, 16, 3, 1280),
     (40, 8, 1, 768),
     (64, 64, 1, 1024),
     (16, 4, 3, 1280),
@@ -363,6 +374,52 @@ def test_runtime_persist_decode_matches_the_launched_baked_decode(
         window,
         interleave,
     )
+
+
+# (X, NP, Hq, Hkv, B, S) xcd_local layouts. X = chiplet_num_xcds, C = NP/X CTAs
+# per XCD, H = Hq/X Q heads per XCD, G = Hq/Hkv Q heads per kv head. Rows cover
+# C below and above the per-XCD work, non-power-of-two C/H/G, and G equal to H,
+# dividing H, 1 (MHA) and not dividing H.
+_XCD_LOCAL_LAYOUTS = (
+    (8, 304, 32, 8, 2, 2048),  # G == H
+    (8, 304, 32, 16, 3, 1280),  # G = 2 divides H = 4
+    (8, 256, 32, 16, 1, 512),
+    (8, 304, 64, 64, 1, 1024),  # MHA
+    (8, 304, 32, 4, 2, 768),  # G = 8 does not divide H = 4
+    (8, 200, 48, 16, 3, 768),  # C 25, H 6, G 3
+    (4, 96, 24, 24, 2, 768),  # X 4, C 24, H 6
+    (2, 6, 6, 2, 1, 512),  # X 2, C 3, G == H = 3
+)
+
+
+@pytest.mark.parametrize("X,NP,Hq,Hkv,B,S", _XCD_LOCAL_LAYOUTS)
+def test_xcd_local_covers_every_item_on_any_layout(X, NP, Hq, Hkv, B, S):
+    """xcd_local derives its layout from the spec, so every layout its check
+    accepts decodes each (qb, hq, bt) exactly once and keeps each work item on
+    XCD ``wi % X``; the kv head is the caller's ``hq // gqa``. The runtime-shape
+    binary (fed its launch's fast-division kernargs) decodes exactly as the baked
+    decode."""
+    decode = PERSIST_DECODES["xcd_local"]
+    spec = _gfx942_persist(Hq, Hkv, B, S, "xcd_local", np_=NP, chiplet_num_xcds=X)
+    assert spec.runtime_shape
+    nqb = S // spec.block_m
+    work = nqb * Hq * B
+    dividends = []
+    shape = _runtime(
+        spec,
+        spec,
+        _fastdiv(spec, dividends, attention_dense_runtime_args),
+        {"nqb": nqb, "w": work},
+    )
+    got = [decode.emit_decode(shape, wi) for wi in range(work)]
+    assert got == [decode.emit_decode(_baked(spec), wi) for wi in range(work)]
+    assert {(d.qb, d.hq, d.bt) for d in got} == set(
+        itertools.product(range(nqb), range(Hq), range(B))
+    )
+    for wi, d in enumerate(got):
+        assert d.hkv is None, (wi, d)  # derived by the caller as hq // gqa
+        assert d.hq // (Hq // X) == wi % X, (wi, d)  # the XCD owns its heads
+    assert max(dividends, default=0) <= decode.fastdiv_dividend_bound(spec)
 
 
 # The gfx950 persistent orders on the runtime-shape path: every order that lists
@@ -435,7 +492,12 @@ def test_sliding_window_orders_blocks_as_without_causal_masking(persistent):
     moved = set()
     for name in sorted(set(registry) - _CAUSAL_ONLY):
         kw = (
-            dict(persistent=True, num_persistent=256, persist_decode=name)
+            dict(
+                spec_cls=_persist_spec_cls(name),
+                persistent=True,
+                num_persistent=256,
+                persist_decode=name,
+            )
             if persistent
             else dict(nonpersist_decode=name)
         )
