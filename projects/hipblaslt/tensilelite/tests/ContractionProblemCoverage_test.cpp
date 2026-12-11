@@ -154,7 +154,7 @@ TEST(ContractionProblemSetup, TensorDescriptorConstructorAndUpdate)
     EXPECT_EQ(problem.workspaceSize(), 2048u);
     EXPECT_EQ(problem.beta(), 1.0);
 
-    // A gate residual without a type of its own takes D's type.
+    // A gate residual without a type of its own takes A's type.
     problem.setUseGateResidual(true);
     problem.setGateResidual(rocisa::DataType::None, problem.d().sizes(), problem.d().strides());
     EXPECT_EQ(problem.tensor(ContractionProblemGemm::TENSOR::GATE_RESIDUAL).dataType(),
@@ -308,15 +308,19 @@ TEST(ContractionProblemSetup, PersistentKernelEligibility)
 
 TEST(ContractionProblemSetup, NumTilesHonoursPackedBatches)
 {
-    auto        problem = makeGemm(128, 128, 64, 4);
+    // M = 96 is not a multiple of the tile, so packing the batch into M or into N gives
+    // different tile counts and a mix-up of the two axes shows.
+    auto        problem = makeGemm(96, 128, 64, 4);
     SizeMapping sm;
     sm.macroTile = TensileLite::dim3(64, 64, 1);
     sm.depthU    = 32;
-    // Batch not packed and not persistent: only the MN tiles.
-    EXPECT_EQ(problem.getNumTiles(sm, 1), 4u);
-    EXPECT_EQ(problem.getNumTiles(sm, 2), 8u);
+    // Batch not packed and not persistent: only the MN tiles, ceil(96/64) * (128/64).
+    EXPECT_EQ(problem.getNumTiles(sm, 1), 2u * 2u);
+    EXPECT_EQ(problem.getNumTiles(sm, 2), 2u * 4u);
+    // Batch packed into M: ceil(96*4/64) = 6 by 2.
     sm.packBatchDims = 1;
-    EXPECT_EQ(problem.getNumTiles(sm, 1), 8u * 2u);
+    EXPECT_EQ(problem.getNumTiles(sm, 1), 6u * 2u);
+    // Batch packed into N: 2 by (128*4/64) = 8.
     sm.packBatchDims = 2;
     EXPECT_EQ(problem.getNumTiles(sm, 1), 2u * 8u);
     EXPECT_EQ(problem.getItersPerTile(sm), 2u);

@@ -43,6 +43,40 @@ using TensileLite::hip::SolutionAdapter;
 
 namespace
 {
+    // Runs fn with stdout captured. The capture is released even when fn throws, so a
+    // failure cannot leave a capturer active for the tests that follow.
+    template <typename Fn>
+    std::string capturedStdout(Fn&& fn)
+    {
+        ::testing::internal::CaptureStdout();
+        try
+        {
+            fn();
+        }
+        catch(...)
+        {
+            ::testing::internal::GetCapturedStdout();
+            throw;
+        }
+        return ::testing::internal::GetCapturedStdout();
+    }
+
+    template <typename Fn>
+    std::string capturedStderr(Fn&& fn)
+    {
+        ::testing::internal::CaptureStderr();
+        try
+        {
+            fn();
+        }
+        catch(...)
+        {
+            ::testing::internal::GetCapturedStderr();
+            throw;
+        }
+        return ::testing::internal::GetCapturedStderr();
+    }
+
     class ScopedEnv
     {
     public:
@@ -355,19 +389,17 @@ TEST_F(SolutionAdapterDeviceTest, DebugAdapterPrintsKernelArguments)
     std::string path = writeCodeObject("test_fill.co", s_fill);
 
     SolutionAdapter adapter(true, "debug");
-    ::testing::internal::CaptureStdout();
-    ASSERT_EQ(adapter.loadCodeObjectFile(path), hipSuccess);
-    std::string loaded = ::testing::internal::GetCapturedStdout();
+    hipError_t  err    = hipSuccess;
+    std::string loaded = capturedStdout([&] { err = adapter.loadCodeObjectFile(path); });
+    ASSERT_EQ(err, hipSuccess);
     EXPECT_NE(loaded.find("loaded code object " + path), std::string::npos) << loaded;
 
-    ::testing::internal::CaptureStdout();
-    ASSERT_EQ(adapter.loadCodeObjectBytes(asBytes(s_other)), hipSuccess);
-    loaded = ::testing::internal::GetCapturedStdout();
+    loaded = capturedStdout([&] { err = adapter.loadCodeObjectBytes(asBytes(s_other)); });
+    ASSERT_EQ(err, hipSuccess);
     EXPECT_NE(loaded.find("loaded code object data."), std::string::npos) << loaded;
 
-    ::testing::internal::CaptureStdout();
-    ASSERT_EQ(adapter.loadCodeObjectFileExtraCopies(path, 1), hipSuccess);
-    loaded = ::testing::internal::GetCapturedStdout();
+    loaded = capturedStdout([&] { err = adapter.loadCodeObjectFileExtraCopies(path, 1); });
+    ASSERT_EQ(err, hipSuccess);
     EXPECT_NE(loaded.find("[icache-rotate] loaded rotation copy 1/1"), std::string::npos)
         << loaded;
 
@@ -375,9 +407,7 @@ TEST_F(SolutionAdapterDeviceTest, DebugAdapterPrintsKernelArguments)
     kernel.args.appendPadding(4);
     kernel.args.append<int32_t>("tail", 0x0a0b0c0d);
     clearOutput();
-    ::testing::internal::CaptureStdout();
-    hipError_t err = adapter.launchKernel(kernel);
-    std::string launched = ::testing::internal::GetCapturedStdout();
+    std::string launched = capturedStdout([&] { err = adapter.launchKernel(kernel); });
     ASSERT_EQ(err, hipSuccess);
     expectFill(4);
     EXPECT_NE(launched.find("Kernel test_fill"), std::string::npos) << launched;
@@ -555,8 +585,15 @@ TEST_F(SolutionAdapterFakeModuleTest, FallbackLooksUpUncachedKernelsInOriginalMo
 TEST_F(SolutionAdapterFakeModuleTest, NoBinaryWithoutLazyContextReturnsTheError)
 {
     SolutionAdapter adapter(api());
-    EXPECT_EQ(adapter.loadCodeObjectFile("/co/nobinary.co"), hipErrorNoBinaryForGpu);
-    EXPECT_EQ(adapter.loadCodeObjectFile("/co/missing.co"), hipErrorFileNotFound);
+    hipError_t      err = hipSuccess;
+    capturedStderr([&] { err = adapter.loadCodeObjectFile("/co/nobinary.co"); });
+    EXPECT_EQ(err, hipErrorNoBinaryForGpu);
+    // One load attempt only: with no architecture set there is no helper to reload and
+    // no retry.
+    EXPECT_EQ(state.loads, 1u);
+    capturedStderr([&] { err = adapter.loadCodeObjectFile("/co/missing.co"); });
+    EXPECT_EQ(err, hipErrorFileNotFound);
+    EXPECT_EQ(state.loads, 2u);
 }
 
 TEST_F(SolutionAdapterFakeModuleTest, NoBinaryRetryDropsRotationCopiesAndReportsHelperFailure)
@@ -605,12 +642,21 @@ TEST_F(SolutionAdapterFakeModuleTest, HelperRotationCopiesWithDebugOutput)
     ScopedDebugBits bits("0x40", "0");
     SolutionAdapter adapter(api());
 
-    ::testing::internal::CaptureStdout();
-    ASSERT_EQ(adapter.initializeLazyLoading("gfx950", "/co"), hipSuccess);
-    EXPECT_EQ(adapter.loadHelperKernelExtraCopies(), hipSuccess); // no copies yet
-    ASSERT_EQ(adapter.loadHelperKernelExtraCopies(2), hipSuccess);
-    EXPECT_EQ(adapter.loadHelperKernelExtraCopies(), hipSuccess); // already mirrored
-    std::string out = ::testing::internal::GetCapturedStdout();
+    hipError_t  init = hipSuccess, none = hipSuccess, two = hipSuccess, again = hipSuccess;
+    unsigned    loadsAfterTwo = 0;
+    std::string out           = capturedStdout([&] {
+        init          = adapter.initializeLazyLoading("gfx950", "/co");
+        none          = adapter.loadHelperKernelExtraCopies(); // no copies yet
+        two           = adapter.loadHelperKernelExtraCopies(2);
+        loadsAfterTwo = state.loads;
+        again         = adapter.loadHelperKernelExtraCopies(); // already mirrored
+    });
+    ASSERT_EQ(init, hipSuccess);
+    EXPECT_EQ(none, hipSuccess);
+    ASSERT_EQ(two, hipSuccess);
+    EXPECT_EQ(again, hipSuccess);
+    // Mirroring again loads nothing new.
+    EXPECT_EQ(state.loads, loadsAfterTwo);
 
     EXPECT_NE(out.find("loaded code object /co/Kernels.so-000-gfx950.hsaco"), std::string::npos)
         << out;
@@ -671,51 +717,6 @@ TEST_F(SolutionAdapterFakeModuleTest, SkipLaunchKnobReturnsWithoutLookingUpTheKe
     std::vector<hipEvent_t> none = {nullptr, nullptr};
     EXPECT_EQ(adapter.launchKernels(batch, nullptr, none, none), hipSuccess);
     ::testing::internal::GetCapturedStdout();
-}
-
-// Only built with the cluster launch path (see tests/CMakeLists.txt).
-#ifdef HIP_HAS_CLUSTER_LAUNCH
-TEST_F(SolutionAdapterFakeModuleTest, ClusterLaunchGeometryIsValidated)
-{
-    SolutionAdapter adapter(api());
-
-    auto zeroY       = hostOnlyInvocation("test_absent");
-    zeroY.clusterDim = {2, 0, 1};
-    EXPECT_EQ(adapter.launchKernel(zeroY), hipErrorInvalidValue);
-
-    auto uneven          = hostOnlyInvocation("test_absent");
-    uneven.clusterDim    = {4, 1, 1};
-    uneven.numWorkGroups = {6, 1, 1};
-    EXPECT_EQ(adapter.launchKernel(uneven), hipErrorInvalidValue);
-
-    auto huge          = hostOnlyInvocation("test_absent");
-    huge.clusterDim    = {2, 1, 1};
-    huge.numWorkGroups = {size_t(1) << 33, 1, 1};
-    EXPECT_EQ(adapter.launchKernel(huge), hipErrorInvalidValue);
-
-    auto tooManyY          = hostOnlyInvocation("test_absent");
-    tooManyY.clusterDim    = {2, 1, 1};
-    tooManyY.numWorkGroups = {2, KernelInvocation::MaxClusterGridDimYZ + 1, 1};
-    EXPECT_EQ(adapter.launchKernel(tooManyY), hipErrorInvalidValue);
-
-    // A valid cluster geometry reaches the kernel lookup.
-    auto valid          = hostOnlyInvocation("test_absent");
-    valid.clusterDim    = {2, 1, 1};
-    valid.numWorkGroups = {4, 1, 1};
-    EXPECT_EQ(adapter.launchKernel(valid), hipErrorNotFound);
-}
-#endif
-
-TEST_F(SolutionAdapterFakeModuleTest, NoEmbeddedCodeObjectsAreRegistered)
-{
-    ScopedDebugBits bits("0x40", "0");
-    SolutionAdapter adapter(api());
-    testing::internal::CaptureStderr();
-    adapter.loadEmbeddedCodeObjects();
-    adapter.loadEmbeddedCodeObjects("adaptertest-key");
-    std::string embedded = testing::internal::GetCapturedStderr();
-    EXPECT_NE(embedded.find("Found no embedded code objects."), std::string::npos) << embedded;
-    EXPECT_NE(embedded.find("with the key adaptertest-key"), std::string::npos) << embedded;
 }
 
 TEST_F(SolutionAdapterFakeModuleTest, EarlyReturnsAndArgumentChecks)

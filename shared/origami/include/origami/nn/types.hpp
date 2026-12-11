@@ -32,12 +32,17 @@
 
 namespace origami::nn {
 
+namespace olc {
+class rerank_source_t;
+}
+
 using model_handle_t = int;
 
 constexpr model_handle_t invalid_handle = -1;
 
 enum class backend_id_t : std::uint8_t {
   tilewright_v1,
+  olc_v1,
 };
 
 struct feature_layout_t {
@@ -61,11 +66,14 @@ struct inference_options_t {
   std::size_t min_scored            = 0;
   int         force_cell            = -1;
   bool        use_smart_k_whitelist = true;
+  /// olc: the caller's candidates and kernel fields for analytical_rerank (nn/olc/types.hpp).
+  olc::rerank_source_t* rerank_source = nullptr;
 };
 
 /// Per-library handles for the ML backends (each may be invalid_handle).
 struct library_models_t {
   model_handle_t tilewright = invalid_handle;
+  model_handle_t olc        = invalid_handle;
 
   /// Handle for `backend`, or invalid_handle. Inline so callers need neither the NN sources
   /// nor an exported symbol.
@@ -73,6 +81,8 @@ struct library_models_t {
     switch (backend) {
       case backend_id_t::tilewright_v1:
         return tilewright;
+      case backend_id_t::olc_v1:
+        return olc;
     }
     return invalid_handle;
   }

@@ -126,6 +126,8 @@ namespace TensileLite
             , m_fusedA2AExtents(args.count("fused-a2a-extent")
                                     ? args["fused-a2a-extent"].as<std::vector<int>>()
                                     : std::vector<int>())
+            , m_a2aStagingKeep(args.count("a2a-staging-keep")
+                               && args["a2a-staging-keep"].as<bool>())
             , m_metadataLayout(args["metadata-layout"].as<int>())
             , m_aOps(args["a-ops"].as<TensorOps>())
             , m_bOps(args["b-ops"].as<TensorOps>())
@@ -750,6 +752,7 @@ namespace TensileLite
                                                         rv.back().freeSizeA(0)));
                                     rv.back().setWorld(m_worlds[i]);
                                     rv.back().setFusedA2AExtent(m_fusedA2AExtents[i]);
+                                    rv.back().setA2AStagingKeep(m_a2aStagingKeep);
                                     if(m_fusedA2A == FusedA2A::A2AGemm
                                        && rv.back().boundSize(0) % m_worlds[i] != 0)
                                         throw std::invalid_argument(

@@ -29,6 +29,24 @@ namespace
 {
     using DT = rocisa::DataType;
 
+    // Runs fn with stdout captured. The capture is released even when fn throws, so a
+    // failure cannot leave a capturer active for the tests that follow.
+    template <typename Fn>
+    std::string capturedStdout(Fn&& fn)
+    {
+        ::testing::internal::CaptureStdout();
+        try
+        {
+            fn();
+        }
+        catch(...)
+        {
+            ::testing::internal::GetCapturedStdout();
+            throw;
+        }
+        return ::testing::internal::GetCapturedStdout();
+    }
+
     AMDGPU gpu(int cus = 304)
     {
         return AMDGPU(AMDGPU::Processor::gfx942, cus, "gfx942");
@@ -282,9 +300,7 @@ TEST(DeviceUserArguments, SetDeviceUserArgsEncodesEveryScalarType)
         {
             // The debug dump decodes alpha/beta with the same per-type switch, complex included.
             ScopedTensileDb db("0x40");
-            ::testing::internal::CaptureStdout();
-            setDeviceUserArgs(problems, inputs, &arg);
-            auto out = ::testing::internal::GetCapturedStdout();
+            auto out = capturedStdout([&] { setDeviceUserArgs(problems, inputs, &arg); });
             EXPECT_NE(out.find("Alpha: "), std::string::npos);
             if(tc.type == DT::ComplexFloat)
                 EXPECT_NE(out.find("(1,-1)"), std::string::npos) << out;
@@ -420,7 +436,8 @@ TEST(HelperKernelCalls, BiasGradientReductionFollowsTheMainKernel)
 {
     Buffers buf;
     auto    hw = gpu();
-    for(size_t n : {1u, 3u, 8u, 17u, 64u, 8192u})
+    // 31/32 and 8191/8192 are the two boundaries of the reduction kernel choice.
+    for(size_t n : {1u, 3u, 8u, 17u, 31u, 32u, 48u, 64u, 8191u, 8192u})
     {
         SCOPED_TRACE(n);
         auto problem = makeProblem(128, n, 64, 1);
@@ -704,7 +721,9 @@ namespace
     {
         switch(sem)
         {
-        // 4-D-only strides and MX / sparse descriptors are exercised elsewhere.
+        // Not packed by this test. The Stride*2 semantics read a third stride that the
+        // 3-D tensors used here do not have; the MX-scale and sparse-metadata ones need
+        // those tensors set up. No other test covers the Stride*2 semantics.
         case CustomArgSemantic::StrideA2:
         case CustomArgSemantic::StrideB2:
         case CustomArgSemantic::StrideC2:
@@ -771,9 +790,10 @@ TEST(CustomKernelCall, EverySemanticPacksItsValue)
     // A second debug pattern increments; a padded argument adds bytes.
     s.customKernel.args.push_back({CustomArgType::uint32, CustomArgSemantic::DebugPattern, 8, 0});
 
-    ::testing::internal::CaptureStdout();
-    auto call = s.generateCustomCall<true>(problem, inputs, hw, PersistentLaunchSettings{});
-    auto out  = ::testing::internal::GetCapturedStdout();
+    KernelInvocation call;
+    auto             out = capturedStdout([&] {
+        call = s.generateCustomCall<true>(problem, inputs, hw, PersistentLaunchSettings{});
+    });
     EXPECT_NE(out.find("Custom call arguments:"), std::string::npos);
     EXPECT_NE(out.find("Semantic: AddressE"), std::string::npos);
 
@@ -864,11 +884,8 @@ TEST(CustomKernelCall, EverySemanticPacksItsValue)
     for(bool debug : {false, true})
     {
         s.kernelArgsLog = debug;
-        if(debug)
-            ::testing::internal::CaptureStdout();
-        auto calls = s.solve(problem, inputs, hw);
-        if(debug)
-            ::testing::internal::GetCapturedStdout();
+        decltype(s.solve(problem, inputs, hw)) calls;
+        capturedStdout([&] { calls = s.solve(problem, inputs, hw); });
         ASSERT_EQ(calls.size(), 1u);
         EXPECT_EQ(argBytes(calls[0].args), argBytes(call.args));
     }
@@ -1153,11 +1170,17 @@ TEST(SolveInputChecks, UnsetScalarTypesFallBackToTheSolutionTypes)
     configure(s, problem);
     s.kernelArgsLog = true;
 
-    auto calls = s.solve(problem, in, hw);
+    decltype(s.solve(problem, in, hw)) calls;
+    capturedStdout([&] { calls = s.solve(problem, in, hw); });
     ASSERT_EQ(calls.size(), 1u);
     EXPECT_EQ(calls[0].kernelName, "UnitTestKernel");
     EXPECT_EQ(argValue<void const*>(calls[0].args, "a"), buf.a.data());
+    EXPECT_EQ(argValue<void const*>(calls[0].args, "b"), buf.b.data());
     EXPECT_EQ(argValue<int64_t>(calls[0].args, "batchOffsetD"), 44);
+    // With no scalar types on the problem, alpha and beta are packed as the solution's
+    // float type.
+    EXPECT_EQ(argValue<float>(calls[0].args, "alpha"), 1.0f);
+    EXPECT_EQ(argValue<float>(calls[0].args, "beta"), 0.0f);
 }
 
 // ---------------------------------------------------------------------------
@@ -1171,9 +1194,8 @@ namespace
                                ContractionInputs const&      inputs)
     {
         s.kernelArgsLog = true;
-        ::testing::internal::CaptureStdout();
-        auto calls = s.solve(problem, inputs, gpu());
-        ::testing::internal::GetCapturedStdout();
+        decltype(s.solve(problem, inputs, gpu())) calls;
+        capturedStdout([&] { calls = s.solve(problem, inputs, gpu()); });
         // The main kernel is the only one named after the solution.
         for(auto& c : calls)
             if(c.kernelName == s.kernelName)
