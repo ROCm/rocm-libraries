@@ -2247,6 +2247,7 @@ class TestGfx125V128Codegen(unittest.TestCase):
                 k
                 for k in pool_kernels
                 if k.F_pipeline.tag == "qr_tdm"
+                and k.F_dtype in SINK_ALIAS_DTYPES
                 and k.F_tile.F_bm0 == 128
                 and k.F_pipeline.F_mask in SINK_ALIAS_MASKS
                 and (k.F_pipeline.F_dpad, k.F_pipeline.F_dvpad) == ("f", "f")
@@ -2267,6 +2268,7 @@ class TestGfx125V128Codegen(unittest.TestCase):
                 for ts in by_hdim.values()
                 for t in ts
                 if t.pipeline_tag == "qr_tdm"
+                and t.dtype in SINK_ALIAS_DTYPES
                 and t.bm0 == 128
                 and t.mask in SINK_ALIAS_MASKS
                 and (t.dpad, t.dvpad) == ("f", "f")
