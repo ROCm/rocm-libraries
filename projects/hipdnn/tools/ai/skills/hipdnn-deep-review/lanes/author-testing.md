@@ -19,6 +19,8 @@ reports after `RUN` returns and does only *Reconcile with `RUN`*.
      Linux and one Windows target. `GPU_TARGET` selects only the build target. The runners (`azure-*-scale-rocm`) have shown no GPU
      (`no ROCm-capable device is detected`), and ctest reports a self-skipping gtest as Passed. Credit an architecture only with a
      device line in the log or per-test output that is not `[  SKIPPED ]`.
+   - `.github/workflows/hipdnn-superbuild-ci.yml`, job `HipDNN Linux L1 Census`: the host census of shipped heuristic models.
+     Credit it only within the PR CI coverage that [build-validate.md](build-validate.md) *Shipped heuristic models* states.
    - `.github/workflows/therock-multi-arch-ci.yml`: read the setup job's `tests disabled (...)` lines; count a family only from
      executed test counts ([../policy.md](../policy.md) *Review rules*, green is not coverage).
 3. **Required.** Classify the diff: arch-independent → standard PR CI; behavior-shifting → multi-arch; arch-scoped → exactly
@@ -29,6 +31,12 @@ reports after `RUN` returns and does only *Reconcile with `RUN`*.
    - Newly enabled integration suite → every supported family, not the routine-CI subset.
 4. **Compare.** Every required (arch, suite) pair needs a claimed or CI execution; report each missing pair. Reconcile against
    the PR body's `## ASIC Coverage` (or `## Device / Architecture Coverage`) section: report it missing or narrower than step 3.
+   Green is not coverage for omitted census entries either. For each touched arch, compare the entries the author's census log
+   shows with the entries that arch registers. `AUTH` runs no build, so read the registration from the CMake sources: the
+   `hkp_register_census_tests` calls in `dnn-providers/hip-kernel-provider/src/tests/CMakeLists.txt` (their `SUITES`, their
+   `ARCHES` and the `if()` around each), with entry names from `_hkp_add_census_entry` in
+   `dnn-providers/hip-kernel-provider/descriptor-packaging/cmake/HkpPackaging.cmake`. A run that omits a registered entry is no
+   evidence for it.
 5. **M4, M5 and PR bot.** Resolve every tracker key and link in the description (`gh issue view`, `gh pr view`, HTTP HEAD). Read
    the `therock-pr-bot` check result and the policy under `tools/libraries_pr_bot/` at `$HEAD`. Give the M-lines in the
    format of [../findings.md](../findings.md) *Lane report* (`M4: ...`, `M5: ...`) and `PR bot: pass|fail|absent <rule>`. With no
@@ -45,6 +53,11 @@ change's **Options and guards**: a changed file whose flag no run enabled is une
 
 - Touched paths for several architectures, tested only one: `test-gap` IMPORTANT, listing each architecture in the step-3 required
   set that went untested.
+- An author census log that omits registered census entries for a touched arch (for example only the `ServesStamped*` cases of
+  `TestFlydslSdpaBwdPacks`, without `TestShippedEnginePredictors` and the `*ModelBinding` suites): one `test-gap` IMPORTANT per
+  arch, listing each omitted entry. This is the only finding a filtered author log produces; `RUN` files a `process` finding
+  only for an arch whose census it neither ran nor credited from PR CI ([build-validate.md](build-validate.md) *Shipped
+  heuristic models*).
 - Testing section absent, or "tested locally" without a command: `process` finding (IMPORTANT).
 - Checklist items marked passed with no log or CI run: `process` finding (IMPORTANT).
 - Results from a head other than `$HEAD` when the delta touches the tested code: `process` finding (IMPORTANT).

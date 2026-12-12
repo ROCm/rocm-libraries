@@ -30,6 +30,12 @@ searched as copies and readers, so a stale pin or a stale import is yours.
 
    Sourcing `env.sh` moves to the round directory. Exit 1 means the script could not run: return
    `STOP:` with its message.
+
+   The report's `heuristic` rows (also `impact.py heuristics`, with the arguments of `report`) name each shipped heuristic model
+   whose selector revision a change to its engine's descriptors, packs or loader may have moved, though the model file itself did
+   not change. Every such row is `changed`: no script run can tell whether the revision still matches. The row's reason carries
+   the census command for the model's arch. A `merged-only` row is the race class: a model the target landed after the PR
+   branched, or a model retrained on the branch while the target moved its engine.
 2. Run the emitter when the reference's *The emitter* says to:
 
    ```bash
@@ -50,7 +56,8 @@ searched as copies and readers, so a stale pin or a stale import is yours.
 4. End **Checked, no finding** with the two lines the script printed last, each corrected by your
    judgment and saying why when it differs: the `Pack-time:` line (`NEW <n>`, `FIRST-SHIPPED <n>`,
    `CLEAN` or `NOT RUN`; see the reference's *Predicate tables*), then
-   `Runtime impact: BREAKS | NEEDS-DEVICE <arch, ...> | NONE (<n> files inspected) | N/A (no surface file)`,
+   `Runtime impact: BREAKS | NEEDS-DEVICE <arch, ...>; NEEDS-HOST-CENSUS <arch, ...> | NEEDS-DEVICE <arch, ...> | NEEDS-HOST-CENSUS <arch, ...> | NONE (<n> files inspected) | N/A (no surface file)`,
+   where `NEEDS-HOST-CENSUS` names the arches of the `heuristic` rows and `NEEDS-DEVICE` those of every other `changed` row,
    keeping any `not judged here:` note the script added. Follow them with your own
    `C++ tables: <k> of <n> disagree (...) | <n> written, all agree | none written (<why>)` line, so a
    qualifying row with no table is visible.
@@ -65,8 +72,9 @@ searched as copies and readers, so a stale pin or a stale import is yours.
 | No break (`changed` but consistent), `inert`, `outside` | No finding. Count them under **Checked, no finding**; list each `inert` reason once |
 | A predicate-table finding in state `new` or `first shipped` that holds | A `defect` at `IMPORTANT`: the packer accepts a spec its builder rejects, or a value the kernel cannot use. For `first shipped`, say the predicate is older and ships for the first time. **Proof**: the table's row (predicate, field, values, seed, the builder's error). A finding `at base` predates the change: `FUTURE WORK` at most |
 | A C++ table disagreement that holds | A `source-claim`: `BLOCKING` when a valid row's values differ, or when no C++ refusal on the engine's call path refuses a row Python refuses. `IMPORTANT` when the engine path refuses it but the header's own function does not, and another caller reaches the function directly. **Proof**: the harness, the driver command and the disagreeing rows |
+| An unverified `heuristic` row | No finding of `IMPACT`'s own: the row goes on its arch's census list under **Handoffs**. `RUN` files the arch's finding when that census was neither run nor covered ([build-validate.md](build-validate.md) *Shipped heuristic models*) |
 
-For every `changed` row without a finding, put the device run the reference says to name under
+For every `changed` row without a finding, except `heuristic` rows (their host census is `RUN`'s), put the device run the reference says to name under
 **Approval requests**, and add `AUTH: requires <arch> <suite> with the ingestor flags ON` under
 **Handoffs**; `AUTH` decides whether a run executed.
 
@@ -75,6 +83,11 @@ For every `changed` row without a finding, put the device run the reference says
 - `API`: a changed declaration in a plugin_sdk header, or a `.fbs` change.
 - `BUILD`: flag matrix, option defaults, test registration, install rules.
 - `ROCK`, `AUTH`: whether CI builds and tests the change; you supply the required pairs only.
+- `RUN`, `AUTH`: one census list per arch of the `changed` `heuristic` rows (`impact.py heuristics` lists them), even when the
+  rollup reads `BREAKS` and so prints no `NEEDS-HOST-CENSUS` token: the arch, the census command its rows' reason carries, and
+  each `heuristic` row's model path, trigger paths, engine family (`FlyDSL` or `rocKE`) and status (`merged-only` or not). `RUN`
+  runs or credits that arch's census as [build-validate.md](build-validate.md) *Shipped heuristic models* says; `AUTH` compares
+  the author's census log with the entries the arch registers.
 - `DRIFT`: a `merged-only` row, so the merged build and tests cover the copy you name; and the
   conflicted files of a merged view the report marks `conflicted`, which it does not analyse.
 - `TESTB`: a contract with no test that would fail on the break you describe.

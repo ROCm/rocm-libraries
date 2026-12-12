@@ -175,7 +175,7 @@ its trigger holds, else mark it `N/A`; when unsure, run it.
 | `DOCS` | [docs](lanes/docs.md) | Accuracy and concision of docs and comments, including edited public headers | A documentation or source file changes |
 | `DRIFT` | [drift](lanes/drift.md) | The change merged onto the target's current tip: conflicts, broken target-side contracts, tests on the merge | `drift.txt` says `Trigger: yes` |
 | `RUN` | [build-validate](lanes/build-validate.md) | Building the head and running the relevant tests | Always |
-| `IMPACT` | [runtime-impact](lanes/runtime-impact.md) | Kernel ABI and dispatch contracts of the kernel ingestor (kernarg lists, launch surfaces, matchers, descriptors, generic targets) at base, head and the merged tree; which shipped variants change and which device runs would settle it | A file under `dnn-providers/hip-kernel-provider/`, `projects/hipdnn/plugin_sdk/include/hipdnn_plugin_sdk/` (any plugin SDK header: the report works out which ones the descriptor loader includes), `projects/hipdnn/tools/IngestorGenerator/`, `projects/hipdnn/plugin_sdk/data/gpu_generic_targets.json` or `projects/hipdnn/plugin_sdk/cmake/GpuGenericTargets*` changes |
+| `IMPACT` | [runtime-impact](lanes/runtime-impact.md) | Kernel ABI and dispatch contracts of the kernel ingestor (kernarg lists, launch surfaces, matchers, descriptors, generic targets) at base, head and the merged tree; which shipped variants change and which device runs would settle it. Also the selector-revision provenance of shipped heuristic models: L1 `predict_engine` and L2 `sort_kernel_catalog` models whose engine's descriptors, packs or dispatch inputs change | A file under `dnn-providers/hip-kernel-provider/`, `projects/hipdnn/plugin_sdk/include/hipdnn_plugin_sdk/` (any plugin SDK header: the report works out which ones the descriptor loader includes), `projects/hipdnn/tools/IngestorGenerator/`, `projects/hipdnn/plugin_sdk/data/gpu_generic_targets.json` or `projects/hipdnn/plugin_sdk/cmake/GpuGenericTargets*` changes |
 | `APPL` | [applicability](lanes/applicability.md) | Graphs an engine accepts but cannot serve: reachable properties by version and schema, unread or loose gates, sibling drift, bypass paths, version raises and schema or floor changes, decline tests | A file under `dnn-providers/`, `projects/hipdnn/plugin_sdk/include/hipdnn_plugin_sdk/` or `projects/hipdnn/flatbuffers_sdk/schemas/` changes |
 | `EXEC` | [execution-contract](lanes/execution-contract.md) | The execution contract: device or pinned host allocation and synchronization outside the variant pack and workspace, code-object loads and lazy first-use work in `execute()`, off-stream work, workspace read before write, and graph-capture support and its `SUPPORTS_GRAPH_CAPTURE` note | A production source or descriptor file under `dnn-providers/` or under `projects/hipdnn/` `backend/`, `frontend/`, `plugin_sdk/` or `data_sdk/` changes (not a test, fixture, sample or documentation file), or `projects/hipdnn/docs/PluginDevelopment.md` or `projects/hipdnn/docs/user-guides/how-to/capture-hipgraph.rst` changes |
 
@@ -293,6 +293,17 @@ Its Coverage rows stay `pending`; you file an `ORCH` `process` finding at `IMPOR
 (`<lane> did not complete: <reason>`), listed under `Closure: OPEN`. A failed verifier's
 findings are `UNVERIFIED`.
 
+**Borrowed evidence and dropped lanes.** When `RUN` relies on author-supplied host logs
+instead of running the tests, it compares the author's filter against the registered entries
+(`ctest -N` on the same configuration, or the CMake registration) and lists every omitted one
+as `UNVERIFIED`; for the host census, [lanes/build-validate.md](lanes/build-validate.md) names
+the entries. A concern lane whose trigger holds but which is not run is not `N/A` or
+`Findings: none` on that ground: it is `FAILED (dropped, <ORCH ID>)` in the Lanes table (the
+ID `ledger.py ids` assigns), and its `ORCH` finding names the lane and its trigger. Once
+*Iterate* records a human's `ACCEPTED-RISK` on that finding, edit the row by hand to `N/A
+(dropped, <ORCH ID> ACCEPTED-RISK)`; until then it stays `FAILED`, so the round cannot close
+and *Iterate* re-runs the lane.
+
 **Gate:** every dispatched lane returned a conforming report ([findings.md](findings.md)
 *Lane report*), `N/A` or `STOP:`, or is `FAILED`; `ledger.py coverage "$EVIDENCE" <N>` (it
 copies each lane's read depth and tests into this round's Coverage rows) prints no `pending:`
@@ -307,7 +318,7 @@ or a grouped row) and why. Re-dispatch a non-conforming report once, naming the 
    wins; an `N/A` owner lane is a vacuous `PASS`), a `file ORCH process ...` line for each
    `FAIL` (`BLOCKING`) and `UNVERIFIED` (the tier [policy.md](policy.md) *M-rules* implies), and
    exits 1 when a lane that owns a rule has no such line (non-conforming). Write those filings,
-   each `FAILED` lane's `ORCH` finding and each `STOP:` row into `$EVIDENCE/r<N>/lanes/ORCH.md` in the lane
+   each `FAILED` lane's `ORCH` finding (a dropped lane's included) and each `STOP:` row into `$EVIDENCE/r<N>/lanes/ORCH.md` in the lane
    report format (`ORCH-p<n>`, Kind `process`).
 2. `ledger.py ids "$EVIDENCE" <N>` assigns final `<LANE>-<n>` IDs (all `CORR<k>` share
    `CORR-<n>`), writes `ID-MAP.md` ([report.md](report.md) *Final IDs*) and adds a candidate
