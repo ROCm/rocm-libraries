@@ -159,7 +159,8 @@ void CheckGrid(const ConvSolution& solution,
     const auto& kernel = solution.construction_params.front();
     EXPECT_EQ(kernel.l_wk, local);
     EXPECT_EQ(kernel.g_wk, global);
-    const auto* macro = IsForward<Solver> ? "MLO_POOLING_LINEAR_GRID=1" : "MLO_POOLBWD_LINEAR_GRID=1";
+    const auto* macro =
+        IsForward<Solver> ? "MLO_POOLING_LINEAR_GRID=1" : "MLO_POOLBWD_LINEAR_GRID=1";
     EXPECT_EQ(kernel.comp_options.find(macro) != std::string::npos, folded);
 }
 
@@ -179,22 +180,26 @@ void CheckBoundaries(const ExecutionContext& ctx, size_t threshold)
         ASSERT_EQ(solver.IsValidPerformanceConfig(ctx, problem, wide), legal);
         const auto solution = solver.GetSolution(ctx, problem, wide);
         if(legal)
-            CheckGrid<Solver>(solution, {32, 8, 1}, folds ? std::vector<size_t>{nc * 32, 8, 1}
-                                                       : std::vector<size_t>{32, 8, nc}, folds);
+            CheckGrid<Solver>(solution,
+                              {32, 8, 1},
+                              folds ? std::vector<size_t>{nc * 32, 8, 1}
+                                    : std::vector<size_t>{32, 8, nc},
+                              folds);
         else
             EXPECT_FALSE(solution.Succeeded());
     }
 
     // Exercise both independent folding axes at the architecture's transition (or at the
     // gfx120X transition on unaffected hardware).
-    const auto edge = folds ? threshold : 65536;
+    const auto edge    = folds ? threshold : 65536;
     const size_t width = IsForward<Solver> ? 8 : 4;
     const Config narrow{1, 1, static_cast<int>(width), static_cast<int>(width)};
     for(const size_t groups : {edge, edge + 1})
     {
         for(const bool along_y : {false, true})
         {
-            const auto problem = Identity<Solver>(along_y ? Shape(1, 1, groups * width) : Shape(groups));
+            const auto problem =
+                Identity<Solver>(along_y ? Shape(1, 1, groups * width) : Shape(groups));
             ASSERT_TRUE(solver.IsValidPerformanceConfig(ctx, problem, narrow));
             const bool folded = groups > threshold;
             CheckGrid<Solver>(solver.GetSolution(ctx, problem, narrow),
@@ -208,15 +213,19 @@ void CheckBoundaries(const ExecutionContext& ctx, size_t threshold)
 
     const auto exact = Identity<Solver>(Shape(32768, 4096));
     ASSERT_TRUE(solver.IsValidPerformanceConfig(ctx, exact, narrow));
-    CheckGrid<Solver>(solver.GetSolution(ctx, exact, narrow), {width, width, 1},
-                      {folds ? exact_nc * width : width, width, folds ? 1 : exact_nc}, folds);
+    CheckGrid<Solver>(solver.GetSolution(ctx, exact, narrow),
+                      {width, width, 1},
+                      {folds ? exact_nc * width : width, width, folds ? 1 : exact_nc},
+                      folds);
     if(folds)
     {
         const Config normalized{1, 1, 32, 16};
         EXPECT_EQ(solver.IsValidPerformanceConfig(ctx, exact, normalized), IsForward<Solver>);
         if constexpr(IsForward<Solver>)
             CheckGrid<Solver>(solver.GetSolution(ctx, exact, normalized),
-                              {16, 16, 1}, {size_t{1} << 31, 16, 1}, true);
+                              {16, 16, 1},
+                              {size_t{1} << 31, 16, 1},
+                              true);
 
         const ComputedContainer<Config, ExecutionContext, ProblemDescription> configs(ctx, exact);
         EXPECT_EQ(std::find(configs.begin(), configs.end(), wide), configs.end());
@@ -272,7 +281,9 @@ TEST_P(GPU_Pooling2dGeometry_FP16, ForwardDefaultFallback)
     const auto problem = Identity<PoolingForward2d>(Shape(32768, 16384));
     ASSERT_FALSE(solver.IsValidPerformanceConfig(ctx, problem, {1, 1, 8, 8}));
     CheckGrid<PoolingForward2d>(solver.GetSolution(ctx, problem, {1, 1, 8, 64}),
-                                {4, 64, 1}, {size_t{1} << 31, 64, 1}, true);
+                                {4, 64, 1},
+                                {size_t{1} << 31, 64, 1},
+                                true);
     ASSERT_TRUE(solver.IsApplicable(ctx, problem));
     const auto config = solver.GetDefaultPerformanceConfig(ctx, problem);
     ASSERT_TRUE(solver.IsValidPerformanceConfig(ctx, problem, config));
@@ -307,15 +318,16 @@ TEST_P(GPU_Pooling2dGeometry_FP16, NoLegalConfig)
     const ExecutionContext ctx{&handle};
     const PoolingForward2d forward;
     const auto edge = Identity<PoolingForward2d>(Shape((size_t{1} << 31) - 1));
-    CheckGrid<PoolingForward2d>(forward.GetSolution(ctx, edge, {1, 1, 8, 128}),
-                                {2, 128, 1}, {x_limit - 2, 128, 1}, true);
+    CheckGrid<PoolingForward2d>(
+        forward.GetSolution(ctx, edge, {1, 1, 8, 128}), {2, 128, 1}, {x_limit - 2, 128, 1}, true);
     const auto fwd = Identity<PoolingForward2d>(Shape(65536, 32768));
     ASSERT_FALSE(forward.IsValidPerformanceConfig(ctx, fwd, {1, 1, 8, 128}));
     ASSERT_FALSE(forward.IsApplicable(ctx, fwd));
     // ForwardNaive is deliberately excluded: this is not an unfiltered forward result.
     CheckNoSolution<SolverContainer<PoolingForward2d>>(ctx, fwd);
 
-    const PoolingDescriptor max_mask{miopenPoolingMax, miopenPaddingDefault, {1, 1}, {1, 1}, {0, 0}};
+    const PoolingDescriptor max_mask{
+        miopenPoolingMax, miopenPaddingDefault, {1, 1}, {1, 1}, {0, 0}};
     const auto bwd = Identity<PoolingBackward2d>(Shape(32768, 32768), max_mask);
     const PoolingBackward2d backward;
     ASSERT_FALSE(backward.IsValidPerformanceConfig(ctx, bwd, {1, 1, 4, 4}));
@@ -356,7 +368,7 @@ void RecoverWideRecord(const ExecutionContext& ctx,
     ASSERT_TRUE(solver.IsApplicable(ctx, problem));
     FindOptions options;
     options.find_enforce = FindEnforce{FindEnforceAction::None};
-    result = FindSolution(solver, ctx, problem, db, {}, "", options);
+    result               = FindSolution(solver, ctx, problem, db, {}, "", options);
     ASSERT_TRUE(db.loaded);
     ASSERT_FALSE(solver.IsValidPerformanceConfig(ctx, problem, wide));
     ASSERT_EQ(result.solver_id, solver.SolverDbId());
@@ -403,45 +415,48 @@ void RunIdentity(const Handle& handle,
     ASSERT_EQ(average.GetWorkSpaceSize(tensor), 0);
     const auto count = tensor.GetElementSize();
     std::vector<uint16_t> chunk(std::min(count, size_t{1} << 20));
-    auto* in = static_cast<uint16_t*>(input);
+    auto* in  = static_cast<uint16_t*>(input);
     auto* out = static_cast<uint16_t*>(output);
     for(size_t start = 0; start < count; start += chunk.size())
     {
         const auto length = std::min(chunk.size(), count - start);
         for(size_t i = 0; i < length; ++i)
             chunk[i] = Pattern(start + i);
-        ASSERT_EQ(hipMemcpy(in + start, chunk.data(), length * sizeof(uint16_t),
-                            hipMemcpyHostToDevice), hipSuccess);
+        ASSERT_EQ(
+            hipMemcpy(in + start, chunk.data(), length * sizeof(uint16_t), hipMemcpyHostToDevice),
+            hipSuccess);
     }
     ASSERT_EQ(hipMemset(output, 0, count * sizeof(uint16_t)), hipSuccess);
     ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
-    const auto invoke = handle.PrepareInvoker(*solution.invoker_factory, solution.construction_params);
+    const auto invoke =
+        handle.PrepareInvoker(*solution.invoker_factory, solution.construction_params);
     if constexpr(IsForward<Solver>)
     {
         miopen::pooling::FwdInvokeParams params;
-        params.type = InvokeType::Run;
+        params.type    = InvokeType::Run;
         params.pooling = average;
         params.xDesc = params.yDesc = tensor;
-        params.x = input;
-        params.y = output;
+        params.x                    = input;
+        params.y                    = output;
         ASSERT_NO_THROW(invoke(handle, params));
     }
     else
     {
         miopen::pooling::BwdInvokeParams params;
-        params.type = InvokeType::Run;
+        params.type    = InvokeType::Run;
         params.pooling = average;
         params.dxDesc = params.dyDesc = tensor;
-        params.dy = input;
-        params.dx = output;
+        params.dy                     = input;
+        params.dx                     = output;
         ASSERT_NO_THROW(invoke(handle, params));
     }
     ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
     for(size_t start = 0; start < count; start += chunk.size())
     {
         const auto length = std::min(chunk.size(), count - start);
-        ASSERT_EQ(hipMemcpy(chunk.data(), out + start, length * sizeof(uint16_t),
-                            hipMemcpyDeviceToHost), hipSuccess);
+        ASSERT_EQ(
+            hipMemcpy(chunk.data(), out + start, length * sizeof(uint16_t), hipMemcpyDeviceToHost),
+            hipSuccess);
         for(size_t i = 0; i < length; ++i)
         {
             if(chunk[i] != Pattern(start + i))
@@ -457,7 +472,7 @@ void RunBoth(const Handle& handle,
              const ConvSolution& bwd)
 {
     const auto bytes = tensor.GetElementSize() * sizeof(uint16_t);
-    void* raw = nullptr;
+    void* raw        = nullptr;
     ASSERT_EQ(hipMalloc(&raw, bytes), hipSuccess);
     const std::unique_ptr<void, HipBufferDeleter> input(raw);
     raw = nullptr;
@@ -471,17 +486,18 @@ void RunBoth(const Handle& handle,
 template <class Solver>
 void SelectSmall(const ExecutionContext& ctx, const TensorDescriptor& tensor, ConvSolution& result)
 {
-    const auto solutions = SolverContainer<Solver>{}.SearchForSolutions(ctx, Identity<Solver>(tensor));
+    const auto solutions =
+        SolverContainer<Solver>{}.SearchForSolutions(ctx, Identity<Solver>(tensor));
     ASSERT_EQ(solutions.size(), 1);
     result = solutions.front();
     ASSERT_EQ(result.solver_id, Solver{}.SolverDbId());
-    const auto nc = tensor.GetElementSize();
+    const auto nc     = tensor.GetElementSize();
     const bool folded = nc > FoldThreshold(ctx.GetStream());
     ASSERT_EQ(result.construction_params.size(), 1);
     const auto local = result.construction_params.front().l_wk;
     ASSERT_EQ(local.size(), 3);
-    CheckGrid<Solver>(result, local,
-                      {folded ? nc * local[0] : local[0], local[1], folded ? 1 : nc}, folded);
+    CheckGrid<Solver>(
+        result, local, {folded ? nc * local[0] : local[0], local[1], folded ? 1 : nc}, folded);
 }
 
 class GPU_Pooling2dIdentity_FP16 : public ::testing::TestWithParam<int>
@@ -493,7 +509,7 @@ TEST_P(GPU_Pooling2dIdentity_FP16, Small)
     Handle handle;
     ExecutionContext ctx{&handle};
     ctx.disable_perfdb_access = true;
-    const auto tensor = Shape(257, 256);
+    const auto tensor         = Shape(257, 256);
     ConvSolution fwd, bwd;
     ASSERT_NO_FATAL_FAILURE(SelectSmall<PoolingForward2d>(ctx, tensor, fwd));
     ASSERT_NO_FATAL_FAILURE(SelectSmall<PoolingBackward2d>(ctx, tensor, bwd));
@@ -521,8 +537,8 @@ TEST_P(GPU_Pooling2dIdentity_FP16, DISABLED_ExactPerfDbRecovery)
     ASSERT_EQ(hipMemGetInfo(&free, &total), hipSuccess);
     constexpr size_t headroom = size_t{128} << 20;
     if(free < 2 * exact_nc * sizeof(uint16_t) + headroom)
-        GTEST_SKIP() << "Exact FP16 recovery not run: insufficient free device memory ("
-                     << free << " of " << total << " bytes)";
+        GTEST_SKIP() << "Exact FP16 recovery not run: insufficient free device memory (" << free
+                     << " of " << total << " bytes)";
     RunBoth(handle, tensor, fwd, bwd);
 }
 

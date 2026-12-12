@@ -58,10 +58,10 @@ inline bool MultiplyPooling2dGrid(std::size_t& product, std::size_t factor)
 }
 
 template <OperationType OpType>
-std::optional<Pooling2dLaunch> GetPooling2dLaunch(
-    const ExecutionContext& context,
-    const miopen::pooling::ProblemDescription& problem,
-    const PerformanceConfigPooling2d<OpType>& config)
+std::optional<Pooling2dLaunch>
+GetPooling2dLaunch(const ExecutionContext& context,
+                   const miopen::pooling::ProblemDescription& problem,
+                   const PerformanceConfigPooling2d<OpType>& config)
 {
     if(!IsPooling2dProblem<OpType>(problem) || !config.IsValidValue(problem))
         return std::nullopt;
@@ -80,11 +80,12 @@ std::optional<Pooling2dLaunch> GetPooling2dLaunch(
             gx >>= 1;
     }
 
-    const auto& lengths = forward ? problem.GetYDesc().GetLengths() : problem.GetXDesc().GetLengths();
-    const auto tile_w   = gx * pix_x;
-    const auto tile_h   = gy * pix_y;
-    const auto tiles_x  = lengths[3] / tile_w + (lengths[3] % tile_w != 0);
-    const auto tiles_y  = lengths[2] / tile_h + (lengths[2] % tile_h != 0);
+    const auto& lengths =
+        forward ? problem.GetYDesc().GetLengths() : problem.GetXDesc().GetLengths();
+    const auto tile_w  = gx * pix_x;
+    const auto tile_h  = gy * pix_y;
+    const auto tiles_x = lengths[3] / tile_w + (lengths[3] % tile_w != 0);
+    const auto tiles_y = lengths[2] / tile_h + (lengths[2] % tile_h != 0);
     // Tile counts are passed as int kernel arguments.
     constexpr std::size_t max_tiles = std::numeric_limits<int>::max();
     if(tiles_x == 0 || tiles_y == 0 || tiles_x > max_tiles || tiles_y > max_tiles)
@@ -122,7 +123,7 @@ std::optional<Pooling2dLaunch> GetPooling2dLaunch(
 
 template <class Config>
 std::optional<Config> FindPooling2dConfig(const ExecutionContext& context,
-                                         const miopen::pooling::ProblemDescription& problem)
+                                          const miopen::pooling::ProblemDescription& problem)
 {
     Config seed;
     seed.HeuristicInit(problem);

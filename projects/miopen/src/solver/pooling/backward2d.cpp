@@ -41,7 +41,7 @@ inline std::size_t RoundUpToMultiple(std::size_t v, std::size_t m)
 std::size_t sizeof_local_memory(const miopen::pooling::ProblemDescription& problem,
                                 const PerformanceConfigPooling2dBackward& config)
 {
-    const auto& pd                        = problem.GetPooling();
+    const auto& pd                         = problem.GetPooling();
     const auto MLO_POOLING_KERNEL_SZ0      = pd.lens[1];
     const auto MLO_POOLING_KERNEL_SZ1      = pd.lens[0];
     const auto MLO_POOLBWD_N_HORIZ_OUT_PIX = config.out_pix_tile0;
@@ -168,8 +168,8 @@ ConvSolution PoolingBackward2d::GetSolution(const ExecutionContext& context,
         result.construction_params.push_back(std::move(kernel));
     }
 
-    result.invoker_factory = [n_x_tiles = launch->tiles_x, n_y_tiles = launch->tiles_y](
-                                 const std::vector<Kernel>& kernels) {
+    result.invoker_factory = [n_x_tiles = launch->tiles_x,
+                              n_y_tiles = launch->tiles_y](const std::vector<Kernel>& kernels) {
         return [=](const Handle& handle_, const AnyInvokeParams& raw_params) {
             decltype(auto) kernel = handle_.Run(kernels.front());
             decltype(auto) params = raw_params.CastTo<miopen::pooling::BwdInvokeParams>();
@@ -261,7 +261,8 @@ bool PoolingBackward2d::IsValidPerformanceConfig(
 PerformanceConfigPooling2dBackward PoolingBackward2d::GetDefaultPerformanceConfig(
     const ExecutionContext& context, const miopen::pooling::ProblemDescription& problem) const
 {
-    if(const auto config = FindPooling2dConfig<PerformanceConfigPooling2dBackward>(context, problem))
+    if(const auto config =
+           FindPooling2dConfig<PerformanceConfigPooling2dBackward>(context, problem))
         return *config;
     MIOPEN_THROW(miopenStatusNotImplemented, "No legal PoolingBackward2d launch configuration");
 }

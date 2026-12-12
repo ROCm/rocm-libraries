@@ -52,12 +52,13 @@ inline std::size_t RoundUpToMultiple(std::size_t v, std::size_t m)
 //
 std::size_t sizeof_private_memory(const miopen::pooling::ProblemDescription& problem)
 {
-    const auto& pd                   = problem.GetPooling();
-    const auto MLO_POOLING_KERNEL_SZ1 = pd.lens[0];
-    const auto MLO_POOLING_STRIDE1    = pd.strides[0];
-    const auto MLO_POOLING_KERNEL_SZ0 = pd.lens[1];
+    const auto& pd                             = problem.GetPooling();
+    const auto MLO_POOLING_KERNEL_SZ1          = pd.lens[0];
+    const auto MLO_POOLING_STRIDE1             = pd.strides[0];
+    const auto MLO_POOLING_KERNEL_SZ0          = pd.lens[1];
     constexpr auto MLO_POOLING_N_HORIZ_OUT_PIX = 1;
-    constexpr auto MLO_POOLING_N_VERT_OUT_PIX = PerformanceConfigPooling2dForward::max_out_pix_tile1;
+    constexpr auto MLO_POOLING_N_VERT_OUT_PIX =
+        PerformanceConfigPooling2dForward::max_out_pix_tile1;
 
     const auto MLO_BOT_DATA_SZ0 = static_cast<std::size_t>(MLO_POOLING_KERNEL_SZ0);
     const auto MLO_BOT_DATA_SZ1 =
@@ -88,8 +89,8 @@ bool PoolingForward2d::IsApplicable(const ExecutionContext& context,
             problem.GetXDesc().GetType() == miopenBFloat16) &&
            problem.GetXDesc().IsPossibleLayout4D5D("NCHW", strict) &&
            problem.GetYDesc().IsPossibleLayout4D5D("NCHW", strict) &&
-           sizeof_private_memory(problem) <=
-               TargetProperties::GetMaxWaveScratchSize() / context.GetStream().GetWavefrontWidth() &&
+           sizeof_private_memory(problem) <= TargetProperties::GetMaxWaveScratchSize() /
+                                                 context.GetStream().GetWavefrontWidth() &&
            FindPooling2dConfig<PerformanceConfigPooling2dForward>(context, problem).has_value();
 }
 
@@ -152,8 +153,8 @@ ConvSolution PoolingForward2d::GetSolution(const ExecutionContext& context,
         result.construction_params.push_back(std::move(kernel));
     }
 
-    result.invoker_factory = [n_x_tiles = launch->tiles_x, n_y_tiles = launch->tiles_y](
-                                 const std::vector<Kernel>& kernels) {
+    result.invoker_factory = [n_x_tiles = launch->tiles_x,
+                              n_y_tiles = launch->tiles_y](const std::vector<Kernel>& kernels) {
         return [=](const Handle& handle_, const AnyInvokeParams& raw_params) {
             decltype(auto) kernel = handle_.Run(kernels.front());
             decltype(auto) params = raw_params.CastTo<miopen::pooling::FwdInvokeParams>();
