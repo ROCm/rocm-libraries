@@ -12,6 +12,8 @@
 #include <miopen/fusion/fusion_invoke_params.hpp>
 #include <half/half.hpp>
 
+#include <chrono>
+
 #ifdef max
 #undef max
 #endif
@@ -28,6 +30,20 @@ std::size_t GetTuningIterationsMax();
 namespace conv {
 
 using ProblemDescription = miopen::conv::ProblemDescription;
+
+/*
+ * Wall-clock split of one legacy exhaustive search, for tuning the search
+ * itself: candidates tried, how many failed (no applicable solution or
+ * invocation error), and the time split between AddKernel (dominated by
+ * program compilation on cache misses) and the actual measurement invoke.
+ */
+struct LegacySearchStats
+{
+    std::size_t candidates = 0;
+    std::size_t failed     = 0;
+    double kernel_add_ms   = 0.0;
+    double measure_ms      = 0.0;
+};
 
 /*
  * select default configuration if a known configuration has not been found.
@@ -123,8 +139,10 @@ static int MeasurePerfConfig(const Handle& handle,
                              double& processing_time,
                              const ExecutionContext& ctx,
                              const ProblemDescription& problem,
-                             const LegacyPerformanceConfig& config)
+                             const LegacyPerformanceConfig& config,
+                             LegacySearchStats& stats)
 {
+    ++stats.candidates;
     ConvSolution kernel_search_result{miopenStatusNotInitialized};
 
     miopen::each_args(
@@ -144,11 +162,13 @@ static int MeasurePerfConfig(const Handle& handle,
 
     if(!kernel_search_result.Succeeded())
     {
+        ++stats.failed;
         return 1;
     }
     if(problem.GetBias() && bias_buf == nullptr)
     {
         MIOPEN_LOG_WE("Legacy search: Bias buffer required");
+        ++stats.failed;
         return 2;
     }
 
@@ -161,6 +181,7 @@ static int MeasurePerfConfig(const Handle& handle,
         Tgpu padding_value = static_cast<Tgpu>(0);
         processing_time    = std::numeric_limits<double>::max();
 
+        const auto t_kernel_start = std::chrono::steady_clock::now();
         auto k = handle.AddKernel("",
                                   "",
                                   kernel_params.kernel_file,
@@ -168,6 +189,10 @@ static int MeasurePerfConfig(const Handle& handle,
                                   kernel_params.l_wk,
                                   kernel_params.g_wk,
                                   compiler_options);
+        const auto t_invoke_start = std::chrono::steady_clock::now();
+        stats.kernel_add_ms += std::chrono::duration<double, std::milli>(
+                                   t_invoke_start - t_kernel_start)
+                                   .count();
 
         if(problem.GetBias())
         {
@@ -178,10 +203,15 @@ static int MeasurePerfConfig(const Handle& handle,
             k(bot_buf, wei_buf, top_buf, padding_value);
         }
         processing_time = handle.GetKernelTime();
+        stats.measure_ms +=
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() -
+                                                      t_invoke_start)
+                .count();
     }
     catch(miopen::Exception& ex)
     {
         MIOPEN_LOG_WE("Status: " << ex.status << ", Message: \"" << ex.what() << '\"');
+        ++stats.failed;
         return -1;
     }
 
@@ -256,6 +286,7 @@ ConvHipDirectFwdLegacyExhaustiveSearch::SearchImpl(const ExecutionContext& ctx,
 
     double min_proc_time = std::numeric_limits<double>::max();
 
+    LegacySearchStats stats;
     size_t run_counter = 0, failed_counter = 0;
 
     int out_pix_tl_cnt = 3; // out_pix_tile_sz[1];
@@ -411,7 +442,8 @@ ConvHipDirectFwdLegacyExhaustiveSearch::SearchImpl(const ExecutionContext& ctx,
                                                                                    processing_time,
                                                                                    ctx,
                                                                                    problem,
-                                                                                   result);
+                                                                                   result,
+                                                                                   stats);
                         --runs_left;
                         if(ret != 0)
                         {
@@ -562,7 +594,8 @@ ConvHipDirectFwdLegacyExhaustiveSearch::SearchImpl(const ExecutionContext& ctx,
                                                                                   processing_time,
                                                                                   ctx,
                                                                                   problem,
-                                                                                  result);
+                                                                                  result,
+                                                                                  stats);
 
                                     --runs_left;
                                     if(ret != 0)
@@ -631,7 +664,8 @@ ConvHipDirectFwdLegacyExhaustiveSearch::SearchImpl(const ExecutionContext& ctx,
                                                         default_time,
                                                         ctx,
                                                         problem,
-                                                        default_config);
+                                                        default_config,
+                                                        stats);
         if(ret == 0)
         {
             is_passed = true;
@@ -646,6 +680,11 @@ ConvHipDirectFwdLegacyExhaustiveSearch::SearchImpl(const ExecutionContext& ctx,
         }
         MIOPEN_LOG_W("...Score: " << (default_time / min_proc_time));
     }
+    MIOPEN_LOG_W("Legacy search stats: "
+                 << stats.candidates << " candidates, " << stats.failed
+                 << " failed, kernel add: " << stats.kernel_add_ms
+                 << " ms, measure: " << stats.measure_ms << " ms");
+
     result = candidate;
 
     if(!is_passed)

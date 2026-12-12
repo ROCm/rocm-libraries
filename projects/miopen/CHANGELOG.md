@@ -135,6 +135,11 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
   C++ standard library.
 
 ### Added
+* [Conv] The legacy exhaustive search now logs a summary line when it finishes: candidates tried,
+  how many failed, and the wall-clock split between adding kernels (dominated by program
+  compilation on cache misses) and running the measurement invokes. The line appears at warning
+  level alongside the existing search-progress messages and makes cold-search cost visible
+  without a CPU profiler.
 * [Conv] Added a gfx1250 system find-db and perf-db (`gfx1250100`), generated from exhaustive
   tuning results and checked with DBSync on gfx1250 hardware. The databases are installed with the
   other system databases, and `StaticFDBSync` checks them on gfx1250. A device that reports a
