@@ -113,9 +113,7 @@ inline std::string hipfftResult_string(const hipfftResult_t val)
 class hipfft_params : public fft_params
 {
 public:
-    hipfftHandle plan = INVALID_HIPFFT_PLAN_HANDLE;
-    // keep track of token to check when attempting to create new plan
-    std::string current_token;
+    hipfftHandle_wrapper_t plan;
 
     // hipFFT has two ways to specify transform type - the hipfftType
     // enum, and separate hipDataType enums for input/output.
@@ -175,39 +173,20 @@ public:
     {
     }
 
-    // Copy constructor: copies all configuration but not plan handles or multi-GPU state
-    hipfft_params(const hipfft_params& p)
-        : fft_params(static_cast<const fft_params&>(p))
-        , plan(INVALID_HIPFFT_PLAN_HANDLE)
-        , current_token() // no valid current_token yet (in copy) since plan is not copied
-        , hipfft_transform_type(p.hipfft_transform_type)
-        , inputType(p.inputType)
-        , outputType(p.outputType)
-        , direction(p.direction)
-        , int_length(p.int_length)
-        , ll_length(p.ll_length)
-        , auto_allocated_worksizes(p.auto_allocated_worksizes)
-        , vram_footprint_workspace_probe_mode(p.vram_footprint_workspace_probe_mode)
-    {
-        // xt_input and xt_output remain nullptr (default-initialized)
-    }
-
     hipfft_params(hipfft_params&& p) = default;
     hipfft_params& operator=(hipfft_params&& other) = default;
 
     ~hipfft_params()
     {
-        free();
+        destroy_plan();
     };
 
-    // frees the plan; the Xt descriptors (test data) live as long as this object
-    void free()
+    void destroy_plan() override
     {
-        if(plan != INVALID_HIPFFT_PLAN_HANDLE)
-        {
-            hipfftDestroy(plan);
-            plan = INVALID_HIPFFT_PLAN_HANDLE;
-        }
+        plan.free();
+        auto_allocated_worksizes.clear();
+        load_jit_cb_data_ptrs.clear();
+        store_jit_cb_data_ptrs.clear();
     }
 
     // reports the *minimal* VRAM footprints required by hipFFT to execute the
@@ -225,23 +204,29 @@ public:
         try
         {
             auto footprint = fft_params::io_vram_footprint();
-            // Create a temporary copy of this object to measure workspace without
-            // modifying the original object's plan state.
-            hipfft_params temp_copy(*this);
-            // Force plan generation to avoid internal workspace allocation.
-            // Set the flag on the temporary copy only.
-            temp_copy.vram_footprint_workspace_probe_mode = true;
+            // the probing plan has no workspace, so it can't be executed
+            struct probe_mode_guard
+            {
+                hipfft_params& params;
+                ~probe_mode_guard()
+                {
+                    params.vram_footprint_workspace_probe_mode = false;
+                    params.destroy_plan();
+                }
+            } guard{*this};
+            // generate the plan without any workspace allocation
+            vram_footprint_workspace_probe_mode = true;
 
-            const auto plan_status = temp_copy.create_plan();
+            const auto plan_status = create_plan();
             if(plan_status != fft_status_success)
             {
-                throw std::runtime_error("Plan creation or struct setup failed (temp_copy for "
-                                         "vram-probing purposes, error code: "
-                                         + std::to_string(plan_status) + ")");
+                throw std::runtime_error(
+                    "Plan creation or struct setup failed (vram-probing plan, error code: "
+                    + std::to_string(plan_status) + ")");
             }
-            std::vector<size_t> required_worksizes(temp_copy.get_num_used_gpus(),
+            std::vector<size_t> required_worksizes(get_num_used_gpus(),
                                                    absurd_init_worksize_estimate);
-            auto get_size_ret = hipfftGetSize(temp_copy.plan, required_worksizes.data());
+            auto                get_size_ret = hipfftGetSize(plan, required_worksizes.data());
             if(get_size_ret != HIPFFT_SUCCESS)
             {
                 throw std::runtime_error(
@@ -256,7 +241,7 @@ public:
                     "hipfftGetSize failed to query required workspace (absurd estimate value "
                     "detected in output)");
             }
-            const auto workarea_devices = temp_copy.local_devices();
+            const auto workarea_devices = local_devices();
             for(size_t i = 0; i < required_worksizes.size(); ++i)
                 footprint.at(workarea_devices.at(i)) += required_worksizes[i];
             return footprint;
@@ -390,20 +375,22 @@ public:
 
     fft_status create_plan() override
     {
-        // check if we need to make a new plan
-        if(current_token == token())
+        destroy_plan();
+        try
         {
-            return fft_status_success;
+            return build_plan();
         }
-        else
+        catch(...)
         {
-            if(plan != INVALID_HIPFFT_PLAN_HANDLE)
-            {
-                hipfftDestroy(plan);
-                plan = INVALID_HIPFFT_PLAN_HANDLE;
-            }
+            destroy_plan();
+            throw;
         }
+    }
 
+private:
+    // a failed creation destroys its plan; final_attempt prevents another retry
+    fft_status build_plan(bool final_attempt = false)
+    {
         auto fft_ret = setup_structs();
         if(fft_ret != fft_status_success)
         {
@@ -454,6 +441,12 @@ public:
         {
             ret = set_externally_managed_work_areas();
         }
+        if(ret == HIPFFT_SUCCESS)
+            return fft_status_success;
+
+        const size_t failed_alloc_size
+            = sum(externally_managed_extra_vram_footprint()) + sum(auto_allocated_worksizes);
+        destroy_plan();
 
         // hipFFT can fail plan creation due to allocation failure -
         // tests are expecting a specific exception in that case,
@@ -465,28 +458,21 @@ public:
                 = std::any_of(externally_managed_workareas.begin(),
                               externally_managed_workareas.end(),
                               [](const gpubuf& buf) { return buf.size() > 0; });
-            if(!final_attempt_at_plan_creation && has_external_footprint)
+            if(!final_attempt && has_external_footprint)
             {
-                final_attempt_at_plan_creation = true;
                 // device allocation(s) in externally_managed_workareas might be
                 // larger than needed or even unnecessary for the instance of interest.
                 // Free them up and try again before concluding.
                 externally_managed_workareas.clear();
-                return create_plan();
+                return build_plan(true);
             }
-            else
-            {
-                throw fft_params::work_buffer_alloc_failure(
-                    "plan create failed due to allocation failure",
-                    sum(externally_managed_extra_vram_footprint()) + sum(auto_allocated_worksizes));
-            }
+            throw fft_params::work_buffer_alloc_failure(
+                "plan create failed due to allocation failure", failed_alloc_size);
         }
-
-        // store token to check if plan was already made
-        current_token = token();
         return fft_status_from_hipfftparams(ret);
     }
 
+public:
     hipfftResult_t set_stream(hipStream_t stream)
     {
         if(plan == INVALID_HIPFFT_PLAN_HANDLE)
@@ -1227,21 +1213,23 @@ private:
         return allowed_apis[std::hash<std::string>()(token()) % allowed_apis.size()];
     }
 
-    // call hipfftPlan* functions
+    // the hipfftPlan* functions create the plan handle themselves
     hipfftResult_t create_plan_Nd()
     {
         auto ret = HIPFFT_INVALID_PLAN;
         switch(dim())
         {
         case 1:
-            ret = hipfftPlan1d(&plan, int_length[0], *hipfft_transform_type, nbatch);
+            ret = plan.alloc_with_err_using(
+                hipfftPlan1d, int_length[0], *hipfft_transform_type, nbatch);
             break;
         case 2:
-            ret = hipfftPlan2d(&plan, int_length[0], int_length[1], *hipfft_transform_type);
+            ret = plan.alloc_with_err_using(
+                hipfftPlan2d, int_length[0], int_length[1], *hipfft_transform_type);
             break;
         case 3:
-            ret = hipfftPlan3d(
-                &plan, int_length[0], int_length[1], int_length[2], *hipfft_transform_type);
+            ret = plan.alloc_with_err_using(
+                hipfftPlan3d, int_length[0], int_length[1], int_length[2], *hipfft_transform_type);
             break;
         default:
             throw std::runtime_error("invalid dim");
@@ -1251,18 +1239,18 @@ private:
     hipfftResult_t create_plan_many()
     {
         auto layout_args = get_advanced_layout_args<int>();
-        auto ret
-            = hipfftPlanMany(&plan,
-                             dim(),
-                             int_length.data(),
-                             const_cast<int*>(layout_args.io_nembed.get_nembed(fft_io::fft_io_in)),
-                             layout_args.istride_arg,
-                             layout_args.idist_arg,
-                             const_cast<int*>(layout_args.io_nembed.get_nembed(fft_io::fft_io_out)),
-                             layout_args.ostride_arg,
-                             layout_args.odist_arg,
-                             *hipfft_transform_type,
-                             nbatch);
+        auto ret         = plan.alloc_with_err_using(
+            hipfftPlanMany,
+            dim(),
+            int_length.data(),
+            const_cast<int*>(layout_args.io_nembed.get_nembed(fft_io::fft_io_in)),
+            layout_args.istride_arg,
+            layout_args.idist_arg,
+            const_cast<int*>(layout_args.io_nembed.get_nembed(fft_io::fft_io_out)),
+            layout_args.ostride_arg,
+            layout_args.odist_arg,
+            *hipfft_transform_type,
+            nbatch);
         return ret;
     }
 
@@ -1387,7 +1375,7 @@ private:
             if(ret != HIPFFT_SUCCESS)
                 return ret;
         }
-        ret = hipfftCreate(&plan);
+        ret = plan.alloc_with_err();
         if(ret != HIPFFT_SUCCESS)
             return ret;
         if(scale_factor != 1.0)
@@ -1624,8 +1612,7 @@ private:
             worksize_ptr,
             executionType);
     }
-    static constexpr size_t absurd_init_worksize_estimate  = std::numeric_limits<size_t>::max();
-    bool                    final_attempt_at_plan_creation = false;
+    static constexpr size_t absurd_init_worksize_estimate = std::numeric_limits<size_t>::max();
     bool                    vram_footprint_workspace_probe_mode = false;
 
     size_t get_num_used_gpus() const

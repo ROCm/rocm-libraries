@@ -24,17 +24,37 @@
 #define ROCFFT_HIP_OBJ_WRAPPER_H
 
 #include "rocfft_hip.h"
+#include <stdexcept>
 #include <type_traits>
 #include <utility>
 
-// RAII wrapper around HIP objects (or rocfft objects if TSuccess == rocfft_status_success)
+// RAII wrapper around HIP objects (or rocfft objects if TSuccess == rocfft_status_success).
+// TCreate and TDestroy are the functions creating and destroying the objects, or both nullptr
+// for functions only known at runtime (e.g., loaded from a library). In that case, the destroy
+// function is given at construction and must remain callable while the wrapper owns an object,
+// and objects are created with alloc_with_err_using(create_function, ...).
 template <typename T, auto TCreate, auto TDestroy, auto TSuccess = hipSuccess, auto Tinit = nullptr>
 struct hip_object_wrapper_t
 {
+    static constexpr bool runtime_functions = std::is_null_pointer_v<decltype(TDestroy)>;
+    static_assert(std::is_null_pointer_v<decltype(TCreate)> == runtime_functions,
+                  "TCreate and TDestroy must both be functions, or both nullptr");
+    using destroy_t = std::remove_cv_t<decltype(TSuccess)> (*)(T);
+
     hip_object_wrapper_t()
         : obj(Tinit)
         , owned(true)
+        , runtime_destroy(nullptr)
     {
+        static_assert(!runtime_functions, "the destroy function must be given at construction");
+    }
+
+    explicit hip_object_wrapper_t(destroy_t destroy)
+        : obj(Tinit)
+        , owned(true)
+        , runtime_destroy(destroy)
+    {
+        static_assert(runtime_functions, "the destroy function is a template argument");
     }
 
     template <typename... Args>
@@ -53,9 +73,27 @@ struct hip_object_wrapper_t
     template <typename... Args>
     auto alloc_with_err(Args&&... arg)
     {
+        static_assert(!runtime_functions, "use alloc_with_err_using");
         free();
         auto ret = TCreate(&obj, std::forward<Args>(arg)...);
-        owned    = (ret == TSuccess);
+        // also owns what a failed creation may leave behind
+        owned = true;
+        return ret;
+    }
+
+    // creates the object with create(&object, arg...) instead of TCreate
+    template <typename Create, typename... Args>
+    auto alloc_with_err_using(Create create, Args&&... arg)
+    {
+        if constexpr(runtime_functions)
+        {
+            if(!runtime_destroy)
+                throw std::logic_error("hip_object_wrapper_t: no function to destroy the object");
+        }
+        free();
+        auto ret = create(&obj, std::forward<Args>(arg)...);
+        // also owns what a failed creation may leave behind
+        owned = true;
         return ret;
     }
 
@@ -63,7 +101,14 @@ struct hip_object_wrapper_t
     {
         if(obj != Tinit && owned)
         {
-            (void)TDestroy(obj);
+            if constexpr(runtime_functions)
+            {
+                // always set when an object is owned: alloc_with_err_using() checks it
+                if(runtime_destroy)
+                    (void)runtime_destroy(obj);
+            }
+            else
+                (void)TDestroy(obj);
         }
         obj = Tinit;
     }
@@ -88,6 +133,7 @@ struct hip_object_wrapper_t
     hip_object_wrapper_t(hip_object_wrapper_t&& other)
         : obj(other.obj)
         , owned(other.owned)
+        , runtime_destroy(other.runtime_destroy)
     {
         other.obj   = Tinit;
         other.owned = false;
@@ -97,6 +143,7 @@ struct hip_object_wrapper_t
     {
         std::swap(obj, other.obj);
         std::swap(owned, other.owned);
+        std::swap(runtime_destroy, other.runtime_destroy);
         return *this;
     }
 
@@ -122,6 +169,8 @@ struct hip_object_wrapper_t
 private:
     T    obj;
     bool owned = true;
+    // used only if runtime_functions
+    destroy_t runtime_destroy = nullptr;
 };
 
 typedef hip_object_wrapper_t<hipStream_t, hipStreamCreate, hipStreamDestroy>  hipStream_wrapper_t;

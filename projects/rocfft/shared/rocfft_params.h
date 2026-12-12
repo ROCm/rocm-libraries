@@ -26,6 +26,7 @@
 #include "../shared/gpubuf.h"
 #include "../shared/precision_type.h"
 #include "../shared/rocfft_hip.h"
+#include "../shared/rocfft_wrapper.h"
 #include "rocfft/rocfft.h"
 #include "rocfft_enums_vs_fft_enums.h"
 
@@ -72,11 +73,12 @@ class rocfft_params_base : public fft_params
     Funcs rocfft;
 
 public:
-    rocfft_plan             plan = nullptr;
-    rocfft_execution_info   info = nullptr;
-    rocfft_plan_description desc = nullptr;
-    std::vector<gpubuf>     wbuffers;
-    std::vector<size_t>     workbuffersizes;
+    // destroyed by the functions of Funcs, which may be loaded at runtime
+    rocfft_plan_runtime_wrapper_t             plan{rocfft.plan_destroy};
+    rocfft_execution_info_runtime_wrapper_t   info{rocfft.execution_info_destroy};
+    rocfft_plan_description_runtime_wrapper_t desc{rocfft.plan_description_destroy};
+    std::vector<gpubuf>                       wbuffers;
+    std::vector<size_t>                       workbuffersizes;
 
     explicit rocfft_params_base() = default;
 
@@ -103,7 +105,7 @@ public:
 
     ~rocfft_params_base()
     {
-        free();
+        destroy_plan();
     };
 
     void setup() override
@@ -115,24 +117,13 @@ public:
         rocfft.cleanup();
     }
 
-    void free()
+    void destroy_plan() override
     {
-        if(plan != nullptr)
-        {
-            rocfft.plan_destroy(plan);
-            plan = nullptr;
-        }
-        if(info != nullptr)
-        {
-            rocfft.execution_info_destroy(info);
-            info = nullptr;
-        }
-        if(desc != nullptr)
-        {
-            rocfft.plan_description_destroy(desc);
-            desc = nullptr;
-        }
+        plan.free();
+        info.free();
+        desc.free();
         wbuffers.clear();
+        workbuffersizes.clear();
     }
 
     void validate_fields() const override
@@ -148,6 +139,16 @@ public:
     std::vector<size_t> vram_footprint() override
     {
         auto footprint = io_vram_footprint();
+        // the probing plan has no work buffers, so it can't be executed
+        struct plan_guard
+        {
+            rocfft_params_base& params;
+            ~plan_guard()
+            {
+                params.destroy_plan();
+            }
+        } guard{*this};
+        destroy_plan();
         if(setup_structs() != fft_status_success)
         {
             throw std::runtime_error("Struct setup failed");
@@ -164,13 +165,13 @@ public:
     // Convert the generic fft_field structure to a rocfft_field
     // structure that can be passed to rocFFT.  In particular, we need
     // to convert from row-major to column-major.
-    rocfft_field fft_field_to_rocfft_field(const fft_field& f) const
+    rocfft_field_runtime_wrapper_t fft_field_to_rocfft_field(const fft_field& f) const
     {
-        rocfft_field rfield = nullptr;
+        rocfft_field_runtime_wrapper_t rfield{rocfft.field_destroy};
         if(f.bricks.empty())
             return rfield;
 
-        if(rocfft.field_create(&rfield) != rocfft_status_success)
+        if(rfield.alloc_with_err_using(rocfft.field_create) != rocfft_status_success)
             throw std::runtime_error("rocfft_field_create failed");
         const auto proc_rank = get_process_rank();
         for(const auto& b : f.bricks)
@@ -189,20 +190,18 @@ public:
             std::vector<size_t> stride_cm;
             std::copy(b.stride.rbegin(), b.stride.rend(), std::back_inserter(stride_cm));
 
-            rocfft_brick rbrick = nullptr;
-            if(rocfft.brick_create(&rbrick,
-                                   lower_cm.data(), // field_lower
-                                   upper_cm.data(), // field_upper
-                                   stride_cm.data(), // brick_stride
-                                   lower_cm.size(), // dim
-                                   b.device) // deviceID
+            rocfft_brick_runtime_wrapper_t rbrick{rocfft.brick_destroy};
+            if(rbrick.alloc_with_err_using(rocfft.brick_create,
+                                           lower_cm.data(), // field_lower
+                                           upper_cm.data(), // field_upper
+                                           stride_cm.data(), // brick_stride
+                                           lower_cm.size(), // dim
+                                           b.device) // deviceID
                != rocfft_status_success)
                 throw std::runtime_error("rocfft_brick_create failed");
 
             if(rocfft.field_add_brick(rfield, rbrick) != rocfft_status_success)
                 throw std::runtime_error("rocfft_field_add_brick failed");
-
-            rocfft.brick_destroy(rbrick);
         }
         return rfield;
     }
@@ -210,9 +209,9 @@ public:
     fft_status setup_structs()
     {
         rocfft_status fft_status = rocfft_status_success;
-        if(desc == nullptr)
+        if(!desc)
         {
-            rocfft.plan_description_create(&desc);
+            fft_status = desc.alloc_with_err_using(rocfft.plan_description_create);
             if(fft_status != rocfft_status_success)
                 return fft_status_from_rocfftparams(fft_status);
 
@@ -247,18 +246,16 @@ public:
 
             for(const auto& ifield : ifields)
             {
-                rocfft_field infield = fft_field_to_rocfft_field(ifield);
+                const auto infield = fft_field_to_rocfft_field(ifield);
                 if(rocfft.plan_description_add_infield(desc, infield) != rocfft_status_success)
                     throw std::runtime_error("rocfft_description_add_infield failed");
-                rocfft.field_destroy(infield);
             }
 
             for(const auto& ofield : ofields)
             {
-                rocfft_field outfield = fft_field_to_rocfft_field(ofield);
+                const auto outfield = fft_field_to_rocfft_field(ofield);
                 if(rocfft.plan_description_add_outfield(desc, outfield) != rocfft_status_success)
                     throw std::runtime_error("rocfft_description_add_outfield failed");
-                rocfft.field_destroy(outfield);
             }
 
             if(mp_lib == fft_mp_lib_mpi)
@@ -306,9 +303,10 @@ public:
             }
         }
 
-        if(plan == nullptr)
+        if(!plan)
         {
-            fft_status = rocfft.plan_create(&plan,
+            fft_status
+                = plan.alloc_with_err_using(rocfft.plan_create,
                                             rocfft_result_placement_from_fftparams(placement),
                                             rocfft_transform_type_from_fftparams(transform_type),
                                             get_rocfft_precision(),
@@ -322,9 +320,9 @@ public:
             }
         }
 
-        if(info == nullptr)
+        if(!info)
         {
-            fft_status = rocfft.execution_info_create(&info);
+            fft_status = info.alloc_with_err_using(rocfft.execution_info_create);
             if(fft_status != rocfft_status_success)
             {
                 throw std::runtime_error("rocfft_execution_info_create failed");
@@ -379,6 +377,24 @@ public:
 
     fft_status create_plan() override
     {
+        destroy_plan();
+        try
+        {
+            const auto ret = build_plan();
+            if(ret != fft_status_success)
+                destroy_plan();
+            return ret;
+        }
+        catch(...)
+        {
+            destroy_plan();
+            throw;
+        }
+    }
+
+private:
+    fft_status build_plan()
+    {
         fft_status ret = setup_structs();
         if(ret != fft_status_success)
         {
@@ -422,6 +438,7 @@ public:
         return ret;
     }
 
+public:
     // with exactly one input brick and one output brick on the same device, rocFFT should run
     // there: throws ROCFFT_FAIL if any other device requires work memory
     // TODO: extend to other layouts once rocFFT stops gathering any onto the current device
@@ -627,12 +644,7 @@ private:
     }
 };
 
-#define ROCFFT_API_WRAP(func)                            \
-    template <typename... Arg>                           \
-    rocfft_status func(Arg&&... arg) const               \
-    {                                                    \
-        return rocfft_##func(std::forward<Arg>(arg)...); \
-    }
+#define ROCFFT_API_WRAP(func) static constexpr auto func = &rocfft_##func
 
 struct rocfft_funcs
 {
