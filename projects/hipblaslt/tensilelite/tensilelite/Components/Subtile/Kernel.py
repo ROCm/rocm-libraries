@@ -71,6 +71,7 @@ from .SubtileGeometry import (
   MMAScaleLayout,
   MFMA_16x16_1B_4K_4V,
   MFMA_16x16_1B_4K_8V,
+  MFMA_16x16_1B_4K_6V,
   MFMA_16x16_1B_4N_4V,
   MFMA_SCALE_16x16_1B_MX32_8V,
   TileGeometry,
@@ -283,6 +284,8 @@ class CDTile_1x1(CDTileGeometry):
 _B16 = dict(mmaLayout=MFMA_16x16_1B_4K_4V, instK=32,  bpe=2,   supportedTypes=('bf16', 'fp16'))
 _B4  = dict(mmaLayout=MFMA_16x16_1B_4K_4V, instK=128, bpe=0.5, supportedTypes=('fp4',))
 _B8  = dict(mmaLayout=MFMA_16x16_1B_4K_8V, instK=128, bpe=1,   supportedTypes=('fp8', 'bf8'))
+# fp6: 0.75 B/elem in global memory, fp8 footprint in LDS (see globalBpe).
+_B6  = dict(mmaLayout=MFMA_16x16_1B_4K_6V, instK=128, bpe=1, globalBpe=0.75, supportedTypes=('fp6', 'bf6'))
 
 # Row-major A/B: GR and LR both contiguous along K
 AB_B16 = ABTilePair(
@@ -304,6 +307,10 @@ AB_B4 = ABTilePair(
 AB_B8 = ABTilePair(
     gr=ABGRGeometry(tag=GRTag_1x1(), **_B8, subtileShape=(1, 1), loadShape=LoadShape(m=1, k=16)),  # 128-bit GR: 16 fp8 along K
     lr=ABLRGeometry(tag=LRTag_1x1(), **_B8, subtileShape=(1, 1), loadShape=LoadShape(m=1, k=16)), # 128-bit LR: 16 fp8 along K
+)
+AB_B6 = ABTilePair(
+    gr=ABGRGeometry(tag=GRTag_1x1(), **_B6, subtileShape=(1, 1), loadShape=LoadShape(m=1, k=16)),  # 96-bit GR: 16 fp6 along K into a 16 B LDS slot
+    lr=ABLRGeometry(tag=LRTag_1x1(), **_B6, subtileShape=(1, 1), loadShape=LoadShape(m=1, k=16)),
 )
 
 AB_B4_2x2 = ABTilePair(
@@ -382,6 +389,7 @@ AB_GEOMETRY_MAP = {
   "AB_B4":       AB_B4,
   "AB_B4_2x2":   AB_B4_2x2,
   "AB_B8":       AB_B8,
+  "AB_B6":       AB_B6,
   "AB_B16_TLU1": AB_B16_TLU1,
   "AB_B16_TLU1_16x1": AB_B16_TLU1_16x1,
   "AB_B16_W32":  AB_B16_W32,
@@ -665,9 +673,17 @@ class TileInfo:
     self.mmaTileShape = list(geometry.mmaTileShape)
     self.mmaTileSize = geometry.mmaTileSize
     self.mmaTileRegCount = geometry.mmaTileRegCount
+    # Global-side byte math (addresses, K advance) uses globalBpe; everything
+    # that sizes or addresses LDS uses bpe.  They differ only for fp6.
+    self.globalBpe = getattr(geometry, "globalBpe", geometry.bpe)
+    self.isFp6 = self.globalBpe != geometry.bpe
     if isinstance(geometry, ABTilePair):
       self.loadWidthGR = geometry.gr.loadWidth
       self.loadWidthLR = geometry.lr.loadWidth
+      if self.depthU is not None:
+        self.depthUGlobalBytes = int(self.depthU * self.globalBpe)
+        self.loopDepthUGlobalBytes = int(self.loopDepthU * self.globalBpe)
+        self._initLdsImage()
     elif isinstance(geometry, MXScaleTilePair):
       self.loadWidthGR = geometry.gr.loadWidth
       self.loadWidthLR = geometry.lr.loadWidth
@@ -705,6 +721,30 @@ class TileInfo:
       self._check_dim(self.macroTile1, st[1] * mmaN, self.globalSubtileGrid[1], wg1, 'macroTile1')
 
   # --- Consistency validation ---
+
+  def _initLdsImage(self):
+    """Byte layout of this operand's LDS image.
+
+    Load and partition math is done in the bpe footprint (subtileSize,
+    subIterKBytes).  fp6 is instead stored packed at its global 0.75 B/elem,
+    which a 64-lane DTL load overfills: an MFMA tile is two loads of 1 KB in
+    1536 B.  The second load of a tile is placed ldsLoadBackoff bytes before
+    its packed position so both stay inside the tile, and where they overlap
+    they fetch the same bytes (see _grComputeOffsetsFp6Rows).
+    """
+    packing = self.globalBpe / self.bpe
+    self.ldsSubtileSize = int(self.subtileSize * packing)
+    self.ldsRowBytes = int(self.subIterKBytes * packing)
+    self.ldsLoadBackoff = int(self.waveSize * self.loadWidthGR * (1 - packing))
+
+  def ldsSubtileOffset(self, sId0, sId1):
+    """LDS byte offset of subtile (sId0, sId1), sId1 being the K window."""
+    return int((sId0 + sId1 * self.globalSubtileGrid[0]) * self.ldsSubtileSize)
+
+  def ldsLoadOffset(self, i):
+    """LDS byte offset of a subtile's load i from its first load."""
+    step = int(math.ceil(self.loadRatioGR * self.ldsSubtileSize))
+    return i * step - (i % 2) * self.ldsLoadBackoff
 
   def _check_dim(self, mt, subtile_span, num_subtiles, wg_size, label, allowOver=False):
     """Verify subtile_span * num_subtiles * wg_size == mt for one tile dimension.
@@ -1184,6 +1224,19 @@ def _selectF8F6F4InstType(kernel):
   bIsF4  = _pred(bType, "isFloat4")
   if aIsF4 and bIsF4:
     return InstType.INST_F4
+
+  aIsF6  = _pred(aType, "isFloat6")
+  bIsF6  = _pred(bType, "isFloat6")
+  aIsBF6 = _pred(aType, "isBFloat6")
+  bIsBF6 = _pred(bType, "isBFloat6")
+  if aIsF6 and bIsF6:
+    return InstType.INST_F6
+  if aIsBF6 and bIsBF6:
+    return InstType.INST_BF6
+  if aIsF6 and bIsBF6:
+    return InstType.INST_F6_B6
+  if aIsBF6 and bIsF6:
+    return InstType.INST_B6_F6
 
   # Mixed FP8/BF8 (8-bit only)
   if aIsF8 and bIsBF8:
