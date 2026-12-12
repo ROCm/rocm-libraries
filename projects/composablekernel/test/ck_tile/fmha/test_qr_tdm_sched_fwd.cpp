@@ -72,7 +72,8 @@ struct ForwardCase
     int second_key_length   = 513;
     bool square_causal      = false;
     bool virtual_sink       = false;
-    int layout_padding      = 0; // bit0: row pitch; bit1: head gap; bit2: batch gap
+    int layout_padding      = 0;     // bit0: row pitch; bit1: head gap; bit2: batch gap
+    bool sched_window       = false; // a window the dispatch gives to qr_tdm_sched
 };
 
 // Sixteen bounded inputs, each checked with and without LSE in both dtype binaries.
@@ -520,6 +521,7 @@ constexpr std::array<ForwardCase, 31> kAdditionalCases{{
      513},
     // Wide windows with a right side: the scheduled finite-window path (769 keys: the first
     // K tile at Q origin zero is past the K origin), D64 in either mode and D128 in group mode.
+    // These must run qr_tdm_sched (sched_window).
     {"D64BatchWideLocalN64",
      64,
      256,
@@ -532,7 +534,13 @@ constexpr std::array<ForwardCase, 31> kAdditionalCases{{
      64,
      true,
      300,
-     7},
+     7,
+     63,
+     513,
+     false,
+     false,
+     0,
+     true},
     {"D64GroupWideLocalN64",
      64,
      256,
@@ -545,7 +553,13 @@ constexpr std::array<ForwardCase, 31> kAdditionalCases{{
      64,
      true,
      300,
-     7},
+     7,
+     63,
+     513,
+     false,
+     false,
+     0,
+     true},
     {"D128GroupWideLocalN128",
      128,
      256,
@@ -558,7 +572,13 @@ constexpr std::array<ForwardCase, 31> kAdditionalCases{{
      128,
      true,
      300,
-     7},
+     7,
+     63,
+     513,
+     false,
+     false,
+     0,
+     true},
     // D128 batch mode and D192 on a grid just above one M128 block a CU (the fewest batches
     // of one head that exceed the CU count): the scheduled dense, tail and finite-window
     // paths in batch mode.
@@ -1104,10 +1124,10 @@ constexpr std::array<ForwardCase, 4> kSchedM128GridCases{{
 
 // As kSchedM128GridCases, with three query tiles in the first sequence (q 384, so the M128 grid
 // is 3 * (CU / 3 + 1) blocks, just above the CU count, and max_seqlen_q stays below the M64
-// fill-once threshold): the M128xN128
-// scheduled tile walks several Q tiles of one group sequence, including the causal tile order.
-// Batch mode needs no such case: it has no M64 tile, so its D64 / D128 N128 cases above already
-// run M128 with up to eight Q tiles. Appended so every earlier case index remains stable.
+// fill-once threshold): the M128xN128 scheduled tile walks several Q tiles of one group
+// sequence, including the causal tile order. Batch mode needs no such case: it has no M64 tile,
+// so its D64 / D128 N128 cases above already run M128 with up to eight Q tiles. Appended so
+// every earlier case index remains stable.
 constexpr std::array<ForwardCase, 4> kSchedM128MultiTileCases{{
     {"D64GroupGridAboveCuM128MultiTileDense",
      64,
@@ -1701,6 +1721,15 @@ TEST_P(QrTdmSchedForward, GeneratedDispatcherAndIndependentFp32)
     if(c.pointers == SequencePointers::AboveCuGrid ||
        c.pointers == SequencePointers::BatchAboveCuGrid)
         ASSERT_TRUE(ran_sched) << selected_kernel;
+    if(c.sched_window)
+    {
+        // The dispatch gives a window wider than qr_tdm_pingpong's to qr_tdm_sched: at D128 in
+        // group mode on every grid of these 256-row queries, at D64 on a grid under two M128
+        // blocks a CU (the case's eight blocks need a device of five CUs or more).
+        if(c.dimension == 64)
+            ASSERT_LT(grid_blocks, 2 * static_cast<std::size_t>(properties.multiProcessorCount));
+        ASSERT_TRUE(ran_sched) << selected_kernel;
+    }
     o_device.FromDevice(o.data());
     if(lse)
         lse_device.FromDevice(lse_data.data());

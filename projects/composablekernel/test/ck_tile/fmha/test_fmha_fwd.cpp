@@ -9,6 +9,7 @@
 #include <memory>
 #include <optional>
 #include <random>
+#include <regex>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -510,15 +511,15 @@ TEST_P(BatchXCDRemap, DataTypeConfig)
 }
 
 // d128 fp16/bf16 runs qr_tdm_pingpong below 128 rows, and from 128 rows on where it is not
-// qr_tdm_sched's (gfx125_qr_tdm_pingpong_prefill_range in fmha_fwd.py): in batch mode below
-// 640 rows with at least 2 (batch, head) pairs per multiprocessor, under a window of 256
-// keys or fewer, and whatever qr_tdm_sched does not take (a bias, a sink). Each case sizes
-// its grid to those 2 pairs on this device: the batch in batch mode; in group mode the head
-// count for a given number of sequences (2 by default). The unpadded instance
-// serves any seqlen_k except with an elementwise bias; causal masks take its causal
-// kernel ("_mc_", without bias or sink; with or without LSE). ALiBi without a mask makes every K
-// tile raise the row maxima of the steep heads past the rebase threshold, so those cases take the
-// finite-to-finite rescale of o_acc and l on every trip, with and without LSE.
+// qr_tdm_sched's (gfx125_qr_tdm_pingpong_prefill_range in fmha_fwd.py): in batch mode below 640
+// rows with at least 2 (batch, head) pairs per multiprocessor, under a window of 256 keys or fewer,
+// and whatever qr_tdm_sched does not take (a bias, a sink). Each case sizes its grid to those 2
+// pairs on this device: the batch in batch mode; in group mode the head count for a given number of
+// sequences (2 by default). The unpadded instance serves any seqlen_k except with an elementwise
+// bias; causal masks take its causal kernel ("_mc_", without bias or sink; with or without LSE).
+// ALiBi without a mask makes every K tile raise the row maxima of the steep heads past the rebase
+// threshold, so those cases take the finite-to-finite rescale of o_acc and l on every trip, with
+// and without LSE.
 std::pair<int, int> PingPongGrid(mode_enum mode, int nhead, int group_batch = 2)
 {
     int device = 0;
@@ -866,11 +867,10 @@ TEST_P(QrTdmNewHeadDim, DataTypeConfig)
         ASSERT_EQ(result, fwd_result::success);
         EXPECT_NE(selected_kernel.find("_qr_tdm_"), std::string::npos);
 
-        // bm0 crossover at max_seqlen_q == 128. The tile is embedded in the kernel
-        // name as "_b<bm0>x<bn0>x...". Only assert in batch
-        // mode: there a.max_seqlen_q == seqlen_q, so the input directly drives tile
-        // selection. In group mode a.max_seqlen_q is the packed total q length across
-        // the batch (sum of per-sequence lengths), not the per-sequence seqlen, so a
+        // bm0 crossover at max_seqlen_q == 128. The tile is embedded in the kernel name as
+        // "_b<bm0>x<bn0>x...". Only assert in batch mode: there a.max_seqlen_q == seqlen_q, so the
+        // input directly drives tile selection. In group mode a.max_seqlen_q is the packed total q
+        // length across the batch (sum of per-sequence lengths), not the per-sequence seqlen, so a
         // single input seqlen does not pin dispatch to one side of the crossover.
         if(mode == mode_enum::batch)
         {
@@ -2018,6 +2018,30 @@ std::string DecodeKernelOf(const std::string& kernel_name)
     return kernel_name.find("_packgqa_") == std::string::npos ? "sched" : "packgqa";
 }
 
+// A decode call runs a TDM kernel. One on merged heads folds a KV head's query heads into rows of
+// its tile ("_b<M>x" in its name): the heads are b*h*s*d or hold a single query, there are
+// several per KV head unless the tile is the one-wavefront one, and the folded rows fit M. A
+// single query per GQA head whose folded rows fit the tile of the kernel it reaches is folded.
+void ExpectDecodeKernel(
+    const std::string& kernel_name, int nhead, int nhead_k, int seqlen_q, bool perm)
+{
+    const std::string kind = DecodeKernelOf(kernel_name);
+    ASSERT_NE(kind, "other") << kernel_name;
+    std::smatch tile;
+    ASSERT_TRUE(std::regex_search(kernel_name, tile, std::regex("_b([0-9]+)x"))) << kernel_name;
+    const int ratio = nhead_k < 0 ? 1 : nhead / nhead_k;
+    const bool fits = seqlen_q * ratio <= std::stoi(tile[1]);
+    if(kind == "packgqa")
+    {
+        EXPECT_TRUE(seqlen_q == 1 || perm) << kernel_name;
+        EXPECT_TRUE(fits) << kernel_name;
+        if(kernel_name.find("_r1x1x1_r1x1x1_") == std::string::npos)
+            EXPECT_GT(ratio, 1) << kernel_name;
+    }
+    else if(seqlen_q == 1 && ratio > 1)
+        EXPECT_FALSE(fits) << kernel_name;
+}
+
 INSTANTIATE_TEST_SUITE_P(
     TestCkTileFmhaFwd,
     QuantScaleMergedDecode,
@@ -2093,8 +2117,7 @@ void RunMergedDecode(
         std::nullopt,
         &kernel_name);
     CHECK_FP8_SCHED_RESULT_AT(result, is_v_rowmajor, qscale, hdim);
-    // (which calls merge their heads is the dispatch's choice: the codegen tests check it)
-    EXPECT_NE(DecodeKernelOf(kernel_name), "other") << kernel_name;
+    ExpectDecodeKernel(kernel_name, nhead, nhead_k, seqlen_q, perm);
 }
 
 TEST_P(QuantScaleMergedDecode, DataTypeConfig)
@@ -2773,7 +2796,7 @@ TEST_P(QuantScaleMergeStride, DataTypeConfig)
     c.qscale                                          = quant_scale_enum::pertensor;
     const auto merged                                 = RunDirect(c);
     ASSERT_GE(merged.rc, 0) << merged.kernel;
-    EXPECT_NE(DecodeKernelOf(merged.kernel), "other") << merged.kernel;
+    ExpectDecodeKernel(merged.kernel, c.nhead, c.nhead_k, c.seqlen_q, true);
     for(int pad : {0, 1})
     {
         DirectCase u     = c;
