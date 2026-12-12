@@ -1377,6 +1377,45 @@ double compute_cvt_overhead(const problem_t& problem,
   const double wave_tile_n = static_cast<double>(wave.n);
   const double wave_tile_k = static_cast<double>(wave.k) / static_cast<double>(config.mi.k);
 
+  if (hardware.is_cdna5()) {
+    using h = heuristic_defaults_t;
+    const double lanes = static_cast<double>(kernel_wavefront_size(hardware, config));
+    const double MI_M  = static_cast<double>(config.mi.m);
+    const double MI_N  = static_cast<double>(config.mi.n);
+    const double MI_K  = static_cast<double>(config.mi.k);
+    if (!(lanes > 0.0) || !(MI_M > 0.0) || !(MI_N > 0.0) || !(MI_K > 0.0)) return 0.0;
+
+    // Every wave converts its own A rows and B columns of the K-iteration, 8 fp32 values per lane
+    // per group.
+    const double values_per_lane = (wave_tile_m + wave_tile_n) * static_cast<double>(wave.k) / lanes;
+    const double groups          = values_per_lane / 8.0;
+    // The hi/lo register rearrangement (v_swap_b32) exists when an MI tile holds more than 8 fp32
+    // values per lane (multiGroupXF32).
+    const double mi_values_per_lane = std::max(MI_M, MI_N) * MI_K / lanes;
+    const double swap_per_8         = (mi_values_per_lane > 8.0) ? h::GFX1250_XF32_SWAP_PER_8 : 0.0;
+    const double valu_insts         = h::GFX1250_FIT_CVT_SCALE * groups * (h::GFX1250_XF32_CVT_VALU_PER_8 + swap_per_8);
+    const double cvt_clk            = valu_insts * static_cast<double>(kernel_valu_cycles(hardware, config));
+
+    // WMMA time the conversion can hide under: 3 BF16 WMMAs per XF32 MI, issue interval scaled by
+    // the MI volume from the measured 16x16x32.
+    const double n_mi      = (wave_tile_m / MI_M) * (wave_tile_n / MI_N) * wave_tile_k;
+    const double wmma_clk  = wmma_bf16_issue(1.0) * (MI_M * MI_N * MI_K) / (16.0 * 16.0 * 32.0);
+    const double hidden    = h::GFX1250_XF32_CVT_HIDE_FRAC * 3.0 * n_mi * wmma_clk;
+    // Only the VALU instructions TensileLite places between WMMAs can hide under them: about
+    // GFX1250_XF32_CVT_VALU_PER_WMMA_INSPAN per WMMA; the rest runs with no WMMA in flight and is exposed.
+    const double in_span_insts = std::min(valu_insts, h::GFX1250_XF32_CVT_VALU_PER_WMMA_INSPAN * 3.0 * n_mi);
+    const double in_span_clk   = in_span_insts * static_cast<double>(kernel_valu_cycles(hardware, config));
+    const double exposed       = cvt_clk - std::min(in_span_clk, hidden);
+
+    if (runtime_options::get().debug_enabled) {
+      OLOG_DEBUG("xf32_cvt_valu_insts: " << valu_insts);
+      OLOG_DEBUG("xf32_cvt_clk: " << cvt_clk);
+      OLOG_DEBUG("xf32_cvt_hidden_clk: " << hidden);
+      OLOG_DEBUG("xf32_cvt_exposed_clk: " << exposed);
+    }
+    return exposed;
+  }
+
   // MFMA count and cycles
   const double N_MI = (wave_tile_m / config.mi.m) * (wave_tile_n / config.mi.n) * wave_tile_k;
 
@@ -2954,7 +2993,9 @@ static double tile_latency_impl(const problem_t&      problem,
     L_main *= cluster_lockstep_factor(
         static_cast<double>(std::max(config.cluster_dim.m, config.cluster_dim.n)), static_cast<double>(k_iters));
   L_main *= eff_scale;
-  L_main += L_cvt * static_cast<double>(num_main_iters) * compute_tile_penalty;
+  // Every K iteration converts its operands, not only the steady-state ones: the drain and last iterations
+  // (disassembled gfx1250 XF32 kernels convert in LoopEndL / toPGR1 too) pay it as well.
+  L_main += L_cvt * static_cast<double>(k_iters) * compute_tile_penalty;
 
   // L_ngll — drain iters (compute while consuming in-flight prefetches).
   const double L_ngll =
