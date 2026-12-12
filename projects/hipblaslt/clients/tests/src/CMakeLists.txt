@@ -45,6 +45,7 @@ target_sources(hipblaslt-test
         ${CMAKE_CURRENT_SOURCE_DIR}/experimental/contract_gemm_a2a_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/streamk5_test.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/streamk_multistream_test.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/gsu_mbsk_multistream_test.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/streamk_null_stream_test.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/synchronizer_size_check_test.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/row_uniformity_gtest.cpp
@@ -86,6 +87,15 @@ set_source_files_properties(
     TARGET_DIRECTORY hipblaslt-test
     PROPERTIES INCLUDE_DIRECTORIES
         "${PROJECT_SOURCE_DIR}/library/src/amd_detail/rocblaslt/include;${PROJECT_SOURCE_DIR}/library/src/amd_detail/rocblaslt/src/include;${PROJECT_SOURCE_DIR}/library/src/amd_detail/rocblaslt/src/fp_emulation/include"
+)
+
+# gsu_mbsk_multistream_test.cpp calls gsuFlagsForProblem. Keep rocblaslt/src/include
+# on this file only; that directory's utility.hpp would shadow the clients' one.
+set_source_files_properties(
+    ${CMAKE_CURRENT_SOURCE_DIR}/gsu_mbsk_multistream_test.cpp
+    TARGET_DIRECTORY hipblaslt-test
+    PROPERTIES INCLUDE_DIRECTORIES
+        "${PROJECT_SOURCE_DIR}/library/src/amd_detail/rocblaslt/include;${PROJECT_SOURCE_DIR}/library/src/amd_detail/rocblaslt/src/include;${PROJECT_SOURCE_DIR}/library/src/amd_detail/rocblaslt/src/rocroller/include"
 )
 
 if(NOT WIN32)

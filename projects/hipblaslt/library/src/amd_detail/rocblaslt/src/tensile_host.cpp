@@ -3951,6 +3951,12 @@ struct TensileDataGemm
     // Recent launch-time re-selections of an adaptive heuristic algo.
     AdaptiveReselectionMemo adaptiveReselections;
 
+    // MBSK flags placed in the workspace by initialize(), which the kernels
+    // already point at; every run has to clear them first. Null when the
+    // kernels use the handle's region.
+    void*  gsuFlags     = nullptr;
+    size_t gsuFlagBytes = 0;
+
 #ifndef HIPBLASLT_USE_ROCROLLER
     // The RocblasltContractionProblem this object was last created or set
     // from. useRocRoller() and the rocRoller-off selector read it; the Tensile
@@ -6446,6 +6452,68 @@ static rocblaslt_status bindSynchronizers(rocblaslt_handle                      
     return rocblaslt_status_success;
 }
 
+// The GSU region above is shared by every stream on the handle, so two MBSK
+// GEMMs in flight together (two streams, or two graphs captured with one handle
+// and replayed concurrently) consume each other's reduction flags. When the
+// caller's workspace has room, an MBSK kernel instead gets flags of its own
+// right after its partials, cleared on the launch stream before every launch.
+static size_t gsuWorkspaceFlagBytes(const TensileLite::ContractionSolution&    solution,
+                                    const TensileLite::ContractionProblemGemm& problem,
+                                    const TensileLite::Hardware&               hardware)
+{
+    // Amax keeps its counter in the same region, and grouped kernels index the
+    // handle's per-problem slots themselves.
+    if(solution.problemType.groupedGemm || solution.problemType.outputAmaxD)
+        return 0;
+    const uint32_t gsu = problem.getParams().gsu() > 0
+                             ? problem.getParams().gsu()
+                             : solution.calculateAutoGSU(problem, &hardware);
+    if(gsu <= 1 || problem.getAccumulation(hardware, solution.sizeMapping, gsu) != 3)
+        return 0;
+    return solution.requiredSynchronizerSize(problem, hardware);
+}
+
+static size_t gsuWorkspaceFlagOffset(size_t requiredWorkspaceBytes)
+{
+    constexpr size_t alignment = 256;
+    return (requiredWorkspaceBytes + alignment - 1) / alignment * alignment;
+}
+
+// Null, with *flagBytes 0, when the solution keeps the handle's region.
+static void* gsuWorkspaceFlags(const TensileLite::ContractionSolution&    solution,
+                               const TensileLite::ContractionProblemGemm& problem,
+                               const TensileLite::Hardware&               hardware,
+                               void*                                      workspace,
+                               size_t                                     workspaceBytes,
+                               size_t*                                    flagBytes)
+{
+    *flagBytes         = 0;
+    const size_t bytes = workspace ? gsuWorkspaceFlagBytes(solution, problem, hardware) : 0;
+    if(bytes == 0)
+        return nullptr;
+    const size_t offset
+        = gsuWorkspaceFlagOffset(solution.requiredWorkspaceSize(problem, hardware));
+    if(offset + bytes > workspaceBytes)
+        return nullptr;
+    *flagBytes = bytes;
+    return static_cast<char*>(workspace) + offset;
+}
+
+// Includes the flags only when `budget` holds them: a workspace without room
+// for them still runs the solution, on the handle's region.
+static size_t reportedWorkspaceSize(const TensileLite::ContractionSolution&    solution,
+                                    const TensileLite::ContractionProblemGemm& problem,
+                                    const TensileLite::Hardware&               hardware,
+                                    size_t                                     budget)
+{
+    const size_t required = solution.requiredWorkspaceSize(problem, hardware);
+    const size_t flags    = gsuWorkspaceFlagBytes(solution, problem, hardware);
+    if(flags == 0)
+        return required;
+    const size_t withFlags = gsuWorkspaceFlagOffset(required) + flags;
+    return withFlags <= budget ? withFlags : required;
+}
+
 namespace
 {
     thread_local int t_lastLaunchedIndex = -1;
@@ -7355,6 +7423,15 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
             auto skInputs = GetTensileInputs(prob);
             skInputs.Synchronizer
                 = synchronizerForSolution(*solution, prob.streamKFlags, prob.Synchronizer);
+            size_t gsuFlagBytes = 0;
+            void*  gsuFlags     = gsuWorkspaceFlags(*solution,
+                                               data->problem,
+                                               *hardware,
+                                               prob.workspace,
+                                               prob.workspaceSize,
+                                               &gsuFlagBytes);
+            if(gsuFlags)
+                skInputs.Synchronizer = gsuFlags;
             auto kernels = solution->solve(data->problem, skInputs, *hardware);
             // Remove this after supports getting comgr buffers from hip.
             bool isPreloaded = false;
@@ -7399,13 +7476,18 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
 
             // An event that cannot be recorded costs the sample, not the GEMM.
             t_lastLaunchedIndex = solution->index;
-            status              = hip2RocStatus(
-                adapter->launchKernels(kernels,
-                                       prob.stream,
-                                       measurement.start(),
-                                       measurement.stop(),
-                                       isPreloaded,
-                                       TensileLite::hip::EventRecording::BestEffort));
+            status              = gsuFlags == nullptr
+                                      ? rocblaslt_status_success
+                                      : hip2RocStatus(
+                                          hipMemsetAsync(gsuFlags, 0, gsuFlagBytes, prob.stream));
+            if(status == rocblaslt_status_success)
+                status = hip2RocStatus(
+                    adapter->launchKernels(kernels,
+                                           prob.stream,
+                                           measurement.start(),
+                                           measurement.stop(),
+                                           isPreloaded,
+                                           TensileLite::hip::EventRecording::BestEffort));
             if(prob.adaptive_launch)
                 prob.adaptive_launch->probed
                     = status == rocblaslt_status_success
@@ -7743,8 +7825,19 @@ rocblaslt_status makeArgument(rocblaslt_handle             handle,
                 log_error(__func__, "no Stream-K flag region left for this stream");
                 return s;
             }
+            size_t gsuFlagBytes = 0;
+            void*  gsuFlags     = gsuWorkspaceFlags(*solution,
+                                               data->problem,
+                                               *hardware,
+                                               workspace,
+                                               workspaceSizeInBytes,
+                                               &gsuFlagBytes);
+            if(gsuFlags)
+                data->inputs.Synchronizer = gsuFlags;
 
-            data->kernels = solution->solve(data->problem, data->inputs, *hardware);
+            data->kernels      = solution->solve(data->problem, data->inputs, *hardware);
+            data->gsuFlags     = gsuFlags;
+            data->gsuFlagBytes = gsuFlagBytes;
         }
         else if(gemmType == rocblaslt::RocGemmType::ROCBLASLT_GROUPED_GEMM)
         {
@@ -8019,7 +8112,12 @@ rocblaslt_status runKernelFromInvocation(rocblaslt_handle       handle,
                                               hotIterations,
                                               true);
             }
-            status = hip2RocStatus(adapter->launchKernels(data->kernels, stream, start, stop));
+            status = data->gsuFlags == nullptr
+                         ? rocblaslt_status_success
+                         : hip2RocStatus(
+                             hipMemsetAsync(data->gsuFlags, 0, data->gsuFlagBytes, stream));
+            if(status == rocblaslt_status_success)
+                status = hip2RocStatus(adapter->launchKernels(data->kernels, stream, start, stop));
             if(rocblaslt::Debug::Instance().printLogAsMarker())
                 rocblaslt::Debug::Instance().logMarkerStop();
 
@@ -8367,7 +8465,8 @@ void _convertToHeuristicResultArray(
         heuristicResultsArray[i].algo.max_workspace_bytes = maxWorkSpaceBytes;
         heuristicResultsArray[i].algo.fallback            = false;
         heuristicResultsArray[i].state                    = rocblaslt_status_success;
-        heuristicResultsArray[i].workspaceSize = solution->requiredWorkspaceSize(problem, hardware);
+        heuristicResultsArray[i].workspaceSize
+            = reportedWorkspaceSize(*solution, problem, hardware, maxWorkSpaceBytes);
     }
     for(size_t i = *returnAlgoCount; i < requestedAlgoCount; i++)
     {
@@ -9247,7 +9346,8 @@ rocblaslt_status getAllSolutions(MyProblem&                                     
         heuristicResults[i].algo.fallback            = false;
         heuristicResults[i].state                    = rocblaslt_status_success;
         if constexpr(std::is_same<MyProblem, TensileLite::ContractionProblemGemm>::value)
-            heuristicResults[i].workspaceSize = solution->requiredWorkspaceSize(prob, *hardware);
+            heuristicResults[i].workspaceSize
+                = reportedWorkspaceSize(*solution, prob, *hardware, maxWorkSpaceBytes);
         else
             heuristicResults[i].workspaceSize = 0;
 
@@ -9594,7 +9694,8 @@ rocblaslt_status isSolutionSupported(rocblaslt_handle        handle,
                       "problem; not supported");
             return rocblaslt_status_invalid_value;
         }
-        *workspaceSizeInBytes = solution->requiredWorkspaceSize(tensile_prob, *hardware);
+        *workspaceSizeInBytes = reportedWorkspaceSize(
+            *solution, tensile_prob, *hardware, tensile_prob.workspaceSize());
     }
     else if constexpr(std::is_same<MyProblem, TensileLite::ContractionProblemGroupedGemm>::value)
     {
