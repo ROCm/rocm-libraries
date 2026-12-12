@@ -69,6 +69,13 @@ extern "C" {
 *  In the final stage \ref rocsparse_check_spmat_stage_compute, the actual computation is performed.
 *
 *  \note
+*  The size of the temporary storage buffer depends on the \ref rocsparse_spmat_storage_mode attribute
+*  of \p mat: unsorted storage can need a larger buffer than sorted storage, for example for COO and ELL
+*  matrices. Set the storage mode before the buffer size stage. After changing it, repeat the buffer
+*  size stage and allocate a buffer of the new size before the compute stage. The compute stage cannot
+*  check the size of the buffer it is given.
+*
+*  \note
 *  This routine does not support execution in a hipGraph context.
 *
 *  \note
@@ -83,18 +90,28 @@ extern "C" {
 *  @param[in]
 *  stage       check_matrix stage for the matrix computation.
 *  @param[out]
-*  buffer_size number of bytes of the temporary storage buffer. buffer_size is set when
-*              \p temp_buffer is nullptr.
+*  buffer_size number of bytes of the temporary storage buffer. When \p stage is
+*              \ref rocsparse_check_spmat_stage_buffer_size, the required size is written to
+*              \p buffer_size, which must not be nullptr. The
+*              \ref rocsparse_check_spmat_stage_compute stage does not use \p buffer_size.
 *  @param[in]
-*  temp_buffer temporary storage buffer allocated by the user. When a nullptr is passed,
-*              the required allocation size (in bytes) is written to \p buffer_size and
-*              function returns without performing the checking operation.
+*  temp_buffer temporary storage buffer allocated by the user, of the size returned by the
+*              \ref rocsparse_check_spmat_stage_buffer_size stage. Only the
+*              \ref rocsparse_check_spmat_stage_compute stage uses \p temp_buffer; the buffer
+*              size stage ignores it. The stage is selected by \p stage only: a compute stage
+*              call with a nullptr \p temp_buffer does not query the buffer size, and returns
+*              \ref rocsparse_status_invalid_pointer for CSR, CSC, ELL and BSR matrices, and for
+*              COO matrices with at least one entry. \p buffer_size and \p temp_buffer cannot
+*              both be nullptr in either stage.
 *
 *  \retval     rocsparse_status_success the operation completed successfully.
 *  \retval     rocsparse_status_invalid_handle the library context was not initialized.
 *  \retval     rocsparse_status_invalid_pointer \p mat, \p buffer_size, \p temp_buffer, or \p data_status pointer
 *              is invalid.
 *  \retval     rocsparse_status_invalid_value the value of \p stage is incorrect.
+*  \retval     rocsparse_status_not_implemented the format, index types, or data type of \p mat are not
+*              supported, \p mat is batched, or \p mat is an ELL matrix with
+*              \ref rocsparse_storage_mode_unsorted and an ELL width above 2^32 - 1. Both stages return it.
 *
 *  \par Example
 *  This example checks whether a matrix is upper triangular. The matrix passed to
