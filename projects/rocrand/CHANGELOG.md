@@ -21,6 +21,10 @@ Documentation for rocRAND is available at
 
 * Fixed a data race in the `poisson` distribution when `rocrand_set_stream` is called while a Poisson table update is still pending on the previous stream.
 
+### Resolved Issues
+
+* Fixed test failures in test_rocrand_config_dispatch on gfx906 targets and also SPIR-V builds.
+
 ## rocRAND 5.3.0 for ROCm 10.3.0
 
 ### Changed
