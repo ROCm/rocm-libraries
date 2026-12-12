@@ -3824,7 +3824,6 @@ class TestAttentionDenseGfx950CodegenKnobs(unittest.TestCase):
                 with self.subTest(persistent=persistent, head_size=head_size):
                     off = self._spec(base)
                     on = self._spec(base, scalar_dma_offset=True)
-                    off_kernel = self._build(off)
                     on_kernel = self._build(on)
                     self.assertEqual(verify(on_kernel), [])
                     # The default body reads its strides and takes its own scalar
