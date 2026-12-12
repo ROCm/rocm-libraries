@@ -90,6 +90,16 @@ if(Python3_FOUND)
   # embedded std, jitkc key / bir.
   add_test(NAME jitkc_check_lang COMMAND ${_py} ${_B}/tests/lang/check_lang.py ${CMAKE_BINARY_DIR})
   set_tests_properties(jitkc_check_lang PROPERTIES LABELS "nogpu" TIMEOUT 600)
+  # Source-line tables (--debug-lines): the code unchanged, the key, and instructions at their jkl lines (plain, std,
+  # device functions) read back with the SDK's llvm-dwarfdump / llvm-objdump (without them: skipped).
+  find_program(JITKC_LLVM_DWARFDUMP llvm-dwarfdump HINTS ${_jitkc_llvm_libdir}/../bin ${ROCM_PATH}/lib/llvm/bin NO_DEFAULT_PATH)
+  set(_jitkc_llvm_bin)
+  if(JITKC_LLVM_DWARFDUMP)
+    get_filename_component(_jitkc_llvm_bin "${JITKC_LLVM_DWARFDUMP}" DIRECTORY)
+  endif()
+  add_test(NAME jitkc_debug_lines COMMAND ${_py} ${_B}/tests/debug_lines/check_debug_lines.py ${CMAKE_BINARY_DIR}
+                                          ${_jitkc_llvm_bin})
+  set_tests_properties(jitkc_debug_lines PROPERTIES LABELS "nogpu" TIMEOUT 600 SKIP_RETURN_CODE 77)
   add_test(NAME jitkc_lds COMMAND ${_py} ${_B}/kb/tools/jitkc_lds.py --self-test)
   set_tests_properties(jitkc_lds PROPERTIES LABELS "nogpu" TIMEOUT 120)
   # All of jitkc's C and C++ builds and behaves the same on every compiler and OS: no compiler extensions, platform

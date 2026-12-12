@@ -1,0 +1,9 @@
+{
+ "schema": "jitkc.descriptor/v0",
+ "name": "debug_lines",
+ "std": "1",
+ "doc": "Source-line tables (--debug-lines): one case per knob value (tests/debug_lines/check_debug_lines.py)",
+ "params": [{"name": "x", "type": "ptr<f32,global>"}, {"name": "y", "type": "ptr<f32,global>"}, {"name": "n", "type": "i32"}],
+ "knobs": [{"name": "case", "type": "enum", "default": "plain", "values": ["plain", "std", "func", "func_inline"]}],
+ "launch": {"workgroup": ["64"], "grid": ["(n + 63) / 64"]}
+}
