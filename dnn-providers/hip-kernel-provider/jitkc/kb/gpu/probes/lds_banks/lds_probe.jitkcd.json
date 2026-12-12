@@ -3,7 +3,8 @@
            {"name":"addrs","type":"ptr<i32,global>","doc":"byte address of each lane of the wave (the access pattern)"},
            {"name":"iters","type":"i32","doc":"loop iterations (16 instructions each)"}],
  "knobs":[{"name":"cls","type":"enum","role":"semantic","default":"read_b32",
-           "values":["read_b32","read_b64","read_b96","read_b128","read2_b32","read_tr16_b64",
-                     "write_b32","write_b64","write_b96","write_b128","write2_b32"],
+           "values":["read_b32","read_b64","read_b96","read_b128","read2_b32","read2_b64","read2st64_b64",
+                     "read_tr16_b64","read_tr8_b64","read_tr4_b64","read_tr6_b96",
+                     "write_b32","write_b64","write_b96","write_b128","write2_b32","write2_b64"],
            "doc":"LDS access class (kb/tools/jitkc_lds.py CLASSES)"}],
  "launch":{"workgroup":[256],"grid":[1024]}}

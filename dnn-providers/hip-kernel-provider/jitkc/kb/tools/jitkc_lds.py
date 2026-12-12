@@ -15,7 +15,11 @@
 
 THE MODEL (one source of truth: the LDS block of std/target.lua, which std.lds also reads)
   Per processor and access class (read_b32/b64/b96/b128, write_b32/b64/b96/b128, read2_b32 / write2_b32 =
-  ds_read2_b32 / ds_write2_b32 with adjacent offsets, read_tr16_b64 = ds_read_b64_tr_b16):
+  ds_read2_b32 / ds_write2_b32 with adjacent offsets, read2_b64 / write2_b64 = ds_read2_b64 / ds_write2_b64 with
+  adjacent offsets, read2st64_b64 = ds_read2st64_b64 with offsets 0 and 1 (512 bytes apart), read_tr16_b64 /
+  read_tr8_b64 / read_tr4_b64 / read_tr6_b96 = gfx950's ds_read_b64_tr_b16 / _tr_b8 / _tr_b4 / ds_read_b96_tr_b6).
+  A pair class (read2 / write2 / read2st64) prices each offset as one pass; a pair with any other offsets is priced
+  pass by pass with the same rule (cost_pair), which is what std.lds does for the pairs the compiler forms:
   - phase: lane masks. Two lanes are served in the same phase when parity(lane & m) agrees for every mask m
     ({} = the whole wave in one phase);
   - period: bytes. In one phase, two different dwords conflict when (dword * 4) % period is equal (a bank of
@@ -64,13 +68,23 @@ CLASSES = {
     "read_b96": ("read", 12, 16, 3),
     "read_b128": ("read", 16, 16, 4),
     "read2_b32": ("read", 8, 4, 2),
+    "read2_b64": ("read", 16, 8, 4),
+    "read2st64_b64": ("read", 8, 8, 4),
     "read_tr16_b64": ("read", 8, 8, 2),
+    "read_tr8_b64": ("read", 8, 8, 2),
+    "read_tr4_b64": ("read", 8, 8, 2),
+    "read_tr6_b96": ("read", 12, 16, 3),
     "write_b32": ("write", 4, 4, 1),
     "write_b64": ("write", 8, 8, 2),
     "write_b96": ("write", 12, 16, 3),
     "write_b128": ("write", 16, 16, 4),
     "write2_b32": ("write", 8, 4, 2),
+    "write2_b64": ("write", 16, 8, 4),
 }
+# pair classes whose second offset is not adjacent: the second half's dword distance (ds_read2st64: 64 x 8 bytes)
+PAIR_GAP_DWORDS = {"read2st64_b64": 128}
+# classes std.lds.cost cannot express (contiguous dwords only): left out of tests/std/selftest/lds_model.jitkc
+STD_SKIP = ("read2st64_b64",)
 WIDTH = {"b32": 4, "b64": 8, "b96": 12, "b128": 16}
 PROBE_LDS_BYTES = (
     16384  # the probe's LDS array (kb/gpu/probes/lds_banks/lds_probe.jitkc)
@@ -204,7 +218,28 @@ def phase_of(lane, masks):
 
 def lane_dwords(cls, addr):
     w = CLASSES[cls][3]
+    gap = PAIR_GAP_DWORDS.get(cls)
+    if gap:
+        return [addr // 4 + i for i in range(w // 2)] + [
+            addr // 4 + gap + i for i in range(w // 2)
+        ]
     return [addr // 4 + i for i in range(w)]
+
+
+def footprint(cls):
+    """Bytes from a lane's address to the end of its last dword."""
+    return max(lane_dwords(cls, 0)) * 4 + 4
+
+
+def cost_pair(row, half_bytes, addrs0, addrs1):
+    """Cycles of one read2 / write2 instruction with arbitrary offsets: each offset's per-lane addresses (half_bytes
+    a lane: 8 for a *_b64 pair, 4 for *_b32) priced as one pass of the pair class's rule, summed, at least the
+    class's floor. Equals cost() for the adjacent offsets the pair classes are measured with.
+    """
+    one = dict(row, passes=1, floor=0)
+    half = "read_b64" if half_bytes == 8 else "read_b32"
+    t = cost(one, half, addrs0)[0] + cost(one, half, addrs1)[0]
+    return max(t, row.get("floor", 0))
 
 
 def cost(row, cls, addrs):
@@ -304,6 +339,14 @@ def slot_addr(cls, i):
         return 4 * i
     if cls == "write2_b32":
         return 8 * i + 4 * ((i >> 4) & 1) + 8 * (i >> 5)
+    if cls in ("read2_b64", "read2st64_b64"):
+        return (
+            8 * i
+        )  # a lane's second half is the next lane's first (read2_b64) or 512 bytes on
+    if cls == "write2_b64":
+        # 16 bytes a lane, every second group of 8 shifted by 8 bytes: in each 16-lane phase the 16 first halves
+        # cover 32 banks, and so do the second halves
+        return 16 * i + 8 * ((i >> 3) & 1) + 16 * (i >> 4)
     return max(CLASSES[cls][1], CLASSES[cls][2]) * i
 
 
@@ -318,8 +361,10 @@ def patterns(wave, cls):
     slot = max(nbytes, al)
     out = []
 
+    span = max(slot, footprint(cls))
+
     def ok(addrs):
-        if any(a % al or a < 0 or a + slot > PROBE_LDS_BYTES for a in addrs):
+        if any(a % al or a < 0 or a + span > PROBE_LDS_BYTES for a in addrs):
             return False
         if op == "write":
             dws = [d for a in addrs for d in lane_dwords(cls, a)]
@@ -649,7 +694,7 @@ def fit_target(data_t, models_t):
         for K in sorted(Ks, key=lambda k: (len(k), sorted(k))):
             masks = masks_for(K, n)
             for period in (64, 128, 256, 512):
-                for passes in ((1, 2) if CLASSES[cls][3] == 2 else (1,)):
+                for passes in ((1, 2) if CLASSES[cls][3] in (2, 4) else (1,)):
                     row = {"phase": masks, "period": period, "passes": passes}
                     free = cost(row, cls, pats[0][1])[0]
                     # a throughput floor (the fewest cycles an instruction takes): none, or above the
@@ -680,6 +725,8 @@ def golden_block(models):
     for t in sorted(models):
         m = models[t]
         for cls in CLASSES:
+            if cls in STD_SKIP:
+                continue
             if cls not in m:
                 continue
             r = m[cls]

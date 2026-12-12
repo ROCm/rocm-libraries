@@ -109,10 +109,10 @@ float launch(Kernel& k, void* out, void* addrs, int iters, int nwg, int n)
 }
 
 // Workgroup 0's output against the pattern: a read class sees its first dword's index (the LDS holds dword i = i),
-// a write class its own lane + 1. read_tr16_b64 moves data between lanes: not checked.
+// a write class its own lane + 1. The transposing reads (read_tr*) move data between lanes: not checked.
 const char* checkPattern(const Pattern& p, const std::vector<int>& got, int wave)
 {
-    if(p.cls == "read_tr16_b64")
+    if(p.cls.rfind("read_tr", 0) == 0)
     {
         return "n/a";
     }

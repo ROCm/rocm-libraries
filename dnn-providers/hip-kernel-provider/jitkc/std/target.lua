@@ -148,7 +148,9 @@ end
 -- One row per processor (every table target, gfx906 too), one entry per LDS access class:
 --   read_b32 / b64 / b96 / b128, write_b32 / b64 / b96 / b128   ds_read_b* / ds_write_b* (ds_load / ds_store)
 --   read2_b32, write2_b32   ds_read2_b32 / ds_write2_b32 with adjacent offsets (8 bytes at 4-byte alignment)
---   read_tr16_b64           ds_read_b64_tr_b16 (gfx950)
+--   read2_b64, write2_b64   ds_read2_b64 / ds_write2_b64 (two 8-byte offsets); read2st64_b64 ds_read2st64_b64 (offsets
+--                           in units of 512 bytes). A pair with other offsets: each offset one pass of the same rule
+--   read_tr16_b64, read_tr8_b64, read_tr4_b64, read_tr6_b96   ds_read_b64_tr_b16 / _b8 / _b4, ds_read_b96_tr_b6 (gfx950)
 -- Entry: phase = lane masks (two lanes share a phase when parity(lane & m) agrees for every m; {} = the whole
 -- wave), period = bytes (in one phase, different dwords with equal (dword * 4) % period conflict; one dword read
 -- by several lanes is one access), passes (default 1; read2/write2: the two offsets are two passes), floor (default
@@ -172,7 +174,16 @@ local LDS = {
     read2_b32 = {phase = {32}, period = 128, passes = 2},
     write_b32 = {phase = {32}, period = 128, floor = 4}, write_b64 = {phase = {32, 16}, period = 128, floor = 6},
     write_b96 = {phase = {32, 16, 8}, period = 128, floor = 10}, write_b128 = {phase = {32, 16, 8}, period = 128, floor = 13},
-    write2_b32 = {phase = {32}, period = 128, passes = 2, floor = 6}},
+    write2_b32 = {phase = {32}, period = 128, passes = 2, floor = 6},
+    -- the pairs LLVM forms from two 8-byte accesses with one base (b64 fragment reads, paired K steps): one pass per
+    -- offset. Not yet probed: read_b64 / write_b64's rule per offset is assumed; on gfx950 rocprofv3 counters of one
+    -- std.block.gemm layout (kb/gpu/gfx950.md) equal gfx942's, i.e. this 128-byte rule, not gfx950's 256-byte b64 one
+    read2_b64 = {phase = {32, 16}, period = 128, passes = 2,
+      label = "UNVERIFIED(assumed: read_b64's gfx942 rule per offset; gfx950 hardware counters of one layout agree)"},
+    read2st64_b64 = {phase = {32, 16}, period = 128, passes = 2,
+      label = "UNVERIFIED(assumed: read_b64's gfx942 rule per offset)"},
+    write2_b64 = {phase = {32, 16}, period = 128, passes = 2, floor = 12,
+      label = "UNVERIFIED(assumed: write_b64's rule per offset, floor two write_b64)"}},
   gfx90a = {like = "gfx942", label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json); SOURCED(MI200 CDNA2 ISA sec. 11.1 p.86: 32 banks x 4 B)"},
   -- gfx950: the CDNA4 ISA (sec. 11.1 p.95) gives 64 banks x 4 B (a 256-byte period) for the whole LDS; the probe measures
   -- that period only on b64 / b128 / tr16 reads; b32 and b96 reads, read2 and every write conflict on a 128-byte
@@ -180,7 +191,11 @@ local LDS = {
   gfx950 = {like = "gfx942", label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json)",
     read_b64 = {phase = {32}, period = 256, label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json); SOURCED(CDNA4 ISA sec. 11.1 p.95: 64 banks x 4 B)"},
     read_b128 = {phase = {32, 28}, period = 256, label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json); SOURCED(CDNA4 ISA sec. 11.1 p.95: 64 banks x 4 B)"},
-    read_tr16_b64 = {phase = {32}, period = 256, label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json); SOURCED(CDNA4 ISA sec. 11.1 p.95: 64 banks x 4 B)"}},
+    read_tr16_b64 = {phase = {32}, period = 256, label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json); SOURCED(CDNA4 ISA sec. 11.1 p.95: 64 banks x 4 B)"},
+    -- the narrower transposing reads (CDNA4 ISA sec. 11.4 p.98), not yet probed
+    read_tr8_b64 = {phase = {32}, period = 256, label = "UNVERIFIED(assumed: read_tr16_b64's rule)"},
+    read_tr4_b64 = {phase = {32}, period = 256, label = "UNVERIFIED(assumed: read_tr16_b64's rule)"},
+    read_tr6_b96 = {phase = {32, 20, 8}, period = 128, label = "UNVERIFIED(assumed: read_b96's rule)"}},
   gfx908 = {like = "gfx942", label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json); SOURCED(MI100 CDNA1 ISA sec. 11.1 p.85: 32 banks x 4 B)",
     write_b128 = {phase = {32, 16, 8}, period = 128, floor = 10}},
   gfx906 = {like = "gfx908", label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json); SOURCED(Vega 7nm ISA sec. 10.1 p.82: 32 banks x 4 B)"},
@@ -271,8 +286,9 @@ local LDS = {
 }
 -- END LDS MODELS
 
-local LDS_CLASSES = {"read_b32", "read_b64", "read_b96", "read_b128", "read2_b32", "read_tr16_b64",
-                     "write_b32", "write_b64", "write_b96", "write_b128", "write2_b32"}
+local LDS_CLASSES = {"read_b32", "read_b64", "read_b96", "read_b128", "read2_b32", "read2_b64", "read2st64_b64",
+                     "read_tr16_b64", "read_tr8_b64", "read_tr4_b64", "read_tr6_b96",
+                     "write_b32", "write_b64", "write_b96", "write_b128", "write2_b32", "write2_b64"}
 local LABEL_RANK = {UNVERIFIED = 0, SOURCED = 1, VERIFIED = 2}
 local function label_rank(l)
   for i = 1, #l do if l:sub(i, i) == "(" then return LABEL_RANK[l:sub(1, i - 1)] end end
