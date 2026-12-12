@@ -288,6 +288,8 @@ namespace rocblaslt
         // Heuristic-query tag in rocblaslt_matmul_algo::data[4..7] (data[0..3] is
         // the solution index): data[4] bit 0 = eligible for launch-time
         // re-selection, data[5] = tag version, data[6..7] = hint at query.
+        // data[4] is shared: bit 1 marks a stored SolutionUID. Set and test only
+        // bit 0 here. rocblaslt_algo_fields.hpp lists every bit.
         constexpr uint8_t c_algoTagVersion = 1;
 
         inline void tagAlgo(uint8_t* data, uint32_t queryHint)
