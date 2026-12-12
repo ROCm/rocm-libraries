@@ -371,18 +371,21 @@ typed_test_def(HipcubBlockLoadStoreTests, name_suffix, LoadStoreDiscardIterator)
                             input.size() * sizeof(typename decltype(input)::value_type),
                             hipMemcpyHostToDevice));
 
-        // Running kernel for discard case
-        Type* dummy;
-        HIP_CHECK(hipMalloc(&dummy, guarded_elements * sizeof(Type)));
+        // Test with discard output iterator
+        auto discard_itr = test_utils::make_discard_iterator();
 
+        // Running kernel
         load_store_guarded_kernel<Type*,
-                                  Type*,
+                                  decltype(discard_itr),
                                   load_method,
                                   store_method,
                                   block_size,
                                   items_per_thread>
-            <<<dim3(grid_size), dim3(block_size)>>>(device_input, dummy, dummy, guarded_elements);
-        HIP_CHECK(hipFree(dummy));
+            <<<dim3(grid_size), dim3(block_size)>>>(device_input,
+                                                    discard_itr,
+                                                    discard_itr,
+                                                    guarded_elements);
+        HIP_CHECK(hipGetLastError());
 
         // Running kernel
         load_store_guarded_kernel<Type *,
@@ -395,6 +398,7 @@ typed_test_def(HipcubBlockLoadStoreTests, name_suffix, LoadStoreDiscardIterator)
                                                     device_unguarded_elements,
                                                     device_guarded_elements,
                                                     guarded_elements);
+        HIP_CHECK(hipGetLastError());
 
         // Reading results from device
         HIP_CHECK(hipMemcpy(unguarded.data(),
