@@ -81,6 +81,48 @@ LARGE_MEMORY_ENV = {"HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP": "1"}
 # this test runs in its own process.
 STREAMK_DEADLOCK_TEST = "StreamKMultiStream.ConcurrentStreamsDoNotDeadlock"
 STREAMK_DEADLOCK_ENV = {"TENSILE_PERSISTENT_FIXED_GRID": "360"}
+# Tests that skip unless a mode is set when hipblaslt-test starts: the library reads these
+# variables once per process, so each mode gets its own process and the shards leave its
+# tests out. Each entry is (process name, gtest filter, environment).
+# - Stream-K fast_check cases: on gfx1250-strict the library offers Stream-K solutions only
+#   when TENSILE_SOLUTION_SELECTION_METHOD=2 at startup (streamk_unavailable_reason() in
+#   clients/common/include/testing_matmul.hpp).
+# - Adaptive sm_count tests (clients/tests/src/adaptive_sm_count_gtest.cpp): the ones that
+#   need the adaptive mode on, then the ones that need a forced hint with probes. FORCE is a
+#   CU count; any value works for these tests. The two AdaptiveSmCountCotenant tests stay
+#   out: a cotenant test that held every CU once hung a gfx1250 CI GPU (that test was
+#   removed), and these hold a quarter of the CUs and have not been checked on gfx1250.
+MODE_PROCESSES = [
+    (
+        "hipblaslt_test_shard_streamk_selection",
+        "*_fast_check_streamk_*",
+        {"TENSILE_SOLUTION_SELECTION_METHOD": "2"},
+    ),
+    (
+        "hipblaslt_test_shard_adaptive",
+        "AdaptiveSmCount_pre_checkin.StreamKOffIsUntagged"
+        ":AdaptiveSmCount_pre_checkin.CaptureLeavesTheStateAlone"
+        ":AdaptiveSmCount_pre_checkin.ProbeLaunchHoldsTheStreamLockBetweenItsPhases"
+        ":AdaptiveSmCount_pre_checkin.NonProbeLaunchReleasesTheStreamLock"
+        ":TuningCache_pre_checkin.FileEntryIsNotAdaptiveTagged",
+        {"HIPBLASLT_ADAPTIVE_SM_COUNT": "1"},
+    ),
+    (
+        "hipblaslt_test_shard_adaptive_forced",
+        "AdaptiveSmCount_pre_checkin.ForcedHintForQueryAndLaunchAuto"
+        ":AdaptiveSmCount_pre_checkin.ForcedHintForQueryAndLaunchOn"
+        ":AdaptiveSmCount_pre_checkin.CapturedLaunchDoesNotReselect"
+        ":AdaptiveSmCount_pre_checkin.LaunchReselectsOnceForAnotherHint"
+        ":AdaptiveSmCount_pre_checkin.UniformSummationOrderReselects"
+        ":AdaptiveSmCount_pre_checkin.LaunchSwapsToTheSolutionPickedAtTheLaunchHint"
+        ":AdaptiveSmCountLongK_pre_checkin.ReselectsWithoutWorkspace"
+        ":AdaptiveSmCount_pre_checkin.ProbeProducesAReading",
+        {
+            "HIPBLASLT_ADAPTIVE_SM_COUNT_FORCE": "32",
+            "HIPBLASLT_ADAPTIVE_SM_COUNT_FORCE_PROBE": "1",
+        },
+    ),
+]
 # How often a running hipBLASLt process reports its progress to the console.
 PROGRESS_SECONDS = 120
 # gtest's line for one finished test, e.g. "[  FAILED  ] Suite.Test/3, where GetParam() = 7"
@@ -97,11 +139,28 @@ class CheckFailed(Exception):
 
 
 def error(message):
-    print(f"::error::{message}", flush=True)
+    print(f"::error::{annotation_text(message)}", flush=True)
 
 
 def warning(message):
-    print(f"::warning::{message}", flush=True)
+    print(f"::warning::{annotation_text(message)}", flush=True)
+
+
+def annotation_text(text):
+    """``text`` as one GitHub annotation: scrubbed like the public log, with %, CR and LF
+    escaped as GitHub requires (%25, %0D, %0A). Unescaped, only the first line of a
+    multi-line message, e.g. a gtest skip reason from the private XML, becomes the
+    annotation and the rest is printed to the public log as it is. The scrubber drops a
+    line whole, so callers put untrusted text on its own line to keep the rest."""
+    scrubbed = scrub_text(Scrubber(timing="pytest"), text)
+    return scrubbed.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def skip_warning(test_name, condition, reason):
+    """Warn that test_name skipped ``condition`` (e.g. "under {...}"). The reason comes
+    from the private gtest XML, so it goes on its own line: if the scrubber drops it (a line
+    naming firmware, say), the annotation still names the test."""
+    warning(f"{test_name} skipped {condition}:\n{reason}")
 
 
 def summary(text):
@@ -150,6 +209,20 @@ def gtest_filter_selects(test_name, gtest_filter):
         )
 
     return matches_any(positive or "*") and not matches_any(negative)
+
+
+def shard_gtest_filter(user_filter):
+    """The shards' filter: the user's, minus what runs in its own process (the large-memory
+    groups, the Stream-K deadlock test and MODE_PROCESSES), e.g. "*smoke*-*bad_arg*"
+    becomes "*smoke*-*bad_arg*:<large-memory tests>:<Stream-K test>:<mode tests>"."""
+    included, _, excluded = user_filter.partition("-")
+    excluded_patterns = ":".join(
+        ([excluded] if excluded else [])
+        + LARGE_MEMORY_TESTS
+        + [STREAMK_DEADLOCK_TEST]
+        + [gtest_filter for _, gtest_filter, _ in MODE_PROCESSES]
+    )
+    return f"{included or '*'}-{excluded_patterns}"
 
 
 def scrub_text(scrubber, text):
@@ -367,14 +440,16 @@ def check_code_objects_target(library):
 
 
 def parse_gtest_xml(path):
-    """{"run": count, "failed": [names], "skipped": {name: message}} from a gtest report."""
+    """{"run": count, "ran_tests": [names], "failed": [names], "skipped": {name: message}} from a
+    gtest report."""
     root = ET.parse(path).getroot()
-    results = {"run": 0, "failed": [], "skipped": {}}
+    results = {"run": 0, "ran_tests": [], "failed": [], "skipped": {}}
     for case in root.iter("testcase"):
         if case.get("status") != "run":
             continue
         results["run"] += 1
         name = f"{case.get('classname')}.{case.get('name')}"
+        results["ran_tests"].append(name)
         if case.find("failure") is not None:
             results["failed"].append(name)
         elif case.get("result") == "skipped":
@@ -510,6 +585,21 @@ def parse_test_list(text):
     return names
 
 
+def missing_named_tests(gtest_filter, ran_tests):
+    """The exact test names (no '*' or '?') in a gtest filter's positive part that are not in
+    ran_tests. A renamed test drops out of MODE_PROCESSES without emptying its group, e.g.
+    "A.x:A.y" still runs A.x; A.y's new name then runs in a shard without the mode and skips.
+    """
+    names = (name.strip() for name in gtest_filter.partition("-")[0].split(":"))
+    return [
+        name
+        for name in names
+        if name
+        and not any(wildcard in name for wildcard in "*?")
+        and name not in ran_tests
+    ]
+
+
 def list_tests(test_binary, gtest_filter):
     """Full names of the tests gtest selects for gtest_filter."""
     output = subprocess.run(
@@ -525,7 +615,7 @@ def list_tests(test_binary, gtest_filter):
 def run_hipblaslt(args):
     """Run the hipBLASLt gtests in three phases, then report:
     1. args.shards shards at once, everything except the tests below;
-    2. the Stream-K deadlock test, in its own process;
+    2. the Stream-K deadlock test, then each of MODE_PROCESSES, each in its own process;
     3. the large-memory groups, one process each, one after another.
     """
     test_binary = Path(args.binary).resolve()
@@ -586,15 +676,8 @@ def run_hipblaslt(args):
 
     try:
         # Phase 1. The shards run in parallel: one shard's CPU reference checks overlap
-        # another's GPU work. They exclude what phases 2 and 3 run, e.g. the user filter
-        # "*smoke*-*bad_arg*" becomes "*smoke*-*bad_arg*:<large-memory tests>:<Stream-K test>".
-        included, _, excluded = user_filter.partition("-")
-        excluded_patterns = ":".join(
-            ([excluded] if excluded else [])
-            + LARGE_MEMORY_TESTS
-            + [STREAMK_DEADLOCK_TEST]
-        )
-        shard_filter = f"{included or '*'}-{excluded_patterns}"
+        # another's GPU work. They exclude what phases 2 and 3 run.
+        shard_filter = shard_gtest_filter(user_filter)
         shards = [
             start_process(
                 f"hipblaslt_test_shard{index}",
@@ -620,11 +703,44 @@ def run_hipblaslt(args):
                     f"{STREAMK_DEADLOCK_TEST} matches no test; update STREAMK_DEADLOCK_TEST"
                 )
             elif results and STREAMK_DEADLOCK_TEST in results["skipped"]:
-                warning(
-                    f"{STREAMK_DEADLOCK_TEST} skipped at TENSILE_PERSISTENT_FIXED_GRID="
-                    f"{STREAMK_DEADLOCK_ENV['TENSILE_PERSISTENT_FIXED_GRID']}: "
-                    f"{results['skipped'][STREAMK_DEADLOCK_TEST]}"
+                skip_warning(
+                    STREAMK_DEADLOCK_TEST,
+                    "at TENSILE_PERSISTENT_FIXED_GRID="
+                    + STREAMK_DEADLOCK_ENV["TENSILE_PERSISTENT_FIXED_GRID"],
+                    results["skipped"][STREAMK_DEADLOCK_TEST],
                 )
+        user_selected = list_tests(test_binary, user_filter) if user_filter else []
+        for name, mode_filter, env in MODE_PROCESSES:
+            if user_filter:
+                # Only the mode's tests that the user filter selects (empty: not run).
+                mode_filter = ":".join(
+                    test_name
+                    for test_name in user_selected
+                    # --gtest_list_tests lists DISABLED_ tests, which gtest then doesn't run.
+                    if gtest_filter_selects(test_name, mode_filter)
+                    and "DISABLED_" not in test_name
+                )
+                if not mode_filter:
+                    continue
+            results = run_process_to_end(name, mode_filter, env)
+            if results and not results["run"]:
+                failure_reasons.append(
+                    f"{name}: '{mode_filter}' matches no test; update MODE_PROCESSES"
+                )
+            elif results:
+                # Every test the group names must run. With a user filter the group names
+                # only the tests that filter selects (see above), so a deliberate filter
+                # doesn't trip this. gtest writes the XML only when the run ends, so a
+                # crashed process has no results and never gets here.
+                missing = missing_named_tests(mode_filter, results["ran_tests"])
+                if missing:
+                    failure_reasons.append(
+                        f"{name}: {', '.join(missing)} did not run; update MODE_PROCESSES"
+                    )
+                # The mode is set, so a skip here has another cause, e.g. no solution in
+                # the gfx1250-strict library: name it rather than hide it in a count.
+                for test_name, reason in sorted(results["skipped"].items()):
+                    skip_warning(test_name, f"under {env}", reason)
 
         # Phase 3. The shards are done, so the large tests get the job's whole CPU share.
         os.environ.update(OMP_NUM_THREADS=str(cpus), OPENBLAS_NUM_THREADS=str(cpus))
@@ -723,7 +839,9 @@ def report_hipblaslt(finished, failure_reasons):
         )
         failure_reasons.append(f"{len(failed_tests)} hipBLASLt tests failed")
     if failure_reasons:
-        raise CheckFailed("; ".join(failure_reasons))
+        # One reason per line: the scrubber drops a line whole, so this keeps one dropped
+        # reason from hiding the others in the error annotation.
+        raise CheckFailed("\n".join(failure_reasons))
 
 
 # ------------------------------------------------------------------------ TensileLite
