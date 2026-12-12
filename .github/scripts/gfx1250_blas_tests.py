@@ -139,11 +139,28 @@ class CheckFailed(Exception):
 
 
 def error(message):
-    print(f"::error::{message}", flush=True)
+    print(f"::error::{annotation_text(message)}", flush=True)
 
 
 def warning(message):
-    print(f"::warning::{message}", flush=True)
+    print(f"::warning::{annotation_text(message)}", flush=True)
+
+
+def annotation_text(text):
+    """``text`` as one GitHub annotation: scrubbed like the public log, with %, CR and LF
+    escaped as GitHub requires (%25, %0D, %0A). Unescaped, only the first line of a
+    multi-line message, e.g. a gtest skip reason from the private XML, becomes the
+    annotation and the rest is printed to the public log as it is. The scrubber drops a
+    line whole, so callers put untrusted text on its own line to keep the rest."""
+    scrubbed = scrub_text(Scrubber(timing="pytest"), text)
+    return scrubbed.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def skip_warning(test_name, condition, reason):
+    """Warn that test_name skipped ``condition`` (e.g. "under {...}"). The reason comes
+    from the private gtest XML, so it goes on its own line: if the scrubber drops it (a line
+    naming firmware, say), the annotation still names the test."""
+    warning(f"{test_name} skipped {condition}:\n{reason}")
 
 
 def summary(text):
@@ -423,14 +440,16 @@ def check_code_objects_target(library):
 
 
 def parse_gtest_xml(path):
-    """{"run": count, "failed": [names], "skipped": {name: message}} from a gtest report."""
+    """{"run": count, "ran_tests": [names], "failed": [names], "skipped": {name: message}} from a
+    gtest report."""
     root = ET.parse(path).getroot()
-    results = {"run": 0, "failed": [], "skipped": {}}
+    results = {"run": 0, "ran_tests": [], "failed": [], "skipped": {}}
     for case in root.iter("testcase"):
         if case.get("status") != "run":
             continue
         results["run"] += 1
         name = f"{case.get('classname')}.{case.get('name')}"
+        results["ran_tests"].append(name)
         if case.find("failure") is not None:
             results["failed"].append(name)
         elif case.get("result") == "skipped":
@@ -566,6 +585,21 @@ def parse_test_list(text):
     return names
 
 
+def missing_named_tests(gtest_filter, ran_tests):
+    """The exact test names (no '*' or '?') in a gtest filter's positive part that are not in
+    ran_tests. A renamed test drops out of MODE_PROCESSES without emptying its group, e.g.
+    "A.x:A.y" still runs A.x; A.y's new name then runs in a shard without the mode and skips.
+    """
+    names = (name.strip() for name in gtest_filter.partition("-")[0].split(":"))
+    return [
+        name
+        for name in names
+        if name
+        and not any(wildcard in name for wildcard in "*?")
+        and name not in ran_tests
+    ]
+
+
 def list_tests(test_binary, gtest_filter):
     """Full names of the tests gtest selects for gtest_filter."""
     output = subprocess.run(
@@ -669,10 +703,11 @@ def run_hipblaslt(args):
                     f"{STREAMK_DEADLOCK_TEST} matches no test; update STREAMK_DEADLOCK_TEST"
                 )
             elif results and STREAMK_DEADLOCK_TEST in results["skipped"]:
-                warning(
-                    f"{STREAMK_DEADLOCK_TEST} skipped at TENSILE_PERSISTENT_FIXED_GRID="
-                    f"{STREAMK_DEADLOCK_ENV['TENSILE_PERSISTENT_FIXED_GRID']}: "
-                    f"{results['skipped'][STREAMK_DEADLOCK_TEST]}"
+                skip_warning(
+                    STREAMK_DEADLOCK_TEST,
+                    "at TENSILE_PERSISTENT_FIXED_GRID="
+                    + STREAMK_DEADLOCK_ENV["TENSILE_PERSISTENT_FIXED_GRID"],
+                    results["skipped"][STREAMK_DEADLOCK_TEST],
                 )
         user_selected = list_tests(test_binary, user_filter) if user_filter else []
         for name, mode_filter, env in MODE_PROCESSES:
@@ -681,7 +716,9 @@ def run_hipblaslt(args):
                 mode_filter = ":".join(
                     test_name
                     for test_name in user_selected
+                    # --gtest_list_tests lists DISABLED_ tests, which gtest then doesn't run.
                     if gtest_filter_selects(test_name, mode_filter)
+                    and "DISABLED_" not in test_name
                 )
                 if not mode_filter:
                     continue
@@ -691,10 +728,19 @@ def run_hipblaslt(args):
                     f"{name}: '{mode_filter}' matches no test; update MODE_PROCESSES"
                 )
             elif results:
+                # Every test the group names must run. With a user filter the group names
+                # only the tests that filter selects (see above), so a deliberate filter
+                # doesn't trip this. gtest writes the XML only when the run ends, so a
+                # crashed process has no results and never gets here.
+                missing = missing_named_tests(mode_filter, results["ran_tests"])
+                if missing:
+                    failure_reasons.append(
+                        f"{name}: {', '.join(missing)} did not run; update MODE_PROCESSES"
+                    )
                 # The mode is set, so a skip here has another cause, e.g. no solution in
                 # the gfx1250-strict library: name it rather than hide it in a count.
                 for test_name, reason in sorted(results["skipped"].items()):
-                    warning(f"{test_name} skipped under {env}: {reason}")
+                    skip_warning(test_name, f"under {env}", reason)
 
         # Phase 3. The shards are done, so the large tests get the job's whole CPU share.
         os.environ.update(OMP_NUM_THREADS=str(cpus), OPENBLAS_NUM_THREADS=str(cpus))
@@ -793,7 +839,9 @@ def report_hipblaslt(finished, failure_reasons):
         )
         failure_reasons.append(f"{len(failed_tests)} hipBLASLt tests failed")
     if failure_reasons:
-        raise CheckFailed("; ".join(failure_reasons))
+        # One reason per line: the scrubber drops a line whole, so this keeps one dropped
+        # reason from hiding the others in the error annotation.
+        raise CheckFailed("\n".join(failure_reasons))
 
 
 # ------------------------------------------------------------------------ TensileLite
