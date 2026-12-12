@@ -6,6 +6,9 @@ Full documentation for rocSOLVER is available at the [rocSOLVER documentation](h
 ## (Unreleased) rocSOLVER 3.40.0
 
 ### Added
+
+* Matrix copy: LACPY and LACPY_64
+
 ### Changed
 ### Removed
 ### Optimized
