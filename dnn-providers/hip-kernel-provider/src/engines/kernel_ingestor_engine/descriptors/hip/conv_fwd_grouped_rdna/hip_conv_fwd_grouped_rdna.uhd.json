@@ -1,0 +1,10 @@
+{
+  "version": "1.0",
+  "id": "dd2c4ffc-4052-41e2-b233-9659a4b1c564",
+  "name": "hip_conv_fwd_grouped_rdna selector",
+  "adapter": "native",
+  "objective": "max",
+  "native": {
+    "symbol": "hipkernel.hip_conv_fwd_grouped_rdna.score"
+  }
+}

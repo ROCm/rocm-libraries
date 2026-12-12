@@ -898,6 +898,7 @@ There is no packaging `--profile`, CMake `PROFILES` or external root manifest.
 | `configs/variants_example.yaml` | Pack-level `variants`: a shape list crossed per-shape with a named knob set (below) |
 | `configs/gfx1151_wmma_attention.yaml` | The shipped `hipkernel:Gfx1151WmmaAttention` catalog: packaged rocKE runtime-shape kernels under `rocKE/gfx1151_wmma_attention` |
 | `configs/hip_conv_fwd_fma_igemm_rdna.yaml` | The shipped `hipkernel:hip_conv_fwd_fma_igemm_rdna` catalog: HIP-source kernels (`kind: hip`, one per dtype x layout x tile, built with `defines`) under `hip/conv_rdna` |
+| `configs/hip_conv_fwd_grouped_rdna.yaml` | The shipped `hipkernel:hip_conv_fwd_grouped_rdna` catalog: HIP-source direct kernels for groups of 2 to 15 input channels (`kind: hip`, one per dtype x layout x channels per group, built with `defines`) under `hip/conv_fwd_grouped_rdna` |
 
 ## Generated variant sets: `variants`
 

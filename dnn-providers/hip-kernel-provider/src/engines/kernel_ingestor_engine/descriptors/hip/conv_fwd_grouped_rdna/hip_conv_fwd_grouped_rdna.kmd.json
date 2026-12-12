@@ -1,0 +1,23 @@
+{
+  "version": "1.0",
+  "id": "13a85d05-e0c3-4f42-8f92-319c23dda1dc",
+  "name": "hip_conv_fwd_grouped_rdna variant fields",
+  "fields": [
+    {
+      "name": "kernel_family",
+      "type": "string"
+    },
+    {
+      "name": "dtype",
+      "type": "string"
+    },
+    {
+      "name": "layout",
+      "type": "string"
+    },
+    {
+      "name": "channels_per_group",
+      "type": "int"
+    }
+  ]
+}

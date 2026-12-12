@@ -1,0 +1,2144 @@
+{
+  "version": "1.0",
+  "id": "e58e371f-3c05-4681-bd12-b9091541ecaa",
+  "name": "hipkernel:hip_conv_fwd_grouped_rdna",
+  "matchers": [
+    "e3fe1612-153c-40f7-b536-01c3138c5ee1"
+  ],
+  "engine": "71f39b54-f401-4b4f-b785-ed2f339d5001",
+  "dispatch": "42a96023-7bb5-4b87-927d-713897d4eede",
+  "provenance": {
+    "specialization_contract": {
+      "schema_version": 1,
+      "consumers": [
+        {
+          "engine_id": "71f39b54-f401-4b4f-b785-ed2f339d5001",
+          "kmd_id": "13a85d05-e0c3-4f42-8f92-319c23dda1dc",
+          "metadata_fields": [],
+          "matcher_only_fields": [
+            "kernel_family",
+            "dtype",
+            "layout",
+            "channels_per_group"
+          ],
+          "bindings": {},
+          "vocabulary": {}
+        }
+      ]
+    }
+  },
+  "kernelDescriptors": [
+    {
+      "version": "1.0",
+      "id": "ecf54ae2-ead4-403c-b9ea-fad479c6efab",
+      "name": "hip_conv_fwd_grouped_rdna.f32_nchw_cg2",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 0,
+            "CONV_CHANNELS_LAST": 0,
+            "CONV_CG": 2,
+            "CONV_GT": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "FLOAT",
+        "layout": "CHANNELS_FIRST",
+        "channels_per_group": 2
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "b63996d7-6e54-4b01-b306-ca3a6e267202",
+      "name": "hip_conv_fwd_grouped_rdna.f32_nchw_cg3",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 0,
+            "CONV_CHANNELS_LAST": 0,
+            "CONV_CG": 3,
+            "CONV_GT": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "FLOAT",
+        "layout": "CHANNELS_FIRST",
+        "channels_per_group": 3
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "21f3c0b0-4c45-4888-8296-e113839f5f32",
+      "name": "hip_conv_fwd_grouped_rdna.f32_nchw_cg4",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 0,
+            "CONV_CHANNELS_LAST": 0,
+            "CONV_CG": 4,
+            "CONV_GT": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "FLOAT",
+        "layout": "CHANNELS_FIRST",
+        "channels_per_group": 4
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "cfab127c-204c-4b99-ac69-6b4d4b729b9a",
+      "name": "hip_conv_fwd_grouped_rdna.f32_nchw_cg5",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 0,
+            "CONV_CHANNELS_LAST": 0,
+            "CONV_CG": 5,
+            "CONV_GT": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "FLOAT",
+        "layout": "CHANNELS_FIRST",
+        "channels_per_group": 5
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "8ed61996-b74c-4a75-8729-ffe7e76a15c3",
+      "name": "hip_conv_fwd_grouped_rdna.f32_nchw_cg6",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 0,
+            "CONV_CHANNELS_LAST": 0,
+            "CONV_CG": 6,
+            "CONV_GT": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "FLOAT",
+        "layout": "CHANNELS_FIRST",
+        "channels_per_group": 6
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "d9ec1967-b07a-4ff7-9494-15d6f430ec8c",
+      "name": "hip_conv_fwd_grouped_rdna.f32_nchw_cg7",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 0,
+            "CONV_CHANNELS_LAST": 0,
+            "CONV_CG": 7,
+            "CONV_GT": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "FLOAT",
+        "layout": "CHANNELS_FIRST",
+        "channels_per_group": 7
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "61c84a3c-6535-466e-98b9-21bbc9df37b3",
+      "name": "hip_conv_fwd_grouped_rdna.f32_nchw_cg8",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 0,
+            "CONV_CHANNELS_LAST": 0,
+            "CONV_CG": 8,
+            "CONV_GT": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "FLOAT",
+        "layout": "CHANNELS_FIRST",
+        "channels_per_group": 8
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "f5a882ed-ff1e-4b4d-9d9f-c8170b60e57a",
+      "name": "hip_conv_fwd_grouped_rdna.f32_nchw_cg9",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 0,
+            "CONV_CHANNELS_LAST": 0,
+            "CONV_CG": 9,
+            "CONV_GT": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "FLOAT",
+        "layout": "CHANNELS_FIRST",
+        "channels_per_group": 9
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "25c862c3-fc05-4b36-aba6-ddb1613971e3",
+      "name": "hip_conv_fwd_grouped_rdna.f32_nchw_cg10",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 0,
+            "CONV_CHANNELS_LAST": 0,
+            "CONV_CG": 10,
+            "CONV_GT": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "FLOAT",
+        "layout": "CHANNELS_FIRST",
+        "channels_per_group": 10
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "ba749c2e-53af-4ef1-bda4-8921804594bc",
+      "name": "hip_conv_fwd_grouped_rdna.f32_nchw_cg11",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 0,
+            "CONV_CHANNELS_LAST": 0,
+            "CONV_CG": 11,
+            "CONV_GT": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "FLOAT",
+        "layout": "CHANNELS_FIRST",
+        "channels_per_group": 11
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "167de954-f894-4055-85fe-49a78a303ddc",
+      "name": "hip_conv_fwd_grouped_rdna.f32_nchw_cg12",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 0,
+            "CONV_CHANNELS_LAST": 0,
+            "CONV_CG": 12,
+            "CONV_GT": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "FLOAT",
+        "layout": "CHANNELS_FIRST",
+        "channels_per_group": 12
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "c9ebf279-6647-4808-8471-176ea505912f",
+      "name": "hip_conv_fwd_grouped_rdna.f32_nchw_cg13",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 0,
+            "CONV_CHANNELS_LAST": 0,
+            "CONV_CG": 13,
+            "CONV_GT": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "FLOAT",
+        "layout": "CHANNELS_FIRST",
+        "channels_per_group": 13
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "f0b70bc8-4a46-4677-a9a7-ce11f55deb9e",
+      "name": "hip_conv_fwd_grouped_rdna.f32_nchw_cg14",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 0,
+            "CONV_CHANNELS_LAST": 0,
+            "CONV_CG": 14,
+            "CONV_GT": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "FLOAT",
+        "layout": "CHANNELS_FIRST",
+        "channels_per_group": 14
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "c7dcf560-29fa-443a-94d4-21f43a503af8",
+      "name": "hip_conv_fwd_grouped_rdna.f32_nchw_cg15",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 0,
+            "CONV_CHANNELS_LAST": 0,
+            "CONV_CG": 15,
+            "CONV_GT": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "FLOAT",
+        "layout": "CHANNELS_FIRST",
+        "channels_per_group": 15
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "ac908e04-d14a-45f1-9404-62c1361879a6",
+      "name": "hip_conv_fwd_grouped_rdna.f32_nhwc_cg2",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 0,
+            "CONV_CHANNELS_LAST": 1,
+            "CONV_CG": 2,
+            "CONV_GT": 16
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "FLOAT",
+        "layout": "CHANNELS_LAST",
+        "channels_per_group": 2
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "fb61f1c5-d912-4cd6-9e82-24c644203bba",
+      "name": "hip_conv_fwd_grouped_rdna.f32_nhwc_cg3",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 0,
+            "CONV_CHANNELS_LAST": 1,
+            "CONV_CG": 3,
+            "CONV_GT": 10
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "FLOAT",
+        "layout": "CHANNELS_LAST",
+        "channels_per_group": 3
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "614c07f9-bdad-4915-b692-eb8271469bf5",
+      "name": "hip_conv_fwd_grouped_rdna.f32_nhwc_cg4",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 0,
+            "CONV_CHANNELS_LAST": 1,
+            "CONV_CG": 4,
+            "CONV_GT": 8
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "FLOAT",
+        "layout": "CHANNELS_LAST",
+        "channels_per_group": 4
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "ab559b72-87d3-44af-8946-c90f8ff1b771",
+      "name": "hip_conv_fwd_grouped_rdna.f32_nhwc_cg5",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 0,
+            "CONV_CHANNELS_LAST": 1,
+            "CONV_CG": 5,
+            "CONV_GT": 6
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "FLOAT",
+        "layout": "CHANNELS_LAST",
+        "channels_per_group": 5
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "1eb3aa26-015c-4b8e-b125-cdcd97f6a0f9",
+      "name": "hip_conv_fwd_grouped_rdna.f32_nhwc_cg6",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 0,
+            "CONV_CHANNELS_LAST": 1,
+            "CONV_CG": 6,
+            "CONV_GT": 5
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "FLOAT",
+        "layout": "CHANNELS_LAST",
+        "channels_per_group": 6
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "11b1fa82-9af5-4bc0-a36a-7425fce3aedc",
+      "name": "hip_conv_fwd_grouped_rdna.f32_nhwc_cg7",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 0,
+            "CONV_CHANNELS_LAST": 1,
+            "CONV_CG": 7,
+            "CONV_GT": 4
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "FLOAT",
+        "layout": "CHANNELS_LAST",
+        "channels_per_group": 7
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "876ae4f2-8e03-40fb-8248-2b5f15530cd6",
+      "name": "hip_conv_fwd_grouped_rdna.f32_nhwc_cg8",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 0,
+            "CONV_CHANNELS_LAST": 1,
+            "CONV_CG": 8,
+            "CONV_GT": 4
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "FLOAT",
+        "layout": "CHANNELS_LAST",
+        "channels_per_group": 8
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "ec95cfa2-e17c-4481-b6f9-931c453c6266",
+      "name": "hip_conv_fwd_grouped_rdna.f32_nhwc_cg9",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 0,
+            "CONV_CHANNELS_LAST": 1,
+            "CONV_CG": 9,
+            "CONV_GT": 3
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "FLOAT",
+        "layout": "CHANNELS_LAST",
+        "channels_per_group": 9
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "bf712a9b-0b74-48ff-a1e5-fec872d009c3",
+      "name": "hip_conv_fwd_grouped_rdna.f32_nhwc_cg10",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 0,
+            "CONV_CHANNELS_LAST": 1,
+            "CONV_CG": 10,
+            "CONV_GT": 3
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "FLOAT",
+        "layout": "CHANNELS_LAST",
+        "channels_per_group": 10
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "2beedf64-e3f9-4903-b4d0-2011c7343e7c",
+      "name": "hip_conv_fwd_grouped_rdna.f32_nhwc_cg11",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 0,
+            "CONV_CHANNELS_LAST": 1,
+            "CONV_CG": 11,
+            "CONV_GT": 2
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "FLOAT",
+        "layout": "CHANNELS_LAST",
+        "channels_per_group": 11
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "e6e11565-ae01-412d-b65e-ccc6f28092a6",
+      "name": "hip_conv_fwd_grouped_rdna.f32_nhwc_cg12",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 0,
+            "CONV_CHANNELS_LAST": 1,
+            "CONV_CG": 12,
+            "CONV_GT": 2
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "FLOAT",
+        "layout": "CHANNELS_LAST",
+        "channels_per_group": 12
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "1d83bedd-130e-4ada-a3f2-f89184c1952e",
+      "name": "hip_conv_fwd_grouped_rdna.f32_nhwc_cg13",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 0,
+            "CONV_CHANNELS_LAST": 1,
+            "CONV_CG": 13,
+            "CONV_GT": 2
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "FLOAT",
+        "layout": "CHANNELS_LAST",
+        "channels_per_group": 13
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "63f19023-036d-4ed9-a7d6-df2d63b6d9fd",
+      "name": "hip_conv_fwd_grouped_rdna.f32_nhwc_cg14",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 0,
+            "CONV_CHANNELS_LAST": 1,
+            "CONV_CG": 14,
+            "CONV_GT": 2
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "FLOAT",
+        "layout": "CHANNELS_LAST",
+        "channels_per_group": 14
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "8c5c07f6-8c14-4a8f-a92f-87131bef352b",
+      "name": "hip_conv_fwd_grouped_rdna.f32_nhwc_cg15",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 0,
+            "CONV_CHANNELS_LAST": 1,
+            "CONV_CG": 15,
+            "CONV_GT": 2
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "FLOAT",
+        "layout": "CHANNELS_LAST",
+        "channels_per_group": 15
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "df732654-de47-4bf8-bd4b-cb6ef27eb7e2",
+      "name": "hip_conv_fwd_grouped_rdna.f16_nchw_cg2",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 1,
+            "CONV_CHANNELS_LAST": 0,
+            "CONV_CG": 2,
+            "CONV_GT": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "HALF",
+        "layout": "CHANNELS_FIRST",
+        "channels_per_group": 2
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "dc64cbce-f6d6-4f04-91b0-7ad9c9c59c2b",
+      "name": "hip_conv_fwd_grouped_rdna.f16_nchw_cg3",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 1,
+            "CONV_CHANNELS_LAST": 0,
+            "CONV_CG": 3,
+            "CONV_GT": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "HALF",
+        "layout": "CHANNELS_FIRST",
+        "channels_per_group": 3
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "fa83839b-9f84-4a86-addf-d49bd64119d8",
+      "name": "hip_conv_fwd_grouped_rdna.f16_nchw_cg4",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 1,
+            "CONV_CHANNELS_LAST": 0,
+            "CONV_CG": 4,
+            "CONV_GT": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "HALF",
+        "layout": "CHANNELS_FIRST",
+        "channels_per_group": 4
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "402c676c-deb6-4d7e-b7ab-38535951c39c",
+      "name": "hip_conv_fwd_grouped_rdna.f16_nchw_cg5",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 1,
+            "CONV_CHANNELS_LAST": 0,
+            "CONV_CG": 5,
+            "CONV_GT": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "HALF",
+        "layout": "CHANNELS_FIRST",
+        "channels_per_group": 5
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "edb19cb1-4afb-4cea-8489-ffdb363ad71e",
+      "name": "hip_conv_fwd_grouped_rdna.f16_nchw_cg6",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 1,
+            "CONV_CHANNELS_LAST": 0,
+            "CONV_CG": 6,
+            "CONV_GT": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "HALF",
+        "layout": "CHANNELS_FIRST",
+        "channels_per_group": 6
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "152668d5-5d15-4f43-90e3-f8228acb7c90",
+      "name": "hip_conv_fwd_grouped_rdna.f16_nchw_cg7",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 1,
+            "CONV_CHANNELS_LAST": 0,
+            "CONV_CG": 7,
+            "CONV_GT": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "HALF",
+        "layout": "CHANNELS_FIRST",
+        "channels_per_group": 7
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "67285154-2025-4df5-909f-82da46ce5fc3",
+      "name": "hip_conv_fwd_grouped_rdna.f16_nchw_cg8",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 1,
+            "CONV_CHANNELS_LAST": 0,
+            "CONV_CG": 8,
+            "CONV_GT": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "HALF",
+        "layout": "CHANNELS_FIRST",
+        "channels_per_group": 8
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "45f6ecfa-38fd-4cc7-b912-07ae66b366b9",
+      "name": "hip_conv_fwd_grouped_rdna.f16_nchw_cg9",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 1,
+            "CONV_CHANNELS_LAST": 0,
+            "CONV_CG": 9,
+            "CONV_GT": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "HALF",
+        "layout": "CHANNELS_FIRST",
+        "channels_per_group": 9
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "25c0a331-2716-46a1-ba1c-7b1262d829c7",
+      "name": "hip_conv_fwd_grouped_rdna.f16_nchw_cg10",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 1,
+            "CONV_CHANNELS_LAST": 0,
+            "CONV_CG": 10,
+            "CONV_GT": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "HALF",
+        "layout": "CHANNELS_FIRST",
+        "channels_per_group": 10
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "1179135d-f45c-49d5-9980-c339fb8158de",
+      "name": "hip_conv_fwd_grouped_rdna.f16_nchw_cg11",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 1,
+            "CONV_CHANNELS_LAST": 0,
+            "CONV_CG": 11,
+            "CONV_GT": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "HALF",
+        "layout": "CHANNELS_FIRST",
+        "channels_per_group": 11
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "5443d3bb-6a7f-457d-bcb9-6a6179833358",
+      "name": "hip_conv_fwd_grouped_rdna.f16_nchw_cg12",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 1,
+            "CONV_CHANNELS_LAST": 0,
+            "CONV_CG": 12,
+            "CONV_GT": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "HALF",
+        "layout": "CHANNELS_FIRST",
+        "channels_per_group": 12
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "85ad454a-c887-49db-bf29-2ed5700e8b30",
+      "name": "hip_conv_fwd_grouped_rdna.f16_nchw_cg13",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 1,
+            "CONV_CHANNELS_LAST": 0,
+            "CONV_CG": 13,
+            "CONV_GT": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "HALF",
+        "layout": "CHANNELS_FIRST",
+        "channels_per_group": 13
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "eb91d243-5d81-4950-a800-568722ba2844",
+      "name": "hip_conv_fwd_grouped_rdna.f16_nchw_cg14",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 1,
+            "CONV_CHANNELS_LAST": 0,
+            "CONV_CG": 14,
+            "CONV_GT": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "HALF",
+        "layout": "CHANNELS_FIRST",
+        "channels_per_group": 14
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "357baeda-f1ee-42a4-8232-6bc3f7dedeb0",
+      "name": "hip_conv_fwd_grouped_rdna.f16_nchw_cg15",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 1,
+            "CONV_CHANNELS_LAST": 0,
+            "CONV_CG": 15,
+            "CONV_GT": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "HALF",
+        "layout": "CHANNELS_FIRST",
+        "channels_per_group": 15
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "4eec2e1c-6bdd-42ba-95c1-d9934adff417",
+      "name": "hip_conv_fwd_grouped_rdna.f16_nhwc_cg2",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 1,
+            "CONV_CHANNELS_LAST": 1,
+            "CONV_CG": 2,
+            "CONV_GT": 16
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "HALF",
+        "layout": "CHANNELS_LAST",
+        "channels_per_group": 2
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "b0febe24-6fb4-4174-bbae-2172416e278d",
+      "name": "hip_conv_fwd_grouped_rdna.f16_nhwc_cg3",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 1,
+            "CONV_CHANNELS_LAST": 1,
+            "CONV_CG": 3,
+            "CONV_GT": 10
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "HALF",
+        "layout": "CHANNELS_LAST",
+        "channels_per_group": 3
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "45ca06d8-3be0-4cde-8584-92d4876e58cb",
+      "name": "hip_conv_fwd_grouped_rdna.f16_nhwc_cg4",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 1,
+            "CONV_CHANNELS_LAST": 1,
+            "CONV_CG": 4,
+            "CONV_GT": 8
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "HALF",
+        "layout": "CHANNELS_LAST",
+        "channels_per_group": 4
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "004ce1cb-83a7-4fe9-a389-e1f4c91aa643",
+      "name": "hip_conv_fwd_grouped_rdna.f16_nhwc_cg5",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 1,
+            "CONV_CHANNELS_LAST": 1,
+            "CONV_CG": 5,
+            "CONV_GT": 6
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "HALF",
+        "layout": "CHANNELS_LAST",
+        "channels_per_group": 5
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "17b8455f-0bed-4a93-ada7-4303cffd9c08",
+      "name": "hip_conv_fwd_grouped_rdna.f16_nhwc_cg6",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 1,
+            "CONV_CHANNELS_LAST": 1,
+            "CONV_CG": 6,
+            "CONV_GT": 5
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "HALF",
+        "layout": "CHANNELS_LAST",
+        "channels_per_group": 6
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "265a6bcb-93db-4ee8-804a-595014c9600e",
+      "name": "hip_conv_fwd_grouped_rdna.f16_nhwc_cg7",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 1,
+            "CONV_CHANNELS_LAST": 1,
+            "CONV_CG": 7,
+            "CONV_GT": 4
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "HALF",
+        "layout": "CHANNELS_LAST",
+        "channels_per_group": 7
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "d1f9cf84-5c9b-4db9-9583-5739ec9fa752",
+      "name": "hip_conv_fwd_grouped_rdna.f16_nhwc_cg8",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 1,
+            "CONV_CHANNELS_LAST": 1,
+            "CONV_CG": 8,
+            "CONV_GT": 4
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "HALF",
+        "layout": "CHANNELS_LAST",
+        "channels_per_group": 8
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "9352ce1c-e46d-4496-9b8d-e466f8245ecd",
+      "name": "hip_conv_fwd_grouped_rdna.f16_nhwc_cg9",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 1,
+            "CONV_CHANNELS_LAST": 1,
+            "CONV_CG": 9,
+            "CONV_GT": 3
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "HALF",
+        "layout": "CHANNELS_LAST",
+        "channels_per_group": 9
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "316a797e-4b14-42ff-ac16-146dcde38d23",
+      "name": "hip_conv_fwd_grouped_rdna.f16_nhwc_cg10",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 1,
+            "CONV_CHANNELS_LAST": 1,
+            "CONV_CG": 10,
+            "CONV_GT": 3
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "HALF",
+        "layout": "CHANNELS_LAST",
+        "channels_per_group": 10
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "6014fce7-e806-4156-b460-b1789e98f51d",
+      "name": "hip_conv_fwd_grouped_rdna.f16_nhwc_cg11",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 1,
+            "CONV_CHANNELS_LAST": 1,
+            "CONV_CG": 11,
+            "CONV_GT": 2
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "HALF",
+        "layout": "CHANNELS_LAST",
+        "channels_per_group": 11
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "8cbd1309-0f40-477a-8fde-6d5fff2b5ad0",
+      "name": "hip_conv_fwd_grouped_rdna.f16_nhwc_cg12",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 1,
+            "CONV_CHANNELS_LAST": 1,
+            "CONV_CG": 12,
+            "CONV_GT": 2
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "HALF",
+        "layout": "CHANNELS_LAST",
+        "channels_per_group": 12
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "d6e475d7-4b5e-4fd7-b380-99c3afeb668a",
+      "name": "hip_conv_fwd_grouped_rdna.f16_nhwc_cg13",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 1,
+            "CONV_CHANNELS_LAST": 1,
+            "CONV_CG": 13,
+            "CONV_GT": 2
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "HALF",
+        "layout": "CHANNELS_LAST",
+        "channels_per_group": 13
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "035c44eb-d1cb-4b1b-a02f-831368247b92",
+      "name": "hip_conv_fwd_grouped_rdna.f16_nhwc_cg14",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 1,
+            "CONV_CHANNELS_LAST": 1,
+            "CONV_CG": 14,
+            "CONV_GT": 2
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "HALF",
+        "layout": "CHANNELS_LAST",
+        "channels_per_group": 14
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "fac4ac8c-ff78-4817-b7ba-990464415883",
+      "name": "hip_conv_fwd_grouped_rdna.f16_nhwc_cg15",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 1,
+            "CONV_CHANNELS_LAST": 1,
+            "CONV_CG": 15,
+            "CONV_GT": 2
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "HALF",
+        "layout": "CHANNELS_LAST",
+        "channels_per_group": 15
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "1c59b74a-d809-494d-a9b0-66ce079706b8",
+      "name": "hip_conv_fwd_grouped_rdna.bf16_nchw_cg2",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 2,
+            "CONV_CHANNELS_LAST": 0,
+            "CONV_CG": 2,
+            "CONV_GT": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "BFLOAT16",
+        "layout": "CHANNELS_FIRST",
+        "channels_per_group": 2
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "fef54561-cc8d-4254-b2b6-969c7781c984",
+      "name": "hip_conv_fwd_grouped_rdna.bf16_nchw_cg3",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 2,
+            "CONV_CHANNELS_LAST": 0,
+            "CONV_CG": 3,
+            "CONV_GT": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "BFLOAT16",
+        "layout": "CHANNELS_FIRST",
+        "channels_per_group": 3
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "6f5e90c4-2d8c-41a8-af3a-52bb56b8ecdc",
+      "name": "hip_conv_fwd_grouped_rdna.bf16_nchw_cg4",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 2,
+            "CONV_CHANNELS_LAST": 0,
+            "CONV_CG": 4,
+            "CONV_GT": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "BFLOAT16",
+        "layout": "CHANNELS_FIRST",
+        "channels_per_group": 4
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "79d308e6-cf51-4072-8ad1-ec5dca7d9576",
+      "name": "hip_conv_fwd_grouped_rdna.bf16_nchw_cg5",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 2,
+            "CONV_CHANNELS_LAST": 0,
+            "CONV_CG": 5,
+            "CONV_GT": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "BFLOAT16",
+        "layout": "CHANNELS_FIRST",
+        "channels_per_group": 5
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "c924644c-74d9-40d6-b58c-c0eca6a3122b",
+      "name": "hip_conv_fwd_grouped_rdna.bf16_nchw_cg6",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 2,
+            "CONV_CHANNELS_LAST": 0,
+            "CONV_CG": 6,
+            "CONV_GT": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "BFLOAT16",
+        "layout": "CHANNELS_FIRST",
+        "channels_per_group": 6
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "0dcf425a-17dc-4eb4-aa27-6028e42e49ea",
+      "name": "hip_conv_fwd_grouped_rdna.bf16_nchw_cg7",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 2,
+            "CONV_CHANNELS_LAST": 0,
+            "CONV_CG": 7,
+            "CONV_GT": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "BFLOAT16",
+        "layout": "CHANNELS_FIRST",
+        "channels_per_group": 7
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "94a437ac-1217-4577-8ab2-f68f93a54705",
+      "name": "hip_conv_fwd_grouped_rdna.bf16_nchw_cg8",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 2,
+            "CONV_CHANNELS_LAST": 0,
+            "CONV_CG": 8,
+            "CONV_GT": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "BFLOAT16",
+        "layout": "CHANNELS_FIRST",
+        "channels_per_group": 8
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "3bafc0c6-0232-4c30-8ec2-6d89ad826ea9",
+      "name": "hip_conv_fwd_grouped_rdna.bf16_nchw_cg9",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 2,
+            "CONV_CHANNELS_LAST": 0,
+            "CONV_CG": 9,
+            "CONV_GT": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "BFLOAT16",
+        "layout": "CHANNELS_FIRST",
+        "channels_per_group": 9
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "aa07d2a3-f480-46bc-8f2c-1a2a6914eea1",
+      "name": "hip_conv_fwd_grouped_rdna.bf16_nchw_cg10",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 2,
+            "CONV_CHANNELS_LAST": 0,
+            "CONV_CG": 10,
+            "CONV_GT": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "BFLOAT16",
+        "layout": "CHANNELS_FIRST",
+        "channels_per_group": 10
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "09c467ad-b1b5-4090-be6b-129059b47a12",
+      "name": "hip_conv_fwd_grouped_rdna.bf16_nchw_cg11",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 2,
+            "CONV_CHANNELS_LAST": 0,
+            "CONV_CG": 11,
+            "CONV_GT": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "BFLOAT16",
+        "layout": "CHANNELS_FIRST",
+        "channels_per_group": 11
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "c3dc73f3-b658-4ced-8086-8126b594caec",
+      "name": "hip_conv_fwd_grouped_rdna.bf16_nchw_cg12",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 2,
+            "CONV_CHANNELS_LAST": 0,
+            "CONV_CG": 12,
+            "CONV_GT": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "BFLOAT16",
+        "layout": "CHANNELS_FIRST",
+        "channels_per_group": 12
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "771ba43a-e010-442c-9983-ec90dac8704c",
+      "name": "hip_conv_fwd_grouped_rdna.bf16_nchw_cg13",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 2,
+            "CONV_CHANNELS_LAST": 0,
+            "CONV_CG": 13,
+            "CONV_GT": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "BFLOAT16",
+        "layout": "CHANNELS_FIRST",
+        "channels_per_group": 13
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "0b040293-7c94-4cbf-8754-67736dc4606e",
+      "name": "hip_conv_fwd_grouped_rdna.bf16_nchw_cg14",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 2,
+            "CONV_CHANNELS_LAST": 0,
+            "CONV_CG": 14,
+            "CONV_GT": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "BFLOAT16",
+        "layout": "CHANNELS_FIRST",
+        "channels_per_group": 14
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "79534b5b-2b1e-4a40-8a46-a5dacd3a72c7",
+      "name": "hip_conv_fwd_grouped_rdna.bf16_nchw_cg15",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 2,
+            "CONV_CHANNELS_LAST": 0,
+            "CONV_CG": 15,
+            "CONV_GT": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "BFLOAT16",
+        "layout": "CHANNELS_FIRST",
+        "channels_per_group": 15
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "416d00df-53cb-4223-a961-36c061a56278",
+      "name": "hip_conv_fwd_grouped_rdna.bf16_nhwc_cg2",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 2,
+            "CONV_CHANNELS_LAST": 1,
+            "CONV_CG": 2,
+            "CONV_GT": 16
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "BFLOAT16",
+        "layout": "CHANNELS_LAST",
+        "channels_per_group": 2
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "620b2690-26f7-4b17-8544-03b1e3652b1b",
+      "name": "hip_conv_fwd_grouped_rdna.bf16_nhwc_cg3",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 2,
+            "CONV_CHANNELS_LAST": 1,
+            "CONV_CG": 3,
+            "CONV_GT": 10
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "BFLOAT16",
+        "layout": "CHANNELS_LAST",
+        "channels_per_group": 3
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "f4f73ad5-497f-4f52-accb-9ca2c723e680",
+      "name": "hip_conv_fwd_grouped_rdna.bf16_nhwc_cg4",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 2,
+            "CONV_CHANNELS_LAST": 1,
+            "CONV_CG": 4,
+            "CONV_GT": 8
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "BFLOAT16",
+        "layout": "CHANNELS_LAST",
+        "channels_per_group": 4
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "22da947c-527d-49cd-b506-ea16895b52e5",
+      "name": "hip_conv_fwd_grouped_rdna.bf16_nhwc_cg5",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 2,
+            "CONV_CHANNELS_LAST": 1,
+            "CONV_CG": 5,
+            "CONV_GT": 6
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "BFLOAT16",
+        "layout": "CHANNELS_LAST",
+        "channels_per_group": 5
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "98d488c1-f867-4112-b0ed-6722e6a35655",
+      "name": "hip_conv_fwd_grouped_rdna.bf16_nhwc_cg6",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 2,
+            "CONV_CHANNELS_LAST": 1,
+            "CONV_CG": 6,
+            "CONV_GT": 5
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "BFLOAT16",
+        "layout": "CHANNELS_LAST",
+        "channels_per_group": 6
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "d966d964-4246-4ec6-a491-212e69443880",
+      "name": "hip_conv_fwd_grouped_rdna.bf16_nhwc_cg7",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 2,
+            "CONV_CHANNELS_LAST": 1,
+            "CONV_CG": 7,
+            "CONV_GT": 4
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "BFLOAT16",
+        "layout": "CHANNELS_LAST",
+        "channels_per_group": 7
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "b6fe8aef-45ac-4ac5-889e-d1b76a403b22",
+      "name": "hip_conv_fwd_grouped_rdna.bf16_nhwc_cg8",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 2,
+            "CONV_CHANNELS_LAST": 1,
+            "CONV_CG": 8,
+            "CONV_GT": 4
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "BFLOAT16",
+        "layout": "CHANNELS_LAST",
+        "channels_per_group": 8
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "603dedfe-6fcf-408f-bf2e-d66c7de7a8c6",
+      "name": "hip_conv_fwd_grouped_rdna.bf16_nhwc_cg9",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 2,
+            "CONV_CHANNELS_LAST": 1,
+            "CONV_CG": 9,
+            "CONV_GT": 3
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "BFLOAT16",
+        "layout": "CHANNELS_LAST",
+        "channels_per_group": 9
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "04090887-7522-476c-b65c-305d5d11ceec",
+      "name": "hip_conv_fwd_grouped_rdna.bf16_nhwc_cg10",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 2,
+            "CONV_CHANNELS_LAST": 1,
+            "CONV_CG": 10,
+            "CONV_GT": 3
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "BFLOAT16",
+        "layout": "CHANNELS_LAST",
+        "channels_per_group": 10
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "73046063-769d-487e-878c-b80165821972",
+      "name": "hip_conv_fwd_grouped_rdna.bf16_nhwc_cg11",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 2,
+            "CONV_CHANNELS_LAST": 1,
+            "CONV_CG": 11,
+            "CONV_GT": 2
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "BFLOAT16",
+        "layout": "CHANNELS_LAST",
+        "channels_per_group": 11
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "1b4de5ed-2a95-4b58-a433-cee480fad71b",
+      "name": "hip_conv_fwd_grouped_rdna.bf16_nhwc_cg12",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 2,
+            "CONV_CHANNELS_LAST": 1,
+            "CONV_CG": 12,
+            "CONV_GT": 2
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "BFLOAT16",
+        "layout": "CHANNELS_LAST",
+        "channels_per_group": 12
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "31e1c44d-429c-445d-9ee3-4bd8b131d6d9",
+      "name": "hip_conv_fwd_grouped_rdna.bf16_nhwc_cg13",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 2,
+            "CONV_CHANNELS_LAST": 1,
+            "CONV_CG": 13,
+            "CONV_GT": 2
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "BFLOAT16",
+        "layout": "CHANNELS_LAST",
+        "channels_per_group": 13
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "61f5e87a-eb1c-4742-83f4-c6518a0a0e1d",
+      "name": "hip_conv_fwd_grouped_rdna.bf16_nhwc_cg14",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 2,
+            "CONV_CHANNELS_LAST": 1,
+            "CONV_CG": 14,
+            "CONV_GT": 2
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "BFLOAT16",
+        "layout": "CHANNELS_LAST",
+        "channels_per_group": 14
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "e62269ba-ee2d-43d9-ac82-652a30db6432",
+      "name": "hip_conv_fwd_grouped_rdna.bf16_nhwc_cg15",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/ConvFwdGrouped.cpp",
+        "entry": "ConvFwdGrouped",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 2,
+            "CONV_CHANNELS_LAST": 1,
+            "CONV_CG": 15,
+            "CONV_GT": 2
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "grouped_direct",
+        "dtype": "BFLOAT16",
+        "layout": "CHANNELS_LAST",
+        "channels_per_group": 15
+      },
+      "priority": 0
+    }
+  ],
+  "arch": [
+    "gfx1100",
+    "gfx1101",
+    "gfx1102",
+    "gfx1103",
+    "gfx1150",
+    "gfx1151",
+    "gfx1152",
+    "gfx1153",
+    "gfx1200",
+    "gfx1201"
+  ]
+}
