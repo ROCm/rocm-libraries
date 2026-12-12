@@ -4,6 +4,9 @@
 #include "fmha_test_common.hpp"
 #include "gtest/gtest.h"
 
+#include <atomic>
+#include <thread>
+
 namespace {
 
 using namespace ck_tile;
@@ -1056,6 +1059,75 @@ TEST(QrTdmSchedKernelContract, IsSupportedArgumentValidatesHeadDimsMasksM64SpanA
             EXPECT_EQ(unpacked.is_gfx125, gfx125_flag);
         }
         EXPECT_EQ(ck_tile::IsFmhaFwdGfx125Supported(), ck_tile::is_gfx125_supported());
+        EXPECT_TRUE(ck_tile::detail::is_default_stream(nullptr));
+        EXPECT_TRUE(ck_tile::detail::is_default_stream(hipStreamLegacy));
+        EXPECT_TRUE(ck_tile::detail::is_default_stream(hipStreamPerThread));
+        EXPECT_FALSE(
+            ck_tile::detail::is_default_stream(reinterpret_cast<hipStream_t>(std::uintptr_t{0x100})));
+
+        // Overflow device cache (dev >= kFastDeviceTopologyCacheSize = 256): populates once and
+        // serves subsequent queries from the overflow map without re-invoking query_fn; failed
+        // queries are not cached.
+        {
+            int fail_calls = 0;
+            const auto failed = ck_tile::detail::get_or_populate_device_topology(
+                301, [&](int) -> std::optional<ck_tile::detail::DeviceTopology> {
+                    ++fail_calls;
+                    return std::nullopt;
+                });
+            EXPECT_FALSE(failed.has_value());
+            EXPECT_EQ(fail_calls, 1);
+
+            int ok_calls = 0;
+            auto query_301 = [&](int dev) -> std::optional<ck_tile::detail::DeviceTopology> {
+                EXPECT_EQ(dev, 301);
+                ++ok_calls;
+                return ck_tile::detail::DeviceTopology{96u, 3u, true};
+            };
+            const auto first  = ck_tile::detail::get_or_populate_device_topology(301, query_301);
+            const auto second = ck_tile::detail::get_or_populate_device_topology(301, query_301);
+            ASSERT_TRUE(first.has_value());
+            ASSERT_TRUE(second.has_value());
+            EXPECT_EQ(ok_calls, 1);
+            EXPECT_EQ(first->num_cus, 96u);
+            EXPECT_EQ(first->num_xccs, 3u);
+            EXPECT_TRUE(first->is_gfx125);
+            EXPECT_EQ(second->num_cus, 96u);
+            EXPECT_EQ(second->num_xccs, 3u);
+            EXPECT_TRUE(second->is_gfx125);
+        }
+
+        // Concurrent multi-thread test topology overrides stay strictly isolated per host thread.
+        {
+            ck_tile::ClearFmhaFwdTestTopologyOverride();
+            std::atomic<int> entered{0};
+            std::pair<std::uint32_t, std::uint32_t> t0_topo{};
+            std::pair<std::uint32_t, std::uint32_t> t1_topo{};
+            bool t0_gfx125 = false;
+            bool t1_gfx125 = true;
+
+            std::thread t0([&] {
+                ScopedFmhaFwdTestTopologyOverride g0{96u, 3u, true};
+                entered.fetch_add(1, std::memory_order_acq_rel);
+                while(entered.load(std::memory_order_acquire) < 2) {}
+                t0_topo   = ck_tile::GetFmhaFwdCuXccTopology();
+                t0_gfx125 = ck_tile::IsFmhaFwdGfx125Supported();
+            });
+            std::thread t1([&] {
+                ScopedFmhaFwdTestTopologyOverride g1{256u, 8u, false};
+                entered.fetch_add(1, std::memory_order_acq_rel);
+                while(entered.load(std::memory_order_acquire) < 2) {}
+                t1_topo   = ck_tile::GetFmhaFwdCuXccTopology();
+                t1_gfx125 = ck_tile::IsFmhaFwdGfx125Supported();
+            });
+            t0.join();
+            t1.join();
+            EXPECT_FALSE(ck_tile::HasFmhaFwdTestTopologyOverride());
+            EXPECT_EQ(t0_topo, std::make_pair(96u, 3u));
+            EXPECT_TRUE(t0_gfx125);
+            EXPECT_EQ(t1_topo, std::make_pair(256u, 8u));
+            EXPECT_FALSE(t1_gfx125);
+        }
 
         auto no_topo                = m128_kargs;
         no_topo.enable_256cu_wgp_l2 = false;

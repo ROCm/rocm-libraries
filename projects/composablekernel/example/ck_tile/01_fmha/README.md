@@ -225,7 +225,7 @@ measured slower in the early gfx1250 standalone experiment. Both share the
 corrected Q/V decoding: masking reverses the Q dimension only. Unit tests check
 the complete mapping and sweep host dual-Q eligibility against device mapping
 coverage; GPU tests exercise `GetTileIndex()` thresholds and FMHA topology
-overrides. Eligible masked batch-mode `FmhaFwdBatchModeKargs` inherits `enable_256cu_wgp_l2`
+overrides (with `thread_local` `ScopedFmhaFwdTestTopologyOverride` isolation and `stream_config::stream_id_` target-device resolution across multi-GPU launches). Eligible masked batch-mode `FmhaFwdBatchModeKargs` inherits `enable_256cu_wgp_l2`
 via `FmhaFwdBatchWgpL2Kargs` (empty base `FmhaFwdEmptyKargs` otherwise); group-mode `FmhaFwdGroupModeKargs` carries `double_q_tiles`,
 `enable_256cu_wgp_l2`, and `group_num_xcds`.
 

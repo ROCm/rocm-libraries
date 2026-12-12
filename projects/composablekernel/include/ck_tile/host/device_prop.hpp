@@ -6,9 +6,12 @@
 #ifndef __HIPCC_RTC__
 #include <atomic>
 #include <cstdint>
+#include <deque>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <hip/hip_runtime.h>
 
@@ -20,22 +23,11 @@ constexpr unsigned int fnv1a_hash(std::string_view str, unsigned int h = 2166136
                        : fnv1a_hash(str.substr(1),
                                     (h ^ static_cast<unsigned char>(str.front())) * 16777619u);
 }
-inline std::string get_device_name()
+
+namespace detail {
+inline std::string normalize_device_arch_name(std::string_view raw_name)
 {
-    hipDeviceProp_t props{};
-    int device;
-    auto status = hipGetDevice(&device);
-    if(status != hipSuccess)
-    {
-        return std::string();
-    }
-    status = hipGetDeviceProperties(&props, device);
-    if(status != hipSuccess)
-    {
-        return std::string();
-    }
-    const std::string raw_name(props.gcnArchName);
-    const auto name = raw_name.substr(0, raw_name.find(':')); // str.substr(0, npos) returns str.
+    const auto name = raw_name.substr(0, raw_name.find(':'));
     switch(fnv1a_hash(name))
     {
     // https://github.com/ROCm/MIOpen/blob/8498875aef84878e04c1eabefdf6571514891086/src/target_properties.cpp#L40
@@ -52,9 +44,90 @@ inline std::string get_device_name()
     case fnv1a_hash("Vega10"):
     case fnv1a_hash("gfx901"): return "gfx900";
     case fnv1a_hash("10.3.0 Sienna_Cichlid 18"): return "gfx1030";
-    default: return name;
+    default: return std::string(name);
     }
 }
+
+// Default stream tokens are bound to the calling thread's live current device rather than a
+// concrete hipStream_t object that hipStreamGetDevice can dereference.
+inline bool is_default_stream(hipStream_t stream)
+{
+    return stream == nullptr || stream == hipStreamLegacy || stream == hipStreamPerThread;
+}
+
+// Resolves the target HIP device ordinal for a launch stream. Seeds dev to -1 so a runtime that
+// reports hipSuccess without writing the out-parameter cannot masquerade as device 0, and clears
+// any sticky HIP error if hipStreamGetDevice rejects a synthetic stream before falling back to
+// hipGetDevice.
+inline int resolve_device_id(hipStream_t stream = nullptr)
+{
+    int dev = -1;
+    if(!is_default_stream(stream))
+    {
+        if(hipStreamGetDevice(stream, &dev) == hipSuccess && dev >= 0)
+            return dev;
+        (void)hipGetLastError();
+    }
+    dev = -1;
+    if(hipGetDevice(&dev) != hipSuccess || dev < 0)
+        return -1;
+    return dev;
+}
+} // namespace detail
+
+inline std::string get_device_name(hipStream_t stream)
+{
+    const int device = detail::resolve_device_id(stream);
+    if(device < 0)
+        return std::string();
+
+    static constexpr int kFastCacheSize = 256;
+    static std::atomic<const std::string*> fast_cache[kFastCacheSize]{};
+    if(device < kFastCacheSize)
+    {
+        if(const std::string* cached = fast_cache[device].load(std::memory_order_acquire);
+           cached != nullptr)
+        {
+            return *cached;
+        }
+    }
+
+    static std::mutex cache_mtx;
+    static std::deque<std::string> fast_storage;
+    static std::unordered_map<int, std::string> overflow_cache;
+
+    const std::lock_guard<std::mutex> lock(cache_mtx);
+    if(device < kFastCacheSize)
+    {
+        if(const std::string* cached = fast_cache[device].load(std::memory_order_relaxed);
+           cached != nullptr)
+        {
+            return *cached;
+        }
+    }
+    else if(const auto it = overflow_cache.find(device); it != overflow_cache.end())
+    {
+        return it->second;
+    }
+
+    hipDeviceProp_t props{};
+    if(hipGetDeviceProperties(&props, device) != hipSuccess)
+        return std::string();
+
+    std::string resolved = detail::normalize_device_arch_name(props.gcnArchName);
+    if(device < kFastCacheSize)
+    {
+        fast_storage.push_back(resolved);
+        fast_cache[device].store(&fast_storage.back(), std::memory_order_release);
+    }
+    else
+    {
+        overflow_cache.emplace(device, resolved);
+    }
+    return resolved;
+}
+
+inline std::string get_device_name() { return get_device_name(nullptr); }
 
 inline int get_device_revision()
 {
@@ -107,24 +180,28 @@ inline bool is_gfx125_arch_name(std::string_view arch_name)
 // as one target -- CMakeLists.txt maps both to device id 0x1250, and config.hpp folds
 // __gfx1250_strict__ into __gfx125__ -- so an exact compare here is what leaves a strict device
 // looking unsupported to the host while its kernels are perfectly loadable.
+inline bool is_gfx125_supported(hipStream_t stream)
+{
+    const std::string name = get_device_name(stream);
+    return detail::is_gfx125_arch_name(name);
+}
+
 inline bool is_gfx125_supported()
 {
-    const std::string name = get_device_name();
-    return detail::is_gfx125_arch_name(name);
+    return is_gfx125_supported(nullptr);
 }
 
 inline bool is_gfx12_supported() { return is_gfx120_supported() || is_gfx125_supported(); }
 
-inline size_t get_num_cus()
+inline size_t get_num_cus(hipStream_t stream)
 {
     hipDeviceProp_t props{};
-    int device;
-    auto status = hipGetDevice(&device);
-    if(status != hipSuccess)
+    const int device = detail::resolve_device_id(stream);
+    if(device < 0)
     {
         return 0;
     }
-    status = hipGetDeviceProperties(&props, device);
+    auto status = hipGetDeviceProperties(&props, device);
     if(status != hipSuccess)
     {
         return 0;
@@ -132,22 +209,25 @@ inline size_t get_num_cus()
     return static_cast<size_t>(props.multiProcessorCount);
 }
 
-inline size_t get_num_xccs()
+inline size_t get_num_cus() { return get_num_cus(nullptr); }
+
+inline size_t get_num_xccs(hipStream_t stream)
 {
-    int device   = 0;
-    int num_xccs = 1;
-    auto status  = hipGetDevice(&device);
-    if(status != hipSuccess)
+    int num_xccs     = 1;
+    const int device = detail::resolve_device_id(stream);
+    if(device < 0)
     {
         return 0;
     }
-    status = hipDeviceGetAttribute(&num_xccs, hipDeviceAttributeNumberOfXccs, device);
+    auto status = hipDeviceGetAttribute(&num_xccs, hipDeviceAttributeNumberOfXccs, device);
     if(status == hipSuccess)
     {
         return num_xccs;
     }
     return 1;
 }
+
+inline size_t get_num_xccs() { return get_num_xccs(nullptr); }
 
 namespace detail {
 struct DeviceTopology
@@ -172,62 +252,97 @@ inline constexpr DeviceTopology unpack_device_topology(std::uint64_t packed)
                           ((packed >> 62u) & 0x1ull) != 0u};
 }
 
-inline std::optional<DeviceTopology> get_cached_device_topology()
+inline constexpr int kFastDeviceTopologyCacheSize = 256;
+
+template <typename QueryFn>
+inline std::optional<DeviceTopology> get_or_populate_device_topology(int dev, QueryFn&& query_fn)
 {
-    int dev = 0;
-    if(hipGetDevice(&dev) != hipSuccess || dev < 0 || dev >= 64)
+    if(dev < 0)
         return std::nullopt;
-    static std::atomic<std::uint64_t> cache[64]{};
-    std::uint64_t packed = cache[dev].load(std::memory_order_relaxed);
-    if((packed >> 63u) == 0u)
+
+    static std::atomic<std::uint64_t> fast_cache[kFastDeviceTopologyCacheSize]{};
+    if(dev < kFastDeviceTopologyCacheSize)
     {
-        int cus = 0;
-        if(hipDeviceGetAttribute(&cus, hipDeviceAttributeMultiprocessorCount, dev) != hipSuccess ||
-           cus <= 0)
-            return std::nullopt;
-        int xccs = 1;
-        if(hipDeviceGetAttribute(&xccs, hipDeviceAttributeNumberOfXccs, dev) != hipSuccess ||
-           xccs <= 0)
-            xccs = 1;
-        hipDeviceProp_t props{};
-        if(hipGetDeviceProperties(&props, dev) != hipSuccess)
-            return std::nullopt;
-        const std::string_view raw_name(props.gcnArchName);
-        const auto arch_name = raw_name.substr(0, raw_name.find(':'));
-        const DeviceTopology topo{static_cast<std::uint32_t>(cus),
-                                  static_cast<std::uint32_t>(xccs),
-                                  is_gfx125_arch_name(arch_name)};
-        packed = pack_device_topology(topo);
-        cache[dev].store(packed, std::memory_order_relaxed);
+        const std::uint64_t packed = fast_cache[dev].load(std::memory_order_relaxed);
+        if((packed >> 63u) != 0u)
+            return unpack_device_topology(packed);
+    }
+
+    static std::mutex overflow_mtx;
+    static std::unordered_map<int, std::uint64_t> overflow_cache;
+    if(dev >= kFastDeviceTopologyCacheSize)
+    {
+        const std::lock_guard<std::mutex> lock(overflow_mtx);
+        if(const auto it = overflow_cache.find(dev); it != overflow_cache.end())
+            return unpack_device_topology(it->second);
+    }
+
+    const std::optional<DeviceTopology> queried = query_fn(dev);
+    if(!queried.has_value())
+        return std::nullopt;
+
+    const std::uint64_t packed = pack_device_topology(*queried);
+    if(dev < kFastDeviceTopologyCacheSize)
+    {
+        fast_cache[dev].store(packed, std::memory_order_relaxed);
+    }
+    else
+    {
+        const std::lock_guard<std::mutex> lock(overflow_mtx);
+        overflow_cache.emplace(dev, packed);
     }
     return unpack_device_topology(packed);
 }
+
+inline std::optional<DeviceTopology> query_live_device_topology(int dev)
+{
+    int cus = 0;
+    if(hipDeviceGetAttribute(&cus, hipDeviceAttributeMultiprocessorCount, dev) != hipSuccess ||
+       cus <= 0)
+        return std::nullopt;
+    int xccs = 1;
+    if(hipDeviceGetAttribute(&xccs, hipDeviceAttributeNumberOfXccs, dev) != hipSuccess || xccs <= 0)
+        xccs = 1;
+    hipDeviceProp_t props{};
+    if(hipGetDeviceProperties(&props, dev) != hipSuccess)
+        return std::nullopt;
+    const std::string_view raw_name(props.gcnArchName);
+    const auto arch_name = raw_name.substr(0, raw_name.find(':'));
+    return DeviceTopology{static_cast<std::uint32_t>(cus),
+                          static_cast<std::uint32_t>(xccs),
+                          is_gfx125_arch_name(arch_name)};
+}
+
+inline std::optional<DeviceTopology> get_cached_device_topology(hipStream_t stream = nullptr)
+{
+    return get_or_populate_device_topology(resolve_device_id(stream), query_live_device_topology);
+}
 } // namespace detail
 
-inline std::pair<std::uint32_t, std::uint32_t> get_num_cus_and_xccs()
+inline std::pair<std::uint32_t, std::uint32_t> get_num_cus_and_xccs(hipStream_t stream = nullptr)
 {
-    if(const auto topo = detail::get_cached_device_topology(); topo.has_value())
+    if(const auto topo = detail::get_cached_device_topology(stream); topo.has_value())
         return {topo->num_cus, topo->num_xccs};
-    return {static_cast<std::uint32_t>(get_num_cus()), static_cast<std::uint32_t>(get_num_xccs())};
+    return {static_cast<std::uint32_t>(get_num_cus(stream)),
+            static_cast<std::uint32_t>(get_num_xccs(stream))};
 }
 
 namespace detail {
-inline std::atomic<std::uint64_t>& fmha_fwd_test_topology_override_slot()
+inline std::uint64_t& fmha_fwd_test_topology_override_slot()
 {
-    static std::atomic<std::uint64_t> slot{0ull};
+    thread_local std::uint64_t slot = 0ull;
     return slot;
 }
 } // namespace detail
 
 inline void ClearFmhaFwdTestTopologyOverride()
 {
-    detail::fmha_fwd_test_topology_override_slot().store(0ull, std::memory_order_release);
+    detail::fmha_fwd_test_topology_override_slot() = 0ull;
 }
 
 inline bool HasFmhaFwdTestTopologyOverride()
 {
-    return (detail::fmha_fwd_test_topology_override_slot().load(std::memory_order_acquire) >>
-            63u) != 0u;
+    return (detail::fmha_fwd_test_topology_override_slot() >> 63u) != 0u;
 }
 
 // Bits [0..31]: num_xccs, bits [32..60]: num_cus, bits [61..62]: optional gfx125 arch override
@@ -247,34 +362,33 @@ inline void SetFmhaFwdTestTopologyOverride(std::uint32_t num_cus,
     const std::uint64_t packed = (std::uint64_t{1} << 63u) | (arch_bits << 61u) |
                                  ((static_cast<std::uint64_t>(num_cus) & 0x1fffffffULL) << 32u) |
                                  static_cast<std::uint64_t>(num_xccs);
-    detail::fmha_fwd_test_topology_override_slot().store(packed, std::memory_order_release);
+    detail::fmha_fwd_test_topology_override_slot() = packed;
 }
 
-inline std::pair<std::uint32_t, std::uint32_t> GetFmhaFwdCuXccTopology()
+inline std::pair<std::uint32_t, std::uint32_t>
+GetFmhaFwdCuXccTopology(hipStream_t stream = nullptr)
 {
-    const std::uint64_t packed =
-        detail::fmha_fwd_test_topology_override_slot().load(std::memory_order_acquire);
+    const std::uint64_t packed = detail::fmha_fwd_test_topology_override_slot();
     if((packed >> 63u) != 0u)
     {
         return {static_cast<std::uint32_t>((packed >> 32u) & 0x1fffffffULL),
                 static_cast<std::uint32_t>(packed & 0xffffffffULL)};
     }
-    return get_num_cus_and_xccs();
+    return get_num_cus_and_xccs(stream);
 }
 
-inline bool IsFmhaFwdGfx125Supported()
+inline bool IsFmhaFwdGfx125Supported(hipStream_t stream = nullptr)
 {
-    const std::uint64_t packed =
-        detail::fmha_fwd_test_topology_override_slot().load(std::memory_order_acquire);
+    const std::uint64_t packed = detail::fmha_fwd_test_topology_override_slot();
     if((packed >> 63u) != 0u)
     {
         const std::uint64_t arch_bits = (packed >> 61u) & 0x3ull;
         if((arch_bits & 0x2ull) != 0u)
             return (arch_bits & 0x1ull) != 0u;
     }
-    if(const auto topo = detail::get_cached_device_topology(); topo.has_value())
+    if(const auto topo = detail::get_cached_device_topology(stream); topo.has_value())
         return topo->is_gfx125;
-    return is_gfx125_supported();
+    return is_gfx125_supported(stream);
 }
 
 class ScopedFmhaFwdTestTopologyOverride
@@ -283,13 +397,13 @@ class ScopedFmhaFwdTestTopologyOverride
     ScopedFmhaFwdTestTopologyOverride(std::uint32_t num_cus,
                                       std::uint32_t num_xccs,
                                       std::optional<bool> gfx125_override = std::nullopt)
-        : prev_(detail::fmha_fwd_test_topology_override_slot().load(std::memory_order_acquire))
+        : prev_(detail::fmha_fwd_test_topology_override_slot())
     {
         SetFmhaFwdTestTopologyOverride(num_cus, num_xccs, gfx125_override);
     }
     ~ScopedFmhaFwdTestTopologyOverride()
     {
-        detail::fmha_fwd_test_topology_override_slot().store(prev_, std::memory_order_release);
+        detail::fmha_fwd_test_topology_override_slot() = prev_;
     }
     ScopedFmhaFwdTestTopologyOverride(const ScopedFmhaFwdTestTopologyOverride&)            = delete;
     ScopedFmhaFwdTestTopologyOverride& operator=(const ScopedFmhaFwdTestTopologyOverride&) = delete;

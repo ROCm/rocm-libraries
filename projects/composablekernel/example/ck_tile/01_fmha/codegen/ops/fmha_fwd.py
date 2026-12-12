@@ -184,7 +184,7 @@ float fmha_fwd_<trait, {F_arch.tag}>(const ck_tile::stream_config& s, fmha_fwd_a
         *a.selected_kernel_name = "{F_kname}";
     if(s.log_level_ > 0)
         std::cout << ", {F_kname}" << std::flush;
-    auto [kargs, grids] = {F_kargs_creator}<k_>(a);
+    auto [kargs, grids] = {F_kargs_creator}<k_>(a, s);
     if(!k_::IsSupportedArgument(kargs, grids))
     {{
         ck_tile::CK_TILE_ERROR("Arguments not supported! Skipping fmha_fwd!");
@@ -223,8 +223,8 @@ FMHA_FWD_API_HEADER = """
 #include "fmha_fwd.hpp"
 
 namespace {
-bool get_num_cus(unsigned& num_cus) {
-    const auto [cus, xccs] = ck_tile::GetFmhaFwdCuXccTopology();
+bool get_num_cus(const ck_tile::stream_config& s, unsigned& num_cus) {
+    const auto [cus, xccs] = ck_tile::GetFmhaFwdCuXccTopology(s.stream_id_);
     (void)xccs;
     if(cus == 0u) {
         fprintf(stderr, "failed to query device multiprocessor count");
@@ -251,7 +251,7 @@ float {F_func_name}([[maybe_unused]] fmha_fwd_traits t, [[maybe_unused]] fmha_fw
     [[maybe_unused]] const float min_cu_util_rate = 0.8; // minimum CU utilization rate
 
     unsigned num_cus;
-    if(!get_num_cus(num_cus)) {{
+    if(!get_num_cus(s, num_cus)) {{
         return r;
     }}
 
@@ -259,7 +259,7 @@ float {F_func_name}([[maybe_unused]] fmha_fwd_traits t, [[maybe_unused]] fmha_fw
         return get_num_thread_blocks(a.batch, a.nhead_q, a.max_seqlen_q, kM0);
     }};
 
-    [[maybe_unused]] const std::string device_name = ck_tile::get_device_name();
+    [[maybe_unused]] const std::string device_name = ck_tile::get_device_name(s.stream_id_);
 
 {F_dispatch}
     return r;

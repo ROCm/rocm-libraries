@@ -107,6 +107,7 @@ def _is_family_kernel(kernel):
 _HOST_HIP_STUB = """#pragma once
 #include <cstdlib>
 constexpr int hipSuccess = 0;
+using hipStream_t = void*;
 struct hipDeviceProp_t { unsigned multiProcessorCount = 256; };
 inline int hipGetDevice(int* device) { *device = 0; return hipSuccess; }
 inline int hipGetDeviceProperties(hipDeviceProp_t* props, int) {
@@ -124,13 +125,21 @@ _HOST_FMHA_STUB = """#pragma once
 #include <hip/hip_runtime.h>
 namespace ck_tile {
 using index_t = int;
-struct stream_config {};
+struct stream_config { hipStream_t stream_id_ = nullptr; };
 struct gfx125_t {};
-inline std::string get_device_name() {
+inline std::string get_device_name(hipStream_t stream = nullptr) {
+    if(stream != nullptr) {
+        if(const char* sdev = std::getenv("FMHA_TEST_STREAM_DEVICE"); sdev != nullptr)
+            return sdev;
+    }
     const char* value = std::getenv("FMHA_TEST_DEVICE");
     return value == nullptr ? "gfx1250" : value;
 }
-inline std::pair<std::uint32_t, std::uint32_t> GetFmhaFwdCuXccTopology() {
+inline std::pair<std::uint32_t, std::uint32_t> GetFmhaFwdCuXccTopology(hipStream_t stream = nullptr) {
+    if(stream != nullptr) {
+        if(const char* scus = std::getenv("FMHA_TEST_STREAM_NUM_CUS"); scus != nullptr)
+            return {static_cast<std::uint32_t>(std::atoi(scus)), 8u};
+    }
     hipDeviceProp_t props{};
     hipGetDeviceProperties(&props, 0);
     return {props.multiProcessorCount, 8u};
@@ -249,7 +258,10 @@ int main() {
         if(layout == 11) a.batch_stride_o += a.hdim_v;
     }
     a.o_ptr = reinterpret_cast<const void*>(std::uintptr_t{4096} + o_offset);
-    std::cout << fmha_fwd(t, a, {}) << '\\n';
+    ck_tile::stream_config sc{};
+    if(std::getenv("FMHA_TEST_USE_PEER_STREAM") != nullptr)
+        sc.stream_id_ = reinterpret_cast<hipStream_t>(std::uintptr_t{0x100});
+    std::cout << fmha_fwd(t, a, sc) << '\\n';
 }
 """
 
@@ -333,7 +345,14 @@ class _CompiledDispatcher:
             )
         return matches.pop()
 
-    def run(self, device="gfx1250", num_cus=256, **changes):
+    def run(
+        self,
+        device="gfx1250",
+        num_cus=256,
+        stream_device=None,
+        stream_num_cus=None,
+        **changes,
+    ):
         case = dict(
             hdim_q=192,
             hdim_v=128,
@@ -383,6 +402,12 @@ class _CompiledDispatcher:
             FMHA_TEST_DEVICE=device,
             FMHA_TEST_NUM_CUS=str(num_cus),
         )
+        if stream_device is not None or stream_num_cus is not None:
+            environment["FMHA_TEST_USE_PEER_STREAM"] = "1"
+            if stream_device is not None:
+                environment["FMHA_TEST_STREAM_DEVICE"] = stream_device
+            if stream_num_cus is not None:
+                environment["FMHA_TEST_STREAM_NUM_CUS"] = str(stream_num_cus)
         result = subprocess.run(
             [str(self.binary)],
             input=" ".join(map(str, case.values())) + "\n",
@@ -4965,6 +4990,85 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
         )
         self.assertEqual(len(gen_kernels), 8)
         self.assertTrue(gen_pool.pool)
+
+        # Multi-GPU peer-stream dispatch: when the calling thread sits on GPU 0 (256 CUs or gfx942)
+        # and s.stream_id_ targets GPU 1 (96 CUs on gfx1250), both GetFmhaFwdCuXccTopology and
+        # get_device_name resolve GPU 1's stream rather than the calling thread's current device.
+        # B=1, H=8, Sq=3072 -> 8 * 12 = 96 M256 blocks (< 256 on GPU 0 -> M128, >= 96 on GPU 1 -> M256).
+        self.assertEqual(
+            selected_tile(
+                num_cus=256,
+                group=0,
+                batch=1,
+                nhead_q=8,
+                nhead_k=8,
+                seqlen_q=3072,
+                max_seqlen_q=3072,
+                seqlen_k=16384,
+                mask=0,
+            ),
+            ("qr_tdm_sched", 128, 128),
+        )
+        peer_id_96 = dispatch.run(
+            device="gfx1250",
+            num_cus=256,
+            stream_num_cus=96,
+            hdim_q=128,
+            hdim_v=128,
+            layout=0,
+            group=0,
+            batch=1,
+            nhead_q=8,
+            nhead_k=8,
+            seqlen_q=3072,
+            max_seqlen_q=3072,
+            seqlen_k=16384,
+            mask=0,
+        )[0]
+        peer_k96 = by_id[peer_id_96]
+        self.assertEqual(
+            (peer_k96.F_pipeline.tag, peer_k96.F_tile.F_bm0, peer_k96.F_tile.F_bn0),
+            ("qr_tdm_sched", 256, 128),
+        )
+        # Heterogeneous peer stream: current thread on gfx942 (-1), peer stream on gfx1250 (dispatches).
+        self.assertEqual(
+            dispatch.run(
+                device="gfx942",
+                num_cus=256,
+                hdim_q=128,
+                hdim_v=128,
+                layout=0,
+                group=0,
+                batch=1,
+                nhead_q=8,
+                nhead_k=8,
+                seqlen_q=3072,
+                max_seqlen_q=3072,
+                seqlen_k=16384,
+                mask=0,
+            )[0],
+            -1,
+        )
+        self.assertEqual(
+            dispatch.run(
+                device="gfx942",
+                num_cus=256,
+                stream_device="gfx1250",
+                stream_num_cus=96,
+                hdim_q=128,
+                hdim_v=128,
+                layout=0,
+                group=0,
+                batch=1,
+                nhead_q=8,
+                nhead_k=8,
+                seqlen_q=3072,
+                max_seqlen_q=3072,
+                seqlen_k=16384,
+                mask=0,
+            )[0],
+            peer_id_96,
+        )
 
 
 if __name__ == "__main__":

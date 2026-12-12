@@ -2696,6 +2696,52 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, DeviceGroupWgpL2KernelGetTileIndexAndTopologyCac
     EXPECT_TRUE(ck_tile::is_gfx125_supported());
     EXPECT_TRUE(ck_tile::IsFmhaFwdGfx125Supported());
 
+    // Verify stream-aware topology/device-name resolution across default stream tokens, concrete
+    // HIP streams, and multi-GPU peer streams (when >= 2 HIP devices are visible) without leaving
+    // sticky HIP errors.
+    for(hipStream_t default_tok :
+        {static_cast<hipStream_t>(nullptr), hipStreamLegacy, hipStreamPerThread})
+    {
+        EXPECT_EQ(ck_tile::GetFmhaFwdCuXccTopology(default_tok),
+                  std::make_pair(cached_cus, cached_xccs));
+        EXPECT_TRUE(ck_tile::IsFmhaFwdGfx125Supported(default_tok));
+        EXPECT_EQ(ck_tile::get_device_name(default_tok), ck_tile::get_device_name());
+        EXPECT_EQ(hipGetLastError(), hipSuccess);
+    }
+    {
+        hipStream_t concrete_stream = nullptr;
+        ASSERT_EQ(hipStreamCreate(&concrete_stream), hipSuccess);
+        EXPECT_EQ(ck_tile::GetFmhaFwdCuXccTopology(concrete_stream),
+                  std::make_pair(cached_cus, cached_xccs));
+        EXPECT_TRUE(ck_tile::IsFmhaFwdGfx125Supported(concrete_stream));
+        EXPECT_EQ(ck_tile::get_device_name(concrete_stream), ck_tile::get_device_name());
+        EXPECT_EQ(hipGetLastError(), hipSuccess);
+        ASSERT_EQ(hipStreamDestroy(concrete_stream), hipSuccess);
+    }
+    {
+        int dev_count = 0;
+        int orig_dev  = 0;
+        ASSERT_EQ(hipGetDevice(&orig_dev), hipSuccess);
+        if(hipGetDeviceCount(&dev_count) == hipSuccess && dev_count >= 2)
+        {
+            const int peer_dev = (orig_dev == 0) ? 1 : 0;
+            ASSERT_EQ(hipSetDevice(peer_dev), hipSuccess);
+            const auto [peer_cus, peer_xccs] = ck_tile::get_num_cus_and_xccs();
+            const std::string peer_arch      = ck_tile::get_device_name();
+            hipStream_t peer_stream          = nullptr;
+            ASSERT_EQ(hipStreamCreate(&peer_stream), hipSuccess);
+            ASSERT_EQ(hipSetDevice(orig_dev), hipSuccess);
+
+            EXPECT_EQ(ck_tile::detail::resolve_device_id(nullptr), orig_dev);
+            EXPECT_EQ(ck_tile::detail::resolve_device_id(peer_stream), peer_dev);
+            EXPECT_EQ(ck_tile::GetFmhaFwdCuXccTopology(peer_stream),
+                      std::make_pair(peer_cus, peer_xccs));
+            EXPECT_EQ(ck_tile::get_device_name(peer_stream), peer_arch);
+            EXPECT_EQ(hipGetLastError(), hipSuccess);
+            ASSERT_EQ(hipStreamDestroy(peer_stream), hipSuccess);
+        }
+    }
+
     using Epilogue =
         ck_tile::Default2DEpilogue<ck_tile::Default2DEpilogueProblem<float, Data, true, true>>;
     alignas(16) char dummy_buf[64]{};

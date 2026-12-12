@@ -663,6 +663,11 @@ struct FmhaFwdKernel
     };
 
     using Kargs = std::conditional_t<kIsGroupMode, FmhaFwdGroupModeKargs, FmhaFwdBatchModeKargs>;
+#if !defined(__HIPCC_RTC__)
+    using LaunchStream = hipStream_t;
+#else
+    using LaunchStream = void*;
+#endif
 
     struct BlockIndices
     {
@@ -734,7 +739,8 @@ struct FmhaFwdKernel
                   const void* cu_seqlen_k_ptr       = nullptr,
                   const void* sink_ptr              = nullptr,
                   ck_tile::index_t num_head_q_total = 0,
-                  ck_tile::index_t head_start       = 0)
+                  ck_tile::index_t head_start       = 0,
+                  LaunchStream stream               = nullptr)
     {
         Kargs kargs{{q_ptr,
                      k_ptr,
@@ -888,13 +894,15 @@ struct FmhaFwdKernel
 #if !defined(__HIPCC_RTC__)
         if constexpr(kSupportsGroupWgpL2 || kSupportsM256StreamOrder)
         {
-            const auto [topo_cus, topo_xccs] = ck_tile::GetFmhaFwdCuXccTopology();
+            const auto [topo_cus, topo_xccs] = ck_tile::GetFmhaFwdCuXccTopology(stream);
             if(topo_cus == FmhaFwdGroupWgpL2Config::kTargetCus &&
                topo_xccs == FmhaFwdGroupWgpL2Config::kTargetXccs)
             {
-                kargs.enable_256cu_wgp_l2 = ck_tile::IsFmhaFwdGfx125Supported();
+                kargs.enable_256cu_wgp_l2 = ck_tile::IsFmhaFwdGfx125Supported(stream);
             }
         }
+#else
+        (void)stream;
 #endif
         return kargs;
     }
@@ -962,7 +970,8 @@ struct FmhaFwdKernel
               const void* cu_seqlen_k_ptr       = nullptr,
               const void* sink_ptr              = nullptr,
               ck_tile::index_t num_head_q_total = 0,
-              ck_tile::index_t head_start       = 0)
+              ck_tile::index_t head_start       = 0,
+              LaunchStream stream               = nullptr)
     {
         return MakeKargsImpl(
             q_ptr,
@@ -1025,7 +1034,8 @@ struct FmhaFwdKernel
             cu_seqlen_k_ptr,
             sink_ptr,
             num_head_q_total,
-            head_start);
+            head_start,
+            stream);
     }
 
     // std::variant<> can't take in a list initializer, overload for backward compatibility
@@ -1091,7 +1101,8 @@ struct FmhaFwdKernel
               const void* cu_seqlen_k_ptr       = nullptr,
               const void* sink_ptr              = nullptr,
               ck_tile::index_t num_head_q_total = 0,
-              ck_tile::index_t head_start       = 0)
+              ck_tile::index_t head_start       = 0,
+              LaunchStream stream               = nullptr)
     {
         return MakeKargsImpl(
             q_ptr,
@@ -1154,7 +1165,8 @@ struct FmhaFwdKernel
             cu_seqlen_k_ptr,
             sink_ptr,
             num_head_q_total,
-            head_start);
+            head_start,
+            stream);
     }
 
     template <bool Cond = kIsGroupMode>
@@ -1222,7 +1234,8 @@ struct FmhaFwdKernel
                   ck_tile::index_t head_start       = 0,
                   ck_tile::index_t batch            = 0,
                   ck_tile::index_t max_seqlen_q     = 0,
-                  ck_tile::index_t total_seqlen_k   = 0)
+                  ck_tile::index_t total_seqlen_k   = 0,
+                  LaunchStream stream               = nullptr)
     {
         Kargs kargs{{q_ptr,
                      k_ptr,
@@ -1377,7 +1390,7 @@ struct FmhaFwdKernel
         if constexpr(kSupportsGroupWgpL2 || kSupportsM256StreamOrder ||
                      kSupportsGroupKvHeadSwizzle)
         {
-            const auto [topo_cus, topo_xccs] = ck_tile::GetFmhaFwdCuXccTopology();
+            const auto [topo_cus, topo_xccs] = ck_tile::GetFmhaFwdCuXccTopology(stream);
             const bool want_wgp_l2 =
                 (kSupportsGroupWgpL2 || kSupportsM256StreamOrder) &&
                 (topo_cus == FmhaFwdGroupWgpL2Config::kTargetCus &&
@@ -1386,7 +1399,7 @@ struct FmhaFwdKernel
                 kSupportsGroupKvHeadSwizzle && (topo_xccs >= 1u && topo_xccs <= 255u);
             if(want_wgp_l2 || want_group_xcds)
             {
-                const bool is_gfx125 = ck_tile::IsFmhaFwdGfx125Supported();
+                const bool is_gfx125 = ck_tile::IsFmhaFwdGfx125Supported(stream);
                 if constexpr(kSupportsGroupWgpL2 || kSupportsM256StreamOrder)
                 {
                     kargs.enable_256cu_wgp_l2 = is_gfx125 && want_wgp_l2;
@@ -1429,6 +1442,7 @@ struct FmhaFwdKernel
         (void)batch;
         (void)max_seqlen_q;
         (void)total_seqlen_k;
+        (void)stream;
 #endif
         return kargs;
     }
@@ -1498,7 +1512,8 @@ struct FmhaFwdKernel
               ck_tile::index_t head_start       = 0,
               ck_tile::index_t batch            = 0,
               ck_tile::index_t max_seqlen_q     = 0,
-              ck_tile::index_t total_seqlen_k   = 0)
+              ck_tile::index_t total_seqlen_k   = 0,
+              LaunchStream stream               = nullptr)
     {
         return MakeKargsImpl(
             q_ptr,
@@ -1563,7 +1578,8 @@ struct FmhaFwdKernel
             head_start,
             batch,
             max_seqlen_q,
-            total_seqlen_k);
+            total_seqlen_k,
+            stream);
     }
 
     // std::variant<> can't take in a list initializer, overload for backward compatibility
@@ -1631,7 +1647,8 @@ struct FmhaFwdKernel
               ck_tile::index_t head_start       = 0,
               ck_tile::index_t batch            = 0,
               ck_tile::index_t max_seqlen_q     = 0,
-              ck_tile::index_t total_seqlen_k   = 0)
+              ck_tile::index_t total_seqlen_k   = 0,
+              LaunchStream stream               = nullptr)
     {
         return MakeKargsImpl(
             q_ptr,
@@ -1696,7 +1713,8 @@ struct FmhaFwdKernel
             head_start,
             batch,
             max_seqlen_q,
-            total_seqlen_k);
+            total_seqlen_k,
+            stream);
     }
 
     CK_TILE_HOST static bool
