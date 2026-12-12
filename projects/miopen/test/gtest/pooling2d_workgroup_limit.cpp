@@ -233,19 +233,6 @@ void CheckBoundaries(const ExecutionContext& ctx, size_t threshold)
     }
 }
 
-class GPU_Pooling2dGeometry_FP16 : public ::testing::TestWithParam<int>
-{
-};
-
-TEST_P(GPU_Pooling2dGeometry_FP16, FoldBoundaries)
-{
-    const auto& handle = get_handle();
-    const ExecutionContext ctx{&handle};
-    const auto threshold = FoldThreshold(handle);
-    CheckBoundaries<PoolingForward2d>(ctx, threshold);
-    CheckBoundaries<PoolingBackward2d>(ctx, threshold);
-}
-
 template <class Solver>
 void RejectRank(const ExecutionContext& ctx, const ProblemDescription& problem)
 {
@@ -255,42 +242,6 @@ void RejectRank(const ExecutionContext& ctx, const ProblemDescription& problem)
     EXPECT_FALSE(config.IsValid(ctx, problem));
     EXPECT_FALSE(solver.IsValidPerformanceConfig(ctx, problem, config));
     EXPECT_FALSE(solver.GetSolution(ctx, problem, config).Succeeded());
-}
-
-TEST_P(GPU_Pooling2dGeometry_FP16, WrongRank)
-{
-    const auto& handle = get_handle();
-    const ExecutionContext ctx{&handle};
-    const auto good = Shape(2);
-    const TensorDescriptor bad{miopenHalf, std::vector<size_t>{2, 1, 1}};
-    RejectRank<PoolingForward2d>(ctx, {average, bad, good, false});
-    RejectRank<PoolingForward2d>(ctx, {average, good, bad, false});
-    RejectRank<PoolingBackward2d>(ctx, {average, bad, good, good, good});
-    RejectRank<PoolingBackward2d>(ctx, {average, good, bad, good, good});
-    RejectRank<PoolingBackward2d>(ctx, {average, good, good, bad, good});
-    RejectRank<PoolingBackward2d>(ctx, {average, good, good, good, bad});
-}
-
-TEST_P(GPU_Pooling2dGeometry_FP16, ForwardDefaultFallback)
-{
-    const auto& handle = get_handle();
-    if(FoldThreshold(handle) >= exact_nc)
-        GTEST_SKIP() << "Requires folded grids";
-    const ExecutionContext ctx{&handle};
-    const PoolingForward2d solver;
-    const auto problem = Identity<PoolingForward2d>(Shape(32768, 16384));
-    ASSERT_FALSE(solver.IsValidPerformanceConfig(ctx, problem, {1, 1, 8, 8}));
-    CheckGrid<PoolingForward2d>(solver.GetSolution(ctx, problem, {1, 1, 8, 64}),
-                                {4, 64, 1},
-                                {size_t{1} << 31, 64, 1},
-                                true);
-    ASSERT_TRUE(solver.IsApplicable(ctx, problem));
-    const auto config = solver.GetDefaultPerformanceConfig(ctx, problem);
-    ASSERT_TRUE(solver.IsValidPerformanceConfig(ctx, problem, config));
-    const auto solution = solver.GetSolution(ctx, problem, config);
-    ASSERT_TRUE(solution.Succeeded());
-    ASSERT_EQ(solution.construction_params.size(), 1);
-    EXPECT_LT(solution.construction_params.front().g_wk.at(0), x_limit);
 }
 
 template <class Candidates>
@@ -308,34 +259,6 @@ void CheckNoSolution(const ExecutionContext& ctx, const ProblemDescription& prob
     {
         EXPECT_EQ(e.status, miopenStatusNotImplemented) << e.what();
     }
-}
-
-TEST_P(GPU_Pooling2dGeometry_FP16, NoLegalConfig)
-{
-    Handle handle;
-    if(FoldThreshold(handle) >= exact_nc)
-        GTEST_SKIP() << "Requires folded grids";
-    const ExecutionContext ctx{&handle};
-    const PoolingForward2d forward;
-    const auto edge = Identity<PoolingForward2d>(Shape((size_t{1} << 31) - 1));
-    CheckGrid<PoolingForward2d>(
-        forward.GetSolution(ctx, edge, {1, 1, 8, 128}), {2, 128, 1}, {x_limit - 2, 128, 1}, true);
-    const auto fwd = Identity<PoolingForward2d>(Shape(65536, 32768));
-    ASSERT_FALSE(forward.IsValidPerformanceConfig(ctx, fwd, {1, 1, 8, 128}));
-    ASSERT_FALSE(forward.IsApplicable(ctx, fwd));
-    // ForwardNaive is deliberately excluded: this is not an unfiltered forward result.
-    CheckNoSolution<SolverContainer<PoolingForward2d>>(ctx, fwd);
-
-    const PoolingDescriptor max_mask{
-        miopenPoolingMax, miopenPaddingDefault, {1, 1}, {1, 1}, {0, 0}};
-    const auto bwd = Identity<PoolingBackward2d>(Shape(32768, 32768), max_mask);
-    const PoolingBackward2d backward;
-    ASSERT_FALSE(backward.IsValidPerformanceConfig(ctx, bwd, {1, 1, 4, 4}));
-    ASSERT_FALSE(backward.IsApplicable(ctx, bwd));
-    CheckNoSolution<SolverContainer<PoolingBackward2d,
-                                    PoolingBackwardNd,
-                                    TransposedPoolingBwd2d,
-                                    TransposedPoolingBwdNd>>(ctx, bwd);
 }
 
 // Observe the actual FindSolution load, not just a separate read-back of the seeded record.
@@ -375,22 +298,6 @@ void RecoverWideRecord(const ExecutionContext& ctx,
     const size_t width = IsForward<Solver> ? 8 : 4;
     CheckGrid<Solver>(result, {width, width, 1}, {exact_nc * width, width, 1}, true);
 }
-
-TEST_P(GPU_Pooling2dGeometry_FP16, PerfDbWideRejection)
-{
-    if(IsUserDbDisabled())
-        GTEST_SKIP() << "User PerfDb is disabled";
-    Handle handle;
-    if(FoldThreshold(handle) >= exact_nc)
-        GTEST_SKIP() << "Requires folded grids";
-    const ExecutionContext ctx{&handle};
-    const auto tensor = Shape(32768, 4096);
-    ConvSolution fwd, bwd;
-    RecoverWideRecord<PoolingForward2d>(ctx, tensor, fwd);
-    RecoverWideRecord<PoolingBackward2d>(ctx, tensor, bwd);
-}
-
-INSTANTIATE_TEST_SUITE_P(Quick, GPU_Pooling2dGeometry_FP16, ::testing::Values(0));
 
 struct HipBufferDeleter
 {
@@ -500,12 +407,124 @@ void SelectSmall(const ExecutionContext& ctx, const TensorDescriptor& tensor, Co
         result, local, {folded ? nc * local[0] : local[0], local[1], folded ? 1 : nc}, folded);
 }
 
-class GPU_Pooling2dIdentity_FP16 : public ::testing::TestWithParam<int>
+} // namespace
+
+using GPU_Pooling2dGeometry_FP16 = ::testing::TestWithParam<int>;
+
+TEST_P(GPU_Pooling2dGeometry_FP16, FoldBoundaries)
 {
-};
+    using namespace miopen;
+    using namespace miopen::solver::pooling;
+
+    const auto& handle = get_handle();
+    const ExecutionContext ctx{&handle};
+    const auto threshold = FoldThreshold(handle);
+    CheckBoundaries<PoolingForward2d>(ctx, threshold);
+    CheckBoundaries<PoolingBackward2d>(ctx, threshold);
+}
+
+TEST_P(GPU_Pooling2dGeometry_FP16, WrongRank)
+{
+    using namespace miopen;
+    using namespace miopen::solver::pooling;
+
+    const auto& handle = get_handle();
+    const ExecutionContext ctx{&handle};
+    const auto good = Shape(2);
+    const TensorDescriptor bad{miopenHalf, std::vector<size_t>{2, 1, 1}};
+    RejectRank<PoolingForward2d>(ctx, {average, bad, good, false});
+    RejectRank<PoolingForward2d>(ctx, {average, good, bad, false});
+    RejectRank<PoolingBackward2d>(ctx, {average, bad, good, good, good});
+    RejectRank<PoolingBackward2d>(ctx, {average, good, bad, good, good});
+    RejectRank<PoolingBackward2d>(ctx, {average, good, good, bad, good});
+    RejectRank<PoolingBackward2d>(ctx, {average, good, good, good, bad});
+}
+
+TEST_P(GPU_Pooling2dGeometry_FP16, ForwardDefaultFallback)
+{
+    using namespace miopen;
+    using namespace miopen::solver::pooling;
+
+    const auto& handle = get_handle();
+    if(FoldThreshold(handle) >= exact_nc)
+        GTEST_SKIP() << "Requires folded grids";
+    const ExecutionContext ctx{&handle};
+    const PoolingForward2d solver;
+    const auto problem = Identity<PoolingForward2d>(Shape(32768, 16384));
+    ASSERT_FALSE(solver.IsValidPerformanceConfig(ctx, problem, {1, 1, 8, 8}));
+    CheckGrid<PoolingForward2d>(solver.GetSolution(ctx, problem, {1, 1, 8, 64}),
+                                {4, 64, 1},
+                                {size_t{1} << 31, 64, 1},
+                                true);
+    ASSERT_TRUE(solver.IsApplicable(ctx, problem));
+    const auto config = solver.GetDefaultPerformanceConfig(ctx, problem);
+    ASSERT_TRUE(solver.IsValidPerformanceConfig(ctx, problem, config));
+    const auto solution = solver.GetSolution(ctx, problem, config);
+    ASSERT_TRUE(solution.Succeeded());
+    ASSERT_EQ(solution.construction_params.size(), 1);
+    EXPECT_LT(solution.construction_params.front().g_wk.at(0), x_limit);
+}
+
+TEST_P(GPU_Pooling2dGeometry_FP16, NoLegalConfig)
+{
+    using namespace miopen;
+    using namespace miopen::solver;
+    using namespace miopen::solver::pooling;
+
+    Handle handle;
+    if(FoldThreshold(handle) >= exact_nc)
+        GTEST_SKIP() << "Requires folded grids";
+    const ExecutionContext ctx{&handle};
+    const PoolingForward2d forward;
+    const auto edge = Identity<PoolingForward2d>(Shape((size_t{1} << 31) - 1));
+    CheckGrid<PoolingForward2d>(
+        forward.GetSolution(ctx, edge, {1, 1, 8, 128}), {2, 128, 1}, {x_limit - 2, 128, 1}, true);
+    const auto fwd = Identity<PoolingForward2d>(Shape(65536, 32768));
+    ASSERT_FALSE(forward.IsValidPerformanceConfig(ctx, fwd, {1, 1, 8, 128}));
+    ASSERT_FALSE(forward.IsApplicable(ctx, fwd));
+    // ForwardNaive is deliberately excluded: this is not an unfiltered forward result.
+    CheckNoSolution<SolverContainer<PoolingForward2d>>(ctx, fwd);
+
+    const PoolingDescriptor max_mask{
+        miopenPoolingMax, miopenPaddingDefault, {1, 1}, {1, 1}, {0, 0}};
+    const auto bwd = Identity<PoolingBackward2d>(Shape(32768, 32768), max_mask);
+    const PoolingBackward2d backward;
+    ASSERT_FALSE(backward.IsValidPerformanceConfig(ctx, bwd, {1, 1, 4, 4}));
+    ASSERT_FALSE(backward.IsApplicable(ctx, bwd));
+    CheckNoSolution<SolverContainer<PoolingBackward2d,
+                                    PoolingBackwardNd,
+                                    TransposedPoolingBwd2d,
+                                    TransposedPoolingBwdNd>>(ctx, bwd);
+}
+
+TEST_P(GPU_Pooling2dGeometry_FP16, PerfDbWideRejection)
+{
+    using namespace miopen;
+    using namespace miopen::solver;
+    using namespace miopen::solver::pooling;
+
+    if(IsUserDbDisabled())
+        GTEST_SKIP() << "User PerfDb is disabled";
+    Handle handle;
+    if(FoldThreshold(handle) >= exact_nc)
+        GTEST_SKIP() << "Requires folded grids";
+    const ExecutionContext ctx{&handle};
+    const auto tensor = Shape(32768, 4096);
+    ConvSolution fwd, bwd;
+    RecoverWideRecord<PoolingForward2d>(ctx, tensor, fwd);
+    RecoverWideRecord<PoolingBackward2d>(ctx, tensor, bwd);
+}
+
+INSTANTIATE_TEST_SUITE_P(Quick, GPU_Pooling2dGeometry_FP16, ::testing::Values(0));
+
+using GPU_Pooling2dIdentity_FP16 = ::testing::TestWithParam<int>;
 
 TEST_P(GPU_Pooling2dIdentity_FP16, Small)
 {
+    using namespace miopen;
+    using namespace miopen::solver;
+    using namespace miopen::solver::pooling;
+
     Handle handle;
     ExecutionContext ctx{&handle};
     ctx.disable_perfdb_access = true;
@@ -520,6 +539,10 @@ TEST_P(GPU_Pooling2dIdentity_FP16, Small)
 // Disabled by default: explicitly select this test and pass --gtest_also_run_disabled_tests.
 TEST_P(GPU_Pooling2dIdentity_FP16, DISABLED_ExactPerfDbRecovery)
 {
+    using namespace miopen;
+    using namespace miopen::solver;
+    using namespace miopen::solver::pooling;
+
     if(IsUserDbDisabled())
         GTEST_SKIP() << "Exact FP16 recovery not run: user PerfDb is disabled";
     Handle handle;
@@ -543,5 +566,4 @@ TEST_P(GPU_Pooling2dIdentity_FP16, DISABLED_ExactPerfDbRecovery)
 }
 
 INSTANTIATE_TEST_SUITE_P(Standard, GPU_Pooling2dIdentity_FP16, ::testing::Values(0));
-} // namespace
 #endif
