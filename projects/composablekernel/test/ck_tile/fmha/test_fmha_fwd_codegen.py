@@ -505,37 +505,6 @@ class _CompiledDispatcher:
         # (not the persistent option's instances: test_persistent_dispatch; nor the head
         # clusters': test_head_cluster_dispatch)
         fields = {**_BASE_FEATURES, "persistent": False, "head_cluster": 0, **fields}
-        # qr_tdm_pingpong's 64-row tile on 64-key trips, unless the call names bn0: its
-        # 128-key-trip one is the idle grids' (GFX125_QR_TDM_PINGPONG_IDLE_GRID_M64)
-        if (
-            fields.get("pipeline") == "qr_tdm_pingpong"
-            and fields.get("bm0") == 64
-            and fields.get("bn0") is None
-            and fields.get("dtype", "bf16") in ("fp16", "bf16")
-        ):
-            fields["bn0"] = 64
-        if fields.get("bn0", 0) is None:
-            del fields["bn0"]
-        # qr_tdm_pingpong's bias / ALiBi, sink tokens and FP8 descales but per-tensor come
-        # with the sequence padding only (qr_tdm_pingpong_tile_takes), which serves aligned
-        # lengths too
-        rare = (
-            fields["bias"] != "no"
-            or fields["sink"] == "t"
-            or (
-                fields.get("dtype") in ("fp8", "fp8bf16")
-                and fields["qscale"] != "pertensor"
-            )
-            or fields["qscale"] in ("perhead", "blockscale")
-        )
-        if (
-            rare
-            and fields.get("pipeline", "qr_tdm_pingpong") == "qr_tdm_pingpong"
-            and fields["packgqa"] != "t"
-        ):
-            for key in ("spad", "skpad"):
-                if fields.get(key) == "f":
-                    fields[key] = "t"
         matches = {
             index
             for kernel, index in self.kernel_ids
@@ -1468,9 +1437,13 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
         dpad="f",
         packgqa="f",
         bn0=None,
+        spad=None,
     ):
         # qr_tdm_pingpong at d192 (what qr_tdm_sched does not take): its 64-key trips, but
-        # bn0=128 for the 64-row 128-key-trip tile of a grid that leaves CUs idle.
+        # bn0=128 for the 64-row 128-key-trip tile of a grid that leaves CUs idle. Without
+        # spad, group mode's sequence padding and batch mode's unpadded instance.
+        if spad is None:
+            spad = "t" if mode == "group" else "f"
         return dispatch.expected_id(
             packgqa=packgqa,
             mode=mode,
@@ -1481,8 +1454,7 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
             bn0=(128 if bm0 == 16 else 64) if bn0 is None else bn0,
             mask=mask,
             lse=lse,
-            # (a padded head dim takes the fully padded instance: qr_tdm_pingpong_tile_takes)
-            spad="t" if mode == "group" or dpad == "t" else "f",
+            spad=spad,
             dpad=dpad,
             sink=sink,
         )
@@ -1501,7 +1473,7 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
         )
 
     @staticmethod
-    def d256_id(dispatch, mode, dpad):
+    def d256_id(dispatch, mode, dpad, spad):
         return dispatch.expected_id(
             mode=mode,
             hdim=256,
@@ -1509,7 +1481,7 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
             bm0=64,
             mask="s_no",
             lse="f",
-            spad="t" if mode == "group" or dpad == "t" else "f",
+            spad=spad,
             dpad=dpad,
             sink="f",
         )
@@ -1537,7 +1509,7 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
                 )
             self.assertEqual(
                 dispatch.run(group=group, hdim_q=160, hdim_v=128),
-                [self.pingpong_id(dispatch, mode, dpad="t")],
+                [self.pingpong_id(dispatch, mode, dpad="t", spad="t")],
             )
             # Head dims off the 8-element vector take its padded instance too (O is
             # stored an element at a time); past 192 the d256 bucket's padded one.
@@ -1545,19 +1517,19 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
                 with self.subTest(mode=mode, shape=(q, v)):
                     self.assertEqual(
                         dispatch.run(group=group, hdim_q=q, hdim_v=v),
-                        [self.pingpong_id(dispatch, mode, dpad="t")],
+                        [self.pingpong_id(dispatch, mode, dpad="t", spad="t")],
                     )
             self.assertEqual(
                 dispatch.run(group=group, hdim_q=193, hdim_v=128),
-                [self.d256_id(dispatch, mode, dpad="t")],
+                [self.d256_id(dispatch, mode, dpad="t", spad="t")],
             )
             self.assertEqual(
                 dispatch.run(group=group, hdim_q=192, hdim_v=192),
-                [self.d256_id(dispatch, mode, dpad="t")],
+                [self.d256_id(dispatch, mode, dpad="t", spad="t")],
             )
             self.assertEqual(
                 dispatch.run(group=group, hdim_q=256, hdim_v=256),
-                [self.d256_id(dispatch, mode, dpad="f")],
+                [self.d256_id(dispatch, mode, dpad="f", spad="t" if group else "f")],
             )
 
     def test_n128_long_k_one_wave_selector_and_n64_fallback(self):
@@ -1777,7 +1749,7 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
         for arguments in ({"hdim_q": 128}, {"hdim_q": 191}):
             self.assertEqual(
                 family.run(num_cus=16, **arguments),
-                [self.pingpong_id(family, "batch", dpad="t")],
+                [self.pingpong_id(family, "batch", dpad="t", spad="t")],
             )
         self.assertEqual(family.run(hdim_q=193), [-1])
         empty, _ = self.compile(filter_fn=lambda trait: False)
@@ -2019,7 +1991,7 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
                         dispatch.run(num_cus=16, group=group, mask=mask, lse=lse),
                         [candidate],
                     )
-            sink = self.pingpong_id(dispatch, mode, sink="t")
+            sink = self.pingpong_id(dispatch, mode, sink="t", spad="t")
             self.assertEqual(dispatch.run(num_cus=16, group=group, sink=1), [sink])
         for changes in (
             dict(row=0),
@@ -2069,7 +2041,7 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
                 for mode, group in (("batch", 0), ("group", 1)):
                     self.assertEqual(
                         dispatch.run(num_cus=16, group=group),
-                        [self.d256_id(dispatch, mode, dpad="t")],
+                        [self.d256_id(dispatch, mode, dpad="t", spad="t")],
                     )
 
     def test_d192_idle_grid_in_either_mode(self):
@@ -2232,7 +2204,7 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
                     )
                     self.assertEqual(
                         dispatch.run(group=group, hdim_q=191),
-                        [self.pingpong_id(dispatch, mode, dpad="t")],
+                        [self.pingpong_id(dispatch, mode, dpad="t", spad="t")],
                     )
                     self.assertEqual(dispatch.run(group=group, hdim_q=193), [-1])
                     # skip takes effect in group mode only, on pingpong's skip
@@ -2318,7 +2290,7 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
                         elif optdims == [256]:
                             self.assertEqual(
                                 dispatch.run(num_cus=16, group=group),
-                                [self.d256_id(dispatch, mode, dpad="t")],
+                                [self.d256_id(dispatch, mode, dpad="t", spad="t")],
                             )
                         else:
                             self.assertEqual(
@@ -4536,7 +4508,7 @@ int main() {
                     bn0=64 if dim == 192 else 128,
                     **features,
                 )
-                fallback = dispatch.expected_id(bm0=64, **pingpong)
+                fallback = dispatch.expected_id(bm0=64, bn0=64, **pingpong)
                 for heads, kv_heads in ((1, 1), (8, 8), (8, 2), (8, 1)):
                     for member_q, max_q in (
                         (0, 128),
@@ -4811,43 +4783,37 @@ int main() {
                         lse="t" if lse else "f",
                         sink="f",
                     )
-                    # qr_tdm_pingpong: up to 16 rows its 16-row tile, below 128 its 64-row
-                    # one, else its 128-row 128-key-trip one (masked too: no left window);
-                    # in batch mode, on a grid of fewer 128-row blocks than CUs (2 x 8 heads
-                    # up to 15 query tiles on 256 CUs), its 64-row 128-key-trip one
-                    for size in (
-                        1,
-                        16,
-                        17,
-                        127,
-                        128,
-                        129,
-                        192,
-                        224,
-                        576,
-                        640,
-                        2047,
-                        2048,
-                        4095,
-                        4096,
-                        8192,
+                    # qr_tdm_pingpong's (bm0, bn0) by query rows, in batch and in group mode:
+                    # up to 16 rows its 16-row tile, below 128 its 64-row one, else its
+                    # 128-row 128-key-trip one (masked too: no left window) from more than
+                    # two tiles of rows on with, below 640 rows, a last tile more than half
+                    # full. In batch mode, on a grid of fewer 128-row blocks than CUs (2 x 8
+                    # heads, up to 15 query tiles on 256 CUs), its 64-row 128-key-trip one.
+                    for size, batch_tile, group_tile in (
+                        (1, (16, 128), (16, 128)),
+                        (16, (16, 128), (16, 128)),
+                        (17, (64, 64), (64, 64)),
+                        (127, (64, 64), (64, 64)),
+                        (128, (64, 128), (64, 64)),
+                        (129, (64, 128), (64, 64)),
+                        (192, (64, 128), (64, 64)),
+                        (224, (64, 128), (64, 64)),
+                        (256, (64, 128), (64, 64)),
+                        (257, (64, 128), (64, 64)),
+                        (320, (64, 128), (64, 64)),
+                        (321, (64, 128), (128, 128)),
+                        (576, (64, 128), (64, 64)),
+                        (639, (64, 128), (128, 128)),
+                        (640, (64, 128), (128, 128)),
+                        (1920, (64, 128), (128, 128)),
+                        (1921, (128, 128), (128, 128)),
+                        (2048, (128, 128), (128, 128)),
+                        (4095, (128, 128), (128, 128)),
+                        (4096, (128, 128), (128, 128)),
+                        (8192, (128, 128), (128, 128)),
                     ):
-                        idle_grid = (
-                            not group and size >= 128 and 2 * 8 * -(-size // 128) < 256
-                        )
-                        # the 128-row tile: more than two tiles of rows and, below 640
-                        # rows, a last tile more than half full
-                        m128 = size > 256 and (
-                            size >= 640 or (size - 1) % 128 >= 64
-                        )
-                        bm0 = (
-                            16 if size <= 16 else 128 if m128 and not idle_grid else 64
-                        )
-                        extra = (
-                            {"bn0": 128}
-                            if bm0 == 16
-                            else {"bn0": 128} if bm0 == 128 or idle_grid else {}
-                        )
+                        bm0, bn0 = group_tile if group else batch_tile
+                        extra = {}
                         # one query per head packs the 4 query heads of a KV head
                         # (any mask: the windowed packed-GQA decode takes one query a head)
                         if size == 1 and not group:
@@ -4859,6 +4825,7 @@ int main() {
                             pipeline="qr_tdm_pingpong",
                             spad="t" if group else "f",
                             bm0=bm0,
+                            bn0=bn0,
                             dpad="f",
                             **extra,
                             **features,
@@ -5145,7 +5112,7 @@ int main() {
                 mode=mode,
                 pipeline="qr_tdm_pingpong",
                 bm0=bm0,
-                **({"bn0": bn0} if bn0 is not None else {}),
+                bn0=bn0,
                 mask=mask,
                 spad="t" if mode == "group" else "f",
                 dpad="f",
@@ -5193,8 +5160,8 @@ int main() {
         # no mask, group mode, d192 (no 128-key-trip tile), fewer than 128 rows: no cluster
         self.assertEqual(run(**gqa), [kernel(mask="s_no")])
         self.assertEqual(run(**gqa, **causal, group=1), [kernel(mode="group")])
-        self.assertEqual(run(**gqa, **causal, hdim_q=192), [kernel(hdim=192, bn0=None)])
-        self.assertEqual(run(**gqa, **causal, seqlen_q=100), [kernel(bm0=64, bn0=None)])
+        self.assertEqual(run(**gqa, **causal, hdim_q=192), [kernel(hdim=192, bn0=64)])
+        self.assertEqual(run(**gqa, **causal, seqlen_q=100), [kernel(bm0=64, bn0=64)])
         # a causal window: 128-key trips (and the clusters) from 512 keys on, 64-key trips
         # under a narrower one
         window = dict(mask=3, window_size_right=0)
@@ -5205,7 +5172,7 @@ int main() {
             (300, False),
         ):
             # (a window under 512 keys: the 64-row tile)
-            narrow = dict(mask="s_mask", bm0=64, bn0=None)
+            narrow = dict(mask="s_mask", bm0=64, bn0=64)
             self.assertEqual(
                 run(**gqa, **window, window_size_left=left),
                 [
@@ -5317,6 +5284,7 @@ int main() {
                         mode="batch",
                         pipeline="qr_tdm_pingpong",
                         bm0=64,
+                        bn0=64,
                         mask="causal",
                         spad="f",
                         dpad="f",
