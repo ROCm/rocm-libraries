@@ -192,6 +192,9 @@ CK_TILE_DEVICE void run(Args a)
                           Args::kHasLogitsSoftCap || Args::kVirtualSink))) &&
         !(DQ == 32 && KeyTile == 64 && !HeadPadded);
     constexpr int D = DQ, QM = Tile / 64, Waves = 4, BM = Tile, BN = KeyTile;
+    constexpr bool UnrollDenseTiles = !Generic && !Causal && !StoreLSE && !Pad && DQ == 128 &&
+                                      DV == 128 && BM == 128 && BN == 128 && StaticS == 0 &&
+                                      QueryTiles == 0 && GridGroup == 0 && LoopUnroll == 1;
     // TDM completes in issue order: optional bias, next K, then next V.
     // Count 1 releases next K at PV's end; count 2 before reading V leaves only
     // the following K/V in flight (count 0 when there is no following tile).
@@ -1395,6 +1398,26 @@ CK_TILE_DEVICE void run(Args a)
         for(; next_tile(start) < end; start += BN, stage ^= 1)
             iteration(std::false_type{}, std::false_type{}, start);
         if(start < end)
+            iteration(std::true_type{}, std::false_type{}, start);
+    }
+    else if constexpr(UnrollDenseTiles)
+    {
+        int start = begin;
+        // Keep the ping-pong stages constant within each four-tile group.
+#pragma unroll 1
+        for(; start <= end - 4 * BN; start += 4 * BN)
+        {
+            iteration(std::true_type{}, std::false_type{}, start);
+            stage ^= 1;
+            iteration(std::true_type{}, std::false_type{}, start + BN);
+            stage ^= 1;
+            iteration(std::true_type{}, std::false_type{}, start + 2 * BN);
+            stage ^= 1;
+            iteration(std::true_type{}, std::false_type{}, start + 3 * BN);
+            stage ^= 1;
+        }
+#pragma unroll 1
+        for(; start < end; start += BN, stage ^= 1)
             iteration(std::true_type{}, std::false_type{}, start);
     }
     else

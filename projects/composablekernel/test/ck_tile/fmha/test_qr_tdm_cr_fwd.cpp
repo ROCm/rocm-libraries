@@ -148,6 +148,7 @@ struct ForwardTestOptions
     std::optional<bool> causal_sink_tuning;
     std::optional<bool> flat_head_tuning;
     std::optional<bool> general_tuning;
+    std::optional<bool> default_compact_tuning;
     std::optional<bool> general_late_value_tuning;
     std::optional<bool> strided_late_value_tuning;
 };
@@ -428,7 +429,8 @@ void CheckForward(
     else
         validate_native(typename Strided::template WithTuning<ck_tile::FmhaTdmCrSinkTuning>{});
     if(options.causal_sink_tuning.has_value() || options.flat_head_tuning.has_value() ||
-       options.general_tuning.has_value() || options.general_late_value_tuning.has_value() ||
+       options.general_tuning.has_value() || options.default_compact_tuning.has_value() ||
+       options.general_late_value_tuning.has_value() ||
        options.strided_late_value_tuning.has_value())
     {
         const auto selection_status = Kernel::VisitKernels(a, [&](auto selected) {
@@ -443,6 +445,10 @@ void CheckForward(
             if(options.general_tuning.has_value())
                 EXPECT_EQ((std::is_same_v<Tuning, ck_tile::FmhaTdmCrGeneralTuning>),
                           *options.general_tuning);
+            if(options.default_compact_tuning.has_value())
+                EXPECT_EQ((Selected::FmhaPipeline::kUsesCompactArguments &&
+                           std::is_same_v<Tuning, ck_tile::FmhaTdmCrTuning<>>),
+                          *options.default_compact_tuning);
             if(options.general_late_value_tuning.has_value())
                 EXPECT_EQ((std::is_same_v<Tuning, ck_tile::FmhaTdmCrGeneralLateValueTuning>),
                           *options.general_late_value_tuning);
@@ -2122,6 +2128,18 @@ TEST_F(CrForward, CompactTailAndRescaling)
     CheckForward<ck_tile::bf16_t, 128, false, true, 64, false>(512, 512, 8);
     CheckForward<ck_tile::bf16_t, 128, false, false, 128, false>(512, 512, 8);
     CheckForward<ck_tile::bf16_t, 128, false, false, 128, false>(1024, 2048, 8);
+    ForwardTestOptions unrolled;
+    unrolled.num_heads              = 1;
+    unrolled.repeats                = 2;
+    unrolled.fixed_tolerance        = true;
+    unrolled.check_all_rows         = true;
+    unrolled.default_compact_tuning = true;
+    for(auto pattern : {InputPattern::Random, InputPattern::Rescaling})
+    {
+        unrolled.input_pattern = pattern;
+        CheckForward<ck_tile::bf16_t, 128, false, false, 128, false, 1, false>(
+            2176, 2432, 1, 0, -1, unrolled);
+    }
     CheckForward<ck_tile::bf16_t, 128, false, false>(639, 639, 8);
     CheckForward<ck_tile::bf16_t, 128, false, true>(257, 515, 8);
     // Samples 199/200 straddle the causal/padding boundary within the same Q tile.
