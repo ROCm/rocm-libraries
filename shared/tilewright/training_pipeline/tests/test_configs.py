@@ -1528,14 +1528,15 @@ def test_no_shipped_config_deploys_standins(path, config_env):
 
 def test_every_gfx1250_config_carries_the_identity_rule_spec():
     """gfx1250's identity rule (cd_th_v1) tells kernels apart by their cluster
-    shape and raw temporal hints; the view key reads them through one spec,
-    the same in every gfx1250 config."""
+    shape and raw temporal hints; the view key reads them, the hint of D
+    included, through one spec, the same in every gfx1250 config."""
     names = ["cluster_dim_x", "cluster_dim_y", "temporal_hint_a", "temporal_hint_b"]
+    names += ["temporal_hint_d"]
     specs = {}
     for path in [p for p in CONFIGS if p.name.startswith("gfx1250_")]:
         spec = yaml.safe_load(path.read_text())["train"]["attribute_spec"]
         specs[path.name] = spec
         assert [a["name"] for a in spec] == names
-        assert [a["default"] for a in spec] == [1, 1, 0, 0]
+        assert [a["default"] for a in spec] == [1, 1, 0, 0, 0]
         assert {a["transform"] for a in spec} == {"identity"}
     assert len(specs) >= 6 and len({str(s) for s in specs.values()}) == 1

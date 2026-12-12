@@ -868,6 +868,7 @@ namespace
         s.nonTemporalB                           = 128;
         s.temporalHintA                          = 129;
         s.temporalHintB                          = 130;
+        s.temporalHintD                          = 148;
         s.hasTemporalHint                        = true;
         s.adaptiveGemmNTAB                       = 131;
         s.customMainLoopScheduling               = 132;
@@ -1199,6 +1200,7 @@ TEST(PredictionLibraryTest, TilewrightConfigCarriesEveryKernelAttributeOnce)
         {"non_temporal_b", 128},
         {"temporal_hint_a", 129},
         {"temporal_hint_b", 130},
+        {"temporal_hint_d", 148},
         {"has_temporal_hint", 1},
         {"adaptive_gemm_ntab", 131},
         {"custom_main_loop_scheduling", 132},
@@ -2812,9 +2814,12 @@ namespace
 {
     // A model of feature catalog v5 with writeV3Model's one cell, whose
     // device envelope is `envelope` (tilewright_test::wide_envelope() when
-    // empty) and whose training device is the model writer's.
-    std::filesystem::path writeV5Model(ScratchDir const&                         dir,
-                                       std::vector<tilewright::AxisRange> const& envelope = {})
+    // empty), whose training device is the model writer's and which reads
+    // `attributes`.
+    std::filesystem::path writeV5Model(ScratchDir const&                             dir,
+                                       std::vector<tilewright::AxisRange> const&     envelope = {},
+                                       std::vector<tilewright_test::AttrSpec> const& attributes
+                                       = {})
     {
         tilewright_test::CellSpec cell;
         cell.label = "Large|Large|LargeK|Bnone";
@@ -2822,7 +2827,7 @@ namespace
         tilewright_test::ModelSpec spec;
         spec.arch       = "gfx950";
         spec.cells      = {cell};
-        spec            = tilewright_test::as_v5(spec, {}, envelope);
+        spec            = tilewright_test::as_v5(spec, attributes, envelope);
         spec.provenance = {{"launch_model", TilewrightLaunch<ContractionSolution>("gfx950", {}).id()}};
 
         auto const image = tilewright_test::write_model(spec);
@@ -3675,6 +3680,73 @@ TEST(PredictionLibraryTest, TilewrightGuardsTheBankPoolToo)
     EXPECT_FALSE(pool.ranker->blocked(4));
     EXPECT_TRUE(pool.ranker->guardDenies(4, 3, 256));
     EXPECT_FALSE(pool.ranker->guardDenies(4, 4, 256));
+}
+
+// A model whose attribute spec names temporal_hint_d reads each kernel's
+// temporal hint of D from its size mapping and keys it: two kernels that only
+// that hint tells apart are one candidate to a model whose spec leaves it out
+// and two to one that names it.
+TEST(PredictionLibraryTest, TilewrightKeysTheTemporalHintOfDForAModelThatNamesIt)
+{
+    // A tile that fits the LDS of the model's training device, which a
+    // ranking on hardware without a device descriptor reads.
+    std::vector<std::shared_ptr<ContractionSolution>> pool{withTile(0, 128, 64),
+                                                           withTile(1, 128, 64)};
+    pool[0]->sizeMapping.temporalHintD = 0;
+    pool[1]->sizeMapping.temporalHintD = 1;
+
+    auto const problem = ContractionProblemGemm::GEMM(
+        false, false, 1024, 1024, 1024, 1024, 1024, 1024, 1.0, false, 1);
+    auto const                device = makeGfx950Device();
+    tilewright::Problem const twProblem{
+        .size     = {1024, 1024, 1024},
+        .batch    = 1,
+        .a_dtype  = tilewright::DataType::Float,
+        .b_dtype  = tilewright::DataType::Float,
+        .c_dtype  = tilewright::DataType::Float,
+        .d_dtype  = tilewright::DataType::Float,
+        .mi_dtype = tilewright::DataType::Float,
+    };
+    ScratchDir dir("tensilelite_tilewright_temporal_hint_d");
+    for(bool const named : {false, true})
+    {
+        SCOPED_TRACE(named ? "the spec names temporal_hint_d" : "the spec leaves it out");
+        std::vector<tilewright_test::AttrSpec> spec{{"cluster_dim_x", 1}, {"cluster_dim_y", 1}};
+        if(named)
+            spec.push_back({"temporal_hint_d", 0});
+        auto const ranker = boundedRanker(writeV5Model(dir, {}, spec), pool, 0, false);
+        auto const names  = tilewright::attribute_names(ranker->candidates().model());
+        EXPECT_EQ(std::count(names.begin(), names.end(), "temporal_hint_d"), named ? 1 : 0);
+
+        auto const& configs = ranker->candidates().configs();
+        ASSERT_EQ(configs.size(), 2u);
+        for(size_t i = 0; i < configs.size(); ++i)
+        {
+            std::map<std::string, std::int64_t> attributes;
+            for(auto const& a : configs[i].attributes)
+                attributes[a.name] = a.value;
+            if(named)
+                EXPECT_EQ(attributes.at("temporal_hint_d"), pool[i]->sizeMapping.temporalHintD)
+                    << i;
+            else
+                EXPECT_EQ(attributes.count("temporal_hint_d"), 0u) << i;
+        }
+
+        std::map<size_t, double> score;
+        {
+            TilewrightLaunchScope<ContractionProblemGemm> const scope(problem, device);
+            for(auto const& r : ranker->candidates().rank(twProblem, {256, 163840, 4000000}, 2))
+            {
+                EXPECT_TRUE(r.scored) << r.config_index;
+                score[r.config_index] = r.score;
+            }
+        }
+        ASSERT_EQ(score.size(), 2u);
+        if(named)
+            EXPECT_NE(score.at(0), score.at(1)) << "two candidates";
+        else
+            EXPECT_EQ(score.at(0), score.at(1)) << "one candidate";
+    }
 }
 #endif
 

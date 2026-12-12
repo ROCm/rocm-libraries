@@ -354,6 +354,7 @@ SCALAR_ATTRIBUTES = [
     ("non_temporal_b", "nonTemporalB"),
     ("temporal_hint_a", "temporalHintA"),
     ("temporal_hint_b", "temporalHintB"),
+    ("temporal_hint_d", "temporalHintD"),
     ("has_temporal_hint", "hasTemporalHint"),
     ("adaptive_gemm_ntab", "adaptiveGemmNTAB"),
     ("custom_main_loop_scheduling", "customMainLoopScheduling"),
@@ -409,6 +410,7 @@ OPTIONAL_DEFAULTS = {
     "activation_fused": 1,
     "temporal_hint_a": 0,
     "temporal_hint_b": 0,
+    "temporal_hint_d": 0,
     "has_temporal_hint": 0,
     "adaptive_gemm_ntab": 0,
     "use_subtile_impl": 0,
@@ -423,9 +425,9 @@ OPTIONAL_DEFAULTS = {
 def test_attribute_names_are_the_engine_interface_set():
     names = [n for n, _k in SCALAR_ATTRIBUTES] + list(POLICY_ATTRIBUTES)
     names += [n for ns, _k in VECTOR_ATTRIBUTES for n in ns]
-    assert len(names) == len(set(names)) == 61
+    assert len(names) == len(set(names)) == 62
     assert set(dat.ATTRIBUTE_NAMES) == set(names)
-    assert len(dat.ATTRIBUTE_NAMES) == 61
+    assert len(dat.ATTRIBUTE_NAMES) == 62
     assert all(n and n == n.lower() for n in dat.ATTRIBUTE_NAMES)
 
 

@@ -4846,6 +4846,23 @@ def without_launch_context(gemms: Sequence[Mapping[str, Any]]) -> int:
     return sum(1 for g in gemms if ev.context_of(g).workspace_bytes is None)
 
 
+def attributes_no_kernel_carries(
+    gemms: Sequence[Mapping[str, Any]], spec: fs.AttributeSpec
+) -> List[str]:
+    """The names of `spec` that no candidate of `gemms` carries in its
+    attributes: kernel attribute files written before the pipeline wrote an
+    attribute (or none) leave every kernel at the spec's default for it."""
+    missing = [a.name for a in spec]
+    for g in gemms:
+        for c in g["candidates"]:
+            attrs = c.get("attributes")
+            if attrs:
+                missing = [n for n in missing if n not in attrs]
+                if not missing:
+                    return []
+    return missing
+
+
 def trained_cu_fraction(gemms: Sequence[Mapping[str, Any]], n_cu: int) -> float:
     """The smallest usable-CU fraction of `gemms` on a device of `n_cu` CUs:
     the lowest share a model trained on them saw (1 when every GEMM had
@@ -6071,6 +6088,15 @@ def main() -> int:
                 f"non-default schedule: v2 models are trained for exclusive use only",
             )
     all_gemms = [g for gs in cells.values() for g in gs]
+    unread = attributes_no_kernel_carries(all_gemms, catalog.spec) if v3 else []
+    if unread:
+        ui.warn(
+            "attributes",
+            f"the attribute spec names {', '.join(unread)}, which no kernel of "
+            f"the data carries ({KERNELS_FILE} written before the pipeline wrote "
+            f"it, or none): every kernel reads the spec's default; write "
+            f"{KERNELS_FILE} again from the library to train on its values",
+        )
     if getattr(catalog.launch, "version", 0) >= 3:
         lacking = without_launch_context(all_gemms)
         if lacking:

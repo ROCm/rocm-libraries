@@ -2673,6 +2673,7 @@ namespace TensileLite
             add("non_temporal_b", s.nonTemporalB);
             add("temporal_hint_a", s.temporalHintA);
             add("temporal_hint_b", s.temporalHintB);
+            add("temporal_hint_d", s.temporalHintD);
             add("has_temporal_hint", s.hasTemporalHint);
             add("adaptive_gemm_ntab", s.adaptiveGemmNTAB);
             add("custom_main_loop_scheduling", s.customMainLoopScheduling);

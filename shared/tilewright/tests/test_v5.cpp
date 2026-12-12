@@ -1074,3 +1074,45 @@ TEST_CASE("the cluster fit leaves out the configs whose clusters a device cannot
     CHECK(same_results(set.rank(p, kHardware, ctx, kAll), unbounded));
   }
 }
+
+TEST_CASE("a v5 spec naming temporal_hint_d keys and scores kernels by that hint",
+          "[v5][attributes]") {
+  // The cluster identity rule's spec, the cluster shape and the raw temporal
+  // hints, without and with the hint of D.
+  std::vector<AttrSpec> without = cluster_attributes();
+  without.push_back({"temporal_hint_a", 0, 0, {}});
+  without.push_back({"temporal_hint_b", 0, 0, {}});
+  std::vector<AttrSpec> with = without;
+  with.push_back({"temporal_hint_d", 0, 0, {}});
+  // Three configs that only the hint of D tells apart: 0, 1, and none, as a
+  // TensileLite that does not hand it to the engine describes a kernel.
+  std::vector<tw::Config> pool;
+  for (const std::int64_t hint : {0, 1, -1}) {
+    tw::Config c = clustered(make_config(128, 128, 64), 2, 1);
+    c.attributes.push_back({"temporal_hint_a", 1});
+    c.attributes.push_back({"temporal_hint_b", 0});
+    if (hint >= 0) c.attributes.push_back({"temporal_hint_d", hint});
+    c.index = pool.size();
+    pool.push_back(c);
+  }
+  const tw::Problem p = make_problem(4096, 4096, 4096);
+  const tw::ExecutionContext ctx;
+  for (const bool named : {false, true}) {
+    INFO((named ? "the spec names temporal_hint_d" : "the spec leaves it out"));
+    const tw::ModelPtr m                 = load_spec(v5_one_cell(named ? with : without));
+    const std::vector<std::string> names = tw::attribute_names(*m);
+    CHECK(std::count(names.begin(), names.end(), "temporal_hint_d") == (named ? 1 : 0));
+    const tw::Features none = tw::compute_features(*m, p, pool[2], kHardware);
+    CHECK(same_features(tw::compute_features(*m, p, pool[0], kHardware), none));
+    CHECK(same_features(tw::compute_features(*m, p, pool[1], kHardware), none) == !named);
+    std::vector<double> score(pool.size(), 0.0);
+    for (const tw::Result& r : tw::rank_configs(*m, p, kHardware, ctx, pool, kAll)) {
+      CHECK(r.scored);
+      score[r.config_index] = r.score;
+    }
+    // A config without the hint is one candidate with the config whose hint
+    // is the spec's default.
+    CHECK(score[0] == score[2]);
+    CHECK((score[0] == score[1]) == !named);
+  }
+}
