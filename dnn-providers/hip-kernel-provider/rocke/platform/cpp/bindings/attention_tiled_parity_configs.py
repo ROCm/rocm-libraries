@@ -4,7 +4,8 @@ Each table mirrors ``library/tests/parity/<family>_emit.{py,c}`` index for
 index (the C emitter is what the binding compares against). In the 3D tables
 ``emit_lse`` turns LSE on for the segment and, by default, the reduce;
 ``reduce_emit_lse`` sets the reduce alone (the emitter's reduce-only
-``_REDUCE_LSE`` configs). The platform layer keeps its own copy: it must not import
+``_REDUCE_LSE`` configs), and ``reduce_use_scalar_reduce`` sets the reduce's
+``use_scalar_reduce`` (the emitter's ``_REDUCE_SCALAR`` configs). The platform layer keeps its own copy: it must not import
 ``library`` (one-way dependency, library -> platform). prove_parity_binding
 fails a family unless its C emitter reports "unknown config index N" for the
 first index N past the table, and a row that drifts from the emitter shows up
@@ -4200,5 +4201,65 @@ GFX950_ATTENTION_TILED_3D += [
         "has_softcap": False,
         "use_qq_bias": True,
         "kv_storage_dtype": None,
+    },
+]
+
+
+# The reduce's use_scalar_reduce on gfx950: D128 with 16 segments and the reduce's
+# LSE, D256 and D192 with 64 segments (pair-chunked accumulators), and D128 with 128
+# segments (past one segment per lane, so the factors stay in LDS).
+GFX950_ATTENTION_TILED_3D += [
+    {
+        "head_size": 128,
+        "block_size": 16,
+        "num_query_heads": 32,
+        "num_kv_heads": 8,
+        "dtype": "bf16",
+        "num_segments": 16,
+        "use_sinks": False,
+        "sliding_window": 0,
+        "has_softcap": False,
+        "kv_storage_dtype": None,
+        "reduce_emit_lse": True,
+        "reduce_use_scalar_reduce": True,
+    },
+    {
+        "head_size": 256,
+        "block_size": 16,
+        "num_query_heads": 16,
+        "num_kv_heads": 2,
+        "dtype": "bf16",
+        "num_segments": 64,
+        "use_sinks": False,
+        "sliding_window": 0,
+        "has_softcap": False,
+        "kv_storage_dtype": None,
+        "reduce_use_scalar_reduce": True,
+    },
+    {
+        "head_size": 128,
+        "block_size": 16,
+        "num_query_heads": 16,
+        "num_kv_heads": 4,
+        "dtype": "fp16",
+        "num_segments": 128,
+        "use_sinks": False,
+        "sliding_window": 0,
+        "has_softcap": False,
+        "kv_storage_dtype": None,
+        "reduce_use_scalar_reduce": True,
+    },
+    {
+        "head_size": 192,
+        "block_size": 16,
+        "num_query_heads": 32,
+        "num_kv_heads": 8,
+        "dtype": "bf16",
+        "num_segments": 64,
+        "use_sinks": False,
+        "sliding_window": 0,
+        "has_softcap": False,
+        "kv_storage_dtype": None,
+        "reduce_use_scalar_reduce": True,
     },
 ]

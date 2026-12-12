@@ -60,7 +60,6 @@
         "rocke_ir_types",
         "rocke_isa_backend_targets",
         "rocke_library_attention_cache_key_pytest",
-        "rocke_library_attention_gpu_pytest",
         "rocke_library_conv_tf32_lowering_pytest",
         "rocke_library_conv_tf32_pytest",
         "rocke_library_dsa_pytest",
@@ -167,6 +166,9 @@
       ],
       "one gfx942 pybind11 run of the four standard shards at b10fe865e92 in the CI container": [
         "rocke_library_engine_parity_pytest"
+      ],
+      "Linux gfx942 run of a standalone install at 5d41e703729 (Slurm 68821840, ROCm 7.2 / torch 2.10 image), 2026-12-08: the four standard shards": [
+        "rocke_library_attention_gpu_pytest"
       ]
     },
     "seconds": {
@@ -240,7 +242,7 @@
       "rocke_library_attention_cache_key_sweep_pytest": 38.62,
       "rocke_library_attention_cpu_pytest": 76.51,
       "rocke_library_attention_dense_bias_gpu_pytest": 33.59,
-      "rocke_library_attention_gpu_pytest": 13.17,
+      "rocke_library_attention_gpu_pytest": 16.17,
       "rocke_library_attention_pytest": 28.74,
       "rocke_library_attention_strided_gpu_pytest": 18.87,
       "rocke_library_conv_fwd_aot_packaging_pytest": 103.67,
@@ -833,7 +835,7 @@
       "rocke_pytest_instances_dispatch": {
         "dispatch/dispatch_tests/core/test_example_parity.py::TestEveryRegisteredKernelBuilds::test_building_the_same_selection_twice_gives_identical_ir": 6.17,
         "dispatch/dispatch_tests/core/test_example_parity.py::TestEveryRegisteredKernelBuilds::test_every_candidate_builds_on_every_arch_it_declares": 1.5,
-        "instances/test_rocke_multiarch.py::TestDatalayoutDriftGuard::test_datalayout_matches_hipcc_emitted_ir": 6.53
+        "instances/test_rocke_multiarch.py::TestDatalayoutDriftGuard::test_datalayout_matches_hip_compiler_emitted_ir": 6.53
       },
       "rocke_pytest_other": {
         "support/test_ctest_workers.py::test_a_test_past_its_time_limit_is_named_and_fails_the_run": 2.48,

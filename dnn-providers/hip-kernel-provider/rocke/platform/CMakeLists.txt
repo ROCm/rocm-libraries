@@ -794,6 +794,11 @@ if(ROCKE_INSTALL_TESTS)
               DESTINATION "${ROCKE_TEST_INSTALL_DIR}/tests/tools")
     endif()
 
+    # Minimal HSACO register report CLI: tests/tools/test_reg_report.py checks
+    # it in both the source checkout and the installed test tree.
+    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/dsl_docs/optimization/utilities/tools/utils/reg_report.py"
+            DESTINATION "${ROCKE_TEST_INSTALL_DIR}/tests/tools")
+
     # Test-only implementation shared by the installed support-policy units and
     # arch-domain reproduction gate. Keep it outside the production package:
     # CTest owns the compiler sweep; pytest checks the policy without one.
@@ -944,11 +949,11 @@ if(ROCKE_INSTALL_TESTS)
     endif()
 
     # Compiler tool locations for Python entries that compile and disassemble
-    # kernels: hipcc in ROCm's bin/, llvm-objdump and llvm-readelf in llvm/bin/ or
-    # lib/llvm/bin/ (ROCm's installer has used either layout; neither is on the CI
-    # image's PATH, and rocke.tests.llc's own discovery tries llvm/bin first), and
-    # the device-library bitcode. CTest resolves these lists at test time; they
-    # stay empty off Linux or without ROCM_PATH. Tool discovery is separate from
+    # kernels: amdclang++, llvm-objdump and llvm-readelf in llvm/bin/ or lib/llvm/bin/
+    # (ROCm's installer has used either layout; neither is on the CI image's PATH,
+    # and rocke.tests.llc's own discovery tries llvm/bin first), and the
+    # device-library bitcode. CTest resolves these lists at test time; they stay
+    # empty off Linux or without ROCM_PATH. Tool discovery is separate from
     # enforcement policy: only entries whose compiler checks must run append the
     # requirement list.
     # Contract: tests/test_engine_linkage.py::
@@ -1052,7 +1057,7 @@ if(ROCKE_INSTALL_TESTS)
     # names alike. These files hold the both-engine checks and the checks of
     # the helpers they use, so they run here, with the program, rather than in
     # rocke_pytest_core, whose time limit has no room for them and which has no
-    # C++ HIP lowering; hipcc checks the source where ROCm is found. The paths
+    # C++ HIP lowering; amdclang++ checks the source where ROCm is found. The paths
     # are under tests/, all in rocke_pytest_core's directory.
     set(_ROCKE_HIP_LOWERING_PARITY_TESTS
         "core/test_hip_lowering_parity.py"

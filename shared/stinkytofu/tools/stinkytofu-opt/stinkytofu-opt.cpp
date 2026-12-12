@@ -207,7 +207,8 @@ std::vector<RequestedPass> parsePassNames(int argc, char** argv, int startIdx) {
                 arg == "--ds-spread" || arg == "--no-ds-spread" ||
                 arg.starts_with("--barrier-half-slack=") ||
                 arg.starts_with("--wmma-barrier-cover-cycles=") ||
-                arg.starts_with("--ds-catch-up-pace=") || arg.starts_with("--ds-batch-wmmas=") ||
+                arg.starts_with("--ds-catch-up-pace=") || arg.starts_with("--ds-catch-up-mode=") ||
+                arg.starts_with("--ds-batch-wmmas=") ||
                 arg.starts_with("--ds-read-cycles-per-load=") ||
                 arg.starts_with("--wmma-refill-to-cycles=") ||
                 arg.starts_with("--global-read-queue-depth=") ||
@@ -671,6 +672,15 @@ int main(int argc, char** argv) {
         } else if (a.starts_with("--ds-catch-up-pace=")) {
             passFeatureConfig.dagFeatures.dsCatchUpPace =
                 std::stoi(a.substr(std::string("--ds-catch-up-pace=").size()));
+        } else if (a.starts_with("--ds-catch-up-mode=")) {
+            const std::string v = a.substr(std::string("--ds-catch-up-mode=").size());
+            if (const auto mode = stinkytofu::parseDsCatchUpModeToken(v)) {
+                passFeatureConfig.dagFeatures.dsCatchUpMode =
+                    static_cast<stinkytofu::PassFeatureConfig::DsCatchUpMode>(*mode);
+            } else {
+                std::cerr << "warning: --ds-catch-up-mode expects manual|auto, got '" << v
+                          << "'; keeping the current mode\n";
+            }
         } else if (a.starts_with("--ds-read-cycles-per-load=")) {
             passFeatureConfig.dagFeatures.dsReadCyclesPerLoad =
                 std::stoi(a.substr(std::string("--ds-read-cycles-per-load=").size()));

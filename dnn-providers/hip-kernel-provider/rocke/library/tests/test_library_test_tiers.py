@@ -43,6 +43,8 @@ _GATE_DIR = Path(__file__).with_name("gates")
 _EXPECTED_GATES = {
     "counted-structural": _GATE_DIR / "attention_bwd_counted_structural_gate.py",
     "counted-compiler": _GATE_DIR / "attention_bwd_counted_compiler_gate.py",
+    "scalar-reduce-compiler": _GATE_DIR
+    / "attention_tiled_3d_scalar_reduce_compiler_gate.py",
 }
 
 
@@ -1415,7 +1417,7 @@ def test_source_runner_stops_before_compiler_gate_after_structural_failure(monke
 
 def test_source_runner_keep_going_runs_named_stages_in_order(monkeypatch):
     calls = []
-    results = iter((1, 0, 0))
+    results = iter((1, 0, 0, 0))
 
     def run_all_stages(command, **kwargs):
         calls.append((command, kwargs.get("env")))
@@ -1429,7 +1431,7 @@ def test_source_runner_keep_going_runs_named_stages_in_order(monkeypatch):
     )
     assert run_all.main() == 1
 
-    unit, structural, compiler = calls
+    unit, structural, compiler, scalar_reduce = calls
     pytest_at = unit[0].index("pytest")
     assert unit[0][pytest_at - 1 : pytest_at + 2] == [
         "-m",
@@ -1442,6 +1444,9 @@ def test_source_runner_keep_going_runs_named_stages_in_order(monkeypatch):
     assert structural[1]["ROCKE_EXPLICIT_GATE_PARTIAL"] == "0"
     assert compiler[0][-1] == str(EXPLICIT_GATES["counted-compiler"])
     assert "ROCKE_BWD_NO_COMGR_PIN" not in compiler[1]
+    assert scalar_reduce[0][-1] == str(EXPLICIT_GATES["scalar-reduce-compiler"])
+    assert scalar_reduce[1]["ROCKE_EXPLICIT_GATE_RUN"] == "1"
+    assert scalar_reduce[1]["ROCKE_EXPLICIT_GATE_PARTIAL"] == "0"
 
 
 def test_source_runner_reports_optional_gate_skip_once(monkeypatch):
@@ -1457,7 +1462,7 @@ def test_source_runner_reports_optional_gate_skip_once(monkeypatch):
 
 
 def test_source_runner_reports_incomplete_when_optional_gate_skips(monkeypatch, capsys):
-    results = iter((0, 0, 77))
+    results = iter((0, 0, 77, 0))
     monkeypatch.setattr(
         run_all.subprocess,
         "run",

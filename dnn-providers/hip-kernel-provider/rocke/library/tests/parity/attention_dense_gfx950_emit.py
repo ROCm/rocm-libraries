@@ -156,6 +156,47 @@ _CONFIGS = (
     dict(right_bound=64, **_BIAS),  # 96
     dict(head_size=64, block_m=128, **_BIAS),  # 97: packed K row groups
     dict(causal_diag_split=False, **_BIAS),  # 98
+    # Opt-in scalar offset/mask knobs: grid & persistent, D128 & D64, window & ragged.
+    dict(scalar_dma_offset=True),  # 99: grid D128 scalar DMA soffset
+    dict(head_size=64, scalar_dma_offset=True),  # 100: grid D64 scalar DMA soffset
+    dict(scalar_dma_offset=True, **_PERSIST),  # 101: persistent D128 scalar DMA soffset
+    dict(
+        head_size=64, scalar_dma_offset=True, **_PERSIST
+    ),  # 102: persistent D64 scalar DMA soffset
+    dict(scalar_mask_key=True),  # 103: grid causal scalar mask key
+    dict(
+        sliding_window=256, right_bound=64, scalar_mask_key=True
+    ),  # 104: grid window+right
+    dict(
+        seqlen_q=500,
+        seqlen_kv=500,
+        ragged=True,
+        causal=False,
+        scalar_mask_key=True,
+    ),  # 105: grid ragged kbound scalar mask key
+    dict(
+        sliding_window=256, scalar_mask_key=True, **_PERSIST
+    ),  # 106: persistent window mask
+    dict(
+        seqlen_q=500,
+        seqlen_kv=500,
+        ragged=True,
+        causal=False,
+        scalar_mask_key=True,
+        **_PERSIST,
+    ),  # 107: persistent ragged kbound scalar mask key
+    dict(scalar_dma_offset=True, scalar_mask_key=True),  # 108: both knobs combined
+    dict(
+        varlen=True, batch=2, scalar_dma_offset=True
+    ),  # 109: varlen + scalar DMA rebase
+    dict(
+        seqlen_q=500,
+        seqlen_kv=500,
+        ragged=True,
+        causal=False,
+        scalar_dma_offset=True,
+        **_PERSIST,
+    ),  # 110: persistent ragged baked-shape scalar DMA rebase
 )
 
 

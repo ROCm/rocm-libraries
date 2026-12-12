@@ -248,7 +248,7 @@ def test_fold_gate_gap_is_an_error(tmp_path, monkeypatch, capsys):
     assert "a K dim step cannot be derived" in out
 
 
-@pytest.mark.parametrize("extra", [[("PrefetchGlobalRead", 0)],
+@pytest.mark.parametrize("extra", [[("PrefetchGlobalRead", 0), ("ClusterDim", [1, 1])],
                                    [("PrefetchGlobalRead", 1), ("SuppressNoLoadLoop", True), ("GlobalSplitU", 1)]],
                          ids=["pgr0", "pgr1_suppress_nll"])
 def test_fold_off_when_illegal(tmp_path, extra):

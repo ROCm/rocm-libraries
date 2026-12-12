@@ -31,6 +31,7 @@
 #include <set>
 #include <string>
 #include <tuple>
+#include <unordered_set>
 #include <vector>
 
 #include "stinkytofu/analysis/AnalysisRegistration.hpp"
@@ -178,20 +179,62 @@ GirSchedulingFrames collectGirSchedulingFrames(Function& func,
         remember(node);
         for (const GirFrameNode& successor : successors) remember(successor);
     }
+    const auto order = [](const GirFrameNode& lhs, const GirFrameNode& rhs) {
+        if (!(lhs.frame == rhs.frame)) return lhs.frame < rhs.frame;
+        return lhs.incomingAction < rhs.incomingAction;
+    };
     for (auto& [block, nodes] : candidates) {
         (void)block;
-        std::sort(nodes.begin(), nodes.end(), [](const GirFrameNode& lhs, const GirFrameNode& rhs) {
-            if (!(lhs.frame == rhs.frame)) return lhs.frame < rhs.frame;
-            return lhs.incomingAction < rhs.incomingAction;
-        });
+        std::sort(nodes.begin(), nodes.end(), order);
+    }
+
+    // A block's tokens serve every path through it, so a frame that cannot enter one of the
+    // successors its own block reaches does not project onto that block: the guard has already
+    // decided that branch. Drop those nodes, and keep dropping, because a node whose only handoff
+    // is to a dropped one is no better. Without this the short arm -- which leaves the unrolled
+    // body after a single copy -- claims copy 0, the copies only the long arm reaches are left with
+    // no predecessor to advance them, and each falls back to its smallest phase, which is the
+    // rotation collapse this selection exists to prevent. A block one arm alone reaches keeps its
+    // nodes: dropping every projection of a block would say nothing about it at all.
+    std::unordered_set<GirFrameNode, GirFrameNodeHash> projects;
+    for (const auto& [block, nodes] : candidates) projects.insert(nodes.begin(), nodes.end());
+    for (bool dropping = true; dropping;) {
+        dropping = false;
+        std::map<const BasicBlock*, std::set<const BasicBlock*>> arrivals;
+        std::map<const BasicBlock*, size_t> projecting;
+        for (const auto& [block, nodes] : candidates)
+            for (const GirFrameNode& node : nodes) projecting[block] += projects.contains(node);
+        for (const auto& [node, successors] : frames.edges) {
+            if (!projects.contains(node)) continue;
+            for (const GirFrameNode& successor : successors)
+                if (projects.contains(successor)) arrivals[node.block].insert(successor.block);
+        }
+        std::map<const BasicBlock*, std::vector<GirFrameNode>> stranded;
+        for (const auto& [node, successors] : frames.edges) {
+            if (!projects.contains(node)) continue;
+            std::set<const BasicBlock*> reached;
+            for (const GirFrameNode& successor : successors)
+                if (projects.contains(successor)) reached.insert(successor.block);
+            if (reached.size() < arrivals[node.block].size()) stranded[node.block].push_back(node);
+        }
+        for (const auto& [block, nodes] : stranded) {
+            if (nodes.size() >= projecting[block]) continue;
+            for (const GirFrameNode& node : nodes) dropping = projects.erase(node) > 0 || dropping;
+        }
+    }
+    for (auto& [block, nodes] : candidates) {
+        (void)block;
+        std::erase_if(nodes, [&](const GirFrameNode& node) { return !projects.contains(node); });
     }
 
     GirSchedulingFrames selected;
     std::deque<GirFrameNode> work;
     const auto select = [&](const GirFrameNode& node) {
-        if (!node.block || selected.contains(node.block)) return false;
+        if (!node.block || !projects.contains(node) || selected.contains(node.block)) return false;
         selected.emplace(node.block, node.frame);
         work.push_back(node);
+        PASS_DEBUG(std::cerr << "[GirFrames] " << node.block->getLabel() << "  "
+                             << girFrameText(node.frame) << " in=" << node.incomingAction << "\n");
         return true;
     };
     const auto propagate = [&] {

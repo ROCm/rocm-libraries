@@ -164,7 +164,12 @@ extern "C" {
  *     (const char* arch, required), which changes its signature. The per-part
  *     XCD-count macros of rocke/helper_rocke.helpers.grid.h are replaced by
  *     ROCKE_NUM_XCDS_GFX942 and ROCKE_NUM_XCDS_GFX950.
- * 22: rocke_unified_attention_problem_t (renamed from rocke_unified_attn_problem_t)
+ * 22: rocke_gfx950_attention_dense_spec_t gained scalar_dma_offset and
+ *     scalar_mask_key at its end, which changes its size;
+ *     rocke_unified_attention_reduce_tiled_spec_t gained use_scalar_reduce in
+ *     its old tail padding: size unchanged, but an old caller leaves that byte
+ *     unset.
+ * 23: rocke_unified_attention_problem_t (renamed from rocke_unified_attn_problem_t)
  *     gained use_additive_bias, fp8_fnuz, target_ctas, causal_top_left,
  *     right_bound and emit_lse, which changes its size and field offsets;
  *     rocke_attention_tiled_2d_spec_t gained the kq_lds_pad, mask phase split,
@@ -181,7 +186,7 @@ extern "C" {
  *     rocke_gfx950_dense_runtime_args_t holds 23 items (the 12 dense strides
  *     follow the shape kernargs), which changes their sizes, and
  *     rocke_attention_dense_check_kv_segments takes the additive bias. */
-#define ROCKE_ABI_VERSION 22
+#define ROCKE_ABI_VERSION 23
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.
  * 2: list-tagged ("l") kernel attrs such as cluster_dims; level-1 engines drop them.

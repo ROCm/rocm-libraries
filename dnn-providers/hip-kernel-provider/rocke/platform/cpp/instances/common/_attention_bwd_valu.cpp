@@ -17,7 +17,7 @@
 #include <string>
 #include <vector>
 
-#include "rocke/helper_rocke.helpers.attention_band.h" /* ROCKE_ATTN_I32_FAR */
+#include "rocke/helper_rocke.helpers.attention_band.h" /* ROCKE_ATTENTION_I32_FAR */
 #include "rocke/helper_rocke.helpers.spec.h" /* rocke_floor_div */
 #include "rocke/ir_internal.h" /* rocke_i_set_err */
 
@@ -343,7 +343,7 @@ bool rocke_attn_bwd_batched_stats_rows(rocke_ir_builder_t* b,
     rocke_value_t* base_ws = rocke_attn_bwd_max64(b, mn, c64);
     /* py: _clamp64_to_i32(b, b.sub(rows64, base), b.const_i32(I32_FAR)) */
     rocke_value_t* left64 = rocke_b_sub(b, rows64, base);
-    rocke_value_t* far = rocke_b_const_i32(b, ROCKE_ATTN_I32_FAR);
+    rocke_value_t* far = rocke_b_const_i32(b, ROCKE_ATTENTION_I32_FAR);
     rocke_value_t* rows_left = rocke_attn_bwd_clamp64_to_i32(b, left64, far);
     /* py: elem = b.add(b.mul(as_i64(b, h), rows64), base_ws) */
     rocke_value_t* h64 = rocke_attn_bwd_as_i64(b, rocke_attn_bwd_iv_val(h), false);
@@ -362,7 +362,7 @@ bool rocke_attn_bwd_batched_stats_rows(rocke_ir_builder_t* b,
     /* py: hi = _clamp64_to_i32(b, b.sub(b.sub(total, one64), elem), b.const_i32(I32_FAR)) */
     rocke_value_t* t1 = rocke_b_sub(b, total, one64);
     rocke_value_t* t2 = rocke_b_sub(b, t1, elem);
-    rocke_value_t* far2 = rocke_b_const_i32(b, ROCKE_ATTN_I32_FAR);
+    rocke_value_t* far2 = rocke_b_const_i32(b, ROCKE_ATTENTION_I32_FAR);
     rocke_value_t* hi = rocke_attn_bwd_clamp64_to_i32(b, t2, far2);
     /* py: top = b.sub(hi, b.const_i32(width - 1)) */
     rocke_value_t* cw32 = rocke_b_const_i32(b, width - 1);

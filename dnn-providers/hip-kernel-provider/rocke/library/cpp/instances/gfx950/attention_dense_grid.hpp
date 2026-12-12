@@ -58,7 +58,7 @@ struct Grid
     rocke_bias_floor_t bias_floor{};
 
     // Staged K/V, lane-local Q fragments, and loop bounds.
-    V K_lds, V_lds, k_lane_grp, k_sub_col, k_rsrc, v_rsrc;
+    V K_lds, V_lds, k_lane_grp, k_sub_col, k_rsrc, v_rsrc, k_num_records, v_num_records;
     V zero_soff, K_lds_addr, V_lds_addr, pg_seq_base, pg_n_pages;
     std::array<V, max_head_size / 16> q_packs;
     int K_BYTES_PER_BUF, K_GROUP_BYTES, V_BYTES_PER_BUF, V_GROUP_BYTES, ROWS_PER_WAVE;

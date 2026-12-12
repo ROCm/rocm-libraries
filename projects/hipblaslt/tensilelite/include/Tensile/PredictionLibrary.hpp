@@ -29,6 +29,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <functional>
 #include <iostream>
 #include <cstdio>
 #include <cstdlib>
@@ -48,6 +49,9 @@
 
 #if ORIGAMI_ENABLE_NN
 #  include <origami/nn/nn.hpp>
+#endif
+#if ORIGAMI_ENABLE_OLC
+#  include <Tensile/OrigamiOLC.hpp>
 #endif
 
 #include <tensilelitehost/export.h>
@@ -128,6 +132,21 @@ namespace TensileLite
         };
 
         LazyNnModels nn_models;
+#endif
+
+#if ORIGAMI_ENABLE_OLC
+        /// The Origami Learned Correction (OLC) model of this row's logic file
+        /// (OrigamiOLC::loadForLogic), loaded with the row; invalid_handle without one.
+        origami::nn::model_handle_t olc_model = origami::nn::invalid_handle;
+
+        /// With an OLC model: per solution_list entry, the position of the first entry with
+        /// the same solutionName (the re-rank skips repeated kernels by name; set with the model).
+        std::vector<std::uint32_t> solution_name_ids;
+
+        /// When set, called with each prediction row as it is deserialized on this thread
+        /// (OrigamiOLC builds the library manifest of a model from it).
+        static inline thread_local std::function<void(ProblemPredictionLibrary const&)> const*
+            deserializeObserver = nullptr;
 #endif
 
         static std::string Type()
@@ -245,7 +264,7 @@ namespace TensileLite
 
             const bool debug = Debug::Instance().printPropertyEvaluation();
 
-            auto considerSolution = [&](std::shared_ptr<MySolution> const& solution) {
+            auto matches = [&](std::shared_ptr<MySolution> const& solution) {
                 Task task(hardware, problem, *solution);
                 const bool hwMatch = (*(solution->hardwarePredicate))(hardware);
                 // With uniform summation order off, the filter stays
@@ -273,7 +292,27 @@ namespace TensileLite
                     PredicateDebugger::printFooter(std::cout, predicateMatch);
                 }
 
-                if(predicateMatch)
+                return predicateMatch;
+            };
+
+#if ORIGAMI_ENABLE_OLC
+            // OLC's re-rank: it re-orders Origami's order and takes the predicate
+            // verdicts of the configs it offers.
+            OrigamiOLC::RerankSource<MyProblem, MySolution, decltype(matches)> rerankSource(
+                solution_list, solution_name_ids, matches);
+
+#endif
+
+            // The solution at @p index of solution_list (index < solution_list.size()).
+            auto considerSolution = [&](std::size_t index) {
+                auto const& solution = solution_list[index].second;
+#if ORIGAMI_ENABLE_OLC
+                const int  known = rerankSource.verdict(index);
+                const bool match = known < 0 ? matches(solution) : known == 1;
+#else
+                const bool match = matches(solution);
+#endif
+                if(match)
                 {
                     rv.emplace_back(solution);
                 }
@@ -299,6 +338,8 @@ namespace TensileLite
                     .mi_dtype    = miDataType,
                     .a_mx_block_size = 0, // MX Data types come from rocroller
                     .b_mx_block_size = 0, // MX Data types come from rocroller
+                    .uniform_summation_order
+                    = problem.getParams().uniformSummationOrder() != 0,
                 };
 
                 origami::rank_options_t rank_options;
@@ -312,11 +353,27 @@ namespace TensileLite
                                                       : static_cast<std::size_t>(numSolutions);
                     rank_options.nn.min_scored  = nnDepth;
                 }
-
                 // An nn call that finds no usable model throws from rank_configs, which knows the
                 // backend and architecture but not which logic library it was ranking for.
                 const bool nnRequested = rank_options.library_models != nullptr;
-                auto       prediction_result = [&] {
+#endif
+#if ORIGAMI_ENABLE_OLC
+                // olc_model is set only with HIPBLASLT_ORIGAMI_OLC=1 (deserialization). A call
+                // that asks for an NN ranking keeps it.
+                origami::nn::library_models_t olc_models;
+                olc_models.olc = olc_model;
+                if(rank_options.library_models == nullptr && olc_model >= 0
+                   && OrigamiOLC::problemClass(problem) != nullptr)
+                {
+                    rerankSource.activate(origami_problem);
+                    rank_options.library_models   = &olc_models;
+                    rank_options.inference        = origami::inference_mode_t::analytical_rerank;
+                    rank_options.nn_backend       = origami::nn_backend_t::olc;
+                    rank_options.nn.rerank_source = &rerankSource;
+                }
+#endif
+#if ORIGAMI_ENABLE_NN
+                auto prediction_result = [&] {
                     try
                     {
                         return origami::rank_configs(origami_problem,
@@ -356,7 +413,7 @@ namespace TensileLite
                         continue;
                     }
 #endif
-                    considerSolution(solution_list[r.config.index].second);
+                    considerSolution(r.config.index);
                     if(rv.size() == static_cast<std::size_t>(numSolutions))
                     {
                         break;
@@ -383,7 +440,7 @@ namespace TensileLite
                         {
                             continue;
                         }
-                        considerSolution(solution_list[r.config.index].second);
+                        considerSolution(r.config.index);
                         if(rv.size() == static_cast<std::size_t>(numSolutions))
                         {
                             break;

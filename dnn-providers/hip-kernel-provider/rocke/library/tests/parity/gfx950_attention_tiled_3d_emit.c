@@ -541,6 +541,60 @@ static int make_spec(int idx, rocke_unified_attention_3d_tiled_spec_t* s)
         s->use_qq_bias = true;
         s->kv_storage_dtype = NULL;
         break;
+
+    case 33:
+        /* Scalar reduce with the reduce LSE output, D128 over 16 segments. */
+        s->head_size = 128;
+        s->block_size = 16;
+        s->num_query_heads = 32;
+        s->num_kv_heads = 8;
+        s->dtype = "bf16";
+        s->num_segments = 16;
+        s->use_sinks = false;
+        s->sliding_window = 0;
+        s->has_softcap = false;
+        s->kv_storage_dtype = NULL;
+        break;
+    case 34:
+        /* Scalar reduce, D256 over 64 segments (pair-chunked accumulators). */
+        s->head_size = 256;
+        s->block_size = 16;
+        s->num_query_heads = 16;
+        s->num_kv_heads = 2;
+        s->dtype = "bf16";
+        s->num_segments = 64;
+        s->use_sinks = false;
+        s->sliding_window = 0;
+        s->has_softcap = false;
+        s->kv_storage_dtype = NULL;
+        break;
+    case 35:
+        /* Scalar reduce past one segment per lane: D128 over 128 segments
+         * (the factors stay in LDS). */
+        s->head_size = 128;
+        s->block_size = 16;
+        s->num_query_heads = 16;
+        s->num_kv_heads = 4;
+        s->dtype = "fp16";
+        s->num_segments = 128;
+        s->use_sinks = false;
+        s->sliding_window = 0;
+        s->has_softcap = false;
+        s->kv_storage_dtype = NULL;
+        break;
+    case 36:
+        /* Scalar reduce, D192 over 64 segments (pair-chunked accumulators). */
+        s->head_size = 192;
+        s->block_size = 16;
+        s->num_query_heads = 32;
+        s->num_kv_heads = 8;
+        s->dtype = "bf16";
+        s->num_segments = 64;
+        s->use_sinks = false;
+        s->sliding_window = 0;
+        s->has_softcap = false;
+        s->kv_storage_dtype = NULL;
+        break;
     default:
         return -1;
     }
@@ -549,8 +603,8 @@ static int make_spec(int idx, rocke_unified_attention_3d_tiled_spec_t* s)
 
 /* Derive the reduce spec from the segment spec, exactly as the Python emitter
  * (head_size / num_query_heads / num_kv_heads / dtype / num_segments /
- * waves_per_eu; configs 18-20 also set emit_lse, as _REDUCE_LSE does; 20
- * additionally sets it on the segment, in make_spec). */
+ * waves_per_eu; the _REDUCE_LSE configs also set emit_lse, 20 on the segment
+ * too, in make_spec, and the _REDUCE_SCALAR configs set use_scalar_reduce). */
 static void make_reduce_spec(int idx,
                              const rocke_unified_attention_3d_tiled_spec_t* s,
                              rocke_unified_attention_reduce_tiled_spec_t* r)
@@ -563,7 +617,8 @@ static void make_reduce_spec(int idx,
     r->num_segments = s->num_segments;
     r->has_waves_per_eu = s->has_waves_per_eu;
     r->waves_per_eu = s->waves_per_eu;
-    r->emit_lse = (idx == 18 || idx == 19 || idx == 20 || idx == 24 || idx == 25);
+    r->emit_lse = (idx == 18 || idx == 19 || idx == 20 || idx == 24 || idx == 25 || idx == 33);
+    r->use_scalar_reduce = (idx == 33 || idx == 34 || idx == 35 || idx == 36);
 }
 
 /* Build kernel via `which` (0=segment, 1=reduce), lower to .ll, print to stdout.

@@ -154,6 +154,20 @@ static int make_spec(long idx, rocke_gfx950_attention_dense_spec_t* s)
         ROW(96, BIAS; s->right_bound = 64);
         ROW(97, BIAS; b->head_size = 64; b->block_m = 128);
         ROW(98, BIAS; s->causal_diag_split = false);
+        ROW(99, s->scalar_dma_offset = true);
+        ROW(100, b->head_size = 64; s->scalar_dma_offset = true);
+        ROW(101, PERSIST(256); s->scalar_dma_offset = true);
+        ROW(102, PERSIST(256); b->head_size = 64; s->scalar_dma_offset = true);
+        ROW(103, s->scalar_mask_key = true);
+        ROW(104, b->sliding_window = 256; s->right_bound = 64; s->scalar_mask_key = true);
+        ROW(105, LENGTHS(500, 500); b->ragged = true; b->causal = false; s->scalar_mask_key = true);
+        ROW(106, PERSIST(256); b->sliding_window = 256; s->scalar_mask_key = true);
+        ROW(107, PERSIST(256); LENGTHS(500, 500); b->ragged = true; b->causal = false;
+            s->scalar_mask_key = true);
+        ROW(108, s->scalar_dma_offset = true; s->scalar_mask_key = true);
+        ROW(109, b->varlen = true; b->batch = 2; s->scalar_dma_offset = true);
+        ROW(110, PERSIST(256); LENGTHS(500, 500); b->ragged = true; b->causal = false;
+            s->scalar_dma_offset = true);
     default:
         return -1;
     }
