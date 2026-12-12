@@ -50,7 +50,7 @@
         }
       }
     ],
-    "hipkernel:Gfx1151ConvFwdFmaIgemm": [
+    "hipkernel:ConvFwdFmaIgemm": [
       {
         "cases": [
           "s18_2d_i16x16_n2c16k32_f2x2_fp32_cf",

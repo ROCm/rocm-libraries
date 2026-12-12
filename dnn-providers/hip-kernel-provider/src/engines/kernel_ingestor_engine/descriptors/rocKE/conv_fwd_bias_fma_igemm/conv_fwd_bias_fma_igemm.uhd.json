@@ -1,0 +1,10 @@
+{
+  "version": "1.0",
+  "id": "27013285-e323-47e7-8054-805a4d8edada",
+  "name": "ConvFwdBiasFmaIgemm selector",
+  "adapter": "native",
+  "objective": "max",
+  "native": {
+    "symbol": "hipkernel.conv_fwd_bias_fma_igemm.score"
+  }
+}

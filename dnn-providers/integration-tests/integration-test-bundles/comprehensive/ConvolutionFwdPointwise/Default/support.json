@@ -125,7 +125,7 @@
         }
       }
     ],
-    "hipkernel:Gfx1151ConvFwdBiasActFmaIgemm": [
+    "hipkernel:ConvFwdBiasActFmaIgemm": [
       {
         "cases": [
           "l10_1d_i1024_n4c128k128_f5_fp16_cl_softplus",

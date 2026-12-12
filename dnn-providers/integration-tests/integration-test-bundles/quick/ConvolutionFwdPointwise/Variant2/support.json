@@ -34,7 +34,7 @@
         }
       }
     ],
-    "hipkernel:Gfx1151ConvFwdBiasActFmaIgemm": [
+    "hipkernel:ConvFwdBiasActFmaIgemm": [
       {
         "cases": [
           "s1_3d_i16x8x8_n2c16k32_f1x1x1_bf16_cl_relu_leaky",

@@ -204,52 +204,52 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     target_compile_definitions(hip_kernel_provider_integration_tests
         PRIVATE HIPKERNELPROVIDER_FLYDSL_SDPA_ARCHS="${_flydsl_sdpa_archs}"
     )
-    # The gfx1151 conv forward engine ships from
-    # descriptors/rocKE/gfx1151_conv_fwd_fma_igemm/.
-    hkp_product_offers_engine(_hkp_gfx1151_conv_fwd_fma_igemm_bundle
-                              "hipkernel:Gfx1151ConvFwdFmaIgemm")
-    if(_hkp_gfx1151_conv_fwd_fma_igemm_bundle)
+    # The FMA implicit-GEMM conv forward engine ships from
+    # descriptors/rocKE/conv_fwd_fma_igemm/.
+    hkp_product_offers_engine(_hkp_conv_fwd_fma_igemm_bundle
+                              "hipkernel:ConvFwdFmaIgemm")
+    if(_hkp_conv_fwd_fma_igemm_bundle)
         target_sources(hip_kernel_provider_integration_tests PRIVATE
-            kernel_ingestor_engine/IntegrationGpuGfx1151ConvFwdFmaIgemm.cpp
+            kernel_ingestor_engine/IntegrationGpuConvFwdFmaIgemm.cpp
         )
         target_compile_definitions(hip_kernel_provider_integration_tests
-            PRIVATE HKP_TEST_GFX1151_CONV_FWD_FMA_IGEMM=1
+            PRIVATE HKP_TEST_CONV_FWD_FMA_IGEMM=1
         )
     endif()
-    # The gfx1151 conv + bias forward engine ships from
-    # descriptors/rocKE/gfx1151_conv_fwd_bias_fma_igemm/.
-    hkp_product_offers_engine(_hkp_gfx1151_conv_fwd_bias_fma_igemm_bundle
-                              "hipkernel:Gfx1151ConvFwdBiasFmaIgemm")
-    if(_hkp_gfx1151_conv_fwd_bias_fma_igemm_bundle)
+    # The FMA implicit-GEMM conv + bias forward engine ships from
+    # descriptors/rocKE/conv_fwd_bias_fma_igemm/.
+    hkp_product_offers_engine(_hkp_conv_fwd_bias_fma_igemm_bundle
+                              "hipkernel:ConvFwdBiasFmaIgemm")
+    if(_hkp_conv_fwd_bias_fma_igemm_bundle)
         target_sources(hip_kernel_provider_integration_tests PRIVATE
-            kernel_ingestor_engine/IntegrationGpuGfx1151ConvFwdBiasFmaIgemm.cpp
+            kernel_ingestor_engine/IntegrationGpuConvFwdBiasFmaIgemm.cpp
         )
         target_compile_definitions(hip_kernel_provider_integration_tests
-            PRIVATE HKP_TEST_GFX1151_CONV_FWD_BIAS_FMA_IGEMM=1
+            PRIVATE HKP_TEST_CONV_FWD_BIAS_FMA_IGEMM=1
         )
     endif()
-    # The gfx1151 conv + bias + activation forward engine ships from
-    # descriptors/rocKE/gfx1151_conv_fwd_bias_act_fma_igemm/.
-    hkp_product_offers_engine(_hkp_gfx1151_conv_fwd_bias_act_fma_igemm_bundle
-                              "hipkernel:Gfx1151ConvFwdBiasActFmaIgemm")
-    if(_hkp_gfx1151_conv_fwd_bias_act_fma_igemm_bundle)
+    # The FMA implicit-GEMM conv + bias + activation forward engine ships from
+    # descriptors/rocKE/conv_fwd_bias_act_fma_igemm/.
+    hkp_product_offers_engine(_hkp_conv_fwd_bias_act_fma_igemm_bundle
+                              "hipkernel:ConvFwdBiasActFmaIgemm")
+    if(_hkp_conv_fwd_bias_act_fma_igemm_bundle)
         target_sources(hip_kernel_provider_integration_tests PRIVATE
-            kernel_ingestor_engine/IntegrationGpuGfx1151ConvFwdBiasActFmaIgemm.cpp
+            kernel_ingestor_engine/IntegrationGpuConvFwdBiasActFmaIgemm.cpp
         )
         target_compile_definitions(hip_kernel_provider_integration_tests
-            PRIVATE HKP_TEST_GFX1151_CONV_FWD_BIAS_ACT_FMA_IGEMM=1
+            PRIVATE HKP_TEST_CONV_FWD_BIAS_ACT_FMA_IGEMM=1
         )
     endif()
-    # The gfx1151 conv + residual forward engine ships from
-    # descriptors/rocKE/gfx1151_conv_fwd_residual_fma_igemm/.
-    hkp_product_offers_engine(_hkp_gfx1151_conv_fwd_residual_fma_igemm_bundle
-                              "hipkernel:Gfx1151ConvFwdResidualFmaIgemm")
-    if(_hkp_gfx1151_conv_fwd_residual_fma_igemm_bundle)
+    # The FMA implicit-GEMM conv + residual forward engine ships from
+    # descriptors/rocKE/conv_fwd_residual_fma_igemm/.
+    hkp_product_offers_engine(_hkp_conv_fwd_residual_fma_igemm_bundle
+                              "hipkernel:ConvFwdResidualFmaIgemm")
+    if(_hkp_conv_fwd_residual_fma_igemm_bundle)
         target_sources(hip_kernel_provider_integration_tests PRIVATE
-            kernel_ingestor_engine/IntegrationGpuGfx1151ConvFwdResidualFmaIgemm.cpp
+            kernel_ingestor_engine/IntegrationGpuConvFwdResidualFmaIgemm.cpp
         )
         target_compile_definitions(hip_kernel_provider_integration_tests
-            PRIVATE HKP_TEST_GFX1151_CONV_FWD_RESIDUAL_FMA_IGEMM=1
+            PRIVATE HKP_TEST_CONV_FWD_RESIDUAL_FMA_IGEMM=1
         )
     endif()
     # The paged-K/V suite of the RDNA prefill engine, gated like the knob suites; it

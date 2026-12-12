@@ -1,6 +1,6 @@
 {
   "claims": {
-    "hipkernel:Gfx1151ConvFwdResidualFmaIgemm": [
+    "hipkernel:ConvFwdResidualFmaIgemm": [
       {
         "cases": [
           "s14_2d_i15x15_n2c13k17_f3x3_fp32_cl",

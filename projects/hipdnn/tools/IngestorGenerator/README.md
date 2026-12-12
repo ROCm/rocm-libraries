@@ -897,10 +897,10 @@ There is no packaging `--profile`, CMake `PROFILES` or external root manifest.
 | `configs/axes_example.yaml` | Pack-level `axes`: one `kernel_template` crossed with value lists, expanded at load time |
 | `configs/variants_example.yaml` | Pack-level `variants`: a shape list crossed per-shape with a named knob set (below) |
 | `configs/gfx1151_wmma_attention.yaml` | The shipped `hipkernel:Gfx1151WmmaAttention` catalog: packaged rocKE runtime-shape kernels under `rocKE/gfx1151_wmma_attention` |
-| `configs/gfx1151_conv_fwd_fma_igemm.yaml` | The shipped `hipkernel:Gfx1151ConvFwdFmaIgemm` catalog (convolution): packaged rocKE runtime-shape kernels under `rocKE/gfx1151_conv_fwd_fma_igemm` |
-| `configs/gfx1151_conv_fwd_bias_fma_igemm.yaml` | The shipped `hipkernel:Gfx1151ConvFwdBiasFmaIgemm` catalog (convolution + bias): packaged rocKE runtime-shape kernels under `rocKE/gfx1151_conv_fwd_bias_fma_igemm` |
-| `configs/gfx1151_conv_fwd_bias_act_fma_igemm.yaml` | The shipped `hipkernel:Gfx1151ConvFwdBiasActFmaIgemm` catalog (convolution + (bias) + activation): packaged rocKE runtime-shape kernels under `rocKE/gfx1151_conv_fwd_bias_act_fma_igemm` |
-| `configs/gfx1151_conv_fwd_residual_fma_igemm.yaml` | The shipped `hipkernel:Gfx1151ConvFwdResidualFmaIgemm` catalog (convolution + (bias) + (activation) + residual add): packaged rocKE runtime-shape kernels under `rocKE/gfx1151_conv_fwd_residual_fma_igemm` |
+| `configs/conv_fwd_fma_igemm.yaml` | The shipped `hipkernel:ConvFwdFmaIgemm` catalog (convolution): packaged rocKE runtime-shape kernels under `rocKE/conv_fwd_fma_igemm` |
+| `configs/conv_fwd_bias_fma_igemm.yaml` | The shipped `hipkernel:ConvFwdBiasFmaIgemm` catalog (convolution + bias): packaged rocKE runtime-shape kernels under `rocKE/conv_fwd_bias_fma_igemm` |
+| `configs/conv_fwd_bias_act_fma_igemm.yaml` | The shipped `hipkernel:ConvFwdBiasActFmaIgemm` catalog (convolution + (bias) + activation): packaged rocKE runtime-shape kernels under `rocKE/conv_fwd_bias_act_fma_igemm` |
+| `configs/conv_fwd_residual_fma_igemm.yaml` | The shipped `hipkernel:ConvFwdResidualFmaIgemm` catalog (convolution + (bias) + (activation) + residual add): packaged rocKE runtime-shape kernels under `rocKE/conv_fwd_residual_fma_igemm` |
 
 ## Generated variant sets: `variants`
 

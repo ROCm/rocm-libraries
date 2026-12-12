@@ -1,6 +1,0 @@
-{
-  "version": "1.0",
-  "id": "2c4dad27-2a1b-46c6-a6e1-a53a702d3862",
-  "name": "Gfx1151ConvFwdBiasActFmaIgemm dispatch",
-  "dispatch_symbol": "hipkernel.gfx1151_conv_fwd_bias_act_fma_igemm.dispatch"
-}

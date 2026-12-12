@@ -1,7 +1,0 @@
-{
-  "version": "1.0",
-  "id": "f8406fe8-9da1-4707-ae86-727091fee9a2",
-  "name": "kernel dtype matches the graph's dtype",
-  "scope": "kernel",
-  "match_symbol": "hipkernel.gfx1151_conv_fwd_fma_igemm.kernel_match"
-}
