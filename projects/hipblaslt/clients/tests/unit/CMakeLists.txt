@@ -10,6 +10,7 @@ set(HIPBLASLT_HOST_UNIT_TEST_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/allclose_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/arch_name_cache_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/arguments_init_gtest.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/attribute_size_query_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/bench_options_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/bench_verify_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/benchmark_reporting_gtest.cpp

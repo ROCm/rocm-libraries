@@ -36,7 +36,7 @@ import unittest
 
 import pytest
 from rocke.runtime.hip_module import get_device_arch
-from rocke.tests.compiler_tools import require_hipcc
+from rocke.tests.compiler_tools import require_hip_compiler
 from rocke.tests.lanes import TICKET, skip_needing_arch, skip_until_reason
 from rocke.tests.subprocess_launcher import (
     rocke_python_command,
@@ -216,7 +216,7 @@ class TestNumericVerification(unittest.TestCase):
         self.assertIn("OK", out)
 
     def test_elementwise_hip_numeric(self):
-        """HIP-C++ (hipcc) non-MMA elementwise-add vs numpy, every arch.
+        """HIP-C++ (amdclang++) non-MMA elementwise-add vs numpy, every arch.
 
         Closes the non-MMA HIP-path numeric gate on all three arches. The
         elementwise builder has no MMA atom (just loads / vec pack / f32
@@ -226,7 +226,7 @@ class TestNumericVerification(unittest.TestCase):
         ``test_rdna_core_parity`` and the WMMA-path ``test_wmma_gemm`` on
         gfx1151.
         """
-        require_hipcc()
+        require_hip_compiler()
         rc, out = self._run(
             "-m",
             "rocke.examples.common.elementwise_verify_hip",
