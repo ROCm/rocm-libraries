@@ -3459,6 +3459,81 @@ int main() {
             self.assertIn(kernel.F_tile.F_bm0, (16, 64))
             self.assertIn("BlockFmhaPipelineQRKSVSTdmPingPong", kernel.render())
 
+    def test_d128_group_local_window_dispatch(self):
+        # Masked group-mode d128 calls with a finite local window (both sides >= 0,
+        # total <= 1024) take qr_tdm_pingpong's bm0=64 tile instead of qr_tdm_sched.
+        pool, kernels = get_fwd_blobs(
+            ["gfx1250"],
+            "fmha_fwd_d128_bf16_*_nlogits*_ndropout*_nskip*_nqscale*_ntrload*",
+            600,
+            [128],
+            "simplified",
+        )
+        dispatch = _CompiledDispatcher(self, pool, kernels)
+
+        def ids(pipeline, bm0):
+            return {
+                index
+                for k, index in dispatch.kernel_ids
+                if k.F_pipeline.tag == pipeline
+                and k.F_tile.F_bm0 == bm0
+                and k.F_mode == "group"
+            }
+
+        pingpong64 = ids("qr_tdm_pingpong", 64)
+        sched = ids("qr_tdm_sched", 128)
+        self.assertTrue(pingpong64)
+        self.assertTrue(sched)
+
+        def run(**changes):
+            # 32 sequences, packed lengths 32 x 5000, max_seqlen_q hint 5000.
+            case = dict(
+                hdim_q=128,
+                hdim_v=128,
+                group=1,
+                seqlen_q=160000,
+                seqlen_k=160000,
+                max_seqlen_q=5000,
+                batch=32,
+                nhead_q=2,
+                nhead_k=2,
+            )
+            case.update(changes)
+            return dispatch.run(**case)[0]
+
+        for left, right in ((64, 64), (16, 16), (512, 512), (128, 0), (0, 1024)):
+            self.assertIn(
+                run(mask=2, window_size_left=left, window_size_right=right),
+                pingpong64,
+                (left, right),
+            )
+        # Wider or unbounded windows and unmasked calls keep qr_tdm_sched.
+        for left, right in ((600, 600), (-1, 64), (64, -1)):
+            self.assertIn(
+                run(mask=2, window_size_left=left, window_size_right=right),
+                sched,
+                (left, right),
+            )
+        self.assertIn(run(), sched)
+        # Window sizes without a mask do not select ping-pong.
+        self.assertIn(run(window_size_left=64, window_size_right=64), sched)
+        # Batch mode is unchanged: a finite window on a small grid stays on qr_tdm_sched.
+        self.assertIn(
+            dispatch.run(
+                hdim_q=128,
+                hdim_v=128,
+                seqlen_q=2048,
+                seqlen_k=2048,
+                batch=2,
+                nhead_q=2,
+                nhead_k=2,
+                mask=2,
+                window_size_left=64,
+                window_size_right=64,
+            )[0],
+            {i for k, i in dispatch.kernel_ids if k.F_pipeline.tag == "qr_tdm_sched"},
+        )
+
     def test_d128_pingpong_dispatch(self):
         pool, kernels = get_fwd_blobs(
             ["gfx1250"],

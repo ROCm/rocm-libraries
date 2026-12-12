@@ -2113,6 +2113,17 @@ GFX125_D64_N128_GENERIC_CAUSAL_CONSTRAINT = CppConstraint(
 )
 
 
+# Masked group-mode D128 calls with a finite local window touch only the K tiles
+# around their Q rows, while the grid is sized by max_seqlen_q. qr_tdm_pingpong's
+# 64-row tile runs them faster than qr_tdm_sched's 128-row tile; measured up to
+# window_size_left + window_size_right = 1024.
+GFX125_QR_TDM_LOCAL_WINDOW = (
+    "(t.is_group_mode && t.mask_type != mask_enum::no_mask"
+    " && a.window_size_left >= 0 && a.window_size_right >= 0"
+    " && a.window_size_left + a.window_size_right <= 1024)"
+)
+
+
 def _gfx125_qr_tdm_crossover_constraint(hdim):
     condition = f"a.max_seqlen_q < {GFX125_QR_TDM_BM0_CROSSOVER_MAX_SEQLEN_Q[hdim]}"
     if hdim in GFX125_QR_TDM_DROPOUT_M64_DIMS:
@@ -2585,7 +2596,8 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
         if dtype in cls._DT_FP16_BF16:
             # Short causal grids benefit from more Q workgroups.
             m64_d128_constraint = (
-                _gfx125_qr_tdm_crossover_constraint((128, 128)).bool_expr
+                f"{GFX125_QR_TDM_LOCAL_WINDOW} || "
+                + _gfx125_qr_tdm_crossover_constraint((128, 128)).bool_expr
                 + " || (!t.is_group_mode && t.is_v_rowmajor"
                 " && !t.has_logits_soft_cap && !t.has_dropout"
                 " && (t.mask_type == mask_enum::mask_top_left || t.mask_type == mask_enum::mask_bottom_right)"
@@ -2614,7 +2626,7 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                 # qr_tdm_pingpong's tiles. Up to 16 rows the 64-row tile would idle 3/4 of
                 # its M rows, so this one spends its four warps on N instead.
                 (128, 128) : [FmhaFwdTileSize( 16,  64,  32, 128,  32,  128,  1, 4, 1,  1, 4, 1,  16, 16, 32,  16, 16, 32,  -1, CppConstraint(f"a.max_seqlen_q <= 16 && {GFX125_QR_TDM_PINGPONG_RANGE}"), "qr_tdm_pingpong"),
-                              FmhaFwdTileSize( 64,  64,  32, 128,  32,  128,  4, 1, 1,  4, 1, 1,  16, 16, 32,  16, 16, 32,  -1, CppConstraint(GFX125_QR_TDM_PINGPONG_RANGE), "qr_tdm_pingpong"),
+                              FmhaFwdTileSize( 64,  64,  32, 128,  32,  128,  4, 1, 1,  4, 1, 1,  16, 16, 32,  16, 16, 32,  -1, CppConstraint(f"{GFX125_QR_TDM_LOCAL_WINDOW} || ({GFX125_QR_TDM_PINGPONG_RANGE})"), "qr_tdm_pingpong"),
                               FmhaFwdTileSize( 64,  64,  32, 128,  32,  128,  4, 1, 1,  4, 1, 1,  16, 16, 32,  16, 16, 32,  -1, CppConstraint(m64_d128_constraint)),
                               FmhaFwdTileSize(128,  64,  32, 128,  32,  128,  4, 1, 1,  4, 1, 1,  16, 16, 32,  16, 16, 32,  -1)],
                 (160, 160) : [FmhaFwdTileSize( 64,  64,  32, 160,  32,  160,  4, 1, 1,  4, 1, 1,  16, 16, 32,  16, 16, 32,  -1, _gfx125_qr_tdm_crossover_constraint((160, 160))),
@@ -2754,6 +2766,7 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                     f"t.hdim_q == {hdim} && t.hdim_v == {hdim_v}"
                 )
                 if hdim == 128:
+                    sched_constraint &= CppConstraint(f"!{GFX125_QR_TDM_LOCAL_WINDOW}")
                     # O layouts the async O store (kUseAsyncLdsOStore) cannot address use qr_tdm.
                     sched_constraint &= CppConstraint(
                         "reinterpret_cast<uintptr_t>(a.o_ptr) % 16 == 0 && a.stride_o >= 0 && "
