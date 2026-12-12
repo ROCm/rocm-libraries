@@ -336,6 +336,12 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     // the kernel paths qr_tdm takes by name
     static constexpr bool kUsesUntransposedVKernelPath = true;
     static constexpr bool kUsesTdmAffineDramPath       = true;
+    // FmhaFwdKernel's opt-in capabilities (detail/fmha_fwd_kernel_path_markers.hpp)
+    static constexpr bool kTakesQuantScaleArgs         = true;
+    static constexpr bool kTakesMergedHeadRows         = true;
+    static constexpr bool kUsesLongestFirstCausalOrder = true;
+    static constexpr bool kStoresWholeOTilesUnchecked  = true;
+    static constexpr bool kTakesGroupBatchKargs        = true;
 
     static_assert(detail::is_qr_tdm_pingpong_qkv_v<Problem>,
                   "qr_tdm_pingpong: fp16/bf16, or fp8 Q/K/V and P");
