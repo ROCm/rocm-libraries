@@ -755,13 +755,15 @@ def test_varlen_window_bounds_with_different_lengths(window, extra_max):
 @pytest.mark.parametrize("d", [64, 128])
 @pytest.mark.parametrize(
     "lengths",
-    ["equal", "near_equal", "uneven", "uneven_queries"],
+    ["equal", "near_equal", "inside_bound", "outside_bound", "uneven", "uneven_queries"],
 )
 def test_fmha_varlen_equal_and_uneven_lengths(lengths, d):
     """Batches of equal, nearly equal and uneven query and key lengths give each batch's
     reference result. The length mix decides whether the call sets
-    fmha_fwd_args::uniform_seqlens; the test checks the results on both sides of that
-    hint, not the workgroup order the hint selects, which it cannot observe."""
+    fmha_fwd_args::uniform_seqlens (the longest length within 1/8 of the mean; the two
+    bound cases have their longest key length just inside and just outside it); the test
+    checks the results on both sides of that hint, not the workgroup order the hint
+    selects, which it cannot observe."""
     device, dtype = "cuda", torch.bfloat16
     torch.random.manual_seed(0)
     batch, nheads = 96, 2
@@ -773,6 +775,8 @@ def test_fmha_varlen_equal_and_uneven_lengths(lengths, d):
     q_lens, k_lens = {
         "equal": ([128] * batch, [772] * batch),
         "near_equal": ([128] * batch, [192 + (i % 2) for i in range(batch)]),
+        "inside_bound": ([128] * batch, [800] * (batch - 1) + [900]),
+        "outside_bound": ([128] * batch, [800] * (batch - 1) + [910]),
         "uneven": ([128] * batch, rand_lens(1, 2000)),
         "uneven_queries": (rand_lens(1, 300), rand_lens(1, 900)),
     }[lengths]
