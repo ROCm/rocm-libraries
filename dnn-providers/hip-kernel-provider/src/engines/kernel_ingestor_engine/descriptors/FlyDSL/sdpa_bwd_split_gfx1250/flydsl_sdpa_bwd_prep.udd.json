@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "ec3daf42-905e-597e-815c-44751342c533",
+  "name": "flydsl sdpa_bwd_prep dispatch",
+  "dispatch_symbol": "hipkernel.flydsl_sdpa_bwd_split.prep.dispatch"
+}

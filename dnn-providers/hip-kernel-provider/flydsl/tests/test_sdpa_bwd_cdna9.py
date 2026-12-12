@@ -27,6 +27,7 @@ import sdpa_bwd_tables_from_sweep as tables_tool  # noqa: E402
 from generators import _instances  # noqa: E402
 from generators import _sdpa_bwd_cdna_build as cdna  # noqa: E402
 from generators import _sdpa_bwd_rdna_build as rdna  # noqa: E402
+from generators._flydsl_env import FLYDSL_VERSION  # noqa: E402
 from generators._sdpa_bwd_spec import GENERIC_KERNELS, Spec, to_spec  # noqa: E402
 
 pytestmark = pytest.mark.quick
@@ -273,7 +274,7 @@ def _manifest(content: Path, rows: list[dict], companions: list[dict]) -> None:
     manifest = {
         "op": "sdpa_bwd_dq",
         "arch": "gfx90a",
-        "toolchain": {"inputs_sha256": "synthetic"},
+        "toolchain": {"inputs_sha256": "synthetic", "flydsl_version": FLYDSL_VERSION},
         "instances": rows,
         "companions": companions,
     }

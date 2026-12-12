@@ -205,23 +205,98 @@ these kernels through the whole path -- generation, packing, selection and
 launch -- and is verified on all three arches; the order in which it widens is in
 [COVERAGE.md §7](COVERAGE.md). The RDNA SDPA kernels stay RDNA-only.
 
-**SDPA backward** (**gfx950**: split and merged, 2,699 object files; **gfx942**, **gfx90a** and
-**gfx11-generic**: split only, 509 object files each on gfx942 and gfx90a, 533 on gfx11-generic; **gfx12-generic**: split only, 674): two engines over one graph
-matcher (`FlydslSdpaBwdCommon.hpp`). `hipkernel:flydsl_sdpa_bwd_merged` is a single launch
+**FlyDSL SDPA forward on gfx1250**: two attention algorithms compiled with
+FlyDSL 0.6.0 for the concrete target:
+
+- `hipkernel:flydsl_sdpa_gfx1250`: 244 objects, using gfx1250's
+  16x16x32 BF16/FP16 WMMA and a FLOAT VALU path. Runtime head-width buckets
+  cover independent Q/K and V widths through 512 (FLOAT bias and dropout
+  through 256); the absorbed-MLA tier covers aligned Q/K widths from 520
+  through 1024 at V=512.
+  The engine supports independent K/V head counts,
+  strided operands and LSE, two-sided masks at either diagonal, additive bias,
+  sinks, padded and packed sequences, and Philox dropout through width 256.
+- `hipkernel:flydsl_sdpa_gfx1250_prefill`: 76 objects derived from AITER's
+  gfx1250 m32x8 TDM/WMMA kernel. Its exact head pairs are 64/64, 128/128,
+  192/128 and 256/256, with GQA ratios 1, 4 and 8. It serves dense and compact
+  packed sequences, masks and the catalogued FLOAT-sink variants. Bias,
+  dropout, padded/used-length sequences and independent V head groups remain
+  the general engine's cases.
+  Two objects specialize dense, contiguous BF16/FP16 D256 prefill at
+  B=1, Hq=16, Hkv=4, equal Q/KV lengths 768–1024 in steps of 32, with
+  top-left causal masking, baked scale 1/16, 16-byte tensor alignment,
+  optional Stats, and no sink.
+
+The head-padding, RNG-dump, and eight split-KV decode objects also have
+concrete gfx1250 payloads. Neither `gfx1250` nor `gfx1250-strict` is a
+member of `gfx12-generic`.
+See [COVERAGE.md §10](COVERAGE.md#10-sdpa-forward-on-gfx1250)
+for the feature boundaries and [REGEN.md §6](REGEN.md#6-gfx1250-forward-and-its-helpers)
+for regeneration.
+
+**SDPA backward** (**gfx950**: split and merged, 2,699 object files; **gfx942** and **gfx90a**:
+split only, 509 each; **gfx11-generic**: split only, 533; **gfx12-generic**: split only, 674):
+the split and merged engines share the graph matcher (`FlydslSdpaBwdCommon.hpp`).
+On **gfx1250**, the split, selective, direct, and two-launch decode packs use
+concrete kernel schedules and the same production packaging path.
+`hipkernel:flydsl_sdpa_bwd_merged` is a single launch
 computing dK, dV, dQ and, on a bias graph, dBias. `hipkernel:flydsl_sdpa_bwd_split` is
-slotted, three launches in order -- prep, dK/dV, dQ. Plans of both engines can be saved
-and loaded (RFC 0009 multi-kernel plans). The
+slotted, in order -- prep, dK/dV, dQ. A slot may launch more than one
+kernel, for example a split dK/dV producer and merge. Plans of both engines
+can be saved and loaded (RFC 0009 multi-kernel plans). The
 split engine's slot ops are `sdpa_bwd_prep`, `sdpa_bwd_dkdv` and `sdpa_bwd_dq`;
 `sdpa_bwd_split` is descriptor-only (no objects): its UED, and its engine estimate, which is
 engine-level (it models the whole program); trained estimates install under
-`sdpa_bwd_split/heuristics/`, and the slots have no rankers. The dBias and dSink reduce kernels have no
-op of their own: on gfx950 they ride inside the objects that launch them (and in the fp32 combined bias rows of gfx942 and gfx90a); on
+`sdpa_bwd_split/heuristics/`, and the slots have no rankers.
+The gfx1250 split packs bind a separate slot schema in
+`sdpa_bwd_split_gfx1250/`, so the existing generic predictors retain their
+original fingerprint and are never applied to concrete gfx1250.
+
+The dBias and dSink reduce kernels have no op of their own: on gfx950 they
+ride inside the objects that launch them (and in the fp32 combined bias rows of gfx942 and gfx90a); on
 gfx11-generic, gfx12-generic, gfx942 and gfx90a the three dBias reduce objects are companions of the dQ op. A graph with `padding_mask` also launches a
 tail-zero object (`sdpa_bwd_tailzero`, one per arch family and dtype) after the gradient launches: it
 zeroes the rows past `seq_len` of every dense gradient output, which the backward kernels leave unwritten.
 It is a companion of the dQ rows, shared with the merged rows (REGEN.md, *Companions*). bf16, f16 and f32 data;
 what a graph must be, and the declines, are in [COVERAGE.md §9](COVERAGE.md). The split engine also serves an f32 bias, an unaligned
 16-bit bias pitch and `Hk != Hv` (the merged engine declines them; §9.2); split outranks merged by default.
+
+The locally generated gfx1250 split cohort uses the same three-slot engine
+with its own kernels and schedules. The base ladder runs through width 256
+and resumes above 384 through 512 without bias or dropout. The concrete
+kernels resolve bottom-right windows per sequence for padding and packed
+graphs. See [paired coverage](COVERAGE.md#108-forwardbackward-pairs-on-gfx1250)
+for narrower feature gates. The generic slot descriptors and ABIs are unchanged.
+The BF16 round-to-nearest dK/dV kernel uses the upper half of the native
+K32 WMMA for a second BF16 term representing the rounding residual of
+`dS` or `P`. This reduces contraction error on cancellation-heavy gradients
+without changing callers' tensor types, the workspace, or the kernarg ABI.
+For BF16/FP16 dropout, four adjacent dK/dV lanes share Philox draws and
+exchange packed keep bits. This leaves the counter mapping, mask, and
+workspace unchanged.
+
+Local gfx1250 tuning overlays may add `gfx1250_local_schedule_shape` to
+selected forward and split-backward rows. Tagged rows match only the
+qualified shape, dtype, layout, and mask profile. Explicit-scale profiles
+also require the measured baked scale. Distinct profiles distinguish
+same-tile objects with different code generation, such as the wide FP32
+Q-reduction group, while retaining the same applicability checks.
+The short FP32 backward profile changes only the dK/dV slot for
+Q=KV=128 and head widths 192, 224, or 256, with four query heads, two
+KV heads, and the measured `1/sqrt(D)` scale. It covers plain and
+top-left causal attention with batch-one BSHD tensors and BSH1 Stats.
+The tagged rows do not replace incumbent descriptors, and this metadata
+is not part of the shipped catalog.
+
+`HIPKERNELPROVIDER_ENABLE_GFX1250_MATERIALIZED_SDPA=ON` enables the local
+rocBLAS-backed FP32 forward profile when its helper is installed in an
+overlay. The option is OFF by default and adds no objects to the shipped
+catalog. The profile is limited to the qualified single-batch BSHD shapes
+and uses caller workspace for scores, pointer tables when needed, and
+rocBLAS scratch. Set `global.workspace_size_limit` to cap this workspace.
+For the qualified Q257/KV1025 and Q513/KV513 causal shapes, split-query
+profiles reuse score scratch when the full materialized plan exceeds the
+limit. A zero limit retains the zero-workspace FlyDSL candidate.
 
 ## How it reaches hipDNN
 
@@ -322,7 +397,7 @@ provider tree; everything else is relative to this directory.
 | Path | |
 |---|---|
 | `<content>/<op>/*.json` | descriptors shared by every target of an op: KMD (metadata schema), UED (engine), UHD (heuristic), UDD (dispatch), UMD (matcher) |
-| `<content>/<op>/flydsl_<op>_engine_estimate.uhd.json` | (every op that owns its engine; the split engine's descriptor-only folder has none, and none is planned) the engine estimate's (`predict_engine`, L1) `default` slot: a native UHD no scorer registers, so the loader disables it and keeps the engine until a trained model is installed for an arch |
+| `<content>/<op>/flydsl_<op>_engine_estimate.uhd.json` | The native L1 `predict_engine` default slot, including for split backward. With no registered scorer, the loader disables the estimate and keeps the engine until a trained model is installed for an arch. RDNA decode and the gfx1250-specific ops omit this placeholder; RDNA decode can collect L1 explicitly with `uhd_gen generate --role predict_engine` and bind a trained model with `uhd_gen promote`. |
 | `<content>/<op>/heuristics/<ued-id>/<role>/<arch>/[<metric>/]` | a trained UHD as `uhd_gen promote` installs it (a metric-less one directly under `<arch>/`): `heuristic.uhd.json` and the `model.bin` it names (in DVC). `gen_descriptors.py` binds each under its role and arch key in the op's UED, with the value promote writes: a list per key for every role (one UHD per metric; `predict_applicable_kernels` holds the candidate generators for future JIT spaces). Promote appends a new arch key where the generator sorts them, so regenerate after promoting; the bindings are unchanged by it. The IngestorGenerator binds the same values from its `engine.heuristics` config. The UED id is the op's name plus a fingerprint of its KMD fields (`ued_id`; the split engine's fingerprints its slots' fields in slot order, `split_ued_id`), so it changes exactly when an engine's kernel fields do: the UHD pipeline then files that engine's measurements in new datasets, and a model left under the old id stops `gen_descriptors.py` and `--check` with an error naming the id change (retrain it, or move it under the new id with its `trained_against` UED id and selector revision updated). The UED UUID is therefore not a stable key for an engine: `HIPDNN_DISABLE_ENGINES` should name the engine or its 64-bit id, and `uhd_gen --engine` the engine's name |
 | `<content>/<op>/<target>.SOURCE.md` | the target's readable summary: toolchain, input digest, one row per object |
 | `<content>/<op>/<target>/*.hsaco` | the committed code objects |

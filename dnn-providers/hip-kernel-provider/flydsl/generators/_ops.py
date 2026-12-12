@@ -50,9 +50,22 @@ OP_KERNEL_DIRS = {
     "sdpa_dropout_mask": ("dropout_mask", "attention_rdna4/philox.py"),
     # The head-dim padding copy around an SDPA launch at a head dim off 8 (FlydslSdpaHeadPad.hpp).
     "sdpa_head_pad": ("head_pad",),
+    # General gfx1250 forward reuses the prefill TDM views and their local helpers.
+    "sdpa_gfx1250": (
+        "attention_gfx1250",
+        "attention_gfx1250_prefill",
+        "attention_rdna4/philox.py",
+    ),
+    "sdpa_gfx1250_prefill": ("attention_gfx1250_prefill",),
+    "sdpa_gfx1250_head_pad": ("head_pad",),
+    "sdpa_gfx1250_dropout_mask": ("dropout_mask", "attention_rdna4/philox.py"),
     "sdpa_bwd_prep": _SDPA_BWD_SPLIT_DIRS,
     "sdpa_bwd_dkdv": _SDPA_BWD_SPLIT_DIRS,
     "sdpa_bwd_dq": _SDPA_BWD_SPLIT_DIRS,
+    "sdpa_bwd_decode": (
+        "attention_bwd_gfx1250/fmha_bwd_decode.py",
+        "attention_bwd_gfx1250/fmha_bwd_decode_odd.py",
+    ),
     "sdpa_bwd_merged": _SDPA_BWD_CDNA_DIRS,
     "sdpa_bwd_dbias_reduce": _SDPA_BWD_CDNA_DIRS,
     "sdpa_bwd_dsink_reduce": _SDPA_BWD_CDNA_DIRS,

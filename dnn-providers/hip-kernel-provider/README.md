@@ -154,6 +154,99 @@ Packaging probes pack descriptors with the real packer for one explicit architec
 
 With `HIPKERNELPROVIDER_ENABLE_ROCKE=ON`, the shipped rocKE descriptor bundles keep their large files (the KDPs, kernel objects, and heuristic model files) in DVC, not git. Each trained model is its own output: `heuristics/<ued-id>/<role>/<arch>/<metric>/model.bin` with a `model.bin.dvc` pointer beside its `heuristic.uhd.json`. FlyDSL's prebuilt kernels (one folder per op and target, under `descriptors/FlyDSL/`) do the same when `HIPKERNELPROVIDER_ENABLE_FLYDSL` is ON with the kernel ingestor, and are checked the same way. Run `dvc pull -r ingestor <pointer>.dvc`, or let TheRock's `fetch_sources` do it, to get them. Without the pull, configure warns and the shipped bundle is not packed; builds and tests still run. A model that was not pulled is left out of an otherwise complete bundle: the pack warns, does not ship that model's UHD, and the engine runs with that role off. Release builds should set `-DHIPKERNELPROVIDER_REQUIRE_DVC_DESCRIPTORS=ON` to make a missing file, a missing model included, an error. To skip the shipped bundles, set `-DHIPKERNELPROVIDER_PRODUCTION_SOURCE_ROOT` to another tree, such as `descriptor-packaging/examples/descriptors`. See [Large rocKE files live in DVC](src/engines/kernel_ingestor_engine/descriptors/README.md#large-rocke-files-live-in-dvc).
 
+### Source-built gfx1250 SDPA algorithms
+
+`HIPKERNELPROVIDER_ENABLE_GFX1250_SDPA_ALGORITHMS=ON` adds two experimental
+hipDNN engines on Linux. It requires the kernel ingestor (for its graph
+matchers), rocBLAS, and a ROCm `hipcc` that targets `gfx1250`. It defaults
+off and does not require DVC artifacts for these two engines.
+
+- `hipkernel:gfx1250_sdpa_split_kv` serves dense BF16/FP16 D64/D128/D256
+  short queries with optional Stats and diagonal windows. Its paged path is
+  limited to equal Q/K/V widths of 64, 128, or 256 and at most 64 queries.
+  It requires both device length tensors and both INT32 K/V page tables;
+  it is not general paged prefill.
+  The planner bounds the splits by the mask-visible key span and workspace
+  cap. If only one split is useful or fits, it runs without scratch.
+  Split outputs are normalized in FP32 before the merge, which combines
+  them using their local softmax masses rather than summing numerators.
+  The qualified B1/Hq32/Hkv8/Q1/KV2048/D128 BSHD decode schedule can use
+  2, 4, or 8 splits when the cap excludes the preferred 16. Dense unmasked
+  BF16 BSHD B1/Hq32/Hkv8/Q32/KV8192/D128 uses four splits at 2,129,920
+  bytes, two at 1,064,960 bytes, and a single pass below that.
+  It also serves the qualified D128 FP32 top-left causal prefill geometry
+  (B1, Hq8/Hkv2, Q384/KV768, BSHD with Stats) with a full-precision
+  prefix split and merge that stages the first partial in O. If the split
+  workspace does not fit, a single online FP32 kernel uses zero scratch.
+  On that geometry the two paths use 4,014,080 bytes and zero bytes,
+  respectively, with split-prefix preferred when it fits.
+- `hipkernel:gfx1250_sdpa_grouped_bwd` uses tiled default-math rocBLAS for
+  compatible unmasked, unbiased dense FP32 graphs. When workspace permits,
+  it groups batches and KV heads in the same contractions. Masked and bias
+  graphs use mask-safe contractions. The general path caches one Delta per query
+  row when workspace permits and can recompute that value with zero scratch.
+  It supports padded and ragged sequences, independent K/V head groups and
+  widths, diagonal windows, ALiBi, broadcast dBias, and both dropout forms.
+  Scalar dBias can reuse one sum per dQ row when a second row-sized workspace
+  buffer fits. Other broadcasts and tighter caps use the existing reduction.
+  Discovery and ordering do not initialize or query rocBLAS. Before a grouped
+  plan is built, the configured cap bounds its workspace; the built plan
+  reports exact caller workspace, including the queried rocBLAS scratch.
+  If no existing affine layout fits, the planner also tries 64- and
+  32-query tiles before using the general fallback.
+  A zero-workspace BF16 path serves packed single-query top-left causal
+  backward with D576 Q/K, D512 V/O, and one shared K/V head across 2–128
+  query heads. It uses the saved O and FP32 LSE, reads only key/value token
+  zero in each batch, and writes exact zeros to all invisible dK/dV tokens.
+  It requires a static dense graph without bias, ALiBi, padding, ragged
+  offsets, dropout, a finite left window, or a scale tensor.
+  The same engine prefers a single-launch, zero-workspace route for padded
+  BF16 D128 MHA with packed BSHD operands, B4/H9, Sq1/Sk147, and a top-left
+  causal mask. It reads both device lengths, saved O, and FP32 LSE, and
+  overwrites all inactive gradients with exact zeros. Other padded shapes
+  keep their existing engine order.
+  Plain BF16 D64 MHA at B1/H4,8,16,32 and Sq=Skv=16 uses a preferred
+  single-launch, zero-workspace wave32 WMMA route: separate CTAs own dQ
+  and dK/dV. All data operands must be packed BSHD and FP32 LSE must be
+  contiguous BHSD. Mixed layouts, masks, dropout, and scale tensors decline
+  this short route without changing the existing fallbacks.
+  The same layout also supports a KV-owned route for plain B1 BF16 D64 MHA
+  at `(Sq=Skv, H) = (32,16), (64,16), (128,16), (256,8)`. It writes FP32
+  Delta and disjoint dQ partials to caller workspace, then sums the partials
+  in key-tile order. The plan declines when the cap is below its exact
+  requirement; the FlyDSL split path remains eligible.
+
+Both honor `global.workspace_size_limit` with an internal 16 MiB ceiling.
+Default ordering prefers qualified fast routes and leaves the general
+backward tier behind the eligible split packs. Explicit engine selection
+and workspace caps remain available for qualification.
+On gfx1250, when the FlyDSL prefill engine is applicable, it ranks ahead of
+general FlyDSL for packed BSHD BF16 MHA with D192 Q/K,
+D128 V/O, equal query and KV lengths in [2048, 32768] divisible by 128, no
+mask, and no Stats. Unmasked BF16 BSHD D256 MHA decode at H16 and
+Q1/KV2048 uses eight native split-KV slices at B8 and four at B16 when the
+workspace cap permits, with smaller split counts under tighter caps.
+When the concrete FlyDSL decode pack is installed, dense unmasked BF16 Q1
+with equal D128 or D256 heads can use `hipkernel:flydsl_sdpa_rdna_decode`.
+It shares each KV tile across the query group and merges partials only
+when more than one split is used. The native split-KV engine remains
+available for its wider feature set and explicit selection.
+
+Within the FlyDSL prefill engine, the single-KV-tile objects serve dense
+top-left causal attention with no finite left window: BF16/FP16 D128 and
+FP16 D64 MHA with Q up to 128, and BF16 D256 GQA8 with Q equal to 1.
+They skip the streaming pipeline when only one KV tile can be visible,
+regardless of the physical KV length. Other inputs retain the streaming objects.
+
+The general FlyDSL engine uses FP32 WMMA for both attention products on
+dense, unmasked FP32 forward graphs with exact equal Q/K and V widths of
+16, 32, 64, or 128. It also uses FP32 WMMA without head padding on
+short, unmasked packed BHSD or BSHD GQA with matched widths near 203.
+Masked and other unsupported cases retain the existing FP32 kernels.
+
+See [gfx1250 forward/backward pairs](flydsl/COVERAGE.md#108-forwardbackward-pairs-on-gfx1250)
+for the training coverage and the combinations that remain forward-only.
+
 ### Testing
 
 After building, run the test suites:

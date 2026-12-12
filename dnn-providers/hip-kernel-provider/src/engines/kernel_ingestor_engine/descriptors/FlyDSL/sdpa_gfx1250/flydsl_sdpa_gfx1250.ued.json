@@ -1,0 +1,27 @@
+{
+  "version": "1.0",
+  "id": "65872a73-019f-5d4a-892e-9512bdf6b6e8",
+  "name": "hipkernel:flydsl_sdpa_gfx1250",
+  "sdk_version": "1.6.0",
+  "graph_match": {
+    "native": "hipkernel.flydsl_sdpa_gfx1250.graph_match"
+  },
+  "sort_kernel_catalog": {
+    "default": "902d9ab3-3fd3-59f4-9c25-522ccb5ee631"
+  },
+  "metadata": "e8521903-6ed4-53a5-b862-f60b8f6c7d63",
+  "knobs": [
+    "head_dim",
+    "block_m",
+    "block_n",
+    "dv_split",
+    "hd_pair",
+    "q_resident",
+    "fp32_wmma",
+    "wide_transport",
+    "direct_odd"
+  ],
+  "behavior_notes": [
+    "supports_graph_capture"
+  ]
+}

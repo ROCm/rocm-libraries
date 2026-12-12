@@ -147,6 +147,133 @@ if(KPACK_NEEDED)
     endif()
 endif()
 
+if(HIPKERNELPROVIDER_ENABLE_GFX1250_MATERIALIZED_SDPA OR HIPKERNELPROVIDER_ENABLE_GFX1250_SDPA_ALGORITHMS)
+    if(NOT TARGET roc::hipblaslt)
+        find_package(hipblaslt CONFIG QUIET)
+    endif()
+    if(TARGET roc::hipblaslt)
+        target_compile_definitions(hip_kernel_provider_impl PRIVATE HIPDNN_HAS_HIPBLASLT=1)
+        target_link_libraries(hip_kernel_provider_impl PRIVATE roc::hipblaslt)
+    endif()
+endif()
+
+if(HIPKERNELPROVIDER_ENABLE_GFX1250_MATERIALIZED_SDPA)
+    if(WIN32 OR NOT HIPDNN_ENABLE_KERNEL_INGESTOR OR NOT HIPKERNELPROVIDER_FLYDSL_ACTIVE)
+        message(FATAL_ERROR "Materialized gfx1250 SDPA requires Linux and active FlyDSL content")
+    endif()
+    if(NOT TARGET roc::rocblas)
+        find_package(rocblas CONFIG REQUIRED)
+    endif()
+    target_compile_definitions(hip_kernel_provider_impl PRIVATE HIPDNN_GFX1250_MATERIALIZED_SDPA)
+    target_link_libraries(hip_kernel_provider_impl PRIVATE roc::rocblas)
+    target_link_libraries(hip_kernel_provider_private PRIVATE roc::rocblas)
+    target_link_libraries(hip_kernel_provider PRIVATE roc::rocblas)
+endif()
+
+if(HIPKERNELPROVIDER_ENABLE_GFX1250_SDPA_ALGORITHMS)
+    if(WIN32 OR NOT HIPDNN_ENABLE_KERNEL_INGESTOR)
+        message(FATAL_ERROR "Native gfx1250 SDPA algorithm engines require Linux and the kernel ingestor matchers")
+    endif()
+    if(NOT TARGET roc::rocblas)
+        find_package(rocblas CONFIG REQUIRED)
+    endif()
+    set(_hkp_gfx1250_hip_compiler "")
+    set(_hkp_gfx1250_hip_flags "")
+    if(CMAKE_HIP_COMPILER)
+        set(_hkp_gfx1250_hip_compiler "${CMAKE_HIP_COMPILER}")
+        list(APPEND _hkp_gfx1250_hip_flags -x hip)
+    elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND CMAKE_CXX_COMPILER)
+        set(_hkp_gfx1250_hip_compiler "${CMAKE_CXX_COMPILER}")
+        list(APPEND _hkp_gfx1250_hip_flags -x hip)
+    else()
+        find_program(_hkp_gfx1250_hip_compiler NAMES hipcc HINTS "${ROCM_PATH}/bin" REQUIRED)
+    endif()
+    if(_hkp_gfx1250_hip_flags)
+        if(hip_DIR)
+            get_filename_component(_hkp_hip_path "${hip_DIR}/../../.." ABSOLUTE)
+        elseif(DEFINED ROCM_PATH AND NOT "${ROCM_PATH}" STREQUAL "")
+            set(_hkp_hip_path "${ROCM_PATH}")
+        else()
+            set(_hkp_hip_path "")
+        endif()
+        if(_hkp_hip_path)
+            list(APPEND _hkp_gfx1250_hip_flags "--hip-path=${_hkp_hip_path}")
+        endif()
+        get_filename_component(_hkp_compiler_dir "${_hkp_gfx1250_hip_compiler}" DIRECTORY)
+        set(_hkp_device_lib_candidate "${_hkp_compiler_dir}/../amdgcn/bitcode")
+        if(IS_DIRECTORY "${_hkp_device_lib_candidate}")
+            get_filename_component(_hkp_device_lib_path "${_hkp_device_lib_candidate}" ABSOLUTE)
+            list(APPEND _hkp_gfx1250_hip_flags "--hip-device-lib-path=${_hkp_device_lib_path}")
+        endif()
+    endif()
+    set(_hkp_gfx1250_opt_flags
+        "$<$<CONFIG:Debug>:-O2>"
+        "$<$<NOT:$<CONFIG:Debug>>:-O3>"
+        "$<$<OR:$<CONFIG:Debug>,$<CONFIG:RelWithDebInfo>>:-g>")
+    if(HIPKERNELPROVIDER_FLYDSL_ACTIVE AND
+       "gfx1250" IN_LIST HIPKERNELPROVIDER_FLYDSL_CONTENT_ARCHS_sdpa_bwd_prep)
+        set(_hkp_pitch_source "${CMAKE_CURRENT_SOURCE_DIR}/engines/kernel_ingestor_engine/packs/FlydslSdpaBwdPitchCopy.hip")
+        set(_hkp_pitch_object "${CMAKE_CURRENT_BINARY_DIR}/FlydslSdpaBwdPitchCopy.o")
+        add_custom_command(
+            OUTPUT "${_hkp_pitch_object}"
+            COMMAND "${_hkp_gfx1250_hip_compiler}" ${_hkp_gfx1250_hip_flags}
+                    --offload-arch=gfx1250 ${_hkp_gfx1250_opt_flags} -std=c++17 -fPIC
+                    -fno-strict-aliasing -MMD -MF "${_hkp_pitch_object}.d" -MT "${_hkp_pitch_object}"
+                    -c "${_hkp_pitch_source}" -o "${_hkp_pitch_object}"
+            DEPENDS "${_hkp_pitch_source}"
+            DEPFILE "${_hkp_pitch_object}.d"
+            COMMENT "Compiling the gfx1250 FlyDSL SDPA pitch-copy kernels"
+            VERBATIM)
+        set_source_files_properties("${_hkp_pitch_object}" PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)
+        add_library(hkp_flydsl_bwd_pitch_copy STATIC "${_hkp_pitch_object}")
+        set_target_properties(hkp_flydsl_bwd_pitch_copy PROPERTIES LINKER_LANGUAGE CXX)
+        target_compile_definitions(hip_kernel_provider_impl PRIVATE HIPDNN_FLYDSL_GFX1250_BWD_PITCH)
+        target_compile_definitions(hip_kernel_provider_private PUBLIC HIPDNN_FLYDSL_GFX1250_BWD_PITCH)
+        target_link_libraries(hip_kernel_provider_private PRIVATE hkp_flydsl_bwd_pitch_copy)
+        target_link_libraries(hip_kernel_provider PRIVATE hkp_flydsl_bwd_pitch_copy)
+    endif()
+    set(_hkp_sdpa_dir "${CMAKE_CURRENT_SOURCE_DIR}/engines/gfx1250_sdpa_engine")
+    set(_hkp_sdpa_objects "")
+    foreach(_hkp_kernel IN ITEMS
+            Gfx1250SplitKv Gfx1250GroupedBackward Gfx1250SingleVisibleBackward
+            Gfx1250Fp32Backward Gfx1250Fp32Prefix Gfx1250ShortMhaBackward)
+        set(_hkp_source "${_hkp_sdpa_dir}/${_hkp_kernel}.hip")
+        set(_hkp_object "${CMAKE_CURRENT_BINARY_DIR}/${_hkp_kernel}.o")
+        set(_hkp_fp_flags "")
+        if(_hkp_kernel STREQUAL "Gfx1250Fp32Prefix" OR
+           _hkp_kernel STREQUAL "Gfx1250SingleVisibleBackward" OR
+           _hkp_kernel STREQUAL "Gfx1250ShortMhaBackward")
+            set(_hkp_fp_flags -fno-fast-math -ffp-contract=off -fdenormal-fp-math=ieee)
+        endif()
+        add_custom_command(
+            OUTPUT "${_hkp_object}"
+            COMMAND "${_hkp_gfx1250_hip_compiler}" ${_hkp_gfx1250_hip_flags}
+                    --offload-arch=gfx1250 ${_hkp_gfx1250_opt_flags} -std=c++17
+                    -fPIC -fno-strict-aliasing ${_hkp_fp_flags}
+                    -MMD -MF "${_hkp_object}.d" -MT "${_hkp_object}"
+                    -c "${_hkp_source}" -o "${_hkp_object}"
+            DEPENDS "${_hkp_source}"
+            DEPFILE "${_hkp_object}.d"
+            COMMENT "Compiling the gfx1250 ${_hkp_kernel} kernels"
+            VERBATIM)
+        set_source_files_properties("${_hkp_object}" PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)
+        list(APPEND _hkp_sdpa_objects "${_hkp_object}")
+    endforeach()
+    add_library(hkp_gfx1250_sdpa_kernels STATIC ${_hkp_sdpa_objects})
+    set_target_properties(hkp_gfx1250_sdpa_kernels PROPERTIES LINKER_LANGUAGE CXX)
+    target_sources(hip_kernel_provider_impl PRIVATE
+        "${_hkp_sdpa_dir}/AlgorithmEngine.cpp"
+        "${_hkp_sdpa_dir}/Gfx1250SplitKvPlan.cpp"
+        "${_hkp_sdpa_dir}/Gfx1250GroupedBackwardPlan.cpp"
+        "${_hkp_sdpa_dir}/Gfx1250ShortMhaBackwardPlan.cpp"
+        "${_hkp_sdpa_dir}/Gfx1250Fp32BackwardPlan.cpp")
+    target_compile_definitions(hip_kernel_provider_impl PRIVATE HIPDNN_GFX1250_SDPA_ALGORITHMS)
+    target_compile_definitions(hip_kernel_provider_private PUBLIC HIPDNN_GFX1250_SDPA_ALGORITHMS)
+    target_link_libraries(hip_kernel_provider_impl PRIVATE roc::rocblas)
+    target_link_libraries(hip_kernel_provider_private PRIVATE hkp_gfx1250_sdpa_kernels PUBLIC roc::rocblas)
+    target_link_libraries(hip_kernel_provider PRIVATE hkp_gfx1250_sdpa_kernels roc::rocblas)
+endif()
+
 if(NOT WIN32)
     target_link_libraries(hip_kernel_provider PRIVATE "-Xlinker --exclude-libs=ALL")
 endif()
@@ -315,6 +442,11 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
     #                                     <install test file> <lane arguments>...)
     #   Registers <stem>-<lane>-external-integration-check, which passes <flag>.
     function(_hkp_add_graph_capture_lane_variant lane flag categories_yaml stem install_test_file)
+        cmake_parse_arguments(PARSE_ARGV 5 CAPTURE "" "REQUIRE_VERIFIED_ON_ARCH" "")
+        set(_capture_args ${flag})
+        if(CAPTURE_REQUIRE_VERIFIED_ON_ARCH)
+            list(APPEND _capture_args --require-verified-on-arch "${CAPTURE_REQUIRE_VERIFIED_ON_ARCH}")
+        endif()
         set(_category_args "")
         if(HIPKERNELPROVIDER_YAML_CATEGORIZATION_ENABLED)
             list(APPEND _category_args
@@ -326,11 +458,11 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
         add_external_integration_test_target(
             TARGET_NAME    ${stem}-${lane}-external-integration-check
             PLUGIN_TARGET  hip_kernel_provider
-            EXTRA_ARGS     ${flag}
+            EXTRA_ARGS     ${_capture_args}
             GTEST_FILTER   ${HKP_GRAPH_CAPTURE_GTEST_FILTER}
             ENVIRONMENT    ${TEST_ENVIRONMENT}
             ENVIRONMENT_MODIFICATION ${TEST_ENVIRONMENT_MODIFICATION}
-            ${ARGN}
+            ${CAPTURE_UNPARSED_ARGUMENTS}
             ${_category_args}
         )
     endfunction()
@@ -733,6 +865,7 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
     if(HIPKERNELPROVIDER_FLYDSL_ACTIVE AND TARGET hipdnn_integration_tests)
         set(_flydsl_engine_ops
             rmsnorm rmsnorm_bwd sdpa_rdna sdpa_rdna_decode sdpa_aiw
+            sdpa_gfx1250 sdpa_gfx1250_prefill
             sdpa_cdna sdpa_cdna_decode sdpa_cdna_dualwave)
         set(_flydsl_all_archs "")
         foreach(_op IN LISTS _flydsl_engine_ops)
@@ -835,9 +968,9 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
     endif()
 
     # The FlyDSL SDPA backward engines, hipkernel:flydsl_sdpa_bwd_split and
-    # hipkernel:flydsl_sdpa_bwd_merged. Split ships gfx950, gfx942 and gfx90a content plus gfx11-generic
-    # and gfx12-generic content, which the pack expands to every gfx11 and gfx12 member this build targets; merged
-    # ships gfx950 only. Each (engine, architecture) the product ships gets its own
+    # hipkernel:flydsl_sdpa_bwd_merged. Split ships concrete gfx950, gfx942, gfx90a and gfx1250
+    # content, plus gfx11-generic and gfx12-generic content that expands to each member this build
+    # targets. Merged ships gfx950 only. Each (engine, architecture) the product ships gets its own
     # engine-pinned target in that architecture's shard, for the reason the gfx950 dense
     # registration above sets out: pruning an artifact to another architecture removes the
     # entry along with the engine it names. An engine the product does not ship for an
@@ -884,6 +1017,12 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
                     TEST_NAME_PREFIX ${PROJECT_NAME}-flydsl-sdpa-bwd-${_hkp_bwd_engine}-${_hkp_bwd_arch}-external-integration
                 )
             endif()
+            set(_hkp_bwd_verify_args "")
+            set(_hkp_bwd_capture_args "")
+            if(_hkp_bwd_arch STREQUAL "gfx1250")
+                set(_hkp_bwd_verify_args --require-verified-on-arch gfx1250)
+                set(_hkp_bwd_capture_args REQUIRE_VERIFIED_ON_ARCH gfx1250)
+            endif()
 
             add_external_integration_test_target(
                 TARGET_NAME    ${PROJECT_NAME}-flydsl-sdpa-bwd-${_hkp_bwd_engine}-${_hkp_bwd_arch}-external-integration-check
@@ -891,6 +1030,7 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
                 ENGINE_NAME    "hipkernel:flydsl_sdpa_bwd_${_hkp_bwd_engine}"
                 INSTALL_SUBDIR hip_kernel_provider
                 TEST_CONFIG    "${_hkp_bwd_toml}"
+                EXTRA_ARGS     ${_hkp_bwd_verify_args}
                 ${_hkp_bwd_shard_args}
                 GTEST_FILTER   "quick_SdpaBackward_*:standard_SdpaBackward_*:comprehensive_SdpaBackward_*:full_SdpaBackward_*:-*_fwd_pair*"
                 ENVIRONMENT    ${TEST_ENVIRONMENT}
@@ -904,7 +1044,43 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
                 ENGINE_NAME    "hipkernel:flydsl_sdpa_bwd_${_hkp_bwd_engine}"
                 INSTALL_SUBDIR hip_kernel_provider
                 TEST_CONFIG    "${_hkp_bwd_toml}"
+                ${_hkp_bwd_capture_args}
                 ${_hkp_bwd_shard_args}
+            )
+        endforeach()
+    endforeach()
+
+    # Graph-capture lanes for the gfx1250 FlyDSL SDPA backward sibling engines
+    # (direct, selective, decode), routed to each architecture shard that ships them.
+    foreach(_hkp_bwd_engine IN ITEMS direct selective decode)
+        foreach(_hkp_bwd_arch IN LISTS HKP_FLYDSL_SDPA_BWD_ARCHS)
+            set(_hkp_bwd_ships FALSE)
+            if(HIPDNN_ENABLE_KERNEL_INGESTOR)
+                hkp_product_ships_engine_for_arch(_hkp_bwd_ships
+                    "hipkernel:flydsl_sdpa_bwd_${_hkp_bwd_engine}" ${_hkp_bwd_arch})
+            endif()
+            if(NOT (HIPKERNELPROVIDER_FLYDSL_ACTIVE AND HIPDNN_ENABLE_KERNEL_INGESTOR
+                    AND HIPDNN_ENABLE_SDPA AND _hkp_bwd_ships
+                    AND TARGET hipdnn_integration_tests))
+                continue()
+            endif()
+
+            hkp_flydsl_sdpa_bwd_arch_toml(_hkp_bwd_toml ${_hkp_bwd_engine} ${_hkp_bwd_arch})
+            hkp_reserve_census_shard(_hkp_bwd_shard_dest ${_hkp_bwd_arch} FILES "${_hkp_bwd_toml}")
+            _hkp_census_external_test_file(_hkp_bwd_external_ctest ${_hkp_bwd_arch})
+            set(_hkp_bwd_capture_args "")
+            if(_hkp_bwd_arch STREQUAL "gfx1250")
+                set(_hkp_bwd_capture_args REQUIRE_VERIFIED_ON_ARCH gfx1250)
+            endif()
+            _hkp_add_graph_capture_lane(
+                ${PROJECT_NAME}-flydsl-sdpa-bwd-${_hkp_bwd_engine}-${_hkp_bwd_arch}
+                "${_hkp_bwd_external_ctest}"
+                ENGINE_NAME    "hipkernel:flydsl_sdpa_bwd_${_hkp_bwd_engine}"
+                INSTALL_SUBDIR hip_kernel_provider
+                TEST_CONFIG    "${_hkp_bwd_toml}"
+                ${_hkp_bwd_capture_args}
+                INSTALL_DESTINATION "${_hkp_bwd_shard_dest}"
+                INSTALL_STAGING_KEY hkp_census_${_hkp_bwd_arch}
             )
         endforeach()
     endforeach()

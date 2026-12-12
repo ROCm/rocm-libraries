@@ -1,0 +1,7 @@
+outs:
+- md5: 6e26c61aafb84d40de757518ed9453ba.dir
+  size: 5793323
+  nfiles: 78
+  hash: md5
+  path: gfx1250
+  remote: ingestor

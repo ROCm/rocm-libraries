@@ -515,6 +515,13 @@ TEST(TestContainer, PinsEveryEnginesDeclaredGraphSchema)
         {"hipkernel:flydsl_sdpa_cdna", "1.6.0"},
         {"hipkernel:flydsl_sdpa_cdna_dualwave", "1.6.0"},
         {"hipkernel:flydsl_sdpa_cdna_decode", "1.6.0"},
+        {"hipkernel:flydsl_sdpa_gfx1250", "1.6.0"},
+        {"hipkernel:flydsl_sdpa_gfx1250_prefill", "1.6.0"},
+        {"hipkernel:flydsl_sdpa_bwd_decode", "1.3.0"},
+        {"hipkernel:flydsl_sdpa_bwd_direct", "1.3.0"},
+        {"hipkernel:flydsl_sdpa_bwd_selective", "1.3.0"},
+        {"hipkernel:gfx1250_sdpa_split_kv", "1.4.0"},
+        {"hipkernel:gfx1250_sdpa_grouped_bwd", "1.4.0"},
         {"hipkernel:flydsl_sdpa_bwd_merged", "1.7.0"},
         {"hipkernel:flydsl_sdpa_bwd_split", "1.7.0"}};
     Container container;

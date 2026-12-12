@@ -1,0 +1,105 @@
+{
+  "version": "1.0",
+  "id": "84865080-8e6f-54dd-a8e2-21ca623c4742",
+  "name": "flydsl sdpa_bwd_dkdv variant fields",
+  "fields": [
+    {
+      "name": "dtype",
+      "type": "string"
+    },
+    {
+      "name": "head_dim",
+      "type": "int"
+    },
+    {
+      "name": "head_dim_v",
+      "type": "int"
+    },
+    {
+      "name": "causal",
+      "type": "int"
+    },
+    {
+      "name": "has_bias",
+      "type": "int"
+    },
+    {
+      "name": "has_dropout",
+      "type": "int"
+    },
+    {
+      "name": "padded",
+      "type": "int"
+    },
+    {
+      "name": "hints",
+      "type": "int"
+    },
+    {
+      "name": "floor",
+      "type": "string"
+    },
+    {
+      "name": "dform",
+      "type": "string"
+    },
+    {
+      "name": "num_waves",
+      "type": "int"
+    },
+    {
+      "name": "mfma_rows",
+      "type": "int"
+    },
+    {
+      "name": "dkv_shards",
+      "type": "int"
+    },
+    {
+      "name": "block_q",
+      "type": "int"
+    },
+    {
+      "name": "waves_per_eu",
+      "type": "int"
+    },
+    {
+      "name": "tight_registers",
+      "type": "int"
+    },
+    {
+      "name": "num_stream_buffers",
+      "type": "int"
+    },
+    {
+      "name": "gqa_pack",
+      "type": "int"
+    },
+    {
+      "name": "bias_f32",
+      "type": "int"
+    },
+    {
+      "name": "block_threads",
+      "type": "int",
+      "default_value": 256
+    },
+    {
+      "name": "block_kv",
+      "type": "int"
+    },
+    {
+      "name": "u2_role",
+      "type": "string"
+    },
+    {
+      "name": "gfx1250_long_causal_bshd",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "grid",
+      "type": "string"
+    }
+  ]
+}

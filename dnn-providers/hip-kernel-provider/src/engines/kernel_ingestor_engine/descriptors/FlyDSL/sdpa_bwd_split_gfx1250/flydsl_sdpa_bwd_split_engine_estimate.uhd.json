@@ -1,7 +1,7 @@
 {
   "version": "1.0",
-  "id": "d9ea0851-b585-536e-8e0f-8ea0d00971c2",
-  "name": "flydsl sdpa_rdna_decode engine estimate",
+  "id": "ab645bd0-ed50-5028-a893-14dfa57fa3e6",
+  "name": "flydsl sdpa_bwd_split engine estimate",
   "provenance": "Default slot for the engine estimate: a trained model installed under heuristics/ for an arch takes precedence there. No scorer is registered under this symbol, so on any other arch the loader disables the estimate and keeps the engine.",
   "adapter": "native",
   "objective": "max",
@@ -9,6 +9,6 @@
     "metric": "tflops"
   },
   "native": {
-    "symbol": "hipkernel.flydsl_sdpa_rdna_decode.engine_estimate"
+    "symbol": "hipkernel.flydsl_sdpa_bwd_split.engine_estimate"
   }
 }

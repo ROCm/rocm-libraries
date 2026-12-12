@@ -598,3 +598,373 @@ tool warns with the actual `HEAD` and continues, since comparing against a
 *different* commit is sometimes exactly what you want — it shows what upstream
 has done since — but then the hunks mix local modifications with upstream's own
 movement and cannot be read as drift.
+
+## 6. gfx1250 forward and its helpers
+
+The concrete forward, decode, and backward generators use **FlyDSL 0.6.0**
+from the [v0.6.0 publisher build](https://github.com/ROCm/FlyDSL/actions/runs/47851022600)
+at `4b731f028904bddde98674080d710e089670a66b`, on Linux x86-64 with
+CPython 3.12 and CPU PyTorch 2.15.0. The `cp312` wheel SHA256 is
+`d4871331f6254e4b12402168f2f62189558bd703841432f769ae3e8505bf2359`.
+Use that wheel, whether downloaded from the publisher artifact or installed
+from a mirror; do not reuse an editable compiler or a same-version rebuild.
+Only AMD clang-backed backward schedules need the external device compiler.
+No GPU or Python runtime is needed by the installed provider.
+
+```bash
+python3.12 -m venv /path/to/gfx1250-venv
+PY=/path/to/gfx1250-venv/bin/python
+echo "d4871331f6254e4b12402168f2f62189558bd703841432f769ae3e8505bf2359  $FLYDSL_WHEEL" | sha256sum -c -
+"$PY" -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.15.0
+"$PY" -m pip install "$FLYDSL_WHEEL" numpy msgpack zstandard
+export ROCM_PATH="$DEVICE_CODEGEN_ROCM"
+unset ROCM_VERSION
+```
+
+Use the ROCm 10.3.0 SDK for the `.info/version` marker and pinned backward
+device compiler. FlyDSL uses its bundled LLD for the other objects. The
+generator rejects an explicit `ROCM_VERSION` that conflicts with the SDK
+marker and verifies every hashed file in the installed wheel against its
+RECORD before writing compiler provenance.
+
+From this directory, with `CONTENT` as in §1:
+
+```bash
+export FLYDSL_GEN_JOBS=8
+$PY -m generators.gen_sdpa_gfx1250 --arch gfx1250 --out-dir "$CONTENT"
+$PY -m generators.gen_sdpa_gfx1250_prefill --arch gfx1250 --out-dir "$CONTENT"
+$PY -m generators.gen_sdpa_gfx1250_head_pad --arch gfx1250 --out-dir "$CONTENT"
+$PY -m generators.gen_sdpa_gfx1250_dropout_mask --arch gfx1250 --out-dir "$CONTENT"
+$PY gen_descriptors.py --arch gfx1250
+$PY gen_descriptors.py --arch gfx1250 --check
+```
+
+The two concrete split-KV decode objects use the same toolchain, but reuse the
+`hipkernel:flydsl_sdpa_rdna_decode` engine and its existing 312/128-byte main/merge
+ABI. To regenerate just this pack and check its descriptor, use a temporary
+content root so that unrelated packs are not rewritten:
+
+```bash
+DECODE_OUT=$(mktemp -d)
+$PY -m generators.gen_sdpa_rdna_decode_gfx1250 --arch gfx1250 --out-dir "$DECODE_OUT"
+$PY gen_descriptors.py --arch gfx1250 --content-dir "$DECODE_OUT"
+$PY gen_descriptors.py --arch gfx1250 --content-dir "$DECODE_OUT" --check
+```
+
+Use `sdpa_rdna_decode/gfx1250/` from this output (and its sibling `gfx1250.SOURCE.md`)
+with the existing decode engine descriptors. The host restricts this
+pack to plain dense BF16 decode (`Sq=1`, equal widths of 128 or 256, one
+GQA group of at most 16 query heads per KV head, and 512–32768 keys in multiples of
+128). The receipt-derived split policy counts batch/head/column workgroups and
+chooses 1–32 power-of-two splits under a 64 MiB cap. A single split launches no
+merge and needs no scratch.
+
+The main objects retain the canonical RDNA47 (328-byte) and fast50
+(352-byte) argument layouts. The performance kernel derives reverse-grid
+geometry and head bounds from explicit arguments, avoiding trailing implicit
+launch arguments. All objects are checked for concrete gfx1250 ELF identity,
+wave32, block geometry and LDS limits before being written.
+
+After regeneration, update the five forward `gfx1250.dvc` pointers as in §3,
+retaining `remote: ingestor`. Code objects, manifests and KDPs belong in DVC;
+per-op descriptors and generated `gfx1250.SOURCE.md` files remain in Git.
+Publishing to the shared remote is a separate approved action, not part of
+compiling or recording a local artifact set.
+
+Build the provider with `HIPDNN_ENABLE_KERNEL_INGESTOR=ON`,
+`HIPKERNELPROVIDER_ENABLE_FLYDSL=ON`, `HIPDNN_ENABLE_SDPA=ON` and
+`GPU_TARGETS=gfx1250`. The shared packer stages the objects; the ordinary
+build does not invoke this compiler. Run the gfx1250 native dispatch and
+production-catalog suites and the engine-pinned external SDPA lanes.
+The census binary needs the production gfx1250 shard as its explicit
+`HIPDNN_DESCRIPTOR_DIR`, as its registered CTest entries provide.
+
+### Concrete gfx1250 backward: split, direct and Q1 decode
+
+Generate the three split slots, their companions, and the two-launch Q1
+decode pack together with the same FlyDSL 0.6.0 environment.
+`--out-root` must name a new directory. `DEVICE_CODEGEN_ROCM` is the ROCm SDK
+with AMD clang from LLVM revision `d196b6e0be625ae654e4d7e06bbeba0e380b51f4`.
+
+```bash
+$PY -m generators.gen_sdpa_gfx1250_bwd --arch gfx1250 \
+  --device-codegen-rocm "$DEVICE_CODEGEN_ROCM" --out-root "$GFX1250_BWD_FLYDSL"
+```
+
+The generator validates concrete ELF targets, launch geometry, and kernarg
+signatures. It writes `FlyDSL/sdpa_bwd_{prep,dkdv,dq,decode}/gfx1250/`, including
+manifests, and checks the generated descriptors before returning. Materialize
+those four `gfx1250/` directories under the standard `$CONTENT` root. Track
+the generated descriptors under `sdpa_bwd_split_gfx1250/`,
+`sdpa_bwd_decode/`, `sdpa_bwd_direct/`, and `sdpa_bwd_selective/` in Git
+and the four payload directories in DVC.
+
+Build and install with `HIPKERNELPROVIDER_ENABLE_FLYDSL=ON`,
+`HIPDNN_ENABLE_KERNEL_INGESTOR=ON`, `HIPDNN_ENABLE_SDPA=ON`, and
+`GPU_TARGETS=gfx1250`. The ordinary build packages
+the generated objects; it does not run FlyDSL. Run `flydsl_shard_check` and
+the CTest entries matching `^hip-kernel-provider-hkp-census-gfx1250-TestFlydslSdpa`
+against the packed shard. The split-pack census checks the concrete width
+bands; the gfx12-generic wide-rung census belongs on gfx1200/gfx1201.
+On device, explicitly exercise `hipkernel:flydsl_sdpa_bwd_split`,
+`hipkernel:flydsl_sdpa_bwd_selective`, `hipkernel:flydsl_sdpa_bwd_direct`,
+and `hipkernel:flydsl_sdpa_bwd_decode`. For a separate default-dispatch run,
+do not pin the engine or filter the provider's ranked list. Check the selected
+engine and stage IDs in the receipts.
+Decode uses a single RFC 0021 slot with `producer` and `merge` launches.
+Its partial dQ plane is slot scratch, not shared workspace. A saved plan
+embeds both objects and restores them without reranking the catalog.
+The padded B4/H9 Q1/K147 MHA rows serve FP16 and BF16, plain and
+top-left causal, with equal head widths from 1 through 128. The
+exact D59/D111 rows retain their original ABI and priority. Runtime-width
+rows pass the physical width to both launches and pad only the FP32
+partial pitch to a multiple of 32. The producer reads Q/K length
+pointers; the merge stores only physical columns. Plain rows use 37
+partial tiles and causal rows use 10. Neither stage allocates head-pack
+buffers. The original dense decode rows are unchanged.
+
+The separate direct engine handles the qualified dense multi-query D59,
+D111 and D203 tight-pitch layouts. Its ordered dK/dV and dQ slots read
+natural-log Stats in place, normalize an empty row's `-inf` to `+inf`,
+and recompute FP32 Delta from saved O and dO. It has no prep slot,
+repack or shared workspace. Packed split remains the preferred route
+when its workspace fits.
+
+FP32 WMMA keeps the intermediates and gradient accumulation in FP32.
+Runtime-width rows zero-fill out-of-range tile elements and reduce
+top-left causal diagonals with explicit visibility. They rank behind
+established compatible schedules. The qualified D203 GQA producer
+uses one private FP32 partial per query head; the merge runs in fixed
+head order and is generated by `DEVICE_CODEGEN_ROCM`. The split slot
+accounts for both partial planes in the workspace cap and saved plan.
+
+The guarded long-causal BF16 D128 rows retain the padded incumbents and add
+exact Q32/BK64 dK/dV and M64/N32 dQ objects. These rows enable
+`ds_load_tr16_b128` and the +8 Q/dO or K LDS pitch. The dQ schedule
+loads full K/V tiles before the LDS reuse barrier but keeps masked tiles
+on the incumbent staging order. V pitch and BF16 residual compensation
+are unchanged. Policy `gfx1250_long_causal_bshd=1` retains the original
+packed BF16 D128 causal GQA crossover at S32704/S32768 and also serves
+measured packed MHA, GQA, prefix, and finite-window regimes. Each stage
+has its own geometry predicate; an unsupported stage keeps its incumbent.
+Policy 56 adds three-slot native TDM lookahead for BF16 D128 B2
+H64/Hkv8 S32768 plain and causal. The plain B1 H40 S75600 route uses
+only the ring dQ. The producer requires full query tiles; dQ uses the
+ring only on full, aligned, unmasked K/V tiles. The slots keep the
+incumbent ABI and workspace.
+Policy 57 selects four-wave M64/N32 dQ for packed BF16 D192 Q/K and
+D128 V/O in the qualified batch-two MHA cohort. It stages only the
+physical V width and removes the cross-shard score exchange. Plain
+H64 uses two TDM slots; top-left causal H128 uses cooperative loads.
+The split plan retains its existing prep, producer and workspace.
+Policy 2 is the two-launch C2 row, restricted to B1, Hkv=Hv=4,
+Hq=24–40 in multiples of four, and square S2048–4096, subject to the
+33 MiB total cap. Policy 3 emits the scoped unsplit fallback and dQ.
+Policies 6 and 7 generate C3 and C4 producer/merge pairs. Both serve
+B1/H32/Hkv4 at S2048. C3 additionally serves H36/Hkv4 at S2593
+and H28/Hkv4 at S2113 under the same packed top-left contract.
+At S2048 the cap can select C4, C3, C2, then unsplit;
+each split uses disjoint FP32 planes and a fixed-order merge.
+
+Policy 4 selects the four-wave M64/N32 dQ with native K32 score contractions
+and two TDM staging slots. It serves the policy-1 contract at S32768
+excluding Hq=48, and at S32704 only for Hq/Hkv=32/8. Policy 1 remains
+the fallback. Masked tiles and
+misaligned transport operands use synchronous staging. Policy 5 selects
+four-wave Q32/BK64 dK/dV with D192 Q/K and D128 V/O, native K32 score
+contractions, packed BSHD operands and FP32 Stats. The matcher limits it
+to measured batch-two BF16 MHA cases: H64 at S8192 or S16384, plain H64
+at S32768, and causal H128 at S16384 or S32768. Neighboring shapes and
+layouts retain the padded incumbent.
+The causal producer uses pinned AMD clang on FlyDSL's device LLVM IR.
+The plain producer retains bundled codegen. This changes neither schedule,
+launch ABI, nor workspace.
+
+Policy 8 selects four-wave Q32/BK16 dK/dV for packed batch-one BF16
+D256 top-left causal square GQA, with contiguous FP32 row statistics
+and Hkv=Hv=2. It serves Hq16 at S2048/S4096/S8192/S12288/S16384/S16385,
+Hq32 at S2048/S4096, and Hq24 at S16384. Policy 19 uses the same producer
+for Hq32/Hkv2 at S8192/S32768 and Hq64/Hkv64 at S32768. Neither producer
+changes prep, dQ, or shared workspace.
+Policy 19 also serves packed B1/Hq32/Hkv2/Hv2 bottom-right causal
+`(Sq, Sk) = (1024, 131072)`, paired with the existing policy 16 dQ.
+Policy 36 uses the pinned device compiler for the same producer geometry.
+It takes the policy-19 cases and the policy-8 Hq16 S8192/S16384 cases.
+The other policy-8 shapes keep the bundled-codegen object.
+
+Policies 9–12 generate `hipkernel:flydsl_sdpa_bwd_selective` for packed
+BF16 D128 B1/Hq28/Hkv4 top-left causal S2048. Its dK/dV slot selects
+C4, C3, C2, or the 896-key prefix split in descending priority as the
+workspace cap allows. The prefix requires 7,798,784 bytes including
+shared scratch. Below that, the selective engine declines so the
+ranked frontend can fall back to the generic split engine.
+Policy 13 adds the unmasked BF16 D128 BSHD triplet to the selective
+engine: the Q32/BK64 dK/dV relay and M64/N32 single-shard dQ share the
+ordinary prep. B1 MHA serves H9 at S62208, H32 at S6144/S13376/S17556/S30240/S37632,
+or H40 at S7800/S17160/S32760/S48360/S75600. Hq64/Hkv8 GQA serves B2 at
+S16384/S32768 or B16 at S8192. Exact-fit scratch is `8 * B * Hq * Sq`
+bytes. Other lengths, head groupings, or nonpacked layouts keep their
+incumbent routes.
+
+Policy 14 adds the 896-key prefix row to the **ordinary** split engine,
+only for packed BF16 D128 B1/Hq32/Hkv4 top-left causal S2048. It needs
+7,864,320 bytes. The prefix ranks below C2/C3/C4 and above unsplit,
+so larger caps keep the existing full-split route and undersized caps
+keep the existing fallback. S4096 is not included.
+
+Policy 15 uses the score relay and single-shard dQ in the ordinary split
+engine for packed BSHD BF16 D128 top-left causal squares. B2/Hq64/Hkv8
+serves S8192/S16384/S32768; B1/Hq64/Hkv4 serves S4096 and B1/Hq128/Hkv8
+serves S2048/S4096/S8192. It preserves visibility checks and needs no
+additional scratch beyond the ordinary prep's row statistics.
+
+Policy 20 selects exact FP16 D128 Q32/BK64 dK/dV and M64/N32 dQ
+with transposed LDS loads. It is restricted to qualified packed BSHD
+square plain or top-left causal geometry with packed FP32 Stats.
+It also admits packed BHSD for the B4/H48 S1024 plain route at scale
+1.3. Mixed operand pitches keep the incumbent.
+Policy 21 selects exact BF16 D64 M64/N32 dQ on packed dense square
+graphs. It uses native K32 with two TDM staging slots for full visible
+K/V tiles, and cooperative staging for masked tiles or unsupported
+pointer and stride alignment. Policies 22 and 23 add paired K32 dK/dV
+to the same D64 family: Q64/BK32 with two waves for short graphs and
+Q32/BK64 with four waves for longer graphs. These policies retain the
+ordinary prep and its workspace contract; unrelated layouts and masks
+use the incumbent.
+The short producer and TDM dQ also serve packed B2 H32/H32 top-left
+causal squares at S512; the neighboring H32/H16 geometry keeps the
+incumbent. No new catalog rows are required.
+
+Policy 24 uses the same double-buffered M64/N32 dQ transport at BF16
+D128 on guarded packed BSHD plain and causal contracts. For the B1 H9
+Q985/K62208 plain rectangle, the policy-17 paired K32 producer and
+policy-24 dQ select together through the selective engine. Policy 24 also
+admits packed B1 H64/Hkv4 and H64/Hkv8 top-left causal S8192 squares
+without changing prep or dK/dV. Policy 25 adds
+a four-wave Q32/BK32 transpose producer for short packed causal GQA
+with 16 query heads per KV head. Other restored packed causal D128
+graphs reuse the existing Q32/BK64 producer and M64/N32 dQ where their
+stage predicates admit them. Policy 26 adds a 16-wave M64/N16 K32 dQ
+for the guarded BF16 D256 square regime; the four-wave row retains its
+existing rectangles and long crossover. Policy 27 pairs that dQ with
+a 16-wave Q16/BK64 transpose producer for packed D256 causal Hq64/Hkv64
+at S2048/S4096/S8192 and Hq32/Hkv2 at S16384. Longer MHA and other
+grouped geometries keep their existing producers.
+
+Policy 28 splits each BF16 D128 dK/dV producer's causal traversal into
+masked edges and a mask-free interior. It serves packed dense top-left
+GQA without a finite left window, with `512 <= Sq <= 8192` and
+`Sq <= Sk <= 32768`, except in the existing split-KV and paired-relay
+regions where it regressed. S32768 square also keeps the incumbent.
+Policy 29 emits the
+FP16 D128 policy-20 dK/dV shape with the compiler's AMDGPU trackers
+disabled. It serves unwindowed causal MHA at S2048 and eligible grouped
+and MHA graphs at S4096/S8192; prep, dQ and workspace are unchanged.
+Policy 30 emits the four-wave FP16 D256 Q32/BK16 dK/dV relay. Each
+contraction shard pairs two Q16 subtiles in one K32 operation. It admits
+the measured packed BSHD MHA rectangles at S1023/S1024 and the packed
+BHSD causal 2:1 GQA square at S2048. Prep, dQ and scratch are unchanged.
+
+Policy 37 emits a four-wave BF16 D128 Q32/BK32 dK/dV producer. Each
+16-row WMMA fragment packs the 16 query heads that share a KV head at
+one token. The score and dP contractions pair two real K16 slices in
+one K32 WMMA. The matcher uses the existing narrow-producer contract:
+packed B1 top-left causal squares at S512/S1024, Hq/Hkv of 64/4 or
+128/8, no finite window, and contiguous FP32 Stats. Prep, dQ, and
+workspace are unchanged.
+Policy 38 uses the same tile with eight heads per token. It is
+restricted to the packed B1 Hq64/Hkv8 S512 square; S1024 and other
+head groups keep their existing routes.
+Policy 39 uses a four-wave BF16 D128 Q64/BK32 transpose producer on the
+packed B1 Hq40/Hkv8 S1024 top-left causal square. Other lengths and
+head groups keep their existing producer.
+
+Policies 40–45 add deterministic dK/dV splits to the ordinary split
+engine for padded BF16 D64 packed BSHD at scale 0.125 and Hq8/Hkv1.
+B1 uses C8, C4, C2, or unsplit as the workspace cap allows: plain
+Q1023/K1024 and top-left causal Q1024/K1023. B4 Q1023/K1024 uses C4,
+C2, or unsplit for both masks. Policy 46 adds the short M64/N32 K32
+dQ for the B1 plain rectangle and does not increase workspace.
+
+Policies 47–50 cover padded FP16 D256 B1 Hq8/Hkv1 Q1023/K1024
+top-left causal. The Q16/BK32 producer ranks C8, C4, then tuned
+unsplit. Its M32/N16 dQ stays fixed under the cap. Policies 51/52
+serve the padded BF16 D256 plain B4 Hq8/Hkv1 Q128/K217 rectangle
+with a Q16/BK16 transpose producer and M32/N16 K32 dQ, without split
+scratch. The wide schedules require packed BSHD and scale 0.0625.
+
+The MQA split producers write every physical FP32 partial, including
+zeros past the active K length. The merge sums in split order, then
+scales dK and converts the outputs once; no workspace preclear is
+needed. Legacy D128 full splits still preclear as before.
+
+Existing TDM objects also serve the padded D64 B1/Hq8/Hkv1 causal
+Q256/K512 and B1/Hq8/Hkv8 plain Q1024/K1023 fixtures. For dense BF16
+D128 B1/Hq32/Hkv8 Q256/K4096 top-left causal, policy 39 launches
+dK/dV only over the visible Q256 prefix and clears the packed
+output suffix; policy 24 supplies dQ. The original tensor pitches and
+the shared prep workspace are unchanged.
+
+Policy 16 reuses the four-wave M32/N16, two-shard BF16 D256 dQ
+object. In addition to the packed B1/Hq64/Hkv64 S32768 causal MHA
+witness, it serves packed B1/Hkv2/Hv2 top-left causal GQA for
+`(Hq, Sq, Sk)` of `(32, 8192, 8192)`, `(32, 32768, 32768)`,
+and `(24, 6144, 24576)`, and the bottom-right `(32, 1024, 131072)`
+rectangle. The matcher also requires contiguous
+FP32 row statistics and baked scale 0.0625. Prep, dK/dV, scratch,
+and hosted-engine preference are unchanged on the new geometries.
+The top-left `(32, 4096, 32768)` and `(32, 4097, 16385)` rectangles
+retain the default dQ schedule where the four-wave schedule is not faster.
+
+These policies are matcher-only. The merge is compiled for wave32
+from `c2_merge.hip` using the `ROCM_PATH` SDK, with fast math and
+contraction disabled. The cap and exact/missing-row fallback are part of
+the generated bundle's qualification; the shared schema default is zero.
+The split count also identifies the HIP compilation unit, so changing
+the checkout or temporary output path does not change the merge objects.
+
+The split slot schemas are architecture-scoped. The normal generator emits
+concrete shared descriptors under `sdpa_bwd_split_gfx1250/`; its UED keeps
+the public split engine name, and its KDPs reach that UED only on gfx1250.
+The gfx11-generic, gfx12-generic, and CDNA packs keep their existing shared
+slot fields, fingerprint, and trained predictor bindings. Do not point an
+existing generic model at the concrete fingerprint or revise its provenance
+to get it past loading. A new concrete model must be validated against that
+catalog before it is installed.
+
+`sdk_version` is the newest graph schema that the matcher admits, not the
+descriptor file format version. The concrete forward/prefill engines and
+the shared forward-decode engine declare 1.6.0 for cumulative-length
+handling (supported or explicitly rejected at match time). The internal
+head-pad and dropout-mask helpers bind their own plain tensor contracts
+and require no graph extensions. Backward split uses 1.7.0 for the backward
+determinism contract and rejects unsupported RNG-dump or dSink routes.
+Selective, direct, and Q1 backward decode accept explicit alignment (1.3.0),
+not ragged-offset multipliers, runtime scale, or the 1.7.0 backward extensions.
+
+The normal generator checks its shared output against tracked descriptors,
+also when building against a separate `--shared-descriptor-root`. Run
+`gen_descriptors.py --check` and `flydsl_shard_check` on the complete
+hydrated content tree; neither step needs to change the generic schemas.
+
+Generation uses the unmodified pinned FlyDSL distribution and records its
+wheel inputs and ROCm marker. The packed D128 BF16 causal (policy 1),
+D128 FP16 plain/causal (policy 20), and D64/D128 BF16 plain (policy 35)
+dK/dV and dQ kernels use the LLVM IR dumped by FlyDSL as input to pinned
+AMD clang. Their dQ kernels load K/V after the LDS reuse barrier to
+preserve the qualified schedules.
+For packed batch-one unmasked D128 MHA at S8192–81920, the producer reuses
+policy 20 (FP16) or 35 (BF16); dQ uses policy 61's N32 tile for FP16 and
+policy 62's ring tile for BF16. Explicit top-left BF16 D128 square GQA at S8192–32768 and B1–4
+can select the existing policy-1 producer and dQ. These routes preserve
+the ABI and workspace and require baked `1/sqrt(128)` scale and packed
+FP32 Stats. Nonpacked, rectangular and windowed cases keep existing routing.
+Policy 8 also serves explicit top-left packed BF16 D256 square GQA at
+S511–8192 and B1–64, with two to eight shared K/V heads, GQA ratio at most
+16, baked scale 1/16, and packed FP32 Stats. Its ABI and workspace are unchanged.
+The BF16 D256 policy-36 and BF16 D128 policy-37/38/39 producers also use
+pinned device codegen; none changes the incumbent dQ object.
+The manifest records the device compiler, linker and device-library
+fingerprint. AMD clang does not accept `amdgpu-use-amdgpu-trackers`;
+it receives the other FlyDSL options. Other FlyDSL rows retain bundled
+device codegen. No archived objects are used as generation inputs.

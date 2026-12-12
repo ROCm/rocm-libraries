@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "96169d7f-2d01-5f26-a05e-42067634bdef",
+  "name": "flydsl sdpa_gfx1250_prefill dispatch",
+  "dispatch_symbol": "hipkernel.flydsl_sdpa_gfx1250_prefill.dispatch"
+}

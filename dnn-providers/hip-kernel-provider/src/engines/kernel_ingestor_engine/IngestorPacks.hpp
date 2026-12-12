@@ -43,9 +43,8 @@ struct IngestorPack
 /// Every pack this provider ships. **Adding an engine edits this table.**
 const std::vector<IngestorPack>& ingestorPacks();
 
-/// One function per pack, one per file: each pack's matchers, scorer, and dispatch handler
-/// are internal to its native file, reachable only through the registry, so there's no
-/// per-pack header.
+/// Each pack registers its matchers, scorer and dispatch handler from its native file,
+/// so they need no per-pack header.
 
 /// @see packs/PointwiseNative.cpp
 void registerPointwiseSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
@@ -113,6 +112,31 @@ void resetFlydslSdpaRdnaDecodeModuleCache();
 /// @see packs/FlydslSdpaAiwNative.cpp
 void registerFlydslSdpaAiwSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 void resetFlydslSdpaAiwModuleCache();
+
+/// @see packs/FlydslSdpaGfx1250Native.cpp
+void registerFlydslSdpaGfx1250Symbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
+void resetFlydslSdpaGfx1250ModuleCache();
+/// Prefer general forward only when the qualified wide-transport object is installed.
+bool shouldPreferWideTransportGfx1250(
+    const hipdnn_plugin_sdk::ingestor::MatchContext& context,
+    const std::vector<hipdnn_plugin_sdk::ingestor::DescriptorSet>& sets);
+
+/// @see packs/FlydslSdpaGfx1250PrefillNative.cpp
+void registerFlydslSdpaGfx1250PrefillSymbols(
+    hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
+void resetFlydslSdpaGfx1250PrefillModuleCache();
+/// Only prefer the new route when this graph has a matching installed carry-zero row.
+bool shouldPreferCarryZeroGfx1250Prefill(
+    const hipdnn_plugin_sdk::ingestor::MatchContext& context,
+    const std::vector<hipdnn_plugin_sdk::ingestor::DescriptorSet>& sets);
+/// Graph-only eligibility; callers must separately require an installed aligned object.
+bool shouldPreferAlignedGfx1250Prefill(const hipdnn_plugin_sdk::ingestor::MatchContext& context);
+/// Ranking preference for the measured dense, unmasked BF16 BSHD prefill cohort.
+bool shouldPreferDenseGfx1250Prefill(const hipdnn_plugin_sdk::ingestor::MatchContext& context);
+/// Prefer split backward only for measured graphs with the specialized installed row.
+bool shouldPreferQualifiedGfx1250SplitBackward(
+    const hipdnn_plugin_sdk::ingestor::MatchContext& context,
+    const std::vector<hipdnn_plugin_sdk::ingestor::DescriptorSet>& sets);
 
 /// @see packs/FlydslSdpaCdnaNative.cpp
 void registerFlydslSdpaCdnaSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);

@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "1a902574-3a21-586c-b3e4-6ace0915abd4",
+  "name": "flydsl sdpa_gfx1250_dropout_mask dispatch",
+  "dispatch_symbol": "hipkernel.flydsl_sdpa_dropout_mask.dispatch"
+}

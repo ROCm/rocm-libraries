@@ -1,0 +1,44 @@
+{
+  "version": "1.0",
+  "id": "188f417f-0725-5717-bd31-7961e49075cb",
+  "name": "flydsl sdpa_bwd_decode variant fields",
+  "fields": [
+    {
+      "name": "dtype",
+      "type": "string"
+    },
+    {
+      "name": "heads_q",
+      "type": "int"
+    },
+    {
+      "name": "heads_kv",
+      "type": "int"
+    },
+    {
+      "name": "keys",
+      "type": "int"
+    },
+    {
+      "name": "width",
+      "type": "int"
+    },
+    {
+      "name": "tiles",
+      "type": "int"
+    },
+    {
+      "name": "producer_threads",
+      "type": "int"
+    },
+    {
+      "name": "streamed_q",
+      "type": "int"
+    },
+    {
+      "name": "causal",
+      "type": "int",
+      "default_value": 0
+    }
+  ]
+}

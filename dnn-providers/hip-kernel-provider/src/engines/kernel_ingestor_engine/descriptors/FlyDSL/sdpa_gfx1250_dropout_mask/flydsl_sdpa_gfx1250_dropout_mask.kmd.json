@@ -1,0 +1,16 @@
+{
+  "version": "1.0",
+  "id": "6f241704-a81a-5573-8813-2b595e2db23a",
+  "name": "flydsl sdpa_gfx1250_dropout_mask variant fields",
+  "fields": [
+    {
+      "name": "dtype",
+      "type": "string"
+    },
+    {
+      "name": "block_threads",
+      "type": "int",
+      "default_value": 256
+    }
+  ]
+}

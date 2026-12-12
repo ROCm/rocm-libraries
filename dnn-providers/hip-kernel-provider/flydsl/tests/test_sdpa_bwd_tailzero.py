@@ -31,6 +31,7 @@ from generators import (
     gen_sdpa_bwd_tailzero as tz,
 )  # noqa: E402
 from generators._codeobject import GeneratorError  # noqa: E402
+from generators._flydsl_env import FLYDSL_VERSION  # noqa: E402
 from generators._ops import OP_KERNEL_DIRS  # noqa: E402
 
 pytestmark = pytest.mark.quick
@@ -643,7 +644,7 @@ def tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         manifest = {
             "arch": "gfx950",
             "op": op,
-            "toolchain": {"inputs_sha256": "digest"},
+            "toolchain": {"inputs_sha256": "digest", "flydsl_version": FLYDSL_VERSION},
             "instances": rows,
         }
         if companions:

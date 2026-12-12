@@ -537,6 +537,7 @@ struct SweepAxes
     std::vector<SdpaMask> masks;
     /// setCensusBias kinds.
     std::vector<int> biasKinds;
+    SdpaScale scaleKind = SdpaScale::ABSENT;
 };
 
 /// Per census arch, every pair of candidates (the kernels @p matchers' graph and kernel matchers
@@ -631,7 +632,7 @@ void expectDistinctKnobTuplesForEveryGraph(const PackSymbols& matchers, const Sw
                                         spec.headDim = headDim;
                                         spec.dataType = dtype;
                                         spec.mask = mask;
-                                        spec.scaleKind = SdpaScale::ABSENT;
+                                        spec.scaleKind = axes.scaleKind;
                                         spec.withSink = sink;
                                         if(valueHeadDim != headDim)
                                         {
@@ -742,6 +743,12 @@ const std::vector<SdpaMask> CAUSAL_OR_NOT = {SdpaMask::NONE, SdpaMask::TOP_LEFT_
 const SweepAxes RDNA_AXES{{{256, 256}}, {2}, CAUSAL_OR_NOT, {0, 1, 2}};
 const SweepAxes AIW_AXES{{{256, 256}, {256, 252}}, {2}, CAUSAL_OR_NOT, {0, 1, 2, 3, 4}};
 const SweepAxes DECODE_AXES{DECODE_LENGTHS, {2, 8}, CAUSAL_OR_NOT, {0, 1, 2}};
+// The concrete objects require baked scale, 1 <= Sq <= 16, and Skv >= 64.
+const SweepAxes GFX1250_DECODE_AXES{{{1, 64}, {1, 101}, {1, 512}, {1, 32768}, {16, 256}},
+                                    {2, 8},
+                                    CAUSAL_OR_NOT,
+                                    {0, 1, 2},
+                                    SdpaScale::VALUE};
 
 /// The knob census of the three engines of the RDNA kernel family, which share one graph builder:
 /// per arch, the candidates of every graph of the set have distinct knob tuples, as the plan
@@ -755,7 +762,9 @@ TEST(TestFlydslSdpaRdnaKnobTuples, EveryGraphsCandidatesHaveDistinctKnobTuples)
 
 TEST(TestFlydslSdpaRdnaDecodeKnobTuples, EveryGraphsCandidatesHaveDistinctKnobTuples)
 {
-    expectDistinctKnobTuplesForEveryGraph(FLYDSL_SDPA_RDNA_DECODE, DECODE_AXES);
+    const auto arch = hipdnn_data_sdk::utilities::getEnv("HIPDNN_TEST_EXPECTED_ARCH");
+    expectDistinctKnobTuplesForEveryGraph(FLYDSL_SDPA_RDNA_DECODE,
+                                          arch == "gfx1250" ? GFX1250_DECODE_AXES : DECODE_AXES);
 }
 
 TEST(TestFlydslSdpaAiwKnobTuples, EveryGraphsCandidatesHaveDistinctKnobTuples)

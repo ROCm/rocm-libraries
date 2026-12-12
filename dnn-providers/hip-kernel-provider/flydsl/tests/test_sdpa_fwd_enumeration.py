@@ -55,6 +55,8 @@ def test_there_are_forward_engines_to_check() -> None:
         "sdpa_aiw",
         "sdpa_cdna",
         "sdpa_cdna_dualwave",
+        "sdpa_gfx1250",
+        "sdpa_gfx1250_prefill",
         "sdpa_rdna",
         "sdpa_rdna_decode",
     ]
@@ -241,10 +243,29 @@ def _aiw_matches(op: str, k: dict, s: Spec) -> bool:
     )
 
 
+def _gfx1250_matches(op: str, k: dict, s: Spec) -> bool:
+    """``flydslSdpaGfx1250KernelMatches`` on the fields a row bakes."""
+    if (
+        _baked(k, "head_dim") == GENERIC
+        and k.get("head_dim_max", 0) > 512
+        and s.head_dim <= 512
+    ):
+        return False
+    return _rdna_matches(op, k, s)
+
+
+def _gfx1250_prefill_matches(op: str, k: dict, s: Spec) -> bool:
+    """``flydslSdpaGfx1250PrefillKernelMatches`` on the fields a row bakes."""
+    del op
+    return s.head_dim == k["head_dim"] and s.head_dim_v == k["head_dim_v"]
+
+
 _MATCHERS: dict[str, Callable[[str, dict, Spec], bool]] = {
     "sdpa_cdna": _cdna_matches,
     "sdpa_cdna_dualwave": _cdna_matches,
     "sdpa_cdna_decode": _cdna_matches,
+    "sdpa_gfx1250": _gfx1250_matches,
+    "sdpa_gfx1250_prefill": _gfx1250_prefill_matches,
     "sdpa_rdna": _rdna_matches,
     "sdpa_rdna_decode": _rdna_matches,
     "sdpa_aiw": _aiw_matches,
@@ -347,13 +368,14 @@ def _sweep(op: str, arch: str) -> tuple[list[tuple], list[bool], int]:
             _flag(op, k, "has_sink"),
             _flag(op, k, "has_dropout"),
             k["has_bias"],
+            k.get("gqa_ratio") if op == "sdpa_gfx1250_prefill" else None,
         )
         buckets.setdefault(key, []).append(n)
     pairs = _head_dim_pairs(rows)
     matched = [False] * len(rows)
     collisions: list[tuple] = []
     specs = 0
-    for (dtype, causal, sink, dropout, has_bias), members in buckets.items():
+    for (dtype, causal, sink, dropout, has_bias, _gqa), members in buckets.items():
         kinds = [b for b in _bias_kinds(dtype) if (b != "none") == bool(has_bias)]
         kv_values = (
             (True, False)

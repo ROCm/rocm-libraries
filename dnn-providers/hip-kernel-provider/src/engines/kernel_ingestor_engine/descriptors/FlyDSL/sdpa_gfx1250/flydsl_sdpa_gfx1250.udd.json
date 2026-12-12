@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "7879beb9-dd58-5e5d-b172-61a5709f830a",
+  "name": "flydsl sdpa_gfx1250 dispatch",
+  "dispatch_symbol": "hipkernel.flydsl_sdpa_gfx1250.dispatch"
+}

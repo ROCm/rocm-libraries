@@ -1,0 +1,10 @@
+{
+  "version": "1.0",
+  "id": "f9f180e9-4d4f-5cb9-b4b3-00c7435129d2",
+  "name": "flydsl sdpa_gfx1250_head_pad selector",
+  "adapter": "native",
+  "objective": "max",
+  "native": {
+    "symbol": "hipkernel.flydsl_sdpa_head_pad.score"
+  }
+}

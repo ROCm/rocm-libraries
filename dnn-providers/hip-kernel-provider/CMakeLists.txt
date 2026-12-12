@@ -81,6 +81,15 @@ option(HIPDNN_ENABLE_KERNEL_INGESTOR "Enable the generic kernel ingestor" ON)
 # HIPDNN_ENABLE_KERNEL_INGESTOR OFF it builds nothing.
 option(HIPKERNELPROVIDER_ENABLE_FLYDSL
        "Pack the prebuilt FlyDSL kernels for the kernel ingestor" OFF)
+# Optional local rocBLAS-backed FP32 SDPA overlay for gfx1250. OFF by default because it is a
+# developer fallback/debug overlay rather than part of the default shipping path.
+option(HIPKERNELPROVIDER_ENABLE_GFX1250_MATERIALIZED_SDPA
+       "Enable the local rocBLAS-backed gfx1250 FP32 SDPA overlay" OFF)
+# Optional workspace-bounded native HIP SDPA algorithm engines for gfx1250 (split-KV forward and
+# grouped/short-MHA/FP32 backward). OFF by default because it requires rocBLAS and compiles
+# gfx1250-specific HIP sources unconditionally on Linux; enable explicitly for gfx1250 builds.
+option(HIPKERNELPROVIDER_ENABLE_GFX1250_SDPA_ALGORITHMS
+       "Build the workspace-bounded native gfx1250 SDPA algorithm engines from HIP source" OFF)
 option(ENABLE_ASM_SDPA_ENGINE "Build the ASM SDPA engine" ON)
 
 # ENABLE_HIP_MLOPS_ENGINE and HIPKERNELPROVIDER_MLOPS_ENABLE_INGESTOR chose between the
@@ -457,16 +466,15 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     set(HIPKERNELPROVIDER_PRODUCTION_DESCRIPTOR_SOURCE_ROOT
         "${CMAKE_CURRENT_SOURCE_DIR}/src/engines/kernel_ingestor_engine/descriptors")
 
-    # Large rocKE bundle files (KDPs, kernel objects, heuristic models) and FlyDSL's
-    # per-target content directories (objects, manifest, KDP) are DVC outputs, each a file
-    # with a <file>.dvc pointer or a folder with a <folder>.dvc pointer. For each enabled
-    # producer, warn when one is missing or differs from its pointer (file size, or folder
-    # file count) so the shipped bundle is not silently left out; tests still configure
+    # Large rocKE bundle files and the per-target content directories of the
+    # offline producers are DVC outputs, each with a <file>.dvc or <folder>.dvc pointer.
+    # For each enabled producer, warn when one is missing or differs from its pointer
+    # (file size or folder file count), so the bundle is not silently left out; tests still configure
     # and run. REQUIRE_DVC_DESCRIPTORS turns the warning into an error for release builds.
     # The root this build packs from is checked, and the integration test root, whose
     # rocKE seed catalog (gfx950_conv_fwd_aot_seed) keeps its KDPs in DVC too.
     #
-    # A rocKE bundle with any such output is left out of its root's pack whole
+    # A rocKE bundle with any such missing output is left out of its root's pack
     # (HKP_PRODUCT_EXCLUDED_BUNDLES, HKP_INTEGRATION_EXCLUDED_BUNDLES): its git-tracked
     # descriptors may name one that lives in the missing output (a UED naming a trained UHD
     # under heuristics/), and the packer refuses a dangling reference. The tests of an
@@ -486,7 +494,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     if(HIPKERNELPROVIDER_ENABLE_FLYDSL)
         list(APPEND _dvc_producers FlyDSL)
     endif()
-    # <root label>|<producer> pairs: the test root holds no FlyDSL content.
+    # <root label>|<producer> pairs: the integration test root has only rocKE outputs.
     set(_dvc_checks "")
     foreach(_producer IN LISTS _dvc_producers)
         list(APPEND _dvc_checks "PRODUCT|${_producer}")
@@ -654,13 +662,13 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
     endif()
 endif()
 
-# The architectures the FlyDSL SDPA backward engines can ship for: gfx950, gfx90a, gfx942 and every
-# gfx11 and gfx12 member the gfx11-generic and gfx12-generic content expand to, as flydsl/ expands them. The backward test
-# registrations in src/ and src/integration_tests/ both iterate this list.
+# Concrete backward targets plus the members served by the gfx11-generic and
+# gfx12-generic packs. Each test registration checks whether its engine ships for the target.
 include(${CMAKE_CURRENT_LIST_DIR}/flydsl/FlydslArchFamilies.cmake)
 _flydsl_target_members(gfx11-generic HKP_FLYDSL_SDPA_BWD_ARCHS _hkp_bwd_gfx11_members)
 _flydsl_target_members(gfx12-generic HKP_FLYDSL_SDPA_BWD_ARCHS _hkp_bwd_gfx12_members)
-set(HKP_FLYDSL_SDPA_BWD_ARCHS gfx950 gfx90a gfx942 ${_hkp_bwd_gfx11_members} ${_hkp_bwd_gfx12_members})
+set(HKP_FLYDSL_SDPA_BWD_ARCHS
+    gfx950 gfx90a gfx942 gfx1250 ${_hkp_bwd_gfx11_members} ${_hkp_bwd_gfx12_members})
 
 # hkp_flydsl_arch_toml(<toml> ENGINE <engine> ARCH <arch> GENERATED_BY <file>
 #                      [STATIC_TOML <file>] [ARCHS <arch>...] [TRAILER <text>])
@@ -883,10 +891,12 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     if(HIPKERNELPROVIDER_ENABLE_FLYDSL)
         add_subdirectory(flydsl)
     endif()
-elseif(HIPKERNELPROVIDER_ENABLE_FLYDSL)
-    message(STATUS
-        "flydsl: not built -- HIPDNN_ENABLE_KERNEL_INGESTOR is OFF, and only the "
-        "ingestor engine loads the FlyDSL shard")
+else()
+    if(HIPKERNELPROVIDER_ENABLE_FLYDSL)
+        message(STATUS
+            "flydsl: not built -- HIPDNN_ENABLE_KERNEL_INGESTOR is OFF, and only the "
+            "ingestor engine loads the FlyDSL shard")
+    endif()
 endif()
 
 add_subdirectory(src)
@@ -963,7 +973,7 @@ install(TARGETS hip_kernel_provider EXPORT hip-kernel-provider
 )
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE" DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/doc/${PROJECT_NAME}")
 
-# Credits the AITER, AOTriton and FlyDSL teams and LekKit's SHA-256, whose code the provider ships.
+# Credits the AITER and FlyDSL teams and LekKit's SHA-256, whose code the provider ships.
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/ACKNOWLEDGEMENTS.md" DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/doc/${PROJECT_NAME}")
 
 # The provider library always compiles src/utilities/sha256.*, so its license notice always ships.

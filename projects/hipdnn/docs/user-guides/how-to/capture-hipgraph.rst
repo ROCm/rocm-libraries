@@ -129,8 +129,16 @@ These engines report ``SUPPORTS_GRAPH_CAPTURE``. They were verified on gfx950, u
   gfx1152 on Windows: ``hipkernel:flydsl_sdpa_rdna``, ``hipkernel:flydsl_sdpa_rdna_decode``,
   ``hipkernel:flydsl_sdpa_aiw``, ``hipkernel:Gfx1151WmmaAttention``, and
   ``hipkernel:Gfx1151WmmaAttentionDecode``.
-- SDPA backward kernel ingestor engines: ``hipkernel:flydsl_sdpa_bwd_merged`` (gfx950) and
-  ``hipkernel:flydsl_sdpa_bwd_split`` (gfx950 and gfx1101).
+- SDPA backward kernel ingestor engines: ``hipkernel:flydsl_sdpa_bwd_merged`` (gfx950),
+  ``hipkernel:flydsl_sdpa_bwd_split`` (gfx950, gfx1101, and gfx1250), and on gfx1250:
+  ``hipkernel:flydsl_sdpa_bwd_direct``, ``hipkernel:flydsl_sdpa_bwd_selective``, and
+  ``hipkernel:flydsl_sdpa_bwd_decode``.
+- gfx1250 SDPA forward kernel ingestor engines: ``hipkernel:flydsl_sdpa_gfx1250`` and
+  ``hipkernel:flydsl_sdpa_gfx1250_prefill``, plus ``hipkernel:gfx1250_sdpa_split_kv`` (optional,
+  off by default; enabled with ``HIPKERNELPROVIDER_ENABLE_GFX1250_SDPA_ALGORITHMS``). The companion
+  optional backward engine ``hipkernel:gfx1250_sdpa_grouped_bwd`` delegates GEMM phases to rocBLAS
+  (which may lazily initialize its handle and solutions on first execute), so it reports
+  ``HIPDNN_BEHAVIOR_NOTE_EXTERNAL_LIBRARY_DEPENDENCY`` rather than ``SUPPORTS_GRAPH_CAPTURE``.
 - HIP MLops kernel ingestor engines, each with its own graph-capture lane, verified on gfx90a:
   ``hipkernel:ResampleFwd``, ``hipkernel:ResampleBwd``, ``hipkernel:LayernormFwd``,
   ``hipkernel:LayernormBwd``, ``hipkernel:RmsNormFwd``, ``hipkernel:RmsNormBwd``,

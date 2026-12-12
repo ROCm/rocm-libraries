@@ -17,6 +17,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -163,7 +164,9 @@ enum class BwdData
     NOISE,
     /// Q = K = 0 and V = dO = 1: every score is the bias, P is the same across the keys, and dQ
     /// and dK are exactly zero.
-    ZERO_SCORES
+    ZERO_SCORES,
+    /// Dense Q, periodic K/V, and nonzero dO at widely separated query rows.
+    PERIODIC_KEYS_SPARSE_DO
 };
 
 /// What the elements of O's rows beyond the head dim (the row pitch's padding) hold.
@@ -280,6 +283,11 @@ struct BwdCase
     /// The value of a RUNTIME_TENSOR scale.
     float runtimeScale = 0.07F;
     BwdLayout layout = BwdLayout::HEAD_MAJOR;
+    bool headMajorStats = false;
+    bool tightPitch = false;
+    // Bound the CPU reference by repeating at most two independent batches
+    // and two complete KV groups. The GPU still checks every output row.
+    bool repeatReferenceHeads = false;
     /// Also require dQ to be exactly zero (not merely within the tolerance of the reference) in every row no key
     /// reaches, and the case to have such a row.
     bool keylessDqExactlyZero = false;
@@ -487,8 +495,8 @@ struct BwdViews
 
 inline BwdViews viewsOf(const BwdCase& c)
 {
-    const auto pitchQk = ceilToVectorOf(c.dtype, c.headDim);
-    const auto pitchV = ceilToVectorOf(c.dtype, c.valueDim());
+    const auto pitchQk = c.tightPitch ? c.headDim : ceilToVectorOf(c.dtype, c.headDim);
+    const auto pitchV = c.tightPitch ? c.valueDim() : ceilToVectorOf(c.dtype, c.valueDim());
     const auto headMajor = [&](int64_t heads, int64_t seq, int64_t width, int64_t pitch) {
         TensorView view;
         view.dims = {c.batch, heads, seq, width};
@@ -520,8 +528,9 @@ inline BwdViews viewsOf(const BwdCase& c)
     views.dv = views.v;
 
     views.stats.dims = {c.batch, c.heads, c.seqQ, 1};
-    views.stats.strides = valueSeqMajor ? std::array<int64_t, 4>{c.seqQ * c.heads, 1, c.heads, 1}
-                                        : std::array<int64_t, 4>{c.heads * c.seqQ, c.seqQ, 1, 1};
+    views.stats.strides = valueSeqMajor && !c.headMajorStats
+                              ? std::array<int64_t, 4>{c.seqQ * c.heads, 1, c.heads, 1}
+                              : std::array<int64_t, 4>{c.heads * c.seqQ, c.seqQ, 1, 1};
 
     if(c.packed)
     {
@@ -926,6 +935,53 @@ struct Forward
     std::vector<float> lse;
 };
 
+// A non-power-of-two period keeps adjacent GPU tiles from seeing identical keys.
+inline constexpr int64_t KEY_PERIOD = 7;
+
+inline bool hasSparseDo(int64_t row, int64_t seq)
+{
+    return row == 0 || row == 31 || row == seq / 2 - 1 || row == seq / 2 || row == seq - 1;
+}
+
+// Evaluate one score and value per key class and weight it by that class's
+// multiplicity in the visible prefix. This computes the saved O and LSE even
+// at rows with zero dO, without enumerating the full score matrix.
+inline void periodicForwardRow(
+    const BwdCase& c, const Inputs& in, Forward& out, int64_t b, int64_t h, int64_t row)
+{
+    const auto diagonal = row + (c.mask == BwdMask::BOTTOM_RIGHT ? c.seqKv - c.seqQ : 0);
+    const auto count
+        = c.mask == BwdMask::NONE ? c.seqKv : std::clamp(diagonal + 1, int64_t{0}, c.seqKv);
+    if(count == 0)
+    {
+        return;
+    }
+    std::array<double, KEY_PERIOD> weights{};
+    double sum = 0;
+    for(int64_t j = 0; j < std::min(count, KEY_PERIOD); ++j)
+    {
+        auto& weight = weights[static_cast<size_t>(j)];
+        const auto copies = static_cast<double>((count - 1 - j) / KEY_PERIOD + 1);
+        weight = copies * std::exp(scoreOf(c, in, b, h, row, j));
+        sum += weight;
+    }
+    out.lse[static_cast<size_t>((b * c.heads + h) * c.seqQ + row)]
+        = static_cast<float>(std::log(sum));
+    const auto dv = c.valueDim();
+    const auto v = at(b, c.valueHeadOf(h), 0, 0, c.valueHeadCount(), c.seqKv, dv);
+    const auto o = at(b, h, row, 0, c.heads, c.seqQ, dv);
+    for(int64_t j = 0; j < std::min(count, KEY_PERIOD); ++j)
+    {
+        const auto p = weights[static_cast<size_t>(j)] / sum;
+        const auto base = v + static_cast<size_t>(j * dv);
+        for(int64_t e = 0; e < dv; ++e)
+        {
+            const auto offset = static_cast<size_t>(e);
+            out.o[o + offset] += p * in.v[base + offset];
+        }
+    }
+}
+
 inline Forward forwardOf(const BwdCase& c, const Inputs& in)
 {
     const int64_t dv = c.valueDim();
@@ -941,6 +997,11 @@ inline Forward forwardOf(const BwdCase& c, const Inputs& in)
             const int64_t vHead = c.valueHeadOf(h);
             for(int64_t row = 0; row < c.validQ(b); ++row)
             {
+                if(c.data == BwdData::PERIODIC_KEYS_SPARSE_DO)
+                {
+                    periodicForwardRow(c, in, out, b, h, row);
+                    continue;
+                }
                 std::vector<double> scores(static_cast<size_t>(c.seqKv), 0.0);
                 double maximum = -std::numeric_limits<double>::infinity();
                 for(int64_t j = 0; j < c.seqKv; ++j)
@@ -1053,6 +1114,10 @@ inline Gradients backwardOf(const BwdCase& c,
             const int64_t vHead = c.valueHeadOf(h);
             for(int64_t row = 0; row < c.validQ(b); ++row)
             {
+                if(c.data == BwdData::PERIODIC_KEYS_SPARSE_DO && !hasSparseDo(row, c.seqQ))
+                {
+                    continue; // dO is exactly zero, so this row contributes nothing.
+                }
                 const auto rowLse = static_cast<double>(
                     lse[static_cast<size_t>((b * c.heads + h) * c.seqQ + row)]);
                 if(rowLse == -std::numeric_limits<double>::infinity())
@@ -1857,6 +1922,38 @@ Inputs makeBwdInputs(const BwdCase& c)
         std::fill(in.v.begin(), in.v.end(), 1.0);
         std::fill(in.dO.begin(), in.dO.end(), 1.0);
     }
+    else if(c.data == BwdData::PERIODIC_KEYS_SPARSE_DO)
+    {
+        EXPECT_TRUE(!c.bias && !c.dsink && !c.padded() && !c.packed && c.dropout == 0
+                    && c.poison == BwdPoison::NONE && c.windowLeft < 0 && c.windowRight < 0);
+        const auto repeatKeys = [&](std::vector<double>& values, int64_t heads, int64_t width) {
+            for(int64_t b = 0; b < c.batch; ++b)
+            {
+                for(int64_t h = 0; h < heads; ++h)
+                {
+                    const auto base = at(b, h, 0, 0, heads, c.seqKv, width);
+                    for(int64_t j = KEY_PERIOD; j < c.seqKv; ++j)
+                    {
+                        std::copy_n(values.data() + base + j % KEY_PERIOD * width,
+                                    width,
+                                    values.data() + base + j * width);
+                    }
+                }
+            }
+        };
+        repeatKeys(in.k, c.kvHeads, dqk);
+        repeatKeys(in.v, c.valueHeadCount(), dv);
+        for(int64_t bh = 0; bh < c.batch * c.heads; ++bh)
+        {
+            for(int64_t row = 0; row < c.seqQ; ++row)
+            {
+                if(!hasSparseDo(row, c.seqQ))
+                {
+                    std::fill_n(in.dO.data() + (bh * c.seqQ + row) * dv, dv, 0.0);
+                }
+            }
+        }
+    }
     if(c.bias)
     {
         in.bias = biasInputsOf<B>(c);
@@ -1953,14 +2050,26 @@ struct HostStaging
 /// padding of O's rows holding what the case says and the poison in the device's K and V. The
 /// elements between a view's rows start as zero.
 template <typename T, typename B = T>
-HostStaging<T, B> hostStagingOf(const BwdCase& c)
+HostStaging<T, B> hostStagingOf(const BwdCase& c, Gradients* expected = nullptr)
 {
     HostStaging<T, B> host;
     const int64_t dqk = c.headDim;
     const int64_t dv = c.valueDim();
-    host.in = makeBwdInputs<T, B>(c);
+    std::optional<BwdCase> compact;
+    if(c.repeatReferenceHeads)
+    {
+        EXPECT_TRUE(c.kvHeads == c.valueHeadCount() && !c.bias && !c.dsink && !c.padded()
+                    && !c.packed && c.dropout == 0 && c.poison == BwdPoison::NONE);
+        compact = c;
+        compact->batch = std::min<int64_t>(c.batch, 2);
+        compact->kvHeads = std::min<int64_t>(c.kvHeads, 2);
+        compact->heads = compact->kvHeads * (c.heads / c.kvHeads);
+        compact->valueHeads = 0;
+    }
+    const auto& reference = compact ? *compact : c;
+    host.in = makeBwdInputs<T, B>(reference);
     auto& in = host.in;
-    host.forward = forwardOf(c, in);
+    host.forward = forwardOf(reference, in);
     host.oRounded = widened(roundedTo<T>(host.forward.o));
     if(c.nanBiasAt.has_value())
     {
@@ -1975,10 +2084,60 @@ HostStaging<T, B> hostStagingOf(const BwdCase& c)
             }
         }
     }
+    if(expected != nullptr)
+    {
+        *expected = backwardOf(
+            reference,
+            in,
+            host.oRounded,
+            host.forward.lse,
+            usesFlushAwareReference(packedArchDeviceProperties().gcnArchName, c.dtype));
+    }
+    if(compact)
+    {
+        const auto expand = [&](auto& values, int64_t heads, int64_t referenceHeads) {
+            if(reference.batch == c.batch && referenceHeads == heads)
+            {
+                return;
+            }
+            const auto headElements
+                = values.size() / static_cast<size_t>(reference.batch * referenceHeads);
+            if(headElements == 0)
+            {
+                return;
+            }
+            std::decay_t<decltype(values)> expanded(static_cast<size_t>(c.batch * heads)
+                                                    * headElements);
+            for(int64_t b = 0; b < c.batch; ++b)
+            {
+                for(int64_t h = 0; h < heads; ++h)
+                {
+                    const auto source = static_cast<size_t>((b % reference.batch) * referenceHeads
+                                                            + h % referenceHeads)
+                                        * headElements;
+                    const auto target = static_cast<size_t>(b * heads + h) * headElements;
+                    std::copy_n(values.data() + source, headElements, expanded.data() + target);
+                }
+            }
+            values = std::move(expanded);
+        };
+        expand(in.q, c.heads, reference.heads);
+        expand(in.k, c.kvHeads, reference.kvHeads);
+        expand(in.v, c.valueHeadCount(), reference.valueHeadCount());
+        expand(in.dO, c.heads, reference.heads);
+        expand(host.oRounded, c.heads, reference.heads);
+        expand(host.forward.lse, c.heads, reference.heads);
+        if(expected != nullptr)
+        {
+            expand(expected->dq, c.heads, reference.heads);
+            expand(expected->dk, c.kvHeads, reference.kvHeads);
+            expand(expected->dv, c.valueHeadCount(), reference.valueHeadCount());
+        }
+    }
     // The reference reads the clean K and V; the device's hold the poison at the keys no row
     // sees.
-    auto keysOnDevice = in.k;
-    auto valuesOnDevice = in.v;
+    std::vector<double> poisonedKeys;
+    std::vector<double> poisonedValues;
     if(c.poison != BwdPoison::NONE)
     {
         size_t removed = 0;
@@ -2005,11 +2164,13 @@ HostStaging<T, B> hostStagingOf(const BwdCase& c)
         };
         if(c.poison != BwdPoison::V)
         {
-            poisonOut(keysOnDevice, c.kvHeads, dqk);
+            poisonedKeys = in.k;
+            poisonOut(poisonedKeys, c.kvHeads, dqk);
         }
         if(c.poison != BwdPoison::K)
         {
-            poisonOut(valuesOnDevice, c.valueHeadCount(), dv);
+            poisonedValues = in.v;
+            poisonOut(poisonedValues, c.valueHeadCount(), dv);
         }
         EXPECT_GT(removed, 0U) << "the case has no key that no row sees";
     }
@@ -2033,8 +2194,8 @@ HostStaging<T, B> hostStagingOf(const BwdCase& c)
         host.data[group].assign(host.elements[group], T(0.0F));
     }
     scatter(host.data[views.q.group], in.q, views.q);
-    scatter(host.data[views.k.group], keysOnDevice, views.k);
-    scatter(host.data[views.v.group], valuesOnDevice, views.v);
+    scatter(host.data[views.k.group], poisonedKeys.empty() ? in.k : poisonedKeys, views.k);
+    scatter(host.data[views.v.group], poisonedValues.empty() ? in.v : poisonedValues, views.v);
     scatter(host.data[views.o.group], host.oRounded, views.o);
     if(c.oPadFill != BwdOPadFill::ZERO)
     {
@@ -2104,15 +2265,10 @@ void expectPlanMatchesReference(const BwdCase& c,
         << "the query heads are not a multiple of K's or of V's";
     ASSERT_GE(c.repeatLaunches, 1);
 
-    const auto host = hostStagingOf<T, B>(c);
+    Gradients expected;
+    const auto host = hostStagingOf<T, B>(c, &expected);
     const auto& in = host.in;
     const auto& views = host.views;
-    const auto expected
-        = backwardOf(c,
-                     in,
-                     host.oRounded,
-                     host.forward.lse,
-                     usesFlushAwareReference(packedArchDeviceProperties().gcnArchName, c.dtype));
     const int64_t dqk = c.headDim;
     const int64_t dv = c.valueDim();
     auto device = uploadStaging(host);

@@ -764,6 +764,8 @@ TEST(TestKernelIngestorEngine, EveryHandlerReportsSupportsSavingExactlyWhenItSav
         "hipkernel.flydsl_sdpa_cdna.dispatch",
         "hipkernel.flydsl_sdpa_cdna_dualwave.dispatch",
         "hipkernel.flydsl_sdpa_cdna_decode.dispatch",
+        "hipkernel.flydsl_sdpa_gfx1250.dispatch",
+        "hipkernel.flydsl_sdpa_gfx1250_prefill.dispatch",
         "hipkernel.flydsl_sdpa_dropout_mask.dispatch",
         "hipkernel.flydsl_sdpa_head_pad.dispatch",
         "hipkernel.flydsl_sdpa_bwd_merged.dispatch",
@@ -790,6 +792,9 @@ TEST(TestKernelIngestorEngine, EveryHandlerReportsSupportsSavingExactlyWhenItSav
         "hipkernel.flydsl_sdpa_bwd_split.prep_sink.dispatch",
         "hipkernel.flydsl_sdpa_bwd_split.dkdv_u2.dispatch",
         "hipkernel.flydsl_sdpa_bwd_split.dq_u2.dispatch",
+        "hipkernel.flydsl_sdpa_bwd_direct.dkdv.dispatch",
+        "hipkernel.flydsl_sdpa_bwd_direct.dq.dispatch",
+        "hipkernel.flydsl_sdpa_bwd_decode.dispatch",
 #endif
     };
 
