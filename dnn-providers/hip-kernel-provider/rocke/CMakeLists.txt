@@ -204,6 +204,8 @@ set(_rocke_sdpa_template
     "${_rocke_asset_repository_root}/projects/hipdnn/tools/IngestorGenerator/configs/templates/attention_sdpa_fwd.graph.json")
 set(_rocke_sdpa_bundles
     "${_rocke_asset_repository_root}/dnn-providers/integration-tests/integration-test-bundles")
+set(_rocke_sdpa_bwd_json_helper
+    "${_rocke_asset_repository_root}/projects/hipdnn/flatbuffers_sdk/include/hipdnn_flatbuffers_sdk/utilities/json/SdpaBackwardAttributes.hpp")
 set(_rocke_pack_headers
     "${_rocke_asset_repository_root}/dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs")
 
@@ -214,14 +216,32 @@ if((DEFINED ROCKE_INSTALL_TESTS AND NOT ROCKE_INSTALL_TESTS)
 endif()
 
 set(_rocke_sdpa_files "")
+set(_rocke_sdpa_stage_bwd OFF)
 if(_rocke_discover_test_assets
    AND EXISTS "${_rocke_sdpa_template}"
    AND NOT IS_DIRECTORY "${_rocke_sdpa_template}"
    AND IS_DIRECTORY "${_rocke_sdpa_bundles}")
+    # The backward bundles and the backward node's JSON helper are gated on the
+    # helper alone, so a moved helper never turns off the forward assets. The
+    # require flag below stays on, so the require-mode tests fail on the missing
+    # helper instead of skipping.
+    set(_rocke_sdpa_kinds "Fwd")
+    if(EXISTS "${_rocke_sdpa_bwd_json_helper}"
+       AND NOT IS_DIRECTORY "${_rocke_sdpa_bwd_json_helper}")
+        set(_rocke_sdpa_stage_bwd ON)
+        set(_rocke_sdpa_kinds "Fwd|Backward")
+    else()
+        message(WARNING
+            "rocKE: hipDNN's SdpaBackward JSON helper is missing "
+            "(${_rocke_sdpa_bwd_json_helper}); staging only the SdpaFwd assets. "
+            "The attention tests that need it fail in require mode.")
+    endif()
     file(GLOB_RECURSE _rocke_sdpa_files CONFIGURE_DEPENDS
          RELATIVE "${_rocke_sdpa_bundles}" "${_rocke_sdpa_bundles}/*.json")
-    # Stage the whole SdpaFwd set; hipdnn_assets.py owns graph selection.
-    list(FILTER _rocke_sdpa_files INCLUDE REGEX "^[^/]+/SdpaFwd[^/]*/.+\\.json$")
+    # Stage the whole SdpaFwd (and SdpaBackward) sets; hipdnn_assets.py owns
+    # graph selection.
+    list(FILTER _rocke_sdpa_files INCLUDE REGEX
+         "^[^/]+/Sdpa(${_rocke_sdpa_kinds})[^/]*/.+\\.json$")
 endif()
 if(_rocke_sdpa_files)
     set(ROCKE_REQUIRE_INSTALLED_HIPDNN_SDPA_ASSETS ON)
@@ -240,6 +260,10 @@ if(ROCKE_INSTALL_TESTS AND ROCKE_INSTALL_PYTHON_TESTS)
             "${ROCKE_TEST_INSTALL_DIR}/tests/library/tests/sdpa/hipdnn")
         install(FILES "${_rocke_sdpa_template}"
                 DESTINATION "${_rocke_sdpa_hipdnn_dest}")
+        if(_rocke_sdpa_stage_bwd)
+            install(FILES "${_rocke_sdpa_bwd_json_helper}"
+                    DESTINATION "${_rocke_sdpa_hipdnn_dest}")
+        endif()
         foreach(_rocke_sdpa_file IN LISTS _rocke_sdpa_files)
             cmake_path(GET _rocke_sdpa_file PARENT_PATH _rocke_sdpa_file_dir)
             install(FILES "${_rocke_sdpa_bundles}/${_rocke_sdpa_file}"

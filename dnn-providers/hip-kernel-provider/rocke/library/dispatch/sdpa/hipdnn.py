@@ -27,7 +27,21 @@ from rocke.numeric.sdpa_reference import resolve_hipdnn_band
 
 from .common import SdpaBias, SdpaDropout, SdpaFp8, SdpaPaged, SdpaRequest, SdpaTensor
 
-__all__ = ["HIPDNN_DTYPES", "from_hipdnn", "from_hipdnn_graph"]
+__all__ = [
+    "BWD_INPUT_KEYS",
+    "BWD_NODE_KEYS",
+    "BWD_OUTPUT_KEYS",
+    "BWD_PARAMETER_KEYS",
+    "HIPDNN_DTYPES",
+    "from_hipdnn",
+    "from_hipdnn_graph",
+    "hipdnn_dtype",
+    "json_flag",
+    "reject_unknown_keys",
+    "resolve_band",
+    "sdpa_tensor",
+    "tensor_table",
+]
 
 # hipDNN ``DataType`` JSON names (``utilities/json/Common.hpp``) -> rocKE dtype.
 # flatc writes the enum names in upper case; both spellings are accepted.
@@ -132,14 +146,66 @@ _TENSOR_KEYS = frozenset(
     }
 )
 
+# The backward node's keys (SdpaBackwardAttributes.hpp), read by
+# :mod:`dispatch.attention_spec.from_hipdnn`.
+BWD_NODE_KEYS = frozenset(
+    {"name", "type", "compute_data_type", "inputs", "outputs", "parameters"}
+)
+BWD_INPUT_KEYS = frozenset(
+    {
+        "q_tensor_uid",
+        "k_tensor_uid",
+        "v_tensor_uid",
+        "o_tensor_uid",
+        "do_tensor_uid",
+        "stats_tensor_uid",
+        "scale_tensor_uid",
+        "attn_mask_tensor_uid",
+        "seq_len_q_tensor_uid",
+        "seq_len_kv_tensor_uid",
+        "seed_tensor_uid",
+        "offset_tensor_uid",
+        "dropout_mask_tensor_uid",
+        "dropout_scale_tensor_uid",
+        "dropout_scale_inv_tensor_uid",
+        "sink_token_tensor_uid",
+    }
+)
+BWD_OUTPUT_KEYS = frozenset(
+    {
+        "dq_tensor_uid",
+        "dk_tensor_uid",
+        "dv_tensor_uid",
+        "dbias_tensor_uid",
+        "dsink_token_tensor_uid",
+        "rng_dump_tensor_uid",
+    }
+)
+BWD_PARAMETER_KEYS = frozenset(
+    {
+        "alibi_mask",
+        "padding_mask",
+        "causal_mask",
+        "causal_mask_bottom_right",
+        "is_deterministic_algorithm",
+        "dropout_probability",
+        "attn_scale_value",
+        "left_bound",
+        "right_bound",
+        "max_total_seq_len_q",
+        "max_total_seq_len_kv",
+        "diagonal_alignment",
+    }
+)
 
-def _reject_unknown_keys(where: str, group: Mapping, allowed: frozenset[str]) -> None:
+
+def reject_unknown_keys(where: str, group: Mapping, allowed: frozenset[str]) -> None:
     unknown = sorted(set(group) - allowed)
     if unknown:
         raise ValueError(f"{where} has keys hipDNN does not write: {unknown}")
 
 
-def _flag(group: Mapping, key: str, where: str) -> bool:
+def json_flag(group: Mapping, key: str, where: str) -> bool:
     """A JSON boolean; null or absent is hipDNN's unset (false).
 
     ``bool()`` would read ``"false"`` or ``1`` as a different, valid flag, so
@@ -150,24 +216,24 @@ def _flag(group: Mapping, key: str, where: str) -> bool:
     return bool(value)
 
 
-def _dtype(name: object) -> str | None:
+def hipdnn_dtype(name: object) -> str | None:
     key = str(name).lower()
     if key not in HIPDNN_DTYPES:
         raise ValueError(f"unknown hipDNN data_type {name!r}")
     return HIPDNN_DTYPES[key]
 
 
-def _tensor_table(tensors_json: Iterable[Mapping] | Mapping) -> dict[int, Mapping]:
+def tensor_table(tensors_json: Iterable[Mapping] | Mapping) -> dict[int, Mapping]:
     if isinstance(tensors_json, Mapping):
         return {int(uid): entry for uid, entry in tensors_json.items()}
     return {int(entry["uid"]): entry for entry in tensors_json}
 
 
-def _sdpa_tensor(entry: Mapping, table: Mapping[int, Mapping]) -> SdpaTensor:
+def sdpa_tensor(entry: Mapping, table: Mapping[int, Mapping]) -> SdpaTensor:
     """``entry`` as an :class:`SdpaTensor`, its ragged offset resolved from ``table``."""
     uid = entry.get("uid")
-    _reject_unknown_keys(f"tensor uid {uid}", entry, _TENSOR_KEYS)
-    dtype = _dtype(entry["data_type"])
+    reject_unknown_keys(f"tensor uid {uid}", entry, _TENSOR_KEYS)
+    dtype = hipdnn_dtype(entry["data_type"])
     if dtype is None:
         raise ValueError(f"tensor uid {uid} has data_type unset")
     ragged_offset = None
@@ -183,26 +249,28 @@ def _sdpa_tensor(entry: Mapping, table: Mapping[int, Mapping]) -> SdpaTensor:
             raise ValueError(
                 f"tensor uid {uid}: ragged offset uid {offset_uid} is itself ragged"
             )
-        ragged_offset = _sdpa_tensor(offset_entry, table)
+        ragged_offset = sdpa_tensor(offset_entry, table)
     return SdpaTensor(
         dtype=dtype,
         dims=tuple(entry["dims"]),
         strides=tuple(entry["strides"]),
         ragged_offset=ragged_offset,
         ragged_offset_multiplier=entry.get("ragged_offset_multiplier", 1),
-        by_value=_flag(entry, "is_runtime_pass_by_value", f"tensor uid {uid}"),
+        by_value=json_flag(entry, "is_runtime_pass_by_value", f"tensor uid {uid}"),
         alignment=entry.get("alignment", 16),
     )
 
 
-def _resolve_band(attrs: Mapping) -> tuple[str, int, int]:
+def resolve_band(attrs: Mapping) -> tuple[str, int, int]:
     """``(diagonal, left_bound, right_bound)`` from the node's mask attributes."""
     return resolve_hipdnn_band(
         left_bound=attrs.get("left_bound"),
         right_bound=attrs.get("right_bound"),
         diagonal_alignment=attrs.get("diagonal_alignment"),
-        causal_mask=_flag(attrs, "causal_mask", "SDPA node"),
-        causal_mask_bottom_right=_flag(attrs, "causal_mask_bottom_right", "SDPA node"),
+        causal_mask=json_flag(attrs, "causal_mask", "SDPA node"),
+        causal_mask_bottom_right=json_flag(
+            attrs, "causal_mask_bottom_right", "SDPA node"
+        ),
     )
 
 
@@ -228,11 +296,11 @@ def from_hipdnn(
     inputs = node_json.get("inputs", {})
     outputs = node_json.get("outputs", {})
     attrs = node_json.get("attributes", {})
-    _reject_unknown_keys("SDPA node", node_json, _NODE_KEYS)
-    _reject_unknown_keys("SDPA node inputs", inputs, _INPUT_KEYS)
-    _reject_unknown_keys("SDPA node outputs", outputs, _OUTPUT_KEYS)
-    _reject_unknown_keys("SDPA node attributes", attrs, _ATTRIBUTE_KEYS)
-    table = _tensor_table(tensors_json)
+    reject_unknown_keys("SDPA node", node_json, _NODE_KEYS)
+    reject_unknown_keys("SDPA node inputs", inputs, _INPUT_KEYS)
+    reject_unknown_keys("SDPA node outputs", outputs, _OUTPUT_KEYS)
+    reject_unknown_keys("SDPA node attributes", attrs, _ATTRIBUTE_KEYS)
+    table = tensor_table(tensors_json)
 
     def entry(uid: object) -> Mapping | None:
         if uid is None:
@@ -245,7 +313,7 @@ def from_hipdnn(
 
     def tensor(group: Mapping, key: str) -> SdpaTensor | None:
         found = entry(group.get(key))
-        return None if found is None else _sdpa_tensor(found, table)
+        return None if found is None else sdpa_tensor(found, table)
 
     def required(group: Mapping, key: str) -> SdpaTensor:
         if group.get(key) is None:
@@ -258,7 +326,8 @@ def from_hipdnn(
         "k": required(inputs, "k_tensor_uid"),
         "v": required(inputs, "v_tensor_uid"),
         "o": required(outputs, "o_tensor_uid"),
-        "compute_dtype": _dtype(node_json.get("compute_data_type", "float")) or "fp32",
+        "compute_dtype": hipdnn_dtype(node_json.get("compute_data_type", "float"))
+        or "fp32",
     }
 
     scale_value = attrs.get("attn_scale_value")
@@ -273,7 +342,7 @@ def from_hipdnn(
         # per call and split the cache key per value. That one stays a tensor.
         # Either way the descriptor is validated first, so folding cannot hide
         # an invalid dtype, an unknown key, or a non-scalar shape.
-        scale_tensor = _sdpa_tensor(scale_entry, table)
+        scale_tensor = sdpa_tensor(scale_entry, table)
         folded = scale_entry.get("value")
         if folded is not None and not scale_tensor.by_value:
             if scale_tensor.volume != 1:
@@ -286,16 +355,16 @@ def from_hipdnn(
     elif scale_value is not None:
         kwargs.update(scale_source="value", scale=float(scale_value))
 
-    diagonal, left, right = _resolve_band(attrs)
+    diagonal, left, right = resolve_band(attrs)
     kwargs.update(diagonal=diagonal, left_bound=left, right_bound=right)
-    kwargs["alibi"] = _flag(attrs, "alibi_mask", "SDPA node")
+    kwargs["alibi"] = json_flag(attrs, "alibi_mask", "SDPA node")
     bias = tensor(inputs, "attn_mask_tensor_uid")
     if bias is not None:
         kwargs["bias"] = SdpaBias(bias)
     kwargs["block_mask"] = tensor(inputs, "block_mask_tensor_uid")
     kwargs["sink_token"] = tensor(inputs, "sink_token_tensor_uid")
 
-    kwargs["padding_mask"] = _flag(attrs, "padding_mask", "SDPA node")
+    kwargs["padding_mask"] = json_flag(attrs, "padding_mask", "SDPA node")
     kwargs["seq_len_q"] = tensor(inputs, "seq_len_q_tensor_uid")
     kwargs["seq_len_kv"] = tensor(inputs, "seq_len_kv_tensor_uid")
     # SdpaRequest has no cumulative-length field; dropping the tensor would run
@@ -344,7 +413,7 @@ def from_hipdnn(
     # true, so either one without the other is contradictory input. Dropping it
     # would let a kernel that writes no LSE be admitted for a node that asked for it.
     stats = tensor(outputs, "stats_tensor_uid")
-    if _flag(attrs, "generate_stats", "SDPA node"):
+    if json_flag(attrs, "generate_stats", "SDPA node"):
         if stats is None:
             raise ValueError("generate_stats is true but stats_tensor_uid is not set")
         kwargs["stats"] = stats
@@ -353,7 +422,7 @@ def from_hipdnn(
     kwargs["max"] = tensor(outputs, "max_tensor_uid")
     kwargs["sum_exp"] = tensor(outputs, "sum_exp_tensor_uid")
 
-    kwargs["mma_core_mode"] = _dtype(attrs.get("mma_core_mode") or "unset")
+    kwargs["mma_core_mode"] = hipdnn_dtype(attrs.get("mma_core_mode") or "unset")
     kwargs["implementation"] = str(attrs.get("implementation") or "AUTO").lower()
     return SdpaRequest(**kwargs)
 

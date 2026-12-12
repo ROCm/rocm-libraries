@@ -1,0 +1,552 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "rocKE attention spec, schema_version 1",
+  "description": "One attention problem plus the directions to run. Documentation and editor support only: dispatch/attention_spec/spec.py is the validator, and a test keeps the two in step. See README.md beside this file.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "dtype",
+    "heads",
+    "head_dim"
+  ],
+  "anyOf": [
+    {
+      "required": [
+        "fwd"
+      ]
+    },
+    {
+      "required": [
+        "bwd"
+      ]
+    }
+  ],
+  "oneOf": [
+    {
+      "required": [
+        "batch",
+        "seq_len"
+      ],
+      "not": {
+        "required": [
+          "varlen"
+        ]
+      }
+    },
+    {
+      "required": [
+        "varlen"
+      ],
+      "not": {
+        "anyOf": [
+          {
+            "required": [
+              "batch"
+            ]
+          },
+          {
+            "required": [
+              "seq_len"
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "dtype": {
+      "enum": [
+        "fp16",
+        "bf16"
+      ]
+    },
+    "heads": {
+      "$ref": "#/$defs/heads"
+    },
+    "head_dim": {
+      "$ref": "#/$defs/head_dim"
+    },
+    "batch": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "seq_len": {
+      "$ref": "#/$defs/seq_len"
+    },
+    "varlen": {
+      "$ref": "#/$defs/varlen"
+    },
+    "layout": {
+      "description": "Default 'bshd'. 'packed_qkv' needs self-attention MHA; varlen needs 'bshd'.",
+      "oneOf": [
+        {
+          "enum": [
+            "bshd",
+            "bhsd",
+            "packed_qkv"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "strides"
+          ],
+          "properties": {
+            "strides": {
+              "$ref": "#/$defs/strides"
+            }
+          }
+        }
+      ]
+    },
+    "scale": {
+      "description": "Softmax scale. Default 1/sqrt(head_dim.qk).",
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "mask": {
+      "$ref": "#/$defs/mask"
+    },
+    "kv_cache": {
+      "$ref": "#/$defs/kv_cache"
+    },
+    "bias": {
+      "$ref": "#/$defs/bias"
+    },
+    "alibi": {
+      "type": "boolean",
+      "default": false
+    },
+    "softcap": {
+      "description": "Logit softcap; omit to disable.",
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "sinks": {
+      "type": "boolean",
+      "default": false
+    },
+    "dropout": {
+      "$ref": "#/$defs/dropout"
+    },
+    "fp8": {
+      "$ref": "#/$defs/fp8"
+    },
+    "fwd": {
+      "$ref": "#/$defs/fwd"
+    },
+    "bwd": {
+      "$ref": "#/$defs/bwd"
+    },
+    "target": {
+      "$ref": "#/$defs/target"
+    },
+    "expert": {
+      "$ref": "#/$defs/expert"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "label": {
+      "type": "string",
+      "minLength": 1
+    },
+    "labels": {
+      "description": "Free-form labels (model, variant, suite, ...). Never affect tailoring or identity.",
+      "type": "object"
+    },
+    "inputs": {
+      "$ref": "#/$defs/inputs"
+    }
+  },
+  "$defs": {
+    "heads": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "q"
+      ],
+      "properties": {
+        "q": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "kv": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Default heads.q; heads.q must be a multiple of it."
+        }
+      }
+    },
+    "head_dim": {
+      "oneOf": [
+        {
+          "type": "integer",
+          "minimum": 1
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "qk"
+          ],
+          "properties": {
+            "qk": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "v": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Default head_dim.qk."
+            }
+          }
+        }
+      ]
+    },
+    "seq_len": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "q"
+      ],
+      "properties": {
+        "q": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "kv": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Default seq_len.q."
+        }
+      }
+    },
+    "varlen": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "seq_lens_q"
+      ],
+      "properties": {
+        "seq_lens_q": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "seq_lens_kv": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "description": "Default seq_lens_q; same length."
+        }
+      }
+    },
+    "strides": {
+      "description": "Element strides per operand in logical (b, h, s, d) order.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "q",
+        "k",
+        "v",
+        "o"
+      ],
+      "properties": {
+        "q": {
+          "type": "array",
+          "minItems": 4,
+          "maxItems": 4,
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "k": {
+          "type": "array",
+          "minItems": 4,
+          "maxItems": 4,
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "v": {
+          "type": "array",
+          "minItems": 4,
+          "maxItems": 4,
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "o": {
+          "type": "array",
+          "minItems": 4,
+          "maxItems": 4,
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "mask": {
+      "description": "'causal' means bottom-right alignment.",
+      "oneOf": [
+        {
+          "enum": [
+            "none",
+            "causal"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "type": {
+              "enum": [
+                "none",
+                "causal",
+                "sliding_window"
+              ]
+            },
+            "left": {
+              "description": "Keys kept ending at the diagonal (diagonal included); required for sliding_window; null = unbounded.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1
+            },
+            "right": {
+              "description": "Keys kept after the diagonal; default 0; null = unbounded.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0
+            },
+            "align": {
+              "enum": [
+                "top_left",
+                "bottom_right"
+              ],
+              "default": "bottom_right"
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "type": {
+                    "const": "sliding_window"
+                  }
+                }
+              },
+              "then": {
+                "required": [
+                  "left"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "kv_cache": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "paged": {
+          "type": "boolean",
+          "default": false
+        },
+        "page_size": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 16,
+          "description": "Only when paged is true."
+        }
+      }
+    },
+    "bias": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "broadcast": {
+          "enum": [
+            "full",
+            "per_batch",
+            "per_head",
+            "shared"
+          ],
+          "default": "full"
+        },
+        "dtype": {
+          "enum": [
+            "fp32",
+            "fp16",
+            "bf16"
+          ],
+          "default": "fp32",
+          "description": "fp32 or the spec dtype."
+        }
+      }
+    },
+    "dropout": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "p"
+      ],
+      "properties": {
+        "p": {
+          "type": "number",
+          "minimum": 0,
+          "exclusiveMaximum": 1
+        }
+      }
+    },
+    "fp8": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kv": {
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "fwd": {
+      "description": "Present = run forward.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "lse": {
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "bwd": {
+      "description": "Present = run backward.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "deterministic": {
+          "type": "boolean",
+          "default": false
+        },
+        "dbias": {
+          "type": "boolean",
+          "default": false,
+          "description": "Needs a bias."
+        }
+      }
+    },
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "arch": {
+          "type": "string",
+          "description": "A gfx arch or target ID (e.g. gfx950, GFX950:sramecc+, gfx1250-strict); stored canonical, as canonical_arch does."
+        },
+        "num_cus": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "expert": {
+      "description": "Kernel-selection pins, for benchmarks only. Never part of the identity.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "algorithm": {
+          "type": "string",
+          "minLength": 1
+        },
+        "spec_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tuning_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "knobs": {
+          "type": "object"
+        }
+      }
+    },
+    "inputs": {
+      "description": "Benchmark data-generation hints. Never part of the identity.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "seed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bias_key_lengths": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "spec_list": {
+      "description": "A rocke_attention_specs/v1 file. 'defaults' is deep-merged under every spec.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "specs"
+      ],
+      "properties": {
+        "schema": {
+          "const": "rocke_attention_specs/v1"
+        },
+        "meta": {
+          "type": "object"
+        },
+        "defaults": {
+          "type": "object"
+        },
+        "specs": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object"
+          }
+        }
+      }
+    }
+  }
+}
