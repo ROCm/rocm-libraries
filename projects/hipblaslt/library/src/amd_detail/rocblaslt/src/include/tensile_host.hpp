@@ -131,6 +131,12 @@ rocblaslt_status runKernelFromNewDeviceUserArguments(rocblaslt_handle       hand
 constexpr uint32_t kGroupedNativeArgsFlag   = 1u << 28;
 constexpr size_t   kGroupedNativeArgsOffset = 16;
 
+// Whether the grouped gemm's kernel declares native arguments (with universal arguments),
+// with *kernels set to the number of kernels its launch runs.
+bool groupedNativeArgsDeclared(rocblaslt_handle      handle,
+                               std::shared_ptr<void> gemmData,
+                               size_t*               kernels);
+
 // Whether the grouped gemm's kernel reads native arguments and runs alone.
 bool groupedNativeArgsSupported(rocblaslt_handle handle, std::shared_ptr<void> gemmData);
 

@@ -26,6 +26,11 @@
 #include <utility>
 #include <vector>
 
+extern "C" bool hipblaslt_grouped_launch_for_test(void* handle,
+                                                  void* matmulDesc,
+                                                  bool* nativeKernel,
+                                                  int*  gemmKernels);
+
 namespace
 {
     struct GroupShape
@@ -293,18 +298,13 @@ namespace
         return name.find("_MXA") != std::string::npos;
     }
 
-    bool onGfx950()
+    MXPadding mxPadding(int64_t block)
     {
         int             device = 0;
         hipDeviceProp_t prop;
         EXPECT_EQ(hipGetDevice(&device), hipSuccess);
         EXPECT_EQ(hipGetDeviceProperties(&prop, device), hipSuccess);
-        return std::string(prop.gcnArchName).find("gfx950") != std::string::npos;
-    }
-
-    MXPadding mxPadding(int64_t block)
-    {
-        if(onGfx950())
+        if(std::string(prop.gcnArchName).find("gfx950") != std::string::npos)
             return {8, 32};
         return {128 / block, 1};
     }
@@ -339,24 +339,28 @@ namespace
         return kernels;
     }
 
-    // A grouped call runs the GEMM kernel alone from native arguments, or packs records with
-    // a kernel first. Every gfx950 grouped kernel reads native arguments
-    // (SupportGroupedNativeArgs in TensileLite Solution.py); elsewhere that depends on the
-    // kernel the heuristic picks, so only arguments that cannot be encoded, or
-    // HIPBLASLT_GROUPED_NATIVE_ARGS=0, fix the path. call must reuse the launch an earlier
-    // call on stream built, so that only the launch is captured.
+    // A grouped call runs the GEMM kernel alone from native arguments when the kernel
+    // declares them and runs alone, and the arguments can be encoded; otherwise a kernel packs
+    // records before the GEMM's kernels. call must reuse the launch an earlier call on stream
+    // built into desc, so that only the launch is captured.
     template <typename Call>
-    void expectLaunchPath(hipStream_t stream, bool encodable, Call call)
+    void expectLaunchPath(hipblasLtHandle_t     handle,
+                          hipblasLtMatmulDesc_t desc,
+                          hipStream_t           stream,
+                          bool                  encodable,
+                          Call                  call)
     {
-        const char* env     = std::getenv("HIPBLASLT_GROUPED_NATIVE_ARGS");
-        const bool  packed  = !encodable || (env != nullptr && std::strcmp(env, "0") == 0);
+        bool nativeKernel = false;
+        int  gemmKernels  = 0;
+        ASSERT_TRUE(hipblaslt_grouped_launch_for_test(handle, desc, &nativeKernel, &gemmKernels));
+        const char* env    = std::getenv("HIPBLASLT_GROUPED_NATIVE_ARGS");
+        const bool  native = nativeKernel && gemmKernels == 1 && encodable
+                            && (env == nullptr || std::strcmp(env, "0") != 0);
         const int   kernels = capturedKernels(stream, call);
-        if(packed)
-            EXPECT_GE(kernels, 2) << "the call did not pack records";
-        else if(onGfx950())
+        if(native)
             EXPECT_EQ(kernels, 1) << "the GEMM did not run from native arguments";
         else
-            EXPECT_GE(kernels, 1);
+            EXPECT_EQ(kernels, gemmKernels + 1) << "the call did not pack records first";
     }
 
     // gfx950 kernel layout (DGen::preSwizzleScalesGFX950) of a row-major rows x cols scale
@@ -832,7 +836,9 @@ namespace
                 D.expectWrittenOnlyInside(out, m, n);
             };
             matmulAndCheck();
-            expectLaunchPath(stream,
+            expectLaunchPath(handle,
+                             desc,
+                             stream,
                              !tc.misaligned && tc.uniformLdD <= std::numeric_limits<int32_t>::max(),
                              matmul);
 
@@ -1040,7 +1046,7 @@ namespace
             D.resetToUnwritten();
             ASSERT_EQ(launch(), HIPBLAS_STATUS_SUCCESS);
             ASSERT_EQ(hipStreamSynchronize(stream), hipSuccess);
-            expectLaunchPath(stream, true, launch);
+            expectLaunchPath(handle, desc, stream, true, launch);
 
             std::vector<uint16_t> out(D.hostData.size());
             ASSERT_EQ(hipMemcpy(out.data(),
@@ -2185,7 +2191,7 @@ namespace
             D.expectWrittenOnlyInside(out, written, n);
         };
         matmulAndCheck(-1);
-        expectLaunchPath(stream, true, matmul);
+        expectLaunchPath(handle, desc, stream, true, matmul);
 
         const auto rowsAttr = HIPBLASLT_GROUPED_MATRIX_LAYOUT_ROWS_ARRAY;
         const auto colsAttr = HIPBLASLT_GROUPED_MATRIX_LAYOUT_COLS_ARRAY;

@@ -202,7 +202,11 @@ def addGroupedNativeArgs(signature, mx):
     arguments it overlaps.
     """
     end = GroupedNativeArgs.nativeEnd(mx)
-    assert signature.offset <= end
+    # SupportGroupedNativeArgs is fixed before the signature exists, so a longer argument
+    # list cannot fall back to records here: _supportGroupedNativeArgs must exclude it.
+    assert signature.offset <= end, \
+        "%s: its arguments end at %u, past the native block at %u" \
+        % (signature.name, signature.offset, end)
     if signature.offset % 8:
         signature.addArg("GroupedNativePad", SVK.SIG_VALUE, "u32")
     i = 0

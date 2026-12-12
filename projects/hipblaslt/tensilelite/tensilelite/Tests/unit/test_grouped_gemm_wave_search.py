@@ -287,6 +287,30 @@ def test_native_search_matches_tile_intervals(chunks, surplusExit, layouts, tmp_
         )
 
 
+@pytest.mark.parametrize("layout", ["u32", "u64"])
+def test_native_search_reads_gemms_from_2_to_24(layout, tmp_path):
+    # A gemm index of 2^24 or more times the element size needs the whole 32-bit product.
+    asm = native_search_kernel(6, True, [NATIVE_LAYOUTS[layout][:2]] * 2)
+    co = str(tmp_path / "native_search.co")
+    assemble_kernel(asm, co)
+    count = (1 << 24) + 66
+    sizes = np.zeros((count, 2), dtype=np.int64)
+    sizes[[1, 1 << 24, (1 << 24) + 1, count - 1]] = [[64, 64], [128, 32], [32, 96], [96, 96]]
+    headers = np.column_stack((sizes, np.ones(count), np.zeros(count))).astype(np.uint32)
+    queries, expected = queries_and_expected(headers, 1, True)
+    encode = NATIVE_LAYOUTS[layout][2]
+    raw = run_on_gpu(
+        co,
+        expected.nbytes,
+        inputs=(encode(sizes[:, 0]), encode(sizes[:, 1]), queries),
+        scalars=(count, 1),
+        num_threads=64,
+        grid=len(queries),
+    )
+    actual = np.frombuffer(raw, dtype=np.uint32).reshape(expected.shape)
+    np.testing.assert_array_equal(actual, expected)
+
+
 @pytest.mark.parametrize("surplusExit", [True, False])
 @pytest.mark.parametrize("chunks", [1, 6])
 def test_search_matches_tile_intervals(chunks, surplusExit, tmp_path):
