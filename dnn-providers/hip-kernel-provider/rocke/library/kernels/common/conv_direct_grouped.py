@@ -90,7 +90,7 @@ from rocke.core.ir import (
 from kernels.common._conv_layouts import ConvKOuterFragmentReader
 from kernels.common.conv_abi import conv_direct_arg_names
 from rocke.helpers.fuse import dtype_to_ir
-from rocke.helpers.spec import ceil_div
+from rocke.helpers.spec import bool_flag_reason, ceil_div
 from rocke.helpers.grid import chiplet_transform_chunked_runtime
 from rocke.helpers.io import concat_tree, smem_load_fragment
 from rocke.helpers.transforms import (
@@ -322,6 +322,57 @@ def _trunc_f32_elem(b: IRBuilder, dtype: str, val: Value) -> Value:
     if dtype == "bf16":
         return b.trunc_f32_to_bf16(val)
     return b.trunc_f32_to_f16(val)
+
+
+def _pack_dot2_weights(
+    b: IRBuilder,
+    dtype: str,
+    io_type,
+    raw_w: List[List[Value]],
+    zero_f32: Value,
+) -> List[List[Value]]:
+    """Pack KH x KW unwidened 16-bit weights into (s, s + 1) fdot2 tap pairs.
+
+    An odd KW pads the last pair of every row with a single shared 16-bit zero.
+    """
+    kw = len(raw_w[0]) if raw_w else 0
+    n_pairs = (kw + 1) // 2
+    zero_half = _trunc_f32_elem(b, dtype, zero_f32) if (kw % 2) else None
+    return [
+        [
+            b.vec_pack(
+                [row[2 * k], row[2 * k + 1] if 2 * k + 1 < kw else zero_half],
+                io_type,
+            )
+            for k in range(n_pairs)
+        ]
+        for row in raw_w
+    ]
+
+
+def _dot2_tail_pair(b: IRBuilder, io_type, val: Value) -> Value:
+    """Pack an odd-KW tail element as ``(val, 0)`` via 16-to-32-bit zext.
+
+    The u16 buffer load already zero-fills the high half, so no pack is
+    issued and the zero weight only ever multiplies ``+0.0``.
+    """
+    return b.vec_bitcast(
+        b.zext(b.bitcast(val, I16), I32),
+        VectorType(io_type, 2),
+    )
+
+
+def _dot2_pair_order(kw: int) -> List[int]:
+    """Return fdot2 pair indices, putting an odd-KW tail pair first.
+
+    Issuing the tail pair first lets the raw column it reads die before
+    the full pairs run (fewer live VGPRs).
+    """
+    n_pairs = (kw + 1) // 2
+    order = list(range(n_pairs))
+    if kw % 2:
+        order = order[-1:] + order[:-1]
+    return order
 
 
 def _mfma(
@@ -10098,6 +10149,14 @@ class DirectDepthwiseDgradStreamSpec:
     # channels: dY and dX move as one ``cpl``-wide vector per lane and the
     # FMAs pair adjacent channels into packed f32 FMAs.
     cpl: int = 1
+    # Default-off register-reduction knobs:
+    #   prune_zero_slots: carry only accumulator slot rows that are statically
+    #     non-zero at the KH-group back edge (cpl == 1 only).
+    #   waves_per_eu: optional AMDGPU occupancy target in 1..8; lowers to
+    #     "amdgpu-waves-per-eu"="N,N", which caps maximum occupancy as well as
+    #     setting the floor (not just a hint).
+    prune_zero_slots: bool = False
+    waves_per_eu: Optional[int] = None
 
     @property
     def threads_per_block(self) -> int:
@@ -10114,7 +10173,12 @@ class DirectDepthwiseDgradStreamSpec:
         parts = [self.name, p.short(), f"bw{self.block_w}", f"bw{self.block_waves}wv"]
         if self.cpl > 1:
             parts.append(f"cpl{self.cpl}")
-        return kernel_name_join(*parts, flags=_scalar_name_flags(p.dtype))
+        flags = dict(_scalar_name_flags(p.dtype))
+        if self.prune_zero_slots:
+            flags["pzs"] = True
+        if self.waves_per_eu is not None:
+            flags[f"we{self.waves_per_eu}"] = True
+        return kernel_name_join(*parts, flags=flags)
 
     def validate(self) -> None:
         p = self.problem
@@ -10128,12 +10192,39 @@ class DirectDepthwiseDgradStreamSpec:
         why = _dw_dgrad_stream_padding_reason(p)
         if why is not None:
             raise ValueError(f"DirectDepthwiseDgradStreamSpec: {why}")
+        why = _dw_dgrad_stream_reg_knobs_reason(self)
+        if why is not None:
+            raise ValueError(why)
 
 
 def _dw_dgrad_stream_padding_reason(p: "DirectConvProblem") -> Optional[str]:
     """The row-streaming dgrad kernel offsets columns by ``PAD``: it computes
     no per-axis padding."""
     return one_padding_reason(p)
+
+
+def _dw_dgrad_stream_reg_knobs_reason(
+    spec: DirectDepthwiseDgradStreamSpec,
+) -> Optional[str]:
+    """Shared validation for ``prune_zero_slots`` and ``waves_per_eu``."""
+    why = bool_flag_reason("prune_zero_slots", spec.prune_zero_slots)
+    if why is not None:
+        return why
+    if spec.waves_per_eu is not None and (
+        type(spec.waves_per_eu) is not int
+        or spec.waves_per_eu < 1
+        or spec.waves_per_eu > _DW_DGRAD_STREAM_MAX_WAVES_PER_EU
+    ):
+        return (
+            f"waves_per_eu must be an int in 1..{_DW_DGRAD_STREAM_MAX_WAVES_PER_EU} "
+            f"(got {spec.waves_per_eu!r})"
+        )
+    if spec.prune_zero_slots and spec.cpl > 1:
+        return (
+            f"NOT_YET_IMPLEMENTED: prune_zero_slots is only supported for cpl=1 "
+            f"(got cpl={spec.cpl})"
+        )
+    return None
 
 
 def is_valid_depthwise_dgrad_stream_spec(
@@ -10173,6 +10264,9 @@ def is_valid_depthwise_dgrad_stream_spec(
             f"{spec.cpl * spec.block_w * p.KH} accumulator-rows per lane "
             f"(max {_DW_MAX_PRELOAD_TAPS} / {_DW_DGRAD_CPL_MAX_ACC})"
         )
+    why = _dw_dgrad_stream_reg_knobs_reason(spec)
+    if why is not None:
+        return False, why
     return True, "ok"
 
 
@@ -10181,6 +10275,21 @@ def is_valid_depthwise_dgrad_stream_spec(
 #: A validity bound, not a spill model: which valid specs spill depends on the
 #: arch, and the AOT grid gates that (direct_aot_jobs._dw_dgrad_packed_spills).
 _DW_DGRAD_CPL_MAX_ACC = 192
+#: Maximum ``waves_per_eu`` accepted by ``DirectDepthwiseDgradStreamSpec``
+#: (mirrors the AMDGPU hardware ceiling of 8 waves per SIMD/EU).
+_DW_DGRAD_STREAM_MAX_WAVES_PER_EU = 8
+
+
+def _dw_dgrad_stream_carried_slots(kh: int, stride: int, pad: int) -> List[int]:
+    """Slots in ``[0, stride * kh)`` that remain non-zero at the KH-group back edge."""
+    n_slots = stride * kh
+    live = [False] * n_slots
+    for jj in range(kh):
+        for r in range(kh):
+            live[(jj * stride + r - pad) % n_slots] = True
+        for d in range(stride):
+            live[(jj * stride - pad + d) % n_slots] = False
+    return [s for s in range(n_slots) if live[s]]
 
 
 def build_direct_depthwise_dgrad_streaming(
@@ -10222,6 +10331,8 @@ def build_direct_depthwise_dgrad_streaming(
 
     b = IRBuilder(spec.kernel_name())
     b.kernel.attrs["max_workgroup_size"] = THREADS
+    if spec.waves_per_eu is not None:
+        b.kernel.attrs["waves_per_eu"] = spec.waves_per_eu
 
     io_type = _io_type(p.dtype)
 
@@ -10316,11 +10427,22 @@ def build_direct_depthwise_dgrad_streaming(
     n_groups_v = b.div(b.add(y_end_v, b.const_i32(p.KH - 1)), c_KH_v)
     n_fma_groups_v = b.div(b.add(c_Ho, b.const_i32(p.KH - 1)), c_KH_v)
 
-    slot_args = [
-        (f"dgs_acc_s{slot}_w{j}", zero_f32)
-        for slot in range(n_slots)
-        for j in range(BLOCK_W)
-    ]
+    if spec.prune_zero_slots:
+        # Every slot in [0, n_slots) is flushed once per KH-group, so the set of
+        # slots that remain non-zero at the back edge is completely static.
+        carried_slots = _dw_dgrad_stream_carried_slots(p.KH, stride, p.PAD)
+        slot_args = [
+            (f"dgs_acc_s{slot}_w{j}", zero_f32)
+            for slot in carried_slots
+            for j in range(BLOCK_W)
+        ]
+    else:
+        carried_slots = list(range(n_slots))
+        slot_args = [
+            (f"dgs_acc_s{slot}_w{j}", zero_f32)
+            for slot in range(n_slots)
+            for j in range(BLOCK_W)
+        ]
 
     def _slot_index(slot: int, j: int) -> int:
         return slot * BLOCK_W + j
@@ -10421,7 +10543,13 @@ def build_direct_depthwise_dgrad_streaming(
         c0, n_fma_groups_v, c1, slot_args + row_args, iv_name="dgs_grp"
     )
     with fma_loop as (grp_iv, loop_vals):
-        slots_flat = list(loop_vals[:n_acc])
+        if spec.prune_zero_slots:
+            slots_flat = [zero_f32] * (n_slots * BLOCK_W)
+            for idx_c, slot in enumerate(carried_slots):
+                for j in range(BLOCK_W):
+                    slots_flat[_slot_index(slot, j)] = loop_vals[idx_c * BLOCK_W + j]
+        else:
+            slots_flat = list(loop_vals[:n_acc])
         window = [
             list(loop_vals[n_acc + k * n_cols : n_acc + (k + 1) * n_cols])
             for k in range(PF)
@@ -10457,11 +10585,34 @@ def build_direct_depthwise_dgrad_streaming(
         # carried FMA chains into v_pk_fma_f32, which requires their operands
         # in adjacent registers; the register copies needed to arrange that
         # cost VGPRs. The asm emits no instruction.
-        slots_flat = [
-            b.inline_asm("", "=v,0", [a], result_type=F32, sideeffect=False)
-            for a in slots_flat
-        ]
-        b.scf_yield(*slots_flat, *(v for row in window for v in row))
+        if spec.prune_zero_slots:
+            _carried_set = set(carried_slots)
+            for _s in range(n_slots):
+                if _s not in _carried_set:
+                    for _j in range(BLOCK_W):
+                        if slots_flat[_slot_index(_s, _j)] is not zero_f32:
+                            raise AssertionError(
+                                f"prune_zero_slots dropped non-zero slot {_s} at back "
+                                f"edge (KH={p.KH}, stride={stride}, PAD={p.PAD})"
+                            )
+            carried_out = [
+                b.inline_asm(
+                    "",
+                    "=v,0",
+                    [slots_flat[_slot_index(slot, j)]],
+                    result_type=F32,
+                    sideeffect=False,
+                )
+                for slot in carried_slots
+                for j in range(BLOCK_W)
+            ]
+            b.scf_yield(*carried_out, *(v for row in window for v in row))
+        else:
+            slots_flat = [
+                b.inline_asm("", "=v,0", [a], result_type=F32, sideeffect=False)
+                for a in slots_flat
+            ]
+            b.scf_yield(*slots_flat, *(v for row in window for v in row))
 
     # The windows past the last dY row: no tap, only dX rows to complete.
     flush_loop = b.scf_for_iter(
@@ -10471,12 +10622,34 @@ def build_direct_depthwise_dgrad_streaming(
         [(f"dgs_tail_acc_i{i}", fma_loop.results[i]) for i in range(n_acc)],
         iv_name="dgs_tail",
     )
-    with flush_loop as (grp_iv, loop_vals):
-        slots_flat = list(loop_vals)
-        y_base = b.mul(grp_iv, c_KH_v)
-        for jj in range(p.KH):
-            flush(b.add(y_base, b.const_i32(jj)), jj, slots_flat)
-        b.scf_yield(*slots_flat)
+    with flush_loop as flush_ctx:
+        if spec.prune_zero_slots:
+            if n_acc == 0:
+                grp_iv, loop_vals = flush_ctx, []
+            else:
+                grp_iv, loop_vals = flush_ctx
+            slots_flat = [zero_f32] * (n_slots * BLOCK_W)
+            for idx_c, slot in enumerate(carried_slots):
+                for j in range(BLOCK_W):
+                    slots_flat[_slot_index(slot, j)] = loop_vals[idx_c * BLOCK_W + j]
+            y_base = b.mul(grp_iv, c_KH_v)
+            for jj in range(p.KH):
+                flush(b.add(y_base, b.const_i32(jj)), jj, slots_flat)
+            if n_acc > 0:
+                b.scf_yield(
+                    *(
+                        slots_flat[_slot_index(slot, j)]
+                        for slot in carried_slots
+                        for j in range(BLOCK_W)
+                    )
+                )
+        else:
+            grp_iv, loop_vals = flush_ctx
+            slots_flat = list(loop_vals)
+            y_base = b.mul(grp_iv, c_KH_v)
+            for jj in range(p.KH):
+                flush(b.add(y_base, b.const_i32(jj)), jj, slots_flat)
+            b.scf_yield(*slots_flat)
 
     return b.kernel
 
@@ -10504,6 +10677,8 @@ def _build_direct_depthwise_dgrad_streaming_packed(
 
     b = IRBuilder(spec.kernel_name())
     b.kernel.attrs["max_workgroup_size"] = THREADS
+    if spec.waves_per_eu is not None:
+        b.kernel.attrs["waves_per_eu"] = spec.waves_per_eu
     params = emit_direct_params(b, direction="dgrad", io_type=_io_type(p.dtype))
     p_Hi = params["p_Hi"]
     c_Wi, c_Wo, c_Ho = params["p_Wi"], params["p_Wo"], params["p_Ho"]
@@ -11290,22 +11465,7 @@ def build_direct_depthwise_dgrad_windowed(
             ]
             for r in range(KH)
         ]
-        zero_half = None
-        if KW % 2:
-            zero_half = _trunc_f32_elem(b, p.dtype, zero_f32)
-        for r in range(KH):
-            weights.append(
-                [
-                    b.vec_pack(
-                        [
-                            raw_w[r][2 * k],
-                            raw_w[r][2 * k + 1] if 2 * k + 1 < KW else zero_half,
-                        ],
-                        io_type,
-                    )
-                    for k in range(N_PAIRS)
-                ]
-            )
+        weights = _pack_dot2_weights(b, p.dtype, io_type, raw_w, zero_f32)
     else:
         for r in range(KH):
             row: List[Value] = []
@@ -11387,24 +11547,12 @@ def build_direct_depthwise_dgrad_windowed(
                 t: b.vec_pack([raw[t], raw[t - 1] if t > 0 else raw[t]], io_type)
                 for t in range(t_lo, WIN)
             }
-            # (x[j], 0) as the zero-extended 16-bit bits: the u16 buffer
-            # load already zero-fills the high half, so no pack is issued.
             tail = (
-                [
-                    b.vec_bitcast(
-                        b.zext(b.bitcast(raw[j], I16), I32),
-                        VectorType(io_type, 2),
-                    )
-                    for j in range(BW)
-                ]
+                [_dot2_tail_pair(b, io_type, raw[j]) for j in range(BW)]
                 if KW % 2
                 else []
             )
-            # The tail pair goes first so the raw columns it reads die
-            # before the full pairs run (fewer live VGPRs).
-            k_order = list(range(N_PAIRS))
-            if KW % 2:
-                k_order = k_order[-1:] + k_order[:-1]
+            k_order = _dot2_pair_order(KW)
             for i, r in enumerate(rs):
                 for k in k_order:
                     for j in range(BW):
@@ -13832,6 +13980,11 @@ class DirectDepthwiseSpatialSpec:
     name: str = "direct_depthwise_spatial"
     block_waves: int = 1
     wave_size: int = 64
+    # Default-off register-reduction knob: pack 16-bit weight & input tap pairs
+    # onto arith.fdot2 (gfx950). Also emits sched_barrier(0) after every row
+    # flush so the scheduler keeps each row's fdot2 chain and flush store in
+    # order.
+    dot2: bool = False
 
     @property
     def n_w_per_wave(self) -> int:
@@ -13849,11 +14002,14 @@ class DirectDepthwiseSpatialSpec:
         from rocke.helpers.spec import kernel_name_join
 
         p = self.problem
+        flags = dict(_scalar_name_flags(p.dtype))
+        if self.dot2:
+            flags["dot2"] = True
         return kernel_name_join(
             self.name,
             p.short(),
             f"bwv{self.block_waves}",
-            flags=_scalar_name_flags(p.dtype),
+            flags=flags,
         )
 
     def validate(self) -> None:
@@ -13875,6 +14031,21 @@ class DirectDepthwiseSpatialSpec:
             raise ValueError(
                 f"groups={p.groups} == wave_size={self.wave_size}: no W positions per wave"
             )
+        why = _dw_spatial_dot2_reason(self)
+        if why is not None:
+            raise ValueError(why)
+
+
+def _dw_spatial_dot2_reason(
+    spec: "DirectDepthwiseSpatialSpec",
+) -> Optional[str]:
+    """Shared arch-free validation for ``DirectDepthwiseSpatialSpec.dot2``."""
+    why = bool_flag_reason("dot2", spec.dot2)
+    if why is not None:
+        return why
+    if spec.dot2 and _is_f32_storage(spec.problem.dtype):
+        return "DirectDepthwiseSpatialSpec: dot2 requires 16-bit storage"
+    return None
 
 
 def is_valid_depthwise_spatial_spec(
@@ -13907,6 +14078,14 @@ def is_valid_depthwise_spatial_spec(
         return False, f"groups {p.groups} > wave_size {spec.wave_size}"
     if spec.n_w_per_wave == 0:
         return False, f"groups={p.groups} == wave_size: no W positions per wave"
+    why = _dw_spatial_dot2_reason(spec)
+    if why is not None:
+        return False, why
+    if spec.dot2 and arch not in DW_DGRAD_WIN_DOT2_ARCHES:
+        return (
+            False,
+            f"dot2 needs one of {DW_DGRAD_WIN_DOT2_ARCHES} (got {arch})",
+        )
     return True, "ok"
 
 
@@ -13993,18 +14172,33 @@ def build_direct_depthwise_spatial(
     )
     d_desc = direct_d_descriptor_dynamic(b, params)
 
-    # Preload weights: KH * KW f32 per thread (one channel each).
+    # Preload weights: KH * KW f32 per thread, or packed 16-bit tap pairs for dot2.
+    n_pairs = (p.KW + 1) // 2
     weights_f32: List[List[Value]] = []
-    for r_const in range(p.KH):
-        row: List[Value] = []
-        for s_const in range(p.KW):
-            w_off, _ = b_desc.offset(
-                b, k=ch, r=b.const_i32(r_const), s=b.const_i32(s_const), c=c0
-            )
-            safe_w = b.select(w_valid, b.mul(w_off, c_half_bytes), oob_sentinel)
-            w_h = _scalar_load(b, p.dtype, b_rsrc, safe_w, c0)
-            row.append(b.select(w_valid, b.cast_to_f32(w_h), zero_f32))
-        weights_f32.append(row)
+    weights_pk: List[List[Value]] = []
+    if spec.dot2:
+        raw_w: List[List[Value]] = []
+        for r_const in range(p.KH):
+            row_h: List[Value] = []
+            for s_const in range(p.KW):
+                w_off, _ = b_desc.offset(
+                    b, k=ch, r=b.const_i32(r_const), s=b.const_i32(s_const), c=c0
+                )
+                safe_w = b.select(w_valid, b.mul(w_off, c_half_bytes), oob_sentinel)
+                row_h.append(_scalar_load(b, p.dtype, b_rsrc, safe_w, c0))
+            raw_w.append(row_h)
+        weights_pk = _pack_dot2_weights(b, p.dtype, io_type, raw_w, zero_f32)
+    else:
+        for r_const in range(p.KH):
+            row: List[Value] = []
+            for s_const in range(p.KW):
+                w_off, _ = b_desc.offset(
+                    b, k=ch, r=b.const_i32(r_const), s=b.const_i32(s_const), c=c0
+                )
+                safe_w = b.select(w_valid, b.mul(w_off, c_half_bytes), oob_sentinel)
+                w_h = _scalar_load(b, p.dtype, b_rsrc, safe_w, c0)
+                row.append(b.select(w_valid, b.cast_to_f32(w_h), zero_f32))
+            weights_f32.append(row)
 
     c1 = b.const_i32(1)
     c_KH = b.const_i32(p.KH)
@@ -14075,15 +14269,29 @@ def build_direct_depthwise_spatial(
             y_j = b.add(b.mul(grp_iv, c_KH), b.const_i32(j))
             j_valid = b.cmp_lt(y_j, n_iters_v)
             window.append(load_row(b.add(y_j, b.const_i32(PF))))
-            a_row = [b.cast_to_f32(a_h) for a_h in window.pop(0)]
+            if spec.dot2:
+                raw_row = window.pop(0)
+                k_order = _dot2_pair_order(p.KW)
+                for k in k_order:
+                    if 2 * k + 1 == p.KW:
+                        a_pk = _dot2_tail_pair(b, io_type, raw_row[2 * k])
+                    else:
+                        a_pk = b.vec_pack([raw_row[2 * k], raw_row[2 * k + 1]], io_type)
+                    for r_const in range(p.KH):
+                        p_idx = (j - r_const + p.KH) % p.KH  # STATIC
+                        new_accs[p_idx] = b.fdot2(
+                            weights_pk[r_const][k], a_pk, new_accs[p_idx]
+                        )
+            else:
+                a_row = [b.cast_to_f32(a_h) for a_h in window.pop(0)]
 
-            for s_const in range(p.KW):
-                a_f32 = a_row[s_const]
-                for r_const in range(p.KH):
-                    p_idx = (j - r_const + p.KH) % p.KH  # STATIC
-                    new_accs[p_idx] = b.fma(
-                        weights_f32[r_const][s_const], a_f32, new_accs[p_idx]
-                    )
+                for s_const in range(p.KW):
+                    a_f32 = a_row[s_const]
+                    for r_const in range(p.KH):
+                        p_idx = (j - r_const + p.KH) % p.KH  # STATIC
+                        new_accs[p_idx] = b.fma(
+                            weights_f32[r_const][s_const], a_f32, new_accs[p_idx]
+                        )
 
             P_FLUSH_j = (j + 1) % p.KH  # STATIC
             p_flush_rv = b.add(y_j, b.const_i32(-(p.KH - 1)))
@@ -14108,6 +14316,10 @@ def build_direct_depthwise_spatial(
             _scalar_store(b, p.dtype, d_rsrc, safe_d, c0, acc_val)
 
             new_accs[P_FLUSH_j] = zero_f32  # unconditional static reset
+            if spec.dot2:
+                # dot2 only: fence each row flush (store + reset) so the next
+                # row's fdot2 chain is not scheduled across it.
+                b.sched_barrier(0)
 
         # The accumulators pass through an empty asm into the next iteration,
         # which keeps the SLP vectorizer from pairing the loop-carried FMA

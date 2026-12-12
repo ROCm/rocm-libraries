@@ -815,6 +815,7 @@ class DirectDepthwiseSpatialSpec:
     name: str = "direct_depthwise_spatial"
     block_waves: int = 1
     wave_size: int = 64
+    dot2: bool = False      # 16-bit fdot2 tap pairs (gfx950 only; tag _dot2)
 ```
 
 Thread layout within each wavefront:
@@ -834,6 +835,7 @@ Constraints (`is_valid_depthwise_spatial_spec`):
 - `cpg == kpg == 1`
 - `groups <= wave_size`
 - `n_w_per_wave > 0` (i.e. `groups < wave_size`)
+- `dot2=True`: 16-bit storage (`fp16`/`bf16`) and `arch in DW_DGRAD_WIN_DOT2_ARCHES` (`gfx950`)
 
 Grid: `(ceil(Wo / block_w), 1, N)` — no channel tile (all channels handled
 within one wavefront via the spatial thread mapping).
@@ -842,7 +844,8 @@ Streams the input rows through the same runtime `scf_for_iter` as
 `DirectDepthwiseSpec`, but accumulates over a single output W position
 (no `block_w` outer loop). `stride >= 1` supported via `D[N, Ho, Wo, total_k]`.
 
-Parity gate: configs 10 (stride=1, groups=3) and 11 (stride=2, groups=3) in
+Parity gate: configs 10 (stride=1, groups=3), 11 (stride=2, groups=3), and
+371-376 (`dot2` builds and rejections) in
 `library/tests/parity/conv_direct_grouped_emit.{c,py}`.
 
 ### Depthwise Tiled Kernel (`DirectDepthwiseTiledSpec`)
@@ -1108,6 +1111,8 @@ class DirectDepthwiseDgradStreamSpec:
     block_waves: int = 1
     wave_size: int = 64
     cpl: int = 1            # channels per lane: 1, 2, 4 or 8
+    prune_zero_slots: bool = False      # carry only statically non-zero slots (cpl == 1; tag _pzs)
+    waves_per_eu: Optional[int] = None  # occupancy target 1..8 -> amdgpu-waves-per-eu="N,N" (also caps max occupancy; tag _we<N>)
 ```
 
 dY rows stream through a runtime loop, `KH` rows per iteration with a few rows
@@ -1133,9 +1138,9 @@ Grid: `(ceil(W / block_w), ceil(groups / block_ch), N)` with
 
 Parity gate: configs 179-185 in
 `library/tests/parity/conv_direct_grouped_emit.{c,py}` (scalar and `cpl` 2 / 4
-/ 8, fp16 and bf16, stride 1 and 2, wave32 and wave64), and 194-196 and
-199-200 are specs both engines reject (`groups % cpl != 0`, `cpl = 3`, the
-accumulator bound, a per-axis padding, `pad_w = -3`). The kernel offsets
+/ 8, fp16 and bf16, stride 1 and 2, wave32 and wave64), 194-196 and 199-200
+(rejections), and 377-387 (`prune_zero_slots` / `waves_per_eu` across
+`gfx950`, `gfx942`, `gfx1250`, `fp32`, `cpl=2`, and rejections). The kernel offsets
 columns by `PAD`, so it refuses a problem whose `PAD_W != PAD`.
 
 ## Direct Non-grouped Convolution

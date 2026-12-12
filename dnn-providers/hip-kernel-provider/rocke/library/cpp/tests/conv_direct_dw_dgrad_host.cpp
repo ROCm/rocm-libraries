@@ -75,6 +75,7 @@
 #include "rocke/instance_conv_direct_wgrad_gather.h"
 #include "rocke/instance_conv_direct_wgrad_tiled.h"
 #include "rocke/instance_conv_fwd_small_wmma.h"
+#include "rocke/instance_conv_implicit_gemm_dgrad.h"
 #include "rocke/instance_conv_winograd_gemm_wmma.h"
 #include "rocke/lower_llvm.h"
 
@@ -1165,6 +1166,118 @@ static void test_problem_dims_refused(void)
     check_problem_dims("fwd_smallk_wmma", sk, rocke_fwd_smallk_wmma_is_valid_spec);
 }
 
+static void test_reg_knobs_spatial_and_stream(void)
+{
+    char reason[ERR_CAP];
+    char name[256];
+
+    /* DirectDepthwiseSpatialSpec dot2: name tag, 16-bit and gfx950 gates. */
+    rocke_direct_depthwise_spatial_spec_t sp = rocke_direct_depthwise_spatial_spec_default();
+    sp.problem = dw_problem(3, 3, 1, -1);
+    sp.problem.groups = 3;
+    sp.problem.dtype = "bf16";
+    sp.dot2 = true;
+    CHECK(rocke_direct_depthwise_spatial_kernel_name(&sp, name, sizeof(name)) == ROCKE_OK,
+          "spatial dot2 kernel_name failed");
+    CHECK(strstr(name, "_dot2") != NULL, "spatial dot2 name missing _dot2: %s", name);
+    CHECK(rocke_direct_depthwise_spatial_validate(&sp, reason, sizeof(reason)) == ROCKE_OK,
+          "spatial dot2 validate failed: %s",
+          reason);
+    CHECK(rocke_direct_depthwise_spatial_is_valid_spec(&sp, "gfx950", reason, sizeof(reason)),
+          "spatial dot2 refused on gfx950: %s",
+          reason);
+    CHECK(!rocke_direct_depthwise_spatial_is_valid_spec(&sp, "gfx942", reason, sizeof(reason)),
+          "spatial dot2 accepted on gfx942");
+    sp.problem.dtype = "fp32";
+    CHECK(rocke_direct_depthwise_spatial_validate(&sp, reason, sizeof(reason)) != ROCKE_OK,
+          "spatial dot2 validate accepted fp32");
+    CHECK(!rocke_direct_depthwise_spatial_is_valid_spec(&sp, "gfx950", reason, sizeof(reason)),
+          "spatial dot2 is_valid accepted fp32");
+
+    /* DirectDepthwiseDgradStreamSpec prune_zero_slots + waves_per_eu. */
+    rocke_direct_depthwise_dgrad_stream_spec_t ds
+        = rocke_direct_depthwise_dgrad_stream_spec_default();
+    ds.problem = dw_problem(5, 5, 2, -1);
+    ds.problem.stride = 2;
+    ds.problem.groups = 192;
+    ds.problem.dtype = "bf16";
+    ds.block_w = 16;
+    ds.prune_zero_slots = true;
+    ds.has_waves_per_eu = true;
+    ds.waves_per_eu = 3;
+    CHECK(rocke_direct_depthwise_dgrad_stream_kernel_name(&ds, name, sizeof(name)) == ROCKE_OK,
+          "stream pzs+we3 kernel_name failed");
+    CHECK(strstr(name, "_pzs_we3") != NULL, "stream name missing _pzs_we3: %s", name);
+    CHECK(rocke_direct_depthwise_dgrad_stream_is_valid_spec(&ds, "gfx950", reason, sizeof(reason)),
+          "stream pzs+we3 refused on gfx950: %s",
+          reason);
+    ds.cpl = 2;
+    CHECK(rocke_direct_depthwise_dgrad_stream_validate(&ds, reason, sizeof(reason)) != ROCKE_OK,
+          "stream validate accepted prune_zero_slots with cpl=2");
+    CHECK(!rocke_direct_depthwise_dgrad_stream_is_valid_spec(&ds, "gfx950", reason, sizeof(reason)),
+          "stream is_valid accepted prune_zero_slots with cpl=2");
+    ds.prune_zero_slots = false;
+    CHECK(rocke_direct_depthwise_dgrad_stream_is_valid_spec(&ds, "gfx950", reason, sizeof(reason)),
+          "stream refused cpl=2 with waves_per_eu=3: %s",
+          reason);
+    ds.waves_per_eu = 0;
+    CHECK(rocke_direct_depthwise_dgrad_stream_validate(&ds, reason, sizeof(reason)) != ROCKE_OK,
+          "stream validate accepted waves_per_eu=0");
+    CHECK(!rocke_direct_depthwise_dgrad_stream_is_valid_spec(&ds, "gfx950", reason, sizeof(reason)),
+          "stream is_valid accepted waves_per_eu=0");
+    CHECK(strstr(reason, "1..8") != NULL, "waves_per_eu=0 reason missing 1..8: %s", reason);
+    ds.waves_per_eu = -1;
+    CHECK(rocke_direct_depthwise_dgrad_stream_validate(&ds, reason, sizeof(reason)) != ROCKE_OK,
+          "stream validate accepted waves_per_eu=-1");
+    CHECK(!rocke_direct_depthwise_dgrad_stream_is_valid_spec(&ds, "gfx950", reason, sizeof(reason)),
+          "stream is_valid accepted waves_per_eu=-1");
+    ds.waves_per_eu = 9;
+    CHECK(rocke_direct_depthwise_dgrad_stream_validate(&ds, reason, sizeof(reason)) != ROCKE_OK,
+          "stream validate accepted waves_per_eu=9");
+    CHECK(
+        strstr(reason, "1..8") != NULL, "waves_per_eu=9 validate reason missing 1..8: %s", reason);
+    CHECK(!rocke_direct_depthwise_dgrad_stream_is_valid_spec(&ds, "gfx950", reason, sizeof(reason)),
+          "stream is_valid accepted waves_per_eu=9");
+    CHECK(
+        strstr(reason, "1..8") != NULL, "waves_per_eu=9 is_valid reason missing 1..8: %s", reason);
+    ds.waves_per_eu = 8;
+    CHECK(rocke_direct_depthwise_dgrad_stream_validate(&ds, reason, sizeof(reason)) == ROCKE_OK,
+          "stream validate refused waves_per_eu=8: %s",
+          reason);
+    CHECK(rocke_direct_depthwise_dgrad_stream_is_valid_spec(&ds, "gfx950", reason, sizeof(reason)),
+          "stream is_valid refused waves_per_eu=8: %s",
+          reason);
+
+    /* DgradConvSpec async_dma + stage_ab_sequential rejected by C++ validator. */
+    rocke_dgrad_conv_spec_t dg = rocke_dgrad_conv_spec_default();
+    dg.problem = rocke_conv_problem_make(2, 16, 16, 64, 64, 3, 3, 1, 1, 1, 1, 1, 1);
+    dg.tile_m = 64;
+    dg.tile_n = 64;
+    dg.tile_k = 64;
+    dg.warp_m = 2;
+    dg.warp_n = 2;
+    dg.warp_tile_m = 32;
+    dg.warp_tile_n = 32;
+    dg.warp_tile_k = 16;
+    dg.pipeline = "mem";
+    dg.epilogue = "default";
+    dg.async_dma = true;
+    dg.stage_ab_sequential = true;
+    reason[0] = '\0';
+    CHECK(!rocke_dgrad_conv_is_valid_spec(&dg, "gfx950", reason, sizeof(reason)),
+          "dgrad is_valid accepted async_dma + stage_ab_sequential");
+    CHECK(strcmp(reason, "stage_ab_sequential is not supported with async_dma") == 0,
+          "dgrad async_dma + stage_ab_sequential wrong reason: %s",
+          reason);
+    dg.stage_ab_sequential = false;
+    reason[0] = '\0';
+    CHECK(!rocke_dgrad_conv_is_valid_spec(&dg, "gfx950", reason, sizeof(reason)),
+          "dgrad is_valid accepted async_dma alone");
+    CHECK(strstr(reason, "dgrad does not implement async_dma") != NULL,
+          "dgrad async_dma-only wrong reason: %s",
+          reason);
+}
+
 int main(void)
 {
     test_problem_dims_refused();
@@ -1190,6 +1303,7 @@ int main(void)
     test_fwd_wmma_poly_view_refusals();
     test_fwd_wmma_padded_poly_view_chunk();
     test_fwd_tapouter_tdm_split_stages();
+    test_reg_knobs_spatial_and_stream();
     if(g_failures != 0)
     {
         fprintf(stderr, "%d check(s) failed\n", g_failures);

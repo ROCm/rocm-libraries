@@ -1745,15 +1745,30 @@ rocke_status_t rocke_direct_depthwise_spatial_kernel_name(
     parts[0] = prob_short;
     parts[1] = bwv_buf;
     {
-        /* flags=_scalar_name_flags(dtype) */
-        const char* flag_names[2] = {"bf16", "f32"};
-        int flag_on[2];
+        /* flags=_scalar_name_flags(dtype) + optional dot2 */
+        const char* flag_names[3] = {"bf16", "f32", "dot2"};
+        int flag_on[3];
         const char* dt = spec->problem.dtype ? spec->problem.dtype : "fp16";
         flag_on[0] = (strcmp(dt, "bf16") == 0) ? 1 : 0;
         flag_on[1] = rocke_dconv_scalar_f32_flag(dt);
+        flag_on[2] = spec->dot2 ? 1 : 0;
         return rocke_kernel_name_join(
-            spec->name, parts, 2, flag_names, flag_on, 2, out, out_cap, NULL);
+            spec->name, parts, 2, flag_names, flag_on, 3, out, out_cap, NULL);
     }
+}
+
+/* Shared arch-free dot2 validation (Python: _dw_spatial_dot2_reason). */
+static bool dw_spatial_dot2_reason(const rocke_direct_depthwise_spatial_spec_t* spec,
+                                   char* reason,
+                                   size_t reason_cap)
+{
+    if(spec->dot2 && rocke_dconv_is_f32_storage(spec->problem.dtype))
+    {
+        rocke_spec_set_reason(
+            reason, reason_cap, "DirectDepthwiseSpatialSpec: dot2 requires 16-bit storage");
+        return true;
+    }
+    return false;
 }
 
 bool rocke_direct_depthwise_spatial_is_valid_spec(const rocke_direct_depthwise_spatial_spec_t* spec,
@@ -1842,6 +1857,14 @@ bool rocke_direct_depthwise_spatial_is_valid_spec(const rocke_direct_depthwise_s
         }
         return false;
     }
+    if(dw_spatial_dot2_reason(spec, reason, reason_cap))
+        return false;
+    if(spec->dot2 && strcmp(arch, "gfx950") != 0)
+    {
+        if(reason && reason_cap > 0)
+            snprintf(reason, reason_cap, "dot2 needs one of ('gfx950',) (got %s)", arch);
+        return false;
+    }
     rocke_spec_set_reason(reason, reason_cap, "ok");
     return true;
 }
@@ -1869,6 +1892,8 @@ rocke_status_t rocke_direct_depthwise_spatial_validate(
                      p->kpg);
         return ROCKE_ERR_VALUE;
     }
+    if(dw_spatial_dot2_reason(spec, reason, reason_cap))
+        return ROCKE_ERR_VALUE;
     rocke_spec_set_reason(reason, reason_cap, "ok");
     return ROCKE_OK;
 }

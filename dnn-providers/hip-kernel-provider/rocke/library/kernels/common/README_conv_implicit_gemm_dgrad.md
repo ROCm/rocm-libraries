@@ -298,11 +298,16 @@ filter tap, so every element's `k_out` is the tile's base `k_out` plus its
 column. The loop carries the tile's `(k_out, xdot, ydot)` as uniform iteration
 arguments, advances them with a compare-and-wrap, and splits each offset into a
 loop-invariant per-element part and a uniform per-tile part; the `dY` bounds
-compare the invariant `(ho, wo)` base against shifted uniform limits. It issues
-all of the tile's reads before its LDS writes. The plain loop is emitted as
-well and runs for every other `kpg`, so the binary serves the same problems.
-Both loops visit the same k values in the same order: with `split_k == 1`, `dX`
-is bit-identical to the plain loop's.
+compare the invariant `(ho, wo)` base against shifted uniform limits. By
+default (`stage_ab_sequential=False`), it issues all of the tile's reads before
+its LDS writes; setting `stage_ab_sequential=True` (`_seqab`) completes A's LDS
+store and emits `sched_barrier(0)` before issuing B's global loads to cap
+simultaneous staging registers. Optional `lds_frag_window > 0` (`_lfw<N>`,
+wave64 MFMA only, `< k_atoms_per_tile_k`) inserts `sched_barrier(0)` every `N`
+`kk`-steps in the MFMA phase. The plain loop is emitted as well and runs for
+every other `kpg`, so the binary serves the same problems. Both loops visit the
+same k values in the same order: with `split_k == 1`, `dX` is bit-identical to
+the plain loop's.
 
 Rejected with `pipeline="wavelet"`, which has its own K loop. **Not a knob**:
 the field defaults `False`, and the sweep driver and the AOT job generator take

@@ -194,6 +194,16 @@ typedef struct rocke_dgrad_conv_spec
     int dy_halo_setprio;
     int dy_halo_kouter_pad;
     int halo_max_wo;
+
+    /* Register-reduction knobs (Python DgradConvSpec.lds_frag_window /
+     * stage_ab_sequential):
+     *   lds_frag_window: >0 emits sched_barrier(0) every N kk-steps in the
+     *     MFMA phase (0 = off, wave64 MFMA only, < k_atoms_per_tile_k).
+     *   stage_ab_sequential: finish A LDS staging and emit sched_barrier(0)
+     *     before issuing B global loads in the synchronous K loops.
+     * Appended last; default 0 / false. Name tags "_lfw<n>", "_seqab". */
+    int lds_frag_window;
+    bool stage_ab_sequential;
 } rocke_dgrad_conv_spec_t;
 
 /* Default-constructed spec (every field == Python dataclass default). */

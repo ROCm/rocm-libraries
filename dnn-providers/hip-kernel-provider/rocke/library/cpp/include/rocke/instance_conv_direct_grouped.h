@@ -525,6 +525,9 @@ typedef struct rocke_direct_depthwise_spatial_spec
     const char* name; /* default "direct_depthwise_spatial" */
     int block_waves; /* default 1  */
     int wave_size; /* default 64 */
+    /* dot2: pack 16-bit weight & input tap pairs onto arith.fdot2 (gfx950).
+     * Appended last so existing aggregate initialisers keep their layout. */
+    bool dot2; /* default false */
 } rocke_direct_depthwise_spatial_spec_t;
 
 rocke_direct_depthwise_spatial_spec_t rocke_direct_depthwise_spatial_spec_default(void);
