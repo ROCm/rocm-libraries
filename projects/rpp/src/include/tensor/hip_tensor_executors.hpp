@@ -630,6 +630,14 @@ RppStatus hip_exec_bilateral_filter_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T*
                                            RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                                            rpp::Handle& handle);
 
+// -------------------- prewitt_filter --------------------
+
+template <typename T>
+RppStatus hip_exec_prewitt_filter_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
+                                         RpptDescPtr dstDescPtr, Rpp32u prewittType,
+                                         RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                         rpp::Handle& handle);
+
 /**************************************** GEOMETRIC AUGMENTATIONS
  * ****************************************/
 
