@@ -18,6 +18,7 @@ from .features import (
     evaluate_feature_rows,
     feature_reference,
 )
+from .progress import Phase
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -96,6 +97,20 @@ def build_feature_matrix(
     return np.column_stack(columns)
 
 
+class _RoundProgress:
+    """A LightGBM callback advancing `phase` to the boosting rounds run so far. Its order
+    puts it before early stopping (30), so the round that stops the fit is counted;
+    LightGBM reads the order from the instance."""
+
+    def __init__(self, phase: Phase) -> None:
+        self.phase = phase
+        self.order = 10
+        self.before_iteration = False
+
+    def __call__(self, env) -> None:
+        self.phase.advance(env.iteration + 1 - env.begin_iteration)
+
+
 def train_model(
     df: pd.DataFrame,
     feature_cols: list[str],
@@ -108,6 +123,7 @@ def train_model(
     categorical_encoding: dict[str, dict[str, int]] | None = None,
     feature_matrix: np.ndarray | None = None,
     cross_validation: list | None = None,
+    report_progress: bool = False,
 ) -> lgb.Booster:
     """Train a LightGBM regressor on log(target) -- score_transform.TRAINED.
 
@@ -119,6 +135,9 @@ def train_model(
     `cross_validation`, when a list, receives one dict: the folds (with `group_cols`), each
     fold's booster and the chosen tree count -- out-of-fold models for choosing an
     early-exit schedule (early_exit.py) without scoring rows a model was trained on.
+    `report_progress` prints the `train` phase (progress.py): the cross-validated rounds
+    out of `num_boost_round` (unit `cv-round`), then the final fit's rounds out of the
+    count cross-validation chose (unit `round`).
     """
     X = (
         build_feature_matrix(df, feature_cols, categorical_encoding)
@@ -150,14 +169,21 @@ def train_model(
         cv_kwargs = {"nfold": n_splits, "stratified": False}
         logger.info("Using standard KFold with %d splits", n_splits)
 
+    cv_progress = Phase(
+        "train", num_boost_round, "cv-round", enabled=report_progress
+    ).start()
     cv_results = lgb.cv(
         params,
         train_data,
         num_boost_round=num_boost_round,
-        callbacks=[lgb.early_stopping(early_stopping_rounds)],
+        callbacks=[
+            lgb.early_stopping(early_stopping_rounds),
+            _RoundProgress(cv_progress),
+        ],
         return_cvbooster=cross_validation is not None,
         **cv_kwargs,
     )
+    cv_progress.end()
     cvbooster = cv_results.pop("cvbooster", None)
 
     metric_key = "valid rmse-mean"
@@ -167,7 +193,14 @@ def train_model(
     best_rmse = cv_results[metric_key][-1]
     logger.info("Best iteration: %d, RMSE: %.4f", best_iter, best_rmse)
 
-    model = lgb.train(params, train_data, num_boost_round=best_iter)
+    fit_progress = Phase("train", best_iter, "round", enabled=report_progress).start()
+    model = lgb.train(
+        params,
+        train_data,
+        num_boost_round=best_iter,
+        callbacks=[_RoundProgress(fit_progress)],
+    )
+    fit_progress.end()
     logger.info("Trained model with %d trees", model.num_trees())
     if cross_validation is not None:
         cross_validation.append(

@@ -17,9 +17,12 @@ from __future__ import annotations
 
 import logging
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
+
+from .progress import Phase
 
 logger = logging.getLogger(__name__)
 
@@ -173,6 +176,7 @@ def _fit_member(
     epochs: int,
     seed: int,
     groups: np.ndarray | None = None,
+    on_epoch: Callable[[int], None] | None = None,
 ) -> tuple[list[Layer], dict]:
     """One network: AdamW on L1 loss with cosine-annealed rate, minibatches, a seeded 15%
     validation split (of rows, or of `groups` when given), early stopping on its L1 and the
@@ -237,6 +241,8 @@ def _fit_member(
                     denominator += np.float32(ADAM_EPSILON)
                     p -= np.float32(rate / correction1) * m / denominator
             epochs_run = epoch + 1
+            if on_epoch is not None:
+                on_epoch(epochs_run)
             loss = float(np.mean(np.abs(forward_all(x_valid) - y_valid)))
             if loss < best_loss:
                 best_loss, best_epoch = loss, epoch
@@ -273,6 +279,7 @@ def fit_mlp(
     seed: int = DEFAULT_SEED,
     max_rows: int = 0,
     groups: np.ndarray | None = None,
+    report_progress: bool = False,
 ) -> tuple[MlpEnsemble, dict]:
     """Fit an ensemble of `members` networks to `y_log`, the log of the metric, over the
     feature `matrix` (NaN = missing). Returns it and what the manifest records.
@@ -284,6 +291,9 @@ def fit_mlp(
     `groups` (one id per row, e.g. the problem a catalog row measures) makes the early-stopping
     validation split hold out whole groups instead of rows, so no problem's candidates train
     the network that is validated on a sibling. Omitted, the split is of rows.
+
+    `report_progress` prints the `train` phase (progress.py) in epochs out of
+    `members * epochs`; a member that stops early counts its remaining epochs as done.
     """
     matrix = np.asarray(matrix, dtype=np.float64)
     y_log = np.asarray(y_log, dtype=np.float64)
@@ -358,12 +368,22 @@ def fit_mlp(
     standardized = ((y_log - target_mean) / target_scale).astype(np.float32)
 
     summaries = []
+    progress = Phase(
+        "train", members * epochs, "epoch", enabled=report_progress
+    ).start()
     for member in range(members):
         layers, summary = _fit_member(
-            network_input, standardized, hidden, epochs, seed + member, groups
+            network_input,
+            standardized,
+            hidden,
+            epochs,
+            seed + member,
+            groups,
+            on_epoch=lambda run, base=member * epochs: progress.advance(base + run),
         )
         ensemble.networks.append(layers)
         summaries.append(summary)
+        progress.advance((member + 1) * epochs)
         logger.info(
             "mlp member %d (seed %d): %d epochs, best %d, validation L1 %.4f (log units %.4f)",
             member,
@@ -373,6 +393,7 @@ def fit_mlp(
             summary["validation_l1"],
             summary["validation_l1"] * target_scale,
         )
+    progress.end()
     return ensemble, {
         "adapter": "mlp_data",
         "hidden": list(hidden),

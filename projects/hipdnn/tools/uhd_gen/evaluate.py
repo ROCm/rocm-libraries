@@ -27,6 +27,7 @@ import pandas as pd
 from .correctness import known_wrong
 from .corpus_io import read_corpus_frame
 from .features import UnseenCategoryError
+from .progress import Phase
 from .ranking_metrics import RANKING_METRICS
 from .score_transform import INVERTIBLE as INVERTIBLE_TRANSFORMS
 from .score_transform import TRAINED as TRAINED_TRANSFORM
@@ -692,7 +693,10 @@ def evaluate_corpus(
     for index, key in eval_keys.items():
         groups.setdefault(key, []).append(index)
 
-    for key, indices in groups.items():
+    # The `evaluate` phase (progress.py): problems scored of those held out.
+    evaluating = Phase("evaluate", len(groups), "problem").start()
+    for done, (key, indices) in enumerate(groups.items()):
+        evaluating.advance(done)
         rows = eval_df.loc[indices]
         keep = usable.loc[indices]
         candidates = rows[keep.values]
@@ -853,6 +857,7 @@ def evaluate_corpus(
                 fallback=fallback,
             )
         )
+    evaluating.end(len(groups))
 
     if fallback_problems:
         warnings.append(

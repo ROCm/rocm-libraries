@@ -11,6 +11,22 @@ pytest.importorskip("pandas")
 
 from uhd_gen.__main__ import main  # noqa: E402
 from uhd_gen.tests.model_bin import ENCODING_FLAGS, encoding_of  # noqa: E402
+from uhd_gen.tests.progress_lines import stage_lines  # noqa: E402
+
+#: The `train` lines of one LightGBM fit at the default interval: the cross-validation's
+#: start and end, then the final fit's.
+ONE_FIT = ["cv-round", "cv-round", "round", "round"]
+
+
+def _train_phases(err):
+    """The units of the `train` lines in `err`; each fit's final line ends at its total."""
+    lines = stage_lines(err, "train")
+    for start, end in zip(lines[::2], lines[1::2]):
+        assert start[0] == 0 and start[1:] == end[1:]
+    final = [line for line in lines if line[2] == "round"]
+    assert all(done == int(total) for done, total, _ in final[1::2])
+    return [unit for _, _, unit in lines]
+
 
 UED = "6d2b90f4-8c15-4a37-9e58-04b7c3fa1d62"
 KMD = "3f8a1c07-52d9-4e61-b0a4-9c7d61e2830f"
@@ -335,7 +351,7 @@ def test_a_grouped_engine_prediction_model_is_refused_before_fitting(tmp_path, c
 
 @pytest.mark.parametrize("categories", [("1", "2"), ("A", "B")])
 def test_grouped_export_keys_each_group_by_the_code_the_feature_row_carries(
-    tmp_path, evaluator, categories
+    tmp_path, evaluator, categories, capsys
 ):
     """The runtime routes by the string feature's categorical code, not float(raw)."""
     from hipdnn_flatbuffers_sdk.data_objects.GbdtModel import GbdtModelT
@@ -412,6 +428,8 @@ def test_grouped_export_keys_each_group_by_the_code_the_feature_row_carries(
         ]
         == 2
     )
+    # `train` reports the whole model's fit and then each group's.
+    assert _train_phases(capsys.readouterr().err) == ONE_FIT * 3
 
 
 def _manifest(output):
@@ -512,8 +530,10 @@ def test_train_prints_the_promote_command_for_its_output(tmp_path, evaluator, ca
     corpus = _l1_corpus(tmp_path / "corpus.json", metric="tflops")
     output = tmp_path / "model"
     assert _l1_train(corpus, output, "--feature-evaluator", evaluator) == 0
-    printed = capsys.readouterr().out
-    assert f"Install: python3 -m uhd_gen promote --model-dir {output} " in printed
+    captured = capsys.readouterr()
+    assert f"Install: python3 -m uhd_gen promote --model-dir {output} " in captured.out
+    # The progress goes to stderr: the `train` phase of the one tree_data fit.
+    assert _train_phases(captured.err) == ONE_FIT
 
 
 def test_a_caller_that_installs_the_model_itself_gets_no_hint(

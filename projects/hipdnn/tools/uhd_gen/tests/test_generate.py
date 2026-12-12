@@ -19,6 +19,7 @@ from uhd_gen.generate import (
 from uhd_gen.provenance import snapshot_provenance
 from uhd_gen.tests.bench_stub import find_any_bench
 from uhd_gen.tests.model_bin import ENCODING_FLAGS, encoding_of
+from uhd_gen.tests.progress_lines import stage_lines
 
 
 def _cli():
@@ -558,10 +559,11 @@ def _l1_args(graphs, tree, output, evaluator, *extra, features="graph.flops"):
 
 
 def test_a_run_that_trained_several_metrics_converts_into_a_dataset(
-    monkeypatch, tmp_path, evaluator
+    monkeypatch, tmp_path, evaluator, capsys
 ):
     """`dataset add --generation` reads a multi-metric folder, which holds a corpus file per
     metric and no corpus.json."""
+    from uhd_gen import progress
     from uhd_gen.dataset import store
 
     main = _cli()
@@ -569,8 +571,16 @@ def test_a_run_that_trained_several_metrics_converts_into_a_dataset(
     _immediate_bench(monkeypatch, snapshot_provenance(tree))
     output = tmp_path / "out"
     common = _l1_args(_graphs(tmp_path / "graphs"), tree, output, evaluator)
+    monkeypatch.setattr(progress, "INTERVAL_SECONDS", 0.0)
     assert main([*common, "--metric", "tflops", "--metric", "time"]) == 0
     assert not (output / "corpus.json").exists()
+    # The `models` phase: one model per metric, counted as each is trained and scored.
+    assert stage_lines(capsys.readouterr().err, "models") == [
+        (0, "2", "model"),
+        (1, "2", "model"),
+        (2, "2", "model"),
+        (2, "2", "model"),
+    ]
 
     entry, rows = store.from_generation(output)
     assert entry["sources"] == ["tflops", "time"] and entry["collected_at"]

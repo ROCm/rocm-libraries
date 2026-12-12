@@ -2046,6 +2046,41 @@ multi-output models and categorical splits (`tree_data` has neither).
 
 `xgboost` is optional: `pip install -e ".[xgboost]"`.
 
+## Progress output
+
+`generate`, `train`, `evaluate` and `feature-search` print machine-readable progress for job
+schedulers and pipelines: one line to stderr, flushed, at the start and end of each phase and
+at most every 30 seconds while it advances.
+
+```
+UHD_PROGRESS stage=<phase> done=<n> total=<n|?> unit=<word> ts=<unix seconds>
+```
+
+Every phase begins with a start line at `done=0`. `done` counts `unit`s finished out of
+`total` (`?` when no sound bound is known) and never falls within a phase. The same stage,
+unit and total can repeat in consecutive phases (a `train` phase per metric `generate` trains
+and per `--group-by-feature` group), so a reader detects a new phase by its start line. A
+phase that stops early (early stopping, a feature search where fewer candidates gain than it
+offers) ends below `total`; a phase that fails prints no end line. Stdout and every file
+written are the same as without these lines, and a stderr that is closed or whose reader went
+away stops the lines, never the command.
+
+The fields are fixed: none is renamed, reordered or given a new meaning, and none is
+appended. A format that needs to change gets a new prefix instead of `UHD_PROGRESS`.
+
+| Phase | Unit | Counts |
+|-------|------|--------|
+| `models` | `model` | models `generate` has trained and scored, of one per metric |
+| `feature-search` | `fit` | LightGBM fits that select what to add: the ranking fit, then a fit per selection fold for the baseline and each ladder prefix, of that count for a ranking of every candidate offered (`0` when there is none, or too few scored graphs) |
+| `feature-pass` | `fit` | the gate's fits of the run's adapter (`tree_data` or the `mlp_data` ensemble), of two recipes a repeat; printed only when cross-validation selects a prefix for the gate |
+| `train` | `cv-round`, then `round` | LightGBM: cross-validated boosting rounds of `--num-boost-round`, then the final fit's rounds of those cross-validation chose; with `--group-by-feature`, once for the whole model and once per group |
+| `train` | `epoch` | `mlp_data`: epochs of `--mlp-members` × `--mlp-epochs`; a member that stops early counts its remaining epochs |
+| `evaluate` | `problem` | held-out problems scored, by every role including `predict_engine` |
+
+`linear_data` and the non-LightGBM model families print no `train` lines. The fits a feature
+search scores recipes with print none either; the search reports its own phases. Building and
+evaluating a feature search's candidates, before its first fit, prints no lines.
+
 ## Testing
 
 ```bash
