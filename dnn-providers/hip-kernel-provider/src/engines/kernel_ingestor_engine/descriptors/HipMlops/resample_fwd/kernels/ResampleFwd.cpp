@@ -16,6 +16,11 @@ constexpr bool HAS_INDEX = HIP_PLUGIN_RESAMPLE_HAS_INDEX;
 constexpr bool GENERATE_INDEX = HIP_PLUGIN_RESAMPLE_GENERATE_INDEX;
 constexpr uint64_t OUTPUT_ELEMENT_COUNT = HIP_PLUGIN_RESAMPLE_OUTPUT_ELEMENT_COUNT;
 
+// True when the output keeps channels innermost in memory (NHWC, NDHWC). The thread index
+// then decodes channel first, so consecutive threads write and read consecutive addresses.
+// Any other layout keeps the spatial-first decode, which is already contiguous for NCHW.
+constexpr bool CHANNELS_INNERMOST = HIP_PLUGIN_RESAMPLE_Y_STRIDE_C < HIP_PLUGIN_RESAMPLE_Y_STRIDE_W;
+
 constexpr int MODE_MAXPOOL = 1;
 constexpr int MODE_AVGPOOL_EXCLUDE_PADDING = 2;
 constexpr int MODE_AVGPOOL_INCLUDE_PADDING = 3;
@@ -97,6 +102,13 @@ extern "C" __global__ void ResampleFwd(const InputType* __restrict__ x,
     }
 
     uint64_t remaining = gid;
+    int64_t c = 0;
+    if constexpr(CHANNELS_INNERMOST)
+    {
+        c = static_cast<int64_t>(remaining % HIP_PLUGIN_RESAMPLE_C);
+        remaining /= HIP_PLUGIN_RESAMPLE_C;
+    }
+
     const int64_t outW = static_cast<int64_t>(remaining % HIP_PLUGIN_RESAMPLE_Y_W);
     remaining /= HIP_PLUGIN_RESAMPLE_Y_W;
     const int64_t outH = static_cast<int64_t>(remaining % HIP_PLUGIN_RESAMPLE_Y_H);
@@ -109,8 +121,11 @@ extern "C" __global__ void ResampleFwd(const InputType* __restrict__ x,
         remaining /= HIP_PLUGIN_RESAMPLE_Y_D;
     }
 
-    const int64_t c = static_cast<int64_t>(remaining % HIP_PLUGIN_RESAMPLE_C);
-    remaining /= HIP_PLUGIN_RESAMPLE_C;
+    if constexpr(!CHANNELS_INNERMOST)
+    {
+        c = static_cast<int64_t>(remaining % HIP_PLUGIN_RESAMPLE_C);
+        remaining /= HIP_PLUGIN_RESAMPLE_C;
+    }
     const int64_t n = static_cast<int64_t>(remaining);
 
     float result = RESAMPLE_MODE == MODE_MAXPOOL ? -3.402823466e+38F : 0.0F;
