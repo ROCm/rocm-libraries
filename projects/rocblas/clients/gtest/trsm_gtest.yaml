@@ -1307,6 +1307,41 @@ Tests:
     - trsm_strided_batched_ex: *single_precision
   pointer_mode_host: false
 
+# batch_count > c_YZ_grid_launch_limit, so each workgroup loops over several batches
+# and reuses its shared memory. side L with 64 < m < 512 and n <= 32 runs the
+# rocblas_trsm_block_{forward,backward}_substitution kernels (uplo L and U); with n = 2
+# most waves of the block hold no column of B.
+- name: trsm_strided_batched_grid_z_batch_loop_substitution
+  category: pre_checkin
+  arguments:
+    - { M: 65, N: 2, lda: 65, ldb: 65 }
+  batch_count: [ 131071 ] # 2 * 65535 + 1
+  side: [ L ]
+  uplo: [ L, U ]
+  transA: [ N ]
+  diag: [ N ]
+  alpha: [ 2.0 ]
+  stride_scale: [ 1 ]
+  pointer_mode_device: false
+  function:
+    - trsm_strided_batched: *single_precision
+
+# m, n <= 64 with a 33 to 64 order triangle runs rocblas_trsm_small_{left,right}_device
+# with NB = 64, which spans two wavefronts on wave32 GPUs.
+- name: trsm_strided_batched_grid_z_batch_loop_small
+  category: pre_checkin
+  arguments:
+    - { side: L, M: 48, N:  2, lda: 48, ldb: 48 }
+    - { side: R, M: 33, N: 33, lda: 33, ldb: 33 }
+  batch_count: [ 131071 ] # 2 * 65535 + 1
+  uplo: [ L ]
+  transA: [ N ]
+  diag: [ N ]
+  stride_scale: [ 1 ]
+  pointer_mode_device: false
+  function:
+    - trsm_strided_batched: *single_precision
+
 - name: trsm_batched_ILP64
   category: stress
   arguments:
