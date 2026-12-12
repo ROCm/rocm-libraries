@@ -165,7 +165,7 @@ TEST(TestMiopenEngine, WorkspaceSizeThrowsInternalErrorIfNoPlanBuilderApplicable
     EXPECT_CALL(*mockPlanBuilder2, getMaxWorkspaceSize(::testing::_, ::testing::_, ::testing::_))
         .Times(0);
 
-    MiopenEngine engine(1);
+    MiopenEngine engine(1, "test:miopen", {});
     engine.addPlanBuilder(std::move(mockPlanBuilder1));
     engine.addPlanBuilder(std::move(mockPlanBuilder2));
 
@@ -241,7 +241,7 @@ TEST(TestMiopenEngine, WorkspaceSizeSkipsNonApplicablePlanBuilders)
     EXPECT_CALL(*mockPlanBuilder3, getMaxWorkspaceSize(::testing::_, ::testing::_, ::testing::_))
         .Times(0);
 
-    MiopenEngine engine(1);
+    MiopenEngine engine(1, "test:miopen", {});
     engine.addPlanBuilder(std::move(mockPlanBuilder1));
     engine.addPlanBuilder(std::move(mockPlanBuilder2));
     engine.addPlanBuilder(std::move(mockPlanBuilder3));
