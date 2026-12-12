@@ -119,8 +119,8 @@ def test_asmCapsProbeIsas():
     assert Common.asmCapsProbeIsas("gfx942") == {(0,0,0), (9,4,2)}
     assert Common.asmCapsProbeIsas("gfx90a:xnack+;gfx1201") == {(0,0,0), (9,0,10), (12,0,1)}
     assert Common.asmCapsProbeIsas("gfx90a:xnack+_gfx90a:xnack-") == {(0,0,0), (9,0,10)}
-    # gfx90c shares the vega10 logic with gfx900
-    assert Common.asmCapsProbeIsas("gfx90c") == {(0,0,0), (9,0,0), (9,0,12)}
+    # gfx90c has its own logic name
+    assert Common.asmCapsProbeIsas("gfx90c") == {(0,0,0), (9,0,12)}
     assert Common.asmCapsProbeIsas("gfx1250-strict") == {(0,0,0), (12,5,0)}
     assert Common.asmCapsProbeIsas("gfx000") == {(0,0,0)}
     assert Common.asmCapsProbeIsas("amdgcnspirv") == {(0,0,0)}

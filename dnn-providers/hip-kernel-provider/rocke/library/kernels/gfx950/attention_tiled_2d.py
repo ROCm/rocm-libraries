@@ -147,6 +147,16 @@ def _mfma_32x32_c_row(b, lane, elem_idx: int):
     return row
 
 
+def _mfma_32x32_c_row_elem_offset(elem_idx: int) -> int:
+    """Lane-invariant MFMA-local output row offset for ``32x32x16`` C element ``elem_idx`` (0..15).
+
+    Matches ``_mfma_32x32_c_row(b, lane, elem_idx) - _mfma_32x32_c_row(b, lane, 0)``.
+    """
+    if not (0 <= elem_idx < 16):
+        raise ValueError(f"mfma_32x32x16 elem_idx must be 0..15, got {elem_idx}")
+    return (elem_idx // 4) * 8 + (elem_idx % 4)
+
+
 def _mfma_32x32_c_col(b, lane, n_tile32: int = 0):
     """MFMA-local output col for ``32x32x16`` C elements in N-tile ``n_tile32``.
 

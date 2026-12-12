@@ -86,8 +86,52 @@ def _walk(region):
             yield from _walk(inner)
 
 
-def _kv_bounds(kernel):
-    """The byte bound of the K and the V buffer resource, as (pointer name, Value)."""
+def _peel_rebased_bound(ptr, bound):
+    """Peel a ``scalar_dma_offset`` rebased descriptor back to ``(base_ptr_name, B)``.
+
+    Each rebased descriptor shifts the base pointer by ``zext(soff)`` and clamps the
+    remaining byte extent to ``smax(sub(B, soff), 0)`` with the same ``soff`` value so
+    raw MUBUF hardware bounds checking stays active at ``soffset = 0``.
+    """
+    assert ptr.op is not None and ptr.op.name == "tile.global_ptr_offset", (
+        "scalar_dma_offset descriptor pointer must be rebased with "
+        f"tile.global_ptr_offset, got {ptr.op.name if ptr.op is not None else ptr.name}"
+    )
+    base_ptr, byte_off = ptr.op.operands
+    assert base_ptr.name in (
+        "%k_ptr",
+        "%v_ptr",
+    ), f"rebased descriptor base pointer is {base_ptr.name}; want %k_ptr or %v_ptr"
+    assert byte_off.op is not None and byte_off.op.name == "arith.zext", (
+        f"{base_ptr.name} rebase offset is "
+        f"{byte_off.op.name if byte_off.op is not None else byte_off.name}, want arith.zext"
+    )
+    (ptr_soff,) = byte_off.op.operands
+    assert bound.op is not None and bound.op.name == "arith.smax", (
+        f"{base_ptr.name} rebased bound is "
+        f"{bound.op.name if bound.op is not None else bound.name}, want arith.smax clamp"
+    )
+    rem, clamp_lo = _split_const(bound, f"{base_ptr.name} rebased bound")
+    assert clamp_lo == 0, f"{base_ptr.name} rebased bound clamps to {clamp_lo}, want 0"
+    assert rem.op is not None and rem.op.name == "arith.sub", (
+        f"{base_ptr.name} rebased clamp input is "
+        f"{rem.op.name if rem.op is not None else rem.name}, want arith.sub(B, soff)"
+    )
+    base_bound, sub_soff = rem.op.operands
+    assert sub_soff is ptr_soff, (
+        f"{base_ptr.name} rebased bound subtracts {sub_soff.name}, "
+        f"but pointer rebases by {ptr_soff.name}"
+    )
+    return base_ptr.name, base_bound
+
+
+def _kv_bounds(kernel, *, scalar_dma_offset=False):
+    """The byte bound of the K and the V buffer resources, as (pointer name, Value).
+
+    When ``scalar_dma_offset`` is set, also verifies every async DMA load consumes a
+    rebased K/V descriptor at ``soffset = 0`` and peels ``smax(sub(B, soff), 0)`` back
+    to ``B`` for checking.
+    """
     bounds = [
         (op.operands[0].name, op.operands[1])
         for op in _walk(kernel.body)
@@ -98,6 +142,34 @@ def _kv_bounds(kernel):
         "%k_ptr",
         "%v_ptr",
     ], f"want one K and one V tile.buffer_rsrc, found {names}"
+    if scalar_dma_offset:
+        loads = [
+            op
+            for op in _walk(kernel.body)
+            if op.name == "tile.async_buffer_load_lds_addr"
+        ]
+        assert loads, "expected async_buffer_load_lds_addr ops for scalar_dma_offset"
+        rebased_names = set()
+        for ld in loads:
+            rsrc_op = ld.operands[0].op
+            soff = ld.operands[3]
+            assert (
+                rsrc_op is not None and rsrc_op.name == "tile.buffer_rsrc"
+            ), "async_buffer_load_lds_addr must consume a tile.buffer_rsrc"
+            assert (
+                soff.op is not None
+                and soff.op.name == "arith.constant"
+                and soff.op.attrs["value"] == 0
+            ), "scalar_dma_offset DMA load must keep soffset=0 on the rebased descriptor"
+            name, base_bound = _peel_rebased_bound(
+                rsrc_op.operands[0], rsrc_op.operands[1]
+            )
+            rebased_names.add(name)
+            bounds.append((name, base_bound))
+        assert sorted(rebased_names) == [
+            "%k_ptr",
+            "%v_ptr",
+        ], f"want rebased K and V descriptors, found {sorted(rebased_names)}"
     return bounds
 
 
@@ -171,14 +243,20 @@ def _split_bound(bound, name):
     return _split_const(bound, f"{name} bound")
 
 
+@pytest.mark.parametrize("scalar_dma_offset", [False, True])
 @pytest.mark.parametrize("shape", list(_SHAPES))
 @pytest.mark.parametrize("variant", list(_VARIANTS))
-def test_varlen_kv_bound_is_the_sequence_end(variant, shape):
+def test_varlen_kv_bound_is_the_sequence_end(variant, shape, scalar_dma_offset):
     """Both K and V are bounded by exactly cu_seqlens_kv[s + 1] rows, nothing added,
     where s is the sequence whose queries the workgroup reads (cu_seqlens_q[s])."""
-    spec = _spec(shape, varlen=True, **_VARIANTS[variant])
+    spec = _spec(
+        shape,
+        varlen=True,
+        scalar_dma_offset=scalar_dma_offset,
+        **_VARIANTS[variant],
+    )
     kernel = build_attention_dense(spec)
-    bounds = _kv_bounds(kernel)
+    bounds = _kv_bounds(kernel, scalar_dma_offset=scalar_dma_offset)
     # The workgroup's own sequence s: its lowest cu_seqlens_q index (its Q start).
     q_seq, q_off = min(
         map(_peel, _load_indices(kernel, "%cu_seqlens_q")), key=lambda p: p[1]
@@ -208,9 +286,10 @@ def test_varlen_kv_bound_is_the_sequence_end(variant, shape):
         )
 
 
+@pytest.mark.parametrize("scalar_dma_offset", [False, True])
 @pytest.mark.parametrize("shape", list(_SHAPES))
 @pytest.mark.parametrize("variant", list(_CONTROLS))
-def test_nonvarlen_kv_bound_stays_the_spec_extent(variant, shape):
+def test_nonvarlen_kv_bound_stays_the_spec_extent(variant, shape, scalar_dma_offset):
     """Control: a non-varlen bound stays batch * seqlen_kv rows of num_kv_heads *
     head_size * 2 bytes, read from the kernel parameters, with no global load.
 
@@ -219,12 +298,14 @@ def test_nonvarlen_kv_bound_stays_the_spec_extent(variant, shape):
     evaluates to a different number at _PARAMS; a baked kernel multiplies by the
     spec's constant row size."""
     kw, runtime_shape = _CONTROLS[variant]
-    spec = _spec(shape, varlen=False, **kw)
+    spec = _spec(shape, varlen=False, scalar_dma_offset=scalar_dma_offset, **kw)
     assert spec.runtime_shape == runtime_shape, (
         f"control spec has runtime_shape={spec.runtime_shape}, picked for "
         f"{runtime_shape}; keep both kinds covered (AttentionDenseSpec.runtime_shape)"
     )
-    bounds = _kv_bounds(build_attention_dense(spec))
+    bounds = _kv_bounds(
+        build_attention_dense(spec), scalar_dma_offset=scalar_dma_offset
+    )
     _, head_size, num_kv_heads = _SHAPES[shape]
     heads = _PARAMS["%num_kv_heads"] if runtime_shape else num_kv_heads
     want = _PARAMS["%batch"] * _PARAMS["%seqlen_kv"] * heads * head_size * 2

@@ -5996,9 +5996,9 @@ def _get_2d_launcher(
             kernel = _tiled_2d_kernel(problem, arch)
             backend = _select_2d_compile_backend(problem, arch)
         if backend == "hipcc":
-            from rocke.helpers.compile import compile_kernel_via_hipcc
+            from rocke.helpers.compile import compile_kernel_via_hip
 
-            artifact = compile_kernel_via_hipcc(kernel)
+            artifact = compile_kernel_via_hip(kernel)
         else:
             artifact = compile_kernel(kernel, arch=arch, capture_ir_text=False)
         _ATTN_TILED_CACHE[cache_key] = (artifact.hsaco, artifact.kernel_name)

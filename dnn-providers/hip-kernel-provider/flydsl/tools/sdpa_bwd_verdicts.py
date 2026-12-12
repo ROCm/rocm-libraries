@@ -267,7 +267,6 @@ RULE_CAUSE = {
     "MW-3": "mask",  # checkMask doc: a bound below -1 declines
     "MW-9": "mask",  # checkMask doc: every left_bound of 0 declines
     "MW-10": "mask",  # checkBias doc: bias with a mask declines
-    "MW-13": "mask",  # checkMask doc: a window with bottom-right alignment under padding_mask declines
     "PV-3": "varlen",  # checkVarlen doc: a ragged tensor without padding_mask and both seq_len tensors declines
     "PV-10": "varlen",  # checkBias doc: bias with padding_mask declines
     "BI-4": "dbias",  # checkBias doc: dBias with a row-broadcast bias declines
@@ -386,12 +385,6 @@ def matcher_rule(r):
         return "MW-3"
     if left == 0:
         return "MW-9"
-    if (
-        r["varlen"] == "padded"
-        and r["mask"] == "causal_br"
-        and (left != -1 or right > 0)
-    ):
-        return "MW-13"
     if r["varlen"] == "packed":
         return "PV-3"
     if r["dbias"] and r["bias"] == "none":

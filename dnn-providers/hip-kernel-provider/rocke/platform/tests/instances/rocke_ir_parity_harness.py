@@ -263,14 +263,16 @@ def build_attention_reduce_own_module(
     dtype,
     num_segments,
     emit_lse=False,
+    use_scalar_reduce=False,
 ):
     """Split-KV reduce built from ``arch``'s own module (``build_attention_reduce``
-    above always builds the gfx950 module), with or without the LSE output."""
+    above always builds the gfx950 module), with or without LSE / scalar reduce."""
 
     def _build():
         import importlib
 
         mod = importlib.import_module(f"kernels.{arch}.attention_tiled_3d")
+        extra = {"use_scalar_reduce": True} if use_scalar_reduce else {}
         spec = mod.UnifiedAttentionReduceTiledSpec(
             head_size=head_size,
             num_query_heads=num_query_heads,
@@ -278,6 +280,7 @@ def build_attention_reduce_own_module(
             dtype=dtype,
             num_segments=num_segments,
             emit_lse=emit_lse,
+            **extra,
         )
         return mod.build_unified_attention_reduce_tiled(spec, arch=arch)
 
@@ -1450,6 +1453,36 @@ def cases():
             dtype="bf16",
             num_segments=4,
             emit_lse=True,
+        ),
+    )
+    add(
+        "attention",
+        "attention/gfx950/reduce_scalar_bf16_d128",
+        "gfx950",
+        build_attention_reduce_own_module(
+            "irhash_attn_950_reduce_scalar_bf16",
+            "gfx950",
+            head_size=128,
+            num_query_heads=4,
+            num_kv_heads=2,
+            dtype="bf16",
+            num_segments=16,
+            use_scalar_reduce=True,
+        ),
+    )
+    add(
+        "attention",
+        "attention/gfx950/reduce_scalar_bf16_d256_seg64",
+        "gfx950",
+        build_attention_reduce_own_module(
+            "irhash_attn_950_reduce_scalar_bf16_d256_seg64",
+            "gfx950",
+            head_size=256,
+            num_query_heads=16,
+            num_kv_heads=2,
+            dtype="bf16",
+            num_segments=64,
+            use_scalar_reduce=True,
         ),
     )
     # Tiled 2D with LSE output, one case per epilogue branch (each branch has
