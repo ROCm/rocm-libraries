@@ -169,6 +169,9 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
   2 GiB) and wider filter coverage on gfx1250, and fixes wrong backward-weights results from the
   gfx950 `direct_wgrad` kernel when built with clang 23. See
   [`src/hipconv/CHANGELOG.md`](src/hipconv/CHANGELOG.md) for the full list.
+* [Conv] Added `MIOPEN_DEBUG_CK_LAZY_LOAD`. When set, the Composable Kernel convolution library is
+  loaded on the first Composable Kernel solver query instead of at handle creation, so processes
+  that run no Composable Kernel convolution skip a load that takes seconds once HIP is initialized.
 
 ### Changed
 * [DB] Refreshed the system find-db and perf-db for gfx942, gfx950, gfx1100, gfx1151 and gfx1201

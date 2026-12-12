@@ -47,6 +47,7 @@
 #define WORKAROUND_FAULTY_HIPMEMGETINFO_VEGA_NAVI2X (HIP_PACKAGE_VERSION_FLAT >= 5007000000ULL)
 
 MIOPEN_DECLARE_ENV_VAR_UINT64(MIOPEN_DEVICE_CU)
+MIOPEN_DECLARE_ENV_VAR_BOOL(MIOPEN_DEBUG_CK_LAZY_LOAD)
 MIOPEN_DECLARE_ENV_VAR_UINT64(MIOPEN_DEBUG_CHECK_SUB_BUFFER_OOB_MEMORY_ACCESS)
 
 namespace miopen {
@@ -61,6 +62,10 @@ namespace {
 // virtual GetTargetProperties on a not-yet-fully-constructed Handle.
 void PrefetchComposableKernel(const std::string& device_name)
 {
+    // Loading the library can take seconds once HIP is initialized; this defers it to the first
+    // CK solver query, for processes that may run no CK convolution.
+    if(env::enabled(MIOPEN_DEBUG_CK_LAZY_LOAD))
+        return;
     (void)solver::CkImplLibLoader::Get(device_name);
 }
 
