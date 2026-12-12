@@ -80,6 +80,7 @@ from rocke.helpers.attention import (
     warp_xor_reduce_sum,
     warp_xor_reduce_sum_32lane,
 )
+from rocke.helpers.attention_band import is_sliding_window_below_i32_far
 from rocke.helpers.distribution import make_static_tile_distribution
 from rocke.helpers.layouts import TransposeLdsReader
 from rocke.helpers.mfma_gemm_inner import decode_mfma_lanes
@@ -520,6 +521,10 @@ class UnifiedAttention2DTiledSpec:
         # Every flag changes the kernel or its ABI: a truthy non-bool such as
         # "false" must be refused, not read as True.
         require_annotated_bool_fields(self)
+        # The window literal and context_len + qb_start_pos - sliding_window are i32.
+        ok, why = is_sliding_window_below_i32_far(self.sliding_window)
+        if not ok:
+            raise ValueError(why)
         # gfx942 (CDNA3) variant: the narrow ``16x16x16`` default path only.
         # The wide-K (32x32x16 migration) and transpose-read / native-fp8
         # experimental knobs all depend on gfx950-only ISA (wide-K MFMA atoms,

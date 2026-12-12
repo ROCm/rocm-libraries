@@ -188,16 +188,15 @@ def test_hip_declares_the_results_before_the_if_and_assigns_them_in_both_branche
 
 
 def test_hip_source_compiles(tmp_path):
-    """The HIP lowering is accepted by hipcc (no GPU needed)."""
-    hipcc = shutil.which("hipcc")
-    if hipcc is None:
-        pytest.skip("hipcc not found")
+    """The HIP lowering is accepted by amdclang++ (no GPU needed)."""
+    amdclangxx = shutil.which("amdclang++")
+    if amdclangxx is None:
+        pytest.skip("amdclang++ not found")
     source = tmp_path / "if_else.hip"
-    source.write_text(
-        lower_kernel_to_hip(_branch_kernel("if_else_hipcc"), arch="gfx942")
-    )
+    source.write_text(lower_kernel_to_hip(_branch_kernel("if_else_hip"), arch="gfx942"))
     subprocess.run(
-        [hipcc, "--offload-arch=gfx942", "--genco", "-O3", str(source), "-o",
+        [amdclangxx, "--offload-device-only", "-x", "hip",
+         "--offload-arch=gfx942", "-O3", str(source), "-o",
          str(tmp_path / "out.hsaco")],
         check=True,
         capture_output=True,
@@ -870,11 +869,11 @@ def test_gpu_lanes_take_both_branches(route):
 
         blob = compile_kernel(kernel, arch=arch).hsaco
     else:
-        if shutil.which("hipcc") is None:
-            pytest.skip("hipcc not found")
-        from rocke.helpers.compile import compile_kernel_via_hipcc
+        if shutil.which("amdclang++") is None:
+            pytest.skip("amdclang++ not found")
+        from rocke.helpers.compile import compile_kernel_via_hip
 
-        blob = compile_kernel_via_hipcc(kernel, arch=arch).hsaco
+        blob = compile_kernel_via_hip(kernel, arch=arch).hsaco
     x = np.random.default_rng(3).standard_normal(LANES).astype(np.float32)
     y, z, w = _run(blob, kernel.name, x)
     expected_y, expected_z, expected_w = _expected(x)
