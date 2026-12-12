@@ -217,7 +217,7 @@ guess credentials, and do not acquire hardware on your own.
 Print it inline; write no file. Keep it scannable.
 
 ```
-*Review - <branch or PR #N: title>* (<head> -> <base>, +<add>/-<del>, <files> files)
+*Review - <branch or PR #N: title>* (<baseSha>..<headSha>, +<add>/-<del>, <files> files)
 Confirmed: X | Overstated: Y | Rejected: Z | Blind spots: B
 <1-2 sentences: the headline finding, or "no blockers">
 ```
@@ -226,13 +226,21 @@ Then a flat list, sorted by verdict (Confirmed, Overstated, Rejected) and severi
 finding per two lines:
 
 ```
-<icon> <SEVERITY> - <file:line> - <description> [reproduced|not reproduced|inconclusive|static]
+<icon> <SEVERITY> - `<file:line>` [([diff](...) | [file](...))] - <description> [reproduced|not reproduced|inconclusive|static]
        -> <one-line fix>
 ```
 
 `✅` Confirmed, `⚠️` Overstated, `❌` Wrong or out of scope (add the reason in parentheses). A Confirmed
 finding that did not reproduce is flagged explicitly. A `Blind spots` section follows only if there are
 any. End with the level you used and why, and the deep-review recommendation from Step 0 if it applied.
+
+Always keep `path:line` plain (not wrapped in a link) so editors and terminals can open it locally.
+In PR mode, append a separate GitHub link right after `path:line` (local report and draft headers
+only, never inside posted comment bodies):
+- In-diff line: `([diff](https://github.com/<owner>/<repo>/pull/<N>/files#diff-<sha256(path)>R<line>))`,
+  where `<sha256(path)>` is the SHA-256 hex digest of the repo-relative path (`printf '%s' "$path" | sha256sum`).
+- Out-of-diff line: `([file](https://github.com/<owner>/<repo>/blob/<headSha>/<path>#L<line>))`.
+In local mode (no PR), emit plain `path:line` only—never emit GitHub URLs for unpushed commits.
 
 ## Step 6 - Draft comments (no posting)
 
@@ -270,10 +278,11 @@ instead of using the draft and posting steps below.
 - One top-level summary comment: overview, count of suggestions and which are verified, and a line stating
   the review was AI-assisted.
 
-Show each draft with a line in the format `<number>. <priority> · <path:line or General>`,
-separate from the body. Use `General` for the summary and other unanchored drafts.
-Keep surviving numbers stable when drafts are dropped or edited. The line is local
-review metadata, not part of the approved comment body.
+Show each draft with a line in the format `<number>. <priority> · <path:line or General>`
+(with the same `([diff](...))` suffix in PR mode when anchored), separate from the body. Use
+`General` for the summary and other unanchored drafts. Keep surviving numbers stable when drafts
+are dropped or edited. The line (including any `[diff]` link) is local review metadata, not part of
+the approved comment body.
 Start an Optional or Nit comment body with `Optional:` or `Nit:` before presenting
 it for approval. Keep that prefix when posting.
 For example:

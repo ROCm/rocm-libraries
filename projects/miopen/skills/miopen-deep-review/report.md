@@ -125,7 +125,7 @@ unverified findings, pending approvals, open decisions, `STOP:` rows, FAILED lan
 | # | Question | Recommendation |
 ## Fix list, in priority order
 ### 1. <theme, stated as the consequence>
-- **<one-line problem>** (`path:line`): consequence. Fix: <smallest change>.
+- **<one-line problem>** (`path:line` [([diff](...) | [file](...))]): consequence. Fix: <smallest change>.
 <test gaps: group by theme; name the surviving mutation and the test to add>
 ## Lower priority (<n> suggestions, <m> future work)
 <a few bullets batched by theme; `LEDGER.md` holds the full list>
@@ -137,6 +137,11 @@ unverified findings, pending approvals, open decisions, `STOP:` rows, FAILED lan
 <`$EVIDENCE` paths: `LEDGER.md`, `r<N>/COMMENTS.md`, `r<N>/verify/`. Nothing posted.>
 ```
 
+Keep `path:line` plain so editors and terminals can open it locally. In PR mode, append a separate
+`([diff](https://github.com/<owner>/<repo>/pull/<pr>/files#diff-<sha256(path)>R<line>))` for
+in-diff lines or `([file](https://github.com/<owner>/<repo>/blob/<headSha>/<path>#L<line>))` for
+out-of-diff lines; in local mode (no PR), omit GitHub links.
+
 ## COMMENTS.md
 
 Local drafts for the user. `OPEN` findings of any tier and `UNVERIFIED` `BLOCKING` or
@@ -146,7 +151,8 @@ one item per finding, below a `**<tier>: <kind>**` line.
 
 `comments.py draft` writes the first draft from those ledger rows. A `BLOCKING` or
 `IMPORTANT` finding with an anchor inside a changed new-side hunk between `$BASE` and
-`$HEAD` gets one `### <path>:<line> (<ID>, <tier>)` entry (problem, consequence, smallest
+`$HEAD` gets one `### <path>:<line> (<ID>, <tier>)` entry (with a `([diff](...))` link in PR mode;
+problem, consequence, smallest
 fix). The hunk ranges come from `-U0` `@@ +<start>,<count>` headers; a count of 0 is an empty
 range. A finding outside every hunk or about removed content (`$BASE:` anchors) goes under
 `## General` with one `path:line` anchor and its one-line claim. A `$HEAD:path:line` anchor

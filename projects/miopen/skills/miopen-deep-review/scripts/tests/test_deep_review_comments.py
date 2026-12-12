@@ -531,3 +531,31 @@ def test_general_removed_content_item_has_one_removed_anchor(comments, repo, tmp
     )
     general = draft(comments, ev).split("## General")[1]
     assert "- a.txt:8 (removed) (CORR-1," in general and "a.txt:2" not in general
+
+
+def test_draft_appends_hybrid_github_links_in_pr_mode_only(comments, repo, tmp_path):
+    import hashlib
+
+    path, base, head = repo
+    ev = build(
+        tmp_path,
+        repo,
+        [
+            ("CORR-1", "BLOCKING", "a.txt:5", "In-hunk bug.", "OPEN", "defect"),
+            ("CORR-2", "IMPORTANT", "a.txt:2", "Out-of-hunk bug.", "OPEN", "defect"),
+        ],
+    )
+    pin = ev / "r1" / "PIN.md"
+    pin.write_text(
+        "Change: https://github.com/ROCm/rocm-libraries/pull/17304\n" + pin.read_text()
+    )
+    out = draft(comments, ev)
+    digest = hashlib.sha256(b"a.txt").hexdigest()
+    assert (
+        f"### a.txt:5 ([diff](https://github.com/ROCm/rocm-libraries/pull/17304/files#diff-{digest}R5))"
+        in out
+    )
+    assert (
+        f"- a.txt:2 ([file](https://github.com/ROCm/rocm-libraries/blob/{head}/a.txt#L2))"
+        in out
+    )
