@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "hipdnn_graph.hpp"
+#include "hipdnn_profiling.h"
 #include "hipdnn_types.hpp"
 
 #include "erase_outside_lock.hpp"
@@ -367,17 +368,22 @@ struct GraphRun
 
 // Runs `runs` in order. They share one workspace, big enough for any of them,
 // and one scratch after it, so each run sees the scratch at the same address.
+// With `kernelTime` set, each run is timed and it receives their total device
+// time, or 0 if any run gave no usable measurement.
 miopenStatus_t RunGraphs(HandleState& state,
                          const std::vector<GraphRun>& runs,
                          void* callerWorkspace,
                          size_t callerWorkspaceSize,
-                         size_t scratchBytes)
+                         size_t scratchBytes,
+                         float* kernelTime)
 {
     // With scratch, the scratch follows the graph's workspace in the handle's own buffer, so
     // the caller's workspace is not offered and the query reports the whole buffer: the
     // largest workspace, aligned, then the scratch.
-    size_t scratchOffset = 0;
-    return RunGraphWith(
+    size_t scratchOffset        = 0;
+    float total                 = 0.0f;
+    bool timed                  = true;
+    const miopenStatus_t status = RunGraphWith(
         state.mutex,
         scratchBytes > 0 ? nullptr : callerWorkspace,
         scratchBytes > 0 ? size_t{0} : callerWorkspaceSize,
@@ -407,17 +413,34 @@ miopenStatus_t RunGraphs(HandleState& state,
             {
                 if(scratch != nullptr && run.bindScratch != nullptr && *run.bindScratch)
                     (*run.bindScratch)(*run.variantPack, scratch);
+                fe::Error error;
+                if(kernelTime != nullptr)
+                {
+                    fe::ExecutionTiming timing;
+                    error = run.graph->execute_timed_ext(
+                        *state.hipdnnHandle, *run.variantPack, workspace, timing);
+                    if(timing.elapsedMs)
+                        total += *timing.elapsedMs;
+                    else
+                        timed = false;
+                }
+                else
+                {
+                    error = run.graph->execute(*state.hipdnnHandle, *run.variantPack, workspace);
+                }
                 // A failed run stops the sequence; RunGraphWith records the end of whatever
                 // work was queued before the failure is reported.
-                if(fe::Error error =
-                       run.graph->execute(*state.hipdnnHandle, *run.variantPack, workspace);
-                   !error.is_good())
+                if(!error.is_good())
                     return error;
             }
             return {};
         },
         [&] { return RecordLastWork(state); },
         FailureOfHipdnnResult);
+
+    if(status == miopenStatusSuccess && kernelTime != nullptr)
+        *kernelTime = timed ? total : 0.0f;
+    return status;
 }
 
 // One graph to look up or build, then run.
@@ -478,7 +501,24 @@ miopenStatus_t RunCachedRequests(miopenHandle_t handle,
         runs.push_back({graph, request.variantPack, request.bindScratch});
     }
 
-    return RunGraphs(*state, runs, workspace, workspaceSize, scratchBytes);
+    // A forwarded call runs on hipDNN's handle, not on `handle`, so with
+    // profiling on it is timed here and the time stored on `handle`.
+    bool profiling = false;
+    if(miopenWrapperIsProfilingEnabled(handle, &profiling) != miopenStatusSuccess)
+        return RecordFailure(miopenStatusInternalError,
+                             "could not read the MIOpen handle's profiling state");
+    if(!profiling)
+        return RunGraphs(*state, runs, workspace, workspaceSize, scratchBytes, nullptr);
+
+    float kernelTime = 0.0f;
+    const miopenStatus_t status =
+        RunGraphs(*state, runs, workspace, workspaceSize, scratchBytes, &kernelTime);
+    if(status != miopenStatusSuccess)
+        return status;
+    if(miopenWrapperSetKernelTime(handle, kernelTime) != miopenStatusSuccess)
+        return RecordFailure(miopenStatusInternalError,
+                             "could not store the kernel time on the MIOpen handle");
+    return status;
 }
 
 } // namespace
