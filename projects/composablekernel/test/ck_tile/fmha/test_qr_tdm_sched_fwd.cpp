@@ -25,6 +25,9 @@
 #define DataTypeConfig FmhaFwdFp16
 #endif
 
+float fmha_fwd_sched_for_test(fmha_fwd_traits, fmha_fwd_args, const ck_tile::stream_config&);
+float fmha_fwd_cr_for_test(fmha_fwd_traits, fmha_fwd_args, const ck_tile::stream_config&);
+
 namespace {
 
 using Data = typename FmhaFwdTypeConfig<DataTypeConfig>::QDataType;
@@ -225,7 +228,7 @@ constexpr std::array<ForwardCase, 16> kCases{{
 }};
 
 // These inputs extend coverage without changing the original sixteen inputs or their indices.
-constexpr std::array<ForwardCase, 23> kAdditionalCases{{
+constexpr std::array<ForwardCase, 27> kAdditionalCases{{
     {"D64GroupDense", 64, 128, 512, mask_enum::no_mask, false, 2, 1, SequencePointers::Packed, 64},
     {"D128GroupDense",
      128,
@@ -516,6 +519,46 @@ constexpr std::array<ForwardCase, 23> kAdditionalCases{{
      0,
      70,
      513},
+    {"D128BatchDenseM128",
+     128,
+     512,
+     512,
+     mask_enum::no_mask,
+     true,
+     24,
+     24,
+     SequencePointers::Batch,
+     128},
+    {"D128BatchCausalM128",
+     128,
+     512,
+     512,
+     mask_enum::mask_top_left,
+     true,
+     24,
+     24,
+     SequencePointers::Batch,
+     128},
+    {"D128BshdDense",
+     128,
+     512,
+     512,
+     mask_enum::no_mask,
+     false,
+     24,
+     24,
+     SequencePointers::Batch,
+     128},
+    {"D128BshdCausal",
+     128,
+     512,
+     512,
+     mask_enum::mask_top_left,
+     false,
+     8,
+     8,
+     SequencePointers::Batch,
+     128},
 }};
 
 constexpr auto kVirtualSinkCases = [] {
@@ -1306,15 +1349,20 @@ std::string ExpectedKernel(const ForwardCase& c,
     return name + "_nsink";
 }
 
-class QrTdmSchedForward : public ck_tile::test::Gfx125FmhaTest,
-                          public ::testing::WithParamInterface<std::tuple<int, bool, ValuePattern>>
+class QrTdmSchedForward
+    : public ck_tile::test::Gfx125FmhaTest,
+      public ::testing::WithParamInterface<std::tuple<int, bool, ValuePattern, bool>>
 {
 };
 
 TEST_P(QrTdmSchedForward, GeneratedDispatcherAndIndependentFp32)
 {
-    const auto [case_index, lse, value_pattern] = GetParam();
-    const auto& c                               = GetCase(case_index);
+    const auto [case_index, lse, value_pattern, cr] = GetParam();
+    if(cr && ck_tile::get_device_name().compare(0, 7, "gfx1250") != 0)
+        GTEST_SKIP() << "CR requires gfx1250";
+    const auto& c              = GetCase(case_index);
+    const bool two_key_causal  = std::string{c.name} == "D128BshdCausal";
+    const bool compact_fixture = std::string{c.name} == "D128BshdDense" || two_key_causal;
     SCOPED_TRACE(c.name);
     int device = 0;
     hipDeviceProp_t properties{};
@@ -1345,43 +1393,56 @@ TEST_P(QrTdmSchedForward, GeneratedDispatcherAndIndependentFp32)
                           c.bhsd,
                           sequences.group,
                           c.layout_padding);
-    // 128 spare O rows per head/batch catch stores past seqlen_q.
+    // Compact fixtures keep contiguous strides and put their guard rows after O.
     const Layout o_layout(batch,
                           c.query_heads,
-                          sequences.physical_q_rows + 128,
+                          sequences.physical_q_rows + (compact_fixture ? 0 : 128),
                           value_dimension,
                           c.bhsd,
                           sequences.group,
                           c.layout_padding);
     const Layout lse_layout(
         batch, c.query_heads, sequences.physical_q_rows, 1, true, sequences.group);
-    const auto q       = MakeInput(q_layout,
-                             sequences.q_lengths,
-                             sequences.q_starts,
-                             c.query_heads,
-                             c.dimension,
-                             sequences.group,
-                             0);
-    const auto k       = MakeInput(k_layout,
-                             sequences.k_lengths,
-                             sequences.k_starts,
-                             c.kv_heads,
-                             c.dimension,
-                             sequences.group,
-                             1);
-    const auto v       = MakeInput(v_layout,
-                             sequences.k_lengths,
-                             sequences.k_starts,
-                             c.kv_heads,
-                             value_dimension,
-                             sequences.group,
-                             2,
-                             value_pattern);
+    auto q = MakeInput(q_layout,
+                       sequences.q_lengths,
+                       sequences.q_starts,
+                       c.query_heads,
+                       c.dimension,
+                       sequences.group,
+                       0);
+    auto k = MakeInput(k_layout,
+                       sequences.k_lengths,
+                       sequences.k_starts,
+                       c.kv_heads,
+                       c.dimension,
+                       sequences.group,
+                       1);
+    auto v = MakeInput(v_layout,
+                       sequences.k_lengths,
+                       sequences.k_starts,
+                       c.kv_heads,
+                       value_dimension,
+                       sequences.group,
+                       2,
+                       value_pattern);
+    if(two_key_causal)
+    {
+        for(int d = 0; d < c.dimension; ++d)
+        {
+            q[q_layout.row_stride + d] = ck_tile::type_convert<Data>(d == 0 ? 1.f : 0.f);
+            k[d]                       = ck_tile::type_convert<Data>(0.f);
+            k[k_layout.row_stride + d] = ck_tile::type_convert<Data>(d == 0 ? 9.f / 16 : 0.f);
+        }
+        v[0]                   = ck_tile::type_convert<Data>(0.f);
+        v[v_layout.row_stride] = ck_tile::type_convert<Data>(8.f);
+    }
     const auto q_float = Decode(q);
     const auto k_float = Decode(k);
     const auto v_float = Decode(v);
     const float nan    = std::numeric_limits<float>::quiet_NaN();
-    std::vector<Data> o(o_layout.elements, ck_tile::type_convert<Data>(nan));
+    const auto o_elements =
+        o_layout.elements + (compact_fixture ? 128 * c.query_heads * value_dimension : 0);
+    std::vector<Data> o(o_elements, ck_tile::type_convert<Data>(nan));
     std::vector<float> lse_data(lse_layout.elements, nan);
     ck_tile::DeviceMem q_device(q.size() * sizeof(Data)), k_device(k.size() * sizeof(Data)),
         v_device(v.size() * sizeof(Data)), o_device(o.size() * sizeof(Data)),
@@ -1432,7 +1493,7 @@ TEST_P(QrTdmSchedForward, GeneratedDispatcherAndIndependentFp32)
     args.seqlen_q             = sequences.group ? sequences.q_starts.back() : c.query_length;
     args.seqlen_k             = sequences.group ? sequences.k_starts.back() : c.key_length;
     args.max_seqlen_q   = *std::max_element(sequences.q_lengths.begin(), sequences.q_lengths.end());
-    args.scale_s        = 0.19f;
+    args.scale_s        = two_key_causal ? 1.f / std::sqrt(128.f) : 0.19f;
     args.stride_q       = q_layout.row_stride;
     args.stride_k       = k_layout.row_stride;
     args.stride_v       = v_layout.row_stride;
@@ -1585,8 +1646,14 @@ TEST_P(QrTdmSchedForward, GeneratedDispatcherAndIndependentFp32)
     traits.qscale_type   = quant_scale_enum::no_scale;
     // A runtime V=0 sink does not request compile-time real-prefix sink tokens.
     ASSERT_FALSE(traits.has_sink);
+    if(cr && compact_fixture)
+        ASSERT_TRUE(ck_tile::detail::fmha_fwd_cr_compact_args(args));
     const ck_tile::stream_config stream{nullptr, false, 1, 0, 1};
-    const float result = fmha_fwd(traits, args, stream);
+    // Both dispatchers retain the generated predicates and link the production
+    // instances. A default-selection change must not turn a parity test into a
+    // comparison of a pipeline against itself.
+    const float result = cr ? fmha_fwd_cr_for_test(traits, args, stream)
+                            : fmha_fwd_sched_for_test(traits, args, stream);
     std::cout << '\n'
               << "generated_dispatch case=" << c.name << " dtype=" << kDataType << " lse=" << lse
               << " value_pattern=" << static_cast<int>(value_pattern)
@@ -1596,17 +1663,26 @@ TEST_P(QrTdmSchedForward, GeneratedDispatcherAndIndependentFp32)
     ASSERT_GE(result, 0) << "Generated dispatcher has no supported instance";
     ASSERT_EQ(hipGetLastError(), hipSuccess);
     ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
-    ASSERT_EQ(selected_kernel,
-              ExpectedKernel(c,
-                             lse,
-                             sequences.group,
-                             grid_blocks,
-                             properties.multiProcessorCount,
-                             args.max_seqlen_q));
+    if(cr)
+        ASSERT_NE(selected_kernel.find("_qr_tdm_cr_"), std::string::npos);
+    else
+        ASSERT_EQ(selected_kernel,
+                  ExpectedKernel(c,
+                                 lse,
+                                 sequences.group,
+                                 grid_blocks,
+                                 properties.multiProcessorCount,
+                                 args.max_seqlen_q));
     o_device.FromDevice(o.data());
     if(lse)
         lse_device.FromDevice(lse_data.data());
     const auto o_float = Decode(o);
+    if(two_key_causal)
+    {
+        // Row 1 has two visible keys; rounding their probabilities must not shift O by one ULP.
+        const double expected = 8 / (1 + std::exp(-(9.0 / 16) / std::sqrt(128.0)));
+        EXPECT_NEAR(o_float[o_layout.row_stride], expected, 1.0 / 64);
+    }
 
     std::vector<reference::Sequence> reference_sequences;
     std::vector<reference::Output> outputs;
@@ -1663,9 +1739,15 @@ TEST_P(QrTdmSchedForward, GeneratedDispatcherAndIndependentFp32)
     // Empty sampled_query_rows means every logical row. The oracle retains FP32
     // softmax probabilities; it does not quantize P to match the device pipeline.
     const auto expected = reference::Compute(reference_sequences);
-    const reference::AccuracyContract contract{
-        std::is_same_v<DataTypeConfig, FmhaFwdFp16> ? 10 : 7,
-        static_cast<std::size_t>(c.virtual_sink ? 64 : c.expected_n)};
+    // The error bound accounts for tile-local probability rounding and depends
+    // on N; use the selected geometry for either forced pipeline.
+    const auto geometry = selected_kernel.find(sequences.group ? "_group_b" : "_batch_b");
+    ASSERT_NE(geometry, std::string::npos);
+    const auto n_begin = selected_kernel.find('x', geometry) + 1;
+    const auto tile_n  = std::stoul(selected_kernel.substr(n_begin));
+    ASSERT_TRUE(tile_n == 64 || tile_n == 128);
+    const reference::AccuracyContract contract{std::is_same_v<DataTypeConfig, FmhaFwdFp16> ? 10 : 7,
+                                               tile_n};
     const auto metrics = reference::Compare(reference_sequences, expected, outputs, {}, contract);
     std::cout << std::setprecision(10) << "independent_fp32 checked_rows=" << metrics.checked_rows
               << " checked_o=" << metrics.checked_elements
@@ -1712,15 +1794,32 @@ TEST_P(QrTdmSchedForward, GeneratedDispatcherAndIndependentFp32)
     EXPECT_EQ(stray_o, 0u);
 }
 
+std::vector<QrTdmSchedForward::ParamType> ForwardParameters()
+{
+    std::vector<QrTdmSchedForward::ParamType> result;
+    for(int index = 0; index < kCaseCount; ++index)
+        for(bool lse : {false, true})
+            for(auto pattern :
+                {ValuePattern::Signed, ValuePattern::Constant, ValuePattern::Nonnegative})
+            {
+                result.emplace_back(index, lse, pattern, false);
+                const auto& c = GetCase(index);
+                // Generated CR covers aligned BF16 D128 batch inference.
+                if(std::is_same_v<DataTypeConfig, FmhaFwdBf16> && !lse && c.dimension == 128 &&
+                   c.pointers == SequencePointers::Batch && c.query_length % 128 == 0 &&
+                   c.key_length % 128 == 0 && !c.virtual_sink)
+                    result.emplace_back(index, lse, pattern, true);
+            }
+    return result;
+}
+
 INSTANTIATE_TEST_SUITE_P(
     SmallGeneratedDispatch,
     QrTdmSchedForward,
-    ::testing::Combine(
-        ::testing::Range(0, kCaseCount),
-        ::testing::Bool(),
-        ::testing::Values(ValuePattern::Signed, ValuePattern::Constant, ValuePattern::Nonnegative)),
+    ::testing::ValuesIn(ForwardParameters()),
     [](const ::testing::TestParamInfo<QrTdmSchedForward::ParamType>& case_info) {
-        return std::string{GetCase(std::get<0>(case_info.param)).name} +
+        return std::string{std::get<3>(case_info.param) ? "Cr" : "Sched"} +
+               GetCase(std::get<0>(case_info.param)).name +
                (std::get<1>(case_info.param) ? "Lse" : "NoLse") +
                (std::get<2>(case_info.param) == ValuePattern::Signed     ? "SignedV"
                 : std::get<2>(case_info.param) == ValuePattern::Constant ? "ConstantV"
