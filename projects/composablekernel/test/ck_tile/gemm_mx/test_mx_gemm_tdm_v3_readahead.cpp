@@ -3,9 +3,10 @@
 
 /**
  * @file
- * @brief MX FP8 GEMM on comp_tdm_v3 with the read-ahead K loop (Policy::kReadAhead) and the
- *        scales staged in LDS (Policy::kMxScaleLds), as tuned in example 55, in the swizzled
- *        scale layout of ck_tile::mx_scale_swizzle_comp_tdm_v3.
+ * @brief MX FP8 GEMM on comp_tdm_v3 with the swizzled scale layout of
+ *        ck_tile::mx_scale_swizzle_comp_tdm_v3: the read-ahead K loop (Policy::kReadAhead) with
+ *        the scales staged in LDS (Policy::kMxScaleLds), and the default K loop with wide scale
+ *        reads (Policy::kMxScaleWide), as tuned in example 55.
  * @details fp8 x fp8, 32-element E8M0 scales, bf16 C, 256x256x256 block tiles with 2x2 waves and
  *          16x16x128 warp tiles; the TDM epilogue without a cluster and with 4x4 clusters, and the
  *          CShuffle epilogue for split-K.
@@ -14,12 +15,20 @@
  *          - Split-K: every split must start on a K tile boundary of the swizzled layout, and
  *            without kReadAheadAnyK hold an even K tile count.
  *          - Host only: the per-M-tile scale row stride (GetScalePacksKRowStride) rounds up to
- *            whole K tiles under kReadAheadAnyK.
+ *            whole K tiles in every swizzled configuration.
+ *          - The default K loop with wide scale reads takes K tails: a partial last K tile and K
+ *            not a multiple of 128 or of 32 (the scale rows hold ceil(K / 32) blocks, padded to
+ *            whole 4-block packs with 1.0). Several M tiles check that each row block reads its
+ *            own scales.
+ *          - The L2 prefetch of the read-ahead loop (kReadAheadGl2Dist) at partial last M and N
+ *            tiles, with K deep enough that the rows past M or N would leave the allocations, and
+ *            with 4x4 clusters, whose padding workgroups own tiles entirely past M and N.
  *          A and B are integers in [-3, 3] and the scale exponents in [-2, 2], so the fp32
  *          accumulation is exact and C is checked against a double reference to bf16 rounding
  *          (plus k_batch roundings of the split-K partial sums).
  */
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <random>
@@ -58,6 +67,33 @@ struct ReadAheadAnyKPolicy : ReadAheadPolicy
 {
     static constexpr bool kReadAheadAnyK = true;
 };
+// Example 55's -policy=readahead_anyk_nopf: any K, no L2 prefetch.
+struct ReadAheadAnyKNoPrefetchPolicy : ReadAheadAnyKPolicy
+{
+    static constexpr ck_tile::index_t kReadAheadGl2Dist = 0;
+};
+// The read-ahead loop of example 55's -policy=readahead_staged: any K, no cluster barriers and no
+// L2 prefetch (paired with the staged TDM epilogue).
+struct ReadAheadStagedPolicy : ck_tile::GemmPipelineAgBgCrCompTDMV3Policy
+{
+    static constexpr bool kWmmaK1PerLane16             = true;
+    static constexpr bool kMxScaleWide                 = true;
+    static constexpr bool kStreamARowPrefetch          = true;
+    static constexpr bool kMxScaleLds                  = true;
+    static constexpr bool kReadAhead                   = true;
+    static constexpr bool kReadAheadBlockB             = false;
+    static constexpr bool kReadAheadSplitA             = true;
+    static constexpr ck_tile::index_t kReadAheadLateAt = 8;
+    static constexpr bool kReadAheadPackScales         = true;
+    static constexpr bool kReadAheadAnyK               = true;
+};
+// The default K loop of example 55 (its -policy=wide): wide scale reads from global memory.
+struct WideScalePolicy : ck_tile::GemmPipelineAgBgCrCompTDMV3Policy
+{
+    static constexpr bool kWmmaK1PerLane16    = true;
+    static constexpr bool kMxScaleWide        = true;
+    static constexpr bool kStreamARowPrefetch = true;
+};
 } // namespace mx_tdm_v3_readahead_test
 
 namespace {
@@ -75,21 +111,35 @@ constexpr ck_tile::index_t kWarps = 2;
 constexpr ck_tile::index_t kWarp  = 16;
 constexpr ck_tile::index_t kWarpK = 128;
 
-template <typename Policy_, bool TdmEpi_, ck_tile::index_t Cluster_>
+// Block tile TileM x TileN x TileK on 2x2 waves; ClusterM x ClusterN workgroup clusters; with
+// EpiStage > 0 the TDM epilogue stores C in slabs of EpiStage M iterations through EpiBuffers LDS
+// buffers (TdmEpilogueStaged), slab rows padded by EpiLdsPad elements.
+template <typename Policy_,
+          bool TdmEpi_,
+          ck_tile::index_t ClusterM_,
+          ck_tile::index_t ClusterN_   = ClusterM_,
+          ck_tile::index_t TileM_      = kTile,
+          ck_tile::index_t TileN_      = kTile,
+          ck_tile::index_t TileK_      = kTile,
+          ck_tile::index_t EpiStage_   = 0,
+          ck_tile::index_t EpiBuffers_ = 2,
+          ck_tile::index_t EpiLdsPad_  = 0>
 struct Config
 {
-    using Policy                         = Policy_;
-    static constexpr bool TdmEpi         = TdmEpi_;
-    static constexpr ck_tile::index_t Cl = Cluster_;
-    static constexpr bool kCluster       = Cluster_ > 1;
-    static constexpr bool kPad           = !TdmEpi_; // CShuffle: partial C tiles; TDM clips
+    using Policy                             = Policy_;
+    static constexpr bool TdmEpi             = TdmEpi_;
+    static constexpr ck_tile::index_t kTileM = TileM_;
+    static constexpr ck_tile::index_t kTileN = TileN_;
+    static constexpr ck_tile::index_t kTileK = TileK_;
+    static constexpr bool kCluster           = ClusterM_ * ClusterN_ > 1;
+    static constexpr bool kPad               = !TdmEpi_; // CShuffle: partial C tiles; TDM clips
     using TileShape =
         std::conditional_t<kCluster,
-                           ck_tile::ClusterTileGemmShape<ck_tile::sequence<Cl, Cl, 1>,
-                                                         ck_tile::sequence<kTile, kTile, kTile>,
+                           ck_tile::ClusterTileGemmShape<ck_tile::sequence<ClusterM_, ClusterN_, 1>,
+                                                         ck_tile::sequence<TileM_, TileN_, TileK_>,
                                                          ck_tile::sequence<kWarps, kWarps, 1>,
                                                          ck_tile::sequence<kWarp, kWarp, kWarpK>>,
-                           ck_tile::TileGemmShape<ck_tile::sequence<kTile, kTile, kTile>,
+                           ck_tile::TileGemmShape<ck_tile::sequence<TileM_, TileN_, TileK_>,
                                                   ck_tile::sequence<kWarps, kWarps, 1>,
                                                   ck_tile::sequence<kWarp, kWarp, kWarpK>>>;
     using Partitioner =
@@ -130,8 +180,8 @@ struct Config
                                                              ck_tile::tuple<>,
                                                              RowMajor,
                                                              ck_tile::element_wise::PassThrough,
-                                                             kTile,
-                                                             kTile,
+                                                             TileM_,
+                                                             TileN_,
                                                              kWarps,
                                                              kWarps,
                                                              kWarp,
@@ -146,15 +196,28 @@ struct Config
                                                              ADataType,
                                                              BDataType,
                                                              false>; // TilesPacked
-    using Epilogue        = std::conditional_t<TdmEpi_,
-                                               ck_tile::TdmEpilogue<EpilogueProblem>,
-                                               ck_tile::CShuffleEpilogue<EpilogueProblem>>;
-    using Kernel          = ck_tile::MxGemmKernel<Partitioner, Pipeline, Epilogue>;
-    static_assert(Pipeline::kMxScaleLdsActive, "the read-ahead loop needs the scales in LDS");
+    using TdmEpilogue_ =
+        std::conditional_t<(EpiStage_ > 0),
+                           ck_tile::TdmEpilogueStaged<EpilogueProblem,
+                                                      EpiStage_,
+                                                      EpiBuffers_,
+                                                      ck_tile::element_wise::PassThrough,
+                                                      false,
+                                                      EpiLdsPad_>,
+                           ck_tile::TdmEpilogue<EpilogueProblem>>;
+    using Epilogue =
+        std::conditional_t<TdmEpi_, TdmEpilogue_, ck_tile::CShuffleEpilogue<EpilogueProblem>>;
+    using Kernel = ck_tile::MxGemmKernel<Partitioner, Pipeline, Epilogue>;
+    static_assert(Pipeline::kMxScaleSwizzled, "the swizzled scale layout is under test");
+    static_assert(!Policy::kReadAhead || Pipeline::kMxScaleLdsActive,
+                  "the read-ahead loop needs the scales in LDS");
 };
 
+using mx_tdm_v3_readahead_test::ReadAheadAnyKNoPrefetchPolicy;
 using mx_tdm_v3_readahead_test::ReadAheadAnyKPolicy;
 using mx_tdm_v3_readahead_test::ReadAheadPolicy;
+using mx_tdm_v3_readahead_test::ReadAheadStagedPolicy;
+using mx_tdm_v3_readahead_test::WideScalePolicy;
 
 // Host check only (no device buffers are read).
 template <typename Cfg>
@@ -169,8 +232,17 @@ bool HostSupported(ck_tile::index_t M,
     return Kernel::IsSupportedArgument(Kernel::MakeKernelArgs(args));
 }
 
+// Scale blocks of a row (the last one partial when K is not a multiple of 32), and the E8M0 bytes
+// of a natural scale row: whole 4-block packs.
+ck_tile::index_t ScaleBlocks(ck_tile::index_t K) { return ck_tile::integer_divide_ceil(K, kScale); }
+ck_tile::index_t ScaleRowBytes(ck_tile::index_t K)
+{
+    return ck_tile::integer_least_multiple(ScaleBlocks(K), 4);
+}
+
 // One operand: `rows` rows of K values (integers in [-3, 3]), padded to `pad` rows, and its
-// natural scales, ceil(K / 32) E8M0 bytes per row, exponents in [-2, 2] (padded rows: 1.0).
+// natural scales, ScaleRowBytes(K) E8M0 bytes per row: ScaleBlocks(K) exponents in [-2, 2], the
+// rest of the row and the padded rows 1.0. e holds the exponents, ScaleBlocks(K) per row.
 struct Operand
 {
     std::vector<ADataType> q;
@@ -181,12 +253,13 @@ struct Operand
 
 Operand MakeOperand(ck_tile::index_t rows, ck_tile::index_t pad, ck_tile::index_t K, uint32_t seed)
 {
-    const ck_tile::index_t ks = K / kScale;
+    const ck_tile::index_t ks  = ScaleBlocks(K);
+    const ck_tile::index_t ksr = ScaleRowBytes(K);
     Operand o;
     o.q.assign(static_cast<size_t>(rows) * K, ck_tile::type_convert<ADataType>(0.f));
     o.v.assign(o.q.size(), 0.f);
-    o.s.assign(static_cast<size_t>(pad) * ks, ck_tile::bit_cast<ScaleDataType>(uint8_t{127}));
-    o.e.assign(o.s.size(), 0);
+    o.s.assign(static_cast<size_t>(pad) * ksr, ck_tile::bit_cast<ScaleDataType>(uint8_t{127}));
+    o.e.assign(static_cast<size_t>(rows) * ks, 0);
     std::mt19937 g(seed);
     std::uniform_int_distribution<int> dv(-3, 3), de(-2, 2);
     for(size_t i = 0; i < o.q.size(); ++i)
@@ -194,11 +267,13 @@ Operand MakeOperand(ck_tile::index_t rows, ck_tile::index_t pad, ck_tile::index_
         o.q[i] = ck_tile::type_convert<ADataType>(static_cast<float>(dv(g)));
         o.v[i] = ck_tile::type_convert<float>(o.q[i]);
     }
-    for(size_t i = 0; i < static_cast<size_t>(rows) * ks; ++i)
-    {
-        o.e[i] = de(g);
-        o.s[i] = ck_tile::bit_cast<ScaleDataType>(static_cast<uint8_t>(127 + o.e[i]));
-    }
+    for(size_t r = 0; r < static_cast<size_t>(rows); ++r)
+        for(ck_tile::index_t b = 0; b < ks; ++b)
+        {
+            const int ex     = de(g);
+            o.e[r * ks + b]  = ex;
+            o.s[r * ksr + b] = ck_tile::bit_cast<ScaleDataType>(static_cast<uint8_t>(127 + ex));
+        }
     return o;
 }
 
@@ -218,18 +293,30 @@ class TestMxGemmTdmV3ReadAhead : public ::testing::Test
     void
     Run(ck_tile::index_t M, ck_tile::index_t N, ck_tile::index_t K, ck_tile::index_t k_batch = 1)
     {
-        using Kernel   = typename Cfg::Kernel;
-        using Pipeline = typename Cfg::Pipeline;
-        ASSERT_EQ(K % (4 * kScale), 0) << "MX K must be a multiple of 128";
-        const ck_tile::index_t ks    = K / kScale;
-        const ck_tile::index_t pad_m = ck_tile::integer_least_multiple(M, kTile);
-        const ck_tile::index_t pad_n = ck_tile::integer_least_multiple(N, kTile);
+        using Kernel                 = typename Cfg::Kernel;
+        using Pipeline               = typename Cfg::Pipeline;
+        const ck_tile::index_t ks    = ScaleBlocks(K);
+        const ck_tile::index_t ksr   = ScaleRowBytes(K);
+        const ck_tile::index_t pad_m = ck_tile::integer_least_multiple(M, Cfg::kTileM);
+        const ck_tile::index_t pad_n = ck_tile::integer_least_multiple(N, Cfg::kTileN);
         const Operand a              = MakeOperand(M, pad_m, K, 11u + K + M);
         const Operand b              = MakeOperand(N, pad_n, K, 23u + K + N);
-        const auto sa                = ck_tile::mx_scale_swizzle_comp_tdm_v3(
-            a.s.data(), pad_m, ks, kTile, kWarps, kWarp, kTile, Pipeline::kMxScaleLdsActive);
-        const auto sb = ck_tile::mx_scale_swizzle_comp_tdm_v3(
-            b.s.data(), pad_n, ks, kTile, kWarps, kWarp, kTile, Pipeline::kMxScaleLdsActive);
+        const auto sa                = ck_tile::mx_scale_swizzle_comp_tdm_v3(a.s.data(),
+                                                              pad_m,
+                                                              ksr,
+                                                              Cfg::kTileM,
+                                                              kWarps,
+                                                              kWarp,
+                                                              Cfg::kTileK,
+                                                              Pipeline::kMxScaleLdsActive);
+        const auto sb                = ck_tile::mx_scale_swizzle_comp_tdm_v3(b.s.data(),
+                                                              pad_n,
+                                                              ksr,
+                                                              Cfg::kTileN,
+                                                              kWarps,
+                                                              kWarp,
+                                                              Cfg::kTileK,
+                                                              Pipeline::kMxScaleLdsActive);
 
         const size_t c_elems = static_cast<size_t>(M) * N;
         ck_tile::DeviceMem a_dev(a.q.size() * sizeof(ADataType));
@@ -282,7 +369,7 @@ class TestMxGemmTdmV3ReadAhead : public ::testing::Test
                 for(ck_tile::index_t blk = 0; blk < ks; ++blk)
                 {
                     double part = 0, part_abs = 0;
-                    for(ck_tile::index_t j = blk * kScale; j < (blk + 1) * kScale; ++j)
+                    for(ck_tile::index_t j = blk * kScale; j < std::min(K, (blk + 1) * kScale); ++j)
                     {
                         const double p = static_cast<double>(a.v[static_cast<size_t>(m) * K + j]) *
                                          b.v[static_cast<size_t>(n) * K + j];
@@ -331,11 +418,21 @@ TYPED_TEST(TestMxGemmTdmV3ReadAheadEvenK, RejectsOddKTileCounts)
     for(ck_tile::index_t k : {256, 768, 1280})
         EXPECT_FALSE(HostSupported<TypeParam>(512, 512, k)) << "K=" << k;
 }
-TYPED_TEST(TestMxGemmTdmV3ReadAheadEvenK, ScaleRowStrideIsPackCount)
+// The scale row stride rounds up to whole K tiles here too (the gate rejects such K).
+TYPED_TEST(TestMxGemmTdmV3ReadAheadEvenK, ScaleRowStrideRoundsToKTiles)
 {
     using Kernel = typename TypeParam::Kernel;
     EXPECT_EQ(Kernel::GetScalePacksKRowStride(512), 4);
-    EXPECT_EQ(Kernel::GetScalePacksKRowStride(640), 5);
+    EXPECT_EQ(Kernel::GetScalePacksKRowStride(640), 6);
+}
+// L2 prefetch at the partial last M and N tiles (2.5 M tiles, 1.25 N tiles; 34 K tiles): the rows
+// past M (N) of the last tile lie up to 1 MB past the end of A (B). Then one M tile by three N
+// tiles, which the 4x4 cluster rows round up to a 4 x 4 grid of workgroups: before the prefetch
+// rows were clamped, both faulted (illegal memory access) on gfx1250.
+TYPED_TEST(TestMxGemmTdmV3ReadAheadEvenK, PrefetchAtMNEdges)
+{
+    this->Run(640, 320, 8704);
+    this->Run(256, 768, 8704);
 }
 
 // --- with kReadAheadAnyK ----------------------------------------------------------------------
@@ -345,7 +442,10 @@ class TestMxGemmTdmV3ReadAheadAnyK : public TestMxGemmTdmV3ReadAhead<Cfg>
 {
 };
 using AnyKConfigs =
-    ::testing::Types<Config<ReadAheadAnyKPolicy, true, 1>, Config<ReadAheadAnyKPolicy, true, 4>>;
+    ::testing::Types<Config<ReadAheadAnyKPolicy, true, 1>,
+                     Config<ReadAheadAnyKPolicy, true, 4>,
+                     Config<ReadAheadAnyKPolicy, true, 2, 4>,
+                     Config<ReadAheadAnyKNoPrefetchPolicy, true, 4, 4, 128, 128, 256>>;
 TYPED_TEST_SUITE(TestMxGemmTdmV3ReadAheadAnyK, AnyKConfigs);
 
 // One, three and five K tiles, and a 128-deep partial last K tile (1.5 and 4.5 K tiles), then
@@ -359,6 +459,13 @@ TYPED_TEST(TestMxGemmTdmV3ReadAheadAnyK, AnyKTiles)
     }
     this->Run(640, 384, 768);
 }
+// L2 prefetch at the partial last M and N tiles and on cluster padding, with a partial last K tile
+// (K = 8576: 33.5 K tiles); see the even-K case.
+TYPED_TEST(TestMxGemmTdmV3ReadAheadAnyK, PrefetchAtMNEdges)
+{
+    this->Run(640, 320, 8576);
+    this->Run(256, 768, 8576);
+}
 // The A-scale pointer moves by whole K tiles of packs per M tile (5 packs: 3 K tiles' worth).
 TYPED_TEST(TestMxGemmTdmV3ReadAheadAnyK, ScaleRowStrideRoundsToKTiles)
 {
@@ -366,6 +473,70 @@ TYPED_TEST(TestMxGemmTdmV3ReadAheadAnyK, ScaleRowStrideRoundsToKTiles)
     EXPECT_EQ(Kernel::GetScalePacksKRowStride(512), 4);
     EXPECT_EQ(Kernel::GetScalePacksKRowStride(640), 6);
     EXPECT_EQ(Kernel::GetScalePacksKRowStride(128), 2);
+}
+
+// --- default K loop with wide scale reads: K tails ---------------------------------------------
+
+template <typename Cfg>
+class TestMxGemmTdmV3WideScale : public TestMxGemmTdmV3ReadAhead<Cfg>
+{
+};
+// 256x256x256 without and with 4x4 clusters, and the small tiles of example 55's -policy=wide on
+// 2x4 clusters: 64x64x256 and 64x32x512 (two 256-deep K tiles per 512-deep one).
+using WideScaleConfigs = ::testing::Types<Config<WideScalePolicy, true, 1>,
+                                          Config<WideScalePolicy, true, 4>,
+                                          Config<WideScalePolicy, true, 2, 4, 64, 64, 256>,
+                                          Config<WideScalePolicy, true, 2, 4, 64, 32, 512>>;
+TYPED_TEST_SUITE(TestMxGemmTdmV3WideScale, WideScaleConfigs);
+
+// Whole K tiles, then a partial last K tile: a single 128-deep one (K = 128, where every M tile
+// read the first M tile's scales before the K tile count was rounded up), 1.5 and 2.5 K tiles,
+// K not a multiple of 128 (1000) and not of 32 (3535, an odd row length), each over two M and
+// two N tiles; then partial M and N tiles.
+TYPED_TEST(TestMxGemmTdmV3WideScale, KTails)
+{
+    for(ck_tile::index_t k : {512, 128, 384, 640, 1000, 3535})
+    {
+        EXPECT_TRUE(HostSupported<TypeParam>(512, 512, k)) << "K=" << k;
+        this->Run(512, 512, k);
+    }
+    this->Run(640, 384, 1152);
+}
+// The row stride is ceil(K / 128) packs rounded up to whole K tiles (TileK / 128 packs each).
+TYPED_TEST(TestMxGemmTdmV3WideScale, ScaleRowStrideRoundsToKTiles)
+{
+    using Kernel                       = typename TypeParam::Kernel;
+    constexpr ck_tile::index_t kPacksK = TypeParam::kTileK / 128;
+    for(ck_tile::index_t k : {512, 640, 128, 1000})
+        EXPECT_EQ(Kernel::GetScalePacksKRowStride(k),
+                  ck_tile::integer_least_multiple(ck_tile::integer_divide_ceil(k, 128), kPacksK))
+            << "K=" << k;
+    // 256-deep K tiles: 5 packs round up to 6
+    if constexpr(kPacksK == 2)
+        EXPECT_EQ(Kernel::GetScalePacksKRowStride(640), 6);
+}
+
+// --- read-ahead loop with the staged TDM epilogue -----------------------------------------------
+
+template <typename Cfg>
+class TestMxGemmTdmV3ReadAheadStaged : public TestMxGemmTdmV3ReadAhead<Cfg>
+{
+};
+// Example 55's -policy=readahead_staged: 2x4 clusters, C in slabs of 2 of the 8 M iterations
+// through 4 LDS buffers, slab rows padded by 8 elements; and one unpadded buffer, where every slab
+// waits for the previous slab's store.
+using StagedConfigs =
+    ::testing::Types<Config<ReadAheadStagedPolicy, true, 2, 4, kTile, kTile, kTile, 2, 4, 8>,
+                     Config<ReadAheadStagedPolicy, true, 1, 1, kTile, kTile, kTile, 2, 1>>;
+TYPED_TEST_SUITE(TestMxGemmTdmV3ReadAheadStaged, StagedConfigs);
+
+// Short K (one and a half K tiles) with many N tiles, as in the short, wide GEMMs this targets;
+// then partial M and N tiles, whose slabs the TDM store clips.
+TYPED_TEST(TestMxGemmTdmV3ReadAheadStaged, StagedEpilogue)
+{
+    this->Run(512, 2048, 384);
+    this->Run(512, 512, 1536);
+    this->Run(640, 320, 768);
 }
 
 // --- split-K (CShuffle epilogue) ---------------------------------------------------------------
