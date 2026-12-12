@@ -1826,8 +1826,13 @@ class Solution(collections.abc.Mapping):
             # tile reads it; the tensor itself must be whole 16-row panels.
             key = "AssertFree0ElementMultiple" if tc == 'A' else "AssertFree1ElementMultiple"
             state[key] = max(state[key], TILE16_ROWS)
-          # No fp6 tail loop yet: only take K that is a whole number of DepthU.
-          if state["AssertSummationElementMultiple"] % state["DepthU"] != 0:
+          # fp6 has a tail loop only at DepthU 512 under PGR1 (line planes and
+          # the K-step ring), in whole MFMA K steps, and only when the solution
+          # asks for that K granularity; otherwise K is a whole number of DepthU.
+          from ..Components.Subtile.SubtileFp6Pipeline import allowsKTail  # lazy: import cycle
+          fp6Tail = allowsKTail(state["DepthU"], state["PrefetchGlobalRead"],
+                                state["AssertSummationElementMultiple"], state["MatrixInstK"])
+          if not fp6Tail and state["AssertSummationElementMultiple"] % state["DepthU"] != 0:
             state["AssertSummationElementMultiple"] = state["DepthU"]
           state[f"_ABTilePair{tc}"] = "AB_B6"
         elif dtype.is6bitFloat() or dtype.isFloat4():
@@ -8636,7 +8641,11 @@ class Solution(collections.abc.Mapping):
     if layoutInfo is not None:
       layoutInfo["ldsBytes"] = ldsNumBytes
     ldsSize = ldsNumBytes
-    if ldsSize > state["MaxLDS"]:
+    # Subtile fp6 LDS is packed, line-planed or K-step ringed, none of which
+    # this estimate models; SubtileLdsLayout sizes it and flags an overflow.
+    subtileFp6 = (state.get("UseSubtileImpl") and state["ProblemType"]["DataTypeA"].is6bitFloat()
+                  and state["ProblemType"]["DataTypeB"].is6bitFloat())
+    if ldsSize > state["MaxLDS"] and not subtileFp6:
       ldsWhy = ""
       if tdmStoreBytes:
         ldsWhy = "; TDMStoreInst stages a %u-byte D tile from LDS offset %u" % (tdmStoreBytes, state["_TDMStoreLdsOffset"])
