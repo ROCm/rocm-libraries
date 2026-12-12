@@ -59,8 +59,9 @@ with tile i + 1; the 128-row tiles do the same for V. Two or more resident
 blocks per CU overlap one block's softmax with another's gemms, where
 `qr_tdm_sched` prefetches and schedules within one block.
 
-FP16/BF16 has the same three tiles at every head dim. FP8 has the 16-row and the
-128-row one, and MX the 16-row one (all three at d192/128):
+FP16/BF16 has these three tiles, without the 128-row one at d256 and d512. FP8
+has the 16-row and the 128-row one, and MX the 16-row one (all three at
+d192/128):
 
 | Q tile | queries |
 |---|---|

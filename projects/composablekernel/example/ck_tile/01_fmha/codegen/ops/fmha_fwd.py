@@ -3069,7 +3069,8 @@ def _gfx125_qr_tdm_pingpong_tiles(hdim_pair, fp8, mx):
             hdim_pair, 128, 128, wide_slice, long_trips, k_row=k_row
         )
         # its head-cluster option ahead of it: GQA's query heads in clusters of
-        # GFX125_QR_TDM_PINGPONG_HEAD_CLUSTER (the masked batch-mode calls: check_persistent_tile)
+        # GFX125_QR_TDM_PINGPONG_HEAD_CLUSTER (the masked batch-mode calls:
+        # check_head_cluster_tile)
         cluster_tile = dataclasses.replace(
             long_tile,
             F_head_cluster=GFX125_QR_TDM_PINGPONG_HEAD_CLUSTER,
@@ -3515,25 +3516,30 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                 return kernel_ctx.pipeline.tag == owner
             return kernel_ctx.pipeline.tag not in cls._PIPELINES_WITH_OWN_TILES
 
-        def check_persistent_tile(
+        def check_head_cluster_tile(
             problem_ctx: ProblemContext, kernel_ctx: KernelContext
         ) -> bool:
             # the head-cluster option (GFX125_QR_TDM_PINGPONG_HEAD_CLUSTER): batch mode's
             # masked softmax on the unpacked heads, nothing more
-            if kernel_ctx.tile.F_head_cluster:
-                p = kernel_ctx.pipeline
-                return (
-                    problem_ctx.mode == "batch"
-                    and p.tag == "qr_tdm_pingpong"
-                    and p.F_mask not in ("no", "s_no")
-                    and p.F_bias == "no"
-                    and p.F_dropout == "f"
-                    and p.F_logits == "f"
-                    and p.F_sink == "f"
-                    and p.F_skip == "f"
-                    and p.F_qscale == "no"
-                    and p.F_packgqa != "t"
-                )
+            if not kernel_ctx.tile.F_head_cluster:
+                return True
+            p = kernel_ctx.pipeline
+            return (
+                problem_ctx.mode == "batch"
+                and p.tag == "qr_tdm_pingpong"
+                and p.F_mask not in ("no", "s_no")
+                and p.F_bias == "no"
+                and p.F_dropout == "f"
+                and p.F_logits == "f"
+                and p.F_sink == "f"
+                and p.F_skip == "f"
+                and p.F_qscale == "no"
+                and p.F_packgqa != "t"
+            )
+
+        def check_persistent_tile(
+            problem_ctx: ProblemContext, kernel_ctx: KernelContext
+        ) -> bool:
             # the persistent option: group mode's unmasked softmax, nothing more
             if not kernel_ctx.tile.F_persistent:
                 return True
@@ -3754,6 +3760,7 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                 check_qr_d32_d96_padded,
                 check_fp8_reachable_behind_pingpong,
                 check_tile_owner,
+                check_head_cluster_tile,
                 check_persistent_tile,
                 check_qr_tdm_fp8_sched_codegen_compatibility,
                 check_qr_tdm_sched_codegen_compatibility,
