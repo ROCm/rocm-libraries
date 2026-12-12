@@ -26,9 +26,15 @@
 
 #include <gtest/gtest.h>
 #include <miopen/conv/problem_description.hpp>
+#include <miopen/db.hpp>
+#include <miopen/db_disable.hpp>
 #include <miopen/db_record.hpp>
+#include <miopen/ramdb.hpp>
+#include <miopen/readonlyramdb.hpp>
+#include <miopen/temp_file.hpp>
 
 #include <sstream>
+#include <utility>
 
 #include "unit_TensorDescriptor.hpp"
 #include "unit_conv_ConvolutionDescriptor.hpp"
@@ -514,36 +520,151 @@ TEST_P(CPU_ConvProblemDescriptionKeyOrder_NONE, CastDeterministicStrides)
 
 INSTANTIATE_TEST_SUITE_P(Quick, CPU_ConvProblemDescriptionKeyOrder_NONE, testing::Values(0));
 
-// The perf-db key does not depend on the deterministic attribute. Thus both modes share the
-// shipped perf-db records. Each solver checks a loaded config against the attribute.
+namespace {
+
+miopen::conv::ProblemDescription MakeDeterministicPerfDbProblem(bool deterministic)
+{
+    return miopen::conv::ProblemDescription{
+        miopen::unit_tests::TensorDescriptorParams{
+            miopenFloat, miopenTensorNCHW, {16, 64, 400, 400}}
+            .GetTensorDescriptor(),
+        miopen::unit_tests::TensorDescriptorParams{miopenFloat, miopenTensorNCHW, {64, 3, 7, 7}}
+            .GetTensorDescriptor(),
+        miopen::unit_tests::TensorDescriptorParams{miopenFloat, miopenTensorNCHW, {16, 3, 800, 800}}
+            .GetTensorDescriptor(),
+        miopen::unit_tests::ConvolutionDescriptorParams{{3, 3}, {2, 2}, {1, 1}, 1, deterministic}
+            .GetConvolutionDescriptor(),
+        miopen::conv::Direction::BackwardWeights};
+}
+
+struct ScopedDetEnvOverride
+{
+    bool had_value = static_cast<bool>(MIOPEN_DEBUG_CONVOLUTION_DETERMINISTIC);
+    bool old_value = had_value ? miopen::env::value(MIOPEN_DEBUG_CONVOLUTION_DETERMINISTIC) : false;
+
+    explicit ScopedDetEnvOverride(bool val)
+    {
+        miopen::env::update(MIOPEN_DEBUG_CONVOLUTION_DETERMINISTIC, val);
+    }
+
+    ~ScopedDetEnvOverride()
+    {
+        if(had_value)
+            miopen::env::update(MIOPEN_DEBUG_CONVOLUTION_DETERMINISTIC, old_value);
+        else
+            miopen::env::clear(MIOPEN_DEBUG_CONVOLUTION_DETERMINISTIC);
+    }
+};
+
+} // namespace
+
+// Deterministic mode appends "DET" to the text perf-db key so deterministic tuning does not
+// overwrite default-mode records. Default-mode keys and the SQLite schema stay unchanged.
 using CPU_ConvProblemDescriptionPerfDbKey_NONE = testing::TestWithParam<int>;
 
-TEST_P(CPU_ConvProblemDescriptionPerfDbKey_NONE, SameForDeterministicMode)
+TEST_P(CPU_ConvProblemDescriptionPerfDbKey_NONE, DeterministicModeAppendsDet)
 {
     if(MIOPEN_DEBUG_CONVOLUTION_DETERMINISTIC)
         GTEST_SKIP() << "MIOPEN_DEBUG_CONVOLUTION_DETERMINISTIC is set";
 
-    const auto make_problem = [](bool deterministic) {
-        return miopen::conv::ProblemDescription{
-            miopen::unit_tests::TensorDescriptorParams{
-                miopenFloat, miopenTensorNCHW, {16, 64, 400, 400}}
-                .GetTensorDescriptor(),
-            miopen::unit_tests::TensorDescriptorParams{miopenFloat, miopenTensorNCHW, {64, 3, 7, 7}}
-                .GetTensorDescriptor(),
-            miopen::unit_tests::TensorDescriptorParams{
-                miopenFloat, miopenTensorNCHW, {16, 3, 800, 800}}
-                .GetTensorDescriptor(),
-            miopen::unit_tests::ConvolutionDescriptorParams{
-                {3, 3}, {2, 2}, {1, 1}, 1, deterministic}
-                .GetConvolutionDescriptor(),
-            miopen::conv::Direction::BackwardWeights};
+    const auto prob_default = MakeDeterministicPerfDbProblem(false);
+    const auto prob_det     = MakeDeterministicPerfDbProblem(true);
+    const auto key_default  = miopen::DbRecord(miopen::DbKinds::PerfDb, prob_default).GetKey();
+    const auto key_det      = miopen::DbRecord(miopen::DbKinds::PerfDb, prob_det).GetKey();
+
+    EXPECT_EQ(key_default, "2x64x400x400x1x7x7x1x3x16x3x3x0x2x2x0x1x1x0x0x1xNCHWxFP32xW");
+    EXPECT_EQ(key_det, key_default + "xDET");
+
+#if MIOPEN_ENABLE_SQLITE
+    EXPECT_EQ(prob_det.FieldNames(), prob_default.FieldNames());
+    EXPECT_EQ(prob_det.WhereClause(), prob_default.WhereClause());
+    EXPECT_EQ(prob_det.CreateQuery(), prob_default.CreateQuery());
+    EXPECT_EQ(prob_det.InsertQuery(), prob_default.InsertQuery());
+#endif
+}
+
+TEST_P(CPU_ConvProblemDescriptionPerfDbKey_NONE, EnvVarOverridesDeterministicAttribute)
+{
+    const auto prob_default = MakeDeterministicPerfDbProblem(false);
+    const auto prob_det     = MakeDeterministicPerfDbProblem(true);
+    const std::string expected_default =
+        "2x64x400x400x1x7x7x1x3x16x3x3x0x2x2x0x1x1x0x0x1xNCHWxFP32xW";
+
+    {
+        const ScopedDetEnvOverride force_det{true};
+        EXPECT_EQ(miopen::DbRecord(miopen::DbKinds::PerfDb, prob_default).GetKey(),
+                  expected_default + "xDET");
+        EXPECT_EQ(miopen::DbRecord(miopen::DbKinds::PerfDb, prob_det).GetKey(),
+                  expected_default + "xDET");
+    }
+    {
+        const ScopedDetEnvOverride force_non_det{false};
+        EXPECT_EQ(miopen::DbRecord(miopen::DbKinds::PerfDb, prob_default).GetKey(),
+                  expected_default);
+        EXPECT_EQ(miopen::DbRecord(miopen::DbKinds::PerfDb, prob_det).GetKey(), expected_default);
+    }
+}
+
+TEST_P(CPU_ConvProblemDescriptionPerfDbKey_NONE, DeterministicModeIsolatedInMultiFileDb)
+{
+    if(MIOPEN_DEBUG_CONVOLUTION_DETERMINISTIC)
+        GTEST_SKIP() << "MIOPEN_DEBUG_CONVOLUTION_DETERMINISTIC is set";
+    if(static_cast<bool>(MIOPEN_DISABLE_USERDB) || miopen::IsUserDbDisabled())
+        GTEST_SKIP() << "User db is disabled";
+
+#if !MIOPEN_DISABLE_USERDB
+    struct TestPerfConfig
+    {
+        std::string value;
+        void Serialize(std::ostream& s) const { s << value; }
+        bool Deserialize(const std::string& s)
+        {
+            value = s;
+            return true;
+        }
     };
 
-    const auto key_default =
-        miopen::DbRecord(miopen::DbKinds::PerfDb, make_problem(false)).GetKey();
-    const auto key_det = miopen::DbRecord(miopen::DbKinds::PerfDb, make_problem(true)).GetKey();
-    EXPECT_FALSE(key_default.empty());
-    EXPECT_EQ(key_det, key_default);
+    struct ScopedEmbedFsOverride
+    {
+        bool saved = std::exchange(miopen::debug::rordb_embed_fs_override(), true);
+        ~ScopedEmbedFsOverride() { miopen::debug::rordb_embed_fs_override() = saved; }
+    };
+
+    const ScopedEmbedFsOverride embed_fs_override;
+    const auto prob_default = MakeDeterministicPerfDbProblem(false);
+    const auto prob_det     = MakeDeterministicPerfDbProblem(true);
+    const miopen::TempFile sys_file{"miopen.test.conv_det_perf_db.sys"};
+    const miopen::TempFile user_file{"miopen.test.conv_det_perf_db.user"};
+    const std::string solver_id = "ConvHipImplicitGemmGroupWrwXdlops";
+
+    {
+        miopen::PlainTextDb sys_db{miopen::DbKinds::PerfDb, sys_file};
+        ASSERT_TRUE(
+            sys_db.Update(prob_default, solver_id, TestPerfConfig{"sys_default_cfg"}).has_value());
+    }
+
+    miopen::MultiFileDb<miopen::ReadonlyRamDb, miopen::RamDb, true> db{
+        miopen::DbKinds::PerfDb, sys_file, user_file};
+
+    // Before deterministic tuning, default mode reads the system record and deterministic misses.
+    TestPerfConfig loaded;
+    ASSERT_TRUE(db.Load(prob_default, solver_id, loaded));
+    EXPECT_EQ(loaded.value, "sys_default_cfg");
+    EXPECT_FALSE(db.Load(prob_det, solver_id, loaded));
+
+    // Deterministic tuning writes to the user db without shadowing the default-mode system record.
+    ASSERT_TRUE(db.Update(prob_det, solver_id, TestPerfConfig{"user_det_cfg"}).has_value());
+    ASSERT_TRUE(db.Load(prob_default, solver_id, loaded));
+    EXPECT_EQ(loaded.value, "sys_default_cfg");
+    ASSERT_TRUE(db.Load(prob_det, solver_id, loaded));
+    EXPECT_EQ(loaded.value, "user_det_cfg");
+
+    // Removing the deterministic user record leaves the default-mode system record intact.
+    ASSERT_TRUE(db.Remove(prob_det, solver_id));
+    EXPECT_FALSE(db.Load(prob_det, solver_id, loaded));
+    ASSERT_TRUE(db.Load(prob_default, solver_id, loaded));
+    EXPECT_EQ(loaded.value, "sys_default_cfg");
+#endif
 }
 
 INSTANTIATE_TEST_SUITE_P(Quick, CPU_ConvProblemDescriptionPerfDbKey_NONE, testing::Values(0));
