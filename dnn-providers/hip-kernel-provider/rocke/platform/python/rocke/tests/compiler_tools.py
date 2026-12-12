@@ -23,7 +23,7 @@ from .lanes import BUILD_VARIANT, skip_until_reason
 
 __all__ = [
     "REQUIRE_COMPILER_TOOLS_ENV",
-    "require_hipcc",
+    "require_hip_compiler",
     "require_hsaco_tools",
     "require_tools_or_skip",
 ]
@@ -57,11 +57,13 @@ def require_hsaco_tools() -> None:
         )
 
 
-def require_hipcc() -> None:
+def require_hip_compiler() -> None:
     """Skip the running test (see :func:`require_tools_or_skip`) unless
-    ``hipcc``, which ``rocke.helpers.compile.compile_kernel_via_hipcc`` runs, is
-    on PATH. A case whose subject is the hipcc compile route calls it before it
+    ``amdclang++``, which ``rocke.helpers.compile.compile_kernel_via_hip`` runs, is
+    on PATH. A case whose subject is the HIP compile route calls it before it
     compiles; a case that only checks a kernel compiles through COMGR instead,
     which every test environment has."""
-    if shutil.which("hipcc") is None:
-        require_tools_or_skip("hipcc is not on PATH (compile_kernel_via_hipcc runs it)")
+    if shutil.which("amdclang++") is None:
+        require_tools_or_skip(
+            "amdclang++ is not on PATH (compile_kernel_via_hip runs it)"
+        )

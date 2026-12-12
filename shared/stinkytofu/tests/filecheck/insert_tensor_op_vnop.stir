@@ -1,0 +1,90 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+#
+# RUN: %stinkytofu-opt --arch gfx1250 %s --InsertTensorOpVNopPass --InsertTensorOpVNopPass --print-output
+#
+# A 32-bit v_nop is the next instruction after every tensor op. A second v_nop goes in front of
+# s_wait_alu, s_delay_alu or s_set_vgpr_msb when that is what follows the first. The pass runs
+# twice here: the second run must change nothing.
+
+#--- One tensor op; back-to-back tensor ops; a v_nop already there is kept.
+# CHECK-LABEL: @tensor_op_vnop
+# CHECK: tensor_load_to_lds
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: s_mov_b32
+# CHECK-NEXT: tensor_load_to_lds
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: tensor_store_from_lds
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: s_mov_b32
+# CHECK-NEXT: tensor_load_to_lds
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: s_mov_b32
+st.func @tensor_op_vnop() {
+^entry:
+  "st.tensor_load_to_lds"(s[0:3], s[4:11])
+  s40 = "st.s_mov_b32"(s41)
+  "st.tensor_load_to_lds"(s[0:3], s[4:11])
+  "st.tensor_store_from_lds"(s[0:3], s[4:11])
+  s40 = "st.s_mov_b32"(s41)
+  "st.tensor_load_to_lds"(s[0:3], s[4:11])
+  "st.v_nop"()
+  s40 = "st.s_mov_b32"(s41)
+  "st.s_endpgm"()
+}
+
+#--- Second v_nop before s_wait_alu, s_delay_alu and s_set_vgpr_msb, also when the v_nop
+#    already there is followed by one.
+# CHECK-LABEL: @tensor_op_second_vnop
+# CHECK: tensor_load_to_lds
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: s_wait_alu
+# CHECK-NEXT: tensor_load_to_lds
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: s_delay_alu
+# CHECK-NEXT: tensor_load_to_lds
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: s_set_vgpr_msb
+st.func @tensor_op_second_vnop() {
+^entry:
+  "st.tensor_load_to_lds"(s[0:3], s[4:11])
+  "st.s_wait_alu"() { mod.waitalu = { va_vdst = 0 } }
+  "st.tensor_load_to_lds"(s[0:3], s[4:11])
+  "st.v_nop"()
+  "st.s_delay_alu"() { mod.delayalu = { instid0Type = "VALU", instid0Distance = 1 } }
+  "st.tensor_load_to_lds"(s[0:3], s[4:11])
+  "st.s_set_vgpr_msb"(0)
+  "st.s_endpgm"()
+}
+
+#--- At a block end the v_nop stays in the block, before the branch or s_endpgm. A fallthrough
+#    into a block that starts with s_wait_alu gets the second v_nop before the label.
+# CHECK-LABEL: @tensor_op_block_end
+# CHECK: tensor_load_to_lds
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: s_cbranch_scc1
+# CHECK: tensor_load_to_lds
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: Successors: ^next
+# CHECK-NEXT: ^next:
+# CHECK-NEXT: s_wait_alu
+# CHECK-NEXT: tensor_load_to_lds
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: s_endpgm
+st.func @tensor_op_block_end() {
+^entry:
+  "st.tensor_load_to_lds"(s[0:3], s[4:11])
+  "st.s_cbranch_scc1"("next", SCC0)
+  Successors: ^next, ^fall
+^fall:
+  "st.tensor_load_to_lds"(s[0:3], s[4:11])
+  Successors: ^next
+^next:
+  "st.s_wait_alu"() { mod.waitalu = { va_vdst = 0 } }
+  "st.tensor_load_to_lds"(s[0:3], s[4:11])
+  "st.s_endpgm"()
+}

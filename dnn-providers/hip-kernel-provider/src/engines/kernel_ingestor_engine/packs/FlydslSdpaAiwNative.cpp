@@ -187,43 +187,30 @@ std::array<int64_t, 2> windowFor(const FlydslSdpaRdnaBinding& binding, const Sdp
     return {left, right};
 }
 
-/// VarlenBits for padding, on each side: lengths from an array, one per batch (INDIVIDUAL),
-/// each batch's rows at its own base (not stacked, position IMPLIED) -- fmha_abi_gfx1201.py
-/// `VARLEN_SEQUSED_CACHE_SIDE`. Q's byte, then K's; the LSE layout bits stay 0, overridden by
-/// the LSE's own strides.
-constexpr int32_t VARLEN_PADDED_SIDE = 0x04;
-constexpr int32_t VARLEN_PADDED_BITS = VARLEN_PADDED_SIDE | (VARLEN_PADDED_SIDE << 8);
-
-/// VarlenBits for packed (THD) sequences, on each side: every sequence in one stacked tensor
-/// (STACKED), its bounds from a cumulative table (LENGTH CUMULATIVE), its first row the table's
-/// own entry (POSITION REUSE) -- fmha_abi_gfx1201.py `VARLEN_COMPACT_SIDE`, AOTriton's
-/// `cu_seqlens`. The kernel then reads no batch stride. The LSE layout bits stay 0, overridden by
-/// the LSE's own strides, whose batch term the kernel multiplies by 0 here.
+/// VarlenBits per-side encodings (fmha_abi_gfx1201.py).
+constexpr int32_t VARLEN_DENSE_SIDE = 0x00;
+constexpr int32_t VARLEN_PADDED_SIDE = 0x02;
+constexpr int32_t VARLEN_SEQUSED_CACHE_SIDE = 0x04;
 constexpr int32_t VARLEN_COMPACT_SIDE = 0x0B;
-constexpr int32_t VARLEN_COMPACT_BITS = VARLEN_COMPACT_SIDE | (VARLEN_COMPACT_SIDE << 8);
-
-/// VarlenBits for packed sequences with `seq_len_kv` alone (PyTorch's `seqused_k`, SEM-028):
-/// Q's side compact, K's side every sequence in one stacked tensor (STACKED), its length from
-/// the per-batch array (LENGTH INDIVIDUAL), its first row from K's table (POSITION ARRAY) --
-/// fmha_abi_gfx1201.py `varlen_seqused_k` with `VARLEN_SEQUSED_PACKED_SIDE`.
+constexpr int32_t VARLEN_STRIDED_SIDE = 0x13;
 constexpr int32_t VARLEN_SEQUSED_PACKED_SIDE = 0x15;
-constexpr int32_t VARLEN_SEQUSED_K_BITS = VARLEN_COMPACT_SIDE | (VARLEN_SEQUSED_PACKED_SIDE << 8);
 
-/// The kernel's variable-length arguments (seqinfo_q0 .. max_seqlen_k): where each batch's
-/// sequences live and how long they are. A dense graph passes no arrays and bits 0, which the
-/// kernel reads as every sequence S_max long at its batch's own base. A padded one passes the
-/// per-batch length arrays, and the graph's extents as the maxima the grid and the dropout
-/// stream are laid out by.
+/// The kernel's variable-length arguments (seqinfo_q0 .. max_seqlen_k, plus per-operand
+/// offset tables and padfill len_cumulative).
 struct AiwVarlenArgs
 {
     void* seqinfoQ0 = nullptr;
     void* seqinfoQ1 = nullptr;
     void* seqinfoK0 = nullptr;
     void* seqinfoK1 = nullptr;
+    void* seqinfoV1 = nullptr;
+    void* seqinfoO1 = nullptr;
+    void* seqinfoLse = nullptr;
     int32_t bits = 0;
     int32_t numSeqlens = 0;
     int32_t maxSeqlenQ = 0;
     int32_t maxSeqlenK = 0;
+    int32_t lenCumulative = 0;
 };
 
 AiwVarlenArgs aiwVarlenArgs(const FlydslSdpaRdnaBinding& binding,
@@ -234,28 +221,51 @@ AiwVarlenArgs aiwVarlenArgs(const FlydslSdpaRdnaBinding& binding,
     AiwVarlenArgs args;
     args.maxSeqlenQ = static_cast<int32_t>(problem.seqLenQ);
     args.maxSeqlenK = static_cast<int32_t>(problem.seqLenKv);
-    if(binding.packed() && queryLengthsFromOffsets(binding.seqLenQ, binding.raggedOffsetQ))
+    int32_t qSide = VARLEN_DENSE_SIDE;
+    int32_t kSide = VARLEN_DENSE_SIDE;
+    if(binding.packed())
     {
-        args.seqinfoQ0 = optionalBuffer(binding.raggedOffsetQ, deviceBuffers, numDeviceBuffers);
-        args.seqinfoK0 = optionalBuffer(binding.seqLenKv, deviceBuffers, numDeviceBuffers);
-        args.seqinfoK1 = optionalBuffer(binding.raggedOffsetKv, deviceBuffers, numDeviceBuffers);
-        args.bits = VARLEN_SEQUSED_K_BITS;
-        args.numSeqlens = static_cast<int32_t>(problem.batch);
+        if(!binding.padded()
+           || queryLengthsFromOffsets(
+               binding.seqLenQ, binding.raggedOffsetQ, binding.queryCumulative))
+        {
+            qSide = VARLEN_COMPACT_SIDE;
+            args.seqinfoQ0 = optionalBuffer(binding.raggedOffsetQ, deviceBuffers, numDeviceBuffers);
+        }
+        else
+        {
+            qSide = binding.queryCumulative ? VARLEN_STRIDED_SIDE : VARLEN_SEQUSED_PACKED_SIDE;
+            args.seqinfoQ0 = optionalBuffer(binding.seqLenQ, deviceBuffers, numDeviceBuffers);
+            args.seqinfoQ1 = optionalBuffer(binding.raggedOffsetQ, deviceBuffers, numDeviceBuffers);
+        }
+        args.seqinfoO1 = optionalBuffer(binding.raggedOffsetO, deviceBuffers, numDeviceBuffers);
+        args.seqinfoLse
+            = optionalBuffer(binding.raggedOffsetStats, deviceBuffers, numDeviceBuffers);
+
+        if(!binding.padded())
+        {
+            kSide = VARLEN_COMPACT_SIDE;
+            args.seqinfoK0 = optionalBuffer(binding.raggedOffsetK, deviceBuffers, numDeviceBuffers);
+        }
+        else
+        {
+            kSide = binding.keyCumulative ? VARLEN_STRIDED_SIDE : VARLEN_SEQUSED_PACKED_SIDE;
+            args.seqinfoK0 = optionalBuffer(binding.seqLenKv, deviceBuffers, numDeviceBuffers);
+            args.seqinfoK1 = optionalBuffer(binding.raggedOffsetK, deviceBuffers, numDeviceBuffers);
+        }
+        args.seqinfoV1 = optionalBuffer(binding.raggedOffsetV, deviceBuffers, numDeviceBuffers);
     }
     else if(binding.padded())
     {
+        qSide = binding.queryCumulative ? VARLEN_PADDED_SIDE : VARLEN_SEQUSED_CACHE_SIDE;
+        kSide = binding.keyCumulative ? VARLEN_PADDED_SIDE : VARLEN_SEQUSED_CACHE_SIDE;
         args.seqinfoQ0 = optionalBuffer(binding.seqLenQ, deviceBuffers, numDeviceBuffers);
         args.seqinfoK0 = optionalBuffer(binding.seqLenKv, deviceBuffers, numDeviceBuffers);
-        args.bits = VARLEN_PADDED_BITS;
-        args.numSeqlens = static_cast<int32_t>(problem.batch);
     }
-    else if(binding.packed())
-    {
-        args.seqinfoQ0 = optionalBuffer(binding.raggedOffsetQ, deviceBuffers, numDeviceBuffers);
-        args.seqinfoK0 = optionalBuffer(binding.raggedOffsetKv, deviceBuffers, numDeviceBuffers);
-        args.bits = VARLEN_COMPACT_BITS;
-        args.numSeqlens = static_cast<int32_t>(problem.batch);
-    }
+    args.bits = qSide | (kSide << 8);
+    args.numSeqlens
+        = (binding.padded() || binding.packed()) ? static_cast<int32_t>(problem.batch) : 0;
+    args.lenCumulative = binding.queryCumulative ? 1 : 0;
     return args;
 }
 
@@ -341,18 +351,6 @@ bool flydslSdpaAiwKernelMatches(const MatchContext& context,
         return false;
     }
     if(!maskServesEverySequence(binding))
-    {
-        return false;
-    }
-    // Packed sequences with both per-batch lengths (each sequence its length's tokens from its
-    // table entry): the kernel could read them (LENGTH INDIVIDUAL, POSITION ARRAY, a length
-    // clamped to Max_seqlen_q, and no fill launch for a packed graph), but this engine does not
-    // take the form yet: serving it needs its query lengths bound and device cases. The RDNA
-    // prefill objects serve it, on gfx12 too. seq_len_kv alone (PyTorch's seqused_k, SEM-028) is served: its
-    // query rows are the packed sequences' own, so no row is padded, and the key lengths are
-    // AOTriton's seqused_k (aiwVarlenArgs).
-    if(binding.padded() && binding.packed()
-       && !queryLengthsFromOffsets(binding.seqLenQ, binding.raggedOffsetQ))
     {
         return false;
     }
@@ -444,7 +442,7 @@ double flydslSdpaAiwScore(const MatchContext& /*context*/,
 // ---------------------------------------------------------------------------
 
 /**
- * @brief The kernel's 50 parameters, mirroring launch() one for one (generators/gen_sdpa_aiw.py
+ * @brief The kernel's 58 parameters, mirroring launch() one for one (generators/gen_sdpa_aiw.py
  *        `_PARAMS`, with their names in each object's manifest).
  *
  * Q, K, V, B, O, LSE and four varlen pointers; varlen_bits, num_seqlens, max_seqlen_q,
@@ -452,10 +450,11 @@ double flydslSdpaAiwScore(const MatchContext& /*context*/,
  * more pointers; idropout_p (i32), dropout_scale (f32), num_head_q, num_head_k, hdim_qk,
  * hdim_vo (i32), sm_scale (f32); the (batch, head, sequence) strides of Q, K, V and O and the
  * mask's batch, head and query strides (i64); SINK and its head stride; the mask's key
- * stride; num_head_v (i32); the LSE's batch, head and sequence strides (i64).
+ * stride; num_head_v (i32); the LSE's batch, head and sequence strides (i64); seqinfo_v1,
+ * seqinfo_o1, seqinfo_lse (pointers); and mul_q, mul_k, mul_v, mul_o, mul_lse (i64).
  */
 /// The fill kernel's argument list: O, LSE and the per-batch query lengths; Max_seqlen_q and
-/// V's head dim; O's and the LSE's (batch, head, sequence) strides.
+/// V's head dim; O's and the LSE's (batch, head, sequence) strides; and len_cumulative (i32).
 const std::vector<KernelArgument>& flydslSdpaAiwFillSignature()
 {
     static const std::vector<KernelArgument> s_signature = [] {
@@ -465,6 +464,7 @@ const std::vector<KernelArgument>& flydslSdpaAiwFillSignature()
         std::vector<KernelArgument> signature(3, pointer);
         signature.insert(signature.end(), 2, i32);
         signature.insert(signature.end(), 6, i64);
+        signature.push_back(i32);
         return signature;
     }();
     return s_signature;
@@ -484,6 +484,8 @@ const std::vector<KernelArgument>& flydslSdpaAiwSignature()
         signature.push_back(f32);
         signature.insert(signature.end(), 15, i64);
         signature.insert(signature.end(), {pointer, i64, i64, i32, i64, i64, i64});
+        signature.insert(signature.end(), 3, pointer);
+        signature.insert(signature.end(), 5, i64);
         return signature;
     }();
     return s_signature;
@@ -836,7 +838,15 @@ public:
                     i32(problem.numVHeads),
                     s[4][0],
                     s[4][1],
-                    s[4][2]);
+                    s[4][2],
+                    varlen.seqinfoV1,
+                    varlen.seqinfoO1,
+                    varlen.seqinfoLse,
+                    binding.mulQ,
+                    binding.mulK,
+                    binding.mulV,
+                    binding.mulO,
+                    binding.mulStats);
 
         // The padded rows, O = 0 and LSE = -inf: rows the main kernel never stores, on the
         // same stream (aiw modification 10).
@@ -853,7 +863,8 @@ public:
                          s[3][2],
                          s[4][0],
                          s[4][1],
-                         s[4][2]);
+                         s[4][2],
+                         varlen.lenCumulative);
         }
         // The keep mask the main launch applied, on its stream after it.
         if(preparedSdpa.dropoutMask().has_value())

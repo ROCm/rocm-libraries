@@ -54,11 +54,13 @@ from enum import IntEnum
 from operator import index
 from typing import Any, Tuple
 
+from rocke.helpers.attention_band import I32_FAR, is_sliding_window_below_i32_far
 from rocke.helpers.spec import require_annotated_bool_fields
 
 # Re-exported, never redeclared: the tiled kernel specs name their band by these
 # ordinals (``mask_type()``), so the ordinals have one home, beside that mapping.
 from kernels.common.attention_mask_type import AttentionMaskType
+from kernels.common.attention_dense_spec import DEFAULT_OFF_DENSE_OPTIONS
 from kernels.common.attention_unified import (
     UnifiedAttentionProblem,
     gfx942_3d_kv_needs_i64_addr,
@@ -83,6 +85,9 @@ ATTENTION_ABI_VERSION = "hipkg-attention-unified/v2"
 # The query-side options of a packed request: each is an ``AttentionRequest``
 # field, the feature it reports, and the RDNA WMMA prefill spec field it sets.
 QUERY_SIDE_OPTIONS = ("dense_q", "seqused_q")
+# Default-off split-KV reduce flags omitted from tuning cache keys and defaults
+# fingerprints while False, so existing stored spec hashes and pins stay valid.
+DEFAULT_OFF_REDUCE_OPTIONS = ("use_scalar_reduce",)
 # The additive bias dtypes an ``AttentionRequest`` names: fp32, or the Q dtype.
 ATTN_BIAS_DTYPES = ("f32", "q")
 
@@ -477,6 +482,14 @@ def _request_errors(
     explicit_right = req.window_right is not None and int(req.window_right) >= 0
     if int(req.sliding_window) < 0:
         errors.append("sliding_window must be nonnegative")
+    else:
+        # Refused, where a right bound this far is folded to unbounded
+        # (band_right_bound): the right bound reaches the kernels only through
+        # the normalised band, but every candidate builds its problem or spec
+        # from the request's raw window. Refusing never computes another band.
+        ok, why = is_sliding_window_below_i32_far(int(req.sliding_window))
+        if not ok:
+            errors.append(why)
     for field in ("window_left", "window_right"):
         value = getattr(req, field)
         if value is not None and (int(value) < -1 or int(value) > 0x7FFF_FFFF):
@@ -706,6 +719,14 @@ class AttentionBand:
         return -1 if self.right_bound is None else self.right_bound
 
 
+def band_right_bound(right_bound: int) -> int | None:
+    """A request's ``right_bound`` as ``AttentionBand.right_bound``: ``None``
+    (unbounded) for -1 and for a bound at or past ``I32_FAR`` (2**30), which is past
+    every key; the kernels refuse such a bound, as ``q + right_bound`` would
+    overflow i32."""
+    return None if right_bound < 0 or right_bound >= I32_FAR else right_bound
+
+
 def _implied_alignment(mask_type) -> Alignment:
     """The alignment an unset ``diagonal_alignment`` stands for: the causal kinds
     name their own, NO_MASK / SLIDING_WINDOW default to top-left (hipDNN)."""
@@ -730,6 +751,10 @@ def normalize_band(
     * ``NO_MASK`` / ``SLIDING_WINDOW`` read the ``(sliding_window, right_bound,
       diagonal_alignment)`` trio as given, so ``NO_MASK`` + window is a non-causal
       left-only band (cuDNN semantics). ``SLIDING_WINDOW`` needs at least one bound.
+      A ``right_bound >= I32_FAR`` (2**30) is past every key and is folded to
+      unbounded (the kernels reject it: ``q + right_bound`` would overflow i32). A
+      window that far is refused by the request checks instead (``_request_errors``
+      says why).
     * Arches without the band kernels serve ``NO_MASK`` by the legacy causal body
       (``_has_no_mask_kernel``); see the known gap above.
     * Full attention ignores the alignment, and with one query row per sequence
@@ -780,7 +805,9 @@ def normalize_band(
                 return AttentionBand(left_bound, 0, Alignment.BOTTOM_RIGHT)
             if right != 0:
                 raise ValueError(_BAND_GFX950_ONLY_ERROR)
-        right_bound = None if right < 0 else right
+        # Folded after the arch gate so arches without the band kernels still
+        # refuse it instead of taking the legacy causal body.
+        right_bound = band_right_bound(right)
         align = Alignment.TOP_LEFT if alignment is None else Alignment(int(alignment))
     if left_bound is None and right_bound is None:
         # Full attention: the alignment is moot; one query row sees every key.
@@ -1048,12 +1075,18 @@ class AttentionTuningSpec:
             # token-major), so those keys and the spec_hash taken over them are the
             # ones stored before the fields existed. The RDNA WMMA prefill
             # ``dense_q`` / ``seqused_q`` layout options (from the request's fields
-            # of the same names) are left out the same way while they are off.
+            # of the same names) and the opt-in gfx950 split-KV reduce flag
+            # ``use_scalar_reduce`` are left out the same way while they are off.
             return tuple(
                 (f.name, repr(getattr(spec, f.name)))
                 for f in fields(spec)
                 if not (
-                    f.name in ("emit_lse", *QUERY_SIDE_OPTIONS)
+                    f.name
+                    in (
+                        "emit_lse",
+                        *DEFAULT_OFF_REDUCE_OPTIONS,
+                        *QUERY_SIDE_OPTIONS,
+                    )
                     and not getattr(spec, f.name)
                 )
                 and not (f.name == "lse_layout" and spec.lse_layout == "token_major")

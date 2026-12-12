@@ -176,7 +176,7 @@ _PARAMS = {
         # offset, the offset's by-value part (two words), the keep threshold and the
         # scale (vendored-kernel modification 32).
         ("RowOffQ", "tensor"),
-        ("RowOffKv", "tensor"),
+        ("RowOffK", "tensor"),
         ("DropoutSeed", "tensor"),
         ("DropoutOffset", "tensor"),
         ("dropout_offset2_lo", "i32"),
@@ -185,6 +185,14 @@ _PARAMS = {
         ("dropout_scale", "f32"),
         # V's own group size, Hq / Hv (vendored-kernel modification 42).
         ("v_group", "i32"),
+        ("RowOffV", "tensor"),
+        ("RowOffO", "tensor"),
+        ("RowOffLse", "tensor"),
+        ("mul_q", "i32"),
+        ("mul_k", "i32"),
+        ("mul_v", "i32"),
+        ("mul_o", "i32"),
+        ("mul_lse", "i32"),
     ),
 }
 
@@ -304,7 +312,18 @@ def _llvm_options(instance: Instance, arch: str) -> dict:
         knobs.get("kv_align", 0),
     ) in _GENERIC_TRACKER_OBJECTS:
         return {"amdgpu-use-amdgpu-trackers": True}
-    return dict(_GENERIC_LLVM_OPTIONS.get((arch, knobs["head_dim"]), {}))
+    opts = dict(_GENERIC_LLVM_OPTIONS.get((arch, knobs["head_dim"]), {}))
+    if (
+        arch == "gfx942"
+        and instance.dtype == "bf16"
+        and knobs["head_dim"] == 64
+        and knobs["causal"] == 0
+        and knobs.get("has_bias", 0) == 1
+        and knobs.get("bias_kstrided", 0) == 1
+        and knobs.get("has_dropout", 0) == 1
+    ):
+        opts["disable-machine-licm"] = True
+    return opts
 
 
 def _build_one(instance: Instance, arch: str) -> bytes:

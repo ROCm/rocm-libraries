@@ -1050,6 +1050,9 @@ namespace TensileLite
             // tiles split into exactly the parts asked for. Older/custom kernels
             // decode equal parts and leave this false.
             bool dynamicUnevenParts = false;
+            // SupportStreamKDynamicParallel (GlobalParameters.py): the parallel
+            // bit is set only for these. Older/custom kernels leave this false.
+            bool dynamicParallel = false;
             // Kernel takes the ProbeAddr/ProbeEpoch/ProbeGrid tail args (CU-occupancy probe).
             bool occupancyProbe     = false;
             // Kernel reads bit 29 of the gemm_count arg (PureGemmArgBit) as "pure gemm call".
@@ -1364,6 +1367,16 @@ namespace TensileLite
         // Whether the decomposition, not the grid, sizes the partials: true on
         // the dynamic-queue path, except for handwritten kernels.
         bool streamKDynamicSizesPartials(bool effectiveDynamic) const;
+
+        // The reduction the launch runs: on the dynamic-queue path the
+        // decomposition's (dynamicSplit, nullptr elsewhere), otherwise
+        // getSKReduction(). Grid selection reads it (the tree-fixup bound and
+        // the flag-region clamp), so the workspace query, launch settings and
+        // launch summary all pass it to getPersistentGridImpl().
+        origami::reduction_t
+            streamKLaunchReduction(Problem const&                           problem,
+                                   Hardware const&                          hardware,
+                                   StreamK::Dynamic::KernelArguments const* dynamicSplit) const;
 
         // Reasons checkUniformSummationOrder() would refuse this launch.
         // Empty means the launch is row-uniform. requireSynchronizer is the

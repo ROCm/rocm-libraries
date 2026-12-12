@@ -310,18 +310,17 @@ namespace TensileLite
             break;
             default:
             {
-                if(m_bufferLength >= 16) // For complex
+                if(m_type == rocisa::DataType::ComplexFloat
+                   && m_bufferLength >= sizeof(std::complex<float>))
                 {
-                    if(m_type == rocisa::DataType::ComplexFloat)
-                    {
-                        std::complex<float>* c_buffer = (std::complex<float>*)m_buffer;
-                        os << *c_buffer;
-                    }
-                    else if(m_type == rocisa::DataType::ComplexDouble)
-                    {
-                        std::complex<double>* z_buffer = (std::complex<double>*)m_buffer;
-                        os << *z_buffer;
-                    }
+                    os << *(std::complex<float>*)m_buffer;
+                    return;
+                }
+                if(m_type == rocisa::DataType::ComplexDouble
+                   && m_bufferLength >= sizeof(std::complex<double>))
+                {
+                    os << *(std::complex<double>*)m_buffer;
+                    return;
                 }
                 throw std::runtime_error("Unsupported ConstantVariant append type.");
             }
@@ -602,6 +601,34 @@ namespace TensileLite
                        : solution.streamKDynamicDecomposition(
                            problem, hardware, problem.getNumTiles(solution.sizeMapping, 1));
         }
+
+        // Dynamic work-queue launches run tree reduction unless the
+        // decomposition chose parallel (StreamK::Dynamic::KernelArguments::parallel).
+        inline bool streamKDynamicParallel(PersistentLaunchSettings const& launch)
+        {
+            return launch.reduction == origami::reduction_t::parallel
+                   && launch.effectiveWorkAssignment == StreamK::WorkAssignment::DynamicWorkQueue;
+        }
+
+        // Static parallel reduction passes Flags == nullptr, which is how its
+        // kernels tell it from tree reduction; the dynamic path keeps the Flags
+        // for its work queues and signals parallel reduction with a mode bit.
+        inline bool streamKParallelWithoutFlags(PersistentLaunchSettings const& launch)
+        {
+            return launch.reduction == origami::reduction_t::parallel
+                   && !streamKDynamicParallel(launch);
+        }
+
+        // Parts per tile of a parallel reduction, the gsu of its PostGSU kernel.
+        inline size_t streamKParallelSplit(PersistentLaunchSettings const& launch, size_t tiles)
+        {
+            if(streamKDynamicParallel(launch))
+            {
+                TENSILE_ASSERT_EXC(launch.dynamicSplit.has_value());
+                return launch.dynamicSplit->split;
+            }
+            return tiles > 0 ? launch.grid / tiles : 0;
+        }
     }
 
     template <bool T_Debug, bool insertKernelArgs, typename KA>
@@ -763,7 +790,7 @@ namespace TensileLite
                 // which is what keeps two concurrent Stream-K kernels from clearing
                 // each other's flags.
                 args.template append<void const*>("ws", inputs.ws);
-                if(launch.reduction == origami::reduction_t::parallel)
+                if(streamKParallelWithoutFlags(launch))
                     args.template append<void*>("Flags", nullptr);
                 else
                     args.template append<void*>("Flags", inputs.Synchronizer);
@@ -855,7 +882,7 @@ namespace TensileLite
                 // For now grouped gemm is not supported and passes nullptr
                 TENSILE_ASSERT_EXC(hardware != nullptr);
 
-                if(launch.reduction == origami::reduction_t::parallel)
+                if(streamKParallelWithoutFlags(launch))
                     args.template append<void*>("Flags", nullptr);
                 else
                     args.template append<void*>("Flags", inputs.Synchronizer);
@@ -961,19 +988,27 @@ namespace TensileLite
                     const auto dynamicStreamkItems = StreamK::Dynamic::calculateKernelArgs(
                         *hardware, launchDynamicSplit(*this, launch, problem, *hardware), launch.grid);
 
-                    // Slot 2 aliases MagicShiftItersPerTile on the static
-                    // sub-path, whose top three bits are abit(31), the SK5 mode
-                    // bit(30) and the uniform-summation-order bit(29). The
-                    // dynamic sub-path never sets bit 29 -- the device reads 0
-                    // and takes the global mapping, which is all it has -- but
-                    // skTiles must still not collide with it. Free in practice:
-                    // dynamicStreamkItems.tiles <= tiles and a 2^29 tile count is unreachable.
+                    // Slot 2 aliases MagicShiftItersPerTile (see Slot2Bits).
+                    // skTiles must not collide with its top three bits. Free in
+                    // practice: dynamicStreamkItems.tiles <= tiles and a 2^29
+                    // tile count is unreachable.
                     TENSILE_ASSERT_EXC((dynamicStreamkItems.tiles
                                         & StreamK::Slot2Bits::TileReservedMask)
                                            == 0u
                                        && "Hybrid dynamic skTiles collides with mode/magic bits");
                     uint32_t packedSkTiles
                         = dynamicStreamkItems.tiles | StreamK::Slot2Bits::HybridModeBit;
+                    if(dynamicStreamkItems.parallel)
+                    {
+                        // Only for kernels that honour the bit, every tile split
+                        // and a launch sized for it (D/C are the workspace).
+                        TENSILE_ASSERT_EXC(internalArgsSupport.dynamicParallel
+                                           && dynamicStreamkItems.tiles == sk3_tiles
+                                           && dynamicStreamkItems.split >= 2
+                                           && launch.reduction == origami::reduction_t::parallel
+                                           && "Hybrid dynamic parallel reduction not expressible");
+                        packedSkTiles |= StreamK::Slot2Bits::DynamicParallelReductionBit;
+                    }
 
                     args.template append<uint32_t>("ItersPerTile",
                                                    sk3_itersPerTile);
@@ -4342,7 +4377,7 @@ namespace TensileLite
             if(usesStreamKSpatialCluster())
                 gsu = sk.clusterSchedule.parallelSplits;
             else if(tiles > 0)
-                gsu = sk.grid / tiles;
+                gsu = static_cast<uint32_t>(streamKParallelSplit(sk, tiles));
         }
 
         args.template append<uint32_t>(concatenate_if<T_Debug>("gsu"), gsu);
@@ -4426,8 +4461,9 @@ namespace TensileLite
             // If using post kernel with stream-k then it is doing parallel reduciton
             // Calculate the splitting factor
             auto tiles = problem.getNumTiles(sizeMapping, 1);
-            gsu = usesStreamKSpatialCluster() ? sk.clusterSchedule.parallelSplits
-                                             : sk.grid / tiles;
+            gsu = usesStreamKSpatialCluster()
+                      ? sk.clusterSchedule.parallelSplits
+                      : static_cast<uint32_t>(streamKParallelSplit(sk, tiles));
         }
         rv.kernelName = outputConversionKernelName(problem, inputs, vw, gsu);
         int additionalPaddingPerBatchGeneralBatch = 0;
@@ -5329,13 +5365,21 @@ namespace TensileLite
             //
             // Deliberate behavior change: tiles == 0 throws here instead of
             // dividing by zero (grouped-GEMM callers report 0 tiles).
-            const size_t reductionTiles = usesStreamKSpatialCluster()
-                ? launch.clusterSchedule.blocks : tiles;
-            if(launch.reduction == origami::reduction_t::parallel
-               && (reductionTiles == 0 || launch.grid / reductionTiles < 2))
+            if(launch.reduction == origami::reduction_t::parallel)
             {
-                throw std::runtime_error("hipblasLT Error: Cannot use Parallel reduction with "
-                                         "StreamK kernel with splitting factor < 2\n");
+                const size_t reductionTiles
+                    = usesStreamKSpatialCluster() ? launch.clusterSchedule.blocks : tiles;
+                size_t splittingFactor = 0;
+                if(reductionTiles > 0)
+                    splittingFactor
+                        = usesStreamKSpatialCluster()
+                              ? launch.grid / reductionTiles
+                              : streamKParallelSplit(launch, tiles);
+                if(splittingFactor < 2)
+                {
+                    throw std::runtime_error("hipblasLT Error: Cannot use Parallel reduction "
+                                             "with StreamK kernel with splitting factor < 2\n");
+                }
             }
 
             // Diagnostics only, and built lazily for the two reasons given above
@@ -5758,7 +5802,15 @@ namespace TensileLite
         }
         else if(auto groupedProblem = dynamic_cast<ContractionProblemGroupedGemm const*>(&problem))
         {
-            if(gemmProblem->getParams().gsu() != 0)
+            // Tuning parameters are carried by each gemm of the group.
+            bool customGsu = false;
+            bool customWgm = false;
+            for(auto const& gemm : groupedProblem->gemms)
+            {
+                customGsu = customGsu || gemm.getParams().gsu() != 0;
+                customWgm = customWgm || gemm.getParams().wgm() != 0;
+            }
+            if(customGsu)
             {
                 if(debug)
                 {
@@ -5767,7 +5819,7 @@ namespace TensileLite
                 }
                 pass = false;
             }
-            if(!internalArgsSupport.wgm && gemmProblem->getParams().wgm() != 0)
+            if(!internalArgsSupport.wgm && customWgm)
             {
                 if(debug)
                 {
@@ -5849,22 +5901,16 @@ namespace TensileLite
                 const bool effectiveDynamic = (sizeMapping.hasHybridAssignment())
                                                   ? streamK5EffectiveDynamic(problem, hardware)
                                                   : false;
+                const StreamK::Dynamic::KernelArguments dyn
+                    = resolveStreamKDynamicSplit(problem, hardware, tiles, effectiveDynamic);
                 // The dynamic path reserves one partial tile per part of a split
                 // tile and none for whole tiles (see streamKDynamicSizesPartials()).
                 if(streamKDynamicSizesPartials(effectiveDynamic))
-                {
-                    const StreamK::Dynamic::KernelArguments dyn
-                        = resolveStreamKDynamicSplit(problem, hardware, tiles, effectiveDynamic);
                     return size + partialTileSize(dyn.partialSlots());
-                }
-                // Only handwritten dynamic kernels get here. getSKReduction()
-                // decides here, while resolveStreamKSettings() /
-                // computeStreamKDecisions() pin dynamic launches to tree, so the
-                // query can report the parallel size while the launch runs tree.
-                // That cannot overrun the caller's buffer: the launch reserves
-                // partial tiles only when they fit the workspace it is given and
-                // otherwise falls back to DP.
-                auto   reductionStrat = getSKReduction(problem, hardware);
+                auto reductionStrat = streamKLaunchReduction(
+                    problem,
+                    hardware,
+                    StreamK::Dynamic::usesQueue(sizeMapping, effectiveDynamic) ? &dyn : nullptr);
                 size_t skGrid = getPersistentGridImpl(*this,
                                               problem,
                                               hardware,
@@ -6627,19 +6673,11 @@ namespace TensileLite
         sk.totalTiles = tiles;
         sk.argsVersion = internalArgsSupport.persistentLoopArgsVersion;
 
-        // Pinning dynamic launches to tree is a launch-site rule: for handwritten
-        // dynamic kernels requiredWorkspaceSize() asks getSKReduction(), so the
-        // query can size parallel while the launch runs tree -- see the note there.
-        if(sizeMapping.hasDynamicAssignment())
-            sk.reduction = origami::reduction_t::tree;
-        else if(sizeMapping.hasHybridAssignment())
-            sk.reduction = effectiveDynamic ? origami::reduction_t::tree
-                                            : getSKReduction(problem, hardware);
-        else
-            sk.reduction = getSKReduction(problem, hardware);
-        sk.smCountTarget             = problem.getParams().smCountTarget();
         if(StreamK::Dynamic::usesQueue(sizeMapping, effectiveDynamic))
             sk.dynamicSplit = streamKDynamicDecomposition(problem, hardware, tiles);
+        sk.reduction = streamKLaunchReduction(
+            problem, hardware, sk.dynamicSplit ? &*sk.dynamicSplit : nullptr);
+        sk.smCountTarget             = problem.getParams().smCountTarget();
         sk.grid = getPersistentGridImpl(*this,
                                 problem,
                                 hardware,
@@ -6648,11 +6686,6 @@ namespace TensileLite
                                 sizeMapping.hasHybridAssignment() ? &effectiveDynamic : nullptr,
                                 nullptr, nullptr, &sk.clusterGridClamp, &sk.selectedGrid,
                                 sk.dynamicSplit ? &*sk.dynamicSplit : nullptr);
-        // Same reconciliation, same helper, same triple as
-        // requiredWorkspaceSize(). Must run before the workspace-fit fallback
-        // below so that fallback sees the reduction the launch will use.
-        sk.reduction = StreamK::reconcileReduction(sk.reduction, sk.grid, tiles);
-
         // The dynamic path reserves one partial tile per part of a split tile and
         // none for whole tiles, so it never falls back to grid = tiles (see
         // streamKDynamicSizesPartials()).
@@ -6661,6 +6694,11 @@ namespace TensileLite
             sk.workspaceBytes = partialTileSize(sk.dynamicSplit->partialSlots());
             return sk;
         }
+
+        // Same reconciliation, same helper, same triple as
+        // requiredWorkspaceSize(). Must run before the workspace-fit fallback
+        // below so that fallback sees the reduction the launch will use.
+        sk.reduction = StreamK::reconcileReduction(sk.reduction, sk.grid, tiles);
 
         const bool streamKDP   = Debug::Instance().useStreamKDataParrallel();
         const bool forceDPOnly = sizeMapping.isPersistentDataParallel();
@@ -7132,7 +7170,22 @@ namespace TensileLite
             const size_t tiles = usesStreamKSpatialCluster()
                 ? launch.clusterSchedule.blocks : problem.getNumTiles(sizeMapping, 1);
 
-            if(launch.reduction == origami::reduction_t::parallel)
+            const bool dynamicQueue = sizeMapping.hasDynamicAssignment() || effectiveDynamic;
+            // Tree reduction and the dynamic-queue parallel reduction both keep
+            // the Flags the work queues and the arrival fixup use.
+            if(requireSynchronizer
+               && (launch.reduction == origami::reduction_t::tree
+                   || (launch.reduction == origami::reduction_t::parallel && dynamicQueue))
+               && sizeMapping.streamKAtomic == 0 && !sizeMapping.isPersistentDataParallel()
+               && synchronizer == nullptr)
+                return refuse("SynchronizerNull", "the StreamK Synchronizer/Flags pointer is null");
+
+            if(launch.reduction == origami::reduction_t::parallel && dynamicQueue)
+            {
+                // Hybrid's dynamic parallel reduction splits every tile alike
+                // and PostGSU sums the parts in part order, so it is row-uniform.
+            }
+            else if(launch.reduction == origami::reduction_t::parallel)
             {
                 // Parallel packs AddressFlags == 0 and does not use the tree
                 // static-split model. Admit only when the shared helper proves
@@ -7205,17 +7258,9 @@ namespace TensileLite
                                 + " perTileExtraIters=" + (perTileActive ? "1" : "0"));
                 }
 
-                // Mirrors the arg-packing condition: the ws/Flags pair is only
-                // appended for these kernels, and the device reads AddressFlags == 0
-                // as a request for the parallel reduction path.
-                if(requireSynchronizer && sizeMapping.streamKAtomic == 0
-                   && !sizeMapping.isPersistentDataParallel() && synchronizer == nullptr)
-                    return refuse("SynchronizerNull",
-                                  "the StreamK Synchronizer/Flags pointer is null");
-
                 // The dynamic-queue variants are row-uniform while every output
                 // tile stays whole (SKTiles 0) or every tile splits alike.
-                if(sizeMapping.hasDynamicAssignment() || effectiveDynamic)
+                if(dynamicQueue)
                 {
                     const StreamK::Dynamic::KernelArguments dyn
                         = launchDynamicSplit(*this, launch, problem, hardware);
@@ -7887,18 +7932,29 @@ namespace TensileLite
                 in.overrideSplit = pAMDGPU->skSplit;
             }
         }
-        // Split only arrival-fixup kernels (see InternalArgsSupport::arrivalFixup)
-        // with a dynamic path; this decomposition runs only on that path. Atomic
-        // kernels have no dynamic fixup to sum the parts with, and grouped GEMM
-        // keeps every tile whole.
+        // Split only on a dynamic path, where this decomposition runs, and never
+        // for atomic kernels, which have no dynamic fixup to sum the parts with;
+        // grouped GEMM keeps every tile whole. The arrival fixup also needs
+        // kernel support (see InternalArgsSupport::arrivalFixup); parallel
+        // reduction has its own conditions below.
         in.uniformSummationOrder = problem.getParams().uniformSummationOrder() != 0;
         const bool dynamicPath
             = sizeMapping.hasDynamicAssignment() || sizeMapping.hasHybridAssignment();
-        // Atomic partials add in arrival order; the fixup adds parts in part
-        // order, which keeps uniform summation order.
-        in.allowSplit = internalArgsSupport.arrivalFixup && sizeMapping.streamKAtomic == 0
-                        && !handwritten && dynamicPath
-                        && !problem.groupedGemm() && !Debug::Instance().useStreamKDataParrallel();
+        // Atomic partials add in arrival order; the fixup and PostGSU add parts
+        // in part order, which keeps uniform summation order.
+        const bool splittable = sizeMapping.streamKAtomic == 0 && !handwritten && dynamicPath
+                                && !problem.groupedGemm()
+                                && !Debug::Instance().useStreamKDataParrallel();
+        in.allowSplit = internalArgsSupport.arrivalFixup && splittable;
+        // Parallel reduction (Hybrid only) stores through the static parallel
+        // reduction's D-is-workspace arguments (strided batches only); its
+        // bias-gradient store assumes one tile per workgroup.
+        const bool parallelStoresSupported
+            = problemType.stridedBatched
+              && problem.batchMode() == ContractionProblemGemm::BATCHMODE::STRIDED
+              && !(problemType.useGradient && problemType.useBias);
+        in.allowParallel = internalArgsSupport.dynamicParallel && splittable
+                           && sizeMapping.hasHybridAssignment() && parallelStoresSupported;
         in.unevenParts = internalArgsSupport.dynamicUnevenParts;
         // Arrival counters (and per-part flags) start after the queue counters.
         const size_t prefixEntries = StreamK::Dynamic::queueRegionBytes(hardware) / sizeof(int);
@@ -7909,21 +7965,33 @@ namespace TensileLite
         // Without a hip AMDGPU and its analytical hardware there is no origami
         // input for the static grid, so every tile stays whole.
         auto const* hipAMDGPU = dynamic_cast<hip::HipAMDGPU const*>(&hardware);
-        if(in.allowSplit && hipAMDGPU != nullptr && hipAMDGPU->analyticalHardware != nullptr)
+        if((in.allowSplit || in.allowParallel) && hipAMDGPU != nullptr
+           && hipAMDGPU->analyticalHardware != nullptr)
         {
-            // Static StreamK's tree-reduction grid, through the fallback that
-            // keeps its tiles whole: the tree-fixup bounds
-            // (getPersistentGridImpl()). computeSplit() checks the partials
-            // of the split it keeps against the workspace.
-            const size_t grid = selectStaticGrid(
-                *this, problem, hardware, origami::reduction_t::tree, nullptr);
-            const size_t threadsPerWorkGroup = sizeMapping.workGroupSize.x
-                                               * sizeMapping.workGroupSize.y
-                                               * sizeMapping.workGroupSize.z;
-            in.staticGrid = StreamK::exceedsTreeFixupBounds(
-                                tiles, in.itersPerTile, grid, threadsPerWorkGroup)
-                                ? tiles
-                                : grid;
+            // The reduction static StreamK selects, and its parallel grid; it
+            // skips the tree-fixup bounds and the flag-region clamp for parallel.
+            if(in.allowParallel)
+                in.parallelSelected
+                    = getSKReduction(problem, hardware) == origami::reduction_t::parallel;
+            if(in.parallelSelected)
+                in.parallelGrid = selectStaticGrid(
+                    *this, problem, hardware, origami::reduction_t::parallel, nullptr);
+            if(in.allowSplit)
+            {
+                // Static StreamK's tree-reduction grid, through the fallback that
+                // keeps its tiles whole: the tree-fixup bounds
+                // (getPersistentGridImpl()). computeSplit() checks the partials
+                // of the split it keeps against the workspace.
+                const size_t grid = selectStaticGrid(
+                    *this, problem, hardware, origami::reduction_t::tree, nullptr);
+                const size_t threadsPerWorkGroup = sizeMapping.workGroupSize.x
+                                                   * sizeMapping.workGroupSize.y
+                                                   * sizeMapping.workGroupSize.z;
+                in.staticGrid = StreamK::exceedsTreeFixupBounds(
+                                    tiles, in.itersPerTile, grid, threadsPerWorkGroup)
+                                    ? tiles
+                                    : grid;
+            }
         }
         return StreamK::Dynamic::computeSplit(in);
     }
@@ -7940,6 +8008,15 @@ namespace TensileLite
     {
         return StreamK::Dynamic::usesQueue(sizeMapping, effectiveDynamic)
                && !handwrittenCustomKernel();
+    }
+
+    origami::reduction_t ContractionSolution::streamKLaunchReduction(
+        Problem const&                           problem,
+        Hardware const&                          hardware,
+        StreamK::Dynamic::KernelArguments const* dynamicSplit) const
+    {
+        return dynamicSplit != nullptr ? dynamicSplit->reduction()
+                                       : getSKReduction(problem, hardware);
     }
 
     // Single source of truth for the StreamK launch decisions. The reduction, grid,
@@ -8003,23 +8080,15 @@ namespace TensileLite
             = (sizeMapping.hasHybridAssignment()) ? streamK5EffectiveDynamic(problem, hardware) : false;
         d.effectiveDynamic = effectiveDynamic;
 
-        // Reduction strategy. SK4 and SK5-resolved-dynamic are unconditionally tree;
-        // everything else asks getSKReduction(). requiredWorkspaceSize() asks
-        // getSKReduction() for handwritten dynamic kernels -- see the note there.
-        origami::reduction_t reduction;
-        if(sizeMapping.hasDynamicAssignment())
-            reduction = origami::reduction_t::tree;
-        else if(sizeMapping.hasHybridAssignment())
-            reduction = effectiveDynamic ? origami::reduction_t::tree
-                                         : getSKReduction(problem, hardware);
-        else
-            reduction = getSKReduction(problem, hardware);
-
         const bool isDynamic = StreamK::Dynamic::usesQueue(sizeMapping, effectiveDynamic);
         d.isDynamic          = isDynamic;
 
         const StreamK::Dynamic::KernelArguments dyn
             = resolveStreamKDynamicSplit(problem, hardware, tiles, effectiveDynamic);
+
+        // Reduction strategy, as the launch settings pick it.
+        origami::reduction_t reduction
+            = streamKLaunchReduction(problem, hardware, isDynamic ? &dyn : nullptr);
 
         // Grid -- reuses getPersistentGridImpl (same call solve() makes), and captures the
         // fixed-grid / tree-bounds fallbacks plus the pre-tree-bounds "selected"
@@ -8047,16 +8116,6 @@ namespace TensileLite
         d.clusterDPGridClamped    = clusterDPClamp;
 
         size_t grid = gridInitial;
-
-        // Same reconciliation, same helper, same triple as
-        // resolveStreamKSettings() -- which is what solve() actually launches --
-        // and as requiredWorkspaceSize(). It has to run here, before the
-        // workspace-fit fallback below, for the same reason it does there: the
-        // fallback's `reduction == parallel` disjunct must see the reduction the
-        // launch will use. Omitting it would let this snapshot report a
-        // workspaceDP fallback (and a grid) that the launch never took, whenever
-        // the grid lands on a splitting factor below 2 with parallel selected.
-        reduction = StreamK::reconcileReduction(reduction, grid, tiles);
 
         const bool streamKDP   = Debug::Instance().useStreamKDataParrallel();
         const bool forceDPOnly = sizeMapping.isPersistentDataParallel();
@@ -8087,21 +8146,27 @@ namespace TensileLite
             needPartials   = dyn.partialSlots() > 0;
             idealWorkspace = partialTileSize(dyn.partialSlots());
         }
-        else if(grid > 0
-                && (reduction == origami::reduction_t::parallel
-                    || (StreamK::straddlesTiles(itersPerTile, grid, tiles) && !streamKDP
-                        && !forceDPOnly && !uniformOrderDP)))
+        else
         {
-            needPartials = true;
-            // The workspace holds the partial tiles only. The per-XCD work-queue
-            // counters live at the base of the flag buffer (AddressFlags), not
-            // here, so they need no room in it.
-            idealWorkspace = partialTileSize(grid);
-            if(idealWorkspace > problem.workspaceSize())
+            // As resolveStreamKSettings() and requiredWorkspaceSize() do: the
+            // fallback below must see the reduction the launch will use.
+            reduction = StreamK::reconcileReduction(reduction, grid, tiles);
+            if(grid > 0
+               && (reduction == origami::reduction_t::parallel
+                   || (StreamK::straddlesTiles(itersPerTile, grid, tiles) && !streamKDP
+                       && !forceDPOnly && !uniformOrderDP)))
             {
-                reduction                  = origami::reduction_t::tree;
-                grid                       = tiles;
-                d.workspaceDPFallbackFired = true;
+                needPartials = true;
+                // The workspace holds the partial tiles only. The per-XCD work-queue
+                // counters live at the base of the flag buffer (AddressFlags), not
+                // here, so they need no room in it.
+                idealWorkspace = partialTileSize(grid);
+                if(idealWorkspace > problem.workspaceSize())
+                {
+                    reduction                  = origami::reduction_t::tree;
+                    grid                       = tiles;
+                    d.workspaceDPFallbackFired = true;
+                }
             }
         }
 
