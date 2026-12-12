@@ -12,6 +12,8 @@ the same reason, instead of crashing.
 * A sliding window at or past I32_FAR (2**30) on the gfx942 and gfx950 2D and 3D
   entries and the gfx950 fastKV register-P entry: past every key, and its i32
   window terms would overflow.
+* A right_bound at or past I32_FAR on the gfx950 2D and 3D entries: past every
+  key, and q + right_bound would overflow i32.
 * The tiled-2D spec rules the C++ entries mirror -- the gfx950 32x32 atom
   geometry, the transposed-softmax VALU opts, grouped-KV2 softmax, the
   early-V schedule, and the rest of the gfx950 spec's rules (warp geometry,
@@ -172,6 +174,35 @@ def test_tiled_entries_refuse_a_window_past_i32_far_like_python(rocke_engine):
             fields = {**dataclasses.asdict(spec), "sliding_window": window}
             with pytest.raises(RuntimeError) as cpp_err:
                 getattr(rocke_engine, f"{binding}_lower_llvm")(fields, arch)
+            assert str(py_err.value) in str(cpp_err.value), binding
+
+
+def test_gfx950_tiled_entries_refuse_a_right_bound_past_i32_far_like_python(
+    rocke_engine,
+):
+    """A right_bound at or past I32_FAR (2**30) is refused by the gfx950 tiled 2D
+    and 3D specs and by their C++ entries, with the same text: past every key,
+    and q + right_bound would overflow i32. The gfx942 specs take no band."""
+    entries = {
+        "gfx950_attention_tiled_2d": Gfx950Spec2D(
+            num_query_heads=32, num_kv_heads=8, **_PROBLEM
+        ),
+        "gfx950_attention_tiled_3d": Gfx950Spec3D(
+            num_query_heads=32, num_kv_heads=8, num_segments=16, **_PROBLEM
+        ),
+    }
+    for binding, spec in entries.items():
+        for right_bound in (1 << 30, 2**31 - 1):
+            with pytest.raises(ValueError) as py_err:
+                dataclasses.replace(spec, right_bound=right_bound)
+            assert str(py_err.value) == (
+                "right_bound must be < 1073741824 (2**30): a larger bound is past "
+                "every key and would overflow the i32 band arithmetic; use -1 for "
+                f"unbounded, got {right_bound}"
+            )
+            fields = {**dataclasses.asdict(spec), "right_bound": right_bound}
+            with pytest.raises(RuntimeError) as cpp_err:
+                getattr(rocke_engine, f"{binding}_lower_llvm")(fields, "gfx950")
             assert str(py_err.value) in str(cpp_err.value), binding
 
 

@@ -47,11 +47,11 @@
 #include "rocke/helper_rocke.core.arch.h" /* rocke_archtarget_from_gfx, op_for_shape    */
 #include "rocke/helper_rocke.helpers.atoms.h" /* rocke_mfma_atom, make_c_warp_dstr_encoding */
 #include "rocke/helper_rocke.helpers.attention_arch_caps.h"
-#include "rocke/helper_rocke.helpers.attention_band.h" /* rocke_is_sliding_window_below_i32_far */
 #include "rocke/helper_rocke.helpers.distribution.h" /* make_static_tile_distribution            */
 #include "rocke/helper_rocke.helpers.spec.h" /* rocke_kernel_name_join                     */
 #include "rocke/helper_rocke.instances.common._fmha_common.h" /* rocke_attention_check_head_counts */
 #include "rocke/helper_rocke.instances.common.attention_arch.h" /* rocke_validate_tiled_attention_arch */
+#include "rocke/helper_rocke.instances.common.attention_mask_type.h" /* rocke_is_unified_band_below_i32_far */
 #include "rocke/instance_gfx950_attention_tiled_3d.h"
 #include "rocke/instance_gfx950_attention_tiled_3d_internal.h"
 #include "rocke/ir.h"
@@ -168,10 +168,11 @@ bool rocke_gfx950_unified_attention_3d_tiled_spec_validate(
                         s->right_bound);
         return false;
     }
-    /* The window literal (dist < sliding_window) is i32. */
+    /* Both band bounds stay below I32_FAR so every i32 band term fits. */
     {
         char why[ROCKE_ERR_MSG_CAP];
-        if(!rocke_is_sliding_window_below_i32_far(s->sliding_window, why, sizeof(why)))
+        if(!rocke_is_unified_band_below_i32_far(
+               s->sliding_window, s->right_bound, why, sizeof(why)))
         {
             rocke_i_set_err(b, ROCKE_ERR_VALUE, "%s", why);
             return false;

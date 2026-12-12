@@ -47,10 +47,10 @@
 #include "rocke/error_boundary.hpp" /* ckc::guard_builder boundary shim */
 #include "rocke/helper_helper_rocke.helpers.attention.h" /* binary_search_seq_idx */
 #include "rocke/helper_helper_rocke.instances.gfx942.attention_tiled_2d.h" /* rocke__mfma_32x32_c_* */
-#include "rocke/helper_rocke.helpers.attention_band.h" /* rocke_is_sliding_window_below_i32_far */
 #include "rocke/helper_rocke.helpers.spec.h" /* rocke_kernel_name_join, ROCKE_SPEC_FAIL */
 #include "rocke/helper_rocke.instances.common._fmha_common.h" /* rocke_attention_check_head_counts */
 #include "rocke/helper_rocke.instances.common.attention_arch.h" /* rocke_require_tiled_attention_arch */
+#include "rocke/helper_rocke.instances.common.attention_mask_type.h" /* rocke_is_unified_band_below_i32_far */
 #include "rocke/helper_rocke.instances.common.attention_tiled_2d_rules.h" /* shared tiled-2D spec rules */
 
 #include <math.h>
@@ -330,8 +330,9 @@ static bool g950_layout_band_and_warp_rules(const rocke_attention_tiled_2d_spec_
                         reason_cap,
                         "right_bound must be >= -1 (-1 = unbounded), got %d",
                         spec->right_bound);
-    /* The window literal and first_allowed_key are i32. */
-    if(!rocke_is_sliding_window_below_i32_far(spec->sliding_window, reason, reason_cap))
+    /* Both band bounds stay below I32_FAR so every i32 band term fits. */
+    if(!rocke_is_unified_band_below_i32_far(
+           spec->sliding_window, spec->right_bound, reason, reason_cap))
         return false;
     if(spec->right_bound != 0 && (spec->use_alibi || spec->use_qq_bias))
         ROCKE_SPEC_FAIL(reason,
