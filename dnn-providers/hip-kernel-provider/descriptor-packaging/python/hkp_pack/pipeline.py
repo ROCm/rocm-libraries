@@ -21,6 +21,7 @@ from .rocke_compile import (
     rocke_variant_key,
 )
 from .descriptors import (
+    DECLARATIVE_LAUNCH_SYMBOL,
     KPACK_DIR_NAME,
     canonical_id,
     _selected_entries,
@@ -31,7 +32,7 @@ from .descriptors import (
 )
 from .errors import HkpPackError
 from .generic_targets import GenericTargets, is_generic_shaped
-from .kernel_signature import kernel_signature
+from .kernel_signature import packed_kernel_fields
 from .kpack_resolver import load_kpack
 
 # The archive group every root packs under unless it names its own. One archive ships per
@@ -1672,7 +1673,7 @@ def _rewrite_ukd_kpack(
     toc_key,
     sha256,
     *,
-    signature,
+    kernel_fields,
     packed_launches=None,
     toolchain_fields=None,
     rel_dir=Path("."),
@@ -1682,10 +1683,16 @@ def _rewrite_ukd_kpack(
 
     A UKD with `launches` ships `sources` instead of `kernel_source`: each entry a
     full kpack kernel_source (no `role`), its symbol read off the compiled launch
-    and its `toc_key`, `sha256` and `signature` from `packed_launches`
-    (`{launch: {toc_key, sha256, signature}}`, read off the object). Then
-    `toc_key`, `sha256` and `signature` above are unused, and the UKD reads at
+    and its `toc_key`, `sha256` and `fields` from `packed_launches`
+    (`{launch: {toc_key, sha256, fields}}`, read off the object). Then
+    `toc_key`, `sha256` and `kernel_fields` above are unused, and the UKD reads at
     document version 1.1 or later.
+
+    `kernel_fields` (and each launch's `fields`) is what `packed_kernel_fields`
+    reads off the code object for the kernel's symbol: its `signature` and its
+    launch limits, `max_flat_workgroup_size` and `group_segment_fixed_size`. Every
+    packed kernel source carries the limits, so every packed UKD reads at document
+    version 1.2 or later.
 
     `toolchain_fields` carries the fields describing what actually produced the kernel
     (HIP version, resolved comgr, rocKE wheel digest) as opposed to what the
@@ -1757,7 +1764,7 @@ def _rewrite_ukd_kpack(
                 "symbol": launch.symbol,
                 "sha256": packed_launches[name]["sha256"],
                 **_packed_identity(ukd.origin_kind, launch.observations),
-                "signature": packed_launches[name]["signature"],
+                **packed_launches[name]["fields"],
             }
             for name, launch in ukd.launches.items()
         }
@@ -1770,7 +1777,7 @@ def _rewrite_ukd_kpack(
             "symbol": ukd.symbol,
             "sha256": sha256,
             **_packed_identity(ukd.origin_kind, ukd.observations),
-            "signature": signature,
+            **kernel_fields,
         }
     doc = {
         "id": ukd.id,
@@ -1789,6 +1796,9 @@ def _rewrite_ukd_kpack(
     # Before `publish`, so the digest binds the version that ships.
     if ukd.launches:
         doc["version"] = sources.at_least(doc["version"], sources.SOURCES_VERSION)
+    # Every packed kernel source records its launch limits; `identity` reads at
+    # the same version.
+    doc["version"] = sources.at_least(doc["version"], sources.LAUNCH_LIMITS_VERSION)
     if any("identity" in ks for ks in sources.kernel_sources(doc).values()):
         doc["version"] = sources.at_least(doc["version"], sources.IDENTITY_VERSION)
     # Every shipped UKD carries the single shard arch, matching the KDP. Set it
@@ -1883,8 +1893,9 @@ def _launch_set(inter, entry):
 def _check_launch_sets(flat, inter):
     """Every kernel one dispatch handler serves names the same launch set, per shard.
 
-    One native dispatch handler declares one launch set, and the loader resolves it
-    from the `dispatch_symbol` of the KDP's UDD. A handler therefore serves every
+    One dispatch handler declares one launch set, and the loader resolves it from the
+    `dispatch_symbol` of the KDP's UDD, or to the reserved declarative-launch handler for
+    a declarative UDD. A handler therefore serves every
     kernel of every KDP whose UDD names that symbol, whether the KDPs share one UDD or
     name the symbol from two. A kernel with a different set, or a single-launch kernel
     beside a multi-launch one (whose set is empty), needs a KDP whose UDD names a
@@ -1899,7 +1910,10 @@ def _check_launch_sets(flat, inter):
     for kdp in inter.kdps:
         udd = udds.get(canonical_id(kdp.header["dispatch"]))
         if udd is not None:
-            scope = f"dispatch handler '{udd.doc['dispatch_symbol']}'"
+            # A declarative UDD resolves to the one reserved handler, which is
+            # single-launch like any handler that declares no launch names.
+            symbol = udd.doc.get("dispatch_symbol", DECLARATIVE_LAUNCH_SYMBOL)
+            scope = f"dispatch handler '{symbol}'"
         else:
             scope = f"KDP '{kdp.id}', whose dispatch names no UDD in this root,"
         by_set = by_handler.setdefault(scope, {})
@@ -1948,9 +1962,9 @@ def pack_arch(
     Each distinct (source,build) variant .co staged by compile_intermediate is
     packed once under its own toc_key; an authored hsaco UKD is packed from its
     own file instead. Both are rewritten to kpack; inline compiled UKDs go
-    hsaco->kpack, stamping toc_key + sha256 + signature and moving build into
-    provenance. Guarded against toc_key collisions (distinct inputs mapping to
-    one key).
+    hsaco->kpack, stamping toc_key + sha256 + signature + launch limits and
+    moving build into provenance. Guarded against toc_key collisions (distinct
+    inputs mapping to one key).
 
     A UKD of a pass-through kind takes the shard arch, keeps its authored
     kernel_source, and gets a provenance block naming its authored values. No
@@ -2006,7 +2020,7 @@ def pack_arch(
 
     variant_bytes = {}
     variant_sha = {}
-    variant_signature = {}
+    variant_fields = {}
     variant_source_build = {}
     for ukd in _all_ukds():
         for who, vk, symbol, sig, hsaco_file in _units(ukd):
@@ -2043,17 +2057,17 @@ def pack_arch(
                 )
             # Keyed on (variant, symbol), not on the variant alone: two UKDs
             # differing only by entry point share one blob and one toc_key, and
-            # each has its own argument list. Caching per variant would give the
-            # second one the first's signature, which no fixture with one symbol
-            # per variant can catch. The launches of one `sources` UKD are that
-            # case by construction.
-            signature_key = (vk, symbol)
-            if signature_key not in variant_signature:
+            # each has its own argument list and launch limits. Caching per variant
+            # would give the second one the first's, which no fixture with one
+            # symbol per variant can catch. The launches of one `sources` UKD are
+            # that case by construction.
+            fields_key = (vk, symbol)
+            if fields_key not in variant_fields:
                 if hsaco_file is not None:
                     # Authored bytes are arbitrary: a truncated or corrupt object
                     # fails the metadata parse with a parser-specific exception.
                     try:
-                        variant_signature[signature_key] = kernel_signature(
+                        variant_fields[fields_key] = packed_kernel_fields(
                             variant_bytes[vk], symbol, who
                         )
                     except HkpPackError:
@@ -2064,7 +2078,7 @@ def pack_arch(
                             f"hsaco file '{hsaco_file}': {_bounded_repr(exc)}"
                         ) from exc
                 else:
-                    variant_signature[signature_key] = kernel_signature(
+                    variant_fields[fields_key] = packed_kernel_fields(
                         variant_bytes[vk], symbol, who
                     )
 
@@ -2072,20 +2086,18 @@ def pack_arch(
         """The `_rewrite_ukd_kpack` arguments read off the packed objects."""
         if ukd.launches:
             return (None, None), {
-                "signature": None,
+                "kernel_fields": None,
                 "packed_launches": {
                     name: {
                         "toc_key": launch.variant_key,
                         "sha256": variant_sha[launch.variant_key],
-                        "signature": variant_signature[
-                            (launch.variant_key, launch.symbol)
-                        ],
+                        "fields": variant_fields[(launch.variant_key, launch.symbol)],
                     }
                     for name, launch in ukd.launches.items()
                 },
             }
         return (ukd.variant_key, variant_sha[ukd.variant_key]), {
-            "signature": variant_signature[(ukd.variant_key, ukd.symbol)]
+            "kernel_fields": variant_fields[(ukd.variant_key, ukd.symbol)]
         }
 
     kpack_path = None

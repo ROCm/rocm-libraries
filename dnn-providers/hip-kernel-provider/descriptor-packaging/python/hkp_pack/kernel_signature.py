@@ -1,4 +1,4 @@
-"""Kernel argument signatures, read out of the compiled code object.
+"""Kernel argument signatures and launch limits, read out of the compiled code object.
 
 The signature a descriptor records is derived from the object the packer just
 compiled, never typed by a kernel author. A hand-authored arity restates the
@@ -13,10 +13,17 @@ Argument NAMES are producer-dependent: clang emits `.args[].name` for OpenCL,
 where names are part of the ABI, and omits it for HIP `extern "C" __global__`
 kernels, so every kernel on the `hip` path here has `name: None`. The ASM/aiter
 objects do carry them. They are recorded when present and omitted when not.
+
+Launch limits are read from the same kernel entry: `.max_flat_workgroup_size`,
+which a kernel's `__launch_bounds__` sets and the compiler defaults otherwise, and
+`.group_segment_fixed_size`, its static LDS in bytes. The runtime refuses a launch
+whose block exceeds the first, or whose static plus dynamic LDS exceeds the
+device's, so they too come from the object and never from an author.
 """
 
 import struct
 
+from . import sources
 from .errors import HkpPackError
 
 _BUNDLE_MAGIC = b"__CLANG_OFFLOAD_BUNDLE__"
@@ -169,6 +176,62 @@ def exported_kernels(code_object, where):
     return sorted(str(kernel.get(".name")) for kernel in kernels)
 
 
+def _kernel_entry(code_object, symbol, where):
+    """`symbol`'s entry in the `amdhsa.kernels` list of `code_object`'s metadata."""
+    document = _metadata_document(amdgcn_object(code_object, where), where)
+
+    kernels = document.get("amdhsa.kernels")
+    if not kernels:
+        raise HkpPackError(f"{where}: AMDGPU metadata note lists no kernels")
+
+    for kernel in kernels:
+        if kernel.get(".name") == symbol:
+            return kernel
+
+    present = sorted(str(k.get(".name")) for k in kernels)
+    raise HkpPackError(
+        f"{where}: code object has no kernel named '{symbol}'; it holds "
+        f"{', '.join(present)}"
+    )
+
+
+def _signature_of(kernel):
+    arguments = []
+    for argument in kernel.get(".args") or []:
+        kind = argument[".value_kind"]
+        if kind.startswith(_HIDDEN_KIND_PREFIX):
+            continue
+        recorded = {
+            "kind": kind,
+            "size": argument[".size"],
+            "offset": argument[".offset"],
+        }
+        name = argument.get(".name")
+        if name is not None:
+            recorded["name"] = name
+        arguments.append(recorded)
+    return arguments
+
+
+def _launch_limits_of(kernel, symbol, where):
+    limits = {}
+    for key in sources.LAUNCH_LIMITS:
+        field = f".{key}"
+        if field not in kernel:
+            raise HkpPackError(
+                f"{where}: AMDGPU metadata of kernel '{symbol}' lacks '{field}', so "
+                "its launch limits cannot be read"
+            )
+        value = kernel[field]
+        if not sources.valid_launch_limit(key, value):
+            raise HkpPackError(
+                f"{where}: AMDGPU metadata of kernel '{symbol}' has '{field}' "
+                f"{value!r}, not {sources.launch_limit_range(key)}"
+            )
+        limits[key] = value
+    return limits
+
+
 def kernel_signature(code_object, symbol, where):
     """The marshalled argument list of `symbol` within `code_object`.
 
@@ -179,33 +242,27 @@ def kernel_signature(code_object, symbol, where):
     An empty list is a legitimate answer for a kernel that takes no arguments
     and is distinct from a missing signature, which raises.
     """
-    document = _metadata_document(amdgcn_object(code_object, where), where)
+    return _signature_of(_kernel_entry(code_object, symbol, where))
 
-    kernels = document.get("amdhsa.kernels")
-    if not kernels:
-        raise HkpPackError(f"{where}: AMDGPU metadata note lists no kernels")
 
-    for kernel in kernels:
-        if kernel.get(".name") != symbol:
-            continue
-        arguments = []
-        for argument in kernel.get(".args") or []:
-            kind = argument[".value_kind"]
-            if kind.startswith(_HIDDEN_KIND_PREFIX):
-                continue
-            recorded = {
-                "kind": kind,
-                "size": argument[".size"],
-                "offset": argument[".offset"],
-            }
-            name = argument.get(".name")
-            if name is not None:
-                recorded["name"] = name
-            arguments.append(recorded)
-        return arguments
+def kernel_launch_limits(code_object, symbol, where):
+    """The launch limits `symbol` was compiled with, within `code_object`.
 
-    present = sorted(str(k.get(".name")) for k in kernels)
-    raise HkpPackError(
-        f"{where}: code object has no kernel named '{symbol}'; it holds "
-        f"{', '.join(present)}"
-    )
+    Returns `{"max_flat_workgroup_size": n, "group_segment_fixed_size": n}`, read
+    from the kernel's `.max_flat_workgroup_size` (the most work-items one block
+    may hold) and `.group_segment_fixed_size` (its static LDS in bytes). A kernel
+    entry lacking either, or holding a value outside `sources.LAUNCH_LIMITS`'
+    range, raises: every code object a supported toolchain emits records both.
+    """
+    return _launch_limits_of(_kernel_entry(code_object, symbol, where), symbol, where)
+
+
+def packed_kernel_fields(code_object, symbol, where):
+    """What a packed kernel_source records about `symbol` from `code_object`:
+    `signature` (see `kernel_signature`) and the launch limits (see
+    `kernel_launch_limits`), from one parse of the metadata."""
+    kernel = _kernel_entry(code_object, symbol, where)
+    return {
+        "signature": _signature_of(kernel),
+        **_launch_limits_of(kernel, symbol, where),
+    }

@@ -17,8 +17,13 @@ from hkp_pack import desk_check
 from hkp_pack.descriptors import load_flat_input
 from hkp_pack.errors import HkpPackError
 from hkp_pack.hsaco_source import hsaco_variant_key
-from hkp_pack.kernel_signature import exported_kernels, kernel_signature
+from hkp_pack.kernel_signature import (
+    exported_kernels,
+    kernel_launch_limits,
+    kernel_signature,
+)
 from hkp_pack.pipeline import compile_intermediate
+from hkp_pack.sources import LAUNCH_LIMITS
 from pack_helpers import (
     ARCH,
     GENERIC_TARGETS,
@@ -40,9 +45,13 @@ extern "C" __global__ void KernelAdd(const float* a, const float* b, float* c)
     c[threadIdx.x] = a[threadIdx.x] + b[threadIdx.x];
 }
 
-extern "C" __global__ void KernelScale(float* x, float s)
+// Bounded, with static LDS, so its launch limits differ from KernelAdd's defaults.
+extern "C" __global__ void __launch_bounds__(128) KernelScale(float* x, float s)
 {
-    x[threadIdx.x] *= s;
+    __shared__ float staged[128];
+    staged[threadIdx.x] = x[threadIdx.x] * s;
+    __syncthreads();
+    x[threadIdx.x] = staged[127 - threadIdx.x];
 }
 
 // No launch below names this one.
@@ -150,9 +159,10 @@ def test_two_launches_on_one_unit_share_a_blob_and_keep_their_own_symbols(
     rocm_kpack_dir,
 ):
     """One translation unit and build is one compile and one toc_key. Each launch
-    keeps its authored `entry` and the argument list of that kernel, so a signature
-    cached per blob, or a symbol taken from the first launch, would show here. The
-    unit also exports a kernel no launch names, which is no error."""
+    keeps its authored `entry` and the argument list and launch limits of that
+    kernel, so either cached per blob, or a symbol taken from the first launch,
+    would show here. The unit also exports a kernel no launch names, which is no
+    error."""
     entries = {
         "add": _hip(entry="KernelAdd"),
         "scale": _hip(entry="KernelScale"),
@@ -164,7 +174,7 @@ def test_two_launches_on_one_unit_share_a_blob_and_keep_their_own_symbols(
     )
 
     ukd = _shipped(tmp_path)
-    # Version 1.2: each entry carries its compile's code identity.
+    # Version 1.2: each entry carries its compile's code identity and launch limits.
     assert "kernel_source" not in ukd and ukd["version"] == "1.2"
     add, scale = ukd["sources"]["add"], ukd["sources"]["scale"]
     # One compile, so one identity.
@@ -179,6 +189,17 @@ def test_two_launches_on_one_unit_share_a_blob_and_keep_their_own_symbols(
     assert [a["kind"] for a in add["signature"]] == ["global_buffer"] * 3
     assert [a["kind"] for a in scale["signature"]] == ["global_buffer", "by_value"]
     assert "KernelUnclaimed" in exported_kernels(blob, "test")
+    for launch in (add, scale):
+        limits = {key: launch[key] for key in LAUNCH_LIMITS}
+        assert limits == kernel_launch_limits(blob, launch["symbol"], "test")
+    assert (scale["max_flat_workgroup_size"], scale["group_segment_fixed_size"]) == (
+        128,
+        128 * 4,
+    )
+    assert (add["max_flat_workgroup_size"], add["group_segment_fixed_size"]) == (
+        1024,
+        0,
+    )
 
 
 @pytest.mark.parametrize(

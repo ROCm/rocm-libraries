@@ -206,8 +206,9 @@ Every tool that reads a packed tree takes that root: `--provenance-root` on
 `hsaco` names a prebuilt code object: `kernel_source: {kind: "hsaco", file, symbol}`.
 `file` resolves relative to the descriptor that names it, must stay inside the root, and
 has no root-relative fallback — the same rule as a `hip` `source`. No compile runs: the
-bytes are packed as-is into the arch's kpack, the kernel signature is read from the
-object's AMDGPU metadata as for a compiled object, and the UKD ships as `kind: kpack`.
+bytes are packed as-is into the arch's kpack, the kernel signature and launch limits are
+read from the object's AMDGPU metadata as for a compiled object, and the UKD ships as
+`kind: kpack`.
 The toc key derives from the file's resolved root-relative path, so one file serving
 several symbols is one archive entry, and one key claimed by two different files is a
 hard error. The packer does not check the object's format or target processor;
@@ -390,7 +391,8 @@ not equivalence of arbitrary machine code or correctness of native dispatch.
 
 The runtime consumes packed per-architecture descriptors with source kind KPACK, not
 unlowered rocKE, HIP or hsaco authoring descriptors. A packed `kernel_source` carries **five
-mandatory keys**:
+mandatory keys**, and every one this packer emits also carries the kernel's two
+[launch limits](#launch-limits):
 
 ```json
 {
@@ -403,7 +405,9 @@ mandatory keys**:
     {"kind": "global_buffer", "size": 8, "offset": 0},
     {"kind": "global_buffer", "size": 8, "offset": 8},
     {"kind": "by_value", "size": 4, "offset": 16}
-  ]
+  ],
+  "max_flat_workgroup_size": 256,
+  "group_segment_fixed_size": 4096
 }
 ```
 
@@ -421,7 +425,7 @@ argument list back out of the compiled object — sniffing a clang offload bundl
 ELF, and dropping compiler-appended `hidden_` arguments — catching a kernel whose
 parameters changed while its bytes stayed internally consistent.
 
-A rocKE kernel also carries an optional sixth key, `identity`: 64 lowercase hex digesting
+A rocKE kernel also carries an optional key, `identity`: 64 lowercase hex digesting
 what COMGR compiled (the LLVM IR of every kernel in the object, the COMGR ISA name and the
 COMGR options), but not the COMGR library itself. A compiler bump within one LLVM flavor
 only rebuilds the bytes: it moves `sha256` and keeps `identity`, which the selector revision
@@ -439,26 +443,66 @@ it. hsaco kernels carry none: their authored bytes are the kernel. A UKD whose k
 version to 1.2, the packer and the loader refuse `identity` under an earlier one, and a
 runtime that predates the key skips a 1.2 file at its version gate.
 
+### Launch limits
+
+Every kernel source the packer emits (a `kernel_source`, or each entry of a packed
+`sources`) records two limits the kernel was compiled with. `kernel_signature.py` reads
+them from the same entry of the code object's `amdhsa.kernels` metadata as the signature
+(the entry whose `.name` is the symbol):
+
+| Key | Metadata field | Meaning | Range |
+| --- | --- | --- | --- |
+| `max_flat_workgroup_size` | `.max_flat_workgroup_size` | The most work-items one block may hold: the kernel's `__launch_bounds__`, or the compiler's default (1024 for clang) without one. | 1 to 2³²−1 |
+| `group_segment_fixed_size` | `.group_segment_fixed_size` | Static LDS in bytes, such as the `__shared__` arrays the kernel declares. | 0 to 2³²−1 |
+
+When it admits a declarative launch (a pack whose UDD describes its launch as formulas)
+to its catalog, the runtime refuses a block that holds more work-items than
+`max_flat_workgroup_size`, and a launch whose static LDS plus dynamic LDS exceeds the
+device's LDS. Only declarative launches are checked: a native pack's sources record the
+limits too, but nothing reads them, because its C++ dispatch sets its own launch.
+
+- **Never authored.** Both values come from the code object. A kernel entry that lacks
+  either field, or holds a value that is not an integer in its range, fails the pack and
+  the message names the kernel.
+- **Both or neither.** The packer's validation and the loader refuse one key without the
+  other, a bool, a non-integer and a value outside its range.
+- **UKD 1.2.** The keys belong to the same minor as `identity`. Every packed UKD records
+  them, so the packer raises every packed UKD to at least 1.2. The packer's validation and
+  the loader refuse the keys under an earlier version. The keys joined 1.2 before it
+  shipped, so a 1.2 reader built without them (the base branch, `develop`) refuses them as
+  unknown keys rather than skipping the file. That is safe because a pack is loaded only by
+  the provider build that packed it.
+- **Absent keys.** A packed source without the keys (one packed before they were
+  recorded) still validates and loads: its limits are not recorded. The runtime then
+  checks the block only against the 1024 work-items every AMD GPU allows, and the dynamic
+  LDS alone against the device's LDS.
+- **Desk check.** `agreement.verify` compares each `sources` entry's recorded limits with
+  the ones its code object holds, as it does the signature, and refuses a mismatch.
+
 ### Multi-launch kernels: `sources`
 
 A UKD carries **exactly one** of `kernel_source` (one launch) or `sources` (several), as
 [RFC 0017 §15.1](../../../projects/hipdnn/docs/rfcs/0017_UniversalKernelDescriptor.md) describes. A
 packed `sources` is a JSON object keyed by launch name with at least two entries, each a
-complete `kpack` source with the five keys above, and its UKD declares `"version": "1.1"` or later.
+complete `kpack` source with the five keys above (and the launch limits), and its UKD
+declares `"version": "1.1"` or later.
 Launch names are lowercase identifiers (`^[a-z][a-z0-9_]*$`). Neither key, both keys, a
 single entry, a bad name, a packed `sources` under version 1.0 and an entry that is not `kpack`
 are all refused, by the packer and by the loader. Two launch names may name one kernel (a
 stage that runs one kernel twice with different arguments): such entries carry equal
 `library`, `toc_key` and `symbol`. Key order carries no meaning. The packer raises a UKD
-with `sources` to at least 1.1 (1.2 when its entries carry `identity`), and a runtime that
-predates the key skips a 1.1 file at its version gate.
+with `sources` to at least 1.1; it ships at 1.2 or later, since its entries carry the
+launch limits (and `identity` for `rocke` and `hip`). A runtime that predates `sources` skips a 1.1
+file at its version gate.
 
 ```json
 "sources": {
   "decode": {"kind": "kpack", "library": "...", "toc_key": "k", "symbol": "decode_k",
-             "sha256": "...", "signature": [...]},
+             "sha256": "...", "signature": [...],
+             "max_flat_workgroup_size": 256, "group_segment_fixed_size": 4096},
   "merge":  {"kind": "kpack", "library": "...", "toc_key": "k", "symbol": "merge_k",
-             "sha256": "...", "signature": [...]}
+             "sha256": "...", "signature": [...],
+             "max_flat_workgroup_size": 64, "group_segment_fixed_size": 0}
 }
 ```
 

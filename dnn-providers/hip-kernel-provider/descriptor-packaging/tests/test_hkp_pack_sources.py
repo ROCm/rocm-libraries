@@ -24,7 +24,12 @@ from hkp_pack.descriptors import (
     load_flat_input,
 )
 from hkp_pack.errors import HkpPackError
-from hkp_pack.kernel_signature import exported_kernels, kernel_signature
+from hkp_pack.kernel_signature import (
+    exported_kernels,
+    kernel_launch_limits,
+    kernel_signature,
+    packed_kernel_fields,
+)
 from hkp_pack.rocke_compile import artifact_identity, code_object_identity
 from pack_helpers import GENERIC_TARGETS, _kdp, _restamp, _silent, _write_json
 from synthesised_objects import _arg, _kernel, _object, requires_msgpack
@@ -53,6 +58,13 @@ ARGS = {
     REDUCE: [_arg("global_buffer", 8, 0, "R")],
     SEGMENT: [_arg("global_buffer", 8, 0, "S"), _arg("by_value", 4, 8, "K")],
 }
+#: Each kernel's launch limits, distinct so a pair recorded for the wrong kernel shows.
+LIMITS = {
+    PRIMARY: {"max_flat_workgroup_size": 256, "group_segment_fixed_size": 8192},
+    MERGE: {"max_flat_workgroup_size": 64, "group_segment_fixed_size": 0},
+    REDUCE: {"max_flat_workgroup_size": 1024, "group_segment_fixed_size": 512},
+    SEGMENT: {"max_flat_workgroup_size": 128, "group_segment_fixed_size": 65536},
+}
 METADATA = {"head_size": 64, "dtype": "BF16", "causal": 1, "block_n": 64}
 METADATA["use_exp2_fast"] = 1
 
@@ -72,7 +84,7 @@ MODULES = {
 def _code_object(module):
     requires_msgpack()
     names = [module["primary"], *module["companions"].values()]
-    return _object([_kernel(name, ARGS[name]) for name in names])
+    return _object([_kernel(name, ARGS[name], **LIMITS[name]) for name in names])
 
 
 def _identity_of(vk):
@@ -155,7 +167,7 @@ def shipped(launches=ONE_MODULE, version="1.0"):
             ARCH,
             launch.variant_key,
             hashlib.sha256(code_object).hexdigest(),
-            signature=kernel_signature(code_object, launch.symbol, "t"),
+            kernel_fields=packed_kernel_fields(code_object, launch.symbol, "t"),
         )
         return doc, records, code_object
     record = pipeline.InlineUKD(
@@ -178,12 +190,12 @@ def shipped(launches=ONE_MODULE, version="1.0"):
         ARCH,
         None,
         None,
-        signature=None,
+        kernel_fields=None,
         packed_launches={
             name: {
                 "toc_key": launch.variant_key,
                 "sha256": hashlib.sha256(objects[launch.variant_key]).hexdigest(),
-                "signature": kernel_signature(
+                "fields": packed_kernel_fields(
                     objects[launch.variant_key], launch.symbol, "t"
                 ),
             }
@@ -213,10 +225,15 @@ class TestShippedSources:
                 "sha256",
                 "identity",
                 "signature",
+                "max_flat_workgroup_size",
+                "group_segment_fixed_size",
             }
             assert ks["kind"] == "kpack"
             assert ks["identity"] == _identity_of(launches[name][0])
             assert ks["signature"] == kernel_signature(payload[name], ks["symbol"], "t")
+            limits = {key: ks[key] for key in sources.LAUNCH_LIMITS}
+            assert limits == LIMITS[ks["symbol"]]
+            assert limits == kernel_launch_limits(payload[name], ks["symbol"], "t")
             assert ks["sha256"] == hashlib.sha256(payload[name]).hexdigest()
         agreement.verify(doc, records, payload)
 
@@ -251,13 +268,18 @@ class TestShippedSources:
                 for name in names
             },
         )
-        packed = {"toc_key": "vk", "sha256": "0" * 64, "signature": []}
+        fields = {
+            "signature": [],
+            "max_flat_workgroup_size": 1024,
+            "group_segment_fixed_size": 0,
+        }
+        packed = {"toc_key": "vk", "sha256": "0" * 64, "fields": fields}
         doc = pipeline._rewrite_ukd_kpack(
             record,
             ARCH,
             "vk",
             "0" * 64,
-            signature=[],
+            kernel_fields=fields,
             packed_launches={name: packed for name in names},
         )
         return list(doc["sources"].values()) if names else [doc["kernel_source"]], doc
@@ -265,11 +287,14 @@ class TestShippedSources:
     @pytest.mark.parametrize("names", [(), ("k0", "k1")], ids=["single", "sources"])
     def test_hsaco_kernels_carry_no_identity(self, names):
         """An authored code object's bytes are the kernel: it has `sha256` as its
-        only digest and keeps the version `sources` needs."""
+        only digest. Its launch limits still raise the version to 1.2."""
         entries, doc = self._authored_record("hsaco", names, {})
         assert entries and not any("identity" in ks for ks in entries)
-        # Only `sources` raises the version.
-        assert doc["version"] == ("1.1" if names else "1.0")
+        assert all(
+            (ks["max_flat_workgroup_size"], ks["group_segment_fixed_size"]) == (1024, 0)
+            for ks in entries
+        )
+        assert doc["version"] == "1.2"
 
     @pytest.mark.parametrize("names", [(), ("k0", "k1")], ids=["single", "sources"])
     def test_hip_kernels_carry_the_compiles_identity(self, names):
@@ -402,6 +427,32 @@ class TestVerifyBindsEachEntryToItsOwnEvidence:
         doc["sources"]["merge"]["signature"] = doc["sources"]["decode"]["signature"]
         _restamp(doc)
         with pytest.raises(HkpPackError, match="launch 'merge': signature does not"):
+            agreement.verify(doc, records, payload)
+
+    @pytest.mark.parametrize("key", list(sources.LAUNCH_LIMITS))
+    def test_a_launch_limit_that_disagrees_with_the_object_fails(self, key):
+        doc, records, payload = shipped()
+        doc["sources"]["merge"][key] += 1
+        _restamp(doc)
+        with pytest.raises(HkpPackError, match="launch 'merge': launch limits"):
+            agreement.verify(doc, records, payload)
+
+    def test_launch_limits_of_a_sibling_kernel_fail(self):
+        """Both kernels are in the one object, so only the limits read for the
+        entry's own symbol can tell them apart."""
+        doc, records, payload = shipped()
+        for key in sources.LAUNCH_LIMITS:
+            doc["sources"]["merge"][key] = doc["sources"]["decode"][key]
+        _restamp(doc)
+        with pytest.raises(HkpPackError, match="launch 'merge': launch limits"):
+            agreement.verify(doc, records, payload)
+
+    @pytest.mark.parametrize("key", list(sources.LAUNCH_LIMITS))
+    def test_one_launch_limit_without_the_other_fails(self, key):
+        doc, records, payload = shipped()
+        del doc["sources"]["merge"][key]
+        _restamp(doc)
+        with pytest.raises(HkpPackError, match="launch 'merge': launch limits"):
             agreement.verify(doc, records, payload)
 
     def test_a_symbol_the_object_lacks_names_the_kernels_it_holds(self):
@@ -1114,6 +1165,16 @@ def _identified(single, identity, version="1.2"):
     return _packed_ukd(version, entries={"k0": entry, "k1": _packed_entry(MERGE)})
 
 
+def _limited(single, version="1.2", **limits):
+    """A packed UKD whose first (or only) kernel source carries `limits`."""
+    entry = _packed_entry(PRIMARY, **limits)
+    if single:
+        doc = {**_packed_ukd(version), "kernel_source": entry}
+        del doc["sources"]
+        return doc
+    return _packed_ukd(version, entries={"k0": entry, "k1": _packed_entry(MERGE)})
+
+
 class TestAuthoredValidation:
     def test_two_rocke_entries_with_and_without_a_role_are_accepted(self):
         _validate_ukd_fields(_sources_ukd(), "UKD 'k'")
@@ -1356,6 +1417,65 @@ class TestPackedValidation:
             _validate_ukd_fields(doc, "UKD 'k'")
         else:
             with pytest.raises(HkpPackError, match="'identity' under version"):
+                _validate_ukd_fields(doc, "UKD 'k'")
+
+    @pytest.mark.parametrize("single", [True, False], ids=["kernel_source", "sources"])
+    @pytest.mark.parametrize(
+        "max_flat, static_lds, refused",
+        [
+            (1, 0, None),
+            (1024, 65536, None),
+            (2**32 - 1, 2**32 - 1, None),
+            (0, 0, "max_flat_workgroup_size"),
+            (-1, 0, "max_flat_workgroup_size"),
+            (2**32, 0, "max_flat_workgroup_size"),
+            (True, 0, "max_flat_workgroup_size"),
+            (256.0, 0, "max_flat_workgroup_size"),
+            ("256", 0, "max_flat_workgroup_size"),
+            (None, 0, "max_flat_workgroup_size"),
+            (256, -1, "group_segment_fixed_size"),
+            (256, 2**32, "group_segment_fixed_size"),
+            (256, False, "group_segment_fixed_size"),
+            (256, 0.0, "group_segment_fixed_size"),
+        ],
+    )
+    def test_a_launch_limit_must_be_an_integer_in_its_range(
+        self, single, max_flat, static_lds, refused
+    ):
+        doc = _limited(
+            single,
+            max_flat_workgroup_size=max_flat,
+            group_segment_fixed_size=static_lds,
+        )
+        if refused is None:
+            _validate_ukd_fields(doc, "UKD 'k'")
+        else:
+            with pytest.raises(HkpPackError, match=f"'{refused}' must be an integer"):
+                _validate_ukd_fields(doc, "UKD 'k'")
+
+    @pytest.mark.parametrize("single", [True, False], ids=["kernel_source", "sources"])
+    @pytest.mark.parametrize(
+        "limits",
+        [{"max_flat_workgroup_size": 256}, {"group_segment_fixed_size": 0}],
+        ids=["max-flat-only", "static-lds-only"],
+    )
+    def test_one_launch_limit_without_the_other_is_refused(self, single, limits):
+        with pytest.raises(HkpPackError, match="launch limits are recorded together"):
+            _validate_ukd_fields(_limited(single, **limits), "UKD 'k'")
+
+    @pytest.mark.parametrize("single", [True, False], ids=["kernel_source", "sources"])
+    @pytest.mark.parametrize(
+        "version, accepted",
+        [("1.2", True), ("1.10", True), ("2.0", True), ("1.1", False), ("1.0", False)],
+    )
+    def test_launch_limits_need_version_1_2_or_later(self, single, version, accepted):
+        doc = _limited(
+            single, version, max_flat_workgroup_size=256, group_segment_fixed_size=0
+        )
+        if accepted:
+            _validate_ukd_fields(doc, "UKD 'k'")
+        else:
+            with pytest.raises(HkpPackError, match="launch limits under version"):
                 _validate_ukd_fields(doc, "UKD 'k'")
 
     def test_a_packed_entry_needs_the_full_kernel_source(self):

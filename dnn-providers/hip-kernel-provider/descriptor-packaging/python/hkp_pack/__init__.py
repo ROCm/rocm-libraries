@@ -14,10 +14,10 @@ No manifest is emitted. Provider-internal; no public API.
 
 A UKD may instead name a prebuilt code object (`kernel_source` kind `hsaco`):
 its descriptor-relative file is packed as-is, with no compile, into the same
-archive, and its signature is read from the object's AMDGPU metadata, as for a
-compiled object. The packer does not check the object's format or target
-processor; hsaco kernels declare `arch` and are tested on device
-(descriptor-packaging/README.md, "hsaco kernels and arch").
+archive, and its signature and launch limits are read from the object's AMDGPU
+metadata, as for a compiled object. The packer does not check the object's
+format or target processor; hsaco kernels declare `arch` and are tested on
+device (descriptor-packaging/README.md, "hsaco kernels and arch").
 """
 
 from .errors import HkpPackError

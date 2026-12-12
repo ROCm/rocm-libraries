@@ -11,9 +11,10 @@ kernels; without one it takes the builder's primary kernel. A hip entry is the
 single-launch hip shape (`source`, `entry`, `build`) and a hsaco entry the
 single-launch hsaco shape (`file`, `symbol`); `entry` and `symbol` name the
 launch's kernel, and entries that share one compile share one code object. A
-packed entry is a full kpack `kernel_source` with no `role`: its symbol and
-signature are read out of the compiled object, never authored. A UKD with
-`sources` reads at document version 1.1, which the packer stamps.
+packed entry is a full kpack `kernel_source` with no `role`: its symbol,
+signature and launch limits are read out of the compiled object, never
+authored. A UKD with `sources` reads at document version 1.1, which the packer
+stamps.
 
 Launch order carries no meaning here: the pack's native dispatch handler launches
 the entries, orders them, and owns the workspace between them.
@@ -31,6 +32,18 @@ LAUNCH_NAME = re.compile(r"[a-z][a-z0-9_]*\Z")
 SOURCES_VERSION = "1.1"
 # The first UKD document version whose packed kernel sources may carry `identity`.
 IDENTITY_VERSION = "1.2"
+# The first UKD document version whose packed kernel sources may carry the launch
+# limits in `LAUNCH_LIMITS`.
+LAUNCH_LIMITS_VERSION = "1.2"
+
+#: The launch limits a packed kernel source records, read from its kernel's entry
+#: in the code object's AMDGPU metadata, each with the least value it may take.
+#: `max_flat_workgroup_size` is the most work-items one block may hold (the
+#: kernel's `__launch_bounds__`, or the compiler's default without one);
+#: `group_segment_fixed_size` is the kernel's static LDS in bytes. Both are
+#: unsigned 32-bit quantities in the metadata.
+LAUNCH_LIMITS = {"max_flat_workgroup_size": 1, "group_segment_fixed_size": 0}
+_LAUNCH_LIMIT_MAX = 2**32 - 1
 
 # Stands for the builder's primary kernel in claim lists. Not an identifier, so no
 # role can spell it.
@@ -73,6 +86,17 @@ def reads(version, floor):
 def at_least(version, floor):
     """`version` raised to `floor` when it is earlier; a later version is kept."""
     return version if reads(version, floor) else floor
+
+
+def valid_launch_limit(key, value):
+    """Whether `value` is an integer (not a bool) in the range launch limit `key`
+    takes."""
+    return type(value) is int and LAUNCH_LIMITS[key] <= value <= _LAUNCH_LIMIT_MAX
+
+
+def launch_limit_range(key):
+    """The values launch limit `key` takes, for an error message."""
+    return f"an integer in [{LAUNCH_LIMITS[key]}, {_LAUNCH_LIMIT_MAX}]"
 
 
 def kernel_sources(ukd):
