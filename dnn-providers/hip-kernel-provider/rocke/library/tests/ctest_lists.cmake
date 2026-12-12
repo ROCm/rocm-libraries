@@ -680,8 +680,11 @@ string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
 # rocke_golden_static). Same staged-library PYTHONPATH as the conv lane. The on-GPU numeric tests are enrolled in the GPU lane below.
 set(_ROCKE_LIBRARY_DSA_TESTS
     "test_dsa_indexer_gfx942_spec.py"
+    "test_dsa_topk_spec.py"
+    "test_dsa_topk_golden.py"
     "dispatch/dsa/test_gfx942_wiring.py"
-    "dispatch/dsa/test_gfx950_wiring.py")
+    "dispatch/dsa/test_gfx950_wiring.py"
+    "dispatch/dsa/test_topk_wiring.py")
 rocke_library_pytest_entry(rocke_library_dsa_pytest
   TESTS ${_ROCKE_LIBRARY_DSA_TESTS}
   ARGUMENTS -v -rs --timeout=30
@@ -1017,7 +1020,8 @@ set(_ROCKE_LIBRARY_GPU_TESTS
     "test_wmma_fmha_paged_guard.py"
     "test_wmma_fp8_decode_numeric.py"
     "dispatch/attention/test_gfx1151_attention_dispatch_numeric.py"
-    "test_dsa_indexer_numeric.py")
+    "test_dsa_indexer_numeric.py"
+    "test_dsa_topk_numeric.py")
 # The exhaustive items of these files (the conv dgrad sweep's full sample) run
 # in rocke_library_conv_dgrad_sweep_gpu_pytest below instead.
 rocke_library_pytest_entry(rocke_library_gpu_pytest WORKERS GPU

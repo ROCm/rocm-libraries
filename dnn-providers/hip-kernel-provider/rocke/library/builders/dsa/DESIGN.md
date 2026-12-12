@@ -229,6 +229,8 @@ Top-k selection turns the indexer scores into the per-query list of selected key
 
 ### 4.1 The primitive
 
+> **Shipped status.** The first top-k kernel in tree takes the standalone form with a counting radix select, not the fused streaming argmax-k this section specifies. See [`platform/dsl_docs/instances/dsa_topk.md`](../../../platform/dsl_docs/instances/dsa_topk.md) for the instance and its "Delta from DESIGN.md §4" table, which lists the four departures and why. This section stays as the target design.
+
 There are two forms of the primitive, and the choice between them is the same choice raised by the indexer output in Section 3.1.
 
 For a fused tail on the indexer, top-k is computed as the indexer produces scores, so the running set of best candidates is maintained on chip and the full score row is never written to memory. This avoids materializing the score matrix, which is O(total_q times Sk) and large at long context in prefill (Section 3.1). Its cost is that the kernel must hold a per-query candidate structure of size up to k in registers or LDS while it streams, and k is 2048, so that working set is not small.
@@ -309,6 +311,8 @@ The on-chip footprint and the index-key cache footprint are summarized below (an
 The on-chip cost is driven by the per-head index-query, not the shared key. The whole-tile query form does not fit gfx942 (the whole-tile index-query alone reaches the 64 KB cap at Bq=8), so the gfx942 indexer runs head-streamed, which is the form the Section 7.4 budget assumes. The shared index-key tile and its cache traffic are small by comparison and are not the binding resource.
 
 ### 7.2 Top-k reduction budget
+
+> **Shipped status.** The counting radix select that shipped holds a histogram and one scan buffer, a few KB independent of k, so neither row of the table below prices it. See the instance doc linked from §4.1.
 
 The top-k budget is dominated by the candidate structure, and the two forms of Section 4.1 price it differently. In the fused form the kernel maintains a running best-set of up to k entries per query while the indexer streams scores, so it holds on the order of k entries on-chip, each entry being a score plus an index. At k equal to 2048, and taking an entry as a small number of bytes, this is on the order of tens of kilobytes per query, which is the cost that competes for LDS and registers against the indexer tile that produced it. This is the figure to watch, because it is per query and it does not shrink with context, so it sets a floor under the fused kernel's occupancy. In the standalone form the on-chip candidate structure disappears, and the cost moves to HBM instead, where the indexer writes the O(total_q times Sk) score matrix and the top-k kernel reads it back. That matrix is small in decode, where total_q is the batch, and large in prefill, where total_q is the packed query count, which is why the fused form is preferred for prefill and either form is viable for decode.
 

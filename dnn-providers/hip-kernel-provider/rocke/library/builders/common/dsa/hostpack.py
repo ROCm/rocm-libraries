@@ -1,7 +1,7 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""Torch-free numpy inputs, bf16 packing, and the lightning-indexer score oracle.
+"""Torch-free numpy inputs, bf16 packing, and the DSA stage-one/stage-two oracles.
 
 This module is the correctness reference for the DSA lightning indexer. It has no
 torch dependency (numpy only) so it runs in any environment, and it computes the
@@ -15,13 +15,19 @@ Layout matches the kernel signature (see
 * ``index_q``  [seqlen_q, H_I, D_I]  bf16   -- per-head index-query
 * ``index_k``  [seqlen_k, D_I]       bf16   -- shared index-key (no head axis)
 * ``w``        [seqlen_q, H_I]       f32    -- per-query signed indexer weights
-* scores       [seqlen_q, seqlen_k]  f32    -- output
+* scores       [seqlen_q, seqlen_k]  f32    -- stage-one output, stage-two input
+
+Stage two (``ref_topk_select``) consumes that score matrix and produces the
+selected-index contract the subset attention gathers against:
+
+* ``topk_idx``   [seqlen_q, k]       i32    -- selected key positions, ascending
+* ``topk_count`` [seqlen_q]          i32    -- how many entries are real
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict
+from typing import Dict, Tuple
 
 import numpy as np
 
@@ -131,3 +137,96 @@ def pack(inputs: Dict[str, np.ndarray], q_pos_base: int = 0) -> PackedIndexer:
             inputs["index_q"], inputs["index_k"], inputs["w"], q_pos_base
         ),
     )
+
+
+# --------------------------------------------------------------------------
+# Stage two: top-k selection
+# --------------------------------------------------------------------------
+
+# Must match kernels.common.dsa_topk.TOPK_SENTINEL. Kept as a local literal so
+# the oracle has no dependency back up into the kernels layer.
+TOPK_SENTINEL = -1
+
+
+def f32_to_sortable_u32(x: np.ndarray) -> np.ndarray:
+    """Map f32 to a uint32 whose unsigned order matches the float order.
+
+    IEEE-754 f32 already orders correctly as a signed magnitude, so one pass
+    fixes both halves: a negative (sign bit set) has every bit flipped, which
+    reverses its magnitude ordering and sinks it below every positive, and a
+    non-negative has only its sign bit set, lifting it above every negative.
+    This is what lets the radix passes bucket on raw integer digits.
+
+    Negative zero is normalised away first. ``-0.0`` and ``+0.0`` compare equal
+    as floats but have different bit patterns, so mapping them directly would
+    rank ``+0.0`` above ``-0.0`` and break the tie differently from the oracle,
+    which compares numerically. Adding ``+0.0`` turns ``-0.0`` into ``+0.0`` and
+    leaves every other value alone, so equal scores get equal keys and the tie
+    falls through to the position-order rule the compaction pass applies.
+
+    NaN is out of contract: indexer scores are finite, and a NaN would already
+    have broken the ranking upstream. This mapping mirrors the kernel's key
+    exactly, including for NaN, so the test gate reflects what the device does
+    rather than a tidied-up version of it.
+
+    That means the gate catches only a positive NaN. The sign bit decides which
+    branch below a NaN takes: a positive one keeps its bits and ranks above
+    every real score, where :func:`ref_topk_select` sorts on the floats and
+    numpy puts any NaN last, so the two disagree and the exact-match gate
+    fails. A negative NaN has every bit inverted, ranks below every real score,
+    and the oracle also ranks it last, so the two agree and the gate passes
+    while the row silently drops a key. Do not describe this stage as a NaN
+    detector.
+    """
+    normalised = x.astype(np.float32) + np.float32(0.0)
+    u = normalised.view(np.uint32)
+    flip = np.where(
+        (u >> np.uint32(31)) != 0, np.uint32(0xFFFFFFFF), np.uint32(0x80000000)
+    )
+    return (u ^ flip).astype(np.uint32)
+
+
+def ref_topk_select(
+    scores: np.ndarray,
+    k: int,
+    q_pos_base: int = 0,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Reference top-k selection over a score matrix.
+
+    Returns ``(topk_idx, topk_count)``:
+
+    * ``topk_idx`` is [seqlen_q, k] int32, the selected key positions in
+      ascending order, with slots past the count filled with
+      :data:`TOPK_SENTINEL`.
+    * ``topk_count`` is [seqlen_q] int32, ``min(k, number of causally valid
+      keys)``. A query early in the sequence sees fewer than k keys, so it
+      selects all of them and reports the shorter count.
+
+    Causality is derived from ``q_pos_base``, matching the kernel: query row
+    ``t`` sits at absolute position ``q_pos_base + t`` and may select only key
+    positions at or before it. The masked-score sentinel the indexer writes is
+    deliberately not consulted, because the indexer's per-head weights are
+    signed so a real score can be negative.
+
+    Ties are broken by lowest key position, which is the order the kernel's
+    ascending compaction pass produces, so the gate on this stage can be an
+    exact index-set match rather than a tolerance.
+    """
+    scores = np.asarray(scores, dtype=np.float32)
+    seqlen_q, seqlen_k = scores.shape
+    topk_idx = np.full((seqlen_q, k), TOPK_SENTINEL, dtype=np.int32)
+    topk_count = np.zeros(seqlen_q, dtype=np.int32)
+
+    positions = np.arange(seqlen_k, dtype=np.int64)
+    for q in range(seqlen_q):
+        n_valid = min(seqlen_k, q_pos_base + q + 1)
+        if n_valid <= 0:
+            continue
+        take = min(k, n_valid)
+        row = scores[q, :n_valid]
+        # Primary key is the last argument: sort by descending score, then by
+        # ascending position so an exact tie admits the earlier key.
+        order = np.lexsort((positions[:n_valid], -row))
+        topk_idx[q, :take] = np.sort(order[:take]).astype(np.int32)
+        topk_count[q] = take
+    return topk_idx, topk_count

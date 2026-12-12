@@ -168,6 +168,18 @@ REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
         "seqlen_q",
     ),
     "kernels.common.lightning_indexer.IndexerTileSpec": (),
+    # DSA top-k's problem shape: the two score-matrix dimensions and how many
+    # positions to select. These size the grid, the row stride and the output,
+    # so a descriptor cannot omit them. They are all runtime kernel arguments
+    # too, which is why one binary serves every shape, but a descriptor still
+    # has to state the problem it describes. `TopkTileSpec` (the nested `tile`
+    # struct) demands nothing -- every knob carries a default.
+    "kernels.common.dsa_topk.TopkSpec": (
+        "k",
+        "seqlen_k",
+        "seqlen_q",
+    ),
+    "kernels.common.dsa_topk.TopkTileSpec": (),
     "kernels.gfx1250.attention_tiled_2d.UnifiedAttention2DTiledSpec": (
         "block_size",
         "dtype",
