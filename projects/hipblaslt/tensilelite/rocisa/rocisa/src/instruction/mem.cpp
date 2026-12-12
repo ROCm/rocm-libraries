@@ -1045,6 +1045,21 @@ void mem_inst(nb::module_ m_mem)
             return new rocisa::GlobalStoreB64(self);
         });
 
+    nb::class_<rocisa::GlobalStoreB96, rocisa::GLOBALStoreInstruction>(m_mem, "GlobalStoreB96")
+        .def(nb::init<const std::shared_ptr<rocisa::RegisterContainer>&,
+                      const std::shared_ptr<rocisa::RegisterContainer>&,
+                      const std::shared_ptr<rocisa::RegisterContainer>&,
+                      std::optional<rocisa::GLOBALModifiers>,
+                      const std::string&>(),
+             nb::arg("vaddr"),
+             nb::arg("src"),
+             nb::arg("saddr"),
+             nb::arg("modifier") = std::nullopt,
+             nb::arg("comment") = "")
+        .def("__deepcopy__", [](const rocisa::GlobalStoreB96& self, const nb::dict&) {
+            return new rocisa::GlobalStoreB96(self);
+        });
+
     nb::class_<rocisa::GlobalStoreB128, rocisa::GLOBALStoreInstruction>(m_mem, "GlobalStoreB128")
         .def(nb::init<const std::shared_ptr<rocisa::RegisterContainer>&,
                       const std::shared_ptr<rocisa::RegisterContainer>&,
@@ -1260,6 +1275,23 @@ void mem_inst(nb::module_ m_mem)
              nb::arg("comment") = "")
         .def("__deepcopy__", [](const rocisa::BufferStoreB64& self, const nb::dict&) {
             return new rocisa::BufferStoreB64(self);
+        });
+
+    nb::class_<rocisa::BufferStoreB96, rocisa::MUBUFStoreInstruction>(m_mem, "BufferStoreB96")
+        .def(nb::init<const std::shared_ptr<rocisa::RegisterContainer>&,
+                      const std::shared_ptr<rocisa::RegisterContainer>&,
+                      const std::shared_ptr<rocisa::RegisterContainer>&,
+                      const InstructionInput&,
+                      std::optional<rocisa::MUBUFModifiers>,
+                      const std::string&>(),
+             nb::arg("src"),
+             nb::arg("vaddr"),
+             nb::arg("saddr"),
+             nb::arg("soffset"),
+             nb::arg("mubuf")   = std::nullopt,
+             nb::arg("comment") = "")
+        .def("__deepcopy__", [](const rocisa::BufferStoreB96& self, const nb::dict&) {
+            return new rocisa::BufferStoreB96(self);
         });
 
     nb::class_<rocisa::BufferStoreB128, rocisa::MUBUFStoreInstruction>(m_mem, "BufferStoreB128")
@@ -1540,6 +1572,19 @@ void mem_inst(nb::module_ m_mem)
              nb::arg("comment") = "")
         .def("__deepcopy__", [](const rocisa::DSLoadB64& self, const nb::dict&) {
             return new rocisa::DSLoadB64(self);
+        });
+
+    nb::class_<rocisa::DSLoadB96, rocisa::DSLoadInstruction>(m_mem, "DSLoadB96")
+        .def(nb::init<const std::shared_ptr<rocisa::RegisterContainer>&,
+                      const std::shared_ptr<rocisa::RegisterContainer>&,
+                      std::optional<rocisa::DSModifiers>,
+                      const std::string&>(),
+             nb::arg("dst"),
+             nb::arg("src"),
+             nb::arg("ds")      = std::nullopt,
+             nb::arg("comment") = "")
+        .def("__deepcopy__", [](const rocisa::DSLoadB96& self, const nb::dict&) {
+            return new rocisa::DSLoadB96(self);
         });
 
     nb::class_<rocisa::DSLoadB96TrB6, rocisa::DSLoadInstruction>(m_mem, "DSLoadB96TrB6")

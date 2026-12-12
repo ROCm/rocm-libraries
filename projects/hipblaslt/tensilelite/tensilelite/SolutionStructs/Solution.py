@@ -6799,22 +6799,42 @@ class Solution(collections.abc.Mapping):
 
     # On matrix-instruction kernels, a VectorWidth that is not a power of two
     # generates kernels that compute wrong results (seen on gfx1250 with 3, 5
-    # and 6), and the store coordinate code multiplies by VectorWidthA with a
-    # log2-based shift. The config validator still allows 3 and 6, and TDM
-    # kernels whose LdsBlockSizePerPad is forced to 0 (F6/BF6) skip the pad
-    # check that would otherwise reject them.
+    # and 6). The config validator still allows 3 and 6, and TDM kernels whose
+    # LdsBlockSizePerPad is forced to 0 (F6/BF6) skip the pad check that would
+    # otherwise reject them.
+    #
+    # Exception: VectorWidthA 6 on gfx11 (WMMA_V1) and gfx12 (WMMA_V2). The
+    # store coordinate code multiplies by a non-power-of-two VectorWidthA
+    # instead of shifting, and six elements are stored with one 96-bit store
+    # (16-bit elements) or two (32-bit elements). Validated on gfx1151 and
+    # gfx1201, so other targets keep the rejection. On gfx11, A must be
+    # unroll-major in LDS: with the tile-major layout gfx1151 kernels compute
+    # wrong results for any VectorWidthA above 1, including 2.
+    allowVWA6 = (state["EnableMatrixInstruction"] and state["VectorWidthA"] == 6
+                 and (isaInfoMap[isa].asmCaps["HasWMMA_V2"]
+                      or (isaInfoMap[isa].asmCaps["HasWMMA_V1"] and state["UnrollMajorLDSA"])))
     if state["EnableMatrixInstruction"]:
       for tc in ("A", "B"):
         vw = state["VectorWidth%s" % tc]
+        if tc == "A" and allowVWA6:
+          continue
         if vw < 1 or (vw & (vw - 1)) != 0:
           reject(state, printRejectionReason,
                  "VectorWidth%s %u is not a power of two" % (tc, vw))
           return
 
     # The epilogue load/store encoders and the halved edge-store widths in
-    # NotLocalFullTileElements only handle power-of-two vector widths.
+    # NotLocalFullTileElements only handle power-of-two vector widths, plus a
+    # width of 6 when VectorWidthA 6 is allowed above.
     svw = state["StoreVectorWidth"]
-    if svw < 1 or (svw & (svw - 1)) != 0:
+    if svw == 6 and allowVWA6:
+      # AdaptiveGemm adds edge stores at every halved width (6, 3, 1); a width
+      # of 3 cannot be loaded or stored.
+      if state["AdaptiveGemm"]:
+        reject(state, printRejectionReason,
+               "AdaptiveGemm needs a power-of-two StoreVectorWidth, got %u" % svw)
+        return
+    elif svw < 1 or (svw & (svw - 1)) != 0:
       reject(state, printRejectionReason,
              "StoreVectorWidth %u is not a power of two (VectorWidthA=%u)"
              % (svw, state["VectorWidthA"]))

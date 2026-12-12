@@ -24,6 +24,7 @@ import rocisa
 from rocisa.container import sgpr, vgpr
 from copy import deepcopy
 import math
+import re
 
 import pytest
 
@@ -502,6 +503,52 @@ def test_instruction_vmax_f16_true16():
         ri.init(restore_isa, assembler, False)
         ri.setKernel(restore_isa, restore_wavefront)
 
+
+
+def test_instruction_store_b96():
+    """96-bit global/buffer stores and LDS load (3 VGPRs), e.g. six bf16/fp16 or three fp32."""
+    import os
+    import shutil
+    from rocisa.container import DSModifiers, MUBUFModifiers
+    from rocisa.instruction import BufferStoreB96, DSLoadB96, GlobalStoreB96
+
+    # Initialise each ISA before selecting it, as test_instruction_vmax_f16_true16
+    # does: selecting an ISA that was never initialised leaves it without asm
+    # caps for every test that runs later in the same process.
+    rocm_path = os.environ.get("ROCM_PATH", "/opt/rocm")
+    search_path = os.pathsep.join([
+        os.path.join(rocm_path, "bin"),
+        os.path.join(rocm_path, "lib", "llvm", "bin"),
+    ])
+    assembler = shutil.which("amdclang++", path=search_path) or "amdclang++"
+    ri = rocisa.rocIsa.getInstance()
+    legacy = (9, 4, 2)
+
+    try:
+        gfx11 = (11, 0, 0)
+        ri.init(gfx11, assembler, False)
+        ri.setKernel(gfx11, 32)
+        buf = BufferStoreB96(src=vgpr(4, 3), vaddr=vgpr(0), saddr=sgpr(8, 4), soffset=0,
+                             mubuf=MUBUFModifiers(offen=True, offset12=12))
+        # soffset prints as "0" or "null" depending on the asm caps.
+        assert re.match(r"buffer_store_b96 v\[4:6\], v0, s\[8:11\], (0|null) offen offset:12", str(buf))
+        glb = GlobalStoreB96(vaddr=vgpr(0, 2), src=vgpr(4, 3), saddr=vgpr("off", isOff=True))
+        assert str(glb).startswith("global_store_b96 v[0:1], v[4:6], off")
+        lds = DSLoadB96(dst=vgpr(4, 3), src=vgpr(0), ds=DSModifiers(offset=448))
+        assert str(lds).startswith("ds_load_b96 v[4:6], v0 offset:448")
+        assert str(deepcopy(buf)) == str(buf)
+        assert str(deepcopy(glb)) == str(glb)
+        assert str(deepcopy(lds)) == str(lds)
+
+        # Pre-gfx11 assemblers only know the dwordx3 spelling.
+        ri.init(legacy, assembler, False)
+        ri.setKernel(legacy, 64)
+        assert str(buf).startswith("buffer_store_dwordx3 ")
+        assert str(glb).startswith("global_store_dwordx3 ")
+    finally:
+        # Same legacy default the true16 test above restores.
+        ri.init(legacy, assembler, False)
+        ri.setKernel(legacy, 64)
 
 if __name__ == "__main__":
     test_instruction_common()
