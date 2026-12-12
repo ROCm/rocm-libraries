@@ -344,12 +344,14 @@ namespace hiptensor
             elementPosition[referenceOrder[i]] = static_cast<int>(i);
         }
 
-        // Verify all elements in elementsToSort exist in referenceOrder
+        // Verify all elements in elementsToSort exist in referenceOrder. For the modes of a
+        // reduction, an output mode that the input does not carry is NOT_SUPPORTED, as
+        // hiptensorCreateReduction reports it.
         for(size_t i = 0; i < elementsSize; ++i)
         {
             if(elementPosition.find(elementsToSort[i]) == elementPosition.end())
             {
-                return HIPTENSOR_STATUS_INVALID_VALUE;
+                return HIPTENSOR_STATUS_NOT_SUPPORTED;
             }
         }
 

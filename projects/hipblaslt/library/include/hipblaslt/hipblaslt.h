@@ -1545,13 +1545,18 @@ hipblasStatus_t hipblasLtEmulationDescSetAttribute(hipblasLtEmulationDesc_t     
  *
  *  @param[in]  desc         the descriptor to query.
  *  @param[in]  attr         which attribute to retrieve.
- *  @param[out] buf          receives the attribute value.
- *  @param[in]  sizeInBytes  size of \p buf in bytes.
- *  @param[out] sizeWritten  if non-null, receives the number of bytes written.
+ *  @param[out] buf          receives the attribute value. May be NULL when \p sizeInBytes is 0.
+ *  @param[in]  sizeInBytes  size of \p buf in bytes. If 0, the call only reports the
+ *                           attribute's size in \p sizeWritten and leaves \p buf alone.
+ *  @param[out] sizeWritten  if non-null, receives the attribute's size in bytes. Required
+ *                           when \p sizeInBytes is 0.
  *
- *  \retval HIPBLAS_STATUS_SUCCESS       the value was written to \p buf.
- *  \retval HIPBLAS_STATUS_INVALID_VALUE \p desc is null, \p attr is unrecognized, or
- *                                       \p sizeInBytes is insufficient.
+ *  \retval HIPBLAS_STATUS_SUCCESS       the value was written to \p buf, or, for
+ *                                       \p sizeInBytes 0, its size to \p sizeWritten.
+ *  \retval HIPBLAS_STATUS_INVALID_VALUE \p desc is null, \p attr is unrecognized,
+ *                                       \p sizeInBytes is non-zero and insufficient or
+ *                                       \p buf is NULL, or \p sizeInBytes is 0 and
+ *                                       \p sizeWritten is NULL.
  */
 HIPBLASLT_EXPORT
 hipblasStatus_t hipblasLtEmulationDescGetAttribute(hipblasLtEmulationDesc_t          desc,

@@ -39,7 +39,8 @@
 // it is executed: the data types and compute type must be ones the kernels serve, and a reduction
 // that reduces at least one mode needs a kernel instance for the rank of A, the number of reduced
 // modes and the reduction operator. A reduction that keeps every mode of A runs on the elementwise
-// kernels, which elementwiseCheckPlan checks.
+// kernels or the reduction epilogue (see hiptensor::ckbackend::reduce), which
+// reductionKeepAllModesCheckPlan checks.
 hiptensorStatus_t reductionCheckPlan(const hiptensorOperationDescriptor_t desc,
                                      char const*                          apiFuncName)
 {
