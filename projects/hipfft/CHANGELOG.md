@@ -14,6 +14,11 @@ Documentation for hipFFT is available at
 
 ## hipFFT 1.0.28 for ROCm 10.3
 
+### Removed
+
+* Removed the explicit gfx90c compilation target. gfx90c now uses the generic ``amdgcnspirv``
+  target.
+
 ### Resolved issues
 
 * `hipfftXtMemcpy` with `HIPFFT_COPY_DEVICE_TO_DEVICE` no longer returns
