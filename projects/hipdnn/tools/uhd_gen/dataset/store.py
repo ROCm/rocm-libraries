@@ -38,6 +38,7 @@ from typing import Any, Iterable, Iterator
 import pandas as pd
 
 from .. import addressing
+from ..bench_timing import timing_basis_warning
 from ..provenance import hard_provenance, shared_provenance
 from .publish import ValidationError, publish_frame
 from .training_table import SLOT_REFERENCE, WORKSPACE_PREFIX, slot_training_rows
@@ -55,7 +56,8 @@ BOOKKEEPING = ("contribution_id", "collected_at", "source", "purpose", "corpus_i
 #: What every contribution of one dataset must share: a model is trained against one binding.
 #: `trained_against` is compared without its `codegen_revision` (`hard_provenance`): each
 #: contribution keeps its own, and contributions measured with different compilers join one
-#: dataset with a warning (`codegen_warning`).
+#: dataset with a warning (`codegen_warning`). So do contributions measured under different
+#: hipdnn_bench timing options (`bench_options`, `timing_basis_warning`).
 SHARED = (
     "role",
     "engine_name",
@@ -721,6 +723,8 @@ def from_generation(
         "graphs": recorded.get("graphs", []),
         "commands": recorded.get("commands", []),
         "failed_graphs": recorded.get("failed_graphs", []),
+        # The hipdnn_bench timing options it measured with, as a collection records them.
+        "bench_options": recorded.get("bench_options"),
         "label": label or f"generation-{generation.parent.name}",
         "origin": {"kind": "generation", "path": str(generation.resolve())},
         "purpose": purpose,
@@ -990,15 +994,25 @@ def main(argv: list[str] | None = None) -> int:
         print(f"uhd_gen.dataset add: {error}", file=sys.stderr)
         return 1
     # Over what a model trains on by default, as `load_dataset` decides its codegen_revision.
-    warning = codegen_warning(training_contributions(read_manifest(args.into)))
-    if warning:
+    # Mixed timing bases are allowed, but training keeps each shape's lowest avgTimeMs across
+    # them, so the warning names each basis.
+    contributions = training_contributions(read_manifest(args.into))
+    warnings = [
+        warning
+        for warning in (
+            codegen_warning(contributions),
+            timing_basis_warning(contributions),
+        )
+        if warning
+    ]
+    for warning in warnings:
         print(f"uhd_gen.dataset add: warning: {warning}", file=sys.stderr)
     print(
         json.dumps(
             {
                 "dataset": str(args.into),
                 "contributions": results,
-                "warnings": [warning] if warning else [],
+                "warnings": warnings,
             }
         )
     )

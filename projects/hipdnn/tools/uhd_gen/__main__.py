@@ -59,6 +59,7 @@ import numpy as np
 import pandas as pd
 
 from .benchmark_log import main as benchmark_log_main
+from .bench_timing import training_bases
 from .catalog import require_rankable
 from .evaluate import (
     BENCHMARK_COLUMN,
@@ -1692,6 +1693,14 @@ def _run_train(args: argparse.Namespace) -> int:
         # RFC 0019.13 §10.5/§11.2: models trained on different statistics are not
         # comparable, so the artifact records which one it used.
         "timing_statistic": args.timing_statistic,
+        # Likewise the hipdnn_bench timing options (--bench-*, --min-timed-ms in particular)
+        # and the timing quality its labels were measured under, with row counts.
+        "bench_timing": training_bases(df),
+        "timing_quality": (
+            {str(k): int(n) for k, n in df["timingQuality"].value_counts().items()}
+            if "timingQuality" in df.columns
+            else {}
+        ),
         "score_transform": (
             "identity" if args.adapter == "linear_data" else score_transform.TRAINED
         ),

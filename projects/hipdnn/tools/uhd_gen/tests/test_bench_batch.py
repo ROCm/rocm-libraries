@@ -24,9 +24,15 @@ pytest.importorskip("pandas")
 # stdout before its answer in a --graph-list process; one naming "poison" is measured but
 # fails every graph a --graph-list process measures after it, as a broken device or handle
 # would; one naming "bad" fails on its own. Every process start is appended to calls.txt
-# beside the script.
+# beside the script, and its arguments, as a JSON line, to argv.jsonl. A response reports
+# the settings it ran under as hipdnn_bench does (TimedFloor.hpp `writeImmediateSettings`):
+# warmup_iterations, stability_threshold (the bench's float at double precision),
+# max_iterations and, under a nonzero --min-timed-ms, min_timed_ms, max_timed_iterations
+# and timed_total_ms; each valid one is also appended to responses.jsonl. A graph naming
+# "host" is timed unstalled (timing_quality "unstalled": the stall could not hold), any
+# other device-only.
 _BENCH = r"""
-import json, os, subprocess, sys, time
+import json, os, struct, subprocess, sys, time
 from pathlib import Path
 
 SLOW_SECONDS = 1.2
@@ -36,6 +42,8 @@ argv = sys.argv[1:]
 here = Path(__file__).parent
 with open(here / "calls.txt", "a", encoding="utf-8") as calls:
     calls.write(("list" if "--graph-list" in argv else "single") + "\n")
+with open(here / "argv.jsonl", "a", encoding="utf-8") as logged:
+    logged.write(json.dumps(argv) + "\n")
 metric = argv[argv.index("--ranking-metric") + 1]
 ordinal = int(os.environ.get("HIP_VISIBLE_DEVICES") or 0)
 poisoned = False
@@ -95,7 +103,22 @@ def answer(path, listed):
         "features": {"graph.flops": 2e9 * (graph["size"] + 1), "device.cu_count": 120},
         "avgTimeMs": average, "robustMeanMs": average * 0.9, "stddevMs": 0.01, "iters": 30,
         "is_valid": True, "selection_mode": "immediate", "timing_statistic": "robustMeanMs",
+        "timing_quality": "unstalled" if "host" in graph["id"] else "device_only",
     }
+
+    def option(flag, default, kind):
+        return kind(argv[argv.index(flag) + 1]) if flag in argv else default
+
+    stability = option("--stability", 0.05, float)
+    line["warmup_iterations"] = option("--warmup", 10, int)
+    line["stability_threshold"] = struct.unpack("f", struct.pack("f", stability))[0]
+    line["max_iterations"] = option("--max-iterations", 100, int)
+    if option("--min-timed-ms", 0.0, float) > 0:
+        line["min_timed_ms"] = option("--min-timed-ms", 0.0, float)
+        line["max_timed_iterations"] = option("--max-timed-iterations", 10000, int)
+        line["timed_total_ms"] = line["min_timed_ms"] + 0.25
+    with open(here / "responses.jsonl", "a", encoding="utf-8") as responses:
+        responses.write(json.dumps(line) + "\n")
     if listed:
         line["graph_path"] = path
     print(json.dumps(line), flush=True)
@@ -140,6 +163,8 @@ def _world(tmp_path: Path, ids: list[str]) -> dict:
         "graphs": graphs,
         "bench": _bench(bench_dir),
         "calls": bench_dir / "calls.txt",
+        "argv": bench_dir / "argv.jsonl",
+        "responses": bench_dir / "responses.jsonl",
     }
 
 
@@ -149,8 +174,9 @@ def _collect(world: dict, output: Path, batch: int, *extra: str) -> int:
     pytest.importorskip("flatbuffers")
     from uhd_gen.__main__ import main
 
-    if world["calls"].exists():
-        world["calls"].unlink()
+    for log in ("calls", "argv", "responses"):
+        if world[log].exists():
+            world[log].unlink()
     return main(
         [
             "generate",
@@ -486,7 +512,170 @@ def test_each_device_of_a_batch_measures_on_its_own_gpu(tmp_path, monkeypatch):
     }
 
 
-def test_a_catalog_sweep_is_not_batched(tmp_path, caplog):
+def _bench_argvs(world: dict) -> list[list[str]]:
+    return [
+        json.loads(line)
+        for line in world["argv"].read_text(encoding="utf-8").splitlines()
+    ]
+
+
+@pytest.mark.parametrize("batch", [1, 2])
+def test_bench_timing_options_reach_the_bench_and_every_record_of_it(
+    tmp_path, monkeypatch, batch
+):
+    """--bench-* options are passed to every bench process, one graph or a list, and are
+    recorded on each row and in the manifest, so collections measured under different
+    settings can be told apart."""
+    monkeypatch.delenv("HIP_VISIBLE_DEVICES", raising=False)
+    world = _world(tmp_path, ["g0", "g1-host"])
+    output = tmp_path / "out"
+    given = [
+        "--bench-min-timed-ms",
+        "5",
+        "--bench-warmup",
+        "20",
+        "--bench-stability",
+        "0.02",
+        "--bench-max-iterations",
+        "200",
+    ]
+
+    assert _collect(world, output, batch, *given) == 0
+
+    expected = ["--min-timed-ms", "5.0", "--warmup", "20"]
+    expected += ["--stability", "0.02", "--max-iterations", "200"]
+    for argv in _bench_argvs(world):
+        start = argv.index("--min-timed-ms")
+        assert argv[start : start + len(expected)] == expected
+    manifest = json.loads(
+        (output / "collection_manifest.json").read_text(encoding="utf-8")
+    )
+    assert manifest["bench_options"] == {
+        "min_timed_ms": 5.0,
+        "warmup": 20,
+        "stability": 0.02,
+        "max_iterations": 200,
+    }
+    corpus = json.loads((output / "corpus.json").read_text(encoding="utf-8"))
+    assert len(corpus) == 2
+    for row in corpus:
+        assert (
+            row["benchMinTimedMs"],
+            row["benchWarmup"],
+            row["benchStability"],
+            row["benchMaxIterations"],
+            row["timedTotalMs"],
+        ) == (5.0, 20, 0.02, 200, 5.25)
+    # The timing quality each label ended on, so an unstalled (host-inclusive) one shows.
+    assert {row["benchmark"]: row["timingQuality"] for row in corpus} == {
+        "g0": "device_only",
+        "g1-host": "unstalled",
+    }
+
+
+def test_without_bench_timing_options_the_bench_command_is_unchanged(
+    tmp_path, monkeypatch
+):
+    """No --bench-* option: the bench runs its own defaults, with no timing flag, and the
+    records say so with an empty bench_options and no bench* column."""
+    monkeypatch.delenv("HIP_VISIBLE_DEVICES", raising=False)
+    world = _world(tmp_path, ["g0"])
+    output = tmp_path / "out"
+
+    assert _collect(world, output, 1) == 0
+
+    (argv,) = _bench_argvs(world)
+    assert argv[:3] == ["--engine-id", "7", "--graph"]
+    assert argv[4:] == ["--collect-immediate", "--ranking-metric", "tflops", "--json"]
+    manifest = json.loads(
+        (output / "collection_manifest.json").read_text(encoding="utf-8")
+    )
+    assert manifest["bench_options"] == {}
+    (row,) = json.loads((output / "corpus.json").read_text(encoding="utf-8"))
+    recorded = (
+        "benchMinTimedMs",
+        "benchWarmup",
+        "benchStability",
+        "benchMaxIterations",
+        "benchMaxTimedIterations",
+    )
+    assert not set(row) & {*recorded, "timedTotalMs"}
+
+
+@pytest.mark.parametrize(
+    "typed, ran, recorded_before",
+    [
+        # The bench's default float: the default basis.
+        ("0.050000001", 0.05, {}),
+        ("0.10000000149011612", 0.1, {"stability": 0.1}),
+        # Recorded as typed by an earlier run, before the stability was held to the float.
+        ("0.123456789", 0.12345679, {"stability": 0.123456789}),
+    ],
+)
+def test_a_stability_is_passed_and_recorded_as_the_bench_runs_it(
+    tmp_path, monkeypatch, typed, ran, recorded_before
+):
+    """The bench holds --stability as a float, so a request is passed, recorded in the
+    manifest and on each row, and compared as the shortest decimal of that float: it is one
+    timing basis with any request the bench runs as the same float, and with the bench's
+    own report of the run read by `import-immediate`."""
+    import pandas as pd
+
+    pytest.importorskip("lightgbm")
+    pytest.importorskip("flatbuffers")
+    from uhd_gen.__main__ import main
+    from uhd_gen.bench_timing import (
+        BENCH_DEFAULTS,
+        timing_basis_warning,
+        training_bases,
+    )
+
+    monkeypatch.delenv("HIP_VISIBLE_DEVICES", raising=False)
+    world = _world(tmp_path, ["g0", "g1"])
+    output = tmp_path / "out"
+
+    assert _collect(world, output, 1, "--bench-stability", typed) == 0
+
+    for argv in _bench_argvs(world):
+        assert argv[argv.index("--stability") + 1] == str(ran)
+    manifest = json.loads(
+        (output / "collection_manifest.json").read_text(encoding="utf-8")
+    )
+    assert manifest["bench_options"] == {"stability": ran}
+    assert timing_basis_warning([manifest, {"bench_options": recorded_before}]) is None
+    corpus = json.loads((output / "corpus.json").read_text(encoding="utf-8"))
+    assert [row["benchStability"] for row in corpus] == [ran, ran]
+    responses = tmp_path / "responses.json"
+    responses.write_text(
+        json.dumps(
+            [
+                json.loads(line)
+                for line in world["responses"].read_text(encoding="utf-8").splitlines()
+            ]
+        ),
+        encoding="utf-8",
+    )
+    imported = tmp_path / "imported.json"
+    assert (
+        main(["import-immediate", "--input", str(responses), "--output", str(imported)])
+        == 0
+    )
+    rows = corpus + json.loads(imported.read_text(encoding="utf-8"))
+    assert training_bases(pd.DataFrame(rows)) == [
+        {"bench_options": {**BENCH_DEFAULTS, "stability": ran}, "rows": 4}
+    ]
+
+
+@pytest.mark.parametrize(
+    "given, refusal",
+    [
+        (["--bench-batch", "4"], "--bench-batch batches engine-level"),
+        (["--bench-min-timed-ms", "5"], "--bench-min-timed-ms extends engine-level"),
+    ],
+)
+def test_a_catalog_sweep_refuses_what_only_engine_level_collection_takes(
+    tmp_path, caplog, given, refusal
+):
     pytest.importorskip("lightgbm")
     pytest.importorskip("flatbuffers")
     from uhd_gen.__main__ import main
@@ -506,11 +695,203 @@ def test_a_catalog_sweep_is_not_batched(tmp_path, caplog):
             "sort_kernel_catalog",
             "--bench",
             world["bench"],
-            "--bench-batch",
-            "4",
+            *given,
             "--output-dir",
             str(tmp_path / "out"),
         ]
     )
     assert code == 1
-    assert "--bench-batch batches engine-level" in caplog.text
+    assert refusal in caplog.text
+    assert not world["argv"].exists()
+
+
+@pytest.mark.parametrize(
+    "given",
+    [
+        ["--bench-min-timed-ms", "-1"],
+        ["--bench-min-timed-ms", "nan"],
+        ["--bench-min-timed-ms", "inf"],
+        ["--bench-stability", "nan"],
+        ["--bench-stability", "-0.1"],
+        ["--bench-warmup", "-1"],
+        ["--bench-max-iterations", "0"],
+        # hipdnn_bench reads both into an `int`.
+        ["--bench-warmup", "2147483648"],
+        ["--bench-max-iterations", "2147483648"],
+    ],
+)
+def test_a_bench_option_the_bench_cannot_parse_is_a_usage_error(tmp_path, given):
+    world = _world(tmp_path, ["g0"])
+    with pytest.raises(SystemExit) as exited:
+        _collect(world, tmp_path / "out", 1, *given)
+    assert exited.value.code == 2
+    assert not world["argv"].exists()
+
+
+@pytest.mark.parametrize(
+    "given, refusal",
+    [
+        (["--bench-warmup", "0"], "--bench-warmup must be at least 1"),
+        (["--bench-stability", "0"], "--bench-stability must be above 0 and below 1"),
+        (["--bench-stability", "1"], "--bench-stability must be above 0 and below 1"),
+        # The bench holds the stability as a float: these round to 1 and to 0.
+        (
+            ["--bench-stability", "0.99999999"],
+            "--bench-stability must be above 0 and below 1",
+        ),
+        (
+            ["--bench-stability", "1e-50"],
+            "--bench-stability must be above 0 and below 1",
+        ),
+        (["--bench-max-iterations", "2"], "stability window (3)"),
+        (
+            ["--bench-min-timed-ms", "5", "--bench-max-iterations", "10001"],
+            "--bench-max-iterations above 10000",
+        ),
+    ],
+)
+def test_engine_level_collection_refuses_what_the_bench_would_before_measuring(
+    tmp_path, caplog, given, refusal
+):
+    """hipdnn_bench --collect-immediate refuses these, so every graph would fail; generate
+    refuses them up front instead."""
+    world = _world(tmp_path, ["g0"])
+    assert _collect(world, tmp_path / "out", 1, *given) == 1
+    assert refusal in caplog.text
+    assert not world["argv"].exists()
+
+
+@pytest.mark.parametrize(
+    "given",
+    [
+        ["--bench-warmup", "1"],
+        ["--bench-stability", "0.99"],
+        ["--bench-max-iterations", "3"],
+        ["--bench-min-timed-ms", "0"],
+        ["--bench-min-timed-ms", "5", "--bench-max-iterations", "10000"],
+        # Without a floor the timed-iteration cap does not apply.
+        ["--bench-max-iterations", "10001"],
+        ["--bench-warmup", "2147483647"],
+        ["--bench-max-iterations", "2147483647"],
+    ],
+)
+def test_engine_level_collection_takes_the_bench_s_limits(tmp_path, monkeypatch, given):
+    monkeypatch.delenv("HIP_VISIBLE_DEVICES", raising=False)
+    world = _world(tmp_path, ["g0"])
+    assert _collect(world, tmp_path / "out", 1, *given) == 0
+    (argv,) = _bench_argvs(world)
+    for flag, value in zip(given[::2], given[1::2]):
+        forwarded = argv[argv.index(flag.replace("--bench-", "--")) + 1]
+        assert float(forwarded) == float(value)
+
+
+@pytest.mark.parametrize(
+    "given",
+    [
+        [
+            "--bench-warmup",
+            "0",
+            "--bench-stability",
+            "0",
+            "--bench-max-iterations",
+            "2",
+        ],
+        ["--bench-stability", "1"],
+    ],
+)
+def test_a_catalog_sweep_takes_what_only_engine_level_collection_refuses(
+    tmp_path, monkeypatch, caplog, given
+):
+    """hipdnn_bench refuses these for --collect-immediate only; a sweep times through the
+    runtime's autotuner, which takes them, so generate passes them on unchanged."""
+    pytest.importorskip("lightgbm")
+    pytest.importorskip("flatbuffers")
+    from uhd_gen.__main__ import main
+
+    world = _world(tmp_path, ["g0"])
+    ued, kmd = (
+        "6d2b90f4-8c15-4a37-9e58-04b7c3fa1d62",
+        "3f8a1c07-52d9-4e61-b0a4-9c7d61e2830f",
+    )
+    (world["tree"] / "engine.ued.json").write_text(
+        json.dumps(
+            {"version": "1.0", "id": ued, "name": "provider:engine7", "metadata": kmd}
+        ),
+        encoding="utf-8",
+    )
+    (world["tree"] / "metadata.kmd.json").write_text(
+        json.dumps(
+            {"version": "1.0", "id": kmd, "fields": [{"name": "tile_m", "type": "int"}]}
+        ),
+        encoding="utf-8",
+    )
+    seen = []
+
+    # A `--sweep --json` answer: a one-kernel catalog and its timing.
+    def sweep(command, environment, log_dir, ordinal, commands, timeout=None):
+        seen.append(command)
+        commands.append({"argv": command})
+        candidate = {
+            "id": "kernel-a",
+            "knob_settings": {"tile_m": 32},
+            "kernel_features": {"kernel.tile_m": 32},
+        }
+        return {
+            "engine_id": 7,
+            "graph_key": "g0",
+            "graph_id": "g0",
+            "device_id": "board",
+            "device_arch": "gfx942",
+            "problem_features": {"graph.flops": 4e12},
+            "device_features": {"device.cu_count": 120},
+            "engine_descriptor_id": ued,
+            "engine_name": "provider:engine7",
+            "candidates": [candidate],
+            "total_count": 1,
+            "next_offset": None,
+            "results": [
+                {
+                    "candidate_id": candidate["id"],
+                    "knob_settings": candidate["knob_settings"],
+                    "kernel_features": candidate["kernel_features"],
+                    "succeeded": True,
+                    "is_valid": True,
+                    "numerically_valid": True,
+                    "validation": "agrees_with_catalog: 1 of 1 cross-checked candidates "
+                    "produced this output",
+                    "robust_time_ms": 2.5,
+                    "min_time_ms": 2.0,
+                    "avg_time_ms": 2.6,
+                    "stddev_ms": 0.01,
+                    "iterations": 40,
+                }
+            ],
+        }
+
+    monkeypatch.setattr("uhd_gen.generate._run_json", sweep)
+    code = main(
+        [
+            "generate",
+            "--collect-only",
+            "--graphs",
+            str(world["graphs"]),
+            "--descriptor-tree",
+            str(world["tree"]),
+            "--engine-id",
+            "7",
+            "--role",
+            "sort_kernel_catalog",
+            "--arch",
+            "gfx942",
+            "--bench",
+            world["bench"],
+            *given,
+            "--output-dir",
+            str(tmp_path / "out"),
+        ]
+    )
+    assert code == 0, caplog.text
+    (argv,) = seen
+    for flag, value in zip(given[::2], given[1::2]):
+        forwarded = argv[argv.index(flag.replace("--bench-", "--")) + 1]
+        assert float(forwarded) == float(value)

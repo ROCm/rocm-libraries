@@ -1314,6 +1314,43 @@ hipdnn_bench --graph-list graphs.txt --engine-name MIOPEN_ENGINE \
     --collect-immediate --ranking-metric tflops
 ```
 
+**A short kernel's label is timed for long enough.** The bench stops timing once its last
+three timings agree within `--stability` (CV below 5% by default), so a kernel under
+20 us can be labelled from three timings that agreed by chance: on gfx1201, repeat
+measurements of the same graph agreed within 10% only 54-56% of the time for such
+kernels, against 94-98% for kernels over 1 ms. `--bench-min-timed-ms MS` (L1 only) has
+the bench keep timing, with the same timing method, until its timings add up to `MS`
+milliseconds (`hipdnn_bench --min-timed-ms`, at most `--max-timed-iterations` timings,
+default 10000); every timing counts toward the statistics, and the response reports their
+sum as `timed_total_ms`. `--bench-warmup`, `--bench-stability` and `--bench-max-iterations`
+pass the bench's `--warmup`, `--stability` and `--max-iterations`. Each is passed only
+when given. A warmup or max-iterations above 2147483647, which the bench's `int` cannot
+hold, is a usage error. For L1, values the bench refuses for immediate collection (warmup
+0, stability outside (0, 1) once rounded to the bench's single-precision `float`, so
+`0.99999999` and `1e-50` too, max-iterations below the stability window of 3, or above
+10000 under a floor) are refused before anything is measured. The options given are
+passed and recorded as the bench runs them: the stability as the shortest decimal of the
+bench's `float`, so `--bench-stability 0.050000001` is passed and recorded as `0.05`, the
+default. They are recorded as `bench_options` in `collection_manifest.json` and
+`generation_manifest.json` (`{}` for the bench's defaults) and as `benchMinTimedMs`,
+`benchWarmup`, `benchStability` and `benchMaxIterations` on every row (with
+`timedTotalMs` under a floor). A raw `--collect-immediate` response read by
+`import-immediate` gets the same columns from the options it reports (`min_timed_ms`,
+`warmup_iterations`, `stability_threshold`, `max_iterations`) where they differ from the
+bench's defaults, and, under a floor, `benchMaxTimedIterations` from its
+`max_timed_iterations` when that is not 10000. Each L1 row also carries the bench's
+`timingQuality`: `device_only`, or `unstalled` when the stall could not hold and the label
+includes host dispatch time. A timing basis is these options with the bench's defaults
+filled in, the stability in that same form, so options recorded as typed by an earlier run
+compare by what the bench ran; a floored basis also holds the floor's cap (10000 unless a
+response reported another; generate does not pass one), which an unfloored basis does not.
+Two things act on the record: `dataset add` keeps each contribution's `bench_options` in
+`dataset_manifest.json` and warns when a dataset's training contributions were measured
+under different bases (below), as `generate --dataset` does for the contributions it
+trains on (all of them, or a `--contribution` subset), and a model's `train_manifest.json`
+records the bases (`bench_timing`) and timing qualities (`timing_quality`) of the rows it
+trained on, with counts.
+
 Generation preserves supplied graph UUIDs and assigns reproducible IDs to ID-less
 JSON inputs. It records the physical device ID, selector revision, commands,
 constraints, warmup, timing statistics, and disjoint training/evaluation graph-device
@@ -1468,7 +1505,13 @@ python -m uhd_gen generate --dataset store/sdpa_fwd --descriptor-tree tree ... -
 
 A dataset is `dataset.parquet` plus `dataset_manifest.json`, one entry per contribution
 (collection, one-shot `generate` folder via `--generation`, or §8.3 CSVs via `--csv` with the
-binding stated). Every contribution must share one engine binding. A contribution is stored
+binding stated). Every contribution must share one engine binding. Bench timing options
+(`bench_options`) are not part of the binding: a contribution measured under other options
+joins with a warning that names each set of options and how many contributions have it.
+Mixing them is discouraged, because training keeps the lowest `avgTimeMs` of a shape's
+repeats across them (below), so for a short kernel the label is whichever timing basis read
+lower, not one basis throughout; keep differently timed collections in separate datasets
+unless that is intended. A contribution is stored
 under an id derived from its binding and rows, so the same measurements are added once
 whatever they are called; `--label` names it. `add` only appends: `python -m uhd_gen.dataset
 remove`, `add --replace` and `retag` correct what is stored, each recorded in the manifest's

@@ -194,22 +194,132 @@ def test_contributions_built_by_different_compilers_join_one_dataset_with_a_warn
         store.add(dataset, *store.from_collection(built_by("c", "cg-A", selector="s")))
 
 
-def test_a_holdout_from_another_compiler_does_not_warn_about_training(tmp_path, capsys):
-    """The warning is over the training contributions, as `load_dataset` decides the
-    model's `codegen_revision` over them: a holdout from another compiler leaves it, and a
-    dataset that holds no training contribution yet has nothing to warn about."""
+def test_contributions_timed_under_different_bench_options_join_with_a_warning(
+    tmp_path, capsys
+):
+    """A dataset may mix hipdnn_bench timing bases, but adding one says so, naming each
+    basis and its count, and each contribution keeps the options it was measured under.
+    Options the bench's defaults already are, or none recorded, are the defaults' basis.
+    """
     dataset = tmp_path / "ds"
-    for name, codegen, purpose in (("b", "cg-B", "holdout"), ("a", "cg-A", "training")):
-        collection = _collection(
-            tmp_path,
-            name,
-            trained_against={"selector_revision": "r", "codegen_revision": codegen},
+    for name, recorded in (
+        ("unrecorded", {}),
+        ("explicit", {"bench_options": {"warmup": 10, "min_timed_ms": 0}}),
+    ):
+        collection = _collection(tmp_path, name, **recorded)
+        assert (
+            store.main(["--into", str(dataset), "--collection", str(collection)]) == 0
         )
+        assert json.loads(capsys.readouterr().out)["warnings"] == []
+    floored = _collection(tmp_path, "floored", bench_options={"min_timed_ms": 5.0})
+
+    assert store.main(["--into", str(dataset), "--collection", str(floored)]) == 0
+
+    printed = capsys.readouterr()
+    (warning,) = json.loads(printed.out)["warnings"]
+    assert "min_timed_ms=5.0 (1 contribution)" in warning
+    assert "the bench's defaults (2 contributions)" in warning
+    assert warning in printed.err
+    assert [
+        c.get("bench_options") for c in store.read_manifest(dataset)["contributions"]
+    ] == [None, {"warmup": 10, "min_timed_ms": 0}, {"min_timed_ms": 5.0}]
+    assert len(store.read_rows(dataset)) == 9, "warned, not refused"
+
+
+@pytest.mark.parametrize(
+    "first, second, warned",
+    [
+        # The bench holds the stability as a float: these run its default, and one float.
+        ({"stability": 0.050000001}, {}, None),
+        ({"stability": 0.1}, {"stability": 0.10000000149011612}, None),
+        # A floor's cap on its timings is part of its basis; the bench's default is 10000.
+        (
+            {"min_timed_ms": 5.0, "max_timed_iterations": 50},
+            {"min_timed_ms": 5.0, "max_timed_iterations": 10000},
+            "max_timed_iterations=50, min_timed_ms=5.0 (1 contribution); "
+            "min_timed_ms=5.0 (1 contribution)",
+        ),
+        # Without a floor the bench applies no cap.
+        ({"max_timed_iterations": 50}, {}, None),
+    ],
+    ids=["default-float", "one-float", "floor-caps", "unfloored-cap"],
+)
+def test_contributions_compare_by_the_timing_the_bench_ran(
+    tmp_path, capsys, first, second, warned
+):
+    """Recorded options, as typed by any run, compare by what the bench ran under them."""
+    dataset = tmp_path / "ds"
+    for name, options in (("first", first), ("second", second)):
+        collection = _collection(tmp_path, name, bench_options=options)
+        assert (
+            store.main(["--into", str(dataset), "--collection", str(collection)]) == 0
+        )
+        warnings = json.loads(capsys.readouterr().out)["warnings"]
+    if warned is None:
+        assert warnings == []
+    else:
+        (warning,) = warnings
+        assert warned in warning
+
+
+@pytest.mark.parametrize(
+    "holdout, training",
+    [
+        (
+            {"trained_against": {"selector_revision": "r", "codegen_revision": "cg-B"}},
+            {"trained_against": {"selector_revision": "r", "codegen_revision": "cg-A"}},
+        ),
+        ({"bench_options": {"min_timed_ms": 5.0}}, {}),
+    ],
+    ids=["compiler", "timing"],
+)
+def test_a_holdout_measured_otherwise_does_not_warn_about_training(
+    tmp_path, capsys, holdout, training
+):
+    """The warnings are over the training contributions, as `load_dataset` decides the
+    model's `codegen_revision` over them: a holdout from another compiler, or timed under
+    other bench options, leaves them, and a dataset that holds no training contribution yet
+    has nothing to warn about."""
+    dataset = tmp_path / "ds"
+    for name, manifest, purpose in (
+        ("b", holdout, "holdout"),
+        ("a", training, "training"),
+    ):
+        collection = _collection(tmp_path, name, **manifest)
         command = ["--into", str(dataset), "--collection", str(collection)]
         assert store.main([*command, "--purpose", purpose]) == 0
         printed = capsys.readouterr()
         assert json.loads(printed.out)["warnings"] == []
         assert "warning" not in printed.err
+
+
+def test_training_on_differently_timed_contributions_warns_as_adding_them_did(tmp_path):
+    """`load_dataset`, which `generate --dataset` trains from, says the contributions it
+    trains on were timed under different bench options; a `--contribution` subset timed
+    under one, or a differently timed holdout, leaves no such warning."""
+    from uhd_gen.generate import load_dataset
+
+    dataset = tmp_path / "ds"
+    for name, manifest, purpose in (
+        ("default", {}, "training"),
+        ("floored", {"bench_options": {"min_timed_ms": 5.0}}, "training"),
+        ("held", {"bench_options": {"warmup": 20}}, "holdout"),
+    ):
+        collection = _collection(tmp_path, name, **manifest)
+        command = ["--into", str(dataset), "--collection", str(collection)]
+        assert store.main([*command, "--purpose", purpose]) == 0
+
+    def warnings(only=None):
+        return load_dataset(
+            dataset, role="sort_kernel_catalog", sources=[None], only=only
+        )["warnings"]
+
+    (warning,) = warnings()
+    assert "different hipdnn_bench timing options" in warning
+    assert "min_timed_ms=5.0 (1 contribution)" in warning
+    assert "the bench's defaults (1 contribution)" in warning
+    assert "warmup" not in warning
+    assert warnings(only=["floored"]) == []
 
 
 def test_knob_addressing_that_contradicts_the_dataset_is_refused_and_nothing_is_written(

@@ -24,6 +24,14 @@ from pathlib import Path
 import pandas as pd
 
 from . import addressing
+from .bench_timing import (
+    MOST_INT,
+    bench_option_columns,
+    bench_option_flags,
+    bench_options,
+    check_immediate_options,
+    timing_basis_warning,
+)
 from .catalog import CatalogDensity, DeterministicCatalogError, candidate_density
 from .correctness import (
     REASON,
@@ -97,6 +105,37 @@ def _positive_seconds(text: str) -> float:
     return seconds
 
 
+def _count_at_least(least: int):
+    """An argparse type: a whole number of at least `least` that hipdnn_bench's `int`
+    options hold (`MOST_INT`)."""
+
+    def parse(text: str) -> int:
+        try:
+            value = int(text)
+        except ValueError:
+            raise argparse.ArgumentTypeError(
+                f"{text!r} is not a whole number"
+            ) from None
+        if value < least:
+            raise argparse.ArgumentTypeError(f"{value} is below {least}")
+        if value > MOST_INT:
+            raise argparse.ArgumentTypeError(f"{value} is above {MOST_INT}")
+        return value
+
+    return parse
+
+
+def _nonnegative_real(text: str) -> float:
+    """An argparse type: a finite number of at least zero."""
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a number") from None
+    if not math.isfinite(value) or value < 0:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a finite number >= 0")
+    return value
+
+
 def add_generate_arguments(parser: argparse.ArgumentParser) -> None:
     from .__main__ import add_adapter_arguments, add_model_encoding_arguments
 
@@ -166,6 +205,39 @@ def add_generate_arguments(parser: argparse.ArgumentParser) -> None:
         "graph. Each graph still gets its own plan and buffers. Graphs a batch leaves "
         "unanswered (a crash or timeout) or fails are measured again one per process, so "
         "a failure is still pinned to its graph (default: 1, one process per graph)",
+    )
+    parser.add_argument(
+        "--bench-min-timed-ms",
+        type=_nonnegative_real,
+        metavar="MS",
+        help=f"Engine-level ({ROLE}) collection: after hipdnn_bench's stability loop, keep "
+        "timing until the timings sum to MS milliseconds (hipdnn_bench --min-timed-ms), so a "
+        "short kernel is not labelled from the few samples that happened to agree. Recorded "
+        "as benchMinTimedMs on each row and in the collection manifest's bench_options "
+        "(default: not passed; the bench does not extend)",
+    )
+    parser.add_argument(
+        "--bench-warmup",
+        type=_count_at_least(0),
+        metavar="N",
+        help="hipdnn_bench --warmup: untimed runs before timing. Recorded as benchWarmup "
+        "(default: not passed; the bench's own default)",
+    )
+    parser.add_argument(
+        "--bench-stability",
+        type=_nonnegative_real,
+        metavar="CV",
+        help="hipdnn_bench --stability: the coefficient of variation the trailing timings "
+        "must fall below. Passed and recorded as benchStability as the bench holds it, the "
+        "shortest decimal of its single-precision float (default: not passed; the bench's "
+        "own default)",
+    )
+    parser.add_argument(
+        "--bench-max-iterations",
+        type=_count_at_least(1),
+        metavar="N",
+        help="hipdnn_bench --max-iterations: the stability loop's ceiling. Recorded as "
+        "benchMaxIterations (default: not passed; the bench's own default)",
     )
     parser.add_argument(
         "--plugin-dir",
@@ -441,6 +513,7 @@ def write_collection(
     kernel_fields: set,
     shard: str | None = None,
     failed_graphs: list | None = None,
+    bench_options: dict | None = None,
 ) -> dict:
     """Write what a measuring run produced, for conversion into a dataset to train from.
 
@@ -489,6 +562,8 @@ def write_collection(
         "commands": commands,
         # Graphs skipped within the --max-graph-failures budget, each with its error.
         "failed_graphs": list(failed_graphs or []),
+        # The hipdnn_bench timing options given (--bench-*); {} ran the bench's defaults.
+        "bench_options": dict(bench_options or {}),
     }
     if shard:
         # N shards of one corpus are N collections; only together are they the corpus.
@@ -667,7 +742,8 @@ def load_dataset(
 
     `provenance` records a `codegen_revision` only when every chosen contribution records
     the same one; contributions measured with different compilers train together, and
-    `warnings` says so.
+    `warnings` says so. It also says when the chosen contributions were measured under
+    different hipdnn_bench timing options (`timing_basis_warning`).
     """
     directory, chosen = dataset_contributions(
         directory, role=role, purposes=purposes, only=only
@@ -698,13 +774,16 @@ def load_dataset(
     first = chosen[0]
     # The binding is the one every contribution shares; their code objects may differ.
     provenance, warning = shared_provenance(c["trained_against"] for c in chosen)
+    warnings = [
+        text for text in (warning, timing_basis_warning(chosen)) if text is not None
+    ]
     return {
         "rows": rows,
         "published": published,
         "superseded_rows": superseded,
         "excluded_rows": excluded,
         "provenance": provenance,
-        "warnings": [warning] if warning else [],
+        "warnings": warnings,
         "knob_encodings": knob_encodings,
         "shipping_knobs": first["shipping_knobs"],
         "collection_knobs": first["collection_knobs"],
@@ -1480,6 +1559,9 @@ def _measure(
         command.extend(["--plugin-dir", str(Path(args.plugin_dir).resolve())])
     for knob in args.knob:
         command.extend(["--knob", knob])
+    options = bench_options(args)
+    command.extend(bench_option_flags(options))
+    option_columns = bench_option_columns(options)
 
     def measure_one(saved_graph: Path, run_env: dict, source):
         try:
@@ -1560,6 +1642,7 @@ def _measure(
     for source in sources:
         for row in rows[source]:
             row.update(regimes.get(str(row["benchmark"]), {}))
+            row.update(option_columns)
     bench_cache.cleanup()
     return {
         "collected_at": collected_at,
@@ -1573,6 +1656,7 @@ def _measure(
         "shipping_knobs": ued.get("knobs", []),
         "collection_knobs": exposed.get("knobs", []),
         "failed_graphs": failed_graphs,
+        "bench_options": options,
     }
 
 
@@ -2110,6 +2194,13 @@ def _check_generate_arguments(
         raise ValueError("--shard slices a collection; it needs --collect-only")
     if args.bench_batch < 1:
         raise ValueError("--bench-batch must be at least 1")
+    if args.bench_min_timed_ms is not None and not immediate:
+        raise ValueError(
+            f"--bench-min-timed-ms extends engine-level ({ROLE}) collection's timing loop; "
+            "a catalog sweep times through the runtime's autotuner, which has none"
+        )
+    if immediate:
+        check_immediate_options(bench_options(args))
     if args.bench_batch > 1 and not immediate:
         raise ValueError(
             f"--bench-batch batches engine-level ({ROLE}) collection; a catalog sweep "
@@ -2530,6 +2621,7 @@ def run_generate(args: argparse.Namespace) -> int:
                     kernel_fields=measured["kernel_fields"],
                     shard=args.shard,
                     failed_graphs=failed_graphs,
+                    bench_options=measured["bench_options"],
                 )
             if over_budget:
                 write_json(stage / "failed_graphs.json", failed_graphs)
@@ -2881,6 +2973,9 @@ def run_generate(args: argparse.Namespace) -> int:
                 "failed_graphs": failed_graphs,
                 "max_graph_failures": args.max_graph_failures,
                 "commands": commands,
+                # The hipdnn_bench timing options this run measured with ({} the bench's
+                # defaults); null when it measured nothing (its collections record theirs).
+                "bench_options": bench_options(args) if args.graphs else None,
                 "features_signature": signature,
                 "omitted_proposals": omitted,
                 # The search's report path and summary, or null when the recipe was
