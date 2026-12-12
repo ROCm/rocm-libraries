@@ -744,7 +744,11 @@ It then adds the derived features of each operation family the corpus holds
 two features, so it cannot form a convolution's implicit-GEMM sizes, groups or work tiles
 from raw dims; these expressions do, over fields the graphs already publish, each guarded
 so a graph of another operation reads -1, and specialized to the fields the engine
-publishes (a 2-D forward convolution's recipe reads no `dx` and no `dims[4]`). None reads a
+publishes (a 2-D forward convolution's recipe reads no `dx` and no `dims[4]`). Raw dims are
+positional (`dims[3]` is W on a 2-D convolution, H on a 3-D one and absent on a 1-D one), so
+the convolution features read each spatial axis and parameter counted from the innermost
+one: a 1-D or 2-D graph reads as a 3-D graph whose missing outer axes are 1 (a parameter's
+missing axis reads its identity), and a batchnorm's missing spatial axes read 1. None reads a
 device field. An authored recipe and a `--feature-search` recipe get none of them. Adding a
 family for another operation is described in the `hipdnn-uhd` skill (`generate.md`,
 "Derived features").
