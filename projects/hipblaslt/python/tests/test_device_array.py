@@ -1,0 +1,300 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+"""DeviceArray: validated host transfers, checked in C++ so calling _core directly is safe too.
+
+The validation tests need no GPU, because every check runs before hipMalloc or hipMemcpy. The
+round trips need one.
+"""
+
+import ml_dtypes
+import numpy as np
+import pytest
+
+import hipblaslt
+
+c = hipblaslt._core
+rng = np.random.default_rng(20261118)
+
+
+def _sample(dtype: np.dtype) -> np.ndarray:
+    if dtype.itemsize == 1:
+        # Every bit pattern, NaNs included; comparisons below are bytewise.
+        return np.arange(256, dtype=np.uint8).view(dtype).reshape(16, 16)
+    # Random bytes, NaNs and infinities included.
+    raw = rng.integers(0, 256, size=15 * dtype.itemsize, dtype=np.uint8)
+    return raw.view(dtype).reshape(3, 5)
+
+
+TYPES = sorted(hipblaslt.DTYPE_TO_NUMPY.items(), key=lambda kv: int(kv[0]))
+
+
+def test_each_data_type_holds_the_numpy_type_its_name_says():
+    # A swapped pair (OCP fp8 for FNUZ, say) would accept data into a buffer that misreads it.
+    D = c.DataType
+    assert hipblaslt.DTYPE_TO_NUMPY == {
+        D.R_32F: np.dtype(np.float32),
+        D.R_64F: np.dtype(np.float64),
+        D.R_16F: np.dtype(np.float16),
+        D.R_16BF: np.dtype(ml_dtypes.bfloat16),
+        D.R_8I: np.dtype(np.int8),
+        D.R_32I: np.dtype(np.int32),
+        D.R_8F_E4M3: np.dtype(ml_dtypes.float8_e4m3fn),
+        D.R_8F_E5M2: np.dtype(ml_dtypes.float8_e5m2),
+        D.R_8F_E4M3_FNUZ: np.dtype(ml_dtypes.float8_e4m3fnuz),
+        D.R_8F_E5M2_FNUZ: np.dtype(ml_dtypes.float8_e5m2fnuz),
+    }
+
+
+def test_mapping_itemsizes_match_the_cpp_side():
+    for value, (name, itemsize) in c._host_types().items():
+        assert hipblaslt.DTYPE_TO_NUMPY[c.DataType(value)].itemsize == itemsize, name
+
+
+# --- validation, no GPU needed -------------------------------------------------------------------
+
+
+def test_dtype_mismatch_is_refused_through_core():
+    # The check must live in C++: a check only in the Python wrapper lets this call through.
+    with pytest.raises(
+        ValueError, match="a float16 array can't go into a DataType.R_32F"
+    ):
+        c.DeviceArray.from_numpy(np.zeros(4, np.float16), c.DataType.R_32F)
+
+
+def test_dtype_mismatch_is_refused_through_the_wrapper():
+    with pytest.raises(
+        ValueError, match="float16 array can't go into a DataType.R_32F"
+    ):
+        hipblaslt.from_numpy(np.zeros(4, np.float16), c.DataType.R_32F)
+
+
+def test_a_raw_wire_view_without_its_name_is_refused():
+    # A uint16 array isn't bfloat16 data unless the caller says so.
+    with pytest.raises(
+        ValueError, match="uint16 array can't go into a DataType.R_16BF"
+    ):
+        c.DeviceArray.from_numpy(np.zeros(4, np.uint16), c.DataType.R_16BF)
+
+
+def test_host_dtype_needs_the_matching_wire_view():
+    with pytest.raises(ValueError, match="must be its uint16 view"):
+        c.DeviceArray.from_numpy(np.zeros(4, np.uint8), c.DataType.R_16BF, "bfloat16")
+
+
+# An empty DeviceArray makes no HIP call, so it carries the copy-path checks onto CPU lanes.
+def _empty(dtype=np.float32, shape=(0,)):
+    return c.DeviceArray.from_numpy(
+        np.zeros(shape, dtype), hipblaslt._dtypes._NUMPY_TO_DTYPE[np.dtype(dtype)]
+    )
+
+
+_STRIDED = np.zeros((4, 4), np.float32)[:, ::2]
+
+
+def test_non_contiguous_arrays_are_refused_not_copied():
+    with pytest.raises(TypeError, match="must be C-contiguous"):
+        c.DeviceArray.from_numpy(_STRIDED, c.DataType.R_32F)
+    with pytest.raises(TypeError, match="must be C-contiguous"):
+        _empty().copy_from_host(_STRIDED)
+    # Results copied into a temporary instead would be lost.
+    with pytest.raises(TypeError, match="must be C-contiguous"):
+        _empty().copy_to_host(_STRIDED)
+    with pytest.raises(TypeError, match="must be C-contiguous"):
+        hipblaslt.from_numpy(np.asfortranarray(np.zeros((3, 2), np.float32)))
+    # Every other row: the last dimension is dense, so only the outer stride shows it.
+    with pytest.raises(TypeError, match="must be C-contiguous"):
+        c.DeviceArray.from_numpy(np.zeros((4, 4), np.float32)[::2], c.DataType.R_32F)
+
+
+def test_copy_to_host_needs_a_writable_array():
+    # Writing into a read-only array would change memory the caller was told is immutable.
+    out = np.zeros(0, np.float32)
+    out.setflags(write=False)
+    with pytest.raises(TypeError, match="incompatible function arguments"):
+        _empty().copy_to_host(out)
+
+
+def test_copy_from_host_checks_the_dtype():
+    # float16 bytes into a float32 buffer is the bug this check exists for.
+    with pytest.raises(
+        ValueError, match="a float16 array can't go into a DataType.R_32F"
+    ):
+        _empty().copy_from_host(np.zeros(0, np.float16))
+
+
+def test_copies_check_the_shape_not_just_the_bytes():
+    dev = _empty(shape=(2, 0))
+    with pytest.raises(
+        ValueError, match=r"shape is \(0, 2\), and this DeviceArray's is \(2, 0\)"
+    ):
+        dev.copy_from_host(np.zeros((0, 2), np.float32))
+    with pytest.raises(ValueError, match=r"shape is \(0, 2\)"):
+        dev.copy_to_host(np.zeros((0, 2), np.float32))
+
+
+def test_host_dtype_is_only_for_ml_dtypes_types():
+    # Otherwise a uint32 array could be passed off as float32.
+    with pytest.raises(ValueError, match="host_dtype names a supported ml_dtypes type"):
+        c.DeviceArray.from_numpy(np.zeros(0, np.uint32), c.DataType.R_32F, "float32")
+
+
+def _exports_ml_dtypes_dlpack() -> bool:
+    try:
+        np.zeros(0, ml_dtypes.bfloat16).__dlpack__()
+        return True
+    except (BufferError, TypeError):
+        return False
+
+
+_OWN_AND_SIBLING = [
+    (ml_dtypes.bfloat16, c.DataType.R_16BF, c.DataType.R_16F),
+    (ml_dtypes.float8_e4m3fn, c.DataType.R_8F_E4M3, c.DataType.R_8F_E4M3_FNUZ),
+    (ml_dtypes.float8_e4m3fnuz, c.DataType.R_8F_E4M3_FNUZ, c.DataType.R_8F_E4M3),
+    (ml_dtypes.float8_e5m2, c.DataType.R_8F_E5M2, c.DataType.R_8F_E5M2_FNUZ),
+    (ml_dtypes.float8_e5m2fnuz, c.DataType.R_8F_E5M2_FNUZ, c.DataType.R_8F_E5M2),
+]
+
+
+@pytest.mark.skipif(
+    not _exports_ml_dtypes_dlpack(),
+    reason="this NumPy can't export ml_dtypes types by DLPack",
+)
+@pytest.mark.parametrize(
+    "t,own,sibling", _OWN_AND_SIBLING, ids=lambda x: getattr(x, "__name__", str(x))
+)
+def test_ml_dtypes_arrays_are_checked_by_their_own_type(t, own, sibling):
+    # Where the stack exports ml_dtypes' DLPack codes, _core sees the real type directly, so an
+    # OCP fp8 array can't land in a FNUZ buffer.
+    c.DeviceArray.from_numpy(np.zeros(0, t), own)
+    with pytest.raises(ValueError, match="can't go into"):
+        c.DeviceArray.from_numpy(np.zeros(0, t), sibling)
+
+
+def test_read_only_arrays_can_be_copied_from():
+    a = np.zeros(0, np.float32)
+    a.setflags(write=False)
+    hipblaslt.from_numpy(a)
+    _empty().copy_from_host(a)
+
+
+def test_the_wrapper_says_what_it_takes():
+    with pytest.raises(TypeError, match="takes a NumPy array, not list"):
+        hipblaslt.from_numpy([1.0, 2.0])
+
+
+def test_freed_means_freed_even_when_empty():
+    dev = _empty()
+    assert not dev.freed
+    dev.free()
+    assert dev.freed
+    with pytest.raises(hipblaslt.HipblasLtError, match="freed"):
+        dev.ptr
+    with pytest.raises(hipblaslt.HipblasLtError, match="freed"):
+        dev.copy_from_host(np.zeros(0, np.float32))
+    with pytest.raises(hipblaslt.HipblasLtError, match="freed"):
+        dev.to_numpy()
+
+
+def test_the_context_manager_frees_on_exit():
+    with _empty() as dev:
+        assert not dev.freed
+    assert dev.freed
+
+
+def test_unsupported_types_say_so():
+    # fp4 and fp6 are packed differently from ml_dtypes' one value per byte; they arrive later.
+    with pytest.raises(ValueError, match="doesn't support DataType.R_4F_E2M1 yet"):
+        c.DeviceArray.from_numpy(np.zeros(4, np.uint8), c.DataType.R_4F_E2M1)
+
+
+def test_unknown_numpy_type_has_no_default():
+    with pytest.raises(ValueError, match="no hipBLASLt data type holds complex64"):
+        hipblaslt.from_numpy(np.zeros(4, np.complex64))
+
+
+# --- round trips, GPU ----------------------------------------------------------------------------
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize(
+    "dtype,np_dtype", TYPES, ids=lambda x: getattr(x, "name", str(x))
+)
+def test_round_trip_is_bytewise_exact(dtype, np_dtype):
+    host = _sample(np.dtype(np_dtype))
+    dev = hipblaslt.from_numpy(host, dtype)
+    assert dev.dtype == dtype and dev.shape == host.shape and dev.nbytes == host.nbytes
+    back = dev.to_numpy()
+    assert back.dtype == host.dtype and back.shape == host.shape
+    assert back.tobytes() == host.tobytes()
+
+
+@pytest.mark.gpu
+def test_uint8_stands_in_for_int8_buffers():
+    raw = np.arange(256, dtype=np.uint8)
+    dev = c.DeviceArray.from_numpy(raw, c.DataType.R_8I)
+    out = np.empty(256, np.uint8)
+    dev.copy_to_host(out)
+    assert out.tobytes() == raw.tobytes()
+
+
+def test_size_mismatch_is_refused_both_ways():
+    dev = _empty(shape=(0, 6))
+    with pytest.raises(ValueError, match=r"shape is \(0, 5\)"):
+        dev.copy_from_host(np.zeros((0, 5), np.float32))
+    with pytest.raises(ValueError, match=r"shape is \(0, 7\)"):
+        dev.copy_to_host(np.zeros((0, 7), np.float32))
+
+
+def test_copy_to_host_checks_the_dtype_too():
+    with pytest.raises(
+        ValueError, match="an int32 array can't go into a DataType.R_32F"
+    ):
+        _empty().copy_to_host(np.zeros(0, np.int32))
+
+
+@pytest.mark.gpu
+def test_a_read_only_array_round_trips():
+    a = np.arange(6, dtype=np.float32)
+    a.setflags(write=False)
+    np.testing.assert_array_equal(hipblaslt.from_numpy(a).to_numpy(), a)
+
+
+@pytest.mark.gpu
+def test_dropping_a_device_array_frees_its_memory():
+    # Without the destructor's free, 64 dropped 32 MiB arrays would hold 2 GiB.
+    import ctypes
+
+    hip = ctypes.CDLL(hipblaslt.library.hip_runtime)
+
+    def free_bytes():
+        f, t = ctypes.c_size_t(), ctypes.c_size_t()
+        assert hip.hipMemGetInfo(ctypes.byref(f), ctypes.byref(t)) == 0
+        return f.value
+
+    host = np.zeros(8 << 20, np.float32)
+    hipblaslt.from_numpy(host)  # warm up the allocator
+    before = free_bytes()
+    for _ in range(64):
+        hipblaslt.from_numpy(host)
+    held = before - free_bytes()
+    assert held < 512 << 20, f"{held} bytes still held after dropping 64 arrays"
+
+
+@pytest.mark.gpu
+def test_copy_from_host_reuses_the_buffer():
+    dev = hipblaslt.from_numpy(np.zeros((2, 3), np.float32))
+    new = np.arange(6, dtype=np.float32).reshape(2, 3)
+    dev.copy_from_host(new)
+    np.testing.assert_array_equal(dev.to_numpy(), new)
+
+
+@pytest.mark.gpu
+def test_freed_array_raises_instead_of_crashing():
+    dev = hipblaslt.from_numpy(np.zeros(4, np.float32))
+    dev.free()
+    dev.free()
+    assert dev.freed
+    with pytest.raises(hipblaslt.HipblasLtError, match="freed"):
+        dev.ptr
+    with pytest.raises(hipblaslt.HipblasLtError, match="freed"):
+        dev.to_numpy()

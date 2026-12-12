@@ -55,6 +55,24 @@ assert desc.get_attribute(hb.MatmulDescAttr.EPILOGUE) is hb.Epilogue.RELU
 
 The bindings know each attribute's C storage type, and its enum if it has one, and write exactly that many bytes. A value that doesn't fit, or isn't a member of the attribute's enum, raises `ValueError` or `TypeError` before hipBLASLt sees it. That matters because hipBLASLt itself accepts most wrong values without complaint.
 
+## Device memory
+
+`DeviceArray` holds one hipBLASLt data type on the device. `hipblaslt.from_numpy()` copies a C-contiguous NumPy or `ml_dtypes` array to it, and `to_numpy()` copies it back. Every copy checks the host array's type and shape, and a strided array is refused rather than copied silently.
+
+```python
+import ml_dtypes
+import numpy as np
+import hipblaslt
+
+host = np.arange(6, dtype=np.float32).reshape(2, 3)
+dev = hipblaslt.from_numpy(host)  # a DataType.R_32F DeviceArray of shape (2, 3)
+np.testing.assert_array_equal(dev.to_numpy(), host)
+dev.copy_from_host(host * 2)  # reuses the device buffer
+bf16 = hipblaslt.from_numpy(host.astype(ml_dtypes.bfloat16))
+with bf16:
+    pass  # freed on exit; free() does the same
+```
+
 ## Which libhipblaslt gets loaded
 
 `import hipblaslt` picks one library and loads it by full path before anything else, in this order:
