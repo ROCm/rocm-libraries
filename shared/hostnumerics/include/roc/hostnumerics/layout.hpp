@@ -5,18 +5,19 @@
 
 #include <algorithm>
 #include <cstddef>
-#include <cstdint>
 #include <initializer_list>
 #include <limits>
 #include <optional>
-#include <roc/hostnumerics/expected.hpp>
-#include <roc/hostnumerics/permutation.hpp>
-#include <roc/hostnumerics/shape.hpp>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
+
+#include <roc/hostnumerics/detail/layout_offset.hpp>
+#include <roc/hostnumerics/expected.hpp>
+#include <roc/hostnumerics/permutation.hpp>
+#include <roc/hostnumerics/shape.hpp>
 
 namespace roc::hostnumerics {
 namespace detail {
@@ -30,42 +31,43 @@ enum class LayoutError {
     CoordinateOutOfRange,
 };
 
-// Rank failures carry the supplied and expected ranks in value and limit.
-// Other failures identify an axis in dimension. Coordinate and extent failures
-// also carry value and limit.
+// Fields that do not apply to an error are empty, so a caller reading them
+// directly must use the error to know which are present. Rank failures carry
+// the supplied and expected ranks in value and limit, with no dimension.
+// Coordinate and extent failures carry the dimension, value and limit.
+// Arithmetic overflows carry only the dimension.
 struct LayoutFailure {
     LayoutError error;
-    size_t dimension = 0;
-    size_t value = 0;
-    size_t limit = 0;
+    std::optional<size_t> dimension;
+    std::optional<size_t> value;
+    std::optional<size_t> limit;
 
     std::string message() const {
         switch (error) {
             case LayoutError::OrderRankMismatch:
-                return "Tensor layout order rank " + std::to_string(value) +
-                       " does not match shape rank " + std::to_string(limit) + ".";
+                return "Tensor layout order rank " + std::to_string(*value) +
+                       " does not match shape rank " + std::to_string(*limit) + ".";
             case LayoutError::ExtentOutOfRange:
-                return "Tensor extent " + std::to_string(value) + " in dimension " +
-                       std::to_string(dimension) + " exceeds ptrdiff_t.";
+                return "Tensor extent " + std::to_string(*value) + " in dimension " +
+                       std::to_string(*dimension) + " exceeds ptrdiff_t.";
             case LayoutError::ContiguousStrideOverflow:
                 return "Tensor contiguous stride overflow in dimension " +
-                       std::to_string(dimension) + ".";
+                       std::to_string(*dimension) + ".";
             case LayoutError::OffsetMultiplyOverflow:
                 return "Tensor layout offset multiplication overflow in dimension " +
-                       std::to_string(dimension) + ".";
+                       std::to_string(*dimension) + ".";
             case LayoutError::OffsetAddOverflow:
                 return "Tensor layout offset addition overflow in dimension " +
-                       std::to_string(dimension) + ".";
+                       std::to_string(*dimension) + ".";
             case LayoutError::CoordinateRankMismatch:
-                return "Tensor coordinate rank " + std::to_string(value) +
-                       " does not match shape rank " + std::to_string(limit) + ".";
+                return "Tensor coordinate rank " + std::to_string(*value) +
+                       " does not match shape rank " + std::to_string(*limit) + ".";
             case LayoutError::CoordinateOutOfRange:
-                return "Tensor coordinate " + std::to_string(value) + " in dimension " +
-                       std::to_string(dimension) + " is outside [0, " + std::to_string(limit) +
+                return "Tensor coordinate " + std::to_string(*value) + " in dimension " +
+                       std::to_string(*dimension) + " is outside [0, " + std::to_string(*limit) +
                        ").";
-            default:
-                return "Unknown LayoutError failure.";
         }
+        return "Unknown LayoutError failure.";
     }
 };
 
@@ -131,8 +133,8 @@ class Layout {
         const Shape& shape, const Permutation& order) {
         using namespace detail;
         if (order.size() != shape.rank())
-            return Unexpected(
-                LayoutFailure{LayoutError::OrderRankMismatch, 0, order.size(), shape.rank()});
+            return Unexpected(LayoutFailure{LayoutError::OrderRankMismatch, std::nullopt,
+                                            order.size(), shape.rank()});
 
         const auto dimensions = shape.dimensions();
         std::vector<ptrdiff_t> strides(shape.rank());
@@ -147,7 +149,8 @@ class Layout {
             }
             const auto next = getOffsetMultiply(dimensions[axis], stride);
             if (!next) {
-                return Unexpected(LayoutFailure{LayoutError::ContiguousStrideOverflow, axis});
+                return Unexpected(LayoutFailure{LayoutError::ContiguousStrideOverflow, axis,
+                                                std::nullopt, std::nullopt});
             }
             stride = *next;
         }
@@ -203,8 +206,8 @@ class Layout {
         std::span<const size_t> indices) const noexcept {
         using namespace detail;
         if (indices.size() != m_shape.rank())
-            return Unexpected(LayoutFailure{LayoutError::CoordinateRankMismatch, 0, indices.size(),
-                                            m_shape.rank()});
+            return Unexpected(LayoutFailure{LayoutError::CoordinateRankMismatch, std::nullopt,
+                                            indices.size(), m_shape.rank()});
 
         const auto dimensions = m_shape.dimensions();
         for (size_t dimension = 0; dimension < indices.size(); ++dimension) {
@@ -216,9 +219,12 @@ class Layout {
         for (size_t dimension = 0; dimension < indices.size(); ++dimension) {
             const auto delta = getOffsetMultiply(indices[dimension], m_strides[dimension]);
             if (!delta)
-                return Unexpected(LayoutFailure{LayoutError::OffsetMultiplyOverflow, dimension});
+                return Unexpected(LayoutFailure{LayoutError::OffsetMultiplyOverflow, dimension,
+                                                std::nullopt, std::nullopt});
             const auto sum = getOffsetAdd(result, *delta);
-            if (!sum) return Unexpected(LayoutFailure{LayoutError::OffsetAddOverflow, dimension});
+            if (!sum)
+                return Unexpected(LayoutFailure{LayoutError::OffsetAddOverflow, dimension,
+                                                std::nullopt, std::nullopt});
             result = *sum;
         }
         return result;
@@ -239,9 +245,13 @@ class Layout {
         ptrdiff_t upper = lower;
         for (size_t axis = 0; axis < dimensions.size(); ++axis) {
             const auto delta = getOffsetMultiply(dimensions[axis] - 1, m_strides[axis]);
-            if (!delta) return Unexpected(LayoutFailure{LayoutError::OffsetMultiplyOverflow, axis});
+            if (!delta)
+                return Unexpected(LayoutFailure{LayoutError::OffsetMultiplyOverflow, axis,
+                                                std::nullopt, std::nullopt});
             const auto sum = getOffsetAdd(*delta < 0 ? lower : upper, *delta);
-            if (!sum) return Unexpected(LayoutFailure{LayoutError::OffsetAddOverflow, axis});
+            if (!sum)
+                return Unexpected(LayoutFailure{LayoutError::OffsetAddOverflow, axis, std::nullopt,
+                                                std::nullopt});
             (*delta < 0 ? lower : upper) = *sum;
         }
         return std::optional<ElementOffsetBounds>{ElementOffsetBounds{lower, upper}};
@@ -250,33 +260,6 @@ class Layout {
     bool operator==(const Layout&) const noexcept = default;
 
    private:
-    // Returns value * factor if it fits ptrdiff_t. Plain multiplication would
-    // convert factor to size_t and wrap silently, and a signed product can
-    // overflow. Instead, compare unsigned magnitudes against the limit before
-    // multiplying. The magnitude of a negative factor is computed as
-    // -(factor + 1) + 1 because -PTRDIFF_MIN does not fit ptrdiff_t.
-    static std::optional<ptrdiff_t> getOffsetMultiply(size_t value, ptrdiff_t factor) noexcept {
-        if (value == 0 || factor == 0) return 0;
-        const bool negative = factor < 0;
-        const uintmax_t magnitude =
-            negative ? static_cast<uintmax_t>(-(factor + 1)) + 1 : static_cast<uintmax_t>(factor);
-        // A negative product can reach PTRDIFF_MIN, one past -PTRDIFF_MAX.
-        const uintmax_t limit = static_cast<uintmax_t>(std::numeric_limits<ptrdiff_t>::max()) +
-                                static_cast<uintmax_t>(negative);
-        if (static_cast<uintmax_t>(value) > limit / magnitude) return std::nullopt;
-        const uintmax_t product = static_cast<uintmax_t>(value) * magnitude;
-        if (!negative) return static_cast<ptrdiff_t>(product);
-        if (product == limit) return std::numeric_limits<ptrdiff_t>::min();
-        return -static_cast<ptrdiff_t>(product);
-    }
-
-    static std::optional<ptrdiff_t> getOffsetAdd(ptrdiff_t left, ptrdiff_t right) noexcept {
-        if ((right > 0 && left > std::numeric_limits<ptrdiff_t>::max() - right) ||
-            (right < 0 && left < std::numeric_limits<ptrdiff_t>::min() - right))
-            return std::nullopt;
-        return left + right;
-    }
-
     Shape m_shape;
     std::vector<ptrdiff_t> m_strides;
     ptrdiff_t m_offset = 0;

@@ -12,11 +12,13 @@
  *            and the amaxD counter, one slot per problem, shared across
  *            streams. Scanned whole.
  *          - `StreamKFlags`: the Stream-K work-queue and fixup flags, one block
- *            per (stream, problem). Only the block bound to this launch is
- *            scanned. Another stream may be mid-kernel with legitimately
- *            nonzero flags in its own block, so scanning the whole table would
- *            report that as residue; the per-(stream, problem) block is the
- *            only region this launch could have dirtied.
+ *            per stream with a slot per problem. Only this launch's stream's
+ *            block is scanned, all of it: a single-problem launch may use the
+ *            whole block (the TilesKPartials custom kernels keep their arrival
+ *            counters there). Another stream may be mid-kernel with
+ *            legitimately nonzero flags in its own block, so scanning the
+ *            whole table would report that as residue; this stream's block is
+ *            the only region this launch could have dirtied.
  *        Each buffer is reported and re-zeroed on its own, and either may be
  *        absent, in which case that half of the scan is skipped.
  *
@@ -27,8 +29,8 @@
  *        The scan synchronizes the stream, stages the readback in a
  *        thread-local host buffer, and zeroes whichever region it found dirty.
  *        The two buffers differ in how safe that is. The Stream-K block is
- *        private to its (stream, problem), so scanning and zeroing it is safe
- *        with other streams running. The GSU `Synchronizer` region is shared
+ *        private to its stream, so scanning and zeroing it is safe with other
+ *        streams running. The GSU `Synchronizer` region is shared
  *        across streams and un-partitioned by design, so scanning and zeroing
  *        it assumes no other stream is concurrently in an MBSK launch -- the
  *        same assumption that region's own design already makes. Skipped during
@@ -134,10 +136,10 @@ inline void hipblaslt_check_synchronizer_scan(rocblaslt_handle handle,
     if(hipStreamIsCapturing(stream, &cap) == hipSuccess && cap != hipStreamCaptureStatusNone)
         return;
 
-    // The Stream-K block this launch was handed, at the problem index
-    // rocblaslt_matmul_impl binds. Null when StreamKFlags was never allocated or
-    // no block was left; the status is ignored because the caller has already
-    // acted on it and this check stays passive.
+    // The start of the Stream-K block this launch's stream was handed (problem
+    // index 0, which rocblaslt_matmul_impl binds). Null when StreamKFlags was
+    // never allocated or no block was left; the status is ignored because the
+    // caller has already acted on it and this check stays passive.
     void* streamKFlags = nullptr;
     static_cast<void>(handle->streamKFlagsForStream(stream, 0, &streamKFlags));
 
@@ -145,7 +147,7 @@ inline void hipblaslt_check_synchronizer_scan(rocblaslt_handle handle,
         return;
 
     constexpr size_t gsuCount = _rocblaslt_handle::c_syncGsuTotalElements;
-    constexpr size_t skCount  = _rocblaslt_handle::c_syncSkSlotElements;
+    constexpr size_t skCount  = _rocblaslt_handle::c_syncSkStreamBlockElements;
 
     if(hipError_t err = hipStreamSynchronize(stream); err != hipSuccess)
     {

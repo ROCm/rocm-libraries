@@ -7,10 +7,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
-#include <roc/hostnumerics/layout.hpp>
 #include <span>
 #include <utility>
 #include <vector>
+
+#include <roc/hostnumerics/layout.hpp>
 
 namespace roc::hostnumerics::detail {
 // Whether source extents broadcast to destination extents under NumPy rules.

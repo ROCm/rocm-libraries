@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import argparse
 import sys
-import tempfile
 from pathlib import Path
 
 from . import _flydsl_env as env
@@ -35,7 +34,7 @@ from ._codeobject import (
     verify_arch,
     verify_generic,
 )
-from ._extract_hsaco import hsaco_from_dump
+from ._extract_hsaco import hsaco_from_compiled
 from ._instances import Instance, instances_for
 from ._manifest import refresh_source_md, sha256, write_op_manifest
 from ._parallel import compile_all
@@ -64,8 +63,9 @@ _SEMANTIC_ARG_NAMES = (
     "dst_stride_b",
     "dst_stride_h",
     "dst_stride_s",
+    "offset_mul",
 )
-_KERNARG_SEGMENT_SIZE = 112
+_KERNARG_SEGMENT_SIZE = 120
 _EXPECTED_SIGNATURE = (
     ("global_buffer", 8, 0),
     ("global_buffer", 8, 8),
@@ -84,6 +84,7 @@ _EXPECTED_SIGNATURE = (
     ("by_value", 8, 88),
     ("by_value", 8, 96),
     ("by_value", 8, 104),
+    ("by_value", 8, 112),
 )
 
 # One thread per chunk of 8 destination 16-bit units, `block_threads` to a workgroup: a grid
@@ -91,11 +92,10 @@ _EXPECTED_SIGNATURE = (
 _GRID_RULE = "row_chunks_over_block_threads_by_heads_by_batch"
 
 
-def _build_one(kernel_module, instance: Instance, dump_dir: Path) -> bytes:
+def _build_one(kernel_module, instance: Instance) -> bytes:
     import flydsl.compiler as flyc  # noqa: PLC0415  (after prepare())
     import flydsl.expr as fx  # noqa: PLC0415
 
-    env.set_dump_dir(dump_dir)
     launch = kernel_module.build_sdpa_head_pad_module(
         block_threads=instance.knobs["block_threads"]
     )
@@ -107,7 +107,7 @@ def _build_one(kernel_module, instance: Instance, dump_dir: Path) -> bytes:
     # Placeholders only: every value is a runtime argument, and COMPILE_ONLY never
     # dispatches through the null pointers.
     null = flyc.from_c_void_p(fx.Uint8, 0)
-    flyc.compile(
+    cf = flyc.compile(
         launch,
         null,
         null,
@@ -126,26 +126,25 @@ def _build_one(kernel_module, instance: Instance, dump_dir: Path) -> bytes:
         0,
         0,
         0,
+        1,
         fx.Stream(None),
+        compile_only=True,
     )
-    blob, _ = hsaco_from_dump(dump_dir)
-    return blob
+    return hsaco_from_compiled(cf, instance.name)
 
 
 def _compile(task: tuple) -> bytes:
     """One instance's code object, in a ``_parallel`` worker or this process."""
     from kernels.head_pad import sdpa_head_pad  # noqa: PLC0415
 
-    instance, keep_ir = task
-    with tempfile.TemporaryDirectory(prefix=f"flydsl-{instance.name}-") as tmp:
-        dump_dir = Path(keep_ir) / instance.name if keep_ir else Path(tmp)
-        try:
-            return _build_one(sdpa_head_pad, instance, dump_dir)
-        except Exception as exc:
-            raise GeneratorError(f"{instance.name}: {exc}") from exc
+    (instance,) = task
+    try:
+        return _build_one(sdpa_head_pad, instance)
+    except Exception as exc:
+        raise GeneratorError(f"{instance.name}: {exc}") from exc
 
 
-def generate(arch: str, out_root: Path, keep_ir: Path | None = None) -> Path:
+def generate(arch: str, out_root: Path) -> Path:
     env.assert_flydsl_version()
     env.prepare(arch)
 
@@ -156,7 +155,7 @@ def generate(arch: str, out_root: Path, keep_ir: Path | None = None) -> Path:
     records: list[dict] = []
     blobs = compile_all(
         _compile,
-        [(instance, keep_ir) for instance in instances],
+        [(instance,) for instance in instances],
         arch,
         lambda t: t[0].name,
     )
@@ -216,15 +215,9 @@ def main(argv: list[str] | None = None) -> int:
         default=env.CONTENT_DIR,
         help=f"FlyDSL content root to write <op>/<arch>/ under (default: {env.CONTENT_DIR})",
     )
-    parser.add_argument(
-        "--keep-ir",
-        type=Path,
-        default=None,
-        help="keep the IR dump under this directory (debugging)",
-    )
     args = parser.parse_args(argv)
     try:
-        generate(args.arch, args.out_dir, args.keep_ir)
+        generate(args.arch, args.out_dir)
     except (GeneratorError, env.FlydslEnvError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

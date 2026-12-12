@@ -210,8 +210,8 @@ typedef enum {
  *  higher), the log says that sizes, leading dimensions and batch strides of 2^32 elements or
  *  more are not supported. The ``hipblaslt_ext`` ``Gemm`` and ``GroupedGemm`` ``setProblem``
  *  functions return ``HIPBLAS_STATUS_INTERNAL_ERROR`` for the same problems. Grouped layouts
- *  (``HIPBLASLT_BATCH_MODE_GROUPED``) have the same 32-bit limit, but the library does not
- *  check all of it; see ``hipblasLtGroupedMatrixLayoutCreate``.
+ *  (``HIPBLASLT_BATCH_MODE_GROUPED``) have the same 32-bit limit, but report it differently;
+ *  see ``hipblasLtGroupedMatrixLayoutCreate``.
  */
 
 typedef enum {
@@ -294,24 +294,24 @@ typedef enum {
   HIPBLASLT_MATRIX_LAYOUT_OFFSET = 8,
 
   /** Grouped layouts only: device array of ``groupCount`` row counts, or NULL to use
-   * ``HIPBLASLT_MATRIX_LAYOUT_ROWS`` for every group. Each value must be less than 2^32;
-   * see ``hipblasLtGroupedMatrixLayoutCreate``.
+   * ``HIPBLASLT_MATRIX_LAYOUT_ROWS`` for every group. Each value must be at least 0 and less
+   * than 2^32; see ``hipblasLtGroupedMatrixLayoutCreate``.
    *
    * ``void*``
    */
   HIPBLASLT_GROUPED_MATRIX_LAYOUT_ROWS_ARRAY = 9,
 
   /** Grouped layouts only: device array of ``groupCount`` column counts, or NULL to
-   * use ``HIPBLASLT_MATRIX_LAYOUT_COLS`` for every group. Each value must be less than
-   * 2^32; see ``hipblasLtGroupedMatrixLayoutCreate``.
+   * use ``HIPBLASLT_MATRIX_LAYOUT_COLS`` for every group. Each value must be at least 0 and
+   * less than 2^32; see ``hipblasLtGroupedMatrixLayoutCreate``.
    *
    * ``void*``
    */
   HIPBLASLT_GROUPED_MATRIX_LAYOUT_COLS_ARRAY = 10,
 
   /** Grouped layouts only: device array of ``groupCount`` leading dimensions, or
-   * NULL to use ``HIPBLASLT_MATRIX_LAYOUT_LD`` for every group. Each value must be less
-   * than 2^32; see ``hipblasLtGroupedMatrixLayoutCreate``.
+   * NULL to use ``HIPBLASLT_MATRIX_LAYOUT_LD`` for every group. Each value must be at least
+   * 0 and less than 2^32; see ``hipblasLtGroupedMatrixLayoutCreate``.
    *
    * ``void*``
    */
@@ -917,12 +917,23 @@ hipblasStatus_t hipblasLtMatrixLayoutCreate(
  *  ``groupCount`` pointers.
  *
  *  The kernels receive each group's M, N, K, and leading dimensions as 32-bit unsigned
- *  integers, so every value must be less than 2^32. The library does not check the values
- *  it reads from the device arrays or the leading dimension, and a larger value is undefined
- *  behavior. Arrays of the default
- *  ``HIPBLASLT_INTEGER_WIDTH_32`` cannot hold such a value; the limit matters for
- *  ``HIPBLASLT_INTEGER_WIDTH_64`` arrays and for the ``HIPBLASLT_MATRIX_LAYOUT_ROWS``,
- *  ``_COLS``, and ``_LD`` values used when an array is NULL.
+ *  integers, so every value must be at least 0 and less than 2^32.
+ *
+ *  When an array is NULL, the ``HIPBLASLT_MATRIX_LAYOUT_ROWS``, ``_COLS``, or ``_LD`` value
+ *  used in its place is checked on the host: if one of A, B, C, or D has such a value of 2^32
+ *  or more, or a negative ``_LD`` value, ``hipblasLtMatmulAlgoGetHeuristic`` and
+ *  ``hipblasLtMatmul`` return ``HIPBLAS_STATUS_INVALID_VALUE``. A non-grouped problem reports
+ *  these values differently, and the heuristic returns ``HIPBLAS_STATUS_SUCCESS`` with no
+ *  algorithms for both. For a value of 2^32 or more, non-grouped ``hipblasLtMatmul`` returns
+ *  ``HIPBLAS_STATUS_INTERNAL_ERROR``; see \ref hipblasLtMatrixLayoutAttribute_t. For a
+ *  negative leading dimension it returns ``HIPBLAS_STATUS_INVALID_VALUE``, as grouped
+ *  ``hipblasLtMatmul`` does; see ``HIPBLASLT_MATRIX_LAYOUT_LD``.
+ *
+ *  The arrays are read on the device, so their values cannot be refused. Instead,
+ *  ``hipblasLtMatmul`` skips a group whose M or N (the rows and columns of D), K, or leading
+ *  dimension of A, B, C, or D is negative or 2^32 or more: it leaves that group's D unwritten
+ *  and still returns ``HIPBLAS_STATUS_SUCCESS``. ``HIPBLASLT_INTEGER_WIDTH_32`` arrays can
+ *  hold a negative value but not one of 2^32 or more.
  *
  *  @param[out]
  *  matLayout Pointer to the grouped layout descriptor.
@@ -1249,7 +1260,10 @@ hipblasStatus_t hipblasLtMatmulPreferenceGetAttribute(hipblasLtMatmulPreference_
  * increases if the ``requestedAlgoCount`` increases. For a problem (other than a grouped
  * one) with a size or leading dimension, or, for a batch count above 1, a batch stride, of
  * 2^32 elements or more, it returns ``HIPBLAS_STATUS_SUCCESS`` with \p returnAlgoCount set
- * to 0; see \ref hipblasLtMatrixLayoutAttribute_t.
+ * to 0; see \ref hipblasLtMatrixLayoutAttribute_t. In a grouped problem, where such a value
+ * is a layout's ``HIPBLASLT_MATRIX_LAYOUT_ROWS``, ``_COLS``, or ``_LD`` used in place of a
+ * NULL array, it returns ``HIPBLAS_STATUS_INVALID_VALUE`` instead; see
+ * ``hipblasLtGroupedMatrixLayoutCreate``.
  *
  *  @param[in]
  *  handle                  Pointer to the allocated hipBLASLt handle for the
@@ -1531,13 +1545,18 @@ hipblasStatus_t hipblasLtEmulationDescSetAttribute(hipblasLtEmulationDesc_t     
  *
  *  @param[in]  desc         the descriptor to query.
  *  @param[in]  attr         which attribute to retrieve.
- *  @param[out] buf          receives the attribute value.
- *  @param[in]  sizeInBytes  size of \p buf in bytes.
- *  @param[out] sizeWritten  if non-null, receives the number of bytes written.
+ *  @param[out] buf          receives the attribute value. May be NULL when \p sizeInBytes is 0.
+ *  @param[in]  sizeInBytes  size of \p buf in bytes. If 0, the call only reports the
+ *                           attribute's size in \p sizeWritten and leaves \p buf alone.
+ *  @param[out] sizeWritten  if non-null, receives the attribute's size in bytes. Required
+ *                           when \p sizeInBytes is 0.
  *
- *  \retval HIPBLAS_STATUS_SUCCESS       the value was written to \p buf.
- *  \retval HIPBLAS_STATUS_INVALID_VALUE \p desc is null, \p attr is unrecognized, or
- *                                       \p sizeInBytes is insufficient.
+ *  \retval HIPBLAS_STATUS_SUCCESS       the value was written to \p buf, or, for
+ *                                       \p sizeInBytes 0, its size to \p sizeWritten.
+ *  \retval HIPBLAS_STATUS_INVALID_VALUE \p desc is null, \p attr is unrecognized,
+ *                                       \p sizeInBytes is non-zero and insufficient or
+ *                                       \p buf is NULL, or \p sizeInBytes is 0 and
+ *                                       \p sizeWritten is NULL.
  */
 HIPBLASLT_EXPORT
 hipblasStatus_t hipblasLtEmulationDescGetAttribute(hipblasLtEmulationDesc_t          desc,
