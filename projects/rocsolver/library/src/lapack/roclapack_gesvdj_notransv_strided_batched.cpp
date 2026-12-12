@@ -89,20 +89,23 @@ try
     size_t size_VUtmp;
     // extra requirements for calling SYEVJ/HEEVJ, GEQRF, ORGQR/UNGQR, GELQF, ORGLQ/UNGLQ
     size_t size_work1_UVtmp, size_work2, size_work3, size_work4, size_work5_ipiv, size_work6_workArr;
+    // per-matrix scale of A
+    size_t size_scale;
 
     rocsolver_gesvdj_notransv_getMemorySize<false, T, SS>(
         left_svect, right_svect, m, n, batch_count, &size_scalars, &size_VUtmp, &size_work1_UVtmp,
-        &size_work2, &size_work3, &size_work4, &size_work5_ipiv, &size_work6_workArr);
+        &size_work2, &size_work3, &size_work4, &size_work5_ipiv, &size_work6_workArr, &size_scale);
 
     if(rocblas_is_device_memory_size_query(handle))
         return rocblas_set_optimal_device_memory_size(
             handle, size_scalars, size_VUtmp, size_work1_UVtmp, size_work2, size_work3, size_work4,
-            size_work5_ipiv, size_work6_workArr);
+            size_work5_ipiv, size_work6_workArr, size_scale);
 
     // memory workspace allocation
-    void *scalars, *VUtmp, *work1_UVtmp, *work2, *work3, *work4, *work5_ipiv, *work6_workArr;
+    void *scalars, *VUtmp, *work1_UVtmp, *work2, *work3, *work4, *work5_ipiv, *work6_workArr, *scale;
     rocblas_device_malloc mem(handle, size_scalars, size_VUtmp, size_work1_UVtmp, size_work2,
-                              size_work3, size_work4, size_work5_ipiv, size_work6_workArr);
+                              size_work3, size_work4, size_work5_ipiv, size_work6_workArr,
+                              size_scale);
 
     if(!mem)
         return rocblas_status_memory_error;
@@ -115,14 +118,15 @@ try
     work4 = mem[5];
     work5_ipiv = mem[6];
     work6_workArr = mem[7];
+    scale = mem[8];
     if(size_scalars > 0)
         init_scalars(handle, (T*)scalars);
 
     // execution
     return rocsolver_gesvdj_notransv_template<false, true, T>(
-        handle, left_svect, right_svect, m, n, A, shiftA, lda, strideA, abstol, residual,
-        max_sweeps, n_sweeps, S, strideS, U, ldu, strideU, V, ldv, strideV, info, batch_count,
-        (T*)scalars, (T*)VUtmp, work1_UVtmp, work2, work3, work4, work5_ipiv, work6_workArr);
+        handle, left_svect, right_svect, m, n, A, shiftA, lda, strideA, abstol, residual, max_sweeps,
+        n_sweeps, S, strideS, U, ldu, strideU, V, ldv, strideV, info, batch_count, (T*)scalars,
+        (T*)VUtmp, work1_UVtmp, work2, work3, work4, work5_ipiv, work6_workArr, (SS*)scale);
 }
 catch(...)
 {
