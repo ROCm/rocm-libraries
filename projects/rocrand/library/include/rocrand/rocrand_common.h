@@ -50,6 +50,18 @@
     #define ROCRAND_HALF_MATH_SUPPORTED
 #endif
 
+/// \cond
+// Device code for gfx950 (MI350) that gives the same bits as the generic code with fewer
+// instructions. Host code, other targets and -ffast-math builds compile the generic code.
+// Opt-in ROCRAND_FAST_INEXACT_BOX_MULLER makes box_muller on this path faster but no longer
+// bit-exact (see rocrand_normal.h); ROCRAND_FAST_INEXACT_BOX_MULLER_SINCOSF selects the same
+// fast mode with the generic sin/cos (implies ROCRAND_FAST_INEXACT_BOX_MULLER). Precedence:
+// ROCRAND_PRECISE_BOX_MULLER > ..._SINCOSF > ROCRAND_FAST_INEXACT_BOX_MULLER > default.
+#if defined(__HIP_DEVICE_COMPILE__) && defined(__gfx950__) && !defined(__FAST_MATH__)
+    #define ROCRAND_DETAIL_GFX950_EXACT_FAST_PATH
+#endif
+/// \endcond
+
 //  Copyright 2001 John Maddock.
 //  Copyright 2017 Peter Dimov.
 //
