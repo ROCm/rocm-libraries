@@ -104,7 +104,8 @@ void initializeMiopenSettings(
 /// measured the old way stop matching and their rows are never pooled with new ones.
 /// v2: collection runs with MIOPEN_FIND_MODE=FAST (uhd_gen's bench_env), so a model's
 /// estimate is FAST-mode throughput, which tends to under-estimate the default mode's.
-constexpr const char* MIOPEN_SELECTOR_POLICY_REVISION = "untuned-v2";
+/// ootb-v1 (TRIAL): collection runs with MIOPEN_FIND_MODE=5 (DYNAMIC_HYBRID), the default.
+constexpr const char* MIOPEN_SELECTOR_POLICY_REVISION = "ootb-v1";
 
 /// RFC 0019 §4.1 `trained_against.selector_revision` for @p engineName:
 /// `miopen-provider/<major.minor.patch>/<engine>-<policy revision>/miopen-<x.y.z>`.
