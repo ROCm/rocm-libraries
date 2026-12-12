@@ -20,6 +20,7 @@ from rocke.helpers.attention_band import (
     AttnRuntimeBounds,
     BandEmitter,
     is_band_bound_below_i32_far,
+    is_left_or_right_bound_in_range,
     is_sliding_window_below_i32_far,
 )
 
@@ -64,6 +65,31 @@ def test_band_bound_check_refuses_from_i32_far_up_only():
             f"window, got {I32_FAR}"
         ),
     )
+
+
+@pytest.mark.parametrize(
+    "name", ["left_bound", "right_bound", "window_left", "window_right"]
+)
+def test_left_or_right_bound_range_check_refuses_both_sides(name):
+    """A bound where -1 means unbounded must be in [-1, I32_FAR): below -1 it
+    is refused as not a bound, from I32_FAR up with the band-bound reason;
+    each reason names the bound and the value."""
+    for value in (-1, 0, I32_FAR - 1):
+        assert is_left_or_right_bound_in_range(name, value) == (True, "")
+    for value in (-2, -100):
+        assert is_left_or_right_bound_in_range(name, value) == (
+            False,
+            f"{name} must be >= -1 (-1 = unbounded), got {value}",
+        )
+    for value in (I32_FAR, 2**31 - 1):
+        assert is_left_or_right_bound_in_range(name, value) == (
+            False,
+            (
+                f"{name} must be < 1073741824 (2**30): a larger bound is past every "
+                "key and would overflow the i32 band arithmetic; use -1 for "
+                f"unbounded, got {value}"
+            ),
+        )
 
 
 def _builder(name="band"):

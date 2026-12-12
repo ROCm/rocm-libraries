@@ -28,6 +28,7 @@ import re
 from pathlib import Path
 
 import pytest
+from rocke.helpers.attention_band import I32_FAR
 from rocke.tests.bool_flags import bool_flag_refusal
 from tests.sdpa.bwd_cases import backward_cases, select_bwd
 from tests.sdpa.bwd_kernel_cases import (
@@ -707,6 +708,31 @@ def test_band_bound_rows():
         dict(causal=True, left_bound=3),
     ):
         assert attn_bwd_support(_req(**kw), "gfx942", policy=FULL).code == "BAND_BOUND"
+
+
+@pytest.mark.parametrize("field", ["left_bound", "right_bound"])
+def test_band_bound_out_of_range_is_declined_with_the_shared_reason(field):
+    """The kernels add a band bound to a row or key position in i32: a bound
+    below -1 or at or past 2**30 is declined with the shared band-bound
+    reason, and the largest bound below 2**30 is served."""
+    verdict = attn_bwd_support(_req(**{field: -2}), "gfx942", policy=FULL)
+    assert (verdict.ok, verdict.code, verdict.detail) == (
+        False,
+        "BAND_BOUND",
+        f"{field} must be >= -1 (-1 = unbounded), got -2",
+    )
+    for value in (I32_FAR, 2**31 - 1):
+        verdict = attn_bwd_support(_req(**{field: value}), "gfx942", policy=FULL)
+        assert (verdict.ok, verdict.code, verdict.detail) == (
+            False,
+            "BAND_BOUND",
+            (
+                f"{field} must be < 1073741824 (2**30): a larger bound is past every "
+                "key and would overflow the i32 band arithmetic; use -1 for "
+                f"unbounded, got {value}"
+            ),
+        )
+    assert attn_bwd_support(_req(**{field: I32_FAR - 1}), "gfx942", policy=FULL).ok
 
 
 def test_request_device_hints_default_to_none():

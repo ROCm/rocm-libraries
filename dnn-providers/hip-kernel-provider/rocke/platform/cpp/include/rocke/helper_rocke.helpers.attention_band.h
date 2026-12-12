@@ -12,6 +12,8 @@
  *                                              reason, cap)
  *   is_sliding_window_below_i32_far(         rocke_is_sliding_window_below_i32_far(
  *     sliding_window)                          sliding_window, reason, cap)
+ *   is_left_or_right_bound_in_range(         (none: Python only, no C++ validator
+ *     name, value)                             reads a bound where -1 is unbounded)
  *
  * The band emitter of that module has no C port; spec validators use only this
  * check, so both engines refuse the same band bounds with the same text. It

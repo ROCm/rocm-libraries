@@ -43,7 +43,7 @@ from kernels.common._attention_strided_kv import (
 from kernels.common._lse_store import emit_lse_field, reduce_lse_store
 from kernels.common.attention_mask_type import (
     band_mask_type,
-    is_unified_band_below_i32_far,
+    is_unified_band_in_range,
 )
 from kernels.common.attention_split_kv_reduce import (
     REDUCE_THREADS,
@@ -254,15 +254,12 @@ class UnifiedAttention3DTiledSpec:
             raise ValueError(
                 "strided KV requires fp16/bf16 async loads without paged i64 addressing"
             )
-        if self.right_bound < -1:
-            raise ValueError(
-                f"right_bound must be >= -1 (-1 = unbounded), got {self.right_bound}"
-            )
-        # Both band bounds stay below I32_FAR so every i32 band term fits: the
+        # right_bound is -1 (unbounded) or a key count, and both band bounds
+        # stay below I32_FAR so every i32 band term fits: the
         # right side's _upper_ok (causal_lim + RIGHT) and
         # const_i32(bm1_div_nqk + 1 + RIGHT), and the left side's window literal
         # (dist < sliding_window). Relies on KV lengths < I32_FAR (unchecked).
-        ok, why = is_unified_band_below_i32_far(
+        ok, why = is_unified_band_in_range(
             sliding_window=self.sliding_window, right_bound=self.right_bound
         )
         if not ok:

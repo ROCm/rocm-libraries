@@ -162,7 +162,7 @@ class TiledSpecWrappers(unittest.TestCase):
         band arithmetic (q + right_bound, the window literal), so the problem and
         the gfx950 tiled specs refuse either, and the gfx942 and gfx1250 tiled
         specs their window; the unbounded spelling and I32_FAR - 1 stay
-        accepted."""
+        accepted, and a right bound below -1 is refused."""
         makers = {
             "problem": lambda **band: UnifiedAttentionProblem(
                 total_q=1,
@@ -220,6 +220,15 @@ class TiledSpecWrappers(unittest.TestCase):
                 for value in (unbounded_value, I32_FAR - 1):
                     with self.subTest(name=name, **{field: value}):
                         self.assertEqual(getattr(make(**{field: value}), field), value)
+        # Below -1 a right bound is not a bound: the same range check refuses it.
+        for name, make in makers.items():
+            with self.subTest(name=name, right_bound=-2):
+                with self.assertRaises(ValueError) as cm:
+                    make(right_bound=-2)
+                self.assertEqual(
+                    str(cm.exception),
+                    "right_bound must be >= -1 (-1 = unbounded), got -2",
+                )
 
 
 if __name__ == "__main__":
