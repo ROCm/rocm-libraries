@@ -967,7 +967,7 @@ inline bool fmha_fwd_seqlens_near_mean(int64_t longest, int64_t count, int64_t t
 // blocks: a short query (up to 16 rows per head) folded past qr_tdm_pingpong's 16-row tile
 // runs nhead_ratio times fewer blocks, on a grid the unfolded heads fill less than twice
 // over.
-inline bool fmha_fwd_pack_gqa_costs_parallelism(ck_tile::index_t batch,
+inline bool fmha_fwd_pack_gqa_leaves_grid_short(ck_tile::index_t batch,
                                                 ck_tile::index_t nhead_q,
                                                 ck_tile::index_t nhead_ratio,
                                                 ck_tile::index_t seqlen_q,

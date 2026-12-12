@@ -1659,7 +1659,7 @@ class FmhaFwdKernel:
         if self.F_pipeline.tag == "qr_tdm_pingpong" and tile.F_bm0 > 16:
             # no fold of a short query past the 16-row tile on a small grid
             constraint &= CppConstraint(
-                "!fmha_fwd_pack_gqa_costs_parallelism(a.batch, a.nhead_q, "
+                "!fmha_fwd_pack_gqa_leaves_grid_short(a.batch, a.nhead_q, "
                 "a.nhead_q / a.nhead_k, a.max_seqlen_q, num_cus)"
             )
         return constraint

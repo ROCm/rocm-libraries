@@ -516,15 +516,15 @@ inline void dynq_fill_q_row(const std::string& fill,
 }
 
 // Pack-GQA (the host-side fold) follows the kernel's own head merge: no fold of a short query
-// past qr_tdm_pingpong's 16-row tile on a small grid (fmha_fwd_pack_gqa_costs_parallelism),
+// past qr_tdm_pingpong's 16-row tile on a small grid (fmha_fwd_pack_gqa_leaves_grid_short),
 // wherever that tile serves the call's traits.
-inline bool pack_gqa_costs_parallelism(const fmha_fwd_traits& traits,
+inline bool pack_gqa_leaves_grid_short(const fmha_fwd_traits& traits,
                                        ck_tile::index_t batch,
                                        ck_tile::index_t nhead,
                                        ck_tile::index_t nhead_ratio,
                                        ck_tile::index_t seqlen_q)
 {
-    return fmha_fwd_pack_gqa_costs_parallelism(
+    return fmha_fwd_pack_gqa_leaves_grid_short(
                batch, nhead, nhead_ratio, seqlen_q, ck_tile::get_num_cus()) &&
            fmha_fwd_has_short_query_tile(traits);
 }
@@ -1386,9 +1386,9 @@ fwd_result fmha_fwd_run(mode_enum mode,
     // whether folding the heads would leave this short query too few blocks without a split
     fmha_fwd_traits pack_traits;
     init_traits(pack_traits);
-    const bool pack_gqa_costs_parallelism_ =
+    const bool pack_gqa_leaves_grid_short_ =
         nhead_ratio > 1 &&
-        pack_gqa_costs_parallelism(pack_traits, shape_batch, nhead, nhead_ratio, shape_seqlen_q);
+        pack_gqa_leaves_grid_short(pack_traits, shape_batch, nhead, nhead_ratio, shape_seqlen_q);
     int pack_gqa_nhead    = nhead;
     int pack_gqa_seqlen_q = shape_seqlen_q;
     if(pack_gqa && nhead_ratio > 1 && mask.type == mask_enum::no_mask &&
@@ -1419,7 +1419,7 @@ fwd_result fmha_fwd_run(mode_enum mode,
         }
         // (a split of the keys, num_splits above 1, gives the folded heads their parallelism
         // back: the fold stays then)
-        else if(num_splits == 1 && pack_gqa_costs_parallelism_)
+        else if(num_splits == 1 && pack_gqa_leaves_grid_short_)
         {
             std::cerr << "pack_gqa would fold a short query whose heads make fewer than two "
                          "workgroups a CU. ignoring the 'pack_gqa' option"

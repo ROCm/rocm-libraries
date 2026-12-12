@@ -292,7 +292,7 @@ struct fmha_fwd_args {
     int batch_stride_q_descale = 4096, batch_stride_k_descale = 4096;
     void* max_logits_ptr = nullptr;
 };
-@PACK_GQA_COSTS_PARALLELISM@
+@PACK_GQA_LEAVES_GRID_SHORT@
 @CAN_MERGE_HEAD_GROUPS@
 template <typename Trait, typename Arch> struct dispatch_id;
 template <typename Trait, typename Arch>
@@ -304,7 +304,7 @@ float fmha_fwd_(const ck_tile::stream_config&, const fmha_fwd_args&) {
 # The real dispatch rules, taken from fmha_fwd.hpp (they use only ck_tile::index_t and
 # fmha_fwd_args, whose fields they read the stub above declares).
 for _marker, _function in (
-    ("@PACK_GQA_COSTS_PARALLELISM@", "fmha_fwd_pack_gqa_costs_parallelism"),
+    ("@PACK_GQA_LEAVES_GRID_SHORT@", "fmha_fwd_pack_gqa_leaves_grid_short"),
     ("@CAN_MERGE_HEAD_GROUPS@", "fmha_fwd_can_merge_head_groups"),
 ):
     _HOST_FMHA_STUB = _HOST_FMHA_STUB.replace(
