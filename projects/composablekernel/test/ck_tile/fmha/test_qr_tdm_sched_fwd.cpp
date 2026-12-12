@@ -2718,29 +2718,6 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, DeviceGroupWgpL2KernelGetTileIndexAndTopologyCac
         EXPECT_EQ(hipGetLastError(), hipSuccess);
         ASSERT_EQ(hipStreamDestroy(concrete_stream), hipSuccess);
     }
-    {
-        int dev_count = 0;
-        int orig_dev  = 0;
-        ASSERT_EQ(hipGetDevice(&orig_dev), hipSuccess);
-        if(hipGetDeviceCount(&dev_count) == hipSuccess && dev_count >= 2)
-        {
-            const int peer_dev = (orig_dev == 0) ? 1 : 0;
-            ASSERT_EQ(hipSetDevice(peer_dev), hipSuccess);
-            const auto [peer_cus, peer_xccs] = ck_tile::get_num_cus_and_xccs();
-            const std::string peer_arch      = ck_tile::get_device_name();
-            hipStream_t peer_stream          = nullptr;
-            ASSERT_EQ(hipStreamCreate(&peer_stream), hipSuccess);
-            ASSERT_EQ(hipSetDevice(orig_dev), hipSuccess);
-
-            EXPECT_EQ(ck_tile::detail::resolve_device_id(nullptr), orig_dev);
-            EXPECT_EQ(ck_tile::detail::resolve_device_id(peer_stream), peer_dev);
-            EXPECT_EQ(ck_tile::GetFmhaFwdCuXccTopology(peer_stream),
-                      std::make_pair(peer_cus, peer_xccs));
-            EXPECT_EQ(ck_tile::get_device_name(peer_stream), peer_arch);
-            EXPECT_EQ(hipGetLastError(), hipSuccess);
-            ASSERT_EQ(hipStreamDestroy(peer_stream), hipSuccess);
-        }
-    }
 
     using Epilogue =
         ck_tile::Default2DEpilogue<ck_tile::Default2DEpilogueProblem<float, Data, true, true>>;
@@ -4258,6 +4235,43 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, D128M256ThreeSlotMaskedCausalAndSwaDispatch)
         const auto metrics = reference::Compare(ref_seqs, expected, outs, {}, contract);
         EXPECT_TRUE(metrics.passed) << "lse=" << lse;
     }
+}
+
+TEST_F(QrTdmSchedWgpL2AndDualQ, PeerDeviceStreamTopologyResolution)
+{
+    int dev_count = 0;
+    ASSERT_EQ(hipGetDeviceCount(&dev_count), hipSuccess);
+    if(dev_count < 2)
+        GTEST_SKIP() << "Multi-GPU peer-stream check requires >= 2 visible HIP devices (found "
+                     << dev_count << ")";
+
+    int orig_dev = 0;
+    ASSERT_EQ(hipGetDevice(&orig_dev), hipSuccess);
+    const int peer_dev = (orig_dev == 0) ? 1 : 0;
+    struct ScopedDeviceAndStream
+    {
+        int restore_dev        = 0;
+        hipStream_t stream_ptr = nullptr;
+        ~ScopedDeviceAndStream()
+        {
+            if(stream_ptr != nullptr)
+                (void)hipStreamDestroy(stream_ptr);
+            (void)hipSetDevice(restore_dev);
+        }
+    } guard{orig_dev, nullptr};
+
+    ASSERT_EQ(hipSetDevice(peer_dev), hipSuccess);
+    const auto [peer_cus, peer_xccs] = ck_tile::get_num_cus_and_xccs();
+    const std::string peer_arch      = ck_tile::get_device_name();
+    ASSERT_EQ(hipStreamCreate(&guard.stream_ptr), hipSuccess);
+    ASSERT_EQ(hipSetDevice(orig_dev), hipSuccess);
+
+    EXPECT_EQ(ck_tile::detail::resolve_device_id(nullptr), orig_dev);
+    EXPECT_EQ(ck_tile::detail::resolve_device_id(guard.stream_ptr), peer_dev);
+    EXPECT_EQ(ck_tile::GetFmhaFwdCuXccTopology(guard.stream_ptr),
+              std::make_pair(peer_cus, peer_xccs));
+    EXPECT_EQ(ck_tile::get_device_name(guard.stream_ptr), peer_arch);
+    EXPECT_EQ(hipGetLastError(), hipSuccess);
 }
 
 } // namespace

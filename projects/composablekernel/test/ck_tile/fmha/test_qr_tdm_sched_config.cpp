@@ -1296,6 +1296,100 @@ TEST(QrTdmSchedKernelContract, IsSupportedArgumentValidatesHeadDimsMasksM64SpanA
             auto [bk_non, _bg_non] = fmha_fwd_create_kargs_and_grids<BatchD128MaskKernel>(bargs);
             EXPECT_FALSE(bk_non.enable_256cu_wgp_l2);
         }
+
+        // Peer-stream forwarding through fmha_fwd_create_kargs_and_grids -> MakeKargsImpl (and
+        // direct MakeKargs) for both batch and group modes: host thread sits on non-gfx125
+        // (96 CU, 3 XCC, false) while peer_stream resolves to gfx125 (256 CU, 8 XCC, true).
+        // Dropping s.stream_id_ or stream in any hop flips enable_256cu_wgp_l2 / double_q_tiles /
+        // group_num_xcds / GridSize and fails these assertions.
+        {
+            const hipStream_t peer_stream = reinterpret_cast<hipStream_t>(std::uintptr_t{0x200});
+            ScopedFmhaFwdTestTopologyOverride guard_host{96u, 3u, false};
+            ScopedFmhaFwdTestStreamTopologyOverride guard_peer{peer_stream, 256u, 8u, true};
+
+            auto [bk_def, _bg_def]   = fmha_fwd_create_kargs_and_grids<BatchD128MaskKernel>(bargs);
+            auto [bk_peer, _bg_peer] = fmha_fwd_create_kargs_and_grids<BatchD128MaskKernel>(
+                bargs, ck_tile::stream_config{peer_stream});
+            EXPECT_FALSE(bk_def.enable_256cu_wgp_l2);
+            EXPECT_TRUE(bk_peer.enable_256cu_wgp_l2);
+
+            const auto bk_direct =
+                BatchD128MaskKernel::MakeKargs(bargs.q_ptr,
+                                               bargs.k_ptr,
+                                               bargs.v_ptr,
+                                               bargs.bias_ptr,
+                                               bargs.q_descale_ptr,
+                                               bargs.k_descale_ptr,
+                                               bargs.v_descale_ptr,
+                                               bargs.rand_val_ptr,
+                                               bargs.lse_ptr,
+                                               bargs.o_ptr,
+                                               bargs.seqlen_q,
+                                               bargs.seqlen_k,
+                                               bargs.hdim_q,
+                                               bargs.hdim_v,
+                                               bargs.nhead_q,
+                                               bargs.nhead_q / bargs.nhead_k,
+                                               bargs.scale_s,
+                                               bargs.logits_soft_cap,
+                                               bargs.stride_q,
+                                               bargs.stride_k,
+                                               bargs.stride_v,
+                                               bargs.stride_bias,
+                                               bargs.stride_randval,
+                                               bargs.stride_o,
+                                               bargs.stride_q_descale,
+                                               bargs.stride_k_descale,
+                                               bargs.stride_v_descale,
+                                               bargs.nhead_stride_q,
+                                               bargs.nhead_stride_k,
+                                               bargs.nhead_stride_v,
+                                               bargs.nhead_stride_bias,
+                                               bargs.nhead_stride_randval,
+                                               bargs.nhead_stride_lse,
+                                               bargs.nhead_stride_o,
+                                               bargs.nhead_stride_q_descale,
+                                               bargs.nhead_stride_k_descale,
+                                               bargs.nhead_stride_v_descale,
+                                               bargs.batch_stride_q,
+                                               bargs.batch_stride_k,
+                                               bargs.batch_stride_v,
+                                               bargs.batch_stride_bias,
+                                               bargs.batch_stride_randval,
+                                               bargs.batch_stride_lse,
+                                               bargs.batch_stride_o,
+                                               bargs.batch_stride_q_descale,
+                                               bargs.batch_stride_k_descale,
+                                               bargs.batch_stride_v_descale,
+                                               bargs.window_size_left,
+                                               bargs.window_size_right,
+                                               bargs.sink_size,
+                                               bargs.mask_type,
+                                               bargs.p_drop,
+                                               bargs.s_randval,
+                                               std::tuple<std::uint64_t, std::uint64_t>{0u, 0u},
+                                               bargs.block_scale_size_q,
+                                               bargs.block_scale_size_kv,
+                                               bargs.cu_seqlen_q_ptr,
+                                               bargs.cu_seqlen_k_ptr,
+                                               bargs.sink_ptr,
+                                               bargs.num_head_q_total,
+                                               bargs.head_start,
+                                               peer_stream);
+            EXPECT_TRUE(bk_direct.enable_256cu_wgp_l2);
+
+            auto [gk_def, gg_def]   = fmha_fwd_create_kargs_and_grids<M128Kernel>(args);
+            auto [gk_peer, gg_peer] = fmha_fwd_create_kargs_and_grids<M128Kernel>(
+                args, ck_tile::stream_config{peer_stream});
+            EXPECT_FALSE(gk_def.enable_256cu_wgp_l2);
+            EXPECT_FALSE(gk_def.double_q_tiles);
+            EXPECT_EQ(gk_def.group_num_xcds, 0u);
+            EXPECT_EQ(gg_def.y, 16u);
+            EXPECT_TRUE(gk_peer.enable_256cu_wgp_l2);
+            EXPECT_TRUE(gk_peer.double_q_tiles);
+            EXPECT_EQ(gk_peer.group_num_xcds, 8u);
+            EXPECT_EQ(gg_peer.y, 8u);
+        }
     }
 }
 

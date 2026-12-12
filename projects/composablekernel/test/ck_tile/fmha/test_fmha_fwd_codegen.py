@@ -5070,6 +5070,78 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
             peer_id_96,
         )
 
+        # End-to-end compile+run verification of generated kernel launcher forwarding `(a, s)` into
+        # `{F_kargs_creator}<k_>(a, s)` across both 01_fmha codegen and dispatcher/codegen/fmha.
+        sample_src = next(k for k in kernels if k.F_pipeline.tag == "qr_tdm_sched").render()
+        self.assertIn("fmha_fwd_create_kargs_and_grids<k_>(a, s);", sample_src)
+        dispatcher_codegen = (
+            _CK_ROOT / "dispatcher" / "codegen" / "fmha" / "codegen.py"
+        ).read_text(encoding="utf-8")
+        self.assertIn('"fmha_fwd_create_kargs_and_grids"}<k_>(a, s);', dispatcher_codegen)
+        launcher_start = sample_src.index("template<>\nfloat fmha_fwd_<")
+        launcher_end = sample_src.index("#endif", launcher_start)
+        rendered_launcher = sample_src[launcher_start:launcher_end]
+        if _HOST_CXX:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                probe_cpp = Path(tmpdir) / "launcher_stream_probe.cpp"
+                probe_bin = Path(tmpdir) / "launcher_stream_probe"
+                probe_cpp.write_text(
+                    """#include <cassert>
+#include <cstdint>
+#include <iostream>
+#include <utility>
+using hipStream_t = void*;
+struct dim3 { int x = 1, y = 1, z = 1; };
+namespace ck_tile {
+using index_t = int;
+struct gfx125_t {};
+struct stream_config { hipStream_t stream_id_ = nullptr; int log_level_ = 0; };
+inline void CK_TILE_ERROR(const char*) {}
+template <int, typename, typename K, typename G, typename B, typename Kargs>
+auto make_kernel(K, G, B, int, Kargs kargs) { return kargs; }
+template <typename Kargs>
+float launch_kernel(const stream_config&, Kargs kargs) { return kargs.saw_peer ? 42.0f : 7.0f; }
+}
+struct fmha_fwd_args { const char** selected_kernel_name = nullptr; };
+struct fmha_pipeline_problem { static constexpr int kBlockPerCu = 1; };
+struct fmha_kernel {
+    struct Kargs { bool saw_peer = false; };
+    static constexpr int kBlockPerCu = 1;
+    static dim3 BlockSize() { return {}; }
+    static bool IsSupportedArgument(Kargs, dim3) { return true; }
+    static Kargs MakeKargsImpl(hipStream_t stream = nullptr) {
+        return Kargs{stream == reinterpret_cast<hipStream_t>(std::uintptr_t{0x200})};
+    }
+};
+struct trait {};
+template <typename, typename>
+float fmha_fwd_(const ck_tile::stream_config&, fmha_fwd_args);
+template <typename K>
+auto fmha_fwd_create_kargs_and_grids(fmha_fwd_args, const ck_tile::stream_config& s = {}) {
+    return std::pair<typename K::Kargs, dim3>{K::MakeKargsImpl(s.stream_id_), dim3{}};
+}
+"""
+                    + rendered_launcher
+                    + """
+int main() {
+    const char* kname = nullptr;
+    fmha_fwd_args a{&kname};
+    assert((fmha_fwd_<trait, ck_tile::gfx125_t>(ck_tile::stream_config{}, a) == 7.0f));
+    assert(kname != nullptr);
+    assert((fmha_fwd_<trait, ck_tile::gfx125_t>(
+                ck_tile::stream_config{reinterpret_cast<hipStream_t>(std::uintptr_t{0x200})}, a) ==
+            42.0f));
+    return 0;
+}
+""",
+                    encoding="utf-8",
+                )
+                subprocess.run(
+                    [_HOST_CXX, "-std=c++17", "-O2", str(probe_cpp), "-o", str(probe_bin)],
+                    check=True,
+                )
+                subprocess.run([str(probe_bin)], check=True)
+
 
 if __name__ == "__main__":
     unittest.main()
