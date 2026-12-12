@@ -1,0 +1,84 @@
+# Copyright Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+#
+# Disclosure scan: fails a pull request that adds text matching the private
+# disclosure word list, as math-ci's gating `static-analysis` job does. See
+# .github/scripts/disclosure_scan.py for what is scanned.
+#
+# The list lives in the DISCLOSURE_SCAN_WORDS Actions secret, one entry per
+# line. Until that secret exists the job passes without scanning, and it gates
+# nothing until "Disclosure scan" is added to the required checks of the
+# `develop` ruleset.
+name: Disclosure Scan
+
+on:
+  # SECURITY: pull_request_target runs in the BASE-repo context, so the word
+  # list secret is available even for PRs opened from FORKS.
+  #
+  # This is SAFE here ONLY because this workflow:
+  #   • NEVER checks out or executes PR head code: it fetches the PR's commits
+  #     only to read them with git diff and git log,
+  #   • runs the TRUSTED disclosure_scan.py from the base branch, and
+  #   • has a read-only token.
+  # Do NOT add build/test/install steps that run PR-provided code, and do NOT
+  # check out the PR head — that would create a "pwn request". Refs:
+  #   https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target
+  #   https://securitylab.github.com/resources/github-actions-preventing-pwn-requests/
+  pull_request_target: # zizmor: ignore[dangerous-triggers]
+    branches: [develop]
+    # edited: the title and description become the squash commit message.
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: disclosure-scan-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  scan:
+    name: Disclosure scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      # The base commit, not the PR head, and only the scanner's directory.
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 1
+          filter: blob:none
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+
+      # Commits only, as data. git diff base...head needs the merge base, so
+      # deepen both histories until it is present.
+      - name: Fetch the pull request's commits
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          refs=("${BASE_SHA}" "+refs/pull/${PR_NUMBER}/head:refs/remotes/origin/pr-head")
+          git fetch --no-tags --filter=tree:0 --depth=100 origin "${refs[@]}"
+          for _ in $(seq 20); do
+            if git merge-base "${BASE_SHA}" "${HEAD_SHA}" > /dev/null 2>&1; then
+              exit 0
+            fi
+            git fetch --no-tags --filter=tree:0 --deepen=500 origin "${refs[@]}"
+          done
+          echo "::error title=Disclosure scan::No merge base found for ${BASE_SHA} and ${HEAD_SHA}."
+          exit 1
+
+      - name: Scan
+        env:
+          DISCLOSURE_SCAN_WORDS: ${{ secrets.DISCLOSURE_SCAN_WORDS }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: python .github/scripts/disclosure_scan.py --base "${BASE_SHA}" --head "${HEAD_SHA}"
