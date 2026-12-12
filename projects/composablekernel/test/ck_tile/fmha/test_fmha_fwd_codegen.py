@@ -2732,6 +2732,16 @@ class TestGfx125V128Codegen(unittest.TestCase):
                 str(k.F_tile.F_constraint).startswith("a.max_seqlen_q >= 128"),
                 k.filename,
             )
+        # Its head-dim padding only where the tile pads the Q/K row itself: MX d192, on
+        # 256-deep rows.
+        self.assertEqual(
+            {
+                (k.F_dtype, k.F_hdim, k.F_tile.F_bk0max)
+                for k in packed
+                if (k.F_pipeline.F_dpad, k.F_pipeline.F_dvpad) != ("f", "f")
+            },
+            {("mxfp8", 192, 256), ("mxfp8bf16", 192, 256)},
+        )
 
     def test_fp8_family_forward_takes_no_lse(self):
         # The gfx125 FP8-family regular forward (FP8, FP8BF16, MXFP8, MXFP8BF16) generates
