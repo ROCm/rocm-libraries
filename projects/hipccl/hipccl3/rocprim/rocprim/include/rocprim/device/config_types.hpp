@@ -641,7 +641,8 @@ struct comp_targets
     template<typename F>
     static constexpr void for_each(F f)
     {
-        (call_if_selected<Ts>(f), ...);
+        // Iterate all targets in every pass so host stubs and device definitions match.
+        (f(Ts{}), ...);
     }
 
     template<typename F>
@@ -659,14 +660,8 @@ struct comp_targets
         return result;
     }
 
-private:
-    static constexpr target_arch cur_arch = device_target_arch();
-    static constexpr gen         cur_gen  = gen_from_target_arch(cur_arch);
-
-    static constexpr int best_score = std::max({match_target(Ts{}, cur_gen, cur_arch)...});
-
-    template<typename T, typename F>
-    static constexpr void call_if_selected(F& f)
+    template<typename T>
+    static constexpr bool is_selected()
     {
         constexpr T t{};
 
@@ -674,15 +669,12 @@ private:
         {
             // Compile time unrecognized arch: nothing to filter against.
             // It will build all the kernels.
-            f(t);
+            return true;
         }
         else if constexpr(best_score == 0)
         {
             // There are no matches at all: only build the unknown fallback.
-            if constexpr(target{t} == target{})
-            {
-                f(t);
-            }
+            return target{t} == target{};
         }
         else
         {
@@ -691,12 +683,15 @@ private:
             // If at compile time there are only targets that match the generation,
             // the best possible score is 1. Then all the targets with score one
             // will be build.
-            if constexpr(match_target(t, cur_gen, cur_arch) == best_score)
-            {
-                f(t);
-            }
+            return match_target(t, cur_gen, cur_arch) == best_score;
         }
     }
+
+private:
+    static constexpr target_arch cur_arch = device_target_arch();
+    static constexpr gen         cur_gen  = gen_from_target_arch(cur_arch);
+
+    static constexpr int best_score = std::max({match_target(Ts{}, cur_gen, cur_arch)...});
 };
 
 template<class Targets>
@@ -728,19 +723,16 @@ constexpr target most_common_config(target target_current)
     return ret;
 }
 
-constexpr arch::wavefront::target get_wavefront_size(const gen gen = gen::unknown)
+/// \brief Wavefront size of a target generation, independent of the compilation pass.
+///
+/// This does not short-circuit on the wavefront size of the current device pass.
+/// Kernel selection must use it so that the host pass and every device pass
+/// instantiate the same set of kernels; otherwise the host emits kernel stubs
+/// that have no device definition.
+constexpr arch::wavefront::target get_target_wavefront_size(const gen gen)
 {
-    // If they are the same we already know the wavefront size at compile time.
-    if constexpr(arch::wavefront::max_size() == arch::wavefront::min_size())
-    {
-        return arch::wavefront::max_size() == 32u ? arch::wavefront::target::size32
-                                                  : arch::wavefront::target::size64;
-    }
-
-    // Otherwise we determine it based on what generation of gpu it was compiled for.
     switch(gen)
     {
-        case gen::unknown: return arch::wavefront::target::dynamic;
         case gen::gcn3:
         case gen::gcn5:
         case gen::cdna1:
@@ -752,7 +744,9 @@ constexpr arch::wavefront::target get_wavefront_size(const gen gen = gen::unknow
         case gen::rdna2:
         case gen::rdna3:
         case gen::rdna4: return arch::wavefront::target::size32;
+        case gen::unknown: break;
     }
+    return arch::wavefront::target::dynamic;
 }
 
 template<typename Kernel>
@@ -811,7 +805,7 @@ constexpr typename Selector::param_type get_config(Config config, target t)
 template<class Config,
          class Selector,
          class Target,
-         arch::wavefront::target TargetWaveSize = get_wavefront_size(Target::g)>
+         arch::wavefront::target TargetWaveSize = get_target_wavefront_size(Target::g)>
 struct target_config
 {
     constexpr static target config_target = target{Target{}};
@@ -835,12 +829,26 @@ template<class Config,
          class Target,
          template<class, class, class>
          class LaunchSelector,
-         arch::wavefront::target TargetWaveSize = get_wavefront_size(Target::g)>
+         arch::wavefront::target TargetWaveSize = get_target_wavefront_size(Target::g)>
 ROCPRIM_KERNEL ROCPRIM_LAUNCH_BOUNDS((LaunchSelector<Config, Selector, Target>::block_size)) void
     trampoline_kernel(Kernel kernel)
 {
     using TargetConfig = target_config<Config, Selector, Target, TargetWaveSize>;
-    kernel(TargetConfig{});
+
+    // The host instantiates this kernel for targets and wavefront sizes this device pass cannot run.
+    // Keep those instantiations, so that every host stub has a device definition, but empty.
+    constexpr auto device_wave_size = arch::wavefront::get_target();
+    if constexpr((TargetWaveSize != arch::wavefront::target::dynamic
+                  && device_wave_size != arch::wavefront::target::dynamic
+                  && TargetWaveSize != device_wave_size)
+                 || !Selector::targets::template is_selected<Target>())
+    {
+        __builtin_unreachable();
+    }
+    else
+    {
+        kernel(TargetConfig{});
+    }
 }
 
 template<class Config,
@@ -862,7 +870,8 @@ auto make_launch_plan(target target_current, Kernel kernel) -> launch_plan<Kerne
             if(target{t} == target_config)
             {
                 using Target = decltype(t);
-                if constexpr(get_wavefront_size(Target::g) != arch::wavefront::target::dynamic)
+                if constexpr(get_target_wavefront_size(Target::g)
+                             != arch::wavefront::target::dynamic)
                 {
 
                     tuned_kernel
@@ -909,7 +918,7 @@ hipError_t execute_launch_plan(
 
 template<class Config,
          class Target,
-         arch::wavefront::target Wavefront = get_wavefront_size(Target::g)>
+         arch::wavefront::target Wavefront = get_target_wavefront_size(Target::g)>
 struct launch_manager
 {
     template<class ConfigSelector,
@@ -954,7 +963,7 @@ hipError_t visit_config(const hipStream_t stream, Visitor visitor)
             // Extract the targeted wavefront of this config. It may be a fallback config
             // with unknown wavefront size.
             constexpr arch::wavefront::target selected_config_wavefront
-                = get_wavefront_size(SelectedConfigTarget::g);
+                = get_target_wavefront_size(SelectedConfigTarget::g);
 
             // Check if we have matched with a tuned config.
             if constexpr(selected_config_wavefront != arch::wavefront::target::dynamic)
@@ -981,8 +990,8 @@ hipError_t visit_config(const hipStream_t stream, Visitor visitor)
                 return std::visit(
                     [&](auto wavefront_target)
                     {
-                        // Pass the wavefront explicitly, as the default would resolve to
-                        // `dynamic` on the host but to a concrete size in the device pass.
+                        // Pass the wavefront explicitly because SelectedConfigTarget's default
+                        // resolves to dynamic, whereas each branch needs a concrete size
                         using Launcher
                             = launch_manager<Config,
                                              SelectedConfigTarget,
