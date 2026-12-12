@@ -5,8 +5,8 @@
 # One wave stages a rows x cols f16 tile through std.lds.copy_plan into a layout (knob layout: "auto" = derived
 # from the target's LDS model for the accesses below, "pad8" = std.block.gemm's default pad of 8 elements), then
 # reads every std.mma f16 fragment of it with Layout:load_frag and stores them to `o`. The note "lds_emitted"
-# records what the model priced: the layout, and per access (op, class, cycles, per-lane byte addresses at
-# buffer 0) the copy stores and every fragment read (rows block i, K step kk). The checker evaluates the
+# records what std.lds.layout_prices priced: the layout, and per access (op, class, cycles, per-lane byte addresses
+# at buffer 0, the partner of a pair) the copy stores and every fragment read (rows block i, K step kk). The checker evaluates the
 # emitted ISA's LDS addresses and compares them, instruction by instruction, with these.
 kernel: lds_emitted
 language: jkl
@@ -27,7 +27,7 @@ code:
   -- every fragment read the kernel makes: block i (W.m rows), K step kk; one access per 16-byte (or shorter) run
   local function frag_reads(i, kk)
     local out = {}
-    for _, a in ipairs(frag) do
+    for _, a in ipairs(lds.frag_access(W, 1)) do   -- one K step (frag_access's default pairs two for derive)
       local lanes = {}
       for lane = 0, WS - 1 do
         local rc = a.lanes[lane + 1]
@@ -37,35 +37,21 @@ code:
     end
     return out
   end
-  local priced = {}
-  local function record(tag, a)
-    local addrs, narrow = {}, false
-    for lane = 0, WS - 1 do
-      local rc = a.lanes[lane + 1]
-      if rc then
-        local e
-        if f.vec then
-          local key = (rc[1] // (f.rows_per_key or 1)) % (f.cols // f.vec)
-          e = rc[1] * f.cols + ((rc[2] // f.vec) ~ key) * f.vec + rc[2] % f.vec
-        else
-          e = rc[1] * (f.cols + f.pad) + rc[2]
-        end
-        addrs[#addrs + 1] = e * 2
-        if (e * 2) % (a.run * 2 == 12 and 16 or a.run * 2) ~= 0 then narrow = true end
-      else
-        addrs[#addrs + 1] = -1
-      end
-    end
-    local nb = a.run * 2
-    local cls = narrow and (a.op .. "2_b32") or (a.op .. "_b" .. (nb * 8))
-    priced[#priced + 1] = {tag = tag, op = a.op, cls = cls, bytes = nb,
-                           cycles = lds.layout_cost(f, "f16", {a}), addrs = addrs}
-  end
-  for n, a in ipairs(lds.copy_access(cpa)) do record("store" .. (n - 1), a) end
+  -- every access in program order (copy stores, then blocks x K steps), priced as std.lds prices it: per access its
+  -- class, cycles and per-lane byte addresses (buffer 0); pairs the compiler forms (ds_read2_b64 ...) as such
+  local accs, tags = {}, {}
+  for n, a in ipairs(lds.copy_access(cpa)) do accs[#accs + 1] = a; tags[#tags + 1] = "store" .. (n - 1) end
   for i = 0, ROWS // W.m - 1 do
     for kk = 0, COLS - 1, W.k do
-      for n, a in ipairs(frag_reads(i, kk)) do record("frag" .. i .. "_" .. kk .. "_" .. (n - 1), a) end
+      for n, a in ipairs(frag_reads(i, kk)) do accs[#accs + 1] = a; tags[#tags + 1] = "frag" .. i .. "_" .. kk .. "_" .. (n - 1) end
     end
+  end
+  local priced = {}
+  for n, x in ipairs(lds.layout_prices(f, "f16", accs)) do
+    local addrs = {}
+    for lane = 1, WS do addrs[lane] = x.addrs[lane] or -1 end
+    priced[n] = {tag = tags[n], op = x.op, cls = x.cls, cycles = x.cycles, addrs = addrs,
+                 pair = x.pair and tags[x.pair] or "", pair_cycles = x.pair_cycles or -1}
   end
   local d = L.derived or {}
   jitkc.note("lds_emitted", {target = target.name, wave = WS, layout = knob.layout, rows = ROWS, cols = COLS,

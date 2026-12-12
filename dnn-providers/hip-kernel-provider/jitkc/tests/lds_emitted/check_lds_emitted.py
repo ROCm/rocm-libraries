@@ -17,14 +17,15 @@ read2 / write2), which kb/tools/jitkc_lds.py prices with the target's model (std
 
 The gate compiles tests/lds_emitted/lds_emitted.jitkc (std.lds layouts "auto" and "pad8", two tile shapes) for
 every target with both an LDS model row and a matrix atom. Its note "lds_emitted" lists every access std.lds
-priced (class, cycles, per-lane addresses at buffer 0). Checks, per access:
-  (a) form: an emitted ds instruction (or one half of a read2 / write2) has exactly those per-lane addresses and
-      the class the model priced. A pair of priced b64 accesses fused into ds_read2_b64 / ds_write2_b64 (a form
-      the model has no class for) is reported as KNOWN_GAP, not a failure; any other difference fails;
-  (b) price: the model's cycles for the emitted addresses equal the priced cycles (same-class matches);
+priced (std.lds.layout_prices: class, cycles, per-lane addresses at buffer 0, the partner of a pair). Checks:
+  (a) form: an emitted ds instruction (or one offset of a read2 / write2) has exactly those per-lane addresses and
+      the class std.lds priced, and the two offsets of every emitted ds_read2_b64 / ds_read2st64_b64 /
+      ds_write2_b64 are the two accesses std.lds paired;
+  (b) price: the model's cycles for the emitted addresses equal the priced cycles, per access and per pair;
 and every emitted ds_* instruction of the kernel is matched by a priced access (no LDS access the model missed).
 """
 import argparse
+from collections import defaultdict
 import json
 import os
 import re
@@ -417,7 +418,7 @@ def step(w, mn, ops, mods):
 
 DS = re.compile(
     r"^ds_(read|write|load|store)(2st64|2|_2addr_stride64|_2addr)?_(b32|b64|b96|b128|u8|i8|u16|i16|b8|b16)"
-    r"(_d16_hi|_d16|_tr_b16|_tr_b8|_tr_b4|_tr16_b64)?$"
+    r"(_d16_hi|_d16|_tr_b16|_tr_b8|_tr_b6|_tr_b4)?$"
 )
 
 
@@ -449,7 +450,10 @@ def ds_addresses(w, mn, ops, mods):
     if pk is None:
         off = int(mods.get("offset", "0"), 0)
         if tr:
-            cls = "read_tr16_b64" if tr in ("_tr_b16",) else "read_tr" + tr
+            cls = "read_tr%s_%s" % (
+                tr[len("_tr_b") :],
+                width,
+            )  # ds_read_b64_tr_b16 -> read_tr16_b64
         elif width in ("b32", "b64", "b96", "b128"):
             cls = "%s_%s" % (op, width)
         else:
@@ -518,18 +522,41 @@ def evaluate(asm, wave, workgroup):
 
 
 def price(models, arch, cls, addrs):
-    """(cycles, conflict-free floor of the class, class priced) under the target's model, or None when it has no
-    such class. One half of a non-adjacent read2 / write2 (class "read2_b64#0" ...) is priced as its single-address
-    class: an approximation, the model has no pair class beyond adjacent b32."""
-    c = cls
-    if "#" in c:
-        c = re.sub(r"2(st64)?_", "_", c.split("#")[0], count=1)
-    row = models.get(arch.split(":")[0], {}).get(c)
-    if row is None or addrs is None:
+    """(cycles, conflict-free cycles, class priced) under the target's model, or None when it has no such class. One
+    offset of a read2 / write2 pair (class "read2_b64#0" ...) is priced as one pass of the pair class's rule (the
+    pair's floor is not in it: pair_price)."""
+    m = models.get(arch.split(":")[0], {})
+    if addrs is None:
         return None
-    cyc = LDS.cost(row, c, addrs)[0]
-    floor = LDS.cost(row, c, LDS.contig(len(addrs), c))[0]
-    return cyc, floor, c
+    if "#" in cls:
+        c = cls.split("#")[0]
+        row = m.get(c)
+        if row is None:
+            return None
+        one = dict(row, passes=1, floor=0)
+        half = "read_b64" if c.endswith("_b64") else "read_b32"
+        return (
+            LDS.cost(one, half, addrs)[0],
+            LDS.cost(one, half, LDS.contig(len(addrs), half))[0],
+            c,
+        )
+    row = m.get(cls)
+    if row is None:
+        return None
+    return (
+        LDS.cost(row, cls, addrs)[0],
+        LDS.cost(row, cls, LDS.contig(len(addrs), cls))[0],
+        cls,
+    )
+
+
+def pair_price(models, arch, cls, a0, a1):
+    """Cycles of a whole read2 / write2 instruction (both offsets, at least the class's floor), or None."""
+    c = cls.split("#")[0]
+    row = models.get(arch.split(":")[0], {}).get(c)
+    if row is None:
+        return None
+    return LDS.cost_pair(row, 8 if c.endswith("_b64") else 4, a0, a1)
 
 
 # ------------------------------------------------------------------------------------------- compile
@@ -599,46 +626,60 @@ def check_one(models, jitkc, target, knobs, outdir, log):
             )
             continue
         hit["used"] = True
+        hit["acc"] = acc
         ecls = hit["cls"].split("#")[0]
         mn = hit["f"]["mnemonic"]
-        if ecls == acc["cls"]:
-            p = price(models, target, ecls, hit["addrs"])
-            cyc = p[0] if p else None
-            if (
-                acc.get("cycles") is not None
-                and cyc is not None
-                and cyc != acc["cycles"]
-            ):
-                errors.append(
-                    "%s: %s %s: priced %s cycles, emitted %s prices %s"
-                    % (tag, acc["tag"], ecls, acc["cycles"], mn, cyc)
-                )
-            log.append(
-                "%-34s %-16s %-14s priced %3s  emitted %3s  %s"
-                % (tag, acc["tag"], ecls, acc["cycles"], cyc, mn)
-            )
-        elif (
-            "#" in hit["cls"] and re.sub(r"2(st64)?_", "_", ecls, count=1) == acc["cls"]
-        ):
-            p = price(models, target, hit["cls"], hit["addrs"])
-            gaps.append(
-                "%s: %s priced %s (%s cycles); emitted as one half of %s (inst %d), a form the model has no class for"
-                " (each half priced as %s: %s)"
-                % (
-                    tag,
-                    acc["tag"],
-                    acc["cls"],
-                    acc["cycles"],
-                    mn,
-                    hit["f"]["index"],
-                    acc["cls"],
-                    p[0] if p else "?",
-                )
-            )
-        else:
+        if ecls != acc["cls"]:
             errors.append(
                 "%s: %s priced %s, emitted %s (inst %d)"
                 % (tag, acc["tag"], acc["cls"], mn, hit["f"]["index"])
+            )
+            continue
+        p = price(models, target, hit["cls"], hit["addrs"])
+        cyc = p[0] if p else None
+        if acc.get("cycles") is not None and cyc != acc["cycles"]:
+            errors.append(
+                "%s: %s %s: priced %s cycles, emitted %s prices %s"
+                % (tag, acc["tag"], ecls, acc["cycles"], mn, cyc)
+            )
+        log.append(
+            "%-34s %-16s %-14s priced %3s  emitted %3s  %s"
+            % (tag, acc["tag"], ecls, acc["cycles"], cyc, mn)
+        )
+    # pairs: the two offsets of one emitted read2 / write2 are the two accesses std.lds paired, and the pair prices
+    # the same
+    byinst = defaultdict(dict)
+    for h in halves:
+        if "#" in h["cls"]:
+            byinst[h["f"]["index"]][h["k"]] = h
+    for i, hs in sorted(byinst.items()):
+        if len(hs) != 2 or not all("acc" in h for h in hs.values()):
+            continue
+        a0, a1 = hs[0]["acc"], hs[1]["acc"]
+        if a0.get("pair") != a1["tag"] or a1.get("pair") != a0["tag"]:
+            errors.append(
+                "%s: %s (inst %d) joins %s and %s, which std.lds did not pair (%s, %s)"
+                % (
+                    tag,
+                    hs[0]["f"]["mnemonic"],
+                    i,
+                    a0["tag"],
+                    a1["tag"],
+                    a0.get("pair"),
+                    a1.get("pair"),
+                )
+            )
+            continue
+        pc = pair_price(models, target, hs[0]["cls"], hs[0]["addrs"], hs[1]["addrs"])
+        if pc != a0.get("pair_cycles"):
+            errors.append(
+                "%s: %s (inst %d): pair priced %s cycles, emitted prices %s"
+                % (tag, hs[0]["f"]["mnemonic"], i, a0.get("pair_cycles"), pc)
+            )
+        else:
+            gaps.append(
+                "%s: %s+%s %s pair %d"
+                % (tag, a0["tag"], a1["tag"], hs[0]["cls"].split("#")[0], pc)
             )
     for h in halves:
         if not h["used"]:
@@ -661,11 +702,11 @@ def gate(jitkc):
     for line in log:
         print("  " + line)
     for g in gaps:
-        print("KNOWN_GAP " + g)
+        print("  PAIR " + g)
     for e in errors:
         print("FAIL " + e)
     print(
-        "check_lds_emitted: %d priced accesses matched, %d known gaps, %d failures"
+        "check_lds_emitted: %d priced accesses matched, %d read2 / write2 pairs matched, %d failures"
         % (len(log), len(gaps), len(errors))
     )
     return 1 if errors else 0
