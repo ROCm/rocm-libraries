@@ -1,15 +1,15 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""direct_wgrad_tiled ships only in its dw16 mode: the kernel stores dW whole at
-its native 16-bit width, which is how the engine allocates dW.
+"""The engine allocates dW at its native 16-bit width, so direct_wgrad_tiled
+writes it only in its dw16 mode, which stores dW whole at that width.
 
-A dw16=0 kernel adds a scalar fp32 into dW through FLAT global atomics, 4
-bytes per element. FLAT accesses carry no buffer resource and so no
-NumRecords range clamp, so no byte count told at launch can keep such a write
-inside the native-width allocation: the packaged contract refuses the
-instance outright (``_direct_error`` and ``_direct_plan`` in
-:mod:`builders.common.convolution_backward_filter`), and the shipped catalog
-holds none.
+Any other mode writes a scalar fp32 per element through FLAT global stores or
+atomics, 4 bytes. FLAT accesses carry no buffer resource and so no NumRecords
+range clamp, so no byte count told at launch could keep such a write inside
+the native-width allocation: the plan (``_direct_plan`` in
+:mod:`builders.common.convolution_backward_filter`) binds the kernel to a
+zeroed fp32 workspace of dW's element count instead, and casts it into dW with
+the reduce helper at one replica.
 """
 
 import dataclasses
@@ -19,13 +19,19 @@ import pytest
 
 from builders.common.convolution_backward_filter import (
     _DIRECT_PLACEHOLDERS,
+    ABI_WGRAD_REDUCE,
     BUFFER_DW,
+    BUFFER_WS,
     DIRECT_VARIANT_WGRAD_TILED,
+    HELPER_VARIANT_WGRAD_REDUCE,
     KERNEL_FAMILY_DIRECT,
+    KERNEL_SELF,
+    TILED_CAST_WS_REPLICAS,
     Gfx950ConvWgradAotSpec,
     Gfx950ConvWgradProblem,
     _direct_plan,
     gfx950_conv_wgrad_aot_plan,
+    gfx950_conv_wgrad_aot_reduce_fields,
     supports_gfx950_conv_wgrad_aot,
 )
 
@@ -68,7 +74,8 @@ def _tiled_spec(dw16: int, one_split: int = 1) -> Gfx950ConvWgradAotSpec:
         dw16=dw16,
     )
     fields.update(_DIRECT_PLACEHOLDERS)
-    return Gfx950ConvWgradAotSpec(**fields)
+    spec = Gfx950ConvWgradAotSpec(**fields)
+    return dataclasses.replace(spec, instance_id=spec.to_identity().stable_hash())
 
 
 def test_dw16_tiled_instance_is_served_unzeroed():
@@ -96,16 +103,42 @@ def test_the_problem_gate_bounds_dw_at_fp32_width_before_any_plan():
     assert "dW byte count" in why
 
 
-@pytest.mark.parametrize(("dw16", "one_split"), [(0, 0), (0, 1), (1, 0)])
-def test_any_other_tiled_mode_is_refused(dw16, one_split):
-    spec = _tiled_spec(dw16=dw16, one_split=one_split)
+@pytest.mark.parametrize("one_split", [0, 1])
+def test_an_fp32_tiled_instance_writes_a_workspace_the_reduce_helper_casts(one_split):
+    spec = _tiled_spec(dw16=0, one_split=one_split)
     ok, why = supports_gfx950_conv_wgrad_aot(spec)
+    assert ok, why
+    plan, why = _direct_plan(spec, _PROBLEM)
+    assert why == "ok"
+    conv, cast = plan.steps
+    assert (conv.kernel, conv.buffers) == (
+        KERNEL_SELF,
+        ("dy", "x", BUFFER_WS, None),
+    )
+    assert (cast.kernel, cast.abi, cast.buffers) == (
+        HELPER_VARIANT_WGRAD_REDUCE,
+        ABI_WGRAD_REDUCE,
+        (BUFFER_WS, None, BUFFER_DW, None),
+    )
+    # The workspace holds dW's elements at fp32 and is zeroed (the kernel adds
+    # into it unless one_split); dW is written whole by the cast.
+    assert plan.buffer_bytes(BUFFER_WS) == _PROBLEM.tensor_bytes(dw_bytes=4)[2]
+    assert dict(cast.values)["ws_bytes"] == plan.buffer_bytes(BUFFER_WS)
+    assert dict(cast.values)["dw_bytes"] == _PROBLEM.tensor_bytes(dw_bytes=2)[2]
+    assert (plan.zero_ws, plan.zero_dw) == (True, False)
+    fields = gfx950_conv_wgrad_aot_reduce_fields(spec)
+    assert fields["reduce_ws_replicas"] == TILED_CAST_WS_REPLICAS == 1
+
+
+def test_dw16_without_one_split_is_refused():
+    ok, why = supports_gfx950_conv_wgrad_aot(_tiled_spec(dw16=1, one_split=0))
     assert not ok
-    assert "dw16=1, one_split=1" in why
-    if not dw16:
-        plan, why = _direct_plan(spec, _PROBLEM)
-        assert plan is None
-        assert "adds fp32 into dW" in why
+    assert "needs one_split" in why
+
+
+def test_a_dw16_tiled_instance_needs_no_reduce_helper():
+    with pytest.raises(ValueError):
+        gfx950_conv_wgrad_aot_reduce_fields(_tiled_spec(dw16=1))
 
 
 @pytest.mark.parametrize("value", [2, -1])
@@ -119,15 +152,15 @@ def test_a_flag_knob_outside_zero_one_is_refused(value):
         assert field in why
 
 
-def test_the_shipped_catalog_has_no_tiled_instance_but_dw16():
+def test_the_shipped_catalog_has_tiled_instances_of_both_dw_widths():
     from dispatch import grouped_convolution as gc
 
     tiled = [
-        s.identity
+        json.loads(s.identity.knobs)
         for s in gc.registered_conv_grouped_instances("gfx950", direction="wgrad")
         if s.identity.algorithm == DIRECT_VARIANT_WGRAD_TILED
     ]
-    assert tiled
-    for identity in tiled:
-        knobs = json.loads(identity.knobs)
-        assert knobs.get("dw16") is True and knobs.get("one_split") is True, identity
+    assert any(knobs.get("dw16") for knobs in tiled)
+    assert any(not knobs.get("dw16") for knobs in tiled)
+    for knobs in tiled:
+        assert not knobs.get("dw16") or knobs.get("one_split") is True, knobs

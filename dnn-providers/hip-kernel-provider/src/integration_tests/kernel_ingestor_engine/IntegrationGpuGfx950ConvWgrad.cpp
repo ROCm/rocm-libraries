@@ -40,7 +40,9 @@
 /// overwrite its scratch before reading it back fails instead of passing by accident on a
 /// freshly allocated (and incidentally zero) buffer. Two more implicit-GEMM cases cover a
 /// grouped problem and an atomic-epilogue catalog row the split-K resolver launches at
-/// degree 1, which must zero dW before it accumulates. The last case captures execute()
+/// degree 1, which must zero dW before it accumulates. A dense direct_wgrad_tiled case
+/// covers the fp32-dW mode: the kernel atomic-adds fp32 into a zeroed workspace and the
+/// one-replica direct_wgrad_reduce casts it into dW. The last case captures execute()
 /// into a HIP graph and replays it, which the UED's supports_graph_capture note rests on.
 namespace hip_kernel_provider::kernel_ingestor_engine::integration
 {
@@ -58,6 +60,8 @@ constexpr const char* ARCH = "gfx950";
 constexpr const char* KERNEL_FAMILY_KNOB = "kernel_family";
 constexpr const char* SPLIT_K_KNOB = "split_k";
 constexpr const char* TWO_STAGE_KNOB = "two_stage";
+constexpr const char* DW16_KNOB = "dw16";
+constexpr const char* ONE_SPLIT_KNOB = "one_split";
 constexpr int64_t IMPLICIT_GEMM_FAMILY = 0;
 constexpr int64_t DIRECT_FAMILY = 1;
 
@@ -153,6 +157,18 @@ std::shared_ptr<Graph>
         .set_data_type(dtype)
         .set_alignment(alignment);
     return graph;
+}
+
+/// A dense shape whose only direct candidates are direct_wgrad_tiled (cpg a multiple of 8,
+/// no group): the folded families bake a depthwise or small per-group channel count.
+WgradProblem denseTiledProblem()
+{
+    WgradProblem problem;
+    problem.c = 64;
+    problem.k = 64;
+    problem.hi = 32;
+    problem.wi = 32;
+    return problem;
 }
 
 } // namespace
@@ -351,11 +367,29 @@ TEST_P(IntegrationGpuGfx950ConvWgrad, AtomicEpilogueInstanceAtDegreeOneOverwrite
     verifyBuiltGraph(context, /*seed=*/4);
 }
 
+TEST_P(IntegrationGpuGfx950ConvWgrad, TiledFp32DwCastMatchesCpuReferenceOverAPoisonedWorkspace)
+{
+    const auto problem = denseTiledProblem();
+    const auto graph = buildWgradGraph(DataType::HALF, problem);
+    // dw16=0, one_split=0: a direct_wgrad_tiled kernel f32-atomic-adds its splits into the
+    // scratch workspace (poisoned beforehand, so a missing zero-fill corrupts every output),
+    // then direct_wgrad_reduce at one replica casts it into the native-width dW.
+    const std::vector<KnobSetting> knobs{KnobSetting(KERNEL_FAMILY_KNOB, DIRECT_FAMILY),
+                                         KnobSetting(DW16_KNOB, int64_t{0}),
+                                         KnobSetting(ONE_SPLIT_KNOB, int64_t{0})};
+    ASSERT_NO_FATAL_FAILURE(buildPlansForEngine(*graph, engineId(), knobs));
+
+    GraphVerificationContext context(*graph);
+    registerValidatorsForOutputs(context, problem.termCount());
+    verifyBuiltGraph(context, /*seed=*/9);
+}
+
 TEST_P(IntegrationGpuGfx950ConvWgrad, GraphCaptureReplayMatchesCpuReference)
 {
     // One plan of each shape whose execute() does more than a single launch: a zero-fill
     // of dW before an atomic epilogue, a two-stage workspace zero-fill plus reduce, and a
-    // folded direct pipeline over a workspace.
+    // folded direct pipeline over a workspace, and an fp32-dW tiled kernel's workspace
+    // zero-fill plus cast.
     WgradProblem wide;
     wide.c = 256;
     wide.k = 256;
@@ -373,7 +407,7 @@ TEST_P(IntegrationGpuGfx950ConvWgrad, GraphCaptureReplayMatchesCpuReference)
         WgradProblem problem;
         std::vector<KnobSetting> knobs;
     };
-    const std::array<Case, 3> cases{{
+    const std::array<Case, 4> cases{{
         {"atomic epilogue",
          wide,
          {KnobSetting(KERNEL_FAMILY_KNOB, IMPLICIT_GEMM_FAMILY),
@@ -384,6 +418,11 @@ TEST_P(IntegrationGpuGfx950ConvWgrad, GraphCaptureReplayMatchesCpuReference)
          {KnobSetting(KERNEL_FAMILY_KNOB, IMPLICIT_GEMM_FAMILY),
           KnobSetting(TWO_STAGE_KNOB, int64_t{1})}},
         {"folded direct", depthwise, {KnobSetting(KERNEL_FAMILY_KNOB, DIRECT_FAMILY)}},
+        {"fp32-dW tiled cast",
+         denseTiledProblem(),
+         {KnobSetting(KERNEL_FAMILY_KNOB, DIRECT_FAMILY),
+          KnobSetting(DW16_KNOB, int64_t{0}),
+          KnobSetting(ONE_SPLIT_KNOB, int64_t{0})}},
     }};
     unsigned int seed = 5;
     for(const auto& testCase : cases)

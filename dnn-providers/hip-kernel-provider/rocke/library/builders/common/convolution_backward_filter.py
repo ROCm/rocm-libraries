@@ -41,7 +41,10 @@ fp16/bf16 activations, symmetric padding. Eight families are packaged:
   the caller must zero it first; the other five instead store one partial
   slot per partition into a scratch workspace and need a second kernel,
   ``direct_wgrad_fold``, to sum the partitions into ``dW`` -- which it writes
-  whole, so it needs no zeroing. Reuses
+  whole, so it needs no zeroing. The engine allocates ``dW`` at its native
+  16-bit width, so ``direct_wgrad_tiled`` other than its dw16 mode (which
+  stores native ``dW`` whole) adds into a zeroed fp32 workspace instead, and
+  the ``direct_wgrad_reduce`` helper at one replica casts it into ``dW``. Reuses
   :mod:`kernels.conv.direct_variants`'s ``(variant, problem, knobs)`` table
   rather than re-deriving any of the seven families' shape rules.
 * **Helpers** (``kernel_family`` 2): ``direct_wgrad_fold``, packaged so the
@@ -136,6 +139,10 @@ HELPER_VARIANT_FOLD = "direct_wgrad_fold"
 #: :attr:`Gfx950ConvWgradAotSpec.is_reduce_helper`), exactly as rocKE's own
 #: ``_helper_identity`` special-cases it rather than deriving it from caps.
 HELPER_VARIANT_WGRAD_REDUCE = DIRECT_WGRAD_REDUCE
+#: The replica count of the reduce helper a fp32-dW ``direct_wgrad_tiled``
+#: instance casts its workspace with: the kernel accumulates into one slab, so
+#: the helper is a pure fp32 -> native cast.
+TILED_CAST_WS_REPLICAS = 1
 _DIRECT_VARIANTS = (
     DIRECT_VARIANT_WGRAD,
     DIRECT_VARIANT_WGRAD_TILED,
@@ -732,14 +739,14 @@ class Gfx950ConvWgradAotSpec:
     one_split: int = 0
     # direct_wgrad_tiled: whole-store native-dtype dW (DirectWgradTiledSpec.dw16),
     # always paired with one_split -- see is_valid_wgrad_tiled_spec. A dw16=0
-    # binary atomically adds a scalar fp32 into dW, 4 bytes per element, while
-    # the engine allocates dW at its native 2-byte width. The kernel writes dW
-    # through FLAT global_store / global_atomic_add, which carry no buffer
-    # resource and so no NumRecords range clamp (CDNA4 ISA, the FLAT/global
-    # chapter; the MUBUF range check does not apply), so no byte count bound
-    # at launch can contain such a write: the packaged contract refuses every
-    # direct_wgrad_tiled instance other than dw16=1, one_split=1
-    # (:func:`_direct_error`, :func:`_direct_plan`).
+    # binary writes a scalar fp32 per element (atomically unless one_split),
+    # 4 bytes, while the engine allocates dW at its native 2-byte width. The
+    # kernel writes through FLAT global_store / global_atomic_add, which carry
+    # no buffer resource and so no NumRecords range clamp (CDNA4 ISA, the
+    # FLAT/global chapter; the MUBUF range check does not apply), so it is
+    # never bound to dW: its plan points it at an fp32 workspace of dW's
+    # element count and casts that into dW with the reduce helper
+    # (:func:`_casts_fp32_dw`, :func:`_direct_plan`).
     dw16: int = 0
     # direct_wgrad_dw_cols
     channels: int = 0
@@ -1070,9 +1077,14 @@ def gfx950_conv_wgrad_aot_reduce_fields(spec: Gfx950ConvWgradAotSpec) -> dict:
     about the problem shape (:meth:`Gfx950ConvWgradAotSpec.reduce_spec`'s
     docstring), so every two-stage instance of one ``(dtype, ws_replicas)``
     pair shares one reduce-helper instance."""
-    if not spec.two_stage:
+    if spec.two_stage:
+        replicas = spec.ws_replicas or _wgrad._DEFAULT_WS_REPLICAS
+    elif _casts_fp32_dw(spec):
+        replicas = TILED_CAST_WS_REPLICAS
+    else:
         raise ValueError(
-            "only a two-stage implicit-GEMM instance needs the reduce helper"
+            "only a two-stage implicit-GEMM instance or an fp32-dW "
+            "direct_wgrad_tiled one needs the reduce helper"
         )
     return {
         "dtype": spec.dtype,
@@ -1088,7 +1100,7 @@ def gfx950_conv_wgrad_aot_reduce_fields(spec: Gfx950ConvWgradAotSpec) -> dict:
         "dilation_w": 0,
         "cpg": 0,
         "kpg": 0,
-        "reduce_ws_replicas": spec.ws_replicas or _wgrad._DEFAULT_WS_REPLICAS,
+        "reduce_ws_replicas": replicas,
     }
 
 
@@ -1153,14 +1165,10 @@ def _direct_error(spec: Gfx950ConvWgradAotSpec) -> str:
             return "the direct wgrad kernels compile one stride only"
         if spec.pad_h != spec.pad_w and not per_axis:
             return "the direct wgrad kernels compile one padding only"
-        if spec.direct_variant == DIRECT_VARIANT_WGRAD_TILED and not (
-            spec.dw16 == 1 and spec.one_split == 1
-        ):
-            return (
-                "direct_wgrad_tiled is packaged as dw16=1, one_split=1 only: any "
-                "other mode adds fp32 into dW, which the engine allocates at its "
-                "native 16-bit width"
-            )
+        if spec.dw16 == 1 and spec.one_split != 1:
+            # is_valid_wgrad_tiled_spec's own rule, restated because the native
+            # pack parses the fields without rocKE.
+            return "direct_wgrad_tiled's dw16 mode stores dW whole: needs one_split"
         # cpg == 0 (and kpg == 0) is rocKE's "runtime channel count" (DirectCaps):
         # direct_wgrad and direct_wgrad_tiled always take both as kernargs;
         # direct_wgrad_gather bakes cpg but takes kpg at runtime; every other
@@ -1746,6 +1754,13 @@ def _stores_native_dw(spec: Gfx950ConvWgradAotSpec) -> bool:
     return spec.direct_variant == DIRECT_VARIANT_WGRAD_TILED and spec.dw16 == 1
 
 
+def _casts_fp32_dw(spec: Gfx950ConvWgradAotSpec) -> bool:
+    """Whether ``spec`` is a direct_wgrad_tiled instance writing fp32 dW (any
+    mode but dw16), which its plan points at a zeroed fp32 workspace and casts
+    into dW with the reduce helper at :data:`TILED_CAST_WS_REPLICAS`."""
+    return spec.direct_variant == DIRECT_VARIANT_WGRAD_TILED and spec.dw16 == 0
+
+
 def _direct_plan(
     spec: Gfx950ConvWgradAotSpec, problem: Gfx950ConvWgradProblem
 ) -> tuple[Gfx950ConvWgradPlan | None, str]:
@@ -1774,11 +1789,12 @@ def _direct_plan(
         return None, why
     # Only a dw16 direct_wgrad_tiled kernel writes dW itself among the
     # unfolded direct kernels, whole and at its native 2-byte width. Every
-    # other unfolded one adds fp32 (4 bytes) per element into dW through FLAT
-    # global atomics, which carry no buffer resource and no range clamp, so
-    # it cannot run against the native-width dW the engine allocates and is
-    # refused (see Gfx950ConvWgradAotSpec.dw16).
-    if not spec.is_folded and not _stores_native_dw(spec):
+    # other unfolded one writes fp32 (4 bytes) per element through FLAT
+    # global stores/atomics, which carry no buffer resource and no range
+    # clamp, so it never runs against the native-width dW the engine
+    # allocates: direct_wgrad_tiled writes an fp32 workspace instead (cast
+    # below), and direct_wgrad is refused (see Gfx950ConvWgradAotSpec.dw16).
+    if not spec.is_folded and not _stores_native_dw(spec) and not _casts_fp32_dw(spec):
         return None, (
             f"{spec.direct_variant} (dw16={spec.dw16}) adds fp32 into dW; the "
             "packaged dW is allocated at its native 16-bit width"
@@ -1792,6 +1808,8 @@ def _direct_plan(
         return None, why
     args = ConvArgs.from_problem(direct, direction="wgrad")
 
+    if _casts_fp32_dw(spec):
+        return _tiled_cast_plan(spec, problem, grid, block[0], args, tensors)
     if not spec.is_folded:
         step = Gfx950ConvWgradStep(
             KERNEL_SELF,
@@ -1853,6 +1871,69 @@ def _direct_plan(
             steps=(conv_step, fold_step),
             workspaces=((BUFFER_WS, 0, workspace_bytes),),
             zero_dw=False,
+        ),
+        "ok",
+    )
+
+
+def _tiled_cast_plan(
+    spec: Gfx950ConvWgradAotSpec,
+    problem: Gfx950ConvWgradProblem,
+    grid: tuple[int, int, int],
+    block: int,
+    args: ConvArgs,
+    tensors: tuple[int, int, int],
+) -> tuple[Gfx950ConvWgradPlan | None, str]:
+    """An fp32-dW direct_wgrad_tiled instance: the compute pass adds (or, with
+    one_split, stores) fp32 into a zeroed workspace of dW's element count, laid
+    out as dW (KYXC: ``groups`` slabs of ``wg_M x wg_N``); the reduce helper
+    at :data:`TILED_CAST_WS_REPLICAS` casts it into dW, which it writes whole."""
+    p = problem.to_problem()
+    ws_bytes = wgrad_workspace_nbytes(p, TILED_CAST_WS_REPLICAS)
+    if ws_bytes > _INT32_MAX:
+        return None, "the fp32 dW workspace exceeds the 2^31-byte operand addressing"
+    conv_step = Gfx950ConvWgradStep(
+        KERNEL_SELF,
+        ABI_DIRECT_WGRAD,
+        grid,
+        block,
+        (BUFFER_DY, BUFFER_X, BUFFER_WS, None),
+        _launch_values(args, (tensors[0], tensors[1], ws_bytes)),
+    )
+    reduce_spec = WgradReduceSpec(
+        problem=p,
+        dtype_d=spec.dtype,
+        groups=p.groups,
+        ws_replicas=TILED_CAST_WS_REPLICAS,
+    )
+    reduce_grid = wgrad_reduce_grid(reduce_spec)
+    why = _grid_reason(reduce_grid, reduce_spec.block_size, _INT32_MAX)
+    if why:
+        return None, f"wgrad reduce grid: {why}"
+    cast_values = (
+        ("wg_M", reduce_spec.wg_M),
+        ("wg_N", reduce_spec.wg_N),
+        ("ws_bytes", ws_bytes),
+        ("dw_bytes", tensors[2]),
+        ("groups", p.groups),
+    )
+    if not _fits_i32(v for _, v in cast_values):
+        return None, "a cast launch value leaves the signed 32-bit kernel ABI"
+    cast_step = Gfx950ConvWgradStep(
+        HELPER_VARIANT_WGRAD_REDUCE,
+        ABI_WGRAD_REDUCE,
+        reduce_grid,
+        reduce_spec.block_size,
+        (BUFFER_WS, None, BUFFER_DW, None),
+        cast_values,
+    )
+    return (
+        Gfx950ConvWgradPlan(
+            launched=problem,
+            steps=(conv_step, cast_step),
+            workspaces=((BUFFER_WS, 0, ws_bytes),),
+            zero_dw=False,
+            zero_ws=True,
         ),
         "ok",
     )

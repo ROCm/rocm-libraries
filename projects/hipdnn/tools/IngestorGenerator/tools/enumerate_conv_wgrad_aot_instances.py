@@ -15,7 +15,8 @@ dropped silently. A folded direct family (``kernels.conv.direct_variants.DIRECT_
 pulls in ``direct_wgrad_fold``, keyed by the taps it folds
 (``direct_wgrad_fold_knobs``); a ``two_stage`` implicit-GEMM instance pulls in
 ``direct_wgrad_reduce``, keyed by its replica count and dtype
-(``kernels.conv.direct_aot_jobs.wgrad_reduce_identity``) -- this tool asks
+(``kernels.conv.direct_aot_jobs.wgrad_reduce_identity``), as does a
+``direct_wgrad_tiled`` instance writing fp32 dW (at one replica, a cast) -- this tool asks
 rocKE for both rather than restating the rule, so a family that gains or loses
 a helper needs no change here.
 
@@ -90,12 +91,14 @@ def check_flavor(identities: list) -> int:
 def helper_identities(identity: dict) -> list:
     """The helper identities a wgrad identity's pipeline launches: the fold
     helper of a folded direct family, or the reduce helper of a two-stage
-    implicit-GEMM instance; ``[]`` for anything else."""
+    implicit-GEMM instance or of an fp32-dW ``direct_wgrad_tiled`` one (its
+    cast); ``[]`` for anything else."""
     from benchmarks.common.kernel_cache import KernelIdentity
     from kernels.conv.direct_aot_jobs import _caps_of, wgrad_reduce_identity
     from kernels.conv.direct_variants import (
         DIRECT_WGRAD_FOLD,
         DIRECT_WGRAD_FOLDED,
+        DIRECT_WGRAD_TILED,
         direct_wgrad_fold_knobs,
     )
 
@@ -107,6 +110,20 @@ def helper_identities(identity: dict) -> list:
             ident.arch,
             ident.wave_size,
             ident.ws_replicas or _DEFAULT_WS_REPLICAS,
+            ident.dtype_d,
+            dtype_d=ident.dtype_d,
+            llvm_flavor=ident.llvm_flavor,
+        )
+        return [helper.to_dict()]
+    if ident.algorithm == DIRECT_WGRAD_TILED and not json.loads(ident.knobs).get(
+        "dw16"
+    ):
+        # An fp32-dW tiled kernel accumulates into a workspace the reduce
+        # helper, at one replica, casts into the native-width dW.
+        helper = wgrad_reduce_identity(
+            ident.arch,
+            ident.wave_size,
+            _cfg._adapter().TILED_CAST_WS_REPLICAS,
             ident.dtype_d,
             dtype_d=ident.dtype_d,
             llvm_flavor=ident.llvm_flavor,
