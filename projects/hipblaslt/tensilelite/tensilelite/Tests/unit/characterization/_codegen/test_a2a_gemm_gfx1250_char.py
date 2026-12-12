@@ -40,7 +40,7 @@ _A2A_MARKERS = (
 # ATOMIC DW0 and COPY_LINEAR_SUBWIN DW12 with their scope fields at SCOPE_SYS.
 _GFX12_PACKET_CONSTANTS = ("0x1e30000a", "0xc0c0000")
 
-_SCHEDULER_FILL = ("s_wait_alu", "s_set_vgpr_msb", "s_nop", "s_wait_dscnt")
+_SCHEDULER_FILL = ("s_wait_alu", "s_set_vgpr_msb", "s_nop", "s_wait_dscnt", "v_nop")
 _EXACT_IN_LOOP = ("s_wait_tensorcnt", "s_wait_loadcnt", "s_wait_kmcnt", "s_barrier")
 _TDM_INCREMENT = ("sgprStaggerUIter", "sgprWrapU", "TDM addr += inc", "TDM increment")
 
