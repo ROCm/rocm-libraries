@@ -56,7 +56,8 @@ Orient file paths; find callers, contracts and reaching tests yourself and list 
 **Coverage**. A packet marked `Sampled: <generator>; sample <files>` replaces "every changed
 line" with the generator plus that sample; record the rest as `sampled`. Concern lane: the
 changed files in scope with `numstat` rows, the areas' Orient file paths and the stack
-parent. From round 2: the range-diff path, `affected.txt` and your ledger rows. With a PR, an
+parent; a `TESTQ` packet also lists the changed capture-harness files under **Capture
+harness**. From round 2: the range-diff path, `affected.txt` and your ledger rows. With a PR, an
 **Open review threads** list: each unresolved thread the reviewer did not open, as `path:line`,
 thread URL and the first line of its first comment.
 

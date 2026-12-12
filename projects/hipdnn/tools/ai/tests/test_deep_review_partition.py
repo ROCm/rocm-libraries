@@ -917,3 +917,101 @@ def test_exec_does_not_change_any_other_lane_packet(part, tmp_path):
     after = {p.name: p.read_text() for p in (rd / "packets").glob("*.md")}
     assert after.pop("EXEC.md")
     assert after == before
+
+
+HARNESS_DIR = "dnn-providers/integration-tests/src/harness"
+CAPTURE_HARNESS_HPP = f"{HARNESS_DIR}/GraphCapture.hpp"
+PACK_CPP = (
+    "dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/X.cpp"
+)
+
+
+@pytest.mark.parametrize(
+    ("paths", "listed"),
+    [
+        ((CAPTURE_HARNESS_HPP,), True),
+        ((f"{HARNESS_DIR}/GraphCapture.cpp",), True),
+        ((f"{HARNESS_DIR}/Capture.hpp",), True),
+        ((f"{HARNESS_DIR}/CaptureReport.hpp",), True),
+        ((f"{HARNESS_DIR}/PlanWorkspace.hpp",), True),
+        # catches: a packet that lists only the first of several changed capture-harness files
+        ((CAPTURE_HARNESS_HPP, f"{HARNESS_DIR}/Capture.hpp"), True),
+        (
+            (
+                "dnn-providers/hip-kernel-provider/GRAPH_CAPTURE_test_categories_integration.yaml",
+            ),
+            True,
+        ),
+        (
+            ("dnn-providers/hipblaslt-provider/test_categories_graph_capture.yaml",),
+            True,
+        ),
+        (("dnn-providers/hipblaslt-provider/test_categories.yaml",), False),
+        ((f"{HARNESS_DIR}/bundle/IntegrationBundleVerificationHarness.cpp",), False),
+        ((f"{HARNESS_DIR}/Benchmark.hpp",), False),
+        ((PACK_CPP,), False),
+    ],
+)
+def test_testq_packet_lists_capture_harness_files(part, tmp_path, paths, listed):
+    # catches: a capture harness or capture category YAML change that never reaches TESTQ's
+    # Capture harness check (route removed or a pattern dropped), or an ordinary category YAML,
+    # harness or engine file that is routed there
+    rd = make_round(tmp_path, [(3, 1, p) for p in paths])
+    run(part, "areas", rd)
+    run(part, "plan", rd)
+    run(part, "packets", rd, "--lanes", "TESTQ")
+    packet = (rd / "packets" / "TESTQ.md").read_text()
+    assert ("## Capture harness" in packet) == listed
+    section = packet.partition("## Capture harness")[2]
+    for path in paths:
+        assert (f"- {path}" in section) == listed
+    assert ("lanes/test-quality.md *Capture harness*" in packet) == listed
+
+
+@pytest.mark.parametrize(
+    ("path", "exec_lane"), [(CAPTURE_HARNESS_HPP, False), (PACK_CPP, True)]
+)
+def test_capture_harness_route_leaves_exec_scope_unchanged(
+    part, tmp_path, capsys, path, exec_lane
+):
+    # catches: the capture-harness route widening EXEC's scope to the test harness, or a pack
+    # change that stops dispatching EXEC
+    rd = make_round(tmp_path, [(3, 1, path)])
+    run(part, "areas", rd)
+    run(part, "plan", rd)
+    capsys.readouterr()
+    run(part, "packets", rd, "--lanes", "TESTQ,EXEC")
+    packet = rd / "packets" / "EXEC.md"
+    assert packet.exists() == exec_lane
+    if exec_lane:
+        assert path in packet.read_text()
+        assert "## Capture harness" not in packet.read_text()
+    else:
+        assert "EXEC: no changed file in scope, N/A" in capsys.readouterr().out
+
+
+def test_capture_harness_changes_only_the_testq_packet(part, tmp_path, monkeypatch):
+    # catches: the Capture harness section written into a packet other than TESTQ's, or an
+    # edit to shared packet code that changes any other packet text
+    paths = [
+        CAPTURE_HARNESS_HPP,
+        "dnn-providers/hipblaslt-provider/test_categories_graph_capture.yaml",
+        PACK_CPP,
+        "projects/hipdnn/backend/src/Graph.cpp",
+        "projects/hipdnn/tools/ai/a.py",
+    ]
+    rd = make_round(tmp_path, [(3, 1, p) for p in paths])
+    (rd / "drift.txt").write_text("Target tip: abc\nTrigger: yes\n")
+    run(part, "areas", rd)
+    run(part, "plan", rd)
+    lanes = ",".join(sorted(part.CONCERN_LANES))
+    monkeypatch.setattr(part, "CAPTURE_HARNESS", ())
+    run(part, "packets", rd, "--lanes", lanes)
+    before = {p.name: p.read_text() for p in (rd / "packets").glob("*.md")}
+    monkeypatch.undo()
+    run(part, "packets", rd, "--lanes", lanes)
+    after = {p.name: p.read_text() for p in (rd / "packets").glob("*.md")}
+    testq = after.pop("TESTQ.md")
+    assert "## Capture harness" in testq
+    assert testq.startswith(before.pop("TESTQ.md").rstrip("\n"))
+    assert after == before

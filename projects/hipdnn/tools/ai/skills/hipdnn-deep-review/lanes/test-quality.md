@@ -41,6 +41,22 @@ Judge whether each added or changed test, and each change to test configuration,
   provider `test_categories*.yaml`. Graph correctness uses JSON bundles per `dnn-providers/integration-tests/docs/file-formats.md` unless
   there is a reason.
 
+## Capture harness
+
+Applies when the change touches a capture harness file (`dnn-providers/integration-tests/src/harness/Capture*`,
+`harness/GraphCapture*` or `harness/PlanWorkspace.hpp`) or a capture test-category YAML
+(`dnn-providers/hip-kernel-provider/GRAPH_CAPTURE_test_categories_integration.yaml`,
+`dnn-providers/hipblaslt-provider/test_categories_graph_capture.yaml`); the packet's **Capture harness** section lists those
+files. Check that:
+
+- Workspace is poisoned with non-zero bytes on the capture stream before capture and between replays, so a kernel that reads
+  workspace it did not write fails.
+- Every output is reset before each replay and verified after it, so a replay that writes nothing fails.
+- The category selects the engines it claims: each engine whose capture lane uses it serves at least one selected suite.
+- The first-execute and replay suite lists agree: a suite in one list and not the other is a gap.
+
+Each failed check is a `test-gap` at `IMPORTANT`. Give the mutation that shows it (drop the poison, drop the reset, drop a suite).
+
 ## Reconcile with `RUN` (`TESTQ-f1`)
 
 Read the `TESTQ` and `RUN` reports and rewrite the `M1:` line from `RUN`'s regression-test rows under **Checked, no finding**: `PASS` when

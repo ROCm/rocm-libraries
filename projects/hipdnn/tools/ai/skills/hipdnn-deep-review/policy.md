@@ -39,7 +39,7 @@ An unwaived M-rule `FAIL` is `BLOCKING`. An `UNVERIFIED` M-rule becomes a findin
 ([SKILL.md](SKILL.md) *Completion*). A waiver is a code plus a one-to-two-sentence reason; a bare "N/A" is not one. Codes:
 `W-DOC` (docs or comments only), `W-BUILD` (build or CI only), `W-REVERT` (the linked
 reverted PR), `W-HOTFIX` (test deferred to a linked follow-up; needs a named approver),
-`W-FLAG` (new behavior dark behind a safe-default flag, with a tracker), `W-NOTICKET`
+`W-FLAG` (new behavior dark behind a safe-default flag, with a tracker; never execution-state coverage, see *Review rules*), `W-NOTICKET`
 (credible reason plus a commitment to link). Docs-only changes, named tool-driven
 mechanical changes, reverts and one-line obviously correct edits need no tracker or new
 tests; M3 always applies.
@@ -91,6 +91,13 @@ diff; reformat churn mixed into a functional change.
 - A required (architecture, suite) pair with no executed run is at least `IMPORTANT`. Green
   is not coverage: a suite counts only for cases that executed, on the engine and
   architecture under review. Skipped, filtered-out or other-engine runs are no evidence.
+- A capture run counts only for the execution states it ran: cold first execute, warm (a capture after an eager run of the
+  same plan), restored plan, and capture mode (Global, ThreadLocal, Relaxed). A warm capture is no evidence for a cold or
+  restored first execute, and one capture mode is no evidence for another.
+  `W-FLAG` cannot waive execution-state coverage for an engine that reports `SUPPORTS_GRAPH_CAPTURE`: the *Execution state*
+  dimension of [lanes/test-breadth.md](lanes/test-breadth.md) still applies.
+- A changed file `AUTH` reports unexercised (no run enabled its flag) is `IMPORTANT` when it is on a reported capture path
+  (code that an engine reporting `SUPPORTS_GRAPH_CAPTURE` runs), `SUGGESTION` otherwise.
 - Blast radius comes from what the diff changes, not its path: plumbing needs standard CI;
   a change to defaults or dispatch needs a multi-architecture run; an architecture-scoped
   change needs only those devices; an expanded support surface needs a full sweep. Do not
