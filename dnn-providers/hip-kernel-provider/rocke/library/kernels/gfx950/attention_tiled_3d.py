@@ -41,8 +41,13 @@ from kernels.common._attention_strided_kv import (
     strided_kv_resource,
 )
 from kernels.common._lse_store import emit_lse_field, reduce_lse_store
-from kernels.common.attention_mask_type import band_mask_type
+from kernels.common.attention_mask_type import (
+    band_mask_type,
+    is_unified_band_below_i32_far,
+)
 from kernels.common.attention_split_kv_reduce import (
+    REDUCE_THREADS,
+    scalar_reduce_fits_wave,
     split_kv_reduce_max_segments,
     split_kv_reduce_spec,
     tiled_reduce_unsupported_reason,
@@ -253,6 +258,15 @@ class UnifiedAttention3DTiledSpec:
             raise ValueError(
                 f"right_bound must be >= -1 (-1 = unbounded), got {self.right_bound}"
             )
+        # Both band bounds stay below I32_FAR so every i32 band term fits: the
+        # right side's _upper_ok (causal_lim + RIGHT) and
+        # const_i32(bm1_div_nqk + 1 + RIGHT), and the left side's window literal
+        # (dist < sliding_window). Relies on KV lengths < I32_FAR (unchecked).
+        ok, why = is_unified_band_below_i32_far(
+            sliding_window=self.sliding_window, right_bound=self.right_bound
+        )
+        if not ok:
+            raise ValueError(why)
         if self.right_bound != 0 and (self.use_alibi or self.use_qq_bias):
             raise ValueError(
                 "right_bound != 0 is incompatible with use_alibi / use_qq_bias "
@@ -1472,6 +1486,14 @@ class UnifiedAttentionReduceTiledSpec:
     # the LLVM backend's heuristic.
     waves_per_eu: Optional[int] = None
     emit_lse: bool = emit_lse_field()
+    # Opt-in scalarized reduce: keeps per-segment softmax factors in wave
+    # registers (v_readlane_b32 into SGPRs when NUM_SEG <= 64, eliminating
+    # factor_lds and its barrier), hoists wave-uniform segm_output / output
+    # base pointers to SGPRs (buffer_load with 1-VGPR voffset), and merges
+    # Pass 3 accumulators (chunked in pairs when NUM_SEG * HALFS_PER_THREAD > 128
+    # and HALFS_PER_THREAD > 2). Default-off so existing IR and kernel names
+    # stay byte-identical.
+    use_scalar_reduce: bool = field(default=False, kw_only=True)
 
     def __post_init__(self) -> None:
         require_annotated_bool_fields(self)
@@ -1492,6 +1514,8 @@ class UnifiedAttentionReduceTiledSpec:
         ]
         if self.emit_lse:
             parts.append("lse")
+        if self.use_scalar_reduce:
+            parts.append("sred")
         return kernel_name_join("rocke_uattn_reduce_tiled", *parts)
 
 
@@ -1516,11 +1540,15 @@ def build_unified_attention_reduce_tiled(
       3. acc[d] = sum_s segm_output[s,d] * exp2(segm_max[s] - overall_max)
       4. output[d] = acc[d] / overall_expsum  (with 0/0 -> 0)
     """
+    if spec.use_scalar_reduce and arch != "gfx950":
+        raise ValueError(
+            f"use_scalar_reduce is only supported on gfx950 (got arch={arch!r})"
+        )
     HD = spec.head_size
     NUM_SEG = spec.num_segments
     dtype = spec.dtype_ir
 
-    THREADS = 64
+    THREADS = REDUCE_THREADS
     HALFS_PER_THREAD = HD // THREADS
     assert HALFS_PER_THREAD * THREADS == HD
 
@@ -1571,16 +1599,19 @@ def build_unified_attention_reduce_tiled(
         coord_names=("token", "head", "seg"),
         strides=(b.mul(num_qh_p, b.const_i32(NUM_SEG)), NUM_SEG, 1),
     )
-    seg_acc_desc_red = DynamicTensorDescriptor.create(
-        "segm_output",
-        coord_names=("token", "head", "seg", "dim"),
-        strides=(b.mul(num_qh_p, b.const_i32(NUM_SEG * HD)), NUM_SEG * HD, HD, 1),
-    )
-    out_desc_red = DynamicTensorDescriptor.create(
-        "out",
-        coord_names=("token", "head", "dim"),
-        strides=(b.mul(num_qh_p, b.const_i32(HD)), HD, 1),
-    )
+    seg_acc_desc_red = None
+    out_desc_red = None
+    if not spec.use_scalar_reduce:
+        seg_acc_desc_red = DynamicTensorDescriptor.create(
+            "segm_output",
+            coord_names=("token", "head", "seg", "dim"),
+            strides=(b.mul(num_qh_p, b.const_i32(NUM_SEG * HD)), NUM_SEG * HD, HD, 1),
+        )
+        out_desc_red = DynamicTensorDescriptor.create(
+            "out",
+            coord_names=("token", "head", "dim"),
+            strides=(b.mul(num_qh_p, b.const_i32(HD)), HD, 1),
+        )
 
     # Per-segment ml base for this (q_token, q_head); the
     # segment-strided loads below add the segment index, which is the
@@ -1603,7 +1634,12 @@ def build_unified_attention_reduce_tiled(
     # it instead of reloading ``seg_max`` and recomputing ``exp2`` for
     # every output dim.
     SEG_PER_LANE = (NUM_SEG + THREADS - 1) // THREADS
-    factor_lds = b.smem_alloc_f32([NUM_SEG], name_hint="seg_factor")
+    USE_READLANE_FACTOR = spec.use_scalar_reduce and scalar_reduce_fits_wave(NUM_SEG)
+    factor_lds = (
+        None
+        if USE_READLANE_FACTOR
+        else b.smem_alloc_f32([NUM_SEG], name_hint="seg_factor")
+    )
 
     # ---- pass 1: per-lane partial max over the owned segments ----
     seg_idx_of = []  # (sv_value, in_range_pred or None) per owned slot
@@ -1637,6 +1673,7 @@ def build_unified_attention_reduce_tiled(
 
     # ---- pass 2: per-lane partial expsum + cache per-segment factor ----
     local_den = zero_f
+    factor_reg = None
     for j in range(SEG_PER_LANE):
         sv, in_rng, sv_safe = seg_idx_of[j]
         ms = seg_max_cache[j]
@@ -1647,50 +1684,127 @@ def build_unified_attention_reduce_tiled(
         factor_raw = b.exp2_fast(b.fsub(ms, overall_max))
         factor = b.select(ms_finite, factor_raw, zero_f)
         local_den = b.fadd(local_den, b.fmul(ls, factor))
-        # Stash the factor for this lane's owned segments. Out-of-range
-        # lanes (when NUM_SEG < THREADS) must NOT write: their masked
-        # ``sv_safe == 0`` would otherwise race lane 0's real write to
-        # ``factor_lds[0]``. Guard the store on the in-range predicate.
-        if in_rng is None:
-            b.smem_store_vN_f32(factor_lds, [sv_safe], factor, 1)
+        if USE_READLANE_FACTOR:
+            factor_reg = factor
         else:
-            with b.scf_if(in_rng):
-                b.smem_store_vN_f32(factor_lds, [sv], factor, 1)
+            # Stash the factor for this lane's owned segments. Out-of-range
+            # lanes (when NUM_SEG < THREADS) must NOT write: their masked
+            # ``sv_safe == 0`` would otherwise race lane 0's real write to
+            # ``factor_lds[0]``. Guard the store on the in-range predicate.
+            if in_rng is None:
+                b.smem_store_vN_f32(factor_lds, [sv_safe], factor, 1)
+            else:
+                with b.scf_if(in_rng):
+                    b.smem_store_vN_f32(factor_lds, [sv], factor, 1)
     overall_expsum = _wave64_reduce_sum(b, local_den)
     safe_expsum = b.fcmp("oeq", overall_expsum, zero_f)
     inv_l = b.select(safe_expsum, zero_f, b.rcp(overall_expsum))
 
-    b.sync()  # publish factor_lds before the per-dim acc reduce reads it
+    if not USE_READLANE_FACTOR:
+        b.sync()  # publish factor_lds before the per-dim acc reduce reads it
 
     # ---- pass 3: per-element reduce + normalize + write ----
     # Each thread handles HALFS_PER_THREAD output dims. The per-segment
-    # factor is read from LDS (computed once above) rather than
+    # factor is read from LDS (or wave register via v_readlane_b32 when
+    # use_scalar_reduce is enabled with NUM_SEG <= 64) rather than
     # reloading seg_max + recomputing exp2 per dim.
-    for li in range(HALFS_PER_THREAD):
-        d = b.add(b.mul(b.const_i32(li), b.const_i32(THREADS)), tid)
-        acc_loop = b.scf_for_iter(
-            b.const_i32(0),
-            b.const_i32(NUM_SEG),
-            b.const_i32(1),
-            [(f"ac{li}", zero_f)],
-            iv_name=f"s_acc{li}",
+    if spec.use_scalar_reduce:
+        seg_slice_idx64 = b.add(
+            b.mul(b.zext(q_token, I64), b.zext(num_qh_p, I64)),
+            b.zext(q_head, I64),
         )
-        with acc_loop as (sv, (ac,)):
-            factor = b.smem_load_vN_f32(factor_lds, sv, n=1)
-            factor_s = b.vec_extract(factor, 0)
-            idx_acc, _ = seg_acc_desc_red.offset(
-                b,
-                token=q_token,
-                head=q_head,
-                seg=sv,
-                dim=d,
+        seg_slice_bytes = b.mul(
+            seg_slice_idx64,
+            b.const_i64(NUM_SEG * HD * 4),
+        )
+        seg_base_ptr = b.global_ptr_add(seg_out, seg_slice_bytes)
+        seg_rsrc = b.buffer_rsrc(seg_base_ptr, b.const_i32(NUM_SEG * HD * 4))
+        tid_b = b.mul(tid, b.const_i32(4))
+        # Power-of-two page_segs keeps hot-loop div/mod as shift/mask for every
+        # head_size (including D=192 where 4096 // 768 = 5).
+        raw_page_segs = max(1, 4096 // (HD * 4))
+        page_segs = 1 << (raw_page_segs.bit_length() - 1)
+        page_bytes = page_segs * HD * 4
+        out_slice_bytes = b.mul(
+            seg_slice_idx64,
+            b.const_i64(HD * 2),
+        )
+        out_base_ptr = b.global_ptr_add(out, out_slice_bytes)
+
+        # Merging all HALFS_PER_THREAD accumulators into one loop can trip
+        # LLVM's unroll threshold when NUM_SEG * HALFS_PER_THREAD > 128 and
+        # HALFS_PER_THREAD > 2 (e.g. D=256, seg=64), emitting a rolled loop.
+        # Chunking into pairs keeps each loop at most 2 accumulators wide so
+        # LLVM keeps Pass 3 fully unrolled across NUM_SEG <= 64.
+        acc_chunk = (
+            2
+            if (NUM_SEG * HALFS_PER_THREAD > 128 and HALFS_PER_THREAD > 2)
+            else HALFS_PER_THREAD
+        )
+        for chunk_idx, li_base in enumerate(range(0, HALFS_PER_THREAD, acc_chunk)):
+            li_end = min(li_base + acc_chunk, HALFS_PER_THREAD)
+            chunk_lis = range(li_base, li_end)
+            acc_inits = [(f"ac{li}", zero_f) for li in chunk_lis]
+            iv_name = "s_acc" if acc_chunk == HALFS_PER_THREAD else f"s_acc{chunk_idx}"
+            acc_loop = b.scf_for_iter(
+                b.const_i32(0),
+                b.const_i32(NUM_SEG),
+                b.const_i32(1),
+                acc_inits,
+                iv_name=iv_name,
             )
-            ov = b.global_load_f32(seg_out, idx_acc)
-            b.scf_yield(b.fadd(ac, b.fmul(ov, factor_s)))
-        scalar_out_f32 = b.fmul(acc_loop.results[0], inv_l)
-        scalar_out = b.cast_f32_to(scalar_out_f32, dtype)
-        out_idx, _ = out_desc_red.offset(b, token=q_token, head=q_head, dim=d)
-        b.global_store(out, out_idx, scalar_out, align=2)
+            with acc_loop as (sv, acs):
+                if USE_READLANE_FACTOR:
+                    factor_s = b.readlane(factor_reg, sv)
+                else:
+                    factor = b.smem_load_vN_f32(factor_lds, sv, n=1)
+                    factor_s = b.bitcast(
+                        b.to_sgpr_u32(b.bitcast(b.vec_extract(factor, 0), I32)), F32
+                    )
+                sv_page = b.div(sv, b.const_i32(page_segs))
+                sv_rem = b.mod(sv, b.const_i32(page_segs))
+                soff = b.mul(sv_page, b.const_i32(page_bytes))
+                seg_rem_b = b.mul(sv_rem, b.const_i32(HD * 4))
+                new_acs = []
+                for idx_in_chunk, li in enumerate(chunk_lis):
+                    voff = b.add(
+                        tid_b,
+                        b.add(seg_rem_b, b.const_i32(li * THREADS * 4)),
+                    )
+                    ov = b.buffer_load(seg_rsrc, voff, soff, F32)
+                    new_acs.append(b.fadd(acs[idx_in_chunk], b.fmul(ov, factor_s)))
+                b.scf_yield(*new_acs)
+            for idx_in_chunk, li in enumerate(chunk_lis):
+                d = b.add(b.mul(b.const_i32(li), b.const_i32(THREADS)), tid)
+                scalar_out_f32 = b.fmul(acc_loop.results[idx_in_chunk], inv_l)
+                scalar_out = b.cast_f32_to(scalar_out_f32, dtype)
+                b.global_store(out_base_ptr, d, scalar_out, align=2)
+    else:
+        for li in range(HALFS_PER_THREAD):
+            d = b.add(b.mul(b.const_i32(li), b.const_i32(THREADS)), tid)
+            acc_loop = b.scf_for_iter(
+                b.const_i32(0),
+                b.const_i32(NUM_SEG),
+                b.const_i32(1),
+                [(f"ac{li}", zero_f)],
+                iv_name=f"s_acc{li}",
+            )
+            with acc_loop as (sv, (ac,)):
+                factor = b.smem_load_vN_f32(factor_lds, sv, n=1)
+                factor_s = b.vec_extract(factor, 0)
+                idx_acc, _ = seg_acc_desc_red.offset(
+                    b,
+                    token=q_token,
+                    head=q_head,
+                    seg=sv,
+                    dim=d,
+                )
+                ov = b.global_load_f32(seg_out, idx_acc)
+                b.scf_yield(b.fadd(ac, b.fmul(ov, factor_s)))
+            scalar_out_f32 = b.fmul(acc_loop.results[0], inv_l)
+            scalar_out = b.cast_f32_to(scalar_out_f32, dtype)
+            out_idx, _ = out_desc_red.offset(b, token=q_token, head=q_head, dim=d)
+            b.global_store(out, out_idx, scalar_out, align=2)
 
     if spec.emit_lse:
         reduce_lse_store(
@@ -1772,10 +1886,11 @@ def reduce_spec_for(
 ) -> UnifiedAttentionReduceTiledSpec:
     """The reduce kernel that pairs with segment kernel ``spec``.
 
-    Every reduce field but ``emit_lse`` is a segment field, and the dispatcher builds its
-    pair (``make_explicit_attention_3d_specs``) through the same derivation,
-    ``kernels.common.attention_split_kv_reduce.split_kv_reduce_spec``, so this is the
-    reduce it launches. ``emit_lse`` defaults to ``spec.emit_lse``, which is how a
+    Every reduce field except ``emit_lse`` and explicit reduce tuning knobs
+    (``use_scalar_reduce``, which stays off here) is a segment field. The
+    dispatcher builds its pair (``make_explicit_attention_3d_specs``) through
+    the same derivation, ``kernels.common.attention_split_kv_reduce.split_kv_reduce_spec``,
+    so the default launched pair and the packed module agree. ``emit_lse`` defaults to ``spec.emit_lse``, which is how a
     packaged module (built from the spec alone) gets an LSE reduce; the dispatcher,
     whose segment specs leave it off, passes the problem's value explicitly. At decode
     (``seqlen_q == 1``) the reduce's token-major [total_q, Hq, 1] LSE is also the
@@ -1788,6 +1903,64 @@ def reduce_spec_for(
     )
 
 
+def _reduce_workspace_mismatch(
+    spec: UnifiedAttention3DTiledSpec,
+    reduce_spec: UnifiedAttentionReduceTiledSpec,
+) -> Optional[str]:
+    """Check that ``reduce_spec`` consumes ``spec``'s per-segment workspace layout."""
+    if not isinstance(reduce_spec, UnifiedAttentionReduceTiledSpec):
+        return (
+            "reduce_spec must be a UnifiedAttentionReduceTiledSpec "
+            f"(got {type(reduce_spec).__name__})"
+        )
+    for field_name in (
+        "head_size",
+        "num_query_heads",
+        "num_kv_heads",
+        "dtype",
+        "num_segments",
+    ):
+        seg_val = getattr(spec, field_name)
+        red_val = getattr(reduce_spec, field_name)
+        if seg_val != red_val:
+            return (
+                f"reduce_spec.{field_name}={red_val!r} does not match "
+                f"segment spec.{field_name}={seg_val!r}"
+            )
+    return None
+
+
+def pack_unified_attention_3d_tiled_module(
+    spec: UnifiedAttention3DTiledSpec,
+    *,
+    arch: str = "gfx950",
+    reduce_spec: Optional[UnifiedAttentionReduceTiledSpec] = None,
+):
+    """Pack the split-KV segment kernel with its reduce kernel as one code object.
+
+    Returns ``rocke.helpers.KernelModule(primary=<segment>, companions={"reduce":
+    <reduce>})`` for :func:`rocke.helpers.compile_module` / hkp_pack. When
+    ``reduce_spec`` is omitted, the companion is :func:`reduce_spec_for` ``(spec)``;
+    when provided (e.g., a dispatcher-selected ``use_scalar_reduce=True`` pair),
+    its workspace geometry must match ``spec``.
+    """
+    if reduce_spec is not None:
+        mismatch = _reduce_workspace_mismatch(spec, reduce_spec)
+        if mismatch is not None:
+            raise ValueError(mismatch)
+        resolved_reduce = reduce_spec
+    else:
+        resolved_reduce = reduce_spec_for(spec)
+    from rocke.helpers import KernelModule
+
+    return KernelModule(
+        primary=build_unified_attention_3d_tiled(spec, arch=arch),
+        companions={
+            "reduce": build_unified_attention_reduce_tiled(resolved_reduce, arch=arch)
+        },
+    )
+
+
 def build_unified_attention_3d_tiled_module(
     spec: UnifiedAttention3DTiledSpec, *, arch: str = "gfx950"
 ):
@@ -1797,25 +1970,30 @@ def build_unified_attention_3d_tiled_module(
     <reduce>})`` for :func:`rocke.helpers.compile_module` / hkp_pack, so a host that loaded
     the segment kernel finds the reduce in the same module by name. The reduce is
     :func:`reduce_spec_for` ``(spec)``, so ``spec.emit_lse`` adds its trailing ``lse_ptr``.
+    To pack a dispatcher-selected reduce carrying reduce-only tuning knobs (such as
+    ``use_scalar_reduce``), use :func:`pack_unified_attention_3d_tiled_module`.
     """
-    from rocke.helpers import KernelModule
-
-    return KernelModule(
-        primary=build_unified_attention_3d_tiled(spec, arch=arch),
-        companions={
-            "reduce": build_unified_attention_reduce_tiled(
-                reduce_spec_for(spec), arch=arch
-            )
-        },
-    )
+    return pack_unified_attention_3d_tiled_module(spec, arch=arch)
 
 
 def supports_unified_attention_3d_tiled_module(
-    spec: UnifiedAttention3DTiledSpec, *, arch: str = "gfx950"
+    spec: UnifiedAttention3DTiledSpec,
+    *,
+    arch: str = "gfx950",
+    reduce_spec: Optional[UnifiedAttentionReduceTiledSpec] = None,
 ) -> Tuple[bool, str]:
-    """Spec-first predicate for :func:`build_unified_attention_3d_tiled_module`: the
-    segment kernel's and its derived reduce kernel's predicates must both accept."""
+    """Spec-first predicate for :func:`build_unified_attention_3d_tiled_module` and
+    :func:`pack_unified_attention_3d_tiled_module`: the segment kernel's predicate,
+    optional ``reduce_spec`` workspace compatibility, and the reduce kernel's
+    predicate must all accept."""
     ok, why = supports_tiled_3d_spec(spec, arch=arch)
     if not ok:
         return ok, why
-    return supports_tiled_reduce_spec(reduce_spec_for(spec), arch=arch)
+    if reduce_spec is not None:
+        mismatch = _reduce_workspace_mismatch(spec, reduce_spec)
+        if mismatch is not None:
+            return False, mismatch
+        resolved_reduce = reduce_spec
+    else:
+        resolved_reduce = reduce_spec_for(spec)
+    return supports_tiled_reduce_spec(resolved_reduce, arch=arch)

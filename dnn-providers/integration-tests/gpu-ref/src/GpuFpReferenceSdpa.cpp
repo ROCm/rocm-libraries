@@ -106,7 +106,9 @@ void GpuFpReferenceSdpa::launchSdpaFwd(const void* qPtr,
                                        bool alibi,
                                        const SdpaFp8Softmax& fp8,
                                        const uint8_t* blockMask,
-                                       const std::vector<int64_t>& blockMaskStrides)
+                                       const std::vector<int64_t>& blockMaskStrides,
+                                       bool seqLenQIsCumulative,
+                                       bool seqLenKvIsCumulative)
 {
     auto& compiler = detail::GpuRefKernelCompiler::instance();
     auto& kernel = compiler.getOrCompile("GpuRefSdpaFwd.cpp", defines, "sdpaFwdRef");
@@ -145,6 +147,8 @@ void GpuFpReferenceSdpa::launchSdpaFwd(const void* qPtr,
     args.seqLenKv = seqLenKvPtr;
     args.seqLenQStride = static_cast<long long>(seqLenQStride);
     args.seqLenKvStride = static_cast<long long>(seqLenKvStride);
+    args.seqLenQIsCumulative = seqLenQIsCumulative ? 1 : 0;
+    args.seqLenKvIsCumulative = seqLenKvIsCumulative ? 1 : 0;
     args.pageTableK = pagedK.table;
     args.pageTableKStrB = static_cast<long long>(pagedK.strideBatch);
     args.pageTableKStrT = static_cast<long long>(pagedK.strideTable);
@@ -295,7 +299,8 @@ void GpuFpReferenceSdpa::launchSdpaDequant(const void* in,
                                            const int32_t* seqLen,
                                            int64_t seqLenStride,
                                            const SdpaPagedSide& paged,
-                                           const char* inType)
+                                           const char* inType,
+                                           bool seqLenIsCumulative)
 {
     const std::vector<std::string> defines
         = {std::string("-DIN_TYPE=") + inType, std::string("-DCOMPUTE_TYPE=float")};
@@ -318,6 +323,7 @@ void GpuFpReferenceSdpa::launchSdpaDequant(const void* in,
     args.headsPerKv = static_cast<long long>(headsPerKv);
     args.seqLen = seqLen;
     args.seqLenStride = static_cast<long long>(seqLenStride);
+    args.seqLenIsCumulative = seqLenIsCumulative ? 1 : 0;
     args.pageTable = paged.table;
     args.pageTableStrB = static_cast<long long>(paged.strideBatch);
     args.pageTableStrT = static_cast<long long>(paged.strideTable);

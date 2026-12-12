@@ -278,8 +278,21 @@ def add_generate_arguments(parser: argparse.ArgumentParser) -> None:
         "same graphs score every model trained from it however its collections grow",
     )
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--num-boost-round", type=int, default=500)
-    parser.add_argument("--early-stopping", type=int, default=50)
+    parser.add_argument(
+        "--num-boost-round",
+        type=int,
+        default=500,
+        help="The most boosting rounds of train's LightGBM fits and, with "
+        "--feature-search, of the search's for any --adapter (default: 500)",
+    )
+    parser.add_argument(
+        "--early-stopping",
+        type=int,
+        default=50,
+        help="Early stopping patience of train's LightGBM fits and, with "
+        "--feature-search, of the search's for any --adapter; 0 or less keeps every "
+        "round, and the search's fits then hold no graph out (default: 50)",
+    )
     add_model_encoding_arguments(parser)
     add_adapter_arguments(parser)
     parser.add_argument("--name", default="Generated UHD")
@@ -2378,8 +2391,8 @@ def _search_recipe(
         target=target,
         objective=_label_objective(declared),
         # Folds hold whole graphs, as `train` validates: a graph's rows on several devices
-        # stay on one side.
-        groups=train_frame[grouping.columns[0]].astype(str),
+        # stay on one side. Stripped as `problem_keys` strips, so a problem is in one graph.
+        groups=train_frame[grouping.columns[0]].astype(str).str.strip(),
         # A catalog ranker is judged by the regret within each problem, as `evaluate`
         # groups one; an engine estimate by its error.
         problems=None if immediate else problem_keys(train_frame, grouping),
@@ -2392,6 +2405,7 @@ def _search_recipe(
         feature_evaluator=args.feature_evaluator,
         adapter=args.adapter,
         boost_rounds=args.num_boost_round,
+        early_stopping_rounds=args.early_stopping,
         mlp_options=_mlp_options(args),
         metric=declared,
     )

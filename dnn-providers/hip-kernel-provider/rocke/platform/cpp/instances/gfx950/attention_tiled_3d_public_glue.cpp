@@ -54,6 +54,7 @@
 #include "rocke/error_boundary.hpp" /* ckc::guard_builder boundary shim */
 #include "rocke/helper_rocke.core.arch.h" /* rocke_archtarget_from_gfx, op_for_shape    */
 #include "rocke/helper_rocke.helpers.atoms.h" /* rocke_mfma_atom, make_c_warp_dstr_encoding */
+#include "rocke/helper_rocke.helpers.attention_band.h" /* rocke_is_sliding_window_below_i32_far */
 #include "rocke/helper_rocke.helpers.distribution.h" /* make_static_tile_distribution            */
 #include "rocke/helper_rocke.helpers.spec.h" /* rocke_kernel_name_join                     */
 #include "rocke/helper_rocke.instances.common._fmha_common.h" /* rocke_attention_check_head_counts */
@@ -107,6 +108,29 @@ static void rocke_attn3d950_set_err_buf(char* err, size_t err_cap, const char* m
     }
     memcpy(err, msg, n);
     err[n] = '\0';
+}
+
+/* Refuse use_scalar_reduce when arch != "gfx950" with the exact message text
+ * Python raises in build_unified_attention_reduce_tiled. */
+static bool rocke_attn3d950_check_scalar_reduce_arch(
+    const rocke_unified_attention_reduce_tiled_spec_t* spec,
+    const char* arch,
+    char* err,
+    size_t err_cap)
+{
+    const char* eff_arch = (arch != NULL) ? arch : "gfx950";
+    if(spec->use_scalar_reduce && !rocke_attn3d950_streq(eff_arch, "gfx950"))
+    {
+        if(err != NULL && err_cap > 0)
+        {
+            snprintf(err,
+                     err_cap,
+                     "use_scalar_reduce is only supported on gfx950 (got arch='%s')",
+                     eff_arch);
+        }
+        return false;
+    }
+    return true;
 }
 
 /* True iff the target catalog has the narrow 16x16x16 f16 AND bf16 (a,a,fp32)
@@ -169,7 +193,8 @@ static bool rocke_attn3d950_validate_arch(const char* eff_arch,
     return false;
 }
 
-/* __post_init__: kv_storage_dtype must be None or 'fp8e4m3'. */
+/* __post_init__: the sliding window below I32_FAR, kv_storage_dtype None or
+ * 'fp8e4m3', then the rest of the spec rules below. */
 bool rocke_gfx950_unified_attention_3d_tiled_spec_validate(
     rocke_ir_builder_t* b, const rocke_unified_attention_3d_tiled_spec_t* s)
 {
@@ -181,6 +206,16 @@ bool rocke_gfx950_unified_attention_3d_tiled_spec_validate(
     {
         rocke_i_set_err(b, ROCKE_ERR_VALUE, "attention_tiled_3d spec is NULL");
         return false;
+    }
+    /* The spec struct has no right_bound (the C engine builds the causal band
+     * only), so the band check reaches only the window. */
+    {
+        char why[ROCKE_ERR_MSG_CAP];
+        if(!rocke_is_sliding_window_below_i32_far(s->sliding_window, why, sizeof(why)))
+        {
+            rocke_i_set_err(b, ROCKE_ERR_VALUE, "%s", why);
+            return false;
+        }
     }
     if(s->kv_storage_dtype != NULL && !rocke_attn3d950_streq(s->kv_storage_dtype, "fp8e4m3"))
     {
@@ -470,7 +505,7 @@ int rocke_gfx950_unified_attention_reduce_tiled_spec_kernel_name(
     const rocke_unified_attention_reduce_tiled_spec_t* s, char* buf, size_t cap)
 {
     /* kernel_name_join("rocke_uattn_reduce_tiled", d<HD>, seg<NUM_SEG>, dtype
-     *   [, "lse"]); the head count is a kernarg. */
+     *   [, "lse"][, "sred"]); the head count is a kernarg. */
     char d_part[32];
     char seg_part[32];
     const char* parts[8];
@@ -493,6 +528,10 @@ int rocke_gfx950_unified_attention_reduce_tiled_spec_kernel_name(
     if(s->emit_lse)
     {
         parts[np++] = "lse";
+    }
+    if(s->use_scalar_reduce)
+    {
+        parts[np++] = "sred";
     }
 
     st = rocke_kernel_name_join("", parts, np, NULL, NULL, 0, buf, cap, &out_len);
@@ -902,6 +941,14 @@ bool rocke_gfx950_attention_tiled_3d_ctx_init(
             rocke_i_set_err(b, ROCKE_ERR_VALUE, "attn_tiled_3d ctx_init: NULL reduce spec");
             return false;
         }
+        {
+            char msg[ROCKE_ERR_MSG_CAP];
+            if(!rocke_attn3d950_check_scalar_reduce_arch(reduce_spec, arch, msg, sizeof(msg)))
+            {
+                rocke_i_set_err(b, ROCKE_ERR_VALUE, "%s", msg);
+                return false;
+            }
+        }
         ctx->reduce_spec = reduce_spec;
         if(!rocke_gfx950_attn_tiled_3d_reduce_config_from_spec(b, reduce_spec, &ctx->cfg))
         {
@@ -1113,6 +1160,14 @@ rocke_kernel_def_t* rocke_build_unified_attention_reduce_tiled_gfx950(
                 b, ROCKE_ERR_VALUE, "build_unified_attention_reduce_tiled_gfx950: NULL spec");
             return NULL;
         }
+        {
+            char msg[ROCKE_ERR_MSG_CAP];
+            if(!rocke_attn3d950_check_scalar_reduce_arch(spec, arch, msg, sizeof(msg)))
+            {
+                rocke_i_set_err(b, ROCKE_ERR_VALUE, "%s", msg);
+                return NULL;
+            }
+        }
 
         if(b->kernel != NULL)
         {
@@ -1245,6 +1300,10 @@ rocke_status_t rocke_build_unified_attention_reduce_tiled_gfx950_lower_to_llvm(
     if(spec == NULL || out_ll == NULL)
     {
         rocke_attn3d950_set_err_buf(err, err_cap, "lower_to_llvm: null spec/out");
+        return ROCKE_ERR_VALUE;
+    }
+    if(!rocke_attn3d950_check_scalar_reduce_arch(spec, arch, err, err_cap))
+    {
         return ROCKE_ERR_VALUE;
     }
 

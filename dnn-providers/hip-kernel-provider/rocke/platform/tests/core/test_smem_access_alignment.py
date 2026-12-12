@@ -699,11 +699,11 @@ def test_the_hip_source_of_a_one_lane_vector_store_compiles():
     """hipcc compiles the HIP source of a one-lane vector store; the source is
     the C++ engine's too (:func:`test_a_one_lane_vector_is_a_one_element_store`
     holds the two equal)."""
-    if shutil.which("hipcc") is None:
-        skip_until(BUILD_VARIANT, reason="hipcc not found")
-    from rocke.helpers.compile import compile_kernel_via_hipcc
+    if shutil.which("amdclang++") is None:
+        skip_until(BUILD_VARIANT, reason="amdclang++ not found")
+    from rocke.helpers.compile import compile_kernel_via_hip
 
-    assert compile_kernel_via_hipcc(_one_lane_vector_store(), arch=_ARCH).hsaco
+    assert compile_kernel_via_hip(_one_lane_vector_store(), arch=_ARCH).hsaco
 
 
 @pytest.mark.parametrize(

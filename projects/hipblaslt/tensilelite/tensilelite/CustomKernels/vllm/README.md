@@ -298,6 +298,145 @@ sed -i 's/^    SupportsBias: false$/    SupportsBias: true/' \
   tensilelite/CustomKernels/vllm/wvSplitK_vllm_bf16_tn_n1_y1u4.s
 ```
 
+## `wvSplitKrc_vllm_{bf16,f16}_tn_n<N>_k<SHARD>`
+
+BF16 or FP16 I/O, FP32 accumulate, hipBLASLt TN with up to `N` tokens, and
+hipBLASLt's bias vector of D's type or none:
+
+```
+D[m + n*ldd] = alpha * sum_k A[m*lda + k] * B[n*ldb + k] + beta * C[m + n*ldc] + bias[m]
+```
+
+These are vLLM's `wvSplitKrc_` from `csrc/rocm/skinny_gemms.cuh` at commit
+`79ad9928c7e2765a35ee1cc3eb845935c1766245` (Apache-2.0), which vLLM runs on
+gfx950 for 10 to 128 tokens, in its single-pass deterministic mode. A
+workgroup of (64, 4) threads reduces `64 / G` rows of D, `G = min(N / 16, 4)`,
+over one block of `SHARD` elements of K for all `N` tokens, with gfx950's
+`v_mfma_f32_16x16x32_bf16` or `v_mfma_f32_16x16x32_f16`, and stores its FP32
+partial sums. The grid is the row blocks by the K blocks. The workgroups of a
+row block count themselves in, and the last to arrive sums the partials in
+K-block order, applies the epilogue, writes D and resets the counters. Changes
+from vLLM:
+
+- alpha/beta epilogue with separate C and D and their own leading dimensions;
+  C is not read when `beta == 0`;
+- the bias is hipBLASLt's bias vector, one value per row of D, added in FP32
+  after alpha and before the conversion to D's type; a null bias address adds
+  nothing;
+- the weights' leading dimension is a kernarg, and row offsets are 64-bit;
+- the tokens are read only up to the last element of the last token (vLLM's
+  clamp reads up to `ldb - K` elements past it), and staged with plain loads
+  when a token row is not 16-byte aligned, which LDS DMA needs;
+- a grid of row blocks by K blocks replaces vLLM's grid of one workgroup per
+  CU, so the kernels also run shapes that need more workgroups than there are
+  CUs, which vLLM gives to other kernels. They take the row-block count from
+  m, not `gridDim.x`: at code object v4, `gridDim` is loaded from the dispatch
+  packet, which made a call through hipBLASLt 2.6 times slower;
+- the partials go in the caller's workspace and the counters in a flag block
+  hipBLASLt keeps for each stream (below).
+
+| n tile `N` | Rows per workgroup | K block `SHARD` |
+| ---------- | ------------------ | --------------- |
+| 16 | 64 | 512 |
+| 32 | 32 | 512, 256 |
+| 64, 128 | 16 | 512, 256 |
+
+gfx950 only: the workgroup takes all 160 KB of LDS, and the MFMA instructions
+are gfx950's.
+
+Predicated in `custom.config`: `batch == 1`, `n <= N`, `m % 16 == 0`,
+`K % 8 == 0`, `m * N / 4 <= 32768` (the counters, below), and unit strides on
+all four tensors.
+
+The `CustomKernel` block declares the grid `[TilesX, TilesK, One]`, where
+`TilesK` is `ceil(K / SHARD)`, and the workspace type `TilesKPartials` with 4
+bytes per element: one FP32 macrotile per workgroup, `ceil(m / (64 / G)) *
+(64 / G) * N * ceil(K / SHARD) * 4` bytes. hipBLASLt reports that size as the
+GEMM's workspace and does not pick a kernel the caller's workspace cannot hold.
+The counters, `m * N / 4` ints, take the stream's block of the handle's
+Stream-K flag table, which hipBLASLt passes as the Synchronizer to
+`TilesKPartials` kernels: 32,768 ints that no other stream uses, zeroed when
+hipBLASLt creates the handle and left at zero by every kernel that uses them.
+The last workgroup of each row block resets its counters, and the predicate
+keeps them inside the block. Two streams that share a handle, as PyTorch has
+them, therefore never meet in the counters; each still needs its own
+workspace for the partials.
+
+Each element of D is the sum of its row block's partials in K-block order, and
+each partial is reduced by the same MFMA sequence, whichever workgroup computes
+it; the epilogue is compiled without contraction. The kernels therefore declare
+`uniformSummationOrder: true`.
+
+The kernels take 92 bytes of arguments, without kernarg preload: K, m, the A,
+B, C, D, bias, workspace and Synchronizer addresses, n, the four leading
+dimensions, alpha and beta.
+
+### Library logic
+
+hipBLASLt picks these kernels through rows in the gfx950 `Range` files of the
+wvSplitK kernels above: `gfx950_Cijk_Alik_Bljk_BBS_BH_UserArgs.yaml` and
+`gfx950_Cijk_Alik_Bljk_HHS_BH_UserArgs.yaml` without a bias, and their
+`_Bias_B` and `_Bias_H` siblings with a bias of D's type. Each row covers one
+tile's range of n (10 to 16, 17 to 32, 33 to 64 or 65 to 128), `batch == 1`,
+m up to 2048 and K from 513 to 16384. The rows need up to 3 MiB of workspace;
+with less, hipBLASLt keeps its previous kernels. They use 13 of the 14
+variants vLLM builds, which are the ones that ship: BF16 at n = 128 uses only
+the 512-element K blocks.
+
+The rows were measured on MI355X, over decode shapes of current models (among
+them MoE routers and MLA `kv_a_proj`), a sweep (m = 16 and powers of two to
+8192, K from 768 to 16384) and random shapes, at both ends of each tile's
+range of n, each with the weights in cache and streamed from HBM: every
+kernel forced by solution index against hipBLASLt's previous pick, through
+hipblaslt-bench. For each type, tile and cell of
+
+- m: 16 to 128, 256, 512, 1024, 2048, 4096, 8192, 16384, and above;
+- K: 513 to 1024, 2048, 3072, 4096, 6144, 8192, 12288, 16384, and above;
+
+a cell takes a kernel when it is at least 3% faster than hipBLASLt's previous
+pick over the cell's shapes, hot and cold together, no slower at either end of
+the range of n, and no shape more than 10% slower. The tile's K block is the
+one best over its winning cells, unless the other is at least 3% faster in a
+cell. A cell without measurements takes a kernel only if the cells on both
+sides of it in m or in K agree. The bias rows follow the same rule on the same
+shapes with a bias, within the plain rows and with their kernels, so a GEMM
+without a bias never takes a bias row.
+
+With the rows built, every measured shape inside them and 450 held-out random
+shapes (any n from 10 to 128, 300 without and 150 with a bias) went through
+hipblaslt-bench on both libraries, the shapes more than 5% slower four more
+times, alternating libraries. A cell keeps its rows only if hipBLASLt is at
+least 3% faster there and none of its shapes is more than 5% slower: that
+drops 15 cells. On the shapes the rows take, develop's time over the new one
+(geometric mean, with the weights in cache / streamed from HBM):
+
+| Type | No bias | Bias of D's type | Held-out shapes |
+| ---- | ------- | ---------------- | --------------- |
+| BF16 | 1.33 / 1.33 | 1.36 / 1.36 | 1.31 / 1.29 |
+| FP16 | 1.35 / 1.36 | 1.37 / 1.36 | 1.37 / 1.34 |
+
+The median GEMM goes from 9.9 to 7.0 us. By tile, n = 10 to 64 gains 1.31 to
+1.42, and n = 65 to 128 gains 1.22 to 1.29. On the model decode shapes the
+rows take (the MoE routers of DeepSeek-V3, Qwen3-235B and GPT-OSS, DeepSeek-V3's
+MLA `kv_a_proj`, and tensor-parallel slices of attention and MLP projections),
+the gain is 1.35 to 1.42.
+
+### Tensile metadata
+
+Each `.s` embeds its Tensile `custom.config`, generated from the Tensile YAML
+for its type and tile, `custom_vllm_wvsplitkrc_{bf16,f16}_tn_bias_n<N>.yaml`,
+whose `_tn_n<N>.yaml` sibling runs the same kernels without a bias.
+`AddCustomConfig` writes `SupportsBias: false`; these kernels set it to `true`.
+
+```bash
+python -m tensilelite.AddCustomConfig \
+  tensilelite/CustomKernels/vllm/wvSplitKrc_vllm_bf16_tn_n32_k512.s \
+  --yaml tensilelite/Tests/custom/custom_vllm_wvsplitkrc_bf16_tn_bias_n32.yaml \
+  --origin vllm \
+  --repository https://github.com/vllm-project/vllm \
+  --version 79ad9928c7e2765a35ee1cc3eb845935c1766245
+```
+
 ## gfx1201
 
 The kernels named `*_gfx1201` port vLLM's skinny GEMMs for gfx12 from
@@ -476,3 +615,97 @@ python -m tensilelite.AddCustomConfig \
   --repository https://github.com/vllm-project/vllm \
   --version 392ed873c7fed4c41fafaad022f83f7d0fe9f57a
 ```
+
+## gfx1200
+
+The kernels named `*_gfx1200` are the gfx1201 kernels above, built for gfx1200
+(Navi 44: Radeon RX 9060 XT and RX 9060). The compiler defines the same
+features for the two targets, so each `*_gfx1200.s` is its gfx1201 twin with
+the target and the kernel name changed, and assembles to the same machine
+code. The runtime loads only code objects built for the device's own target,
+so gfx1200 needs its own. Their arguments, predicates, summation order and
+tiles are the gfx1201 kernels', and all 35 ship: the gfx1200 rows use every
+one.
+
+### Library logic
+
+hipBLASLt picks these kernels through eight `Range` logic files in
+`gfx1200/Range/`, named and typed as gfx1201's:
+`gfx1200_Cijk_Alik_Bljk_{BBS,HHS}_BH_UserArgs.yaml` and their
+`_Bias_{B,H}` siblings (wvSplitK), and
+`gfx1200_Cijk_Alik_Bljk_F8{B,H}S_BH[_Bias_{B,H}]_SAB_UserArgs.yaml`
+(wvSplitKQ). gfx1200 ships no plain-GEMM TN logic either, so each file forms a
+placeholder of its own; every bias row lies inside the plain rows, and the
+solutions refuse a user split-K or WGM override.
+
+The files carry gfx1200's header (`[Device 7580]`) with `CUCount: 16`.
+hipBLASLt matches gfx1200 logic on the architecture and the CU count, not the
+device name, so the rows apply to any gfx1200 that reports 16 CUs: the 32-CU
+RX 9060 XT does and takes them, and the 28-CU RX 9060 (14) keeps its current
+kernels. As on gfx1201, the CU-specific logic is searched before the rest of
+gfx1200's, and a matched range whose kernel fails its own predicates returns
+nothing.
+
+The rows were measured on an RX 9060 XT (half the RX 9070 XT's CUs, a 128-bit
+memory bus and 32 MB of Infinity Cache) over 288 shapes of m and K: the
+decode GEMMs of the gfx1201 models (35 shapes, with the language-model heads),
+the gfx1201 sweep (103 more) and 150 random shapes, each with `n = 1` to `5`
+(BF16, FP16) or `1` to `4` (FP8), with the weights in the Infinity Cache and
+read from memory, without and with a bias. Every tile ran through hipBLASLt by
+solution index and hipBLASLt's previous pick by its heuristic, twice each, in
+processes alternating the two libraries; a call's time is the sum of the
+median durations of the kernels it launches, from a rocprofv3 kernel trace.
+The card lowers its memory and fabric clocks while a kernel reads mostly from
+the Infinity Cache and raises them only after some milliseconds of traffic, so
+a time taken right after other work reflected that work's clocks: each GEMM
+ran back to back in a HIP graph for 100 ms before its timed launch. With the
+weights read from memory, the calls walk buffers spanning 128 MiB of 512 MiB.
+Groups whose two times differed by more than 4% were timed twice more and take
+the median.
+
+The cells and rules are gfx1201's: a cell keeps hipBLASLt's previous pick
+unless one of the `n`'s tiles is at least 3% faster over the cell's shapes,
+hot and cold together, the `n`'s best tile overall unless another is 3% faster
+there; bias rows use the plain rows' tiles, and K below 512 gets no rows. With
+the rows built, every shape went through both libraries again, and a cell
+keeps its row only if hipBLASLt is at least 3% faster there and none of its
+shapes is more than 5% slower, after re-timing such shapes on both libraries.
+That drops 97 of the 1,442 cells: 4 that gain less than 3% through the
+library, and 93 with a shape more than 5% slower. Among them are the eight FP8
+cells at `n = 3` and `4` with m up to 128 and K above 20480: there `n * K`
+passes the 64 KB LDS stage, and at m = 64, K = 32768 hipBLASLt's split-K
+kernels are 2.0 to 2.4 times faster. Bias rows outside the remaining plain
+rows go too, which leaves 351 rows.
+
+Through hipBLASLt on the measured shapes, without a bias, develop's time over
+the new one (geometric mean over the shapes, with the weights in the Infinity
+Cache / read from memory; a bias changes these by at most 0.02):
+
+| Type | n = 1 | n = 2 | n = 3 | n = 4 | n = 5 |
+| ---- | ----- | ----- | ----- | ----- | ----- |
+| BF16 | 2.31 / 2.08 | 2.14 / 1.95 | 1.96 / 1.81 | 1.78 / 1.68 | 1.53 / 1.47 |
+| FP16 | 2.30 / 2.08 | 2.14 / 1.94 | 1.95 / 1.80 | 1.79 / 1.68 | 1.52 / 1.46 |
+| FP8, BF16 D | 2.43 / 2.13 | 2.25 / 1.98 | 1.93 / 1.74 | 1.77 / 1.63 | |
+| FP8, FP16 D | 2.40 / 2.12 | 2.25 / 1.98 | 1.89 / 1.73 | 1.75 / 1.61 | |
+
+These gains are larger than gfx1201's because hipBLASLt's previous gfx1200
+picks are slower on skinny shapes: at m up to 512 the new kernels are 3.8
+times faster in the median, and 1.5 to 13 times for nine GEMMs in ten. Over
+the model decode shapes alone, which are large
+and read the weights at close to the memory's bandwidth either way, BF16 and
+FP16 gain 1.15 / 1.07 (`n = 1`) to 1.07 / 1.03 (`n = 5`), and FP8 1.13 to
+1.15 / 1.05 (`n = 1`) to 1.09 to 1.10 / 1.03 (`n = 4`). On 360 further random
+shapes, not used to choose the rows (1,440 GEMMs over the types, `n`, bias and
+cache states), 83% of the GEMMs take the rows; of those, 1.7% are more than 5%
+slower than before and 0.7% (8) more than 10%, all with weights of 24 to 54 MB,
+around the Infinity Cache's 32 MB, and all but one with the weights in it. The
+worst, FP8 with FP16 D at 8745 x 1 x 4224, is 1.87 times slower there and 4%
+faster with the weights read from memory.
+
+### Tensile metadata
+
+The Tensile YAMLs are the gfx1201 ones with the kernels renamed and run on
+gfx1200 only: `custom_vllm_wvsplitk_{bf16,f16}_tn[_bias]_n<N>_gfx1200.yaml`
+and `custom_vllm_wvsplitkq_f8_{bf16,f16}_tn[_bias]_n<N>_gfx1200.yaml`. Each
+`.s` embeds the `custom.config` that `AddCustomConfig` generates from its
+`_bias` YAML, with `SupportsBias: true`, as for gfx1201.

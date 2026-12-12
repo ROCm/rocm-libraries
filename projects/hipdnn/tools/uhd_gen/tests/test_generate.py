@@ -1306,6 +1306,41 @@ def test_the_search_never_sees_the_evaluation_benchmarks(
     assert groups.tolist() == frame["benchmark"].astype(str).tolist()
 
 
+def test_the_search_groups_a_graphs_rows_by_its_stripped_id(
+    monkeypatch, tmp_path, evaluator
+):
+    """A graph id with surrounding whitespace is the same graph, as `evaluate` keys its
+    problems: the search's folds read the stripped id."""
+    import uhd_gen.generate
+
+    real_recipe = uhd_gen.generate._search_recipe
+
+    def padding(args, train_frame, *rest, **keywords):
+        # Pad every other row's id (the corpus measures each graph once).
+        ids = train_frame["benchmark"].astype(str)
+        padded = ids.where(np.arange(len(ids)) % 2 == 0, ids + " ")
+        return real_recipe(
+            args, train_frame.assign(benchmark=padded), *rest, **keywords
+        )
+
+    monkeypatch.setattr("uhd_gen.generate._search_recipe", padding)
+    frame, options, *_ = _spied_feature_search(monkeypatch, tmp_path, evaluator)
+    assert frame["benchmark"].str.endswith(" ").any()
+    assert options["groups"].tolist() == frame["benchmark"].str.strip().tolist()
+
+
+def test_a_feature_search_with_a_patience_of_zero_runs_as_train_does(
+    monkeypatch, tmp_path, evaluator
+):
+    """`generate --feature-search --early-stopping 0` measures and trains: the search reads
+    a patience below 1 as `train` does, no early stop, rather than failing after the bench
+    has run."""
+    _, options, *_ = _spied_feature_search(
+        monkeypatch, tmp_path, evaluator, "--early-stopping", "0"
+    )
+    assert options["early_stopping_rounds"] == 0
+
+
 def _spied_feature_search(monkeypatch, tmp_path, evaluator, *extra, unbound=False):
     """`generate --feature-search` over a tree whose KDP kernels carry tile values, with a
     bench that also publishes two tensor uids (one optional) and an optional attribute
@@ -1395,10 +1430,13 @@ def test_feature_search_forwards_the_callers_options_to_the_search(
         "4",
         "--max-candidates",
         "123",
+        "--early-stopping",
+        "9",
     )
     assert options["seed"] == 5
     assert options["adapter"] == "mlp_data"
     assert options["boost_rounds"] == 40
+    assert options["early_stopping_rounds"] == 9
     assert options["max_candidates"] == 123
     # The gate fits the ensemble the model will be, --mlp-members included, and seeds each
     # fit itself, whatever --mlp-seed asks of the final model.
@@ -2191,12 +2229,25 @@ def test_both_entry_points_take_the_search_options_with_the_same_spellings():
             "9",
             "--num-boost-round",
             "40",
+            "--early-stopping",
+            "7",
         ]
         searching = standalone.parse_args(["--input", "x", "--output-dir", "o", *given])
         generating = _generate_arguments("--feature-search", *given)
-        options = ("adapter", "seed", "max_candidates", "num_boost_round")
-        assert [getattr(searching, name) for name in options] == [adapter, 3, 9, 40]
-        assert [getattr(generating, name) for name in options] == [adapter, 3, 9, 40]
+        options = (
+            "adapter",
+            "seed",
+            "max_candidates",
+            "num_boost_round",
+            "early_stopping",
+        )
+        assert [getattr(searching, name) for name in options] == [adapter, 3, 9, 40, 7]
+        assert [getattr(generating, name) for name in options] == [adapter, 3, 9, 40, 7]
+    # Left out, both take the same defaults.
+    searching = standalone.parse_args(["--input", "x", "--output-dir", "o"])
+    generating = _generate_arguments("--feature-search")
+    for name in ("num_boost_round", "early_stopping"):
+        assert getattr(searching, name) == getattr(generating, name)
 
 
 def test_generate_trains_the_adapter_it_was_asked_for_on_the_metric_it_was_asked_for(

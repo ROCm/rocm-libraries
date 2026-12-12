@@ -744,7 +744,11 @@ It then adds the derived features of each operation family the corpus holds
 two features, so it cannot form a convolution's implicit-GEMM sizes, groups or work tiles
 from raw dims; these expressions do, over fields the graphs already publish, each guarded
 so a graph of another operation reads -1, and specialized to the fields the engine
-publishes (a 2-D forward convolution's recipe reads no `dx` and no `dims[4]`). None reads a
+publishes (a 2-D forward convolution's recipe reads no `dx` and no `dims[4]`). Raw dims are
+positional (`dims[3]` is W on a 2-D convolution, H on a 3-D one and absent on a 1-D one), so
+the convolution features read each spatial axis and parameter counted from the innermost
+one: a 1-D or 2-D graph reads as a 3-D graph whose missing outer axes are 1 (a parameter's
+missing axis reads its identity), and a batchnorm's missing spatial axes read 1. None reads a
 device field. An authored recipe and a `--feature-search` recipe get none of them. Adding a
 family for another operation is described in the `hipdnn-uhd` skill (`generate.md`,
 "Derived features").
@@ -994,8 +998,8 @@ the selection never saw. It is scored for one metric's label and for the `--adap
 every metric of the run shares the recipe it finds, so it takes one `--metric` and `--adapter
 tree_data` or `mlp_data` (not `linear_data`, which fits a per-problem slowdown the search does
 not score). `generate` and `feature-search` take the same `--adapter`, `--max-candidates`,
-`--num-boost-round` and `--seed` spellings. The same search runs on any rows, to read what it
-chooses:
+`--num-boost-round`, `--early-stopping` and `--seed` spellings. The same search runs on any
+rows, to read what it chooses:
 
 ```bash
 python -m uhd_gen feature-search --input train.csv --target tflops \
@@ -1052,8 +1056,8 @@ catalog ranker, a graph with a problem of two rows), so with fewer in the select
 in the gate fold (a search over 5 to 9 graphs has one gate graph) the recipe is the baseline,
 the decision says which, and the report records `scored_graphs`:
 
-1. One LightGBM fit (`train`'s parameters, `--num-boost-round` rounds) on folds 0-3 with the
-   baseline and every candidate ranks the candidates by gain; those with none are dropped. For a
+1. One LightGBM fit (`train`'s parameters) on folds 0-3 with the baseline and every candidate
+   ranks the candidates by gain; those with none are dropped. For a
    catalog ranker the fit reads the label less its problem's mean, so the ranking follows what
    orders one problem's configurations rather than what tells big problems from small ones.
 2. Cross-validation over folds 0-3 scores the baseline and the baseline plus the top 4, 8, 16,
@@ -1074,13 +1078,24 @@ Every added entry is checked against `hipdnn_uhd_features` on every row before i
 and the same rows and seed give the same recipe. Folds hold whole graphs: by default a graph is
 its `benchmark`; `feature-search --group-by` names the columns that together identify one.
 
+Every LightGBM fit (the ranking, cross-validation and a `tree_data` gate) runs at most
+`--num-boost-round` rounds and stops early. It holds out a seeded 15% of its training graphs,
+whole, as the MLP holds out its own; it stops once its RMSE there has not fallen for
+`--early-stopping` rounds (50 by default, as `train`; 0 or less keeps every round, as it does for
+`train`, and the fit then reads every row), and it predicts with its best round. A search's cost
+therefore follows the rounds a fit needs, not `--num-boost-round`. Under
+`generate --feature-search` both options bound the search's LightGBM fits whatever the
+`--adapter`.
+
 The output directory (`feature_search/` beside the model for `generate`, whose
 `generation_manifest.json` records a summary under `feature_search`: the report's `schema`
 (`uhd_gen.feature_search/2`), the decision, the selected prefix, the gate and the features
 added) holds `recipe.json`, a features-signature array; `feature_search_report.json`, with the
 candidate counts per template, the exclusions, the gain ranking, every ladder step's
-cross-validated loss, gain and standard error, the gate's losses, gain and standard error, and
-the decision; and a Markdown summary.
+cross-validated loss, gain and standard error, the gate's losses, gain and standard error and
+whether a refit's own gain vetoed an averaged gain that passed (`gate.refit_veto`), a summary of
+the LightGBM fits' best rounds (`model.trees`: how many fits, and the least, median and most),
+and the decision; and a Markdown summary.
 
 **Overriding.** `--features` or `--feature-signature` is taken as written and skips the
 search. To choose a subset of what the search found, edit `recipe.json` and pass it back as

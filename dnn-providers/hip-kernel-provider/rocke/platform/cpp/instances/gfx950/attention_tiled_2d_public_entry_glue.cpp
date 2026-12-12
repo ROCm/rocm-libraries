@@ -46,6 +46,7 @@
 #include "rocke/error_boundary.hpp" /* ckc::guard_builder boundary shim */
 #include "rocke/helper_helper_rocke.helpers.attention.h" /* binary_search_seq_idx */
 #include "rocke/helper_helper_rocke.instances.gfx942.attention_tiled_2d.h" /* rocke__mfma_32x32_c_* */
+#include "rocke/helper_rocke.helpers.attention_band.h" /* rocke_is_sliding_window_below_i32_far */
 #include "rocke/helper_rocke.helpers.spec.h" /* rocke_kernel_name_join, ROCKE_SPEC_FAIL */
 #include "rocke/helper_rocke.instances.common._fmha_common.h" /* rocke_attention_check_head_counts */
 #include "rocke/helper_rocke.instances.common.attention_tiled_2d_rules.h" /* shared tiled-2D spec rules */
@@ -383,6 +384,10 @@ bool rocke_gfx950_attention_tiled_2d_spec_check_no_kv_hbm_direct(
 bool rocke_gfx950_attention_tiled_2d_validate_post_init_rules(
     const rocke_attention_tiled_2d_spec_t* spec, char* reason, size_t reason_cap)
 {
+    /* The spec struct has no right_bound (the C engine builds the causal band
+     * only), so the band check reaches only the window. */
+    if(!rocke_is_sliding_window_below_i32_far(spec->sliding_window, reason, reason_cap))
+        return false;
     if(spec->use_mfma_32x32)
     {
         if(spec->block_m_per_warp != 32)
@@ -446,8 +451,8 @@ static bool rocke_gfx950_attn2d_build_ctx_init(rocke_gfx950_attn2d_build_ctx_t* 
     if(!rocke_gfx950_attention_tiled_2d_spec_check_no_kv_hbm_direct(b, spec))
         return false;
 
-    /* ---- the gfx950 spec's 32x32, transposed-softmax VALU, grouped-KV2 and
-     * early-V rules (Python __post_init__, which runs before the build gates). */
+    /* ---- the gfx950 spec's band, 32x32, transposed-softmax VALU, grouped-KV2
+     * and early-V rules (Python __post_init__, which runs before the build gates). */
     {
         char reason[ROCKE_ERR_MSG_CAP];
         if(!rocke_gfx950_attention_tiled_2d_validate_post_init_rules(spec, reason, sizeof(reason)))

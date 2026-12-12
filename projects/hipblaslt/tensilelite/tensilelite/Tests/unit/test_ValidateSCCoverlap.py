@@ -27,6 +27,7 @@ from rocisa.instruction import SWaitCnt
 
 from tensilelite.Components.CMSValidator import verify_scc_overlap
 from cms_validation_base import CMSValidationTestBase
+from test_CustomSchedule import ScheduleInfo
 
 class TestValidateSCCOverlap(CMSValidationTestBase):
     needs_timeline = False
@@ -68,6 +69,31 @@ class TestValidateSCCOverlap(CMSValidationTestBase):
         optSchedule["GRB"] = [[6, 11]]
         self.validate(optSchedule, syncCode, 1, None, None, 0,
                                          "GRB at index 6 can't be between GRIncB 6-7 due to SCC usage.")
+
+    def test_gr_no_stagger_code(self):
+        self.kernel["Use64bShadowLimit"] = 1
+        optSchedule = {
+            "SYNC": [0],
+            "GRIncA": [[2, 3, 4, 5, 6, 7]],
+            "GRIncB": [[10, 11, 12, 13, 14, 15]],
+            "GRA": [[0, 17]],
+            "GRB": [[8, 19]],
+            'LWSA': [[31]],
+            'LWSB': [[31]]
+        }
+        syncCode = [
+            SWaitCnt(dscnt=-1, vlcnt=-1, vscnt=-1, comment=""),
+        ]
+
+        def check(expected):
+            sched = ScheduleInfo(1, self.num_vmfma, optSchedule, syncCode, None, None)
+            context = {"kernel": self.kernel, "staggerUCode": False}
+            assert verify_scc_overlap(sched, context, 0) == expected
+
+        check((True, ""))
+
+        optSchedule["GRA"] = [[4, 17]]
+        check((False, "GRA at index 4 can't be between GRIncA 4-5 due to SCC usage."))
 
     def test_gr_declaration_order(self):
         self.kernel["Use64bShadowLimit"] = 1
