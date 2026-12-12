@@ -2,533 +2,31 @@
   "version": 1,
   "cases": [
     {
-      "id": "1_3_224_fp16_nlc",
-      "values": {
-        "io_data_type": "half",
-        "tensors": [
-          {
-            "uid": 0,
-            "dims": [
-              1,
-              3,
-              224
-            ],
-            "strides": [
-              672,
-              1,
-              3
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 1,
-            "dims": [
-              1,
-              3,
-              224
-            ],
-            "strides": [
-              672,
-              1,
-              3
-            ],
-            "data_type": "half"
-          },
-          {
-            "uid": 2,
-            "dims": [
-              1,
-              3,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 3,
-            "dims": [
-              1,
-              3,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 4,
-            "dims": [
-              1,
-              3,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 5,
-            "dims": [
-              1,
-              3,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 6,
-            "dims": [
-              1,
-              3,
-              224
-            ],
-            "strides": [
-              672,
-              1,
-              3
-            ],
-            "data_type": "half"
-          }
-        ],
-        "attributes": {
-          "relu_lower_clip": null,
-          "relu_lower_clip_slope": null,
-          "relu_upper_clip": null
-        }
-      },
-      "metadata": {
-        "format_version": 1,
-        "generator": "capture-bundles",
-        "generator_version": "1.0.0",
-        "notes": "Captured from C++ graph test Smoke/IntegrationGpuBatchnormFwdInferenceActiv1dFp16.Correctness/4",
-        "operation": "Smoke/IntegrationGpuBatchnormFwdInferenceActiv1dFp16",
-        "seed": 1,
-        "reference_source": "c++ integration suite: Smoke/IntegrationGpuBatchnormFwdInferenceActiv1dFp16.Correctness_4"
-      }
-    },
-    {
-      "id": "1_3_224_fp32_ncl",
+      "id": "s1_2d_i16x16_n2c16_fp32_cf_relu",
       "values": {
         "io_data_type": "float",
-        "tensors": [
-          {
-            "uid": 0,
-            "dims": [
-              1,
-              3,
-              224
-            ],
-            "strides": [
-              672,
-              224,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 1,
-            "dims": [
-              1,
-              3,
-              224
-            ],
-            "strides": [
-              672,
-              224,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 2,
-            "dims": [
-              1,
-              3,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 3,
-            "dims": [
-              1,
-              3,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 4,
-            "dims": [
-              1,
-              3,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 5,
-            "dims": [
-              1,
-              3,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 6,
-            "dims": [
-              1,
-              3,
-              224
-            ],
-            "strides": [
-              672,
-              224,
-              1
-            ],
-            "data_type": "float"
-          }
-        ],
         "attributes": {
+          "bn_compute": "float",
+          "pointwise_op": "relu_fwd",
           "relu_lower_clip": null,
           "relu_lower_clip_slope": null,
-          "relu_upper_clip": null
-        }
-      },
-      "metadata": {
-        "format_version": 1,
-        "generator": "capture-bundles",
-        "generator_version": "1.0.0",
-        "notes": "Captured from C++ graph test Smoke/IntegrationGpuBatchnormFwdInferenceActiv1dFp32.Correctness/0",
-        "operation": "Smoke/IntegrationGpuBatchnormFwdInferenceActiv1dFp32",
-        "seed": 1,
-        "reference_source": "c++ integration suite: Smoke/IntegrationGpuBatchnormFwdInferenceActiv1dFp32.Correctness_0"
-      }
-    },
-    {
-      "id": "1_3_14_14_bfp16_nchw",
-      "values": {
-        "io_data_type": "bfloat16",
-        "tensors": [
-          {
-            "uid": 0,
-            "dims": [
-              1,
-              3,
-              14,
-              14
-            ],
-            "strides": [
-              588,
-              196,
-              14,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 1,
-            "dims": [
-              1,
-              3,
-              14,
-              14
-            ],
-            "strides": [
-              588,
-              196,
-              14,
-              1
-            ],
-            "data_type": "bfloat16"
-          },
-          {
-            "uid": 2,
-            "dims": [
-              1,
-              3,
-              1,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 3,
-            "dims": [
-              1,
-              3,
-              1,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 4,
-            "dims": [
-              1,
-              3,
-              1,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 5,
-            "dims": [
-              1,
-              3,
-              1,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 6,
-            "dims": [
-              1,
-              3,
-              14,
-              14
-            ],
-            "strides": [
-              588,
-              196,
-              14,
-              1
-            ],
-            "data_type": "bfloat16"
-          }
-        ],
-        "attributes": {
-          "relu_lower_clip": null,
-          "relu_lower_clip_slope": null,
-          "relu_upper_clip": null
-        }
-      },
-      "metadata": {
-        "format_version": 1,
-        "generator": "capture-bundles",
-        "generator_version": "1.0.0",
-        "notes": "Captured from C++ graph test Smoke/IntegrationGpuBatchnormFwdInferenceActiv2dBfp16.Correctness/0",
-        "operation": "Smoke/IntegrationGpuBatchnormFwdInferenceActiv2dBfp16",
-        "seed": 1,
-        "reference_source": "c++ integration suite: Smoke/IntegrationGpuBatchnormFwdInferenceActiv2dBfp16.Correctness_0"
-      }
-    },
-    {
-      "id": "1_3_14_14_fp32_nhwc",
-      "values": {
-        "io_data_type": "float",
-        "tensors": [
-          {
-            "uid": 0,
-            "dims": [
-              1,
-              3,
-              14,
-              14
-            ],
-            "strides": [
-              588,
-              1,
-              42,
-              3
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 1,
-            "dims": [
-              1,
-              3,
-              14,
-              14
-            ],
-            "strides": [
-              588,
-              1,
-              42,
-              3
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 2,
-            "dims": [
-              1,
-              3,
-              1,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 3,
-            "dims": [
-              1,
-              3,
-              1,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 4,
-            "dims": [
-              1,
-              3,
-              1,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 5,
-            "dims": [
-              1,
-              3,
-              1,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 6,
-            "dims": [
-              1,
-              3,
-              14,
-              14
-            ],
-            "strides": [
-              588,
-              1,
-              42,
-              3
-            ],
-            "data_type": "float"
-          }
-        ],
-        "attributes": {
-          "relu_lower_clip": null,
-          "relu_lower_clip_slope": null,
-          "relu_upper_clip": null
-        }
-      },
-      "metadata": {
-        "format_version": 1,
-        "generator": "capture-bundles",
-        "generator_version": "1.0.0",
-        "notes": "Captured from C++ graph test Smoke/IntegrationGpuBatchnormFwdInferenceActiv2dFp32.Correctness/6",
-        "operation": "Smoke/IntegrationGpuBatchnormFwdInferenceActiv2dFp32",
-        "seed": 1,
-        "reference_source": "c++ integration suite: Smoke/IntegrationGpuBatchnormFwdInferenceActiv2dFp32.Correctness_6"
-      }
-    },
-    {
-      "id": "2_3_3_1_1_bfp16_ndhwc",
-      "values": {
-        "io_data_type": "bfloat16",
+          "relu_upper_clip": null,
+          "y_virtual": true
+        },
         "tensors": [
           {
             "uid": 0,
             "dims": [
               2,
-              3,
-              3,
-              1,
-              1
+              16,
+              16,
+              16
             ],
             "strides": [
-              9,
-              1,
-              3,
-              3,
-              3
+              4096,
+              256,
+              16,
+              1
             ],
             "data_type": "float"
           },
@@ -536,32 +34,28 @@
             "uid": 1,
             "dims": [
               2,
-              3,
-              3,
-              1,
-              1
+              16,
+              16,
+              16
             ],
             "strides": [
-              9,
-              1,
-              3,
-              3,
-              3
+              4096,
+              256,
+              16,
+              1
             ],
-            "data_type": "bfloat16"
+            "data_type": "float"
           },
           {
             "uid": 2,
             "dims": [
               1,
-              3,
-              1,
+              16,
               1,
               1
             ],
             "strides": [
-              3,
-              1,
+              16,
               1,
               1,
               1
@@ -572,14 +66,12 @@
             "uid": 3,
             "dims": [
               1,
-              3,
-              1,
+              16,
               1,
               1
             ],
             "strides": [
-              3,
-              1,
+              16,
               1,
               1,
               1
@@ -590,14 +82,12 @@
             "uid": 4,
             "dims": [
               1,
-              3,
-              1,
+              16,
               1,
               1
             ],
             "strides": [
-              3,
-              1,
+              16,
               1,
               1,
               1
@@ -608,14 +98,12 @@
             "uid": 5,
             "dims": [
               1,
-              3,
-              1,
+              16,
               1,
               1
             ],
             "strides": [
-              3,
-              1,
+              16,
               1,
               1,
               1
@@ -626,57 +114,98 @@
             "uid": 6,
             "dims": [
               2,
-              3,
-              3,
-              1,
-              1
+              16,
+              16,
+              16
             ],
             "strides": [
-              9,
-              1,
-              3,
-              3,
-              3
+              4096,
+              256,
+              16,
+              1
             ],
-            "data_type": "bfloat16"
+            "data_type": "float"
           }
-        ],
-        "attributes": {
-          "relu_lower_clip": null,
-          "relu_lower_clip_slope": null,
-          "relu_upper_clip": null
-        }
+        ]
       },
       "metadata": {
         "format_version": 1,
-        "generator": "capture-bundles",
-        "generator_version": "1.0.0",
-        "notes": "Captured from C++ graph test Smoke/IntegrationGpuBatchnormFwdInferenceActiv3dBfp16.Correctness/2",
-        "operation": "Smoke/IntegrationGpuBatchnormFwdInferenceActiv3dBfp16",
-        "seed": 1,
-        "reference_source": "c++ integration suite: Smoke/IntegrationGpuBatchnormFwdInferenceActiv3dBfp16.Correctness_2"
+        "generator": "generate_batchnorm_inference_bundles.py",
+        "generator_version": "2",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
+        "operation": "BatchnormInference+relu_fwd",
+        "plan_items": [
+          "S1",
+          "F1",
+          "F6",
+          "F7",
+          "F13",
+          "F20",
+          "G7"
+        ],
+        "purpose": "claim",
+        "size_class": "S",
+        "seed": 837101628,
+        "inputs": {
+          "2": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 983084023
+          },
+          "3": {
+            "kind": "free",
+            "lo": 0.5,
+            "hi": 1.5,
+            "seed": 306449180
+          },
+          "4": {
+            "kind": "free",
+            "lo": -0.1,
+            "hi": 0.1,
+            "seed": 1735272084
+          },
+          "5": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 394896430
+          },
+          "6": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 320171752
+          }
+        }
       }
     },
     {
-      "id": "2_3_3_1_1_fp16_ncdhw",
+      "id": "s1_2d_i16x16_n2c16_fp16_cl_relu6",
       "values": {
         "io_data_type": "half",
+        "attributes": {
+          "bn_compute": "float",
+          "pointwise_op": "relu_fwd",
+          "relu_lower_clip": null,
+          "relu_lower_clip_slope": null,
+          "relu_upper_clip": 6.0,
+          "y_virtual": true
+        },
         "tensors": [
           {
             "uid": 0,
             "dims": [
               2,
-              3,
-              3,
-              1,
-              1
+              16,
+              16,
+              16
             ],
             "strides": [
-              9,
-              3,
+              4096,
               1,
-              1,
-              1
+              256,
+              16
             ],
             "data_type": "float"
           },
@@ -684,17 +213,15 @@
             "uid": 1,
             "dims": [
               2,
-              3,
-              3,
-              1,
-              1
+              16,
+              16,
+              16
             ],
             "strides": [
-              9,
-              3,
+              4096,
               1,
-              1,
-              1
+              256,
+              16
             ],
             "data_type": "half"
           },
@@ -702,14 +229,12 @@
             "uid": 2,
             "dims": [
               1,
-              3,
-              1,
+              16,
               1,
               1
             ],
             "strides": [
-              3,
-              1,
+              16,
               1,
               1,
               1
@@ -720,14 +245,12 @@
             "uid": 3,
             "dims": [
               1,
-              3,
-              1,
+              16,
               1,
               1
             ],
             "strides": [
-              3,
-              1,
+              16,
               1,
               1,
               1
@@ -738,14 +261,12 @@
             "uid": 4,
             "dims": [
               1,
-              3,
-              1,
+              16,
               1,
               1
             ],
             "strides": [
-              3,
-              1,
+              16,
               1,
               1,
               1
@@ -756,14 +277,12 @@
             "uid": 5,
             "dims": [
               1,
-              3,
-              1,
+              16,
               1,
               1
             ],
             "strides": [
-              3,
-              1,
+              16,
               1,
               1,
               1
@@ -774,219 +293,116 @@
             "uid": 6,
             "dims": [
               2,
-              3,
-              3,
-              1,
-              1
+              16,
+              16,
+              16
             ],
             "strides": [
-              9,
-              3,
+              4096,
               1,
-              1,
-              1
+              256,
+              16
             ],
             "data_type": "half"
           }
-        ],
-        "attributes": {
-          "relu_lower_clip": null,
-          "relu_lower_clip_slope": null,
-          "relu_upper_clip": null
-        }
+        ]
       },
       "metadata": {
         "format_version": 1,
-        "generator": "capture-bundles",
-        "generator_version": "1.0.0",
-        "notes": "Captured from C++ graph test Smoke/IntegrationGpuBatchnormFwdInferenceActiv3dFp16.Correctness/0",
-        "operation": "Smoke/IntegrationGpuBatchnormFwdInferenceActiv3dFp16",
-        "seed": 1,
-        "reference_source": "c++ integration suite: Smoke/IntegrationGpuBatchnormFwdInferenceActiv3dFp16.Correctness_0"
+        "generator": "generate_batchnorm_inference_bundles.py",
+        "generator_version": "2",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
+        "operation": "BatchnormInference+relu_fwd",
+        "plan_items": [
+          "S1",
+          "F7",
+          "F13",
+          "F20",
+          "G8"
+        ],
+        "purpose": "claim",
+        "size_class": "S",
+        "seed": 939972512,
+        "inputs": {
+          "2": {
+            "kind": "fixed",
+            "value": 0.25,
+            "seed": 1235525434
+          },
+          "3": {
+            "kind": "fixed",
+            "value": 1.0,
+            "seed": 879268680
+          },
+          "4": {
+            "kind": "fixed",
+            "value": 0.0,
+            "seed": 1358895785
+          },
+          "5": {
+            "kind": "fixed",
+            "value": 0.5,
+            "seed": 499068714
+          },
+          "6": {
+            "kind": "free",
+            "lo": -16.0,
+            "hi": 16.0,
+            "seed": 1896168441
+          }
+        }
       }
     },
     {
-      "id": "1_16_112_112_bfp16_nchw_rlo0p1_norslope_rhi0p5",
+      "id": "s1_1d_i64_n2c16_bf16_cf_clamp",
       "values": {
         "io_data_type": "bfloat16",
-        "tensors": [
-          {
-            "uid": 0,
-            "dims": [
-              1,
-              16,
-              112,
-              112
-            ],
-            "strides": [
-              200704,
-              12544,
-              112,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 1,
-            "dims": [
-              1,
-              16,
-              112,
-              112
-            ],
-            "strides": [
-              200704,
-              12544,
-              112,
-              1
-            ],
-            "data_type": "bfloat16"
-          },
-          {
-            "uid": 2,
-            "dims": [
-              1,
-              16,
-              1,
-              1
-            ],
-            "strides": [
-              16,
-              1,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 3,
-            "dims": [
-              1,
-              16,
-              1,
-              1
-            ],
-            "strides": [
-              16,
-              1,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 4,
-            "dims": [
-              1,
-              16,
-              1,
-              1
-            ],
-            "strides": [
-              16,
-              1,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 5,
-            "dims": [
-              1,
-              16,
-              1,
-              1
-            ],
-            "strides": [
-              16,
-              1,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 6,
-            "dims": [
-              1,
-              16,
-              112,
-              112
-            ],
-            "strides": [
-              200704,
-              12544,
-              112,
-              1
-            ],
-            "data_type": "bfloat16"
-          }
-        ],
         "attributes": {
+          "bn_compute": "float",
+          "pointwise_op": "relu_fwd",
           "relu_lower_clip": 0.10000000149011612,
           "relu_lower_clip_slope": null,
-          "relu_upper_clip": 0.5
-        }
-      },
-      "metadata": {
-        "format_version": 1,
-        "generator": "capture-bundles",
-        "generator_version": "1.0.0",
-        "notes": "Captured from C++ graph test Full/IntegrationGpuBatchnormFwdInferenceActiv2dBfp16.Correctness/2",
-        "operation": "Full/IntegrationGpuBatchnormFwdInferenceActiv2dBfp16",
-        "seed": 1,
-        "reference_source": "c++ integration suite: Full/IntegrationGpuBatchnormFwdInferenceActiv2dBfp16.Correctness_2"
-      }
-    },
-    {
-      "id": "1_16_112_112_fp16_nhwc_norlo_norslope_rhi6",
-      "values": {
-        "io_data_type": "half",
+          "relu_upper_clip": 0.5,
+          "y_virtual": true
+        },
         "tensors": [
           {
             "uid": 0,
             "dims": [
-              1,
+              2,
               16,
-              112,
-              112
+              64
             ],
             "strides": [
-              200704,
-              1,
-              1792,
-              16
+              1024,
+              64,
+              1
             ],
             "data_type": "float"
           },
           {
             "uid": 1,
             "dims": [
-              1,
+              2,
               16,
-              112,
-              112
+              64
             ],
             "strides": [
-              200704,
-              1,
-              1792,
-              16
+              1024,
+              64,
+              1
             ],
-            "data_type": "half"
+            "data_type": "bfloat16"
           },
           {
             "uid": 2,
             "dims": [
               1,
               16,
-              1,
               1
             ],
             "strides": [
               16,
-              1,
               1,
               1
             ],
@@ -997,12 +413,10 @@
             "dims": [
               1,
               16,
-              1,
               1
             ],
             "strides": [
               16,
-              1,
               1,
               1
             ],
@@ -1013,12 +427,10 @@
             "dims": [
               1,
               16,
-              1,
               1
             ],
             "strides": [
               16,
-              1,
               1,
               1
             ],
@@ -1029,12 +441,10 @@
             "dims": [
               1,
               16,
-              1,
               1
             ],
             "strides": [
               16,
-              1,
               1,
               1
             ],
@@ -1043,1268 +453,66 @@
           {
             "uid": 6,
             "dims": [
-              1,
+              2,
               16,
-              112,
-              112
+              64
             ],
             "strides": [
-              200704,
-              1,
-              1792,
-              16
-            ],
-            "data_type": "half"
-          }
-        ],
-        "attributes": {
-          "relu_lower_clip": null,
-          "relu_lower_clip_slope": null,
-          "relu_upper_clip": 6.0
-        }
-      },
-      "metadata": {
-        "format_version": 1,
-        "generator": "capture-bundles",
-        "generator_version": "1.0.0",
-        "notes": "Captured from C++ graph test Full/IntegrationGpuBatchnormFwdInferenceActiv2dFp16.Correctness/9",
-        "operation": "Full/IntegrationGpuBatchnormFwdInferenceActiv2dFp16",
-        "seed": 1,
-        "reference_source": "c++ integration suite: Full/IntegrationGpuBatchnormFwdInferenceActiv2dFp16.Correctness_9"
-      }
-    },
-    {
-      "id": "1_16_112_112_fp32_nchw_rlo0_norslope_norhi",
-      "values": {
-        "io_data_type": "float",
-        "tensors": [
-          {
-            "uid": 0,
-            "dims": [
-              1,
-              16,
-              112,
-              112
-            ],
-            "strides": [
-              200704,
-              12544,
-              112,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 1,
-            "dims": [
-              1,
-              16,
-              112,
-              112
-            ],
-            "strides": [
-              200704,
-              12544,
-              112,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 2,
-            "dims": [
-              1,
-              16,
-              1,
-              1
-            ],
-            "strides": [
-              16,
-              1,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 3,
-            "dims": [
-              1,
-              16,
-              1,
-              1
-            ],
-            "strides": [
-              16,
-              1,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 4,
-            "dims": [
-              1,
-              16,
-              1,
-              1
-            ],
-            "strides": [
-              16,
-              1,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 5,
-            "dims": [
-              1,
-              16,
-              1,
-              1
-            ],
-            "strides": [
-              16,
-              1,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 6,
-            "dims": [
-              1,
-              16,
-              112,
-              112
-            ],
-            "strides": [
-              200704,
-              12544,
-              112,
-              1
-            ],
-            "data_type": "float"
-          }
-        ],
-        "attributes": {
-          "relu_lower_clip": 0.0,
-          "relu_lower_clip_slope": null,
-          "relu_upper_clip": null
-        }
-      },
-      "metadata": {
-        "format_version": 1,
-        "generator": "capture-bundles",
-        "generator_version": "1.0.0",
-        "notes": "Captured from C++ graph test Full/IntegrationGpuBatchnormFwdInferenceActiv2dFp32.Correctness/0",
-        "operation": "Full/IntegrationGpuBatchnormFwdInferenceActiv2dFp32",
-        "seed": 1,
-        "reference_source": "c++ integration suite: Full/IntegrationGpuBatchnormFwdInferenceActiv2dFp32.Correctness_0"
-      }
-    },
-    {
-      "id": "1_3_224_fp16_nlc_upcast",
-      "values": {
-        "io_data_type": "half",
-        "tensors": [
-          {
-            "uid": 0,
-            "dims": [
-              1,
-              3,
-              224
-            ],
-            "strides": [
-              672,
-              1,
-              3
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 1,
-            "dims": [
-              1,
-              3,
-              224
-            ],
-            "strides": [
-              672,
-              1,
-              3
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 2,
-            "dims": [
-              1,
-              3,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 3,
-            "dims": [
-              1,
-              3,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 4,
-            "dims": [
-              1,
-              3,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 5,
-            "dims": [
-              1,
-              3,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 6,
-            "dims": [
-              1,
-              3,
-              224
-            ],
-            "strides": [
-              672,
-              1,
-              3
-            ],
-            "data_type": "half"
-          }
-        ],
-        "attributes": {
-          "relu_lower_clip": null,
-          "relu_lower_clip_slope": null,
-          "relu_upper_clip": null
-        }
-      },
-      "metadata": {
-        "format_version": 1,
-        "generator": "ported from c++ tests",
-        "generator_version": "1.0.0",
-        "notes": "Ported from C++ graph test Smoke/IntegrationGpuBatchnormFwdInferenceActiv1dUpcastFp16: same case as bundle case 1_3_224_fp16_nlc with the output tensor data type widened to float",
-        "operation": "Smoke/IntegrationGpuBatchnormFwdInferenceActiv1dUpcastFp16",
-        "seed": 1,
-        "reference_source": "c++ integration suite: Smoke/IntegrationGpuBatchnormFwdInferenceActiv1dUpcastFp16 (derived from 1_3_224_fp16_nlc)"
-      }
-    },
-    {
-      "id": "1_3_14_14_bfp16_nchw_upcast",
-      "values": {
-        "io_data_type": "bfloat16",
-        "tensors": [
-          {
-            "uid": 0,
-            "dims": [
-              1,
-              3,
-              14,
-              14
-            ],
-            "strides": [
-              588,
-              196,
-              14,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 1,
-            "dims": [
-              1,
-              3,
-              14,
-              14
-            ],
-            "strides": [
-              588,
-              196,
-              14,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 2,
-            "dims": [
-              1,
-              3,
-              1,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 3,
-            "dims": [
-              1,
-              3,
-              1,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 4,
-            "dims": [
-              1,
-              3,
-              1,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 5,
-            "dims": [
-              1,
-              3,
-              1,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 6,
-            "dims": [
-              1,
-              3,
-              14,
-              14
-            ],
-            "strides": [
-              588,
-              196,
-              14,
+              1024,
+              64,
               1
             ],
             "data_type": "bfloat16"
           }
-        ],
-        "attributes": {
-          "relu_lower_clip": null,
-          "relu_lower_clip_slope": null,
-          "relu_upper_clip": null
-        }
+        ]
       },
       "metadata": {
         "format_version": 1,
-        "generator": "ported from c++ tests",
-        "generator_version": "1.0.0",
-        "notes": "Ported from C++ graph test Smoke/IntegrationGpuBatchnormFwdInferenceActiv2dUpcastBfp16: same case as bundle case 1_3_14_14_bfp16_nchw with the output tensor data type widened to float",
-        "operation": "Smoke/IntegrationGpuBatchnormFwdInferenceActiv2dUpcastBfp16",
-        "seed": 1,
-        "reference_source": "c++ integration suite: Smoke/IntegrationGpuBatchnormFwdInferenceActiv2dUpcastBfp16 (derived from 1_3_14_14_bfp16_nchw)"
-      }
-    },
-    {
-      "id": "2_3_3_1_1_bfp16_ndhwc_upcast",
-      "values": {
-        "io_data_type": "bfloat16",
-        "tensors": [
-          {
-            "uid": 0,
-            "dims": [
-              2,
-              3,
-              3,
-              1,
-              1
-            ],
-            "strides": [
-              9,
-              1,
-              3,
-              3,
-              3
-            ],
-            "data_type": "float"
+        "generator": "generate_batchnorm_inference_bundles.py",
+        "generator_version": "2",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
+        "operation": "BatchnormInference+relu_fwd",
+        "plan_items": [
+          "S1",
+          "F13",
+          "F20",
+          "G9"
+        ],
+        "purpose": "claim",
+        "size_class": "S",
+        "seed": 1045612049,
+        "inputs": {
+          "2": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1017561043
           },
-          {
-            "uid": 1,
-            "dims": [
-              2,
-              3,
-              3,
-              1,
-              1
-            ],
-            "strides": [
-              9,
-              1,
-              3,
-              3,
-              3
-            ],
-            "data_type": "float"
+          "3": {
+            "kind": "free",
+            "lo": 0.5,
+            "hi": 1.5,
+            "seed": 396968967
           },
-          {
-            "uid": 2,
-            "dims": [
-              1,
-              3,
-              1,
-              1,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1,
-              1,
-              1
-            ],
-            "data_type": "float"
+          "4": {
+            "kind": "free",
+            "lo": -0.1,
+            "hi": 0.1,
+            "seed": 1090384612
           },
-          {
-            "uid": 3,
-            "dims": [
-              1,
-              3,
-              1,
-              1,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1,
-              1,
-              1
-            ],
-            "data_type": "float"
+          "5": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 420052253
           },
-          {
-            "uid": 4,
-            "dims": [
-              1,
-              3,
-              1,
-              1,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 5,
-            "dims": [
-              1,
-              3,
-              1,
-              1,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 6,
-            "dims": [
-              2,
-              3,
-              3,
-              1,
-              1
-            ],
-            "strides": [
-              9,
-              1,
-              3,
-              3,
-              3
-            ],
-            "data_type": "bfloat16"
+          "6": {
+            "kind": "free",
+            "lo": -16.0,
+            "hi": 16.0,
+            "seed": 2107510349
           }
-        ],
-        "attributes": {
-          "relu_lower_clip": null,
-          "relu_lower_clip_slope": null,
-          "relu_upper_clip": null
         }
-      },
-      "metadata": {
-        "format_version": 1,
-        "generator": "ported from c++ tests",
-        "generator_version": "1.0.0",
-        "notes": "Ported from C++ graph test Smoke/IntegrationGpuBatchnormFwdInferenceActiv3dUpcastBfp16: same case as bundle case 2_3_3_1_1_bfp16_ndhwc with the output tensor data type widened to float",
-        "operation": "Smoke/IntegrationGpuBatchnormFwdInferenceActiv3dUpcastBfp16",
-        "seed": 1,
-        "reference_source": "c++ integration suite: Smoke/IntegrationGpuBatchnormFwdInferenceActiv3dUpcastBfp16 (derived from 2_3_3_1_1_bfp16_ndhwc)"
-      }
-    },
-    {
-      "id": "2_3_3_1_1_fp16_ncdhw_upcast",
-      "values": {
-        "io_data_type": "half",
-        "tensors": [
-          {
-            "uid": 0,
-            "dims": [
-              2,
-              3,
-              3,
-              1,
-              1
-            ],
-            "strides": [
-              9,
-              3,
-              1,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 1,
-            "dims": [
-              2,
-              3,
-              3,
-              1,
-              1
-            ],
-            "strides": [
-              9,
-              3,
-              1,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 2,
-            "dims": [
-              1,
-              3,
-              1,
-              1,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 3,
-            "dims": [
-              1,
-              3,
-              1,
-              1,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 4,
-            "dims": [
-              1,
-              3,
-              1,
-              1,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 5,
-            "dims": [
-              1,
-              3,
-              1,
-              1,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 6,
-            "dims": [
-              2,
-              3,
-              3,
-              1,
-              1
-            ],
-            "strides": [
-              9,
-              3,
-              1,
-              1,
-              1
-            ],
-            "data_type": "half"
-          }
-        ],
-        "attributes": {
-          "relu_lower_clip": null,
-          "relu_lower_clip_slope": null,
-          "relu_upper_clip": null
-        }
-      },
-      "metadata": {
-        "format_version": 1,
-        "generator": "ported from c++ tests",
-        "generator_version": "1.0.0",
-        "notes": "Ported from C++ graph test Smoke/IntegrationGpuBatchnormFwdInferenceActiv3dUpcastFp16: same case as bundle case 2_3_3_1_1_fp16_ncdhw with the output tensor data type widened to float",
-        "operation": "Smoke/IntegrationGpuBatchnormFwdInferenceActiv3dUpcastFp16",
-        "seed": 1,
-        "reference_source": "c++ integration suite: Smoke/IntegrationGpuBatchnormFwdInferenceActiv3dUpcastFp16 (derived from 2_3_3_1_1_fp16_ncdhw)"
-      }
-    },
-    {
-      "id": "1_16_112_112_bfp16_nchw_rlo0p1_norslope_rhi0p5_upcast",
-      "values": {
-        "io_data_type": "bfloat16",
-        "tensors": [
-          {
-            "uid": 0,
-            "dims": [
-              1,
-              16,
-              112,
-              112
-            ],
-            "strides": [
-              200704,
-              12544,
-              112,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 1,
-            "dims": [
-              1,
-              16,
-              112,
-              112
-            ],
-            "strides": [
-              200704,
-              12544,
-              112,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 2,
-            "dims": [
-              1,
-              16,
-              1,
-              1
-            ],
-            "strides": [
-              16,
-              1,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 3,
-            "dims": [
-              1,
-              16,
-              1,
-              1
-            ],
-            "strides": [
-              16,
-              1,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 4,
-            "dims": [
-              1,
-              16,
-              1,
-              1
-            ],
-            "strides": [
-              16,
-              1,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 5,
-            "dims": [
-              1,
-              16,
-              1,
-              1
-            ],
-            "strides": [
-              16,
-              1,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 6,
-            "dims": [
-              1,
-              16,
-              112,
-              112
-            ],
-            "strides": [
-              200704,
-              12544,
-              112,
-              1
-            ],
-            "data_type": "bfloat16"
-          }
-        ],
-        "attributes": {
-          "relu_lower_clip": 0.10000000149011612,
-          "relu_lower_clip_slope": null,
-          "relu_upper_clip": 0.5
-        }
-      },
-      "metadata": {
-        "format_version": 1,
-        "generator": "ported from c++ tests",
-        "generator_version": "1.0.0",
-        "notes": "Ported from C++ graph test Full/IntegrationGpuBatchnormFwdInferenceActiv2dUpcastBfp16: same case as bundle case 1_16_112_112_bfp16_nchw_rlo0p1_norslope_rhi0p5 with the output tensor data type widened to float",
-        "operation": "Full/IntegrationGpuBatchnormFwdInferenceActiv2dUpcastBfp16",
-        "seed": 1,
-        "reference_source": "c++ integration suite: Full/IntegrationGpuBatchnormFwdInferenceActiv2dUpcastBfp16 (derived from 1_16_112_112_bfp16_nchw_rlo0p1_norslope_rhi0p5)"
-      }
-    },
-    {
-      "id": "1_16_112_112_fp16_nhwc_norlo_norslope_rhi6_upcast",
-      "values": {
-        "io_data_type": "half",
-        "tensors": [
-          {
-            "uid": 0,
-            "dims": [
-              1,
-              16,
-              112,
-              112
-            ],
-            "strides": [
-              200704,
-              1,
-              1792,
-              16
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 1,
-            "dims": [
-              1,
-              16,
-              112,
-              112
-            ],
-            "strides": [
-              200704,
-              1,
-              1792,
-              16
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 2,
-            "dims": [
-              1,
-              16,
-              1,
-              1
-            ],
-            "strides": [
-              16,
-              1,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 3,
-            "dims": [
-              1,
-              16,
-              1,
-              1
-            ],
-            "strides": [
-              16,
-              1,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 4,
-            "dims": [
-              1,
-              16,
-              1,
-              1
-            ],
-            "strides": [
-              16,
-              1,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 5,
-            "dims": [
-              1,
-              16,
-              1,
-              1
-            ],
-            "strides": [
-              16,
-              1,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 6,
-            "dims": [
-              1,
-              16,
-              112,
-              112
-            ],
-            "strides": [
-              200704,
-              1,
-              1792,
-              16
-            ],
-            "data_type": "half"
-          }
-        ],
-        "attributes": {
-          "relu_lower_clip": null,
-          "relu_lower_clip_slope": null,
-          "relu_upper_clip": 6.0
-        }
-      },
-      "metadata": {
-        "format_version": 1,
-        "generator": "ported from c++ tests",
-        "generator_version": "1.0.0",
-        "notes": "Ported from C++ graph test Full/IntegrationGpuBatchnormFwdInferenceActiv2dUpcastFp16: same case as bundle case 1_16_112_112_fp16_nhwc_norlo_norslope_rhi6 with the output tensor data type widened to float",
-        "operation": "Full/IntegrationGpuBatchnormFwdInferenceActiv2dUpcastFp16",
-        "seed": 1,
-        "reference_source": "c++ integration suite: Full/IntegrationGpuBatchnormFwdInferenceActiv2dUpcastFp16 (derived from 1_16_112_112_fp16_nhwc_norlo_norslope_rhi6)"
-      }
-    },
-    {
-      "id": "1_3_14_14_fp32_nhwc_rlo0p1_norhi",
-      "values": {
-        "io_data_type": "float",
-        "tensors": [
-          {
-            "uid": 0,
-            "dims": [
-              1,
-              3,
-              14,
-              14
-            ],
-            "strides": [
-              588,
-              1,
-              42,
-              3
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 1,
-            "dims": [
-              1,
-              3,
-              14,
-              14
-            ],
-            "strides": [
-              588,
-              1,
-              42,
-              3
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 2,
-            "dims": [
-              1,
-              3,
-              1,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 3,
-            "dims": [
-              1,
-              3,
-              1,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 4,
-            "dims": [
-              1,
-              3,
-              1,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 5,
-            "dims": [
-              1,
-              3,
-              1,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 6,
-            "dims": [
-              1,
-              3,
-              14,
-              14
-            ],
-            "strides": [
-              588,
-              1,
-              42,
-              3
-            ],
-            "data_type": "float"
-          }
-        ],
-        "attributes": {
-          "relu_lower_clip": 0.10000000149011612,
-          "relu_lower_clip_slope": null,
-          "relu_upper_clip": null
-        }
-      },
-      "metadata": {
-        "format_version": 1,
-        "generator": "capture-bundles",
-        "generator_version": "1.0.0",
-        "notes": "Adapted from 1_3_14_14_fp32_nhwc: relu_lower_clip 0.1 and no relu_upper_clip",
-        "operation": "Smoke/IntegrationGpuBatchnormFwdInferenceActiv2dFp32",
-        "seed": 1,
-        "reference_source": "c++ integration suite: Smoke/IntegrationGpuBatchnormFwdInferenceActiv2dFp32.Correctness_6"
-      }
-    },
-    {
-      "id": "2_3_3_1_1_fp16_ncdhw_rlo0p1_norhi",
-      "values": {
-        "io_data_type": "half",
-        "tensors": [
-          {
-            "uid": 0,
-            "dims": [
-              2,
-              3,
-              3,
-              1,
-              1
-            ],
-            "strides": [
-              9,
-              3,
-              1,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 1,
-            "dims": [
-              2,
-              3,
-              3,
-              1,
-              1
-            ],
-            "strides": [
-              9,
-              3,
-              1,
-              1,
-              1
-            ],
-            "data_type": "half"
-          },
-          {
-            "uid": 2,
-            "dims": [
-              1,
-              3,
-              1,
-              1,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 3,
-            "dims": [
-              1,
-              3,
-              1,
-              1,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 4,
-            "dims": [
-              1,
-              3,
-              1,
-              1,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 5,
-            "dims": [
-              1,
-              3,
-              1,
-              1,
-              1
-            ],
-            "strides": [
-              3,
-              1,
-              1,
-              1,
-              1
-            ],
-            "data_type": "float"
-          },
-          {
-            "uid": 6,
-            "dims": [
-              2,
-              3,
-              3,
-              1,
-              1
-            ],
-            "strides": [
-              9,
-              3,
-              1,
-              1,
-              1
-            ],
-            "data_type": "half"
-          }
-        ],
-        "attributes": {
-          "relu_lower_clip": 0.10000000149011612,
-          "relu_lower_clip_slope": null,
-          "relu_upper_clip": null
-        }
-      },
-      "metadata": {
-        "format_version": 1,
-        "generator": "capture-bundles",
-        "generator_version": "1.0.0",
-        "notes": "Adapted from 2_3_3_1_1_fp16_ncdhw: relu_lower_clip 0.1 and no relu_upper_clip",
-        "operation": "Smoke/IntegrationGpuBatchnormFwdInferenceActiv3dFp16",
-        "seed": 1,
-        "reference_source": "c++ integration suite: Smoke/IntegrationGpuBatchnormFwdInferenceActiv3dFp16.Correctness_0"
       }
     }
   ]

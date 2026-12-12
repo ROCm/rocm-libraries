@@ -109,6 +109,20 @@ filters = ["*_BatchnormBackward_Default.1_16_8_112_112_*_ncdhw"]
 atol = 0.002
 rtol = 0.012
 
+# BatchnormInference fp16 outputs of magnitude 2 or more (value regimes large and
+# tinyvar, docs/test-plans/batchnorm-inference.md). The engine and the reference can
+# round to adjacent fp16 values, and one fp16 step (2^-10 of |y|) exceeds the default
+# 5e-4 bound once |y| >= 2. Observed on gfx90a: s1_3d_i8x8x8_n2c16_fp16_cl_large, one
+# step at 2 of 16384 elements (ref -5708, impl -5704), both engines. rtol 1e-3 allows
+# one step at any magnitude. Default-fill fp16 cases stay below 2 and use the default.
+[[tolerance_overrides]]
+filters = [
+    "*_BatchnormInference_Default.*_fp16_*_large",
+    "*_BatchnormInference_Default.*_fp16_*_tinyvar",
+]
+atol = 5e-4
+rtol = 1e-3
+
 # MatmulPointwise Variant3 bf16 swish — single-element ULP mismatch at
 # magnitude ~2.0 (diff=3.125e-2, one bf16 ULP). Default atol=0.01 is
 # tighter than bf16 precision allows at this magnitude.
