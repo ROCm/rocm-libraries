@@ -29,10 +29,10 @@
 --              local acc = {lds.frag_access(W), lds.copy_access{rows = BM, cols = BK, vec = 8, threads = NT}}
 --              local LA = lds.layout{rows = BM, cols = BK, elem = "f16", buffers = 2, swizzle = "auto", accesses = acc}
 --            LA.derived = {pad, swizzle, vec, rows_per_key, cycles, plain_cycles, label}: the choice, its predicted
---            LDS cycles (one instruction per access, summed) against the plain layout's, and the weakest evidence
+--            LDS cycles (one instruction per access, or one per pair the compiler forms: layout_prices; summed) against the plain layout's, and the weakest evidence
 --            label of the model entries used (VERIFIED / SOURCED / UNVERIFIED). lds.derive(p) returns the same
---            without building a layout; lds.layout_cost(fields, elem, accesses) and lds.cost(entry, addrs, dwords,
---            wave) price a layout or one instruction. Accesses: {op = "read" | "write", run = elements a lane moves
+--            without building a layout; lds.layout_cost(fields, elem, accesses), lds.layout_prices (per access, with the
+--            ds_read2_b64 / ds_write2_b64 pairs) and lds.cost(entry, addrs, dwords, wave) price a layout or one instruction. Accesses: {op = "read" | "write", run = elements a lane moves
 --            in one instruction, wave, lanes = {[lane + 1] = {row, col} | false}}; frag_access(W) builds the std.mma
 --            fragment reads (rows = the atom's M/N index, columns = K), copy_access the copy_plan stores.
 --
@@ -64,7 +64,7 @@
 -- source address instead, kb/gpu/gfx950.md).
 
 local M = {}
-M.VERSION = 6
+M.VERSION = 7
 
 local Layout = {}
 Layout.__index = Layout
@@ -207,12 +207,22 @@ local function static_offset(f, r, c)
   return r * (f.cols + (f.pad or 0)) + c
 end
 
--- Predicted cycles of `accesses` (see below) on a layout given by its fields, or nil when an access does not fit
--- it (a run crossing a swizzle chunk, or an address the run's instruction cannot take).
-function M.layout_cost(f, elem, accesses)
+-- The price of each access of `accesses` (see below) on a layout given by its fields: a list, one entry per access,
+-- {cls, cycles, addrs (byte address per lane, false when inactive), pair (index of the partner access), pair_cycles},
+-- or nil when an access does not fit the layout (a run crossing a swizzle chunk, or an address the run's instruction
+-- cannot take). Pairs: where the target's model has read2_b64 / write2_b64 (CDNA), two 8-byte accesses of the same op
+-- whose per-lane addresses differ by one constant become one ds_read2_b64 / ds_write2_b64 (the constant a multiple of
+-- 8 up to 255 x 8 bytes) or ds_read2st64_b64 (a multiple of 512, up to 255 x 512), as LLVM joins them: each access is
+-- one pass of the pair's rule (cycles), the pair costs the sum at least the pair's floor (pair_cycles, on both).
+-- An access is paired with the first later unpaired access that can join it.
+local function pass_cost(e, addrs, wave)
+  return M.cost({phase = e.phase, period = e.period, passes = 1, floor = 0}, addrs, 2, wave)
+end
+
+function M.layout_prices(f, elem, accesses)
   local model = jitkc.import("std.target").lds()
   local es = ELEM_BYTES[elem] or error("std.lds: element type " .. tostring(elem))
-  local total = 0
+  local out = {}
   for _, acc in ipairs(accesses) do
     local nb = acc.run * es
     local name = WIDTH_NAME[nb] or error("std.lds: an access of " .. nb .. " bytes a lane (4, 8, 12 or 16)")
@@ -234,27 +244,78 @@ function M.layout_cost(f, elem, accesses)
     end
     local cls = narrow and (acc.op .. "2_b32") or (acc.op .. "_" .. name)
     local m = model[cls] or error("std.lds: the target's LDS model has no " .. cls)
-    total = total + M.cost(m, addrs, (nb + 3) // 4, acc.wave)
+    out[#out + 1] = {cls = cls, op = acc.op, wave = acc.wave, addrs = addrs, cycles = M.cost(m, addrs, (nb + 3) // 4, acc.wave)}
+  end
+  -- pairs of 8-byte accesses (see above)
+  for i, x in ipairs(out) do
+    if not x.pair and (x.cls == "read_b64" or x.cls == "write_b64") then
+      for j = i + 1, #out do
+        local y = out[j]
+        if not y.pair and y.cls == x.cls and y.wave == x.wave then
+          local d, same = nil, true
+          for lane = 1, x.wave do
+            local u, v = x.addrs[lane], y.addrs[lane]
+            if (u == false) ~= (v == false) then same = false; break end
+            if u then
+              if d == nil then d = v - u elseif v - u ~= d then same = false; break end
+            end
+          end
+          local ad = d and (d < 0 and -d or d)
+          local pc
+          if same and ad and ad > 0 then
+            if ad % 8 == 0 and ad // 8 <= 255 then pc = x.op .. "2_b64"
+            elseif ad % 512 == 0 and ad // 512 <= 255 then pc = x.op .. "2st64_b64" end
+          end
+          local e = pc and model[pc]
+          if e then
+            x.cls, y.cls, x.pair, y.pair = pc, pc, j, i
+            x.cycles, y.cycles = pass_cost(e, x.addrs, x.wave), pass_cost(e, y.addrs, y.wave)
+            local t = math.max(x.cycles + y.cycles, e.floor or 0)
+            x.pair_cycles, y.pair_cycles = t, t
+            break
+          end
+        end
+      end
+    end
+  end
+  return out
+end
+
+-- Predicted cycles of `accesses` on a layout given by its fields (layout_prices, a pair counted once), or nil when
+-- an access does not fit it.
+function M.layout_cost(f, elem, accesses)
+  local p = M.layout_prices(f, elem, accesses)
+  if not p then return nil end
+  local total = 0
+  for i, x in ipairs(p) do
+    if not x.pair then total = total + x.cycles
+    elseif x.pair > i then total = total + x.pair_cycles end
   end
   return total
 end
 
 -- Access descriptions for derive(): {op = "read" | "write", run = elements a lane moves in one instruction,
 -- wave = lanes, lanes = {[lane + 1] = {row, col} or false}, frag = true for std.mma fragment reads}.
--- frag_access(W): the A/B fragment reads of std.mma atom W from a row-major [rows][K] tile (row = the lane's M/N
--- index, K from W:k0), one access per instruction (runs longer than 16 bytes are cut into 16-byte loads).
-function M.frag_access(W)
+-- frag_access(W [, ksteps]): the A/B fragment reads of std.mma atom W from a row-major [rows][K] tile (row = the
+-- lane's M/N index, K from W:k0), one access per instruction (runs longer than 16 bytes are cut into 16-byte loads),
+-- for `ksteps` consecutive atom K steps (default 2 when a lane's run is 8 bytes, the reads LLVM pairs into
+-- ds_read2_b64 on CDNA; else 1). The tile needs ksteps x W.k columns.
+function M.frag_access(W, ksteps)
   assert(W.lanes_static, "std.lds.frag_access: the atom has no static lane map (lanes_static)")
   local es = ELEM_BYTES[W.ab] or error("std.lds.frag_access: element type " .. tostring(W.ab))
   local step = math.min(W.k_per_lane, 16 // es)
+  -- 8-byte runs: two K steps by default, so the pairs the compiler forms (ds_read2_b64) are priced as such
+  ksteps = ksteps or ((W.k_per_lane * es == 8) and 2 or 1)
   local out = {}
-  for k = 0, W.k_per_lane - 1, step do
-    local lanes = {}
-    for lane = 0, W.wave - 1 do
-      local ln = W:lanes_static(lane)
-      lanes[lane + 1] = {ln.idx, W:k0(ln) + k}
+  for s = 0, ksteps - 1 do
+    for k = 0, W.k_per_lane - 1, step do
+      local lanes = {}
+      for lane = 0, W.wave - 1 do
+        local ln = W:lanes_static(lane)
+        lanes[lane + 1] = {ln.idx, W:k0(ln) + k + s * W.k}
+      end
+      out[#out + 1] = {op = "read", run = math.min(step, W.k_per_lane - k), wave = W.wave, lanes = lanes, frag = true}
     end
-    out[#out + 1] = {op = "read", run = math.min(step, W.k_per_lane - k), wave = W.wave, lanes = lanes, frag = true}
   end
   return out
 end
@@ -330,9 +391,8 @@ function M.derive(p)
   local model = jitkc.import("std.target").lds()
   local label, rank = nil, 3
   local RANK = {UNVERIFIED = 0, SOURCED = 1, VERIFIED = 2}
-  for _, a in ipairs(acc) do
-    local nb = a.run * es
-    local m = model[a.op .. "_" .. WIDTH_NAME[nb]] or model[a.op .. "2_b32"]
+  for _, x in ipairs(M.layout_prices(best.f, p.elem, acc)) do
+    local m = model[x.cls]
     local l = m.label
     local head = l
     for i = 1, #l do if l:sub(i, i) == "(" then head = l:sub(1, i - 1); break end end

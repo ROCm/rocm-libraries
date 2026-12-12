@@ -5,6 +5,13 @@ One line per API change: `[major|minor|patch] module: change`. The library versi
 
 ## Unreleased
 
+- [minor] lds (7), target: the LDS model has the pair and transposing classes the compiler emits on CDNA:
+  `read2_b64`, `read2st64_b64`, `write2_b64` (one pass per offset) and gfx950's `read_tr8_b64`, `read_tr4_b64`,
+  `read_tr6_b96` (UNVERIFIED until probed). `lds.layout_prices(fields, elem, accesses)` prices each access and joins
+  two 8-byte accesses with a lane-constant address difference into the ds_read2_b64 / ds_read2st64_b64 /
+  ds_write2_b64 LLVM forms (`layout_cost` sums it); `frag_access(W [, ksteps])` lists two K steps for 8-byte runs
+  by default, so `derive` sees those pairs. `swizzle = "auto"` can choose differently on CDNA for 8-byte fragments
+  (gfx950: XOR over pad 8, whose paired reads conflict).
 - [minor] mfma (3), wmma (4), mma, block.gemm: low-precision matrix atoms. std.mfma: fp8 / bf8 (A and B
   independently, `opts.b`; FNUZ on gfx942, OCP on gfx950) at 32x32x16 / 16x16x32, i8 -> i32 (32x32x8, 16x16x16 on
   gfx908 / gfx90a; 32x32x16, 16x16x32 on gfx942 / gfx950; 32x32x32, 16x16x64 on gfx950; 4x4x4 everywhere),
