@@ -127,6 +127,22 @@ Tests:
   batch_count: [ 2 ]
   atomics_mode: [ 1 ]
 
+# Uninitialized x1/x2 in the lower double-buffered irregular tile cause 0*Inf=NaN via atomicAdd.
+- name: symv_inf
+  category: quick
+  function: symv
+  precision: *single_double_precisions
+  uplo: [ L ]
+  matrix_size:
+    - { N: 65, lda: 65 } # N mod 32 != 0, double buffered kernels
+  initialization: pos_inf
+  incx: 1
+  incy: 1
+  alpha: 1
+  beta: 0
+  atomics_mode: 1
+  gpu_arch: ['908','90a']
+
 - name: symv_medium
   category: pre_checkin
   function: symv

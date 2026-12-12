@@ -2439,6 +2439,8 @@ ROCBLAS_KERNEL_ILF void rocblas_symv_kernel_lower_double_buffered_non_diagonal_g
     {
         res_1_ = T(0);
         res_2_ = T(0);
+        x1     = T(0);
+        x2     = T(0);
 
         A += DIM_X;
         x += DIM_X * incx;
