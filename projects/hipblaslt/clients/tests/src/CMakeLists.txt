@@ -93,6 +93,7 @@ if(NOT WIN32)
         ${CMAKE_CURRENT_SOURCE_DIR}/multi_gpu_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/cotenant_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/fused_a2a_gtest.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/debug_env_matmul_gtest.cpp
     )
     # A filtered or custom device library may leave out the fused kernels.
     if(HIPBLASLT_ENABLE_DEVICE AND NOT TENSILELITE_LOGIC_FILTER AND NOT HIPBLASLT_LIBLOGIC_PATH)
