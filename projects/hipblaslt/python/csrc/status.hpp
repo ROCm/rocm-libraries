@@ -20,33 +20,40 @@ namespace hipblaslt_py
         }
     };
 
-    // By number, not by enumerator, so a PR that adds a status to hipblas-common.h can name it
-    // here before the installed ROCm the bindings compile against has it. test_errors.py checks
-    // every name and number against the checkout's header. It takes an int, so a value outside
-    // the installed header's enumerators is never stored in a hipblasStatus_t.
+    struct StatusName
+    {
+        hipblasStatus_t value;
+        const char*     name;
+    };
+
+    // Every hipblasStatus_t. enums.cpp binds Python's Status from this table, and
+    // tests/test_enums.py checks it against the header.
+#define HIPBLASLT_PY_STATUS(status) \
+    {                               \
+        status, #status             \
+    }
+    inline constexpr StatusName status_names[] = {
+        HIPBLASLT_PY_STATUS(HIPBLAS_STATUS_SUCCESS),
+        HIPBLASLT_PY_STATUS(HIPBLAS_STATUS_NOT_INITIALIZED),
+        HIPBLASLT_PY_STATUS(HIPBLAS_STATUS_ALLOC_FAILED),
+        HIPBLASLT_PY_STATUS(HIPBLAS_STATUS_INVALID_VALUE),
+        HIPBLASLT_PY_STATUS(HIPBLAS_STATUS_MAPPING_ERROR),
+        HIPBLASLT_PY_STATUS(HIPBLAS_STATUS_EXECUTION_FAILED),
+        HIPBLASLT_PY_STATUS(HIPBLAS_STATUS_INTERNAL_ERROR),
+        HIPBLASLT_PY_STATUS(HIPBLAS_STATUS_NOT_SUPPORTED),
+        HIPBLASLT_PY_STATUS(HIPBLAS_STATUS_ARCH_MISMATCH),
+        HIPBLASLT_PY_STATUS(HIPBLAS_STATUS_HANDLE_IS_NULLPTR),
+        HIPBLASLT_PY_STATUS(HIPBLAS_STATUS_INVALID_ENUM),
+        HIPBLASLT_PY_STATUS(HIPBLAS_STATUS_UNKNOWN),
+    };
+#undef HIPBLASLT_PY_STATUS
+
+    // Takes an int, so a value outside the header's enumerators is never stored in a
+    // hipblasStatus_t.
     inline const char* status_name(int code)
     {
-        struct Name
-        {
-            int         value;
-            const char* name;
-        };
-        static constexpr Name names[] = {
-            {0, "HIPBLAS_STATUS_SUCCESS"},
-            {1, "HIPBLAS_STATUS_NOT_INITIALIZED"},
-            {2, "HIPBLAS_STATUS_ALLOC_FAILED"},
-            {3, "HIPBLAS_STATUS_INVALID_VALUE"},
-            {4, "HIPBLAS_STATUS_MAPPING_ERROR"},
-            {5, "HIPBLAS_STATUS_EXECUTION_FAILED"},
-            {6, "HIPBLAS_STATUS_INTERNAL_ERROR"},
-            {7, "HIPBLAS_STATUS_NOT_SUPPORTED"},
-            {8, "HIPBLAS_STATUS_ARCH_MISMATCH"},
-            {9, "HIPBLAS_STATUS_HANDLE_IS_NULLPTR"},
-            {10, "HIPBLAS_STATUS_INVALID_ENUM"},
-            {11, "HIPBLAS_STATUS_UNKNOWN"},
-        };
-        for(const Name& n : names)
-            if(n.value == code)
+        for(const StatusName& n : status_names)
+            if(static_cast<int>(n.value) == code)
                 return n.name;
         return "HIPBLAS_STATUS_<unmapped>";
     }

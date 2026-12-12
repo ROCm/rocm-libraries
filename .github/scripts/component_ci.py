@@ -154,12 +154,10 @@ COMPONENTS = {
         "projects/hipblaslt/tensilelite/tensilelite/Common/GlobalParameters.py",
         ".github/workflows/component-ci-hipblaslt-jit.yml",
     ],
-    # The opt-in Python bindings. The status test reads hipblas-common.h from
-    # the checkout, so a new status is checked on the PR that adds it.
+    # The opt-in Python bindings. They build and test against a pinned nightly, so
+    # hipBLASLt's own sources and headers don't affect them.
     "hipblaslt_python": [
         "projects/hipblaslt/python/**",
-        "projects/hipblaslt/library/include/hipblaslt/**",
-        "projects/hipblas-common/library/include/**",
         ".github/workflows/component-ci-hipblaslt-python.yml",
         ".github/scripts/hipblaslt_python_lanes.py",
     ],
