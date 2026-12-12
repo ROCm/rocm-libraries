@@ -18,6 +18,12 @@ target_sources(hip_kernel_provider_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/TestRestoredSlotProgramPlan.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestEnginePredictorCensus.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestModelBindingSupport.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/helpers/TestMetadataFillContract.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/helpers/TestMetadataFillGpu.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/helpers/TestMetadataFillHiprtc.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/helpers/TestMetadataFillPlan.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/helpers/TestMetadataFillProgramCache.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/helpers/TestMetadataFillSections.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestPointwiseAddDispatchHandler.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestPointwiseAddMatchers.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestStandalonePointwise.cpp

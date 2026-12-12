@@ -47,9 +47,10 @@
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/LaunchKernelDefinition.hpp"
+#include "engines/kernel_ingestor_engine/helpers/MetadataFillProgram.hpp"
+#include "engines/kernel_ingestor_engine/helpers/UnifiedAttentionMetadataSections.hpp"
 #include "engines/kernel_ingestor_engine/packs/Gfx942AttentionUnified3dArguments.hpp"
 #include "engines/kernel_ingestor_engine/packs/Gfx942AttentionUnified3dGeometry.hpp"
-#include "engines/kernel_ingestor_engine/packs/Gfx942AttentionUnified3dQueryOffsets.hpp"
 #include "engines/kernel_ingestor_engine/packs/SdpaGraphMatch.hpp"
 
 /**
@@ -983,28 +984,6 @@ Gfx942StridedKvArguments stridedKvArguments(const data_objects::TensorAttributes
     return gfx942StridedKvArguments(logicalDims, logicalStrides);
 }
 
-void* allocatePinnedHost(size_t bytes)
-{
-    void* host = nullptr;
-    return hipHostMalloc(&host, bytes) == hipSuccess ? host : nullptr;
-}
-
-/**
- * @brief The process-lifetime pinned `[0, 1, 2, ...]` every plan copies its
- *        `cu_seqlens_q[B+1]` prefix from (see Gfx942GrowOnlyArange for source, lifetime and
- *        thread safety).
- *
- * Shared by all plans and never freed: an in-flight hipMemcpyAsync from any block stays
- * valid with no destructor synchronization. Pinned (hipHostMalloc), so the copy is truly
- * asynchronous; a pageable source would make it wait for the stream on the host.
- */
-Gfx942GrowOnlyArange& pinnedQueryOffsets()
-{
-    // Intentionally leaked: a static destructor would run after HIP may have shut down.
-    static auto* s_offsets = new Gfx942GrowOnlyArange(&allocatePinnedHost);
-    return *s_offsets;
-}
-
 /// Everything launch() needs, owning nothing that points back into the MatchContext or
 /// BoundTokens it came from.
 struct Unified3dLaunchState
@@ -1014,6 +993,11 @@ struct Unified3dLaunchState
     Gfx942AttentionUnified3dWorkspace workspace;
     /// The segment launch's arguments; pointer slots resolved per launch.
     Gfx942Unified3dSegmentArguments segmentArguments;
+    /// What the fill launch writes (seqused_k and cu_seqlens_q), as offsets into the
+    /// workspace; the pointers are resolved per launch.
+    MetadataFillPlan fillPlan;
+    /// The raw architecture name the fill kernel was prepared under, which keys its cache.
+    std::string fillArch;
 };
 
 class PreparedGfx942AttentionUnified3d : public PreparedDispatch
@@ -1024,7 +1008,7 @@ public:
                                      Unified3dLaunchState state)
         : _segment(std::move(segment))
         , _reduce(std::move(reduce))
-        , _state(state)
+        , _state(std::move(state))
     {
     }
 
@@ -1067,16 +1051,6 @@ void requireAligned(const void* pointer, const char* role)
             HIPDNN_PLUGIN_STATUS_BAD_PARAM,
             std::string("gfx942 unified 3d: the ") + role
                 + " device buffer must be 16-byte aligned (vector loads)");
-    }
-}
-
-void requireHip(hipError_t status, const char* what)
-{
-    if(status != hipSuccess)
-    {
-        throw hipdnn_plugin_sdk::HipdnnPluginException(HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
-                                                       std::string("gfx942 unified 3d: ") + what
-                                                           + ": " + hipGetErrorString(status));
     }
 }
 
@@ -1162,6 +1136,16 @@ public:
                     + " segments (i32 offsets)");
         }
 
+        // seqused_k and cu_seqlens_q are written on the stream by the metadata fill kernel. Its
+        // sections are checked before either code object is loaded, so a graph the fill cannot
+        // describe is refused by name without touching an archive. Their offsets come from the
+        // same workspace layout the kernels read, so none can lie outside the workspace.
+        const auto workspace = gfx942AttentionUnified3dWorkspace(
+            problem.batch, problem.numQueryHeads, traits->numSegments, problem.headSize);
+        const auto fillSections
+            = gfx942Unified3dMetadataSections(workspace, problem.batch, problem.seqLenKv);
+        const auto fillPlan = makeMetadataFillPlan(fillSections.data(), fillSections.size());
+
         // Both launches' recorded argument lists are compared before either is loaded:
         // buildIngestorKernelCode compares each one only on its own way to the load, so a
         // wrong reduce list would otherwise surface only after the segment's module loaded.
@@ -1202,13 +1186,14 @@ public:
                                               binding.scale,
                                               stridedKvArguments(*k),
                                               stridedKvArguments(*v));
-        // Grow the shared pinned cu_seqlens_q source now, so launch() never allocates.
-        static_cast<void>(
-            pinnedQueryOffsets().acquire(static_cast<size_t>(state.problem.batch) + 1));
-        state.workspace = gfx942AttentionUnified3dWorkspace(state.problem.batch,
-                                                            state.problem.numQueryHeads,
-                                                            traits->numSegments,
-                                                            state.problem.headSize);
+        state.workspace = workspace;
+        state.fillPlan = fillPlan;
+
+        // The fill kernel is compiled and loaded here, at plan build, after both attention
+        // kernels' loaders, so launch() never compiles and never allocates; a build that
+        // cannot compile it is refused with the reason.
+        state.fillArch = context.deviceProperties.gcnArchName;
+        static_cast<void>(metadataFillPrograms().prepare(context.deviceId, state.fillArch));
 
         // Grid from the GRAPH (batch, heads) and the CANDIDATE's num_segments
         // (_get_3d_pipeline, decode grid).
@@ -1222,22 +1207,24 @@ public:
         reduce.setGridSize(geometry.reduce.gridX, geometry.reduce.gridY, geometry.reduce.gridZ);
 
         return std::make_unique<PreparedGfx942AttentionUnified3d>(
-            std::move(segment), std::move(reduce), state);
+            std::move(segment), std::move(reduce), std::move(state));
     }
 
     /**
-     * Four operations, in order, all on the handle's stream and none waiting on the host:
+     * Three operations, in order, all on the handle's stream and none waiting on the host:
      *
-     *  1. seqused_k[B] = Skv (hipMemsetD32Async). Source: the strided entry's int32 `[B]`
-     *     KV lengths; a dense graph's every sequence has all Skv keys. Lifetime: one launch;
-     *     region `sequsedK` of the workspace. Precondition: none (overwritten every launch).
-     *  2. cu_seqlens_q[B+1] = [0..B] (hipMemcpyAsync of a prefix of the process-lifetime
-     *     pinned pinnedQueryOffsets(), never freed). Same lifetime; region `cuSeqlensQ`.
-     *  3. The segment launch. It writes every (row, head, segment) slot of segm_output /
+     *  1. One metadata fill launch writing both arrays the strided entry takes as caller-owned
+     *     device metadata. seqused_k[B] = Skv: the int32 `[B]` KV lengths, and a dense graph's
+     *     every sequence has all Skv keys. cu_seqlens_q[B+1] = [0..B]: the query offsets, one
+     *     token per sequence. Lifetime: one launch; regions `sequsedK` and `cuSeqlensQ` of the
+     *     workspace. Precondition: none (overwritten every launch). The fill function comes
+     *     from the cache prepare() filled, for this launch's device; it is never compiled
+     *     here.
+     *  2. The segment launch. It writes every (row, head, segment) slot of segm_output /
      *     segm_max / segm_expsum, an empty segment included (`-inf` max, 0 sum), so the f32
      *     scratch needs no initialization. Lifetime: one launch; regions `segmOutput`,
      *     `segmMax`, `segmExpsum`.
-     *  4. The reduce launch, ALWAYS: O is written only here. hipDNN does not zero the
+     *  3. The reduce launch, ALWAYS: O is written only here. hipDNN does not zero the
      *     workspace, and the reduce is what reads it back.
      *
      * The segment arguments are gfx942Unified3dSegmentArguments() (built at prepare), with
@@ -1284,17 +1271,14 @@ public:
         void* sequsedK = base + ws.sequsedK;
         void* cuSeqlensQ = base + ws.cuSeqlensQ;
 
-        requireHip(hipMemsetD32Async(static_cast<hipDeviceptr_t>(sequsedK),
-                                     static_cast<int>(problem.seqLenKv),
-                                     static_cast<size_t>(problem.batch),
-                                     stream),
-                   "filling seqused_k");
-        const size_t offsetCount = static_cast<size_t>(problem.batch) + 1;
-        const int32_t* offsets = pinnedQueryOffsets().acquire(offsetCount);
-        requireHip(
-            hipMemcpyAsync(
-                cuSeqlensQ, offsets, offsetCount * sizeof(int32_t), hipMemcpyHostToDevice, stream),
-            "copying cu_seqlens_q");
+        // Both attention kernels are resolved first: that is where a handle from another
+        // architecture is refused, before anything is enqueued, and it loads this device's
+        // attention module on first use. The fill function for the same device then comes
+        // from bytes prepare() compiled.
+        const auto& segmentKernel = dispatch.segmentForStream(stream);
+        const auto& reduceKernel = dispatch.reduceForStream(stream);
+        launchMetadataFillOnStream(
+            launchDeviceOrdinal(stream), state.fillArch, state.fillPlan, workspace, stream);
 
         Gfx942Unified3dBufferAddresses addresses;
         addresses.segmOutput = segmOutput;
@@ -1306,19 +1290,19 @@ public:
         addresses.sequsedK = sequsedK;
         addresses.cuSeqlensQ = cuSeqlensQ;
         const auto words = gfx942Unified3dArgumentWords(state.segmentArguments, addresses);
-        launchWords(dispatch.segmentForStream(stream),
+        launchWords(segmentKernel,
                     stream,
                     words,
                     std::make_index_sequence<GFX942_UNIFIED_3D_SEGMENT_ARGUMENT_COUNT>{});
         // Changing this list means changing reduceSignature() with it. num_query_heads is
         // passed as i32 (checked at prepare).
-        dispatch.reduceForStream(stream).launch(stream,
-                                                o.ptr,
-                                                segmOutput,
-                                                segmMax,
-                                                segmExpsum,
-                                                sequsedK,
-                                                static_cast<int32_t>(problem.numQueryHeads));
+        reduceKernel.launch(stream,
+                            o.ptr,
+                            segmOutput,
+                            segmMax,
+                            segmExpsum,
+                            sequsedK,
+                            static_cast<int32_t>(problem.numQueryHeads));
     }
 
 private:

@@ -6,10 +6,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <optional>
 #include <string>
-#include <vector>
 
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 
@@ -291,52 +289,6 @@ inline std::optional<UnifiedAttentionWorkspaceLayout>
     return layout;
 }
 
-/**
- * @brief The bytes launch() copies into the workspace: the identity paged-KV metadata.
- *
- *   block_tables[b][j] = b * blocksPerSeq + j        (the cache IS the K/V tensor)
- *   seq_lens[b]        = seqLenKv
- *   query_start_len[b] = b * seqLenQ                 (b = 0..batch)
- *
- * Padding between sections is zero. nullopt exactly when unifiedAttentionWorkspaceLayout()
- * is, and when `batch * seqLenQ` does not fit int32.
- */
-inline std::optional<std::vector<unsigned char>> unifiedAttentionWorkspaceImage(int64_t batch,
-                                                                                int64_t seqLenQ,
-                                                                                int64_t seqLenKv,
-                                                                                int64_t blockSize)
-{
-    const auto layout = unifiedAttentionWorkspaceLayout(batch, seqLenKv, blockSize);
-    int64_t totalQ = 0;
-    if(!layout.has_value() || seqLenQ <= 0 || __builtin_mul_overflow(batch, seqLenQ, &totalQ)
-       || totalQ > INT32_MAX)
-    {
-        return std::nullopt;
-    }
-
-    std::vector<unsigned char> image(layout->totalBytes, 0);
-    const auto put = [&image](std::size_t offset, std::size_t index, int64_t value) {
-        const auto narrow = static_cast<int32_t>(value);
-        std::memcpy(image.data() + offset + index * sizeof(int32_t), &narrow, sizeof(narrow));
-    };
-
-    for(int64_t b = 0; b < batch; ++b)
-    {
-        for(int64_t j = 0; j < layout->blocksPerSeq; ++j)
-        {
-            put(layout->blockTablesOffset,
-                static_cast<std::size_t>(b * layout->blocksPerSeq + j),
-                b * layout->blocksPerSeq + j);
-        }
-        put(layout->seqLensOffset, static_cast<std::size_t>(b), seqLenKv);
-    }
-    for(int64_t b = 0; b <= batch; ++b)
-    {
-        put(layout->queryStartLenOffset, static_cast<std::size_t>(b), b * seqLenQ);
-    }
-    return image;
-}
-
 /// Where the three f32 split-KV segment scratch sections sit, in bytes.
 struct UnifiedAttentionSegmentScratchLayout
 {
@@ -414,9 +366,9 @@ struct UnifiedAttention3DWorkspaceLayout
  *     segm_expsum      f32   [total_q, Hq, num_segments]
  *
  * The reduce kernel's descriptors index the scratch exactly so
- * (`build_unified_attention_reduce_tiled`). Only the identity prefix is host-written; the
- * segment kernel writes every scratch element the reduce reads, including a neutral entry
- * for a segment past the sequence's end, so the scratch needs no initialisation.
+ * (`build_unified_attention_reduce_tiled`). Only the identity prefix is written by the fill
+ * kernel; the segment kernel writes every scratch element the reduce reads, including a neutral
+ * entry for a segment past the sequence's end, so the scratch needs no initialisation.
  *
  * nullopt whenever unifiedAttentionWorkspaceLayout() is, for a non-positive scratch
  * dimension, and for a scratch the kernels' 32-bit element indexing cannot address.

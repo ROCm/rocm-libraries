@@ -101,6 +101,22 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
              HipKernelActivation.hpp
              HipKernelMath.hpp
     )
+
+    # The unified-attention metadata fill kernel the plugin embeds and compiles with hipRTC
+    # when a plan is built. This binary links the engine statically but embeds its own
+    # source table (the plugin's is not pulled from the archive), so the same files and
+    # keys register here too, or the cases that compile it find no source.
+    # The directory is normalized, so each file keeps the one spelling the engine's own
+    # CMakeLists gives it.
+    get_filename_component(_metadata_fill_dir
+        "${CMAKE_CURRENT_SOURCE_DIR}/../engines/kernel_ingestor_engine/helpers" ABSOLUTE)
+    add_kernels_for_embedding(
+        TARGET hip_kernel_provider_tests
+        FILES "${_metadata_fill_dir}/UnifiedAttentionMetadataFill.cpp"
+              "${_metadata_fill_dir}/UnifiedAttentionMetadataFillContract.hpp"
+        KEYS kernel_ingestor_engine/helpers/UnifiedAttentionMetadataFill.cpp
+             UnifiedAttentionMetadataFillContract.hpp
+    )
 endif()
 embed_kernel_sources(
     TARGET hip_kernel_provider_tests
