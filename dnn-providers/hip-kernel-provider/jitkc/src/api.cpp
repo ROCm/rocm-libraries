@@ -5,6 +5,7 @@
 
 #include "api_internal.h"
 #include "core/compiler.h"
+#include "core/env.h"
 #include "core/input_limits.h"
 #include "core/line_endings.h"
 #include "core/portable_math.h"
@@ -1304,6 +1305,17 @@ static std::string compileRequest(const jitkcContext_t* ctx,
     req.emitBir = ((emit & JITKC_EMIT_BIR) != 0u);
     req.emitLlvm = ((emit & JITKC_EMIT_LLVM) != 0u);
     req.emitIsa = ((emit & JITKC_EMIT_ISA) != 0u);
+    const uint32_t flags
+        = ((opts != nullptr)
+           && opts->structSize >= offsetof(jitkcCompileOptions_t, flags) + sizeof(uint32_t))
+              ? opts->flags
+              : 0;
+    if((flags & ~static_cast<uint32_t>(JITKC_COMPILE_DEBUG_LINES)) != 0u)
+    {
+        return "jitkcCompileOptions_t.flags: unknown bits (flags " + std::to_string(flags) + ")";
+    }
+    req.debugLines = ((flags & JITKC_COMPILE_DEBUG_LINES) != 0u)
+                     || jitkc::getEnv("JITKC_DEBUG_LINES").value_or("") == "1";
     return {};
 }
 

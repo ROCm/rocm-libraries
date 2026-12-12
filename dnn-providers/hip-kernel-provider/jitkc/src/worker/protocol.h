@@ -114,6 +114,7 @@ struct CompileMsg
     uint64_t emit = 0; // bit 0 BIR, 1 LLVM, 2 ISA
     std::string stdVersion; // ModuleSet::stdVersion of the host's snapshot
     uint64_t testFault = 0;
+    uint64_t codegenFlags = 0; // bit 0: source-line tables (CompileRequest::debugLines)
 };
 
 struct ResultMsg

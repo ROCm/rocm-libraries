@@ -744,6 +744,7 @@ Outcome Pool::viaWorker(const CompileRequest& req, Artifact& out)
     m.fusionJson = req.fusionJson;
     m.emit = (req.emitBir ? 1u : 0u) | (req.emitLlvm ? 2u : 0u) | (req.emitIsa ? 4u : 0u);
     m.testFault = static_cast<uint64_t>(tlTestFault);
+    m.codegenFlags = req.debugLines ? 1u : 0u;
     const std::vector<uint8_t> frame = encodeCompile(m);
 
     const auto t0 = Clock::now();

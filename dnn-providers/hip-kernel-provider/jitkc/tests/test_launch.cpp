@@ -77,7 +77,7 @@ int main(int argc, char** argv)
         fails += !ok;
     };
     std::printf("C API %d\n", jitkcApiVersion());
-    check("JITKC_API_VERSION 8", jitkcApiVersion() == 8, "");
+    check("JITKC_API_VERSION 9", jitkcApiVersion() == 9, "");
 
     const int n = 1 << 16;
     const size_t bytes = static_cast<size_t>(n) * 4;

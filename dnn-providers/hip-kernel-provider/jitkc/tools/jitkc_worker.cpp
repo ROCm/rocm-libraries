@@ -470,6 +470,7 @@ ResultMsg handle(const CompileMsg& m, bool armed)
     req.emitBir = ((m.emit & 1) != 0u);
     req.emitLlvm = ((m.emit & 2) != 0u);
     req.emitIsa = ((m.emit & 4) != 0u);
+    req.debugLines = ((m.codegenFlags & 1) != 0u);
     req.resolvedModules = &modules;
 
     Artifact art;

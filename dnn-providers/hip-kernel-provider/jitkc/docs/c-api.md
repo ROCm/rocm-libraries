@@ -33,7 +33,7 @@ signature; a complete program is in [`examples/c_api_vecadd/main.c`](../examples
   for paths the code page can represent.
 - Option structs start with `structSize`. Set it to `sizeof` the struct and zero the rest; zero fields take the
   defaults. This lets the structs grow without breaking callers.
-- `jitkcApiVersion()` returns the API version (`JITKC_API_VERSION`, currently 8) and `jitkcBuildId()` the compiler
+- `jitkcApiVersion()` returns the API version (`JITKC_API_VERSION`, currently 9) and `jitkcBuildId()` the compiler
   build: `jitkc-<version>+<commit>`, the last commit that touched the jitkc sources, with `-dirty` when they were
   modified (or an id the packager set). The build identity is part of every content key, so two compiler builds never share
   keys.
@@ -210,6 +210,7 @@ memset(&co, 0, sizeof co);
 co.structSize = sizeof co;
 co.fusionJson = NULL;                  /* or a fusion request, below */
 co.emit = 0;                           /* or JITKC_EMIT_BIR | JITKC_EMIT_LLVM | JITKC_EMIT_ISA */
+co.flags = 0;                          /* or JITKC_COMPILE_DEBUG_LINES */
 jitkcArtifact_t* art;
 jitkcStatus_t s = jitkcCompile(ctx, k, kn, "gfx1151", &co, &art, &d);
 ```
@@ -221,6 +222,14 @@ jitkcStatus_t s = jitkcCompile(ctx, k, kn, "gfx1151", &co, &art, &d);
 - **Emit** keeps intermediate text in the artifact: the BIR, the optimized LLVM IR, or the ISA (the code
   object's code; `docs/cli.md`, `--emit`). Read it with `jitkcArtifactText(art, "bir" | "llvm" | "isa")`. Compiles
   that emit text bypass the in-process cache; the text never changes the code object or its key.
+- **Source-line tables.** `JITKC_COMPILE_DEBUG_LINES` in `flags` (or `JITKC_DEBUG_LINES=1` in the environment of
+  the process that calls `jitkcCompile`) adds DWARF `.debug_*` sections that map each instruction to the kernel-file
+  line, and the module line, that built it, for thread trace and PC sampling (`rocprofv3 --att`) and
+  `llvm-objdump --line-numbers`. The code is unchanged; the content key differs. File names in the tables are the
+  relative names the kernel and its modules have (`vector_add.jitkc`, `std/math.lua`), with no directory.
+  [`kb/skills/jitkc-inspect`](../kb/skills/jitkc-inspect/SKILL.md) describes the use. Unknown `flags` bits are
+  `JITKC_STATUS_INVALID_ARGUMENT`. `flags` is new in API version 9; a `structSize` that ends before it means no
+  flags.
 - **Fusion request.** Kernels declare *hooks* in their descriptor: points where pointwise operations may be
   applied to an input after it is loaded (prologues) or to an output before it is stored (epilogues). A fusion
   request attaches a chain of operations to a hook and may add parameters. For example, on `vector_add`'s

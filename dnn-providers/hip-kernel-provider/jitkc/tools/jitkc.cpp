@@ -5,11 +5,12 @@
 // (the front end, no code generation) runs in this process.
 //   jitkc compile <desc.jitkcd.json> --target gfx1151 [--knob k=v ...] [--knobs '{...}'] [-o out]
 //                [--emit bir,llvm,isa] [--cache DIR]      -> out.co + out.json (+ out.bir/.ll/.s)
+//                [--debug-lines]: source-line tables in the code object (JITKC_COMPILE_DEBUG_LINES)
 //                [--std-dir DIR] [--module-path DIR ...]  (jitkc.import: std location, extra roots)
 //   jitkc check   <desc.jitkcd.json> --target T [--knob k=v ...]
 //   jitkc enumerate <desc.jitkcd.json> --target T [--limit N]  -> every knob vector passing constraints
 //   jitkc schema  <desc.jitkcd.json>
-//   jitkc key     <desc.jitkcd.json> --target T [--knobs ...]    -> the content key, without compiling
+//   jitkc key     <desc.jitkcd.json> --target T [--knobs ...] [--debug-lines]  -> the content key, without compiling
 //   jitkc bir     <desc.jitkcd.json> --target T [--knobs ...] [--std-dir D]  -> BIR text (front end only, no LLVM)
 //                [--batch [--emit bir]]: knob JSON lines on stdin -> "<fnv1a64>" / "FAIL <status>" lines
 //                [--fusion FILE] [--locations]: with a fusion request; BIR with source locations, exact float
@@ -117,6 +118,7 @@ struct Args
     size_t limit = 100000;
     bool batch = false; // bir --batch
     bool locations = false; // bir --locations
+    bool debugLines = false; // compile / key --debug-lines
     std::string memoryCapMb; // --memory-cap-mb N ("" = JITKC_MEMORY_CAP_MB or the default)
     std::string walkBudgetText; // --walk-budget N
     uint64_t walkBudget
@@ -132,7 +134,7 @@ int usage()
         "usage: jitkc {compile|check|enumerate|schema|key|bir} <descriptor.jitkcd.json> "
         "[--target T] [--knob k=v]... "
         "[--knobs JSON] [-o OUT] [--emit bir,llvm,isa] [--cache DIR] [--limit N]\n"
-        "            [--std-dir DIR] [--module-path DIR]...\n"
+        "            [--std-dir DIR] [--module-path DIR]... [--debug-lines] (compile, key)\n"
         "       jitkc hipdnn <descriptor.jitkcd.json> -o DIR [--arch gfx950,gfx1151] [--aot] "
         "[--depfile F] [--cache DIR]\n"
         "            [--aot-select all|defaults] [--artifact-fields|--no-artifact-fields] "
@@ -2685,6 +2687,10 @@ int runCli(int argc, char** argv)
         {
             a.locations = true;
         }
+        else if(s == "--debug-lines")
+        {
+            a.debugLines = true;
+        }
         else if(s == "--aot-select")
         {
             a.aotSelect = next();
@@ -2964,8 +2970,12 @@ int runCli(int argc, char** argv)
     if(a.cmd == "key")
     {
         std::array<char, JITKC_KEY_BYTES> key{};
+        const jitkcCompileOptions_t keyOpts{.structSize = sizeof(jitkcCompileOptions_t),
+                                            .emit = 0,
+                                            .fusionJson = nullptr,
+                                            .flags = a.debugLines ? JITKC_COMPILE_DEBUG_LINES : 0u};
         if(const jitkcStatus_t s
-           = jitkcCompileKey(ctx, k, kn, a.target.c_str(), nullptr, key.data(), key.size(), &d);
+           = jitkcCompileKey(ctx, k, kn, a.target.c_str(), &keyOpts, key.data(), key.size(), &d);
            s != JITKC_STATUS_SUCCESS)
         {
             return failDiag("key", s, d);
@@ -3064,8 +3074,10 @@ int runCli(int argc, char** argv)
     {
         return usage();
     }
-    jitkcCompileOptions_t opts{
-        .structSize = sizeof(jitkcCompileOptions_t), .emit = 0, .fusionJson = nullptr};
+    jitkcCompileOptions_t opts{.structSize = sizeof(jitkcCompileOptions_t),
+                               .emit = 0,
+                               .fusionJson = nullptr,
+                               .flags = a.debugLines ? JITKC_COMPILE_DEBUG_LINES : 0u};
     std::string fusionText;
     if(!a.fusion.empty())
     {

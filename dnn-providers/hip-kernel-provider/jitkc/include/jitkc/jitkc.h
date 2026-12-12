@@ -35,7 +35,8 @@ extern "C" {
 
 /* NOLINTNEXTLINE(modernize-macro-to-enum): public constant; clients may test it with #if */
 #define JITKC_API_VERSION \
-    8 /* 8: on Windows, file paths in and out of the API are UTF-8 (they were the ANSI code page);
+    9 /* 9: jitkcCompileOptions_t.flags, JITKC_COMPILE_DEBUG_LINES (source-line tables)
+                              8: on Windows, file paths in and out of the API are UTF-8 (they were the ANSI code page);
                               a path that is not valid UTF-8 is still read in the ANSI code page
                               7: jitkcContextJitAvailable; the worker is also searched beside the executable and in the
                               install directory
@@ -232,6 +233,16 @@ enum
     JITKC_EMIT_ISA = 1u << 2 /* keep the disassembly */
 };
 
+enum
+{
+    /* Source-line tables: the code object carries DWARF .debug_* sections that map each instruction to
+     * the kernel-file line (and, as an inline frame, the module line) that built it, for profilers'
+     * thread trace and PC sampling (rocprofv3 --att) and llvm-objdump --line-numbers. The code itself
+     * is unchanged; the content key differs. JITKC_DEBUG_LINES=1 in the environment sets it for every
+     * compile. */
+    JITKC_COMPILE_DEBUG_LINES = 1u << 0
+};
+
 typedef struct JitkcCompileOptions
 {
     size_t structSize; /* sizeof(jitkcCompileOptions_t) */
@@ -239,6 +250,7 @@ typedef struct JitkcCompileOptions
     /* Fusion request (schema jitkc.fusion/v0): pointwise chains attached to the hook points
      * the kernel's descriptor declares, plus any extra params they read. NULL = unfused. */
     const char* fusionJson;
+    uint32_t flags; /* JITKC_COMPILE_* bits (API version 9; a smaller structSize means 0) */
 } jitkcCompileOptions_t;
 
 /* target: a processor ("gfx1151", "gfx950") or generic target ("gfx11-generic").

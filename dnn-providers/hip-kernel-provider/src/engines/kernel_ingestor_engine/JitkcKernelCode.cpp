@@ -546,7 +546,7 @@ JitkcLoadedKernel compileEntry(const MatchContext& context,
         }
         const std::string workerEnv = currentWorkerPathEnv();
         const auto ctx = contextForWorkerEnv(workerEnv);
-        const jitkcCompileOptions_t options{sizeof(jitkcCompileOptions_t), 0, fusionJson};
+        const jitkcCompileOptions_t options{sizeof(jitkcCompileOptions_t), 0, fusionJson, 0};
         jitkcArtifact_t* raw = nullptr;
         jitkcDiag_t* diag = nullptr;
         const auto start = std::chrono::steady_clock::now();

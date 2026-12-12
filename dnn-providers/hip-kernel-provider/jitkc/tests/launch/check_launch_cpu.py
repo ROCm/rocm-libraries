@@ -2,7 +2,7 @@
 # Copyright © Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 """The launch API without a GPU runtime (ctest jitkc_launch_no_hip, CPU only):
-- JITKC_API_VERSION is 8 and JITKC_STATUS_RUNTIME_ERROR has its status string;
+- JITKC_API_VERSION is 9 and JITKC_STATUS_RUNTIME_ERROR has its status string;
 - a compile through the C API never loads the HIP runtime (libjitkc has no link-time dependency on it);
 - with JITKC_HIP_RUNTIME naming a missing library, jitkcLaunch and jitkcArtifactPrepare return JITKC_STATUS_RUNTIME_ERROR
   with a diagnostic naming what was tried; invalid handles are JITKC_STATUS_INVALID_ARGUMENT.
@@ -46,7 +46,7 @@ def check(name, ok, detail=""):
         fails.append(name)
 
 
-check("JITKC_API_VERSION 8", L.jitkcApiVersion() == 8, str(L.jitkcApiVersion()))
+check("JITKC_API_VERSION 9", L.jitkcApiVersion() == 9, str(L.jitkcApiVersion()))
 check(
     "JITKC_STATUS_RUNTIME_ERROR status string",
     L.jitkcStatusString(9) == b"GPU runtime error",

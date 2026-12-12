@@ -9,6 +9,7 @@ import ctypes
 import os
 
 OK = 0
+COMPILE_DEBUG_LINES = 1  # JITKC_COMPILE_DEBUG_LINES (jitkcCompileOptions_t.flags)
 STATUS = {
     0: "ok",
     1: "invalid_argument",
@@ -29,6 +30,7 @@ class CompileOptions(ctypes.Structure):
         ("structSize", ctypes.c_size_t),
         ("emit", ctypes.c_uint32),
         ("fusionJson", _s),
+        ("flags", ctypes.c_uint32),
     ]
 
 
@@ -203,8 +205,8 @@ class Api:
         st = self.lib.jitkcKnobsSetJson(kn, enc(knobs_json), ctypes.byref(d))
         return st, kn, self.take_diag(d)
 
-    def compile(self, ctx, k, kn, target, fusion_json=None, emit=0):
-        o = CompileOptions(ctypes.sizeof(CompileOptions), emit, enc(fusion_json))
+    def compile(self, ctx, k, kn, target, fusion_json=None, emit=0, flags=0):
+        o = CompileOptions(ctypes.sizeof(CompileOptions), emit, enc(fusion_json), flags)
         a, d = _p(), _p()
         st = self.lib.jitkcCompile(
             ctx, k, kn, enc(target), ctypes.byref(o), ctypes.byref(a), ctypes.byref(d)

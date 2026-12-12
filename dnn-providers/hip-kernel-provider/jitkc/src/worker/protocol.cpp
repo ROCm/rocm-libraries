@@ -33,6 +33,7 @@ enum Tag : uint16_t
     T_EMIT = 18,
     T_TEST_FAULT = 19,
     T_STD_VERSION = 20, // the host's std version (part of the content key)
+    T_CODEGEN_FLAGS = 21, // CompileMsg::codegenFlags; absent when 0
     T_MOD_NAME = 30,
     T_MOD_PATH = 31,
     T_MOD_CHUNK = 32,
@@ -416,6 +417,10 @@ std::vector<uint8_t> encodeCompile(const CompileMsg& m)
     {
         w.u64(T_TEST_FAULT, m.testFault);
     }
+    if(m.codegenFlags != 0u)
+    {
+        w.u64(T_CODEGEN_FLAGS, m.codegenFlags);
+    }
     return frame(FrameType::COMPILE, w.out);
 }
 
@@ -474,7 +479,11 @@ std::string decodeCompile(const std::vector<uint8_t>& payload, CompileMsg& out)
             {.tag = T_FUSION, .kind = Spec::STR, .dst = &out.fusionJson, .required = true},
             {.tag = T_EMIT, .kind = Spec::U64, .dst = &out.emit, .required = true},
             {.tag = T_STD_VERSION, .kind = Spec::STR, .dst = &out.stdVersion, .required = true},
-            {.tag = T_TEST_FAULT, .kind = Spec::U64, .dst = &out.testFault, .required = false}},
+            {.tag = T_TEST_FAULT, .kind = Spec::U64, .dst = &out.testFault, .required = false},
+            {.tag = T_CODEGEN_FLAGS,
+             .kind = Spec::U64,
+             .dst = &out.codegenFlags,
+             .required = false}},
            "compile request");
        !e.empty())
     {
