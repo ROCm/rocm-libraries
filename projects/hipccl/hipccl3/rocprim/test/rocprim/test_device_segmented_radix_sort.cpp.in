@@ -49,7 +49,9 @@
 #elif ROCPRIM_TEST_SUITE_SLICE == 2
     TYPED_TEST_P(SUITE, SortKeysLargeSegments   ) { sort_keys_large_segments<TestFixture>(); }
     TYPED_TEST_P(SUITE, SortKeysLargeNumSegments   ) { sort_keys_large_num_segments<TestFixture>(); }
-    REGISTER_TYPED_TEST_SUITE_P(SUITE, SortKeysLargeSegments, SortKeysLargeNumSegments);
+    TYPED_TEST_P(SUITE, SortKeysLargeOffsets    ) { sort_keys_large_offsets<TestFixture>(); }
+    TYPED_TEST_P(SUITE, SortKeysLargeDigitCounts) { sort_keys_large_digit_counts<TestFixture>(); }
+    REGISTER_TYPED_TEST_SUITE_P(SUITE, SortKeysLargeSegments, SortKeysLargeNumSegments, SortKeysLargeOffsets, SortKeysLargeDigitCounts);
 #endif
 
 #if ROCPRIM_TEST_TYPE_SLICE == 0

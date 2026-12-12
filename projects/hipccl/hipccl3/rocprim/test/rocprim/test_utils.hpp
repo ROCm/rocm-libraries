@@ -626,6 +626,22 @@ inline auto wrap_in_const(T* ptr) -> typename std::enable_if_t<!MakeConst, T*>
     return ptr;
 }
 
+// Runs a device algorithm with the two-phase temporary storage protocol:
+// func(nullptr, bytes) queries the temporary storage size, then func(d_temp_storage, bytes)
+// runs the algorithm (captured into a graph if use_graphs). Waits for the device to finish.
+//
+// If the temporary storage does not fit into device memory, the test is marked as skipped
+// with GTEST_SKIP() and func is NOT run. GTEST_SKIP() only returns from this function, so
+// a caller that checks the results afterwards must stop if ::testing::Test::IsSkipped(),
+// otherwise it checks output that was never written:
+//
+//     test_utils::test_kernel_wrapper(func, stream, use_graphs);
+//     if(::testing::Test::IsSkipped())
+//     {
+//         return;
+//     }
+//
+// A failure recorded after the skip still fails the test.
 template<typename F>
 inline auto test_kernel_wrapper(F func, hipStream_t stream, const bool use_graphs = false)
 {
@@ -642,8 +658,8 @@ inline auto test_kernel_wrapper(F func, hipStream_t stream, const bool use_graph
     common::device_ptr<void> d_temp_storage;
     if(!d_temp_storage.resize_with_memory_check(temp_storage_size_bytes))
     {
-        std::cout << "Out of memory. Skipping test" << std::endl;
-        return;
+        // func is not run, see above
+        GTEST_SKIP() << "Out of memory. Skipping test";
     }
 
     test_utils::GraphHelper gHelper;
