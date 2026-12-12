@@ -98,6 +98,10 @@ include(src/CMakeLists.txt)
 add_library(rocsparse ${rocsparse_source} ${rocsparse_headers_public})
 add_library(roc::rocsparse ALIAS rocsparse)
 
+if(ROCSPARSE_STRIP_SYMBOLS AND BUILD_SHARED_LIBS AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  target_link_options(rocsparse PRIVATE "$<$<CONFIG:Release>:LINKER:-s>")
+endif()
+
 # Add Windows version resource to library
 if(WIN32 AND BUILD_SHARED_LIBS)
     target_sources(rocsparse PRIVATE "${PROJECT_BINARY_DIR}/version.rc")
