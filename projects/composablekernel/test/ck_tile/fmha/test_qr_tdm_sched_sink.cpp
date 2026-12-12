@@ -358,7 +358,7 @@ struct SinkCase
     const char* name;
     Config config;
 };
-const std::array<SinkCase, 8> kSinkCases{{
+const std::array<SinkCase, 10> kSinkCases{{
     {"DenseNoVirtual",
      Config{.sq       = 128,
             .sk       = 128,
@@ -391,7 +391,39 @@ const std::array<SinkCase, 8> kSinkCases{{
             .masked     = false,
             .has_sink   = false,
             .sink_logit = true}},
+    // sq > sk cases: previously i_y < x_total wrongly blocked sink for all rows
+    // at or past seqlen_k, which meant sink was never active in bottom-right mode.
+    {"BottomRightSqGtSk", Config{.sq = 256, .sk = 128, .sink = 1, .bottom_right = true}},
+    {"TopLeftSqGtSk", Config{.sq = 256, .sk = 128, .left = 1, .sink = 1}},
 }};
+// Host-only unit tests for IsOutOfSinkBound. No GPU needed; exercises the
+// predicate directly against the Valid() oracle above.
+TEST(SinkBoundPredicate, BottomRightSqGtSk)
+{
+    // sq=8, sk=4, left=0, right=0, sink=1, bottom-right alignment.
+    // Before the fix, i_y < x_total (7 < 4 == false) blocked the sink for
+    // rows 4..7, so IsOutOfSinkBound(7, 0) returned true even though key 0
+    // is a valid sink column inside the right boundary.
+    const Config c{.sq = 8, .sk = 4, .left = 0, .right = 0, .sink = 1, .bottom_right = true};
+    auto mask = ck_tile::make_generic_attention_mask_from_lr_window<
+        ck_tile::GenericAttentionMask<true, true>>(c.left, c.right, c.sink, c.sq, c.sk, false);
+    for(int q = 0; q < c.sq; ++q)
+        for(int k = 0; k < c.sk; ++k)
+            EXPECT_EQ(mask.IsOutOfSinkBound(q, k), !Valid(c, q, k)) << "q=" << q << " k=" << k;
+}
+TEST(SinkBoundPredicate, TopLeftSqGtSk)
+{
+    // sq=8, sk=4, left=1, right=0 (causal), sink=1, top-left alignment.
+    // Before the fix, i_y < x_total (5 < 4 == false) blocked the sink for
+    // rows 4..7 even though those rows can still see key 0 through the sink.
+    const Config c{.sq = 8, .sk = 4, .left = 1, .right = 0, .sink = 1, .bottom_right = false};
+    auto mask = ck_tile::make_generic_attention_mask_from_lr_window<
+        ck_tile::GenericAttentionMask<true, true>>(c.left, c.right, c.sink, c.sq, c.sk, true);
+    for(int q = 0; q < c.sq; ++q)
+        for(int k = 0; k < c.sk; ++k)
+            EXPECT_EQ(mask.IsOutOfSinkBound(q, k), !Valid(c, q, k)) << "q=" << q << " k=" << k;
+}
+
 class QrTdmSchedSink : public ck_tile::test::Gfx125FmhaTest,
                        public ::testing::WithParamInterface<std::tuple<int, bool>>
 {
@@ -406,7 +438,7 @@ TEST_P(QrTdmSchedSink, DirectPaddedBatch)
 }
 INSTANTIATE_TEST_SUITE_P(VirtualAndRealPrefix,
                          QrTdmSchedSink,
-                         ::testing::Combine(::testing::Range(0, 8), ::testing::Bool()),
+                         ::testing::Combine(::testing::Range(0, 10), ::testing::Bool()),
                          [](const ::testing::TestParamInfo<QrTdmSchedSink::ParamType>& case_info) {
                              const auto index = std::get<0>(case_info.param);
                              const auto lse   = std::get<1>(case_info.param);
