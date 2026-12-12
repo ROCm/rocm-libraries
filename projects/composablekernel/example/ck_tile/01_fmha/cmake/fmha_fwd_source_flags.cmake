@@ -10,9 +10,11 @@ function(ck_tile_fmha_fwd_get_source_compile_options fwd_blob_name out_var)
   # exchange S (d512's). Those stay in the default mode, where the hardware holds an
   # instruction until its operands are written; the other instances sync their row sums once,
   # after the main loop. The pipeline refuses to compile such an instance with
-  # CK_TILE_FMHA_FWD_EXPERT_SCHEDULING, defined here with the option, so the name match below
-  # and the pipeline's condition cannot differ. (The split-KV instances, fmha_fwd_splitkv_*,
-  # keep the default.)
+  # CK_TILE_FMHA_FWD_EXPERT_SCHEDULING, defined here with the option, so an instance the
+  # pipeline refuses cannot be built in this mode through this function; an instance the name
+  # match leaves out builds in the default mode, and the global CK_ENABLE_EXPERT_SCHEDULING
+  # option, which sets the mode without the definition, is outside this check. (The split-KV
+  # instances, fmha_fwd_splitkv_*, keep the default.)
   # Clang before 24 omits a required wait after the MX async scale loads in this mode (both
   # pipelines stage MX scales so).
   set(expert_scheduling

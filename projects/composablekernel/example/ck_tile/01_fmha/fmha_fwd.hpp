@@ -963,18 +963,21 @@ inline bool fmha_fwd_seqlens_near_mean(int64_t longest, int64_t count, int64_t t
     return 8 * longest * count <= 9 * total;
 }
 
-// Whether folding the query heads of a KV head into one tile leaves the grid short of
-// blocks: a short query (up to 16 rows per head) folded past qr_tdm_pingpong's 16-row tile
-// runs nhead_ratio times fewer blocks, on a grid the unfolded heads fill less than twice
-// over.
+// Whether folding the query heads of a KV head into one tile leaves the grid short of blocks:
+// a short query (one head's rows fit qr_tdm_pingpong's smallest tile) folded past that tile
+// runs nhead_ratio times fewer blocks, on a grid the unfolded heads fill less than
+// min_blocks_per_cu times over.
 inline bool fmha_fwd_pack_gqa_leaves_grid_short(ck_tile::index_t batch,
                                                 ck_tile::index_t nhead_q,
                                                 ck_tile::index_t nhead_ratio,
                                                 ck_tile::index_t seqlen_q,
                                                 unsigned num_cus)
 {
-    return seqlen_q >= 1 && seqlen_q <= 16 && nhead_ratio * seqlen_q > 16 &&
-           1LL * batch * nhead_q < 2LL * num_cus;
+    constexpr ck_tile::index_t smallest_tile_rows = 16; // of qr_tdm_pingpong's Q tiles
+    constexpr long long min_blocks_per_cu         = 2;
+    return seqlen_q >= 1 && seqlen_q <= smallest_tile_rows &&
+           nhead_ratio * seqlen_q > smallest_tile_rows &&
+           1LL * batch * nhead_q < min_blocks_per_cu * num_cus;
 }
 
 // Batch-mode decode GQA whose query heads fold into one tile of query rows per KV head.
@@ -1918,8 +1921,8 @@ ck_tile::index_t fmha_fwd_block_scale_size_kv(const std::string& data_type,
                                               ck_tile::index_t hdim_q,
                                               ck_tile::index_t hdim_v);
 
-// Generated: whether dispatch's head-dim case for these traits holds a qr_tdm_pingpong
-// 16-row (short-query) tile serving them.
+// Generated: whether dispatch's head-dim case for these traits holds a qr_tdm_pingpong 16-row
+// tile serving them.
 bool fmha_fwd_has_short_query_tile(fmha_fwd_traits traits);
 
 struct fmha_fwd_pagedkv_traits

@@ -1316,9 +1316,10 @@ def qr_tdm_pingpong_packgqa_pipelines(hdim_pair, mask_impl, qscales, lses=("f", 
     """qr_tdm_pingpong's packed-GQA decode pipelines: the query heads of a KV head fold into
     one tile's rows (TileFmhaMergeHeadsTraits; fmha_fwd_can_merge_head_groups), so each KV
     head's K/V is read once. Merged rows take their heads' q descales and sink logits
-    (FmhaPipeline::MergedHeads) but no bias; and their row index is a head's, so the masks are none or,
-    with one query per head, any (a bottom-right causal one first, then windows). Batch
-    mode, row-major V; dispatched ahead of the unmerged pipelines."""
+    (Problem::kMergeNumHeadGroupsSeqLenQ in the pipeline) but no bias; and their row index is
+    a head's, so the masks are none or, with one query per head, any (a bottom-right causal
+    one first, then windows). Batch mode, row-major V; dispatched ahead of the unmerged
+    pipelines."""
     causal = "causal"
     no_mask = "s_no" if mask_impl == "simplified" else "no"
     # any window: the pipeline gives every merged row the single query row's key range
