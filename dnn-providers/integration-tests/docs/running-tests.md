@@ -937,6 +937,45 @@ The zero-tests guard applies only when bundles are enabled **and** you gave
   sources (`--dvc-projects`), and the fetch fails when a blob is missing, so its
   test jobs run `hipdnn_golden_data_tests` with golden data.
 
+### Running a subset of CI
+
+TheRock Multi-Arch CI selects tests only by tier label (`test:<component>` and
+`test_filter:<tier>` PR labels), so it cannot take a `--gtest_filter`. To run
+only some bundle ops on CI hardware, dispatch
+[`therock-filtered-tests.yml`](../../../.github/workflows/therock-filtered-tests.yml)
+against the artifacts of an existing Multi-Arch CI run:
+
+| Input | Example | Meaning |
+| --- | --- | --- |
+| `artifact_run_id` | `45422994674` | The Multi-Arch CI run whose build to test. |
+| `linux_amdgpu_families` | `gfx90a,gfx94X,gfx950` or `all` | Linux families, same names as Multi-Arch CI (`gfx94X` or `gfx94X-dcgpu`). `all` runs every family that has a Linux test runner. `none` skips Linux. |
+| `windows_amdgpu_families` | `none` or `all` | Windows families, same names as Multi-Arch CI. `all` runs every family that has a Windows test runner. `none` skips Windows. |
+| `components` | `miopenprovider,hipkernelprovider` | Any of `hipdnn-integration-tests`, `miopenprovider`, `hipkernelprovider`, `hipblasltprovider`. |
+| `test_type` | `standard` | Tier. The run is cumulative, as in CI: `standard` also runs the `quick` suites of the selected ops. |
+| `ops` | `BatchnormInference,BatchnormInferencePointwise` | Bundle operation directories (globs allowed). Each must exist in the selected tiers. |
+| `gtest_filter` | `quick_BatchnormInference_Default.*` | Advanced. A raw filter used instead of `ops`. |
+| `tier_only` | `true` | With `ops`, run only `test_type` itself, not the lower tiers. |
+
+Before TheRock's normal test runner starts, the workflow runs
+`.github/scripts/filter_ctest_gtests.py`. It rewrites each bundle entry in the
+generated `CTestTestfile.cmake` that carries the tier label. It narrows the
+positive filter to `<tier>_<Op>_*` for the selected ops and keeps the entry's own
+exclusions (`*DISABLED*`, `*_SdpaFwdPlan_*`, ...). It drops entries that do not
+run bundle suites (unit tests, `--benchmark-reference` checks) and runs one
+shard. The harness still applies the support claims, so an engine that does not
+claim an op skips it, and a run in which every test skipped does not fail: count
+the skips (see [Runs that look green but are not](#runs-that-look-green-but-are-not)).
+
+To see what the workflow will run, try the script on a local copy of an
+installed `CTestTestfile.cmake`:
+
+```bash
+python .github/scripts/filter_ctest_gtests.py --test-dir <copy of bin/miopen_plugin> \
+  --tier standard --ops BatchnormInference,BatchnormInferencePointwise --dry-run
+```
+
+Linux only. It tests an existing run's artifacts and never builds.
+
 ## Troubleshooting
 
 | Symptom | Fix |

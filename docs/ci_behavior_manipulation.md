@@ -31,6 +31,12 @@ this page went stale before.
   default on pull requests and pushes, and are enabled through
   [workflow dispatch](https://github.com/ROCm/rocm-libraries/actions/workflows/therock-multi-arch-ci.yml)
   inputs.
+- To run only some tests (for example two hipDNN bundle ops at the `standard`
+  tier, or a raw `--gtest_filter`) on an existing run's artifacts, dispatch
+  [TheRock Filtered Tests](https://github.com/ROCm/rocm-libraries/actions/workflows/therock-filtered-tests.yml).
+  TheRock's reusable workflows select tests only by tier label, so the main CI
+  cannot take a gtest filter. See "Running a subset of CI" in
+  [`running-tests.md`](../dnn-providers/integration-tests/docs/running-tests.md#running-a-subset-of-ci).
 
 ## Coming from math-ci
 

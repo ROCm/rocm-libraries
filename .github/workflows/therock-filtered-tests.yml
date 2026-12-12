@@ -1,0 +1,268 @@
+# Copyright Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+
+# TheRock Filtered Tests
+#
+# Run a chosen slice of the library test suites against the artifacts of an
+# existing "TheRock Multi-Arch CI" run, instead of the whole tier.
+#
+# Why this is a separate workflow: TheRock's reusable test workflows select
+# tests only by CTest label (quick/standard/comprehensive/full) and have a fixed
+# environment, so `therock-multi-arch-ci.yml` cannot forward a `--gtest_filter`
+# to them. This workflow keeps TheRock's normal test runner and prepends one
+# step to its `test_script`: `.github/scripts/filter_ctest_gtests.py` narrows
+# the generated `CTestTestfile.cmake` entries to the bundle ops (or raw gtest
+# filter) you ask for. The main CI workflow is not touched.
+#
+# Example (hipDNN bundle ops, standard tier, MIOpen + hipKernel providers):
+#   artifact_run_id:          <Multi-Arch CI run id>
+#   linux_amdgpu_families:    all
+#   windows_amdgpu_families:  none
+#   components:               miopenprovider,hipkernelprovider
+#   test_type:                standard
+#   ops:                      BatchnormInference,BatchnormInferencePointwise
+#
+# See dnn-providers/integration-tests/docs/running-tests.md ("Running a subset
+# of CI").
+
+name: TheRock Filtered Tests
+
+run-name: >-
+  Filtered tests (${{ inputs.test_type }}, ${{ inputs.components }},
+  ${{ inputs.ops || inputs.gtest_filter }}) on run ${{ inputs.artifact_run_id }}
+
+on:
+  # Temporary, so a push of this branch runs the workflow before the file
+  # exists on develop. Remove this push trigger before merge.
+  push:
+    branches:
+      - users/amsha-amd/therock-filtered-tests
+  workflow_dispatch:
+    inputs:
+      artifact_run_id:
+        description: >-
+          ID of the TheRock Multi-Arch CI run whose build artifacts to test
+          (the number in the run URL). The run must have uploaded test artifacts.
+          A push of users/amsha-amd/therock-filtered-tests uses 48484458624.
+        required: true
+        type: string
+        default: "48484458624"
+      linux_amdgpu_families:
+        description: >-
+          Comma-separated Linux families, same names as Multi-Arch CI
+          (gfx94X or gfx94X-dcgpu). Use "all" for every family that has a
+          Linux test runner, or "none" to skip Linux.
+        required: true
+        type: string
+        default: gfx90a,gfx94X,gfx950
+      windows_amdgpu_families:
+        description: >-
+          Comma-separated Windows families, same names as Multi-Arch CI.
+          Use "all" for every family that has a Windows test runner, or
+          "none" to skip Windows.
+        required: true
+        type: string
+        default: none
+      components:
+        description: >-
+          Comma-separated components: hipdnn-integration-tests, miopenprovider,
+          hipkernelprovider, hipblasltprovider
+        required: true
+        type: string
+        default: miopenprovider,hipkernelprovider
+      test_type:
+        description: >-
+          Tier (CTest label). Cumulative: standard also runs quick.
+        required: true
+        type: choice
+        default: quick
+        options:
+          - quick
+          - standard
+          - comprehensive
+          - full
+      ops:
+        description: >-
+          hipDNN bundle ops to run, comma-separated; globs allowed. Example:
+          BatchnormInference,BatchnormInferencePointwise. Checked against the
+          bundle directories. Leave empty when using gtest_filter.
+        required: false
+        type: string
+        default: ""
+      gtest_filter:
+        description: >-
+          Raw gtest filter (advanced), used instead of ops. Example:
+          quick_BatchnormInference_Default.*
+        required: false
+        type: string
+        default: ""
+      tier_only:
+        description: With ops, run only test_type itself, not the lower tiers
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  configure:
+    name: Configure filtered test matrix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      components: ${{ steps.matrix.outputs.components }}
+      therock-ref: ${{ steps.env.outputs.therock-ref }}
+    env:
+      # A push has no workflow_dispatch inputs. These three values are the
+      # branch trial; a manual dispatch uses the inputs instead.
+      COMPONENTS: ${{ github.event_name == 'push' && 'hipdnn-integration-tests,miopenprovider,hipkernelprovider' || inputs.components }}
+      TEST_TYPE: ${{ github.event_name == 'push' && 'comprehensive' || inputs.test_type }}
+      OPS: ${{ github.event_name == 'push' && 'BatchnormInference,BatchnormInferencePointwise' || inputs.ops }}
+      GTEST_FILTER: ${{ inputs.gtest_filter }}
+      TIER_ONLY: ${{ inputs.tier_only }}
+      LINUX_AMDGPU_FAMILIES: ${{ github.event_name == 'push' && 'gfx90a,gfx94X,gfx950' || inputs.linux_amdgpu_families }}
+      WINDOWS_AMDGPU_FAMILIES: ${{ github.event_name == 'push' && 'none' || inputs.windows_amdgpu_families }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout scripts
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          sparse-checkout: |
+            .github/scripts
+            .github/actions
+          persist-credentials: false
+
+      - name: Load CI environment
+        id: env
+        uses: ./.github/actions/ci-env
+
+      - name: Checkout TheRock
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: ROCm/TheRock
+          ref: ${{ steps.env.outputs.therock-ref }}
+          path: TheRock
+          sparse-checkout: build_tools
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: "3.12"
+
+      - name: Validate request and build TheRock test labels
+        id: labels
+        run: python .github/scripts/filtered_tests_matrix.py labels
+
+      - name: Build a test matrix for each family
+        id: matrix
+        working-directory: TheRock
+        env:
+          TEST_LABELS: ${{ steps.labels.outputs.test_labels }}
+        run: |
+          python - << 'PY'
+          import json, os, subprocess, sys
+          sys.path.insert(0, "build_tools")
+          sys.path.insert(0, "../.github/scripts")
+          from github_actions.amdgpu_family_matrix import (  # noqa: E402
+              get_all_families_for_trigger_types,
+              get_cpu_test_runner,
+          )
+          import filtered_tests_matrix as filt_matrix  # noqa: E402
+
+          try:
+              matrix = get_all_families_for_trigger_types([])
+              selected = []
+              for platform, raw in (
+                  ("linux", os.environ["LINUX_AMDGPU_FAMILIES"]),
+                  ("windows", os.environ["WINDOWS_AMDGPU_FAMILIES"]),
+              ):
+                  selected.extend(filt_matrix.resolve_families(raw, platform, matrix))
+          except filt_matrix.MatrixError as error:
+              print(f"::error::{error}", file=sys.stderr)
+              sys.exit(1)
+          if not selected:
+              print("::error::no families selected", file=sys.stderr)
+              sys.exit(1)
+          cpu_runners = {
+              "linux": "ubuntu-24.04",
+              "windows": get_cpu_test_runner("windows"),
+          }
+          combined = []
+          for spec in selected:
+              family = spec["amdgpu_family"]
+              platform = spec["platform"]
+              fetched = os.environ["RUNNER_TEMP"] + f"/fetched-{platform}-{family}.txt"
+              env = os.environ.copy()
+              env.update(
+                  AMDGPU_FAMILIES=family,
+                  AMDGPU_TARGETS=spec["amdgpu_targets"],
+                  TEST_RUNS_ON=spec["test_runs_on"],
+                  TEST_RUNS_ON_CPU=cpu_runners[platform],
+                  BUILD_VARIANT="release",
+                  SKIP_STAGES="",
+                  GITHUB_OUTPUT=fetched,
+              )
+              subprocess.run(
+                  [
+                      "python",
+                      "build_tools/github_actions/fetch_test_configurations.py",
+                      f"--platform={platform}",
+                  ],
+                  check=True,
+                  env=env,
+              )
+              components = ""
+              for line in open(fetched, encoding="utf-8"):
+                  if line.startswith("components="):
+                      components = line.split("=", 1)[1].strip()
+              env["COMPONENTS_JSON"] = components
+              env["GITHUB_OUTPUT"] = (
+                  os.environ["RUNNER_TEMP"] + f"/narrowed-{platform}-{family}.txt"
+              )
+              narrowed = subprocess.run(
+                  ["python", "../.github/scripts/filtered_tests_matrix.py", "matrix"],
+                  env=env,
+                  capture_output=True,
+                  text=True,
+              )
+              if narrowed.returncode != 0:
+                  sys.stderr.write(narrowed.stdout + narrowed.stderr)
+                  sys.exit(narrowed.returncode)
+              for item in json.loads(narrowed.stdout):
+                  item["platform"] = platform
+                  item["amdgpu_family"] = family
+                  item["amdgpu_targets"] = spec["amdgpu_targets"]
+                  combined.append(item)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as handle:
+              handle.write("components=" + json.dumps(combined) + "\n")
+          described = ", ".join(f"{spec['platform']}:{spec['amdgpu_family']}" for spec in selected)
+          print(f"scheduled {len(combined)} jobs across {described}")
+          PY
+
+  test:
+    name: ${{ matrix.components.amdgpu_family }} ${{ matrix.components.job_name }}
+    needs: configure
+    if: ${{ needs.configure.outputs.components != '' && needs.configure.outputs.components != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        components: ${{ fromJSON(needs.configure.outputs.components) }}
+    # TheRock ref: must match .github/actions/ci-env (therock-ref).
+    # NOTE: reusable-workflow refs cannot be expressions, so update this
+    # literal together with ci-env when TheRock is bumped.
+    uses: ROCm/TheRock/.github/workflows/test_component.yml@6556692441938aa778423281e998f54c116b38cd # 2026-12-04
+    with:
+      artifact_run_id: ${{ inputs.artifact_run_id || '48484458624' }}
+      artifact_group: multi-arch-release
+      amdgpu_families: ${{ matrix.components.amdgpu_family }}
+      amdgpu_targets: ${{ matrix.components.amdgpu_targets }}
+      test_runs_on: ${{ matrix.components.test_runner }}
+      platform: ${{ matrix.components.platform }}
+      component: ${{ toJSON(matrix.components) }}
+      release_type: ci
+      repository: ROCm/TheRock
+      ref: 6556692441938aa778423281e998f54c116b38cd
+      build_variant: release
+    secrets: inherit
