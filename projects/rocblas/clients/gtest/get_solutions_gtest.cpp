@@ -31,6 +31,7 @@
 #include "type_dispatch.hpp"
 #include <cctype>
 #include <cstring>
+#include <initializer_list>
 #include <type_traits>
 
 namespace
@@ -142,6 +143,115 @@ namespace
     };
 
 #if(BUILD_WITH_TENSILE)
+    TEST(gemm_ex_get_solutions_empty, returns_zero_count)
+    {
+        rocblas_local_handle handle;
+        constexpr auto       type  = rocblas_datatype_f32_r;
+        const float          alpha = 1.0f, beta = 0.0f;
+
+        // All leading dimensions are valid even when a dimension or batch count is zero.
+        for(int kind = 0; kind < 3; ++kind)
+            for(int empty = 0; empty < (kind ? 3 : 2); ++empty)
+                for(bool query_count : {true, false})
+                {
+                    const rocblas_int m       = empty == 0 ? 0 : 1;
+                    const rocblas_int n       = empty == 1 ? 0 : 1;
+                    const rocblas_int batches = empty == 2 ? 0 : 1;
+                    rocblas_int       size    = query_count ? 123 : 1;
+                    rocblas_int       index   = 456;
+                    rocblas_int*      list    = query_count ? nullptr : &index;
+                    rocblas_status    status;
+                    if(kind == 0)
+                        status = rocblas_gemm_ex_get_solutions(handle,
+                                                               rocblas_operation_none,
+                                                               rocblas_operation_none,
+                                                               m,
+                                                               n,
+                                                               1,
+                                                               &alpha,
+                                                               nullptr,
+                                                               type,
+                                                               1,
+                                                               nullptr,
+                                                               type,
+                                                               1,
+                                                               &beta,
+                                                               nullptr,
+                                                               type,
+                                                               1,
+                                                               nullptr,
+                                                               type,
+                                                               1,
+                                                               type,
+                                                               rocblas_gemm_algo_standard,
+                                                               0,
+                                                               list,
+                                                               &size);
+                    else if(kind == 1)
+                        status = rocblas_gemm_batched_ex_get_solutions(handle,
+                                                                       rocblas_operation_none,
+                                                                       rocblas_operation_none,
+                                                                       m,
+                                                                       n,
+                                                                       1,
+                                                                       &alpha,
+                                                                       nullptr,
+                                                                       type,
+                                                                       1,
+                                                                       nullptr,
+                                                                       type,
+                                                                       1,
+                                                                       &beta,
+                                                                       nullptr,
+                                                                       type,
+                                                                       1,
+                                                                       nullptr,
+                                                                       type,
+                                                                       1,
+                                                                       batches,
+                                                                       type,
+                                                                       rocblas_gemm_algo_standard,
+                                                                       0,
+                                                                       list,
+                                                                       &size);
+                    else
+                        status = rocblas_gemm_strided_batched_ex_get_solutions(
+                            handle,
+                            rocblas_operation_none,
+                            rocblas_operation_none,
+                            m,
+                            n,
+                            1,
+                            &alpha,
+                            nullptr,
+                            type,
+                            1,
+                            1,
+                            nullptr,
+                            type,
+                            1,
+                            1,
+                            &beta,
+                            nullptr,
+                            type,
+                            1,
+                            1,
+                            nullptr,
+                            type,
+                            1,
+                            1,
+                            batches,
+                            type,
+                            rocblas_gemm_algo_standard,
+                            0,
+                            list,
+                            &size);
+                    EXPECT_EQ(status, rocblas_status_success) << kind << ':' << empty;
+                    EXPECT_EQ(size, query_count ? 0 : 1) << kind << ':' << empty;
+                    EXPECT_EQ(index, 456) << kind << ':' << empty;
+                }
+    }
+
     // ----------------------------------------------------------------------------
     // gemm_ex
     // gemm_batched_ex
@@ -163,10 +273,8 @@ namespace
         Ti,
         To,
         Tc,
-        std::enable_if_t<
-            !std::is_same_v<
-                Ti,
-                void> && !(std::is_same_v<Ti, Tc> && std::is_same_v<Ti, rocblas_bfloat16>)>>
+        std::enable_if_t<!std::is_same_v<Ti, void>
+                         && !(std::is_same_v<Ti, Tc> && std::is_same_v<Ti, rocblas_bfloat16>)>>
         : rocblas_test_valid
     {
         void operator()(const Arguments& arg)

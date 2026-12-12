@@ -36,6 +36,14 @@ if( BUILD_WITH_TENSILE )
   )
 endif()
 
+# The nonbatched get_solutions entry point exists with either backend, so its
+# contract tests are registered whenever Tensile or hipBLASLt is enabled. The
+# batched cases inside the file remain guarded by BUILD_WITH_TENSILE.
+set(rocblas_get_solutions_test_source)
+if( BUILD_WITH_TENSILE OR BUILD_WITH_HIPBLASLT )
+  set(rocblas_get_solutions_test_source get_solutions_empty_gtest.cpp)
+endif()
+
 set(rocblas_no_tensile_test_source
     # general
     rocblas_gtest_main.cpp
@@ -122,7 +130,7 @@ set(rocblas_no_tensile_test_source
 # Keep ${rocblas_tensile_test_source} first, so that multiheaded tests are the
 # first to initialize Tensile.
 
-add_executable( rocblas-test ${rocblas_tensile_test_source} ${rocblas_no_tensile_test_source} )
+add_executable( rocblas-test ${rocblas_tensile_test_source} ${rocblas_get_solutions_test_source} ${rocblas_no_tensile_test_source} )
 
 if (WIN32)
   target_compile_definitions( rocblas-test PRIVATE _SILENCE_EXPERIMENTAL_FILESYSTEM_DEPRECATION_WARNING ${BLIS_DEFINES} )
