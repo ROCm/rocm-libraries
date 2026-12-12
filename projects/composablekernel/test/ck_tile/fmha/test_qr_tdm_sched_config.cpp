@@ -355,42 +355,42 @@ TYPED_TEST(QrTdmSplitKVConfig, SplitTailIsAlwaysPredicated)
 template <typename T>
 struct M256Config
 {
-    using Shape   = TileFmhaShape<sequence<256, 128, 32, 128, 32, 128>,
-                                  sequence<8, 1, 1>,
-                                  sequence<16, 16, 32>,
-                                  sequence<8, 1, 1>,
-                                  sequence<16, 16, 32>,
-                                  true>;
-    using Traits  = TileFmhaTraits<true,
-                                   true,
-                                   true,
-                                   true,
-                                   false,
-                                   BlockAttentionBiasEnum::NO_BIAS,
-                                   false,
-                                   true,
-                                   false,
-                                   BlockAttentionQuantScaleEnum::NO_SCALE,
-                                   1,
-                                   false,
-                                   false>;
-    using Problem = BlockFmhaPipelineProblem<T,
-                                             T,
-                                             T,
-                                             float,
-                                             float,
-                                             T,
-                                             std::uint8_t,
-                                             float,
-                                             T,
-                                             float,
-                                             T,
-                                             Shape,
-                                             false,
-                                             ComposedAttention<0, CK_TILE_FMHA_FWD_FAST_EXP2>,
-                                             SimplifiedGenericAttentionMask<false>,
-                                             false,
-                                             Traits>;
+    using Shape    = TileFmhaShape<sequence<256, 128, 32, 128, 32, 128>,
+                                   sequence<8, 1, 1>,
+                                   sequence<16, 16, 32>,
+                                   sequence<8, 1, 1>,
+                                   sequence<16, 16, 32>,
+                                   true>;
+    using Traits   = TileFmhaTraits<true,
+                                    true,
+                                    true,
+                                    true,
+                                    false,
+                                    BlockAttentionBiasEnum::NO_BIAS,
+                                    false,
+                                    true,
+                                    false,
+                                    BlockAttentionQuantScaleEnum::NO_SCALE,
+                                    1,
+                                    false,
+                                    false>;
+    using Problem  = BlockFmhaPipelineProblem<T,
+                                              T,
+                                              T,
+                                              float,
+                                              float,
+                                              T,
+                                              std::uint8_t,
+                                              float,
+                                              T,
+                                              float,
+                                              T,
+                                              Shape,
+                                              false,
+                                              ComposedAttention<0, CK_TILE_FMHA_FWD_FAST_EXP2>,
+                                              SimplifiedGenericAttentionMask<false>,
+                                              false,
+                                              Traits>;
     using Geometry = FmhaTdmSchedGeometryFor<Problem>;
     using Policy   = FmhaTdmSchedPolicyFor<Problem>;
 };
@@ -941,6 +941,77 @@ TEST(QrTdmSchedKernelContract, IsSupportedArgumentValidatesHeadDimsMasksM64SpanA
                 fmha_fwd_create_kargs_and_grids<UnmaskedD64GroupKernel>(unmasked_args);
             EXPECT_EQ(ug_non.group_num_xcds, 0u);
             EXPECT_FALSE(ug_non.enable_256cu_wgp_l2);
+        }
+
+        // Batch-mode GroupWgpL2 eligibility, EBO zero-overhead on non-eligible batch kernels,
+        // and MakeKargs (256 CU, 8 XCC) topology gating.
+        using BatchD128MaskProb =
+            typename test::Model<128, false, true, false, bf16_t, 128, 128, 128>::Problem;
+        using BatchD128MaskKernel =
+            FmhaFwdKernel<BlockFmhaPipelineQRKSVSTdmSched<BatchD128MaskProb>, EpilogueBf16>;
+        using BatchD128UnmaskedProb =
+            typename test::Model<128, false, false, false, bf16_t, 128, 128, 128>::Problem;
+        using BatchD128UnmaskedKernel =
+            FmhaFwdKernel<BlockFmhaPipelineQRKSVSTdmSched<BatchD128UnmaskedProb>, EpilogueBf16>;
+        using BatchD64N64MaskProb =
+            typename test::Model<64, false, true, false, bf16_t, 64, 64, 128>::Problem;
+        using BatchD64N64MaskKernel =
+            FmhaFwdKernel<BlockFmhaPipelineQRKSVSTdmSched<BatchD64N64MaskProb>, EpilogueBf16>;
+        using BatchD192N128MaskProb =
+            typename test::Model<192, false, true, false, bf16_t, 128, 128, 128>::Problem;
+        using BatchD192N128MaskKernel =
+            FmhaFwdKernel<BlockFmhaPipelineQRKSVSTdmSched<BatchD192N128MaskProb>, EpilogueBf16>;
+        static_assert(BatchD128MaskKernel::kSupportsGroupWgpL2);
+        static_assert(!BatchD128MaskKernel::kAllowPersistentDoubleQ);
+        static_assert(!BatchD128MaskKernel::kSupportsGroupKvHeadSwizzle);
+        static_assert(!BatchD128UnmaskedKernel::kSupportsGroupWgpL2);
+        static_assert(!BatchD64N64MaskKernel::kSupportsGroupWgpL2);
+        static_assert(!BatchD192N128MaskKernel::kSupportsGroupWgpL2);
+        // Non-eligible masked batch kernels inherit FmhaFwdEmptyKargs<7> (+0 B EBO).
+        static_assert(sizeof(typename BatchD64N64MaskKernel::Kargs) ==
+                      sizeof(typename BatchD192N128MaskKernel::Kargs));
+
+        fmha_fwd_args bargs{};
+        bargs.batch             = 1;
+        bargs.nhead_q           = 8;
+        bargs.nhead_k           = 8;
+        bargs.hdim_q            = 128;
+        bargs.hdim_v            = 128;
+        bargs.seqlen_q          = 8192;
+        bargs.seqlen_k          = 8192;
+        bargs.max_seqlen_q      = 8192;
+        bargs.stride_q          = 128;
+        bargs.stride_k          = 128;
+        bargs.stride_v          = 128;
+        bargs.stride_o          = 128;
+        bargs.nhead_stride_q    = 8192 * 128;
+        bargs.nhead_stride_k    = 8192 * 128;
+        bargs.nhead_stride_v    = 8192 * 128;
+        bargs.nhead_stride_o    = 8192 * 128;
+        bargs.batch_stride_q    = 8 * 8192 * 128;
+        bargs.batch_stride_k    = 8 * 8192 * 128;
+        bargs.batch_stride_v    = 8 * 8192 * 128;
+        bargs.batch_stride_o    = 8 * 8192 * 128;
+        bargs.mask_type         = 2;
+        bargs.window_size_left  = -1;
+        bargs.window_size_right = 0;
+        {
+            ScopedFmhaFwdTestTopologyOverride guard_256{256u, 8u, true};
+            auto [bk_256, bg_256] = fmha_fwd_create_kargs_and_grids<BatchD128MaskKernel>(bargs);
+            EXPECT_TRUE(bk_256.enable_256cu_wgp_l2);
+            EXPECT_EQ(bg_256.x, 8u);
+            EXPECT_EQ(bg_256.y, 64u);
+            EXPECT_EQ(bg_256.z, 1u);
+        }
+        {
+            ScopedFmhaFwdTestTopologyOverride guard_96{96u, 3u, true};
+            auto [bk_96, _bg_96] = fmha_fwd_create_kargs_and_grids<BatchD128MaskKernel>(bargs);
+            EXPECT_FALSE(bk_96.enable_256cu_wgp_l2);
+        }
+        {
+            ScopedFmhaFwdTestTopologyOverride guard_non{256u, 8u, false};
+            auto [bk_non, _bg_non] = fmha_fwd_create_kargs_and_grids<BatchD128MaskKernel>(bargs);
+            EXPECT_FALSE(bk_non.enable_256cu_wgp_l2);
         }
     }
 }

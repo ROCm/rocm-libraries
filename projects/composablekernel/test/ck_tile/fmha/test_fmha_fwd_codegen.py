@@ -3488,9 +3488,26 @@ int main() {
                 lse="t" if lse else "f",
                 sink="f",
             )
-            candidate = dispatch.expected_id(pipeline="qr_tdm_sched", **features)
+            candidate = dispatch.expected_id(
+                pipeline="qr_tdm_sched", bm0=128, **features
+            )
             args = dict(hdim_q=128, group=0, mask=mask, lse=lse)
             self.assertEqual(dispatch.run(**args), [candidate])
+            if not mask:
+                m256_candidate = dispatch.expected_id(
+                    pipeline="qr_tdm_sched", bm0=256, **features
+                )
+                self.assertEqual(
+                    dispatch.run(
+                        batch=2,
+                        nhead_q=8,
+                        nhead_k=8,
+                        seqlen_q=16384,
+                        seqlen_k=16384,
+                        **args,
+                    ),
+                    [m256_candidate],
+                )
 
     def test_group_max_q_is_independent_of_member_length_and_head_ratio(self):
         pool, kernels = get_fwd_blobs(

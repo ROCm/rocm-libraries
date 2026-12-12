@@ -178,15 +178,16 @@ Larger sequences and other cases retain the existing mapping. The opt-in paired-
 including its fallback order, takes precedence over this grouping.
 
 On 256-CU / 8-XCC `gfx125` devices (`FmhaFwdKernel::MakeKargs` sets
-`enable_256cu_wgp_l2`, `double_q_tiles`, and `group_num_xcds`, paired with
-`FmhaFwdKernel::GridSize`),
-group-mode masked `qr_tdm_sched` tiles that fit two co-resident workgroups in the 320 KiB LDS
+`enable_256cu_wgp_l2` on eligible batch and group kernels, and `double_q_tiles`
+and `group_num_xcds` on group kernels, paired with `FmhaFwdKernel::GridSize`),
+batch- and group-mode masked `qr_tdm_sched` tiles that fit two co-resident workgroups in the 320 KiB LDS
 arena (`<= 160 KiB` per workgroup, excluding short-K read-first D64 `128x64`)
 take `MapFmhaFwdGroupWgpL2Workgroup()` inside `MapFmhaFwdWorkgroup()` for
 unrestricted causal power-of-two GQA/MHA grids without K-padding or multi-V
 splits (512-WG
 single-wave complementary `(T - 1 - p, p)` WGP pairing plus 4-XCC L2/MALL GQA
-domain pinning, and `B >= 2` multi-wave pinning on D128 `128x128` `T == 1` and
+domain pinning — requiring uniform square multi-Q-tile lengths and `>= 256 B` or
+head-major non-interleaved `O` in batch mode — and group-mode `B >= 2` multi-wave pinning on D128 `128x128` `T == 1` and
 D192 `128x64` / `128x96`), while `CanUseFmhaFwdPersistentDoubleQ()`
 compresses eligible 1024-WG high-skew causal launches on D128 `128x128` and D192
 `128x64` / `128x96` into 512 persistent two-Q-tile workgroups (`double_q_tiles`).
@@ -217,8 +218,8 @@ measured slower in the early gfx1250 standalone experiment. Both share the
 corrected Q/V decoding: masking reverses the Q dimension only. Unit tests check
 the complete mapping and sweep host dual-Q eligibility against device mapping
 coverage; GPU tests exercise `GetTileIndex()` thresholds and FMHA topology
-overrides. Batch-mode `Kargs` is
-unchanged; group-mode `FmhaFwdGroupModeKargs` carries `double_q_tiles`,
+overrides. Eligible masked batch-mode `FmhaFwdBatchModeKargs` inherits `enable_256cu_wgp_l2`
+via `FmhaFwdBatchWgpL2Kargs` (empty base `FmhaFwdEmptyKargs` otherwise); group-mode `FmhaFwdGroupModeKargs` carries `double_q_tiles`,
 `enable_256cu_wgp_l2`, and `group_num_xcds`.
 
 The mapper's coordinate coverage does not expand a pipeline's supported head

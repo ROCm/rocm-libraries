@@ -1668,11 +1668,10 @@ std::string ExpectedKernel(const ForwardCase& c,
                                 (m128_blocks < cus || fill_once);
     const bool sched_m64 =
         sched_m64_n256 || sched_m64_n128 || sched_m64_d192 || sched_m64_d192_n128;
-    const bool sched_m256 = use_scheduled && !sched_m64 && c.dimension == 128 &&
-                            c.mask == mask_enum::no_mask && !has_k_ptrs &&
-                            !IsBatchCumulative(c.pointers) && max_seqlen_q >= 256 &&
-                            m256_blocks >= cus &&
-                            static_cast<long long>(seqlen_k) >= 16384LL * (group ? batch : 1);
+    const bool sched_m256 =
+        use_scheduled && !sched_m64 && c.dimension == 128 && c.mask == mask_enum::no_mask &&
+        !has_k_ptrs && !IsBatchCumulative(c.pointers) && max_seqlen_q >= 256 &&
+        m256_blocks >= cus && static_cast<long long>(seqlen_k) >= 16384LL * (group ? batch : 1);
     const int m      = !c.scheduled ? 64 : sched_m64 ? 64 : sched_m256 ? 256 : 128;
     const int warps  = m == 256 ? 8 : 4;
     std::string name = "fmha_fwd_d" + std::to_string(c.dimension) + "_" + kDataType +
@@ -3154,6 +3153,137 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, DeviceGroupWgpL2KernelGetTileIndexAndTopologyCac
             EXPECT_EQ(p_htd_gqa[1].q_tile, 1);
             EXPECT_EQ(p_htd_gqa[1].head, 0);
         }
+
+        // 7. Batch-mode 512-WG GroupWgpL2 GetTileIndex on GPU:
+        //    - B=1, H=8, S=8192 (T=64 -> 512 WGs) pairs Slot 0 (L) and Slot 1 (L+256) onto
+        //      complementary Q tiles (q[L] + q[L+256] == 63) on the same head at 256 CU / 8 XCC,
+        //      falling back to monotonic XcdCausal / BatchCausal at 96 CU / 3 XCC, finite SWA,
+        //      non-square K, or cu_seqlen_q_ptr varlen.
+        //    - B=2, H=32/8, S=1024 (T=8 -> 512 WGs) pairs q[L] + q[L+256] == 7 and pins GQA
+        //      query heads to their 4-XCC L2 domain.
+        //    - D64 M128xN128 (OHeadBytes = 128 < 256 B) takes GroupWgpL2 on BHSD (head-isolated O)
+        //      and suppresses it on BSHD (interleaved 128 B output heads).
+        {
+            using BatchD128Prob = typename ck_tile::test::
+                Model<128, false, true, false, Data, 128, 128, 128>::Problem;
+            using BatchD128Kernel =
+                ck_tile::FmhaFwdKernel<ck_tile::BlockFmhaPipelineQRKSVSTdmSched<BatchD128Prob>,
+                                       Epilogue>;
+            using BatchD64Prob =
+                typename ck_tile::test::Model<64, false, true, false, Data, 128, 64, 128>::Problem;
+            using BatchD64Kernel =
+                ck_tile::FmhaFwdKernel<ck_tile::BlockFmhaPipelineQRKSVSTdmSched<BatchD64Prob>,
+                                       Epilogue>;
+
+            auto make_batch_args =
+                [&](int dim, int b, int h, int hkv, int sq, int sk, bool bhsd = true) {
+                    fmha_fwd_args a{};
+                    const int dv   = dim == 192 ? 128 : dim;
+                    a.batch        = b;
+                    a.nhead_q      = h;
+                    a.nhead_k      = hkv;
+                    a.hdim_q       = dim;
+                    a.hdim_v       = dv;
+                    a.seqlen_q     = sq;
+                    a.seqlen_k     = sk;
+                    a.max_seqlen_q = sq;
+                    if(bhsd)
+                    {
+                        a.stride_q       = dim;
+                        a.stride_k       = dim;
+                        a.stride_v       = dv;
+                        a.stride_o       = dv;
+                        a.nhead_stride_q = sq * dim;
+                        a.nhead_stride_k = sk * dim;
+                        a.nhead_stride_v = sk * dv;
+                        a.nhead_stride_o = sq * dv;
+                    }
+                    else
+                    {
+                        a.stride_q       = h * dim;
+                        a.stride_k       = hkv * dim;
+                        a.stride_v       = hkv * dv;
+                        a.stride_o       = h * dv;
+                        a.nhead_stride_q = dim;
+                        a.nhead_stride_k = dim;
+                        a.nhead_stride_v = dv;
+                        a.nhead_stride_o = dv;
+                    }
+                    a.batch_stride_q    = h * sq * dim;
+                    a.batch_stride_k    = hkv * sk * dim;
+                    a.batch_stride_v    = hkv * sk * dv;
+                    a.batch_stride_o    = h * sq * dv;
+                    a.mask_type         = static_cast<int>(mask_enum::mask_bottom_right);
+                    a.window_size_left  = -1;
+                    a.window_size_right = 0;
+                    return a;
+                };
+
+            const auto b_8k_256 =
+                run_probe(BatchD128Kernel{}, make_batch_args(128, 1, 8, 8, 8192, 8192), 256u, 8u);
+            expect_bijection(b_8k_256, 1, 8, 64);
+            for(int l : {0, 7, 64, 248, 255})
+            {
+                EXPECT_EQ(b_8k_256[l].batch, 0);
+                EXPECT_EQ(b_8k_256[l + 256].batch, 0);
+                EXPECT_EQ(b_8k_256[l].head, b_8k_256[l + 256].head);
+                EXPECT_EQ(b_8k_256[l].q_tile + b_8k_256[l + 256].q_tile, 63);
+            }
+
+            // 96-CU / 3-XCC disables enable_256cu_wgp_l2 and retains monotonic causal order
+            // (L=0 -> q=63, L=256 -> q=31 -> sum 94 != 63).
+            const auto b_8k_96 =
+                run_probe(BatchD128Kernel{}, make_batch_args(128, 1, 8, 8, 8192, 8192), 96u, 3u);
+            expect_bijection(b_8k_96, 1, 8, 64);
+            EXPECT_EQ(b_8k_96[0].q_tile, 63);
+            EXPECT_EQ(b_8k_96[256].q_tile, 31);
+
+            // Finite SWA (window_size_left = 2048 >= 0) retains monotonic order.
+            auto b_8k_swa             = make_batch_args(128, 1, 8, 8, 8192, 8192);
+            b_8k_swa.window_size_left = 2048;
+            const auto mapped_b_swa   = run_probe(BatchD128Kernel{}, b_8k_swa, 256u, 8u);
+            expect_bijection(mapped_b_swa, 1, 8, 64);
+            EXPECT_EQ(mapped_b_swa[0].q_tile, 63);
+            EXPECT_EQ(mapped_b_swa[256].q_tile, 31);
+
+            // Non-square (seqlen_q = 8192 != seqlen_k = 8320) retains fallback order.
+            const auto mapped_b_nonsq =
+                run_probe(BatchD128Kernel{}, make_batch_args(128, 1, 8, 8, 8192, 8320), 256u, 8u);
+            expect_bijection(mapped_b_nonsq, 1, 8, 64);
+            EXPECT_EQ(mapped_b_nonsq[0].q_tile, 63);
+            EXPECT_EQ(mapped_b_nonsq[256].q_tile, 31);
+
+            // Varlen batch (cu_seqlen_q_ptr != nullptr) retains fallback order.
+            auto b_8k_varlen            = make_batch_args(128, 1, 8, 8, 8192, 8192);
+            b_8k_varlen.cu_seqlen_q_ptr = out_dev.GetDeviceBuffer();
+            const auto mapped_b_varlen  = run_probe(BatchD128Kernel{}, b_8k_varlen, 256u, 8u);
+            expect_bijection(mapped_b_varlen, 1, 8, 64);
+            EXPECT_EQ(mapped_b_varlen[0].q_tile, 63);
+            EXPECT_EQ(mapped_b_varlen[256].q_tile, 31);
+
+            // GQA 512-WG (B=2, H=32/8, S=1024, T=8 -> 512 WGs): complementary q_tile sum == 7.
+            const auto b_gqa_256 =
+                run_probe(BatchD128Kernel{}, make_batch_args(128, 2, 32, 8, 1024, 1024), 256u, 8u);
+            expect_bijection(b_gqa_256, 2, 32, 8);
+            for(int l : {0, 7, 64, 255})
+            {
+                EXPECT_EQ(b_gqa_256[l].batch, b_gqa_256[l + 256].batch);
+                EXPECT_EQ(b_gqa_256[l].head, b_gqa_256[l + 256].head);
+                EXPECT_EQ(b_gqa_256[l].q_tile + b_gqa_256[l + 256].q_tile, 7);
+            }
+
+            // Narrow-head D64 M128xN128: BHSD (bhsd=true) takes GroupWgpL2 (q[0]+q[256] == 63),
+            // while BSHD (bhsd=false, 128 B interleaved O heads) suppresses GroupWgpL2.
+            const auto b_d64_bhsd = run_probe(
+                BatchD64Kernel{}, make_batch_args(64, 1, 8, 8, 8192, 8192, true), 256u, 8u);
+            expect_bijection(b_d64_bhsd, 1, 8, 64);
+            EXPECT_EQ(b_d64_bhsd[0].q_tile + b_d64_bhsd[256].q_tile, 63);
+
+            const auto b_d64_bshd = run_probe(
+                BatchD64Kernel{}, make_batch_args(64, 1, 8, 8, 8192, 8192, false), 256u, 8u);
+            expect_bijection(b_d64_bshd, 1, 8, 64);
+            EXPECT_NE(b_d64_bshd[0].q_tile + b_d64_bshd[256].q_tile, 63);
+        }
     }
 }
 
@@ -3507,8 +3637,7 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, D128M256ThreeSlotDenseDispatchAndRingLoops)
         std::vector<float> lse_data(lse_layout.elements, nan);
         ck_tile::DeviceMem q_dev(q.size() * sizeof(Data)), k_dev(k.size() * sizeof(Data)),
             v_dev(v.size() * sizeof(Data)), o_dev(o.size() * sizeof(Data)),
-            lse_dev(lse_data.size() * sizeof(float)),
-            qs_dev(q_starts.size() * sizeof(int32_t)),
+            lse_dev(lse_data.size() * sizeof(float)), qs_dev(q_starts.size() * sizeof(int32_t)),
             ks_dev(k_starts.size() * sizeof(int32_t));
         q_dev.ToDevice(q.data());
         k_dev.ToDevice(k.data());

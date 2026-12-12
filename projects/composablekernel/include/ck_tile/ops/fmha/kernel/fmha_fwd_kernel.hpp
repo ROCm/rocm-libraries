@@ -297,12 +297,13 @@ struct FmhaFwdKernel
         kPipelineName == "qr_tdm_sched" && FmhaPipeline::BlockFmhaShape::kN1 == 128;
     static constexpr bool kUseAsyncLdsOStore =
         kIsTdmSchedV128 && kUsesFixedSegmentedLdsArena && sizeof(ODataType) == 2;
-    // Eligible group-mode qr_tdm_sched tiles fit two co-resident workgroups in the 320 KiB gfx125
-    // LDS arena (<= 160 KiB / WG, excluding 172 KiB D192 N128 and 280 KiB D128 M64xN256).
+    // Eligible batch- and group-mode qr_tdm_sched tiles fit two co-resident workgroups in the
+    // 320 KiB gfx125 LDS arena (<= 160 KiB / WG, excluding 172 KiB D192 N128 and 280 KiB D128
+    // M64xN256).
     // Read-first D64 M128xN64 is also excluded because its short-K launches lose more in mapping
     // prologue instructions than they gain in L2 reuse (measured 2026-11-28).
     static constexpr bool kSupportsGroupWgpL2 =
-        kIsGroupMode && kHasMask && kPipelineName == "qr_tdm_sched" && !kHasDropout &&
+        kHasMask && kPipelineName == "qr_tdm_sched" && !kHasDropout &&
         !kMergeNumHeadGroupsSeqLenQ &&
         (FmhaPipeline::GetSmemSize() <= FmhaFwdGroupWgpL2Config::kMaxSmemTwoWgsPerCu) &&
         !(FmhaPipeline::kQKHeaddim == 64 && FmhaPipeline::kN0 == 64);
@@ -574,6 +575,11 @@ struct FmhaFwdKernel
         ck_tile::index_t min_seqlen_q = 0;
     };
 
+    struct FmhaFwdBatchWgpL2Kargs
+    {
+        bool enable_256cu_wgp_l2 = false;
+    };
+
     struct FmhaFwdBatchModeKargs
         : FmhaFwdCommonKargs,
           std::conditional_t<BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS,
@@ -597,7 +603,8 @@ struct FmhaFwdKernel
                                          FmhaFwdEmptyKargs<3>>>>>,
           std::conditional_t<kHasDropout, FmhaFwdBatchModeDropoutKargs, FmhaFwdEmptyKargs<4>>,
           std::conditional_t<kHasLogitsSoftCap, FmhaFwdLogitsSoftCapKargs, FmhaFwdEmptyKargs<5>>,
-          std::conditional_t<kStoreMaxLogits, FmhaFwdMaxLogitsKargs, FmhaFwdEmptyKargs<6>>
+          std::conditional_t<kStoreMaxLogits, FmhaFwdMaxLogitsKargs, FmhaFwdEmptyKargs<6>>,
+          std::conditional_t<kSupportsGroupWgpL2, FmhaFwdBatchWgpL2Kargs, FmhaFwdEmptyKargs<7>>
     {
         ck_tile::index_t batch_stride_q;
         ck_tile::index_t batch_stride_k;
@@ -659,7 +666,7 @@ struct FmhaFwdKernel
     };
 
     template <bool Cond = !kIsGroupMode>
-    CK_TILE_HOST static constexpr std::enable_if_t<Cond, Kargs>
+    CK_TILE_HOST static std::enable_if_t<Cond, Kargs>
     MakeKargsImpl(const void* q_ptr,
                   const void* k_ptr,
                   const void* v_ptr,
@@ -756,6 +763,7 @@ struct FmhaFwdKernel
                     {},               // placeholder for dropout
                     {},               // placeholder for logits_soft_cap
                     {},               // placeholder for max_logits
+                    {},               // placeholder for wgp_l2
                     batch_stride_q,
                     batch_stride_k,
                     batch_stride_v,
@@ -871,12 +879,23 @@ struct FmhaFwdKernel
 
         kargs.cu_seqlen_q_ptr = reinterpret_cast<const int32_t*>(cu_seqlen_q_ptr);
         kargs.cu_seqlen_k_ptr = reinterpret_cast<const int32_t*>(cu_seqlen_k_ptr);
+#if !defined(__HIPCC_RTC__)
+        if constexpr(kSupportsGroupWgpL2)
+        {
+            const auto [topo_cus, topo_xccs] = ck_tile::GetFmhaFwdCuXccTopology();
+            if(topo_cus == FmhaFwdGroupWgpL2Config::kTargetCus &&
+               topo_xccs == FmhaFwdGroupWgpL2Config::kTargetXccs)
+            {
+                kargs.enable_256cu_wgp_l2 = ck_tile::IsFmhaFwdGfx125Supported();
+            }
+        }
+#endif
         return kargs;
     }
 
     // std::variant<> can't take in a list initializer, overload for backward compatibility
     template <bool Cond = !kIsGroupMode>
-    CK_TILE_HOST static constexpr std::enable_if_t<Cond, Kargs>
+    CK_TILE_HOST static std::enable_if_t<Cond, Kargs>
     MakeKargs(const void* q_ptr,
               const void* k_ptr,
               const void* v_ptr,
@@ -1005,7 +1024,7 @@ struct FmhaFwdKernel
 
     // std::variant<> can't take in a list initializer, overload for backward compatibility
     template <bool Cond = !kIsGroupMode>
-    CK_TILE_HOST static constexpr std::enable_if_t<Cond, Kargs>
+    CK_TILE_HOST static std::enable_if_t<Cond, Kargs>
     MakeKargs(const void* q_ptr,
               const void* k_ptr,
               const void* v_ptr,
@@ -2045,11 +2064,13 @@ struct FmhaFwdKernel
         static_assert(!kAllowPersistentDoubleQ || kEnableGroupWgpL2,
                       "Persistent dual-Q requires GroupWgpL2 device mapping");
 #endif
-        constexpr auto kGroupMultiWave = GetFmhaFwdGroupWgpL2MultiWaveKind<FmhaPipeline::kQKHeaddim,
-                                                                           FmhaPipeline::kM0,
-                                                                           FmhaPipeline::kN0>();
-        index_t seqlen_k               = 0;
-        index_t kv_bytes_per_token     = 0;
+        constexpr auto kGroupMultiWave =
+            kIsGroupMode ? GetFmhaFwdGroupWgpL2MultiWaveKind<FmhaPipeline::kQKHeaddim,
+                                                             FmhaPipeline::kM0,
+                                                             FmhaPipeline::kN0>()
+                         : FmhaFwdGroupWgpL2MultiWaveKind::None;
+        index_t seqlen_k           = 0;
+        index_t kv_bytes_per_token = 0;
         if constexpr(kEnableGlobalCausal && !kMergeNumHeadGroupsSeqLenQ)
         {
             seqlen_k           = kargs.seqlen_k;
@@ -2084,6 +2105,26 @@ struct FmhaFwdKernel
                          FmhaFwdGroupWgpL2Config::kGl2cCacheLineBytes);
                 }
             }
+        }
+        else if constexpr(kEnableGroupWgpL2 && kHasMask)
+        {
+            bool o_line_safe = true;
+            if constexpr(kGroupKvHeadSwizzleOHeadBytes <
+                         FmhaFwdGroupWgpL2Config::kGl2cCacheLineBytes)
+            {
+                // Narrow output heads (< 256 B, e.g. 16-bit D64 at 128 B/head) interleave two
+                // heads per 256 B GL2C line in BSHD; restrict batch GroupWgpL2 to non-interleaved
+                // head-major O (BHSD) so cross-XCC head placement never false-shares a GL2C line.
+                o_line_safe = (kargs.stride_o == kargs.hdim_v) &&
+                              (static_cast<long_index_t>(kargs.nhead_stride_o) *
+                                   static_cast<long_index_t>(sizeof(ODataType)) >=
+                               FmhaFwdGroupWgpL2Config::kGl2cCacheLineBytes);
+            }
+            features.enable_256cu_wgp_l2 = kargs.enable_256cu_wgp_l2 && o_line_safe;
+            features.unrestricted_causal =
+                features.uniform_lengths && (grid.num_qv_tiles >= 2) &&
+                (kargs.seqlen_q == kargs.seqlen_k) &&
+                (kargs.window_size_left < 0 && kargs.window_size_right == 0);
         }
         const auto tile = MapFmhaFwdWorkgroup<kHasMask,
                                               kEnableHeadMajor,
