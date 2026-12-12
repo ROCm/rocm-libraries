@@ -11,7 +11,7 @@
 #include <llvm-c/Analysis.h>
 #include <llvm-c/BitReader.h>
 #include <llvm-c/Core.h>
-#include <llvm-c/DebugInfo.h> // LLVMTemporaryMDNode, LLVMMetadataReplaceAllUsesWith (metadata, not debug info)
+#include <llvm-c/DebugInfo.h> // DIBuilder (line tables), LLVMTemporaryMDNode, LLVMMetadataReplaceAllUsesWith
 #include <llvm-c/ErrorHandling.h>
 #include <llvm-c/Support.h>
 #include <llvm-c/Target.h>
@@ -24,7 +24,9 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <mutex>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -127,10 +129,254 @@ T byOperandKind(bool isFloat, bool isUnsigned, T f, T u, T s)
     return isUnsigned ? u : s;
 }
 
+// Source-line tables (Options::debugLines): LLVM debug locations, built with LLVM-C's DIBuilder from the BIR
+// ops' locations, which become the code object's DWARF line table. Line tables only: one compile unit,
+// one DISubprogram per LLVM function, no variables or types. An op location is "kernel.jitkc:42" or, for
+// an op a module (or a closure from one) built, "kernel.jitkc:42 via std/mma.jkl:120": the module line
+// becomes an inline frame of the kernel line (a DILocation whose inlinedAt is the kernel line), as a C
+// function inlined into its caller, so tools that read inline frames show both and line-only tools the
+// module line. File names are the chunk names the front end gives (relative, as the descriptor and the
+// module search spell them; an absolute name keeps its last component only), with no directory: no
+// machine paths reach the object. Everything is created in op order, so the metadata is deterministic.
+// Debug locations do not change code generation (docs/wip/profiling-design.md, "Source lines", has the evidence).
+class LineTables
+{
+public:
+    LineTables(LLVMContextRef ctx, LLVMModuleRef mod, const std::string& kernelFile)
+        : _ctx(ctx)
+        , _di(LLVMCreateDIBuilder(mod))
+        , _kernelFile(kernelFile)
+    {
+        LLVMMetadataRef f = file(kernelFile);
+        static constexpr std::string_view PRODUCER = "jitkc";
+        // DWARF has no language code for jkl; C is the neutral choice (only line rows are emitted).
+        LLVMDIBuilderCreateCompileUnit(_di,
+                                       LLVMDWARFSourceLanguageC,
+                                       f,
+                                       PRODUCER.data(),
+                                       PRODUCER.size(),
+                                       1,
+                                       "",
+                                       0,
+                                       0,
+                                       "",
+                                       0,
+                                       LLVMDWARFEmissionLineTablesOnly,
+                                       0,
+                                       0,
+                                       0,
+                                       "",
+                                       0,
+                                       "",
+                                       0);
+        _fnType = LLVMDIBuilderCreateSubroutineType(_di, f, nullptr, 0, LLVMDIFlagZero);
+        LLVMTypeRef i32 = LLVMInt32TypeInContext(ctx);
+        // Without "Debug Info Version" LLVM drops every !dbg attachment; DWARF 5, as ROCm's clang emits.
+        static constexpr std::string_view DIV = "Debug Info Version";
+        static constexpr std::string_view DV = "Dwarf Version";
+        LLVMAddModuleFlag(mod,
+                          LLVMModuleFlagBehaviorWarning,
+                          DIV.data(),
+                          DIV.size(),
+                          LLVMValueAsMetadata(LLVMConstInt(i32, LLVMDebugMetadataVersion(), 0)));
+        LLVMAddModuleFlag(mod,
+                          LLVMModuleFlagBehaviorWarning,
+                          DV.data(),
+                          DV.size(),
+                          LLVMValueAsMetadata(LLVMConstInt(i32, 5, 0)));
+    }
+    LineTables(const LineTables&) = delete;
+    LineTables& operator=(const LineTables&) = delete;
+    ~LineTables()
+    {
+        LLVMDisposeDIBuilder(_di);
+    }
+
+    // Resolves the DIBuilder's pending nodes; call once, after the last function.
+    void finalize()
+    {
+        LLVMDIBuilderFinalize(_di);
+    }
+
+    // The DISubprogram of an LLVM function (the kernel or a device function), from here on the scope of
+    // location(). line: its first op's kernel line (0 when none has one).
+    void beginFunction(LLVMValueRef fn, const std::string& name, unsigned line, bool local)
+    {
+        size_t symLen = 0;
+        const char* sym = LLVMGetValueName2(fn, &symLen);
+        _sp = LLVMDIBuilderCreateFunction(_di,
+                                          file(_kernelFile),
+                                          name.data(),
+                                          name.size(),
+                                          sym,
+                                          symLen,
+                                          file(_kernelFile),
+                                          line,
+                                          _fnType,
+                                          static_cast<LLVMBool>(local),
+                                          1,
+                                          line,
+                                          LLVMDIFlagZero,
+                                          1);
+        LLVMSetSubprogram(fn, _sp);
+        _locs.clear();
+        _blockFiles.clear();
+    }
+
+    // The debug location of an op location in the current function (line 0, "no source line", when the
+    // op has none or it does not parse).
+    LLVMMetadataRef location(const std::string& loc)
+    {
+        if(const auto it = _locs.find(loc); it != _locs.end())
+        {
+            return it->second;
+        }
+        static constexpr std::string_view VIA = " via ";
+        const size_t via = loc.find(VIA);
+        const Frame outer = parseFrame(loc.substr(0, via));
+        LLVMMetadataRef md = nullptr;
+        if(via == std::string::npos)
+        {
+            md = LLVMDIBuilderCreateDebugLocation(
+                _ctx, outer.line, 0, scopeOf(outer.file), nullptr);
+        }
+        else
+        {
+            const Frame inner = parseFrame(loc.substr(via + VIA.size()));
+            LLVMMetadataRef at = LLVMDIBuilderCreateDebugLocation(
+                _ctx, outer.line, 0, scopeOf(outer.file), nullptr);
+            md = LLVMDIBuilderCreateDebugLocation(_ctx, inner.line, 0, moduleScope(inner.file), at);
+        }
+        _locs.emplace(loc, md);
+        return md;
+    }
+
+    // The kernel line of a location (its outer frame), 0 when it has none.
+    static unsigned outerLine(const std::string& loc)
+    {
+        return parseFrame(loc.substr(0, loc.find(" via "))).line;
+    }
+
+private:
+    struct Frame
+    {
+        std::string file;
+        unsigned line = 0;
+    };
+
+    // "<file>:<line>", read from the right (a file name may contain ':'); {"", 0} when it does not parse.
+    static Frame parseFrame(const std::string& s)
+    {
+        const size_t colon = s.rfind(':');
+        if(colon == std::string::npos || colon == 0 || colon + 1 == s.size()
+           || colon + 10 < s.size())
+        {
+            return {};
+        }
+        unsigned line = 0;
+        for(size_t i = colon + 1; i < s.size(); ++i)
+        {
+            if(s[i] < '0' || s[i] > '9')
+            {
+                return {};
+            }
+            line = (line * 10) + static_cast<unsigned>(s[i] - '0');
+        }
+        return {.file = s.substr(0, colon), .line = line};
+    }
+
+    // A chunk name without machine paths: an absolute name keeps its last component.
+    static std::string relativeName(const std::string& name)
+    {
+        const bool absolute = (!name.empty() && (name[0] == '/' || name[0] == '\\'))
+                              || (name.size() > 1 && name[1] == ':');
+        if(!absolute)
+        {
+            return name;
+        }
+        const size_t slash = name.find_last_of("/\\");
+        return slash == std::string::npos ? name.substr(2) : name.substr(slash + 1);
+    }
+
+    LLVMMetadataRef file(const std::string& name)
+    {
+        const std::string rel = relativeName(name);
+        auto it = _files.find(rel);
+        if(it == _files.end())
+        {
+            it = _files.emplace(rel, LLVMDIBuilderCreateFile(_di, rel.data(), rel.size(), "", 0))
+                     .first;
+        }
+        return it->second;
+    }
+
+    // The scope of a frame of the current function: its DISubprogram for a kernel-file line (and for an op
+    // with no location); a lexical block in another file (a module line with no kernel line above it).
+    LLVMMetadataRef scopeOf(const std::string& f)
+    {
+        if(f.empty() || f == _kernelFile)
+        {
+            return _sp;
+        }
+        auto it = _blockFiles.find(f);
+        if(it == _blockFiles.end())
+        {
+            it = _blockFiles.emplace(f, LLVMDIBuilderCreateLexicalBlockFile(_di, _sp, file(f), 0))
+                     .first;
+        }
+        return it->second;
+    }
+
+    // The inlined scope of a module's lines: one DISubprogram per module file, named by it ("std/mma.jkl").
+    LLVMMetadataRef moduleScope(const std::string& f)
+    {
+        if(f.empty())
+        {
+            return _sp;
+        }
+        auto it = _modules.find(f);
+        if(it == _modules.end())
+        {
+            const std::string name = relativeName(f);
+            LLVMMetadataRef mf = file(f);
+            it = _modules
+                     .emplace(f,
+                              LLVMDIBuilderCreateFunction(_di,
+                                                          mf,
+                                                          name.data(),
+                                                          name.size(),
+                                                          "",
+                                                          0,
+                                                          mf,
+                                                          0,
+                                                          _fnType,
+                                                          1,
+                                                          1,
+                                                          0,
+                                                          LLVMDIFlagZero,
+                                                          1))
+                     .first;
+        }
+        return it->second;
+    }
+
+    LLVMContextRef _ctx;
+    LLVMDIBuilderRef _di;
+    std::string _kernelFile;
+    LLVMMetadataRef _fnType = nullptr;
+    LLVMMetadataRef _sp = nullptr;
+    // Lookup only (never iterated): creation order is op order either way.
+    std::unordered_map<std::string, LLVMMetadataRef> _files, _modules, _blockFiles, _locs;
+};
+
 class Emitter
 {
 public:
-    Emitter(const Kernel& k, LLVMContextRef ctx, LLVMModuleRef mod, bool kernargPreload = false)
+    Emitter(const Kernel& k,
+            LLVMContextRef ctx,
+            LLVMModuleRef mod,
+            bool kernargPreload = false,
+            LineTables* lines = nullptr)
         : _k(k)
         , _ctx(ctx)
         , _mod(mod)
@@ -142,6 +388,7 @@ public:
     {
         _vals.resize(k.values.size(), nullptr);
         _kernargPreload = kernargPreload;
+        _lines = lines;
     }
     ~Emitter()
     {
@@ -160,6 +407,10 @@ public:
             LLVMVoidTypeInContext(_ctx), ptys.data(), static_cast<unsigned>(ptys.size()), 0);
         _fn = LLVMAddFunction(_mod, _k.name.c_str(), fty);
         LLVMSetFunctionCallConv(_fn, LLVMAMDGPUKERNELCallConv);
+        if(_lines != nullptr)
+        {
+            _lines->beginFunction(_fn, _k.name, firstLine(_k.body), false);
+        }
         const uint32_t wg = _k.workgroupSize[0] * _k.workgroupSize[1] * _k.workgroupSize[2];
         const uint32_t wgMin = (_k.flatWorkgroupMin != 0u) ? std::min(_k.flatWorkgroupMin, wg) : wg;
         const std::string fwg = std::to_string(wgMin) + "," + std::to_string(wg);
@@ -337,6 +588,10 @@ public:
             for(size_t p = 0; p < f.params.size(); ++p)
             {
                 _vals[f.params[p]->id] = LLVMGetParam(_fn, static_cast<unsigned>(p));
+            }
+            if(_lines != nullptr)
+            {
+                _lines->beginFunction(_fn, f.name, firstLine(f.body), true);
             }
             _entry = LLVMAppendBasicBlockInContext(_ctx, _fn, "entry");
             LLVMPositionBuilderAtEnd(_b, _entry);
@@ -1147,7 +1402,44 @@ private:
         }
     }
 
+    // Emits one op; with line tables, every instruction it builds carries its location, and the enclosing
+    // op's location is back in effect for what that op builds after it (a loop's latch, an if's merge).
     std::string emit(const Op& op)
+    {
+        if(_lines == nullptr)
+        {
+            return emitOp(op);
+        }
+        LLVMMetadataRef outer = _curLoc;
+        _curLoc = _lines->location(op.loc);
+        LLVMSetCurrentDebugLocation2(_b, _curLoc);
+        std::string e = emitOp(op);
+        _curLoc = outer;
+        LLVMSetCurrentDebugLocation2(_b, _curLoc);
+        return e;
+    }
+
+    // The kernel line of a body's first op that has a location (0: none): its DISubprogram's line.
+    static unsigned firstLine(const Region& r)
+    {
+        for(const Op* o : r.ops)
+        {
+            if(!o->loc.empty())
+            {
+                return LineTables::outerLine(o->loc);
+            }
+            for(const auto& sub : o->regions)
+            {
+                if(const unsigned l = firstLine(*sub); l != 0)
+                {
+                    return l;
+                }
+            }
+        }
+        return 0;
+    }
+
+    std::string emitOp(const Op& op)
     {
         const Type rt = (op.result != nullptr) ? op.result->type : Type::voidTy();
         const auto set = [&](LLVMValueRef x) {
@@ -2012,6 +2304,8 @@ private:
     std::vector<LLVMTypeRef> _funcTypes;
     int32_t _curFunc = FUNC_KERNEL;
     std::vector<LoopCtx> _loops; // the FOR / WHILE loops with exits being emitted, innermost last
+    LineTables* _lines = nullptr; // source-line tables (Options::debugLines), else null
+    LLVMMetadataRef _curLoc = nullptr; // the debug location of the op being emitted
 };
 
 std::string takeError(LLVMErrorRef err)
@@ -2284,8 +2578,17 @@ static std::string compileGuarded(const ir::Kernel& k,
     auto tPhase = std::chrono::steady_clock::now();
     setPhase("LLVM IR emission");
     {
-        Emitter em(k, ctx, mod, opts.kernargPreload);
+        std::unique_ptr<LineTables> lines;
+        if(opts.debugLines)
+        {
+            lines = std::make_unique<LineTables>(ctx, mod, opts.debugFile);
+        }
+        Emitter em(k, ctx, mod, opts.kernargPreload, lines.get());
         diag = em.run();
+        if(lines)
+        {
+            lines->finalize();
+        }
         if(diag.empty() && em.hasAliasTags())
         {
             // Alias scopes inside alwaysinline device functions: inline them before O3, then give every

@@ -22,6 +22,12 @@ struct Options
     // registers at wave start instead of loaded from the kernarg segment. Off by default
     // (JITKC_KERNARG_PRELOAD=1 turns it on for those targets; it is part of the content key).
     bool kernargPreload = false;
+    // Source-line tables: DWARF line rows (and inline frames for std modules and device functions) that map
+    // each instruction to the jkl line whose op built it (ir::Op::loc). Off by default; on, it adds .debug_*
+    // sections and leaves the code unchanged (it is part of the content key). debugFile: the kernel file's
+    // name as its locations spell it (the descriptor's "kernel"), relative.
+    bool debugLines = false;
+    std::string debugFile;
 };
 
 struct Output

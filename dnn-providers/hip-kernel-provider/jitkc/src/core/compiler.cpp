@@ -354,6 +354,10 @@ Stage prepareCompile(const CompileRequest& req,
     {
         keyFields.emplace_back("kernarg-preload");
     }
+    if(req.debugLines)
+    {
+        keyFields.emplace_back("debug-lines");
+    }
     p.key = contentKey(keyFields);
     return Stage::OK;
 }
