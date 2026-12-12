@@ -65,6 +65,7 @@ set(yaml_test_files
     "${_CMAKE_CURRENT_SOURCE_DIR}/iamax_iamin_gtest.yaml"
     "${_CMAKE_CURRENT_SOURCE_DIR}/known_bugs.yaml"
     "${_CMAKE_CURRENT_SOURCE_DIR}/logging_mode_gtest.yaml"
+    "${_CMAKE_CURRENT_SOURCE_DIR}/long_path_gtest.yaml"
     "${_CMAKE_CURRENT_SOURCE_DIR}/multiheaded_gtest.yaml"
     "${_CMAKE_CURRENT_SOURCE_DIR}/nrm2_gtest.yaml"
     "${_CMAKE_CURRENT_SOURCE_DIR}/ostream_threadsafety_gtest.yaml"
