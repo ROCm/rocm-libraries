@@ -6,9 +6,9 @@
 #include "ck_tile/core.hpp"
 #include "ck_tile/core/utility/optimization_barrier.hpp"
 #include "ck_tile/ops/fmha/block/block_attention_bias_enum.hpp"
-#include "ck_tile/ops/fmha/block/block_fmha_quant_scales.hpp"
 #include "ck_tile/ops/fmha/detail/fmha_o_tile_async_store.hpp"
 #include "ck_tile/ops/fmha/pipeline/block_fmha_pipeline_qr_ks_vs_tdm_pingpong_policy.hpp"
+#include "ck_tile/ops/fmha/pipeline/block_fmha_pipeline_qr_ks_vs_tdm_pingpong_quant_scale.hpp"
 #include "ck_tile/ops/reduce/block/block_reduce.hpp"
 
 namespace ck_tile {
@@ -327,7 +327,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
 
     static_assert(detail::is_qr_tdm_pingpong_qkv_v<Problem>,
                   "qr_tdm_pingpong: fp16/bf16, or fp8 Q/K/V and P");
-    // fp8: no scales, per-tensor/per-head, block or MX scales (see BlockFmhaQuantScales)
+    // fp8: no scales, per-tensor/per-head, block or MX scales (see QrTdmPingPongQuantScales)
     static_assert(Base::QScaleEnum == BlockAttentionQuantScaleEnum::NO_SCALE ||
                       ((Base::QScaleEnum == BlockAttentionQuantScaleEnum::PERTENSOR ||
                         Base::QScaleEnum == BlockAttentionQuantScaleEnum::PERHEAD ||
@@ -336,11 +336,11 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                        std::is_same_v<PDataType, fp8_t>),
                   "qr_tdm_pingpong: quantization scales are per-tensor, per-head, per-block or "
                   "MX, on fp8");
-    // The quantization scales (BlockFmhaQuantScales): what each scale kind does on the scores
+    // The quantization scales (QrTdmPingPongQuantScales): what each scale kind does on the scores
     // and on O, and the trips' K/V scales staged in LDS.
     using QkGemm         = remove_cvref_t<decltype(Policy::template GetQKBlockGemm<Problem>())>;
     using PvGemm         = remove_cvref_t<decltype(Policy::template GetPVBlockGemm<Problem>())>;
-    using QuantScales    = BlockFmhaQuantScales<Problem, QkGemm, PvGemm>;
+    using QuantScales    = QrTdmPingPongQuantScales<Problem, QkGemm, PvGemm>;
     using QuantScaleArgs = typename QuantScales::Args;
     // block k/v descales: a block of keys spans whole PV slices (IsSupportedArgument)
     static constexpr index_t kKVScaleAlign = QuantScales::kVBlockKeys;
@@ -1431,6 +1431,19 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
         });
     }
 
+    // The maximum of v[Begin, Begin + Count), reduced pairwise.
+    template <index_t Begin, index_t Count, typename Values>
+    CK_TILE_DEVICE static auto PairwiseMax(const Values& v)
+    {
+        if constexpr(Count == 1)
+            return v[Begin];
+        else
+        {
+            constexpr index_t kHalf = integer_divide_ceil(Count, 2);
+            return max(PairwiseMax<Begin, kHalf>(v), PairwiseMax<Begin + kHalf, Count - kHalf>(v));
+        }
+    }
+
     template <typename QDramBlockWindowTmp,
               typename KDramBlockWindowTmp,
               typename VDramBlockWindowTmp,
@@ -1486,8 +1499,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
 
         using SaccBlockTileType = decltype(gemm_0.MakeCBlockTile());
         auto s_acc              = SaccBlockTileType{};
-        QuantScales quant_scales;
-        quant_scales.args = quant_scale_args;
+        QuantScales quant_scales{quant_scale_args};
 
         // reduction function for softmax
         const auto f_max = [](auto e0, auto e1) { return max(e0, e1); };
@@ -1712,7 +1724,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
             return num_sink_loop > i ? kv_load_start + i * kN0
                                      : seqlen_k_start + (i - num_sink_loop) * kN0;
         };
-        // the scales of the first two trips (see BlockFmhaQuantScales)
+        // the scales of the first two trips (see QrTdmPingPongQuantScales)
         if constexpr(QuantScales::kStagesTrips)
         {
             for(index_t i = 0; i < min(num_total_loop, index_t{2}); ++i)
@@ -1735,7 +1747,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
             const bool has_next_tile     = i_total_loops + 1 < num_total_loop;
 
             const auto qk_gemm = [&](auto i_k0, const auto& q_slice, const auto& k_slice) {
-                quant_scales.Qk(gemm_0, s_acc, q_slice, k_slice, i_k0, i_total_loops);
+                quant_scales.RunQkGemm(gemm_0, s_acc, q_slice, k_slice, i_k0, i_total_loops);
             };
 
             // One barrier for two hazards: the V transfer below overwrites what the last
@@ -1998,14 +2010,13 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                 else
                 {
                     sweep_tile_span(s_spans[I0], [&](auto idx0) {
-                        SMPLComputeDataType v[STile::get_thread_buffer_size()];
-                        index_t n = 0;
-                        sweep_tile_span(s_spans[I1],
-                                        [&](auto idx1) { v[n++] = s_in[make_tuple(idx0, idx1)]; });
-                        for(index_t step = 1; step < n; step *= 2)
-                            for(index_t i = 0; i + step < n; i += 2 * step)
-                                v[i] = max(v[i], v[i + step]);
-                        m_local(make_tuple(idx0)) = v[0];
+                        constexpr index_t kCols = detail::tile_span_size(s_spans[I1]);
+                        array<SMPLComputeDataType, kCols> v{};
+                        sweep_tile_span(s_spans[I1], [&](auto idx1) {
+                            v(detail::tile_span_position(s_spans[I1], idx1)) =
+                                s_in[make_tuple(idx0, idx1)];
+                        });
+                        m_local(make_tuple(idx0)) = PairwiseMax<0, kCols>(v);
                     });
                 }
                 ReduceRowSync(m_local, f_max);
@@ -2207,14 +2218,14 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
 
             // One kK1 slice of the PV gemm.
             const auto gemm_1_slice = [&](auto i_k1, const auto& v_slice) {
-                quant_scales.Pv(gemm_1,
-                                o_acc,
-                                get_slice_tile(p_tile,
-                                               sequence<0, i_k1 * kK1>{},
-                                               sequence<kM0, (i_k1 + 1) * kK1>{}),
-                                v_slice,
-                                i_k1,
-                                i_total_loops);
+                quant_scales.RunPvGemm(gemm_1,
+                                       o_acc,
+                                       get_slice_tile(p_tile,
+                                                      sequence<0, i_k1 * kK1>{},
+                                                      sequence<kM0, (i_k1 + 1) * kK1>{}),
+                                       v_slice,
+                                       i_k1,
+                                       i_total_loops);
             };
             using Gemm1T = remove_cvref_t<decltype(gemm_1)>;
             // (the key split's one slice a trip takes KIterPerWarp warp gemms on each warp)
@@ -2322,7 +2333,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                 const auto sink_m = [&]() {
                     if constexpr(Problem::kMergeNumHeadGroupsSeqLenQ)
                     {
-                        if(quant_scales.args.sink != nullptr)
+                        if(quant_scales.GetArgs().sink != nullptr)
                         {
                             index_t row = 0;
                             sweep_tile_span(o_spans[I1], [&](auto idx1) {
@@ -2332,9 +2343,10 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                                           .at(I0);
                             });
                             row = min(row + q_dram_block_window_tmp.get_window_origin().at(I0),
-                                      quant_scales.args.rows - 1);
+                                      quant_scales.GetArgs().rows - 1);
                             return SinkRowMax(
-                                quant_scales.args.sink[row / quant_scales.args.rows_per_head] /
+                                quant_scales.GetArgs()
+                                        .sink[row / quant_scales.GetArgs().rows_per_head] /
                                     scale_s,
                                 scale_s);
                         }
@@ -2385,7 +2397,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                 StoreLse(lse_acc_dram_window_tmp, m_lse, l, scale_s);
         }
 
-        NormalizeO(o_acc, l, quant_scales.O());
+        NormalizeO(o_acc, l, quant_scales.GetOScale());
         return o_acc;
     }
 

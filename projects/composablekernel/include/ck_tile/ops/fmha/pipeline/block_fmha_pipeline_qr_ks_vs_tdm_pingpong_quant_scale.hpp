@@ -6,16 +6,17 @@
 #include "ck_tile/core.hpp"
 #include "ck_tile/core/utility/optimization_barrier.hpp"
 #include "ck_tile/ops/fmha/block/block_attention_quant_scale_enum.hpp"
+#include "ck_tile/ops/fmha/pipeline/block_fmha_pipeline_qr_ks_vs_tdm_common.hpp"
 
 namespace ck_tile {
 
-// The LDS of a forward attention block's staged K/V scales (BlockFmhaQuantScales): the
-// pipeline's arena holds kBytes of it and hands the region to BlockFmhaQuantScales::Begin.
+// The LDS of qr_tdm_pingpong's staged K/V scales (QrTdmPingPongQuantScales): the pipeline's
+// arena holds kBytes of it and hands the region to QrTdmPingPongQuantScales::Begin.
 // The K/V scales of a trip (block: a descale per key, and per 32 keys; MX: four E8M0 bytes per
 // key and QK slice, and per V column and 128 keys) take kTripDwords, in kTripBuffers buffers
 // in turn.
 template <typename Problem>
-struct BlockFmhaQuantScaleStaging
+struct QrTdmPingPongQuantScaleStaging
 {
     using Shape                        = typename Problem::BlockFmhaShape;
     static constexpr index_t kN0       = Shape::kN0;
@@ -41,10 +42,9 @@ struct BlockFmhaQuantScaleStaging
         kTripBuffers * kTripDwords * static_cast<index_t>(sizeof(int32_t));
 };
 
-// The quantization scales of a forward attention block, one component for every input width
-// and scale kind, as BlockDropout is for dropout (used by qr_tdm_pingpong): the pipeline calls
-// it at fixed points of its prologue and trip, and the kinds with nothing to do there compile
-// to nothing.
+// qr_tdm_pingpong's quantization scales, every input width and scale kind: the pipeline
+// calls it at fixed points of its prologue and trip, and the kinds with nothing to do there
+// compile to nothing.
 //
 //   kind                      scores (QK)                       O (PV)
 //   none                      -                                 -
@@ -57,7 +57,7 @@ struct BlockFmhaQuantScaleStaging
 // query's: tile row r is query r % rows_per_head of head r / rows_per_head (merged query
 // heads, packed GQA; else one head), and rows past `rows` take the last one's.
 //
-// The K/V scales of a trip are staged in LDS (BlockFmhaQuantScaleStaging, the region the
+// The K/V scales of a trip are staged in LDS (QrTdmPingPongQuantScaleStaging, the region the
 // pipeline hands to Begin), three buffers in turn:
 // the block copies trip i + 2's with async global->LDS loads in trip i, once trip i - 1 has
 // read the buffer and trip i its own (IssueTrip), and the barrier of trip i + 2 makes them
@@ -66,10 +66,10 @@ struct BlockFmhaQuantScaleStaging
 // gemms instead, each read's dscnt wait would also retire the K/V fragment reads ahead of it,
 // and the reads could not move above copies into the same LDS.
 template <typename Problem, typename QkGemm, typename PvGemm>
-struct BlockFmhaQuantScales
+struct QrTdmPingPongQuantScales
 {
     using Shape                        = typename Problem::BlockFmhaShape;
-    using Staging                      = BlockFmhaQuantScaleStaging<Problem>;
+    using Staging                      = QrTdmPingPongQuantScaleStaging<Problem>;
     using SaccTile                     = decltype(std::declval<QkGemm>().MakeCBlockTile());
     static constexpr auto QScaleEnum   = Problem::QScaleEnum;
     static constexpr index_t kN0       = Shape::kN0;
@@ -93,7 +93,7 @@ struct BlockFmhaQuantScales
     // MX V scale operands per PV warp gemm's K of a trip: kVChunks in the trip,
     // kVChunksPerWarp read by each warp (all of them, or with gemm_1's warps on K, see
     // qr_tdm_pingpong's key split, its own range's). They are staged a dword (128 keys) at
-    // a time, kVDwords a trip (see BlockFmhaQuantScaleStaging), and a 64-deep chunk takes its
+    // a time, kVDwords a trip (see QrTdmPingPongQuantScaleStaging), and a 64-deep chunk takes its
     // half.
     static constexpr index_t kKeyWarps = PvGemm::KWarp;
     static constexpr index_t kVChunks  = kMx ? kN0 / kPvK : 1;
@@ -165,7 +165,9 @@ struct BlockFmhaQuantScales
         return rows;
     }
 
-    Args args;
+    CK_TILE_DEVICE explicit QrTdmPingPongQuantScales(const Args& args) : args_(args) {}
+
+    CK_TILE_DEVICE const Args& GetArgs() const { return args_; }
 
     // ---- prologue -------------------------------------------------------------------------
 
@@ -177,10 +179,10 @@ struct BlockFmhaQuantScales
     {
         if constexpr(kRowQDescale)
         {
-            if(args.q != nullptr)
+            if(args_.q != nullptr)
             {
                 const auto q =
-                    cast_pointer_to_constant_address_space(static_cast<const float*>(args.q));
+                    cast_pointer_to_constant_address_space(static_cast<const float*>(args_.q));
                 constexpr auto spans = SaccTile::get_distributed_spans();
                 sweep_tile_span(spans[number<0>{}], [&](auto idx0) {
                     // the row of idx0 (any of its columns names it)
@@ -190,9 +192,9 @@ struct BlockFmhaQuantScales
                                 SaccTile::get_tile_distribution(), make_tuple(idx0, idx1))
                                 .at(number<0>{});
                     });
-                    const index_t row        = min(row0 + r, args.rows - 1);
-                    q_row_(make_tuple(idx0)) = q[(row / args.rows_per_head) * args.q_head_stride +
-                                                 (row % args.rows_per_head) / args.q_block];
+                    const index_t row        = min(row0 + r, args_.rows - 1);
+                    q_row_(make_tuple(idx0)) = q[(row / args_.rows_per_head) * args_.q_head_stride +
+                                                 (row % args_.rows_per_head) / args_.q_block];
                 });
             }
             else
@@ -201,16 +203,16 @@ struct BlockFmhaQuantScales
         if constexpr(kMx)
         {
             const auto rows  = SpanRows<QkGemm::MIterPerWarp, QTile>();
-            const auto* q    = static_cast<const uint8_t*>(args.q);
-            const bool words = QkWords(q, args.stride_q | args.q_head_stride);
+            const auto* q    = static_cast<const uint8_t*>(args_.q);
+            const bool words = QkWords(q, args_.stride_q | args_.q_head_stride);
             static_for<0, QkGemm::MIterPerWarp, 1>{}([&](auto i_m) {
-                const index_t row          = min(row0 + rows[i_m], args.rows - 1);
-                const uint8_t* const q_row = q + (row / args.rows_per_head) * args.q_head_stride +
-                                             (row % args.rows_per_head) * args.stride_q;
+                const index_t row          = min(row0 + rows[i_m], args_.rows - 1);
+                const uint8_t* const q_row = q + (row / args_.rows_per_head) * args_.q_head_stride +
+                                             (row % args_.rows_per_head) * args_.stride_q;
                 static_for<0, kQkSlices, 1>{}([&](auto sl) {
                     mx_q_(number<i_m * kQkSlices + sl>{}) =
                         words ? *reinterpret_cast<const int32_t*>(q_row + sl * kQkScaleBytes)
-                              : Bytes(q_row, sl * kQkScaleBytes, args.qk_bytes);
+                              : Bytes(q_row, sl * kQkScaleBytes, args_.qk_bytes);
                 });
             });
         }
@@ -221,14 +223,14 @@ struct BlockFmhaQuantScales
             v_cols_ = SpanRows<PvGemm::NIterPerWarp, VTile>();
             if constexpr(kMx)
             {
-                k_words_ = QkWords(static_cast<const uint8_t*>(args.k), args.stride_k);
-                v_words_ = Words(static_cast<const uint8_t*>(args.v), args.stride_v);
+                k_words_ = QkWords(static_cast<const uint8_t*>(args_.k), args_.stride_k);
+                v_words_ = Words(static_cast<const uint8_t*>(args_.v), args_.stride_v);
                 // this thread's rows of the copies, fixed across trips
                 const index_t t = get_thread_id();
                 static_for<0, kKSlots, 1>{}(
-                    [&](auto i) { k_lane_(i) = (i * kThreads + t) * args.stride_k; });
+                    [&](auto i) { k_lane_(i) = (i * kThreads + t) * args_.stride_k; });
                 static_for<0, kVSlots, 1>{}([&](auto i) {
-                    v_lane_(i) = min(i * kThreads + t, args.cols_v - 1) * args.stride_v;
+                    v_lane_(i) = min(i * kThreads + t, args_.cols_v - 1) * args_.stride_v;
                 });
             }
         }
@@ -245,15 +247,15 @@ struct BlockFmhaQuantScales
             int32_t* const v_dst = k_dst + kTripKDwords;
             if constexpr(kMx)
             {
-                const auto* k = static_cast<const uint8_t*>(args.k);
-                const auto* v = static_cast<const uint8_t*>(args.v);
+                const auto* k = static_cast<const uint8_t*>(args_.k);
+                const auto* v = static_cast<const uint8_t*>(args_.v);
                 // V's dwords from the trip's 128-key boundary
                 const index_t v_start = kv_start & ~127;
                 // a whole trip of aligned rows: dwords at a trip offset (uniform) from each
                 // thread's rows
-                if(k_words_ && v_words_ && v_start + kVDwords * 128 <= args.keys)
+                if(k_words_ && v_words_ && v_start + kVDwords * 128 <= args_.keys)
                 {
-                    const uint8_t* const k_trip = k + kv_start * args.stride_k;
+                    const uint8_t* const k_trip = k + kv_start * args_.stride_k;
                     const uint8_t* const v_trip = v + v_start / 32;
                     const index_t t             = get_thread_id();
                     static_for<0, kKSlots, 1>{}([&](auto i) {
@@ -275,20 +277,21 @@ struct BlockFmhaQuantScales
                 {
                     ForEachSlot<kN0>([&](index_t key) {
                         const uint8_t* const k_row =
-                            k + min(kv_start + key, args.keys - 1) * args.stride_k;
+                            k + min(kv_start + key, args_.keys - 1) * args_.stride_k;
                         static_for<0, kQkSlices, 1>{}([&](auto sl) {
                             CopyDword(k_row,
                                       sl * kQkScaleBytes,
-                                      args.qk_bytes,
+                                      args_.qk_bytes,
                                       k_words_,
                                       k_dst + sl * kN0 + key);
                         });
                     });
                     // whole dwords where the trip's keys fill them (the last trip's may not)
-                    const bool v_words    = v_words_ && v_start + kVDwords * 128 <= args.keys;
-                    const index_t v_bytes = integer_divide_ceil(args.keys, 32);
+                    const bool v_words    = v_words_ && v_start + kVDwords * 128 <= args_.keys;
+                    const index_t v_bytes = integer_divide_ceil(args_.keys, 32);
                     ForEachSlot<kN1>([&](index_t col) {
-                        const uint8_t* const v_row = v + min(col, args.cols_v - 1) * args.stride_v;
+                        const uint8_t* const v_row =
+                            v + min(col, args_.cols_v - 1) * args_.stride_v;
                         static_for<0, kVDwords, 1>{}([&](auto sl) {
                             CopyDword(v_row,
                                       (v_start + sl * 128) / 32,
@@ -301,13 +304,14 @@ struct BlockFmhaQuantScales
             }
             else // block: the descale of each key's block and of each PV slice's
             {
-                const auto* k = static_cast<const float*>(args.k);
-                const auto* v = static_cast<const float*>(args.v);
+                const auto* k = static_cast<const float*>(args_.k);
+                const auto* v = static_cast<const float*>(args_.v);
                 ForEachSlot<kN0>([&](index_t key) {
-                    CopyDword(k + min(kv_start + key, args.keys - 1) / args.kv_block, k_dst + key);
+                    CopyDword(k + min(kv_start + key, args_.keys - 1) / args_.kv_block,
+                              k_dst + key);
                 });
                 ForEachSlot<kVBlockSlots>([&](index_t sl) {
-                    CopyDword(v + min(kv_start + sl * kVBlockKeys, args.keys - 1) / args.kv_block,
+                    CopyDword(v + min(kv_start + sl * kVBlockKeys, args_.keys - 1) / args_.kv_block,
                               v_dst + sl);
                 });
             }
@@ -379,12 +383,12 @@ struct BlockFmhaQuantScales
 
     // gemm_0 on QK slice i_k0 of trip `trip`.
     template <typename Gemm, typename SAcc, typename QSlice, typename KSlice, typename IK0>
-    CK_TILE_DEVICE void Qk(const Gemm& gemm,
-                           SAcc& s_acc,
-                           const QSlice& q_slice,
-                           const KSlice& k_slice,
-                           IK0,
-                           [[maybe_unused]] index_t trip) const
+    CK_TILE_DEVICE void RunQkGemm(const Gemm& gemm,
+                                  SAcc& s_acc,
+                                  const QSlice& q_slice,
+                                  const KSlice& k_slice,
+                                  IK0,
+                                  [[maybe_unused]] index_t trip) const
     {
         if constexpr(kMx)
         {
@@ -406,29 +410,28 @@ struct BlockFmhaQuantScales
         if constexpr(kRowQDescale)
         {
             constexpr auto spans = SaccTile::get_distributed_spans();
-            // each column's k descale (any row of the column names its key)
-            [[maybe_unused]] array<float, kN0> k_col{};
+            // each column's k descale (any row of the column names its key: the first)
+            constexpr index_t kCols = detail::tile_span_size(spans[number<1>{}]);
+            [[maybe_unused]] array<float, kCols> k_col{};
             if constexpr(kBlock)
             {
                 const auto* k = reinterpret_cast<const float*>(Trip(trip));
-                index_t j     = 0;
                 sweep_tile_span(spans[number<0>{}], [&](auto idx0) {
-                    if(j > 0)
-                        return;
-                    sweep_tile_span(spans[number<1>{}], [&](auto idx1) {
-                        k_col(j++) =
-                            k[get_x_indices_from_distributed_indices(
-                                  SaccTile::get_tile_distribution(), make_tuple(idx0, idx1))
-                                  .at(number<1>{})];
-                    });
+                    if constexpr(detail::tile_span_position(spans[number<0>{}], idx0) == 0)
+                        sweep_tile_span(spans[number<1>{}], [&](auto idx1) {
+                            k_col(detail::tile_span_position(spans[number<1>{}], idx1)) =
+                                k[get_x_indices_from_distributed_indices(
+                                      SaccTile::get_tile_distribution(), make_tuple(idx0, idx1))
+                                      .at(number<1>{})];
+                        });
                 });
             }
             sweep_tile_span(spans[number<0>{}], [&](auto idx0) {
                 const float f = q_row_[make_tuple(idx0)];
-                index_t j     = 0;
                 sweep_tile_span(spans[number<1>{}], [&](auto idx1) {
                     if constexpr(kBlock)
-                        s_acc(make_tuple(idx0, idx1)) *= f * k_col[j++];
+                        s_acc(make_tuple(idx0, idx1)) *=
+                            f * k_col[detail::tile_span_position(spans[number<1>{}], idx1)];
                     else
                         s_acc(make_tuple(idx0, idx1)) *= f;
                 });
@@ -437,16 +440,16 @@ struct BlockFmhaQuantScales
     }
 
     // gemm_1 on PV slice i_k1 of trip `trip`. With block scales o_acc is held in units of the
-    // current v block descale (O takes it at the end, see O()); the slice's block takes it
+    // current v block descale (O takes it at the end, see GetOScale()); the slice's block takes it
     // over, and a zero descale's keys add nothing (their P stays in l). A slice whose 32-key
     // chunks lie in blocks of different descales takes a gemm a chunk, P zeroed past it.
     template <typename Gemm, typename OAcc, typename PSlice, typename VSlice, typename IK1>
-    CK_TILE_DEVICE void Pv(const Gemm& gemm,
-                           OAcc& o_acc,
-                           const PSlice& p_slice,
-                           const VSlice& v_slice,
-                           IK1,
-                           [[maybe_unused]] index_t trip)
+    CK_TILE_DEVICE void RunPvGemm(const Gemm& gemm,
+                                  OAcc& o_acc,
+                                  const PSlice& p_slice,
+                                  const VSlice& v_slice,
+                                  IK1,
+                                  [[maybe_unused]] index_t trip)
     {
         if constexpr(kBlock)
         {
@@ -512,8 +515,8 @@ struct BlockFmhaQuantScales
     // ---- end ------------------------------------------------------------------------------
 
     // O's factor
-    CK_TILE_DEVICE float O() const { return kBlock ? args.o * v_block_ : args.o; }
-    // o_acc's unit (the v block descale it is held in), taken out of O()'s factor: the key
+    CK_TILE_DEVICE float GetOScale() const { return kBlock ? args_.o * v_block_ : args_.o; }
+    // o_acc's unit (the v block descale it is held in), taken out of GetOScale()'s factor: the key
     // split merges the warps' o_acc, each in its own unit, in plain units.
     CK_TILE_DEVICE float TakeOUnit()
     {
@@ -558,7 +561,7 @@ struct BlockFmhaQuantScales
     CK_TILE_DEVICE bool QkWords(const uint8_t* p, index_t stride) const
     {
         return kQkScaleBytes % 4 == 0 && Words(p, stride) &&
-               kQkSlices * kQkScaleBytes <= args.qk_bytes;
+               kQkSlices * kQkScaleBytes <= args_.qk_bytes;
     }
 
     // row[b0, b0 + 4), the bytes past the row's last (row_bytes) taking that last one's
@@ -607,6 +610,7 @@ struct BlockFmhaQuantScales
             });
     }
 
+    Args args_;
     // per-lane state
     [[maybe_unused]] RowTile q_row_{};
     [[maybe_unused]] array<int32_t, kMx ? QkGemm::MIterPerWarp * kQkSlices : 1> mx_q_{};

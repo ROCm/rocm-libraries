@@ -4,8 +4,8 @@
 #pragma once
 
 #include "ck_tile/core.hpp"
-#include "ck_tile/ops/fmha/block/block_fmha_quant_scales.hpp"
 #include "ck_tile/ops/fmha/pipeline/block_fmha_pipeline_qr_ks_vs_tdm_pingpong_base_policy.hpp"
+#include "ck_tile/ops/fmha/pipeline/block_fmha_pipeline_qr_ks_vs_tdm_pingpong_quant_scale.hpp"
 
 namespace ck_tile {
 
@@ -164,7 +164,7 @@ struct QrTdmPingPongPadding<Problem, true>
 // copied out of its region under the next item.
 //
 // The arena ends with dropout's randval shuffle (BlockDropout::Run) and the staged
-// quantization scales (BlockFmhaQuantScaleStaging), where the problem has them.
+// quantization scales (QrTdmPingPongQuantScaleStaging), where the problem has them.
 template <typename Problem,
           typename QPadding,
           typename KPadding,
@@ -221,7 +221,7 @@ struct QrTdmPingPongLdsArenaLayout
         integer_least_multiple(kSOffset + kSBytes, kRegionAlignment);
     static constexpr index_t kRandValBytes =
         qr_tdm_randval_lds_bytes<Problem, BlockFmhaPipelineQRKSVSTdmPingPongBasePolicy>();
-    static constexpr index_t kScaleBytes = BlockFmhaQuantScaleStaging<Problem>::kBytes;
+    static constexpr index_t kScaleBytes = QrTdmPingPongQuantScaleStaging<Problem>::kBytes;
     // at least two resident blocks per CU: the main loop relies on another block's
     // gemms to cover its softmax
     static constexpr index_t kArenaBudget = kQrTdmCuLdsBytes / 2;
