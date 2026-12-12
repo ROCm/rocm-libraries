@@ -389,11 +389,6 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     // one K buffer (Layout::kSingleK): K_{i+1} is issued past trip i's QK gemm
     static constexpr bool kSingleK = Layout::kSingleK;
     static_assert(!kSingleK || !kDoubleV, "one K buffer takes the single-V trip schedule");
-    // the staged scales' LDS (BlockFmhaQuantScales) beside the arena, two blocks a CU
-    static_assert(Layout::kArenaBytes + QuantScales::kTripBuffers * QuantScales::kTripDwords *
-                                            static_cast<index_t>(sizeof(int32_t)) <=
-                      Layout::kArenaBudget,
-                  "qr_tdm_pingpong: the arena and the staged scales take two blocks a CU");
 
     // B-operand read-ahead of the main-loop gemms, in WMMAs. Where the waves of a SIMD
     // cannot cover each other's LDS read latency, the reads run three B fragments ahead:
@@ -1688,7 +1683,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
         quant_scales.template Begin<decltype(q_tile),
                                     decltype(load_tile(k_lds_read_window)),
                                     decltype(load_tile_transpose(v_lds_read_window))>(
-            q_origin.at(I0));
+            q_origin.at(I0), static_cast<char*>(smem_arena) + Layout::kScaleOffset);
         if constexpr(Layout::kQOnBothV)
         {
             // Q spans both V buffers: V0 goes out once every wave holds its Q

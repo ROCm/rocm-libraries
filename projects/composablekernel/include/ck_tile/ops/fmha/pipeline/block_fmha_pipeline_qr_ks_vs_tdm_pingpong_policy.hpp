@@ -4,6 +4,7 @@
 #pragma once
 
 #include "ck_tile/core.hpp"
+#include "ck_tile/ops/fmha/block/block_fmha_quant_scales.hpp"
 #include "ck_tile/ops/fmha/pipeline/block_fmha_pipeline_qr_ks_vs_tdm_pingpong_base_policy.hpp"
 
 namespace ck_tile {
@@ -161,6 +162,9 @@ struct QrTdmPingPongPadding<Problem, true>
 // [K0][K1][S][V0][V1][Q][O], Q in a region of its own and one for O behind it: the next
 // item's Q is issued as soon as every wave holds the current one, and a finished item's O is
 // copied out of its region under the next item.
+//
+// The arena ends with dropout's randval shuffle (BlockDropout::Run) and the staged
+// quantization scales (BlockFmhaQuantScaleStaging), where the problem has them.
 template <typename Problem,
           typename QPadding,
           typename KPadding,
@@ -217,6 +221,7 @@ struct QrTdmPingPongLdsArenaLayout
         integer_least_multiple(kSOffset + kSBytes, kRegionAlignment);
     static constexpr index_t kRandValBytes =
         qr_tdm_randval_lds_bytes<Problem, BlockFmhaPipelineQRKSVSTdmPingPongBasePolicy>();
+    static constexpr index_t kScaleBytes = BlockFmhaQuantScaleStaging<Problem>::kBytes;
     // at least two resident blocks per CU: the main loop relies on another block's
     // gemms to cover its softmax
     static constexpr index_t kArenaBudget = kQrTdmCuLdsBytes / 2;
@@ -239,8 +244,7 @@ struct QrTdmPingPongLdsArenaLayout
     // V1 (with a second V buffer), Q, O and the arena's end. Aliased, Q starts on the last V
     // buffer and may run past its end. d512's Q (64 KB on the 64-row tile) would push the
     // arena past its budget from there, so it starts on V0 and spans both; V0 is then issued
-    // only after Q is read (see the pipeline prologue). Dropout's randval shuffle
-    // (BlockDropout::Run) goes past the Q/K/S/V/O regions.
+    // only after Q is read (see the pipeline prologue).
     static constexpr index_t V1Offset(bool double_v)
     {
         return double_v ? integer_least_multiple(kV0Offset + kVBytes, kRegionAlignment) : kV0Offset;
@@ -264,9 +268,13 @@ struct QrTdmPingPongLdsArenaLayout
         return QApart ? OOffset(double_v) + kOBytes
                       : max(QOffset(double_v) + kQBytes, V1Offset(double_v) + kVBytes);
     }
+    static constexpr index_t ScaleOffset(bool double_v)
+    {
+        return integer_least_multiple(RandValOffset(double_v) + kRandValBytes, kRegionAlignment);
+    }
     static constexpr index_t ArenaBytes(bool double_v)
     {
-        return integer_least_multiple(RandValOffset(double_v) + kRandValBytes, kArenaAlignment);
+        return integer_least_multiple(ScaleOffset(double_v) + kScaleBytes, kArenaAlignment);
     }
     // a second V buffer where the tile takes one (is_qr_tdm_pingpong_double_v_v) and it fits
     // the budget (bf16 d256 128-row: Q 64 KB, two K and two V of 32 KB would not)
@@ -277,6 +285,7 @@ struct QrTdmPingPongLdsArenaLayout
     static constexpr index_t kQOffset       = QOffset(kDoubleV);
     static constexpr index_t kOOffset       = OOffset(kDoubleV);
     static constexpr index_t kRandValOffset = RandValOffset(kDoubleV);
+    static constexpr index_t kScaleOffset   = ScaleOffset(kDoubleV);
     static constexpr index_t kArenaBytes    = ArenaBytes(kDoubleV);
 
     static_assert(!KPadding::kEnabled || (kK1Offset - kK0Offset) % KPadding::kIntervalBytes == 0);

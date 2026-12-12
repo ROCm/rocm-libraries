@@ -9,6 +9,38 @@
 
 namespace ck_tile {
 
+// The LDS of a forward attention block's staged K/V scales (BlockFmhaQuantScales): the
+// pipeline's arena holds kBytes of it and hands the region to BlockFmhaQuantScales::Begin.
+// The K/V scales of a trip (block: a descale per key, and per 32 keys; MX: four E8M0 bytes per
+// key and QK slice, and per V column and 128 keys) take kTripDwords, in kTripBuffers buffers
+// in turn.
+template <typename Problem>
+struct BlockFmhaQuantScaleStaging
+{
+    using Shape                        = typename Problem::BlockFmhaShape;
+    static constexpr index_t kN0       = Shape::kN0;
+    static constexpr index_t kN1       = Shape::kN1;
+    static constexpr index_t kQkSlices = Shape::kQKHeaddim / Shape::kK0;
+    static constexpr bool kMx          = Problem::QScaleEnum == BlockAttentionQuantScaleEnum::MX;
+    static constexpr bool kBlock = Problem::QScaleEnum == BlockAttentionQuantScaleEnum::BLOCKSCALE;
+    // MX V scales are staged a dword (128 keys) at a time, from the trip's 128-key boundary
+    // (trips start at multiples of kN0)
+    static constexpr index_t kVDwords = kMx ? max(kN0 / 128, index_t{1}) : 1;
+    // block v descales: one per 32 keys (k/v blocks of whole 32-key chunks)
+    static constexpr index_t kVBlockKeys  = 32;
+    static constexpr index_t kVBlockSlots = kN0 / kVBlockKeys;
+
+    // LDS dwords of one trip's staged K and V scales
+    static constexpr index_t kTripKDwords = kMx ? kN0 * kQkSlices : kBlock ? kN0 : 0;
+    static constexpr index_t kTripVDwords = kMx ? kN1 * kVDwords : kBlock ? kVBlockSlots : 0;
+    static constexpr index_t kTripDwords  = kTripKDwords + kTripVDwords;
+    static constexpr bool kStagesTrips    = kTripDwords > 0;
+    // trips in flight: the one read, the next, and the one whose copies go out
+    static constexpr index_t kTripBuffers = 3;
+    static constexpr index_t kBytes =
+        kTripBuffers * kTripDwords * static_cast<index_t>(sizeof(int32_t));
+};
+
 // The quantization scales of a forward attention block, one component for every input width
 // and scale kind, as BlockDropout is for dropout (used by qr_tdm_pingpong): the pipeline calls
 // it at fixed points of its prologue and trip, and the kinds with nothing to do there compile
@@ -25,9 +57,8 @@ namespace ck_tile {
 // query's: tile row r is query r % rows_per_head of head r / rows_per_head (merged query
 // heads, packed GQA; else one head), and rows past `rows` take the last one's.
 //
-// The K/V scales of a trip (block: a descale per key, and per 32 keys; MX: four
-// E8M0 bytes per key and QK slice, and per V column and 128 keys) are staged in LDS, three
-// buffers in turn:
+// The K/V scales of a trip are staged in LDS (BlockFmhaQuantScaleStaging, the region the
+// pipeline hands to Begin), three buffers in turn:
 // the block copies trip i + 2's with async global->LDS loads in trip i, once trip i - 1 has
 // read the buffer and trip i its own (IssueTrip), and the barrier of trip i + 2 makes them
 // visible (WaitTrip before it). The copies are issued two trips ahead of their barrier.
@@ -38,16 +69,17 @@ template <typename Problem, typename QkGemm, typename PvGemm>
 struct BlockFmhaQuantScales
 {
     using Shape                        = typename Problem::BlockFmhaShape;
+    using Staging                      = BlockFmhaQuantScaleStaging<Problem>;
     using SaccTile                     = decltype(std::declval<QkGemm>().MakeCBlockTile());
     static constexpr auto QScaleEnum   = Problem::QScaleEnum;
     static constexpr index_t kN0       = Shape::kN0;
     static constexpr index_t kK0       = Shape::kK0;
     static constexpr index_t kN1       = Shape::kN1;
     static constexpr index_t kK1       = Shape::kK1;
-    static constexpr index_t kQkSlices = Shape::kQKHeaddim / kK0;
+    static constexpr index_t kQkSlices = Staging::kQkSlices;
     static constexpr index_t kThreads  = Shape::NumWarps * get_warp_size();
-    static constexpr bool kMx          = QScaleEnum == BlockAttentionQuantScaleEnum::MX;
-    static constexpr bool kBlock       = QScaleEnum == BlockAttentionQuantScaleEnum::BLOCKSCALE;
+    static constexpr bool kMx          = Staging::kMx;
+    static constexpr bool kBlock       = Staging::kBlock;
     // rows with their own q descales (scale_s holds none then)
     static constexpr bool kRowQDescale =
         kBlock || (Problem::kMergeNumHeadGroupsSeqLenQ &&
@@ -61,30 +93,27 @@ struct BlockFmhaQuantScales
     // MX V scale operands per PV warp gemm's K of a trip: kVChunks in the trip,
     // kVChunksPerWarp read by each warp (all of them, or with gemm_1's warps on K, see
     // qr_tdm_pingpong's key split, its own range's). They are staged a dword (128 keys) at
-    // a time, kVDwords a trip from the trip's 128-key boundary (trips start at multiples of
-    // kN0), and a 64-deep chunk takes its half.
+    // a time, kVDwords a trip (see BlockFmhaQuantScaleStaging), and a 64-deep chunk takes its
+    // half.
     static constexpr index_t kKeyWarps = PvGemm::KWarp;
     static constexpr index_t kVChunks  = kMx ? kN0 / kPvK : 1;
-    static constexpr index_t kVDwords  = kMx ? max(kN0 / 128, index_t{1}) : 1;
+    static constexpr index_t kVDwords  = Staging::kVDwords;
     static_assert(kK1 % kKeyWarps == 0 && (!kMx || kVChunks % kKeyWarps == 0));
     static_assert(!kMx || kPvK == 128 || (kKeyWarps == 1 && (kN0 == 64 || kN0 % 128 == 0)));
     static constexpr index_t kVChunksPerWarp = kVChunks / kKeyWarps;
     // block v descales: one per 32 keys (k/v blocks of whole 32-key chunks), kVBlockChunks in a
     // warp's part of a PV slice (with the key split each warp takes 1 / kKeyWarps of it)
-    static constexpr index_t kVBlockKeys   = 32;
-    static constexpr index_t kVBlockSlots  = kN0 / kVBlockKeys;
+    static constexpr index_t kVBlockKeys   = Staging::kVBlockKeys;
+    static constexpr index_t kVBlockSlots  = Staging::kVBlockSlots;
     static constexpr index_t kVBlockChunks = kK1 / kKeyWarps / kVBlockKeys;
     static_assert(!kBlock || (kK1 / kKeyWarps) % kVBlockKeys == 0);
     static constexpr index_t kQkScaleBytes = kK0 / 32;
     static constexpr int32_t kE8m0One      = 0x7f7f7f7f;
 
-    // LDS dwords of one trip's staged K and V scales
-    static constexpr index_t kTripKDwords = kMx ? kN0 * kQkSlices : kBlock ? kN0 : 0;
-    static constexpr index_t kTripVDwords = kMx ? kN1 * kVDwords : kBlock ? kVBlockSlots : 0;
-    static constexpr index_t kTripDwords  = kTripKDwords + kTripVDwords;
-    static constexpr bool kStagesTrips    = kTripDwords > 0;
-    // trips in flight: the one read, the next, and the one whose copies go out
-    static constexpr index_t kTripBuffers = 3;
+    static constexpr index_t kTripKDwords = Staging::kTripKDwords;
+    static constexpr index_t kTripDwords  = Staging::kTripDwords;
+    static constexpr bool kStagesTrips    = Staging::kStagesTrips;
+    static constexpr index_t kTripBuffers = Staging::kTripBuffers;
 
     // What the kernel hands over. Pointers are this workgroup's (head, batch offsets applied).
     struct Args
@@ -142,8 +171,9 @@ struct BlockFmhaQuantScales
 
     // The rows' q descales (kRowQDescale) and MX Q scale operands; row0: the tile's first row.
     // KTile, VTile: the gemms' B operand tiles (their lanes' K rows and V columns).
+    // staging_lds: the block's LDS for the staged trips, Staging::kBytes.
     template <typename QTile, typename KTile, typename VTile>
-    CK_TILE_DEVICE void Begin(index_t row0)
+    CK_TILE_DEVICE void Begin(index_t row0, [[maybe_unused]] void* staging_lds)
     {
         if constexpr(kRowQDescale)
         {
@@ -186,8 +216,7 @@ struct BlockFmhaQuantScales
         }
         if constexpr(kStagesTrips)
         {
-            __shared__ int32_t trip_lds[kTripBuffers * kTripDwords];
-            lds_    = trip_lds;
+            lds_    = static_cast<int32_t*>(staging_lds);
             k_rows_ = SpanRows<QkGemm::NIterPerWarp, KTile>();
             v_cols_ = SpanRows<PvGemm::NIterPerWarp, VTile>();
             if constexpr(kMx)
