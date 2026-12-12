@@ -7,6 +7,38 @@ Full documentation for rocPRIM is available at [https://rocm.docs.amd.com/projec
 ### Added
 
 * gfx1251 support.
+* Added the following options to the kernel tuner (`tuning/`):
+  * `--tune-baseline {skip,current,fallback,both}` (default `current`) benchmarks the config rocPRIM currently picks for the tuned GPU, the config of the generic target, or both. The config generator keeps the faster of these unless the tuned config beats it by more than `--baseline-margin` (default 0.05).
+  * The results of each benchmark case are saved to `<output_dir>/cases/`. The config generator drops configs whose benchmark hit the noise timeout.
+  * `--default-tuning keep` in the config generator (the new default) keeps the config the existing header uses for unknown targets.
+
+### Changed
+* Changed the following in the kernel tuner (`tuning/`):
+  * It uses brute force by default. `radix_sort_onesweep`, `segmented_radix_sort`, and `radix_sort_block_sort` keep using dual annealing, with 300 evaluations for `radix_sort_onesweep` and `segmented_radix_sort`.
+  * It compiles with `-O3 -DNDEBUG` like the benchmarks, and with `-O1` for `adjacent_difference`, whose benchmark is built at `-O1` to work around an LLVM issue.
+  * It detects the GPU from the device name like rocPRIM does and records it in the results, so the config generator no longer needs `--map-gfx` for new results.
+  * `histogram` is also tuned on the range and multi-range benchmarks.
+  * `adjacent_difference` configs are limited by their actual shared memory use.
+
+### Optimizations
+* Added autotuned gfx950 (MI355X) configs for the following device algorithms:
+  * `device_adjacent_difference`
+  * `device_adjacent_difference_inplace`
+  * `device_binary_search`
+  * `device_find_first_of`
+  * `device_histogram`
+  * `device_lower_bound`
+  * `device_merge_sort_block_merge`
+  * `device_merge_sort_block_sort`
+  * `device_radix_sort_onesweep`
+  * `device_reduce_by_key`
+  * `device_segmented_radix_sort`
+  * `device_segmented_topk_air`
+  * `device_topk_air`
+  * `device_upper_bound`
+
+### Removed
+* Removed `--exclude-default-config` from the kernel tuner. Use `--tune-baseline skip` instead.
 
 ### Changed
 
@@ -45,22 +77,6 @@ Full documentation for rocPRIM is available at [https://rocm.docs.amd.com/projec
 * Deprecated `BUILD_CODE_COVERAGE`, use `ROCPRIM_ENABLE_COVERAGE` instead.
 
 ### Known issues
-
-* TODO: Retune and investigate the gfx950 configs for the following algorithms. Their autotuned configs regressed against the previous configs on MI355X, so they are kept at the previous configs for now:
-  * `adjacent_difference` (`device_adjacent_difference.hpp`).
-  * `adjacent_difference_inplace` (`device_adjacent_difference_inplace.hpp`).
-  * `merge_sort` block sort and block merge (`device_merge_sort_block_sort.hpp`, `device_merge_sort_block_merge.hpp`). These two must be tuned together because they need to cover the same set of targets.
-  * `find_first_of` (`device_find_first_of.hpp`).
-  * `binary_search` (`device_binary_search.hpp`).
-  * `lower_bound` (`device_lower_bound.hpp`).
-  * `upper_bound` (`device_upper_bound.hpp`).
-* TODO: Retune the gfx950 configs for the following algorithms. Their autotuned configs were invalid, so they are kept at the previous configs for now. Retune them after the tuner and benchmark fixes in #15571 are merged:
-  * `histogram` (`device_histogram.hpp`). The benchmark did not pass the tuned config to rocPRIM, so every candidate ran the default config.
-  * `segmented_topk` (`device_segmented_topk_air.hpp`). The benchmark used `k = 0`, so rocPRIM returned without launching a kernel.
-  * `topk` (`device_topk_air.hpp`). Tuned before the fix to `choose_pivot_bin`.
-  * `segmented_radix_sort` (`device_segmented_radix_sort.hpp`). The tuner did not limit the shared memory of the warp sorts, so a config needed more than 64 KiB and broke builds for targets that rocPRIM doesn't recognize. The tuner now checks this limit.
-  * `reduce_by_key` (`device_reduce_by_key.hpp`). Tuned only for integer value types, so floating-point value types got no tuned config. The tuner now also tunes `double`, `float`, and `rocprim::half` values.
-  * `radix_sort` onesweep variant (`device_radix_sort_onesweep.hpp`). The tuner's shared memory check let oversized configs through.
 * TODO: Confirm on hardware that the gfx1030-tuned configurations outperform the generic fallback on gfx1031 to gfx1036. The change was validated on gfx1030 only.
 
 ### Resolved Issues

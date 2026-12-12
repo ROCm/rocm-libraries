@@ -13,6 +13,11 @@
 #include <cstdint>
 // Include std::log and std::exp for the score.
 #include <cmath>
+#include <string>
+
+// Expands a tune parameter (a macro defined by kernel tuner) to its text, for file names.
+#define TUNING_STRINGIFY_IMPL(x) #x
+#define TUNING_STRINGIFY(x) TUNING_STRINGIFY_IMPL(x)
 {% endblock %}
 
 {% block extern_c_wrapper %}
@@ -41,9 +46,18 @@ extern "C" float {{algo_type}}_{{algo_name}}_wrapper(
     using benchmark_type = {{algo_type}}_{{algo_name}}_benchmark<key_type, value_type, config>;
     {% endblock %}
 
+    // The per-case results of this candidate are written to
+    // <case_results_dir>/<config>_size<bytes>.json.
+    const std::string case_results_prefix = std::string("{{ case_results_dir }}/")
+    {% for name in config %}
+        + "{{ name }}=" + TUNING_STRINGIFY({{ config[name] }}){% if not loop.last %} + "_"{% endif %}
+
+    {% endfor %}
+        ;
+
     {% block primbench_settings %}
     auto settings = primbench::settings();
-    settings.json_out = "/dev/null";
+    settings.json_out = case_results_prefix + "_size" + std::to_string(bytes_size) + ".json";
     settings.max_warming_secs = 90;
     settings.max_cooling_secs = 90;
     settings.size = bytes_size;
@@ -62,6 +76,8 @@ extern "C" float {{algo_type}}_{{algo_name}}_wrapper(
     executor.queue<benchmark_type>();
     {% endblock %}
 
+    // primbench exits the process if run() is called more than once, so each candidate
+    // runs once. The tuner drops configs whose cases hit the noise timeout.
     executor.run();
 
     {% block get_time %}

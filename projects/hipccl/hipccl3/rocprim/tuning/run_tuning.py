@@ -92,7 +92,7 @@ def run_tuning(
     algorithms: List[str],
     size: int | None = None,
     output_dir: str | None = None,
-    exclude_default_config: bool | None = None,
+    tune_baseline: str | None = None,
     max_fevals: int | None = None,
     strategy: str | None = None,
     simulation_mode: bool | None = False,
@@ -129,7 +129,7 @@ def run_tuning(
                         algo_full_name=algo,
                         size=size,
                         output_dir=output_dir,
-                        exclude_default_config=exclude_default_config,
+                        tune_baseline=tune_baseline,
                         max_fevals=max_fevals,
                         strategy=strategy,
                         simulation_mode=simulation_mode,
@@ -152,7 +152,11 @@ def run_tuning(
 class RunTuningParser(Parser):
     @classmethod
     def get_run_tuning_parser(cls):
-        parser = cls.get_parser()
+        # Leave --strategy and --max-fevals unset by default so each tuner's own
+        # defaults apply: brute_force for most algorithms, dual_annealing (with a
+        # larger evaluation budget) for those whose search space is too large to
+        # enumerate.
+        parser = cls.get_parser(default_max_feval=None, default_strategy=None)
         parser.description = "Run tuning for algorithms matching the specified regex"
         parser.add_argument(
             "--algo-regex",
@@ -203,7 +207,7 @@ def main():
         matched_algos,
         args.size,
         args.output_dir,
-        args.exclude_default_config,
+        args.tune_baseline,
         args.max_fevals,
         args.strategy,
         args.simulation_mode,
