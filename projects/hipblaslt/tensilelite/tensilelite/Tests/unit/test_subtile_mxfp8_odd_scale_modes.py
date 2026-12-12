@@ -361,6 +361,96 @@ def test_even_dimensions_emit_no_fixup(gp_gfx950, gfx950_iim, assembler):
     assert "v_perm_b32" not in src
 
 
+def test_perm_structure_dual_period(gp_gfx950, gfx950_iim, assembler):
+    src = _emit(gfx950_iim, assembler, _ODD_M5_1W)
+    # three aligned group reads through one address register; the even N dim is untouched
+    assert [i for i, _ in _scale_reads(src, "MXSA")] == [0, 1, 2]
+    assert len({r for _, r in _scale_reads(src, "MXSA")}) == 1
+    assert _scale_reads(src, "MXSB") and not _fixups(src, "MXSB")
+    regions = _regions(src)
+    counts = {name: _check_region(text, "MXSA", 5)[0] for name, text in regions.items()}
+    # one scale epoch = two data iterations: read (and fix) in the first body only
+    assert counts["MAINLOOP_C0"] == 1 and counts["MAINLOOP_C1"] == 0, counts
+    assert not _fixups(regions["MAINLOOP_C1"], "MXSA")
+    for name, text in regions.items():
+        if counts[name] == 0:
+            assert not _fixups(text, "MXSA"), "fix-up in %s, which reads no scales" % name
+    assert counts["TAILLOOP"] == 1
+    assert sum(counts.values()) >= 4      # main loop, two exit paths, tail
+    # selector: the workgroup's parity (one wave in M), identity + p * delta, in a vgpr
+    assert re.search(r"v_mov_b32 v\d+, s\[sgprScaleStartParityMXSA\]", src)
+    assert re.search(r"v_mov_b32 v\d+, 0x3010301\s", src) and re.search(r"v_mov_b32 v\d+, 0x3020100\s", src)
+    sels = {f[4] for f in _fixups(src, "MXSA")}
+    assert len(sels) == 1
+
+
+def test_perm_fixup_precedes_the_first_use_and_operands_follow_the_even_rule(gp_gfx950, gfx950_iim, assembler):
+    src = _emit(gfx950_iim, assembler, _ODD_M5_1W)
+    regions = _regions(src)
+    body = regions["MAINLOOP_C0"]
+    sc, _ = _scale_path(body, "MXSA")
+    reads, fixes, mfmas = sc.reads(body), sc.fixes(body), sc.mfmas(body)
+    waits = [m.start() for m in re.finditer(re.escape(_WAIT_LR), body)]
+    assert max(r[0] for r in reads) < min(f[0] for f in fixes)
+    assert any(max(r[0] for r in reads) < w < min(f[0] for f in fixes) for w in waits), "reads must have returned"
+    pairReg = {g: dst for g, dst, _, _, _ in _fixups(body, "MXSA")}
+    # each register is fixed in front of its first use, with only MFMAs of other registers' tiles and fix-ups
+    # before it since the wait: the pairs of the first partition (tiles 0..2) at the top of the loop, the last
+    # pair where a later partition first uses tile 4
+    firstUse = _first_use(sc, body)
+    fixAt = {dst: pos for pos, dst, _, _, _ in fixes}
+    assert set(fixAt) == set(pairReg.values())
+    for reg, at in fixAt.items():
+        assert at < firstUse[reg][0], "%s is fixed before its first use" % reg
+    assert max(fixAt[pairReg[0]], fixAt[pairReg[1]]) < mfmas[0].pos == firstUse[pairReg[0]][0]
+    assert fixAt[pairReg[2]] > firstUse[pairReg[1]][0] and firstUse[pairReg[2]][1] == 4, "the last pair waits for a later partition"
+    assert not [m for m in mfmas if fixAt[pairReg[2]] < m.pos < firstUse[pairReg[2]][0] and m.a is not None and m.a < 3], \
+        "nothing of the first partition between the fix-up and the first use"
+    # ... and its source register is still as read: no fix-up of a later pair comes first
+    assert [g for g, *_ in _fixups(body, "MXSA")] == [0, 1, 2]
+    seen = set()
+    for phase, region in enumerate(("MAINLOOP_C0", "MAINLOOP_C1")):
+        for m in sc.mfmas(regions[region]):
+            reg, sel, hi, a = m.scale("MXSA")
+            assert reg == pairReg[a // 2], "tile %d reads the pair register" % a
+            assert sel == a % 2 and hi == phase
+            seen.add(a)
+    assert seen == set(range(5))
+
+
+def test_perm_structure_single_wave_uses_the_workgroup_parity(gp_gfx950, gfx950_iim, assembler):
+    src = _emit(gfx950_iim, assembler, _ODD_M5_1W)
+    assert re.search(r"v_mov_b32 v\d+, s\[sgprScaleStartParityMXSA\]", src)
+    for name, text in _regions(src).items():
+        _check_region(text, "MXSA", 5)
+    assert _fixups(src, "MXSA")
+
+
+def test_perm_both_dimensions(gp_gfx950, gfx950_iim, assembler):
+    src = _emit(gfx950_iim, assembler, _BOTH_ODD_1W)
+    for name, text in _regions(src).items():
+        nA, _ = _check_region(text, "MXSA", 5)
+        nB, _ = _check_region(text, "MXSB", 5)
+        assert nA == nB
+    assert {f[4] for f in _fixups(src, "MXSA")}.isdisjoint({f[4] for f in _fixups(src, "MXSB")}), "a selector per dimension"
+
+
+def test_perm_partitioned_dimension_dual_period(gp_gfx950, gfx950_iim, assembler):
+    """Nine tiles are computed in two partitions; the epoch's reads still come as one event."""
+    src = _emit(gfx950_iim, assembler, _ODD_M9_1W)
+    regions = _regions(src)
+    assert _check_region(regions["MAINLOOP_C0"], "MXSA", 9)[0] == 1
+    pairReg = {g: dst for g, dst, _, _, _ in _fixups(regions["MAINLOOP_C0"], "MXSA")}
+    sc, _ = _scale_path(src, "MXSA")
+    used = set()
+    for m in sc.mfmas(regions["MAINLOOP_C0"]):
+        reg, sel, _, a = m.scale("MXSA")
+        if a is not None:       # (the D tiles that spilled into the vgprs have no accumulator to tell their tile by)
+            assert reg == pairReg[a // 2] and sel == a % 2
+            used.add(a)
+    assert used == set(range(9))
+
+
 # ---------------------------------------------------------------------------
 # Single-period path (DepthU=256, PGR1): the scale read is a prefetch issued in
 # one loop copy and consumed from the top of the next.
@@ -514,6 +604,22 @@ def test_perm_is_an_error_when_the_schedule_cannot_serve_it(gp_gfx950, gfx950_ii
 # ---------------------------------------------------------------------------
 _SKINNY_SQ = [16, 16, 128, 1, 1, 1, 1, 1, 1]   # MT16x16, single-period only
 _SKINNY_MWG = [16, 16, 128, 1, 1, 1, 4, 2, 2]  # MT32x128: one tile per wave, two waves in M
+
+
+def test_one_tile_perm_dual_period(gp_gfx950, gfx950_iim, assembler):
+    for mi, workgroupParity in ((_SKINNY_M, True), (_SKINNY_MWG, False)):
+        src = _emit(gfx950_iim, assembler, mi)
+        # the parity is the workgroup's (an sgpr) with one wave in M, the wave's with several
+        assert bool(re.search(r"v_mov_b32 v\d+, s\[sgprScaleStartParityMXSA\]", src)) == workgroupParity
+        assert ("sgprScaleStartParityMXSA" in src) == workgroupParity
+        regions = _regions(src)
+        counts = {name: _check_region(text, "MXSA", 1)[0] for name, text in regions.items()}
+        assert counts["MAINLOOP_C0"] == 1 and counts["MAINLOOP_C1"] == 0 and counts["TAILLOOP"] == 1, counts
+        for _, dst, src0, src1, _sel in _fixups(src, "MXSA"):
+            assert dst == src0 == src1, "self-permute"
+        # the tile's byte select stays 0 / phase
+        sc, _ = _scale_path(src, "MXSA")
+        assert {(m.selA, m.hiA) for m in sc.mfmas(regions["MAINLOOP_C0"])} == {(0, 0)}
 
 
 def test_one_tile_perm_single_period_16x16(gp_gfx950, gfx950_iim, assembler):
@@ -678,6 +784,44 @@ def test_decision_is_read_from_the_writer_state():
     # hand-built states of unrelated tests) is that of a kernel with no scheme
     bare = types.SimpleNamespace(states=types.SimpleNamespace())
     assert SSE.modTileDim(bare, 0) is None
+
+
+def test_modtile_structure(gp_gfx950, gfx950_iim, assembler):
+    src = _emit(gfx950_iim, assembler, _ODD_M5_2W)
+    regions = _regions(src)
+    body = regions["MAINLOOP_C0"]
+    sc, _ = _scale_path(src, "MXSA")
+    reads = sc.reads(body)
+    # two pair dwords through one address register, the mod tile's dword through its own, at the wave's base
+    assert [i for _, _, _, i in reads] == [0, 1, None], reads
+    assert reads[0][2] == reads[1][2] == sc.pairAddr and reads[2][2] == sc.modAddr != sc.pairAddr
+    assert re.search(r"^ds_read_b32 %s, %s offset:0\b" % (reads[2][1], sc.modAddr), body, re.M)
+    pairRegs, modReg = [reads[0][1], reads[1][1]], reads[2][1]
+    assert _mod_fixups(body, "MXSA") == [(modReg,) * 3], "one self-permute, on the mod tile's register"
+    assert not _fixups(src, "MXSA")
+    # ... in front of the first MFMA that uses the mod tile (tile 4, in a later partition), not at the loop top
+    fixAt = sc.fixes(body)[0][0]
+    mfmas = sc.mfmas(body)
+    firstUse = _first_use(sc, body)
+    assert mfmas[0].pos < fixAt < firstUse[modReg][0] and firstUse[modReg][1] == 4
+    # even operand rule for the pair part, byte 0 of its own register for the mod tile
+    regOf = {0: pairRegs[0], 1: pairRegs[0], 2: pairRegs[1], 3: pairRegs[1], 4: modReg}
+    seen = set()
+    for m in mfmas:
+        reg, sel, _, a = m.scale("MXSA")
+        assert reg == regOf[a] and sel == a % 2
+        seen.add(a)
+    assert seen == set(range(5))
+    # the fix-up count follows the mod tile's reads in every region; none in the body that reads no scales
+    for name, text in regions.items():
+        nRead = len([r for r in sc.reads(text) if r[3] is None])
+        assert len(sc.fixes(text)) == nRead, name
+    assert not sc.reads(regions["MAINLOOP_C1"]) and not sc.fixes(regions["MAINLOOP_C1"])
+    # global read: the last strip register is per wave; guards count rows in slot order
+    assert _gr_follows_ownership(src, "MXSA", 2, 5)
+    assert _guard_counts_slots(src, "MXSA", 5)
+    # the even N dimension is untouched
+    assert not _uses_mod_tile(src, "MXSB") and not _gr_follows_ownership(src, "MXSB", 2, 4) and not _guard_counts_slots(src, "MXSB", 4)
 
 
 def test_single_wave_dimension_takes_perm(gp_gfx950, gfx950_iim, assembler):
@@ -1193,6 +1337,7 @@ def test_perm_kernel_holds_no_mod_tile_distance(gp_gfx950, gfx950_iim, assembler
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize("mi,over,tc", [
     ([16, 16, 128, 1, 1, 4, 7, 1, 1], {}, "MXSB"),        # 7 tiles on one wave: 4 swizzle groups fill the region
+    ([16, 16, 128, 1, 1, 7, 7, 1, 1], {}, "MXSB"),
     ([16, 16, 128, 1, 1, 2, 15, 2, 1], _DU256, "MXSB"),   # 15 tiles on one wave: 8 groups
 ])
 def test_odd_scale_region_ends_at_the_lds_allocation(gp_gfx950, gfx950_iim, assembler, monkeypatch, mi, over, tc):
@@ -1286,6 +1431,8 @@ _T5x13 = [16, 16, 128, 1, 1, 5, 13, 2, 2]     # MT160x416
     # 13 tiles are 8 + 5 with and without GlobalSplitU (10 + 3 would fit the Stream-K kernel as well)
     (_ODD_M13, dict(_DU256, StreamK=3, GlobalSplitU=0), (8, 4), ["13 x 4: 290 vgprs, 237 available"]),
     (_ODD_M13, _DU256, (8, 4), ["13 x 4: 290 vgprs + 2 for the tail's iteration count, 237 available"]),
+    (_ODD_M5_2W, {}, (3, 2), []),
+    (_ODD_M9_2W, {}, (5, 4), []),
 ])
 def test_chosen_partition_is_recorded(gp_gfx950, gfx950_iim, assembler, monkeypatch, mi, over, partition, passedOver):
     """The partition a kernel is scheduled with, and every candidate passed over on the way, are on the writer's state."""
@@ -1521,6 +1668,23 @@ def _scale_register_peaks(monkeypatch, gfx950_iim, assembler, mi, **over):
     return seen[0], src
 
 
+@pytest.mark.parametrize("mi,over,peaks", [
+    (_ODD_M5_1W, {}, {"SA": 3, "SB": 2}),            # "perm", 5 tiles: three pair dwords; the even N side: two
+    (_ODD_M5_2W, {}, {"SA": 3, "SB": 2}),            # "modtile": two pair dwords and the mod tile
+    (_BOTH_ODD_2W, {}, {"SA": 3, "SB": 3}),
+    (_ODD_M9_1W, {}, {"SA": 5, "SB": 4}),            # two partitions, one read event: one set
+])
+def test_odd_dimension_has_one_scale_register_per_pair(gp_gfx950, gfx950_iim, assembler, monkeypatch, mi, over, peaks):
+    got, src = _scale_register_peaks(monkeypatch, gfx950_iim, assembler, mi, **over)
+    assert got == peaks
+    # every register the reads fill is an MFMA operand: none is idle
+    body = _regions(src)["MAINLOOP_C0"]
+    sc, _ = _scale_path(src, "MXSA")
+    filled = {dst for _, dst, _, _ in sc.reads(body)}
+    used = {m.sa for m in sc.mfmas(body)}
+    assert len(filled) == peaks["SA"] and filled <= used
+
+
 def test_piece_end_keeps_a_register_for_the_group_behind_it(gp_gfx950, gfx950_iim, assembler, monkeypatch):
     """ "perm" on a dimension read in pieces: the odd tile that ends the first piece has its own register (LogicalScheduler._reg_tile)."""
     import tensilelite.Components.Subtile.LogicalScheduler as LS
@@ -1613,6 +1777,23 @@ def test_modtile_beta_arm_loads_c_at_the_mod_tile(gp_gfx950, gfx950_iim, assembl
     # without beta nothing loads C
     noBeta = _emit(gfx950_iim, assembler, _ODD_M5_2W, ProblemType=dict(_problem_type("s"), UseBeta=False))
     assert not any(_moves_with(arm, "buffer_load_") for arm in _store_arms(noBeta))
+
+
+def test_stream_k_kernel_with_an_odd_dimension(gp_gfx950, gfx950_iim, assembler):
+    """Stream-K arms of a "modtile" kernel: the loop keeps the scheme and every arm that addresses a mod tile holds the distance."""
+    even = [16, 16, 128, 1, 1, 4, 4, 2, 2]
+    for over in ({"StreamK": 3}, {"StreamK": 3, "PrefetchAcrossPersistent": 1}):
+        src = _emit(gfx950_iim, assembler, _ODD_M5_2W, **over)
+        ref = _emit(gfx950_iim, assembler, even, **over)
+        assert len(_store_arms(src)) == len(_store_arms(ref)) > len(_store_arms(_emit(gfx950_iim, assembler, _ODD_M5_2W)))
+        # the loop is the plain kernel's scheme
+        assert _uses_mod_tile(src, "MXSA") and _mod_fixups(_regions(src)["MAINLOOP_C0"], "MXSA")
+        # every arm that addresses a mod tile computes the distance at its entry, once
+        post = src[src.index("Start of post-loop code"):]
+        perArm = [_dist_entries(arm, 2, 5) for arm in _store_arms(src)]
+        assert sum(len(e) for e in perArm) == len(_dist_entries(post, 2, 5)) >= 2
+        assert all(len(e) <= 1 for e in perArm)
+        assert not _dist_entries(ref, 2, 5)
 
 
 def test_modtile_guard_is_the_only_guard_of_its_dimension(gp_gfx950, gfx950_iim, assembler):
@@ -1803,10 +1984,14 @@ def test_a_schedule_that_cannot_serve_the_scheme_is_not_a_register_limit():
 def _order_items():
     """Instruction builders for a section with two scale registers (v3, v5), selector v9."""
     from rocisa.code import Label
-    from rocisa.container import DSModifiers, VOP3PModifiers, sgpr, vgpr
+    from rocisa.container import DSModifiers, SMEMModifiers, VOP3PModifiers, sgpr, vgpr
     from rocisa.enum import InstType
-    from rocisa.instruction import DSLoadB32, MXMFMAInstruction, SWaitCnt, VPermB32
+    from rocisa.instruction import DSLoadB32, MXMFMAInstruction, SLoadB32, SWaitCnt, VPermB32
     return {
+        "wait1": lambda: SWaitCnt(dscnt=1, vlcnt=-1, vscnt=-1, comment=""),
+        "wait2": lambda: SWaitCnt(dscnt=2, vlcnt=-1, vscnt=-1, comment=""),
+        "wait15": lambda: SWaitCnt(dscnt=15, vlcnt=-1, vscnt=-1, comment=""),
+        "scalar": lambda: SLoadB32(dst=sgpr(40), base=sgpr(42, 2), soffset=0, smem=SMEMModifiers(glc=True), comment=""),
         "read3": lambda: DSLoadB32(dst=vgpr(3), src=vgpr(20), ds=DSModifiers(offset=0), comment=""),
         "read5": lambda: DSLoadB32(dst=vgpr(5), src=vgpr(20), ds=DSModifiers(offset=4), comment=""),
         "data": lambda: DSLoadB32(dst=vgpr(30), src=vgpr(21), ds=DSModifiers(offset=0), comment=""),
@@ -1871,7 +2056,37 @@ def test_scale_fix_order_check_refuses_a_broken_order(order, message):
         _order_check(order)
 
 
-@pytest.mark.parametrize("mi,over", [(_ODD_M7_2W, _DU256), (_ODD_M13, _DU256)])
+# A wait for N covers a read once more than N lgkm ops followed it: LDS ops
+# return in order (the half-disjoint schedule relaxes a cell's leading drain
+# to such a count, InstructionScheduler._relaxCrossedFences).
+@pytest.mark.parametrize("order", [
+    "read3 read5 data wait1 fix3 fix5 mfma3 mfma5",        # only the data read can still be in flight
+    "read3 read5 data data wait2 fix3 fix5 mfma3 mfma5",
+    "read3 read5 data wait2 data wait1 fix3 fix5 mfma3 mfma5",   # two relaxed waits in a row
+    "label read3 read5 data wait1 fix3 fix5 mfma3 mfma5",  # nothing known ahead of the label
+    "read3 read5 scalar wait fix3 fix5 mfma3 mfma5",       # a full drain covers reads whatever else is in flight
+])
+def test_scale_fix_order_check_accepts_a_relaxed_wait(order):
+    _order_check(order)
+
+
+@pytest.mark.parametrize("order,message", [
+    # the wait leaves the last read in flight
+    ("read3 read5 wait1 fix3 fix5 mfma3 mfma5", "a scale fix-up comes before the read of v5 has been waited for"),
+    ("read3 read5 data wait2 fix3 fix5 mfma3 mfma5", "a scale fix-up comes before the read of v5 has been waited for"),
+    ("read3 read5 wait1 fix3 mfma3 wait fix5 mfma5", "a scale fix-up comes before the read of v5 has been waited for"),
+    # a scalar load may return out of order: a relaxed wait behind one covers nothing
+    ("read3 read5 scalar data data data wait1 fix3 fix5 mfma3 mfma5", "a scale fix-up comes before the read of v3 has been waited for"),
+    ("scalar read3 read5 data wait1 fix3 fix5 mfma3 mfma5", "a scale fix-up comes before the read of v3 has been waited for"),
+    # lgkmcnt(15) is the saturated counter: not a wait
+    ("read3 read5 data wait15 fix3 fix5 mfma3 mfma5", "a scale fix-up comes before the read of v3 has been waited for"),
+])
+def test_scale_fix_order_check_refuses_what_a_relaxed_wait_leaves_in_flight(order, message):
+    with pytest.raises(SSE.OddScaleSchemeError, match="^some_kernel: MAINLOOP_C0: " + message + ": v_"):
+        _order_check(order)
+
+
+@pytest.mark.parametrize("mi,over", [(_BOTH_ODD_1W, {}), (_BOTH_ODD_2W, {}), (_ODD_M7_2W, _DU256), (_ODD_M13, _DU256)])
 def test_scale_fix_order_is_checked_for_every_loop_section(gp_gfx950, gfx950_iim, assembler, monkeypatch, mi, over):
     """Every loop section of a kernel with an odd scale dimension goes through the check; a section without its lgkmcnt(0) wait fails the kernel."""
     import tensilelite.Components.Subtile.LogicalScheduler as LS
@@ -2017,6 +2232,8 @@ def test_scale_fix_wait_is_not_run_for_even_kernels(gp_gfx950, gfx950_iim, assem
     ([16, 16, 128, 1, 1, 3, 1, 1, 1], 512, True),     # 2 x 512 = 1024: fits
     ([16, 16, 128, 1, 1, 5, 1, 1, 1], 256, True),
     ([16, 16, 128, 1, 1, 2, 2, 1, 1], 1024, True),    # one group
+    ([16, 16, 128, 1, 1, 5, 5, 1, 1], 128, True),     # dual-period: 3 groups x 256 bytes
+    ([16, 16, 128, 1, 1, 7, 7, 1, 1], 128, True),     # 4 x 256 = 1024
     ([16, 16, 128, 1, 1, 9, 1, 1, 1], 128, False),    # 5 x 256
 ])
 def test_scale_load_capacity_uses_the_real_scale_period(gp_gfx950, gfx950_iim, assembler, capsys, mi, depth_u, valid):

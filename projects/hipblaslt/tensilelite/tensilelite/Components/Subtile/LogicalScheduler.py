@@ -160,9 +160,12 @@ def checkScaleFixOrder(module, selectorVgprs, where):
     consumer of the read event (LogicalScheduler._attach_scale_fix_ops); what
     is emitted is that plan after the instruction scheduler has interleaved
     reads and MFMAs.  Walking the final order, straight-line (what is known is
-    dropped at a label):
+    dropped at a label: a scale read still in flight from the body before is
+    not seen, so a schedule that carries group-read scale reads across the
+    back edge must not be built; see _entry_scales_qualify):
       - a fix-up or an MFMA must not read a scale register whose read is not
-        yet covered by an "s_waitcnt lgkmcnt(0)";
+        yet covered by a wait: a full drain, or a wait for N when more than N
+        lgkm ops followed the read and no scalar load can be in flight;
       - an MFMA must not use a register whose fix-up follows it without a
         read of the register in between;
       - a fix-up must not take its upper bytes from a register already fixed
@@ -170,7 +173,9 @@ def checkScaleFixOrder(module, selectorVgprs, where):
         a second time.
     """
     from rocisa.code import Label
-    from rocisa.instruction import DSLoadB32, SWaitCnt
+    from rocisa.instruction import (DSLoadB32, LocalReadInstruction, LocalWriteInstruction,
+                                    SWaitCnt)
+    from .InstructionPredicates import _issuedCounts, _lgkmInFlightAfter
     from .SubtileScaleEmit import OddScaleSchemeError
     from .WaitAluInsertion import scaleFixRegisters
 
@@ -195,19 +200,41 @@ def checkScaleFixOrder(module, selectorVgprs, where):
             readAt.setdefault(inst.dst.regIdx, []).append(i)
     if not fixAt:
         return
-    pending, fixed = set(), set()
+    # Which reads a wait covers.  LDS ops return in order, so once at most N lgkm
+    # ops can be in flight (InstructionPredicates._lgkmInFlightAfter: the bound
+    # every local-read pass decides from) they are the N issued last; the
+    # half-disjoint schedule relaxes a cell's leading drain to such a count
+    # (InstructionScheduler._relaxCrossedFences).  A scalar load may return out
+    # of order: while one can be in flight, only a full drain covers a read.
+    # inflight: the lgkm ops that can be in flight, in issue order, as the scale
+    # register a ds_read_b32 loads, SCALAR for a scalar load, None otherwise.
+    SCALAR = object()
+    inflight, bound, fixed = [], None, set()
+    pending = set()
     for i, inst in enumerate(items):
         if isinstance(inst, Label):
-            pending, fixed = set(), set()
-        elif isinstance(inst, SWaitCnt):
-            if inst.dscnt == 0:
-                pending = set()
-        elif isinstance(inst, DSLoadB32):
-            reg = inst.dst.regIdx
-            if reg in scaleRegs:
-                pending.add(reg)
-                fixed.discard(reg)
-        elif scaleFixRegisters(inst, selectorVgprs) is not None:
+            inflight, bound, fixed = [], None, set()
+        else:
+            after = _lgkmInFlightAfter(bound, inst)
+            if isinstance(inst, SWaitCnt):
+                if after == 0:
+                    inflight = []
+                elif after is not None and after < len(inflight) and SCALAR not in inflight:
+                    inflight = inflight[len(inflight) - after:]
+            else:
+                issued = _issuedCounts(inst)[0]
+                if issued:
+                    if isinstance(inst, DSLoadB32) and inst.dst.regIdx in scaleRegs:
+                        entry = inst.dst.regIdx
+                        fixed.discard(entry)
+                    else:
+                        entry = None if isinstance(inst, (LocalReadInstruction, LocalWriteInstruction)) else SCALAR
+                    inflight.extend([entry] * issued)
+            bound = after
+        pending = {reg for reg in inflight if reg is not None and reg is not SCALAR}
+        if isinstance(inst, (Label, SWaitCnt, DSLoadB32)):
+            continue
+        if scaleFixRegisters(inst, selectorVgprs) is not None:
             dst, src0, _ = scaleFixRegisters(inst, selectorVgprs)
             if dst in pending or src0 in pending:
                 fail("a scale fix-up comes before the read of v%d has been waited for" % (dst if dst in pending else src0), inst)
@@ -298,6 +325,14 @@ class MFMATileRange:
 
     def fmt_tiles(self) -> str:
         return f"[{self.tileId_start}-{self.tileId_end - 1}]"
+
+
+def _padScaleFixesInPlace(module, selectorVgprs):
+    """insertScaleFixMfmaWait on module itself: holders of the module see the padded order."""
+    from .WaitAluInsertion import insertScaleFixMfmaWait
+    padded = insertScaleFixMfmaWait(module, selectorVgprs)
+    if padded is not module:
+        module.setItems(list(padded.items()))
 
 
 class HalfDisjointPlanRefused(RuntimeError):
@@ -1633,6 +1668,10 @@ class LogicalScheduler:
         only a later partition reads.
         """
         cfg = self.config
+        # Group-read scale tensors (odd MIWaveTile) keep their reads in C0:
+        # checkScaleFixOrder does not follow a read across the back edge.
+        if cfg.scaleGroupReadTensors:
+            return False
         if not (cfg.dualPeriodScale
                 and cfg.scaleReuse == 2
                 and cfg.pgr == 2
@@ -6024,8 +6063,7 @@ class LogicalScheduler:
             checkEntryScaleUses, checkScaleLoadsRetireBeforeEntryReads,
             lateScaleReadsPrecedeSecondHalf)
         from .WaitAluInsertion import (
-            insertLRSwapRawWaitAlu, setMatrixReuse, insertLRSwapWarWaitAlu,
-            insertScaleFixMfmaWait)
+            insertLRSwapRawWaitAlu, setMatrixReuse, insertLRSwapWarWaitAlu)
         from rocisa.code import Module, Label
         from rocisa.container import sgpr
         from rocisa.instruction import SCmpEQU32, SCBranchSCC0, SCBranchSCC1, SMovB32
@@ -6395,10 +6433,45 @@ class LogicalScheduler:
             selectors = {scaleInfo[t].scalePermSelVgpr for t in self.config.scaleGroupReadTensors}
             # gfx950: a fix-up is a VALU write and needs two instructions
             # before the MFMA that reads the register (gfx1250 waits otherwise)
+            # In place: MAINLOOP_C0 is kept (_mainloopC0Schedule) and edited again
+            # while C1 is emitted, so the body must stay the same object.
             if not isGfx1250:
-                module = insertScaleFixMfmaWait(module, selectors)
+                _padScaleFixesInPlace(module, selectors)
             checkScaleFixOrder(module, selectors, "%s: %s" % (writer.states.kernelName, label))
         return module
+
+    def _holdScaleFixesInFinalOrder(self, writer, containers):
+        """Pad and check the scale fix-ups of every loop region once more, in its final order.
+
+        _emitLoop does both when a region is emitted, but a half-disjoint
+        region is edited after that: emitting MAINLOOP_C1 moves reads and VALU
+        in MAINLOOP_C0, and the passes over the finished loop and its exits
+        drop waits and barriers (dropRelaxedFencesThatRetireNothing,
+        _dropExitDominatedLgkmWaits, _dropRedundantExitSyncs).  A dropped
+        instruction can leave a fix-up closer to its MFMA than the two slots
+        a VALU write needs, and a dropped relaxed wait is one the order check
+        counted on, so both are redone on what is emitted.
+        """
+        from .InstructionPredicates import _isCodeModule
+        if not self.config.scaleGroupReadTensors:
+            return
+        scaleInfo = self._emitter.tileInfoMap
+        selectors = {scaleInfo[t].scalePermSelVgpr for t in self.config.scaleGroupReadTensors}
+        isGfx1250 = writer.states.archCaps.get("HasWmmaArbStallBit", False)
+
+        def walk(container):
+            for item in container.items():
+                if not _isCodeModule(item):
+                    continue
+                if getattr(item, "name", None) in self._regionLabels:
+                    if not isGfx1250:
+                        _padScaleFixesInPlace(item, selectors)
+                    checkScaleFixOrder(item, selectors, "%s: %s (final order)" % (writer.states.kernelName, item.name))
+                else:
+                    walk(item)
+
+        for container in containers:
+            walk(container)
 
     def _followsLoopTail(self, label) -> bool:
         """The NGLL copies the exit from the loop's last body runs."""
@@ -8826,6 +8899,7 @@ class LogicalScheduler:
         self._dropExitDominatedLgkmWaits(module)
         self._dropRedundantExitSyncs(writer, kernel, module, firstExitItem)
         self._checkPreloopDeferredMt0(module, mainloop)
+        self._holdScaleFixesInFinalOrder(writer, (mainloop, module))
         from .ScheduleChecks import (
             checkBarriersFollowLocalReadDrain, checkLocalReadsRetireBeforeMfmas,
             checkMainLoopLdsOverwrites, checkMainLoopLdsReads)
@@ -9042,6 +9116,7 @@ class LogicalScheduler:
         for inst in self._emitter.emit_mask_k_done():
             module.add(inst)
         self._dropExitDominatedLgkmWaits(module)
+        self._holdScaleFixesInFinalOrder(writer, (module,))
         return module
 
     # ── VGPR tile allocation ──────────────────────────────
