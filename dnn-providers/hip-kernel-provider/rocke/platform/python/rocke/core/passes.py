@@ -14,7 +14,15 @@ import struct
 from dataclasses import dataclass
 from typing import Dict, List, Mapping, Optional, Tuple
 
-from .ir import KernelDef, Op, Region, Type, Value
+from .ir import (
+    KernelDef,
+    Op,
+    Region,
+    Type,
+    Value,
+    _int_cmp_error,
+    _operand_rules_error,
+)
 
 
 @dataclass(frozen=True)
@@ -171,16 +179,25 @@ def _constant_ity(t: Type) -> str:
     return "i32"
 
 
-def _const_int(v: Value) -> Optional[int]:
-    op = v.op
+def constant_int(value: Value | int) -> int | None:
+    """The compile-time integer ``value`` is, or None.
+
+    An int (not a bool) is itself. A Value is read from its defining integer
+    ``arith.constant`` (i1, i32 or i64), at the constant's width as the folder
+    holds it: an i32 literal 0x80000000 and a folded i32 sum of the same bits are
+    one value, -2**31. A float constant, a bool, or a runtime value is None.
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    op = value.op
     if op is None or op.name != "arith.constant":
         return None
     ity = op.attrs.get("ity", "i32")
     if ity not in ("i1", "i32", "i64"):
         return None
-    # Read at the constant's width, as folded results are written: an i32
-    # literal 0x80000000 and a folded i32 sum of the same bits are one value.
-    return _wrap_to_width(int(op.attrs["value"]), v.type)
+    return _wrap_to_width(int(op.attrs["value"]), value.type)
 
 
 def _int_width(t: Type) -> int:
@@ -229,8 +246,13 @@ def _try_fold(op: Op) -> Optional[int]:
     if op.name == "arith.assume_range":
         # The marker is its first operand; a runtime end (operand 1) does not
         # stop a constant marked value from folding.
-        return _const_int(op.operands[0])
-    ints = [_const_int(v) for v in op.operands]
+        return constant_int(op.operands[0])
+    if _operand_rules_error(op) is not None:
+        # An op that breaks an operand rule (a binary op or compare without two
+        # operands and one result, say, or with operands of two types) is left
+        # for the verifier and the lowerings to refuse, not folded.
+        return None
+    ints = [constant_int(v) for v in op.operands]
     if any(v is None for v in ints):
         return None
 
@@ -255,7 +277,11 @@ def _try_fold(op: Op) -> Optional[int]:
     if op.name == "arith.sext":
         return ints[0]
     if op.name == "arith.cmp":
-        pred = op.attrs.get("pred", "lt")
+        # A compare the IR rule refuses (an absent or unknown pred, say) is left
+        # for the verifier and the lowerings to refuse, not folded.
+        if _int_cmp_error(op.attrs, op.operands[0].type, op.operands[1].type):
+            return None
+        pred = op.attrs["pred"]
         a, b = ints
         if pred == "ult":
             # Unsigned at the operand width: -1 reads as the largest value.

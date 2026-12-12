@@ -176,7 +176,7 @@ public:
         const int64_t outputStride1 = outputStrides[1];
         const int64_t outputStride2 = outputStrides[2];
 
-        auto moeRowFunc = [&](const std::vector<int64_t>& indices) {
+        const auto moeRowFunc = [&](const std::vector<int64_t>& indices) {
             const int64_t o = indices[0];
             OutputDataType* outRow = outputBase + o * outputStride1;
             const int64_t expert = expertOfRow[static_cast<size_t>(o)];
@@ -203,7 +203,7 @@ public:
                 // path - this functor body runs once per output row, on every worker
                 // thread.
                 thread_local std::vector<ComputeDataType> s_acc;
-                s_acc.assign(static_cast<size_t>(outputN), ComputeDataType{0});
+                s_acc.assign(static_cast<size_t>(outputN), static_cast<ComputeDataType>(0.0F));
 
                 for(int64_t kIdx = 0; kIdx < hiddenK; ++kIdx)
                 {
@@ -230,7 +230,7 @@ public:
                 // self-contained dot product and no scratch row is needed.
                 for(int64_t nIdx = 0; nIdx < outputN; ++nIdx)
                 {
-                    ComputeDataType s{0};
+                    auto s = static_cast<ComputeDataType>(0.0F);
                     const WeightDataType* wCol = wExpert + nIdx * weightStride2;
                     for(int64_t kIdx = 0; kIdx < hiddenK; ++kIdx)
                     {
@@ -243,7 +243,7 @@ public:
             }
         };
 
-        auto parallelFunc
+        const auto parallelFunc
             = hipdnn_test_sdk::detail::makeParallelTensorFunctor(moeRowFunc, {outputRows});
         parallelFunc(std::thread::hardware_concurrency());
 

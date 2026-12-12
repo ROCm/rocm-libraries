@@ -2,8 +2,8 @@
 
 - Contributors: Brian Harrison, Daryl Hawkins, Jason Campbell, Brad Pepers
 - **Status**: In progress
-- **Status notes**: The generic kernel ingestor ships behind the default-OFF `HIPDNN_ENABLE_KERNEL_INGESTOR` CMake option (#10606), in `plugin_sdk/include/hipdnn_plugin_sdk/ingestor/`, with build-time kpack packaging in `dnn-providers/hip-kernel-provider/descriptor-packaging` (#10820, #11165) and runtime kpack loading (#11144). UMD, UDD, and `NATIVE` UHD logic resolve to C++ symbols through `NativeRegistry`, and the UED `graph_match.native` arm through `GraphMatchRegistry`. The declarative `nodes`/`criteria` forms, UDD formulas, `MODEL` UHDs, runtime drop-in, multi-launch, and composition are not built.
-- **Last verified**: 2026-10-15 against `develop` (2501d0b28cc)
+- **Status notes**: The generic kernel ingestor ships behind the `HIPDNN_ENABLE_KERNEL_INGESTOR` CMake option (#10606), ON by default since ALMIOPEN-3077, in `plugin_sdk/include/hipdnn_plugin_sdk/ingestor/`, with build-time kpack packaging in `dnn-providers/hip-kernel-provider/descriptor-packaging` (#10820, #11165) and runtime kpack loading (#11144). UMD, UDD, and `NATIVE` UHD logic resolve to C++ symbols through `NativeRegistry`, and the UED `graph_match.native` arm through `GraphMatchRegistry`. The declarative `nodes`/`criteria` forms, UDD formulas, `MODEL` UHDs, runtime drop-in, multi-launch, and composition are not built.
+- **Last verified**: 2026-11-10 against `develop` (1c63e26254a)
 
 ## Table of Contents
 
@@ -478,7 +478,7 @@ each format are specified in that format's follow-up RFC.
     ]
   },
   "behavior_notes":  ["runtime_compilation"],   // hipDNN behavior notes for this engine
-  "numerical_notes": ["tensor_core", "reduced_precision_reduction"],  // hipDNN numerical notes
+  "numerical_notes": ["nondeterministic"],  // any of the ten cuDNN numerical-note names; omit = NONDETERMINISTIC, [] claims determinism
   "knobs": ["split_k", "tile_m"]    // KMD fields this engine lets the user control
 }
 ```
@@ -1354,7 +1354,10 @@ Authored `hip`, `hsaco`, and `rocke` sources are packed into kpack at build time
 loader (`DescriptorLoader.hpp`) accepts the kinds `embedded_source`, `kpack`, `hsaco_file`, and
 `rocke_builder`. Only `embedded_source` and `kpack` have adapters; the loader rejects the other
 two as not yet implemented. A runtime `kpack` source carries `toc_key`, `sha256`, and the
-packager-read `signature`, in addition to `library` and `symbol`.
+packager-read `signature`, in addition to `library` and `symbol`. A source the packager compiled
+from rocKE IR also carries `identity` (UKD 1.2): a sha256 of what it handed the compiler, which the
+generic engine's selector revision reads in place of `sha256` so that a compiler bump within one
+LLVM flavor does not move it ([RFC 0019 §8.1](0019_UniversalHeuristicDescriptor.md#81-descriptor-versions-and-uhd-coupling)).
 
 A kernel source points at code through a small tagged union, the one piece unique to a UKD,
 and fills a Launch slot in the pack's shared UDD to run. A single-kernel UKD supplies one
@@ -2273,7 +2276,10 @@ may carry a `sources` map keyed by launch name in place of `kernel_source`:
   ([RFC 0021 § 4](0021_KernelSlots.md#4-descriptor-format)).
 
 The pack's native dispatch handler launches the entries, in an order it owns, and owns workspace
-and the hand-off between them. Until `launches[]` exists the handler declares the launch names it
+and the hand-off between them. A saved plan holds every launch of a multi-launch kernel, one entry
+for each launch name, if the handler opts in to saving all launches
+([RFC 0009](0009_CompiledPlanSerialization.md#save-rules)). Until `launches[]` exists the handler
+declares the launch names it
 launches (`launchNames()`, provisional), and the plugin SDK's kernel ingestor state manager drops
 a kernel whose launch names differ from that set when it builds its catalog, so an accepted kernel
 is always launchable ([§8.6](#86-the-base-path-invariant)). The default is no names, which is a
@@ -2458,11 +2464,10 @@ follow-up RFCs.
   mistake, is caught at load, logged, and ignored without taking down the provider. This framing is
   provisional: it does not yet cover an in-place kernel retune, the same id with different compiled
   bytes, which the copy-paste rule as stated would wrongly drop. Whether kernel ids stay mutable
-  (retune keeps the id) or move to content identity (retune mints a new id) depends on how plan
-  serialization for the generic ingestor, a future feature, ends up working. A plan that captures the
-  compiled binary itself makes id mutability irrelevant to it; a plan that captures only which kernel
-  was picked requires strict id immutability and stricter plan versioning, since a mutated id could
-  then resolve to different compiled code on replay. Overlapping matches that are not id collisions
+  (retune keeps the id) or move to content identity (retune mints a new id) is open. A saved ingestor
+  plan ([RFC 0009](0009_CompiledPlanSerialization.md)) captures the compiled binary itself and keeps
+  the kernel id for diagnostics only, so id mutability does not affect it. Overlapping matches that
+  are not id collisions
   are handled by arbitration.
 - **Compatibility and caching.** Each descriptor file type is versioned independently as
   `major.minor`; a descriptor newer than the runtime understands is refused, an older minor within
@@ -2538,9 +2543,8 @@ follow-up RFCs.
   Removing a dropped-in pack is deleting its file: the provider notices the inventory change and
   drops it, along with anything cached from it, on the next query. What that pack contained is not
   hipDNN's to manage, since a drop-in pack is self-contained and its lifecycle belongs to whoever
-  dropped it in. One case is unspecified here: a serialized plan that has baked in a removed id.
-  Plan serialization for the generic ingestor does not exist yet, and how it captures a selected
-  kernel is undecided, so there is nothing yet to keep consistent.
+  dropped it in. A saved ingestor plan ([RFC 0009](0009_CompiledPlanSerialization.md)) holds the compiled
+  code of its kernels and the kernel id for diagnostics only, so removing a pack does not affect it.
 
   The validation tooling flags a metadata change as a retraining event at author time, against the
   classification above, instead of leaving it to be discovered at review or at runtime.
@@ -2702,7 +2706,7 @@ choices; none is a dependency.
   top-ranked kernel.
 - **Behavior / numerical notes:** hipDNN's existing per-engine annotations that a UED carries;
   behavior notes describe execution properties (for example runtime compilation), numerical notes
-  describe precision behavior (for example tensor-core use).
+  describe numerical behavior (for example nondeterminism; see [RFC 0025](./0025_NumericalNotes.md)).
 - **GQA:** grouped-query attention, where several query heads share one key/value head, so
   `num_heads` is a multiple of `num_kv_heads` rather than equal to it.
 - **LDS:** local data share, a GPU workgroup's on-chip scratch memory. A kernel either requests it

@@ -4,20 +4,22 @@
 
 The fake-gate tests need no GPU: they pin the order of one sample (arm, start
 event, the call, stop event, release, wait) and what happens when the call
-raises or the watchdog had to release the gate. The last tests run on a GPU
-when there is one: a real wait on a real stream, released by the host and, for
-a call that blocks the host, by the watchdog.
+raises or the watchdog had to release the gate, and that no garbage
+collection runs inside a sample. The last tests run on a GPU when there is
+one: a real wait on a real stream, released by the host and, for a call that
+blocks the host, by the watchdog.
 """
 
 from __future__ import annotations
 
-import os
+import gc
+import weakref
 
 import pytest
 from rocke.runtime.stall_gate import StallTimeout, time_launches_staged
+from rocke.tests.gpu import current_device_arch
 
 _STREAM = 5
-_GPU = pytest.mark.skipif(not os.path.exists("/dev/kfd"), reason="needs an AMD GPU")
 
 
 class _FakeEvent:
@@ -123,22 +125,83 @@ def test_a_watchdog_release_invalidates_the_measurement():
     assert rt.log[-3:] == ["device_sync", "destroy:start", "destroy:stop"]
 
 
+class _Cycle:
+    """An object that only the cyclic garbage collector can free."""
+
+    def __init__(self):
+        self.itself = self
+
+
+def test_no_automatic_collection_runs_inside_a_sample():
+    """A collection that frees device memory inside a sample would block the
+    host on the stalled stream; garbage from before the call waits until the
+    samples are over."""
+    rt = _FakeRuntime()
+    cycle = _Cycle()
+    freed = weakref.ref(cycle)
+    del cycle
+    assert freed() is not None
+    seen = []
+
+    def fn():
+        seen.append((freed() is not None, gc.isenabled()))
+
+    time_launches_staged(fn, warmup=1, iters=2, gate=_FakeGate(rt.log), runtime=rt)
+    assert seen == [(True, False)] * 3
+    assert gc.isenabled()
+
+
+@pytest.mark.parametrize("caller_enabled", [True, False])
+def test_the_callers_collector_setting_survives_a_raise(caller_enabled):
+    rt = _FakeRuntime()
+    if not caller_enabled:
+        gc.disable()
+    try:
+        with pytest.raises(RuntimeError, match="launch failed"):
+            time_launches_staged(
+                _fn(rt.log, raise_on=1),
+                warmup=0,
+                iters=1,
+                gate=_FakeGate(rt.log),
+                runtime=rt,
+            )
+        assert gc.isenabled() == caller_enabled
+    finally:
+        gc.enable()
+
+
+# How many ``s_sleep 127`` the busy kernel runs. Each lasts about 64 * 127
+# clocks, so even at 3 GHz the kernel runs for about 0.17 ms, many ticks of the
+# GPU event timer. A kernel that does nothing can finish inside one tick, and
+# its timed launch then reads 0.
+_BUSY_KERNEL_SLEEPS = 64
+
+
 def _busy_launch():
-    """A launch of a one-instruction kernel, or skip when none can be built."""
+    """A launch of a kernel that sleeps for a measurable time on the current
+    GPU, or skip when there is no GPU or no kernel can be built."""
     import struct
 
-    from rocke.runtime.hip_module import Runtime, get_device_arch
+    from rocke.runtime.hip_module import Runtime
 
+    arch = current_device_arch()
     try:
         from rocke.runtime.comgr import build_hsaco_from_llvm_ir
     except Exception as e:  # noqa: BLE001  # pragma: no cover - environment dependent
         pytest.skip(f"comgr unavailable: {e}")
-    arch = get_device_arch()
-    if not arch:
-        pytest.skip("no HIP device")
     ir = (
         'target triple = "amdgcn-amd-amdhsa"\n'
-        "define amdgpu_kernel void @nop(ptr addrspace(1) %p) {\n"
+        "declare void @llvm.amdgcn.s.sleep(i32)\n"
+        "define amdgpu_kernel void @busy(ptr addrspace(1) %p) {\n"
+        "entry:\n"
+        "  br label %sleep\n"
+        "sleep:\n"
+        "  %slept = phi i32 [ 0, %entry ], [ %next, %sleep ]\n"
+        "  call void @llvm.amdgcn.s.sleep(i32 127)\n"
+        "  %next = add i32 %slept, 1\n"
+        f"  %done = icmp eq i32 %next, {_BUSY_KERNEL_SLEEPS}\n"
+        "  br i1 %done, label %exit, label %sleep\n"
+        "exit:\n"
         "  ret void\n"
         "}\n"
     )
@@ -147,19 +210,22 @@ def _busy_launch():
     except Exception as e:  # noqa: BLE001  # pragma: no cover - environment dependent
         pytest.skip(f"cannot build a kernel here: {e}")
     rt = Runtime()
-    fn = rt.load_module(hsaco).get_function("nop")
+    fn = rt.load_module(hsaco).get_function("busy")
     return rt, rt.prepare_launch(fn, (1, 1, 1), (64, 1, 1), struct.pack("<Q", 0))
 
 
-@_GPU
+@pytest.mark.gpu
 def test_real_gate_times_every_call():
+    """Each call gets its own reading, and each reading covers the kernel: the
+    kernel runs far longer than one timer tick, so a reading of 0 means the
+    event pair did not bracket the launch."""
     _rt, run = _busy_launch()
     out = time_launches_staged(run, warmup=2, iters=5)
     assert len(out) == 5
-    assert all(ms > 0 for ms in out)
+    assert all(ms > 0 for ms in out), out
 
 
-@_GPU
+@pytest.mark.gpu
 def test_real_watchdog_unblocks_a_call_that_waits_on_the_stalled_stream():
     from rocke.runtime.stall_gate import StallGate
 
@@ -174,3 +240,52 @@ def test_real_watchdog_unblocks_a_call_that_waits_on_the_stalled_stream():
             time_launches_staged(blocking, warmup=0, iters=1, gate=gate)
         # The gate stays usable after a timeout.
         assert len(time_launches_staged(run, warmup=0, iters=2, gate=gate)) == 2
+
+
+@pytest.mark.gpu
+def test_real_device_free_inside_the_call_is_a_stall_timeout():
+    from rocke.runtime.launcher import DeviceMem
+    from rocke.runtime.stall_gate import StallGate
+
+    _rt, run = _busy_launch()
+    buffers = [DeviceMem(256)]
+
+    def run_then_free():
+        run()
+        buffers.clear()
+
+    with StallGate(timeout_s=0.2) as gate, pytest.raises(StallTimeout):
+        time_launches_staged(run_then_free, warmup=0, iters=1, gate=gate)
+
+
+@pytest.mark.gpu
+def test_real_garbage_holding_device_memory_is_not_freed_inside_a_sample():
+    """The call allocates enough containers for an automatic young-generation
+    collection, which would free the cycle's buffer on the stalled stream."""
+    from rocke.runtime.launcher import DeviceMem
+    from rocke.runtime.stall_gate import StallGate
+
+    _rt, run = _busy_launch()
+    alive_inside = []
+    with StallGate(timeout_s=0.2) as gate:
+        # Start the collector's counts at zero, so the cycle below is still in
+        # the young generation when the sample runs.
+        gc.collect()
+        cycle = _Cycle()
+        cycle.buffer = DeviceMem(256)
+        freed = weakref.ref(cycle)
+        del cycle
+
+        def run_under_collection_pressure():
+            run()
+            # Each new cycle is one more container towards the threshold.
+            for _ in range(2 * gc.get_threshold()[0]):
+                _Cycle()
+            alive_inside.append(freed() is not None)
+
+        time_launches_staged(
+            run_under_collection_pressure, warmup=0, iters=1, gate=gate
+        )
+    assert alive_inside == [True]
+    gc.collect()
+    assert freed() is None

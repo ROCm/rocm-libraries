@@ -85,7 +85,8 @@ namespace Tensile
             gfx1171 = 1171,
             gfx1200 = 1200,
             gfx1201 = 1201,
-            gfx1250 = 1250
+            gfx1250 = 1250,
+            gfx1251 = 1251
         };
 
         static std::string toString(Processor p)
@@ -154,6 +155,8 @@ namespace Tensile
                 return "gfx1201";
             case AMDGPU::Processor::gfx1250:
                 return "gfx1250";
+            case AMDGPU::Processor::gfx1251:
+                return "gfx1251";
             }
             return "";
         }
@@ -283,6 +286,10 @@ namespace Tensile
             else if(deviceString.find("gfx1250") != std::string::npos)
             {
                 return AMDGPU::Processor::gfx1250;
+            }
+            else if(deviceString.find("gfx1251") != std::string::npos)
+            {
+                return AMDGPU::Processor::gfx1251;
             }
             else
             {

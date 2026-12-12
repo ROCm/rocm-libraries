@@ -9,6 +9,33 @@
 
 namespace ck_tile {
 
+namespace detail {
+// A TDM pipeline's block GEMM: Policy::GetBlockGemm<Problem>(), or GetBlockGemm<Problem, true>()
+// (the fp8 16x16x128 WMMA with 16-byte per-lane K chunks) for a policy that declares
+// kWmmaK1PerLane16 and kReadAhead (comp_tdm_v3's) with either set. A policy's flags are not
+// visible inside its own static member functions, hence the pipeline-side selection.
+template <typename Policy, typename = void>
+struct tdm_wmma_k16 : std::false_type
+{
+};
+template <typename Policy>
+struct tdm_wmma_k16<Policy,
+                    std::void_t<decltype(Policy::kWmmaK1PerLane16), decltype(Policy::kReadAhead)>>
+    : std::bool_constant<Policy::kWmmaK1PerLane16 || Policy::kReadAhead>
+{
+};
+template <typename Policy, typename Problem, bool = tdm_wmma_k16<Policy>::value>
+struct tdm_block_gemm
+{
+    using type = remove_cvref_t<decltype(Policy::template GetBlockGemm<Problem>())>;
+};
+template <typename Policy, typename Problem>
+struct tdm_block_gemm<Policy, Problem, true>
+{
+    using type = remove_cvref_t<decltype(Policy::template GetBlockGemm<Problem, true>())>;
+};
+} // namespace detail
+
 //  A Tile Window: global memory
 //  B Tile Window: global memory
 //  C Distributed tensor: register
@@ -218,7 +245,7 @@ struct GemmPipelineAgBgCrCompTDMV1 : public BaseGemmPipelineAgBgCrCompTDM<Proble
     static constexpr index_t BPackedSize =
         ck_tile::numeric_traits<remove_cvref_t<BDataType>>::PackedSize;
 
-    using BlockGemm = remove_cvref_t<decltype(Policy::template GetBlockGemm<Problem>())>;
+    using BlockGemm = typename detail::tdm_block_gemm<Policy, Problem>::type;
     using I0        = number<0>;
     using I1        = number<1>;
     using I2        = number<2>;
@@ -267,6 +294,11 @@ struct GemmPipelineAgBgCrCompTDMV1 : public BaseGemmPipelineAgBgCrCompTDM<Proble
     static constexpr bool DoubleSmemBuffer = Problem::DoubleSmemBuffer;
 
     static_assert(DoubleSmemBuffer == true, "pipeline requires double smem buffer");
+
+    // Selects the persistent kernel entry; StreamKKernel requires it to match its tile
+    // partitioner. MX problems keep one block per tile, as in comp_async.
+    static constexpr bool UsePersistentKernel =
+        Problem::Traits::UsePersistentKernel && !is_detected<ProblemAScaleDataType, Problem>{};
 
     static constexpr auto Scheduler = Problem::Scheduler;
 
@@ -1175,27 +1207,8 @@ struct GemmPipelineAgBgCrCompTDMV1 : public BaseGemmPipelineAgBgCrCompTDM<Proble
                                        void* __restrict__ p_smem,
                                        BlockGemmT block_gemm = {}) const
         {
-            // TODO: tdm config will update with problem and policy; currently use default value
-            TDMConfig tdm_config_a;
-            TDMConfig tdm_config_b;
-            // set tdm's lds padding config
-            constexpr auto LdsPaddingConfigA =
-                Policy::template GetLdsPaddingConfig<Problem, true>();
-            constexpr auto IsAPadding            = LdsPaddingConfigA[I0{}];
-            constexpr auto APaddingAmount        = LdsPaddingConfigA[I1{}];
-            constexpr auto APaddingInterval      = LdsPaddingConfigA[I2{}];
-            tdm_config_a.pad_enable              = IsAPadding;
-            tdm_config_a.pad_config.pad_amount   = APaddingAmount;
-            tdm_config_a.pad_config.pad_interval = APaddingInterval;
-
-            constexpr auto LdsPaddingConfigB =
-                Policy::template GetLdsPaddingConfig<Problem, false>();
-            constexpr auto IsBPadding            = LdsPaddingConfigB[I0{}];
-            constexpr auto BPaddingAmount        = LdsPaddingConfigB[I1{}];
-            constexpr auto BPaddingInterval      = LdsPaddingConfigB[I2{}];
-            tdm_config_b.pad_enable              = IsBPadding;
-            tdm_config_b.pad_config.pad_amount   = BPaddingAmount;
-            tdm_config_b.pad_config.pad_interval = BPaddingInterval;
+            TDMConfig tdm_config_a = Base::template MakeTdmConfig<true>();
+            TDMConfig tdm_config_b = Base::template MakeTdmConfig<false>();
 
             // NOTE: this is used only for data cache prefetch in current implementation when
             // enabled. Maybe move it somewhere else
@@ -1327,27 +1340,8 @@ struct GemmPipelineAgBgCrCompTDMV1 : public BaseGemmPipelineAgBgCrCompTDM<Proble
                    index_t num_loop,
                    void* __restrict__ p_smem) const
         {
-            // TODO: tdm config will update with problem and policy; currently use default value
-            TDMConfig tdm_config_a;
-            TDMConfig tdm_config_b;
-            // set tdm's lds padding config
-            constexpr auto LdsPaddingConfigA =
-                Policy::template GetLdsPaddingConfig<Problem, true>();
-            constexpr auto IsAPadding            = LdsPaddingConfigA[I0{}];
-            constexpr auto APaddingAmount        = LdsPaddingConfigA[I1{}];
-            constexpr auto APaddingInterval      = LdsPaddingConfigA[I2{}];
-            tdm_config_a.pad_enable              = IsAPadding;
-            tdm_config_a.pad_config.pad_amount   = APaddingAmount;
-            tdm_config_a.pad_config.pad_interval = APaddingInterval;
-
-            constexpr auto LdsPaddingConfigB =
-                Policy::template GetLdsPaddingConfig<Problem, false>();
-            constexpr auto IsBPadding            = LdsPaddingConfigB[I0{}];
-            constexpr auto BPaddingAmount        = LdsPaddingConfigB[I1{}];
-            constexpr auto BPaddingInterval      = LdsPaddingConfigB[I2{}];
-            tdm_config_b.pad_enable              = IsBPadding;
-            tdm_config_b.pad_config.pad_amount   = BPaddingAmount;
-            tdm_config_b.pad_config.pad_interval = BPaddingInterval;
+            TDMConfig tdm_config_a = Base::template MakeTdmConfig<true>();
+            TDMConfig tdm_config_b = Base::template MakeTdmConfig<false>();
 
             // NOTE: this is used only for data cache prefetch in current implementation when
             // enabled. Maybe move it somewhere else
@@ -1555,6 +1549,29 @@ struct GemmPipelineAgBgCrCompTDMV1 : public BaseGemmPipelineAgBgCrCompTDM<Proble
             [](const BDataType & b) { return b; },
             num_loop,
             p_smem);
+    }
+
+    // Stream-K call form: one A and one B window, plus the hot-loop flag and tail number that
+    // StreamKKernel derives from num_loop exactly as the tuple form does. It forwards to the
+    // tuple form, so Stream-K runs the universal GEMM entry point.
+    template <typename ADramBlockWindowTmp,
+              typename BDramBlockWindowTmp,
+              typename std::enable_if_t<!is_detected<is_tuple, ADramBlockWindowTmp>::value &&
+                                            !is_detected<is_tuple, BDramBlockWindowTmp>::value,
+                                        bool>* = nullptr>
+    CK_TILE_DEVICE auto operator()(const ADramBlockWindowTmp& a_dram_block_window_tmp,
+                                   const BDramBlockWindowTmp& b_dram_block_window_tmp,
+                                   const index_t num_loop,
+                                   const bool /*has_hot_loop*/,
+                                   const TailNumber /*tail_number*/,
+                                   void* __restrict__ p_smem) const
+    {
+        return operator()(make_tuple(a_dram_block_window_tmp),
+                          element_wise::PassThrough{},
+                          make_tuple(b_dram_block_window_tmp),
+                          element_wise::PassThrough{},
+                          num_loop,
+                          p_smem);
     }
 
     template <typename ADramBlockWindowTmp,

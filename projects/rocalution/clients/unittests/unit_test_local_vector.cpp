@@ -30,10 +30,12 @@
 #include <cmath>
 #include <complex>
 #include <cstdio>
+#include <fstream>
 #include <functional>
 #include <limits>
 #include <memory>
 #include <numeric>
+#include <sstream>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -81,16 +83,9 @@ namespace
     template <typename... Lists>
     using Concat = typename concat_types<Lists...>::type;
 
-#ifdef SUPPORT_COMPLEX
-    using ComplexTypes = testing::Types<cfloat, cdouble>;
-#else
-    using ComplexTypes = testing::Types<>;
-#endif
-
     // The value types and backends for which the backend vectors define an
     // operation; the others end the program
-    using BlasTypes = Concat<WithBackends<FloatingTypes>, HostOnly<IntegerTypes>>;
-    using AbsTypes  = Concat<WithBackends<RealTypes>, HostOnly<Concat<ComplexTypes, IntegerTypes>>>;
+    using BlasTypes       = Concat<WithBackends<FloatingTypes>, HostOnly<IntegerTypes>>;
     using PowerTypes      = Concat<WithBackends<testing::Types<float, double, int64_t>>,
                                    HostOnly<Concat<testing::Types<int>, ComplexTypes>>>;
     using SortTypes       = WithBackends<testing::Types<float, double, int, int64_t, bool>>;
@@ -486,25 +481,20 @@ TYPED_TEST(local_vector_data, check_accepts_finite_values_and_rejects_nan_and_in
         const R inf = std::numeric_limits<R>::infinity();
         EXPECT_FALSE(
             logged_check(*this->vec(std::vector<T>{from_int<T>(1), T(nan), from_int<T>(3)})));
-        if constexpr(!is_complex_v<T>)
+        EXPECT_FALSE(
+            logged_check(*this->vec(std::vector<T>{from_int<T>(1), T(-inf), from_int<T>(3)})));
+        if constexpr(is_complex_v<T>)
         {
-            EXPECT_FALSE(
-                logged_check(*this->vec(std::vector<T>{from_int<T>(1), -inf, from_int<T>(3)})));
+            for(const T& bad : {T(0, inf), T(0, -inf), T(0, nan)})
+            {
+                EXPECT_FALSE(
+                    logged_check(*this->vec(std::vector<T>{from_int<T>(1), bad, from_int<T>(3)})))
+                    << bad;
+            }
         }
     }
 
-    if constexpr(is_complex_v<T> || std::is_same_v<T, int> || std::is_same_v<T, int64_t>)
-    {
-        KNOWN_BUG("HostVector::Check compares |v| with numeric_limits<T>::infinity(), which is "
-                  "zero for integers and complex numbers");
-    }
     EXPECT_TRUE(logged_check(*this->vec(std::vector<T>{from_int<T>(1), T(0), from_int<T>(3)})));
-    if constexpr(is_complex_v<T>)
-    {
-        const R inf = std::numeric_limits<R>::infinity();
-        EXPECT_FALSE(
-            logged_check(*this->vec(std::vector<T>{from_int<T>(1), T(-inf), from_int<T>(3)})));
-    }
 }
 
 // operator[] accesses the host data; on the accelerator it is an assert, see
@@ -687,6 +677,31 @@ TYPED_TEST(local_vector, restriction_sums_and_prolongation_copies_back)
     EXPECT_EQ(e->GetSize(), 0);
 }
 
+// A coarse vector longer than the number of aggregates keeps its size, and its
+// entries without fine entries become zero
+TYPED_TEST(local_vector, restriction_keeps_the_size_of_a_longer_coarse_vector)
+{
+    using T = typename TypeParam::value_type;
+
+    const std::vector<T>   fine = x<T>();
+    const std::vector<int> map  = {0, 2, -1, 1, 0, 2, 3, -1, 1, 0, 3, 2};
+
+    std::vector<T> coarse(6, T(0));
+    for(size_t i = 0; i < fine.size(); ++i)
+    {
+        if(map[i] >= 0)
+        {
+            coarse[map[i]] += fine[i];
+        }
+    }
+
+    auto c = this->vec(std::vector<T>(6, from_int<T>(7)));
+    logged([&] { c->Restriction(*this->vec(fine), *this->vec(map)); });
+    EXPECT_EQ(backend_of(*c), this->here());
+    EXPECT_EQ(c->GetSize(), 6);
+    EXPECT_EQ(values_of(*c), coarse);
+}
+
 TYPED_TEST(local_vector, add_index_values_adds_at_the_indices)
 {
     using T = typename TypeParam::value_type;
@@ -776,14 +791,14 @@ TYPED_TEST(local_vector_norm, norm_is_the_euclidean_norm)
     EXPECT_EQ(this->vec(std::vector<T>())->Norm(), T(0));
 }
 
-// Asum and Amax, which the accelerator defines only for real floating point types
+// Asum and Amax
 
 template <typename P>
 class local_vector_abs : public LocalVectorTest<P>
 {
 };
 
-TYPED_TEST_SUITE(local_vector_abs, AbsTypes, TypedName);
+TYPED_TEST_SUITE(local_vector_abs, BlasTypes, TypedName);
 
 TYPED_TEST(local_vector_abs, asum_sums_the_magnitudes)
 {
@@ -796,15 +811,14 @@ TYPED_TEST(local_vector_abs, asum_sums_the_magnitudes)
 
     if constexpr(is_complex_v<T>)
     {
-        // As BLAS scasum: the real sum of |re| + |im|
-        real_t<T> expected = 0;
+        // The 1-norm: the real sum of the moduli |z|, not the |re| + |im| of BLAS scasum
+        double expected = 0;
         for(const T& e : a)
         {
-            expected += std::abs(e.real()) + std::abs(e.imag());
+            expected += std::abs(std::complex<double>(e));
         }
-        EXPECT_EQ(asum.real() + asum.imag(), expected);
-        KNOWN_BUG("the host returns (sum |re|, sum |im|) instead of the real sum");
-        EXPECT_EQ(asum, T(expected, 0));
+        EXPECT_EQ(asum.imag(), 0);
+        expect_near(asum, T(static_cast<real_t<T>>(expected)));
     }
     else
     {
@@ -1044,10 +1058,8 @@ TYPED_TEST(local_vector_random_integers, uniform_integers_cover_the_range)
     EXPECT_GE(*std::min_element(values.begin(), values.end()), 0);
     EXPECT_LE(*std::max_element(values.begin(), values.end()), 10);
 
-    KNOWN_BUG("HostVector::SetRandomUniform divides rand() by RAND_MAX in integer arithmetic, so "
-              "almost every value is the lower bound");
     std::sort(values.begin(), values.end());
-    EXPECT_GE(std::unique(values.begin(), values.end()) - values.begin(), 10);
+    EXPECT_EQ(std::unique(values.begin(), values.end()) - values.begin(), 11);
 }
 
 // Binary files, which store float as double and have no complex and bool version
@@ -1074,6 +1086,51 @@ TYPED_TEST(local_vector_binary_files, binary_files_round_trip_and_keep_the_backe
     EXPECT_EQ(values_of(*v), a);
     const std::string info = logged([&] { v->Info(); });
     EXPECT_NE(info.find("name=" + file + ";"), std::string::npos) << info;
+    std::remove(file.c_str());
+}
+
+// The text of ASCII files, which the round trip cannot see
+
+template <typename P>
+class local_vector_ascii_files : public LocalVectorTest<P>
+{
+};
+
+TYPED_TEST_SUITE(local_vector_ascii_files, WithBackends<RealTypes>, TypedName);
+
+// One entry per line, in scientific notation with six digits after the point
+TYPED_TEST(local_vector_ascii_files, ascii_files_are_written_in_scientific_notation)
+{
+    using T = typename TypeParam::value_type;
+
+    const std::string file = temp_file("txt");
+    const auto        v    = this->vec(
+        std::vector<T>{T(1), T(2), T(3), T(4), T(5), T(1.234567), T(-0.03125), T(2.5e7)});
+    logged([&] { v->WriteFileASCII(file); });
+
+    std::ifstream     in(file);
+    std::stringstream text;
+    text << in.rdbuf();
+    EXPECT_EQ(text.str(),
+              "1.000000e+00\n2.000000e+00\n3.000000e+00\n4.000000e+00\n5.000000e+00\n"
+              "1.234567e+00\n-3.125000e-02\n2.500000e+07\n");
+    std::remove(file.c_str());
+}
+
+TYPED_TEST(local_vector_ascii_files, ascii_files_written_by_hand_are_read_one_value_per_line)
+{
+    using T = typename TypeParam::value_type;
+
+    const std::string file = temp_file("txt");
+    {
+        std::ofstream out(file);
+        out << "1\n2\n3\n-4\n0.5\n6.25\n7e1\n-8.125E-1\n";
+    }
+
+    auto v = this->vec(from_ints<T>({9, 9, 9}));
+    logged([&] { v->ReadFileASCII(file); });
+    EXPECT_EQ(backend_of(*v), this->here());
+    EXPECT_EQ(values_of(*v), (std::vector<T>{1, 2, 3, -4, 0.5, 6.25, 70, -0.8125}));
     std::remove(file.c_str());
 }
 
@@ -1136,6 +1193,11 @@ TYPED_TEST(local_vector_coarse, extract_coarse_mapping_numbers_the_aggregates)
     EXPECT_EQ(map, (std::vector<int>{0, -1, 0, 1, 2}));
     EXPECT_EQ(backend_of(*aggregates), this->here());
     expect_host_fallback(log, "ExtractCoarseMapping", this->backend());
+
+    std::vector<int> whole(7, -7);
+    logged([&] { aggregates->ExtractCoarseMapping(0, 7, index.data(), 4, &size, whole.data()); });
+    EXPECT_EQ(size, 7);
+    EXPECT_EQ(whole, (std::vector<int>{0, 1, -1, 1, 2, 0, 3}));
 }
 
 // Appends the aggregates of index[start, end), each once, skipping -1
@@ -1154,50 +1216,340 @@ TYPED_TEST(local_vector_coarse, extract_coarse_boundary_appends_each_aggregate_o
     expect_host_fallback(log, "ExtractCoarseBoundary", this->backend());
 }
 
-// Moves and allocation, independent of the value type
+// Moves and allocation
+
+namespace
+{
+    // The entries through the mutable operator[], which must give the same as the const one
+    template <typename T>
+    std::vector<T> entries_of(LocalVector<T>& v)
+    {
+        const LocalVector<T>& c = v;
+        std::vector<T>        e(v.GetSize());
+        for(int64_t i = 0; i < v.GetSize(); ++i)
+        {
+            e[i] = v[i];
+            EXPECT_EQ(c[i], e[i]) << "entry " << i;
+        }
+        return e;
+    }
+}
 
 TEST(local_vector_moves, without_an_accelerator_moves_stay_on_the_host)
 {
     DescriptorGuard guard;
     rocalution::_get_backend_descriptor()->accelerator = false;
 
-    const std::vector<double> a = x<double>();
-    auto                      v = make_local_vector(Backend::Host, a);
+    for_each_type<RealTypes>([&](auto type) {
+        using T = typename decltype(type)::type;
 
-    v->MoveToAccelerator();
-    EXPECT_EQ(backend_of(*v), backend_name(Backend::Host));
-    v->MoveToAcceleratorAsync();
-    v->Sync();
-    EXPECT_EQ(backend_of(*v), backend_name(Backend::Host));
-    v->MoveToHostAsync();
-    v->Sync();
-    v->MoveToHost();
-    EXPECT_EQ(backend_of(*v), backend_name(Backend::Host));
-    EXPECT_EQ(values_of(*v), a);
+        const std::vector<T> a = x<T>();
+        auto                 v = make_local_vector(Backend::Host, a);
+
+        v->MoveToAccelerator();
+        EXPECT_EQ(backend_of(*v), backend_name(Backend::Host));
+        v->MoveToAcceleratorAsync();
+        v->Sync();
+        EXPECT_EQ(backend_of(*v), backend_name(Backend::Host));
+        v->MoveToHostAsync();
+        v->Sync();
+        v->MoveToHost();
+        EXPECT_EQ(backend_of(*v), backend_name(Backend::Host));
+        EXPECT_EQ(values_of(*v), a);
+
+        auto copy = std::make_unique<LocalVector<T>>();
+        copy->CopyFromAsync(*v);
+        rocalution::_rocalution_sync();
+        EXPECT_EQ(entries_of(*copy), a);
+        copy->Sync();
+        EXPECT_EQ(backend_of(*copy), backend_name(Backend::Host));
+        EXPECT_EQ(values_of(*copy), a);
+    });
 }
 
 TEST(local_vector_moves, async_move_of_a_host_vector_to_the_host_changes_nothing)
 {
     REQUIRE_BACKEND(Backend::Accelerator);
+    for_each_type<RealTypes>([&](auto type) {
+        using T = typename decltype(type)::type;
 
-    const std::vector<double> a = x<double>();
-    auto                      v = make_local_vector(Backend::Host, a);
-    v->MoveToHostAsync();
-    v->Sync();
-    EXPECT_EQ(backend_of(*v), backend_name(Backend::Host));
-    EXPECT_EQ(values_of(*v), a);
+        const std::vector<T> a = x<T>();
+        auto                 v = make_local_vector(Backend::Host, a);
+        v->MoveToHostAsync();
+        v->Sync();
+        EXPECT_EQ(backend_of(*v), backend_name(Backend::Host));
+        EXPECT_EQ(values_of(*v), a);
+    });
 }
 
+// The vector changes its backend in Sync(), not before
 TEST(local_vector_moves, sync_after_move_to_host_async_ends_on_the_host)
 {
     REQUIRE_BACKEND(Backend::Accelerator);
+    for_each_type<RealTypes>([&](auto type) {
+        using T = typename decltype(type)::type;
 
-    const std::vector<double> a = x<double>();
-    auto                      v = make_local_vector(Backend::Accelerator, a);
-    v->MoveToHostAsync();
-    v->Sync();
-    EXPECT_EQ(backend_of(*v), backend_name(Backend::Host));
-    EXPECT_EQ(values_of(*v), a);
+        const std::vector<T> a = x<T>();
+        auto                 v = make_local_vector(Backend::Accelerator, a);
+        v->MoveToHostAsync();
+        EXPECT_EQ(backend_of(*v), backend_name(Backend::Accelerator));
+        v->Sync();
+        if(!expect_location(v, Backend::Host))
+        {
+            return;
+        }
+        EXPECT_TRUE(logged_check(*v));
+        EXPECT_EQ(values_of(*v), a);
+    });
+}
+
+TEST(local_vector_moves, sync_after_move_to_accelerator_async_ends_on_the_accelerator)
+{
+    REQUIRE_BACKEND(Backend::Accelerator);
+    for_each_type<RealTypes>([&](auto type) {
+        using T = typename decltype(type)::type;
+
+        const std::vector<T> a = x<T>();
+        auto                 v = make_local_vector(Backend::Host, a);
+        v->MoveToAcceleratorAsync();
+        EXPECT_EQ(backend_of(*v), backend_name(Backend::Host));
+        v->Sync();
+        if(!expect_location(v, Backend::Accelerator))
+        {
+            return;
+        }
+        EXPECT_TRUE(logged_check(*v));
+        EXPECT_EQ(values_of(*v), a);
+    });
+}
+
+namespace
+{
+    template <typename T>
+    void destroy_after_async_moves(const std::vector<T>& a)
+    {
+        auto to_accelerator = make_local_vector(Backend::Host, a);
+        to_accelerator->MoveToAcceleratorAsync();
+        to_accelerator.reset();
+
+        auto to_host = make_local_vector(Backend::Accelerator, a);
+        to_host->MoveToHostAsync();
+        to_host.reset();
+    }
+}
+
+// The destructor frees only the current backend object, so Clear() frees the other one
+TEST(local_vector_moves, a_vector_destroyed_during_an_async_move_frees_both_objects)
+{
+    REQUIRE_BACKEND(Backend::Accelerator);
+    for_each_type<RealTypes>([&](auto type) {
+        using T = typename decltype(type)::type;
+
+        const std::vector<T> a = x<T>();
+        for(const Backend from : {Backend::Host, Backend::Accelerator})
+        {
+            const Backend to = from == Backend::Host ? Backend::Accelerator : Backend::Host;
+            SCOPED_TRACE("to the " + backend_name(to));
+
+            BackendObjectCounter objects;
+            {
+                auto v = make_local_vector(from, a);
+                move_async(*v, to);
+                EXPECT_EQ(objects.live("HostVector"), 1);
+                EXPECT_EQ(objects.live("HIPAcceleratorVector"), 1);
+            }
+            EXPECT_EQ(objects.live("HostVector"), 0);
+            EXPECT_EQ(objects.live("HIPAcceleratorVector"), 0);
+        }
+    });
+}
+
+// LeakSanitizer also sees the data that the backend objects own, at the exit of the child.
+// The child stops rocALUTION first, as LeakSanitizer can hang at the exit of a process whose
+// HIP backend still runs. LeakSanitizer reports every leak of the child, so the case also
+// fails on a HIP runtime that leaks at exit, whatever the destructor does.
+TEST(local_vector_moves, a_vector_destroyed_after_an_async_move_without_sync_frees_both_objects)
+{
+    REQUIRE_BACKEND(Backend::Accelerator);
+#ifndef ROCALUTION_UNIT_ASAN
+    GTEST_SKIP() << "only an ASAN build shows whether the destructor frees the data of both "
+                    "backend objects";
+#endif
+    for_each_type<RealTypes>([&](auto type) {
+        using T = typename decltype(type)::type;
+
+        const std::vector<T> a = x<T>();
+        expect_in_child(
+            [&] {
+                destroy_after_async_moves(a);
+                rocalution::stop_rocalution();
+            },
+            120);
+    });
+}
+
+// Clear() cancels a pending async move, so the vector stays on its backend, and Sync() then
+// does nothing
+TEST(local_vector_moves, clear_cancels_a_pending_async_move)
+{
+    REQUIRE_BACKEND(Backend::Accelerator);
+    for_each_type<RealTypes>([&](auto type) {
+        using T = typename decltype(type)::type;
+
+        const std::vector<T> a = x<T>();
+        for(const Backend from : {Backend::Host, Backend::Accelerator})
+        {
+            const Backend to = from == Backend::Host ? Backend::Accelerator : Backend::Host;
+            SCOPED_TRACE("to the " + backend_name(to));
+            const std::string from_objects
+                = from == Backend::Host ? "HostVector" : "HIPAcceleratorVector";
+            const std::string to_objects
+                = to == Backend::Host ? "HostVector" : "HIPAcceleratorVector";
+
+            BackendObjectCounter objects;
+            auto                 v = make_local_vector(from, a);
+            move_async(*v, to);
+            v->Clear();
+            EXPECT_EQ(objects.live(from_objects), 1);
+            EXPECT_EQ(objects.live(to_objects), 0);
+            v->Sync();
+            if(!expect_location(v, from))
+            {
+                continue;
+            }
+            EXPECT_EQ(v->GetSize(), 0);
+        }
+    });
+}
+
+// Allocate() cancels a pending async move as Clear() does, so Sync() does not bring the old
+// entries back
+TEST(local_vector_moves, allocate_cancels_a_pending_async_move)
+{
+    REQUIRE_BACKEND(Backend::Accelerator);
+    for_each_type<RealTypes>([&](auto type) {
+        using T = typename decltype(type)::type;
+
+        for(const Backend from : {Backend::Host, Backend::Accelerator})
+        {
+            const Backend to = from == Backend::Host ? Backend::Accelerator : Backend::Host;
+            SCOPED_TRACE("to the " + backend_name(to));
+
+            auto v = make_local_vector(from, x<T>());
+            move_async(*v, to);
+            v->Allocate("w", 2);
+            v->Sync();
+            if(!expect_location(v, from))
+            {
+                continue;
+            }
+            EXPECT_EQ(values_of(*v), std::vector<T>(2, T(0)));
+        }
+    });
+}
+
+// Clear() ends a pending CopyFromAsync(), so the next one does not assert. The copy goes to
+// the accelerator, where it is asynchronous.
+TEST(local_vector_moves, clear_ends_a_pending_copy_from_async)
+{
+    REQUIRE_BACKEND(Backend::Accelerator);
+    for_each_type<RealTypes>([&](auto type) {
+        using T = typename decltype(type)::type;
+
+        const std::vector<T> a   = x<T>();
+        auto                 src = make_local_vector(Backend::Host, a);
+        auto                 v   = std::make_unique<LocalVector<T>>();
+        v->MoveToAccelerator();
+        v->CopyFromAsync(*src);
+        v->Clear();
+        EXPECT_EQ(v->GetSize(), 0);
+        v->CopyFromAsync(*src);
+        v->Sync();
+        EXPECT_EQ(values_of(*v), a);
+    });
+}
+
+// The vector stays on the host, so it takes a host array
+TEST(local_vector_moves, set_data_ptr_during_an_async_move_keeps_the_vector_on_the_host)
+{
+    REQUIRE_BACKEND(Backend::Accelerator);
+    for_each_type<RealTypes>([&](auto type) {
+        using T = typename decltype(type)::type;
+
+        const std::vector<T> b    = y<T>();
+        T*                   data = nullptr;
+        make_local_vector(Backend::Host, b)->LeaveDataPtr(&data);
+
+        auto v = make_local_vector(Backend::Host, x<T>());
+        v->MoveToAcceleratorAsync();
+        v->SetDataPtr(&data, "v", static_cast<int64_t>(b.size()));
+        v->Sync();
+        if(expect_location(v, Backend::Host))
+        {
+            EXPECT_EQ(values_of(*v), b);
+        }
+    });
+}
+
+// After the device synchronization and before Sync(), reads through operator[] give the
+// entries, and Sync() then leaves the vector on the target backend. Some of these calls
+// copy synchronously, so a missing device synchronization need not fail here.
+TEST(local_vector_moves, entries_are_readable_after_an_async_move_and_a_device_sync)
+{
+    REQUIRE_BACKEND(Backend::Accelerator);
+    for_each_type<RealTypes>([&](auto type) {
+        using T = typename decltype(type)::type;
+
+        const std::vector<T> a = x<T>();
+        {
+            SCOPED_TRACE("MoveToHostAsync");
+            auto v = make_local_vector(Backend::Accelerator, a);
+            v->MoveToHostAsync();
+            rocalution::_rocalution_sync();
+            EXPECT_EQ(entries_of(*v), a);
+            v->Sync();
+            if(!expect_location(v, Backend::Host))
+            {
+                return;
+            }
+        }
+        {
+            SCOPED_TRACE("MoveToAcceleratorAsync");
+            auto v = make_local_vector(Backend::Host, a);
+            v->MoveToAcceleratorAsync();
+            rocalution::_rocalution_sync();
+            EXPECT_EQ(entries_of(*v), a);
+            v->Sync();
+            if(!expect_location(v, Backend::Accelerator))
+            {
+                return;
+            }
+            EXPECT_EQ(values_of(*v), a);
+        }
+        {
+            SCOPED_TRACE("CopyFromAsync");
+            auto src = make_local_vector(Backend::Host, a);
+            auto v   = std::make_unique<LocalVector<T>>();
+            v->CopyFromAsync(*src);
+            rocalution::_rocalution_sync();
+            EXPECT_EQ(entries_of(*v), a);
+            v->Sync();
+            expect_location(v, Backend::Host);
+        }
+    });
+}
+
+// Also runs in builds without an accelerator
+TEST(local_vector_moves, a_copy_from_async_destination_can_be_destroyed_without_sync)
+{
+    for_each_type<RealTypes>([&](auto type) {
+        using T = typename decltype(type)::type;
+
+        auto src = make_local_vector(Backend::Host, x<T>());
+        auto v   = std::make_unique<LocalVector<T>>();
+        v->CopyFromAsync(*src);
+        v.reset();
+    });
 }
 
 TEST(local_vector_allocation, allocate_with_size_zero_empties_the_vector)
@@ -1215,8 +1567,6 @@ TEST(local_vector_preconditions, violations_end_the_program)
 {
     LocalVector<double> e;
     EXPECT_ASSERT_DEATH(e.Allocate("v", -1), "size >= 0");
-    double* null = nullptr;
-    EXPECT_ASSERT_DEATH(e.SetDataPtr(&null, "v", 3), "\\*ptr != NULL");
 
     auto a = make_local_vector(Backend::Host, std::vector<double>(4, 1.0));
     auto b = make_local_vector(Backend::Host, std::vector<double>(3, 1.0));
@@ -1235,5 +1585,52 @@ TEST(local_vector_preconditions, violations_end_the_program)
         auto d = make_local_vector(Backend::Accelerator, std::vector<double>(4, 1.0));
         EXPECT_ASSERT_DEATH(a->AddScale(*d, 1.0), "x.vector_ == x.vector_host_");
         EXPECT_ASSERT_DEATH(static_cast<void>((*d)[0]), "vector_host_ != NULL");
+    }
+}
+
+// The data calls on an empty vector, the others on an allocated one. Several functions
+// assert the same expression, so the patterns name the function.
+TEST(local_vector_preconditions, null_pointer_arguments_end_the_program)
+{
+    LocalVector<double> e;
+    double*             null = nullptr;
+    EXPECT_ASSERT_DEATH(e.SetDataPtr(nullptr, "v", 3),
+                        "local_vector\\.cpp:[0-9]+: .*SetDataPtr.*[^*]ptr != NULL");
+    EXPECT_ASSERT_DEATH(e.SetDataPtr(&null, "v", 3),
+                        "local_vector\\.cpp:[0-9]+: .*SetDataPtr.*\\*ptr != NULL");
+    std::vector<double> data(3, 1.0);
+    double*             ptr = data.data();
+    EXPECT_ASSERT_DEATH(e.LeaveDataPtr(&ptr),
+                        "local_vector\\.cpp:[0-9]+: .*LeaveDataPtr.*\\*ptr == NULL");
+    EXPECT_ASSERT_DEATH(e.CopyFromData(null),
+                        "local_vector\\.cpp:[0-9]+: .*CopyFromData.*data != NULL");
+    EXPECT_ASSERT_DEATH(e.CopyToData(null),
+                        "local_vector\\.cpp:[0-9]+: .*CopyToData.*data != NULL");
+
+    auto v = make_local_vector(Backend::Host, std::vector<double>(4, 1.0));
+    EXPECT_ASSERT_DEATH(v->GetContinuousValues(0, 4, null),
+                        "local_vector\\.cpp:[0-9]+: .*GetContinuousValues.*values != NULL");
+
+    int  ints[4] = {};
+    int* none    = nullptr;
+    for(const std::string f : {"ExtractCoarseMapping", "ExtractCoarseBoundary"})
+    {
+        SCOPED_TRACE(f);
+        const bool mapping = f == "ExtractCoarseMapping";
+        auto       extract = [&](const int* index, int* size, int* out) {
+            if(mapping)
+            {
+                v->ExtractCoarseMapping(0, 0, index, 0, size, out);
+            }
+            else
+            {
+                v->ExtractCoarseBoundary(0, 0, index, 0, size, out);
+            }
+        };
+        const std::string at = "local_vector\\.cpp:[0-9]+: .*" + f + ".*";
+        EXPECT_ASSERT_DEATH(extract(none, ints, ints), at + "index != NULL");
+        EXPECT_ASSERT_DEATH(extract(ints, none, ints), at + "size != NULL");
+        EXPECT_ASSERT_DEATH(extract(ints, ints, none),
+                            at + (mapping ? "map != NULL" : "boundary != NULL"));
     }
 }

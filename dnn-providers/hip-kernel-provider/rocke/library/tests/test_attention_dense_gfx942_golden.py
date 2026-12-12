@@ -33,12 +33,11 @@ There is NO cpp/python byte-identity companion test: ``library/kernels/`` has no
 engine mirror (settled when the port was scoped), so the dual-engine parity gate does
 not apply to this kernel. The Python lowering IS the ground truth here.
 
-COLLECTION: this is a CPU lane (pure text lowering), collected by the library
-runner ``library/tests/run_all.py`` (default, non-``gpu`` lane) -- NOT by
-``platform/tests/run_all.py``, which cannot reach the library tree (the one-way
-library -> platform dependency rule). The actual CI pipeline invoking that runner
-is a CI-team registration step, tracked as a follow-up. Run it and
-re-bless manually:
+COLLECTION: this is a CPU lane (pure text lowering). CI runs it in the installed attention
+CPU lane (``rocke_library_attention_cpu_pytest``, listed in ``platform/CMakeLists.txt``).
+By hand it is collected by the library runner ``library/tests/run_all.py`` (default,
+non-``gpu`` lane) -- NOT by ``platform/tests/run_all.py``, which cannot reach the library
+tree (the one-way library -> platform dependency rule). Run it and re-bless manually:
 
     cd rocke/library
     python tests/run_all.py --only dense_gfx942          # runs this + the build lane
@@ -55,6 +54,8 @@ from pathlib import Path
 _GOLDEN = (
     Path(__file__).resolve().parent / "golden" / "attention_dense_gfx942_ir_sha256.json"
 )
+# This golden's name in the golden index, printed in its re-record command.
+_GOLDEN_NAME = "attention_dense_gfx942"
 _ARCH = "gfx942"
 
 # Pin the ``library/`` root ahead of everything on sys.path. When this file is run
@@ -457,13 +458,17 @@ def _build_doc():
 
 def test_attention_dense_gfx942_ir_matches_golden():
     import pytest
+    from rocke.core.golden_file import rerecord_hint
     from rocke.core.ir_golden import check_golden
 
     if not _GOLDEN.exists():
         pytest.skip("gfx942 golden fixture missing; generate with --write")
     drift = check_golden(_GOLDEN, _run)
-    assert not drift, "gfx942 attention_dense IR drift vs golden:\n  " + "\n  ".join(
-        drift
+    assert not drift, (
+        "gfx942 attention_dense IR drift vs golden:\n  "
+        + "\n  ".join(drift)
+        + "\n"
+        + rerecord_hint(_GOLDEN_NAME)
     )
 
 
@@ -576,8 +581,9 @@ def test_independent_pipeline_diag_split_changes_lowered_ir():
 
 if __name__ == "__main__":
     if "--write" in sys.argv:
-        _GOLDEN.parent.mkdir(parents=True, exist_ok=True)
-        _GOLDEN.write_text(json.dumps(_build_doc(), indent=2, sort_keys=True) + "\n")
+        from rocke.core.golden_file import write_golden_json
+
+        write_golden_json(_GOLDEN, _build_doc())
         print(f"wrote {_GOLDEN}")
     else:
         test_attention_dense_gfx942_ir_matches_golden()

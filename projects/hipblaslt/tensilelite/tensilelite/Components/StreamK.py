@@ -20,20 +20,22 @@
 # CTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ################################################################################
 
-from ..ExecutionPolicy import isStreamKSpatialCluster, isPersistent, isPersistentDataParallel, hasStaticAssignment, hasDynamicAssignment, hasHybridAssignment
+from ..ExecutionPolicy import isStreamKSpatialCluster, isPersistent, isPersistentDataParallel, hasStaticAssignment, hasDynamicAssignment, hasDynamicPath, hasHybridAssignment, usesStreamKArrivalFixup
 from rocisa.enum import CacheScope
 from rocisa.code import Module, Label, RegSet
-from rocisa.container import vgpr, sgpr, mgpr, SMEMModifiers, MUBUFModifiers, replaceHolder, EXEC, VOP3PModifiers, ContinuousRegister
-from rocisa.instruction import GlobalInv, GlobalWb, SAddCU32, SAddU32, SAndB32, SBarrier, SBitcmp1B32, SBranch, SCBranchSCC0, SCBranchSCC1, SCMovB32, SCSelectB32, SCmpEQU32, SCmpEQU64, SCmpGeU32, SCmpGtU32, SCmpLeU32, SCmpLtU32, SLShiftLeftB32, SLShiftLeftB64, SLShiftRightB32, SLoadB32, SMaxI32, SMinU32, SMovB32, SMovB64, SMulHIU32, SMulI32, SNop, SOrB32, SSleep, SStoreB32, SSubU32, SWaitCnt, SWaitXCnt, VAddF32, VAddF64, VAddPKF16, VAddU32, VLShiftRightB32, VMovB32, VReadfirstlaneB32, VCvtBF16toFP32, BufferLoadB32, BufferStoreB32, SLongBranch, SLongBranchPositive
+from rocisa.container import vgpr, sgpr, mgpr, SMEMModifiers, MUBUFModifiers, DSModifiers, replaceHolder, EXEC, VOP3PModifiers, ContinuousRegister
+from rocisa.instruction import GlobalInv, GlobalWb, SAddCU32, SAddU32, SAndB32, SAndSaveExecB32, SAndSaveExecB64, SBarrier, SBitcmp1B32, SBranch, SCBranchSCC0, SCBranchSCC1, SCMovB32, SCSelectB32, SCmpEQU32, SCmpEQU64, SCmpGeU32, SCmpGtU32, SCmpLeU32, SCmpLtU32, SLShiftLeftB32, SLShiftLeftB64, SLShiftRightB32, SLoadB32, SMaxI32, SMaxU32, SMinU32, SMovB32, SMovB64, SMulHIU32, SMulI32, SNop, SOrB32, SSleep, SStoreB32, SSubU32, SSubBU32, SWaitCnt, SWaitXCnt, VAddF32, VAddF64, VAddPKF16, VAddU32, VLShiftRightB32, VMovB32, VReadfirstlaneB32, VCvtBF16toFP32, BufferLoadB32, BufferStoreB32, SLongBranch, SLongBranchPositive, SLongBranchNegative, SAtomicInc, DSLoadB32, DSStoreB32, VAndB32, VLShiftLeftB32
 from rocisa.functions import scalarStaticDivideAndRemainder, sMagicDiv2, vectorStaticMultiply, BranchIfNotZero, scalarUInt24DivideAndRemainder, scalarUInt32DivideAndRemainder
 
 from .Subtile.SubtileLREmit import localReadResetOffsetsSubtile
 
-from ..Common import IsaVersion, print2, ceilDivide, log2
+from ..Common import IsaVersion, print2, ceilDivide, log2, DataDirection
 from ..Common.Utilities import isMxf4SubtilePath, isSubtileSwizzledTensor
+from ..Common.DebugInstrMask import keepInstrComment
 from ..Component import Component
 from .TileProcessingStrategy import TileProcessingStrategy, TileWork
-from .WorkAssignment import QueuePartition, StaticPartition
+from .WorkAssignment import QueuePartition, StaticPartition, \
+    _emitMailboxAddressAndWave0Skip, _emitWorkItemMailbox, _mailboxLds0Token
 from .ClusterTileMapping import ClusterTileMapping
 from ..AsmStoreState import StoreState, VectorDataTypes
 from ..AsmAddressCalculation import AddrCalculation
@@ -58,7 +60,7 @@ from copy import deepcopy
 # distributes the leftover in units of skKGranularity instead of single
 # iterations, which keeps every workgroup start on an epoch boundary. The host
 # packs SKItersPerWG already rounded down to a multiple of the same quantum
-# (streamKStaticSplit in ContractionSolution.cpp), so the leftover is a whole
+# (StreamK::Static::computeSplit in StreamK.cpp), so the leftover is a whole
 # number of epochs and the closed-form inverses in the fixup path stay valid.
 #
 # This is a no-op (granularity 1) for every non-dual-period kernel.
@@ -83,6 +85,14 @@ def skKGranularity(kernel):
     assert granularity == max(kernel.get("_ScaleReuseA") or 1, kernel.get("_ScaleReuseB") or 1), \
         "scale-epoch granularity disagrees with the kernel's scale reuse factor"
     return granularity
+
+
+def _assertAdvertised(kernel, name, emitted):
+    """The host acts on the capability `name` that the kernel advertises; it
+    must match what the kernel emits."""
+    advertised = kernel.get("InternalSupportParams", {}).get(name)
+    assert advertised is None or bool(advertised) == emitted, \
+        "%s=%s disagrees with the emitted code" % (name, advertised)
 
 
 def skExtraWgCount(module, kernel, dst, src, comment):
@@ -119,7 +129,7 @@ def skPaddedItersPerTile(module, kernel, dst, src,
     starts on an epoch boundary: the last boundary before the padded end is
     paddedIters-g, which is below the real count.
 
-    Mirrors ContractionSolution::skPaddedItersPerTile() on the host. Returns
+    Mirrors StreamK::paddedItersPerTile() on the host. Returns
     the register holding the count: `src` itself when one epoch is one
     iteration, so a kernel without scale reuse emits what it emitted before.
     """
@@ -165,7 +175,7 @@ def skPaddedItersPerTileTmp(writer, kernel, module, sIpt,
 #              a tile boundary (required for row-uniform summation order).
 #
 # The selector rides in bit 29 of the MagicShiftItersPerTile kernel argument.
-# That bit is free: magicNumberAlg2 (ContractionSolution.cpp) packs
+# That bit is free: magicNumberAlg2 (MagicDivision.hpp) packs
 # abit(31) | shift, and the shift field never exceeds 6 bits (bits 0..5).
 # Bit 30 is already taken by the SK5 hybrid mode bit (see _extract_hybrid_mode).
 #
@@ -205,20 +215,20 @@ class StreamKMemoryOrdering(Component):
     StreamK uses a producer/consumer protocol: one workgroup writes a partial
     tile to a workspace and signals completion via a flag, and other
     workgroups poll the flag and read the partials. The required cross-CU
-    memory ordering depends on the target ISA:
+    memory ordering depends on the target's capabilities:
 
     - Most arches: `s_waitcnt vscnt(0)` before the flag store and an SMEM
       flag load with `glc/dlc/scope:SCOPE_DEV` are sufficient because
       ordering between L1/L2 and the device-scope coherence point is
       implicit.
 
-    - gfx1250: the L2 has independent partitions and SMEM is not coherent
-      with the VMEM flag store, so an explicit `global_wb scope:SCOPE_DEV`
-      is required on the release side and a `global_inv scope:SCOPE_DEV`
-      on the acquire side. Additionally, XNACK-replay can reorder a
-      volatile/atomic VMEM op past in-flight VMEM, so `s_wait_xcnt 0` must
-      precede such ops. The flag itself must be read via VMEM (not SMEM)
-      to observe the producer's release-side fence.
+    - gfx1250: flag reads use VMEM because SMEM is not coherent with the
+      VMEM flag store. When MTypeNC is True (e.g. gfx1250-strict), release
+      needs DEV writeback and acquire needs DEV invalidation. Non-strict
+      gfx1250 excludes NC mappings: hardware keeps L2 coherent, so release
+      retains only completion waits and acquire uses SE invalidation.
+      XNACK-replay can still reorder volatile/atomic VMEM past in-flight
+      VMEM, so the separate `s_wait_xcnt 0` drains remain necessary.
 
     - gfx950: L2 is split across XCDs. Workspace partials already
       store with glc+slc, but SMEM flag traffic and workspace loads without
@@ -375,31 +385,33 @@ class StreamKMemoryOrderingGfx9Xcd(StreamKMemoryOrdering):
 
 
 class StreamKMemoryOrderingDevScopeFences(StreamKMemoryOrdering):
-    """Explicit cross-L2 release/acquire fences via global_wb/global_inv
-    scope:SCOPE_DEV plus a VMEM-coherent flag read.
+    """Target-dependent cache fences plus a VMEM-coherent flag read.
 
-    Selected on arches whose L2 is partitioned across CUs/XCDs and whose
-    SMEM is not coherent with the VMEM flag write (e.g. gfx1250).
+    MTYPE NC mappings need DEV writeback/invalidation. Without NC, completed
+    stores need no software L2 writeback. Release still drains loads/stores;
+    acquire invalidates stale copies below SE scope. VMEM flags remain necessary.
     """
     archCaps = {"HasInvWbDevFences": True}
 
     def releaseFence(self, writer) -> Module:
         module = Module("StreamK release fence (dev-scope)")
         module.add(SWaitCnt(vlcnt=0,
-            comment="release: drain in-flight loads before global_wb"))
+            comment="release: drain in-flight loads"))
         module.add(SWaitCnt(vscnt=0, comment="wait for data store"))
-        module.add(GlobalWb(scope=CacheScope.SCOPE_DEV,
-            comment="release: writeback partials to L2-coherent point"))
-        module.add(SWaitCnt(vlcnt=0, vscnt=0,
-            comment="release: wait for global_wb"))
+        if writer.states.archCaps.get("MTypeNC", True):
+            module.add(GlobalWb(scope=CacheScope.SCOPE_DEV,
+                comment="release: writeback partials to L2-coherent point"))
+            module.add(SWaitCnt(vlcnt=0, vscnt=0,
+                comment="release: wait for global_wb"))
         return module
 
     def acquireFence(self, writer) -> Module:
-        # Drop stale dev-scope cache lines so the next dependent read (the flag
-        # word in getFlagValue, or the partials after the flag is observed) is
-        # re-fetched from the L2-coherent point.
+        # Invalidate before the flag poll and again before consuming partials.
+        # The memory accesses stay DEV-scoped even when L2 coherence permits
+        # the narrower invalidation; missing capability data stays conservative.
         module = Module("StreamK acquire fence (dev-scope)")
-        module.add(GlobalInv(scope=CacheScope.SCOPE_DEV,
+        scope = CacheScope.SCOPE_DEV if writer.states.archCaps.get("MTypeNC", True) else CacheScope.SCOPE_SE
+        module.add(GlobalInv(scope=scope,
             comment="acquire: invalidate before dependent dev-scope read"))
         module.add(SWaitCnt(vlcnt=0, comment="acquire: wait for global_inv"))
         return module
@@ -454,7 +466,7 @@ class StreamK(TileProcessingStrategy):
         assert(0)
 
     def tileWork(self, kernel):
-        completion = ("StreamKTileIdx", "StreamKPartialIdx") if hasDynamicAssignment(kernel) or hasHybridAssignment(kernel) else ()
+        completion = ("StreamKTileIdx", "StreamKPartialIdx") if hasDynamicPath(kernel) else ()
         if isStreamKSpatialCluster(kernel):
             completion += ("PersistentPhantomTile",)
         return TileWork("PersistentTileID", "StreamKLocalStart", "StreamKLocalEnd", completion)
@@ -610,9 +622,11 @@ class StreamK(TileProcessingStrategy):
         whose StreamK range starts mid-tile has to start from the same scale or
         it reads a K position 16x too close to the tile.
 
-        Only the subtile global read walks blocks this way.  The classic swizzle
-        path steps one row per K window, so scaling its start would move the
-        workgroup off its own range.
+        Only the subtile global read walks blocks this way.  The classic (DTV)
+        swizzle path steps one row per K window, so scaling its start would move
+        the workgroup off its own range.  Swizzled-TDM needs no scaling here
+        either: its StreamKLocalStart * GlobalReadIncs K offset is applied to the
+        TDM descriptor address, and GlobalReadIncs already carries the MI factor.
         """
         if tc not in ("A", "B"):
             return 1
@@ -817,6 +831,17 @@ class StreamK(TileProcessingStrategy):
         # StreamKLocalEnd is always ItersPerTile. These SGPRs are not allocated
         # in DP-only mode; readers use the constants directly.
         module.add(SSubU32(dst=sgpr("StreamKLocalStart"), src0=sgpr("PersistentIteration"), src1=sgpr(sTmp+1), comment="Local iteration start"))
+        # A start inside an epoch selects the wrong half of every scale and
+        # flips the dual-period tail's parity. The host packs SKItersPerWG so
+        # this cannot happen; the assert catches a host built without it.
+        if g > 1 and writer.asmAssert.enableAsserts:
+            sPhase = writer.sgprPool.checkOut(1, "skLocalStartPhase", preventOverflow=False)
+            vAssert = writer.vgprPool.checkOut(2, "skLocalStartEpochAssert")
+            module.add(SAndB32(dst=sgpr(sPhase), src0=sgpr("StreamKLocalStart"), src1=g - 1,
+                               comment="assert: local start on a scale epoch"))
+            module.add(writer.asmAssert.eq(sgpr(sPhase), 0, vAssert))
+            writer.vgprPool.checkIn(vAssert)
+            writer.sgprPool.checkIn(sPhase)
         # local end (SK tile)
         module.add(SMinU32(dst=sgpr("StreamKLocalEnd"), src0=sgpr("PersistentIterationEnd"), src1=sgpr(sRealEnd), comment="1. (Local) iteration end (SK tile)"))
         module.add(SSubU32(dst=sgpr("StreamKLocalEnd"), src0=sgpr("StreamKLocalEnd"), src1=sgpr(sTmp+1), comment="2. Local iteration end (SK tile)"))
@@ -1158,6 +1183,21 @@ class StreamK(TileProcessingStrategy):
         module.add(SAddU32(dst=sgpr(tileStart+0), src0=sgpr(tileStart+0), src1=sgpr(sTmp+0), comment="accum GsuOffset term to tilestart"))
         module.add(SAddCU32(dst=sgpr(tileStart+1), src0=sgpr(tileStart+1), src1=sgpr(sTmp+1), comment="accum GsuOffset term to tilestart"))
 
+        # The offset just folded into tileStart advances the SRD base, so the
+        # dual-period scale windows must shrink by the same amount, or
+        # base+num_records no longer ends at the scale allocation. computeLoadSrd
+        # sizes them as (numLine+1)*span measured from the *tile* start, so for a
+        # work item that begins mid-tile the window hangs over the end by exactly
+        # this offset. MXSB's allocation is small enough to end on a mapping
+        # boundary, so the first prefetch then reads unmapped memory and faults.
+        # emitScaleGRPtrUpdate already maintains this invariant for the per-epoch
+        # advances; this is the pre-loop advance it cannot see. A and B are left
+        # alone: their Srd+2 is a tile-boundary window with its own slack, and
+        # shrinking it clips legitimate top-group reads.
+        if kernel.get("_DualPeriodMXFP8") and tc in ("MXSA", "MXSB"):
+            module.add(SSubU32(dst=sgpr("Srd%s+2"%tc), src0=sgpr("Srd%s+2"%tc), src1=sgpr(sTmp+0),
+                               comment="shrink num_records by the SK K-start base advance"))
+
         return module
 
     @abc.abstractmethod
@@ -1187,8 +1227,20 @@ class StreamK(TileProcessingStrategy):
         writer.releasePersistentConstSgpr(sSkt)
         module.add(SCBranchSCC1(labelName=skSplitSrd.getLabelName(), comment="branch if split == 1"))
         # Parallel reduction: adjust output buffer address to per split buffer
-        with writer.allocTmpSgpr(4, alignment=1, tag="computeStoreSrdStartCommon_tmpSgprInfo") as tmpSgprInfo:
-            if tmpSgprInfo.idx % 2 == 0:
+        # One aligned pair and two single registers. When one block of 4 misses the SGPR limit
+        # while free slots remain lower in the pool, each takes its own slot.
+        if writer.tmpSgprFits(4, alignment=1):
+            tmpSgprCtx = writer.allocTmpSgpr(4, alignment=1, tag="computeStoreSrdStartCommon_tmpSgprInfo")
+        else:
+            tmpSgprCtx = writer.allocTmpSgprList(nums=[2, 1, 1], tag="computeStoreSrdStartCommon_tmpSgprInfo")
+        with tmpSgprCtx as tmpSgprInfo:
+            if isinstance(tmpSgprInfo, list):
+                tmpSgprX2  = tmpSgprInfo[0].idx
+                tmpSgpr0   = tmpSgprInfo[0].idx
+                tmpSgpr1   = tmpSgprInfo[0].idx+1
+                tmpSgpr2   = tmpSgprInfo[1].idx
+                tmpSgpr3   = tmpSgprInfo[2].idx
+            elif tmpSgprInfo.idx % 2 == 0:
                 tmpSgprX2  = tmpSgprInfo.idx+0
                 tmpSgpr0   = tmpSgprInfo.idx+0
                 tmpSgpr1   = tmpSgprInfo.idx+1
@@ -1312,6 +1364,11 @@ class StreamK(TileProcessingStrategy):
         module.add(BranchIfNotZero("Alpha", kernel["ProblemType"]["ComputeDataType"].toEnum(), alphaLabel2))
         module.add(SMovB32(dst=sgpr(loopCounterName), src=0, comment="Skip iterations"))
         module.add(alphaLabel2)
+
+        # TailFolding: the partial last k-tile runs in the unroll loop, so the count stays LocalEnd - LocalStart
+        # (the host's ItersPerTile is ceil(K/DepthU)); keep the tail adjust's clamp for an empty work unit
+        if kernel.get("_TailFolding", False) and not kernel["ReuseAcrossPersistent"]:
+            module.add(SMaxI32(dst=sgpr(loopCounterName), src0=sgpr(loopCounterName), src1=0, comment="TailFolding: an empty work unit runs no iteration"))
 
         # Adjust loop count for tail loop
         if not kernel["NoTailLoop"]:
@@ -1856,6 +1913,7 @@ class StreamK(TileProcessingStrategy):
     def partialsWriteProcedure(self, writer, kernel, vectorWidths, elements, alpha, beta, edge, tmpVgpr, cvtVgprStruct, endLabel):
         module = Module("StreamK Common partialsWriteProcedure")
         memOrder = Component.StreamKMemoryOrdering.find(writer)
+        arrivalDone = None
 
         # PreLoopVmcntCaseStr = ""
         # # not generate Case 2 if StoreCInUnroll with StoreVectorWidth==1 (Case 2 will be same as Case 3)
@@ -2011,7 +2069,7 @@ class StreamK(TileProcessingStrategy):
                 # are likely to be low-performing so likely not worth optimizing.
                 if shrinkDb:
                     print("WARNING: half requires at least two elements per batch")
-                writer.states.overflowedResources = 3
+                writer.setOverflowedResources(kernel, 3)
         #elif kernel["ProblemType"]["DataType"].is8bitFloat():
         #    if numElementsPerBatch > 1:
         #        numElementsPerBatch = int(numElementsPerBatch/4)*4
@@ -2029,12 +2087,17 @@ class StreamK(TileProcessingStrategy):
 
             # Align NEPB to an N-group so CLS can compact.
         numElementsPerBatchPreCLS = numElementsPerBatch
-        if kernel["CompactLoopStore"] and not kernel["NumElementsPerBatchStore"]:
+        # Only align for LocalSplitU == 1: useCLS below requires it, so with LSU > 1 the shrink
+        # would split the batch without ever forming a CLS loop.
+        if kernel["CompactLoopStore"] and not kernel["NumElementsPerBatchStore"] and kernel["LocalSplitU"] == 1:
             numElementsPerBatch = self._skAlignNEPBForCLS(kernel, len(elements[edgeI]), numElementsPerBatch, gwvw, edge)
 
         numBatches = max(1, ceilDivide(len(elements[edgeI]),numElementsPerBatch))
 
         numSgprs = ss.cfg.numTempSgprPerBatch + ss.cfg.numMaskSgprPerBatch + ss.cfg.numMaskSgprPerElement * numElementsPerBatch
+        if self.usesArrivalFixup(writer, kernel):
+            # emitArrival borrows this block once the batches are done.
+            numSgprs = max(numSgprs, 4)
 
         # TODO STREAM-K activation code
 
@@ -2103,9 +2166,17 @@ class StreamK(TileProcessingStrategy):
 
             # Set flag
             module.add(memOrder.releaseFence(writer))
+            if self.usesArrivalFixup(writer, kernel):
+                module.add(SWaitCnt(dscnt=0, comment="LDS idle before the arrival mailbox"))
             module.add(SBarrier(comment="store all data before setting flag"))
 
-            if hasDynamicAssignment(kernel):
+            dynamicArrival = hasDynamicAssignment(kernel) and self.usesArrivalFixup(writer, kernel)
+            if dynamicArrival:
+                # No per-part flag; emitArrival always branches away.
+                # The batch sgprs are dead here, so lend them to it.
+                arrivalDone = Label(writer.labels.getNameInc("SK_ArrivalDone"), "")
+                module.add(self.emitArrival(writer, kernel, arrivalDone, (tmpSgpr, numSgprs)))
+            elif hasDynamicAssignment(kernel):
                 # TODO modularize this section into abstract function
                 module.add(self.calculatePartialIdx(writer, kernel, tmpSgpr))
                 module.add(SLShiftLeftB32(dst=sgpr(tmpSgpr), src=sgpr(tmpSgpr), shiftHex=log2(4), comment="flag offset based on partial index"))
@@ -2119,15 +2190,21 @@ class StreamK(TileProcessingStrategy):
                                      comment="SK5: mode bit == 0 -> SK3 (static) flag offset"))
                 module.add(SCBranchSCC1(labelName=sk5FlagStatic.getLabelName(),
                                         comment="SK5: branch to static flag offset"))
-                # SK4 (dynamic) flag offset
-                module.add(self.calculatePartialIdx(writer, kernel, tmpSgpr))
-                module.add(SLShiftLeftB32(dst=sgpr(tmpSgpr), src=sgpr(tmpSgpr), shiftHex=log2(4),
-                                          comment="SK5/SK4: flag offset based on partial index"))
-                module.add(SAddU32(dst=sgpr(tmpSgpr), src0=sgpr(tmpSgpr), src1=Component.WorkAssignment.find(writer).flagsBaseOffset(writer, kernel),
-                                   comment="SK5/SK4: offset flags to come after the work queues"))
-                module.add(SBranch(labelName=sk5FlagDone.getLabelName(),
-                                   comment="SK5: skip static flag offset"))
-                # SK3 (static) flag offset
+                if self.usesArrivalFixup(writer, kernel):
+                    # No per-part flag; emitArrival always branches away.
+                    # The batch sgprs are dead here, so lend them to it.
+                    arrivalDone = Label(writer.labels.getNameInc("SK_ArrivalDone"), "")
+                    module.add(self.emitArrival(writer, kernel, arrivalDone, (tmpSgpr, numSgprs)))
+                else:
+                    # Dynamic sub-mode flag offset
+                    module.add(self.calculatePartialIdx(writer, kernel, tmpSgpr))
+                    module.add(SLShiftLeftB32(dst=sgpr(tmpSgpr), src=sgpr(tmpSgpr), shiftHex=log2(4),
+                                              comment="Hybrid dynamic: flag offset based on partial index"))
+                    module.add(SAddU32(dst=sgpr(tmpSgpr), src0=sgpr(tmpSgpr), src1=Component.WorkAssignment.find(writer).flagsBaseOffset(writer, kernel),
+                                       comment="Hybrid dynamic: offset flags to come after the work queues"))
+                    module.add(SBranch(labelName=sk5FlagDone.getLabelName(),
+                                       comment="Hybrid: skip static flag offset"))
+                # StaticGrid sub-mode flag offset
                 module.add(sk5FlagStatic)
                 module.add(SLShiftLeftB32(dst=sgpr(tmpSgpr), src=sgpr("PersistentWorkGroupIndex"), shiftHex=log2(4),
                                           comment="SK5/SK3: flag offset based on CTA index"))
@@ -2139,17 +2216,21 @@ class StreamK(TileProcessingStrategy):
                 module.add(self.flagOffset(kernel, tmpSgpr, sgpr(sIdx)))
                 writer.releasePersistentConstSgpr(sIdx)
 
-            with writer.allocTmpSgpr(1, tag="StreamKCommon_setFlag_tmpSgprRes") as flagSgprRes:
-                flagSgpr = flagSgprRes.idx
-                skipFlagSet = Label(label=writer.labels.getNameInc("SK_SkipFlagSet"), comment="")
-                module.add(VReadfirstlaneB32(dst=sgpr(flagSgpr), src=vgpr("Serial"), comment="Wave 0 updates flags"))
-                module.add(SCmpEQU32(src0=sgpr(flagSgpr), src1=0, comment="Check for wave 0"))
-                module.add(SCBranchSCC0(labelName=skipFlagSet.getLabelName(), comment="Skip flag set"))
-                module.add(SMovB32(dst=sgpr(flagSgpr), src=1, comment="flag data"))
-                module.add(self.emitFlagStore(writer, src=sgpr(flagSgpr), soffset=sgpr(tmpSgpr), comment="set flag"))
-                module.add(skipFlagSet)
-            if memOrder.useSmemFlags():
-                module.add(SWaitCnt(kmcnt=0, comment="wait for flag")) # TODO just for testing
+            if not dynamicArrival:
+                with writer.allocTmpSgpr(1, tag="StreamKCommon_setFlag_tmpSgprRes") as flagSgprRes:
+                    flagSgpr = flagSgprRes.idx
+                    skipFlagSet = Label(label=writer.labels.getNameInc("SK_SkipFlagSet"), comment="")
+                    module.add(VReadfirstlaneB32(dst=sgpr(flagSgpr), src=vgpr("Serial"), comment="Wave 0 updates flags"))
+                    module.add(SCmpEQU32(src0=sgpr(flagSgpr), src1=0, comment="Check for wave 0"))
+                    module.add(SCBranchSCC0(labelName=skipFlagSet.getLabelName(), comment="Skip flag set"))
+                    module.add(SMovB32(dst=sgpr(flagSgpr), src=1, comment="flag data"))
+                    module.add(self.emitFlagStore(writer, src=sgpr(flagSgpr), soffset=sgpr(tmpSgpr), comment="set flag"))
+                    module.add(skipFlagSet)
+                if memOrder.useSmemFlags():
+                    module.add(SWaitCnt(kmcnt=0, comment="wait for flag")) # TODO just for testing
+
+        if arrivalDone is not None:
+            module.add(arrivalDone)
 
         if "Deferred" in endLabel.getLabelName():
             posLabel = writer.labels.getNameInc("PartialsDeferredReturnDir")
@@ -2167,6 +2248,8 @@ class StreamK(TileProcessingStrategy):
         """Write the StreamK completion flag.
 
         `src` is an SGPR holding the flag value (1 = ready, 0 = reset).
+        The caller must select one wave per flag. The VMEM path selects one
+        active lane within that wave, restores incoming EXEC, and clobbers SCC.
         gfx950 uses VMEM even when HasScalarStore is available, because
         SMEM stores are not coherent across XCD-split L2.
         """
@@ -2183,6 +2266,10 @@ class StreamK(TileProcessingStrategy):
         return module
 
     def setFlagValue(self, writer, src, soffset, comment=""):
+        """Store a wave-uniform flag value through the first active lane.
+
+        The caller selects one wave per flag. EXEC is restored; SCC is clobbered.
+        """
         module = Module("Buffer Store Flag Value")
         memOrder = Component.StreamKMemoryOrdering.find(writer)
         tmpSgprBuffer = writer.sgprPool.checkOutAligned(4, 4, tag="StreamKCommon_setFlagValue_tmpSgprBuffer", preventOverflow=False)
@@ -2193,12 +2280,24 @@ class StreamK(TileProcessingStrategy):
         module.add(SMovB32(dst=sgpr(tmpSgprBuffer+3), src="Srd127_96"))
         module.add(self.shiftSrd(writer, tmpSgprBuffer))
         module.add(memOrder.preVolatileVmem(writer, comment="drain xnacks before volatile VMEM store"))
-        module.add(BufferStoreB32(src=src, vaddr=vgpr(tmpVgprOff), saddr=sgpr(tmpSgprBuffer, 4), soffset=soffset,
-                                  mubuf=memOrder.flagBufferMubuf(), comment=comment))
-        # Release the flag store: drain the store and (on dev-scope arches) global_wb
-        # the flag word to the L2-coherent point so a peer's acquire can observe it.
-        # On other targets, releaseFence is just the s_wait vscnt 0 we'd emit anyway.
-        module.add(memOrder.releaseFence(writer))
+        laneCount = writer.states.laneSGPRCount
+        with writer.allocTmpSgpr(laneCount, alignment=laneCount,
+                                tag="StreamK_flagStoreExec") as execRegs:
+            mask = execRegs.idx
+            # Do not rely on duplicate lane writes becoming visible as one publication.
+            # EXEC & -EXEC selects the first active lane and keeps an empty EXEC empty.
+            module.add(SSubU32(dst=sgpr(mask), src0=0, src1="exec_lo"))
+            if laneCount == 2:
+                module.add(SSubBU32(dst=sgpr(mask+1), src0=0, src1="exec_hi"))
+            andSaveExec = SAndSaveExecB64 if laneCount == 2 else SAndSaveExecB32
+            # AND_SAVEEXEC reads the mask before saving EXEC in the same registers.
+            module.add(andSaveExec(dst=sgpr(mask, laneCount), src=sgpr(mask, laneCount)))
+            module.add(BufferStoreB32(src=src, vaddr=vgpr(tmpVgprOff), saddr=sgpr(tmpSgprBuffer, 4), soffset=soffset,
+                                      mubuf=memOrder.flagBufferMubuf(), comment=keepInstrComment(writer, comment)))
+            # Complete the flag store before restoring EXEC, including replay.
+            module.add(memOrder.releaseFence(writer))
+            movExec = SMovB64 if laneCount == 2 else SMovB32
+            module.add(movExec(dst=EXEC(), src=sgpr(mask, laneCount)))
         writer.vgprPool.checkIn(tmpVgprOff)
         writer.sgprPool.checkIn(tmpSgprBuffer)
 
@@ -2226,7 +2325,7 @@ class StreamK(TileProcessingStrategy):
         module.add(memOrder.preVolatileVmem(writer, comment="drain xnacks before volatile VMEM load"))
         module.add(BufferLoadB32(dst=dst, vaddr=vgpr(tmpVgprOff), saddr=sgpr(tmpSgprBuffer, 4), soffset=soffset,
                                  mubuf=memOrder.flagBufferMubuf(),
-                                 comment=comment))
+                                 comment=keepInstrComment(writer, comment)))
         writer.vgprPool.checkIn(tmpVgprOff)
         writer.sgprPool.checkIn(tmpSgprBuffer)
 
@@ -2501,11 +2600,252 @@ class StreamK(TileProcessingStrategy):
 
         return module
 
+    # ------------------------------------------------------------------
+    # Fixup by last arrival on the dynamic path (DynamicWorkQueue, and the
+    # dynamic sub-mode of Hybrid).
+    #
+    # Each part of a split tile writes and releases its partial, then counts
+    # in on a per-tile counter in the flag region. The part that completes
+    # the count sums the partials and stores the tile, so no part waits on one
+    # that may not be dispatched yet. The counter is an s_atomic_inc bounded by
+    # SKSplit-1, so the last part wraps it back to 0 and no reset is needed.
+    # Summation order: see arrivalStoreBranches.
+    # ------------------------------------------------------------------
     # Sgpr holding the number of split tiles on the dynamic path; set by the
     # strategies that have one.
     splitTilesSgpr = None
 
-    def fixupStep(self, writer, kernel, vectorWidths, elements, edges, tmpVgpr, cvtVgprStruct, sPartialIdx):
+    def usesArrivalFixup(self, writer, kernel):
+        # Only the strategies with a dynamic path split tiles for it. Gating:
+        # see usesStreamKArrivalFixup.
+        if self.splitTilesSgpr is None:
+            return False
+        uses = usesStreamKArrivalFixup(kernel["DebugStreamK"],
+                                       writer.states.asmCaps["HasSAtomic"],
+                                       writer.isPrefetchAcrossPersistentEnabled(kernel))
+        # Must match the SupportStreamKArrivalFixup the host splits on.
+        _assertAdvertised(kernel, "SupportStreamKArrivalFixup", uses)
+        return uses
+
+    def dynamicPartRange(self, writer, kernel):
+        """StreamKLocalStart/End of part StreamKPartialIdx of a split tile on the
+        dynamic path, once per work item (StreamK::Dynamic::partIterRange()).
+
+        SKSplit parts of SKItersPerWI iterations; the K units (skKGranularity
+        iterations each) the padded tile has beyond SKSplit*SKItersPerWI go one
+        each to the first parts. Clamped at zero, so an equal-parts split
+        (SKSplit*SKItersPerWI covers the tile) decodes as PartialIdx*SKItersPerWI.
+        """
+        # The host packs uneven parts only for kernels that advertise this decode.
+        _assertAdvertised(kernel, "SupportStreamKDynamicUnevenParts", True)
+        module = Module("StreamK dynamic part range")
+        g = skKGranularity(kernel)
+        sExtra = writer.sgprPool.checkOut(1, "skExtraUnits")
+        sTmp = writer.sgprPool.checkOut(1, "skPartTmp")
+        module.add(SMulI32(dst=sgpr(sExtra), src0=sgpr("SKSplit"), src1=sgpr("SKItersPerWI"),
+                           comment="iterations of SKSplit base parts"))
+        sIptPad = skPaddedItersPerTile(module, kernel, sTmp, "ItersPerTile")
+        module.add(SSubU32(dst=sgpr(sExtra), src0=sgpr(sIptPad), src1=sgpr(sExtra),
+                           comment="leftover iterations"))
+        module.add(SMaxI32(dst=sgpr(sExtra), src0=sgpr(sExtra), src1=0,
+                           comment="none for an equal-parts split"))
+        skExtraWgCount(module, kernel, sExtra, sExtra, "leftover K units")
+        module.add(SMinU32(dst=sgpr(sTmp), src0=sgpr("StreamKPartialIdx"), src1=sgpr(sExtra),
+                           comment="earlier parts with an extra unit"))
+        if g > 1:
+            module.add(SLShiftLeftB32(dst=sgpr(sTmp), src=sgpr(sTmp), shiftHex=log2(g),
+                                      comment="units -> iterations"))
+        module.add(SMulI32(dst=sgpr("StreamKLocalStart"), src0=sgpr("StreamKPartialIdx"),
+                           src1=sgpr("SKItersPerWI"), comment="PartialIdx * SKItersPerWI"))
+        module.add(SAddU32(dst=sgpr("StreamKLocalStart"), src0=sgpr("StreamKLocalStart"),
+                           src1=sgpr(sTmp), comment="StreamKLocalStart"))
+        module.add(SAddU32(dst=sgpr("StreamKLocalEnd"), src0=sgpr("StreamKLocalStart"),
+                           src1=sgpr("SKItersPerWI"), comment="base part end"))
+        module.add(SCmpLtU32(src0=sgpr("StreamKPartialIdx"), src1=sgpr(sExtra),
+                             comment="part has an extra unit?"))
+        module.add(SCSelectB32(dst=sgpr(sTmp), src0=g, src1=0))
+        module.add(SAddU32(dst=sgpr("StreamKLocalEnd"), src0=sgpr("StreamKLocalEnd"),
+                           src1=sgpr(sTmp), comment="StreamKLocalEnd"))
+        module.add(SMinU32(dst=sgpr("StreamKLocalEnd"), src0=sgpr("StreamKLocalEnd"),
+                           src1=sgpr("ItersPerTile"), comment="Cap ending iter at ItersPerTile"))
+        writer.sgprPool.checkIn(sTmp)
+        writer.sgprPool.checkIn(sExtra)
+        return module
+
+    def calculatePartialTile(self, writer, kernel, sPartialTile):
+        """sPartialTile = index of the current tile among the split (last
+        splitTilesSgpr) tiles, counted across batches as in
+        _computeNextTileIdentity. Shared by the partial index and the arrival
+        counter so they agree."""
+        module = Module("StreamK calculatePartialTile")
+        module.add(self.computeTotalTiles(writer, kernel, sPartialTile))
+        module.add(SSubU32(dst=sgpr(sPartialTile),
+                           src0=sgpr(sPartialTile), src1=sgpr(self.splitTilesSgpr),
+                           comment="Number of full tiles"))
+        module.add(SSubU32(dst=sgpr(sPartialTile),
+                           src0=sgpr("StreamKTileIdx"), src1=sgpr(sPartialTile),
+                           comment="PartialTile = (TileIdx - #FullTiles)"))
+        return module
+
+    def arrivalMailboxHoldsEpilogueLds(self, writer, kernel):
+        """Whether the arrival mailbox, LDS[0, WavefrontSize*4), may hold the
+        epilogue vectors (bias, scaleAlphaVec, scaleA/B) staged for the store."""
+        pt = kernel["ProblemType"]
+        staged = (writer.states.useBias == DataDirection.READ
+                  or pt["UseScaleAlphaVec"]
+                  or pt["UseScaleAB"] == "Vector")
+        return bool(staged) and kernel["LdsOffsetBias"] < kernel["WavefrontSize"] * 4
+
+    def emitArrival(self, writer, kernel, arrivalDone, tmpSgprBlock=None):
+        """Count this part in on its tile after its partial is released.
+        Always branches away: to the storeBranches fixup entry if last, else
+        to ``arrivalDone``. The caller drains LDS and barriers first.
+        ``tmpSgprBlock``: optional dead (idx, size) scratch block, used
+        instead of new sgprs if 2-aligned with at least 4."""
+        module = Module("StreamK arrival")
+        memOrder = Component.StreamKMemoryOrdering.find(writer)
+        fixupEntry = writer.states.skArrivalFixupLabel
+        # The last part's store reads the epilogue vectors back from LDS, so
+        # wave 0 saves its mailbox slot and restores it on that path.
+        saveLds = self.arrivalMailboxHoldsEpilogueLds(writer, kernel)
+
+        # Layout: sAddr (2, aligned) | sTicket | sTmp. All four are dead once
+        # the last-part compare is done, so SLongBranchNegative takes its 3
+        # scratch sgprs from sAddr on.
+        ownSgprs = tmpSgprBlock is None or tmpSgprBlock[1] < 4 or tmpSgprBlock[0] % 2 != 0
+        if ownSgprs:
+            base = writer.sgprPool.checkOutAligned(4, 2, "Arrival", preventOverflow=False)
+        else:
+            base = tmpSgprBlock[0]
+        sAddr, sTicket, sTmp = base, base + 2, base + 3
+
+        vAddr = writer.vgprPool.checkOut(1, "ArrivalLdsAddr")
+        vVal = writer.vgprPool.checkOut(1, "ArrivalVal")
+        vSave = writer.vgprPool.checkOut(1, "ArrivalLdsSave") if saveLds else None
+
+        # Same per-wave mailbox slot as the work-queue pop.
+        skipAtomic = Label(writer.labels.getNameInc("SK_ArrivalSkipAtomic"), "")
+        _emitMailboxAddressAndWave0Skip(writer, module, vAddr, skipAtomic,
+                                        scratchSgprs=(sAddr, sAddr + 1))
+        # Counter address: AddressFlags + flagsBase + 4 * partialTile.
+        module.add(self.calculatePartialTile(writer, kernel, sTmp))
+        module.add(SLShiftLeftB32(dst=sgpr(sTmp), src=sgpr(sTmp), shiftHex=log2(4), comment="arrival counter offset"))
+        module.add(SAddU32(dst=sgpr(sTmp), src0=sgpr(sTmp),
+                           src1=Component.WorkAssignment.find(writer).flagsBaseOffset(writer, kernel),
+                           comment="counters come after the work queues"))
+        module.add(SAddU32(dst=sgpr(sAddr), src0=sgpr("AddressFlags+0"), src1=sgpr(sTmp)))
+        module.add(SAddCU32(dst=sgpr(sAddr+1), src0=sgpr("AddressFlags+1"), src1=0))
+        module.add(SSubU32(dst=sgpr(sTicket), src0=sgpr("SKSplit"), src1=1, comment="wrap bound = SKSplit-1"))
+        # A returning (glc) scalar atomic runs at the device coherence point
+        # (unlike plain SMEM flags, see emitFlagStore), so all XCDs share the
+        # counter. The release/acquire fences order the partials.
+        module.add(SAtomicInc(dst=sgpr(sTicket), base=sgpr(sAddr, 2), soffset=0,
+                              smem=SMEMModifiers(glc=True),
+                              comment="arrive: ticket = parts in before us; wraps to 0 on the last"))
+        if saveLds:
+            saveInst = DSLoadB32(dst=vgpr(vSave), src=vgpr(vAddr), ds=DSModifiers(offset=0),
+                                 comment="save the epilogue LDS under the mailbox")
+            saveInst.setMemToken(_mailboxLds0Token(writer))
+            module.add(saveInst)
+        module.add(SWaitCnt(kmcnt=0, comment="wait for arrival ticket"))
+        module.add(VMovB32(dst=vgpr(vVal), src=sgpr(sTicket), comment="ticket"))
+        # Publish, barrier, every wave reads, barrier: the slot is free after.
+        _emitWorkItemMailbox(writer, module, vAddr, vVal, skipAtomic, sWorkItemIdx=sTicket)
+        module.add(SSubU32(dst=sgpr(sTmp), src0=sgpr("SKSplit"), src1=1))
+        module.add(SCmpEQU32(src0=sgpr(sTicket), src1=sgpr(sTmp), comment="last part in?"))
+        writer.vgprPool.checkIn(vVal)
+
+        module.add(writer.longBranchScc0(arrivalDone, posNeg=1, comment="not last: this part is done"))
+        if saveLds:
+            skipRestore = Label(writer.labels.getNameInc("SK_ArrivalSkipRestore"), "")
+            module.add(VReadfirstlaneB32(dst=sgpr(sTmp), src=vgpr("Serial"), comment="Wave 0 restores the mailbox"))
+            module.add(SCmpEQU32(src0=sgpr(sTmp), src1=0, comment="Check for wave 0"))
+            module.add(SCBranchSCC0(labelName=skipRestore.getLabelName(), comment="Skip restore"))
+            restoreInst = DSStoreB32(dstAddr=vgpr(vAddr), src=vgpr(vSave), ds=DSModifiers(offset=0),
+                                     comment="restore the epilogue LDS under the mailbox")
+            restoreInst.setMemToken(_mailboxLds0Token(writer))
+            module.add(restoreInst)
+            module.add(SWaitCnt(dscnt=0))
+            module.add(skipRestore)
+            module.add(SBarrier(comment="mailbox restored before the store reads LDS"))
+            writer.vgprPool.checkIn(vSave)
+        writer.vgprPool.checkIn(vAddr)
+        # Last: every other part released its partial before counting in.
+        module.add(memOrder.acquireFence(writer))
+        module.add(SLongBranchNegative(fixupEntry, ContinuousRegister(idx=sAddr, size=3),
+                                       comment="last: fix the tile up and store it"))
+        if ownSgprs:
+            writer.sgprPool.checkIn(base)
+        return module
+
+    def arrivalStoreBranches(self, writer, kernel, skPartialsLabel, vectorWidths, elements, tmpVgpr, cvtVgprStruct):
+        """Dynamic-path store branches under the arrival fixup."""
+        module = Module("StreamK arrivalStoreBranches")
+        # Split tile parts go to writePartials -> emitArrival; the last
+        # one returns to SK_ArrivalFixup and falls through to the store.
+        skStoreLabel = Label(writer.labels.getNameInc("SK_Store"), "")
+        fixupEntry = Label(writer.labels.getNameInc("SK_ArrivalFixup"), "")
+        fixupLoop = Label(writer.labels.getNameInc("SK_Fixup"), "")
+        writer.states.skArrivalFixupLabel = fixupEntry
+
+        module.add(SCmpEQU32(src0=sgpr("StreamKLocalStart"), src1=0, comment="does wg start tile?"))
+        module.add(writer.longBranchScc0(skPartialsLabel, posNeg=1))
+        module.add(SCmpEQU32(src0=sgpr("StreamKLocalEnd"), src1=sgpr("ItersPerTile"), comment="does wg finish tile?"))
+        module.add(writer.longBranchScc0(skPartialsLabel, posNeg=1))
+        module.add(SBranch(labelName=skStoreLabel.getLabelName(), comment="full tile: regular store"))
+
+        module.add(fixupEntry)
+        # Sum in part order, ((p0 + p1) + p2) + ..., so the bits do not
+        # depend on which part arrived last. A last part 0 or 1 starts from
+        # its accumulators (p0 + p1 == p1 + p0) and adds the other; a later
+        # one starts from p0 (overwrite) and re-reads its own partial in
+        # turn. SKSplit >= 2 here.
+        fixupOwn01 = Label(writer.labels.getNameInc("SK_FixupOwn01"), "")
+        sPartialIdx = writer.sgprPool.checkOut(1, "PartialIdx")
+        sFixupLast = writer.sgprPool.checkOut(1, "FixupLast")
+        sFixupThird = writer.sgprPool.checkOut(1, "FixupThird")
+        module.add(self.calculateFirstPartialIdx(writer, kernel, sPartialIdx))
+        module.add(SAddU32(dst=sgpr(sFixupLast), src0=sgpr(sPartialIdx), src1=sgpr("SKSplit"),
+                           comment="one past the tile's last partial"))
+        module.add(SSubU32(dst=sgpr(sFixupLast), src0=sgpr(sFixupLast), src1=1,
+                           comment="the tile's last partial"))
+        module.add(SAddU32(dst=sgpr(sFixupThird), src0=sgpr(sPartialIdx), src1=2,
+                           comment="the tile's partial 2"))
+        module.add(SCmpGeU32(src0=sgpr("StreamKPartialIdx"), src1=2, comment="own part is 0 or 1?"))
+        module.add(SCBranchSCC0(labelName=fixupOwn01.getLabelName(),
+                                comment="own part 0/1: start from the accumulators"))
+        module.add(self.fixupStep(writer, kernel, vectorWidths, elements,
+                                  [False], tmpVgpr, cvtVgprStruct, sPartialIdx, overwrite=True))
+        module.add(SAddU32(dst=sgpr(sPartialIdx), src0=sgpr(sPartialIdx), src1=1,
+                           comment="then add p1, p2, ..."))
+        module.add(SBranch(labelName=fixupLoop.getLabelName(), comment="add the rest in order"))
+        module.add(fixupOwn01)
+        module.add(SSubU32(dst=sgpr(sPartialIdx), src0=sgpr(sFixupThird), src1=1))
+        module.add(SSubU32(dst=sgpr(sPartialIdx), src0=sgpr(sPartialIdx), src1=sgpr("StreamKPartialIdx"),
+                           comment="the other of p0/p1"))
+        module.add(fixupLoop)
+        module.add(self.fixupStep(writer, kernel, vectorWidths, elements,
+                                  [False], tmpVgpr, cvtVgprStruct, sPartialIdx))
+        module.add(SAddU32(dst=sgpr(sPartialIdx), src0=sgpr(sPartialIdx), src1=1,
+                           comment="next partial tile index"))
+        module.add(SMaxU32(dst=sgpr(sPartialIdx), src0=sgpr(sPartialIdx), src1=sgpr(sFixupThird),
+                           comment="after p0/p1 comes p2"))
+        module.add(SCmpLeU32(src0=sgpr(sPartialIdx), src1=sgpr(sFixupLast),
+                             comment="done loading partial tiles?"))
+        module.add(SCBranchSCC1(labelName=fixupLoop.getLabelName(),
+                                comment="Branch to continue fixup loop"))
+        writer.sgprPool.checkIn(sFixupThird)
+        writer.sgprPool.checkIn(sFixupLast)
+        writer.sgprPool.checkIn(sPartialIdx)
+        module.add(skStoreLabel)
+        return module
+
+    def fixupStep(self, writer, kernel, vectorWidths, elements, edges, tmpVgpr, cvtVgprStruct, sPartialIdx, overwrite=False):
+        """Add partial tile ``sPartialIdx`` into the accumulators.
+
+        ``overwrite``: replace the accumulators with the partial instead (the
+        first step of a fixed-order sum; see fixupBatch).
+        """
         module = Module("StreamK Common fixupStep")
 
         fixupLabels = {}
@@ -2675,7 +3015,7 @@ class StreamK(TileProcessingStrategy):
                     # are likely to be low-performing so likely not worth optimizing.
                     if shrinkDb:
                         print("WARNING: half requires at least two elements per batch")
-                    writer.states.overflowedResources = 3
+                    writer.setOverflowedResources(kernel, 3)
             #elif kernel["ProblemType"]["DataType"].is8bitFloat():
             #    if numElementsPerBatch > 1:
             #        numElementsPerBatch = int(numElementsPerBatch/4)*4
@@ -2690,7 +3030,9 @@ class StreamK(TileProcessingStrategy):
             #    numElementsPerBatch = numVectorsPerBatch * kernel["GlobalWriteVectorWidth"]
             # Align NEPB to an N-group so CLS can compact (same as partials).
             numElementsPerBatchPreCLS = numElementsPerBatch
-            if kernel["CompactLoopStore"] and not kernel["NumElementsPerBatchStore"]:
+            # Only align for LocalSplitU == 1 (see partialsWriteProcedure): with LSU > 1 useCLS is
+            # never set, and the shrink would split the peer-partial loads into several wait rounds.
+            if kernel["CompactLoopStore"] and not kernel["NumElementsPerBatchStore"] and kernel["LocalSplitU"] == 1:
                 numElementsPerBatch = self._skAlignNEPBForCLS(kernel, len(elements[edgeI]), numElementsPerBatch, gwvw, edge)
             numBatches = max(1, ceilDivide(len(elements[edgeI]),numElementsPerBatch))
 
@@ -2752,7 +3094,7 @@ class StreamK(TileProcessingStrategy):
                             elementsThisBatch, writer.vgprs.addrD, writer.vgprs.addrC, \
                             tmpVgpr, cvtVgprStruct, \
                             elementSgprs, tmpSgpr, codeAccVgprRead, codeAccVgprWrite,
-                            elementStartIdx, clsLoop=useCLS))
+                            elementStartIdx, clsLoop=useCLS, overwrite=overwrite))
 
                 if useCLS:
                     self._skCLSLoopClose(writer, module, clsCounter, clsM0Base, clsLabel)
@@ -2770,8 +3112,30 @@ class StreamK(TileProcessingStrategy):
     def fixupBatch(self, writer, kernel, ss, batchIdx, edge, gwvw, \
             batchElements, addrD, addrC, \
             tmpVgpr, cvtVgprStruct, batchElementSgprs, tmpSgpr, codeAccVgprRead, codeAccVgprWrite,
-            elementStartIdx=0, clsLoop=False):
+            elementStartIdx=0, clsLoop=False, overwrite=False):
         module = Module("StreamK Common fixupBatch")
+
+        # overwrite: set each add's destination to -0.0 (0 for integers) first.
+        # -0 + x == x bit for bit, so every add path stays unchanged. A register
+        # several adds share (packed f16 at gwvw 1) is set once, before the first.
+        prefilled = set()
+        def prefill(regIdx, numRegs=1, isInt=False, isPackedHalf=False, is64=False):
+            if not overwrite:
+                return
+            for r in range(numRegs):
+                if regIdx + r in prefilled:
+                    continue
+                prefilled.add(regIdx + r)
+                if isInt:
+                    val = 0
+                elif isPackedHalf:
+                    val = "0x80008000"
+                elif is64:
+                    val = "0x80000000" if r % 2 else 0
+                else:
+                    val = "0x80000000"
+                module.add(VMovB32(dst=vgpr("ValuC+%u" % (regIdx + r)), src=val,
+                                   comment="fixed-order fixup: start from the first partial"))
 
         module.addComment0("optSingleColVgpr=%u optSharedColVgpr=%u optSGPRUsage=%s optSrdIncForRow=%u" % \
             (ss.optSingleColVgpr, ss.optSharedColVgpr, ss.optSGPRUsage, ss.optSrdIncForRow))
@@ -3015,6 +3379,7 @@ class StreamK(TileProcessingStrategy):
                                 module.add(VLShiftRightB32(dst=vgpr(dataV), shiftHex=16, src=vgpr(dataV), \
                                     comment="shift 16bit to get next half of packed ValueC"))
                             # dataV+0 = new c = old c*beta + rC
+                            prefill(sumIdxV, isPackedHalf=True)
                             module.add(VAddPKF16(dst=vgpr("ValuC+%u"%(sumIdxV)), src0=vgpr(dataV), src1=vgpr("ValuC+%u"%(sumIdxV)), \
                                 comment="sum*alpha + C*beta"))
                         elif sumIdxV%2==0 or (not ss.cfg.halfDataRegPerVI and gwvw==1):
@@ -3023,6 +3388,7 @@ class StreamK(TileProcessingStrategy):
                             # kStr += inst("v_pk_mul_f16", vgpr(dataV), sgpr("Beta"), vgpr(dataV+0), \
                             #         "%s = C*beta ei=%u vi=%u"%(vgpr(dataV),elementIdx, vi))
                             # dataV+0 = new c = old c*beta + rC
+                            prefill(newSumIdxV, isPackedHalf=True)
                             module.add(VAddPKF16(dst=vgpr("ValuC+%u"%(newSumIdxV)), src0=vgpr(dataV), src1=vgpr("ValuC+%u"%(newSumIdxV)), \
                                 comment="sum*alpha + C*beta"))
                         else:
@@ -3041,6 +3407,7 @@ class StreamK(TileProcessingStrategy):
                         #     src1=vgpr(dataCExternal), src2=vgpr("ValuC+%u"%newSumIdxV), \
                         #     vop3=VOP3PModifiers(op_sel=[0,hi16,0], op_sel_hi=[0,1,0]),
                         #     comment="//C*=beta"))
+                        prefill(newSumIdxV)
                         module.add(writer.states.mixinst(dst=vgpr("ValuC+%u"%newSumIdxV), src0=1, \
                             src1=vgpr(dataCExternal), src2=vgpr("ValuC+%u"%newSumIdxV), \
                             vop3=VOP3PModifiers(op_sel=[0,hi16,0], op_sel_hi=[0,1,0]),
@@ -3063,36 +3430,43 @@ class StreamK(TileProcessingStrategy):
                         #     kStr += inst("v_lshlrev_b32", vgpr(tmpVgpr), "16", vgpr(dataCExternal), "convert bf16 to fp32" )
                         module.add(VCvtBF16toFP32(dst=vgpr(tmpVgpr), src=vgpr(dataCExternal), vgprMask=vgpr(cvtVgprStruct.vgprBf16Mask), vi=(vi)))
                         newSumIdxV = sumIdxV - writer.states.c.startVgprValu
+                        prefill(sumIdxV)
                         module.add(VAddF32(dst=vgpr("ValuC+%u"%sumIdxV), src0=vgpr("ValuC+%u"%sumIdxV), src1=vgpr(tmpVgpr), comment="accum partials"))
 
                 elif kernel["ProblemType"]["ComputeDataType"].isSingle():
                     if kernel["ProblemType"]["DataType"].isInt8():
                         newSumIdxV = sumIdxV - writer.states.c.startVgprValu
+                        prefill(newSumIdxV, isInt=True)
                         module.add(VAddU32(dst=vgpr("ValuC+%u"%newSumIdxV), src0=vgpr(dataV+0), src1=vgpr("ValuC+%u"%newSumIdxV), comment="accum partials"))
                     else:
                         newSumIdxV = sumIdxV - writer.states.c.startVgprValu
+                        prefill(newSumIdxV)
                         module.add(VAddF32(dst=vgpr("ValuC+%u"%newSumIdxV), src0=vgpr("ValuC+%u"%newSumIdxV), src1=vgpr(dataV+0), comment="accum partials"))
 
                 elif kernel["ProblemType"]["ComputeDataType"].isInt32():
                     newSumIdxV = sumIdxV - writer.states.c.startVgprValu
                     # assume we will need to replace v_mac_f32 with v_add_u32 and s_mul_lo_i32
                     # v_mad_i32_i24
+                    prefill(newSumIdxV, isInt=True)
                     module.add(VAddU32(dst=vgpr("ValuC+%u"%newSumIdxV), src0=vgpr(dataV+0), src1=vgpr("ValuC+%u"%newSumIdxV), comment="accum partials"))
 
                 elif kernel["ProblemType"]["ComputeDataType"].isDouble():
                     newSumIdxV = sumIdxV * 2 - writer.states.c.startVgprValu
                     # dataV+0 = new c = old c*beta
+                    prefill(newSumIdxV, 2, is64=True)
                     module.add(VAddF64(dst=vgpr("ValuC+%u"%(newSumIdxV),2), src0=vgpr("ValuC+%u"%(newSumIdxV),2), src1=vgpr(dataV+0,2), comment="accum partials"))
 
                 # single precision complex
                 elif kernel["ProblemType"]["ComputeDataType"].isSingleComplex():
                     newSumIdxV = sumIdxV * 2 - writer.states.c.startVgprValu
+                    prefill(newSumIdxV, 2)
                     module.add(VAddF32(dst=vgpr("ValuC+%u"%(newSumIdxV)), src0=vgpr("ValuC+%u"%(newSumIdxV)), src1=vgpr(dataV+0), comment="accum partials real"))
                     module.add(VAddF32(dst=vgpr("ValuC+%u"%(newSumIdxV+1)), src0=vgpr("ValuC+%u"%(newSumIdxV+1)), src1=vgpr(dataV+1), comment="accum partials imag"))
 
                 # double precision complex
                 elif kernel["ProblemType"]["ComputeDataType"].isDoubleComplex():
                     newSumIdxV = sumIdxV * 4 - writer.states.c.startVgprValu
+                    prefill(newSumIdxV, 4, is64=True)
                     module.add(VAddF64(dst=vgpr("ValuC+%u"%(newSumIdxV+0),2), src0=vgpr("ValuC+%u"%(newSumIdxV+0),2), src1=vgpr(dataV+0,2), comment="accum partials real"))
                     module.add(VAddF64(dst=vgpr("ValuC+%u"%(newSumIdxV+2),2), src0=vgpr("ValuC+%u"%(newSumIdxV+2),2), src1=vgpr(dataV+2,2), comment="accum partials imag"))
 
@@ -3672,9 +4046,7 @@ class StreamKDynamic(StreamK):
         tmpVgprRes = None
         writer.vgprPool.checkIn(tmpVgpr)
         module.add(SAddU32(dst=sgpr("StreamKTileIdx"), src0=sgpr("StreamKTileIdx"), src1=sgpr(sFullTile), comment="Offset to first partial tile"))
-        module.add(SMulI32(dst=sgpr("StreamKLocalStart"), src0=sgpr("StreamKPartialIdx"), src1=sgpr("SKItersPerWI"), comment="StreamKLocalStart = PartialIdx * SKItersPerWI"))
-        module.add(SAddU32(dst=sgpr("StreamKLocalEnd"), src0=sgpr("StreamKLocalStart"), src1=sgpr("SKItersPerWI"), comment="StreamKLocalEnd = StreamKLocalStart + SKItersPerWI"))
-        module.add(SMinU32(dst=sgpr("StreamKLocalEnd"), src0=sgpr("StreamKLocalEnd"), src1=sgpr("ItersPerTile"), comment="Cap ending iter at ItersPerTile"))
+        module.add(self.dynamicPartRange(writer, kernel))
 
         module.add(skDone)
         writer.sgprPool.checkIn(sFullTile)
@@ -3773,9 +4145,7 @@ class StreamKDynamic(StreamK):
         tmpVgprRes = None
         writer.vgprPool.checkIn(tmpVgpr)
         module.add(SAddU32(dst=sgpr("StreamKTileIdx"), src0=sgpr("StreamKTileIdx"), src1=sgpr(sFullTile), comment="Offset to first partial tile"))
-        module.add(SMulI32(dst=sgpr("StreamKLocalStart"), src0=sgpr("StreamKPartialIdx"), src1=sgpr("SKItersPerWI"), comment="StreamKLocalStart = PartialIdx * SKItersPerWI"))
-        module.add(SAddU32(dst=sgpr("StreamKLocalEnd"), src0=sgpr("StreamKLocalStart"), src1=sgpr("SKItersPerWI"), comment="StreamKLocalEnd = StreamKLocalStart + SKItersPerWI"))
-        module.add(SMinU32(dst=sgpr("StreamKLocalEnd"), src0=sgpr("StreamKLocalEnd"), src1=sgpr("ItersPerTile"), comment="Cap ending iter at ItersPerTile"))
+        module.add(self.dynamicPartRange(writer, kernel))
 
         module.add(skDone)
         writer.sgprPool.checkIn(sFullTile)
@@ -3848,11 +4218,7 @@ class StreamKDynamic(StreamK):
     def calculateFirstPartialIdx(self, writer, kernel, sPartialIdx):
         module = Module("StreamK Dynamic calculateFirstPartialIdx")
 
-        # StreamKTileIdx and skTiles count tiles across all batches, so the
-        # full-tile count must too.
-        module.add(self.computeTotalTiles(writer, kernel, sPartialIdx))
-        module.add(SSubU32(dst=sgpr(sPartialIdx), src0=sgpr(sPartialIdx), src1=sgpr("skTiles"), comment="Number of full tiles"))
-        module.add(SSubU32(dst=sgpr(sPartialIdx), src0=sgpr("StreamKTileIdx"), src1=sgpr(sPartialIdx), comment="PartialTile = (TileIdx - #FullTiles)"))
+        module.add(self.calculatePartialTile(writer, kernel, sPartialIdx))
         module.add(SMulI32(dst=sgpr(sPartialIdx), src0=sgpr(sPartialIdx), src1=sgpr("SKSplit"), comment="PartialIdxBase = PartialTile * SKSplit"))
 
         return module
@@ -3873,6 +4239,11 @@ class StreamKDynamic(StreamK):
         if kernel["StreamKAtomic"]:
             return module
 
+        if self.usesArrivalFixup(writer, kernel):
+            module.add(self.arrivalStoreBranches(writer, kernel, skPartialsLabel, vectorWidths,
+                                                 elements, tmpVgpr, cvtVgprStruct))
+            return module
+
         skStoreLabel = Label(label=writer.labels.getNameInc("SK_Store"), comment="")
         skFixupLabel = Label(label=writer.labels.getNameInc("SK_Fixup"), comment="")
 
@@ -3881,13 +4252,13 @@ class StreamKDynamic(StreamK):
         # module.add(SCmpEQU64(src0=sgpr("AddressFlags", 2), src1=hex(0), comment="Check for synchronizer"))
         # module.add(SCBranchSCC1(labelName=skStoreLabel.getLabelName(), comment="Branch if using parallel reduction, go to regular store code"))
 
-        tmpSgpr = writer.sgprPool.checkOut(4, "globalWriteElements")
         # if we did not finish the tile, store partials
         # branch to beta == 0 store path
         module.add(SCmpEQU32(src0=sgpr("StreamKLocalEnd"), src1=sgpr("ItersPerTile"), comment="does wg finish tile?"))
         module.add(writer.longBranchScc0(skPartialsLabel, posNeg=1))
 
         if kernel["DebugStreamK"] & 1 == 0:
+            tmpSgpr = writer.sgprPool.checkOut(4, "globalWriteElements")
             # if we started and finished the tile, regular store code
             # branch to regular store code, skip fixup step
             module.add(SCmpEQU32(src0=sgpr("StreamKLocalStart"), src1=0, comment="does wg start tile?"))
@@ -4246,15 +4617,7 @@ class StreamKHybrid(StreamK):
         writer.vgprPool.checkIn(tmpVgpr)
         module.add(SAddU32(dst=sgpr("StreamKTileIdx"), src0=sgpr("StreamKTileIdx"),
                            src1=sgpr(sFullTile), comment="Offset to first partial tile"))
-        module.add(SMulI32(dst=sgpr("StreamKLocalStart"), src0=sgpr("StreamKPartialIdx"),
-                           src1=sgpr("SKItersPerWI"),
-                           comment="StreamKLocalStart = PartialIdx * SKItersPerWI"))
-        module.add(SAddU32(dst=sgpr("StreamKLocalEnd"), src0=sgpr("StreamKLocalStart"),
-                           src1=sgpr("SKItersPerWI"),
-                           comment="StreamKLocalEnd = StreamKLocalStart + SKItersPerWI"))
-        module.add(SMinU32(dst=sgpr("StreamKLocalEnd"), src0=sgpr("StreamKLocalEnd"),
-                           src1=sgpr("ItersPerTile"),
-                           comment="Cap ending iter at ItersPerTile"))
+        module.add(self.dynamicPartRange(writer, kernel))
 
         module.add(skDone)
         writer.sgprPool.checkIn(sFullTile)
@@ -4471,15 +4834,7 @@ class StreamKHybrid(StreamK):
     # ------------------------------------------------------------------
     def calculateFirstPartialIdx(self, writer, kernel, sPartialIdx):
         module = Module("StreamK Hybrid calculateFirstPartialIdx")
-        # StreamKTileIdx and SKTiles count tiles across all batches, so the
-        # full-tile count must too (as in _computeNextTileIdentity).
-        module.add(self.computeTotalTiles(writer, kernel, sPartialIdx))
-        module.add(SSubU32(dst=sgpr(sPartialIdx),
-                           src0=sgpr(sPartialIdx), src1=sgpr("SKTiles"),
-                           comment="Number of full tiles"))
-        module.add(SSubU32(dst=sgpr(sPartialIdx),
-                           src0=sgpr("StreamKTileIdx"), src1=sgpr(sPartialIdx),
-                           comment="PartialTile = (TileIdx - #FullTiles)"))
+        module.add(self.calculatePartialTile(writer, kernel, sPartialIdx))
         module.add(SMulI32(dst=sgpr(sPartialIdx),
                            src0=sgpr(sPartialIdx), src1=sgpr("SKSplit"),
                            comment="PartialIdxBase = PartialTile * SKSplit"))
@@ -4508,6 +4863,10 @@ class StreamKHybrid(StreamK):
             return module
 
         def emitDynamicStore(mod):
+            if self.usesArrivalFixup(writer, kernel):
+                mod.add(self.arrivalStoreBranches(writer, kernel, skPartialsLabel, vectorWidths,
+                                                  elements, tmpVgpr, cvtVgprStruct))
+                return
             skStoreLabel = Label(writer.labels.getNameInc("SK_Store"), "")
             skFixupLabel = Label(writer.labels.getNameInc("SK_Fixup"), "")
 
@@ -4700,7 +5059,7 @@ class StreamKKernelState:
     if self.isPersistentConstantsToVgprEnabled(kernel, name):
       idx = self.sgprPool.checkOut(1, name, preventOverflow=False)
       if idx + 1 > self.states.regCaps["MaxSgpr"]:
-        self.states.overflowedResources = 2
+        self.setOverflowedResources(kernel, 2)
       return idx
     return name
 

@@ -23,7 +23,6 @@
 # ---
 # name: test_problem_predicate_compound
   dict({
-    'count': 9,
     'tags': list([
       'BufferLoadOffsetLimitCheck',
       'BufferLoadOffsetLimitCheck_Beta',
@@ -57,7 +56,6 @@
 # ---
 # name: test_problem_type_predicates
   dict({
-    'count': 29,
     'tags': list([
       'Activation',
       'ActivationComputeType',
@@ -68,13 +66,14 @@
       'BiasSrcWhiteList',
       'DataTypeE',
       'F32XdlMathOp',
-      'FusedGemmA2A',
+      'FusedA2A',
       'GateResidualDataTypeWhiteList',
       'GroupedGemm',
       'HighPrecisionAccumulate',
       'MXBlockA',
       'MXBlockB',
       'OperationIdentifierEqual',
+      'PeerDCheck',
       'Sparse',
       'StridedBatched',
       'SupportDeviceUserArguments',

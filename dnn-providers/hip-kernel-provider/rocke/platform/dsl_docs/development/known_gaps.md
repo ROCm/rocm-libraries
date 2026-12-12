@@ -47,7 +47,7 @@ ported and byte-identity GREEN**. What is missing is the **host-side end-to-end
 forward orchestration** that, in Python, compiles those kernels to HSACO and
 drives them on device.
 
-This is the bulk of the engine's remaining `TODO(port)` markers (74 of 80).
+This is the bulk of the engine's remaining `TODO(port)` markers.
 
 | File | What's missing | Why blocked |
 |---|---|---|
@@ -57,7 +57,6 @@ This is the bulk of the engine's remaining `TODO(port)` markers (74 of 80).
 | `fused_moe_e2e_host_helpers.cpp` (13) | `data_ptr`-keyed lazy weight-packing caches (`w_down` / `gu_concat` / `gu_interleaved` ± preshuffled). Cache-key arithmetic and hit/miss decision ported exactly. | `rocke_tensor_t` has no data accessor/allocator; the actual torch `cat/stack/permute/reshape/contiguous` and the host pre-shuffle element permutation are runtime concerns. A `data_ptr` surrogate uses handle identity until a real device pointer is exposed. |
 | `fused_moe_e2e_ctx_init.cpp` (1) | `rocke_fmoe_build_ctx_destroy` should free runtime-owned resources. | Nothing to free yet: pool / launcher / tensor peers are opaque forward-decls with no allocator. The lifecycle hook exists so a future HIP backend fills it in. |
 | `helpers/fused_moe_e2e_spec.cpp` (1) | `rocke_fmoe_resolve_launch_arch` device-arch probe. | Python probes `get_device_arch()` via `rocke.runtime.hip_module`. The codegen-only library has no HIP runtime; it takes the documented no-device `gfx950` fallback (byte-faithful to Python's except-path). |
-| `helpers/fused_moe_e2e_orchestrator.cpp` (4 + 3 NOTIMPL) | Legacy standalone orchestrator surface: forward/static/dynamic stub bodies. | Same device-launch chain. Tile-policy is intentionally *not* duplicated here — the golden-verified policy lives in `rocke_fmoe_build_ctx_init`; duplicating it would risk a drifting second copy. Blocked until this legacy surface is retired or re-pointed at `ctx_init`. |
 
 **What unblocks all of the above:** a HIP runtime backend for the C engine
 exposing (a) `compile_kernel(IR) -> HSACO`, (b) a `rocke_kernel_launcher_t`
@@ -201,8 +200,8 @@ or are link-resolved-but-forward-declared; the byte-identity path is unaffected.
 |---|---|---|
 | `gemm_universal.cpp` | `all_dispatcher_configs()` host-side enumerator. | A streaming generator does not translate to a single C call; needs a callback-walker entry point added to the **public header `rocke/instance_gemm_universal.h`** (out of body-chunk edit scope). Emits no IR. |
 | `gemm_epilogue.cpp` | Heterogeneous-dtype `_storage_dtype` `ValueError` text. | No public `_storage_dtype` validator exists in a shared header. Emit-path call sites only need the resolved IR type (dtypes already validated upstream by `ck_gemm_storage_dtype` in `gemm_spec.cpp`), so IR is byte-identical; only the heterogeneous-reject *message* is deferred until a shared validator lands. |
-| `deep_fused_conv_pool_value_types_and_spec.cpp` | Leading underlying-conv gate (`conv_spec=spec.conv_spec()`; `is_valid_conv_spec`) in `is_valid_spec`. | The per-family gate `rocke_implicit_gemm_conv_is_valid_spec` is public, but `spec.conv_spec()`'s only C port requires an `ir_builder_t*` for `kernel_name_join`; this validator is pure-compute with no builder. Needs a builder-free `conv_spec()` / validate path. |
-| `deep_fused_conv_pool_conv1_gemm_and_lds_staging.cpp` | `rocke_conv_apply_accumulator_epilogue` peer (called via a local extern-C forward decl). | The peer's `ConvAccumulatorEpilogue` struct in its private header collides with this TU's struct of the same name; needs the peer epilogue type exposed through a non-conflicting shared header. Currently **link-resolved (correct at runtime)**; forward-decl retained. |
+| `library/cpp/instances/common/deep_fused_conv_pool_value_types_and_spec.cpp` | Leading underlying-conv gate (`conv_spec=spec.conv_spec()`; `is_valid_conv_spec`) in `is_valid_spec`. | The per-family gate `rocke_implicit_gemm_conv_is_valid_spec` is public, but `spec.conv_spec()`'s only C port requires an `ir_builder_t*` for `kernel_name_join`; this validator is pure-compute with no builder. Needs a builder-free `conv_spec()` / validate path. |
+| `library/cpp/instances/common/deep_fused_conv_pool_conv1_gemm_and_lds_staging.cpp` | `rocke_conv_apply_accumulator_epilogue` peer (called via a local extern-C forward decl). | The peer's `ConvAccumulatorEpilogue` struct in its private header collides with this TU's struct of the same name; needs the peer epilogue type exposed through a non-conflicting shared header. Currently **link-resolved (correct at runtime)**; forward-decl retained. |
 
 ---
 
@@ -216,7 +215,11 @@ With the flag off (the default) nothing is emitted, so every bias-off kernel is
 byte-identical and the gate is unaffected. With it on, the C++ engine has no
 equivalent and `rocke_ir_parity_harness.py` has no bias-on case. The C++ provider
 cannot request bias either, so Python and C++ selection agree on every problem
-the provider can express.
+the provider can express. The selector binding
+(`rocke_engine.gfx950_attn_tiled_spec_from_problem`) refuses a problem with the
+flag on rather than selecting it as bias-off, as it refuses the other problem
+fields its struct cannot carry (`emit_lse`, a pinned `waves_per_eu`, a top-left
+or right-bounded mask); `library/tests/test_selector_cpp_parity.py` checks both.
 
 | Area | What's missing | Why blocked / what unblocks it |
 |---|---|---|
@@ -274,7 +277,8 @@ additive bias + LSE is built by Python only. That belongs to the additive-bias
 gap (5).
 
 **Why deferred:** the C entry points take selector output, and no C caller
-requests LSE today; the Python host and dispatcher are the only request path.
+requests LSE today; the Python host and dispatcher are the only request path. The
+selector binding refuses an LSE request (see 5).
 
 **What closes it:** an `emit_lse` field on `rocke_unified_attn_problem_t`, the
 support-gate refusals mirrored into the C selectors, `!emit_lse` mirrored into
@@ -326,6 +330,92 @@ retiring the C engine. Until then, keep dense emission changes gated by the
 cross-engine parity test and the representative golden above.
 
 **Sign-off:** rocKE attention maintainer, 2026-10-30.
+
+## 9. Tiling primitives — Python-only authoring layer
+
+**Subsystem:** `python/rocke/helpers/tiling/` (the fragment verbs, `TileMma`, the MMA catalog
+`traits/data/mma_traits.json` and the backend coverage record `traits/data/backend_coverage.json`)
+
+The tiling package builds kernels in Python only: it has no C++ twin of its verbs, its MMA plan or
+driver, and the C++ engine never reads the catalog or the coverage record.
+
+**What is gated:** the kernels it builds are lowered by both engines. Its MMA and fragment tests
+parametrize over `rocke.tests.engines.ENGINES` and lower each form the package emits with
+`lower_with_engine`: the Python case runs in every lane, and the C++ case, which skips only where the
+`rocke_engine` binding is not built, requires the same IR as the Python engine. They cover 8-bit
+vector loads and LDS accesses, packed sub-byte words, tf32 held as i32, and one single-instruction
+tile for every dense instruction the coverage record classes `issuable`, the family `TileMma`
+drives (`tests/helpers/tiling/mma/test_mma_issuable_pairs.py`). The tensor_transforms tests lower
+with `lower_with_both_engines`, which skips the whole case without the binding. The coverage record
+itself is measured with the Python lowerer at one LLVM flavor.
+
+**What unblocks a C++ twin:** a decision to port the authoring layer; until then, a new form the
+package emits gets a lowering test parametrized over `ENGINES`.
+
+---
+
+## 9. gfx942 4-warp GQA attention body — Python-only kernel builder
+
+**Subsystem:** `library/kernels/gfx942/attention_tiled_2d.py`
+(`build_gfx942_4warp_gqa`, `_build_gfx942_4warp_gqa_lean`),
+`library/kernels/common/attention_unified.py` (`_gfx942_4warp_route`)
+
+The gfx942 4-warp GQA paged-attention body (the D192/D256 bf16 lean body and
+the D128 sliding-window head-fold) has **no C++ twin**. The C selector mirrors
+the cohort predicate (`d256_gfx942_fast` in
+`instances/common/attention_unified_selectors.cpp` picks tile size 32 for it),
+but `instances/gfx942/attention_tiled_2d*.cpp` builds only the default tiled 2D
+body; nothing in `platform/cpp/` emits the 4-warp V-transpose kernel.
+
+| What's missing | Where |
+|---|---|
+| A C builder for `build_gfx942_4warp_gqa` (lean D192/D256 body and D128 fold) | `cpp/instances/gfx942/` |
+| The `_gfx942_4warp_route` launch geometry (BLOCK_M 128, 256 threads) | the C selectors return a tile size only |
+
+**What is gated:** the Python IR of each body is pinned at every
+`GOLDEN_FLAVORS` flavor by
+`platform/tests/golden/rocke_representative_ir_sha256/attention_d256.json`
+(`attention_d256/gfx942/4warp_gqa`, `4warp_gqa_d192`) and
+`attention_d128_swa.json` (`attention_d128_swa/gfx942/4warp_gqa_fold`), and the
+C++ *lowerer* is checked byte-identical against the Python lowerer on the
+`attention_d256` family
+(`library/tests/test_attention_ir_cpp_parity.py::test_attention_ir_cpp_python_byte_identity`).
+A body fix therefore re-blesses those goldens and needs no C++ change; the
+row-bound, block-table and keyless-row fixes of #13115 are one such change.
+
+**Why deferred:** the same owner decision as §6 and §8 — per-family C++ builder
+mirrors are not maintained for attention bodies added after the port.
+
+**What closes it:** a decision to restore per-family C++ builder mirrors, or
+retiring the C engine.
+
+---
+
+## 10. gfx950 D256 bf16 prefill fast route — Python-only selection
+
+**Subsystem:** `instances/common/attention_unified_selectors.cpp`, the gfx950
+tiled 2D instance
+
+For the gfx950 bf16 D256 prefill cohort (`_d256_gfx950_cohort` in
+`library/kernels/common/attention_unified.py`: no window, softcap, sinks or score
+bias, `max_seqlen_q > 1`) the Python selector narrows the launch geometry
+(`num_warps`, `tile_size`, `block_m_per_warp`) and applies the knob set of
+`_d256_gfx950_spec_overrides` (Q-direct-register body, softmax/MFMA interleave
+mode 2, K_lds pad, reversed query blocks, ...). The C selector has the cohort
+predicate (`d256_gfx950_fast`) but narrows only the tile size and applies none of
+the knobs, so the two engines pick different specs for these problems, and the C
+tiled 2D twin rejects the Q-direct-register body and the interleave in
+`validate()`.
+
+**What is gated:** `library/tests/test_selector_cpp_parity.py` compares the two
+selectors through the `rocke_engine` binding and names this cohort as the one
+expected divergence: it fails if those problems stop differing, so the
+exception is deleted with the port.
+
+**What closes it:** the warp-count and rows-per-warp narrowing in the C
+selectors, the override knobs in the C spec assembly, and the Q-direct-register
+and interleave bodies in the gfx950 tiled 2D C twin (or a decision to keep the
+route Python-only and refuse it in C).
 
 ---
 

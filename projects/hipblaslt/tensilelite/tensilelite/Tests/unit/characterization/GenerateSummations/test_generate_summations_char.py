@@ -1,47 +1,29 @@
 ################################################################################
 # Characterization tests for tensilelite.GenerateSummations — summation model fitting.
 #
-# ADD-ONLY. GenerateSummations.py exports createLibraryForBenchmark (lines 47–63),
-# a subprocess wrapper, and GenerateSummations (lines 65–188), a high-level
-# orchestrator for logic parsing, library creation, benchmark execution, and CSV
-# analysis. This suite pins the wrapper function (createLibraryForBenchmark) and
-# exercises GenerateSummations if pandas/numpy are available. The main path
-# (lines 65–188) is uncovered (0%) due to module-level pandas import; we test
-# it via comprehensive mocking that allows control flow execution.
+# Characterization tests for the GenerateSummations benchmark-library wrapper.
 ################################################################################
 import importlib
 import os
-import subprocess
-import sys
 import tempfile
 from pathlib import Path
-from unittest.mock import MagicMock, Mock, patch, ANY
+from unittest.mock import patch
 
 import pytest
 
 pytestmark = pytest.mark.unit
 
 
-# Attempt to import the module; if pandas is missing, we'll skip main tests
-try:
-    M = importlib.import_module("tensilelite.GenerateSummations")
-    _PANDAS_AVAILABLE = True
-except ImportError as e:
-    if "pandas" in str(e) or "numpy" in str(e):
-        M = None
-        _PANDAS_AVAILABLE = False
-    else:
-        raise
+M = importlib.import_module("tensilelite.GenerateSummations")
 
 
 # ---------------------------------------------------------------------------
-# Test: createLibraryForBenchmark subprocess wrapping (lines 47–63)
+# Test: createLibraryForBenchmark package-handler invocation
 # ---------------------------------------------------------------------------
-@pytest.mark.skipif(M is None, reason="Module import failed")
 def test_create_library_for_benchmark_success():
     """
-    Pin that createLibraryForBenchmark constructs the correct subprocess command
-    and invokes subprocess.run with check=True and correct working directory.
+    Pin that createLibraryForBenchmark forwards the correct argument list to the
+    package-local create-library handler.
     """
     with tempfile.TemporaryDirectory() as tmpdir:
         tmpdir = Path(tmpdir)
@@ -49,19 +31,14 @@ def test_create_library_for_benchmark_success():
         lib_path = str(tmpdir / "lib")
         current_path = str(tmpdir / "work")
 
-        with patch("subprocess.run") as mock_run:
+        with patch.object(M, "createLibrary") as mock_create:
             M.createLibraryForBenchmark(logic_path, lib_path, current_path, "gfx1250-strict")
 
-            # Verify subprocess.run was called
-            mock_run.assert_called_once()
-            args, kwargs = mock_run.call_args
-
-            # args[0] is the command list
-            cmd = args[0]
+            mock_create.assert_called_once()
+            cmd = mock_create.call_args.args[0]
 
             # Verify command structure
-            assert len(cmd) == 9
-            assert "TensileCreateLibrary" in cmd[0]
+            assert len(cmd) == 8
             assert "--new-client-only" in cmd
             assert "--no-short-file-names" in cmd
             # Not "all": that is expanded from the supported ISAs, so it cannot
@@ -70,22 +47,17 @@ def test_create_library_for_benchmark_success():
             assert "--architecture=gfx1250-strict" in cmd
             assert "--code-object-version=default" in cmd
             assert "--library-format=yaml" in cmd
-            assert logic_path in cmd
-            assert lib_path in cmd
+            assert os.path.abspath(logic_path) in cmd
+            assert os.path.abspath(lib_path) in cmd
             assert "HIP" in cmd
 
-            # Verify kwargs
-            assert kwargs.get("check") is True
-            assert kwargs.get("cwd") == current_path
-
 
 # ---------------------------------------------------------------------------
-# Test: createLibraryForBenchmark subprocess error handling
+# Test: createLibraryForBenchmark handler error handling
 # ---------------------------------------------------------------------------
-@pytest.mark.skipif(M is None, reason="Module import failed")
 def test_create_library_for_benchmark_error_handling():
     """
-    Pin that subprocess errors are caught and handled.
+    Pin that package-handler errors are caught and handled.
     This exercises lines 60–63 (the try/except block).
     """
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -94,28 +66,13 @@ def test_create_library_for_benchmark_error_handling():
         lib_path = str(tmpdir / "lib")
         current_path = str(tmpdir)
 
-        # Test CalledProcessError
-        with patch("subprocess.run") as mock_run:
-            error = subprocess.CalledProcessError(1, "test_cmd")
-            mock_run.side_effect = error
+        for error in (RuntimeError("handler failed"), OSError("File not found"), SystemExit(1)):
+            with patch.object(M, "createLibrary", side_effect=error), patch.object(M, "printExit") as mock_exit:
+                M.createLibraryForBenchmark(logic_path, lib_path, current_path, "gfx942")
+                mock_exit.assert_called_once()
 
-            # The function should call printExit on error, which exits
-            # We'll just verify the exception is handled without raising
-            with patch("tensilelite.Common.printExit") as mock_exit:
-                try:
-                    M.createLibraryForBenchmark(logic_path, lib_path, current_path, "gfx942")
-                except SystemExit:
-                    # printExit calls sys.exit, which is expected
-                    pass
+def test_main_parses_paths_and_returns_zero():
+    with patch.object(M, "GenerateSummations") as generate_summations:
+        assert M.main(["logic", "output"]) == 0
 
-        # Test OSError
-        with patch("subprocess.run") as mock_run:
-            mock_run.side_effect = OSError("File not found")
-
-            with patch("tensilelite.Common.printExit") as mock_exit:
-                try:
-                    M.createLibraryForBenchmark(logic_path, lib_path, current_path, "gfx942")
-                except SystemExit:
-                    # printExit calls sys.exit, which is expected
-                    pass
-
+    generate_summations.assert_called_once_with(["logic", "output"])

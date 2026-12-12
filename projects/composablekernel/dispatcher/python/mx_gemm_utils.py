@@ -28,10 +28,15 @@ Data types (verified against ck_tile headers / example/ck_tile/42_mx_gemm):
   scale: ck_tile::e8m0_t (biased exponent, byte e decodes to 2^(e-127); 127 == 1.0)
 """
 
-from dispatcher_common import arch_feature_defines, normalize_arch, unified_framework_flags
+from dispatcher_common import (
+    arch_feature_defines,
+    normalize_arch,
+    unified_framework_flags,
+)
 import concurrent.futures
 import ctypes
 import functools
+import hashlib
 import importlib.util
 import json
 import logging
@@ -41,7 +46,7 @@ import sys
 import tempfile
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -65,6 +70,24 @@ def _mx_codegen():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+@functools.lru_cache(maxsize=1)
+def _mx_pipeline_extensions():
+    """tile_engine's mx_pipeline_extensions module (the codegen's)."""
+    return _mx_codegen().load_mx_pipeline_extensions()
+
+
+def mx_pipeline_extension(pipeline: Optional[str]):
+    """The MxPipelineExtension of a pipeline (its tuning, rules, name suffix, flags and
+    problem fitting), or None if the shared configs describe it."""
+    return _mx_pipeline_extensions().extension(pipeline)
+
+
+@functools.lru_cache(maxsize=None)
+def _default_epilogue(pipeline: str) -> str:
+    """The codegen's mx_default_epilogue (gemm_validation_utils)."""
+    return _mx_codegen().mx_default_epilogue(pipeline)
 
 
 def _get_arch() -> str:
@@ -274,16 +297,30 @@ class MxGemmKernelConfig:
 
     k_block_per_cu: int = 1
 
+    # The tuning of a pipeline with an extension (mx_pipeline_extension(pipeline).tuning_keys;
+    # missing keys take the defaults). Other pipelines take none.
+    tuning: Optional[Dict[str, Any]] = None
+
     # cached name so we do not re-shell the codegen repeatedly.
     _name_cache: Optional[str] = field(default=None, repr=False, compare=False)
 
     def to_codegen_config(self) -> dict:
         arch = normalize_arch(self.gpu_target or _get_arch())
         pipeline = self.pipeline or ("comp_tdm" if arch == "gfx1250" else "comp_async")
-        epilogue = self.epilogue or (
-            "tdm" if pipeline in ("comp_tdm", "comp_tdm_v2") else "cshuffle"
-        )
+        epilogue = self.epilogue or _default_epilogue(pipeline)
+        # Normalized here: the codegen picks only the keys it knows, so a misspelled key
+        # would otherwise build the default tuning under the requested name.
+        tuning = {}
+        if self.tuning:
+            extension = mx_pipeline_extension(pipeline)
+            if extension is None:
+                raise ValueError(f"{pipeline} takes no tuning")
+            tuning = {
+                k: list(v) if isinstance(v, tuple) else v
+                for k, v in extension.normalize_tuning(self.tuning).items()
+            }
         return {
+            **tuning,
             "datatype": self.datatype,
             "layout": self.layout,
             "gpu_target": arch,
@@ -313,8 +350,8 @@ class MxGemmKernelConfig:
         """Byte-exact kernel name from the codegen CLI (--list-name).
 
         The codegen owns the canonical name format; we never reconstruct it here
-        to avoid drift. Falls back to a locally computed name only if the codegen
-        script is not yet present (so utils stays import/unit testable before the
+        to avoid drift. Falls back to a locally computed name if the codegen script
+        is absent, fails or times out (so utils stays import/unit testable before the
         codegen component lands).
         """
         if self._name_cache is not None:
@@ -355,23 +392,21 @@ class MxGemmKernelConfig:
           mx_gemm_{dtype}_{layout}_comp_async_cshuffle_intrawave_
           {PadM}_{PadN}_{PadK}[_{Persistent}]_
           {tileM}x{tileN}x{tileK}_{warpM}x{warpN}x{warpK}_{wtM}x{wtN}x{wtK}
-        Only used when the codegen script is absent (never at real build time).
+          [a pipeline with an extension: its tuning suffix]
+        Used when the codegen script is absent, fails or times out. The name keys the
+        .so cache and the dedup, so different tunings must never share one.
         """
         arch = normalize_arch(self.gpu_target)
+        pipeline = self.pipeline or ("comp_tdm" if arch == "gfx1250" else "comp_async")
         parts = [
             "mx_gemm",
             self.datatype,
             self.layout,
-            self.pipeline
-            or ("comp_tdm" if arch == "gfx1250" else "comp_async"),
+            pipeline,
             self.epilogue
             or (
                 "tdm"
-                if (
-                    self.pipeline
-                    or ("comp_tdm" if arch == "gfx1250" else "comp_async")
-                )
-                in ("comp_tdm", "comp_tdm_v2")
+                if pipeline in ("comp_tdm", "comp_tdm_v2", "comp_tdm_scheduled")
                 else "cshuffle"
             ),
             self.scheduler,
@@ -384,7 +419,31 @@ class MxGemmKernelConfig:
         parts.append(f"{self.tile_m}x{self.tile_n}x{self.tile_k}")
         parts.append(f"{self.warp_m}x{self.warp_n}x{self.warp_k}")
         parts.append(f"{self.warp_tile_m}x{self.warp_tile_n}x{self.warp_tile_k}")
-        return "_".join(parts)
+        name = "_".join(parts)
+        try:
+            extension = mx_pipeline_extension(pipeline)
+        except Exception:  # noqa: BLE001  (the codegen, which loads the extensions, is absent)
+            extension = None
+        if extension is not None or self.tuning:
+            name += self._fallback_tuning_suffix(extension)
+        return name
+
+    def _fallback_tuning_suffix(self, extension) -> str:
+        """The codegen's tuning suffix of the pipeline's extension, else (no extension loaded,
+        or its suffix fails) a hash of the tuning."""
+        if extension is not None:
+            try:
+                return extension.name_suffix(
+                    self._tile_config(),
+                    self.tuning,
+                    self.datatype,
+                    self.datatype,
+                    "fp16",
+                )
+            except Exception:  # noqa: BLE001
+                pass
+        key = json.dumps(self.tuning or {}, sort_keys=True, default=list)
+        return "_t" + hashlib.sha1(key.encode()).hexdigest()[:8]
 
     def is_valid(self) -> bool:
         # Unbound configs can be checked without detecting or selecting a device.
@@ -399,6 +458,22 @@ class MxGemmKernelConfig:
             except (ValueError, TypeError):
                 continue
         return False
+
+    def _tile_config(self) -> Dict[str, int]:
+        return {
+            k: getattr(self, k)
+            for k in (
+                "tile_m",
+                "tile_n",
+                "tile_k",
+                "warp_m",
+                "warp_n",
+                "warp_k",
+                "warp_tile_m",
+                "warp_tile_n",
+                "warp_tile_k",
+            )
+        }
 
 
 # =============================================================================
@@ -828,7 +903,8 @@ def _mx_codegen_flags() -> Tuple[str, ...]:
     return tuple(flags)
 
 
-def _compile_kernel(hpp: Path, so: Path, arch: str) -> bool:
+def _compile_kernel(hpp: Path, so: Path, arch: str, pipeline: str = "") -> bool:
+    extension = mx_pipeline_extension(pipeline)
     inc = [
         f"-I{_CK_ROOT}/include",
         f"-I{_CK_ROOT}",
@@ -846,6 +922,7 @@ def _compile_kernel(hpp: Path, so: Path, arch: str) -> bool:
         "-O3",
         "-std=c++20",
         *_mx_codegen_flags(),
+        *(extension.compile_flags if extension else ()),
         *inc,
         "-DCK_TILE_SINGLE_KERNEL_INCLUDE",
         f"-include{hpp}",
@@ -915,7 +992,7 @@ def setup_multiple_mx_gemm_dispatchers(
         hpp = _generate_kernel(cfg, headers)
         if hpp is None:
             return idx, None
-        return idx, (so if _compile_kernel(hpp, so, arch) else None)
+        return idx, (so if _compile_kernel(hpp, so, arch, cfg.pipeline) else None)
 
     if parallel and len(deduped) > 1:
         workers = max_workers or min(len(deduped), os.cpu_count() or 4)
@@ -988,6 +1065,7 @@ def expand_mx_sweep(
             pad_k=pad_k,
             persistent=persistent,
             k_block_per_cu=k_block_per_cu,
+            tuning=kernel.get("tuning"),
             **kernel["tile_config"],
         )
         if cfg.is_valid():

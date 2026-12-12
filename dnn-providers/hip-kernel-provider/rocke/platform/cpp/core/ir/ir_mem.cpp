@@ -13,6 +13,7 @@
 
 #include <string.h>
 
+#include "rocke/error.hpp"
 #include "rocke/ir.h"
 #include "rocke/ir_internal.h"
 
@@ -114,6 +115,32 @@ rocke_value_t* rocke_b_cluster_size(rocke_ir_builder_t* b, const char* axis)
 
 /* ============================ global loads ============================== */
 
+/* `align` as the alignment claim of global access op `opcode` (Python
+ * core/ir.py::_checked_align): one that is not a positive power of two is
+ * refused through rocke_i_set_err, which throws ckc::ValueError
+ * (ROCKE_ERR_VALUE, the Python engine's text), as the lowerers refuse it. */
+static int64_t checked_global_align(rocke_ir_builder_t* b, rocke_opcode_t opcode, int align)
+{
+    if(!rocke_i_is_valid_align(align))
+        rocke_i_set_err(b,
+                        ROCKE_ERR_VALUE,
+                        ROCKE_I_ALIGN_NOT_POWER_OF_TWO_FMT,
+                        rocke_opcode_name(opcode),
+                        (long long)align);
+    return align;
+}
+
+/* The `align` scalar global access op `opcode` records: `unannotated`, the
+ * op's own default, when `align` is 0, else `align` as checked_global_align
+ * accepts it (a negative `align` is refused, not read as the default). */
+static int64_t global_scalar_align(rocke_ir_builder_t* b,
+                                   rocke_opcode_t opcode,
+                                   int align,
+                                   int64_t unannotated)
+{
+    return align == 0 ? unannotated : checked_global_align(b, opcode, align);
+}
+
 rocke_value_t* rocke_b_global_load(rocke_ir_builder_t* b,
                                    rocke_value_t* ptr,
                                    rocke_value_t* idx,
@@ -127,13 +154,12 @@ rocke_value_t* rocke_b_global_load(rocke_ir_builder_t* b,
     if(!ptr || !idx || !dtype)
         return (rocke_value_t*)rocke_i_set_err(
             b, ROCKE_ERR_VALUE, "global_load: null operand/dtype");
-    if(align <= 0)
-        align = 1;
+    const int64_t claim = global_scalar_align(b, ROCKE_OP_MEMREF_GLOBAL_LOAD_TYPED, align, 1);
     ops[0] = ptr;
     ops[1] = idx;
     a = rocke_i_attrs(b);
     rocke_attr_set_str(b, &a, "elem_type", dtype->name);
-    rocke_attr_set_int(b, &a, "align", (int64_t)align);
+    rocke_attr_set_int(b, &a, "align", claim);
     return rocke_i_op1(b, ROCKE_OP_MEMREF_GLOBAL_LOAD_TYPED, ops, 2, dtype, &a, "gl");
 }
 
@@ -148,12 +174,11 @@ rocke_value_t* rocke_b_global_load_f16(rocke_ir_builder_t* b,
         return NULL;
     if(!ptr || !idx)
         return (rocke_value_t*)rocke_i_set_err(b, ROCKE_ERR_VALUE, "global_load_f16: null operand");
-    if(align <= 0)
-        align = 2;
+    const int64_t claim = global_scalar_align(b, ROCKE_OP_MEMREF_GLOBAL_LOAD, align, 2);
     ops[0] = ptr;
     ops[1] = idx;
     a = rocke_i_attrs(b);
-    rocke_attr_set_int(b, &a, "align", (int64_t)align);
+    rocke_attr_set_int(b, &a, "align", claim);
     return rocke_i_op1(b, ROCKE_OP_MEMREF_GLOBAL_LOAD, ops, 2, rocke_f16(), &a, "gl");
 }
 
@@ -162,7 +187,7 @@ rocke_value_t* rocke_b_global_load_f32(rocke_ir_builder_t* b,
                                        rocke_value_t* idx,
                                        int align)
 {
-    return rocke_b_global_load(b, ptr, idx, rocke_f32(), align <= 0 ? 4 : align);
+    return rocke_b_global_load(b, ptr, idx, rocke_f32(), align == 0 ? 4 : align);
 }
 
 rocke_value_t* rocke_b_global_load_i32(rocke_ir_builder_t* b,
@@ -170,7 +195,7 @@ rocke_value_t* rocke_b_global_load_i32(rocke_ir_builder_t* b,
                                        rocke_value_t* idx,
                                        int align)
 {
-    return rocke_b_global_load(b, ptr, idx, rocke_i32(), align <= 0 ? 4 : align);
+    return rocke_b_global_load(b, ptr, idx, rocke_i32(), align == 0 ? 4 : align);
 }
 
 rocke_value_t* rocke_b_global_load_i64(rocke_ir_builder_t* b,
@@ -178,7 +203,7 @@ rocke_value_t* rocke_b_global_load_i64(rocke_ir_builder_t* b,
                                        rocke_value_t* idx,
                                        int align)
 {
-    return rocke_b_global_load(b, ptr, idx, rocke_i64(), align <= 0 ? 8 : align);
+    return rocke_b_global_load(b, ptr, idx, rocke_i64(), align == 0 ? 8 : align);
 }
 
 rocke_value_t* rocke_b_global_load_bf16(rocke_ir_builder_t* b,
@@ -186,7 +211,7 @@ rocke_value_t* rocke_b_global_load_bf16(rocke_ir_builder_t* b,
                                         rocke_value_t* idx,
                                         int align)
 {
-    return rocke_b_global_load(b, ptr, idx, rocke_bf16(), align <= 0 ? 2 : align);
+    return rocke_b_global_load(b, ptr, idx, rocke_bf16(), align == 0 ? 2 : align);
 }
 
 rocke_value_t* rocke_b_global_load_f64(rocke_ir_builder_t* b,
@@ -194,13 +219,13 @@ rocke_value_t* rocke_b_global_load_f64(rocke_ir_builder_t* b,
                                        rocke_value_t* idx,
                                        int align)
 {
-    return rocke_b_global_load(b, ptr, idx, rocke_f64(), align <= 0 ? 8 : align);
+    return rocke_b_global_load(b, ptr, idx, rocke_f64(), align == 0 ? 8 : align);
 }
 
 rocke_value_t*
     rocke_b_global_load_i8(rocke_ir_builder_t* b, rocke_value_t* ptr, rocke_value_t* idx, int align)
 {
-    return rocke_b_global_load(b, ptr, idx, rocke_i8(), align <= 0 ? 1 : align);
+    return rocke_b_global_load(b, ptr, idx, rocke_i8(), align == 0 ? 1 : align);
 }
 
 rocke_value_t* rocke_b_global_load_i16(rocke_ir_builder_t* b,
@@ -208,7 +233,7 @@ rocke_value_t* rocke_b_global_load_i16(rocke_ir_builder_t* b,
                                        rocke_value_t* idx,
                                        int align)
 {
-    return rocke_b_global_load(b, ptr, idx, rocke_i16(), align <= 0 ? 2 : align);
+    return rocke_b_global_load(b, ptr, idx, rocke_i16(), align == 0 ? 2 : align);
 }
 
 rocke_value_t* rocke_b_global_load_bf8e5m2(rocke_ir_builder_t* b,
@@ -216,7 +241,7 @@ rocke_value_t* rocke_b_global_load_bf8e5m2(rocke_ir_builder_t* b,
                                            rocke_value_t* idx,
                                            int align)
 {
-    return rocke_b_global_load(b, ptr, idx, rocke_bf8e5m2(), align <= 0 ? 1 : align);
+    return rocke_b_global_load(b, ptr, idx, rocke_bf8e5m2(), align == 0 ? 1 : align);
 }
 
 rocke_value_t* rocke_b_global_load_fp8e4m3(rocke_ir_builder_t* b,
@@ -224,7 +249,7 @@ rocke_value_t* rocke_b_global_load_fp8e4m3(rocke_ir_builder_t* b,
                                            rocke_value_t* idx,
                                            int align)
 {
-    return rocke_b_global_load(b, ptr, idx, rocke_fp8e4m3(), align <= 0 ? 1 : align);
+    return rocke_b_global_load(b, ptr, idx, rocke_fp8e4m3(), align == 0 ? 1 : align);
 }
 
 rocke_value_t* rocke_b_masked_global_load(rocke_ir_builder_t* b,
@@ -263,14 +288,13 @@ void rocke_b_global_store(
         (void)rocke_i_set_err(b, ROCKE_ERR_VALUE, "global_store: null operand");
         return;
     }
-    if(align <= 0)
-        align = 1;
+    const int64_t claim = global_scalar_align(b, ROCKE_OP_MEMREF_GLOBAL_STORE_TYPED, align, 1);
     ops[0] = ptr;
     ops[1] = idx;
     ops[2] = value;
     a = rocke_i_attrs(b);
     rocke_attr_set_str(b, &a, "elem_type", value->type->name);
-    rocke_attr_set_int(b, &a, "align", (int64_t)align);
+    rocke_attr_set_int(b, &a, "align", claim);
     (void)rocke_i_op0(b, ROCKE_OP_MEMREF_GLOBAL_STORE_TYPED, ops, 3, &a);
 }
 
@@ -313,6 +337,18 @@ static int mem_opts_streaming(rocke_ir_builder_t* b, const rocke_mem_opts_t* opt
     return -1;
 }
 
+/* The `align` a global vector access op of `lanes` `elem` values records
+ * (Python core/ir.py::_global_vector_align): rocke_i_vector_access_align
+ * when `align` is 0, else `align` as checked_global_align accepts it (a
+ * negative `align` is refused, not read as the default). */
+static int64_t global_vector_align(
+    rocke_ir_builder_t* b, rocke_opcode_t opcode, int lanes, const rocke_type_t* elem, int align)
+{
+    if(align == 0)
+        return rocke_i_vector_access_align(lanes, elem);
+    return checked_global_align(b, opcode, align);
+}
+
 rocke_value_t* rocke_b_global_load_vN(rocke_ir_builder_t* b,
                                       rocke_value_t* ptr,
                                       rocke_value_t* idx,
@@ -334,7 +370,7 @@ rocke_value_t* rocke_b_global_load_vN_ex(rocke_ir_builder_t* b,
     rocke_value_t* ops[2];
     rocke_attr_map_t a;
     const rocke_type_t* vt;
-    int elem_bytes;
+    int64_t claim;
     int streaming;
     const char* en;
     if(!rocke_i_live(b))
@@ -346,7 +382,6 @@ rocke_value_t* rocke_b_global_load_vN_ex(rocke_ir_builder_t* b,
     if(rocke_i_type_is(dtype, "f16") || rocke_i_type_is(dtype, "bf16")
        || rocke_i_type_is(dtype, "i16"))
     {
-        elem_bytes = 2;
         if(n != 2 && n != 4 && n != 6 && n != 8 && n != 16)
             return (rocke_value_t*)rocke_i_set_err(
                 b, ROCKE_ERR_VALUE, "unsupported vector width for global_load_vN: %d", n);
@@ -354,14 +389,12 @@ rocke_value_t* rocke_b_global_load_vN_ex(rocke_ir_builder_t* b,
     else if(rocke_i_type_is(dtype, "f32") || rocke_i_type_is(dtype, "i32")
             || rocke_i_type_is(dtype, "tf32"))
     {
-        elem_bytes = 4;
         if(n != 2 && n != 3 && n != 4 && n != 8)
             return (rocke_value_t*)rocke_i_set_err(
                 b, ROCKE_ERR_VALUE, "unsupported vector width for %s global_load_vN: %d", en, n);
     }
     else if(rocke_i_type_is(dtype, "f64"))
     {
-        elem_bytes = 8;
         if(n != 2)
             return (rocke_value_t*)rocke_i_set_err(
                 b, ROCKE_ERR_VALUE, "unsupported vector width for %s global_load_vN: %d", en, n);
@@ -369,7 +402,6 @@ rocke_value_t* rocke_b_global_load_vN_ex(rocke_ir_builder_t* b,
     else if(rocke_i_type_is(dtype, "fp8e4m3") || rocke_i_type_is(dtype, "bf8e5m2")
             || rocke_i_type_is(dtype, "i8"))
     {
-        elem_bytes = 1;
         if(n != 2 && n != 4 && n != 8 && n != 12 && n != 16)
             return (rocke_value_t*)rocke_i_set_err(
                 b, ROCKE_ERR_VALUE, "unsupported vector width for %s global_load_vN: %d", en, n);
@@ -382,6 +414,7 @@ rocke_value_t* rocke_b_global_load_vN_ex(rocke_ir_builder_t* b,
             "global_load_vN supports f16/bf16/i16/f32/i32/tf32/f64/fp8e4m3/bf8e5m2/i8, got %s",
             en);
     }
+    claim = global_vector_align(b, ROCKE_OP_MEMREF_GLOBAL_LOAD_VN, n, dtype, align);
     streaming = mem_opts_streaming(b, opts, "global_load_vN");
     if(streaming < 0)
         return NULL;
@@ -393,11 +426,7 @@ rocke_value_t* rocke_b_global_load_vN_ex(rocke_ir_builder_t* b,
     a = rocke_i_attrs(b);
     rocke_attr_set_str(b, &a, "elem_type", en);
     rocke_attr_set_int(b, &a, "vec", (int64_t)n);
-    rocke_attr_set_int(
-        b,
-        &a,
-        "align",
-        (int64_t)(align > 0 ? align : (n * elem_bytes == 12 ? elem_bytes : n * elem_bytes)));
+    rocke_attr_set_int(b, &a, "align", claim);
     /* Python records the attr only for STREAMING, keeping default IR unchanged. */
     if(streaming)
         rocke_attr_set_bool(b, &a, "nontemporal", true);
@@ -458,7 +487,7 @@ void rocke_b_global_store_vN_ex(rocke_ir_builder_t* b,
     rocke_attr_map_t a;
     const rocke_type_t* et;
     const char* en;
-    int elem_bytes;
+    int64_t claim;
     int streaming;
     if(!rocke_i_live(b))
         return;
@@ -477,7 +506,6 @@ void rocke_b_global_store_vN_ex(rocke_ir_builder_t* b,
     en = et->name;
     if(rocke_i_type_is(et, "f16") || rocke_i_type_is(et, "bf16") || rocke_i_type_is(et, "i16"))
     {
-        elem_bytes = 2;
         if(n == 16)
         {
             (void)rocke_i_set_err(
@@ -487,7 +515,6 @@ void rocke_b_global_store_vN_ex(rocke_ir_builder_t* b,
     }
     else if(rocke_i_type_is(et, "f32") || rocke_i_type_is(et, "i32") || rocke_i_type_is(et, "tf32"))
     {
-        elem_bytes = 4;
         if(n == 16)
         {
             (void)rocke_i_set_err(
@@ -497,7 +524,6 @@ void rocke_b_global_store_vN_ex(rocke_ir_builder_t* b,
     }
     else if(rocke_i_type_is(et, "f64"))
     {
-        elem_bytes = 8;
         if(n > 2)
         {
             (void)rocke_i_set_err(
@@ -505,12 +531,8 @@ void rocke_b_global_store_vN_ex(rocke_ir_builder_t* b,
             return;
         }
     }
-    else if(rocke_i_type_is(et, "i8") || rocke_i_type_is(et, "fp8e4m3")
-            || rocke_i_type_is(et, "bf8e5m2"))
-    {
-        elem_bytes = 1;
-    }
-    else
+    else if(!rocke_i_type_is(et, "i8") && !rocke_i_type_is(et, "fp8e4m3")
+            && !rocke_i_type_is(et, "bf8e5m2"))
     {
         (void)rocke_i_set_err(
             b,
@@ -519,6 +541,7 @@ void rocke_b_global_store_vN_ex(rocke_ir_builder_t* b,
             en);
         return;
     }
+    claim = global_vector_align(b, ROCKE_OP_MEMREF_GLOBAL_STORE_VN, n, et, align);
     streaming = mem_opts_streaming(b, opts, "global_store_vN");
     if(streaming < 0)
         return;
@@ -528,7 +551,7 @@ void rocke_b_global_store_vN_ex(rocke_ir_builder_t* b,
     a = rocke_i_attrs(b);
     rocke_attr_set_str(b, &a, "elem_type", en);
     rocke_attr_set_int(b, &a, "vec", (int64_t)n);
-    rocke_attr_set_int(b, &a, "align", (int64_t)(align > 0 ? align : n * elem_bytes));
+    rocke_attr_set_int(b, &a, "align", claim);
     if(streaming)
         rocke_attr_set_bool(b, &a, "nontemporal", true);
     (void)rocke_i_op0(b, ROCKE_OP_MEMREF_GLOBAL_STORE_VN, ops, 3, &a);
@@ -891,29 +914,32 @@ void rocke_b_global_atomic_add_f32(rocke_ir_builder_t* b,
 
 /* ===================== vector.* element-wise family ===================== */
 
-/* IRBuilder.vector_binary: matching vector operands -> a->type. The signed
- * ops (smax, smin) refuse an unsigned element type. */
+/* IRBuilder.vector_binary: two vectors of one type -> a->type. A first operand
+ * that is not a vector is a TypeError (rocke_i_vector_operand_error). The signed
+ * ops (smax, smin) refuse an unsigned element type, and the bitwise ops and
+ * shifts (rocke_i_is_integer_element_op) one that is not an integer or i1
+ * (TypeError); then a second operand of another type is a TypeError
+ * (rocke_i_refuse_operand_types). The rules every binary op shares are
+ * rocke_i_binop's, which builds the op. */
 static rocke_value_t* rocke_i_vector_binary(rocke_ir_builder_t* b,
                                             rocke_opcode_t opcode,
                                             rocke_value_t* a,
                                             rocke_value_t* c,
                                             const char* hint)
 {
-    rocke_value_t* ops[2];
     if(!rocke_i_live(b))
         return NULL;
     if(!a || !c)
         return (rocke_value_t*)rocke_i_set_err(b, ROCKE_ERR_VALUE, "vector_binary: null operand");
-    if(!rocke_i_is_vector(a->type, NULL, -1) || !rocke_type_eq(a->type, c->type))
-        return (rocke_value_t*)rocke_i_set_err(
-            b, ROCKE_ERR_VALUE, "vector_binary expects matching vector operands");
+    char vector_error[ROCKE_ERR_MSG_CAP];
+    if(rocke_i_vector_operand_error(
+           rocke_opcode_name(opcode), a->type, vector_error, sizeof vector_error))
+        return (rocke_value_t*)rocke_i_set_err(b, ROCKE_ERR_TYPE, "%s", vector_error);
     if(opcode == ROCKE_OP_VECTOR_SMAX)
         rocke_i_refuse_unsigned("vector_smax", a->type, NULL);
     if(opcode == ROCKE_OP_VECTOR_SMIN)
         rocke_i_refuse_unsigned("vector_smin", a->type, NULL);
-    ops[0] = a;
-    ops[1] = c;
-    return rocke_i_op1(b, opcode, ops, 2, a->type, NULL, hint);
+    return rocke_i_binop(b, opcode, a, c, hint);
 }
 
 rocke_value_t* rocke_b_vector_add(rocke_ir_builder_t* b, rocke_value_t* a, rocke_value_t* c)
@@ -965,13 +991,14 @@ rocke_value_t*
         return NULL;
     if(!a || !c || !d)
         return (rocke_value_t*)rocke_i_set_err(b, ROCKE_ERR_VALUE, "vector_fma: null operand");
-    if(!rocke_i_is_vector(a->type, NULL, -1) || !rocke_type_eq(a->type, c->type)
-       || !rocke_type_eq(a->type, d->type))
-        return (rocke_value_t*)rocke_i_set_err(
-            b, ROCKE_ERR_VALUE, "vector_fma expects three matching vector operands");
+    /* Python IRBuilder.vector_fma: a vector first operand, then one type. */
+    char vector_error[ROCKE_ERR_MSG_CAP];
+    if(rocke_i_vector_operand_error("vector.fma", a->type, vector_error, sizeof vector_error))
+        return (rocke_value_t*)rocke_i_set_err(b, ROCKE_ERR_TYPE, "%s", vector_error);
     ops[0] = a;
     ops[1] = c;
     ops[2] = d;
+    rocke_i_refuse_operand_types(b, "vector.fma", ops, 3);
     return rocke_i_op1(b, ROCKE_OP_VECTOR_FMA, ops, 3, a->type, NULL, "vfma");
 }
 
@@ -1053,9 +1080,9 @@ rocke_value_t*
         return NULL;
     if(!a || !c || !pred)
         return (rocke_value_t*)rocke_i_set_err(b, ROCKE_ERR_VALUE, "vector_cmp: null operand/pred");
-    if(!rocke_i_is_vector(a->type, NULL, -1) || !rocke_type_eq(a->type, c->type))
-        return (rocke_value_t*)rocke_i_set_err(
-            b, ROCKE_ERR_VALUE, "vector_cmp expects matching vector operands");
+    char vector_error[ROCKE_ERR_MSG_CAP];
+    if(rocke_i_vector_operand_error("vector.cmp", a->type, vector_error, sizeof vector_error))
+        return (rocke_value_t*)rocke_i_set_err(b, ROCKE_ERR_TYPE, "%s", vector_error);
     vt = rocke_vector_type(b, rocke_i1(), rocke_i_count_of(a->type));
     if(!vt)
         return NULL;
@@ -1063,6 +1090,12 @@ rocke_value_t*
     ops[1] = c;
     attr = rocke_i_attrs(b);
     rocke_attr_set_str(b, &attr, "pred", pred);
+    /* Python IRBuilder.vector_cmp: refuse what ir._vector_cmp_error refuses. */
+    char cmp_buf[ROCKE_ERR_MSG_CAP];
+    const rocke_status_t cmp_status
+        = rocke_i_vector_cmp_error(&attr, a->type, c->type, cmp_buf, sizeof cmp_buf);
+    if(cmp_status != ROCKE_OK)
+        return (rocke_value_t*)rocke_i_set_err(b, cmp_status, "%s", cmp_buf);
     /* result_name_hint = "vcmp_{pred}" */
     i = 0;
     hint[i++] = 'v';

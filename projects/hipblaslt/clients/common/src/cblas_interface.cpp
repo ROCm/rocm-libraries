@@ -95,7 +95,6 @@ template <typename T1, typename T2>
 constexpr bool is_any_custom_type_v
     = is_hip_custom_type<T1>::value || is_hip_custom_type<T2>::value;
 
-
 template <typename T>
 constexpr auto get_real_if_complex(const T& val)
 {
@@ -1222,7 +1221,8 @@ void cast_mul_with_Tci(customVector<TcCast>& dst,
 }
 
 // legacy BLAS implementation
-// gemm for dim and leading dims <= 600 so no int64 multiplies
+// gemm for dim and leading dims <= 600 so no int64 multiplies; accumulates in T (double stays
+// double)
 template <typename T>
 void small_gemm(hipblasOperation_t transA,
                 hipblasOperation_t transB,
@@ -1248,9 +1248,7 @@ void small_gemm(hipblasOperation_t transA,
     {
         if(beta == 0.0)
         {
-#ifdef _OPENMP
 #pragma omp parallel for
-#endif
             for(int j = 0; j < n; ++j)
             {
                 for(int i = 0; i < m; ++i)
@@ -1261,9 +1259,7 @@ void small_gemm(hipblasOperation_t transA,
         }
         else
         {
-#ifdef _OPENMP
 #pragma omp parallel for
-#endif
             for(int j = 0; j < n; ++j)
             {
                 for(int i = 0; i < m; ++i)
@@ -1280,9 +1276,7 @@ void small_gemm(hipblasOperation_t transA,
         if(notTA)
         {
             // C = alpha*A*B + beta*C.
-#ifdef _OPENMP
 #pragma omp parallel for
-#endif
             for(int j = 0; j < n; ++j)
             {
                 if(beta == 0.0)
@@ -1302,7 +1296,7 @@ void small_gemm(hipblasOperation_t transA,
 
                 for(int l = 0; l < k; ++l)
                 {
-                    float temp = alpha * B[j * ldb + l];
+                    T temp = alpha * B[j * ldb + l];
                     for(int i = 0; i < m; ++i)
                     {
                         C[j * ldc + i] += temp * A[l * lda + i];
@@ -1313,14 +1307,12 @@ void small_gemm(hipblasOperation_t transA,
         else
         {
             // C = alpha*A**T*B + beta*C
-#ifdef _OPENMP
 #pragma omp parallel for
-#endif
             for(int j = 0; j < n; ++j)
             {
                 for(int i = 0; i < m; ++i)
                 {
-                    float temp = 0.0f;
+                    T temp = T(0);
                     for(int l = 0; l < k; ++l)
                     {
                         temp += A[i * lda + l] * B[j * ldb + l];
@@ -1342,9 +1334,7 @@ void small_gemm(hipblasOperation_t transA,
         if(notTA)
         {
             //  C = alpha*A*B**T + beta*C
-#ifdef _OPENMP
 #pragma omp parallel for
-#endif
             for(int j = 0; j < n; ++j)
             {
                 if(beta == 0.0)
@@ -1364,7 +1354,7 @@ void small_gemm(hipblasOperation_t transA,
 
                 for(int l = 0; l < k; ++l)
                 {
-                    float temp = alpha * B[l * ldb + j];
+                    T temp = alpha * B[l * ldb + j];
                     for(int i = 0; i < m; ++i)
                     {
                         C[j * ldc + i] += temp * A[l * lda + i];
@@ -1375,14 +1365,12 @@ void small_gemm(hipblasOperation_t transA,
         else
         {
             // C = alpha*A**T*B**T + beta*C
-#ifdef _OPENMP
 #pragma omp parallel for
-#endif
             for(int j = 0; j < n; ++j)
             {
                 for(int i = 0; i < m; ++i)
                 {
-                    float temp = 0.0;
+                    T temp = T(0);
                     for(int l = 0; l < k; ++l)
                     {
                         temp += A[i * lda + l] * B[l * ldb + j];

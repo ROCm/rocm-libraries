@@ -84,7 +84,7 @@ using namespace hip_kernel_provider::test_utilities;
  * again.
  *
  * Tiers: the per-kernel rows (about 400 s on MI300X) are instantiated as `Comprehensive/`,
- * which HIP_MLOPS_ENGINE_test_categories.yaml keeps out of the quick, standard and ffm-quick
+ * which HIP_KERNEL_PROVIDER_test_categories.yaml keeps out of the quick, standard and ffm-quick
  * tiers; the coverage, filter, swizzle-legality and save/load cases run in every tier.
  */
 namespace hip_kernel_provider::kernel_ingestor_engine::integration
@@ -390,6 +390,11 @@ std::vector<KnobCase> knobCases()
                      makeShape(FP16, 64, 8, 8, Mask::NO_MASK, 0, 1, 384, 384),
                      COLD,
                      Tile{64, 64}});
+    // Cold on a graph whose K and V are one tensor: three unique inputs instead of four, so a
+    // ranker that read positional tensor features could not evaluate it.
+    auto sharedKv = makeShape(BF16, 128, 32, 8, Mask::BOUNDS_TOP_LEFT, 0, 2, 1024, 1024);
+    sharedKv.sharedKv = true;
+    cases.push_back({"Cold_SharedKv", sharedKv, COLD, Tile{256, 64}});
     // Shape breadth on a forced tile: B > 1, Sq != Skv, both alignments at equal lengths,
     // the deprecated causal flag, top-left windows at unequal lengths: Sq > Skv by less
     // than W, so the last 64 rows keep only part of their window, then Skv > Sq.
@@ -585,24 +590,21 @@ std::optional<std::string> expectedKernelId(const GraphShape& shape,
     return detail::onlyServedKernelCarrying(ENGINE, key);
 }
 
-/// Whether the served kernel with id @p kernelId carries @p shape's semantic fields, @p tile
-/// and @p grid, whatever its levers.
-bool selectedIsOfClass(const std::string& kernelId,
-                       const GraphShape& shape,
-                       const Tile& tile,
-                       const Grid& grid)
+/// The metadata fields a kernel serving @p shape must carry, whatever its tile, grid and levers.
+detail::MetadataKey semanticKey(const GraphShape& shape)
 {
-    const detail::MetadataKey key{
+    return {
         {"dtype", detail::catalogDtypeName(shape.dataType)},
         {"head_size", shape.headSize},
         {"causal", detail::catalogCausal(shape.mask)},
         {"sliding_window", shape.window},
         {"emit_lse", int64_t{shape.withStats ? 1 : 0}},
-        {"block_m", tile.blockM},
-        {"block_n", tile.blockN},
-        {"persistent", int64_t{grid.persistent ? 1 : 0}},
-        {grid.persistent ? "persist_decode" : "nonpersist_decode", grid.order},
     };
+}
+
+/// Whether the served kernel with id @p kernelId carries @p key.
+bool selectedCarries(const std::string& kernelId, const detail::MetadataKey& key)
+{
     bool found = false;
     bool matches = false;
     detail::forEachServedKernel(ENGINE,
@@ -621,6 +623,21 @@ bool selectedIsOfClass(const std::string& kernelId,
                       << detail::describeKey(key);
     }
     return found && matches;
+}
+
+/// Whether the served kernel with id @p kernelId carries @p shape's semantic fields, @p tile
+/// and @p grid, whatever its levers.
+bool selectedIsOfClass(const std::string& kernelId,
+                       const GraphShape& shape,
+                       const Tile& tile,
+                       const Grid& grid)
+{
+    auto key = semanticKey(shape);
+    key.emplace_back("block_m", tile.blockM);
+    key.emplace_back("block_n", tile.blockN);
+    key.emplace_back("persistent", int64_t{grid.persistent ? 1 : 0});
+    key.emplace_back(grid.persistent ? "persist_decode" : "nonpersist_decode", grid.order);
+    return selectedCarries(kernelId, key);
 }
 
 int64_t ordinalOf(const std::string& field, const std::string& value)
@@ -803,7 +820,7 @@ TEST_F(IntegrationGpuGfx942AttentionDenseKnobCoverage, CoversEveryCatalogKernelC
                         + "/" + std::to_string(blockN);
                 text += ", persistent " + std::to_string(persistent) + " ";
                 text += order;
-                text += ")";
+                text += ')';
             }
         }
         return text.empty() ? std::string(" none") : text;
@@ -827,7 +844,7 @@ TEST_P(IntegrationGpuGfx942AttentionDenseKnobs, SelectsTheExpectedKernelAndMatch
     const detail::SelectedKernelReport report(ENGINE, testCase.name, capture);
     const auto& recorder = capture.recorder();
 
-    auto sdpa = detail::buildSdpaGraph(testCase.name, testCase.shape);
+    const auto sdpa = detail::buildSdpaGraph(testCase.name, testCase.shape);
     ASSERT_NO_FATAL_FAILURE(buildOperationGraphTheEngineOffersToServe(*sdpa.graph));
 
     const auto settings = testCase.forced
@@ -864,11 +881,29 @@ TEST_P(IntegrationGpuGfx942AttentionDenseKnobs, SelectsTheExpectedKernelAndMatch
     }
     else
     {
-        // Cold: the engine's score picks the tile and grid; which of the class's lever
-        // variants it ranks first is the score's own policy (its goldens pin that).
-        EXPECT_TRUE(selectedIsOfClass(*selected, testCase.shape, testCase.tile, grid))
-            << "Captured logs:\n"
-            << recorder.getRecordedLogsAsString();
+        // Cold: a trained ranker bound for this arch picks whichever kernel it ranks fastest,
+        // so only the shape's semantic class is pinned (the CPU reference below still checks
+        // the launch); one that could not rank fell back to declared kernel order, which is a
+        // failure unless the pack left the ranker out because its model.bin was never pulled.
+        // Without a trained ranker the engine's score picks the tile and grid; which
+        // of the class's lever variants it ranks first is the score's own policy (its goldens
+        // pin that).
+        const auto decidedBy = detail::rankingDecidedBy(ENGINE, recorder);
+        testing::expectRankerDecided(decidedBy,
+                                     detail::boundRankerLeftOutAsUnpulled(ENGINE),
+                                     recorder.getRecordedLogsAsString());
+        if(decidedBy.has_value())
+        {
+            EXPECT_TRUE(selectedCarries(*selected, semanticKey(testCase.shape)))
+                << "Captured logs:\n"
+                << recorder.getRecordedLogsAsString();
+        }
+        else
+        {
+            EXPECT_TRUE(selectedIsOfClass(*selected, testCase.shape, testCase.tile, grid))
+                << "Captured logs:\n"
+                << recorder.getRecordedLogsAsString();
+        }
     }
 
     // Rank 0: the selected kernel heads the ranking, rather than being reached past a
@@ -899,7 +934,7 @@ TEST_P(IntegrationGpuGfx942AttentionDenseKnobFilter, RefusesAKnobPairNoKernelCar
     const ScopedPluginLogCapture capture(this);
     const auto& recorder = capture.recorder();
 
-    auto sdpa = detail::buildSdpaGraph(testCase.name, testCase.shape);
+    const auto sdpa = detail::buildSdpaGraph(testCase.name, testCase.shape);
     ASSERT_NO_FATAL_FAILURE(buildOperationGraphTheEngineOffersToServe(*sdpa.graph));
 
     std::vector<Knob> knobs;
@@ -948,7 +983,7 @@ TEST_F(IntegrationGpuGfx942AttentionDenseSwzLegality, NeverOffersAnHqMinorSwzKer
     const int64_t persistentSwz = ordinalOf(PERSIST_DECODE_KNOB, "hq_minor_swz");
     for(const auto& [shape, offered] : {std::pair{sixteen, true}, std::pair{twelve, false}})
     {
-        auto sdpa = detail::buildSdpaGraph("SwzLegality", shape);
+        const auto sdpa = detail::buildSdpaGraph("SwzLegality", shape);
         ASSERT_NO_FATAL_FAILURE(buildOperationGraphTheEngineOffersToServe(*sdpa.graph));
         std::vector<Knob> knobs;
         const auto result = sdpa.graph->get_knobs_for_engine(engineId(), knobs);
@@ -961,7 +996,7 @@ TEST_F(IntegrationGpuGfx942AttentionDenseSwzLegality, NeverOffersAnHqMinorSwzKer
 
     const ScopedPluginLogCapture capture(this);
     const auto& recorder = capture.recorder();
-    auto sdpa = detail::buildSdpaGraph("SwzLegalityHq12", twelve);
+    const auto sdpa = detail::buildSdpaGraph("SwzLegalityHq12", twelve);
     ASSERT_NO_FATAL_FAILURE(buildOperationGraphTheEngineOffersToServe(*sdpa.graph));
     std::vector<KnobSetting> settings;
     settings.emplace_back(BLOCK_M_KNOB, int64_t{256});
@@ -1086,7 +1121,7 @@ protected:
         const ScopedPluginLogCapture capture(this);
         ASSERT_NO_FATAL_FAILURE(detail::replaceHandleWithAFreshOne(this->_handle, this->_stream));
 
-        auto loaded = std::make_shared<Graph>();
+        const auto loaded = std::make_shared<Graph>();
         result = detail::loadInForm(*loaded, this->_handle, saved, form);
         ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
 

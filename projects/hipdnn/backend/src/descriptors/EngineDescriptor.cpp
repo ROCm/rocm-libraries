@@ -76,11 +76,13 @@ void EngineDescriptor::initializeHeuristicResult(std::shared_ptr<const GraphDesc
 void EngineDescriptor::ensureDetailsLoaded() const
 {
     std::call_once(_detailsOnce, [this]() {
-        auto resourceManager = _graph->getHandle()->getPluginResourceManager();
+        const auto resourceManager = _graph->getHandle()->getPluginResourceManager();
         auto details = plugin::EnginePluginResourceManager::getEngineDetails(
             resourceManager, _engineId, _graph.get());
         std::optional<std::string> detailsName;
         std::vector<hipdnnBackendBehaviorNote_t> behaviorNotes;
+        std::vector<hipdnnBackendNumericalNote_t> numericalNotes{
+            HIPDNN_NUMERICAL_NOTE_NONDETERMINISTIC};
         std::vector<flatbuffers::DetachedBuffer> knobBuffers;
         std::vector<std::shared_ptr<KnobDescriptor>> knobDescriptors;
         if(const auto* engineDetails = details->get())
@@ -90,12 +92,28 @@ void EngineDescriptor::ensureDetailsLoaded() const
             detailsName = wrapper.name();
             const auto rawNotes = wrapper.behaviorNotes();
             behaviorNotes.reserve(rawNotes.size());
-            for(auto note : rawNotes)
+            for(const auto note : rawNotes)
             {
                 THROW_IF_TRUE(note < 0,
                               HIPDNN_STATUS_BAD_PARAM,
                               "EngineDescriptor received an invalid behavior note value");
                 behaviorNotes.push_back(note);
+            }
+
+            // An absent field means the provider did not state its numerical
+            // behavior; the conservative default stands. An explicit list, even
+            // empty, is the provider's claim.
+            if(const auto rawNumericalNotes = wrapper.numericalNotes())
+            {
+                numericalNotes.clear();
+                numericalNotes.reserve(rawNumericalNotes->size());
+                for(const auto note : *rawNumericalNotes)
+                {
+                    THROW_IF_TRUE(note < 0,
+                                  HIPDNN_STATUS_BAD_PARAM,
+                                  "EngineDescriptor received an invalid numerical note value");
+                    numericalNotes.push_back(note);
+                }
             }
 
             const auto knobCount = wrapper.knobCount();
@@ -121,6 +139,7 @@ void EngineDescriptor::ensureDetailsLoaded() const
         // without exposing partial vectors or duplicating entries on the next query.
         _engineDetails = std::move(details);
         _behaviorNotes = std::move(behaviorNotes);
+        _numericalNotes = std::move(numericalNotes);
         _knobSerializedBuffers = std::move(knobBuffers);
         _knobDescriptors = std::move(knobDescriptors);
         _engineName = std::move(name);
@@ -180,6 +199,8 @@ void EngineDescriptor::getAttribute(hipdnnBackendAttributeName_t attributeName,
                   "EngineDescriptor::getAttribute()");
         break;
     case HIPDNN_ATTR_ENGINE_NUMERICAL_NOTE:
+        getNumericalNotes(attributeType, requestedElementCount, elementCount, arrayOfElements);
+        break;
     case HIPDNN_ATTR_ENGINE_LAYOUT_INFO:
     case HIPDNN_ATTR_ENGINE_CU_COUNT_TARGET_EXT:
     case HIPDNN_ATTR_ENGINE_DEVICEPROP:
@@ -303,7 +324,7 @@ void EngineDescriptor::setGraph(hipdnnBackendAttributeType_t attributeType,
                 HIPDNN_STATUS_BAD_PARAM,
                 "EngineDescriptor failed to set graph: Invalid element count.");
 
-    auto graph = HipdnnBackendDescriptor::unpackDescriptor<const GraphDescriptor>(
+    const auto graph = HipdnnBackendDescriptor::unpackDescriptor<const GraphDescriptor>(
         arrayOfElements,
         HIPDNN_STATUS_BAD_PARAM_NULL_POINTER,
         "EngineDescriptor failed to set graph: Graph is null.");
@@ -369,9 +390,13 @@ void EngineDescriptor::getKnobInfo(hipdnnBackendAttributeType_t attributeType,
                 HIPDNN_TYPE_FLATBUFFER_DATA_STRUCT_EXT,
                 HIPDNN_STATUS_BAD_PARAM,
                 "EngineDescriptor failed to get knob info: Invalid attribute type.");
+    THROW_IF_LT(requestedElementCount,
+                0,
+                HIPDNN_STATUS_BAD_PARAM,
+                "EngineDescriptor failed to get knob info: requestedElementCount is negative.");
     ensureDetailsLoaded();
 
-    auto knobCount = static_cast<int64_t>(_knobSerializedBuffers.size());
+    const auto knobCount = static_cast<int64_t>(_knobSerializedBuffers.size());
 
     // If requestedElementCount is 0, just return the count
     if(requestedElementCount == 0)
@@ -389,7 +414,7 @@ void EngineDescriptor::getKnobInfo(hipdnnBackendAttributeType_t attributeType,
 
     // Fill the output array with hipdnnBackendFlatbufferData_t structs
     auto* outputArray = static_cast<hipdnnBackendFlatbufferData_t*>(arrayOfElements);
-    auto elementsToReturn = std::min(requestedElementCount, knobCount);
+    const auto elementsToReturn = std::min(requestedElementCount, knobCount);
 
     for(int64_t i = 0; i < elementsToReturn; ++i)
     {
@@ -413,7 +438,7 @@ void EngineDescriptor::getKnobInfoDescriptors(hipdnnBackendAttributeType_t attri
                  "EngineDescriptor::getAttribute(HIPDNN_ATTR_ENGINE_KNOB_INFO)");
     ensureDetailsLoaded();
 
-    auto count = static_cast<int64_t>(_knobDescriptors.size());
+    const auto count = static_cast<int64_t>(_knobDescriptors.size());
 
     if(arrayOfElements == nullptr || requestedElementCount == 0)
     {
@@ -450,7 +475,7 @@ void EngineDescriptor::getBehaviorNotes(hipdnnBackendAttributeType_t attributeTy
                 "EngineDescriptor failed to get behavior notes: Invalid attribute type.");
     ensureDetailsLoaded();
 
-    auto count = static_cast<int64_t>(_behaviorNotes.size());
+    const auto count = static_cast<int64_t>(_behaviorNotes.size());
     if(arrayOfElements == nullptr || requestedElementCount == 0)
     {
         THROW_IF_NULL(elementCount,
@@ -473,6 +498,42 @@ void EngineDescriptor::getBehaviorNotes(hipdnnBackendAttributeType_t attributeTy
     std::copy(_behaviorNotes.begin(),
               _behaviorNotes.end(),
               static_cast<hipdnnBackendBehaviorNote_t*>(arrayOfElements));
+}
+
+void EngineDescriptor::getNumericalNotes(hipdnnBackendAttributeType_t attributeType,
+                                         int64_t requestedElementCount,
+                                         int64_t* elementCount,
+                                         void* arrayOfElements) const
+{
+    THROW_IF_NE(attributeType,
+                HIPDNN_TYPE_NUMERICAL_NOTE,
+                HIPDNN_STATUS_BAD_PARAM,
+                "EngineDescriptor failed to get numerical notes: Invalid attribute type.");
+    ensureDetailsLoaded();
+
+    const auto count = static_cast<int64_t>(_numericalNotes.size());
+    if(arrayOfElements == nullptr || requestedElementCount == 0)
+    {
+        THROW_IF_NULL(elementCount,
+                      HIPDNN_STATUS_BAD_PARAM_NULL_POINTER,
+                      "EngineDescriptor failed to get numerical notes: elementCount is null.");
+        *elementCount = count;
+        return;
+    }
+
+    THROW_IF_FALSE(requestedElementCount >= count,
+                   HIPDNN_STATUS_BAD_PARAM,
+                   "EngineDescriptor failed to get numerical notes: requested element count is "
+                   "too small.");
+
+    if(elementCount != nullptr)
+    {
+        *elementCount = count;
+    }
+
+    std::copy(_numericalNotes.begin(),
+              _numericalNotes.end(),
+              static_cast<hipdnnBackendNumericalNote_t*>(arrayOfElements));
 }
 
 void EngineDescriptor::setInspectionScalar(hipdnnBackendAttributeName_t attributeName,

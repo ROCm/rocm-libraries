@@ -35,7 +35,6 @@ GlobalParameters:
   EnqueuesPerSync: 0
   PrintWinnersOnly: False
   Architecture: gfx1250
-  CpuThreads: 1
   KeepBuildTmp: True
   PrintLevel: 2
   CodeObjectVersion: "4"
@@ -70,6 +69,7 @@ BenchmarkProblems:
         - TDMSplit: [False]
         - LDSSegmentInterleave: [1]             # aligned [2,2] layout (PGR1/PGR2)
         - LDSSegmentBRotate: [0, 1]
+        - TileProcessingStrategy: [None, DataParallel, StreamK]
         - PrefetchGlobalRead: [1, 2]
         - TransposeLDS: [-1]
         - LdsPadA: [-1]
@@ -135,6 +135,7 @@ BenchmarkProblems:
         - TDMSplit: [False]
         - LDSSegmentInterleave: [1]             # tight [2,2] layout (component stride 64K..128K)
         - LDSSegmentBRotate: [0, 1]
+        - TileProcessingStrategy: [None, DataParallel, StreamK]
         - PrefetchGlobalRead: [1, 2]
         - TransposeLDS: [-1]
         - LdsPadA: [-1]
@@ -203,6 +204,7 @@ BenchmarkProblems:
         - TDMSplit: [False]
         - LDSSegmentInterleave: [1]             # tight [2,2] layout
         - LDSSegmentBRotate: [0, 1]
+        - TileProcessingStrategy: [None, DataParallel, StreamK]
         - PrefetchGlobalRead: [2]
         - TransposeLDS: [-1]
         - LdsPadA: [-1]
@@ -271,6 +273,7 @@ BenchmarkProblems:
         - TDMSplit: [False]
         - LDSSegmentInterleave: [1]             # aligned/tight [2,2] layouts for DU256/512
         - LDSSegmentBRotate: [0, 1]
+        - TileProcessingStrategy: [None, DataParallel, StreamK]
         - PrefetchGlobalRead: [1, 2]
         - TransposeLDS: [-1]
         - LdsPadA: [-1]
@@ -339,6 +342,7 @@ BenchmarkProblems:
         - TDMSplit: [False]
         - LDSSegmentInterleave: [1]             # aligned/tight [2,2] layouts for DU256/512
         - LDSSegmentBRotate: [0, 1]
+        - TileProcessingStrategy: [None, DataParallel, StreamK]
         - PrefetchGlobalRead: [1, 2]
         - TransposeLDS: [-1]
         - LdsPadA: [-1]
@@ -400,6 +404,7 @@ BenchmarkProblems:
         - TDMInst: [3]
         - LDSSegmentInterleave: [1]
         - LDSSegmentBRotate: [0, 1]
+        - TileProcessingStrategy: [None, DataParallel, StreamK]
         - PrefetchGlobalRead: [2]
         - TransposeLDS: [-1]
         - LdsPadA: [0]

@@ -51,6 +51,7 @@
 #include "HipdnnBackendDescriptorType.h"
 #include "HipdnnBackendHeuristicType.h"
 #include "HipdnnBackendLimits.h"
+#include "HipdnnBackendNumericalNote.h"
 #include "HipdnnBackendPluginLoadingMode.h"
 #include "HipdnnBackendPluginUnloadingMode.h"
 #include "HipdnnConvolutionMode.h"
@@ -90,6 +91,13 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnCreate(hipdnnHandle_t* handle);
 /*! @brief Destroyes hipdnnHandle_t
  *
  * @param [in] handle        An instance of hipdnnHandle_t
+ *
+ * On Linux, a handle destroyed after process exit has begun (for example by the destructor of an
+ * object with static storage duration) is not released and the call returns
+ * HIPDNN_STATUS_SUCCESS, so that it never calls into plugins whose static objects are already
+ * destroyed. On Windows the backend's exit handler runs when the backend DLL detaches, after the
+ * caller's static destructors, so such a call releases the handle normally while the plugins are
+ * still loaded.
  *
  * @retval HIPDNN_STATUS_BAD_PARAM          The descriptor is not a valid (NULL) descriptor.
  * @retval HIPDNN_STATUS_SUCCESS            The destruction was successful
@@ -153,6 +161,11 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnBackendCreateDescriptor(
  * @param  [in]  descriptor  Instance of hipdnnBackendDescriptor_t previously created by
  *                           hipdnnBackendCreateDescriptor()
  *
+ * On Linux, a descriptor destroyed after process exit has begun is not released and the call
+ * returns HIPDNN_STATUS_SUCCESS. On Windows the backend's exit handler runs when the backend DLL
+ * detaches, after the caller's static destructors, so such a call releases the descriptor
+ * normally while the plugins are still loaded.
+ *
  * @retval  HIPDNN_STATUS_SUCCESS       The memory was destroyed successfully
  * @retval  HIPDNN_STATUS_ALLOC_FAILED   The destruction of memory failed.
  *
@@ -196,10 +209,10 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnBackendExecute(hipdnnHandle_t handle,
 * hipdnnBackendCreateDescriptor() or initialized using hipdnnBackendInitialize().
 *
 * @note An engine descriptor validates its graph and engine applicability here, but loads
-* plugin metadata lazily. The first engine-name, knob-info, or behavior-note attribute query
-* fetches and validates EngineDetails, including count-only queries. Successful finalization
-* does not guarantee that metadata retrieval will succeed; callers requiring eager metadata
-* validation should issue such a query after finalization.
+* plugin metadata lazily. The first engine-name, knob-info, behavior-note, or numerical-note
+* attribute query fetches and validates EngineDetails, including count-only queries. Successful
+* finalization does not guarantee that metadata retrieval will succeed; callers requiring eager
+* metadata validation should issue such a query after finalization.
 *
 * @param  [in]  descriptor  Instance of hipdnnBackendDescriptor_t to finalize
 *
@@ -221,15 +234,17 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnBackendFinalize(hipdnnBackendDescript
  * pointer to the output value. This function will return HIPDNN_STATUS_NOT_INTIALIZED if the
  * descriptor has not been successfully finalized using hipdnnBackendFinalize()
  *
- * @note Engine-name, knob-info, and behavior-note queries lazily fetch plugin EngineDetails.
- * Retrieval or validation errors are reported by this call, not engine finalization. A failed
- * metadata load publishes no partial result and can be retried by a later attribute query.
+ * @note Engine-name, knob-info, behavior-note, and numerical-note queries lazily fetch plugin
+ * EngineDetails. Retrieval or validation errors are reported by this call, not engine
+ * finalization. A failed metadata load publishes no partial result and can be retried by a later
+ * attribute query.
  *
  * @param  [in]   descriptor               Instance of hipdnnBackendDescriptor_t whose attribute to
  *                                         retrieve
  * @param  [in]   attributeName            The name of the attribute being get from the descriptor
  * @param  [in]   attributeType            The type of attribute
- * @param  [in]   requestedElementCount    Number of elements to output to arrayOfElements
+ * @param  [in]   requestedElementCount    Number of elements to output to arrayOfElements. Must not
+ *                                         be negative
  * @param  [out]  elementCount             Output pointer for the number of elements the descriptor
  *                                         attribute has. Note that hipdnnBackendGetAttribute() will
  *                                         only write the least of this and requestedElementCount
@@ -242,6 +257,7 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnBackendFinalize(hipdnnBackendDescript
  * @retval  HIPDNN_STATUS_BAD_PARAM         One or more invalid or inconsistent argument values were encountered. Some examples include:
  *                                              attributeName is not a valid attribute for the descriptor.
  *                                              attributeType is not one of the valid types for the attribute.
+ *                                              requestedElementCount is negative.
  * @retval  HIPDNN_STATUS_PLUGIN_ERROR      An engine plugin failed to provide valid metadata.
  * @retval  HIPDNN_STATUS_NOT_INITIALIZED   The descriptor has not been successfully finalized using hipdnnBackendFinalize().
  *
@@ -275,7 +291,7 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t
  * @retval  HIPDNN_STATUS_BAD_PARAM         The function is called with arguments that correspond to invalid values. Some examples include:
  *                                              attributeName is not a settable attribute of descriptor.
  *                                              attributeType is incorrect for this attributeName.
- *                                              elementCount value is unexpected.
+ *                                              elementCount value is unexpected, for example negative.
  *                                              arrayOfElements contains values invalid for the attributeType.
  * @retval  HIPDNN_STATUS_NOT_SUPPORTED     The values to which the attributes are being set are not supported by the current version of hipDNN.
  *
@@ -360,6 +376,9 @@ HIPDNN_BACKEND_EXPORT void hipdnnPeekLastErrorString_ext(char* message, size_t m
  * @retval HIPDNN_STATUS_SUCCESS                The graph was successfully deserialized and stored in the descriptor.
  * @retval HIPDNN_STATUS_BAD_PARAM_NULL_POINTER  descriptor or serializedGraph is null.
  * @retval HIPDNN_STATUS_BAD_PARAM               graphByteSize is zero.
+ * @retval HIPDNN_STATUS_NOT_SUPPORTED           The graph requires a newer engine plugin API version than
+ *                                               this build supports, or a node has a type that no backend
+ *                                               descriptor implements.
  * @retval HIPDNN_STATUS_ALLOC_FAILED            Memory allocation for the descriptor or graph failed.
  * @retval HIPDNN_STATUS_INTERNAL_ERROR          An internal error occurred during deserialization.
  */
@@ -421,6 +440,8 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t
  *                                                 descriptor.
  * @retval HIPDNN_STATUS_BAD_PARAM_SIZE_INSUFFICIENT  The requestedByteSize is smaller than the
  *                                                     JSON graph size.
+ * @retval HIPDNN_STATUS_NOT_SUPPORTED            The graph contains a non-finite floating-point
+ *                                                 value that JSON cannot represent.
  * @retval HIPDNN_STATUS_INTERNAL_ERROR            An internal error occurred during serialization.
  */
 HIPDNN_BACKEND_EXPORT hipdnnStatus_t
@@ -586,9 +607,24 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnBackendGetSerializedBinaryContents_ex
  * @retval HIPDNN_STATUS_SUCCESS                The graph was successfully deserialized and stored in
  *                                              the descriptor.
  * @retval HIPDNN_STATUS_BAD_PARAM_NULL_POINTER  descriptor or jsonGraph is null.
- * @retval HIPDNN_STATUS_BAD_PARAM               jsonByteSize is zero.
+ * @retval HIPDNN_STATUS_BAD_PARAM               jsonByteSize is zero, the text is not valid JSON, or
+ *                                              the graph data is invalid: a required key is
+ *                                              missing, an enum value is not a known name, or the
+ *                                              version stamp is malformed (a component that is
+ *                                              not an integer in the unsigned 32-bit range, or a
+ *                                              major component of zero).
+ * @retval HIPDNN_STATUS_NOT_SUPPORTED          The version stamp is valid but names an engine
+ *                                              plugin API version newer than this build supports,
+ *                                              or a node has a type that no backend descriptor
+ *                                              implements.
  * @retval HIPDNN_STATUS_ALLOC_FAILED            Memory allocation for the descriptor or graph failed.
  * @retval HIPDNN_STATUS_INTERNAL_ERROR          An internal error occurred during deserialization.
+ *
+ * A JSON graph without a version stamp is read as the baseline 1.0.0. The version rules above
+ * apply to JSON text only: binary graph import compares the stamp against the same newest
+ * supported version and does not keep it. The descriptor derives the stamp again from the graph
+ * whenever it serializes or finalizes the graph, so binary import does not reject a zero major
+ * component.
  */
 HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnBackendCreateAndDeserializeJsonGraph_ext(
     hipdnnBackendDescriptor_t* descriptor, const char* jsonGraph, size_t jsonByteSize);
@@ -608,7 +644,12 @@ HIPDNN_BACKEND_EXPORT void hipdnnLoggingCallback_ext(hipdnnSeverity_t severity, 
  * @brief Sets the search paths for hipDNN engine plugins.
  *
  * This function configures the search paths for engine plugins and must be called before
- * creating a hipDNN handle, as plugins are loaded during handle creation.
+ * creating a hipDNN handle, as plugins are loaded during handle creation. With an active
+ * handle, a call succeeds only when `pluginPaths` equals the full configured path set
+ * (compared as written, ignoring order and duplicates) and `loadingMode` equals the current
+ * loading mode; it then changes nothing. This holds in `HIPDNN_PLUGIN_LOADING_ADDITIVE` mode
+ * too: adding a path that is already configured fails unless the call lists every
+ * configured path.
  *
  * Paths can be either directories or specific plugin files. Relative paths are resolved
  * from the location of the libhipdnn_backend.so file. The backend can resolve
@@ -621,7 +662,10 @@ HIPDNN_BACKEND_EXPORT void hipdnnLoggingCallback_ext(hipdnnSeverity_t severity, 
  *
  * @retval HIPDNN_STATUS_SUCCESS           The operation was successful.
  * @retval HIPDNN_STATUS_BAD_PARAM_NULL_POINTER         `pluginPaths` is nullptr when `numPaths` is greater than 0.
- * @retval HIPDNN_STATUS_NOT_SUPPORTED         Called with active handle.
+ * @retval HIPDNN_STATUS_NOT_SUPPORTED         Called with an active handle when `pluginPaths`
+ *                                             differs from the full configured path set or
+ *                                             `loadingMode` differs from the current loading
+ *                                             mode.
  * @retval HIPDNN_STATUS_INTERNAL_ERROR    An internal error occurred.
  */
 HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnSetEnginePluginPaths_ext(
@@ -632,7 +676,11 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnSetEnginePluginPaths_ext(
  *
  * Mirrors @ref hipdnnSetEnginePluginPaths_ext for the heuristic plugin search domain.
  * Must be called before creating a hipDNN handle, as heuristic plugins are loaded
- * during handle creation.
+ * during handle creation. With an active handle, a call succeeds only when `pluginPaths`
+ * equals the full configured heuristic path set (compared as written, ignoring order and
+ * duplicates) and `loadingMode` equals the current loading mode; it then changes nothing.
+ * This holds in `HIPDNN_PLUGIN_LOADING_ADDITIVE` mode too: adding a path that is already
+ * configured fails unless the call lists every configured path.
  *
  * Paths can be either directories or specific plugin files. Relative paths are resolved
  * from the location of the libhipdnn_backend.so file.
@@ -643,7 +691,11 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnSetEnginePluginPaths_ext(
  *
  * @retval HIPDNN_STATUS_SUCCESS                  The operation was successful.
  * @retval HIPDNN_STATUS_BAD_PARAM_NULL_POINTER   `pluginPaths` is nullptr when `numPaths` is greater than 0.
- * @retval HIPDNN_STATUS_NOT_SUPPORTED            Called with active handle.
+ * @retval HIPDNN_STATUS_NOT_SUPPORTED            Called with an active handle when
+ *                                                `pluginPaths` differs from the full
+ *                                                configured heuristic path set or
+ *                                                `loadingMode` differs from the current
+ *                                                loading mode.
  * @retval HIPDNN_STATUS_INTERNAL_ERROR           An internal error occurred.
  */
 HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnSetHeuristicPluginPaths_ext(

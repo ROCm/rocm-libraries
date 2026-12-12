@@ -24,10 +24,14 @@
  *
  *******************************************************************************/
 #include <set>
+#include <tuple>
 #include <unordered_map>
 
 #include <hiptensor/hiptensor.h>
 
+#include "backends/ck/ck_backend.hpp"
+#include "backends/common/registry.hpp"
+#include "ck_tensor_limits.hpp"
 #include "contraction_selection.hpp"
 #include "contraction_solution.hpp"
 #include "contraction_solution_instances.hpp"
@@ -60,6 +64,59 @@ static bool hasSharedBatchMode(std::vector<int32_t> const& modeA,
     }
     return false;
 }
+
+// Measures kernel selection time for the performance log. The measurement is diagnostic only, so
+// a HIP failure here reports the time as unavailable (-1) instead of failing plan creation.
+class SelectionTimer
+{
+public:
+    SelectionTimer()
+    {
+        mValid = hipEventCreate(&mStart) == hipSuccess && hipEventCreate(&mStop) == hipSuccess
+                 && hipEventRecord(mStart) == hipSuccess;
+        if(!mValid)
+        {
+            hiptensor::clearHipError();
+        }
+    }
+
+    ~SelectionTimer()
+    {
+        bool destroyed = true;
+        if(mStart != nullptr)
+        {
+            destroyed = hipEventDestroy(mStart) == hipSuccess;
+        }
+        if(mStop != nullptr)
+        {
+            destroyed = hipEventDestroy(mStop) == hipSuccess && destroyed;
+        }
+        if(!destroyed)
+        {
+            hiptensor::clearHipError();
+        }
+    }
+
+    SelectionTimer(SelectionTimer const&)            = delete;
+    SelectionTimer& operator=(SelectionTimer const&) = delete;
+
+    float elapsedMs()
+    {
+        float elapsed = 0.0f;
+        if(mValid && hipEventRecord(mStop) == hipSuccess && hipEventSynchronize(mStop) == hipSuccess
+           && hipEventElapsedTime(&elapsed, mStart, mStop) == hipSuccess)
+        {
+            return elapsed;
+        }
+        hiptensor::clearHipError();
+        return -1.0f;
+    }
+
+private:
+    hipEvent_t mStart = nullptr;
+    hipEvent_t mStop  = nullptr;
+    bool       mValid = false;
+};
 
 // Convert between vectors of void ptrs stored in opaque API objects
 // to vectors of ContractionSolution ptrs with simple cast.
@@ -126,40 +183,41 @@ hiptensorStatus_t contractionGetWorkspaceSize(const hiptensorHandle_t           
     for(auto* candidate : planPref->mCandidates)
     {
         auto* solution = (hiptensor::ContractionSolution*)candidate;
-        if(solution->initArgs(nullptr,
-                              nullptr,
-                              nullptr,
-                              nullptr,
-                              nullptr,
-                              nullptr,
-                              hiptensor::getTensorLengths(desc->mDescA),
-                              hiptensor::getTensorStrides(desc->mDescA),
-                              desc->mModeA,
-                              hiptensor::getTensorLengths(desc->mDescB),
-                              hiptensor::getTensorStrides(desc->mDescB),
-                              desc->mModeB,
-                              hiptensor::getTensorLengths(desc->mDescC),
-                              hiptensor::getTensorStrides(desc->mDescC),
-                              desc->mModeC,
-                              hiptensor::getTensorLengths(desc->mDescD),
-                              hiptensor::getTensorStrides(desc->mDescD),
-                              desc->mModeD,
-                              {},
-                              nullptr))
+        auto  args     = solution->makeArgs(nullptr,
+                                       nullptr,
+                                       nullptr,
+                                       nullptr,
+                                       nullptr,
+                                       nullptr,
+                                       hiptensor::getTensorLengths(desc->mDescA),
+                                       hiptensor::getTensorStrides(desc->mDescA),
+                                       desc->mModeA,
+                                       hiptensor::getTensorLengths(desc->mDescB),
+                                       hiptensor::getTensorStrides(desc->mDescB),
+                                       desc->mModeB,
+                                       hiptensor::getTensorLengths(desc->mDescC),
+                                       hiptensor::getTensorStrides(desc->mDescC),
+                                       desc->mModeC,
+                                       hiptensor::getTensorLengths(desc->mDescD),
+                                       hiptensor::getTensorStrides(desc->mDescD),
+                                       desc->mModeD,
+                                       hiptensor::ContractionUnaryOps{},
+                                       nullptr);
+        if(args.mValid)
         {
             if(*workspaceSize == 0)
             {
-                *workspaceSize = solution->workspaceSize();
+                *workspaceSize = args.mMetrics.mWorkspaceSize;
             }
             else
             {
                 if(workspacePref == HIPTENSOR_WORKSPACE_MIN)
                 {
-                    *workspaceSize = std::min(*workspaceSize, solution->workspaceSize());
+                    *workspaceSize = std::min(*workspaceSize, args.mMetrics.mWorkspaceSize);
                 }
                 else
                 {
-                    *workspaceSize = std::max(*workspaceSize, solution->workspaceSize());
+                    *workspaceSize = std::max(*workspaceSize, args.mMetrics.mWorkspaceSize);
                 }
             }
         }
@@ -203,6 +261,12 @@ hiptensorStatus_t hiptensorCreateContraction(const hiptensorHandle_t            
         return checkResult;
     }
 
+    if(auto status = hiptensor::checkComputeDescriptor("hiptensorCreateContraction", descCompute);
+       status != HIPTENSOR_STATUS_SUCCESS)
+    {
+        return status;
+    }
+
     if(!handle->getDevice().matrixCoreSupport(descCompute))
     {
         return HIPTENSOR_STATUS_ARCH_MISMATCH;
@@ -229,6 +293,22 @@ hiptensorStatus_t hiptensorCreateContraction(const hiptensorHandle_t            
         return HIPTENSOR_STATUS_NOT_SUPPORTED;
     }
 
+    // opC only applies when C is given, so it is not checked otherwise.
+    for(auto const& [op, opName, used] : {std::tuple{opA, "opA", true},
+                                          std::tuple{opB, "opB", true},
+                                          std::tuple{opC, "opC", descC != nullptr}})
+    {
+        if(!used)
+        {
+            continue;
+        }
+        if(auto status = hiptensor::checkUnaryOperator("hiptensorCreateContraction", op, opName);
+           status != HIPTENSOR_STATUS_SUCCESS)
+        {
+            return status;
+        }
+    }
+
     *desc = new hiptensorOperationDescriptor();
 
     bool hasUnaryOp = (opA != HIPTENSOR_OP_IDENTITY) || (opB != HIPTENSOR_OP_IDENTITY)
@@ -244,13 +324,13 @@ hiptensorStatus_t hiptensorCreateContraction(const hiptensorHandle_t            
                                       ? hiptensor::ContractionOpId_t::SCALE_COMPLEX
                                       : hiptensor::ContractionOpId_t::SCALE);
 
-    (*desc)->mTag          = 0u;
-    (*desc)->mScalarType   = *hiptensor::convertToHipTensorDataType(descCompute);
-    (*desc)->mFlops        = 0;
-    (*desc)->mMovedBytes   = 0;
-    (*desc)->mPaddingLeft  = 0;
-    (*desc)->mPaddingRighT = 0;
-    (*desc)->mPaddingValue = nullptr;
+    (*desc)->mTag        = 0u;
+    (*desc)->mScalarType = *hiptensor::convertToHipTensorDataType(descCompute);
+    (*desc)->mFlops      = 0;
+    (*desc)->mMovedBytes = 0;
+    (*desc)->mPaddingLeft.assign(descD->mLengths.size(), 0u);
+    (*desc)->mPaddingRight.assign(descD->mLengths.size(), 0u);
+    (*desc)->mPaddingValue.assign(hiptensor::hiptensorDataTypeSize(descD->mType), 0u);
 
     (*desc)->mOperationType   = HIPTENSOR_CONTRACTION;
     (*desc)->mContractionOpId = static_cast<int32_t>(contractionOp);
@@ -277,29 +357,33 @@ hiptensorStatus_t hiptensorCreateContraction(const hiptensorHandle_t            
     return HIPTENSOR_STATUS_SUCCESS;
 }
 
-hiptensorStatus_t hiptensorContract(const hiptensorHandle_t handle,
-                                    const hiptensorPlan_t   plan,
-                                    const void*             alpha,
-                                    const void*             A,
-                                    const void*             B,
-                                    const void*             beta,
-                                    const void*             C,
-                                    void*                   D,
-                                    void*                   workspace,
-                                    uint64_t                workspaceSize,
-                                    hipStream_t             stream)
+hiptensorStatus_t hiptensor::ckbackend::contract(hiptensorHandle_t            handle,
+                                                 hiptensorPlan_t              plan,
+                                                 void const*                  alpha,
+                                                 void const*                  A,
+                                                 void const*                  B,
+                                                 void const*                  beta,
+                                                 void const*                  C,
+                                                 void*                        D,
+                                                 void*                        workspace,
+                                                 uint64_t                     workspaceSize,
+                                                 backend::LaunchConfig const& cfg)
 {
+    hipStream_t const stream = cfg.stream;
+
     using hiptensor::Logger;
     auto& logger = Logger::instance();
 
     using hiptensor::PlancacheAutotuneMgr;
     auto& autotuneMgr = PlancacheAutotuneMgr::instance();
-    autotuneMgr->startAutotune(hiptensor::AutotuneOps::Autotune_Contraction);
 
     // Log API access
     char msg[512];
     char alphaMsg[32];
     char betaMsg[32];
+
+    // The solution this call runs, and its part in Plan Cache autotuning.
+    hiptensor::AutotuneTrial<hiptensor::ContractionSolution> trial;
 
     if(plan != nullptr)
     {
@@ -325,7 +409,7 @@ hiptensorStatus_t hiptensorContract(const hiptensorHandle_t handle,
             snprintf(betaMsg, sizeof(betaMsg), "beta=%s", std::to_string(betaValue).c_str());
         }
 
-        autotuneMgr->setAutotune<hiptensor::ContractionSolution>(
+        trial = autotuneMgr->setAutotune<hiptensor::ContractionSolution>(
             hiptensor::AutotuneOps::Autotune_Contraction, handle, plan);
     }
     else
@@ -366,30 +450,27 @@ hiptensorStatus_t hiptensorContract(const hiptensorHandle_t handle,
     }
 
     // Ensure current HIP device is same as the handle.
-    hiptensor::HipDevice currentDevice;
-    if((int)currentDevice.getDeviceId() != handle->getDevice().getDeviceId())
+    checkResult = hiptensor::checkHandleDevice(handle, "hiptensorContraction");
+    if(checkResult != HIPTENSOR_STATUS_SUCCESS)
     {
-        auto errorCode = HIPTENSOR_STATUS_ARCH_MISMATCH;
-        snprintf(msg,
-                 sizeof(msg),
-                 "Device mismatch error: current device id: %d, handle device id: %d (%s)",
-                 (int)currentDevice.getDeviceId(),
-                 (int)handle->getDevice().getDeviceId(),
-                 hiptensorGetErrorString(errorCode));
-        logger->logError("hiptensorContraction", msg);
-        return errorCode;
+        return checkResult;
     }
 
-    auto*             cSolution = (hiptensor::ContractionSolution*)(plan->mPref->mSolution);
-    hiptensorStatus_t errorCode = HIPTENSOR_STATUS_SUCCESS;
-    float             time      = 0.0f;
+    auto* cSolution = trial.solution();
+    if(cSolution == nullptr)
+    {
+        snprintf(msg, sizeof(msg), "Contraction plan has null solution");
+        logger->logError("hiptensorContraction", msg);
+        return HIPTENSOR_STATUS_INTERNAL_ERROR;
+    }
+
+    hiptensorStatus_t             errorCode = HIPTENSOR_STATUS_SUCCESS;
+    float                         time      = 0.0f;
+    hiptensor::ContractionMetrics problemMetrics;
 
     // Perform contraction with timing if LOG_LEVEL_PERF_TRACE
     if(logger->getLogMask() & HIPTENSOR_LOG_LEVEL_PERF_TRACE)
     {
-        using hiptensor::HiptensorOptions;
-        auto& options = HiptensorOptions::instance();
-
         std::tie(errorCode, time)
             = (*cSolution)(alpha,
                            A,
@@ -412,20 +493,13 @@ hiptensorStatus_t hiptensorContract(const hiptensorHandle_t handle,
                            {plan->mOpDesc->mOpA, plan->mOpDesc->mOpB, plan->mOpDesc->mOpC},
                            workspace,
                            workspaceSize,
-                           StreamConfig{
-                               stream, // stream id
-                               true, // time_kernel
-                               0, // log_level
-                               options->coldRuns(), // cold_niters
-                               options->hotRuns(), // nrepeat
-                           });
+                           toStreamConfig(timedLaunch(cfg)),
+                           &problemMetrics);
 
         if(errorCode == HIPTENSOR_STATUS_SUCCESS)
         {
-            int32_t m, n, k;
-            std::tie(m, n, k) = cSolution->problemDims();
-            auto flops        = std::size_t(2) * m * n * k;
-            auto bytes        = cSolution->problemBytes();
+            auto flops = std::size_t(2) * problemMetrics.mM * problemMetrics.mN * problemMetrics.mK;
+            auto bytes = problemMetrics.mBytes;
 
             hiptensor::PerfMetrics metrics = {
                 cSolution->uid(), // id
@@ -471,7 +545,8 @@ hiptensorStatus_t hiptensorContract(const hiptensorHandle_t handle,
                            {plan->mOpDesc->mOpA, plan->mOpDesc->mOpB, plan->mOpDesc->mOpC},
                            workspace,
                            workspaceSize,
-                           StreamConfig{stream, false});
+                           toStreamConfig(cfg),
+                           &problemMetrics);
     }
 
     if(errorCode == HIPTENSOR_STATUS_INSUFFICIENT_WORKSPACE)
@@ -479,7 +554,7 @@ hiptensorStatus_t hiptensorContract(const hiptensorHandle_t handle,
         snprintf(msg,
                  sizeof(msg),
                  "Insufficient workspace: req: %zu alloc: %llu (%s)",
-                 cSolution->workspaceSize(),
+                 problemMetrics.mWorkspaceSize,
                  static_cast<unsigned long long>(workspaceSize),
                  hiptensorGetErrorString(errorCode));
         logger->logError("hiptensorContraction", msg);
@@ -492,11 +567,69 @@ hiptensorStatus_t hiptensorContract(const hiptensorHandle_t handle,
                  hiptensorGetErrorString(errorCode));
         logger->logError("hiptensorContraction", msg);
     }
+    else if(errorCode == HIPTENSOR_STATUS_ALLOC_FAILED)
+    {
+        snprintf(msg,
+                 sizeof(msg),
+                 "Out of device memory for kernel scratch buffers (%s)",
+                 hiptensorGetErrorString(errorCode));
+        logger->logError("hiptensorContraction", msg);
+    }
 
-    autotuneMgr->saveAutotune<hiptensor::ContractionSolution>(
-        hiptensor::AutotuneOps::Autotune_Contraction, time, handle, plan);
+    if(errorCode == HIPTENSOR_STATUS_SUCCESS)
+    {
+        trial.save(cSolution, time);
+    }
+    else
+    {
+        // Move incremental autotuning past this candidate instead of retrying it forever.
+        trial.fail();
+    }
 
     return errorCode;
+}
+
+hiptensorStatus_t hiptensorContract(const hiptensorHandle_t handle,
+                                    const hiptensorPlan_t   plan,
+                                    const void*             alpha,
+                                    const void*             A,
+                                    const void*             B,
+                                    const void*             beta,
+                                    const void*             C,
+                                    void*                   D,
+                                    void*                   workspace,
+                                    uint64_t                workspaceSize,
+                                    hipStream_t             stream)
+{
+    hiptensor::backend::LaunchConfig cfg;
+    cfg.stream = stream;
+
+    // Plans run on the backend selected when they were created.
+    if(handle == nullptr || plan == nullptr || plan->mBackend == nullptr)
+    {
+        return hiptensor::ckbackend::contract(
+            handle, plan, alpha, A, B, beta, C, D, workspace, workspaceSize, cfg);
+    }
+
+    hiptensor::backend::Scalars scalars;
+    scalars.alpha = alpha;
+    scalars.beta  = beta;
+
+    hiptensor::backend::Buffers buffers;
+    buffers.A   = A;
+    buffers.B   = B;
+    buffers.C   = C;
+    buffers.out = D;
+
+    return hiptensor::backend::executePlan("hiptensorContract",
+                                           hiptensor::backend::OpKind::Contraction,
+                                           handle,
+                                           plan,
+                                           scalars,
+                                           buffers,
+                                           workspace,
+                                           workspaceSize,
+                                           cfg);
 }
 
 hiptensorStatus_t contractionCreatePlanPreference(const hiptensorHandle_t   handle,
@@ -517,19 +650,10 @@ hiptensorStatus_t contractionCreatePlanPreference(const hiptensorHandle_t   hand
     }
 
     // Ensure current HIP device is same as the handle.
-    hiptensor::HipDevice currentDevice;
-    if((int)currentDevice.getDeviceId() != handle->getDevice().getDeviceId())
+    checkResult = hiptensor::checkHandleDevice(handle, "contractionCreatePlanPreference");
+    if(checkResult != HIPTENSOR_STATUS_SUCCESS)
     {
-        auto errorCode = HIPTENSOR_STATUS_ARCH_MISMATCH;
-        snprintf(msg,
-                 sizeof(msg),
-                 "Device mismatch error: current device id: %d, handle device id: %d (%s)",
-                 (int)currentDevice.getDeviceId(),
-                 (int)handle->getDevice().getDeviceId(),
-                 hiptensorGetErrorString(errorCode));
-
-        logger->logError("contractionCreatePlanPreference", msg);
-        return errorCode;
+        return checkResult;
     }
 
     if(algo == HIPTENSOR_ALGO_DEFAULT || algo == HIPTENSOR_ALGO_DEFAULT_PATIENT
@@ -575,7 +699,8 @@ hiptensorStatus_t contractionInitPlan(const hiptensorHandle_t              handl
                                       hiptensorPlan_t                      plan,
                                       const hiptensorOperationDescriptor_t desc,
                                       const hiptensorPlanPreference_t      pref,
-                                      uint64_t                             workspaceSizeLimit)
+                                      uint64_t                             workspaceSizeLimit,
+                                      std::string&                         reason)
 {
     using hiptensor::Logger;
     auto& logger = Logger::instance();
@@ -595,18 +720,10 @@ hiptensorStatus_t contractionInitPlan(const hiptensorHandle_t              handl
     }
 
     // Ensure current HIP device is same as the handle.
-    hiptensor::HipDevice currentDevice;
-    if((int)currentDevice.getDeviceId() != handle->getDevice().getDeviceId())
+    checkResult = hiptensor::checkHandleDevice(handle, "contractionInitPlan");
+    if(checkResult != HIPTENSOR_STATUS_SUCCESS)
     {
-        auto errorCode = HIPTENSOR_STATUS_ARCH_MISMATCH;
-        snprintf(msg,
-                 sizeof(msg),
-                 "Device mismatch error: current device id: %d, handle device id: %d (%s)",
-                 (int)currentDevice.getDeviceId(),
-                 (int)handle->getDevice().getDeviceId(),
-                 hiptensorGetErrorString(errorCode));
-        logger->logError("contractionInitPlan", msg);
-        return HIPTENSOR_STATUS_ARCH_MISMATCH;
+        return checkResult;
     }
 
     // At this point, we need to format inputs for kernels as they will be tested via selection model.
@@ -621,13 +738,8 @@ hiptensorStatus_t contractionInitPlan(const hiptensorHandle_t              handl
     if(solnQ.solutionCount() == 0)
     {
         // No kernels found!
-        auto errorCode = HIPTENSOR_STATUS_INTERNAL_ERROR;
-        snprintf(msg,
-                 sizeof(msg),
-                 "Internal Error : No Kernels Found (%s)",
-                 hiptensorGetErrorString(errorCode));
-        logger->logError("hiptensorInitContractionFind", msg);
-        return errorCode;
+        reason = "no CK contraction kernels are registered for this build";
+        return HIPTENSOR_STATUS_INTERNAL_ERROR;
     }
 
     // Extract the solutions to the candidates vector.
@@ -655,11 +767,7 @@ hiptensorStatus_t contractionInitPlan(const hiptensorHandle_t              handl
     candidates = toContractionSolutionVec(solutionQ.solutions());
 
     // Measure timing for solution selection
-    hipEvent_t startEvent, stopEvent;
-    CHECK_HIP_ERROR(hipEventCreate(&startEvent));
-    CHECK_HIP_ERROR(hipEventCreate(&stopEvent));
-
-    CHECK_HIP_ERROR(hipEventRecord(startEvent));
+    SelectionTimer selectionTimer;
 
     // Launch selection algorithm
     hiptensor::ContractionSolution* winner = nullptr;
@@ -669,7 +777,8 @@ hiptensorStatus_t contractionInitPlan(const hiptensorHandle_t              handl
     //If there is a solution in Plan Cache, set that solution and skip solution finding
     if(handle->getPlanCache() && pref->mCacheMode == HIPTENSOR_CACHE_MODE_PEDANTIC)
     {
-        auto Uid = handle->getPlanCache()->querySolutionUid(desc);
+        auto Uid
+            = handle->getPlanCache()->querySolutionUid(desc, hiptensor::backend::kCkBackendName);
         if(Uid > 0ull)
         {
             winner = findSolutionByUid(candidates, Uid);
@@ -758,22 +867,15 @@ hiptensorStatus_t contractionInitPlan(const hiptensorHandle_t              handl
         }
     }
 
-    CHECK_HIP_ERROR(hipEventRecord(stopEvent));
-    CHECK_HIP_ERROR(hipEventSynchronize(stopEvent));
-
-    auto elapsedTimeMs = 0.0f;
-    CHECK_HIP_ERROR(hipEventElapsedTime(&elapsedTimeMs, startEvent, stopEvent));
-
-    CHECK_HIP_ERROR(hipEventDestroy(startEvent));
-    CHECK_HIP_ERROR(hipEventDestroy(stopEvent));
+    auto elapsedTimeMs = selectionTimer.elapsedMs();
 
     if(result != HIPTENSOR_STATUS_SUCCESS)
     {
-        snprintf(msg,
-                 sizeof(msg),
-                 "Init contraction plan not successful (%s)",
-                 hiptensorGetErrorString(result));
-        logger->logError("hiptensorInitContractionPlan", msg);
+        reason = result == HIPTENSOR_STATUS_ALLOC_FAILED
+                     ? "allocation failed during CK contraction kernel selection"
+                     : pref->mSelectionAlgorithm == HIPTENSOR_ALGO_ACTOR_CRITIC
+                           ? "the ACTOR_CRITIC model found no matching kernel"
+                           : "no CK kernel admits the problem within the workspace limit";
         return result;
     }
 
@@ -788,7 +890,7 @@ hiptensorStatus_t contractionInitPlan(const hiptensorHandle_t              handl
     logger->logPerformanceTrace("hiptensorInitContractionPlan", msg);
 
     // Assign the contraction descriptor
-    pref->mSolution          = winner;
+    pref->mSolution.store(winner);
     plan->mRequiredWorkspace = workspaceSizeLimit;
     plan->mOpDesc            = desc;
     plan->mPref              = pref;
@@ -824,11 +926,11 @@ hiptensorStatus_t contractionInitPlan(const hiptensorHandle_t              handl
 // removed; all surviving modes of A come first (in order), followed by
 // modes of B that are not in A (i.e. !setA.count(m)).  A's order is
 // preserved verbatim and B contributes only its A-disjoint modes.
-inline std::vector<int32_t> computeTrinaryContractionIntermediateModes(
-    const std::vector<int32_t>& modeA,
-    const std::vector<int32_t>& modeB,
-    const std::vector<int32_t>& modeC,
-    const std::vector<int32_t>& modeE)
+inline std::vector<int32_t>
+    computeTrinaryContractionIntermediateModes(const std::vector<int32_t>& modeA,
+                                               const std::vector<int32_t>& modeB,
+                                               const std::vector<int32_t>& modeC,
+                                               const std::vector<int32_t>& modeE)
 {
     std::set<int32_t> setA(modeA.begin(), modeA.end());
     std::set<int32_t> setB(modeB.begin(), modeB.end());
@@ -866,13 +968,13 @@ inline std::vector<int32_t> computeTrinaryContractionIntermediateModes(
 // Build a tensor descriptor for T by looking up each mode's extent from A or B,
 // then computing packed (column-major) strides.  The data type matches E so
 // that step 2 can consume T without a type conversion.
-inline hiptensorTensorDescriptor buildTrinaryContractionIntermediateDescriptor(
-    const std::vector<int32_t>&        modeT,
-    const hiptensorTensorDescriptor_t  descA,
-    const std::vector<int32_t>&        modeA,
-    const hiptensorTensorDescriptor_t  descB,
-    const std::vector<int32_t>&        modeB,
-    hiptensorDataType_t                dataType)
+inline hiptensorTensorDescriptor
+    buildTrinaryContractionIntermediateDescriptor(const std::vector<int32_t>&       modeT,
+                                                  const hiptensorTensorDescriptor_t descA,
+                                                  const std::vector<int32_t>&       modeA,
+                                                  const hiptensorTensorDescriptor_t descB,
+                                                  const std::vector<int32_t>&       modeB,
+                                                  hiptensorDataType_t               dataType)
 {
     std::unordered_map<int32_t, std::size_t> lengthMap;
     for(std::size_t i = 0; i < modeA.size(); i++)
@@ -926,24 +1028,23 @@ inline std::size_t alignUp256(std::size_t v)
 //
 // Each input may carry a per-element unary operator (opA..opD).
 // The descriptor is later consumed by contractionTrinaryInitPlan().
-hiptensorStatus_t hiptensorCreateContractionTrinary(
-    const hiptensorHandle_t            handle,
-    hiptensorOperationDescriptor_t*    desc,
-    const hiptensorTensorDescriptor_t  descA,
-    const int32_t                      modeA[],
-    hiptensorOperator_t                opA,
-    const hiptensorTensorDescriptor_t  descB,
-    const int32_t                      modeB[],
-    hiptensorOperator_t                opB,
-    const hiptensorTensorDescriptor_t  descC,
-    const int32_t                      modeC[],
-    hiptensorOperator_t                opC,
-    const hiptensorTensorDescriptor_t  descD,
-    const int32_t                      modeD[],
-    hiptensorOperator_t                opD,
-    const hiptensorTensorDescriptor_t  descE,
-    const int32_t                      modeE[],
-    const hiptensorComputeDescriptor_t descCompute)
+hiptensorStatus_t hiptensorCreateContractionTrinary(const hiptensorHandle_t            handle,
+                                                    hiptensorOperationDescriptor_t*    desc,
+                                                    const hiptensorTensorDescriptor_t  descA,
+                                                    const int32_t                      modeA[],
+                                                    hiptensorOperator_t                opA,
+                                                    const hiptensorTensorDescriptor_t  descB,
+                                                    const int32_t                      modeB[],
+                                                    hiptensorOperator_t                opB,
+                                                    const hiptensorTensorDescriptor_t  descC,
+                                                    const int32_t                      modeC[],
+                                                    hiptensorOperator_t                opC,
+                                                    const hiptensorTensorDescriptor_t  descD,
+                                                    const int32_t                      modeD[],
+                                                    hiptensorOperator_t                opD,
+                                                    const hiptensorTensorDescriptor_t  descE,
+                                                    const int32_t                      modeE[],
+                                                    const hiptensorComputeDescriptor_t descCompute)
 {
     using hiptensor::Logger;
     auto& logger = Logger::instance();
@@ -962,6 +1063,13 @@ hiptensorStatus_t hiptensorCreateContractionTrinary(
     if(checkResult != HIPTENSOR_STATUS_SUCCESS)
     {
         return checkResult;
+    }
+
+    if(auto status
+       = hiptensor::checkComputeDescriptor("hiptensorCreateContractionTrinary", descCompute);
+       status != HIPTENSOR_STATUS_SUCCESS)
+    {
+        return status;
     }
 
     if(!handle->getDevice().matrixCoreSupport(descCompute))
@@ -1010,10 +1118,28 @@ hiptensorStatus_t hiptensorCreateContractionTrinary(
         return HIPTENSOR_STATUS_NOT_SUPPORTED;
     }
 
+    // opD only applies when D is given, so it is not checked otherwise.
+    for(auto const& [op, opName, used] : {std::tuple{opA, "opA", true},
+                                          std::tuple{opB, "opB", true},
+                                          std::tuple{opC, "opC", true},
+                                          std::tuple{opD, "opD", descD != nullptr}})
+    {
+        if(!used)
+        {
+            continue;
+        }
+        if(auto status
+           = hiptensor::checkUnaryOperator("hiptensorCreateContractionTrinary", op, opName);
+           status != HIPTENSOR_STATUS_SUCCESS)
+        {
+            return status;
+        }
+    }
+
     *desc = new hiptensorOperationDescriptor();
 
     bool hasUnaryOp = (opA != HIPTENSOR_OP_IDENTITY) || (opB != HIPTENSOR_OP_IDENTITY)
-                    ||(opC != HIPTENSOR_OP_IDENTITY) || (opD != HIPTENSOR_OP_IDENTITY);
+                      || (opC != HIPTENSOR_OP_IDENTITY) || (opD != HIPTENSOR_OP_IDENTITY);
 
     auto contractionOp = descD ? (descCompute == HIPTENSOR_COMPUTE_DESC_C32F
                                           || descCompute == HIPTENSOR_COMPUTE_DESC_C64F
@@ -1025,13 +1151,13 @@ hiptensorStatus_t hiptensorCreateContractionTrinary(
                                       ? hiptensor::ContractionOpId_t::SCALE_COMPLEX
                                       : hiptensor::ContractionOpId_t::SCALE);
 
-    (*desc)->mTag          = 0u;
-    (*desc)->mScalarType   = *hiptensor::convertToHipTensorDataType(descCompute);
-    (*desc)->mFlops        = 0;
-    (*desc)->mMovedBytes   = 0;
-    (*desc)->mPaddingLeft  = 0;
-    (*desc)->mPaddingRighT = 0;
-    (*desc)->mPaddingValue = nullptr;
+    (*desc)->mTag        = 0u;
+    (*desc)->mScalarType = *hiptensor::convertToHipTensorDataType(descCompute);
+    (*desc)->mFlops      = 0;
+    (*desc)->mMovedBytes = 0;
+    (*desc)->mPaddingLeft.assign(descE->mLengths.size(), 0u);
+    (*desc)->mPaddingRight.assign(descE->mLengths.size(), 0u);
+    (*desc)->mPaddingValue.assign(hiptensor::hiptensorDataTypeSize(descE->mType), 0u);
 
     (*desc)->mOperationType   = HIPTENSOR_CONTRACTION_TRINARY;
     (*desc)->mContractionOpId = static_cast<int32_t>(contractionOp);
@@ -1059,7 +1185,8 @@ hiptensorStatus_t hiptensorCreateContractionTrinary(
 
     (*desc)->mDescCompute = descCompute;
 
-    logger->logAPITrace("hiptensorCreateContractionTrinary", "Created trinary contraction descriptor");
+    logger->logAPITrace("hiptensorCreateContractionTrinary",
+                        "Created trinary contraction descriptor");
 
     return HIPTENSOR_STATUS_SUCCESS;
 }
@@ -1069,18 +1196,19 @@ hiptensorStatus_t hiptensorCreateContractionTrinary(
 // The workspace must be large enough to hold the intermediate tensor T
 // (256-byte aligned).  Additional space beyond this minimum may be used
 // by individual kernels for internal scratchpads.
-hiptensorStatus_t contractionTrinaryGetWorkspaceSize(
-    const hiptensorHandle_t              handle,
-    const hiptensorOperationDescriptor_t desc,
-    const hiptensorPlanPreference_t      planPref,
-    const hiptensorWorksizePreference_t  workspacePref,
-    uint64_t*                            workspaceSizeEstimate)
+hiptensorStatus_t
+    contractionTrinaryGetWorkspaceSize(const hiptensorHandle_t              handle,
+                                       const hiptensorOperationDescriptor_t desc,
+                                       const hiptensorPlanPreference_t      planPref,
+                                       const hiptensorWorksizePreference_t  workspacePref,
+                                       uint64_t*                            workspaceSizeEstimate)
 {
     using hiptensor::Logger;
     auto& logger = Logger::instance();
 
     char msg[512];
-    snprintf(msg, sizeof(msg),
+    snprintf(msg,
+             sizeof(msg),
              "handle=0x%0*llX, desc=0x%llX, planPref=0x%llX, "
              "workspacePref=0x%u, workspaceSizeEstimate=0x%llX",
              2 * (int)sizeof(void*),
@@ -1096,19 +1224,21 @@ hiptensorStatus_t contractionTrinaryGetWorkspaceSize(
     CheckApiParams(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, desc);
     CheckApiParams(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, planPref);
     CheckApiParams(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, workspaceSizeEstimate);
-    if(checkResult != HIPTENSOR_STATUS_SUCCESS) { return checkResult; }
-    
+    if(checkResult != HIPTENSOR_STATUS_SUCCESS)
+    {
+        return checkResult;
+    }
+
     *workspaceSizeEstimate = 0u;
 
-    auto modeT = computeTrinaryContractionIntermediateModes(desc->mModeA, desc->mModeB,
-                                          desc->mModeC, desc->mModeE);
+    auto modeT = computeTrinaryContractionIntermediateModes(
+        desc->mModeA, desc->mModeB, desc->mModeC, desc->mModeE);
 
-    auto tDataType = desc->mDescE->mType;
+    auto tDataType        = desc->mDescE->mType;
     auto intermediateDesc = buildTrinaryContractionIntermediateDescriptor(
-        modeT, desc->mDescA, desc->mModeA, desc->mDescB, desc->mModeB,
-        tDataType);
+        modeT, desc->mDescA, desc->mModeA, desc->mDescB, desc->mModeB, tDataType);
 
-    auto tBytes = tensorByteSize(intermediateDesc);
+    auto tBytes        = tensorByteSize(intermediateDesc);
     auto tBytesAligned = alignUp256(tBytes);
 
     uint64_t kernelWs = 0u;
@@ -1116,40 +1246,41 @@ hiptensorStatus_t contractionTrinaryGetWorkspaceSize(
     for(auto* candidate : planPref->mCandidates)
     {
         auto* solution = (hiptensor::ContractionSolution*)candidate;
-        if(solution->initArgs(nullptr,
-                              nullptr,
-                              nullptr,
-                              nullptr,
-                              nullptr,
-                              nullptr,
-                              intermediateDesc.mLengths,
-                              intermediateDesc.mStrides,
-                              modeT,
-                              hiptensor::getTensorLengths(desc->mDescC),
-                              hiptensor::getTensorStrides(desc->mDescC),
-                              desc->mModeC,
-                              hiptensor::getTensorLengths(desc->mDescD),
-                              hiptensor::getTensorStrides(desc->mDescD),
-                              desc->mModeD,
-                              hiptensor::getTensorLengths(desc->mDescE),
-                              hiptensor::getTensorStrides(desc->mDescE),
-                              desc->mModeE,
-                              {},
-                              nullptr))
+        auto  args     = solution->makeArgs(nullptr,
+                                       nullptr,
+                                       nullptr,
+                                       nullptr,
+                                       nullptr,
+                                       nullptr,
+                                       intermediateDesc.mLengths,
+                                       intermediateDesc.mStrides,
+                                       modeT,
+                                       hiptensor::getTensorLengths(desc->mDescC),
+                                       hiptensor::getTensorStrides(desc->mDescC),
+                                       desc->mModeC,
+                                       hiptensor::getTensorLengths(desc->mDescD),
+                                       hiptensor::getTensorStrides(desc->mDescD),
+                                       desc->mModeD,
+                                       hiptensor::getTensorLengths(desc->mDescE),
+                                       hiptensor::getTensorStrides(desc->mDescE),
+                                       desc->mModeE,
+                                       hiptensor::ContractionUnaryOps{},
+                                       nullptr);
+        if(args.mValid)
         {
             if(kernelWs == 0)
             {
-                kernelWs = solution->workspaceSize();
+                kernelWs = args.mMetrics.mWorkspaceSize;
             }
             else
             {
                 if(workspacePref == HIPTENSOR_WORKSPACE_MIN)
                 {
-                    kernelWs = std::min(kernelWs, solution->workspaceSize());
+                    kernelWs = std::min(kernelWs, args.mMetrics.mWorkspaceSize);
                 }
                 else
                 {
-                    kernelWs = std::max(kernelWs, solution->workspaceSize());
+                    kernelWs = std::max(kernelWs, args.mMetrics.mWorkspaceSize);
                 }
             }
         }
@@ -1177,12 +1308,12 @@ hiptensorStatus_t contractionTrinaryGetWorkspaceSize(
 // The single winner solution is used for both step 1 (T = A*B) and
 // step 2 (E = alpha*T*C + beta*D, or E = alpha*T*C in the scale case)
 // at execution time.
-hiptensorStatus_t contractionTrinaryInitPlan(
-    const hiptensorHandle_t              handle,
-    hiptensorPlan_t                      plan,
-    const hiptensorOperationDescriptor_t desc,
-    const hiptensorPlanPreference_t      pref,
-    uint64_t                             workspaceSizeLimit)
+hiptensorStatus_t contractionTrinaryInitPlan(const hiptensorHandle_t              handle,
+                                             hiptensorPlan_t                      plan,
+                                             const hiptensorOperationDescriptor_t desc,
+                                             const hiptensorPlanPreference_t      pref,
+                                             uint64_t                             workspaceSizeLimit,
+                                             std::string&                         reason)
 {
     using hiptensor::Logger;
     auto& logger = Logger::instance();
@@ -1199,35 +1330,37 @@ hiptensorStatus_t contractionTrinaryInitPlan(
         return checkResult;
     }
 
-    hiptensor::HipDevice currentDevice;
-    if((int)currentDevice.getDeviceId() != handle->getDevice().getDeviceId())
+    checkResult = hiptensor::checkHandleDevice(handle, "contractionTrinaryInitPlan");
+    if(checkResult != HIPTENSOR_STATUS_SUCCESS)
     {
-        auto errorCode = HIPTENSOR_STATUS_ARCH_MISMATCH;
-        snprintf(msg, sizeof(msg),
-                 "Device mismatch error: current device id: %d, handle device id: %d (%s)",
-                 (int)currentDevice.getDeviceId(),
-                 (int)handle->getDevice().getDeviceId(),
-                 hiptensorGetErrorString(errorCode));
-        logger->logError("contractionTrinaryInitPlan", msg);
-        return HIPTENSOR_STATUS_ARCH_MISMATCH;
+        return checkResult;
     }
 
     // --- Derive the intermediate tensor T from mode analysis ---
-    auto modeT = computeTrinaryContractionIntermediateModes(desc->mModeA, desc->mModeB,
-                                          desc->mModeC, desc->mModeE);
+    auto modeT = computeTrinaryContractionIntermediateModes(
+        desc->mModeA, desc->mModeB, desc->mModeC, desc->mModeE);
 
     // T shares E's data type to avoid a type conversion between steps.
-    auto tDataType = desc->mDescE->mType;
+    auto tDataType        = desc->mDescE->mType;
     auto intermediateDesc = buildTrinaryContractionIntermediateDescriptor(
         modeT, desc->mDescA, desc->mModeA, desc->mDescB, desc->mModeB, tDataType);
 
-    auto tBytes = tensorByteSize(intermediateDesc);
+    // Both steps address T, so it has the same size limit as the operation's own tensors,
+    // which hiptensorCreatePlan has checked.
+    if(auto status = hiptensor::reportCkTensorLimitViolation(
+           hiptensor::ckTensorSizeViolation(intermediateDesc, "T (A * B)"),
+           "contractionTrinaryInitPlan");
+       status != HIPTENSOR_STATUS_SUCCESS)
+    {
+        return status;
+    }
+
+    auto tBytes        = tensorByteSize(intermediateDesc);
     auto tBytesAligned = alignUp256(tBytes);
 
     // Workspace beyond what T needs is available for kernel scratchpads.
-    uint64_t kernelWsLimit = (workspaceSizeLimit > tBytesAligned)
-                                     ? (workspaceSizeLimit - tBytesAligned)
-                                     : 0;
+    uint64_t kernelWsLimit
+        = (workspaceSizeLimit > tBytesAligned) ? (workspaceSizeLimit - tBytesAligned) : 0;
 
     // --- Load all registered contraction solutions ---
     auto& instances = hiptensor::ContractionSolutionInstances::instance();
@@ -1235,11 +1368,8 @@ hiptensorStatus_t contractionTrinaryInitPlan(
 
     if(solnQ.solutionCount() == 0)
     {
-        auto errorCode = HIPTENSOR_STATUS_INTERNAL_ERROR;
-        snprintf(msg, sizeof(msg), "Internal Error : No Kernels Found (%s)",
-                 hiptensorGetErrorString(errorCode));
-        logger->logError("contractionTrinaryInitPlan", msg);
-        return errorCode;
+        reason = "no CK contraction kernels are registered for this build";
+        return HIPTENSOR_STATUS_INTERNAL_ERROR;
     }
 
     auto allCandidatesVoid = toVoidVec(solnQ.solutions());
@@ -1256,8 +1386,7 @@ hiptensorStatus_t contractionTrinaryInitPlan(
                          .query((hiptensor::ContractionOpId_t)desc->mContractionOpId)
                          .query(ADataType, BDataType, DDataType, EDataType, computeType);
 
-    bool hasUnaryOp = (desc->mOpA != HIPTENSOR_OP_IDENTITY)
-                      || (desc->mOpB != HIPTENSOR_OP_IDENTITY)
+    bool hasUnaryOp = (desc->mOpA != HIPTENSOR_OP_IDENTITY) || (desc->mOpB != HIPTENSOR_OP_IDENTITY)
                       || (desc->mOpC != HIPTENSOR_OP_IDENTITY)
                       || (desc->mOpD != HIPTENSOR_OP_IDENTITY);
     if(hasUnaryOp)
@@ -1271,17 +1400,15 @@ hiptensorStatus_t contractionTrinaryInitPlan(
     // The winner is chosen using the step 2 problem shape (T * C -> E
     // with bias D).  The same kernel is reused for step 1 at execution
     // time with different alpha/beta and tensor arguments.
-    hipEvent_t startEvent, stopEvent;
-    CHECK_HIP_ERROR(hipEventCreate(&startEvent));
-    CHECK_HIP_ERROR(hipEventCreate(&stopEvent));
-    CHECK_HIP_ERROR(hipEventRecord(startEvent));
+    SelectionTimer selectionTimer;
 
     hiptensor::ContractionSolution* winner = nullptr;
     auto                            result = HIPTENSOR_STATUS_INTERNAL_ERROR;
 
     if(handle->getPlanCache() && pref->mCacheMode == HIPTENSOR_CACHE_MODE_PEDANTIC)
     {
-        auto Uid = handle->getPlanCache()->querySolutionUid(desc);
+        auto Uid
+            = handle->getPlanCache()->querySolutionUid(desc, hiptensor::backend::kCkBackendName);
         if(Uid > 0ull)
         {
             winner = findSolutionByUid(candidates, Uid);
@@ -1292,34 +1419,32 @@ hiptensorStatus_t contractionTrinaryInitPlan(
 
     if(result != HIPTENSOR_STATUS_SUCCESS)
     {
-        hiptensor::ContractionUnaryOps step2Ops
-            = {HIPTENSOR_OP_IDENTITY, desc->mOpC, desc->mOpD};
+        hiptensor::ContractionUnaryOps step2Ops = {HIPTENSOR_OP_IDENTITY, desc->mOpC, desc->mOpD};
 
         if(pref->mSelectionAlgorithm == HIPTENSOR_ALGO_DEFAULT
            || pref->mSelectionAlgorithm == HIPTENSOR_ALGO_DEFAULT_PATIENT)
         {
-            result = hiptensor::bruteForceModel(
-                &winner,
-                candidates,
-                tDataType,
-                intermediateDesc.mLengths,
-                intermediateDesc.mStrides,
-                modeT,
-                CDataType,
-                hiptensor::getTensorLengths(desc->mDescC),
-                hiptensor::getTensorStrides(desc->mDescC),
-                desc->mModeC,
-                DDataType,
-                hiptensor::getTensorLengths(desc->mDescD),
-                hiptensor::getTensorStrides(desc->mDescD),
-                desc->mModeD,
-                EDataType,
-                hiptensor::getTensorLengths(desc->mDescE),
-                hiptensor::getTensorStrides(desc->mDescE),
-                desc->mModeE,
-                computeType,
-                step2Ops,
-                kernelWsLimit);
+            result = hiptensor::bruteForceModel(&winner,
+                                                candidates,
+                                                tDataType,
+                                                intermediateDesc.mLengths,
+                                                intermediateDesc.mStrides,
+                                                modeT,
+                                                CDataType,
+                                                hiptensor::getTensorLengths(desc->mDescC),
+                                                hiptensor::getTensorStrides(desc->mDescC),
+                                                desc->mModeC,
+                                                DDataType,
+                                                hiptensor::getTensorLengths(desc->mDescD),
+                                                hiptensor::getTensorStrides(desc->mDescD),
+                                                desc->mModeD,
+                                                EDataType,
+                                                hiptensor::getTensorLengths(desc->mDescE),
+                                                hiptensor::getTensorStrides(desc->mDescE),
+                                                desc->mModeE,
+                                                computeType,
+                                                step2Ops,
+                                                kernelWsLimit);
 
             pref->mCandidates.clear();
             for(auto candidate : candidates)
@@ -1333,58 +1458,64 @@ hiptensorStatus_t contractionTrinaryInitPlan(
             auto cStrides = hiptensor::getTensorStrides(desc->mDescC);
 
             if(hasUnaryOp)
-                result = hiptensor::actorCriticModelUnaryOps(
-                    &winner,
-                    solutionQ.solutions(),
-                    tDataType, tLengths, tStrides, modeT,
-                    CDataType, cLengths, cStrides, desc->mModeC,
-                    DDataType,
-                    hiptensor::getTensorLengths(desc->mDescD),
-                    hiptensor::getTensorStrides(desc->mDescD),
-                    desc->mModeD,
-                    EDataType,
-                    hiptensor::getTensorLengths(desc->mDescE),
-                    hiptensor::getTensorStrides(desc->mDescE),
-                    desc->mModeE,
-                    computeType,
-                    kernelWsLimit);
+                result
+                    = hiptensor::actorCriticModelUnaryOps(&winner,
+                                                          solutionQ.solutions(),
+                                                          tDataType,
+                                                          tLengths,
+                                                          tStrides,
+                                                          modeT,
+                                                          CDataType,
+                                                          cLengths,
+                                                          cStrides,
+                                                          desc->mModeC,
+                                                          DDataType,
+                                                          hiptensor::getTensorLengths(desc->mDescD),
+                                                          hiptensor::getTensorStrides(desc->mDescD),
+                                                          desc->mModeD,
+                                                          EDataType,
+                                                          hiptensor::getTensorLengths(desc->mDescE),
+                                                          hiptensor::getTensorStrides(desc->mDescE),
+                                                          desc->mModeE,
+                                                          computeType,
+                                                          kernelWsLimit);
             else
-                result = hiptensor::actorCriticModel(
-                    &winner,
-                    solutionQ.solutions(),
-                    tDataType, tLengths, tStrides, modeT,
-                    CDataType, cLengths, cStrides, desc->mModeC,
-                    DDataType,
-                    hiptensor::getTensorLengths(desc->mDescD),
-                    hiptensor::getTensorStrides(desc->mDescD),
-                    desc->mModeD,
-                    EDataType,
-                    hiptensor::getTensorLengths(desc->mDescE),
-                    hiptensor::getTensorStrides(desc->mDescE),
-                    desc->mModeE,
-                    computeType,
-                    kernelWsLimit);
+                result = hiptensor::actorCriticModel(&winner,
+                                                     solutionQ.solutions(),
+                                                     tDataType,
+                                                     tLengths,
+                                                     tStrides,
+                                                     modeT,
+                                                     CDataType,
+                                                     cLengths,
+                                                     cStrides,
+                                                     desc->mModeC,
+                                                     DDataType,
+                                                     hiptensor::getTensorLengths(desc->mDescD),
+                                                     hiptensor::getTensorStrides(desc->mDescD),
+                                                     desc->mModeD,
+                                                     EDataType,
+                                                     hiptensor::getTensorLengths(desc->mDescE),
+                                                     hiptensor::getTensorStrides(desc->mDescE),
+                                                     desc->mModeE,
+                                                     computeType,
+                                                     kernelWsLimit);
         }
     }
 
-    CHECK_HIP_ERROR(hipEventRecord(stopEvent));
-    CHECK_HIP_ERROR(hipEventSynchronize(stopEvent));
-
-    auto elapsedTimeMs = 0.0f;
-    CHECK_HIP_ERROR(hipEventElapsedTime(&elapsedTimeMs, startEvent, stopEvent));
-    CHECK_HIP_ERROR(hipEventDestroy(startEvent));
-    CHECK_HIP_ERROR(hipEventDestroy(stopEvent));
+    auto elapsedTimeMs = selectionTimer.elapsedMs();
 
     if(result != HIPTENSOR_STATUS_SUCCESS || winner == nullptr)
     {
-        snprintf(msg, sizeof(msg),
-                 "Failed to select kernel for trinary contraction (%s)",
-                 hiptensorGetErrorString(result));
-        logger->logError("contractionTrinaryInitPlan", msg);
-        return result;
+        reason = pref->mSelectionAlgorithm == HIPTENSOR_ALGO_ACTOR_CRITIC
+                     ? "the ACTOR_CRITIC model found no matching kernel for the trinary "
+                       "contraction"
+                     : "no CK kernel admits the trinary contraction within the workspace limit";
+        return result == HIPTENSOR_STATUS_SUCCESS ? HIPTENSOR_STATUS_INTERNAL_ERROR : result;
     }
 
-    snprintf(msg, sizeof(msg),
+    snprintf(msg,
+             sizeof(msg),
              "Algo: %d, KernelId: %zu, KernelName: %s, SelectionTime: %0.3f ms",
              pref->mSelectionAlgorithm,
              winner->uid(),
@@ -1392,7 +1523,7 @@ hiptensorStatus_t contractionTrinaryInitPlan(
              elapsedTimeMs);
     logger->logPerformanceTrace("contractionTrinaryInitPlan", msg);
 
-    pref->mSolution          = winner;
+    pref->mSolution.store(winner);
     plan->mRequiredWorkspace = workspaceSizeLimit;
     plan->mOpDesc            = desc;
     plan->mPref              = pref;
@@ -1413,31 +1544,35 @@ hiptensorStatus_t contractionTrinaryInitPlan(
 //
 // Workspace layout:
 //   [ intermediate tensor T (256-byte aligned) | sub-workspace for kernels ]
-hiptensorStatus_t hiptensorContractTrinary(const hiptensorHandle_t handle,
-                                           const hiptensorPlan_t   plan,
-                                           const void*             alpha,
-                                           const void*             A,
-                                           const void*             B,
-                                           const void*             C,
-                                           const void*             beta,
-                                           const void*             D,
-                                           void*                   E,
-                                           void*                   workspace,
-                                           uint64_t                workspaceSize,
-                                           hipStream_t             stream)
+hiptensorStatus_t hiptensor::ckbackend::contractTrinary(hiptensorHandle_t            handle,
+                                                        hiptensorPlan_t              plan,
+                                                        void const*                  alpha,
+                                                        void const*                  A,
+                                                        void const*                  B,
+                                                        void const*                  C,
+                                                        void const*                  beta,
+                                                        void const*                  D,
+                                                        void*                        E,
+                                                        void*                        workspace,
+                                                        uint64_t                     workspaceSize,
+                                                        backend::LaunchConfig const& cfg)
 {
+    hipStream_t const stream = cfg.stream;
+
     using hiptensor::Logger;
     auto& logger = Logger::instance();
 
-    // Plan Cache autotune: begin a new round (or continue an existing one).
+    // Plan Cache autotune
     using hiptensor::PlancacheAutotuneMgr;
     auto& autotuneMgr = PlancacheAutotuneMgr::instance();
-    autotuneMgr->startAutotune(hiptensor::AutotuneOps::Autotune_ContractionTrinary);
 
     // Log API access
     char msg[512];
     char alphaMsg[32];
     char betaMsg[32];
+
+    // The solution this call runs, and its part in Plan Cache autotuning.
+    hiptensor::AutotuneTrial<hiptensor::ContractionSolution> trial;
 
     if(plan != nullptr)
     {
@@ -1463,7 +1598,7 @@ hiptensorStatus_t hiptensorContractTrinary(const hiptensorHandle_t handle,
             snprintf(betaMsg, sizeof(betaMsg), "beta=%s", std::to_string(betaValue).c_str());
         }
 
-        autotuneMgr->setAutotune<hiptensor::ContractionSolution>(
+        trial = autotuneMgr->setAutotune<hiptensor::ContractionSolution>(
             hiptensor::AutotuneOps::Autotune_ContractionTrinary, handle, plan);
     }
     else
@@ -1506,20 +1641,13 @@ hiptensorStatus_t hiptensorContractTrinary(const hiptensorHandle_t handle,
     }
 
     // Ensure current HIP device is same as the handle.
-    hiptensor::HipDevice currentDevice;
-    if((int)currentDevice.getDeviceId() != handle->getDevice().getDeviceId())
+    checkResult = hiptensor::checkHandleDevice(handle, "hiptensorContractTrinary");
+    if(checkResult != HIPTENSOR_STATUS_SUCCESS)
     {
-        auto errorCode = HIPTENSOR_STATUS_ARCH_MISMATCH;
-        snprintf(msg, sizeof(msg),
-                 "Device mismatch error: current device id: %d, handle device id: %d (%s)",
-                 (int)currentDevice.getDeviceId(),
-                 (int)handle->getDevice().getDeviceId(),
-                 hiptensorGetErrorString(errorCode));
-        logger->logError("hiptensorContractTrinary", msg);
-        return errorCode;
+        return checkResult;
     }
 
-    auto* solution = (hiptensor::ContractionSolution*)(plan->mPref->mSolution);
+    auto* solution = trial.solution();
 
     if(!solution)
     {
@@ -1529,12 +1657,15 @@ hiptensorStatus_t hiptensorContractTrinary(const hiptensorHandle_t handle,
     }
 
     // Recompute the intermediate tensor T's shape from the operation descriptor.
-    auto modeT = computeTrinaryContractionIntermediateModes(plan->mOpDesc->mModeA, plan->mOpDesc->mModeB,
-                                          plan->mOpDesc->mModeC, plan->mOpDesc->mModeE);
-    auto tDataType = plan->mOpDesc->mDescE->mType;
-    auto intermediateDesc = buildTrinaryContractionIntermediateDescriptor(
-        modeT, plan->mOpDesc->mDescA, plan->mOpDesc->mModeA,
-        plan->mOpDesc->mDescB, plan->mOpDesc->mModeB, tDataType);
+    auto modeT = computeTrinaryContractionIntermediateModes(
+        plan->mOpDesc->mModeA, plan->mOpDesc->mModeB, plan->mOpDesc->mModeC, plan->mOpDesc->mModeE);
+    auto tDataType        = plan->mOpDesc->mDescE->mType;
+    auto intermediateDesc = buildTrinaryContractionIntermediateDescriptor(modeT,
+                                                                          plan->mOpDesc->mDescA,
+                                                                          plan->mOpDesc->mModeA,
+                                                                          plan->mOpDesc->mDescB,
+                                                                          plan->mOpDesc->mModeB,
+                                                                          tDataType);
 
     // Partition the workspace: [T (aligned)] [sub-workspace for kernels]
     auto tBytes        = tensorByteSize(intermediateDesc);
@@ -1542,7 +1673,8 @@ hiptensorStatus_t hiptensorContractTrinary(const hiptensorHandle_t handle,
 
     if(workspaceSize < tBytesAligned)
     {
-        snprintf(msg, sizeof(msg),
+        snprintf(msg,
+                 sizeof(msg),
                  "Insufficient workspace for intermediate tensor: req: %zu alloc: %llu (%s)",
                  tBytesAligned,
                  static_cast<unsigned long long>(workspaceSize),
@@ -1553,36 +1685,56 @@ hiptensorStatus_t hiptensorContractTrinary(const hiptensorHandle_t handle,
 
     if(tBytesAligned > 0 && workspace == nullptr)
     {
-        snprintf(msg, sizeof(msg),
-                 "Null workspace pointer for trinary contraction (intermediate tensor requires %zu bytes)",
+        snprintf(msg,
+                 sizeof(msg),
+                 "Null workspace pointer for trinary contraction (intermediate tensor requires %zu "
+                 "bytes)",
                  tBytesAligned);
         logger->logError("hiptensorContractTrinary", msg);
         return HIPTENSOR_STATUS_INVALID_VALUE;
     }
 
-    void*    T             = workspace;
-    void*    kernelWs      = static_cast<char*>(workspace) + tBytesAligned;
-    uint64_t kernelWsSize  = workspaceSize - tBytesAligned;
+    void*    T            = workspace;
+    void*    kernelWs     = static_cast<char*>(workspace) + tBytesAligned;
+    uint64_t kernelWsSize = workspaceSize - tBytesAligned;
 
-    using hiptensor::HiptensorOptions;
-    auto& options = HiptensorOptions::instance();
+    const bool   perfTrace = (logger->getLogMask() & HIPTENSOR_LOG_LEVEL_PERF_TRACE) != 0;
+    StreamConfig streamCfg = toStreamConfig(perfTrace ? timedLaunch(cfg) : cfg);
 
-    const bool perfTrace =
-        (logger->getLogMask() & HIPTENSOR_LOG_LEVEL_PERF_TRACE) != 0;
-    StreamConfig streamCfg = perfTrace
-        ? StreamConfig{stream, true, 0, options->coldRuns(), options->hotRuns()}
-        : StreamConfig{stream, false};
+    // With D, the plan's kernel is bilinear and step 1 runs it with T as its own bias
+    // (T = 1 * A * B + 0 * T). The bias is still read, and 0 * NaN = NaN, so whatever the
+    // caller's workspace holds could reach the result. Zero T first.
+    // TODO: run step 1 with a kernel that reads no bias, which avoids this extra write of T.
+    if(plan->mOpDesc->mDescD != nullptr && tBytes > 0)
+    {
+        auto hipStatus = hipMemsetAsync(T, 0, tBytes, stream);
+        if(hipStatus != hipSuccess)
+        {
+            hiptensor::clearHipError();
+            auto errorCode = HIPTENSOR_STATUS_HIP_ERROR;
+            snprintf(msg,
+                     sizeof(msg),
+                     "Clearing the intermediate tensor failed: %s (%s)",
+                     hipGetErrorString(hipStatus),
+                     hiptensorGetErrorString(errorCode));
+            logger->logError("hiptensorContractTrinary", msg);
+            return errorCode;
+        }
+    }
 
     // --- Step 1: T = A * B (alpha=1, no bias) ---
     hiptensor::ScalarData oneScalar;
     hiptensor::ScalarData zeroScalar;
-    hiptensor::writeVal(&oneScalar, plan->mOpDesc->mDescCompute,
+    hiptensor::writeVal(&oneScalar,
+                        plan->mOpDesc->mDescCompute,
                         hiptensor::ScalarData(plan->mOpDesc->mDescCompute, 1.0, 0.0));
-    hiptensor::writeVal(&zeroScalar, plan->mOpDesc->mDescCompute,
+    hiptensor::writeVal(&zeroScalar,
+                        plan->mOpDesc->mDescCompute,
                         hiptensor::ScalarData(plan->mOpDesc->mDescCompute, 0.0, 0.0));
 
-    hiptensorStatus_t errorCode = HIPTENSOR_STATUS_SUCCESS;
-    float             time1      = 0.0f;
+    hiptensorStatus_t             errorCode = HIPTENSOR_STATUS_SUCCESS;
+    float                         time1     = 0.0f;
+    hiptensor::ContractionMetrics metrics1;
     std::tie(errorCode, time1)
         = (*solution)(&oneScalar,
                       A,
@@ -1605,76 +1757,73 @@ hiptensorStatus_t hiptensorContractTrinary(const hiptensorHandle_t handle,
                       {plan->mOpDesc->mOpA, plan->mOpDesc->mOpB, HIPTENSOR_OP_IDENTITY},
                       kernelWs,
                       kernelWsSize,
-                      streamCfg);
-
-    // Capture step 1's problemDims before step 2 overwrites them (for comparison).
-    int32_t m1, n1, k1;
-    std::tie(m1, n1, k1) = solution->problemDims();
-    auto bytes1 = solution->problemBytes();
+                      streamCfg,
+                      &metrics1);
 
     if(errorCode != HIPTENSOR_STATUS_SUCCESS)
     {
-        snprintf(msg, sizeof(msg),
+        snprintf(msg,
+                 sizeof(msg),
                  "Trinary contraction step 1 (T = A*B) failed (%s)",
                  hiptensorGetErrorString(errorCode));
         logger->logError("hiptensorContractTrinary", msg);
+        trial.fail();
         return errorCode;
     }
 
     // --- Step 2: E = alpha * T * C + beta * D ---
-    errorCode = HIPTENSOR_STATUS_SUCCESS;
-    float             time2      = 0.0f;
+    errorCode                           = HIPTENSOR_STATUS_SUCCESS;
+    float                         time2 = 0.0f;
+    hiptensor::ContractionMetrics metrics2;
     std::tie(errorCode, time2)
         = (*solution)(alpha,
-                       T,
-                       C,
-                       beta,
-                       D,
-                       E,
-                       intermediateDesc.mLengths,
-                       intermediateDesc.mStrides,
-                       modeT,
-                       hiptensor::getTensorLengths(plan->mOpDesc->mDescC),
-                       hiptensor::getTensorStrides(plan->mOpDesc->mDescC),
-                       plan->mOpDesc->mModeC,
-                       hiptensor::getTensorLengths(plan->mOpDesc->mDescD),
-                       hiptensor::getTensorStrides(plan->mOpDesc->mDescD),
-                       plan->mOpDesc->mModeD,
-                       hiptensor::getTensorLengths(plan->mOpDesc->mDescE),
-                       hiptensor::getTensorStrides(plan->mOpDesc->mDescE),
-                       plan->mOpDesc->mModeE,
-                       {HIPTENSOR_OP_IDENTITY, plan->mOpDesc->mOpC, plan->mOpDesc->mOpD},
-                       kernelWs,
-                       kernelWsSize,
-                       streamCfg);
+                      T,
+                      C,
+                      beta,
+                      D,
+                      E,
+                      intermediateDesc.mLengths,
+                      intermediateDesc.mStrides,
+                      modeT,
+                      hiptensor::getTensorLengths(plan->mOpDesc->mDescC),
+                      hiptensor::getTensorStrides(plan->mOpDesc->mDescC),
+                      plan->mOpDesc->mModeC,
+                      hiptensor::getTensorLengths(plan->mOpDesc->mDescD),
+                      hiptensor::getTensorStrides(plan->mOpDesc->mDescD),
+                      plan->mOpDesc->mModeD,
+                      hiptensor::getTensorLengths(plan->mOpDesc->mDescE),
+                      hiptensor::getTensorStrides(plan->mOpDesc->mDescE),
+                      plan->mOpDesc->mModeE,
+                      {HIPTENSOR_OP_IDENTITY, plan->mOpDesc->mOpC, plan->mOpDesc->mOpD},
+                      kernelWs,
+                      kernelWsSize,
+                      streamCfg,
+                      &metrics2);
 
     if(errorCode != HIPTENSOR_STATUS_SUCCESS)
     {
-        snprintf(msg, sizeof(msg),
+        snprintf(msg,
+                 sizeof(msg),
                  "Trinary contraction step 2 (E = alpha*T*C + beta*D) failed (%s)",
                  hiptensorGetErrorString(errorCode));
         logger->logError("hiptensorContractTrinary", msg);
+        trial.fail();
         return errorCode;
     }
 
     auto totalTime = time1 + time2;
     if(logger->getLogMask() & HIPTENSOR_LOG_LEVEL_PERF_TRACE)
     {
-        int32_t m2, n2, k2;
-        std::tie(m2, n2, k2) = solution->problemDims();
-        auto bytes2 = solution->problemBytes();
+        auto totalFlops = std::size_t(2) * metrics1.mM * metrics1.mN * metrics1.mK
+                          + std::size_t(2) * metrics2.mM * metrics2.mN * metrics2.mK;
+        auto totalBytes = metrics1.mBytes + metrics2.mBytes;
 
-        auto totalFlops = std::size_t(2) * m1 * n1 * k1
-                        + std::size_t(2) * m2 * n2 * k2;
-        auto totalBytes = bytes1 + bytes2;
-
-        hiptensor::PerfMetrics metrics = {
-            solution->uid(),
-            solution->kernelName(),
-            totalTime,
-            static_cast<float>(totalFlops) / static_cast<float>(1.E9) / totalTime,
-            static_cast<float>(totalBytes) / static_cast<float>(1.E6) / totalTime
-        };
+        hiptensor::PerfMetrics metrics
+            = {solution->uid(),
+               solution->kernelName(),
+               totalTime,
+               static_cast<float>(totalFlops) / static_cast<float>(1.E9) / totalTime,
+               static_cast<float>(totalBytes) / static_cast<float>(1.E6) / totalTime};
 
         snprintf(msg,
                  sizeof(msg),
@@ -1689,8 +1838,52 @@ hiptensorStatus_t hiptensorContractTrinary(const hiptensorHandle_t handle,
 
     // Plan Cache autotune: record execution time and, once enough
     // samples have been collected, persist the fastest solution to the cache.
-    autotuneMgr->saveAutotune<hiptensor::ContractionSolution>(
-        hiptensor::AutotuneOps::Autotune_ContractionTrinary, totalTime, handle, plan);
+    trial.save(solution, totalTime);
 
     return errorCode;
+}
+
+hiptensorStatus_t hiptensorContractTrinary(const hiptensorHandle_t handle,
+                                           const hiptensorPlan_t   plan,
+                                           const void*             alpha,
+                                           const void*             A,
+                                           const void*             B,
+                                           const void*             C,
+                                           const void*             beta,
+                                           const void*             D,
+                                           void*                   E,
+                                           void*                   workspace,
+                                           uint64_t                workspaceSize,
+                                           hipStream_t             stream)
+{
+    hiptensor::backend::LaunchConfig cfg;
+    cfg.stream = stream;
+
+    // Plans run on the backend selected when they were created.
+    if(handle == nullptr || plan == nullptr || plan->mBackend == nullptr)
+    {
+        return hiptensor::ckbackend::contractTrinary(
+            handle, plan, alpha, A, B, C, beta, D, E, workspace, workspaceSize, cfg);
+    }
+
+    hiptensor::backend::Scalars scalars;
+    scalars.alpha = alpha;
+    scalars.beta  = beta;
+
+    hiptensor::backend::Buffers buffers;
+    buffers.A   = A;
+    buffers.B   = B;
+    buffers.C   = C;
+    buffers.D   = D;
+    buffers.out = E;
+
+    return hiptensor::backend::executePlan("hiptensorContractTrinary",
+                                           hiptensor::backend::OpKind::ContractionTrinary,
+                                           handle,
+                                           plan,
+                                           scalars,
+                                           buffers,
+                                           workspace,
+                                           workspaceSize,
+                                           cfg);
 }

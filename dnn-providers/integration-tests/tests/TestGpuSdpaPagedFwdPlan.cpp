@@ -102,20 +102,20 @@ flatbuffers::FlatBufferBuilder makePagedGraph(const PagedLayout& layout = {})
         add(9, "PageTableV", DataType::INT32, vTableStrides, layout.vTableDims);
     }
 
-    auto sdpaAttrs = CreateSdpaAttributes(builder, &attrs);
+    const auto sdpaAttrs = CreateSdpaAttributes(builder, &attrs);
     std::vector<flatbuffers::Offset<Node>> nodes;
     nodes.push_back(CreateNodeDirect(builder,
                                      "sdpa_fwd_node",
                                      DataType::FLOAT,
                                      NodeAttributes::SdpaAttributes,
                                      sdpaAttrs.Union()));
-    auto graph = CreateGraphDirect(builder,
-                                   "SdpaFwdPagedGraph",
-                                   DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   DataType::FLOAT,
-                                   &tensors,
-                                   &nodes);
+    const auto graph = CreateGraphDirect(builder,
+                                         "SdpaFwdPagedGraph",
+                                         DataType::FLOAT,
+                                         DataType::FLOAT,
+                                         DataType::FLOAT,
+                                         &tensors,
+                                         &nodes);
     builder.Finish(graph);
     return builder;
 }
@@ -135,7 +135,7 @@ void expectExecutorMatchesCpuExecutor(const PagedLayout& layout,
                                       const std::vector<int32_t>& kBlocks,
                                       const std::vector<int32_t>& vBlocks)
 {
-    auto graph = makePagedGraph(layout);
+    const auto graph = makePagedGraph(layout);
 
     hipdnn_test_sdk::utilities::CpuReferenceGraphExecutor cpuExecutor;
     ASSERT_TRUE(cpuExecutor.isApplicable(graph.GetBufferPointer(), graph.GetSize()));
@@ -203,10 +203,10 @@ const std::vector<int32_t> V_BLOCKS = {2, 0, 1, 0};
 
 } // namespace
 
-TEST(TestGpuSdpaPagedFwdPlan, ExecutorMatchesCpuExecutor)
+TEST(TestGpuSdpaPagedFwdPlanDevice, ExecutorMatchesCpuExecutor)
 {
     SKIP_IF_NO_DEVICES();
-    auto graph = makePagedGraph();
+    const auto graph = makePagedGraph();
 
     hipdnn_integration_tests::gpu_graph_executor::GpuReferenceGraphExecutor gpuExecutor;
     ASSERT_TRUE(gpuExecutor.isApplicable(graph.GetBufferPointer(), graph.GetSize()));
@@ -280,7 +280,7 @@ TEST(TestGpuSdpaPagedFwdPlan, ExecutorMatchesCpuExecutor)
 
 // K and V are paged by different tables over containers with different block sizes: each side is
 // addressed through its own table and its own block size.
-TEST(TestGpuSdpaPagedFwdPlan, PerSideTablesAndBlockSizesMatchCpuExecutor)
+TEST(TestGpuSdpaPagedFwdPlanDevice, PerSideTablesAndBlockSizesMatchCpuExecutor)
 {
     SKIP_IF_NO_DEVICES();
     PagedLayout layout;
@@ -290,7 +290,7 @@ TEST(TestGpuSdpaPagedFwdPlan, PerSideTablesAndBlockSizesMatchCpuExecutor)
 }
 
 // Only K is paged; V is dense.
-TEST(TestGpuSdpaPagedFwdPlan, OnlyKPagedMatchesCpuExecutor)
+TEST(TestGpuSdpaPagedFwdPlanDevice, OnlyKPagedMatchesCpuExecutor)
 {
     SKIP_IF_NO_DEVICES();
     PagedLayout layout;
@@ -300,7 +300,7 @@ TEST(TestGpuSdpaPagedFwdPlan, OnlyKPagedMatchesCpuExecutor)
 }
 
 // Only V is paged (blocks of 4); K is dense.
-TEST(TestGpuSdpaPagedFwdPlan, OnlyVPagedMatchesCpuExecutor)
+TEST(TestGpuSdpaPagedFwdPlanDevice, OnlyVPagedMatchesCpuExecutor)
 {
     SKIP_IF_NO_DEVICES();
     PagedLayout layout;

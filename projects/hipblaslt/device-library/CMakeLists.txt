@@ -53,9 +53,6 @@ endif()
 if(NOT DEFINED HIPBLASLT_ENABLE_LAZY_LOAD OR NOT HIPBLASLT_ENABLE_LAZY_LOAD)
     list(APPEND _codegen_product_args LAZY_LOAD "${HIPBLASLT_ENABLE_LAZY_LOAD}")
 endif()
-if(HIPBLASLT_ENABLE_GEMM_A2A_FUSION)
-    list(APPEND _codegen_product_args GEMM_A2A_FUSION "${HIPBLASLT_ENABLE_GEMM_A2A_FUSION}")
-endif()
 
 create_device_library(
     TARGET tensilelite-device-libraries
@@ -67,6 +64,20 @@ create_device_library(
     ${_codegen_host_sanitizer_args}
     ${_codegen_product_args}
 )
+
+if(ORIGAMI_ENABLE_NN)
+    include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/OrigamiNNWeights.cmake)
+    # Downloaded weights live in shared/origami/data/nn/tilewright/<arch>/.
+    get_filename_component(_origami_nn_tilewright
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../../shared/origami/data/nn/tilewright" ABSOLUTE)
+    foreach(_arch IN LISTS GPU_TARGETS)
+        origami_nn_colocate_weights(
+            "${_arch}"
+            "${_origami_nn_tilewright}/${_arch}"
+            "${HIPBLASLT_TENSILE_LIBPATH}"
+            tensilelite-device-libraries)
+    endforeach()
+endif()
 
 if(HIPBLASLT_ENABLE_EXTOPS)
     add_subdirectory(extops)

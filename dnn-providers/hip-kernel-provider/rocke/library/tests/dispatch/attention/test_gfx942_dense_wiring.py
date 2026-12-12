@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MIT
 """Unit tests for the gfx942 ``attention_dense`` dispatcher wiring.
 
-Required by ``library/dispatch/AGENTS.md`` step 4. Covers:
+Required by ``library/dispatch/AGENTS.md`` step 5 of "How to add a new
+specialized candidate". Covers:
   - the candidate is registered and discoverable, with the right spec_id/algorithm
   - OPT-IN ONLY: nothing short of pinning ``algorithm`` + ``spec_id`` selects it,
     despite priority 3 outranking every other attention candidate
@@ -48,6 +49,7 @@ from kernels.gfx942.attention_dense import (
     supports_attention_dense,
 )
 from rocke.helpers.magic_division import calculate_magic_numbers
+from rocke.tests.host_arrays import HostArray
 
 _NAME = "attention_gfx942_dense"
 _SPEC_ID = "gfx942_dense"
@@ -247,12 +249,16 @@ class TestGfx942DenseSupportGates(unittest.TestCase):
         # The default tile depends on the shape (128 rows when the 256-row grid
         # would leave CUs idle), so the expected tile is read from the default spec
         # the factory builds (dispatch refuses it, so it cannot come from dispatch).
-        # 1152 is a block_n multiple, so only the query length is named there.
+        # 1088 is a block_n multiple, so only the query length is named there. It is
+        # partial at either row count (1152 = 9 x 128 is whole at 128 rows and would
+        # stop pinning the tile if the pick moved). 500 takes the 128-row tile.
+        tiles = set()
         with _Gfx942Arch():
-            for seqlen in (1152, 1000):
+            for seqlen in (1088, 1000, 500):
                 with self.subTest(seqlen=seqlen):
                     req = _req(seqlen_q=seqlen, seqlen_k=seqlen)
                     spec = tuned_base_spec(req)
+                    tiles.add((spec.block_m, spec.block_n))
                     self.assertNotEqual(seqlen % spec.block_m, 0)
                     ok, why = _candidate().admits(req)
                     self.assertFalse(ok)
@@ -271,6 +277,9 @@ class TestGfx942DenseSupportGates(unittest.TestCase):
                         self.assertIn(kv_part, why)
                     else:
                         self.assertNotIn("seqlen_kv", why)
+        # The lengths must reach more than one tile, or a helper that always names
+        # one registered pair would pass.
+        self.assertGreater(len(tiles), 1, tiles)
 
 
 class TestGfx942BottomRightSafety(unittest.TestCase):
@@ -1025,7 +1034,7 @@ class TestGfx942DensePersistentRuntimeShape(unittest.TestCase):
 
 class TestGfx942SlidingWindow(unittest.TestCase):
     """Sliding-window pass-through and capability tests, mirroring gfx950's suite.
-    The key-less-row refusal is gfx942's own: gfx950's kernel zeroes those rows."""
+    Rows with no key are zeroed by the kernel on gfx942 as on gfx950."""
 
     @staticmethod
     def _windowed_spec(seqlen_kv, **kw) -> Gfx942AttentionDenseSpec:
@@ -1045,32 +1054,29 @@ class TestGfx942SlidingWindow(unittest.TestCase):
             **kw,
         )
 
-    def test_supports_rejects_a_window_that_leaves_rows_no_key(self):
+    def test_supports_accepts_a_window_that_leaves_rows_no_key(self):
         """Row q keeps keys (q - W, q]; once seqlen_q - seqlen_kv >= W the last rows keep
-        none, and without a sink or the LSE path they would average V. 512/256 at
-        256/64 passes the block-level zero-trip guard (the last block starts at tile 2
-        of 4) yet rows from 383 see no key."""
-        for seqlen_kv, ok_expected in (
-            (256, False),
-            (384, False),
-            (448, True),
-            (512, True),
-        ):
-            with self.subTest(seqlen_kv=seqlen_kv):
-                spec = self._windowed_spec(seqlen_kv)
-                ok, why = supports_attention_dense(spec, arch="gfx942")
-                self.assertEqual(ok, ok_expected, why)
-                if not ok:
-                    self.assertIn("see no key", why)
+        none. The kernel writes 0 for them, so the window is admitted at every
+        seqlen_kv, with or without sinks or the LSE path. 512/256 at 256/64 has its
+        last block start at tile 2 of 4, yet rows from 383 see no key."""
+        for seqlen_kv in (256, 384, 448, 512):
+            for extra in ({}, {"use_sinks": True}, {"emit_lse": True}):
+                with self.subTest(seqlen_kv=seqlen_kv, **extra):
+                    spec = self._windowed_spec(seqlen_kv, **extra)
+                    ok, why = supports_attention_dense(spec, arch="gfx942")
+                    self.assertTrue(ok, why)
 
-    def test_supports_accepts_key_less_window_rows_with_sinks_or_lse(self):
-        """Sinks seed the softmax (a key-less row is 0) and the LSE path zeroes
-        key-less rows, so the row rule leaves both alone."""
-        for exempt in ("use_sinks", "emit_lse"):
-            with self.subTest(exempt=exempt):
-                spec = self._windowed_spec(256, **{exempt: True})
-                ok, why = supports_attention_dense(spec, arch="gfx942")
-                self.assertTrue(ok, why)
+    def test_emit_lse_does_not_change_the_tile_of_a_keyless_window(self):
+        """512 rows over 256 keys under a 128-key window leaves rows 383.. keyless. With
+        LSE on or off dispatch must pick the same tile: the narrow-window tile is chosen
+        by what the kernel supports, and keyless rows no longer depend on LSE."""
+        shape = dict(seqlen_q=512, seqlen_k=256, sliding_window=128)
+        with _Gfx942Arch():
+            plain = _spec(_req(**shape))
+            with_lse = _spec(_req(**shape, emit_lse=True))
+        self.assertEqual(
+            (plain.block_m, plain.block_n), (with_lse.block_m, with_lse.block_n)
+        )
 
     def test_sliding_window_zero_by_default(self):
         with _Gfx942Arch():
@@ -1149,28 +1155,25 @@ class TestGfx942Sinks(unittest.TestCase):
                         ).name,
                     )
 
-    def test_empty_last_window_admitted_only_with_sinks(self):
+    def test_empty_last_window_admitted_and_dispatched(self):
         """Sq > Skv puts the last query block's window past seqlen_kv, a zero-trip
-        KV loop. Without sinks that is NaN and must fall through; with sinks it is a
-        well-defined 0 output and this arm must claim it, on both grids."""
+        KV loop on the default grid. The kernel writes 0 for those rows, so this arm
+        claims the shape on both grids, with or without sinks."""
         shape = dict(seqlen_q=1024, seqlen_k=256, sliding_window=128)
         with _Gfx942Arch():
             for persistent in (False, True):
                 knobs = (("persistent", persistent),)
-                with self.subTest(persistent=persistent):
-                    ok, why = _candidate().admits(_req(**shape, tuning_knobs=knobs))
-                    self.assertFalse(ok)
-                    self.assertIn("zero-trip", why)
-                    req = _req(**shape, use_sinks=True, tuning_knobs=knobs)
-                    ok, why = _candidate().admits(req)
-                    self.assertTrue(ok, why)
-                    self.assertEqual(dispatch_attention(req).candidate.name, _NAME)
+                for sinks in ({}, {"use_sinks": True}):
+                    with self.subTest(persistent=persistent, **sinks):
+                        req = _req(**shape, **sinks, tuning_knobs=knobs)
+                        ok, why = _candidate().admits(req)
+                        self.assertTrue(ok, why)
+                        self.assertEqual(dispatch_attention(req).candidate.name, _NAME)
 
-    def test_window_leaving_rows_keyless_admitted_only_with_sinks_or_lse(self):
-        """512/256 at 256/64 with a 128-key window passes the block-level zero-trip
-        guard (the last block's window starts at key tile 2 of 4), yet rows from 383
-        see no key and would average V. Both dense candidates refuse it unless sinks
-        or the LSE path handle those rows."""
+    def test_window_leaving_rows_keyless_is_admitted(self):
+        """512/256 at 256/64 with a 128-key window: the last block's window starts at
+        key tile 2 of 4, yet rows from 383 see no key. Both dense candidates admit it
+        with or without sinks or the LSE path, because the kernel zeroes those rows."""
         shape = dict(seqlen_q=512, seqlen_k=256, sliding_window=128)
         knobs = (("block_m", 256),)
         by_name = {c.name: c for c in attention_candidates()}
@@ -1180,17 +1183,12 @@ class TestGfx942Sinks(unittest.TestCase):
                 ("attention_gfx942_dense_qbminor", "gfx942_dense_qbminor"),
             ):
                 candidate = by_name[name]
-                with self.subTest(candidate=name):
-                    ok, why = candidate.admits(
-                        _req(**shape, spec_id=spec_id, tuning_knobs=knobs)
-                    )
-                    self.assertFalse(ok)
-                    self.assertIn("see no key", why)
-                    for exempt in (dict(use_sinks=True), dict(emit_lse=True)):
+                for extra in ({}, dict(use_sinks=True), dict(emit_lse=True)):
+                    with self.subTest(candidate=name, **extra):
                         ok, why = candidate.admits(
-                            _req(**shape, spec_id=spec_id, tuning_knobs=knobs, **exempt)
+                            _req(**shape, spec_id=spec_id, tuning_knobs=knobs, **extra)
                         )
-                        self.assertTrue(ok, f"{exempt}: {why}")
+                        self.assertTrue(ok, why)
 
     def test_auto_sinks_request_does_not_select_dense(self):
         """Opt-in still holds for sink requests."""
@@ -1203,11 +1201,9 @@ class TestGfx942Sinks(unittest.TestCase):
 
 class TestGfx942SinksValidation(unittest.TestCase):
     """run_attention_dense_torch validates ``sinks`` before compiling anything, so
-    these run on CPU with duck-typed stand-ins for the tensors."""
+    these run on CPU with host-only stand-ins for the device arrays."""
 
     def _run(self, *, use_sinks, sinks):
-        from types import SimpleNamespace
-
         from kernels.gfx942.attention_dense import (
             AttentionDenseSpec,
             run_attention_dense_torch,
@@ -1224,8 +1220,8 @@ class TestGfx942SinksValidation(unittest.TestCase):
             use_sinks=use_sinks,
         )
         qshape = (1, 512, 8, 64)
-        q = SimpleNamespace(shape=qshape, dtype="bfloat16")
-        kv = SimpleNamespace(shape=qshape)
+        q = HostArray(qshape, "bf16")
+        kv = HostArray(qshape, "bf16")
         with self.assertRaises(ValueError) as cm:
             run_attention_dense_torch(
                 spec=spec, q=q, k=kv, v=kv, out=q, scale=0.125, sinks=sinks
@@ -1233,14 +1229,12 @@ class TestGfx942SinksValidation(unittest.TestCase):
         return str(cm.exception)
 
     @staticmethod
-    def _sinks(shape=(8,), dtype="bfloat16", contiguous=True, cuda=True):
-        from types import SimpleNamespace
-
-        return SimpleNamespace(
-            shape=shape,
-            dtype=dtype,
-            is_contiguous=lambda: contiguous,
-            is_cuda=cuda,
+    def _sinks(shape=(8,), dtype="bf16", contiguous=True, on_gpu=True):
+        return HostArray(
+            shape,
+            dtype,
+            strides=None if contiguous else (2,),
+            device=0 if on_gpu else None,
         )
 
     def test_sinks_rejected_when_use_sinks_false(self):
@@ -1256,19 +1250,18 @@ class TestGfx942SinksValidation(unittest.TestCase):
         self.assertIn("sinks must have shape (8,), got (16,)", msg)
 
     def test_sinks_wrong_dtype_rejected(self):
-        msg = self._run(use_sinks=True, sinks=self._sinks(dtype="float16"))
+        msg = self._run(use_sinks=True, sinks=self._sinks(dtype="fp16"))
         self.assertIn("must match q dtype", msg)
 
     def test_sinks_non_contiguous_rejected(self):
         msg = self._run(use_sinks=True, sinks=self._sinks(contiguous=False))
         self.assertIn("sinks must be contiguous", msg)
 
-    def test_sinks_cpu_tensor_rejected(self):
-        msg = self._run(use_sinks=True, sinks=self._sinks(cuda=False))
-        self.assertEqual(msg, "sinks must be a CUDA tensor")
+    def test_sinks_host_array_rejected(self):
+        msg = self._run(use_sinks=True, sinks=self._sinks(on_gpu=False))
+        self.assertEqual(msg, "sinks must be a GPU array")
 
     def test_valid_sinks_pass_validation_and_reach_compile(self):
-        from types import SimpleNamespace
         from unittest import mock
 
         import kernels.gfx942.attention_dense as ad
@@ -1284,8 +1277,8 @@ class TestGfx942SinksValidation(unittest.TestCase):
             dtype="bf16",
             use_sinks=True,
         )
-        q = SimpleNamespace(shape=(1, 256, 16, 128), dtype="bfloat16")
-        kv = SimpleNamespace(shape=(1, 256, 4, 128))
+        q = HostArray((1, 256, 16, 128), "bf16")
+        kv = HostArray((1, 256, 4, 128), "bf16")
         sentinel = RuntimeError("reached-compile")
 
         ad._DENSE_LAUNCHER_CACHE.clear()
@@ -1313,17 +1306,9 @@ class TestGfx942SinksBinding(unittest.TestCase):
     _NHEAD_Q = 16
 
     def _sinks(self, shape=None):
-        from types import SimpleNamespace
-
-        return SimpleNamespace(
-            shape=shape or (self._NHEAD_Q,),
-            dtype="bfloat16",
-            is_contiguous=lambda: True,
-            is_cuda=True,
-        )
+        return HostArray(shape or (self._NHEAD_Q,), "bf16")
 
     def _launch(self, *, use_sinks=True, tensor_sinks=None, launch_sinks=None):
-        from types import SimpleNamespace
         from unittest import mock
 
         import kernels.gfx942.attention_dense as ad
@@ -1333,8 +1318,8 @@ class TestGfx942SinksBinding(unittest.TestCase):
                 _req(nhead_q=self._NHEAD_Q, nhead_k=4, use_sinks=use_sinks)
             )
         self.assertEqual(r.candidate.name, _NAME)
-        q = SimpleNamespace(shape=(1, 2048, self._NHEAD_Q, 128), dtype="bfloat16")
-        kv = SimpleNamespace(shape=(1, 2048, 4, 128))
+        q = HostArray((1, 2048, self._NHEAD_Q, 128), "bf16")
+        kv = HostArray((1, 2048, 4, 128), "bf16")
         tensors = {"q": q, "k": kv, "v": kv, "out": q}
         if tensor_sinks is not None:
             tensors["sinks"] = tensor_sinks

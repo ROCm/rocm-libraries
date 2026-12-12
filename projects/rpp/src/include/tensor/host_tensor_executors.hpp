@@ -112,8 +112,6 @@ RppStatus subtract_scalar_f32_f32_host_tensor(Rpp32f* srcPtr, RpptGenericDescPtr
 /**************************************** AUDIO AUGMENTATIONS
  * ****************************************/
 
-#ifdef AUDIO_SUPPORT
-
 // -------------------- down_mixing --------------------
 
 RppStatus down_mixing_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
@@ -178,8 +176,6 @@ RppStatus audio_tensor_add_tensor_host(Rpp32f* srcPtr1, Rpp32f* srcPtr2, RpptDes
 RppStatus audio_tensor_mul_scalar_host(Rpp32f* srcPtr, Rpp32f scalarValue, RpptDescPtr srcDescPtr,
                                        Rpp32f* dstPtr, RpptDescPtr dstDescPtr,
                                        Rpp32s* srcLengthTensor, rpp::Handle& handle);
-
-#endif  // AUDIO_SUPPORT
 
 /**************************************** BITWISE OPERATIONS
  * ****************************************/
@@ -349,24 +345,24 @@ RppStatus color_cast_i8_i8_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rp
 RppStatus color_temperature_u8_u8_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
                                               RpptDescPtr dstDescPtr, Rpp32s* adjustmentValueTensor,
                                               RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                              RppLayoutParams layoutParams);
+                                              RppLayoutParams layoutParams, rpp::Handle& handle);
 
 RppStatus color_temperature_f32_f32_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr,
                                                 Rpp32f* dstPtr, RpptDescPtr dstDescPtr,
                                                 Rpp32s* adjustmentValueTensor,
                                                 RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                                RppLayoutParams layoutParams);
+                                                RppLayoutParams layoutParams, rpp::Handle& handle);
 
 RppStatus color_temperature_f16_f16_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr,
                                                 Rpp16f* dstPtr, RpptDescPtr dstDescPtr,
                                                 Rpp32s* adjustmentValueTensor,
                                                 RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                                RppLayoutParams layoutParams);
+                                                RppLayoutParams layoutParams, rpp::Handle& handle);
 
 RppStatus color_temperature_i8_i8_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
                                               RpptDescPtr dstDescPtr, Rpp32s* adjustmentValueTensor,
                                               RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                              RppLayoutParams layoutParams);
+                                              RppLayoutParams layoutParams, rpp::Handle& handle);
 
 // -------------------- color_twist --------------------
 

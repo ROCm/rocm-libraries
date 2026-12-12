@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -74,11 +75,54 @@ const TensorAttributesT& findTensor(const GraphT& graph, const std::string& name
 
 } // namespace
 
+TEST(TestFlatbufferGraphMutators, MutateGraphAppliesTheMutationAndLeavesTheSourceUntouched)
+{
+    const auto source = pack(makeMixedTensorGraph());
+
+    const auto mutated = mutateGraph(source, [](GraphT& graph) { graph.name = "mutated"; });
+
+    EXPECT_EQ(UnPackGraph(mutated.GetBufferPointer())->name, "mutated");
+    EXPECT_NE(UnPackGraph(source.GetBufferPointer())->name, "mutated");
+}
+
+TEST(TestFlatbufferGraphMutators, MatmulBiasActivGraphPlacesBiasInRequestedOperand)
+{
+    for(const bool biasInFirstOperand : {false, true})
+    {
+        SCOPED_TRACE(biasInFirstOperand ? "bias in in_0" : "bias in in_1");
+        const auto builder = createValidMatmulBiasActivGraph({4, 8},
+                                                             {8, 1},
+                                                             {8, 5},
+                                                             {5, 1},
+                                                             {4, 5},
+                                                             {5, 1},
+                                                             true,
+                                                             PointwiseMode::RELU_FWD,
+                                                             std::nullopt,
+                                                             std::nullopt,
+                                                             std::nullopt,
+                                                             DataType::FLOAT,
+                                                             std::nullopt,
+                                                             biasInFirstOperand);
+        const auto graph = UnPackGraph(builder.GetBufferPointer());
+
+        ASSERT_GE(graph->nodes.size(), 2u);
+        const auto* bias = graph->nodes[1]->attributes.AsPointwiseAttributes();
+        ASSERT_NE(bias, nullptr);
+        const int64_t matmulOut = findTensor(*graph, "C_matmul").uid;
+        const int64_t biasTensor = findTensor(*graph, "bias").uid;
+
+        EXPECT_EQ(bias->in_0_tensor_uid, biasInFirstOperand ? biasTensor : matmulOut);
+        EXPECT_EQ(bias->in_1_tensor_uid, biasInFirstOperand ? matmulOut : biasTensor);
+        EXPECT_EQ(bias->out_0_tensor_uid, findTensor(*graph, "C_bias").uid);
+    }
+}
+
 TEST(TestFlatbufferGraphMutators, RaggedTensorMarksFirstNonVirtualTensor)
 {
-    auto mixed = makeMixedTensorGraph();
+    const auto mixed = makeMixedTensorGraph();
 
-    auto builder = makeGraphWithRaggedTensor(pack(mixed));
+    const auto builder = makeGraphWithRaggedTensor(pack(mixed));
     const auto graph = UnPackGraph(builder.GetBufferPointer());
 
     ASSERT_EQ(graph->tensors.size(), mixed.tensors.size());
@@ -97,16 +141,16 @@ TEST(TestFlatbufferGraphMutators, RaggedTensorThrowsWhenNoTensorIsNonVirtual)
     virtualTensor->virtual_ = true;
     graph.tensors.push_back(std::move(virtualTensor));
 
-    auto builder = pack(graph);
+    const auto builder = pack(graph);
     EXPECT_THROW(makeGraphWithRaggedTensor(builder.GetBufferPointer()), std::runtime_error);
     EXPECT_THROW(makeGraphWithRaggedTensor(createEmptyValidGraph()), std::runtime_error);
 }
 
 TEST(TestFlatbufferGraphMutators, TensorAlignmentSetsOnlyFirstDeviceTensor)
 {
-    auto builder = pack(makeMixedTensorGraph());
+    const auto builder = pack(makeMixedTensorGraph());
 
-    auto realigned = makeGraphWithTensorAlignment(builder.GetBufferPointer(), 8);
+    const auto realigned = makeGraphWithTensorAlignment(builder.GetBufferPointer(), 8);
     const auto graph = UnPackGraph(realigned.GetBufferPointer());
 
     constexpr int64_t DEFAULT_ALIGNMENT = 16;
@@ -119,7 +163,7 @@ TEST(TestFlatbufferGraphMutators, TensorAlignmentSetsOnlyFirstDeviceTensor)
 
 TEST(TestFlatbufferGraphMutators, TensorAlignmentAppliesToBuiltGraph)
 {
-    auto realigned = makeGraphWithTensorAlignment(createValidMatmulGraph(), 32);
+    const auto realigned = makeGraphWithTensorAlignment(createValidMatmulGraph(), 32);
     const auto graph = UnPackGraph(realigned.GetBufferPointer());
 
     ASSERT_FALSE(graph->tensors.empty());

@@ -10,6 +10,7 @@
 
 #include "definitions.h"
 #include "handle.h"
+#include "mx_scale_format.hpp"
 #include "rocblaslt.h"
 #include "rocblaslt_mat_utils.hpp"
 #include "tensile_host.hpp"
@@ -19,6 +20,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <type_traits>
 #include <vector>
@@ -109,6 +111,8 @@ namespace
     static_assert(sizeof(GroupedRecordMX) == 228, "grouped MX record layout changed");
 
     constexpr size_t kRecordAlignment = 256;
+    // The records hold each group's sizes and leading dimensions as 32-bit unsigned values.
+    constexpr int64_t kMaxRecordDim = std::numeric_limits<uint32_t>::max();
     // Used for the reduction dimension when neither a scalar K nor an average hint is set.
     // It only steers selection and split-K; any value gives correct results.
     constexpr int64_t kDefaultK = 512;
@@ -144,20 +148,17 @@ namespace
         return mxBlockSize(desc->scaleAType);
     }
 
-    // Whether a kernel's in-device scale layout (Tensile MXScaleFormat) is the one the
-    // caller's scale mode provides: pre-swizzled for the _EXT mode, unswizzled otherwise.
+    // Whether a kernel's in-device scale layout (Tensile MXScaleFormat) is one the
+    // caller's scale modes provide.
     bool scaleFormatMatches(rocblaslt_handle             handle,
                             rocblaslt_matmul_desc        desc,
                             const rocblaslt_matmul_algo& algo)
     {
-        if(!isMX(desc))
+        const auto need = rocblaslt_mx_scale_need_for(desc->scaleAType, desc->scaleBType);
+        if(need == rocblaslt_mx_scale_need::Any)
             return true;
-        constexpr int kHostPreSwizzle = 1;
-        int           format          = getMXScaleFormatFromAlgoIndex(handle, algo);
-        if(format < 0)
-            return false;
-        return (desc->scaleAType == ScalingFormat::Block_32_UE8M0_32_8_EXT)
-               == (format == kHostPreSwizzle);
+        const int format = getMXScaleFormatFromAlgoIndex(handle, algo);
+        return format >= 0 && rocblaslt_mx_scale_layout_ok(need, format);
     }
 
     size_t recordBytes(int groupCount, bool mx)
@@ -172,7 +173,8 @@ namespace
         return l->batch_mode == HIPBLASLT_BATCH_MODE_GROUPED;
     }
 
-    // Host problem shapes: group 0 is rows0 x cols0, every other group rows x cols.
+    // Host problem shapes: group 0 is rows0 x cols0, every other group rows x cols, except
+    // that with used > 0 the groups from used on are rows x 0 and have no tiles.
     struct Placeholders
     {
         int64_t rows0 = 0;
@@ -180,11 +182,12 @@ namespace
         int64_t rows  = 0;
         int64_t cols  = 0;
         int64_t k     = 0;
+        int64_t used  = 0;
 
         bool operator==(const Placeholders& o) const
         {
             return rows0 == o.rows0 && cols0 == o.cols0 && rows == o.rows && cols == o.cols
-                   && k == o.k;
+                   && k == o.k && used == o.used;
         }
     };
 
@@ -224,6 +227,23 @@ namespace
                 log_error(__func__, "grouped layouts must be column major");
                 return rocblaslt_status_invalid_value;
             }
+            // Per-group arrays are in device memory, so only the uniform values are checked
+            // here; packGroupedRecords skips a group whose per-group values do not fit.
+            constexpr uint64_t maxDim = kMaxRecordDim;
+            if((!l->rows_array && l->m > maxDim) || (!l->cols_array && l->n > maxDim)
+               || (!l->ld_array && (l->ld < 0 || l->ld > kMaxRecordDim)))
+            {
+                log_error(__func__,
+                          "grouped rows, cols and leading dimensions must be at least 0 and less "
+                          "than 2^32",
+                          "rows",
+                          l->m,
+                          "cols",
+                          l->n,
+                          "ld",
+                          l->ld);
+                return rocblaslt_status_invalid_size;
+            }
         }
         if(matC->type != matD->type)
         {
@@ -253,6 +273,12 @@ namespace
            || desc->scaleE || desc->amaxD)
         {
             log_error(__func__, "grouped GEMM does not support epilogues or scaling other than MX");
+            return rocblaslt_status_invalid_value;
+        }
+        RocblasltFusionInfo fusedInfo;
+        if(rocblaslt_resolve_fused_a2a(*desc, fusedInfo) || fusedInfo.misattached)
+        {
+            log_error(__func__, "grouped GEMM does not support a fused all-to-all");
             return rocblaslt_status_invalid_value;
         }
         if(mx && kIsUniform(desc, matA) && uniformK(desc, matA) % mxBlock(desc) != 0)
@@ -305,8 +331,9 @@ namespace
 
     // Placeholders whose total tile count bounds the real problems for any tile size, so
     // the grid computed from them covers every launch within the hints. With per-group
-    // columns summing to at most S, Mmax x S plus G - 1 groups of Mmax x 1 is such a bound,
-    // and usually far tighter than G x Mmax x Nmax.
+    // columns summing to at most S, at most min(G, S) groups have columns, and each adds at
+    // most one partial column tile; so Mmax x S plus min(G, S) - 1 groups of Mmax x 1 (the
+    // other groups empty) is such a bound, and usually far tighter than G x Mmax x Nmax.
     rocblaslt_status boundPlaceholders(rocblaslt_matmul_desc          desc,
                                        rocblaslt_matrix_layout        matA,
                                        rocblaslt_matrix_layout        matD,
@@ -333,22 +360,26 @@ namespace
         double best = double(groups) * double(maxRows) * double(maxCols);
         if(totalCols > 0)
         {
-            double cost = double(maxRows) * double(totalCols + groups - 1);
+            const int64_t used = std::min(groups, totalCols);
+            double        cost = double(maxRows) * double(totalCols + used - 1);
             if(cost < best)
             {
                 best      = cost;
                 out.cols0 = totalCols;
                 out.cols  = 1;
+                out.used  = used;
             }
         }
         if(totalRows > 0)
         {
-            double cost = double(maxCols) * double(totalRows + groups - 1);
+            const int64_t used = std::min(groups, totalRows);
+            double        cost = double(maxCols) * double(totalRows + used - 1);
             if(cost < best)
             {
                 out.rows0 = totalRows;
                 out.rows  = 1;
                 out.cols0 = out.cols = maxCols;
+                out.used             = used;
             }
         }
         return rocblaslt_status_success;
@@ -430,7 +461,7 @@ namespace
         for(int g = 0; g < groups; g++)
         {
             int64_t m = g == 0 ? p.rows0 : p.rows;
-            int64_t n = g == 0 ? p.cols0 : p.cols;
+            int64_t n = g == 0 ? p.cols0 : (p.used == 0 || g < p.used) ? p.cols : 0;
             auto*   l = &layouts[4 * static_cast<size_t>(g)];
             if(desc->op_A == HIPBLAS_OP_N)
                 setLayout(l[0], matA->type, m, p.k);
@@ -587,6 +618,18 @@ namespace
         return (v + multiple - 1) / multiple * multiple;
     }
 
+    __device__ bool fitsRecord(int64_t v)
+    {
+        return v >= 0 && v <= kMaxRecordDim;
+    }
+
+    // Unsigned, because two values below 2^32 can multiply past INT64_MAX and the columns of
+    // A, B and C are not checked. The record keeps the low 32 bits.
+    __device__ uint32_t batchStride(int64_t ld, int64_t cols)
+    {
+        return static_cast<uint32_t>(static_cast<uint64_t>(ld) * static_cast<uint64_t>(cols));
+    }
+
     // Packed strides of an MX scale tensor, which has the sizes of its data tensor with K
     // replaced by padded K blocks and the free dimension padded.
     __device__ void mxScaleStrides(
@@ -611,6 +654,15 @@ namespace
         groupShape(args.c, g, cRows, cCols, ldC);
         groupShape(args.d, g, m, n, ldD);
         int64_t k = args.transA ? aRows : aCols;
+        // The host cannot check per-group values. A group with a size or leading dimension
+        // that the record cannot hold gets the record of a 0 x 0 group with K = 0, so it has
+        // no tiles and its D is not written. None of its values reach the strides below.
+        if(!fitsRecord(m) || !fitsRecord(n) || !fitsRecord(k) || !fitsRecord(ldA)
+           || !fitsRecord(ldB) || !fitsRecord(ldC) || !fitsRecord(ldD))
+        {
+            m = n = k = aCols = bCols = cCols = 0;
+            ldA = ldB = ldC = ldD = 1;
+        }
 
         float alpha = loadScalar(args.alphaMode, args.alphaValue, args.alphaPtr, g);
         float beta  = loadScalar(args.betaMode, args.betaValue, args.betaPtr, g);
@@ -628,13 +680,13 @@ namespace
         r.c             = const_cast<void*>(args.cPtrs[g]);
         r.d             = args.dPtrs[g];
         r.strideD1      = static_cast<uint32_t>(ldD);
-        r.strideD2      = static_cast<uint32_t>(ldD * n);
+        r.strideD2      = batchStride(ldD, n);
         r.strideC1      = static_cast<uint32_t>(ldC);
-        r.strideC2      = static_cast<uint32_t>(ldC * cCols);
+        r.strideC2      = batchStride(ldC, cCols);
         r.strideA1      = static_cast<uint32_t>(ldA);
-        r.strideA2      = static_cast<uint32_t>(ldA * aCols);
+        r.strideA2      = batchStride(ldA, aCols);
         r.strideB1      = static_cast<uint32_t>(ldB);
-        r.strideB2      = static_cast<uint32_t>(ldB * bCols);
+        r.strideB2      = batchStride(ldB, bCols);
         memset(r.alpha, 0, sizeof(r.alpha));
         memset(r.beta, 0, sizeof(r.beta));
         memcpy(r.alpha, &alpha, sizeof(alpha));
@@ -749,8 +801,7 @@ rocblaslt_status
         if(status != rocblaslt_status_success)
             return status;
 
-        // Ask for extra candidates: some may not fit the bound problems, and with MX some
-        // expect the other scale layout.
+        // Ask for extra candidates: some may not fit the bound problems.
         const int candidateCount = isMX(desc) ? std::max(4 * requestedAlgoCount, 32)
                                               : std::max(requestedAlgoCount, 8);
         std::vector<rocblaslt_matmul_heuristic_result> candidates;
@@ -781,8 +832,6 @@ rocblaslt_status
             if(*returnAlgoCount >= requestedAlgoCount)
                 break;
             size_t ws = 0;
-            if(!scaleFormatMatches(handle, desc, candidate.algo))
-                continue;
             if(rocblaslt_is_algo_supported_cpp(handle,
                                                rocblaslt::RocGemmType::ROCBLASLT_GROUPED_GEMM,
                                                boundData,
@@ -991,27 +1040,28 @@ rocblaslt_status rocblaslt_grouped_matmul(rocblaslt_handle             handle,
             args.betaPtr   = beta;
         }
 
-        unsigned block = 256;
-        unsigned grid  = (static_cast<unsigned>(groups) + block - 1) / block;
-        if(mx)
-            hipLaunchKernelGGL(packGroupedRecords<GroupedRecordMX>,
-                               dim3(grid),
-                               dim3(block),
-                               0,
-                               stream,
-                               mxTemplate(launch->templ),
-                               args,
-                               static_cast<GroupedRecordMX*>(workspace));
-        else
-            hipLaunchKernelGGL(packGroupedRecords<GroupedRecord>,
-                               dim3(grid),
-                               dim3(block),
-                               0,
-                               stream,
-                               launch->templ,
-                               args,
-                               static_cast<GroupedRecord*>(workspace));
-        if(hipGetLastError() != hipSuccess)
+        // The launch's own status: hipGetLastError would also return an error the
+        // caller left pending, and fail a matmul that ran.
+        unsigned         block = 256;
+        unsigned         grid  = (static_cast<unsigned>(groups) + block - 1) / block;
+        const hipError_t packed
+            = mx ? rocblaslt_launch_kernel(&packGroupedRecords<GroupedRecordMX>,
+                                           dim3(grid),
+                                           dim3(block),
+                                           0,
+                                           stream,
+                                           mxTemplate(launch->templ),
+                                           args,
+                                           static_cast<GroupedRecordMX*>(workspace))
+                 : rocblaslt_launch_kernel(&packGroupedRecords<GroupedRecord>,
+                                           dim3(grid),
+                                           dim3(block),
+                                           0,
+                                           stream,
+                                           launch->templ,
+                                           args,
+                                           static_cast<GroupedRecord*>(workspace));
+        if(packed != hipSuccess)
         {
             log_error(__func__, "failed to launch the grouped record pack kernel");
             return rocblaslt_status_internal_error;

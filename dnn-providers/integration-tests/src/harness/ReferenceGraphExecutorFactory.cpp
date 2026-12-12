@@ -14,24 +14,20 @@ namespace hipdnn_integration_tests
 {
 
 std::unique_ptr<IReferenceGraphExecutor>
-    ReferenceGraphExecutorFactory::create(ReferenceExecutorType type)
+    ReferenceGraphExecutorFactory::create(ReferenceExecutorType type,
+                                          hipdnn_test_sdk::utilities::ReferenceComputePolicy policy)
 {
     switch(type)
     {
     case ReferenceExecutorType::CPU:
         HIPDNN_PLUGIN_LOG_TRACE("ReferenceGraphExecutorFactory: creating CPU reference executor");
-        return std::make_unique<CpuReferenceGraphExecutorAdapter>();
+        return std::make_unique<CpuReferenceGraphExecutorAdapter>(policy);
     case ReferenceExecutorType::GPU:
         HIPDNN_PLUGIN_LOG_TRACE("ReferenceGraphExecutorFactory: creating GPU reference executor");
-        return std::make_unique<gpu_graph_executor::GpuReferenceGraphExecutor>();
+        return std::make_unique<gpu_graph_executor::GpuReferenceGraphExecutor>(policy);
     default:
         throw std::runtime_error("Unknown reference executor type");
     }
-}
-
-std::unique_ptr<IReferenceGraphExecutor> ReferenceGraphExecutorFactory::createFromConfig()
-{
-    return create(TestConfig::get().getReferenceExecutorType());
 }
 
 } // namespace hipdnn_integration_tests

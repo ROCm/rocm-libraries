@@ -2,12 +2,21 @@
 
 ## Requirements
 
-The standalone build requires CMake 3.25.2 or newer and a C++20 compiler. The
-commands below use Ninja. The Python module requires Python 3.10 or newer with
-development headers and nanobind; CI uses nanobind 3.0.1. The Python test suite
-also requires NumPy. C++ tests require
-GoogleTest 1.12.1 or newer. See [test dependencies](#test-dependencies) for
-installed and fetched dependency options.
+The standalone build requires CMake 3.25.2 or newer, a C++20 compiler and
+OpenMP for C++; HostNumerics has no serial-only build. With Clang on Linux,
+install the LLVM OpenMP runtime, such as Ubuntu's `libomp-18-dev` for Clang 18.
+Installed-package consumers need CMake to find OpenMP at link time. The
+exported targets keep OpenMP compile flags private. LLVM's `libomp` implements
+GCC's `libgomp` interface, so a Clang consumer can use a GCC-built package.
+CMake warns when a GNU C++ consumer selects `libgomp` for a package built with
+Clang and `libomp`. Use a GCC-built package or select `libomp` in the consumer.
+
+The commands below use Ninja. The Python module requires Python 3.10 or newer
+with development headers and nanobind. CI uses nanobind 3.0.1. The Python test
+suite uses NumPy and `ml_dtypes` to check numerical results. C++ tests require
+GoogleTest 1.12.1 or newer. See
+[test dependencies](#test-dependencies) for installed and fetched dependency
+options.
 
 Test numerical behavior primarily through the Python API, using independent
 expected results. Native tests cover contracts that Python cannot exercise,
@@ -22,7 +31,7 @@ outside the source tree:
 hostnumerics_venv="$PWD/../venvs/hostnumerics"
 hostnumerics_build="$PWD/../builds/hostnumerics"
 python3 -m venv "$hostnumerics_venv"
-"$hostnumerics_venv/bin/python" -m pip install nanobind==3.0.1 numpy
+"$hostnumerics_venv/bin/python" -m pip install nanobind==3.0.1 numpy ml_dtypes
 
 cmake -S shared/hostnumerics -B "$hostnumerics_build" -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
@@ -70,20 +79,39 @@ find_package(HostNumerics CONFIG REQUIRED)
 target_link_libraries(my_target PRIVATE roc::hostnumerics)
 ```
 
-The installed package exports `roc::hostnumerics-core` and
-`roc::hostnumerics`. Both are currently `INTERFACE` libraries exposing the
-header-only core APIs. The operations target
-links core transitively. Their intended responsibilities as implementation
-lands are:
+The installed package exports `roc::hostnumerics-core`, `roc::hostnumerics`
+and `roc::hostnumerics-amd-gpu-layout`. Core is a static library containing the
+generic reshape/permutation API. It also exposes the scalar and logical layout
+headers. The operations target is currently an `INTERFACE` library that
+links Core transitively. Their responsibilities, as implementation lands, are:
 
 | Target | Responsibility |
 | --- | --- |
-| `roc::hostnumerics-core` | Scalar types and conversions, plus shape, layout, and tensor storage. |
+| `roc::hostnumerics-core` | Scalar types and conversions, shape, logical layouts, generic tiling and reshape/permutation copies, and tensor storage. |
 | `roc::hostnumerics` | Input generation, reference operations, and numerical comparison. |
+| `roc::hostnumerics-amd-gpu-layout` | CPU conversions of MX scales to the physical storage orders AMD GPU kernels read. |
+
+The AMD GPU layout target is a static library with a public dependency on Core.
+Linking it also provides the descriptor API exposed by an MX storage plan; an
+installed consumer needs only `roc::hostnumerics-amd-gpu-layout` in its link
+list. The [descriptor](../include/roc/hostnumerics/reshape_permutation.hpp) and
+[MX scale header](../include/roc/hostnumerics/amd_gpu_layout/mx.hpp) explain the
+generic transform and kernel presets, with examples.
 
 The Python package installs under the prefix's library directory in
 `python<major>.<minor>/site-packages`. Add that directory to `PYTHONPATH` to
 import the installed module with the Python interpreter used for the build.
+
+## Layout copy threading
+
+Rearranging copies can use OpenMP when there are enough elements for at least
+two chunks of 4096. A call from an active OpenMP parallel region runs on the
+calling thread. The result is independent of the number of threads.
+
+By default, the copy requests at most eight threads, even when a caller raises
+the runtime maximum with `omp_set_num_threads`. Set `OMP_NUM_THREADS` before
+starting the process to use the runtime maximum without that cap. OpenMP may
+still supply fewer threads than requested.
 
 ## CI and package validation
 

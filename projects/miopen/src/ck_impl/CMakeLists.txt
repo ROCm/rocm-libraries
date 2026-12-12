@@ -25,13 +25,14 @@ endfunction()
 
 # GPU base archs for which MIOpen has CK grouped conv kernels.
 # Note: this is narrower than CK's own supported arch list — e.g. gfx103x and
-# gfx11x are CK-capable but MIOpen does not yet provide CK grouped conv kernels
+# gfx1103 are CK-capable but MIOpen does not yet provide CK grouped conv kernels
 # for them. Add arches here when MIOpen adds grouped conv support for them.
 set(_CK_SUPPORTED_ARCHS
     gfx908 gfx90a gfx942 gfx950
     gfx1100 gfx1101 gfx1102
     gfx1150 gfx1151 gfx1152 gfx1153
-    gfx1200 gfx1201 gfx1250 gfx1250-strict
+    gfx1170 gfx1171
+    gfx1200 gfx1201 gfx1250 gfx1250-strict gfx1251
 )
 
 # Filter GPU_TARGETS to only those with MIOpen CK grouped conv support.
@@ -163,12 +164,21 @@ foreach(gpu_target IN LISTS _CK_FILTERED_TARGETS)
     target_link_libraries(${lib_name} PRIVATE hip::device)
 
     # These plugins consume MIOpen's internal C++ types (ConvSolution,
-    # InvokerFactory, ProblemDescription, etc.), not its C API, so they must link
-    # whichever library carries those symbols. _MIOPEN_IMPL_TARGET names it in
-    # either configuration: the single MIOpen library by default, or
-    # MIOpen_private when MIOPEN_ENABLE_HIPDNN_WRAPPER=ON splits the internals out
-    # behind a public wrapper that exports only the C API.
+    # InvokerFactory, ProblemDescription, etc.) and call one C API function (see
+    # below), so they must link whichever library carries those symbols.
+    # _MIOPEN_IMPL_TARGET names it in either configuration: the single MIOpen
+    # library by default, or MIOpen_private when MIOPEN_ENABLE_HIPDNN_WRAPPER=ON
+    # splits the internals out behind a public wrapper that exports only the C
+    # API.
     target_link_libraries(${lib_name} PRIVATE ${_MIOPEN_IMPL_TARGET})
+
+    # The plugins call miopenConvolutionABBackwardWeightsGetWorkSpaceSize through
+    # inline code in implicitgemm_ck_util_common.hpp. With the split on, the
+    # private library exports it only as _impl, so these sources need the same
+    # rename as the private library.
+    if(MIOPEN_ENABLE_HIPDNN_WRAPPER)
+        miopen_apply_private_rename(${lib_name})
+    endif()
 
     # Embed a Windows VERSIONINFO resource; see miopen_embed_version_resource() in
     # src/CMakeLists.txt, defined before this subdirectory is added and so visible here.

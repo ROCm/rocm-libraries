@@ -399,6 +399,27 @@ def _validate_hsaco_source(ks, where):
         raise HkpPackError(f"{where} hsaco 'symbol' must be ASCII")
 
 
+def _validate_kpack_source(ks, where, version):
+    """A packed kernel_source's required keys and its optional `identity`, 64
+    lowercase hex like the loader requires, under a UKD `version` that reads it;
+    shared by a UKD's `kernel_source` and each packed `sources` entry."""
+    _require(ks, ["library", "toc_key", "symbol", "sha256", "signature"], where)
+    if "identity" not in ks:
+        return
+    if not (isinstance(ks["identity"], str) and _SHA256_RE.fullmatch(ks["identity"])):
+        raise HkpPackError(
+            f"{where} kpack 'identity' must be 64 lowercase hexadecimal digits, "
+            f"got {ks['identity']!r}"
+        )
+    if not isinstance(version, str) or not sourcesmod.reads(
+        version, sourcesmod.IDENTITY_VERSION
+    ):
+        raise HkpPackError(
+            f"{where} carries 'identity' under version '{version}' "
+            f"(needs {sourcesmod.IDENTITY_VERSION} or later)"
+        )
+
+
 def _require_hsaco_arch(ukd, where):
     """An hsaco UKD's non-empty `arch`, for one launch or a `sources` map. Its code
     objects are built for specific archs, so a wildcard would ship their bytes into
@@ -465,11 +486,7 @@ def _validate_sources(ukd, where):
             else:
                 _validate_hsaco_source(ks, f"{where} sources '{name}'")
         else:
-            _require(
-                ks,
-                ["library", "toc_key", "symbol", "sha256", "signature"],
-                f"{where} sources '{name}'",
-            )
+            _validate_kpack_source(ks, f"{where} sources '{name}'", ukd.get("version"))
             if "role" in ks:
                 raise HkpPackError(
                     f"{where} sources '{name}' carries 'role', which is authored-only"
@@ -479,7 +496,9 @@ def _validate_sources(ukd, where):
     kind = kinds.pop()
     if kind == "kpack":
         version = ukd.get("version")
-        if not isinstance(version, str) or not sourcesmod.reads_sources(version):
+        if not isinstance(version, str) or not sourcesmod.reads(
+            version, sourcesmod.SOURCES_VERSION
+        ):
             raise HkpPackError(
                 f"{where} carries sources under version '{version}' "
                 f"(needs {sourcesmod.SOURCES_VERSION} or later)"
@@ -543,7 +562,7 @@ def _validate_ukd_fields(ukd, where, log=print):
         _validate_hsaco_source(ks, where)
         _require_hsaco_arch(ukd, where)
     elif kind == "kpack":
-        _require(ks, ["library", "toc_key", "symbol", "sha256", "signature"], where)
+        _validate_kpack_source(ks, where, ukd.get("version"))
     else:
         _require(ks, ["source_file", "entry_point"], where)
         _validate_embedded_source_file(ks["source_file"], where)
@@ -689,6 +708,12 @@ def _validate_ued(desc):
                 f"{where}.behavior_notes has unknown note '{note}' "
                 f"(expected one of {', '.join(_BEHAVIOR_NOTES)})"
             )
+    for note in doc.get("numerical_notes", []):
+        if note not in _NUMERICAL_NOTES:
+            raise HkpPackError(
+                f"{where}.numerical_notes has unknown note '{note}' "
+                f"(expected one of {', '.join(_NUMERICAL_NOTES)})"
+            )
     if "sdk_version" in doc:
         version = doc["sdk_version"]
         if not isinstance(version, str) or not _sdk_version_fits(version):
@@ -726,17 +751,16 @@ def _validate_unique_strings(values, key, where):
 
 
 def _validate_role_map(entries, role, where):
-    """An arch-to-UUID map; a scoring role may list one UHD per metric."""
+    """An arch-to-UUID map; every role may list one UHD per metric (RFC 0019 §3.1)."""
     if not isinstance(entries, dict) or not entries:
         raise HkpPackError(f"{where}.{role} must be a nonempty arch-to-UUID map")
     for arch, value in entries.items():
         if arch != "default":
             _reject_nonbare_arch([arch], where)
         entry_where = f"{where}.{role}.{arch}"
-        if isinstance(value, str) or role not in _METRIC_ROLES:
+        if isinstance(value, str):
             _validate_uuid(value, entry_where)
             continue
-        # RFC 0019 §3.1: a scoring role may list one UHD per metric.
         if not isinstance(value, list) or not value:
             raise HkpPackError(
                 f"{entry_where} must be a UUID or a nonempty list of UUIDs"
@@ -777,20 +801,26 @@ def _validate_slots(slots, where):
         _validate_unique_strings(slot.get("knobs", []), "knobs", slot_where)
 
 
-# hipdnn_data_sdk::utilities::Version reads `sdk_version` with three `operator>>`
-# integer extractions separated by '.': whitespace may precede each integer or
-# dot, an integer may carry a sign, and text after the patch is ignored.
+# hipdnn_data_sdk::utilities::Version reads `sdk_version` as MAJOR.MINOR.PATCH:
+# three unsigned decimal integers separated by '.', with no sign or whitespace,
+# optionally followed by '.' and an alphanumeric tweak that it ignores.
 _SDK_VERSION_RE = re.compile(
-    r"\s*([+-]?[0-9]+)\s*\.\s*([+-]?[0-9]+)\s*\.\s*([+-]?[0-9]+)", re.ASCII
+    r"([0-9]+)\.([0-9]+)\.([0-9]+)(?:\.[A-Za-z0-9]+)?", re.ASCII
 )
 
 
 def _sdk_version_fits(text):
-    """Whether Version(text) parses: the shape above, each part within int."""
-    parsed = _SDK_VERSION_RE.match(text)
-    return parsed is not None and all(
-        -(2**31) <= int(part) < 2**31 for part in parsed.groups()
-    )
+    """Whether Version(text) parses: the shape above, each part within int. A part
+    may carry any number of leading zeros, as std::from_chars reads it; the length
+    bound comes before int(), which refuses strings longer than 4300 digits."""
+    parsed = _SDK_VERSION_RE.fullmatch(text)
+    if parsed is None:
+        return False
+    for part in parsed.groups():
+        digits = part.lstrip("0") or "0"
+        if len(digits) > 10 or int(digits) >= 2**31:
+            return False
+    return True
 
 
 def _role_references(doc, role):
@@ -814,15 +844,27 @@ _UHD_ADAPTERS = (
     "tree_data",
     "table",
     "linear_data",
+    "mlp_data",
     "custom_library",
 )
-_BEHAVIOR_NOTES = ("runtime_compilation",)
+_BEHAVIOR_NOTES = ("runtime_compilation", "supports_graph_capture")
+# DescriptorLoader.hpp numericalNoteFromString: the ten cuDNN numerical-note names, in
+# NumericalNote.h enum order.
+_NUMERICAL_NOTES = (
+    "tensor_core",
+    "down_convert_inputs",
+    "reduced_precision_reduction",
+    "fft",
+    "nondeterministic",
+    "winograd",
+    "winograd_tile_4x4",
+    "winograd_tile_6x6",
+    "winograd_tile_13x13",
+    "strict_nan_prop",
+)
 # ScoreTransform.hpp SUPPORTED_TRANSFORMS, less the empty name `text()` refuses.
 _SCORE_TRANSFORMS = ("identity", "log1p", "log", "exp", "sqrt")
 _UHD_ROLES = ("sort_kernel_catalog", "predict_engine", "predict_applicable_kernels")
-# Roles mapping an arch to one UHD per ranking metric. A candidate generator has no
-# metric, so predict_applicable_kernels stays single.
-_METRIC_ROLES = ("sort_kernel_catalog", "predict_engine")
 _UED_KEYS = (
     "version",
     "revision",
@@ -896,21 +938,32 @@ def _string(value, where):
         raise HkpPackError(f"{where} must be a nonempty string")
 
 
-def _validate_trained_against(value, where, slot_forms):
+#: UHD file-format versions, and each `trained_against` member a version gates, in the order
+#: UhdParser.hpp checks them: the first version it may appear in and how a refusal names it
+#: (uhd_gen's provenance.py keeps the same table).
+_UHD_VERSIONS = ("1.0", "1.1", "1.2")
+_UHD_MEMBER_RULES = {
+    "slot": ("1.1", "uses slot provenance ('slot' or 'kmds')"),
+    "kmds": ("1.1", "uses slot provenance ('slot' or 'kmds')"),
+    "codegen_revision": ("1.2", "records codegen_revision"),
+}
+
+
+def _validate_trained_against(value, where, version):
     # RFC 0019 §4.1: names either the descriptor set (ued/kmd/umd, all or none) or,
     # for a model bound by provider-declared UUID, a selector_revision. Either may add
-    # feature_semantics_revision (integer >= 1). RFC 0021 §9 adds the slot forms,
-    # valid only in a 1.1 UHD (@p slot_forms): `slot` beside `kmd`, or `kmds` in place
-    # of `kmd`. Loader is authoritative: UhdParser.hpp.
-    if (
-        not slot_forms
-        and isinstance(value, dict)
-        and ("slot" in value or "kmds" in value)
-    ):
-        raise HkpPackError(
-            f"{where} uses slot provenance ('slot' or 'kmds'), which requires "
-            "UHD version 1.1"
-        )
+    # feature_semantics_revision (integer >= 1) and codegen_revision (nonempty string,
+    # from UHD 1.2); neither stands in for the descriptor set or selector_revision.
+    # RFC 0021 §9 adds the slot forms, valid from UHD 1.1: `slot` beside `kmd`, or
+    # `kmds` in place of `kmd`. @p version is the UHD's own. Loader is authoritative:
+    # UhdParser.hpp.
+    for member, (first, refusal) in _UHD_MEMBER_RULES.items():
+        if (
+            isinstance(value, dict)
+            and member in value
+            and _UHD_VERSIONS.index(version) < _UHD_VERSIONS.index(first)
+        ):
+            raise HkpPackError(f"{where} {refusal}, which requires UHD version {first}")
     _known_keys(
         value,
         (
@@ -921,6 +974,7 @@ def _validate_trained_against(value, where, slot_forms):
             "umd",
             "selector_revision",
             "feature_semantics_revision",
+            "codegen_revision",
         ),
         where,
     )
@@ -934,6 +988,8 @@ def _validate_trained_against(value, where, slot_forms):
             raise HkpPackError(
                 f"{where}.feature_semantics_revision must be an integer >= 1"
             )
+    if "codegen_revision" in value:
+        _string(value["codegen_revision"], f"{where}.codegen_revision")
     names_descriptor_set = _names_descriptor_set(value)
     if "selector_revision" in value:
         revision = value["selector_revision"]
@@ -1021,7 +1077,7 @@ def _validate_uhd(desc, source_root, require_dvc=False):
         where,
     )
     _require(doc, ("version", "id", "name", "adapter"), where)
-    if doc["version"] not in ("1.0", "1.1"):
+    if doc["version"] not in _UHD_VERSIONS:
         raise HkpPackError(
             f"{where}: unsupported file-format version {doc['version']!r}"
         )
@@ -1037,7 +1093,7 @@ def _validate_uhd(desc, source_root, require_dvc=False):
     if adapter != "static_order" or "objective" in doc:
         _require(doc, ("objective",), where)
         _require_enum(doc, "objective", ("max", "min"), where)
-    if adapter in ("tree_data", "table", "linear_data"):
+    if adapter in ("tree_data", "table", "linear_data", "mlp_data"):
         _require(doc, ("features_signature", "features_hash", "trained_against"), where)
     if "features_signature" in doc:
         signature = doc["features_signature"]
@@ -1060,7 +1116,7 @@ def _validate_uhd(desc, source_root, require_dvc=False):
             raise HkpPackError(f"{where}.features_hash must be a sha256 digest")
     if "trained_against" in doc:
         _validate_trained_against(
-            doc["trained_against"], f"{where}.trained_against", doc["version"] == "1.1"
+            doc["trained_against"], f"{where}.trained_against", doc["version"]
         )
     if "categorical_encoding" in doc:
         encoding = doc["categorical_encoding"]
@@ -1122,6 +1178,14 @@ def _validate_uhd(desc, source_root, require_dvc=False):
             raise HkpPackError(
                 f"{where}: linear_data requires objective 'min' and no score.metric, "
                 "calibration or transform"
+            )
+    if adapter == "mlp_data":
+        # The log of the metric the artifact names (RFC 0019 §7.6), as UhdParser requires;
+        # the loader checks the artifact's metric against score.metric.
+        score = doc.get("score", {})
+        if "metric" not in score or score.get("transform") != "log":
+            raise HkpPackError(
+                f"{where}: mlp_data requires score.metric and score.transform 'log'"
             )
     body = doc[adapter]
     if adapter == "static_order":
@@ -1292,6 +1356,42 @@ def _validate_shape(desc, source_root, log=print, *, require_dvc=False):
         _validate_kmd(desc)
 
 
+def _excluded_prefixes(exclude_folders):
+    """Each `exclude_folders` entry as a tuple of lower-cased path segments."""
+    prefixes = set()
+    for name in exclude_folders:
+        parts = tuple(
+            part.lower() for part in name.replace("\\", "/").split("/") if part
+        )
+        if parts:
+            prefixes.add(parts)
+    return prefixes
+
+
+def _under_excluded(rel_path, excluded):
+    """Whether a file at `rel_path` (relative to the root) is inside an excluded folder."""
+    parts = tuple(part.lower() for part in rel_path.parts)
+    return any(
+        len(parts) > len(prefix) and parts[: len(prefix)] == prefix
+        for prefix in excluded
+    )
+
+
+def _find_folder(root, prefix):
+    """The folder of `root` whose segments match `prefix` case-insensitively, or None."""
+    folder = root
+    for segment in prefix:
+        matches = sorted(
+            child
+            for child in folder.iterdir()
+            if child.is_dir() and child.name.lower() == segment
+        )
+        if not matches:
+            return None
+        folder = matches[0]
+    return folder
+
+
 def load_flat_input(
     root,
     generic_targets,
@@ -1316,10 +1416,13 @@ def load_flat_input(
     HkpPackError on any malformed / missing-field / unknown-type /
     dangling-reference descriptor that IS type-tagged.
 
-    `exclude_folders` names top-level child folders of the root that are not
-    content in this build: nothing under one is read, validated or shipped.
-    A name matches case-insensitively, as the reserved `kpack/` folder does,
-    and one naming no folder is ignored (a root need not carry every family).
+    `exclude_folders` names folders of the root that are not content in this
+    build: nothing under one is read, validated or shipped. An entry is a
+    top-level child (a disabled family, `rocKE`) or a `/`-separated path under
+    the root (a bundle whose large files were not fetched,
+    `rocKE/<bundle>`). It matches case-insensitively, as the reserved `kpack/`
+    folder does, and one naming no folder is ignored (a root need not carry
+    every family).
     `disabled_kinds` names `kernel_source` kinds this build has no producer
     for: those UKDs are still read and validated, then pruned like an
     arch-pruned UKD once validation passes. An unknown kind raises HkpPackError.
@@ -1349,17 +1452,19 @@ def load_flat_input(
 
     # Case-insensitive for the same reason as the `kpack/` guard below: the packed
     # tree is also consumed on Windows, where `rocKE` and `rocke` are one directory.
-    excluded = {name.lower() for name in exclude_folders}
-    for name in sorted(p.name for p in root.iterdir() if p.is_dir()):
-        if name.lower() in excluded:
-            log(f"excluding disabled family folder {name}/")
+    excluded = _excluded_prefixes(exclude_folders)
+    for prefix in sorted(excluded):
+        folder = _find_folder(root, prefix)
+        if folder is not None:
+            log(f"excluding folder {folder.relative_to(root).as_posix()}/")
 
     descriptors = []
     for jp in sorted(root.rglob("*.json")):
         rel_path = jp.relative_to(root)
-        # A disabled family folder is not content in this build: its files are never
-        # read, so they can neither ship nor fail validation.
-        if len(rel_path.parts) > 1 and rel_path.parts[0].lower() in excluded:
+        # An excluded folder (a disabled family, or a bundle whose DVC files were not
+        # pulled) is not content in this build: its files are never read, so they can
+        # neither ship nor fail validation.
+        if _under_excluded(rel_path, excluded):
             continue
         # A dot-prefixed segment at any depth, or a dot-prefixed filename. The
         # source root is user-supplied and plausibly a checkout, so `.git/`,
@@ -1778,13 +1883,13 @@ def _validate_slot_packs(flat):
 
 
 def _validate_role_metrics(ued, uhd_by_id):
-    """At most one model per metric for each architecture a scoring role names.
+    """At most one model per metric for each architecture a role names.
 
     RFC 0019 §3.1: the loader disables a metric with two models. A `predict_engine`
     model must declare a metric. A slot ranker must not (RFC 0021 §7): a slot has
     no time of its own, so the loader rejects an engine whose slot ranker names one.
     """
-    scopes = [(f"UED {ued.path.name}", ued.doc, _METRIC_ROLES, False)]
+    scopes = [(f"UED {ued.path.name}", ued.doc, _UHD_ROLES, False)]
     scopes += [
         (who, slot, ("sort_kernel_catalog",), True)
         for who, slot in _selection_scopes(ued)
