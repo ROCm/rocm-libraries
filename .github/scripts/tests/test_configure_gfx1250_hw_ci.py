@@ -63,6 +63,31 @@ class PullRequestGateTest(unittest.TestCase):
     def test_pr_without_an_org_label_is_skipped(self):
         self.assertFalse(decide(pr_env(LABELS="[]"), self.CHANGE, RULES).run)
 
+    def test_draft_with_run_label_runs(self):
+        env = pr_env(DRAFT="true", LABELS='["organization: ROCm", "ci:run-on-draft"]')
+        self.assertTrue(decide(env, self.CHANGE, RULES).run)
+
+    def test_run_label_arriving_on_a_draft_runs(self):
+        env = pr_env(
+            ACTION="labeled",
+            LABEL="ci:run-on-draft",
+            DRAFT="true",
+            LABELS='["organization: ROCm", "ci:run-on-draft"]',
+        )
+        self.assertTrue(decide(env, self.CHANGE, RULES).run)
+
+    def test_run_label_arriving_on_a_ready_pr_is_skipped(self):
+        env = pr_env(
+            ACTION="labeled",
+            LABEL="ci:run-on-draft",
+            LABELS='["organization: ROCm", "ci:run-on-draft"]',
+        )
+        self.assertFalse(decide(env, self.CHANGE, RULES).run)
+
+    def test_draft_with_run_label_still_needs_the_org_label(self):
+        env = pr_env(DRAFT="true", LABELS='["ci:run-on-draft"]')
+        self.assertFalse(decide(env, self.CHANGE, RULES).run)
+
     def test_streamhpc_label_alone_is_skipped(self):
         env = pr_env(LABELS='["organization: streamhpc"]')
         self.assertFalse(decide(env, self.CHANGE, RULES).run)
@@ -71,6 +96,26 @@ class PullRequestGateTest(unittest.TestCase):
         self.assertFalse(
             decide(pr_env(ACTION="labeled", LABEL="ci:skip"), self.CHANGE, RULES).run
         )
+
+    def test_unrelated_label_on_a_labelled_draft_is_skipped(self):
+        env = pr_env(
+            ACTION="labeled",
+            LABEL="documentation",
+            DRAFT="true",
+            LABELS='["organization: ROCm", "ci:run-on-draft", "documentation"]',
+        )
+        self.assertFalse(decide(env, self.CHANGE, RULES).run)
+
+    def test_labelled_draft_marked_ready_is_skipped(self):
+        env = pr_env(
+            ACTION="ready_for_review",
+            LABELS='["organization: ROCm", "ci:run-on-draft"]',
+        )
+        self.assertFalse(decide(env, self.CHANGE, RULES).run)
+
+    def test_unlabelled_draft_marked_ready_runs(self):
+        env = pr_env(ACTION="ready_for_review")
+        self.assertTrue(decide(env, self.CHANGE, RULES).run)
 
     def test_org_label_arriving_runs(self):
         env = pr_env(ACTION="labeled", LABEL="organization: ROCm")
