@@ -153,6 +153,12 @@ class TestDispatchedMixedCohort:
                 dict(mask_type=0, sliding_window=96, right_bound=32),
                 dict(causal_top_left=True, right_bound=32, sliding_window=96),
             ),
+            (
+                # past every key: dispatch serves it as unbounded (right_bound=-1)
+                "int_max_right_window_trio",
+                dict(mask_type=0, sliding_window=96, right_bound=2**31 - 1),
+                dict(causal_top_left=True, right_bound=-1, sliding_window=96),
+            ),
         ],
     )
     def test_request_with_equal_batch_maxima_keeps_top_left(

@@ -30,7 +30,7 @@ from .axes import (
     axis_knob_names,
     tuning_axes,
 )
-from .common import AttentionTuningSpec
+from .common import AttentionTuningSpec, DEFAULT_OFF_DENSE_OPTIONS
 from .waves import waves_per_eu_sweep_values
 
 DenseSupports = Callable[..., Tuple[bool, str]]
@@ -116,6 +116,12 @@ _DENSE_ARCH: Mapping[str, _DenseTuningArch] = {
                 bool(s.causal) and int(s.sliding_window) == 0
             ),
             "kv_segments": kv_split_admits,
+            "scalar_dma_offset": lambda s: (
+                not s.wide_lds_dma and not s.paged and s.kv_storage_dtype != "fp8e4m3"
+            ),
+            "scalar_mask_key": lambda s: (
+                bool(s.causal) or int(s.sliding_window) > 0 or bool(s.ragged)
+            ),
         },
         policy_knobs=(
             "exp_per_pv_step",
@@ -385,7 +391,9 @@ def _dense_defaults(base, recorded: frozenset) -> Tuple[Tuple[str, object], ...]
     return tuple(
         (f.name, getattr(base, f.name))
         for f in _dataclass_fields(base)
-        if f.name not in _REQUEST_FIELDS and f.name not in recorded
+        if f.name not in _REQUEST_FIELDS
+        and f.name not in recorded
+        and not (f.name in DEFAULT_OFF_DENSE_OPTIONS and getattr(base, f.name) is False)
     )
 
 

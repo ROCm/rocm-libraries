@@ -72,6 +72,7 @@ from rocke.helpers.attention import (
     wave64_reduce_max as _wave64_reduce_max,
     wave64_reduce_sum as _wave64_reduce_sum,
 )
+from rocke.helpers.attention_band import is_sliding_window_below_i32_far
 from rocke.helpers.distribution import make_static_tile_distribution
 from rocke.helpers.spec import require_annotated_bool_fields
 from rocke.helpers.transforms import (
@@ -195,6 +196,10 @@ class UnifiedAttention3DTiledSpec:
         # Every flag changes the kernel or its ABI: a truthy non-bool such as
         # "false" must be refused, not read as True.
         require_annotated_bool_fields(self)
+        # The window literal (dist < sliding_window) is i32.
+        ok, why = is_sliding_window_below_i32_far(self.sliding_window)
+        if not ok:
+            raise ValueError(why)
         if self.num_segments < 1:
             raise ValueError("num_segments must be >= 1")
         if self.kv_layout not in ("paged", "strided"):
