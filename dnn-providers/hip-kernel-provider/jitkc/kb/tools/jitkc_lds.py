@@ -1201,9 +1201,13 @@ def main():
             data = load_data()
             for t, v in new.items():
                 if t in data:
+                    # the target's date and device stay those of its first run; each added class records its own
                     old = dict(data[t]["classes"])
-                    old.update(v["classes"])
-                    v = dict(v, classes=old)
+                    for c, d in v["classes"].items():
+                        old[c] = dict(
+                            d, date=v.get("date", ""), device=v.get("device", {})
+                        )
+                    v = dict(data[t], classes=old)
                 data[t] = v
             with open(DATA, "w", newline="\n") as f:
                 json.dump(

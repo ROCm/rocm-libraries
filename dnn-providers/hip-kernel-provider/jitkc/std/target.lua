@@ -176,14 +176,11 @@ local LDS = {
     write_b96 = {phase = {32, 16, 8}, period = 128, floor = 10}, write_b128 = {phase = {32, 16, 8}, period = 128, floor = 13},
     write2_b32 = {phase = {32}, period = 128, passes = 2, floor = 6},
     -- the pairs LLVM forms from two 8-byte accesses with one base (b64 fragment reads, paired K steps): one pass per
-    -- offset. Not yet probed: read_b64 / write_b64's rule per offset is assumed; on gfx950 rocprofv3 counters of one
-    -- std.block.gemm layout (kb/gpu/gfx950.md) equal gfx942's, i.e. this 128-byte rule, not gfx950's 256-byte b64 one
-    read2_b64 = {phase = {32, 16}, period = 128, passes = 2,
-      label = "UNVERIFIED(assumed: read_b64's gfx942 rule per offset; gfx950 hardware counters of one layout agree)"},
-    read2st64_b64 = {phase = {32, 16}, period = 128, passes = 2,
-      label = "UNVERIFIED(assumed: read_b64's gfx942 rule per offset)"},
-    write2_b64 = {phase = {32, 16}, period = 128, passes = 2, floor = 12,
-      label = "UNVERIFIED(assumed: write_b64's rule per offset, floor two write_b64)"}},
+    -- offset, each read_b64's gfx942 rule, on every CDNA target measured (gfx950 too: not its 256-byte b64 rule);
+    -- write2_b64's floor is write_b128's (13; 10 on gfx906 / gfx908)
+    read2_b64 = {phase = {32, 16}, period = 128, passes = 2},
+    read2st64_b64 = {phase = {32, 16}, period = 128, passes = 2},
+    write2_b64 = {phase = {32, 16}, period = 128, passes = 2, floor = 13}},
   gfx90a = {like = "gfx942", label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json); SOURCED(MI200 CDNA2 ISA sec. 11.1 p.86: 32 banks x 4 B)"},
   -- gfx950: the CDNA4 ISA (sec. 11.1 p.95) gives 64 banks x 4 B (a 256-byte period) for the whole LDS; the probe measures
   -- that period only on b64 / b128 / tr16 reads; b32 and b96 reads, read2 and every write conflict on a 128-byte
@@ -192,12 +189,14 @@ local LDS = {
     read_b64 = {phase = {32}, period = 256, label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json); SOURCED(CDNA4 ISA sec. 11.1 p.95: 64 banks x 4 B)"},
     read_b128 = {phase = {32, 28}, period = 256, label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json); SOURCED(CDNA4 ISA sec. 11.1 p.95: 64 banks x 4 B)"},
     read_tr16_b64 = {phase = {32}, period = 256, label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json); SOURCED(CDNA4 ISA sec. 11.1 p.95: 64 banks x 4 B)"},
-    -- the narrower transposing reads (CDNA4 ISA sec. 11.4 p.98), not yet probed
-    read_tr8_b64 = {phase = {32}, period = 256, label = "UNVERIFIED(assumed: read_tr16_b64's rule)"},
-    read_tr4_b64 = {phase = {32}, period = 256, label = "UNVERIFIED(assumed: read_tr16_b64's rule)"},
-    read_tr6_b96 = {phase = {32, 20, 8}, period = 128, label = "UNVERIFIED(assumed: read_b96's rule)"}},
+    -- the narrower transposing reads (CDNA4 ISA sec. 11.4 p.98): tr8 / tr4 as tr16; tr6 (12 bytes a lane) phases of
+    -- 16 lanes (lane bits 5, 4) on the 256-byte period
+    read_tr8_b64 = {phase = {32}, period = 256},
+    read_tr4_b64 = {phase = {32}, period = 256},
+    read_tr6_b96 = {phase = {32, 16}, period = 256}},
   gfx908 = {like = "gfx942", label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json); SOURCED(MI100 CDNA1 ISA sec. 11.1 p.85: 32 banks x 4 B)",
-    write_b128 = {phase = {32, 16, 8}, period = 128, floor = 10}},
+    write_b128 = {phase = {32, 16, 8}, period = 128, floor = 10},
+    write2_b64 = {phase = {32, 16}, period = 128, passes = 2, floor = 10}},
   gfx906 = {like = "gfx908", label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json); SOURCED(Vega 7nm ISA sec. 10.1 p.82: 32 banks x 4 B)"},
   ["gfx9-4-generic"] = {like = "gfx942", label = "UNVERIFIED(generic: gfx942 rules; gfx950 wide reads differ)"},
   -- RDNA4: rocKE's gfx1201 profile, measured on gfx1200 and gfx1201.
