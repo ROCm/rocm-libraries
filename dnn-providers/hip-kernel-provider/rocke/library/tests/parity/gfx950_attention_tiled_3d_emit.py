@@ -35,6 +35,7 @@ try:
 except ImportError:  # pragma: no cover - older reference tree
     from rocke import lower_kernel_to_llvm as _native_lower
 from rocke.core.ir_serialize import serialize
+from _emit_common import hip_case
 from rocke.core.verify import verify
 
 
@@ -343,12 +344,62 @@ _CONFIGS = {
         kv_storage_dtype=None,
         emit_lse=True,
     ),
+    21: dict(
+        head_size=128,
+        block_size=16,
+        num_query_heads=32,
+        num_kv_heads=8,
+        dtype="bf16",
+        num_segments=16,
+        use_sinks=False,
+        sliding_window=0,
+        has_softcap=False,
+        kv_storage_dtype=None,
+    ),
+    22: dict(
+        head_size=256,
+        block_size=16,
+        num_query_heads=16,
+        num_kv_heads=2,
+        dtype="bf16",
+        num_segments=64,
+        use_sinks=False,
+        sliding_window=0,
+        has_softcap=False,
+        kv_storage_dtype=None,
+    ),
+    23: dict(
+        head_size=128,
+        block_size=16,
+        num_query_heads=16,
+        num_kv_heads=4,
+        dtype="fp16",
+        num_segments=128,
+        use_sinks=False,
+        sliding_window=0,
+        has_softcap=False,
+        kv_storage_dtype=None,
+    ),
+    24: dict(
+        head_size=192,
+        block_size=16,
+        num_query_heads=32,
+        num_kv_heads=8,
+        dtype="bf16",
+        num_segments=64,
+        use_sinks=False,
+        sliding_window=0,
+        has_softcap=False,
+        kv_storage_dtype=None,
+    ),
 }
 
-# Configs whose REDUCE kernel is built with emit_lse=True. 18 and 19 leave the
-# segment unchanged (reduce-only emit_lse); 20's cfg dict also carries
-# emit_lse=True into the segment spec, pairing both kernels as production does.
-_REDUCE_LSE = frozenset({18, 19, 20})
+# Configs whose REDUCE kernel is built with emit_lse=True (18, 19, 21 leave the
+# segment unchanged; 20 also carries emit_lse=True on the segment) and/or
+# use_scalar_reduce=True (21: D128 seg16 + LSE; 22: D256 seg64 chunked;
+# 23: D128 seg128 fp16 LDS fallback; 24: D192 seg64 chunked + pow2 page_segs).
+_REDUCE_LSE = frozenset({18, 19, 20, 21})
+_REDUCE_SCALAR = frozenset({21, 22, 23, 24})
 
 
 def _emit(idx: int) -> str:
@@ -368,6 +419,7 @@ def _emit(idx: int) -> str:
         num_segments=cfg["num_segments"],
         waves_per_eu=cfg.get("waves_per_eu"),
         emit_lse=idx in _REDUCE_LSE,
+        use_scalar_reduce=idx in _REDUCE_SCALAR,
     )
     red_kernel = build_unified_attention_reduce_tiled(red_spec, arch="gfx950")
     red_ll = _native_lower(red_kernel, arch="gfx950")
@@ -383,7 +435,7 @@ def main() -> int:
     mode = sys.argv[2] if len(sys.argv) > 2 else "ll"
     if mode == "ll":
         sys.stdout.write(_emit(idx))
-    elif mode == "ir":
+    elif mode in ("ir", "hip-case"):
         cfg = _CONFIGS[idx] if idx in _CONFIGS else None
         if cfg is None:
             raise SystemExit(f"unknown config index {idx}")
@@ -396,10 +448,14 @@ def main() -> int:
             dtype=cfg["dtype"],
             num_segments=cfg["num_segments"],
             emit_lse=idx in _REDUCE_LSE,
+            use_scalar_reduce=idx in _REDUCE_SCALAR,
         )
         red_kernel = build_unified_attention_reduce_tiled(red_spec, arch="gfx950")
-        sys.stdout.write(serialize(seg_kernel))
-        sys.stdout.write(serialize(red_kernel))
+        for kernel in (seg_kernel, red_kernel):
+            if mode == "ir":
+                sys.stdout.write(serialize(kernel))
+            else:
+                sys.stdout.write(hip_case(kernel, "gfx950"))
     elif mode == "verify":
         cfg = _CONFIGS[idx] if idx in _CONFIGS else None
         if cfg is None:
@@ -413,6 +469,7 @@ def main() -> int:
             dtype=cfg["dtype"],
             num_segments=cfg["num_segments"],
             emit_lse=idx in _REDUCE_LSE,
+            use_scalar_reduce=idx in _REDUCE_SCALAR,
         )
         red_kernel = build_unified_attention_reduce_tiled(red_spec, arch="gfx950")
         sys.stdout.write("".join(str(d) + "\n" for d in verify(seg_kernel)))

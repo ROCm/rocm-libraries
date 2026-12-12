@@ -32,25 +32,37 @@
 #include "hiptensor_options.hpp"
 
 // Plan creation and workspace estimates of the CK solution code (hiptensor_contraction.cpp).
+// On failure, `reason` describes the cause (left untouched for an early parameter or device
+// check, which already reports its own status without a free-text reason).
 hiptensorStatus_t contractionInitPlan(const hiptensorHandle_t              handle,
                                       hiptensorPlan_t                      plan,
                                       const hiptensorOperationDescriptor_t desc,
                                       const hiptensorPlanPreference_t      pref,
-                                      uint64_t                             workspaceSizeLimit);
+                                      uint64_t                             workspaceSizeLimit,
+                                      std::string&                         reason);
 hiptensorStatus_t contractionTrinaryInitPlan(const hiptensorHandle_t              handle,
                                              hiptensorPlan_t                      plan,
                                              const hiptensorOperationDescriptor_t desc,
                                              const hiptensorPlanPreference_t      pref,
-                                             uint64_t workspaceSizeLimit);
+                                             uint64_t                             workspaceSizeLimit,
+                                             std::string&                         reason);
 hiptensorStatus_t contractionGetWorkspaceSize(const hiptensorHandle_t              handle,
                                               const hiptensorOperationDescriptor_t desc,
                                               const hiptensorPlanPreference_t      planPref,
                                               const hiptensorWorksizePreference_t  workspacePref,
                                               uint64_t* workspaceSizeEstimate);
+// Whether the CK contraction kernels can address the modes and layouts of a contraction or a
+// trinary contraction (hiptensor_contraction.cpp).
+hiptensorStatus_t contractionCheckPlan(const hiptensorOperationDescriptor_t desc,
+                                       char const*                          apiFuncName);
 // Whether a CK elementwise kernel exists for a permutation, an elementwise operation or a
 // reduction that keeps the rank (elementwise/elementwise_check_plan.cpp).
 hiptensorStatus_t elementwiseCheckPlan(const hiptensorOperationDescriptor_t desc,
                                        char const*                          apiFuncName);
+// Whether the CK reduction kernels serve a reduction's data types and, when it reduces at least
+// one mode, its rank and number of reduced modes (reduction/reduction_check_plan.cpp).
+hiptensorStatus_t reductionCheckPlan(const hiptensorOperationDescriptor_t desc,
+                                     char const*                          apiFuncName);
 hiptensorStatus_t
     contractionTrinaryGetWorkspaceSize(const hiptensorHandle_t              handle,
                                        const hiptensorOperationDescriptor_t desc,
@@ -215,21 +227,46 @@ namespace hiptensor
                     case OpKind::Permute:
                     case OpKind::ElementwiseBinary:
                     case OpKind::ElementwiseTrinary:
-                    case OpKind::Reduction:
                         status = elementwiseCheckPlan(desc, "hiptensorCreatePlan");
                         break;
+                    case OpKind::Reduction:
+                        status = reductionCheckPlan(desc, "hiptensorCreatePlan");
+                        if(status == HIPTENSOR_STATUS_SUCCESS)
+                        {
+                            status = elementwiseCheckPlan(desc, "hiptensorCreatePlan");
+                        }
+                        break;
                     case OpKind::Contraction:
-                        status = contractionInitPlan(
-                            context.handle, plan, desc, plan->mPref, context.workspaceSizeLimit);
+                        status = contractionCheckPlan(desc, "hiptensorCreatePlan");
+                        if(status == HIPTENSOR_STATUS_SUCCESS)
+                        {
+                            status = contractionInitPlan(context.handle,
+                                                         plan,
+                                                         desc,
+                                                         plan->mPref,
+                                                         context.workspaceSizeLimit,
+                                                         reason);
+                        }
                         break;
                     case OpKind::ContractionTrinary:
-                        status = contractionTrinaryInitPlan(
-                            context.handle, plan, desc, plan->mPref, context.workspaceSizeLimit);
+                        status = contractionCheckPlan(desc, "hiptensorCreatePlan");
+                        if(status == HIPTENSOR_STATUS_SUCCESS)
+                        {
+                            status = contractionTrinaryInitPlan(context.handle,
+                                                                plan,
+                                                                desc,
+                                                                plan->mPref,
+                                                                context.workspaceSizeLimit,
+                                                                reason);
+                        }
                         break;
                     }
                     if(status != HIPTENSOR_STATUS_SUCCESS)
                     {
-                        reason = "the CK kernels do not support the problem";
+                        if(reason.empty())
+                        {
+                            reason = "the CK kernels do not support the problem";
+                        }
                         return status;
                     }
 
@@ -263,6 +300,17 @@ namespace hiptensor
                                                     std::string& reason) const override
                 {
                     auto desc = const_cast<hiptensorOperationDescriptor*>(context.desc);
+                    if(problem.kind == OpKind::Contraction
+                       || problem.kind == OpKind::ContractionTrinary)
+                    {
+                        if(auto status
+                           = contractionCheckPlan(desc, "hiptensorEstimateWorkspaceSize");
+                           status != HIPTENSOR_STATUS_SUCCESS)
+                        {
+                            reason = "the CK kernels do not support the problem";
+                            return status;
+                        }
+                    }
                     switch(problem.kind)
                     {
                     case OpKind::Contraction:
@@ -280,9 +328,16 @@ namespace hiptensor
                     default:
                         // Elementwise operations and reductions need no workspace, but a problem
                         // the plan would refuse has no estimate either.
-                        if(auto status
-                           = elementwiseCheckPlan(desc, "hiptensorEstimateWorkspaceSize");
-                           status != HIPTENSOR_STATUS_SUCCESS)
+                        auto status = HIPTENSOR_STATUS_SUCCESS;
+                        if(problem.kind == OpKind::Reduction)
+                        {
+                            status = reductionCheckPlan(desc, "hiptensorEstimateWorkspaceSize");
+                        }
+                        if(status == HIPTENSOR_STATUS_SUCCESS)
+                        {
+                            status = elementwiseCheckPlan(desc, "hiptensorEstimateWorkspaceSize");
+                        }
+                        if(status != HIPTENSOR_STATUS_SUCCESS)
                         {
                             reason = "the CK kernels do not support the problem";
                             return status;

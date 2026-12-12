@@ -18,6 +18,7 @@
 #include <hipdnn_data_sdk/utilities/RankingMetrics.hpp>
 #include <hipdnn_flatbuffers_sdk/data_objects/engine_prediction_generated.h>
 #include <hipdnn_plugin_sdk/ArchMatch.hpp>
+#include <hipdnn_plugin_sdk/heuristics/FeatureSemantics.hpp>
 #include <hipdnn_plugin_sdk/heuristics/uhd/AdapterFactory.hpp>
 #include <hipdnn_plugin_sdk/heuristics/uhd/ScoreTransform.hpp>
 #include <hipdnn_plugin_sdk/heuristics/uhd/UhdParser.hpp>
@@ -239,6 +240,9 @@ hipdnn_flatbuffers_sdk::data_objects::EnginePredictionT
                    {"metric", metric},
                    {"arch", targetArch},
                    {"selector_revision", selectorRevision},
+                   // The revision the published features were computed at, so collected
+                   // rows record it; never a compatibility key (uhd_gen binding_identity).
+                   {"feature_semantics_revision", heuristics::FEATURE_SEMANTICS_REVISION},
                    // Always emitted: a description without trained_against
                    // cannot be turned into a UHD.
                    {"trained_against", {{"selector_revision", selectorRevision}}}};

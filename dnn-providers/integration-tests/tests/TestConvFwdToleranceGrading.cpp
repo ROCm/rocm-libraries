@@ -1,9 +1,10 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-// How the bundle harness grades a half, bfloat16 or float convolution-forward output: the
-// selection in IntegrationBundleVerificationHarness::compareAgainst() between the dynamic
-// tolerance and the per-op default, and where the dynamic tolerance gets its input statistics.
+// How the bundle harness grades a half, bfloat16 or float convolution output: the selection in
+// IntegrationBundleVerificationHarness::compareAgainst() between the dynamic tolerance and the
+// per-op default, where the dynamic tolerance gets its input statistics, and which engine table
+// ([conv_fwd_tolerance], [conv_dgrad_tolerance], [conv_wrw_tolerance]) sets its coefficients.
 //
 // A failing comparison prints the atol and rtol it graded with, so the tests read the tolerance
 // the harness actually handed to the comparison from that report. A TOML override is applied by
@@ -86,6 +87,13 @@ enum class ScaleSource
     FILLED, ///< the scale is a tensor filled from a recipe
 };
 
+enum class Direction
+{
+    FWD,
+    DGRAD, ///< x is the output, from dy and w
+    WRW, ///< w is the output, from x and dy
+};
+
 struct Spec
 {
     bool isHalf = true;
@@ -100,9 +108,20 @@ struct Spec
     std::string pointwiseCompute = "float"; ///< the compute type of every pointwise node
     bool inputBlobs = false;
     std::string inputType; ///< the type of x and w; empty: the graph's own
+    /// A plain graph of the other directions (topology and scale are for forward only).
+    Direction direction = Direction::FWD;
 
     std::vector<int64_t> outputUids() const
     {
+        switch(direction)
+        {
+        case Direction::DGRAD:
+            return {X_UID};
+        case Direction::WRW:
+            return {W_UID};
+        default:
+            break;
+        }
         switch(topology)
         {
         case Topology::PLAIN:
@@ -111,6 +130,20 @@ struct Spec
             return {MUL_OUT_UID, ADD_OUT_UID};
         default:
             return {OUT_UID};
+        }
+    }
+
+    /// The elements of each output.
+    size_t outputElems() const
+    {
+        switch(direction)
+        {
+        case Direction::DGRAD:
+            return K_X_ELEMS;
+        case Direction::WRW:
+            return K_W_ELEMS;
+        default:
+            return K_OUT_ELEMS;
         }
     }
 };
@@ -148,8 +181,45 @@ std::string pointwiseJson(const char* name,
     return o.str();
 }
 
+/// A plain convolution backward-data or backward-weights graph on the tensors of the forward one:
+/// x [1, 4, 6, 6], w [8, 4, 3, 3] and dy [1, 8, 4, 4] (the forward y). The output is x (dgrad) or
+/// w (wrw), and the other two are the inputs.
+std::string backwardGraphJson(const Spec& spec)
+{
+    std::string dtype = spec.isHalf ? "half" : "bfloat16";
+    if(spec.isFloat)
+    {
+        dtype = "float";
+    }
+    const bool dgrad = spec.direction == Direction::DGRAD;
+    std::ostringstream convNode;
+    convNode << R"({"compute_data_type": "float", "inputs": )"
+             << (dgrad ? R"({"dy_tensor_uid": 2, "w_tensor_uid": 1}, "name": "dgrad", )"
+                         R"("outputs": {"dx_tensor_uid": 0})"
+                       : R"({"dy_tensor_uid": 2, "x_tensor_uid": 0}, "name": "wrw", )"
+                         R"("outputs": {"dw_tensor_uid": 1})")
+             << R"(, "parameters": {"conv_mode": "CROSS_CORRELATION", "dilation": [1, 1], )"
+             << R"("post_padding": [0, 0], "pre_padding": [0, 0], "stride": [1, 1]}, "type": ")"
+             << (dgrad ? "ConvolutionBwdAttributes" : "ConvolutionWrwAttributes") << R"("})";
+    const std::vector<std::string> tensors{
+        tensorJson(X_UID, dgrad ? "dx" : "x", "[1, 4, 6, 6]", "[144, 36, 6, 1]", dtype, false),
+        tensorJson(W_UID, dgrad ? "w" : "dw", "[8, 4, 3, 3]", "[36, 9, 3, 1]", dtype, false),
+        tensorJson(Y_UID, "dy", "[1, 8, 4, 4]", "[128, 16, 4, 1]", dtype, false),
+    };
+    std::ostringstream graph;
+    graph << R"({"nodes": [)" << convNode.str() << R"(], "tensors": [)" << tensors[0] << ", "
+          << tensors[1] << ", " << tensors[2] << R"(], "io_data_type": ")" << dtype
+          << R"(", "compute_data_type": "float", "intermediate_data_type": "float", )"
+          << R"("name": ""})";
+    return graph.str();
+}
+
 std::string graphJson(const Spec& spec)
 {
+    if(spec.direction != Direction::FWD)
+    {
+        return backwardGraphJson(spec);
+    }
     std::string dtype = spec.isHalf ? "half" : "bfloat16";
     if(spec.isFloat)
     {
@@ -317,6 +387,8 @@ protected:
     std::optional<TestSettings> _settings;
     std::unique_ptr<TestConfig> _engineConfig;
     const TestSettings* _policySettings = nullptr;
+    /// The device the harness policy says it runs on (the raw gcnArchName).
+    std::string _arch = "gfx942:sramecc+:xnack-";
 
     void SetUp() override
     {
@@ -386,12 +458,13 @@ protected:
         const bool isHalf = spec.isHalf;
         const bool isFloat = spec.isFloat;
         const auto outUids = spec.outputUids();
+        const auto outElems = spec.outputElems();
         testing_support::engineWrites(
             _mocks.engineRunner,
             [=](VariantPack& pack, float value) {
                 for(const int64_t outUid : outUids)
                 {
-                    writeConstant(pack.at(outUid), K_OUT_ELEMS, isHalf, isFloat, value);
+                    writeConstant(pack.at(outUid), outElems, isHalf, isFloat, value);
                 }
             },
             engineValue);
@@ -401,14 +474,14 @@ protected:
                 .WillByDefault([=](void*, size_t, const VariantPack& pack) {
                     for(const int64_t outUid : outUids)
                     {
-                        writeConstant(
-                            pack.at(outUid), K_OUT_ELEMS, isHalf, isFloat, referenceValue);
+                        writeConstant(pack.at(outUid), outElems, isHalf, isFloat, referenceValue);
                     }
                 });
         }
 
         auto policy = testing_support::hostPolicy(VerificationMode::AUTO);
         policy.testSettings = _policySettings;
+        policy.arch = _arch;
         IntegrationBundleVerificationHarness harness(_mocks.dependencies(std::move(policy)));
         harness.setBundle(loadBundle(spec), "conv-tolerance-test-bundle");
         prepare(harness.inputFillRecipes());
@@ -485,16 +558,15 @@ protected:
     }
 
     /// The band of the model in tolerances.md, written out here and not taken from the library:
-    /// 2 * eps * |ref| + (sqrt(K) * u32 + lambda * eps) * sigma + minNormal.
+    /// 2 * eps * |ref| + sqrt(K) * u32 * sigma + minNormal. The SDK's allowance for half and
+    /// bfloat16 outputs is 0.
     static double documentedBand(bool isHalf, double sigma, double reference)
     {
         const double eps = std::ldexp(1.0, isHalf ? -10 : -7);
-        const double lambda = isHalf ? 12.0 : 0.0;
         const double minNormal = std::ldexp(1.0, isHalf ? -14 : -126);
         const double u32 = std::ldexp(1.0, -24);
         const double atol
-            = (std::sqrt(static_cast<double>(K_ACCUMULATION)) * u32 + lambda * eps) * sigma
-              + minNormal;
+            = std::sqrt(static_cast<double>(K_ACCUMULATION)) * u32 * sigma + minNormal;
         return atol + 2.0 * eps * std::abs(reference);
     }
 
@@ -543,6 +615,25 @@ protected:
             }
         }
     }
+
+    /// An engine value one half step from the reference passes and one eight steps from it fails.
+    /// Asserts first that the band of `tolerance` at the reference lies between the two by a
+    /// margin (inside is under 0.75 of it, outside over 1.5 of it), so that a change of the model
+    /// that moves the band across a value fails there and not as a grading bug.
+    void expectBackwardBandIsTheLimit(const Spec& spec, const AbsRelTolerance& tolerance)
+    {
+        constexpr float INSIDE = 0.0078125f; // 2^-7: one half step at 8
+        constexpr float OUTSIDE = 0.0625f; // 2^-4: eight half steps at 8
+        const double band = tolerance.atol + tolerance.rtol * static_cast<double>(K_REFERENCE);
+        ASSERT_LT(static_cast<double>(INSIDE), 0.75 * band);
+        ASSERT_GT(static_cast<double>(OUTSIDE), 1.5 * band);
+
+        const auto inside = grade(spec, K_REFERENCE + INSIDE, K_REFERENCE);
+        EXPECT_FALSE(inside.failed) << inside.messages;
+        const auto outside = grade(spec, K_REFERENCE + OUTSIDE, K_REFERENCE);
+        EXPECT_TRUE(outside.failed)
+            << "an engine value " << OUTSIDE << " from the reference passed";
+    }
 };
 
 } // namespace
@@ -564,15 +655,15 @@ TEST_F(TestConvFwdToleranceGradingFixture, Bfloat16OutputIsGradedWithTheBfloat16
                    dynamicTolerance(false, defaultFillScale()));
 }
 
-// Half at |ref| = 8: the band is about 0.039 (atol 0.023 + rtol 0.002 * 8), the fixed default's
-// 0.9. Four half steps (0.03125) are inside the dynamic band, eight (0.0625) outside it and far
-// inside the fixed one.
+// Half at |ref| = 8 (K = 36, sigma = 2, SDK lambda = 0): atol is about 6.2e-5 and rtol * 8 is
+// 0.015625, so the band is about 0.0157 versus the fixed default's 0.9. Two half steps
+// (0.015625) are inside the dynamic band, four (0.03125) outside it and far inside the fixed one.
 TEST_F(TestConvFwdToleranceGradingFixture, HalfOutputInsideTheDynamicBandPassesAndOutsideFails)
 {
     Spec spec;
     spec.isHalf = true;
-    EXPECT_FALSE(grade(spec, K_REFERENCE + 0.03125f, K_REFERENCE).failed);
-    EXPECT_TRUE(grade(spec, K_REFERENCE + 0.0625f, K_REFERENCE).failed);
+    EXPECT_FALSE(grade(spec, K_REFERENCE + 0.015625f, K_REFERENCE).failed);
+    EXPECT_TRUE(grade(spec, K_REFERENCE + 0.03125f, K_REFERENCE).failed);
 }
 
 // bfloat16 at |ref| = 8: the band is about 0.125, two bfloat16 steps (0.0625 each); the fixed
@@ -589,8 +680,9 @@ TEST_F(TestConvFwdToleranceGradingFixture, Bfloat16OutputInsideTheDynamicBandPas
 
 // The graph here has K = 36, so the fills are widened until sigma, the typical output magnitude,
 // is that of A = 18,432 products (the longest reduction of the conv-fwd test plan) over inputs
-// uniform on [-1, 1]: sigma^2 = K * E[x^2] * E[w^2] = 36 * 256/3 * 2/3 = 2048. The half atol is
-// then about 0.53, five times the fixed 0.1 that the dynamic tolerance replaces.
+// uniform on [-1, 1]: sigma^2 = K * E[x^2] * E[w^2] = 36 * 256/3 * 2/3 = 2048 (sigma ~ 45.25).
+// With SDK lambda = 0, the half atol is sqrt(36) * 2^-24 * sqrt(2048) + 2^-14, about 7.7e-5,
+// far below the fixed 0.1 that the dynamic tolerance replaces.
 //
 // The engine value is the reference moved by 1.05 and by 0.95 times the band that
 // calculateConvFpropOutputTolerance() computes, to the nearest value of the output type, so the
@@ -950,7 +1042,7 @@ namespace
 
 AbsRelTolerance floatTolerance(const ConvFpropErrorScale& scale, std::optional<double> coefficient)
 {
-    hipdnn_test_sdk::utilities::conv::ConvFpropCoefficients coefficients;
+    hipdnn_test_sdk::utilities::conv::ConvToleranceCoefficients coefficients;
     coefficients.summationOrder = coefficient;
     return hipdnn_test_sdk::utilities::conv::calculateConvFpropOutputTolerance<float>(scale,
                                                                                       coefficients);
@@ -1142,6 +1234,384 @@ rms_threshold = 1e-4
 )");
     const Spec spec;
     EXPECT_TRUE(grade(spec, K_REFERENCE + 0.25f, K_REFERENCE).failed);
+}
+
+// ── Every direction reads its own engine table ──────────────────────────────
+//
+// A convolution output is graded with the coefficients of [conv_<direction>_tolerance.<type>] for
+// the direction of its own convolution and its own type. The file below sets a different value in
+// each of the direction's tables, so an output read from another direction's table, or another
+// type's, is graded with a tolerance that is not the one expected.
+
+namespace
+{
+
+using hipdnn_test_sdk::utilities::conv::ConvDgradErrorScale;
+using hipdnn_test_sdk::utilities::conv::ConvToleranceCoefficients;
+using hipdnn_test_sdk::utilities::conv::ConvWrwErrorScale;
+
+constexpr const char* K_THREE_TABLES_TOML = R"([meta]
+version = 1
+
+[conv_fwd_tolerance.half]
+lambda = 5.0
+
+[conv_dgrad_tolerance.half]
+lambda = 20.0
+
+[conv_wrw_tolerance.half]
+lambda = 40.0
+lambda_per_quartic_root_k = 1.0
+
+[conv_fwd_tolerance.float]
+summation_order = 6.0
+
+[conv_dgrad_tolerance.float]
+summation_order = 9.0
+
+[conv_wrw_tolerance.float]
+summation_order = 12.0
+)";
+
+ConvToleranceCoefficients coefficientsOf(std::optional<double> summationOrder,
+                                         std::optional<double> lambda = std::nullopt,
+                                         std::optional<double> lambdaPerQuarticRootK = std::nullopt,
+                                         std::optional<double> lambdaMax = std::nullopt)
+{
+    ConvToleranceCoefficients coefficients;
+    coefficients.summationOrder = summationOrder;
+    coefficients.lambda = lambda;
+    coefficients.lambdaPerQuarticRootK = lambdaPerQuarticRootK;
+    coefficients.lambdaMax = lambdaMax;
+    return coefficients;
+}
+
+Spec backwardSpec(Direction direction, bool isHalf, bool isFloat = false)
+{
+    Spec spec;
+    spec.direction = direction;
+    spec.isHalf = isHalf;
+    spec.isFloat = isFloat;
+    return spec;
+}
+
+/// dx [1, 4, 6, 6] from dy [1, 8, 4, 4] and w [8, 4, 3, 3]: 8 * 3 * 3 products per element, the
+/// operands uniform on [-1, 1].
+ConvDgradErrorScale dgradScale()
+{
+    ConvDgradErrorScale scale;
+    scale.accumulationLength = 72;
+    scale.dyMeanSquare = 1.0 / 3.0;
+    scale.weightMeanSquare = 1.0 / 3.0;
+    return scale;
+}
+
+/// dw [8, 4, 3, 3] from x [1, 4, 6, 6] and dy [1, 8, 4, 4]: 1 * 4 * 4 products per element.
+ConvWrwErrorScale wrwScale()
+{
+    ConvWrwErrorScale scale;
+    scale.accumulationLength = 16;
+    scale.inputMeanSquare = 1.0 / 3.0;
+    scale.dyMeanSquare = 1.0 / 3.0;
+    return scale;
+}
+
+template <typename OutputType>
+AbsRelTolerance dgradTolerance(const ConvToleranceCoefficients& coefficients = {})
+{
+    return hipdnn_test_sdk::utilities::conv::calculateConvDgradOutputTolerance<OutputType>(
+        dgradScale(), coefficients);
+}
+
+template <typename OutputType>
+AbsRelTolerance wrwTolerance(const ConvToleranceCoefficients& coefficients = {})
+{
+    return hipdnn_test_sdk::utilities::conv::calculateConvWrwOutputTolerance<OutputType>(
+        wrwScale(), coefficients);
+}
+
+template <typename OutputType>
+AbsRelTolerance fwdTolerance(const ConvToleranceCoefficients& coefficients = {})
+{
+    ConvFpropErrorScale scale;
+    scale.accumulationLength = K_ACCUMULATION;
+    scale.inputMeanSquare = 1.0 / 3.0;
+    scale.weightMeanSquare = 1.0 / 3.0;
+    return hipdnn_test_sdk::utilities::conv::calculateConvFpropOutputTolerance<OutputType>(
+        scale, coefficients);
+}
+
+/// Two tolerances that grade apart: the check that a test of "this table and not that one" can
+/// tell the tables apart.
+void expectApart(const AbsRelTolerance& a, const AbsRelTolerance& b)
+{
+    EXPECT_GT(std::abs(a.atol - b.atol) + std::abs(a.rtol - b.rtol), 1e-2 * (a.atol + a.rtol));
+}
+
+} // namespace
+
+TEST_F(TestConvFwdToleranceGradingFixture, DgradOutputIsGradedWithTheDgradTableAndNoOther)
+{
+    useTomlSettings(K_THREE_TABLES_TOML);
+    const auto own = dgradTolerance<half>(coefficientsOf(std::nullopt, 20.0));
+    expectApart(own, dgradTolerance<half>(coefficientsOf(std::nullopt, 5.0))); // the forward table
+    expectApart(own, dgradTolerance<half>(coefficientsOf(std::nullopt, 40.0, 1.0))); // wrw
+    expectApart(own, dgradTolerance<half>());
+    expectReported(grade(backwardSpec(Direction::DGRAD, true), K_FAR_OFF, K_REFERENCE), own);
+}
+
+TEST_F(TestConvFwdToleranceGradingFixture, WrwOutputIsGradedWithTheWrwTableAndNoOther)
+{
+    useTomlSettings(K_THREE_TABLES_TOML);
+    // lambda 40 and 1 per K^(1/4), which is 2 at K = 16
+    const auto own = wrwTolerance<half>(coefficientsOf(std::nullopt, 40.0, 1.0));
+    expectApart(own, wrwTolerance<half>(coefficientsOf(std::nullopt, 5.0))); // the forward table
+    expectApart(own, wrwTolerance<half>(coefficientsOf(std::nullopt, 20.0))); // dgrad
+    expectApart(own, wrwTolerance<half>());
+    expectReported(grade(backwardSpec(Direction::WRW, true), K_FAR_OFF, K_REFERENCE), own);
+}
+
+TEST_F(TestConvFwdToleranceGradingFixture, ForwardOutputIsGradedWithTheForwardTableAndNoOther)
+{
+    useTomlSettings(K_THREE_TABLES_TOML);
+    const auto own = fwdTolerance<half>(coefficientsOf(std::nullopt, 5.0));
+    expectApart(own, fwdTolerance<half>(coefficientsOf(std::nullopt, 20.0)));
+    expectApart(own, fwdTolerance<half>(coefficientsOf(std::nullopt, 40.0, 1.0)));
+    expectApart(own, fwdTolerance<half>());
+    Spec spec;
+    spec.isHalf = true;
+    expectReported(grade(spec, K_FAR_OFF, K_REFERENCE), own);
+}
+
+// The summation order of a float output is read per direction too.
+TEST_F(TestConvFwdToleranceGradingFixture, FloatOutputOfEachDirectionIsGradedWithItsOwnTable)
+{
+    useTomlSettings(K_THREE_TABLES_TOML);
+    const auto dgrad = dgradTolerance<float>(coefficientsOf(9.0));
+    const auto wrw = wrwTolerance<float>(coefficientsOf(12.0));
+    const auto fwd = fwdTolerance<float>(coefficientsOf(6.0));
+    expectApart(dgrad, dgradTolerance<float>(coefficientsOf(6.0)));
+    expectApart(dgrad, dgradTolerance<float>(coefficientsOf(12.0)));
+    expectApart(wrw, wrwTolerance<float>(coefficientsOf(6.0)));
+    expectApart(wrw, wrwTolerance<float>(coefficientsOf(9.0)));
+    expectApart(fwd, fwdTolerance<float>(coefficientsOf(9.0)));
+    expectReported(grade(backwardSpec(Direction::DGRAD, false, true), K_FAR_OFF, K_REFERENCE),
+                   dgrad);
+    expectReported(grade(backwardSpec(Direction::WRW, false, true), K_FAR_OFF, K_REFERENCE), wrw);
+    Spec spec;
+    spec.isFloat = true;
+    expectReported(grade(spec, K_FAR_OFF, K_REFERENCE), fwd);
+}
+
+// A table sets the coefficients of its own output type: bfloat16 outputs of the direction have no
+// table in this file and keep the SDK's allowance, as does a direction with no table at all.
+TEST_F(TestConvFwdToleranceGradingFixture,
+       OutputOfATypeOrDirectionWithoutATableKeepsTheSdkAllowance)
+{
+    useTomlSettings(K_THREE_TABLES_TOML);
+    expectReported(grade(backwardSpec(Direction::DGRAD, false), K_FAR_OFF, K_REFERENCE),
+                   dgradTolerance<bfloat16>());
+    expectReported(grade(backwardSpec(Direction::WRW, false), K_FAR_OFF, K_REFERENCE),
+                   wrwTolerance<bfloat16>());
+
+    useTomlSettings(R"([meta]
+version = 1
+
+[conv_dgrad_tolerance.half]
+lambda = 20.0
+)");
+    expectReported(grade(backwardSpec(Direction::DGRAD, true), K_FAR_OFF, K_REFERENCE),
+                   dgradTolerance<half>(coefficientsOf(std::nullopt, 20.0)));
+    expectReported(grade(backwardSpec(Direction::WRW, true), K_FAR_OFF, K_REFERENCE),
+                   wrwTolerance<half>());
+    Spec spec;
+    spec.isHalf = true;
+    expectReported(grade(spec, K_FAR_OFF, K_REFERENCE), fwdTolerance<half>());
+}
+
+// The bfloat16 table of each direction is read for its bfloat16 outputs, as the half and float
+// tables are for theirs.
+TEST_F(TestConvFwdToleranceGradingFixture, Bfloat16OutputOfEachDirectionIsGradedWithItsOwnTable)
+{
+    useTomlSettings(R"([meta]
+version = 1
+
+[conv_fwd_tolerance.bfloat16]
+lambda = 4.0
+
+[conv_dgrad_tolerance.bfloat16]
+lambda = 8.0
+
+[conv_wrw_tolerance.bfloat16]
+lambda = 2.0
+lambda_per_quartic_root_k = 1.0
+)");
+    const auto dgrad = dgradTolerance<bfloat16>(coefficientsOf(std::nullopt, 8.0));
+    // lambda 2 and 1 per K^(1/4), which is 2 at K = 16
+    const auto wrw = wrwTolerance<bfloat16>(coefficientsOf(std::nullopt, 2.0, 1.0));
+    const auto fwd = fwdTolerance<bfloat16>(coefficientsOf(std::nullopt, 4.0));
+    expectApart(dgrad, dgradTolerance<bfloat16>());
+    expectApart(wrw, wrwTolerance<bfloat16>());
+    expectApart(fwd, fwdTolerance<bfloat16>());
+    expectReported(grade(backwardSpec(Direction::DGRAD, false), K_FAR_OFF, K_REFERENCE), dgrad);
+    expectReported(grade(backwardSpec(Direction::WRW, false), K_FAR_OFF, K_REFERENCE), wrw);
+    Spec spec;
+    spec.isHalf = false;
+    expectReported(grade(spec, K_FAR_OFF, K_REFERENCE), fwd);
+}
+
+// An engine's lambda is in units of sigma, the zero-mean spread of the output, as the SDK's is:
+// dy and w uniform on [0, 2] have a mean of 1 and a mean square of 4/3, and the band is the one of
+// that mean square alone (a dx element's spread sqrt(72 * 16/9) = 11.3, not its root mean
+// square sqrt(72 * 16/9 + 72 * 71) = 72.4).
+TEST_F(TestConvFwdToleranceGradingFixture, EngineLambdaIsPricedOnTheZeroMeanSpreadOfTheInputs)
+{
+    useTomlSettings(K_THREE_TABLES_TOML);
+    ConvDgradErrorScale scale = dgradScale();
+    scale.dyMeanSquare = 4.0 / 3.0;
+    scale.weightMeanSquare = 4.0 / 3.0;
+    const auto coefficients = coefficientsOf(std::nullopt, 20.0);
+    const auto expected = hipdnn_test_sdk::utilities::conv::calculateConvDgradOutputTolerance<half>(
+        scale, coefficients);
+    ASSERT_GT(expected.atol,
+              2.0
+                  * hipdnn_test_sdk::utilities::conv::calculateConvDgradOutputTolerance<half>(scale)
+                        .atol);
+
+    const auto positive = [](InputFillRecipes& recipes) {
+        recipes.set(Y_UID, FillRecipe::free(0.0f, 2.0f));
+        recipes.set(W_UID, FillRecipe::free(0.0f, 2.0f));
+    };
+    expectReported(grade(backwardSpec(Direction::DGRAD, true), K_FAR_OFF, K_REFERENCE, positive),
+                   expected);
+}
+
+// The ceiling of the table caps the allowance of the output: lambda 2 and 3 per K^(1/4) is 8 at
+// K = 16, and the ceiling of 4 brings it to 4. The graded band is the one with the ceiling, not
+// the uncapped one, and a ceiling that is not reached changes nothing.
+TEST_F(TestConvFwdToleranceGradingFixture, LambdaMaxOfTheTableCapsTheAllowanceOfTheOutput)
+{
+    useTomlSettings(R"([meta]
+version = 1
+
+[conv_wrw_tolerance.half]
+lambda = 2.0
+lambda_per_quartic_root_k = 3.0
+lambda_max = 4.0
+)");
+    const auto capped = wrwTolerance<half>(coefficientsOf(std::nullopt, 2.0, 3.0, 4.0));
+    expectApart(capped, wrwTolerance<half>(coefficientsOf(std::nullopt, 2.0, 3.0)));
+    expectApart(capped, wrwTolerance<half>());
+    EXPECT_DOUBLE_EQ(capped.atol, wrwTolerance<half>(coefficientsOf(std::nullopt, 4.0)).atol);
+    expectReported(grade(backwardSpec(Direction::WRW, true), K_FAR_OFF, K_REFERENCE), capped);
+
+    useTomlSettings(R"([meta]
+version = 1
+
+[conv_wrw_tolerance.half]
+lambda = 2.0
+lambda_per_quartic_root_k = 3.0
+lambda_max = 100.0
+)");
+    expectReported(grade(backwardSpec(Direction::WRW, true), K_FAR_OFF, K_REFERENCE),
+                   wrwTolerance<half>(coefficientsOf(std::nullopt, 2.0, 3.0)));
+}
+
+// An arch table of an engine file grades the outputs of the devices it names, in place of the
+// table of the output type, and no other device's.
+namespace
+{
+
+constexpr const char* K_ARCH_TABLES_TOML = R"([meta]
+version = 1
+
+[conv_dgrad_tolerance.half]
+lambda = 20.0
+
+[conv_dgrad_tolerance.half.gfx90a]
+lambda = 46.0
+
+[conv_wrw_tolerance.half]
+lambda = 13.0
+lambda_per_quartic_root_k = 2.5
+lambda_max = 54.0
+
+[conv_wrw_tolerance.half.gfx90a]
+lambda = 37.0
+lambda_per_quartic_root_k = 2.0
+lambda_max = 62.0
+)";
+
+} // namespace
+
+TEST_F(TestConvFwdToleranceGradingFixture, ArchTableOfTheDeviceChangesTheBandOfEachDirection)
+{
+    useTomlSettings(K_ARCH_TABLES_TOML);
+    _arch = "gfx90a:sramecc+:xnack-";
+    const auto dgrad = dgradTolerance<half>(coefficientsOf(std::nullopt, 46.0));
+    const auto wrw = wrwTolerance<half>(coefficientsOf(std::nullopt, 37.0, 2.0, 62.0));
+    expectApart(dgrad, dgradTolerance<half>(coefficientsOf(std::nullopt, 20.0)));
+    expectApart(wrw, wrwTolerance<half>(coefficientsOf(std::nullopt, 13.0, 2.5, 54.0)));
+    expectReported(grade(backwardSpec(Direction::DGRAD, true), K_FAR_OFF, K_REFERENCE), dgrad);
+    expectReported(grade(backwardSpec(Direction::WRW, true), K_FAR_OFF, K_REFERENCE), wrw);
+}
+
+TEST_F(TestConvFwdToleranceGradingFixture, ArchTableOfAnotherDeviceLeavesTheTypeTableInForce)
+{
+    useTomlSettings(K_ARCH_TABLES_TOML);
+    _arch = "gfx942:sramecc+:xnack-";
+    expectReported(grade(backwardSpec(Direction::DGRAD, true), K_FAR_OFF, K_REFERENCE),
+                   dgradTolerance<half>(coefficientsOf(std::nullopt, 20.0)));
+    expectReported(grade(backwardSpec(Direction::WRW, true), K_FAR_OFF, K_REFERENCE),
+                   wrwTolerance<half>(coefficientsOf(std::nullopt, 13.0, 2.5, 54.0)));
+}
+
+// The arch table replaces the type table whole: with no key of its own it is the SDK's values.
+TEST_F(TestConvFwdToleranceGradingFixture, ArchTableDoesNotInheritTheTypeTableCoefficients)
+{
+    useTomlSettings(R"([meta]
+version = 1
+
+[conv_wrw_tolerance.half]
+lambda = 13.0
+lambda_per_quartic_root_k = 2.5
+
+[conv_wrw_tolerance.half.gfx90a]
+lambda = 35.0
+)");
+    _arch = "gfx90a:sramecc+:xnack-";
+    const auto own = wrwTolerance<half>(coefficientsOf(std::nullopt, 35.0));
+    expectApart(own, wrwTolerance<half>(coefficientsOf(std::nullopt, 35.0, 2.5)));
+    expectReported(grade(backwardSpec(Direction::WRW, true), K_FAR_OFF, K_REFERENCE), own);
+}
+
+// An arch table of a type and direction touches no other: the half arch table leaves the float
+// and bfloat16 outputs of the same direction on the SDK's values.
+TEST_F(TestConvFwdToleranceGradingFixture, ArchTableOfOneTypeLeavesTheOtherTypesAlone)
+{
+    useTomlSettings(K_ARCH_TABLES_TOML);
+    _arch = "gfx90a:sramecc+:xnack-";
+    expectReported(grade(backwardSpec(Direction::DGRAD, false), K_FAR_OFF, K_REFERENCE),
+                   dgradTolerance<bfloat16>());
+    expectReported(grade(backwardSpec(Direction::DGRAD, false, true), K_FAR_OFF, K_REFERENCE),
+                   dgradTolerance<float>());
+}
+
+// Half at |ref| = 8, with the SDK's allowance (lambda 0 for dgrad half) and the default fills
+// (uniform on [-1, 1]). dx has K = 72 and sigma = sqrt(72/9) = 2.83, so atol is the
+// summation-order term (about 1.4e-6) and the smallest normal number (6.1e-5) and the band, with
+// rtol * 8 = 2^-9 * 8 = 0.0156, is 0.0157. One half step (0.0078, 0.50 of it) is inside and eight
+// (0.0625, 3.98 of it) outside.
+TEST_F(TestConvFwdToleranceGradingFixture, DgradOutputInsideTheDynamicBandPassesAndOutsideFails)
+{
+    expectBackwardBandIsTheLimit(backwardSpec(Direction::DGRAD, true), dgradTolerance<half>());
+}
+
+// The same for dw with lambda 0, K = 16 and sigma = sqrt(16/9) = 1.33: atol is 6.1e-5 and the band
+// 0.0157, so one half step is 0.50 of it and eight 3.98 of it.
+TEST_F(TestConvFwdToleranceGradingFixture, WrwOutputInsideTheDynamicBandPassesAndOutsideFails)
+{
+    expectBackwardBandIsTheLimit(backwardSpec(Direction::WRW, true), wrwTolerance<half>());
 }
 
 // NOLINTEND(readability-identifier-naming)

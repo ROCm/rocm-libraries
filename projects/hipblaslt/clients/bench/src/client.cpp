@@ -671,8 +671,10 @@ try
          "once per partition (SPX: correct results, only for checking them, not for speed). The time "
          "is the full span, first launch to last partition done. Data placement follows "
          "--part_place_a/b/c/d: shared (one copy in the first partition's buffers, which the other "
-         "partitions read over peer access) or replicated (a copy per partition). Needs plain GEMM "
-         "and the heuristic solution selection; 1 = off.")
+         "partitions read over peer access) or replicated (a copy per partition); the epilogue "
+         "tensors follow A (scaleA), B (scaleB), D (aux, a bias gradient) or C (the others), and "
+         "amaxD is one per partition, reduced to the largest. Needs the heuristic solution "
+         "selection; a split PartitionedGemm cannot slice is skipped. 1 = off.")
 
         ("split_dim",
          value<std::string>(&split_dim_str)->default_value("N"),
@@ -700,7 +702,7 @@ try
 
         ("print_kernel_info",
          value<bool>(&arg.print_kernel_info)->default_value(false),
-         "Print solution, kernel name and solution index.")
+         "Print solution, kernel name, solution index and SolutionUID.")
 
         ("rotating",
          value<int32_t>(&arg.rotating)->default_value(tuningEnv ? 512 : 0),
@@ -728,6 +730,14 @@ try
         value<bool>(&arg.flush)->default_value(tuningEnv ? true : false),
         "Flush icache, only works for gemm.")
 
+        ("icache_rotate",
+         value<int32_t>(&hipblaslt_bench_options::icache_rotate())->default_value(0),
+         "Load every code object N more times and run each kernel launch from the next copy, "
+         "so that no launch finds its code in the instruction cache, as in a workload that runs "
+         "other kernels between GEMMs. Unlike --flush, no kernel runs between the GEMM launches. "
+         "Sets HIPBLASLT_ICACHE_ROTATE_COPIES; 0 (default) leaves the value as it is. "
+         "Each copy takes device memory for every code object loaded.")
+
         ("dump_matrix",
         value<bool>(&arg.dump_matrix)->default_value(false),
         "Dump input and output matrices to a file.")
@@ -748,10 +758,9 @@ try
 
         ("streamk_tile_scheduling",
          value<std::string>(&hipblaslt_bench_options::streamk_tile_scheduling_mode_str())->default_value(""),
-         "Legacy alias for hybrid_assignment_policy via the "
-         "HIPBLASLT_MATMUL_DESC_STREAMK_TILE_SCHEDULING_EXT extension attribute. "
+         "Legacy alias for hybrid_assignment_policy for API methods c, mix, and cpp. "
          "Accepts off|0, on|1, auto|2 (case-insensitive). When omitted the bench "
-         "leaves the attribute unset so the library default applies.")
+         "leaves the mode unset so the library default applies.")
 
         ("hybrid_assignment_policy",
          value<std::string>(&hipblaslt_bench_options::hybrid_assignment_policy_str())->default_value(""),
@@ -782,6 +791,11 @@ try
         hipblaslt_cout << desc << std::endl;
         return 0;
     }
+
+    // Before the first GEMM sets up the device, which is when the library reads it.
+    // The results carry the count in their icache_rotate column; HIPBLASLT_LOG_LEVEL=4
+    // also has the library log it.
+    hipblaslt_bench_options::apply_icache_rotate();
 
     // Reject misuse rather than silently ignore, so a misconfigured run never
     // reports mislabeled numbers. The --adaptive_* options require --adaptive;
