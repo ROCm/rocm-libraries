@@ -1553,9 +1553,10 @@ namespace
         }
 
         // Runs the gfx950 kernel whose name starts with gfx950Kernel three times on
-        // one handle. wvSplitKrc keeps per-row-block counters in the handle's
-        // Synchronizer and the last K block to arrive clears them; a counter left
-        // set would keep the next call from writing D, which run() zeroes first.
+        // one handle. wvSplitKrc keeps arrival counters in its stream's block of the
+        // Stream-K flag table, and the last K block to arrive clears them. A counter
+        // left set would make the next call sum a row block early or never; run()
+        // zeroes D first, so either shows.
         void checkNamedAlgoRepeats(const Problem& problem, const char* gfx950Kernel)
         {
             if(gpuArchName().rfind("gfx950", 0) != 0)
@@ -2004,8 +2005,8 @@ namespace
         }
     }
 
-    // The counters the kernel leaves in the handle's Synchronizer are clear for
-    // the next call.
+    // The arrival counters the kernel leaves in its stream's block of the
+    // Stream-K flag table are clear for the next call.
     TEST_F(RowUniformity_pre_checkin, SkinnyTnKrcF16Repeats_256x64x7168)
     {
         checkNamedAlgoRepeats({256, 64, 7168, HIP_R_16F, 0, false, HIPBLAS_OP_T, HIP_R_16F},
