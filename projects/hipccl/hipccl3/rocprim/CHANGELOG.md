@@ -17,6 +17,7 @@ Full documentation for rocPRIM is available at [https://rocm.docs.amd.com/projec
 * Fixed an issue that was preventing the use of trivially copyable data types with no default constructor in device merge sort and device merge.
 * Fixed incorrect results from device algorithms when the `temporary_storage` pointer was not aligned.
 * Fixed an issue for ROCm 7.2.0 where `device_merge_inplace` could return an unsorted array due to out-of-order stream commands.
+* Fixed `rocprim::radix_sort_keys` and `rocprim::radix_sort_pairs` (and `hipcub::DeviceRadixSort`) losing and duplicating elements when floating-point keys mix signaling and quiet NaNs, for 1025 to 1048576 items (below 100000 for `rocprim::half` and `rocprim::bfloat16`), and the matching mis-ordering of such keys in short segments of `rocprim::segmented_radix_sort_keys` and `rocprim::segmented_radix_sort_pairs`.
 
 ## rocPRIM 5.1.0 for ROCm 10.3.0
 
