@@ -1306,8 +1306,9 @@ static inline RppStatus box_filter_char_host_impl(T* srcPtrImage, RpptDescPtr sr
                         unpack_and_add_host<7>(pxRow, pxRowHalf);
                     }
 
-                    __m128i pxTemp[4], pxResult;
+                    __m128i pxTemp[5], pxResult;
                     extract_4sse_registers(pxRowHalf, pxTemp);
+                    pxTemp[4] = xmm_px0;
                     blend_shuffle_add_7x7_host<7, 63, 1, 15, 127, 3>(&pxTemp[0], pxMaskPkd,
                                                                      blendRegisterOrder);
                     blend_shuffle_add_7x7_host<7, 63, 1, 15, 127, 3>(&pxTemp[1], pxMaskPkd,
@@ -1388,8 +1389,9 @@ static inline RppStatus box_filter_char_host_impl(T* srcPtrImage, RpptDescPtr sr
                         unpack_and_add_host<7>(pxRow, pxRowHalf);
                     }
 
-                    __m128i pxTemp[4], pxResult[2];
+                    __m128i pxTemp[5], pxResult[2];
                     extract_4sse_registers(pxRowHalf, pxTemp);
+                    pxTemp[4] = xmm_px0;
                     blend_shuffle_add_7x7_host<7, 63, 1, 15, 127, 3>(&pxTemp[0], pxMaskPkd,
                                                                      blendRegisterOrder);
                     blend_shuffle_add_7x7_host<7, 63, 1, 15, 127, 3>(&pxTemp[1], pxMaskPkd,
