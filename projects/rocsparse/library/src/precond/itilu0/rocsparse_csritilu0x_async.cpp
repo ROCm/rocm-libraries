@@ -638,12 +638,14 @@ public:
         {
             hipStream_t stream  = handle_->stream;
             const bool  verbose = (options_ & rocsparse_itilu0_option_verbose) > 0;
-            const bool  compute_nrm_residual
+            const bool  log_nrm_residual
                 = (options_ & rocsparse_itilu0_option_compute_nrm_residual) > 0;
             const bool stopping_criteria
                 = (options_ & rocsparse_itilu0_option_stopping_criteria) > 0;
             const bool convergence_history
                 = (options_ & rocsparse_itilu0_option_convergence_history) > 0;
+            // The stopping criteria are evaluated on the residual.
+            const bool compute_nrm_residual = log_nrm_residual || stopping_criteria;
 
             const I nmaxiter = nmaxiter_[0];
 
@@ -663,7 +665,7 @@ public:
                 = (compute_nrm_residual) ? setup.info.nrm_residual : nullptr;
             J*                  p_iter = setup.info.iter;
             floating_data_t<T>* log_mxresidual
-                = (compute_nrm_residual) ? setup.log_mxresidual : nullptr;
+                = (log_nrm_residual) ? setup.log_mxresidual : nullptr;
 
             if(compute_nrm_residual)
             {
@@ -748,7 +750,7 @@ public:
                         p_nrm_residual,
                         p_nrm_matrix);
 
-                    if(convergence_history)
+                    if(convergence_history && log_nrm_residual)
                     {
                         //
                         // Log convergence of residual.
@@ -786,16 +788,11 @@ public:
 
                 if(stopping_criteria)
                 {
-
-                    if(compute_nrm_residual)
-                    {
-                        //
-                        // EXTRACT NORM.
-                        //
-                        RETURN_IF_HIP_ERROR(
-                            rocsparse::on_host(&nrm_residual, p_nrm_residual, stream));
-                        RETURN_IF_HIP_ERROR(rocsparse_hipStreamSynchronize(stream));
-                    }
+                    //
+                    // EXTRACT NORM; the stopping criteria always compute the residual.
+                    //
+                    RETURN_IF_HIP_ERROR(rocsparse::on_host(&nrm_residual, p_nrm_residual, stream));
+                    RETURN_IF_HIP_ERROR(rocsparse_hipStreamSynchronize(stream));
                 }
 
                 //
@@ -828,6 +825,7 @@ public:
                         converged    = false;
 
                         RETURN_IF_HIP_ERROR(rocsparse::on_device(p_iter, nmaxiter_, stream));
+                        RETURN_IF_HIP_ERROR(rocsparse_hipStreamSynchronize(stream));
                         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_zero_pivot);
                     }
                     else
@@ -850,17 +848,14 @@ public:
                         static constexpr floating_data_t<T> tol_increment
                             = (sizeof(floating_data_t<T>) == sizeof(float)) ? 1.0e-5 : 1.0e-15;
 
-                        if(compute_nrm_residual)
+                        if((iter > 3)
+                           && (std::abs(nrm_residual - nrm_residual_previous)
+                               <= tol_increment * nrm_residual)
+                           && nrm_residual <= tol_ * 10)
                         {
-                            if((iter > 3)
-                               && (std::abs(nrm_residual - nrm_residual_previous)
-                                   <= tol_increment * nrm_residual)
-                               && nrm_residual <= tol_ * 10)
-                            {
-                                nmaxiter_[0] = iter + 1;
-                                converged    = true;
-                                break;
-                            }
+                            nmaxiter_[0] = iter + 1;
+                            converged    = true;
+                            break;
                         }
                     }
                 }
@@ -873,7 +868,8 @@ public:
 
             RETURN_IF_HIP_ERROR(
                 rocsparse::on_device(p_iter, (converged) ? nmaxiter_ : (&nmaxiter), stream));
-
+            // The copy reads the caller's nmaxiter or a local: finish it before returning.
+            RETURN_IF_HIP_ERROR(rocsparse_hipStreamSynchronize(stream));
             return rocsparse_status_success;
         }
     };

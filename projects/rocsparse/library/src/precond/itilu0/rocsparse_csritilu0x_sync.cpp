@@ -122,11 +122,13 @@ namespace rocsparse
                         }
 
                         {
+                            // A non-finite entry makes the residual infinite, not ignored.
                             auto tmp = std::abs(val_[k] - sum);
-                            if(!std::isinf(tmp) && !std::isnan(tmp))
+                            if(std::isinf(tmp) || std::isnan(tmp))
                             {
-                                nrm = (nrm > tmp) ? nrm : tmp;
+                                tmp = std::numeric_limits<decltype(tmp)>::infinity();
                             }
+                            nrm = (nrm > tmp) ? nrm : tmp;
                         }
                     }
                 }
@@ -729,12 +731,15 @@ public:
             const bool  verbose = (options_ & rocsparse_itilu0_option_verbose) > 0;
             const bool  compute_nrm_corr
                 = (options_ & rocsparse_itilu0_option_compute_nrm_correction) > 0;
-            const bool compute_nrm_residual
+            const bool log_nrm_residual
                 = (options_ & rocsparse_itilu0_option_compute_nrm_residual) > 0;
             const bool stopping_criteria
                 = (options_ & rocsparse_itilu0_option_stopping_criteria) > 0;
             const bool convergence_history
                 = (options_ & rocsparse_itilu0_option_convergence_history) > 0;
+            // The stopping criteria need a norm; default to the residual.
+            const bool compute_nrm_residual
+                = log_nrm_residual || (stopping_criteria && !compute_nrm_corr);
 
             const I nmaxiter = nmaxiter_[0];
 
@@ -756,7 +761,7 @@ public:
             J*                  p_iter     = setup.info.iter;
             floating_data_t<T>* log_mxcorr = (compute_nrm_corr) ? setup.log_mxcorr : nullptr;
             floating_data_t<T>* log_mxresidual
-                = (compute_nrm_residual) ? setup.log_mxresidual : nullptr;
+                = (log_nrm_residual) ? setup.log_mxresidual : nullptr;
 
             if(compute_nrm_residual || compute_nrm_corr)
             {
@@ -860,7 +865,7 @@ public:
                         p_nrm_residual,
                         p_nrm_matrix);
 
-                    if(convergence_history)
+                    if(convergence_history && log_nrm_residual)
                     {
                         //
                         // Log convergence of residual.
@@ -1008,7 +1013,10 @@ public:
 
                 if(stopping_criteria)
                 {
-                    if(std::isinf(nrm_indicator) || std::isnan(nrm_indicator))
+                    // An overflowing residual entry is not a breakdown: keep iterating.
+                    const bool residual_overflow = compute_nrm_residual && std::isinf(nrm_residual);
+                    if(std::isnan(nrm_indicator)
+                       || (std::isinf(nrm_indicator) && !residual_overflow))
                     {
 
                         nmaxiter_[0] = iter + 1;

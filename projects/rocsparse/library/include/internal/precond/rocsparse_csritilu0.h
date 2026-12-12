@@ -1,6 +1,6 @@
 /*! \file */
 /* ************************************************************************
- * Copyright (C) 2023-2024 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2023-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the Software), to deal
@@ -203,7 +203,7 @@ rocsparse_status rocsparse_csritilu0_preprocess(rocsparse_handle     handle,
 *  <table>
 *  <tr><th>Option                                              <th>Notes
 *  <tr><td>rocsparse_itilu0_option_verbose</td>                <td>Print to stdout convergence data as the routine runs. Useful for debugging.</td>
-*  <tr><td>rocsparse_itilu0_option_stopping_criteria</td>      <td>Enable stopping criteria.</td>
+*  <tr><td>rocsparse_itilu0_option_stopping_criteria</td>      <td>Enable stopping criteria. If no norm option is set, the normalized residual is computed for the test but not stored, except with the deprecated \ref rocsparse_itilu0_alg_sync_split_fusion, which needs an explicit norm option. If only the correction norm is set, \ref rocsparse_itilu0_alg_sync_split tests the correction and the asynchronous algorithms test the residual.</td>
 *  <tr><td>rocsparse_itilu0_option_compute_nrm_correction</td> <td>Compute and store normalized correction. The stored data can then be queried later with \ref rocsparse_scsritilu0_history "rocsparse_Xcsritilu0_history".</td>
 *  <tr><td>rocsparse_itilu0_option_compute_nrm_residual</td>   <td>Compute and store the normalized residual of the between the approximate solution and the exact solution per iteration. The stored data can then be queried later with \ref rocsparse_scsritilu0_history "rocsparse_Xcsritilu0_history".</td>
 *  <tr><td>rocsparse_itilu0_option_convergence_history</td>    <td>Enable collecting convergence history data with \ref rocsparse_scsritilu0_history "rocsparse_Xcsritilu0_history".</td>
@@ -258,6 +258,10 @@ rocsparse_status rocsparse_csritilu0_preprocess(rocsparse_handle     handle,
 *  \retval     rocsparse_status_invalid_pointer \p csr_row_ptr
 *              or \p csr_col_ind pointer is invalid.
 *  \retval     rocsparse_status_internal_error an internal error occurred.
+*  \retval     rocsparse_status_zero_pivot \p m > 0 and \p nnz is zero, or the stopping criteria
+*              are set and the stopping norm breaks down: an infinite residual with the
+*              asynchronous algorithms, a non-finite correction or a NaN residual with
+*              \ref rocsparse_itilu0_alg_sync_split.
 *
 *  \par Example
 *  \include example_rocsparse_csritilu0.cpp
@@ -420,6 +424,10 @@ ROCSPARSE_EXPORT rocsparse_status
 *  \retval     rocsparse_status_invalid_pointer \p csr_row_ptr
 *              or \p csr_col_ind pointer is invalid.
 *  \retval     rocsparse_status_internal_error an internal error occurred.
+*  \retval     rocsparse_status_zero_pivot \p m > 0 and \p nnz is zero, or the stopping criteria
+*              are set and the stopping norm breaks down: an infinite residual with the
+*              asynchronous algorithms, a non-finite correction or a NaN residual with
+*              \ref rocsparse_itilu0_alg_sync_split.
 *
 */
 /**@{*/
@@ -537,6 +545,11 @@ rocsparse_status rocsparse_zcsritilu0_compute_ex(rocsparse_handle               
 *      }
 *  }
 *  \endcode
+*
+*  \note
+*  The \ref rocsparse_itilu0_alg_async_inplace and \ref rocsparse_itilu0_alg_default
+*  algorithms don't compute the correction norm: the query returns the number of
+*  iterations and leaves the correction entries of \p data untouched.
 *
 *  \note
 *  The sparse CSR matrix has to be sorted. This can be achieved by calling

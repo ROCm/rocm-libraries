@@ -566,7 +566,8 @@ namespace rocsparse
             const bool  stopping_criteria
                 = (options_ & rocsparse_itilu0_option_stopping_criteria) > 0;
             const bool convergence_history
-                = (options_ & rocsparse_itilu0_option_convergence_history) > 0;
+                = (options_ & rocsparse_itilu0_option_convergence_history) > 0
+                  && (options_ & rocsparse_itilu0_option_compute_nrm_residual) > 0;
             const bool use_coo_format = (options_ & rocsparse_itilu0_option_coo_format) > 0;
 
             const I nmaxiter = nmaxiter_[0];
@@ -728,7 +729,7 @@ namespace rocsparse
                         converged    = false;
 
                         RETURN_IF_HIP_ERROR(rocsparse::on_device(p_iter, nmaxiter_, stream));
-
+                        RETURN_IF_HIP_ERROR(rocsparse_hipStreamSynchronize(stream));
                         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_zero_pivot);
                     }
                     else
@@ -765,7 +766,8 @@ namespace rocsparse
             }
             RETURN_IF_HIP_ERROR(
                 rocsparse::on_device(p_iter, (converged) ? nmaxiter_ : (&nmaxiter), stream));
-
+            // The copy reads the caller's nmaxiter or a local: finish it before returning.
+            RETURN_IF_HIP_ERROR(rocsparse_hipStreamSynchronize(stream));
             return rocsparse_status_success;
         }
     };
@@ -1252,18 +1254,7 @@ struct rocsparse::csritilu0_driver_t<rocsparse_itilu0_alg_async_inplace>
 
             const bool compute_nrm_residual
                 = (options & rocsparse_itilu0_option_compute_nrm_residual) > 0;
-            const bool compute_nrm_corr
-                = (options & rocsparse_itilu0_option_compute_nrm_correction) > 0;
-
-            if(compute_nrm_corr)
-            {
-                RETURN_IF_HIP_ERROR(rocsparse_hipMemcpyAsync(data_,
-                                                             convergence_info.log_mxcorr,
-                                                             sizeof(floating_data_t<T>) * niter,
-                                                             hipMemcpyDeviceToHost,
-                                                             handle_->stream));
-            }
-
+            // This driver never computes the correction norm: its entries are left untouched.
             if(compute_nrm_residual)
             {
                 RETURN_IF_HIP_ERROR(rocsparse_hipMemcpyAsync(data_ + niter,
@@ -1272,9 +1263,8 @@ struct rocsparse::csritilu0_driver_t<rocsparse_itilu0_alg_async_inplace>
                                                              hipMemcpyDeviceToHost,
                                                              handle_->stream));
             }
-            //
-            // No synchronization needed here.
-            //
+            // The query is blocking, also for pinned host output.
+            RETURN_IF_HIP_ERROR(rocsparse_hipStreamSynchronize(handle_->stream));
             return rocsparse_status_success;
         }
 
@@ -1608,8 +1598,10 @@ struct rocsparse::csritilu0_driver_t<rocsparse_itilu0_alg_async_inplace>
             // Compute expert routine.
             //
 
-            const bool compute_residual
-                = (options_ & rocsparse_itilu0_option_compute_nrm_residual) > 0;
+            const bool compute_residual = (options_
+                                           & (rocsparse_itilu0_option_compute_nrm_residual
+                                              | rocsparse_itilu0_option_stopping_criteria))
+                                          > 0;
 
             if(compute_residual)
             {

@@ -1200,6 +1200,56 @@ TEST_F(PrecondItilu0, stopping_criterion_with_unreachable_tolerance)
     }
 }
 
+// The stopping criteria without any norm option are evaluated on the residual (not logged),
+// and no option at all runs the requested number of sweeps, for every algorithm. With the
+// correction norm alone, the asynchronous algorithms still stop on the residual.
+TEST_F(PrecondItilu0, stopping_criteria_without_a_norm_option)
+{
+    for(const auto alg : algorithms)
+    {
+        for_all_types([&](auto tag) {
+            using T = decltype(tag);
+            SCOPED_TRACE("alg " + std::to_string(alg));
+            const auto a = make_band_matrix<T>(40, 2);
+            for(const rocsparse_int options :
+                {stopping, stopping | history_opt, stopping | nrm_correction})
+            {
+                SCOPED_TRACE("options " + std::to_string(options));
+                itilu0_run<T> r;
+                ASSERT_NO_FATAL_FAILURE(r.prepare(handle, alg, a, options, 200));
+                const auto out = r.compute(handle, default_tol<T>());
+                ASSERT_EQ(out.compute_status, rocsparse_status_success);
+                EXPECT_GT(out.nmaxiter, 1);
+                EXPECT_LT(out.nmaxiter, 200);
+                expect_close(to_host(r.dilu), host_ilu0(a), iterative_tolerance<T>(true, 5));
+
+                if(options == (stopping | history_opt))
+                {
+                    // No norm was requested: the count matches and no entry is written.
+                    rocsparse_int           niter = -1;
+                    std::vector<real_of<T>> log(2 * 200, real_of<T>(-1));
+                    ASSERT_EQ(
+                        history<T>(handle, alg, &niter, log.data(), r.buffer_size, r.buffer.ptr),
+                        rocsparse_status_success);
+                    ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+                    EXPECT_EQ(niter, out.nmaxiter);
+                    for(size_t i = 0; i < log.size(); ++i)
+                    {
+                        EXPECT_EQ(log[i], real_of<T>(-1)) << "history[" << i << "]";
+                    }
+                }
+            }
+
+            itilu0_run<T> r;
+            ASSERT_NO_FATAL_FAILURE(r.prepare(handle, alg, a, 0, 60));
+            const auto out = r.compute(handle, default_tol<T>());
+            ASSERT_EQ(out.compute_status, rocsparse_status_success);
+            EXPECT_EQ(out.nmaxiter, 60);
+            expect_close(to_host(r.dilu), host_ilu0(a), iterative_tolerance<T>(false, 5));
+        });
+    }
+}
+
 // The history can only be queried if the history option was given to the compute
 // call.
 TEST_F(PrecondItilu0, history_without_the_history_option)
@@ -1426,8 +1476,15 @@ TEST_F(PrecondItilu0, public_interface_sweep_kernels)
             to_host(r.dilu), host_ilu0(a), iterative_tolerance<double>(true, max_row_length(a)));
         ASSERT_GE(niter, 1);
         ASSERT_LE(niter, 80);
+        // async_inplace doesn't compute the correction norm and leaves its entries untouched.
+        const bool correction = (alg != rocsparse_itilu0_alg_async_inplace);
         for(rocsparse_int i = 0; i < 2 * niter; ++i)
         {
+            if(!correction && i < niter)
+            {
+                EXPECT_EQ(log[i], -1.0) << "entry " << i;
+                continue;
+            }
             EXPECT_TRUE(std::isfinite(log[i])) << "entry " << i;
             EXPECT_GE(log[i], 0.0) << "entry " << i;
         }
@@ -1555,4 +1612,45 @@ TEST_F(PrecondItilu0, x_async_split_without_residual_norm)
     opt.nfreeiter = 0;
     opt.options   = rocsparse_itilu0_option_convergence_history;
     check_async_split_x<double>(handle, make_band_matrix<double>(48, 3), opt, "history");
+}
+
+// An overflowing residual entry can't let the stopping test pass: in float, starting from
+// A = 1e20 [[2, -1], [-1, 2]], L(1,0) U(0,1) of the start overflows, which must not stop
+// the iteration with the start factor; the next sweeps give L(1,0) = -0.5.
+TEST_F(PrecondItilu0, sync_split_overflowing_residual_does_not_converge)
+{
+    csr_matrix<float> a;
+    a.n   = 2;
+    a.ptr = {0, 2, 4};
+    a.ind = {0, 1, 0, 1};
+    a.val = {2.0e20f, -1.0e20f, -1.0e20f, 2.0e20f};
+    itilu0_run<float> r;
+    ASSERT_NO_FATAL_FAILURE(r.prepare(handle, rocsparse_itilu0_alg_sync_split, a, stopping, 20));
+    const auto out = r.compute(handle, 1.0e-6f);
+    ASSERT_EQ(out.compute_status, rocsparse_status_success);
+    EXPECT_GT(out.nmaxiter, 1);
+    EXPECT_NEAR(to_host(r.dilu)[2], -0.5f, 1.0e-6f);
+}
+
+// With the correction norm alone, sync_split stops on the correction, not the residual:
+// from A = [[8, 1], [1, 8]] at tol = 1/4, the first correction is 1/8 (one sweep), while
+// stopping alone sees residuals of 7/8 then 7/64 (two sweeps).
+TEST_F(PrecondItilu0, sync_split_stopping_norm_with_the_correction_alone)
+{
+    csr_matrix<double> a;
+    a.n   = 2;
+    a.ptr = {0, 2, 4};
+    a.ind = {0, 1, 0, 1};
+    a.val = {8.0, 1.0, 1.0, 8.0};
+    for(const auto& [options, want] :
+        {std::pair<rocsparse_int, rocsparse_int>{stopping | nrm_correction, 1},
+         std::pair<rocsparse_int, rocsparse_int>{stopping, 2}})
+    {
+        SCOPED_TRACE("options " + std::to_string(options));
+        itilu0_run<double> r;
+        ASSERT_NO_FATAL_FAILURE(r.prepare(handle, rocsparse_itilu0_alg_sync_split, a, options, 10));
+        const auto out = r.compute(handle, 0.25);
+        ASSERT_EQ(out.compute_status, rocsparse_status_success);
+        EXPECT_EQ(out.nmaxiter, want);
+    }
 }
