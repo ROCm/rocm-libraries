@@ -779,6 +779,7 @@ def emits_kvscale_align(pipeline_tag: str, qscale: str) -> bool:
 
 
 class FmhaFwdApiPool:
+
     def __init__(self, mask_impl: str):
         self.pool = OrderedDict()
         self.mask_impl = mask_impl
@@ -898,7 +899,9 @@ class FmhaFwdApiPool:
                     ]
                     keys_by_head_dims = {}  # (dcheck, dvcheck) -> keys
                     for t in short:
-                        keys_by_head_dims.setdefault((t.dcheck, t.dvcheck), set()).update(
+                        keys_by_head_dims.setdefault(
+                            (t.dcheck, t.dvcheck), set()
+                        ).update(
                             f"fmha_fwd_short_q_key({BOOL_MAP[t.mode == 'group']}, "
                             f"{BOOL_MAP[t.vlayout == 'row']}, {BOOL_MAP[t.logits]}, "
                             f"mask_enum::{m}, {BIAS_CHECK_MAP[t.bias]}, {BOOL_MAP[t.lse]}, "
@@ -912,7 +915,9 @@ class FmhaFwdApiPool:
                         terms.append(
                             " && ".join(
                                 [f"({c})" for c in head_dim_checks if c != "true"]
-                                + [f"fmha_fwd_short_q_has(fmha_fwd_short_q_keys_{table_id}, key)"]
+                                + [
+                                    f"fmha_fwd_short_q_has(fmha_fwd_short_q_keys_{table_id}, key)"
+                                ]
                             )
                         )
                     inner = f"return {' || '.join(terms)};\n" if terms else str()
@@ -990,6 +995,12 @@ class FmhaFwdApiPool:
         )
 
 
+# The occupancy field of a head-cluster tile's traits: this plus the cluster size. No tile
+# launches with as many blocks a CU, so the field keeps the cluster instances apart from the
+# others of the same tile.
+HEAD_CLUSTER_TRAIT_OCCUPANCY = 100
+
+
 @dataclass
 class FmhaFwdTileSize:
     F_bm0: int  # tile size along q seqlen (block size)
@@ -1014,7 +1025,7 @@ class FmhaFwdTileSize:
     F_wm1: int  # gemm1 warp size along m
     F_wn1: int  # gemm1 warp size along n
     F_wk1: int  # gemm1 warp size along k
-    # blocks per CU. -1: the pipeline decides. qr_tdm_sched and qr_tdm_fp8_sched launch with
+    # blocks a CU. -1: the pipeline decides. qr_tdm_sched and qr_tdm_fp8_sched launch with
     # the value given here; qr_tdm_pingpong derives its own from the tile and accepts only a
     # value equal to it (the generated instance asserts either, see occupancy_contract).
     F_occupancy: int
@@ -1039,9 +1050,11 @@ class FmhaFwdTileSize:
     @property
     def trait_occupancy(self) -> int:
         """The occupancy field of the instance's fmha_fwd_traits_, which keeps the instances
-        of tiles alike in every other field apart: a head-cluster tile's is 100 + its size
-        (its kernel keeps the tile's own occupancy)."""
-        return 100 + self.F_head_cluster if self.F_head_cluster else self.F_occupancy
+        of tiles alike in every other field apart: a head-cluster tile's is
+        HEAD_CLUSTER_TRAIT_OCCUPANCY + its size (its kernel keeps the tile's occupancy)."""
+        if self.F_head_cluster:
+            return HEAD_CLUSTER_TRAIT_OCCUPANCY + self.F_head_cluster
+        return self.F_occupancy
 
     @property
     def name(self) -> str:
@@ -1119,6 +1132,11 @@ ALL_PAD_VARIANTS = (
 )
 
 
+# qr_tdm_pingpong's widest head dims: a 64-row tile and a 16-row tile that exchanges S, with
+# no soft cap, dropout or group skip instances.
+QR_TDM_PINGPONG_WIDEST_HDIMS = ((512, 512),)
+
+
 def qr_tdm_pingpong_pipelines(
     hdim_pair,
     logits,
@@ -1161,10 +1179,13 @@ def qr_tdm_pingpong_pipelines(
             F_pp_slice_prefetch=sp,
             F_pp_v_before_softmax=vbs,
             F_packgqa=packgqa,
-        )  # fmt: skip
+        )
         for pads in pad_variants
-        # (d512 has no group skip)
-        for skip in (("f",) if packgqa == "t" or max(hdim_pair) > 256 else skips)
+        for skip in (
+            ("f",)
+            if packgqa == "t" or hdim_pair in QR_TDM_PINGPONG_WIDEST_HDIMS
+            else skips
+        )
     ]
 
 
@@ -1196,10 +1217,12 @@ def qr_tdm_pingpong_feature_pipelines(
         dropouts,
         qscales,
     ):
-        # dropout requires the LSE, and d512 has neither soft cap nor dropout
+        # dropout requires the LSE
         if dropout == "t" and lse == "f":
             continue
-        if max(hdim_pair) > 256 and (logits == "t" or dropout == "t"):
+        if hdim_pair in QR_TDM_PINGPONG_WIDEST_HDIMS and (
+            logits == "t" or dropout == "t"
+        ):
             continue
         constraint = CppConstraint()
         if mask_impl == "simplified" and mask == "causal":
@@ -1227,21 +1250,21 @@ def qr_tdm_pingpong_feature_pipelines(
 
 def qr_tdm_pingpong_tile_takes(tile, pipeline, dtype, hdim) -> bool:
     """Whether a qr_tdm_pingpong tile takes an (unpacked) pipeline. The specialized
-    tiles (the 16-row decode tiles, the 64-row tile, d128's 128-key-trip tile) take the
+    tiles (the 16-row tiles, the 64-row tile, d128's 128-key-trip tile) take the
     common calls; the rarer ones run on a dispatch's last, unguarded tile (its general
     128- or 64-row tile, every call's fallback), so their instances do not multiply by the
     tiles:
     - the logits soft cap, group mode's skip_min_seqlen_q, bias or ALiBi and dropout
       (BlockDropout::Run walks P in the layout of QK gemm warps on M, which the fallback
       tile has) take the fallback tile only;
-    - head-dim padding (where the tile's head dim is the call's) also takes the general
-      decode tile (the 16-row one without a key-count guard);
+    - head-dim padding (where the tile's head dim is the call's) also takes the 16-row
+      tile without a key-count guard;
     - sink tokens (at 16 bits) and FP8's scale kinds other than per-tensor (none,
-      per-head, block) also take every decode tile;
+      per-head, block) also take every 16-row tile;
     - bias or ALiBi, sink tokens and FP8's scale kinds other than per-tensor are generated
       with the sequence padding only (spad, skpad), which takes aligned lengths too;
     - head-dim padding without sequence padding is generated only where the tile pads the
-      head dim itself (MX's staged head dims); elsewhere the fully padded instance serves it."""
+      head dim itself (MX's staged head dims); the fully padded instance serves the rest."""
     fallback = str(tile.F_constraint) == "true"
     decode = tile.F_bm0 == 16
     general_decode = decode and tile.F_role != "decode_long"
@@ -1282,7 +1305,7 @@ def qr_tdm_pingpong_packgqa_pipelines(hdim_pair, mask_impl, qscales, lses=("f", 
     """qr_tdm_pingpong's packed-GQA decode pipelines: the query heads of a KV head fold into
     one tile's rows (TileFmhaMergeHeadsTraits; fmha_fwd_can_merge_head_groups), so each KV
     head's K/V is read once. Merged rows take their heads' q descales and sink logits
-    (MergedQDescales) but no bias; and their row index is a head's, so the masks are none or,
+    (FmhaPipeline::MergedHeads) but no bias; and their row index is a head's, so the masks are none or,
     with one query per head, any (a bottom-right causal one first, then windows). Batch
     mode, row-major V; dispatched ahead of the unmerged pipelines."""
     causal = "causal"
@@ -1485,30 +1508,7 @@ class FmhaFwdKernel:
             # too) and merges a finite virtual sink at normalization; qr_tdm_sched has no
             # sink instance and leaves it out of its register allocation
             # (IsSupportedArgument then refuses a sink_ptr).
-            F_pipeline_extra_args=(
-                ", ck_tile::FmhaTdmSchedPolicyFor<fmha_pipeline_problem>, false"
-                if self.F_pipeline.tag == "qr_tdm_sched"
-                else (
-                    (
-                        ", ck_tile::BlockFmhaPipelineQRKSVSTdmPingPongPersistentPolicy, "
-                        if self.F_tile.F_persistent
-                        else ", ck_tile::BlockFmhaPipelineQRKSVSTdmPingPongHeadClusterPolicy<"
-                        f"{self.F_tile.F_head_cluster}>, "
-                        if self.F_tile.F_head_cluster
-                        else ", ck_tile::BlockFmhaPipelineQRKSVSTdmPingPongPolicy, "
-                    )
-                    + "ck_tile::QrTdmPingPongLdsReadSchedule<"
-                    f"{self.F_pipeline.F_pp_slice_prefetch}, "
-                    f"{self.F_pipeline.F_pp_v_before_softmax}>"
-                    if self.F_pipeline.tag == "qr_tdm_pingpong"
-                    else (
-                        ", ck_tile::FmhaTdmSchedFp8PolicyFor<fmha_pipeline_problem>, "
-                        + BOOL_MAP[self.F_pipeline.F_sink]
-                        if self.F_pipeline.tag == "qr_tdm_fp8_sched"
-                        else ""
-                    )
-                )
-            ),
+            F_pipeline_extra_args=self._pipeline_extra_args(),
             F_kernel=self._get_cpp_kernel_class_name(self.F_pipeline.tag),
             F_kargs_creator=self._get_cpp_kargs_creator_func_name(self.F_pipeline.tag),
             F_sink=BOOL_MAP[self.F_pipeline.F_sink],
@@ -1524,6 +1524,33 @@ class FmhaFwdKernel:
         if emits_kvscale_align(self.F_pipeline.tag, self.F_pipeline.F_qscale):
             body += FMHA_FWD_KVSCALE_ALIGN_TEMPLATE.format(F_arch=self.F_arch)
         return body
+
+    def _pipeline_extra_args(self) -> str:
+        """The pipeline template's arguments after the problem (with their leading comma)."""
+        tag = self.F_pipeline.tag
+        if tag == "qr_tdm_sched":
+            return ", ck_tile::FmhaTdmSchedPolicyFor<fmha_pipeline_problem>, false"
+        if tag == "qr_tdm_fp8_sched":
+            return (
+                ", ck_tile::FmhaTdmSchedFp8PolicyFor<fmha_pipeline_problem>, "
+                + BOOL_MAP[self.F_pipeline.F_sink]
+            )
+        if tag != "qr_tdm_pingpong":
+            return ""
+        if self.F_tile.F_persistent:
+            policy = "BlockFmhaPipelineQRKSVSTdmPingPongPersistentPolicy"
+        elif self.F_tile.F_head_cluster:
+            policy = (
+                "BlockFmhaPipelineQRKSVSTdmPingPongHeadClusterPolicy"
+                f"<{self.F_tile.F_head_cluster}>"
+            )
+        else:
+            policy = "BlockFmhaPipelineQRKSVSTdmPingPongPolicy"
+        return (
+            f", ck_tile::{policy}, ck_tile::QrTdmPingPongLdsReadSchedule<"
+            f"{self.F_pipeline.F_pp_slice_prefetch}, "
+            f"{self.F_pipeline.F_pp_v_before_softmax}>"
+        )
 
     @property
     def occupancy_contract(self) -> str:
@@ -1590,32 +1617,23 @@ class FmhaFwdKernel:
 
     def _pipeline_constraint(self) -> CppConstraint:
         constraint = self.F_pipeline.F_constraint
-        if (
-            self.F_pipeline.tag == "qr_tdm_pingpong"
-            and self.F_pipeline.F_qscale == "blockscale"
-        ):
+        pingpong = self.F_pipeline.tag == "qr_tdm_pingpong"
+        if pingpong and self.F_pipeline.F_qscale == "blockscale":
             constraint &= CppConstraint(_gfx125_qr_tdm_pingpong_block_scales())
-        if (
-            self.F_pipeline.tag == "qr_tdm_pingpong"
-            and "fp8" in self.F_dtype
-            and self.F_tile.F_bm0 > 16
-            and self.F_pipeline.F_packgqa != "t"
-        ):
-            prefill = gfx125_qr_tdm_pingpong_fp8_prefill(
-                (int(self.F_hdim), self.F_tile.F_bn1), self.F_pipeline, self.F_mode
-            )
-            if prefill != "true":
-                constraint &= CppConstraint(prefill)
-        if (
-            self.F_pipeline.tag == "qr_tdm_pingpong"
-            and "fp8" in self.F_dtype
-            and self.F_tile.F_bm0 <= 16
-        ):
-            grid = gfx125_qr_tdm_pingpong_fp8_decode_grid(
-                (int(self.F_hdim), self.F_tile.F_bn1), self.F_pipeline
-            )
-            if grid != "true":
-                constraint &= CppConstraint(grid)
+        if pingpong and "fp8" in self.F_dtype:
+            hdim_pair = (int(self.F_hdim), self.F_tile.F_bn1)
+            # the 16-row tiles' grids; the longer tiles' calls, on the unpacked pipelines
+            calls = "true"
+            if self.F_tile.F_bm0 <= 16:
+                calls = gfx125_qr_tdm_pingpong_fp8_decode_grid(
+                    hdim_pair, self.F_pipeline
+                )
+            elif self.F_pipeline.F_packgqa != "t":
+                calls = gfx125_qr_tdm_pingpong_fp8_prefill(
+                    hdim_pair, self.F_pipeline, self.F_mode
+                )
+            if calls != "true":
+                constraint &= CppConstraint(calls)
         if (
             self.F_pipeline.tag == "qr_tdm_sched"
             and int(self.F_hdim) == 64
@@ -2587,11 +2605,17 @@ GFX125_D192_N128_CONSTRAINT = CppConstraint(
 # d128 fp16/bf16 batch-mode queries of 128 rows or more that qr_tdm_pingpong keeps from
 # qr_tdm_sched (one of gfx125_qr_tdm_pingpong_prefill_range's). qr_tdm_pingpong relies on
 # several resident blocks to overlap softmax with the gemms, while qr_tdm_sched prefetches
-# a tile ahead: pingpong takes the queries below 640 rows once there are at least 2
-# (batch, head) pairs per num_cus (HIP's multiProcessorCount). The bound is on the pairs,
-# not on the block count. Batch mode only: in group mode qr_tdm_sched takes such grids.
+# a tile ahead: pingpong takes the queries below GFX125_QR_TDM_PINGPONG_D128_SHORT_ROWS once
+# there are at least 2 (batch, head) pairs a CU (num_cus is HIP's multiProcessorCount). The
+# bound is on the pairs, not on the block count. Batch mode only: in group mode qr_tdm_sched
+# takes such grids.
+# GFX125_QR_TDM_PINGPONG_D128_SHORT_ROWS, five 128-row tiles, bounds d128's short prefill:
+# below it a query is a few tiles of rows, so the tile's fill decides between the 64- and
+# 128-row tiles (GFX125_QR_TDM_PINGPONG_M128_ROWS) and the resident blocks of the grid
+# between the pipelines. A tuning bound, not an ISA limit.
+GFX125_QR_TDM_PINGPONG_D128_SHORT_ROWS = 640
 GFX125_QR_TDM_PINGPONG_RANGE = (
-    "a.max_seqlen_q < 640"
+    f"a.max_seqlen_q < {GFX125_QR_TDM_PINGPONG_D128_SHORT_ROWS}"
     " && a.batch * a.nhead_q >= 2 * static_cast<ck_tile::index_t>(num_cus)"
 )
 
@@ -2683,8 +2707,8 @@ GFX125_QR_TDM_PINGPONG_MX_PREFILL_HDIMS = ((192, 128),)
 
 def gfx125_qr_tdm_pingpong_fp8_prefill(hdim_pair, pipeline, mode) -> Optional[str]:
     """The calls an fp8-family qr_tdm_pingpong tile of more than 16 rows takes on an
-    (unpacked) pipeline, as the instance's constraint; None: it has no such instance, and
-    qr_tdm_fp8_sched or qr_tdm takes the call.
+    (unpacked) pipeline: None (it has no such instance, and qr_tdm_fp8_sched or qr_tdm takes
+    the call), "true" (every call) or the instance's constraint.
     - MX: at GFX125_QR_TDM_PINGPONG_MX_PREFILL_HDIMS, past 16 rows (a decode grid the
       16-row tile leaves goes to the pipelines behind), but 128 rows or more on a grid
       under two blocks a CU.
@@ -2725,28 +2749,28 @@ def gfx125_qr_tdm_pingpong_fp8_prefill(hdim_pair, pipeline, mode) -> Optional[st
     return None
 
 
-# Workgroups a CU the fp8-family 16-row tile keeps resident, per head-dim pair (one at
-# those not listed): a grid of more runs in rounds.
+# Blocks a CU the fp8-family 16-row tile keeps resident, per head-dim pair (one at those not
+# listed): a grid of more runs in rounds.
 GFX125_QR_TDM_PINGPONG_FP8_DECODE_BLOCKS_A_CU = {
     (64, 64): 3,
     (128, 128): 2,
 }
 # MX head dims whose 16-row tile also leaves the grids of more than one round and at most
-# this many workgroups a CU to the pipelines behind it, with or without GQA: a second round
-# short of a full one (d64 keeps three workgroups a CU resident, so four and five a CU),
-# where part of each CU's resident slots stay empty for the whole round.
+# this many blocks a CU to the pipelines behind it, with or without GQA: a second round
+# short of a full one (d64 keeps three blocks a CU resident, so four and five a CU), where
+# part of each CU's resident slots stay empty for the whole round.
 GFX125_QR_TDM_PINGPONG_MX_DECODE_SECOND_ROUND = {(64, 64): 5}
 
 
 def gfx125_qr_tdm_pingpong_fp8_decode_grid(hdim_pair, pipeline) -> str:
     """The grids an fp8-family qr_tdm_pingpong 16-row instance takes.
     - Unmerged GQA at the tile's own head dims, without a bias (its merged rows pass 16,
-      and the pipelines behind fold them into a longer tile, one workgroup a KV head): a
-      single round of workgroups, a workgroup a query head. The padded instance takes the
-      same line at those head dims, and any grid at the smaller ones, which the pipelines
-      behind do not fold.
-    - MX at GFX125_QR_TDM_PINGPONG_MX_DECODE_SECOND_ROUND: one round, or more workgroups
-      than the listed number a CU (a workgroup a KV head on the merged instances)."""
+      and the pipelines behind fold them into a longer tile, one block a KV head): a single
+      round of blocks, a block a query head. The padded instance takes the same line at
+      those head dims, and any grid at the smaller ones, which the pipelines behind do not
+      fold.
+    - MX at GFX125_QR_TDM_PINGPONG_MX_DECODE_SECOND_ROUND: one round, or more blocks than
+      the listed number a CU (a block a KV head on the merged instances)."""
     p = pipeline
     merged = p.F_packgqa == "t"
     mx = p.F_qscale == "mx"
@@ -2786,8 +2810,8 @@ def _gfx125_qr_tdm_pingpong_block_scales():
 # and that (F_pp_v_before_softmax) reads V's first slice before the softmax; pairs left
 # out keep both off. Each is on only where its VGPRs leave the tile's occupancy alone:
 # V before the softmax spills d96's 128-row tile, and both take a wave from d256/d512's
-# 64-row tiles. d128's 128-row tile, at two waves per SIMD with the row max on every tile, keeps
-# them.
+# 64-row tiles. d128's 128-row tile, at two waves a SIMD with the row max on every tile,
+# keeps them.
 GFX125_QR_TDM_PINGPONG_LDS_READ_SCHEDULE = {
     (32, 32): (64, 128),
     (64, 64): (128, 128),
@@ -2799,35 +2823,35 @@ GFX125_QR_TDM_PINGPONG_LDS_READ_SCHEDULE = {
 
 # qr_tdm_pingpong runs 128-row tiles once there are 128 query rows to fill one, but under a
 # sliding window of fewer keys than this (left + right + 1), where the 64-row tile keeps
-# more blocks resident against the few keys a block visits; the 128-row tile halves the
-# K/V LDS reads per row.
+# more blocks resident against the few keys a block visits; the 128-row tile reads each K/V
+# row from LDS once for 128 query rows, the 64-row tile once for 64. A tuning bound.
 GFX125_QR_TDM_PINGPONG_M128_MIN_WINDOW = 512
-# Head-dim pairs whose 128-row tile takes every window from 128 query rows on: the 64-row
-# tile reads each K/V row from LDS twice as often, and these rows are wide.
+# Head-dim pairs whose 128-row tile takes every window from 128 query rows on: their K/V
+# rows are wide, and the 64-row tile reads each one from LDS once for 64 query rows.
 GFX125_QR_TDM_PINGPONG_M128_ANY_WINDOW = ((96, 96), (160, 160), (192, 128))
 
 
-# 16-bit head dims whose 64-row tile takes the queries outside
-# GFX125_QR_TDM_PINGPONG_M128_ROWS: d128, where it runs 64-key trips.
-GFX125_QR_TDM_PINGPONG_M64_SHORT_ROWS = ((128, 128),)
-# The queries the 128-row tile takes there: more than two tiles of rows (on one or two, the
-# 64-row tiles skip more of a mask's keys than the 128-row tile), and below 640 rows a last
-# tile more than half full (a 64-row tile covers the same rows with one block less).
+# 16-bit head dims with a 128-row tile on 128-key trips (one sync and one K/V transfer for
+# 128 keys), taken without a left window. Their 64-row tile, on 64-key trips, takes the
+# queries outside GFX125_QR_TDM_PINGPONG_M128_ROWS.
+GFX125_QR_TDM_PINGPONG_LONG_TRIPS = ((128, 128),)
+# A causal left window (window_size_right 0) takes those trips from this many keys on;
+# narrower ones run the 64-row tile. The 128-row tiles' window bound.
+GFX125_QR_TDM_PINGPONG_LONG_TRIPS_MIN_WINDOW = GFX125_QR_TDM_PINGPONG_M128_MIN_WINDOW
+# The queries the 128-row tiles take there: more than two tiles of rows (on one or two, the
+# 64-row tiles skip more of a mask's keys than the 128-row tile), and below
+# GFX125_QR_TDM_PINGPONG_D128_SHORT_ROWS a last tile more than half full (a 64-row tile
+# covers the same rows with one block less).
 GFX125_QR_TDM_PINGPONG_M128_ROWS = (
     "a.max_seqlen_q > 256"
-    " && (a.max_seqlen_q >= 640 || (a.max_seqlen_q - 1) % 128 >= 64)"
+    f" && (a.max_seqlen_q >= {GFX125_QR_TDM_PINGPONG_D128_SHORT_ROWS}"
+    " || (a.max_seqlen_q - 1) % 128 >= 64)"
 )
-# 16-bit head dims whose 128-row tile takes 128-key trips without a left window: a trip's
-# sync and K/V transfers come half as often.
-GFX125_QR_TDM_PINGPONG_LONG_TRIPS = ((128, 128),)
 # Head dims with a 64-row tile on 128-key trips for grids that leave CUs idle on 128-row
 # tiles (fewer 128-row blocks than CUs), under any mask: twice the blocks, each trip's sync
 # and transfers over 128 keys. Not from as many blocks as CUs on, where the 128-row tile
 # already fills them; d64 keeps its 128-row tile on such grids and has none.
 GFX125_QR_TDM_PINGPONG_IDLE_GRID_M64 = ((128, 128), (192, 128))
-# ... and under a causal left window (window_size_right 0) of this many keys or more (the
-# narrower ones run the 64-row tile).
-GFX125_QR_TDM_PINGPONG_LONG_TRIPS_MIN_WINDOW = 512
 # GQA's query heads of a KV head in clusters of this many along the grid's heads
 # (BlockFmhaPipelineQRKSVSTdmPingPongHeadClusterPolicy), each K / V transfer multicast to the
 # cluster: the keys are read once for it. On the long-trip tile, batch mode, under a mask (a
@@ -2881,11 +2905,13 @@ def _gfx125_qr_tdm_pingpong_long_trips() -> str:
 #
 #   fewer blocks than CUs, batch mode (the idle-grid tile)
 #   four blocks a CU and more, 2048 rows and more
-#   windows of 256 keys or fewer (both sides together)
+#   windows of window_size_left + window_size_right <= 256
+#     (GFX125_QR_TDM_PINGPONG_LOCAL_WINDOW)
 #   batch mode, masked GQA of whole head clusters (GFX125_QR_TDM_PINGPONG_HEAD_CLUSTER):
 #     on the rows of the 128-row tiles (GFX125_QR_TDM_PINGPONG_M128_ROWS) where the device
 #     launches a cluster, on the 64-row tile's rows on any device
-#   batch mode below 640 rows with two (batch, head) pairs a CU
+#   batch mode below GFX125_QR_TDM_PINGPONG_D128_SHORT_ROWS with two (batch, head) pairs
+#     a CU
 GFX125_QR_TDM_SCHED_GRID = {
     # (hdim, hdim_v): qr_tdm_sched's grids, [lo, hi) in quarters of a block a CU
     (64, 64): (0, 8),
@@ -2894,10 +2920,14 @@ GFX125_QR_TDM_SCHED_GRID = {
 GFX125_QR_TDM_PINGPONG_BIG_GRID = (
     f"{_LL}(get_num_blocks(128)) >= {_LL}(4) * num_cus && a.max_seqlen_q >= 2048"
 )
+# A window (both sides finite) of at most this many keys beside a row's own: a row's keys
+# span a few of the 64-key trips of qr_tdm_pingpong's 64-row tile. A tuning bound.
+GFX125_QR_TDM_PINGPONG_LOCAL_WINDOW_KEYS = 256
 GFX125_QR_TDM_PINGPONG_LOCAL_WINDOW = (
     "t.mask_type != mask_enum::no_mask"
     " && a.window_size_left >= 0 && a.window_size_right >= 0"
-    " && a.window_size_left <= 256 - a.window_size_right"
+    f" && a.window_size_left <= {GFX125_QR_TDM_PINGPONG_LOCAL_WINDOW_KEYS}"
+    " - a.window_size_right"
 )
 # A grid of fewer 128-row blocks than CUs: the 64-row 128-key-trip tile
 # (GFX125_QR_TDM_PINGPONG_IDLE_GRID_M64) fills the idle CUs, under any mask (d128: in batch
@@ -2906,7 +2936,8 @@ GFX125_QR_TDM_PINGPONG_IDLE_GRID = "get_num_blocks(128) < num_cus"
 
 
 def gfx125_qr_tdm_pingpong_prefill_range(hdim_pair) -> str:
-    """The fp16/bf16 prefill qr_tdm_pingpong keeps from qr_tdm_sched (the tables above)."""
+    """The fp16/bf16 prefill qr_tdm_pingpong keeps from qr_tdm_sched: the grids outside
+    GFX125_QR_TDM_SCHED_GRID, and at d128 the ranges listed above it."""
     if hdim_pair in GFX125_QR_TDM_SCHED_GRID:
         lo, hi = GFX125_QR_TDM_SCHED_GRID[hdim_pair]
         blocks = f"{_LL}(4) * get_num_blocks(128)"
@@ -2920,7 +2951,7 @@ def gfx125_qr_tdm_pingpong_prefill_range(hdim_pair) -> str:
         GFX125_QR_TDM_PINGPONG_BIG_GRID,
         GFX125_QR_TDM_PINGPONG_LOCAL_WINDOW,
         f"!t.is_group_mode && {GFX125_QR_TDM_PINGPONG_IDLE_GRID}",
-        # batch mode with at least 2 (batch, head) pairs a CU below 640 rows
+        # batch mode's short prefill with at least 2 (batch, head) pairs a CU
         f"!t.is_group_mode && {GFX125_QR_TDM_PINGPONG_RANGE}",
         # the head-cluster tile's calls: its constraint, on the rows the 64-row tile ahead of
         # it leaves
@@ -2960,7 +2991,7 @@ def _gfx125_qr_tdm_pingpong_tile(
     """A qr_tdm_pingpong tile: bm0 query rows, bn0 keys a trip, Q/K rows staged whole
     (bk0max = k_row), wk-deep QK slices and pv_slice-deep PV slices (by
     default wk; one K iteration per warp gemm), and `warps` (M, N) on both gemms. With
-    key_warps (the decode tile) the four warps are key_warps on the trip's keys (gemm_0's on
+    key_warps (the 16-row tile) the four warps are key_warps on the trip's keys (gemm_0's on
     N, gemm_1's on K, one PV slice a trip of pv_slice-deep warp gemms) times the rest on V's
     columns (gemm_1's on N; gemm_0 repeats on them)."""
     _, hdim_v = hdim_pair
@@ -2972,13 +3003,13 @@ def _gfx125_qr_tdm_pingpong_tile(
     return FmhaFwdTileSize(bm0, bn0, wk, hdim_v, pv, k_row,  wm, wn, 1,  wm, wn, 1,  16, 16, wk,  16, 16, pv,  -1, CppConstraint(constraint), "qr_tdm_pingpong", F_role=role)  # fmt: skip
 
 
-# qr_tdm_pingpong's decode (16-row) tile per input width and (hdim, hdim_v): (key warps, keys a
-# trip, keys a trip from that many keys on). Key warps kw split each trip's keys through both
-# gemms (the pipeline's kKeySplit), the other 4 / kw warps V's columns; a trip is at least one
-# PV warp gemm per key warp (32 keys at 16 bits, 64 at fp8, 128 for MX). The trips are the
-# longest whose K and V fit 128 KB of LDS and whose O and V operands fit 192 VGPRs a lane
-# (two blocks a CU). d128 has a second tile of longer trips for long key ranges, staging up
-# to 64 KB of K. kw 1 (d512) exchanges S instead.
+# qr_tdm_pingpong's 16-row tile per input width and (hdim, hdim_v): (key warps, keys a trip,
+# keys a trip from that many keys on). Key warps kw split each trip's keys through both gemms
+# (the pipeline's kKeySplit), the other 4 / kw warps V's columns: kw is smaller at the wider
+# rows, whose O and V operands take more warps on V's columns to stay at two blocks a CU. A
+# trip is one PV warp gemm per key warp (32 keys at 16 bits, 64 at fp8, 128 for MX), so kw
+# gives it. Where the third entry is larger, a second tile of that trip takes the key ranges
+# from that length on (d128 at 16 bits and fp8). kw 1 (d512) exchanges S instead.
 GFX125_QR_TDM_PINGPONG_DECODE = {
     "16bit": {
         (32, 32): (4, 128, 128), (64, 64): (4, 128, 128), (96, 96): (4, 128, 128),
@@ -2999,12 +3030,12 @@ GFX125_QR_TDM_PINGPONG_DECODE = {
 def _gfx125_qr_tdm_pingpong_tiles(hdim_pair, fp8, mx):
     """qr_tdm_pingpong's tiles for (hdim, hdim_v), in dispatch order: 16-, 64- and 128-row
     tiles (fp8: no 64-row one; MX outside GFX125_QR_TDM_PINGPONG_MX_PREFILL_HDIMS: the
-    16-row ones only). Each but the last is guarded, and the last takes every query its
-    instances do. A B fragment is 32 bytes a lane at either width: K slices
-    of 32 elements at 16 bits, 64 at fp8. Q/K rows of 512 bytes or more (d256 at 16 bits,
-    d512) have no 128-row tile: it would run one wave a SIMD. Q/K rows are staged
-    at their own length: d32 does not pad to 64 as qr_tdm does, which halves its QK WMMAs
-    from 128 query rows on.
+    16-row ones only). Each tile but an unguarded last one is guarded; MX outside
+    GFX125_QR_TDM_PINGPONG_MX_PREFILL_HDIMS has the guarded 16-row tiles only. A B fragment
+    is 32 bytes a lane at either width: K slices of 32 elements at 16 bits, 64 at fp8. Q/K
+    rows of 512 bytes or more (d256 at 16 bits, d512) have no 128-row tile: it would run one
+    wave a SIMD (past 512 VGPRs), the 64-row tile two. Q/K rows are staged at their own
+    length (d32 as 32 elements, one K slice).
 
     MX (fp8 with E8M0 scale operands) takes the same tiles on the scaled WMMA, whose K is 128
     (64 zero-padded in registers): its QK gemm's K (qk_k below) and the Q/K row (k_row) are
@@ -3012,15 +3043,15 @@ def _gfx125_qr_tdm_pingpong_tiles(hdim_pair, fp8, mx):
     hdim, hdim_v = hdim_pair
     fp8 = fp8 or mx
     wk = 64 if fp8 else 32
-    # MX's scaled WMMA is 16x16x128: its Q/K rows go to whole 128-deep slices where those take
-    # fewer WMMAs than 64-deep ones (d192: two against three, zero padded to 256 on the padded
-    # instances), else stay at their length on the widest slices dividing them (d64: one
-    # either way, K64 zero-padded in registers).
+    # MX's scaled WMMA is 16x16x128: its Q/K rows go to whole 128-deep slices where a row is
+    # fewer of those than of 64-deep ones (d192: two 128-deep, three 64-deep; zero padded to
+    # 256 on the padded instances), else stay at their length on the widest slices dividing
+    # them (d64: one slice at either depth, K64 zero-padded in registers).
     k_row = -(-hdim // wk) * wk
     if mx and -(-hdim // 128) < k_row // 64:
         k_row = -(-hdim // 128) * 128
-    # The short-query and long-trip tiles' K slices: the widest WMMA K (16x16x32 at 16 bits,
-    # 16x16x128 at fp8) where it divides the row, so their long trips take the fewest WMMAs.
+    # The 16-row and long-trip tiles' K slices: the widest WMMA K (16x16x32 at 16 bits,
+    # 16x16x128 at fp8) where it divides the row.
     widest_k = 128 if fp8 else 32
     wide_slice = widest_k if k_row % widest_k == 0 else wk
     # The other tiles' QK slices (qk_k): wk, MX's the widest dividing the row. Their PV warp
@@ -3036,7 +3067,7 @@ def _gfx125_qr_tdm_pingpong_tiles(hdim_pair, fp8, mx):
         " || a.window_size_left >= "
         f"{GFX125_QR_TDM_PINGPONG_M128_MIN_WINDOW - 1} - a.window_size_right)"
     )
-    if not fp8 and hdim_pair in GFX125_QR_TDM_PINGPONG_M64_SHORT_ROWS:
+    if not fp8 and hdim_pair in GFX125_QR_TDM_PINGPONG_LONG_TRIPS:
         m128 += f" && {GFX125_QR_TDM_PINGPONG_M128_ROWS}"
     short_q = "a.max_seqlen_q <= 16"
     k_row_bytes = k_row * (1 if fp8 else 2)
@@ -3046,7 +3077,7 @@ def _gfx125_qr_tdm_pingpong_tiles(hdim_pair, fp8, mx):
             hdim_pair, bm0, bn0, qk_k, constraint, warps, pv_slice=wk, k_row=k_row
         )
 
-    # The decode (short-query) tile: 16 rows, see GFX125_QR_TDM_PINGPONG_DECODE.
+    # The 16-row tile: see GFX125_QR_TDM_PINGPONG_DECODE.
     width = "mx" if mx else ("fp8" if fp8 else "16bit")
     kw, min_trip, long_trip = GFX125_QR_TDM_PINGPONG_DECODE[width][hdim_pair]
     if kw == 1:
@@ -3072,12 +3103,12 @@ def _gfx125_qr_tdm_pingpong_tiles(hdim_pair, fp8, mx):
             long_q = f"{short_q} && {_gfx125_seqlen_k_at_least(long_trip)}"
             short_tiles = (decode_tile(long_trip, long_q, "decode_long"),) + short_tiles
 
-    if hdim >= 512:
+    if hdim_pair in QR_TDM_PINGPONG_WIDEST_HDIMS:
         # 32 KB of K per 32-key trip: two whole-row K buffers of twice that and V would
         # leave no second resident block.
         return short_tiles + (tile(64, trip, "true"),)
-    # Q/K rows of 512 bytes or more have no 128-row tile (see below): the 64-row one takes the
-    # whole range
+    # Q/K rows of 512 bytes or more have no 128-row tile (the docstring): the 64-row one
+    # takes the whole range
     wide_rows = k_row_bytes >= 512
     m64 = "true" if wide_rows else f"!({m128})"
     # A narrow V (d32) stages 128 keys per trip, which the whole-tile K buffers hold: each
@@ -3085,14 +3116,12 @@ def _gfx125_qr_tdm_pingpong_tiles(hdim_pair, fp8, mx):
     bn0 = 128 if hdim_v < 64 else 64
     if mx and hdim_pair not in GFX125_QR_TDM_PINGPONG_MX_PREFILL_HDIMS:
         return short_tiles
-    tiles = (tile(64, bn0, m64), tile(128, bn0, "true"))
     if fp8 and not mx:
         # the 128-row tile alone (gfx125_qr_tdm_pingpong_fp8_prefill's calls)
-        return short_tiles + tiles[1:]
-    # The 128-row tile halves the K/V LDS reads per row; its Q/K rows of 512 bytes or more
-    # (d256 at 16 bits, d512) leave it one wave a SIMD (past 512 VGPRs), the 64-row tile two.
-    if wide_rows:
-        tiles = tiles[:1]
+        return short_tiles + (tile(128, bn0, "true"),)
+    tiles = (tile(64, bn0, m64),)
+    if not wide_rows:
+        tiles += (tile(128, bn0, "true"),)
     if not fp8 and hdim_pair in GFX125_QR_TDM_PINGPONG_LONG_TRIPS:
         # 128-key trips on the 128-row tile (ahead of the 64-key one): without a left window,
         # or under a causal one of GFX125_QR_TDM_PINGPONG_LONG_TRIPS_MIN_WINDOW keys or more
@@ -3131,8 +3160,8 @@ def _gfx125_qr_tdm_pingpong_tiles(hdim_pair, fp8, mx):
         tiles = tiles[:1] + (narrow, persistent) + tiles[1:]
     if not fp8 and hdim_pair in GFX125_QR_TDM_PINGPONG_IDLE_GRID_M64:
         # ahead of the 64-row tile: 128-key trips on a grid that leaves CUs idle. d128 keeps
-        # its 64-key trips under windows of 256 keys or fewer, which fill less than a
-        # 128-key trip (d192's other tile there is the 128-row one: it keeps the tile).
+        # its 64-key trips under GFX125_QR_TDM_PINGPONG_LOCAL_WINDOW (d192's other tile
+        # there is the 128-row one: it keeps the tile).
         idle = f"a.max_seqlen_q >= 128 && {GFX125_QR_TDM_PINGPONG_IDLE_GRID}"
         if hdim_pair == (128, 128):
             idle += f" && !({GFX125_QR_TDM_PINGPONG_LOCAL_WINDOW})"
@@ -3152,7 +3181,7 @@ def _gfx125_qr_tdm_pingpong_tiles(hdim_pair, fp8, mx):
 # those.
 # From GFX125_QR_TDM_PINGPONG_PERSISTENT_MIN_QUERIES_A_CU (batch, head) queries a CU on: with
 # fewer, a workgroup has no run of queries to chain and the plain tile's workgroup a query
-# spreads them over the CUs. GFX125_QR_TDM_PINGPONG_PERSISTENT_OCCUPANCY is the blocks per CU
+# spreads them over the CUs. GFX125_QR_TDM_PINGPONG_PERSISTENT_OCCUPANCY is the blocks a CU
 # its kernel launches with (the generated instance asserts it, FmhaFwdKernel.occupancy_contract);
 # as the trait's occupancy it also keeps the instance apart from the plain 128-row tile's.
 GFX125_QR_TDM_PINGPONG_PERSISTENT_HDIMS = ((64, 64),)
@@ -3183,8 +3212,8 @@ def _gfx125_persistent_keys(max_keys):
 GFX125_QR_TDM_PINGPONG_PERSISTENT = _gfx125_persistent_keys(
     GFX125_QR_TDM_PINGPONG_PERSISTENT_MAX_KEYS
 )
-# Up to 32 keys it trips over 32 keys instead of 64: half the QK / PV WMMAs and softmax a
-# query tile.
+# Up to 32 keys a batch it trips over 32 keys instead of 64: one trip of 32 keys' QK / PV
+# WMMAs and softmax a query tile.
 GFX125_QR_TDM_PINGPONG_PERSISTENT_NARROW_KEYS = 32
 GFX125_QR_TDM_PINGPONG_PERSISTENT_NARROW = _gfx125_persistent_keys(
     GFX125_QR_TDM_PINGPONG_PERSISTENT_NARROW_KEYS
@@ -3752,7 +3781,8 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
             # qr_tdm_fp8_sched takes the bucket's own head dims, which leaves qr_tdm the
             # narrower ones qr_tdm_pingpong has no instance for.
             return pipeline.tag != "qr_tdm" or (
-                prefill(hdim_pair, replace(pipeline, F_dpad="t"), problem_ctx.mode) is None
+                prefill(hdim_pair, replace(pipeline, F_dpad="t"), problem_ctx.mode)
+                is None
             )
 
         rules.extend(
@@ -3774,8 +3804,7 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
     def get_hdim_tile_size_dict(cls, dtype: str) -> Optional[dict]:
         if dtype not in cls.supported_dtypes():
             raise ValueError(f"unsupported dtype={dtype}")
-        # qr_tdm_pingpong's tiles (see _gfx125_qr_tdm_pingpong_tiles), in dispatch order,
-        # each guarded but its last, which takes every query its instances do
+        # qr_tdm_pingpong's tiles (see _gfx125_qr_tdm_pingpong_tiles), in dispatch order
         pingpong = _validate_gfx125_tile_dispatch_order(
             {
                 h: list(
@@ -4038,10 +4067,10 @@ class CustomFactory(KernelComponentFactoryGfx9, CompatibilityRuleFactoryGfx9):
 # their own (check_tile_owner; on gfx125 fp16/bf16 that leaves only qr_tdm_sched's tiles).
 # qr_tdm_sched leaves qr_tdm_pingpong its prefill range and the queries under 128 rows
 # (gfx125_qr_tdm_pingpong_prefill_range): a file with only qr_tdm_sched's tiles has no
-# kernel for those calls, so give it a qr_tdm_pingpong tile as well. The last
-# qr_tdm_pingpong tile of a head dim must have no constraint: bias, dropout, soft cap, group
-# skip and padded head-dim instances are generated on that tile only
-# (qr_tdm_pingpong_tile_takes). "F_role" gives a qr_tdm_pingpong tile its
+# kernel for those calls, so give it a qr_tdm_pingpong tile as well. Bias, dropout, soft
+# cap, group skip and padded head-dim instances are generated on a qr_tdm_pingpong tile
+# without a constraint only (qr_tdm_pingpong_tile_takes): a head dim whose tiles are all
+# guarded gets none. "F_role" gives a qr_tdm_pingpong tile its
 # FmhaFwdTileSize.F_role.
 # ---------------------------------------------------------------------------
 
@@ -4542,15 +4571,19 @@ def get_fwd_blobs(
                     fnmatch.fnmatch(kernel.name, pattern) for pattern in filters
                 ):
                     continue
+                # gfx125's twins (a custom factory keeps what it asked for). Beside these,
+                # qr_tdm_pingpong_tile_takes leaves out the head-padded instances without
+                # sequence padding.
+                gfx125 = factory is KernelComponentFactoryGfx125
                 if (
-                    factory is KernelComponentFactoryGfx125
+                    gfx125
                     and pipeline.tag == "qr_tdm_pingpong"
                     and mode == "batch"
                     and pipeline.F_bias != "bias"
                     and pipeline.F_skpad == "t"
                 ):
                     # The unpadded twin takes K tails too (skcheck): skip the padded one where
-                    # the twin survived filtering. A custom factory keeps what it asked for.
+                    # the twin survived filtering (ALL_PAD_VARIANTS lists it first).
                     unpadded = replace(
                         kernel,
                         F_pipeline=replace(pipeline, F_spad="f", F_skpad="f"),
@@ -4558,7 +4591,7 @@ def get_fwd_blobs(
                     if unpadded.filename in generated_names:
                         continue
                 if (
-                    factory is KernelComponentFactoryGfx125
+                    gfx125
                     and dtype in factory._DT_FP8_FP8BF16
                     and pipeline.tag in ("qr", "qr_tdm")
                     and not (mode == "group" and pipeline.F_qscale == "blockscale")
@@ -4577,7 +4610,7 @@ def get_fwd_blobs(
                     if padded.filename != kernel.filename:
                         padding_replacements[kernel.filename] = padded.filename
                 if (
-                    factory is KernelComponentFactoryGfx125
+                    gfx125
                     and dtype in factory._DT_FP8_FP8BF16 + factory._DT_MXFP8
                     and pipeline.tag == "qr_tdm_pingpong"
                     and tile.F_bm0 <= 16
