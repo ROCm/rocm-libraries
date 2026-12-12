@@ -20,7 +20,8 @@ namespace solver {
 
 namespace pooling {
 
-enum class OperationType
+// The enum is a template argument of the explicitly exported performance configs.
+enum class MIOPEN_INTERNALS_EXPORT OperationType
 {
     Forward,
     Backward
@@ -31,7 +32,8 @@ using PoolingTunableSolver =
     SolverBaseTunable<ExecutionContext, miopen::pooling::ProblemDescription, PerformanceConfig>;
 
 template <OperationType OpType>
-struct PerformanceConfigPooling2d : PerfConfigBase<PerformanceConfigPooling2d<OpType>>
+struct MIOPEN_INTERNALS_EXPORT PerformanceConfigPooling2d
+    : PerfConfigBase<PerformanceConfigPooling2d<OpType>>
 {
     static_assert(OpType == OperationType::Forward || OpType == OperationType::Backward,
                   "OperationType must be either Forward or Backward");
@@ -99,10 +101,10 @@ private:
     void Init(const miopen::pooling::ProblemDescription&);
 };
 
-extern template struct PerformanceConfigPooling2d<OperationType::Forward>;
-extern template struct PerformanceConfigPooling2d<OperationType::Backward>;
+extern template struct MIOPEN_INTERNALS_EXPORT PerformanceConfigPooling2d<OperationType::Forward>;
+extern template struct MIOPEN_INTERNALS_EXPORT PerformanceConfigPooling2d<OperationType::Backward>;
 
-struct PerformanceConfigPooling2dForward final
+struct MIOPEN_INTERNALS_EXPORT PerformanceConfigPooling2dForward final
     : public PerformanceConfigPooling2d<OperationType::Forward>
 {
     using PerformanceConfigPooling2d<OperationType::Forward>::PerformanceConfigPooling2d;
@@ -110,7 +112,7 @@ struct PerformanceConfigPooling2dForward final
     bool IsValidValue(const miopen::pooling::ProblemDescription&) const override;
 };
 
-struct PerformanceConfigPooling2dBackward final
+struct MIOPEN_INTERNALS_EXPORT PerformanceConfigPooling2dBackward final
     : public PerformanceConfigPooling2d<OperationType::Backward>
 {
     using PerformanceConfigPooling2d<OperationType::Backward>::PerformanceConfigPooling2d;
@@ -119,7 +121,8 @@ struct PerformanceConfigPooling2dBackward final
 };
 
 template <OperationType OpType>
-struct PerformanceConfigPoolingNd : PerfConfigBase<PerformanceConfigPoolingNd<OpType>>
+struct MIOPEN_INTERNALS_EXPORT PerformanceConfigPoolingNd
+    : PerfConfigBase<PerformanceConfigPoolingNd<OpType>>
 {
     static_assert(OpType == OperationType::Forward || OpType == OperationType::Backward,
                   "OperationType must be either Forward or Backward");
@@ -186,9 +189,10 @@ private:
 };
 
 extern template struct PerformanceConfigPoolingNd<OperationType::Forward>;
-extern template struct PerformanceConfigPoolingNd<OperationType::Backward>;
+extern template struct MIOPEN_INTERNALS_EXPORT PerformanceConfigPoolingNd<OperationType::Backward>;
 
-struct PoolingForward2d final : PoolingTunableSolver<PerformanceConfigPooling2dForward>
+struct MIOPEN_INTERNALS_EXPORT PoolingForward2d final
+    : PoolingTunableSolver<PerformanceConfigPooling2dForward>
 {
     using PerformanceConfigType = PerformanceConfigPooling2dForward;
 
@@ -209,10 +213,7 @@ struct PoolingForward2d final : PoolingTunableSolver<PerformanceConfigPooling2dF
                                   const PerformanceConfigPooling2dForward&) const override;
     PerformanceConfigPooling2dForward Search(const ExecutionContext& context,
                                              const miopen::pooling::ProblemDescription& problem,
-                                             const AnyInvokeParams& invoke_context) const override
-    {
-        return GenericSearch(*this, context, problem, invoke_context);
-    }
+                                             const AnyInvokeParams& invoke_context) const override;
 };
 
 struct PerformanceConfigPoolingNdForward final : PerformanceConfigPoolingNd<OperationType::Forward>
@@ -399,7 +400,8 @@ struct TransposedPoolingFwdNd final : PoolingFwdNCHWTransposingSolver<PoolingFor
     }
 };
 
-struct PoolingBackward2d final : PoolingTunableSolver<PerformanceConfigPooling2dBackward>
+struct MIOPEN_INTERNALS_EXPORT PoolingBackward2d final
+    : PoolingTunableSolver<PerformanceConfigPooling2dBackward>
 {
     using PerformanceConfigType = PerformanceConfigPooling2dBackward;
 
@@ -420,13 +422,10 @@ struct PoolingBackward2d final : PoolingTunableSolver<PerformanceConfigPooling2d
                                   const PerformanceConfigPooling2dBackward&) const override;
     PerformanceConfigPooling2dBackward Search(const ExecutionContext& context,
                                               const miopen::pooling::ProblemDescription& problem,
-                                              const AnyInvokeParams& invoke_context) const override
-    {
-        return GenericSearch(*this, context, problem, invoke_context);
-    }
+                                              const AnyInvokeParams& invoke_context) const override;
 };
 
-struct PerformanceConfigPoolingNdBackward final
+struct MIOPEN_INTERNALS_EXPORT PerformanceConfigPoolingNdBackward final
     : PerformanceConfigPoolingNd<OperationType::Backward>
 {
     using PerformanceConfigPoolingNd::PerformanceConfigPoolingNd;
@@ -435,7 +434,8 @@ struct PerformanceConfigPoolingNdBackward final
     bool IsValidValue() const override;
 };
 
-struct PoolingBackwardNd final : PoolingTunableSolver<PerformanceConfigPoolingNdBackward>
+struct MIOPEN_INTERNALS_EXPORT PoolingBackwardNd final
+    : PoolingTunableSolver<PerformanceConfigPoolingNdBackward>
 {
     using PerformanceConfigType = PerformanceConfigPoolingNdBackward;
 
@@ -455,10 +455,7 @@ struct PoolingBackwardNd final : PoolingTunableSolver<PerformanceConfigPoolingNd
                                   const PerformanceConfigPoolingNdBackward&) const override;
     PerformanceConfigPoolingNdBackward Search(const ExecutionContext& context,
                                               const miopen::pooling::ProblemDescription& problem,
-                                              const AnyInvokeParams& invoke_context) const override
-    {
-        return GenericSearch(*this, context, problem, invoke_context);
-    }
+                                              const AnyInvokeParams& invoke_context) const override;
 };
 
 template <class Inner>

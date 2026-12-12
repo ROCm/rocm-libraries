@@ -1,7 +1,8 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-#include <miopen/pooling/solvers.hpp>
+#include "launch2d.hpp"
+
 #include <miopen/mlo_internal.hpp>
 #include <miopen/solver/implicitgemm_util.hpp>
 
@@ -66,7 +67,7 @@ bool PerformanceConfigPooling2d<OpType>::SetNextValue(const miopen::pooling::Pro
 
 template <OperationType OpType>
 bool PerformanceConfigPooling2d<OpType>::IsValid(
-    const ExecutionContext&,
+    [[maybe_unused]] const ExecutionContext& context,
     [[maybe_unused]] const miopen::pooling::ProblemDescription& problem) const
 {
 #if !MIOPEN_BACKEND_HIP
@@ -76,7 +77,7 @@ bool PerformanceConfigPooling2d<OpType>::IsValid(
     {
     case miopenHalf:
     case miopenFloat:
-    case miopenBFloat16: return IsValidValue(problem);
+    case miopenBFloat16: return GetPooling2dLaunch(context, problem, *this).has_value();
 
     case miopenDouble:
     case miopenFloat8_fnuz:
@@ -98,8 +99,8 @@ bool PerformanceConfigPooling2d<OpType>::operator==(
 }
 
 // explicit template instantiations
-template struct PerformanceConfigPooling2d<OperationType::Forward>;
-template struct PerformanceConfigPooling2d<OperationType::Backward>;
+template struct MIOPEN_INTERNALS_EXPORT PerformanceConfigPooling2d<OperationType::Forward>;
+template struct MIOPEN_INTERNALS_EXPORT PerformanceConfigPooling2d<OperationType::Backward>;
 
 } // namespace pooling
 
