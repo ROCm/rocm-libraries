@@ -169,8 +169,20 @@ class TestTuningSpace(unittest.TestCase):
             seqlen_k=4096,
         )
         # waves_per_eu (5) x kv_cache_policy ("stream" or "all") x
-        # use_kv_lds_swizzle x use_wave_page_id_load.
+        # use_kv_lds_swizzle x use_wave_page_id_load x use_scalar_reduce.
+        self.assertEqual(len(specs), 80)
+
+    def test_3d_space_drops_use_scalar_reduce_above_64_segments(self):
+        specs = _sampled(
+            "attention_gfx950_u3d_splitkv_seg128_t1xb",
+            256,
+            seqlen_q=1,
+            seqlen_k=8192,
+        )
+        # waves_per_eu (5) x kv_cache_policy (2) x use_kv_lds_swizzle (2) x
+        # use_wave_page_id_load (2); use_scalar_reduce is gated to seg <= 64.
         self.assertEqual(len(specs), 40)
+        self.assertFalse(any(s.reduce_spec.use_scalar_reduce for s in specs))
 
     def test_3d_space_drops_kv_lds_swizzle_at_head_size_192(self):
         """24 chunks per K/V row: the XOR swizzle would leave the row."""
@@ -188,46 +200,53 @@ class TestTuningSpace(unittest.TestCase):
                 self.assertTrue(specs)
                 self.assertFalse(any(s.kernel_spec.use_kv_lds_swizzle for s in specs))
 
-    def test_3d_cache_policy_base_follows_the_problem(self):
+    # One test per arch, so the two halves of the sweep can run on different
+    # CI shards.
+    def test_3d_cache_policy_base_follows_the_problem_on_gfx950(self):
+        self._check_3d_cache_policy_base_follows_the_problem("gfx950")
+
+    def test_3d_cache_policy_base_follows_the_problem_on_gfx942(self):
+        self._check_3d_cache_policy_base_follows_the_problem("gfx942")
+
+    def _check_3d_cache_policy_base_follows_the_problem(self, arch: str):
         """The 3D builder resolves the K/V cache policy per problem
         (``_kv_cache_policy_3d``): restating it names the default kernel, the
         other value stays reachable, and every id records the policy built."""
-        for arch in ("gfx950", "gfx942"):
-            # Decode streams K/V past the caches only when it exceeds the
-            # last-level cache (64 x 4096 tokens x 8 heads here, not 1 x 4096).
-            for seqlen_q, batch, auto in (
-                (1, 64, "stream"),
-                (1, 1, "all"),
-                (1024, 1, "all"),
-            ):
-                with self.subTest(arch=arch, seqlen_q=seqlen_q, batch=batch):
-                    prefix = f"attention_{arch}_u3d_splitkv_seg64_t1xb"
-                    kw = dict(arch=arch, batch=batch, seqlen_q=seqlen_q, seqlen_k=4096)
-                    specs = _sampled(prefix, 1000, **kw)
-                    kernels = {repr(s.kernel_spec) for s in specs}
-                    self.assertEqual(len(kernels), len(specs))
+        # Decode streams K/V past the caches only when it exceeds the
+        # last-level cache (64 x 4096 tokens x 8 heads here, not 1 x 4096).
+        for seqlen_q, batch, auto in (
+            (1, 64, "stream"),
+            (1, 1, "all"),
+            (1024, 1, "all"),
+        ):
+            with self.subTest(arch=arch, seqlen_q=seqlen_q, batch=batch):
+                prefix = f"attention_{arch}_u3d_splitkv_seg64_t1xb"
+                kw = dict(arch=arch, batch=batch, seqlen_q=seqlen_q, seqlen_k=4096)
+                specs = _sampled(prefix, 1000, **kw)
+                kernels = {(repr(s.kernel_spec), repr(s.reduce_spec)) for s in specs}
+                self.assertEqual(len(kernels), len(specs))
+                self.assertEqual(
+                    {s.kernel_spec.kv_cache_policy for s in specs},
+                    {"stream", "all"},
+                )
+                for s in specs:
                     self.assertEqual(
-                        {s.kernel_spec.kv_cache_policy for s in specs},
-                        {"stream", "all"},
+                        dict(s.knobs)["kv_cache_policy"],
+                        s.kernel_spec.kv_cache_policy,
                     )
-                    for s in specs:
-                        self.assertEqual(
-                            dict(s.knobs)["kv_cache_policy"],
-                            s.kernel_spec.kv_cache_policy,
-                        )
-                    candidate, req, _ = _specs_for(prefix, n=1, **kw)
-                    default = tuning_spec_with_knobs(req, candidate.spec_id, {})
-                    self.assertEqual(default.kernel_spec.kv_cache_policy, auto)
-                    others = {k: v for k, v in default.knobs if k != "kv_cache_policy"}
-                    restated = tuning_spec_with_knobs(
-                        req, candidate.spec_id, {**others, "kv_cache_policy": auto}
+                candidate, req, _ = _specs_for(prefix, n=1, **kw)
+                default = tuning_spec_with_knobs(req, candidate.spec_id, {})
+                self.assertEqual(default.kernel_spec.kv_cache_policy, auto)
+                others = {k: v for k, v in default.knobs if k != "kv_cache_policy"}
+                restated = tuning_spec_with_knobs(
+                    req, candidate.spec_id, {**others, "kv_cache_policy": auto}
+                )
+                self.assertEqual(restated.tuning_id, default.tuning_id)
+                for policy in ("stream", "all"):
+                    pinned = tuning_spec_with_knobs(
+                        req, candidate.spec_id, {"kv_cache_policy": policy}
                     )
-                    self.assertEqual(restated.tuning_id, default.tuning_id)
-                    for policy in ("stream", "all"):
-                        pinned = tuning_spec_with_knobs(
-                            req, candidate.spec_id, {"kv_cache_policy": policy}
-                        )
-                        self.assertEqual(pinned.kernel_spec.kv_cache_policy, policy)
+                    self.assertEqual(pinned.kernel_spec.kv_cache_policy, policy)
 
     def test_3d_auto_segment_variant_defaults_to_the_dispatched_spec(self):
         """At the dispatcher's tile, an auto-segment variant's default spec is
@@ -1466,6 +1485,247 @@ class TestAutoDispatchUnchanged(unittest.TestCase):
         finally:
             au._RESOLVED_ATTENTION_ARCH = old
         self.assertEqual(result.candidate.name, "attention_unified_3d")
+
+
+class TestGfx950ScalarKnobGates(unittest.TestCase):
+    """Pin include/exclude sets for scalar_dma_offset and scalar_mask_key."""
+
+    def test_scalar_dma_offset_and_scalar_mask_key_scope_gates(self):
+        base = dict(
+            batch=1,
+            seqlen_q=512,
+            seqlen_kv=512,
+            num_query_heads=8,
+            num_kv_heads=2,
+            head_size=128,
+            dtype="bf16",
+            causal=False,
+        )
+        # Each row: (label, spec overrides, want scalar_dma_offset, want scalar_mask_key).
+        # scalar_dma_offset: admits standard + varlen; excludes wide_lds_dma, paged, fp8e4m3.
+        # scalar_mask_key: excludes plain aligned non-causal; admits causal, SWA, ragged.
+        cases = (
+            ("aligned_noncausal", {}, True, False),
+            ("varlen", {"varlen": True, "batch": 2, "causal": True}, True, True),
+            (
+                "wide_lds_dma",
+                {"persistent": True, "num_persistent": 256, "wide_lds_dma": True},
+                False,
+                False,
+            ),
+            (
+                "paged",
+                {"paged": True, "block_size": 16, "num_kv_blocks": 64, "causal": True},
+                False,
+                True,
+            ),
+            ("fp8e4m3", {"kv_storage_dtype": "fp8e4m3"}, False, False),
+            ("causal", {"causal": True}, True, True),
+            ("sliding_window", {"sliding_window": 256}, True, True),
+            ("ragged", {"seqlen_q": 500, "seqlen_kv": 500, "ragged": True}, True, True),
+        )
+        for label, overrides, want_dma, want_mask in cases:
+            with self.subTest(case=label):
+                spec = Gfx950AttentionDenseSpec(**{**base, **overrides})
+                axes = {axis.name for axis in dense_axes_for(spec, "gfx950")}
+                self.assertEqual("scalar_dma_offset" in axes, want_dma)
+                self.assertEqual("scalar_mask_key" in axes, want_mask)
+
+    def test_dispatch_attention_pinned_tuning_id_resolves_scalar_knobs(self):
+        req = _dense_request()
+        for algorithm, spec_id in (
+            (DENSE_GRID_ALGORITHM, "gfx950_dense_grid"),
+            (DENSE_PERSIST_ALGORITHM, "gfx950_dense_persist"),
+        ):
+            base_res = dispatch_attention(
+                replace(req, algorithm=algorithm, spec_id=spec_id)
+            )
+            base_ks = base_res.spec.kernel_spec
+            self.assertIsInstance(base_ks, Gfx950AttentionDenseSpec)
+            self.assertFalse(base_ks.scalar_dma_offset)
+            self.assertFalse(base_ks.scalar_mask_key)
+            for knobs, use_tuning_knobs in (
+                ({"scalar_dma_offset": True}, False),
+                ({"scalar_mask_key": True}, False),
+                ({"scalar_dma_offset": True, "scalar_mask_key": True}, True),
+            ):
+                with self.subTest(spec_id=spec_id, **knobs):
+                    expected_tuning = tuning_spec_with_knobs(req, spec_id, knobs)
+                    expected_ks = replace(base_ks, **knobs)
+                    pin_kw = {"tuning_id": expected_tuning.tuning_id}
+                    if use_tuning_knobs:
+                        pin_kw["tuning_knobs"] = expected_tuning.knobs
+                    dispatched = dispatch_attention(
+                        replace(req, algorithm=algorithm, spec_id=spec_id, **pin_kw)
+                    )
+                    self.assertEqual(dispatched.spec, expected_tuning)
+                    self.assertEqual(dispatched.spec.kernel_spec, expected_ks)
+                    self.assertNotEqual(
+                        dispatched.spec.kernel_name(), base_res.spec.kernel_name()
+                    )
+
+    def test_default_off_scalar_knobs_preserve_pre_pr_tuning_id_and_spec_hash(self):
+        """Default-off scalar_dma_offset and scalar_mask_key must stay omitted
+        from _dense_defaults and attention_dense_cache_key while False, keeping
+        pre-PR gfx950 dense tuning_id and spec_hash values identical to develop."""
+        from dispatch.attention.common import DEFAULT_OFF_DENSE_OPTIONS
+        from dispatch.attention.dense_rules import _dense_defaults
+        from kernels.common.attention_dense_spec import attention_dense_cache_key
+
+        self.assertEqual(
+            DEFAULT_OFF_DENSE_OPTIONS, ("scalar_dma_offset", "scalar_mask_key")
+        )
+        pre_pr_pins = (
+            (
+                "gfx950_dense_grid",
+                DENSE_GRID_ALGORITHM,
+                dict(
+                    batch=1,
+                    nhead_q=32,
+                    nhead_k=8,
+                    seqlen_q=512,
+                    seqlen_k=512,
+                    hdim_q=128,
+                    hdim_v=128,
+                    arch="gfx950",
+                    mask_type=1,
+                    dtype="bf16",
+                ),
+                "grid_wpe2@dab4585de61a5387",
+                "a6e1df5063a5bdda",
+            ),
+            (
+                "gfx950_dense_grid",
+                DENSE_GRID_ALGORITHM,
+                dict(
+                    batch=2,
+                    nhead_q=16,
+                    nhead_k=4,
+                    seqlen_q=512,
+                    seqlen_k=512,
+                    hdim_q=64,
+                    hdim_v=64,
+                    arch="gfx950",
+                    mask_type=1,
+                    dtype="fp16",
+                ),
+                "grid_wpe2@dab4585de61a5387",
+                "fbfb94c64f7eb681",
+            ),
+            (
+                "gfx950_dense_persist",
+                DENSE_PERSIST_ALGORITHM,
+                dict(
+                    batch=1,
+                    nhead_q=32,
+                    nhead_k=8,
+                    seqlen_q=512,
+                    seqlen_k=512,
+                    hdim_q=128,
+                    hdim_v=128,
+                    arch="gfx950",
+                    mask_type=1,
+                    dtype="bf16",
+                ),
+                "persist_wpe2@5c97d28ad73bf418",
+                "dc8306a33f2bc4af",
+            ),
+            (
+                "gfx950_dense_persist_widedma",
+                DENSE_PERSIST_ALGORITHM,
+                dict(
+                    batch=1,
+                    nhead_q=16,
+                    nhead_k=16,
+                    seqlen_q=512,
+                    seqlen_k=512,
+                    hdim_q=128,
+                    hdim_v=128,
+                    arch="gfx950",
+                    mask_type=1,
+                    dtype="fp16",
+                ),
+                "persist_widedma_wpe2@89a8913eeda03773",
+                "b59658824de7838f",
+            ),
+            (
+                "gfx950_dense_qbminor",
+                DENSE_GRID_ALGORITHM,
+                dict(
+                    batch=1,
+                    nhead_q=32,
+                    nhead_k=8,
+                    seqlen_q=512,
+                    seqlen_k=512,
+                    hdim_q=128,
+                    hdim_v=128,
+                    arch="gfx950",
+                    mask_type=1,
+                    dtype="bf16",
+                ),
+                "qbminor_wpe2@05eef12b2e2ae517",
+                "e09c592d553df030",
+            ),
+        )
+        for spec_id, algorithm, req_kw, want_tid, want_hash in pre_pr_pins:
+            with self.subTest(spec_id=spec_id, dtype=req_kw["dtype"]):
+                req = AttentionRequest(**req_kw)
+                tuning = attention_tuning_spec(req, spec_id)
+                dispatched = dispatch_attention(
+                    replace(req, algorithm=algorithm, spec_id=spec_id)
+                )
+                self.assertEqual(tuning.tuning_id, want_tid)
+                self.assertEqual(dispatched.kernel_id.spec_hash, want_hash)
+                default_names = {
+                    name for name, _ in _dense_defaults(tuning.kernel_spec, frozenset())
+                }
+                key_names = {
+                    name
+                    for name, _ in attention_dense_cache_key(
+                        tuning.kernel_spec, arch="gfx950"
+                    )[2]
+                }
+                for opt in DEFAULT_OFF_DENSE_OPTIONS:
+                    self.assertNotIn(opt, default_names)
+                    self.assertNotIn(opt, key_names)
+
+        # Turning either option True must split cache_key, tuning_id, and spec_hash.
+        req = AttentionRequest(
+            batch=1,
+            nhead_q=32,
+            nhead_k=8,
+            seqlen_q=512,
+            seqlen_k=512,
+            hdim_q=128,
+            hdim_v=128,
+            arch="gfx950",
+            mask_type=1,
+            dtype="bf16",
+        )
+        base = dispatch_attention(
+            replace(req, algorithm=DENSE_GRID_ALGORITHM, spec_id="gfx950_dense_grid")
+        )
+        for opt in DEFAULT_OFF_DENSE_OPTIONS:
+            with self.subTest(enabled=opt):
+                on_tuning = tuning_spec_with_knobs(
+                    req, "gfx950_dense_grid", {opt: True}
+                )
+                on_disp = dispatch_attention(
+                    replace(
+                        req,
+                        algorithm=DENSE_GRID_ALGORITHM,
+                        spec_id="gfx950_dense_grid",
+                        tuning_id=on_tuning.tuning_id,
+                    )
+                )
+                self.assertNotEqual(on_tuning.tuning_id, base.spec.tuning_id)
+                self.assertNotEqual(
+                    on_disp.kernel_id.spec_hash, base.kernel_id.spec_hash
+                )
+                self.assertNotEqual(
+                    attention_dense_cache_key(on_tuning.kernel_spec, arch="gfx950"),
+                    attention_dense_cache_key(base.spec.kernel_spec, arch="gfx950"),
+                )
 
 
 if __name__ == "__main__":

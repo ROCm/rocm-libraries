@@ -149,6 +149,7 @@ from kernels.attention_bwd_cdna.fmha_dualwave_gfx950 import (
     ParityKernelContext,
     ParityKvGmemToLdsLoader,
     ParitySoftmaxHelper,
+    store_o_chunk_exact,
     traits_cache_key,
     _bias_slab_num_records_bytes,
     _ds_read_tr_v4f16_imm,
@@ -193,12 +194,15 @@ _waitcnt_vm_n = dualwave._waitcnt_vm_n
 _COMPILED = weakref.WeakKeyDictionary()
 
 
+# `grow-region-complexity-budget: 1` bounds LLVM 24's region-growth split pass so the
+# dK/dV backward kernel matches the dQ and merged modules' register-pressure behavior.
 _COMPILE_HINTS = {
     "fast_fp_math": True,
     "unsafe_fp_math": True,
     "llvm_options": {
         "enable-post-misched": False,
         "lsr-drop-solution": True,
+        "grow-region-complexity-budget": 1,
     },
 }
 
@@ -378,54 +382,53 @@ def _bias_to_f32(ctx, ones):
     return [fx.Float32(ctx.elem_dtype(one).to(fx.Float32)) for one in ones]
 
 
-def bias_f32(ctx, q_rows):
-    """`bias` as f32, in natural units, per accumulator element, given each element's absolute q row.
+def bias_f32(ctx, q_rows, tile_idx, *, rsrc=None, tie_col=False):
+    """`bias` as f32, in natural units, per accumulator element, given tile-relative q rows.
 
     **One bias read, two row maps**, the same arrangement `philox_keep` uses and
     for the same reason: the families differ only in which q row an element
     holds, so they pass that in and share the rest.
 
-    The bias stays in natural units: the exponent is `(sm_scale*S + bias - lse) * log2e`
-    with the `log2e` scale last (see `probabilities`), because scaling a bias near the
-    lowest finite value by `log2e` first overflows to `-inf` before the LSE is
-    subtracted.
-
-    **`FM_BIAS_EXP`, not `fm_fast`, and it is load-bearing.** `fm_fast` is MLIR's
-    `fast`, which carries `ninf` -- a licence to assume no operand is infinite.
-    A bias entry of `-inf` is precisely how a caller spells "never attend
-    here", so this is the one place in this kernel where a real infinity enters
-    *arithmetic* rather than a select: the causal mask writes zeros through
-    `select` and the KV tail through the descriptor bound, neither of which
-    fastmath touches. The forward records `ninf` silently deleting a KV tail
-    mask on gfx1201; the same licence taken up by a later pass would delete a
-    caller's `-inf` here. The flags ride the whole exponent chain in a bias
-    build (see `probabilities`), which costs a non-bias build nothing because
-    `BIAS_TYPE` is a build axis.
-
-    **The lane gets no vector and the wave gets perfect coalescing**, which is
-    the opposite of the dropout case and worth stating because the two look
-    alike. A lane's 16 elements are 16 q rows, `stride_b_seq_q` apart, so there
-    is no run to draw as a span and it is 16 scalar loads. But the 32 lanes of
-    a row group hold 32 *consecutive* KV columns of the same q row, and the KV
-    axis is the bias's contiguous one -- so each of those 16 loads is one fully
-    coalesced 64-byte line across the group, not 32 scattered dwords. The
-    forward gets its vector per lane instead; both end up reading each bias
-    element exactly once.
-
-    **Loads first.** Every load of the call is issued before the first convert/multiply, so the loads overlap and drain with staggered
-    `vmcnt(N)` waits; a load followed by its own convert serialises behind a full `s_waitcnt vmcnt(0)` per element.
+    Uses the per-Q-tile rebased buffer resource (`ctx.bias_tile_rsrc(tile_idx)`)
+    so slabs beyond 2 GiB stay within 32-bit `buffer_load` offsets while
+    `num_records` clamps rows past `seqlen_q` (including the 2-tile prefetch
+    overrun) to zero. `q_rows` are 32-bit tile-relative row indices (`0..BLOCK_Q-1`)
+    so the inner-loop address calculation stays 32-bit and tile-invariant.
     """
-    rsrc = ctx.bias_rsrc
-    pitch = fx.Index(ctx.stride_b_seq_q)
-    col = fx.Index(ctx.kv_row)
-    # `vec_width=1` returns a **scalar** of the element type, not a
-    # one-lane vector -- so it is wrapped directly rather than through
-    # `Vec(...)[0]`, which is what the forward's width-4 and width-8 reads
-    # use and which raises here.
+    if rsrc is None:
+        rsrc = ctx.bias_tile_rsrc(tile_idx)
+    pitch = fx.Int32(ctx.stride_b_seq_q)
+    col = fx.Int32(ctx.kv_row)
+    if const_expr(ctx.traits.HEAD_DIM < 224):
+        # Tie a bias-address operand to tile_idx with a zero-instruction,
+        # side-effect-free inline asm so IR-level LICM does not hoist
+        # tile-invariant `q * pitch + col` VGPR offsets out of the Q-tile loop
+        # without inserting a scheduler barrier. SGPR-saturated f16 d=32 M16
+        # bodies pass `tie_col=True` to avoid extra SGPR reloads on `pitch`.
+        if const_expr(tie_col):
+            col = fx.Int32(
+                dualwave.llvm.inline_asm(
+                    as_mlir_value(col).type,
+                    [as_mlir_value(col), as_mlir_value(fx.Int32(tile_idx))],
+                    "",
+                    "=v,0,s",
+                    has_side_effects=False,
+                )
+            )
+        else:
+            pitch = fx.Int32(
+                dualwave.llvm.inline_asm(
+                    as_mlir_value(pitch).type,
+                    [as_mlir_value(pitch), as_mlir_value(fx.Int32(tile_idx))],
+                    "",
+                    "=s,0,s",
+                    has_side_effects=False,
+                )
+            )
     ones = [
         buffer_ops.buffer_load(
             rsrc,
-            as_mlir_value(fx.Int32(q * pitch + col)),
+            as_mlir_value(fx.Int32(q) * pitch + col),
             vec_width=1,
             dtype=_bias_dtype(ctx),
         )
@@ -434,7 +437,7 @@ def bias_f32(ctx, q_rows):
     return _bias_to_f32(ctx, ones)
 
 
-def bias_f32_packed(ctx, q_rows):
+def bias_f32_packed(ctx, q_rows, tile_idx=None, *, rsrc=None, tie_col=False):
     """`bias_f32` for `gqa_pack`: `q_rows` are flat rows of the packed axis, each addressed `g * stride_b_head + q * pitch`.
 
     A row past the packed extent is redirected to `pack_bias_oob` (at or past the descriptor's `num_records`), so it reads zero as a
@@ -989,12 +992,13 @@ class BwdDkDvKernelContext(ParityKernelContext):
             if const_expr(self.traits.BIAS_F32):
                 bias_elem_bytes = 4
                 bias_step_elem_bytes = fx.Index(bias_elem_bytes)
-            self.bias_num_records_bytes = _bias_slab_num_records_bytes(
-                self.seqlen_q_v,
-                self.seqlen_kv_v,
-                self.stride_b_seq_q,
-                bias_elem_bytes,
-            )
+            if const_expr(self.GQA_PACK):
+                self.bias_num_records_bytes = _bias_slab_num_records_bytes(
+                    self.seqlen_q_v,
+                    self.seqlen_kv_v,
+                    self.stride_b_seq_q,
+                    bias_elem_bytes,
+                )
             self.bias_anchor = self.slab_anchor(
                 self.Bias,
                 self._slab_byte_base(
@@ -1075,13 +1079,40 @@ class BwdDkDvKernelContext(ParityKernelContext):
         )
 
         if const_expr(self.traits.BIAS_TYPE):
-            self.bias_rsrc = self.anchored_rsrc(
-                self.bias_anchor,
-                g * self.bias_head_step_bytes,
-                self.bias_num_records_bytes,
-            )
+            bias_step = g * self.bias_head_step_bytes
+            if const_expr(self.GQA_PACK):
+                self.bias_rsrc = self.anchored_rsrc(
+                    self.bias_anchor,
+                    bias_step,
+                    self.bias_num_records_bytes,
+                )
+            else:
+                self.bias_head_addr = self.bias_anchor.addr + fx.Int64(
+                    self.bias_anchor.off + bias_step
+                )
 
         self._bind_philox_plane()
+
+    def bias_tile_rsrc(self, tile_idx):
+        """Per-Q-tile rebased bias buffer descriptor for unpacked bias reads."""
+        bias_elem_bytes = 4 if self.traits.BIAS_F32 else self.traits.BF16_BYTES
+        tile_q0 = fx.Int32(tile_idx) * fx.Int32(self.traits.BLOCK_Q)
+        seq_q = fx.Int32(self.seqlen_q_v)
+        q_rem = (seq_q > tile_q0).select(seq_q - tile_q0, fx.Int32(0))
+        tile_rows = (q_rem < fx.Int32(self.traits.BLOCK_Q)).select(
+            q_rem, fx.Int32(self.traits.BLOCK_Q)
+        )
+        stride_i32 = fx.Int32(self.stride_b_seq_q)
+        nrec_live = (
+            (tile_rows - fx.Int32(1)) * stride_i32 + fx.Int32(self.seqlen_kv_v)
+        ) * fx.Int32(bias_elem_bytes)
+        nrec = (tile_rows > fx.Int32(0)).select(nrec_live, fx.Int32(0))
+        tile_byte_off = (
+            fx.Int64(tile_q0) * fx.Int64(stride_i32) * fx.Int64(bias_elem_bytes)
+        )
+        return dualwave._make_ws_rsrc(
+            self.bias_head_addr, tile_byte_off, fx.Index(nrec)
+        )
 
     def _bind_philox_plane(self):
         """This query head's philox plane.
@@ -1257,6 +1288,7 @@ class BwdDkDvKernelContext(ParityKernelContext):
                 self.window_right_arg,
                 fx.Int32(self.seqlen_q_v),
                 self.seqlen_kv_i32,
+                self.varlen_bits_arg,
             )
             self.window_left_i32 = fx.Int32(left)
             # A (q, kv) element is live iff `kv - right <= q <= kv + left`, so
@@ -1841,6 +1873,18 @@ class BwdDkDvSoftmaxHelper(ParitySoftmaxHelper):
         )
         return [base + fx.Index(_ROW_THRESHOLDS[r]) for r in range_constexpr(16)]
 
+    def local_q_rows(self, half):
+        """Tile-relative 32-bit q rows (`0..BLOCK_Q-1`) for this half's 16 elements."""
+        base = fx.Int32(half * 32) + fx.Int32(self.lane_div_32) * fx.Int32(4)
+        if const_expr(self.traits.HEAD_DIM >= 224):
+            base_i32 = as_mlir_value(base)
+            base = fx.Int32(
+                dualwave.llvm.inline_asm(
+                    base_i32.type, [base_i32], "", "=v,0", has_side_effects=True
+                )
+            )
+        return [base + fx.Int32(_ROW_THRESHOLDS[r]) for r in range_constexpr(16)]
+
     def mask_if_clipped(self, p_list, tile_idx, half):
         """Zero `P` outside the band, for the tiles that can be clipped.
 
@@ -1962,10 +2006,17 @@ class BwdDkDvStoreHelper(dualwave.DualwaveStoreHelper):
 
         **Address the chunk from its global column, not its local one.** Under
         sharding `dc` restarts at 0 while the columns it addresses do not, and
-        a padded-head suppression derived from the local index goes wrong: the descriptor spans the
+        a padded-head bound derived from the local index goes wrong: the descriptor spans the
         whole tensor rather than one row, so a store past the row pitch lands
         in the *next row* and corrupts it -- head_dim 300 came out at 0.58
         absolute error, finite and with no fault.
+
+        **Element-exact on a padded head.** A chunk wholly inside `hdim` is one
+        16-byte store, a chunk straddling it writes only its live elements, a
+        chunk at or past it writes nothing (`store_o_chunk_exact`): no column
+        past `hdim` is written on any row, the last included, so the output
+        needs no padding after its rows. An unpadded head stores every chunk
+        with the 16-byte store, unchanged.
         """
         traits = self.traits
         div = self.dk_div if which == "dk" else self.dv_div
@@ -1976,32 +2027,37 @@ class BwdDkDvStoreHelper(dualwave.DualwaveStoreHelper):
             + self.dkv_col_base
             + self.lane_div_32 * fx.Index(8)
         )
-        cols = MaskedAxis(fx.Index(hdim)) if const_expr(self.PADDED_HEAD) else None
         for dc in range_constexpr(traits.D_CHUNKS_PER_SHARD):
             for g in range_constexpr(2):
                 off = base + fx.Index(dc * traits.D_CHUNK + 2 * g * 8)
+                pack = dualwave._packed_o_128_vec(
+                    traits, accs, dc, g, self.lane_div_32, self.elem_dtype
+                )
                 if const_expr(self.PADDED_HEAD):
-                    # A 128-bit store is all-or-nothing, so a chunk straddling
-                    # `hdim` writes into the caller's own 8-element pad, which
-                    # the input contract permits. Only a chunk *starting* at or
-                    # past `hdim` must be dropped, and pushing its offset past
-                    # `num_records` is what drops it -- one select on a
-                    # lane-varying value instead of an `scf.if` around a store.
                     col = (
                         self.dkv_col_base
                         + fx.Index(dc * traits.D_CHUNK + 2 * g * 8)
                         + self.lane_div_32 * fx.Index(8)
                     )
-                    off = fx.Index(cols.valid(col).select(fx.Index(off), oob_off))
-                dualwave._buffer_store_128(
-                    dualwave._packed_o_128_vec(
-                        traits, accs, dc, g, self.lane_div_32, self.elem_dtype
-                    ),
-                    off,
-                    _o_store_reg_128=self.o_store_reg_128,
-                    _store_atom_128=self.store_atom_128,
-                    o_div=div,
-                )
+                    store_o_chunk_exact(
+                        pack,
+                        div=div,
+                        off=off,
+                        col=col,
+                        hdim=hdim,
+                        oob_off=oob_off,
+                        elem_dtype=self.elem_dtype,
+                        reg_128=self.o_store_reg_128,
+                        atom_128=self.store_atom_128,
+                    )
+                else:
+                    dualwave._buffer_store_128(
+                        pack,
+                        off,
+                        _o_store_reg_128=self.o_store_reg_128,
+                        _store_atom_128=self.store_atom_128,
+                        o_div=div,
+                    )
 
 
 class BwdDkDvTileBody(dualwave.DualwaveKernelContext):
@@ -2145,8 +2201,22 @@ class BwdDkDvTileBody(dualwave.DualwaveKernelContext):
             # `seqlen_q` read zero rather than fault.
             bias2 = {h: None for h in group}
             if const_expr(traits.BIAS_TYPE):
+                bias_rsrc = (
+                    ctx.bias_tile_rsrc(tile_idx)
+                    if const_expr(not ctx.GQA_PACK)
+                    else None
+                )
                 bias2 = {
-                    h: self.bias_fn(ctx, self.softmax.q_rows(tile_idx, h))
+                    h: self.bias_fn(
+                        ctx,
+                        (
+                            self.softmax.q_rows(tile_idx, h)
+                            if const_expr(ctx.GQA_PACK)
+                            else self.softmax.local_q_rows(h)
+                        ),
+                        tile_idx,
+                        rsrc=bias_rsrc,
+                    )
                     for h in group
                 }
             p_list = {
@@ -3514,12 +3584,15 @@ def build_fmha_bwd_dkdv_gfx950_module_primary(meta, knobs, runtime_axes=()):
     def _check_8x_d_contract(named):
         """Refuse a layout the kernel's 8-wide accesses would overrun.
 
-        **The input contract is 8xD, not 32xD.** Loads and stores are 8 columns
+        **The input contract is 8xD, not 32xD.** Loads are 8 columns
         wide, so a head_dim that is a multiple of 8 is a whole number of chunks
         and a plainly contiguous `(B, H, S, 24)` needs no padding of any kind.
         An odd head_dim still works, but only in an allocation with slack: the
-        kernel touches `ceil8(hdim)` columns per row, so those extra elements
-        must belong to the caller.
+        kernel reads `ceil8(hdim)` columns per row, so those extra elements
+        must belong to the caller. Output stores are element-exact and write
+        no column past `hdim`; the same pitch is still required of DK and DV,
+        because their store suppression redirects a partly live chunk to
+        `rows * stride_seq`, which must not fall inside the buffer.
 
         **The grant covers the D axis and no other.** What the caller promises
         is that `t[b, h, s, :]` is `ceil8(hdim)` contiguous elements, for every
@@ -3540,7 +3613,7 @@ def build_fmha_bwd_dkdv_gfx950_module_primary(meta, knobs, runtime_axes=()):
         after a row is the smallest non-D stride, which for a BHSD tensor is
         the D pitch but for a BSHD one is `D` itself -- consecutive heads of the
         same token are adjacent, so a pitch check alone waves that through
-        while the store corrupts the next head.
+        while the 16-byte load reads the next head.
         """
         for name, t in named:
             d = t.shape[3]
@@ -3553,8 +3626,9 @@ def build_fmha_bwd_dkdv_gfx950_module_primary(meta, knobs, runtime_axes=()):
             if not aligned or slack < need:
                 raise ValueError(
                     f"{name} has shape {tuple(t.shape)} strides {tuple(t.stride())}, which cannot hold "
-                    f"a head_dim of {d}. {d} is not a multiple of 8, so the kernel reads and writes "
-                    f"{need} columns per row and needs the D axis innermost, every other stride a "
+                    f"a head_dim of {d}. {d} is not a multiple of 8, so the kernel addresses "
+                    f"{need} columns per row (an input is read that wide; an output's store-suppression offset "
+                    f"`rows * stride_seq` must lie past its last row) and needs the D axis innermost, every other stride a "
                     f"multiple of 8, and {need - d} unused element(s) after each row. Allocate the last "
                     f"dimension as {need} and pass a [..., :{d}] view -- or use a head_dim that is a "
                     f"multiple of 8, which needs no padding at all."
