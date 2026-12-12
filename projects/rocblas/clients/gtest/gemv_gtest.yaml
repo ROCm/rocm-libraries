@@ -779,6 +779,22 @@ Tests:
   batch_count: [ 33, 256 ]
   gpu_arch: ['90a', '942']
 
+# Conjugate transpose makes x one element long despite the wide increment.
+- name: gemv_wide_increment_ILP64
+  category: pre_checkin
+  function: gemv
+  precision: *single_precision_complex
+  api: C_64
+  os_flags: [ LINUX ]
+  transA: C
+  M: 1
+  N: 17
+  lda: 1
+  incx: -2147483649
+  incy: 1
+  alpha: 2
+  beta: 1
+
 - name: gemv_ILP64
   category: stress
   arguments:

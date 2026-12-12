@@ -34,6 +34,7 @@
 
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdDeviceHarness.hpp"
+#include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdNativeShared.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdTestGraphs.hpp"
 #include "engines/kernel_ingestor_engine/packs/IngestorPackTestSupport.hpp"
 #include "tests/engines/kernel_ingestor_engine/EmptyDescriptorTree.hpp"
@@ -2521,6 +2522,82 @@ TEST_F(TestGpuFlydslSdpaBwdSplitBroadcastDbiasFp16, SumsOverBatchAndHeadsOnTheRe
     bwd::expectCase(bwd::SPLIT_ENGINE, broadcastDbiasCase(DataType::HALF));
 }
 
+TEST(TestFlydslSdpaBwdNativeShared, VarlenBitsOfSetsBit18OnlyForPaddedBottomRightWindow)
+{
+    SdpaBwdProblem p;
+    p.seqLenQ = 16;
+    p.seqLenKv = 24;
+    p.masked = true;
+    p.alignBottomRight = true;
+    p.paddingMask = true;
+    p.windowLeft = 4;
+    p.windowRight = 2;
+    EXPECT_NE(flydsl_sdpa_bwd_native::varlenBitsOf(p)
+                  & flydsl_sdpa_bwd_native::VARLEN_BOTRIGHT_WINDOW_SHIFT,
+              0);
+
+    // Flash (0, 0) window (windowLeft = 1, windowRight = 0) sets bit 18.
+    p.windowLeft = 1;
+    p.windowRight = 0;
+    EXPECT_NE(flydsl_sdpa_bwd_native::varlenBitsOf(p)
+                  & flydsl_sdpa_bwd_native::VARLEN_BOTRIGHT_WINDOW_SHIFT,
+              0);
+
+    // Plain bottom-right causal (NO_WINDOW, 0) uses sentinel, not bit 18.
+    p.windowLeft = flydsl_sdpa_bwd::NO_WINDOW;
+    p.windowRight = 0;
+    EXPECT_EQ(flydsl_sdpa_bwd_native::varlenBitsOf(p)
+                  & flydsl_sdpa_bwd_native::VARLEN_BOTRIGHT_WINDOW_SHIFT,
+              0);
+
+    // Top-left window does not set bit 18.
+    p.windowLeft = 4;
+    p.windowRight = 2;
+    p.alignBottomRight = false;
+    EXPECT_EQ(flydsl_sdpa_bwd_native::varlenBitsOf(p)
+                  & flydsl_sdpa_bwd_native::VARLEN_BOTRIGHT_WINDOW_SHIFT,
+              0);
+
+    // Dense bottom-right window does not set bit 18.
+    p.alignBottomRight = true;
+    p.paddingMask = false;
+    EXPECT_EQ(flydsl_sdpa_bwd_native::varlenBitsOf(p), 0);
+}
+
+TEST(TestFlydslSdpaBwdNativeShared, WindowForUsesAlignmentRelativeBoundsAndWidensUnboundedClamps)
+{
+    SdpaBwdProblem p;
+    p.seqLenQ = 16;
+    p.seqLenKv = 24;
+    p.diagonalOffset = 8;
+    p.masked = true;
+    p.alignBottomRight = true;
+    p.paddingMask = true;
+    p.windowLeft = 5;
+    p.windowRight = flydsl_sdpa_bwd::NO_WINDOW;
+
+    const auto padded = flydsl_sdpa_bwd_native::windowFor(p);
+    EXPECT_EQ(padded.left, 4);
+    EXPECT_EQ(padded.right, 40);
+
+    p.windowLeft = 1;
+    p.windowRight = 0;
+    const auto flashZeroZero = flydsl_sdpa_bwd_native::windowFor(p);
+    EXPECT_EQ(flashZeroZero.left, 0);
+    EXPECT_EQ(flashZeroZero.right, 0);
+
+    p.windowLeft = flydsl_sdpa_bwd::NO_WINDOW;
+    p.windowRight = 3;
+    const auto paddedRight = flydsl_sdpa_bwd_native::windowFor(p);
+    EXPECT_EQ(paddedRight.left, 40);
+    EXPECT_EQ(paddedRight.right, 3);
+
+    // Dense bottom-right window keeps launch diagonalOffset and tight clamps.
+    p.paddingMask = false;
+    const auto dense = flydsl_sdpa_bwd_native::windowFor(p);
+    EXPECT_EQ(dense.left, 24);
+    EXPECT_EQ(dense.right, 11);
+}
 } // namespace
 } // namespace hip_kernel_provider::kernel_ingestor_engine
 
