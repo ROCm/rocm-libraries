@@ -321,7 +321,7 @@ namespace rocwmma
             * fit together in a common LDS space without the use of extra padding.
             * We use the fragments defined in the GlobalMapping argument.
             *
-            * LdsMappingRF (Block Width = LDS Width = AMDGCN_WAVE_SIZE = 64)
+            * LdsMappingRF (Block Width = LDS Width = AMDGCN_WAVE_SIZE)
             *
             * We can fix the width of the LDS storage to AMDGCN_WAVE_SIZE, and transform
             * fragments of A and B to fit without extra padding.
@@ -420,6 +420,22 @@ namespace rocwmma
                            == GetIOShape_t<typename GlobalMapping::MfmaFragB>::BlockHeight,
                 "GR B block must be MFMA size");
 
+            // A geometry-preserving RF conversion can use ordinary layout transforms.
+            // Check both sides of each operand's cooperative write / full-fragment read.
+            template <typename FragT>
+            constexpr static bool PreservesRFGeometry
+                = GetIOShape_t<FragT>::BlockDim == Constants::AMDGCN_WAVE_SIZE
+                  && GetIOShape_t<apply_register_file_t<FragT>>::BlockDim
+                         == GetIOShape_t<FragT>::BlockDim
+                  && GetIOShape_t<apply_register_file_t<FragT>>::KDim == GetIOShape_t<FragT>::KDim;
+
+            constexpr static bool PreservesRFGeometryA
+                = PreservesRFGeometry<typename GlobalMapping::GRFragA>
+                  && PreservesRFGeometry<typename GlobalMapping::MfmaFragA>;
+            constexpr static bool PreservesRFGeometryB
+                = PreservesRFGeometry<typename GlobalMapping::GRFragB>
+                  && PreservesRFGeometry<typename GlobalMapping::MfmaFragB>;
+
         private: // Coordinate projection helpers
             constexpr static uint32_t LdsWidth = Constants::AMDGCN_WAVE_SIZE;
 
@@ -453,22 +469,32 @@ namespace rocwmma
             __device__ constexpr static inline auto
                 formatLWFragA(typename GlobalMapping::GRFragA const& grFragA)
             {
-                // When interpreting as a register block (e.g. BlockDim 64 on CDNA), avoid transforming
-                // direct register layouts because we want the register contents as they currently are.
-                return reinterpret_cast<
-                    apply_data_layout_t<apply_register_file_t<typename GlobalMapping::GRFragA>,
-                                        LayoutLds> const&>(grFragA);
+                if constexpr(PreservesRFGeometryA)
+                {
+                    // RF fragments use matrix_b geometry. Transpose A without changing its
+                    // registers, then convert to the declared LDS layout before storing.
+                    return apply_data_layout<LayoutLds>(to_register_file(apply_transpose(grFragA)));
+                }
+                else
+                {
+                    // Preserve the legacy raw-register interpretation when RF changes geometry.
+                    return reinterpret_cast<LWFragA const&>(grFragA);
+                }
             }
 
             template <uint32_t WaveCount = 1>
             __device__ constexpr static inline auto
                 formatLWFragB(typename GlobalMapping::GRFragB const& grFragB)
             {
-                // When interpreting as a register block (e.g. BlockDim 64 on CDNA), avoid transforming
-                // direct register layouts because we want the register contents as they currently are.
-                return reinterpret_cast<
-                    apply_data_layout_t<apply_register_file_t<typename GlobalMapping::GRFragB>,
-                                        LayoutLds> const&>(grFragB);
+                if constexpr(PreservesRFGeometryB)
+                {
+                    return apply_data_layout<LayoutLds>(to_register_file(grFragB));
+                }
+                else
+                {
+                    // Preserve the legacy raw-register interpretation when RF changes geometry.
+                    return reinterpret_cast<LWFragB const&>(grFragB);
+                }
             }
 
             __device__ constexpr static inline auto formatLRFragA(LRFragA const& lrFragA)
@@ -476,7 +502,21 @@ namespace rocwmma
                 using MfmaLayout =
                     typename GetDataLayout_t<typename GlobalMapping::MfmaFragA>::Orientation;
 
-                return apply_data_layout<MfmaLayout>(lrFragA);
+                if constexpr(PreservesRFGeometryA)
+                {
+                    auto result = apply_data_layout<MfmaLayout>(apply_transpose(lrFragA));
+                    using ResultLayout =
+                        typename GetIOConfig_t<decltype(result)>::IOLayout::FragmentLayout;
+                    using MfmaRegisterLayout = typename GetIOConfig_t<
+                        typename GlobalMapping::MfmaFragA>::IOLayout::FragmentLayout;
+                    static_assert(is_layout_same_v<ResultLayout, MfmaRegisterLayout>,
+                                  "RF read A register layout must match the MMA fragment");
+                    return result;
+                }
+                else
+                {
+                    return apply_data_layout<MfmaLayout>(lrFragA);
+                }
             }
 
             __device__ constexpr static inline auto formatLRFragB(LRFragB const& lrFragB)
@@ -484,7 +524,17 @@ namespace rocwmma
                 using MfmaLayout =
                     typename GetDataLayout_t<typename GlobalMapping::MfmaFragB>::Orientation;
 
-                return apply_data_layout<MfmaLayout>(lrFragB);
+                auto result = apply_data_layout<MfmaLayout>(lrFragB);
+                if constexpr(PreservesRFGeometryB)
+                {
+                    using ResultLayout =
+                        typename GetIOConfig_t<decltype(result)>::IOLayout::FragmentLayout;
+                    using MfmaRegisterLayout = typename GetIOConfig_t<
+                        typename GlobalMapping::MfmaFragB>::IOLayout::FragmentLayout;
+                    static_assert(is_layout_same_v<ResultLayout, MfmaRegisterLayout>,
+                                  "RF read B register layout must match the MMA fragment");
+                }
+                return result;
             }
         };
 
