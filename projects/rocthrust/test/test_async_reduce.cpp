@@ -990,7 +990,7 @@ TEST(AsyncReduceTests, test_async_reduce_bug1886)
   {
     // Create zip_begin and zip_end iterators
     IteratorType zip_begin = thrust::make_zip_iterator(thrust::make_tuple(d_data1.begin(), d_data2.begin()));
-    IteratorType zip_end   = thrust::make_zip_iterator(thrust::make_tuple(d_data2.end(), d_data2.end()));
+    IteratorType zip_end   = thrust::make_zip_iterator(thrust::make_tuple(d_data1.end(), d_data2.end()));
 
     // Initialize the starting tuple
     TupleType init = thrust::make_tuple(0, 0);
