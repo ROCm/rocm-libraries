@@ -196,9 +196,9 @@ class ClusterLoadTDM(ClusterLoad):
                             "Setting metadata mask (follows sparse B)")
 
         if self.usesCombinedMask(kernel):
-            setMulticastMaskLblOdd = Label(f"setMulticastMask_OddWave", "")
-            setMulticastMaskLblEven = Label(f"setMulticastMask_EvenWave", "")
-            setMulticastMaskLblEnd = Label(f"setMulticastMaskEnd", "")
+            setMulticastMaskLblOdd = Label(writer.labels.getNameInc("setMulticastMask_OddWave"), "")
+            setMulticastMaskLblEven = Label(writer.labels.getNameInc("setMulticastMask_EvenWave"), "")
+            setMulticastMaskLblEnd = Label(writer.labels.getNameInc("setMulticastMaskEnd"), "")
 
             mod.add(SBitcmp1B32(sgpr("WaveIdx"), 0, "Check parity of wId"))
             mod.add(SCBranchSCC1(setMulticastMaskLblOdd.getLabelName(), "Jump if wId is odd"))

@@ -77,6 +77,8 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
               "${_hip_mlops_dir}/include/batchnorm/ReductionFunctions.hpp"
               "${_hip_mlops_dir}/include/batchnorm/StaticUnroll.hpp"
               "${_hip_mlops_dir}/include/types/VectorTypes.hpp"
+              "${_hip_mlops_dir}/include/common/FixedWidthTypes.hpp"
+              "${_hip_mlops_dir}/include/common/TypeTraits.hpp"
               "${_hip_mlops_dir}/include/common/HipKernelActivation.hpp"
               "${_hip_mlops_dir}/include/common/HipKernelMath.hpp"
         KEYS kernels/ResampleFwd.cpp
@@ -94,6 +96,8 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
              ReductionFunctions.hpp
              StaticUnroll.hpp
              VectorTypes.hpp
+             FixedWidthTypes.hpp
+             TypeTraits.hpp
              HipKernelActivation.hpp
              HipKernelMath.hpp
     )
@@ -127,6 +131,16 @@ target_include_directories(hip_kernel_provider_tests PRIVATE ${CMAKE_CURRENT_SOU
 # name this build's dump in their failure message.
 target_compile_definitions(hip_kernel_provider_tests PRIVATE
     HKP_SELECTOR_DUMP_DIR="${CMAKE_BINARY_DIR}/selector_revisions")
+
+# Every trained model the provider's source tree ships, with the feature semantics revision
+# it records, for TestShippedFeatureSemantics: read here because the binary may run where no
+# checkout exists. It covers every engine family whether or not this build enables it.
+include(HkpShippedModels)
+hkp_write_feature_semantics_header(
+    OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/engines/ShippedFeatureSemantics.hpp"
+    NAMESPACE shipped_feature_semantics
+    ROOT "${PROJECT_SOURCE_DIR}/src/engines")
+target_sources(hip_kernel_provider_tests PRIVATE engines/TestShippedFeatureSemantics.cpp)
 
 if(ENABLE_ASM_SDPA_ENGINE)
     # Gates its SDPA graph tests on HIPDNN_ENABLE_SDPA itself; the kernel archive tests
@@ -544,7 +558,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 IsOnePackWithAGraphMatchAndOneKernelScopedMatcher
                 ShipsEverySpecializedAndGenericVariantOnce
                 RanksTheNarrowestServingObjectFirst
-                EveryKernelDeclaresTheFortySevenSlotSignature
+                EveryKernelDeclaresTheFiftyFiveSlotSignature
         )
         # Comprehensive tier by the KnobTuples suffix, as the CDNA engines' sweeps above.
         hkp_register_census_tests(
@@ -565,7 +579,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
             EXPECTED_CASES
                 IsOnePackWithAGraphMatchAndOneKernelScopedMatcher
                 ShipsEveryVariantOnce
-                EveryKernelDeclaresTheFiftySlotSignature
+                EveryKernelDeclaresTheFiftyEightSlotSignature
         )
         hkp_register_census_tests(
             TARGET hip_kernel_provider_census_tests
@@ -588,7 +602,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 EveryKernelDeclaresTheMergedSignature
                 DeclaresASchemaAtLeastTheRaggedOffsetMultiplierFloor
                 ServesStampedRaggedGraphsAndDeclinesTheFieldsTheMatcherRejects
-                RefusesPlanSerialization
+                ReportsThePlanSerializationNote
                 DeclaresItsNumericalNotes
         )
     endif()
@@ -618,12 +632,13 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 EveryServedRowsSlotCatalogsHaveUniqueEnrolledKnobTuples
                 DeclaresASchemaAtLeastTheRaggedOffsetMultiplierFloor
                 ServesStampedRaggedGraphsAndDeclinesTheFieldsTheMatcherRejects
-                RefusesPlanSerialization
+                ReportsThePlanSerializationNote
                 TheChunkContractKeepsAnAlignedBiasOffDirectRowsWithAStagedAlternative
                 PrepVecTailIsOneOnTheCdna9RowsAndTheKmdDefaultElsewhere
                 EveryProbeGraphIsServedByTheRowsTheModelNames
                 TheCoverageConstantsAreTheHeadDimsTheShippedParityRowsServe
                 DeclaresItsNumericalNotes
+                ServesFloatUnequalHeadDimsOnPaddedRows
         )
     endif()
     # The host half of the split engine's parity cases checks the gfx11, gfx12, gfx90a and gfx942

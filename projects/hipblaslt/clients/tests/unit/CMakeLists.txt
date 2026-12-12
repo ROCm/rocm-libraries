@@ -10,6 +10,7 @@ set(HIPBLASLT_HOST_UNIT_TEST_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/allclose_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/arch_name_cache_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/arguments_init_gtest.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/attribute_size_query_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/bench_options_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/bench_verify_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/benchmark_reporting_gtest.cpp
@@ -18,10 +19,12 @@ set(HIPBLASLT_HOST_UNIT_TEST_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/client_reporting_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/exception_logging_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/grouped_predicate_problem_gtest.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/matmul_desc_attribute_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/mx_integer_exact_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/mx_scale_format_predicate_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/mx_scale_setup_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/mx_tile128x4_gtest.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/origami_hardware_model_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/parser_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/rocroller_kernel_match_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/rocroller_kernel_select_gtest.cpp
@@ -29,8 +32,11 @@ set(HIPBLASLT_HOST_UNIT_TEST_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/scaling_format_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/mxdatagen_maf1_0_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/mxdatagen_maf2_0_gtest.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/mxdatagen_k_along_columns_gtest.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/mxdatagen_padded_ld_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/solution_index_case_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/yaml_conversion_gtest.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/solution_uid_log_gtest.cpp
 )
 
 # hipblaslt-test is created in clients/CMakeLists.txt before add_subdirectory(tests),

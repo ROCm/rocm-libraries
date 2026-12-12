@@ -54,8 +54,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Optional, Tuple
 
+from ..core.golden_file import rerecord_hint
+
 HERE = Path(__file__).resolve().parent
 GOLDEN_DIR = HERE / "_goldens"
+# The goldens' name in the golden index, printed in their re-record command.
+GOLDEN_NAME = "examples"
 PYROOT = HERE.parent.parent  # python/ (holds rocke)
 
 
@@ -146,7 +150,7 @@ REGISTRY: List[Example] = [
 # ---------------------------------------------------------------------
 # Digest: distill an example's stdout to a stable, seed-deterministic blob
 # ---------------------------------------------------------------------
-# We do NOT digest the whole stdout (it carries hipcc/total timings, byte
+# We do NOT digest the whole stdout (it carries hip/total timings, byte
 # counts that vary with the compiler, device-name banners, tmp paths). We
 # keep only the lines that encode the *numeric verdict*, which is what
 # repeatability is actually about.
@@ -161,7 +165,7 @@ _DEFAULT_KEEP = (
 )
 # Lines to always drop even if a keep-pattern matches (volatile fields).
 _DROP = (
-    r"hipcc=\d",
+    r"hip=\d",
     r"total=\d",
     r"\d+\s*ms",
     r"\bB,\s*isa=",
@@ -171,7 +175,7 @@ _DROP = (
 # otherwise-stable verdict line).
 _SCRUB = [
     (re.compile(r"\(\d+ B[^)]*\)"), "(<bytes>)"),
-    (re.compile(r"hipcc=[0-9.]+ms"), "hipcc=<t>"),
+    (re.compile(r"hip=[0-9.]+ms"), "hip=<t>"),
     (re.compile(r"total=[0-9.]+ms"), "total=<t>"),
     (re.compile(r"[0-9]+ms"), "<t>ms"),
     (re.compile(r"device=[^\n]+"), "device=<dev>"),
@@ -342,7 +346,12 @@ def run_one(ex: Example, *, bless: bool, live_arch: Optional[str]) -> RunResult:
         gl = golden.get("lines", [])
         diff_lines = [f"- {x}" for x in gl if x not in r.lines]
         diff_lines += [f"+ {x}" for x in r.lines if x not in gl]
-        r.reason = "digest != golden:\n      " + "\n      ".join(diff_lines[:12])
+        r.reason = (
+            "digest != golden:\n      "
+            + "\n      ".join(diff_lines[:12])
+            + "\n"
+            + rerecord_hint(GOLDEN_NAME, [ex.name])
+        )
     return r
 
 

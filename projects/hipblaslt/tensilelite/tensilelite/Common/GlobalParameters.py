@@ -181,7 +181,15 @@ globalParameters["CSVMergeSameProblemID"] = False
 # See ClientWriter.py, the DataInitName(Enum) for a list of initialization patterns
 #       - Problem-Independent: 0=0, 1=1, 2=2, 3=rand, 4=Nan, 5=Infinity, 6=BadInput(Nan), 7=BadOutput(Inf), 16=RandomNarrow,
 #                              21=RandomNegPosLimited(-128~128 or -1~1), 23~26=Ind Cos/Sin Abs or Not
-#       - Problem-dependent: 8=SerialID, 9=SerialDim0, 10=SerialDim1, 11=Identity, 12~15= Cos/Sin, Abs or Not
+#       - Problem-dependent: 8=SerialID, 9=SerialDim0, 10=SerialDim1, 11=Identity, 12~15= Cos/Sin, Abs or Not,
+#                            28=Maf1_0 (MAF1.0: no RNG; A = sin(idx), other tensors cos(idx), idx = logical
+#                               index i + j*rows + b*rows*cols; ScaleA/ScaleB = 0.5 when their
+#                               DataInitTypeScaleA/B is 28, which is what the default -1 picks when
+#                               A/B is 28; MX sides from mxDataGenerator with every block scale 0.5),
+#                            29=Maf2_0 (MAF2.0: N(0,1) for Double/Float/Half/BFloat16/FP8, MX sides from
+#                               mxDataGenerator; fixed-seed, A/B/C get different seeds),
+#                            30=Maf2_0UnitScale (MAF2.0 X=1: MX FP8 and FP4 sides get unit block scales
+#                               and N(0,1) data; otherwise as 29)
 #       For A, B, C, D: All the InitMode (0~16) can be used
 #       For Alpha/Beta: Only problem-independent init (0~7, 16, 23~26) can be used,
 #                       problem-dependent init (8~15) would cause a exception (Invalid InitMode) in New Client
@@ -195,13 +203,16 @@ globalParameters["DataInitTypeAlpha"] = 2
 globalParameters["DataInitTypeBeta"] = 2
 globalParameters["DataInitTypeBias"] = 3
 globalParameters["DataInitTypeGate"] = 3
-globalParameters["DataInitTypeScaleA"] = 2
-globalParameters["DataInitTypeScaleB"] = 2
+# -1: follow A (B): 28 (Maf1_0, scale 0.5) when DataInitTypeA (B) is 28, otherwise 2.
+globalParameters["DataInitTypeScaleA"] = -1
+globalParameters["DataInitTypeScaleB"] = -1
 globalParameters["DataInitTypeScaleC"] = 2
 globalParameters["DataInitTypeScaleD"] = 2
 globalParameters["DataInitTypeScaleAlphaVec"] = 3
-globalParameters["DataInitTypeMXSA"] = 1
-globalParameters["DataInitTypeMXSB"] = 1
+# -1: follow A (B) when DataInitTypeA (B) is a MAF mode (28, 29, 30; MAF data prescribes its own block
+# scales), otherwise 1.
+globalParameters["DataInitTypeMXSA"] = -1
+globalParameters["DataInitTypeMXSB"] = -1
 # Where A/B data come from. None keeps the default: mxDataGenerator for MX inputs only.
 # True:  A/B come from mxDataGenerator whether MX or not (non-MX A/B must be FP8/BF8), so F8 and
 #        MXF8 runs of the same problem get the same A/B bytes.
@@ -297,6 +308,9 @@ globalParameters["DumpTensors"] = (
 # shouldn't need to change
 globalParameters["ClientExecutionLockPath"] = (
     None  # Path for a file lock to ensure only one client is executed at once.  filelock module is required if this is enabled.
+)
+globalParameters["ClientTimeout"] = (
+    0  # Seconds a single-GPU client run may take before it is killed and its run counted as failed. 0 = no limit.
 )
 globalParameters["LibraryUpdateFile"] = (
     ""  # File name for writing indices and speeds suitable for updating an existing library logic file
@@ -396,6 +410,8 @@ globalParameters["IcacheRotateSize"] = 64
 
 # Fused GEMM+A2A: benchmark only the problems whose world is listed; [] runs all.
 globalParameters["WorldFilter"] = []
+# A2AGemm: every problem keeps the whole gathered B in its staging buffer, which is validated.
+globalParameters["A2AStagingKeep"] = False
 
 globalParameters["BuildIdKind"] = "sha1"
 globalParameters["AsmDebug"] = (
@@ -538,11 +554,20 @@ defaultInternalSupportParams = {
     # Pure CAPABILITY: the dynamic StreamK path decodes parts of unequal length
     # (StreamK.dynamicPartRange). Derived in Solution.py; False keeps equal parts.
     "SupportStreamKDynamicUnevenParts": False,
+    # Pure CAPABILITY: the StreamK Hybrid kernel's dynamic sub-mode reduces
+    # split tiles in parallel (PostGSU) when the host sets bit 29 of SKTiles.
+    # Derived in Solution.py; False keeps older/custom kernels from the bit.
+    "SupportStreamKDynamicParallel": False,
     # Kernel takes the ProbeAddr/ProbeEpoch/ProbeGrid tail args and, when
     # ProbeAddr is non-null, stores ProbeEpoch into the slot of the CU each WG
     # runs on; WGs launched past ProbeGrid then end.
     # Derived in Solution.py from EmitOccupancyProbe.
     "SupportOccupancyProbe": False,
+    # Kernel reads bit 29 of the first common kernarg dword (the gemm count) as "this
+    # call is a pure gemm" (beta 0, null bias/scaleAlphaVec, activation none) and then
+    # takes the pure-gemm store pass without loading the epilogue kernargs. The host
+    # sets the bit for single calls only. Derived in Solution.py.
+    "SupportPureGemmArgBit": False,
     # Use GG as G's backend
     "UseUniversalArgs": True,
     "UseSFC": False,
@@ -638,9 +663,10 @@ defaultBenchmarkCommonParameters = [
     {"1LDSBuffer": [0]},
     {"LDSSegmentInterleave": [0]},
     {"LDSSegmentBRotate": [0]},
+    {"MXScaleVgprInterleaveExtraVgpr": [False]},
     {"DepthU": [-1]},
     {"NonTemporalE": [0]},
-    {"NonTemporalGate": [0]},
+    {"NonTemporalGate": [-1]},
     {"NonTemporalD": [0]},
     {"NonTemporalC": [0]},
     {"NonTemporalA": [0]},
@@ -975,7 +1001,6 @@ _GLOBAL_PARAMETER_IGNORE_KEYS = [
     "LogicFilter",        # logic-file glob, read by create_library/run.py
     "OutputPath",         # positional output dir arg in run.py / retune_library.py
     "Experimental",       # --experimental toggle in logic/parse_arguments.py
-    "EnableGemmA2AFusion", # toggle in create_library/parse_arguments.py
     "GenSolTable",        # --gen-sol-table toggle in create_library/parse_arguments.py
     # Keys with a sanctioned opt-out from the strict gate:
     #   - Live but read via DebugConfig (makeDebugConfig in
