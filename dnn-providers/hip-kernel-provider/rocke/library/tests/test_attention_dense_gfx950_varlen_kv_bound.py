@@ -1008,10 +1008,10 @@ def test_scalar_dma_offset_keeps_packed_addressing(body, shape):
     body and the runtime-shape persistent body) keeps packed addressing: it serves
     packed tensors only, and every K/V DMA reads a rebased descriptor whose base
     bound is the packed extent, not a (batch, KV head) slab."""
-    kw = {} if body == "grid" else _PERSIST_950
-    strided = _spec(shape, varlen=False, **kw)
+    body_fields = {} if body == "grid" else _PERSIST_950
+    strided = _spec(shape, varlen=False, **body_fields)
     assert k950.body_serves_strides(strided), f"the {body} body no longer reads strides"
-    spec = _spec(shape, varlen=False, scalar_dma_offset=True, **kw)
+    spec = _spec(shape, varlen=False, scalar_dma_offset=True, **body_fields)
     assert spec.runtime_shape
     assert not k950.body_serves_strides(spec)
     bounds = _kv_bounds(build_attention_dense(spec), scalar_dma_offset=True)

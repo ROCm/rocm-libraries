@@ -133,7 +133,10 @@ static bool rocke_attn3d950_check_scalar_reduce_arch(
     return true;
 }
 
-/* __post_init__: kv_storage_dtype must be None or 'fp8e4m3'. */
+/* __post_init__, in Python's order: kv_layout and the strided-KV rules,
+ * right_bound >= -1, both band bounds below I32_FAR, the ALiBi / QQ-bias band
+ * rule, strided KV without additive bias, kv_storage_dtype None or 'fp8e4m3',
+ * then the K/V cache policy, LDS swizzle, page-id load, tile and copy rules. */
 bool rocke_gfx950_unified_attention_3d_tiled_spec_validate(
     rocke_ir_builder_t* b, const rocke_unified_attention_3d_tiled_spec_t* s)
 {

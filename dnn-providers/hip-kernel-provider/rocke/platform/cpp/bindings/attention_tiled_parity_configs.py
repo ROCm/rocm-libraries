@@ -5,8 +5,9 @@ index (the C emitter is what the binding compares against). In the 3D tables
 ``emit_lse`` turns LSE on for the segment and, by default, the reduce;
 ``reduce_emit_lse`` sets the reduce alone (the emitter's reduce-only
 ``_REDUCE_LSE`` configs), and ``reduce_use_scalar_reduce`` sets the reduce's
-``use_scalar_reduce`` (the emitter's ``_REDUCE_SCALAR`` configs). The platform layer keeps its own copy: it must not import
-``library`` (one-way dependency, library -> platform). prove_parity_binding
+``use_scalar_reduce`` (the emitter's ``_REDUCE_SCALAR`` configs). The platform
+layer keeps its own copy: it must not import ``library`` (one-way dependency,
+library -> platform). prove_parity_binding
 fails a family unless its C emitter reports "unknown config index N" for the
 first index N past the table, and a row that drifts from the emitter shows up
 as a DIFF.

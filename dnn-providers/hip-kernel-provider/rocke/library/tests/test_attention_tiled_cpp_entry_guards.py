@@ -182,7 +182,8 @@ def test_gfx950_tiled_entries_refuse_a_right_bound_past_i32_far_like_python(
 ):
     """A right_bound at or past I32_FAR (2**30) is refused by the gfx950 tiled 2D
     and 3D specs and by their C++ entries, with the same text: past every key,
-    and q + right_bound would overflow i32. The gfx942 specs take no band."""
+    and q + right_bound would overflow i32. Both engines accept 2**30 - 1. The
+    gfx942 specs take no band."""
     entries = {
         "gfx950_attention_tiled_2d": Gfx950Spec2D(
             num_query_heads=32, num_kv_heads=8, **_PROBLEM
@@ -204,6 +205,10 @@ def test_gfx950_tiled_entries_refuse_a_right_bound_past_i32_far_like_python(
             with pytest.raises(RuntimeError) as cpp_err:
                 getattr(rocke_engine, f"{binding}_lower_llvm")(fields, "gfx950")
             assert str(py_err.value) in str(cpp_err.value), binding
+        inside = (1 << 30) - 1
+        dataclasses.replace(spec, right_bound=inside)
+        fields = {**dataclasses.asdict(spec), "right_bound": inside}
+        assert getattr(rocke_engine, f"{binding}_lower_llvm")(fields, "gfx950"), binding
 
 
 class _Refusal(NamedTuple):

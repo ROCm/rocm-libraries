@@ -78,7 +78,8 @@ def supports_split_kv_reduce(spec, *, arch: str) -> Tuple[bool, str]:
     evenly, and the segment-factor cache fits in LDS. The kernel is one 64-thread CTA
     whose ``wave64_reduce_max/sum`` butterfly assumes a single wave64, so ``arch`` is
     gated like the segment kernel's: ``validate_tiled_attention_arch`` admits only the
-    wave64 gfx950 and gfx942 targets and refuses wave32 RDNA.
+    wave64 gfx950 and gfx942 targets and refuses wave32 RDNA. ``use_scalar_reduce``
+    (a field of the gfx950 reduce spec only) is refused on any other arch.
 
     Not a predicate ``hkp_pack`` can resolve on its own: ``spec`` is unannotated, so
     each arch wraps this in a predicate whose ``spec`` is typed with its reduce spec

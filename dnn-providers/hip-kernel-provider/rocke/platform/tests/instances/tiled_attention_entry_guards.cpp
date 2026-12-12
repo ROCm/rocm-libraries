@@ -99,6 +99,14 @@ static const band_bound_refusal_t FAR_WINDOWS[]
         "sliding_window must be < 1073741824 (2**30): a larger bound is past every key and "
         "would overflow the i32 band arithmetic; use 0 for no window, got 2147483647"}};
 
+static const band_bound_refusal_t FAR_RIGHT_BOUNDS[]
+    = {{1 << 30,
+        "right_bound must be < 1073741824 (2**30): a larger bound is past every key and "
+        "would overflow the i32 band arithmetic; use -1 for unbounded, got 1073741824"},
+       {2147483647,
+        "right_bound must be < 1073741824 (2**30): a larger bound is past every key and "
+        "would overflow the i32 band arithmetic; use -1 for unbounded, got 2147483647"}};
+
 /* Fails unless the call was refused (non-OK, no output) with `reason` in its
  * diagnostic. Frees any output it was handed. */
 static int expect_refused(
@@ -476,14 +484,6 @@ static int check_window_cap(void)
     failures += expect_lowered("gfx950 3D window 2**30 - 1", st, ll, err);
     return failures;
 }
-
-static const band_bound_refusal_t FAR_RIGHT_BOUNDS[]
-    = {{1 << 30,
-        "right_bound must be < 1073741824 (2**30): a larger bound is past every key and "
-        "would overflow the i32 band arithmetic; use -1 for unbounded, got 1073741824"},
-       {2147483647,
-        "right_bound must be < 1073741824 (2**30): a larger bound is past every key and "
-        "would overflow the i32 band arithmetic; use -1 for unbounded, got 2147483647"}};
 
 static int check_right_bound_cap(void)
 {
