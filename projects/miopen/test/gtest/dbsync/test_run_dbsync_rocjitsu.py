@@ -134,9 +134,9 @@ class CheckOneParamRan(unittest.TestCase):
         self.assertIn("gfx942130.HIP.fdb.txt", message)
 
     def test_params_that_do_not_name_their_db_need_the_basename(self):
-        """gfx1100_0 and gfx1200_0 run at any CU count, so only the opened file tells them apart."""
+        """gfx1102_0 and gfx1200_0 run at any CU count, so only the opened file tells them apart."""
         for param, arch, db, wrong in (
-            ("gfx1100_0", "gfx1100", "gfx110060", "gfx110036"),
+            ("gfx1102_0", "gfx1102", "gfx110220", "gfx110210"),
             ("gfx1200_0", "gfx1200", "gfx120020", "gfx120040"),
         ):
             with self.subTest(param=param):
