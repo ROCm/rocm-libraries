@@ -214,3 +214,9 @@ non-transpose, and :math:`alpha` and :math:`beta` are scalars.
 For complete details on supported data type combinations, including specific
 compute types, scale types, and bias configurations, see the
 :ref:`hipBLASLt API reference page <api-reference>`.
+
+.. note::
+
+   Grouped GEMM supports a smaller set of data type combinations than
+   ``hipblasLtMatmul`` with ordinary, non-grouped layouts, and the set depends on
+   the GPU architecture. See :ref:`Grouped GEMM <grouped-gemm>`.
