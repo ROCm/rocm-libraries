@@ -54,6 +54,14 @@ def test_update_does_not_mutate_defaults():
     assert dict(config.DEFAULTS)["pop_size"] == original["pop_size"]
 
 
+def test_update_does_not_mutate_nested_defaults():
+    original = config.DEFAULTS["selection"]["name"]
+    updated = config.update({"selection": {"name": f"not-{original}"}})
+    assert updated["selection"]["name"] == f"not-{original}"
+    assert config.DEFAULTS["selection"]["name"] == original
+    assert config.update({})["selection"]["name"] == original
+
+
 def test_populate_requires_name_field():
     with pytest.raises(ValueError, match="missing 'name' field"):
         config.populate({"selection": {"common": {"ratio": 0.5}}}, "selection")

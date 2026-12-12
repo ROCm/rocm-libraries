@@ -1,6 +1,7 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 from ..core import Population, SearchSpace, Mating, Survival
+from ..core.population import Individual
 from ..utils import Logger
 from ..config import DEFAULTS
 from ..core.space import MaxIterationsReached
@@ -38,7 +39,8 @@ class GeneticAlgorithm:
                  weights: list[dict[str, list[float]]] = None,
                  weight_beta: float = 0.25,
                  auto_pop_size: bool = True,
-                 on_generation_end: Callable = None):
+                 on_generation_end: Callable = None,
+                 seeds: list[Individual] = None):
 
         self.logger = Logger(self.name, log_file=log_file, verbose=verbose)
 
@@ -138,6 +140,10 @@ class GeneticAlgorithm:
                 w = np.exp(-weight_beta * (w - w.min()))
                 self.probs[k] = w / w.sum()
                 
+        if seeds and not all(isinstance(s, Individual) for s in seeds):
+            raise ValueError("seeds must be a list of Individual.")
+        self.seeds = list(seeds or [])
+
         self.stats = {}
         self._resume_state = None
         self.checkpoint_path = checkpoint_path
@@ -191,8 +197,12 @@ class GeneticAlgorithm:
             self._decay_type = "low_diversity"
         self.pop_size = self.decay(self.pop_size) if hasattr(self, "decay") else self.pop_size
 
-    def save(self, path: str, gen: int, best: Population, n_evals: int, old_pop: Population, pop: Population):
+    def save(self, path: str, gen: int, best: Population, n_evals: int, old_pop: Population, pop: Population,
+             attempts: int = 0):
+        """Write a checkpoint. ``attempts`` counts the evaluations of ``pop`` that were started, so a resumed run
+        can tell that the previous one ended inside that generation."""
         state = {
+            "attempts": attempts,
             "gen": gen,
             "soo": self.soo,
             "space_map": self.space.map,
@@ -261,6 +271,68 @@ class GeneticAlgorithm:
 
         return self
 
+    def _initial_population(self, with_seeds: bool) -> Population:
+        self.logger.info("Sampling initial population...")
+        try:
+            pop = self.space.sample(self.pop_size, p=self.probs)
+        except MaxIterationsReached as e:
+            self.logger.warning("Max iterations reached. Attempting with half the population size...")
+
+            n_sampled = e.args[1]
+            p = self.probs if n_sampled > 0 else None
+            pop = self.space.sample(self.pop_size // 2, p=p, iter_mul=4, reuse=True)
+
+        seeds = [s for s in self.seeds if s not in list(pop)] if with_seeds else []
+        if seeds:
+            self.logger.info(f"Seeding the initial population with {len(seeds)} individual(s)")
+            pop = Population(seeds + list(pop[:max(len(pop) - len(seeds), 0)]))
+        return pop
+
+    def _rebreed(self, old_pop: Population, unfinished: Population, gen: int, attempts: int) -> Population:
+        """Draw generation ``gen`` again from a random state of its own, after ``attempts`` evaluations of the
+        ``unfinished`` population did not finish. Its never-measured individuals are left out, since one of them
+        may be what stopped it."""
+        seed = ((self.seed or 0) * 1000003 + gen * 1009 + attempts) & 0x7FFFFFFF
+        random.seed(seed)
+        np.random.seed(seed)
+        self.space.seed(seed)
+        self.logger.warning(f"Generation {gen} did not finish in {attempts} earlier attempt(s); drawing it again.")
+        # A seed that stopped the first generation twice is left out from then on.
+        with_seeds = attempts < 2 and not old_pop.size
+        pop = None
+        if old_pop.size:
+            try:
+                pop = self.mating(old_pop, self.pop_size)
+            except MatingExhaustedError as e:
+                self.logger.warning(f"Mating could not draw generation {gen} again ({e}); sampling it instead.")
+        if pop is None:
+            pop = self._initial_population(with_seeds=with_seeds)
+        untried = set(unfinished) - set(old_pop) - (set(self.seeds) if with_seeds else set())
+        kept = [ind for ind in pop if ind not in untried]
+        return Population(kept) if kept else pop
+
+    def top(self, k: int) -> list:
+        """Up to ``k`` best distinct individuals of the last generation and its survivors, as parameter dicts like
+        the X that optimize() returns. With several sizes, the best of each size are taken in turn; with ``soo``,
+        the order is the mean score relative to the best of each size."""
+        cands = list(getattr(self, "_candidates", Population()))
+        if not cands or k < 1:
+            return []
+        G = np.array([np.atleast_1d(ind.G) for ind in cands], dtype=np.float64)
+        if self.soo or G.shape[1] == 1:
+            orders = [np.argsort(-(G / np.maximum(G.max(axis=0), 1e-30)).mean(axis=1), kind="stable")]
+        else:
+            orders = [np.argsort(-G[:, j], kind="stable") for j in range(G.shape[1])]
+        picked = []
+        for rank in range(len(cands)):
+            for order in orders:
+                ind = cands[order[rank]]
+                if ind not in picked:
+                    picked.append(ind)
+                if len(picked) == k:
+                    return self.space.transform(Population(picked))
+        return self.space.transform(Population(picked))
+
     def optimize(self):
         start = time.time()
         if self._resume_state is not None:
@@ -270,33 +342,39 @@ class GeneticAlgorithm:
             n_evals = int(state["n_evals"])
             old_pop = Population(state["old_pop"])
             pop = Population(state["pop"])
+            attempts = int(state.get("attempts", 0))
             self._resume_state = None
-            self.logger.info(f"Resuming optimization from generation {gen_start} with best F={best.F.mean():.4f}...")
+            if best is None:
+                self.logger.info(f"Resuming optimization from generation {gen_start}...")
+            else:
+                self.logger.info(f"Resuming optimization from generation {gen_start} with best F={best.F.mean():.4f}...")
+            if attempts:
+                # The previous run ended while it evaluated this population, for example because one of its kernels
+                # hung the benchmark client. Evaluating the same population again would end the same way.
+                pop = self._rebreed(old_pop, pop, gen_start, attempts)
         else:
             self.stats = {}
             best = None
             n_evals = 0
             old_pop = Population()
             gen_start = 1
-
-            self.logger.info("Sampling initial population...")
-            try:
-                pop = self.space.sample(self.pop_size, p=self.probs)
-            except MaxIterationsReached as e:
-                self.logger.warning("Max iterations reached. Attempting with half the population size...")
-
-                n_sampled = e.args[1]
-                p = self.probs if n_sampled > 0 else None
-                pop = self.space.sample(self.pop_size // 2, p=p, iter_mul=4, reuse=True)
+            attempts = 0
+            pop = self._initial_population(with_seeds=True)
 
         self.logger.info(f"Starting optimization...")
         try:
             for gen in range(gen_start, self.n_gen + 1):
+                if self.checkpoint_path:
+                    attempts += 1
+                    self.save(self.checkpoint_path, gen=gen - 1, best=best, n_evals=n_evals, old_pop=old_pop, pop=pop,
+                              attempts=attempts)
                 scores = self.evaluate(self.space.transform(pop))
+                attempts = 0
                 if scores.ndim == 1:
                     scores = scores[None, ...]
 
                 best, f_max = self.update(best, pop, old_pop, scores)
+                self._candidates = old_pop.merge(pop) if old_pop.size else pop
 
                 n_valid = (scores > 0).max(0).sum()
                 n_evals += n_valid

@@ -16,6 +16,7 @@ import numpy as np
 
 from geko.config_generator.constants import *
 from geko.config_generator.mi_designer import MIDesign
+from geko.config_generator.seed_kernels import load_seed_kernels
 from geko.config_generator.shared_utils import ConfigEntry
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -371,6 +372,7 @@ class ConfigSectionGenerator:
                     d["auto_pop_size"] = False
             if ga_n_gen is not None:
                 d["n_gen"] = ga_n_gen
+            d.update(self._ductile_seed_and_rerank())
             return d
         
         gsu_values = [float(grp["MatrixInstruction"].metadata.get("GSU", 1)) for grp in mi_groups if not has_priority(grp)]
@@ -428,6 +430,25 @@ class ConfigSectionGenerator:
                 d["auto_pop_size"] = False
         if ga_n_gen is not None:
             d["n_gen"] = ga_n_gen
+        d.update(self._ductile_seed_and_rerank())
+        return d
+
+    def _ductile_seed_and_rerank(self) -> Dict[str, Any]:
+        """Backend.Config entries for DUCTILE_SEED and DUCTILE_RERANK_TOP_K; none when both are off."""
+        budget = SEARCH_SPACE_GA_BUDGET.get((self.config.get("ARCH"), self.config.get("search_space"))) or {}
+        d: Dict[str, Any] = {}
+        seed_path = self.config.get("DUCTILE_SEED")
+        if seed_path:
+            d["seeds"] = load_seed_kernels(seed_path)
+            if budget.get("seed_tile_params"):
+                d["seed_tile_params"] = list(budget["seed_tile_params"])
+        top_k = self.config.get("DUCTILE_RERANK_TOP_K")
+        if top_k is None:
+            top_k = budget.get("rerank_top_k", 0)
+        if isinstance(top_k, bool) or not isinstance(top_k, int) or top_k < 0:
+            raise ValueError(f"Invalid DUCTILE_RERANK_TOP_K {top_k!r}; must be a non-negative integer")
+        if top_k > 1:
+            d["rerank"] = {"top_k": top_k, "global_parameters": dict(DUCTILE_RERANK_GLOBAL_PARAMETERS)}
         return d
 
     @staticmethod
