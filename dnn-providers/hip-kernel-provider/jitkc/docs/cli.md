@@ -8,7 +8,7 @@ the same bytes.
 ```text
 jitkc {compile|check|enumerate|schema|key|bir} <descriptor.jitkcd.json> [--target T] [--knob k=v]... [--knobs JSON]
      [-o OUT] [--emit bir,llvm,isa] [--fusion FILE] [--cache DIR] [--limit N]
-     [--std-dir DIR] [--module-path DIR]...
+     [--std-dir DIR] [--module-path DIR]... [--debug-lines]
 jitkc hipdnn <descriptor.jitkcd.json> -o DIR [--arch gfx950,gfx1151] [--aot] [--depfile F] [--cache DIR]
      [--aot-select all|defaults] [--artifact-fields|--no-artifact-fields] [--manifest F] [--verify|--verify-only]
      [--emit-knobs]
@@ -135,6 +135,30 @@ the code object instruction for instruction (its first line says so). Should the
 code object disassembled, with its resource counts, occupancy, kernel descriptor fields and metadata, and a first
 line naming the first difference. `JITKC_ISA_DISASSEMBLE=1` always gives the disassembly (every instruction with
 its address).
+
+### `--debug-lines`: source lines for profilers
+
+```bash
+build/jitkc compile examples/vector_add/vector_add.jitkcd.json --target gfx942 --debug-lines -o out/vadd-lines
+llvm-objdump -d --line-numbers out/vadd-lines.co      # each instruction under the jkl line that built it
+```
+
+Adds DWARF line tables (`.debug_line`, `.debug_info` and their string sections) to the code object: each
+instruction maps to the kernel-file line whose op built it. An op built inside a module (`std/mma.lua`, or a
+module of your own) maps to the module line, as an inline frame of the kernel line that called into it, the way
+a C function inlined into its caller does; a `jitkc.func` is a function of its own (or, with `inline = true`,
+inline frames at each call). Profilers that read line tables then name a source line for each instruction:
+`rocprofv3 --att` thread trace and PC sampling, `llvm-objdump --line-numbers`, `llvm-symbolizer --inlining`.
+
+- The code is the same: every section other than the `.debug_*` ones is byte-identical to the default compile's,
+  so a trace of a line-table build measures the shipped code. The content key differs (`jitkc key --debug-lines`
+  predicts it), so caches never mix the two.
+- File names are the relative names the kernel and its modules have (`vector_add.jitkc`, `std/math.lua`), with no
+  directory: run the tool that reads them from the kernel's directory (or point it at the source).
+- `JITKC_DEBUG_LINES=1` in the environment of the process that compiles (a `jitkc` command, or a C API host such
+  as hipDNN's provider) does the same for every compile and key; the C API flag is `JITKC_COMPILE_DEBUG_LINES`.
+- Line rows come from the BIR locations (`jitkc bir --locations`): a kernel line and at most one module line. A
+  line LLVM merged from two sources is line 0 ("no line"), as in any optimized build.
 
 ### `--fusion`: compile with a fusion request
 

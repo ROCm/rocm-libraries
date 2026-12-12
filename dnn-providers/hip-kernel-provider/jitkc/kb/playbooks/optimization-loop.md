@@ -215,7 +215,8 @@ Sample power and gfx clock during the timed run. Compare each ratio with what th
 A power-capped kernel does not get faster from issue-side tuning alone: removing VALU or reordering the loop helps
 only through the energy it saves. Count what each MFMA costs in on-chip traffic and reduce that.
 
-For stall location, an instruction-level thread trace attributes issue stalls to individual barriers and waits;
+For stall location, an instruction-level thread trace attributes issue stalls to individual barriers and waits
+(trace a `--debug-lines` build to see the jkl line of each: `kb/skills/jitkc-inspect` §5);
 compare traced stall cycles between base and candidate (one gfx942 attention change cut barrier and wait
 stalls 21% for a 15-18% speedup).
 

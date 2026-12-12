@@ -40,7 +40,9 @@ RDNA section) and `kb/gpu/<target>.md` (on gfx942/gfx950 also `kb/gpu/cdna-commo
    matrix ops, LDS and global loads by width, waits, barriers, VALU; and VGPR, spills, LDS, occupancy.
 7. **Classify the bound** (`kb/playbooks/optimization-loop.md` §9): static and ablations on gfx11; on CDNA also
    counter ratios per MFMA (L2 read requests, LDS instructions, VALU/SALU per MFMA, MFMA busy, waits, bank
-   conflicts, L2 hit rate) from a run separate from timing.
+   conflicts, L2 hit rate) from a run separate from timing. To find which jkl line a hot or stalled instruction
+   came from, trace a build with line tables (`--debug-lines` or `JITKC_DEBUG_LINES=1`; the code is identical to
+   the shipped one): `kb/skills/jitkc-inspect` §4-5.
 
 ## Each round (at most ~6 rounds before re-planning)
 

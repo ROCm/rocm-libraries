@@ -132,7 +132,7 @@ T byOperandKind(bool isFloat, bool isUnsigned, T f, T u, T s)
 // Source-line tables (Options::debugLines): LLVM debug locations, built with LLVM-C's DIBuilder from the BIR
 // ops' locations, which become the code object's DWARF line table. Line tables only: one compile unit,
 // one DISubprogram per LLVM function, no variables or types. An op location is "kernel.jitkc:42" or, for
-// an op a module (or a closure from one) built, "kernel.jitkc:42 via std/mma.jkl:120": the module line
+// an op a module (or a closure from one) built, "kernel.jitkc:42 via std/mma.lua:120": the module line
 // becomes an inline frame of the kernel line (a DILocation whose inlinedAt is the kernel line), as a C
 // function inlined into its caller, so tools that read inline frames show both and line-only tools the
 // module line. File names are the chunk names the front end gives (relative, as the descriptor and the
@@ -327,7 +327,7 @@ private:
         return it->second;
     }
 
-    // The inlined scope of a module's lines: one DISubprogram per module file, named by it ("std/mma.jkl").
+    // The inlined scope of a module's lines: one DISubprogram per module file, named by it ("std/mma.lua").
     LLVMMetadataRef moduleScope(const std::string& f)
     {
         if(f.empty())

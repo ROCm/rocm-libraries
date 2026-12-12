@@ -1,6 +1,6 @@
 ---
 name: jitkc-inspect
-description: Read what jitkc built for a kernel - BIR, optimized LLVM IR, gfx ISA and the resource block (VGPR, SGPR, spills, LDS, scratch, occupancy) - and answer codegen questions without a GPU. Use for "why is this slow/spilling", "what did the compiler emit", "is the loop pipelined", comparing two variants, or checking a hypothesis before timing.
+description: Read what jitkc built for a kernel - BIR, optimized LLVM IR, gfx ISA, the resource block (VGPR, SGPR, spills, LDS, scratch, occupancy) and the jkl source line of each instruction (--debug-lines) - and answer codegen questions without a GPU. Use for "why is this slow/spilling", "what did the compiler emit", "is the loop pipelined", "which line made this instruction", mapping thread-trace stalls to source, comparing two variants, or checking a hypothesis before timing.
 ---
 
 # Inspect a jitkc kernel
@@ -49,7 +49,41 @@ Only counters that changed are printed (resources, totals, per-loop counts). Loo
 (e.g. a loop fully unrolled) compare the totals and read each file's `--text` output instead. The key in the compile output
 changes with any source edit; same key means same bytes.
 
-## 4. Questions and where the answer is
+## 4. Which jkl line built an instruction
+
+Compile with line tables (`--debug-lines`; the code is byte-identical to the default build, only `.debug_*`
+sections are added, and the key differs):
+
+```
+$BUILD/jitkc compile <k>.jitkcd.json --target gfx942 --debug-lines -o /tmp/jitkc-<you>-<k>-lines
+llvm-objdump -d --line-numbers /tmp/jitkc-<you>-<k>-lines.co        # instructions under "; <file>:<line>"
+llvm-dwarfdump --debug-info /tmp/jitkc-<you>-<k>-lines.co            # inline frames: module code -> kernel call line
+```
+
+(`llvm-*` from the SDK: `$ROCM_PATH/lib/llvm/bin`.) An instruction built inside a module shows the module line
+(`std/mma.lua:120`); its `DW_TAG_inlined_subroutine` gives the kernel line that called the module
+(`DW_AT_call_line`), and `llvm-symbolizer --obj=<co> --inlining 0x<addr>` prints both. A `jitkc.func` is its own
+function (inline frames at each call with `inline = true`). Line 0 is an instruction LLVM merged from two lines.
+`--emit isa` with `--debug-lines` adds `.loc` lines to the `.s`. Line rows come from `jitkc bir --locations`.
+
+## 5. Source lines in a profile
+
+Thread trace and PC sampling attribute to instructions; with line tables the decoder can also name the source.
+
+1. Compile the variant with line tables: `jitkc compile ... --debug-lines -o $W/k-lines` (or set
+   `JITKC_DEBUG_LINES=1` where the kernel is compiled, e.g. a hipDNN host: no code change).
+2. Run it under `rocprofv3 --att` (thread trace; CDNA, gfx12) or PC sampling from a process that loads the code
+   object (`jitkc-tools run` hangs at exit under rocprofv3 because of its compile worker:
+   `docs/wip/profiling-design.md` §2.3). Run from the kernel's directory: the file names are relative
+   (`gemm.jitkc`, `std/...`), with no directory.
+3. Join stalls to lines: the decoder's per-instruction source is the innermost line (a module line for module
+   code); for the kernel line that called the module, look the address up with `llvm-symbolizer --inlining`.
+
+Whether rocprofv3's decoder resolves the relative names into its source column is UNVERIFIED on hardware; the
+addresses always match the default build's (same code), so an address-to-line join with `llvm-objdump
+--line-numbers` works regardless.
+
+## 6. Questions and where the answer is
 
 | Question | Look at |
 |---|---|
@@ -62,6 +96,7 @@ changes with any source edit; same key means same bytes.
 | Does the pipeline overlap? | waits inside the loop and their position relative to WMMAs |
 | Did a hook fuse? | `.json` `fusion`; extra ops near the stores; unfused builds must equal the hookless ISA |
 | Did a `sched.barrier` work? | instruction order around it (it usually leaves no instruction) |
+| Which jkl line built this instruction? | `--debug-lines`, then `llvm-objdump -d --line-numbers` (§4) |
 
 ## Stop condition
 

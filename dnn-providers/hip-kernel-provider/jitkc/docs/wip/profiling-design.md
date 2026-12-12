@@ -104,7 +104,8 @@ and clock.
 - **Code objects loaded from memory resolve.** PC sampling (gfx90a, gfx942, gfx950) records the disassembled
   instruction for each sample, and thread trace writes each in-memory code object to disk and attributes hit counts,
   latency and stall cycles per instruction (gfx90a, gfx950, gfx1201). No file on disk and no debug information are
-  needed; the "source" column stays empty because the code objects carry no line tables.
+  needed. A default code object carries no line tables, so the "source" column stays empty; one compiled with line
+  tables (§2.5) names the jkl line of each instruction.
 - **`jitkc-tools run` under rocprofv3 hangs at exit.** The profiled run completes and prints its record, then rocprofv3's
   finalization waits for child processes, while the persistent compile worker waits for its host to exit. Reproduced
   with `--dry-run` (compile only, no GPU work), so the cause is the worker, not the GPU. A process that only loads a
@@ -137,6 +138,33 @@ and clock.
    (16.78 M analytically for this GEMM). On CDNA `SQ_INSTS_VALU` also includes the MFMAs.
 6. **gfx12 counters are not usable with ROCm 10.1** (gfx1201): instruction, cache and LDS counters read 0, and a large
    packed group aborted with "Invalid Register used". Cause not established.
+
+### 2.5 Source lines
+
+Thread trace and PC sampling attribute to instructions. To attribute to source, compile with line tables:
+`jitkc compile --debug-lines`, the C API's `JITKC_COMPILE_DEBUG_LINES`, or `JITKC_DEBUG_LINES=1` in the environment
+of the process that compiles (`jitkc-tools run`, or a hipDNN host through the provider), which needs no code change.
+
+- **What is recorded.** Each BIR op's location (`jitkc bir --locations`) becomes the debug location of the
+  instructions it lowers to: the kernel-file line, and for an op built inside a module (std or the kernel's own) the
+  module line as an inline frame of that kernel line. A `jitkc.func` is a function of its own (inline frames at each
+  call when `inline = true`). Line tables only: no variables, no types. File names are relative (`gemm.jitkc`,
+  `std/mma.lua`), with no directory, so the object names no machine path.
+- **What tools show.** A tool that flattens to the innermost frame (the thread-trace decoder's source column,
+  `llvm-objdump --line-numbers`) shows the module line for module-built code; `llvm-symbolizer --inlining` and
+  `llvm-dwarfdump --debug-info` (`DW_TAG_inlined_subroutine`, `DW_AT_call_line`) give the kernel line that called it.
+- **The code is the one that ships.** LLVM's code generation does not read debug locations: every section of the
+  code object other than `.debug_*` is byte-identical with and without line tables, at the same addresses
+  (`tests/debug_lines` on gfx942 and gfx1151; every descriptor under `tests/` on gfx942, gfx950 and gfx1151, defaults
+  plus one enumerated variant: 178 code objects). The metadata differs in the key and the object's size and digest
+  only. A trace of a line-table build therefore measures the shipped kernel instruction for instruction.
+- **Cost.** Compile time and object size grow with the number of distinct lines (vector_add on gfx942: 4.4 KB to
+  5.4 KB). The key differs, so caches and AOT never mix the two builds.
+- **Thread trace with sources.** Compile with line tables, load the code object in a process that does not hold a
+  compile worker open (`jitkc-tools run` hangs at exit under rocprofv3, §2.3), and run it under
+  `rocprofv3 --att`; run from the kernel's directory (or copy the sources beside the trace) so the decoder finds
+  `gemm.jitkc` and `std/...`. UNVERIFIED on hardware: whether the decoder's source column resolves these relative
+  names.
 
 ## 3. The minimal metric set and how to derive it
 
@@ -329,8 +357,9 @@ counter traps) go to `kb/gpu/<target>.md` with a `VERIFIED(jitkc-tools profile)`
 4. **Variant names.** Should the compiler give each variant a distinguishable symbol (for example a key suffix), or is
    one variant per profiled process enough? A suffix changes code-object bytes and the AOT flow, so it is a compiler
    decision; the tool does not need it.
-5. **Line information.** Thread trace and PC sampling attribute to instructions; source attribution would need line
-   tables in jitkc code objects.
+5. **Source column of the thread-trace decoder.** jitkc code objects carry line tables on request (§2.5); whether
+   rocprofv3's decoder resolves their relative file names into its source column, and how it presents module lines
+   inlined into kernel lines, is to be checked on gfx950.
 6. **gfx1250.** Counter definitions exist in the profiler library; nothing could be run.
 7. **Sharing the counter table.** The hipDNN benchmarking tool keeps its own per-family counter sets (CDNA only, with
    the gfx90a spelling `TCC_EA_RDREQ_sum`, which other CDNA families report as missing). One verified table used by both
