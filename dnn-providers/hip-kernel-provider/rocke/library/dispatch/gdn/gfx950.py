@@ -7,7 +7,8 @@ The registry owns the configured tile space, registered once per gate kind:
 one tuned candidate per (gate kind, tile), whose knob space (``rules.py``,
 axes in ``axes.py``) holds every performance knob of that tile. The kernel
 validator remains the only authority that decides which configurations are
-legal for a request. Production ``auto`` runs one static configuration per
+legal for a request; dispatch also declines one whose registers would spill
+(``rules.is_dispatchable_spec``). Production ``auto`` runs one static configuration per
 case (``auto_default``: gate kind x fused x state width, a tile plus a knob
 stack, data in ``axes.AUTO_DEFAULTS``) and never consults runtime
 measurements.
@@ -30,7 +31,6 @@ from kernels.gfx950.gdn_decode import (
     GdnDecodeSpec,
     conv_once_applies,
     gdn_decode_signature,
-    is_valid_spec,
 )
 from rocke.dispatch.core import Capability, KernelCandidate, OperatorRequest
 from rocke.dispatch.tuning import make_tuned_candidate
@@ -48,7 +48,7 @@ from .common import (
     normalize_dtype,
     request_errors,
 )
-from .rules import GdnDecodeSpace
+from .rules import GdnDecodeSpace, is_dispatchable_spec
 
 ARCH = "gfx950"
 
@@ -68,9 +68,11 @@ def _auto_tiles(gate_kind: str) -> Tuple[Tuple[int, int, int], ...]:
 # tiles first, then every other tile in product order. ``auto`` falls back to
 # that order only when the case's tile is illegal for the request: the first
 # legal tile, at its base configuration. Which tile that is depends on head_k_dim
-# and head_v_dim (ALGORITHM.md §4.6). Known limitation: at head_k_dim =
-# head_v_dim = 64 or 192, which cannot split over 16 K lanes, it is (1,1,1),
-# which is register-heavy; a footprint-based fallback order is not implemented.
+# and head_v_dim (ALGORITHM.md §4.6). Known limitation: at head_k_dim = 64 or
+# 192, which cannot split over 16 K lanes, it is the first tile of the product
+# order whose registers fit (is_dispatchable_spec refuses the tiles before it):
+# (1,1,1) at 64, a single-wave tile with more K lanes or V blocks at 192. Such
+# a tile can still spill; a footprint-based fallback order is not implemented.
 CONFIGURED_TILES_BY_GATE = {
     gate: _auto_tiles(gate)
     + tuple(t for t in _LEXICOGRAPHIC_TILES if t not in _auto_tiles(gate))
@@ -156,7 +158,7 @@ def _tile_is_legal(req: GdnDecodeRequest, tile: Tuple[int, int, int]) -> bool:
     # Knobs never change tile legality, so the base spec answers for all of
     # the tile's configurations. Memoized: every candidate of the gate kind
     # asks the same question about the auto tile for one ``auto`` request.
-    return is_valid_spec(make_spec(req, tile), arch=req.arch)[0]
+    return is_dispatchable_spec(make_spec(req, tile), arch=req.arch)[0]
 
 
 def _make_candidate(*, tile: Tuple[int, int, int], priority: int, gate_kind: str):

@@ -4,6 +4,7 @@
 """Compile the production metadata module without HIP or a GPU."""
 
 import json
+import ast
 import os
 from pathlib import Path
 import shutil
@@ -11,6 +12,8 @@ import subprocess
 import sys
 
 import pytest
+
+from common.artifact_helpers import _safe_extractall
 
 pytestmark = pytest.mark.unit
 _ROOT = Path(__file__).resolve().parents[5]
@@ -206,7 +209,9 @@ def test_identity_tracks_commit_after_packed_ref_configure(project):
     assert _query(build) == current
 
 
-def test_installed_identity_tests_run_after_relocation_and_detect_mismatch(project, tmp_path):
+def test_installed_identity_tests_run_after_relocation_and_detect_mismatch(
+    project, tmp_path
+):
     src, build = project
     cmake = _copy_build_cmake(tmp_path)
     _configure(src, build, cmake=cmake)
@@ -217,7 +222,15 @@ def test_installed_identity_tests_run_after_relocation_and_detect_mismatch(proje
     _build(build, cmake)
     _run("ctest", "--test-dir", str(build), "--output-on-failure")
     install = tmp_path / "install"
-    _run(cmake, "--install", str(build), "--prefix", str(install), "--component", "tests")
+    _run(
+        cmake,
+        "--install",
+        str(build),
+        "--prefix",
+        str(install),
+        "--component",
+        "tests",
+    )
     relocated = tmp_path / "relocated"
     install.rename(relocated)
     shutil.rmtree(src)
@@ -269,3 +282,263 @@ def test_source_export_override_survives_rebuild(project):
     assert _query(build) == _SHA
     assert _query(build, "--version") == "5.0.0+g" + _SHA
     assert _query(build, "--build-rocm") == "10.3.0 base"
+
+
+def _add_canonical_wheel(src):
+    # Use the real distributable package and production wheel build module.
+    stager = _ROOT / "tensilelite/scripts/stage_release_source.py"
+    _run(
+        sys.executable,
+        str(stager),
+        "--source",
+        str(_ROOT / "tensilelite"),
+        "--destination",
+        str(src / "tensilelite"),
+    )
+    shutil.copyfile(
+        _ROOT / "cmake/TensileLiteWheel.cmake", src / "cmake/TensileLiteWheel.cmake"
+    )
+    cmake = src / "CMakeLists.txt"
+    cmake.write_text(cmake.read_text() + """
+include(cmake/TensileLiteWheel.cmake)
+hipblaslt_add_tensilelite_release_wheel("${CMAKE_CURRENT_SOURCE_DIR}/tensilelite")
+""")
+    shutil.copyfile(
+        _ROOT / "cmake/hipblaslt_python.cmake", src / "cmake/hipblaslt_python.cmake"
+    )
+    cmake.write_text(cmake.read_text() + """
+set(hipblaslt_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+set(HIPBLASLT_ENABLE_DEVICE ON)
+add_library(_rocisa SHARED probe.cpp)
+hipblaslt_attach_tensilelite_metadata(_rocisa)
+include(cmake/hipblaslt_python.cmake)
+hipblaslt_configure_tensilelite_python("")
+""")
+    _git(src, "add", ".")
+    _git(src, "commit", "-qm", "wheel fixture")
+
+
+@pytest.mark.parametrize(
+    "rocm_identity,expected_version",
+    [
+        pytest.param(None, None, id="unversioned"),
+        pytest.param("7.12.0rc1", "5.0.0+rocm7.12.0rc1", id="release-candidate"),
+        pytest.param(
+            "7.12.0.dev0+abcdef.asan",
+            "5.0.0+devrocm7.12.0.dev0.abcdef.asan",
+            id="therock-ci",
+        ),
+    ],
+)
+def test_canonical_wheel_and_client_stay_paired_through_incremental_builds(
+    project, rocm_identity, expected_version
+):
+    src, build = project
+    _add_canonical_wheel(src)
+    arguments = (
+        [f"-DHIPBLASLT_BUILD_ROCM_VERSION={rocm_identity}"] if rocm_identity else []
+    )
+    _configure(src, build, *arguments)
+    manifest = build / "tensilelite-release-wheels/.published"
+
+    def build_and_check():
+        _run(
+            "cmake",
+            "--build",
+            str(build),
+            "--target",
+            "tensilelite-client",
+            "tensilelite-generator",
+            "--parallel",
+            "2",
+        )
+        import zipfile
+
+        publication = json.loads(manifest.read_text())
+        wheel = manifest.parent / publication["wheel"]
+        revision = _query(build)
+        assert revision == _current(src)
+        assert publication["metadata"]["source_revision"] == revision
+        version = _query(build, "--version")
+        if expected_version is not None:
+            assert version == expected_version
+        assert publication["metadata"]["distribution_version"] == version
+        assert wheel.name == f"tensilelite-{version}-py3-none-any.whl"
+        assert list(manifest.parent.glob("*.whl")) == [wheel]
+        with zipfile.ZipFile(wheel) as archive:
+            stamp = archive.read("tensilelite/_build_info.py").decode()
+            assignment = next(
+                node for node in ast.parse(stamp).body if isinstance(node, ast.Assign)
+            )
+            assert ast.literal_eval(assignment.value) == revision
+        unpacked_stamp = build / "tensilelite-generator/python/tensilelite/_build_info.py"
+        assert f"SOURCE_REVISION = {revision!r}" in unpacked_stamp.read_text()
+        assert list((build / "tensilelite-generator/python").glob("tensilelite-*.dist-info")) == [
+            build
+            / f"tensilelite-generator/python/tensilelite-{publication['metadata']['distribution_version']}.dist-info"
+        ]
+        return revision
+
+    clean = build_and_check()
+    before = (
+        manifest.stat().st_mtime_ns,
+        (build / "tensilelite-client").stat().st_mtime_ns,
+    )
+    build_and_check()
+    assert (
+        manifest.stat().st_mtime_ns,
+        (build / "tensilelite-client").stat().st_mtime_ns,
+    ) == before
+    source = src / "tensilelite/_tensilelite_client_binding.py"
+    original = source.read_text()
+    source.write_text(original + "\n# first edit\n")
+    first = build_and_check()
+    assert first.startswith(clean + ".dirty.")
+    source.write_text(original + "\n# second edit\n")
+    assert build_and_check() != first
+    source.write_text(original)
+    assert build_and_check() == clean
+    # A manifest alone must not make a deleted dynamic wheel look up to date.
+    publication = json.loads(manifest.read_text())
+    (manifest.parent / publication["wheel"]).unlink()
+    assert build_and_check() == clean
+    # A commit outside the package must change its stamp and version too.
+    (src / "other-component.txt").write_text("new commit outside tensilelite\n")
+    _git(src, "add", ".")
+    _git(src, "commit", "-qm", "other component")
+    assert build_and_check() == _git(src, "rev-parse", "HEAD")
+    unpacked = build / "unpacked"
+    _run(
+        sys.executable,
+        str(src / "tensilelite/scripts/install_release_wheels.py"),
+        "--manifest",
+        str(manifest),
+        "--destination",
+        str(unpacked),
+        "--copy-wheels",
+        str(unpacked / "wheels"),
+    )
+    assert list((unpacked / "wheels").glob("*.whl"))
+    assert (unpacked / "_tensilelite_client_binding.py").is_file()
+    assert (unpacked / "tensilelite_configure_client.py").is_file()
+    assert (
+        _git(src, "rev-parse", "HEAD")
+        in (unpacked / "tensilelite/_build_info.py").read_text()
+    )
+
+
+def test_fixed_revision_wheel_rebuilds_only_for_its_inputs(project):
+    # In a checkout every edit changes the dirty revision; a source export
+    # with an explicit revision depends on the input list alone.
+    src, build = project
+    _add_canonical_wheel(src)
+    shutil.rmtree(src / ".git")
+    _configure(src, build, f"-DTENSILELITE_SOURCE_REVISION={_SHA}")
+    manifest = build / "tensilelite-release-wheels/.published"
+
+    def publication():
+        _run("cmake", "--build", str(build), "--target", "tensilelite-canonical-release-wheel")
+        return manifest.stat().st_mtime_ns
+
+    published = publication()
+    package = src / "tensilelite"
+    for path, rebuilds in [
+        (package / "tensilelite/Tests/unit/test_KnownBugs.py", False),
+        (package / "tensilelite/Utilities/archive/__init__.py", False),
+        (package / "packaging_backend/_tensilelite_build_backend.py", True),
+        (package / "LICENSE.md", True),
+    ]:
+        # Staging omits the test tree, so an edit there may create the file.
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write("\n# edited\n")
+        current = publication()
+        assert (current != published) == rebuilds, path
+        published = current
+
+
+@pytest.mark.parametrize("identity", ["7.12.0", "7.12.0.dev0+abcdef"])
+def test_saved_rocm_sdist_builds_paired_client_and_canonical_wheel(project, identity):
+    import tarfile
+    import zipfile
+
+    src, build = project
+    package = src / "tensilelite"
+    _run(
+        sys.executable,
+        str(_ROOT / "tensilelite/scripts/stage_release_source.py"),
+        "--source",
+        str(_ROOT / "tensilelite"),
+        "--destination",
+        str(package),
+    )
+    shutil.rmtree(src / ".git")
+    sdist_dir = src.parent / "sdists"
+    _run(
+        sys.executable,
+        "-c",
+        "import os, sys; from setuptools import build_meta; "
+        "os.environ['TENSILELITE_SOURCE_REVISION'] = sys.argv[1]; "
+        "os.environ['TENSILELITE_ROCM_VERSION'] = sys.argv[2]; "
+        "build_meta.build_sdist(sys.argv[3])",
+        _SHA,
+        identity,
+        str(sdist_dir),
+        cwd=package,
+    )
+    (sdist,) = sdist_dir.glob("*.tar.gz")
+    unpacked = src.parent / "unpacked"
+    with tarfile.open(sdist) as archive:
+        _safe_extractall(archive, unpacked)
+    (saved,) = unpacked.iterdir()
+    shutil.rmtree(package)
+    saved.rename(package)
+    # A Python sdist omits native build files. Supply the real native template
+    # separately, and run the production canonical helper against the saved sdist.
+    template = package / "client/TensileLiteClientVersion.hpp.in"
+    template.parent.mkdir()
+    shutil.copyfile(
+        _ROOT / "tensilelite/client/TensileLiteClientVersion.hpp.in", template
+    )
+    _configure(src, build)
+    _build(build)
+    _run(
+        sys.executable,
+        "-B",
+        str(_ROOT / "tensilelite/scripts/build_release_wheel.py"),
+        "--source",
+        str(package),
+        "--metadata",
+        str(build / "metadata/metadata.json"),
+        "--stage",
+        str(build / "wheel-stage"),
+        "--destination",
+        str(build / "tensilelite-release-wheels"),
+    )
+    publication = json.loads(
+        (build / "tensilelite-release-wheels/.published").read_text()
+    )
+    assert publication["metadata"]["source_revision"] == _query(build) == _SHA
+    version = _query(build, "--version")
+    assert "+rocm" in version or "+devrocm" in version
+    assert publication["metadata"]["distribution_version"] == version
+    wheel = build / "tensilelite-release-wheels" / publication["wheel"]
+    assert wheel.name == f"tensilelite-{version}-py3-none-any.whl"
+    with zipfile.ZipFile(wheel) as archive:
+        assert (
+            f"SOURCE_REVISION = {_SHA!r}"
+            in archive.read("tensilelite/_build_info.py").decode()
+        )
+    mismatch = subprocess.run(
+        [
+            sys.executable,
+            str(package / "release_metadata.py"),
+            "metadata",
+            "--rocm-identity",
+            "8.0.0",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert mismatch.returncode != 0
+    assert "this sdist was made as" in mismatch.stderr

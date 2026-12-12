@@ -83,6 +83,10 @@ This table lists all operations supported in hipDNN:
      - ``FP16``, ``FP32``
      - NCHW, NHWC
      - Single-node graph
+   * - Pointwise Unary Elementwise (standalone)
+     - ``FP16``, ``FP32``
+     - Any dense dimension order; rank 1-5
+     - Single-node graph
    * - Pointwise Binary Elementwise (standalone)
      - ``FP16``, ``FP32``
      - NCHW, NCDHW
@@ -162,6 +166,8 @@ Operation notes
 
 - **Activation Functions (fused)**: Supports ReLU, Clipped ReLU (with configurable upper clip), and CLAMP (with a configurable lower clip and an optional upper clip; a batchnorm fusion needs the upper clip, see ReLU Parameters). Leaky ReLU (non-zero ``relu_lower_clip_slope``), Sigmoid and Tanh are not supported when fused onto a producer op; use a standalone activation node for those.
 - **Standalone Activation**: A single-node pointwise graph supports ReLU, Clipped ReLU (configurable upper clip), CLAMP (configurable lower clip and optional upper clip), Leaky ReLU (configurable negative slope), Sigmoid and Tanh.
+  Standalone ELU and Softplus forward are not supported: MIOpen produces incorrect results for negative inputs.
+- **Standalone Unary Elementwise**: A single-node pointwise graph supports ABS and IDENTITY. ``x`` and ``y`` are both FP16 or both FP32 with FP32 compute, have rank 1-5 and identical dims, share one dense dimension order with positive strides, and hold at most ``INT32_MAX`` elements.
 - **ReLU Parameters**: An unset ``relu_lower_clip`` is treated as 0, an unset ``relu_upper_clip`` as no upper bound, and an unset ``relu_lower_clip_slope`` or a slope of exactly 0 as no leaky slope, so equivalent encodings select the same MIOpen activation. A non-zero ``relu_lower_clip`` without an upper clip runs as CLAMP with the float maximum as its upper bound, as the hipDNN reference does, in a standalone activation and in a convolution + (bias) + activation fusion. A batchnorm fusion (training, inference and backward) declines it because of `MIOpen issue 16803 <https://github.com/ROCm/rocm-libraries/issues/16803>`_: MIOpen reuses a cached fused batchnorm kernel without comparing the activation clips, so a later graph can run with an earlier graph's clips. Leaky ReLU with a non-zero ``relu_lower_clip`` is not supported.
 - ⁷ **Standalone Binary Elementwise**: A single-node pointwise graph supports ADD, SUB, MUL, MAX and MIN across ranks 3-5, with packed channels-first strides and ``FP16``/``FP32`` datatypes only. ``in_0`` must be the full-shape operand; only ``in_1`` may broadcast per-axis at matching rank, and all three tensors must share one datatype. In-place execution (``out_0`` aliasing an input) isn't supported.
 - ⁸ **Standalone Reduction**: A single-node reduction graph supports ADD, MUL, MIN, MAX, AMAX, AVG, NORM1 and NORM2 with an ``FP32`` compute type. Input and output share one datatype and one rank (1-5), and each output dimension is either 1 (reduced) or equal to the input dimension, with at least one dimension reduced. MUL_NO_ZEROS, ``BFP16``, deterministic reduction (``is_deterministic``) and in-place execution aren't supported; reduction is only available through the default (non-deterministic) engine.
@@ -169,8 +175,8 @@ Operation notes
 
   - **Data type** (plain Convolution Forward, Dgrad and Wgrad): the three tensors (``x``, ``w``, ``y``; ``dy``, ``w``, ``dx``; ``x``, ``dy``, ``dw``) must share one data type, ``FP32``, ``FP16`` or ``BFP16``.
   - **Layout** (plain Convolution Forward, Dgrad and Wgrad): the three tensors must share one layout: all channels-first (NCL, NCHW, NCDHW) or all channels-last (NLC, NHWC, NDHWC). A packed tensor is judged by its exact canonical strides, including those of extent-1 dimensions; a non-packed tensor is judged by its stride order. Forward also accepts three packed tensors whose strides, read in one layout's order, never increase, extent-1 dimensions included: for example a 1x1 convolution on an ``[N, C, 1, 1]`` channels-first input with a channels-last output, or a batch-1 input sliced from a wider channel dimension.
-  - **Packing, plain Convolution Forward**: a non-packed tensor (the strides do not address exactly the element count) is declined in a grouped convolution and in a 3D channels-last convolution. Any tensor, packed or not, is declined when its strides may let two elements share an address (a zero, negative or overlapping stride; the check is conservative). Other non-packed tensors, such as padded rows or a channel slice, are accepted.
-  - **Packing, plain Convolution Dgrad and Wgrad**: a channels-first non-packed tensor is accepted; a channels-last non-packed tensor is declined.
+  - **Packing, plain Convolution Forward**: a non-packed tensor (its elements do not fill one dense block without gaps or overlaps) is declined in a grouped convolution and in a 3D channels-last convolution. Any tensor, packed or not, is declined when its strides may let two elements share an address (a zero, negative or overlapping stride; the check is conservative). Other non-packed tensors, such as padded rows or a channel slice, are accepted.
+  - **Packing, plain Convolution Dgrad and Wgrad**: a channels-last non-packed tensor is declined. As for Forward, any tensor, packed or not, is declined when its strides may let two elements share an address. Other channels-first non-packed tensors, such as padded rows or a channel slice, are accepted.
   - **Size, plain Convolution Dgrad**: ``dy`` and ``dx`` must each have at most 2^31 - 1 elements.
   - **Fused Convolution Forward + (Bias) + Activation**: none of the rules above is applied to its ``x``, ``w`` and ``y``. The graph is declined when the bias operand does not meet the requirements under :ref:`detailed` (dims, channel stride and data type), or when the final activation output does not have the data type of ``x`` and the dims of the convolution output, packed in the same layout as ``x``. An ADD with any other operand, for example a residual of the output's shape, is not treated as a bias and the graph is declined.
 

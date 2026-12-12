@@ -1060,7 +1060,8 @@ RECURSIVE              = YES
 
 EXCLUDE                = ../../../frontend/include/hipdnn_frontend/detail \
                          ../../../frontend/include/hipdnn_frontend/node/detail \
-                         ../../../flatbuffers_sdk/include/hipdnn_flatbuffers_sdk/utilities/json/Graph.hpp
+                         ../../../flatbuffers_sdk/include/hipdnn_flatbuffers_sdk/utilities/json/Graph.hpp \
+                         ../../../flatbuffers_sdk/include/hipdnn_flatbuffers_sdk/utilities/json/TensorAttributes.hpp
 
 # The EXCLUDE_SYMLINKS tag can be used to select whether or not files or
 # directories that are symbolic links (a Unix file system feature) are excluded

@@ -21,7 +21,7 @@ _UNIT_DIR = os.path.dirname(__file__)
 if _UNIT_DIR not in sys.path:
     sys.path.insert(0, _UNIT_DIR)
 
-from streamk5_test_helpers import mock_streamk_writer  # noqa: F401
+from streamk5_test_helpers import gfx950_rocisa, mock_streamk_writer  # noqa: F401
 from tensilelite.Common.GlobalParameters import defaultSolution
 from rocisa_test_state import preserve_rocisa_kernel_state
 from toolchain_test_helpers import (
@@ -75,6 +75,22 @@ def _single_threaded_parallel_map():
     with pytest.MonkeyPatch.context() as patch:
         patch.setitem(GlobalParameters.globalParameters, "CpuThreads", 1)
         patch.setitem(GlobalParameters.defaultGlobalParameters, "CpuThreads", 1)
+        yield
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _isolate_helper_kernel_caches(tmp_path_factory):
+    """Keep the helper-kernel caches of unit-test builds out of ``~/.tensile``.
+
+    Tests that run the real helper compile would otherwise leave entries in the user's
+    home that stay for 30 days: about 15 MB per helper PCH. One directory per session (per
+    xdist worker), so those tests still share their entries. A test that needs its own
+    cache sets the variables itself.
+    """
+    cacheRoot = tmp_path_factory.mktemp("tensile_caches")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("TENSILE_HELPER_CACHE_DIR", str(cacheRoot / "helper_cache"))
+        patch.setenv("TENSILE_HELPER_PCH_DIR", str(cacheRoot / "helper_pch"))
         yield
 
 

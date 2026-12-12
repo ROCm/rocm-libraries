@@ -78,6 +78,10 @@ inline constexpr int64_t RAGGED_OFFSET_DQ = 25;
 inline constexpr int64_t RAGGED_OFFSET_DK = 26;
 inline constexpr int64_t RAGGED_OFFSET_DV = 27;
 inline constexpr int64_t RAGGED_OFFSET_STATS = 28;
+/// The uids addSink, addDsink and the rng_dump edit assign.
+inline constexpr int64_t SINK = 29;
+inline constexpr int64_t DSINK = 30;
+inline constexpr int64_t RNG_DUMP = 31;
 } // namespace sdpa_bwd_uid
 
 /// A pass-by-value tensor's baked value; monostate for a tensor that has none.
@@ -131,6 +135,12 @@ struct SdpaBwdAttributes
     std::optional<int64_t> rightBound;
     hipdnn_flatbuffers_sdk::data_objects::DiagonalAlignment diagonalAlignment
         = hipdnn_flatbuffers_sdk::data_objects::DiagonalAlignment::TOP_LEFT;
+    std::optional<int64_t> sinkUid;
+    std::optional<int64_t> dsinkUid;
+    std::optional<int64_t> rngDumpUid;
+    bool isDeterministicAlgorithm = false;
+    std::optional<int64_t> maxTotalSeqLenQ;
+    std::optional<int64_t> maxTotalSeqLenKv;
 };
 
 /// The node's operation: the one the matcher serves, or a forward SDPA node.
@@ -328,6 +338,36 @@ inline SdpaBwdTensor& addDbias(SdpaBwdGraph& graph)
     return graph.tensors.back();
 }
 
+/// Adds the sink tensor of dtype @p dtype, dense [1, Hq, 1, 1], and names it.
+inline SdpaBwdTensor& addSink(SdpaBwdGraph& graph,
+                              hipdnn_flatbuffers_sdk::data_objects::DataType dtype)
+{
+    SdpaBwdTensor tensor;
+    tensor.uid = sdpa_bwd_uid::SINK;
+    tensor.name = "sink";
+    tensor.dtype = dtype;
+    tensor.dims = {1, graph.heads, 1, 1};
+    tensor.strides = denseStrides(tensor.dims);
+    graph.attributes.sinkUid = tensor.uid;
+    graph.tensors.push_back(std::move(tensor));
+    return graph.tensors.back();
+}
+
+/// Adds the dSink tensor of dtype @p dtype, dense [1, Hq, 1, 1], and names it.
+inline SdpaBwdTensor& addDsink(SdpaBwdGraph& graph,
+                               hipdnn_flatbuffers_sdk::data_objects::DataType dtype)
+{
+    SdpaBwdTensor tensor;
+    tensor.uid = sdpa_bwd_uid::DSINK;
+    tensor.name = "dsink";
+    tensor.dtype = dtype;
+    tensor.dims = {1, graph.heads, 1, 1};
+    tensor.strides = denseStrides(tensor.dims);
+    graph.attributes.dsinkUid = tensor.uid;
+    graph.tensors.push_back(std::move(tensor));
+    return graph.tensors.back();
+}
+
 /// Adds the padded-varlen length tensors (INT32 [B, 1, 1, 1], device) and sets padding_mask.
 inline void addSeqLens(SdpaBwdGraph& graph)
 {
@@ -381,6 +421,27 @@ inline void addRagged(SdpaBwdGraph& graph, std::string_view name, int64_t multip
         return;
     }
     throw std::out_of_range("addRagged: no ragged role named " + std::string(name));
+}
+
+/// @p spec padded, with the tensors named in @p names ragged (multiplier @p multiplier), each
+/// with an offset tensor of its own; a ragged Q brings ragged stats packed (H, T).
+inline SdpaBwdSpec raggedOf(const SdpaBwdSpec& spec,
+                            const std::vector<std::string>& names
+                            = {"q", "k", "v", "o", "do", "dq", "dk", "dv"},
+                            int64_t multiplier = 1)
+{
+    return spec.withEdit([names, multiplier](SdpaBwdGraph& g) {
+        addSeqLens(g);
+        for(const auto& name : names)
+        {
+            addRagged(g, name, multiplier);
+            if(name == "q")
+            {
+                addRagged(g, "stats");
+                g.tensor("stats").strides = {int64_t{1} << 20, g.batch * g.seqQ, 1, 1};
+            }
+        }
+    });
 }
 
 /// Sets dropout probability @p probability with INT32 or INT64 seed and offset tensors
@@ -614,7 +675,13 @@ inline flatbuffers::FlatBufferBuilder buildSdpaBwdGraph(const SdpaBwdSpec& spec)
                          detail::toFlatOptional(a.attnScaleValue),
                          detail::toFlatOptional(a.leftBound),
                          detail::toFlatOptional(a.rightBound),
-                         a.diagonalAlignment)
+                         a.diagonalAlignment,
+                         detail::toFlatOptional(a.sinkUid),
+                         detail::toFlatOptional(a.dsinkUid),
+                         detail::toFlatOptional(a.rngDumpUid),
+                         a.isDeterministicAlgorithm,
+                         detail::toFlatOptional(a.maxTotalSeqLenQ),
+                         detail::toFlatOptional(a.maxTotalSeqLenKv))
                          .Union();
     }
     else
