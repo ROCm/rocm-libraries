@@ -6169,6 +6169,22 @@ class TestCompiledGfx125DispatchInvariants(unittest.TestCase):
                 **sink,
             )
 
+    def check_reachable(self, pool, kernels, witnesses):
+        """Dispatch selects every instance for one of its witnesses (lists of calls, tried
+        in turn on the instances the lists before left out), on 16 or on 256 CUs."""
+        dispatch = _CompiledDispatcher(self, pool, kernels, dispatch_only=True)
+        left = set(dispatch.by_id)
+        for witness in witnesses:
+            calls = {
+                tuple(sorted(call.items())): call
+                for index in sorted(left)
+                for call in witness(dispatch.by_id[index])
+            }
+            calls = list(calls.values())
+            for num_cus in (16, 256):
+                left.difference_update(dispatch.run_many(calls, num_cus=num_cus))
+        self.assertEqual([dispatch.by_id[index].name for index in sorted(left)], [])
+
     def test_fp8_instances_reachable(self):
         """At the FP8 family's default head dims (qr_tdm_pingpong's), dispatch selects every
         generated instance for some call: none sits behind instances that take all of its
@@ -6185,25 +6201,106 @@ class TestCompiledGfx125DispatchInvariants(unittest.TestCase):
                 )
                 kernels = [k for k in kernels if k.F_dtype == dtype]
                 self.assertTrue(kernels)
-                dispatch = _CompiledDispatcher(
-                    self, pool, kernels, dispatch_only=True
+                self.check_reachable(pool, kernels, [self.witnesses])
+
+    # fp16/bf16 witnesses: (query rows, keys, (batch, query heads, KV heads), batch-mode
+    # cu_seqlen_k_ptr). A few calls reach most instances; the rest take the longer lists.
+    # (32 keys: the persistent tile's narrow-key instance; 960: its widest; 200 and 300
+    # rows: a last 128-row tile more and less than half full; 12 heads x 4096 rows on 256
+    # CUs: between one and two 128-row blocks a CU; cu_seqlen_k_ptr: qr_tdm_sched's
+    # sequence-padded batch instances)
+    WITNESS_16BIT_FIRST = (
+        (1, 17, 128, 1024),
+        (128, 1024),
+        ((1, 1, 1), (64, 8, 8), (2, 8, 2)),
+        (0,),
+    )
+    WITNESS_16BIT_REST = (
+        (1, 8, 16, 17, 64, 65, 100, 128, 200, 256, 300, 384, 448, 512, 640, 1024)
+        + (2048, 4096),
+        (32, 100, 128, 256, 512, 960, 1024, 4096, 65536),
+        ((1, 1, 1), (2, 8, 2), (64, 8, 8), (64, 32, 8), (1, 32, 8), (1, 24, 1))
+        + ((1, 64, 1), (1152, 2, 2), (16, 16, 16), (4, 16, 4), (1, 12, 12)),
+        (0, 1),
+    )
+    WITNESS_16BIT_MASKS = {
+        **WITNESS_MASKS,
+        "s_mask": WITNESS_MASKS["s_mask"]
+        + (
+            dict(mask=1, window_size_left=600, window_size_right=0),
+            dict(mask=3, window_size_left=700, window_size_right=20),
+            dict(mask=3, window_size_left=100, window_size_right=20),
+        ),
+        "generic": WITNESS_MASKS["generic"]
+        + (dict(mask=1, window_size_left=600, window_size_right=0),),
+    }
+
+    def witnesses_16bit(self, kernel, rows, keys, grids, cu_seqlen_k):
+        """Calls (case() fields) an fp16/bf16 instance's traits take."""
+        p, t = kernel.F_pipeline, kernel.F_tile
+        group = kernel.F_mode == "group"
+        # the tile's head dims and, with head-dim padding, narrower ones
+        head_dims = [(kernel.F_hdim, t.F_bn1)]
+        if p.F_dpad == "t":
+            head_dims.append((kernel.F_hdim - 3, t.F_bn1 - 3))
+        if p.F_sink == "t":
+            sinks = (dict(sink=1, has_sink_ptr=1), dict(sink=1))
+        else:
+            sinks = (dict(), dict(has_sink_ptr=1))
+        features = dict(
+            logits=int(p.F_logits == "t"),
+            bias={name: code for code, name in _BIAS_NAMES.items()}[p.F_bias],
+            lse=int(p.F_lse == "t"),
+            dropout=int(p.F_dropout == "t"),
+            row=int(p.F_vlayout == "row"),
+            skip=int(p.F_skip == "t"),
+        )
+        for (hq, hv), mask, sink, q, k, grid, has_cu_sk in product(
+            head_dims,
+            self.WITNESS_16BIT_MASKS[p.F_mask],
+            sinks,
+            rows,
+            keys,
+            grids,
+            cu_seqlen_k,
+        ):
+            batch, nhead_q, nhead_k = grid
+            yield dict(
+                dtype=kernel.F_dtype,
+                hdim_q=hq,
+                hdim_v=hv,
+                group=int(group),
+                batch=batch,
+                nhead_q=nhead_q,
+                nhead_k=nhead_k,
+                seqlen_q=q * batch if group else q,
+                seqlen_k=k * batch if group else k,
+                max_seqlen_q=q,
+                has_cu_sk=has_cu_sk,
+                **features,
+                **mask,
+                **sink,
+            )
+
+    def test_fp16_bf16_instances_reachable(self):
+        """Dispatch selects every generated fp16/bf16 instance for some call."""
+        for mask_impl, dtype, hdim_pair in product(
+            ("simplified", "generic"), ("fp16", "bf16"), _GFX125_HDIMS_16BIT
+        ):
+            hdim = hdim_pair[0]
+            with self.subTest(mask=mask_impl, dtype=dtype, hdim=hdim):
+                pool, kernels = get_fwd_blobs(
+                    ["gfx1250"], f"fmha_fwd_d{hdim}_{dtype}_*", 0, [hdim], mask_impl
                 )
-                calls = {
-                    tuple(sorted(call.items())): call
-                    for kernel in kernels
-                    for call in self.witnesses(kernel)
-                }
-                calls = list(calls.values())
-                selected = set()
-                for num_cus in (16, 256):
-                    selected.update(dispatch.run_many(calls, num_cus=num_cus))
-                self.assertEqual(
+                kernels = [k for k in kernels if k.F_dtype == dtype]
+                self.assertTrue(kernels)
+                self.check_reachable(
+                    pool,
+                    kernels,
                     [
-                        k.name
-                        for k, index in dispatch.kernel_ids
-                        if index not in selected
+                        lambda k: self.witnesses_16bit(k, *self.WITNESS_16BIT_FIRST),
+                        lambda k: self.witnesses_16bit(k, *self.WITNESS_16BIT_REST),
                     ],
-                    [],
                 )
 
     def test_bf16(self):
