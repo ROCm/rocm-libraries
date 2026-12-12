@@ -621,6 +621,8 @@ def test_a_stability_is_passed_and_recorded_as_the_bench_runs_it(
     own report of the run read by `import-immediate`."""
     import pandas as pd
 
+    pytest.importorskip("lightgbm")
+    pytest.importorskip("flatbuffers")
     from uhd_gen.__main__ import main
     from uhd_gen.bench_timing import (
         BENCH_DEFAULTS,
