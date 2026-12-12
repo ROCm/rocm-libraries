@@ -67,6 +67,7 @@ Full documentation for hipBLASLt is available at [rocm.docs.amd.com/projects/hip
 
 ### Optimized
 
+* Grouped `hipblasLtMatmul` (layouts from `hipblasLtGroupedMatrixLayoutCreate`) runs in a single kernel launch when the selected gfx942 or gfx950 kernel supports it: the GEMM kernel reads the per-group size, pointer, and scalar arrays itself, instead of a kernel first packing one record per group into the workspace. This saves about 3 µs per call and brings the C API within 2.6% of `hipblaslt_ext::GroupedGemm` (geometric mean over 147 gfx950 cases). Arrays that are not 4-byte aligned, and uniform sizes or leading dimensions above `INT32_MAX`, are still packed. `HIPBLASLT_GROUPED_NATIVE_ARGS=0` packs records for every call.
 * Improved w4a16 GEMM performance on gfx1151 with Stream-K kernels for prefill and dedicated kernels for 1 to 5 tokens, selected by Origami. For best performance on gfx1150 and gfx1151, pad every row of A, B, C, and D to an odd multiple of 128 bytes and pass a workspace of at least 8 MiB.
 * Improved gfx950 performance of skinny BF16 and FP16 TN GEMMs with one to five tokens and a bias vector of D's type (`F.linear` with a bias) by adding a bias epilogue to the vLLM wave-split-K custom kernels and routing them there.
 * Improved gfx950 performance of skinny FP8 TN GEMMs with one to four tokens, scalar or no A and B scales, BF16 or FP16 output and no bias or a bias of the output type (`torch._scaled_mm` with per-tensor scales) by routing them to vLLM's wave-split-K FP8 custom kernels.

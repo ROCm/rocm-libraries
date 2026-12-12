@@ -125,6 +125,29 @@ rocblaslt_status runKernelFromNewDeviceUserArguments(rocblaslt_handle       hand
                                                      void*                  deviceUserArgs,
                                                      hipStream_t            stream);
 
+// The kernel reads the native argument block (TensileLite Common/GroupedNativeArgs.py
+// NATIVE_FLAG_BIT and NATIVE_BASE) when ArgType 2 comes with this gemm-count bit, from
+// this kernarg offset.
+constexpr uint32_t kGroupedNativeArgsFlag   = 1u << 28;
+constexpr size_t   kGroupedNativeArgsOffset = 16;
+
+// Whether the grouped gemm's kernel declares native arguments (with universal arguments),
+// with *kernels set to the number of kernels its launch runs.
+bool groupedNativeArgsDeclared(rocblaslt_handle      handle,
+                               std::shared_ptr<void> gemmData,
+                               size_t*               kernels);
+
+// Whether the grouped gemm's kernel reads native arguments and runs alone.
+bool groupedNativeArgsSupported(rocblaslt_handle handle, std::shared_ptr<void> gemmData);
+
+// Runs the grouped gemm from a native argument block of nativeBytes bytes (TensileLite
+// Common/GroupedNativeArgs.py) instead of records.
+rocblaslt_status runKernelFromGroupedNativeArgs(rocblaslt_handle      handle,
+                                                std::shared_ptr<void> gemmData,
+                                                const void*           native,
+                                                size_t                nativeBytes,
+                                                hipStream_t           stream);
+
 rocblaslt_status runKernelFromDeviceUserArguments(rocblaslt_handle             handle,
                                                   rocblaslt::RocGemmType       gemmType,
                                                   size_t                       gemmCount,

@@ -286,6 +286,7 @@ namespace TensileLite
                 iot::mapOptional(io, "dynamicParallel", s.dynamicParallel);
                 iot::mapOptional(io, "occupancyProbe", s.occupancyProbe);
                 iot::mapOptional(io, "pureGemmArgBit", s.pureGemmArgBit);
+                iot::mapOptional(io, "groupedNativeArgs", s.groupedNativeArgs);
                 iot::mapRequired(io, "useUniversalArgs", s.useUniversalArgs);
                 iot::mapRequired(io, "useSFC", s.useSFC);
             }

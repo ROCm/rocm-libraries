@@ -7,18 +7,22 @@
 // real problems. The heuristic and the launch setup use placeholder host problems built
 // from the size hints. hipblasLtMatmul packs the real per-group records into the head of
 // the workspace with a small kernel, then runs the selected kernel from those records.
+// Kernels that read native arguments skip the pack: the launch passes the caller's arrays
+// to the kernel directly (nativeargs below).
 
 #include "definitions.h"
 #include "handle.h"
 #include "mx_scale_format.hpp"
 #include "rocblaslt.h"
 #include "rocblaslt_mat_utils.hpp"
+#include "rocblaslt_secure_env.hpp"
 #include "tensile_host.hpp"
 #include "utility.hpp"
 
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
+#include <cstddef>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -228,7 +232,8 @@ namespace
                 return rocblaslt_status_invalid_value;
             }
             // Per-group arrays are in device memory, so only the uniform values are checked
-            // here; packGroupedRecords skips a group whose per-group values do not fit.
+            // here; packGroupedRecords, or a kernel reading native arguments, skips a group
+            // whose per-group values do not fit.
             constexpr uint64_t maxDim = kMaxRecordDim;
             if((!l->rows_array && l->m > maxDim) || (!l->cols_array && l->n > maxDim)
                || (!l->ld_array && (l->ld < 0 || l->ld > kMaxRecordDim)))
@@ -723,6 +728,174 @@ namespace
         return r;
     }
 
+    // The native argument block, which kernels with groupedNativeArgs read instead of
+    // records. Must match TensileLite Common/GroupedNativeArgs.py.
+    namespace nativeargs
+    {
+        enum Slot : int
+        {
+            kM,
+            kN,
+            kK,
+            kARows,
+            kLdA,
+            kBRows,
+            kLdB,
+            kCRows,
+            kLdC,
+            kLdD,
+            kAlpha,
+            kBeta,
+            kA,
+            kB,
+            kC,
+            kD,
+            kMXSA,
+            kMXSB,
+            kMXParams,
+        };
+        constexpr int    kSlots     = kD + 1;
+        constexpr int    kSlotsMX   = kMXParams + 1;
+        constexpr size_t kTail      = offsetof(GroupedRecord, scaleA);
+        constexpr size_t kTailMX    = offsetof(GroupedRecordMX, scaleA);
+        constexpr size_t kTailBytes = sizeof(GroupedRecord) - kTail;
+        static_assert(kTail == 112 && kTailMX == 144
+                          && sizeof(GroupedRecordMX) - kTailMX == kTailBytes,
+                      "native argument tail changed");
+
+        // The address minus the kernarg offset of the slot's high dword, with bits 1:0 the
+        // element size in dwords.
+        uint64_t arraySlot(uintptr_t address, Slot slot, uint64_t dwords)
+        {
+            return (address - (kGroupedNativeArgsOffset + 8 * slot + 4)) | dwords;
+        }
+
+        bool sizeSlot(const void* array, int32_t width, int64_t uniform, Slot slot, uint64_t* s)
+        {
+            if(array == nullptr)
+            {
+                if(uniform < 0 || uniform > std::numeric_limits<int32_t>::max())
+                    return false;
+                s[slot] = static_cast<uint64_t>(uniform) << 32;
+                return true;
+            }
+            const auto address = reinterpret_cast<uintptr_t>(array);
+            if(address & 3)
+                return false;
+            s[slot] = arraySlot(address, slot, width == HIPBLASLT_INTEGER_WIDTH_64 ? 2 : 1);
+            return true;
+        }
+
+        // ld 0 means packed (groupShape). The kernel resolves that only for values it
+        // reads per gemm, so a uniform 0 becomes the rows: max(rows, 1) or the rows array.
+        bool ldSlot(const GroupedDims& l, Slot slot, uint64_t* s)
+        {
+            if(l.ld != nullptr || l.ld0 != 0)
+                return sizeSlot(l.ld, l.ldWidth, l.ld0, slot, s);
+            if(l.rows != nullptr)
+                return sizeSlot(l.rows, l.rowsColsWidth, 0, slot, s);
+            return sizeSlot(nullptr, 0, std::max<int64_t>(l.m, 1), slot, s);
+        }
+
+        bool pointerSlot(const void* array, Slot slot, uint64_t* s)
+        {
+            const auto address = reinterpret_cast<uintptr_t>(array);
+            if(address & 3)
+                return false;
+            s[slot] = address;
+            return true;
+        }
+
+        // Mode as in PackArgs: a uniform value, one device value, or per-group pointers.
+        bool scalarSlot(int32_t mode, float value, const void* ptr, Slot slot, uint64_t* s)
+        {
+            if(mode == 0)
+            {
+                uint32_t bits;
+                memcpy(&bits, &value, sizeof(bits));
+                s[slot] = static_cast<uint64_t>(bits) << 32;
+                return true;
+            }
+            const auto address = reinterpret_cast<uintptr_t>(ptr);
+            if(address & 3)
+                return false;
+            s[slot] = arraySlot(address, slot, mode == 1 ? 1 : 2);
+            return true;
+        }
+
+        bool fitsByte(int32_t v)
+        {
+            return v > 0 && v <= 256 && (v & (v - 1)) == 0;
+        }
+
+        struct Block
+        {
+            uint8_t bytes[8 * kSlotsMX + kTailBytes];
+            size_t  size = 0;
+        };
+
+        // False if a value cannot be encoded; the caller then packs records.
+        bool build(const PackArgs& args, const GroupedRecord& templ, bool mx, Block& out)
+        {
+            uint64_t    s[kSlotsMX] = {};
+            const auto& a           = args.a;
+            const auto& b           = args.b;
+            const auto& c           = args.c;
+            const auto& d           = args.d;
+            const auto& aK          = args.transA ? a.rows : a.cols;
+            bool        ok          = sizeSlot(d.rows, d.rowsColsWidth, d.m, kM, s)
+                      && sizeSlot(d.cols, d.rowsColsWidth, d.n, kN, s)
+                      && sizeSlot(aK, a.rowsColsWidth, args.transA ? a.m : a.n, kK, s)
+                      && sizeSlot(a.rows, a.rowsColsWidth, a.m, kARows, s) && ldSlot(a, kLdA, s)
+                      && sizeSlot(b.rows, b.rowsColsWidth, b.m, kBRows, s) && ldSlot(b, kLdB, s)
+                      && sizeSlot(c.rows, c.rowsColsWidth, c.m, kCRows, s) && ldSlot(c, kLdC, s)
+                      && ldSlot(d, kLdD, s)
+                      && scalarSlot(args.alphaMode, args.alphaValue, args.alphaPtr, kAlpha, s)
+                      && scalarSlot(args.betaMode, args.betaValue, args.betaPtr, kBeta, s)
+                      && pointerSlot(args.aPtrs, kA, s) && pointerSlot(args.bPtrs, kB, s)
+                      && pointerSlot(args.cPtrs, kC, s) && pointerSlot(args.dPtrs, kD, s);
+            if(mx)
+            {
+                ok = ok && pointerSlot(args.aScalePtrs, kMXSA, s)
+                     && pointerSlot(args.bScalePtrs, kMXSB, s) && fitsByte(args.mxBlock)
+                     && fitsByte(args.mxKBlockMultiple) && fitsByte(args.mxFreeMultiple);
+                if(!ok)
+                    return false;
+                const uint32_t params
+                    = __builtin_ctz(args.mxBlock)
+                      | static_cast<uint32_t>(args.mxFreeMultiple - 1) << 8
+                      | static_cast<uint32_t>(args.mxBlock * args.mxKBlockMultiple - 1) << 16;
+                s[kMXParams] = static_cast<uint64_t>(params) << 32;
+            }
+            if(!ok)
+                return false;
+            const size_t slotBytes = 8 * static_cast<size_t>(mx ? kSlotsMX : kSlots);
+            memcpy(out.bytes, s, slotBytes);
+            if(mx)
+            {
+                const GroupedRecordMX t = mxTemplate(templ);
+                memcpy(out.bytes + slotBytes,
+                       reinterpret_cast<const uint8_t*>(&t) + kTailMX,
+                       kTailBytes);
+            }
+            else
+            {
+                memcpy(out.bytes + slotBytes,
+                       reinterpret_cast<const uint8_t*>(&templ) + kTail,
+                       kTailBytes);
+            }
+            out.size = slotBytes + kTailBytes;
+            return true;
+        }
+
+        // HIPBLASLT_GROUPED_NATIVE_ARGS=0 packs records for every kernel.
+        bool enabled()
+        {
+            const char* env = rocblaslt_secure_getenv("HIPBLASLT_GROUPED_NATIVE_ARGS");
+            return env == nullptr || strcmp(env, "0") != 0;
+        }
+    } // namespace nativeargs
+
     // Launch state built on the first hipblasLtMatmul and reused while nothing it depends
     // on changes.
     struct GroupedLaunch
@@ -741,6 +914,8 @@ namespace
 
         std::shared_ptr<void> gemmData;
         GroupedRecord         templ;
+        // The kernel runs from native arguments when they can be encoded.
+        bool native = false;
     };
 } // namespace
 
@@ -1001,7 +1176,11 @@ rocblaslt_status rocblaslt_grouped_matmul(rocblaslt_handle             handle,
             launch->computeType   = desc->compute_type;
             launch->mx            = mx;
             launch->placeholders  = bound;
-            desc->grouped_launch  = launch;
+            // Read once per launch: changing HIPBLASLT_GROUPED_NATIVE_ARGS later does not
+            // change a launch the descriptor has cached.
+            launch->native
+                = nativeargs::enabled() && groupedNativeArgsSupported(handle, launch->gemmData);
+            desc->grouped_launch = launch;
         }
 
         PackArgs args{};
@@ -1040,6 +1219,25 @@ rocblaslt_status rocblaslt_grouped_matmul(rocblaslt_handle             handle,
             args.betaPtr   = beta;
         }
 
+        if(launch->native)
+        {
+            nativeargs::Block block;
+            if(nativeargs::build(args, launch->templ, mx, block))
+            {
+                log_api(__func__,
+                        "groupCount",
+                        groups,
+                        "algoIndex",
+                        algoIndex,
+                        "reuse",
+                        reuse,
+                        "native",
+                        1);
+                return runKernelFromGroupedNativeArgs(
+                    handle, launch->gemmData, block.bytes, block.size, stream);
+            }
+        }
+
         // The launch's own status: hipGetLastError would also return an error the
         // caller left pending, and fail a matmul that ran.
         unsigned         block = 256;
@@ -1075,4 +1273,23 @@ rocblaslt_status rocblaslt_grouped_matmul(rocblaslt_handle             handle,
     {
         return status;
     }
+}
+
+// Test support: for the grouped launch a matmul desc has cached, whether its kernel declares
+// native arguments and how many kernels its GEMM launch runs. Returns false when the desc
+// has no grouped launch.
+extern "C" HIPBLASLT_EXPORT bool hipblaslt_grouped_launch_for_test(void* handle,
+                                                                   void* matmulDesc,
+                                                                   bool* nativeKernel,
+                                                                   int*  gemmKernels)
+{
+    auto* desc   = static_cast<rocblaslt_matmul_desc>(matmulDesc);
+    auto  launch = desc ? std::static_pointer_cast<GroupedLaunch>(desc->grouped_launch) : nullptr;
+    if(!launch)
+        return false;
+    size_t kernels = 0;
+    *nativeKernel  = groupedNativeArgsDeclared(
+        static_cast<rocblaslt_handle>(handle), launch->gemmData, &kernels);
+    *gemmKernels = static_cast<int>(kernels);
+    return true;
 }

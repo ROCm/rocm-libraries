@@ -568,6 +568,9 @@ defaultInternalSupportParams = {
     # takes the pure-gemm store pass without loading the epilogue kernargs. The host
     # sets the bit for single calls only. Derived in Solution.py.
     "SupportPureGemmArgBit": False,
+    # Grouped kernel can read the native argument block (Common/GroupedNativeArgs.py)
+    # instead of packed records. Derived in Solution.py.
+    "SupportGroupedNativeArgs": False,
     # Use GG as G's backend
     "UseUniversalArgs": True,
     "UseSFC": False,

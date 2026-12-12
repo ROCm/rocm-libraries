@@ -1323,6 +1323,10 @@ hipblasStatus_t
  * to achieve row or column broadcast. If ``Cdesc`` is omitted, this function
  * assumes it to be equal to ``Ddesc``.
  *
+ *  With grouped layouts (``HIPBLASLT_BATCH_MODE_GROUPED``), each call updates launch state
+ * that \p matmulDesc holds, so calls that share a \p matmulDesc must not run concurrently
+ * from several host threads. Use a descriptor per thread, or serialize the calls.
+ *
  *  @param[in]
  *  handle                  Pointer to the allocated hipBLASLt handle for the
  * hipBLASLt context. See \ref hipblasLtHandle_t.
