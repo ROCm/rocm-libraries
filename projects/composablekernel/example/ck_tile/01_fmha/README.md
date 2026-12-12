@@ -56,12 +56,11 @@ block or MX scales) run it at 64, 128, 192/128 and 256 for decode and the
 prefill calls listed below. It stages a whole K tile per
 trip in two LDS buffers: trip i reads one buffer while the TDM fills the other
 with tile i + 1; the 128-row tiles do the same for V. Two or more resident
-blocks per CU overlap one block's softmax with another's gemms, where
+blocks a CU overlap one block's softmax with another's gemms, where
 `qr_tdm_sched` prefetches and schedules within one block.
 
-FP16/BF16 has these three tiles, without the 128-row one at d256 and d512. FP8
-has the 16-row and the 128-row one, and MX the 16-row one (all three at
-d192/128):
+FP16/BF16 has up to three tiles (no 128-row one at d256 and d512). FP8 has the
+16-row and the 128-row one, and MX the 16-row one (all three at d192/128):
 
 | Q tile | queries |
 |---|---|
@@ -81,13 +80,13 @@ query heads of a K/V head into one tile's rows (`_packgqa` instances,
 `fmha_fwd_can_merge_head_groups`), so each K/V tile is read once per group. MX
 runs its tiles on the scaled WMMA (16x16x128, one E8M0 scale per 32 elements).
 
-FP16/BF16 d64, d128 and d192/128 have four more tiles for prefill:
+FP16/BF16 d64, d128 and d192/128 have four more kinds of tile for prefill:
 
 - 128-key trips on the 128-row tile (d128, no left window or a causal window of
   512 keys or more);
 - a 64-by-128 tile for grids with fewer 128-row query blocks than CUs (d128 in
-  batch mode, except under windows of 256 keys or fewer; d192/128 in either
-  mode);
+  batch mode, except under windows with
+  `window_size_left + window_size_right <= 256`; d192/128 in either mode);
 - head clusters on those 128-key trips (d128, masked batch-mode GQA whose
   `nhead_q / nhead_k` is a multiple of 4, on the queries the 64-row tile leaves
   to the 128-row tiles and on a device whose cluster launch holds four
@@ -96,18 +95,19 @@ FP16/BF16 d64, d128 and d192/128 have four more tiles for prefill:
 - a persistent tile (d64 group mode without a mask or sink logit, a longest
   query of 128 rows, up to 960 keys a batch on average, six (batch, head)
   queries a CU and more): a workgroup runs several (batch, head) queries one
-  after another. Up to 32 keys a batch on average it runs 32-key trips instead
-  of 64-key ones.
+  after another. It comes as two tiles: 64-key trips, and 32-key trips for up
+  to 32 keys a batch on average.
 
-It supports masks at every data type, and sink tokens on every FP16/BF16 tile
-and on the FP8 and MX tiles of more than 16 rows. FP16/BF16 also has LSE,
+It supports masks at every data type, and sink tokens on the 16-row tiles and a
+head dim's last tile at FP16/BF16, and on the last (128-row) tile at FP8 and MX
+d192/128. FP16/BF16 also has LSE,
 logits soft cap, elementwise bias, ALiBi, dropout and group-mode
 `skip_min_seqlen_q` (dropout with LSE only and not on the 16-row tile; D192/V128
 has neither dropout nor ALiBi, D512 no dropout, soft cap or group skip); FP8 also
 has an elementwise bias. Bias, ALiBi, dropout, the soft cap and group skip run
 on a head dim's last (128-row, or where there is none 64-row) tile at any query
-length. V is row-major. FP16/BF16 takes any head dim up to the bucket's; FP8 and MX take head
-dims of whole 8-element rows.
+length. V is row-major. FP16/BF16 takes any head dim up to the bucket's; FP8
+and MX take head dims of whole 8-element rows.
 
 It takes every FP16/BF16 forward call except d64, d128 and d192/128 plain
 prefill on the grids `qr_tdm_sched` takes (see "Scheduled TDM forward
@@ -121,23 +121,23 @@ For FP8 and MX the generated API tries its instances ahead of
   - at the head dims 64, 128, 192/128 and 256 themselves, GQA whose query heads
     do not fold into one 16-row tile (`fmha_fwd_can_merge_head_groups`: more
     than 16 rows per K/V head, or head strides that do not pack them) on a grid
-    of more workgroups than the tile keeps resident (three per CU at d64, two
-    at d128, one at d192/128 and d256);
-  - MX in the d64 bucket on a grid of more than three and at most five
-    workgroups per CU (a workgroup per K/V head where the query heads fold,
-    per query head otherwise);
+    of more blocks than the tile keeps resident (three a CU at d64, two at
+    d128, one at d192/128 and d256);
+  - MX in the d64 bucket on a grid of more than three and at most five blocks
+    a CU (a block per K/V head where the query heads fold, per query head
+    otherwise);
 - FP8 without scales or with per-tensor or per-head scales, where the 16-row
-  tile does not take the call: calls with an elementwise bias; head dims below the bucket's (such as d96
-  in the d128 bucket and d160 in the d256 one, where the build generates no
+  tile does not take the call: calls with an elementwise bias; head dims below
+  the bucket's (such as d96 in the d128 bucket and d160 in the d256 one, where the build generates no
   bucket of their own) and a sink logit (`sink_ptr`) without sink tokens, in
   the d256 bucket both under a mask only; and unmasked calls and causal ones
   without a window whose grid fills the CUs with 128-row query blocks: at d256
-  from 128 query rows and two blocks per CU on and, in batch mode with
-  per-tensor or per-head scales, at d128 from 128 rows and eight blocks per CU
+  from 128 query rows and two blocks a CU on and, in batch mode with
+  per-tensor or per-head scales, at d128 from 128 rows and eight blocks a CU
   with as many keys as query rows, at d64 from 2048 rows and eight blocks per
   CU;
 - MX at d192/128 from 17 query rows on, except 128 rows or more on fewer than
-  two 128-row query blocks per CU.
+  two 128-row query blocks a CU.
 
 Every other FP8 and MX call runs the other pipelines: `qr_tdm_fp8_sched` at the
 head dims 64, 128, 192/128 and 256 with their own head dim (and its descale
@@ -174,11 +174,11 @@ and D192/V128, with row-major V and optional masks and LSE, and without bias,
 dropout, logits soft cap, quantization or sink tokens. FP16/BF16 runs
 `qr_tdm_pingpong` by default; `qr_tdm_sched` takes prefill
 (`max_seqlen_q >= 128`) on the grids below. D64 and D192 split by the grid
-alone, in 128-row query blocks per CU
+alone, in 128-row query blocks a CU
 (`batch * nhead_q * ceil(max_seqlen_q / 128)` over the CU count), the same in
 batch and group mode and under any mask:
 
-| 128-row query blocks per CU | d64 | d192/128 |
+| 128-row query blocks a CU | d64 | d192/128 |
 |---|---|---|
 | under 1 | `qr_tdm_sched` | `qr_tdm_pingpong` |
 | 1 to under 1.25 | `qr_tdm_sched` | `qr_tdm_sched` |
@@ -186,17 +186,17 @@ batch and group mode and under any mask:
 | 2 or more | `qr_tdm_pingpong` | `qr_tdm_pingpong` |
 
 D128 keeps `qr_tdm_sched` on its mid-size grids. `qr_tdm_pingpong` takes
-batch-mode grids of fewer blocks than CUs, four blocks per CU or more with
-`max_seqlen_q >= 2048`, masks with windows of 256 keys or fewer (both sides
-together), batch mode below 640 rows with two (batch, head) pairs per CU, and
-batch-mode masked GQA whose `nhead_q / nhead_k` is a multiple of 4 (no left
+batch-mode grids of fewer blocks than CUs, four blocks a CU or more with
+`max_seqlen_q >= 2048`, masks with windows of
+`window_size_left + window_size_right <= 256`, batch mode below 640 rows with
+two (batch, head) pairs a CU, and batch-mode masked GQA whose `nhead_q / nhead_k` is a multiple of 4 (no left
 window, or a causal window of 512 keys or more): on the queries of its 64-row
 tile (up to 256 rows and, below 640 rows, a last 128-row block of 64 rows or
 fewer) on any device, and on the other queries in head clusters where the
-device's cluster launch holds four workgroups. Calls outside the generated scope (fewer than 128
-query rows, bias, dropout, soft cap, sink, group-mode skip, d128 with an O
-layout the async O store cannot address, other head dims) run
-`qr_tdm_pingpong`.
+device's cluster launch holds four workgroups. Calls outside the generated
+scope (fewer than 128 query rows, bias, dropout, soft cap, sink, group-mode
+skip, d128 with an O layout the async O store cannot address, other head dims)
+run `qr_tdm_pingpong`.
 
 Generated `qr_tdm_sched` requires a null runtime `sink_ptr`; a sink logit falls
 back to `qr_tdm_pingpong`. This runtime pointer is independent of the
@@ -205,14 +205,14 @@ compile-time sink-token flag.
 The generated API tries matching scheduled traits first, ordered by ascending
 query tile height (`bm0`). In group mode, D64/V64 and D128/V128 first try a
 64-by-128 Q/K sequence tile when the 128-row grid leaves CUs idle or fills each
-CU once with at least 2048 query rows (for D128 only without a sliding window;
-`GFX125_D64_SCHED_M64_CONSTRAINT` and `GFX125_D128_SCHED_M64_CONSTRAINT` in
-`codegen/ops/fmha_fwd.py`), with D64's 64-by-128 tile also gated by
-`GFX125_D64_N128_CONSTRAINT` (attached to every D64 `bn0 == 128` scheduled
-trait). Otherwise (and in batch mode, which emits no 64-row scheduled tile),
-D64/V64 tries a 128-by-128 Q/K sequence tile under `GFX125_D64_N128_CONSTRAINT`
-and then a 128-by-64 tile matching the existing `qr_tdm` M128 geometry; all D64
-scheduled tiles use a compiler minimum-waves-per-EU hint of three. The launch
+CU once with at least 2048 query rows (for D128 only without a sliding window).
+Every D64 tile of 128-key trips, the 64-by-128 one too, takes long key ranges
+only: in batch mode K of whole 128-key tiles without length pointers, in group
+mode 1024 keys a batch on average or more, and under a mask a top-left or
+bottom-right one without a right window and with no left window or one of 127
+keys or more. Otherwise (and in batch mode, which emits no 64-row scheduled
+tile), D64/V64 tries a 128-by-128 Q/K sequence tile and then a 128-by-64 tile;
+all D64 scheduled tiles use a compiler minimum-waves-per-EU hint of three. The launch
 API retains the historical `MinBlockPerCu` name; this hint does not establish
 achieved workgroup residency. Aligned batch K lengths use unpadded sequence
 traits; tails and group mode use padded traits. Every scheduled geometry forms
@@ -442,7 +442,7 @@ By setting `-h`(nhead for q) and `-h_k`(nhead for k/v) with different number, yo
 query length for non-causal batch-mode runs without bias or sink, so each K/V tile is
 loaded once per group. On gfx125 it is skipped (with a note) for up to
 16 query rows that it would fold into more than 16 rows on a grid under two (batch, head)
-pairs per CU: the query would leave the 16-row decode tile for a tile with `h / h_k`
+pairs a CU: the query would leave the 16-row tile for a tile with `h / h_k`
 times fewer blocks.
 
 ### input/output permute, and `b*s*3*h*d`
