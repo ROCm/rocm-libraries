@@ -284,37 +284,35 @@ namespace rocsparse
                         }
 
                         //
-                        // Assign.
+                        // Assign; the next iterate is separate, so keep the value if not finite.
                         //
-                        auto ss = std::abs(s);
-                        if(!std::isinf(ss) && !std::isnan(ss))
+                        auto       ss     = std::abs(s);
+                        const bool finite = !std::isinf(ss) && !std::isnan(ss);
+                        if(in_L)
                         {
-                            if(in_L)
+                            for(J h = i; h < nl; ++h)
                             {
-                                for(J h = i; h < nl; ++h)
+                                if((lind_[lshift + h] - lbase_) == col)
                                 {
-                                    if((lind_[lshift + h] - lbase_) == col)
-                                    {
-                                        lval_[lshift + h] = s;
-                                        break;
-                                    }
+                                    lval_[lshift + h] = finite ? s : lval0_[lshift + h];
+                                    break;
                                 }
                             }
-                            else if(in_U)
+                        }
+                        else if(in_U)
+                        {
+                            for(J h = j; h < nu; ++h)
                             {
-                                for(J h = j; h < nu; ++h)
+                                if((uind_[ushift + h] - ubase_) == row)
                                 {
-                                    if((uind_[ushift + h] - ubase_) == row)
-                                    {
-                                        uval_[ushift + h] = s;
-                                        break;
-                                    }
+                                    uval_[ushift + h] = finite ? s : uval0_[ushift + h];
+                                    break;
                                 }
                             }
-                            else
-                            {
-                                dval_[col] = s;
-                            }
+                        }
+                        else
+                        {
+                            dval_[col] = finite ? s : dval0_[col];
                         }
                     }
                 }
@@ -625,37 +623,17 @@ public:
         };
     };
 
-    template <typename T, typename I, typename J>
-    static rocsparse_status copy_unkwowns(rocsparse_handle handle_,
-                                          I                lnnz_,
-                                          T* __restrict__& lval0_,
-                                          T* __restrict__& lval1_,
-                                          I                unnz_,
-                                          T* __restrict__& uval0_,
-                                          T* __restrict__& uval1_,
-                                          J                m_,
-                                          T* __restrict__& dval0_,
-                                          T* __restrict__& dval1_,
-                                          hipMemcpyKind    mode_)
+    template <typename T>
+    static void swap_unknowns(T* __restrict__& lval0_,
+                              T* __restrict__& lval1_,
+                              T* __restrict__& uval0_,
+                              T* __restrict__& uval1_,
+                              T* __restrict__& dval0_,
+                              T* __restrict__& dval1_)
     {
-        {
-            T* tmp = lval0_;
-            lval0_ = lval1_;
-            lval1_ = tmp;
-        }
-
-        {
-            T* tmp = uval0_;
-            uval0_ = uval1_;
-            uval1_ = tmp;
-        }
-
-        {
-            T* tmp = dval0_;
-            dval0_ = dval1_;
-            dval1_ = tmp;
-        }
-        return rocsparse_status_success;
+        std::swap(lval0_, lval1_);
+        std::swap(uval0_, uval1_);
+        std::swap(dval0_, dval1_);
     }
 
     template <typename T, typename I, typename J>
@@ -771,6 +749,10 @@ public:
             rocsparse::itilu0x_layout_t<T, I, J> layout_x_next;
             layout_x_next.init(m_, ldiag_type_, lnnz_, udiag_type_, unnz_, buffer);
 
+            T* const lval_out = lval_;
+            T* const uval_out = uval_;
+            T* const dval_out = dval_;
+
             //
             // Loop over.
             //
@@ -807,20 +789,13 @@ public:
                         ubase_,
                         dval_,
                         layout_x_next.dval);
-                    //
-                    // Copy (before stopping criteria).
-                    //
-                    RETURN_IF_ROCSPARSE_ERROR(copy_unkwowns(handle_,
-                                                            lnnz_,
-                                                            layout_x_next.lval,
-                                                            lval_,
-                                                            unnz_,
-                                                            layout_x_next.uval,
-                                                            uval_,
-                                                            m_,
-                                                            layout_x_next.dval,
-                                                            dval_,
-                                                            hipMemcpyDeviceToDevice));
+
+                    swap_unknowns(layout_x_next.lval,
+                                  lval_,
+                                  layout_x_next.uval,
+                                  uval_,
+                                  layout_x_next.dval,
+                                  dval_);
                 }
 
                 floating_data_t<T> nrm_corr     = static_cast<floating_data_t<T>>(0);
@@ -928,19 +903,14 @@ public:
                 }
 
                 //
-                // Copy (before stopping criteria).
+                // Swap (before stopping criteria).
                 //
-                RETURN_IF_ROCSPARSE_ERROR(copy_unkwowns(handle_,
-                                                        lnnz_,
-                                                        layout_x_next.lval,
-                                                        lval_,
-                                                        unnz_,
-                                                        layout_x_next.uval,
-                                                        uval_,
-                                                        m_,
-                                                        layout_x_next.dval,
-                                                        dval_,
-                                                        hipMemcpyDeviceToDevice));
+                swap_unknowns(layout_x_next.lval,
+                              lval_,
+                              layout_x_next.uval,
+                              uval_,
+                              layout_x_next.dval,
+                              dval_);
 
                 floating_data_t<T> nrm_indicator;
                 if(stopping_criteria || verbose)
@@ -1024,6 +994,16 @@ public:
                         {
                             nmaxiter_[0] = iter + 1;
                             converged    = true;
+                            if(!compute_nrm_corr)
+                            {
+                                // The residual was measured before this sweep.
+                                swap_unknowns(layout_x_next.lval,
+                                              lval_,
+                                              layout_x_next.uval,
+                                              uval_,
+                                              layout_x_next.dval,
+                                              dval_);
+                            }
                             break;
                         }
                     }
@@ -1044,11 +1024,35 @@ public:
                         {
                             nmaxiter_[0] = iter + 1;
                             converged    = true;
+                            if(!compute_nrm_corr)
+                            {
+                                // The residual was measured before this sweep.
+                                swap_unknowns(layout_x_next.lval,
+                                              lval_,
+                                              layout_x_next.uval,
+                                              uval_,
+                                              layout_x_next.dval,
+                                              dval_);
+                            }
                             break;
                         }
                     }
                 }
                 nrm_indicator_previous = nrm_indicator;
+            }
+
+            // After an odd number of swaps the final iterate lives in the scratch buffer.
+            if(lval_ != lval_out)
+            {
+                RETURN_IF_HIP_ERROR(rocsparse_hipMemcpyAsync(
+                    lval_out, lval_, sizeof(T) * lnnz_, hipMemcpyDeviceToDevice, stream));
+                RETURN_IF_HIP_ERROR(rocsparse_hipMemcpyAsync(
+                    uval_out, uval_, sizeof(T) * unnz_, hipMemcpyDeviceToDevice, stream));
+                if(dval_out != nullptr)
+                {
+                    RETURN_IF_HIP_ERROR(rocsparse_hipMemcpyAsync(
+                        dval_out, dval_, sizeof(T) * m_, hipMemcpyDeviceToDevice, stream));
+                }
             }
 
             RETURN_IF_HIP_ERROR(

@@ -1556,3 +1556,134 @@ TEST_F(PrecondItilu0, x_async_split_without_residual_norm)
     opt.options   = rocsparse_itilu0_option_convergence_history;
     check_async_split_x<double>(handle, make_band_matrix<double>(48, 3), opt, "history");
 }
+
+// sync_split must return the last iterate for any number of sweeps: k sweeps in one call
+// (nmaxiter = 1 + nfreeiter per iteration) equal k calls of one sweep each.
+TEST_F(PrecondItilu0, sync_split_returns_the_last_sweep)
+{
+    const auto alg   = rocsparse_itilu0_alg_sync_split;
+    const auto check = [&](auto tag, rocsparse_int nmaxiter, rocsparse_int nfreeiter) {
+        using T                     = decltype(tag);
+        const rocsparse_int nsweeps = nmaxiter * (1 + nfreeiter);
+        SCOPED_TRACE("nmaxiter " + std::to_string(nmaxiter) + " nfreeiter "
+                     + std::to_string(nfreeiter));
+        const auto a = make_band_matrix<T>(24, 2);
+
+        itilu0_run<T> one_call;
+        ASSERT_NO_FATAL_FAILURE(one_call.prepare(handle, alg, a, 0, nmaxiter));
+        ASSERT_EQ(one_call.compute(handle, default_tol<T>(), nfreeiter).compute_status,
+                  rocsparse_status_success);
+
+        itilu0_run<T> stepwise;
+        ASSERT_NO_FATAL_FAILURE(stepwise.prepare(handle, alg, a, 0, 1));
+        for(rocsparse_int k = 0; k < nsweeps; ++k)
+        {
+            ASSERT_EQ(stepwise.compute(handle, default_tol<T>()).compute_status,
+                      rocsparse_status_success);
+        }
+
+        const std::vector<T> got = to_host(one_call.dilu);
+        EXPECT_NE(got, a.val);
+        EXPECT_EQ(got, to_host(stepwise.dilu));
+    };
+    for(const rocsparse_int nmaxiter : {1, 2, 3, 4, 5})
+    {
+        check(double{}, nmaxiter, 0);
+        check(float{}, nmaxiter, 0);
+    }
+    check(double{}, 1, 2);
+    check(double{}, 2, 1);
+    check(double{}, 1, 1);
+}
+
+// (nmaxiter, nfreeiter) = (1, 1) runs two sweeps in one outer iteration: compute_ex must
+// match two one-sweep calls of the plain compute. From A = [[4, 2], [2, 5]], D(1) is 1
+// after the first sweep and 4 after the second.
+TEST_F(PrecondItilu0, sync_split_free_sweep_matches_two_plain_sweeps)
+{
+    const auto         alg = rocsparse_itilu0_alg_sync_split;
+    csr_matrix<double> a;
+    a.n   = 2;
+    a.ptr = {0, 2, 4};
+    a.ind = {0, 1, 0, 1};
+    a.val = {4.0, 2.0, 2.0, 5.0};
+
+    itilu0_run<double> one_call;
+    ASSERT_NO_FATAL_FAILURE(one_call.prepare(handle, alg, a, 0, 1));
+    ASSERT_EQ(one_call.compute(handle, default_tol<double>(), 1).compute_status,
+              rocsparse_status_success);
+
+    itilu0_run<double> plain;
+    ASSERT_NO_FATAL_FAILURE(plain.prepare(handle, alg, a, 0, 1));
+    for(const double want_d1 : {1.0, 4.0})
+    {
+        SCOPED_TRACE("D(1) = " + std::to_string(want_d1));
+        rocsparse_int nmaxiter = 1;
+        ASSERT_EQ(plain_compute<double>(handle,
+                                        alg,
+                                        0,
+                                        &nmaxiter,
+                                        default_tol<double>(),
+                                        a.n,
+                                        a.nnz(),
+                                        plain.drow,
+                                        plain.dcol,
+                                        plain.dval,
+                                        plain.dilu,
+                                        rocsparse_index_base_zero,
+                                        plain.buffer_size,
+                                        plain.buffer.ptr),
+                  rocsparse_status_success);
+        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+        EXPECT_EQ(to_host(plain.dilu)[3], want_d1);
+    }
+    EXPECT_EQ(to_host(one_call.dilu), to_host(plain.dilu));
+}
+
+// A residual-only stop returns the factor whose residual it measured. From the start
+// [[0.01, 0], [0, 10]] on A = [[1, 0], [1, 10]], the first check accepts the residual 0.1
+// at tol = 0.2, while the factor after that sweep (L(1,0) = 100, D(0) = 1) has residual 9.9.
+TEST_F(PrecondItilu0, sync_split_residual_stop_returns_the_checked_factor)
+{
+    csr_matrix<double> a;
+    a.n   = 2;
+    a.ptr = {0, 1, 3};
+    a.ind = {0, 0, 1};
+    a.val = {1.0, 1.0, 10.0};
+    itilu0_run<double> r;
+    ASSERT_NO_FATAL_FAILURE(
+        r.prepare(handle, rocsparse_itilu0_alg_sync_split, a, stopping | nrm_residual, 2));
+    upload(r.dilu, std::vector<double>{0.01, 0.0, 10.0});
+    ASSERT_TRUE(r.dilu.ptr);
+    const auto out = r.compute(handle, 0.2);
+    ASSERT_EQ(out.compute_status, rocsparse_status_success);
+    EXPECT_EQ(out.nmaxiter, 1);
+
+    // D(0), L(1,0), D(1): LU = [[D(0), 0], [L(1,0) D(0), D(1)]] on the pattern of A.
+    const std::vector<double> f = to_host(r.dilu);
+    const double              residual
+        = std::max({std::abs(1.0 - f[0]), std::abs(1.0 - f[1] * f[0]), std::abs(10.0 - f[2])})
+          / 10.0;
+    EXPECT_LE(residual, 0.2);
+}
+
+// A rejected (non-finite) update keeps the current value, not a value left in the
+// workspace: one sweep on [[2, 0], [1, 3]] from A, then one from a zero start on the same
+// buffer, where L(1,0) = 1 / 0 is rejected and must stay 0 instead of the first 0.5.
+TEST_F(PrecondItilu0, sync_split_rejected_update_keeps_the_current_value)
+{
+    csr_matrix<double> a;
+    a.n   = 2;
+    a.ptr = {0, 1, 3};
+    a.ind = {0, 0, 1};
+    a.val = {2.0, 1.0, 3.0};
+    itilu0_run<double> r;
+    ASSERT_NO_FATAL_FAILURE(r.prepare(handle, rocsparse_itilu0_alg_sync_split, a, 0, 1));
+    ASSERT_EQ(r.compute(handle, default_tol<double>()).compute_status, rocsparse_status_success);
+    EXPECT_EQ(to_host(r.dilu), (std::vector<double>{2.0, 0.5, 3.0}));
+
+    upload(r.dilu, std::vector<double>(3, 0.0));
+    ASSERT_TRUE(r.dilu.ptr);
+    ASSERT_EQ(r.compute(handle, default_tol<double>()).compute_status, rocsparse_status_success);
+    EXPECT_EQ(to_host(r.dilu), (std::vector<double>{2.0, 0.0, 3.0}));
+}
