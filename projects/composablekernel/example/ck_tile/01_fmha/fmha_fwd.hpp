@@ -922,14 +922,24 @@ auto fmha_fwd_create_kargs_and_grids(fmha_fwd_args args)
             kargs.uniform_seqlens = args.uniform_seqlens;
             kargs.num_batch       = args.batch;
         }
-        dim3 grids = FmhaKernel::GridSize(args.batch,
-                                          args.nhead_q,
-                                          args.max_seqlen_q,
-                                          args.hdim_v,
-                                          args.seqlen_k_ptr != nullptr,
-                                          args.seqlen_k / ck_tile::max(args.batch, 1),
-                                          args.uniform_seqlens);
-        return ck_tile::make_tuple(kargs, grids);
+        if constexpr(FmhaKernel::kIsPersistent)
+        {
+            // (group mode's seqlen_k is the batches' total)
+            dim3 grids = FmhaKernel::PersistentGridSize(args.batch,
+                                                        args.nhead_q,
+                                                        args.seqlen_k / ck_tile::max(args.batch, 1),
+                                                        args.uniform_seqlens);
+            return ck_tile::make_tuple(kargs, grids);
+        }
+        else
+        {
+            dim3 grids = FmhaKernel::GridSize(args.batch,
+                                              args.nhead_q,
+                                              args.max_seqlen_q,
+                                              args.hdim_v,
+                                              args.seqlen_k_ptr != nullptr);
+            return ck_tile::make_tuple(kargs, grids);
+        }
     }
     else if constexpr(FmhaKernel::kMergeNumHeadGroupsSeqLenQ)
     {

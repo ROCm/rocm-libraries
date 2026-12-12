@@ -1894,32 +1894,28 @@ struct FmhaFwdKernel
         return num_cus;
     }
 
+    // A persistent pipeline's grid, the workgroups along x: the pipeline sizes it for the
+    // device's CUs (FmhaPipeline::PersistentGridSize) from the batches, the heads, the
+    // batches' average key count and the caller's uniform-length hint.
+    CK_TILE_HOST static auto PersistentGridSize(ck_tile::index_t batch_size_,
+                                                ck_tile::index_t nhead_,
+                                                ck_tile::index_t keys_per_batch_,
+                                                bool uniform_lengths_)
+    {
+        static_assert(kIsPersistent, "PersistentGridSize: a persistent pipeline's grid");
+        return dim3(FmhaPipeline::PersistentGridSize(
+            NumCus(), batch_size_, nhead_, keys_per_batch_, uniform_lengths_));
+    }
+
     CK_TILE_HOST static constexpr auto GridSize(ck_tile::index_t batch_size_,
                                                 ck_tile::index_t nhead_,
                                                 ck_tile::index_t seqlen_q_,
                                                 ck_tile::index_t hdim_v_,
-                                                bool has_padded_seqlen_k         = false,
-                                                ck_tile::index_t keys_per_batch_ = 0,
-                                                bool uniform_lengths_            = false)
+                                                bool has_padded_seqlen_k = false)
     {
-        if constexpr(kIsPersistent)
-        {
-            // A workgroup a slot (kBlockPerCu a CU), the batches split evenly between them (see
-            // run_persistent_): one round of workgroups. Jagged batches past 128 keys a batch
-            // (keys_per_batch_, the average) even out over kRounds of them, which the
-            // dispatcher hands out as slots free up; uniform_lengths_ (the caller's hint)
-            // keeps one.
-            ignore = seqlen_q_;
-            ignore = hdim_v_;
-            ignore = has_padded_seqlen_k;
-            const ck_tile::index_t rounds =
-                keys_per_batch_ > 128 && !uniform_lengths_ ? FmhaPipeline::kRounds : 1;
-            const ck_tile::index_t slots = NumCus() * FmhaPipeline::kBlockPerCu * rounds;
-            // (a multiple of the heads: workgroups w and w + 1 take the same batches' heads)
-            return dim3(nhead_ * ck_tile::min(batch_size_, ck_tile::max(slots / nhead_, 1)));
-        }
+        static_assert(!kIsPersistent, "a persistent pipeline's grid is PersistentGridSize");
         // has_padded_seqlen_k is determined by checking (seqlen_k_ptr != nullptr)
-        else if(has_padded_seqlen_k)
+        if(has_padded_seqlen_k)
         {
             // TODO: this may need tuning
             return dim3(nhead_,
@@ -2211,12 +2207,12 @@ struct FmhaFwdKernel
                           "the persistent pipeline: group mode, row-major V");
             alignas(256) __shared__ char smem[GetSmemSize()];
             // Workgroup w takes head w % num_head of a run of consecutive batches, the
-            // w / num_head-th (GridSize: a workgroup a slot or kRounds, the runs equal). The
-            // workgroups of a run's heads start together and walk its batches in step, so the
-            // K and V rows they read (a key's heads side by side) come from HBM once, where a
-            // workgroup taking a batch's heads one after another would read each row twice.
-            // The hardware hands the workgroups out as others finish, which balances jagged
-            // batches.
+            // w / num_head-th (PersistentGridSize: a workgroup a slot or kRounds, the runs
+            // equal). The workgroups of a run's heads start together and walk its batches in
+            // step, so the K and V rows they read (a key's heads side by side) come from HBM
+            // once, where a workgroup taking a batch's heads one after another would read each
+            // row twice. The hardware hands the workgroups out as others finish, which balances
+            // jagged batches.
             const index_t num_head = kargs.num_head_q;
             const index_t num_runs = static_cast<index_t>(gridDim.x) / num_head;
             const index_t run      = static_cast<index_t>(blockIdx.x) / num_head;
