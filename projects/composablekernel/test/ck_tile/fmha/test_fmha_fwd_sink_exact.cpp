@@ -264,8 +264,8 @@ TEST_P(SinkLogitWithoutSinkTokens, MatchesExactAttention)
 {
     const auto [hdim, seqlen_k, seqlen_q, sink] = GetParam();
 
-    const auto result = run_sink_exact(
-        hdim, seqlen_k, seqlen_q, sink, kFlat, quant_scale_enum::pertensor, false);
+    const auto result =
+        run_sink_exact(hdim, seqlen_k, seqlen_q, sink, kFlat, quant_scale_enum::pertensor, false);
     REQUIRE_DISPATCHED(result, hdim);
 
     EXPECT_TRUE(result.all_finite);
