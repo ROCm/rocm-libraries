@@ -116,7 +116,7 @@ class TestTuning(unittest.TestCase):
                 self.assertEqual(sched.instance_name_suffix(spec, tuning), suffix)
                 self.assertEqual(
                     sched.cpp_kernel_traits(spec, tuning),
-                    f"ck_tile::MxTdmScheduledGemmTraits<{traits}, 0>",
+                    f"ck_tile::MxTdmGemmTraits<{traits}, 0>",
                 )
 
     def test_lds_buffers_must_be_an_integer(self):
@@ -229,13 +229,13 @@ class TestTuning(unittest.TestCase):
         )
         self.assertEqual(
             sched.cpp_kernel_traits(spec, {"tail_steps": 2}),
-            "ck_tile::MxTdmScheduledGemmTraits<true, true, false, false, false, 2>",
+            "ck_tile::MxTdmGemmTraits<true, true, false, false, false, 2>",
         )
         self.assertEqual(
             sched.cpp_kernel_traits(
                 spec, {"edge_m": False, "wide_a": True, "wide_d": 1}
             ),
-            "ck_tile::MxTdmScheduledGemmTraits<false, true, true, false, true, 0>",
+            "ck_tile::MxTdmGemmTraits<false, true, true, false, true, 0>",
         )
         # LdsBuffers is spelled only when it is not 2, so 2-buffer sources stay as they were.
         t3 = {**t, "lds_buffers": 3}
@@ -717,7 +717,7 @@ class TestParity(unittest.TestCase):
     def test_ok_problem_rows_fit_their_instance(self):
         # GetUnsupportedReason also checks that the instance's traits cover the problem (edge,
         # wide, tail_steps); MxTdmScheduledSpec.validate does not, so the rows must. An ok row is
-        # wide exactly when its problem passes 2^31, as MxTdmScheduledSelectTraits picks, so a
+        # wide exactly when its problem passes 2^31, as MxTdmSelectTraits picks, so a
         # wide row runs the wide path.
         for row in parity_cases.PARITY_CASES:
             if row["mnk"] == (0, 0, 0) or row["reason"] != "ok":
@@ -967,7 +967,7 @@ class TestLdsLayout(unittest.TestCase):
     def test_wide_operands(self):
         # At M = N = 1024, A and B pass 2^31 bytes above K = 2^22 for FP4 (K / 2 bytes per row),
         # above K = 2796192 for FP6 (3 K / 4 bytes; the last multiple of 16 at most 2^23 / 3) and
-        # above K = 2^21 for the 8-bit types, as in MxTdmScheduledSelectTraits.
+        # above K = 2^21 for the 8-bit types, as in MxTdmSelectTraits.
         fp8 = {**TILE, "tile_m": 128, "tile_n": 128, "tile_k": 256, "warp_tile_m": 16}
         fp6 = {**TILE, "tile_m": 64, "tile_n": 128, "warp_tile_m": 16}
         for tile, a_dtype, k_max, k_step in (
@@ -1337,7 +1337,9 @@ class TestDispatcher(unittest.TestCase):
     def test_rejects(self):
         with self.assertRaisesRegex(ValueError, "split_b_read"):
             codegen.kernel_name(_cfg(prefetch_lds_read=False))
-        with self.assertRaisesRegex(ValueError, "only for comp_tdm_scheduled"):
+        with self.assertRaisesRegex(
+            ValueError, "only for comp_tdm_ring, comp_tdm_scheduled"
+        ):
             codegen.kernel_name(_cfg(pipeline="comp_tdm", cluster_dim=[2, 2]))
         for epilogue in ("cshuffle", "direct"):
             with self.assertRaisesRegex(ValueError, "epilogue"):
@@ -1358,6 +1360,20 @@ class TestDispatcher(unittest.TestCase):
         self.assertIn("KMajorScales = true", header)
         self.assertIn("_comp_tdm_scheduled_tdm_", path.name)
         self.assertIn("ck_tile::MxTdmStoreEpilogue<P>", header)
+        # The TDM extensions share the instance template: this pipeline's class and checks.
+        self.assertIn(
+            "// comp_tdm_scheduled (MxGemmPipelineAgBgCrCompTDMScheduled): K-major scales",
+            header,
+        )
+        self.assertIn(
+            "using Pipeline = ck_tile::MxGemmPipelineAgBgCrCompTDMScheduled<", header
+        )
+        self.assertIn("ck_tile::MxGemmTdmProblem<", header)
+        self.assertIn(
+            "return Pipeline::GetUnsupportedReasonCode(m, n, k) == "
+            "ck_tile::MxTdmScheduledReason::Ok;",
+            header,
+        )
 
     def test_three_lds_buffers(self):
         # The top-level lds_buffers key reaches the name (_lb3) and the policy's fifth argument;
@@ -1683,7 +1699,8 @@ class TestFp6(unittest.TestCase):
                 _cfg(datatype="fp6", tile_config={**fp6_tile, "warp_tile_m": 32})
             )
         with self.assertRaisesRegex(
-            ValueError, "fp6 runs on comp_tdm, comp_tdm_v2, comp_tdm_scheduled only"
+            ValueError,
+            "fp6 runs on comp_tdm, comp_tdm_v2, comp_tdm_scheduled, comp_tdm_ring only",
         ):
             codegen.kernel_name(_cfg(pipeline="comp_async", **fp6))
         path = _MX / "configs" / "bridge_ci_config_gfx1250.json"
@@ -1691,7 +1708,7 @@ class TestFp6(unittest.TestCase):
         self.assertTrue(cfgs)
         self.assertEqual(
             {c.pipeline for c in cfgs},
-            {"comp_tdm", "comp_tdm_v2", "comp_tdm_scheduled"},
+            {"comp_tdm", "comp_tdm_v2", "comp_tdm_scheduled", "comp_tdm_ring"},
         )
 
     def test_configs(self):
@@ -1790,7 +1807,7 @@ class TestFp6(unittest.TestCase):
                         Path(out), found[0].to_codegen_config()
                     ).read_text()
                 self.assertIn(f"CompTDMScheduledPolicy{policy};", header)
-                self.assertIn(f"MxTdmScheduledGemmTraits{traits};", header)
+                self.assertIn(f"MxTdmGemmTraits{traits};", header)
                 self.assertIn("using CDataType = ck_tile::bf16_t;", header)
 
     def test_codec(self):
