@@ -37,11 +37,12 @@ constexpr bool IsHdimBuilt(int hdim)
 constexpr bool IsHdimBuilt(int) { return true; }
 #endif
 
-// d64 / d128 / d256 dispatch to qr_tdm_fp8_sched; every other head dim to qr_tdm.
+// d64 / d128 / d256 dispatch to qr_tdm_fp8_sched; the other head dims to qr_tdm_pingpong's
+// padded instances or, where the build has a bucket of their own, to qr_tdm.
 constexpr bool is_sched_hdim(int hdim) { return hdim == 64 || hdim == 128 || hdim == 256; }
 
 // qr_tdm_fp8_sched normalizes O by sum(q(P)) for per-tensor scales only, so no_scale keeps the
-// P-rounding mass bias there and is only held to the bound on qr_tdm head dims.
+// P-rounding mass bias there and is only held to the bound on the other head dims.
 bool skip_no_scale_on_sched(int hdim, quant_scale_enum qscale)
 {
     return qscale == quant_scale_enum::no_scale && is_sched_hdim(hdim);
@@ -85,7 +86,8 @@ SinkExactResult run_sink_exact(int hdim,
                                int seqlen_q,
                                float sink,
                                int pattern             = kFlat,
-                               quant_scale_enum qscale = quant_scale_enum::pertensor)
+                               quant_scale_enum qscale = quant_scale_enum::pertensor,
+                               bool sink_tokens_trait  = true)
 {
     SinkExactResult result;
 
@@ -169,7 +171,7 @@ SinkExactResult run_sink_exact(int hdim,
                            false, // no dropout
                            qscale,
                            false, // no skip_min_seqlen_q
-                           has_sink};
+                           has_sink && sink_tokens_trait};
 
     if(fmha_fwd(traits, args, ck_tile::stream_config{nullptr, false}) < 0)
         return result; // dispatched stays false: no instance for this trait set
@@ -219,7 +221,7 @@ class SinkExact
 INSTANTIATE_TEST_SUITE_P(
     TestCkTileFmhaFwd,
     SinkExact,
-    // see is_sched_hdim for which head dims reach qr_tdm.
+    // see is_sched_hdim for which head dims reach qr_tdm_fp8_sched.
     ::testing::Combine(::testing::Values(32, 64, 96, 128, 160, 256, 512),
                        ::testing::Values(128, 500), // multi-tile, and a non-multiple tail
                        ::testing::Values(63, 64),   // padded and exact query tiles
@@ -240,6 +242,33 @@ TEST_P(SinkExact, MatchesExactAttention)
 
     EXPECT_TRUE(result.all_finite);
     // kFlat puts every P on 256, a grid point, so P-rounding is structurally zero here.
+    EXPECT_LT(result.max_relative_error, kOutputBound);
+}
+
+// A sink logit on a call without the sink-token trait, at the head dims where
+// qr_tdm_pingpong takes it: the instance has to take the logit from sink_ptr.
+// hdim, seqlen_k, seqlen_q, sink
+class SinkLogitWithoutSinkTokens : public ::testing::TestWithParam<std::tuple<int, int, int, float>>
+{
+};
+
+INSTANTIATE_TEST_SUITE_P(TestCkTileFmhaFwd,
+                         SinkLogitWithoutSinkTokens,
+                         ::testing::Combine(::testing::Values(64, 128),
+                                            ::testing::Values(128, 500),
+                                            // query rows of the 16-row and the 128-row tile
+                                            ::testing::Values(1, 16, 63, 128),
+                                            ::testing::Values(0.5f, 4.f)));
+
+TEST_P(SinkLogitWithoutSinkTokens, MatchesExactAttention)
+{
+    const auto [hdim, seqlen_k, seqlen_q, sink] = GetParam();
+
+    const auto result =
+        run_sink_exact(hdim, seqlen_k, seqlen_q, sink, kFlat, quant_scale_enum::pertensor, false);
+    REQUIRE_DISPATCHED(result, hdim);
+
+    EXPECT_TRUE(result.all_finite);
     EXPECT_LT(result.max_relative_error, kOutputBound);
 }
 

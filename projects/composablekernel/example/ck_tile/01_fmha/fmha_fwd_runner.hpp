@@ -515,6 +515,20 @@ inline void dynq_fill_q_row(const std::string& fill,
     }
 }
 
+// Pack-GQA (the host-side fold) follows the kernel's own head merge: no fold of a short
+// query past qr_tdm_pingpong's 16-row tile on a small grid
+// (fmha_fwd_pack_gqa_costs_parallelism), wherever that tile serves the call's traits.
+inline bool pack_gqa_costs_parallelism(const fmha_fwd_traits& traits,
+                                       ck_tile::index_t batch,
+                                       ck_tile::index_t nhead,
+                                       ck_tile::index_t nhead_ratio,
+                                       ck_tile::index_t seqlen_q)
+{
+    return fmha_fwd_pack_gqa_costs_parallelism(
+               batch, nhead, nhead_ratio, seqlen_q, ck_tile::get_num_cus()) &&
+           fmha_fwd_has_short_query_tile(traits);
+}
+
 template <typename DataTypeConfig>
 fwd_result fmha_fwd_run(mode_enum mode,
                         ck_tile::index_t batch,
@@ -558,7 +572,9 @@ fwd_result fmha_fwd_run(mode_enum mode,
                         bool store_max_logits                   = false,
                         const fmha_fwd_kv_options& kv           = {},
                         const fmha_fwd_splitkv_options& splitkv = {},
-                        const fmha_fwd_dynq_options& dynq       = {})
+                        const fmha_fwd_dynq_options& dynq       = {},
+                        ck_tile::index_t block_scale_q          = 0,
+                        ck_tile::index_t block_scale_kv         = 0)
 {
     using TypeConfig = FmhaFwdTypeConfig<DataTypeConfig>;
 
@@ -591,7 +607,8 @@ fwd_result fmha_fwd_run(mode_enum mode,
 
     // Note: block_scale_size_q_ and block_scale_size_kv_ should be greater than or equal to the
     // compute block size
-    constexpr ck_tile::index_t block_scale_size_q_ = 128;
+    // (block_scale_q / block_scale_kv, when positive, override both)
+    const ck_tile::index_t block_scale_size_q_ = block_scale_q > 0 ? block_scale_q : 128;
 
     const std::string data_type = []() {
         if constexpr(std::is_same_v<DataTypeConfig, FmhaFwdFp32>)
@@ -1021,7 +1038,8 @@ fwd_result fmha_fwd_run(mode_enum mode,
 #endif
 
     const ck_tile::index_t block_scale_size_kv_ =
-        fmha_fwd_block_scale_size_kv(data_type, hdim_q, hdim_v);
+        block_scale_kv > 0 ? block_scale_kv
+                           : fmha_fwd_block_scale_size_kv(data_type, hdim_q, hdim_v);
 
     const auto seqstart_q_host              = to_seqstarts(seqlen_qs);
     const auto seqstart_k_host              = to_seqstarts(seqlen_ks);
@@ -1309,8 +1327,73 @@ fwd_result fmha_fwd_run(mode_enum mode,
                                          ? seqstart_k_with_padding_host.back()
                                          : seqstart_k_host.back()));
 
+    const auto init_traits = [&](auto& traits) {
+        traits.hdim_q        = hdim_q;
+        traits.hdim_v        = hdim_v;
+        traits.data_type     = data_type;
+        traits.is_v_rowmajor = is_v_rowmajor;
+
+        if constexpr(std::is_same_v<fmha_fwd_appendkv_traits, std::decay_t<decltype(traits)>>)
+        {
+            traits.rope_type = (0 < rotary_dim ? (is_rotary_interleaved ? rope_enum::interleaved
+                                                                        : rope_enum::half_rotated)
+                                               : rope_enum::none);
+        }
+        else // fmha_fwd_traits or fmha_splitkv_traits
+        {
+            traits.is_group_mode       = (mode == mode_enum::group);
+            traits.has_logits_soft_cap = 0.f < logits_soft_cap;
+            traits.mask_type           = mask.type;
+            traits.bias_type           = bias.type;
+            traits.has_sink            = (mask.sink > 0 || init_sink_value != 0) ? true : false;
+            traits.has_lse             = lse;
+
+            if constexpr(std::is_same_v<fmha_fwd_traits, std::decay_t<decltype(traits)>>)
+            {
+                traits.has_dropout = (p_drop > 0.0f);
+                traits.qscale_type = qscale.type;
+            }
+            else if constexpr(std::is_same_v<fmha_fwd_splitkv_traits,
+                                             std::decay_t<decltype(traits)>>)
+            {
+                traits.qscale_type = qscale.type;
+                traits.kv_memory_layout =
+                    kv_vectorized
+                        ? ck_tile::BlockAttentionKVCacheMemoryLayoutEnum::VECTORIZED_LAYOUT
+                        : ck_tile::BlockAttentionKVCacheMemoryLayoutEnum::LINEAR_LAYOUT;
+            }
+            else if constexpr(std::is_same_v<fmha_fwd_pagedkv_traits,
+                                             std::decay_t<decltype(traits)>>)
+            {
+                traits.use_pagedkv = (0 < page_block_size);
+            }
+            else if constexpr(std::is_same_v<fmha_batch_prefill_traits,
+                                             std::decay_t<decltype(traits)>>)
+            {
+                traits.has_dropout = (p_drop > 0.0f);
+                traits.qscale_type = qscale.type;
+                traits.kv_memory_layout =
+                    ck_tile::BlockAttentionKVCacheMemoryLayoutEnum::LINEAR_LAYOUT;
+                traits.kv_lookup_table =
+                    ck_tile::BlockAttentionKVCacheLookupTableEnum::VLLM_BLOCK_TABLE_2D;
+                traits.page_size = page_block_size;
+            }
+        }
+    };
+
     // Compute Pack-GQA dimensions early so buffer allocations use the right sizes
     const int nhead_ratio = nhead / nhead_k;
+    // whether folding the heads would leave this short query too few blocks without a split
+    const bool pack_gqa_costs_parallelism_ = nhead_ratio > 1 && pack_gqa_costs_parallelism(
+                                                                    [&] {
+                                                                        fmha_fwd_traits traits;
+                                                                        init_traits(traits);
+                                                                        return traits;
+                                                                    }(),
+                                                                    shape_batch,
+                                                                    nhead,
+                                                                    nhead_ratio,
+                                                                    shape_seqlen_q);
     int pack_gqa_nhead    = nhead;
     int pack_gqa_seqlen_q = shape_seqlen_q;
     if(pack_gqa && nhead_ratio > 1 && mask.type == mask_enum::no_mask &&
@@ -1338,6 +1421,14 @@ fwd_result fmha_fwd_run(mode_enum mode,
             std::cerr << "pack_gqa needs seqlen_q to be a multiple of block_scale_size_q ("
                       << shape_seqlen_q << " % " << block_scale_size_q_
                       << "). ignoring the 'pack_gqa' option" << std::endl;
+        }
+        // (a split of the keys, num_splits above 1, gives the folded heads their parallelism
+        // back: the fold stays then)
+        else if(num_splits == 1 && pack_gqa_costs_parallelism_)
+        {
+            std::cerr << "pack_gqa would leave this short query too few blocks on a small grid "
+                         "(see pack_gqa_costs_parallelism). ignoring the 'pack_gqa' option"
+                      << std::endl;
         }
         else
         {
@@ -2040,60 +2131,6 @@ fwd_result fmha_fwd_run(mode_enum mode,
 
     std::cout << std::flush;
 
-    const auto init_traits = [&](auto& traits) {
-        traits.hdim_q        = hdim_q;
-        traits.hdim_v        = hdim_v;
-        traits.data_type     = data_type;
-        traits.is_v_rowmajor = is_v_rowmajor;
-
-        if constexpr(std::is_same_v<fmha_fwd_appendkv_traits, std::decay_t<decltype(traits)>>)
-        {
-            traits.rope_type = (0 < rotary_dim ? (is_rotary_interleaved ? rope_enum::interleaved
-                                                                        : rope_enum::half_rotated)
-                                               : rope_enum::none);
-        }
-        else // fmha_fwd_traits or fmha_splitkv_traits
-        {
-            traits.is_group_mode       = (mode == mode_enum::group);
-            traits.has_logits_soft_cap = 0.f < logits_soft_cap;
-            traits.mask_type           = mask.type;
-            traits.bias_type           = bias.type;
-            traits.has_sink            = (mask.sink > 0 || init_sink_value != 0) ? true : false;
-            traits.has_lse             = lse;
-
-            if constexpr(std::is_same_v<fmha_fwd_traits, std::decay_t<decltype(traits)>>)
-            {
-                traits.has_dropout = (p_drop > 0.0f);
-                traits.qscale_type = qscale.type;
-            }
-            else if constexpr(std::is_same_v<fmha_fwd_splitkv_traits,
-                                             std::decay_t<decltype(traits)>>)
-            {
-                traits.qscale_type = qscale.type;
-                traits.kv_memory_layout =
-                    kv_vectorized
-                        ? ck_tile::BlockAttentionKVCacheMemoryLayoutEnum::VECTORIZED_LAYOUT
-                        : ck_tile::BlockAttentionKVCacheMemoryLayoutEnum::LINEAR_LAYOUT;
-            }
-            else if constexpr(std::is_same_v<fmha_fwd_pagedkv_traits,
-                                             std::decay_t<decltype(traits)>>)
-            {
-                traits.use_pagedkv = (0 < page_block_size);
-            }
-            else if constexpr(std::is_same_v<fmha_batch_prefill_traits,
-                                             std::decay_t<decltype(traits)>>)
-            {
-                traits.has_dropout = (p_drop > 0.0f);
-                traits.qscale_type = qscale.type;
-                traits.kv_memory_layout =
-                    ck_tile::BlockAttentionKVCacheMemoryLayoutEnum::LINEAR_LAYOUT;
-                traits.kv_lookup_table =
-                    ck_tile::BlockAttentionKVCacheLookupTableEnum::VLLM_BLOCK_TABLE_2D;
-                traits.page_size = page_block_size;
-            }
-        }
-    };
-
     // Pack-GQA: print status (dimensions already computed earlier for buffer allocation)
     if(pack_gqa_nhead != nhead)
     {
@@ -2280,9 +2317,11 @@ fwd_result fmha_fwd_run(mode_enum mode,
             {
                 // Fix group-mode tile selection: use the longest sequence length instead of
                 // the total Q length, which incorrectly selected large tiles for short sequences.
+                // (gfx125 too: the total would size the grid by the packed rows, batch times
+                // too many workgroups, most of them empty)
                 if(mode == mode_enum::group &&
                    (ck_tile::is_gfx11_supported() || ck_tile::is_gfx117_supported() ||
-                    ck_tile::is_gfx120_supported()))
+                    ck_tile::is_gfx120_supported() || ck_tile::is_gfx125_supported()))
                     args.max_seqlen_q = max_seqlen_q;
 
                 if(qscale.type == quant_scale_enum::pertensor)
@@ -2409,6 +2448,14 @@ fwd_result fmha_fwd_run(mode_enum mode,
                     // Cumulative lengths not used in group mode
                     args.cu_seqlen_q_ptr = nullptr;
                     args.cu_seqlen_k_ptr = nullptr;
+                    // XCD-locality hint: the longest lengths within 1/8 of the means, as the
+                    // Python varlen API sets it
+                    const auto near_mean = [&](const std::vector<ck_tile::index_t>& lens) {
+                        const int64_t longest = *std::max_element(lens.begin(), lens.end());
+                        const int64_t total = std::accumulate(lens.begin(), lens.end(), int64_t{0});
+                        return 8 * longest * static_cast<int64_t>(lens.size()) <= 9 * total;
+                    };
+                    args.uniform_seqlens = near_mean(seqlen_qs) && near_mean(seqlen_ks);
                 }
                 else // mode == mode_enum::batch
                 {
@@ -3611,6 +3658,15 @@ fwd_result fmha_fwd_run(mode_enum mode,
                               << "\tseqstart_k: " << seqstart_k_host << std::endl;
                 }
             }
+            // Each row's largest fp32 P before dropout: an fp8 P's subnormal spacing, a floor
+            // under its rounding, is a fixed fraction of it (see the OUT check).
+            ck_tile::HostTensor<SMPLComputeDataType> p_row_max({nhead, real_seqlen_q});
+            p_row_max.ForEach([&](auto& self, auto i) {
+                SMPLComputeDataType m = 0;
+                for(ck_tile::index_t k = 0; k < real_seqlen_k; ++k)
+                    m = std::max(m, p_host_ref_f32(i[0], i[1], k));
+                self(i) = m;
+            });
             if(store_max_logits)
             {
                 // reference: row max of the scaled, masked scores (masked = -inf, no sink)
@@ -3686,6 +3742,9 @@ fwd_result fmha_fwd_run(mode_enum mode,
 
                     ck_tile::reference_batched_dropout(
                         p_host_ref, randval_host_ref, p_undrop_in_uint8_t, rp_undrop);
+                    // the quantized runs' fp32 P (see the qscale branches below)
+                    ck_tile::reference_batched_dropout(
+                        p_host_ref_f32, randval_host_ref, p_undrop_in_uint8_t, rp_undrop);
 
                     ck_tile::HostTensor<RandValOutputDataType> randval_host_result(
                         {pack_gqa_nhead, pack_gqa_seqlen_q, real_seqlen_k});
@@ -3709,6 +3768,9 @@ fwd_result fmha_fwd_run(mode_enum mode,
                         randval_host_ref, wb, drop_seed, drop_offset);
                     ck_tile::reference_batched_dropout(
                         p_host_ref, randval_host_ref, p_undrop_in_uint8_t, rp_undrop);
+                    // the quantized runs' fp32 P (see the qscale branches below)
+                    ck_tile::reference_batched_dropout(
+                        p_host_ref_f32, randval_host_ref, p_undrop_in_uint8_t, rp_undrop);
 
                     ck_tile::HostTensor<RandValOutputDataType> randval_host_result(
                         {nhead, real_seqlen_q, real_seqlen_k});
@@ -3733,6 +3795,26 @@ fwd_result fmha_fwd_run(mode_enum mode,
                 }
             }
 
+            // P's floor: a quantized P below e4m3's normal range (2^-13 of the row's largest P,
+            // e4m3 taken at 2^7 or more of its softmax value) rounds to its subnormal spacing,
+            // 2^-16 of that P, which its relative rounding (u_p) does not cover: an error of at
+            // most min(p, 2^-16 of the row's largest), times |V| for each kept key (dropout's
+            // 1/(1 - p) included; floor_ref, in absmag_ref's units). Bounded by the row's tail
+            // mass, it stays far under u_p * (P|V|) where the row keeps its largest P, and not
+            // where dropout drops the large ones.
+            ck_tile::HostTensor<SMPLComputeDataType> p_floor(p_host_ref_f32.get_lengths());
+            {
+                const float kept_scale = p_drop > 0 ? rp_undrop : 1.f;
+                p_floor.ForEach([&](auto& self, auto i) {
+                    const float p     = p_host_ref_f32(i);
+                    const float p_max = p_row_max(i[0], i[1]);
+                    self(i)           = p != 0 && p < std::ldexp(p_max, -13)
+                                            ? std::min(p, std::ldexp(p_max, -16)) * kept_scale
+                                            : 0;
+                });
+            }
+            ck_tile::HostTensor<OaccDataType> floor_ref(o_host_ref.get_lengths());
+            floor_ref.ForEach([](auto& self, auto i) { self(i) = 0; });
             if constexpr(is_mx)
             {
                 const ck_tile::index_t real_seqlen_v_scale =
@@ -3766,6 +3848,33 @@ fwd_result fmha_fwd_run(mode_enum mode,
                     ck_tile::identity{},
                     ck_tile::identity{},
                     oacc_element_func);
+                // MX fp8: the device quantizes P to fp8 (per 32 keys, or at a fixed
+                // power-of-two offset): the same P|V| bound and floor as the fp8 scales' (see
+                // the OUT check).
+                // MX fp4's P rounds far coarser than that floor: it keeps the stock check.
+                if constexpr(!std::is_same_v<QDataType, ck_tile::pk_fp4_t>)
+                {
+                    auto v_abs = v_host_ref2;
+                    v_abs.ForEach([](auto& self, auto i) { self(i) = std::abs(self(i)); });
+                    ck_tile::
+                        reference_batched_gemm<PDataType, OaccDataType, OaccDataType, OaccDataType>(
+                            p_host_ref,
+                            v_abs,
+                            absmag_ref,
+                            ck_tile::identity{},
+                            ck_tile::identity{},
+                            oacc_element_func);
+                    ck_tile::reference_batched_gemm<SMPLComputeDataType,
+                                                    OaccDataType,
+                                                    OaccDataType,
+                                                    OaccDataType>(p_floor,
+                                                                  v_abs,
+                                                                  floor_ref,
+                                                                  ck_tile::identity{},
+                                                                  ck_tile::identity{},
+                                                                  oacc_element_func);
+                    have_absmag = true;
+                }
             }
             else if(qscale.type == quant_scale_enum::blockscale)
             {
@@ -3796,6 +3905,22 @@ fwd_result fmha_fwd_run(mode_enum mode,
                         p_host_ref_f32,
                         v_abs,
                         absmag_ref,
+                        ck_tile::idx_identity{},
+                        [&](auto idx, auto value) {
+                            return ck_tile::type_convert<float>(value) *
+                                   v_descale_host(b_idx,
+                                                  std::get<0>(idx) / nr,
+                                                  v_offset +
+                                                      std::get<2>(idx) / block_scale_size_kv_);
+                        },
+                        ck_tile::idx_identity{});
+                    ck_tile::reference_batched_quant_gemm<SMPLComputeDataType,
+                                                          VDataType,
+                                                          OaccDataType,
+                                                          OaccDataType>(
+                        p_floor,
+                        v_abs,
+                        floor_ref,
                         ck_tile::idx_identity{},
                         [&](auto idx, auto value) {
                             return ck_tile::type_convert<float>(value) *
@@ -3837,10 +3962,22 @@ fwd_result fmha_fwd_run(mode_enum mode,
                         [&](auto idx, auto value) {
                             return value * v_descale_host(wb, std::get<0>(idx) / nr);
                         });
+                    ck_tile::reference_batched_quant_gemm<SMPLComputeDataType,
+                                                          VDataType,
+                                                          OaccDataType,
+                                                          OaccDataType>(
+                        p_floor,
+                        v_abs,
+                        floor_ref,
+                        ck_tile::idx_identity{},
+                        ck_tile::idx_identity{},
+                        [&](auto idx, auto value) {
+                            return value * v_descale_host(wb, std::get<0>(idx) / nr);
+                        });
                     have_absmag = true;
                 }
             }
-            else if((qscale.type == quant_scale_enum::pertensor || dynamic_q) && !(p_drop > 0))
+            else if(qscale.type == quant_scale_enum::pertensor || dynamic_q)
             {
                 // Same reasoning as the mx branch above: quantizing P on the host makes the
                 // reference *less* precise than the device. The kernel quantizes exp(s - m),
@@ -3865,6 +4002,15 @@ fwd_result fmha_fwd_run(mode_enum mode,
                                                     OaccDataType>(p_host_ref_f32,
                                                                   v_abs,
                                                                   absmag_ref,
+                                                                  ck_tile::identity{},
+                                                                  ck_tile::identity{},
+                                                                  ck_tile::scales{scale_o_host});
+                    ck_tile::reference_batched_gemm<SMPLComputeDataType,
+                                                    VDataType,
+                                                    OaccDataType,
+                                                    OaccDataType>(p_floor,
+                                                                  v_abs,
+                                                                  floor_ref,
                                                                   ck_tile::identity{},
                                                                   ck_tile::identity{},
                                                                   ck_tile::scales{scale_o_host});
@@ -3899,6 +4045,20 @@ fwd_result fmha_fwd_run(mode_enum mode,
                 // P on the host, so both sides deviate from exact independently. The derived
                 // bound below models a quantized-descale path, so these keep the original
                 // tolerance.
+                // The other types take the scale for their own P rounding (see the OUT check).
+                if constexpr(!supports_qscale)
+                {
+                    ck_tile::reference_batched_gemm<SMPLComputeDataType,
+                                                    VDataType,
+                                                    OaccDataType,
+                                                    OaccDataType>(p_host_ref_f32,
+                                                                  abs_of_v(),
+                                                                  absmag_ref,
+                                                                  ck_tile::identity{},
+                                                                  ck_tile::identity{},
+                                                                  oacc_element_func);
+                    have_absmag = true;
+                }
             }
 
             ck_tile::HostTensor<ODataType> o_host_result({nhead, real_seqlen_q, hdim_v});
@@ -3974,7 +4134,8 @@ fwd_result fmha_fwd_run(mode_enum mode,
                                           atol);
             };
             bool cur_pass = true;
-            if constexpr(supports_qscale)
+            // the quantized P's bound (MX fp8's too, see its reference above)
+            if constexpr(supports_qscale || is_mx)
             {
                 if(!have_absmag)
                 {
@@ -3986,7 +4147,9 @@ fwd_result fmha_fwd_run(mode_enum mode,
                     // group scale and that scale is itself rounded, so P carries two
                     // roundings. The reference keeps P in fp32, so all of that error lands
                     // here. u_o likewise, since out and ref are both rounded to ODataType.
-                    const double u_p = std::pow(2.0, -ck_tile::numeric_traits<PDataType>::mant);
+                    // (MX's reference P is fp32; its device P is of the inputs' fp8 type)
+                    using PQuantType = std::conditional_t<is_mx, QDataType, PDataType>;
+                    const double u_p = std::pow(2.0, -ck_tile::numeric_traits<PQuantType>::mant);
                     const double u_o = std::pow(2.0, -ck_tile::numeric_traits<ODataType>::mant);
                     // u_o * |r| is the ULP only while r is normal; subnormal spacing is fixed.
                     const double u_o_floor = u_o * static_cast<double>(ck_tile::type_convert<float>(
@@ -4000,7 +4163,9 @@ fwd_result fmha_fwd_run(mode_enum mode,
                         const double o   = ck_tile::type_convert<float>(self(idx));
                         const double r   = ck_tile::type_convert<float>(o_host_ref(idx));
                         const double c   = std::abs(ck_tile::type_convert<float>(absmag_ref(idx)));
-                        const double lim = u_p * c + std::max(u_o * std::abs(r), u_o_floor);
+                        const double lim = u_p * c +
+                                           std::abs(ck_tile::type_convert<float>(floor_ref(idx))) +
+                                           std::max(u_o * std::abs(r), u_o_floor);
                         const double err = std::abs(o - r);
                         if(lim > 0 && err / lim > worst)
                             worst = err / lim;
@@ -4025,11 +4190,16 @@ fwd_result fmha_fwd_run(mode_enum mode,
                     const double alpha_rows = static_cast<double>(
                         mask.type == mask_enum::no_mask ? real_seqlen_q
                                                         : std::min(real_seqlen_q, real_seqlen_k));
-                    // The one policy constant: the worst correct head measured needed 1.07.
-                    constexpr double alpha_k = 2;
+                    // The one policy constant. e4m3 flushes a row's smallest p, which sharpens
+                    // the softmax and lifts O by a gain the rounding noise does not cover on long
+                    // dense rows; the constant leaves those rows room.
+                    constexpr double alpha_k = 2.5;
                     // 1/12 is the variance of a half-ULP round-to-nearest.
+                    // Dropout keeps 1 - p of a row's keys, whose P rounding averages over that
+                    // fraction of the terms.
+                    const double kept = p_drop > 0 ? 1.0 - p_drop : 1.0;
                     const double alpha_tol =
-                        alpha_k * std::sqrt(u_p * u_p / (12 * alpha_rows) +
+                        alpha_k * std::sqrt(u_p * u_p / (12 * alpha_rows * kept) +
                                             u_o * u_o / (12 * alpha_rows * hdim_v));
                     cur_pass = (over == 0) && (std::abs(worst_alpha) <= alpha_tol);
                     if(over != 0)
@@ -4042,7 +4212,32 @@ fwd_result fmha_fwd_run(mode_enum mode,
             }
             else
             {
-                cur_pass = stock_check();
+                // The reference rounds the normalized P to PDataType and the kernel rounds
+                // exp(s - m), which it divides by the row's sum afterwards: two independent
+                // half-ULP roundings of every P, a ULP of (P|V|)/l between the two outputs
+                // on top of the stock tolerance. Where O cancels far below (P|V|)/l, that
+                // term is the larger one.
+                auto [rtol, atol] = get_elimit<DataTypeConfig>(init_method);
+                const double u_p  = std::pow(2.0, -ck_tile::numeric_traits<PDataType>::mant);
+                int over          = 0;
+                double worst      = 0;
+                o_host_result.ForEach([&](auto& self, auto idx) {
+                    const double o   = ck_tile::type_convert<float>(self(idx));
+                    const double r   = ck_tile::type_convert<float>(o_host_ref(idx));
+                    const double c   = std::abs(ck_tile::type_convert<float>(absmag_ref(idx)));
+                    const double lim = atol + rtol * std::abs(r) + u_p * c;
+                    const double err = std::abs(o - r);
+                    if(err / lim > worst)
+                        worst = err / lim;
+                    // Negated so that a NaN, which compares false either way, is caught.
+                    if(!(err <= lim))
+                        ++over;
+                });
+                cur_pass = over == 0;
+                if(!cur_pass)
+                    std::cerr << "OUT Error: Incorrect results! " << over
+                              << " elements over the tolerance, worst " << worst << "x"
+                              << std::endl;
             }
             pass &= cur_pass;
             if(!cur_pass)

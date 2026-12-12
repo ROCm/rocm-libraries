@@ -43,6 +43,7 @@ enum class SequencePointers
     BatchCumulative,
     BatchCumulativeQ,
     BatchCumulativeK,
+    BatchAboveCuGrid,
 };
 
 constexpr bool IsBatchCumulative(SequencePointers pointers)
@@ -75,7 +76,8 @@ struct ForwardCase
 };
 
 // Sixteen bounded inputs, each checked with and without LSE in both dtype binaries.
-// Q127 must select the M64 qr_tdm fallback; every other input must select sched.
+// Q127 must select qr_tdm_pingpong; every other input runs qr_tdm_sched on its exact instance
+// where the dispatch gives it to qr_tdm_sched, else qr_tdm_pingpong (the kernel's name says).
 constexpr std::array<ForwardCase, 16> kCases{{
     {"D64DenseK511", 64, 128, 511, mask_enum::no_mask, false, 2, 1, SequencePointers::Batch, 64},
     {"D64TopLeftK512",
@@ -225,7 +227,7 @@ constexpr std::array<ForwardCase, 16> kCases{{
 }};
 
 // These inputs extend coverage without changing the original sixteen inputs or their indices.
-constexpr std::array<ForwardCase, 23> kAdditionalCases{{
+constexpr std::array<ForwardCase, 31> kAdditionalCases{{
     {"D64GroupDense", 64, 128, 512, mask_enum::no_mask, false, 2, 1, SequencePointers::Packed, 64},
     {"D128GroupDense",
      128,
@@ -516,6 +518,106 @@ constexpr std::array<ForwardCase, 23> kAdditionalCases{{
      0,
      70,
      513},
+    // Wide windows with a right side: the scheduled finite-window path (769 keys: the first
+    // K tile at Q origin zero is past the K origin), D64 in either mode and D128 in group mode.
+    {"D64BatchWideLocalN64",
+     64,
+     256,
+     769,
+     mask_enum::mask_bottom_right,
+     true,
+     2,
+     1,
+     SequencePointers::Batch,
+     64,
+     true,
+     300,
+     7},
+    {"D64GroupWideLocalN64",
+     64,
+     256,
+     769,
+     mask_enum::mask_bottom_right,
+     false,
+     2,
+     1,
+     SequencePointers::PerSequence,
+     64,
+     true,
+     300,
+     7},
+    {"D128GroupWideLocalN128",
+     128,
+     256,
+     769,
+     mask_enum::mask_bottom_right,
+     true,
+     2,
+     1,
+     SequencePointers::Cumulative,
+     128,
+     true,
+     300,
+     7},
+    // D128 batch mode and D192 on a grid just above one M128 block a CU (the fewest batches
+    // of one head that exceed the CU count): the scheduled dense, tail and finite-window
+    // paths in batch mode.
+    {"D128BatchGridAboveCuDenseN128",
+     128,
+     128,
+     512,
+     mask_enum::no_mask,
+     true,
+     1,
+     1,
+     SequencePointers::BatchAboveCuGrid,
+     128},
+    {"D128BatchGridAboveCuTailBottomRightN128",
+     128,
+     191,
+     513,
+     mask_enum::mask_bottom_right,
+     false,
+     1,
+     1,
+     SequencePointers::BatchAboveCuGrid,
+     128},
+    {"D128BatchGridAboveCuWideLocalN128",
+     128,
+     256,
+     769,
+     mask_enum::mask_bottom_right,
+     true,
+     1,
+     1,
+     SequencePointers::BatchAboveCuGrid,
+     128,
+     true,
+     300,
+     7},
+    {"D192BatchGridAboveCuDenseN64",
+     192,
+     128,
+     512,
+     mask_enum::no_mask,
+     false,
+     1,
+     1,
+     SequencePointers::BatchAboveCuGrid,
+     64},
+    {"D192BatchGridAboveCuWideLocalN64",
+     192,
+     256,
+     769,
+     mask_enum::mask_bottom_right,
+     true,
+     1,
+     1,
+     SequencePointers::BatchAboveCuGrid,
+     64,
+     true,
+     300,
+     7},
 }};
 
 constexpr auto kVirtualSinkCases = [] {
@@ -1001,7 +1103,8 @@ constexpr std::array<ForwardCase, 4> kSchedM128GridCases{{
 }};
 
 // As kSchedM128GridCases, with three query tiles in the first sequence (q 384, so the M128 grid
-// is 3 * (CU + 1) blocks and max_seqlen_q stays below the M64 fill-once threshold): the M128xN128
+// is 3 * (CU / 3 + 1) blocks, just above the CU count, and max_seqlen_q stays below the M64
+// fill-once threshold): the M128xN128
 // scheduled tile walks several Q tiles of one group sequence, including the causal tile order.
 // Batch mode needs no such case: it has no M64 tile, so its D64 / D128 N128 cases above already
 // run M128 with up to eight Q tiles. Appended so every earlier case index remains stable.
@@ -1105,17 +1208,21 @@ struct Sequences
 Sequences MakeSequences(const ForwardCase& c, int num_cus)
 {
     Sequences sequences;
-    sequences.group = c.pointers != SequencePointers::Batch && !IsBatchCumulative(c.pointers);
-    const int batch = c.pointers == SequencePointers::AboveCuGrid ? num_cus + 1
-                      : sequences.group || c.scheduled            ? 2
-                                                                  : 1;
+    // Batch mode on a grid above the CU count: batches of the case's lengths.
+    const bool batch_above_cu = c.pointers == SequencePointers::BatchAboveCuGrid;
+    sequences.group =
+        c.pointers != SequencePointers::Batch && !IsBatchCumulative(c.pointers) && !batch_above_cu;
+    // A grid above the CU count: the fewest batches (of one head) whose M128 blocks exceed it,
+    // CU + 1 for one query tile.
+    const int q_tiles   = (c.query_length + 127) / 128;
+    const bool above_cu = c.pointers == SequencePointers::AboveCuGrid || batch_above_cu;
+    const int batch     = above_cu ? num_cus / q_tiles + 1 : sequences.group || c.scheduled ? 2 : 1;
     sequences.q_lengths.assign(batch, c.query_length);
     sequences.k_lengths.assign(batch, c.key_length);
     if(c.pointers == SequencePointers::AboveCuGrid)
     {
-        // max_seqlen_q is the actual maximum (the first sequence's query_length). All CU+1
-        // groups are nonempty, so get_num_blocks(128) = (CU+1) * 1 * ceil(query_length/128)
-        // exceeds CU.
+        // max_seqlen_q is the actual maximum (the first sequence's query_length). All groups
+        // are nonempty, so get_num_blocks(128) = batch * 1 * ceil(query_length/128) exceeds CU.
         std::fill(sequences.q_lengths.begin() + 1, sequences.q_lengths.end(), 1);
     }
     else if(sequences.group)
@@ -1239,17 +1346,22 @@ std::vector<float> Decode(const std::vector<Data>& data)
     return decoded;
 }
 
-std::string ExpectedKernel(const ForwardCase& c,
-                           bool lse,
-                           bool group,
-                           std::size_t m128_blocks,
-                           int num_cus,
-                           int max_seqlen_q)
+// The qr_tdm_sched instance the input selects where the dispatch gives it to qr_tdm_sched
+// (which pipeline ran is read from the selected kernel's name); empty for the inputs
+// qr_tdm_sched has no instance for (queries below 128 rows, finite virtual sinks).
+std::string ExpectedSchedKernel(const ForwardCase& c,
+                                bool lse,
+                                bool group,
+                                std::size_t m128_blocks,
+                                int num_cus,
+                                const fmha_fwd_args& args)
 {
+    const int max_seqlen_q    = args.max_seqlen_q;
     const int value_dimension = c.dimension == 64 ? 64 : 128;
-    const int n               = c.virtual_sink ? 64 : c.expected_n;
-    // Finite virtual sinks use the qr_tdm fallback; sched is specialized for null sink.
-    const bool use_scheduled = c.scheduled && !c.virtual_sink;
+    const int n               = c.expected_n;
+    // sched is specialized for a null sink.
+    if(!c.scheduled || c.virtual_sink)
+        return {};
     // Group-mode D64 and D128 scheduled N128 take the M64 tile when the M128 grid leaves CUs idle,
     // or fills each CU once with at least 2048 query rows; for D128 the latter only without a
     // sliding window (GFX125_D64_SCHED_M64_CONSTRAINT and GFX125_D128_SCHED_M64_CONSTRAINT in the
@@ -1257,53 +1369,28 @@ std::string ExpectedKernel(const ForwardCase& c,
     const std::size_t cus = static_cast<std::size_t>(num_cus);
     const bool fill_once =
         m128_blocks <= cus && max_seqlen_q >= 2048 && (c.dimension == 64 || c.window_size_left < 0);
-    const bool sched_m64 = use_scheduled && group && (c.dimension == 64 || c.dimension == 128) &&
-                           n == 128 && (m128_blocks < cus || fill_once);
-    const int m      = c.scheduled && !sched_m64 ? 128 : 64;
+    const bool sched_m64 = group && (c.dimension == 64 || c.dimension == 128) && n == 128 &&
+                           (m128_blocks < cus || fill_once);
+    const int m      = sched_m64 ? 64 : 128;
     std::string name = "fmha_fwd_d" + std::to_string(c.dimension) + "_" + kDataType +
                        (group ? "_group_b" : "_batch_b") + std::to_string(m) + "x" +
                        std::to_string(n) + "x32x" + std::to_string(value_dimension) + "x32x" +
                        std::to_string(c.dimension) + "_r4x1x1_r4x1x1_w16x16x32_w16x16x32";
-    if(use_scheduled)
+    const int occupancy = c.dimension == 64 ? 3 : c.expected_n == 64 ? 2 : 1;
+    name += "_o" + std::to_string(occupancy) + "_qr_tdm_sched_vr_";
+    if(c.dimension == 64)
     {
-        const int occupancy = c.dimension == 64 ? 3 : c.expected_n == 64 ? 2 : 1;
-        name += "_o" + std::to_string(occupancy) + "_qr_tdm_sched_vr_";
-        if(c.dimension == 64)
-        {
-            const bool cumulative_k = c.pointers == SequencePointers::BatchCumulative ||
-                                      c.pointers == SequencePointers::BatchCumulativeK;
-            const bool cumulative_q = n == 128 && IsBatchCumulative(c.pointers);
-            name +=
-                group || c.key_length % n != 0 || cumulative_k || cumulative_q ? "pssk" : "npad";
-        }
-        else
-            name += group || c.dimension == 128 ? "psskddv" : "pddv";
-    }
-    else if(c.virtual_sink)
-    {
-        const bool pad_sequence = group || c.key_length % 64 != 0;
-        name += "_qr_tdm_vr_";
-        if(c.dimension == 192)
-            name += pad_sequence ? "psskddv" : "pddv";
-        else
-            name += pad_sequence ? "pssk" : "npad";
+        const bool cumulative_k = c.pointers == SequencePointers::BatchCumulative ||
+                                  c.pointers == SequencePointers::BatchCumulativeK;
+        const bool cumulative_q = n == 128 && IsBatchCumulative(c.pointers);
+        name += group || c.key_length % n != 0 || cumulative_k || cumulative_q ? "pssk" : "npad";
     }
     else
-        name += c.dimension == 192 ? "_qr_tdm_vr_pddv" : "_qr_tdm_vr_npad";
+        name += group || c.dimension == 128 ? "psskddv" : "pddv";
     name += "_nlogits_nbias_";
-    if(c.mask == mask_enum::no_mask)
-        name += "nmask";
-    else if(c.virtual_sink && !lse && c.window_size_left < 0 && c.window_size_right == 0 &&
-            (c.mask == mask_enum::mask_top_left || c.mask == mask_enum::mask_bottom_right))
-        // The simplified-mask codegen selects its dedicated causal fallback first.
-        name += "mc";
-    else
-        name += "mask";
+    name += c.mask == mask_enum::no_mask ? "nmask" : "mask";
     name += lse ? "_lse" : "_nlse";
-    name += "_ndropout_nskip_nqscale_ntrload";
-    if(!use_scheduled)
-        name += "_kvlp_plk";
-    return name + "_nsink";
+    return name + "_ndropout_nskip_nqscale_ntrload_nsink";
 }
 
 class QrTdmSchedForward : public ck_tile::test::Gfx125FmhaTest,
@@ -1562,16 +1649,21 @@ TEST_P(QrTdmSchedForward, GeneratedDispatcherAndIndependentFp32)
     {
         // D192: every N128 predicate except grid<=CU is true. D64 and D128: every N128
         // predicate is true and only the M64 grid predicate fails. No fabricated maximum or
-        // empty sequence is used to make this branch reachable on any CU count.
+        // empty sequence is used to make this branch reachable.
         ASSERT_EQ(args.max_seqlen_q, c.query_length);
         ASSERT_EQ(args.seqlen_k, c.key_length * batch);
         ASSERT_EQ(args.seqlen_k_ptr, nullptr);
         ASSERT_EQ(args.cu_seqlen_k_ptr, nullptr);
         if(c.dimension == 192)
             ASSERT_EQ(c.mask, mask_enum::no_mask);
-        ASSERT_EQ(grid_blocks,
-                  (static_cast<std::size_t>(properties.multiProcessorCount) + 1) *
-                      ((c.query_length + 127) / 128));
+    }
+    if(c.pointers == SequencePointers::AboveCuGrid ||
+       c.pointers == SequencePointers::BatchAboveCuGrid)
+    {
+        const auto cus     = static_cast<std::size_t>(properties.multiProcessorCount);
+        const auto q_tiles = static_cast<std::size_t>((c.query_length + 127) / 128);
+        ASSERT_EQ(grid_blocks, (cus / q_tiles + 1) * q_tiles);
+        ASSERT_GT(grid_blocks, cus);
     }
     fmha_fwd_traits traits{};
     traits.hdim_q        = c.dimension;
@@ -1596,13 +1688,19 @@ TEST_P(QrTdmSchedForward, GeneratedDispatcherAndIndependentFp32)
     ASSERT_GE(result, 0) << "Generated dispatcher has no supported instance";
     ASSERT_EQ(hipGetLastError(), hipSuccess);
     ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
-    ASSERT_EQ(selected_kernel,
-              ExpectedKernel(c,
-                             lse,
-                             sequences.group,
-                             grid_blocks,
-                             properties.multiProcessorCount,
-                             args.max_seqlen_q));
+    // The pipeline that ran, from the kernel's name: qr_tdm_sched on its exact instance, or
+    // qr_tdm_pingpong on a tile of its own choice. The cases on a grid above the CU count are
+    // here to run the scheduled path.
+    const bool ran_sched = selected_kernel.find("_qr_tdm_sched_") != std::string::npos;
+    if(ran_sched)
+        ASSERT_EQ(selected_kernel,
+                  ExpectedSchedKernel(
+                      c, lse, sequences.group, grid_blocks, properties.multiProcessorCount, args));
+    else
+        ASSERT_NE(selected_kernel.find("_qr_tdm_pingpong_"), std::string::npos) << selected_kernel;
+    if(c.pointers == SequencePointers::AboveCuGrid ||
+       c.pointers == SequencePointers::BatchAboveCuGrid)
+        ASSERT_TRUE(ran_sched) << selected_kernel;
     o_device.FromDevice(o.data());
     if(lse)
         lse_device.FromDevice(lse_data.data());

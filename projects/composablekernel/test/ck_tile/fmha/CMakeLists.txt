@@ -93,10 +93,43 @@ function(add_gtest_fwd test_group)
         set_tests_properties(${name} PROPERTIES TIMEOUT 3600)
         target_compile_definitions(${name} PRIVATE DataTypeConfig=${CPP_TYPE_${type}})
         if(GPU_TARGETS MATCHES "gfx125")
+            # the head dims of the instance list (--optdim) beyond the ones every build has
+            foreach(hdim 96 160 512)
+                if(sources MATCHES "fmha_fwd_d${hdim}_${type}_")
+                    target_compile_definitions(${name} PRIVATE CK_TILE_TEST_FMHA_HAS_D${hdim})
+                endif()
+            endforeach()
             if(type MATCHES "^(fp8|fp8bf16|mxfp8|mxfp8bf16)$")
                 target_compile_definitions(${name} PRIVATE CK_TILE_TEST_FMHA_NO_LSE)
                 if(NOT sources MATCHES "_${type}_[^;]*_bias_")
                     target_compile_definitions(${name} PRIVATE CK_TILE_TEST_FMHA_NO_FP8_BIAS)
+                endif()
+                # The head dims this build has FP8's per-head and block descales at; the tests
+                # skip those scale kinds at the others.
+                if(type MATCHES "^(fp8|fp8bf16)$")
+                    foreach(scale perhead blockscale)
+                        string(REGEX MATCHALL "fmha_fwd_d[0-9]+_${type}_[^;]*_${scale}_" scale_sources "${sources}")
+                        set(scale_hdims "")
+                        foreach(scale_source ${scale_sources})
+                            string(REGEX REPLACE "^fmha_fwd_d([0-9]+)_.*$" "\\1" scale_hdim "${scale_source}")
+                            list(APPEND scale_hdims ${scale_hdim})
+                        endforeach()
+                        list(REMOVE_DUPLICATES scale_hdims)
+                        if(NOT scale_hdims)
+                            # Every test of the scale kind would skip. The default instance
+                            # list has to build it; a caller's own filter, head dims or receipt
+                            # may not.
+                            if(FMHA_FWD_INSTANCE_FILTER STREQUAL "" AND FMHA_FWD_OPTDIM STREQUAL ""
+                               AND FMHA_FWD_CODEGEN_RECEIPT EQUAL 0)
+                                message(FATAL_ERROR "${name}: no ${type} ${scale} FMHA FWD instances in the default instance list")
+                            else()
+                                message(WARNING "${name}: no ${type} ${scale} FMHA FWD instances, its ${scale} tests skip")
+                            endif()
+                        endif()
+                        list(JOIN scale_hdims "," scale_hdims_arg)
+                        string(TOUPPER ${scale} scale_name)
+                        target_compile_definitions(${name} PRIVATE CK_TILE_TEST_FMHA_FP8_${scale_name}_HDIMS=${scale_hdims_arg})
+                    endforeach()
                 endif()
             endif()
             # The head dims with normal forward instances in this build; the tests skip the others.
