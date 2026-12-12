@@ -34,6 +34,7 @@
 #include "../level1/rocsparse_gthr.hpp"
 #include "csrsv_device.h"
 #include "rocsparse_assign_async.hpp"
+#include "rocsparse_checked_size.hpp"
 #include "rocsparse_common.h"
 #include "rocsparse_control.hpp"
 #include "rocsparse_primitives.hpp"
@@ -105,8 +106,12 @@ rocsparse_status rocsparse_trm_transpose_buffer_size(int64_t             m,
 {
     const size_t sizeof_I = rocsparse::indextype_sizeof(csr_row_ptr_indextype);
     const size_t sizeof_J = rocsparse::indextype_sizeof(csr_col_ind_indextype);
-    p_buffer_size[0]
-        = ((sizeof_J * nnz - 1) / 256 + 1) * 256 + ((sizeof_I * nnz - 1) / 256 + 1) * 256;
+    size_t       work1_bytes{};
+    size_t       work2_bytes{};
+    RETURN_IF_ROCSPARSE_ERROR(rocsparse::aligned_byte_count(nnz, sizeof_J, work1_bytes));
+    RETURN_IF_ROCSPARSE_ERROR(rocsparse::aligned_byte_count(nnz, sizeof_I, work2_bytes));
+    RETURN_IF_ROCSPARSE_ERROR(rocsparse::add_byte_count(work1_bytes, work2_bytes));
+    p_buffer_size[0] = work1_bytes;
     return rocsparse_status_success;
 }
 
@@ -127,6 +132,17 @@ static rocsparse_status rocsparse_trm_transpose(rocsparse_handle          handle
     const rocsparse_indextype csrt_perm_indextype    = csr_row_ptr_indextype;
     const rocsparse_indextype csrt_col_ind_indextype = csr_col_ind_indextype;
 
+    // Work and transposed array sizes, formed with the checked helpers before any
+    // allocation or copy.
+    size_t tmp_work1_size{};
+    size_t tmp_work2_size{};
+    size_t csrt_perm_size_in_bytes{};
+    size_t csrt_col_ind_size_in_bytes{};
+    RETURN_IF_ROCSPARSE_ERROR(rocsparse::aligned_byte_count(nnz, sizeof_J, tmp_work1_size));
+    RETURN_IF_ROCSPARSE_ERROR(rocsparse::aligned_byte_count(nnz, sizeof_I, tmp_work2_size));
+    RETURN_IF_ROCSPARSE_ERROR(rocsparse::byte_count(nnz, sizeof_I, csrt_perm_size_in_bytes));
+    RETURN_IF_ROCSPARSE_ERROR(rocsparse::byte_count(nnz, sizeof_J, csrt_col_ind_size_in_bytes));
+
     hipStream_t stream = handle->stream;
     // TODO: this need to be changed.
     // LCOV_EXCL_START
@@ -137,8 +153,17 @@ static rocsparse_status rocsparse_trm_transpose(rocsparse_handle          handle
     }
     // LCOV_EXCL_STOP
 
-    const size_t csrt_row_ptr_size_in_bytes = sizeof_I * (m + 1);
-    void**       ref_csrt_row_ptr           = info->get_ref_transposed_row_ptr();
+    // m + 1 entries of the transposed row pointer, formed with the checked helpers before the
+    // allocation below.
+    int64_t m_plus_one{};
+    if(!rocsparse::check_add_for_overflow(m, static_cast<int64_t>(1), m_plus_one))
+    {
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_size);
+    }
+    size_t csrt_row_ptr_size_in_bytes{};
+    RETURN_IF_ROCSPARSE_ERROR(
+        rocsparse::byte_count(m_plus_one, sizeof_I, csrt_row_ptr_size_in_bytes));
+    void** ref_csrt_row_ptr = info->get_ref_transposed_row_ptr();
 
     RETURN_IF_HIP_ERROR(
         rocsparse_hipMallocAsync(ref_csrt_row_ptr, csrt_row_ptr_size_in_bytes, stream));
@@ -154,25 +179,21 @@ static rocsparse_status rocsparse_trm_transpose(rocsparse_handle          handle
     char* ptr = reinterpret_cast<char*>(temp_buffer);
 
     // work1 buffer
-    const size_t tmp_work1_size = ((sizeof_J * nnz - 1) / 256 + 1) * 256;
-    void*        tmp_work1      = ptr;
+    void* tmp_work1 = ptr;
     ptr += tmp_work1_size;
     const rocsparse_indextype tmp_work1_indextype = csr_col_ind_indextype;
 
     // work2 buffer
-    const size_t tmp_work2_size = ((sizeof_I * nnz - 1) / 256 + 1) * 256;
-    void*        tmp_work2      = ptr;
+    void* tmp_work2 = ptr;
     ptr += tmp_work2_size;
 
     // Load CSR column indices into work1 buffer
     RETURN_IF_HIP_ERROR(rocsparse_hipMemcpyAsync(
-        tmp_work1, csr_col_ind, sizeof_J * nnz, hipMemcpyDeviceToDevice, stream));
+        tmp_work1, csr_col_ind, csrt_col_ind_size_in_bytes, hipMemcpyDeviceToDevice, stream));
 
-    void**       ref_csrt_perm           = info->get_ref_transposed_perm();
-    const size_t csrt_perm_size_in_bytes = sizeof_I * nnz;
+    void** ref_csrt_perm = info->get_ref_transposed_perm();
 
-    void**       ref_csrt_col_ind           = info->get_ref_transposed_col_ind();
-    const size_t csrt_col_ind_size_in_bytes = sizeof_J * nnz;
+    void** ref_csrt_col_ind = info->get_ref_transposed_col_ind();
 
     RETURN_IF_HIP_ERROR(rocsparse_hipMallocAsync(ref_csrt_perm, csrt_perm_size_in_bytes, stream));
     RETURN_IF_HIP_ERROR(
@@ -299,6 +320,34 @@ rocsparse_status rocsparse::gtrm_analysis(rocsparse_handle          handle,
     // Stream
     hipStream_t stream = handle->stream;
 
+    // The total buffer size, accumulated as the buffer-size query accumulates it, is checked as
+    // a whole before any allocation or write.
+    size_t required_buffer_size{};
+    RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsv_analysis_required_buffer_size(
+        handle, trans, m, nnz, csr_row_ptr_indextype, csr_col_ind_indextype, required_buffer_size));
+
+    //
+    // Form the workspace and allocation sizes with the checked helpers before the
+    // transposition or any other allocation or write. They match the sizes that
+    // csrsv_analysis_buffer_size reserves.
+    //
+    size_t done_array_size_in_bytes{};
+    size_t zero_size_in_bytes{};
+    size_t workspace_size_in_bytes{};
+    size_t workspace2_size_in_bytes{};
+    size_t diag_ind_size_in_bytes{};
+    size_t row_map_size_in_bytes{};
+    RETURN_IF_ROCSPARSE_ERROR(
+        rocsparse::aligned_byte_count(m, sizeof(int32_t), done_array_size_in_bytes));
+    zero_size_in_bytes = 256;
+    RETURN_IF_ROCSPARSE_ERROR(
+        rocsparse::add_byte_count(zero_size_in_bytes, done_array_size_in_bytes));
+    RETURN_IF_ROCSPARSE_ERROR(rocsparse::aligned_byte_count(m, sizeof_J, workspace_size_in_bytes));
+    RETURN_IF_ROCSPARSE_ERROR(
+        rocsparse::aligned_byte_count(m, sizeof(int32_t), workspace2_size_in_bytes));
+    RETURN_IF_ROCSPARSE_ERROR(rocsparse::byte_count(m, sizeof_I, diag_ind_size_in_bytes));
+    RETURN_IF_ROCSPARSE_ERROR(rocsparse::byte_count(m, sizeof_J, row_map_size_in_bytes));
+
     if(trans != rocsparse_operation_none)
     {
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_trm_transpose(handle,
@@ -331,36 +380,34 @@ rocsparse_status rocsparse::gtrm_analysis(rocsparse_handle          handle,
     ptr += 256;
 
     // done array
-    const size_t done_array_size_in_bytes = ((sizeof(int32_t) * m - 1) / 256 + 1) * 256;
-    int32_t*     done_array               = reinterpret_cast<int32_t*>(ptr);
+    int32_t* done_array = reinterpret_cast<int32_t*>(ptr);
     ptr += done_array_size_in_bytes;
 
     // Initialize temporary buffer with 0
-    size_t zero_size_in_bytes = 256 + ((sizeof(int32_t) * m - 1) / 256 + 1) * 256;
     RETURN_IF_HIP_ERROR(rocsparse_hipMemsetAsync(temp_buffer, 0, zero_size_in_bytes, stream));
 
     // workspace
-    const size_t              workspace_size_in_bytes = ((sizeof_J * m - 1) / 256 + 1) * 256;
-    const rocsparse_indextype workspace_indextype     = csr_col_ind_indextype;
-    void*                     workspace               = ptr;
+    const rocsparse_indextype workspace_indextype = csr_col_ind_indextype;
+    void*                     workspace           = ptr;
     ptr += workspace_size_in_bytes;
 
     // workspace22
-    const size_t workspace2_size_in_bytes = ((sizeof(int32_t) * m - 1) / 256 + 1) * 256;
-    void*        workspace2               = ptr;
+    void* workspace2 = ptr;
     ptr += workspace2_size_in_bytes;
 
     // rocprim buffer
     void* rocprim_buffer = ptr;
 
     // Allocate buffer to hold diagonal entry point
-    RETURN_IF_HIP_ERROR(rocsparse_hipMallocAsync(info->get_ref_diag_ind(), sizeof_I * m, stream));
+    RETURN_IF_HIP_ERROR(
+        rocsparse_hipMallocAsync(info->get_ref_diag_ind(), diag_ind_size_in_bytes, stream));
 
     // Allocate buffer to hold zero pivot
     RETURN_IF_ROCSPARSE_ERROR(pivot_info->create_zero_pivot_async(csr_col_ind_indextype, stream));
 
     // Allocate buffer to hold row map
-    RETURN_IF_HIP_ERROR(rocsparse_hipMallocAsync(info->get_ref_row_map(), sizeof_J * m, stream));
+    RETURN_IF_HIP_ERROR(
+        rocsparse_hipMallocAsync(info->get_ref_row_map(), row_map_size_in_bytes, stream));
 
     //
     // Synchronization needed.

@@ -70,6 +70,7 @@ extern "C" {
 *  \retval rocsparse_status_not_implemented the sparse format is invalid or the preconditioner \p P is not identical to the matrix to factorize \p A.
 *  \retval rocsparse_status_invalid_value the \p spic0_stage value is invalid.
 *  \retval rocsparse_status_invalid_pointer \p spic0_descr, \p A, \p P, or \p p_buffer_size_in_bytes pointer is invalid.
+*  \retval rocsparse_status_invalid_size a workspace size derived from the arguments is not representable.
 */
 ROCSPARSE_EXPORT
 rocsparse_status rocsparse_spic0_buffer_size(rocsparse_handle            handle,
@@ -149,6 +150,7 @@ rocsparse_status rocsparse_spic0_buffer_size(rocsparse_handle            handle,
    *  \retval rocsparse_status_not_implemented the sparse format is invalid or the preconditioner \p P is not identical to the matrix to factorize \p A.
    *  \retval rocsparse_status_invalid_value the \p spic0_stage value is invalid.
    *  \retval rocsparse_status_invalid_pointer \p spic0_descr, \p A, \p P, or \p buffer_size_in_bytes pointer is invalid.
+   *  \retval rocsparse_status_invalid_size a workspace size derived from the arguments is not representable.
    *
    *  \par Example
    *  \snippet example_rocsparse_spic0.cpp doc example

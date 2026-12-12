@@ -21,6 +21,8 @@
  *
  * ************************************************************************ */
 
+#pragma once
+
 #include "rocsparse-types.h"
 #include "rocsparse_csrsm_info.hpp"
 #include <memory>
