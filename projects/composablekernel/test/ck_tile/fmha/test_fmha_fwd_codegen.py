@@ -504,8 +504,11 @@ class _CompiledDispatcher:
                 _host_cxx(test),
                 "-std=c++17",
                 "-O0",
-                # As in the CK build: a dispatch condition that compares ck_tile::index_t
-                # with the unsigned num_cus fails there.
+                # As in the CK build, a warning in the generated text fails: a dispatch
+                # condition that compares ck_tile::index_t with the unsigned num_cus, an
+                # && inside an || without parentheses.
+                "-Wall",
+                "-Wextra",
                 "-Wsign-compare",
                 "-Werror",
                 "-I",
@@ -5939,9 +5942,12 @@ class TestCompiledGfx125DispatchInvariants(unittest.TestCase):
             (
                 "simplified",
                 "fmha_fwd_d*_*fp8_[bg]*",
-                [128, 192],
+                [64, 128, 192],
+                # (d128's exact and padded instances share one key table, d64's and
+                # d192's have one each)
                 [(128, 128, (128, 128)), (120, 120, (128, 128)), (100, 100, (128, 128))]
-                + [(192, 128, (192, 128)), (160, 128, (192, 128))],
+                + [(192, 128, (192, 128)), (160, 128, (192, 128))]
+                + [(64, 64, (64, 64)), (56, 56, (64, 64)), (60, 60, (64, 64))],
             ),
         ):
             pool, kernels = get_fwd_blobs(

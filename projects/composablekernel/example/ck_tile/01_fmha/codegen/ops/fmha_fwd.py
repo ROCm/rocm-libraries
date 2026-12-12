@@ -909,17 +909,26 @@ class FmhaFwdApiPool:
                             f"{BOOL_MAP[t.skip]}, {BOOL_MAP[t.sink]})"
                             for m in GFX125_MASK_TYPES[t.mask]
                         )
-                    terms = []
+                    # one term a key table: the head dims of any of its groups
+                    guards_by_table = OrderedDict()  # table id -> head-dim guards
                     for head_dim_checks, keys in sorted(keys_by_head_dims.items()):
                         table_id = tables.setdefault(tuple(sorted(keys)), len(tables))
-                        terms.append(
+                        guards_by_table.setdefault(table_id, []).append(
                             " && ".join(
-                                [f"({c})" for c in head_dim_checks if c != "true"]
-                                + [
-                                    f"fmha_fwd_short_q_has(fmha_fwd_short_q_keys_{table_id}, key)"
-                                ]
+                                f"({c})" for c in head_dim_checks if c != "true"
                             )
                         )
+                    terms = []
+                    for table_id, guards in guards_by_table.items():
+                        has = f"fmha_fwd_short_q_has(fmha_fwd_short_q_keys_{table_id}, key)"
+                        if all(guards):
+                            any_guard = guards[0]
+                            if len(guards) > 1:
+                                any_guard = " || ".join(f"({g})" for g in guards)
+                            has = f"({any_guard}) && {has}"
+                            if len(guards_by_table) > 1:
+                                has = f"({has})"
+                        terms.append(has)
                     inner = f"return {' || '.join(terms)};\n" if terms else str()
                     per_hdim_case += FMHA_FWD_API_PER_HDIM_CASE.format(
                         F_if=if_(i_hdim),
