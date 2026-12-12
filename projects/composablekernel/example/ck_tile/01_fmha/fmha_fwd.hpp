@@ -956,6 +956,13 @@ auto fmha_fwd_create_kargs_and_grids(fmha_fwd_args args)
     }
 }
 
+// The XCD-locality hint (fmha_fwd_args::uniform_seqlens) of one side: the longest of `count`
+// sequences is within 1/8 of their mean length (`total` rows over all of them).
+inline bool fmha_fwd_seqlens_near_mean(int64_t longest, int64_t count, int64_t total)
+{
+    return 8 * longest * count <= 9 * total;
+}
+
 // Whether folding the query heads of a KV head into one tile leaves the grid short of
 // blocks: a short query (up to 16 rows per head) folded past qr_tdm_pingpong's 16-row tile
 // runs nhead_ratio times fewer blocks, on a grid the unfolded heads fill less than twice
