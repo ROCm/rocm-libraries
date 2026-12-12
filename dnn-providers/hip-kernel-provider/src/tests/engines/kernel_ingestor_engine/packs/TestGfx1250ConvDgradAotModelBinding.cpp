@@ -86,9 +86,9 @@ ingestor::DeviceProperties gfx1250()
 }
 
 /// Every kernel the packed catalog ships, as the engine's catalog holds it (a field the
-/// descriptor omits takes the KMD default), by dtype. The table-upload kernel is left out:
-/// the kernel matcher never admits it, so it never reaches the ranker, and the model was
-/// trained without its direct_variant.
+/// descriptor omits takes the KMD default), by dtype. The table-upload and NCHW transpose
+/// kernels are left out: the kernel matcher never admits them, so they never reach the
+/// ranker, and the model was trained without their direct_variants.
 std::map<std::string, std::vector<ingestor::KernelDefinition>>
     shippedKernelsByDtype(const ingestor::DescriptorSet& set)
 {
@@ -100,7 +100,8 @@ std::map<std::string, std::vector<ingestor::KernelDefinition>>
             const auto variant = kernel.metadata.find("direct_variant");
             if(variant != kernel.metadata.end()
                && std::get_if<std::string>(&variant->second) != nullptr
-               && std::get<std::string>(variant->second) == "table_upload")
+               && (std::get<std::string>(variant->second) == "table_upload"
+                   || std::get<std::string>(variant->second) == "nchw_transpose"))
             {
                 continue;
             }

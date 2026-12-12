@@ -1122,6 +1122,115 @@ TEST(TestGfx950ConvFwdAotDispatch, EveryDirectVariantPassesTheContractAndReaches
     }
 }
 
+/// @p spec with the operands @p layouts marks (X, W, Y) restrided packed NCHW (W as KCYX).
+GraphSpec withNchw(GraphSpec spec, const std::array<bool, 3>& layouts)
+{
+    for(size_t i = 0; i < layouts.size(); ++i)
+    {
+        if(layouts[i])
+        {
+            const auto& d = spec.tensors[i].dims;
+            spec.tensors[i].strides = {d[1] * d[2] * d[3], d[2] * d[3], d[3], 1};
+        }
+    }
+    return spec;
+}
+
+/// The tile-shaped NCHW transpose kernel of vector width @p width as
+/// gfx950_conv_fwd_aot_nchw_transpose
+/// .kdp.json gives it (omitted fields completed from the KMD defaults), its code in
+/// @p archive.
+KernelDefinition aotNchwTransposeKernel(int64_t width, const std::string& archive)
+{
+    auto kernel = aotKernel({width, 0, 0}, 0, "fp16", 0, 0);
+    for(const auto* field :
+        {"tile_k", "warp_m", "warp_n", "warp_tile_m", "warp_tile_n", "warp_tile_k"})
+    {
+        kernel.metadata[field] = int64_t{0};
+    }
+    kernel.name = "gfx950_conv_fwd_aot_nchw_transpose_v" + std::to_string(width);
+    kernel.kernelId[15] = static_cast<uint8_t>(width);
+    kernel.source.library = archive;
+    kernel.metadata["pipeline"] = std::string("tile");
+    kernel.metadata["epilogue"] = std::string("direct");
+    kernel.metadata["layout"] = std::string("NCHW");
+    kernel.metadata["instance_id"] = "nchw_transpose_v" + std::to_string(width);
+    kernel.metadata["direct_variant"] = std::string("nchw_transpose");
+    return kernel;
+}
+
+// Each operand may be packed NCHW (W as KCYX) on its own or with the others; the problem
+// token carries each one's layout (1 NCHW) after the dtype.
+TEST(TestGfx950ConvFwdAotGraphMatcher, AcceptsPackedNchwOperandsAndBindsTheirLayouts)
+{
+    for(const auto& layouts : std::vector<std::array<bool, 3>>{
+            {false, false, false}, {true, false, false}, {false, true, false}, {true, true, true}})
+    {
+        const GraphFixture fixture(buildGraph(withNchw(GraphSpec{}, layouts)), gfx950Properties());
+        const auto bound = matchesGraph(GFX950_CONV_FWD_AOT, fixture.context());
+        ASSERT_TRUE(bound);
+        const auto& values = std::get<std::vector<int64_t>>(bound->at("_gfx950_conv_fwd.problem"));
+        ASSERT_EQ(values.size(), 21U);
+        for(size_t i = 0; i < layouts.size(); ++i)
+        {
+            EXPECT_EQ(values[18 + i], layouts[i] ? 1 : 0) << i;
+        }
+    }
+    // A padded NCHW row is neither layout.
+    auto padded = withNchw(GraphSpec{}, {true, false, false});
+    padded.tensors[0].strides = {7168, 224, 16, 1};
+    const GraphFixture fixture(buildGraph(padded), gfx950Properties());
+    EXPECT_FALSE(matchesGraph(GFX950_CONV_FWD_AOT, fixture.context()));
+}
+
+// An NCHW operand runs through an NHWC copy in the caller's workspace, each copy aligned
+// to 256 bytes; a kernel serves such a graph only where the engine ships the transposes
+// in the kernel's archive.
+TEST(TestGfx950ConvFwdAotDispatch, NchwOperandsRunThroughNhwcCopiesInTheWorkspace)
+{
+    // A process-wide registry files transposes by archive: this test's own.
+    const std::string archive = "test_gfx950_conv_fwd_nchw.kpack";
+    auto direct = aotDirectKernel("std");
+    direct.source.library = archive;
+    // Depthwise 96 x 14x14, 3x3: X and Y 2x96x14x14 (75264 bytes each), W 96x1x3x3 (1728).
+    const auto shape = depthwiseShape(96, 14, 14, 3, 1, 1);
+    const GraphFixture fixture(buildGraph(withNchw(convSpec(shape), {true, true, true})),
+                               gfx950Properties());
+    const auto bound = matchesGraph(GFX950_CONV_FWD_AOT, fixture.context());
+    ASSERT_TRUE(bound);
+    const auto& handler = dispatchHandler(GFX950_CONV_FWD_AOT);
+    EXPECT_FALSE(matchesKernel(GFX950_CONV_FWD_AOT, fixture.context(), direct, *bound));
+    EXPECT_EQ(handler.workspaceBytes(fixture.context(), *bound, direct), 0U);
+
+    hip_kernel_provider::kernel_ingestor_engine::registerNativeIngestorSymbols();
+    const auto prepare
+        = KernelPrepareRegistry::resolve(std::string(GFX950_CONV_FWD_AOT.kernelMatcher));
+    for(const int64_t width : {1, 2, 4, 8})
+    {
+        auto transpose = aotNchwTransposeKernel(width, archive);
+        // A transpose is never matched itself.
+        EXPECT_FALSE(matchesKernel(GFX950_CONV_FWD_AOT, fixture.context(), transpose, *bound));
+        transpose.prepared = prepare(transpose);
+        transpose.preparedBy = prepare;
+    }
+    EXPECT_TRUE(matchesKernel(GFX950_CONV_FWD_AOT, fixture.context(), direct, *bound));
+    // X at 0, then Y at 75264. A depthwise filter [96, 1, 3, 3] is the same bytes in KCYX
+    // and KYXC, so it needs no copy.
+    EXPECT_EQ(handler.workspaceBytes(fixture.context(), *bound, direct), 75264U + 75264U);
+    try
+    {
+        handler.prepare(fixture.context(), *bound, direct);
+        FAIL() << "Preparation loaded a kernel from a missing archive";
+    }
+    catch(const std::exception& error)
+    {
+        // Loading is the first step that can fail: the transposes were all found.
+        const std::string message = error.what();
+        EXPECT_EQ(message.find("convolution contract"), std::string::npos) << message;
+        EXPECT_EQ(message.find("NCHW transpose"), std::string::npos) << message;
+    }
+}
+
 } // namespace
 
 #endif // HIPDNN_ENABLE_KERNEL_INGESTOR

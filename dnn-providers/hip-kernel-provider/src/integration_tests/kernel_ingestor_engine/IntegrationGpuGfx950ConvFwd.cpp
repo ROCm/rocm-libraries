@@ -4,6 +4,7 @@
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -98,8 +99,21 @@ struct Variant
     size_t implicitArms = 0;
 };
 
+/// Which of X, W and Y a graph stores packed NCHW (W as KCYX) rather than NHWC.
+using NchwOperands = std::array<bool, 3>;
+
+/// Packed strides of hipDNN [N, C, H, W] @p dims, NCHW when @p nchw and NHWC otherwise.
+std::vector<int64_t> packedStrides(const std::vector<int64_t>& dims, bool nchw)
+{
+    const auto c = dims[1];
+    const auto h = dims[2];
+    const auto w = dims[3];
+    return nchw ? std::vector<int64_t>{c * h * w, h * w, w, 1}
+                : std::vector<int64_t>{c * h * w, 1, w * c, c};
+}
+
 std::shared_ptr<Graph>
-    buildConvGraph(DataType dtype, const ConvProblem& problem = {}, bool channelsLast = true)
+    buildConvGraph(DataType dtype, const ConvProblem& problem = {}, const NchwOperands& nchw = {})
 {
     auto graph = std::make_shared<Graph>();
     graph->set_name("gfx950_conv_fwd")
@@ -111,22 +125,15 @@ std::shared_ptr<Graph>
     x->set_uid(1)
         .set_name("X")
         .set_dim({problem.n, problem.c, problem.hi, problem.wi})
-        .set_stride(channelsLast ? std::vector<int64_t>{problem.c * problem.hi * problem.wi,
-                                                        1,
-                                                        problem.wi * problem.c,
-                                                        problem.c}
-                                 : std::vector<int64_t>{problem.c * problem.hi * problem.wi,
-                                                        problem.hi * problem.wi,
-                                                        problem.wi,
-                                                        1})
+        .set_stride(packedStrides({problem.n, problem.c, problem.hi, problem.wi}, nchw[0]))
         .set_data_type(dtype);
-    // Filter [K, C/groups, Y, X] stored channels-last (KYXC over the group's channels).
+    // Filter [K, C/groups, Y, X] stored KYXC (or KCYX) over the group's channels.
     const auto cpg = problem.c / problem.groups;
     const auto w = std::make_shared<TensorAttributes>();
     w->set_uid(2)
         .set_name("W")
         .set_dim({problem.k, cpg, problem.y, problem.x})
-        .set_stride({cpg * problem.y * problem.x, 1, problem.x * cpg, cpg})
+        .set_stride(packedStrides({problem.k, cpg, problem.y, problem.x}, nchw[1]))
         .set_data_type(dtype);
 
     ConvFpropAttributes attributes;
@@ -136,8 +143,19 @@ std::shared_ptr<Graph>
         .set_dilation({problem.dilationH, problem.dilationW})
         .set_convolution_mode(ConvolutionMode::CROSS_CORRELATION);
     const auto y = graph->conv_fprop(x, w, attributes);
-    // The frontend infers output dims/strides from the channels-last input.
+    // The frontend infers an NHWC output's dims/strides from the input; an NCHW one is set.
     y->set_uid(3).set_name("Y").set_output(true).set_data_type(dtype);
+    if(nchw[2])
+    {
+        const auto ho = (problem.hi + 2 * problem.padH - problem.dilationH * (problem.y - 1) - 1)
+                            / problem.strideH
+                        + 1;
+        const auto wo = (problem.wi + 2 * problem.padW - problem.dilationW * (problem.x - 1) - 1)
+                            / problem.strideW
+                        + 1;
+        y->set_dim({problem.n, problem.k, ho, wo})
+            .set_stride(packedStrides({problem.n, problem.k, ho, wo}, true));
+    }
     return graph;
 }
 
@@ -232,7 +250,8 @@ protected:
         int64_t workspaceSize = -1;
         result = graph.get_workspace_size(workspaceSize);
         ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
-        // Only a split-C AOT instance (its fp32 partial sums) needs scratch.
+        // Only a split-C AOT instance (its fp32 partial sums) and NCHW operands (their NHWC
+        // copies) need scratch.
         ASSERT_GE(workspaceSize, 0);
         _workspaceSize = workspaceSize;
     }
@@ -1028,6 +1047,24 @@ TEST_P(IntegrationGpuGfx950ConvFwdAot, CappedBenchmarkMatchesCpuReference)
         << recorder.getRecordedLogsAsString();
     EXPECT_FALSE(recorder.hasLogContaining("will benchmark"));
     ASSERT_NO_FATAL_FAILURE(executeAndVerifyStorage(*recreated, variant.dtype, 73));
+}
+
+// NCHW operands (W as KCYX) run through NHWC copies in the workspace: every graph, all
+// operands NCHW and X or Y alone, served by the unbenchmarked plan's instance and checked
+// against the reference.
+TEST_P(IntegrationGpuGfx950ConvFwdAot, NchwOperandsMatchCpuReference)
+{
+    const auto& variant = GetParam();
+    unsigned int seed = 79;
+    for(const auto& nchw :
+        std::vector<NchwOperands>{{true, true, true}, {true, false, false}, {false, false, true}})
+    {
+        SCOPED_TRACE(std::to_string(nchw[0]) + std::to_string(nchw[1]) + std::to_string(nchw[2]));
+        const auto graph = buildConvGraph(variant.dtype, variant.problem, nchw);
+        ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, {disableBenchmarkingKnob()}));
+        EXPECT_GT(_workspaceSize, 0);
+        ASSERT_NO_FATAL_FAILURE(executeAndVerifyStorage(*graph, variant.dtype, seed++));
+    }
 }
 
 #endif // HKP_TEST_GFX950_CONV_FWD_AOT

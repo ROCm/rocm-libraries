@@ -209,12 +209,26 @@ inline std::vector<DgradVariant> dtypeVariants()
             DgradVariant{"Bf16", DataType::BFLOAT16, std::nullopt}};
 }
 
+/// Which of dY, W and dX a graph stores packed NCHW (W as KCYX) rather than NHWC.
+using NchwOperands = std::array<bool, 3>;
+
+/// Packed strides of hipDNN [N, C, H, W] @p dims, NCHW when @p nchw and NHWC otherwise.
+inline std::vector<int64_t> packedStrides(const std::vector<int64_t>& dims, bool nchw)
+{
+    const auto c = dims[1];
+    const auto h = dims[2];
+    const auto w = dims[3];
+    return nchw ? std::vector<int64_t>{c * h * w, h * w, w, 1}
+                : std::vector<int64_t>{c * h * w, 1, w * c, c};
+}
+
 /// @p alignment is each tensor's declared byte alignment; anything but 16 makes the graph
-/// need graph schema 1.3.0.
+/// need graph schema 1.3.0. @p nchw marks the operands stored NCHW.
 inline std::shared_ptr<Graph> buildDgradGraph(DataType dtype,
                                               const DgradProblem& problem,
                                               const std::string& name,
-                                              int64_t alignment = 16)
+                                              int64_t alignment = 16,
+                                              const NchwOperands& nchw = {})
 {
     auto graph = std::make_shared<Graph>();
     graph->set_name(name)
@@ -224,21 +238,21 @@ inline std::shared_ptr<Graph> buildDgradGraph(DataType dtype,
 
     const auto ho = problem.ho();
     const auto wo = problem.wo();
-    // dY [N, K, Ho, Wo] stored NHWK.
+    // dY [N, K, Ho, Wo] stored NHWK (or NKHW).
     const auto dy = std::make_shared<TensorAttributes>();
     dy->set_uid(DY_UID)
         .set_name("DY")
         .set_dim({problem.n, problem.k, ho, wo})
-        .set_stride({problem.k * ho * wo, 1, wo * problem.k, problem.k})
+        .set_stride(packedStrides({problem.n, problem.k, ho, wo}, nchw[0]))
         .set_data_type(dtype)
         .set_alignment(alignment);
-    // W [K, C/groups, Y, X] stored KYXC over the group's channels.
+    // W [K, C/groups, Y, X] stored KYXC (or KCYX) over the group's channels.
     const auto cpg = problem.cpg();
     const auto w = std::make_shared<TensorAttributes>();
     w->set_uid(W_UID)
         .set_name("W")
         .set_dim({problem.k, cpg, problem.y, problem.x})
-        .set_stride({cpg * problem.y * problem.x, 1, problem.x * cpg, cpg})
+        .set_stride(packedStrides({problem.k, cpg, problem.y, problem.x}, nchw[1]))
         .set_data_type(dtype)
         .set_alignment(alignment);
 
@@ -248,11 +262,11 @@ inline std::shared_ptr<Graph> buildDgradGraph(DataType dtype,
         .set_stride({problem.strideH, problem.strideW})
         .set_dilation({problem.dilationH, problem.dilationW});
     const auto dx = graph->conv_dgrad(dy, w, attributes);
-    // dX [N, C, Hi, Wi] stored NHWC.
+    // dX [N, C, Hi, Wi] stored NHWC (or NCHW).
     dx->set_uid(DX_UID)
         .set_name("DX")
         .set_dim({problem.n, problem.c, problem.hi, problem.wi})
-        .set_stride({problem.c * problem.hi * problem.wi, 1, problem.wi * problem.c, problem.c})
+        .set_stride(packedStrides({problem.n, problem.c, problem.hi, problem.wi}, nchw[2]))
         .set_output(true)
         .set_data_type(dtype)
         .set_alignment(alignment);
@@ -608,10 +622,12 @@ protected:
         return Traits::graphs().at(variant.graph.value());
     }
 
-    static std::shared_ptr<Graph>
-        buildGraph(DataType dtype, const DgradProblem& problem, int64_t alignment = 16)
+    static std::shared_ptr<Graph> buildGraph(DataType dtype,
+                                             const DgradProblem& problem,
+                                             int64_t alignment = 16,
+                                             const NchwOperands& nchw = {})
     {
-        return buildDgradGraph(dtype, problem, Traits::GRAPH_NAME, alignment);
+        return buildDgradGraph(dtype, problem, Traits::GRAPH_NAME, alignment, nchw);
     }
 
     /// How many catalog instances of @p variant serve @p graph in @p dtype.
@@ -694,10 +710,13 @@ protected:
         ASSERT_TRUE(error.empty()) << error;
     }
 
-    Reference makeReference(const DgradVariant& variant, const DgradProblem& problem, unsigned seed)
+    Reference makeReference(const DgradVariant& variant,
+                            const DgradProblem& problem,
+                            unsigned seed,
+                            const NchwOperands& nchw = {})
     {
         // Any built graph of the problem has the same tensors as every plan's graph.
-        const auto graph = buildGraph(variant.dtype, problem);
+        const auto graph = buildGraph(variant.dtype, problem, 16, nchw);
         const auto built = graph->build_operation_graph(_handle);
         EXPECT_EQ(built.code, ErrorCode::OK) << built.err_msg;
         Reference reference;
@@ -1185,6 +1204,50 @@ protected:
         }
     }
 
+    /// A graph holding dY, W or dX packed NCHW (W as KCYX) is served through NHWC copies
+    /// in the workspace: the plan transposes its NCHW inputs in, runs the NHWC kernels,
+    /// and transposes an NCHW dX out. The problems make the run-time choice of vector
+    /// width land on each shipped width (rows and cols of 64 x 196, 64 x 256, 64 x 210 and
+    /// 64 x 225 choose 4, 8, 2 and 1; a 3x3 filter's [C, 9] always 1), each operand NCHW
+    /// alone and all together, dense, grouped and depthwise, in both dtypes.
+    void servesNchwOperandsThroughTransposes()
+    {
+        struct NchwCase
+        {
+            std::string name;
+            DgradProblem problem;
+            NchwOperands nchw;
+        };
+        const NchwOperands all{true, true, true};
+        const std::vector<NchwCase> cases{
+            {"Width4", {2, 64, 64, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 1}, all},
+            {"Width8", {2, 64, 64, 16, 16, 3, 3, 1, 1, 1, 1, 1, 1, 1}, all},
+            {"Width2", {2, 64, 64, 14, 15, 3, 3, 1, 1, 1, 1, 1, 1, 1}, all},
+            {"Width1Strided", {2, 64, 64, 29, 29, 3, 3, 2, 2, 1, 1, 1, 1, 1}, all},
+            {"DyOnly", {2, 64, 64, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 1}, {true, false, false}},
+            {"WOnly", {2, 64, 64, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 1}, {false, true, false}},
+            {"DxOnly", {2, 64, 64, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 1}, {false, false, true}},
+            {"Pointwise", {2, 64, 128, 14, 14, 1, 1, 1, 1, 0, 0, 1, 1, 1}, all},
+            {"Grouped", {2, 64, 64, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 4}, all},
+            {"Depthwise", {2, 64, 64, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 64}, all}};
+        unsigned int seed = 211;
+        for(const auto& variant : dtypeVariants())
+        {
+            for(const auto& nchwCase : cases)
+            {
+                SCOPED_TRACE(variant.name + " " + nchwCase.name);
+                auto reference = makeReference(variant, nchwCase.problem, seed++, nchwCase.nchw);
+                const auto graph = buildGraph(variant.dtype, nchwCase.problem, 16, nchwCase.nchw);
+                ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, {benchmarkingKnob(false)}));
+                int64_t workspaceSize = -1;
+                ASSERT_EQ(graph->get_workspace_size(workspaceSize).code, ErrorCode::OK);
+                // Every NCHW operand but a 1x1 filter (the same bytes either way) is copied.
+                EXPECT_GT(workspaceSize, 0);
+                ASSERT_NO_FATAL_FAILURE(executeAndVerify(*graph, variant.dtype, reference));
+            }
+        }
+    }
+
     /// Every selectable instance of the dtype is pinned on every graph whose capability it
     /// could serve; the engine must accept exactly the counts of the graphs, each accepted
     /// instance must match the reference, and every instance must run at least once.
@@ -1202,9 +1265,10 @@ protected:
             }
             if(kernel.family == HELPER_FAMILY)
             {
-                // The table-upload kernel copies int32 words whatever the dtype; its fp16
-                // tag only fills the KMD field, so it is not one of the dtype's helpers.
-                if(kernel.variant != "table_upload")
+                // The table-upload kernel copies int32 words and the NCHW transposes
+                // 16-bit elements whatever the dtype; their fp16 tag only fills the KMD
+                // field, so they are not among the dtype's helpers.
+                if(kernel.variant != "table_upload" && kernel.variant != "nchw_transpose")
                 {
                     ++helpers;
                 }

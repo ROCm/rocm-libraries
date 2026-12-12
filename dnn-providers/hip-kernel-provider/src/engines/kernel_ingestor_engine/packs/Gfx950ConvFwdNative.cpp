@@ -36,6 +36,7 @@
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/LaunchKernelDefinition.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotGraphPredicates.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvNchwTranspose.hpp"
 #include "engines/kernel_ingestor_engine/packs/Gfx950ConvFwdAotSelection.hpp"
 #include "engines/kernel_ingestor_engine/packs/Gfx950ConvFwdGeometry.hpp"
 
@@ -56,6 +57,10 @@ constexpr std::string_view Y_TOKEN = "gfx950_conv_fwd.y.uid";
 /// instead of walking the graph again for every kernel: problemTokenValues() order.
 /// Private (`_`): the graph features already describe the problem, so this is no feature.
 constexpr std::string_view PROBLEM_TOKEN = "_gfx950_conv_fwd.problem";
+constexpr size_t PROBLEM_TOKEN_SIZE = 21;
+/// The engine's name, which files its NCHW transposes (conv_nchw::transposeRegistry).
+constexpr std::string_view AOT_ENGINE_NAME = "hipkernel:Gfx950ConvFwdAot";
+constexpr int64_t AOT_WAVE_SIZE = 64;
 
 struct Binding
 {
@@ -76,6 +81,9 @@ struct MatchedProblem
     std::vector<int64_t> batchChunks;
     /// Whether geometry is the whole problem's, so a single-launch kernel can run it.
     bool wholeGeometry = true;
+    /// How the graph stores X, W and Y.
+    std::array<conv_aot::Layout, 3> layouts{
+        conv_aot::Layout::NHWC, conv_aot::Layout::NHWC, conv_aot::Layout::NHWC};
 };
 
 /// The AOT problem block of one family's ABI, the arguments after the leading six.
@@ -105,6 +113,10 @@ struct ConvLaunch
     // `= {}` keeps the two-field aggregate inits clear of -Wmissing-field-initializers.
     // NOLINTNEXTLINE(readability-redundant-member-init)
     std::vector<BatchChunkLaunch> batchChunks = {};
+    /// The NHWC copies of the graph's NCHW operands, after workspaceBytes of the split-C
+    /// partial sums; its workspaceBytes is the launch's whole workspace.
+    // NOLINTNEXTLINE(readability-redundant-member-init)
+    conv_nchw::Staging staging = {};
 };
 
 const data_objects::TensorAttributes* findTensor(const MatchContext& context, int64_t uid)
@@ -114,18 +126,20 @@ const data_objects::TensorAttributes* findTensor(const MatchContext& context, in
     return it == tensors.end() ? nullptr : it->second;
 }
 
-using conv_aot::hasPackedNhwcStrides;
 using conv_aot::hasSpatialRankTwo;
 using conv_aot::isDeviceTensor;
+using conv_aot::packedLayout;
 
-/// Whether @p output is packed NHWK with @p matched's inferred convolution dimensions.
+/// Whether @p output is packed in @p matched's output layout (NHWK, or NKHW through an
+/// NHWC copy) with @p matched's inferred convolution dimensions.
 /// hipDNN's frontend infers a sole, non-virtual graph output's dims/strides during
 /// Graph::build()'s validate() pass, strictly before engine matching, so this already
 /// holds by match time -- matchProblem relies on it to decline a graph whose output
-/// isn't NHWK instead of matching it and failing later in prepare().
+/// isn't packed instead of matching it and failing later in prepare().
 bool outputMatches(const data_objects::TensorAttributes* output, const MatchedProblem& matched)
 {
-    return hasPackedNhwcStrides(output) && output->dims()->Get(0) == matched.problem.n
+    return conv_aot::hasPackedStrides(output, matched.layouts[2])
+           && output->dims()->Get(0) == matched.problem.n
            && output->dims()->Get(1) == matched.problem.k
            && output->dims()->Get(2) == matched.geometry.ho
            && output->dims()->Get(3) == matched.geometry.wo;
@@ -134,13 +148,15 @@ bool outputMatches(const data_objects::TensorAttributes* output, const MatchedPr
 /// The match of @p problem: its whole geometry, or, for a batch rocKE runs in pieces
 /// (conv::nongroupedBatchChunks) whose tensors pass the i32 launch ABI, its largest
 /// chunk's, which only a batch-split launch reads.
-std::optional<MatchedProblem>
-    matchedOf(const Binding& binding, const conv::Problem& problem, data_objects::DataType dtype)
+std::optional<MatchedProblem> matchedOf(const Binding& binding,
+                                        const conv::Problem& problem,
+                                        data_objects::DataType dtype,
+                                        const std::array<conv_aot::Layout, 3>& layouts)
 {
     auto chunks = conv::nongroupedBatchChunks(problem);
     if(const auto geometry = conv::deriveGeometry(problem))
     {
-        return MatchedProblem{binding, problem, *geometry, dtype, std::move(chunks), true};
+        return MatchedProblem{binding, problem, *geometry, dtype, std::move(chunks), true, layouts};
     }
     if(chunks.empty())
     {
@@ -153,7 +169,7 @@ std::optional<MatchedProblem>
     {
         return std::nullopt;
     }
-    return MatchedProblem{binding, problem, *geometry, dtype, std::move(chunks), false};
+    return MatchedProblem{binding, problem, *geometry, dtype, std::move(chunks), false, layouts};
 }
 
 std::optional<MatchedProblem> matchProblem(const MatchContext& context)
@@ -193,9 +209,17 @@ std::optional<MatchedProblem> matchProblem(const MatchContext& context)
     const auto* w = findTensor(context, binding.w);
     const auto* y = findTensor(context, binding.y);
     if(binding.x == binding.w || binding.x == binding.y || binding.w == binding.y
-       || !isDeviceTensor(x) || !isDeviceTensor(w) || !isDeviceTensor(y) || !hasPackedNhwcStrides(x)
-       || !hasPackedNhwcStrides(w) || x->data_type() != w->data_type()
-       || x->data_type() != y->data_type())
+       || !isDeviceTensor(x) || !isDeviceTensor(w) || !isDeviceTensor(y)
+       || x->data_type() != w->data_type() || x->data_type() != y->data_type())
+    {
+        return std::nullopt;
+    }
+    // Each operand packed NHWC or NCHW (W as KYXC or KCYX), the latter through an NHWC
+    // copy (conv_nchw).
+    const auto xLayout = packedLayout(x);
+    const auto wLayout = packedLayout(w);
+    const auto yLayout = packedLayout(y);
+    if(!xLayout || !wLayout || !yLayout)
     {
         return std::nullopt;
     }
@@ -232,7 +256,7 @@ std::optional<MatchedProblem> matchProblem(const MatchContext& context)
     // but no packaged pointwise binary is grouped (the adapter refuses to build one) and
     // conv::implicitGemmServes gives a grouped graph only grouped binaries, which index
     // through their descriptors.
-    auto matched = matchedOf(binding, problem, x->data_type());
+    auto matched = matchedOf(binding, problem, x->data_type(), {*xLayout, *wLayout, *yLayout});
     if(!matched || !outputMatches(y, *matched))
     {
         return std::nullopt;
@@ -240,8 +264,9 @@ std::optional<MatchedProblem> matchProblem(const MatchContext& context)
     return matched;
 }
 
-/// PROBLEM_TOKEN's value: the binding, the problem in conv::Problem's field order, then
-/// the dtype. The geometry is derived from the problem again on reading.
+/// PROBLEM_TOKEN's value: the binding, the problem in conv::Problem's field order, the
+/// dtype, then the layouts of X, W and Y. The geometry is derived from the problem again
+/// on reading.
 std::vector<int64_t> problemTokenValues(const MatchedProblem& matched)
 {
     const auto& p = matched.problem;
@@ -262,7 +287,10 @@ std::vector<int64_t> problemTokenValues(const MatchedProblem& matched)
             p.dilationH,
             p.dilationW,
             p.groups,
-            static_cast<int64_t>(matched.dtype)};
+            static_cast<int64_t>(matched.dtype),
+            static_cast<int64_t>(matched.layouts[0]),
+            static_cast<int64_t>(matched.layouts[1]),
+            static_cast<int64_t>(matched.layouts[2])};
 }
 
 /// The problem graphMatches resolved for @p context, read back from @p bound: the SDK
@@ -275,15 +303,21 @@ std::optional<MatchedProblem> matchedFromBound(const MatchContext& context,
     const auto it = bound.find(s_problemToken);
     const auto* values
         = it == bound.end() ? nullptr : std::get_if<std::vector<int64_t>>(&it->second);
-    if(values == nullptr || values->size() != 18)
+    if(values == nullptr || values->size() != PROBLEM_TOKEN_SIZE)
     {
         return matchProblem(context);
     }
     const auto& v = *values;
     const conv::Problem problem{
         v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15], v[16]};
-    return matchedOf(
-        Binding{v[0], v[1], v[2]}, problem, static_cast<data_objects::DataType>(v[17]));
+    const auto layout = [](int64_t value) {
+        return value == static_cast<int64_t>(conv_aot::Layout::NCHW) ? conv_aot::Layout::NCHW
+                                                                     : conv_aot::Layout::NHWC;
+    };
+    return matchedOf(Binding{v[0], v[1], v[2]},
+                     problem,
+                     static_cast<data_objects::DataType>(v[17]),
+                     {layout(v[18]), layout(v[19]), layout(v[20])});
 }
 
 std::optional<BoundTokens> graphMatches(const MatchContext& context)
@@ -712,10 +746,23 @@ AotPrepared decodeAot(const KernelDefinition& kernel)
 
 /// The KernelPrepareFn registered under the AOT kernel matcher's symbol: the SDK runs it
 /// once per kernel when the engine loads, so matching a graph reads AotPrepared instead
-/// of parsing about fifty metadata fields per kernel.
+/// of parsing about fifty metadata fields per kernel. It also files each NCHW transpose
+/// kernel (conv_nchw::fileTranspose). Must not throw.
 std::shared_ptr<const void> aotPrepare(const KernelDefinition& kernel)
 {
-    return std::make_shared<const AotPrepared>(decodeAot(kernel));
+    try
+    {
+        auto prepared = std::make_shared<const AotPrepared>(decodeAot(kernel));
+        if(!prepared->instance)
+        {
+            conv_nchw::fileTranspose(AOT_ENGINE_NAME, AOT_WAVE_SIZE, kernel);
+        }
+        return prepared;
+    }
+    catch(...)
+    {
+        return nullptr;
+    }
 }
 
 /// @p kernel's AotPrepared: the one aotPrepare stored, or one decoded into @p scratch for
@@ -810,6 +857,29 @@ std::optional<ConvLaunch> batchSplitLaunch(const MatchedProblem& matched,
     return launch;
 }
 
+/// The NHWC copies of @p matched's NCHW operands (X, W, Y), after @p base bytes of the
+/// kernel's own workspace. Byte counts are the whole tensors', also for a batch-split
+/// kernel, whose chunks walk the copies.
+conv_nchw::Staging stagingOf(const MatchedProblem& matched, int64_t base)
+{
+    const auto& p = matched.problem;
+    const auto& g = matched.geometry;
+    return conv_nchw::stage(
+        base,
+        {conv_nchw::Operand{
+             matched.layouts[0], true, p.n, p.c, p.hi * p.wi, 2 * p.n * p.c * p.hi * p.wi},
+         conv_nchw::Operand{matched.layouts[1],
+                            true,
+                            p.k,
+                            p.c / p.groups,
+                            p.y * p.x,
+                            2 * p.k * (p.c / p.groups) * p.y * p.x},
+         conv_nchw::Operand{
+             matched.layouts[2], false, p.n, p.k, g.ho * g.wo, 2 * p.n * p.k * g.ho * g.wo}});
+}
+
+/// The launch of @p kernel on @p matched: its instance's (aotInstanceLaunch), with a
+/// transpose in the engine for every NCHW operand.
 std::optional<ConvLaunch> aotKernelFits(const MatchedProblem& matched,
                                         const KernelDefinition& kernel)
 {
@@ -820,7 +890,17 @@ std::optional<ConvLaunch> aotKernelFits(const MatchedProblem& matched,
     {
         return std::nullopt;
     }
-    return aotInstanceLaunch(matched, *prepared.instance);
+    auto launch = aotInstanceLaunch(matched, *prepared.instance);
+    if(!launch)
+    {
+        return std::nullopt;
+    }
+    launch->staging = stagingOf(matched, launch->workspaceBytes);
+    if(!conv_nchw::stagingVariants(AOT_ENGINE_NAME, conv_nchw::archiveOf(kernel), launch->staging))
+    {
+        return std::nullopt;
+    }
+    return launch;
 }
 
 bool aotKernelMatches(const MatchContext& context,
@@ -1065,6 +1145,22 @@ public:
         _batchChunks = std::move(chunks);
         _wholeBytes = wholeBytes;
     }
+    /// The NHWC copies of the graph's NCHW operands, after the split-C partial sums.
+    const conv_nchw::Staging& staging() const
+    {
+        return _staging;
+    }
+    /// The loaded transpose of each staged operand.
+    const std::vector<conv_nchw::PreparedTranspose>& transposes() const
+    {
+        return _transposes;
+    }
+    void setStaging(conv_nchw::Staging staging,
+                    std::vector<conv_nchw::PreparedTranspose> transposes)
+    {
+        _staging = std::move(staging);
+        _transposes = std::move(transposes);
+    }
 
 private:
     // Holds both the program/module and its kernel view; owns no MatchContext data.
@@ -1076,6 +1172,8 @@ private:
     int64_t _workspaceBytes;
     std::vector<PreparedBatchChunk> _batchChunks;
     std::array<int64_t, 3> _wholeBytes{};
+    conv_nchw::Staging _staging;
+    std::vector<conv_nchw::PreparedTranspose> _transposes;
 };
 
 /// One launch of @p kernel: A*, B*, D*, A_bytes:i32, B_bytes:i32, D_bytes:i32, then the
@@ -1131,14 +1229,11 @@ public:
                           const KernelDefinition& kernel) const override
     {
         // Implicit GEMM uses registers and statically allocated LDS only, the direct
-        // kernels at most static LDS; only a split-C kernel's partial sums need scratch.
-        if(_launchNames.empty())
-        {
-            return 0;
-        }
+        // kernels at most static LDS; only a split-C kernel's partial sums and the NHWC
+        // copies of NCHW operands need scratch.
         const auto matched = matchProblem(context);
         const auto launch = matched ? _fits(*matched, kernel) : std::nullopt;
-        return launch ? static_cast<size_t>(launch->workspaceBytes) : 0;
+        return launch ? static_cast<size_t>(launch->staging.workspaceBytes) : 0;
     }
 
     std::unique_ptr<PreparedDispatch> prepare(const MatchContext& context,
@@ -1171,29 +1266,12 @@ public:
                   code.setSharedMemBytes(0);
                   return code;
               };
-        if(!launch->batchChunks.empty())
-        {
-            return prepareBatchSplit(*matched, *launch, load, kernel);
-        }
-        if(!launch->reduce)
-        {
-            return std::make_unique<PreparedConvFwd>(load(kernel, launch->geometry),
-                                                     std::nullopt,
-                                                     matched->binding,
-                                                     matched->geometry.tensorBytes,
-                                                     launch->kernargs,
-                                                     0);
-        }
-        // The fold takes the forward direct-conv arguments of the conv pass (rocKE runs
-        // both with one ConvArgs), so one kernarg block serves both launches.
-        auto conv = load(launchKernelDefinition(kernel, SPLIT_C_CONV_LAUNCH), launch->geometry);
-        auto reduce = load(launchKernelDefinition(kernel, SPLIT_C_REDUCE_LAUNCH), *launch->reduce);
-        return std::make_unique<PreparedConvFwd>(std::move(conv),
-                                                 std::move(reduce),
-                                                 matched->binding,
-                                                 matched->geometry.tensorBytes,
-                                                 launch->kernargs,
-                                                 launch->workspaceBytes);
+        auto prepared = prepareConv(*matched, *launch, load, kernel);
+        prepared->setStaging(
+            launch->staging,
+            conv_nchw::prepareTransposes(
+                _loader, context, AOT_ENGINE_NAME, conv_nchw::archiveOf(kernel), launch->staging));
+        return prepared;
     }
 
     void launch(const Handle& handle,
@@ -1225,27 +1303,60 @@ public:
             }
         }
         const auto stream = handle.getStream();
-        if(!convPrepared.batchChunks().empty())
+        const std::array<void*, 3> tensors{a.ptr, b.ptr, d.ptr};
+        const auto& staging = convPrepared.staging();
+        if(!staging.operands.empty()
+           && (workspace == nullptr || reinterpret_cast<uintptr_t>(workspace) % 16 != 0))
         {
-            launchBatchSplit(convPrepared, stream, {a.ptr, b.ptr, d.ptr});
-            return;
+            throw hipdnn_plugin_sdk::HipdnnPluginException(
+                HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                "gfx950_conv_fwd on NCHW operands requires a workspace aligned to 16 bytes");
         }
-        const auto& bytes = convPrepared.bytes();
         if(!conv::bufferRangesDoNotOverlap({reinterpret_cast<uintptr_t>(a.ptr),
                                             reinterpret_cast<uintptr_t>(b.ptr),
                                             reinterpret_cast<uintptr_t>(d.ptr)},
-                                           bytes))
+                                           convPrepared.batchChunks().empty()
+                                               ? wholeBytes(convPrepared.bytes())
+                                               : convPrepared.wholeBytes()))
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
                 HIPDNN_PLUGIN_STATUS_BAD_PARAM,
                 "gfx950_conv_fwd requires nonoverlapping input, filter, and output storage");
         }
+        // The kernels address the NHWC copies of NCHW operands: the inputs are transposed
+        // into them first and the output out of its copy last, all on the launch stream.
+        const auto operands = conv_nchw::kernelOperands(staging, tensors, workspace);
+        conv_nchw::launchTransposes(convPrepared.transposes(), stream, true, tensors, workspace);
+        launchConv(convPrepared, stream, operands, workspace);
+        conv_nchw::launchTransposes(convPrepared.transposes(), stream, false, tensors, workspace);
+    }
+
+private:
+    static std::array<int64_t, 3> wholeBytes(const std::array<int32_t, 3>& bytes)
+    {
+        return {bytes[0], bytes[1], bytes[2]};
+    }
+
+    /// The convolution's own launches on @p operands, the tensors in NHWC (the graph's or
+    /// their copies): every chunk of a batch-split kernel, or the kernel, or a split-C
+    /// kernel's conv pass and fold through the partial sums at the start of @p workspace.
+    static void launchConv(const PreparedConvFwd& convPrepared,
+                           hipStream_t stream,
+                           const std::array<void*, 3>& operands,
+                           void* workspace)
+    {
+        if(!convPrepared.batchChunks().empty())
+        {
+            launchBatchSplit(convPrepared, stream, operands);
+            return;
+        }
+        const auto& bytes = convPrepared.bytes();
         auto* reduce = convPrepared.reduceKernelForStream(stream);
         if(reduce == nullptr)
         {
             launchConvKernel(convPrepared.kernelForStream(stream),
                              stream,
-                             {a.ptr, b.ptr, d.ptr},
+                             operands,
                              bytes,
                              convPrepared.kernargs());
             return;
@@ -1256,16 +1367,19 @@ public:
         // masked-access offset (so its byte count is an i32); the fold reads them through
         // A and writes the output through D. B is unused by the fold.
         const auto workspaceBytes = static_cast<int32_t>(convPrepared.workspaceBytes());
+        const auto* a = operands[0];
+        const auto* b = operands[1];
+        auto* d = operands[2];
         if(workspace == nullptr || reinterpret_cast<uintptr_t>(workspace) % 16 != 0
            || !conv::bufferRangesDoNotOverlap(
-               {reinterpret_cast<uintptr_t>(a.ptr),
-                reinterpret_cast<uintptr_t>(b.ptr),
+               {reinterpret_cast<uintptr_t>(a),
+                reinterpret_cast<uintptr_t>(b),
                 reinterpret_cast<uintptr_t>(workspace)},
                std::array<int32_t, 3>{bytes[0], bytes[1], workspaceBytes})
            || !conv::bufferRangesDoNotOverlap(
                {reinterpret_cast<uintptr_t>(workspace),
-                reinterpret_cast<uintptr_t>(b.ptr),
-                reinterpret_cast<uintptr_t>(d.ptr)},
+                reinterpret_cast<uintptr_t>(b),
+                reinterpret_cast<uintptr_t>(d)},
                std::array<int32_t, 3>{workspaceBytes, bytes[1], bytes[2]}))
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
@@ -1275,24 +1389,56 @@ public:
         }
         launchConvKernel(convPrepared.kernelForStream(stream),
                          stream,
-                         {a.ptr, b.ptr, workspace},
+                         {operands[0], operands[1], workspace},
                          {bytes[0], bytes[1], workspaceBytes},
                          convPrepared.kernargs());
         launchConvKernel(*reduce,
                          stream,
-                         {workspace, b.ptr, d.ptr},
+                         {workspace, operands[1], operands[2]},
                          {workspaceBytes, bytes[1], bytes[2]},
                          convPrepared.kernargs());
     }
 
-private:
+    /// The prepared convolution of @p launch, on NHWC operands: a batch-split kernel's
+    /// chunks, a single-launch kernel, or a split-C kernel's two launches.
+    template <typename Load>
+    static std::unique_ptr<PreparedConvFwd> prepareConv(const MatchedProblem& matched,
+                                                        const ConvLaunch& launch,
+                                                        const Load& load,
+                                                        const KernelDefinition& kernel)
+    {
+        if(!launch.batchChunks.empty())
+        {
+            return prepareBatchSplit(matched, launch, load, kernel);
+        }
+        if(!launch.reduce)
+        {
+            return std::make_unique<PreparedConvFwd>(load(kernel, launch.geometry),
+                                                     std::nullopt,
+                                                     matched.binding,
+                                                     matched.geometry.tensorBytes,
+                                                     launch.kernargs,
+                                                     0);
+        }
+        // The fold takes the forward direct-conv arguments of the conv pass (rocKE runs
+        // both with one ConvArgs), so one kernarg block serves both launches.
+        auto conv = load(launchKernelDefinition(kernel, SPLIT_C_CONV_LAUNCH), launch.geometry);
+        auto reduce = load(launchKernelDefinition(kernel, SPLIT_C_REDUCE_LAUNCH), *launch.reduce);
+        return std::make_unique<PreparedConvFwd>(std::move(conv),
+                                                 std::move(reduce),
+                                                 matched.binding,
+                                                 matched.geometry.tensorBytes,
+                                                 launch.kernargs,
+                                                 launch.workspaceBytes);
+    }
+
     /// A batch-split kernel: one code object per chunk, each with its own grid, over
     /// consecutive windows of the activation and output; the filter is whole in each.
     template <typename Load>
-    static std::unique_ptr<PreparedDispatch> prepareBatchSplit(const MatchedProblem& matched,
-                                                               const ConvLaunch& launch,
-                                                               const Load& load,
-                                                               const KernelDefinition& kernel)
+    static std::unique_ptr<PreparedConvFwd> prepareBatchSplit(const MatchedProblem& matched,
+                                                              const ConvLaunch& launch,
+                                                              const Load& load,
+                                                              const KernelDefinition& kernel)
     {
         const auto& problem = matched.problem;
         const auto& geometry = matched.geometry;
@@ -1324,21 +1470,12 @@ private:
         return prepared;
     }
 
-    /// Each chunk of a batch-split kernel in order on one stream, after checking the whole
-    /// tensors do not overlap: each chunk sees only its own windows.
+    /// Each chunk of a batch-split kernel in order on one stream (launch() checked the
+    /// whole tensors do not overlap): each chunk sees only its own windows.
     static void launchBatchSplit(const PreparedConvFwd& prepared,
                                  hipStream_t stream,
                                  const std::array<void*, 3>& pointers)
     {
-        if(!conv::bufferRangesDoNotOverlap({reinterpret_cast<uintptr_t>(pointers[0]),
-                                            reinterpret_cast<uintptr_t>(pointers[1]),
-                                            reinterpret_cast<uintptr_t>(pointers[2])},
-                                           prepared.wholeBytes()))
-        {
-            throw hipdnn_plugin_sdk::HipdnnPluginException(
-                HIPDNN_PLUGIN_STATUS_BAD_PARAM,
-                "gfx950_conv_fwd requires nonoverlapping input, filter, and output storage");
-        }
         for(const auto& chunk : prepared.batchChunks())
         {
             launchConvKernel(chunk.code.kernelForStream(stream),
