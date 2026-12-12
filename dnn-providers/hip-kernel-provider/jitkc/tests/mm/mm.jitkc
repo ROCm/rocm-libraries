@@ -83,6 +83,10 @@ code:
     jitkc.wait{vm = 0}
     jitkc.wait{lgkm = 0, exp = 0}
     jitkc.wait{vs = 0}
+  elseif c == "wait_wide" then
+    -- an LDS count above KMCNT's range (gfx12: 5 bits): dscnt takes it, kmcnt saturates at 31
+    x[i] = x[i + 64]
+    jitkc.wait{lgkm = 40}
   elseif c == "lds_nowait" then
     local buf = jitkc.lds("f32", 64)
     buf[i] = x[i]

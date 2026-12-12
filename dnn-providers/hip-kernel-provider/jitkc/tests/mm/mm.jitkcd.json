@@ -13,7 +13,7 @@
   "knobs": [
     {"name": "case", "type": "enum", "role": "semantic", "default": "rmw_all",
      "values": ["rmw_all", "rmw_md", "fadd_native", "fadd_plain", "fmax_native", "pk_f16", "pk_bf16", "pk_lds", "pk_plain", "lds_atomics", "cas", "fence", "flags",
-                "spin", "wait", "lds_nowait", "cluster", "last_use", "invariant",
+                "spin", "wait", "wait_wide", "lds_nowait", "cluster", "last_use", "invariant",
                 "dma_nowait", "dma_lds",
                 "umin", "nontemporal", "facts", "asm", "asm_ptr", "shuffle", "fcmp", "trunc", "ptr_select", "ptrtoint32", "alias",
                 "bad_asm", "bad_shuffle", "bad_fcmp_int", "bad_alias",
