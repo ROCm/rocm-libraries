@@ -194,6 +194,14 @@ bool HipFlash2FwdPlanBuilder::isApplicable(const Handle& handle,
                                    + std::to_string(numHeadsQ) + " kv=" + std::to_string(numHeadsKv)
                                    + ")");
 
+    // The kernels take a single KV head count and read V at K's head
+    // (hq / (num_heads_q / num_heads_k)), so a V whose head count differs from
+    // K's would be read at the wrong heads, or past its end when it has fewer.
+    HIP_KERNEL_RETURN_FALSE_IF(vTensor->dims()->Get(1) != kTensor->dims()->Get(1),
+                               "num_heads_v must equal num_heads_kv (k="
+                                   + std::to_string(kTensor->dims()->Get(1))
+                                   + " v=" + std::to_string(vTensor->dims()->Get(1)) + ")");
+
     // Flash2 shape variables (declare before guards that reference them)
     const int seqLenQ = static_cast<int>(qTensor->dims()->Get(2));
     const int seqLenKv = static_cast<int>(kTensor->dims()->Get(2));
