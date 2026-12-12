@@ -2897,6 +2897,19 @@ leave them out (`rows_padded_layout` in the load stats). stage05 takes
 `--catalog v5`; preflight refuses it with a tilewright module that lacks the
 catalog.
 
+The configs of the cluster identity rule (`cd_th_v1`,
+`lib/kernel_identity.py`) read the cluster shape and the three raw temporal
+hints through one attribute spec (`cluster_dim_x`, `cluster_dim_y`,
+`temporal_hint_a`, `temporal_hint_b`, `temporal_hint_d`;
+`tests/test_configs.py`). TensileLite hands the engine each from the
+solution's size mapping (`makeAttributes` in `TilewrightRanker.hpp`), and
+stage04 writes them into `kernels.json` from the library (`lib/dat.py`, the
+same names in the same order). An attribute a `kernels.json` lacks, as one
+written before the pipeline wrote it does, reads the spec's default for every
+kernel, as the engine reads one TensileLite does not hand it; stage05 warns
+when the spec names an attribute no kernel of its data carries. Write
+`kernels.json` again from the library to train on its values.
+
 stage05 whitens each feature with its cell's statistics: (x - mean) / std,
 dividing by 1 when the std is below 1e-6. An item feature whose stored std is
 below 1e-3 was constant in training (such as the occupancy when every kernel

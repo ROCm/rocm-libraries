@@ -172,6 +172,7 @@ train:
     - {name: cluster_dim_y, default: 1, transform: identity}
     - {name: temporal_hint_a, default: 0, transform: identity}
     - {name: temporal_hint_b, default: 0, transform: identity}
+    - {name: temporal_hint_d, default: 0, transform: identity}
   whitelist: none
   smart_k: 0
   cascade_k: 16

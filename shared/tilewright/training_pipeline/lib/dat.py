@@ -331,6 +331,7 @@ _ATTRIBUTE_KEYS: Tuple[Tuple[Tuple[str, ...], str, Tuple[int, ...], bool], ...] 
     (("non_temporal_b",), "nonTemporalB", (0,), True),
     (("temporal_hint_a",), "temporalHintA", (0,), False),
     (("temporal_hint_b",), "temporalHintB", (0,), False),
+    (("temporal_hint_d",), "temporalHintD", (0,), False),
     (("has_temporal_hint",), "hasTemporalHint", (0,), False),
     (("adaptive_gemm_ntab",), "adaptiveGemmNTAB", (0,), False),
     (("custom_main_loop_scheduling",), "customMainLoopScheduling", (0,), True),
