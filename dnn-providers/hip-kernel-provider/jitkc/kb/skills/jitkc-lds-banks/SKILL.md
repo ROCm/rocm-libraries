@@ -35,7 +35,7 @@ stores have one, so their conflicts below it are free). Each entry carries its e
    `SQ_LDS_BANK_CONFLICT` per MFMA (`gpu/cdna-profiling.md`).
 3. **Compare targets**: run the same addresses with each `--arch`; a shared result does not make one target's row
    stand for another's.
-4. **Add or verify a target** (GPU, Alola for targets the laptop lacks):
+4. **Add or verify a target** (on a machine with that GPU):
    - `jitkc_lds.py --probe-bundle DIR --jitkc BUILD/jitkc --targets gfxN` compiles the probe's code objects and
      writes its pattern files (CPU only);
    - on the GPU: build `gpu/probes/lds_banks/host.cpp` against the node's ROCm and run
