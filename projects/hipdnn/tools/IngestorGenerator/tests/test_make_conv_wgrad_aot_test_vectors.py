@@ -1,0 +1,80 @@
+# Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+"""The committed golden test-vector header of the wgrad engine is what
+tools/make_conv_wgrad_aot_test_vectors.py writes from rocKE's catalog (through the
+enumerate tool) and the rocKE tree beside it, and it holds exactly the instances the shipped KDPs
+carry, so the C++ geometry tests cannot drift from the Python adapter or the
+catalog (no compile, no GPU)."""
+
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("numpy", reason="the rocKE builders need numpy")
+
+_TOOLS = Path(__file__).resolve().parent.parent / "tools"
+sys.path.insert(0, str(_TOOLS))
+
+import launch_surface  # noqa: E402
+import make_conv_wgrad_aot_test_vectors as tool  # noqa: E402
+
+_REPO = launch_surface.find_repo_root(_TOOLS)
+_ROCKE = _REPO / "dnn-providers" / "hip-kernel-provider" / "rocke"
+_PROVIDER = _REPO / "dnn-providers/hip-kernel-provider/src"
+_HEADER = (
+    _PROVIDER
+    / "tests/engines/kernel_ingestor_engine/packs/Gfx950ConvWgradAotTestVectors.hpp"
+)
+_BUNDLE = (
+    _PROVIDER / "engines/kernel_ingestor_engine/descriptors/rocKE/gfx950_conv_wgrad_aot"
+)
+_JOBS = min(16, os.cpu_count() or 1)
+
+
+def test_the_vectors_hold_exactly_the_shipped_instances():
+    header = _HEADER.read_text(encoding="utf-8")
+    in_vectors = re.findall(r"instance_id=([0-9a-f]{40})", header)
+    assert len(in_vectors) == len(set(in_vectors))
+    shipped = {
+        kernel["kernel_source"]["spec"]["instance_id"]
+        for path in _BUNDLE.glob("*.kdp.json")
+        for kernel in json.loads(path.read_text())["kernelDescriptors"]
+    }
+    assert set(in_vectors) == shipped
+
+
+def test_the_committed_vectors_are_what_the_tool_writes(tmp_path, monkeypatch):
+    """From the instance lists the enumerate tool writes from rocKE's catalog
+    (not the DVC copies, which may lag)."""
+    import enumerate_conv_wgrad_aot_instances as enumerate_tool
+
+    # Identities embed the LLVM flavor: lower as rocKE's catalog names it.
+    catalog = json.loads(
+        (
+            _ROCKE / "library/dispatch/grouped_convolution_instances/gfx950_wgrad.json"
+        ).read_text()
+    )
+    monkeypatch.setenv("ROCKE_LLVM_FLAVOR", catalog["instances"][0]["llvm_flavor"])
+    before = list(sys.path)
+    try:
+        lists = tmp_path / "lists"
+        assert enumerate_tool.main(["--output-dir", str(lists)]) == 0
+        instances = [
+            lists / enumerate_tool.INSTANCE_LIST.format(dtype=dtype)
+            for dtype in ("fp16", "bf16")
+        ]
+        out = tmp_path / _HEADER.name
+        argv = ["--rocke-root", str(_ROCKE), "--output", str(out)]
+        argv += ["--jobs", str(_JOBS), "--instances"] + [str(p) for p in instances]
+        assert tool.main(argv) == 0
+    finally:
+        sys.path[:] = before
+    assert out.read_text(encoding="utf-8") == _HEADER.read_text(encoding="utf-8"), (
+        f"{_HEADER.name} is stale: regenerate it with "
+        "tools/make_conv_wgrad_aot_test_vectors.py"
+    )

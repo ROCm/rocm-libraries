@@ -509,6 +509,7 @@ TEST(TestContainer, PinsEveryEnginesDeclaredGraphSchema)
         {"hipkernel:Gfx950ConvDgradAot", "1.3.0"},
         {"hipkernel:Gfx942ConvDgradAot", "1.3.0"},
         {"hipkernel:Gfx1250ConvDgradAot", "1.3.0"},
+        {"hipkernel:Gfx950ConvWgradAot", "1.3.0"},
         {"hipkernel:Gfx1151WmmaAttention", "1.4.0"},
         {std::string(hipdnn_data_sdk::utilities::ASM_SDPA_ENGINE_NAME), "1.6.0"},
         {"hipkernel:ResampleFwd", "1.4.0"},

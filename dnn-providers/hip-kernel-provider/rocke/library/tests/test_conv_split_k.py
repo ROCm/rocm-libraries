@@ -24,6 +24,7 @@ from kernels.common.conv_implicit_gemm_wgrad_two_stage import wgrad_workspace_nb
 from kernels.common.conv_split_k import (
     ATOMIC_16BIT_MAX_SPLIT_K,
     MAX_WGRAD_WS_BYTES,
+    WGRAD_ATOMIC_16BIT_MAX_SPLIT_K,
     parse_split_k_override,
     resolve_conv_split_k,
     select_split_k_wgrad,
@@ -230,19 +231,21 @@ def test_resolution_ignores_the_environment(monkeypatch):
 
 @pytest.mark.parametrize("dtype", ["bf16", "fp16"])
 def test_override_moves_a_16bit_atomic_past_its_limit_to_the_workspace(dtype):
-    over = 2 * ATOMIC_16BIT_MAX_SPLIT_K
+    # gfx950 wgrad holds to its own WGRAD_ATOMIC_16BIT_MAX_SPLIT_K, not the
+    # shared ATOMIC_16BIT_MAX_SPLIT_K (see wgrad_atomic_16bit_max_split_k).
+    over = 2 * WGRAD_ATOMIC_16BIT_MAX_SPLIT_K
     assert wgrad_atomic_epilogue_available(DENSE, dtype, None)[0]
-    at_cap = _wgrad(DENSE, dtype=dtype, override=ATOMIC_16BIT_MAX_SPLIT_K)
-    assert (at_cap.split_k, at_cap.two_stage) == (ATOMIC_16BIT_MAX_SPLIT_K, False)
+    at_cap = _wgrad(DENSE, dtype=dtype, override=WGRAD_ATOMIC_16BIT_MAX_SPLIT_K)
+    assert (at_cap.split_k, at_cap.two_stage) == (WGRAD_ATOMIC_16BIT_MAX_SPLIT_K, False)
     r = _wgrad(DENSE, dtype=dtype, override=over)
     assert (r.split_k, r.two_stage, r.requested) == (over, True, over)
 
 
 def test_override_holds_a_fixed_16bit_atomic_to_its_limit():
-    over = 2 * ATOMIC_16BIT_MAX_SPLIT_K
+    over = 2 * WGRAD_ATOMIC_16BIT_MAX_SPLIT_K
     r = _wgrad(DENSE, reduction="atomic", override=over)
     assert (r.split_k, r.two_stage, r.requested) == (
-        ATOMIC_16BIT_MAX_SPLIT_K,
+        WGRAD_ATOMIC_16BIT_MAX_SPLIT_K,
         False,
         over,
     )
@@ -864,3 +867,18 @@ def test_rdna_parts_size_the_wgrad_split_by_their_own_cus(arch, cus):
     assert d.split_k == WGRAD_ASSUMED_WAVES_PER_CU * cus
     # One die: a grouped launch needs no XCD snap.
     assert _ARCH_NUM_XCDS[arch] == 1
+
+
+@pytest.mark.parametrize("arch", ["gfx942", "gfx90a", "gfx1250"])
+def test_the_wgrad_16bit_atomic_cap_is_lowered_on_gfx950_only(arch):
+    from kernels.common.conv_split_k import wgrad_atomic_16bit_max_split_k
+
+    assert wgrad_atomic_16bit_max_split_k("gfx950") == WGRAD_ATOMIC_16BIT_MAX_SPLIT_K
+    assert wgrad_atomic_16bit_max_split_k(arch) == ATOMIC_16BIT_MAX_SPLIT_K
+
+
+@pytest.mark.parametrize("dtype", ["bf16", "fp16"])
+def test_gfx950_wgrad_holds_a_fixed_16bit_atomic_to_its_own_limit(dtype):
+    # The CK-formula fallback on gfx950 too (no cost model asked: an override).
+    r = _wgrad(FALLBACK_WGRAD, "gfx950", dtype, reduction="atomic", override=512)
+    assert (r.split_k, r.two_stage) == (WGRAD_ATOMIC_16BIT_MAX_SPLIT_K, False)

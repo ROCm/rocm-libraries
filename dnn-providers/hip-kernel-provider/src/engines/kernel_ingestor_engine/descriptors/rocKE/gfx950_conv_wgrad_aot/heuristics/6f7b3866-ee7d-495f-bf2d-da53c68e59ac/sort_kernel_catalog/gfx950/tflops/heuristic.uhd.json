@@ -1,0 +1,185 @@
+{
+  "version": "1.0",
+  "id": "3be57d6d-d2e0-47d5-a129-bf013d4062b8",
+  "name": "hipkernel:Gfx950ConvWgradAot (gfx950, 32 contribution(s))",
+  "adapter": "mlp_data",
+  "features_signature": [
+    "$device.memory_clock_rate",
+    "$device.peak_memory_bandwidth",
+    "$kernel.channels",
+    "$kernel.direct_variant",
+    "$kernel.dw16",
+    "$kernel.epilogue",
+    "$kernel.gather_grouped",
+    "$kernel.group_merge",
+    "$kernel.grouped",
+    "$kernel.kernel_family",
+    "$kernel.lane_ch",
+    "$kernel.lanes_c",
+    "$kernel.lanes_w",
+    "$kernel.lds_k_outer",
+    "$kernel.one_split",
+    "$kernel.pipeline",
+    "$kernel.prefetch",
+    "$kernel.prefetch_addr",
+    "$kernel.prefetch_global_regs",
+    "$kernel.q_tiles",
+    "$kernel.rows_per_chunk",
+    "$kernel.rows_per_seg",
+    "$kernel.split_k",
+    "$kernel.strip",
+    "$kernel.swz",
+    "$kernel.target_blocks",
+    "$kernel.threads",
+    "$kernel.tile_k",
+    "$kernel.tile_m",
+    "$kernel.tile_n",
+    "$kernel.two_stage",
+    "$kernel.unfold_n",
+    "$kernel.vector_size_a",
+    "$kernel.vector_size_b",
+    "$kernel.vector_size_c",
+    "$kernel.warp_m",
+    "$kernel.warp_n",
+    "$kernel.warp_tile_k",
+    "$kernel.warp_tile_m",
+    "$kernel.warp_tile_n",
+    "$kernel.wave_c16",
+    "$kernel.wave_k16",
+    "$kernel.wave_q4",
+    "$kernel.waves_c",
+    "$kernel.waves_k",
+    "$kernel.waves_q",
+    "$kernel.ws_replicas",
+    "$kernel.xcd_pair",
+    "$graph.arithmetic_intensity",
+    "$graph.flops",
+    "$graph.flops_by_type.ConvolutionWrwAttributes",
+    "$graph.logical_bytes",
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dilation[0]",
+        1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dilation[1]",
+        1
+      ]
+    },
+    "$graph.nodes[0].dw.data_type",
+    "$graph.nodes[0].dw.dims[0]",
+    "$graph.nodes[0].dw.dims[1]",
+    "$graph.nodes[0].dw.dims[2]",
+    "$graph.nodes[0].dw.dims[3]",
+    "$graph.nodes[0].dw.strides[0]",
+    "$graph.nodes[0].dw.strides[1]",
+    "$graph.nodes[0].dw.strides[2]",
+    "$graph.nodes[0].dw.strides[3]",
+    "$graph.nodes[0].dy.data_type",
+    "$graph.nodes[0].dy.dims[0]",
+    "$graph.nodes[0].dy.dims[1]",
+    "$graph.nodes[0].dy.dims[2]",
+    "$graph.nodes[0].dy.dims[3]",
+    "$graph.nodes[0].dy.strides[0]",
+    "$graph.nodes[0].dy.strides[2]",
+    "$graph.nodes[0].dy.strides[3]",
+    "$graph.nodes[0].flops",
+    {
+      "value_or_default": [
+        "$graph.nodes[0].post_padding[0]",
+        0
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].post_padding[1]",
+        0
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].pre_padding[0]",
+        0
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].pre_padding[1]",
+        0
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].stride[0]",
+        1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].stride[1]",
+        1
+      ]
+    },
+    "$graph.nodes[0].x.data_type",
+    "$graph.nodes[0].x.dims[0]",
+    "$graph.nodes[0].x.dims[1]",
+    "$graph.nodes[0].x.dims[2]",
+    "$graph.nodes[0].x.dims[3]",
+    "$graph.nodes[0].x.strides[0]",
+    "$graph.nodes[0].x.strides[1]",
+    "$graph.nodes[0].x.strides[2]",
+    "$graph.nodes[0].x.strides[3]"
+  ],
+  "features_hash": "sha256:c8274d2599d1f97b",
+  "trained_against": {
+    "ued": {
+      "id": "8d18a72c-f0a8-41d1-b318-83179ba9889b",
+      "revision": "1.0"
+    },
+    "kmd": {
+      "id": "7c1ef0a7-14ec-4183-a9f8-48c400ad3716",
+      "revision": "1.0"
+    },
+    "umd": [
+      {
+        "id": "5c973622-ab6f-45a3-ad95-9cd1171e2335",
+        "revision": "1.0"
+      }
+    ],
+    "feature_semantics_revision": 2
+  },
+  "objective": "max",
+  "score": {
+    "metric": "tflops",
+    "calibrated": true,
+    "transform": "log"
+  },
+  "mlp_data": {
+    "artifact": "model.bin",
+    "hash": "1d3ffdea8a0957111dd09234fd8ffa3631ae8d30905b7cbb8d5fd17eacd18989"
+  },
+  "categorical_encoding": {
+    "$kernel.direct_variant": {
+      "direct_wgrad_dw": 0,
+      "direct_wgrad_dw_cols": 1,
+      "direct_wgrad_dw_mfma": 2,
+      "direct_wgrad_gather": 3,
+      "direct_wgrad_grouped_mfma": 4,
+      "direct_wgrad_tiled": 5,
+      "none": 6
+    },
+    "$kernel.epilogue": {
+      "cshuffle": 0,
+      "default": 1,
+      "direct": 2
+    },
+    "$kernel.pipeline": {
+      "compv3": 0,
+      "compv4": 1,
+      "direct": 2,
+      "mem": 3
+    }
+  }
+}

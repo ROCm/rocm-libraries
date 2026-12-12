@@ -2047,6 +2047,22 @@ def _flavor_rank(flavor: str) -> int:
     return int(flavor.removeprefix("llvm"))
 
 
+def _current_llvm_flavor() -> str:
+    """The LLVM flavor this process's COMGR resolves to
+    (:func:`rocke.core.lower_llvm._resolve_llvm_flavor`).
+
+    The one place a *library* caller reaches that private name: a second
+    caller importing it straight from ``rocke.core.lower_llvm`` would be a
+    second toolchain pin (``rocke.tests.toolchain_pins``, library code only)
+    for the same debt this module already carries. A caller outside this
+    module imports this wrapper instead -- see
+    ``convolution_backward_filter._require_packaged_flavor``.
+    """
+    from rocke.core.lower_llvm import _resolve_llvm_flavor
+
+    return _resolve_llvm_flavor()
+
+
 def _require_packaged_flavor(target: ConvDgradAotTarget) -> None:
     """Refuse to package under an LLVM older than the catalog's.
 
@@ -2061,9 +2077,7 @@ def _require_packaged_flavor(target: ConvDgradAotTarget) -> None:
     sweep did; that pin is build-wide, so a build packing gfx1250 with another
     engine pins ``llvm24``).
     """
-    from rocke.core.lower_llvm import _resolve_llvm_flavor
-
-    flavor = _resolve_llvm_flavor()
+    flavor = _current_llvm_flavor()
     if _flavor_rank(flavor) < _flavor_rank(target.llvm_flavor):
         raise ValueError(
             f"{target.engine} packages {target.llvm_flavor} kernels, but this "

@@ -360,6 +360,10 @@ void resetGfx942ConvDgradAotModuleCache();
 void registerGfx1250ConvDgradAotSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 void resetGfx1250ConvDgradAotModuleCache();
 
+/// @see packs/ConvWgradAotNative.cpp
+void registerGfx950ConvWgradAotSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
+void resetGfx950ConvWgradAotModuleCache();
+
 /// Sets the per-image byte limit conv_dgrad_aot::batchChunks() slices a batch at (every
 /// dgrad engine shares it), in the provider's own loaded copy of that test seam -- see
 /// ConvDgradAotGeometry.hpp::batchChunkByteLimitForTesting(). A test in another TU

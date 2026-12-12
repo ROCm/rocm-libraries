@@ -1,0 +1,186 @@
+# Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+"""``resolve_wgrad_identity_split_k``: the one split-K degree every reader of an
+AOT-cached implicit-GEMM wgrad instance launches at.
+
+An instance baked without a split-K epilogue (``split_k == 1``) is held at
+degree 1 with no resolver call; a split-capable one resolves from the problem's
+real shape and never replays the catalog's 1-or-2 placeholder."""
+
+from types import SimpleNamespace
+
+from kernels.common.conv_split_k import resolve_wgrad_identity_split_k
+from kernels.common._conv_implicit_gemm_common import ConvProblem
+
+
+def _identity(**kw):
+    base = dict(
+        arch="gfx950",
+        dtype_d="fp16",
+        tile_m=128,
+        tile_n=128,
+        tile_k=32,
+        warp_m=2,
+        warp_n=2,
+        wave_size=64,
+        group_merge=1,
+        ws_replicas=0,
+        epilogue=None,
+        split_k=1,
+        two_stage=0,
+    )
+    base.update(kw)
+    return SimpleNamespace(**base)
+
+
+# Long reduction into a small dW: the regime that wants a split.
+_LONG_K = ConvProblem(N=32, Hi=512, Wi=512, C=64, K=64, Y=3, X=3, pH=1, pW=1)
+
+
+def test_unsplit_instance_is_held_at_degree_one():
+    assert resolve_wgrad_identity_split_k(_identity(split_k=1), _LONG_K) == 1
+
+
+def test_split_capable_instance_resolves_a_positive_degree():
+    degree = resolve_wgrad_identity_split_k(_identity(split_k=2), _LONG_K)
+    assert degree >= 1
+
+
+def test_two_stage_instance_resolves_a_positive_degree():
+    degree = resolve_wgrad_identity_split_k(
+        _identity(split_k=2, two_stage=1, ws_replicas=4), _LONG_K
+    )
+    assert degree >= 1
+
+
+def test_split_capable_degree_is_not_the_catalog_placeholder_by_construction():
+    # The resolver is a pure function of the problem: the catalog's baked 2 and
+    # an arbitrary other split-capable value resolve identically.
+    assert resolve_wgrad_identity_split_k(
+        _identity(split_k=2), _LONG_K
+    ) == resolve_wgrad_identity_split_k(_identity(split_k=8), _LONG_K)
+
+
+def _resolver_returning(degree):
+    return lambda *a, **k: SimpleNamespace(split_k=degree, two_stage=False, reason="x")
+
+
+def test_nonpositive_resolver_result_is_rejected_not_clamped(monkeypatch):
+    import pytest
+
+    import kernels.common.conv_split_k as mod
+
+    monkeypatch.setattr(mod, "resolve_conv_split_k", _resolver_returning(0))
+    for ident in (
+        _identity(split_k=2),
+        _identity(split_k=2, two_stage=1, ws_replicas=4),
+    ):
+        with pytest.raises(ValueError, match="nonpositive"):
+            resolve_wgrad_identity_split_k(ident, _LONG_K)
+
+
+def test_stage2_reduce_identity_is_keyed_by_replicas_and_dtype():
+    """One Stage 2 identity (``DIRECT_WGRAD_REDUCE``): a different replica count
+    or fold dtype must resolve to a different binary, never alias Stage 1's."""
+    from kernels.conv.direct_aot_jobs import wgrad_reduce_identity
+    from kernels.conv.direct_variants import DIRECT_WGRAD_REDUCE
+
+    r8 = wgrad_reduce_identity("gfx950", 64, 8, "bf16", dtype_d="bf16")
+    assert r8.algorithm == DIRECT_WGRAD_REDUCE
+    assert r8 != wgrad_reduce_identity("gfx950", 64, 4, "bf16", dtype_d="bf16")
+    assert r8 != wgrad_reduce_identity("gfx950", 64, 8, "fp16", dtype_d="fp16")
+
+
+# The gfx950 verify sweep's degree-128 failure (n128c24H192W192_k24R3S3_p1q1).
+_CITED = ConvProblem(N=128, Hi=192, Wi=192, C=24, K=24, Y=3, X=3, pH=1, pW=1)
+
+
+def test_resolved_degrees_of_representative_shapes():
+    """Concrete degrees, not only ``>= 1``: the single-stage packed atomic is
+    held to gfx950's WGRAD_ATOMIC_16BIT_MAX_SPLIT_K on the cited shape, the
+    two-stage workspace is not."""
+    from kernels.common.conv_split_k import WGRAD_ATOMIC_16BIT_MAX_SPLIT_K
+
+    atomic = _identity(split_k=2, epilogue="cshuffle")
+    two_stage = _identity(split_k=2, two_stage=1, ws_replicas=4)
+    assert resolve_wgrad_identity_split_k(atomic, _CITED) == (
+        WGRAD_ATOMIC_16BIT_MAX_SPLIT_K
+    )
+    assert resolve_wgrad_identity_split_k(two_stage, _CITED) == 1024
+    assert resolve_wgrad_identity_split_k(atomic, _LONG_K) == 51
+    assert resolve_wgrad_identity_split_k(two_stage, _LONG_K) == 1024
+
+
+def test_two_stage_instance_that_cannot_split_is_refused():
+    """One K tile (N*Ho*Wo = 1): Stage 1 has nothing to split."""
+    import pytest
+
+    tiny = ConvProblem(N=1, Hi=1, Wi=1, C=64, K=64, Y=1, X=1, groups=64)
+    with pytest.raises(ValueError, match="no room to split"):
+        resolve_wgrad_identity_split_k(
+            _identity(split_k=2, two_stage=1, ws_replicas=4), tiny
+        )
+
+
+def test_two_stage_workspace_over_the_i32_limit_is_refused():
+    import pytest
+
+    big = ConvProblem(N=1, Hi=7, Wi=7, C=4096, K=4096, Y=3, X=3, pH=1, pW=1)
+    with pytest.raises(ValueError, match="ws_bytes"):
+        resolve_wgrad_identity_split_k(
+            _identity(split_k=2, two_stage=1, ws_replicas=16), big
+        )
+
+
+def test_a_resolution_on_the_other_reduction_is_refused(monkeypatch):
+    """The resolver's reduction must be the binary's: a two-stage instance's
+    workspace split, a single-stage instance's packed atomic."""
+    import pytest
+
+    import kernels.common.conv_split_k as mod
+
+    monkeypatch.setattr(
+        mod,
+        "resolve_conv_split_k",
+        lambda *a, **k: SimpleNamespace(split_k=4, two_stage=False, reason="x"),
+    )
+    with pytest.raises(ValueError, match="no workspace split"):
+        resolve_wgrad_identity_split_k(
+            _identity(split_k=2, two_stage=1, ws_replicas=4), _LONG_K
+        )
+    monkeypatch.setattr(
+        mod,
+        "resolve_conv_split_k",
+        lambda *a, **k: SimpleNamespace(split_k=4, two_stage=True, reason="x"),
+    )
+    with pytest.raises(ValueError, match="workspace reduction"):
+        resolve_wgrad_identity_split_k(_identity(split_k=2), _LONG_K)
+
+
+def test_helper_identities_take_the_flavor_of_the_pipeline_launching_them():
+    """A helper is built alongside the instance that launches it: its identity
+    (its cache key) names that flavor, not the module default."""
+    from kernels.conv.direct_aot_jobs import (
+        DirectCaps,
+        _helper_identity,
+        wgrad_reduce_identity,
+    )
+    from kernels.conv.direct_variants import DIRECT_WGRAD_FOLD
+
+    reduce_default = wgrad_reduce_identity("gfx950", 64, 8, "bf16", dtype_d="bf16")
+    for flavor in ("llvm22", "llvm24"):
+        reduce = wgrad_reduce_identity(
+            "gfx950", 64, 8, "bf16", dtype_d="bf16", llvm_flavor=flavor
+        )
+        assert reduce.llvm_flavor == flavor
+        assert reduce.knobs == reduce_default.knobs
+        fold = _helper_identity(
+            "gfx950",
+            64,
+            DIRECT_WGRAD_FOLD,
+            DirectCaps(KH=3, PAD=1, stride=1, cpg=1, kpg=1),
+            {"taps": 9, "out": "bf16"},
+            "bf16",
+            llvm_flavor=flavor,
+        )
+        assert fold.llvm_flavor == flavor

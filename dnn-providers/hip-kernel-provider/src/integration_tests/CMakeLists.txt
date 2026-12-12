@@ -191,6 +191,16 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
             PRIVATE HKP_TEST_GFX1250_CONV_DGRAD_AOT=1
         )
     endif()
+    # The wgrad AOT-instance engine is a product bundle of its own, gated like the dgrad one.
+    hkp_product_offers_engine(_hkp_conv_wgrad_aot_bundle "hipkernel:Gfx950ConvWgradAot")
+    if(_hkp_conv_wgrad_aot_bundle)
+        target_sources(hip_kernel_provider_integration_tests PRIVATE
+            kernel_ingestor_engine/IntegrationGpuGfx950ConvWgrad.cpp
+        )
+        target_compile_definitions(hip_kernel_provider_integration_tests
+            PRIVATE HKP_TEST_GFX950_CONV_WGRAD_AOT=1
+        )
+    endif()
     # The FlyDSL SDPA engines end to end through the frontend Graph API (Graph::sdpa needs
     # HIPDNN_ENABLE_SDPA; the source compiles empty without it).
     if(HIPKERNELPROVIDER_ENABLE_FLYDSL AND HIPDNN_ENABLE_SDPA)
