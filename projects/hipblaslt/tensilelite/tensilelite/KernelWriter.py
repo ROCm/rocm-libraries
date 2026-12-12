@@ -4440,6 +4440,15 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
             # Swap local write memory token
             self.states.ldsWriteTokenIdx = \
               self._nextLdsToken(self.states.ldsWriteTokenIdx)
+            # The TDM descriptors now point at the next buffer, and no NLL issues a TDM load to move
+            # the tensor token with them: without this the PAP next-tile fill, issued before the
+            # last NLL, is tagged with the buffer the NGLL reads, and the token barrier pass does
+            # not order it after those reads.
+            if kernel["enableTDMA"] and kernel["enableTDMB"]:
+              self.states.ldsTensorTokenIdx = \
+                self._nextLdsToken(self.states.ldsTensorTokenIdx)
+              if self.states.dcpTokenGate:
+                self._dcpAdvanceTokens("Tensor")
 
           if isSwapLroIter: # ResetLroIter
             # Swap, reset, or increment the LRO:
