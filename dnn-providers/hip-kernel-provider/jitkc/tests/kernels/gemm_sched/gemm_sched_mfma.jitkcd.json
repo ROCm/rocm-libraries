@@ -20,6 +20,8 @@
     {"name": "bm", "type": "int", "values": [64, 128, 256], "default": 128},
     {"name": "bn", "type": "int", "values": [64, 128, 256], "default": 128},
     {"name": "bk", "type": "int", "values": [32, 64], "default": 32},
+    {"name": "lds", "type": "enum", "values": ["pad", "auto"], "default": "pad",
+     "doc": "LDS tile layouts: derived from the target's LDS model (std.block.gemm lds = \"auto\") or pad 8"},
     {"name": "sched", "type": "enum", "values": ["auto", "hotloop", "none"], "default": "auto",
      "doc": "main-loop schedule hints (std.block.gemm)"}
   ],

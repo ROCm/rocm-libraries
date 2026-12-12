@@ -5,6 +5,13 @@ One line per API change: `[major|minor|patch] module: change`. The library versi
 
 ## Unreleased
 
+- [minor] block.gemm (3), sched, target, mfma: the hot-loop schedule on every CDNA target. `sched = "auto"` gives the
+  main loop hints on gfx908, gfx90a, gfx942 and gfx950 from 1024 MMA issue cycles per wave and K tile (every measured
+  configuration there 0.98-1.42x of no hints); never on RDNA. std.sched.hotloop counts paired fragment reads in units
+  of two K steps (ds_read2 serves two steps) and issues the LDS stores right after the step's global loads.
+  std.mfma `issue_cycles` are the CDNA1 ones on gfx908 / gfx90a (twice gfx942's for 16-bit and i8 atoms).
+  `gemm.new{lds = "auto"}`: tile layouts from the LDS model (std.lds) instead of pad 8; default stays pad. Code
+  objects that set neither are unchanged.
 - [minor] lds (7), target: the LDS model has the pair and transposing classes the compiler emits on CDNA:
   `read2_b64`, `read2st64_b64`, `write2_b64` (one pass per offset) and gfx950's `read_tr8_b64`, `read_tr4_b64`,
   `read_tr6_b96` (UNVERIFIED until probed). `lds.layout_prices(fields, elem, accesses)` prices each access and joins

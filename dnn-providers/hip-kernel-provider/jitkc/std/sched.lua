@@ -106,11 +106,16 @@ function M.hotloop_counts(p)
   local ba, bb = pair(p.read_bytes, "read_bytes")
   L.vmem_a, L.vmem_b = pair(p.vmem, "vmem")
   L.dsw_a, L.dsw_b = pair(p.ds_write, "ds_write")
-  -- narrower than 16 bytes: two loads pair into one ds_read2 (CK's halving)
+  -- narrower than 16 bytes: two loads pair into one ds_read2 (CK's halving). LLVM pairs a row's fragments of two
+  -- consecutive K steps (gfx942, 16x16x16 bf16: offset0:160 offset1:164, 32 bytes apart), so one read2 serves two
+  -- steps: the reads come in units of two K steps, all needed by the unit's first (VERIFIED(compiler))
+  local paired = ba < 16 or bb < 16
   L.dsr = (ba >= 16 and ra or ra // 2) + (bb >= 16 and rb or rb // 2)
   L.dsr_cycles = M.ds_read_cycles(math.min(ba >= 16 and ba or 2 * ba, bb >= 16 and bb or 2 * bb))
-  L.dsr_step = (L.dsr + ks - 1) // ks
-  local per = p.mma // ks
+  L.unit = (paired and ks % 2 == 0) and 2 or 1
+  L.steps = ks // L.unit
+  L.dsr_step = (L.dsr + L.steps - 1) // L.steps
+  local per = p.mma // L.steps
   if p.mma_cycles then
     -- ds_reads that fit in one MFMA's shadow (CK v3: (mfma_cycle - 4 + 2c - 1) // 2c), at least 1
     local c = L.dsr_cycles
@@ -132,7 +137,7 @@ function M.hotloop(p)
     local last = pattern[#pattern]
     if last and last[1] == name then last[2] = last[2] + n else pattern[#pattern + 1] = {name, n} end
   end
-  local per = L.mma // L.ksteps
+  local per = L.mma // L.steps
   local V = L.vmem_a + L.vmem_b
   local W = L.dsw_a + L.dsw_b
   -- MFMA index -> the global loads after it: spread over the first K step's MFMAs, so each load has the rest of
@@ -142,12 +147,14 @@ function M.hotloop(p)
     local at = (i * per) // V
     vm[at] = (vm[at] or 0) + 1
   end
-  -- carried: the stores after every load of the step is issued, spread over the next MFMAs (the step's last when
-  -- there is one K step); not carried: after the last W MFMAs
+  -- carried: the stores (of registers loaded one step earlier: long arrived) right after the step's loads, spread
+  -- over the next half step of MFMAs; not carried: after the last W MFMAs
   local wr = {}
   if L.carried then
+    local last = V > 0 and ((V - 1) * per) // V or 0          -- the MFMA after which the last load goes
+    local span = math.max(1, per // 2)
     for i = 0, W - 1 do
-      local at = L.ksteps > 1 and math.min(L.mma - 1, per + (i * per) // W) or per - 1
+      local at = math.min(L.mma - 1, last + 1 + (i * span) // W)
       wr[at] = (wr[at] or 0) + 1
     end
   end
@@ -156,7 +163,7 @@ function M.hotloop(p)
   for t = 0, L.mma - 1 do
     local s = t // per
     g(mname, 1)
-    if s < L.ksteps - 1 then
+    if s < L.steps - 1 then
       -- the next K step's fragments, `rate` per MFMA of this step
       local want = math.min(L.dsr, (s + 2) * L.dsr_step)
       local n = math.min(L.rate, want - done_reads)

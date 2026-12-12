@@ -5,12 +5,12 @@
 //   jitkc_test_gemm_sched <tests/kernels/gemm_sched dir> [target]
 //
 // The target's test kernel (gemm_sched_mfma on CDNA, gemm_sched_wmma on WMMA targets) runs C = A B^T
-// (256 x 256 x 512, f16 and bf16) with sched = "none", "hotloop" and "auto":
+// (256 x 256 x 512, f16 and bf16) with LDS layouts pad and auto and every sched value (VARIANTS):
 //   - small-integer inputs: the output equals the CPU product bit for bit (gfx11: within the f32 bound, as random
 //     inputs: its WMMA is not exact on integer inputs, an exact 0 sum came out -7.9e-6 on gfx1151; the std.mma
 //     self-test records the same, tests/std/selftest/mma.jitkc);
 //   - random inputs: within the rounding bound of the output type and f32 accumulation;
-//   - the three schedules give the same output bits (a schedule hint never changes the arithmetic: each
+//   - every variant gives the reference's output bits (a schedule hint never changes the arithmetic: each
 //     accumulator sees its MFMAs / WMMAs in the same order).
 // Exit 77 (skipped) on a target with neither kernel.
 #include "jitkc/jitkc.h"
@@ -23,6 +23,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "common/test_util.h"
@@ -132,6 +133,14 @@ uint64_t fnv(const std::vector<uint8_t>& b)
     return h;
 }
 
+// (lds, sched): the first is the reference every other output must equal bit for bit.
+const std::array<std::pair<const char*, const char*>, 6> VARIANTS = {{{"pad", "none"},
+                                                                      {"pad", "hotloop"},
+                                                                      {"pad", "auto"},
+                                                                      {"auto", "none"},
+                                                                      {"auto", "hotloop"},
+                                                                      {"auto", "auto"}}};
+
 constexpr int M = 256;
 constexpr int N = 256;
 constexpr int K = 512;
@@ -238,18 +247,19 @@ int main(int argc, char** argv)
         for(const char* dt : {"f16", "bf16"})
         {
             std::array<std::vector<uint8_t>, 2> base{};
-            for(const char* sched : {"none", "hotloop", "auto"})
+            bool first = true;
+            for(const auto& [lds, sched] : VARIANTS)
             {
                 Loaded l;
                 std::string why;
-                const std::string knobs
-                    = std::string(R"({"dtype":")") + dt + R"(","sched":")" + sched + "\"}";
+                const std::string knobs = std::string(R"({"dtype":")") + dt + R"(","lds":")" + lds
+                                          + R"(","sched":")" + sched + "\"}";
                 const int r = build(ctx, desc, knobs, target, l, why);
                 if(r == 2)
                 {
                     break; // this kernel is not for this target
                 }
-                const std::string label = std::string(kernel).substr(11) + "/" + sched;
+                const std::string label = std::string(kernel).substr(11) + "/" + lds + "/" + sched;
                 if(r != 0)
                 {
                     std::printf("  %s %s: FAIL (%s)\n", label.c_str(), dt, why.c_str());
@@ -261,18 +271,19 @@ int main(int argc, char** argv)
                 {
                     std::vector<uint8_t> out;
                     failures += run(l, dt, e == 0, !gfx11, label, out);
-                    if(std::string(sched) == "none")
+                    if(first)
                     {
                         base.at(static_cast<size_t>(e)) = out;
                     }
                     else if(out != base.at(static_cast<size_t>(e)))
                     {
-                        std::printf("  %s %s: FAIL (output bits differ from sched none)\n",
+                        std::printf("  %s %s: FAIL (output bits differ from lds pad, sched none)\n",
                                     label.c_str(),
                                     dt);
                         ++failures;
                     }
                 }
+                first = false;
                 unload(l);
             }
         }

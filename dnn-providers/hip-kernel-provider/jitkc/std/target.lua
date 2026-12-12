@@ -39,9 +39,11 @@
 --                        measurement only (tests/kernels/gemm_sched, hotloop against none, interleaved, bit-identical
 --                        outputs; kb/playbooks/gemm-wmma.md §Derived hot-loop schedule): false (never), or the least
 --                        MMA issue cycles per wave and K tile (A.issue_cycles x MMAs) at which hints are used.
---                        gfx90a 0 (faster in all 24 measured configurations, 1.05-1.33x); gfx942 1024 (1.03-1.09x in
---                        every configuration with >= 1024 cycles; at 512, 128x128x32 with 16x16x16 ran 0.85-1.05x);
---                        false where no tile class won throughout (gfx950, gfx1151, gfx1201) and where never measured
+--                        CDNA (gfx908, gfx90a, gfx942, gfx950) 1024: every measured configuration at >= 1024 cycles ran
+--                        0.98-1.42x (gfx908 0.98-1.42, gfx90a 1.00-1.41, gfx942 1.00-1.07, gfx950 1.00-1.32; 7 tiles,
+--                        2-4 atoms, 2048-8192 cubes), below it losses down to 0.76 (64x64 tiles). RDNA false: no order
+--                        and no tile class ran >= 0.98x throughout (gfx1100, gfx1150, gfx1151, gfx1201: ties at best,
+--                        losses on 64x64 tiles); gfx1250 false (never measured).
 --   cache_policy         the cache-policy operand (aux) of the buffer and global -> LDS intrinsics per named policy:
 --                        cache_policy.<name>.load / .store (an i32; std.buffer `policy`, std.copy `policy`).
 --                        "default" = 0 on every target. "stream" = the bits LLVM gives a `!nontemporal` global access
@@ -137,7 +139,7 @@ function M.facts()
     has_fdot2 = n == "gfx908" or n == "gfx90a" or n == "gfx942" or n == "gfx950" or target.is_rdna,
     buffer_rsrc_word3 = target.buffer_rsrc_word3,
     buffer_whole_vector_range = n == "gfx1250",
-    sched_hotloop = (n == "gfx90a" and 0) or (n == "gfx942" and 1024) or false,
+    sched_hotloop = mma == "mfma" and 1024 or false,
     cache_policy = {default = {load = 0, store = 0}, stream = CACHE_POLICY[CACHE_GEN[arch]].stream,
                     coherent = CACHE_POLICY[CACHE_GEN[arch]].coherent},
   }

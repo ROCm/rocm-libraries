@@ -7,6 +7,8 @@
 --   local A = jitkc.import("std.mma").atom{ab = T}
 --   local G = gemm.new{atom = A, bm = 128, bn = 128, bk = 32, waves_m = 2, waves_n = 2, tid = tid,
 --                      a = a, lda = K, b = b, ldb = K, m0 = m0, n0 = n0, pad = 8, stages = 2}   -- top level
+--   (lds = "auto" instead of pad: the target's LDS model derives each tile's pad / XOR swizzle, std.lds; fewer bank
+--   conflicts, and less LDS can raise occupancy, which measured 0.69-1.80x against pad: kb/playbooks/gemm-wmma.md)
 --   G:mainloop(k_begin, ktiles, {depth = 2, sched = "auto"})   -- std.pipeline.kloop over issue / commit / compute
 --   G:store{ptr = c, ld = N, dtype = T, hook = "c"}           -- or G.C (a std.frag) for a custom epilogue
 --
@@ -34,7 +36,7 @@
 -- the way to LDS (issue, transform, commit by hand).
 
 local M = {}
-M.VERSION = 2
+M.VERSION = 3
 
 local lds_mod, copy, frag, pipeline = jitkc.import("std.lds"), jitkc.import("std.copy"), jitkc.import("std.frag"),
                                       jitkc.import("std.pipeline")
@@ -43,9 +45,32 @@ local types = jitkc.import("std.types")
 local G = {}
 G.__index = G
 
+-- The two tile layouts: pad (default 8), or lds = "auto": std.lds derives each from the target's LDS model for the
+-- accesses this block makes (the atom's fragment reads and the copy plan's 16-byte stores).
+local function layouts(p, nt)
+  local A, ST = p.atom, p.stages or 2
+  if p.lds ~= "auto" then
+    return lds_mod.layout{rows = p.bm, cols = p.bk, pad = p.pad or 8, buffers = ST},
+           lds_mod.layout{rows = p.bn, cols = p.bk, pad = p.pad or 8, buffers = ST}
+  end
+  local vec = 16 // types.bytes(A.ab)
+  local function one(rows)
+    return lds_mod.layout{rows = rows, cols = p.bk, elem = A.ab, buffers = ST, swizzle = "auto",
+                          accesses = {lds_mod.frag_access(A), lds_mod.copy_access{rows = rows, cols = p.bk, vec = vec,
+                                                                                   threads = nt}}}
+  end
+  return one(p.bm), one(p.bn)
+end
+
 function M.lds_need(p)
   local esz = types.bytes(p.atom.ab)
-  local per = (p.bm + p.bn) * (p.bk + (p.pad or 8)) * (p.stages or 2)
+  local per
+  if p.lds == "auto" then
+    local LA, LB = layouts(p, p.atom.wave * (p.waves_m or 1) * (p.waves_n or 1))
+    per = LA.total + LB.total
+  else
+    per = (p.bm + p.bn) * (p.bk + (p.pad or 8)) * (p.stages or 2)
+  end
   return {elem = p.atom.ab, count = per, bytes = per * esz, phase = p.phase or "main"}
 end
 
@@ -65,8 +90,10 @@ function M.new(p)
   local VEC = 16 // types.bytes(A.ab)
   local g = setmetatable({atom = A, bm = BM, bn = BN, bk = BK, stages = ST, nt = NT, tm = BM // (A.m * WMn),
                           tn = BN // (A.n * WNn), m0 = p.m0, n0 = p.n0}, G)
-  g.LA = lds_mod.layout{rows = BM, cols = BK, pad = p.pad or 8, buffers = ST}
-  g.LB = lds_mod.layout{rows = BN, cols = BK, pad = p.pad or 8, buffers = ST}
+  g.LA, g.LB = layouts(p, NT)
+  if p.lds == "auto" then
+    jitkc.note("std.block.gemm.lds", {a = g.LA.derived, b = g.LB.derived})
+  end
   g.As, g.Bs = g.LA:alloc(A.ab), g.LB:alloc(A.ab)
   local tid = p.tid
   g.cpA = copy.plan{rows = BM, cols = BK, vec = VEC, threads = NT, tid = tid, src = p.a, ld = p.lda, lds = g.As, layout = g.LA}
@@ -94,8 +121,8 @@ function G:compute(buf)
   local A = self.atom
   for kk = 0, self.bk - 1, A.k do
     local af, bf = {}, {}
-    for i = 0, self.tm - 1 do af[i] = A:operand(A:load(self.As, self.LA:frag_at(self.fa, buf, i * A.m, kk))) end
-    for j = 0, self.tn - 1 do bf[j] = A:operand(A:load(self.Bs, self.LB:frag_at(self.fb, buf, j * A.n, kk))) end
+    for i = 0, self.tm - 1 do af[i] = A:operand(self.LA:load_frag(A, self.As, self.fa, buf, i * A.m, kk)) end
+    for j = 0, self.tn - 1 do bf[j] = A:operand(self.LB:load_frag(A, self.Bs, self.fb, buf, j * A.n, kk)) end
     frag.mma(self.C, af, bf)
   end
 end

@@ -91,6 +91,11 @@ follows `std.target` `sched_hotloop`, which is set from the measurements below o
 - **The reads lead each K step.** CK's comp_v3 MFMAs consume fragments read in the previous iteration;
   `std.block.gemm` reads and consumes a tile's fragments in one body, so the derived pattern issues step 0's reads
   first and the next step's reads in the shadow of the current step's MFMAs.
+- **Count reads as the compiler pairs them.** Fragments under 16 bytes pair into `ds_read2_b64`, and LLVM pairs a
+  row's fragments of two consecutive K steps (`offset0:160 offset1:164`, 32 bytes apart), so one read serves two
+  steps. Counted per single step, half of step 0's reads fell into the next-step slots and every MFMA waited on
+  `lgkmcnt(0)` (gfx942 128x128x32 16x16x16: 0.85x of `none`); the pattern now counts reads in units of two K steps.
+  VERIFIED(ISA).
 - **Fence each step.** Without `sched.barrier(0)` around a region, the second step's groups also claim the first
   step's instructions (both precede them in one scheduling region): with prefetch depth 2 the second step's 15
   MFMAs ended up after its barrier. VERIFIED(compiler, gfx942).
@@ -99,39 +104,43 @@ follows `std.target` `sched_hotloop`, which is set from the measurements below o
   VGPRs and ran 2.0-2.5x slower than `none`; gfx1201 128x64x64 spilled 7 at an estimate of 256.
   `std.block.gemm` estimates accumulators + 2 steps of fragments + load registers + 48 and gives the loop no hints
   when that reaches the register file (256 VGPRs wave32, 512 CDNA). VERIFIED(timing, compiler).
-- **Global loads early.** The step's global loads are spread over its first K step's MMAs, so each has the rest of
-  the body to arrive before its store waits on it.
-- **Store after the new loads.** CK stores a step's registers before the loads that refill them; the store must
-  then wait for every load in flight (`s_wait_loadcnt 1-2`), so no load overlaps the wait. On gfx1201 at
-  128x64x32 that ran 0.63x of `none` at 8192^3 (26.4 against 16.6 ms; 0.95x at 4096^3) with the same occupancy (4),
-  no spills and nearly the same instruction count; `none` issues the new loads first and waits with
-  `loadcnt 6-11`. The pattern now stores after all of the step's loads are issued (`loadcnt 11..6`, as `none`):
-  0.86x there (19.3 against 16.5 ms). VERIFIED(ISA, timing).
-- **A/B** (patterns as now; 2048 / 4096 / 8192 cubes, f16 and bf16; speedup = `none` time / `hotloop` time,
-  min / median / max; MMA issue cycles per wave and K tile = `issue_cycles` x MMAs):
-  | Target | n | Speedup | By tile class |
+- **Global loads early, stores right after them.** The step's global loads are spread over its first K step's MMAs;
+  the LDS stores (of registers loaded one step earlier) follow over the next half step. CK stores a step's registers
+  before the loads that refill them, so the store waits for every load in flight (`s_wait_loadcnt 1-2`): on gfx1201
+  128x64x32 at 8192^3 that ran 0.63x of `none` with the same occupancy, spills and instruction count. Storing after
+  the new loads waits only for the previous step's (`loadcnt 11..6`, as `none`). VERIFIED(ISA, timing).
+- **Orders measured and rejected.** All fragment reads of the tile first (`none`'s memory order, the MMAs
+  interleaved with loads and stores only), and the global loads before them: no better than the derived order on
+  CDNA (0.86-0.99 minima against 0.92-1.00) and no better on RDNA.
+- **A/B** (2048 / 4096 / 8192 cubes, f16, 7 MFMA tiles x 2-4 atoms, 5 WMMA tiles; speedup = `none` time / `hotloop`
+  time; cycles = MMA issue cycles per wave and K tile, `issue_cycles` x MMAs):
+  | Target | >= 1024 cycles: min / median | below 1024: min | `auto` |
   |---|---|---|---|
-  | gfx90a (MI210) | 24 | 1.05 / 1.11 / 1.33 | every configuration |
-  | gfx942 (MI325X) | 24 | 0.85 / 1.06 / 1.16 | 1024 cycles (256x128x32): 1.03-1.09; 512: 128x128x32 32x32x8 1.04-1.16, 16x16x16 0.85-1.05 |
-  | gfx950 (MI355X) | 72 | 0.93 / 1.04 / 1.25 | bk 64 (128x128x64, every atom): 1.01-1.25; bk 32: 0.93-1.24, losses at 8192^3 in 128x128x32 16x16x32 / 32x32x16 and 256x128x32 32x32x8 |
-  | gfx1201 | 18 | 0.86 / 0.97 / 1.00 | no class wins; 128x64x64 is under the register guard (no hints) |
-  | gfx1151 | 18 | 0.95 / 1.00 / 1.05 | neutral; 128x64x64 under the register guard |
-  `auto` follows these (std.target `sched_hotloop`): gfx90a always, gfx942 from 1024 MMA issue cycles per wave
-  and K tile, every other target never.
-- **Open: gfx1201 128x64x32 at 8192^3 (0.86x).** With the store order fixed the two loops match in occupancy (4),
-  spills (none), waits (`loadcnt 11..6` before the stores, `dscnt` before the WMMAs) and instruction count (182
-  against 188); VGPRs are 175 against 202. What still differs is issue order: `none` issues the step's 6 global
-  loads and 12 LDS reads back to back after the barrier, the pattern spreads the loads over the first K step's WMMAs
-  and the reads one step ahead. The loss appears only at 8192^3 (0.97 at 4096^3), where DRAM latency dominates, so
-  the later issue of the last loads is the leading suspect; UNVERIFIED, not measured.
-- **Open: gfx950 bk 64.** Every bk 64 configuration won (1.01-1.25x, 4 atom shapes, one tile size); `auto` keeps the
-  target off until a second tile size confirms a bk rule.
-- **Attained, best configuration per target:** gfx950 950 TFLOP/s (bf16 256x128x32 16x16x32 `hotloop`, 8192^3),
-  gfx942 470 (f16 256x128x32 16x16x16 `hotloop`, 8192^3), gfx90a 107 (bf16 256x128x32 16x16x16 `hotloop`, 8192^3),
-  gfx1201 98 (bf16 128x64x32 `none`, 2048^3), gfx1151 19 (bf16 128x64x64, 8192^3). Against the products' dense 16-bit
-  peaks (MI355X ~2.5 PFLOP/s, MI325X ~1.3, MI210 ~181 TFLOP/s, RX 9070 XT ~195, gfx1151 ~59 from this page): roughly
-  38%, 36%, 59%, 50% and 32%. `std.block.gemm` is the portable form, far from the ceiling on CDNA3/4 (no
-  direct-to-LDS loads, no LDS swizzle, 4 waves): beating `none` is a low bar. Peaks SOURCED(product specs).
+  | gfx908 (MI100) | 0.98 / 1.14 (n 18) | 0.94 (64x64x32) | from 1024 |
+  | gfx90a (MI210) | 1.00 / 1.13 (n 18) | 0.92 (128x64x32 32x32x8, 8192^3) | from 1024 |
+  | gfx942 (MI325X) | 1.00 / 1.04 (n 6) | 0.94 (128x128x32 32x32x8, 2048^3) | from 1024 |
+  | gfx950 (MI355X) | 1.00 / 1.06 (n 24) | 0.76 (64x64x32 32x32x16, 2048^3) | from 1024 |
+  | gfx1201 | - | 0.69 (64x64x32); ties at best | never |
+  | gfx1100, gfx1150, gfx1151 | - | 0.59-0.88; ties at best | never |
+  RDNA: no order and no tile class reached >= 0.98 throughout; the hints cannot pin which LDS read fills a group
+  (`sched_group_barrier` matches classes, and the solver put a next-step read into the head group, so a WMMA waited
+  on `dscnt 0`), and the reads-first orders had nothing to gain over `none`. Identical code objects (tiles under the
+  register guard) timed 0.91-1.02x on gfx1151 and 0.97-1.00x on gfx1201: those two are within noise of 1.
+- **LDS layout `lds = "auto"`** (the LDS model's pad / XOR swizzle instead of pad 8; no hints, `auto` against pad):
+  fewer bank conflicts at bk 32 on every target (model: 112-120 against 144 cycles per K step on CDNA, 68 against
+  132 on RDNA; hardware counters agree within 3% on gfx942, gfx950, gfx1151). The XOR layout also drops the pad,
+  so a tile can take less LDS and two workgroups fit on a CU where one did: gfx908 128x128x32 1.43-1.80x, gfx90a
+  128x128x32 16x16x16 1.35x, but gfx90a 128x128x32 32x32x8 at 8192^3 0.77x (12.9 against 16.8 ms; occupancy 1 -> 2:
+  two co-resident 128x128 tiles per CU hurt cache locality at that size, UNVERIFIED by counters), gfx950 256x128x32
+  16x16x32 0.86x, gfx1201 128x128x32 at 8192^3 0.73x. Minimum per target 0.69-0.93: `std.block.gemm` keeps pad as its
+  default and offers `lds = "auto"` per kernel; a rule that also weighs occupancy is open.
+- **Attained, best configuration per target (f16):** gfx950 1030 TFLOP/s (256x128x64 16x16x32, `hotloop`, `auto`
+  layout, 8192^3), gfx942 457 (128x128x32 16x16x16, `hotloop`, `auto`), gfx90a 106 (256x128x32 16x16x16, `hotloop`,
+  `auto`), gfx908 106 (128x128x32 32x32x8, `hotloop`, `auto`), gfx1201 106 (128x128x32, `auto`, 2048^3), gfx1100 87
+  (128x128x32, pad, 4096^3), gfx1151 20 (64x64x64, `auto`). Against the products' dense 16-bit peaks (MI355X ~2.5
+  PFLOP/s, MI325X ~1.3, MI210 ~181 TFLOP/s, MI100 ~185, RX 9070 XT ~195, gfx1100 ~123, gfx1151 ~59 from this page):
+  roughly 41%, 35%, 58%, 57%, 55%, 71% and 33%. `std.block.gemm` is the portable form, far from the ceiling on
+  CDNA3/4 (no direct-to-LDS loads, 4 waves): beating `none` is a low bar. Peaks SOURCED(product specs).
 
 ## Quantized / dequant GEMM
 
