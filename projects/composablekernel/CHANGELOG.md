@@ -32,6 +32,7 @@ Documentation for Composable Kernel available at [https://rocm.docs.amd.com/proj
 
 * Fixed the gfx1250 FMHA forward qr_tdm_sched kernels with head dimension 128 ending a wave before its asynchronous output stores from LDS completed, when built with newer compilers that do not wait for unmarked asynchronous stores.
 * Fixed the CK and CK Tile build for gfx1250-strict with compilers that reject the FP8/BF8 16x16x128 WMMA builtins on that target (`needs target feature wmma-16x16x128fp8-insts`). On gfx1250-strict the FP8/BF8 16x16x128 WMMA wrappers now use the scaled F8F6F4 16x16x128 WMMA instruction with an explicit scale of 1.0; the f16-output forms accumulate in f32 and round once. gfx1250 and gfx1251 keep the native instructions.
+* Fixed CK Tile `BlockReduce2dCrossWarpSync` and `BlockReduce2dLinearCrossWarpSync` silently giving every row row 0's result when a warp holds several rows and the reduction spans several warps (`ThreadPerWarp_M > 1` with `WarpPerBlock_N > 1`), as `ReduceKernel` and `PoolKernel` shapes allow: such shapes are now a compile-time error, since only lane 0 of each warp exchanges its partials ([#15789](https://github.com/ROCm/rocm-libraries/issues/15789)).
 
 ### Known issues
 
