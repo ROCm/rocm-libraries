@@ -616,7 +616,7 @@ struct BlockFmhaPipelineQRKSVSWholeKPrefetch
             if constexpr(Policy::template IsKVLdsSlotOverlapped<Problem>(
                              (n0_loops - 1) % NumKVLdsBuffers, 2 % NumKVLdsBuffers))
             {
-                __builtin_amdgcn_s_barrier();
+                block_sync_lds();
             };
 
             store_tile(
@@ -747,7 +747,7 @@ struct BlockFmhaPipelineQRKSVSWholeKPrefetch
             if constexpr(Policy::template IsKVLdsSlotOverlapped<Problem>(
                              0, (k1_loops - 1 + 2) % NumKVLdsBuffers))
             {
-                __builtin_amdgcn_s_barrier();
+                block_sync_lds();
             };
         } while(seqlen_k_curr < seqlen_k_end);
 
