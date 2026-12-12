@@ -5,6 +5,18 @@ Documentation for hipBLAS is available at
 
 ## (Unreleased) hipBLAS 3.10.0
 
+### Added
+
+* gfx1251 support to clients.
+* `HIPBLAS_BENCH_FREQ` and `HIPBLAS_BENCH_FREQ_ALL` make `hipblas-bench` sample the engine and memory clocks during the timed calls of every function and append them to the result row. `HIPBLAS_BENCH_FREQ` reports the slowest XCD. `HIPBLAS_BENCH_FREQ_ALL` reports one pair of columns per XCD. A device that cannot be matched by PCI ID falls back to the AMD SMI processor with the same index. Without AMD SMI the columns are omitted and a warning is printed. Output is unchanged when the variables are unset.
+* `hipblas-bench` accepts `--flush_batch_count` and `--flush_memory_size`, with the same meaning as `rocblas-bench`. The timing loop cycles through copies of the operands, so a problem that fits in cache measures memory bandwidth. The default (`flush_batch_count` of 1 and `flush_memory_size` of 0) leaves timing unchanged. Correctness checks still use the original operands.
+* The `scripts/performance/multiplot` scripts can draw roofline plots and per-result ceilings scaled to the clocks measured by `HIPBLAS_BENCH_FREQ`. They also have large-footprint sweeps and cache flushing for GPUs whose caches hold the default Level 1 and Level 2 sizes. GFLOP/s charts draw each function's theoretical maximum, and GEMM is one chart per precision. `--theo_max` skips a function that has no ceiling instead of failing, and the Level 2 sweep files set the size arguments the benchmarks read.
+
+### Resolved issues
+
+* Fix the hipBLAS-GB/s column reported by `hipblas-bench`. `ger`, `her`, `her2`, `hpr`, and `hpr2` counted the read of `A` but not its write, so the reported bandwidth was about half of the traffic moved. `iamax` counted `x` twice. `hpmv` did not scale the vector traffic by the element size. `syr2k`, `symm`, `hemm`, `dgmm`, `geam`, and `trtri` returned bytes instead of gigabytes, so the reported bandwidth was 10^9 times too high. The counts also used 32-bit arithmetic, which overflows for matrix orders above 46340. GFLOP/s was unaffected.
+* Fix `hipblas-test` and `hipblas-bench` initialization. Host buffers were filled from `rand()` and one shared `std::mt19937` inside OpenMP loops. `rand()` takes a process-wide lock, so large Level 1 problems on a many-core host spent almost all of their time in that lock, and sharing `std::mt19937` across threads is a data race. Which thread wrote an element also depended on the thread count, so a failure was not reproducible across runs or machines. Each block is now generated from a seed taken from the calling thread and the block position, so a fill is identical for any thread count. `hipblas_seedrand()` still restarts the sequence. The library is unchanged. Input values differ from the previous generator.
+
 ## (Unreleased) hipBLAS 3.9.0
 
 ### Changed
@@ -17,8 +29,7 @@ Documentation for hipBLAS is available at
 * Fix `hipblas-test` failing to link in Debug, with undefined references to `ref_syrk_ex` and `ref_herk_ex`. The gtest type filter constructed a polymorphic filter object, which forced the compiler to instantiate reference calls for type combinations those tests never run. At `-O0` those references survived to the linker. 
 * Fix `hipblas-test` crashing during process teardown after the tests had passed, on a host whose installed googletest is newer than the 1.11 headers bundled with the clients. The clients compiled against the bundled headers and linked the system library, and googletest 1.12 added a virtual function that shifted the listener vtable. The client build now finds the bundled googletest ahead of the system one.
 * Fix the hipBLAS library build with libc++. `library/src/include/exceptions.hpp` catches `std::bad_alloc` and relied on a transitive `<new>` include that libstdc++ provides and libc++ does not.
-* Fix the hipBLAS-GB/s column reported by `hipblas-bench`. `ger`, `her`, `her2`, `hpr`, and `hpr2` counted the read of `A` but not its write, so the reported bandwidth was about half of the traffic moved. `iamax` counted `x` twice. `hpmv` did not scale the vector traffic by the element size. `syr2k`, `symm`, `hemm`, `dgmm`, `geam`, and `trtri` returned bytes instead of gigabytes, so the reported bandwidth was 10^9 times too high. The counts also used 32-bit arithmetic, which overflows for matrix orders above 46340. GFLOP/s was unaffected.
-* Fix `hipblas-test` and `hipblas-bench` initialization. Host buffers were filled from `rand()` and one shared `std::mt19937` inside OpenMP loops. `rand()` takes a process-wide lock, so large Level 1 problems on a many-core host spent almost all of their time in that lock, and sharing `std::mt19937` across threads is a data race. Which thread wrote an element also depended on the thread count, so a failure was not reproducible across runs or machines. Each block is now generated from a seed taken from the calling thread and the block position, so a fill is identical for any thread count. `hipblas_seedrand()` still restarts the sequence. The library is unchanged. Input values differ from the previous generator.
+* Fix further `hipblas-bench` byte counts. `gemv` counted `x` twice and omitted `y`. `gbmv` omitted `y` and sized the band as a square. `symv`, `spmv`, and `sbmv` omitted `y`. `hbmv` left out the main diagonal of `A`. `tpmv` omitted `x`, and `trsv`, `tpsv`, and `tbsv` counted only the read of `x`. `gemm`, `syrk`, `herk`, `syrkx`, and `herkx` omitted the read of `C`. `trsm` counted only the read of `B`. `trmm` approximated the triangle of `A` as `k * k / 2`. GFLOP/s was unaffected.
 
 ## hipBLAS 3.8.0 for ROCm 10.2.0
 
