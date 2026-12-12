@@ -10,8 +10,9 @@ the same reason, instead of crashing.
 * fastKV register-P on gfx942: the body is gfx950-only, so the C++ builder must
   refuse it as Python does rather than emit gfx950 MFMA for gfx942.
 * A sliding window at or past I32_FAR (2**30) on the gfx942 and gfx950 2D and 3D
-  entries and the gfx950 fastKV register-P entry: past every key, and its i32
-  window terms would overflow.
+  entries, the gfx950 fastKV register-P entry, the scalar unified entry and
+  every FMHA-family entry (the FMHA variants, sage and sparse): past every key,
+  and its i32 window terms would overflow.
 * The tiled-2D spec rules the C++ entries mirror -- the gfx950 32x32 atom
   geometry, the transposed-softmax VALU opts, grouped-KV2 softmax and the
   early-V schedule: every C++ tiled-2D entry (gfx942, gfx950, gfx950 fastKV
@@ -30,14 +31,29 @@ from __future__ import annotations
 
 import dataclasses
 import re
-from typing import NamedTuple
+from collections.abc import Callable
+from typing import Any, NamedTuple
 
 import numpy as np
 import pytest
+from rocke.helpers.attention_band import I32_FAR
+from rocke.helpers.qk_scale import QkScaleSpec
 from rocke.helpers.spec import annotated_bool_fields
 from rocke.tests.bool_flags import bool_flag_refusal
 from rocke.tests.lanes import BUILD_VARIANT, import_or_skip_until
 
+from kernels.common import (
+    fmha_appendkv,
+    fmha_bwd,
+    fmha_fwd_fp8,
+    fmha_head_grouping,
+    fmha_mfma,
+    fmha_paged_prefill,
+    fmha_splitkv_decode,
+    fmha_varlen,
+    sage_attention,
+    sparse_attention,
+)
 from kernels.common._fmha_common import FmhaCommonSpec, FmhaShape
 from kernels.common.attention_unified import UnifiedAttentionProblem
 from kernels.common.sparse_attention import VsaSparseSpec
@@ -83,6 +99,20 @@ _PROBLEM = {
     "sliding_window": 0,
     "has_softcap": False,
 }
+
+# Windows at or past I32_FAR (2**30): past every key, and the kernels' i32
+# window terms would overflow.
+_FAR_WINDOWS = (I32_FAR, 2**31 - 1)
+
+
+def _far_window_reason(window: int) -> str:
+    """The shared band-bound reason (rocke.helpers.attention_band) for a window at
+    or past I32_FAR."""
+    return (
+        "sliding_window must be < 1073741824 (2**30): a larger bound is past every "
+        "key and would overflow the i32 band arithmetic; use 0 for no window, got "
+        f"{window}"
+    )
 
 
 @pytest.mark.parametrize(
@@ -154,14 +184,10 @@ def test_tiled_entries_refuse_a_window_past_i32_far_like_python(rocke_engine):
         ),
     }
     for (binding, arch), spec in entries.items():
-        for window in (1 << 30, 2**31 - 1):
+        for window in _FAR_WINDOWS:
             with pytest.raises(ValueError) as py_err:
                 dataclasses.replace(spec, sliding_window=window)
-            assert str(py_err.value) == (
-                "sliding_window must be < 1073741824 (2**30): a larger bound is past "
-                "every key and would overflow the i32 band arithmetic; use 0 for no "
-                f"window, got {window}"
-            )
+            assert str(py_err.value) == _far_window_reason(window)
             fields = {**dataclasses.asdict(spec), "sliding_window": window}
             with pytest.raises(RuntimeError) as cpp_err:
                 getattr(rocke_engine, f"{binding}_lower_llvm")(fields, arch)
@@ -1160,3 +1186,179 @@ def test_vsa_sparse_entry_refuses_a_non_bool_flag_like_python(rocke_engine, entr
         "gfx942",
         native_fields={**_FMHA_FIELDS, "kind": "vsa"},
     )
+
+
+def test_scalar_unified_entry_refuses_a_window_past_i32_far_like_python(rocke_engine):
+    """The problem refuses a window at or past I32_FAR when it is constructed,
+    and every C++ scalar unified entry refuses it with the same text before
+    building; the largest window below it builds."""
+    fields = dataclasses.asdict(_UNIFIED_PROBLEM)
+    kept = {**fields, "sliding_window": I32_FAR - 1}
+    assert rocke_engine.attention_unified_serialize_ir(kept, "gfx950")
+    for window in _FAR_WINDOWS:
+        with pytest.raises(ValueError) as py_err:
+            dataclasses.replace(_UNIFIED_PROBLEM, sliding_window=window)
+        assert str(py_err.value) == _far_window_reason(window)
+        for entry in _ENTRY_POINTS:
+            with pytest.raises(RuntimeError) as cpp_err:
+                getattr(rocke_engine, f"attention_unified_{entry}")(
+                    {**fields, "sliding_window": window}, "gfx950"
+                )
+            assert str(py_err.value) in str(cpp_err.value), entry
+
+
+class _FmhaWindowEntry(NamedTuple):
+    binding: str
+    # The fields the binding reads beside the common ones.
+    fields: dict[str, Any]
+    # A valid spec of the family around the given common spec.
+    make: Callable[[FmhaCommonSpec], Any]
+    # The family's (spec, arch) -> (ok, reason) validator.
+    is_valid: Callable[[Any, str], tuple[bool, str]]
+    # Whether the binding's lower entry reports the builder's refusal text
+    # (the others report only that the build failed).
+    lower_reports_reason: bool
+
+
+# GQA heads: the head-grouping spec needs more query than KV heads.
+_FMHA_GQA_FIELDS = {**_FMHA_FIELDS, "num_kv_heads": 2}
+_FMHA_GQA_COMMON = FmhaCommonSpec(
+    shape=FmhaShape(head_size=64, num_query_heads=8, num_kv_heads=2), dtype="f16"
+)
+_QK_SCALE = QkScaleSpec(
+    layout="per_block", scale_block=16, stride_batch=128, stride_head=8, stride_block=1
+)
+_SEQ = {"seqlen_q": 128, "seqlen_k": 128}
+_FMHA_WINDOW_ENTRIES = (
+    _FmhaWindowEntry(
+        "fmha_appendkv",
+        {"batch": 1},
+        lambda c: fmha_appendkv.FmhaAppendKvSpec(common=c, batch=1),
+        fmha_appendkv.is_valid_spec,
+        True,
+    ),
+    _FmhaWindowEntry(
+        "fmha_bwd",
+        {},
+        lambda c: fmha_bwd.FmhaBwdSpec(common=c, **_SEQ),
+        fmha_bwd.is_valid_spec,
+        False,
+    ),
+    _FmhaWindowEntry(
+        "fmha_fwd_fp8",
+        {},
+        lambda c: fmha_fwd_fp8.FmhaFwdFp8Spec(common=c, **_SEQ),
+        fmha_fwd_fp8.is_valid_spec,
+        True,
+    ),
+    _FmhaWindowEntry(
+        "fmha_head_grouping",
+        {},
+        lambda c: fmha_head_grouping.FmhaFwdHeadGroupingSpec(common=c, **_SEQ),
+        fmha_head_grouping.is_valid_spec,
+        False,
+    ),
+    _FmhaWindowEntry(
+        "fmha_mfma",
+        {},
+        lambda c: fmha_mfma.FmhaMfmaSpec(common=c, **_SEQ),
+        fmha_mfma.is_valid_spec,
+        False,
+    ),
+    _FmhaWindowEntry(
+        "fmha_paged_prefill",
+        {"page_block_size": 16, "max_blocks_per_seq": 8, "batch": 1},
+        lambda c: fmha_paged_prefill.FmhaFwdPagedPrefillSpec(
+            common=c, page_block_size=16, max_blocks_per_seq=8, batch=1
+        ),
+        fmha_paged_prefill.is_valid_spec,
+        False,
+    ),
+    _FmhaWindowEntry(
+        "fmha_splitkv_decode",
+        {"batch": 1, "num_segments": 4},
+        lambda c: fmha_splitkv_decode.FmhaFwdSplitKvDecodeSpec(
+            common=c, batch=1, num_segments=4
+        ),
+        fmha_splitkv_decode.is_valid_spec,
+        True,
+    ),
+    _FmhaWindowEntry(
+        "fmha_varlen",
+        {"max_seqlen_q": 128, "max_seqlen_k": 128, "batch": 1},
+        lambda c: fmha_varlen.FmhaFwdVarlenSpec(
+            common=c, max_seqlen_q=128, max_seqlen_k=128, batch=1
+        ),
+        fmha_varlen.is_valid_spec,
+        True,
+    ),
+    _FmhaWindowEntry(
+        "sage_attention",
+        {},
+        lambda c: sage_attention.SageAttentionSpec(
+            common=c,
+            quant_mode="i8_fp8_bf16",
+            q_scale=_QK_SCALE,
+            k_scale=_QK_SCALE,
+            **_SEQ,
+        ),
+        sage_attention.is_valid_spec,
+        True,
+    ),
+    _FmhaWindowEntry(
+        "sparse_attention",
+        {"kind": "jenga"},
+        lambda c: sparse_attention.JengaSparseSpec(common=c, **_SEQ),
+        sparse_attention.is_valid_jenga_spec,
+        False,
+    ),
+    _FmhaWindowEntry(
+        "sparse_attention",
+        {"kind": "vsa"},
+        lambda c: sparse_attention.VsaSparseSpec(common=c, **_SEQ),
+        sparse_attention.is_valid_vsa_spec,
+        False,
+    ),
+)
+
+
+def _fmha_entry_id(entry: _FmhaWindowEntry) -> str:
+    kind = entry.fields.get("kind")
+    return f"{entry.binding}_{kind}" if kind else entry.binding
+
+
+@pytest.mark.parametrize("entry", _FMHA_WINDOW_ENTRIES, ids=_fmha_entry_id)
+def test_fmha_specs_refuse_a_window_past_i32_far(entry):
+    """Every FMHA-family validator runs validate_common_spec, which refuses a
+    window at or past I32_FAR with the shared reason, whatever the mask mode;
+    the largest window below it is accepted."""
+    assert entry.is_valid(entry.make(_FMHA_GQA_COMMON), "gfx950") == (True, "ok")
+    kept = dataclasses.replace(_FMHA_GQA_COMMON, sliding_window=I32_FAR - 1)
+    assert entry.is_valid(entry.make(kept), "gfx950") == (True, "ok")
+    for window in _FAR_WINDOWS:
+        far = dataclasses.replace(_FMHA_GQA_COMMON, sliding_window=window)
+        assert entry.is_valid(entry.make(far), "gfx950") == (
+            False,
+            _far_window_reason(window),
+        )
+
+
+@pytest.mark.parametrize("entry", _FMHA_WINDOW_ENTRIES, ids=_fmha_entry_id)
+def test_fmha_entries_refuse_a_window_past_i32_far_like_python(rocke_engine, entry):
+    """Every C++ FMHA-family entry runs rocke_fmha_validate_common_spec, so it
+    refuses a window at or past I32_FAR and lowers the largest window below
+    it, through the same entry; an entry whose binding reports the refusal
+    carries the Python text."""
+    fields = {**_FMHA_GQA_FIELDS, **entry.fields}
+    kept = {**fields, "sliding_window": I32_FAR - 1}
+    lower = getattr(rocke_engine, f"{entry.binding}_lower_llvm")
+    assert lower(kept, "gfx950")
+    for window in _FAR_WINDOWS:
+        with pytest.raises(RuntimeError) as cpp_err:
+            lower({**fields, "sliding_window": window}, "gfx950")
+        expected = (
+            _far_window_reason(window)
+            if entry.lower_reports_reason
+            else f"rocke_engine.{entry.binding}_lower_llvm build failed"
+        )
+        assert expected in str(cpp_err.value)

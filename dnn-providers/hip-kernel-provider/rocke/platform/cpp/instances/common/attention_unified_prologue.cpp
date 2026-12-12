@@ -32,21 +32,25 @@
 
 #include "rocke/helper_helper_rocke.helpers.attention.h" /* rocke_binary_search_seq_idx */
 #include "rocke/instance_attention_unified_internal.h"
+#include "rocke/ir_internal.h" /* rocke_i_set_err_msg */
 
 /* ===================================================================== *
  *  rocke_attn_unified_ctx_init
  *
- *  Python: the head of each build_unified_attention_*:
+ *  Python: the problem's __post_init__ (rocke_unified_attention_problem_validate),
+ *  then the head of each build_unified_attention_*:
  *      p = spec.problem
  *      if p.dtype not in ("fp16", "bf16"): raise ValueError(...)   (2D only)
  *      dtype = spec.dtype_ir
  *  plus deriving num_queries_per_kv (= p.num_query_heads // num_kv_heads, which
  *  raises on a non-divisible ratio).
  *
- *  Zero-inits the ctx, copies the problem/spec slice into it, mirrors `p` into
- *  the selector-helper problem shape (ctx->sel_p) so the ported emit/descriptor
- *  helpers can be called, then validates. On a non-divisible head ratio or an
- *  unsupported dtype, sets b's sticky error and returns false.
+ *  First runs the problem validator: on a refusal it sets b's sticky error
+ *  (ROCKE_ERR_VALUE, the Python text) and returns false before touching ctx.
+ *  Then zero-inits the ctx, copies the problem/spec slice into it, mirrors `p`
+ *  into the selector-helper problem shape (ctx->sel_p) so the ported
+ *  emit/descriptor helpers can be called, then validates. On a non-divisible
+ *  head ratio or an unsupported dtype, sets b's sticky error and returns false.
  * ===================================================================== */
 bool rocke_attn_unified_ctx_init(rocke_attn_unified_build_ctx_t* ctx,
                                  rocke_ir_builder_t* b,
@@ -58,6 +62,18 @@ bool rocke_attn_unified_ctx_init(rocke_attn_unified_build_ctx_t* ctx,
     if(ctx == NULL || b == NULL || p == NULL)
     {
         return false;
+    }
+
+    /* Python refuses the problem when it is constructed, before any build.
+     * rocke_i_set_err_msg records it without a throw, because the 3D and
+     * reduce drivers run outside ckc::guard_builder. */
+    {
+        char why[ROCKE_ERR_MSG_CAP];
+        if(!rocke_unified_attention_problem_validate(p, why, sizeof(why)))
+        {
+            (void)rocke_i_set_err_msg(b, ROCKE_ERR_VALUE, why);
+            return false;
+        }
     }
 
     memset(ctx, 0, sizeof(*ctx));
