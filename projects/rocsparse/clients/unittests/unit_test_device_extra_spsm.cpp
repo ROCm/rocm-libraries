@@ -415,21 +415,23 @@ TEST_F(ExtraSpsm, argument_errors_and_unsupported_formats)
                                 &bsz,
                                 p.buffer.ptr);
     const auto bad_op = static_cast<rocsparse_operation>(99);
-    // The header documents not_implemented for an unsupported operation,
-    // compute type, stage or algorithm; the library reports invalid_value for
-    // values outside the enums, so only a failure is required for those.
+    // A value outside its enum is invalid_value, the status ROCSPARSE_CHECKARG_ENUM gives
+    // throughout the library; the header lists only not_implemented, for a supported
+    // value the routine does not implement, and needs invalid_value added.
     EXPECT_EQ(call.set<HANDLE>(nullptr)(), rocsparse_status_invalid_handle);
-    EXPECT_TRUE(status_is(call.set<OP_A>(bad_op)(), any_error));
-    EXPECT_TRUE(status_is(call.set<OP_B>(bad_op)(), any_error));
+    EXPECT_EQ(call.set<OP_A>(bad_op)(), rocsparse_status_invalid_value);
+    EXPECT_EQ(call.set<OP_B>(bad_op)(), rocsparse_status_invalid_value);
     EXPECT_EQ(call.set<ALPHA>(nullptr)(), rocsparse_status_invalid_pointer);
     EXPECT_EQ(call.set<A>(nullptr)(), rocsparse_status_invalid_pointer);
     EXPECT_EQ(call.set<B>(nullptr)(), rocsparse_status_invalid_pointer);
     EXPECT_EQ(call.set<C>(nullptr)(), rocsparse_status_invalid_pointer);
-    EXPECT_TRUE(status_is(call.set<TYPE>(static_cast<rocsparse_datatype>(12345))(), any_error));
+    EXPECT_EQ(call.set<TYPE>(static_cast<rocsparse_datatype>(12345))(),
+              rocsparse_status_invalid_value);
     // compute type different from the type of the matrices
     EXPECT_EQ(call.set<TYPE>(rocsparse_datatype_f64_r)(), rocsparse_status_not_implemented);
-    EXPECT_TRUE(status_is(call.set<ALG>(static_cast<rocsparse_spsm_alg>(99))(), any_error));
-    EXPECT_TRUE(status_is(call.set<STAGE>(static_cast<rocsparse_spsm_stage>(99))(), any_error));
+    EXPECT_EQ(call.set<ALG>(static_cast<rocsparse_spsm_alg>(99))(), rocsparse_status_invalid_value);
+    EXPECT_EQ(call.set<STAGE>(static_cast<rocsparse_spsm_stage>(99))(),
+              rocsparse_status_invalid_value);
     EXPECT_EQ(call.set<STAGE>(rocsparse_spsm_stage_buffer_size).set<SIZE>(nullptr)(),
               rocsparse_status_invalid_pointer);
 
