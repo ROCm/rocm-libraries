@@ -7,7 +7,6 @@ import itertools
 import json
 import os
 from collections import OrderedDict
-import dataclasses
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable, ClassVar, Dict, Iterable, List, Optional, Tuple
@@ -65,11 +64,10 @@ K0_MAX_SUBMAX_MAP = {
 TDM_K0_MAX_SUBMAX_MAP = {**K0_MAX_SUBMAX_MAP, 96: 96, 160: 160}
 
 
-def tdm_dv_submax(dtype: str, bk0max: int, bn1: int) -> int:
-    # fp8 qr_tdm checks hdim_v against V's own width (bn1); bk0max is the Q/K head dim and
-    # differs at d192/128. Other dtypes keep the bk0max divisor.
-    width = bn1 if dtype in ("fp8", "fp8bf16", "mxfp8", "mxfp8bf16") else bk0max
-    return TDM_K0_MAX_SUBMAX_MAP[width]
+def tdm_dv_submax(bn1: int) -> int:
+    # qr_tdm checks hdim_v against V's own width (bn1), which differs from the Q/K head dim
+    # at d192/128.
+    return TDM_K0_MAX_SUBMAX_MAP[bn1]
 
 
 # Same RDNA float->bf16 rounding as the CMake targets, for builds that only run generate.py.
@@ -165,7 +163,7 @@ using fmha_pipeline_problem = ck_tile::BlockFmhaPipelineProblem<
     {F_trload},
     fmha_traits,
     {F_use_double_kv_lds_buffer},
-    {F_progressive_ds_load_k}>;
+    false>;
 
 using fmha_pipeline = {F_pipeline}<
     fmha_pipeline_problem{F_pipeline_extra_args}>;
@@ -571,8 +569,8 @@ class FmhaFwdApiTrait:
                 assert False
         elif self.pipeline_tag == "qr_tdm":
             if self.dvpad == "t":
-                return "true" if self.dtype in ("fp16", "bf16") else "a.hdim_v % 8 == 0"
-            return f"a.hdim_v % {tdm_dv_submax(self.dtype, self.bk0max, self.bn1)} == 0"
+                return "a.hdim_v % 8 == 0"
+            return f"a.hdim_v % {tdm_dv_submax(self.bn1)} == 0"
         elif self.pipeline_tag == "qr_tdm_pingpong":
             # Its V rows are bn1 = hdim_v long (not bk0max, which differs for
             # (192, 128)), so the unpadded instances take exactly that hdim_v; the padded
@@ -622,7 +620,6 @@ class FmhaFwdPipeline:
     F_sink: str  # true/false
     F_constraint: CppConstraint = field(default_factory=lambda: CppConstraint())
     F_use_double_kv_lds_buffer: str = "f"  # true/false
-    F_progressive_ds_load_k: str = "f"  # true/false
     # qr_tdm_pingpong's LDS read schedule (QrTdmPingPongLdsReadSchedule); FmhaFwdKernel
     # keeps only what takes effect on its tile (see qr_tdm_pingpong_effective_schedule)
     F_pp_slice_prefetch: int = 0  # tiles of >= this many rows prefetch the next slice
@@ -699,14 +696,8 @@ class FmhaFwdPipeline:
         else:
             n += "_ntrload"
         if self.tag == "qr_tdm":
-            if self.F_use_double_kv_lds_buffer == "t":
-                n += "_kvlp"
-            else:
-                n += "_nkvlp"
-            if self.F_progressive_ds_load_k == "t":
-                n += "_plk"
-            else:
-                n += "_nplk"
+            # (every qr_tdm instance stages K/V in two LDS buffers and loads K whole)
+            n += "_kvlp_nplk"
         if self.tag == "qr_tdm_pingpong":
             # only a schedule that takes effect is named; the default one adds nothing
             if self.F_pp_slice_prefetch > 0:
@@ -1500,7 +1491,6 @@ class FmhaFwdKernel:
             F_use_double_kv_lds_buffer=BOOL_MAP[
                 self.F_pipeline.F_use_double_kv_lds_buffer
             ],
-            F_progressive_ds_load_k=BOOL_MAP[self.F_pipeline.F_progressive_ds_load_k],
             F_pipeline=PIPELINE_MAP[self.F_pipeline.tag],
             # qr_tdm_fp8_sched takes F_sink (the example sets has_sink for a sink logit
             # too) and merges a finite virtual sink at normalization; qr_tdm_sched has no
@@ -3123,7 +3113,7 @@ def _gfx125_qr_tdm_pingpong_tiles(hdim_pair, fp8, mx):
         # its head-cluster option ahead of it: GQA's query heads in clusters of
         # GFX125_QR_TDM_PINGPONG_HEAD_CLUSTER (the masked batch-mode calls:
         # check_head_cluster_tile)
-        cluster_tile = dataclasses.replace(
+        cluster_tile = replace(
             long_tile,
             F_head_cluster=GFX125_QR_TDM_PINGPONG_HEAD_CLUSTER,
             F_constraint=CppConstraint(
@@ -3134,12 +3124,12 @@ def _gfx125_qr_tdm_pingpong_tiles(hdim_pair, fp8, mx):
     if not fp8 and hdim_pair in GFX125_QR_TDM_PINGPONG_PERSISTENT_HDIMS:
         # the persistent option of the 128-row tile, ahead of the 128-row tiles (behind the
         # 64-row one, which takes the shorter queries)
-        persistent = dataclasses.replace(
+        persistent = replace(
             tile(128, bn0, GFX125_QR_TDM_PINGPONG_PERSISTENT),
             F_occupancy=GFX125_QR_TDM_PINGPONG_PERSISTENT_OCCUPANCY,
             F_persistent=True,
         )
-        narrow = dataclasses.replace(
+        narrow = replace(
             tile(
                 128,
                 GFX125_QR_TDM_PINGPONG_PERSISTENT_NARROW_KEYS,
@@ -3762,7 +3752,7 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                 TDM_K0_MAX_SUBMAX_MAP[tile.F_bk0max] > problem_ctx.hdim
             ):
                 return False
-            dv_submax = tdm_dv_submax(problem_ctx.dtype, tile.F_bk0max, tile.F_bn1)
+            dv_submax = tdm_dv_submax(tile.F_bn1)
             if pipeline.F_dvpad == "f" and dv_submax > problem_ctx.hdim_v:
                 return False
             return True
