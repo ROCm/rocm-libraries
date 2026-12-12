@@ -520,7 +520,8 @@ namespace
                      rocsparse_itilu0_alg alg_,
                      const csr_matrix<T>& a_,
                      rocsparse_int        options_,
-                     rocsparse_int        nmaxiter_)
+                     rocsparse_int        nmaxiter_,
+                     int                  fill = 0)
         {
             a           = a_;
             alg         = alg_;
@@ -543,7 +544,9 @@ namespace
                                                       dt_of<T>(),
                                                       &buffer_size),
                       rocsparse_status_success);
-            upload(buffer, std::vector<char>(buffer_size ? buffer_size : size_t{1}));
+            upload(
+                buffer,
+                std::vector<char>(buffer_size ? buffer_size : size_t{1}, static_cast<char>(fill)));
             ASSERT_TRUE(buffer.ptr);
             ASSERT_EQ(rocsparse_csritilu0_preprocess(handle,
                                                      alg,
@@ -600,6 +603,55 @@ namespace
     real_of<T> default_tol()
     {
         return std::is_same_v<real_of<T>, float> ? 1.0e-6f : 1.0e-12;
+    }
+
+    template <typename T>
+    struct filled_buffer_run
+    {
+        rocsparse_status        status   = rocsparse_status_internal_error;
+        rocsparse_int           nmaxiter = 0;
+        std::vector<T>          ilu;
+        std::vector<real_of<T>> history;
+    };
+
+    // Public interface run from a zero starting iterate, with every byte of the work
+    // buffer set to `fill` before the analysis. A setup failure throws.
+    template <typename T>
+    filled_buffer_run<T> run_with_filled_buffer(rocsparse_handle     handle,
+                                                rocsparse_itilu0_alg alg,
+                                                const csr_matrix<T>& a,
+                                                rocsparse_int        options,
+                                                rocsparse_int        nmaxiter,
+                                                int                  fill)
+    {
+        itilu0_run<T> r;
+        r.prepare(handle, alg, a, options, nmaxiter, fill);
+        if(::testing::Test::HasFatalFailure())
+        {
+            throw std::runtime_error("itilu0_run::prepare failed");
+        }
+        upload(r.dilu, std::vector<T>(a.val.size(), make_value<T>(0.0)));
+        if(r.dilu.ptr == nullptr)
+        {
+            throw std::runtime_error("upload of the starting iterate failed");
+        }
+
+        filled_buffer_run<T> out;
+        const run_out        run = r.compute(handle, default_tol<T>());
+        out.status               = run.compute_status;
+        out.nmaxiter             = run.nmaxiter;
+        out.ilu                  = to_host(r.dilu);
+        if(out.status == rocsparse_status_success)
+        {
+            rocsparse_int niter = -1;
+            out.history.assign(2 * static_cast<size_t>(nmaxiter), real_of<T>(-1));
+            unit_test_throw_rocsparse_error(
+                "rocsparse_csritilu0_history",
+                history<T>(handle, alg, &niter, out.history.data(), r.buffer_size, r.buffer.ptr));
+            unit_test_throw_hip_error("hipDeviceSynchronize", hipDeviceSynchronize());
+            out.history.resize(2 * static_cast<size_t>(std::max(niter, 0)));
+        }
+        return out;
     }
 
     // The sync_split algorithm of the extended interface: buffer size, analysis and
@@ -1555,4 +1607,126 @@ TEST_F(PrecondItilu0, x_async_split_without_residual_norm)
     opt.nfreeiter = 0;
     opt.options   = rocsparse_itilu0_option_convergence_history;
     check_async_split_x<double>(handle, make_band_matrix<double>(48, 3), opt, "history");
+}
+
+// Starting from zero, the first sweeps produce non-finite updates (zero pivots); the
+// result must not depend on what the work buffer held before the analysis.
+TEST_F(PrecondItilu0, result_does_not_depend_on_the_buffer_content)
+{
+    const auto check = [&](auto tag, rocsparse_itilu0_alg alg) {
+        using T = decltype(tag);
+        SCOPED_TRACE("alg " + std::to_string(alg));
+        // Only sync_split computes the correction norm.
+        const rocsparse_int options
+            = stopping | nrm_residual | history_opt
+              | (alg == rocsparse_itilu0_alg_sync_split ? nrm_correction : 0);
+        const auto a     = make_band_matrix<T>(24, 2);
+        const auto zeros = run_with_filled_buffer<T>(handle, alg, a, options, 200, 0x00);
+        const auto ones  = run_with_filled_buffer<T>(handle, alg, a, options, 200, 0xff);
+        ASSERT_EQ(zeros.status, rocsparse_status_success);
+        ASSERT_EQ(ones.status, rocsparse_status_success);
+        if(alg == rocsparse_itilu0_alg_sync_split)
+        {
+            EXPECT_EQ(zeros.nmaxiter, ones.nmaxiter);
+            EXPECT_EQ(zeros.ilu, ones.ilu);
+            EXPECT_EQ(zeros.history, ones.history);
+            // Both runs could otherwise reach the cap with the same wrong factor.
+            EXPECT_GE(zeros.nmaxiter, 1);
+            EXPECT_LT(zeros.nmaxiter, 200);
+            expect_close(zeros.ilu, host_ilu0(a), iterative_tolerance<T>(true, max_row_length(a)));
+            return;
+        }
+
+        // Asynchronous sweeps depend on the scheduling, so each run is checked on its own.
+        for(const auto* r : {&zeros, &ones})
+        {
+            EXPECT_GE(r->nmaxiter, 1);
+            EXPECT_LT(r->nmaxiter, 200);
+            expect_close(r->ilu, host_ilu0(a), iterative_tolerance<T>(true, max_row_length(a)));
+            ASSERT_EQ(r->history.size(), 2 * static_cast<size_t>(r->nmaxiter));
+            for(rocsparse_int i = 0; i < r->nmaxiter; ++i)
+            {
+                // The correction norm was not requested, so its slots are left untouched.
+                EXPECT_EQ(r->history[i], real_of<T>(-1)) << "correction " << i;
+                const real_of<T> residual = r->history[r->nmaxiter + i];
+                EXPECT_TRUE(std::isfinite(residual)) << "residual " << i;
+                EXPECT_GE(residual, real_of<T>(0)) << "residual " << i;
+            }
+        }
+    };
+    for(const auto alg : algorithms)
+    {
+        check(double{}, alg);
+        check(float{}, alg);
+    }
+    check(rocsparse_float_complex{}, rocsparse_itilu0_alg_sync_split);
+    check(rocsparse_double_complex{}, rocsparse_itilu0_alg_sync_split);
+}
+
+// A sweep that rejects an update can't stop the iteration on the correction: with
+// A = [[1e-8, 1], [1, 2]] from [[0, 1], [1, 1]], the first sweep rejects L(1,0) = 1 / 0
+// and only moves D(0), by 5e-9 of max|A|. The next sweeps repair L(1,0) = 1e8.
+TEST_F(PrecondItilu0, sync_split_rejected_update_does_not_stop_on_the_correction)
+{
+    csr_matrix<double> a;
+    a.n   = 2;
+    a.ptr = {0, 2, 4};
+    a.ind = {0, 1, 0, 1};
+    a.val = {1.0e-8, 1.0, 1.0, 2.0};
+    itilu0_run<double> r;
+    ASSERT_NO_FATAL_FAILURE(
+        r.prepare(handle, rocsparse_itilu0_alg_sync_split, a, stopping | nrm_correction, 20));
+    upload(r.dilu, std::vector<double>{0.0, 1.0, 1.0, 1.0});
+    ASSERT_TRUE(r.dilu.ptr);
+    const auto out = r.compute(handle, 1.0e-6);
+    ASSERT_EQ(out.compute_status, rocsparse_status_success);
+    EXPECT_GT(out.nmaxiter, 1);
+    EXPECT_NEAR(to_host(r.dilu)[2], 1.0e8, 1.0);
+}
+
+// A non-finite residual entry can't be skipped into a successful stop: in float, with
+// M = FLT_MAX and A = ilu0 = [[1, 2], [M, M]], L(1,0) U(0,1) = 2 M overflows, the pivot
+// D(1) is carried forward and the correction is zero. The infinite residual keeps the
+// iteration going instead of being reported as a zero pivot.
+TEST_F(PrecondItilu0, sync_split_non_finite_residual_does_not_converge)
+{
+    const float       big = std::numeric_limits<float>::max();
+    csr_matrix<float> a;
+    a.n   = 2;
+    a.ptr = {0, 2, 4};
+    a.ind = {0, 1, 0, 1};
+    a.val = {1.0f, 2.0f, big, big};
+    itilu0_run<float> r;
+    ASSERT_NO_FATAL_FAILURE(r.prepare(
+        handle, rocsparse_itilu0_alg_sync_split, a, stopping | nrm_correction | nrm_residual, 20));
+    const auto out = r.compute(handle, 1.0e-6f);
+    EXPECT_FALSE(out.compute_status == rocsparse_status_success && out.nmaxiter < 20)
+        << "stopped successfully after " << out.nmaxiter << " iterations";
+}
+
+// A rejected update keeps a nonzero L entry: with A = [[1, 1], [1, 2]] from
+// [[0, 1], [4, -2]], L(1,0) = 1 / 0 is rejected and stays 4, D(0) moves by 1, so the first
+// correction is 1 / max|A| = 0.5 (it would be 2 if L(1,0) were cleared).
+TEST_F(PrecondItilu0, sync_split_rejected_update_keeps_a_nonzero_value)
+{
+    csr_matrix<double> a;
+    a.n   = 2;
+    a.ptr = {0, 2, 4};
+    a.ind = {0, 1, 0, 1};
+    a.val = {1.0, 1.0, 1.0, 2.0};
+    itilu0_run<double> r;
+    ASSERT_NO_FATAL_FAILURE(
+        r.prepare(handle, rocsparse_itilu0_alg_sync_split, a, nrm_correction | history_opt, 1));
+    upload(r.dilu, std::vector<double>{0.0, 1.0, 4.0, -2.0});
+    ASSERT_TRUE(r.dilu.ptr);
+    ASSERT_EQ(r.compute(handle, default_tol<double>()).compute_status, rocsparse_status_success);
+    EXPECT_EQ(to_host(r.dilu)[2], 4.0);
+
+    rocsparse_int       niter = -1;
+    std::vector<double> log(2, -1.0);
+    ASSERT_EQ(history<double>(handle, r.alg, &niter, log.data(), r.buffer_size, r.buffer.ptr),
+              rocsparse_status_success);
+    ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+    ASSERT_EQ(niter, 1);
+    EXPECT_EQ(log[0], 0.5);
 }
