@@ -994,6 +994,8 @@ def writeClientConfigIni(forBenchmark, problemSizes, biasTypeArgs, factorDimArgs
         if problemType.fusedA2A != 'Disabled':
             for world in globalParameters["WorldFilter"]:
                 param("world-filter", world)
+        if problemType.fusedA2A == 'A2AGemm' and globalParameters["A2AStagingKeep"]:
+            param("a2a-staging-keep", True)
         if globalParameters["RocProfCounter"]:
             for counter in globalParameters["RocProfCounter"]:
                 param("rocprof-counter", counter)

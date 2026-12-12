@@ -11,7 +11,8 @@ Subcommands for collection, training, evaluation and descriptor installation:
     promote             install that pair into a descriptor tree and point a UED at it
     generate            graph corpus -> public collection -> train/evaluate/promote
     feature-search      training rows -> a searched feature recipe (recipe.json)
-    restamp             re-stamp an L1 model's selector revision, when provably still valid
+    restamp             re-stamp a model's selector and feature semantics revisions, when
+                        provably still valid (or --force --reason, as a last resort)
 
 Collect, train and install:
 
@@ -252,7 +253,8 @@ def main(argv: list[str] | None = None) -> int:
 
     restamp = subparsers.add_parser(
         "restamp",
-        help="re-stamp an L1 model's selector_revision, only with proof it still applies",
+        help="re-stamp a model's selector_revision and feature_semantics_revision, only "
+        "with proof they still apply (or --force --reason)",
     )
     add_restamp_arguments(restamp)
 
@@ -602,7 +604,8 @@ def add_adapter_arguments(parser: argparse.ArgumentParser) -> None:
         "(like an ungrouped tree_data model) for --role sort_kernel_catalog, where "
         "evaluation decides whether it is picked (README, 'The mlp_data adapter'). It "
         "refuses --group-by-feature, ignores the other tree-only options and takes the "
-        "--mlp-* ones.",
+        "--mlp-* ones; under generate --feature-search, --num-boost-round and "
+        "--early-stopping still bound the search's LightGBM fits.",
     )
     parser.add_argument(
         "--mlp-hidden",
@@ -1386,7 +1389,14 @@ def _fit_mlp(
 
 def _run_train(args: argparse.Namespace) -> int:
     from .provenance import minimum_uhd_version, record_feature_semantics
-    from .immediate import ROLE, check_signature_evaluates, validate_signature
+    from .immediate import (
+        ROLE,
+        check_signature_evaluates,
+        feature_semantics_note,
+        recorded_feature_semantics,
+        unrecorded_note,
+        validate_signature,
+    )
 
     immediate = args.role == ROLE
     binding = None
@@ -1509,10 +1519,19 @@ def _run_train(args: argparse.Namespace) -> int:
             )
         # The loader refuses a model recording another feature-semantics revision
         # (FeatureSemantics.hpp), so record this evaluator's before fitting.
-        trained_against = record_feature_semantics(
-            trained_against,
-            evaluator_feature_semantics_revision(args.feature_evaluator),
+        current_semantics = evaluator_feature_semantics_revision(args.feature_evaluator)
+        trained_against = record_feature_semantics(trained_against, current_semantics)
+        # The rows' own revisions are recorded, never refused: the caller decides whether
+        # rows collected at another revision are fit to train on.
+        rows_semantics = recorded_feature_semantics(df)
+        note = feature_semantics_note(
+            rows_semantics, current_semantics, str(input_path)
         )
+        if note:
+            logger.warning("%s", note)
+        unrecorded = unrecorded_note(rows_semantics, str(input_path))
+        if unrecorded:
+            logger.info("%s", unrecorded)
         names = [feature_name(entry, index) for index, entry in enumerate(signature)]
         signature, names, matrix, categorical_encoding, pruned_hash, dropped = (
             _drop_constant_features(
@@ -1659,6 +1678,9 @@ def _run_train(args: argparse.Namespace) -> int:
         "features_signature": signature,
         "features_hash": features_hash,
         "trained_against": trained_against,
+        # How many rows each feature semantics revision collected (`unrecorded`: the
+        # binding records none); the model records the evaluator's revision regardless.
+        "rows_feature_semantics_revisions": rows_semantics,
         "device_coverage": coverage,
         "dropped_constant_features": dropped,
         # RFC 0019.13 §10.5: content hashes of the UHD document and model artifact;

@@ -152,7 +152,7 @@ def _initial_layers(
     return layers
 
 
-def _validation_split(
+def validation_split(
     rows: int, seed_rng: np.random.Generator, groups: np.ndarray | None
 ) -> tuple[np.ndarray, np.ndarray]:
     """Row indices (validation, train). Without `groups`, a seeded 15% of rows are held out.
@@ -183,7 +183,7 @@ def _fit_member(
     best weights restored."""
     rng = np.random.default_rng(seed)
     rows = len(inputs)
-    valid, train = _validation_split(rows, rng, groups)
+    valid, train = validation_split(rows, rng, groups)
     held = len(valid)
     x_train, y_train = inputs[train], target[train]
     x_valid, y_valid = inputs[valid], target[valid]

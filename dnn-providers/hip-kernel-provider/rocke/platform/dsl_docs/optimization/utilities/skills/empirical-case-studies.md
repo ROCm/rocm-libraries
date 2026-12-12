@@ -302,7 +302,7 @@ neutral/negative on this kernel).
 | compv4 directives removed       | 0.854    | 67.8%    |
 
 Generality: +2.3% fp16, +2.1% bf16 (0.846→0.864), +1.9–2.5% on rectangular shapes.
-Works on the default comgr path (no hipcc).
+Works on the default comgr path (no amdclang++).
 
 ### Why (measured mechanism)
 

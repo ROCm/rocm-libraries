@@ -206,18 +206,29 @@ What changes when a call is forwarded
   errors.
 * **Some calls are declined.** MIOpen doesn't pass these convolution calls to hipDNN, so they fail:
 
-  * grouped or transposed convolution
+  * grouped convolution whose channel counts don't fit the group count
   * vectorized tensor layouts
-  * dimensions or strides above ``INT_MAX``
+  * tensors with a cast type (``miopenSetTensorCastType``)
+  * dimensions or strides above ``INT_MAX``. This is a current limit: MIOpen has no public 64-bit
+    tensor getter, and some solvers behind hipDNN fail at that size. Run such problems with
+    forwarding off, or add the function to ``MIOPEN_DISABLE_HIPDNN_FOR``.
   * anything other than 2D and 3D convolution
   * data types that hipDNN has no convolution for
   * a non-default ``MIOPEN_CONVOLUTION_ATTRIB_DETERMINISTIC``,
     ``MIOPEN_CONVOLUTION_ATTRIB_FP16_ALT_IMPL`` or ``MIOPEN_CONVOLUTION_ATTRIB_FP8_ROUNDING_MODE``
   * ``alpha`` other than 1 or ``beta`` other than 0
 
-  ``miopenConvolutionBiasActivationForward`` also fails for ``alpha1`` other than 1, ``alpha2``
-  other than 0, and any activation other than ReLU. For the batch normalization calls that are
-  declined, see :ref:`hipdnn-forwarding-batchnorm`.
+  ``miopenConvolutionBiasActivationForward`` also fails for transposed convolution, ``alpha1``
+  other than 1, ``alpha2`` other than 0, and any activation other than ReLU. A grouped call to it
+  works only where a MIOpen fused solver handles groups (the Composable Kernel ones); elsewhere
+  it fails with no engine.
+
+  A plain grouped convolution (forward, backward data or backward weights) on tensors that aren't
+  tightly packed also fails. So does one whose tensor has non-standard strides, even on a
+  dimension of size 1, such as a batch-1 slice of a wider tensor. The call reaches hipDNN, and the
+  MIOpen provider declines it.
+
+  For the batch normalization calls that are declined, see :ref:`hipdnn-forwarding-batchnorm`.
 * **The algorithm argument is ignored.** hipDNN picks its own algorithm.
 * **Workspace.** When hipDNN needs device memory, MIOpen gives it a buffer that MIOpen allocates
   with ``hipMalloc`` and keeps until ``miopenDestroy``. For convolution, this happens when the
@@ -225,6 +236,12 @@ What changes when a call is forwarded
   so every forwarded batch normalization call that needs memory uses this buffer. That memory
   doesn't come from the allocator set with ``miopenSetAllocator``, and it doesn't work with HIP
   stream capture.
+* **Device.** A forwarded call runs on the GPU the handle was created on, as MIOpen's own calls
+  do, whichever GPU is current when you make the call. This holds for a handle with no stream or
+  on the default stream (``hipStreamLegacy`` or ``hipStreamPerThread``). A handle with any other
+  stream runs on that stream's GPU. Once a handle has made a forwarded call, don't move it
+  between a default stream and a stream on another GPU: the call fails, with
+  ``[hipDNN-forwarded]`` in the error string, until you set the stream it last used.
 * **Kernel time.** hipDNN runs a forwarded call's kernels on a MIOpen handle of its own. With
   profiling on, ``miopenGetKernelTime`` on your handle doesn't include them: it returns 0, or the
   time of an earlier call that ran in MIOpen. To time a function, add it to

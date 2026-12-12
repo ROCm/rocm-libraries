@@ -11,6 +11,11 @@ epilogue hook (per-row validity), and to derive a per-tile K-loop range.
   diagonal band whose limits may be compile-time ints or runtime i32 values.
 * ``BandEmitter`` -- emits the per-row band, per-cell keep predicate,
   per-row validity and k-tile range from those bounds.
+* ``is_band_bound_below_i32_far`` / ``is_sliding_window_below_i32_far`` -- the
+  host-side ``(ok, reason)`` check that a band bound is below ``I32_FAR``,
+  shared by the attention spec validators and dispatch (C twins
+  ``rocke_is_band_bound_below_i32_far`` / ``rocke_is_sliding_window_below_i32_far``).
+  They emit no IR.
 
 Band semantics (the keep rule)::
 
@@ -35,7 +40,14 @@ from typing import Optional, Tuple, Union
 
 from ..core.ir import IRBuilder, Value
 
-__all__ = ["I32_FAR", "AttnRuntimeBounds", "BandEmitter", "RowBand"]
+__all__ = [
+    "I32_FAR",
+    "AttnRuntimeBounds",
+    "BandEmitter",
+    "RowBand",
+    "is_band_bound_below_i32_far",
+    "is_sliding_window_below_i32_far",
+]
 
 # A limit past every row, key, length and band bound (all stay below 2**30):
 # the stand-in for "no limit" when a bound is only known at run time, with
@@ -43,6 +55,35 @@ __all__ = ["I32_FAR", "AttnRuntimeBounds", "BandEmitter", "RowBand"]
 I32_FAR = 1 << 30
 
 IntOrValue = Union[int, Value]
+
+
+def is_band_bound_below_i32_far(
+    name: str, value: int, *, unbounded_hint: str
+) -> tuple[bool, str]:
+    """``(ok, reason)``: is the band bound ``name = value`` below :data:`I32_FAR`?
+
+    A bound at or past ``I32_FAR`` is past every key, and a kernel adding it to a
+    row or key position overflows i32. Only the upper side is checked: the
+    caller owns its lower limit and its spelling of "no bound", which
+    ``unbounded_hint`` names (e.g. ``"-1 for unbounded"``) so the reason says
+    what to pass instead. The C++ engine's validators share this reason text
+    (``rocke_is_band_bound_below_i32_far``).
+    """
+    if value < I32_FAR:
+        return True, ""
+    return False, (
+        f"{name} must be < {I32_FAR} (2**30): a larger bound is past every key and "
+        f"would overflow the i32 band arithmetic; use {unbounded_hint}, got {value}"
+    )
+
+
+def is_sliding_window_below_i32_far(sliding_window: int) -> tuple[bool, str]:
+    """:func:`is_band_bound_below_i32_far` for an attention spec's
+    ``sliding_window`` (0 = no window), the one spelling of its name and hint.
+    C twin: ``rocke_is_sliding_window_below_i32_far``."""
+    return is_band_bound_below_i32_far(
+        "sliding_window", sliding_window, unbounded_hint="0 for no window"
+    )
 
 
 def _is_static_unbounded(x: IntOrValue) -> bool:

@@ -217,22 +217,9 @@ inline flatbuffers::FlatBufferBuilder buildStampedCumulativeLengthForwardGraph()
     });
 }
 
-/// A padded graph whose tensors named in @p names are ragged, each with an offset tensor of
-/// its own and the multiplier @p multiplier. A ragged Q brings ragged stats packed (H, T).
 inline SdpaBwdSpec raggedSpec(const std::vector<std::string>& names, int64_t multiplier)
 {
-    return SdpaBwdSpec{}.withEdit([names, multiplier](SdpaBwdGraph& g) {
-        addSeqLens(g);
-        for(const auto& name : names)
-        {
-            addRagged(g, name, multiplier);
-            if(name == "q")
-            {
-                addRagged(g, "stats");
-                g.tensor("stats").strides = {int64_t{1} << 20, g.batch * g.seqQ, 1, 1};
-            }
-        }
-    });
+    return raggedOf(SdpaBwdSpec{}, names, multiplier);
 }
 
 inline std::optional<std::pair<uint32_t, uint32_t>> stampOf(uint32_t major, uint32_t minor)
