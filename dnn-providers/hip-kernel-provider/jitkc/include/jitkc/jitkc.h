@@ -271,7 +271,8 @@ JITKC_API void jitkcArtifactDestroy(jitkcArtifact_t* a);
 /* The content key jitkcCompile would give this request (the same 32 hex digits as jitkcArtifactKey), without
  * compiling: a consumer looks up its own persistent cache (jitkcArtifactLoad) before paying for a worker
  * round trip. The key covers the descriptor, kernel text, module token streams and the std version, knobs,
- * target, fusion request and the worker's toolchain; the emit flags do not change it. Learning the
+ * target, fusion request, line tables (JITKC_COMPILE_DEBUG_LINES or JITKC_DEBUG_LINES=1) and the worker's
+ * toolchain; the emit flags do not change it. Learning the
  * toolchain may start one compile worker once per process (no compile runs). Pre-codegen errors (unknown
  * target, knob domain, std pin) are returned as jitkcCompile returns them. key: at least JITKC_KEY_BYTES. */
 /* NOLINTNEXTLINE(modernize-macro-to-enum): public constant; clients may use it in #if and array bounds */
