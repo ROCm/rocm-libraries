@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: MIT
 """Exercise paired-placement policy through real gfx1250 Solution derivation."""
 
+import re
+
 import pytest
 
 from tensilelite.SolutionStructs.Naming import getSolutionNameFull
@@ -592,7 +594,7 @@ def test_persistent_tight_brotate_needs_paired_buffers(derive, strategy, mx, sha
 @pytest.mark.parametrize("mode", [-1, 1])
 @pytest.mark.parametrize("mx", [False, True], ids=["fp8", "mxfp8"])
 @pytest.mark.parametrize("strategy", ["StreamK", "DataParallel"])
-def test_persistent_prefetch_keeps_unpaired_interleave(derive, mode, mx, strategy):
+def test_persistent_prefetch_pairs_interleave(derive, mode, mx, strategy):
     # Disable shadow init so MX kernels exercise the pairing attempt too.
     sol, out = _derive_shipped_streamk(
         derive, mode, mx, ForceDisableShadowInit=True, PrefetchAcrossPersistent=1,
@@ -601,24 +603,20 @@ def test_persistent_prefetch_keeps_unpaired_interleave(derive, mode, mx, strateg
     assert sol["LDSSegmentInterleave"] == 1
     assert sol["TileProcessingStrategy"] == strategy
     assert sol["NumLdsBlk"] == 2
-    assert sol["StoreSwapAddr"] is False
-    expected = {
-        "ldsBaseB": 8448, "writeStrideBytes": 92928, "footprintPacked": True,
-        "bBaseline": True,
-    }
-    if mx:
-        expected.update(ldsBaseMXSA=101376, ldsBaseMXSB=101888)
-    assert sol["LDSSegInterleaveOffsets"] == expected
-    assert sol["LdsNumBytes"] == (235520 if mx else 232448)
+    assert sol["LDSSegInterleaveOffsets"]["pairedBuffers"] is True
+    assert sol["StoreSwapAddr"] is True
 
 
 @pytest.mark.parametrize("mode", [-1, 1])
 def test_persistent_paired_budget_failure_keeps_unpaired_interleave(derive, monkeypatch, mode):
     import importlib
     solution_module = importlib.import_module("tensilelite.SolutionStructs.Solution")
-    # The same persistent geometry can keep its existing layout if pairing exceeds MaxLDS.
-    reference, out = _derive_shipped_streamk(derive, mode, mx=False, PrefetchAcrossPersistent=1)
+    # The same persistent geometry keeps the layout of an unsupported pairing if pairing exceeds MaxLDS.
+    with monkeypatch.context() as unsupported:
+        unsupported.setattr(solution_module, "segPairedReason", lambda state: "unsupported")
+        reference, out = _derive_shipped_streamk(derive, mode, mx=False)
     assert reference["Valid"], out
+    assert not reference["LDSSegInterleaveOffsets"].get("pairedBuffers")
     monkeypatch.setattr(solution_module, "segPairedOffsets", lambda state: None)
     sol, out = _derive_shipped_streamk(derive, mode, mx=False)
     assert sol["Valid"], out
@@ -674,6 +672,126 @@ def test_persistent_yaml_reaches_paired_tail_reset(problem_index, monkeypatch):
             assert mask == f"s[sgpr{expected_mask}]", swap
         if problem_index == 2:
             assert any(reset[1].startswith("s[sgprtdmMXS") for _, reset in resets), name
+
+
+_PAIRED_PAP_YAML = ("common", "streamk", "gfx1250", "core", "paired_lds_pap.yaml")
+_MX_TCS = ("A", "B", "MXSA", "MXSB")
+
+
+def _instructions(source):
+    """(operands, comment) per instruction line, operands split on commas and spaces."""
+    out = []
+    for line in source.splitlines():
+        code, _, comment = line.partition("//")
+        if code.split():
+            out.append((code.replace(",", " ").split(), comment))
+    return out
+
+
+def _paired_strides(config, **kwargs):
+    from config_harness import solutions_from_config
+
+    solutions = solutions_from_config(config, arch="gfx1250", **kwargs)
+    offsets = [s["LDSSegInterleaveOffsets"] for s in solutions]
+    assert offsets and all(o["pairedBuffers"] for o in offsets)
+    mx = all(s["ProblemType"]["MXBlockA"] and s["ProblemType"]["MXBlockB"] for s in solutions)
+    strides = {tc: {str(o["bufferStride" + tc]) for o in offsets} for tc in (_MX_TCS if mx else "AB")}
+    assert all(len(s) == 1 for s in strides.values()), strides
+    return {tc: s.pop() for tc, s in strides.items()}
+
+
+@pytest.mark.parametrize("problem_index", [0, 1, 2], ids=["bf16", "fp8-shared-B", "mxfp8"])
+def test_pap_yaml_pairs_every_fork(problem_index):
+    """Every fork of every problem in paired_lds_pap.yaml pairs its buffers under PAP."""
+    from pathlib import Path
+    from config_harness import solutions_from_config
+
+    config = Path(__file__).resolve().parents[1].joinpath(*_PAIRED_PAP_YAML)
+    solutions = solutions_from_config(config, arch="gfx1250", problem_index=problem_index,
+                                      expected_fork_count=4)
+    assert {(s["TileProcessingStrategy"], s["PrefetchGlobalRead"]) for s in solutions} == {
+        (strategy, pgr) for strategy in ("StreamK", "DataParallel") for pgr in (1, 2)
+    }
+    assert all(s["PrefetchAcrossPersistent"] == 1 for s in solutions)
+    strides = _paired_strides(config, problem_index=problem_index, expected_fork_count=4)
+    assert set(strides) == (set(_MX_TCS) if problem_index == 2 else set("AB")), strides
+
+
+def test_pap_yaml_moves_primed_tiles_with_the_paired_swap():
+    from pathlib import Path
+    from config_harness import emit_kernels_from_config
+
+    config = Path(__file__).resolve().parents[1].joinpath(*_PAIRED_PAP_YAML)
+    strides = _paired_strides(config, problem_index=2, expected_fork_count=4)
+    emitted = emit_kernels_from_config(config, arch="gfx1250", limit=None, canonical=False,
+                                       problem_index=2, expected_fork_count=4)
+    assert len(emitted) == 4
+    for name, source, error in emitted:
+        assert error == 0, name
+        lines = [inst for inst, _ in _instructions(source)]
+        # The PAP bank is recorded from the descriptor's paired swap, not a block offset.
+        saves = [i for i, inst in enumerate(lines) if inst[0] == "s_xor_b32"
+                 and inst[2:] == ["s[sgprtdmAGroup0+1]", "s[sgprPairedTDMSwap]"]]
+        assert any(["s_cmp_lt_u32", lines[i][1], "s[sgprtdmAGroup0+1]"] in lines[i + 1:] for i in saves), name
+        # A primed tile moves each descriptor set with its own mask and each local read by its buffer stride.
+        restore = lines.index(["s_cbranch_scc1", "label_SkipPapBankRestore"])
+        restore = lines[restore + 1:lines.index(["label_SkipPapBankRestore:"], restore)]
+        assert ["s_xor_b32", "s[sgprtdmAGroup0+1]", "s[sgprtdmAGroup0+1]", "s[sgprPairedTDMSwap]"] in restore, name
+        assert ["s_xor_b32", "s[sgprtdmMXSAGroup0+1]", "s[sgprtdmMXSAGroup0+1]",
+                "s[sgprPairedTDMScaleSwap]"] in restore, name
+        for tc in _MX_TCS:
+            lra = "v[vgprLocalReadAddr%s]" % tc
+            assert ["v_add_nc_u32", lra, lra, strides[tc]] in restore, (name, tc)
+        assert not [inst for inst in lines if inst[0] == "s_add_u32" and inst[1].startswith("s[sgprtdm")
+                    and inst[1].endswith("Group0+1]")], name
+
+
+@pytest.mark.parametrize("strategy", ["DataParallel", "StreamK"])
+def test_pap_yaml_tail_writes_and_reads_opposite_pap_by_the_paired_swap(monkeypatch, tmp_path, strategy):
+    """A PAP kernel that cannot tail-fold keeps the tail loop. Its TDM writes move to the paired buffer
+    opposite PAP through each set's own swap mask, and its local reads by each tensor's buffer stride.
+    The YAML kernels fold, so folding is turned off here to reach the tail, on each strategy's fork."""
+    import importlib
+    from pathlib import Path
+    from config_harness import emit_kernels_from_config
+
+    monkeypatch.setattr(importlib.import_module("tensilelite.SolutionStructs.Solution"), "tailFoldable",
+                        lambda state: False)
+    # derive in this process: pool workers would not see the patch
+    monkeypatch.setattr(importlib.import_module("tensilelite.Common.Parallel"), "CPUThreadCount", lambda enable=True: 1)
+    source = Path(__file__).resolve().parents[1].joinpath(*_PAIRED_PAP_YAML).read_text()
+    fork = "    - TileProcessingStrategy: [StreamK, DataParallel]\n"
+    assert fork in source
+    config = tmp_path / "paired_lds_pap_one_strategy.yaml"
+    config.write_text(source.replace(fork, "    - TileProcessingStrategy: [%s]\n" % strategy))
+    strides = _paired_strides(config, problem_index=2, limit_solutions=1)
+    (name, source, error), = emit_kernels_from_config(config, arch="gfx1250", limit=1, canonical=False,
+                                                      problem_index=2)
+    assert error == 0, name
+    insts = _instructions(source)
+    lines = [inst for inst, _ in insts]
+    assert ["label_TailLoopBeginL:"] in lines, "the kernel folded its tail"
+    tagged = lambda text: [i for i, (_, comment) in enumerate(insts) if text in comment]
+    writer = lambda reg, end: next(lines[i] for i in range(end - 1, -1, -1) if lines[i][1:2] == [reg])
+
+    # paired layouts select an all-ones bank mask
+    selects = tagged("tail uses opposite physical LDS bank")
+    assert selects and all(lines[i][0] == "s_cselect_b32" and lines[i][2] == "-1" for i in selects), name
+    moved = set()
+    for i in tagged("set TDM tail write buffer opposite PAP"):
+        op, descriptor, src, swap = lines[i]
+        tc = re.fullmatch(r"s\[sgprtdm(\w+)Group0\+1\]", descriptor).group(1)
+        mask = "s[sgprPairedTDMScaleSwap]" if tc.startswith("MXS") else "s[sgprPairedTDMSwap]"
+        assert (op, src) == ("s_xor_b32", descriptor), lines[i]
+        assert writer(swap, i)[:3] == ["s_and_b32", swap, mask], (tc, writer(swap, i))
+        moved.add(tc)
+    assert moved == set(_MX_TCS), moved
+    for tc in _MX_TCS:
+        lra = "v[vgprLocalReadAddr%s]" % tc
+        shifts = [i for i in tagged("shift tail LocalReadAddr%s to TDM write bank" % tc) if lines[i][1] == lra]
+        assert shifts, tc
+        for i in shifts:
+            assert writer(lines[i][3], i)[0::3] == ["s_and_b32", strides[tc]], (tc, writer(lines[i][3], i))
 
 
 @pytest.mark.parametrize("wave_tile,width", [(7, 1), (6, 1), (6, 2)])
