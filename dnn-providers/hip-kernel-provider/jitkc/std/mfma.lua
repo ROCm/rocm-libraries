@@ -154,12 +154,14 @@ Atom.__index = Atom
 -- Every other shape takes CK's C_MFMA_Inst_Cycle closed form (blkgemmpipe_scheduler.hpp, via rocKE
 -- helpers/atoms.py mfma_cycle: 16 for n = 16, 32 for n = 32; SOURCED(CK), not an ISA number); 4x4x4 8.
 -- The ISA references' "Cycles" column agrees for gfx942 / gfx950 on every shape here (MI300 CDNA3 ISA and CDNA4 ISA
--- sec. 7.1.2 Table 28, 4x4x4 included). gfx908 / gfx90a differ: their f16 / bf16 / i8 atoms take twice the passes
--- (CDNA1 ISA sec. 7.2 Table 29: 16x16x16f16 8 passes = 32 cycles, 32x32x8f16 16 = 64; kb/gpu/gfx908.md); the
--- numbers below are the gfx942 ones on every target (std.sched.hotloop's reads-per-MFMA rate is halved there).
-local function issue_cycles(m, k, math, wide8)
+-- sec. 7.1.2 Table 28, 4x4x4 included). gfx908 / gfx90a take twice the passes for their f16 / bf16 / i8 16x16 and
+-- 32x32 atoms (CDNA1 ISA sec. 7.2 Table 29: 16x16x16f16 8 passes = 32 cycles, 32x32x8f16 16 = 64, SOURCED;
+-- kb/gpu/gfx908.md); gfx90a the same (UNVERIFIED: the CDNA2 guide has no per-opcode table; its peak rate gives the
+-- same 256 flop per SIMD-cycle).
+local CDNA12_CYCLES = {gfx908 = true, gfx90a = true}
+local function issue_cycles(m, k, math, wide8, name)
   if m == 4 then return 8 end
-  if math == "f32" then return m == 32 and 64 or 32 end
+  if math == "f32" or CDNA12_CYCLES[name] then return m == 32 and 64 or 32 end
   local c = m == 32 and 32 or 16
   if wide8 then return 2 * c end
   return c
@@ -274,7 +276,7 @@ function M.atom(p, acc, shape)
     acc_slots = m * n * blocks // 64,
     intrinsic = "llvm.amdgcn.mfma." .. acc_t .. "." .. e[1],
     k_lane_invariant = groups == 1, ab_replicated = false, c_layout = "mfma",
-    issue_cycles = issue_cycles(m, k, ab, false),
+    issue_cycles = issue_cycles(m, k, ab, false, base.name),
     lowp = lowp or nil,                -- 8-bit operands: no element type of their own (std.block.gemm declines)
   }, Atom)
   if p.mods == "const" then a.mod0 = jitkc.const("i32", 0)
