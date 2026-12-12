@@ -123,7 +123,8 @@ function(add_gtest_fwd test_group)
                             # may not.
                             if(FMHA_FWD_INSTANCE_FILTER STREQUAL "" AND FMHA_FWD_OPTDIM STREQUAL ""
                                AND FMHA_FWD_CODEGEN_RECEIPT EQUAL 0)
-                                message(FATAL_ERROR "${name}: no ${type} ${scale} FMHA FWD instances "
+                                message(FATAL_ERROR
+                                        "${name}: no ${type} ${scale} FMHA FWD instances "
                                         "in the default instance list")
                             else()
                                 message(WARNING "${name}: no ${type} ${scale} FMHA FWD instances, "

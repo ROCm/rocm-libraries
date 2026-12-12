@@ -1126,8 +1126,8 @@ constexpr std::array<ForwardCase, 4> kSchedM128GridCases{{
 // is 3 * (CU / 3 + 1) blocks, just above the CU count, and max_seqlen_q stays below the M64
 // fill-once threshold): the M128xN128 scheduled tile walks several Q tiles of one group
 // sequence, including the causal tile order. Batch mode needs no such case: it has no M64 tile,
-// so its D64 / D128 N128 cases above already run M128 with up to eight Q tiles. Appended so
-// every earlier case index remains stable.
+// so its D64 / D128 N128 cases above already run M128 with up to eight Q tiles. A separate
+// array: the cases above are addressed by index.
 constexpr std::array<ForwardCase, 4> kSchedM128MultiTileCases{{
     {"D64GroupGridAboveCuM128MultiTileDense",
      64,
@@ -1717,7 +1717,14 @@ TEST_P(QrTdmSchedForward, GeneratedDispatcherAndIndependentFp32)
                   ExpectedSchedKernel(
                       c, lse, sequences.group, grid_blocks, properties.multiProcessorCount, args));
     else
+    {
+        // Whichever tile qr_tdm_pingpong takes, the instance is the case's head dim, data type
+        // and mode.
         ASSERT_NE(selected_kernel.find("_qr_tdm_pingpong_"), std::string::npos) << selected_kernel;
+        const std::string instance = "fmha_fwd_d" + std::to_string(c.dimension) + "_" + kDataType +
+                                     (sequences.group ? "_group_b" : "_batch_b");
+        ASSERT_EQ(selected_kernel.rfind(instance, 0), 0u) << selected_kernel;
+    }
     if(c.pointers == SequencePointers::AboveCuGrid ||
        c.pointers == SequencePointers::BatchAboveCuGrid)
         ASSERT_TRUE(ran_sched) << selected_kernel;
@@ -1726,8 +1733,9 @@ TEST_P(QrTdmSchedForward, GeneratedDispatcherAndIndependentFp32)
         // The dispatch gives a window wider than qr_tdm_pingpong's to qr_tdm_sched: at D128 in
         // group mode on every grid of these 256-row queries, at D64 on a grid under two M128
         // blocks a CU (the case's eight blocks need a device of five CUs or more).
-        if(c.dimension == 64)
-            ASSERT_LT(grid_blocks, 2 * static_cast<std::size_t>(properties.multiProcessorCount));
+        if(c.dimension == 64 &&
+           grid_blocks >= 2 * static_cast<std::size_t>(properties.multiProcessorCount))
+            GTEST_SKIP() << "the case's grid fills this device's CUs twice over";
         ASSERT_TRUE(ran_sched) << selected_kernel;
     }
     o_device.FromDevice(o.data());

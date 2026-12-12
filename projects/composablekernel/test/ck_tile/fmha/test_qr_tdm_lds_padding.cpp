@@ -849,7 +849,156 @@ constexpr bool validate_exchange_s_pingpong_layout()
     return true;
 }
 
+// The gemm layouts and warp gemm hook that the pipeline's policy asks of the block gemm. With
+// the key split gemm_0's warps take contiguous key columns and gemm_1's their own K ranges;
+// the 16-bit d128 128-row tile with 128-key trips keeps V fragments through the hook.
+constexpr bool validate_pingpong_gemm_policies()
+{
+    using Policy   = ck_tile::BlockFmhaPipelineQRKSVSTdmPingPongPolicy;
+    using KeySplit = TestProblemWithShape<
+        TestFmhaProblem<ck_tile::half_t, 128>,
+        TestShapeWithGeometry<
+            TestFmhaShapeWarps<16, ck_tile::sequence<1, 4, 1>, ck_tile::sequence<1, 1, 4>>,
+            16,
+            128,
+            32,
+            128,
+            128>>;
+    using SplitQk = decltype(Policy::GetQKBlockGemm<KeySplit>())::Traits;
+    using SplitPv = decltype(Policy::GetPVBlockGemm<KeySplit>())::Traits;
+    using Plain   = TestFmhaProblem<ck_tile::half_t, 128>;
+    using PlainQk = decltype(Policy::GetQKBlockGemm<Plain>())::Traits;
+    using PlainPv = decltype(Policy::GetPVBlockGemm<Plain>())::Traits;
+    using N128 =
+        TestProblemWithShape<Plain,
+                             TestShapeWithGeometry<TestFmhaShape<128>, 128, 128, 32, 32, 128>>;
+    using N128PvHook = decltype(Policy::GetPVBlockGemm<N128>())::Traits::Policy::WarpGemmHook;
+
+    static_assert(Policy::IsKeySplitOverWarps<KeySplit>());
+    static_assert(SplitQk::Policy::kNWarpMajor && !SplitQk::Policy::kWarpsOnK);
+    static_assert(SplitQk::NWarp == 4 && SplitQk::KWarp == 1);
+    static_assert(SplitPv::Policy::kWarpsOnK && !SplitPv::Policy::kNWarpMajor);
+    static_assert(SplitPv::KWarp == 4 && SplitPv::MWarp == 1);
+
+    static_assert(!Policy::IsKeySplitOverWarps<Plain>());
+    static_assert(!PlainQk::kGeneralWarps && !PlainPv::kGeneralWarps);
+    static_assert(PlainQk::MWarp == 4 && PlainPv::MWarp == 4 && PlainPv::KWarp == 1);
+    static_assert(std::is_same_v<typename PlainPv::Policy::WarpGemmHook,
+                                 ck_tile::BlockGemmARegBRegCRegV2NoWarpGemmHook>);
+    static_assert(!std::is_same_v<N128PvHook, ck_tile::BlockGemmARegBRegCRegV2NoWarpGemmHook>);
+    return true;
+}
+
+// The arena's tail regions: dropout's randval shuffle behind Q, then the block scales' staging.
+struct BlockScaleDropoutProblem : TestFmhaProblem<ck_tile::half_t, 128>
+{
+    [[maybe_unused]] static constexpr auto QScaleEnum =
+        ck_tile::BlockAttentionQuantScaleEnum::BLOCKSCALE;
+    [[maybe_unused]] static constexpr bool kHasDropout = true;
+};
+
+constexpr bool validate_pingpong_tail_regions()
+{
+    using Policy = ck_tile::BlockFmhaPipelineQRKSVSTdmPingPongPolicy;
+    using Plain  = Policy::LdsArenaLayout<TestFmhaProblem<ck_tile::half_t, 128>>;
+    using Layout = Policy::LdsArenaLayout<BlockScaleDropoutProblem>;
+
+    static_assert(Plain::kScaleBytes == 0 && Plain::kRandValBytes == 0);
+    static_assert(Plain::kArenaBytes == 88064);
+    static_assert(Layout::kRandValOffset == Layout::kQOffset + Layout::kQBytes);
+    static_assert(Layout::kRandValOffset == 88048);
+    static_assert(Layout::kScaleBytes == 3 * (64 + 2) * 4);
+    static_assert(Layout::kScaleOffset == 90112);
+    static_assert(Layout::kScaleOffset >= Layout::kRandValOffset + Layout::kRandValBytes);
+    static_assert(Layout::kArenaBytes == 91136);
+    return true;
+}
+
+// The persistent option (d64, 128 rows x 64 keys, group mode): Q and O in regions of their own
+// behind V1, O's rows padded off the LDS bank period; four blocks' arenas fit a CU.
+using PersistentShape  = ck_tile::TileFmhaShape<ck_tile::sequence<128, 64, 32, 64, 32, 64>,
+                                                ck_tile::sequence<4, 1, 1>,
+                                                ck_tile::sequence<16, 16, 32>,
+                                                ck_tile::sequence<4, 1, 1>,
+                                                ck_tile::sequence<16, 16, 32>,
+                                                true>;
+using PersistentTraits = ck_tile::TileFmhaTraits<true,
+                                                 true,
+                                                 false,
+                                                 false,
+                                                 false,
+                                                 ck_tile::BlockAttentionBiasEnum::NO_BIAS,
+                                                 false,
+                                                 false,
+                                                 false,
+                                                 ck_tile::BlockAttentionQuantScaleEnum::NO_SCALE,
+                                                 4>;
+using PersistentProblem =
+    ck_tile::BlockFmhaPipelineProblem<ck_tile::half_t,
+                                      ck_tile::half_t,
+                                      ck_tile::half_t,
+                                      float,
+                                      float,
+                                      ck_tile::half_t,
+                                      uint8_t,
+                                      float,
+                                      ck_tile::half_t,
+                                      float,
+                                      ck_tile::half_t,
+                                      PersistentShape,
+                                      true,
+                                      ck_tile::ComposedAttention<0>,
+                                      ck_tile::SimplifiedGenericAttentionMask<false>,
+                                      false,
+                                      PersistentTraits,
+                                      false,
+                                      false>;
+
+constexpr bool validate_persistent_pingpong_layout()
+{
+    using Policy   = ck_tile::BlockFmhaPipelineQRKSVSTdmPingPongPersistentPolicy;
+    using Layout   = Policy::LdsArenaLayout<PersistentProblem>;
+    using Pipeline = ck_tile::BlockFmhaPipelineQRKSVSTdmPingPong<PersistentProblem, Policy>;
+
+    static_assert(Layout::kDoubleV);
+    static_assert(Layout::kQOffset == 38912);
+    static_assert(Layout::kOOffset == 57344);
+    static_assert(Layout::kORowStride == 80);
+    static_assert(Layout::kArenaBytes == 77824);
+    static_assert(Pipeline::GetSmemSize() == Layout::kArenaBytes);
+    // the occupancy the problem names is the tile's own
+    static_assert(Pipeline::kBlockPerCu == 4);
+    return true;
+}
+
+// The capabilities FmhaFwdKernel detects: qr_tdm_pingpong declares them, qr_tdm gets the
+// defaults.
+template <typename Pipeline, bool Declared>
+constexpr bool validate_kernel_capabilities()
+{
+    static_assert(ck_tile::detail::takes_quant_scale_args_v<Pipeline> == Declared);
+    static_assert(ck_tile::detail::takes_merged_head_rows_v<Pipeline> == Declared);
+    static_assert(ck_tile::detail::uses_longest_first_causal_order_v<Pipeline> == Declared);
+    static_assert(ck_tile::detail::stores_whole_o_tiles_unchecked_v<Pipeline> == Declared);
+    static_assert(ck_tile::detail::takes_group_batch_kargs_v<Pipeline> == Declared);
+    static_assert(!ck_tile::detail::runs_persistent_items_v<Pipeline>);
+    static_assert(ck_tile::detail::head_cluster_size_v<Pipeline> == 0);
+    return true;
+}
+
 #if !defined(__HIP_DEVICE_COMPILE__) || defined(__gfx125__)
+static_assert(validate_pingpong_gemm_policies());
+static_assert(validate_pingpong_tail_regions());
+static_assert(validate_persistent_pingpong_layout());
+static_assert(ck_tile::detail::runs_persistent_items_v<ck_tile::BlockFmhaPipelineQRKSVSTdmPingPong<
+                  PersistentProblem,
+                  ck_tile::BlockFmhaPipelineQRKSVSTdmPingPongPersistentPolicy>>);
+static_assert(validate_kernel_capabilities<
+              ck_tile::BlockFmhaPipelineQRKSVSTdmPingPong<TestFmhaProblem<ck_tile::half_t, 128>>,
+              true>());
+static_assert(validate_kernel_capabilities<
+              ck_tile::BlockFmhaPipelineQRKSVSTdm<TestFmhaProblem<ck_tile::half_t, 128, true>>,
+              false>());
 static_assert(validate_exchange_s_pingpong_layout<ck_tile::bf16_t>());
 static_assert(validate_exchange_s_pingpong_layout<ck_tile::half_t>());
 static_assert(validate_pingpong_layout<ck_tile::bf16_t, 64>());
