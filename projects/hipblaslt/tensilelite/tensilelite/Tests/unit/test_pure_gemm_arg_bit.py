@@ -19,6 +19,7 @@ import sys
 import pytest
 import yaml
 
+from codegen_harness import canonicalize_asm
 from config_harness import emit_kernels_from_config
 
 
@@ -79,14 +80,22 @@ def _config(fused=True, cls=True, extra=()):
     }
 
 
+def _stableLabels(src):
+    # StinkyTofu suffixes labels with a random 16-char [0-9a-zA-Z] hash, which
+    # canonicalize_asm only renames when it happens to be all [A-Z0-9]. Run this
+    # first, on the raw source, so every hash takes the same path in both emits.
+    ids = {}
+    return re.sub(r"_[A-Za-z0-9]{16}(?![A-Za-z0-9])", lambda m: ids.setdefault(m.group(0), f"_L{len(ids)}"), src)
+
+
 def _emit(tmp_path, config, name):
     path = tmp_path / name
     path.write_text(yaml.safe_dump(config))
-    results = emit_kernels_from_config(path, limit=1, arch="gfx1250")
+    results = emit_kernels_from_config(path, limit=1, arch="gfx1250", canonical=False)
     assert len(results) == 1
     _, assembly, error = results[0]
     assert error == 0
-    return assembly
+    return canonicalize_asm(_stableLabels(assembly))
 
 
 def _solution_module():
@@ -98,19 +107,39 @@ def _capability(monkeypatch, value):
     monkeypatch.setattr(_solution_module(), "_supportPureGemmArgBit", lambda state: value)
 
 
-# getUniqueNamePrefix labels end in a random 16-character suffix.
-_UNIQUE = re.compile(r"(?<=_)[A-Za-z0-9]{16}(?=_|:|$|\s)")
-
-
 def _code(asm):
-    """Instruction / label lines without comments, metadata and unique-label suffixes."""
+    """Instruction / label lines without comments and metadata."""
     out = []
     for line in asm.splitlines():
         line = line.split("//")[0].strip()
         if not line or line.startswith((".", "/*", "*")):
             continue
-        out.append(_UNIQUE.sub("U", line))
+        out.append(line)
     return out
+
+
+_CLUSTER_BARRIER_HASH = re.compile(r"(label_skipCBPreSignal_(?:LCL_)?)([A-Za-z0-9]{16})(?![A-Za-z0-9])")
+
+
+def _force_cluster_barrier_hashes(monkeypatch, prefixes):
+    """Replace the Nth emit's random cluster-barrier hashes with ``prefixes[N]`` (14 chars) plus a
+    two-digit index. Returns how many hashes each emit had, so a caller can check the rewrite ran."""
+    import tensilelite.create_library.run as run
+
+    real = run.processKernelSource
+    counts = []
+
+    def forced(*args, **kwargs):
+        res = real(*args, **kwargs)
+        prefix = prefixes[len(counts)]
+        ids = {}
+        src = _CLUSTER_BARRIER_HASH.sub(
+            lambda m: m.group(1) + ids.setdefault(m.group(2), f"{prefix}{len(ids):02d}"), res.src)
+        counts.append(len(ids))
+        return res._replace(src=src)
+
+    monkeypatch.setattr(run, "processKernelSource", forced)
+    return counts
 
 
 def test_capability_derivation():
@@ -163,7 +192,13 @@ def test_cls1_pure_pass_kernel_takes_the_bit(tmp_path, gsu):
     assert asm.count(BIT_CMP) == 2 * len(re.findall(r"^label_GW_NoPureBit(_\d+)?:", asm, re.M)) == 4
 
 
-def test_bit_only_adds_code(tmp_path, monkeypatch):
+# The hashes are random. About 1 in 6,000 is all [A-Z0-9], so also force that shape into
+# one emit at a time (emit 0 is the bit kernel, emit 1 the base).
+@pytest.mark.parametrize("prefixes", [None, ("mixedCaseHash0", "UPPERCASEHASH0"),
+                                      ("UPPERCASEHASH0", "mixedCaseHash0")],
+                         ids=["random", "all_caps_in_base", "all_caps_in_bit"])
+def test_bit_only_adds_code(tmp_path, monkeypatch, prefixes):
+    counts = _force_cluster_barrier_hashes(monkeypatch, prefixes) if prefixes else None
     config = _config()
     bit = _code(_emit(tmp_path, config, "pgab_on.yaml"))
     _capability(monkeypatch, False)
@@ -178,6 +213,8 @@ def test_bit_only_adds_code(tmp_path, monkeypatch):
     assert len(removed) == 1 and removed[0].startswith("s_mov_b32 s[sgprArgType]"), removed
     assert sum(BIT_CMP in l for l in added) == 4 and sum(PRO_AND in l for l in added) == 1
     assert len(added) <= 40, added
+    if prefixes:
+        assert len(counts) == 2 and all(counts), counts
 
 
 @pytest.mark.parametrize("case", ["cls0_fused", "cls1_pure_problem", "cls1_srvw", "cls1_data_parallel"])
