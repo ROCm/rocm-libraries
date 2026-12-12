@@ -1816,6 +1816,40 @@ namespace TensileLite
         return padded;
     }
 
+    // gfx1151, bf16/fp16 TN GEMM whose weight rows alias DRAM channels, with few N tiles.
+    // StaggerUMapping 1 derives a workgroup's K start offset from its N tile index, so a GEMM
+    // with only a few N tiles has only that many distinct offsets: the workgroups running
+    // together read the same K columns of aliased rows and queue on the same channels.
+    // StaggerUMapping 0 derives it from the M tile index instead, which has many values when
+    // the M tile count is moderate. Measured on gfx1151 with the vLLM bf16/fp16 target shapes
+    // at minimal strides: up to 4 N tiles and 64 M tiles, 69 of 77 shapes are faster by more
+    // than 3% and none is slower by more than 1%; with more N tiles mapping 0 is slower for
+    // most shapes.
+    static constexpr size_t kMaxNTilesForWG0Stagger = 4;
+    static constexpr size_t kMaxMTilesForWG0Stagger = 64;
+
+    static bool aliasedWeightWithFewNTiles(ContractionProblemGemm const& problem,
+                                           SizeMapping const&            sizeMapping,
+                                           size_t                        aliasBytes)
+    {
+        if(!problem.transA() || problem.transB())
+            return false;
+        for(auto const* t : {&problem.a(), &problem.b()})
+            if(t->dataType() != rocisa::DataType::Half
+               && t->dataType() != rocisa::DataType::BFloat16)
+                return false;
+        auto const& weight = problem.a();
+        if(weight.dimensions() < 2 || !ldAliasesChannels(weight.strides()[1], weight, aliasBytes))
+            return false;
+        const size_t mt0 = sizeMapping.macroTile.x;
+        const size_t mt1 = sizeMapping.macroTile.y;
+        if(mt0 == 0 || mt1 == 0)
+            return false;
+        const size_t mTiles = (problem.freeSizeA(0) + mt0 - 1) / mt0;
+        const size_t nTiles = (problem.freeSizeB(0) + mt1 - 1) / mt1;
+        return nTiles <= kMaxNTilesForWG0Stagger && mTiles <= kMaxMTilesForWG0Stagger;
+    }
+
     std::tuple<size_t, size_t, size_t> ContractionSolution::calculateAutoStaggerU(
         Problem const& problem, Hardware const* hardware, uint32_t skgrid, int32_t autoWGM) const
     {
@@ -1902,6 +1936,11 @@ namespace TensileLite
                 defaultStaggerUMapping     = StaggerUMapping::WG0;
                 defaultStaggerU            = 0;
                 defaultStaggerUStrideShift = 0;
+            }
+            else if(aliasBytes != kStaggerAliasBytes.end() && defaultStaggerU != 0
+                    && aliasedWeightWithFewNTiles(problem, sizeMapping, aliasBytes->second))
+            {
+                defaultStaggerUMapping = StaggerUMapping::WG0;
             }
         }
 
