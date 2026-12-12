@@ -312,8 +312,9 @@ FMHA_FWD_API_INNER_DISPATCH = """{F_if}((t.is_group_mode == {F_mode}) && (t.is_v
 """
 
 # Whether the head-dim case that dispatch takes for these traits holds a qr_tdm_pingpong
-# 16-row (short-query) tile matching them: the traits part of the instances' checks, as
-# keys of the distinct feature combinations (one table per distinct set).
+# 16-row tile matching them: the traits part of the instances' checks, as keys of the
+# distinct feature combinations (one table per distinct set) beside the head-dim checks of
+# the instances that carry them.
 FMHA_FWD_API_SHORT_Q_TEMPLATE = """
 namespace {{
 constexpr uint32_t fmha_fwd_short_q_key(bool group, bool v_rowmajor, bool logits, mask_enum mask,
@@ -340,6 +341,8 @@ bool fmha_fwd_has_short_query_tile([[maybe_unused]] fmha_fwd_traits t) {{
     if (t.qscale_type == quant_scale_enum::mx && (t.data_type == "fp8" || t.data_type == "fp8bf16"))
         t.data_type = "mx" + t.data_type;
     [[maybe_unused]] const std::string device_name = ck_tile::get_device_name();
+    // the instances' head-dim checks read a.hdim_q and a.hdim_v
+    [[maybe_unused]] const fmha_fwd_traits& a = t;
     [[maybe_unused]] const uint32_t key = fmha_fwd_short_q_key(t.is_group_mode, t.is_v_rowmajor,
         t.has_logits_soft_cap, t.mask_type, t.bias_type, t.has_lse, t.has_dropout, t.qscale_type,
         t.skip_min_seqlen_q && t.is_group_mode, t.has_sink);
@@ -352,12 +355,9 @@ FMHA_FWD_API_SHORT_Q_TABLE = """const uint32_t fmha_fwd_short_q_keys_{F_id}[] = 
 {F_keys}}};
 """
 
-FMHA_FWD_API_SHORT_Q_INNER = """return ({F_hdim_checks}) && fmha_fwd_short_q_has(fmha_fwd_short_q_keys_{F_id}, key);
-"""
-
-# The mask_enum values each mask instance's traits check takes (fwd_mask_check_expr's
-# traits part).
-SHORT_Q_MASK_TYPES = {
+# gfx125: the mask_enum values a mask instance takes, its own first. The generic instance
+# takes the two corner types with a left window (fwd_mask_check_expr).
+GFX125_MASK_TYPES = {
     "s_no": ("no_mask",),
     "s_mask": ("mask_top_left", "mask_bottom_right", "window_generic"),
     "no": ("no_mask",),
@@ -878,7 +878,6 @@ class FmhaFwdApiPool:
         """Emit fmha_fwd_has_short_query_tile(): per arch, data type and head-dim case (the
         same case chain as dispatch), whether a qr_tdm_pingpong 16-row tile's traits match.
         The host-side Pack-GQA fold asks it rather than restating the instance list."""
-        b = lambda v: "true" if v == "t" else "false"  # noqa: E731
         tables = OrderedDict()  # key set -> id
         per_arch = str()
         for i_arch, (arch, pool_by_arch) in enumerate(self.pool.items()):
@@ -897,35 +896,26 @@ class FmhaFwdApiPool:
                         and int(t.bm0) == 16
                         and t.packgqa != "t"
                     ]
-                    inner = str()
-                    if short:
-                        keys = tuple(
-                            sorted(
-                                {
-                                    f"fmha_fwd_short_q_key({b(t.mode == 'group' and 't')}, "
-                                    f"{b(t.vlayout == 'row' and 't')}, {b(t.logits)}, "
-                                    f"mask_enum::{m}, {BIAS_CHECK_MAP[t.bias]}, {b(t.lse)}, "
-                                    f"{b(t.dropout)}, {QSCALE_CHECK_MAP[t.qscale]}, "
-                                    f"{b(t.skip)}, {b(t.sink)})"
-                                    for t in short
-                                    for m in SHORT_Q_MASK_TYPES[t.mask]
-                                }
+                    keys_by_head_dims = {}  # (dcheck, dvcheck) -> keys
+                    for t in short:
+                        keys_by_head_dims.setdefault((t.dcheck, t.dvcheck), set()).update(
+                            f"fmha_fwd_short_q_key({BOOL_MAP[t.mode == 'group']}, "
+                            f"{BOOL_MAP[t.vlayout == 'row']}, {BOOL_MAP[t.logits]}, "
+                            f"mask_enum::{m}, {BIAS_CHECK_MAP[t.bias]}, {BOOL_MAP[t.lse]}, "
+                            f"{BOOL_MAP[t.dropout]}, {QSCALE_CHECK_MAP[t.qscale]}, "
+                            f"{BOOL_MAP[t.skip]}, {BOOL_MAP[t.sink]})"
+                            for m in GFX125_MASK_TYPES[t.mask]
+                        )
+                    terms = []
+                    for head_dim_checks, keys in sorted(keys_by_head_dims.items()):
+                        table_id = tables.setdefault(tuple(sorted(keys)), len(tables))
+                        terms.append(
+                            " && ".join(
+                                [f"({c})" for c in head_dim_checks if c != "true"]
+                                + [f"fmha_fwd_short_q_has(fmha_fwd_short_q_keys_{table_id}, key)"]
                             )
                         )
-                        table_id = tables.setdefault(keys, len(tables))
-                        hdim_checks = " || ".join(
-                            sorted(
-                                {
-                                    f"(({t.dcheck}) && ({t.dvcheck}))".replace(
-                                        "a.", "t."
-                                    )
-                                    for t in short
-                                }
-                            )
-                        )
-                        inner = FMHA_FWD_API_SHORT_Q_INNER.format(
-                            F_hdim_checks=hdim_checks, F_id=table_id
-                        )
+                    inner = f"return {' || '.join(terms)};\n" if terms else str()
                     per_hdim_case += FMHA_FWD_API_PER_HDIM_CASE.format(
                         F_if=if_(i_hdim),
                         F_hdim=hdim,
@@ -1088,19 +1078,23 @@ def fwd_mask_check_expr(mask: str, arch, mask_impl: str) -> str:
     (GenericAttentionMask<true, false>) bounds keys on the right only, so a left window goes
     to the generic (local) mask, which builds the same top-left/bottom-right window from the
     mask type. With the simplified mask_impl the causal instances carry their own window
-    constraint (their pipelines')."""
-    check = get_mask_cpp_check_expr(mask)
-    if not arch.name.startswith("gfx125") or mask_impl != "generic":
-        return check
-    corner = (
-        "(t.mask_type == mask_enum::mask_top_left"
-        " || t.mask_type == mask_enum::mask_bottom_right)"
-    )
-    if mask == "causal":
-        return f"({check}) && a.window_size_left < 0"
+    constraint (their pipelines'). gfx125's checks are built from GFX125_MASK_TYPES, which
+    fmha_fwd_has_short_query_tile()'s keys read too."""
+    if not arch.name.startswith("gfx125"):
+        return get_mask_cpp_check_expr(mask)
+
+    def any_of(types):
+        return " || ".join(f"t.mask_type == mask_enum::{m}" for m in types)
+
+    types = GFX125_MASK_TYPES[mask]
+    if mask == "causal" and mask_impl == "generic":
+        return f"({any_of(types)}) && a.window_size_left < 0"
     if mask == "generic":
-        return f"({check}) || ({corner} && a.window_size_left >= 0)"
-    return check
+        return (
+            f"({any_of(types[:1])})"
+            f" || (({any_of(types[1:])}) && a.window_size_left >= 0)"
+        )
+    return any_of(types)
 
 
 def api_dispatch_rank(trait) -> int:
