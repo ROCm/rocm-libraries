@@ -8,8 +8,9 @@
   jitkc_lds.py --models                                                       # every target's model and label
   jitkc_lds.py --self-test                                                    # the gate (ctest jitkc_lds)
   jitkc_lds.py --gen-patterns DIR                                             # probe inputs, one file per target
-  jitkc_lds.py --probe-bundle DIR --jitkc BUILD/jitkc [--targets gfx942,...]  # probe code objects + patterns
-  jitkc_lds.py --ingest RESULTS.jsonl [--write]                               # probe results -> jitkc_lds_data.json
+  jitkc_lds.py --probe-bundle DIR --jitkc BUILD/jitkc [--targets gfx942,...] [--classes read2_b64,...]
+                                                                              # probe code objects + patterns
+  jitkc_lds.py --ingest RESULTS.jsonl [--write]   # probe results -> jitkc_lds_data.json (adds a target's classes)
   jitkc_lds.py --fit gfx942                                                   # best model for a target's data
   jitkc_lds.py --pad-sweep --arch gfx90a --width b64 --tile-free 128 --pad0-depth 8 --dtype f16
 
@@ -448,7 +449,7 @@ def gen_patterns(outdir, models):
             f.write("\n".join(lines) + "\n")
 
 
-def probe_bundle(outdir, jitkc, models, targets=None):
+def probe_bundle(outdir, jitkc, models, targets=None, classes=None):
     """Compiles lds_probe for every class of every (non-generic) target with `jitkc` and writes what the probe host
     reads: co/<gfx>/{manifest.txt, <cls>.co} and patterns/<gfx>.txt. CPU only."""
     import subprocess
@@ -462,7 +463,7 @@ def probe_bundle(outdir, jitkc, models, targets=None):
         os.makedirs(d, exist_ok=True)
         lines = []
         for cls in CLASSES:
-            if cls not in models[t]:
+            if cls not in models[t] or (classes and cls not in classes):
                 continue
             base = os.path.join(d, cls)
             r = subprocess.run(
@@ -1143,6 +1144,10 @@ def main():
         "--targets",
         help="comma-separated targets (--probe-bundle; default: every non-generic row)",
     )
+    p.add_argument(
+        "--classes",
+        help="comma-separated access classes (--probe-bundle; default: every class of the row)",
+    )
     p.add_argument("--arch")
     p.add_argument("--cls", choices=sorted(CLASSES))
     p.add_argument("--op", choices=["read", "write", "read2", "write2"])
@@ -1182,14 +1187,24 @@ def main():
         if not a.jitkc:
             p.error("--probe-bundle needs --jitkc")
         probe_bundle(
-            a.probe_bundle, a.jitkc, models, a.targets.split(",") if a.targets else None
+            a.probe_bundle,
+            a.jitkc,
+            models,
+            a.targets.split(",") if a.targets else None,
+            a.classes.split(",") if a.classes else None,
         )
         return 0
     if a.ingest:
         new = ingest(a.ingest, models)
         if a.write:
+            # a run of some classes adds them to the target's data: the other classes keep theirs
             data = load_data()
-            data.update(new)
+            for t, v in new.items():
+                if t in data:
+                    old = dict(data[t]["classes"])
+                    old.update(v["classes"])
+                    v = dict(v, classes=old)
+                data[t] = v
             with open(DATA, "w", newline="\n") as f:
                 json.dump(
                     {k: data[k] for k in sorted(data)}, f, indent=1, sort_keys=True
