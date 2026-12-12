@@ -625,7 +625,7 @@ namespace rocRoller
 
     DataTypeInfo const& DataTypeInfo::Get(DataType t)
     {
-        auto data = Data::getInstance();
+        auto const& data = Data::getInstance();
 
         auto iter = data->data().find(t);
         if(iter == data->data().end())
@@ -643,7 +643,7 @@ namespace rocRoller
                 return Get(genericPointer);
         }
 
-        auto data = Data::getInstance();
+        auto const& data = Data::getInstance();
 
         auto iter = data->data().find(v);
         AssertFatal(iter != data->data().end(),
@@ -659,7 +659,7 @@ namespace rocRoller
 
     DataTypeInfo const& DataTypeInfo::Get(std::string const& str)
     {
-        auto data = Data::getInstance();
+        auto const& data = Data::getInstance();
 
         auto iter = data->typeNames().find(str);
         if(iter == data->typeNames().end())
@@ -670,7 +670,7 @@ namespace rocRoller
 
     std::optional<VariableType> DataTypeInfo::packedVariableType() const
     {
-        auto data = Data::getInstance();
+        auto const& data = Data::getInstance();
 
         // Finds the reverse mapping
         for(auto const& [key, value] : data->data())
