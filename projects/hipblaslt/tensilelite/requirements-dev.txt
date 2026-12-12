@@ -75,7 +75,7 @@ mdit-py-plugins==0.6.1
 mdurl==0.1.2
     # via markdown-it-py
 memory-profiler==0.61.0
-msgpack==1.1.2
+msgpack==1.2.3
     # via tensilelite
 mutmut==3.6.0
 mypy-extensions==1.1.0
