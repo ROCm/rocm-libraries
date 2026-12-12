@@ -11,6 +11,7 @@ Documentation for hipSPARSE is available at
 * Fixed incorrect results from `hipsparseSpMV` with `HIPSPARSE_SPMV_CSR_ALG3` for CSR and CSC matrices. For non-transposed CSR and for transposed or conjugate-transposed CSC, part of the sum of the first row, or of the first column for CSC, could be added to `y[0]` a second time. For transposed or conjugate-transposed CSR and for non-transposed CSC, a NaN or infinity in `x[0]` could incorrectly make `y[0]` NaN even without a `(0, 0)` entry.
 * Fixed `hipsparseXgebsr2gebsc` on AMD GPUs writing through a null `bscColPtr` when the matrix has block rows and block columns but no stored blocks (`mb > 0`, `nb > 0`, `nnzb == 0`). It now returns `HIPSPARSE_STATUS_SUCCESS` without writing, as it already did for `mb == 0` or `nb == 0` and as cuSPARSE does. The documentation now states that the array arguments may be null when `mb`, `nb`, or `nnzb` is zero.
 * Fixed `hipsparse.h` not compiling as C99, C11, or C17 with `-pedantic-errors`, or as C++11 or C++14 with Clang and `-pedantic-errors`. Using a deprecated function or enumerator still warns with its message. The documentation now marks `HIPSPARSE_ORDER_COLUMN` and `hipsparseSpSM_solve` as deprecated, and the `HIPSPARSE_ORDER_COLUMN` message now says it will be removed in a future release.
+* Fixed `hipsparseSpGEMM_copy` on AMD GPUs with `HIP_R_16F` or `HIP_R_16BF` data and compute type in device pointer mode. It read `beta` on the host although it is in device memory.
 
 ## (Unreleased) hipSPARSE 4.9.0
 
