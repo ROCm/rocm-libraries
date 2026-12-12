@@ -88,10 +88,11 @@ FP16/BF16 d64, d128 and d192/128 have four more tiles for prefill:
 - a 64-by-128 tile for grids with fewer 128-row query blocks than CUs (d128 in
   batch mode, except under windows of 256 keys or fewer; d192/128 in either
   mode);
-- head clusters (d128, masked batch-mode GQA whose `nhead_q / nhead_k` is a
-  multiple of 4, on a device whose cluster launch holds four workgroups): the
-  query heads of a K/V head run in clusters of four and share its K/V
-  transfers;
+- head clusters on those 128-key trips (d128, masked batch-mode GQA whose
+  `nhead_q / nhead_k` is a multiple of 4, on the queries the 64-row tile leaves
+  to the 128-row tiles and on a device whose cluster launch holds four
+  workgroups): the query heads of a K/V head run in clusters of four and share
+  its K/V transfers;
 - a persistent tile (d64 group mode without a mask or sink logit, a longest
   query of 128 rows, up to 960 keys a batch on average, six (batch, head)
   queries a CU and more): a workgroup runs several (batch, head) queries one
@@ -178,9 +179,12 @@ batch and group mode and under any mask:
 D128 keeps `qr_tdm_sched` on its mid-size grids. `qr_tdm_pingpong` takes
 batch-mode grids of fewer blocks than CUs, four blocks per CU or more with
 `max_seqlen_q >= 2048`, masks with windows of 256 keys or fewer (both sides
-together), batch-mode masked GQA on head clusters (no left window, or a causal
-window of 512 keys or more), and batch mode below 640 rows with two
-(batch, head) pairs per CU. Calls outside the generated scope (fewer than 128
+together), batch mode below 640 rows with two (batch, head) pairs per CU, and
+batch-mode masked GQA whose `nhead_q / nhead_k` is a multiple of 4 (no left
+window, or a causal window of 512 keys or more): on the queries of its 64-row
+tile (up to 256 rows and, below 640 rows, a last 128-row block of 64 rows or
+fewer) on any device, and on the other queries in head clusters where the
+device's cluster launch holds four workgroups. Calls outside the generated scope (fewer than 128
 query rows, bias, dropout, soft cap, sink, group-mode skip, d128 with an O
 layout the async O store cannot address, other head dims) run
 `qr_tdm_pingpong`.

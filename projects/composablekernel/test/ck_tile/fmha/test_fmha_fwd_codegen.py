@@ -5198,6 +5198,56 @@ int main() {
         )
         # (below 128 rows qr_tdm_pingpong's 64-row tile)
         self.assertNotIn(full_run(**gqa, **causal, seqlen_q=100)[0], sched_ids)
+        # The cluster tile takes the rows of the 128-row tiles (more than 256 and, below
+        # 640, a last block more than half full), on a device that launches a cluster
+        # (qr_tdm_sched elsewhere); on the other rows the 64-row tile is ahead of it and
+        # keeps these head ratios on any device. 2 x 32 heads on 64 CUs: a block a CU or
+        # more, under two (batch, head) pairs a CU.
+        for rows, clustered in (
+            (128, False),
+            (256, False),
+            (257, False),
+            (320, False),
+            (321, True),
+            (384, True),
+            (385, False),
+            (576, False),
+            (577, True),
+            (640, True),
+            (641, True),
+        ):
+            square = dict(**causal, seqlen_q=rows, seqlen_k=rows, num_cus=64)
+            for max_cluster in (16, 4, 3, 1):
+                selected = full_run(**gqa, **square, max_cluster=max_cluster)
+                if not clustered:
+                    expected = full.expected_id(
+                        hdim=128,
+                        mode="batch",
+                        pipeline="qr_tdm_pingpong",
+                        bm0=64,
+                        mask="causal",
+                        spad="f",
+                        dpad="f",
+                        lse="f",
+                    )
+                    self.assertEqual(selected, [expected], (rows, max_cluster))
+                elif max_cluster >= 4:
+                    self.assertEqual(selected, [cluster_id()], (rows, max_cluster))
+                else:
+                    self.assertIn(selected[0], sched_ids, (rows, max_cluster))
+                # (other head ratios, and MHA: qr_tdm_sched on every row)
+                for heads in ((32, 32), (48, 16)):
+                    self.assertIn(
+                        full_run(
+                            batch=2,
+                            nhead_q=heads[0],
+                            nhead_k=heads[1],
+                            **square,
+                            max_cluster=max_cluster,
+                        )[0],
+                        sched_ids,
+                        (rows, max_cluster, heads),
+                    )
 
     def check_d128_grid_dispatch(self, small):
         # d128 at 1024 query rows: MX runs qr_tdm_fp8_sched on any grid; fp8 on the small

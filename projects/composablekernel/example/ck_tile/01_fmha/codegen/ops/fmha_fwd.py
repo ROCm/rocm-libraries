@@ -2823,13 +2823,20 @@ GFX125_QR_TDM_PINGPONG_LONG_TRIPS_MIN_WINDOW = 512
 GFX125_QR_TDM_PINGPONG_HEAD_CLUSTER = 4
 
 
-def _gfx125_qr_tdm_pingpong_head_clusters() -> str:
+def _gfx125_qr_tdm_pingpong_head_cluster_ratio() -> str:
     """GQA whose query heads of a KV head come in whole clusters
-    (GFX125_QR_TDM_PINGPONG_HEAD_CLUSTER), on a device (or partition) whose cluster launch
-    holds one."""
+    (GFX125_QR_TDM_PINGPONG_HEAD_CLUSTER)."""
     return (
         "a.nhead_k > 0 && a.nhead_q % a.nhead_k == 0"
         f" && (a.nhead_q / a.nhead_k) % {GFX125_QR_TDM_PINGPONG_HEAD_CLUSTER} == 0"
+    )
+
+
+def _gfx125_qr_tdm_pingpong_head_clusters() -> str:
+    """The head-cluster tile's GQA (_gfx125_qr_tdm_pingpong_head_cluster_ratio), on a device
+    (or partition) whose cluster launch holds one cluster."""
+    return (
+        f"{_gfx125_qr_tdm_pingpong_head_cluster_ratio()}"
         f" && ck_tile::get_max_cluster_size() >= {GFX125_QR_TDM_PINGPONG_HEAD_CLUSTER}"
     )
 
@@ -2861,7 +2868,9 @@ def _gfx125_qr_tdm_pingpong_long_trips() -> str:
 #   fewer blocks than CUs, batch mode (the idle-grid tile)
 #   four blocks a CU and more, 2048 rows and more
 #   windows of 256 keys or fewer (both sides together)
-#   batch mode, masked GQA in head clusters
+#   batch mode, masked GQA of whole head clusters (GFX125_QR_TDM_PINGPONG_HEAD_CLUSTER):
+#     on the rows of the 128-row tiles (GFX125_QR_TDM_PINGPONG_M128_ROWS) where the device
+#     launches a cluster, on the 64-row tile's rows on any device
 #   batch mode below 640 rows with two (batch, head) pairs a CU
 GFX125_QR_TDM_SCHED_GRID = {
     # (hdim, hdim_v): qr_tdm_sched's grids, [lo, hi) in quarters of a block a CU
@@ -2889,16 +2898,24 @@ def gfx125_qr_tdm_pingpong_prefill_range(hdim_pair) -> str:
         blocks = f"{_LL}(4) * get_num_blocks(128)"
         above = f"{blocks} >= {_LL}({hi}) * num_cus"
         return above if lo == 0 else f"{blocks} < {_LL}({lo}) * num_cus || {above}"
+    masked_long_trips = (
+        "!t.is_group_mode && t.mask_type != mask_enum::no_mask"
+        f" && {_gfx125_qr_tdm_pingpong_long_trips()}"
+    )
     ranges = [
         GFX125_QR_TDM_PINGPONG_BIG_GRID,
         GFX125_QR_TDM_PINGPONG_LOCAL_WINDOW,
         f"!t.is_group_mode && {GFX125_QR_TDM_PINGPONG_IDLE_GRID}",
         # batch mode with at least 2 (batch, head) pairs a CU below 640 rows
         f"!t.is_group_mode && {GFX125_QR_TDM_PINGPONG_RANGE}",
-        # the head-cluster tile's calls
-        "!t.is_group_mode && t.mask_type != mask_enum::no_mask"
-        f" && {_gfx125_qr_tdm_pingpong_head_clusters()}"
-        f" && {_gfx125_qr_tdm_pingpong_long_trips()}",
+        # the head-cluster tile's calls: its constraint, on the rows the 64-row tile ahead of
+        # it leaves
+        f"{masked_long_trips} && {GFX125_QR_TDM_PINGPONG_M128_ROWS}"
+        f" && {_gfx125_qr_tdm_pingpong_head_clusters()}",
+        # the same head ratios on the 64-row tile's rows: that tile launches no cluster, so
+        # on any device
+        f"{masked_long_trips} && !({GFX125_QR_TDM_PINGPONG_M128_ROWS})"
+        f" && {_gfx125_qr_tdm_pingpong_head_cluster_ratio()}",
     ]
     return " || ".join(f"({r})" for r in ranges)
 
