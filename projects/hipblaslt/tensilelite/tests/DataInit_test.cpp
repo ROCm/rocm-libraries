@@ -2821,14 +2821,9 @@ TEST(DataInitializationSwizzle, UploadsTheStagedLayoutForAAndB)
     ASSERT_TRUE(gemm.swizzleTensorA());
     ASSERT_TRUE(gemm.swizzleTensorB());
 
-    dataInit.preProblem(problem);
-    dataInit.preSolution(&solution);
-    for(int pass = 0; pass < 2; ++pass) // the second pass takes the GPU-side fast path (cached buffers)
-    {
-        auto const inputs = dataInit.prepareGPUInputs(problem);
-        auto const* gemmInputs
-            = dynamic_cast<TensileLite::ContractionInputs const*>(inputs.get());
-        ASSERT_NE(gemmInputs, nullptr);
+    // Helper: verify GPU bytes match the expected staged layout for A and B.
+    auto verifyTensors = [&](TensileLite::ContractionInputs const* gemmInputs,
+                             char const*                            label) {
         struct
         {
             int                     tensor;
@@ -2842,8 +2837,41 @@ TEST(DataInitializationSwizzle, UploadsTheStagedLayoutForAAndB)
             auto       expected = stageSwizzledTensor(t.desc, dataInit.cpuSource(t.tensor), geom);
             auto       got      = readDevice(t.device, expected.getNumBytes());
             EXPECT_EQ(std::memcmp(got.data(), expected.as<void>(), got.size()), 0)
-                << "tensor " << t.tensor << " pass " << pass;
+                << "tensor " << t.tensor << " " << label;
         }
+    };
+
+    // Pass 0: slow path — stages tensors (g_swizzleCache miss) and uploads them.
+    dataInit.preProblem(problem);
+    dataInit.preSolution(&solution);
+    {
+        auto const  inputs = dataInit.prepareGPUInputs(problem);
+        auto const* gi     = dynamic_cast<TensileLite::ContractionInputs const*>(inputs.get());
+        ASSERT_NE(gi, nullptr);
+        verifyTensors(gi, "pass 0 (staging miss)");
+    }
+
+    // Pass 1: GPU-side fast path — returns cached GPU buffers without entering
+    // copySwizzledToGPUBuffer, so the staging cache is not consulted.
+    {
+        auto const  inputs = dataInit.prepareGPUInputs(problem);
+        auto const* gi     = dynamic_cast<TensileLite::ContractionInputs const*>(inputs.get());
+        ASSERT_NE(gi, nullptr);
+        verifyTensors(gi, "pass 1 (GPU fast path)");
+    }
+    dataInit.postSolution();
+    dataInit.postProblem();
+
+    // Pass 2: slow path again — preProblem() resets the fast-path latch, so
+    // copySwizzledToGPUBuffer runs and hits g_swizzleCache (staging cache hit).
+    // This is a real scenario: a multi-problem config with repeated shapes.
+    dataInit.preProblem(problem);
+    dataInit.preSolution(&solution);
+    {
+        auto const  inputs = dataInit.prepareGPUInputs(problem);
+        auto const* gi     = dynamic_cast<TensileLite::ContractionInputs const*>(inputs.get());
+        ASSERT_NE(gi, nullptr);
+        verifyTensors(gi, "pass 2 (staging cache hit)");
     }
     dataInit.postSolution();
     dataInit.postProblem();
