@@ -1204,8 +1204,12 @@ namespace
 // on another.
 // clang-format off
 constexpr auto TARGETS = std::to_array<TargetInfo>({
-    // Buffer resource DWORD3: 0x00027000 on gfx9 (CDNA), 0x31014000 on gfx10.3+ (CK Tile; the
-    // gfx9 value makes every gfx11 buffer access out of range), 0 on gfx1250 (CK, CK Tile and the hip kernel
+    // Buffer resource DWORD3: 0x00027000 on gfx9 (CDNA), 0x31014000 on gfx10.3, gfx11 and gfx12 (the gfx9 value
+    // makes every gfx11 buffer access out of range). 0x31014000 is CK / CK Tile's gfx10.x word; on gfx11 and gfx12
+    // they use 0x31004000. The two differ only in bit 24 (resource bit 120): RESOURCE_LEVEL on gfx10, undocumented
+    // on gfx11 (RDNA3 ISA Table 47), Write Compression Enable on gfx12, where Compression Enable (bit 25) is 0 =
+    // bypass compression (RDNA4 ISA Table 57). Kept: jitkc's buffer kernels pass on gfx1151 and gfx1201 with it.
+    // 0 on gfx1250 (CK, CK Tile and the hip kernel
     // provider's gfx1250 kernels: no legacy format / out-of-range bits; LLVM repacks the gfx1250 resource and
     // maps 0x31014000 to 0 as well, tests/gfx1250/check_gfx1250.py). gfx1250 register file (LLVM 24's model,
     // measured by compiles): up to 1024 VGPRs a wave through s_set_vgpr_msb; LLVM's per-wave budget follows

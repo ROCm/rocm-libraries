@@ -11,7 +11,8 @@
 --   r:load(buffer.masked(byte_off, ok))                 -- ok false -> reads 0 (offset forced out of range)
 --
 -- The resource's flags word (DWORD3) comes from the target table (target.buffer_rsrc_word3:
--- 0x00027000 on gfx9, 0x31014000 on gfx10.3+); the gfx9 value makes every gfx11 access read 0.
+-- 0x00027000 on gfx9, 0x31014000 on gfx10.3, gfx11 and gfx12 (CK uses 0x31004000 on gfx11 / gfx12: bit 24 differs,
+-- see src/desc/descriptor.cpp; 0 on gfx1250); the gfx9 value makes every gfx11 access read 0.
 -- The constructor's spelling depends on LLVM: up to LLVM 20 llvm.amdgcn.make.buffer.rsrc.p1 with
 -- an i32 record count, from LLVM 21 .p8.p1 with i64 (LLVM PR #126828).
 -- Offsets are bytes, i32. Values are loaded/stored as any 1..16-byte scalar or vector type.
