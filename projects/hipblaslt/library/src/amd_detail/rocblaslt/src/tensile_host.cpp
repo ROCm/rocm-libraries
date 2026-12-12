@@ -8289,7 +8289,9 @@ rocblaslt_status runKernelFromNewDeviceUserArguments(rocblaslt_handle       hand
     return status;
 }
 
-bool groupedNativeArgsSupported(rocblaslt_handle handle, std::shared_ptr<void> gemmData)
+bool groupedNativeArgsDeclared(rocblaslt_handle      handle,
+                               std::shared_ptr<void> gemmData,
+                               size_t*               kernels)
 {
     try
     {
@@ -8298,13 +8300,13 @@ bool groupedNativeArgsSupported(rocblaslt_handle handle, std::shared_ptr<void> g
         std::shared_ptr<hipDeviceProp_t>       deviceProp;
         std::shared_ptr<TensileLite::Hardware> hardware;
         get_library_and_adapter(&library, &deviceProp, &hardware, handle->device);
+        auto data = std::static_pointer_cast<TensileDataGroupedGemm>(gemmData);
+        *kernels  = data->kernels.size();
         if(!library)
             return false;
-        auto data     = std::static_pointer_cast<TensileDataGroupedGemm>(gemmData);
         auto solution = library->getSolutionByIndex(*hardware, data->algoIndex);
-        // A GSU reduction kernel after the GEMM reads records, so the GEMM must run alone.
         return solution && solution->internalArgsSupport.groupedNativeArgs
-               && solution->internalArgsSupport.useUniversalArgs && data->kernels.size() == 1;
+               && solution->internalArgsSupport.useUniversalArgs;
     }
     catch(const std::exception& e)
     {
@@ -8316,6 +8318,13 @@ bool groupedNativeArgsSupported(rocblaslt_handle handle, std::shared_ptr<void> g
         log_info(__func__, "packing records after an unknown exception");
         return false;
     }
+}
+
+bool groupedNativeArgsSupported(rocblaslt_handle handle, std::shared_ptr<void> gemmData)
+{
+    // A GSU reduction kernel after the GEMM reads records, so the GEMM must run alone.
+    size_t kernels = 0;
+    return groupedNativeArgsDeclared(handle, gemmData, &kernels) && kernels == 1;
 }
 
 // HIPBLASLT_CHECK_NUMERICS is not wired here, for the reason given above

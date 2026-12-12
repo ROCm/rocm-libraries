@@ -645,7 +645,9 @@ def _supportGroupedNativeArgs(state):
   record head, which the kernel must then read with the KernArgsVersion 3 layout,
   one-dword alpha and beta, and two strides per tensor. Kernels that load scalar
   scale pointers with the record head (preloadScaleA/B in KernelWriter) are left
-  out: those loads do not read the record tail.
+  out: those loads do not read the record tail. So are kernels with a gate, a peer
+  D or an amax output, whose arguments are not in the record: the kernel reads them
+  from the regular arguments, which the block overwrites.
   """
   pt = state["ProblemType"]
   mt0, mt1 = state["MacroTile0"], state["MacroTile1"]
@@ -669,6 +671,7 @@ def _supportGroupedNativeArgs(state):
       and len(pt["IndexAssignmentsA"]) == 3 and len(pt["IndexAssignmentsB"]) == 3 \
       and not pt["UseInitialStridesAB"] and not pt["UseInitialStridesCD"] \
       and not pt["Sparse"] and not pt["StochasticRounding"] and not isFusedA2A(pt) \
+      and not pt.get("UseGateResidual") and not pt.get("OutputPeerD") and not pt["OutputAmaxD"] \
       and not preloadScale \
       and bool(pt["MXBlockA"]) == bool(pt["MXBlockB"])
 

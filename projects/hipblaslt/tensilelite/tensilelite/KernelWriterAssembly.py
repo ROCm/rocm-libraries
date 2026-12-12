@@ -3975,7 +3975,7 @@ class KernelWriterAssembly(KernelWriter):
         # N first: its address goes to vPre, which is free until the scan.
         for i, vAddr in ((1, vPre), (0, vOff)):
           base, stride, offset = native[i]
-          module.add(VMulU32U24(dst=vgpr(vAddr), src0=sgpr(stride), src1=vgpr(vOff), comment="gemm index * element size"))
+          module.add(VMulLOU32(dst=vgpr(vAddr), src0=vgpr(vOff), src1=sgpr(stride), comment="gemm index * element size"))
           load, dwords = (GlobalLoadB64, 2) if wide else (GlobalLoadB32, 1)
           module.add(load(dst=vgpr(vHdr + hdrDwords * u + (posN if i else posM), dwords), vaddr=vgpr(vAddr),
                           saddr=sgpr(base, 2), modifier=GLOBALModifiers(offset=offset),

@@ -1274,3 +1274,22 @@ rocblaslt_status rocblaslt_grouped_matmul(rocblaslt_handle             handle,
         return status;
     }
 }
+
+// Test support: for the grouped launch a matmul desc has cached, whether its kernel declares
+// native arguments and how many kernels its GEMM launch runs. Returns false when the desc
+// has no grouped launch.
+extern "C" HIPBLASLT_EXPORT bool hipblaslt_grouped_launch_for_test(void* handle,
+                                                                   void* matmulDesc,
+                                                                   bool* nativeKernel,
+                                                                   int*  gemmKernels)
+{
+    auto* desc   = static_cast<rocblaslt_matmul_desc>(matmulDesc);
+    auto  launch = desc ? std::static_pointer_cast<GroupedLaunch>(desc->grouped_launch) : nullptr;
+    if(!launch)
+        return false;
+    size_t kernels = 0;
+    *nativeKernel  = groupedNativeArgsDeclared(
+        static_cast<rocblaslt_handle>(handle), launch->gemmData, &kernels);
+    *gemmKernels = static_cast<int>(kernels);
+    return true;
+}
