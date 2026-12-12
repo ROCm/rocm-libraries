@@ -492,34 +492,33 @@ class StreamK(TileProcessingStrategy):
         return StaticPartition("PersistentIteration", "PersistentIterationEnd", "skGrid", "PersistentWorkGroupIndex")
 
     def _contiguousQueueItem(self, writer, kernel, sWorkItemIdx):
-        """Renumber a popped work item so each per-XCD queue owns a contiguous
-        range of tiles, as the static WGMXCC remap does. Used by
+        """Renumber a popped work item so each per-XCD queue owns one contiguous
+        range of the renumbered items for the whole launch. Used by
         DynamicWorkQueue and by the dynamic sub-mode of Hybrid.
 
         Queue q pops i = cnt * numQueues + q; the tile decode reads the bijection
         c = q * floor(T / numQueues) + min(q, T % numQueues) + cnt on [0, T)
         (T = TotalItems). The pop, validity check and counter wrap keep i.
-        Emitted only for WorkGroupMappingXCC == -1; taken only when the static
-        remap would be the same (runtime WGMXCC == numQueues, chunk <= 1),
-        TotalItems <= the grid and there are no split tiles.
+        Emitted only for WorkGroupMappingXCC == -1; taken only when the runtime
+        WGMXCC == numQueues and the K-coherent field (WGM bits 31:22) is <= 1,
+        for any chunk and any number of rounds.
         """
         module = Module("StreamK contiguousQueueItem")
         partition = self.queuePartition()
         numQueues, mask, log2Queues, _ = Component.WorkAssignment.find(writer).queueConstants(writer, kernel)
         if numQueues < 2 or kernel["WorkGroupMappingXCC"] != -1:
             return module
+        # Ready-flag waits point to lower items and each queue pops in increasing
+        # order, so the lowest unfinished item always runs. Not covered: PAP's
+        # reserved next item with work stealing and split overrides (reachable
+        # only with the debug split overrides, as PAP launches never split).
         skDone = Label(writer.labels.getNameInc("SK_ContiguousItemDone"), "")
         sQ = writer.sgprPool.checkOut(1, "contiguousQ")
         sTmp = writer.sgprPool.checkOut(1, "contiguousTmp")
-        # With more than one round or split tiles, the static remap walks
-        # tiles round by round, which the interleaved order already follows.
-        module.add(SCmpGtU32(src0=sgpr(partition.total_items), src1=sgpr(partition.grid), comment="more items than workgroups?"))
-        module.add(SCBranchSCC1(labelName=skDone.getLabelName(), comment="yes: keep the interleaved order"))
-        module.add(SCmpEQU32(src0=sgpr(self.splitTilesSgpr), src1=0, comment="whole tiles?"))
-        module.add(SCBranchSCC0(labelName=skDone.getLabelName(), comment="no: keep the interleaved order"))
-        # WGM bits: chunk [21:14], WGMXCC [13:10]. Mask chunk bit 0 so chunk 0 and 1 both match.
-        module.add(SAndB32(dst=sgpr(sTmp), src0=sgpr("WGM"), src1=hex(0x3FBC00), comment="WGMXCC, chunk > 1 bits"))
-        module.add(SCmpEQU32(src0=sgpr(sTmp), src1=hex(numQueues << 10), comment="static uses the contiguous remap?"))
+        # WGM bits: WGMXCC [13:10], chunk [21:14], K [31:22]. Any chunk is accepted;
+        # K > 1 (K-coherent) keeps the interleaved order. Bit 22 is left out of the mask so K 0 and 1 match.
+        module.add(SAndB32(dst=sgpr(sTmp), src0=sgpr("WGM"), src1=hex(0xFF803C00), comment="WGMXCC, K > 1 bits"))
+        module.add(SCmpEQU32(src0=sgpr(sTmp), src1=hex(numQueues << 10), comment="static uses a block order?"))
         module.add(SCBranchSCC0(labelName=skDone.getLabelName(), comment="no: keep the interleaved order"))
         module.add(SAndB32(dst=sgpr(sQ), src0=sgpr(sWorkItemIdx), src1=hex(mask), comment="q = item % numQueues"))
         module.add(SLShiftRightB32(dst=sgpr(sWorkItemIdx), src=sgpr(sWorkItemIdx), shiftHex=log2Queues, comment="cnt = item / numQueues"))
