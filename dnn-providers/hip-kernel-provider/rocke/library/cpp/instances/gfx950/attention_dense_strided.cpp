@@ -16,9 +16,11 @@ namespace rocke_dense_gfx950
 {
 bool reads_dense_strides(const Spec& s)
 {
-    // fp8 K/V reads K and V through plain packed pointers in its dequant loader; the
-    // additive-bias bodies sit at the 256-VGPR budget and keep packed addressing.
-    if(s.kv_storage_dtype != nullptr || s.use_additive_bias)
+    // fp8 K/V reads K and V through plain packed pointers in its dequant loader;
+    // scalar_dma_offset rebases its per-wave K/V descriptors across the packed K/V
+    // extent; the additive-bias bodies sit at the 256-VGPR budget and keep packed
+    // addressing.
+    if(s.kv_storage_dtype != nullptr || s.scalar_dma_offset || s.use_additive_bias)
         return false;
     if(s.base.persistent)
         return rocke_gfx950_attention_dense_runtime_shape(&s);

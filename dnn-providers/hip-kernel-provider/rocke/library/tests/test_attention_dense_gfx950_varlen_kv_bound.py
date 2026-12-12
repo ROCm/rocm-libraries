@@ -980,6 +980,13 @@ def test_nonvarlen_kv_bound_stays_the_spec_extent(variant, shape, scalar_dma_off
     bounds = _kv_bounds(
         build_attention_dense(spec), scalar_dma_offset=scalar_dma_offset
     )
+    _assert_packed_bounds(bounds, shape, runtime_shape=runtime_shape)
+
+
+def _assert_packed_bounds(bounds, shape, *, runtime_shape):
+    """Each of ``bounds`` evaluates to the packed extent at ``_PARAMS``: batch *
+    seqlen_kv rows of num_kv_heads * head_size * 2 bytes, the head count read from
+    its parameter under ``runtime_shape`` and baked otherwise."""
     _, head_size, num_kv_heads = _SHAPES[shape]
     heads = _PARAMS["%num_kv_heads"] if runtime_shape else num_kv_heads
     want = _PARAMS["%batch"] * _PARAMS["%seqlen_kv"] * heads * head_size * 2
@@ -991,3 +998,21 @@ def test_nonvarlen_kv_bound_stays_the_spec_extent(variant, shape, scalar_dma_off
             f"= {want}. The non-varlen packed branch must read num_kv_heads under "
             "runtime_shape (_kv_elem_bytes_ir)"
         )
+
+
+@pytest.mark.parametrize("shape", list(_SHAPES))
+@pytest.mark.parametrize("body", ["grid", "persistent"])
+def test_scalar_dma_offset_keeps_packed_addressing(body, shape):
+    """``scalar_dma_offset`` rebases each wave's K/V descriptor across the packed
+    K/V extent, so a spec whose body would otherwise read its strides (the grid
+    body and the runtime-shape persistent body) keeps packed addressing: it serves
+    packed tensors only, and every K/V DMA reads a rebased descriptor whose base
+    bound is the packed extent, not a (batch, KV head) slab."""
+    kw = {} if body == "grid" else _PERSIST_950
+    strided = _spec(shape, varlen=False, **kw)
+    assert k950.body_serves_strides(strided), f"the {body} body no longer reads strides"
+    spec = _spec(shape, varlen=False, scalar_dma_offset=True, **kw)
+    assert spec.runtime_shape
+    assert not k950.body_serves_strides(spec)
+    bounds = _kv_bounds(build_attention_dense(spec), scalar_dma_offset=True)
+    _assert_packed_bounds(bounds, shape, runtime_shape=True)

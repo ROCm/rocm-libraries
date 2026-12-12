@@ -4217,12 +4217,16 @@ def _reads_dense_strides(spec: AttentionDenseSpec) -> bool:
     workgroup count is a formula of the baked shape), ragged, varlen and paged
     specs, whose K/V extents are bounded by per-sequence offsets, partial tiles or a
     page cache instead of a dense slab, the fp8 K/V-cache bodies, whose
-    synchronous dequant loader reads K and V through plain packed pointers, and the
-    additive-bias bodies. Those address Q, K, V and O as packed tensors and index
-    the bias read by the bias's own three strides only; the D128 LSE bias body sits
-    at the 256-VGPR budget (it keeps its bias loads scalar because the 4-wide ones
-    spill), so the extra stride arithmetic may not fit."""
+    synchronous dequant loader reads K and V through plain packed pointers, the
+    ``scalar_dma_offset`` bodies, whose per-wave K/V descriptors are rebased across
+    the packed K/V extent, and the additive-bias bodies. Those address Q, K, V and O
+    as packed tensors and index the bias read by the bias's own three strides only;
+    the D128 LSE bias body sits at the 256-VGPR budget (it keeps its bias loads
+    scalar because the 4-wide ones spill), so the extra stride arithmetic may not
+    fit."""
     if spec.kv_storage_dtype is not None:
+        return False
+    if spec.scalar_dma_offset:
         return False
     if spec.use_additive_bias:
         return False
