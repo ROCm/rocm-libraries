@@ -87,9 +87,15 @@ bool isExecNarrowWrite(const StinkyInstruction& inst, const StinkyRegister& exec
 void collapseExecMaskedRegions(BasicBlock& bb, AsmIRBuilder& builder, uint32_t wavefrontSize) {
     const StinkyRegister execReg = StinkyRegister::getEXECRegister(wavefrontSize);
 
+    // Tracks whether the previous group ended on a direct mask-replacement (narrow write)
+    // rather than a full-mask reset.  When true the immediately following span is the
+    // second half of that replacement and must be grouped even if it has no matching reset.
+    bool prevGroupEndedOnNarrow = false;
+
     for (auto it = bb.begin(); it != bb.end();) {
         auto* beginInst = dyn_cast<StinkyInstruction>(it.getNodePtr());
         if (!beginInst || !isExecNarrowWrite(*beginInst, execReg)) {
+            prevGroupEndedOnNarrow = false;
             ++it;
             continue;
         }
@@ -102,18 +108,42 @@ void collapseExecMaskedRegions(BasicBlock& bb, AsmIRBuilder& builder, uint32_t w
             if (isFullMaskReset(*cur, execReg)) {
                 if (--depth == 0) break;
             } else if (isExecNarrowWrite(*cur, execReg)) {
+                // A narrow write at depth 1 directly replaces the current mask rather
+                // than opening a nested scope.  End the span here and let the outer
+                // loop restart from this instruction as the opening of its own span.
+                if (depth == 1) break;
                 ++depth;
             }
             // Other exec writes (s_or, s_and, saveexec, ...) are ignored as span
             // boundaries and fall naturally into the current span's children.
         }
-        if (spanEnd == bb.end()) {
+
+        // Determine how the inner scan terminated.
+        auto* closingInst = (spanEnd != bb.end())
+                                ? dyn_cast<StinkyInstruction>(spanEnd.getNodePtr())
+                                : nullptr;
+        const bool endsOnNarrow = closingInst && isExecNarrowWrite(*closingInst, execReg);
+        const bool isTrailing   = (spanEnd == bb.end());
+
+        // A truly unmatched standalone trailing span is left ungrouped.  A trailing span
+        // that immediately follows a replacement group is the second half of a mask-switch
+        // sequence and must be grouped to keep its guarded VALUs below the narrow write.
+        if (isTrailing && !prevGroupEndedOnNarrow) {
             PASS_DEBUG(std::cerr << "[collapseExecMaskedRegions] unmatched exec narrow write, "
                                     "leaving ungrouped\n");
+            prevGroupEndedOnNarrow = false;
             ++it;
             continue;
         }
-        ++spanEnd;
+
+        // Advance past the closing instruction only when it was a full-mask reset.
+        // A sequential narrow write that ended the span must stay where it is so
+        // the outer loop restarts from it as the opening of the next span.
+        // For a trailing span (spanEnd == bb.end()) there is nothing to advance past.
+        if (!isTrailing) {
+            if (!closingInst || isFullMaskReset(*closingInst, execReg))
+                ++spanEnd;
+        }
 
         std::vector<StinkyInstruction*> children;
         std::vector<StinkyRegister> unionSrc, unionDest;
@@ -129,6 +159,24 @@ void collapseExecMaskedRegions(BasicBlock& bb, AsmIRBuilder& builder, uint32_t w
             totalLatency += child->latencyCycles;
         }
 
+        // When this span ends on a direct mask-replacement (another narrow write),
+        // instructions that precede the opening narrow write in the block may have no
+        // register dep on this group and could be reordered past it by the DAG scheduler,
+        // running under the wrong mask.  Add their dest-registers to this group's srcRegs
+        // so buildRegisterDependencyDAG emits the needed RAW ordering edges.
+        if (endsOnNarrow) {
+            auto scanIt = it;
+            while (scanIt != bb.begin()) {
+                auto prevIt = std::prev(scanIt);
+                auto* prevInst = dyn_cast<StinkyInstruction>(prevIt.getNodePtr());
+                if (!prevInst || writesExecReg(*prevInst, execReg) || isExecMaskGroup(*prevInst))
+                    break;
+                for (const StinkyRegister& d : prevInst->getDestRegs())
+                    unionSrc.push_back(d);
+                scanIt = prevIt;
+            }
+        }
+
         StinkyInstruction* group = builder.createExecMaskGroup(&*it);
         group->setSrcRegs(unionSrc);
         group->setDestRegs(unionDest);
@@ -139,6 +187,7 @@ void collapseExecMaskedRegions(BasicBlock& bb, AsmIRBuilder& builder, uint32_t w
         auto groupIt = IRList::iterator(group);
         for (StinkyInstruction* child : children) bb.removeIR(child);
 
+        prevGroupEndedOnNarrow = endsOnNarrow;
         it = std::next(groupIt);
     }
 }

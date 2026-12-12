@@ -52,6 +52,14 @@ RegionDAG buildRegisterDependencyDAGImpl(const std::vector<StinkyInstruction*>& 
     for (unsigned i = 0; i < n; ++i) {
         result.nodes.emplace_back(instructions[i], i);
         result.instToId[instructions[i]] = i;
+        // Also map children of exec-mask groups to their parent node id so callers
+        // can query ordering constraints for instructions inside a group (e.g. the
+        // DAG-based unit tests for collapseExecMaskedRegions).
+        if (instructions[i]->getUnifiedOpcode() == GFX::EXEC_GROUP) {
+            if (const auto* gd = instructions[i]->getModifier<ExecGroupData>())
+                for (StinkyInstruction* child : gd->children)
+                    result.instToId.emplace(child, i);
+        }
     }
 
     std::map<StinkyRegister, std::unordered_set<DAGNode*>> lastRead;
