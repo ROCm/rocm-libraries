@@ -6116,6 +6116,14 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # Add a label at the end of the asm for indexing.
     module.add(Label("ASM_End", "The end of the kernel"))
 
+    # gfx1250: a v_nop must follow every tensor op, plus a second one before s_wait_alu /
+    # s_delay_alu / s_set_vgpr_msb. StinkyTofu places them for other kernels; this path skips
+    # it, so put both after each tensor op of the final stream.
+    module.setParent()
+    for item in module.flatitems():
+      if isinstance(item, (TensorLoadToLds, TensorStoreFromLds)):
+        item.parent.add(VNop(2, "required after a tensor op"), item.parent.findIndex(item) + 1)
+
     moduleKernelBody.addBody(module)
     self.checkResources(kernel, moduleKernelBody) # check resource available or not
     self.applyOverflowVerdict(kernel, moduleKernelBody)

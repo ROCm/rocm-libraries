@@ -80,6 +80,21 @@ IRList::iterator swPrefetchInsertPoint(IRList::iterator insertBefore, bool emitX
     return insertBefore;
 }
 
+/// A tensor op and the v_nop that must follow it stay together (InsertTensorOpVNopPass):
+/// a prefetch that would go between them goes in front of the tensor op. Neither carries a
+/// literal, so this moves no size and no later offset, like the setter move above.
+IRList::iterator keepTensorOpVNopPair(BasicBlock& bb, IRList::iterator insertBefore) {
+    if (insertBefore == bb.begin() || insertBefore == bb.end()) return insertBefore;
+    IRList::iterator prev = insertBefore;
+    --prev;
+    const auto* anchor = dyn_cast<StinkyInstruction>(insertBefore.getNodePtr());
+    const auto* tensorOp = dyn_cast<StinkyInstruction>(prev.getNodePtr());
+    if (anchor == nullptr || anchor->getUnifiedOpcode() != GFX::v_nop || tensorOp == nullptr ||
+        !isTensorOp(*tensorOp))
+        return insertBefore;
+    return prev;
+}
+
 /// **PC-rel chain after `s_getpc_b64`.**  The instruction records the address
 /// of the *next* in-stream instruction in an SGPR pair.  Downstream scalars
 /// (often `s_add_i32` / `s_add_u32` / `s_addc_u32` with label relocations)
@@ -155,7 +170,7 @@ int64_t insertSwPrefetchInstPcRelBefore(
     if (pfMc == nullptr) return 0;
     // The prefetch and its wait carry no literal, so moving them over the 4-byte setter
     // leaves every size and every later offset unchanged.
-    anchorIt = swPrefetchInsertPoint(anchorIt, emitXnackWait);
+    anchorIt = swPrefetchInsertPoint(keepTensorOpVNopPair(bb, anchorIt), emitXnackWait);
     const bool emitXcntWait = needsSwPrefetchXcntWait(bb, anchorIt, emitXnackWait);
 
     // XNACK safety: emit a wait only when an SMEM replay group reaches the insertion site.
