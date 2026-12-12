@@ -64,6 +64,11 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
   the 2 GiB bound are restored where the tuned config passes the new check. This restores
   ResNet-50/101 FP32 batch-1024 backward-weights speed. FP16/BF16 keep the 2 GiB bound, and so
   does the weight tensor in every case.
+* [Conv] On gfx942 and gfx950, `ConvAsmImplicitGemmGTCDynamicWrwXdlopsNHWC` now accepts FP16 NCHW
+  or NHWC activations up to 4 GiB (previously 2 GiB), forcing FP32 atomic reduction
+  (`vector_store = 1`) for FP16 activations above 2 GiB. The validated FP16 gfx942 (MI300X)
+  find-db and perf-db rows removed by the 2 GiB bound are restored. BF16 and weight tensors keep
+  the 2 GiB bound.
 * [Conv] On gfx942, `ConvAsmImplicitGemmGTCDynamicWrwXdlopsNHWC` now accepts FP32 NCHW or NHWC
   activations up to 4 GiB (previously 2 GiB), as on gfx950. The FP32 gfx942 (MI300X) find-db rows
   removed by the 2 GiB bound are restored where the tuned config passes the batch-padding check.
