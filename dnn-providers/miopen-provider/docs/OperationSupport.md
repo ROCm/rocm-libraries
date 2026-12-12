@@ -40,6 +40,18 @@ The following table lists all operations currently supported in hipDNN:
 ¹⁰ See Convolution Applicability note below
 ¹¹ See Standalone Resample Forward note below
 
+> [!NOTE]
+> **Batchnorm tensor datatypes.** For standalone and fused Batchnorm in the MIOpen
+> provider, data inputs and outputs at the graph boundary must share a datatype
+> (FP16, BFP16, or FP32). This includes data gradients in backward graphs. Scale,
+> bias, and their gradients must use FP32. Statistics tensors consumed or produced
+> by the plan (mean, variance, and inverse variance, including saved and running
+> statistics where applicable) must also use FP32. Intermediates between fused
+> nodes must be virtual and use FP32.
+>
+> Every node in a standalone or fused Batchnorm graph, including fused Pointwise
+> nodes, must set `compute_data_type` to FP32.
+
 ## Detailed Requirements
 
 ### Convolution Forward + (Bias) + Activation
