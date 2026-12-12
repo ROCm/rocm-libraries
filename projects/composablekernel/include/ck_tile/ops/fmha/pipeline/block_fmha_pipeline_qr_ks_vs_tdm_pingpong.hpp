@@ -51,7 +51,8 @@ struct qr_tdm_band_mask<SimplifiedGenericAttentionMask<true>> : std::true_type
 /**
  * @brief How qr_tdm_pingpong schedules the LDS reads of the main-loop gemm operands
  *        (K for the QK gemm, V for the PV gemm). The code generator picks one per head
- *        dimension; both default to off, the read-ahead of kReadAheadWmma.
+ *        dimension; both default to off, the read-ahead of
+ *        QrTdmPingPongTileSchedule::kReadAheadWmma.
  *
  * @tparam PrefetchNextSliceMinRows_ Tiles of at least this many query rows (64 or 128;
  *                            0: none) prefetch the next slice: while the WMMAs of one kK0
@@ -75,10 +76,10 @@ struct QrTdmPingPongLdsReadSchedule
 // qr_tdm with a whole-tile K ping/pong, for gfx1250 fp16/bf16 and fp8 (fp8 P): trip i reads K
 // buffer (i & 1) while the TDM fills the other with tile i + 1 (the decode tiles hold one K
 // buffer, refilled once the QK gemm has read it). V streams through one buffer under
-// the QK gemm, or, where is_qr_tdm_pingpong_double_v_v holds, through two with V_{i+1} issued a
-// whole trip ahead. It shares qr_tdm's problem; the gemms, register layouts and LDS layout
-// (see BlockFmhaPipelineQRKSVSTdmPingPongPolicy and its base policy) and the main loop are its
-// own.
+// the QK gemm, or, where QrTdmPingPongTileSchedule takes a second V buffer, through two with
+// V_{i+1} issued a whole trip ahead. It shares qr_tdm's problem; the gemms, register layouts and
+// LDS layout (see BlockFmhaPipelineQRKSVSTdmPingPongPolicy and its base policy) and the main loop
+// are its own.
 template <typename Problem_,
           typename Policy_          = BlockFmhaPipelineQRKSVSTdmPingPongPolicy,
           typename LdsReadSchedule_ = QrTdmPingPongLdsReadSchedule<>>
@@ -291,23 +292,13 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     static_assert(!Problem::kUseDoubleKVLdsBuffer && !Problem::kProgressiveDsLoadK,
                   "qr_tdm_pingpong has its own K/V buffering");
 
+    using TileSchedule             = QrTdmPingPongTileSchedule<Problem>;
     using Layout                   = typename Policy::template LdsArenaLayout<Problem>;
     static constexpr bool kDoubleV = Layout::kDoubleV;
     // one K buffer (Layout::kSingleK): K_{i+1} is issued past trip i's QK gemm
     static constexpr bool kSingleK = Layout::kSingleK;
     static_assert(!kSingleK || !kDoubleV, "one K buffer takes the single-V trip schedule");
 
-    // B-operand read-ahead of the main-loop gemms, in WMMAs. Where the waves of a SIMD
-    // cannot cover each other's LDS read latency, the reads run three B fragments ahead:
-    // the d128 128-row tile and the d256/d512 64-row tiles, capped at three (two at d512)
-    // waves per SIMD by their O accumulators, and the masked 128-row tiles, whose per-tile
-    // mask work stretches the trip. The other tiles keep one fragment: deeper read-ahead
-    // takes VGPRs their occupancy needs.
-    static constexpr index_t kReadAheadWmma =
-        (BlockFmhaShape::kM0 >= 128 && (kSubQKHeaddim >= 128 || FmhaMask::IsMasking)) ||
-                (BlockFmhaShape::kM0 >= 64 && kSubQKHeaddim >= 256)
-            ? 6
-            : 2;
     static_assert(kSubQKHeaddim == kQKHeaddim, "qr_tdm_pingpong stages whole K rows");
     // the block gemms give each warp kN / warps whole warp tiles: a remainder would go
     // uncomputed
@@ -385,11 +376,8 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     // branch: a second copy of the trip takes registers.
     // Without sink tokens, whose tiles lead the key range, every mask here is a band.
     static constexpr bool kSplitEdgeTrips = !kHasSink && FmhaMask::IsMasking;
-    // (16-bit d128's 128-key trips read one slice ahead: two leave no VGPRs for the V
-    // fragments kept alive under the PV gemm, see the base policy's GetPVBlockGemm)
     static constexpr bool kKReadsTwoSlicesAhead =
-        kPrefetchNextSlice && kPlainSoftmaxTile && kQKHeaddim / kK0 >= 3 &&
-        !(kQKHeaddim == 128 && BlockFmhaShape::kN0 == 128 && sizeof(KDataType) == 2);
+        kPrefetchNextSlice && kPlainSoftmaxTile && TileSchedule::kTwoKSlicesAheadFit;
     static constexpr bool kReadVBeforeSoftmax =
         LdsReadSchedule::kReadVBeforeSoftmaxMinRows > 0 &&
         BlockFmhaShape::kM0 >= LdsReadSchedule::kReadVBeforeSoftmaxMinRows&& kDoubleV;
@@ -403,36 +391,8 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     // the PV gemm; the plain tiles with the slice prefetch convert under the PV WMMAs.
     static constexpr bool kEarlyPConvert =
         kRowMaxBySum && (!kPlainSoftmaxTile || !kPrefetchNextSlice);
-    // The plain 128-row tiles of d33..d64 (and the unmasked d32 one) take four waves per
-    // SIMD, the other 128-row tiles of d32..d96 three; d128 and up take two waves with the
-    // slice prefetch.
-    // The decode tile's registers are budgeted for two blocks a CU (see the codegen's decode
-    // tile).
-    // An fp8 128-row tile of d65..d128 with a score bias holds more live state than the waves
-    // below leave registers for: it takes a wave fewer.
-    static constexpr bool kFp8WideTile = kFp8P && BlockFmhaShape::kM0 >= 128 && kQKHeaddim > 64 &&
-                                         kQKHeaddim <= 128 &&
-                                         BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS;
-    static constexpr index_t kBlockPerCuTile = []() {
-        if constexpr(BlockFmhaShape::kM0 <= 16)
-            return max(index_t{2}, detail::qr_tdm_block_per_cu<Problem>());
-        else if constexpr(kFp8WideTile)
-            return index_t{2};
-        else if constexpr(kPlainSoftmaxTile && BlockFmhaShape::kM0 >= 128 && kQKHeaddim <= 64 &&
-                          (kQKHeaddim > 32 || !FmhaMask::IsMasking))
-            return index_t{4};
-        else if constexpr(kRowMaxBySum && BlockFmhaShape::kM0 >= 128 && kQKHeaddim <= 96)
-            return index_t{3};
-        else if constexpr(kFp8P && BlockFmhaShape::kM0 >= 128 && BlockFmhaShape::kN0 <= 64 &&
-                          kQKHeaddim <= 128)
-            return index_t{3};
-        // past d128 the 128-row tiles run two blocks too, the pipeline's premise: one block
-        // a CU would let them past 512 VGPRs, one wave a SIMD.
-        else if constexpr(BlockFmhaShape::kM0 >= 128 && kQKHeaddim > 128)
-            return index_t{2};
-        else
-            return detail::qr_tdm_block_per_cu<Problem>();
-    }();
+    static constexpr index_t kBlockPerCuTile =
+        TileSchedule::BlockPerCu(kPlainSoftmaxTile, kRowMaxBySum);
     // The persistent option (BlockFmhaPipelineQRKSVSTdmPingPongPersistentPolicy): FmhaFwdKernel
     // runs RunItems over a workgroup's items.
     static constexpr bool kPersistent = Policy::kPersistent;
@@ -446,6 +406,8 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     static constexpr index_t kBlockPerCu =
         kPersistent ? min(kBlockPerCuTile, detail::kQrTdmCuLdsBytes / Layout::kArenaBytes)
                     : kBlockPerCuTile;
+    static_assert(Problem::kBlockPerCu == -1 || kBlockPerCu == Problem::kBlockPerCu,
+                  "qr_tdm_pingpong: the tile holds the blocks per CU its problem names");
     static_assert(!kPersistent || (!FmhaMask::IsMasking && kDoubleV),
                   "qr_tdm_pingpong: the persistent option takes the unmasked double-V tile");
     // (RunItems passes no bias, dropout, soft cap or scales)
@@ -614,11 +576,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
         });
     }
 
-    // The fp8 128-row tiles to d128 rank a trip's four phases instead of its gemms against
-    // the rest (kGemmPriority below): the PV gemm first, then the QK gemm, the exps, the row
-    // maxima: a wave already at its exps is closer to its next WMMA than one still at its row
-    // maxima. Past d128 the tile keeps kGemmPriority's two ranks.
-    static constexpr bool kPhasePriority = kFp8P && BlockFmhaShape::kM0 >= 128 && kQKHeaddim <= 128;
+    // A trip's phases, ranked on the tiles of QrTdmPingPongTileSchedule's phase priority.
     enum class TripPhase : int16_t
     {
         RowMax = 0,
@@ -629,7 +587,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     template <TripPhase kPhase>
     CK_TILE_DEVICE static void SetPhasePriority()
     {
-        if constexpr(kPhasePriority)
+        if constexpr(TileSchedule::kPhasePriority)
             __builtin_amdgcn_s_setprio(static_cast<int16_t>(kPhase));
     }
 
@@ -644,11 +602,11 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
         kReadVBeforeSoftmaxOn<kEdgeTrip> && !(BlockFmhaShape::kN0 >= 128 && !FmhaMask::IsMasking);
 
     // Marks the start (kGemm) or end of a gemm phase of a trip: see kGemmPriority; a
-    // kPhasePriority tile starts its gemm at the phase's rank.
+    // TileSchedule::kPhasePriority tile starts its gemm at the phase's rank.
     template <bool kGemm, bool kEdgeTrip, TripPhase kPhase>
     CK_TILE_DEVICE static void SetGemmPriority()
     {
-        if constexpr(kGemm && kPhasePriority)
+        if constexpr(kGemm && TileSchedule::kPhasePriority)
             SetPhasePriority<kPhase>();
         else if constexpr(kGemmPriority<kEdgeTrip>)
             __builtin_amdgcn_s_setprio(kGemm ? 1 : 0);
@@ -1817,14 +1775,14 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                         k_tile);
             }
 
-            // Software-pipeline the K reads ahead of their consumer (kReadAheadWmma);
+            // Software-pipeline the K reads ahead of their consumer (TileSchedule::kReadAheadWmma);
             // left alone the scheduler waits on dscnt before every WMMA.
             using Gemm0T = remove_cvref_t<decltype(gemm_0)>;
             static_assert(Gemm0T::WarpGemm::kK == kK0, "one K iteration per QK warp gemm");
             if constexpr(!kPrefetchNextSlice)
                 SchedReadsAheadOfWmma<Gemm0T::MIterPerWarp,
                                       Gemm0T::MIterPerWarp * Gemm0T::NIterPerWarp * k0_loops,
-                                      kReadAheadWmma,
+                                      TileSchedule::kReadAheadWmma,
                                       kKReadsPerFragment>();
 
             SetGemmPriority<false, kEdgeTrip, TripPhase::QkGemm>();
@@ -1899,8 +1857,8 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
 
             const auto update_row_max = [&](const auto& s_in) {
                 // m_local = rowmax(S{j}). At 16 bits and on the fp8 tiles that rank their
-                // phases (kPhasePriority) a row's elements are reduced pairwise: one chain
-                // over them leaves every maximum waiting for the one before it.
+                // phases (TileSchedule::kPhasePriority) a row's elements are reduced pairwise: one
+                // chain over them leaves every maximum waiting for the one before it.
                 using STile            = remove_cvref_t<decltype(s_in)>;
                 constexpr auto s_spans = STile::get_distributed_spans();
                 auto m_local           = make_static_distributed_tensor<SMPLComputeDataType>(
@@ -1908,7 +1866,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                         ck_tile::detail::make_reduce_tile_distribution_encoding(
                             STile::get_tile_distribution().get_static_tile_distribution_encoding(),
                             sequence<1>{})));
-                if constexpr(kFp8P && !kPhasePriority)
+                if constexpr(kFp8P && !TileSchedule::kPhasePriority)
                 {
                     set_tile(m_local, -numeric<SMPLComputeDataType>::infinity());
                     block_tile_reduce(m_local, s_in, sequence<1>{}, f_max);
@@ -2181,7 +2139,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
             if constexpr(!kPrefetchNextSlice)
                 SchedReadsAheadOfWmma<Gemm1T::MIterPerWarp,
                                       kWmmaPerPvSlice * k1_loops,
-                                      kReadAheadWmma,
+                                      TileSchedule::kReadAheadWmma,
                                       kVReadsPerFragment>();
             SetGemmPriority<false, kEdgeTrip, TripPhase::PvGemm>();
         };
