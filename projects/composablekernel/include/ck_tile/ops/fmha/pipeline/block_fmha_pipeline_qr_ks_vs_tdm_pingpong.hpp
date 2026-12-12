@@ -7,6 +7,7 @@
 #include "ck_tile/core/utility/optimization_barrier.hpp"
 #include "ck_tile/ops/fmha/block/block_attention_bias_enum.hpp"
 #include "ck_tile/ops/fmha/block/block_fmha_quant_scales.hpp"
+#include "ck_tile/ops/fmha/detail/fmha_o_tile_async_store.hpp"
 #include "ck_tile/ops/fmha/pipeline/block_fmha_pipeline_qr_ks_vs_tdm_pingpong_policy.hpp"
 #include "ck_tile/ops/reduce/block/block_reduce.hpp"
 
@@ -2388,72 +2389,35 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
         return o_acc;
     }
 
-    // 16-byte vectors along an O row, each wave the rows it holds in the O tile (OAccTile)
-    template <typename OAccTile>
-    CK_TILE_DEVICE static constexpr auto MakeOCopyDistribution()
-    {
-        using OEncoding           = typename OAccTile::StaticTileDistribution::DstrEncode;
-        constexpr index_t kMIter  = OEncoding::hs_lengthss_[number<0>{}][number<0>{}];
-        constexpr index_t kMWarp  = OEncoding::hs_lengthss_[number<0>{}][number<1>{}];
-        constexpr index_t kWarpM  = kM0 / (kMIter * kMWarp);
-        constexpr index_t kVec    = Layout::kOVec;
-        constexpr index_t kLanesN = kN1 / kVec;
-        constexpr index_t kLanesM = get_warp_size() / kLanesN;
-        static_assert(OEncoding::ps_to_rhss_major_[number<0>{}][number<0>{}] == 1 &&
-                          OEncoding::ps_to_rhss_minor_[number<0>{}][number<0>{}] == 1,
-                      "the wave index selects the M warp of the O tile");
-        static_assert(kN1 % kVec == 0 && get_warp_size() % kLanesN == 0 && kWarpM % kLanesM == 0);
-        return make_static_tile_distribution(
-            tile_distribution_encoding<
-                sequence<>,
-                tuple<sequence<kMIter, kMWarp, kWarpM / kLanesM, kLanesM>, sequence<kLanesN, kVec>>,
-                tuple<sequence<1>, sequence<1, 2>>,
-                tuple<sequence<1>, sequence<3, 0>>,
-                sequence<1, 1, 2>,
-                sequence<0, 2, 1>>{});
-    }
-
     // An item without keys: O is 0, stored from registers (nothing to wait for)
     template <typename OAccTile, typename ODramWindow>
     CK_TILE_DEVICE static void StoreZeroOTile(ODramWindow& o_dram_window)
     {
         using ODataType = remove_cvref_t<typename ODramWindow::DataType>;
-        auto window     = make_tile_window(o_dram_window, MakeOCopyDistribution<OAccTile>());
-        auto zero = make_static_distributed_tensor<ODataType>(MakeOCopyDistribution<OAccTile>());
+        const auto dstr = OAccTile::get_tile_distribution();
+        auto window     = make_tile_window(o_dram_window, dstr);
+        auto zero       = make_static_distributed_tensor<ODataType>(dstr);
         clear_tile(zero);
         store_tile(window, zero);
     }
 
-    // An item's O: staged in LDS (o_lds) and copied out with async_store_tile_from_lds, each
-    // wave its own rows (so a wave waits on its own LDS writes only). The copy is in flight on
-    // return (ASYNCcnt).
+    // An item's O, through the arena's O region (o_lds) with fmha_store_o_tile_async_from_lds:
+    // the copy is in flight on return.
     template <typename ODramWindow, typename OAccTile>
     CK_TILE_DEVICE static void
     StoreOTile(ODramWindow& o_dram_window, const OAccTile& o_acc_tile, void* o_lds)
     {
-        using ODataType = remove_cvref_t<typename ODramWindow::DataType>;
-        auto o_lds_view = make_tensor_view<address_space_enum::lds>(
-            static_cast<ODataType*>(o_lds),
-            make_naive_tensor_descriptor(make_tuple(number<kM0>{}, number<kN1>{}),
-                                         make_tuple(number<Layout::kORowStride>{}, number<1>{}),
-                                         number<Layout::kOVec>{},
-                                         number<1>{}));
-        auto o_lds_write_window = make_tile_window(o_lds_view,
-                                                   make_tuple(number<kM0>{}, number<kN1>{}),
-                                                   {0, 0},
-                                                   o_acc_tile.get_tile_distribution());
-        auto o_lds_copy_window  = make_tile_window(o_lds_view,
-                                                  make_tuple(number<kM0>{}, number<kN1>{}),
-                                                   {0, 0},
-                                                  MakeOCopyDistribution<OAccTile>());
-        store_tile(o_lds_write_window, cast_tile<ODataType>(o_acc_tile));
-        s_wait_dscnt<0>();
-        const auto o_lengths =
-            o_dram_window.get_bottom_tensor_view().get_tensor_descriptor().get_lengths();
-        if(kM0 <= o_lengths[number<0>{}] && kN1 <= o_lengths[number<1>{}])
-            async_store_tile_from_lds(o_dram_window, o_lds_copy_window, bool_constant<false>{});
-        else
-            async_store_tile_from_lds(o_dram_window, o_lds_copy_window);
+        const auto& o_view  = o_dram_window.get_bottom_tensor_view();
+        const auto& o_desc  = o_view.get_tensor_descriptor();
+        const auto o_origin = o_dram_window.get_window_origin();
+        const auto o_offset = o_desc.calculate_offset(o_origin);
+        fmha_store_o_tile_async_from_lds<kM0, kN1, Layout::kORowStride, Problem::kBlockSize>(
+            o_lds,
+            o_view.get_buffer_view().p_data_ + o_offset,
+            static_cast<index_t>(o_desc.calculate_offset(o_origin + multi_index<2>{1, 0}) -
+                                 o_offset),
+            o_desc.get_lengths()[number<0>{}] - o_origin[number<0>{}],
+            o_acc_tile);
     }
 
     // RunItems' Carry (see operator()): the next item's transfers (issue_q / issue_k / issue_v)
@@ -2612,12 +2576,12 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                                  NullBlockDropout{},
                                  QuantScaleArgs{},
                                  carry);
-            s_wait_asynccnt<0>(); // the last item's O copy out of the region
+            amd_async_global_store_from_lds_wait(); // the last item's O copy out of the region
             StoreOTile(views.at(number<5>{}), o_acc, o_lds);
             parity = (parity + integer_divide_ceil(views.at(number<1>{}), kN0)) & 1;
             item   = next;
         } while(item < num_items);
-        s_wait_asynccnt<0>();
+        amd_async_global_store_from_lds_wait();
     }
 
     // The kernel's other LDS argument order (see FmhaFwdKernel).
