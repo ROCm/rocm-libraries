@@ -213,7 +213,9 @@ public:
 			rocprim::detail::target_arch::gfx1150,
 			rocprim::detail::target_arch::gfx1151,
 			rocprim::detail::target_arch::gfx1152,
-			rocprim::detail::target_arch::gfx1153
+			rocprim::detail::target_arch::gfx1153,
+            rocprim::detail::target_arch::gfx1170,
+            rocprim::detail::target_arch::gfx1171
 		};
 
 		return disabled_arches.find(arch) != disabled_arches.end();
