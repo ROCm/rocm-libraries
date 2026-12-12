@@ -271,6 +271,7 @@ class StateValues:
   # KernelWriter
   invalidLSUCode: bool                   = False
   inTailLoop: bool                       = False
+  esmOn: bool                            = False # SCHED_MODE is 2 here, so s_wait_alu va_vdst/vm_vsrc are needed (hw checks them otherwise)
   overflowedResources: int               = 0
   # The overflow code reopened for register allocation to settle, or 0 once
   # resolveDeferredRegisterOverflow has ruled on it.
@@ -4611,7 +4612,12 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       localWriteMemToken = MemTokenData([self.states.ldsWriteTokenIdx])
       for _, localWriteCode in self.codes.perIterLocalWrite:
         for item in localWriteCode.flatitems():
-          if isinstance(item, DSStoreInstruction):
+          # NGLL replays main-loop local writes built inside the ESM window; ESM is off here, so drop the waits that only
+          # matter under ESM (only va_vdst/vm_vsrc set: getParams() indices 0 and 4).
+          if isinstance(item, SWaitAlu) and not self.states.esmOn and \
+             all(v == -1 for i, v in enumerate(item.getParams()) if i not in (0, 4)):
+            item.parent.removeItem(item)
+          elif isinstance(item, DSStoreInstruction):
             item.setMemToken(localWriteMemToken)
             # Keep debug/comment text aligned with the actual updated memory token.
             if isinstance(item.comment, str):
@@ -5353,7 +5359,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           # Swap local write memory token
           self.states.ldsWriteTokenIdx = \
             self._nextLdsToken(self.states.ldsWriteTokenIdx)
-          if kernel["ExpertSchedulingMode"] > 0:
+          if self.states.esmOn:
             pointerLWCode.add(SWaitAlu(vm_vsrc=0, comment="wait for local read to vgpr complete"))
           if kernel["enableTDMA"] and kernel["enableTDMB"] and kernel["_ScheduleIterAlg"] == 0 and \
              kernel["PrefetchGlobalRead"] == 2:
@@ -5404,7 +5410,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
               pointerLWCode.add(self.tdmSwapLdsOffset(kernel, tPM))
 
         if isSwapLroIter: # ResetLroIter
-          if kernel["ExpertSchedulingMode"] > 0:
+          if self.states.esmOn:
             pointerLRCode.add(SWaitAlu(vm_vsrc=0, comment="wait for local read to vgpr complete"))
           # Swap, reset, or increment the LRO:
           if not kernel["ForceUnrollSubIter"] or (doReadA and (u<localWriteEndIter)):
@@ -6753,6 +6759,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
     if kernel["ExpertSchedulingMode"] > 0:
       module.add(SSetRegIMM32B32(dst=HWRegContainer(reg="26", value=[0,2]), src=0x0, comment="enable hardware dependency checking"))
+      self.states.esmOn = False
     if kernel["enableTDMA"] and kernel["enableTDMB"] and kernel["_ScheduleIterAlg"] == 0 and kernel["PrefetchGlobalRead"] == 2:
       module.add(SSetRegIMM32B32(dst=HWRegContainer(reg="26", value=[0,2]), src=0x0, comment="disable expert scheduling mode = 0"))
     module.addComment1("Before NLL: Check VGPR.checkin for INT8 LW")

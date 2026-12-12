@@ -2746,7 +2746,7 @@ class GlobalWriteBatchWriter:
             packModule.add(VPackF16toB32(dst=vgpr(dVgpr), src0=vgpr(formatting(sumIdxV-1, "ValuC+", self.parentWriter.states.c.startVgprValu)), src1=vgpr(formatVgpr), \
                           comment="Pack with neighbor"))
 
-      if self.kernel["ExpertSchedulingMode"] > 0:
+      if self.parentWriter.states.esmOn:
         if self.kernel["GroupLoadStore"] or tdmStore:
           needStoreWaitAlu = True
         else:

@@ -11688,6 +11688,7 @@ class KernelWriterAssembly(KernelWriter):
             kernel, 0))
 
       if kernel["ExpertSchedulingMode"] > 0:
+        self.states.esmOn = True
         enableESMInstr = SSetRegIMM32B32(dst=HWRegContainer(reg="26", value=[0,2]), src=int(kernel["ExpertSchedulingMode"]), comment="enable expert scheduling mode")
         if kernel["ESMRuntimeGate"]:
           skipEnableESMLabel = Label("skipEnableESM", "")
@@ -11951,14 +11952,14 @@ class KernelWriterAssembly(KernelWriter):
           oddIterPreCode.addComment1("Select high bank of LDS")
           # Generate local read address code only if DirectToVgpr is not enabled
           if not kernel["DirectToVgprA"] and not kernel["StoreSwapAddr"]:
-            if kernel["ExpertSchedulingMode"] > 0:
+            if self.states.esmOn:
               oddIterCode.add(SWaitAlu(vm_vsrc=0, comment="wait for local read to vgpr complete"))
             oddIterCode.add(self.localReadSwapOffsets(kernel, False, tPA))
             if kernel["ProblemType"]["MXBlockA"]:
               oddIterCode.add(self.localReadSwapOffsets(kernel, False, tPA["MX"]))
           # Generate local read address code only if DirectToVgpr is not enabled
           if not kernel["DirectToVgprB"] and not kernel["StoreSwapAddr"]:
-            if kernel["ExpertSchedulingMode"] > 0:
+            if self.states.esmOn:
               oddIterCode.add(SWaitAlu(vm_vsrc=0, comment="wait for local read to vgpr complete"))
             oddIterCode.add(self.localReadSwapOffsets(kernel, False, tPB))
             if kernel["ProblemType"]["MXBlockB"]:
@@ -11977,7 +11978,7 @@ class KernelWriterAssembly(KernelWriter):
           # generate even code here (so far, for PrefetchGlobalRead>=2 only)
           if kernel["PrefetchGlobalRead"]>=2:
             if not kernel["DirectToVgprA"] or not kernel["DirectToVgprB"]:
-              if kernel["ExpertSchedulingMode"] > 0:
+              if self.states.esmOn:
                 evenIterCode.add(SWaitAlu(vm_vsrc=0, comment="wait for local read to vgpr complete"))
 
             # Generate local write address code only for PrefetchGlobalRead>=2
@@ -14246,7 +14247,7 @@ class KernelWriterAssembly(KernelWriter):
                                       comment="left value = %s[%u+%u:%u+%u]" % (accumRegType, accStart, accStoreCIdx, accEnd, accStoreCIdx)))
             prevAccIdx = accIdx
 
-      if kernel["ExpertSchedulingMode"] > 0:
+      if self.states.esmOn:
         imod.add(SWaitAlu(va_vdst=0, comment="wait for the current iter's writes to complete"))
 
     # release register
@@ -17133,7 +17134,7 @@ class KernelWriterAssembly(KernelWriter):
                 elif tP["glvw"] > 1:
                   localWriteCVTCode.add(VMovB32(dst=vgpr(dst), src=vgpr(src), comment="another VGPR storing lshr 8-bit value"))
                   localWriteCVTCode.add(VLShiftRightB32(dst=vgpr(dst), shiftHex=hex(8), src=vgpr(dst), comment="G2L Vpgr >> 8"))
-                  if kernel["ExpertSchedulingMode"] > 0:
+                  if self.states.esmOn:
                     localWriteCVTCode.add(SWaitAlu(va_vdst=0, comment="wait for writes to complete"))
 
             #comment = "Reg -> L %u_%u_%u_%u"%(para, sPara, perp, sPerp)
