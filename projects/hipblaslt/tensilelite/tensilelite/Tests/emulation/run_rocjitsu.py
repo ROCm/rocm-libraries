@@ -24,7 +24,8 @@ Environment: THEROCK_BIN_DIR (its parent is the ROCm install; else ROCM_PATH,
 else this install tree),
 AMDGPU_TARGETS / AMDGPU_FAMILIES, optional ROCJITSU_REPORT_DIR,
 ROCJITSU_SUITE_TIMEOUT (seconds), PYTEST_TEST_TIMEOUT, PYTEST_NUM_WORKERS,
-SHARD_INDEX / TOTAL_SHARDS.
+SHARD_INDEX / TOTAL_SHARDS, ROCJITSU_ENGINE_THREADS (rocjitsu engine threads per
+emulator process, default 1).
 ROCJITSU_GTEST=1 runs a gtest binary instead of pytest: one process with every
 core and gtest sharding from SHARD_INDEX / TOTAL_SHARDS; the run fails if no
 test passed.
@@ -143,13 +144,29 @@ def split_cpus(cores, memory=None):
     return workers, max(1, cores // workers)
 
 
-def write_config(source, destination, budget):
-    """Copy the device config with this host's thread budget; return its CU count."""
+def engine_threads(env: dict[str, str]) -> int:
+    """Engine threads per emulator process, from `ROCJITSU_ENGINE_THREADS`.
+
+    rocjitsu's engine threads (`num_threads` in its config) each run whole XCDs of a
+    dispatch, so more of them can speed up large kernels; gfx1250 has 8 XCDs. The
+    default stays 1, the only setting validated on the full gfx1250 set: a Stream-K
+    flag-store bug that only showed with 2 engines has since been fixed in the
+    kernel, but the full set has not been rerun with more engines. rocjitsu lets an explicit engine
+    count exceed `cpu_thread_budget`, so it suits gtest mode (one process with every
+    core); in pytest mode each xdist worker runs its own emulator with that many engines.
+    """
+    value = env.get("ROCJITSU_ENGINE_THREADS") or "1"
+    if not value.isdigit() or int(value) < 1:
+        raise SystemExit(f"ROCJITSU_ENGINE_THREADS must be a positive integer, not {value!r}")
+    return int(value)
+
+
+def write_config(source: Path, destination: Path, budget: int, engines: int) -> int:
+    """Copy the device config with this host's thread budget and engine threads;
+    return its CU count."""
     config = json.loads(Path(source).read_text())
     config["cpu_thread_budget"] = budget
-    # One engine thread per emulator: the only setting validated on the full
-    # gfx1250 set.
-    config["num_threads"] = 1
+    config["num_threads"] = engines
     Path(destination).write_text(json.dumps(config, indent=2))
     device = config["vm"]["gpu"]["device"]
     return device["simd_count"] // device["simd_per_cu"]
@@ -186,7 +203,8 @@ def emulation_setup(env, cores, report_dir, memory=None):
         budget = max(1, cores // workers)
     report_dir.mkdir(parents=True, exist_ok=True)
     run_config = report_dir / "rocjitsu-config.json"
-    compute_units = write_config(config, run_config, budget)
+    engines = engine_threads(env)
+    compute_units = write_config(config, run_config, budget, engines)
     env = dict(env)
     env.update(
         ROCM_PATH=str(rocm),
@@ -224,7 +242,7 @@ def emulation_setup(env, cores, report_dir, memory=None):
     print(
         f"rocjitsu: target={target} config={TARGETS[target]} cores={cores} "
         f"memory_gib={memory // 2**30 if memory else None} "
-        f"workers={workers} threads_per_worker={budget} "
+        f"workers={workers} threads_per_worker={budget} engines={engines} "
         f"cu={compute_units} shard={env.get('SHARD_INDEX', 1)}/{env.get('TOTAL_SHARDS', 1)}",
         flush=True,
     )
