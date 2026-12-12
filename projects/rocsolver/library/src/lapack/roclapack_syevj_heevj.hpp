@@ -342,16 +342,12 @@ __device__ void run_syevj(const rocblas_int dimx,
         if(tix == 0)
         {
             *residual = sqrt(local_res);
-            if(sweeps <= max_sweeps)
-            {
-                *n_sweeps = sweeps;
-                *info = 0;
-            }
-            else
-            {
-                *n_sweeps = max_sweeps;
-                *info = 1;
-            }
+            *n_sweeps = sweeps;
+
+            // 1 when the cap ended the loop or the residual is NaN or Inf, as on the blocked path;
+            // callers that solve sub-blocks into a shared info (STEDCJ) pass nullptr
+            if(info)
+                *info = (std::isfinite(local_res) && local_res <= tolerance) ? 0 : 1;
         }
 
         // update W
@@ -2303,7 +2299,7 @@ rocblas_status rocsolver_syevj_heevj_template(rocblas_handle handle,
         return rocblas_status_success;
     }
 
-    // absolute tolerance for evaluating when the algorithm has converged
+    // tolerance relative to ||A||_F for evaluating when the algorithm has converged
     S eps = get_epsilon<S>();
     S atol = (abstol <= 0 ? eps : abstol);
 

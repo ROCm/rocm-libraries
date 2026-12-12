@@ -651,8 +651,8 @@ try
         // other options
         ("abstol",
          value<double>()->default_value(0),
-            "Absolute tolerance at which convergence is accepted.\n"
-            "                           Used in iterative Jacobi and partial eigenvalue decomposition functions.\n"
+            "Tolerance at which convergence is accepted.\n"
+            "                           Relative to the Frobenius norm of the matrix in iterative Jacobi functions, absolute in partial eigenvalue decomposition functions.\n"
             "                           ")
 
         ("direct",
