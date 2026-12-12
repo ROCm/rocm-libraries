@@ -4770,6 +4770,12 @@ class Solution(collections.abc.Mapping):
       if not isaInfoMap[isa].archCaps["HasSchedMode"]: return 0
       if state["ProblemType"]["Sparse"]: return 0
       if state["ProblemType"]["DataType"].isSingle(): return 0
+      # WORKAROUND(AIHPBLAS-6016): gfx120x DirectToVgpr A and B kernels with two
+      # matrix instructions per iteration intermittently compute wrong results
+      # with expert scheduling.
+      if isa[:2] == (12, 0) and state["DirectToVgprA"] and state["DirectToVgprB"] \
+          and state["MIWaveTile"][0] * state["MIWaveTile"][1] * state["InnerUnroll"] == 2:
+        return 0
 
       # parameters not tested yet:
       supportedParameters = {
