@@ -418,7 +418,9 @@ def test_handoff_barriers_lds_mirrors_split_persistent_tile_handoff(gfx1250_iim)
     from toolchain_test_helpers import use_isa
 
     use_isa((12, 5, 0), 32)
-    writer = SimpleNamespace(states=SimpleNamespace(memTokenEpilogue=0, asmCaps={"HasClusterBarrier": True}),
+    # No early tile-close arrive site, so the cluster handoff stays at the close, which the predicate models.
+    writer = SimpleNamespace(states=SimpleNamespace(memTokenEpilogue=0, asmCaps={"HasClusterBarrier": True},
+                                                    tileCloseArriveSite=None),
                              labels=SimpleNamespace(getNameInc=lambda name: name + "_0"),
                              sgprPool=SimpleNamespace(checkOut=lambda num, tag=None, **kwargs: 100,
                                                       checkIn=lambda idx: None))

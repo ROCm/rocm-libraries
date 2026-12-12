@@ -476,7 +476,9 @@ def _handoffBarriersLds(kernel):
   decides whether to emit one, for the kernels TDMStoreInst accepts: the handoff also drops its epilogue-vector
   term with PrefetchAcrossPersistent, which tdmStoreRejectReason rejects. Both guard the same hazard: a slow
   wave still reading the staged tile when the next tile writes LDS. Where the handoff emits the barrier, a
-  second one here orders nothing and only costs a wait on every tile.
+  second one here orders nothing and only costs a wait on every tile. The cluster term holds at the close: a
+  TDM store touches tensor memory after the summation, so WorkAssignment.earlyTileCloseArrive never moves the
+  handoff of a TDMStoreInst kernel there.
 
   The queue term holds for a DynamicWorkQueue kernel: DynamicWorkQueue.closeLoop emits both phases of the
   handoff before its back-edge, and the next work item is checked for exhaustion only after re-entry, so

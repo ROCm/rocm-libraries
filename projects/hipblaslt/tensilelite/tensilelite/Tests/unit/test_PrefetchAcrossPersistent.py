@@ -328,6 +328,7 @@ class _StubTdmComp:
 
 class _PapTdmDescriptorRefreshWriter:
     def __init__(self):
+        self.states = SimpleNamespace(IncLdsBufSwitch=False)
         self._next_tmp_sgpr = 300
         self.recomputed_waveidx = []
         self.init_waveidx = []
@@ -343,7 +344,7 @@ class _PapTdmDescriptorRefreshWriter:
         self.recomputed_waveidx.append(wave_idx_sgpr)
         return _module_with_comment("papTdmRecomputeWaveIdx", "unit: recompute WaveIdx")
 
-    def initTDMDescriptorWaveSeparated(self, kernel, tpa, tpb, wave_idx_sgpr="WaveIdx"):
+    def initTDMDescriptorWaveSeparated(self, kernel, tpa, tpb, wave_idx_sgpr="WaveIdx", *, updateOnly=False):
         self.init_waveidx.append(wave_idx_sgpr)
         return _module_with_comment("initTDMDescriptorWaveSeparated", "unit: init TDM descriptor")
 
@@ -1000,6 +1001,16 @@ def test_setup_new_tile_releases_waveidx_at_most_once(monkeypatch):
     # empty -- a second undefineSgpr would check the same pool slot in twice.
     assert _module_names(release_module(second)) == []
     assert writer.states.waveIdxReleasedAfterStagger is True
+
+
+def test_pap_tdm_descriptor_refresh_requires_two_banks(monkeypatch):
+    """The in-place refresh keeps the LDS address, which only a two-bank swap leaves on PAP's bank."""
+    monkeypatch.setattr(kwa_module.TensorDataMoverLoad, "find", lambda writer: _StubTdmComp())
+    writer = _PapTdmDescriptorRefreshWriter()
+    writer.states.IncLdsBufSwitch = True
+    kernel = {"LdsOffsetA_Blk": 0, "TileProcessingStrategy": "StreamK", "WorkAssignment": "StaticGrid"}
+    with pytest.raises(AssertionError, match="two-bank"):
+        kwa_module.KernelWriterAssembly.papTdmUpdateDescriptor(writer, kernel, {"tensorChar": "A"}, {"tensorChar": "B"})
 
 
 def test_pap_tdm_descriptor_refresh_threads_temporary_waveidx(monkeypatch):
@@ -1695,7 +1706,6 @@ _NON_IDEMPOTENT_BANK_SITES = {
                              "shift MX descriptor to PAP bank",
                              "shift tdmBGroup0 descriptor set to PAP bank",
                              "shift tdmMXSBGroup0 descriptor set to PAP bank"),
-    "papTdmUpdateDescriptor": ("restore PAP LDS bank after descriptor refresh",),
 }
 
 
@@ -2033,6 +2043,7 @@ class _PapSetRefreshWriter:
     def __init__(self):
         self.calls = []
         self.labels = _StubLabels()
+        self.states = SimpleNamespace(IncLdsBufSwitch=False)
         self._next_tmp_sgpr = 300
 
     @contextmanager
@@ -2042,7 +2053,6 @@ class _PapSetRefreshWriter:
         yield SimpleNamespace(idx=base, size=size)
 
     _papPairedLds = staticmethod(kwa_module.KernelWriterAssembly._papPairedLds)
-    _papPairedSwapMask = staticmethod(kwa_module.KernelWriterAssembly._papPairedSwapMask)
 
     def papTdmRefreshPairs(self, kernel, tpa, tpb):
         return kwa_module.KernelWriterAssembly.papTdmRefreshPairs(self, kernel, tpa, tpb)
@@ -2063,8 +2073,9 @@ class _PapSetRefreshWriter:
     def papTdmRecomputeWaveIdx(self, kernel, wave_idx_sgpr):
         return Module("recompute WaveIdx")
 
-    def initTDMDescriptorWaveSeparated(self, kernel, tpa, tpb, wave_idx_sgpr="WaveIdx"):
-        return self._record("init", tpa, tpb)
+    def initTDMDescriptorWaveSeparated(self, kernel, tpa, tpb, wave_idx_sgpr="WaveIdx",
+                                       *, updateOnly=False):
+        return self._record("update" if updateOnly else "init", tpa, tpb)
 
     def tdmGlobalOffsetWaveSeparated(self, kernel, tpa, tpb, wave_idx_sgpr="WaveIdx"):
         return self._record("offset", tpa, tpb)
@@ -2126,38 +2137,13 @@ def _expected_pap_calls(fuse, mx, steps, tail):
 
 
 @pytest.mark.parametrize("fuse, num_waves, mx, owners", _PAP_SET_CELLS)
-def test_pap_refresh_rebuilds_every_set_before_offsetting_any(monkeypatch, fuse, num_waves, mx, owners):
-    """The scale pair of a separate-set row is refreshed on the A/B call, each bank restored once."""
+def test_pap_refresh_updates_every_set_before_offsetting_any(monkeypatch, fuse, num_waves, mx, owners):
+    """Every grouping refreshes in place; a separate-set row's scale pair rides the A/B call."""
     kernel = _pap_set_kernel(fuse, num_waves, mx)
     assert _PapSetRefreshWriter().papTdmDescriptorSetOwners(kernel) == owners
     out = _pap_set_calls(kernel, kwa_module.KernelWriterAssembly.papTdmUpdateDescriptor, monkeypatch)
-    expected = _expected_pap_calls(fuse, mx, ("init", "offset", "k offset"), lambda pair: [])
+    expected = _expected_pap_calls(fuse, mx, ("update", "offset", "k offset"), lambda pair: [])
     assert [calls for calls, _ in out] == expected
-    restored = [re.findall(r"s_add_u32 s\[sgprtdm(\w+)Group0\+1\][^\n]*restore PAP LDS bank", text)
-                for _, text in out]
-    if fuse == 0:
-        assert restored == [["A"]] + ([["MXSA"]] if mx else [])
-    else:
-        assert restored == [owners] + ([[]] if mx else [])
-
-
-@pytest.mark.parametrize("fuse, restored_ab, restored_scale", [
-    # Solution pairs only TDMFuse=0: A/B share one set and the scales own the other.
-    (0, [("A", "PairedTDMSwap")], [("MXSA", "PairedTDMScaleSwap")]),
-    # Solution does not produce TDMFuse=2 with paired buffers; this guards the per-owner restore.
-    (2, [("A", "PairedTDMSwap"), ("B", "PairedTDMSwap"), ("MXSB", "PairedTDMScaleSwap")], []),
-], ids=["fuse0", "fuse2-unproduced"])
-def test_paired_pap_refresh_restores_each_set_with_its_own_swap_mask(monkeypatch, fuse, restored_ab, restored_scale):
-    """Paired buffers restore each set's bank through its own mask; a scale set uses the scale mask."""
-    kernel = dict(_pap_set_kernel(fuse, 2, True), LDSSegInterleaveOffsets={"pairedBuffers": True})
-    calls = _pap_set_calls(kernel, kwa_module.KernelWriterAssembly.papTdmUpdateDescriptor, monkeypatch)
-
-    def restored(text):
-        masks = dict(re.findall(r"s_and_b32 (s\d+), s\[sgpr(PairedTDM\w*Swap)\]", text))
-        return [(tc, masks.get(tmp)) for tc, tmp in
-                re.findall(r"s_xor_b32 s\[sgprtdm(\w+)Group0\+1\], s\[sgprtdm\1Group0\+1\], (s\d+)", text)]
-
-    assert [restored(text) for _, text in calls] == [restored_ab, restored_scale]
 
 
 @pytest.mark.parametrize("fuse, num_waves, mx, owners", _PAP_SET_CELLS)
@@ -2239,13 +2225,12 @@ _PAP_EMIT_CELLS = ([dict(TDMFuse=fuse, mi=mi) for fuse, mi in _PAP_MX_BOTH_CELLS
                          ids=lambda c: "f%d_%s_%s" % (c["TDMFuse"], "bf16" if "ProblemType" in c else "mx",
                                                       "w2" if c.get("mi") == _MI_W2 else "w4"))
 def test_pap_moves_each_descriptor_set_once(_gp_gfx1250, gfx1250_iim, assembler, capsys, cell):
-    """The PAP bank restore, refresh and tail offset reach every live set, each the same number of times."""
+    """The PAP bank restore and tail offset reach every live set, each the same number of times."""
     sol, asm = _emit_asm(gfx1250_iim, assembler, PrefetchAcrossPersistent=1, **cell)
     out = capsys.readouterr().out
     assert asm, "rejected or not emitted: %r" % out
     resolved, phys = _resolve_sets(asm)
     for comments, word, once in ((_NON_IDEMPOTENT_BANK_SITES["papTdmRestoreLdsBank"], 1, True),
-                                 (_NON_IDEMPOTENT_BANK_SITES["papTdmUpdateDescriptor"], 1, True),
                                  (("Apply StreamK tail K-offset to TDM global addr",), 2, False)):
         allocated = {phys("sgprtdm%sGroup0+%d" % (tc, word)) for tc in ("A", "B", "MXSA", "MXSB")} - {None}
         hits = _owner_hits(asm, phys, comments)
@@ -2261,6 +2246,31 @@ def test_pap_moves_each_descriptor_set_once(_gp_gfx1250, gfx1250_iim, assembler,
         assert len(set(counts.values())) == 1 and (not once or set(counts.values()) == {1}), (comments, counts)
     undefined = sorted(s for s in set(re.findall(r"\bsgprtdm\w*Incs\b", asm)) if resolved.get(s) is None)
     assert not undefined, "referenced with no .set: %s" % undefined
+
+
+def test_pap_rebuilds_current_descriptors_only_at_tail_entry(_gp_gfx1250, gfx1250_iim, assembler, capsys,
+                                                            monkeypatch):
+    """The NLL handoff leaves the next tile's descriptors in place; tail entry rebuilds the current tile's.
+
+    This kernel would tail-fold, so folding is turned off to reach the tail loop."""
+    import importlib
+    monkeypatch.setattr(importlib.import_module("tensilelite.SolutionStructs.Solution"), "tailFoldable",
+                        lambda state: False)
+    sol, asm = _emit_asm(gfx1250_iim, assembler, PrefetchAcrossPersistent=1, TDMFuse=0)
+    assert asm, "rejected or not emitted: %r" % capsys.readouterr().out
+    assert not sol.get("NoTailLoop") and not sol.get("HalfPLR")
+    refresh = "recompute WaveIdx for PAP TDM descriptor refresh"
+    handoff = asm.rindex("first PGR group for next persistent iter prefetched")
+    rebuild = asm.index("did PAP actually prefetch a persistent tile?", handoff)
+    assert refresh not in asm[handoff:rebuild]
+    done = re.search(r"^label_PapTailDescriptorDone\w*:", asm[rebuild:], re.M)
+    assert done, "tail descriptor reset has no join label"
+    tail = asm[rebuild:rebuild + done.start()]
+    assert tail.count(refresh) == 1
+    assert "Apply StreamK tail K-offset to TDM global addr" in tail
+    if sol.get("LdsOffsetA_Blk"):
+        assert "tail uses opposite physical LDS bank" in tail
+        assert "set TDM tail write bank opposite PAP" in tail
 
 
 _RAP_NO_MX = dict(_NO_MX_EMIT, ReuseAcrossPersistent=1, AssertSummationElementMultiple=128)
@@ -2460,6 +2470,13 @@ def test_cluster_close_handoff_covers_only_reachable_backedges(
     assert sol.get("Valid") and asm, capsys.readouterr().out
     assert (sol["NumThreads"] == sol["WavefrontSize"]) == single_wave
     close = asm.split("label_PersistentLoopClose:", 1)[1].split("label_KernelEnd:", 1)[0]
+    if not vector:
+        # No LDS in the store path: the handoff follows the summation, with its local
+        # fence on every tile (test_cluster_tile_close_arrive_follows_the_last_lds_read).
+        assert not re.search(r"s_wait_dscnt|s_barrier_", close)
+        close = asm[re.search(r"^label_Summation_End\w*:", asm, re.M).end():]
+        close = close[:re.search(r"^label_PersistentMC_SkipEarlyTileArrive\w*:", close, re.M).end()]
+        close = close[close.rindex("\n", 0, close.index("finish the tile's LDS reads")) + 1:]
     # One local fence serves compute, epilogue and cluster arrival. It must
     # precede the cluster signal; debug/epilogue also retain it on exhaustion.
     # Debug keeps the local fence even with one wave, but skips cluster arrival.
@@ -2472,8 +2489,10 @@ def test_cluster_close_handoff_covers_only_reachable_backedges(
     assert close.count("s_cmp_ge_u32") == 1
     target = re.search(r"s_cbranch_scc1\s+(label_\w+)", close).group(1)
     exhausted = close[:guard] + close[close.index(target + ":"):]
-    assert exhausted.count("s_wait_dscnt 0") == int(debug or vector)
-    assert exhausted.count("s_barrier_wait -1") == int(debug or vector)
+    # The fence also runs on the last tile, at the close for the vector epilogue
+    # and for debug, which re-enters after it, and after the summation otherwise.
+    assert exhausted.count("s_wait_dscnt 0") == 1
+    assert exhausted.count("s_barrier_wait -1") == 1
     assert "s_barrier_signal -3" not in exhausted
     assert "s_wait_tensorcnt" not in close
 
@@ -2499,6 +2518,93 @@ def test_cluster_pap_hands_off_the_prefetch_bank_across_the_cluster(
         entry = entry[:re.search(r"^label_SK_PrefetchPrimedMerge\w*:", entry, re.M).start()]
         assert re.findall(barrier, entry) == ["s_barrier_wait -3"]
     assert "restore current PersistentPhantomTile after PAP" in asm
+
+
+@pytest.mark.parametrize("pap", [0, 1])
+def test_cluster_tile_close_arrive_follows_the_last_lds_read(_gp_gfx1250, gfx1250_iim, assembler, capsys, pap):
+    """The tile-close arrive tells the peers that this workgroup no longer reads the
+    LDS their next-tile multicast loads write. With no LDS access in the store path
+    it comes right after the summation, ahead of the store, and the close has none.
+    A store that stages bias through LDS keeps it at the close
+    (test_cluster_close_handoff_covers_only_reachable_backedges)."""
+    common = dict(_NO_MX_EMIT, ClusterDim=[2, 2], PrefetchAcrossPersistent=pap,
+                  ForceDisableShadowInit=True, ClusterLocalRead=0)
+    _, asm = _emit_asm(gfx1250_iim, assembler, **dict(common, ProblemType=_BF16_VECTOR_EPILOGUE))
+    assert asm, capsys.readouterr().out
+    close = asm[re.search(r"^label_PersistentLoopClose:", asm, re.M).end():]
+    store = asm[re.search(r"^label_Summation_End\w*:", asm, re.M).end():]
+    arrive = r"s_barrier_signal -3\s*// cluster_barrier signal \(arrive\)"
+    assert not re.search(arrive, close)
+    assert re.search(arrive, store).start() < store.index("buffer_store")
+    if not pap:
+        # StreamK cluster alpha-zero non-owners branch from the tile start to the close,
+        # past the summation, so their arrive stays at the close.
+        _, asm = _emit_asm(gfx1250_iim, assembler, **dict(common, StreamKForceDPOnly=0))
+        assert asm, capsys.readouterr().out
+        assert re.search(arrive, asm[re.search(r"^label_PersistentLoopClose:", asm, re.M).end():])
+
+
+@pytest.mark.parametrize("pap", [0, 1])
+@pytest.mark.parametrize("busy", [False, True], ids=["as-emitted", "site-sgprs-busy-at-close"])
+def test_cluster_early_arrive_elect_is_not_live_at_the_site(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, monkeypatch, pap, busy):
+    """The early arrive is decided at the close but its elect SGPR is written right after the
+    summation, where the store's kernarg SGPRs (scalar ScaleA/B, not preloaded) are live; the
+    store frees them before the close. The elect must not be one of them. `busy` holds every
+    SGPR free at the site through the decision, so only those the store freed remain: the
+    handoff then stays at the close."""
+    from tensilelite.Components.WorkAssignment import WorkAssignment
+
+    if busy:
+        Available = RegisterPool.Status.Available
+        free = lambda pool: {i for i, reg in enumerate(pool.getPool()) if reg.status == Available}
+        atSite = {}
+        skipStore, decide = DataParallel.skipPhantomTileStore, WorkAssignment.earlyTileCloseArrive
+
+        def recordSite(self, writer, kernel):
+            atSite["free"] = free(writer.sgprPool)
+            return skipStore(self, writer, kernel)
+
+        def decideWithSiteSgprsBusy(self, writer, kernel):
+            held = sorted(free(writer.sgprPool) & atSite["free"])
+            for i in held:
+                writer.sgprPool.remove(i, 1)
+            try:
+                return decide(self, writer, kernel)
+            finally:
+                for i in held:
+                    writer.sgprPool.add(i, 1)
+
+        monkeypatch.setattr(DataParallel, "skipPhantomTileStore", recordSite)
+        monkeypatch.setattr(WorkAssignment, "earlyTileCloseArrive", decideWithSiteSgprsBusy)
+    _, asm = _emit_asm(gfx1250_iim, assembler, **dict(
+        _NO_MX_EMIT, ClusterDim=[2, 2], PrefetchAcrossPersistent=pap, ForceDisableShadowInit=True,
+        ClusterLocalRead=0, ProblemType=dict(_BF16_VECTOR_EPILOGUE, UseScaleAB="Scalar")))
+    assert asm, capsys.readouterr().out
+    lines = [line.split("//", 1)[0].strip() for line in asm.splitlines()]
+    close = lines.index("label_PersistentLoopClose:")
+    early = "label_PersistentMC_SkipEarlyTileArrive:"
+    if early in lines:
+        site = lines.index(early)
+        elect = next(re.fullmatch(r"v_readfirstlane_b32 s(\d+), v\[vgprSerial\]", line)
+                     for line in reversed(lines[:site]) if line.startswith("v_readfirstlane_b32"))
+        elect = int(elect.group(1))
+        # Named SGPRs defined at the site, and the registers the code after it reads through them.
+        defined = {}
+        for line in lines[:site]:
+            m = re.fullmatch(r"\.set sgpr(\w+), (\w+)", line)
+            if m:
+                defined[m.group(1)] = int(m.group(2)) if m.group(2).isdigit() else None
+        assert defined["AddressScaleA"] is not None and defined["AddressScaleB"] is not None
+        live = set()
+        for line in lines[site:close]:
+            for name, lo, hi in re.findall(r"s\[sgpr(\w+)(?:\+(\d+))?(?::sgpr\w+\+(\d+))?\]", line):
+                if defined.get(name) is not None:
+                    live.update(range(defined[name] + int(lo or 0), defined[name] + int(hi or lo or 0) + 1))
+        assert elect not in live, (elect, sorted(live))
+    # With no SGPR free at both the site and the close, the handoff stays at the close.
+    assert (early not in lines) == busy
+    assert ("s_barrier_signal -3" in lines[close:]) == busy
 
 
 @pytest.mark.parametrize("wave_group", [[2, 1], [2, 2]], ids=["4-waves", "8-waves"])
@@ -2657,3 +2763,51 @@ def test_pap_tail_bank_shift_moves_every_local_read_address(_gp_gfx1250, gfx1250
             assert re.fullmatch(r"s\d+|s\[\w+\]", src1), (name, src1)
             banks.add(src1)
     assert len(banks) == 1, banks
+
+
+def _early_arrive(monkeypatch, before, after):
+    """earlyTileCloseArrive on a stub body: `before` the site, the site, then `after`."""
+    from rocisa.code import Label, TextBlock
+    import tensilelite.Components.WorkAssignment as wa_module
+
+    monkeypatch.setattr(wa_module.Component.TileProcessingStrategy, "find", staticmethod(
+        lambda writer: SimpleNamespace(staticPartition=lambda: SimpleNamespace(cursor="Cursor", bound="Bound"))))
+    body, early = Module("body"), Module("Early tile-close cluster arrive")
+    item = lambda text: Label(text[len("label_"):-1], "") if text.endswith(":") else TextBlock(text + "\n")
+    for text in before:
+        body.add(item(text))
+    body.add(early)
+    for text in after:
+        body.add(item(text))
+    pool = RegisterPool(0, RegisterType.Sgpr, defaultPreventOverflow=True)
+    pool.add(100, 1)
+    writer = SimpleNamespace(states=SimpleNamespace(tileCloseArriveSite=(body, early, frozenset({100})),
+                                                    asmCaps={}),
+                             labels=SimpleNamespace(getNameInc=lambda name: name + "_0"), sgprPool=pool)
+    return StaticGrid().earlyTileCloseArrive(writer, {}), str(early)
+
+
+_STORE = ["label_GW_Skip_1:", "buffer_store_b128 v[0:3], v4, s[8:11], 0 offen"]
+
+
+@pytest.mark.parametrize("before, moved", [
+    (["s_cmp_eq_u32 s0, 0"], True),
+    (["s_cbranch_scc1 label_PersistentLoopClose"], False),
+    # A branch into the store, in any form, bypasses the site as well.
+    (["s_cbranch_scc1 label_GW_Skip_1"], False),
+    (["s_add_u32 s0, s0, label_GW_Skip_1 - label_Base"], False),
+    # Only the code names the label; a comment does not.
+    (["s_cmp_eq_u32 s0, 0 // see label_GW_Skip_1"], True),
+], ids=["no-bypass", "close", "branch", "long-branch", "comment"])
+def test_early_tile_close_arrive_needs_every_path_through_the_site(monkeypatch, before, moved):
+    """The handoff moves after the summation only if no path into the store, or the
+    close, bypasses the site; otherwise it stays at the close."""
+    ok, early = _early_arrive(monkeypatch, before, _STORE)
+    assert ok == moved
+    assert ("cluster_barrier signal (arrive)" in early) == moved
+
+
+def test_early_tile_close_arrive_requires_the_store_in_the_body(monkeypatch):
+    """The site is decided from the emitted body, so the store must already be in it."""
+    with pytest.raises(AssertionError, match="before the store"):
+        _early_arrive(monkeypatch, [], ["s_cmp_eq_u32 s0, 0"])
