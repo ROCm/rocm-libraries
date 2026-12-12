@@ -35,12 +35,21 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Iterable, Iterator
 
+import numpy as np
 import pandas as pd
+from pandas.api.extensions import ExtensionDtype
+from pandas.core.dtypes.cast import maybe_box_native
 
 from .. import addressing
 from ..provenance import hard_provenance, shared_provenance
 from .publish import ValidationError, publish_frame
-from .training_table import SLOT_REFERENCE, WORKSPACE_PREFIX, slot_training_rows
+from .training_table import (
+    DECISION_FIELDS,
+    PUBLISHED_PREFIX,
+    SLOT_REFERENCE,
+    WORKSPACE_PREFIX,
+    slot_training_rows,
+)
 
 DATASET_SCHEMA = "uhd_gen.dataset/1"
 DATA_FILE = "dataset.parquet"
@@ -103,6 +112,32 @@ def _native(value: Any) -> Any:
         return value
 
 
+def _values(column: pd.Series) -> list[Any]:
+    """`column`'s values as `_native` reads them from `to_dict(orient="records")`, converted a
+    column at a time rather than a cell at a time."""
+    values = column.tolist()
+    if column.dtype == object or (
+        isinstance(column.dtype, ExtensionDtype)
+        and not isinstance(column.dtype, pd.StringDtype)
+    ):
+        # The columns `to_dict` boxes numpy scalars in, and where array, list and dict cells
+        # live: these are read cell by cell. A string column holds only text and missing.
+        return [_native(maybe_box_native(value)) for value in values]
+    missing = column.isna().to_numpy()
+    if missing.any():
+        return [None if gone else value for value, gone in zip(values, missing)]
+    return values
+
+
+def _records(frame: pd.DataFrame) -> list[dict[str, Any]]:
+    """`frame`'s rows as records, missing values None."""
+    names = frame.columns.tolist()
+    if not names:
+        return [{} for _ in range(len(frame))]
+    columns = [_values(frame.iloc[:, index]) for index in range(len(names))]
+    return [dict(zip(names, row)) for row in zip(*columns)]
+
+
 def read_rows(directory: pathlib.Path) -> list[dict[str, Any]]:
     """Every row of the dataset as records, missing values None, as a collection's JSON
     corpus held them."""
@@ -117,11 +152,7 @@ def read_training_rows(directory: pathlib.Path) -> list[dict[str, Any]]:
 def _read(path: pathlib.Path) -> list[dict[str, Any]]:
     if not path.is_file():
         return []
-    frame = pd.read_parquet(path)
-    return [
-        {key: _native(value) for key, value in record.items()}
-        for record in frame.to_dict(orient="records")
-    ]
+    return _records(pd.read_parquet(path))
 
 
 def training_contributions(manifest: dict[str, Any]) -> list[dict[str, Any]]:
@@ -144,16 +175,23 @@ def measurements(
     wrote it: no bookkeeping, only the keys it carried."""
     order = {c["contribution_id"]: index for index, c in enumerate(chosen)}
     columns = {c["contribution_id"]: c.get("columns") for c in chosen}
+    # (contribution, source) -> the keys its records keep, as a set; None: the non-missing ones.
+    keeps: dict = {}
     buckets: dict = {}
     for row in rows:
         identity = row["contribution_id"]
         if identity not in order:
             continue
-        kept = columns[identity] and columns[identity].get(str(row["source"]))
+        group = (identity, str(row["source"]))
+        if group not in keeps:
+            recorded = columns[identity] and columns[identity].get(group[1])
+            keeps[group] = set(recorded) if recorded else None
+        kept = keeps[group]
         record = {
             key: value
             for key, value in row.items()
-            if key not in BOOKKEEPING and (key in kept if kept else value is not None)
+            if key not in BOOKKEEPING
+            and (key in kept if kept is not None else value is not None)
         }
         buckets.setdefault((row["source"], order[identity]), []).append((record, row))
     measured = {}
@@ -167,26 +205,70 @@ def measurements(
     return measured
 
 
-def _training_view(
-    manifest: dict[str, Any], frame: pd.DataFrame | None
-) -> tuple[pd.DataFrame, dict[str, Any]]:
-    """`training.parquet`'s rows and the manifest's summary of them, from the dataset's rows."""
+def _decision_rows(
+    frame: pd.DataFrame | None, identities: list[str]
+) -> tuple[list[int], list[dict[str, Any]]]:
+    """The rows of the contributions `identities` as records narrowed to what decides whether
+    training keeps them (`DECISION_FIELDS`, the `PUBLISHED_PREFIX` fields) and what
+    `measurements` files them by, and each one's position in `frame`."""
+    if frame is None or not len(frame):
+        return [], []
+    positions = np.flatnonzero(frame["contribution_id"].isin(identities).to_numpy())
+    wanted = {"contribution_id", "source", *DECISION_FIELDS}
+    names = [
+        name
+        for name in frame.columns
+        if name in wanted or str(name).startswith(PUBLISHED_PREFIX)
+    ]
+    return positions.tolist(), _records(frame[names].iloc[positions])
+
+
+def _rows_at(frame: pd.DataFrame, positions: list[int]) -> pd.DataFrame:
+    """`frame`'s rows at `positions`, typed as a frame built from their records would be
+    (`pd.DataFrame(records)`), so `training.parquet` keeps the bytes that gave it."""
+    if not positions:
+        return pd.DataFrame()
+    view = frame.iloc[positions].reset_index(drop=True)
+    # An int64, bool or partly present float64 column is typed the same from its records; any
+    # other is inferred again from them, as the records would be: an all-missing column
+    # becomes an object column of None, a narrow int becomes int64, and so on.
+    inferred = [
+        name
+        for name, dtype in view.dtypes.items()
+        if not (
+            dtype in (np.dtype("int64"), np.dtype("bool"))
+            or (dtype == np.dtype("float64") and view[name].notna().any())
+        )
+    ]
+    if inferred:
+        columns = [_values(view[name]) for name in inferred]
+        rebuilt = pd.DataFrame(list(zip(*columns)), columns=inferred)
+        for name in inferred:
+            view[name] = rebuilt[name]
+    return view
+
+
+def _kept(
+    chosen: list[dict[str, Any]], frame: pd.DataFrame | None
+) -> tuple[list[int], dict[str, Any]]:
+    """The positions in `frame` of the rows training keeps, in the view's order, and the
+    summary of each source. Only the columns that decide are read row by row
+    (`_decision_rows`); what that builds is dropped before the view is taken."""
     from .training_table import best_per_shape
 
-    chosen = training_contributions(manifest)
     sources = sorted(
         {source for c in chosen for source in c.get("sources") or [None]},
         key=lambda source: "" if source is None else str(source),
     )
-    rows = [] if frame is None else frame.to_dict(orient="records")
-    rows = [{key: _native(value) for key, value in row.items()} for row in rows]
+    positions, rows = _decision_rows(frame, [c["contribution_id"] for c in chosen])
+    position = {id(row): at for row, at in zip(rows, positions)}
     kept, summary = [], {}
     try:
         for source, measured in measurements(rows, chosen, sources).items():
             indices, superseded, excluded = best_per_shape(
                 [(session, record) for session, record, _ in measured]
             )
-            kept.extend(measured[index][2] for index in indices)
+            kept.extend(position[id(measured[index][2])] for index in indices)
             summary[str(source)] = {
                 "rows": len(indices),
                 "superseded": superseded,
@@ -194,7 +276,17 @@ def _training_view(
             }
     except ValueError as error:
         raise DatasetError(str(error)) from None
-    return pd.DataFrame(kept), {
+    return kept, summary
+
+
+def _training_view(
+    manifest: dict[str, Any], frame: pd.DataFrame | None
+) -> tuple[pd.DataFrame, dict[str, Any]]:
+    """`training.parquet`'s rows and the manifest's summary of them, from the dataset's rows:
+    the kept rows taken from `frame` whole."""
+    chosen = training_contributions(manifest)
+    kept, summary = _kept(chosen, frame)
+    return _rows_at(frame, kept), {
         "file": TRAINING_FILE,
         "contributions": [c["contribution_id"] for c in chosen],
         "sources": summary,
