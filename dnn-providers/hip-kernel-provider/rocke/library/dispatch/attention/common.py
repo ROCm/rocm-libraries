@@ -787,8 +787,12 @@ def normalize_band(
     right = int(req.right_bound)
     alignment = req.diagonal_alignment
     window = int(req.sliding_window)
-    if right < -1:
-        raise ValueError(f"right_bound must be >= -1 (-1 = unbounded), got {right}")
+    # A bound at or past I32_FAR is folded to unbounded below, so only one under
+    # it goes through the range check (which would refuse the far one).
+    if right < I32_FAR:
+        right_in_range, why = is_left_or_right_bound_in_range("right_bound", right)
+        if not right_in_range:
+            raise ValueError(why)
     if alignment is not None and int(alignment) not in (0, 1):
         raise ValueError(
             f"diagonal_alignment must be 0 (TOP_LEFT) or 1 (BOTTOM_RIGHT), got {alignment}"
