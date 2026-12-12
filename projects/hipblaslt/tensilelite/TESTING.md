@@ -632,8 +632,12 @@ re-measure before moving the marker. An entry of 14400 seconds means the config 
 hours, not that it took exactly 4 hours: `decouple_pgr_tdm_fuse` hit the per-test limit, and
 `bf16_CLS` was still running when the 6-hour suite limit ended the run. With `ROCJITSU_GTEST=1` the
 same launcher runs a gtest binary instead, which is how the hipBLASLt and hipSPARSELt test binaries
-run under the emulator. The job runs only once the TheRock commit this repository pins includes it,
-and starts as advisory (an expected failure), so it does not gate a merge yet.
+run under the emulator. `ROCJITSU_GTEST_BATCHES=K` splits the job's shard into K emulator processes,
+`ROCJITSU_GTEST_PARALLEL` of them at a time, each on its own share of the cores. A fresh process every
+few tests matters because rocjitsu counts free device memory as 64 GiB minus everything the process
+has allocated so far, so one process per shard skips its later hipBLASLt tests with "Not enough
+memory". The job runs only once the TheRock commit this repository pins includes it, and starts as
+advisory (an expected failure), so it does not gate a merge yet.
 
 Other Math CI jobs post checks without gating. The one worth knowing is
 `tensilelite-unit-codecov`, which runs the TensileLite Python and C++ coverage environments on gfx950

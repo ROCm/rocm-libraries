@@ -539,3 +539,46 @@ def test_gtest_mode_reports_a_half_written_xml(tmp_path):
     result = dict(exit_code=0, timed_out=False)
     assert launcher.check_gtest(tmp_path, result) == 1
     assert result["error"].startswith("unreadable gtest XML")
+
+
+def test_batches_cover_exactly_the_shard():
+    # Shard 2 of 7 in 3 batches is gtest shards 1, 8 and 15 of 21.
+    assert launcher.batch_shards(2, 7, 3) == [(1, 21), (8, 21), (15, 21)]
+    tests = range(1000)
+    shard = {n for n in tests if n % 7 == 1}
+    batched = {n for index, total in launcher.batch_shards(2, 7, 3) for n in tests if n % total == index}
+    assert batched == shard
+
+
+@pytest.mark.parametrize("value", ["0", "two", "-1"])
+def test_batch_settings_must_be_positive_integers(value):
+    with pytest.raises(SystemExit, match="ROCJITSU_GTEST_PARALLEL"):
+        launcher.positive_int({"ROCJITSU_GTEST_PARALLEL": value}, "ROCJITSU_GTEST_PARALLEL")
+
+
+@linux_only
+@pytest.mark.skipif(len(os.sched_getaffinity(0)) < 2, reason="needs 2 cores for 2 batches at once")
+@pytest.mark.parametrize("args, code", [((), 0), (("fail",), 1)])
+def test_gtest_batches_run_every_sub_shard(tmp_path, rocm, args, code):
+    (tmp_path / "fake_gtest.py").write_text(FAKE_GTEST)
+    env = {
+        **{k: v for k, v in os.environ.items() if not k.startswith(("GTEST_", "THEROCK_"))},
+        "ROCM_PATH": str(rocm),
+        "AMDGPU_TARGETS": "gfx1250",
+        "ROCJITSU_GTEST": "1",
+        "ROCJITSU_GTEST_BATCHES": "2",
+        "ROCJITSU_GTEST_PARALLEL": "2",
+        "ROCJITSU_REPORT_DIR": str(tmp_path / "reports"),
+        "SHARD_INDEX": "2",
+        "TOTAL_SHARDS": "3",
+    }
+    command = [sys.executable, str(EMULATION / "run_rocjitsu.py"), "--",
+               sys.executable, str(tmp_path / "fake_gtest.py"), *args]
+    result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=120)
+    assert result.returncode == code, result.stdout + result.stderr
+    # Shard 2 of 3 in 2 batches is gtest shards 1 and 4 of 6.
+    assert "fake gtest shard 1/6" in result.stdout
+    assert "fake gtest shard 4/6" in result.stdout
+    # Each of the 2 batches running at once is pinned to half the cores.
+    half = len(os.sched_getaffinity(0)) // 2
+    assert result.stdout.count(f" cores={half} ") == 2, result.stdout

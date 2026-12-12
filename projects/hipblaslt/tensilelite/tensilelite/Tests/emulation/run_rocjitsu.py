@@ -28,9 +28,12 @@ SHARD_INDEX / TOTAL_SHARDS, ROCJITSU_ENGINE_THREADS (rocjitsu engine threads per
 emulator process, default 1).
 ROCJITSU_GTEST=1 runs a gtest binary instead of pytest: one process with every
 core and gtest sharding from SHARD_INDEX / TOTAL_SHARDS; the run fails if no
-test passed.
+test passed. ROCJITSU_GTEST_BATCHES=K splits that shard into K batches, each its
+own emulator process, ROCJITSU_GTEST_PARALLEL of them at a time on an equal share
+of the cores (see run_gtest_batches).
 """
 
+import concurrent.futures
 import contextlib
 import ctypes
 import json
@@ -40,6 +43,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import xml.etree.ElementTree as ET
 
@@ -379,6 +383,125 @@ def check_gtest(report_dir, result):
     return result["exit_code"]
 
 
+def gtest_counts(report_dir):
+    """passed / failed / skipped from the gtest XML in report_dir/gtest, or None without one."""
+    counts = dict(passed=0, failed=0, skipped=0)
+    paths = sorted((report_dir / "gtest").glob("*.xml"))
+    if not paths:
+        return None
+    for path in paths:
+        try:
+            cases = list(ET.parse(path).getroot().iter("testcase"))
+        except ET.ParseError:
+            return None
+        for case in cases:
+            if case.find("failure") is not None:
+                counts["failed"] += 1
+            elif case.get("result") == "skipped" or case.find("skipped") is not None:
+                counts["skipped"] += 1
+            elif case.get("status", "run") == "run":
+                counts["passed"] += 1
+    return counts
+
+
+def positive_int(env, name):
+    """A positive integer setting from the environment, default 1."""
+    value = env.get(name) or "1"
+    if not value.isdigit() or int(value) < 1:
+        raise SystemExit(f"{name} must be a positive integer, not {value!r}")
+    return int(value)
+
+
+def batch_shards(shard_index, total_shards, batches):
+    """gtest's 0-based (GTEST_SHARD_INDEX, GTEST_TOTAL_SHARDS) for each of `batches`
+    batches of TheRock's 1-based SHARD_INDEX of TOTAL_SHARDS.
+
+    gtest gives test n to shard n % total, so 0-based shard i of N split into K
+    batches is exactly the union of gtest shards i, i + N, ..., i + (K - 1) * N of
+    N * K: the batches run the
+    same tests as one process would. Example: shard 2 of 7 in 3 batches is gtest
+    shards 1, 8 and 15 of 21.
+    """
+    return [(shard_index - 1 + total_shards * batch, total_shards * batches) for batch in range(batches)]
+
+
+def run_gtest_batches(command, env, report_dir, cpus, batches, parallel):
+    """Run this job's gtest shard as `batches` emulator processes, `parallel` at a time.
+
+    Why: rocjitsu reports free device memory as 64 GiB minus everything the process
+    has allocated, so one process per shard skips its later tests with "Not enough
+    memory"; a fresh process every few tests does not. One emulator also keeps only
+    about 16 cores busy (MAX_WORKERS above), so a large runner fits several at once.
+    Each batch reruns this launcher in gtest mode on its own slice of `cpus`.
+    A batch fails on any non-zero exit (a failed test, a crash, or the suite timeout's
+    124) or without a gtest report; one whose tests all skipped passes, because batch
+    launchers do not require a passing test. The run fails if any batch failed or
+    no test passed in any batch.
+    """
+    # More batches at once than cores would leave some batches no core to run on.
+    parallel = min(parallel, len(cpus))
+    per_batch = len(cpus) // parallel
+    free_slots = [cpus[i * per_batch : (i + 1) * per_batch] for i in range(parallel)]
+    lock = threading.Lock()
+    shards = batch_shards(int(env.get("SHARD_INDEX", "1")), int(env.get("TOTAL_SHARDS", "1")), batches)
+    print(
+        f"rocjitsu: shard {env.get('SHARD_INDEX', 1)}/{env.get('TOTAL_SHARDS', 1)} as {batches} "
+        f"batches, {parallel} at a time x {per_batch} cores",
+        flush=True,
+    )
+
+    def run(number):
+        index, total = shards[number]
+        batch_dir = report_dir / f"batch-{number + 1:05d}"
+        batch_env = dict(
+            env,
+            ROCJITSU_GTEST_BATCHES="1",
+            ROCJITSU_REPORT_DIR=str(batch_dir),
+            GTEST_SHARD_INDEX=str(index),
+            GTEST_TOTAL_SHARDS=str(total),
+        )
+        with lock:
+            slot = free_slots.pop()
+        # The batch's launcher pins itself to these cores and sizes its emulator from
+        # them (main reads ROCJITSU_BATCH_CPUS); a preexec_fn would be unsafe here,
+        # because other threads are starting batches at the same time.
+        batch_env["ROCJITSU_BATCH_CPUS"] = ",".join(map(str, slot))
+        try:
+            start = time.monotonic()
+            result = subprocess.run(
+                [sys.executable, str(Path(__file__).resolve()), "--", *command],
+                env=batch_env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                errors="replace",
+            )
+            minutes = (time.monotonic() - start) / 60
+        finally:
+            with lock:
+                free_slots.append(slot)
+        counts = gtest_counts(batch_dir)
+        failed = counts is None or counts["failed"] > 0 or result.returncode != 0
+        with lock:
+            print(f"::group::rocjitsu batch {number + 1}/{batches}: gtest shard {index}/{total}, "
+                  f"exit {result.returncode}, {counts}, {minutes:.1f} min", flush=True)
+            print(result.stdout, end="", flush=True)
+            print("::endgroup::", flush=True)
+        return failed, counts or {}
+
+    start = time.monotonic()
+    with concurrent.futures.ThreadPoolExecutor(parallel) as pool:
+        results = list(pool.map(run, range(batches)))
+    totals = {key: sum(counts.get(key, 0) for _, counts in results) for key in ("passed", "failed", "skipped")}
+    failed = [number + 1 for number, (bad, _) in enumerate(results) if bad]
+    print(
+        f"rocjitsu batches: {batches} in {(time.monotonic() - start) / 60:.1f} min, {totals}, "
+        f"failed batches: {failed or 'none'}",
+        flush=True,
+    )
+    return 1 if failed or not totals["passed"] else 0
+
+
 def main(argv=None, env=None):
     argv = sys.argv[1:] if argv is None else argv
     env = dict(os.environ if env is None else env)
@@ -391,12 +514,20 @@ def main(argv=None, env=None):
     (report_dir / "progress.json").unlink(missing_ok=True)
     for stale in (report_dir / "gtest").glob("*.xml"):
         stale.unlink()
+    if env.get("ROCJITSU_BATCH_CPUS"):
+        # One batch of run_gtest_batches: only this batch's share of the cores.
+        os.sched_setaffinity(0, {int(cpu) for cpu in env["ROCJITSU_BATCH_CPUS"].split(",")})
     cores = len(os.sched_getaffinity(0))
     quota_cpus, memory = cgroup_limits()
     if quota_cpus:
         cores = min(cores, quota_cpus)
     if not memory:
         memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    batches = positive_int(env, "ROCJITSU_GTEST_BATCHES")
+    if env.get("ROCJITSU_GTEST") == "1" and batches > 1:
+        cpus = sorted(os.sched_getaffinity(0))[:cores]
+        parallel = positive_int(env, "ROCJITSU_GTEST_PARALLEL")
+        return run_gtest_batches(command, env, report_dir, cpus, batches, parallel)
     prefix, run_env = emulation_setup(env, cores, report_dir, memory)
     # Every rocjitsu build reports the same release (0.3.0 since July); only the
     # git revision it prints tells two CI runs' emulators apart.
@@ -409,6 +540,10 @@ def main(argv=None, env=None):
     except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
         result = dict(exit_code=1, timed_out=False, error=str(error))
     if env.get("ROCJITSU_GTEST") == "1":
+        if env.get("ROCJITSU_BATCH_CPUS"):
+            # A batch of a few tests may all skip; run_gtest_batches checks the shard
+            # as a whole passed something.
+            return result["exit_code"]
         return check_gtest(report_dir, result)
     return summarize(report_dir, result)
 
