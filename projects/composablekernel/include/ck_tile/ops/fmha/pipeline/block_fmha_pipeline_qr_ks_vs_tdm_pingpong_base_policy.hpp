@@ -41,6 +41,51 @@ CK_TILE_DEVICE void qr_tdm_apply_logits_soft_cap(SaccTile& s_acc,
         [&](auto& x) { x = LogitsSoftCap<true>{}.LogitsTransform(params, x, 0, 0, 0); }, s_acc);
 }
 
+// A block gemm policy's warp gemm hook that keeps the B fragments of the last kFragments warp
+// gemms alive until the next one, by an empty use of their registers ahead of it (one 32-bit
+// operand a dword): a B read issued after a WMMA then takes other registers than the ones
+// that WMMA has just read.
+template <typename BWarpTensor, index_t kFragments>
+struct QrTdmPingPongKeepBFragments
+{
+    template <index_t W>
+    CK_TILE_DEVICE void BeforeWarpGemm(number<W>) const
+    {
+        static_for<0, (W < kFragments ? W : kFragments), 1>{}([&](auto i) { KeepAlive(kept[i]); });
+    }
+    template <index_t W>
+    CK_TILE_DEVICE void AfterWarpGemm(number<W>, const BWarpTensor& b_warp_tensor)
+    {
+        constexpr index_t kOlder = W < kFragments - 1 ? W : kFragments - 1;
+        static_for<0, kOlder, 1>{}([&](auto i) {
+            constexpr index_t j = kOlder - i;
+            kept[j]             = kept[j - 1];
+        });
+        kept[0] = b_warp_tensor;
+    }
+
+    private:
+    CK_TILE_DEVICE static void KeepAlive(const BWarpTensor& t)
+    {
+#if defined(__HIP_DEVICE_COMPILE__)
+        const auto& buffer        = t.get_thread_buffer();
+        constexpr index_t kDwords = sizeof(buffer) / 4;
+        using Dwords              = ext_vector_t<float, kDwords>;
+        const Dwords dwords       = bit_cast<Dwords>(buffer);
+#pragma unroll
+        for(index_t i = 0; i < kDwords; ++i)
+        {
+            const float dword = dwords[i];
+            asm volatile("" : : "v"(dword));
+        }
+#else
+        ignore = t;
+#endif
+    }
+
+    BWarpTensor kept[kFragments];
+};
+
 // The TDM load configuration of an LDS region padded as PaddingConfig.
 template <typename PaddingConfig>
 CK_TILE_DEVICE TDMConfig make_tdm_config()
@@ -178,11 +223,13 @@ struct BlockFmhaPipelineQRKSVSTdmPingPongBasePolicy : BlockFmhaPipelineQRKSVSTdm
         // slice's reads then leave the registers the last WMMAs read (expert scheduling mode
         // waits for a WMMA before a read into its source), with the K reads one slice ahead
         // (the pipeline's kKReadsTwoSlicesAhead).
-        constexpr index_t kKeepV =
+        constexpr bool kKeepV =
             Problem::BlockFmhaShape::kQKHeaddim == 128 && Problem::BlockFmhaShape::kM0 == 128 &&
-                    Problem::BlockFmhaShape::kN0 == 128 && sizeof(typename Problem::VDataType) == 2
-                ? 3
-                : 0;
+            Problem::BlockFmhaShape::kN0 == 128 && sizeof(typename Problem::VDataType) == 2;
+        using WarpGemmHook = std::conditional_t<
+            kKeepV,
+            detail::QrTdmPingPongKeepBFragments<typename WarpGemm::BWarpTensor, 3>,
+            BlockGemmARegBRegCRegV2NoWarpGemmHook>;
         using BlockGemmPolicy =
             BlockGemmARegBRegCRegV2CustomPolicy<typename Problem::PDataType,
                                                 typename Problem::VDataType,
@@ -191,7 +238,8 @@ struct BlockFmhaPipelineQRKSVSTdmPingPongBasePolicy : BlockFmhaPipelineQRKSVSTdm
                                                 WarpGemm,
                                                 GemmLoopOrder::KMN,
                                                 false,
-                                                kKeepV>;
+                                                IsKeySplitOverWarps<Problem>(),
+                                                WarpGemmHook>;
 
         return BlockGemmARegBRegCRegV2<GemmProblem, BlockGemmPolicy>{};
     }

@@ -383,7 +383,9 @@ struct BlockFmhaPipelineQRKSVSTdmPingPongPolicy : BlockFmhaPipelineQRKSVSTdmPing
                                                 typename Problem::OaccDataType,
                                                 typename Problem::BlockFmhaShape::Gemm1BlockWarps,
                                                 WarpGemm,
-                                                GemmLoopOrder::KMN>;
+                                                GemmLoopOrder::KMN,
+                                                false,
+                                                IsKeySplitOverWarps<Problem>()>;
 
         return BlockGemmARegBRegCRegV2<GemmProblem, BlockGemmPolicy>{};
     }
