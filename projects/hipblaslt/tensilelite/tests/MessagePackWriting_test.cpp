@@ -39,6 +39,7 @@
 #include <Tensile/MatchingLibrary.hpp>
 #include <Tensile/PlaceholderLibrary.hpp>
 #include <Tensile/PropertyMatching.hpp>
+#include <Tensile/Solution/Rocroller/Solution.hpp>
 #include <Tensile/Tensile.hpp>
 #include <Tensile/msgpack/MessagePack.hpp>
 #include <Tensile/msgpack/Writing.hpp>
@@ -403,9 +404,9 @@ namespace
             operation});
     }
 
-    std::shared_ptr<ContractionSolution> makeSolution(int index)
+    std::shared_ptr<ContractionSolution> makeSolution(int index, CustomKernel descriptor = {})
     {
-        auto s          = std::make_shared<ContractionSolution>();
+        auto s          = ContractionSolution::Create(std::move(descriptor));
         s->index        = index;
         s->solutionName = concatenate("Solution_", index);
         s->kernelName   = concatenate("Kernel_", index);
@@ -1191,6 +1192,77 @@ TEST(MessagePackWritingTest, SolutionsRoundTripOnTheirOwn)
         expectSameSolution(*solution, *listBack.back());
     }
     EXPECT_EQ(MessagePackWriteSolutionListData(listBack), listBytes);
+}
+
+TEST(MessagePackWritingTest, RejectsReadingIntoAnExistingSolution)
+{
+    auto original = makeSolution(7);
+    auto bytes    = MessagePackWriteSolutionData(*original);
+    auto document = msgpack::unpack(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    Serialization::MessagePackInput reader(document.get());
+
+    ContractionSolution existing;
+    existing.kernelName = "unchanged";
+    reader.input(existing);
+    ASSERT_FALSE(reader.error.empty());
+    EXPECT_EQ(reader.error.front(), "Read ContractionSolution through its shared_ptr mapping.");
+    EXPECT_EQ(existing.kernelName, "unchanged");
+}
+
+TEST(MessagePackWritingTest, ReconstructsRocRollerSolutionWithoutANewWireTag)
+{
+    CustomKernel descriptor;
+    descriptor.name          = "rr_probe";
+    descriptor.workspaceType = CustomWorkspaceType::RocRollerStreamK;
+    auto solution            = makeSolution(7, descriptor);
+    auto bytes               = MessagePackWriteSolutionListData({solution});
+
+    auto loaded = loadSolutions(bytes, 7);
+    ASSERT_NE(loaded, nullptr);
+    auto reloaded = loaded->solutions.at(7);
+    EXPECT_NE(dynamic_cast<RocRoller::Solution*>(reloaded.get()), nullptr);
+    EXPECT_TRUE(reloaded->usesStreamKFlags());
+    EXPECT_EQ(MessagePackWriteSolutionListData({reloaded}), bytes);
+
+    descriptor.generated = true;
+    solution             = makeSolution(7, descriptor);
+    loaded               = loadSolutions(MessagePackWriteSolutionListData({solution}), 7);
+    ASSERT_NE(loaded, nullptr);
+    reloaded = loaded->solutions.at(7);
+    EXPECT_EQ(dynamic_cast<RocRoller::Solution*>(reloaded.get()), nullptr);
+    EXPECT_FALSE(reloaded->usesStreamKFlags());
+}
+
+TEST(MessagePackWritingTest, IndexedLibraryMaterializesRocRollerSolution)
+{
+    CustomKernel descriptor;
+    descriptor.name          = "rr_probe";
+    descriptor.workspaceType = CustomWorkspaceType::RocRollerStreamK;
+    descriptor.args          = {{CustomArgType::int64, CustomArgSemantic::RR_NumTilesM}};
+    auto handwritten         = makeSolution(7, descriptor);
+
+    descriptor.generated = true;
+    auto generated       = makeSolution(8, descriptor);
+
+    Master original;
+    original.solutions.emplace(handwritten->index, handwritten);
+    original.solutions.emplace(generated->index, generated);
+    original.library = std::make_shared<SingleContractionLibrary>(handwritten);
+
+    auto indexed = loadData(MessagePackWriteIndexedLibraryData(original));
+    ASSERT_NE(indexed, nullptr);
+    ASSERT_NE(indexed->blobCache, nullptr);
+    EXPECT_EQ(indexed->blobCache->materializedCount(), 0u);
+
+    auto reloaded = indexed->blobCache->get(handwritten->index);
+    auto const* rocRoller = dynamic_cast<RocRoller::Solution const*>(reloaded.get());
+    ASSERT_NE(rocRoller, nullptr);
+    EXPECT_TRUE(rocRoller->usesStreamKFlags());
+
+    auto reloadedGenerated = indexed->blobCache->get(generated->index);
+    ASSERT_NE(reloadedGenerated, nullptr);
+    EXPECT_EQ(dynamic_cast<RocRoller::Solution const*>(reloadedGenerated.get()), nullptr);
+    EXPECT_FALSE(reloadedGenerated->usesStreamKFlags());
 }
 
 TEST(MessagePackWritingTest, ReportsWhatCannotBeWritten)

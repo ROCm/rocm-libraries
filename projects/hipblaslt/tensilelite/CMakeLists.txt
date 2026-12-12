@@ -96,6 +96,8 @@ set(TENSILELITE_HOST_SOURCES
     "${CMAKE_CURRENT_LIST_DIR}/src/AMDGPU.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/ContractionProblem.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/ContractionSolution.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Solution/Rocroller/Solution.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Solution/Rocroller/StreamKArgs.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/DataTypes.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Debug.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/EmbeddedData.cpp"

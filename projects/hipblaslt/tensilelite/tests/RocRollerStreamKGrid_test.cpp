@@ -1,7 +1,7 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-// Oracle test for Tensile/RocRollerStreamKGrid.hpp, the rocRoller-off port of
+// Oracle test for RocRollerStreamKGrid.hpp, the rocRoller-off port of
 // the Stream-K grid solve.
 //
 // SOURCE OF TRUTH:
@@ -40,14 +40,15 @@
 
 #include <Tensile/ContractionSolution.hpp>
 #include <Tensile/DataTypes.hpp>
-#include <Tensile/RocRollerStreamKGrid.hpp>
-#include <Tensile/RocRollerStreamKKernargs.hpp>
+#include <Tensile/Solution/Rocroller/RocRollerStreamKGrid.hpp>
+#include <Tensile/Solution/Rocroller/RocRollerStreamKKernargs.hpp>
 
 #include <origami/hardware.hpp>
 #include <origami/streamk.hpp>
 #include <origami/types.hpp>
 
 using namespace TensileLite;
+using namespace TensileLite::RocRoller;
 
 namespace
 {

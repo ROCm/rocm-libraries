@@ -123,11 +123,10 @@ namespace TensileLite
             }
 
             auto const& sm               = solution->sizeMapping;
-            auto const& ck               = solution->customKernel;
+            auto const& ck               = solution->getCustomKernel();
             bool const  partialReduction = sm.requiresPartialReduction();
             bool const  customStreamK    = ck.workspaceType == CustomWorkspaceType::StreamK
-                                        || ck.workspaceType == CustomWorkspaceType::StreamKWithReduction
-                                        || solution->usesRocRollerStreamK();
+                                        || ck.workspaceType == CustomWorkspaceType::StreamKWithReduction;
             bool const  mbsk             = sm.globalAccumulation == 3 || sm.adaptiveGemmGSUA == 1;
             bool const  handwritten      = !ck.name.empty() && !ck.generated;
             bool const  customArg
@@ -137,7 +136,8 @@ namespace TensileLite
                                 || a.semantic == CustomArgSemantic::AddressSynchronizer
                                 || a.semantic == CustomArgSemantic::AmaxSync;
                      });
-            m_mayUseSynchronizer = partialReduction || customStreamK || mbsk || customArg
+            m_mayUseSynchronizer = partialReduction || customStreamK || solution->usesStreamKFlags()
+                                   || mbsk || customArg
                                    || solution->problemType.outputAmaxD
                                    || solution->problemType.fusedA2A != FusedA2A::Disabled;
         }

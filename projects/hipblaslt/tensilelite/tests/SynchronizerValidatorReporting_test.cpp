@@ -110,24 +110,25 @@ namespace
 
     // A custom kernel with no tile-processing strategy, accumulation mode,
     // workspace type or amaxD, so only its declared args can enable the scan.
-    void setCustomKernel(TensileLite::ContractionSolution&     s,
-                         std::vector<CustomArgSemantic> const& semantics,
-                         bool                                  generated = false)
+    std::shared_ptr<TensileLite::ContractionSolution>
+        makeCustomKernel(std::vector<CustomArgSemantic> const& semantics, bool generated = false)
     {
-        setSolution(s, TileProcessingStrategy::None, 0);
-        s.customKernel.name      = "custom_kernel";
-        s.customKernel.generated = generated;
+        TensileLite::CustomKernel descriptor;
+        descriptor.name      = "custom_kernel";
+        descriptor.generated = generated;
         for(auto semantic : semantics)
-            s.customKernel.args.push_back({TensileLite::CustomArgType::address, semantic});
+            descriptor.args.push_back({TensileLite::CustomArgType::address, semantic});
+        auto s = TensileLite::ContractionSolution::Create(std::move(descriptor));
+        setSolution(*s, TileProcessingStrategy::None, 0);
+        return s;
     }
 
     bool customKernelIsChecked(std::vector<CustomArgSemantic> const& semantics,
                                bool                                  generated = false)
     {
         TestableSynchronizerValidator    validator(enabledArgs());
-        TensileLite::ContractionSolution solution;
-        setCustomKernel(solution, semantics, generated);
-        validator.preSolution(&solution);
+        auto                             solution = makeCustomKernel(semantics, generated);
+        validator.preSolution(solution.get());
         return validator.mayUseSynchronizer();
     }
 
@@ -221,12 +222,13 @@ TEST(SynchronizerValidatorReporting, AmaxDSolutionIsChecked)
 // although they set no tile-processing strategy.
 TEST(SynchronizerValidatorReporting, CustomStreamKSolutionIsChecked)
 {
-    TestableSynchronizerValidator    validator(enabledArgs());
-    TensileLite::ContractionSolution solution;
-    setSolution(solution, TileProcessingStrategy::None, 0);
-    solution.customKernel.workspaceType = TensileLite::CustomWorkspaceType::StreamK;
+    TestableSynchronizerValidator validator(enabledArgs());
+    TensileLite::CustomKernel     descriptor;
+    descriptor.workspaceType = TensileLite::CustomWorkspaceType::StreamK;
+    auto solution            = TensileLite::ContractionSolution::Create(std::move(descriptor));
+    setSolution(*solution, TileProcessingStrategy::None, 0);
 
-    validator.preSolution(&solution);
+    validator.preSolution(solution.get());
     EXPECT_TRUE(validator.mayUseSynchronizer());
 }
 
@@ -291,11 +293,10 @@ TEST(SynchronizerValidatorReporting, CustomSynchronizerArgFollowsMbsk)
 {
     EXPECT_FALSE(customKernelIsChecked({CustomArgSemantic::Synchronizer}));
 
-    TestableSynchronizerValidator    validator(enabledArgs());
-    TensileLite::ContractionSolution solution;
-    setCustomKernel(solution, {CustomArgSemantic::Synchronizer});
-    solution.sizeMapping.globalAccumulation = 3;
-    validator.preSolution(&solution);
+    TestableSynchronizerValidator validator(enabledArgs());
+    auto solution = makeCustomKernel({CustomArgSemantic::Synchronizer});
+    solution->sizeMapping.globalAccumulation = 3;
+    validator.preSolution(solution.get());
     EXPECT_TRUE(validator.mayUseSynchronizer());
 }
 

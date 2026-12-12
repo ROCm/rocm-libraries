@@ -7,6 +7,7 @@
 
 #include <Tensile/ContractionProblem.hpp>
 #include <Tensile/ContractionSolution.hpp>
+#include <Tensile/Solution/Rocroller/Solution.hpp>
 
 namespace rocblaslt
 {
@@ -24,13 +25,13 @@ namespace rocblaslt
     // kernel. The public API reports it as invalid_value. Other runtime_errors
     // stay internal_error.
     inline rocblaslt_status statusForRocRollerStreamKDataParallel(
-        TensileLite::RocRollerStreamKDataParallelError const&)
+        TensileLite::RocRoller::StreamKDataParallelError const&)
     {
         return rocblaslt_status_invalid_value;
     }
 
     inline rocblaslt_status statusForRocRollerStreamKBatch(
-        TensileLite::RocRollerStreamKBatchError const&)
+        TensileLite::RocRoller::StreamKBatchError const&)
     {
         return rocblaslt_status_invalid_value;
     }

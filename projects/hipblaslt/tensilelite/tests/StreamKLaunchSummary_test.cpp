@@ -546,11 +546,13 @@ TEST_P(StreamKArgumentLayoutTest, PacksPartialWorkIntoKernelInvocation)
 {
     auto const& [outerVersion, test] = GetParam();
     AnalyticalEnv env;
-    ContractionSolution solution;
+    CustomKernel descriptor;
+    descriptor.name      = "generated_streamk_argument_contract";
+    descriptor.generated = true;
+    auto solutionPtr     = ContractionSolution::Create(std::move(descriptor));
+    auto& solution       = *solutionPtr;
     initStreamKSolution(solution, test.mode);
     solution.kernelName = "generated_streamk_argument_contract";
-    solution.customKernel.name = solution.kernelName;
-    solution.customKernel.generated = true;
     solution.sizeMapping.globalSplitU = 0;
     solution.sizeMapping.globalAccumulation = 0;
     solution.sizeMapping.workGroupMapping = 1;
@@ -684,11 +686,13 @@ TEST_P(StreamKDynamicGridCoversQueuesTest, FixedGridIsRaisedToCoverEveryQueue)
 {
     auto const&         test = GetParam();
     AnalyticalEnv       env;
-    ContractionSolution solution;
+    CustomKernel descriptor;
+    descriptor.name      = "generated_streamk_dynamic_grid";
+    descriptor.generated = true;
+    auto solutionPtr     = ContractionSolution::Create(std::move(descriptor));
+    auto& solution       = *solutionPtr;
     initStreamKSolution(solution, test.mode);
     solution.kernelName                           = "generated_streamk_dynamic_grid";
-    solution.customKernel.name                    = solution.kernelName;
-    solution.customKernel.generated               = true;
     solution.sizeMapping.globalSplitU             = 0;
     solution.sizeMapping.globalAccumulation       = 0;
     solution.sizeMapping.workGroupMapping         = 1;
@@ -1230,26 +1234,34 @@ TEST(PersistentLaunchSummaryTest, ClusterDataParallelInvocationsUseWholeClusterR
     {
         SCOPED_TRACE(::testing::Message() << cluster.x << 'x' << cluster.y
                      << " prefetch=" << prefetch << " selected=" << selected);
-        ContractionSolution solution;
-        initStreamKSolution(solution, 3);
-        solution.sizeMapping.tileProcessingStrategy = TileProcessingStrategy::DataParallel;
-        solution.sizeMapping.clusterDim = cluster;
-        solution.sizeMapping.prefetchAcrossPersistent = prefetch;
-        solution.sizeMapping.globalSplitU = 0;
-        solution.sizeMapping.workGroupMapping = 1;
-        solution.sizeMapping.workGroupMappingXCC = 1;
-        solution.internalArgsSupport.version = 3;
-        solution.internalArgsSupport.persistentLoopArgsVersion = 1;
-        solution.internalArgsSupport.useUniversalArgs = true;
-        solution.customKernel.name = "cluster_data_parallel_probe";
-        solution.customKernel.generated = true;
-        solution.customKernel.macrotile = TensileLite::dim3(128, 128, 64);
-        solution.customKernel.threads = TensileLite::dim3(256, 1, 1);
-        solution.customKernel.grid = {CustomGridSize::PersistentGrid,
-                                      CustomGridSize::One, CustomGridSize::One};
-        solution.customKernel.args = {
+        auto configure = [&](ContractionSolution& solution) {
+            initStreamKSolution(solution, 3);
+            solution.sizeMapping.tileProcessingStrategy = TileProcessingStrategy::DataParallel;
+            solution.sizeMapping.clusterDim = cluster;
+            solution.sizeMapping.prefetchAcrossPersistent = prefetch;
+            solution.sizeMapping.globalSplitU = 0;
+            solution.sizeMapping.workGroupMapping = 1;
+            solution.sizeMapping.workGroupMappingXCC = 1;
+            solution.internalArgsSupport.version = 3;
+            solution.internalArgsSupport.persistentLoopArgsVersion = 1;
+            solution.internalArgsSupport.useUniversalArgs = true;
+        };
+        CustomKernel descriptor;
+        descriptor.name = "cluster_data_parallel_probe";
+        descriptor.macrotile = TensileLite::dim3(128, 128, 64);
+        descriptor.threads = TensileLite::dim3(256, 1, 1);
+        descriptor.grid = {CustomGridSize::PersistentGrid, CustomGridSize::One, CustomGridSize::One};
+        descriptor.args = {
             {CustomArgType::uint32, CustomArgSemantic::ItersPerTile},
             {CustomArgType::uint32, CustomArgSemantic::PersistentGrid}};
+        auto generatedDescriptor = descriptor;
+        generatedDescriptor.generated = true;
+        auto generatedPtr = ContractionSolution::Create(std::move(generatedDescriptor), 1);
+        auto& generatedSolution = *generatedPtr;
+        configure(generatedSolution);
+        auto handwritten = ContractionSolution::Create(std::move(descriptor), 1);
+        configure(*handwritten);
+        handwritten->validateKernelArgumentDescriptor();
         // 5 x 3 real tiles in each of three batches: both spatial edges pad.
         auto problem = makeBatchedGemmProblem(513, 257, 129, 3);
         problem.setAlphaType(rocisa::DataType::Float);
@@ -1257,7 +1269,7 @@ TEST(PersistentLaunchSummaryTest, ClusterDataParallelInvocationsUseWholeClusterR
         auto device = makeDevice(_MI350_CHIP_ID, _CPX_CU, "mi350cpx");
         device.persistentDynamicGrid = 0;
         device.persistentFixedGrid = selected;
-        auto launch = solution.resolvePersistentSettings(problem, device);
+        auto launch = generatedSolution.resolvePersistentSettings(problem, device);
         const size_t blockCount = cluster.x == 1 ? 15 : cluster.y == 1 ? 27 : cluster.y == 2 ? 18 : 9;
         const size_t clusterSize = cluster.x * cluster.y;
         const size_t clusters
@@ -1268,9 +1280,9 @@ TEST(PersistentLaunchSummaryTest, ClusterDataParallelInvocationsUseWholeClusterR
         ContractionInputs inputs;
         inputs.alpha = 1.0f;
         inputs.beta = 0.0f;
-        auto generated = solution.generateSingleCall<true>(
+        auto generated = generatedSolution.generateSingleCall<true>(
             problem, inputs, device, launch, GSUSettings{});
-        auto custom = solution.generateCustomCall<true>(problem, inputs, device, launch);
+        auto custom = handwritten->generateCustomCall<true>(problem, inputs, device, launch, GSUSettings{});
         for(auto const* invocation : {&generated, &custom})
         {
             EXPECT_EQ(invocation->numWorkGroups.x, clusters * cluster.x);
@@ -1469,24 +1481,30 @@ TEST(StreamKLaunchSummaryTest, Sk3ParallelReductionReservesPartialsWorkspace)
 TEST(StreamKLaunchSummaryTest, GeneratedKernelNameKeepsOrigamiReduction)
 {
     AnalyticalEnv       env;
-    ContractionSolution solution;
-    initStreamKSolution(solution, 3);
+    auto makeSolution = [](bool generated) {
+        CustomKernel descriptor;
+        descriptor.name      = "generated_streamk";
+        descriptor.generated = generated;
+        auto solution        = ContractionSolution::Create(std::move(descriptor));
+        initStreamKSolution(*solution, 3);
+        return solution;
+    };
     env.device.persistentDynamicGrid = static_cast<int>(origami::grid_selection_t::k_split_aware);
 
     // This shape selects parallel reduction on the 256-CU analytical device.
     auto problem = makeGemmProblem(256, 4096, 4096);
-    ASSERT_EQ(solution.getSKReduction(problem, env.device), origami::reduction_t::parallel);
+    ContractionSolution plain;
+    initStreamKSolution(plain, 3);
+    ASSERT_EQ(plain.getSKReduction(problem, env.device), origami::reduction_t::parallel);
 
-    solution.customKernel.name      = "generated_streamk";
-    solution.customKernel.generated = true;
-    EXPECT_EQ(solution.getSKReduction(problem, env.device), origami::reduction_t::parallel);
+    EXPECT_EQ(makeSolution(false)->getSKReduction(problem, env.device),
+              origami::reduction_t::tree);
 
-    solution.customKernel.generated = false;
-    EXPECT_EQ(solution.getSKReduction(problem, env.device), origami::reduction_t::tree);
+    auto generated = makeSolution(true);
+    EXPECT_EQ(generated->getSKReduction(problem, env.device), origami::reduction_t::parallel);
 
-    solution.customKernel.generated             = true;
-    solution.sizeMapping.tileProcessingStrategy = TileProcessingStrategy::DataParallel;
-    EXPECT_EQ(solution.getSKReduction(problem, env.device), origami::reduction_t::none);
+    generated->sizeMapping.tileProcessingStrategy = TileProcessingStrategy::DataParallel;
+    EXPECT_EQ(generated->getSKReduction(problem, env.device), origami::reduction_t::none);
 }
 
 // ---------------------------------------------------------------------------
@@ -1636,30 +1654,35 @@ TEST(StreamKLaunchSummaryTest, Sk3ParallelWorkspacePreservesAuxiliaryAllocations
 TEST(StreamKLaunchSummaryTest, GsuWorkspacePreservesCustomMetadata)
 {
     AnalyticalEnv       env;
-    ContractionSolution solution;
-    initStreamKSolution(solution, 0);
-    solution.problemType.useBias                  = 1;
-    solution.problemType.useGradient              = true;
-    solution.sizeMapping.workspaceSizePerElemBias = 4;
-    solution.customKernel.name                    = "workspace_probe";
-    solution.customKernel.workspaceType           = CustomWorkspaceType::StreamKWithReduction;
-    solution.customKernel.macrotile               = TensileLite::dim3(128, 128, 64);
-    solution.customKernel.workspaceSizePerElemC    = 8;
-    solution.customKernel.workspaceSizePerElemBias = 8;
+    auto makeSolution = [](bool generated) {
+        CustomKernel descriptor;
+        descriptor.name                   = "workspace_probe";
+        descriptor.generated              = generated;
+        descriptor.workspaceType          = CustomWorkspaceType::StreamKWithReduction;
+        descriptor.macrotile              = TensileLite::dim3(128, 128, 64);
+        descriptor.workspaceSizePerElemC    = 8;
+        descriptor.workspaceSizePerElemBias = 8;
+        auto solution = ContractionSolution::Create(std::move(descriptor));
+        initStreamKSolution(*solution, 0);
+        solution->problemType.useBias                  = 1;
+        solution->problemType.useGradient              = true;
+        solution->sizeMapping.workspaceSizePerElemBias = 4;
+        return solution;
+    };
     auto problem = makeBatchedGemmProblem(128, 128, 4096, 8);
     problem.setUseBias(1);
     problem.setUseGradient(true);
     problem.setBias(rocisa::DataType::Float, 128, 0, true, ContractionProblemGemm::TENSOR::A);
     problem.setWorkspaceSize(std::numeric_limits<size_t>::max());
     env.device.persistentFixedGrid = 8 * 4;
-    ASSERT_EQ(solution.getSKReduction(problem, env.device), origami::reduction_t::tree);
 
     // Handwritten kernels use custom metadata; generated kernels use sizeMapping.
-    solution.customKernel.generated = false;
-    EXPECT_EQ(solution.requiredWorkspaceSizeGsu(problem, env.device, 4),
+    auto handwritten = makeSolution(false);
+    ASSERT_EQ(handwritten->getSKReduction(problem, env.device), origami::reduction_t::tree);
+    EXPECT_EQ(handwritten->requiredWorkspaceSizeGsu(problem, env.device, 4),
               128u * 128 * 8 * 32 + 128 * 8 * 4);
-    solution.customKernel.generated = true;
-    EXPECT_EQ(solution.requiredWorkspaceSizeGsu(problem, env.device, 4),
+    auto generated = makeSolution(true);
+    EXPECT_EQ(generated->requiredWorkspaceSizeGsu(problem, env.device, 4),
               128u * 128 * 4 * 32 + 128 * 4 * 4);
 }
 
@@ -2620,9 +2643,10 @@ namespace
         return {128, 128, 262144, batch};
     }
 
-    std::shared_ptr<ContractionSolution> dynamicSplitSolution(int streamK = 5)
+    std::shared_ptr<ContractionSolution> dynamicSplitSolution(int          streamK    = 5,
+                                                              CustomKernel descriptor = {})
     {
-        auto solution = std::make_shared<ContractionSolution>();
+        auto solution = ContractionSolution::Create(std::move(descriptor));
         initStreamKSolution(*solution, streamK);
         solution->kernelName                             = "streamk_dynamic_split_probe";
         solution->sizeMapping.LocalSplitU                = 1;
@@ -2793,11 +2817,11 @@ TEST_F(StreamKDynamicSplitSolveTest, GroupedGemmAndStaticGridKeepTilesWhole)
 // reserved for split partials.
 TEST_F(StreamKDynamicSplitSolveTest, HandwrittenKernelKeepsTilesWhole)
 {
-    auto handwritten                        = dynamicSplitSolution(4);
-    handwritten->customKernel.name          = "handwritten_dynamic_streamk";
-    handwritten->customKernel.generated     = false;
-    handwritten->customKernel.workspaceType = CustomWorkspaceType::StreamK;
-    handwritten->customKernel.macrotile     = TensileLite::dim3(128, 128, 64);
+    CustomKernel descriptor;
+    descriptor.name          = "handwritten_dynamic_streamk";
+    descriptor.workspaceType = CustomWorkspaceType::StreamK;
+    descriptor.macrotile     = TensileLite::dim3(128, 128, 64);
+    auto handwritten         = dynamicSplitSolution(4, std::move(descriptor));
 
     auto         problem  = dynamicSplitGemm(longKTiles(4));
     const size_t tiles    = problem.getNumTiles(handwritten->sizeMapping, 1);
