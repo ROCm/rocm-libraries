@@ -9,6 +9,12 @@
 #include "ck_tile/ops/fmha/pipeline/block_fmha_pipeline_qr_ks_vs_tdm_pingpong_policy.hpp"
 #include "ck_tile/ops/fmha/block/block_fmha_quant_scales.hpp"
 
+// 1 in a translation unit built in the compiler's expert scheduling mode
+// (-mllvm -amdgpu-expert-scheduling-mode): the build defines it together with that option.
+#ifndef CK_TILE_FMHA_FWD_EXPERT_SCHEDULING
+#define CK_TILE_FMHA_FWD_EXPERT_SCHEDULING 0
+#endif
+
 namespace ck_tile {
 
 namespace detail {
@@ -476,6 +482,11 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     // with and without the LSE, and the LSE store is all the LSE adds. Each thread keeps its
     // part of l; the lanes are synced once, after the main loop.
     static constexpr bool kRowMaxBySum = !kExchangeS && !Base::kHasDropout;
+    // The build keeps the 16-bit instances that store the LSE and sync their row sums every
+    // trip out of expert scheduling mode: the hardware, not the compiler, orders their ALU
+    // dependencies.
+    static_assert(!CK_TILE_FMHA_FWD_EXPERT_SCHEDULING || kFp8P || !kStoreLSE || kRowMaxBySum,
+                  "qr_tdm_pingpong: this instance is not built in expert scheduling mode");
     // An fp8 P (kFp8P) is rounded for gemm_1, and l sums the rounded values gemm_1 takes, on
     // the matrix unit: P times a column of ones, whole rows that need no lane sync. The
     // unrounded sum would count what e4m3 flushes (p below 2^-16 of the row max) and bias
