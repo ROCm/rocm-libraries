@@ -17,8 +17,11 @@ from pathlib import Path
 
 from miopen_wrapper_libs import (
     ON_WINDOWS,
+    SKIP_RETURN_CODE,
     default_lib_dirs,
     loader_path_variable,
+    parse_gtest_list,
+    parse_shard_env,
     resolve_pair,
 )
 
@@ -28,6 +31,37 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 # Printed by the library when forwarding is enabled; the only outside sign of
 # which mode a replay actually ran in.
 ENABLED_BANNER = "[MIOpen] MIOPEN_HIPDNN_FORWARDING="
+
+
+def count_matching_enabled_tests(list_output):
+    """Count enabled tests in `gtest --gtest_list_tests` output."""
+    return len(parse_gtest_list(list_output))
+
+
+def probe_matching_test_count(gtest, gtest_filter, env):
+    """Return the number of enabled tests matching `gtest_filter` across all shards."""
+    probe_env = dict(env, GTEST_TOTAL_SHARDS="1", GTEST_SHARD_INDEX="0")
+    argv = [str(gtest), f"--gtest_filter={gtest_filter}", "--gtest_list_tests"]
+    result = subprocess.run(
+        argv,
+        env=probe_env,
+        capture_output=True,
+        text=True,
+        errors="replace",
+    )
+    if result.returncode != 0:
+        if result.stdout:
+            sys.stdout.write(result.stdout)
+            sys.stdout.flush()
+        if result.stderr:
+            sys.stderr.write(result.stderr)
+            sys.stderr.flush()
+        print(
+            f"FAIL: listing tests for filter '{gtest_filter}' exited {result.returncode}",
+            flush=True,
+        )
+        return None
+    return count_matching_enabled_tests(result.stdout)
 
 
 def run(argv, what, env=None):
@@ -98,6 +132,12 @@ def main(argv=None, windows=ON_WINDOWS):
     )
     args = parser.parse_args(argv)
 
+    try:
+        shard_index, total_shards = parse_shard_env(os.environ)
+    except ValueError as exc:
+        print(f"FAIL: {exc}", flush=True)
+        return 1
+
     gtest = Path(args.gtest).resolve()
     # Windows starts "miopen_gtest" when only miopen_gtest.exe exists, so both
     # replays would pass and only the later comparison (which needs the exact file
@@ -126,6 +166,33 @@ def main(argv=None, windows=ON_WINDOWS):
         p for p in (str(private_lib.parent), os.environ.get(path_variable)) if p
     )
 
+    if total_shards > 1:
+        print(
+            f"forwarding parity shard {shard_index}/{total_shards} "
+            f"(filter: {args.filter})",
+            flush=True,
+        )
+        probe_env = dict(os.environ)
+        probe_env[path_variable] = search_path
+        total_matching = probe_matching_test_count(gtest, args.filter, probe_env)
+        if total_matching is None:
+            return 1
+        if total_matching == 0:
+            print(
+                f"FAIL: filter '{args.filter}' matched 0 enabled tests across "
+                f"all {total_shards} shards",
+                flush=True,
+            )
+            return 1
+        if shard_index >= total_matching:
+            print(
+                f"forwarding parity shard {shard_index}/{total_shards}: 0 of "
+                f"{total_matching} matching tests assigned to this shard "
+                f"(covered by shards 0..{total_matching - 1})",
+                flush=True,
+            )
+            return SKIP_RETURN_CODE
+
     # Not the working directory: ctest runs the installed entry inside the install
     # tree, which may be read-only. Kept after a failure for inspection.
     temporary = not args.output_dir
@@ -136,9 +203,10 @@ def main(argv=None, windows=ON_WINDOWS):
         output_dir.mkdir(parents=True, exist_ok=True)
     print(f"replay reports: {output_dir}", flush=True)
 
+    shard_tag = f"_shard{shard_index}" if total_shards > 1 else ""
     reports = []
     for mode in ("disabled", "enabled"):
-        report = output_dir / f"{gtest.name}_forwarding_{mode}.xml"
+        report = output_dir / f"{gtest.name}{shard_tag}_forwarding_{mode}.xml"
         # A replay that dies before writing must not leave an old report behind.
         report.unlink(missing_ok=True)
         reports.append(report)
@@ -148,8 +216,10 @@ def main(argv=None, windows=ON_WINDOWS):
         env = dict(
             os.environ,
             MIOPEN_HIPDNN_FORWARDING=mode,
-            MIOPEN_USER_DB_PATH=str(output_dir / f"{mode}_db"),
+            MIOPEN_USER_DB_PATH=str(output_dir / f"{mode}{shard_tag}_db"),
             MIOPEN_CUSTOM_CACHE_DIR=str(output_dir / "kernel_cache"),
+            GTEST_TOTAL_SHARDS=str(total_shards),
+            GTEST_SHARD_INDEX=str(shard_index),
         )
         env[path_variable] = search_path
         ok = replay(

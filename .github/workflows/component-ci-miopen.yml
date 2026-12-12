@@ -317,7 +317,8 @@ jobs:
           python3 projects/miopen/test/gtest/check_wrapper_registration.py \
             --labels "$labels" \
             --ctest-dir parity-on \
-            --packaged parity-on/test/gtest/install_CTestTestfile.cmake
+            --packaged parity-on/test/gtest/install_CTestTestfile.cmake \
+            --test-categories projects/miopen/test/gtest/test_categories.yaml
 
       # The wrapper script tests are one CTest entry that needs no build, so the
       # configure-only tree is enough. Running them here catches a script change without

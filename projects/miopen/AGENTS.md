@@ -175,8 +175,8 @@ python3 -m pytest script/test_check_public_abi.py script/test_check_plugin_reent
 # PYTHONPATH; the rest are in script/.
 (cd script && PYTHONPATH=../test/gtest python3 -m unittest \
   test_check_wrapper_abi test_miopen_wrapper_libs test_run_forwarding_parity \
-  test_compare_forwarding_runs test_forwarding_parity_gpu_labels test_check_wrapper_registration \
-  test_check_bare_link)
+  test_compare_forwarding_runs test_run_on_first_shard test_forwarding_parity_gpu_labels \
+  test_check_wrapper_registration test_check_bare_link)
 # Wrapper-ON builds, after building miopen-tests (the libraries, forwarding_failure_probe,
 # and the two test hipDNN backends, fake and reentrant). The reentrant-backend case of
 # forwarding_failure_modes skips without a GPU, and wrapper_reentry_macro needs a visible device

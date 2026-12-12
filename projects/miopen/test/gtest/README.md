@@ -84,10 +84,13 @@ registers is checked by the runner against the binary itself.
 
 A test belongs to the hipDNN backend-swap surface if its full gtest name contains the
 token `HipdnnShim`. Every shim test carries it in its suite name, e.g.
-`INSTANTIATE_TEST_SUITE_P(Full, GPU_HipdnnShimBNFwdTrain_FP32, ...)` or
+`INSTANTIATE_TEST_SUITE_P(Quick, GPU_HipdnnShimConvTranslation_FP32, ...)`,
+`INSTANTIATE_TEST_SUITE_P(Full, GPU_HipdnnShimBNFwdTrain_FP32, ...)`, or
 `TEST_F(GPU_HipdnnShimConvFwdApi_FP32, ...)`. It cannot go in an instantiation's prefix, because
-`check_names.py` requires that prefix to be one of `Quick`/`Standard`/`Comprehensive`/`Full`. The
-shim tests use `Full` and every tier excludes `*HipdnnShim*`, so no tier runs them a third time.
+`check_names.py` requires that prefix to be one of `Quick`/`Standard`/`Comprehensive`/`Full`.
+Parameterized shim tests use `Quick` (for the bounded `quick` parity subset) or `Full` (for
+`standard`/`comprehensive`/`full` parity), and every tier in `test_categories.yaml` excludes
+`*HipdnnShim*` so no tier suite runs them a third time.
 
 The token is deliberately specific: it is a filter, so a generic word like `Forwarding`
 would sooner or later pull in an unrelated test and silently double its runtime.
@@ -226,35 +229,51 @@ Why it is set up this way:
   whole entries, so the members of a fixture can land in different shards and fail there as
   unsatisfied. The script runs the two replays and the comparison itself, and stops before the
   comparison if a replay fails.
-- **The gtest shard variables are pinned to one shard.** A sharded CI run exports
-  `GTEST_TOTAL_SHARDS`/`GTEST_SHARD_INDEX`, and a replay that honoured them would compare only
-  one shard's slice of the shim surface, with no other entry covering the rest.
+- **Parity honours gtest sharding.** Sharded CI runs (such as TheRock's 4-shard `miopen` job,
+  which uses gtest-only sharding so every shard executes every matching ctest entry) export
+  `GTEST_TOTAL_SHARDS` and `GTEST_SHARD_INDEX`. `run_forwarding_parity.py` passes them to both
+  replays so each shard replays and compares its own disjoint slice of the shim surface, keeping
+  total parity work across shards equal to one replay per architecture. When `GTEST_TOTAL_SHARDS > 1`,
+  the script first checks `--gtest_list_tests` across all shards: it fails if the filter matches 0
+  enabled tests overall, and exits `77` (`SKIP_RETURN_CODE 77`) on excess shards when a small filter
+  has fewer matching tests than shards.
 - **One bare entry plus one per `ex_gpu_*` label.** CI selects tests by a tier label combined
   with an architecture filter, either `-L ^ex_gpu_<arch>$` on an architecture that
   `test_categories.yaml` declares or `-LE ex_gpu` elsewhere. No single entry survives both, so
   exactly one of these is selected under each. `ForwardingParityGpuLabels.cmake` takes the
   labels from the shared parser's output, so an architecture gets a parity entry exactly when
   the parser registers an enabled test for it, and stops the configure if the parser fails.
-  `forwarding_parity` goes on the bare entry only, so `ctest -L forwarding_parity` replays the
-  surface once.
-- **Tier labels are `quick`, `standard`, `comprehensive` and `full`,** so the harness runs in
-  every tier lane. Not `ffm-quick`/`ffm-full`: those run a fixed list of patterns on a tight
-  time budget.
-- **`wrapper_abi_check`, `wrapper_bare_link_check` and `forwarding_failure_modes` get the same
-  split.** They need no GPU, but on an architecture that `test_categories.yaml` declares, the
-  runner selects `-L ^<tier>$ -L ^ex_gpu_<arch>$`, which an entry with only tier labels does
-  not match. Each therefore also has one entry per `ex_gpu_*` label, such as
-  `wrapper_abi_check_ex_gpu_gfx110X`, so TheRock's GPU jobs run them. `miopen_add_wrapper_check`
-  registers the build-tree entries and `miopen_append_installed_wrapper_check` the packaged ones.
-  Select the bare entry by name with `ctest -R '^wrapper_abi_check$'`.
-  The per-architecture entries use the same label list as the parity entries, so an architecture
-  gets them only while it has an enabled suite.
-  `check_wrapper_registration.py` fails CI when an entry is missing, mislabelled, unexpected or
-  added twice, in the build tree and the packaged list. It compares against the labels of the
-  architectures with an enabled suite, so a label whose suites are all `DISABLED` is not
-  checked. It needs the bare parity entry, so it runs only on a `MIOPEN_TEST_DISCRETE=OFF`
-  configure (a build tree also needs a GPU or a `MIOPEN_TEST_GFX*` option).
-  `test_check_wrapper_registration` covers the check itself.
+  `forwarding_parity` goes on the bare full parity entry only, so `ctest -L forwarding_parity`
+  replays the whole shim surface once.
+- **Host wrapper checks and GPU parity use decoupled tier labels.** The four fast wrapper checks
+  (`wrapper_abi_check`, `wrapper_bare_link_check`, `forwarding_failure_modes`,
+  `wrapper_reentry_macro`) carry `quick;standard;comprehensive;full` (not `ffm-quick`/`ffm-full`,
+  which run a fixed list on a tight time budget). Full GPU parity (`miopen_gtest_forwarding_parity`)
+  carries `standard;comprehensive;full` with `--filter *HipdnnShim*`, so every new `HipdnnShim`
+  test automatically runs in `standard` without editing `CMakeLists.txt`. In combined builds,
+  `miopen_gtest_forwarding_parity_quick` carries `quick` only with
+  `MIOPEN_FORWARDING_PARITY_QUICK_FILTER` (default `Quick*/*HipdnnShim*`; set empty to omit GPU
+  parity from `quick`), keeping `quick` within its 5-minute budget without launching two parity
+  entries in `standard`. `test_categories.yaml` excludes `*HipdnnShim*` in all four tiers
+  (including `quick`) so no shim test runs a third time inside `miopen_gtest_<tier>_suite`.
+- **Fast wrapper checks run on shard 0 only.** `miopen_add_wrapper_check` and
+  `miopen_append_installed_wrapper_check` wrap `wrapper_abi_check`, `wrapper_bare_link_check`,
+  `forwarding_failure_modes`, and `wrapper_reentry_macro` with `script/run_on_first_shard.py` and
+  `SKIP_RETURN_CODE 77`. Shard 0 (or any local unsharded run) executes the check with
+  `GTEST_TOTAL_SHARDS=1`/`GTEST_SHARD_INDEX=0` pinned for the child (so `wrapper_reentry_macro`
+  runs all of its tests on shard 0); shards > 0 exit `77` immediately so each check runs once per
+  architecture. Select any bare entry by name with `ctest -R '^wrapper_abi_check$'`.
+  `check_wrapper_registration.py` fails CI if any entry is missing, mislabelled, unexpected,
+  repeated, missing `standard` parity coverage, pinning gtest shard variables on parity, missing
+  the first-shard wrapper or `SKIP_RETURN_CODE 77`, or missing `*HipdnnShim*` exclusions in
+  `test_categories.yaml` (and, with `--gtest-list`, if any `*HipdnnShim*` test in `miopen_gtest`
+  is uncovered). `test_check_wrapper_registration` covers the check itself.
+- **Two processes, not in-process mode switching.** Production wrapper stubs cache their resolved
+  route in function-local `static const` variables (`src/private/routing.hpp`), and
+  `routing.cpp` / `hipdnn_graph.cpp` cache mode, deny list, backend availability, handle maps, and
+  plan caches once per process. Running each mode in its own subprocess also isolates
+  `MIOPEN_USER_DB_PATH` and MIOpen's in-process invoker cache between replays, checks the startup
+  banner on stderr, and avoids leaking test-only routing hooks across the public ABI boundary.
 - **In a discrete build, only the `test_hipdnn_shim_*` binaries get entries.** Any other
   binary would replay a filter that matches nothing, and the comparison rejects two empty runs.
 - **No build-tree entry without a GPU.** The shim tests are all `GPU_` tests. A CPU test for
@@ -317,9 +336,12 @@ build output, so it carries only the tier labels. The component CI runs it in it
 configure-only wrapper-on tree. It uses `unittest` rather than `pytest`, because nothing
 installs `pytest` on a machine that builds MIOpen.
 
-Two cache variables tune the harness:
+Three cache variables tune the harness:
 
-- `MIOPEN_FORWARDING_PARITY_FILTER` (default `*HipdnnShim*`): the gtest filter replayed.
+- `MIOPEN_FORWARDING_PARITY_FILTER` (default `*HipdnnShim*`): the gtest filter replayed in
+  `standard`, `comprehensive`, and `full`.
+- `MIOPEN_FORWARDING_PARITY_QUICK_FILTER` (default `Quick*/*HipdnnShim*`): the bounded gtest
+  filter replayed in `quick` in combined builds (set empty to omit quick GPU parity).
 - `MIOPEN_FORWARDING_PARITY_TIMEOUT` (default `3600`): seconds per entry, covering both
   replays and the comparison.
 
