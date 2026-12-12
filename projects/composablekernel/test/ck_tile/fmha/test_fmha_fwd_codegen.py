@@ -5088,6 +5088,37 @@ int main() {
                 self.assertEqual(dispatch.select(**args), selected, changes)
             _check_filtered_out_features(self, dispatch, group=group, hdim_q=128)
 
+    def test_d128_short_prefill_bound(self):
+        # Batch-mode d128 on a grid of two (batch, head) pairs a CU (2 x 16 heads on 16
+        # CUs): qr_tdm_pingpong below 640 query rows, qr_tdm_sched from there on and on a
+        # grid of fewer pairs a CU.
+        pool, kernels = get_fwd_blobs(
+            ["gfx1250"], _SUPPORTED_DISPATCH_FILTER, 0, [128], "simplified"
+        )
+        dispatch = _CompiledDispatcher(self, pool, kernels, dispatch_only=True)
+        for rows, num_cus, expected in (
+            (576, 16, ("qr_tdm_pingpong", 128, 64, 64)),
+            (577, 16, ("qr_tdm_pingpong", 128, 128, 128)),
+            (639, 16, ("qr_tdm_pingpong", 128, 128, 128)),
+            (640, 16, ("qr_tdm_sched", 128, 128, 128)),
+            (641, 16, ("qr_tdm_sched", 128, 128, 128)),
+            (639, 17, ("qr_tdm_sched", 128, 128, 128)),
+        ):
+            with self.subTest(rows=rows, num_cus=num_cus):
+                self.assertEqual(
+                    dispatch.select(
+                        hdim_q=128,
+                        hdim_v=128,
+                        batch=2,
+                        nhead_q=16,
+                        nhead_k=16,
+                        seqlen_q=rows,
+                        seqlen_k=rows,
+                        num_cus=num_cus,
+                    ),
+                    expected,
+                )
+
     def test_head_cluster_dispatch(self):
         pool, kernels = get_fwd_blobs(
             ["gfx1250"],
@@ -5326,68 +5357,109 @@ int main() {
                         (rows, max_cluster, heads),
                     )
 
-    def test_fp8_decode_grids_of_the_pipelines_behind(self):
-        # The fp8-family 16-row tile takes decode on any grid but two kinds, which the
-        # pipelines behind it run. On 16 CUs:
-        # - at its own head dims, GQA whose query heads do not fold into a tile (8 rows x
-        #   4 query heads a KV head) on more workgroups than it keeps resident (3 a CU at
-        #   d64, 2 at d128, 1 at d256), a workgroup a query head;
-        # - MX in the d64 bucket on more than 3 and at most 5 workgroups a CU, a workgroup
-        #   a KV head where the query heads fold.
-        for dtype, qscale, scale_name in (("fp8", 1, "pertensor"), ("mxfp8", 4, "mx")):
+    def test_fp8_grid_bounds(self):
+        # Both sides of each grid bound of the fp8 family on 16 CUs, 4096 keys: (head
+        # dim, call) -> (pipeline, query rows of the tile).
+        pingpong, sched, qr_tdm = "qr_tdm_pingpong", "qr_tdm_fp8_sched", "qr_tdm"
+        # 8 rows x 4 query heads a KV head: a block a query head
+        gqa = dict(nhead_q=4, nhead_k=1, seqlen_q=8)
+        # one row a head: the 4 query heads of a KV head fold into a block
+        folded = dict(nhead_q=4, nhead_k=1, seqlen_q=1)
+        mha = dict(nhead_q=4, nhead_k=4, seqlen_q=8)
+        one_head = dict(nhead_q=1, nhead_k=1)
+        four_heads = dict(nhead_q=4, nhead_k=4)
+        causal = dict(mask=1, window_size_left=-1, window_size_right=0)
+
+        def group(batch, rows):
+            return dict(group=1, batch=batch, seqlen_q=batch * rows, max_seqlen_q=rows)
+
+        fp8 = [
+            # decode, GQA that does not fold: one round of blocks (3 a CU at d64, 2 at
+            # d128, 1 at d192 and d256), then a second
+            (64, dict(batch=12, **gqa), (pingpong, 16)),
+            (64, dict(batch=13, **gqa), (sched, 128)),
+            (128, dict(batch=8, **gqa), (pingpong, 16)),
+            (128, dict(batch=9, **gqa), (sched, 128)),
+            (192, dict(batch=4, **gqa), (pingpong, 16)),
+            (192, dict(batch=5, **gqa), (sched, 128)),
+            (256, dict(batch=4, **gqa), (pingpong, 16)),
+            (256, dict(batch=5, **gqa), (sched, 128)),
+            # (a smaller head dim, MHA and folded heads: any grid)
+            (56, dict(batch=13, **gqa), (pingpong, 16)),
+            (120, dict(batch=9, **gqa), (pingpong, 16)),
+            (64, dict(batch=100, **mha), (pingpong, 16)),
+            (64, dict(batch=200, **folded), (pingpong, 16)),
+            # d256 prefill at 128 rows: 2 blocks a CU, and 31 blocks on the 16 CUs
+            (256, dict(batch=4, nhead_q=8, nhead_k=8), (pingpong, 128)),
+            (256, dict(batch=31, **one_head), (sched, 128)),
+            (256, dict(nhead_q=8, nhead_k=8, **group(4, 128)), (pingpong, 128)),
+            (256, dict(**one_head, **group(31, 128)), (sched, 128)),
+            (256, dict(batch=4, nhead_q=8, nhead_k=8, **causal), (pingpong, 128)),
+            # (127 rows: under the tile's 128)
+            (256, dict(batch=8, nhead_q=8, nhead_k=8, seqlen_q=127), (sched, 128)),
+        ]
+        mxfp8 = [
+            # decode: the GQA rounds of fp8
+            (64, dict(batch=12, **gqa), (pingpong, 16)),
+            (64, dict(batch=13, **gqa), (sched, 128)),
+            (128, dict(batch=8, **gqa), (pingpong, 16)),
+            (128, dict(batch=9, **gqa), (sched, 128)),
+            (192, dict(batch=4, **gqa), (pingpong, 16)),
+            (192, dict(batch=5, **gqa), (sched, 128)),
+            (256, dict(batch=4, **gqa), (pingpong, 16)),
+            (256, dict(batch=5, **gqa), (sched, 128)),
+            # d64 leaves 3 < blocks a CU <= 5, a block a query head ...
+            (64, dict(batch=12, **mha), (pingpong, 16)),
+            (64, dict(batch=13, **mha), (sched, 128)),
+            (64, dict(batch=20, **mha), (sched, 128)),
+            (64, dict(batch=21, **mha), (pingpong, 16)),
+            # ... a block a KV head where the query heads fold ...
+            (64, dict(batch=48, **folded), (pingpong, 16)),
+            (64, dict(batch=49, **folded), (sched, 32)),
+            (64, dict(batch=80, **folded), (sched, 32)),
+            (64, dict(batch=81, **folded), (pingpong, 16)),
+            # ... at the head dims under it too (qr_tdm pads them); d128 has no such
+            # grids
+            (56, dict(batch=12, **mha), (pingpong, 16)),
+            (56, dict(batch=16, **mha), (qr_tdm, 128)),
+            (128, dict(batch=20, **mha), (pingpong, 16)),
+            # d192 past 16 rows: the 64-row tile under 128 rows on any grid, the 128-row
+            # tile from 2 blocks a CU on
+            (192, dict(batch=1, **four_heads, seqlen_q=16), (pingpong, 16)),
+            (192, dict(batch=1, **four_heads, seqlen_q=17), (pingpong, 64)),
+            (192, dict(batch=1, **four_heads, seqlen_q=64), (pingpong, 64)),
+            (192, dict(batch=1, **four_heads, seqlen_q=127), (pingpong, 64)),
+            (192, dict(batch=16, **four_heads, seqlen_q=127), (pingpong, 64)),
+            (192, dict(batch=1, **four_heads, seqlen_q=128), (sched, 128)),
+            (192, dict(batch=31, **one_head), (sched, 128)),
+            (192, dict(batch=32, **one_head), (pingpong, 128)),
+            (192, dict(**one_head, **group(31, 128)), (sched, 128)),
+            (192, dict(**one_head, **group(32, 128)), (pingpong, 128)),
+        ]
+        for dtype, qscale, scale_name, table in (
+            ("fp8", 1, "pertensor", fp8),
+            ("mxfp8", 4, "mx", mxfp8),
+        ):
             pool, kernels = get_fwd_blobs(
                 ["gfx1250"],
-                f"fmha_fwd_d*_{dtype}_batch_*_nbias_nmask_nlse_ndropout_nskip_"
-                f"{scale_name}_*",
+                f"fmha_fwd_d*_{dtype}_*_nbias_*_nlse_ndropout_nskip_{scale_name}_*",
                 0,
-                [64, 128, 256],
+                [64, 128, 192, 256],
                 "simplified",
             )
             dispatch = _CompiledDispatcher(self, pool, kernels)
-            tags = {index: k.F_pipeline.tag for k, index in dispatch.kernel_ids}
-
-            def pingpong(**case):
-                (selected,) = dispatch.run(
-                    dtype=dtype, qscale=qscale, seqlen_k=4096, num_cus=16, **case
-                )
-                return tags[selected] == "qr_tdm_pingpong"
-
-            for hdim, resident in ((64, 3), (128, 2), (256, 1)):
-                with self.subTest(dtype=dtype, hdim=hdim):
-                    band = dtype == "mxfp8" and hdim == 64
-                    for dim in (hdim, hdim - 8):
-                        shape = dict(hdim_q=dim, hdim_v=dim, seqlen_q=8)
-                        gqa = dict(nhead_q=4, nhead_k=1, **shape)
-                        one_round = 4 * resident
-                        self.assertTrue(pingpong(batch=one_round, **gqa))
-                        self.assertEqual(
-                            pingpong(batch=one_round + 1, **gqa),
-                            dim < hdim and not band,
-                            dim,
-                        )
-                        for workgroups_a_cu in (1, 3, 4, 5, 6, 8):
-                            self.assertEqual(
-                                pingpong(
-                                    batch=4 * workgroups_a_cu,
-                                    nhead_q=4,
-                                    nhead_k=4,
-                                    **shape,
-                                ),
-                                not (band and workgroups_a_cu in (4, 5)),
-                                (dim, workgroups_a_cu),
-                            )
-                    own = dict(hdim_q=hdim, hdim_v=hdim, nhead_k=1)
-                    # (81 workgroups on 16 CUs: more than 5 a CU)
-                    self.assertTrue(pingpong(batch=81, nhead_q=1, seqlen_q=8, **own))
-                    # one row a head folds 4 query heads into a tile
-                    for workgroups_a_cu in (3, 4, 5, 6):
-                        self.assertEqual(
-                            pingpong(
-                                batch=16 * workgroups_a_cu, nhead_q=4, seqlen_q=1, **own
-                            ),
-                            not (band and workgroups_a_cu in (4, 5)),
-                            workgroups_a_cu,
-                        )
+            for hdim, call, expected in table:
+                with self.subTest(dtype=dtype, hdim=hdim, **call):
+                    tile = dispatch.select(
+                        dtype=dtype,
+                        qscale=qscale,
+                        hdim_q=hdim,
+                        hdim_v=128 if hdim == 192 else hdim,
+                        seqlen_k=4096,
+                        num_cus=16,
+                        **{"seqlen_q": 128, **call},
+                    )
+                    self.assertEqual((tile[0], tile[2]), expected)
 
     def check_d128_grid_dispatch(self, small):
         # d128 at 1024 query rows: MX runs qr_tdm_fp8_sched on any grid; fp8 on the small
