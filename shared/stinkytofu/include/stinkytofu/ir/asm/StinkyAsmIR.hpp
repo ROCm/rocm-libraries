@@ -714,7 +714,8 @@ inline std::vector<std::string> getCallTargets(const StinkyInstruction& inst) {
     return {};
 }
 
-// Label names of basic-block targets for \p given branch instruction.
+// Label name of the basic-block target of \p inst, or nullptr. The pointer
+// refers to storage in \p inst. getBranchTargets() and getBranchTarget() wrap it.
 //
 // At most one target is returned today. Switch / multi-way branch semantics
 // (several labels from one terminator) are not modeled.
@@ -728,26 +729,34 @@ inline std::vector<std::string> getCallTargets(const StinkyInstruction& inst) {
 //   - First src is LiteralString → {that string} (raw .s s_branch /
 //   s_cbranch_*)
 //   - Otherwise → {}
-inline std::vector<std::string> getBranchTargets(const StinkyInstruction& inst) {
-    if (!isBranch(inst)) return {};
+inline const std::string* findBranchTarget(const StinkyInstruction& inst) {
+    if (!isBranch(inst)) return nullptr;
 
     if (const auto* label = inst.getModifier<LabelData>()) {
-        return {label->label};
+        return &label->label;
     }
 
-    if (isIndirectBranch(inst)) return {};
+    if (isIndirectBranch(inst)) return nullptr;
 
-    if (inst.getSrcRegs().empty()) return {};
+    if (inst.getSrcRegs().empty()) return nullptr;
     const StinkyRegister& targetReg = inst.getSrcRegs()[0];
-    if (targetReg.dataType != StinkyRegister::Type::LiteralString) return {};
-    return {targetReg.getLiteralString()};
+    if (targetReg.dataType != StinkyRegister::Type::LiteralString) return nullptr;
+    return &targetReg.getLiteralString();
+}
+
+inline std::vector<std::string> getBranchTargets(const StinkyInstruction& inst) {
+    const std::string* target = findBranchTarget(inst);
+    if (target == nullptr) return {};
+    return {*target};
 }
 
 // Single-target shim. Returns the first label from getBranchTargets(), or "" if
-// the instruction has no statically-known branch target label.
-inline std::string getBranchTarget(const StinkyInstruction& inst) {
-    auto targets = getBranchTargets(inst);
-    return targets.empty() ? std::string{} : targets.front();
+// the instruction has no statically-known branch target label. The reference
+// stays valid until \p inst is changed or destroyed.
+inline const std::string& getBranchTarget(const StinkyInstruction& inst) {
+    static const std::string kNoTarget;
+    const std::string* target = findBranchTarget(inst);
+    return target != nullptr ? *target : kNoTarget;
 }
 
 inline bool isWaitCnt(const StinkyInstruction& inst) {

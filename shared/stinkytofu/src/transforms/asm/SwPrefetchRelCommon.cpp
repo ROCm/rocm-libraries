@@ -124,18 +124,31 @@ bool instructionIsSGetpcB64(const StinkyInstruction& inst) {
     return inst.getUnifiedOpcode() == GFX::s_getpc_b64;
 }
 
-bool swPrefetchLabelNameExists(BasicBlock& bb, const std::string& name) {
-    for (IRList::iterator it = bb.begin(); it != bb.end(); ++it) {
-        IRBase* node = it.getNodePtr();
-        if (node->getType() != IRBase::IRType::StinkyTofu) continue;
-        StinkyInstruction& inst = getStinkyInst(it);
-        if (inst.getUnifiedOpcode() != GFX::LABEL) continue;
-        if (const LabelData* ld = inst.getModifier<LabelData>()) {
-            if (ld->label == name) return true;
+/// Label names of one block, read on first use. A grid walk inserts prefetches
+/// and waits but never labels, so one read serves every lookup in the walk and
+/// keeps the walk linear in the block instead of rescanning it per grid point.
+class SwPrefetchBlockLabels {
+   public:
+    explicit SwPrefetchBlockLabels(BasicBlock& bb) : bb_(bb) {}
+
+    bool contains(const std::string& name) {
+        if (!names_) {
+            names_.emplace();
+            for (IRList::iterator it = bb_.begin(); it != bb_.end(); ++it) {
+                IRBase* node = it.getNodePtr();
+                if (node->getType() != IRBase::IRType::StinkyTofu) continue;
+                StinkyInstruction& inst = getStinkyInst(it);
+                if (inst.getUnifiedOpcode() != GFX::LABEL) continue;
+                if (const LabelData* ld = inst.getModifier<LabelData>()) names_->insert(ld->label);
+            }
         }
+        return names_->count(name) != 0;
     }
-    return false;
-}
+
+   private:
+    BasicBlock& bb_;
+    std::optional<std::unordered_set<std::string>> names_;
+};
 
 /// klength simm5: 31 => 32 instruction cache lines (128 B each), same as CK `INST_PREFETCH`.
 static void addSwPrefetchInstPcRelOperands(StinkyInstruction& prefetchInst) {
@@ -503,6 +516,7 @@ SwPrefetchGridWalkResult walkSwPrefetchRelGridInBlock(
 
     std::unique_ptr<AsmIRBuilder> builder;
     if (allowMutate) builder = std::make_unique<AsmIRBuilder>(bb, archId);
+    SwPrefetchBlockLabels blockLabels(bb);
 
     int64_t totalBytes = 0;
     int64_t postCpCumul = 0;
@@ -614,7 +628,7 @@ SwPrefetchGridWalkResult walkSwPrefetchRelGridInBlock(
                 if (allowMutate && allowSwPrefetchInsertion && builder != nullptr) {
                     const std::string name =
                         std::string("label_SWprefetch_") + std::to_string(result.kNext);
-                    if (!swPrefetchLabelNameExists(bb, name)) {
+                    if (!blockLabels.contains(name)) {
                         labelOff[name] = globalPcAfter;
                         if (getpcRedirect) {
                             insertPrefetchBeforeGetpcAndRewalkWindow(
@@ -683,7 +697,7 @@ SwPrefetchGridWalkResult walkSwPrefetchRelGridInBlock(
             if (allowMutate && allowSwPrefetchInsertion && builder != nullptr) {
                 const std::string name =
                     std::string("label_SWprefetch_") + std::to_string(result.kNext);
-                if (!swPrefetchLabelNameExists(bb, name)) {
+                if (!blockLabels.contains(name)) {
                     labelOff[name] = blockEndGlobal;
                     appendSwPrefetchInstPcRel(bb, archId, *builder, &labelOff,
                                               blockGlobalByteOffset, totalBytes, asmSetSymbols,
@@ -742,6 +756,7 @@ SwPrefetchGridWalkResult walkSwPrefetchRelGridInBlockPerBbAnchor(
 
     std::unique_ptr<AsmIRBuilder> builder;
     if (allowMutate) builder = std::make_unique<AsmIRBuilder>(bb, archId);
+    SwPrefetchBlockLabels blockLabels(bb);
 
     int64_t totalBytes = 0;
     int64_t postCpCumul = 0;
@@ -853,7 +868,7 @@ SwPrefetchGridWalkResult walkSwPrefetchRelGridInBlockPerBbAnchor(
                 if (allowMutate && allowSwPrefetchInsertion && builder != nullptr) {
                     const std::string name =
                         swPrefetchPerBbRelLabelName(blockGlobalByteOffset, result.kNext);
-                    if (!swPrefetchLabelNameExists(bb, name)) {
+                    if (!blockLabels.contains(name)) {
                         labelOff[name] = globalPcAfter;
                         if (getpcRedirect) {
                             insertPrefetchBeforeGetpcAndRewalkWindow(
@@ -924,7 +939,7 @@ SwPrefetchGridWalkResult walkSwPrefetchRelGridInBlockPerBbAnchor(
             if (allowMutate && allowSwPrefetchInsertion && builder != nullptr) {
                 const std::string name =
                     swPrefetchPerBbRelLabelName(blockGlobalByteOffset, result.kNext);
-                if (!swPrefetchLabelNameExists(bb, name)) {
+                if (!blockLabels.contains(name)) {
                     labelOff[name] = blockEndGlobal;
                     appendSwPrefetchInstPcRel(bb, archId, *builder, &labelOff,
                                               blockGlobalByteOffset, totalBytes, asmSetSymbols,
@@ -1158,6 +1173,7 @@ void insertSwPrefetchLabels(BasicBlock& bb, int64_t blockGlobalByteOffset, GfxAr
     int64_t nextPrefetchBlockOffsetBeforeGetpc = 0;
 
     AsmIRBuilder builder(bb, archId);
+    SwPrefetchBlockLabels blockLabels(bb);
 
     for (IRList::iterator it = bb.begin(); it != bb.end(); ++it) {
         IRBase* node = it.getNodePtr();
@@ -1223,7 +1239,7 @@ void insertSwPrefetchLabels(BasicBlock& bb, int64_t blockGlobalByteOffset, GfxAr
             if (P <= globalPcBefore) break;
 
             const std::string name = std::string("label_SWprefetch_") + std::to_string(kNext);
-            if (!swPrefetchLabelNameExists(bb, name)) {
+            if (!blockLabels.contains(name)) {
                 if (allowSwPrefetchInsertion) {
                     // StinkyInstruction* lbl = builder.createLabel(name, 1);
                     // bb.insertIR(it, lbl);
@@ -1272,7 +1288,7 @@ void insertSwPrefetchLabels(BasicBlock& bb, int64_t blockGlobalByteOffset, GfxAr
         if (P > blockEndGlobal) break;
 
         const std::string name = std::string("label_SWprefetch_") + std::to_string(kNext);
-        if (!swPrefetchLabelNameExists(bb, name)) {
+        if (!blockLabels.contains(name)) {
             if (allowSwPrefetchInsertion) {
                 // StinkyInstruction* lbl = builder.createLabel(name, 1);
                 // bb.appendIR(lbl);

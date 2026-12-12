@@ -288,7 +288,7 @@ std::optional<bool> edgeScc(const BasicBlock& pred, const BasicBlock& succ) {
     const auto opcode = branch->getUnifiedOpcode();
     if (opcode != GFX::s_cbranch_scc0 && opcode != GFX::s_cbranch_scc1) return std::nullopt;
     const auto& succs = pred.getSuccessors();
-    const std::string target = getBranchTarget(*branch);
+    const std::string& target = getBranchTarget(*branch);
     if (succs.size() != 2 || (succs[0]->getLabel() == target) == (succs[1]->getLabel() == target))
         return std::nullopt;
     const bool taken = succ.getLabel() == target;

@@ -1109,211 +1109,147 @@ void matrixFmtsFromText(const std::string& text, std::string& fmtA, std::string&
     fmtB = grab("matrix_b_fmt:");
 }
 
-void fillLogicalOperands(LogicalInstruction* logical, const rocisa::Instruction* inst,
-                         const std::map<std::string, int>& asmCaps, bool hasVgprMsb,
-                         GfxArchID archId) {
-    if (dynamic_cast<const rocisa::SDelayAlu*>(inst) ||
-        dynamic_cast<const rocisa::SWaitCnt*>(inst) ||
-        dynamic_cast<const rocisa::_SWaitCnt*>(inst) ||
-        dynamic_cast<const rocisa::_SWaitLoadcnt*>(inst) ||
-        dynamic_cast<const rocisa::_SWaitDscnt*>(inst) ||
-        dynamic_cast<const rocisa::_SWaitKMcnt*>(inst) ||
-        dynamic_cast<const rocisa::_SWaitCntVscnt*>(inst) ||
-        dynamic_cast<const rocisa::_SWaitStorecnt*>(inst) ||
-        dynamic_cast<const rocisa::SBarrier*>(inst) ||
-        dynamic_cast<const rocisa::SWaitAlu*>(inst)) {
-        return;
-    }
+// What the conversion decides from a rocisa item's dynamic type alone. Each
+// answer comes from a chain of dynamic_casts, and on a kernel of several hundred
+// thousand instructions those chains cost more than the rest of the conversion,
+// so a type is classified once per conversion (classifyRocisaType) and later
+// items of that type reuse the answers.
+enum class ItemKind : uint8_t {
+    TextBlock,
+    Label,
+    ValueSet,
+    ValueIf,
+    ValueEndif,
+    MacroText,
+    Module,
+    Instruction,
+    Unsupported,
+};
 
-    if (const auto* mfma = dynamic_cast<const rocisa::MFMAInstruction*>(inst)) {
-        if (mfma->acc) {
-            StinkyRegister dst = toStinkyRegister(mfma->acc.get(), hasVgprMsb, archId);
-            if (dst.isValid()) logical->dests.push_back(dst);
-        }
-        if (mfma->a) {
-            StinkyRegister src = toStinkyRegister(mfma->a.get(), hasVgprMsb, archId);
-            if (src.isValid()) logical->srcs.push_back(src);
-        }
-        if (mfma->b) {
-            StinkyRegister src = toStinkyRegister(mfma->b.get(), hasVgprMsb, archId);
-            if (src.isValid()) logical->srcs.push_back(src);
-        }
-        StinkyRegister acc2 = mfma->acc2.has_value()
-                                  ? toStinkyRegister(*mfma->acc2, hasVgprMsb, archId)
-                                  : StinkyRegister(mfma->acc2_imm);
-        if (acc2.isValid()) logical->srcs.push_back(acc2);
-        return;
-    }
+// Which typed special data applyLogicalPayload attaches.
+enum class SpecialPayload : uint8_t {
+    None,
+    MFMA,
+    MXMFMA,
+    SMFMA,
+    SBarrier,
+    SWaitAlu,
+    SDelayAlu,
+    SSetPCB64,
+    SSwapPCB64,
+};
 
-    for (const InstructionInput& dst : inst->getDstParams()) {
-        StinkyRegister reg = toStinkyRegister(dst, hasVgprMsb, archId);
-        if (reg.isValid()) logical->dests.push_back(reg);
-    }
+// Which wait-count form applyLogicalPayload reads.
+enum class WaitPayload : uint8_t {
+    None,
+    SWaitCnt,
+    LegacySWaitCnt,
+    Loadcnt,
+    Dscnt,
+    KMcnt,
+    Vscnt,
+    Storecnt,
+};
 
-    std::vector<InstructionInput> srcParams = inst->getSrcParams();
-    if (dynamic_cast<const rocisa::BufferAtomicAddF32*>(inst) ||
-        dynamic_cast<const rocisa::BufferAtomicCmpswapB32*>(inst) ||
-        dynamic_cast<const rocisa::BufferAtomicCmpswapB64*>(inst)) {
-        if (!srcParams.empty()) srcParams.erase(srcParams.begin());
+// Which encoding modifiers applyLogicalPayload translates.
+enum class ModifierPayload : uint8_t {
+    None,
+    DSLoad,
+    DSStore,
+    FLATRead,
+    FLATStore,
+    GLOBALLoad,
+    TensorLoad,
+    TensorStore,
+    MUBUFRead,
+    MUBUFStore,
+    GLOBALStore,
+    SMemLoad,
+    SMemStore,
+    SMemAtomicDec,
+    Common,
+    GlobalWb,
+    GlobalInv,
+    GlobalPrefetch,
+};
+
+struct RocisaTypeDispatch {
+    ItemKind kind = ItemKind::Unsupported;
+    // The fields below are set for ItemKind::Instruction only.
+    std::string className;
+    logical::Opcode opcode = logical::UNKNOWN;
+    bool noOperands = false;
+    bool isMfma = false;
+    bool dropsFirstSrc = false;
+    bool isLShiftLeftAddU32 = false;
+    SpecialPayload special = SpecialPayload::None;
+    WaitPayload wait = WaitPayload::None;
+    ModifierPayload modifier = ModifierPayload::None;
+};
+
+ItemKind itemKindOf(const rocisa::Item* item) {
+    if (dynamic_cast<const rocisa::TextBlock*>(item)) return ItemKind::TextBlock;
+    if (dynamic_cast<const rocisa::Label*>(item)) return ItemKind::Label;
+    if (dynamic_cast<const rocisa::ValueSet*>(item)) return ItemKind::ValueSet;
+    if (dynamic_cast<const rocisa::ValueIf*>(item)) return ItemKind::ValueIf;
+    if (dynamic_cast<const rocisa::ValueEndif*>(item)) return ItemKind::ValueEndif;
+    if (dynamic_cast<const rocisa::Macro*>(item) ||
+        dynamic_cast<const rocisa::MacroInstruction*>(item)) {
+        return ItemKind::MacroText;
     }
-    if (typeid(*inst) == typeid(rocisa::VLShiftLeftAddU32) && asmCap(asmCaps, "HasAddLshl")) {
-        if (srcParams.size() >= 3) std::swap(srcParams[1], srcParams[2]);
-    }
-    for (const InstructionInput& src : srcParams) {
-        StinkyRegister reg = toStinkyRegister(src, hasVgprMsb, archId);
-        if (reg.isValid()) logical->srcs.push_back(reg);
-    }
+    if (dynamic_cast<const rocisa::Module*>(item)) return ItemKind::Module;
+    if (dynamic_cast<const rocisa::Instruction*>(item)) return ItemKind::Instruction;
+    return ItemKind::Unsupported;
 }
 
-void applyLogicalPayload(LogicalInstruction* logical, const rocisa::Instruction* inst,
-                         const std::map<std::string, int>& asmCaps) {
-    if (const auto* mfma = dynamic_cast<const rocisa::MFMAInstruction*>(inst)) {
-        const int m = mfma->variant.size() > 0 ? mfma->variant[0] : 0;
-        const int n = mfma->variant.size() > 1 ? mfma->variant[1] : 0;
-        const int k = mfma->variant.size() > 2 ? mfma->variant[2] : 0;
-        const int blocks = mfma->variant.size() > 3 ? mfma->variant[3] : 1;
-        const bool scaled = mfma->forceScaledWMMA();
-        const bool hasF8 = asmCap(asmCaps, "HasWMMA_f8f6f4") != 0;
-        std::string fmtA;
-        std::string fmtB;
-        if (hasF8) matrixFmtsFromText(mfma->toString(), fmtA, fmtB);
-        const int negSrcs = mfma->neg ? (asmCap(asmCaps, "HasWMMA_V1") ? 3 : 2) : 0;
-        logical->setSpecialData(new MFMAData(mfma->typeConvert(mfma->instType),
-                                             mfma->typeConvert(mfma->accType), m, n, k, blocks,
-                                             mfma->mfma1k, mfma->neg, mfma->reuseA, mfma->reuseB,
-                                             fmtA, fmtB, scaled, scaled && hasF8, negSrcs));
-    } else if (const auto* mxmfma = dynamic_cast<const rocisa::MXMFMAInstruction*>(inst)) {
-        const int m = mxmfma->variant.size() > 0 ? mxmfma->variant[0] : 0;
-        const int n = mxmfma->variant.size() > 1 ? mxmfma->variant[1] : 0;
-        const int k = mxmfma->variant.size() > 2 ? mxmfma->variant[2] : 0;
-        // Per-matrix input formats (matrix_a_fmt:MATRIX_FMT_FP4 ...) are parsed
-        // back out of the printed instruction, exactly as the MFMA branch does.
-        std::string fmtA;
-        std::string fmtB;
-        matrixFmtsFromText(mxmfma->toString(), fmtA, fmtB);
-        // rocisa MXMFMAInstruction maps the per-matrix MX scale datatype to
-        // matrix_{a,b}_scale_fmt: INST_F8 -> E4M3 (2), INST_E5M3 -> E5M3 (1),
-        // anything else -> no modifier. ToStinkyAsmPass re-derives the enum from
-        // these strings (scaleFmtFromStr), so emit the tokens it recognizes.
-        auto scaleTypeStr = [](rocisa::InstType t) -> std::string {
-            if (t == rocisa::InstType::INST_F8) return "fp8";
-            if (t == rocisa::InstType::INST_E5M3) return "e5m3";
-            return "";
-        };
-        logical->setSpecialData(new MXMFMAData(
-            mxmfma->typeConvert(), "f32", scaleTypeStr(mxmfma->mxScaleAType),
-            scaleTypeStr(mxmfma->mxScaleBType), m, n, k, mxmfma->block, mxmfma->reuseA,
-            mxmfma->reuseB, fmtA, fmtB, mxmfma->mxScaleASel, mxmfma->mxScaleBSel));
-    } else if (const auto* smfma = dynamic_cast<const rocisa::SMFMAInstruction*>(inst)) {
-        const int m = smfma->variant.size() > 0 ? smfma->variant[0] : 0;
-        const int n = smfma->variant.size() > 1 ? smfma->variant[1] : 0;
-        const int k = smfma->variant.size() > 2 ? smfma->variant[2] : 0;
-        const int blocks = smfma->variant.size() > 3 ? smfma->variant[3] : 1;
-        logical->setSpecialData(new SMFMAData(smfma->typeConvert(smfma->instType),
-                                              smfma->typeConvert(smfma->accType), m, n, k, blocks,
-                                              smfma->mfma1k, smfma->neg));
-    } else if (const auto* barrier = dynamic_cast<const rocisa::SBarrier*>(inst)) {
-        logical->setSpecialData(new SBarrierLogicalData(barrier->getSeparate(), barrier->getWait(),
-                                                        barrier->getClusterBarrier(),
-                                                        barrier->getTensorcnt()));
-    } else if (const auto* waitAlu = dynamic_cast<const rocisa::SWaitAlu*>(inst)) {
-        logical->setSpecialData(new SWaitAluLogicalData(
-            waitAlu->getVaVdst(), waitAlu->getVaSdst(), waitAlu->getVaSsrc(), waitAlu->getHoldCnt(),
-            waitAlu->getVmVsrc(), waitAlu->getVaVcc(), waitAlu->getSaSdst()));
-    } else if (const auto* delay = dynamic_cast<const rocisa::SDelayAlu*>(inst)) {
-        logical->sdelayalu = convertSDelayAluData(delay);
-    } else if (const auto* setpc = dynamic_cast<const rocisa::SSetPCB64*>(inst)) {
-        if (!setpc->longBranchLabel.empty()) logical->longBranchLabel = setpc->longBranchLabel;
-    } else if (const auto* swappc = dynamic_cast<const rocisa::SSwapPCB64*>(inst)) {
-        // s_swappc_b64 carries its possible callee entry labels. Path 1 attaches
-        // these as CallTargetData in legalizeInstruction; carry them through logical
-        // IR so ToStinkyAsmPass can reattach the same modifier. Calls have no label
-        // operand fallback (getCallTargets reads only CallTargetData), so this is
-        // mandatory for the asm IR to match path 1.
-        if (!swappc->calleeFuncs.empty()) logical->callTargets = swappc->calleeFuncs;
-    }
+SpecialPayload specialPayloadOf(const rocisa::Instruction* inst) {
+    if (dynamic_cast<const rocisa::MFMAInstruction*>(inst)) return SpecialPayload::MFMA;
+    if (dynamic_cast<const rocisa::MXMFMAInstruction*>(inst)) return SpecialPayload::MXMFMA;
+    if (dynamic_cast<const rocisa::SMFMAInstruction*>(inst)) return SpecialPayload::SMFMA;
+    if (dynamic_cast<const rocisa::SBarrier*>(inst)) return SpecialPayload::SBarrier;
+    if (dynamic_cast<const rocisa::SWaitAlu*>(inst)) return SpecialPayload::SWaitAlu;
+    if (dynamic_cast<const rocisa::SDelayAlu*>(inst)) return SpecialPayload::SDelayAlu;
+    if (dynamic_cast<const rocisa::SSetPCB64*>(inst)) return SpecialPayload::SSetPCB64;
+    if (dynamic_cast<const rocisa::SSwapPCB64*>(inst)) return SpecialPayload::SSwapPCB64;
+    return SpecialPayload::None;
+}
 
-    std::array<int, 7> counts{-1, -1, -1, -1, -1, -1, -1};
-    if (asmCaps.count("MaxLgkmcnt")) counts[5] = asmCaps.at("MaxLgkmcnt");
-    if (asmCaps.count("MaxVmcnt")) counts[6] = asmCaps.at("MaxVmcnt");
-    bool hasWait = false;
-    if (const auto* wait = dynamic_cast<const rocisa::SWaitCnt*>(inst)) {
-        counts[0] = wait->vlcnt;
-        counts[1] = wait->vscnt;
-        counts[3] = wait->dscnt;
-        counts[4] = wait->kmcnt;
-        hasWait = true;
-    } else if (const auto* wait = dynamic_cast<const rocisa::_SWaitCnt*>(inst)) {
-        counts[2] = wait->getLgkmcnt();
-        counts[0] = wait->getVmcnt();
-        hasWait = true;
-    } else if (const auto* wait = dynamic_cast<const rocisa::_SWaitLoadcnt*>(inst)) {
-        const int cap = asmCap(asmCaps, "MaxLoadcnt");
-        counts[0] = cap > 0 ? std::min(wait->getLoadcnt(), cap) : wait->getLoadcnt();
-        hasWait = true;
-    } else if (const auto* wait = dynamic_cast<const rocisa::_SWaitDscnt*>(inst)) {
-        const int cap = asmCap(asmCaps, "MaxDscnt");
-        counts[3] = cap > 0 ? std::min(wait->getDscnt(), cap) : wait->getDscnt();
-        hasWait = true;
-    } else if (const auto* wait = dynamic_cast<const rocisa::_SWaitKMcnt*>(inst)) {
-        counts[4] = wait->getKmcnt();
-        hasWait = true;
-    } else if (const auto* wait = dynamic_cast<const rocisa::_SWaitCntVscnt*>(inst)) {
-        counts[1] = wait->getVscnt();
-        hasWait = true;
-    } else if (const auto* wait = dynamic_cast<const rocisa::_SWaitStorecnt*>(inst)) {
-        // gfx12 legalizeWaitCnt emits s_wait_storecnt from the vscnt slot.
-        counts[1] = wait->getStorecnt();
-        hasWait = true;
-    }
-    if (hasWait) logical->swaitcnt = counts;
+WaitPayload waitPayloadOf(const rocisa::Instruction* inst) {
+    if (dynamic_cast<const rocisa::SWaitCnt*>(inst)) return WaitPayload::SWaitCnt;
+    if (dynamic_cast<const rocisa::_SWaitCnt*>(inst)) return WaitPayload::LegacySWaitCnt;
+    if (dynamic_cast<const rocisa::_SWaitLoadcnt*>(inst)) return WaitPayload::Loadcnt;
+    if (dynamic_cast<const rocisa::_SWaitDscnt*>(inst)) return WaitPayload::Dscnt;
+    if (dynamic_cast<const rocisa::_SWaitKMcnt*>(inst)) return WaitPayload::KMcnt;
+    if (dynamic_cast<const rocisa::_SWaitCntVscnt*>(inst)) return WaitPayload::Vscnt;
+    if (dynamic_cast<const rocisa::_SWaitStorecnt*>(inst)) return WaitPayload::Storecnt;
+    return WaitPayload::None;
+}
 
-    if (const auto* typed = dynamic_cast<const rocisa::DSLoadInstruction*>(inst)) {
-        if (typed->ds) logical->ds = convertDSModifiers(*typed->ds);
-    } else if (const auto* typed = dynamic_cast<const rocisa::DSStoreInstruction*>(inst)) {
-        if (typed->ds) logical->ds = convertDSModifiers(*typed->ds);
-    } else if (const auto* typed = dynamic_cast<const rocisa::FLATReadInstruction*>(inst)) {
-        if (typed->flat) logical->flat = convertFLATModifiers(*typed->flat, asmCaps);
-    } else if (const auto* typed = dynamic_cast<const rocisa::FLATStoreInstruction*>(inst)) {
-        if (typed->flat) logical->flat = convertFLATModifiers(*typed->flat, asmCaps);
-    } else if (const auto* typed = dynamic_cast<const rocisa::GLOBALLoadInstruction*>(inst)) {
-        if (typed->modifier) logical->global = convertGLOBALModifiers(*typed->modifier, asmCaps);
-    } else if (const auto* typed = dynamic_cast<const rocisa::TensorLoadToLds*>(inst)) {
-        if (typed->tensor) logical->tensor = convertTENSORModifiers(*typed->tensor);
-    } else if (const auto* typed = dynamic_cast<const rocisa::TensorStoreFromLds*>(inst)) {
-        if (typed->tensor) logical->tensor = convertTENSORModifiers(*typed->tensor);
-    } else if (const auto* typed = dynamic_cast<const rocisa::MUBUFReadInstruction*>(inst)) {
-        logical->mubuf = buildMUBUFModifiersForBufferOp(typed->mubuf, typed->vaddr.get(), asmCaps);
-    } else if (const auto* typed = dynamic_cast<const rocisa::MUBUFStoreInstruction*>(inst)) {
-        logical->mubuf = buildMUBUFModifiersForBufferOp(typed->mubuf, typed->vaddr.get(), asmCaps);
-    } else if (const auto* typed = globalStoreWithModifiers(inst)) {
-        if (typed->modifier) logical->global = convertGLOBALModifiers(*typed->modifier, asmCaps);
-    } else if (const auto* typed = dynamic_cast<const rocisa::SMemLoadInstruction*>(inst)) {
-        if (typed->smem) logical->smem = convertSMEMModifiers(*typed->smem, asmCaps);
-    } else if (const auto* typed = dynamic_cast<const rocisa::SMemStoreInstruction*>(inst)) {
-        if (typed->smem) logical->smem = convertSMEMModifiers(*typed->smem, asmCaps);
-    } else if (const auto* typed = dynamic_cast<const rocisa::SMemAtomicDecInstruction*>(inst)) {
-        if (typed->smem) logical->smem = convertSMEMModifiers(*typed->smem, asmCaps);
-    } else if (const auto* typed = dynamic_cast<const rocisa::CommonInstruction*>(inst)) {
-        if (typed->vop3) logical->vop3 = convertVOP3PModifiers(*typed->vop3);
-        if (typed->sdwa) logical->sdwa = convertSDWAModifiers(*typed->sdwa);
-        if (typed->dpp) logical->dpp = convertDPPModifiers(*typed->dpp);
-        setTrue16FromCommon(logical, typed);
-    } else if (const auto* typed = dynamic_cast<const rocisa::GlobalWb*>(inst)) {
-        logical->cacheScope = CacheScopeModifiers(convertMUBUFScope(typed->scope));
-    } else if (const auto* typed = dynamic_cast<const rocisa::GlobalInv*>(inst)) {
-        logical->cacheScope = CacheScopeModifiers(convertMUBUFScope(typed->scope));
-    } else if (const auto* typed = dynamic_cast<const rocisa::GlobalPrefetchB8*>(inst)) {
-        if (const auto& gm = typed->getModifier()) {
-            logical->global = stinkytofu::GLOBALModifiers(gm->offset, convertTemporalHint(gm->th),
-                                                          convertMUBUFScope(gm->scope));
-        }
+ModifierPayload modifierPayloadOf(const rocisa::Instruction* inst) {
+    if (dynamic_cast<const rocisa::DSLoadInstruction*>(inst)) return ModifierPayload::DSLoad;
+    if (dynamic_cast<const rocisa::DSStoreInstruction*>(inst)) return ModifierPayload::DSStore;
+    if (dynamic_cast<const rocisa::FLATReadInstruction*>(inst)) return ModifierPayload::FLATRead;
+    if (dynamic_cast<const rocisa::FLATStoreInstruction*>(inst)) return ModifierPayload::FLATStore;
+    if (dynamic_cast<const rocisa::GLOBALLoadInstruction*>(inst)) {
+        return ModifierPayload::GLOBALLoad;
     }
-
-    if (auto memToken = inst->getMemToken()) logical->memtoken = memToken->tokens;
-    // The action has to survive the logical detour; the frame passes read it off the asm.
-    if (auto girAction = inst->getGirActionData())
-        logical->giraction = stinkytofu::girActionOf(*girAction);
+    if (dynamic_cast<const rocisa::TensorLoadToLds*>(inst)) return ModifierPayload::TensorLoad;
+    if (dynamic_cast<const rocisa::TensorStoreFromLds*>(inst)) return ModifierPayload::TensorStore;
+    if (dynamic_cast<const rocisa::MUBUFReadInstruction*>(inst)) return ModifierPayload::MUBUFRead;
+    if (dynamic_cast<const rocisa::MUBUFStoreInstruction*>(inst)) {
+        return ModifierPayload::MUBUFStore;
+    }
+    if (globalStoreWithModifiers(inst)) return ModifierPayload::GLOBALStore;
+    if (dynamic_cast<const rocisa::SMemLoadInstruction*>(inst)) return ModifierPayload::SMemLoad;
+    if (dynamic_cast<const rocisa::SMemStoreInstruction*>(inst)) return ModifierPayload::SMemStore;
+    if (dynamic_cast<const rocisa::SMemAtomicDecInstruction*>(inst)) {
+        return ModifierPayload::SMemAtomicDec;
+    }
+    if (dynamic_cast<const rocisa::CommonInstruction*>(inst)) return ModifierPayload::Common;
+    if (dynamic_cast<const rocisa::GlobalWb*>(inst)) return ModifierPayload::GlobalWb;
+    if (dynamic_cast<const rocisa::GlobalInv*>(inst)) return ModifierPayload::GlobalInv;
+    if (dynamic_cast<const rocisa::GlobalPrefetchB8*>(inst)) return ModifierPayload::GlobalPrefetch;
+    return ModifierPayload::None;
 }
 
 logical::Opcode logicalOpcodeFor(const rocisa::Instruction& inst, const std::string& className) {
@@ -1340,18 +1276,353 @@ logical::Opcode logicalOpcodeFor(const rocisa::Instruction& inst, const std::str
     return logical::parseOpcode(className.c_str());
 }
 
-std::shared_ptr<LogicalInstruction> createLogicalFromRocisa(
-    const rocisa::Instruction& inst, const std::map<std::string, int>& asmCaps, bool hasVgprMsb,
-    GfxArchID archId) {
-    const std::string className = rocisaClassName(inst);
-    const logical::Opcode opcode = logicalOpcodeFor(inst, className);
-    if (opcode == logical::UNKNOWN) {
-        throw std::runtime_error("no logical opcode for rocisa::" + className);
+RocisaTypeDispatch classifyRocisaType(const rocisa::Item* item) {
+    RocisaTypeDispatch d;
+    d.kind = itemKindOf(item);
+    if (d.kind != ItemKind::Instruction) return d;
+    const auto* inst = static_cast<const rocisa::Instruction*>(item);
+    d.className = rocisaClassName(*inst);
+    d.opcode = logicalOpcodeFor(*inst, d.className);
+    // Waits, barriers and the ALU delay carry their meaning in the payload, not in operands.
+    d.noOperands = dynamic_cast<const rocisa::SDelayAlu*>(inst) ||
+                   dynamic_cast<const rocisa::SWaitCnt*>(inst) ||
+                   dynamic_cast<const rocisa::_SWaitCnt*>(inst) ||
+                   dynamic_cast<const rocisa::_SWaitLoadcnt*>(inst) ||
+                   dynamic_cast<const rocisa::_SWaitDscnt*>(inst) ||
+                   dynamic_cast<const rocisa::_SWaitKMcnt*>(inst) ||
+                   dynamic_cast<const rocisa::_SWaitCntVscnt*>(inst) ||
+                   dynamic_cast<const rocisa::_SWaitStorecnt*>(inst) ||
+                   dynamic_cast<const rocisa::SBarrier*>(inst) ||
+                   dynamic_cast<const rocisa::SWaitAlu*>(inst);
+    d.isMfma = dynamic_cast<const rocisa::MFMAInstruction*>(inst) != nullptr;
+    d.dropsFirstSrc = dynamic_cast<const rocisa::BufferAtomicAddF32*>(inst) ||
+                      dynamic_cast<const rocisa::BufferAtomicCmpswapB32*>(inst) ||
+                      dynamic_cast<const rocisa::BufferAtomicCmpswapB64*>(inst);
+    d.isLShiftLeftAddU32 = typeid(*inst) == typeid(rocisa::VLShiftLeftAddU32);
+    d.special = specialPayloadOf(inst);
+    d.wait = waitPayloadOf(inst);
+    d.modifier = modifierPayloadOf(inst);
+    return d;
+}
+
+// Per-conversion memo of classifyRocisaType. It is keyed by the type_info
+// address: a type whose type_info is duplicated across shared objects only
+// takes a second entry, never a wrong one.
+class RocisaDispatchCache {
+   public:
+    const RocisaTypeDispatch& get(const rocisa::Item* item) {
+        auto [it, inserted] = byType_.try_emplace(&typeid(*item));
+        if (inserted) it->second = classifyRocisaType(item);
+        return it->second;
     }
-    LogicalInstruction* logical = IRBase::createIR<LogicalInstruction>(opcode);
+
+   private:
+    std::unordered_map<const std::type_info*, RocisaTypeDispatch> byType_;
+};
+
+void fillLogicalOperands(LogicalInstruction* logical, const rocisa::Instruction* inst,
+                         const RocisaTypeDispatch& dispatch,
+                         const std::map<std::string, int>& asmCaps, bool hasVgprMsb,
+                         GfxArchID archId) {
+    if (dispatch.noOperands) return;
+
+    if (dispatch.isMfma) {
+        const auto* mfma = static_cast<const rocisa::MFMAInstruction*>(inst);
+        if (mfma->acc) {
+            StinkyRegister dst = toStinkyRegister(mfma->acc.get(), hasVgprMsb, archId);
+            if (dst.isValid()) logical->dests.push_back(dst);
+        }
+        if (mfma->a) {
+            StinkyRegister src = toStinkyRegister(mfma->a.get(), hasVgprMsb, archId);
+            if (src.isValid()) logical->srcs.push_back(src);
+        }
+        if (mfma->b) {
+            StinkyRegister src = toStinkyRegister(mfma->b.get(), hasVgprMsb, archId);
+            if (src.isValid()) logical->srcs.push_back(src);
+        }
+        StinkyRegister acc2 = mfma->acc2.has_value()
+                                  ? toStinkyRegister(*mfma->acc2, hasVgprMsb, archId)
+                                  : StinkyRegister(mfma->acc2_imm);
+        if (acc2.isValid()) logical->srcs.push_back(acc2);
+        return;
+    }
+
+    for (const InstructionInput& dst : inst->getDstParams()) {
+        StinkyRegister reg = toStinkyRegister(dst, hasVgprMsb, archId);
+        if (reg.isValid()) logical->dests.push_back(reg);
+    }
+
+    std::vector<InstructionInput> srcParams = inst->getSrcParams();
+    if (dispatch.dropsFirstSrc) {
+        if (!srcParams.empty()) srcParams.erase(srcParams.begin());
+    }
+    if (dispatch.isLShiftLeftAddU32 && asmCap(asmCaps, "HasAddLshl")) {
+        if (srcParams.size() >= 3) std::swap(srcParams[1], srcParams[2]);
+    }
+    for (const InstructionInput& src : srcParams) {
+        StinkyRegister reg = toStinkyRegister(src, hasVgprMsb, archId);
+        if (reg.isValid()) logical->srcs.push_back(reg);
+    }
+}
+
+void applyLogicalPayload(LogicalInstruction* logical, const rocisa::Instruction* inst,
+                         const RocisaTypeDispatch& dispatch,
+                         const std::map<std::string, int>& asmCaps) {
+    switch (dispatch.special) {
+        case SpecialPayload::MFMA: {
+            const auto* mfma = static_cast<const rocisa::MFMAInstruction*>(inst);
+            const int m = mfma->variant.size() > 0 ? mfma->variant[0] : 0;
+            const int n = mfma->variant.size() > 1 ? mfma->variant[1] : 0;
+            const int k = mfma->variant.size() > 2 ? mfma->variant[2] : 0;
+            const int blocks = mfma->variant.size() > 3 ? mfma->variant[3] : 1;
+            const bool scaled = mfma->forceScaledWMMA();
+            const bool hasF8 = asmCap(asmCaps, "HasWMMA_f8f6f4") != 0;
+            std::string fmtA;
+            std::string fmtB;
+            if (hasF8) matrixFmtsFromText(mfma->toString(), fmtA, fmtB);
+            const int negSrcs = mfma->neg ? (asmCap(asmCaps, "HasWMMA_V1") ? 3 : 2) : 0;
+            logical->setSpecialData(
+                new MFMAData(mfma->typeConvert(mfma->instType), mfma->typeConvert(mfma->accType), m,
+                             n, k, blocks, mfma->mfma1k, mfma->neg, mfma->reuseA, mfma->reuseB,
+                             fmtA, fmtB, scaled, scaled && hasF8, negSrcs));
+            break;
+        }
+        case SpecialPayload::MXMFMA: {
+            const auto* mxmfma = static_cast<const rocisa::MXMFMAInstruction*>(inst);
+            const int m = mxmfma->variant.size() > 0 ? mxmfma->variant[0] : 0;
+            const int n = mxmfma->variant.size() > 1 ? mxmfma->variant[1] : 0;
+            const int k = mxmfma->variant.size() > 2 ? mxmfma->variant[2] : 0;
+            // Per-matrix input formats (matrix_a_fmt:MATRIX_FMT_FP4 ...) are parsed
+            // back out of the printed instruction, exactly as the MFMA branch does.
+            std::string fmtA;
+            std::string fmtB;
+            matrixFmtsFromText(mxmfma->toString(), fmtA, fmtB);
+            // rocisa MXMFMAInstruction maps the per-matrix MX scale datatype to
+            // matrix_{a,b}_scale_fmt: INST_F8 -> E4M3 (2), INST_E5M3 -> E5M3 (1),
+            // anything else -> no modifier. ToStinkyAsmPass re-derives the enum from
+            // these strings (scaleFmtFromStr), so emit the tokens it recognizes.
+            auto scaleTypeStr = [](rocisa::InstType t) -> std::string {
+                if (t == rocisa::InstType::INST_F8) return "fp8";
+                if (t == rocisa::InstType::INST_E5M3) return "e5m3";
+                return "";
+            };
+            logical->setSpecialData(new MXMFMAData(
+                mxmfma->typeConvert(), "f32", scaleTypeStr(mxmfma->mxScaleAType),
+                scaleTypeStr(mxmfma->mxScaleBType), m, n, k, mxmfma->block, mxmfma->reuseA,
+                mxmfma->reuseB, fmtA, fmtB, mxmfma->mxScaleASel, mxmfma->mxScaleBSel));
+            break;
+        }
+        case SpecialPayload::SMFMA: {
+            const auto* smfma = static_cast<const rocisa::SMFMAInstruction*>(inst);
+            const int m = smfma->variant.size() > 0 ? smfma->variant[0] : 0;
+            const int n = smfma->variant.size() > 1 ? smfma->variant[1] : 0;
+            const int k = smfma->variant.size() > 2 ? smfma->variant[2] : 0;
+            const int blocks = smfma->variant.size() > 3 ? smfma->variant[3] : 1;
+            logical->setSpecialData(new SMFMAData(smfma->typeConvert(smfma->instType),
+                                                  smfma->typeConvert(smfma->accType), m, n, k,
+                                                  blocks, smfma->mfma1k, smfma->neg));
+            break;
+        }
+        case SpecialPayload::SBarrier: {
+            const auto* barrier = static_cast<const rocisa::SBarrier*>(inst);
+            logical->setSpecialData(
+                new SBarrierLogicalData(barrier->getSeparate(), barrier->getWait(),
+                                        barrier->getClusterBarrier(), barrier->getTensorcnt()));
+            break;
+        }
+        case SpecialPayload::SWaitAlu: {
+            const auto* waitAlu = static_cast<const rocisa::SWaitAlu*>(inst);
+            logical->setSpecialData(new SWaitAluLogicalData(
+                waitAlu->getVaVdst(), waitAlu->getVaSdst(), waitAlu->getVaSsrc(),
+                waitAlu->getHoldCnt(), waitAlu->getVmVsrc(), waitAlu->getVaVcc(),
+                waitAlu->getSaSdst()));
+            break;
+        }
+        case SpecialPayload::SDelayAlu:
+            logical->sdelayalu = convertSDelayAluData(static_cast<const rocisa::SDelayAlu*>(inst));
+            break;
+        case SpecialPayload::SSetPCB64: {
+            const auto* setpc = static_cast<const rocisa::SSetPCB64*>(inst);
+            if (!setpc->longBranchLabel.empty()) logical->longBranchLabel = setpc->longBranchLabel;
+            break;
+        }
+        case SpecialPayload::SSwapPCB64: {
+            // s_swappc_b64 carries its possible callee entry labels. Path 1 attaches
+            // these as CallTargetData in legalizeInstruction; carry them through logical
+            // IR so ToStinkyAsmPass can reattach the same modifier. Calls have no label
+            // operand fallback (getCallTargets reads only CallTargetData), so this is
+            // mandatory for the asm IR to match path 1.
+            const auto* swappc = static_cast<const rocisa::SSwapPCB64*>(inst);
+            if (!swappc->calleeFuncs.empty()) logical->callTargets = swappc->calleeFuncs;
+            break;
+        }
+        case SpecialPayload::None:
+            break;
+    }
+
+    if (dispatch.wait != WaitPayload::None) {
+        std::array<int, 7> counts{-1, -1, -1, -1, -1, -1, -1};
+        if (asmCaps.count("MaxLgkmcnt")) counts[5] = asmCaps.at("MaxLgkmcnt");
+        if (asmCaps.count("MaxVmcnt")) counts[6] = asmCaps.at("MaxVmcnt");
+        switch (dispatch.wait) {
+            case WaitPayload::SWaitCnt: {
+                const auto* wait = static_cast<const rocisa::SWaitCnt*>(inst);
+                counts[0] = wait->vlcnt;
+                counts[1] = wait->vscnt;
+                counts[3] = wait->dscnt;
+                counts[4] = wait->kmcnt;
+                break;
+            }
+            case WaitPayload::LegacySWaitCnt: {
+                const auto* wait = static_cast<const rocisa::_SWaitCnt*>(inst);
+                counts[2] = wait->getLgkmcnt();
+                counts[0] = wait->getVmcnt();
+                break;
+            }
+            case WaitPayload::Loadcnt: {
+                const auto* wait = static_cast<const rocisa::_SWaitLoadcnt*>(inst);
+                const int cap = asmCap(asmCaps, "MaxLoadcnt");
+                counts[0] = cap > 0 ? std::min(wait->getLoadcnt(), cap) : wait->getLoadcnt();
+                break;
+            }
+            case WaitPayload::Dscnt: {
+                const auto* wait = static_cast<const rocisa::_SWaitDscnt*>(inst);
+                const int cap = asmCap(asmCaps, "MaxDscnt");
+                counts[3] = cap > 0 ? std::min(wait->getDscnt(), cap) : wait->getDscnt();
+                break;
+            }
+            case WaitPayload::KMcnt:
+                counts[4] = static_cast<const rocisa::_SWaitKMcnt*>(inst)->getKmcnt();
+                break;
+            case WaitPayload::Vscnt:
+                counts[1] = static_cast<const rocisa::_SWaitCntVscnt*>(inst)->getVscnt();
+                break;
+            case WaitPayload::Storecnt:
+                // gfx12 legalizeWaitCnt emits s_wait_storecnt from the vscnt slot.
+                counts[1] = static_cast<const rocisa::_SWaitStorecnt*>(inst)->getStorecnt();
+                break;
+            case WaitPayload::None:
+                break;
+        }
+        logical->swaitcnt = counts;
+    }
+
+    switch (dispatch.modifier) {
+        case ModifierPayload::DSLoad: {
+            const auto* typed = static_cast<const rocisa::DSLoadInstruction*>(inst);
+            if (typed->ds) logical->ds = convertDSModifiers(*typed->ds);
+            break;
+        }
+        case ModifierPayload::DSStore: {
+            const auto* typed = static_cast<const rocisa::DSStoreInstruction*>(inst);
+            if (typed->ds) logical->ds = convertDSModifiers(*typed->ds);
+            break;
+        }
+        case ModifierPayload::FLATRead: {
+            const auto* typed = static_cast<const rocisa::FLATReadInstruction*>(inst);
+            if (typed->flat) logical->flat = convertFLATModifiers(*typed->flat, asmCaps);
+            break;
+        }
+        case ModifierPayload::FLATStore: {
+            const auto* typed = static_cast<const rocisa::FLATStoreInstruction*>(inst);
+            if (typed->flat) logical->flat = convertFLATModifiers(*typed->flat, asmCaps);
+            break;
+        }
+        case ModifierPayload::GLOBALLoad: {
+            const auto* typed = static_cast<const rocisa::GLOBALLoadInstruction*>(inst);
+            if (typed->modifier)
+                logical->global = convertGLOBALModifiers(*typed->modifier, asmCaps);
+            break;
+        }
+        case ModifierPayload::TensorLoad: {
+            const auto* typed = static_cast<const rocisa::TensorLoadToLds*>(inst);
+            if (typed->tensor) logical->tensor = convertTENSORModifiers(*typed->tensor);
+            break;
+        }
+        case ModifierPayload::TensorStore: {
+            const auto* typed = static_cast<const rocisa::TensorStoreFromLds*>(inst);
+            if (typed->tensor) logical->tensor = convertTENSORModifiers(*typed->tensor);
+            break;
+        }
+        case ModifierPayload::MUBUFRead: {
+            const auto* typed = static_cast<const rocisa::MUBUFReadInstruction*>(inst);
+            logical->mubuf =
+                buildMUBUFModifiersForBufferOp(typed->mubuf, typed->vaddr.get(), asmCaps);
+            break;
+        }
+        case ModifierPayload::MUBUFStore: {
+            const auto* typed = static_cast<const rocisa::MUBUFStoreInstruction*>(inst);
+            logical->mubuf =
+                buildMUBUFModifiersForBufferOp(typed->mubuf, typed->vaddr.get(), asmCaps);
+            break;
+        }
+        case ModifierPayload::GLOBALStore: {
+            const auto* typed = static_cast<const rocisa::GLOBALStoreInstruction*>(inst);
+            if (typed->modifier)
+                logical->global = convertGLOBALModifiers(*typed->modifier, asmCaps);
+            break;
+        }
+        case ModifierPayload::SMemLoad: {
+            const auto* typed = static_cast<const rocisa::SMemLoadInstruction*>(inst);
+            if (typed->smem) logical->smem = convertSMEMModifiers(*typed->smem, asmCaps);
+            break;
+        }
+        case ModifierPayload::SMemStore: {
+            const auto* typed = static_cast<const rocisa::SMemStoreInstruction*>(inst);
+            if (typed->smem) logical->smem = convertSMEMModifiers(*typed->smem, asmCaps);
+            break;
+        }
+        case ModifierPayload::SMemAtomicDec: {
+            const auto* typed = static_cast<const rocisa::SMemAtomicDecInstruction*>(inst);
+            if (typed->smem) logical->smem = convertSMEMModifiers(*typed->smem, asmCaps);
+            break;
+        }
+        case ModifierPayload::Common: {
+            const auto* typed = static_cast<const rocisa::CommonInstruction*>(inst);
+            if (typed->vop3) logical->vop3 = convertVOP3PModifiers(*typed->vop3);
+            if (typed->sdwa) logical->sdwa = convertSDWAModifiers(*typed->sdwa);
+            if (typed->dpp) logical->dpp = convertDPPModifiers(*typed->dpp);
+            setTrue16FromCommon(logical, typed);
+            break;
+        }
+        case ModifierPayload::GlobalWb: {
+            const auto* typed = static_cast<const rocisa::GlobalWb*>(inst);
+            logical->cacheScope = CacheScopeModifiers(convertMUBUFScope(typed->scope));
+            break;
+        }
+        case ModifierPayload::GlobalInv: {
+            const auto* typed = static_cast<const rocisa::GlobalInv*>(inst);
+            logical->cacheScope = CacheScopeModifiers(convertMUBUFScope(typed->scope));
+            break;
+        }
+        case ModifierPayload::GlobalPrefetch: {
+            const auto* typed = static_cast<const rocisa::GlobalPrefetchB8*>(inst);
+            if (const auto& gm = typed->getModifier()) {
+                logical->global = stinkytofu::GLOBALModifiers(
+                    gm->offset, convertTemporalHint(gm->th), convertMUBUFScope(gm->scope));
+            }
+            break;
+        }
+        case ModifierPayload::None:
+            break;
+    }
+
+    if (auto memToken = inst->getMemToken()) logical->memtoken = memToken->tokens;
+    // The action has to survive the logical detour; the frame passes read it off the asm.
+    if (auto girAction = inst->getGirActionData())
+        logical->giraction = stinkytofu::girActionOf(*girAction);
+}
+
+std::shared_ptr<LogicalInstruction> createLogicalFromRocisa(
+    const rocisa::Instruction& inst, const RocisaTypeDispatch& dispatch,
+    const std::map<std::string, int>& asmCaps, bool hasVgprMsb, GfxArchID archId) {
+    if (dispatch.opcode == logical::UNKNOWN) {
+        throw std::runtime_error("no logical opcode for rocisa::" + dispatch.className);
+    }
+    LogicalInstruction* logical = IRBase::createIR<LogicalInstruction>(dispatch.opcode);
     logical->comment = inst.comment;
-    fillLogicalOperands(logical, &inst, asmCaps, hasVgprMsb, archId);
-    applyLogicalPayload(logical, &inst, asmCaps);
+    fillLogicalOperands(logical, &inst, dispatch, asmCaps, hasVgprMsb, archId);
+    applyLogicalPayload(logical, &inst, dispatch, asmCaps);
     return makeLogicalInstructionShared(logical);
 }
 
@@ -1386,12 +1657,13 @@ struct LogicalLowerCtx {
     GfxArchID archId;
     // GirFrameContractImportPass aborts on a contract with no actions, so count them here too.
     int64_t* actionTags = nullptr;
+    RocisaDispatchCache dispatch{};
 };
 
-void appendLogicalItem(PyLogicalModule& lm, const rocisa::Item* item, const LogicalLowerCtx& ctx);
+void appendLogicalItem(PyLogicalModule& lm, const rocisa::Item* item, LogicalLowerCtx& ctx);
 
 void appendLogicalModule(PyLogicalModule& lm, const rocisa::Module& module, bool root,
-                         const LogicalLowerCtx& ctx) {
+                         LogicalLowerCtx& ctx) {
     int pgrStart = -1;
     int loopBody = -1;
     int epiStart = -1;
@@ -1427,60 +1699,65 @@ void appendLogicalModule(PyLogicalModule& lm, const rocisa::Module& module, bool
     }
 }
 
-void appendLogicalItem(PyLogicalModule& lm, const rocisa::Item* item, const LogicalLowerCtx& ctx) {
-    if (const auto* text = dynamic_cast<const rocisa::TextBlock*>(item)) {
-        lm.addTextBlock(text->text);
-        return;
-    }
-    if (const auto* label = dynamic_cast<const rocisa::Label*>(item)) {
-        lm.addLabel(label->getLabelName(), static_cast<uint16_t>(label->alignment), label->comment);
-        return;
-    }
-    if (const auto* valueSet = dynamic_cast<const rocisa::ValueSet*>(item)) {
-        const std::string text = valueSet->toString();
-        const auto pos = text.rfind(',');
-        std::string value;
-        if (pos != std::string::npos) {
-            value = text.substr(pos + 1);
-            const auto first = value.find_first_not_of(" \t\n\r");
-            const auto last = value.find_last_not_of(" \t\n\r");
-            if (first != std::string::npos) value = value.substr(first, last - first + 1);
-        }
-        lm.addSetDirective(valueSet->name, value);
-        return;
-    }
-    if (const auto* valueIf = dynamic_cast<const rocisa::ValueIf*>(item)) {
-        lm.addIfDirective(valueIf->value);
-        return;
-    }
-    if (const auto* valueEndif = dynamic_cast<const rocisa::ValueEndif*>(item)) {
-        lm.addEndifDirective(valueEndif->comment);
-        return;
-    }
-    if (dynamic_cast<const rocisa::Macro*>(item) ||
-        dynamic_cast<const rocisa::MacroInstruction*>(item)) {
-        lm.addTextBlock(item->toString());
-        return;
-    }
-    if (const auto* sub = dynamic_cast<const rocisa::Module*>(item)) {
-        if (sub->isCallable) {
-            const std::string name = sub->callableName.empty() ? sub->name : sub->callableName;
-            lm.beginCallable(name);
-            appendLogicalModule(lm, *sub, false, ctx);
-            lm.endCallable(name);
+void appendLogicalItem(PyLogicalModule& lm, const rocisa::Item* item, LogicalLowerCtx& ctx) {
+    const RocisaTypeDispatch& dispatch = ctx.dispatch.get(item);
+    switch (dispatch.kind) {
+        case ItemKind::TextBlock:
+            lm.addTextBlock(static_cast<const rocisa::TextBlock*>(item)->text);
+            return;
+        case ItemKind::Label: {
+            const auto* label = static_cast<const rocisa::Label*>(item);
+            lm.addLabel(label->getLabelName(), static_cast<uint16_t>(label->alignment),
+                        label->comment);
             return;
         }
-        if (!sub->name.empty()) lm.beginGroup(sub->name);
-        appendLogicalModule(lm, *sub, false, ctx);
-        if (!sub->name.empty()) lm.endGroup(sub->name);
-        return;
+        case ItemKind::ValueSet: {
+            const auto* valueSet = static_cast<const rocisa::ValueSet*>(item);
+            const std::string text = valueSet->toString();
+            const auto pos = text.rfind(',');
+            std::string value;
+            if (pos != std::string::npos) {
+                value = text.substr(pos + 1);
+                const auto first = value.find_first_not_of(" \t\n\r");
+                const auto last = value.find_last_not_of(" \t\n\r");
+                if (first != std::string::npos) value = value.substr(first, last - first + 1);
+            }
+            lm.addSetDirective(valueSet->name, value);
+            return;
+        }
+        case ItemKind::ValueIf:
+            lm.addIfDirective(static_cast<const rocisa::ValueIf*>(item)->value);
+            return;
+        case ItemKind::ValueEndif:
+            lm.addEndifDirective(static_cast<const rocisa::ValueEndif*>(item)->comment);
+            return;
+        case ItemKind::MacroText:
+            lm.addTextBlock(item->toString());
+            return;
+        case ItemKind::Module: {
+            const auto* sub = static_cast<const rocisa::Module*>(item);
+            if (sub->isCallable) {
+                const std::string name = sub->callableName.empty() ? sub->name : sub->callableName;
+                lm.beginCallable(name);
+                appendLogicalModule(lm, *sub, false, ctx);
+                lm.endCallable(name);
+                return;
+            }
+            if (!sub->name.empty()) lm.beginGroup(sub->name);
+            appendLogicalModule(lm, *sub, false, ctx);
+            if (!sub->name.empty()) lm.endGroup(sub->name);
+            return;
+        }
+        case ItemKind::Instruction: {
+            const auto* inst = static_cast<const rocisa::Instruction*>(item);
+            if (ctx.actionTags != nullptr && inst->getGirActionData()) ++*ctx.actionTags;
+            lm.add(
+                createLogicalFromRocisa(*inst, dispatch, ctx.asmCaps, ctx.hasVgprMsb, ctx.archId));
+            return;
+        }
+        case ItemKind::Unsupported:
+            throw std::runtime_error("rocisa item has no logical-IR form: " + item->toString());
     }
-    const auto* inst = dynamic_cast<const rocisa::Instruction*>(item);
-    if (inst == nullptr) {
-        throw std::runtime_error("rocisa item has no logical-IR form: " + item->toString());
-    }
-    if (ctx.actionTags != nullptr && inst->getGirActionData()) ++*ctx.actionTags;
-    lm.add(createLogicalFromRocisa(*inst, ctx.asmCaps, ctx.hasVgprMsb, ctx.archId));
 }
 
 std::shared_ptr<StinkyAsmModule> lowerRocisaModuleViaLogical(
@@ -1488,8 +1765,8 @@ std::shared_ptr<StinkyAsmModule> lowerRocisaModuleViaLogical(
     const StinkyAsmModule::ModuleOptions& moduleOptions) {
     const std::map<std::string, int> asmCaps = rocisa::rocIsa::getInstance().getAsmCaps();
     int64_t actionTags = 0;
-    const LogicalLowerCtx ctx{asmCaps, asmCap(asmCaps, "HasVgprMSB") != 0,
-                              resolveArchId(arch, moduleOptions.ArchName), &actionTags};
+    LogicalLowerCtx ctx{asmCaps, asmCap(asmCaps, "HasVgprMSB") != 0,
+                        resolveArchId(arch, moduleOptions.ArchName), &actionTags};
     PyLogicalModule logical(moduleName.empty() ? module.name : moduleName);
     appendLogicalModule(logical, module, true, ctx);
     std::shared_ptr<StinkyAsmModule> asmModule =
@@ -2387,8 +2664,8 @@ void init_stinkytofu(nb::module_ m) {  // NOLINT(misc-use-internal-linkage)
         [](const rocisa::Module& module, nb::object arch_obj, const std::string& moduleName) {
             std::array<int, 3> archArray = convertArch(arch_obj);
             const std::map<std::string, int> asmCaps = rocisa::rocIsa::getInstance().getAsmCaps();
-            const LogicalLowerCtx ctx{asmCaps, asmCap(asmCaps, "HasVgprMSB") != 0,
-                                      resolveArchId(archArray, "")};
+            LogicalLowerCtx ctx{asmCaps, asmCap(asmCaps, "HasVgprMSB") != 0,
+                                resolveArchId(archArray, "")};
             PyLogicalModule logical(moduleName.empty() ? module.name : moduleName);
             appendLogicalModule(logical, module, true, ctx);
             std::ostringstream oss;
