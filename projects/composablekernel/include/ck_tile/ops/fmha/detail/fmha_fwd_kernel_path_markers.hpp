@@ -58,6 +58,104 @@ inline constexpr bool uses_batch_local_causal_order_v = []() {
         return Fallback<T>::value;
 }();
 
+// Opt-in capabilities FmhaFwdKernel builds a pipeline's call around. A pipeline that does not
+// declare a member gets the default (false, or 0 for kHeadCluster):
+// - kTakesQuantScaleArgs: operator() takes, after the common arguments, the soft cap and its
+//   reciprocal, the randval window, the dropout and the pipeline's QuantScaleArgs (per-row,
+//   per-block and MX scales, merged rows' sink logits). scale_s folds only the scales
+//   QuantScaleArgs does not carry.
+// - kTakesMergedHeadRows: with merged query heads (Problem::kMergeNumHeadGroupsSeqLenQ) the
+//   kernel's Q / O views span the merged rows, and so does the mask of an unmasked instance;
+//   a masked instance's mask keeps the single query row every merged row shares.
+// - kUsesLongestFirstCausalOrder: masked batch-mode workgroups take the XCD grouping of whole
+//   (batch, head) rows where it applies, else the longest query tiles of all batches and
+//   heads first (FmhaFwdKernel::GetTileIndex).
+// - kStoresWholeOTilesUnchecked: a sequence-padded instance stores a query tile that lies
+//   whole within its sequence without bounds checks, through an epilogue that may shuffle in
+//   the pipeline's LDS (free once the pipeline returns).
+// - kTakesGroupBatchKargs: group mode's kargs carry FmhaFwdKernel::FmhaFwdGroupBatchKargs.
+// - kPersistent: a grid of a few workgroups a CU, each running the pipeline's RunItems over
+//   the (batch, head) items it owns (FmhaFwdKernel::run_persistent_); the pipeline sizes the
+//   grid (PersistentGridSize).
+// - kHeadCluster: the query heads of a KV head run in clusters of this many workgroups along
+//   grid x (0: none).
+template <typename T>
+using has_quant_scale_args = decltype(T::kTakesQuantScaleArgs);
+
+template <typename T>
+using has_merged_head_rows = decltype(T::kTakesMergedHeadRows);
+
+template <typename T>
+using has_longest_first_causal_order = decltype(T::kUsesLongestFirstCausalOrder);
+
+template <typename T>
+using has_unchecked_whole_o_tiles = decltype(T::kStoresWholeOTilesUnchecked);
+
+template <typename T>
+using has_group_batch_kargs = decltype(T::kTakesGroupBatchKargs);
+
+template <typename T>
+using has_persistent_items = decltype(T::kPersistent);
+
+template <typename T>
+using has_head_cluster = decltype(T::kHeadCluster);
+
+template <typename T>
+inline constexpr bool takes_quant_scale_args_v = []() {
+    if constexpr(is_detected<has_quant_scale_args, T>::value)
+        return static_cast<bool>(T::kTakesQuantScaleArgs);
+    else
+        return false;
+}();
+
+template <typename T>
+inline constexpr bool takes_merged_head_rows_v = []() {
+    if constexpr(is_detected<has_merged_head_rows, T>::value)
+        return static_cast<bool>(T::kTakesMergedHeadRows);
+    else
+        return false;
+}();
+
+template <typename T>
+inline constexpr bool uses_longest_first_causal_order_v = []() {
+    if constexpr(is_detected<has_longest_first_causal_order, T>::value)
+        return static_cast<bool>(T::kUsesLongestFirstCausalOrder);
+    else
+        return false;
+}();
+
+template <typename T>
+inline constexpr bool stores_whole_o_tiles_unchecked_v = []() {
+    if constexpr(is_detected<has_unchecked_whole_o_tiles, T>::value)
+        return static_cast<bool>(T::kStoresWholeOTilesUnchecked);
+    else
+        return false;
+}();
+
+template <typename T>
+inline constexpr bool takes_group_batch_kargs_v = []() {
+    if constexpr(is_detected<has_group_batch_kargs, T>::value)
+        return static_cast<bool>(T::kTakesGroupBatchKargs);
+    else
+        return false;
+}();
+
+template <typename T>
+inline constexpr bool runs_persistent_items_v = []() {
+    if constexpr(is_detected<has_persistent_items, T>::value)
+        return static_cast<bool>(T::kPersistent);
+    else
+        return false;
+}();
+
+template <typename T>
+inline constexpr index_t head_cluster_size_v = []() {
+    if constexpr(is_detected<has_head_cluster, T>::value)
+        return static_cast<index_t>(T::kHeadCluster);
+    else
+        return index_t{0};
+}();
+
 template <typename Pipeline, typename = void>
 struct uses_qr_tdm_lds_arena : std::false_type
 {

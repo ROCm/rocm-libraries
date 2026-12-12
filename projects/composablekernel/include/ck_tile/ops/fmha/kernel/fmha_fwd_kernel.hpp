@@ -41,34 +41,6 @@ namespace ck_tile {
 
 namespace detail {
 
-// Persistent pipelines: a grid of a few workgroups a CU, each running RunItems over the
-// (batch, head) items first, first + grid size, ...
-template <typename Pipeline, typename = void>
-struct is_persistent : std::false_type
-{
-};
-template <typename Pipeline>
-struct is_persistent<Pipeline, std::void_t<decltype(Pipeline::kPersistent)>>
-    : std::bool_constant<Pipeline::kPersistent>
-{
-};
-template <typename Pipeline>
-inline constexpr bool is_persistent_v = is_persistent<Pipeline>::value;
-
-// Pipelines whose heads run in clusters of this many along grid x (0: none): GQA's query heads
-// of a KV head, multicasting K / V
-template <typename Pipeline, typename = void>
-struct head_cluster : std::integral_constant<index_t, 0>
-{
-};
-template <typename Pipeline>
-struct head_cluster<Pipeline, std::void_t<decltype(Pipeline::kHeadCluster)>>
-    : std::integral_constant<index_t, Pipeline::kHeadCluster>
-{
-};
-template <typename Pipeline>
-inline constexpr index_t head_cluster_v = head_cluster<Pipeline>::value;
-
 // A helper struct for detecting n0loop
 template <typename T, typename = void>
 struct has_n0loop_flag : std::false_type
@@ -270,6 +242,11 @@ struct FmhaFwdKernel
         detail::uses_fixed_segmented_lds_arena_v<FmhaPipeline>;
     static_assert(kStoreMaxLogits == FmhaPipeline::Problem::kStoreMaxLogits,
                   "max logits are requested from a pipeline that does not store them");
+
+    // The pipeline runs RunItems over a workgroup's (batch, head) items (run_persistent_).
+    static constexpr bool kIsPersistent = detail::runs_persistent_items_v<FmhaPipeline>;
+    // GQA's query heads of a KV head in clusters along grid x (0: none)
+    static constexpr index_t kHeadCluster = detail::head_cluster_size_v<FmhaPipeline>;
 
     static constexpr std::string_view kPipelineName = FmhaPipeline::name;
 
@@ -1671,9 +1648,6 @@ struct FmhaFwdKernel
         }
     }
 
-    // GQA's query heads of a KV head in clusters along grid x (0: none)
-    static constexpr index_t kHeadCluster = detail::head_cluster_v<FmhaPipeline>;
-
     CK_TILE_HOST static bool IsSupportedArgument([[maybe_unused]] const Kargs& kargs)
     {
         if constexpr(kHeadCluster > 1)
@@ -1682,7 +1656,7 @@ struct FmhaFwdKernel
             if(kargs.nhead_ratio_qk % kHeadCluster != 0 || kargs.hdim_v > FmhaPipeline::kN1)
                 return false;
         }
-        if constexpr(detail::is_persistent_v<FmhaPipeline> && kIsGroupMode)
+        if constexpr(kIsPersistent && kIsGroupMode)
         {
             // run_persistent_ takes a batch's query and key rows from seqstart_q / seqstart_k:
             // no logical (unpadded) lengths
@@ -1928,7 +1902,7 @@ struct FmhaFwdKernel
                                                 ck_tile::index_t keys_per_batch_ = 0,
                                                 bool uniform_lengths_            = false)
     {
-        if constexpr(detail::is_persistent_v<FmhaPipeline>)
+        if constexpr(kIsPersistent)
         {
             // A workgroup a slot (kBlockPerCu a CU), the batches split evenly between them (see
             // run_persistent_): one round of workgroups. Jagged batches past 128 keys a batch
@@ -2230,7 +2204,7 @@ struct FmhaFwdKernel
 #else
         constexpr auto kPersistentKVCoherence = kKVCoherence;
 #endif
-        if constexpr(detail::is_persistent_v<FmhaPipeline>)
+        if constexpr(kIsPersistent)
         {
             static_assert(kIsGroupMode && kUsesTdmAffineDramPath &&
                               std::is_same_v<VLayout, ck_tile::tensor_layout::gemm::RowMajor>,
@@ -2380,7 +2354,7 @@ struct FmhaFwdKernel
 
     CK_TILE_DEVICE void run_(Kargs kargs) const
     {
-        if constexpr(detail::is_persistent_v<FmhaPipeline>)
+        if constexpr(kIsPersistent)
         {
             run_persistent_(kargs);
             return;
