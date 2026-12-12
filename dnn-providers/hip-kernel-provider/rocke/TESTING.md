@@ -53,6 +53,14 @@ SPDX-License-Identifier: MIT
 >   CI entry (one that the quick or standard tier selects) or has a recorded
 >   reason ([§5.4](#54-tests-that-do-not-run-normally-one-registry)); an
 >   assigned file runs in the CI shards of its entry's tier.
+> - **No CI job runs the rocKE monitor's own tests**
+>   ([`tools/rocke_monitor/`](tools/rocke_monitor/README.md)). Its maintainers
+>   run them, and a build of the monitor's package
+>   (`tools/rocke_monitor/tools/make_package.py`) runs them in the built folder
+>   and stops on a failure, unless it is given `--no-tests`. The
+>   `rocke-pending-lanes` and `rocke-toolchain-pins` hooks read test files only
+>   under `platform/` and `library/`, and the monitor's `conftest.py` keeps
+>   pytest from collecting its tests.
 
 ## 0. Purpose, scope, and the other two docs
 
