@@ -1384,16 +1384,11 @@ fwd_result fmha_fwd_run(mode_enum mode,
     // Compute Pack-GQA dimensions early so buffer allocations use the right sizes
     const int nhead_ratio = nhead / nhead_k;
     // whether folding the heads would leave this short query too few blocks without a split
-    const bool pack_gqa_costs_parallelism_ = nhead_ratio > 1 && pack_gqa_costs_parallelism(
-                                                                    [&] {
-                                                                        fmha_fwd_traits traits;
-                                                                        init_traits(traits);
-                                                                        return traits;
-                                                                    }(),
-                                                                    shape_batch,
-                                                                    nhead,
-                                                                    nhead_ratio,
-                                                                    shape_seqlen_q);
+    fmha_fwd_traits pack_traits;
+    init_traits(pack_traits);
+    const bool pack_gqa_costs_parallelism_ =
+        nhead_ratio > 1 &&
+        pack_gqa_costs_parallelism(pack_traits, shape_batch, nhead, nhead_ratio, shape_seqlen_q);
     int pack_gqa_nhead    = nhead;
     int pack_gqa_seqlen_q = shape_seqlen_q;
     if(pack_gqa && nhead_ratio > 1 && mask.type == mask_enum::no_mask &&
@@ -1426,8 +1421,8 @@ fwd_result fmha_fwd_run(mode_enum mode,
         // back: the fold stays then)
         else if(num_splits == 1 && pack_gqa_costs_parallelism_)
         {
-            std::cerr << "pack_gqa would leave this short query too few blocks on a small grid "
-                         "(see pack_gqa_costs_parallelism). ignoring the 'pack_gqa' option"
+            std::cerr << "pack_gqa would fold a short query whose heads make fewer than two "
+                         "workgroups a CU. ignoring the 'pack_gqa' option"
                       << std::endl;
         }
         else

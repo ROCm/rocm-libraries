@@ -135,7 +135,7 @@ auto create_args(int argc, char* argv[])
         .insert("pack_gqa",
                 "1",
                 "1: enable Pack-GQA (fold GQA Q heads into seqlen for non-causal; on gfx125 "
-                "not for up to 16 query rows on a small grid, see pack_gqa_costs_parallelism)")
+                "not for up to 16 query rows whose heads make fewer than two workgroups a CU)")
         .insert("kv_layout",
                 "linear",
                 "paged K/V layout:\n"
