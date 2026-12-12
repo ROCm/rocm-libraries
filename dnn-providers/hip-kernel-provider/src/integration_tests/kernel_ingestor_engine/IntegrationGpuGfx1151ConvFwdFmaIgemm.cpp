@@ -49,7 +49,7 @@ constexpr const char* ENGINE_NAME = "hipkernel:Gfx1151ConvFwdFmaIgemm";
 
 // The targets the bundle declares in configs/gfx1151_conv_fwd_fma_igemm.yaml;
 // the engine is not offered on any other device.
-constexpr std::array<std::string_view, 2> SERVED_TARGETS{"gfx1100", "gfx1151"};
+constexpr std::array<std::string_view, 3> SERVED_TARGETS{"gfx1100", "gfx1151", "gfx1201"};
 
 /// Spatial vectors have one entry per spatial dimension, outermost first.
 struct ConvCase
@@ -247,7 +247,8 @@ protected:
             });
         if(!served)
         {
-            GTEST_SKIP() << ENGINE_NAME << " ships for gfx1100 and gfx1151 only, not " << arch;
+            GTEST_SKIP() << ENGINE_NAME << " ships for gfx1100, gfx1151 and gfx1201 only, not "
+                         << arch;
         }
     }
 

@@ -40,7 +40,7 @@
  *        (descriptors/rocKE/gfx1151_conv_fwd_fma_igemm/): matching, scoring, dispatch, and
  *        the function that registers them.
  *
- * The engine serves a graph of exactly one conv-forward node on gfx1100 and gfx1151
+ * The engine serves a graph of exactly one conv-forward node on gfx1100, gfx1151 and gfx1201
  * with the FMA implicit-GEMM kernel (Gfx1151ConvFmaIgemm.hpp):
  * 1-D, 2-D and 3-D problems, packed NC[D][H]W or N[D][H]WC, FLOAT / HALF / BFLOAT16, any stride,
  * dilation and padding, and, with more than one group, groups of at least 16 output channels.

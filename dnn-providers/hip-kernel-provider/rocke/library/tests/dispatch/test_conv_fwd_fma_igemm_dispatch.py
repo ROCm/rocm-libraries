@@ -156,11 +156,13 @@ def test_auto_fits_the_tile_to_one_groups_output_channels(k, groups, tile_n):
         ("gfx1151", 28, 64),
         ("gfx1151", 26, 128),
         ("gfx1100", 96, 32),
+        ("gfx1201", 64, 32),
         # A count the request does not carry narrows nothing.
         ("gfx1151", 0, 128),
         ("gfx1100", 0, 128),
+        ("gfx1201", 0, 128),
         # Nor does one on an arch the kernel was not timed on.
-        ("gfx1201", 64, 128),
+        ("gfx1200", 64, 128),
         ("gfx11-generic", 96, 128),
     ],
 )
@@ -183,9 +185,13 @@ def test_auto_narrows_the_tile_of_a_launch_within_the_multiprocessors(
         # 24 and 25.
         ("gfx1100", 96, dict(Hi=55, Wi=55), 32),
         ("gfx1100", 96, dict(Hi=56, Wi=56), 64),
+        # 16 and 17.
+        ("gfx1201", 64, dict(Hi=45, Wi=45), 32),
+        ("gfx1201", 64, dict(Hi=46, Wi=45), 64),
         # 7 workgroups along the output positions, 2 groups of 2 channel tiles.
         ("gfx1151", 40, dict(K=128, G=2), 64),
         ("gfx1100", 96, dict(K=128, G=2), 32),
+        ("gfx1201", 64, dict(K=128, G=2), 32),
     ],
 )
 def test_the_multiprocessor_count_is_inclusive_and_counts_the_groups(

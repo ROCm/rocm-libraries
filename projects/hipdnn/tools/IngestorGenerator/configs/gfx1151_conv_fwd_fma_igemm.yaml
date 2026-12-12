@@ -1,5 +1,5 @@
 # Source of truth for the shipped hipkernel:Gfx1151ConvFwdFmaIgemm catalog: the rocKE
-# FMA implicit-GEMM forward convolution for gfx1100 and gfx1151
+# FMA implicit-GEMM forward convolution for gfx1100, gfx1151 and gfx1201
 # (kernels/common/conv_fwd_fma_igemm.py). It uses no matrix instructions. One kernel
 # per dtype x layout x output-channel tile. Batch, channels, groups, every spatial
 # extent, stride, dilation and padding are launch arguments; 2D runs as 3D with depth 1.
@@ -50,7 +50,7 @@ workspace_policy: none
 
 packs:
 - name: gfx1151_conv_fwd_fma_igemm
-  arch: [gfx1100, gfx1151]
+  arch: [gfx1100, gfx1151, gfx1201]
   kernel_defaults:
     kind: rocke
     source: kernels/common/conv_fwd_fma_igemm.py

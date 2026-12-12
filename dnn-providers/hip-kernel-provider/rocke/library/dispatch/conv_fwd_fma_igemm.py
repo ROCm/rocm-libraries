@@ -288,7 +288,7 @@ def _request_errors(req: OperatorRequest) -> tuple[str, ...]:
 # multiprocessors, so such a launch runs faster over more workgroups of a
 # narrower channel tile. Any other arch fits the tile to the channel count
 # alone. The native gfx1151 pack applies the same rule.
-_FLAT_TIME_ARCHES = ("gfx1100", "gfx1151")
+_FLAT_TIME_ARCHES = ("gfx1100", "gfx1151", "gfx1201")
 
 
 def _fitted_tile(problem: ConvProblem, arch: str, num_cus: int) -> int:

@@ -1687,7 +1687,7 @@ A forward that uses no matrix instruction: the implicit GEMM
 fp32 by scalar fused multiply-adds, so one builder serves fp32, fp16 and bf16
 storage, fp32 included on targets whose matrix atoms take 16-bit operands only.
 The builder does not read the arch and has no arch gate; the kernel has been
-launched and checked on gfx1151 and gfx1100 only.
+launched and checked on gfx1151, gfx1100 and gfx1201 only.
 
 A workgroup of 256 threads owns a tile of 128 flattened output positions
 (`TILE_M`) and `tile_n` (32, 64 or 128) output channels of one group;
@@ -1735,12 +1735,12 @@ grid and `conv_fwd_fma_igemm_signature` the launch signature.
 
 `library/dispatch/conv_fwd_fma_igemm.py` selects the kernel on the gfx11 and
 gfx12 targets: `tile_n` is the narrowest of 32, 64 and 128 that holds the
-output channels of one group (128 past that). On gfx1151 and gfx1100 the time
-of a launch does not grow with its workgroups while there are no more of them
-than the device has multiprocessors, so there a narrower tile is also taken
-when it keeps the launch within that count. The request carries the count as
-`num_cus` (compute units, two per multiprocessor); without it, and on the
-other targets, which have not been timed, the tile is fitted to the channel
+output channels of one group (128 past that). On gfx1151, gfx1100 and gfx1201
+the time of a launch does not grow with its workgroups while there are no more
+of them than the device has multiprocessors, so there a narrower tile is also
+taken when it keeps the launch within that count. The request carries the
+count as `num_cus` (compute units, two per multiprocessor); without it, and on
+the other targets, which have not been timed, the tile is fitted to the channel
 count alone. A grouped problem with fewer than 16 output channels per group
 is refused. The three tile widths are also registered as opt-in candidates
 for sweeps. Not in the AOT kernel cache.

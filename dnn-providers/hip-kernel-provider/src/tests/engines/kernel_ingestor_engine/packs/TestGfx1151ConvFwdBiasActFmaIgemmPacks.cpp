@@ -119,6 +119,31 @@ constexpr std::array<const char*, 18> ARCH1_KERNEL_NAMES = {
     "conv_fwd_bias_act_fma_igemm.fp32_cl1_n32",
     "conv_fwd_bias_act_fma_igemm.fp32_cl1_n64",
 };
+
+// "gfx1201"
+constexpr std::array<const char*, 1> ARCH2_PACK_NAMES = {
+    "hipkernel:gfx1151_conv_fwd_bias_act_fma_igemm",
+};
+constexpr std::array<const char*, 18> ARCH2_KERNEL_NAMES = {
+    "conv_fwd_bias_act_fma_igemm.bf16_cl0_n128",
+    "conv_fwd_bias_act_fma_igemm.bf16_cl0_n32",
+    "conv_fwd_bias_act_fma_igemm.bf16_cl0_n64",
+    "conv_fwd_bias_act_fma_igemm.bf16_cl1_n128",
+    "conv_fwd_bias_act_fma_igemm.bf16_cl1_n32",
+    "conv_fwd_bias_act_fma_igemm.bf16_cl1_n64",
+    "conv_fwd_bias_act_fma_igemm.fp16_cl0_n128",
+    "conv_fwd_bias_act_fma_igemm.fp16_cl0_n32",
+    "conv_fwd_bias_act_fma_igemm.fp16_cl0_n64",
+    "conv_fwd_bias_act_fma_igemm.fp16_cl1_n128",
+    "conv_fwd_bias_act_fma_igemm.fp16_cl1_n32",
+    "conv_fwd_bias_act_fma_igemm.fp16_cl1_n64",
+    "conv_fwd_bias_act_fma_igemm.fp32_cl0_n128",
+    "conv_fwd_bias_act_fma_igemm.fp32_cl0_n32",
+    "conv_fwd_bias_act_fma_igemm.fp32_cl0_n64",
+    "conv_fwd_bias_act_fma_igemm.fp32_cl1_n128",
+    "conv_fwd_bias_act_fma_igemm.fp32_cl1_n32",
+    "conv_fwd_bias_act_fma_igemm.fp32_cl1_n64",
+};
 // clang-format on
 
 template <std::size_t N>
@@ -133,6 +158,7 @@ const std::map<std::string, ExpectedInventory>& expectedByArch()
     static const std::map<std::string, ExpectedInventory> s_expected = {
         {"gfx1100", ExpectedInventory{nameSet(ARCH0_PACK_NAMES), nameSet(ARCH0_KERNEL_NAMES)}},
         {"gfx1151", ExpectedInventory{nameSet(ARCH1_PACK_NAMES), nameSet(ARCH1_KERNEL_NAMES)}},
+        {"gfx1201", ExpectedInventory{nameSet(ARCH2_PACK_NAMES), nameSet(ARCH2_KERNEL_NAMES)}},
     };
     return s_expected;
 }

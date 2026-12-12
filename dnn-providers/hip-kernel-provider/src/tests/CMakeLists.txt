@@ -1154,7 +1154,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     # Census for the conv forward pack, hipkernel:Gfx1151ConvFwdFmaIgemm, at every
     # listed arch this configuration packs it for.
     set(_hkp_gfx1151_conv_fwd_fma_igemm_arches "")
-    foreach(_arch IN ITEMS gfx1100 gfx1151)
+    foreach(_arch IN ITEMS gfx1100 gfx1151 gfx1201)
         hkp_product_ships_engine_for_arch(_hkp_ships "hipkernel:Gfx1151ConvFwdFmaIgemm" ${_arch})
         if(_hkp_ships)
             list(APPEND _hkp_gfx1151_conv_fwd_fma_igemm_arches ${_arch})
@@ -1180,13 +1180,13 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     else()
         message(STATUS
             "hkp: this configuration does not ship hipkernel:Gfx1151ConvFwdFmaIgemm for "
-            "gfx1100 or gfx1151, so its census is not registered.")
+            "gfx1100, gfx1151 or gfx1201, so its census is not registered.")
     endif()
 
     # Census for the conv + bias forward pack, hipkernel:Gfx1151ConvFwdBiasFmaIgemm,
     # at every listed arch this configuration packs it for.
     set(_hkp_gfx1151_conv_fwd_bias_fma_igemm_arches "")
-    foreach(_arch IN ITEMS gfx1100 gfx1151)
+    foreach(_arch IN ITEMS gfx1100 gfx1151 gfx1201)
         hkp_product_ships_engine_for_arch(_hkp_ships "hipkernel:Gfx1151ConvFwdBiasFmaIgemm"
                                           ${_arch})
         if(_hkp_ships)
@@ -1213,13 +1213,13 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     else()
         message(STATUS
             "hkp: this configuration does not ship hipkernel:Gfx1151ConvFwdBiasFmaIgemm "
-            "for gfx1100 or gfx1151, so its census is not registered.")
+            "for gfx1100, gfx1151 or gfx1201, so its census is not registered.")
     endif()
 
     # Census for the conv + bias + activation forward pack, hipkernel:Gfx1151ConvFwdBiasActFmaIgemm,
     # at every listed arch this configuration packs it for.
     set(_hkp_gfx1151_conv_fwd_bias_act_fma_igemm_arches "")
-    foreach(_arch IN ITEMS gfx1100 gfx1151)
+    foreach(_arch IN ITEMS gfx1100 gfx1151 gfx1201)
         hkp_product_ships_engine_for_arch(_hkp_ships "hipkernel:Gfx1151ConvFwdBiasActFmaIgemm"
                                           ${_arch})
         if(_hkp_ships)
@@ -1246,13 +1246,13 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     else()
         message(STATUS
             "hkp: this configuration does not ship hipkernel:Gfx1151ConvFwdBiasActFmaIgemm "
-            "for gfx1100 or gfx1151, so its census is not registered.")
+            "for gfx1100, gfx1151 or gfx1201, so its census is not registered.")
     endif()
 
     # Census for the conv + residual forward pack, hipkernel:Gfx1151ConvFwdResidualFmaIgemm,
     # at every listed arch this configuration packs it for.
     set(_hkp_gfx1151_conv_fwd_residual_fma_igemm_arches "")
-    foreach(_arch IN ITEMS gfx1100 gfx1151)
+    foreach(_arch IN ITEMS gfx1100 gfx1151 gfx1201)
         hkp_product_ships_engine_for_arch(_hkp_ships "hipkernel:Gfx1151ConvFwdResidualFmaIgemm"
                                           ${_arch})
         if(_hkp_ships)
@@ -1279,7 +1279,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     else()
         message(STATUS
             "hkp: this configuration does not ship hipkernel:Gfx1151ConvFwdResidualFmaIgemm "
-            "for gfx1100 or gfx1151, so its census is not registered.")
+            "for gfx1100, gfx1151 or gfx1201, so its census is not registered.")
     endif()
 
 endif()

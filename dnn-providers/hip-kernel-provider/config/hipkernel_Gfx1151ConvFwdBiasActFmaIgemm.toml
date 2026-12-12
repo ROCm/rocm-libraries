@@ -5,13 +5,13 @@
 version = 1
 
 # The engine serves conv_fprop -> ADD(bias) -> activation and conv_fprop -> activation on
-# gfx1100 and gfx1151: the convolutions of hipkernel:Gfx1151ConvFwdFmaIgemm, a bias of one
+# gfx1100, gfx1151 and gfx1201: the convolutions of hipkernel:Gfx1151ConvFwdFmaIgemm, a bias of one
 # value per output channel in the data dtype, virtual intermediates, and the activations
 # RELU_FWD (clips and slope), SIGMOID_FWD, TANH_FWD, ELU_FWD, GELU_FWD, GELU_APPROX_TANH_FWD,
 # SWISH_FWD, SOFTPLUS_FWD and IDENTITY in fp32 compute. It declines anything else, and the
 # harness skips a declined case.
 #
-# No arch [[test_skips]] entry: the engine's pack ships only for gfx1100 and gfx1151, so
+# No arch [[test_skips]] entry: the engine's pack ships only for gfx1100, gfx1151 and gfx1201, so
 # another device declines through the ordinary path (see hipkernel_Gfx1151ConvFwdFmaIgemm.toml).
 
 # -- Test Skips --
