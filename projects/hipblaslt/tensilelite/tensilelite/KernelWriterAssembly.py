@@ -21436,6 +21436,9 @@ class KernelWriterAssembly(KernelWriter):
     vgprBf16Mask: int = -1        # mask constant (0xffff0000) for extracting bf16 bits from f32
     vgprFp32Nan: int = -1         # NaN sentinel used during bf16 saturation/rounding
     vgprBf16Inc: int = -1         # increment constant for bf16 rounding (standard pack path)
+    vgprBf16TempExtra: int = -1   # 3 more rounding temporaries and a second lane mask: with them the pack path
+    sgprBf16Mask2: int = -1       # converts the elements of a store interleaved instead of one after the other.
+                                  # The store borrows them while it emits a conversion (_bf16BorrowTemps).
     # UseSubtileImpl paired dwordx4 store extras (+0..+3 above are reused as pack/perm staging):
     vgprPermAddr: int = -1        # per-lane ds_bpermute byte address (partner_lane*4); constant for the whole batch
     vgprLaneGroupDelta: int = -1  # per-lane lane_group*8: M-row byte offset added to addrDVgpr for the dwordx4 store
