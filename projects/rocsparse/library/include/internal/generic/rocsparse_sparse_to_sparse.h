@@ -351,7 +351,10 @@ rocsparse_status rocsparse_sparse_to_sparse_buffer_size(rocsparse_handle        
 *               is invalid.
 *  \retval      rocsparse_status_invalid_value \p stage is not a valid enumeration.
 *  \retval      rocsparse_status_invalid_size a conversion to the same format has a
-*               \p source and a \p target with different numbers of rows or columns.
+*               \p source and a \p target with different numbers of rows or columns, or,
+*               for an ELL \p target, the analysis stage found an ELL width for which the
+*               rows times the width does not fit in \p int64_t. The ELL width and the
+*               number of entries of \p target are then left unchanged.
 *  \retval      rocsparse_status_type_mismatch \p source and \p target differ in matrix type,
 *               fill mode, diagonal type, index base, or storage mode, or an index value
 *               does not fit in the target index type.
