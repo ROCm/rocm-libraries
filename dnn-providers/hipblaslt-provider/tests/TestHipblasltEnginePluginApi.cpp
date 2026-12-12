@@ -13,7 +13,9 @@
 #include <hipdnn_plugin_sdk/PluginGraphTestUtils.hpp>
 #include <hipdnn_test_sdk/utilities/FlatbufferGraphTestUtils.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
+#include <memory>
 
+#include "HipblasltContainer.hpp"
 #include "HipdnnEnginePluginExecutionContext.hpp"
 #include "HipdnnEnginePluginHandle.hpp"
 #include "TestWorkarounds.hpp"
@@ -436,4 +438,48 @@ TEST(TestGpuHipblasltEnginePluginApi, CreateExecutionContextReturnsInternalError
     EXPECT_EQ(executionContext, nullptr);
 
     EXPECT_EQ(hipdnnEnginePluginDestroyImpl(handle), HIPDNN_PLUGIN_STATUS_SUCCESS);
+}
+
+namespace
+{
+// Counts releases so a test can tell whether a buffer parked in a handle was freed.
+class CountingAllocator : public flatbuffers::DefaultAllocator
+{
+public:
+    void deallocate(uint8_t* p, size_t size) override
+    {
+        ++deallocations;
+        flatbuffers::DefaultAllocator::deallocate(p, size);
+    }
+
+    int deallocations = 0;
+};
+} // namespace
+
+TEST(TestHipblasltEnginePluginApi, DestroyFreesHandleWhenHipblasltDestroyFails)
+{
+    // A handle with no hipBLASLt handle makes hipBLASLt reject the destroy, so the plugin's
+    // destroy reports failure. No device is needed.
+    auto* handle = new HipdnnEnginePluginHandle();
+    CountingAllocator allocator;
+    handle->hipblasltContainer = std::make_shared<hipblaslt_plugin::HipblasltContainer>();
+    const std::weak_ptr<hipblaslt_plugin::HipblasltContainer> container
+        = handle->hipblasltContainer;
+
+    // Park a buffer in the handle, as creating engine details does.
+    {
+        flatbuffers::FlatBufferBuilder builder(64, &allocator);
+        builder.Finish(builder.CreateString("engine details"));
+        auto buffer = std::make_unique<flatbuffers::DetachedBuffer>(builder.Release());
+        const void* key = buffer.get();
+        handle->storeEngineDetailsDetachedBuffer(key, std::move(buffer));
+    }
+    allocator.deallocations = 0;
+
+    EXPECT_EQ(hipdnnEnginePluginDestroyImpl(handle), HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR);
+
+    // The plugin handle is released despite the failure: its parked buffer is freed and it no
+    // longer holds the shared container.
+    EXPECT_EQ(allocator.deallocations, 1);
+    EXPECT_TRUE(container.expired());
 }
