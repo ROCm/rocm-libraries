@@ -31,6 +31,12 @@ template <typename To>
 ROCBLAS_INTERNAL_EXPORT_NOINLINE size_t rocblas_internal_gemv_kernel_workspace_size(
     rocblas_operation transA, rocblas_int m, rocblas_int n, rocblas_int batch_count);
 
+template <typename To>
+size_t rocblas_internal_gemv_kernel_workspace_max_size(rocblas_operation transA,
+                                                       rocblas_int       m,
+                                                       rocblas_int       n,
+                                                       rocblas_int       batch_count);
+
 template <typename API_INT, typename Ti, typename Tex, typename To>
 inline rocblas_status rocblas_internal_gemv_arg_check(rocblas_handle    handle,
                                                       rocblas_operation transA,
