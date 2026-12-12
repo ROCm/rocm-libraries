@@ -5,10 +5,6 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
 
 ## (Unreleased) MIOpen 3.6.4 for ROCm 10.4.0
 
-### Added
-* [DB] Added validated gfx1150 find-db and perf-db files (`gfx115010`), so gfx1150 uses tuned
-  solver selection and performance configs instead of untuned defaults.
-
 ### Resolved Issues
 * [BatchNorm] Fixed `miopenStatusUnknownError` from BatchNorm kernels that failed to compile at
   runtime when the host C++ standard library could not be parsed by the device compiler.
