@@ -122,9 +122,9 @@ generic kernels.
 
 The shard is `projects/hipblaslt/library/src/amd_detail/rocblaslt/src/Tensile/Logic/asm_full/gfx950/gfx950/Equality/gfx950_Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_SkinnyGEMM.yaml`.
 
-- **Provenance:** it started as a LibraryLogic output and was hand-edited (predicates and wave geometry), so it cannot
-  be regenerated without a new tuning run; `test_skinny_mxfp8_logic.py` checks it against each kernel's embedded
-  `custom.config`. The geometry matters because `sizeMapping.workGroupSize` feeds the launch-limit and auto-GSU checks.
+- **Provenance:** it started as a LibraryLogic output and was hand-edited (predicates and wave geometry);
+  `test_skinny_mxfp8_logic.py` checks it against each kernel's embedded `custom.config`. The geometry matters because
+  `sizeMapping.workGroupSize` feeds the launch-limit and auto-GSU checks. "Retuning" below regenerates that output.
 - **Chip ids:** the shard lists `DeviceNames: [Device 75a0]` and serves the ids in `SUPPORTED_CHIP_ID_FALLBACKS`
   (`Architectures.py`): 75b0, 75a2, 75b2, 75a3, 75b3, 75a8 and 75b8. Validated on 0x75a3 (MI355X) only.
 - **Shadowing:** an exact-chip row that returns a solution wins over the fallback row, so a `gfx950_idXXXX/` MXFP8 TN
@@ -164,6 +164,26 @@ Negative controls, each the 51200x2x5120 command without `--verify`, with the ch
 | Bias | `--bias_vector --bias_type bf16_r` | generic kernel |
 | K not a multiple of 32 | `-k 5124` | `NO solution found`, no MXFP8 kernel supports it |
 | Plain 32-block scales | `--scaleA 3 --scaleB 3` | `NO solution found`, see the `AssertMXScalesPreSwizzled` bullet |
+
+### Retuning
+
+The five test YAMLs time nothing (see "Testing and tuning" in `../README.md`). To regenerate the shard's starting logic,
+tune them together over its keys on a gfx950, from `projects/hipblaslt/tensilelite`:
+
+```bash
+SHARD=../library/src/amd_detail/rocblaslt/src/Tensile/Logic/asm_full/gfx950/gfx950/Equality/gfx950_Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_SkinnyGEMM.yaml
+python -m tensilelite.TuneCustomKernels tensilelite/Tests/custom/custom_skinny_mxfp8_tn_sel{0,1,2,3,4}.yaml tune_skinny \
+  --architecture gfx950 --device-names "Device 75a0" --library-type Equality --problem-sizes-from-logic $SHARD
+```
+
+`tune_skinny/3_LibraryLogic/` then holds one Equality file with the five kernels and the fastest one for each key. To
+tune other shapes, pass `--problem-sizes` with a YAML list of `Exact` sizes instead. Before the file replaces the
+shard, give it the shard's file name and `ProblemType`, which turns on bias, `hipblaslt_all` activation, `UseScaleAB`
+and `UseScaleAlphaVec` (each solution's `Features` turn bias, activation and the scale-alpha vector off again). Then
+copy each solution's `Assert*` keys and launch geometry (`WorkGroup`, `MIWaveTile`, threads, macrotile) from the
+kernel's `custom.config`; `test_skinny_mxfp8_logic.py` checks both. Keep the shard's `SolutionUID` for each kernel:
+tuning gives every solution a new one, and a UID stays stable only while the logic file keeps it (see
+`projects/hipblaslt/docs/solution-uid.md`).
 
 ### Building
 

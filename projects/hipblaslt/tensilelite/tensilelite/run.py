@@ -606,6 +606,82 @@ def archNamesFromConfig(configArchitecture, isaList, archNames):
     return archNames
 
 
+def resolveTargetArchs(config, gpuTargets, deviceId, rocmAgentEnumerator=None):
+    """The ISAs a run builds for and the architecture names it asks for.
+
+    --gpu-targets come first, then the config's ISA list, then the architecture
+    detected on deviceId; the config's Architecture can then name a stepping or a
+    qualifier (see archNamesFromConfig). TuneCustomKernels checks its target here
+    too, so the two cannot disagree.
+
+    Args:
+        config: The run's config.
+        gpuTargets: The --gpu-targets value, or None.
+        deviceId: The device to detect when neither --gpu-targets nor the config's
+            ISA names the targets.
+        rocmAgentEnumerator: The --rocm-agent-enumerator value, or None for the
+            default device enumerator.
+
+    Returns:
+        (isaList, archNames). archNames can be shorter than isaList; archNameForIsa
+        gives the name each ISA is built as.
+    """
+    if gpuTargets:
+        enumerator = None  # not needed — ISA comes from --gpu-targets
+    else:
+        enumerator = validateToolchain(ToolchainDefaults.DEVICE_ENUMERATOR if rocmAgentEnumerator is None else rocmAgentEnumerator)
+
+    # Requested gfx names, kept alongside the ISAs so architectures that share an
+    # ISA (gfx1250's steppings) can still be told apart. --gpu-targets and
+    # auto-detect both name the architecture; only the `ISA:` config path cannot,
+    # and it can say which stepping it means with `Architecture:` -- see below.
+    archNames = []
+    if gpuTargets:
+        isaList = []
+        for arch in gpuTargets.split(";"):
+            arch = arch.strip()
+            if not arch:
+                raise ValueError(f"Invalid GPU target: '{arch}'")
+            isa = gfxToIsa(arch)
+            # The ISA alone is too weak a check: it comes from a regex that stops at
+            # the first non-hex character, so a name that merely looks like a stepping
+            # (gfx1250v1, gfx1250v) still resolves to (12,5,0) and would silently
+            # build the shipping stepping. Check the base name, so target IDs and
+            # predicates (gfx942:xnack-, gfx950[cu=64]) keep working as before.
+            if isa is None or baseArchName(arch) not in architectureMap:
+                raise ValueError(f"Unrecognized GPU target: '{arch}'")
+            isaList.append(isa)
+            archNames.append(arch)
+    elif "ISA" in config["GlobalParameters"]:
+        isaList = [IsaVersion(isa[0], isa[1], isa[2]) for isa in config["GlobalParameters"]["ISA"]]
+
+    else:
+        # The enumerator reports the architecture's name, and that name is the
+        # only thing distinguishing a stepping from the architecture it shares an
+        # ISA with. Keeping just the ISA here would tune gfx1250-strict silicon
+        # under gfx1250's capabilities and build code objects it cannot load --
+        # and this is the path that runs on the silicon it is tuning for, so the
+        # detected name outranks anything the config says.
+        detected = detectGlobalCurrentArch(deviceId, enumerator)
+        isaList = [gfxToIsa(detected)]
+        archNames = [detected]
+
+    # Every name that reaches the capability overrides passes the qualifier
+    # check, whichever way it arrived. archNamesFromConfig applies it to the
+    # config's entries, but --gpu-targets skips that call entirely, so a
+    # qualifier typed there used to go unchecked and lose its suffix on the way
+    # to the compiler -- generating replay-enabled kernels for a run that asked
+    # for the opposite, with nothing reported.
+    for arch in archNames:
+        verifyTargetIdQualifiers(arch)
+
+    if not gpuTargets:
+        archNames = archNamesFromConfig(
+            config["GlobalParameters"].get("Architecture", ""), isaList, archNames
+        )
+    return isaList, archNames
+
+
 ################################################################################
 # main
 # - the installed "Tensile" command and the entry points below call here
@@ -776,11 +852,6 @@ def main(argv=None):
                                        args.CCompiler,
                                        args.OffloadBundler)
 
-    if args.gpuTargets:
-        enumerator = None  # not needed — ISA comes from --gpu-targets
-    else:
-        enumerator = validateToolchain(ToolchainDefaults.DEVICE_ENUMERATOR if args.rocm_agent_enumerator is None else args.rocm_agent_enumerator)
-
     asmToolchain = makeAssemblyToolchain(
         cxxCompiler,
         offloadBundler,
@@ -792,54 +863,9 @@ def main(argv=None):
         offloadBundler,
     )
 
-    # Requested gfx names, kept alongside the ISAs so architectures that share an
-    # ISA (gfx1250's steppings) can still be told apart. --gpu-targets and
-    # auto-detect both name the architecture; only the `ISA:` config path cannot,
-    # and it can say which stepping it means with `Architecture:` -- see below.
-    archNames = []
-    if args.gpuTargets:
-        isaList = []
-        for arch in args.gpuTargets.split(";"):
-            arch = arch.strip()
-            if not arch:
-                raise ValueError(f"Invalid GPU target: '{arch}'")
-            isa = gfxToIsa(arch)
-            # The ISA alone is too weak a check: it comes from a regex that stops at
-            # the first non-hex character, so a name that merely looks like a stepping
-            # (gfx1250v1, gfx1250v) still resolves to (12,5,0) and would silently
-            # build the shipping stepping. Check the base name, so target IDs and
-            # predicates (gfx942:xnack-, gfx950[cu=64]) keep working as before.
-            if isa is None or baseArchName(arch) not in architectureMap:
-                raise ValueError(f"Unrecognized GPU target: '{arch}'")
-            isaList.append(isa)
-            archNames.append(arch)
-    elif "ISA" in config["GlobalParameters"]:
-        isaList = [IsaVersion(isa[0], isa[1], isa[2]) for isa in config["GlobalParameters"]["ISA"]]
-
-    else:
-        # The enumerator reports the architecture's name, and that name is the
-        # only thing distinguishing a stepping from the architecture it shares an
-        # ISA with. Keeping just the ISA here would tune gfx1250-strict silicon
-        # under gfx1250's capabilities and build code objects it cannot load --
-        # and this is the path that runs on the silicon it is tuning for, so the
-        # detected name outranks anything the config says.
-        detected = detectGlobalCurrentArch(device_id, enumerator)
-        isaList = [gfxToIsa(detected)]
-        archNames = [detected]
-
-    # Every name that reaches the capability overrides passes the qualifier
-    # check, whichever way it arrived. archNamesFromConfig applies it to the
-    # config's entries, but --gpu-targets skips that call entirely, so a
-    # qualifier typed there used to go unchecked and lose its suffix on the way
-    # to the compiler -- generating replay-enabled kernels for a run that asked
-    # for the opposite, with nothing reported.
-    for arch in archNames:
-        verifyTargetIdQualifiers(arch)
-
-    if not args.gpuTargets:
-        archNames = archNamesFromConfig(
-            config["GlobalParameters"].get("Architecture", ""), isaList, archNames
-        )
+    isaList, archNames = resolveTargetArchs(
+        config, args.gpuTargets, device_id, args.rocm_agent_enumerator
+    )
 
     if IsaVersion(9, 5, 0) in isaList or IsaVersion(12, 5, 0) in isaList:
         printWarning("HardwareMonitor currently disabled for gfx950 and gfx1250")

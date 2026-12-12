@@ -121,7 +121,7 @@ def test_load_custom_yaml_for_matches_custom_config(name):
     assert forks["MatrixInstruction"][0][: len(config["MatrixInstruction"])] == config["MatrixInstruction"]
     for key, value in config["ProblemType"].items():
         assert problem_type[key] == value, key
-    assert doc["LibraryLogic"]["ArchitectureName"] == "gfx950"
+    assert "skip-gfx950" not in doc["TestParameters"]["marks"]
 
 
 # ---------------------------------------------------------------------------
