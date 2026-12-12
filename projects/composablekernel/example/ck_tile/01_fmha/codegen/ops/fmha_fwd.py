@@ -1019,17 +1019,24 @@ class FmhaFwdTileSize:
     F_bk0max: int  # total length of K0, used for pipeline that need load Q at once (or repeately load Q as a whole tile)
     F_rm0: int  # number of warps for gemm0 along q seqlen
     F_rn0: int  # number of warps for gemm0 along k seqlen
-    F_rk0: int  # number of warps for gemm0 along head dim q (not used)
+    # number of warps for gemm0 along head dim q: the block gemm splits its unroll over them
+    # and leaves each warp's partial sum to the caller, so 1 (see check_tile_k_warps)
+    F_rk0: int
     F_rm1: int  # number of warps for gemm1 along q seqlen
     F_rn1: int  # number of warps for gemm1 along head dim v
-    F_rk1: int  # number of warps for gemm1 along k seqlen (qr_tdm_pingpong's key split)
+    # number of warps for gemm1 along k seqlen: 1, or qr_tdm_pingpong's key split (the
+    # pipeline adds the warps' partial sums; see check_tile_k_warps)
+    F_rk1: int
     F_wm0: int  # gemm0 warp size along m
     F_wn0: int  # gemm0 warp size along n
     F_wk0: int  # gemm0 warp size along k
     F_wm1: int  # gemm1 warp size along m
     F_wn1: int  # gemm1 warp size along n
     F_wk1: int  # gemm1 warp size along k
-    F_occupancy: int  # occupancy, -1 will let pipeline decide the occupancy, other value will overwrite occupancy
+    # blocks per CU. -1: the pipeline decides. qr_tdm_sched and qr_tdm_fp8_sched launch with
+    # the value given here; qr_tdm_pingpong derives its own from the tile and accepts only a
+    # value equal to it (the generated instance asserts either, see occupancy_contract).
+    F_occupancy: int
     F_constraint: CppConstraint = field(default_factory=lambda: CppConstraint())
     # The pipeline tag that owns this tile: an owned tile pairs with that pipeline
     # only (see check_tile_owner). None: any pipeline without tiles of its own.
@@ -1060,6 +1067,23 @@ class FmhaFwdTileSize:
             + ("" if self.F_occupancy == -1 else f"_o{self.F_occupancy}")
             + ("_ps" if self.F_persistent else "")
             + (f"_hc{self.F_head_cluster}" if self.F_head_cluster else "")
+        )
+
+
+def check_tile_k_warps(tile: FmhaFwdTileSize) -> None:
+    """Raise on warps along a block gemm's unroll that no pipeline of the tile reduces: with
+    more than one, the block gemm leaves each warp's partial sum in C. Only
+    qr_tdm_pingpong adds them, for gemm1 (its key split)."""
+    if tile.F_rk0 != 1:
+        raise ValueError(
+            f"tile {tile.name}: F_rk0 must be 1 (got {tile.F_rk0}): no pipeline reduces "
+            "gemm0's partial sums over warps along the head dim"
+        )
+    if tile.F_rk1 != 1 and tile.F_pipeline_tag != "qr_tdm_pingpong":
+        raise ValueError(
+            f"tile {tile.name}: F_rk1 must be 1 (got {tile.F_rk1}) unless the tile's "
+            'F_pipeline_tag is "qr_tdm_pingpong", the only pipeline that reduces gemm1\'s '
+            "partial sums over warps along the keys"
         )
 
 
@@ -1468,13 +1492,7 @@ class FmhaFwdKernel:
                 if self.F_tile.F_head_cluster
                 else ""
             ),
-            F_occupancy_contract=(
-                "    static_assert(fmha_pipeline_problem::kBlockPerCu == k_::kBlockPerCu,\n"
-                f'                  "{self.F_pipeline.tag} codegen occupancy must match '
-                'policy tuning");\n'
-                if self.F_pipeline.tag in ("qr_tdm_sched", "qr_tdm_fp8_sched")
-                else ""
-            ),
+            F_occupancy_contract=self.occupancy_contract,
             F_pipeline_enum=PIPELINE_ENUM_MAP[self.F_pipeline.tag],
             F_mask=get_mask_cpp_type(self.F_pipeline.F_mask),
             F_mode=MODE_MAP[self.F_mode],
@@ -1527,6 +1545,22 @@ class FmhaFwdKernel:
         if emits_kvscale_align(self.F_pipeline.tag, self.F_pipeline.F_qscale):
             body += FMHA_FWD_KVSCALE_ALIGN_TEMPLATE.format(F_arch=self.F_arch)
         return body
+
+    @property
+    def occupancy_contract(self) -> str:
+        """The static_assert that the kernel launches with the tile's F_occupancy blocks per
+        CU: every instance of qr_tdm_sched and qr_tdm_fp8_sched (their tiles always give
+        one), and the qr_tdm_pingpong instances whose tile gives one (-1 leaves the choice
+        to the pipeline)."""
+        tag = self.F_pipeline.tag
+        if tag not in ("qr_tdm_sched", "qr_tdm_fp8_sched") and not (
+            tag == "qr_tdm_pingpong" and self.F_tile.F_occupancy != -1
+        ):
+            return ""
+        return (
+            "    static_assert(fmha_pipeline_problem::kBlockPerCu == k_::kBlockPerCu,\n"
+            f'                  "{tag} codegen occupancy must match policy tuning");\n'
+        )
 
     @property
     def name(self) -> str:
@@ -2741,7 +2775,9 @@ def gfx125_qr_tdm_pingpong_fp8_decode_grid(hdim_pair, pipeline) -> str:
     grids = []
     if not merged and p.F_bias == "no":
         hdim, hdim_v = hdim_pair
-        smaller = f"a.hdim_q != {hdim} || a.hdim_v != {hdim_v} || " if p.F_dpad == "t" else ""
+        smaller = (
+            f"a.hdim_q != {hdim} || a.hdim_v != {hdim_v} || " if p.F_dpad == "t" else ""
+        )
         grids.append(
             f"({smaller}a.nhead_q == a.nhead_k"
             f" || 1LL * a.batch * a.nhead_q <= {blocks}LL * num_cus)"
@@ -3136,8 +3172,9 @@ def _gfx125_qr_tdm_pingpong_tiles(hdim_pair, fp8, mx):
 # those.
 # From GFX125_QR_TDM_PINGPONG_PERSISTENT_MIN_QUERIES_A_CU (batch, head) queries a CU on: with
 # fewer, a workgroup has no run of queries to chain and the plain tile's workgroup a query
-# spreads them over the CUs. Its own occupancy (the trait's) keeps it apart from the plain
-# 128-row tile.
+# spreads them over the CUs. GFX125_QR_TDM_PINGPONG_PERSISTENT_OCCUPANCY is the blocks per CU
+# its kernel launches with (the generated instance asserts it, FmhaFwdKernel.occupancy_contract);
+# as the trait's occupancy it also keeps the instance apart from the plain 128-row tile's.
 GFX125_QR_TDM_PINGPONG_PERSISTENT_HDIMS = ((64, 64),)
 GFX125_QR_TDM_PINGPONG_PERSISTENT_OCCUPANCY = 4
 GFX125_QR_TDM_PINGPONG_PERSISTENT_MAX_KEYS = 960
@@ -3556,13 +3593,15 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
         def check_persistent_tile(
             problem_ctx: ProblemContext, kernel_ctx: KernelContext
         ) -> bool:
-            # the persistent option: group mode's unmasked softmax, nothing more
+            # the persistent option: group mode's unmasked softmax, nothing more. No head-dim
+            # padding of V: an item's O store copies whole rows of the tile's hdim_v.
             if not kernel_ctx.tile.F_persistent:
                 return True
             p = kernel_ctx.pipeline
             return (
                 problem_ctx.mode == "group"
                 and p.tag == "qr_tdm_pingpong"
+                and p.F_dvpad == "f"
                 and p.F_mask in ("no", "s_no")
                 and p.F_bias == "no"
                 and p.F_dropout == "f"
@@ -4114,31 +4153,31 @@ def _parse_tune_config_tiles(
                 _constraint = (
                     CppConstraint(bool_expr=_cc_str) if _cc_str else CppConstraint()
                 )
-                tiles.append(
-                    FmhaFwdTileSize(
-                        F_bm0=int(td["F_bm0"]),
-                        F_bn0=int(td["F_bn0"]),
-                        F_bk0=int(td["F_bk0"]),
-                        F_bn1=int(td["F_bn1"]),
-                        F_bk1=int(td["F_bk1"]),
-                        F_bk0max=int(td["F_bk0max"]),
-                        F_rm0=int(td["F_rm0"]),
-                        F_rn0=int(td["F_rn0"]),
-                        F_rk0=int(td["F_rk0"]),
-                        F_rm1=int(td["F_rm1"]),
-                        F_rn1=int(td["F_rn1"]),
-                        F_rk1=int(td["F_rk1"]),
-                        F_wm0=int(td["F_wm0"]),
-                        F_wn0=int(td["F_wn0"]),
-                        F_wk0=int(td["F_wk0"]),
-                        F_wm1=int(td["F_wm1"]),
-                        F_wn1=int(td["F_wn1"]),
-                        F_wk1=int(td["F_wk1"]),
-                        F_occupancy=int(td["F_occupancy"]),
-                        F_constraint=_constraint,
-                        F_pipeline_tag=td.get("F_pipeline_tag"),
-                    )
+                tile = FmhaFwdTileSize(
+                    F_bm0=int(td["F_bm0"]),
+                    F_bn0=int(td["F_bn0"]),
+                    F_bk0=int(td["F_bk0"]),
+                    F_bn1=int(td["F_bn1"]),
+                    F_bk1=int(td["F_bk1"]),
+                    F_bk0max=int(td["F_bk0max"]),
+                    F_rm0=int(td["F_rm0"]),
+                    F_rn0=int(td["F_rn0"]),
+                    F_rk0=int(td["F_rk0"]),
+                    F_rm1=int(td["F_rm1"]),
+                    F_rn1=int(td["F_rn1"]),
+                    F_rk1=int(td["F_rk1"]),
+                    F_wm0=int(td["F_wm0"]),
+                    F_wn0=int(td["F_wn0"]),
+                    F_wk0=int(td["F_wk0"]),
+                    F_wm1=int(td["F_wm1"]),
+                    F_wn1=int(td["F_wn1"]),
+                    F_wk1=int(td["F_wk1"]),
+                    F_occupancy=int(td["F_occupancy"]),
+                    F_constraint=_constraint,
+                    F_pipeline_tag=td.get("F_pipeline_tag"),
                 )
+                check_tile_k_warps(tile)
+                tiles.append(tile)
             by_hkey[(hdim, hdim_v)] = tiles
         result[dtype] = by_hkey
     return result
