@@ -312,11 +312,16 @@ struct FmhaFwdKernel
         kPipelineName == "qr_tdm_sched" && FmhaPipeline::kM0 == 256 &&
         FmhaPipeline::kQKHeaddim == 128 && FmhaPipeline::kN1 == 128 && !kHasDropout &&
         !kMergeNumHeadGroupsSeqLenQ;
+    // Kernels that read Kargs::enable_256cu_wgp_l2 (recording 256-CU / 8-XCC gfx125 launch
+    // topology for either 2-WG/CU GroupWgpL2 pairing or 1-WG/CU M256 stream-order XCC mapping).
+    static constexpr bool kNeeds256Cu8XccTopologyKarg =
+        kSupportsGroupWgpL2 || kSupportsM256StreamOrder;
+    static constexpr index_t kOHeadBytes =
+        static_cast<index_t>(FmhaPipeline::kN1 * sizeof(ODataType));
     static constexpr bool kSupportsGroupKvHeadSwizzle =
         kIsGroupMode && kPipelineName == "qr_tdm_sched" && !kHasDropout &&
         !kMergeNumHeadGroupsSeqLenQ &&
-        (kHasMask || (static_cast<index_t>(FmhaPipeline::kN1 * sizeof(ODataType)) <
-                      FmhaFwdGroupWgpL2Config::kGl2cCacheLineBytes));
+        (kHasMask || (kOHeadBytes < FmhaFwdGroupWgpL2Config::kGl2cCacheLineBytes));
     static constexpr bool kAllowPersistentDoubleQ =
         kIsGroupMode && kHasMask && kPipelineName == "qr_tdm_sched" && FmhaPipeline::kM0 == 128 &&
         ((FmhaPipeline::kQKHeaddim == 128 && FmhaPipeline::kN0 == 128) ||
@@ -609,7 +614,7 @@ struct FmhaFwdKernel
           std::conditional_t<kHasDropout, FmhaFwdBatchModeDropoutKargs, FmhaFwdEmptyKargs<4>>,
           std::conditional_t<kHasLogitsSoftCap, FmhaFwdLogitsSoftCapKargs, FmhaFwdEmptyKargs<5>>,
           std::conditional_t<kStoreMaxLogits, FmhaFwdMaxLogitsKargs, FmhaFwdEmptyKargs<6>>,
-          std::conditional_t<(kSupportsGroupWgpL2 || kSupportsM256StreamOrder),
+          std::conditional_t<kNeeds256Cu8XccTopologyKarg,
                              FmhaFwdBatchWgpL2Kargs,
                              FmhaFwdEmptyKargs<7>>
     {
@@ -893,11 +898,10 @@ struct FmhaFwdKernel
         kargs.cu_seqlen_q_ptr = reinterpret_cast<const int32_t*>(cu_seqlen_q_ptr);
         kargs.cu_seqlen_k_ptr = reinterpret_cast<const int32_t*>(cu_seqlen_k_ptr);
 #if !defined(__HIPCC_RTC__)
-        if constexpr(kSupportsGroupWgpL2 || kSupportsM256StreamOrder)
+        if constexpr(kNeeds256Cu8XccTopologyKarg)
         {
             const auto [topo_cus, topo_xccs] = ck_tile::GetFmhaFwdCuXccTopology(stream);
-            if(topo_cus == FmhaFwdGroupWgpL2Config::kTargetCus &&
-               topo_xccs == FmhaFwdGroupWgpL2Config::kTargetXccs)
+            if(FmhaFwdGroupWgpL2Config::IsTarget256Cu8XccTopology(topo_cus, topo_xccs))
             {
                 kargs.enable_256cu_wgp_l2 = ck_tile::IsFmhaFwdGfx125Supported(stream);
             }
@@ -1388,20 +1392,18 @@ struct FmhaFwdKernel
         kargs.cu_seqlen_q_ptr = reinterpret_cast<const int32_t*>(cu_seqlen_q_ptr);
         kargs.cu_seqlen_k_ptr = reinterpret_cast<const int32_t*>(cu_seqlen_k_ptr);
 #if !defined(__HIPCC_RTC__)
-        if constexpr(kSupportsGroupWgpL2 || kSupportsM256StreamOrder ||
-                     kSupportsGroupKvHeadSwizzle)
+        if constexpr(kNeeds256Cu8XccTopologyKarg || kSupportsGroupKvHeadSwizzle)
         {
             const auto [topo_cus, topo_xccs] = ck_tile::GetFmhaFwdCuXccTopology(stream);
             const bool want_wgp_l2 =
-                (kSupportsGroupWgpL2 || kSupportsM256StreamOrder) &&
-                (topo_cus == FmhaFwdGroupWgpL2Config::kTargetCus &&
-                 topo_xccs == FmhaFwdGroupWgpL2Config::kTargetXccs);
+                kNeeds256Cu8XccTopologyKarg &&
+                FmhaFwdGroupWgpL2Config::IsTarget256Cu8XccTopology(topo_cus, topo_xccs);
             const bool want_group_xcds =
                 kSupportsGroupKvHeadSwizzle && (topo_xccs >= 1u && topo_xccs <= 255u);
             if(want_wgp_l2 || want_group_xcds)
             {
                 const bool is_gfx125 = ck_tile::IsFmhaFwdGfx125Supported(stream);
-                if constexpr(kSupportsGroupWgpL2 || kSupportsM256StreamOrder)
+                if constexpr(kNeeds256Cu8XccTopologyKarg)
                 {
                     kargs.enable_256cu_wgp_l2 = is_gfx125 && want_wgp_l2;
                 }
@@ -2106,8 +2108,23 @@ struct FmhaFwdKernel
             kv_bytes_per_token = kargs.hdim_q * static_cast<index_t>(sizeof(KDataType)) +
                                  kargs.hdim_v * static_cast<index_t>(sizeof(VDataType));
         }
-        constexpr index_t kGroupKvHeadSwizzleOHeadBytes =
-            static_cast<index_t>(FmhaPipeline::kN1 * sizeof(ODataType));
+        auto is_o_head_line_isolated = [&]() {
+            return (kargs.stride_o == kargs.hdim_v) &&
+                   (static_cast<long_index_t>(kargs.nhead_stride_o) *
+                        static_cast<long_index_t>(sizeof(ODataType)) >=
+                    FmhaFwdGroupWgpL2Config::kGl2cCacheLineBytes);
+        };
+        auto is_causal_or_left_window = [&]() {
+            if constexpr(kHasMask)
+            {
+                return kargs.window_size_right == 0 &&
+                       kargs.mask_type != GenericAttentionMaskEnum::MASK_GENERIC;
+            }
+            else
+            {
+                return false;
+            }
+        };
         index_t active_num_xcds = CK_TILE_XCD_REMAP_NUM_XCDS;
         if constexpr(kIsGroupMode)
         {
@@ -2118,9 +2135,7 @@ struct FmhaFwdKernel
                     (kargs.window_size_left < 0 && kargs.window_size_right == 0);
                 if constexpr(kEnableM256StreamOrder)
                 {
-                    features.causal_or_left_window =
-                        (kargs.window_size_right == 0 &&
-                         kargs.mask_type != GenericAttentionMaskEnum::MASK_GENERIC);
+                    features.causal_or_left_window = is_causal_or_left_window();
                 }
             }
             if constexpr(kEnableGroupKvHeadSwizzle)
@@ -2130,14 +2145,9 @@ struct FmhaFwdKernel
                 // In group mode uniform_lengths is always false, so no other mapper branch
                 // reads num_xcds.
                 active_num_xcds = FmhaFwdFirstLane(static_cast<index_t>(kargs.group_num_xcds));
-                if constexpr(kGroupKvHeadSwizzleOHeadBytes <
-                             FmhaFwdGroupWgpL2Config::kGl2cCacheLineBytes)
+                if constexpr(kOHeadBytes < FmhaFwdGroupWgpL2Config::kGl2cCacheLineBytes)
                 {
-                    features.o_heads_line_isolated =
-                        (kargs.stride_o == kargs.hdim_v) &&
-                        (static_cast<long_index_t>(kargs.nhead_stride_o) *
-                             static_cast<long_index_t>(sizeof(ODataType)) >=
-                         FmhaFwdGroupWgpL2Config::kGl2cCacheLineBytes);
+                    features.o_heads_line_isolated = is_o_head_line_isolated();
                 }
             }
         }
@@ -2146,24 +2156,18 @@ struct FmhaFwdKernel
             features.enable_256cu_wgp_l2 = kargs.enable_256cu_wgp_l2;
             if constexpr(kHasMask)
             {
-                features.causal_or_left_window =
-                    (kargs.window_size_right == 0 &&
-                     kargs.mask_type != GenericAttentionMaskEnum::MASK_GENERIC);
+                features.causal_or_left_window = is_causal_or_left_window();
             }
         }
         else if constexpr(kEnableGroupWgpL2 && kHasMask)
         {
             bool o_line_safe = true;
-            if constexpr(kGroupKvHeadSwizzleOHeadBytes <
-                         FmhaFwdGroupWgpL2Config::kGl2cCacheLineBytes)
+            if constexpr(kOHeadBytes < FmhaFwdGroupWgpL2Config::kGl2cCacheLineBytes)
             {
                 // Narrow output heads (< 256 B, e.g. 16-bit D64 at 128 B/head) interleave two
                 // heads per 256 B GL2C line in BSHD; restrict batch GroupWgpL2 to non-interleaved
                 // head-major O (BHSD) so cross-XCC head placement never false-shares a GL2C line.
-                o_line_safe = (kargs.stride_o == kargs.hdim_v) &&
-                              (static_cast<long_index_t>(kargs.nhead_stride_o) *
-                                   static_cast<long_index_t>(sizeof(ODataType)) >=
-                               FmhaFwdGroupWgpL2Config::kGl2cCacheLineBytes);
+                o_line_safe = is_o_head_line_isolated();
             }
             features.enable_256cu_wgp_l2 = kargs.enable_256cu_wgp_l2 && o_line_safe;
             features.unrestricted_causal =
@@ -2181,15 +2185,15 @@ struct FmhaFwdKernel
                                               kEnableGroupWgpL2,
                                               kGroupMultiWave,
                                               kEnableGroupKvHeadSwizzle,
-                                              kGroupKvHeadSwizzleOHeadBytes,
+                                              kOHeadBytes,
                                               kEnableM256StreamOrder,
                                               kIsGroupMode>(features,
-                                                                             grid,
-                                                                             block,
-                                                                             active_num_xcds,
-                                                                             kargs.nhead_ratio_qk,
-                                                                             seqlen_k,
-                                                                             kv_bytes_per_token);
+                                                            grid,
+                                                            block,
+                                                            active_num_xcds,
+                                                            kargs.nhead_ratio_qk,
+                                                            seqlen_k,
+                                                            kv_bytes_per_token);
         return ck_tile::make_tuple(tile.q_tile, tile.v_tile, tile.head, tile.batch);
     }
 

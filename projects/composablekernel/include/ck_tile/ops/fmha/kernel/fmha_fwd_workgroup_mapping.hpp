@@ -114,6 +114,17 @@ struct FmhaFwdGroupWgpL2Config
         (1u << 1) | (1u << 2) | (1u << 3) | (1u << 4); // 0x1eu
     static constexpr uint32_t kLogicalXccFromDispatchSlotLut = 0x32176540u;
 
+    CK_TILE_HOST_DEVICE static constexpr uint32_t DecodeLogicalXcc(uint32_t xcc)
+    {
+        return (kLogicalXccFromDispatchSlotLut >> (xcc * 4u)) & kXccMask;
+    }
+
+    CK_TILE_HOST_DEVICE static constexpr bool IsTarget256Cu8XccTopology(uint32_t num_cus,
+                                                                        uint32_t num_xccs)
+    {
+        return num_cus == kTargetCus && num_xccs == kTargetXccs;
+    }
+
     CK_TILE_HOST_DEVICE static constexpr bool ValidateXccDomainBijection()
     {
         uint32_t seen_mask = 0u;
@@ -121,7 +132,7 @@ struct FmhaFwdGroupWgpL2Config
         uint32_t dom1_mask = 0u;
         for(uint32_t xcc = 0u; xcc < kTargetXccs; ++xcc)
         {
-            const uint32_t lx = (kLogicalXccFromDispatchSlotLut >> (xcc * 4u)) & kXccMask;
+            const uint32_t lx = DecodeLogicalXcc(xcc);
             seen_mask |= (1u << lx);
             if((lx >> kDomainXccShift) == 0u)
                 dom0_mask |= (1u << xcc);
@@ -404,7 +415,7 @@ CK_TILE_HOST_DEVICE constexpr FmhaFwdTileIndex MapFmhaFwdGroupWgpL2Workgroup(
     const uint32_t bhkv   = B * HKV;
     const uint32_t hkv_sh = FmhaFwdCtzU32(HKV);
     const uint32_t xcc    = L & Config::kXccMask;
-    const uint32_t lx = (Config::kLogicalXccFromDispatchSlotLut >> (xcc * 4u)) & Config::kXccMask;
+    const uint32_t lx     = Config::DecodeLogicalXcc(xcc);
     const uint32_t dom_id = lx >> Config::kDomainXccShift;
     const uint32_t in_dom =
         (((L >> Config::kXccShift) & Config::kCusPerXccMask) << Config::kDomainXccShift) |
@@ -653,16 +664,10 @@ MapFmhaFwdM256StreamWorkgroup(const FmhaFwdWorkgroupFeatures& features,
             const uint32_t super     = L >> Config::kSecondSlotShift;
             const uint32_t xcc       = L & Config::kXccMask;
             const uint32_t cu_in_xcc = (L >> Config::kXccShift) & Config::kCusPerXccMask;
-            const uint32_t lx =
-                (Config::kLogicalXccFromDispatchSlotLut >> (xcc * 4u)) & Config::kXccMask;
-            stream_linear =
-                (super << Config::kSecondSlotShift) | (lx << FmhaFwdCtzU32(Config::kCusPerXcc)) |
-                cu_in_xcc;
+            const uint32_t lx        = Config::DecodeLogicalXcc(xcc);
+            stream_linear            = (super << Config::kSecondSlotShift) |
+                            (lx << FmhaFwdCtzU32(Config::kCusPerXcc)) | cu_in_xcc;
         }
-    }
-    else
-    {
-        (void)features;
     }
 
     const uint32_t kv_stream = stream_linear / G;
@@ -678,10 +683,8 @@ MapFmhaFwdM256StreamWorkgroup(const FmhaFwdWorkgroupFeatures& features,
     const uint32_t batch   = kv_stream / HKV;
     const uint32_t kv_head = kv_stream - batch * HKV;
     const uint32_t head    = kv_head * R + gqa;
-    return {static_cast<index_t>(q_tile),
-            0,
-            static_cast<index_t>(head),
-            static_cast<index_t>(batch)};
+    return {
+        static_cast<index_t>(q_tile), 0, static_cast<index_t>(head), static_cast<index_t>(batch)};
 }
 
 // Map a normalized physical workgroup directly to its logical tile. Pipeline
@@ -716,9 +719,8 @@ MapFmhaFwdWorkgroup(const FmhaFwdWorkgroupFeatures& features,
     {
         if(CanMapFmhaFwdM256StreamOrder<HasMask>(features, grid, nhead_ratio_qk))
         {
-            return FmhaFwdBroadcastTileIndex(
-                MapFmhaFwdM256StreamWorkgroup<HasMask, IsGroupMode>(
-                    features, grid, block, nhead_ratio_qk));
+            return FmhaFwdBroadcastTileIndex(MapFmhaFwdM256StreamWorkgroup<HasMask, IsGroupMode>(
+                features, grid, block, nhead_ratio_qk));
         }
     }
     if constexpr(HasMask && EnableHeadMajor && EnableGlobalCausal)
@@ -927,8 +929,7 @@ MapFmhaFwdWorkgroup(const FmhaFwdWorkgroupFeatures& features,
         //     per-row head interleaving; an odd total_q can still share a single boundary line),
         //   - Narrow-head THD with whole-line same-XCD ownership (256 % OHeadBytes == 0,
         //     r * OHeadBytes >= 256, and hkv >= num_xcds).
-        if(path == Path::Grid &&
-           (HasMask || !features.o_heads_line_isolated) &&
+        if(path == Path::Grid && (HasMask || !features.o_heads_line_isolated) &&
            CanSwizzleFmhaFwdGroupKvHead<GroupKvHeadSwizzleOHeadBytes>(
                features.o_heads_line_isolated, num_xcds, grid.num_heads, nhead_ratio_qk))
         {
