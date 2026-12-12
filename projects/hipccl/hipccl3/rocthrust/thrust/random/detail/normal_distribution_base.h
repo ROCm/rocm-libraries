@@ -153,7 +153,7 @@ private:
 template <typename RealType>
 struct normal_distribution_base
 {
-#if THRUST_CUDA_COMPILATION() && !THRUST_CUDA_COMPILER(NVHPC)
+#if (THRUST_CUDA_COMPILATION() && !THRUST_CUDA_COMPILER(NVHPC)) || THRUST_HAS_HIP_COMPILER()
   using type = normal_distribution_nvcc<RealType>;
 #else
   using type = normal_distribution_portable<RealType>;
