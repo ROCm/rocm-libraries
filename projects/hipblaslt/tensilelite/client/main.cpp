@@ -430,7 +430,8 @@ namespace TensileLite
                 ("use-scaleCD",               po::value<bool>()->default_value(false), "Use scaleCD.")
                 ("use-scaleAlphaVec",         po::value<int>()->default_value(0), "Alpha support: 0=host, 1/2/3=M/N/MN vector, 5/6/7=vector plus device scalar.")
                 ("device-scalar-alpha",       po::value<bool>(), "Override the runtime alpha mode; defaults to the scalar bit in use-scaleAlphaVec.")
-                ("bias-type-args",            po::value<std::vector<rocisa::DataType>>()->default_value(std::vector<rocisa::DataType>(1, rocisa::DataType::None), "[]"), "Bias data type args.")
+                ("bias-type-args",            po::value<std::vector<std::string>>()->default_value(std::vector<std::string>(1, "None"), "[]"), "Bias data type args; None runs that variant with a null bias pointer.")
+                ("scaleAlphaVec-type-args",   po::value<std::vector<std::string>>()->default_value(std::vector<std::string>(), "[]"), "ScaleAlphaVec data type args; None runs that variant with a null scaleAlphaVec pointer.")
                 ("use-gate-residual",         po::value<bool>()->default_value(false), "Use gate residual.")
                 ("gate-type-args",            po::value<std::vector<rocisa::DataType>>()->default_value(std::vector<rocisa::DataType>(1, rocisa::DataType::None), "[]"), "Gate residual data type args.")
                 ("factor-dim-args",           po::value<std::vector<int>>()->default_value(std::vector<int>(1, 0), "[]"), "factor dimensions args.")
@@ -595,6 +596,24 @@ namespace TensileLite
             args.at(name).value() = std::any(type);
         }
 
+        // None marks a variant that runs with a null pointer; the host library has no
+        // DataTypeInfo for it.
+        void parse_type_args_or_none(po::variables_map& args, std::string const& name)
+        {
+            std::vector<rocisa::DataType> types;
+            for(auto const& str : args[name].as<std::vector<std::string>>())
+            {
+                rocisa::DataType type = rocisa::DataType::None;
+                if(str != "None" && str != "none")
+                {
+                    std::istringstream stream(str);
+                    stream >> type;
+                }
+                types.push_back(type);
+            }
+            args.at(name).value() = std::any(types);
+        }
+
         void parse_activation_enum_args(po::variables_map& args, std::string const& name)
         {
             auto type             = args[name].as<std::vector<ActivationType>>();
@@ -693,7 +712,8 @@ namespace TensileLite
             parse_arg_ints(args, "d-strides");
             parse_arg_ints(args, "e-strides");
             parse_arg_ints(args, "bias-strides");
-            parse_bias_type_args(args, "bias-type-args");
+            parse_type_args_or_none(args, "bias-type-args");
+            parse_type_args_or_none(args, "scaleAlphaVec-type-args");
             parse_arg_ints(args, "gate-strides");
             parse_bias_type_args(args, "gate-type-args");
             parse_activation_int(args, "activation-type");

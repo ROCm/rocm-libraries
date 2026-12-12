@@ -3816,6 +3816,12 @@ namespace TensileLite
                                          isGPU,
                                          inputs);
                 }
+                // A problem built without a bias or scaleAlphaVec tensor gets a null pointer even
+                // when another problem in the run allocated that buffer.
+                if(problem.tensors()[ContractionProblemGemm::TENSOR::BIAS].empty())
+                    inputs->bias = nullptr;
+                if(problem.tensors()[ContractionProblemGemm::TENSOR::SCALEALPHAVEC].empty())
+                    inputs->scaleAlphaVec = nullptr;
                 result = static_pointer_cast<ProblemInputs>(
                     std::shared_ptr<ContractionInputs>(inputs));
             }
@@ -4050,8 +4056,9 @@ namespace TensileLite
                         newInputs.c                 = mem[i + 1][2].data.get();
                         newInputs.d                 = mem[i + 1][3].data.get();
                         newInputs.e                 = mem[i + 1][4].data.get();
-                        newInputs.bias              = mem[i + 1][5].data.get();
-                        newInputs.scaleAlphaVec     = mem[i + 1][6].data.get();
+                        newInputs.bias = castInputs->bias ? mem[i + 1][5].data.get() : nullptr;
+                        newInputs.scaleAlphaVec
+                            = castInputs->scaleAlphaVec ? mem[i + 1][6].data.get() : nullptr;
                         newInputs.metadata          = (unsigned char*)mem[i + 1][7].data.get();
                         inputArr.push_back(static_pointer_cast<ProblemInputs>(
                             std::make_shared<ContractionInputs>(newInputs)));
