@@ -7304,39 +7304,77 @@ class TestCompiledGfx125D64N128Dispatch(unittest.TestCase):
 
 
 class TestGfx125CustomTune(unittest.TestCase):
+    _TILE = dict(
+        F_bm0=64, F_bn0=64, F_bk0=32, F_bn1=256, F_bk1=32, F_bk0max=256,
+        F_rm0=4, F_rn0=1, F_rk0=1, F_rm1=4, F_rn1=1, F_rk1=1,
+        F_wm0=16, F_wn0=16, F_wk0=32, F_wm1=16, F_wn1=16, F_wk1=32,
+        F_occupancy=-1,
+    )  # fmt: skip
+
+    def custom_tune_kernels(self, **tile_changes):
+        """The gfx1250 bf16 d256 instances of a custom-tune file with one tile: _TILE
+        with the changes."""
+        config = dict(
+            schema_version=1,
+            target="gfx1250",
+            dtypes=["bf16"],
+            tiles={"bf16": {"256,256": [{**self._TILE, **tile_changes}]}},
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "tune.json"
+            path.write_text(json.dumps(config))
+            with patch.dict(
+                os.environ, {"CK_TILE_FMHA_FWD_CUSTOM_TUNE_CONFIG_FILE": str(path)}
+            ):
+                _, kernels = get_fwd_blobs(["gfx1250"], "*", 0, [256], "simplified")
+        return kernels
+
     def test_a_tile_naming_its_owner_reaches_pingpong(self):
         # A custom-tune tile pairs with the pipelines without tiles of their own unless it
         # names its owner ("F_pipeline_tag"): gfx125 bf16 d256 has only qr_tdm_pingpong.
-        tile = dict(
-            F_bm0=64, F_bn0=64, F_bk0=32, F_bn1=256, F_bk1=32, F_bk0max=256,
-            F_rm0=4, F_rn0=1, F_rk0=1, F_rm1=4, F_rn1=1, F_rk1=1,
-            F_wm0=16, F_wn0=16, F_wk0=32, F_wm1=16, F_wn1=16, F_wk1=32,
-            F_occupancy=-1,
-        )  # fmt: skip
-        for owner, tags in ((None, set()), ("qr_tdm_pingpong", {"qr_tdm_pingpong"})):
-            with self.subTest(owner=owner), tempfile.TemporaryDirectory() as directory:
-                config = dict(
-                    schema_version=1,
-                    target="gfx1250",
-                    dtypes=["bf16"],
-                    tiles={
-                        "bf16": {
-                            "256,256": [
-                                {**tile, **({"F_pipeline_tag": owner} if owner else {})}
-                            ]
-                        }
-                    },
-                )
-                path = Path(directory) / "tune.json"
-                path.write_text(json.dumps(config))
-                with patch.dict(
-                    os.environ, {"CK_TILE_FMHA_FWD_CUSTOM_TUNE_CONFIG_FILE": str(path)}
-                ):
-                    _, kernels = get_fwd_blobs(["gfx1250"], "*", 0, [256], "simplified")
-                self.assertEqual({k.F_pipeline.tag for k in kernels}, tags)
+        # (_TILE's warps along both unrolls are 1.)
+        self.assertEqual(self.custom_tune_kernels(), [])
+        kernels = self.custom_tune_kernels(F_pipeline_tag="qr_tdm_pingpong")
+        self.assertEqual({k.F_pipeline.tag for k in kernels}, {"qr_tdm_pingpong"})
+        self.assertEqual(
+            {(k.F_tile.F_bm0, k.F_tile.F_bn0) for k in kernels}, {(64, 64)}
+        )
+
+    def test_warps_along_an_unroll_need_a_pipeline_that_reduces_them(self):
+        # gemm1's: qr_tdm_pingpong alone, so the tile names it
+        with self.assertRaisesRegex(ValueError, "F_rk1 must be 1"):
+            self.custom_tune_kernels(F_rm1=2, F_rk1=2)
+        kernels = self.custom_tune_kernels(
+            F_rm1=2, F_rk1=2, F_pipeline_tag="qr_tdm_pingpong"
+        )
+        self.assertEqual({k.F_tile.F_rk1 for k in kernels}, {2})
+        # gemm0's: no pipeline
+        with self.assertRaisesRegex(ValueError, "F_rk0 must be 1"):
+            self.custom_tune_kernels(F_rm0=2, F_rk0=2, F_pipeline_tag="qr_tdm_pingpong")
+
+    def test_persistent_instances_take_whole_value_head_dims(self):
+        _, kernels = get_fwd_blobs(["gfx1250"], "*", 0, [-1], "simplified")
+        persistent = [k for k in kernels if k.F_tile.F_persistent]
+        self.assertEqual(len(persistent), 8)
+        self.assertEqual({k.F_pipeline.F_dvpad for k in persistent}, {"f"})
+
+    def test_pingpong_occupancy_contract(self):
+        # A qr_tdm_pingpong instance asserts the launch occupancy where its tile gives
+        # one (the persistent tile's); -1 leaves it to the pipeline.
+        diagnostic = "qr_tdm_pingpong codegen occupancy must match policy tuning"
+        _, kernels = get_fwd_blobs(
+            ["gfx1250"], "fmha_fwd_d64_bf16_group_*", 0, [64], "simplified"
+        )
+        pingpong = [k for k in kernels if k.F_pipeline.tag == "qr_tdm_pingpong"]
+        with_occupancy = [k for k in pingpong if "_ps_" in k.name]
+        self.assertEqual({k.F_tile.F_occupancy for k in with_occupancy}, {4})
+        self.assertEqual(
+            {k.F_tile.F_occupancy for k in pingpong if "_ps_" not in k.name}, {-1}
+        )
+        for kernel in pingpong:
+            with self.subTest(kernel=kernel.name):
                 self.assertEqual(
-                    {(k.F_tile.F_bm0, k.F_tile.F_bn0) for k in kernels},
-                    {(64, 64)} if tags else set(),
+                    diagnostic in kernel.render(), kernel in with_occupancy
                 )
 
 
