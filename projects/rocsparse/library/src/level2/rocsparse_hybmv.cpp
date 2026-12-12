@@ -138,7 +138,7 @@ rocsparse_status rocsparse::hybmv_template(rocsparse_handle          handle,
 
         if(ysize > 0)
         {
-            if(y == nullptr && beta_device_host == nullptr)
+            if(y == nullptr || beta_device_host == nullptr)
             {
                 return rocsparse_status_invalid_pointer;
             }

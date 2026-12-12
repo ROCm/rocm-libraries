@@ -165,7 +165,8 @@ namespace level2
         }
         created(const created&) = delete;
         created& operator=(const created&) = delete;
-                 operator D() const
+        
+        operator D() const
         {
             return d;
         }
