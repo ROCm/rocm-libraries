@@ -87,24 +87,6 @@ struct BnProblem
     bool benchmark               = false; // tune, as miopenTuningPolicySearch does
 };
 
-// MIOpen's packed test: the elements exactly fill the span the strides reach.
-// It is computed in the same unsigned 64-bit arithmetic MIOpen uses, so the
-// two agree even where the products wrap.
-bool IsPacked(const TensorInfo& info)
-{
-    const auto vector = static_cast<uint64_t>(info.vectorLength);
-    uint64_t count    = 1;
-    uint64_t span     = 0;
-    for(size_t i = 0; i < info.dims.size(); ++i)
-    {
-        if(info.dims[i] <= 0)
-            return false;
-        count *= static_cast<uint64_t>(info.dims[i]);
-        span += static_cast<uint64_t>(info.dims[i] - 1) * static_cast<uint64_t>(info.strides[i]);
-    }
-    return vector * count == vector + span;
-}
-
 // MIOpen's own shape check: each statistic needs more than one value. Every dim
 // is at least 1 once the first test passes, so a product exceeds 1 exactly when
 // one of its factors does, and nothing needs multiplying. MIOpen tests only the
@@ -377,11 +359,6 @@ miopenStatus_t CheckMode(const BnProblem& problem)
                          "(Wrong Batchnorm Mode provided)");
 }
 
-bool IsSolverIoType(miopenDataType_t type)
-{
-    return type == miopenFloat || type == miopenHalf || type == miopenBFloat16;
-}
-
 // The data types every MIOpen batchnorm solver needs: x, y (or dy) and dx all
 // FLOAT, all HALF or all BFLOAT16, and FLOAT scale, bias and statistics. The
 // BadParm checks have already matched y to x on forward and dx to dy on
@@ -431,7 +408,9 @@ miopenStatus_t CheckSolverExists(const BnProblem& problem)
     case GraphKind::ConvFprop:
     case GraphKind::ConvDgrad:
     case GraphKind::ConvWgrad:
-    case GraphKind::ConvBiasActivation: break;
+    case GraphKind::ConvBiasActivation:
+    case GraphKind::PoolFwd:
+    case GraphKind::PoolBwd: break;
     }
     if(limitsActivation && !IsSolverActivation(problem.act))
         return RecordFailure(miopenStatusNotImplemented,
@@ -744,7 +723,9 @@ bool PopulateGraph(const BnProblem& problem, fe::graph::Graph& graph)
     case GraphKind::ConvFprop:
     case GraphKind::ConvDgrad:
     case GraphKind::ConvWgrad:
-    case GraphKind::ConvBiasActivation: break;
+    case GraphKind::ConvBiasActivation:
+    case GraphKind::PoolFwd:
+    case GraphKind::PoolBwd: break;
     }
     return false;
 }
@@ -764,19 +745,14 @@ miopenStatus_t RunProblem(miopenHandle_t handle,
         scratch);
 }
 
-size_t ElementCount(const TensorInfo& info)
-{
-    size_t count = 1;
-    for(int64_t dim : info.dims)
-        count *= static_cast<size_t>(dim);
-    return count;
-}
-
 // The graphs keep every statistic in FLOAT.
-size_t FloatBytes(const TensorInfo& info) { return ElementCount(info) * sizeof(float); }
+size_t FloatBytes(const TensorInfo& info) { return ElementCount(info.dims) * sizeof(float); }
 
 // The bytes of a packed data tensor.
-size_t DataBytes(const TensorInfo& info) { return ElementCount(info) * TypeSize(info.dataType); }
+size_t DataBytes(const TensorInfo& info)
+{
+    return ElementCount(info.dims) * TypeSize(info.dataType);
+}
 
 // The training graph always produces the saved statistics. When the caller
 // wants none, they go to scratch instead and are dropped.

@@ -60,9 +60,12 @@ constexpr int kInfo2LogLevel   = 6;
 // are absent because their state lives inside the fusion plan, which is not
 // forwarded.
 //
+// Of the pooling entry points only the two that run pooling are listed. The
+// descriptor calls and the workspace-size queries run on the CPU and stay native.
+//
 // constexpr so it lands in .rodata: no initialization order or exit-time
 // destructor to worry about.
-constexpr std::array<std::string_view, 17> kForwardingEntries{
+constexpr std::array<std::string_view, 19> kForwardingEntries{
     "miopenConvolutionForward",
     "miopenConvolutionBackwardData",
     "miopenConvolutionBackwardWeights",
@@ -80,6 +83,8 @@ constexpr std::array<std::string_view, 17> kForwardingEntries{
     "miopenBatchNormalizationBackward",
     "miopenBatchNormalizationBackward_V2",
     "miopenBatchNormBackwardActivation",
+    "miopenPoolingForward",
+    "miopenPoolingBackward",
 };
 
 std::string_view Trim(std::string_view value)
