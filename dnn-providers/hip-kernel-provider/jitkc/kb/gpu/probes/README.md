@@ -25,12 +25,14 @@ A probe must show it measured the mechanism it claims: read its ISA (`jitkc comp
 ## lds_banks: every target
 
 The probe kernel (`lds_banks/lds_probe.jitkc`) issues one LDS instruction class (`cls` knob) 16 times an iteration
-at a per-lane byte address it reads from a buffer, so one code object per class serves every access pattern; the
+at a per-lane byte address it reads from a buffer (a pair class, `read2_b64` / `read2st64_b64` / `write2_b64`: two 8-byte
+accesses from that address, 8 or 512 bytes apart, which the backend joins into one `ds_read2*_b64` / `ds_write2_b64`), so one code object per class serves every access pattern; the
 loop holds only the LDS instructions (check with `--emit isa`). `host.cpp` uses the HIP runtime only and loads code
 objects compiled ahead, so a GPU node needs nothing but a ROCm runtime:
 
 ```
 python3 kb/tools/jitkc_lds.py --probe-bundle /tmp/lds --jitkc $BUILD/jitkc --targets gfx942   # CPU only
+# (--classes read2_b64,write2_b64 probes only those; --ingest then adds them to the target's data)
 g++ -O2 -std=c++17 -D__HIP_PLATFORM_AMD__ -I$ROCM_PATH/include kb/gpu/probes/lds_banks/host.cpp \
     -L$ROCM_PATH/lib -lamdhip64 -Wl,-rpath,$ROCM_PATH/lib -o /tmp/lds/host
 cd /tmp/lds && flock /tmp/jitkc-gpu.lock ./host co patterns out.jsonl                       # 1-3 min of GPU

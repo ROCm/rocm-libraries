@@ -11,7 +11,8 @@ models (platform/python/rocke/analysis/lds/). `B` = jitkc root.
 ## The model: one source
 
 The LDS block of `B/std/target.lua` ("LDS bank-conflict models") has one row per processor and one entry per
-access class (`read_b32` .. `write_b128`, `read2_b32` / `write2_b32`, `read_tr16_b64`): the lane masks that split a
+access class (`read_b32` .. `write_b128`, `read2_b32` / `write2_b32`, on CDNA also `read2_b64` / `read2st64_b64` /
+`write2_b64`, and gfx950's `read_tr16_b64` / `read_tr8_b64` / `read_tr4_b64` / `read_tr6_b96`): the lane masks that split a
 wave into phases, the conflict period in bytes, the passes, and a floor (the fewest cycles an instruction takes: CDNA
 stores have one, so their conflicts below it are free). Each entry carries its evidence label. Both
 `tools/jitkc_lds.py` and `std.lds` read that block; do not restate a period or phase rule anywhere else.
@@ -31,6 +32,12 @@ stores have one, so their conflicts below it are free). Each entry carries its e
    (`kb/language/modules.md`, std.lds header):
    `lds.layout{rows, cols, elem, swizzle = "auto", accesses = {lds.frag_access(W), lds.copy_access{...}}}`.
    `L.derived` reports the choice, its predicted cycles against the plain layout's and the weakest label used.
+   On CDNA, LLVM joins two 8-byte accesses from one base into `ds_read2_b64` / `ds_read2st64_b64` / `ds_write2_b64`;
+   `lds.layout_prices` prices those pairs (each offset one pass of the pair class) and `frag_access` lists two K steps
+   for 8-byte runs so `derive` sees them. A pair conflicts on its own rule: on gfx950 a `ds_read2_b64` follows the
+   128-byte rule although a single `ds_read_b64` has a 256-byte period.
+   To confirm the priced accesses are the emitted ones, `tests/lds_emitted/check_lds_emitted.py --report DESC --target T`
+   prices every `ds_*` instruction of a compiled kernel from its ISA (no GPU).
    Check the result on the GPU like any layout change (`playbooks/optimization-loop.md`); on CDNA,
    `SQ_LDS_BANK_CONFLICT` per MFMA (`gpu/cdna-profiling.md`).
 3. **Compare targets**: run the same addresses with each `--arch`; a shared result does not make one target's row
@@ -40,6 +47,8 @@ stores have one, so their conflicts below it are free). Each entry carries its e
      writes its pattern files (CPU only);
    - on the GPU: build `gpu/probes/lds_banks/host.cpp` against the node's ROCm and run
      `host DIR/co DIR/patterns out.jsonl` (about 1-3 minutes a target; `gpu/probes/README.md`);
+   - to measure only some classes, add `--classes read2_b64,...` to `--probe-bundle`; `--ingest` then adds those
+     classes to the target's data (each with its own date) and keeps the rest;
    - `jitkc_lds.py --ingest out.jsonl --write` records the medians in `tools/jitkc_lds_data.json` (no machine names);
    - `jitkc_lds.py --fit gfxN` searches the phase masks, period and passes that explain the data and prints the
      current row's fit beside the best;
