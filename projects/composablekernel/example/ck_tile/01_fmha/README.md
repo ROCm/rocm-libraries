@@ -116,8 +116,12 @@ unrestricted causal launches (`GFX125_D128_SCHED_M64_CONSTRAINT`), tries an
 8-wave 256-by-128 tile (`GFX125_D128_SCHED_M256_N128_CONSTRAINT`, 3-slot
 210 KiB LDS ring with 1-barrier `PV(u-1)+QK(u)` anti-phase `LO/HI` execution and
 split `LO->K` / `HI->V` 4-wave TDM prefetches) on
-unmasked launches without K length pointers when `max_seqlen_q >= 256`,
-`get_num_blocks(256) >= num_cus`, and average K length is at least 16384, and
+launches without K length pointers when `max_seqlen_q >= 256` and
+`get_num_blocks(256) >= num_cus` for unmasked Dense with average K length at
+least 16384 or top-left/bottom-right Causal (`window_size_left < 0`) and wide
+sliding-window (`window_size_left >= 16384`) attention with
+`window_size_right == 0`, `max_seqlen_q >= 32768`, and average Q and K lengths
+at least 32768, and
 falls back to a 128-by-128 tile (in batch mode yielding queries shorter than 640
 rows on large grids to `qr_tdm_pingpong`, while in group mode `qr_tdm_sched`
 runs from 128 rows and unsupported features fall through to `qr_tdm_pingpong` or

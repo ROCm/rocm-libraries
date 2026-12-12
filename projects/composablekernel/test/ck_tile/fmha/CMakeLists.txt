@@ -381,7 +381,7 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
         list(LENGTH _prod_sched_blobs _prod_sched_kernel_count)
         set(_prod_sched_d128_512_blobs ${_prod_sched_blobs})
         list(FILTER _prod_sched_d128_512_blobs INCLUDE REGEX
-            "_d128_.*_b(128|64)x128x32x128x32x128_.*_o1_qr_tdm_sched_")
+            "_d128_.*_b(256|128|64)x128x32x128x32x128_.*_o1_qr_tdm_sched_")
         list(LENGTH _prod_sched_d128_512_blobs _prod_sched_d128_512_count)
     endif()
     foreach(dtype IN ITEMS bf16 fp16)

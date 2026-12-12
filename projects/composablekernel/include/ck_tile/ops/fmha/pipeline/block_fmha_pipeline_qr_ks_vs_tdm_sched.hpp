@@ -1242,9 +1242,9 @@ struct BlockFmhaPipelineQRKSVSTdmSched
         ignore = position_encoding;
         static_assert(Policy::kNumKvLdsSlots == 3 && Geometry::kM == 256 && Geometry::kWaves == 8,
                       "run_m256_3slot requires 8-wave M256 3-slot policy geometry");
-        static_assert(!FmhaMask::IsMasking && !kHasSink &&
+        static_assert((!FmhaMask::IsMasking || kRowRangeMask) && !kHasSink &&
                           BiasEnum == BlockAttentionBiasEnum::NO_BIAS && !kHasLogitsSoftCap,
-                      "run_m256_3slot Slice 1 supports unmasked bias/sink-free Dense only");
+                      "run_m256_3slot supports unmasked or kRowRangeMask bias/sink-free problems");
         static_assert(Mode::kEarlyOutputRescale && !Mode::kStreamOutputRescale &&
                           Policy::kMaterializePvOperandA,
                       "run_m256_3slot requires early output rescale and upfront P materialization");
@@ -1272,7 +1272,7 @@ struct BlockFmhaPipelineQRKSVSTdmSched
         const index_t physical_seqlen_k_end = k_end;
         const index_t num_total_loop        = integer_divide_ceil(k_end - k_start, kN0);
 
-        if constexpr(kPadSeqLenK || kHasUnevenSplits)
+        if constexpr(FmhaMask::IsMasking || kPadSeqLenK || kHasUnevenSplits)
         {
             if(num_total_loop <= 0)
             {
@@ -1499,10 +1499,31 @@ struct BlockFmhaPipelineQRKSVSTdmSched
             return ck_tile::make_tuple(s_acc_out, v_su0_out);
         };
 
-        auto mask_tail_score = [&](SaccBlockTileType& s_acc_inout, index_t k_col0) {
-            if constexpr(kHasUnevenSplits || kPadSeqLenK)
+        auto mask_score_tile = [&](SaccBlockTileType& s_acc_inout,
+                                   index_t k_col0,
+                                   bool is_last_tile) {
+            if constexpr(kRowRangeMask)
             {
-                if(__builtin_expect(k_col0 + kN0 > physical_seqlen_k_end, false))
+                ignore              = is_last_tile;
+                uint32_t k_col0_u32 = static_cast<uint32_t>(k_col0);
+#if defined(__HIP_DEVICE_COMPILE__)
+                // Pin k_col0 in an SGPR so LLVM LICM cannot hoist per-column VGPR expressions
+                // across the 128-WMMA PV+QK mainloop body.
+                asm volatile("" : "+s"(k_col0_u32));
+#endif
+                const index_t opaque_k_col0 = static_cast<index_t>(k_col0_u32);
+                if(__builtin_expect(mask.IsEdgeTileForValidRows(
+                                        q_origin.at(I0), opaque_k_col0, number<kM0>{}, number<kN0>{}),
+                                    false))
+                {
+                    ApplyRowRangeMask(s_acc_inout, mask, q_origin.at(I0), opaque_k_col0);
+                    __builtin_amdgcn_sched_barrier(0);
+                }
+            }
+            else if constexpr(kHasUnevenSplits || kPadSeqLenK)
+            {
+                if(__builtin_expect(is_last_tile, false) &&
+                   __builtin_expect(k_col0 + kN0 > physical_seqlen_k_end, false))
                 {
                     using Dstr           = typename SaccBlockTileType::StaticTileDistribution;
                     constexpr auto spans = SaccBlockTileType::get_distributed_spans();
@@ -1705,7 +1726,7 @@ struct BlockFmhaPipelineQRKSVSTdmSched
         if(num_total_loop == 1)
         {
             auto [s_acc0, v_tile0] = run_qk_tile(k_su0_init, k_slots[0], v_slots[0]);
-            mask_tail_score(s_acc0, k_start);
+            mask_score_tile(s_acc0, k_start, true);
             PTileType p0 = run_softmax_tile(s_acc0);
             s_wait_dscnt<0>();
             run_pv_final_tile(p0, v_tile0, v_slots[0]);
@@ -1716,6 +1737,8 @@ struct BlockFmhaPipelineQRKSVSTdmSched
             {
                 issue_v_prefetch(v_slots[1]);
                 auto [s_acc_hi, v_tile_hi] = run_qk_tile(k_su0_init, k_slots[0], v_slots[0]);
+                if constexpr(kRowRangeMask)
+                    mask_score_tile(s_acc_hi, k_start, false);
                 Policy::EnterScoreWavePriority();
                 s_wait_tensorcnt<0>();
                 block_sync_lds<Geometry::kVStageLoadCount>();
@@ -1737,11 +1760,7 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                         run_pv_tile(p_hi, v_tile_hi, v_ptr_at(v_prev), k_ptr_at(k_curr));
                     auto [s_acc_next, v_tile_next] =
                         run_qk_tile(k_su0_cur, k_ptr_at(k_curr), v_ptr_at(v_curr));
-                    if constexpr(kHasUnevenSplits || kPadSeqLenK)
-                    {
-                        if(__builtin_expect(u == num_total_loop - 1, false))
-                            mask_tail_score(s_acc_next, k_start + u * kN0);
-                    }
+                    mask_score_tile(s_acc_next, k_start + u * kN0, u == num_total_loop - 1);
                     s_acc_hi  = s_acc_next;
                     v_tile_hi = v_tile_next;
                     Policy::EnterScoreWavePriority();
@@ -1766,6 +1785,8 @@ struct BlockFmhaPipelineQRKSVSTdmSched
             else
             {
                 auto [s_acc0, v_tile_lo] = run_qk_tile(k_su0_init, k_slots[0], v_slots[0]);
+                if constexpr(kRowRangeMask)
+                    mask_score_tile(s_acc0, k_start, false);
                 PTileType p_lo           = run_softmax_tile(s_acc0);
                 Policy::EnterPvWavePriority();
                 block_sync_lds<Geometry::kVStageLoadCount>();
@@ -1784,11 +1805,7 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                         run_pv_tile(p_lo, v_tile_lo, v_ptr_at(v_prev), k_ptr_at(k_curr));
                     auto [s_acc_lo, v_tile_next] =
                         run_qk_tile(k_su0_cur, k_ptr_at(k_curr), v_ptr_at(v_curr));
-                    if constexpr(kHasUnevenSplits || kPadSeqLenK)
-                    {
-                        if(__builtin_expect(u == num_total_loop - 1, false))
-                            mask_tail_score(s_acc_lo, k_start + u * kN0);
-                    }
+                    mask_score_tile(s_acc_lo, k_start + u * kN0, u == num_total_loop - 1);
                     Policy::EnterScoreWavePriority();
                     if(has_prefetch)
                         issue_k_prefetch(k_ptr_at(k_next));
@@ -1833,7 +1850,8 @@ struct BlockFmhaPipelineQRKSVSTdmSched
 
         sweep_tile_span(o_spans[I0], [&](auto idx0) {
             constexpr auto i_idx = make_tuple(idx0);
-            const float tmp      = 1.0f / l[i_idx];
+            const float tmp =
+                (FmhaMask::IsMasking && l[i_idx] == 0.0f) ? 0.0f : (1.0f / l[i_idx]);
             sweep_tile_span(o_spans[I1], [&](auto idx1) {
                 constexpr auto i_j_idx = make_tuple(idx0, idx1);
                 output(i_j_idx) *= tmp;

@@ -450,6 +450,30 @@ TYPED_TEST(QrTdmSchedM256Config, EightWaveThreeSlotLdsAndPolicyContract)
     EXPECT_EQ(k_box[number<1>{}], 32);
     EXPECT_EQ(v_box[number<0>{}], P::kVLogicalWidth);
     EXPECT_EQ(v_box[number<1>{}], 32);
+
+    using SimplifiedMaskedProblem = MaskProblem<Problem, SimplifiedGenericAttentionMask<true>>;
+    using GenericCausalProblem    = MaskProblem<Problem, GenericAttentionMask<true, false>>;
+    using GenericWindowProblem    = MaskProblem<Problem, GenericAttentionMask<true, true>>;
+    EXPECT_TRUE((P::template IsSupportedProblem<SimplifiedMaskedProblem>()));
+    EXPECT_TRUE((P::template IsSupportedProblem<GenericCausalProblem>()));
+    EXPECT_TRUE((P::template IsSupportedProblem<GenericWindowProblem>()));
+
+    using Epilogue = Default2DEpilogue<Default2DEpilogueProblem<float,
+                                                                typename Problem::ODataType,
+                                                                true,
+                                                                true>>;
+    using BatchM256MaskKernel =
+        FmhaFwdKernel<BlockFmhaPipelineQRKSVSTdmSched<SimplifiedMaskedProblem>, Epilogue>;
+    using BatchD192N128MaskProb =
+        typename test::Model<192, false, true, true, typename Problem::QDataType, 128, 128, 128>::
+            Problem;
+    using BatchD192N128MaskKernel =
+        FmhaFwdKernel<BlockFmhaPipelineQRKSVSTdmSched<BatchD192N128MaskProb>, Epilogue>;
+    static_assert(!BatchM256MaskKernel::kSupportsGroupWgpL2);
+    static_assert(!BatchM256MaskKernel::kAllowPersistentDoubleQ);
+    static_assert(!BatchM256MaskKernel::kSupportsXcdCausalOrder);
+    static_assert(sizeof(typename BatchM256MaskKernel::Kargs) ==
+                  sizeof(typename BatchD192N128MaskKernel::Kargs));
 }
 
 TEST(QrTdmSchedKernelContract, IsSupportedArgumentValidatesHeadDimsMasksM64SpanAndDualQ)

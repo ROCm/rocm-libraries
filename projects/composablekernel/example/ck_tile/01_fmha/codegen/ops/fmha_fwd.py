@@ -2155,15 +2155,24 @@ GFX125_D128_SCHED_M64_N256_CONSTRAINT = CppConstraint(
 )
 
 # D128 scheduled 8-wave M256xN128: 3-slot (210 KiB LDS) 1-barrier PV(u-1)+QK(u) anti-phase LO/HI
-# specialization for unmasked Dense launches with >= 1 M256 workgroup per CU and >= 16384 average
-# K (without K length pointers). Crossovers measured on gfx1250 256-CU BF16 Dense (clang 24,
-# 2026-12-11): M128xN128 wins below 16k, while M256xN128 wins at 16k-128k (+0.5%..+4.1%).
+# specialization with split LO->K / HI->V 4-wave TDMs for launches with >= 1 M256 workgroup per CU
+# (without K length pointers) on:
+#   - unmasked Dense with >= 16384 average K (+1.8%..+5.0% over M128xN128 at 16k-128k), or
+#   - top-left/bottom-right Causal (window_size_left < 0) or wide SWA (window_size_left >= 16384)
+#     with window_size_right == 0 and >= 32768 Q and average Q/K (+2.2%..+4.3% over 2-WG/CU
+#     M128xN128 at 32k-128k, while < 32k Causal and narrow SWA stay on 2-WG/CU M128xN128).
 GFX125_D128_SCHED_M256_N128_CONSTRAINT = CppConstraint(
-    "t.mask_type == mask_enum::no_mask"
-    " && a.seqlen_k_ptr == nullptr && a.cu_seqlen_k_ptr == nullptr"
+    "a.seqlen_k_ptr == nullptr && a.cu_seqlen_k_ptr == nullptr"
     " && a.max_seqlen_q >= 256"
     " && get_num_blocks(256) >= num_cus"
-    f" && {_LL}(a.seqlen_k) >= {_LL}(16384) * (t.is_group_mode ? a.batch : 1)"
+    " && ((t.mask_type == mask_enum::no_mask"
+    f" && {_LL}(a.seqlen_k) >= {_LL}(16384) * (t.is_group_mode ? a.batch : 1))"
+    " || ((t.mask_type == mask_enum::mask_top_left || t.mask_type == mask_enum::mask_bottom_right)"
+    " && a.window_size_right == 0"
+    " && (a.window_size_left < 0 || a.window_size_left >= 16384)"
+    " && a.max_seqlen_q >= 32768"
+    f" && {_LL}(a.seqlen_q) >= {_LL}(32768) * (t.is_group_mode ? a.batch : 1)"
+    f" && {_LL}(a.seqlen_k) >= {_LL}(32768) * (t.is_group_mode ? a.batch : 1)))"
 )
 
 # D192 scheduled M128xN96: 129 KiB LDS fits at occupancy 2 on multi-wave group-mode dense or
@@ -2648,9 +2657,10 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                 return False
 
             if problem_ctx.hdim == 128 and kernel_ctx.tile.F_bm0 == 256:
-                # Slice 1 M256xN128 serves unmasked sink-free Dense only.
+                # M256xN128 serves unmasked Dense and top-left/bottom-right Causal/wide-SWA
+                # without sinks; generic-window (mg) traits cannot match mask_top_left/bottom_right.
                 if (
-                    kernel_ctx.pipeline.F_mask not in ("no", "s_no")
+                    kernel_ctx.pipeline.F_mask not in ("no", "s_no", "causal", "s_mask")
                     or kernel_ctx.pipeline.F_sink == "t"
                 ):
                     return False

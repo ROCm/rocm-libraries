@@ -2935,7 +2935,7 @@ class TestGfx125V128Codegen(unittest.TestCase):
         family = [k for k in kernels if k.F_pipeline.tag == "qr_tdm_sched"]
         m64 = _check_sched_m64_twins(self, family)
         m256 = [k for k in family if k.F_tile.F_bm0 == 256]
-        self.assertEqual(len(m256), 4 if receipt in (0, 600) else 2)
+        self.assertEqual(len(m256), 8 if receipt in (0, 600) else 4)
         self.assertEqual(len(family) - len(m64) - len(m256), count)
         self.assertEqual(len(family), len(kernels))
         self.assertEqual(len({k.filename for k in kernels}), len(kernels))
@@ -2964,7 +2964,7 @@ class TestGfx125V128Codegen(unittest.TestCase):
         m64 = _check_sched_m64_twins(self, family)
         m256 = [k for k in family if k.F_tile.F_bm0 == 256]
         self.assertTrue(m64)
-        self.assertEqual(len(m256), 8)
+        self.assertEqual(len(m256), 16)
         self.assertEqual(len(family) - len(m64) - len(m256), 56)
         rule = KernelComponentFactoryGfx125.get_rules()[-1]
         for kernel in family:
@@ -4865,7 +4865,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
             ),
             ("qr_tdm_sched", 128, 128),
         )
-        # Causal mask stays on M128xN128.
+        # Causal mask stays on 2-WG/CU M128xN128 below 32768, and dispatches to M256xN128 at >= 32768.
         self.assertEqual(
             selected_tile(
                 num_cus=256, group=0, batch=4, nhead_q=8, nhead_k=8,
@@ -4874,6 +4874,97 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
             ),
             ("qr_tdm_sched", 128, 128),
         )
+        for mask_val in (1, 2):
+            self.assertEqual(
+                selected_tile(
+                    num_cus=256, group=0, batch=2, nhead_q=8, nhead_k=8,
+                    seqlen_q=32767, max_seqlen_q=32767, seqlen_k=32768, mask=mask_val,
+                    window_size_left=-1, window_size_right=0,
+                ),
+                ("qr_tdm_sched", 128, 128),
+            )
+            self.assertEqual(
+                selected_tile(
+                    num_cus=256, group=0, batch=2, nhead_q=8, nhead_k=8,
+                    seqlen_q=32768, max_seqlen_q=32768, seqlen_k=32767, mask=mask_val,
+                    window_size_left=-1, window_size_right=0,
+                ),
+                ("qr_tdm_sched", 128, 128),
+            )
+            self.assertEqual(
+                selected_tile(
+                    num_cus=256, group=0, batch=2, nhead_q=8, nhead_k=8,
+                    seqlen_q=32768, max_seqlen_q=32768, seqlen_k=32768, mask=mask_val,
+                    window_size_left=-1, window_size_right=0,
+                ),
+                ("qr_tdm_sched", 256, 128),
+            )
+        # Group-mode Causal average Q/K >= 32768 * batch.
+        self.assertEqual(
+            selected_tile(
+                num_cus=256, group=1, batch=2, nhead_q=8, nhead_k=8,
+                seqlen_q=2 * 32768 - 1, max_seqlen_q=32768, seqlen_k=2 * 32768, mask=2,
+                window_size_left=-1, window_size_right=0,
+            ),
+            ("qr_tdm_sched", 128, 128),
+        )
+        self.assertEqual(
+            selected_tile(
+                num_cus=256, group=1, batch=2, nhead_q=8, nhead_k=8,
+                seqlen_q=2 * 32768, max_seqlen_q=32768, seqlen_k=2 * 32768, mask=2,
+                window_size_left=-1, window_size_right=0,
+            ),
+            ("qr_tdm_sched", 256, 128),
+        )
+        # Sliding-window SWA boundary: window_size_left <= 16383 stays on M128, >= 16384 selects M256;
+        # non-zero window_size_right or window_generic (mask=3) stays on M128.
+        self.assertEqual(
+            selected_tile(
+                num_cus=256, group=0, batch=2, nhead_q=8, nhead_k=8,
+                seqlen_q=32768, max_seqlen_q=32768, seqlen_k=32768, mask=2,
+                window_size_left=16383, window_size_right=0,
+            ),
+            ("qr_tdm_sched", 128, 128),
+        )
+        self.assertEqual(
+            selected_tile(
+                num_cus=256, group=0, batch=2, nhead_q=8, nhead_k=8,
+                seqlen_q=32768, max_seqlen_q=32768, seqlen_k=32768, mask=2,
+                window_size_left=16384, window_size_right=0,
+            ),
+            ("qr_tdm_sched", 256, 128),
+        )
+        self.assertEqual(
+            selected_tile(
+                num_cus=256, group=0, batch=2, nhead_q=8, nhead_k=8,
+                seqlen_q=32768, max_seqlen_q=32768, seqlen_k=32768, mask=2,
+                window_size_left=16384, window_size_right=1,
+            ),
+            ("qr_tdm_sched", 128, 128),
+        )
+        self.assertEqual(
+            selected_tile(
+                num_cus=256, group=0, batch=2, nhead_q=8, nhead_k=8,
+                seqlen_q=32768, max_seqlen_q=32768, seqlen_k=32768, mask=3,
+                window_size_left=24576, window_size_right=0,
+            ),
+            ("qr_tdm_sched", 128, 128),
+        )
+
+        # Under -m generic, M256xN128 emits no/mc only (no unreachable mg traits).
+        gen_pool, gen_kernels = get_fwd_blobs(
+            targets=["gfx1250"],
+            kernel_filter="fmha_fwd_d128_bf16_*_b256x128*_*",
+            receipt=0,
+            optdim_list=[128],
+            mask_impl="generic",
+        )
+        self.assertEqual(
+            sorted({k.F_pipeline.F_mask for k in gen_kernels}),
+            ["causal", "no"],
+        )
+        self.assertEqual(len(gen_kernels), 8)
+        self.assertTrue(gen_pool.pool)
 
 
 if __name__ == "__main__":

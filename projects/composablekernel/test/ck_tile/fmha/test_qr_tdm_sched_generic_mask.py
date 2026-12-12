@@ -42,8 +42,16 @@ _SELECTED_BLOBS = {
         "CausalMask",
     ),
     "d128_countdown_window": (
-        r"^fmha_fwd_d128_bf16_batch_.*_nbias_mg_lse_",
+        r"^fmha_fwd_d128_bf16_batch_b128x128x.*_nbias_mg_lse_",
         "GenericMask",
+    ),
+    "d128_m256_batch_causal": (
+        r"^fmha_fwd_d128_bf16_batch_b256x128x.*_nbias_mc_lse_",
+        "CausalMask",
+    ),
+    "d128_m256_group_causal": (
+        r"^fmha_fwd_d128_bf16_group_b256x128x.*_nbias_mc_lse_",
+        "CausalMask",
     ),
     "d128_group_causal": (
         r"^fmha_fwd_d128_bf16_group_b128x128x.*_nbias_mc_lse_",
@@ -201,6 +209,12 @@ class TestQrTdmSchedGenericMask(unittest.TestCase):
 
     def test_d128_countdown_window(self):
         self.check("d128_countdown_window")
+
+    def test_d128_m256_batch_causal(self):
+        self.check("d128_m256_batch_causal")
+
+    def test_d128_m256_group_causal(self):
+        self.check("d128_m256_group_causal")
 
     def test_d128_group_causal(self):
         self.check("d128_group_causal")
