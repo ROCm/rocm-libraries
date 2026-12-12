@@ -1185,8 +1185,6 @@
           "x2_3d_i64x64x64_n2c64k64_f3x3x3_fp32_cl",
           "x4_2d_i14x14_n1c2048k64_f3x3_bf16_cf",
           "x4_2d_i14x14_n1c2048k64_f3x3_bf16_cl",
-          "x4_2d_i14x14_n1c2048k64_f3x3_fp16_cf",
-          "x4_2d_i14x14_n1c2048k64_f3x3_fp16_cl",
           "x4_2d_i14x14_n1c2048k64_f3x3_fp32_cf",
           "x4_2d_i14x14_n1c2048k64_f3x3_fp32_cl"
         ],

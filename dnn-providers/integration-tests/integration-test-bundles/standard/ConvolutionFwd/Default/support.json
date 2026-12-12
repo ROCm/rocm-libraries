@@ -306,7 +306,9 @@
           "s8_3d_i16x16x16_n2c32k64g4_f3x3x3_fp32_cl",
           "s9_1d_i16_n8c16k32_f1_bf16_cl",
           "s9_2d_i16x16_n8c16k32_f1x1_fp32_cl",
-          "s9_3d_i16x16x16_n8c16k32_f1x1x1_fp16_cf"
+          "s9_3d_i16x16x16_n8c16k32_f1x1x1_fp16_cf",
+          "x4_2d_i14x14_n1c2048k64_f3x3_fp16_cf",
+          "x4_2d_i14x14_n1c2048k64_f3x3_fp16_cl"
         ],
         "support": {
           "gfx1100": [
