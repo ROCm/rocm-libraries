@@ -2662,7 +2662,9 @@ def gfx125_qr_tdm_pingpong_hdims(dtype: str):
 # _gfx125_qr_tdm_pingpong_tiles), and the qscales (none, or q/k/v descales per tensor, per
 # head or per block)
 GFX125_QR_TDM_PINGPONG_FP8_QSCALES = ("no", "pertensor", "perhead", "blockscale")
-# MX head dims with tiles past the decode ones
+# MX head dims with tiles past the decode ones. Their PV warp gemms are 64 keys deep (zero
+# padded in registers to the scaled WMMA's K of 128), a trip 64 keys: on 128-key trips the
+# 256-deep Q/K rows would leave the 128-row tile one block a CU instead of two.
 GFX125_QR_TDM_PINGPONG_MX_PREFILL_HDIMS = ((192, 128),)
 
 
@@ -2781,20 +2783,13 @@ GFX125_QR_TDM_PINGPONG_LDS_READ_SCHEDULE = {
     (192, 128): (64, 128),
 }
 
-# MX head dims whose prefill tiles take 64-key trips, the PV warp gemms' K 64 (zero padded in
-# registers) instead of 128: the 128-key trip's 256-deep Q/K rows drop their 128-row tile to
-# one block a CU, the 64-key one keeps two.
-GFX125_QR_TDM_PINGPONG_MX_64_KEY_TRIPS = ((192, 128),)
-
 # qr_tdm_pingpong runs 128-row tiles once there are 128 query rows to fill one, but under a
 # sliding window of fewer keys than this (left + right + 1), where the 64-row tile keeps
 # more blocks resident against the few keys a block visits; the 128-row tile halves the
 # K/V LDS reads per row.
 GFX125_QR_TDM_PINGPONG_M128_MIN_WINDOW = 512
 # Head-dim pairs whose 128-row tile takes every window from 128 query rows on: the 64-row
-# tile reads each K/V row from LDS twice as often, and these rows are wide. MX takes
-# it at every head dim above d64, under narrow windows too: its 64-row tiles run 128-key
-# trips.
+# tile reads each K/V row from LDS twice as often, and these rows are wide.
 GFX125_QR_TDM_PINGPONG_M128_ANY_WINDOW = ((96, 96), (160, 160), (192, 128))
 
 
@@ -2980,8 +2975,8 @@ def _gfx125_qr_tdm_pingpong_tiles(hdim_pair, fp8, mx):
     from 128 query rows on.
 
     MX (fp8 with E8M0 scale operands) takes the same tiles on the scaled WMMA, whose K is 128
-    (64 zero-padded in registers): its gemms' K (qk_k, pv_k below) and the Q/K row (k_row)
-    are all that differ."""
+    (64 zero-padded in registers): its QK gemm's K (qk_k below) and the Q/K row (k_row) are
+    all that differ."""
     hdim, hdim_v = hdim_pair
     fp8 = fp8 or mx
     wk = 64 if fp8 else 32
@@ -2996,14 +2991,10 @@ def _gfx125_qr_tdm_pingpong_tiles(hdim_pair, fp8, mx):
     # 16x16x128 at fp8) where it divides the row, so their long trips take the fewest WMMAs.
     widest_k = 128 if fp8 else 32
     wide_slice = widest_k if k_row % widest_k == 0 else wk
-    # The other tiles' QK slices (qk_k) and PV warp gemms (pv_k): wk; MX's on its scaled
-    # WMMA, the QK slices the widest dividing the row, the PV ones 128 keys, but where
-    # 64-key trips keep two blocks a CU (GFX125_QR_TDM_PINGPONG_MX_64_KEY_TRIPS). A trip
-    # holds a PV warp gemm at least.
+    # The other tiles' QK slices (qk_k): wk, MX's the widest dividing the row. Their PV warp
+    # gemms are wk deep (MX: GFX125_QR_TDM_PINGPONG_MX_PREFILL_HDIMS), and a trip holds one
+    # at least.
     qk_k = wide_slice if mx else wk
-    pv_k = wk
-    if mx:
-        pv_k = 64 if hdim_pair in GFX125_QR_TDM_PINGPONG_MX_64_KEY_TRIPS else 128
     # A sliding window bounds the keys a block visits by the window, not by seqlen_k.
     m128 = (
         "a.max_seqlen_q >= 128"
@@ -3020,7 +3011,7 @@ def _gfx125_qr_tdm_pingpong_tiles(hdim_pair, fp8, mx):
 
     def tile(bm0, bn0, constraint, warps=(4, 1)):
         return _gfx125_qr_tdm_pingpong_tile(
-            hdim_pair, bm0, bn0, qk_k, constraint, warps, pv_slice=pv_k, k_row=k_row
+            hdim_pair, bm0, bn0, qk_k, constraint, warps, pv_slice=wk, k_row=k_row
         )
 
     # The decode (short-query) tile: 16 rows, see GFX125_QR_TDM_PINGPONG_DECODE.
@@ -3050,8 +3041,8 @@ def _gfx125_qr_tdm_pingpong_tiles(hdim_pair, fp8, mx):
             short_tiles = (decode_tile(long_trip, long_q),) + short_tiles
 
     if hdim >= 512:
-        # 32 KB of K per trip (32 keys at 16 bits, 64 at fp8; MX: its 128-key PV slice):
-        # two whole-row K buffers of twice that and V would leave no second resident block.
+        # 32 KB of K per 32-key trip: two whole-row K buffers of twice that and V would
+        # leave no second resident block.
         return short_tiles + (tile(64, trip, "true"),)
     # Q/K rows of 512 bytes or more have no 128-row tile (see below): the 64-row one takes the
     # whole range
@@ -3059,7 +3050,7 @@ def _gfx125_qr_tdm_pingpong_tiles(hdim_pair, fp8, mx):
     m64 = "true" if wide_rows else f"!({m128})"
     # A narrow V (d32) stages 128 keys per trip, which the whole-tile K buffers hold: each
     # trip has a loop-head barrier, K/V transfers and a row-max rescale whatever its width.
-    bn0 = max(128 if hdim_v < 64 else 64, pv_k)
+    bn0 = 128 if hdim_v < 64 else 64
     if mx and hdim_pair not in GFX125_QR_TDM_PINGPONG_MX_PREFILL_HDIMS:
         return short_tiles
     tiles = (tile(64, bn0, m64), tile(128, bn0, "true"))
