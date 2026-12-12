@@ -30,7 +30,7 @@ from rocisa.functions import scalarStaticDivideAndRemainder, sMagicDiv2, vectorS
 from .Subtile.SubtileLREmit import localReadResetOffsetsSubtile
 
 from ..Common import IsaVersion, print2, ceilDivide, log2, DataDirection
-from ..Common.Utilities import isMxf4SubtilePath, isSubtileSwizzledTensor
+from ..Common.Utilities import isMxf4SubtilePath, isSubtileSwizzledTensor, halfDisjointLdsForWaveTile
 from ..Common.DebugInstrMask import keepInstrComment
 from ..Component import Component
 from .TileProcessingStrategy import TileProcessingStrategy, TileWork
@@ -845,7 +845,9 @@ class StreamK(TileProcessingStrategy):
         # A start inside an epoch selects the wrong half of every scale and
         # flips the dual-period tail's parity. The host packs SKItersPerWG so
         # this cannot happen; the assert catches a host built without it.
-        if g > 1 and writer.asmAssert.enableAsserts:
+        # The uniform-epoch kernel (pre-#15157; an odd MIWaveTile) has no such assert.
+        if g > 1 and writer.asmAssert.enableAsserts \
+                and halfDisjointLdsForWaveTile(kernel["MIWaveTile"]):
             sPhase = writer.sgprPool.checkOut(1, "skLocalStartPhase", preventOverflow=False)
             vAssert = writer.vgprPool.checkOut(2, "skLocalStartEpochAssert")
             module.add(SAndB32(dst=sgpr(sPhase), src0=sgpr("StreamKLocalStart"), src1=g - 1,
