@@ -803,27 +803,45 @@ try
     void*            d_StreamKFlags = nullptr;
     constexpr size_t gsuBytes = _rocblaslt_handle::c_syncGsuTotalElements * sizeof(int);
     constexpr size_t skBytes  = _rocblaslt_handle::c_syncSkTotalElements * sizeof(int);
-    CHECK_HIP_ERROR(hipMalloc(&d_Synchronizer, gsuBytes));
-    CHECK_HIP_ERROR(hipMemset(d_Synchronizer, 0, gsuBytes));
+    // A failed allocation must be reported, not exit the process: callers such as
+    // MIOpen and PyTorch can release cached device memory and retry.
+    auto fail = [&](hipError_t e) {
+        static_cast<void>(hipFree(d_StreamKFlags));
+        static_cast<void>(hipFree(d_Synchronizer));
+        rocblaslt::Debug::Instance().markerStop();
+        return e == hipErrorOutOfMemory ? HIPBLAS_STATUS_ALLOC_FAILED
+                                        : HIPBLAS_STATUS_INTERNAL_ERROR;
+    };
+    if(hipError_t e = hipMalloc(&d_Synchronizer, gsuBytes); e != hipSuccess)
+    {
+        return fail(e);
+    }
+    if(hipError_t e = hipMemset(d_Synchronizer, 0, gsuBytes); e != hipSuccess)
+    {
+        return fail(e);
+    }
     if(hipError_t e = hipMalloc(&d_StreamKFlags, skBytes); e != hipSuccess)
     {
-        static_cast<void>(hipFree(d_Synchronizer));
-        CHECK_HIP_ERROR(e);
+        return fail(e);
     }
     if(hipError_t e = hipMemset(d_StreamKFlags, 0, skBytes); e != hipSuccess)
     {
-        static_cast<void>(hipFree(d_StreamKFlags));
-        static_cast<void>(hipFree(d_Synchronizer));
-        CHECK_HIP_ERROR(e);
+        return fail(e);
     }
 
     err = hipGetDevice(&deviceId);
-    if(err == hipSuccess)
+    if(err != hipSuccess)
     {
-        retval = RocBlasLtStatusToHIPStatus(rocblaslt_create((rocblaslt_handle*)handle));
-        (*(rocblaslt_handle*)handle)->Synchronizer = d_Synchronizer;
-        (*(rocblaslt_handle*)handle)->StreamKFlags = d_StreamKFlags;
+        return fail(err);
     }
+    retval = RocBlasLtStatusToHIPStatus(rocblaslt_create((rocblaslt_handle*)handle));
+    if(retval != HIPBLAS_STATUS_SUCCESS)
+    {
+        static_cast<void>(fail(hipSuccess));
+        return retval;
+    }
+    (*(rocblaslt_handle*)handle)->Synchronizer = d_Synchronizer;
+    (*(rocblaslt_handle*)handle)->StreamKFlags = d_StreamKFlags;
     rocblaslt::Debug::Instance().markerStop();
     return retval;
 }
