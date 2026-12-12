@@ -48,6 +48,8 @@ patterns = _load_patterns_module()
         ("slides at team." + "sharepoint.com/sites/x", "internal-document-host"),
         ("opened vscode-webview:" + "//abc/index.html", "editor-local-link"),
         ("dashboard on perf.example." + "amd.com:8080", "internal-company-host"),
+        # An allowed host is allowed exactly: a host under it is not.
+        ("mirror at internal.stable.repo." + "amd.com", "internal-company-host"),
         ("ran as Slurm " + "job 4242", "cluster-job-id"),
         ("card on bus id " + "0x83", "device-bus-id"),
         ("measured on an M" + "I300X", "product-name"),
@@ -102,6 +104,8 @@ def test_each_rule_finds_its_leak(text: str, rule_id: str) -> None:
     "text",
     [
         "docs: https://rocm.docs.amd.com/en/latest/ and https://www.amd.com",
+        # The ROCm release repository the public install guide points to.
+        "installers: https://stable.repo.amd.com/rocm/core/linux-installers",
         "tracked as AICK-1234 (plain-text ids are allowed)",
         "mail to someone@amd.com",
         "a public CI run: https://github.com/ROCm/example/actions/runs/1",
