@@ -253,7 +253,7 @@ struct BlockFmhaPipelineQRKSVSWholeKPrefetchDefaultPolicy
     };
 
     // Distance, in elements, between two consecutive K sub-tile slots of the LDS area that K and V
-    // share. It has to match the way MakeKLdsBlockDescriptor() places the slots.
+    // share.
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr auto GetKLdsBufferStep()
     {
@@ -272,8 +272,7 @@ struct BlockFmhaPipelineQRKSVSWholeKPrefetchDefaultPolicy
         }
     }
 
-    // Distance, in elements, between two consecutive V sub-tile slots of that area. It has to
-    // match the way MakeVLdsBlockDescriptor() places the slots.
+    // Distance, in elements, between two consecutive V sub-tile slots of that area.
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr auto GetVLdsBufferStep()
     {
@@ -317,11 +316,10 @@ struct BlockFmhaPipelineQRKSVSWholeKPrefetchDefaultPolicy
 
             static_assert(KSingleSmemElementSpaceSize == GetKSingleSmemElementSpaceSize<Problem>());
 
-            constexpr index_t SingleSmemElementSpaceSize = GetSingleSmemElementSpaceSize<Problem>();
-
             constexpr auto k_lds_block_desc_0 = make_naive_tensor_descriptor(
                 make_tuple(number<NumKLdsBuffers>{}, number<kNPerBlock>{}, number<kKPerBlock>{}),
-                make_tuple(number<SingleSmemElementSpaceSize>{}, number<kKPerBlock>{}, number<1>{}),
+                make_tuple(
+                    number<GetKLdsBufferStep<Problem>()>{}, number<kKPerBlock>{}, number<1>{}),
                 number<kKVector>{},
                 number<1>{});
 
@@ -358,7 +356,7 @@ struct BlockFmhaPipelineQRKSVSWholeKPrefetchDefaultPolicy
                                                         number<kNPerBlock / NLdsLayer>{},
                                                         number<kKPerBlock / kKPack * NLdsLayer>{},
                                                         number<kKPack>{}),
-                                             make_tuple(number<kKPerBlock * kNPerBlock>{},
+                                             make_tuple(number<GetKLdsBufferStep<Problem>()>{},
                                                         number<kKPerBlock * NLdsLayer>{},
                                                         number<kKPack>{},
                                                         number<1>{}),
@@ -407,15 +405,13 @@ struct BlockFmhaPipelineQRKSVSWholeKPrefetchDefaultPolicy
 
             static_assert(KSingleSmemElementSpaceSize == GetKSingleSmemElementSpaceSize<Problem>());
 
-            constexpr index_t SingleSmemElementSpaceSize = GetSingleSmemElementSpaceSize<Problem>();
-
             constexpr auto k_lds_block_desc_0 =
                 make_naive_tensor_descriptor(make_tuple(number<NumKLdsBuffers>{},
                                                         number<kKPerBlock / kKVector>{},
                                                         number<kKVector / kKPack>{},
                                                         number<kNPerBlock>{},
                                                         number<kKPack>{}),
-                                             make_tuple(number<SingleSmemElementSpaceSize>{},
+                                             make_tuple(number<GetKLdsBufferStep<Problem>()>{},
                                                         number<kNPerBlock * kKVector + kKPack>{},
                                                         number<kNPerBlock * kKPack>{},
                                                         number<kKPack>{},
@@ -517,12 +513,10 @@ struct BlockFmhaPipelineQRKSVSWholeKPrefetchDefaultPolicy
 
             static_assert(VSingleSmemElementSpaceSize == GetVSingleSmemElementSpaceSize<Problem>());
 
-            constexpr index_t SingleSmemElementSpaceSize = GetSingleSmemElementSpaceSize<Problem>();
-
             constexpr auto v_lds_block_desc_0 = make_naive_tensor_descriptor(
                 make_tuple(
                     number<NumVLdsBuffers>{}, number<N0>{}, number<N1>{}, number<kKPerBlock>{}),
-                make_tuple(number<SingleSmemElementSpaceSize>{},
+                make_tuple(number<GetVLdsBufferStep<Problem>()>{},
                            number<N1 * kKPerBlock + kKPack>{},
                            number<kKPerBlock>{},
                            number<1>{}),
@@ -554,7 +548,7 @@ struct BlockFmhaPipelineQRKSVSWholeKPrefetchDefaultPolicy
                                                         number<kKPerBlock>{},
                                                         number<kNPerBlock / XorGroupSize>{},
                                                         number<XorGroupSize>{}),
-                                             make_tuple(number<VSingleSmemElementSpaceSize>{},
+                                             make_tuple(number<GetVLdsBufferStep<Problem>()>{},
                                                         number<kNPerBlock>{},
                                                         number<XorGroupSize>{},
                                                         number<1>{}),
