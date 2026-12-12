@@ -38,7 +38,7 @@ For pull requests and pushes to `develop`, TheRock's [`configure_multi_arch_ci.p
 - If a change is made to `projects/*` or `shared/*`, only the affected projects are built and tested.
 - Paths listed in [`skip-ci-config.toml`](../.github/skip-ci-config.toml) do not trigger a build.
 
-For nightly jobs, [`therock-multi-arch-ci-nightly.yml`](../.github/workflows/therock-multi-arch-ci-nightly.yml) runs all builds and full tests for all projects. Dedicated ASAN coverage runs in `therock-multi-arch-ci-asan*.yml`.
+For nightly jobs, [`therock-multi-arch-ci-nightly.yml`](../.github/workflows/therock-multi-arch-ci-nightly.yml) runs all builds and full tests for all projects. Dedicated ASAN coverage runs in `therock-multi-arch-ci-asan*.yml`. [`therock-multi-arch-ci-debug.yml`](../.github/workflows/therock-multi-arch-ci-debug.yml) builds rocBLAS as Debug and runs its `standard` tests on gfx94X, weekly on develop and on pull requests labelled `ci:debug`.
 
 For workflow dispatch triggers, TheRock CI will run builds and tests for whichever GPU families and test labels are specified. See [CI behavior manipulation](ci_behavior_manipulation.md) for the labels and dispatch inputs that control this.
 
