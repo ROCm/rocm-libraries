@@ -16,7 +16,7 @@ import pytest
 # Base fork parameters shared by the swizzle-A / swizzle-B suites.
 BASE_FORK = {
     "UseSgprForGRO": 0, "ForceDisableShadowInit": True, "DepthU": 256, "TDMInst": 3,
-    "HalfPLR": 0, "TDMIterateMode": 0, "PrefetchGL2": 0, "TransposeLDS": -1,
+    "HalfPLR": 0, "_HalfPLR": 0, "TDMIterateMode": 0, "PrefetchGL2": 0, "TransposeLDS": -1,
     "LDSTrInst": False, "StaggerU": 0, "ScheduleIterAlg": 4, "PrefetchLocalRead": 1,
     "PrefetchGlobalRead": 2, "StoreRemapVectorWidth": 0, "GlobalSplitU": 1,
     "GlobalSplitUAlgorithm": "MultipleBuffer", "GlobalReadVectorWidthA": -1,

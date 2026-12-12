@@ -359,3 +359,39 @@ def test_auto_budget_checks_buffer_growth_hidden_by_occupancy_floor(derive):
     auto, out = derive(-1, **params)
     assert auto["Valid"], out
     assert auto._state == off._state
+
+
+# MIWaveTile[0] == 2*VectorWidthA is `segment_interleave._port_split`'s shape, and it needs a
+# split on A to be the two ports.  The same row also satisfies contiguous A, so the two layouts
+# compete for the same tensor and only the split term separates them.
+_PORT_SPLIT = dict(mi=[16, 16, 128, 1, 1, 8, 8, 2, 2], VectorWidthA=4, VectorWidthB=4,
+                   UseLoopModel=True, ScheduleIterAlg=4)
+
+
+@pytest.mark.parametrize("tc", ["A", "B"])
+def test_a_split_is_not_contiguous_a_whichever_operand_carries_it(derive, tc):
+    """Contiguous A is off for a split on EITHER operand, per-operand spelling included.
+
+    Kernel-wide even though the layout is A's: contiguous A requires paired LDS buffers, and
+    pairing is skipped for a split on either side.  The scalar `TDMSplit` spells only an equal
+    0/1 pair, so a guard reading it would miss `TDMSplitA=1`.
+    """
+    sol, out = derive(1, **dict(_PORT_SPLIT, **{"TDMSplit%s" % tc: 1}))
+    assert not sol["_WaveTileContiguousA"], out
+
+
+def test_contiguous_a_does_not_shadow_the_interleaves_own_a_split_layout(derive):
+    """`portSplitA` -- VWA == WaveTileA/2 with TDMSplitA -- stays reachable.
+
+    It is one of the three A layouts `segment_interleave` accepts at MIWaveGroup [2,2]; selecting
+    contiguous A for the same row would route it to the paired-buffer path a split skips.
+    """
+    base, out = derive(1, **_PORT_SPLIT)
+    assert base["Valid"], out
+    assert base["_WaveTileContiguousA"], "the no-split row is still contiguous A"
+
+    split, out = derive(1, **dict(_PORT_SPLIT, TDMSplitA=1))
+    assert split["Valid"], out
+    assert split["LDSSegInterleaveOffsets"].get("portSplitA"), \
+        "TDMSplitA at VWA == WaveTileA/2 is the interleave's port split"
+    assert split["LDSSegmentInterleave"] == 1, "the interleave is kept, not dropped"
