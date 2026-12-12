@@ -4590,17 +4590,18 @@ def get_fwd_blobs(
                         padding_replacements[kernel.filename] = padded.filename
                 if (
                     factory is KernelComponentFactoryGfx125
-                    and dtype in factory._DT_FP8_FP8BF16
+                    and dtype in factory._DT_FP8_FP8BF16 + factory._DT_MXFP8
                     and pipeline.tag == "qr_tdm_pingpong"
                     and tile.F_bm0 <= 16
                     and pipeline.F_packgqa != "t"
                     and pipeline.F_dpad == "f"
                 ):
                     # The head-padded 16-row twin takes the tile's own head dims on the
-                    # same grids.
-                    padded = replace(
-                        kernel, F_pipeline=replace(pipeline, F_dpad="t", F_dvpad="t")
-                    )
+                    # same grids (MX's is sequence padded in batch mode too).
+                    pads = dict(F_dpad="t", F_dvpad="t")
+                    if dtype in factory._DT_MXFP8:
+                        pads.update(F_spad="t", F_skpad="t")
+                    padded = replace(kernel, F_pipeline=replace(pipeline, **pads))
                     padding_replacements[kernel.filename] = padded.filename
                 gen.append(kernel)
                 generated_names.add(kernel.filename)

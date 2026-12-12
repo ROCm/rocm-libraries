@@ -6002,8 +6002,8 @@ class TestCompiledGfx125DispatchInvariants(unittest.TestCase):
 class TestGfx125PaddingPruning(unittest.TestCase):
     """The built-in gfx125 factory drops a batch-mode qr_tdm_pingpong instance with sequence
     padding where its twin without it is generated: the twin takes unaligned lengths too.
-    It also drops an FP8 qr or qr_tdm instance, or a 16-row qr_tdm_pingpong one, where a
-    twin with head-dim padding is.
+    It also drops an FP8 qr or qr_tdm instance, or an FP8 or MX 16-row qr_tdm_pingpong
+    one, where a twin with head-dim padding is.
     A custom factory keeps every specialization, which makes it the unpruned oracle."""
 
     @staticmethod
@@ -6048,16 +6048,18 @@ class TestGfx125PaddingPruning(unittest.TestCase):
                 for name in pingpong:
                     kernel = originals[name]
                     p = kernel.F_pipeline
-                    padded = replace(
-                        kernel, F_pipeline=replace(p, F_dpad="t", F_dvpad="t")
-                    )
+                    pads = dict(F_dpad="t", F_dvpad="t")
+                    if kernel.F_dtype.startswith("mx"):
+                        pads.update(F_spad="t", F_skpad="t")
+                    padded = replace(kernel, F_pipeline=replace(p, **pads))
                     if (
                         "fp8" in kernel.F_dtype
                         and kernel.F_tile.F_bm0 <= 16
                         and padded.filename in names
                     ):
-                        # A removed FP8 16-row instance without head-dim padding has an
-                        # otherwise identical twin with it in the final receipt inventory.
+                        # A removed FP8 or MX 16-row instance without head-dim padding has
+                        # a twin with it (MX's with the sequence padding too), otherwise
+                        # identical, in the final receipt inventory.
                         self.assertEqual((p.F_dpad, p.F_dvpad), ("f", "f"), name)
                         continue
                     self.assertEqual(
@@ -6165,6 +6167,58 @@ class TestGfx125PaddingPruning(unittest.TestCase):
             )
 
     @unittest.skipUnless(_HOST_CXX, "a C++17 host compiler is required")
+    def test_pruned_mx_decode_instances_dispatch_to_their_padded_twins(self):
+        # MX's 16-row instances without head-dim padding (batch mode: without any) are
+        # dropped for their padded twins: a call that selected one selects its twin, and
+        # every other call the kernel it did.
+        for dtype in ("mxfp8", "mxfp8bf16"):
+            pattern = f"fmha_fwd_d*_{dtype}_*_nbias_nmask_nlse_*"
+            dims = [64, 128, 256]
+            old_pool, original = self.unpruned(pattern, dims=dims)
+            new_pool, pruned = self.generate(pattern=pattern, dims=dims)
+            self.assertLess(len(pruned), len(original))
+            before = _CompiledDispatcher(self, old_pool, original)
+            after = _CompiledDispatcher(self, new_pool, pruned)
+            old_kernels = {i: k for k, i in before.kernel_ids}
+            new_names = {i: k.name for k, i in after.kernel_ids}
+            kept = {k.name for k in pruned}
+            moved = set()
+            for group, hdim, rows, heads in product(
+                (0, 1), dims, (1, 8, 16), ((4, 4), (4, 1))
+            ):
+                args = dict(
+                    dtype=dtype,
+                    qscale=4,
+                    group=group,
+                    hdim_q=hdim,
+                    hdim_v=hdim,
+                    seqlen_q=rows * 2 if group else rows,
+                    max_seqlen_q=rows,
+                    seqlen_k=8192,
+                    nhead_q=heads[0],
+                    nhead_k=heads[1],
+                    num_cus=16,
+                )
+                with self.subTest(**args):
+                    old = old_kernels[before.run(**args)[0]]
+                    expected = old.name
+                    if expected not in kept:
+                        twin = replace(
+                            old,
+                            F_pipeline=replace(
+                                old.F_pipeline,
+                                F_spad="t",
+                                F_skpad="t",
+                                F_dpad="t",
+                                F_dvpad="t",
+                            ),
+                        )
+                        expected = twin.name
+                        moved.add((group, hdim))
+                    self.assertEqual(new_names[after.run(**args)[0]], expected)
+            self.assertEqual(moved, set(product((0, 1), dims)))
+
+    @unittest.skipUnless(_HOST_CXX, "a C++17 host compiler is required")
     def test_fallback_inputs_remain_supported(self):
         # Receipt-specific inventories and filters are checked above. Receipt 0
         # covers both FP8 dtypes and all padding fallbacks in compiled dispatch.
@@ -6248,8 +6302,8 @@ class TestGfx125QrReplacement(unittest.TestCase):
         # The forward inventory: gfx1250, receipt 0, --optdim=-1, no filter, and its instance
         # counts.
         for mask, total in (
-            ("simplified", 11400),
-            ("generic", 15020),
+            ("simplified", 11364),
+            ("generic", 14984),
         ):
             with self.subTest(mask=mask):
                 _, kernels = get_fwd_blobs(["gfx1250"], None, 0, [-1], mask)
