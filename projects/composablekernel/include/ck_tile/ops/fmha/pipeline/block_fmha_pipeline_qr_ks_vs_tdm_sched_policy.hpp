@@ -1243,6 +1243,47 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
             bool_constant<true>{});
     }
 
+    // 4-warp subgroup TDM distributions for 8-wave M256xN128: IsWarpLevelParallelOnly indexes
+    // get_warp_id() % kHalfWarps, so LO (warps 0..3) and HI (warps 4..7) each cover all kLdsRows
+    // rows with one 32-row TDM descriptor per wave (LO -> K, HI -> V).
+    template <typename Problem>
+    CK_TILE_HOST_DEVICE static constexpr auto MakeHalfGroupKDramTileDistribution()
+    {
+        static_assert(IsSupportedProblem<Problem>() && Geometry::kWaves == 8,
+                      "Half-group K TDM distribution requires an 8-wave qr_tdm_sched problem");
+        constexpr index_t kHalfWarps = Geometry::kWaves / 2;
+        static_assert(kLdsRows % kHalfWarps == 0);
+
+        return make_static_tile_distribution(
+            tile_distribution_encoding<
+                sequence<>,
+                tuple<sequence<kHalfWarps, kLdsRows / kHalfWarps>, sequence<kKPhysicalStride>>,
+                tuple<sequence<1>>,
+                tuple<sequence<0>>,
+                sequence<1, 2>,
+                sequence<1, 0>>{},
+            bool_constant<true>{});
+    }
+
+    template <typename Problem>
+    CK_TILE_HOST_DEVICE static constexpr auto MakeHalfGroupVDramTileDistribution()
+    {
+        static_assert(IsSupportedProblem<Problem>() && Geometry::kWaves == 8,
+                      "Half-group V TDM distribution requires an 8-wave qr_tdm_sched problem");
+        constexpr index_t kHalfWarps = Geometry::kWaves / 2;
+        static_assert(kLdsRows % kHalfWarps == 0);
+
+        return make_static_tile_distribution(
+            tile_distribution_encoding<
+                sequence<>,
+                tuple<sequence<kHalfWarps, kLdsRows / kHalfWarps>, sequence<kVLogicalWidth>>,
+                tuple<sequence<1>>,
+                tuple<sequence<0>>,
+                sequence<1, 2>,
+                sequence<1, 0>>{},
+            bool_constant<true>{});
+    }
+
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr auto MakeKLdsWriteBlockDescriptor()
     {

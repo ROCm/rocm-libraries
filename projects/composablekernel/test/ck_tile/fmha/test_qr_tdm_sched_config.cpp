@@ -433,6 +433,23 @@ TYPED_TEST(QrTdmSchedM256Config, EightWaveThreeSlotLdsAndPolicyContract)
     EXPECT_TRUE(P::kUseAsymmetricWavePriority);
     EXPECT_TRUE(P::kTrackRescaleSkip);
     EXPECT_TRUE((P::template IsSupportedProblem<Problem>()));
+
+    constexpr auto k_half_dstr = P::template MakeHalfGroupKDramTileDistribution<Problem>();
+    constexpr auto v_half_dstr = P::template MakeHalfGroupVDramTileDistribution<Problem>();
+    using KDstr                = remove_cvref_t<decltype(k_half_dstr)>;
+    using VDstr                = remove_cvref_t<decltype(v_half_dstr)>;
+    constexpr auto k_p_lens    = KDstr::DstrEncode::detail::get_uniformed_p_dim_lengths_over_h();
+    constexpr auto v_p_lens    = VDstr::DstrEncode::detail::get_uniformed_p_dim_lengths_over_h();
+    EXPECT_EQ(k_p_lens[0], 4);
+    EXPECT_EQ(v_p_lens[0], 4);
+    constexpr auto k_box =
+        to_sequence(k_half_dstr.get_ys_to_d_descriptor().get_lengths()).reverse();
+    constexpr auto v_box =
+        to_sequence(v_half_dstr.get_ys_to_d_descriptor().get_lengths()).reverse();
+    EXPECT_EQ(k_box[number<0>{}], P::kKPhysicalStride);
+    EXPECT_EQ(k_box[number<1>{}], 32);
+    EXPECT_EQ(v_box[number<0>{}], P::kVLogicalWidth);
+    EXPECT_EQ(v_box[number<1>{}], 32);
 }
 
 TEST(QrTdmSchedKernelContract, IsSupportedArgumentValidatesHeadDimsMasksM64SpanAndDualQ)

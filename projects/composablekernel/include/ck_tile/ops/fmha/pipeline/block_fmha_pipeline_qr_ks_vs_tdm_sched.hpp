@@ -1249,15 +1249,15 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                           Policy::kMaterializePvOperandA,
                       "run_m256_3slot requires early output rescale and upfront P materialization");
 
-        constexpr auto gemm_0 = Policy::template GetQKBlockGemm<Problem>();
-        constexpr auto gemm_1 = Policy::template GetPVBlockGemm<Problem>();
+        constexpr auto gemm_0                = Policy::template GetQKBlockGemm<Problem>();
+        constexpr auto gemm_1                = Policy::template GetPVBlockGemm<Problem>();
         constexpr bool kRematerializeVStride = Policy::template RematerializeVStride<Problem>();
-        using SaccBlockTileType = decltype(gemm_0.MakeCBlockTile());
-        using OaccBlockTileType = decltype(gemm_1.MakeCBlockTile());
-        const auto f_max        = [](auto e0, auto e1) { return max(e0, e1); };
+        using SaccBlockTileType              = decltype(gemm_0.MakeCBlockTile());
+        using OaccBlockTileType              = decltype(gemm_1.MakeCBlockTile());
+        const auto f_max                     = [](auto e0, auto e1) { return max(e0, e1); };
 
-        auto o_acc = Policy::OutputFragments::MakeZero();
-        using SBlockTileType = decltype(cast_tile<SMPLComputeDataType>(OaccBlockTileType{}));
+        auto o_acc            = Policy::OutputFragments::MakeZero();
+        using SBlockTileType  = decltype(cast_tile<SMPLComputeDataType>(OaccBlockTileType{}));
         using MLBlockTileType = decltype(block_tile_reduce<SMPLComputeDataType>(
             SBlockTileType{}, sequence<1>{}, f_max, SMPLComputeDataType{0}));
 
@@ -1266,7 +1266,7 @@ struct BlockFmhaPipelineQRKSVSTdmSched
         set_tile(m, -numeric<SMPLComputeDataType>::infinity());
         clear_tile(l);
 
-        const auto q_origin         = q_dram_block_window_tmp.get_window_origin();
+        const auto q_origin = q_dram_block_window_tmp.get_window_origin();
         const auto [k_start, k_end] =
             mask.GetTileRangeAlongX(q_origin.at(I0), number<kM0>{}, number<kN0>{});
         const index_t physical_seqlen_k_end = k_end;
@@ -1313,21 +1313,21 @@ struct BlockFmhaPipelineQRKSVSTdmSched
         auto k_dram_window =
             make_tile_window(k_dram_block_window_tmp,
                              {k_start, 0},
-                             Policy::template MakeKDramTileDistribution<Problem, true>());
+                             Policy::template MakeHalfGroupKDramTileDistribution<Problem>());
         auto v_dram_window =
             make_tile_window(v_dram_block_window_tmp,
                              {k_start, 0},
-                             Policy::template MakeVDramTileDistribution<Problem>());
+                             Policy::template MakeHalfGroupVDramTileDistribution<Problem>());
         auto q_dram_window = make_tile_window(
             q_dram_block_window_tmp, Policy::template MakeQDramTileDistribution<Problem>());
 
-        KDataType* k_slots[3] = {static_cast<KDataType* __restrict__>(smem_ptrk0),
-                                 static_cast<KDataType* __restrict__>(smem_ptrk1),
-                                 static_cast<KDataType* __restrict__>(smem_ptrk2)};
-        VDataType* v_slots[3] = {static_cast<VDataType* __restrict__>(smem_ptrv0),
-                                 static_cast<VDataType* __restrict__>(smem_ptrv1),
-                                 static_cast<VDataType* __restrict__>(smem_ptrv2)};
-        char* const smem_base = static_cast<char*>(smem_ptrk0);
+        KDataType* k_slots[3]         = {static_cast<KDataType* __restrict__>(smem_ptrk0),
+                                         static_cast<KDataType* __restrict__>(smem_ptrk1),
+                                         static_cast<KDataType* __restrict__>(smem_ptrk2)};
+        VDataType* v_slots[3]         = {static_cast<VDataType* __restrict__>(smem_ptrv0),
+                                         static_cast<VDataType* __restrict__>(smem_ptrv1),
+                                         static_cast<VDataType* __restrict__>(smem_ptrv2)};
+        char* const smem_base         = static_cast<char*>(smem_ptrk0);
         const uint32_t k_slot_offs[3] = {
             0u,
             static_cast<uint32_t>(reinterpret_cast<char*>(smem_ptrk1) - smem_base),
@@ -1353,19 +1353,19 @@ struct BlockFmhaPipelineQRKSVSTdmSched
             k_slots[0], Policy::template MakeKLdsBlockDescriptor<Problem, true>());
         auto k_lds_read_view = make_tensor_view<address_space_enum::lds>(
             k_slots[0], Policy::template MakeKLdsBlockDescriptor<Problem, true>());
-        auto k_lds_write_window =
-            make_tile_window(k_lds_write_view,
-                             Policy::template MakeKLdsBlockDescriptor<Problem, true>().get_lengths(),
-                             {0, 0});
+        auto k_lds_write_window = make_tile_window(
+            k_lds_write_view,
+            Policy::template MakeKLdsBlockDescriptor<Problem, true>().get_lengths(),
+            {0, 0});
 
         auto v_lds_write_view = make_tensor_view<address_space_enum::lds>(
             v_slots[0], Policy::template MakeVLdsWriteBlockDescriptor<Problem>());
         auto v_lds_read_view = make_tensor_view<address_space_enum::lds>(
             v_slots[0], Policy::template MakeVLdsReadBlockDescriptor<Problem>());
-        auto v_lds_write_window = make_tile_window(
-            v_lds_write_view,
-            Policy::template MakeVLdsWriteBlockDescriptor<Problem>().get_lengths(),
-            {0, 0});
+        auto v_lds_write_window =
+            make_tile_window(v_lds_write_view,
+                             Policy::template MakeVLdsWriteBlockDescriptor<Problem>().get_lengths(),
+                             {0, 0});
         auto v_lds_read_window =
             make_tile_window(v_lds_read_view,
                              make_tuple(number<kK1>{}, number<kN1>{}),
@@ -1378,7 +1378,8 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                       "M256 Q staging exceeds V1+V2 LDS region");
         void* const smem_ptrq = smem_ptrv1;
         auto q_lds_view       = make_tensor_view<address_space_enum::lds>(
-            static_cast<QDataType*>(smem_ptrq), Policy::template MakeQLdsBlockDescriptor<Problem>());
+            static_cast<QDataType*>(smem_ptrq),
+            Policy::template MakeQLdsBlockDescriptor<Problem>());
         auto q_lds_store_window = make_tile_window(
             q_lds_view, Policy::template MakeQLdsBlockDescriptor<Problem>().get_lengths(), {0, 0});
         auto q_lds_read_window =
@@ -1387,14 +1388,21 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                              {0, 0},
                              Policy::template MakeQRegTileDistribution<Problem>());
 
+        const bool is_hi_wave = (get_warp_id() >= 4);
         load_tile_tdm(tdm_config_q, q_lds_store_window, q_dram_window);
-        load_tile_tdm(tdm_config_k, k_lds_write_window, k_dram_window);
-        load_tile_tdm(tdm_config_v, v_lds_write_window, v_dram_window);
-        if(num_total_loop > 1)
+        if(is_hi_wave)
         {
-            move_tile_window(k_dram_window, {kN0, 0});
-            k_lds_write_window.set_bottom_tensor_view_data_ptr(k_slots[1]);
+            load_tile_tdm(tdm_config_v, v_lds_write_window, v_dram_window);
+        }
+        else
+        {
             load_tile_tdm(tdm_config_k, k_lds_write_window, k_dram_window);
+            if(num_total_loop > 1)
+            {
+                move_tile_window(k_dram_window, {kN0, 0});
+                k_lds_write_window.set_bottom_tensor_view_data_ptr(k_slots[1]);
+                load_tile_tdm(tdm_config_k, k_lds_write_window, k_dram_window);
+            }
         }
         s_wait_tensorcnt_barrier<0>();
 
@@ -1408,35 +1416,17 @@ struct BlockFmhaPipelineQRKSVSTdmSched
         auto k_su0_init = load_tile(initial_k_su_window);
         block_sync_lds<0>();
 
-        if(num_total_loop > 1)
-        {
-            move_tile_window(v_dram_window, {kN0, 0});
-            v_lds_write_window.set_bottom_tensor_view_data_ptr(v_slots[1]);
-            if constexpr(kRematerializeVStride)
-            {
-                v_dram_window.tdm_load_to_lds(
-                    tdm_config_v,
-                    v_lds_write_window,
-                    make_null_tile_window(v_dram_window.get_window_lengths()),
-                    number<-1>{},
-                    bool_constant<false>{},
-                    bool_constant<true>{});
-            }
-            else
-            {
-                load_tile_tdm(tdm_config_v, v_lds_write_window, v_dram_window);
-            }
-        }
-
-        using KSuTileType = decltype(k_su0_init);
-        using VTileType   = decltype(load_tile_transpose(v_lds_read_window));
+        using KSuTileType          = decltype(k_su0_init);
+        using VTileType            = decltype(load_tile_transpose(v_lds_read_window));
         constexpr index_t k1_loops = kN0 / kK1;
 
-        auto issue_kv_prefetch = [&](KDataType* k_dst, VDataType* v_dst) {
+        auto issue_k_prefetch = [&](KDataType* k_dst) {
             move_tile_window(k_dram_window, {kN0, 0});
             k_lds_write_window.set_bottom_tensor_view_data_ptr(k_dst);
             load_tile_tdm(tdm_config_k, k_lds_write_window, k_dram_window);
+        };
 
+        auto issue_v_prefetch = [&](VDataType* v_dst) {
             move_tile_window(v_dram_window, {kN0, 0});
             v_lds_write_window.set_bottom_tensor_view_data_ptr(v_dst);
             if constexpr(kRematerializeVStride)
@@ -1462,12 +1452,12 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                 k_lds_read_view, k_curr_ptr, v_lds_read_window);
             __builtin_amdgcn_sched_barrier(0);
 
-            constexpr auto gemm_0_su  = Policy::template GetQKBlockGemmSu<Problem>();
-            auto k_lds_su_read_window = make_tile_window(
-                k_lds_read_view,
-                make_tuple(number<Geometry::kQkSuColumns>{}, number<kQKHeaddim>{}),
-                {0, 0},
-                Policy::template MakeKSuRegTileDistribution<Problem>());
+            constexpr auto gemm_0_su = Policy::template GetQKBlockGemmSu<Problem>();
+            auto k_lds_su_read_window =
+                make_tile_window(k_lds_read_view,
+                                 make_tuple(number<Geometry::kQkSuColumns>{}, number<kQKHeaddim>{}),
+                                 {0, 0},
+                                 Policy::template MakeKSuRegTileDistribution<Problem>());
             k_lds_su_read_window.set_bottom_tensor_view_data_ptr(k_curr_ptr);
             SaccBlockTileType s_acc_out;
             VTileType v_su0_out;
@@ -1500,10 +1490,11 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                         v_lds_read_window,
                         prepared_qk);
                 }
-                set_slice_tile(s_acc_out,
-                               s_acc_su,
-                               sequence<0, decltype(i_su)::value * Geometry::kQkSuColumns>{},
-                               sequence<kM0, (decltype(i_su)::value + 1) * Geometry::kQkSuColumns>{});
+                set_slice_tile(
+                    s_acc_out,
+                    s_acc_su,
+                    sequence<0, decltype(i_su)::value * Geometry::kQkSuColumns>{},
+                    sequence<kM0, (decltype(i_su)::value + 1) * Geometry::kQkSuColumns>{});
             });
             return ck_tile::make_tuple(s_acc_out, v_su0_out);
         };
@@ -1538,11 +1529,11 @@ struct BlockFmhaPipelineQRKSVSTdmSched
 
         auto run_softmax_tile = [&](SaccBlockTileType s_acc_in) {
             Policy::EnterScoreWavePriority();
-            auto s_new           = cast_tile<SMPLComputeDataType>(s_acc_in);
-            float delta_m0       = 0.0f;
-            float delta_m1       = 0.0f;
-            bool need_rescale_m0 = true;
-            bool need_rescale_m1 = true;
+            auto s_new                         = cast_tile<SMPLComputeDataType>(s_acc_in);
+            float delta_m0                     = 0.0f;
+            float delta_m1                     = 0.0f;
+            bool need_rescale_m0               = true;
+            bool need_rescale_m1               = true;
             [[maybe_unused]] float pv_scale_m0 = 1.0f;
             [[maybe_unused]] float pv_scale_m1 = 1.0f;
 
@@ -1568,8 +1559,8 @@ struct BlockFmhaPipelineQRKSVSTdmSched
             return p_out;
         };
 
-        using PTileType = decltype(MakePForGemm1<decltype(gemm_1)>(
-            std::declval<SaccBlockTileType&>()));
+        using PTileType =
+            decltype(MakePForGemm1<decltype(gemm_1)>(std::declval<SaccBlockTileType&>()));
 
         auto run_pv_stage_body = [&](auto stage,
                                      const auto& a_block_tensor,
@@ -1590,9 +1581,9 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                 to_sequence(BWarpDstr{}.get_ys_to_d_descriptor().get_lengths());
             constexpr auto a_warp_y_index_zeros = uniform_sequence_gen_t<AWarpDstr::NDimY, 0>{};
             constexpr auto b_warp_y_index_zeros = uniform_sequence_gen_t<BWarpDstr::NDimY, 0>{};
-            constexpr index_t kKeepDepth        = Policy::template GetWmmaSourceKeepDepth<Problem>();
-            constexpr index_t kPvW              = Schedule::kPvWmmasPerStage;
-            constexpr index_t kHalfW            = kPvW / BlockGemm::MIterPerWarp;
+            constexpr index_t kKeepDepth = Policy::template GetWmmaSourceKeepDepth<Problem>();
+            constexpr index_t kPvW       = Schedule::kPvWmmasPerStage;
+            constexpr index_t kHalfW     = kPvW / BlockGemm::MIterPerWarp;
             [[maybe_unused]] BWarpTensor pv_keep_b;
             [[maybe_unused]] BWarpTensor pv_keep_b2;
             [[maybe_unused]] BWarpTensor pv_keep_b3;
@@ -1609,8 +1600,8 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                     Policy::KeepFragmentAlive(pv_keep_b3.get_thread_buffer());
                 if constexpr(kKeepDepth >= 4 && ordinal > 3)
                     Policy::KeepFragmentAlive(pv_keep_b4.get_thread_buffer());
-                if constexpr(kKeepDepth >= 1 && BlockGemm::MIterPerWarp > 1 &&
-                             ordinal >= kHalfW && ordinal < kHalfW + kKeepDepth)
+                if constexpr(kKeepDepth >= 1 && BlockGemm::MIterPerWarp > 1 && ordinal >= kHalfW &&
+                             ordinal < kHalfW + kKeepDepth)
                     Policy::KeepFragmentAlive(pv_keep_a0.get_thread_buffer());
                 constexpr index_t d_msb       = ordinal / Policy::OutputFragments::kNumN;
                 constexpr index_t n           = ordinal % Policy::OutputFragments::kNumN;
@@ -1649,11 +1640,7 @@ struct BlockFmhaPipelineQRKSVSTdmSched
             };
             auto emit_noop_rescale = [](auto) {};
             Policy::template RunPvScheduledStageWithWmma<decltype(stage)::value, Mode, Problem>(
-                next_b_block_tensor,
-                b_lds_window,
-                emit_wmma,
-                emit_noop_rescale,
-                prepared_pv);
+                next_b_block_tensor, b_lds_window, emit_wmma, emit_noop_rescale, prepared_pv);
             if constexpr(kKeepDepth >= 1)
                 Policy::KeepFragmentAlive(pv_keep_b.get_thread_buffer());
             if constexpr(kKeepDepth >= 2 && kPvW > 1)
@@ -1691,11 +1678,11 @@ struct BlockFmhaPipelineQRKSVSTdmSched
 
             auto p_last = get_slice_tile(
                 p_in, sequence<0, (k1_loops - 1) * kK1>{}, sequence<kM0, k1_loops * kK1>{});
-            auto k_lds_su0_window = make_tile_window(
-                k_lds_read_view,
-                make_tuple(number<Geometry::kQkSuColumns>{}, number<kQKHeaddim>{}),
-                {0, 0},
-                Policy::template MakeKSuRegTileDistribution<Problem>());
+            auto k_lds_su0_window =
+                make_tile_window(k_lds_read_view,
+                                 make_tuple(number<Geometry::kQkSuColumns>{}, number<kQKHeaddim>{}),
+                                 {0, 0},
+                                 Policy::template MakeKSuRegTileDistribution<Problem>());
             k_lds_su0_window.set_bottom_tensor_view_data_ptr(k_curr_ptr);
             KSuTileType next_k_su0_out;
             run_pv_stage_body(number<Geometry::kPvStages - 1>{},
@@ -1710,7 +1697,8 @@ struct BlockFmhaPipelineQRKSVSTdmSched
         auto run_pv_final_tile = [&](const PTileType& p_in,
                                      VTileType v_tile_in,
                                      VDataType* v_last_ptr) {
-            ignore = run_pv_tile(p_in, v_tile_in, v_last_ptr, reinterpret_cast<KDataType*>(v_last_ptr));
+            ignore =
+                run_pv_tile(p_in, v_tile_in, v_last_ptr, reinterpret_cast<KDataType*>(v_last_ptr));
             s_wait_dscnt<0>();
         };
 
@@ -1724,9 +1712,9 @@ struct BlockFmhaPipelineQRKSVSTdmSched
         }
         else
         {
-            const bool is_hi_wave = (get_warp_id() >= 4);
             if(is_hi_wave)
             {
+                issue_v_prefetch(v_slots[1]);
                 auto [s_acc_hi, v_tile_hi] = run_qk_tile(k_su0_init, k_slots[0], v_slots[0]);
                 Policy::EnterScoreWavePriority();
                 s_wait_tensorcnt<0>();
@@ -1738,13 +1726,13 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                 uint32_t v_prev = v_slot_offs[0];
                 uint32_t v_curr = v_slot_offs[1];
                 uint32_t v_next = v_slot_offs[2];
-                index_t u         = 1;
+                index_t u       = 1;
                 do
                 {
                     const bool has_prefetch = (u + 1 < num_total_loop);
                     if(has_prefetch)
-                        issue_kv_prefetch(k_ptr_at(k_next), v_ptr_at(v_next));
-                    PTileType p_hi        = run_softmax_tile(s_acc_hi);
+                        issue_v_prefetch(v_ptr_at(v_next));
+                    PTileType p_hi = run_softmax_tile(s_acc_hi);
                     KSuTileType k_su0_cur =
                         run_pv_tile(p_hi, v_tile_hi, v_ptr_at(v_prev), k_ptr_at(k_curr));
                     auto [s_acc_next, v_tile_next] =
@@ -1762,13 +1750,13 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                     block_sync_lds<Geometry::kVStageLoadCount>();
 
                     uint32_t kt = k_prev;
-                    k_prev        = k_curr;
-                    k_curr        = k_next;
-                    k_next        = kt;
+                    k_prev      = k_curr;
+                    k_curr      = k_next;
+                    k_next      = kt;
                     uint32_t vt = v_prev;
-                    v_prev        = v_curr;
-                    v_curr        = v_next;
-                    v_next        = vt;
+                    v_prev      = v_curr;
+                    v_curr      = v_next;
+                    v_next      = vt;
                     ++u;
                 } while(u < num_total_loop);
 
@@ -1780,7 +1768,6 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                 auto [s_acc0, v_tile_lo] = run_qk_tile(k_su0_init, k_slots[0], v_slots[0]);
                 PTileType p_lo           = run_softmax_tile(s_acc0);
                 Policy::EnterPvWavePriority();
-                s_wait_tensorcnt<0>();
                 block_sync_lds<Geometry::kVStageLoadCount>();
 
                 uint32_t k_prev = k_slot_offs[0];
@@ -1789,7 +1776,7 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                 uint32_t v_prev = v_slot_offs[0];
                 uint32_t v_curr = v_slot_offs[1];
                 uint32_t v_next = v_slot_offs[2];
-                index_t u         = 1;
+                index_t u       = 1;
                 do
                 {
                     const bool has_prefetch = (u + 1 < num_total_loop);
@@ -1804,7 +1791,7 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                     }
                     Policy::EnterScoreWavePriority();
                     if(has_prefetch)
-                        issue_kv_prefetch(k_ptr_at(k_next), v_ptr_at(v_next));
+                        issue_k_prefetch(k_ptr_at(k_next));
                     p_lo      = run_softmax_tile(s_acc_lo);
                     v_tile_lo = v_tile_next;
                     Policy::EnterPvWavePriority();
@@ -1813,13 +1800,13 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                     block_sync_lds<Geometry::kVStageLoadCount>();
 
                     uint32_t kt = k_prev;
-                    k_prev        = k_curr;
-                    k_curr        = k_next;
-                    k_next        = kt;
+                    k_prev      = k_curr;
+                    k_curr      = k_next;
+                    k_next      = kt;
                     uint32_t vt = v_prev;
-                    v_prev        = v_curr;
-                    v_curr        = v_next;
-                    v_next        = vt;
+                    v_prev      = v_curr;
+                    v_curr      = v_next;
+                    v_next      = vt;
                     ++u;
                 } while(u < num_total_loop);
 
@@ -1830,13 +1817,12 @@ struct BlockFmhaPipelineQRKSVSTdmSched
         Policy::ExitMainloopWavePriority();
         Policy::FinalizeRowSum(l);
 
-        auto output            = Policy::OutputFragments::template Reconstruct<OaccBlockTileType>(o_acc);
+        auto output = Policy::OutputFragments::template Reconstruct<OaccBlockTileType>(o_acc);
         constexpr auto o_spans = decltype(output)::get_distributed_spans();
 
         if constexpr(kStoreLSE)
         {
-            auto lse_acc =
-                make_static_distributed_tensor<LSEDataType>(m.get_tile_distribution());
+            auto lse_acc = make_static_distributed_tensor<LSEDataType>(m.get_tile_distribution());
             constexpr auto lse_acc_spans = decltype(lse_acc)::get_distributed_spans();
             sweep_tile_span(lse_acc_spans[I0], [&, m_ = m, l_ = l](auto idx0) {
                 constexpr auto i_idx = make_tuple(idx0);
