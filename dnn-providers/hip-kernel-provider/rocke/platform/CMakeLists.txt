@@ -741,6 +741,11 @@ if(ROCKE_INSTALL_TESTS)
               PATTERN "test_toolchain_pins.py" EXCLUDE
               PATTERN "toolchain_pins_allowlist.txt" EXCLUDE
               PATTERN "test_compliance_patterns.py" EXCLUDE)
+    # tests/helpers/test_elementary.py checks the stored f64 coefficient tables against their
+    # generator (it skips them where the generator or mpmath is missing): install the
+    # generator next to the test, where the relocated test tree looks for it.
+    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_elementary_coefficients.py"
+            DESTINATION "${ROCKE_TEST_INSTALL_DIR}/tests/helpers")
 
     endblock()
 
