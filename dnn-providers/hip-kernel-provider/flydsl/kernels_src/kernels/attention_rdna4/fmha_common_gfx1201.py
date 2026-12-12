@@ -1425,7 +1425,7 @@ def seqinfo_addr(ptr, index):
     return fx.recast_iter(_i32_global_ptr_ty(), ptr) + fx.Int64(index)
 
 
-def decode_addressing(varlen_bits, bits_shift, max_seqlen, s0, s1, z):
+def decode_addressing(varlen_bits, bits_shift, max_seqlen, s0, s1, z, mul, s_seq):
     """One side of VarlenBits: where this workgroup's sequence lives.
 
     Returns `(seqlen, row_off, batch)` -- how long this sequence is, which row
@@ -1456,6 +1456,36 @@ def decode_addressing(varlen_bits, bits_shift, max_seqlen, s0, s1, z):
     nxt = cond_load(cumulative, seqinfo_addr(s0, z + fx.Int32(1)), zero)
     pos = cond_load(array, seqinfo_addr(s1, z), zero)
 
+    # For CUMULATIVE+REUSE (0x0B), RowOff is in `mul` units; convert to tokens
+    # before clamping, with a `mul == s_seq` fast path to skip 64-bit division.
+    scale_if = _scf.IfOp(
+        fx.as_ir_value(cumulative & reuse), results_=[T.i32], has_else=True
+    )
+    with ir.InsertionPoint(scale_if.then_block):
+        diff = nxt - cur
+        fast_if = _scf.IfOp(
+            fx.as_ir_value(fx.Int64(mul) == fx.Int64(s_seq)),
+            results_=[T.i32],
+            has_else=True,
+        )
+        with ir.InsertionPoint(fast_if.then_block):
+            _scf.YieldOp([fx.as_ir_value(diff)])
+        with ir.InsertionPoint(fast_if.else_block):
+            scaled = (fx.Int64(diff) * fx.Int64(mul)) // fx.Int64(s_seq)
+            zero64 = fx.Int64(0)
+            max64 = fx.Int64(max_seqlen)
+            low64 = fx.Int64((scaled > zero64).select(scaled, zero64))
+            clamped64 = fx.Int64((low64 < max64).select(low64, max64))
+            _scf.YieldOp([fx.as_ir_value(fx.Int32(clamped64))])
+        _scf.YieldOp([fast_if.results[0]])
+    with ir.InsertionPoint(scale_if.else_block):
+        _scf.YieldOp([fx.as_ir_value(nxt - cur)])
+    cum_raw = fx.Int32(scale_if.results[0])
+    cum_len = common_utils.ssel(cum_raw < zero, zero, cum_raw)
+    cum_len = common_utils.ssel(
+        cum_len > fx.Int32(max_seqlen), fx.Int32(max_seqlen), cum_len
+    )
+
     # Modification 10 (hipDNN vendoring): an INDIVIDUAL length -- a padded
     # sequence's -- clamped to [0, max_seqlen], as hipDNN's GPU reference clamps
     # it; one past max_seqlen would read past the batch's rows.
@@ -1465,7 +1495,7 @@ def decode_addressing(varlen_bits, bits_shift, max_seqlen, s0, s1, z):
     )
     seqlen = common_utils.ssel(
         cumulative,
-        nxt - cur,
+        cum_len,
         common_utils.ssel(individual, cur_len, fx.Int32(max_seqlen)),
     )
     row_off = common_utils.ssel(
@@ -1710,7 +1740,7 @@ def decompose_causal_regions(
 
 
 def make_addr_pair(
-    strides, head, batch_index, row_off, *, seqlen_k, seq_last, hoist, clamp
+    strides, head, batch_index, row_off, mul, *, seqlen_k, seq_last, hoist, clamp
 ):
     """Address builders for one tensor: `(tbase, toff, kv_addr)`.
 
@@ -1730,7 +1760,7 @@ def make_addr_pair(
     # BHSD slot order: batch, head, sequence. See `_strides_of` in the kernel
     # for why the order is the ABI rather than a convenience.
     s_batch, s_head, s_seq = strides
-    bh = batch_index * s_batch + head * s_head + row_off * s_seq
+    bh = batch_index * s_batch + head * s_head + row_off * mul
 
     def tbase(seq_start):
         """Uniform 64-bit element base for (batch, head, seq_start).

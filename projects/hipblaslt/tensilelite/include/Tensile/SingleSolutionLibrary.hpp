@@ -100,6 +100,13 @@ namespace TensileLite
             return solution ? solution->index : m_index;
         }
 
+        /// The blob cache a lazy leaf resolves through, or nullptr for an eager
+        /// or empty leaf.
+        SolutionBlobCache<MySolution> const* blobCache() const
+        {
+            return solution ? nullptr : m_cache.get();
+        }
+
         virtual std::shared_ptr<MySolution> getSolutionByIndex(MyProblem const& problem,
                                                                Hardware const&  hardware,
                                                                const int index) const override
@@ -400,4 +407,3 @@ namespace TensileLite
         std::shared_ptr<SolutionBlobCache<MySolution>> m_cache;
     };
 } // namespace TensileLite
-

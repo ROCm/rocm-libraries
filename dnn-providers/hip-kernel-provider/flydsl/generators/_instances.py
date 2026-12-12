@@ -2272,6 +2272,31 @@ def _sdpa_cdna_rows(arch: str) -> list[Instance]:
                     qk_mask=1,
                 )
             )
+    # f32 pair buckets (any Q/K and V head dims up to 64 or 128 that differ):
+    # each bucket's exact f32 tier with V's width masked separately.
+    for bucket in (64, 128):
+        for causal in (0, 1):
+            # waves_per_eu=1 holds the causal 128 f32 pair tile on gfx950 without VGPR spills.
+            tier = (
+                CdnaTier(_GEN, 128, waves_per_eu=1)
+                if arch == "gfx950" and bucket == 128 and causal == 1
+                else SDPA_CDNA_F32_TIERS[arch][(bucket, causal)]
+            )
+            instances.append(
+                _cdna_instance(
+                    "f32",
+                    bucket,
+                    causal,
+                    0,
+                    tier,
+                    PRIORITY_SDPA_CDNA_PAIR[bucket],
+                    0,
+                    1,
+                    head_dim_v=bucket,
+                    qk_mask=1,
+                    v_mask=1,
+                )
+            )
     return instances
 
 
