@@ -135,7 +135,7 @@ def matrixInstructionToMIParameters(
     result['MIInputPerThread'] = mi[0] * mi[2] * mi[3] // wavefrontSize
     result['MIInputPerThreadA'] = mi[0] * mi[2] * mi[3] // wavefrontSize
     result['MIInputPerThreadB'] = mi[1] * mi[2] * mi[3] // wavefrontSize
-    if (not hasMFMA) and hasWMMA and (IsaVersion(10, 0, 0) <= isa <= IsaVersion(11, 5, 3)):
+    if (not hasMFMA) and hasWMMA and isaInfoMap[isa].archCaps["UsesNaviWmmaInputPerThread"]:
       result['MIInputPerThread'] = mi[2]
       result['MIInputPerThreadA'] = mi[2]
       result['MIInputPerThreadB'] = mi[2]
@@ -423,11 +423,11 @@ def validateMIParameters(
     miInputPerThread = solution["MIInputPerThread"]
 
     if (not hasMFMA) and hasWMMA:
-        if IsaVersion(10, 0, 0) <= isa <= IsaVersion(11, 5, 3):
+        if isaInfoMap[isa].archCaps["UsesNaviWmmaInputPerThread"]:
             assert miInputPerThread == mi4[2], elineno()
 
     # If Navi architecture, the input per thread is different
-    if IsaVersion(10, 0, 0) <= isa <= IsaVersion(11, 5, 3):
+    if isaInfoMap[isa].archCaps["UsesNaviWmmaInputPerThread"]:
         assert miInputPerThread == mi4[2], elineno()
     else:
         assert miInputPerThread == mi4[0] * mi4[2] * mi4[3] // wfsize, f"{elineno()} MIInputPerThread: {miInputPerThread} != {mi4[0]} * {mi4[2]} * {mi4[3]} / {wfsize} = {mi4[0] * mi4[2] * mi4[3] // wfsize}"

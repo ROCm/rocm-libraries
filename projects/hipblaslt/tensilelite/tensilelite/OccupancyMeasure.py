@@ -11,6 +11,8 @@ HIP-based occupancy measurement lives in the test layer:
 from math import ceil
 from typing import Optional, Tuple
 
+import rocisa
+
 
 # ── Occupancy computation formula ─────────────────────────────────────────────
 
@@ -65,43 +67,40 @@ def compute_occupancy_from_resources(
 def _arch_caps_for_kernel(kernel) -> Optional[Tuple[int, int, int, int]]:
     """Return (physical_vgpr, physical_sgpr, device_lds, max_waves_per_simd) for a kernel.
 
-    Derived from the kernel's ISA tuple; mirrors rocisa/hardware_caps.hpp constants.
-    KernelWriterAssembly passes live rocisa caps directly to
-    compute_occupancy_from_asm_source() at runtime; this table is a fallback for
-    standalone/test use where rocisa is not yet initialized for the target ISA.
-    Must be kept in sync when new ISAs are added to rocisa/hardware_caps.hpp.
+    Single-sourced from rocisa: the four values are computed from the pure per-ISA cap
+    functions ``rocisa.archCapsForIsa`` / ``rocisa.regCapsForIsa`` (same derivation
+    KernelWriterAssembly.getSourceFileString applies to the live caps), so there are no
+    hand-maintained hardware constants to keep in sync with rocisa/hardware_caps.hpp.
+    Those functions are pure (ISA in → caps out) and need no ``init()``/``setKernel()``/
+    assembler, so this works as the custom-kernel fallback where the rocisa singleton was
+    never setKernel'd for the target ISA.
 
-    Returns None for ISAs not explicitly listed (Fix #4) — callers must treat
-    None as "cannot compute → skip CUOccupancy override" to avoid emitting
-    incorrect caps for unsupported architectures.
+    Returns None when the standalone wave64 per-SIMD occupancy formula is not validated for
+    the arch (archCap ``HasWave64CUOccupancyModel`` is 0, i.e. wave32 RDNA), or when rocisa
+    cannot compute caps for the ISA at all — callers must treat None as "cannot compute →
+    skip CUOccupancy override" to avoid emitting incorrect caps for unsupported archs.
     """
     isa = tuple(kernel.get("ISA", (9, 0, 8)))
 
-    # ArchAccUnifiedRegs: gfx90a (9,0,10), gfx942 (9,4,2), gfx950 (9,5,0)
-    # physical_vgpr = MaxVgpr(256) * 2 = 512 (matches getSourceFileString cap passthrough)
-    if isa in {(9, 0, 10), (9, 4, 2), (9, 5, 0)}:
-        physical_vgpr      = 512
-        max_waves_per_simd = 8
-        # DeviceLDS per hardware_caps.hpp: gfx950 = 160 KB; gfx90a/gfx942 = 64 KB
-        device_lds = 163840 if isa == (9, 5, 0) else 65536
-    elif isa[0] == 9:
-        # Other gfx9 (e.g. gfx908/gfx906): non-unified, 64 KB LDS, 10 waves
-        physical_vgpr      = 256
-        max_waves_per_simd = 10
-        device_lds         = 65536
-    elif isa == (12, 5, 0):
-        # gfx1250: MaxVgpr=1024, ArchAccUnifiedRegs=False, DeviceLDS=320 KB
-        # (hardware_caps.hpp: MaxVgpr=1024, deviceLDS=327680, MaxWavesPerSimd=10)
-        physical_vgpr      = 1024
-        max_waves_per_simd = 10
-        device_lds         = 327680  # 320 * 1024
-    else:
-        # Unknown or unsupported ISA: return None rather than silently emitting
-        # garbage caps.  The occupancy formula is gfx9/wave64-specific; callers
-        # should skip the CUOccupancy override for unrecognised architectures.
+    try:
+        archCaps = rocisa.archCapsForIsa(isa)
+        regCaps  = rocisa.regCapsForIsa(isa)
+    except Exception:
+        # rocisa cannot compute caps for this platform (e.g. gfx0): skip rather than
+        # emit garbage occupancy.
         return None
 
-    physical_sgpr = 800   # gfx9 family and gfx1250 (hardware_caps.hpp PhysicalMaxSgpr)
+    if not archCaps.get("HasWave64CUOccupancyModel"):
+        # wave32 RDNA (gfx10/gfx11/gfx12.0): the ceil(numThreads/256) slot model is
+        # wave64-specific and would mis-count, so skip the override.
+        return None
+
+    # physical_vgpr: unified-reg archs (gfx90a/gfx942/gfx950) expose twice MaxVgpr; matches
+    # getSourceFileString's live-caps passthrough (MaxVgpr * 2 if ArchAccUnifiedRegs else 1).
+    physical_vgpr      = regCaps["MaxVgpr"] * (2 if archCaps.get("ArchAccUnifiedRegs") else 1)
+    physical_sgpr      = regCaps["PhysicalMaxSgpr"]
+    device_lds         = archCaps["DeviceLDS"]
+    max_waves_per_simd = archCaps["MaxWavesPerSimd"]
 
     return physical_vgpr, physical_sgpr, device_lds, max_waves_per_simd
 

@@ -634,6 +634,79 @@ namespace rocisa
             dst, src, sdwa, std::nullopt, comment);
     }
 
+    /// Convert one FP8 byte of `src` → F32, picking the byte-select encoding by
+    /// the `VOP3ByteSel` arch cap: VOP3 `byte_sel`/`op_sel` when supported,
+    /// else SDWA `src0_sel`. `hiByte` selects byte 2 (vs byte 0); within the
+    /// VOP3 form `byteSelSyntax` chooses `byte_sel` (clang>=19) vs `op_sel`
+    /// (older assembler) — a toolchain concern, not a hardware cap.
+    inline std::shared_ptr<Item>
+        ECvtFP8toF32(const std::shared_ptr<RegisterContainer>& dst,
+                     const InstructionInput&                   src,
+                     bool                                      hiByte,
+                     bool                                      byteSelSyntax,
+                     const std::string&                        comment = "")
+    {
+        rocIsa& instance = rocIsa::getInstance();
+        if(capOrDefault(instance.getArchCaps(), "VOP3ByteSel"))
+        {
+            VOP3PModifiers vop;
+            if(byteSelSyntax)
+                vop.byte_sel = std::vector<int>{hiByte ? 1 : 0};
+            else
+                vop.op_sel = std::vector<int>{0, hiByte ? 1 : 0};
+            return std::make_shared<VCvtFP8toF32>(
+                dst, src, std::nullopt, vop, comment);
+        }
+
+        SDWAModifiers sdwa;
+        sdwa.src0_sel = hiByte ? SelectBit::BYTE_2 : SelectBit::BYTE_0;
+        return std::make_shared<VCvtFP8toF32>(dst, src, sdwa, std::nullopt, comment);
+    }
+
+    /// BF8 counterpart of `ECvtFP8toF32` (see it for semantics).
+    inline std::shared_ptr<Item>
+        ECvtBF8toF32(const std::shared_ptr<RegisterContainer>& dst,
+                     const InstructionInput&                   src,
+                     bool                                      hiByte,
+                     bool                                      byteSelSyntax,
+                     const std::string&                        comment = "")
+    {
+        rocIsa& instance = rocIsa::getInstance();
+        if(capOrDefault(instance.getArchCaps(), "VOP3ByteSel"))
+        {
+            VOP3PModifiers vop;
+            if(byteSelSyntax)
+                vop.byte_sel = std::vector<int>{hiByte ? 1 : 0};
+            else
+                vop.op_sel = std::vector<int>{0, hiByte ? 1 : 0};
+            return std::make_shared<VCvtBF8toF32>(
+                dst, src, std::nullopt, vop, comment);
+        }
+
+        SDWAModifiers sdwa;
+        sdwa.src0_sel = hiByte ? SelectBit::BYTE_2 : SelectBit::BYTE_0;
+        return std::make_shared<VCvtBF8toF32>(dst, src, sdwa, std::nullopt, comment);
+    }
+
+    /// Merge the half-word `srcHalf` into the high 16 bits of `dst`, choosing the
+    /// form by the `DSLow16NotPreserve` arch cap: when the ds_read did not place
+    /// the half in `dst`'s high word (`srcHalf` sits in its low 16), shift it up
+    /// via `VLShiftLeftOrB32`; otherwise the half is already positioned and a
+    /// plain `VOrB32` suffices. No scratch either way (operates on dst + srcHalf).
+    inline std::shared_ptr<Item>
+        EPackHiHalfB32(const std::shared_ptr<Container>& dst,
+                       const InstructionInput&           srcHalf,
+                       const std::string& comment = "pack two half Vgpr to one Vgpr")
+    {
+        rocIsa& instance = rocIsa::getInstance();
+        if(capOrDefault(instance.getArchCaps(), "DSLow16NotPreserve"))
+        {
+            return std::make_shared<VLShiftLeftOrB32>(
+                dst, InstructionInput(std::string("0x10")), srcHalf, dst, comment);
+        }
+        return std::make_shared<VOrB32>(dst, dst, srcHalf, std::nullopt, comment);
+    }
+
     inline std::shared_ptr<Item>
         VCvtBF16toFP32(const std::shared_ptr<RegisterContainer>&         dst,
                        const std::shared_ptr<RegisterContainer>&         src,
@@ -668,4 +741,512 @@ namespace rocisa
         return std::make_shared<PVCvtBF16toFP32>(
             dst, src, sdwa, std::nullopt, "cvt bf16 to fp32. " + comment);
     }
+
+    ////////////////////////////////////////
+    // Logical-IR neutral pack op (W5-S3)
+    ////////////////////////////////////////
+
+    // Split the 2-VGPR fp8 convert scratch into lo/hi halves. splitRegContainer()
+    // only offsets the hi half, so a bare named lo half would print as `CvtTemp`;
+    // the legacy writer spelled it `CvtTemp+0`, and the emitted text must match.
+    inline std::pair<std::shared_ptr<RegisterContainer>, std::shared_ptr<RegisterContainer>>
+        splitCvtTemp(const std::shared_ptr<RegisterContainer>& cvtTemp)
+    {
+        auto [lo, hi] = cvtTemp->splitRegContainer();
+        if(lo->regName && lo->regName->offsets.empty())
+        {
+            lo->regName->offsets.push_back(0);
+        }
+        return {lo, hi};
+    }
+
+    // Architecture-neutral "pack a packed-FP8 source into two F16 destinations"
+    // pseudo instruction. The front-end (LocalRead) emits this single logical op
+    // without branching on asm caps; the convert encoding is chosen here, in
+    // setupInstructions(). The writer expands the op in place via
+    // getInstructions() rather than leaving it to compositeToInstruction(),
+    // because the CDNA ScheduleIterAlg 2/3 scheduler counts the individual pack
+    // instructions before that pass runs. This mirrors the legacy LocalRead
+    // if/elif/else convert chain:
+    //   * Hascvtf16_fp8_sf32  -> 2x v_cvt_scalef32_pk_f16_fp8 (scale=1.0, op_sel)
+    //   * HasCvtFP8toF16       -> 2x v_cvt_scalef32_pk_f16_fp8 (unit scale, op_sel)
+    //   * otherwise (fallback) -> fp8->f32 (hi/lo) then f32->f16 (6 insts)
+    // dstHi receives valu+1 (op_sel picks the high half), dstLo receives valu+0.
+    // `cvtTemp` is a 2-VGPR scratch used only by the fallback path.
+    struct CvtFp8ToF16Pack : public CompositeInstruction
+    {
+        std::shared_ptr<Container> dstHi;
+        std::shared_ptr<Container> srcReg;
+        std::shared_ptr<Container> cvtTemp;
+
+        CvtFp8ToF16Pack(const std::shared_ptr<Container>& dstLo,
+                        const std::shared_ptr<Container>& dstHi,
+                        const std::shared_ptr<Container>& src,
+                        const std::shared_ptr<Container>& cvtTemp = nullptr,
+                        const std::string&                comment = "")
+            : CompositeInstruction(InstType::INST_CVT, dstLo, {}, comment)
+            , dstHi(dstHi)
+            , srcReg(src)
+            , cvtTemp(cvtTemp)
+        {
+            setInst("cvt_fp8_to_f16_pack");
+        }
+
+        CvtFp8ToF16Pack(const CvtFp8ToF16Pack& other)
+            : CompositeInstruction(other)
+            , dstHi(other.dstHi)
+            , srcReg(other.srcReg)
+            , cvtTemp(other.cvtTemp)
+        {
+        }
+
+        std::vector<std::shared_ptr<Instruction>> setupInstructions() const override
+        {
+            std::vector<std::shared_ptr<Instruction>> instructions;
+
+            auto dstLoReg = std::dynamic_pointer_cast<RegisterContainer>(dst);
+            auto dstHiReg = std::dynamic_pointer_cast<RegisterContainer>(dstHi);
+
+            if(capOrDefault(getAsmCaps(), "Hascvtf16_fp8_sf32"))
+            {
+                VOP3PModifiers vopHi;
+                vopHi.op_sel = {1, 0, 0, 0};
+                VOP3PModifiers vopLo;
+                vopLo.op_sel = {0, 0, 0, 0};
+                instructions = {
+                    std::make_shared<VCvtScalePkFP8toF16>(
+                        dstHiReg, srcReg, InstructionInput(0x3f800000), std::nullopt,
+                        vopHi, "convert fp8 to f16"),
+                    std::make_shared<VCvtScalePkFP8toF16>(
+                        dstLoReg, srcReg, InstructionInput(0x3f800000), std::nullopt,
+                        vopLo, "convert fp8 to f16")};
+            }
+            else if(capOrDefault(getAsmCaps(), "HasCvtFP8toF16"))
+            {
+                // NOTE: the legacy LocalRead HasCvtFP8toF16 branch emitted
+                // VCvtScalePkFP8toF16 *without* a scale operand (see
+                // Components/LocalRead.py). The C++ ctor requires a scale, so we
+                // pass the unit scale (0x3f800000 == 1.0f) used by the sf32 path.
+                // This path is taken on arches with HasCvtFP8toF16 but not
+                // Hascvtf16_fp8_sf32 (gfx12, including gfx1250), where StinkyTofu
+                // has no lowering for these converts yet, so the unit scale has
+                // not been checked against the legacy output.
+                VOP3PModifiers vopHi;
+                vopHi.op_sel = {1, 0};
+                VOP3PModifiers vopLo;
+                vopLo.op_sel = {0, 0};
+                instructions = {
+                    std::make_shared<VCvtScalePkFP8toF16>(
+                        dstHiReg, srcReg, InstructionInput(0x3f800000), std::nullopt,
+                        vopHi, "convert F8 to F16"),
+                    std::make_shared<VCvtScalePkFP8toF16>(
+                        dstLoReg, srcReg, InstructionInput(0x3f800000), std::nullopt,
+                        vopLo, "convert fp8 to f16")};
+            }
+            else
+            {
+                auto cvtTempReg = std::dynamic_pointer_cast<RegisterContainer>(cvtTemp);
+                auto [tmpLo, tmpHi]          = splitCvtTemp(cvtTempReg);
+                InstructionInput tmpLoInput  = std::static_pointer_cast<Container>(tmpLo);
+                InstructionInput tmpHiInput  = std::static_pointer_cast<Container>(tmpHi);
+                InstructionInput srcInput    = srcReg;
+                instructions = {
+                    std::dynamic_pointer_cast<Instruction>(
+                        ECvtPkFP8toF32(cvtTempReg, srcInput, HighBitSel::HIGH, "convert to F32")),
+                    std::dynamic_pointer_cast<Instruction>(
+                        ECvtF32toF16(dstHiReg, tmpLoInput, HighBitSel::LOW, "Convert to FP16")),
+                    std::dynamic_pointer_cast<Instruction>(
+                        ECvtF32toF16(dstHiReg, tmpHiInput, HighBitSel::HIGH, "Convert to FP16")),
+                    std::dynamic_pointer_cast<Instruction>(
+                        ECvtPkFP8toF32(cvtTempReg, srcInput, HighBitSel::LOW, "convert to F32")),
+                    std::dynamic_pointer_cast<Instruction>(
+                        ECvtF32toF16(dstLoReg, tmpLoInput, HighBitSel::LOW, "Convert to FP16")),
+                    std::dynamic_pointer_cast<Instruction>(
+                        ECvtF32toF16(dstLoReg, tmpHiInput, HighBitSel::HIGH, "Convert to FP16"))};
+            }
+            return instructions;
+        }
+
+        std::shared_ptr<Item> clone() const override
+        {
+            return std::make_shared<CvtFp8ToF16Pack>(*this);
+        }
+    };
+
+    // Arch-neutral single-element fp8->f16 convert (LocalRead lrvwTile==1 site).
+    // `isEven` selects the source byte / dst half (rIdx%2==0 in the legacy code).
+    //   * Hascvtf16_fp8_sf32 -> v_cvt_scalef32_f16_fp8 (scale=1.0, op_sel parity)
+    //   * HasCvtFP8toF16      -> v_cvt_f16_fp8 (byte_sel parity)
+    //   * otherwise           -> v_cvt_f32_fp8 (byte0) then f32->f16 (sel parity)
+    struct CvtFp8ToF16Single : public CompositeInstruction
+    {
+        std::shared_ptr<Container> srcReg;
+        bool                       isEven;
+
+        CvtFp8ToF16Single(const std::shared_ptr<Container>& dst,
+                          const std::shared_ptr<Container>&  src,
+                          bool                               isEven  = true,
+                          const std::string&                 comment = "")
+            : CompositeInstruction(InstType::INST_CVT, dst, {}, comment)
+            , srcReg(src)
+            , isEven(isEven)
+        {
+            setInst("cvt_fp8_to_f16_single");
+        }
+
+        CvtFp8ToF16Single(const CvtFp8ToF16Single& other)
+            : CompositeInstruction(other)
+            , srcReg(other.srcReg)
+            , isEven(other.isEven)
+        {
+        }
+
+        std::vector<std::shared_ptr<Instruction>> setupInstructions() const override
+        {
+            std::vector<std::shared_ptr<Instruction>> instructions;
+            auto dstReg = std::dynamic_pointer_cast<RegisterContainer>(dst);
+            auto srcRC  = std::dynamic_pointer_cast<RegisterContainer>(srcReg);
+
+            if(capOrDefault(getAsmCaps(), "Hascvtf16_fp8_sf32"))
+            {
+                VOP3PModifiers vop;
+                vop.op_sel = isEven ? std::vector<int>{0, 0, 0, 0}
+                                    : std::vector<int>{0, 0, 1, 0};
+                instructions = {std::make_shared<VCvtScaleFP8toF16>(
+                    dstReg, srcReg, InstructionInput(0x3f800000), std::nullopt, vop,
+                    "convert fp8 to f16")};
+            }
+            else if(capOrDefault(getAsmCaps(), "HasCvtFP8toF16"))
+            {
+                VOP3PModifiers vop;
+                vop.byte_sel = std::vector<int>{isEven ? 1 : 0};
+                instructions = {std::make_shared<VCvtFP8toF16>(
+                    dstReg, srcReg, std::nullopt, vop, "convert F8 to F16")};
+            }
+            else
+            {
+                SDWAModifiers sdwa;
+                sdwa.src0_sel             = SelectBit::BYTE_0;
+                InstructionInput srcInput = srcReg;
+                instructions              = {
+                    std::make_shared<VCvtFP8toF32>(srcRC, srcInput, sdwa, std::nullopt, ""),
+                    std::dynamic_pointer_cast<Instruction>(ECvtF32toF16(
+                        dstReg, srcInput, isEven ? HighBitSel::LOW : HighBitSel::HIGH,
+                        "Convert to FP16"))};
+            }
+            return instructions;
+        }
+
+        std::shared_ptr<Item> clone() const override
+        {
+            return std::make_shared<CvtFp8ToF16Single>(*this);
+        }
+    };
+
+    // Arch-neutral in-place packed fp8->f16 convert (LocalRead lrvwTile==2/4/8).
+    // One VGPR is converted in place; lrvwTile 4/8 just emit several of these.
+    //   * Hascvtf16_fp8_sf32 -> v_cvt_scalef32_pk_f16_fp8 (scale=1.0, op_sel=sfOpSel)
+    //   * HasCvtFP8toF16      -> v_cvt_scalef32_pk_f16_fp8 (op_sel [0]; see note)
+    //   * otherwise           -> fp8->f32 (low) then f32->f16 (lo/hi) via cvtTemp
+    // `sfOpSel` is the op_sel for the sf32 path: empty => no VOP3P modifier
+    // (matches lrvwTile 4/8), [0,0,0,0] => explicit op_sel (matches lrvwTile 2).
+    struct CvtFp8ToF16PkInplace : public CompositeInstruction
+    {
+        std::shared_ptr<Container> cvtTemp;
+        std::vector<int>           sfOpSel;
+
+        CvtFp8ToF16PkInplace(const std::shared_ptr<Container>& dst,
+                             const std::shared_ptr<Container>&  cvtTemp = nullptr,
+                             const std::vector<int>&            sfOpSel = {},
+                             const std::string&                 comment = "")
+            : CompositeInstruction(InstType::INST_CVT, dst, {}, comment)
+            , cvtTemp(cvtTemp)
+            , sfOpSel(sfOpSel)
+        {
+            setInst("cvt_fp8_to_f16_pk_inplace");
+        }
+
+        CvtFp8ToF16PkInplace(const CvtFp8ToF16PkInplace& other)
+            : CompositeInstruction(other)
+            , cvtTemp(other.cvtTemp)
+            , sfOpSel(other.sfOpSel)
+        {
+        }
+
+        std::vector<std::shared_ptr<Instruction>> setupInstructions() const override
+        {
+            std::vector<std::shared_ptr<Instruction>> instructions;
+            auto dstReg = std::dynamic_pointer_cast<RegisterContainer>(dst);
+
+            if(capOrDefault(getAsmCaps(), "Hascvtf16_fp8_sf32"))
+            {
+                std::optional<VOP3PModifiers> vop = std::nullopt;
+                if(!sfOpSel.empty())
+                {
+                    VOP3PModifiers m;
+                    m.op_sel = sfOpSel;
+                    vop      = m;
+                }
+                instructions = {std::make_shared<VCvtScalePkFP8toF16>(
+                    dstReg, dst, InstructionInput(0x3f800000), std::nullopt, vop,
+                    "convert F8 to F16")};
+            }
+            else if(capOrDefault(getAsmCaps(), "HasCvtFP8toF16"))
+            {
+                // NOTE: legacy branch omits scale (C++ ctor requires one); unit
+                // scale substituted. Taken on gfx12 (see CvtFp8ToF16Pack).
+                VOP3PModifiers vop;
+                vop.op_sel   = std::vector<int>{0};
+                instructions = {std::make_shared<VCvtScalePkFP8toF16>(
+                    dstReg, dst, InstructionInput(0x3f800000), std::nullopt, vop,
+                    "convert F8 to F16")};
+            }
+            else
+            {
+                auto cvtTempReg = std::dynamic_pointer_cast<RegisterContainer>(cvtTemp);
+                auto [tmpLo, tmpHi]         = splitCvtTemp(cvtTempReg);
+                InstructionInput dstInput   = dst;
+                InstructionInput tmpLoInput = std::static_pointer_cast<Container>(tmpLo);
+                InstructionInput tmpHiInput = std::static_pointer_cast<Container>(tmpHi);
+                instructions                = {
+                    std::dynamic_pointer_cast<Instruction>(
+                        ECvtPkFP8toF32(cvtTempReg, dstInput, HighBitSel::LOW, "convert to F32")),
+                    std::dynamic_pointer_cast<Instruction>(
+                        ECvtF32toF16(dstReg, tmpLoInput, HighBitSel::LOW, "Convert to FP16")),
+                    std::dynamic_pointer_cast<Instruction>(
+                        ECvtF32toF16(dstReg, tmpHiInput, HighBitSel::HIGH, "Convert to FP16"))};
+            }
+            return instructions;
+        }
+
+        std::shared_ptr<Item> clone() const override
+        {
+            return std::make_shared<CvtFp8ToF16PkInplace>(*this);
+        }
+    };
+
+    // Architecture-neutral "copy the first active lane of a VGPR into an SGPR,
+    // honoring the CDNA cross-lane wait-state" pseudo instruction. The front-end
+    // (KernelWriterAssembly.lwaFirstOffset) emits this single op without branching
+    // on asm caps; whether an explicit s_nop ("1 wait states required before
+    // reading vgpr by lane") must precede the v_readfirstlane_b32 is decided here,
+    // in setupInstructions(), from archCaps -- expanded in the rocisa lowering
+    // (rocIsaPass' compositeToInstruction), not hand-placed by the writer. On CDNA
+    // (gfx9: CrosslaneWait && !HasSchedMode) the cross-lane read is not hardware-
+    // interlocked against its VGPR producer, so the s_nop guards it; on HasSchedMode
+    // archs (gfx12+, incl. gfx1250) the scoreboard interlocks the dependency and the
+    // s_nop is omitted. Same W3 hazard family as TransOpWait / SDWAWait: the arch
+    // decision lives in lowering, not the writer.
+    struct VReadfirstlaneB32Crosslane : public CompositeInstruction
+    {
+        VReadfirstlaneB32Crosslane(const std::shared_ptr<Container>& dst,
+                                   const std::shared_ptr<Container>& src,
+                                   const std::string&                comment = "")
+            : CompositeInstruction(InstType::INST_B32, dst, {InstructionInput(src)}, comment)
+        {
+            setInst("readfirstlane_b32_crosslane");
+        }
+
+        VReadfirstlaneB32Crosslane(const VReadfirstlaneB32Crosslane& other)
+            : CompositeInstruction(other)
+        {
+        }
+
+        // The source VGPR is carried in the base `srcs` (not a private member) so the
+        // StinkyTofu converter (createLogicalFromRocisa -> fillLogicalOperands, which
+        // reads getSrcParams()) sees it and the parallel logical composite
+        // (CompositeInstructionLoweringPass) can rebuild v_readfirstlane_b32 with the
+        // right operand -- same convention as SAddU64 / VAddNCU64.
+        std::vector<std::shared_ptr<Instruction>> setupInstructions() const override
+        {
+            std::vector<std::shared_ptr<Instruction>> instructions;
+            if(capOrDefault(getArchCaps(), "CrosslaneWait")
+               && !capOrDefault(getArchCaps(), "HasSchedMode"))
+            {
+                instructions.push_back(std::make_shared<SNop>(
+                    0, "1 wait states required before reading vgpr by lane"));
+            }
+            instructions.push_back(std::make_shared<VReadfirstlaneB32>(dst, srcs[0], comment));
+            return instructions;
+        }
+
+        std::shared_ptr<Item> clone() const override
+        {
+            return std::make_shared<VReadfirstlaneB32Crosslane>(*this);
+        }
+    };
+
+    // Architecture-neutral CDNA cross-lane wait-state pseudo (W3 CrosslaneWait
+    // family, site 3). This is the *lone retrospective* wait with NO adjacent
+    // v_readfirstlane_b32 to fold into VReadfirstlaneB32Crosslane: in the
+    // StoreSwapAddr block the first consumer (s_add_u32) reads the SGPR that the
+    // prior block's cross-lane read produced, and on CDNA that cross-lane read
+    // needs an s_nop ahead of it. The front-end (KernelWriterAssembly.lwaFirstOffset)
+    // emits this single op WITHOUT branching on asm caps; whether the s_nop is
+    // actually needed is decided here from archCaps -- expanded in the rocisa
+    // lowering (rocIsaPass' compositeToInstruction), not hand-placed by the writer.
+    // CDNA (gfx9: CrosslaneWait && !HasSchedMode) -> one s_nop; HasSchedMode archs
+    // (gfx12+, incl. gfx1250) -> nothing (empty expansion). Same W3 hazard family /
+    // same cap predicate as VReadfirstlaneB32Crosslane -- it just carries no payload
+    // instruction of its own.
+    //
+    // Dual-wired into the StinkyTofu logical path (logical opcode + isComposite +
+    // an empty expand case), mirroring VReadfirstlaneB32Crosslane. Its gfx1250
+    // expansion is EMPTY; CompositeInstructionLoweringPass represents that via its
+    // "empty expansion = delete composite" state, so the composite is removed
+    // cleanly rather than aborting in ToStinkyAsmPass. gfx1250 never actually builds
+    // this anyway -- it does not take the DirectToLds LocalWriteUseSgpr path (uses
+    // TDM) and CrosslaneWait is false -- so the logical expand case is a defensive
+    // seam that never executes today; it keeps the whole W3 family uniformly
+    // dual-wired.
+    struct SNopCrosslaneWait : public CompositeInstruction
+    {
+        SNopCrosslaneWait(const std::string& comment = "")
+            : CompositeInstruction(InstType::INST_NOTYPE, nullptr, {}, comment)
+        {
+            setInst("s_nop_crosslane_wait");
+        }
+
+        SNopCrosslaneWait(const SNopCrosslaneWait& other)
+            : CompositeInstruction(other)
+        {
+        }
+
+        std::vector<InstructionInput> getParams() const override
+        {
+            return {};
+        }
+
+        std::vector<InstructionInput> getDstParams() const override
+        {
+            return {};
+        }
+
+        std::vector<InstructionInput> getSrcParams() const override
+        {
+            return {};
+        }
+
+        std::vector<std::shared_ptr<Instruction>> setupInstructions() const override
+        {
+            std::vector<std::shared_ptr<Instruction>> instructions;
+            if(capOrDefault(getArchCaps(), "CrosslaneWait")
+               && !capOrDefault(getArchCaps(), "HasSchedMode"))
+            {
+                instructions.push_back(std::make_shared<SNop>(0, "1 wait states"));
+            }
+            return instructions;
+        }
+
+        std::shared_ptr<Item> clone() const override
+        {
+            return std::make_shared<SNopCrosslaneWait>(*this);
+        }
+    };
+
+    // Payload-free transcendental-op wait pseudo. A transcendental (v_exp/v_rcp/...)
+    // on gfx9 needs a following "s_nop 0 // 1 wait states" before its result is read;
+    // gfx1250 (HasSchedMode) drops it because the delay-alu TRANS32_DEP scoreboard
+    // covers the hazard. Sinking the wait here lets the writer emit one arch-neutral
+    // composite instead of an `if archCaps` branch. Mirror of SNopCrosslaneWait, with
+    // the TransOpWait cap predicate. gfx9 -> [s_nop]; gfx1250 -> [] (which the logical
+    // CompositeInstructionLoweringPass deletes).
+    struct SNopTransOpWait : public CompositeInstruction
+    {
+        SNopTransOpWait(const std::string& comment = "")
+            : CompositeInstruction(InstType::INST_NOTYPE, nullptr, {}, comment)
+        {
+            setInst("s_nop_transop_wait");
+        }
+
+        SNopTransOpWait(const SNopTransOpWait& other)
+            : CompositeInstruction(other)
+        {
+        }
+
+        std::vector<InstructionInput> getParams() const override
+        {
+            return {};
+        }
+
+        std::vector<InstructionInput> getDstParams() const override
+        {
+            return {};
+        }
+
+        std::vector<InstructionInput> getSrcParams() const override
+        {
+            return {};
+        }
+
+        std::vector<std::shared_ptr<Instruction>> setupInstructions() const override
+        {
+            std::vector<std::shared_ptr<Instruction>> instructions;
+            if(capOrDefault(getArchCaps(), "TransOpWait")
+               && !capOrDefault(getArchCaps(), "HasSchedMode"))
+            {
+                instructions.push_back(std::make_shared<SNop>(0, "1 wait states"));
+            }
+            return instructions;
+        }
+
+        std::shared_ptr<Item> clone() const override
+        {
+            return std::make_shared<SNopTransOpWait>(*this);
+        }
+    };
+
+    // Payload-free SDWA wait pseudo. On CDNA (gfx9) an SDWA write->read is not
+    // hardware-interlocked, so the int8 byte/word pack (PackData_INT8) needs a
+    // following "s_nop 0 // 1 wait states" after its SDWA v_or_b32; gfx1250
+    // (HasSchedMode) has NoSDWA (no SDWA op is even emitted -- plain v_or path)
+    // and the remaining VALU->VALU dependency is hardware-interlocked, so the
+    // s_nop is pure legacy redundancy and is dropped. Sinking the wait here lets
+    // PackData emit one arch-neutral composite instead of an `if archCaps` branch.
+    // Mirror of SNopTransOpWait, with the SDWAWait cap predicate. gfx9 -> [s_nop];
+    // gfx1250 -> [] (which the logical CompositeInstructionLoweringPass deletes).
+    struct SNopSdwaWait : public CompositeInstruction
+    {
+        SNopSdwaWait(const std::string& comment = "")
+            : CompositeInstruction(InstType::INST_NOTYPE, nullptr, {}, comment)
+        {
+            setInst("s_nop_sdwa_wait");
+        }
+
+        SNopSdwaWait(const SNopSdwaWait& other)
+            : CompositeInstruction(other)
+        {
+        }
+
+        std::vector<InstructionInput> getParams() const override
+        {
+            return {};
+        }
+
+        std::vector<InstructionInput> getDstParams() const override
+        {
+            return {};
+        }
+
+        std::vector<InstructionInput> getSrcParams() const override
+        {
+            return {};
+        }
+
+        std::vector<std::shared_ptr<Instruction>> setupInstructions() const override
+        {
+            std::vector<std::shared_ptr<Instruction>> instructions;
+            if(capOrDefault(getArchCaps(), "SDWAWait")
+               && !capOrDefault(getArchCaps(), "HasSchedMode"))
+            {
+                instructions.push_back(std::make_shared<SNop>(0, "1 wait states"));
+            }
+            return instructions;
+        }
+
+        std::shared_ptr<Item> clone() const override
+        {
+            return std::make_shared<SNopSdwaWait>(*this);
+        }
+    };
 } // namespace rocisa

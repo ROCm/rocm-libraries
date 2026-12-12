@@ -27,6 +27,7 @@
 #include <nanobind/stl/shared_ptr.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/variant.h>
+#include <nanobind/stl/vector.h>
 
 namespace nb = nanobind;
 
@@ -137,6 +138,25 @@ void ext_inst(nb::module_ m)
           nb::arg("src"),
           nb::arg("sel"),
           nb::arg("comment") = "");
+    m.def("ECvtFP8toF32",
+          &rocisa::ECvtFP8toF32,
+          nb::arg("dst"),
+          nb::arg("src"),
+          nb::arg("hiByte"),
+          nb::arg("byteSelSyntax"),
+          nb::arg("comment") = "");
+    m.def("ECvtBF8toF32",
+          &rocisa::ECvtBF8toF32,
+          nb::arg("dst"),
+          nb::arg("src"),
+          nb::arg("hiByte"),
+          nb::arg("byteSelSyntax"),
+          nb::arg("comment") = "");
+    m.def("EPackHiHalfB32",
+          &rocisa::EPackHiHalfB32,
+          nb::arg("dst"),
+          nb::arg("srcHalf"),
+          nb::arg("comment") = "pack two half Vgpr to one Vgpr");
     m.def("VCvtBF16toFP32",
           &rocisa::VCvtBF16toFP32,
           nb::arg("dst"),
@@ -144,4 +164,80 @@ void ext_inst(nb::module_ m)
           nb::arg("vgprMask").none(),
           nb::arg("vi"),
           nb::arg("comment") = "");
+
+    // Logical-IR neutral pack op (W5-S3): emitted caps-free by LocalRead and
+    // expanded in place to the arch-specific convert chain via getInstructions().
+    nb::class_<rocisa::CvtFp8ToF16Pack, rocisa::CompositeInstruction>(m, "CvtFp8ToF16Pack")
+        .def(nb::init<const std::shared_ptr<rocisa::Container>&,
+                      const std::shared_ptr<rocisa::Container>&,
+                      const std::shared_ptr<rocisa::Container>&,
+                      const std::shared_ptr<rocisa::Container>&,
+                      const std::string&>(),
+             nb::arg("dstLo"),
+             nb::arg("dstHi"),
+             nb::arg("src"),
+             nb::arg("cvtTemp").none() = nullptr,
+             nb::arg("comment")        = "")
+        .def("__deepcopy__", [](const rocisa::CvtFp8ToF16Pack& self, nb::dict&) {
+            return new rocisa::CvtFp8ToF16Pack(self);
+        });
+
+    nb::class_<rocisa::CvtFp8ToF16Single, rocisa::CompositeInstruction>(m, "CvtFp8ToF16Single")
+        .def(nb::init<const std::shared_ptr<rocisa::Container>&,
+                      const std::shared_ptr<rocisa::Container>&,
+                      bool,
+                      const std::string&>(),
+             nb::arg("dst"),
+             nb::arg("src"),
+             nb::arg("isEven")  = true,
+             nb::arg("comment") = "")
+        .def("__deepcopy__", [](const rocisa::CvtFp8ToF16Single& self, nb::dict&) {
+            return new rocisa::CvtFp8ToF16Single(self);
+        });
+
+    nb::class_<rocisa::CvtFp8ToF16PkInplace, rocisa::CompositeInstruction>(m, "CvtFp8ToF16PkInplace")
+        .def(nb::init<const std::shared_ptr<rocisa::Container>&,
+                      const std::shared_ptr<rocisa::Container>&,
+                      const std::vector<int>&,
+                      const std::string&>(),
+             nb::arg("dst"),
+             nb::arg("cvtTemp").none() = nullptr,
+             nb::arg("sfOpSel")        = std::vector<int>{},
+             nb::arg("comment")        = "")
+        .def("__deepcopy__", [](const rocisa::CvtFp8ToF16PkInplace& self, nb::dict&) {
+            return new rocisa::CvtFp8ToF16PkInplace(self);
+        });
+
+    // Arch-neutral cross-lane readfirstlane (CrosslaneWait hazard family, W3):
+    // emitted caps-free by KernelWriterAssembly.lwaFirstOffset and expanded in the
+    // rocisa lowering (compositeToInstruction) to [s_nop?, v_readfirstlane_b32].
+    nb::class_<rocisa::VReadfirstlaneB32Crosslane, rocisa::CompositeInstruction>(
+        m, "VReadfirstlaneB32Crosslane")
+        .def(nb::init<const std::shared_ptr<rocisa::Container>&,
+                      const std::shared_ptr<rocisa::Container>&,
+                      const std::string&>(),
+             nb::arg("dst"),
+             nb::arg("src"),
+             nb::arg("comment") = "")
+        .def("__deepcopy__", [](const rocisa::VReadfirstlaneB32Crosslane& self, nb::dict&) {
+            return new rocisa::VReadfirstlaneB32Crosslane(self);
+        });
+
+    nb::class_<rocisa::SNopCrosslaneWait, rocisa::CompositeInstruction>(m, "SNopCrosslaneWait")
+        .def(nb::init<const std::string&>(), nb::arg("comment") = "")
+        .def("__deepcopy__", [](const rocisa::SNopCrosslaneWait& self, nb::dict&) {
+            return new rocisa::SNopCrosslaneWait(self);
+        });
+
+    nb::class_<rocisa::SNopTransOpWait, rocisa::CompositeInstruction>(m, "SNopTransOpWait")
+        .def(nb::init<const std::string&>(), nb::arg("comment") = "")
+        .def("__deepcopy__", [](const rocisa::SNopTransOpWait& self, nb::dict&) {
+            return new rocisa::SNopTransOpWait(self);
+        });
+
+    nb::class_<rocisa::SNopSdwaWait, rocisa::CompositeInstruction>(m, "SNopSdwaWait")
+        .def(nb::init<const std::string&>(), nb::arg("comment") = "")
+        .def("__deepcopy__", [](const rocisa::SNopSdwaWait& self, nb::dict&) {
+            return new rocisa::SNopSdwaWait(self);
+        });
 }

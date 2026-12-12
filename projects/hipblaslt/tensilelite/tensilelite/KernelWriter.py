@@ -23,6 +23,7 @@
 ################################################################################
 
 from .ExecutionPolicy import isStreamKSpatialCluster, isPersistent, isPersistentDataParallel, isStreamK, hasStaticAssignment, hasDynamicAssignment, hasHybridAssignment
+from .CostModel import CostModel
 from .CustomKernels import magicSizeSemantic
 from .AsmMemoryHelpers import isTensorLoadNoopAtomic, tensorLoadNoopAtomic
 from rocisa import rocIsa, countInstruction, countGlobalRead, \
@@ -46,10 +47,18 @@ from .ir import BranchInstruction, BufferLoadB128, BufferLoadB192, BufferLoadB32
   GlobalLoadB64, GlobalLoadB96, GlobalLoadD16B16, GlobalLoadD16U8, GlobalLoadD16HIU8, \
   GlobalStoreB128, GlobalStoreB32, GlobalStoreB64, Instruction, MacroInstruction, \
   MFMAInstruction, MXMFMAInstruction, SAddU32, SAndB32, SBarrier, SBranch, SCBranchSCC0, SCBranchSCC1, SCBranchVCCNZ, SCmpEQU32, SCmpEQU64, SCmpGeU32, SCmpLeU32, \
+  SMovMask, SAndMask, SCMovMask, SAndSaveExecMask, SOrSaveExecMask, \
   SCSelectB32, SLShiftLeftB32, SLShiftRightB32, SMFMAInstruction, SMovB32, SMovB64, SNop, SEndpgm, SOrB32, SSetPrior, SSetRegIMM32B32, SSubU32, SWaitCnt, SWaitAlu, \
-  SLongBranchPositive, VFmaMixF32, VMadMixF32, VMovB32, VAndB32, VCmpEQU32, VCndMaskB32, VMovB64, VNop, VReadfirstlaneB32, TensorLoadToLds, TensorStoreFromLds, SCMovB32, SCMovB64, t16
+  SLongBranchPositive, VMixMacF32, VMovB32, VAndB32, VCmpEQU32, VCndMaskB32, VMovB64, VNop, VReadfirstlaneB32, TensorLoadToLds, TensorStoreFromLds, SCMovB32, SCMovB64, t16
+from .ir import sched_is_mfma, sched_is_smfma, sched_is_mxmfma, sched_is_tensor_load_to_lds
+from .ir import sched_is_ds_load, sched_is_ds_load_b128, sched_is_ds_store, sched_is_waitcnt, sched_is_barrier
+from .ir import sched_is_nop, sched_is_instruction, sched_is_module, sched_is_register_container
+from .ir import sched_rocisa_view
+from .ir import logical_region, maybe_logical_leaf
 from .ir import SSchedulingFence
 from .ir import set_active_version as _set_active_ir_version
+from .ir import set_active_arch_name as _set_active_ir_arch_name
+from .ir import set_kernel_logical_disabled as _set_kernel_logical_disabled
 from rocisa.register import RegisterPool
 from rocisa.enum import RegisterType, DataTypeEnum, HighBitSel
 
@@ -953,7 +962,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     if ((self.codes.globalReadA is None or not self.codes.globalReadA.middle.itemsSize())
         and (self.codes.globalReadB is None or not self.codes.globalReadB.middle.itemsSize())):
       return
-    assert any(isinstance(item, TensorLoadToLds) for item in src.flatitems()), \
+    assert any(sched_is_tensor_load_to_lds(item) for item in src.flatitems()), \
       "decoupled PGR: the fill group to re-slot carries no tensor_load_to_lds"
 
     assert self.isTdmWaveSeparated(kernel), \
@@ -1137,7 +1146,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
             # if nop, pop
             if srcPackItems:
               item = srcPackItems.pop(0)
-              if isinstance(item, SNop):
+              if sched_is_nop(item):
                 # add nop. Do not count nop
                 dstPackItems.append(item)
               else:
@@ -1152,7 +1161,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
   ##############################################################################
   def isMFMAIn(self,items):
     for inst in items:
-      if isinstance(inst, MFMAInstruction):
+      if sched_is_mfma(inst):
         return True
     return False
   def countAfter2ndMFMA(self,items):
@@ -1163,7 +1172,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     for inst in items:
       if after2ndMfmaCountStart:
         after2ndMfma += 1
-      if isinstance(inst, MFMAInstruction):
+      if sched_is_mfma(inst):
         mfmaCount += 1
       if mfmaBlockCount == 0 and mfmaCount == 2:
         # ater reaching the first 2 mfma, start counting after2ndMfma
@@ -1196,7 +1205,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           if mfmaBlockCount == 0 and mfmaCount == 2:
             # ater reaching the first 2 mfma, start counting after2ndMfma
             after2ndMfmaCountStart = True
-          if isinstance(item, MFMAInstruction):
+          if sched_is_mfma(item):
             mfmaCount += 1
           else:
             if mfmaCount > 0:
@@ -1348,7 +1357,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
             name = getattr(it, "name", "") or ""
             if name.startswith("packMXSA") or name.startswith("packMXSB"):
               continue
-            leftover = it.flatitems() if isinstance(it, Module) else [it]
+            leftover = it.flatitems() if sched_is_module(it) else [it]
             assert len(leftover) == 0, "A/B pack code should be empty for half PLR case"
         if kernel["PrefetchGlobalRead"] < 2:
           iterCode.add(globalReadCode)
@@ -1486,14 +1495,16 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       # interleave pack code
       # BF16 or FP16: each packCode is for one 32-bit reg,  1 packing inst: half-to-single x1
       # INT8        : each packCode is for one 32-bit regs, 3 packing inst: byte-to-half x2 + half-to-single x1
-      if self.states.archCaps["HasEccHalf"] or not self.states.asmCaps["HasWMMA_V1"]:
-        instPerRegPackA = 1 / kernel["ProblemType"]["MacDataTypeA"].numRegisters() - 1
-        instPerRegPackB = 1 / kernel["ProblemType"]["MacDataTypeB"].numRegisters() - 1
-      else:
-        instPerRegPackA = 1 if (kernel["ProblemType"]["MacDataTypeA"].numRegisters() == 0.25) else 0
-        instPerRegPackB = 1 if (kernel["ProblemType"]["MacDataTypeB"].numRegisters() == 0.25) else 0
-      instPerPackA    = 0 if kernel["UnrollMajorLDSA"] else int(kernel["MIInputPerThreadA"] * kernel["ProblemType"]["MacDataTypeA"].numRegisters() * instPerRegPackA)
-      instPerPackB    = 0 if kernel["UnrollMajorLDSB"] else int(kernel["MIInputPerThreadB"] * kernel["ProblemType"]["MacDataTypeB"].numRegisters() * instPerRegPackB)
+      packCounts = CostModel.packInstructionsPerIter(
+        kernel, self.states.asmCaps, self.states.archCaps,
+        iteration=iteration,
+        lrvwTileA=self.states.lrvwTileA, lrvwTileB=self.states.lrvwTileB,
+        numReadsIterCoalescedA=self.states.numReadsIterCoalescedA,
+        numReadsIterCoalescedB=self.states.numReadsIterCoalescedB,
+        lrvwTileMetadata=self.states.lrvwTileMetadata,
+        applyConvertAfterDS=False, computeMXMeta=False)
+      instPerPackA = packCounts.A
+      instPerPackB = packCounts.B
       packItems = []
       for iui in range(kernel["InnerUnroll"]):
         packINtems = [ [] for j in range(max(self.states.numReadsIterCoalescedA,self.states.numReadsIterCoalescedB)) ]
@@ -1529,7 +1540,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
       macIterItems = macIterCode.flatitems()
       # pop the first code which is s_nop 1 for packing
-      item = macIterItems.pop(0) if isinstance(macIterItems[0], SNop) else None
+      item = macIterItems.pop(0) if sched_is_nop(macIterItems[0]) else None
 
       numMfmaPerIter = self.states.numMfmaPerIter
       curPackIdx = 0
@@ -1635,7 +1646,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       lenPointerLRCode = 0
       # count number of PointerLRCode (excluding comment)
       for item in PointerLRCodeItems:
-        if isinstance(item, Instruction):
+        if sched_is_instruction(item):
           lenPointerLRCode += 1
       #####
       # Prepare localReadCode
@@ -1695,99 +1706,24 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       # BF16 or FP16: each packCode is for one 32-bit reg,  1 packing inst: half-to-single x1
       # INT8        : each packCode is for one 32-bit regs, 3 packing inst: byte-to-half x2 + half-to-single x1
       ####
-      if self.states.archCaps["HasEccHalf"] or not self.states.asmCaps["HasWMMA_V1"]:
-        instPerRegPackA = 1 / kernel["ProblemType"]["MacDataTypeA"].numRegisters() - 1
-        instPerRegPackB = 1 / kernel["ProblemType"]["MacDataTypeB"].numRegisters() - 1
-        instPerRegPackMX = 4 - 1
-      else:
-        instPerRegPackA = 1 if (kernel["ProblemType"]["MacDataTypeA"].numRegisters() == 0.25) else 0
-        instPerRegPackB = 1 if (kernel["ProblemType"]["MacDataTypeB"].numRegisters() == 0.25) else 0
-        instPerRegPackMX = 1
-      instPerPackMXSA = 0
-      instPerPackMXSB = 0
+      # mxUnit{A,B} are also consumed by the pack-scheduling loop below
+      # (packMXS{A,B}Idx gating), so keep them in the writer; the cost model
+      # recomputes them internally for the MX-scale pack counts.
       mxUnitA = kernel["MatrixInstK"] // kernel["ProblemType"]["MXBlockA"] if kernel["ProblemType"]["MXBlockA"] else 0
       mxUnitB = kernel["MatrixInstK"] // kernel["ProblemType"]["MXBlockB"] if kernel["ProblemType"]["MXBlockB"] else 0
-      # MXBlock=MI_K splat v_perm is JIT'd next to the WMMA in mfmaIter, so it
-      # is not a pack item for SIA3. 1D: packed last-used. 2D: in-place first-use.
-      if kernel["ProblemType"]["MXBlockA"] and mxUnitA == 1:
-        instPerPackMXSA = 0
-      elif kernel["ProblemType"]["MXBlockA"] and (not kernel["UnrollMajorLDSMXSA"]):
-        instPerPackMXSA = int(kernel["MIInputPerThreadMXSA"] * kernel["ProblemType"]["DataTypeMXSA"].numRegisters() * instPerRegPackMX)
-      if kernel["ProblemType"]["MXBlockB"] and mxUnitB == 1:
-        instPerPackMXSB = 0
-      elif kernel["ProblemType"]["MXBlockB"] and (not kernel["UnrollMajorLDSMXSB"]):
-        instPerPackMXSB = int(kernel["MIInputPerThreadMXSB"] * kernel["ProblemType"]["DataTypeMXSB"].numRegisters() * instPerRegPackMX)
-
-      instPerPackA    = 0 if kernel["UnrollMajorLDSA"] else int(kernel["MIInputPerThreadA"] * kernel["ProblemType"]["MacDataTypeA"].numRegisters() * instPerRegPackA)
-      instPerPackB    = 0 if kernel["UnrollMajorLDSB"] else int(kernel["MIInputPerThreadB"] * kernel["ProblemType"]["MacDataTypeB"].numRegisters() * instPerRegPackB)
-      if kernel["ConvertAfterDS"]:
-        if kernel["ProblemType"]["DataTypeA"].isAnyFloat8():
-          if kernel["UnrollMajorLDSA"]:
-            if self.states.asmCaps["Hascvtf16_fp8_sf32"]:
-              instPerPackA = 2 * self.states.numReadsIterCoalescedA if(iteration % self.states.numReadsIterCoalescedA == 0) else 0
-            else:
-              instPerPackA = 6 * self.states.numReadsIterCoalescedA if(iteration % self.states.numReadsIterCoalescedA == 0) else 0
-          elif self.states.lrvwTileA == 1:
-            if self.states.asmCaps["Hascvtf16_fp8_sf32"]:
-              instPerPackA = 4
-            else:
-              instPerPackA = 8
-          elif self.states.lrvwTileA == 2:
-            if self.states.asmCaps["Hascvtf16_fp8_sf32"]:
-              instPerPackA = 8
-            else:
-              instPerPackA = 16
-          elif self.states.lrvwTileA == 4:
-            if self.states.asmCaps["Hascvtf16_fp8_sf32"]:
-              instPerPackA = 20
-            else:
-              instPerPackA = 36
-          elif self.states.lrvwTileA == 8:
-            if self.states.asmCaps["Hascvtf16_fp8_sf32"]:
-              instPerPackA = 44
-            else:
-              instPerPackA = 76
-        if kernel["ProblemType"]["DataTypeB"].isAnyFloat8():
-          if kernel["UnrollMajorLDSB"]:
-            if self.states.asmCaps["Hascvtf16_fp8_sf32"]:
-              instPerPackB = 2 * self.states.numReadsIterCoalescedB if(iteration % self.states.numReadsIterCoalescedB == 0) else 0
-            else:
-              instPerPackB = 6 * self.states.numReadsIterCoalescedB if(iteration % self.states.numReadsIterCoalescedB == 0) else 0
-          elif self.states.lrvwTileB == 1:
-            if self.states.asmCaps["Hascvtf16_fp8_sf32"]:
-              instPerPackB = 4
-            else:
-              instPerPackB = 8
-          elif self.states.lrvwTileB == 2:
-            if self.states.asmCaps["Hascvtf16_fp8_sf32"]:
-              instPerPackB = 8
-            else:
-              instPerPackB = 16
-          elif self.states.lrvwTileB == 4:
-            if self.states.asmCaps["Hascvtf16_fp8_sf32"]:
-              instPerPackB = 20
-            else:
-              instPerPackB = 36
-          elif self.states.lrvwTileB == 8:
-            if self.states.asmCaps["Hascvtf16_fp8_sf32"]:
-              instPerPackB = 44
-            else:
-              instPerPackB = 76
-
-      instPerPackM = 0
-      if kernel["ProblemType"]["Sparse"] and not kernel["DirectToVgprSparseMetadata"] and not kernel["UnrollMajorLDSMetadata"]:
-        instPerPackM = 1
-        if self.states.lrvwTileMetadata > 1:
-          if kernel["MIInputPerThreadMetadata"] == 1:
-            instPerPackM = 1.5
-          elif kernel["MIInputPerThreadMetadata"] == 4:
-            instPerPackM = 3
-          elif kernel["MIInputPerThreadMetadata"] == 8:
-            instPerPackM = 6
-        elif kernel["MIInputPerThreadMetadata"] == 4:
-          instPerPackM = 3
-        elif kernel["MIInputPerThreadMetadata"] == 8:
-          instPerPackM = 6
+      packCounts = CostModel.packInstructionsPerIter(
+        kernel, self.states.asmCaps, self.states.archCaps,
+        iteration=iteration,
+        lrvwTileA=self.states.lrvwTileA, lrvwTileB=self.states.lrvwTileB,
+        numReadsIterCoalescedA=self.states.numReadsIterCoalescedA,
+        numReadsIterCoalescedB=self.states.numReadsIterCoalescedB,
+        lrvwTileMetadata=self.states.lrvwTileMetadata,
+        applyConvertAfterDS=True, computeMXMeta=True)
+      instPerPackA = packCounts.A
+      instPerPackB = packCounts.B
+      instPerPackMXSA = packCounts.mxsA
+      instPerPackMXSB = packCounts.mxsB
+      instPerPackM = packCounts.m
       packItems = []
       packItemsA = []
       packItemsB = []
@@ -2007,7 +1943,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       # remove s_nop for packing
       # we will add s_nop if needed
       if macIterItems:
-        if isinstance(macIterItems[0], SNop):
+        if sched_is_nop(macIterItems[0]):
           macIterItems.pop(0)
 
       ####
@@ -2017,8 +1953,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         for vacancy in self.localReadsVacancy:
           # {"items","latencyLeft","atIter","atMfmaIndex","noReadsAtThisIter"}
           for localRead in list(localReadItemsThisLoop):
-            if vacancy["latencyLeft"] >= localRead.issueLatency() * 2:
-              vacancy["latencyLeft"] -= localRead.issueLatency() * 2
+            if vacancy["latencyLeft"] >= sched_rocisa_view(localRead).issueLatency() * 2:
+              vacancy["latencyLeft"] -= sched_rocisa_view(localRead).issueLatency() * 2
               vacancy["items"].add(localRead)
               localReadItemsThisLoop.remove(localRead)
               if vacancy["atMfmaIndex"] > self.states.sync1LdsMfmaIndex and oneBufferScheduling:
@@ -2028,7 +1964,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
                 for readsIter in range(vacancy["atIter"], iteration + self.states.numItersPLR):
                   if (vacancy["atMfmaIndex"] % numMfmaPerIter == 0 or readsIter != vacancy["atIter"]) and \
                       (vacancy["noReadsAtThisIter"] or readsIter <= vacancy["atIter"] + self.states.numItersPLR):
-                    if isinstance(self.localReadsWait[readsIter], SWaitCnt):
+                    if sched_is_waitcnt(self.localReadsWait[readsIter]):
                       self.localReadsWait[readsIter].dscnt += 1
             else:
               # make sure the localread sequence remain the same
@@ -2052,7 +1988,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
             if len(lrItems) <= n:
               break
             item = lrItems[n]
-            if not isinstance(item, DSLoadB128):
+            if not sched_is_ds_load_b128(item):
               continue
             if len(fifo) < (16 / numWaves):
               fifo.append(currentMFMA)
@@ -2065,7 +2001,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           if len(lrItems) <= n:
             break
           item = lrItems[n]
-          if not isinstance(item, DSLoadB128):
+          if not sched_is_ds_load_b128(item):
             numToBeIssued += 1
             continue
           # The FIFO length is 16 so that each wave has 16/numWaves buffer.
@@ -2087,13 +2023,19 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       insertedPackM = 0
 
       def hasDependency(lr: DSLoadInstruction, inst: Instruction) -> bool:
+        # Either operand may be a LogicalLeaf inside a flipped region (ds_load /
+        # mfma are migrated); read the rocisa view so .dst / .a / .b / .srcs resolve
+        # byte-identically to the pre-flip tree instead of AttributeError-ing or
+        # silently reporting no operands (sched_rocisa_view).
+        lr = sched_rocisa_view(lr)
+        inst = sched_rocisa_view(inst)
         lrDataReg = lr.dst
 
-        if isinstance(inst, MFMAInstruction):
+        if sched_is_mfma(inst):
           srcRegs = [inst.a, inst.b,]
-        elif isinstance(inst, SMFMAInstruction):
+        elif sched_is_smfma(inst):
           srcRegs = [inst.a, inst.b, inst.metadata]
-        elif isinstance(inst, MXMFMAInstruction):
+        elif sched_is_mxmfma(inst):
           srcRegs = [inst.a, inst.b, inst.mxsa, inst.mxsb,]
         else:
           if hasattr(inst, 'srcs'):
@@ -2101,7 +2043,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           else:
             srcRegs = []
 
-        return any((lrDataReg & r) for r in srcRegs if isinstance(r, RegisterContainer))
+        return any((lrDataReg & r) for r in srcRegs if sched_is_register_container(r))
 
       def hasAnyDependency(lr: DSLoadInstruction, insts: List[Instruction]):
         return any(hasDependency(lr, inst) for inst in insts)
@@ -2142,7 +2084,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
                   latencyLeft -= (tPA["localWriteInstruction"].issueLatency*2)
             readLeftLROPT = 0
             for j in range(len(localReadItemsThisLoop)):
-              latencyLeft -= localReadItemsThisLoop[j].issueLatency()*2
+              latencyLeft -= sched_rocisa_view(localReadItemsThisLoop[j]).issueLatency()*2
               readLeftLROPT += 1 if latencyLeft >= 0 else 0
             # at least 1 instruction
             readLeftLROPT = max(readLeftLROPT,1)
@@ -2183,9 +2125,9 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
               latencyLeft -= readLeft * tPA["localWriteInstruction"].issueLatency * 2
             else:
               readLeft = len(localReadItemsThisLoop)
-              latencyLeft -= sum(j.issueLatency()*2 for j in localReadItemsThisLoop)
+              latencyLeft -= sum(sched_rocisa_view(j).issueLatency()*2 for j in localReadItemsThisLoop)
           else:
-            latencyLeft -= sum(j.issueLatency()*2 for j in localReadItemsThisLoop)
+            latencyLeft -= sum(sched_rocisa_view(j).issueLatency()*2 for j in localReadItemsThisLoop)
 
         # force to schedule all remaining localreads before start to schedule localwrite.
         if mfmaIndex == self.states.sync1LdsMfmaIndex and oneBufferScheduling:
@@ -2329,7 +2271,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
               while PointerLRCodeItems:
                 item = PointerLRCodeItems.pop(0)
                 iterCode.add(item)
-                if isinstance(item, Instruction):
+                if sched_is_instruction(item):
                   break
             if i == numMfmaPerIter - 1:
               while PointerLRCodeItems:
@@ -2362,7 +2304,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         if self.states.numItersPLR and iteration >= isBarrier:
           readLeftLROPT = 0
           for j in range(len(localReadItemsNextLoop)):
-            latencyLeft -= localReadItemsNextLoop[j].issueLatency()*2
+            latencyLeft -= sched_rocisa_view(localReadItemsNextLoop[j]).issueLatency()*2
             readLeftLROPT += 1 if latencyLeft >= 0 else 0
           # at least 1 instruction
           readLeftLROPT = max(readLeftLROPT,1)
@@ -2396,7 +2338,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         # scheduled wait localReads
         ####
         subIterMxNeedsDependentLrWait = (
-          kernel["ForceUnrollSubIter"] and self.states.version == (12,5,0)
+          kernel["ForceUnrollSubIter"] and self.states.archCaps["HasMxDependentLrWait"]
           and (kernel["ProblemType"]["MXBlockA"] or kernel["ProblemType"]["MXBlockB"])
         )
         if ((self.states.numItersPLR == 0 and self.do["OptimizeNumItersPLR0"]) or subIterMxNeedsDependentLrWait) \
@@ -2408,15 +2350,19 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           instsToCheck = mfma + packItems
           numDsInsts = 0
           lastDsCnt = -1
-          for ds in filter(lambda j: isinstance(j, (DSLoadInstruction, DSStoreInstruction, SWaitCnt)), reversed(prevIterCode.flatitems() + iterCode.flatitems())):
-            if isinstance(ds, DSLoadInstruction) and hasAnyDependency(ds, instsToCheck):
+          for ds in filter(lambda j: sched_is_ds_load(j) or sched_is_ds_store(j) or sched_is_waitcnt(j), reversed(prevIterCode.flatitems() + iterCode.flatitems())):
+            if sched_is_ds_load(ds) and hasAnyDependency(ds, instsToCheck):
               break
 
-            if isinstance(ds, DSLoadInstruction) and not hasAnyDependency(ds, instsToCheck) or isinstance(ds, DSStoreInstruction):
+            if sched_is_ds_load(ds) and not hasAnyDependency(ds, instsToCheck) or sched_is_ds_store(ds):
               numDsInsts += 1
-            elif isinstance(ds, SWaitCnt):
-              if ds.dscnt >= 0 and lastDsCnt == -1:
-                lastDsCnt = ds.dscnt + numDsInsts
+            elif sched_is_waitcnt(ds):
+              # ds may be a fixed-value SWaitCnt leaf (e.g. the flipped
+              # syncThreads force-waitcnt0 / navi wait), which has no .dscnt;
+              # read the count off its rocisa view (no-op for a rocisa waitcnt).
+              dsView = sched_rocisa_view(ds)
+              if dsView.dscnt >= 0 and lastDsCnt == -1:
+                lastDsCnt = dsView.dscnt + numDsInsts
 
           if lastDsCnt != numDsInsts:
             if lastDsCnt == -1 or (lastDsCnt >= 0 and lastDsCnt > numDsInsts):
@@ -2465,7 +2411,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           numInst = numPackPreInstPerMfma + adjust
           while packPreItems and count < numInst:
             inst = packPreItems.pop(0)
-            if isinstance(inst, MFMAInstruction):
+            if sched_is_mfma(inst):
               mfmaCount += 1
             else:
               mfmaCount = 0
@@ -2475,7 +2421,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
               #  case 2: numInst == 1, add all continuous mfma + 1 inst
               if mfmaCount == 0 and packPreItems:
                 instNext = packPreItems.pop(0)
-                if isinstance(instNext, MFMAInstruction):
+                if sched_is_mfma(instNext):
                   if numInst > 1:
                     # push back next
                     packPreItems.insert(0, instNext)
@@ -2497,7 +2443,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
               while mfmaCount > 0:
                 iterCode.add(inst)
                 inst = packPreItems.pop(0)
-                if isinstance(inst, MFMAInstruction):
+                if sched_is_mfma(inst):
                   mfmaCount += 1
                 else:
                   # pop 1 more
@@ -2585,7 +2531,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
                       instPerPackA -= num
                   firstDone = True
                   for n in tmp:
-                    isLastNop = isinstance(n, SNop)
+                    isLastNop = sched_is_nop(n)
                     iterCode.add(n)
               else:
                 # we put 2 pack in each mfma
@@ -2621,7 +2567,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
                         instPerPackB -= num
                     firstDone = True
                     for n in tmp:
-                      isLastNop = isinstance(n, SNop)
+                      isLastNop = sched_is_nop(n)
                       iterCode.add(n)
                 else:
                   for j in range(instPerPackB):
@@ -2926,7 +2872,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     else:
       assert 0, "Unsupported scheduleIterAlg=%u"%scheduleIterAlg
 
-    if isinstance(waitCode, SWaitCnt):
+    if sched_is_waitcnt(waitCode):
 
       # Set the waitCount, based on the new iter schedule
       dscnt = waitCode.dscnt
@@ -3698,7 +3644,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       tc = tP["tensorChar"]
       module.add(SCmpEQU32(src0=sgpr("ShadowLimit%s+1" % tc), src1=0, comment="are we within 2^32?"))
       module.add(SCSelectB32(dst=sgpr("Srd%s+2" % tc), src0=sgpr("ShadowLimit%s+0" % tc), src1="BufferLimit", comment="Move shadow to real if we are within 2^32"))
-      if self.states.version[:2] == (12, 5):
+      if self.states.archCaps["PacksSrdNumRecordsIntoSrd1"]:
         # gfx125x encodes low record-count bits in Srd+1, so repack after
         # restoring Srd+2 from ShadowLimit.
         module.addComment0("Shift num records for gfx125x")
@@ -4498,9 +4444,14 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
             pointerLRCode.add(self.localReadSwapOffsets(kernel, internalPointerSwap, tPM))
 
       # we initiate dscnt to 0, then assigning it correct value in makeSubIterSchedule()
-      waitCode = self._wait(kernel, tensorParametersA, tensorParametersB, \
-          -1, 0, 0, \
-          "wait for prior local read local write")
+      # Flip this non-TDM hot-loop s_waitcnt to a mutable LogicalLeaf (its .dscnt
+      # is rewritten by the scheduler later via the leaf's property, see §7.5).
+      # _wait here always returns a bare SWaitCnt (skipGlobalRead=-1 never routes
+      # to tdmWait); maybe_logical_leaf flips it only while the region is active.
+      with logical_region("hotLoopWait"):
+        waitCode = maybe_logical_leaf(self._wait(kernel, tensorParametersA, tensorParametersB, \
+            -1, 0, 0, \
+            "wait for prior local read local write"))
       # DirectToVgpr case, wait for global read as well as local read/write
       if kernel["DirectToVgprA"] or kernel["DirectToVgprB"]:
         # not generate wait here
@@ -4611,7 +4562,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       localWriteMemToken = MemTokenData([self.states.ldsWriteTokenIdx])
       for _, localWriteCode in self.codes.perIterLocalWrite:
         for item in localWriteCode.flatitems():
-          if isinstance(item, DSStoreInstruction):
+          if sched_is_ds_store(item):
             item.setMemToken(localWriteMemToken)
             # Keep debug/comment text aligned with the actual updated memory token.
             if isinstance(item.comment, str):
@@ -5443,9 +5394,12 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         pointerLRCode.addComment1("local read init pointers b")
         pointerLRCode.add(self.localReadInitPointers(kernel, tensorParametersA, tensorParametersB))
       if self.getConditionToSkipLocalReadWriteWait(kernel, u):
-        waitCode = self._wait(kernel, tensorParametersA, tensorParametersB, \
-            -1, 0, 0, \
-            "wait for prior local read local write")
+        # Flip the non-TDM hot-loop s_waitcnt to a mutable LogicalLeaf (see the
+        # matching site in noLoadLoopBody); scheduler rewrites .dscnt afterwards.
+        with logical_region("hotLoopWait"):
+          waitCode = maybe_logical_leaf(self._wait(kernel, tensorParametersA, tensorParametersB, \
+              -1, 0, 0, \
+              "wait for prior local read local write"))
 
       luIdx = u % self.states.numVgprBuffer # local to use for MACs
       if kernel["EnableMatrixInstruction"]:
@@ -5588,7 +5542,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     """gfx1250: s_prefetch_inst[_pc_rel] is a no-op unless MODE.SCALAR_PREFETCH_EN (hwreg 1, bit 24)
     is set, so set it whenever software instruction prefetch is enabled for this kernel."""
     module = Module("ScalarPrefetchEnable")
-    if self.states.version == (12, 5, 0):
+    if self.states.archCaps["HasScalarInstPrefetch"]:
       swpRelEn, swpAbsEn = resolveSwInstructionPrefetch(
           kernel.get("SwInstructionPrefetch", SW_INSTRUCTION_PREFETCH_AUTO),
           True,
@@ -7277,16 +7231,25 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         names["ValuMXS%s_X%u_I%u" % (tc, bi, iui)] = plan["piece"][tc]
     def visit(mod):
       for item in mod.items():
-        if isinstance(item, Module):
+        if sched_is_module(item):
           visit(item)
           continue
-        if not isinstance(item, Instruction):
+        if not sched_is_instruction(item):
+          continue
+        # logical-IR migration (Phase 4): this pass rewrites register operands
+        # (getParams()/mxsa/mxsb/regName) -- rocisa-only surgery a LogicalLeaf
+        # cannot answer. A LogicalLeaf (trial path, eagerly converted) is skipped
+        # here and rewritten instead by the StinkyTofu asm-layer port of this pass
+        # (remapMxScaleInterleaveSymbols, fed MxScaleInterleavePlan). The remaining
+        # rocisa items on the lazy path are still rewritten below, so every MXS
+        # scale operand is remapped exactly once across the two paths.
+        if not hasattr(item, "getParams"):
           continue
         # MX WMMAs keep their scale operands in mxsa/mxsb, outside getParams().
         params = list(item.getParams()) + [getattr(item, attr, None) for attr in ("mxsa", "mxsb")]
         seen = set()
         for param in params:
-          if not isinstance(param, RegisterContainer) or param.regName is None or id(param) in seen:
+          if not sched_is_register_container(param) or param.regName is None or id(param) in seen:
             continue
           seen.add(id(param))
           name = param.regName.name
@@ -7310,6 +7273,13 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # recompute) can access both A and B outside their own call context.
     self.tPA = tensorParametersA
     self.tPB = tensorParametersB
+    # logical-IR migration (Phase 4): remapMXScaleInterleave's register rewrite is
+    # now ported to a StinkyTofu asm-layer pass (remapMxScaleInterleaveSymbols, fed
+    # the MxScaleInterleavePlan built in getSourceFileString), so a mxsInterleave
+    # kernel no longer has to stay pure rocisa -- its leaves are remapped after
+    # conversion exactly like the lazy path. Clear any stale disable from a prior
+    # kernel; no region is force-disabled here.
+    _set_kernel_logical_disabled(False)
     expand = kernel["ExpandPointerSwap"]
     self.dontAppendCode = False
     self._mx2dSplatGen = {}
@@ -7337,8 +7307,20 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # gfx1250 moves SK constants to VGPRs inside defineAndResources so the
     # freed SGPR slots can be reused before defineVariableSgprs runs.
 
-    # Initialize stream-k loop
-    module.add(Component.PersistentLoop.find(self).initialize(self, kernel))
+    # Initialize stream-k loop. PersistentLoop.initialize delegates to
+    # WorkAssignment/StreamK partition setup: a prologue subtree of neutral SALU
+    # (SMov/SAdd/SAnd/SLShift...) interleaved with control flow (longBranch to
+    # KernelEnd) and non-_MIGRATED ops (VMov/SCmpLtU32). Opening a logical_region
+    # flips only the _MIGRATED SALU to LogicalLeaf; branches/labels/VMov/SCmpLt
+    # and any s_load stay rocisa. This runs before the main loop, so no main-loop
+    # scheduling seam applies, and the KernelEnd long-branch distance measurement
+    # is already leaf-aware (P3-13). subtile uses its own emitter/scheduler and
+    # never opens a region, so guard the region on not-subtile (the KW:5555
+    # subtile call site is intentionally left as pure rocisa).
+    skInitRegion = (logical_region("persistentLoopInit")
+                    if not kernel["UseSubtileImpl"] else contextlib.nullcontext())
+    with skInitRegion:
+      module.add(Component.PersistentLoop.find(self).initialize(self, kernel))
     if self.isPrefetchAcrossPersistentEnabled(kernel):
       module.add(SMovB32(dst=sgpr("PersistentPrefetchState"), src=0, comment="PrefetchAcrossPersistent: not primed at kernel entry"))
 
@@ -7363,7 +7345,12 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       module.addComment1("remove stagger offsets")
       module.add(self.removeStaggerAB(kernel, tensorParametersA, tensorParametersB))
 
-    module.add(VNop(self.states.miVALUInstrDataHazard, "Add v_nop before releasing ValuA/B"))
+    # mfma->valu data hazard v_nop. Reserve its tree position with a holder now; the
+    # VNop is only materialized below on the non-StinkyTofu path (the converted path
+    # leaves it empty, InsertCoexecHazardPass owns the hazard). The VNop's count is
+    # not Python-settable (rocisa C++ binding exposes no count), hence the holder.
+    miValuHazardHolder = Module("mfma->valu data hazard v_nop")
+    module.add(miValuHazardHolder)
     reclaimRanges = self.rapReclaimableValuABRanges(kernel)
     for reclaimStart, reclaimSize in reclaimRanges:
       self.vgprPool.add(reclaimStart, reclaimSize, "ValuAB")
@@ -7869,7 +7856,13 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           if mValue < mEnd and mValue % self.states.numReadsIterCoalescedB == 0:
             module.addComment1("local read inc b")
             module.add(self.localReadInc(kernel, iuiParam, tensorParametersB))
-        module.add(self._wait(kernel, tensorParametersA, tensorParametersB, -1, -1, 0, "4wait for local read"))
+        # [E] tail-loop per-iteration local-read wait: flip to a LogicalLeaf like
+        # the main/NGLL hot loop (hotLoopWait). skipGlobalRead=-1 so _wait always
+        # returns a bare SWaitCnt (never tdmWait); this is an inline emit (not
+        # scheduled), so its .dscnt is never rewritten -- byte-identical SWaitCnt
+        # leaf lowering (§10.11 2b). No-op off region/gfx1250/trial.
+        with logical_region("tailLoopWait"):
+          module.add(maybe_logical_leaf(self._wait(kernel, tensorParametersA, tensorParametersB, -1, -1, 0, "4wait for local read")))
         self.states.SubTileIdx = (self.states.SubTileIdx + 1) % kernel["numSubTiles"]
 
         module.add(pack[0])
@@ -8049,6 +8042,38 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       ripo.removeDupAssign = False
     if self.states.archCaps["HasSchedMode"]:
       ripo.insertDelayAlu = True
+      # logical-IR migration: delay-alu insertion is owned by StinkyTofu's lowering
+      # layer. Whenever the StinkyTofu backend scheduler runs, it strips every
+      # delay_alu before scheduling (RemoveDelayAluPass) and re-inserts them after
+      # (InsertDelayAluPass, Gfx1250Backend), so this rocisa in-path insertDelayAlu
+      # is redundant on that path (proven byte-identical by an A/B strip experiment).
+      # Skip it there so the logical-IR path does not depend on the rocisa frontend
+      # for delay-alu; a pure logical-IR frontend gets delay-alu from lowering alone.
+      # Keep it where StinkyTofu does NOT re-insert and it is still load-bearing:
+      # subtile (pure rocisa, never calls toStinkyTofuModule), non-StinkyTofu archs,
+      # OptLevel 0 (backend runs no scheduler -> no strip/re-insert), and rejected
+      # kernels (not converted). overflowedResources is finalized by applyOverflowVerdict above.
+      stinkyOptLevel = kernel.get("_StinkyTofuOptLevel")
+      stinkyReinsertsDelayAlu = (not kernel["UseSubtileImpl"]
+                                 and self.states.overflowedResources == 0
+                                 and stinkyOptLevel not in (None, 0)
+                                 and rocisa.isSupportedByStinkyTofu(self.states.version))
+      if stinkyReinsertsDelayAlu:
+        ripo.insertDelayAlu = False
+
+    # mfma->valu data hazard v_nop is owned by StinkyTofu's InsertCoexecHazardPass
+    # (wmmaToValuOverlap; unconditional in Gfx1250Backend, runs at EVERY OptLevel,
+    # and StinkyRemoveNopPass strips any front-end copy before the scheduler). So on
+    # the converted path leave the holder empty (a pure logical-IR frontend gets this
+    # hazard from lowering alone); only materialize the front-end VNop where StinkyTofu
+    # does NOT run and it stays load-bearing (subtile / non-StinkyTofu arch / rejected).
+    # No OptLevel clause: unlike delay-alu's scheduler-gated reinsert, coexec runs even
+    # at OptLevel 0. overflowedResources is finalized by applyOverflowVerdict above.
+    stinkyCoversMiValuHazard = (not kernel["UseSubtileImpl"]
+                                and self.states.overflowedResources == 0
+                                and rocisa.isSupportedByStinkyTofu(self.states.version))
+    if not stinkyCoversMiValuHazard:
+      miValuHazardHolder.add(VNop(self.states.miVALUInstrDataHazard, "Add v_nop before releasing ValuA/B"))
 
     passResult = rocIsaPass(moduleKernelBody, ripo)
     kernel["MathClocksUnrolledLoop"] = passResult.cycles
@@ -8080,7 +8105,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       # downstream by the baseSgpr=-1 reservation gate and the C++ passes.
       swpRelEnable, swpAbsEnable = resolveSwInstructionPrefetch(
           kernel.get("SwInstructionPrefetch", SW_INSTRUCTION_PREFETCH_AUTO),
-          self.states.version == (12, 5, 0),
+          self.states.archCaps["HasScalarInstPrefetch"],
           bool(isPersistent(kernel)),
           kernel["ProblemType"]["DataType"].isDouble())
 
@@ -8090,6 +8115,12 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
                                 or not globalParameters.get("DisableSTWaitCnt", True))
       # Set StinkyTofu module options
       stinky_module_options = {"OptLevel": stinky_opt_level,
+                               # gfx1250 logical-IR migration: forward the same removeDupAssign
+                               # verdict rocIsaPass uses (above) so StinkyTofu's Step-B dedup of
+                               # leaf-carried duplicate s_mov_b32 runs exactly when the native
+                               # rocisa removeDuplicateAssignment would, and is skipped in lockstep
+                               # for ActivationType=="all".
+                               "RemoveDupAssign": bool(ripo.removeDupAssign),
                                # rocisa native tree -> logical IR -> ToStinkyAsmPass.
                                # import rocisa stays the native module; only this
                                # conversion target changes.
@@ -8097,6 +8128,16 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
                                # gfx1250 v0/v1 share ISA (12,5,0); this build-wide name (empty unless a
                                # colliding stepping is targeted) tells StinkyTofu which cost table to use.
                                "ArchName": str(globalParameters.get("StinkyTofuArchName") or ""),
+                               # gfx1250 logical-IR migration (W1): forward the MFMA/WMMA-family
+                               # asmCaps the rocisa->logical converter used, so ToStinkyAsmPass can
+                               # re-derive the MFMA mnemonic / scale-operand / matrix-fmt decisions
+                               # in lowering instead of parsing them back out of rocisa's printed
+                               # text. (forceScaledWMMA is NOT forwarded here: StinkyTofu derives it
+                               # from ArchName == "gfx1250-strict", matching ti.setForceScaledWMMA.)
+                               "HasMFMA": int(bool(self.states.asmCaps.get("HasMFMA", False))),
+                               "HasWMMA_V1": int(bool(self.states.asmCaps.get("HasWMMA_V1", False))),
+                               "HasWMMA_V3": int(bool(self.states.asmCaps.get("HasWMMA_V3", False))),
+                               "HasWMMA_f8f6f4": int(bool(self.states.asmCaps.get("HasWMMA_f8f6f4", False))),
                                "EnableRemarks": bool(globalParameters.get("StinkyTofuEnableRemarks") or False),
                                # Per-pass wall-time report on stderr once the pipeline has run.
                                # Forced on while profiling kernel-generation time; restore
@@ -8201,6 +8242,20 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         if kernel["HalfPLR"] and kernel["PrefetchGL2"] else 0
       if self.states.localReadSideOrder[0] == "B":
         stinky_module_options["DsReadOrder"] = 0  # Preserve selected B-then-A emission.
+      # logical-IR migration (Phase 4): hand the MXScaleVgprInterleave plan to the
+      # StinkyTofu lowering pass that ports remapMXScaleInterleave. One entry per
+      # interleaved MXS scale block: "<base>=<pieceSize>" (base = the regName the
+      # scale operand carries, no "vgpr" prefix), matching the names/piece map the
+      # Python pass builds. The C++ pass rewrites eagerly-converted leaf scale
+      # operands to their piece symbol; the non-leaf/lazy rocisa path is still
+      # remapped in Python before conversion, so those operands already carry the
+      # piece symbol and the C++ pass leaves them untouched. Empty / absent on a
+      # non-interleave kernel => the pass is a no-op.
+      mxsPlan = getattr(self.states, "mxsInterleave", None)
+      if mxsPlan:
+        entries = ["ValuMXS%s_X%u_I%u=%u" % (tc, bi, iui, mxsPlan["piece"][tc])
+                   for tc in ("A", "B") for (bi, iui) in mxsPlan["blocks"][tc]]
+        stinky_module_options["MxScaleInterleavePlan"] = ";".join(entries)
       # Tuning overrides from GlobalParameters, then the kernel's own, win over the values above.
       applyStinkyTofuOverrides(stinky_module_options,
                                globalParameters.get("StinkyTofuModuleOptions") or {},
@@ -8268,7 +8323,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       if debugLogical:
         t_logical_start = time.perf_counter()
         logical_ir_str = rocisa.dumpLogicalModuleText(moduleKernelBody.body,
-                                                      self.states.version, "kernel_name")
+                                                      self.states.version, "kernel_name",
+                                                      str(globalParameters.get("StinkyTofuArchName") or ""))
         t_logical_end = time.perf_counter()
         print2(f"StinkyTofu dumpLogicalModuleText: {t_logical_end - t_logical_start:.4f}s")
 
@@ -8394,6 +8450,12 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # later setKernel calls (e.g. activation codegen); see rocIsa::setForceScaledWMMA.
     _stArchName = globalParameters.get("StinkyTofuArchName") or ""
     ti.setForceScaledWMMA(_stArchName == "gfx1250-strict")
+    # Record the concrete stepping for the instruction facade too, so logical
+    # leaves built during emission (makeLogicalLeaf) resolve the same archId as
+    # the lazy converter (toStinkyTofuModule uses moduleOptions.ArchName, which is
+    # this same StinkyTofuArchName). Without this an arch-sensitive opcode (MFMA/
+    # WMMA on a colliding stepping) lowers differently as a leaf than as rocisa.
+    _set_active_ir_arch_name(_stArchName)
 
     self.consts = ConstValues()
     self.states = StateValues(version=version, kernel=kernel, kernelName=getKernelNameMin(kernel, self.debugConfig.splitGSU))
@@ -9083,10 +9145,10 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     self.states.useAtomicAdd = (self.states.asmCaps["HasAtomicAdd"] and kernel["ProblemType"]["ComputeDataType"].isSingle()) and \
                         (kernel["_GlobalAccumulation"] == 'SingleBuffer')
 
-    if self.states.asmCaps["v_fma_mix_f32"]:
-      self.states.mixinst = VFmaMixF32
-    elif self.states.asmCaps["v_mad_mix_f32"]:
-      self.states.mixinst = VMadMixF32
+    # Capability-neutral mixed-precision MAC. The v_fma_mix_f32 vs v_mad_mix_f32
+    # choice now lives in rocisa's VMixMacF32 ctor (asmCaps-driven); the writer no
+    # longer hard-selects the opcode by capability.
+    self.states.mixinst = VMixMacF32
 
 
     self.states.bpeA = self.states.bpr * kernel["ProblemType"]["MacDataTypeA"].numRegisters()
@@ -11449,11 +11511,11 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # The StreamK/ISA guards below mirror the resolver (defense-in-depth).
     swpAbsRequested = resolveSwInstructionPrefetch(
         kernel.get("SwInstructionPrefetch", SW_INSTRUCTION_PREFETCH_AUTO),
-        self.states.version == (12, 5, 0),
+        self.states.archCaps["HasScalarInstPrefetch"],
         bool(isPersistent(kernel)),
         kernel["ProblemType"]["DataType"].isDouble())[1]
     if swpAbsRequested and not isPersistent(kernel) \
-       and self.states.version == (12, 5, 0):
+       and self.states.archCaps["HasScalarInstPrefetch"]:
       # Force the base past the live-in kernarg preload region when preloading is enabled.
       prefetchPreloadGuard = []
       if kernel["PreloadKernArgs"]:
@@ -11648,7 +11710,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       # For gfx950, we can't issue any VALU or DS instruction in next 4 cycles.
       # Changed the value based on this and also to mitigate some instruction scheduling issues.
       # Invalidate this adjustment if ExtraMiLatencyLeft is >= 0
-      if not kernel["ProblemType"]["Sparse"] and kernel['ISA'] == IsaVersion(9,5,0) and miInputType.numBytes() == 2 and kernel["ExtraMiLatencyLeft"]== -1:
+      if not kernel["ProblemType"]["Sparse"] and self.states.archCaps["MFMAF16LatencyHalfM"] and miInputType.numBytes() == 2 and kernel["ExtraMiLatencyLeft"]== -1:
         self.states.miLatency = kernel["MatrixInstM"] // 2
         miIssueLatency = 2
 
@@ -11662,14 +11724,14 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       # Special dependency cases
       if kernel["ProblemType"]["ComputeDataType"].isDouble():
         if kernel["MatrixInstruction"] == [4, 4, 4, 4]:
-          if kernel['ISA'] == IsaVersion(9,0,10):
-            self.states.miDependency = 4
+          if self.states.archCaps["MFMAF64x4MiDependency"]:
+            self.states.miDependency = self.states.archCaps["MFMAF64x4MiDependency"]
 
       # Next VALU instruction with source same as the previous XDL S/WMMA instruction's Matrix D (RAW)
       # Next VALU instruction with same vdst as the previous XDL S/WMMA instruction's Matrix D (WAW)
       # Next VALU instruction with same vdst as the previous XDL S/WMMA instruction's Matrix A/B/Index (WAR)
       self.states.miVALUInstrDataHazard = 0
-      if self.states.version == (12,5,0):
+      if self.states.archCaps["HasMiVALUInstrDataHazard"]:
         if kernel["ProblemType"]["Sparse"]:
           if (kernel["ProblemType"]["DataType"].isHalf() or \
             kernel["ProblemType"]["DataType"].isBFloat16() or \
@@ -12773,10 +12835,10 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         if isinstance(item, Module):
           modulesToScan.append(item)
           keptItems.append(item)
-        elif isinstance(item, SBarrier) and not clusterHandoff \
-             and "-3" not in str(item).split("//", 1)[0] \
-             and "PGR bypass sync" not in item.comment \
-             and "SDMA handshake sync" not in item.comment:
+        elif sched_is_barrier(item) and not clusterHandoff \
+             and "-3" not in str(sched_rocisa_view(item)).split("//", 1)[0] \
+             and "PGR bypass sync" not in sched_rocisa_view(item).comment \
+             and "SDMA handshake sync" not in sched_rocisa_view(item).comment:
           # Pass-2 rebuilds only workgroup-scope barriers from token-state
           # transitions, so only those are cleared here. Cluster-scope split
           # barriers (s_barrier_signal/wait -3), e.g. the StreamKMulticast
@@ -12798,12 +12860,19 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       return isinstance(labelName, str) and "OptNLL_End" in labelName
 
     def _classifyTokenAccess(inst: Instruction):
-      # tensor_load / ds_write => write, ds_read / tensor_store_from_lds => read
-      if isinstance(inst, DSStoreInstruction):
+      # tensor_load / ds_write => write, ds_read / tensor_store_from_lds => read.
+      # Routed through the scheduler seam (not raw isinstance) so this pass,
+      # which runs on the mixed rocisa/logical tree before toStinkyTofuModule,
+      # classifies a logical-IR ds_load/ds_store/tensor_load leaf the same way
+      # it classifies the rocisa instruction it replaces (logical-IR migration
+      # Phase 3 §10.2 B). Byte-identical for a pure-rocisa tree.
+      # tensor_store_from_lds stays a raw isinstance: it is an upstream-only
+      # read op with no seam helper and is never flipped to a logical leaf.
+      if sched_is_ds_store(inst):
         return "write"
-      if isinstance(inst, TensorLoadToLds):
+      if sched_is_tensor_load_to_lds(inst):
         return "write"
-      if isinstance(inst, (DSLoadInstruction, TensorStoreFromLds)):
+      if sched_is_ds_load(inst) or isinstance(inst, TensorStoreFromLds):
         return "read"
       return None
 
@@ -12894,11 +12963,17 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       "SBranch", "SLongBranch", "SLongBranchPositive", "SLongBranchNegative",
     )
 
+    # A flipped region may feed this SCC/sgpr dataflow analysis LogicalLeaf items;
+    # read each item's rocisa view so type-name / .dst / .srcs introspection matches
+    # the rocisa instruction it replaced, instead of being silently blind to the leaf
+    # (sched_rocisa_view). Byte-identical for a pure-rocisa tree.
     def _isConditionalBranch(leaf):
+      leaf = sched_rocisa_view(leaf)
       return isinstance(leaf, BranchInstruction) and \
              type(leaf).__name__ not in unconditionalBranchClassNames
 
     def _writtenSgprNumbers(leaf):
+      leaf = sched_rocisa_view(leaf)
       dst = getattr(leaf, "dst", None)
       if not isinstance(dst, RegisterContainer) or dst.regType != "s" or \
          dst.regName is not None or dst.regIdx < 0:
@@ -12906,6 +12981,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       return range(dst.regIdx, dst.regIdx + max(dst.regNum, 1))
 
     def _readsAnySgprNumber(leaf, numbers):
+      leaf = sched_rocisa_view(leaf)
       for src in (getattr(leaf, "srcs", None) or []):
         if isinstance(src, RegisterContainer) and src.regType == "s" and \
            src.regName is None and src.regIdx >= 0 and \
@@ -12919,18 +12995,20 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     guardEndByIndex = {}
     sccIsWaveDivergent = False
     for idx, (leaf, _leafMod, _leafPos) in enumerate(flatLeaves):
-      if not isinstance(leaf, Instruction):
+      if not sched_is_instruction(leaf):
         continue
+      # rocisa view of the (possibly leaf) item for all raw type/text introspection.
+      leafView = sched_rocisa_view(leaf)
       if _isConditionalBranch(leaf):
-        endIdx = labelDefIndex.get(getattr(leaf, "labelName", None))
+        endIdx = labelDefIndex.get(getattr(leafView, "labelName", None))
         # A backward branch is a loop back-edge, and a target this tree does not
         # define is not a region that closes at a known point either.
         if sccIsWaveDivergent and endIdx is not None and endIdx > idx:
           guardEndByIndex[idx] = endIdx
         continue
-      className = type(leaf).__name__
+      className = type(leafView).__name__
       if className.startswith(sccCompareClassPrefixes):
-        text = str(leaf)
+        text = str(leafView)
         # ArgType bits 8+ are the released WaveIdx; domain tests mask into a temp, naming it in a comment only.
         sccIsWaveDivergent = "WaveIdx" in text or "sgprArgType" in text or \
             any(int(n) in waveIdSgprs for n in sgprNumberPattern.findall(text))
@@ -12941,7 +13019,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       # v_readfirstlane_b32(vgprSerial) and the parity compare that consumes them.
       written = _writtenSgprNumbers(leaf)
       if written:
-        if isinstance(leaf, VReadfirstlaneB32) and "vgprSerial" in str(leaf):
+        if isinstance(leafView, VReadfirstlaneB32) and "vgprSerial" in str(leafView):
           waveIdSgprs.update(written)
         elif not _readsAnySgprNumber(leaf, waveIdSgprs):
           waveIdSgprs.difference_update(written)
@@ -12957,7 +13035,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         info = {}
         for k in range(beginIdx, branchIdx + 1):
           leaf = flatLeaves[k][0]
-          if not isinstance(leaf, Instruction):
+          if not sched_is_instruction(leaf):
             continue
           access = _classifyTokenAccess(leaf)
           tokens = _getTokenList(leaf)
@@ -13074,17 +13152,19 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
                                     "auto token transition barrier (loop prologue)"))
         continue
 
-      if not isinstance(item, Instruction):
+      if not sched_is_instruction(item):
         continue
 
-      branchLabelName = getattr(item, "labelName", None)
-      if isinstance(item, BranchInstruction) and branchLabelName is not None and \
+      # rocisa view for raw type/label introspection on a possibly-leaf item.
+      itemView = sched_rocisa_view(item)
+      branchLabelName = getattr(itemView, "labelName", None)
+      if isinstance(itemView, BranchInstruction) and branchLabelName is not None and \
          labelDefIndex.get(branchLabelName, -1) > idx:
         if branchLabelName not in forwardBranchStates:
           forwardBranchStates[branchLabelName] = dict(tokenState)
         else:
           _mergeBranchStates(forwardBranchStates[branchLabelName], tokenState)
-      fallthroughDead = type(item).__name__ in unconditionalEndClassNames
+      fallthroughDead = type(itemView).__name__ in unconditionalEndClassNames
       if _isOptNllEndLabelName(branchLabelName) and branchLabelName not in branchTokenStateSnapshot:
         # Save token state at the first branch to OptNLL_End.
         branchTokenStateSnapshot[branchLabelName] = deepcopy(tokenState)
@@ -13098,7 +13178,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       access = _classifyTokenAccess(item)
       tokens = _getTokenList(item)
       if access is None and tokens:
-        print2(f"[postMainLoopBarrierCheckAndReset] WARNING: instruction {type(item).__name__} has tokens {tokens} but no classified access — barrier may be missing")
+        print2(f"[postMainLoopBarrierCheckAndReset] WARNING: instruction {type(sched_rocisa_view(item)).__name__} has tokens {tokens} but no classified access — barrier may be missing")
       if access is None or not tokens:
         continue
 
@@ -13173,15 +13253,30 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       self.setOverflowedResources(kernel, 10)
       return
 
-    for owner, entries in barriersByOwner.values():
-      items = list(owner.items())
-      for pos, _order, tokens, prefix in sorted(entries, key=lambda e: (e[0], e[1]), reverse=True):
-        syncComments = ", ".join([f"sync LDS{token}" for token in tokens])
-        barrier = SBarrier(comment=f"{prefix}, {syncComments}")
-        barrier.setMemToken(MemTokenData(tokens))
-        items.insert(pos, barrier)
-        insertedCount += 1
-      owner.setItems(items)
+    # logical-IR migration (Phase 3, [D] post-mainloop barrier): the SBarrier
+    # this pass inserts is the last rocisa barrier left in the datapath. Flip
+    # each inserted barrier to a LogicalLeaf (the SBarrier oracle is already
+    # proven by P3-7's syncThreads-barrier flip). This pass runs on the mixed
+    # rocisa/logical tree *before* toStinkyTofuModule, so the eager leaf lowers
+    # through the same createLogicalFromRocisa path the lazy converter would use
+    # -> byte-identical. The memToken is set *before* maybe_logical_leaf so the
+    # eager lowering captures it (same requirement as the ds_load flip). flip
+    # only fires inside a logical_region on gfx1250+trial; subtile keeps pure
+    # rocisa (own emitter/scheduler, never opens a region), so guard the region
+    # on not-subtile exactly like the other epilogue flips.
+    barrierRegion = (logical_region("postMainLoopBarrier")
+                     if not kernel.get("UseSubtileImpl", False) else contextlib.nullcontext())
+    with barrierRegion:
+      for owner, entries in barriersByOwner.values():
+        items = list(owner.items())
+        for pos, _order, tokens, prefix in sorted(entries, key=lambda e: (e[0], e[1]), reverse=True):
+          syncComments = ", ".join([f"sync LDS{token}" for token in tokens])
+          barrier = SBarrier(comment=f"{prefix}, {syncComments}")
+          barrier.setMemToken(MemTokenData(tokens))
+          barrier = maybe_logical_leaf(barrier)
+          items.insert(pos, barrier)
+          insertedCount += 1
+        owner.setItems(items)
 
     print2(f"[postMainLoopBarrierCheckAndReset] removed {removedCount} barriers, inserted {insertedCount} barriers")
     return
@@ -13801,8 +13896,7 @@ class Assert():
         assert issubclass(inst, VCmpXInstruction)
         module = Module("assertCmpCommon")
         if self.enableAsserts:
-            SOrSaveExecBX = SOrSaveExecB64 if self.wavefrontSize == 64 else SOrSaveExecB32
-            module.add(SOrSaveExecBX(dst=sgpr("SaveExecMask",self.laneSGPRCount), src=0, \
+            module.add(SOrSaveExecMask(dst=sgpr("SaveExecMask",self.laneSGPRCount), src=0, \
                 comment="assert: saved execmask"))
             # true16: 16-bit compares need a .l/.h suffix on their vgpr operands.
             # Tag .l on NoSDWA (no-op on legacy); only vgpr operands are tagged.
@@ -13813,7 +13907,7 @@ class Assert():
                     val1 = t16(val1, HighBitSel.LOW)
             module.add(inst(dst=VCC(), src0=val0, src1=val1, comment="v_cmp")) # type: ignore
             module.add(self.assertCommon(vtmp, cookie))
-            module.add(SOrSaveExecBX(dst=VCC(), src=sgpr("SaveExecMask",self.laneSGPRCount), \
+            module.add(SOrSaveExecMask(dst=VCC(), src=sgpr("SaveExecMask",self.laneSGPRCount), \
                 comment="assert: restore execmask"))
         return module
 
@@ -13863,22 +13957,20 @@ class Assert():
         if self.enableAsserts:
 
             stmp = sgpr("SaveExecMask") # repurpose to get a tmp sgpr
-            SAndBX = SAndB64 if self.wavefrontSize else SAndB32
-            module.add(SAndBX(dst=stmp, src0=sval, src1=multiple2-1, comment="mask" ))
+            # Width-neutral wave-mask ops (W2): rocisa ctor picks b32/b64 from the wave
+            # size, so we no longer hard-select by self.wavefrontSize (which was also a
+            # latent bug here: `if self.wavefrontSize` is truthy for wave32 too).
+            module.add(SAndMask(dst=stmp, src0=sval, src1=multiple2-1, comment="mask" ))
             module.add(SCmpEQU32(src0=stmp, src1=0, comment="if maskedBits==0 then SCC=1 == no fault" ))
-            SMovBX = SMovB64 if self.wavefrontSize else SMovB32
-            module.add(SMovBX(dst=sgpr("SaveExecMask",self.laneSGPRCount), src=-1))
-            SCMovBX= SCMovB64 if self.wavefrontSize else SCMovB32
-            module.add(SCMovBX(dst=sgpr("SaveExecMask", self.laneSGPRCount),  src=0, comment="Clear exec mask"))
+            module.add(SMovMask(dst=sgpr("SaveExecMask",self.laneSGPRCount), src=-1))
+            module.add(SCMovMask(dst=sgpr("SaveExecMask", self.laneSGPRCount),  src=0, comment="Clear exec mask"))
 
-            SAndSaveExecBX = SAndSaveExecB64 if self.wavefrontSize else SAndSaveExecB32
-            module.add(SAndSaveExecBX(dst=sgpr("SaveExecMask",self.laneSGPRCount), src=sgpr("SaveExecMask",self.laneSGPRCount), \
+            module.add(SAndSaveExecMask(dst=sgpr("SaveExecMask",self.laneSGPRCount), src=sgpr("SaveExecMask",self.laneSGPRCount), \
                 comment="assert: saved execmask"))
 
             module.add(self.assertCommon(vtmp, cookie))
 
-            SOrSaveExecBX = SOrSaveExecB64 if self.wavefrontSize else SOrSaveExecB32
-            module.add(SOrSaveExecBX(dst=VCC(), src=sgpr("SaveExecMask",self.laneSGPRCount), \
+            module.add(SOrSaveExecMask(dst=VCC(), src=sgpr("SaveExecMask",self.laneSGPRCount), \
                 comment="assert: restore execmask"))
 
         return module

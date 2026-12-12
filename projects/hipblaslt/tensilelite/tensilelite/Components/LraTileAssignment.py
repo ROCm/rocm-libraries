@@ -841,7 +841,10 @@ class LraTileAssignmentMFMA(LraTileAssignment):
         waveWidth        = writer.states.kernel["WavefrontSize"]
 
         noUnrollOffset = writer.states.asmCaps["HasWMMA_V1"] or ("MXS" in tc)
-        isgfx950 = kernel["ISA"][:2] == (9, 5)
+        # gfx950's unpacked/per-element MFMA local-read tile layout drives the workarounds below
+        # (unroll offset kept, fp4 input-per-thread bumped, MX unpacked path). Distinct behavior
+        # from HasUnpackedMXScale, so it has its own cap even though both key on gfx950 today.
+        isgfx950 = writer.states.archCaps["HasUnpackedMFMALocalRead"]
         isgfx950mx = isgfx950 and ("MXS" in tc)
         # workaround for gfx950
         # force noUnrollOffset=False for MX

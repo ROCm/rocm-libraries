@@ -535,6 +535,52 @@ inline std::map<std::string, int> initArchCaps(const IsaVersion& isaVersion)
         rv["MaxWavesPerSimd"] = 16;
     else
         rv["MaxWavesPerSimd"] = 10;
+    // Occupancy model selection, mirrored from the ISA version so KernelWriterAssembly's
+    // getVgprOccupancy/getOccupancy no longer test ISA versions directly (cat4/M2).
+    // (a) Legacy occupancy model: gfx10 / gfx117x / gfx1250 keep the pre-validation model
+    //     (MaxVgpr + 4/8-byte VGPR align path). Mirrors version[0]==10 or version[:2] in
+    //     {(11,7),(12,5)}.
+    rv["UsesLegacyOccupancyModel"] = isaVersion[0] == 10
+                                     || (isaVersion[0] == 11 && isaVersion[1] == 7)
+                                     || (isaVersion[0] == 12 && isaVersion[1] == 5);
+    // (b) Fixed wave64-based (256) waves-per-SIMD divisor: the legacy model plus all gfx12.
+    rv["UsesWave64OccupancyDivisor"] = rv["UsesLegacyOccupancyModel"] || isaVersion[0] == 12;
+    // (c) gfx11 (RDNA) shares a 128 KB LDS pool across the WGP (2x the per-workgroup cap).
+    rv["SharesLdsPoolAcrossWGP"]     = isaVersion[0] == 11;
+    // setOccupancyLimits (KernelWriterAssembly): gfx12 and gfx117x have no modeled binding VGPR
+    // occupancy limit yet, so they skip the register-pool cap entirely (TODO: model them).
+    rv["SkipsOccupancyVgprLimit"]    = isaVersion[0] == 12
+                                       || (isaVersion[0] == 11 && isaVersion[1] == 7);
+    // gfx11 occupancy counts workgroups, so PhysicalMaxVgpr/occupancy over-allows; it caps the
+    // VGPR pool at the modeled per-wave budget (maxVgprs) instead of the legacy divisor.
+    rv["UsesModeledVgprOccupancyLimit"] = isaVersion[0] == 11;
+    // The standalone wave64 per-SIMD CUOccupancy formula (OccupancyMeasure.compute_occupancy_from_
+    // resources, used for custom-kernel .s parsing) is validated only on gfx9 and gfx1250. Its
+    // ceil(numThreads/256) slot model is wave64-specific and would mis-count wave32 RDNA
+    // (gfx10/gfx11/gfx12.0), so those archs skip the CUOccupancy override instead of emitting a
+    // wrong value. Mirrored here so OccupancyMeasure no longer whitelists ISA versions directly.
+    rv["HasWave64CUOccupancyModel"] = isaVersion[0] == 9
+                                      || (isaVersion[0] == 12 && isaVersion[1] == 5);
+    // gfx125x: s_wait_dscnt 0 alone does not order a DS store against a later tensor access of
+    // the same LDS bytes, so those kernels emit an LDS no-op atomic (AsmMemoryHelpers) to force
+    // the ordering. True for gfx1250 (12.5.0 and 12.5.1), false elsewhere.
+    rv["NeedsLdsNoopAtomic"]         = isaVersion[0] == 12 && isaVersion[1] == 5;
+    // gfx125x packs the low 7 bits of a buffer descriptor's num_records into Srd+1[31:25]
+    // (a 25-bit split encoding), so the SRD shift/restore/null-check paths repack accordingly.
+    rv["PacksSrdNumRecordsIntoSrd1"] = isaVersion[0] == 12 && isaVersion[1] == 5;
+    // gfx125x can hide the device scalar-alpha value load behind the strided-batch setup and
+    // drain it with a single kmcnt=0 just before its first consumer, so KWA schedules the load
+    // early (reserving the pointer SGPR pair) and emits the deferred wait. Other archs load it
+    // inline and never defer. Distinct behavior from the SRD/no-op-atomic caps above even though
+    // all key on (12,5). Mirrors the old self.states.version[:2] == (12,5) in KWA's
+    // deferDeviceScalarAlphaWait.
+    rv["DefersDeviceScalarAlphaLoad"] = isaVersion[0] == 12 && isaVersion[1] == 5;
+    // gfx1250 has s_prefetch_inst[_pc_rel] software instruction prefetch, which is a no-op
+    // unless MODE.SCALAR_PREFETCH_EN (hwreg 1, bit 24) is set. KernelWriter emits that
+    // s_setreg, resolves the rel/abs enable pair, and reserves the abs base SGPR triple only
+    // on this arch. Exactly (12,5,0): gfx1251 (12,5,1) is NOT treated as having it, so unlike
+    // the (12,5)-wide caps above this one is pinned to the single stepping.
+    rv["HasScalarInstPrefetch"] = checkInList(isaVersion, {{12, 5, 0}});
     rv["CrosslaneWait"]      = checkInList(isaVersion, {{9, 4, 2}, {9, 5, 0}});
     rv["TransOpWait"]        = checkInList(isaVersion, {{9, 4, 2}, {9, 5, 0}, {12, 5, 0}});
     rv["SDWAWait"]           = checkInList(isaVersion, {{9, 4, 2}, {9, 5, 0}, {12, 5, 0}});
@@ -579,11 +625,194 @@ inline std::map<std::string, int> initArchCaps(const IsaVersion& isaVersion)
     // must not use this as-is.
     rv["MfmaToAccReadLatency"] = checkInList(isaVersion, {{9, 5, 0}}) ? 17 : 0;
 
+    // MFMA issue-latency / dependency / hazard facts, mirrored from the architecture so the
+    // writer and getMFMAIssueLatency no longer test ISA versions directly. Each is a
+    // version-gated micro-architecture behaviour (not assembler-probeable), so it belongs here
+    // in the arch caps. The dtype / matrixInstB / MatrixInstruction conditions stay in the
+    // consumers; these caps carry only the per-arch part.
+    //
+    // CDNA3/4 (gfx940/941/942, gfx950): small input types (<=16-bit incl. 8-bit float) on a
+    // single-block MFMA issue at mi_divisor 4 / issue-latency 1.
+    rv["MFMASmallTypeFastIssue"]
+        = checkInList(isaVersion, {{9, 4, 0}, {9, 4, 1}, {9, 4, 2}, {9, 5, 0}});
+    // gfx950 halves the MFMA divisor (mi_divisor 2) for 8-bit float inputs.
+    rv["MFMAF8HalfDivisor"]        = checkInList(isaVersion, {{9, 5, 0}});
+    // gfx950 16-bit MFMA: issue latency is MatrixInstM / 2 (the VALU/DS 4-cycle window).
+    rv["MFMAF16LatencyHalfM"]      = checkInList(isaVersion, {{9, 5, 0}});
+    // gfx90a double 4x4x4x4 MFMA forces a 4-instruction dependency gap (0 = no gap).
+    rv["MFMAF64x4MiDependency"]    = checkInList(isaVersion, {{9, 0, 10}}) ? 4 : 0;
+    // gfx1250 has the MFMA-result -> next-VALU data hazard (miVALUInstrDataHazard).
+    rv["HasMiVALUInstrDataHazard"] = checkInList(isaVersion, {{12, 5, 0}});
+    // gfx1250 MX sub-iteration needs a dependent local-read wait.
+    rv["HasMxDependentLrWait"]     = checkInList(isaVersion, {{12, 5, 0}});
+
     // True on archs whose MFMA-scale path can consume a swizzled MX scale
     // layout: gfx950 (HostPreSwizzle via the subtile path) and gfx1250
     // (InMemorySwizzle via TDM). The kernel-side MXScaleFormat enum and the
     // Solution.py guards decide which concrete layout is in use.
     rv["HasMXScaleSwizzle"]            = checkInList(isaVersion, {{9, 5, 0}, {12, 5, 0}});
+
+    // gfx950 stores MX (micro-scaling) block-scale operands UNPACKED -- one scale per VGPR --
+    // so the tail-loop K-edge mask zeroes whole scale registers (a plain v_cndmask to 0) and the
+    // MX local-read uses the per-element layout. gfx1250 PACKS multiple scales per register
+    // (InMemorySwizzle), needing a bit-shift fill to mask only the out-of-range sub-elements and a
+    // different local-read. True for gfx950 ((9,5)); mirrors the old kernel["ISA"][:2] == (9,5)
+    // in KernelWriterAssembly's shiftK and LocalRead.
+    rv["HasUnpackedMXScale"]          = isaVersion[0] == 9 && isaVersion[1] == 5;
+
+    // gfx950's MFMA local-read uses an unpacked/per-element tile layout, so LraTileAssignment
+    // keeps the unroll offset (noUnrollOffset forced False), bumps the fp4 input-per-thread to
+    // MIInputPerThread, and takes the MX unpacked local-read path. Distinct behavior from
+    // HasUnpackedMXScale (which is specifically the MX block-scale operand layout) even though
+    // both happen to key on gfx950 (9,5) today -- kept separate so they can diverge. Mirrors the
+    // old kernel["ISA"][:2] == (9,5) gate in Components/LraTileAssignment.
+    rv["HasUnpackedMFMALocalRead"]    = isaVersion[0] == 9 && isaVersion[1] == 5;
+
+    // gfx950's MXF4 subtile scale path reads exactly one scale per thread per MFMA, so
+    // Solution.py pins MIInputPerThreadMXSA/B to 1 (which collapses LocalReadVectorWidthMXS).
+    // Doing this for every MX kernel would drop gfx1250 MX-fp8 below one tile per scale read
+    // and make those kernels fail to generate, so it is restricted to gfx950. Distinct behavior
+    // from HasUnpackedMXScale (scale operand layout) and HasUnpackedMFMALocalRead (MFMA tile
+    // layout) even though all three key on (9,5) today -- kept separate so they can diverge.
+    // Mirrors the old tuple(state["ISA"])[:2] == (9,5) gate (alongside isMxf4SubtilePath) in
+    // SolutionStructs/Solution.py's assignProblemIndependentDerivedParameters.
+    rv["PinsMxScaleInputPerThread"]   = isaVersion[0] == 9 && isaVersion[1] == 5;
+
+    // Non-MFMA HPA dot2 (v_dot2) path, gated per data type because the arch set differs:
+    //   - half: gfx942 (9,4,2), gfx950 (9,5,0), and any gfx11 (Navi3)
+    //   - bf16: gfx950 (9,5,0) and any gfx11 -- gfx942 has no bf16 dot2
+    // Solution.py's UseDotInstruction derivation keys on these; the kernel then takes the dot2
+    // emit path instead of MFMA. Mirrors the old (ISA==(9,4,2)&&half) || ((ISA==(9,5,0)||gfx11)
+    // && (bf16||half)) literal split.
+    rv["HasDotInstructionHalf"]       = checkInList(isaVersion, {{9, 4, 2}, {9, 5, 0}}) || isaVersion[0] == 11;
+    rv["HasDotInstructionBF16"]       = checkInList(isaVersion, {{9, 5, 0}}) || isaVersion[0] == 11;
+
+    // Navi (gfx10 / gfx11, up to and including (11,5,3)) WMMA reads MIInputPerThread == mi[2]
+    // (MatrixInstK) per thread, instead of the MFMA mi[0]*mi[2]*mi[3]/wavefrontSize formula used
+    // everywhere else. gfx12 WMMA (HasWMMA_V3) is deliberately EXCLUDED by the (11,5,3) upper
+    // bound -- it takes the MFMA-style count. Read together with the orthogonal asmCaps gate
+    // (not HasMFMA) && HasWMMA. Mirrors the old IsaVersion(10,0,0) <= isa <= IsaVersion(11,5,3)
+    // range used in three places in SolutionStructs/Validators/MatrixInstruction.py (the
+    // MIInputPerThread derivation and its two validation asserts).
+    rv["UsesNaviWmmaInputPerThread"]  = isaVersion >= IsaVersion{{10, 0, 0}} && isaVersion <= IsaVersion{{11, 5, 3}};
+
+    // The subtile implementation (its own main-loop scheduler, edge masking and storeD path, see
+    // Components/Subtile) is only implemented on gfx950 and gfx1250, so Solution.py forces
+    // UseSubtileImpl off (ignoring the user request) on every other arch. Minor-wide on each:
+    // (9,5) and (12,5). Mirrors the old (isa[:2] == (9,5)) or (isa[:2] == (12,5)) gate in
+    // SolutionStructs/Solution.py's assignProblemIndependentDerivedParameters. (The gfx950-MX and
+    // gfx1250-SwizzleTensor reject() guards nearby read the derived UseSubtileImpl, not the arch.)
+    rv["SupportsSubtileImpl"]         = (isaVersion[0] == 9 && isaVersion[1] == 5)
+                                      || (isaVersion[0] == 12 && isaVersion[1] == 5);
+
+    // gfx1250's wave-tile-contiguous-A mapping assigns one M half per wave with consecutive A rows
+    // (see SolutionStructs/segment_interleave.py). depthUIteration selects it only on this arch,
+    // AND-ed with orthogonal shape params (LDSSegmentInterleave, MIWaveGroup==[2,2], not TDMSplit,
+    // MIWaveTile[0] > VectorWidthA). Exact (12,5,0); mirrors the old tuple(state["ISA"]) == (12,5,0)
+    // gate in Solution.py. The _WaveTileContiguousA reject() guards downstream read the derived
+    // flag, not the arch, so they are unaffected.
+    rv["UsesWaveTileContiguousAMapping"] = checkInList(isaVersion, {{12, 5, 0}});
+
+    // gfx950 raises the minimum global-read-increment instructions per MFMA (to 2, or 3 for MX /
+    // small MI16 tiles) so the GR advance keeps pace with the MFMA issue rate; other archs keep
+    // the default of 1. Behavioral gate used by Solution.py's MinGRIncPerMfma auto-derivation.
+    // Exact (9,5,0); mirrors the old isa == (9,5,0) literal there.
+    rv["TunesMinGRIncPerMfma"]        = checkInList(isaVersion, {{9, 5, 0}});
+
+    // gfx1200 (Navi4, (12,0)) needs the Expert-Scheduling-Mode runtime gate: when ESM is on, the
+    // kernel emits an extra runtime check (see KernelWriterAssembly / Signature, keyed on
+    // ExpertSchedulingMode > 0 && ESMRuntimeGate). Minor-wide (12,0); distinct from gfx1250 (12,5).
+    // Mirrors the old tuple(state["ISA"])[:2] == (12,0) literal in Solution.py's ESMRuntimeGate.
+    rv["NeedsEsmRuntimeGate"]         = isaVersion[0] == 12 && isaVersion[1] == 0;
+
+    // gfx950 can emit the 16-bit subtile fused paired store (_emit16bitSubtilePairedStore: HPA on
+    // wave64 via ds_bpermute / permlane16). Other archs cannot, so PostLoopStoreInNll's structural
+    // eligibility requires it. Minor-wide (9,5). Distinct from HasPermlane16Swap (exact (9,5,0),
+    // GlobalWriteBatch's plsinStorePermlane16Active) -- related gfx950 store path but a different
+    // gate/arch-set. Mirrors the old isa[:2] == (9,5) literal in Solution.py's
+    // assignPostLoopStoreInNll.
+    rv["SupportsSubtilePairedStore"]  = isaVersion[0] == 9 && isaVersion[1] == 5;
+
+    // Bucket-A (reject-guard) problem-shape capabilities. gfx1250 (12,5) is the lone exception for
+    // each -- its TDM kernel / kernarg-loader / conversion helpers cannot express these shapes --
+    // so the caps are True everywhere else (negative-polarity, like MTypeNC below). Solution.py's
+    // reject guards read them instead of spelling out isa[:2] == (12,5). One cap per feature so
+    // they can diverge; today they share the same arch condition.
+    //   - SupportsNonStridedBatched: StridedBatched=False (general batch) kernels
+    //   - SupportsNonBatched       : Batched=False kernels
+    //   - SupportsInitialStridesCD : ProblemType UseInitialStridesCD=True
+    //   - SupportsInitialStridesAB : ProblemType UseInitialStridesAB=True
+    rv["SupportsNonStridedBatched"]   = !(isaVersion[0] == 12 && isaVersion[1] == 5);
+    rv["SupportsNonBatched"]          = !(isaVersion[0] == 12 && isaVersion[1] == 5);
+    rv["SupportsInitialStridesCD"]    = !(isaVersion[0] == 12 && isaVersion[1] == 5);
+    rv["SupportsInitialStridesAB"]    = !(isaVersion[0] == 12 && isaVersion[1] == 5);
+
+    // Bucket-A (reject-guard) MX-scale / swizzle capabilities. One cap per feature.
+    //   - SupportsNoSwizzleMxScale   : MXScaleFormat=NoSwizzle. gfx1250 MX scales must be swizzled
+    //                                  (InMemorySwizzle via TDM), so negative-polarity on exactly
+    //                                  (12,5,0) -- mirrors Solution.py's state["ISA"] == (12,5,0).
+    //   - SupportsSubtileSwizzleTensor: SwizzleTensorA/B under UseSubtileImpl. The subtile swizzle
+    //                                  is validated on gfx950 only; gfx1250 swizzles take the
+    //                                  swizzled-TDM path, so negative-polarity on (12,5).
+    //   - SupportsOneSidedMxScale    : one-sided (decoupled) MX scales. Implemented only on gfx1250
+    //                                  TDM kernels, so positive-polarity on (12,5) -- gfx1250 is the
+    //                                  lone arch that supports it.
+    rv["SupportsNoSwizzleMxScale"]     = !checkInList(isaVersion, {{12, 5, 0}});
+    rv["SupportsSubtileSwizzleTensor"] = !(isaVersion[0] == 12 && isaVersion[1] == 5);
+    rv["SupportsOneSidedMxScale"]      = isaVersion[0] == 12 && isaVersion[1] == 5;
+
+    // Bucket-A (reject-guard) gfx950 MX-pipeline capabilities. One cap per feature.
+    //   - SupportsHostPreSwizzleMxScale: the HostPreSwizzle (host pre-swizzled BufferLoad) MX scale
+    //                                   pipeline. gfx950 is the only arch that implements it, so
+    //                                   positive-polarity on exactly (9,5,0) -- mirrors Solution.py's
+    //                                   isGfx950 == (9,5,0), which both picks the HostPreSwizzle
+    //                                   default and gates the "only on gfx950" reject.
+    //   - RequiresSubtileImplForMxScale: on gfx950, MX (MXBlock) solutions must use UseSubtileImpl;
+    //                                   mirrors isa[:2] == (9,5), positive-polarity (9,5) wide.
+    rv["SupportsHostPreSwizzleMxScale"] = checkInList(isaVersion, {{9, 5, 0}});
+    rv["RequiresSubtileImplForMxScale"] = isaVersion[0] == 9 && isaVersion[1] == 5;
+
+    // Bucket-A (reject-guard) MFMA / A2A instruction-legality capabilities. One cap per feature.
+    //   - SupportsFusedA2A      : the non-Gemm FusedA2A SdmaPacketEmitter packet layout is gfx9
+    //                             only (gfx94x/gfx95x). Mirrors isa[:2] in {(9,4),(9,5)}, positive.
+    //   - SupportsGemmA2A       : the GemmA2A FusedA2A variant additionally runs on gfx1250.
+    //                             Mirrors isa[:2] in {(9,4),(9,5),(12,5)}, positive.
+    //   - SupportsSmallKInt8Mfma: v_mfma_i32_32x32x8 / v_mfma_i32_16x16x16. Deprecated on gfx94x,
+    //                             still available elsewhere -> negative-polarity on (9,4).
+    //   - SupportsMfma4x4x4x4    : the [4,4,4,4] MFMA shape (double, SIA3) is enabled only on
+    //                             gfx90a. Mirrors state["ISA"] == (9,0,10), positive-polarity exact.
+    rv["SupportsFusedA2A"]       = isaVersion[0] == 9 && (isaVersion[1] == 4 || isaVersion[1] == 5);
+    rv["SupportsGemmA2A"]        = (isaVersion[0] == 9 && (isaVersion[1] == 4 || isaVersion[1] == 5))
+                                   || (isaVersion[0] == 12 && isaVersion[1] == 5);
+    rv["SupportsSmallKInt8Mfma"] = !(isaVersion[0] == 9 && isaVersion[1] == 4);
+    rv["SupportsMfma4x4x4x4"]    = checkInList(isaVersion, {{9, 0, 10}});
+
+    // Bucket-A (reject-guard) misc-validation capabilities. One cap per feature.
+    //   - SupportsOutputPeerD           : the OutputPeerD second-D (system-scope) store is validated
+    //                                     only on gfx1250. Mirrors state["ISA"] == (12,5,0), exact.
+    //   - AppliesFp4Fp6WmmaRestrictions : gfx1250 Assembly fp4/fp6 (WMMA) kernels carry the edge/tail
+    //                                     element-multiple + LDSTr restrictions (and the fp4 32x16
+    //                                     opcode gate). Mirrors isa[:2] == (12,5), positive wide.
+    rv["SupportsOutputPeerD"]           = checkInList(isaVersion, {{12, 5, 0}});
+    rv["AppliesFp4Fp6WmmaRestrictions"] = isaVersion[0] == 12 && isaVersion[1] == 5;
+
+    // Codegen-derivation capability: pick the gfx950 MX-block LocalReadVectorWidth derivation
+    // (calLRVWFor950MX: 6-bit-float widths + MIInputPerThread tie-in) over the generic calLRVW.
+    // Mirrors state["ISA"] == (9,5,0), positive-polarity exact.
+    rv["UsesMxBlockLrvwCalc"]           = checkInList(isaVersion, {{9, 5, 0}});
+
+    // gfx950 has v_permlane16_swap_b32, so its wave64 MI16 paired dwordx4 stores can assemble
+    // the eight rows with two in-place permlane16 swaps instead of ds_bpermute x4 + s_waitcnt +
+    // v_permlane32_swap x2. Other archs lack the instruction (or the matching lane layout) and
+    // keep the ds_bpermute path. Exact (9,5,0); mirrors the old kernel["ISA"] == (9,5,0) gate in
+    // GlobalWriteBatch's plsinStorePermlane16Active.
+    rv["HasPermlane16Swap"]           = checkInList(isaVersion, {{9, 5, 0}});
+
+    // gfx950 is the only arch with hand-authored custom main-loop schedules (CMS). Feature
+    // availability, not a hardware instruction: GlobalParameters/Solution resolve the kernel's
+    // UseCustomMainLoopSchedule flag through Components/CustomSchedule's hasCustomSchedule, which
+    // only offers a schedule on gfx950. Exact (9,5,0); mirrors the old kernel["ISA"] == (9,5,0).
+    rv["HasCustomMainLoopSchedule"]   = checkInList(isaVersion, {{9, 5, 0}});
 
     // Explicit cache fences and VMEM flags for inter-workgroup synchronization.
     // MTypeNC determines whether L2 writeback/device-scope invalidation is needed.

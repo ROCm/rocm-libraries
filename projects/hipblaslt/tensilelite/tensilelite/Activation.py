@@ -33,7 +33,7 @@ from rocisa.code import Module, TextBlock
 from rocisa.container import VCC, EXEC, vgpr, sgpr, HolderContainer, RegisterContainer, Holder, \
     SDWAModifiers, VOP3PModifiers
 from rocisa.enum import InstType, HighBitSel, SelectBit, UnusedBit
-from rocisa.instruction import Instruction, SMovB32, SNop, SSetMask, VAddF16, VAddF32, \
+from rocisa.instruction import Instruction, SMovB32, SNop, SNopTransOpWait, SMovMask, VAddF16, VAddF32, \
     VAddPKF16, VAndB32, VCmpGEF16, VCmpGEF32, VCmpGEF64, VCmpGEI32, VCmpGTF16, VCmpGTF32, \
     VCmpGTF64, VCmpGTI32, VCmpXClassF32, VCmpXLtF32, VCndMaskB16, VCndMaskB32, VExpF16, VExpF32, VFmaF16, \
     VFmaF32, VFmaPKF16, VMaxF16, VMaxF32, VMaxF64, VMaxI32, VMaxPKF16, VMed3I32, VMinF16, VMinF32, \
@@ -335,6 +335,12 @@ class ActivationModule:
         # We only need to run CombineInstructions if the called module calls another
         # module inside.
         self.needCombine = False
+        # gfx1250 logical-IR migration (stage-2): set by the caller when the activation
+        # stream will be flipped to LogicalLeaf, so postProcess defers its build-time
+        # coefficient passes to the C++ LogicalPeepholePass. For a composite activation
+        # (needCombine) this skips BOTH CombineInstructions and ConvertCoeffToHex (they
+        # are coupled through getMagic), which the peephole reproduces fold-then-hex.
+        self.skipCombine = False
         # Cache
         self.cacheDict = {}
         self.useCache = False
@@ -408,9 +414,18 @@ class ActivationModule:
         return usage
 
     def postProcess(self, cDataType, module):
-        if self.needCombine:
+        # gfx1250 logical-IR migration (stage-2): on the trial/logicalize path a
+        # composite activation (needCombine) hands BOTH build-time coefficient passes
+        # to the C++ LogicalPeepholePass -- CombineInstructions (FuseInstruction) and
+        # ConvertCoeffToHex. They must move together: ConvertCoeffToHex/getMagic hexes
+        # the fused exp coefficient, so fusion must see the original double first, then
+        # the hex is re-applied in C++ (fold-then-hex). Non-composite activations keep
+        # ConvertCoeffToHex here (nothing fuses, no precision coupling).
+        deferToPeephole = self.needCombine and self.skipCombine
+        if self.needCombine and not self.skipCombine:
             CombineInstructions(module)
-        module = ConvertCoeffToHex(module, cDataType, self.usePK)
+        if not deferToPeephole:
+            module = ConvertCoeffToHex(module, cDataType, self.usePK)
         return module
 
     def assignGpr(self, module, vgprIdx, sgprIdx):
@@ -418,6 +433,19 @@ class ActivationModule:
         gprIdx = [vgprIdx, sgprIdx]
         for idx, pf in enumerate(patternPrefix):
             module = HolderToGpr(module, gprIdx[idx], pf)
+        return module
+
+    def deferAssignGpr(self, module, vgprIdx, sgprIdx):
+        # gfx1250 logical-IR migration (Phase 4, HolderToGpr port): on the activation
+        # logicalize path, DON'T resolve Holders to physical GPRs here. Instead stamp
+        # the per-regType base onto each index-Holder and leave it a HolderContainer,
+        # so the stream flips to LogicalLeaf carrying neutral holders. The base + idx
+        # add is deferred to the C++ converter (toStinkyRegister), which yields the
+        # same numeric register as HolderToGpr -> byte-identical with the native path.
+        patternPrefix = ["v", "s"]
+        gprIdx = [vgprIdx, sgprIdx]
+        for idx, pf in enumerate(patternPrefix):
+            module = StampHolderBase(module, gprIdx[idx], pf)
         return module
 
     def setUsePK(self, usePK):
@@ -437,6 +465,9 @@ class ActivationModule:
 
     def setAlt(self, alt: bool):
         self.isAlt = alt
+
+    def setSkipCombine(self, skip: bool):
+        self.skipCombine = skip
 
     ################################################################################
     ################################################################################
@@ -497,11 +528,9 @@ class ActivationModule:
                                                   src0_sel=sb), comment=comment))
 
     def addTransF16Halfwise(self, module, InstCls, vgprIdx, comment):
-        ti = rocIsa.getInstance()
         for i in range(0, 2):
             self.addTransF16Half(module, InstCls, vgprIdx, i, comment)
-            if ti.getArchCaps()["TransOpWait"]:
-                module.add(SNop(waitState=0, comment="1 wait states"))
+            module.add(SNopTransOpWait(comment="1 wait states"))
 
     def addCmpF16Half(self, module, CmpCls, src0, src1, i, comment):
         # f16 compare into VCC over half `i`; src0 is the VGPR, src1 a scalar/immediate.
@@ -599,7 +628,6 @@ class ActivationModule:
         return module
 
     def getExpModule(self, cDataType, vgprIn, vgprOut):
-        ti = rocIsa.getInstance()
         module = Module("Exp")
         if cDataType.isHalf():
             sgprMagic = self.getSgpr(1)
@@ -611,13 +639,15 @@ class ActivationModule:
                 # Scalar path: f16 in the low half, tag .l on true16 (no-op on legacy).
                 module.add(VMulF16(dst=t16(self.vgprPrefix(vgprOut), HighBitSel.LOW), src0=sgpr(Holder(idx=sgprMagic)), src1=t16(self.vgprPrefix(vgprIn), HighBitSel.LOW), comment="exp step 1"))
                 module.add(VExpF16(dst=t16(self.vgprPrefix(vgprOut), HighBitSel.LOW), src=t16(self.vgprPrefix(vgprOut), HighBitSel.LOW), comment="exp step 2"))
-                if ti.getArchCaps()["TransOpWait"]:
-                    module.add(SNop(waitState=0, comment="1 wait states"))
+                # Sink the TransOpWait hazard into the composite: gfx9 keeps the s_nop,
+                # gfx1250 drops it (delay-alu TRANS32_DEP covers it; the logical
+                # CompositeInstructionLoweringPass empty-expansion deletes the composite).
+                module.add(SNopTransOpWait(comment="1 wait states"))
         elif cDataType.isSingle():
             module.add(VMulF32(dst=self.vgprPrefix(vgprOut), src0=math.log(math.e,2), src1=self.vgprPrefix(vgprIn), comment="exp step 1"))
             module.add(VExpF32(dst=self.vgprPrefix(vgprOut), src=self.vgprPrefix(vgprOut), comment="exp step 2" ))
-            if ti.getArchCaps()["TransOpWait"]:
-                module.add(SNop(waitState=0, comment="1 wait states"))
+            # Sink the TransOpWait hazard into the composite (see getExpModule f16 above).
+            module.add(SNopTransOpWait(comment="1 wait states"))
         else:
             raise RuntimeError("Unsupported data type %s."%cDataType.toDevice("HIP"))
         return module
@@ -740,7 +770,6 @@ class ActivationModule:
         return module
 
     def getSigmoidModule(self, cDataType, vgprIn, vgprOut):
-        ti = rocIsa.getInstance()
         self.needCombine = True
         module = Module("Sigmoid")
         if cDataType.isHalf():
@@ -751,8 +780,7 @@ class ActivationModule:
                                      vop3=VOP3PModifiers(op_sel_hi=[0,1,1]), comment="1 + exp(-x)"))
                 for i in range(0, 2):
                     self.addTransF16Half(module, VRcpF16, vgprOut, i, "1 / (1 + exp(-x))")
-                if ti.getArchCaps()["TransOpWait"]:
-                    module.add(SNop(waitState=0, comment="1 wait states"))
+                module.add(SNopTransOpWait(comment="1 wait states"))
             else:
                 # Scalar path: f16 value lives in the low half. t16(LOW) tags .l on
                 # true16 targets and is a no-op on non-true16 targets (legacy output
@@ -762,21 +790,18 @@ class ActivationModule:
                 module.add(self.getExpModule(cDataType, vgprOut, vgprOut))
                 module.add(VAddF16(dst=t16(self.vgprPrefix(vgprOut), low), src0=1.0, src1=t16(self.vgprPrefix(vgprOut), low), comment="1 + exp(-x)"))
                 module.add(VRcpF16(dst=t16(self.vgprPrefix(vgprOut), low), src=t16(self.vgprPrefix(vgprOut), low), comment="1 / (1 + exp(-x))"))
-                if ti.getArchCaps()["TransOpWait"]:
-                    module.add(SNop(waitState=0, comment="1 wait states"))
+                module.add(SNopTransOpWait(comment="1 wait states"))
         elif cDataType.isSingle():
             module.add(VMulF32(dst=self.vgprPrefix(vgprOut), src0=-1.0, src1=self.vgprPrefix(vgprIn), comment=" x = -x"))
             module.add(self.getExpModule(cDataType, vgprOut, vgprOut))
             module.add(VAddF32(dst=self.vgprPrefix(vgprOut), src0=1.0, src1=self.vgprPrefix(vgprOut), comment="1 + exp(-x)" ))
             module.add(VRcpF32(dst=self.vgprPrefix(vgprOut), src=self.vgprPrefix(vgprOut), comment="1 / (1 + exp(-x))" ))
-            if ti.getArchCaps()["TransOpWait"]:
-                module.add(SNop(waitState=0, comment="1 wait states"))
+            module.add(SNopTransOpWait(comment="1 wait states"))
         else:
             raise RuntimeError("Unsupported data type %s."%cDataType.toDevice("HIP"))
         return module
 
     def getTanhModule(self, cDataType, vgprIn, vgprOut, activationAlpha, activationBeta):
-        ti = rocIsa.getInstance()
         self.needCombine = True
         module = Module("Tanh")
         if cDataType.isHalf():
@@ -806,8 +831,7 @@ class ActivationModule:
                 module.add(self.getExpModule(cDataType, vgprOut, vgprOut))
                 module.add(VAddF16(dst=t16(self.vgprPrefix(vgprOut), low), src0=1.0, src1=t16(self.vgprPrefix(vgprOut), low), comment="e^2x + 1"))
                 module.add(VRcpF16(dst=t16(self.vgprPrefix(vgprOut), low), src=t16(self.vgprPrefix(vgprOut), low), comment="1 / (1 + exp(-x))"))
-                if ti.getArchCaps()["TransOpWait"]:
-                    module.add(SNop(waitState=0, comment="1 wait states")) #workaround for emulator
+                module.add(SNopTransOpWait(comment="1 wait states"))
                 module.add(VFmaF16(dst=t16(self.vgprPrefix(vgprOut), low), src0=-2.0, src1=t16(self.vgprPrefix(vgprOut), low), src2=1.0, comment="tanh(x) = (1 / (e^2x + 1)) * (-2) + 1"))
                 if activationBeta:
                     module.add(VMulF16(dst=t16(self.vgprPrefix(vgprOut), low), src0=sgpr(activationBeta), src1=t16(self.vgprPrefix(vgprOut), low), comment="beta * tanh(x)"))
@@ -820,8 +844,7 @@ class ActivationModule:
             module.add(self.getExpModule(cDataType, vgprOut, vgprOut))
             module.add(VAddF32(dst=self.vgprPrefix(vgprOut), src0=1.0, src1=self.vgprPrefix(vgprOut), comment="e^2x + 1"))
             module.add(VRcpF32(dst=self.vgprPrefix(vgprOut), src=self.vgprPrefix(vgprOut), comment="1 / (e^2x + 1)"))
-            if ti.getArchCaps()["TransOpWait"]:
-                module.add(SNop(waitState=0, comment="1 wait states")) #workaround for emulator
+            module.add(SNopTransOpWait(comment="1 wait states"))
             module.add(VFmaF32(dst=self.vgprPrefix(vgprOut), src0=-2.0, src1=self.vgprPrefix(vgprOut), src2=1.0, comment="(-2) * (1 / (e^2x + 1)) + 1"))
             if activationBeta:
                 module.add(VMulF32(dst=self.vgprPrefix(vgprOut), src0=sgpr(activationBeta), src1=self.vgprPrefix(vgprOut), comment="beta * tanh(x)"))
@@ -830,7 +853,6 @@ class ActivationModule:
         return module
 
     def getDGeluModule(self, cDataType, vgprIn, vgprOut):
-        ti = rocIsa.getInstance()
         self.needCombine = True
         module = Module("Gradient Gelu")
         # x1 = (0.0535161 * pow(x, 3) + 0.398942 * x)
@@ -861,8 +883,7 @@ class ActivationModule:
                 module.add(VAddF32(dst=self.vgprPrefix(vgprOut), src0=vgpr(Holder(idx=vgprTemp3)), src1=vgpr(Holder(idx=vgprTemp1)), comment="out = e^xx + e^-xx"))
                 module.add(VSubF32(dst=vgpr(Holder(idx=vgprTemp1)), src0=vgpr(Holder(idx=vgprTemp3)), src1=vgpr(Holder(idx=vgprTemp1)), comment="tmp1 = e^xx - e^-xx"))
                 module.add(VRcpF32(dst=vgpr(Holder(idx=vgprTemp3)), src=self.vgprPrefix(vgprOut), comment="tmp3 = 1/out"))
-                if ti.getArchCaps()["TransOpWait"]:
-                    module.add(SNop(waitState=0, comment="1 wait states")) #workaround for emulator
+                module.add(SNopTransOpWait(comment="1 wait states"))
                 module.add(VMulF32(dst=vgpr(Holder(idx=vgprTemp3)), src0=vgpr(Holder(idx=vgprTemp1)), src1=vgpr(Holder(idx=vgprTemp3)), comment="tmp3 = tmp1 * tmp3"))
                 if self.enableGuard:
                     module.add(SMovB32(dst=sgpr(Holder(idx=sgprTemp)), src=hex(0x200), comment="move magic number to sgpr"))
@@ -870,12 +891,11 @@ class ActivationModule:
                     module.add(VMovB32(dst=vgpr(Holder(idx=vgprTemp3)), src=hex(0x3f800000), comment="tmp3 = 1 if True"))
                     module.add(VCmpXLtF32(dst=EXEC(), src0=vgpr(Holder(idx=vgprTemp2)), src1=0, comment="check if x < 0" ))
                     module.add(VMovB32(dst=vgpr(Holder(idx=vgprTemp3)), src=hex(0xbf800000), comment="tmp3 = -1 if True"))
-                    module.add(SSetMask(dst=EXEC(), src=-1, comment="reset mask" ))
+                    module.add(SMovMask(dst=EXEC(), src=-1, comment="reset mask" ))
                 module.add(VMulF32(dst=vgpr(Holder(idx=vgprTemp1)), src0=0.5, src1=vgpr(Holder(idx=vgprTemp3)), comment="tmp1 = 0.5 * tmp1"))
                 module.add(VMulF32(dst=self.vgprPrefix(vgprOut), src0=self.vgprPrefix(vgprOut), src1=self.vgprPrefix(vgprOut), comment="out = out * out"))
                 module.add(VRcpF32(dst=self.vgprPrefix(vgprOut), src=self.vgprPrefix(vgprOut), comment="out = 1/out"))
-                if ti.getArchCaps()["TransOpWait"]:
-                    module.add(SNop(waitState=0, comment="1 wait states")) #workaround for emulator
+                module.add(SNopTransOpWait(comment="1 wait states"))
             else:
                 module.add(self.getTanhModule(cDataType, Holder(idx=vgprTemp1), vgprOut, "", ""))
                 module.add(VMulF32(dst=vgpr(Holder(idx=vgprTemp1)), src0=-1.0, src1=vgpr(Holder(idx=vgprTemp1)), comment="tmp1 = -tmp1"))
@@ -884,8 +904,7 @@ class ActivationModule:
                 module.add(VMulF32(dst=vgpr(Holder(idx=vgprTemp1)), src0=0.5, src1=self.vgprPrefix(vgprOut), comment="tmp1 = 0.5 * tmp1"))
                 module.add(VMulF32(dst=vgpr(Holder(idx=vgprTemp3)), src0=vgpr(Holder(idx=vgprTemp3)), src1=vgpr(Holder(idx=vgprTemp3)), comment="out = out * out"))
                 module.add(VRcpF32(dst=self.vgprPrefix(vgprOut), src=vgpr(Holder(idx=vgprTemp3)), comment="out = 1/out"))
-                if ti.getArchCaps()["TransOpWait"]:
-                    module.add(SNop(waitState=0, comment="1 wait states")) #workaround for emulator
+                module.add(SNopTransOpWait(comment="1 wait states"))
             coef = floatUnion(f=4)
             module.add(VMulF32(dst=self.vgprPrefix(vgprOut), src0=hex(coef.u), src1=self.vgprPrefix(vgprOut), comment="out = 4 * out"))
             module.add(VFmaF32(dst=self.vgprPrefix(vgprOut), src0=self.vgprPrefix(vgprOut), src1=vgpr(Holder(idx=vgprTemp2)), src2=vgpr(Holder(idx=vgprTemp1)), comment="out = out * tmp2 + tmp1"))
@@ -895,7 +914,6 @@ class ActivationModule:
         return module
     
     def getDReluModule(self, cDataType, vgprIn, vgprOut):
-        ti = rocIsa.getInstance()
         self.needCombine = True
         module = Module("Gradient Relu")
         if cDataType.isSingle():
@@ -1331,6 +1349,31 @@ def HolderToGpr(module, idx, pf):
                     if isinstance(param, HolderContainer) and param.regType == pf:
                         param.setRegNum(idx)
                         item.setSrc(itemIdx, param.getCopiedRC())
+    return module
+
+def StampHolderBase(module, idx, pf):
+    # gfx1250 logical-IR migration (Phase 4, HolderToGpr port): same walk as
+    # HolderToGpr, but instead of resolving the index-Holder to a physical
+    # RegisterContainer (setRegNum + getCopiedRC) we only record the base
+    # (setResolveBase) and KEEP it a HolderContainer. The base + idx add happens
+    # later in the C++ converter (toStinkyRegister). Mirrors HolderToGpr's dst/src
+    # structure so it covers exactly the same operands.
+    for itemIdx, item in enumerate(module.items()):
+        if isinstance(item, Module):
+            newItem = StampHolderBase(item, idx, pf)
+            module.setItem(itemIdx, newItem)
+        elif isinstance(item, SNop):
+            pass
+        elif isinstance(item, Instruction):
+            if isinstance(item.dst, HolderContainer) and item.dst.regType == pf:
+                d = item.dst
+                d.setResolveBase(idx)
+                item.dst = d
+            if item.srcs:
+                for srcIdx, param in enumerate(item.srcs):
+                    if isinstance(param, HolderContainer) and param.regType == pf:
+                        param.setResolveBase(idx)
+                        item.setSrc(srcIdx, param)
     return module
 
 def addSpace(alignStr, str):

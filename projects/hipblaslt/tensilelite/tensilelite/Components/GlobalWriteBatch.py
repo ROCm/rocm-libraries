@@ -20,6 +20,7 @@
 # CTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ################################################################################
 
+import rocisa
 from ..ExecutionPolicy import isPersistent
 from rocisa.code import Label, Module, RegSet, TextBlock
 from rocisa.container import SMEMModifiers, VOP3PModifiers, MUBUFModifiers, GLOBALModifiers, \
@@ -39,8 +40,8 @@ from rocisa.instruction import BufferAtomicAddF32, BufferAtomicCmpswapB32, \
   VAddI32, VAddPKF16, VAddPKF32, VAddU32, VBfeI32, VCmpEQU32, VCmpGEI32, VCmpGtU32, \
   VCmpNeU32, VCmpNeU64, VCndMaskB32, VCvtBF8toF32, VCvtF16toF32, VCvtF32toF16, VCvtF32toI32, \
   VCvtFP8toF32, VCvtI32toF32, VCvtPkBF8toF32, VCvtPkF32toBF16, VCvtPkF32toFP16, VCvtPkFP8toF32, \
-  VFmaF32, VFmaF64, VFmaPKF32, VFmaMixF32, VAndB32, VLShiftLeftB32, VPermlane16SwapB32, VPermlane32SwapB32, \
-  VLShiftRightB32, VMacF32, VSubU32, VMadMixF32, VMaxF32, VMovB32, VMovB64, VMulF32, VMulF64, \
+  VFmaF32, VFmaF64, VFmaPKF32, VMixMacF32, VAndB32, VLShiftLeftB32, VPermlane16SwapB32, VPermlane32SwapB32, \
+  VLShiftRightB32, VMacF32, VSubU32, VMaxF32, VMovB32, VMovB64, VMulF32, VMulF64, \
   VMulLOU32, VMulPKF16, VMulPKF32, VPackF16toB32, VReadfirstlaneB32, VRndneF32, VCvtBF16toFP32
 from rocisa.functions import scalarUInt32DivideAndRemainder, vectorStaticMultiply
 
@@ -57,8 +58,12 @@ from ..AsmAddressCalculation import AddrCalculation
 from ..Components.PackData import formatting, PackData_F16, PackData_BF16, PackData_FLOAT8, PackData_FLOAT8_fnuz
 from ..Components.TDMStoreInst import emitTDMStoreFlush, emitTDMStoreLoadC, emitTDMStoreLoadCElement, emitTDMStoreSetup, emitTDMStoreStaging, \
   hasEpilogueSideEffects, storeRemapVectorWidth, tdmStorePitch
-from rocisa.instruction import ECvtF16toF32, ECvtPkFP8toF32, ECvtPkBF8toF32
+from rocisa.instruction import ECvtF16toF32, ECvtPkFP8toF32, ECvtPkBF8toF32, ECvtFP8toF32, ECvtBF8toF32
+# Width-neutral wave-mask ops (W2): rocisa ctor picks b32/b64 from the wave size,
+# so the front-end no longer hard-selects by WavefrontSize.
+from rocisa.instruction import SMovMask, SOrMask, SAndMask, SOrSaveExecMask, SBfmMask
 from ..KernelWriterModules import hasSequentialValuC, accToArchMapper, getAccToArchLen
+from ..ir import logical_region, maybe_logical_leaf
 # NOTE: fusedA2AKernArgLayout / FUSED_A2A_MAX_RANKS are imported lazily inside the
 # fused-A2A methods (from .Signature) to avoid a circular import at module load time
 # (Component.py does `from .Components import *`, which re-enters this module).
@@ -95,7 +100,8 @@ def plsinStorePermlane16Active(kernel, weaveGroups) -> bool:
     # the pair gaps hold last-K MFMAs and the WAR fence argument above applies.
     if not plsinStoreScope(kernel):
         return False
-    if tuple(kernel.get("ISA", ())) != (9, 5, 0):
+    isa = tuple(kernel.get("ISA", ()))
+    if len(isa) < 3 or not rocisa.archCapsForIsa(isa[:3]).get("HasPermlane16Swap"):
         return False
     if kernel.get("MatrixInstM") != 16:
         return False
@@ -112,7 +118,7 @@ def serialStoreFenceWaitStates(kernel, weaveGroups) -> int:
     """Wait states between a paired ``buffer_store_dwordx4`` and the next pair's
     convert into the same pack quad. One wherever the store already uses permlane16;
     two where only the store cacheline align put the serial store on it. Gated on
-    ``plsinStorePermlane16Active`` (ISA (9,5,0)) so the widened fence stays on the
+    ``plsinStorePermlane16Active`` (HasPermlane16Swap archCap) so the widened fence stays on the
     gfx950 cacheline align path -- off gfx950 the serial store keeps ds_bpermute and never needs it."""
     if (_isSerialFenceTile(kernel) and weaveGroups is None and storeCachelineAlignEnabled(kernel)
             and plsinStorePermlane16Active(kernel, weaveGroups)):
@@ -520,16 +526,16 @@ class GlobalWriteBatchWriter:
     return "globalWriteBatch (Atomic)" if self.atomic else "globalWriteBatch (Non atomic)"
 
   def getEdgeMovInstType(self):
-    return SMovB32 if self.wavelen == 32 else SMovB64
+    return SMovMask
 
   def getEdgeOrInstType(self):
-    return SOrB32 if self.wavelen == 32 else SOrB64
+    return SOrMask
 
   def getEdgeAndInstType(self):
-    return SAndB32 if self.wavelen == 32 else SAndB64
+    return SAndMask
 
   def getSOrSaveExecType(self):
-    return SOrSaveExecB32 if self.wavelen == 32 else SOrSaveExecB64
+    return SOrSaveExecMask
 
   @staticmethod
   def clsMaxNIter(kernel) -> int:
@@ -954,12 +960,9 @@ class GlobalWriteBatchWriter:
       if kernel["_GlobalAccumulation"]:
         module.add(VAddF32(dst, src0, src1, comment=comment))
       elif kernel["ProblemType"]["HighPrecisionAccumulate"]:
-        if self.parentWriter.states.asmCaps["v_fma_mix_f32"]:
-          module.add(VFmaMixF32(dst, src0, 1, src1, comment=comment))
-        elif self.parentWriter.states.asmCaps["v_mad_mix_f32"]:
-          module.add(VMadMixF32(dst, src0, 1, src1, comment=comment))
-        else:
-          assert False, "No valid v_mad_mix_f32 equivalent"
+        # Capability-neutral mixed-precision MAC; the v_fma_mix_f32/v_mad_mix_f32
+        # choice is resolved in rocisa's VMixMacF32 ctor from asmCaps.
+        module.add(VMixMacF32(dst, src0, 1, src1, comment=comment))
       else:
         module.add(VAddPKF16(dst, src0, src1, comment))
     elif kernel["ProblemType"]["DataType"].isInt8x4() or kernel["ProblemType"]["DataType"].isInt8():
@@ -1317,6 +1320,14 @@ class GlobalWriteBatchWriter:
               if (self.kernel["GlobalSplitU"] == 1) and (self.kernel["ProblemType"]["ComputeDataType"].isSingle() and self.kernel["ProblemType"]["DataType"].isInt8()):
                 srcRegName = rh.getParams()[2].getCompleteRegName()
                 module.add(VCvtI32toF32(dst=vgpr(srcRegName), src=vgpr(srcRegName), comment="Convert MI out reg to fp32"))
+              # epilogue [G] acc->arch resolve-then-flip (LB-1): the Holder is
+              # resolved above by replaceHolder on the rocisa inst (leaf-blind
+              # dynamic_cast), so lower the *resolved* inst to a LogicalLeaf here.
+              # maybe_logical_leaf is a no-op off region/gfx1250/trial; gated off
+              # subtile (which emits pure rocisa via str()).
+              if not self.kernel["UseSubtileImpl"]:
+                with logical_region("epilogueMulAlpha"):
+                  rh = maybe_logical_leaf(rh)
               module.add(rh)
 
 
@@ -1726,7 +1737,14 @@ class GlobalWriteBatchWriter:
         for vi in range(self.gwvw):
           # loop over registers within one scalar
           for rIdx in range(0, regsPerScalar):
-            module.add(replaceHolder(self.codeAccVgprRead.popFirstItem(), self._epilogueStagingReg(elementIdx, vi, rIdx)))
+            # upstream refactored the staging-reg index into _epilogueStagingReg;
+            # keep the epilogue [G] acc->arch resolve-then-flip (LB-1) on top of it.
+            rh = replaceHolder(self.codeAccVgprRead.popFirstItem(), self._epilogueStagingReg(elementIdx, vi, rIdx))
+            # see codeMulAlpha above.
+            if not self.kernel["UseSubtileImpl"]:
+              with logical_region("epilogueAccVgprRead"):
+                rh = maybe_logical_leaf(rh)
+            module.add(rh)
 
       if self.kernel["MIArchVgpr"] and self.kernel["LocalSplitU"] > 1:
         self.parentWriter.states.c.startVgprValu = tmpStartVgprValuC
@@ -1811,6 +1829,10 @@ class GlobalWriteBatchWriter:
               if (self.kernel["GlobalSplitU"] == 1) and (self.kernel["ProblemType"]["ComputeDataType"].isSingle() and self.kernel["ProblemType"]["DataType"].isInt8()):
                 srcRegName = rh.getParams()[2].getCompleteRegName()
                 elementAlpha.add(VCvtI32toF32(dst=vgpr(srcRegName), src=vgpr(srcRegName), comment="Convert MI out reg to fp32"))
+              # epilogue [G] acc->arch resolve-then-flip (LB-1): see codeMulAlpha above.
+              if not self.kernel["UseSubtileImpl"]:
+                with logical_region("epilogueMulAlpha"):
+                  rh = maybe_logical_leaf(rh)
               elementAlpha.add(rh)
             if interleaveAlpha:
               self._alphaPerElement[elementIdx] = elementAlpha
@@ -4108,7 +4130,7 @@ class GlobalWriteBatchWriter:
     # offset 0.  See Signature.py's FUSED_A2A_MAX_RANKS comment for why the S_BFM
     # width field bounds W to 31 and why that bound must not silently drift.
     maskReg  = sgpr(drainTmp) if self.wavelen == 32 else sgpr(drainTmp, 2)
-    maskInst = SBfmB32       if self.wavelen == 32 else SBfmB64
+    maskInst = SBfmMask
     module.add(maskInst(dst=maskReg, src0=sgpr(c3WSgpr), src1=0,
                         comment="fused-A2A: (1 << W) - 1, one lane per peer flag slot"))
     module.add(self.getEdgeMovInstType()(dst=EXEC(), src=maskReg,
@@ -6505,15 +6527,9 @@ class GlobalWriteBatchWriter:
           # Generate single f32 code if edge is detected.
           isPK = False
           if ((vi + 1) == self.gwvw) and ((self.gwvw % 2) == 1):
-            if self.parentWriter.states.archCaps["VOP3ByteSel"]:
-              sb = 0 if self.gwvw == 1 else 1
-              if not self.amdClangVersion.major >= 19:
-                module.add(VCvtFP8toF32(dst=vgpr(tmpVgpr), src=vgpr(dataCExternal), vop3=VOP3PModifiers(op_sel=[0,sb])))
-              else:
-                module.add(VCvtFP8toF32(dst=vgpr(tmpVgpr), src=vgpr(dataCExternal), vop3=VOP3PModifiers(byte_sel=[sb])))
-            else:
-              sb = SelectBit.BYTE_0 if self.gwvw == 1 else SelectBit.BYTE_2
-              module.add(VCvtFP8toF32(dst=vgpr(tmpVgpr), src=vgpr(dataCExternal), sdwa=SDWAModifiers(src0_sel=sb)))
+            module.add(ECvtFP8toF32(dst=vgpr(tmpVgpr), src=vgpr(dataCExternal),
+                                    hiByte=(self.gwvw != 1),
+                                    byteSelSyntax=(self.amdClangVersion.major >= 19)))
           # Original packed route
           elif vi%2 == 1:
             continue
@@ -6533,15 +6549,9 @@ class GlobalWriteBatchWriter:
           # Generate single f32 code if edge is detected.
           isPK = False
           if ((vi + 1) == self.gwvw) and ((self.gwvw % 2) == 1):
-            if self.parentWriter.states.archCaps["VOP3ByteSel"]:
-              sb = 0 if self.gwvw == 1 else 1
-              if not self.amdClangVersion.major >= 19:
-                module.add(VCvtBF8toF32(dst=vgpr(tmpVgpr), src=vgpr(dataCExternal), vop3=VOP3PModifiers(op_sel=[0,sb])))
-              else:
-                module.add(VCvtBF8toF32(dst=vgpr(tmpVgpr), src=vgpr(dataCExternal), vop3=VOP3PModifiers(byte_sel=[sb])))
-            else:
-              sb = SelectBit.BYTE_0 if self.gwvw == 1 else SelectBit.BYTE_2
-              module.add(VCvtBF8toF32(dst=vgpr(tmpVgpr), src=vgpr(dataCExternal), sdwa=SDWAModifiers(src0_sel=sb)))
+            module.add(ECvtBF8toF32(dst=vgpr(tmpVgpr), src=vgpr(dataCExternal),
+                                    hiByte=(self.gwvw != 1),
+                                    byteSelSyntax=(self.amdClangVersion.major >= 19)))
           # Original packed route
           elif vi%2 == 1:
             continue

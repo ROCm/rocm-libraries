@@ -24,7 +24,7 @@ from rocisa import countInstruction
 from rocisa.code import Module, Label, RegSet, ValueSet
 from rocisa.container import ContinuousRegister, EXEC, SMEMModifiers, MUBUFModifiers, FLATModifiers, vgpr, sgpr, mgpr, replaceHolder, VCC
 from rocisa.enum import CacheScope
-from rocisa.instruction import SAddCU32, SAddU32, SAndB32, SLoadB32, SStoreB32, SBranch, \
+from rocisa.instruction import SMovMask, SAddCU32, SAddU32, SAndB32, SLoadB32, SStoreB32, SBranch, \
     SCBranchSCC0, SCBranchSCC1, SCMovB32, SCSelectB32, SCmpEQU32, SCmpLgU32, SCmpLtU32, SCmpGtI32, \
     SLShiftLeftB64, SLShiftRightB32, SMovB32, SMovB64, SMulI32, SSubU32, SCmpEQI32, SEndpgm, \
     SCmpLeI32, VCmpGEI32, SSubI32, SCBranchSCC0, VMovB32, SLShiftLeftB32, SWaitCnt, SWaitXCnt, SBarrier, \
@@ -1207,7 +1207,7 @@ class GSUOn(GSU):
             dstVgpr  = writer.vgprPool.checkOut(1, "syncDecDst")   # atomic return (old)
             # EXEC is wave-width: 1 sgpr on wave32, 2 on wave64
             numExecSgpr = 1 if kernel["WavefrontSize"] == 32 else 2
-            SMovExec    = SMovB32 if numExecSgpr == 1 else SMovB64
+            SMovExec    = SMovMask
             execSgpr    = writer.sgprPool.checkOutAligned(numExecSgpr, numExecSgpr, preventOverflow=False)
 
             module.add(VMovB64(dst=vgpr(addrVgpr, 2), src=sgpr("SrdSync", 2), comment="synchronizer atomic address"))
@@ -1700,7 +1700,7 @@ class GSUOn(GSU):
             dstVgpr = writer.vgprPool.checkOut(1)
             # EXEC is wave-width: 1 sgpr on wave32, 2 sgprs on wave64
             numSgpr = 1 if kernel["WavefrontSize"] == 32 else 2
-            SMovExec = SMovB32 if numSgpr == 1 else SMovB64
+            SMovExec = SMovMask
             tmpSgpr = writer.sgprPool.checkOutAligned(numSgpr, numSgpr, preventOverflow=False)
 
             # dst contains GSU-1 (the wrap value), move it to VGPR

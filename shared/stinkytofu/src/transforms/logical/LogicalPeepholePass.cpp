@@ -23,6 +23,10 @@
 
 #include "stinkytofu/transforms/logical/LogicalPeepholePass.hpp"
 
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+
 #include "stinkytofu/analysis/AnalysisRegistration.hpp"
 #include "stinkytofu/core/PassManager.hpp"
 #include "stinkytofu/ir/logical/LogicalInstructions.hpp"
@@ -40,6 +44,11 @@ class LogicalPeepholePassImpl : public Pass {
     static constexpr const char* PassName = "LogicalPeepholePass";
     static char ID;
 
+    LogicalPeepholePassImpl() = default;
+    explicit LogicalPeepholePassImpl(std::vector<std::string> enabledPatterns,
+                                     bool convertExpCoeffToHex = false)
+        : enabledPatterns(std::move(enabledPatterns)), convertExpCoeffToHex(convertExpCoeffToHex) {}
+
     PassID getPassID() const override {
         return &ID;
     }
@@ -54,6 +63,19 @@ class LogicalPeepholePassImpl : public Pass {
         // Create pattern matcher registry
         std::vector<std::unique_ptr<hlir_patterns::PatternMatcher>> patterns =
             hlir_patterns::createAllPatterns();
+
+        // Restrict to the requested subset by name when an allowlist was given.
+        // Empty allowlist == run every pattern (unit tests / intrinsic-compiler).
+        if (!enabledPatterns.empty()) {
+            std::vector<std::unique_ptr<hlir_patterns::PatternMatcher>> selected;
+            for (auto& pattern : patterns) {
+                if (std::find(enabledPatterns.begin(), enabledPatterns.end(),
+                              std::string(pattern->getName())) != enabledPatterns.end()) {
+                    selected.push_back(std::move(pattern));
+                }
+            }
+            patterns = std::move(selected);
+        }
 
         // Process all basic blocks
         for (BasicBlock& bb : func) {
@@ -71,15 +93,23 @@ class LogicalPeepholePassImpl : public Pass {
 
    private:
     size_t optimizationCount = 0;
+    std::vector<std::string> enabledPatterns;
+    bool convertExpCoeffToHex = false;
 
     void runOnBasicBlock(BasicBlock& bb,
                          std::vector<std::unique_ptr<hlir_patterns::PatternMatcher>>& patterns) {
-        // Collect all LogicalInstructions from the IRList
+        // Collect all LogicalInstructions from the IRList.
+        // NOTE: a basic block at this stage may be a *mixed* tree -- in the
+        // gfx1250 logical-IR migration the function holds native asm-level nodes
+        // (IRType::StinkyTofu, i.e. StinkyInstruction) interleaved with the
+        // migrated high-level nodes (IRType::LogicalIR, i.e. LogicalInstruction).
+        // Use dyn_cast so we pick up only genuine LogicalInstructions and quietly
+        // skip everything else; a blind cast<> here would assert/abort the moment
+        // it met a native StinkyInstruction.
         std::vector<LogicalInstruction*> instructions;
         for (IRBase& irNode : bb) {
-            if (irNode.getType() == IRBase::IRType::StinkyTofu) {
-                // LogicalInstruction inherits from IRBase with type StinkyTofu
-                instructions.push_back(cast<LogicalInstruction>(&irNode));
+            if (auto* logicalInst = dyn_cast<LogicalInstruction>(&irNode)) {
+                instructions.push_back(logicalInst);
             }
         }
 
@@ -110,8 +140,11 @@ class LogicalPeepholePassImpl : public Pass {
         for (size_t i = 0; i < instructions.size(); ++i) {
             auto* inst = instructions[i];
 
-            // Create match context
-            hlir_patterns::PatternMatcher::MatchContext context{defMap, useCount};
+            // Create match context. order/rootIndex give patterns a sequence-aware
+            // view (gfx1250 logical-IR stage-2): the activation fusion patterns match
+            // in-place self-ops that a register-keyed defMap/useCount cannot represent,
+            // so they walk `instructions` positionally from the current index `i`.
+            hlir_patterns::PatternMatcher::MatchContext context{defMap, useCount, &instructions, i};
 
             // Try each pattern in order
             bool matched = false;
@@ -181,6 +214,69 @@ class LogicalPeepholePassImpl : public Pass {
                 }
             }
         }
+
+        // gfx1250 logical-IR migration (stage-2): port of Activation.ConvertCoeffToHex.
+        // Runs after fusion so the folded (original-double) coefficient is converted
+        // exactly once, matching Python's fuse-then-hex order.
+        if (convertExpCoeffToHex) {
+            rewriteExpCoeffToHex(instructions);
+        }
+    }
+
+    // Port of Python Activation.ConvertCoeffToHex for the logical pipeline. Python
+    // rewrites the first instruction (a v_mul) of every "Exp" module so its constant
+    // coefficient becomes the f32 bit-pattern hex literal getMagic() returns. The
+    // module boundary is gone at this stage, but the structural invariant survives:
+    // that v_mul is exactly the instruction whose result feeds a v_exp. For each
+    // v_exp_f32 we therefore find the nearest preceding writer of its source; if it
+    // is a v_mul_f32 with a literal coefficient in src0, we replace src0 with the
+    // f32-hex LiteralString, byte-identical to what the rocisa path emits.
+    void rewriteExpCoeffToHex(const std::vector<LogicalInstruction*>& instructions) {
+        for (size_t i = 0; i < instructions.size(); ++i) {
+            LogicalInstruction* expInst = instructions[i];
+            if (expInst->getOpcode() != logical::VExpF32) continue;
+            if (expInst->srcs.empty()) continue;
+            const StinkyRegister& expSrc = expInst->srcs[0];
+
+            // Nearest preceding writer of the exp source (the exp-step v_mul).
+            LogicalInstruction* mul = nullptr;
+            for (long j = static_cast<long>(i) - 1; j >= 0; --j) {
+                LogicalInstruction* cand = instructions[static_cast<size_t>(j)];
+                bool writes = false;
+                for (const auto& d : cand->dests) {
+                    if (d == expSrc) {
+                        writes = true;
+                        break;
+                    }
+                }
+                if (writes) {
+                    mul = cand;
+                    break;
+                }
+            }
+            if (!mul || mul->getOpcode() != logical::VMulF32 || mul->srcs.empty()) continue;
+
+            // The coefficient is src0. A LiteralString already means it has been
+            // hex-converted (e.g. a non-fused exp whose Python ConvertCoeffToHex still
+            // ran), so leave it alone; only fold a numeric literal.
+            StinkyRegister& coeff = mul->srcs[0];
+            double value;
+            if (coeff.dataType == StinkyRegister::Type::LiteralDouble) {
+                value = coeff.literalDouble;
+            } else if (coeff.dataType == StinkyRegister::Type::LiteralInt) {
+                value = static_cast<double>(coeff.literalInt);
+            } else {
+                continue;
+            }
+
+            // getMagic(cDataType=single): floatUnion(f=value).u, printed as hex().
+            float asF32 = static_cast<float>(value);
+            uint32_t bits = 0;
+            std::memcpy(&bits, &asF32, sizeof(bits));
+            char buf[16];
+            std::snprintf(buf, sizeof(buf), "0x%x", bits);
+            mul->srcs[0] = StinkyRegister(std::string(buf));
+        }
     }
 };
 
@@ -189,8 +285,10 @@ char LogicalPeepholePassImpl::ID = 0;
 }  // anonymous namespace
 
 namespace stinkytofu {
-std::unique_ptr<Pass> createLogicalPeepholePass() {
-    return std::make_unique<LogicalPeepholePassImpl>();
+std::unique_ptr<Pass> createLogicalPeepholePass(std::vector<std::string> enabledPatterns,
+                                                bool convertExpCoeffToHex) {
+    return std::make_unique<LogicalPeepholePassImpl>(std::move(enabledPatterns),
+                                                     convertExpCoeffToHex);
 }
 
 }  // namespace stinkytofu
