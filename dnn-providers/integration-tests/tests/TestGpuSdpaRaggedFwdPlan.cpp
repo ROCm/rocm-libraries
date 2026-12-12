@@ -430,8 +430,7 @@ TEST(TestGpuSdpaRaggedFwdPlanBuilder, IsNotApplicableForUnsupportedModes)
     ASSERT_TRUE(isApplicableWith(SdpaAttributesT{}));
 
     {
-        // ragged_offset with cu_seq_len is unsupported, on each side alone and on both.
-        // padding_mask stays false so only the cu_seq_len reject can decline this graph.
+        // cu_seq_len with padding_mask == false stays declined on each side alone and on both.
         SdpaAttributesT onlyQ;
         onlyQ.cu_seq_len_q_tensor_uid = UNUSED_UID;
         EXPECT_FALSE(isApplicableWith(onlyQ));
@@ -503,6 +502,176 @@ TEST(TestGpuSdpaRaggedFwdPlanBuilder, AcceptsSeqLenPairAndDeclinesPartialPadding
     EXPECT_FALSE(isApplicableWith(false, false, true));
     EXPECT_FALSE(isApplicableWith(true, false, true));
     EXPECT_FALSE(isApplicableWith(false, true, false));
+}
+
+// cu_seq_len_q/kv (and mixed per-side forms) require padding_mask == true, both sides having a
+// length tensor, and INT32 [B + 1, 1, 1, 1] stride 1.
+TEST(TestGpuSdpaRaggedFwdPlanBuilder, IsApplicableCuSeqLenRules)
+{
+    const GpuSdpaRaggedFwdPlanBuilder bf16Builder;
+    constexpr int64_t CU_Q_UID = 70;
+    constexpr int64_t CU_KV_UID = 71;
+    const auto withCu = [&](bool paddingMask, bool cuQ, bool cuKv, bool seqQ, bool seqKv) {
+        const auto base = makeRaggedGraph();
+        std::vector<uint8_t> bytes(base.GetBufferPointer(),
+                                   base.GetBufferPointer() + base.GetSize());
+        if(seqQ || seqKv)
+        {
+            const auto seqBuf = withSeqLens(bytes.data(), seqQ, seqKv, paddingMask);
+            bytes.assign(seqBuf.data(), seqBuf.data() + seqBuf.size());
+        }
+        auto graphT = UnPackGraph(bytes.data());
+        auto* attrs = graphT->nodes[0]->attributes.AsSdpaAttributes();
+        attrs->padding_mask = paddingMask;
+        const auto addCu = [&](int64_t uid) {
+            auto t = std::make_unique<TensorAttributesT>();
+            t->uid = uid;
+            t->data_type = DataType::INT32;
+            t->dims = {2, 1, 1, 1};
+            t->strides = {1, 1, 1, 1};
+            graphT->tensors.push_back(std::move(t));
+        };
+        if(cuQ)
+        {
+            addCu(CU_Q_UID);
+            attrs->cu_seq_len_q_tensor_uid = CU_Q_UID;
+        }
+        if(cuKv)
+        {
+            addCu(CU_KV_UID);
+            attrs->cu_seq_len_kv_tensor_uid = CU_KV_UID;
+        }
+        flatbuffers::FlatBufferBuilder fbb;
+        fbb.Finish(CreateGraph(fbb, graphT.get()));
+        const auto buf = fbb.Release();
+        const auto wrap
+            = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(buf.data(), buf.size());
+        return bf16Builder.isApplicable(wrap.getNode(0), wrap.getTensorMap());
+    };
+
+    EXPECT_TRUE(withCu(true, true, true, false, false));
+    EXPECT_TRUE(withCu(true, true, false, false, true));
+    EXPECT_TRUE(withCu(true, false, true, true, false));
+    EXPECT_FALSE(withCu(false, true, true, false, false));
+    EXPECT_FALSE(withCu(true, true, false, false, false));
+    EXPECT_FALSE(withCu(true, false, true, false, false));
+    EXPECT_FALSE(withCu(true, true, false, true, true));
+}
+
+TEST(TestGpuSdpaRaggedFwdPlanBuilderDevice, ExecutesWithCuSeqLenMatchesCpuReference)
+{
+    SKIP_IF_NO_DEVICES();
+    const GpuSdpaRaggedFwdPlanBuilder bf16Builder;
+    constexpr int64_t CU_Q_UID = 70;
+    constexpr int64_t CU_KV_UID = 71;
+    const std::vector<int64_t> qDims = {2, 2, 4, 8};
+    const std::vector<int64_t> kvDims = {2, 2, 5, 8};
+    const int64_t seqStride = int64_t{2} * int64_t{8};
+    auto offQ = makeRaggedOffset({4, 4}, seqStride);
+    auto offKv = makeRaggedOffset({5, 5}, seqStride);
+
+    Tensor<int32_t> seqQ({2, 1, 1, 1});
+    Tensor<int32_t> seqKv({2, 1, 1, 1});
+    seqQ.setHostValue(3, 0, 0, 0, 0);
+    seqQ.setHostValue(1, 1, 0, 0, 0);
+    seqKv.setHostValue(4, 0, 0, 0, 0);
+    seqKv.setHostValue(2, 1, 0, 0, 0);
+
+    Tensor<int32_t> cuQ({3, 1, 1, 1});
+    Tensor<int32_t> cuKv({3, 1, 1, 1});
+    cuQ.setHostValue(0, 0, 0, 0, 0);
+    cuQ.setHostValue(3, 1, 0, 0, 0);
+    cuQ.setHostValue(4, 2, 0, 0, 0);
+    cuKv.setHostValue(0, 0, 0, 0, 0);
+    cuKv.setHostValue(4, 1, 0, 0, 0);
+    cuKv.setHostValue(6, 2, 0, 0, 0);
+
+    Tensor<bfloat16> qBuf({8 * seqStride});
+    Tensor<bfloat16> kBuf({10 * seqStride});
+    Tensor<bfloat16> vBuf({10 * seqStride});
+    qBuf.fillWithRandomValues(bfloat16{-1.0F}, bfloat16{1.0F}, 41);
+    kBuf.fillWithRandomValues(bfloat16{-1.0F}, bfloat16{1.0F}, 42);
+    vBuf.fillWithRandomValues(bfloat16{-1.0F}, bfloat16{1.0F}, 43);
+
+    const auto runCase = [&](bool useCuQ, bool useCuKv) {
+        const auto base = createRaggedSdpaFwdGraph(Q_UID,
+                                                   K_UID,
+                                                   V_UID,
+                                                   O_UID,
+                                                   RAGGED_OFFSET_Q_UID,
+                                                   RAGGED_OFFSET_KV_UID,
+                                                   2,
+                                                   qDims,
+                                                   kvDims,
+                                                   kvDims,
+                                                   qDims,
+                                                   DataType::BFLOAT16);
+        auto graphT = UnPackGraph(base.GetBufferPointer());
+        auto* attrs = graphT->nodes.front()->attributes.AsSdpaAttributes();
+        attrs->padding_mask = true;
+        const auto addLen = [&](int64_t uid, int64_t bDim) {
+            auto t = std::make_unique<TensorAttributesT>();
+            t->uid = uid;
+            t->data_type = DataType::INT32;
+            t->dims = {bDim, 1, 1, 1};
+            t->strides = {1, 1, 1, 1};
+            graphT->tensors.push_back(std::move(t));
+        };
+        if(useCuQ)
+        {
+            addLen(CU_Q_UID, 3);
+            attrs->cu_seq_len_q_tensor_uid = CU_Q_UID;
+        }
+        else
+        {
+            addLen(SEQ_LEN_Q_UID, 2);
+            attrs->seq_len_q_tensor_uid = SEQ_LEN_Q_UID;
+        }
+        if(useCuKv)
+        {
+            addLen(CU_KV_UID, 3);
+            attrs->cu_seq_len_kv_tensor_uid = CU_KV_UID;
+        }
+        else
+        {
+            addLen(SEQ_LEN_KV_UID, 2);
+            attrs->seq_len_kv_tensor_uid = SEQ_LEN_KV_UID;
+        }
+        flatbuffers::FlatBufferBuilder fbb;
+        fbb.Finish(CreateGraph(fbb, graphT.get()));
+        const auto buf = fbb.Release();
+        const auto wrap
+            = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(buf.data(), buf.size());
+        EXPECT_TRUE(bf16Builder.isApplicable(wrap.getNode(0), wrap.getTensorMap()));
+        auto plan = bf16Builder.buildNodePlan(wrap, wrap.getNode(0));
+
+        Tensor<bfloat16> oBuf({8 * seqStride});
+        oBuf.fillWithValue(bfloat16{0.0F});
+        const std::unordered_map<int64_t, void*> pack = {
+            {Q_UID, qBuf.memory().deviceData()},
+            {K_UID, kBuf.memory().deviceData()},
+            {V_UID, vBuf.memory().deviceData()},
+            {O_UID, oBuf.memory().deviceData()},
+            {RAGGED_OFFSET_Q_UID, offQ.memory().deviceData()},
+            {RAGGED_OFFSET_KV_UID, offKv.memory().deviceData()},
+            {useCuQ ? CU_Q_UID : SEQ_LEN_Q_UID,
+             useCuQ ? cuQ.memory().deviceData() : seqQ.memory().deviceData()},
+            {useCuKv ? CU_KV_UID : SEQ_LEN_KV_UID,
+             useCuKv ? cuKv.memory().deviceData() : seqKv.memory().deviceData()},
+        };
+        plan->execute(pack);
+        oBuf.markDeviceModified();
+        return oBuf;
+    };
+
+    auto refO = runCase(false, false);
+    const CpuFpReferenceValidation<bfloat16> exact(0.0F, 0.0F);
+    for(const auto [cuQFlag, cuKvFlag] :
+        {std::pair{true, true}, std::pair{true, false}, std::pair{false, true}})
+    {
+        auto gotO = runCase(cuQFlag, cuKvFlag);
+        EXPECT_TRUE(exact.allClose(gotO, refO)) << "cuQ=" << cuQFlag << " cuKv=" << cuKvFlag;
+    }
 }
 
 TEST(TestGpuSdpaRaggedFwdPlanBuilder, PlanConstruction)

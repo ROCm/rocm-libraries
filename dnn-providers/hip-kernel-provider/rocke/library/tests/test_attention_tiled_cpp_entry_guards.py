@@ -9,6 +9,9 @@ the same reason, instead of crashing.
   uninitialised builder (signal 11).
 * fastKV register-P on gfx942: the body is gfx950-only, so the C++ builder must
   refuse it as Python does rather than emit gfx950 MFMA for gfx942.
+* A sliding window at or past I32_FAR (2**30) on the gfx942 and gfx950 2D and 3D
+  entries and the gfx950 fastKV register-P entry: past every key, and its i32
+  window terms would overflow.
 * The tiled-2D spec rules the C++ entries mirror -- the gfx950 32x32 atom
   geometry, the transposed-softmax VALU opts, grouped-KV2 softmax and the
   early-V schedule: every C++ tiled-2D entry (gfx942, gfx950, gfx950 fastKV
@@ -118,6 +121,51 @@ def test_fastkv_register_p_entry_refuses_gfx942_like_python(rocke_engine):
             dataclasses.asdict(spec), "gfx942"
         )
     assert str(py_err.value) in str(cpp_err.value)
+
+
+def test_tiled_entries_refuse_a_window_past_i32_far_like_python(rocke_engine):
+    """A window at or past I32_FAR (2**30) is refused by the Python spec and by
+    the C++ entry, with the same text (the binding reports a refused build as a
+    RuntimeError that carries it), on every tiled entry whose spec takes a
+    window: the gfx942 and gfx950 2D and 3D segment specs and the gfx950 fastKV
+    register-P spec."""
+    entries = {
+        ("gfx942_attention_tiled_2d", "gfx942"): Gfx942Spec2D(
+            num_query_heads=32, num_kv_heads=8, **_PROBLEM
+        ),
+        ("gfx942_attention_tiled_3d", "gfx942"): Gfx942Spec3D(
+            num_query_heads=32, num_kv_heads=8, num_segments=16, **_PROBLEM
+        ),
+        ("gfx950_attention_tiled_2d", "gfx950"): Gfx950Spec2D(
+            num_query_heads=32, num_kv_heads=8, **_PROBLEM
+        ),
+        ("gfx950_attention_tiled_3d", "gfx950"): Gfx950Spec3D(
+            num_query_heads=32, num_kv_heads=8, num_segments=16, **_PROBLEM
+        ),
+        (
+            "gfx950_attention_tiled_2d_fastkv_regp",
+            "gfx950",
+        ): make_fastkv_register_p_spec(
+            Gfx950Spec2D(
+                num_query_heads=64,
+                num_kv_heads=8,
+                **{**_PROBLEM, "head_size": 64, "block_size": 32},
+            )
+        ),
+    }
+    for (binding, arch), spec in entries.items():
+        for window in (1 << 30, 2**31 - 1):
+            with pytest.raises(ValueError) as py_err:
+                dataclasses.replace(spec, sliding_window=window)
+            assert str(py_err.value) == (
+                "sliding_window must be < 1073741824 (2**30): a larger bound is past "
+                "every key and would overflow the i32 band arithmetic; use 0 for no "
+                f"window, got {window}"
+            )
+            fields = {**dataclasses.asdict(spec), "sliding_window": window}
+            with pytest.raises(RuntimeError) as cpp_err:
+                getattr(rocke_engine, f"{binding}_lower_llvm")(fields, arch)
+            assert str(py_err.value) in str(cpp_err.value), binding
 
 
 class _Refusal(NamedTuple):
