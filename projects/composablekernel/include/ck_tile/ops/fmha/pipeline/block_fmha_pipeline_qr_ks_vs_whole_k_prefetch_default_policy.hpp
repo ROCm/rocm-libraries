@@ -75,7 +75,7 @@ struct BlockFmhaPipelineQRKSVSWholeKPrefetchDefaultPolicy
         constexpr auto config = BlockGemm::Policy::template GetWarpGemmMWarpNWarp<Problem>();
         using WG              = remove_cvref_t<decltype(config.template at<0>())>;
 
-        return WG::WarpGemmAttribute::kKPerThread;
+        return WG::kKPerThread;
     };
 
     template <typename Problem>
@@ -85,7 +85,7 @@ struct BlockFmhaPipelineQRKSVSWholeKPrefetchDefaultPolicy
         constexpr auto config = BlockGemm::Policy::template GetWarpGemmMWarpNWarp<Problem>();
         using WG              = remove_cvref_t<decltype(config.template at<0>())>;
 
-        return WG::WarpGemmAttribute::kKPerThread;
+        return WG::kKPerThread;
     };
 
     template <typename Problem>
@@ -251,6 +251,55 @@ struct BlockFmhaPipelineQRKSVSWholeKPrefetchDefaultPolicy
         return max(GetKSingleSmemElementSpaceSize<Problem>(),
                    GetVSingleSmemElementSpaceSize<Problem>());
     };
+
+    // Distance, in elements, between two consecutive K sub-tile slots of the LDS area that K and V
+    // share. It has to match the way MakeKLdsBlockDescriptor() places the slots.
+    template <typename Problem>
+    CK_TILE_HOST_DEVICE static constexpr auto GetKLdsBufferStep()
+    {
+        constexpr index_t kNPerBlock = Problem::BlockFmhaShape::kK0;
+        constexpr index_t kKPerBlock = Problem::BlockFmhaShape::kQKHeaddim;
+
+        if constexpr(kKPerBlock >= Problem::BlockFmhaShape::kSubQKHeaddim &&
+                     GetQKWarpGemmKPerThreadSize<Problem>() >= 8)
+        {
+            // the slots are packed back to back, without the padding the V slots have
+            return kKPerBlock * kNPerBlock;
+        }
+        else
+        {
+            return GetSingleSmemElementSpaceSize<Problem>();
+        }
+    }
+
+    // Distance, in elements, between two consecutive V sub-tile slots of that area. It has to
+    // match the way MakeVLdsBlockDescriptor() places the slots.
+    template <typename Problem>
+    CK_TILE_HOST_DEVICE static constexpr auto GetVLdsBufferStep()
+    {
+        if constexpr(!Problem::kUseTrLoad)
+        {
+            return GetSingleSmemElementSpaceSize<Problem>();
+        }
+        else
+        {
+            return GetVSingleSmemElementSpaceSize<Problem>();
+        }
+    }
+
+    // Whether K slot i_k and V slot i_v of the shared K/V LDS area cover common memory.
+    template <typename Problem>
+    CK_TILE_HOST_DEVICE static constexpr bool IsKVLdsSlotOverlapped(index_t i_k, index_t i_v)
+    {
+        static_assert(sizeof(typename Problem::KDataType) == sizeof(typename Problem::VDataType));
+
+        constexpr index_t k_step = GetKLdsBufferStep<Problem>();
+        constexpr index_t k_size = GetKSingleSmemElementSpaceSize<Problem>();
+        constexpr index_t v_step = GetVLdsBufferStep<Problem>();
+        constexpr index_t v_size = GetVSingleSmemElementSpaceSize<Problem>();
+
+        return i_k * k_step < i_v * v_step + v_size && i_v * v_step < i_k * k_step + k_size;
+    }
 
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr auto MakeKLdsBlockDescriptor()

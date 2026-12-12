@@ -66,6 +66,7 @@ struct BlockFmhaPipelineQRKSVSWholeKPrefetch
     static constexpr bool kStoreLSE         = Problem::kStoreLSE;
     static constexpr bool kHasDropout       = Problem::kHasDropout;
     static constexpr bool kHasLogitsSoftCap = Problem::kHasLogitsSoftCap;
+    static constexpr bool kHasSink          = Problem::kHasSink;
 
     // since this pipeline is only used by the inference path of xformers, the Dropout function is
     // not well tested with the pipeline, so here we have Dropout disabled
@@ -609,9 +610,11 @@ struct BlockFmhaPipelineQRKSVSWholeKPrefetch
                 Policy::template MakeShuffledVRegTileDistribution<Problem>());
             shuffle_tile(v_shuffled_tile, tile_elementwise_in(v_element_func, v_tiles[I0]));
 
-            // check whether first V-LdsBufer overlap with last K-LdsBuffer,
-            // this does not occur when k1_loops == 2 and NumKVLdsBuffers == 4
-            if constexpr((n0_loops - 1) % NumKVLdsBuffers == 2 % NumKVLdsBuffers)
+            // The first V slot must not be written while another wave still reads the last K
+            // slot. K and V slots share one LDS area but can differ in size and spacing, so
+            // compare the memory they cover, not their indices.
+            if constexpr(Policy::template IsKVLdsSlotOverlapped<Problem>(
+                             (n0_loops - 1) % NumKVLdsBuffers, 2 % NumKVLdsBuffers))
             {
                 __builtin_amdgcn_s_barrier();
             };
@@ -739,9 +742,10 @@ struct BlockFmhaPipelineQRKSVSWholeKPrefetch
                 };
             });
 
-            // check whether last V-LdsBuffer overlap with first K-LdsBuffer,
-            // this does not occur when k1_loops == 2 and NumKVLdsBuffers == 4
-            if constexpr((k1_loops - 1 + 2) % NumKVLdsBuffers == 0)
+            // Likewise the first K slot of the next iteration must not be written while
+            // another wave still reads the last V slot.
+            if constexpr(Policy::template IsKVLdsSlotOverlapped<Problem>(
+                             0, (k1_loops - 1 + 2) % NumKVLdsBuffers))
             {
                 __builtin_amdgcn_s_barrier();
             };
