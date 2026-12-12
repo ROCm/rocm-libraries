@@ -50,6 +50,8 @@
 #include <type_traits>
 
 #include "RunListener.hpp"
+#include "SwizzleStaging.hpp"
+#include "SynchronizerValidator.hpp"
 #include "TimingInstrumentation.hpp"
 
 namespace TensileLite
@@ -435,13 +437,12 @@ namespace TensileLite
 
                 bool needSwizzle = problem.swizzleTensorA() || problem.swizzleTensorB();
                 bool needMXSwizzle = (problem.mxBlockA() != 0) || (problem.mxBlockB() != 0);
-                bool const fastPathEligible = m_curBoundsCheck == BoundsCheckMode::Disable
-                                              && !m_problemDependentData && !needSwizzle
-                                              && !needMXSwizzle;
 
-                if(m_keepPristineCopyOnGPU && !m_problemDependentData)
+                if(needMXSwizzle || (m_keepPristineCopyOnGPU && !m_problemDependentData))
                 {
-                    // use gpu pristine
+                    // use gpu pristine — MX problems always have a valid GPU
+                    // pristine copy after the first slow-path eval, so a
+                    // validated cache hit can restore D via D2D instead of H2D.
                     kind = hipMemcpyDeviceToDevice;
                 }
                 else
@@ -450,11 +451,98 @@ namespace TensileLite
                     kind = hipMemcpyHostToDevice;
                 }
 
+                // Determine whether the cached GPU buffers are still valid for
+                // this (problem, solution) pair, so the slow path can be skipped.
+                //
+                // Two mutually exclusive cases:
+                //  - swizzled (tensor-swizzle or MX scales): reusable within the
+                //    same problem after the first slow-path pass, provided the MX
+                //    scale layout is not solution-dependent (gfx950 excluded),
+                //    the solution's mxScaleFormat has not changed, and the tensor-
+                //    swizzle K-padding has not changed (useSubtileImpl controls
+                //    whether Float4 K pads to 32 B or 64 B; see
+                //    swizzledKPadsTo64Bytes).
+                //  - non-swizzled: reusable whenever the data is problem-independent.
+                //
+                // m_gpuSwizzledReadyForProblem (reset in preProblem()) ensures the
+                // first eval of each new problem always takes the slow path, since
+                // m_gpuInit is a client-lifetime flag that never resets per problem.
+                bool const swizzled = needSwizzle || needMXSwizzle;
+#if HIPBLASLT_ENABLE_MXDATAGENERATOR
+                bool mxInputsReusable = !needMXSwizzle
+                    || m_mxScaleLayout == MXScaleLayout::GFX1250;
+#else
+                bool mxInputsReusable = !needMXSwizzle;
+#endif
+                int currentMxScaleFormat
+                    = (m_currentSolution && needMXSwizzle)
+                          ? m_currentSolution->problemType.mxScaleFormat : -1;
+                bool formatUnchanged
+                    = !needMXSwizzle || (currentMxScaleFormat == m_gpuMxScaleFormat);
+                bool currentSwizzlePadTo64
+                    = !m_currentSolution
+                      || detail::swizzledKPadsTo64Bytes(
+                             rocisa::DataType::Float4,
+                             m_currentSolution->sizeMapping.useSubtileImpl);
+                bool swizzlePadUnchanged
+                    = !needSwizzle || (currentSwizzlePadTo64 == m_gpuSwizzlePadTo64);
+
+                bool inputsUnchanged = swizzled
+                    ? (mxInputsReusable && m_gpuSwizzledReadyForProblem
+                       && formatUnchanged && swizzlePadUnchanged)
+                    // Note: the non-swizzled branch does not consult the
+                    // per-problem latch. If a swizzled problem preceded a
+                    // plain one in the same session, m_gpuInit would still be
+                    // true and the plain problem could reuse the swizzled
+                    // buffers. This cannot happen in practice: swizzleTensorA/B
+                    // and mxBlock are ProblemType-level settings, global for
+                    // the entire client invocation (set once in
+                    // ClientProblemFactory from the YAML/CLI config), so every
+                    // problem in a session is either swizzled or not.
+                    : !m_problemDependentData;
+
+                // Rotation mode 1 is excluded for all GEMMs (not just swizzled):
+                // the slow path copies the output tensor D into rotating slots 1+
+                // so each slot starts with fresh validation sentinels.  The fast
+                // path's resetOutput() only restores slot 0.  Without the slow-path
+                // copy, slots 1+ keep the previous kernel's output, which can mask
+                // a buggy kernel that misses writes.  This is a pre-existing gap in
+                // the original plain-GEMM fast path that this PR fixes.  The cost is
+                // negligible: rotation mode 1 + validation is a debug scenario.
+                bool const fastPathEligible = m_curBoundsCheck == BoundsCheckMode::Disable
+                                              && inputsUnchanged
+                                              && !(m_verifyUploadSkip && swizzled)
+                                              && !(m_rotatingMode == 1
+                                                   && m_rotatingBuffer > 0);
+
                 if(m_gpuInit && fastPathEligible)
                 {
                     // The cached inputs point at the batched-pointer arrays, which still hold
                     // the previous problem's batches; skipped when they are unchanged.
                     initializeGPUBatchedInputs(problem);
+
+                    // The Synchronizer buffer is written by StreamK / GSU / amax
+                    // kernels during execution and must start as all-zeros for the
+                    // next launch.  The slow path clears it via copyInputs (which
+                    // copies the zero-initialized pristine buffer); the fast path
+                    // zeroes it only when the selected kernel might use it.
+                    if(solutionMayUseSynchronizer(m_currentSolution))
+                    {
+                        auto const& syncDesc
+                            = problem.tensors()[ContractionProblemGemm::TENSOR::Synchronizer];
+                        if(syncDesc.totalAllocatedBytes() > 0
+                           && m_gpuPtrs.size()
+                                  > static_cast<size_t>(
+                                      ContractionProblemGemm::TENSOR::Synchronizer)
+                           && m_gpuPtrs[ContractionProblemGemm::TENSOR::Synchronizer] != nullptr)
+                        {
+                            HIP_CHECK_EXC(hipMemset(
+                                m_gpuPtrs[ContractionProblemGemm::TENSOR::Synchronizer],
+                                0,
+                                syncDesc.totalAllocatedBytes()));
+                        }
+                    }
+
                     if(m_elementsToValidate)
                     {
                         ScopedTimer timer(gpuInputCategory("gpu_input_reset_fast_reset_output",
@@ -476,6 +564,10 @@ namespace TensileLite
                         ScopedTimer slowPathMarker(gpuInputCategory("gpu_input_reset_slow_path",
                                                                     "gpu_input_prep_slow_path"));
                     }
+                    // Invalidate the cache before modifying buffers so a mid-restage
+                    // exception leaves the state as "not ready" rather than pointing
+                    // at half-updated data.
+                    m_gpuSwizzledReadyForProblem = false;
                     // Update CPU Inputs if prepareGPUInputs is not called.
                     if(m_cpuPtrs.empty() && m_problemDependentData && !m_cpuInputsReadyForProblem)
                     {
@@ -532,7 +624,6 @@ namespace TensileLite
                                 }
                             }
                     }
-                    m_gpuInit = true;
                 }
                 {
                     ScopedTimer timer(gpuInputCategory("gpu_input_reset_batched_inputs",
@@ -552,6 +643,16 @@ namespace TensileLite
                                                        "gpu_input_prep_convert_to_inputs"));
                     m_cachedGPUInputs = ConvertToProblemInputs(problem, true);
                 }
+
+                // Publish the cache state only after all buffers, batched pointers,
+                // and m_cachedGPUInputs are fully prepared. This ensures a mid-
+                // restage exception (e.g. HIP_CHECK_EXC) leaves the cache as
+                // "not ready" so the next call retries the slow path.
+                m_gpuInit                    = true;
+                m_gpuSwizzledReadyForProblem = true;
+                m_gpuMxScaleFormat           = currentMxScaleFormat;
+                m_gpuSwizzlePadTo64          = currentSwizzlePadTo64;
+
                 return m_cachedGPUInputs;
             }
 
@@ -1228,7 +1329,10 @@ namespace TensileLite
                     = dynamic_cast<ContractionProblemGemm const*>(current);
                 m_currentSolution          = nullptr;
                 m_mxPreswizzleMiK          = -1;
-                m_cpuInputsReadyForProblem = false;
+                m_cpuInputsReadyForProblem   = false;
+                m_gpuSwizzledReadyForProblem = false;
+                m_gpuMxScaleFormat           = -1;
+                m_gpuSwizzlePadTo64          = true;
             }
             virtual void postProblem() override {}
             virtual void preSolution(ContractionSolution* const solution) override
@@ -1629,6 +1733,22 @@ namespace TensileLite
             ContractionProblemGemm const* m_currentGemmProblem = nullptr;
             int                           m_mxPreswizzleMiK          = -1;
             bool                          m_cpuInputsReadyForProblem = false;
+            // Per-problem (not client-lifetime) latch for the needSwizzle/needMXSwizzle
+            // fast-path reuse below: m_gpuInit never resets across problems, so without
+            // this a later, different problem would wrongly reuse an earlier problem's
+            // stale swizzled GPU buffers on its very first prepareGPUInputs() call.
+            bool                          m_gpuSwizzledReadyForProblem = false;
+            // The mxScaleFormat that the slow path last populated into
+            // gpuInput.current. If the next solution requests a different
+            // format, the fast path must be skipped so copySwizzledToGPUBuffer
+            // can upload the correct layout.
+            int                           m_gpuMxScaleFormat           = -1;
+            // The swizzledKPadsTo64Bytes value the slow path last used for
+            // tensor swizzle (swizzleTensorA/B). If the next solution's
+            // useSubtileImpl changes the padding (32 B vs 64 B for Float4),
+            // the fast path must be skipped so copySwizzledToGPUBuffer
+            // can restage with the correct layout.
+            bool                          m_gpuSwizzlePadTo64          = true;
 
             // True when this device swizzles MX scales (gfx950 or gfx1250 layout).
             bool mxScalesSwizzledByArch() const
