@@ -22,6 +22,7 @@ from typing import Dict, Tuple
 from ...Common import roundUpToNearestMultiple
 from .Kernel import TileInfo, selectABGeometry, selectDGeometry, selectMXScaleGeometry
 from .SubtileTLUSwizzle import swizzlePadPerStrip
+from .SubtileFp6Pipeline import keepsSingleLdsBuffer
 
 # A GR load round covers one MMA tile in M and two in K; when four or more waves
 # cooperate on that round it widens to two tiles in M.  LR is always the base
@@ -104,7 +105,15 @@ def subtileGroupStride(tileInfo, macroTile: int, ldsRowBankSize: int) -> int:
   ``TileInfo.__init__``), so this is the whole region when LSU is 1.
   """
   numStrips = int(tileInfo.globalSubtileGrid[0] * tileInfo.globalSubtileGrid[1])
-  payload = (int(numStrips * tileInfo.ldsSubtileSize)
+  if tileInfo.isLinePlanes:
+    image = tileInfo.numLinePlanes * tileInfo.linePlaneBytes
+  elif tileInfo.kRingSlots:
+    image = tileInfo.kRingSlots * tileInfo.kRingSlotBytes
+  elif tileInfo.c0c1Paired:
+    image = int(tileInfo.globalSubtileGrid[1]) * tileInfo.c0c1SlotBytes
+  else:
+    image = numStrips * tileInfo.ldsSubtileSize
+  payload = (int(image)
              + int(tileInfo.ldsRowPadBytes) * macroTile
              + swizzlePadPerStrip(tileInfo) * numStrips)
 
@@ -172,6 +181,9 @@ class SubtileLdsLayout:
   # Equal to the region size when LocalSplitU is 1.
   groupStrides: Dict[str, int] = field(default_factory=dict)
   totalSize: int = 0
+  # Regions LDS holds once instead of once per buffer, after the buffers.
+  singleSize: int = 0
+  numBuffers: Dict[str, int] = field(default_factory=dict)
 
 
 # Writer attribute each region publishes.  Spelled out rather than built from a
@@ -192,8 +204,23 @@ _LDS_GROUP_STRIDE_ATTR = {
 }
 
 
+def singleLdsBuffer(tileInfo, kernel: dict) -> bool:
+  """Whether an operand keeps one LDS buffer rather than NumLdsBlk.
+
+  Line planes under PGR1 do: the next macro tile's planes refill the buffer
+  plane by plane, each once the K steps that read it are done.  So does a
+  K-step ring, whose slots are refilled K step by K step.
+  """
+  return keepsSingleLdsBuffer(tileInfo.kRingSlots, bool(tileInfo.isLinePlanes),
+                              kernel.get("PrefetchGlobalRead"))
+
+
 def computeLdsLayout(writer, kernel: dict) -> SubtileLdsLayout:
-  """Lay out A, B and (when present) the MX scale regions in LDS."""
+  """Lay out A, B and (when present) the MX scale regions in LDS.
+
+  The regions LDS holds once per buffer come first, one buffer's worth being
+  totalSize; single-buffered regions follow all NumLdsBlk buffers.
+  """
   archCaps = writer.states.archCaps
   ldsRowBankSize = archCaps["LDSBankCount"] * archCaps["LDSBankWidth"]
   macroTiles = {'A': kernel["MacroTile0"], 'B': kernel["MacroTile1"]}
@@ -210,12 +237,24 @@ def computeLdsLayout(writer, kernel: dict) -> SubtileLdsLayout:
                _mxScaleGroupStride(tileInfoOf(writer, tc), kernel))
               for tc in _MX_SCALE_OPERANDS]
 
-  # Each region starts at the next free byte, in order.
   layout = SubtileLdsLayout()
+  single = {tc for tc in _AB_OPERANDS if singleLdsBuffer(tileInfoOf(writer, tc), kernel)}
+  numLdsBlk = int(kernel["NumLdsBlk"])
+  # Each region starts at the next free byte, in order.
   for tc, size, groupStride in sizes:
+    if tc in single:
+      continue
     layout.offsets[tc] = layout.totalSize
     layout.groupStrides[tc] = groupStride
     layout.totalSize += size
+    layout.numBuffers[tc] = numLdsBlk
+  for tc, size, groupStride in sizes:
+    if tc not in single:
+      continue
+    layout.offsets[tc] = layout.totalSize * numLdsBlk + layout.singleSize
+    layout.groupStrides[tc] = groupStride
+    layout.singleSize += size
+    layout.numBuffers[tc] = 1
   return layout
 
 
@@ -253,12 +292,13 @@ def applyLdsLayout(writer, kernel: dict) -> SubtileLdsLayout:
   for tc, stride in layout.groupStrides.items():
     setattr(writer, _LDS_GROUP_STRIDE_ATTR[tc], stride)
   writer.ldsTotalSize = layout.totalSize
+  writer.ldsNumBuffers = dict(layout.numBuffers)
 
   # The reduction region is not laid out alongside the operands: it reuses the
   # whole allocation once the loop is done with it.  So it enters as a floor on
   # the total rather than as another region, which is how Solution.py folds it
   # into the LdsNumBytes this line overwrites.
-  kernel["LdsNumBytes"] = max(1, int(layout.totalSize * kernel["NumLdsBlk"]),
+  kernel["LdsNumBytes"] = max(1, int(layout.totalSize * kernel["NumLdsBlk"] + layout.singleSize),
                               lsuReductionBytes(kernel))
   if kernel["LdsNumBytes"] > writer.states.archCaps["DeviceLDS"]:
     writer.states.overflowedResources = _LDS_OVERFLOW_RESOURCE_CODE

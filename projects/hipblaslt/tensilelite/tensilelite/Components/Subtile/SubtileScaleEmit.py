@@ -30,6 +30,7 @@ from rocisa.instruction import (
 from .SubtileLsu import (
     emitAddLsuVgprOffset, ldsGroupStride, lsuEnabled, wavesPerLsuGroup,
 )
+from .SubtileLdsSwap import emitReadOffsetsAdvance, emitWriteBaseAdvance
 
 
 # ---------------------------------------------------------------------------
@@ -125,9 +126,7 @@ def emitScaleGRLDSSwap(ti, writer, kernel):
   module = Module()
   tc = ti.tc
   module.addComment0("Emit code to swap %s GR m0 offsets"%tc)
-  module.add(SXorB32(dst=sgpr(f"LocalWriteBaseAddr{tc}"),
-             src0=sgpr(f"LocalWriteBaseAddr{tc}"), src1=sgpr(f"Swap{tc}"),
-             comment=""))
+  module.add(emitWriteBaseAdvance(writer, kernel, tc, f"LocalWriteBaseAddr{tc}", f"Swap{tc}"))
   return module
 
 
@@ -135,10 +134,8 @@ def emitScaleLRLDSSwap(ti, writer, kernel):
   """Toggle scale LR read offsets between double-buffer halves."""
   module = Module()
   module.addComment0("Emit code to swap %s LR vgpr offsets"%ti.tc)
-  for i in range(len(ti.sharedVgprLROffset)):
-    vOff  = ti.sharedVgprLROffset[i]
-    vSwap = ti.sharedVgprLROffsetSwap[i]
-    module.add(VXorB32(dst=vgpr(vOff), src0=vgpr(vOff), src1=vgpr(vSwap), comment=""))
+  module.add(emitReadOffsetsAdvance(writer, kernel, ti.sharedVgprLROffset,
+                                    ti.sharedVgprLROffsetSwap, ti.tc))
   return module
 
 
