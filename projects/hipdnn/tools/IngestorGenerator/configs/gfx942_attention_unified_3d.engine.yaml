@@ -169,7 +169,10 @@ enumerate:
   # kv_block_size 16, batch 32, seqlen_k 8192, and each head size's pairs start
   # with the [D, D, 8, 8] pair, then per ratio r the pairs (r*Hkv, Hkv) for Hkv
   # 8/1/2/4. Several pairs per ratio stay listed: the split rule's pick depends on
-  # the KV head count, so each adds its segment counts to the ratio's cell.
+  # the KV head count, so each adds its segment counts to the ratio's cell. Ratio 1
+  # stops at Hkv 8: adding [D, D, 16, 16], [D, D, 32, 32] and [D, D, 64, 64] at every
+  # D enumerates a byte-identical catalog, so the listed pairs already cover their
+  # (kv_block_size, num_segments) picks.
   cells:
     - fields: [hdim_q, hdim_v, nhead_q, nhead_k]
       values:
