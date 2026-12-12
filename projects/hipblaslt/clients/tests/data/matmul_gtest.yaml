@@ -5700,6 +5700,28 @@ Tests:
   fast_check: 1
   gpu_arch: '950|1250'
 
+# Every PR: every supported xf32 solution on one small problem, in every layout. Heuristic cases
+# reach only a few kernels per shape, and the TF32 pack code differs from kernel to kernel: on
+# gfx1250's temp-register path, the first bf16 pack of each group of 8 writes the register its
+# first input came from. A pack-code change can then break some kernels and pass every heuristic
+# case (ROCM-35883). The nightly case above covers NN only, at a larger shape.
+# Runtime under the rocJitsu gfx1250 emulator: 4 cases, about 205 s.
+- name: matmul_fast_check_every_solution_xf32_small
+  category: pre_checkin
+  function:
+    matmul: *xf32_precision
+  matrix_size:
+    - { M: 64, N: 64, K: 64 }
+  transA_transB: *transA_transB_range
+  alpha: 2.0
+  beta: -2.0
+  algo_method: [1]
+  requested_solution_num: -1
+  initialization: integer_exact
+  unit_check: 0
+  fast_check: 1
+  gpu_arch: '950|1250'
+
 # Stream-K solutions (the ROCM-31290 and GitHub PR 11962 families). TensileLite
 # offers them only when the process starts with TENSILE_SOLUTION_SELECTION_METHOD=2,
 # except on gfx950, where they are the only library; elsewhere these cases skip

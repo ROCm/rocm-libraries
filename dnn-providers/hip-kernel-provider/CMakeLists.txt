@@ -327,6 +327,34 @@ if(NOT TARGET hipdnn_plugin_sdk)
                 "HIPDNN_ENABLE_KERNEL_INGESTOR=ON (its default), or configure with "
                 "-DHIPDNN_ENABLE_KERNEL_INGESTOR=OFF.")
     endif()
+    if(HIPDNN_ENABLE_KERNEL_INGESTOR)
+        get_target_property(_hkp_plugin_sdk_includes hipdnn_plugin_sdk INTERFACE_INCLUDE_DIRECTORIES)
+        set(_hkp_checked_plugin_sdk_include FALSE)
+        set(_hkp_found_binding_publication FALSE)
+        if(_hkp_plugin_sdk_includes)
+            foreach(_dir IN LISTS _hkp_plugin_sdk_includes)
+                if(NOT _dir MATCHES "\\$<")
+                    set(_hkp_checked_plugin_sdk_include TRUE)
+                    if(EXISTS "${_dir}/hipdnn_plugin_sdk/ingestor/BindingPublication.hpp")
+                        set(_hkp_found_binding_publication TRUE)
+                        break()
+                    endif()
+                endif()
+            endforeach()
+        endif()
+        if(_hkp_checked_plugin_sdk_include AND NOT _hkp_found_binding_publication)
+            message(FATAL_ERROR
+                    "HIPDNN_ENABLE_KERNEL_INGESTOR is ON, but the hipdnn_plugin_sdk in "
+                    "${hipdnn_plugin_sdk_DIR} does not provide "
+                    "hipdnn_plugin_sdk/ingestor/BindingPublication.hpp. Rebuild or upgrade "
+                    "hipDNN with HIPDNN_ENABLE_KERNEL_INGESTOR=ON, or configure with "
+                    "-DHIPDNN_ENABLE_KERNEL_INGESTOR=OFF.")
+        endif()
+        unset(_hkp_plugin_sdk_includes)
+        unset(_hkp_checked_plugin_sdk_include)
+        unset(_hkp_found_binding_publication)
+        unset(_dir)
+    endif()
 endif()
 
 # Explicit paths: in a superbuild the root puts cmake/modules first on CMAKE_MODULE_PATH, so a
@@ -583,6 +611,7 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
     set(HIPKERNELPROVIDER_GFX942_ATTENTION_DENSE_INTEGRATION_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/hipkernel_Gfx942AttentionDense_test_categories_integration.yaml")
     set(HIPKERNELPROVIDER_GFX950_CONV_FWD_AOT_INTEGRATION_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/hipkernel_Gfx950ConvFwdAot_test_categories_integration.yaml")
     set(HIPKERNELPROVIDER_GRAPH_CAPTURE_INTEGRATION_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/GRAPH_CAPTURE_test_categories_integration.yaml")
+    set(HIPKERNELPROVIDER_GRAPH_CAPTURE_FIRST_EXECUTE_INTEGRATION_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/GRAPH_CAPTURE_FIRST_EXECUTE_test_categories_integration.yaml")
     set(ROCKE_ENGINE_CTEST_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/ROCKE_ENGINE_test_categories_external.yaml")
     set(HKP_PACK_CTEST_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/HKP_PACK_test_categories_external.yaml")
     set(HIPKERNELPROVIDER_CTEST_INSTALL_FILE "")
@@ -598,6 +627,7 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
        AND EXISTS "${HIPKERNELPROVIDER_GFX942_ATTENTION_DENSE_INTEGRATION_CATEGORIES_YAML}"
        AND EXISTS "${HIPKERNELPROVIDER_GFX950_CONV_FWD_AOT_INTEGRATION_CATEGORIES_YAML}"
        AND EXISTS "${HIPKERNELPROVIDER_GRAPH_CAPTURE_INTEGRATION_CATEGORIES_YAML}"
+       AND EXISTS "${HIPKERNELPROVIDER_GRAPH_CAPTURE_FIRST_EXECUTE_INTEGRATION_CATEGORIES_YAML}"
        AND EXISTS "${ROCKE_ENGINE_CTEST_CATEGORIES_YAML}"
        AND EXISTS "${ROCM_LIBRARIES_ROOT}/shared/ctest/TestCategories.cmake")
         include("${ROCM_LIBRARIES_ROOT}/shared/ctest/TestCategories.cmake")
@@ -613,6 +643,7 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
             "${HIPKERNELPROVIDER_GFX942_ATTENTION_DENSE_INTEGRATION_CATEGORIES_YAML}"
             "${HIPKERNELPROVIDER_GFX950_CONV_FWD_AOT_INTEGRATION_CATEGORIES_YAML}"
             "${HIPKERNELPROVIDER_GRAPH_CAPTURE_INTEGRATION_CATEGORIES_YAML}"
+            "${HIPKERNELPROVIDER_GRAPH_CAPTURE_FIRST_EXECUTE_INTEGRATION_CATEGORIES_YAML}"
             "${ROCKE_ENGINE_CTEST_CATEGORIES_YAML}"
             "${HIPKERNELPROVIDER_CTEST_CATEGORIES_YAML}"
         )
