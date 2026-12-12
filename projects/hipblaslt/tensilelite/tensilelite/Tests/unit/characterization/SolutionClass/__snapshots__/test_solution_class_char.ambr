@@ -118,6 +118,7 @@
       'ExtraMiLatencyLeft',
       'ForceDisableShadowInit',
       'ForceUnrollSubIter',
+      'Fp6PreShuffle',
       'GlobalReadPerMfma',
       'GlobalReadVectorWidthA',
       'GlobalReadVectorWidthB',

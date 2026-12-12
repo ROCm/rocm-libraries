@@ -3451,13 +3451,18 @@ namespace TensileLite
 
                 void* ptr{};
 
-                if(needSwizzle && detail::isPanel16K128Fp6(desc.dataType()))
+                if(needSwizzle && detail::isPreShuffledFp6(desc.dataType()))
                 {
-                    if(!detail::canTilePanel16K128Fp6(desc))
+                    if(!detail::canPreShuffleFp6(desc))
                         throw std::runtime_error(
-                            "Panel16K128 needs rows % 16 == 0 and K % 128 == 0: " + desc.getName());
+                            "fp6 pre-shuffle needs rows % 16 == 0 and K % 128 == 0: " + desc.getName());
                     using Tensor = Tensor::Manipulation::Tensor;
-                    // padUnitK 0 marks the Panel16K128 image in the shared cache key.
+                    // The block order follows the selected kernel; with no solution yet
+                    // (first call of a problem) use Tile16K128, the next call restages.
+                    const auto layout = static_cast<detail::Fp6PreShuffle>(
+                        m_currentSolution != nullptr ? m_currentSolution->problemType.fp6PreShuffle : 0);
+                    // A padUnitK below 32 marks an fp6 image in the shared cache key, its
+                    // value the Fp6PreShuffle.
                     auto swizzleKey = std::make_tuple(i,
                                                       toBitWidth(desc.dataType()),
                                                       Size(desc.sizes()[0]),
@@ -3465,7 +3470,7 @@ namespace TensileLite
                                                       Size(desc.dimensions() > 2 ? desc.sizes()[2] : 1),
                                                       Size(desc.dimensions() > 2 ? desc.strides()[2] : 0),
                                                       Size(desc.strides()[1]),
-                                                      Size(0));
+                                                      Size(static_cast<int>(layout)));
                     const size_t numElements = desc.totalAllocatedElements();
                     if(g_swizzleCache.count(swizzleKey) && swizzleKey == g_swizzleCache.back())
                     {
@@ -3476,7 +3481,7 @@ namespace TensileLite
                         if(!g_swizzleCache.count(swizzleKey))
                             g_swizzleCache.emplace(
                                 swizzleKey,
-                                detail::stagePanel16K128Fp6(desc, p.cpuInput.valid.get()));
+                                detail::stagePreShuffledFp6(desc, p.cpuInput.valid.get(), layout));
                         Tensor& staged = g_swizzleCache.at(swizzleKey);
                         invalidateGPUValid(p);
                         ptr = copyInputBuffers(desc,

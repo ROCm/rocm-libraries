@@ -3,11 +3,11 @@
 
 # MXFP6 (E2M3) TN through UseSubtileImpl on gfx950 at MT256x256 and DepthU 512
 # with PGR1: canonical B as single-buffered line planes, pre-shuffled A (and B)
-# as a two-slot K-step ring, filled tile by tile. A is pre-shuffled
-# (Panel16K128: per 16-row panel, its 128-K steps in turn, each as two
-# lane-order planes); B is pre-shuffled in the first problem type and canonical
-# in the second. With AssertSummationElementMultiple 128 the kernels also take
-# K that is not a whole DepthU, the rest in a tail of one to three K steps. No
+# as a two-slot K-step ring. A is pre-shuffled (lane-order plane pairs of each
+# 16-row tile's 128-K steps, in each Fp6PreShuffle order: Tile16K128 and
+# Panel16K128); B is pre-shuffled in the first problem type and canonical in
+# the second. With AssertSummationElementMultiple 128 the kernels also take K
+# that is not a whole DepthU, the rest in a tail of one to three K steps. No
 # library phases, as in the other fp6 suites.
 
 TestParameters:
@@ -68,6 +68,7 @@ BenchmarkProblems:
         - WorkAssignment: [StaticGrid]
         - StaggerU: [0]
         - UseSubtileImpl: [true]
+        - Fp6PreShuffle: ["Tile16K128", "Panel16K128"]
         # 128: a tail for K that is not a whole DepthU; 32 is raised to the
         # DepthU, so no tail.
         - AssertSummationElementMultiple: [32, 128]

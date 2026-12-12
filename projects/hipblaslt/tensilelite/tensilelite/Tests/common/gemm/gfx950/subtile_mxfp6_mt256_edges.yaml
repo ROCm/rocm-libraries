@@ -4,9 +4,9 @@
 # MXFP6 TN through UseSubtileImpl on gfx950 at MT256x256, the shapes the other
 # fp6 tests leave out: N that is not a multiple of the macro tile (canonical B
 # rows past N), batches, E3M2 data and E2M3 A with E3M2 B. Covers DepthU 512
-# with and without a K tail. A is pre-shuffled (Panel16K128: per 16-row panel,
-# its 128-K steps in turn, each as two lane-order planes); B is canonical. No
-# library phases, as in the other fp6 suites.
+# with and without a K tail. A is pre-shuffled (lane-order plane pairs of each
+# 16-row tile's 128-K steps, in each Fp6PreShuffle order: Tile16K128 and
+# Panel16K128); B is canonical. No library phases, as in the other fp6 suites.
 
 TestParameters:
   marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250, skip-gfx1250-strict] # not supported by arch
@@ -64,6 +64,7 @@ BenchmarkProblems:
         - WorkAssignment: [StaticGrid]
         - StaggerU: [0]
         - UseSubtileImpl: [true]
+        - Fp6PreShuffle: ["Tile16K128", "Panel16K128"]
         # 128: a tail for K that is not a whole DepthU; 32 is raised to the
         # DepthU, so no tail.
         - AssertSummationElementMultiple: [32, 128]

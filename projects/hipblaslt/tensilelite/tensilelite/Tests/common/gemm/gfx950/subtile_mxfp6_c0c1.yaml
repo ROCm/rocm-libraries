@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: MIT
 
 # MXFP6 (E2M3) TN through UseSubtileImpl on gfx950 with A pre-shuffled
-# (Panel16K128: per 16-row panel, its 128-K steps in turn, each as two
-# lane-order planes) and B canonical, then both pre-shuffled. Each tile is read
-# on its own, so any macro tile works, including 192 and 320 rows; a
-# pre-shuffled side must be a multiple of 16 and K of DepthU. No library
-# phases, as in the other fp6 suites.
+# (lane-order plane pairs of each 16-row tile's 128-K steps, in each
+# Fp6PreShuffle order: Tile16K128 and Panel16K128) and B canonical, then both
+# pre-shuffled. Each tile is read on its own, so any macro tile works,
+# including 192 and 320 rows; a pre-shuffled side must be a multiple of 16 and
+# K of DepthU. No library phases, as in the other fp6 suites.
 
 TestParameters:
   marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250, skip-gfx1250-strict] # not supported by arch
@@ -70,6 +70,7 @@ BenchmarkProblems:
         - WorkAssignment: [StaticGrid]
         - StaggerU: [0]
         - UseSubtileImpl: [true]
+        - Fp6PreShuffle: ["Tile16K128", "Panel16K128"]
       BenchmarkJoinParameters:
       BenchmarkFinalParameters:
         - ProblemSizes:

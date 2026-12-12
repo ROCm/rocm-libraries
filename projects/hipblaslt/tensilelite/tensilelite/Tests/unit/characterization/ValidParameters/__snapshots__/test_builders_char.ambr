@@ -1318,6 +1318,7 @@
     'ExtraLatencyForLR',
     'ExtraMiLatencyLeft',
     'ForceDisableShadowInit',
+    'Fp6PreShuffle',
     'GlobalReadPerMfma',
     'GlobalReadVectorWidthA',
     'GlobalReadVectorWidthB',
@@ -1842,6 +1843,14 @@
       'head': list([
         False,
         True,
+      ]),
+      'len': 2,
+      'type': 'list',
+    }),
+    'Fp6PreShuffle': dict({
+      'head': list([
+        'Tile16K128',
+        'Panel16K128',
       ]),
       'len': 2,
       'type': 'list',

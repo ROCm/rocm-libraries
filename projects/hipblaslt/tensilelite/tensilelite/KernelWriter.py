@@ -80,7 +80,7 @@ from .Common import printWarning, roundUp, print2, DebugConfig, DataDirection, \
   INDEX_CHARS, IsaVersion, log2, clusterEnabled, persistentSpatialCluster, \
   swizzleGeometry, isMxf4SubtilePath
 from .Common.GlobalParameters import globalParameters
-from .Common.Utilities import isSubtileC0C1Tensor
+from .Common.Utilities import isPanel16K128, isSubtileC0C1Tensor
 from .Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar, scaleAlphaVectorMode
 from .Common.Capabilities import archCapOverrides
 from .Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxsbRotateMidGroup, mxsbRotateSplit, splatFirst
@@ -11314,15 +11314,22 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           requiredUnalignedSgprVar.append("LocalWriteBaseAddrMXSB")
         requiredUnalignedSgprVar.append("SwapA")
         requiredUnalignedSgprVar.append("SwapB")
-        # Pre-shuffled fp6: the bytes of one 16-row panel (Fp6PanelBytes<tc>,
-        # 12 * K), and the offset of each K step of a DepthU too far for a load's
-        # 12-bit immediate (Fp6KStepBytes<tc><s>, s * 1536).
+        # Pre-shuffled fp6, Panel16K128: the bytes of one 16-row panel
+        # (Fp6PanelBytes<tc>, 12 * K), and the offset of each K step of a DepthU
+        # too far for a load's 12-bit immediate (Fp6KStepBytes<tc><s>, s * 1536).
+        # Tile16K128: the offset of each later K step (s * rows * 96) and the
+        # bytes of one DepthU (Fp6DUBytes<tc>).
         for tc in ("A", "B"):
-          if isSubtileC0C1Tensor(kernel, tc):
+          if not isSubtileC0C1Tensor(kernel, tc):
+            continue
+          panel = isPanel16K128(kernel)
+          if panel:
             requiredUnalignedSgprVar.append("Fp6PanelBytes%s" % tc)
-            for step in range(1, kernel["DepthU"] // 128):
-              if step * 1536 > 4095:
-                requiredUnalignedSgprVar.append("Fp6KStepBytes%s%u" % (tc, step))
+          for step in range(1, kernel["DepthU"] // 128):
+            if not panel or step * 1536 > 4095:
+              requiredUnalignedSgprVar.append("Fp6KStepBytes%s%u" % (tc, step))
+          if not panel:
+            requiredUnalignedSgprVar.append("Fp6DUBytes%s" % tc)
         if kernel["ProblemType"]["MXBlockA"]:
           requiredUnalignedSgprVar.append("SwapMXSA")
         if kernel["ProblemType"]["MXBlockB"]:

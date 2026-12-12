@@ -154,6 +154,7 @@ def getRequiredParametersMin() -> set:
         "TDMIterateMode",
         "TDMStoreInst",
         "MXScaleFormat",
+        "Fp6PreShuffle",
         "MXLoadInst",
         'SwInstructionPrefetch',
         'StinkyTofuRegisterAllocation',

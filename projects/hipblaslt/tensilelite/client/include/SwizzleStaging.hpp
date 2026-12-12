@@ -131,19 +131,19 @@ namespace TensileLite
                 return std::max<size_t>(swizzled, desc.totalAllocatedElements());
             }
 
-            // A swizzled 6-bit operand is the Panel16K128 layout below, not the generic
-            // [nO, kO, kM, nI, kI] permute.
-            inline bool isPanel16K128Fp6(rocisa::DataType dtype)
+            // A swizzled 6-bit operand is one of the fp6 pre-shuffles below, not the
+            // generic [nO, kO, kM, nI, kI] permute.
+            inline bool isPreShuffledFp6(rocisa::DataType dtype)
             {
                 return dtype == rocisa::DataType::Float6 || dtype == rocisa::DataType::BFloat6;
             }
 
-            // Elements to allocate for a swizzled operand.  Panel16K128 is a byte
+            // Elements to allocate for a swizzled operand.  An fp6 pre-shuffle is a byte
             // permutation of each batch, so it needs no more than the descriptor itself.
             inline size_t swizzledTensorNumAllocatedElements(const TensorDescriptor& desc,
                                                              bool padTo64Bytes)
             {
-                if(isPanel16K128Fp6(desc.dataType()))
+                if(isPreShuffledFp6(desc.dataType()))
                     return desc.totalAllocatedElements();
                 // TODO: currently, if A then it means MiM = 16, if B then it means MiN = 16
                 size_t MiM_N = 16, MiK = 0, MiKv = 0, PackK = 0;
@@ -151,37 +151,50 @@ namespace TensileLite
                 return getSwizzledTensorNumAllocatedElements(desc, MiM_N, MiK, PackK, padTo64Bytes);
             }
 
-            // Panel16K128: for each 16-row panel of the operand, its 128-K steps in turn,
-            // each 1536 bytes: the first 16 bytes of each lane's 24-byte group (the "c0"
-            // plane), then the last 8 ("c1"), lane o = 16 * (K group in the step) + row % 16.
-            // A panel is 12 * K bytes, like a leading dimension.
+            // An fp6 pre-shuffle is blocks of one 16-row tile's 128-K step, each 1536 bytes:
+            // the first 16 bytes of each lane's 24-byte group (the "c0" plane), then the
+            // last 8 ("c1"), lane o = 16 * (K group in the step) + row % 16.  The kernel's
+            // Fp6PreShuffle (ContractionSolution::ProblemType::fp6PreShuffle) orders them:
+            //   Tile16K128   for each 128-K step, every 16-row tile in turn, so a K step of
+            //                any run of whole tiles is one contiguous range;
+            //   Panel16K128  for each 16-row panel, its 128-K steps in turn, so a panel is
+            //                12 * K bytes, like a leading dimension.
+            enum class Fp6PreShuffle : int
+            {
+                Tile16K128  = 0,
+                Panel16K128 = 1,
+            };
+
             constexpr size_t kTile16Rows  = 16;
             constexpr size_t kTile16K     = 128;
             constexpr size_t kTile16Bytes = kTile16Rows * kTile16K * 6 / 8;
 
-            // Whether the operand's shape has a Panel16K128 image at all.  Kernels that read
-            // the layout assert these multiples, so for any other shape no such kernel runs.
-            inline bool canTilePanel16K128Fp6(const TensorDescriptor& desc)
+            // Whether the operand's shape has an fp6 pre-shuffled image at all.  Kernels
+            // that read one assert these multiples, so for any other shape none runs.
+            inline bool canPreShuffleFp6(const TensorDescriptor& desc)
             {
                 return desc.sizes()[1] % kTile16Rows == 0 && desc.sizes()[0] % kTile16K == 0;
             }
 
-            // Byte offset of byte j of the 24-byte group (row, kGroup) of an operand with k K.
-            inline size_t panel16K128Offset(size_t row, size_t kGroup, size_t j, size_t k)
+            // Byte offset of byte j of the 24-byte group (row, kGroup) of a rows x k operand.
+            inline size_t preShuffledFp6Offset(
+                Fp6PreShuffle layout, size_t row, size_t kGroup, size_t j, size_t rows, size_t k)
             {
                 size_t const groupsPerStep = kTile16K / 32;
                 size_t const step          = kGroup / groupsPerStep;
-                size_t const tile          = (row / kTile16Rows) * (k / kTile16K) + step;
+                size_t const tile          = layout == Fp6PreShuffle::Panel16K128
+                                                 ? (row / kTile16Rows) * (k / kTile16K) + step
+                                                 : step * (rows / kTile16Rows) + row / kTile16Rows;
                 size_t const lane          = 16 * (kGroup % groupsPerStep) + row % kTile16Rows;
                 size_t const base          = tile * kTile16Bytes;
                 return j < 16 ? base + 16 * lane + j : base + 1024 + 8 * lane + (j - 16);
             }
 
-            // Stages a K-contiguous fp6 operand (sizes [K, rows, batch]) into the Panel16K128
-            // image, each batch at its own batch stride.  Returns the staged bytes as a 1-byte
-            // tensor spanning desc.totalAllocatedElements().
-            inline ::Tensor::Manipulation::Tensor stagePanel16K128Fp6(const TensorDescriptor& desc,
-                                                                     const void*             src)
+            // Stages a K-contiguous fp6 operand (sizes [K, rows, batch]) into the image of
+            // `layout`, each batch at its own batch stride.  Returns the staged bytes as a
+            // 1-byte tensor spanning desc.totalAllocatedElements().
+            inline ::Tensor::Manipulation::Tensor
+                stagePreShuffledFp6(const TensorDescriptor& desc, const void* src, Fp6PreShuffle layout)
             {
                 using Tensor        = ::Tensor::Manipulation::Tensor;
                 const size_t k      = desc.sizes()[0];
@@ -189,9 +202,9 @@ namespace TensileLite
                 const size_t batch  = desc.dimensions() > 2 ? desc.sizes()[2] : size_t(1);
                 const size_t ld     = desc.strides()[1];
                 const size_t bs     = desc.dimensions() > 2 ? desc.strides()[2] : size_t(0);
-                if(desc.strides()[0] != 1 || ld % 4 != 0 || bs % 4 != 0 || !canTilePanel16K128Fp6(desc))
+                if(desc.strides()[0] != 1 || ld % 4 != 0 || bs % 4 != 0 || !canPreShuffleFp6(desc))
                     throw std::invalid_argument(
-                        "Panel16K128 staging needs a K-contiguous fp6 operand with rows % 16 == 0, "
+                        "fp6 pre-shuffle staging needs a K-contiguous fp6 operand with rows % 16 == 0, "
                         "K % 128 == 0 and byte-aligned leading dimension and batch stride");
                 Tensor staged({multiplyElementSize(desc.totalAllocatedElements(), desc.elementBytes())},
                               1.0f);
@@ -205,7 +218,8 @@ namespace TensileLite
                     for(size_t r = 0; r < rows; ++r)
                         for(size_t g = 0; g < k / 32; ++g)
                             for(size_t j = 0; j < 24; ++j)
-                                dst[panel16K128Offset(r, g, j, k)] = in[off + r * ldBytes + g * 24 + j];
+                                dst[preShuffledFp6Offset(layout, r, g, j, rows, k)]
+                                    = in[off + r * ldBytes + g * 24 + j];
                 }
                 return staged;
             }

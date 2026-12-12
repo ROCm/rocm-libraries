@@ -115,7 +115,7 @@ from .ir import ECvtF16toF32, ECvtF32toF16, ECvtPkFP8toF32
 from .Common import print2, printExit, printWarning, INDEX_CHARS, DebugConfig, DataDirection, isSubtileMultiDU, plsinBlockSchedTile, isMxf4SubtilePath, isSubtileSwizzledTensor, plsinStoreScope
 from .Components.NonTemporal import decodeNonTemporal, forceCoherentNonTemporal, tdmCacheModifiers
 from .Common.DataType import DataType
-from .Common.Utilities import TILE16_BYTES, TILE16_K, TILE16_ROWS, isSubtileC0C1Tensor
+from .Common.Utilities import TILE16_BYTES, TILE16_K, TILE16_ROWS, isPanel16K128, isSubtileC0C1Tensor
 from .Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar
 from .Common.LdsReadPlan import fp32_lds_read_bytes, validate_gfx1250_fp32_lds_read_width
 from .Common.MatrixInstructionNaming import dataTypeNameAbbrevToInstType, matrixInstructionTypes
@@ -6287,8 +6287,9 @@ class KernelWriterAssembly(KernelWriter):
     useFixedSrd2 = useSubtile
     isPreShuffledAB = tc in ("A", "B") and kernel["ProblemType"].get("SwizzleTensor%s" % tc, False)
     isSwizzledSubtile = (isMxSwizzledScaleLayout or isPreShuffledAB) and useSubtile
-    # Pre-shuffled fp6 (Panel16K128) is panel major: the SRD starts at the macro
-    # tile's first 16-row panel, and panels are a runtime stride (12 * K) apart.
+    # Pre-shuffled fp6: the SRD starts at the macro tile's first 16-row tile.
+    # Panel16K128 is panel major, panels a runtime stride (12 * K) apart;
+    # Tile16K128 is K step major, a K step a runtime stride (rows * 96).
     isC0C1 = tc in ("A", "B") and isSubtileC0C1Tensor(kernel, tc)
     if isMxSwizzledScaleLayout:
       useFixedSrd2 = True
@@ -6348,7 +6349,7 @@ class KernelWriterAssembly(KernelWriter):
         # formula.  TLU=0 already resolves to the same register.
         if isMxSwizzledScaleLayout and self.isConstUnitStride(strideF):
           strideF = sgpr("Strides%s"%tc)
-        if isC0C1:
+        if isC0C1 and isPanel16K128(kernel):
           freeIdx = kernel["ProblemType"]["Index0" if tc == "A" else "Index1"]
           kSteps = kernel["DepthU"] // TILE16_K
           assert kernel["DepthU"] % TILE16_K == 0
@@ -6377,6 +6378,34 @@ class KernelWriterAssembly(KernelWriter):
           # tileStart in elements: WG*MT rows of strideF elements, as row-major.
           module.addModuleAsFlatItems(self.s_mul_u64_u32(sgpr(tileStart), sgpr(tileStart+1), sgpr(tileStart+0),
                     strideF, comment="%s: WG*MT rows * K elements" % tc))
+        elif isC0C1:
+          freeIdx = kernel["ProblemType"]["Index0" if tc == "A" else "Index1"]
+          kSteps = kernel["DepthU"] // TILE16_K
+          rowBytes = TILE16_BYTES // TILE16_ROWS
+          assert kernel["DepthU"] % TILE16_K == 0
+          # One 128-K step of every row, kept for each later step of a DepthU so
+          # the loads take it with no arithmetic in the loop.
+          module.add(SMulI32(dst=sgpr(stmp+1), src0=self.sizeRef(freeIdx), src1=rowBytes,
+                             comment="%s: bytes of one 128-K step = rows * %u" % (tc, rowBytes)))
+          for step in range(1, kSteps):
+            module.add(SMulI32(dst=sgpr("Fp6KStepBytes%s%u"%(tc, step)), src0=sgpr(stmp+1), src1=step,
+                               comment="%s: offset of K step %u" % (tc, step)))
+          module.add(SMulI32(dst=sgpr("Fp6DUBytes%s"%tc), src0=sgpr(stmp+1), src1=kSteps,
+                             comment="%s: bytes of one DepthU = %u K steps" % (tc, kSteps)))
+          # The window one DepthU reads: whole K steps of every row before the
+          # last, then the tile's rows that exist.
+          module.add(SSubU32(dst=sgpr(stmp+0), src0=self.sizeRef(freeIdx), src1=sgpr(tileStart+0),
+                             comment="%s: rows left = size - WG*MT" % tc))
+          module.add(SMinU32(dst=sgpr(stmp+0), src0=sgpr(stmp+0), src1=kernel[tP["mt"]],
+                             comment="%s: min(rows left, MT)" % tc))
+          module.add(SMulI32(dst=sgpr(stmp+0), src0=sgpr(stmp+0), src1=rowBytes, comment="%s: * %u" % (tc, rowBytes)))
+          module.add(SMulI32(dst=sgpr(stmp+1), src0=sgpr(stmp+1), src1=kSteps - 1,
+                             comment="%s: earlier K steps of the window" % tc))
+          module.add(SAddU32(dst=sgpr("Srd%s+2"%tc), src0=sgpr(stmp+0), src1=sgpr(stmp+1),
+                             comment="buffer_load limit for %s (pre-shuffled fp6, one DepthU)" % tc))
+          # tileStart in elements: a row of one K step is 128 elements.
+          module.add(SLShiftLeftB32(dst=sgpr(tileStart+0), src=sgpr(tileStart+0), shiftHex=log2(TILE16_K),
+                                    comment="%s: WG*MT rows * %u elements" % (tc, TILE16_K)))
         elif not self.isConstUnitStride(strideF):
           if useFixedSrd2:
             # Tile-boundary SRD+2 for UseSubtileImpl (unified for MX scale and data A/B).
