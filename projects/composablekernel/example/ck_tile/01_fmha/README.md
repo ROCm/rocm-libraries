@@ -96,7 +96,8 @@ FP16/BF16 d64, d128 and d192/128 have four more tiles for prefill:
 - a persistent tile (d64 group mode without a mask or sink logit, a longest
   query of 128 rows, up to 960 keys a batch on average, six (batch, head)
   queries a CU and more): a workgroup runs several (batch, head) queries one
-  after another.
+  after another. Up to 32 keys a batch on average it runs 32-key trips instead
+  of 64-key ones.
 
 It supports masks at every data type, and sink tokens on every FP16/BF16 tile
 and on the FP8 and MX tiles of more than 16 rows. FP16/BF16 also has LSE,
