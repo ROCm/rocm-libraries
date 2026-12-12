@@ -133,6 +133,10 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
 * [Build] Made the hipRTC kernel headers self-contained, so kernels that include `<type_traits>`,
   `<utility>` or `<initializer_list>` compile on Windows runtime-only ROCm stacks that have no host
   C++ standard library.
+* Fixed kernel cache lookups and removals for kernels whose file name or compile options contain
+  a single quote. The key was spliced into the SQL text, so such a lookup failed with an SQLite
+  syntax error, and a crafted key could match another kernel's record. The key is now bound as
+  query parameters.
 
 ### Added
 * [Conv] Added a gfx1250 system find-db and perf-db (`gfx1250100`), generated from exhaustive
@@ -264,6 +268,9 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
 * [Conv] Sped up split-K candidate selection for the CK grouped convolution solvers. One CK
   instance list and a type-string index are kept per device-op type, instead of rebuilding the list
   and scanning it for every kernel and split-K pair.
+* Optimized kernel cache lookups, inserts and removals by reusing one prepared SQLite statement of
+  each kind per database connection instead of preparing and finalizing a new statement for every
+  call. This mainly shortens the lookups that miss, which precede every kernel compilation.
 
 ## MIOpen 3.6.2 for ROCm 10.2.0
 
