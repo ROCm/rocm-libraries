@@ -58,6 +58,8 @@ BenchmarkProblems:
         - DepthU: [512]
         - HalfPLR: [0]
         - TDMInst: [3]
+        - PrefetchGL2SAddr: [True]
+        - StinkyTofuRegisterAllocation: ["3,classes=s"]
         - PrefetchGL2: [1]
         - ClusterDim: [[1,1]]
         - TDMPlusLdsBuf: [-1]
