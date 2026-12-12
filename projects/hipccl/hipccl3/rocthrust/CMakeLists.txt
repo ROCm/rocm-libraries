@@ -349,6 +349,17 @@ if(BUILD_TEST OR BUILD_HIPSTDPAR_TEST)
   # Used by tests to define their RESOURCE_GROUPS
   set(DEFAULT_GPU_RESOURCE "gpus")
 
+  # GPU targets the tests are compiled for, as a comma-separated string. Test
+  # binaries compare it against the device's XNACK mode at startup and warn
+  # about mismatches (see test/xnack_config_check.hpp).
+  if(USE_HIPCXX)
+    set(ROCTHRUST_TEST_GPU_TARGETS_LIST ${CMAKE_HIP_ARCHITECTURES})
+  else()
+    set(ROCTHRUST_TEST_GPU_TARGETS_LIST ${GPU_TARGETS})
+  endif()
+  list(JOIN ROCTHRUST_TEST_GPU_TARGETS_LIST "," ROCTHRUST_TEST_GPU_TARGETS)
+  set(ROCTHRUST_XNACK_CONFIG_CHECK_DEFINITIONS "ROCTHRUST_TEST_GPU_TARGETS=\"${ROCTHRUST_TEST_GPU_TARGETS}\"")
+
   # We still want the testing to be compiled to catch some errors
   #TODO: Get testing folder working with HIP on Windows
   if (NOT WIN32 AND BUILD_TEST)
