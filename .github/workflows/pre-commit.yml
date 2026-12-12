@@ -49,9 +49,9 @@ jobs:
           CURRENT_BRANCH: ${{ github.ref_name }}
         run: |
           python .github/scripts/pre_commit_helper.py \
-          --from-ref $FROM_REF \
-          --default-ref $DEFAULT_REF \
-          --pushed-branch-name $CURRENT_BRANCH \
+          --from-ref "$FROM_REF" \
+          --default-ref "$DEFAULT_REF" \
+          --pushed-branch-name "$CURRENT_BRANCH" \
           --changed-files-file "$RUNNER_TEMP/pre-commit-changed-files.txt"
 
       - name: Detect project changes
@@ -91,6 +91,8 @@ jobs:
           rm Linux.flatc.binary.g++-13.zip
 
       - uses: pre-commit/action@2c7b3805fd2a0fd8c1884dcaebf91fc102a13ecd # v3.0.1
+        env:
+          PRE_COMMIT_DIFF_REF: ${{ steps.prep.outputs.diff_ref }}
         with:
           # Only check changed files in the PR/push.
-          extra_args: --from-ref ${{ steps.prep.outputs.diff_ref }} --to-ref HEAD
+          extra_args: --from-ref "$PRE_COMMIT_DIFF_REF" --to-ref HEAD
