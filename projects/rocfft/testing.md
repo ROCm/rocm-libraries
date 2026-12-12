@@ -158,6 +158,32 @@ the allowable numerical error. In `rocfft-test` you can set the precision-based 
 less than or equal to it. The precision-based epsilon values reported at the end of a run can bound
 a later run.
 
+FFTW is the default reference library. AOCL-FFTZ can be selected instead when the tests are built,
+with the CMake option `-DROCFFT_REFERENCE_FFT=FFTZ` (Linux only). The choice of the reference
+library changes neither the tests, their names (the filter remains `accuracy_test.vs_fftw`), their
+random selection, nor their error bounds: only the library that computes the reference transform
+differs. `rocfft-test` prints the reference library that it was built with at start-up. Half
+precision is computed in single precision by either library, and FFTW wisdom is ignored with
+AOCL-FFTZ.
+
+A reference must be more accurate than the error bounds that it is used to check. Two defects of
+AOCL-FFTZ 6.0.0 matter here, and both are handled so that they cannot change a test result:
+
+- A mistyped constant in its vectorized radix-15 real kernels limits the accuracy of
+  double-precision real forward transforms whose last length is a multiple of 15 (every odd
+  multiple from 45 up, and some even multiples) to about `1e-12` in the worst cases, well above
+  the double-precision bound. The build of AOCL-FFTZ that rocFFT performs
+  (`-DBUILD_FFTZ=ON`) corrects that constant (`clients/tests/cmake/aocl-fftz-patch.cmake`). An
+  installed AOCL-FFTZ cannot be corrected, so `rocfft-test` runs a short self-test of the reference
+  library at start-up, and exits with an error if the reference is not accurate enough.
+- With more than one thread, some batched multi-dimensional real transforms return wrong results.
+  AOCL-FFTZ is therefore always used single-threaded, whatever the number of threads that
+  `rocfft-test` may use.
+
+Remove these workarounds once a release of AOCL-FFTZ fixes the defects. The reference libraries
+themselves can be compared, for speed and for agreement, without rocFFT or a GPU, with the
+stand-alone benchmark in `clients/reference-fft-bench`.
+
 `rocfft-test` uses randomization. You can pass a static random seed on the command line, but do not
 use a fixed seed in general testing. The seed is for reproducing failures. Randomized test selection
 is stable when tests are added or removed, but not when test names change. GoogleTest uses the test

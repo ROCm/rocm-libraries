@@ -738,12 +738,20 @@ int main(int argc, char* argv[])
         std::cout << "rocFFT version: " << v << std::endl;
     }
 
-#ifdef FFTW_MULTITHREAD
-    fftw_init_threads();
-    fftwf_init_threads();
-    fftw_plan_with_nthreads(rocfft_concurrency());
-    fftwf_plan_with_nthreads(rocfft_concurrency());
-#endif
+    std::cout << "Reference FFT: " << reference_fft_name() << std::endl;
+    reference_fft_init_threads(rocfft_concurrency());
+    if(fftw_compare)
+    {
+        // Results cannot be validated against a reference that is itself
+        // inaccurate: fail early rather than report misleading test failures.
+        const auto reference_fft_issue = reference_fft_self_test();
+        if(!reference_fft_issue.empty())
+        {
+            std::cerr << "The reference FFT library (" << reference_fft_name()
+                      << ") failed its self-test: " << reference_fft_issue << std::endl;
+            return EXIT_FAILURE;
+        }
+    }
 
     system_memory::singleton().set_limit_bytes(ramgb_limit * ONE_GiB);
     std::cout << "Refraining from using more than "
@@ -765,6 +773,15 @@ int main(int argc, char* argv[])
     }
     std::cout << std::endl;
 
+#ifdef REFERENCE_FFT_AOCL_FFTZ
+    if(use_fftw_wisdom)
+    {
+        // Wisdom is specific to FFTW: there is nothing to import or export.
+        std::cout << "Warning: wisdom is not supported by the " << reference_fft_name()
+                  << " reference FFT; ignoring the request to use wisdom." << std::endl;
+        use_fftw_wisdom = false;
+    }
+#else
     if(use_fftw_wisdom)
     {
         if(verbose)
@@ -810,6 +827,7 @@ int main(int argc, char* argv[])
         fftw_import_wisdom_from_string(fftw_wisdom.c_str());
         fftwf_import_wisdom_from_string(fftwf_wisdom.c_str());
     }
+#endif
 
     if(!test_token.empty())
     {
@@ -862,6 +880,7 @@ int main(int argc, char* argv[])
 
     auto retval = RUN_ALL_TESTS();
 
+#ifndef REFERENCE_FFT_AOCL_FFTZ
     if(use_fftw_wisdom)
     {
         std::string fftw_wisdom  = std::string(fftw_export_wisdom_to_string());
@@ -872,6 +891,7 @@ int main(int argc, char* argv[])
         fftw_wisdom_file << fftwf_wisdom;
         fftw_wisdom_file.close();
     }
+#endif
 
     rocfft_cleanup();
 
