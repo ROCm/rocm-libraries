@@ -43,6 +43,9 @@ set(USER_CXX_FLAGS ${CMAKE_CXX_FLAGS})
 if(DEFINED BUILD_SHARED_LIBS)
   set(USER_BUILD_SHARED_LIBS ${BUILD_SHARED_LIBS})
 endif()
+if(DEFINED CACHE{BUILD_SHARED_LIBS})
+  set(USER_CACHE_BUILD_SHARED_LIBS "$CACHE{BUILD_SHARED_LIBS}")
+endif()
 
 set(USER_ROCM_WARN_TOOLCHAIN_VAR ${ROCM_WARN_TOOLCHAIN_VAR})
 
@@ -527,10 +530,15 @@ endforeach()
 # Restore user global state
 set(CMAKE_CXX_FLAGS ${USER_CXX_FLAGS})
 
+# Restore the cache entry too, or the FORCE above persists across reconfigures.
+if(DEFINED USER_CACHE_BUILD_SHARED_LIBS)
+  set(BUILD_SHARED_LIBS "${USER_CACHE_BUILD_SHARED_LIBS}" CACHE BOOL
+      "Global flag to cause add_library() to create shared libraries if on." FORCE)
+else()
+  unset(BUILD_SHARED_LIBS CACHE )
+endif()
 if(DEFINED USER_BUILD_SHARED_LIBS)
   set(BUILD_SHARED_LIBS ${USER_BUILD_SHARED_LIBS})
-else()
-  unset(BUILD_SHARED_LIBS CACHE)
 endif()
 
 set(ROCM_WARN_TOOLCHAIN_VAR ${USER_ROCM_WARN_TOOLCHAIN_VAR} CACHE BOOL "")
