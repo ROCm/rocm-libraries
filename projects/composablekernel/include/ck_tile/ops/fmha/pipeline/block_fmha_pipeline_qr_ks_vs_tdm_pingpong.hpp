@@ -562,6 +562,26 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     static constexpr index_t kBlockPerCu =
         kPersistent ? min(kBlockPerCuTile, index_t{320 * 1024 / Layout::kArenaBytes})
                     : kBlockPerCuTile;
+    // The persistent option's grid, in workgroups, on a device of num_cus CUs: a workgroup a
+    // slot (kBlockPerCu a CU), the batches split evenly between them (see
+    // FmhaFwdKernel::run_persistent_), in one round of workgroups. Jagged batches past
+    // Policy::kRoundsMinKeys keys a batch (keys_per_batch, the average) even out over
+    // kRounds of them, which the dispatcher hands out as slots free up; uniform_lengths (the
+    // caller's hint) keeps one. A multiple of the heads: workgroups w and w + 1 take the same
+    // batches' heads.
+    CK_TILE_HOST static constexpr index_t PersistentGridSize(index_t num_cus,
+                                                             index_t num_batch,
+                                                             index_t num_head,
+                                                             index_t keys_per_batch,
+                                                             bool uniform_lengths)
+    {
+        static_assert(kPersistent,
+                      "qr_tdm_pingpong: PersistentGridSize takes the persistent policy");
+        const index_t rounds =
+            keys_per_batch > Policy::kRoundsMinKeys && !uniform_lengths ? kRounds : 1;
+        const index_t slots = num_cus * kBlockPerCu * rounds;
+        return num_head * min(num_batch, max(slots / num_head, index_t{1}));
+    }
     static_assert(!kPersistent ||
                       (!FmhaMask::IsMasking && kDoubleV && kUsesUntransposedVKernelPath),
                   "qr_tdm_pingpong: the persistent option takes the unmasked double-V tile");

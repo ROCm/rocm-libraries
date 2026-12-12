@@ -411,9 +411,11 @@ struct BlockFmhaPipelineQRKSVSTdmPingPongHeadClusterPolicy
 struct BlockFmhaPipelineQRKSVSTdmPingPongPersistentPolicy : BlockFmhaPipelineQRKSVSTdmPingPongPolicy
 {
     static constexpr bool kPersistent = true;
-    // rounds of workgroups a slot for jagged batches of more than 128 keys a batch
-    // (FmhaFwdKernel::GridSize, which takes one round otherwise)
-    static constexpr index_t kRounds = 3;
+    // rounds of workgroups a slot for jagged batches of more than kRoundsMinKeys keys a batch
+    // (BlockFmhaPipelineQRKSVSTdmPingPong::PersistentGridSize, which takes one round
+    // otherwise)
+    static constexpr index_t kRounds        = 3;
+    static constexpr index_t kRoundsMinKeys = 128;
 
     template <typename Problem,
               typename QPadding = LdsPaddingConfigQ<Problem>,
