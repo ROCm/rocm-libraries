@@ -48,6 +48,10 @@ namespace {
 #include "hardware/generated/Gfx1250v0_hwreg.inc"
 #endif
 
+#ifdef STINKYTOFU_ARCH_GFX1251
+#include "hardware/generated/Gfx1251_hwreg.inc"
+#endif
+
 bool isGfx12Plus(GfxArchID arch) {
     const auto* info = ArchHelper::getInstance().getArchInfo(arch);
     return info && info->major >= 12;
@@ -64,6 +68,9 @@ bool nameToId(GfxArchID arch, std::string_view name, Id& out) {
 #ifdef STINKYTOFU_ARCH_GFX1250V0
     if (arch == GfxArchID::Gfx1250v0) return nameToIdGfx1250v0(name, out);
 #endif
+#ifdef STINKYTOFU_ARCH_GFX1251
+    if (arch == GfxArchID::Gfx1251) return nameToIdGfx1251(name, out);
+#endif
     (void)arch;
     (void)name;
     (void)out;
@@ -76,6 +83,9 @@ std::string_view idToName(GfxArchID arch, uint16_t id) {
 #endif
 #ifdef STINKYTOFU_ARCH_GFX1250V0
     if (arch == GfxArchID::Gfx1250v0) return idToNameGfx1250v0(id);
+#endif
+#ifdef STINKYTOFU_ARCH_GFX1251
+    if (arch == GfxArchID::Gfx1251) return idToNameGfx1251(id);
 #endif
     (void)arch;
     (void)id;

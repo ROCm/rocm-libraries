@@ -67,7 +67,8 @@ class _Writer:
 
 @pytest.fixture(params=[(IsaVersion(9, 5, 0), 64, "gfx950"),
                         (IsaVersion(12, 5, 0), 32, "gfx1250"),
-                        (IsaVersion(12, 5, 0), 32, "gfx1250-strict")])
+                        (IsaVersion(12, 5, 0), 32, "gfx1250-strict"),
+                        (IsaVersion(12, 5, 1), 32, "gfx1251")])
 def target(request):
     isa, wave, arch = request.param
     compiler = shutil.which("amdclang++") or "/opt/rocm/bin/amdclang++"

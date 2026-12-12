@@ -273,6 +273,13 @@ class TestArchCaps:
         assert arch["HasF32XEmulation"] == 1
         assert arch["F32XEmulationInfSupport"] == 1
 
+    def test_gfx1251_memory_type(self):
+        # gfx1251 has its own ISA tuple and no strict variant; like non-strict
+        # gfx1250 it excludes NC mappings while keeping the VMEM-flag fences.
+        arch = stinkytofu.getHardwareCaps([12, 5, 1])["archCaps"]
+        assert arch["HasInvWbDevFences"] == 1
+        assert arch["MTypeNC"] == 0
+
 
 class TestRegCaps:
     """Verify regCaps values for gfx1250 are correct."""
