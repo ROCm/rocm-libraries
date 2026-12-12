@@ -1,0 +1,777 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+# Sparse CompactLoopStore (CLS) x GlobalSplitU MultipleBufferSingleKernel (MBSK) on gfx1250.
+# Types: HHS, F8SS, I8IS (NT-A, TN-B), I8I8S (TN-A, NT-B); sparse A and B, NT and TN.
+# CLS off/on is forked against GSU [1, 2, 4] x {MB, MBSK} (GSU fixed so the MBSK store
+# path really runs) and two store batch splits.  MT16/32 are left out: sparse MBSK
+# exceeds the SGPR budget at those tiles.  StreamK is intentionally not covered here.
+TestParameters:
+  marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx950, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250-strict]
+GlobalParameters:
+  SyncsPerBenchmark: 0
+  NumElementsToValidate: -1
+  KernelTime: True
+  BoundsCheck: 0
+  PrintSolutionRejectionReason: True
+  PrintWinnersOnly: False
+  ValidationMaxToPrint: 4
+  ValidationPrintValids: False
+  Architecture: gfx1250
+
+BenchmarkProblems:
+  #######################################
+  # NT - sparse A, HHS
+  #######################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: h
+      DestDataType: h
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: False
+      TransposeB: True
+      UseBeta: True
+      UseBias: 3
+      Batched: True
+      Activation: True
+      ActivationType: all
+      UseScaleAlphaVec: 3
+      Sparse: 1
+    - # BenchmarkProblemSizeGroup - Standard
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 64, 1, 1, 4, 2, 2, 2]  # MT128x64
+          - [16, 16, 64, 1, 1, 4, 4, 2, 2]  # MT128x128
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [1]
+        - DepthU: [64]
+        - WavefrontSize: [32]
+        - ScheduleIterAlg: [4]
+        - TDMInst: [3]
+        - TransposeLDS: [-1]
+        - SourceSwap: [false]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LdsPadMetadata: [-1]
+        - 1LDSBuffer: [0]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [-1]
+        - GlobalReadVectorWidthA: [-1]
+        - GlobalReadVectorWidthB: [-1]
+        - LDSTrInst: [True]
+        - GlobalSplitU: [1, 2, 4]
+        - GlobalSplitUAlgorithm: [MultipleBuffer, MultipleBufferSingleKernel]
+        - NumElementsPerBatchStore: [0, 2]  # 2 never equals the MBSK default (4/8/16)
+        - CompactLoopStore: [False, True]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 256]
+          - Exact: [272, 240, 1, 256]
+          - Exact: [256, 256, 1, 208]   # K >= GSU4 * MIN_K_FOR_GSU
+          - Exact: [128, 128, 1, 512]
+          - Exact: [1024, 1024, 1, 1024]
+        - BiasTypeArgs: ['s']
+        - FactorDimArgs: [0]
+        - ActivationArgs:
+          - [Enum: none]
+          - [Enum: relu]
+  #######################################
+  # TN - sparse A, HHS
+  #######################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: h
+      DestDataType: h
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      UseBias: 3
+      Batched: True
+      Activation: True
+      ActivationType: all
+      UseScaleAlphaVec: 3
+      Sparse: 1
+    - # BenchmarkProblemSizeGroup - Standard
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 64, 1, 1, 4, 2, 2, 2]  # MT128x64
+          - [16, 16, 64, 1, 1, 4, 4, 2, 2]  # MT128x128
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [1]
+        - DepthU: [64]
+        - WavefrontSize: [32]
+        - ScheduleIterAlg: [4]
+        - TDMInst: [3]
+        - TransposeLDS: [-1]
+        - SourceSwap: [false]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LdsPadMetadata: [-1]
+        - 1LDSBuffer: [0]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [-1]
+        - GlobalReadVectorWidthA: [-1]
+        - GlobalReadVectorWidthB: [-1]
+        - LDSTrInst: [True]
+        - GlobalSplitU: [1, 2, 4]
+        - GlobalSplitUAlgorithm: [MultipleBuffer, MultipleBufferSingleKernel]
+        - NumElementsPerBatchStore: [0, 2]  # 2 never equals the MBSK default (4/8/16)
+        - CompactLoopStore: [False, True]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 256]
+          - Exact: [272, 240, 1, 256]
+          - Exact: [256, 256, 1, 208]   # K >= GSU4 * MIN_K_FOR_GSU
+          - Exact: [128, 128, 1, 512]
+          - Exact: [1024, 1024, 1, 1024]
+        - BiasTypeArgs: ['s']
+        - FactorDimArgs: [0]
+        - ActivationArgs:
+          - [Enum: none]
+          - [Enum: relu]
+  #######################################
+  # NT - sparse B, HHS
+  #######################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: h
+      DestDataType: h
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: False
+      TransposeB: True
+      UseBeta: True
+      UseBias: 3
+      Batched: True
+      Activation: True
+      ActivationType: all
+      UseScaleAlphaVec: 3
+      Sparse: 2
+    - # BenchmarkProblemSizeGroup - Standard
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 64, 1, 1, 4, 2, 2, 2]  # MT128x64
+          - [16, 16, 64, 1, 1, 4, 4, 2, 2]  # MT128x128
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [1]
+        - DepthU: [64]
+        - WavefrontSize: [32]
+        - ScheduleIterAlg: [4]
+        - TDMInst: [3]
+        - TransposeLDS: [-1]
+        - SourceSwap: [false]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LdsPadMetadata: [-1]
+        - 1LDSBuffer: [0]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [-1]
+        - GlobalReadVectorWidthA: [-1]
+        - GlobalReadVectorWidthB: [-1]
+        - LDSTrInst: [True]
+        - GlobalSplitU: [1, 2, 4]
+        - GlobalSplitUAlgorithm: [MultipleBuffer, MultipleBufferSingleKernel]
+        - NumElementsPerBatchStore: [0, 2]  # 2 never equals the MBSK default (4/8/16)
+        - CompactLoopStore: [False, True]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 256]
+          - Exact: [272, 240, 1, 256]
+          - Exact: [256, 256, 1, 208]   # K >= GSU4 * MIN_K_FOR_GSU
+          - Exact: [128, 128, 1, 512]
+          - Exact: [1024, 1024, 1, 1024]
+        - BiasTypeArgs: ['s']
+        - FactorDimArgs: [0]
+        - ActivationArgs:
+          - [Enum: none]
+          - [Enum: relu]
+  #######################################
+  # TN - sparse B, HHS
+  #######################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: h
+      DestDataType: h
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      UseBias: 3
+      Batched: True
+      Activation: True
+      ActivationType: all
+      UseScaleAlphaVec: 3
+      Sparse: 2
+    - # BenchmarkProblemSizeGroup - Standard
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 64, 1, 1, 4, 2, 2, 2]  # MT128x64
+          - [16, 16, 64, 1, 1, 4, 4, 2, 2]  # MT128x128
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [1]
+        - DepthU: [64]
+        - WavefrontSize: [32]
+        - ScheduleIterAlg: [4]
+        - TDMInst: [3]
+        - TransposeLDS: [-1]
+        - SourceSwap: [false]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LdsPadMetadata: [-1]
+        - 1LDSBuffer: [0]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [-1]
+        - GlobalReadVectorWidthA: [-1]
+        - GlobalReadVectorWidthB: [-1]
+        - LDSTrInst: [True]
+        - GlobalSplitU: [1, 2, 4]
+        - GlobalSplitUAlgorithm: [MultipleBuffer, MultipleBufferSingleKernel]
+        - NumElementsPerBatchStore: [0, 2]  # 2 never equals the MBSK default (4/8/16)
+        - CompactLoopStore: [False, True]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 256]
+          - Exact: [272, 240, 1, 256]
+          - Exact: [256, 256, 1, 208]   # K >= GSU4 * MIN_K_FOR_GSU
+          - Exact: [128, 128, 1, 512]
+          - Exact: [1024, 1024, 1, 1024]
+        - BiasTypeArgs: ['s']
+        - FactorDimArgs: [0]
+        - ActivationArgs:
+          - [Enum: none]
+          - [Enum: relu]
+  #######################################
+  # NT - sparse A, F8SS
+  #######################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: f8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: False
+      TransposeB: True
+      UseBeta: True
+      UseBias: 3
+      Batched: True
+      Activation: True
+      ActivationType: all
+      UseScaleAlphaVec: 3
+      Sparse: 1
+    - # BenchmarkProblemSizeGroup - Standard
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 4, 2, 2, 2]  # MT128x64
+          - [16, 16, 128, 1, 1, 4, 4, 2, 2]  # MT128x128
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [1]
+        - DepthU: [128]
+        - WavefrontSize: [32]
+        - ScheduleIterAlg: [4]
+        - TDMInst: [3]
+        - TransposeLDS: [-1]
+        - SourceSwap: [false]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LdsPadMetadata: [-1]
+        - 1LDSBuffer: [0]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [-1]
+        - GlobalReadVectorWidthA: [-1]
+        - GlobalReadVectorWidthB: [-1]
+        - LDSTrInst: [True]
+        - GlobalSplitU: [1, 2, 4]
+        - GlobalSplitUAlgorithm: [MultipleBuffer, MultipleBufferSingleKernel]
+        - NumElementsPerBatchStore: [0, 2]  # 2 never equals the MBSK default (4/8/16)
+        - CompactLoopStore: [False, True]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 256]
+          - Exact: [272, 240, 1, 256]
+          - Exact: [256, 256, 1, 208]   # K >= GSU4 * MIN_K_FOR_GSU
+          - Exact: [128, 128, 1, 512]
+          - Exact: [1024, 1024, 1, 1024]
+        - BiasTypeArgs: ['s']
+        - FactorDimArgs: [0]
+        - ActivationArgs:
+          - [Enum: none]
+          - [Enum: relu]
+  #######################################
+  # TN - sparse A, F8SS
+  #######################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: f8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      UseBias: 3
+      Batched: True
+      Activation: True
+      ActivationType: all
+      UseScaleAlphaVec: 3
+      Sparse: 1
+    - # BenchmarkProblemSizeGroup - Standard
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 4, 2, 2, 2]  # MT128x64
+          - [16, 16, 128, 1, 1, 4, 4, 2, 2]  # MT128x128
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [1]
+        - DepthU: [128]
+        - WavefrontSize: [32]
+        - ScheduleIterAlg: [4]
+        - TDMInst: [3]
+        - TransposeLDS: [-1]
+        - SourceSwap: [false]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LdsPadMetadata: [-1]
+        - 1LDSBuffer: [0]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [-1]
+        - GlobalReadVectorWidthA: [-1]
+        - GlobalReadVectorWidthB: [-1]
+        - LDSTrInst: [True]
+        - GlobalSplitU: [1, 2, 4]
+        - GlobalSplitUAlgorithm: [MultipleBuffer, MultipleBufferSingleKernel]
+        - NumElementsPerBatchStore: [0, 2]  # 2 never equals the MBSK default (4/8/16)
+        - CompactLoopStore: [False, True]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 256]
+          - Exact: [272, 240, 1, 256]
+          - Exact: [256, 256, 1, 208]   # K >= GSU4 * MIN_K_FOR_GSU
+          - Exact: [128, 128, 1, 512]
+          - Exact: [1024, 1024, 1, 1024]
+        - BiasTypeArgs: ['s']
+        - FactorDimArgs: [0]
+        - ActivationArgs:
+          - [Enum: none]
+          - [Enum: relu]
+  #######################################
+  # NT - sparse B, F8SS
+  #######################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: f8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: False
+      TransposeB: True
+      UseBeta: True
+      UseBias: 3
+      Batched: True
+      Activation: True
+      ActivationType: all
+      UseScaleAlphaVec: 3
+      Sparse: 2
+    - # BenchmarkProblemSizeGroup - Standard
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 4, 2, 2, 2]  # MT128x64
+          - [16, 16, 128, 1, 1, 4, 4, 2, 2]  # MT128x128
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [1]
+        - DepthU: [128]
+        - WavefrontSize: [32]
+        - ScheduleIterAlg: [4]
+        - TDMInst: [3]
+        - TransposeLDS: [-1]
+        - SourceSwap: [false]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LdsPadMetadata: [-1]
+        - 1LDSBuffer: [0]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [-1]
+        - GlobalReadVectorWidthA: [-1]
+        - GlobalReadVectorWidthB: [-1]
+        - LDSTrInst: [True]
+        - GlobalSplitU: [1, 2, 4]
+        - GlobalSplitUAlgorithm: [MultipleBuffer, MultipleBufferSingleKernel]
+        - NumElementsPerBatchStore: [0, 2]  # 2 never equals the MBSK default (4/8/16)
+        - CompactLoopStore: [False, True]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 256]
+          - Exact: [272, 240, 1, 256]
+          - Exact: [256, 256, 1, 208]   # K >= GSU4 * MIN_K_FOR_GSU
+          - Exact: [128, 128, 1, 512]
+          - Exact: [1024, 1024, 1, 1024]
+        - BiasTypeArgs: ['s']
+        - FactorDimArgs: [0]
+        - ActivationArgs:
+          - [Enum: none]
+          - [Enum: relu]
+  #######################################
+  # TN - sparse B, F8SS
+  #######################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: f8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      UseBias: 3
+      Batched: True
+      Activation: True
+      ActivationType: all
+      UseScaleAlphaVec: 3
+      Sparse: 2
+    - # BenchmarkProblemSizeGroup - Standard
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 4, 2, 2, 2]  # MT128x64
+          - [16, 16, 128, 1, 1, 4, 4, 2, 2]  # MT128x128
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [1]
+        - DepthU: [128]
+        - WavefrontSize: [32]
+        - ScheduleIterAlg: [4]
+        - TDMInst: [3]
+        - TransposeLDS: [-1]
+        - SourceSwap: [false]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LdsPadMetadata: [-1]
+        - 1LDSBuffer: [0]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [-1]
+        - GlobalReadVectorWidthA: [-1]
+        - GlobalReadVectorWidthB: [-1]
+        - LDSTrInst: [True]
+        - GlobalSplitU: [1, 2, 4]
+        - GlobalSplitUAlgorithm: [MultipleBuffer, MultipleBufferSingleKernel]
+        - NumElementsPerBatchStore: [0, 2]  # 2 never equals the MBSK default (4/8/16)
+        - CompactLoopStore: [False, True]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 256]
+          - Exact: [272, 240, 1, 256]
+          - Exact: [256, 256, 1, 208]   # K >= GSU4 * MIN_K_FOR_GSU
+          - Exact: [128, 128, 1, 512]
+          - Exact: [1024, 1024, 1, 1024]
+        - BiasTypeArgs: ['s']
+        - FactorDimArgs: [0]
+        - ActivationArgs:
+          - [Enum: none]
+          - [Enum: relu]
+  #######################################
+  # NT - sparse A, I8IS
+  #######################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: i8
+      DestDataType: i
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: False
+      TransposeB: True
+      UseBeta: True
+      UseBias: 3
+      Batched: True
+      Activation: True
+      ActivationType: all
+      UseScaleAlphaVec: 3
+      Sparse: 1
+    - # BenchmarkProblemSizeGroup - Standard
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 4, 2, 2, 2]  # MT128x64
+          - [16, 16, 128, 1, 1, 4, 4, 2, 2]  # MT128x128
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [1]
+        - DepthU: [128]
+        - WavefrontSize: [32]
+        - ScheduleIterAlg: [4]
+        - TDMInst: [3]
+        - TransposeLDS: [-1]
+        - SourceSwap: [false]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LdsPadMetadata: [-1]
+        - 1LDSBuffer: [0]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [-1]
+        - GlobalReadVectorWidthA: [-1]
+        - GlobalReadVectorWidthB: [-1]
+        - LDSTrInst: [True]
+        - GlobalSplitU: [1, 2, 4]
+        - GlobalSplitUAlgorithm: [MultipleBuffer, MultipleBufferSingleKernel]
+        - NumElementsPerBatchStore: [0, 2]  # 2 never equals the MBSK default (4/8/16)
+        - CompactLoopStore: [False, True]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 256]
+          - Exact: [272, 240, 1, 256]
+          - Exact: [256, 256, 1, 208]   # K >= GSU4 * MIN_K_FOR_GSU
+          - Exact: [128, 128, 1, 512]
+          - Exact: [1024, 1024, 1, 1024]
+        - BiasTypeArgs: ['s']
+        - FactorDimArgs: [0]
+        - ActivationArgs:
+          - [Enum: none]
+          - [Enum: relu]
+  #######################################
+  # TN - sparse A, I8I8S
+  #######################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: i8
+      DestDataType: i8
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      UseBias: 3
+      Batched: True
+      Activation: True
+      ActivationType: all
+      UseScaleAlphaVec: 3
+      Sparse: 1
+    - # BenchmarkProblemSizeGroup - Standard
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 4, 2, 2, 2]  # MT128x64
+          - [16, 16, 128, 1, 1, 4, 4, 2, 2]  # MT128x128
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [1]
+        - DepthU: [128]
+        - WavefrontSize: [32]
+        - ScheduleIterAlg: [4]
+        - TDMInst: [3]
+        - TransposeLDS: [-1]
+        - SourceSwap: [false]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LdsPadMetadata: [-1]
+        - 1LDSBuffer: [0]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [-1]
+        - GlobalReadVectorWidthA: [-1]
+        - GlobalReadVectorWidthB: [-1]
+        - LDSTrInst: [True]
+        - GlobalSplitU: [1, 2, 4]
+        - GlobalSplitUAlgorithm: [MultipleBuffer, MultipleBufferSingleKernel]
+        - NumElementsPerBatchStore: [0, 2]  # 2 never equals the MBSK default (4/8/16)
+        - CompactLoopStore: [False, True]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 256]
+          - Exact: [272, 240, 1, 256]
+          - Exact: [256, 256, 1, 208]   # K >= GSU4 * MIN_K_FOR_GSU
+          - Exact: [128, 128, 1, 512]
+          - Exact: [1024, 1024, 1, 1024]
+        - BiasTypeArgs: ['s']
+        - FactorDimArgs: [0]
+        - ActivationArgs:
+          - [Enum: none]
+          - [Enum: relu]
+  #######################################
+  # NT - sparse B, I8I8S
+  #######################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: i8
+      DestDataType: i8
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: False
+      TransposeB: True
+      UseBeta: True
+      UseBias: 3
+      Batched: True
+      Activation: True
+      ActivationType: all
+      UseScaleAlphaVec: 3
+      Sparse: 2
+    - # BenchmarkProblemSizeGroup - Standard
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 4, 2, 2, 2]  # MT128x64
+          - [16, 16, 128, 1, 1, 4, 4, 2, 2]  # MT128x128
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [1]
+        - DepthU: [128]
+        - WavefrontSize: [32]
+        - ScheduleIterAlg: [4]
+        - TDMInst: [3]
+        - TransposeLDS: [-1]
+        - SourceSwap: [false]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LdsPadMetadata: [-1]
+        - 1LDSBuffer: [0]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [-1]
+        - GlobalReadVectorWidthA: [-1]
+        - GlobalReadVectorWidthB: [-1]
+        - LDSTrInst: [True]
+        - GlobalSplitU: [1, 2, 4]
+        - GlobalSplitUAlgorithm: [MultipleBuffer, MultipleBufferSingleKernel]
+        - NumElementsPerBatchStore: [0, 2]  # 2 never equals the MBSK default (4/8/16)
+        - CompactLoopStore: [False, True]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 256]
+          - Exact: [272, 240, 1, 256]
+          - Exact: [256, 256, 1, 208]   # K >= GSU4 * MIN_K_FOR_GSU
+          - Exact: [128, 128, 1, 512]
+          - Exact: [1024, 1024, 1, 1024]
+        - BiasTypeArgs: ['s']
+        - FactorDimArgs: [0]
+        - ActivationArgs:
+          - [Enum: none]
+          - [Enum: relu]
+  #######################################
+  # TN - sparse B, I8IS
+  #######################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: i8
+      DestDataType: i
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      UseBias: 3
+      Batched: True
+      Activation: True
+      ActivationType: all
+      UseScaleAlphaVec: 3
+      Sparse: 2
+    - # BenchmarkProblemSizeGroup - Standard
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 4, 2, 2, 2]  # MT128x64
+          - [16, 16, 128, 1, 1, 4, 4, 2, 2]  # MT128x128
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [1]
+        - DepthU: [128]
+        - WavefrontSize: [32]
+        - ScheduleIterAlg: [4]
+        - TDMInst: [3]
+        - TransposeLDS: [-1]
+        - SourceSwap: [false]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LdsPadMetadata: [-1]
+        - 1LDSBuffer: [0]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [-1]
+        - GlobalReadVectorWidthA: [-1]
+        - GlobalReadVectorWidthB: [-1]
+        - LDSTrInst: [True]
+        - GlobalSplitU: [1, 2, 4]
+        - GlobalSplitUAlgorithm: [MultipleBuffer, MultipleBufferSingleKernel]
+        - NumElementsPerBatchStore: [0, 2]  # 2 never equals the MBSK default (4/8/16)
+        - CompactLoopStore: [False, True]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 256]
+          - Exact: [272, 240, 1, 256]
+          - Exact: [256, 256, 1, 208]   # K >= GSU4 * MIN_K_FOR_GSU
+          - Exact: [128, 128, 1, 512]
+          - Exact: [1024, 1024, 1, 1024]
+        - BiasTypeArgs: ['s']
+        - FactorDimArgs: [0]
+        - ActivationArgs:
+          - [Enum: none]
+          - [Enum: relu]
