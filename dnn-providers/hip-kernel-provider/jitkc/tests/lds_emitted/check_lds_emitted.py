@@ -524,7 +524,7 @@ def price(models, arch, cls, addrs):
     c = cls
     if "#" in c:
         c = re.sub(r"2(st64)?_", "_", c.split("#")[0], count=1)
-    row = models.get(arch, {}).get(c)
+    row = models.get(arch.split(":")[0], {}).get(c)
     if row is None or addrs is None:
         return None
     cyc = LDS.cost(row, c, addrs)[0]
@@ -674,70 +674,101 @@ def gate(jitkc):
 # ------------------------------------------------------------------------------------------- report
 
 
-def report(jitkc, desc, target, knobs, loop_only):
+MMA = re.compile(r"^v_(?:mfma|wmma|smfmac)\w*?_(\d+)x(\d+)x(\d+)")
+
+
+def analyze(jitkc, desc, target, knobs):
+    """Every ds_* instruction of a kernel priced under the target's model (worst wave of one workgroup), plus what a
+    whole-dispatch estimate needs: {target, waves, wave, rows: [{index, mnemonic, cls, loop, cycles, floor, state}],
+    loop_mma, other_mma, mma_mnk}. None (and the diagnostic) when the compile fails."""
     models = LDS.load_models()
     with tempfile.TemporaryDirectory(prefix="jitkc-lds-report-") as td:
         res, meta, asm = compile_(jitkc, desc, target, knobs, td)
         if meta is None:
-            print("compile failed: %s" % res.get("diagnostic", "")[:800])
-            return 1
+            return None, res.get("diagnostic", "")
         wave = int(meta["amdhsa"][".wavefront_size"])
         waves = evaluate(asm, wave, wg_size(meta))
+        insts, loops = parse(asm)
     rows = {}
-    for wv, found in enumerate(waves):
+    for found in waves:
         for f in found:
-            if loop_only and not f["in_loop"]:
-                continue
             for k, (cls, addrs) in enumerate(f["parts"]):
-                key = (f["index"], k)
                 p = price(models, target, cls, addrs) if addrs else None
                 r = rows.setdefault(
-                    key,
+                    (f["index"], k),
                     {
-                        "mn": f["mnemonic"],
+                        "index": f["index"],
+                        "mnemonic": f["mnemonic"],
                         "cls": cls,
                         "loop": f["in_loop"],
-                        "cyc": [],
+                        "cycles": None,
                         "floor": None,
-                        "state": None,
+                        "state": "ok",
                     },
                 )
                 if addrs is None:
                     r["state"] = cls
                 elif p is None:
                     r["state"] = "no model class"
-                else:
-                    r["cyc"].append(p[0])
+                elif r["state"] == "ok":
+                    r["cycles"] = max(r["cycles"] or 0, p[0])
                     r["floor"] = p[1]
-    tot = flo = 0
+    in_loop = lambda i: any(a <= i <= b for a, b in loops)  # noqa: E731
+    lm = om = 0
+    mnk = None
+    for i, mn, _, _ in insts:
+        m = MMA.match(mn)
+        if m:
+            mnk = [int(x) for x in m.groups()]
+            if in_loop(i):
+                lm += 1
+            else:
+                om += 1
+    return {
+        "target": target,
+        "knobs": knobs,
+        "waves": len(waves),
+        "wave": wave,
+        "rows": [rows[k] for k in sorted(rows)],
+        "loop_mma": lm,
+        "other_mma": om,
+        "mma_mnk": mnk,
+    }, None
+
+
+def report(jitkc, desc, target, knobs, loop_only, as_json):
+    r, diag = analyze(jitkc, desc, target, knobs)
+    if r is None:
+        print("compile failed: %s" % diag[:800])
+        return 1
+    if as_json:
+        print(json.dumps(r, indent=1, sort_keys=True))
+        return 0
     print(
-        "%s %s  (%d waves; cycles: worst wave; floor: lane-contiguous cost of the class)"
-        % (target, desc, len(waves))
+        "%s %s  (%d waves; cycles: worst wave; floor: lane-contiguous cost of the class; L = in a loop)"
+        % (target, desc, r["waves"])
     )
-    for (i, k), r in sorted(rows.items()):
-        if r["cyc"]:
-            c = max(r["cyc"])
-            tot += c
-            flo += r["floor"]
-            flag = "" if c <= r["floor"] else "  CONFLICT x%.2g" % (c / r["floor"])
-            print(
-                "  inst %4d%s %-22s %-14s %s cycles %3d floor %3d%s"
-                % (
-                    i,
-                    "L" if r["loop"] else " ",
-                    r["mn"],
-                    r["cls"],
-                    "",
-                    c,
-                    r["floor"],
-                    flag,
-                )
-            )
-        else:
-            print(
-                "  inst %4d%s %-22s %-14s %s"
-                % (i, "L" if r["loop"] else " ", r["mn"], r["cls"], r["state"])
-            )
+    tot = flo = 0
+    for x in r["rows"]:
+        if loop_only and not x["loop"]:
+            continue
+        head = "  inst %4d%s %-22s %-14s" % (
+            x["index"],
+            "L" if x["loop"] else " ",
+            x["mnemonic"],
+            x["cls"],
+        )
+        if x["state"] != "ok":
+            print(head + " " + x["state"])
+            continue
+        tot += x["cycles"]
+        flo += x["floor"]
+        flag = (
+            ""
+            if x["cycles"] <= x["floor"]
+            else "  CONFLICT x%.2g" % (x["cycles"] / x["floor"])
+        )
+        print(head + " cycles %3d floor %3d%s" % (x["cycles"], x["floor"], flag))
     print("  total %d cycles, floor %d" % (tot, flo))
     return 0
 
@@ -749,13 +780,16 @@ def main():
     ap.add_argument("--target", default="gfx942")
     ap.add_argument("--knob", action="append", default=[])
     ap.add_argument("--loop-only", action="store_true")
+    ap.add_argument(
+        "--json", action="store_true", help="--report: the analysis as JSON"
+    )
     a = ap.parse_args()
     jitkc = os.path.join(a.build, "jitkc")
     if not os.path.exists(jitkc) and os.path.exists(jitkc + ".exe"):
         jitkc += ".exe"
     if a.report:
         knobs = dict(kv.split("=", 1) for kv in a.knob)
-        return report(jitkc, a.report, a.target, knobs, a.loop_only)
+        return report(jitkc, a.report, a.target, knobs, a.loop_only, a.json)
     return gate(jitkc)
 
 
