@@ -192,7 +192,9 @@ batch-mode grids of fewer blocks than CUs, four blocks a CU or more with
 two (batch, head) pairs a CU, and batch-mode masked GQA whose `nhead_q / nhead_k` is a multiple of 4 (no left
 window, or a causal window of 512 keys or more): on the queries of its 64-row
 tile (up to 256 rows and, below 640 rows, a last 128-row block of 64 rows or
-fewer) on any device, and on the other queries in head clusters where the
+fewer) on any device, with at most 64 keys more than query rows, or 512 where
+that last 128-row block holds 64 rows or fewer; and on the other queries in
+head clusters where the
 device's cluster launch holds four workgroups. Calls outside the generated
 scope (fewer than 128 query rows, bias, dropout, soft cap, sink, group-mode
 skip, d128 with an O layout the async O store cannot address, other head dims)

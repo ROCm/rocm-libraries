@@ -5366,6 +5366,32 @@ int main() {
                         ("qr_tdm_sched", 128, 128, 128),
                         (rows, max_cluster, heads),
                     )
+        # The 64-row tile keeps these head ratios up to 64 keys more than query rows; up
+        # to 512 more where the last 128-row block holds 64 rows or fewer (192, 320 and
+        # 448 rows). qr_tdm_sched takes the longer keys.
+        pingpong = ("qr_tdm_pingpong", 128, 64, 64)
+        sched = ("qr_tdm_sched", 128, 128, 128)
+        for rows, keys, expected in (
+            (128, 192, pingpong),
+            (128, 193, sched),
+            (128, 320, sched),
+            (128, 4096, sched),
+            (256, 320, pingpong),
+            (256, 321, sched),
+            (256, 448, sched),
+            (192, 704, pingpong),
+            (192, 705, sched),
+            (320, 832, pingpong),
+            (320, 833, sched),
+            (448, 960, pingpong),
+            (448, 961, sched),
+            (448, 4096, sched),
+        ):
+            self.assertEqual(
+                full_tile(**gqa, **causal, seqlen_q=rows, seqlen_k=keys, num_cus=64),
+                expected,
+                (rows, keys),
+            )
 
     def test_fp8_grid_bounds(self):
         # Both sides of each grid bound of the fp8 family on 16 CUs, 4096 keys: (head

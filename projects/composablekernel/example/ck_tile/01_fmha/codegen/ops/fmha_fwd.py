@@ -2881,6 +2881,24 @@ def _gfx125_qr_tdm_pingpong_head_clusters() -> str:
     )
 
 
+# The keys of the head-ratio calls qr_tdm_pingpong's 64-row tile keeps from qr_tdm_sched. It
+# reads the keys in 64-key trips, qr_tdm_sched's tile in 128-key ones, so the keys past the
+# query's own rows (seqlen_k - max_seqlen_q) take it twice the trips. It keeps the calls
+# with at most this many of them: (on any call, where qr_tdm_sched's last 128-row block of
+# query rows is at most half full). Tuning bounds.
+GFX125_QR_TDM_PINGPONG_HEAD_RATIO_M64_KEYS = (64, 512)
+
+
+def _gfx125_qr_tdm_pingpong_head_ratio_m64_keys() -> str:
+    """The key lengths of GFX125_QR_TDM_PINGPONG_HEAD_RATIO_M64_KEYS."""
+    plain, half_block = GFX125_QR_TDM_PINGPONG_HEAD_RATIO_M64_KEYS
+    past = "a.seqlen_k - a.max_seqlen_q"
+    return (
+        f"({past} <= {plain}"
+        f" || ((a.max_seqlen_q - 1) % 128 < 64 && {past} <= {half_block}))"
+    )
+
+
 def _gfx125_qr_tdm_pingpong_long_trips() -> str:
     """The queries d128's 128-key-trip tile takes (GFX125_QR_TDM_PINGPONG_LONG_TRIPS)."""
     return (
@@ -2911,7 +2929,8 @@ def _gfx125_qr_tdm_pingpong_long_trips() -> str:
 #     (GFX125_QR_TDM_PINGPONG_LOCAL_WINDOW)
 #   batch mode, masked GQA of whole head clusters (GFX125_QR_TDM_PINGPONG_HEAD_CLUSTER):
 #     on the rows of the 128-row tiles (GFX125_QR_TDM_PINGPONG_M128_ROWS) where the device
-#     launches a cluster, on the 64-row tile's rows on any device
+#     launches a cluster, on the 64-row tile's rows on any device up to the keys of
+#     GFX125_QR_TDM_PINGPONG_HEAD_RATIO_M64_KEYS
 #   batch mode below GFX125_QR_TDM_PINGPONG_D128_SHORT_ROWS with two (batch, head) pairs
 #     a CU
 GFX125_QR_TDM_SCHED_GRID = {
@@ -2960,9 +2979,10 @@ def gfx125_qr_tdm_pingpong_prefill_range(hdim_pair) -> str:
         f"{masked_long_trips} && {GFX125_QR_TDM_PINGPONG_M128_ROWS}"
         f" && {_gfx125_qr_tdm_pingpong_head_clusters()}",
         # the same head ratios on the 64-row tile's rows: that tile launches no cluster, so
-        # on any device
+        # on any device, up to the keys of GFX125_QR_TDM_PINGPONG_HEAD_RATIO_M64_KEYS
         f"{masked_long_trips} && !({GFX125_QR_TDM_PINGPONG_M128_ROWS})"
-        f" && {_gfx125_qr_tdm_pingpong_head_cluster_ratio()}",
+        f" && {_gfx125_qr_tdm_pingpong_head_cluster_ratio()}"
+        f" && {_gfx125_qr_tdm_pingpong_head_ratio_m64_keys()}",
     ]
     return " || ".join(f"({r})" for r in ranges)
 
