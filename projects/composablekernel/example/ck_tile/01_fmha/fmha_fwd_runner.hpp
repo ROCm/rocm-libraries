@@ -515,9 +515,9 @@ inline void dynq_fill_q_row(const std::string& fill,
     }
 }
 
-// Pack-GQA (the host-side fold) follows the kernel's own head merge: no fold of a short
-// query past qr_tdm_pingpong's 16-row tile on a small grid
-// (fmha_fwd_pack_gqa_costs_parallelism), wherever that tile serves the call's traits.
+// Pack-GQA (the host-side fold) follows the kernel's own head merge: no fold of a short query
+// past qr_tdm_pingpong's 16-row tile on a small grid (fmha_fwd_pack_gqa_costs_parallelism),
+// wherever that tile serves the call's traits.
 inline bool pack_gqa_costs_parallelism(const fmha_fwd_traits& traits,
                                        ck_tile::index_t batch,
                                        ck_tile::index_t nhead,
@@ -4190,9 +4190,11 @@ fwd_result fmha_fwd_run(mode_enum mode,
                     const double alpha_rows = static_cast<double>(
                         mask.type == mask_enum::no_mask ? real_seqlen_q
                                                         : std::min(real_seqlen_q, real_seqlen_k));
-                    // The one policy constant. e4m3 flushes a row's smallest p, which sharpens
-                    // the softmax and lifts O by a gain the rounding noise does not cover on long
-                    // dense rows; the constant leaves those rows room.
+                    // alpha's tolerance in standard deviations of the rounding model below (the
+                    // one policy constant). The model has zero mean. e4m3 also rounds a p below
+                    // half its smallest positive value to zero, and l, the sum of the rounded p,
+                    // then scales the row's O up by the share of P that was dropped: a gain the
+                    // model does not hold, which grows with the number of small p in a row.
                     constexpr double alpha_k = 2.5;
                     // 1/12 is the variance of a half-ULP round-to-nearest.
                     // Dropout keeps 1 - p of a row's keys, whose P rounding averages over that
