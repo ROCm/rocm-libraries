@@ -727,8 +727,8 @@ inline constexpr index_t kFmhaBwdSinkCounterStride = 32;
 template <typename FmhaPipeline_,
           typename KGradEpiloguePipeline_,
           typename VGradEpiloguePipeline_,
-          typename QGradEpiloguePipeline_ = void>
-
+          typename QGradEpiloguePipeline_ = void,
+          bool SkipDqWorkspace_           = false>
 struct FmhaBwdDQDKDVKernel
 {
     using FmhaPipeline                            = ck_tile::remove_cvref_t<FmhaPipeline_>;
@@ -741,6 +741,12 @@ struct FmhaBwdDQDKDVKernel
         ck_tile::fmha_bwd_qr_qtr_dor_pipeline<FmhaPipeline>::value;
     static constexpr bool kUseTdmDecodePipeline =
         ck_tile::fmha_bwd_tdm_decode_pipeline<FmhaPipeline>::value;
+    static constexpr bool kUseQMajorDQ = ck_tile::fmha_bwd_qmajor_dq_pipeline<FmhaPipeline>::value;
+    static constexpr bool kWritesDqDirect = kUseQrQtrDorPipeline || kUseQMajorDQ;
+    // Product-dual DKDV does not accumulate dQ. Keep its kargs layout unchanged,
+    // but omit the legacy dQ workspace and its host-to-device staging.
+    static constexpr bool kSkipDqWorkspace = SkipDqWorkspace_;
+    static constexpr bool kNoDqWorkspace   = kWritesDqDirect || kSkipDqWorkspace;
     static_assert(!kUseQrQtrDorPipeline || !std::is_same_v<QGradEpiloguePipeline_, void>,
                   "QrQtrDorPipeline needs QGradEpiloguePipeline");
 
@@ -773,7 +779,7 @@ struct FmhaBwdDQDKDVKernel
     static constexpr bool kIsDeterministic = FmhaPipeline::kIsDeterministic;
     static constexpr bool kUseTrLoad       = FmhaPipeline::kUseTrLoad;
     static constexpr index_t kMaxSeqLenQ   = FmhaPipeline::BlockFmhaShape::kMaxSeqLenQ;
-    static_assert(kUseQrQtrDorPipeline == (kMaxSeqLenQ != 0));
+    static_assert(kUseQrQtrDorPipeline == (kUseTrLoad && kMaxSeqLenQ != 0));
 #if defined(__gfx950__)
     static constexpr bool kIsAvailable = true;
 #elif defined(__gfx125__)
@@ -795,7 +801,10 @@ struct FmhaBwdDQDKDVKernel
     static constexpr bool kUseTdmDKDVStore = false;
 #endif
 
-    static constexpr bool kUsePersistent = kIsDeterministic && !kUseQrQtrDorPipeline;
+    static constexpr bool kUsePersistent =
+        kIsDeterministic && !kUseQrQtrDorPipeline && !kUseQMajorDQ;
+    static_assert(!kSkipDqWorkspace || (!kIsGroupMode && !kIsDeterministic),
+                  "DKDV workspace omission is restricted to non-deterministic batch mode");
     static constexpr index_t kPersistentWorkersPerCu =
         kIsGroupMode ? 1 : fmha_bwd_persistent_workers_per_cu<FmhaPipeline>::value;
     static constexpr bool kPadDqAccRow =
@@ -810,9 +819,12 @@ struct FmhaBwdDQDKDVKernel
                                                      kIsDeterministic,
                                                      kPersistentWorkersPerCu>;
 
+    // Product-dual kernels keep their own CTA order: the q-major dQ grid indexes Q tiles
+    // (mirror pairing assumes K tiles), and the DKDV-only kernel was tuned unpaired.
     static constexpr bool kMaskTilePairing =
 #if CK_TILE_FMHA_BWD_MASK_TILE_PAIRING
-        kHasMask && !kUsePersistent && !kUseQrQtrDorPipeline && !kIsGroupMode;
+        kHasMask && !kUsePersistent && !kUseQrQtrDorPipeline && !kUseQMajorDQ &&
+        !kSkipDqWorkspace && !kIsGroupMode;
 #else
         false;
 #endif
@@ -863,13 +875,13 @@ struct FmhaBwdDQDKDVKernel
     template <typename... Args>
     CK_TILE_HOST static constexpr auto GetWorkspaceHostSize(Args&&... args)
     {
-        return WorkspaceManager::template GetWorkspaceHostSize<kUseQrQtrDorPipeline>(
+        return WorkspaceManager::template GetWorkspaceHostSize<kNoDqWorkspace>(
             std::forward<Args>(args)...);
     }
     template <typename... Args>
     CK_TILE_HOST static constexpr auto PrepareWorkspaceHost(Args&&... args)
     {
-        return WorkspaceManager::template PrepareWorkspaceHost<kUseQrQtrDorPipeline,
+        return WorkspaceManager::template PrepareWorkspaceHost<kNoDqWorkspace,
                                                                FmhaPipeline::BlockFmhaShape::kN0,
                                                                FmhaPipeline::BlockFmhaShape::kM0>(
             std::forward<Args>(args)...);
@@ -878,7 +890,7 @@ struct FmhaBwdDQDKDVKernel
     CK_TILE_HOST static size_t GetWorkspaceDeviceSizeUpperBound(Args&&... args)
     {
         return WorkspaceManager::template GetWorkspaceDeviceSizeUpperBound<
-            kUseQrQtrDorPipeline,
+            kNoDqWorkspace,
             FmhaPipeline::BlockFmhaShape::kN0>(std::forward<Args>(args)...);
     }
     // Device-side counterpart of PrepareWorkspaceHost, exposed as a kernel type so the
@@ -891,13 +903,15 @@ struct FmhaBwdDQDKDVKernel
                                                                  kPersistentWorkersPerCu>;
     CK_TILE_HOST static constexpr bool NeedsZeroDqAcc()
     {
-        return WorkspaceManager::template NeedsZeroDqAcc<kUseQrQtrDorPipeline, kHasMask>();
+        if constexpr(kSkipDqWorkspace)
+            return false;
+        return WorkspaceManager::template NeedsZeroDqAcc<kWritesDqDirect, kHasMask>();
     }
     // Group + persistent + deterministic is the only path where NeedsZeroDqAcc()
     // is false yet dq_acc still has unowned slots (per-head varying active isplit
     // sets) that must be zeroed beforehand.
     static constexpr bool kNeedsKernelPrezeroDqAcc =
-        kIsGroupMode && kIsDeterministic && !kUseQrQtrDorPipeline;
+        kIsGroupMode && kIsDeterministic && !kWritesDqDirect;
 
     // Flat-zeroes the active dq_acc region before the main kernel.
     struct DqAccPrezeroKernel
@@ -1119,7 +1133,7 @@ struct FmhaBwdDQDKDVKernel
           std::conditional_t<kHasMask, FmhaBwdMaskKargs, FmhaBwdEmptyKargs<3>>,
           std::conditional_t<kHasDropout, FmhaBwdBatchModeDropoutKargs, FmhaBwdEmptyKargs<4>>,
           std::conditional_t<kIsDeterministic, FmhaBwdDeterministicKargs, FmhaBwdEmptyKargs<5>>,
-          std::conditional_t<kUseQrQtrDorPipeline, FmhaBwdQrQtrDorKargs, FmhaBwdEmptyKargs<6>>
+          std::conditional_t<kWritesDqDirect, FmhaBwdQrQtrDorKargs, FmhaBwdEmptyKargs<6>>
     {
         ck_tile::index_t batch_stride_q;
         ck_tile::index_t batch_stride_k;
@@ -1141,7 +1155,7 @@ struct FmhaBwdDQDKDVKernel
           std::conditional_t<kHasMask, FmhaBwdMaskKargs, FmhaBwdEmptyKargs<2>>,
           std::conditional_t<kHasDropout, FmhaBwdCommonDropoutKargs, FmhaBwdEmptyKargs<3>>,
           std::conditional_t<kIsDeterministic, FmhaBwdDeterministicKargs, FmhaBwdEmptyKargs<4>>,
-          std::conditional_t<kUseQrQtrDorPipeline, FmhaBwdQrQtrDorKargs, FmhaBwdEmptyKargs<5>>
+          std::conditional_t<kWritesDqDirect, FmhaBwdQrQtrDorKargs, FmhaBwdEmptyKargs<5>>
     {
         const int32_t* seqstart_q_ptr;
         const int32_t* seqstart_k_ptr;
@@ -1236,6 +1250,7 @@ struct FmhaBwdDQDKDVKernel
                       drop_seed_offset)
     {
         uint8_t* ws = reinterpret_cast<uint8_t*>(workspace_ptr);
+
         Kargs kargs{
             {q_ptr,
              k_ptr,
@@ -1244,8 +1259,10 @@ struct FmhaBwdDQDKDVKernel
              do_ptr,
              d_ptr,
              [&]() {
-                 if constexpr(kUseQrQtrDorPipeline)
+                 if constexpr(kWritesDqDirect)
                      return dq_ptr;
+                 else if constexpr(kSkipDqWorkspace)
+                     return static_cast<void*>(nullptr);
                  else
                      return ws +
                             WorkspaceManager::template GetDqAccDataOffset<kUseQrQtrDorPipeline>(
@@ -1341,7 +1358,7 @@ struct FmhaBwdDQDKDVKernel
             }
         }
 
-        if constexpr(kUseQrQtrDorPipeline)
+        if constexpr(kWritesDqDirect)
         {
             kargs.stride_dq       = stride_dq;
             kargs.nhead_stride_dq = nhead_stride_dq;
@@ -1423,8 +1440,10 @@ struct FmhaBwdDQDKDVKernel
              do_ptr,
              d_ptr,
              [&]() {
-                 if constexpr(kUseQrQtrDorPipeline)
+                 if constexpr(kWritesDqDirect)
                      return dq_ptr;
+                 else if constexpr(kSkipDqWorkspace)
+                     return static_cast<void*>(nullptr);
                  else
                      return ws +
                             WorkspaceManager::template GetDqAccDataOffset<kUseQrQtrDorPipeline>(
@@ -1468,7 +1487,7 @@ struct FmhaBwdDQDKDVKernel
             nullptr, // dq_acc_batch_offset_ptr (set below for non-QrQtrDor deterministic)
         };
 
-        if constexpr(!kUseQrQtrDorPipeline)
+        if constexpr(!kWritesDqDirect)
             kargs.dq_acc_batch_offset_ptr = reinterpret_cast<const long_index_t*>(
                 ws + WorkspaceManager::template GetDqAccOffsetsOffset<kUseQrQtrDorPipeline>(batch));
 
@@ -1518,7 +1537,7 @@ struct FmhaBwdDQDKDVKernel
                 kargs.nhead_stride_randval = nhead_stride_randval;
             }
         }
-        if constexpr(kUseQrQtrDorPipeline)
+        if constexpr(kWritesDqDirect)
         {
             kargs.stride_dq       = stride_dq;
             kargs.nhead_stride_dq = nhead_stride_dq;
@@ -1545,7 +1564,10 @@ struct FmhaBwdDQDKDVKernel
     GridSize(ck_tile::index_t batch_size_, ck_tile::index_t nhead_, ck_tile::index_t seqlen_k_)
     {
         const index_t jobs_per_head =
-            kUseQrQtrDorPipeline ? 1 : integer_divide_ceil(seqlen_k_, FmhaPipeline::kN0);
+            kUseQrQtrDorPipeline
+                ? 1
+                : (kUseQMajorDQ ? integer_divide_ceil(seqlen_k_, FmhaPipeline::kM0)
+                                : integer_divide_ceil(seqlen_k_, FmhaPipeline::kN0));
         if constexpr(kUsePersistent)
             return dim3(get_num_cus() * kPersistentWorkersPerCu, 1, 1);
         else if constexpr(kMaskTilePairing)
@@ -1597,9 +1619,41 @@ struct FmhaBwdDQDKDVKernel
         {
             if constexpr(!kUsePersistent)
             {
-                if constexpr(kUseQrQtrDorPipeline || kIsGroupMode)
+                if constexpr(kUseQrQtrDorPipeline || kUseQMajorDQ || kIsGroupMode)
                 {
-                    run_(std::move(kargs), blockIdx, blockIdx.x, 0);
+                    // QMAJOR_CAUSAL_LONGFIRST_CTA_ORDER:
+                    if constexpr(kUseQMajorDQ && !kIsGroupMode && kHasMask)
+                    {
+                        const bool square_full_causal = kargs.seqlen_q == kargs.seqlen_k &&
+                                                        kargs.window_size_left < 0 &&
+                                                        kargs.window_size_right == 0;
+
+                        if(square_full_causal)
+                        {
+                            const index_t nx = static_cast<index_t>(gridDim.x);
+                            const index_t ny = static_cast<index_t>(gridDim.y);
+
+                            const index_t physical_linear = static_cast<index_t>(blockIdx.y) * nx +
+                                                            static_cast<index_t>(blockIdx.x);
+
+                            const index_t logical_q = nx - 1 - physical_linear / ny;
+
+                            const index_t logical_head = physical_linear % ny;
+
+                            run_(std::move(kargs),
+                                 dim3(logical_q, logical_head, blockIdx.z),
+                                 logical_q,
+                                 0);
+                        }
+                        else
+                        {
+                            run_(std::move(kargs), blockIdx, blockIdx.x, 0);
+                        }
+                    }
+                    else
+                    {
+                        run_(std::move(kargs), blockIdx, blockIdx.x, 0);
+                    }
                 }
                 else if constexpr(kMaskTilePairing)
                 {
@@ -1631,7 +1685,40 @@ struct FmhaBwdDQDKDVKernel
                 {
                     static_assert(!kIsDeterministic,
                                   "Deterministic Batch Mode should use persistent kernel");
-                    run_(std::move(kargs), blockIdx, blockIdx.x, 1);
+
+                    // DKDV_CAUSAL_KMAJOR_HEAD_INTERLEAVE:
+                    if constexpr(kHasMask && !kIsGroupMode)
+                    {
+                        const bool square_full_causal = kargs.seqlen_q == kargs.seqlen_k &&
+                                                        kargs.window_size_left < 0 &&
+                                                        kargs.window_size_right == 0;
+
+                        if(square_full_causal)
+                        {
+                            const index_t nx = static_cast<index_t>(gridDim.x);
+                            const index_t ny = static_cast<index_t>(gridDim.y);
+
+                            const index_t physical_linear = static_cast<index_t>(blockIdx.y) * nx +
+                                                            static_cast<index_t>(blockIdx.x);
+
+                            const index_t logical_k = physical_linear / ny;
+
+                            const index_t logical_head = physical_linear % ny;
+
+                            run_(std::move(kargs),
+                                 dim3(logical_k, logical_head, blockIdx.z),
+                                 blockIdx.x,
+                                 1);
+                        }
+                        else
+                        {
+                            run_(std::move(kargs), blockIdx, blockIdx.x, 1);
+                        }
+                    }
+                    else
+                    {
+                        run_(std::move(kargs), blockIdx, blockIdx.x, 1);
+                    }
                 }
             }
             else
@@ -1746,7 +1833,10 @@ struct FmhaBwdDQDKDVKernel
         const index_t i_nhead  = tile_index.y;
         const index_t i_batch  = tile_index.z;
 
-        const index_t i_n0 = amd_wave_read_first_lane(i_tile_n * FmhaPipeline::kN0);
+        const index_t i_m0 =
+            amd_wave_read_first_lane(kUseQMajorDQ ? i_tile_n * FmhaPipeline::kM0 : 0);
+        const index_t i_n0 =
+            amd_wave_read_first_lane(kUseQMajorDQ ? 0 : i_tile_n * FmhaPipeline::kN0);
 
         long_index_t batch_offset_q       = 0;
         long_index_t batch_offset_k       = 0;
@@ -1779,7 +1869,7 @@ struct FmhaBwdDQDKDVKernel
             batch_offset_lsed = query_start;
             // All !kUseQrQtrDorPipeline paths use per-batch compact dq_acc layout
             // QrQtrDor: direct write to dq_ptr (flat layout with per-nhead strides)
-            if constexpr(kUseQrQtrDorPipeline)
+            if constexpr(kWritesDqDirect)
                 batch_offset_dq_acc = query_start * kargs.stride_dq;
             else if constexpr(!kIsDeterministic)
                 batch_offset_dq_acc = query_start * DqAccHdim(kargs.hdim_q) * kargs.nhead_q;
@@ -1853,7 +1943,7 @@ struct FmhaBwdDQDKDVKernel
             batch_offset_do   = static_cast<long_index_t>(i_batch) * kargs.batch_stride_do;
             batch_offset_lsed = static_cast<long_index_t>(i_batch) * kargs.batch_stride_lsed;
 
-            if constexpr(kUseQrQtrDorPipeline)
+            if constexpr(kWritesDqDirect)
                 batch_offset_dq_acc = static_cast<long_index_t>(i_batch) * kargs.batch_stride_dq;
             else if constexpr(!kIsDeterministic)
                 batch_offset_dq_acc = static_cast<long_index_t>(i_batch) * kargs.nhead_q *
@@ -1899,6 +1989,94 @@ struct FmhaBwdDQDKDVKernel
         const OGradDataType* do_ptr = reinterpret_cast<const OGradDataType*>(kargs.do_ptr) +
                                       static_cast<long_index_t>(i_nhead) * kargs.nhead_stride_do +
                                       batch_offset_do;
+
+        // DOT_FUSION_COOP:
+        //
+        // Q-major batch-mode only.
+        // dk karg slots carry O / stride_o from fmha_bwd.hpp.
+        //
+        // Instead of one thread serially summing all 128 elements,
+        // split each Q row across the CTA threads.
+        //
+        // Typical gfx1201 product:
+        //   M0       = 32 rows
+        //   blockDim = 128 threads
+        //   => 4 threads cooperate per row
+        //
+        // Scratch reuses the Q-major LDS before the normal pipeline
+        // begins using it, so no additional LDS allocation is needed.
+        if constexpr(kUseQMajorDQ && !kIsGroupMode)
+        {
+            const OGradDataType* o_ptr_fused =
+                reinterpret_cast<const OGradDataType*>(kargs.dk_ptr) +
+                static_cast<long_index_t>(i_nhead) * kargs.nhead_stride_dk + batch_offset_dk;
+
+            DDataType* d_ptr_fused = const_cast<DDataType*>(d_ptr);
+
+            AccDataType* fused_partial = reinterpret_cast<AccDataType*>(smem_ptr);
+
+            const index_t tid = static_cast<index_t>(threadIdx.x);
+
+            const index_t nthreads = static_cast<index_t>(blockDim.x);
+
+            constexpr index_t nrows = FmhaPipeline::kM0;
+
+            const index_t parts_per_row = nthreads / nrows;
+
+            const index_t local_row = tid / parts_per_row;
+
+            const index_t part = tid - local_row * parts_per_row;
+
+            AccDataType acc = AccDataType{0};
+
+            if(local_row < nrows)
+            {
+                const index_t row = i_m0 + local_row;
+
+                if(row < kargs.seqlen_q)
+                {
+                    for(index_t j = part; j < kargs.hdim_v; j += parts_per_row)
+                    {
+                        const auto o_val = type_convert<AccDataType>(
+                            o_ptr_fused[static_cast<long_index_t>(row) * kargs.stride_dk + j]);
+
+                        const auto do_val = type_convert<AccDataType>(
+                            do_ptr[static_cast<long_index_t>(row) * kargs.stride_do + j]);
+
+                        acc += o_val * do_val;
+                    }
+                }
+            }
+
+            fused_partial[tid] = acc;
+
+            __syncthreads();
+
+            // One thread per row performs the tiny final reduction.
+            if(local_row < nrows && part == 0)
+            {
+                const index_t row = i_m0 + local_row;
+
+                if(row < kargs.seqlen_q)
+                {
+                    AccDataType total = AccDataType{0};
+
+                    const index_t base = local_row * parts_per_row;
+
+                    for(index_t p = 0; p < parts_per_row; ++p)
+                    {
+                        total += fused_partial[base + p];
+                    }
+
+                    d_ptr_fused[row] = type_convert<DDataType>(total);
+                }
+            }
+
+            // Make D globally visible before the unchanged Q-major
+            // pipeline starts and allow LDS scratch to be reused.
+            __syncthreads();
+        }
+
         auto dk_ptr = reinterpret_cast<KGradDataType*>(kargs.dk_ptr) +
                       static_cast<long_index_t>(i_nhead) * kargs.nhead_stride_dk + batch_offset_dk;
         auto dv_ptr = reinterpret_cast<VGradDataType*>(kargs.dv_ptr) +
@@ -1949,17 +2127,24 @@ struct FmhaBwdDQDKDVKernel
         // zeroing lse/d for the last real row and corrupting dQ/dK/dV.
         // pad_tensor_view keeps element_space_size (no extra allocation needed)
         // and supplies the per-element validity predicate.
-        const auto lse_dram = pad_tensor_view(
-            make_naive_tensor_view<address_space_enum::global>(
-                lse_ptr, make_tuple(kargs.seqlen_q), make_tuple(1), number<1>{}, number<1>{}),
-            make_tuple(number<FmhaPipeline::kM0>{}),
-            sequence<true>{});
-
-        const auto d_dram = pad_tensor_view(
-            make_naive_tensor_view<address_space_enum::global>(
-                d_ptr, make_tuple(kargs.seqlen_q), make_tuple(1), number<1>{}, number<1>{}),
-            make_tuple(number<FmhaPipeline::kM0>{}),
-            sequence<true>{});
+        // Product-dual tiles have kM0 <= warp size, so each lane reads one dword and the
+        // buffer range check already zeroes it past seqlen_q; the packed view avoids
+        // per-element predicated loads in the DKDV loop.
+        constexpr bool kLSEDSingleDword =
+            (kUseQMajorDQ || kSkipDqWorkspace) && FmhaPipeline::kM0 <= get_warp_size();
+        const auto make_lsed_dram = [&](const auto* ptr) {
+            if constexpr(kLSEDSingleDword)
+                return make_naive_tensor_view_packed<address_space_enum::global>(
+                    ptr, make_tuple(kargs.seqlen_q), number<FmhaPipeline::kM0>{});
+            else
+                return pad_tensor_view(
+                    make_naive_tensor_view<address_space_enum::global>(
+                        ptr, make_tuple(kargs.seqlen_q), make_tuple(1), number<1>{}, number<1>{}),
+                    make_tuple(number<FmhaPipeline::kM0>{}),
+                    sequence<true>{});
+        };
+        const auto lse_dram = make_lsed_dram(lse_ptr);
+        const auto d_dram   = make_lsed_dram(d_ptr);
 
         const auto do_dram_naive = make_naive_tensor_view<address_space_enum::global>(
             do_ptr,
@@ -1975,7 +2160,7 @@ struct FmhaBwdDQDKDVKernel
         auto q_dram_window = make_tile_window(
             q_dram,
             make_tuple(number<FmhaPipeline::kM0>{}, number<FmhaPipeline::kQKHeaddim>{}),
-            {0, 0});
+            {i_m0, 0});
 
         auto k_dram_window = make_tile_window(
             k_dram,
@@ -1990,13 +2175,13 @@ struct FmhaBwdDQDKDVKernel
         auto do_dram_window = make_tile_window(
             do_dram,
             make_tuple(number<FmhaPipeline::kM0>{}, number<FmhaPipeline::kVHeaddim>{}),
-            {0, 0});
+            {i_m0, 0});
 
         auto dq_dram_window = [&, i_nhead_ = i_nhead]() {
-            using DType = std::conditional_t<kUseQrQtrDorPipeline, QGradDataType, AccDataType>;
+            using DType = std::conditional_t<kWritesDqDirect, QGradDataType, AccDataType>;
 
             auto dq_acc_ptr = reinterpret_cast<DType*>(kargs.dq_acc_ptr) + [&]() {
-                if constexpr(kUseQrQtrDorPipeline)
+                if constexpr(kWritesDqDirect)
                 {
                     return batch_offset_dq_acc +
                            static_cast<long_index_t>(i_nhead_) * kargs.nhead_stride_dq;
@@ -2024,10 +2209,12 @@ struct FmhaBwdDQDKDVKernel
             }();
 
             // A persistent deterministic CU may revisit a split, so accumulate. QrQtrDor
-            // stores dq once through store_tile, which ignores this.
-            constexpr auto DstInMemOp = memory_operation_enum::atomic_add;
-            const auto stride_dq_acc  = [&]() {
-                if constexpr(kUseQrQtrDorPipeline)
+            // stores dq once through store_tile, which ignores this. The q-major dQ owns
+            // each dq tile and stores it once.
+            constexpr auto DstInMemOp = conditional_expr<kUseQMajorDQ>(
+                memory_operation_enum::set, memory_operation_enum::atomic_add);
+            const auto stride_dq_acc = [&]() {
+                if constexpr(kWritesDqDirect)
                     return kargs.stride_dq;
                 else if constexpr(!kPadHeadDimQ && !kHasMask &&
                                   fmha_bwd_qdo_depth<FmhaPipeline>::value > 2)
@@ -2049,13 +2236,14 @@ struct FmhaBwdDQDKDVKernel
             return make_tile_window(
                 dq_acc_dram,
                 make_tuple(number<FmhaPipeline::kM0>{}, number<FmhaPipeline::kQKHeaddim>{}),
-                {0, 0});
+                {i_m0, 0});
         }();
 
         auto lse_dram_window =
-            make_tile_window(lse_dram, make_tuple(number<FmhaPipeline::kM0>{}), {0});
+            make_tile_window(lse_dram, make_tuple(number<FmhaPipeline::kM0>{}), {i_m0});
 
-        auto d_dram_window = make_tile_window(d_dram, make_tuple(number<FmhaPipeline::kM0>{}), {0});
+        auto d_dram_window =
+            make_tile_window(d_dram, make_tuple(number<FmhaPipeline::kM0>{}), {i_m0});
 
         /// FIXME: Before C++20, capturing structured binding variables are not supported. Remove
         /// following copy capture of the 'i_nhead' if in C++20
@@ -2293,7 +2481,11 @@ struct FmhaBwdDQDKDVKernel
             }
 #endif
 
-            if constexpr(kUseTdmDKDVStore)
+            if constexpr(kUseQMajorDQ)
+            {
+                // dQ-only pipelines do not produce dK/dV outputs.
+            }
+            else if constexpr(kUseTdmDKDVStore)
             {
                 static_assert(std::is_same_v<typename KGradEpiloguePipeline::ODataType,
                                              typename VGradEpiloguePipeline::ODataType>,
