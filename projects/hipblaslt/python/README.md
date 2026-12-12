@@ -73,6 +73,41 @@ with bf16:
     pass  # freed on exit; free() does the same
 ```
 
+`DeviceArray.empty(shape, dtype)` allocates an uninitialized one, for outputs and workspaces.
+
+## Multiplying matrices
+
+`hipblaslt.gemm(a, b)` returns `a @ b` for float32, float16, bfloat16 or float64 arrays, using the heuristic's top pick. To choose the solution yourself, ask the heuristic for its ranked candidates and run one:
+
+```python
+import numpy as np
+import hipblaslt
+from hipblaslt import _core as hb
+
+m, n, k = 64, 48, 32
+a = np.random.default_rng(0).uniform(-1, 1, (m, k)).astype(np.float32)
+b = np.random.default_rng(1).uniform(-1, 1, (k, n)).astype(np.float32)
+
+# hipBLASLt is column-major: the row-major array a is the column-major matrix a^T, so
+# computing d^T = b^T @ a^T writes d in row-major.
+t = hb.DataType.R_32F
+lb, la, ld = hb.MatrixLayout(t, n, k, n), hb.MatrixLayout(t, k, m, k), hb.MatrixLayout(t, n, m, n)
+desc = hb.MatmulDesc(hb.ComputeType.COMPUTE_32F, t)
+pref = hb.Preference()
+pref.set_attribute(hb.PreferenceAttr.MAX_WORKSPACE_BYTES, 64 << 20)
+
+with hb.Handle() as handle:
+    results = hb.heuristic(handle, desc, lb, la, ld, ld, pref, max_results=8)
+    pick = results[2]  # the heuristic's third choice, pinned
+    workspace = hb.DeviceArray.empty([pick.workspace_size], hb.DataType.R_8I) if pick.workspace_size else None
+    d = hb.DeviceArray.empty([m, n], t)
+    hb.matmul(handle, desc, 1.0, hipblaslt.from_numpy(b), lb, hipblaslt.from_numpy(a), la,
+              0.0, d, ld, d, ld, pick, workspace)
+    np.testing.assert_allclose(d.to_numpy(), a @ b, rtol=1e-5, atol=1e-5)
+```
+
+`matmul()` passes alpha and beta in the descriptor's scale type (`float`, `double` or `int32`), and refuses a descriptor whose scale type isn't the one its compute type reads them as. It refuses a workspace smaller than the solution needs, and checks that each operand matches its layout's type and is big enough for it. Pointer attributes, such as the bias pointer, aren't checked. `Algo.heuristic_rank` is the solution's position in the heuristic's results, not hipBLASLt's catalog index.
+
 ## Which libhipblaslt gets loaded
 
 `import hipblaslt` picks one library and loads it by full path before anything else, in this order:
