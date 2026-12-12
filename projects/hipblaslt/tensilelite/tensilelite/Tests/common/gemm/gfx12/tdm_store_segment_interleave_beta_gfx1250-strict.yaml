@@ -1,0 +1,116 @@
+TestParameters:
+  marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx950, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250] # not supported by arch
+GlobalParameters:
+  PrintSolutionRejectionReason: True
+  SyncsPerBenchmark: 0
+  NumElementsToValidate: -1
+  KernelTime: False
+  BoundsCheck: 1
+  ValidationMaxToPrint: 4      # maximum number of mismatches to print
+  ValidationPrintValids: False # print matches too
+  PruneSparseMode: 0
+  DataInitTypeA: 3
+  DataInitTypeB: 3
+  DataInitTypeC: 3
+  DataInitTypeD: 2
+  DataInitTypeAlpha: 1
+  DataInitTypeBeta: 1
+  NumWarmups: 0
+  EnqueuesPerSync: 1
+  PrintWinnersOnly: True
+  Architecture: gfx1250-strict
+  KeepBuildTmp: True
+  PrintLevel: 2
+  CodeObjectVersion: "4"
+
+BenchmarkProblems:
+  ########################################
+  # TDMStoreInst with LDSSegmentInterleave and beta != 0. Every group runs both on, and
+  # test_tdm_store_segment_interleave_codegen.py requires every fork permutation to give its own
+  # solution with both on, so none of the solutions listed here may be rejected. These are the groups
+  # of tdm_store_segment_interleave_gfx1250.yaml with beta != 0, where the TDM block also loads C into
+  # the staged tile with tensor_load_to_lds and reads the C of every element back from it.
+  #
+  # Interleave places the A and B components of the main loop in separate LDS segments, and the TDM
+  # block stages D over those buffers once every wave is done with them. With interleave and
+  # VectorWidthA below MIWaveTile0, each wave owns one contiguous block of A rows (contiguous-A wave
+  # tiles), which changes the rows that each lane holds; the staging places every element by the
+  # same coordinates as the buffer stores. VectorWidthA -1 resolves from MIWaveTile0: 7 gives 1 and 6
+  # gives 2, both with contiguous-A wave tiles, and 4 gives 4, equal to MIWaveTile0, where the wave
+  # tiles stay interleaved. VectorWidthB 4 at MIWaveTile1 8 splits the columns of every wave into
+  # two blocks. SourceSwap changes the rows and columns that each lane holds, so each value has its
+  # own group. The size has NonEdge, M-edge, N-edge and corner workgroups for every MacroTile, a last
+  # column that only the first wave stores, and a K tail.
+  ########################################
+  -
+    - &problem_type_f8 # ProblemType TN
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: F8
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      UseBeta: True
+      Batched: True
+      TransposeA: True
+      TransposeB: False
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:   # [MI_M, MI_N, MI_K, numBlks, Blkm, WaveTile0, WaveTile1, WaveGroup0, WaveGroup1]
+          - [16, 16, 128, 1, 1, 7, 8, 2, 2]   # VectorWidthA 1, contiguous-A wave tiles, MT224x256
+          - [16, 16, 128, 1, 1, 6, 8, 2, 2]   # VectorWidthA 2, contiguous-A wave tiles, MT192x256
+          - [16, 16, 128, 1, 1, 4, 8, 2, 2]   # VectorWidthA 4 = MIWaveTile0, interleaved wave tiles, MT128x256
+        - WavefrontSize: [32]
+        - DepthU: [256]
+        - PrefetchGlobalRead: [2]
+        - 1LDSBuffer: [0]
+        - ScheduleIterAlg: [4]
+        - TDMInst: [3]
+        - TransposeLDS: [-1]
+        - LDSTrInst: [False]
+        - StoreRemapVectorWidth: [0]
+        - SourceSwap: [False]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [4]
+        - StoreVectorWidth: [-1]
+        - GlobalSplitU: [1]
+        - LDSSegmentInterleave: [1]
+        - TDMStoreInst: [true]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [449, 769, 1, 544]
+  ########################################
+  # The same MacroTiles with SourceSwap.
+  ########################################
+  -
+    - *problem_type_f8
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:   # [MI_M, MI_N, MI_K, numBlks, Blkm, WaveTile0, WaveTile1, WaveGroup0, WaveGroup1]
+          - [16, 16, 128, 1, 1, 7, 8, 2, 2]   # VectorWidthA 1, contiguous-A wave tiles, MT224x256
+          - [16, 16, 128, 1, 1, 6, 8, 2, 2]   # VectorWidthA 2, contiguous-A wave tiles, MT192x256
+          - [16, 16, 128, 1, 1, 4, 8, 2, 2]   # VectorWidthA 4 = MIWaveTile0, interleaved wave tiles, MT128x256
+        - WavefrontSize: [32]
+        - DepthU: [256]
+        - PrefetchGlobalRead: [2]
+        - 1LDSBuffer: [0]
+        - ScheduleIterAlg: [4]
+        - TDMInst: [3]
+        - TransposeLDS: [-1]
+        - LDSTrInst: [False]
+        - StoreRemapVectorWidth: [0]
+        - SourceSwap: [True]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [4]
+        - StoreVectorWidth: [-1]
+        - GlobalSplitU: [1]
+        - LDSSegmentInterleave: [1]
+        - TDMStoreInst: [true]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [449, 769, 1, 544]
