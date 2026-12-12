@@ -4,6 +4,7 @@
 share, report parsing, the compiler check, public XML copies). No GPU or ROCm install
 needed."""
 
+import io
 import json
 import os
 import subprocess
@@ -108,11 +109,43 @@ class FilterTest(unittest.TestCase):
         for name, _, _ in blas.MODE_PROCESSES:
             self.assertTrue(name.startswith("hipblaslt_test_shard"), name)
 
+    def test_missing_named_tests_finds_a_renamed_test(self):
+        # A.y was renamed: A.x still runs, so the group alone would not show it.
+        self.assertEqual(blas.missing_named_tests("A.x:A.y", ["A.x"]), ["A.y"])
+        self.assertEqual(blas.missing_named_tests("A.x:A.y", ["A.x", "A.y"]), [])
+        # Only the positive part counts, and spaces around a name don't.
+        self.assertEqual(blas.missing_named_tests("A.x: A.y -A.z", ["A.x", "A.y"]), [])
+        # Globs select a changing set, so only exact names are checked.
+        self.assertEqual(blas.missing_named_tests("*_fast_check_streamk_*:A.?", []), [])
+
     def test_parse_test_list(self):
         listing = "Suite.\n  one\n  two  # GetParam() = 3\nOther/Param.\n  three/0\n"
         self.assertEqual(
             blas.parse_test_list(listing),
             ["Suite.one", "Suite.two", "Other/Param.three/0"],
+        )
+
+
+class AnnotationTest(unittest.TestCase):
+    def test_skip_reason_is_one_scrubbed_annotation(self):
+        # A gtest skip reason straight from the private XML: multi-line, with a host name.
+        reason = "no solution on node7.amd.com\n  at testing_matmul.hpp:123\n100% of 4"
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            blas.warning(f"A.x skipped:\n{reason}")
+        lines = out.getvalue().splitlines()
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(
+            lines[0],
+            "::warning::A.x skipped:%0Ano solution on <redacted>%0A"
+            "  at testing_matmul.hpp:123%0A100%25 of 4",
+        )
+
+    def test_a_dropped_reason_line_keeps_the_test_name(self):
+        # The scrubber drops a line naming firmware whole; the name is on its own line.
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            blas.skip_warning("A.x", "under {}", "needs firmware 1.2")
+        self.assertEqual(
+            out.getvalue(), "::warning::A.x skipped under {}:%0A<redacted>\n"
         )
 
 
@@ -152,6 +185,9 @@ class ReportParsingTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             results = blas.parse_gtest_xml(write(tmp, "r.xml", GTEST_XML))
         self.assertEqual(results["run"], 3)
+        self.assertEqual(
+            results["ran_tests"], ["Suite.passes", "Suite.fails", "Suite.skips"]
+        )
         self.assertEqual(results["failed"], ["Suite.fails"])
         self.assertEqual(results["skipped"], {"Suite.skips": "needs two GPUs"})
 
