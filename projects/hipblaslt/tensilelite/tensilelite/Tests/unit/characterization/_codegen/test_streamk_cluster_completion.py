@@ -9,7 +9,8 @@ import re
 import pytest
 import yaml
 
-from config_harness import assert_assembles, assert_real_gfx1250_kernels, emit_kernels_from_config
+from config_harness import (assert_assembles, assert_persistent_cluster_exit_drain,
+                            assert_real_gfx1250_kernels, emit_kernels_from_config)
 
 pytestmark = pytest.mark.unit
 _COMMON = Path(__file__).resolve().parents[3] / "common"
@@ -141,6 +142,7 @@ def test_streamk_cluster_completion_assembles(tmp_path, feature, cluster, pgr, t
         _assert_phantom_completion(source)
         assert ("Tree reduction" in source) == bool(tree)
         _assert_multicast_completion(source)
+        assert_persistent_cluster_exit_drain(source, base, multi_wave=feature != "single_wave")
         assert "s[sgprtdmBGroup1], s[sgprtdmBGroup1], s[sgprMulticastMaskB]" in source
         a_mask = "s[sgprtdmAGroup1], s[sgprtdmAGroup1], s[sgprMulticastMaskA]"
         assert (a_mask in source) == (cluster[1] > 1)
@@ -163,3 +165,40 @@ def test_streamk_cluster_completion_assembles(tmp_path, feature, cluster, pgr, t
             writes = re.findall(r"^\w+ s(?:(\d+)|\[(\d+):(\d+)\]),", before[slot.end():], re.M)
             assert all(int(flag["offset"][1:]) not in range(int(one or lo), int(one or hi) + 1)
                        for one, lo, hi in writes)
+
+
+@pytest.mark.parametrize("strategy", ["DataParallel", "StreamK"])
+def test_persistent_cluster_exit_waits_for_phantom_and_real_peers(tmp_path, strategy):
+    """A [2, 1] cluster on an odd tile count has a phantom peer in its last block.
+
+    The phantom skips the store and leaves through the loop close; its real
+    partner stores first, and a StreamK partner in a parallel reduction then
+    branches to KernelEnd without passing the loop close. Both must meet at the
+    exit drain, or one ends while the other still multicasts into its LDS.
+    """
+    fixture = _COMMON / "streamk/gfx1250/static_streamk_cluster_multicast_boundaries.yaml"
+    config = yaml.safe_load(fixture.read_text())
+    problem = config["BenchmarkProblems"][0]
+    config["BenchmarkProblems"] = [problem[:2]]
+    group = problem[1]
+    values = {key: value[:1] for entry in group.get("ForkParameters", [])
+              for key, value in entry.items()}
+    values.update(TileProcessingStrategy=[strategy], WorkAssignment=["StaticGrid"],
+                  ClusterDim=[[2, 1]], PrefetchAcrossPersistent=[0], GlobalSplitU=[0])
+    group["ForkParameters"] = [{key: value} for key, value in values.items()]
+    path = tmp_path / "exit_drain.yaml"
+    path.write_text(yaml.safe_dump(config))
+    results = emit_kernels_from_config(path, limit=1, arch="gfx1250", canonical=False)
+    assert len(results) == 1
+    assert_real_gfx1250_kernels(results)
+    for base, source, _ in results:
+        assert_assembles(source, base)
+        code = _assembly_code(source)
+        # The phantom peer leaves through the loop close...
+        gate = re.search(r"^s_cmp_eq_u32 s\[sgprPersistentPhantomTile\], 0\n", code, re.M)
+        assert gate, "a [2, 1] cluster must handle a phantom peer"
+        _assert_scc0_jump_to_close(code[gate.end():])
+        # ...and a StreamK real peer can reach KernelEnd without it.
+        store = code[gate.end():code.index("\nlabel_PersistentLoopClose:")]
+        assert ("label_KernelEnd, 4" in store) == (strategy == "StreamK")
+        assert_persistent_cluster_exit_drain(source, base)

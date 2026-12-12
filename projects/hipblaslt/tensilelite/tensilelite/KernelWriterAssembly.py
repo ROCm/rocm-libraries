@@ -25171,6 +25171,7 @@ class KernelWriterAssembly(KernelWriter):
     imod.add(loopComponent.closePersistentLoop(self, kernel))
     if addLabel:
       imod.add(Label("KernelEnd", ""))
+      imod.add(self.persistentClusterExitDrain(kernel))
 
       if isPersistent(kernel):
         processingComponent = Component.TileProcessingStrategy.find(self)

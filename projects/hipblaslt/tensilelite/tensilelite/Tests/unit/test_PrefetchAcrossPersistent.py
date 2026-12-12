@@ -2410,6 +2410,7 @@ def test_tdm_assignment_close_fences_each_backedge(
 
 @pytest.mark.parametrize("debug,vector,single_wave", [
     (False, False, False), (True, False, False), (False, True, False),
+    pytest.param(False, False, True, id="single-wave"),
     pytest.param(True, False, True, id="single-wave-debug"),
 ])
 def test_cluster_close_handoff_covers_only_reachable_backedges(
@@ -2446,6 +2447,17 @@ def test_cluster_close_handoff_covers_only_reachable_backedges(
     assert exhausted.count("s_barrier_wait -1") == int(debug or vector)
     assert "s_barrier_signal -3" not in exhausted
     assert "s_wait_tensorcnt" not in close
+    # The exhausted close falls into KernelEnd, where every exit meets. There each
+    # wave drains its own tensor loads, the workgroup joins, wave 0 arrives and all
+    # wait for the cluster, so no peer ends while another still multicasts into its
+    # LDS. Debug never leaves the loop after a tile, so it has no exit phase.
+    if not debug:
+        assert close[close.index(target + ":"):].strip() == target + ":"
+    exit_ops = re.findall(r"^(s_wait_tensorcnt 0|s_barrier_(?:signal|wait) -[13])\b",
+                          asm.split("label_KernelEnd:", 1)[1], re.M)
+    local = [] if single_wave else ["s_barrier_signal -1", "s_barrier_wait -1"]
+    assert exit_ops == ([] if debug else
+                        ["s_wait_tensorcnt 0"] + local + ["s_barrier_signal -3", "s_barrier_wait -3"])
 
 
 def test_cluster_pap_hands_off_the_prefetch_bank_across_the_cluster(
