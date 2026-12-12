@@ -171,7 +171,7 @@
     "tensilelite/ductile/utils/logger.py": 97.75,
     "tensilelite/ductile/utils/progress.py": 100.0,
     "tensilelite/resources.py": 96.77,
-    "tensilelite/verify_stinky_comment_vs_elf_text.py": 76.16,
+    "tensilelite_verify_stinky_elf_text.py": 76.16,
     "rocisa/rocisa/__init__.py": 0.0
   }
 }
