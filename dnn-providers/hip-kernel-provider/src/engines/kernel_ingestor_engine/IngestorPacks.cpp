@@ -33,6 +33,9 @@ const std::vector<IngestorPack>& ingestorPacks()
         {"hipkernel:BatchnormInference", &registerHipMlopsBatchnormInferenceSymbols, nullptr},
         {"hipkernel:BatchnormTraining", &registerHipMlopsBatchnormTrainingSymbols, nullptr},
         {"hipkernel:BatchnormBackward", &registerHipMlopsBatchnormBackwardSymbols, nullptr},
+        {"hipkernel:hip_conv_fwd_fma_igemm_rdna",
+         &registerHipConvFwdFmaIgemmRdnaSymbols,
+         &resetHipConvFwdFmaIgemmRdnaModuleCache},
 #ifdef HIPDNN_ENGINE_FLYDSL
         // Compiled only when FlyDSL staged a shard; see the gate in this directory's
         // CMakeLists.txt.
