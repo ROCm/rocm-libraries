@@ -13,7 +13,7 @@
 - the lines (llvm-dwarfdump, llvm-objdump): instructions map to the debug_lines.jitkc lines tagged "line:<tag>" for a
   plain kernel, a std-importing kernel (std/math.lua rows, inline frames called from the kernel lines, a jkl closure
   passed to std.reduce at its own kernel line), a noinline jitkc.func (its own function rows, the call at the call
-  line) and an inline one (inline frames at the call line); file names are relative, with no directory.
+  line) and an inline one (inline frames at the call line); file names are relative, the compilation directory ".".
 
 usage: check_debug_lines.py BUILD_DIR [LLVM_BIN_DIR]   (ctest jitkc_debug_lines). Without llvm-dwarfdump and
 llvm-objdump in LLVM_BIN_DIR the DWARF checks cannot run: the script runs the rest and exits 77 (ctest: skipped).
@@ -137,7 +137,9 @@ def line_rows(path):
         text,
     ):
         d = dirs.get(int(m.group(3)), "?")
-        files[int(m.group(1))] = d + "/" + m.group(2) if d else m.group(2)
+        files[int(m.group(1))] = (
+            d + "/" + m.group(2) if d not in ("", ".") else m.group(2)
+        )
     for m in re.finditer(r"^0x([0-9a-f]+)\s+(\d+)\s+\d+\s+(\d+)\s", text, re.M):
         rows.append(
             (int(m.group(1), 16), files.get(int(m.group(3)), "?"), int(m.group(2)))
@@ -272,12 +274,12 @@ for target in TARGETS:
         dirs = re.findall(r'include_directories\[\s*\d+\] = "([^"]*)"', text)
         check(
             name
-            + ": file names are the chunk names (relative), no compilation directory",
+            + ': file names are the chunk names (relative), compilation directory "."',
             names[0] == KERNEL
             and "std/math.lua" in names
             and all(n.startswith("std/") for n in names[1:])
-            and dirs[:1] == [""]
-            and all(d in ("", "std") for d in dirs),
+            and dirs[:1] == ["."]
+            and all(d in (".", "std") for d in dirs),
             (names, dirs),
         )
 

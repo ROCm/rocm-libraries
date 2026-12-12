@@ -136,8 +136,9 @@ T byOperandKind(bool isFloat, bool isUnsigned, T f, T u, T s)
 // becomes an inline frame of the kernel line (a DILocation whose inlinedAt is the kernel line), as a C
 // function inlined into its caller, so tools that read inline frames show both and line-only tools the
 // module line. File names are the chunk names the front end gives (relative, as the descriptor and the
-// module search spell them; an absolute name keeps its last component only), with no directory: no
-// machine paths reach the object. Everything is created in op order, so the metadata is deterministic.
+// module search spell them; an absolute name keeps its last component only), and the compilation
+// directory is ".": tools resolve the names against their working directory ("./std/math.lua"; an empty
+// directory made the thread-trace decoder print "/kernel.jitkc"), and no machine path reaches the object. Everything is created in op order, so the metadata is deterministic.
 // Debug locations do not change code generation (docs/wip/profiling-design.md, "Source lines", has the evidence).
 class LineTables
 {
@@ -304,7 +305,7 @@ private:
         auto it = _files.find(rel);
         if(it == _files.end())
         {
-            it = _files.emplace(rel, LLVMDIBuilderCreateFile(_di, rel.data(), rel.size(), "", 0))
+            it = _files.emplace(rel, LLVMDIBuilderCreateFile(_di, rel.data(), rel.size(), ".", 1))
                      .first;
         }
         return it->second;
