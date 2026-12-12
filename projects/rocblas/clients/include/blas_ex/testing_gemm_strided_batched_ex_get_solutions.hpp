@@ -25,8 +25,10 @@
 #define ROCBLAS_BETA_FEATURES_API
 #include "testing_common.hpp"
 
+// Runs the test with alpha and beta passed through the given pointer mode
 template <typename Ti, typename To, typename Tc>
-void testing_gemm_strided_batched_ex_get_solutions(const Arguments& arg)
+void testing_gemm_strided_batched_ex_get_solutions_impl(const Arguments&     arg,
+                                                        rocblas_pointer_mode pointer_mode)
 {
     rocblas_gemm_algo algo = rocblas_gemm_algo_solution_index;
     int32_t           solution_index(arg.solution_index);
@@ -43,10 +45,21 @@ void testing_gemm_strided_batched_ex_get_solutions(const Arguments& arg)
     Tc h_beta_Tc  = arg.get_beta<Tc>();
 
     rocblas_local_handle handle{arg};
-    auto                 transA = char2rocblas_operation(arg.transA);
-    auto                 transB = char2rocblas_operation(arg.transB);
-    int                  M = arg.M, N = arg.N, K = arg.K;
-    int                  lda = arg.lda, ldb = arg.ldb, ldc = arg.ldc, ldd = arg.ldd;
+    CHECK_ROCBLAS_ERROR(rocblas_set_pointer_mode(handle, pointer_mode));
+
+    // alpha and beta are passed as host or device pointers depending on the pointer mode
+    DEVICE_MEMCHECK(device_vector<Tc>, d_alpha_Tc, (1));
+    DEVICE_MEMCHECK(device_vector<Tc>, d_beta_Tc, (1));
+    CHECK_HIP_ERROR(hipMemcpy(d_alpha_Tc, &h_alpha_Tc, sizeof(Tc), hipMemcpyHostToDevice));
+    CHECK_HIP_ERROR(hipMemcpy(d_beta_Tc, &h_beta_Tc, sizeof(Tc), hipMemcpyHostToDevice));
+    const Tc* d_alpha_ptr = d_alpha_Tc;
+    const Tc* d_beta_ptr  = d_beta_Tc;
+    const Tc* alpha_ptr   = pointer_mode == rocblas_pointer_mode_host ? &h_alpha_Tc : d_alpha_ptr;
+    const Tc* beta_ptr    = pointer_mode == rocblas_pointer_mode_host ? &h_beta_Tc : d_beta_ptr;
+    auto      transA      = char2rocblas_operation(arg.transA);
+    auto      transB      = char2rocblas_operation(arg.transB);
+    int       M = arg.M, N = arg.N, K = arg.K;
+    int       lda = arg.lda, ldb = arg.ldb, ldc = arg.ldc, ldd = arg.ldd;
     // dropping sign bit as test strides are positive, and no int64 host_strided_batch_matrix operator[]
     size_t stride_a = arg.stride_a, stride_b = arg.stride_b;
     size_t stride_c = arg.stride_c, stride_d = arg.stride_d;
@@ -117,12 +130,9 @@ void testing_gemm_strided_batched_ex_get_solutions(const Arguments& arg)
     CHECK_DEVICE_ALLOCATION(dD.memcheck());
     device_strided_batch_matrix<To>& dDref = (arg.outofplace) ? dD : dC;
 
-    DEVICE_MEMCHECK(device_vector<Tc>, d_alpha_Tc, (1));
-    DEVICE_MEMCHECK(device_vector<Tc>, d_beta_Tc, (1));
-
-#define GEMM_SB_EX_ARGS                                                                          \
-    handle, transA, transB, M, N, K, &h_alpha_Tc, dA, arg.a_type, lda, stride_a, dB, arg.b_type, \
-        ldb, stride_b, &h_beta_Tc, dC, arg.c_type, ldc, stride_c, dDref, d_type, ldd, stride_d,  \
+#define GEMM_SB_EX_ARGS                                                                        \
+    handle, transA, transB, M, N, K, alpha_ptr, dA, arg.a_type, lda, stride_a, dB, arg.b_type, \
+        ldb, stride_b, beta_ptr, dC, arg.c_type, ldc, stride_c, dDref, d_type, ldd, stride_d,  \
         batch_count, arg.compute_type, algo
 #define rocblas_gemm_strided_batched_exM(...) rocblas_gemm_strided_batched_ex(__VA_ARGS__)
 
@@ -326,4 +336,16 @@ void testing_gemm_strided_batched_ex_get_solutions_by_type(const Arguments& arg)
             = std::includes(ary_type.begin(), ary_type.end(), ary.begin(), ary.end());
         EXPECT_TRUE(ary_is_subset);
     }
+}
+
+template <typename Ti, typename To, typename Tc>
+void testing_gemm_strided_batched_ex_get_solutions(const Arguments& arg)
+{
+    if(arg.pointer_mode_host)
+        testing_gemm_strided_batched_ex_get_solutions_impl<Ti, To, Tc>(arg,
+                                                                       rocblas_pointer_mode_host);
+
+    if(arg.pointer_mode_device)
+        testing_gemm_strided_batched_ex_get_solutions_impl<Ti, To, Tc>(arg,
+                                                                       rocblas_pointer_mode_device);
 }

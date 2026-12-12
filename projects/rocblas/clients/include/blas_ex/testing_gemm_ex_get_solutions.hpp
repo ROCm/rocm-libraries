@@ -25,8 +25,9 @@
 #define ROCBLAS_BETA_FEATURES_API
 #include "testing_common.hpp"
 
+// Runs the test with alpha and beta passed through the given pointer mode
 template <typename Ti, typename To, typename Tc>
-void testing_gemm_ex_get_solutions(const Arguments& arg)
+void testing_gemm_ex_get_solutions_impl(const Arguments& arg, rocblas_pointer_mode pointer_mode)
 {
     rocblas_gemm_algo algo = rocblas_gemm_algo_solution_index;
     int32_t           solution_index(arg.solution_index);
@@ -43,15 +44,26 @@ void testing_gemm_ex_get_solutions(const Arguments& arg)
     Tc h_beta_Tc  = arg.get_beta<Tc>();
 
     rocblas_local_handle handle{arg};
-    auto                 transA = char2rocblas_operation(arg.transA);
-    auto                 transB = char2rocblas_operation(arg.transB);
-    int                  M = arg.M, N = arg.N, K = arg.K;
-    int                  lda = arg.lda, ldb = arg.ldb, ldc = arg.ldc, ldd = arg.ldd;
-    auto                 A_row  = transA == rocblas_operation_none ? M : std::max(K, 1);
-    auto                 A_col  = transA == rocblas_operation_none ? std::max(K, 1) : M;
-    auto                 B_row  = transB == rocblas_operation_none ? std::max(K, 1) : N;
-    auto                 B_col  = transB == rocblas_operation_none ? N : std::max(K, 1);
-    auto                 d_type = arg.d_type;
+    CHECK_ROCBLAS_ERROR(rocblas_set_pointer_mode(handle, pointer_mode));
+
+    // alpha and beta are passed as host or device pointers depending on the pointer mode
+    DEVICE_MEMCHECK(device_vector<Tc>, d_alpha_Tc, (1));
+    DEVICE_MEMCHECK(device_vector<Tc>, d_beta_Tc, (1));
+    CHECK_HIP_ERROR(hipMemcpy(d_alpha_Tc, &h_alpha_Tc, sizeof(Tc), hipMemcpyHostToDevice));
+    CHECK_HIP_ERROR(hipMemcpy(d_beta_Tc, &h_beta_Tc, sizeof(Tc), hipMemcpyHostToDevice));
+    const Tc* d_alpha_ptr = d_alpha_Tc;
+    const Tc* d_beta_ptr  = d_beta_Tc;
+    const Tc* alpha_ptr   = pointer_mode == rocblas_pointer_mode_host ? &h_alpha_Tc : d_alpha_ptr;
+    const Tc* beta_ptr    = pointer_mode == rocblas_pointer_mode_host ? &h_beta_Tc : d_beta_ptr;
+    auto      transA      = char2rocblas_operation(arg.transA);
+    auto      transB      = char2rocblas_operation(arg.transB);
+    int       M = arg.M, N = arg.N, K = arg.K;
+    int       lda = arg.lda, ldb = arg.ldb, ldc = arg.ldc, ldd = arg.ldd;
+    auto      A_row  = transA == rocblas_operation_none ? M : std::max(K, 1);
+    auto      A_col  = transA == rocblas_operation_none ? std::max(K, 1) : M;
+    auto      B_row  = transB == rocblas_operation_none ? std::max(K, 1) : N;
+    auto      B_col  = transB == rocblas_operation_none ? N : std::max(K, 1);
+    auto      d_type = arg.d_type;
 
     // Read back the effective math mode: rocblas_set_math_mode silently keeps the
     // default when the requested mode is unsupported on this arch (xf32 is gfx942-only).
@@ -110,8 +122,6 @@ void testing_gemm_ex_get_solutions(const Arguments& arg)
         = (arg.outofplace) ? device_matrix<To>(M, N, ldd) : device_matrix<To>(0, 1, 1);
     CHECK_DEVICE_ALLOCATION(dD.memcheck());
     device_matrix<To>& dDref = (arg.outofplace) ? dD : dC;
-    DEVICE_MEMCHECK(device_vector<Tc>, d_alpha_Tc, (1));
-    DEVICE_MEMCHECK(device_vector<Tc>, d_beta_Tc, (1));
 
     // High-precision accumulate type for the CPU reference (matches testing_gemm_ex).
     using To_hpa = std::conditional_t<std::is_same_v<To, rocblas_bfloat16>, float, To>;
@@ -191,9 +201,9 @@ void testing_gemm_ex_get_solutions(const Arguments& arg)
         }
     }
 
-#define GEMM_EX_ARGS                                                                        \
-    handle, transA, transB, M, N, K, &h_alpha_Tc, dA, arg.a_type, lda, dB, arg.b_type, ldb, \
-        &h_beta_Tc, dC, arg.c_type, ldc, dDref, d_type, ldd, arg.compute_type, algo
+#define GEMM_EX_ARGS                                                                      \
+    handle, transA, transB, M, N, K, alpha_ptr, dA, arg.a_type, lda, dB, arg.b_type, ldb, \
+        beta_ptr, dC, arg.c_type, ldc, dDref, d_type, ldd, arg.compute_type, algo
 #define rocblas_gemm_exM(...) rocblas_gemm_ex(__VA_ARGS__)
 
     // bad arg
@@ -414,4 +424,14 @@ void testing_gemm_ex_get_solutions_by_type(const Arguments& arg)
             = std::includes(ary_type.begin(), ary_type.end(), ary.begin(), ary.end());
         EXPECT_TRUE(ary_is_subset);
     }
+}
+
+template <typename Ti, typename To, typename Tc>
+void testing_gemm_ex_get_solutions(const Arguments& arg)
+{
+    if(arg.pointer_mode_host)
+        testing_gemm_ex_get_solutions_impl<Ti, To, Tc>(arg, rocblas_pointer_mode_host);
+
+    if(arg.pointer_mode_device)
+        testing_gemm_ex_get_solutions_impl<Ti, To, Tc>(arg, rocblas_pointer_mode_device);
 }
