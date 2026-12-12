@@ -2756,6 +2756,9 @@ class GlobalWriteBatchWriter:
       if self.storeBiasD == 1:
         vgprIdx = self.ss.elementSumIdx[elementIdx] - self.parentWriter.states.c.startVgprValu
         biasReductionModule.add(self.parentWriter.addStore(self.kernel, self.ss, 'Bias', addrCalc, "ValuC+%d"%vgprIdx, self.tmpS01, self.edge, comment="store Bias"))
+        if self._biasStoreNeedsWaitStates():
+          # The conversion to the destination type that follows packs in place.
+          biasReductionModule.add(SNop(1, "2 wait states required when next inst writes vgprs held by previous dwordx3/x4 store inst"))
 
       if isActivationInsertAfter:
         if self.ss.emitGateResidual and \
@@ -4307,6 +4310,16 @@ class GlobalWriteBatchWriter:
       targetModule.add(SCBranchSCC0(labelName=skipLabel.getLabelName(),
                                      comment=f"quick-exit: M OOB at blockIdxM={blockIdxM}, skip store"))
       return skipLabel
+
+  def _biasStoreNeedsWaitStates(self) -> bool:
+    """A bias store wider than 8 bytes whose data registers the next instruction may write.
+
+    The gfx940 family reads the data registers of a dwordx3/x4 store late (see the E
+    store).  The bias store takes the accumulators themselves, and a destination that
+    is not the compute type is converted in place right behind it.
+    """
+    return self.parentWriter.states.bpeCinternal * self.gwvw > 8 \
+        and self.kernel["ProblemType"]["DestDataType"] != self.kernel["ProblemType"]["ComputeDataType"]
 
   def _finalizeSubtileOobGuards(self, targetModule):
     """Place the pending N-group end label and end-of-all-stores label after the element loop.
