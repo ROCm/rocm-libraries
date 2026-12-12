@@ -872,9 +872,10 @@ public:
         const auto stream = handle.getStream();
         // Exactly one of zeroDw / zeroWs is ever set (never both): a single-split direct/
         // implicit instance atomic-adds into dW directly (zeroDw); a two-stage instance's
-        // Stage 1 atomic-adds into the workspace instead, which Stage 2 then folds and
-        // writes dW whole (zeroWs); a folded direct instance's fold step also writes dW
-        // whole (neither flag set).
+        // Stage 1, and an fp32-dW direct_wgrad_tiled instance, add into the workspace
+        // instead, which the reduce helper then folds or casts and writes dW whole
+        // (zeroWs); a folded direct instance's fold step also writes dW whole (neither
+        // flag set).
         if(wgradPrepared.zeroDw())
         {
             checkHip(hipMemsetAsync(dw, 0, static_cast<size_t>(bytes[2]), stream), "dW zero-fill");

@@ -413,7 +413,11 @@ def shard_name(spec, sharding: str = "pipeline") -> str:
     # two-stage instance's findHelper() lookup unable to find it (a different pack), so
     # every two-stage candidate is rejected by the kernel matcher. The fold helper has no
     # such mismatch: its only callers (the folded direct families) already share "_direct".
+    # The one-replica reduce is the cast of an fp32-dW direct_wgrad_tiled instance, so it
+    # lives in "_direct" with its callers; the catalog has no two-stage instance at one replica.
     if spec.is_direct and spec.direct_variant == "direct_wgrad_reduce":
+        if spec.reduce_ws_replicas == _adapter().TILED_CAST_WS_REPLICAS:
+            return f"{spec.dtype}_direct"
         return f"{spec.dtype}_implicit"
     if spec.is_direct:
         return f"{spec.dtype}_direct"
