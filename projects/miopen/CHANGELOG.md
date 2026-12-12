@@ -13,6 +13,36 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
   the solver they wrap. They were skipped in the default `DYNAMIC_HYBRID` Find and in immediate
   mode when a problem was missing from the find-db (for example deterministic convolutions), which
   selected a 2-3 times slower GEMM or implicit-GEMM solver.
+* [Pooling][BatchNorm] Fixed wrong results on gfx12 from 2D pooling (forward and backward) and
+  BatchNorm forward inference when a launch exceeds the device's Y or Z workgroup limit (65536 on
+  gfx120X, 65535 on gfx125X; [#15001](https://github.com/ROCm/rocm-libraries/issues/15001)).
+* [DB] Fixed a SQLite kernel-cache shutdown use-after-free and network-filesystem detection
+  for missing relative cache and database paths.
+* [Numerics] Fixed missing CheckNumerics statistics and incorrect minimum and maximum values
+  for same-sign, zero, infinity, and BF16 subnormal inputs. Limited GPU blocks per compute
+  unit to reduce contention when collecting statistics. Empty tensors now skip allocation
+  and GPU launch, and large element counts are no longer narrowed to `int`.
+* [Conv] Fixed `ConvHipDirectFwdFused` returning wrong values for a grouped convolution: its kernel
+  ignored the group count. The solver is no longer applicable to grouped problems.
+* [Convolution, Pooling] Fixed incorrect results for transposed Winograd convolution and backward pooling with padded channels-last strides.
+  Explicit compilation prepares the fallback for padded Winograd before first use, and Find 2.0 saves it when attaching binaries.
+
+### Added
+* [DB] Added warnings for user kernel caches and find/performance databases on network filesystems.
+* [Tensor] Added the beta API `miopenGetTensorCastType`. A convolution on a tensor with a cast type
+  fails with `miopenStatusUnsupportedOp` when hipDNN forwarding is on.
+* [DB] Added validated gfx1150 find-db and perf-db files (`gfx115010`), so gfx1150 uses tuned
+  solver selection and performance configs instead of untuned defaults.
+* [Conv] Enabled Composable Kernel (CK) grouped convolution on gfx1170 and gfx1171 (`gfx117X`) when built with CK support for the target GPU.
+* [GPU Support] Added initial MIOpen support for `gfx1251`, including legacy Composable Kernel
+  tensor reduction and the grouped-convolution plugin. The bundled hipconv solver remains
+  unsupported on `gfx1251`.
+
+### Changed
+* [Conv][Numerics] Migrated `ConvDepthwiseFwd3D` and CheckNumerics from legacy HIP BF16 types to `__hip_bfloat16`, without requiring disk HIP headers during HIPRTC compilation.
+* MIOpen contributors now add individual changelog fragments for user-facing changes. A weekly bot PR consolidates them into the unreleased changelog, reducing conflicts between concurrent PRs.
+* [hipDNN] hipDNN forwarding now runs grouped, depthwise and transposed convolution. The fused
+  `miopenConvolutionBiasActivationForward` still fails for transposed convolution.
 
 ## MIOpen 3.6.3 for ROCm 10.3.0
 
