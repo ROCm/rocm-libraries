@@ -1,12 +1,14 @@
 // Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 #include "attention_dense_internal.hpp"
+
 #include "rocke/helper_helper_rocke.instances.gfx942.attention_tiled_2d.h"
 #include "rocke/helper_rocke.helpers.attention.h"
 #include "rocke/helper_rocke.helpers.mfma_attention.h"
 #include "rocke/helper_rocke.helpers.schedule.h"
 #include "rocke/instance_attention_dense_strides.h"
 #include "rocke/instance_lse_store_internal.h"
+#include <cassert>
 
 #include <algorithm>
 #include <cstdio>
@@ -238,6 +240,9 @@ struct Persistent
         };
         if(strided)
         {
+            // The strided K/V loads have no scalar_dma_offset rebase;
+            // reads_dense_strides keeps such a spec on the packed body.
+            assert(!s.scalar_dma_offset);
             // Each tensor's own token stride. The slab bound does not depend on the
             // work item, so it is computed once per workgroup.
             s_q = rocke_dense_stride(&stride_args, ROCKE_DENSE_STRIDE_Q, ROCKE_DENSE_STRIDE_TOKEN);

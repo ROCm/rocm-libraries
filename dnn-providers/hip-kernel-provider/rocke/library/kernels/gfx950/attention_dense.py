@@ -360,7 +360,9 @@ class Gfx950AttentionDenseSpec(_AttentionDenseSpecBase):
     # descriptor (base += soff, num_records = smax(n - soff, 0), soffset 0),
     # leaving one loop-invariant lane voffset VGPR across all DMA passes while
     # preserving gfx950 raw MUBUF bounds checking (CDNA4 ISA 9.1.5.1 excludes
-    # soffset from the raw-buffer range test). Default-off.
+    # soffset from the raw-buffer range test). Default-off. The rebase is built on
+    # the packed K/V tensor only, so a spec with it keeps packed [B, S, H, D]
+    # addressing and serves packed tensors only (body_serves_strides is False).
     scalar_dma_offset: bool = field(default=False, kw_only=True)
     # Keep the per-element MFMA row offset on the wave-uniform key side in
     # do_mask / do_kbound_mask, folding only the per-lane half offset once
@@ -1164,6 +1166,9 @@ def build_attention_dense(
     # (body_serves_strides).
     stride_args = declare_dense_stride_params(b)
     STRIDED = _reads_dense_strides(spec)
+    # The strided K/V loads have no scalar_dma_offset rebase; _reads_dense_strides
+    # keeps such a spec on the packed body.
+    assert not (STRIDED and SCALAR_DMA_OFFSET)
     qk_scale = b.fmul(scale, b.const_f32(LOG2E))
 
     # native v_exp_f32 (softmax arg bounded; see the scale-range note above
@@ -2763,6 +2768,9 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
     # _reads_dense_strides admits address through them (always the runtime-shape body).
     stride_args = declare_dense_stride_params(b)
     STRIDED = _reads_dense_strides(spec)
+    # The strided K/V loads have no scalar_dma_offset rebase; _reads_dense_strides
+    # keeps such a spec on the packed body.
+    assert not (STRIDED and SCALAR_DMA_OFFSET)
     assert not STRIDED or RT, "the strided persistent body is the runtime-shape body"
     qk_scale = b.fmul(scale, b.const_f32(LOG2E))
     _exp2 = b.exp2_fast if spec.use_exp2_fast else b.exp2
@@ -4218,12 +4226,12 @@ def _reads_dense_strides(spec: AttentionDenseSpec) -> bool:
     specs, whose K/V extents are bounded by per-sequence offsets, partial tiles or a
     page cache instead of a dense slab, the fp8 K/V-cache bodies, whose
     synchronous dequant loader reads K and V through plain packed pointers, the
-    ``scalar_dma_offset`` bodies, whose per-wave K/V descriptors are rebased across
-    the packed K/V extent, and the additive-bias bodies. Those address Q, K, V and O
-    as packed tensors and index the bias read by the bias's own three strides only;
-    the D128 LSE bias body sits at the 256-VGPR budget (it keeps its bias loads
-    scalar because the 4-wide ones spill), so the extra stride arithmetic may not
-    fit."""
+    ``scalar_dma_offset`` bodies, whose per-wave K/V descriptor rebase is built on
+    the packed K/V tensor (the per-slab loads have no rebase), and the
+    additive-bias bodies. The additive-bias bodies index the bias read by the
+    bias's own three strides only; the D128 LSE bias body sits at the 256-VGPR
+    budget (it keeps its bias loads scalar because the 4-wide ones spill), so the
+    extra stride arithmetic may not fit."""
     if spec.kv_storage_dtype is not None:
         return False
     if spec.scalar_dma_offset:

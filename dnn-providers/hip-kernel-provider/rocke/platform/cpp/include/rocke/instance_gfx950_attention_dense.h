@@ -62,7 +62,7 @@ typedef struct rocke_gfx950_attention_dense_spec
     bool causal_diag_split; /* true */
     int o_store_width; /* 4 */
     const char* kv_storage_dtype; /* NULL = compute dtype (default); or "fp8e4m3" */
-    bool scalar_dma_offset; /* false */
+    bool scalar_dma_offset; /* false; packed K/V addressing only (reads_dense_strides) */
     bool scalar_mask_key; /* false */
 } rocke_gfx950_attention_dense_spec_t;
 
