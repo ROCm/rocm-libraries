@@ -118,12 +118,8 @@ rocblas_status rocsolver_sgehd2_strided_batched(rocblas_handle handle,
                                                 const rocblas_stride strideP,
                                                 const rocblas_int batch_count)
 {
-#if defined(ROCSOLVER_ENABLE_HESSENBERG)
     return rocsolver::rocsolver_gehd2_strided_batched_impl<float>(
         handle, n, ilo, ihi, A, lda, strideA, tau, strideP, batch_count);
-#else
-    return rocblas_status_not_implemented;
-#endif
 }
 
 rocblas_status rocsolver_dgehd2_strided_batched(rocblas_handle handle,
@@ -137,12 +133,8 @@ rocblas_status rocsolver_dgehd2_strided_batched(rocblas_handle handle,
                                                 const rocblas_stride strideP,
                                                 const rocblas_int batch_count)
 {
-#if defined(ROCSOLVER_ENABLE_HESSENBERG)
     return rocsolver::rocsolver_gehd2_strided_batched_impl<double>(
         handle, n, ilo, ihi, A, lda, strideA, tau, strideP, batch_count);
-#else
-    return rocblas_status_not_implemented;
-#endif
 }
 
 rocblas_status rocsolver_cgehd2_strided_batched(rocblas_handle handle,
@@ -156,12 +148,8 @@ rocblas_status rocsolver_cgehd2_strided_batched(rocblas_handle handle,
                                                 const rocblas_stride strideP,
                                                 const rocblas_int batch_count)
 {
-#if defined(ROCSOLVER_ENABLE_HESSENBERG)
     return rocsolver::rocsolver_gehd2_strided_batched_impl<rocblas_float_complex>(
         handle, n, ilo, ihi, A, lda, strideA, tau, strideP, batch_count);
-#else
-    return rocblas_status_not_implemented;
-#endif
 }
 
 rocblas_status rocsolver_zgehd2_strided_batched(rocblas_handle handle,
@@ -175,12 +163,8 @@ rocblas_status rocsolver_zgehd2_strided_batched(rocblas_handle handle,
                                                 const rocblas_stride strideP,
                                                 const rocblas_int batch_count)
 {
-#if defined(ROCSOLVER_ENABLE_HESSENBERG)
     return rocsolver::rocsolver_gehd2_strided_batched_impl<rocblas_double_complex>(
         handle, n, ilo, ihi, A, lda, strideA, tau, strideP, batch_count);
-#else
-    return rocblas_status_not_implemented;
-#endif
 }
 
 } // extern C

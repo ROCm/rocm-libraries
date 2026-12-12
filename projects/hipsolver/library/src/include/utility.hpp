@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2024-2025 Advanced Micro Devices, Inc. All rights reserved.
+ * Copyright (C) 2024-2026 Advanced Micro Devices, Inc. All rights reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -54,4 +54,29 @@ inline rocblas_status
         return rocblas_status_success;
     else
         return rocblas_status_internal_error;
+}
+
+// rocSOLVER's 64-bit eigensolvers report convergence status through an int64_t* info,
+// but the cuSOLVER-compatible public API exposes it as int*. Copy the low word of each
+// int64_t back into the caller's int array (little-endian two's-complement truncation).
+static hipsolverStatus_t hipsolverNarrowInfo64(hipsolverDnHandle_t handle,
+                                               const int64_t*      info64,
+                                               int*                info,
+                                               int64_t             count)
+{
+    if(count <= 0 || !info || !info64)
+        return HIPSOLVER_STATUS_SUCCESS;
+
+    hipStream_t stream;
+    CHECK_ROCBLAS_ERROR(rocblas_get_stream((rocblas_handle)handle, &stream));
+    CHECK_HIP_ERROR(hipMemcpy2DAsync(info,
+                                     sizeof(int),
+                                     info64,
+                                     sizeof(int64_t),
+                                     sizeof(int),
+                                     count,
+                                     hipMemcpyDeviceToDevice,
+                                     stream));
+    CHECK_HIP_ERROR(hipStreamSynchronize(stream));
+    return HIPSOLVER_STATUS_SUCCESS;
 }
