@@ -31,6 +31,9 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
 * [Reduce] Fixed an out-of-bounds shared-memory read in warp-wise reductions that return indices,
   when the compute type has no built-in shuffle support (compute types other than FP32 and FP64, for
   example FP16). The results were not affected.
+* [Tests] Install `addkernels` beside the combined `miopen_gtest` executable so the
+  installed quick CPU inliner test can execute its real helper instead of failing
+  with command-not-found.
 * [Conv] Fixed deterministic convolutions that reused the find-db record and the cached invokers
   of a non-deterministic call with the same problem. The deterministic call could return a stale
   time and, in one handle, run a non-deterministic split-K kernel. The find-db key now contains
@@ -135,6 +138,10 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
   C++ standard library.
 
 ### Added
+* [CI] Added an installed gfx1250 rocjitsu runner. CI smoke requires the CPU inliner
+  and three CK FP16 grouped-convolution directions to execute and pass. The broader
+  `rocjitsu-quick` category remains available on demand. Both use the packaged
+  simulator and validate reports against the selected test identities.
 * [Conv] Added a gfx1250 system find-db and perf-db (`gfx1250100`), generated from exhaustive
   tuning results and checked with DBSync on gfx1250 hardware. The databases are installed with the
   other system databases, and `StaticFDBSync` checks them on gfx1250. A device that reports a
@@ -194,6 +201,9 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
 * [Conv] Refreshed the 2D and 3D TunaNet solver-selection heuristics for gfx942 and gfx950 to
   support the current solver set (including `ConvHipConv`, depthwise, and Winograd variants) and
   improve top-1 accuracy and time-regret across all four architecture/dimension combinations.
+* [CI] Temporarily exclude GPU HipConv solver suites from the `rocjitsu-quick` category
+  pending the HipConv kernel-image loading fix. Host checks and ordinary hardware
+  categories remain unchanged; remove the exclusion once the fix lands.
 * [Conv] Enabled the 2D and 3D grouped forward CK xdlops solvers in deterministic mode. Forward
   never uses split-K, so these solvers are deterministic; previously, deterministic forward
   convolutions could only use the GEMM and naive solvers.

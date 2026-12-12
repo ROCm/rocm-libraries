@@ -346,6 +346,99 @@ test_categories:
       - "ffm-quick"
       - "ffm-full"
 
+  rocjitsu-quick:
+    description: "Cost-bounded hardware quick tier and FFM baseline for rocjitsu emulation"
+    targets:
+      gfx1250:
+        family: gfx125X-dcgpu
+        profile: gfx1250_mi455x_kmd_4gpu.json
+    # CI smoke exercises the packaged helper and CK forward, dgrad and wgrad.
+    smoke_cases:
+      - "Quick/CPU_kernel_inliner_NONE.InlinerTest/0"
+      - "Quick/GPU_UnitTestConvSolverImplicitGemmGroupFwdXdlops_FP16.ConvHipImplicitGemmGroupFwdXdlops/0"
+      - "Quick/GPU_UnitTestConvSolverImplicitGemmGroupBwdXdlops_FP16.ConvHipImplicitGemmGroupBwdXdlops/0"
+      - "Quick/GPU_UnitTestConvSolverImplicitGemmGroupWrwXdlops_FP16.ConvHipImplicitGemmGroupWrwXdlops/0"
+    test_patterns:
+      - "Quick*/*"
+    exclude:
+      - "*/GPU_MIOpenDriver*"
+      - "*/CPU_PerfDb_NONE.*"
+      # Temporary gfx1250 HipConv kernel-image loading failure on emulator and
+      # native B0 hardware (KPACK TU-index mismatch). Keep host checks; remove
+      # this GPU ignore once the image-loading fix lands.
+      - "Quick/GPU_UnitTestConvSolverConvHipConv*.*"
+      # Dense/dilated 28^3 fused cases exceed 800s; keep smaller 3D and all 2D.
+      - "Quick/GPU_ConvGrpBiasActivInfer3D_*.*/*_G_1_N_32_C_64_K_128_D_28_H_28_W_28_*"
+      # Large activation-only shapes across both layouts add 459s.
+      - "Quick/GPU_ConvGrpActivInfer*.*/0"
+      - "Quick/GPU_ConvGrpActivInfer*.*/1"
+      - "Quick/GPU_ConvGrpActivInfer*.*/8"
+      - "Quick/GPU_ConvGrpActivInfer*.*/9"
+      # The only FP16/BF16 plain 3D-forward quick shape takes over 24 minutes.
+      # Keep host applicability, smaller fused/reference forward and bwd/wrw.
+      - "Quick/GPU_UnitTestConvSolverImplicitGemm3DGroupFwdXdlops_FP16.*"
+      - "Quick/GPU_UnitTestConvSolverImplicitGemm3DGroupFwdXdlops_BFP16.*"
+      # Keep no-tune/unlimited-workspace representatives in every direction.
+      - "Quick/GPU_Find2Conv_FP32.*_tune_1_*"
+      - "Quick/GPU_Find2Conv_FP32.*_preallocate_1_*"
+      - "Quick/GPU_Find2Conv_FP32.*_ws_limit_0_*"
+      - "Quick/GPU_Find2Conv_FP32.*_attach_binaries_1"
+      # Defer reduction-volume stress; retain p=1/2, reductions and packing.
+      - "Quick/GPU_MultiMarginLoss_*.*/6"
+      - "Quick/GPU_MultiMarginLoss_*.*/7"
+      - "Quick/GPU_MultiMarginLoss_*.*/8"
+      - "Quick/GPU_MultiMarginLoss_*.*/9"
+      - "Quick/GPU_MultiMarginLoss_*.*/10"
+      - "Quick/GPU_MultiMarginLoss_*.*/11"
+      # Monolithic large FindDb driver; keep CPU DB/workspace/determinism checks.
+      - "Quick/GPU_FindDb_FP32.*"
+      # Two N=16/C=8 3D BN configurations (IDs 8..23); keep D>1 and C=3 cases.
+      - "Quick/GPU_BNFWDTrainSmall3D_FP32.*_test_id_8"
+      - "Quick/GPU_BNFWDTrainSmall3D_FP32.*_test_id_9"
+      - "Quick/GPU_BNFWDTrainSmall3D_FP32.*_test_id_10"
+      - "Quick/GPU_BNFWDTrainSmall3D_FP32.*_test_id_11"
+      - "Quick/GPU_BNFWDTrainSmall3D_FP32.*_test_id_12"
+      - "Quick/GPU_BNFWDTrainSmall3D_FP32.*_test_id_13"
+      - "Quick/GPU_BNFWDTrainSmall3D_FP32.*_test_id_14"
+      - "Quick/GPU_BNFWDTrainSmall3D_FP32.*_test_id_15"
+      - "Quick/GPU_BNFWDTrainSmall3D_FP32.*_test_id_16"
+      - "Quick/GPU_BNFWDTrainSmall3D_FP32.*_test_id_17"
+      - "Quick/GPU_BNFWDTrainSmall3D_FP32.*_test_id_18"
+      - "Quick/GPU_BNFWDTrainSmall3D_FP32.*_test_id_19"
+      - "Quick/GPU_BNFWDTrainSmall3D_FP32.*_test_id_20"
+      - "Quick/GPU_BNFWDTrainSmall3D_FP32.*_test_id_21"
+      - "Quick/GPU_BNFWDTrainSmall3D_FP32.*_test_id_22"
+      - "Quick/GPU_BNFWDTrainSmall3D_FP32.*_test_id_23"
+      - "Quick/GPU_BNInferSmall3D_FP32.*_test_id_8"
+      - "Quick/GPU_BNInferSmall3D_FP32.*_test_id_9"
+      - "Quick/GPU_BNInferSmall3D_FP32.*_test_id_10"
+      - "Quick/GPU_BNInferSmall3D_FP32.*_test_id_11"
+      - "Quick/GPU_BNInferSmall3D_FP32.*_test_id_12"
+      - "Quick/GPU_BNInferSmall3D_FP32.*_test_id_13"
+      - "Quick/GPU_BNInferSmall3D_FP32.*_test_id_14"
+      - "Quick/GPU_BNInferSmall3D_FP32.*_test_id_15"
+      - "Quick/GPU_BNInferSmall3D_FP32.*_test_id_16"
+      - "Quick/GPU_BNInferSmall3D_FP32.*_test_id_17"
+      - "Quick/GPU_BNInferSmall3D_FP32.*_test_id_18"
+      - "Quick/GPU_BNInferSmall3D_FP32.*_test_id_19"
+      - "Quick/GPU_BNInferSmall3D_FP32.*_test_id_20"
+      - "Quick/GPU_BNInferSmall3D_FP32.*_test_id_21"
+      - "Quick/GPU_BNInferSmall3D_FP32.*_test_id_22"
+      - "Quick/GPU_BNInferSmall3D_FP32.*_test_id_23"
+    representative_cases:
+      tensor_reorder:
+        suite_pattern: "Quick/GPU_TensorReorder_*"
+        strategy: axis_extremes
+      reference_kernels:
+        suite_pattern: "Quick/GPU_reference_kernel_*"
+        strategy: semantic_cover
+        # These FFM forward fixtures stay complete, not merely representative.
+        protected_patterns:
+          - "Quick/GPU_reference_kernel_fwd_3d_NCDHW_FP32_FP32"
+          - "Quick/GPU_reference_kernel_fwd_3d_NCDHW_FP16_FP16"
+    labels:
+      - "rocjitsu-quick"
+
 # Common GPU exclusion patterns - used by multiple GPU architectures
 gfx11_common_patterns: &gfx11_common_patterns
   - "Comprehensive/GPU_BNFWDTrainLargeFusedActivation2D_FP32.BnV2LargeFWD_TrainCKfp32Activation/NCHW_BNSpatial_testBNAPIV1_Dim_2_test_id_32"
@@ -522,4 +615,5 @@ execution_settings:
     comprehensive: 7200 # 2 hours
     ffm-quick:  7200    # 2 hours
     ffm-full:  7200     # 2 hours
+    rocjitsu-quick: 1500 # 50 minutes after multiplier; parallel CPU then GPU phases
     full: 14400         # 4 hours
