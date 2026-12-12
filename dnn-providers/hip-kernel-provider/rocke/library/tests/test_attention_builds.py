@@ -3827,7 +3827,8 @@ class TestAttentionDenseGfx950CodegenKnobs(unittest.TestCase):
                     off_kernel = self._build(off)
                     on_kernel = self._build(on)
                     self.assertEqual(verify(on_kernel), [])
-                    self.assertEqual(_wave_readfirstlanes(off_kernel), 0)
+                    # The default body reads its strides and takes its own scalar
+                    # wave index, so only the scalar body's count is pinned.
                     self.assertGreater(_wave_readfirstlanes(on_kernel), 0)
                     off_ir = self._lower(off)
                     on_ir = self._lower(on)
@@ -3839,11 +3840,6 @@ class TestAttentionDenseGfx950CodegenKnobs(unittest.TestCase):
                         on_ir.count("call i32 @llvm.amdgcn.readfirstlane.i32"),
                         1,
                     )
-                    if not (persistent and head_size == 128):
-                        self.assertGreater(
-                            on_ir.count("llvm.amdgcn.readfirstlane"),
-                            off_ir.count("llvm.amdgcn.readfirstlane"),
-                        )
                     # scalar_dma_offset rebases a per-wave buffer descriptor
                     # (base += soff, num_records clamped) and keeps soffset=0 so
                     # gfx950 raw MUBUF bounds checking stays active.
@@ -3979,9 +3975,10 @@ class TestAttentionDenseGfx950CodegenKnobs(unittest.TestCase):
 
     def test_scalar_dma_offset_ir_byte_offsets_match_default(self):
         """Evaluate emitted IR address expressions for every K/V async DMA load
-        and prove flag-on (base_offset + voff + soff) equals flag-off byte offset
-        and preserves the clamped remaining byte extent across D=64/128,
-        grid/persistent, and runtime/baked-shape modes."""
+        and prove flag-on (base_offset + voff + soff) reads the byte flag-off
+        reads (its slab offset + voff + soff where the default body reads its
+        strides) and clamps the packed K/V extent minus its base offset, across
+        D=64/128, grid/persistent, and runtime/baked-shape modes."""
         from kernels.gfx950.attention_dense import attention_dense_runtime_args
 
         def _walk(region):
@@ -4122,6 +4119,15 @@ class TestAttentionDenseGfx950CodegenKnobs(unittest.TestCase):
 
                 rt_args = attention_dense_runtime_args(off_spec)
                 base_params = {f"%{k}": int(v) for k, v in rt_args.items()}
+                # The scalar body's descriptors are rebased across the packed
+                # [batch, seqlen_kv, num_kv_heads, head_size] K/V extent.
+                packed_kv_bytes = (
+                    on_spec.batch
+                    * on_spec.seqlen_kv
+                    * on_spec.num_kv_heads
+                    * on_spec.head_size
+                    * 2
+                )
                 for wave in (0, 1, 3):
                     for lane in (0, 1, 31, 32, 63):
                         tid = wave * 64 + lane
@@ -4149,28 +4155,40 @@ class TestAttentionDenseGfx950CodegenKnobs(unittest.TestCase):
                                 self.assertEqual(
                                     on_ptr_op.name, "tile.global_ptr_offset"
                                 )
+                                # A strided default body moves the K/V pointer to
+                                # its slab; a packed one addresses it directly.
+                                off_ptr = off_rsrc.operands[0]
+                                off_slab = 0
+                                if (
+                                    off_ptr.op is not None
+                                    and off_ptr.op.name == "tile.global_ptr_add"
+                                ):
+                                    off_slab = _eval_int(
+                                        off_ptr.op.operands[1], off_env
+                                    )
+                                    off_ptr = off_ptr.op.operands[0]
                                 self.assertEqual(
-                                    on_ptr_op.operands[0].name,
-                                    off_rsrc.operands[0].name,
+                                    on_ptr_op.operands[0].name, off_ptr.name
                                 )
 
                                 off_lds = _eval_int(off_ld.operands[1], off_env)
                                 on_lds = _eval_int(on_ld.operands[1], on_env)
                                 self.assertEqual(on_lds, off_lds)
 
-                                off_byte = _eval_int(
-                                    off_ld.operands[2], off_env
-                                ) + _eval_int(off_ld.operands[3], off_env)
+                                off_byte = (
+                                    off_slab
+                                    + _eval_int(off_ld.operands[2], off_env)
+                                    + _eval_int(off_ld.operands[3], off_env)
+                                )
                                 on_base_off = _eval_int(on_ptr_op.operands[1], on_env)
                                 on_voff = _eval_int(on_ld.operands[2], on_env)
                                 on_soff = _eval_int(on_ld.operands[3], on_env)
                                 self.assertEqual(on_soff, 0)
                                 self.assertEqual(on_base_off + on_voff, off_byte)
 
-                                off_bound = _eval_int(off_rsrc.operands[1], off_env)
                                 on_bound = _eval_int(on_rsrc.operands[1], on_env)
                                 self.assertEqual(
-                                    on_bound, max(off_bound - on_base_off, 0)
+                                    on_bound, max(packed_kv_bytes - on_base_off, 0)
                                 )
 
 
