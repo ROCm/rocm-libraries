@@ -1579,14 +1579,14 @@ class TestSwitches(_Translation):
             "gpu.ssh_user": "gpu-runner",
             "gpu.partition": "batch",
             "gpu.accounts": ["team-a"],
-            "gpu.gres": {"gfx942": "mi300x"},
+            "gpu.gres": {"gfx942": "gpu-type-a"},
             "gpu.remote_python": "/opt/tests/bin/python",
         }
         values, s = self.ok({**on, **cluster})
         self.assertIs(deploy_tree.get(values, f"{RA}.remote_gpu_tests.enabled"), True)
         self.assertEqual(
             deploy_tree.get(values, f"{RA}.remote_gpu_tests.cluster.gpu_types"),
-            {"gfx942": "mi300x"},
+            {"gfx942": "gpu-type-a"},
         )
         self.assertIn("gpu_ssh_key: rkmon secret gpu_ssh_key FILE", s[tp.LOGINS])
 

@@ -981,7 +981,7 @@
                       "x-internal": "gpu.constraint"
                     },
                     "gpu_types": {
-                      "description": "For each GPU target the tests use (\"gfx\", then lowercase letters and digits), the cluster's name for that type of GPU, as in sbatch --gres=gpu:<type>:<count>: letters, digits, '.', ':', '-' and '_'. Example: {\"gfx942\": \"mi300x\"}. Required when remote GPU tests are on.",
+                      "description": "For each GPU target the tests use (\"gfx\", then lowercase letters and digits), the cluster's name for that type of GPU, as in sbatch --gres=gpu:<type>:<count>: letters, digits, '.', ':', '-' and '_'. Example: {\"gfx942\": \"gpu-type-a\"}. Required when remote GPU tests are on.",
                       "type": "object",
                       "propertyNames": {
                         "pattern": "^gfx[0-9a-z]+$"
@@ -992,7 +992,7 @@
                       },
                       "x-required-when": "remote GPU tests are on",
                       "x-template": {},
-                      "x-source": "each GPU target the tests use, with the cluster's name for that type of GPU, such as {\"gfx942\": \"mi300x\"}",
+                      "x-source": "each GPU target the tests use, with the cluster's name for that type of GPU, such as {\"gfx942\": \"gpu-type-a\"}",
                       "x-class": "private",
                       "x-used-by": [
                         "features.review_automation.remote_gpu_tests"

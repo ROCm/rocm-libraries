@@ -1033,7 +1033,7 @@ class TestTheSchemas(unittest.TestCase):
         root = file_types.DEPLOY.load()
         nodes = {p: n for p, n, _ in properties(root) if p.startswith(f"{RGT}.")}
         # For each map, a name and a value it takes, for the other half of an entry.
-        entry = {"gpu.gres": ("gfx942", "mi300x"), "gpu.env": ("NAME", "1")}
+        entry = {"gpu.gres": ("gfx942", "gpu-type-a"), "gpu.env": ("NAME", "1")}
         samples = (
             "login.example.com",
             "-oProxyCommand=x",

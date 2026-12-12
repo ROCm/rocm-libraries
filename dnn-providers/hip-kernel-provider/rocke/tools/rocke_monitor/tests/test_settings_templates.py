@@ -83,7 +83,7 @@ GPU_TESTS_ON = {
     f"{CLUSTER}.ssh_user": "example-user",
     f"{CLUSTER}.partition": "gpu",
     f"{CLUSTER}.accounts": ["example-account"],
-    f"{CLUSTER}.gpu_types": {"gfx942": "mi300x"},
+    f"{CLUSTER}.gpu_types": {"gfx942": "gpu-type-a"},
     f"{RGT}.node.python": "~/venvs/tests/bin/python",
 }
 # The keys Required when a feature is on that fail once its section, pasted, is turned on: the section's own,

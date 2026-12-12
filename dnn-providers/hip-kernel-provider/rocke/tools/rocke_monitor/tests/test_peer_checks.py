@@ -148,7 +148,8 @@ class TestTrackers(unittest.TestCase):
         d = diff_of(
             {
                 f"{K}/docs/semantics.md": "SEM"
-                "-001 holds; IEEE-754 rounding; SHA-256 key; LLVM-20 lane; MI-300 class; "
+                "-001 holds; IEEE-754 rounding; SHA-256 key; LLVM-20 lane; M"
+                "I-300 class; "
                 "gfx950-only; a utf-8 file; FP-8 note",
                 f"{K}/library/data/cases.json": '{"id": "ABCD' '-1234"}',
                 f"{K}/library/x.py": "x = foo-123  # lower case is no tracker; A-12 one letter",

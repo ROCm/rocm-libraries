@@ -60,7 +60,7 @@ GPU_TESTS = {
         "partition": "gpu",
         "ssh_user": "widgets-ci",
         "accounts": ["widgets"],
-        "gpu_types": {"gfx942": "mi300x"},
+        "gpu_types": {"gfx942": "gpu-type-a"},
     },
     "node": {"python": "~/venvs/tests/bin/python"},
 }

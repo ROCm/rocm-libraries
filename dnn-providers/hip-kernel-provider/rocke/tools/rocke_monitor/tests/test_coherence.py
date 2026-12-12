@@ -135,7 +135,7 @@ GPU = {
         "ssh_user": "rkmon-tests",
         "partition": "gpu",
         "accounts": ["team-a"],
-        "gpu_types": {"gfx942": "mi300x"},
+        "gpu_types": {"gfx942": "gpu-type-a"},
     },
     "node": {"python": "~/venvs/tests/bin/python"},
 }
@@ -1295,7 +1295,7 @@ class TestRemoteGpuTests(Checks):
     def test_the_default_target_is_one_of_the_gpu_types(self):
         """Check 17: what crosses keys, while the tests are on."""
         key = self.C + "default_target"
-        types = {"gfx942": "mi300x", "gfx90a": "mi250"}
+        types = {"gfx942": "gpu-type-a", "gfx90a": "gpu-type-b"}
         self.assertEqual(
             self.checked(self.gpu({"gpu_types": types, "default_target": "gfx1100"})),
             [
@@ -1361,7 +1361,7 @@ class TestRemoteGpuTests(Checks):
                 self.SLURM,
             ),
             ("cluster", "qos", "high priority", "qos", '"high priority"', self.SLURM),
-            ("cluster", "constraint", "mi300 x", "constraint", '"mi300 x"', self.SLURM),
+            ("cluster", "constraint", "big gpu", "constraint", '"big gpu"', self.SLURM),
             (
                 "cluster",
                 "time_limit",
@@ -1460,7 +1460,7 @@ class TestRemoteGpuTests(Checks):
             (
                 "cluster",
                 "gpu_types",
-                {"GFX942": "mi300x"},
+                {"GFX942": "gpu-type-a"},
                 '"gfx", then lowercase letters and digits',
             ),
             (
@@ -1522,11 +1522,11 @@ class TestRemoteGpuTests(Checks):
             "ssh_user": "_rkmon.tests-1",
             "partition": "gpu",
             "qos": "normal",
-            "constraint": "mi300x&ib|!old,new",
+            "constraint": "big&ib|!old,new",
             "time_limit": "1-02:00:00",
             "accounts": ["team-a", "team_b.1"],
             "excluded_nodes": ["node[01-04],node7"],
-            "gpu_types": {"gfx942": "mi300x:8", "gfx90a": "mi250.x-1"},
+            "gpu_types": {"gfx942": "gpu-type-a:8", "gfx90a": "gpu_type.b-1"},
             "default_target": "gfx90a",
         }
         node = {

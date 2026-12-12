@@ -1290,7 +1290,7 @@ features:
         constraint: ""
         # For each GPU target the tests use ("gfx", then lowercase letters and digits), the cluster's name for that
         # type of GPU, as in sbatch --gres=gpu:<type>:<count>: letters, digits, '.', ':', '-' and '_'. Example:
-        # {"gfx942": "mi300x"}. Required when remote GPU tests are on.
+        # {"gfx942": "gpu-type-a"}. Required when remote GPU tests are on.
         gpu_types: {}
         # The GPU target for tests that don't say which one they need: one of gpu_types' targets. Leave blank to use
         # the first entry in gpu_types.

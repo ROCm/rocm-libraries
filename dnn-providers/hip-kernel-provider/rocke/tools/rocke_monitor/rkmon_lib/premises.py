@@ -135,10 +135,11 @@ CROSS_LINK = re.compile(r"#[0-9]")
 # A FAILOK or RUNOK value that names no job: none, (none), - or nothing, in any case.
 NO_NAMES = re.compile(r"\(?\s*(none|-)?\s*\)?\.?", re.I)
 # The words match whole (a product name may take a model number after it): "navigation", "instinctively" and
-# "stalemate" are no hit.
+# "stalemate" are no hit. Each product name or codename is spelled with one letter in brackets, as rocKE's compliance
+# patterns spell theirs, so this source does not itself name what it looks for.
 HYGIENE = re.compile(
     r"https?://|amd\.atlassian|\bconfluence\b|\bsharepoint\b|gb/s|\bthe user\b|\bMI[0-9]{3}|"
-    r"\bnavi(?![a-z])|\bstrix(?![a-z])|\binstinct(?![a-z])|\bradeon(?![a-z])|/home/|@[A-Za-z]|"
+    r"\bn[a]vi(?![a-z])|\bstr[i]x(?![a-z])|\binst[i]nct(?![a-z])|\brad[e]on(?![a-z])|/home/|@[A-Za-z]|"
     r"\brk abi\b|\brk breakages\b|\bstale(?![a-z])",
     re.I,
 )
