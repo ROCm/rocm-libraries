@@ -444,7 +444,7 @@ class _CompiledDispatcher:
     ):
         """The generated API file of the pool, or with dispatch_only or a filter_fn (the
         traits to keep) its dispatch function alone. The whole file also answers
-        has_short_query_tile()."""
+        fmha_fwd_has_short_query_tile()."""
         directory = tempfile.TemporaryDirectory(prefix="fmha-dispatch-host-")
         test.addCleanup(directory.cleanup)
         root = Path(directory.name)

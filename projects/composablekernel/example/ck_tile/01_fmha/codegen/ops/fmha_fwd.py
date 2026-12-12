@@ -2809,7 +2809,7 @@ def gfx125_qr_tdm_pingpong_fp8_decode_grid(hdim_pair, pipeline) -> str:
 def _gfx125_qr_tdm_pingpong_block_scales():
     """Block sizes qr_tdm_pingpong's fp8 block scales take: any q block (each row takes its
     own descale), k/v blocks of whole 32-key chunks (a PV slice spanning blocks of several
-    descales takes a gemm a chunk, see BlockFmhaQuantScales::Pv)."""
+    descales takes a gemm a chunk, see QrTdmPingPongQuantScales::RunPvGemm)."""
     return (
         "a.block_scale_size_q > 0 && a.block_scale_size_kv > 0"
         " && a.block_scale_size_kv % 32 == 0"
