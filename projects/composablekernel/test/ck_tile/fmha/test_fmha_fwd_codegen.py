@@ -81,7 +81,27 @@ _SCHED_HDIMS = {
 }
 _GFX125_DTYPES = ("fp16", "bf16", "fp8", "fp8bf16", "mxfp8", "mxfp8bf16")
 _D192_PIPELINE = "qr_tdm_pingpong"
-_HOST_CXX = shutil.which("c++")
+# The host compiler of the compiled-dispatch tests: CK_FMHA_TEST_HOST_CXX where the test
+# registration sets it, else the PATH's c++.
+_HOST_CXX_ENV = os.environ.get("CK_FMHA_TEST_HOST_CXX")
+_HOST_CXX = shutil.which(_HOST_CXX_ENV or "c++")
+
+
+def _needs_host_cxx(test_item):
+    """Skip without a host compiler; a named one (CK_FMHA_TEST_HOST_CXX) that does not run
+    fails the tests instead."""
+    return unittest.skipUnless(
+        _HOST_CXX or _HOST_CXX_ENV, "a C++17 host compiler is required"
+    )(test_item)
+
+
+def _host_cxx(test):
+    test.assertIsNotNone(
+        _HOST_CXX, f"CK_FMHA_TEST_HOST_CXX={_HOST_CXX_ENV} is not an executable"
+    )
+    return _HOST_CXX
+
+
 _ROCM_ROOT = Path(os.environ.get("ROCM_PATH", "/opt/rocm"))
 _HIP_HOST_CXX = _ROCM_ROOT / "llvm" / "bin" / "clang++"
 _RENDERED_CALL = re.compile(
@@ -213,6 +233,9 @@ inline int get_max_cluster_size() {
     return value == nullptr ? 16 : std::atoi(value);
 }
 template <bool> struct SimplifiedGenericAttentionMask {};
+// the whole API file's block-scale size lookup (fmha_fwd_block_scale_size_kv) links against
+// these; no test reads its value
+template <typename... Ts> constexpr index_t lcm(Ts...) { return 1; }
 enum class BlockFmhaPipelineEnum { QRKSVS, QRKSVS_TDM, QRKSVS_TDM_SCHED, QRKSVS_TDM_PINGPONG, QRKSVS_TDM_SCHED_FP8 };
 enum class BlockAttentionBiasEnum { NO_BIAS, ELEMENTWISE_BIAS, ALIBI };
 enum class BlockAttentionQuantScaleEnum { NO_SCALE, PERTENSOR, BLOCKSCALE, KV_BLOCKSCALE, MX, PERHEAD };
@@ -236,6 +259,7 @@ template <int, typename, bool, int, int, int, int, int, int, bool, auto, bool,
           typename, auto, bool, bool, auto, bool, bool, bool, bool, bool, bool, bool, int = -1,
           bool = false, bool = false>
 struct fmha_fwd_traits_ {};
+template <typename Trait, typename Arch> ck_tile::index_t fmha_fwd_kvscale_align_() { return 1; }
 struct fmha_fwd_traits {
     int hdim_q = 192, hdim_v = 128;
     std::string data_type = "bf16";
@@ -352,7 +376,7 @@ bool run_one() {
     a.nhead_stride_lse = a.seqlen_q;
     a.nhead_stride_q_descale = a.seqlen_q * a.stride_q_descale;
     a.o_ptr = reinterpret_cast<const void*>(std::uintptr_t{4096} + o_offset);
-    std::cout << fmha_fwd(t, a, {}) << '\\n';
+    std::cout << @RESULT@ << '\\n';
     return true;
 }
 // one call per input line, at least one
@@ -394,20 +418,31 @@ def _check_sched_m64_twins(test, kernels):
 
 class _CompiledDispatcher:
 
-    def __init__(self, test, pool, kernels, filter_fn=None, mutate=None):
+    def __init__(
+        self, test, pool, kernels, filter_fn=None, mutate=None, dispatch_only=False
+    ):
+        """The generated API file of the pool, or with dispatch_only or a filter_fn (the
+        traits to keep) its dispatch function alone. The whole file also answers
+        has_short_query_tile()."""
         directory = tempfile.TemporaryDirectory(prefix="fmha-dispatch-host-")
         test.addCleanup(directory.cleanup)
         root = Path(directory.name)
-        if filter_fn is None:
+        self.whole_api = filter_fn is None and not dispatch_only
+        if self.whole_api:
             write_fwd_api(pool, root)
             api = (root / "fmha_fwd_api.cpp").read_text()
+            result = (
+                '(std::getenv("FMHA_TEST_SHORT_QUERY_TILE") != nullptr'
+                " ? float(fmha_fwd_has_short_query_tile(t)) : fmha_fwd(t, a, {}))"
+            )
         else:
             api = (
                 FMHA_FWD_API_HEADER
-                + pool.render("fmha_fwd_v2", filter_fn=filter_fn)
+                + pool.render("fmha_fwd_v2", filter_fn=filter_fn or (lambda trait: True))
                 + pool.render("fmha_fwd_v3", filter_fn=lambda trait: False)
                 + FMHA_FWD_API_FOOTER
             )
+            result = "fmha_fwd(t, a, {})"
         signatures = list(dict.fromkeys(_RENDERED_CALL.findall(api)))
         ids = {signature: index + 1 for index, signature in enumerate(signatures)}
         self.kernel_ids = []
@@ -427,12 +462,13 @@ class _CompiledDispatcher:
         (root / "hip" / "hip_runtime.h").write_text(_HOST_HIP_STUB)
         (root / "fmha_fwd.hpp").write_text(_HOST_FMHA_STUB + specializations)
         (root / "fmha_fwd_api.cpp").write_text(
-            (api if mutate is None else mutate(api)) + _HOST_MAIN
+            (api if mutate is None else mutate(api))
+            + _HOST_MAIN.replace("@RESULT@", result)
         )
         self.binary = root / "dispatcher"
         compile_result = subprocess.run(
             [
-                _HOST_CXX,
+                _host_cxx(test),
                 "-std=c++17",
                 "-O0",
                 # As in the CK build: a dispatch condition that compares ck_tile::index_t
@@ -580,8 +616,9 @@ class _CompiledDispatcher:
         )
         return [int(value) for value in result.stdout.split()]
 
-    def run_many(self, calls, num_cus=256, device="gfx1250"):
-        """The selected ids of many calls (dicts of case() fields) on one device."""
+    def run_many(self, calls, num_cus=256, device="gfx1250", short_query_tile=False):
+        """The selected ids of many calls (dicts of case() fields) on one device; with
+        short_query_tile, fmha_fwd_has_short_query_tile() of their traits (0 or 1)."""
         environment = dict(
             os.environ,
             HIP_VISIBLE_DEVICES="",
@@ -589,6 +626,9 @@ class _CompiledDispatcher:
             FMHA_TEST_DEVICE=device,
             FMHA_TEST_NUM_CUS=str(num_cus),
         )
+        if short_query_tile:
+            assert self.whole_api
+            environment["FMHA_TEST_SHORT_QUERY_TILE"] = "1"
         lines = [" ".join(map(str, self.case(**call).values())) for call in calls]
         result = subprocess.run(
             [str(self.binary)],
@@ -1391,7 +1431,7 @@ message(\"options:${{options}}\")
                 self.assertEqual(kernel.F_pipeline.F_skpad, "t")
 
 
-@unittest.skipUnless(_HOST_CXX, "a C++17 host compiler is required")
+@_needs_host_cxx
 class TestCompiledGfx125D192Dispatch(unittest.TestCase):
     """Check generated CPU dispatch; kernel validity is tested separately."""
 
@@ -3912,7 +3952,7 @@ def _fp8_base_tags(dtype, hdim_pair, instances=True):
     return {"qr_tdm"} | ({"qr"} if generic else set())
 
 
-@unittest.skipUnless(_HOST_CXX, "a C++17 host compiler is required")
+@_needs_host_cxx
 class TestCompiledGfx125V128Dispatch(unittest.TestCase):
     def test_fp8_mx_selects_mx_data_type(self):
         # The entry point hands FP8 inputs with MX scales to the MX instances.
@@ -3942,7 +3982,7 @@ int main() {
             binary = Path(directory) / "api"
             source.write_text(stub + FMHA_FWD_API_FOOTER + main)
             subprocess.run(
-                [_HOST_CXX, "-std=c++17", str(source), "-o", str(binary)],
+                [_host_cxx(self), "-std=c++17", str(source), "-o", str(binary)],
                 check=True,
                 timeout=60,
             )
@@ -4122,7 +4162,7 @@ int main() {
             "simplified",
         )
         dispatch = _CompiledDispatcher(
-            self, pool, kernels, filter_fn=lambda trait: True
+            self, pool, kernels, dispatch_only=True
         )
         pertensor, blockscale = 1, 2
         # d64 fp8: qr_tdm_pingpong takes the queries of 16 rows or fewer (its decode tile,
@@ -4203,7 +4243,7 @@ int main() {
             "simplified",
         )
         dispatch = _CompiledDispatcher(
-            self, pool, kernels, filter_fn=lambda trait: True
+            self, pool, kernels, dispatch_only=True
         )
         pertensor, blockscale = 1, 2
         for hdim_q, hdim_v, bucket, qscale, block_scale_size, pipeline, padded, bm0 in (
@@ -4271,7 +4311,7 @@ int main() {
             "simplified",
         )
         dispatch = _CompiledDispatcher(
-            self, pool, kernels, filter_fn=lambda trait: True
+            self, pool, kernels, dispatch_only=True
         )
         tag = {index: kernel.F_pipeline.tag for kernel, index in dispatch.kernel_ids}
         pingpong, sched, tdm = "qr_tdm_pingpong", "qr_tdm_fp8_sched", "qr_tdm"
@@ -5393,7 +5433,7 @@ int main() {
                     {"qr_tdm_pingpong", sched_tag} | _fp8_base_tags(dtype, (128, 128)),
                 )
                 dispatch = _CompiledDispatcher(
-                    self, pool, kernels, filter_fn=lambda trait: True
+                    self, pool, kernels, dispatch_only=True
                 )
                 features = dict(dtype=dtype, hdim=128, mode="batch", qscale=qscale_name)
                 square = None
@@ -5688,7 +5728,7 @@ int main() {
             )
         # (render only the dispatch: the host stub has no block-scale align table)
         dispatch = _CompiledDispatcher(
-            self, pool, kernels, filter_fn=lambda trait: True
+            self, pool, kernels, dispatch_only=True
         )
         by_id = {index: kernel for kernel, index in dispatch.kernel_ids}
         for q_block, kv_block, seqlen_q, expected in (
@@ -5796,7 +5836,7 @@ def _unsupported(kernel, call):
     return None
 
 
-@unittest.skipUnless(_HOST_CXX, "a C++17 host compiler is required")
+@_needs_host_cxx
 class TestCompiledGfx125DispatchInvariants(unittest.TestCase):
     """Dispatch gives every call of the generated scope an instance,
     and the instance it selects supports the call (_unsupported)."""
@@ -5816,6 +5856,116 @@ class TestCompiledGfx125DispatchInvariants(unittest.TestCase):
     GRIDS = ((1, 1, 1), (2, 8, 2), (3, 32, 8), (1, 16, 1), (64, 8, 8), (700, 2, 2))
     NUM_CUS = (16, 64, 256)
     SAMPLES = 1500
+
+    def test_has_short_query_tile_names_the_16_row_instances(self):
+        # fmha_fwd_has_short_query_tile(t): whether an unpacked qr_tdm_pingpong 16-row
+        # instance of the head-dim case dispatch takes for t matches t's traits (the features
+        # and the head dims; nothing of the call's arguments).
+        mask_types = {
+            "s_no": {0},
+            "s_mask": {1, 2, 3},
+            "no": {0},
+            "causal": {1, 2},
+            "generic": {1, 2, 3},
+        }
+        bias_types = {"no": 0, "bias": 1, "alibi": 2}
+        qscale_types = {name: code for code, name in _QSCALE_NAMES.items()}
+        # (mask_impl, kernel filter, optdims, [(hdim_q, hdim_v, the case's head dims)])
+        for mask_impl, kernel_filter, optdims, head_dims in (
+            (
+                "simplified",
+                "fmha_fwd_d*_bf16_*",
+                [64, 128, 512],
+                [(64, 64, (64, 64)), (128, 128, (128, 128)), (100, 100, (128, 128))]
+                + [(512, 512, (512, 512)), (300, 300, (512, 512))],
+            ),
+            ("generic", "fmha_fwd_d*_bf16_*", [128], [(128, 128, (128, 128))]),
+            (
+                "simplified",
+                "fmha_fwd_d*_*fp8_[bg]*",
+                [128, 192],
+                [(128, 128, (128, 128)), (120, 120, (128, 128)), (100, 100, (128, 128))]
+                + [(192, 128, (192, 128)), (160, 128, (192, 128))],
+            ),
+        ):
+            pool, kernels = get_fwd_blobs(
+                ["gfx1250"], kernel_filter, 0, optdims, mask_impl
+            )
+            dispatch = _CompiledDispatcher(self, pool, kernels)
+            short = [
+                k
+                for k, _ in dispatch.kernel_ids
+                if k.F_pipeline.tag == "qr_tdm_pingpong"
+                and k.F_tile.F_bm0 == 16
+                and k.F_pipeline.F_packgqa != "t"
+            ]
+            self.assertTrue(short)
+            fp8 = "fp8" in kernel_filter
+            calls = [
+                dict(
+                    hdim_q=hdim_q, hdim_v=hdim_v, dtype="fp8" if fp8 else "bf16",
+                    group=group, mask=mask, bias=bias, lse=lse, dropout=dropout,
+                    qscale=qscale, skip=skip, sink=sink, logits=logits,
+                )
+                for hdim_q, hdim_v, _ in head_dims
+                for group in (0, 1)
+                for mask in (0, 1, 2, 3)
+                for bias in (0, 1, 2)
+                for lse in (0, 1)
+                for dropout in (0, 1)
+                for qscale in ((0, 1, 2, 4, 5) if fp8 else (0,))
+                for skip in (0, 1)
+                for sink in (0, 1)
+                for logits in (0, 1)
+            ]  # fmt: skip
+            cases = {(hdim_q, hdim_v): case for hdim_q, hdim_v, case in head_dims}
+
+            def expected(call):
+                # the entry point hands FP8 inputs with MX scales to the MX instances
+                dtype = "mxfp8" if call["qscale"] == 4 else call["dtype"]
+                hdims = (call["hdim_q"], call["hdim_v"])
+                for k in short:
+                    p = k.F_pipeline
+                    exact = (k.F_hdim, k.F_tile.F_bn1) == hdims
+                    # the padded instances take every head dim of the case, the fp8
+                    # family's in whole 8-element vectors
+                    padded = p.F_dpad == "t" and not (fp8 and hdims[0] % 8)
+                    if (
+                        k.F_dtype == dtype
+                        and (k.F_hdim, k.F_tile.F_bn1) == cases[hdims]
+                        and (exact or padded)
+                        and (k.F_mode == "group") == bool(call["group"])
+                        and p.F_vlayout == "row"
+                        and (p.F_logits == "t") == bool(call["logits"])
+                        and call["mask"] in mask_types[p.F_mask]
+                        and bias_types[p.F_bias] == call["bias"]
+                        and (p.F_lse == "t") == bool(call["lse"])
+                        and (p.F_dropout == "t") == bool(call["dropout"])
+                        and qscale_types[p.F_qscale] == call["qscale"]
+                        and (p.F_skip == "t") == bool(call["skip"] and call["group"])
+                        and (p.F_sink == "t") == bool(call["sink"])
+                    ):
+                        return 1
+                return 0
+
+            answers = dispatch.run_many(calls, short_query_tile=True)
+            wrong = [
+                (call, answer)
+                for call, answer in zip(calls, answers)
+                if answer != expected(call)
+            ]
+            self.assertEqual(wrong[:5], [], (mask_impl, kernel_filter))
+            # both answers occur at every head dim (the fp8 family's 16-row tiles take
+            # none that is not whole 8-element vectors)
+            for hdim_q, hdim_v, _ in head_dims:
+                seen = {
+                    answer
+                    for call, answer in zip(calls, answers)
+                    if (call["hdim_q"], call["hdim_v"]) == (hdim_q, hdim_v)
+                }
+                self.assertEqual(
+                    seen, {0} if fp8 and hdim_q % 8 else {0, 1}, (mask_impl, hdim_q)
+                )
 
     def features(self, dtype, hdim):
         """The feature combinations generated for the data type at the head dim."""
@@ -5892,7 +6042,7 @@ class TestCompiledGfx125DispatchInvariants(unittest.TestCase):
                 )
                 kernels = [k for k in kernels if k.F_dtype == dtype]
                 dispatch = _CompiledDispatcher(
-                    self, pool, kernels, filter_fn=lambda trait: True
+                    self, pool, kernels, dispatch_only=True
                 )
                 by_id = {index: kernel for kernel, index in dispatch.kernel_ids}
                 calls = self.calls(dtype, hdim_pair, rng)
@@ -6018,7 +6168,7 @@ class TestCompiledGfx125DispatchInvariants(unittest.TestCase):
                 kernels = [k for k in kernels if k.F_dtype == dtype]
                 self.assertTrue(kernels)
                 dispatch = _CompiledDispatcher(
-                    self, pool, kernels, filter_fn=lambda trait: True
+                    self, pool, kernels, dispatch_only=True
                 )
                 calls = {
                     tuple(sorted(call.items())): call
@@ -6186,7 +6336,7 @@ class TestGfx125PaddingPruning(unittest.TestCase):
                 selected += old_id > 0
         self.assertGreater(selected, 0)
 
-    @unittest.skipUnless(_HOST_CXX, "a C++17 host compiler is required")
+    @_needs_host_cxx
     def test_pruned_fp16_padded_twins_keep_dispatch(self):
         for dtype in ("fp16", "bf16"):
             pattern = f"fmha_fwd_d*_{dtype}_*_nlogits*_nskip*"
@@ -6218,7 +6368,7 @@ class TestGfx125PaddingPruning(unittest.TestCase):
                 {k.filename for k in wanted}, {k.filename for k in retained}
             )
 
-    @unittest.skipUnless(_HOST_CXX, "a C++17 host compiler is required")
+    @_needs_host_cxx
     def test_pruned_mx_decode_instances_dispatch_to_their_padded_twins(self):
         # MX's 16-row instances without head-dim padding (batch mode: without any) are
         # dropped for their padded twins: a call that selected one selects its twin, and
@@ -6270,7 +6420,7 @@ class TestGfx125PaddingPruning(unittest.TestCase):
                     self.assertEqual(new_names[after.run(**args)[0]], expected)
             self.assertEqual(moved, set(product((0, 1), dims)))
 
-    @unittest.skipUnless(_HOST_CXX, "a C++17 host compiler is required")
+    @_needs_host_cxx
     def test_fallback_inputs_remain_supported(self):
         # Receipt-specific inventories and filters are checked above. Receipt 0
         # covers both FP8 dtypes and all padding fallbacks in compiled dispatch.
@@ -6280,10 +6430,10 @@ class TestGfx125PaddingPruning(unittest.TestCase):
         old_pool, old_kernels = self.unpruned(pattern)
         new_pool, new_kernels = self.generate(pattern=pattern)
         before = _CompiledDispatcher(
-            self, old_pool, old_kernels, filter_fn=lambda t: True
+            self, old_pool, old_kernels, dispatch_only=True
         )
         after = _CompiledDispatcher(
-            self, new_pool, new_kernels, filter_fn=lambda t: True
+            self, new_pool, new_kernels, dispatch_only=True
         )
         before_names = {i: k.name for k, i in before.kernel_ids}
         after_names = {i: k.name for k, i in after.kernel_ids}
@@ -6425,7 +6575,7 @@ class TestGfx125QrReplacement(unittest.TestCase):
                 continue
             self.assertIn(key, full_pad)
 
-    @unittest.skipUnless(_HOST_CXX, "a C++17 host compiler is required")
+    @_needs_host_cxx
     def test_dropout_lse_sink_dispatch(self):
         pool, kernels = get_fwd_blobs(
             ["gfx1250"],
@@ -6473,7 +6623,7 @@ class TestGfx125QrReplacement(unittest.TestCase):
                 self.assertEqual(len(selected), 1)
                 self.assertIn(selected[0], expected)
 
-    @unittest.skipUnless(_HOST_CXX, "a C++17 host compiler is required")
+    @_needs_host_cxx
     def test_softcap_causal_dispatch(self):
         pool, kernels = get_fwd_blobs(
             ["gfx1250"],
@@ -6654,7 +6804,7 @@ class SplitKVDecodeDispatch(unittest.TestCase):
             )
 
 
-@unittest.skipUnless(_HOST_CXX, "a C++17 host compiler is required")
+@_needs_host_cxx
 class TestCompiledGfx125D64N128Dispatch(unittest.TestCase):
     """N128 is tried before N64 only inside its dispatch constraint."""
 
