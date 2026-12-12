@@ -128,6 +128,8 @@ namespace TensileLite
 
         void MetaRunListener::preProblem(ContractionProblem* const problem)
         {
+            // Benchmarking has begun: the listener set and reporter are now fixed.
+            m_firstProblem = false;
             for(auto iter = m_listeners.begin(); iter != m_listeners.end(); iter++)
                 (*iter)->preProblem(problem);
         }
