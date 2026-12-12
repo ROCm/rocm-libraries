@@ -193,3 +193,6 @@ None needs a GPU.
 - `tests/cmake_aot/run.py`: the AOT CMake flow is incremental and byte-identical.
 - `kb/tools/jitkc_lds.py --self-test`: the LDS models reproduce their corpora and probe data, and std.lds's cost
   agrees with the tool (`tests/std/selftest/lds_model.jitkc`, compile time, every target).
+- `tests/lds_emitted/check_lds_emitted.py`: every LDS access std.lds prices is emitted with that instruction form and
+  those per-lane addresses (evaluated from the ISA, no GPU) and prices the same; `--report DESC --target T` prices every
+  `ds_*` instruction of any kernel against the lane-contiguous floor of its class.
