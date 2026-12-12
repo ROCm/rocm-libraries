@@ -136,7 +136,11 @@ namespace hipblaslt_bench
             for(hipblasLtBfloat16& v : b)
                 v = hipblasLtBfloat16(-float(v));
             CHECK_HIP_RC(hipMemcpy(negB.ptr, b.data(), bytesB, hipMemcpyHostToDevice));
+            return true;
+        }
 
+        bool prepareLocalGemm()
+        {
             CHECK_LT_RC(hipblasLtMatmulDescCreate(&res.plainMm, HIPBLAS_COMPUTE_32F, HIP_R_32F));
             const hipblasOperation_t opT = HIPBLAS_OP_T;
             CHECK_LT_RC(hipblasLtMatmulDescSetAttribute(
@@ -269,6 +273,14 @@ namespace hipblaslt_bench
             return agreement.agree(ok, std::logical_and<>{});
         }
 
+        bool launchedOnEveryRank(bool ok)
+        {
+            if(agreeOk(ok))
+                return true;
+            hipblaslt_cerr << "error: rank " << env.rank << ": a launch failed on some rank\n";
+            return false;
+        }
+
         bool sync()
         {
             return hipStreamSynchronize(res.stream) == hipSuccess;
@@ -347,6 +359,8 @@ namespace hipblaslt_bench
                     launch(
                         channel, slice, b, res.dD, HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_DEFERRED),
                     HIPBLAS_STATUS_SUCCESS);
+                if(!launchedOnEveryRank(ok))
+                    return false;
                 ok = expect("wait", wait(channel), HIPBLAS_STATUS_SUCCESS) && ok;
                 ok = copyRecv(slice, afterWait[slice].ptr) && ok;
                 ok = expect("in-kernel matmul",
@@ -377,6 +391,9 @@ namespace hipblaslt_bench
         // same matmul run with nothing in flight.
         bool runInterleaved(uint32_t launches, bool reverseWaits)
         {
+            if(!agreeOk(prepareLocalGemm()))
+                return false;
+
             std::vector<hipblasLtBfloat16> gold, landed;
             for(uint32_t round = 0; round < launches / kCommChannels; ++round)
             {
@@ -392,6 +409,8 @@ namespace hipblaslt_bench
                              HIPBLAS_STATUS_SUCCESS)
                          && ok;
                 ok = expect("local matmul", localGemm(b, localD.ptr), HIPBLAS_STATUS_SUCCESS) && ok;
+                if(!launchedOnEveryRank(ok))
+                    return false;
                 for(uint32_t i = 0; i < kCommChannels; ++i)
                 {
                     const uint32_t c = reverseWaits ? kCommChannels - 1 - i : i;
@@ -439,6 +458,11 @@ namespace hipblaslt_bench
                 "deferred matmul",
                 launch(0, 0, res.dB, res.dD, HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_DEFERRED),
                 HIPBLAS_STATUS_SUCCESS);
+            if(!launchedOnEveryRank(ok))
+            {
+                static_cast<void>(hipStreamDestroy(otherStream));
+                return false;
+            }
             ok = expect("wait on another stream",
                         hipblasLtExperimentalDeviceCommWait(res.handle, 0, 0, otherStream),
                         HIPBLAS_STATUS_INVALID_VALUE)
@@ -475,6 +499,11 @@ namespace hipblaslt_bench
                 "deferred matmul after the first wait",
                 launch(1, 1, res.dB, res.dD, HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_DEFERRED),
                 HIPBLAS_STATUS_SUCCESS);
+            if(!launchedOnEveryRank(ok))
+            {
+                static_cast<void>(hipStreamDestroy(otherStream));
+                return false;
+            }
             ok = expect("wait after the first wait", wait(1), HIPBLAS_STATUS_SUCCESS) && ok;
             ok = sync() && ok;
             ok = check_recv(env, arg, res, 1, gold, landed) && ok;
