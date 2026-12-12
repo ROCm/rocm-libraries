@@ -29,7 +29,7 @@ jobs:
     outputs:
       names: ${{ steps.registry.outputs.names }}
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: develop
           sparse-checkout: .github/scripts
@@ -66,7 +66,7 @@ jobs:
             --jq 'length')
           echo "count=$count" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event_name != 'push' || steps.refresh.outputs.count != '0'
         with:
           ref: develop
@@ -83,14 +83,14 @@ jobs:
       - name: Create Libraries App token
         id: app-token
         if: github.event_name != 'push' || steps.refresh.outputs.count != '0'
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ secrets.APP_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
 
       - name: Reconcile the changelog PR
         if: github.event_name != 'push' || steps.refresh.outputs.count != '0'
-        uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8.1.1
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
         with:
           token: ${{ steps.app-token.outputs.token }}
           branch: ${{ env.BOT_BRANCH }}

@@ -21,12 +21,12 @@ jobs:
       baseline_run_id: ${{ steps.ci-env.outputs.baseline-run-id }}
       matrix: ${{ steps.matrix.outputs.matrix }}
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
       - id: ci-env
         uses: ./.github/actions/ci-env
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ROCm/TheRock
           ref: ${{ steps.ci-env.outputs.therock-ref }}
@@ -85,7 +85,7 @@ jobs:
       JIT_ARCHITECTURE: ${{ matrix.architecture }}
     steps:
       - name: Checkout source under test
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The host configure adds in-tree projects from shared/. Checking
           # out that tree whole keeps a new dependency from failing the lane.
@@ -97,7 +97,7 @@ jobs:
             projects/hipblas-common
             shared
       - name: Checkout shared SDK installer and GPU cleanup
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ROCm/TheRock
           ref: ${{ needs.setup.outputs.therock_ref }}
@@ -171,7 +171,7 @@ jobs:
       JIT_ENABLE: "OFF"
     steps:
       - name: Checkout source under test
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: |
             .github
@@ -180,7 +180,7 @@ jobs:
             projects/hipblas-common
             shared
       - name: Checkout shared SDK installer
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ROCm/TheRock
           ref: ${{ needs.setup.outputs.therock_ref }}
