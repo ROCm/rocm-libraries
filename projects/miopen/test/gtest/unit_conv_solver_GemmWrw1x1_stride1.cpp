@@ -123,7 +123,8 @@ TEST_P(CPU_UnitTestConvSolverGemmWrw1x1Stride1Wrw_NONE, NHWCUsesStride1Solver)
     const auto test_case =
         TestCase{{4, 8, 8, 8}, {8, 8, 1, 1}, {0, 0}, {1, 1}, {1, 1}, miopenFloat, miopenTensorNHWC};
     const auto problem = test_case.GetProblemDescription(miopen::conv::Direction::BackwardWeights);
-    auto context       = miopen::ExecutionContext{&get_handle()};
+    auto handle        = MockHandle{DevDescription{"gfx942", 304, 64}, true};
+    auto context       = miopen::ExecutionContext{&handle};
     problem.SetupFloats(context);
     problem.SetupComputeType(context);
 
@@ -143,7 +144,8 @@ TEST_P(CPU_UnitTestConvSolverGemmWrw1x1Stride1Wrw_NONE, NDHWCUsesStride1Solver)
                                     miopenFloat,
                                     miopenTensorNDHWC};
     const auto problem = test_case.GetProblemDescription(miopen::conv::Direction::BackwardWeights);
-    auto context       = miopen::ExecutionContext{&get_handle()};
+    auto handle        = MockHandle{DevDescription{"gfx942", 304, 64}, true};
+    auto context       = miopen::ExecutionContext{&handle};
     problem.SetupFloats(context);
     problem.SetupComputeType(context);
 

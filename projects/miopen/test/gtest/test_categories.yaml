@@ -250,6 +250,8 @@ test_categories:
       - "Quick/GPU_GRU_Base_FP16*"
       # --- PReLU (extra coverage) ---
       - "Quick/GPU_PReLU_bwd_FP32*"
+      # --- Convolution: automatic solver selection ---
+      - "Quick/GPU_UnitTestConvSolverSelection_FP32*"
       # --- Convolution: naive/reference (fwd/bwd/wrw, all dtypes) ---
       - "Quick/GPU_UnitTestConvSolverDirectNaiveFwd_FP32*"
       - "Quick/GPU_UnitTestConvSolverDirectNaiveFwd_FP16*"
