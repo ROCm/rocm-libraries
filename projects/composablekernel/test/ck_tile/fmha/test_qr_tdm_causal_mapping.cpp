@@ -337,6 +337,32 @@ static_assert(ck_tile::detail::uses_global_causal_order_v<GlobalCausalMappingKer
 static_assert(!ck_tile::detail::uses_global_causal_order_v<MappingKernel<128, true>::FmhaPipeline>);
 static_assert(!GlobalCausalMappingKernel::kUseBatchLocalCausalOrder);
 
+template <typename Pipeline>
+constexpr bool kSupportsGroupKvSwizzle =
+    ck_tile::FmhaFwdKernel<Pipeline,
+                           ScheduledMappingKernel::EpiloguePipeline>::kSupportsGroupKvHeadSwizzle;
+
+struct GroupQrTdmEligibilityPipeline
+    : ck_tile::BlockFmhaPipelineQRKSVSTdm<
+          MappingProblem<128, true, false, bf16_t, BlockAttentionBiasEnum::NO_BIAS, false, 128>>
+{
+    static constexpr bool kIsGroupMode = true;
+};
+
+static_assert(kSupportsGroupKvSwizzle<GeometryEligibilityPipeline<128, 128, 128, true, true>>);
+static_assert(!kSupportsGroupKvSwizzle<GeometryEligibilityPipeline<128, 128, 128, true, false>>);
+static_assert(!kSupportsGroupKvSwizzle<GeometryEligibilityPipeline<128, 128, 128, false, true>>);
+static_assert(!kSupportsGroupKvSwizzle<ScheduledEligibilityPipeline<EligibilityTraits<false, true>,
+                                                                    bf16_t,
+                                                                    bf16_t,
+                                                                    bf16_t,
+                                                                    128,
+                                                                    128,
+                                                                    128,
+                                                                    true,
+                                                                    true>>);
+static_assert(!kSupportsGroupKvSwizzle<GroupQrTdmEligibilityPipeline>);
+
 template <typename Kernel>
 __global__ void capture_mapping(typename Kernel::Kargs args, int* output)
 {

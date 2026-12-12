@@ -4,8 +4,12 @@
 #pragma once
 
 #ifndef __HIPCC_RTC__
+#include <atomic>
+#include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <hip/hip_runtime.h>
 
 namespace ck_tile {
@@ -89,6 +93,13 @@ inline bool is_gfx120_supported()
 
 inline bool is_gfx95_supported() { return get_device_name() == "gfx950"; }
 
+namespace detail {
+inline bool is_gfx125_arch_name(std::string_view arch_name)
+{
+    return arch_name == "gfx1250" || arch_name == "gfx1251" || arch_name == "gfx1250-strict";
+}
+} // namespace detail
+
 // "gfx1250-strict" is the same silicon with the non-architected instructions withheld, so every
 // gfx125-gated host dispatch applies to it unchanged. It reaches here as a distinct processor
 // name rather than a target-id feature: get_device_name() strips a ":xnack+"-style suffix, but
@@ -98,8 +109,8 @@ inline bool is_gfx95_supported() { return get_device_name() == "gfx950"; }
 // looking unsupported to the host while its kernels are perfectly loadable.
 inline bool is_gfx125_supported()
 {
-    return get_device_name() == "gfx1250" || get_device_name() == "gfx1251" ||
-           get_device_name() == "gfx1250-strict";
+    const std::string name = get_device_name();
+    return detail::is_gfx125_arch_name(name);
 }
 
 inline bool is_gfx12_supported() { return is_gfx120_supported() || is_gfx125_supported(); }
@@ -137,6 +148,155 @@ inline size_t get_num_xccs()
     }
     return 1;
 }
+
+namespace detail {
+struct DeviceTopology
+{
+    std::uint32_t num_cus  = 0u;
+    std::uint32_t num_xccs = 0u;
+    bool is_gfx125         = false;
+};
+
+inline constexpr std::uint64_t pack_device_topology(const DeviceTopology& topo)
+{
+    return (std::uint64_t{1} << 63u) |
+           (static_cast<std::uint64_t>(topo.is_gfx125 ? 1u : 0u) << 62u) |
+           ((static_cast<std::uint64_t>(topo.num_cus) & 0x1fffffffULL) << 32u) |
+           static_cast<std::uint64_t>(topo.num_xccs);
+}
+
+inline constexpr DeviceTopology unpack_device_topology(std::uint64_t packed)
+{
+    return DeviceTopology{static_cast<std::uint32_t>((packed >> 32u) & 0x1fffffffULL),
+                          static_cast<std::uint32_t>(packed & 0xffffffffULL),
+                          ((packed >> 62u) & 0x1ull) != 0u};
+}
+
+inline std::optional<DeviceTopology> get_cached_device_topology()
+{
+    int dev = 0;
+    if(hipGetDevice(&dev) != hipSuccess || dev < 0 || dev >= 64)
+        return std::nullopt;
+    static std::atomic<std::uint64_t> cache[64]{};
+    std::uint64_t packed = cache[dev].load(std::memory_order_relaxed);
+    if((packed >> 63u) == 0u)
+    {
+        int cus = 0;
+        if(hipDeviceGetAttribute(&cus, hipDeviceAttributeMultiprocessorCount, dev) != hipSuccess ||
+           cus <= 0)
+            return std::nullopt;
+        int xccs = 1;
+        if(hipDeviceGetAttribute(&xccs, hipDeviceAttributeNumberOfXccs, dev) != hipSuccess ||
+           xccs <= 0)
+            xccs = 1;
+        hipDeviceProp_t props{};
+        if(hipGetDeviceProperties(&props, dev) != hipSuccess)
+            return std::nullopt;
+        const std::string_view raw_name(props.gcnArchName);
+        const auto arch_name = raw_name.substr(0, raw_name.find(':'));
+        const DeviceTopology topo{static_cast<std::uint32_t>(cus),
+                                  static_cast<std::uint32_t>(xccs),
+                                  is_gfx125_arch_name(arch_name)};
+        packed = pack_device_topology(topo);
+        cache[dev].store(packed, std::memory_order_relaxed);
+    }
+    return unpack_device_topology(packed);
+}
+} // namespace detail
+
+inline std::pair<std::uint32_t, std::uint32_t> get_num_cus_and_xccs()
+{
+    if(const auto topo = detail::get_cached_device_topology(); topo.has_value())
+        return {topo->num_cus, topo->num_xccs};
+    return {static_cast<std::uint32_t>(get_num_cus()), static_cast<std::uint32_t>(get_num_xccs())};
+}
+
+namespace detail {
+inline std::atomic<std::uint64_t>& fmha_fwd_test_topology_override_slot()
+{
+    static std::atomic<std::uint64_t> slot{0ull};
+    return slot;
+}
+} // namespace detail
+
+inline void ClearFmhaFwdTestTopologyOverride()
+{
+    detail::fmha_fwd_test_topology_override_slot().store(0ull, std::memory_order_release);
+}
+
+inline bool HasFmhaFwdTestTopologyOverride()
+{
+    return (detail::fmha_fwd_test_topology_override_slot().load(std::memory_order_acquire) >>
+            63u) != 0u;
+}
+
+// Bits [0..31]: num_xccs, bits [32..60]: num_cus, bits [61..62]: optional gfx125 arch override
+// (00 = query cached device topology / is_gfx125_supported(), 10 = force false, 11 = force true),
+// bit 63: active.
+inline void SetFmhaFwdTestTopologyOverride(std::uint32_t num_cus,
+                                           std::uint32_t num_xccs,
+                                           std::optional<bool> gfx125_override = std::nullopt)
+{
+    if(num_cus == 0u || num_xccs == 0u)
+    {
+        ClearFmhaFwdTestTopologyOverride();
+        return;
+    }
+    const std::uint64_t arch_bits =
+        gfx125_override.has_value() ? (std::uint64_t{2u} | (*gfx125_override ? 1u : 0u)) : 0ull;
+    const std::uint64_t packed = (std::uint64_t{1} << 63u) | (arch_bits << 61u) |
+                                 ((static_cast<std::uint64_t>(num_cus) & 0x1fffffffULL) << 32u) |
+                                 static_cast<std::uint64_t>(num_xccs);
+    detail::fmha_fwd_test_topology_override_slot().store(packed, std::memory_order_release);
+}
+
+inline std::pair<std::uint32_t, std::uint32_t> GetFmhaFwdCuXccTopology()
+{
+    const std::uint64_t packed =
+        detail::fmha_fwd_test_topology_override_slot().load(std::memory_order_acquire);
+    if((packed >> 63u) != 0u)
+    {
+        return {static_cast<std::uint32_t>((packed >> 32u) & 0x1fffffffULL),
+                static_cast<std::uint32_t>(packed & 0xffffffffULL)};
+    }
+    return get_num_cus_and_xccs();
+}
+
+inline bool IsFmhaFwdGfx125Supported()
+{
+    const std::uint64_t packed =
+        detail::fmha_fwd_test_topology_override_slot().load(std::memory_order_acquire);
+    if((packed >> 63u) != 0u)
+    {
+        const std::uint64_t arch_bits = (packed >> 61u) & 0x3ull;
+        if((arch_bits & 0x2ull) != 0u)
+            return (arch_bits & 0x1ull) != 0u;
+    }
+    if(const auto topo = detail::get_cached_device_topology(); topo.has_value())
+        return topo->is_gfx125;
+    return is_gfx125_supported();
+}
+
+class ScopedFmhaFwdTestTopologyOverride
+{
+    public:
+    ScopedFmhaFwdTestTopologyOverride(std::uint32_t num_cus,
+                                      std::uint32_t num_xccs,
+                                      std::optional<bool> gfx125_override = std::nullopt)
+        : prev_(detail::fmha_fwd_test_topology_override_slot().load(std::memory_order_acquire))
+    {
+        SetFmhaFwdTestTopologyOverride(num_cus, num_xccs, gfx125_override);
+    }
+    ~ScopedFmhaFwdTestTopologyOverride()
+    {
+        detail::fmha_fwd_test_topology_override_slot().store(prev_, std::memory_order_release);
+    }
+    ScopedFmhaFwdTestTopologyOverride(const ScopedFmhaFwdTestTopologyOverride&)            = delete;
+    ScopedFmhaFwdTestTopologyOverride& operator=(const ScopedFmhaFwdTestTopologyOverride&) = delete;
+
+    private:
+    std::uint64_t prev_;
+};
 
 } // namespace ck_tile
 

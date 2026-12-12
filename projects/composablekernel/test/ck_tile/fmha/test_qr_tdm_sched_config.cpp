@@ -33,6 +33,18 @@ struct BiasProblem : Problem
     static constexpr auto BiasEnum = Bias;
 };
 
+template <typename Problem, bool HasSink>
+struct SinkProblem : Problem
+{
+    static constexpr bool kHasSink = HasSink;
+};
+
+template <typename Problem, typename Mask>
+struct MaskProblem : Problem
+{
+    using FmhaMask = Mask;
+};
+
 template <typename Policy, bool Early>
 struct OutputRescalePolicy : Policy
 {
@@ -45,12 +57,22 @@ using Configs = ::testing::Types<Config<bf16_t, 64, 64, 64>,
                                  Config<half_t, 64, 128, 64>,
                                  Config<bf16_t, 64, 128, 64, 64>,
                                  Config<half_t, 64, 128, 64, 64>,
+                                 Config<bf16_t, 64, 256, 64, 64>,
+                                 Config<half_t, 64, 256, 64, 64>,
                                  Config<bf16_t, 128, 128, 128>,
                                  Config<half_t, 128, 128, 128>,
                                  Config<bf16_t, 128, 128, 128, 64>,
                                  Config<half_t, 128, 128, 128, 64>,
+                                 Config<bf16_t, 128, 256, 128, 64>,
+                                 Config<half_t, 128, 256, 128, 64>,
+                                 Config<bf16_t, 192, 64, 128, 64>,
+                                 Config<half_t, 192, 64, 128, 64>,
+                                 Config<bf16_t, 192, 128, 128, 64>,
+                                 Config<half_t, 192, 128, 128, 64>,
                                  Config<bf16_t, 192, 64, 128>,
                                  Config<half_t, 192, 64, 128>,
+                                 Config<bf16_t, 192, 96, 128>,
+                                 Config<half_t, 192, 96, 128>,
                                  Config<bf16_t, 192, 128, 128>,
                                  Config<half_t, 192, 128, 128>>;
 
@@ -84,9 +106,9 @@ TYPED_TEST(QrTdmSchedConfig, GeometryAndDerivedTails)
     EXPECT_EQ(T::kVWait, 1);
     EXPECT_TRUE(T::kTailDrain);
     EXPECT_EQ(T::kBlockPerCu,
-              G::kHeadDimQK == 64                   ? 3
-              : G::kHeadDimQK == 192 && G::kN == 64 ? 2
-                                                    : 1);
+              G::kHeadDimQK == 64                                    ? (G::kN == 256 ? 2 : 3)
+              : G::kHeadDimQK == 192 && (G::kN == 64 || G::kN == 96) ? 2
+                                                                     : 1);
     static_for<0, G::kQkStages, 1>{}([&](auto stage) {
         constexpr int s = decltype(stage)::value;
         EXPECT_EQ(T::template GetQkTailDsCount<s>(),
@@ -137,28 +159,107 @@ TYPED_TEST(QrTdmSchedConfig, PackedLdsAndKernelContract)
 
 TYPED_TEST(QrTdmSchedConfig, SelectedScheduleAndInvalidCounts)
 {
-    using G       = typename TypeParam::Geometry;
-    using P       = typename TypeParam::Policy;
-    using Problem = typename TypeParam::Problem;
-    using Mode    = FmhaTdmSchedMode<Problem, P>;
+    using G             = typename TypeParam::Geometry;
+    using P             = typename TypeParam::Policy;
+    using Problem       = typename TypeParam::Problem;
+    using Mode          = FmhaTdmSchedMode<Problem, P>;
+    using MaskedProblem = typename test::
+        Model<G::kHeadDimQK, false, true, true, typename G::QDataType, G::kN, G::kDv, G::kM>::
+            Problem;
+    static_assert(MaskedProblem::FmhaMask::IsMasking && !Problem::FmhaMask::IsMasking);
     EXPECT_TRUE(Mode::kIsLegal);
-    EXPECT_EQ(Mode::kEarlyOutputRescale, G::kHeadDimQK == 128);
+    EXPECT_EQ(Mode::kEarlyOutputRescale,
+              (P::template GetWmmaSourceKeepDepth<Problem>() > 0) &&
+                  !(std::is_same_v<G, FmhaTdmSchedBf16D192N128Geometry>));
+    EXPECT_EQ(P::kMaterializePvOperandA,
+              (P::template GetWmmaSourceKeepDepth<Problem>() > 0) &&
+                  !(std::is_same_v<G, FmhaTdmSchedBf16D192N128Geometry>));
+    constexpr bool asymmetric_prio =
+        (G::kHeadDimQK == 192 && G::kM == 128 && (G::kN == 64 || G::kN == 96)) ||
+        (G::kHeadDimQK == 128 && G::kM == 128 && G::kN == 128);
+    EXPECT_EQ(P::kUseAsymmetricWavePriority, asymmetric_prio);
+    EXPECT_EQ(P::kQkWavePriority, asymmetric_prio ? 2 : 0);
+    EXPECT_EQ(P::kScoreWavePriority, 0);
+    EXPECT_EQ(P::kPvWavePriority, asymmetric_prio ? 1 : 0);
+    EXPECT_EQ((P::template UseEarlyLdsBases<Problem>()), !(G::kHeadDimQK == 64 && G::kN == 64));
+    EXPECT_EQ((P::template UseEarlyLdsBases<MaskedProblem>()),
+              !(G::kHeadDimQK == 64 && G::kN == 64));
     EXPECT_EQ(Mode::kStreamOutputRescale, (std::is_same_v<G, FmhaTdmSchedBf16D192N128Geometry>));
+    // 3-barrier deferred-V fusion applies to every bias-free, sink-free deferred-ready problem
+    // (D128 and unmasked BF16 D192 N64) and disables on bias/sink problems.
+    constexpr bool expected_fuse_unmasked =
+        G::kHeadDimQK == 128 || std::is_same_v<G, FmhaTdmSchedBf16D192N64Geometry>;
+    constexpr bool expected_fuse_masked = G::kHeadDimQK == 128;
+    EXPECT_EQ((P::template FuseNextKBarrier<Problem>()), expected_fuse_unmasked);
+    EXPECT_EQ(Mode::kFuseNextKBarrier, expected_fuse_unmasked);
+    EXPECT_EQ((P::template FuseNextKBarrier<MaskedProblem>()), expected_fuse_masked);
+    EXPECT_FALSE((P::template FuseNextKBarrier<
+                  BiasProblem<Problem, BlockAttentionBiasEnum::ELEMENTWISE_BIAS>>()));
+    EXPECT_FALSE((P::template FuseNextKBarrier<SinkProblem<Problem, true>>()));
+    EXPECT_EQ(P::kTrackRescaleSkip, (G::kHeadDimQK == 128 && G::kM == 128));
+    // Only D128 M64xN256 (256 * 144 * 2 = 73,728 B V footprint) exceeds 65,535 B; D64 M64xN256 is
+    // 40,960 B and all N<=128 tiles are <= 36,864 B.
+    constexpr bool is_d128_m64_n256 = (G::kHeadDimQK == 128 && G::kM == 64 && G::kN == 256);
+    EXPECT_EQ(P::kNeedsMidTileVBase, is_d128_m64_n256);
+    // Independently enumerated tiles where Q fits inside one K buffer and prologue overlaps Q/K/V:
+    // D64 M64x{N128,N256}, D128 {M64,M128}x{N128,N256}, and D192 M64x{N64,N128}.
+    constexpr bool expected_overlap =
+        (G::kHeadDimQK == 64 && G::kM == 64 && (G::kN == 128 || G::kN == 256)) ||
+        (G::kHeadDimQK == 128 && (G::kN == 128 || G::kN == 256)) ||
+        (G::kHeadDimQK == 192 && G::kM == 64 && (G::kN == 64 || G::kN == 128));
+    EXPECT_EQ((P::template OverlapQKVPrologue<Problem>()), expected_overlap);
+    constexpr bool expected_remat_v_stride =
+        std::is_same_v<typename Problem::VDataType, bf16_t> && G::kN == 128 && G::kDv == 128;
+    EXPECT_EQ((P::template RematerializeVStride<Problem>()), expected_remat_v_stride);
     EXPECT_EQ(P::OutputFragments::kNumFragments, G::kPvMIter * G::kPvNIter);
     EXPECT_FALSE((FmhaTdmSchedMode<Problem, WrongCountPolicy<P>>::kIsLegal));
 }
 
 TYPED_TEST(QrTdmSchedConfig, WmmaSourceKeepDepth)
 {
-    using G = typename TypeParam::Geometry;
-    using P = typename TypeParam::Policy;
-    // The D64 N64 and D192 N128 tiles keep no WMMA source alive, the D64 M64 tiles keep the last
-    // two, and D64 M128xN128, D128 N128 (M128 and M64) and D192 N64 keep the last three. Pin the
-    // shipped values.
-    constexpr bool keep_none =
-        (G::kHeadDimQK == 64 && G::kN == 64) || (G::kHeadDimQK == 192 && G::kN == 128);
-    constexpr bool keep_two = G::kHeadDimQK == 64 && G::kM == 64;
-    EXPECT_EQ(P::kWmmaSourceKeepDepth, keep_none ? 0 : keep_two ? 2 : 3);
+    using G                  = typename TypeParam::Geometry;
+    using P                  = typename TypeParam::Policy;
+    using Problem            = typename TypeParam::Problem;
+    using SimplifiedMaskProb = typename test::
+        Model<G::kHeadDimQK, false, true, true, typename G::QDataType, G::kN, G::kDv, G::kM>::
+            Problem;
+    // D64 M128xN64 keeps 0 WMMA sources alive, D64 M64xN128 keeps 2, D128 M64xN256 keeps 4, and
+    // all remaining D64/D128/D192 scheduled tiles keep 3. Pin the shipped values.
+    constexpr bool keep_none        = G::kHeadDimQK == 64 && G::kN == 64;
+    constexpr bool keep_two         = G::kHeadDimQK == 64 && G::kM == 64 && G::kN == 128;
+    constexpr bool keep_four        = G::kHeadDimQK == 128 && G::kM == 64 && G::kN == 256;
+    constexpr index_t expected_keep = keep_none ? 0 : keep_two ? 2 : keep_four ? 4 : 3;
+    EXPECT_EQ((P::template GetWmmaSourceKeepDepth<Problem>()), expected_keep);
+    EXPECT_EQ((P::template GetWmmaSourceKeepDepth<SimplifiedMaskProb>()), expected_keep);
+    EXPECT_EQ((P::template GetWmmaSourceKeepDepth<
+                  MaskProblem<Problem, GenericAttentionMask<false, false>>>()),
+              expected_keep);
+    constexpr bool is_d192_m128_o2 =
+        G::kHeadDimQK == 192 && G::kM == 128 && (G::kN == 64 || G::kN == 96);
+    EXPECT_EQ((P::template GetWmmaSourceKeepDepth<
+                  MaskProblem<Problem, GenericAttentionMask<true, false>>>()),
+              is_d192_m128_o2 ? 2 : expected_keep);
+    EXPECT_EQ((P::template GetWmmaSourceKeepDepth<
+                  MaskProblem<Problem, GenericAttentionMask<true, true>>>()),
+              is_d192_m128_o2 ? 2 : expected_keep);
+
+    using PipeUnmasked   = BlockFmhaPipelineQRKSVSTdmSched<Problem, P>;
+    using PipeSimplified = BlockFmhaPipelineQRKSVSTdmSched<SimplifiedMaskProb, P>;
+    using PipeGenericCausal =
+        BlockFmhaPipelineQRKSVSTdmSched<MaskProblem<Problem, GenericAttentionMask<true, false>>, P>;
+    using PipeGenericLocal =
+        BlockFmhaPipelineQRKSVSTdmSched<MaskProblem<Problem, GenericAttentionMask<true, true>>, P>;
+    using PipeGenericNoMask =
+        BlockFmhaPipelineQRKSVSTdmSched<MaskProblem<Problem, GenericAttentionMask<false, false>>,
+                                        P>;
+    using PipeSinkMasked =
+        BlockFmhaPipelineQRKSVSTdmSched<SinkProblem<SimplifiedMaskProb, true>, P>;
+    EXPECT_FALSE(PipeUnmasked::kRowRangeMask);
+    EXPECT_TRUE(PipeSimplified::kRowRangeMask);
+    EXPECT_TRUE(PipeGenericCausal::kRowRangeMask);
+    EXPECT_TRUE(PipeGenericLocal::kRowRangeMask);
+    EXPECT_FALSE(PipeGenericNoMask::kRowRangeMask);
+    EXPECT_FALSE(PipeSinkMasked::kRowRangeMask);
 }
 
 TYPED_TEST(QrTdmSchedConfig, OutputRescaleModesRejectConflictingOwners)
@@ -249,6 +350,455 @@ TYPED_TEST(QrTdmSplitKVConfig, SplitTailIsAlwaysPredicated)
     using Pipeline = typename TypeParam::Pipeline;
     EXPECT_TRUE(Pipeline::kHasUnevenSplits);
     EXPECT_EQ(Pipeline::kM0, 64);
+}
+
+TEST(QrTdmSchedKernelContract, IsSupportedArgumentValidatesHeadDimsMasksM64SpanAndDualQ)
+{
+    using EpilogueBf16 = Default2DEpilogue<Default2DEpilogueProblem<float, bf16_t, true, true>>;
+
+    // 1. D64 (!kUseAsyncLdsOStore) still requires exact hdim_q == 64 && hdim_v == 64.
+    {
+        using Prob   = typename test::Model<64, false, true, false, bf16_t, 64, 64>::Problem;
+        using Pipe   = BlockFmhaPipelineQRKSVSTdmSched<Prob>;
+        using Kernel = FmhaFwdKernel<Pipe, EpilogueBf16>;
+        alignas(16) char dummy_buf[64]{};
+        fmha_fwd_args args{};
+        args.q_ptr = args.k_ptr = args.v_ptr = args.o_ptr = dummy_buf;
+        args.batch                                        = 1;
+        args.nhead_q = args.nhead_k = 2;
+        args.hdim_q = args.hdim_v = 64;
+        args.seqlen_q = args.seqlen_k = args.max_seqlen_q = 256;
+        args.stride_q = args.stride_k = args.stride_v = args.stride_o = 64;
+        args.nhead_stride_q = args.nhead_stride_k = args.nhead_stride_v = args.nhead_stride_o =
+            16384;
+        args.batch_stride_q = args.batch_stride_k = args.batch_stride_v = args.batch_stride_o =
+            32768;
+        args.window_size_left     = -1;
+        args.window_size_right    = 0;
+        auto [ok_kargs, ok_grids] = fmha_fwd_create_kargs_and_grids<Kernel>(args);
+        (void)ok_grids;
+        EXPECT_TRUE(Kernel::IsSupportedArgument(ok_kargs));
+        auto bad_q   = ok_kargs;
+        bad_q.hdim_q = 48;
+        EXPECT_FALSE(Kernel::IsSupportedArgument(bad_q));
+        auto bad_v   = ok_kargs;
+        bad_v.hdim_v = 48;
+        EXPECT_FALSE(Kernel::IsSupportedArgument(bad_v));
+    }
+
+    // 2. Non-local GenericAttentionMask<true, false> (CausalMask) rejects finite lower-left
+    // windows across all fmha_fwd pipelines (FmhaFwdKernel), while shifted-right causal
+    // (left < 0, right != 0) rejects qr_tdm_sched and stays valid on qr_tdm.
+    {
+        using Shape     = TileFmhaShape<sequence<128, 128, 32, 128, 32, 128>,
+                                        sequence<4, 1, 1>,
+                                        sequence<16, 16, 32>,
+                                        sequence<4, 1, 1>,
+                                        sequence<16, 16, 32>,
+                                        true>;
+        using TdmShape  = TileFmhaShape<sequence<128, 64, 32, 128, 32, 128>,
+                                        sequence<4, 1, 1>,
+                                        sequence<16, 16, 32>,
+                                        sequence<4, 1, 1>,
+                                        sequence<16, 16, 32>,
+                                        true>;
+        using Traits    = TileFmhaTraits<true,
+                                         true,
+                                         true,
+                                         true,
+                                         false,
+                                         BlockAttentionBiasEnum::NO_BIAS,
+                                         false,
+                                         false,
+                                         false,
+                                         BlockAttentionQuantScaleEnum::NO_SCALE,
+                                         1,
+                                         false,
+                                         false>;
+        using Prob      = BlockFmhaPipelineProblem<bf16_t,
+                                                   bf16_t,
+                                                   bf16_t,
+                                                   float,
+                                                   float,
+                                                   bf16_t,
+                                                   std::uint8_t,
+                                                   float,
+                                                   bf16_t,
+                                                   float,
+                                                   bf16_t,
+                                                   Shape,
+                                                   false,
+                                                   ComposedAttention<0, CK_TILE_FMHA_FWD_FAST_EXP2>,
+                                                   GenericAttentionMask<true, false>,
+                                                   false,
+                                                   Traits>;
+        using TdmProb   = BlockFmhaPipelineProblem<bf16_t,
+                                                   bf16_t,
+                                                   bf16_t,
+                                                   float,
+                                                   float,
+                                                   bf16_t,
+                                                   std::uint8_t,
+                                                   float,
+                                                   bf16_t,
+                                                   float,
+                                                   bf16_t,
+                                                   TdmShape,
+                                                   false,
+                                                   ComposedAttention<0, CK_TILE_FMHA_FWD_FAST_EXP2>,
+                                                   GenericAttentionMask<true, false>,
+                                                   false,
+                                                   Traits>;
+        using Kernel    = FmhaFwdKernel<BlockFmhaPipelineQRKSVSTdmSched<Prob>, EpilogueBf16>;
+        using TdmKernel = FmhaFwdKernel<BlockFmhaPipelineQRKSVSTdm<TdmProb>, EpilogueBf16>;
+        alignas(16) char dummy_buf[64]{};
+        fmha_fwd_args args{};
+        args.q_ptr = args.k_ptr = args.v_ptr = args.o_ptr = dummy_buf;
+        args.batch                                        = 1;
+        args.nhead_q = args.nhead_k = 2;
+        args.hdim_q = args.hdim_v = 128;
+        args.seqlen_q = args.seqlen_k = args.max_seqlen_q = 256;
+        args.stride_q = args.stride_k = args.stride_v = args.stride_o = 128;
+        args.nhead_stride_q = args.nhead_stride_k = args.nhead_stride_v = args.nhead_stride_o =
+            32768;
+        args.batch_stride_q = args.batch_stride_k = args.batch_stride_v = args.batch_stride_o =
+            65536;
+        args.window_size_left  = -1;
+        args.window_size_right = 0;
+        auto [ok_kargs, _]     = fmha_fwd_create_kargs_and_grids<Kernel>(args);
+        EXPECT_TRUE(Kernel::IsSupportedArgument(ok_kargs));
+        auto bad_left             = ok_kargs;
+        bad_left.window_size_left = 64;
+        EXPECT_FALSE(Kernel::IsSupportedArgument(bad_left));
+        auto bad_right              = ok_kargs;
+        bad_right.window_size_right = 4;
+        EXPECT_FALSE(Kernel::IsSupportedArgument(bad_right));
+
+        auto [tdm_ok, _tdm] = fmha_fwd_create_kargs_and_grids<TdmKernel>(args);
+        EXPECT_TRUE(TdmKernel::IsSupportedArgument(tdm_ok));
+        auto tdm_bad_left             = tdm_ok;
+        tdm_bad_left.window_size_left = 64;
+        EXPECT_FALSE(TdmKernel::IsSupportedArgument(tdm_bad_left));
+        auto tdm_shifted_right              = tdm_ok;
+        tdm_shifted_right.window_size_right = 4;
+        EXPECT_TRUE(TdmKernel::IsSupportedArgument(tdm_shifted_right));
+    }
+
+    // 3. M64 V128 async O-store span bound (63 * stride_o * 2 + 256 <= 2^32) and invalid
+    // double_q_tiles.
+    {
+        using M64Prob = typename test::Model<128, true, true, false, bf16_t, 128, 128, 64>::Problem;
+        using M64Kernel = FmhaFwdKernel<BlockFmhaPipelineQRKSVSTdmSched<M64Prob>, EpilogueBf16>;
+        using M128Prob =
+            typename test::Model<128, true, true, false, bf16_t, 128, 128, 128>::Problem;
+        using M128Kernel = FmhaFwdKernel<BlockFmhaPipelineQRKSVSTdmSched<M128Prob>, EpilogueBf16>;
+        static_assert(sizeof(void*) != 8u || alignof(typename M128Kernel::Kargs) == 8u);
+        alignas(16) char dummy_buf[64]{};
+        int32_t starts[2] = {0, 2048};
+        fmha_fwd_args args{};
+        args.q_ptr = args.k_ptr = args.v_ptr = args.o_ptr = dummy_buf;
+        args.seqstart_q_ptr = args.seqstart_k_ptr = starts;
+        args.batch                                = 1;
+        args.nhead_q                              = 64;
+        args.nhead_k                              = 8;
+        args.hdim_q = args.hdim_v = 128;
+        args.seqlen_q = args.seqlen_k = args.max_seqlen_q = 2048;
+        args.stride_q = args.stride_k = args.stride_v = args.stride_o = 8192;
+        args.nhead_stride_q = args.nhead_stride_k = args.nhead_stride_v = args.nhead_stride_o = 128;
+        args.window_size_left                                                                 = -1;
+        args.window_size_right                                                                = 0;
+
+        auto [m64_kargs, _0] = fmha_fwd_create_kargs_and_grids<M64Kernel>(args);
+        m64_kargs.stride_o   = 34087040; // 63 * 34087040 * 2 + 256 = 4,294,967,296 == 2^32
+        EXPECT_TRUE(M64Kernel::IsSupportedArgument(m64_kargs));
+        m64_kargs.stride_o =
+            34087048; // 63 * 34087048 * 2 + 256 = 4,294,968,304 > 2^32 (16B-aligned)
+        EXPECT_FALSE(M64Kernel::IsSupportedArgument(m64_kargs));
+        m64_kargs.stride_o       = 8192;
+        m64_kargs.double_q_tiles = true; // M64 cannot enable persistent double_q_tiles
+        EXPECT_FALSE(M64Kernel::IsSupportedArgument(m64_kargs));
+
+        auto [m128_kargs, m128_grids] = [&] {
+            ScopedFmhaFwdTestTopologyOverride guard{256u, 8u, true};
+            return fmha_fwd_create_kargs_and_grids<M128Kernel>(args);
+        }();
+        EXPECT_FALSE(HasFmhaFwdTestTopologyOverride());
+        EXPECT_TRUE(m128_kargs.enable_256cu_wgp_l2);
+        EXPECT_EQ(m128_kargs.group_num_xcds, 8u);
+        EXPECT_TRUE(m128_kargs.double_q_tiles);
+        // Pin the +8 B group-mode Kargs tail quantum after 8-byte-aligned cu_seqlen_k_ptr.
+        if constexpr(sizeof(void*) == 8u)
+        {
+            const auto* base_bytes = reinterpret_cast<const char*>(&m128_kargs);
+            EXPECT_EQ(reinterpret_cast<const char*>(&m128_kargs.double_q_tiles) -
+                          reinterpret_cast<const char*>(&m128_kargs.cu_seqlen_k_ptr),
+                      static_cast<std::ptrdiff_t>(sizeof(m128_kargs.cu_seqlen_k_ptr)));
+            EXPECT_EQ(reinterpret_cast<const char*>(&m128_kargs.enable_256cu_wgp_l2) -
+                          reinterpret_cast<const char*>(&m128_kargs.double_q_tiles),
+                      1);
+            EXPECT_EQ(reinterpret_cast<const char*>(&m128_kargs.group_num_xcds) -
+                          reinterpret_cast<const char*>(&m128_kargs.enable_256cu_wgp_l2),
+                      1);
+            EXPECT_EQ((base_bytes + sizeof(m128_kargs)) -
+                          reinterpret_cast<const char*>(&m128_kargs.double_q_tiles),
+                      static_cast<std::ptrdiff_t>(alignof(decltype(m128_kargs))));
+        }
+        EXPECT_EQ(m128_grids.y, 8u);
+        EXPECT_TRUE(M128Kernel::IsSupportedArgument(m128_kargs));
+        EXPECT_TRUE(M128Kernel::IsSupportedArgument(m128_kargs, m128_grids));
+        // Un-halved 1024-WG grid with double_q_tiles = true must fail visibly when grid is passed.
+        const dim3 unhalved_grids =
+            M128Kernel::GridSize(args.batch, args.nhead_q, args.max_seqlen_q, args.hdim_v, false);
+        EXPECT_EQ(unhalved_grids.y, 16u);
+        EXPECT_FALSE(M128Kernel::IsSupportedArgument(m128_kargs, unhalved_grids));
+        // Transposed 512-WG grids (e.g. (batch, nhead_q, q_tiles) or MHA T == 1) must also fail.
+        EXPECT_FALSE(M128Kernel::IsSupportedArgument(m128_kargs, dim3(1u, 64u, 8u)));
+        EXPECT_FALSE(M128Kernel::IsSupportedArgument(m128_kargs, dim3(8u, 16u, 4u)));
+        auto mha_single_tile           = m128_kargs;
+        mha_single_tile.nhead_ratio_qk = 1;
+        EXPECT_FALSE(M128Kernel::IsSupportedArgument(mha_single_tile, dim3(64u, 1u, 8u)));
+        {
+            ScopedFmhaFwdTestTopologyOverride guard{256u, 8u, true};
+            const auto indiv_kargs = M128Kernel::MakeKargs(args.q_ptr,
+                                                           args.k_ptr,
+                                                           args.v_ptr,
+                                                           nullptr,
+                                                           nullptr,
+                                                           nullptr,
+                                                           nullptr,
+                                                           nullptr,
+                                                           nullptr,
+                                                           args.o_ptr,
+                                                           args.seqstart_q_ptr,
+                                                           args.seqstart_k_ptr,
+                                                           nullptr,
+                                                           nullptr,
+                                                           nullptr,
+                                                           nullptr,
+                                                           nullptr,
+                                                           args.hdim_q,
+                                                           args.hdim_v,
+                                                           64,
+                                                           15,
+                                                           1.0f,
+                                                           0.0f,
+                                                           args.stride_q,
+                                                           args.stride_k,
+                                                           args.stride_v,
+                                                           0,
+                                                           0,
+                                                           args.stride_o,
+                                                           0,
+                                                           0,
+                                                           0,
+                                                           args.nhead_stride_q,
+                                                           args.nhead_stride_k,
+                                                           args.nhead_stride_v,
+                                                           0,
+                                                           0,
+                                                           0,
+                                                           args.nhead_stride_o,
+                                                           0,
+                                                           0,
+                                                           0,
+                                                           0,
+                                                           0,
+                                                           0,
+                                                           args.window_size_left,
+                                                           args.window_size_right,
+                                                           0,
+                                                           0,
+                                                           0,
+                                                           0.0f,
+                                                           false,
+                                                           std::make_tuple(0ull, 0ull),
+                                                           0,
+                                                           0,
+                                                           nullptr,
+                                                           nullptr,
+                                                           nullptr,
+                                                           0,
+                                                           0,
+                                                           args.batch,
+                                                           args.max_seqlen_q,
+                                                           args.seqlen_k);
+            EXPECT_FALSE(indiv_kargs.double_q_tiles);
+        }
+
+        // Direct FmhaFwdKernel::MakeKargs + FmhaFwdKernel::GridSize ownership check (no wrapper).
+        {
+            ScopedFmhaFwdTestTopologyOverride guard{256u, 8u, true};
+            const auto direct_kargs = M128Kernel::MakeKargs(args.q_ptr,
+                                                            args.k_ptr,
+                                                            args.v_ptr,
+                                                            nullptr,
+                                                            nullptr,
+                                                            nullptr,
+                                                            nullptr,
+                                                            nullptr,
+                                                            nullptr,
+                                                            args.o_ptr,
+                                                            args.seqstart_q_ptr,
+                                                            args.seqstart_k_ptr,
+                                                            nullptr,
+                                                            nullptr,
+                                                            nullptr,
+                                                            nullptr,
+                                                            nullptr,
+                                                            args.hdim_q,
+                                                            args.hdim_v,
+                                                            args.nhead_q,
+                                                            args.nhead_q / args.nhead_k,
+                                                            1.0f,
+                                                            0.0f,
+                                                            args.stride_q,
+                                                            args.stride_k,
+                                                            args.stride_v,
+                                                            0,
+                                                            0,
+                                                            args.stride_o,
+                                                            0,
+                                                            0,
+                                                            0,
+                                                            args.nhead_stride_q,
+                                                            args.nhead_stride_k,
+                                                            args.nhead_stride_v,
+                                                            0,
+                                                            0,
+                                                            0,
+                                                            args.nhead_stride_o,
+                                                            0,
+                                                            0,
+                                                            0,
+                                                            0,
+                                                            0,
+                                                            0,
+                                                            args.window_size_left,
+                                                            args.window_size_right,
+                                                            0,
+                                                            0,
+                                                            0,
+                                                            0.0f,
+                                                            false,
+                                                            std::make_tuple(0ull, 0ull),
+                                                            0,
+                                                            0,
+                                                            nullptr,
+                                                            nullptr,
+                                                            nullptr,
+                                                            0,
+                                                            0,
+                                                            args.batch,
+                                                            args.max_seqlen_q,
+                                                            args.seqlen_k);
+            const dim3 direct_grids =
+                M128Kernel::GridSize(args.batch, args.max_seqlen_q, direct_kargs);
+            EXPECT_TRUE(direct_kargs.enable_256cu_wgp_l2);
+            EXPECT_EQ(direct_kargs.group_num_xcds, 8u);
+            EXPECT_TRUE(direct_kargs.double_q_tiles);
+            EXPECT_EQ(direct_grids.y, 8u);
+            EXPECT_TRUE(M128Kernel::IsSupportedArgument(direct_kargs, direct_grids));
+        }
+
+        // Non-gfx125 host guard must disable both GroupWgpL2 and persistent dual-Q even at 256 CU.
+        {
+            ScopedFmhaFwdTestTopologyOverride guard_non_gfx125{256u, 8u, false};
+            auto [non_gfx125_kargs, non_gfx125_grids] =
+                fmha_fwd_create_kargs_and_grids<M128Kernel>(args);
+            EXPECT_FALSE(non_gfx125_kargs.enable_256cu_wgp_l2);
+            EXPECT_EQ(non_gfx125_kargs.group_num_xcds, 0u);
+            EXPECT_FALSE(non_gfx125_kargs.double_q_tiles);
+            EXPECT_EQ(non_gfx125_grids.y, 16u);
+        }
+
+        // Runtime XCC count transport in group_num_xcds across 6-XCC, 4-XCC, 3-XCC, and 1-XCC
+        // gfx125 topologies (device GetTileIndex enables kv_head swizzle iff pow2 && > 1).
+        {
+            ScopedFmhaFwdTestTopologyOverride guard_6xcc{192u, 6u, true};
+            auto [k6, g6] = fmha_fwd_create_kargs_and_grids<M128Kernel>(args);
+            EXPECT_FALSE(k6.enable_256cu_wgp_l2);
+            EXPECT_EQ(k6.group_num_xcds, 6u);
+            EXPECT_FALSE(k6.double_q_tiles);
+            EXPECT_EQ(g6.y, 16u);
+        }
+        {
+            ScopedFmhaFwdTestTopologyOverride guard_4xcc{128u, 4u, true};
+            auto [k4, g4] = fmha_fwd_create_kargs_and_grids<M128Kernel>(args);
+            EXPECT_FALSE(k4.enable_256cu_wgp_l2);
+            EXPECT_EQ(k4.group_num_xcds, 4u);
+            EXPECT_FALSE(k4.double_q_tiles);
+            EXPECT_EQ(g4.y, 16u);
+        }
+        {
+            ScopedFmhaFwdTestTopologyOverride guard_3xcc{96u, 3u, true};
+            auto [k3, g3] = fmha_fwd_create_kargs_and_grids<M128Kernel>(args);
+            EXPECT_FALSE(k3.enable_256cu_wgp_l2);
+            EXPECT_EQ(k3.group_num_xcds, 3u);
+            EXPECT_FALSE(k3.double_q_tiles);
+            EXPECT_EQ(g3.y, 16u);
+        }
+        {
+            ScopedFmhaFwdTestTopologyOverride guard_1xcc{32u, 1u, true};
+            auto [k1, g1] = fmha_fwd_create_kargs_and_grids<M128Kernel>(args);
+            EXPECT_FALSE(k1.enable_256cu_wgp_l2);
+            EXPECT_EQ(k1.group_num_xcds, 1u);
+            EXPECT_FALSE(k1.double_q_tiles);
+            EXPECT_EQ(g1.y, 16u);
+        }
+        // Upper-bound uint8_t guard: topo_xccs > 255 must store 0 rather than truncating (258->2).
+        {
+            ScopedFmhaFwdTestTopologyOverride guard_over255{256u, 258u, true};
+            auto [k258, g258] = fmha_fwd_create_kargs_and_grids<M128Kernel>(args);
+            EXPECT_FALSE(k258.enable_256cu_wgp_l2);
+            EXPECT_EQ(k258.group_num_xcds, 0u);
+            EXPECT_FALSE(k258.double_q_tiles);
+            EXPECT_EQ(g258.y, 16u);
+        }
+
+        // Pure device_prop.hpp arch-name matching and topology bit-packing helpers (covers both
+        // is_gfx125 == true and false so bit-62 vs valid bit-63 regressions are observable).
+        EXPECT_TRUE(ck_tile::detail::is_gfx125_arch_name("gfx1250"));
+        EXPECT_TRUE(ck_tile::detail::is_gfx125_arch_name("gfx1251"));
+        EXPECT_TRUE(ck_tile::detail::is_gfx125_arch_name("gfx1250-strict"));
+        EXPECT_FALSE(ck_tile::detail::is_gfx125_arch_name("gfx942"));
+        EXPECT_FALSE(ck_tile::detail::is_gfx125_arch_name("gfx950"));
+        EXPECT_FALSE(ck_tile::detail::is_gfx125_arch_name("gfx1201"));
+        for(bool gfx125_flag : {false, true})
+        {
+            const ck_tile::detail::DeviceTopology orig{256u, 8u, gfx125_flag};
+            const auto unpacked = ck_tile::detail::unpack_device_topology(
+                ck_tile::detail::pack_device_topology(orig));
+            EXPECT_EQ(unpacked.num_cus, 256u);
+            EXPECT_EQ(unpacked.num_xccs, 8u);
+            EXPECT_EQ(unpacked.is_gfx125, gfx125_flag);
+        }
+        EXPECT_EQ(ck_tile::IsFmhaFwdGfx125Supported(), ck_tile::is_gfx125_supported());
+
+        auto no_topo                = m128_kargs;
+        no_topo.enable_256cu_wgp_l2 = false;
+        EXPECT_FALSE(M128Kernel::IsSupportedArgument(no_topo));
+
+        auto with_sqptr         = m128_kargs;
+        with_sqptr.seqlen_q_ptr = starts;
+        EXPECT_FALSE(M128Kernel::IsSupportedArgument(with_sqptr));
+        {
+            ScopedFmhaFwdTestTopologyOverride guard{256u, 8u, true};
+            auto args_with_sqptr         = args;
+            args_with_sqptr.seqlen_q_ptr = starts;
+            auto [sq_kargs, sq_grids] =
+                fmha_fwd_create_kargs_and_grids<M128Kernel>(args_with_sqptr);
+            EXPECT_FALSE(sq_kargs.double_q_tiles);
+            EXPECT_EQ(sq_grids.y, 16u);
+        }
+
+        auto with_kptr         = m128_kargs;
+        with_kptr.seqlen_k_ptr = starts;
+        EXPECT_FALSE(M128Kernel::IsSupportedArgument(with_kptr));
+
+        auto with_win             = m128_kargs;
+        with_win.window_size_left = 128;
+        EXPECT_FALSE(M128Kernel::IsSupportedArgument(with_win));
+    }
 }
 
 } // namespace
