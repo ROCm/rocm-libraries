@@ -75,7 +75,6 @@
         "rocke_library_engine_parity_pytest",
         "rocke_library_host_pytest",
         "rocke_library_mla_pytest",
-        "rocke_library_sdpa_pytest",
         "rocke_loop_carried_descriptor",
         "rocke_lower_serialized_ir_hip",
         "rocke_lower_serialized_ir_text",
@@ -147,6 +146,9 @@
       ],
       "Linux gfx942 CI test job run in emulation at 9ac80b8e178, 2026-12-06, the four standard shards": [
         "rocke_library_conv_fwd_aot_packaging_pytest"
+      ],
+      "Linux gfx94X TheRock Multi-Arch CI run 48465559583 at 06773a93bb4, 2026-12-10: all four standard hipkernelprovider shards": [
+        "rocke_library_sdpa_pytest"
       ]
     },
     "seconds": {
@@ -222,7 +224,7 @@
       "rocke_library_gpu_pytest": 434.69,
       "rocke_library_host_pytest": 5.8,
       "rocke_library_mla_pytest": 17.59,
-      "rocke_library_sdpa_pytest": 42.03,
+      "rocke_library_sdpa_pytest": 42.59,
       "rocke_loop_carried_descriptor": 0.0,
       "rocke_lower_serialized_ir_hip": 0.0,
       "rocke_lower_serialized_ir_text": 0.01,
@@ -846,7 +848,7 @@
       "rocke_library_gpu_pytest": 3508,
       "rocke_library_host_pytest": 62,
       "rocke_library_mla_pytest": 279,
-      "rocke_library_sdpa_pytest": 5597,
+      "rocke_library_sdpa_pytest": 5599,
       "rocke_oracle_free_pytest": 4,
       "rocke_platform_gpu_pytest": 977,
       "rocke_pytest_core": 13402,
