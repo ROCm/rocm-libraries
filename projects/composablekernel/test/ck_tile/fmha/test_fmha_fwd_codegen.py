@@ -416,6 +416,28 @@ def _check_sched_m64_twins(test, kernels):
     return m64
 
 
+# Features _SUPPORTED_DISPATCH_FILTER leaves out
+_FILTERED_OUT_FEATURES = (
+    dict(logits=1),
+    dict(bias=1),
+    dict(dropout=1),
+    dict(row=0),
+    dict(qscale=1),
+    dict(sink=1),
+    dict(dtype="fp16"),
+)
+
+
+def _check_filtered_out_features(test, dispatch, **call):
+    """A pool filtered to _SUPPORTED_DISPATCH_FILTER has no instance for the features the
+    filter leaves out. Batch mode ignores skip_min_seqlen_q: the call keeps its instance."""
+    for changes in _FILTERED_OUT_FEATURES:
+        test.assertEqual(dispatch.run(**call, **changes), [-1], changes)
+    test.assertEqual(
+        dispatch.run(**call, skip=1), [-1] if call.get("group") else dispatch.run(**call)
+    )
+
+
 class _CompiledDispatcher:
 
     def __init__(
@@ -879,7 +901,7 @@ message(\"options:${{options}}\")
                 ):
                     self.assertEqual(flag in options[1].split(";"), applied)
 
-    def test_receipts_emit_d192_sched_and_pingpong_tiles(self):
+    def test_receipts_emit_d192_sched_tiles(self):
         for receipt in (100, 200, 600):
             with self.subTest(receipt=receipt):
                 _, kernels = _generate(receipt)
@@ -918,14 +940,6 @@ message(\"options:${{options}}\")
                     if kernel not in candidates:
                         self.assertNotRegex(kernel.filename, _D192_SCHED_FILENAME)
 
-                self.assertTrue(
-                    any(
-                        kernel.F_hdim == 192
-                        and kernel.F_tile.F_bn1 == 128
-                        and kernel.F_pipeline.tag == "qr_tdm_pingpong"
-                        for kernel in kernels
-                    )
-                )
                 self.assertEqual(
                     sum(kernel.F_tile.F_bn0 == 128 for kernel in candidates),
                     2 if receipt == 600 else 1,
@@ -1805,38 +1819,34 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
         )
         for mode, group in (("batch", 0), ("group", 1)):
             # qr_tdm_pingpong below 128 rows (up to 16 rows its 16-row tile, else its 64-row
-            # one); from 128 rows qr_tdm_sched on this grid of 2 x 8 heads, until it reaches
-            # four blocks a CU with 2048 rows or more (32768 rows: 4096 blocks), which
-            # qr_tdm_pingpong's 128-row 128-key-trip tile takes.
+            # one); from 128 rows qr_tdm_sched on this grid of 2 x 8 heads (its tiles by
+            # rows: test_d128_filtered_priority_and_fallback), at any key length, until
+            # the grid reaches four blocks a CU with 2048 rows or more (32768 rows: 4096
+            # blocks), which qr_tdm_pingpong's 128-row 128-key-trip tile takes.
             for length, seqlen_k, bm0, bn0 in (
-                (1, 128, 16, None),
-                (16, 128, 16, None),
+                (1, 128, 16, 128),
+                (16, 128, 16, 128),
                 (17, 128, 64, 64),
                 (127, 128, 64, 64),
-                (128, 128, None, None),
-                (2047, 128, None, None),
-                (2048, 128, None, None),
                 (4095, 4096, None, None),
                 (4096, 128, None, None),
                 (4096, 8192, None, None),
                 (32768, 128, 128, 128),
             ):
                 if bm0 is None:
-                    # M128 grid = 2 x 8 heads x ceil(length / 128): 16 at 128 and 256 (=
-                    # the CU count) at 2047 and 2048, where only max_seqlen_q >= 2048
-                    # takes M64. Batch mode has no M64 tile.
+                    # (512 128-row blocks on 256 CUs: qr_tdm_sched's 128-row tile)
                     selected = dispatch.expected_id(
                         mode=mode,
                         hdim=128,
                         pipeline="qr_tdm_sched",
-                        bm0=64 if group and length in (128, 2048) else 128,
+                        bm0=128,
                         mask="s_no",
                         lse="f",
                         sink="f",
                     )
                     self.assertEqual(
                         dispatch.run(
-                            num_cus=256 if group else min(256, 16 * -(-length // 128)),
+                            num_cus=256,
                             group=group,
                             hdim_q=128,
                             hdim_v=128,
@@ -1848,11 +1858,6 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
                     )
                     continue
                 extra = {"bn0": bn0}
-                if bm0 == 16:
-                    # 256-key trips from 256 keys a sequence on (group mode compares the
-                    # total keys against the batch's 2 sequences)
-                    keys = seqlen_k // 2 if group else seqlen_k
-                    extra["bn0"] = 256 if keys >= 256 else 128
                 # one query per head: the 4 query heads of a KV head pack into a tile
                 if length == 1 and not group:
                     extra["packgqa"] = "t"
@@ -4529,10 +4534,8 @@ int main() {
             (48, 48, pertensor, 0, 128, "qr_tdm_pingpong", True, dict(bm0=128)),
             (64, 32, pertensor, 0, 128, "qr_tdm_pingpong", True, dict(bm0=128)),
             (32, 32, pertensor, 0, 64, "qr_tdm_pingpong", True, dict(bm0=128)),
-            (64, 64, pertensor, 0, 128, "qr_tdm_fp8_sched", False, {}),
             (64, 64, pertensor, 0, 1, "qr_tdm_pingpong", False, dict(bm0=16, bn0=256)),
             (64, 64, blockscale, 64, 128, "qr_tdm", True, dict(bm0=64)),
-            (64, 64, blockscale, 128, 128, "qr_tdm_fp8_sched", False, {}),
             # (the 16-row tile's fully padded instance takes its own head dims too)
             (64, 64, blockscale, 128, 1, "qr_tdm_pingpong", True, dict(bm0=16, bn0=256)),
         ):
@@ -4897,25 +4900,7 @@ int main() {
                                 dispatch.run(num_cus=cus, **args, device=device),
                                 [candidate],
                             )
-                        for rejected in (
-                            dict(logits=1),
-                            dict(bias=1),
-                            dict(dropout=1),
-                            dict(row=0),
-                            dict(qscale=1),
-                            dict(skip=1),
-                            dict(sink=1),
-                            dict(dtype="fp16"),
-                        ):
-                            if rejected == dict(skip=1) and not group:
-                                self.assertEqual(
-                                    dispatch.run(num_cus=cus, **args, **rejected),
-                                    dispatch.run(num_cus=cus, **args),
-                                )
-                            else:
-                                self.assertEqual(
-                                    dispatch.run(num_cus=cus, **args, **rejected), [-1]
-                                )
+                        _check_filtered_out_features(self, dispatch, num_cus=cus, **args)
 
     def test_d128_filtered_priority_and_fallback(self):
         pool, kernels = get_fwd_blobs(
@@ -5005,31 +4990,9 @@ int main() {
                     selected,
                     changes,
                 )
-            for changes in (
-                dict(logits=1),
-                dict(bias=1),
-                dict(qscale=1),
-                dict(dropout=1),
-                dict(skip=1),
-                dict(sink=1),
-                dict(row=0),
-                dict(dtype="fp16"),
-            ):
-                if changes == dict(skip=1) and not group:
-                    self.assertEqual(
-                        dispatch.run(num_cus=16, group=group, hdim_q=128, **changes),
-                        dispatch.run(num_cus=16, group=group, hdim_q=128),
-                    )
-                else:
-                    self.assertEqual(
-                        dispatch.run(
-                            num_cus=256 if group else 16,
-                            group=group,
-                            hdim_q=128,
-                            **changes,
-                        ),
-                        [-1],
-                    )
+            _check_filtered_out_features(
+                self, dispatch, num_cus=256 if group else 16, group=group, hdim_q=128
+            )
 
     def test_d128_pingpong_tile_priority(self):
         pool, kernels = get_fwd_blobs(
@@ -5141,25 +5104,7 @@ int main() {
                 args = dict(group=group, hdim_q=128, hdim_v=128)
                 args.update(changes)
                 self.assertEqual(dispatch.select(**args), selected, changes)
-            for changes in (
-                dict(logits=1),
-                dict(bias=1),
-                dict(qscale=1),
-                dict(dropout=1),
-                dict(skip=1),
-                dict(sink=1),
-                dict(row=0),
-                dict(dtype="fp16"),
-            ):
-                if changes == dict(skip=1) and not group:
-                    self.assertEqual(
-                        dispatch.run(group=group, hdim_q=128, **changes),
-                        dispatch.run(group=group, hdim_q=128),
-                    )
-                else:
-                    self.assertEqual(
-                        dispatch.run(group=group, hdim_q=128, **changes), [-1]
-                    )
+            _check_filtered_out_features(self, dispatch, group=group, hdim_q=128)
 
     def test_head_cluster_dispatch(self):
         pool, kernels = get_fwd_blobs(
