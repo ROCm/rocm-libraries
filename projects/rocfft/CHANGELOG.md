@@ -3,7 +3,42 @@
 Documentation for rocFFT is available at
 [https://rocm.docs.amd.com/projects/rocFFT/en/latest/](https://rocm.docs.amd.com/projects/rocFFT/en/latest/).
 
-## (Unreleased) rocFFT 1.0.42
+## (Unreleased) rocFFT 1.0.43
+
+### Optimized
+
+* Improved performance on devices with at least 320KiB of LDS for some lengths of large 1D FFTs.
+
+  Double-precision only:
+  * 10752
+  * 11200
+  * 12288
+  * 16384
+  * 16807
+  * 18816
+  * 19200
+  * 20480
+
+  Single-precision only:
+  * 21504
+  * 21952
+  * 23232
+  * 24000
+  * 24576
+  * 28672
+  * 32768
+  * 36864
+  * 40000
+
+### Resolved issues
+
+* Updated the documentation on setting input and output fields for in-place transforms, which was outdated.
+* Fixed `rocfft_execute` to use stream-ordered allocation if possible when it allocates required work memory that was
+  not specified on the execution info.  This allows for `rocfft_execute` to work during HIP graph capture in this
+  situation, though performance will still be better if the required work memory is allocated and set on the
+  execution info.
+
+## rocFFT 1.0.42 for ROCm 10.3
 
 ### Added
 
@@ -30,6 +65,16 @@ Documentation for rocFFT is available at
 * Fixed a crash in `rocfft_execute` for in-place multi-device plans when `out_buffer` is null.
 * Fixed data races on work memory that could cause sporadic incorrect results for
   multi-device transforms requiring work memory.
+* Fixed hangs or incorrect results of multi-process transforms that redistribute data between
+  MPI ranks when a rank owns no brick or several bricks of an input or output field.
+* Fixed failures of single-process transforms without RCCL support when an input or output
+  field has several bricks on the same device.
+
+### Known issues
+
+* Some multi-device plans may read their input before the work queued on the streams set with
+  `rocfft_execution_info_set_stream` is complete. Synchronize these streams before calling
+  `rocfft_execute`. This issue will be addressed in an upcoming release.
 
 ## rocFFT 1.0.41 for ROCm 10.2
 

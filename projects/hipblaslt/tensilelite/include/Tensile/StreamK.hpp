@@ -6,10 +6,12 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <type_traits>
 #include <variant>
 
+#include <origami/streamk.hpp>
 #include <origami/types.hpp>
 
 #include <Tensile/ContractionProblem_fwd.hpp>
@@ -21,17 +23,23 @@
 
 namespace TensileLite
 {
+    struct AMDGPU;
     struct PersistentLaunchSettings;
 
     struct StreamK
     {
+        enum class WorkAssignment { StaticGrid, DynamicWorkQueue, Hybrid };
+
         struct Static
         {
             struct KernelArguments
             {
-                uint32_t itersPerWG = 0;
-                uint32_t grid       = 0;
-                uint32_t skTiles    = 0;
+                uint32_t itersPerWG  = 0;
+                uint32_t grid        = 0;
+                uint32_t skTiles     = 0;
+                uint32_t magicNumber = 0;
+                uint32_t magicShift  = 0;
+                uint32_t totalIters  = 0;
             };
 
             struct Split
@@ -41,30 +49,107 @@ namespace TensileLite
             };
 
             /**
-             * Compute the static two-tile StreamK split.
-             *
-             * Single source of truth for arithmetic that used to be written out twice
-             * in ContractionSolution.cpp (the StreamK=3 packer and the StreamK=5 static
-             * packer) and is now also read by checkUniformSummationOrder(), which
-             * proves a property of exactly this split. A third copy would let the gate
-             * silently start proving a property of a split the kernel does not perform.
+             * Compute the static two-tile StreamK split (tree and atomic reduction).
+             * Parallel reduction uses computeParallelReductionSplit() instead.
              *
              * @param tiles        Batch-inclusive tile count, getNumTiles(sizeMapping, 1).
              * @param itersPerTile getItersPerTile(sizeMapping), clamped to at least 1.
              * @param skGrid       Resolved StreamK grid. 0 yields an all-zero split.
              * @param skFullTiles  AMDGPU::skFullTiles (TENSILE_STREAMK_FULL_TILES).
-             * @param forceDPOnly  SizeMapping::streamKForceDPOnly != 0.
+             * @param forceDPOnly  Pack skTiles = 0: the DataParallel
+             *                     TileProcessingStrategy, or uniformOrderDataParallel().
              * @param kGranularity Iterations per indivisible K unit,
              *                     ContractionSolution::skKGranularity(). 1 leaves
              *                     the historical flat space unchanged.
              */
+            TENSILELITEHOST_EXPORT static Split computeSplit(size_t tiles,
+                                                             size_t itersPerTile,
+                                                             size_t skGrid,
+                                                             int    skFullTiles,
+                                                             bool   forceDPOnly,
+                                                             size_t kGranularity = 1);
+
+            /**
+             * Compute the static split of a parallel-reduction launch.
+             *
+             * @param tiles        Batch-inclusive tile count. Must be nonzero; callers
+             *                     use computeSplit() for an empty problem.
+             * @param itersPerTile getItersPerTile(sizeMapping), clamped to at least 1.
+             * @param grid         Resolved StreamK grid.
+             * @param kGranularity Iterations per indivisible K unit.
+             */
             TENSILELITEHOST_EXPORT static Split
-                computeSplit(size_t tiles,
-                             size_t itersPerTile,
-                             size_t skGrid,
-                             int    skFullTiles,
-                             bool   forceDPOnly,
-                             size_t kGranularity = 1);
+                computeParallelReductionSplit(size_t tiles,
+                                              size_t itersPerTile,
+                                              size_t grid,
+                                              size_t kGranularity = 1);
+
+            /**
+             * Sets only the magicNumber / magicShift words of `args`
+             * The other words are left untouched.
+             */
+            TENSILELITEHOST_EXPORT static void
+                calculateMagicDivision(KernelArguments& args,
+                                       size_t           itersPerTile,
+                                       size_t           kGranularity,
+                                       bool             uniformSummationOrderActive);
+
+            /**
+             * Computes every kernel argument of a static launch.
+             *
+             * @param numTiles      Batch-inclusive tile count the grid was sized for.
+             * @param itersPerTile  Iterations per tile; clamped to at least 1.
+             * @param grid          Resolved StreamK grid.
+             * @param reduction     Resolved reduction. Parallel packs the split factor
+             *                      grid / numTiles (computeParallelReductionSplit());
+             *                      anything else packs the two-tile split from
+             *                      computeSplit().
+             * @param skFullTiles   AMDGPU::skFullTiles (TENSILE_STREAMK_FULL_TILES).
+             * @param uniformSummationOrderActive
+             *                      Capability AND mode (the kernel has the runtime
+             *                      gate and the problem asked for the mode). Sets
+             *                      Slot2Bits::UniformSummationOrderBit in magicShift.
+             * @param forceDPOnly   Pack skTiles = 0 for a two-tile split. Callers pass
+             *                      ContractionSolution::streamKUniformOrderDataParallel()
+             *                      (or isPersistentDataParallel()). Ignored by parallel
+             *                      reduction, which packs its own split.
+             * @param kGranularity  Iterations per indivisible K unit.
+             */
+            TENSILELITEHOST_EXPORT static KernelArguments
+                calculateKernelArgs(size_t               numTiles,
+                                    size_t               itersPerTile,
+                                    size_t               grid,
+                                    origami::reduction_t reduction,
+                                    int                  skFullTiles,
+                                    bool                 uniformSummationOrderActive,
+                                    bool                 forceDPOnly,
+                                    size_t               kGranularity = 1);
+
+            /**
+             * Whether a StreamK launch with a static WorkAssignment runs every tile
+             * data-parallel under uniform summation order: skTiles is packed as 0,
+             * every tile is computed whole by one workgroup, and each workgroup
+             * loops over about tiles / skGrid tiles.
+             *
+             * When the grid is smaller than the tile count, the usual split mixes
+             * data-parallel tiles with StreamK tiles whose K is cut into chunks. If
+             * the grid does not divide the tile count, those chunks have different
+             * lengths from tile to tile, so tiles are not summed in the same order.
+             * If it does divide, the split is refused by isRowUniform. Packing
+             * skTiles = 0 avoids both, instead of raising the grid to one workgroup
+             * per tile, which would leave each workgroup a single tile and no
+             * persistent loop.
+             *
+             * Arithmetic only; ContractionSolution::streamKUniformOrderDataParallel()
+             * adds the kernel-level checks and is what the launch sites call. Its
+             * result selects computeSplit()'s all data-parallel packing.
+             */
+            static inline bool uniformOrderDataParallel(bool   uniformSummationOrder,
+                                                        size_t tiles,
+                                                        size_t skGrid)
+            {
+                return uniformSummationOrder && skGrid > 0 && skGrid < tiles;
+            }
 
             /**
              * Whether every output tile of a static two-tile StreamK split is folded
@@ -131,33 +216,142 @@ namespace TensileLite
         struct Dynamic
         {
             /**
-             * Kernel arguments of a dynamic StreamK launch: whole tiles plus `split`
-             * parts per split tile. Tiles split only under the debug overrides
-             * (TENSILE_STREAMK_TILES / _SPLIT).
+             * Kernel arguments of a dynamic StreamK launch: totalItems work items, the whole tiles
+             * plus `tiles` tiles cut into `split` parts; grid is the workgroups the
+             * dynamic grid policy picks (the launch grid can differ: a fixed grid, the
+             * queue-count raise or the tree-bounds fallback). A part is itersPerWI iterations, and on
+             * kernels with uneven parts the first parts take one K unit more (see
+             * partIterRange()). parallel (every tile split): PostGSU sums the parts
+             * with gsu = split.
              */
             struct KernelArguments
             {
                 uint32_t totalItems = 0;
+                // SKTiles: tiles cut into `split` parts.
                 uint32_t tiles      = 0;
                 uint32_t split      = 0;
                 uint32_t itersPerWI = 0;
                 uint32_t grid       = 0;
+                bool     parallel   = false;
+
+                // Workspace partial-tile slots (and, on the flag-protocol kernels, ready
+                // flags) the kernel indexes: one per part of every split tile.
+                size_t partialSlots() const
+                {
+                    return size_t{tiles} * split;
+                }
+
+                // The reduction that sums the parts of the split tiles.
+                origami::reduction_t reduction() const
+                {
+                    return parallel ? origami::reduction_t::parallel : origami::reduction_t::tree;
+                }
+            };
+
+            struct SplitInputs
+            {
+                // Problem shape. totalTiles is batch-inclusive, getNumTiles(sizeMapping, 1);
+                // itersPerTile is at least 1; kGranularity is skKGranularity().
+                size_t totalTiles   = 0;
+                size_t itersPerTile = 1;
+                size_t kGranularity = 1;
+
+                // Launch limits. maxGrid: workgroups the dynamic grid policy may launch
+                // (CUs x occupancy). staticGrid: the grid static StreamK selects for
+                // this problem with tree reduction, after the fallbacks that keep its
+                // tiles whole. parallelGrid: the grid it selects with parallel
+                // reduction, 0 unless parallel is allowed and selected. flagSlots:
+                // flag-region entries left after the per-XCD queue counters.
+                size_t maxGrid          = 0;
+                size_t staticGrid       = 0;
+                size_t parallelGrid     = 0;
+                size_t flagSlots        = 0;
+                size_t workspaceBytes   = 0;
+                size_t partialTileBytes = 0;
+
+                // Policy. With neither allowSplit nor allowParallel, every tile
+                // stays whole unless the debug overrides ask otherwise.
+                // allowSplit: the kernel can fix split tiles up by last arrival.
+                // allowParallel: the kernel can reduce them in parallel (PostGSU).
+                // parallelSelected: the static path's reduction for this problem
+                //   (ContractionSolution::getSKReduction()) is parallel; parallel
+                //   reduction needs both.
+                // uniformSummationOrder: ignores overrides that split only some
+                //   tiles (see isRowUniform).
+                bool allowSplit            = true;
+                bool allowParallel         = false;
+                bool parallelSelected      = false;
+                bool uniformSummationOrder = false;
+                // InternalArgsSupport::dynamicUnevenParts: the kernel decodes parts
+                // of unequal length, so a tile splits into exactly the parts asked
+                // for. Otherwise every part but the last is itersPerWI long, which
+                // can leave fewer parts.
+                bool unevenParts = false;
+
+                // Debug overrides: TENSILE_STREAMK_TILES / TENSILE_STREAMK_SPLIT, -1 when unset.
+                int overrideTiles = -1;
+                int overrideSplit = -1;
             };
 
             /**
-             * Compute the work items of a dynamic launch. Every field but `grid`
-             * is filled in; `grid` is left at 0 for the caller.
+             * Choose the dynamic StreamK work decomposition.
              *
-             * @param hardware      Source of the AMDGPU skTiles / skSplit overrides.
-             * @param tiles         Tile count the work queue covers.
-             * @param itersPerTile  Iterations per tile; clamped to at least 1.
-             * @param kGranularity  Iterations per indivisible K unit. Chunk
-             *                      boundaries are rounded onto that unit.
+             * When staticGrid is a multiple of totalTiles above it, every tile is cut
+             * into staticGrid / totalTiles parts, at most one per K unit, as static
+             * StreamK splits it; otherwise every tile is whole. Partials that do not
+             * fit flagSlots or the workspace keep every tile whole. Where parallel
+             * reduction is allowed and selected, every tile is cut into
+             * parallelGrid / totalTiles parts instead, rounded down as static
+             * parallel packing does, if that is at least two and the partials fit
+             * the workspace (the flags are not used). The debug overrides replace this
+             * rule, within the same limits (parallel only when they split every
+             * tile).
              */
-            TENSILELITEHOST_EXPORT static KernelArguments items(Hardware const& hardware,
-                                                                size_t          tiles,
-                                                                size_t          itersPerTile,
-                                                                size_t          kGranularity = 1);
+            TENSILELITEHOST_EXPORT static KernelArguments computeSplit(SplitInputs const& in);
+
+            /**
+             * Whether every tile of a dynamic StreamK decomposition is folded from the
+             * same ordered list of chunk lengths: all whole, or all split alike (one
+             * SKSplit and SKItersPerWI for every tile, summed in part order).
+             */
+            TENSILELITEHOST_EXPORT static bool isRowUniform(KernelArguments const& d,
+                                                            size_t                 totalTiles);
+
+            /**
+             * Iterations [start, end) of part `part` of a split tile, as the kernel
+             * decodes them. The tile is padded to whole K units of kGranularity
+             * iterations; the units left over after split * itersPerWI go one each
+             * to the first parts. The last part is clipped to itersPerTile. An
+             * equal-parts split leaves no units over, so each part starts at
+             * part * itersPerWI.
+             */
+            TENSILELITEHOST_EXPORT static Static::IterRange partIterRange(KernelArguments const& d,
+                                                                          size_t itersPerTile,
+                                                                          size_t kGranularity,
+                                                                          size_t part);
+
+            // Workgroups per CU the dynamic grid launches at most.
+            // TODO Verify this limit is best
+            static constexpr size_t MaxOccupancy = 3;
+
+            // Workgroups the dynamic grid launches at most: up to MaxOccupancy per
+            // CU, within TENSILE_STREAMK_MAX_CUS.
+            TENSILELITEHOST_EXPORT static size_t maxGrid(AMDGPU const& gpu, int cuOccupancy);
+
+            /**
+             * Computes every kernel argument of a dynamic launch: the work
+             * decomposition plus the launch grid.
+             *
+             * @param hardware      Source of the per-XCD work-queue count.
+             * @param decomposition The launch's work items
+             *                      (ContractionSolution::streamKDynamicDecomposition()).
+             * @param grid          Resolved StreamK grid. Must cover every work
+             *                      queue (assertGridCoversQueues()).
+             */
+            TENSILELITEHOST_EXPORT static KernelArguments
+                calculateKernelArgs(Hardware const&        hardware,
+                                    KernelArguments const& decomposition,
+                                    size_t                 grid);
 
             /**
              * Work item i sits in queue i % numQueues, and a workgroup pops only its
@@ -225,6 +419,9 @@ namespace TensileLite
             static constexpr uint32_t MagicAddBit              = 1u << 31; // magicNumberAlg2's "add" indicator
             static constexpr uint32_t HybridModeBit            = 1u << 30; // set: dynamic work queue; clear: static
             static constexpr uint32_t UniformSummationOrderBit = 1u << 29;
+            // Hybrid's dynamic sub-mode: bit 29 selects the parallel reduction
+            // (see _HYBRID_DYNAMIC_PARALLEL_BIT in StreamK.py).
+            static constexpr uint32_t DynamicParallelReductionBit = UniformSummationOrderBit;
 
             static constexpr uint32_t TileReservedMask
                 = MagicAddBit | HybridModeBit | UniformSummationOrderBit;
@@ -261,6 +458,14 @@ namespace TensileLite
         {
             std::variant<Static::KernelArguments, Dynamic::KernelArguments> words
                 = Static::KernelArguments{};
+        };
+
+        // The words generateCustomCall() has already packed and the family they
+        // belong to.
+        struct ArgumentCache
+        {
+            WorkAssignment family;
+            ArgumentSlots  slots;
         };
 
         // Snapshot of the StreamK launch-parameter DECISIONS for one
@@ -302,12 +507,13 @@ namespace TensileLite
             // available: problem.getNumTiles(sizeMapping, 1), the same call solve() makes.
             size_t tiles = 0;
             // available: getSKGridImpl out-param -- grid selected by its config/CU/override
-            // logic BEFORE the "reset to tiles" clamps (tree-fixup bounds / ForceDPOnly
-            // cluster multicast / workspace-DP).
+            // logic BEFORE the "reset to tiles" clamps (tree-fixup bounds / workspace-DP)
+            // and, for spatial-cluster StreamK, before the cluster grid sizing.
             size_t selectedGrid = 0;
-            // available: getSKGridImpl return -- AFTER the tree-fixup-bounds fallback and
-            // the ForceDPOnly cluster-multicast clamp, but BEFORE the workspace-DP
-            // fallback in computeStreamKDecisions(). Diagnostic intermediate.
+            // available: getSKGridImpl return -- AFTER the tree-fixup-bounds fallback, but
+            // BEFORE the workspace-DP fallback in computeStreamKDecisions(). Spatial-cluster
+            // StreamK reports its cluster-sized grid before either fallback. Diagnostic
+            // intermediate.
             size_t skGridPreFallback = 0;
 
             // StreamK-specific kernel arguments
@@ -394,14 +600,11 @@ namespace TensileLite
             // sizing rules for bias-gradient and amaxD; this snapshot reports the
             // partials buffer only.
             //
-            // Reduction selection still differs: this snapshot and
-            // resolveStreamKSettings() force tree for SK4 and SK5-dynamic, while
-            // requiredWorkspaceSize() always asks getSKReduction(). A fixed-grid
-            // override can preserve that difference; see requiredWorkspaceSize().
-            // Sharing the byte formula does not imply identical decisions in every
-            // mode. Changes to any of these three paths must be checked against the
-            // other two, including the allocate-then-launch flow where the queried
-            // size becomes problem.workspaceSize().
+            // All three start from the same reduction,
+            // ContractionSolution::streamKLaunchReduction(). Changes to any of these
+            // three paths must be checked against the other two, including the
+            // allocate-then-launch flow where the queried size becomes
+            // problem.workspaceSize().
             size_t requiredWorkspaceBytes = 0;
             // recomputed: partials(+work-queue) bytes wanted, before the fit check against
             // givenWorkspaceBytes. Non-zero even when the fallback fires, which is what
@@ -409,8 +612,8 @@ namespace TensileLite
             size_t idealWorkspaceBytes = 0;
             // available: problem.workspaceSize().
             size_t givenWorkspaceBytes = 0;
-            // recomputed: StreamK4 skTiles*skSplit slot count for the dynamic path (informational; does
-            // NOT feed the allocation guard, which is sized by grid).
+            // recomputed: skTiles*skSplit slot count for the dynamic path. When tiles are
+            // split this, not the grid, sizes the partials workspace.
             size_t dynamicPartialsSlots = 0;
             // available: StreamK::Dynamic::bakedQueueCount() -- baked per-XCD work-queue count (NUM_XCD),
             // 0 if unknown.
@@ -425,9 +628,11 @@ namespace TensileLite
             bool workspaceDPFallbackFired = false;
             // available: getSKGridImpl out-param (24-bit tree-fixup bounds -> grid=tiles).
             bool treeBoundsFallbackFired = false;
-            // DataParallel cluster prefetch clamp: PrefetchAcrossPersistent uses one
-            // cluster per padded tile block so prefetch cannot overwrite a peer's LDS.
-            // Ordinary persistent clusters keep the selected grid in whole clusters.
+            // Spatial-cluster StreamK only, copied from
+            // PersistentLaunchSettings::clusterGridClamp: the cluster schedule's physical
+            // grid (whole clusters, padded boundary blocks, launch and residency limits)
+            // differs from selectedGrid. getPersistentGridImpl() leaves it false, including
+            // when it rounds a DataParallel cluster grid to whole clusters.
             bool clusterDPGridClamped = false;
             // available: getSKGridImpl out-param (AMDGPU persistentFixedGrid override applied).
             bool fixedGridUsed = false;
@@ -463,9 +668,7 @@ namespace TensileLite
          */
         static inline size_t paddedItersPerTile(size_t itersPerTile, size_t kGranularity)
         {
-            if(kGranularity <= 1 || itersPerTile == 0)
-                return itersPerTile;
-            return ((itersPerTile + kGranularity - 1) / kGranularity) * kGranularity;
+            return origami::streamk::padded_iters_per_tile(itersPerTile, kGranularity);
         }
 
         /**
@@ -528,11 +731,10 @@ namespace TensileLite
         // Both requiredWorkspaceSize() -- the workspace query the caller sizes
         // its allocation from -- and resolveStreamKSettings() -- what solve()
         // launches -- call this on the same (reduction, grid, tiles) triple
-        // immediately after getPersistentGridImpl(). For SK3 and SK5-static, where the
-        // two start from the same getSKReduction() answer, that keeps query and
-        // launch agreed on the reduction and so on the workspace. SK4 and
-        // SK5-dynamic are pinned to tree at the launch sites only; see
-        // requiredWorkspaceSize() for why the resulting divergence is bounded.
+        // immediately after getPersistentGridImpl(). Both start from the same
+        // streamKLaunchReduction() answer, so query and launch agree on the
+        // reduction and so on the workspace. The dynamic-queue path sizes its
+        // partials from its decomposition before reaching this.
         //
         // Unconditional, not uniform-summation-order enforcement: F < 2 is
         // unlaunchable for parallel whatever the mode, and solve() still throws
@@ -540,10 +742,7 @@ namespace TensileLite
         static inline origami::reduction_t reconcileReduction(
             origami::reduction_t reductionStrat, size_t skGrid, size_t tiles)
         {
-            if(reductionStrat == origami::reduction_t::parallel
-               && (tiles == 0 || (skGrid / tiles) < 2))
-                return origami::reduction_t::tree;
-            return reductionStrat;
+            return origami::streamk::reconcile_reduction(reductionStrat, skGrid, tiles);
         }
 
         // Whether a Stream-K workgroup can stop part-way through a tile, which
@@ -558,7 +757,30 @@ namespace TensileLite
         // caller keeps that as a separate check.
         static inline bool straddlesTiles(size_t itersPerTile, size_t skGrid, size_t tiles)
         {
-            return skGrid > 0 && itersPerTile > 1 && (tiles % skGrid) != 0;
+            return origami::streamk::straddles_tiles(itersPerTile, skGrid, tiles);
+        }
+
+        // The tile count past which one workgroup per tile no longer fits the
+        // 32-bit work-item count: 2^24 tiles at 256 threads, 2^25 at 128 and
+        // 2^22 at 1024.
+        static inline size_t treeFixupMaxTiles(size_t threadsPerWorkGroup)
+        {
+            return (size_t{std::numeric_limits<uint32_t>::max()} + 1)
+                   / std::max(threadsPerWorkGroup, size_t{1});
+        }
+
+        // Whether a tree-reduction launch of `grid` workgroups over tiles x
+        // itersPerTile exceeds the bounds of the tree fixup, which divides with
+        // scalarUInt24DivideAndRemainder (dividend < 2^24, divisor < 2^16).
+        // getPersistentGridImpl() then falls back to one workgroup per tile, and
+        // the dynamic split keeps every tile whole.
+        static inline bool exceedsTreeFixupBounds(size_t tiles,
+                                                  size_t itersPerTile,
+                                                  size_t grid,
+                                                  size_t threadsPerWorkGroup)
+        {
+            return itersPerTile >= 65536 || (grid > 0 && tiles * itersPerTile / grid >= 65536)
+                   || tiles * itersPerTile >= treeFixupMaxTiles(threadsPerWorkGroup);
         }
 
         /**

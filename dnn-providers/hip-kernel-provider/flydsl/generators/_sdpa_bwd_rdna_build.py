@@ -13,7 +13,7 @@ rows are the tables of ``_instances`` (``SDPA_BWD_GFX11_TABLES``, ...), each the
 ``SWEEP_ARCH``-free, through the FlyDSL generic-target shim (``_flydsl_env.prepare``), in cache mode, under the module's own
 compile hints.
 
-``ARCHES`` are the arches whose rows ``family(arch, dtype, kernel) == "rdna"`` this module builds: gfx11-generic (every row) and
+``ARCHES`` are the arches whose rows ``family(arch, dtype, kernel) == "rdna"`` this module builds: gfx11-generic and gfx12-generic (every row) and
 the 16-bit rows of gfx942 and gfx90a (the MFMA16 layer, wave64) with their fp32 ``dbias_reduce`` (the f32 dB reduce of a 16-bit row,
 the gfx11 kernel). ``_sdpa_bwd_split_build`` builds those arches' other fp32 rows with the CDNA family and writes one manifest.
 
@@ -51,13 +51,14 @@ from ._codeobject import (
     verify_arch,
     verify_generic,
 )
-from ._extract_hsaco import HsacoExtractionError, extract_bin_attr
+from ._extract_hsaco import HsacoExtractionError, hsaco_from_compiled
 from ._instances import (
     SDPA_BWD_CDNA9_KNOBS,
     SDPA_BWD_CDNA9_TARGETS,
     SDPA_BWD_GFX11_KNOBS,
     SDPA_BWD_GFX11_SPLIT_KINDS,
     SDPA_BWD_GFX11_TARGET,
+    SDPA_BWD_GFX12_TARGET,
     _sdpa_bwd_tables,
     instances_for,
     sdpa_bwd_perf_knobs,
@@ -79,10 +80,10 @@ from ._sdpa_bwd_spec import (
     family,
 )
 
-# The arches whose RDNA-family rows this module builds (every row of gfx11-generic, the 16-bit rows of gfx942 and gfx90a).
-ARCHES = (SDPA_BWD_GFX11_TARGET, *SDPA_BWD_CDNA9_TARGETS)
-# The arches whose every row this module builds alone (gfx12-generic joins with its rows).
-GENERIC_ARCHES = (SDPA_BWD_GFX11_TARGET,)
+# The arches whose RDNA-family rows this module builds (every row of gfx11-generic and gfx12-generic, the 16-bit rows of gfx942 and gfx90a).
+ARCHES = (SDPA_BWD_GFX11_TARGET, SDPA_BWD_GFX12_TARGET, *SDPA_BWD_CDNA9_TARGETS)
+# The arches whose every row this module builds alone.
+GENERIC_ARCHES = (SDPA_BWD_GFX11_TARGET, SDPA_BWD_GFX12_TARGET)
 # The arches whose rows pass the CDNA gates (R-MIR verdict, #1087 facts; ``_sdpa_bwd_cdna_build._run_gate``). The other arches record
 # ``gates: "n/a"``: byte identity with the S1 pin is their only check; their R-MIR is scanned only on request (``_compile_one``).
 GATED_ARCHES = SDPA_BWD_CDNA9_TARGETS
@@ -95,6 +96,7 @@ _REFERENCE_CSVS = {
     arch: FLYDSL_DIR / "tests" / "data" / name
     for arch, name in {
         SDPA_BWD_GFX11_TARGET: "sdpa_bwd_gfx11_reference.csv",
+        SDPA_BWD_GFX12_TARGET: "sdpa_bwd_gfx12_reference.csv",
         "gfx942": "sdpa_bwd_gfx942_reference.csv",
         "gfx90a": "sdpa_bwd_gfx90a_reference.csv",
     }.items()
@@ -269,6 +271,40 @@ def _tuning(spec: Spec, kernel: str):
     return tuning
 
 
+# Per-Spec-hash LLVM option overrides for `dkdv` rows that hit LLVM
+# `InlineSpiller::rmRedundantSpills` under default `amdgpu-use-amdgpu-trackers=True`.
+_RMIR_LLVM_OPTION_OVERRIDES: dict[str, dict[str, object]] = {
+    # gfx942 (10 hashes)
+    "7bc331ec1fa6": {"amdgpu-use-amdgpu-trackers": False},
+    "ef1553176601": {"amdgpu-use-amdgpu-trackers": False},
+    "b9421ccc8b03": {"amdgpu-use-amdgpu-trackers": False},
+    "6d8f2e045fa5": {"amdgpu-use-amdgpu-trackers": False},
+    "a81276fe87b5": {"amdgpu-use-amdgpu-trackers": False},
+    "ce50458e5d84": {"amdgpu-use-amdgpu-trackers": False},
+    "8141201e9b6b": {"amdgpu-use-amdgpu-trackers": False},
+    "9fe2094a7500": {"disable-machine-sink": True},
+    "0e13e885f302": {"disable-machine-sink": True},
+    "8a6aa6a092b2": {"amdgpu-use-amdgpu-trackers": False},
+    "93e9dd5eb016": {"amdgpu-use-amdgpu-trackers": False},
+    "9fab005f72cd": {"amdgpu-use-amdgpu-trackers": False},
+    "ae5486ffa0f9": {"amdgpu-use-amdgpu-trackers": False},
+    "fcf49232a8f1": {"amdgpu-use-amdgpu-trackers": False},
+    "9ca2e30eeb13": {"amdgpu-use-amdgpu-trackers": False},
+    "b78944e98537": {"amdgpu-use-amdgpu-trackers": False},
+    "4128d6e79adf": {"amdgpu-use-amdgpu-trackers": False},
+    "a0ab47d7ba33": {"amdgpu-use-amdgpu-trackers": False},
+    "40ac0cf4408c": {"amdgpu-use-amdgpu-trackers": False, "disable-machine-sink": True},
+    "94965d27d1a7": {"amdgpu-use-amdgpu-trackers": False},
+    "0e75280cf56f": {"amdgpu-use-amdgpu-trackers": False},
+    "f017e7f0070d": {"amdgpu-use-amdgpu-trackers": False},
+    # gfx11-generic (4 d32/d48 bias hashes)
+    "3cc936ae2ce2": {"amdgpu-use-amdgpu-trackers": False},
+    "973637b759cb": {"amdgpu-use-amdgpu-trackers": False},
+    "b5d566b60d80": {"amdgpu-use-amdgpu-trackers": False},
+    "e25b7eef2ab1": {"amdgpu-use-amdgpu-trackers": False},
+}
+
+
 def build(spec: Spec) -> cdna.Built:
     """A fresh launcher for @p spec; nothing is compiled yet.
 
@@ -324,9 +360,20 @@ def build(spec: Spec) -> cdna.Built:
     launch = builder(
         meta, knobs, runtime_axes=("dropout",) if spec.dform == "rt" else ()
     )
-    return cdna.Built(
-        spec, cdna._single_jit(launch), mod, meta, knobs, cdna._hints_of(mod, spec)
-    )
+    hints = cdna._hints_of(mod, spec)
+    # Only a dQ record: the dK/dV record's own ``sched_strategy`` (default ``max-memory-clause``) is a function attribute FlyDSL 0.3.4 drops, and stays so.
+    sched = getattr(knobs, "sched_strategy", "") if spec.kernel == "dq" else ""
+    if sched:
+        # A dQ policy row's scheduler (``fmha_tuning_bwd_dq_gfx11``): the LLVM option reaches the backend where the function attribute does not.
+        hints.setdefault("llvm_options", {})["amdgpu-sched-strategy"] = sched
+    override = _RMIR_LLVM_OPTION_OVERRIDES.get(spec.hash())
+    if override:
+        hints = dict(hints)
+        hints["llvm_options"] = {
+            **dict(hints.get("llvm_options") or {}),
+            **override,
+        }
+    return cdna.Built(spec, cdna._single_jit(launch), mod, meta, knobs, hints)
 
 
 def geometry_of(built: cdna.Built) -> dict:
@@ -369,8 +416,8 @@ def geometry_of(built: cdna.Built) -> dict:
 def _compile_one(task: tuple[str, ...]) -> cdna.Outcome:
     """Compile one spec. Never raises for a build failure.
 
-    @p task is ``(spec key,)`` or ``(spec key, scan)``. Cache mode, as the sweep built the pins: no IR dump is requested (FlyDSL skips
-    its disk cache when one is), and the object is read back from the one artifact this compile wrote to a fresh cache directory.
+    @p task is ``(spec key,)`` or ``(spec key, scan)``. Compiled in cache mode (no IR dump) with an isolated
+    ``FLYDSL_RUNTIME_CACHE_DIR`` so cache hits do not suppress ``print-after=greedy``; the object is extracted from ``cf``.
 
     R-MIR: a row of ``GATED_ARCHES`` is built with the SGPR greedy dump captured and goes through the CDNA gates (``Outcome.gate``).
     On another arch the dump is captured only when @p task asks to ``scan`` (a non-empty second element), and ``Outcome.gate`` then holds the
@@ -391,16 +438,25 @@ def _compile_one(task: tuple[str, ...]) -> cdna.Outcome:
             os.environ.pop("FLYDSL_DUMP_IR", None)
             os.environ["FLYDSL_RUNTIME_CACHE_DIR"] = str(work / "cache")
             greedy = work / "greedy.txt"
+            import flydsl.compiler as flyc  # noqa: PLC0415
+
             if gated or scan:
                 with cdna._stderr_to(greedy):
                     cdna._print_after_greedy()
                     with cdna.hints_ctx(built):
-                        built.jf(*cdna.synth_compile_args(built.jf))
+                        cf = flyc.compile(
+                            built.jf,
+                            *cdna.synth_compile_args(built.jf),
+                            compile_only=True,
+                        )
             else:
                 with cdna.hints_ctx(built):
-                    built.jf(*cdna.synth_compile_args(built.jf))
-            ((_, artifact),) = built.jf._mem_cache.items()
-            blob = extract_bin_attr(artifact._ir_text, f"{spec.key()} cache artifact")
+                    cf = flyc.compile(
+                        built.jf,
+                        *cdna.synth_compile_args(built.jf),
+                        compile_only=True,
+                    )
+            blob = hsaco_from_compiled(cf, f"{spec.key()} compiled artifact")
             if blob[:4] != b"\x7fELF":
                 raise GeneratorError(
                     f"{spec.key()}: the extracted object is not an ELF"
@@ -792,7 +848,7 @@ def generate(
     nondeterministic_csv: Path = nondet.NONDETERMINISTIC_CSV,
     stored_dir: Path | None = None,
 ) -> int:
-    """Build every row of @p op (or the rows whose Spec hash is in @p only) for the generic arch @p arch (gfx11-generic).
+    """Build every row of @p op (or the rows whose Spec hash is in @p only) for the generic arch @p arch (gfx11-generic or gfx12-generic).
 
     Writes ``<out_root>/<op>/<arch>/``; returns the number of ``error`` rows. The directory must not hold files already.
     @p reference_dir holds the S1 objects (``<hash>.hsaco``): every built object must be its sha256, which the rows of @p reference_csv

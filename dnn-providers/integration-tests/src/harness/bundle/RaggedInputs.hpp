@@ -9,6 +9,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 
@@ -67,6 +68,18 @@ inline std::vector<int64_t>
                 uids.insert(seqLen.value());
             }
         }
+        if constexpr(std::is_same_v<std::decay_t<decltype(sdpa)>,
+                                    hipdnn_flatbuffers_sdk::data_objects::SdpaAttributesT>)
+        {
+            for(const auto& cuSeqLen :
+                {sdpa.cu_seq_len_q_tensor_uid, sdpa.cu_seq_len_kv_tensor_uid})
+            {
+                if(cuSeqLen.has_value())
+                {
+                    uids.insert(cuSeqLen.value());
+                }
+            }
+        }
     };
     for(const auto* node : *graph.nodes())
     {
@@ -112,10 +125,10 @@ inline const std::shared_ptr<hipdnn_data_sdk::utilities::ITensor>&
 // The ragged layout of the tensor `attrs`, read from its offset tensor and, when its node
 // has one, its seq_len tensor in `tensors`. Throws std::invalid_argument when a tensor is
 // missing or the values do not form a valid ragged layout.
-inline hipdnn_data_sdk::utilities::detail::RaggedFootprint
-    raggedLayoutFootprint(const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& attrs,
-                          const TensorMap& tensors,
-                          const std::unordered_map<int64_t, int64_t>& lengthUids)
+inline hipdnn_data_sdk::utilities::detail::RaggedFootprint raggedLayoutFootprint(
+    const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& attrs,
+    const TensorMap& tensors,
+    const std::unordered_map<int64_t, hipdnn_test_sdk::utilities::RaggedLengthUid>& lengthUids)
 {
     namespace data = hipdnn_data_sdk::utilities;
     const auto [dims, strides] = raggedDimsAndStrides(attrs);
@@ -146,7 +159,7 @@ inline hipdnn_data_sdk::utilities::detail::RaggedFootprint
 
     std::optional<std::vector<int64_t>> lengths;
     if(const auto lengthsTensor
-       = hipdnn_test_sdk::utilities::findRaggedLengths(lengthUids, tensors, attrs.uid());
+       = hipdnn_test_sdk::utilities::findRaggedLengths(lengthUids, tensors, attrs.uid(), dims[2]);
        lengthsTensor != nullptr)
     {
         lengths = readLengths(*lengthsTensor);
@@ -161,11 +174,11 @@ inline hipdnn_data_sdk::utilities::detail::RaggedFootprint
 // and lengths of its offset and seq_len tensors in `tensors`. The caller keeps `data`
 // and `tensors` alive while the view lives. Throws std::invalid_argument when the
 // offsets and lengths do not form a valid ragged layout.
-inline std::unique_ptr<hipdnn_data_sdk::utilities::ITensor>
-    makeRaggedView(void* data,
-                   const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& attrs,
-                   const TensorMap& tensors,
-                   const std::unordered_map<int64_t, int64_t>& lengthUids)
+inline std::unique_ptr<hipdnn_data_sdk::utilities::ITensor> makeRaggedView(
+    void* data,
+    const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& attrs,
+    const TensorMap& tensors,
+    const std::unordered_map<int64_t, hipdnn_test_sdk::utilities::RaggedLengthUid>& lengthUids)
 {
     // Not structured-bound: a structured binding captured by the lambda below is a
     // C++20 extension that this C++17 build rejects under -Wpedantic -Werror.
@@ -173,8 +186,11 @@ inline std::unique_ptr<hipdnn_data_sdk::utilities::ITensor>
     const auto& dims = dimsAndStrides.first;
     const auto& strides = dimsAndStrides.second;
     const auto& offsetTensor = findRaggedOffsetTensor(attrs, tensors);
-    const auto lengths
-        = hipdnn_test_sdk::utilities::findRaggedLengths(lengthUids, tensors, attrs.uid());
+    const auto lengths = hipdnn_test_sdk::utilities::findRaggedLengths(
+        lengthUids,
+        tensors,
+        attrs.uid(),
+        dims.size() > 2 ? std::optional<int64_t>(dims[2]) : std::nullopt);
     return hipdnn_test_sdk::detail::visitNativeType(
         attrs.data_type(), [&](auto tag) -> std::unique_ptr<hipdnn_data_sdk::utilities::ITensor> {
             using T = typename decltype(tag)::type;

@@ -53,6 +53,9 @@ enum class hipblaslt_initialization
     // norm_dist with one element overwritten by +inf, -inf, or quiet NaN; index and special kind are
     // deterministic from the fixed seed (NaN uses canonical quiet_NaN, not RNG).
     norm_dist_one_special = 894,
+    // A and C every element +Inf, B every element -Inf: each product is (+Inf)(-Inf) = -Inf, so
+    // a kernel that sums the operand signs instead of multiplying them returns NaN.
+    inf_neg_inf = 895,
     // Uniform random in [-6.0, 6.0] (full FP4 E2M1 range); ~4% zeros vs ~50% for hpl
     uniform_low_precision  = 999,
     // MAF1.0 data init: A = sin(idx), B and C = cos(idx), idx = i + j * rows + batch * rows * cols
@@ -86,6 +89,14 @@ typedef enum class _hipblaslt_bias_source
     d = 3,
 } hipblaslt_bias_source;
 
+// The direction hipblaslt-bench checks D for uniformity in.
+typedef enum class _hipblaslt_uniform_check
+{
+    none   = 0,
+    row    = 1,
+    column = 2,
+} hipblaslt_uniform_check;
+
 inline hipDataType scaleDataType(hipblaslt_scaling_format s)
 {
     switch(s)
@@ -94,6 +105,7 @@ inline hipDataType scaleDataType(hipblaslt_scaling_format s)
     case hipblaslt_scaling_format::Block_16_UE8M0:
     case hipblaslt_scaling_format::Block_32_UE8M0_32_8_EXT:
     case hipblaslt_scaling_format::Block_32_UE8M0_128_4_EXT:
+    case hipblaslt_scaling_format::Block_128_UE8M0:
         return HIP_R_8F_UE8M0;
     case hipblaslt_scaling_format::Block_32_UE4M3:
     case hipblaslt_scaling_format::Block_16_UE4M3:
@@ -115,6 +127,7 @@ inline const char* mxScaleFormatName(hipblaslt_scaling_format s)
     case hipblaslt_scaling_format::Block_32_UE8M0:
     case hipblaslt_scaling_format::Block_16_UE8M0:
     case hipblaslt_scaling_format::Block_32_UE8M0_32_8_EXT:
+    case hipblaslt_scaling_format::Block_128_UE8M0:
         return "UE8M0";
     case hipblaslt_scaling_format::Block_32_UE4M3:
     case hipblaslt_scaling_format::Block_16_UE4M3:
@@ -189,6 +202,7 @@ inline bool isBlockScaling(hipblaslt_scaling_format s)
     case hipblaslt_scaling_format::Block_16_UE5M3:
     case hipblaslt_scaling_format::Block_32_UE8M0_32_8_EXT:
     case hipblaslt_scaling_format::Block_32_UE8M0_128_4_EXT:
+    case hipblaslt_scaling_format::Block_128_UE8M0:
         return true;
     default:
         return false;
@@ -209,6 +223,8 @@ inline int blockSize(hipblaslt_scaling_format s)
     case hipblaslt_scaling_format::Block_16_UE4M3:
     case hipblaslt_scaling_format::Block_16_UE5M3:
         return 16;
+    case hipblaslt_scaling_format::Block_128_UE8M0:
+        return 128;
     default:
         return 1;
     }
@@ -261,13 +277,14 @@ inline size_t blockScaleBufferSize(int64_t                  dataRow,
         return scaleBufferSize(dataRow, dataCol, s);
     }
 
-    size_t const bs        = blockSize(s);
-    size_t const dimk      = 128 / bs;
-    size_t const kDim      = (kAlongRows ? dataRow : dataCol) / bs;
-    size_t const mnDim     = kAlongRows ? dataCol : dataRow;
-    size_t const padDim    = kAlongRows ? kDim : mnDim;
-    size_t const paddedDim = (padDim + dimk - 1) / dimk * dimk;
-    return kAlongRows ? mnDim * paddedDim : kDim * paddedDim;
+    // A partial trailing K block has its own scale. The gfx1250 swizzle groups 128 / block K
+    // blocks per M or N element in either orientation, so K blocks are padded to that.
+    size_t const bs      = blockSize(s);
+    size_t const dimk    = 128 / bs;
+    size_t const kDim    = ((kAlongRows ? dataRow : dataCol) + bs - 1) / bs;
+    size_t const mnDim   = kAlongRows ? dataCol : dataRow;
+    size_t const paddedK = (kDim + dimk - 1) / dimk * dimk;
+    return mnDim * paddedK;
 }
 
 inline hipblaslt_internal_ostream& operator<<(hipblaslt_internal_ostream& os,
@@ -314,6 +331,32 @@ inline hipblaslt_internal_ostream& operator<<(hipblaslt_internal_ostream& os,
     return os;
 }
 
+inline hipblaslt_internal_ostream& operator<<(hipblaslt_internal_ostream& os,
+                                              hipblaslt_uniform_check     check)
+{
+    switch(check)
+    {
+    case hipblaslt_uniform_check::none:
+        os << "none";
+        break;
+    case hipblaslt_uniform_check::row:
+        os << "row";
+        break;
+    case hipblaslt_uniform_check::column:
+        os << "column";
+        break;
+    }
+    return os;
+}
+
+// The MAF inits define GEMM A/B/C data (block-scaled operands included), so only the GEMM clients
+// (hipblaslt-bench, hipblaslt-test) support them; the other clients reject them.
+constexpr bool hipblaslt_initialization_is_gemm_only(hipblaslt_initialization init)
+{
+    return init == hipblaslt_initialization::maf1_0 || init == hipblaslt_initialization::maf2_0
+           || init == hipblaslt_initialization::maf2_0_unit_scale;
+}
+
 constexpr auto hipblaslt_initialization2string(hipblaslt_initialization init)
 {
     switch(init)
@@ -346,6 +389,8 @@ constexpr auto hipblaslt_initialization2string(hipblaslt_initialization init)
         return "nan";
     case hipblaslt_initialization::norm_dist_one_special:
         return "norm_dist_one_special";
+    case hipblaslt_initialization::inf_neg_inf:
+        return "inf_neg_inf";
     case hipblaslt_initialization::uniform_low_precision:
         return "uniform_low_precision";
     case hipblaslt_initialization::maf1_0:
@@ -387,6 +432,7 @@ inline std::optional<hipblaslt_initialization>
         value == "neg_inf"    ? hipblaslt_initialization::neg_inf    :
         value == "nan"        ? hipblaslt_initialization::nan        :
         value == "norm_dist_one_special" ? hipblaslt_initialization::norm_dist_one_special :
+        value == "inf_neg_inf" ? hipblaslt_initialization::inf_neg_inf :
         value == "uniform_low_precision" ? hipblaslt_initialization::uniform_low_precision :
         value == "maf1_0"     ? hipblaslt_initialization::maf1_0     :
         value == "maf2_0"     ? hipblaslt_initialization::maf2_0     :
@@ -411,6 +457,15 @@ inline const hipblaslt_bias_source string_to_hipblaslt_bias_source(const std::st
            : value == "b" ? hipblaslt_bias_source::b
            : value == "d" ? hipblaslt_bias_source::d
                           : static_cast<hipblaslt_bias_source>(0);
+}
+
+// -1 for an unknown string, since none is 0.
+inline hipblaslt_uniform_check string_to_hipblaslt_uniform_check(const std::string& value)
+{
+    return value == "none"     ? hipblaslt_uniform_check::none
+           : value == "row"    ? hipblaslt_uniform_check::row
+           : value == "column" ? hipblaslt_uniform_check::column
+                               : static_cast<hipblaslt_uniform_check>(-1);
 }
 
 // Convert hipblaslt_activation_type to string

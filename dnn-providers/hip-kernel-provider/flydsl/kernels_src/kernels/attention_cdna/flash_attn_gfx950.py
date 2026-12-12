@@ -337,18 +337,32 @@ def build_flash_attn_dualwave_swp_module(
                 )
                 // 4
             ) * 4
-            # One (batch, query head) slice of the bias, rebased and bounded at its
-            # last element, (seq_len - 1) * bias_stride0 + seq_len_kv, so rows and
-            # columns past the scores read as zero; a stride of 0 broadcasts that
-            # axis (modification 8).
-            _bias_elems = (ctx.seqlen_q_v - fx.Index(1)) * fx.Index(
+            # One query-tile slice of the bias, rebased at q_start * bias_stride0 and
+            # bounded at its last element, (_tile_q_rows - 1) * bias_stride0 +
+            # seq_len_kv, so rows and columns past the scores read as zero; a stride of
+            # 0 broadcasts that axis (modification 8).
+            _rem_q = fx.Index(
+                (ctx.seqlen_q_v > ctx.q_start).select(
+                    ctx.seqlen_q_v - ctx.q_start, fx.Index(0)
+                )
+            )
+            _tile_q_rows = fx.Index(
+                (_rem_q < fx.Index(traits.BLOCK_M)).select(
+                    _rem_q, fx.Index(traits.BLOCK_M)
+                )
+            )
+            _bias_span = (_tile_q_rows - fx.Index(1)) * fx.Index(
                 bias_stride0
             ) + ctx.seqlen_kv_v
+            _bias_elems = fx.Index(
+                (_tile_q_rows > fx.Index(0)).select(_bias_span, fx.Index(0))
+            )
             _bias_div = _make_rebased_view(
                 fx.get_iter(Bias),
                 (
                     fx.Index(ctx.batch_idx) * fx.Index(stride_bias_b)
                     + ctx.q_head_idx * fx.Index(stride_bias_h)
+                    + ctx.q_start * fx.Index(bias_stride0)
                 )
                 * fx.Index(traits.BF16_BYTES),
                 _bias_elems * fx.Index(traits.BF16_BYTES),
@@ -437,9 +451,7 @@ def build_flash_attn_dualwave_swp_module(
 
         def _issue_bias_dma(tile_idx, buf):
             """Coalesced global->LDS DMA of this wave's bias tile into buffer `buf`."""
-            row_base = ctx.q_start + ctx.wave_id_uni * traits.ROWS_PER_WAVE
-            if const_expr(VARLEN):
-                row_base = row_base + ctx.q_tok_base
+            row_base = ctx.wave_id_uni * traits.ROWS_PER_WAVE
             tile_col_base = tile_idx * fx.Index(traits.BLOCK_N)
             for d in range_constexpr(_NUM_DMA_BIAS):
                 _buffer_load_lds_128(
@@ -1273,6 +1285,7 @@ def build_flash_attn_dualwave_swp_module(
         "llvm_options": {
             "enable-post-misched": False,
             "lsr-drop-solution": True,
+            "disable-machine-sink": True,
         },
     }
 
@@ -1597,6 +1610,7 @@ def build_flash_attn_dualwave_swp_module(
                 0,
                 0,
                 fx.Stream(stream),
+                compile_only=True,
             )
 
     _launch.compile = _compile

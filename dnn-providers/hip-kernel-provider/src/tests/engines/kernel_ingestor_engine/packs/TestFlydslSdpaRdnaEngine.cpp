@@ -18,6 +18,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -32,6 +33,7 @@
 #include <hipdnn_plugin_sdk/ingestor/Descriptors.hpp>
 #include <hipdnn_plugin_sdk/ingestor/KernelDefinition.hpp>
 #include <hipdnn_plugin_sdk/ingestor/MatchContext.hpp>
+#include <hipdnn_test_sdk/utilities/LogRecorder.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 
 #include "core/Handle.hpp"
@@ -48,6 +50,7 @@
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaRngDumpTestSupport.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaShared.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaVarlen.hpp"
+#include "tests/engines/kernel_ingestor_engine/EmptyDescriptorTree.hpp"
 
 /**
  * @file TestFlydslSdpaRdnaEngine.cpp
@@ -244,6 +247,17 @@ INSTANTIATE_TEST_SUITE_P(
                          s.heads = 64;
                          s.kvHeads = 8;
                          s.sinkHeadStride = int64_t{1} << 24;
+                     })},
+        // A 16-bit sink in the query's dtype (the stride argument's bit 32 clear), strided
+        // across heads too.
+        AcceptedCase{"SinkInTheQueryDtype", accepted([](SdpaGraphSpec& s) {
+                         s.withSink = true;
+                         s.sinkDataType = s.dataType;
+                     })},
+        AcceptedCase{"SinkInTheQueryDtypeStridedAcrossHeads", accepted([](SdpaGraphSpec& s) {
+                         s.withSink = true;
+                         s.sinkDataType = s.dataType;
+                         s.sinkHeadStride = 3;
                      })},
         AcceptedCase{"GroupedQueryHeads", accepted([](SdpaGraphSpec& s) {
                          s.heads = 8;
@@ -1173,6 +1187,76 @@ TEST(TestFlydslSdpaRdnaKernelMatch, ADecodeObjectServesEveryRowCountItsGridHolds
     EXPECT_FALSE(matches(64, 1, 16384)) << "65536 row tiles: past the grid's second dimension";
 }
 
+TEST(TestFlydslSdpaRdnaKernelMatch, APrefillObjectDeclinesALaunchPastThirtyTwoBitWorkItems)
+{
+    // One head and one-row sequences: one workgroup per batch. A 64-row tile is four row groups
+    // of one 32-lane wave, 128 threads, so x holds 2^25 - 1 workgroups before it passes 2^32
+    // work-items.
+    const auto prefill = makeFlydslSdpaRdnaKernel("bf16", 64, 0, 64);
+    const auto batches = [](int64_t batch) {
+        SdpaGraphSpec spec;
+        spec.batch = batch;
+        spec.heads = 1;
+        spec.kvHeads = 1;
+        spec.seqLenQ = 1;
+        spec.seqLenKv = 1;
+        return spec;
+    };
+    const auto matches = [&prefill](const SdpaGraphSpec& spec) {
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+        return matchesKernel(FLYDSL_SDPA_RDNA, fixture.context(), prefill, bindingsFor(spec));
+    };
+    EXPECT_TRUE(matches(batches((int64_t{1} << 25) - 1)));
+    EXPECT_FALSE(matches(batches(int64_t{1} << 25)));
+}
+
+TEST(TestFlydslSdpaRdnaKernelMatch, ADecodeObjectDeclinesAMainLaunchPastThirtyTwoBitWorkItems)
+{
+    // One head and one-row sequences make one split, so x is batch * dv_split workgroups of
+    // four 32-lane waves, 128 threads: with two column tiles it holds 2^25 - 2 workgroups
+    // before it passes 2^32 work-items.
+    const auto decode = makeFlydslSdpaRdnaKernel("bf16", 64, 0, 16, 32, 2, 0, 64, 1);
+    const auto batches = [](int64_t batch) {
+        SdpaGraphSpec spec;
+        spec.batch = batch;
+        spec.heads = 1;
+        spec.kvHeads = 1;
+        spec.seqLenQ = 1;
+        spec.seqLenKv = 1;
+        return spec;
+    };
+    const auto matches = [&decode](const SdpaGraphSpec& spec) {
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+        return matchesKernel(FLYDSL_SDPA_RDNA_DECODE, fixture.context(), decode, bindingsFor(spec));
+    };
+    EXPECT_TRUE(matches(batches((int64_t{1} << 24) - 1)));
+    EXPECT_FALSE(matches(batches(int64_t{1} << 24)));
+}
+
+TEST(TestFlydslSdpaRdnaKernelMatch, ADecodeObjectDeclinesAMergeLaunchPastThirtyTwoBitWorkItems)
+{
+    // 16 query heads over one KV head and one-row sequences: one split, so the main grid is
+    // the batch (128 threads, far inside 2^32 work-items) and the merge grid is batch * 16
+    // workgroups of 64 threads, which holds 2^26 - 1 before it passes 2^32 work-items: a batch
+    // of 2^22 declines and 2^22 - 1 is served.
+    const auto decode = makeFlydslSdpaRdnaKernel("bf16", 16, 0, 16, 32, 1, 0, 16, 1);
+    const auto matches = [&decode](int64_t batch) {
+        SdpaGraphSpec spec;
+        spec.batch = batch;
+        spec.heads = 16;
+        spec.kvHeads = 1;
+        spec.seqLenQ = 1;
+        spec.seqLenKv = 1;
+        spec.headDim = 16;
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+        const auto bound = matchesGraph(FLYDSL_SDPA_RDNA_DECODE, fixture.context());
+        return bound.has_value()
+               && matchesKernel(FLYDSL_SDPA_RDNA_DECODE, fixture.context(), decode, *bound);
+    };
+    EXPECT_TRUE(matches((int64_t{1} << 22) - 1));
+    EXPECT_FALSE(matches(int64_t{1} << 22));
+}
+
 TEST(TestFlydslSdpaRdnaKernelMatch, AWideGenericDecodeTierServesMultiplesOfEightUpTo512)
 {
     // Kernel modification 30: the generic decode tier up to 512, its columns split four
@@ -1452,39 +1536,87 @@ TEST(TestFlydslSdpaRdnaKernelMatch, ServesAFloatSinkOnTheSinkObjects)
     EXPECT_EQ(flydsl_sdpa::rdnaSinkStrideArgument(3, true), (int64_t{1} << 32) | 3);
     EXPECT_EQ(flydsl_sdpa::rdnaSinkStrideArgument(0, true), int64_t{1} << 32);
     EXPECT_EQ(flydsl_sdpa::rdnaSinkStrideArgument(0, false), 0);
+    EXPECT_TRUE(flydsl_sdpa_rdna::flydslSdpaRdnaBinding(bound).sinkFloat);
 }
 
-TEST(TestFlydslSdpaRdnaGraphMatch, DeclinesASixteenBitSink)
+TEST(TestFlydslSdpaRdnaKernelMatch, ServesASixteenBitSinkInTheQueryDtypeWithTheFloatBitClear)
 {
-    // hipDNN's sink is FLOAT, as cuDNN's (SEM-022): a BFLOAT16 or HALF sink, in the query's
-    // dtype or the other one, declines on the RDNA prefill, decode and aiw engines, though the
-    // kernels could read it. The FLOAT sink is the control.
+    // A sink in the query's dtype binds its head stride in 16-bit elements and runs on the
+    // same sink objects; the kernels read it in the query's dtype when bit 32 of the stride
+    // argument is clear.
+    SdpaGraphSpec sunk;
+    sunk.withSink = true;
+    sunk.sinkDataType = sunk.dataType;
+    sunk.sinkHeadStride = 3;
+    const GraphFixture fixture(buildFlydslSdpaRdnaGraph(sunk));
+    const auto bound = bindingsFor(sunk);
+    EXPECT_EQ(boundInt(bound, FLYDSL_SDPA_RDNA_SINK_STRIDE_TOKEN), 3);
+    const auto binding = flydsl_sdpa_rdna::flydslSdpaRdnaBinding(bound);
+    EXPECT_FALSE(binding.sinkFloat);
+    EXPECT_EQ(flydsl_sdpa::rdnaSinkStrideArgument(binding.sinkStride, binding.sinkFloat), 3);
+    const auto sink
+        = makeFlydslSdpaRdnaKernel("bf16", 64, 0, 128, 32, 1, 0, 64, 0, 0, 0, std::nullopt, 1);
+    EXPECT_TRUE(matchesKernel(FLYDSL_SDPA_RDNA, fixture.context(), sink, bound));
+    EXPECT_FALSE(matchesKernel(
+        FLYDSL_SDPA_RDNA, fixture.context(), makeFlydslSdpaRdnaKernel("bf16", 64, 0), bound));
+}
+
+TEST(TestFlydslSdpaRdnaGraphMatch, ServesASixteenBitSinkOnlyInTheQueryDtype)
+{
+    // A BFLOAT16 or HALF sink equal to the query's dtype is served wherever a FLOAT sink is on
+    // the RDNA prefill, decode and aiw engines; the 16-bit dtype the query is not declines.
     for(const auto query : {DataType::HALF, DataType::BFLOAT16})
     {
-        for(const auto sinkType : {DataType::HALF, DataType::BFLOAT16, DataType::FLOAT})
+        for(const auto sinkType : {DataType::HALF, DataType::BFLOAT16})
         {
             SdpaGraphSpec sunk;
             sunk.dataType = query;
             sunk.withSink = true;
             sunk.sinkDataType = sinkType;
+            auto floatSunk = sunk;
+            floatSunk.sinkDataType = DataType::FLOAT;
             const GraphFixture fixture(buildFlydslSdpaRdnaGraph(sunk));
+            const GraphFixture floatFixture(buildFlydslSdpaRdnaGraph(floatSunk));
             for(const auto* engine :
                 {&FLYDSL_SDPA_RDNA, &FLYDSL_SDPA_RDNA_DECODE, &FLYDSL_SDPA_AIW})
             {
                 const bool matched = matchesGraph(*engine, fixture.context()).has_value();
-                if(sinkType != DataType::FLOAT)
+                const bool floatMatched = matchesGraph(*engine, floatFixture.context()).has_value();
+                if(sinkType != query)
                 {
                     EXPECT_FALSE(matched)
                         << engine->engineName << " query " << EnumNameDataType(query) << " sink "
                         << EnumNameDataType(sinkType);
                 }
-                else if(engine == &FLYDSL_SDPA_RDNA)
+                else
                 {
-                    EXPECT_TRUE(matched) << "the FLOAT control, query " << EnumNameDataType(query);
+                    EXPECT_EQ(matched, floatMatched)
+                        << engine->engineName << " query " << EnumNameDataType(query);
+                    if(engine == &FLYDSL_SDPA_RDNA)
+                    {
+                        EXPECT_TRUE(matched) << "query " << EnumNameDataType(query);
+                    }
                 }
             }
         }
     }
+}
+
+TEST(TestFlydslSdpaRdnaGraphMatch, BoundsASixteenBitSinksHeadOffsetsAsOneHalfPerElement)
+{
+    // The kernels read h * stride 16-bit halves in 32 bits: a 16-bit sink is one half an element,
+    // so over 64 heads 2^25 per head stays inside int32 and 2^26 does not.
+    SdpaGraphSpec sunk;
+    sunk.withSink = true;
+    sunk.sinkDataType = sunk.dataType;
+    sunk.heads = 64;
+    sunk.kvHeads = 8;
+    sunk.sinkHeadStride = int64_t{1} << 25;
+    const GraphFixture inside(buildFlydslSdpaRdnaGraph(sunk));
+    EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_RDNA, inside.context()).has_value());
+    sunk.sinkHeadStride = int64_t{1} << 26;
+    const GraphFixture past(buildFlydslSdpaRdnaGraph(sunk));
+    EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_RDNA, past.context()).has_value());
 }
 
 TEST(TestFlydslSdpaRdnaKernelMatch, PairsABiasWithASinkWithTheObjectBuiltForBoth)
@@ -2189,6 +2321,9 @@ struct RdnaPackedOperands
     std::vector<int32_t> offsetsQ{0};
     std::vector<int32_t> offsetsKv{0};
     int64_t tokensQ = 1;
+    /// 0 for the token-major [T, H] LSE; else the element stride between heads of the
+    /// head-major (H, T) one, whose runs hold statsHeadStride tokens.
+    int64_t statsHeadStride = 0;
     std::optional<DeviceTensor<T>> q;
     std::optional<DeviceTensor<T>> k;
     std::optional<DeviceTensor<T>> v;
@@ -2220,43 +2355,67 @@ void stageRdnaPacked(const SdpaGraphSpec& spec,
 {
     packed.offsetsQ = sdpaPackedTable(spec.packedOriginsQ, spec.packedSeqLensQ);
     packed.offsetsKv = sdpaPackedTable(spec.packedOriginsKv, spec.packedSeqLensKv);
-    packed.tokensQ = std::max<int64_t>(sdpaPackedTokens(packed.offsetsQ, spec.packedSeqLensQ), 1);
+    const bool headMajor = spec.layout == SdpaLayout::BHSD;
+    packed.tokensQ = std::max<int64_t>(sdpaPackedTokens(packed.offsetsQ, spec.packedSeqLensQ),
+                                       headMajor ? spec.seqLenQ : int64_t{1});
     const int64_t tokensKv
-        = std::max<int64_t>(sdpaPackedTokens(packed.offsetsKv, spec.packedSeqLensKv), 1);
+        = std::max<int64_t>(sdpaPackedTokens(packed.offsetsKv, spec.packedSeqLensKv),
+                            headMajor ? spec.seqLenKv : int64_t{1});
     const int64_t tokensQ = packed.tokensQ;
+    const auto packedStrides = [headMajor](int64_t tokens, int64_t heads, int64_t width) {
+        return headMajor ? sdpaStrides(SdpaLayout::BHSD, heads, tokens, width)
+                         : rdnaTokenMajor(tokens, heads, width);
+    };
     // Exact buffers end where the next page is unmapped (exactPackedBuffers).
     const bool guard = spec.exactPackedBuffers;
     packed.q.emplace(std::vector<int64_t>{1, spec.heads, tokensQ, d},
-                     rdnaTokenMajor(tokensQ, spec.heads, d),
+                     packedStrides(tokensQ, spec.heads, d),
                      0U,
                      false,
                      false,
                      guard);
     packed.k.emplace(std::vector<int64_t>{1, spec.kvHeads, tokensKv, d},
-                     rdnaTokenMajor(tokensKv, spec.kvHeads, d),
+                     packedStrides(tokensKv, spec.kvHeads, d),
                      0U,
                      false,
                      false,
                      guard);
     packed.v.emplace(std::vector<int64_t>{1, valueHeads, tokensKv, dv},
-                     rdnaTokenMajor(tokensKv, valueHeads, dv),
+                     packedStrides(tokensKv, valueHeads, dv),
                      0U,
                      false,
                      false,
                      guard);
     packed.o.emplace(std::vector<int64_t>{1, spec.heads, tokensQ, dv},
-                     rdnaTokenMajor(tokensQ, spec.heads, dv),
+                     packedStrides(tokensQ, spec.heads, dv),
                      0U,
                      false,
                      false,
                      guard);
     packed.o->fillWith(T(unwritten));
-    packed.stats.emplace(std::vector<int64_t>{1, spec.heads, tokensQ, 1},
-                         std::vector<int64_t>{tokensQ * spec.heads, 1, spec.heads, 1},
-                         0U,
-                         false,
-                         false,
-                         guard);
+    // The LSE token-major [T, H], or head-major (H, T) at the spec's head stride (a token count
+    // or more, the one the graph declares), each head's run of headStride elements.
+    if(!spec.statsSequenceMajor)
+    {
+        packed.statsHeadStride = spec.statsHeadStride.value_or(tokensQ);
+        ASSERT_GE(packed.statsHeadStride, tokensQ);
+        packed.stats.emplace(
+            std::vector<int64_t>{1, spec.heads, packed.statsHeadStride, 1},
+            std::vector<int64_t>{spec.heads * packed.statsHeadStride, packed.statsHeadStride, 1, 1},
+            0U,
+            false,
+            false,
+            guard);
+    }
+    else
+    {
+        packed.stats.emplace(std::vector<int64_t>{1, spec.heads, tokensQ, 1},
+                             std::vector<int64_t>{tokensQ * spec.heads, 1, spec.heads, 1},
+                             0U,
+                             false,
+                             false,
+                             guard);
+    }
     packed.stats->fillWith(unwritten);
     for(int64_t b = 0; b < spec.batch; ++b)
     {
@@ -2374,6 +2533,20 @@ void unpackRdnaPacked(const SdpaGraphSpec& spec,
             {
                 strayWrites += unwrittenValue(static_cast<float>(packed.o->at(0, h, t, e))) ? 0 : 1;
             }
+        }
+    }
+    // The LSE: every element of each head's run the sequences do not own, a head-major one's
+    // gap past the last token included.
+    const int64_t statsTokens
+        = packed.statsHeadStride > 0 ? packed.statsHeadStride : packed.tokensQ;
+    for(int64_t t = 0; t < statsTokens; ++t)
+    {
+        if(t < packed.tokensQ && owned[static_cast<size_t>(t)])
+        {
+            continue;
+        }
+        for(int64_t h = 0; h < spec.heads; ++h)
+        {
             strayWrites += unwrittenValue(static_cast<float>(packed.stats->at(0, h, t, 0))) ? 0 : 1;
         }
     }
@@ -2830,8 +3003,25 @@ void expectSdpaMatchesReference(const SdpaGraphSpec& spec,
     {
         sinkFloat.fillWith(*spec.sinkValue);
     }
-    const auto sinkAt = [&](int64_t h) -> double { return sinkFloat.at(0, h, 0, 0); };
-    const auto sinkDevice = [&]() -> void* { return sinkFloat.device(); };
+    // A graph whose sinkDataType is the query's binds the same logits rounded to it instead,
+    // a 16-bit sink the kernels read in the query's dtype (bit 32 of the stride clear; kernel
+    // modifications 33 and 12); the reference sees the rounded values.
+    const bool sinkInQueryType
+        = spec.sinkDataType.has_value() && *spec.sinkDataType == spec.dataType;
+    DeviceTensor<T> sinkQuery({1, spec.heads, 1, 1}, {0, 1, 0, 0}, 7U, false);
+    if(sinkInQueryType)
+    {
+        for(int64_t h = 0; h < spec.heads; ++h)
+        {
+            sinkQuery.set(0, h, 0, 0, T(static_cast<float>(sinkFloat.at(0, h, 0, 0))));
+        }
+        sinkQuery.upload();
+    }
+    const auto sinkAt = [&](int64_t h) -> double {
+        return sinkInQueryType ? sinkQuery.at(0, h, 0, 0) : sinkFloat.at(0, h, 0, 0);
+    };
+    const auto sinkDevice
+        = [&]() -> void* { return sinkInQueryType ? sinkQuery.device() : sinkFloat.device(); };
 
     float runtimeScale = spec.scale;
     std::vector<hipdnnPluginDeviceBuffer_t> buffers{
@@ -2942,6 +3132,14 @@ void expectSdpaMatchesReference(const SdpaGraphSpec& spec,
     }
     workspace.poisonForTheZeroBias(readsZeroBias);
     const Handle handle;
+    // The workspace starts as NaN in every dtype (0xFF bytes), written on the launch's own
+    // stream, so what a rebase or split reads before writing shows in the answer.
+    if(spec.nanWorkspace && !readsZeroBias && workspace.get() != nullptr)
+    {
+        ASSERT_EQ(hipSuccess,
+                  hipMemsetAsync(workspace.get(), 0xFF, workspaceBytes, handle.getStream()));
+        ASSERT_EQ(hipSuccess, hipGetLastError());
+    }
     handler.launch(
         handle, *prepared, buffers.data(), static_cast<uint32_t>(buffers.size()), workspace.get());
     ASSERT_EQ(hipSuccess, hipDeviceSynchronize());
@@ -3233,8 +3431,8 @@ void expectSdpaMatchesReference(const SdpaGraphSpec& spec,
                     {
                         lseError = std::abs(actualLse - expectedLse);
                     }
-                    // A keyless row's LSE is the sink itself: the f32 sink's bits exactly, so
-                    // one read as 16-bit is a full miss.
+                    // A keyless row's LSE is the sink itself, exactly (a FLOAT sink's bits, so
+                    // one read as 16-bit is a full miss; a 16-bit sink widened).
                     if(spec.withSink && !hasKeys && std::isfinite(expectedLse)
                        && static_cast<float>(actualLse) != static_cast<float>(expectedLse))
                     {
@@ -3917,9 +4115,11 @@ void expectOUnbiasedOverOneSignedValues(RdnaFamily family,
                 run(spec);
             }
             // gfx12's 16-bit dropout is aiw's alone (the prefill engine drops f32 there).
-            if((family == RdnaFamily::AIW
-                || packedArchDeviceProperties().gcnArchName.rfind("gfx12", 0) != 0)
-               && !(shapes == OneSignedShapes::AIW_REMAINDER && bf16))
+            const bool dropoutRuns
+                = family == RdnaFamily::AIW
+                  || packedArchDeviceProperties().gcnArchName.rfind("gfx12", 0) != 0;
+            const bool skippedRemainder = shapes == OneSignedShapes::AIW_REMAINDER && bf16;
+            if(dropoutRuns && !skippedRemainder)
             {
                 SCOPED_TRACE(dtype + ", dropout 0.2");
                 auto spec = base;
@@ -5483,6 +5683,102 @@ TEST_P(TestGpuFlydslSdpaRdnaComprehensiveTier, DecodesWithAFloatSink)
     expectFloatSinksMatchTheReference(RdnaFamily::DECODE);
 }
 
+/// A BFLOAT16 or HALF sink equal to the query's dtype (kernel modifications 33 and 12: bit 32 of
+/// the stride argument clear), on @p family's sink objects, against the harness's reference and
+/// hipDNN's CPU reference: rank 1 with a bf16 query and rank 4 with an f16 query over rows no
+/// key reaches (LSE = the sink, widened exactly), a sink far above the scores, a bias with a
+/// sink, and padding. Decode runs one split and several.
+void expectSixteenBitSinksMatchTheReference(RdnaFamily family)
+{
+    using hipdnn_data_sdk::types::bfloat16;
+    using hipdnn_data_sdk::types::half;
+    const bool decode = family == RdnaFamily::DECODE;
+    const auto base = [decode]() {
+        SdpaGraphSpec spec;
+        spec.headDim = 64;
+        spec.heads = 8;
+        spec.kvHeads = 2;
+        spec.seqLenQ = decode ? 1 : 150;
+        spec.seqLenKv = decode ? 2100 : 150;
+        spec.mask = decode ? SdpaMask::BOTTOM_RIGHT_CAUSAL : SdpaMask::TOP_LEFT_CAUSAL;
+        spec.stats = SdpaStats::LSE;
+        spec.withSink = true;
+        spec.sinkDataType = spec.dataType;
+        return spec;
+    };
+    {
+        SCOPED_TRACE("bf16 query and sink, rank 1");
+        auto spec = base();
+        expectSdpaMatchesReference<bfloat16>(spec, BF16_TOLERANCE, family);
+        if(decode)
+        {
+            spec.seqLenKv = 60;
+            expectSdpaMatchesReference<bfloat16>(spec, BF16_TOLERANCE, family);
+        }
+    }
+    {
+        SCOPED_TRACE("f16 query and sink, rank 4, rows no key reaches");
+        auto spec = base();
+        spec.sinkRank4 = true;
+        spec.dataType = DataType::HALF;
+        spec.sinkDataType = DataType::HALF;
+        spec.headDim = 128;
+        spec.mask = SdpaMask::BOTTOM_RIGHT_CAUSAL;
+        spec.seqLenQ = decode ? 4 : 80;
+        spec.seqLenKv = decode ? 2 : 48;
+        expectSdpaMatchesReference<half>(spec, F16_TOLERANCE, family);
+    }
+    {
+        SCOPED_TRACE("a sink far above the scores");
+        auto spec = base();
+        spec.sinkValue = 200.0F;
+        expectSdpaMatchesReference<bfloat16>(spec, BF16_TOLERANCE, family);
+    }
+    {
+        SCOPED_TRACE("a bias and a sink");
+        auto spec = base();
+        spec.withBias = true;
+        spec.biasNegativeInfinityRows = true;
+        if(!decode)
+        {
+            // aiw reads the mask's rows in 8-key vectors, an f32 one 32-byte aligned.
+            spec.seqLenQ = 160;
+            spec.seqLenKv = 160;
+            spec.alignment[FLYDSL_SDPA_RDNA_BIAS_UID] = 32;
+        }
+        expectSdpaMatchesReference<bfloat16>(spec, BF16_TOLERANCE, family);
+    }
+    {
+        SCOPED_TRACE("padding");
+        auto spec = base();
+        spec.batch = 3;
+        if(decode)
+        {
+            spec.seqLenKv = 600;
+            setPadding(spec, {1, 1, 0}, {600, 0, 300});
+        }
+        else
+        {
+            spec.seqLenQ = 80;
+            spec.seqLenKv = 96;
+            setPadding(spec, {80, 33, 5}, {64, 96, 17});
+        }
+        expectSdpaMatchesReference<bfloat16>(spec, BF16_TOLERANCE, family);
+    }
+}
+
+TEST_P(TestGpuFlydslSdpaRdnaComprehensiveTier, AddsASixteenBitSinkInTheQueryDtype)
+{
+    SKIP_IF_NO_DEVICES();
+    expectSixteenBitSinksMatchTheReference(RdnaFamily::PREFILL);
+}
+
+TEST(TestGpuFlydslSdpaRdnaDispatch, DecodesWithASixteenBitSinkInTheQueryDtype)
+{
+    SKIP_IF_NO_DEVICES();
+    expectSixteenBitSinksMatchTheReference(RdnaFamily::DECODE);
+}
+
 // V and the LSE in layouts of their own.
 TEST(TestGpuFlydslSdpaRdnaDispatch, ReadsVAndWritesTheLseThroughTheirOwnLayouts)
 {
@@ -5628,6 +5924,24 @@ TEST(TestFlydslSdpaAiwKernelMatch, AdmitsTheObjectBuiltForTheGraphAndDeclinesOth
     EXPECT_FALSE(aiwMatches(spec, makeAiwKernel("bf16", 128, 0)));
     EXPECT_FALSE(aiwMatches(spec, makeAiwKernel("bf16", 64, 1)));
     EXPECT_FALSE(aiwMatches(spec, makeAiwKernel("bf16", 64, 0, 64, 0, 0, int64_t{64}, 1)));
+}
+
+TEST(TestFlydslSdpaAiwKernelMatch, DeclinesAMainLaunchPastThirtyTwoBitWorkItemsInX)
+{
+    // One batch, one K head and one-row sequences: x is Hq workgroups of 256 threads, and
+    // holds 2^24 - 1 of them before it passes 2^32 work-items.
+    const auto object = makeAiwKernel("bf16", 64, 0);
+    const auto heads = [](int64_t numHeads) {
+        SdpaGraphSpec spec;
+        spec.batch = 1;
+        spec.heads = numHeads;
+        spec.kvHeads = 1;
+        spec.seqLenQ = 1;
+        spec.seqLenKv = 1;
+        return spec;
+    };
+    EXPECT_TRUE(aiwMatches(heads((int64_t{1} << 24) - 1), object));
+    EXPECT_FALSE(aiwMatches(heads(int64_t{1} << 24), object));
 }
 
 // ---------------------------------------------------------------------------
@@ -6207,11 +6521,10 @@ TEST(TestFlydslSdpaPackedGraph, BindsTheLengthsOfPackedSequencesWithOrWithoutThe
     }
 }
 
-TEST(TestFlydslSdpaPackedKernelMatch, RunsPackedSequencesWithLengthsOnTheRdnaPrefillObjectsOnly)
+TEST(TestFlydslSdpaPackedKernelMatch, RunsPackedSequencesWithLengthsOnRdnaPrefillAndAiw)
 {
-    // The RDNA prefill kernel reads both (modification 29); the decode objects decline packed
-    // graphs, and the aiw objects decline this form (their fill kernel addresses padded rows
-    // by batch).
+    // The RDNA prefill and aiw kernels read both per-batch lengths and packed tables; the decode
+    // objects decline packed graphs.
     auto spec = packedSpec();
     setPadding(spec, {100, 37}, {90, 64});
     const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
@@ -6232,13 +6545,87 @@ TEST(TestFlydslSdpaPackedKernelMatch, RunsPackedSequencesWithLengthsOnTheRdnaPre
                                              std::nullopt,
                                              engine == &FLYDSL_SDPA_RDNA_DECODE ? 1 : 0);
         EXPECT_EQ(matchesKernel(*engine, fixture.context(), kernel, *bound),
-                  engine == &FLYDSL_SDPA_RDNA)
+                  engine != &FLYDSL_SDPA_RDNA_DECODE)
             << engine->engineName;
     }
     // The aiw object serves either half alone (the controls).
     EXPECT_TRUE(aiwMatches(packedSpec(), makeAiwKernel("bf16", 64, 0)));
-    auto padded = paddedSpec();
+    const auto padded = paddedSpec();
     EXPECT_TRUE(aiwMatches(padded, makeAiwKernel("bf16", 64, 0)));
+}
+
+TEST(TestFlydslSdpaPackedGraph, ServesHeadMajorPackedOperands)
+{
+    struct Mode
+    {
+        const char* label;
+        bool withLengths;
+        bool omitSeqLenQ;
+        bool expectAiw;
+    };
+    for(const Mode mode : {Mode{"compact", false, false, true},
+                           Mode{"with lengths", true, false, true},
+                           Mode{"seqused_k only", true, true, true}})
+    {
+        SCOPED_TRACE(mode.label);
+        auto spec = packedSpec();
+        spec.layout = SdpaLayout::BHSD;
+        if(mode.withLengths)
+        {
+            setPadding(spec, {100, 37}, {90, 64});
+            spec.omitSeqLenQ = mode.omitSeqLenQ;
+        }
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+        const auto rdnaBound = matchesGraph(FLYDSL_SDPA_RDNA, fixture.context());
+        ASSERT_TRUE(rdnaBound.has_value());
+        EXPECT_TRUE(matchesKernel(FLYDSL_SDPA_RDNA,
+                                  fixture.context(),
+                                  makeFlydslSdpaRdnaKernel("bf16", 64, 0),
+                                  *rdnaBound));
+        const auto aiwBound = matchesGraph(FLYDSL_SDPA_AIW, fixture.context());
+        ASSERT_TRUE(aiwBound.has_value());
+        EXPECT_EQ(matchesKernel(
+                      FLYDSL_SDPA_AIW, fixture.context(), makeAiwKernel("bf16", 64, 0), *aiwBound),
+                  mode.expectAiw);
+    }
+    auto overlapping = packedSpec();
+    overlapping.layout = SdpaLayout::BHSD;
+    overlapping.querySequenceStride = 8;
+    overlapping.raggedMultiplierOf[FLYDSL_SDPA_RDNA_Q_UID] = 8;
+    const GraphFixture overlappingFixture(buildFlydslSdpaRdnaGraph(overlapping));
+    EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_RDNA, overlappingFixture.context()).has_value());
+    EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_AIW, overlappingFixture.context()).has_value());
+    {
+        SCOPED_TRACE("Sq == 1 valid token-major B=2");
+        auto tokenMajorSingle = packedSpec();
+        tokenMajorSingle.seqLenQ = 1;
+        tokenMajorSingle.packedSeqLensQ = {1, 1};
+        tokenMajorSingle.layout = SdpaLayout::BSHD;
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(tokenMajorSingle));
+        EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_RDNA, fixture.context()).has_value());
+        EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_AIW, fixture.context()).has_value());
+    }
+    {
+        SCOPED_TRACE("Sq == 1 valid head-major B=2");
+        auto headMajorSingle = packedSpec();
+        headMajorSingle.seqLenQ = 1;
+        headMajorSingle.packedSeqLensQ = {1, 1};
+        headMajorSingle.layout = SdpaLayout::BHSD;
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(headMajorSingle));
+        EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_RDNA, fixture.context()).has_value());
+        EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_AIW, fixture.context()).has_value());
+    }
+    {
+        SCOPED_TRACE("Sq == 1 single-batch head-major B=1");
+        auto singleBatch = packedSpec();
+        singleBatch.batch = 1;
+        singleBatch.seqLenQ = 1;
+        setPacked(singleBatch, {1}, {100});
+        singleBatch.layout = SdpaLayout::BHSD;
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(singleBatch));
+        EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_RDNA, fixture.context()).has_value());
+        EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_AIW, fixture.context()).has_value());
+    }
 }
 
 /// The shared packed decline table (sdpaPackedDeclines), on a packed graph the matcher
@@ -6698,7 +7085,7 @@ TEST(TestFlydslSdpaDropoutKernelMatch, DropsThroughAKeyStridedMaskOnlyOnTheStrid
         auto strided = makeAiwDropoutKernel("bf16", 64, 0);
         strided.metadata[FLYDSL_SDPA_RDNA_HAS_BIAS_FIELD] = int64_t{1};
         strided.metadata[FLYDSL_SDPA_AIW_BIAS_F32_FIELD] = f32;
-        auto contiguous = strided;
+        const auto contiguous = strided;
         strided.metadata[FLYDSL_SDPA_AIW_BIAS_KSTRIDED_FIELD] = int64_t{1};
         EXPECT_TRUE(aiwMatches(spec, strided)) << "f32 " << f32;
         EXPECT_FALSE(aiwMatches(spec, contiguous)) << "f32 " << f32;
@@ -7248,7 +7635,7 @@ TEST(TestFlydslSdpaRngDumpKernelMatch, NeedsTheWriterInTheObjectsShard)
             EXPECT_TRUE(matchesKernel(*engine, dumping.context(), kernel, *dumpBound))
                 << kernel.name;
             auto moved = kernel;
-            moved.originDirectory = std::filesystem::path("/nonexistent") / "FlyDSL"
+            moved.originDirectory = emptyDescriptorTree() / "FlyDSL"
                                     / kernel.originDirectory.parent_path().filename()
                                     / kernel.originDirectory.filename();
             EXPECT_FALSE(matchesKernel(*engine, dumping.context(), moved, *dumpBound))
@@ -7758,6 +8145,12 @@ TEST_P(TestGpuFlydslSdpaAiwComprehensiveTier, AddsAFloatSink)
     expectFloatSinksMatchTheReference(RdnaFamily::AIW);
 }
 
+TEST(TestGpuFlydslSdpaAiwDispatch, AddsASixteenBitSinkInTheQueryDtype)
+{
+    SKIP_IF_NO_DEVICES();
+    expectSixteenBitSinksMatchTheReference(RdnaFamily::AIW);
+}
+
 /// A sink logit of -inf contributes nothing: rows with keys are plain softmax, and a row no
 /// key reaches (bottom-right, Sq > Skv) gets O = 0 and LSE = -inf, not NaN.
 SdpaGraphSpec sinkOfMinusInfinitySpec()
@@ -7785,7 +8178,7 @@ TEST(TestGpuFlydslSdpaAiwDispatch, AddsASinkOfMinusInfinityToRowsNoKeyReaches)
 TEST(TestGpuFlydslSdpaRdnaDispatch, AddsASinkOfMinusInfinityToRowsNoKeyReaches)
 {
     SKIP_IF_NO_DEVICES();
-    auto spec = sinkOfMinusInfinitySpec();
+    const auto spec = sinkOfMinusInfinitySpec();
     expectSdpaMatchesReference<hipdnn_data_sdk::types::bfloat16>(spec, BF16_TOLERANCE);
     expectSdpaMatchesReference<hipdnn_data_sdk::types::bfloat16>(spec, BF16_TOLERANCE, true);
 }
@@ -9318,7 +9711,7 @@ TEST(TestFlydslSdpaSequsedKKernelMatch, RunsOnTheRdnaPrefillAndAiwObjects)
     }
     auto both = sequsedKOnlySpec();
     both.seqLensQ = {100, 37};
-    EXPECT_FALSE(aiwMatches(both, makeAiwKernel("bf16", 64, 0)));
+    EXPECT_TRUE(aiwMatches(both, makeAiwKernel("bf16", 64, 0)));
 }
 
 TEST(TestFlydslSdpaSequsedKGraph, DeclinesWhatItCannotDeriveOrRead)
@@ -9726,7 +10119,7 @@ void expectDropsAtAGenericTierWidth(int64_t headDim)
     {
         SCOPED_TRACE("head_dim " + std::to_string(headDim)
                      + (mask == SdpaMask::NONE ? "" : ", causal"));
-        auto spec = droppingWidthSpec(headDim, mask);
+        const auto spec = droppingWidthSpec(headDim, mask);
         expectSdpaMatchesReference<hipdnn_data_sdk::types::half>(spec, F16_TOLERANCE);
         for(const auto biasType : {DataType::FLOAT, DataType::HALF})
         {
@@ -9782,7 +10175,7 @@ void expectDropsAtThePaddedTiersWidths(PaddedTierSlice slice)
             }
             SCOPED_TRACE("head_dim " + std::to_string(headDim)
                          + (mask == SdpaMask::NONE ? "" : ", causal"));
-            auto spec = droppingWidthSpec(headDim, mask);
+            const auto spec = droppingWidthSpec(headDim, mask);
             expectSdpaMatchesReference<hipdnn_data_sdk::types::half>(
                 spec, F16_TOLERANCE, RdnaFamily::AIW);
             for(const auto biasType : {DataType::FLOAT, DataType::HALF})
@@ -10082,6 +10475,1033 @@ TEST(TestGpuFlydslSdpaRdnaDispatch, PaddedCopiesReadAndWriteOnlyTheHeadDims)
         spec.nanGaps = true;
         expectSdpaMatchesReference<hipdnn_data_sdk::types::half>(spec, F16_TOLERANCE);
     }
+}
+
+// The 3317 graph over the head-dim padding copies: the workspace holds each sequence at
+// b * S, not at its origin, so origins past B * S neither write out of the workspace nor read
+// the wrong tokens. Controls: compact origins at the same head dim, and head dim 8, which runs
+// on the attention object without copies, at the same gapped origins.
+TEST(TestGpuFlydslSdpaRdnaDispatch, PacksGappedOriginsPastTheTokenCountAtAHeadDimOffEight)
+{
+    SKIP_IF_NO_DEVICES();
+    struct Case
+    {
+        const char* name;
+        int64_t headDim;
+        std::vector<int32_t> origins;
+    };
+    for(const auto& [name, headDim, origins] : {Case{"gapped origins, head dim 7", 7, {16, 0}},
+                                                Case{"compact origins, head dim 7", 7, {}},
+                                                Case{"gapped origins, head dim 8", 8, {16, 0}}})
+    {
+        SCOPED_TRACE(name);
+        auto spec = sdpaGappedOriginsSpec(headDim, origins);
+        for(const auto mask : {SdpaMask::NONE, SdpaMask::BOTTOM_RIGHT_CAUSAL})
+        {
+            SCOPED_TRACE(static_cast<int>(mask));
+            spec.mask = mask;
+            expectSdpaMatchesReference<hipdnn_data_sdk::types::bfloat16>(
+                spec, BF16_TOLERANCE, RdnaFamily::PREFILL);
+        }
+    }
+}
+
+// seq_len_kv alone (seqused_k): only K and V are rebased, Q and O keep their own table, copied
+// as its differences say. K's sequences end at token 18 past B * S = 4.
+TEST(TestGpuFlydslSdpaRdnaDispatch, PacksGappedKeyOriginsPastTheTokenCountAtAHeadDimOffEight)
+{
+    SKIP_IF_NO_DEVICES();
+    auto spec = sdpaGappedOriginsSpec(7, {});
+    spec.omitSeqLenQ = true;
+    spec.packedOriginsKv = {16, 0};
+    for(const auto mask : {SdpaMask::NONE, SdpaMask::BOTTOM_RIGHT_CAUSAL})
+    {
+        SCOPED_TRACE(static_cast<int>(mask));
+        spec.mask = mask;
+        expectSdpaMatchesReference<hipdnn_data_sdk::types::bfloat16>(
+            spec, BF16_TOLERANCE, RdnaFamily::PREFILL);
+    }
+}
+
+// A batch of 300 sequences (head dim 7, four heads over two key heads, the LSE) at gapped origins
+// past B * S, with lengths on both sides: the compact tables hold 301 entries, more than the 256
+// threads that write them.
+TEST(TestGpuFlydslSdpaRdnaDispatch, PacksGappedOriginsInABatchOf300AtAHeadDimOffEight)
+{
+    SKIP_IF_NO_DEVICES();
+    auto spec = sdpaGappedBatchSpec(300, 4, 2, 7);
+    for(const auto mask : {SdpaMask::NONE, SdpaMask::BOTTOM_RIGHT_CAUSAL})
+    {
+        SCOPED_TRACE(static_cast<int>(mask));
+        spec.mask = mask;
+        expectSdpaMatchesReference<hipdnn_data_sdk::types::bfloat16>(
+            spec, BF16_TOLERANCE, RdnaFamily::PREFILL);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The bias decline log: the one graph match of the RDNA prefill, decode and aiw engines says
+// why it declined a bias graph at INFO. The size message appears only where the (batch,
+// head) slice's elements are what failed.
+// ---------------------------------------------------------------------------
+
+namespace
+{
+
+/// A bf16 bias [1, 1, Sq, Skv] over the default graph at @p seqLenKv keys whose query rows are
+/// @p queryPitch elements apart.
+SdpaGraphSpec pitchedBiasSpec(int64_t queryPitch, int64_t seqLenKv = 128)
+{
+    SdpaGraphSpec spec;
+    spec.seqLenKv = seqLenKv;
+    spec.withBias = true;
+    spec.biasDataType = DataType::BFLOAT16;
+    spec.biasDims = {1, 1, spec.seqLenQ, spec.seqLenKv};
+    spec.biasStrides = {queryPitch * spec.seqLenQ, queryPitch * spec.seqLenQ, queryPitch, 1};
+    return spec;
+}
+
+constexpr std::array<const PackSymbols*, 3> RDNA_FAMILY_ENGINES{
+    &FLYDSL_SDPA_RDNA, &FLYDSL_SDPA_RDNA_DECODE, &FLYDSL_SDPA_AIW};
+
+TEST(TestFlydslSdpaRdnaBiasDeclineLog, NamesTheSliceElementsWhereThe32BitSizeCheckFailed)
+{
+    // 127 * 2^24 + 158 = 2130706590 elements, past the 2^30 - 1 limit; the same bias at a
+    // pitch of 128 is served, so the slice's size is the only cause.
+    const GraphFixture packed(buildFlydslSdpaRdnaGraph(pitchedBiasSpec(128)));
+    const GraphFixture oversize(buildFlydslSdpaRdnaGraph(pitchedBiasSpec(int64_t{1} << 24)));
+    for(const auto* engine : RDNA_FAMILY_ENGINES)
+    {
+        SCOPED_TRACE(engine->engineName);
+        ASSERT_TRUE(matchesGraph(*engine, packed.context()).has_value());
+
+        const auto recorder
+            = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+        EXPECT_FALSE(matchesGraph(*engine, oversize.context()).has_value());
+        EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO,
+                                              "flydsl_sdpa_rdna declined the graph [bias]"));
+        EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO,
+                                              "one (batch, head) slice spans 2130706590 elements"));
+        EXPECT_TRUE(recorder.hasLogContaining(
+            HIPDNN_SEV_INFO, "past the 32-bit buffer limit of 1073741823 elements"));
+    }
+}
+
+TEST(TestFlydslSdpaRdnaBiasDeclineLog, GivesAGenericReasonForABiasThatFailsAnotherCheck)
+{
+    // A key extent that is neither 1 nor Skv: no object reads it, whatever its size.
+    auto spec = pitchedBiasSpec(128);
+    spec.biasDims = {1, 1, spec.seqLenQ, spec.seqLenKv - 1};
+    spec.biasStrides = {int64_t{128} * 127, int64_t{128} * 127, 127, 1};
+    const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+    for(const auto* engine : RDNA_FAMILY_ENGINES)
+    {
+        SCOPED_TRACE(engine->engineName);
+        const auto recorder
+            = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+        EXPECT_FALSE(matchesGraph(*engine, fixture.context()).has_value());
+        EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO,
+                                              "flydsl_sdpa_rdna declined the graph [bias]"));
+        EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "bias (uid "));
+        EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "is not one the kernels read"));
+        EXPECT_FALSE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "past the 32-bit buffer limit"));
+    }
+}
+
+TEST(TestFlydslSdpaRdnaBiasDeclineLog, LogsNoBiasDeclineForAServableBias)
+{
+    // 127 * 2^22 + 158 = 532676766 elements: served, so nothing is logged.
+    const GraphFixture fixture(buildFlydslSdpaRdnaGraph(pitchedBiasSpec(int64_t{1} << 22)));
+    for(const auto* engine : RDNA_FAMILY_ENGINES)
+    {
+        SCOPED_TRACE(engine->engineName);
+        const auto recorder
+            = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+        EXPECT_TRUE(matchesGraph(*engine, fixture.context()).has_value());
+        EXPECT_FALSE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "declined the graph [bias]"));
+    }
+}
+
+TEST(TestFlydslSdpaRdnaBiasDeclineLog, ServesASliceAtTheLimitAndNamesOneAnElementPastIt)
+{
+    // 127 * 8454656 + (Skv - 1 + 31): exactly 2^30 - 1 elements at Skv 481, one more at 482.
+    const GraphFixture atLimit(buildFlydslSdpaRdnaGraph(pitchedBiasSpec(8454656, 481)));
+    const GraphFixture pastLimit(buildFlydslSdpaRdnaGraph(pitchedBiasSpec(8454656, 482)));
+    for(const auto* engine : RDNA_FAMILY_ENGINES)
+    {
+        SCOPED_TRACE(engine->engineName);
+        const auto recorder
+            = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+        EXPECT_TRUE(matchesGraph(*engine, atLimit.context()).has_value());
+        EXPECT_FALSE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "declined the graph [bias]"));
+
+        EXPECT_FALSE(matchesGraph(*engine, pastLimit.context()).has_value());
+        EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO,
+                                              "one (batch, head) slice spans 1073741824 elements"));
+    }
+}
+
+TEST(TestFlydslSdpaRdnaBiasDeclineLog, NamesASliceWhoseReachOverflowsInt64)
+{
+    // 127 * 2^57 is past int64; the broadcast axes' strides are never read.
+    auto spec = pitchedBiasSpec(128);
+    spec.biasStrides = {1, 1, int64_t{1} << 57, 1};
+    const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+    for(const auto* engine : RDNA_FAMILY_ENGINES)
+    {
+        SCOPED_TRACE(engine->engineName);
+        const auto recorder
+            = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+        EXPECT_FALSE(matchesGraph(*engine, fixture.context()).has_value());
+        EXPECT_TRUE(recorder.hasLogContaining(
+            HIPDNN_SEV_INFO, "one (batch, head) slice spans more than 2^63 elements"));
+    }
+}
+
+TEST(TestFlydslSdpaRdnaBiasDeclineLog, GivesAGenericReasonForAnOversizeBiasWithoutVectorAlignment)
+{
+    // The oversize bias of NamesTheSliceElementsWhereThe32BitSizeCheckFailed, declared 8-byte
+    // aligned: the alignment check fails too, so the size is not named as the cause.
+    auto spec = pitchedBiasSpec(int64_t{1} << 24);
+    spec.alignment[FLYDSL_SDPA_RDNA_BIAS_UID] = 8;
+    const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+    for(const auto* engine : RDNA_FAMILY_ENGINES)
+    {
+        SCOPED_TRACE(engine->engineName);
+        const auto recorder
+            = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+        EXPECT_FALSE(matchesGraph(*engine, fixture.context()).has_value());
+        EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "is not one the kernels read"));
+        EXPECT_FALSE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "past the 32-bit buffer limit"));
+    }
+}
+
+TEST(TestFlydslSdpaRdnaBiasDeclineLog, SizesAKeyStridedSliceThroughItsKeyStride)
+{
+    // Query rows 1 apart and keys 2^23 apart: 127 + 158 * 2^23 = 1325400191 elements, past the
+    // limit only through the key stride; keys 2^22 apart reach 662700159 and are served.
+    const auto keyStrided = [](int64_t keyStride) {
+        auto spec = pitchedBiasSpec(128);
+        spec.biasStrides = {1, 1, 1, keyStride};
+        return spec;
+    };
+    const GraphFixture served(buildFlydslSdpaRdnaGraph(keyStrided(int64_t{1} << 22)));
+    const GraphFixture oversize(buildFlydslSdpaRdnaGraph(keyStrided(int64_t{1} << 23)));
+    for(const auto* engine : RDNA_FAMILY_ENGINES)
+    {
+        SCOPED_TRACE(engine->engineName);
+        const auto recorder
+            = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+        EXPECT_TRUE(matchesGraph(*engine, served.context()).has_value());
+        EXPECT_FALSE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "declined the graph [bias]"));
+
+        EXPECT_FALSE(matchesGraph(*engine, oversize.context()).has_value());
+        EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO,
+                                              "one (batch, head) slice spans 1325400191 elements"));
+    }
+}
+
+TEST(TestFlydslSdpaRdnaBiasDeclineLog, NamesTheUidOfABiasTheGraphDoesNotHold)
+{
+    EXPECT_EQ(flydsl_sdpa_rdna::describeBiasDecline(nullptr, 42, 1, 8, 128, 128, DataType::HALF),
+              "bias tensor (uid 42) is not in the graph");
+}
+
+} // namespace
+
+// The same key-side form through the aiw engine, which declines a rebased query side: K's
+// sequences end at token 18, past B * S = 4.
+TEST(TestGpuFlydslSdpaAiwDispatch, PacksGappedKeyOriginsPastTheTokenCountAtAHeadDimOffEight)
+{
+    SKIP_IF_NO_DEVICES();
+    auto spec = sdpaGappedOriginsSpec(7, {});
+    spec.omitSeqLenQ = true;
+    spec.packedOriginsKv = {16, 0};
+    for(const auto mask : {SdpaMask::NONE, SdpaMask::BOTTOM_RIGHT_CAUSAL})
+    {
+        SCOPED_TRACE(static_cast<int>(mask));
+        spec.mask = mask;
+        expectSdpaMatchesReference<hipdnn_data_sdk::types::bfloat16>(
+            spec, BF16_TOLERANCE, RdnaFamily::AIW);
+    }
+}
+
+// Two heads: the rebased Q's LSE is held in a scratch tensor at token-major strides
+// {S*H, 1, H, 1} (H = 2 here, where one head cannot tell the layouts apart) and copied out
+// through Q's own gapped table, so a real kernel writes and the copy reads those strides.
+TEST(TestGpuFlydslSdpaRdnaDispatch, PacksGappedOriginsWithTwoHeadsAndTheLseAtAHeadDimOffEight)
+{
+    SKIP_IF_NO_DEVICES();
+    auto spec = sdpaGappedOriginsSpec(7, {16, 0});
+    spec.heads = 2;
+    spec.kvHeads = 2;
+    for(const auto mask : {SdpaMask::NONE, SdpaMask::BOTTOM_RIGHT_CAUSAL})
+    {
+        SCOPED_TRACE(static_cast<int>(mask));
+        spec.mask = mask;
+        expectSdpaMatchesReference<hipdnn_data_sdk::types::bfloat16>(
+            spec, BF16_TOLERANCE, RdnaFamily::PREFILL);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Packed (THD) operands on the RDNA family's graph matchers: the LSE in either layout, batch
+// strides no kernel reads, the bias decline's reasons, an f32 bias's smaller slice limit, the
+// decode engine's GQA-group bias span, and output uids that alias nothing.
+// ---------------------------------------------------------------------------
+
+namespace
+{
+
+/// packedSpec() at one query row per sequence, where a packed LSE's sequence stride is the
+/// only thing that places a token.
+SdpaGraphSpec oneQueryRowPackedSpec()
+{
+    auto spec = packedSpec();
+    spec.seqLenQ = 1;
+    setPacked(spec, {1, 1}, {100, 128});
+    return spec;
+}
+
+/// The decode engine's shape: eight query heads over one key head at one query row, with a bf16
+/// or f32 bias of its own per query head, @p headStride elements apart. One (batch, head) slice
+/// reaches 158 elements, so only the GQA group's span (seven head strides more) can overflow.
+SdpaGraphSpec gqaBiasSpec(DataType biasType, int64_t headStride)
+{
+    SdpaGraphSpec spec;
+    spec.batch = 1;
+    spec.heads = 8;
+    spec.kvHeads = 1;
+    spec.seqLenQ = 1;
+    spec.seqLenKv = 128;
+    spec.withBias = true;
+    spec.biasDataType = biasType;
+    spec.biasDims = {1, 8, 1, 128};
+    spec.biasStrides = {8 * headStride, headStride, 128, 1};
+    return spec;
+}
+
+/// Whether the graph match of @p engine serves @p spec.
+bool engineServes(const PackSymbols& engine, const SdpaGraphSpec& spec)
+{
+    const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+    return matchesGraph(engine, fixture.context()).has_value();
+}
+
+/// Whether an output uid of @p spec's graph aliases another operand's, as flydsl_sdpa's
+/// hasAliasedOutputUid reads it.
+bool hasAliasedOutput(const SdpaGraphSpec& spec)
+{
+    const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+    const auto* node = sdpa_graph::sdpaNode(fixture.context());
+    if(node == nullptr)
+    {
+        ADD_FAILURE() << "the graph is not a single SDPA node";
+        return false;
+    }
+    return flydsl_sdpa::hasAliasedOutputUid(fixture.context(), *node);
+}
+
+TEST(TestFlydslSdpaRdnaPackedLse, AcceptsTheHeadMajorLayoutThroughQsTable)
+{
+    // [H, T]: a head's tokens one run apart, the sequence stride 1; with the sequences'
+    // token count as the head stride, or a gap past it, with or without per-batch lengths.
+    for(const bool withLengths : {false, true})
+    {
+        for(const auto headStride : {std::optional<int64_t>{}, std::optional<int64_t>{200}})
+        {
+            auto spec = packedSpec();
+            spec.statsSequenceMajor = false;
+            spec.statsHeadStride = headStride;
+            if(withLengths)
+            {
+                padThePackedSlots(spec);
+            }
+            const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+            for(const auto* engine : RDNA_FAMILY_ENGINES)
+            {
+                SCOPED_TRACE(engine->engineName);
+                const auto bound = matchesGraph(*engine, fixture.context());
+                ASSERT_TRUE(bound.has_value());
+                EXPECT_EQ(boundInt(*bound, FLYDSL_SDPA_RDNA_STATS_TOKEN),
+                          FLYDSL_SDPA_RDNA_STATS_UID);
+            }
+        }
+    }
+}
+
+TEST(TestFlydslSdpaRdnaPackedLse, DeclinesANonPositiveSequenceStrideAtOneQueryRow)
+{
+    // At one query row the sequence extent is 1, but a packed LSE steps tokens by its sequence
+    // stride, which must be positive in either layout.
+    for(const bool sequenceMajor : {true, false})
+    {
+        SCOPED_TRACE(sequenceMajor ? "token-major" : "head-major");
+        auto spec = oneQueryRowPackedSpec();
+        spec.statsSequenceMajor = sequenceMajor;
+        for(const auto* engine : RDNA_FAMILY_ENGINES)
+        {
+            EXPECT_TRUE(engineServes(*engine, spec)) << engine->engineName;
+        }
+        for(const int64_t stride : {int64_t{0}, int64_t{-1}})
+        {
+            spec.statsSequenceStride = stride;
+            for(const auto* engine : RDNA_FAMILY_ENGINES)
+            {
+                EXPECT_FALSE(engineServes(*engine, spec)) << engine->engineName << " " << stride;
+            }
+        }
+    }
+}
+
+TEST(TestFlydslSdpaRdnaPackedBatchStride, IsNeverReadOnAPackedOperand)
+{
+    // A packed sequence starts at its table entry, so a batch stride of zero, a negative one
+    // or one off the vector alignment places nothing: the LSE's and every operand's.
+    using Edit = std::function<void(SdpaGraphSpec&, int64_t)>;
+    const std::vector<std::pair<const char*, Edit>> operands{
+        {"query", [](SdpaGraphSpec& s, int64_t v) { s.queryBatchStride = v; }},
+        {"key", [](SdpaGraphSpec& s, int64_t v) { s.keyBatchStride = v; }},
+        {"value", [](SdpaGraphSpec& s, int64_t v) { s.valueBatchStride = v; }},
+        {"output", [](SdpaGraphSpec& s, int64_t v) { s.outputBatchStride = v; }},
+        {"stats", [](SdpaGraphSpec& s, int64_t v) { s.statsBatchStride = v; }}};
+    for(const auto& [name, edit] : operands)
+    {
+        for(const int64_t stride : {int64_t{0}, int64_t{-1}, int64_t{7}})
+        {
+            auto spec = packedSpec();
+            edit(spec, stride);
+            for(const auto* engine : RDNA_FAMILY_ENGINES)
+            {
+                EXPECT_TRUE(engineServes(*engine, spec))
+                    << engine->engineName << " " << name << " " << stride;
+            }
+        }
+    }
+    // A dense operand's batch stride places its batches: zero or negative declines.
+    for(const auto& [name, edit] : operands)
+    {
+        SdpaGraphSpec dense;
+        dense.stats = SdpaStats::LSE;
+        for(const auto* engine : RDNA_FAMILY_ENGINES)
+        {
+            ASSERT_TRUE(engineServes(*engine, dense)) << engine->engineName;
+        }
+        for(const int64_t stride : {int64_t{0}, int64_t{-1}})
+        {
+            auto spec = dense;
+            edit(spec, stride);
+            for(const auto* engine : RDNA_FAMILY_ENGINES)
+            {
+                EXPECT_FALSE(engineServes(*engine, spec))
+                    << engine->engineName << " " << name << " " << stride;
+            }
+        }
+    }
+}
+
+TEST(TestFlydslSdpaAiwKernelMatch, ReadsNoBatchStrideOfAPackedOperandButItsTokenStride)
+{
+    const auto kernel = makeAiwKernel("bf16", 64, 0);
+    // Batch strides off the 8-element vector alignment are no obstacle on a packed operand...
+    auto packed = packedSpec();
+    packed.queryBatchStride = 7;
+    packed.keyBatchStride = 1;
+    packed.valueBatchStride = 3;
+    packed.outputBatchStride = 5;
+    EXPECT_TRUE(aiwMatches(packed, kernel));
+    // ... and are one on a dense operand.
+    SdpaGraphSpec dense;
+    EXPECT_TRUE(aiwMatches(dense, kernel));
+    dense.queryBatchStride = 7;
+    EXPECT_FALSE(aiwMatches(dense, kernel));
+
+    // A packed operand's token stride steps tokens at any extent, one query row included.
+    auto oneRow = oneQueryRowPackedSpec();
+    EXPECT_TRUE(aiwMatches(oneRow, kernel));
+    oneRow.querySequenceStride = 260;
+    EXPECT_TRUE(engineServes(FLYDSL_SDPA_AIW, oneRow));
+    EXPECT_FALSE(aiwMatches(oneRow, kernel));
+    // A dense operand at one query row never steps its sequence axis.
+    SdpaGraphSpec denseOneRow;
+    denseOneRow.seqLenQ = 1;
+    denseOneRow.querySequenceStride = 260;
+    EXPECT_TRUE(aiwMatches(denseOneRow, kernel));
+}
+
+TEST(TestFlydslSdpaRdnaPackedBiasDeclineLog, NamesPackedSequencesAsTheCause)
+{
+    // The same bias is served over dense operands, so the packing is the only cause.
+    auto dense = SdpaGraphSpec{};
+    dense.withBias = true;
+    dense.biasDataType = DataType::BFLOAT16;
+    auto packed = packedSpec();
+    packed.withBias = true;
+    packed.biasDataType = DataType::BFLOAT16;
+    for(const auto* engine : RDNA_FAMILY_ENGINES)
+    {
+        SCOPED_TRACE(engine->engineName);
+        const auto recorder
+            = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+        EXPECT_TRUE(engineServes(*engine, dense));
+        EXPECT_FALSE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "declined the graph [bias]"));
+
+        EXPECT_FALSE(engineServes(*engine, packed));
+        EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO,
+                                              "flydsl_sdpa_rdna declined the graph [bias]"));
+        EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO,
+                                              "packed sequences do not support an additive bias"));
+    }
+}
+
+TEST(TestFlydslSdpaRdnaF32BiasLimit, ServesASliceAt2Pow29MinusOneElementsAndNamesOneMore)
+{
+    // 127 * 4227329 + (Skv - 1 + 31) = 2^29 - 1 elements at Skv 98, one more at 99: an f32
+    // bias's byte size must stay below 2^32, so half the 16-bit limit's elements.
+    const auto f32Spec = [](int64_t seqLenKv) {
+        auto spec = pitchedBiasSpec(4227329, seqLenKv);
+        spec.biasDataType = DataType::FLOAT;
+        return spec;
+    };
+    for(const auto* engine : RDNA_FAMILY_ENGINES)
+    {
+        SCOPED_TRACE(engine->engineName);
+        const auto recorder
+            = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+        EXPECT_TRUE(engineServes(*engine, f32Spec(98)));
+        EXPECT_FALSE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "declined the graph [bias]"));
+
+        EXPECT_FALSE(engineServes(*engine, f32Spec(99)));
+        EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO,
+                                              "one (batch, head) slice spans 536870912 elements"));
+        EXPECT_TRUE(recorder.hasLogContaining(
+            HIPDNN_SEV_INFO, "past the 32-bit buffer limit of 536870911 elements"));
+
+        // The same slice in a 16-bit bias is half the bytes, and served.
+        const auto sixteenBit = pitchedBiasSpec(4227329, 99);
+        EXPECT_TRUE(engineServes(*engine, sixteenBit));
+    }
+}
+
+TEST(TestFlydslSdpaRdnaDecodeBiasDeclineLog, NamesTheGqaGroupSpanOnceWhereItsOffsetsOverflow)
+{
+    // Seven head strides of 2^28 more than a slice: 1879048350 elements, past the 16-bit limit
+    // of 2^30 - 1, though no one slice is. The prefill and aiw engines read one slice at a time
+    // and serve it.
+    const auto spec = gqaBiasSpec(DataType::BFLOAT16, int64_t{1} << 28);
+    EXPECT_TRUE(engineServes(FLYDSL_SDPA_RDNA, spec));
+    EXPECT_TRUE(engineServes(FLYDSL_SDPA_AIW, spec));
+    {
+        const auto recorder
+            = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+        EXPECT_TRUE(engineServes(FLYDSL_SDPA_RDNA, spec));
+        EXPECT_FALSE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "GQA group"));
+    }
+
+    const auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+    EXPECT_FALSE(engineServes(FLYDSL_SDPA_RDNA_DECODE, spec));
+    EXPECT_TRUE(
+        recorder.hasLogContaining(HIPDNN_SEV_INFO, "flydsl_sdpa_rdna declined the graph [bias]"));
+    EXPECT_TRUE(recorder.hasLogContaining(
+        HIPDNN_SEV_INFO, "one GQA group (8 query heads per KV head) spans 1879048350 elements"));
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO,
+                                          "past the 32-bit buffer limit of 1073741823 elements"));
+    // One log line for the graph.
+    EXPECT_EQ(recorder.countLogsAtLevel(HIPDNN_SEV_INFO), 1U);
+
+    // At half the head stride the group spans 939524254 elements: served.
+    EXPECT_TRUE(engineServes(FLYDSL_SDPA_RDNA_DECODE, gqaBiasSpec(DataType::BFLOAT16, 1 << 27)));
+}
+
+TEST(TestFlydslSdpaRdnaDecodeBiasDeclineLog, NamesASpanThatOverflowsInt64)
+{
+    const auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+    EXPECT_FALSE(
+        engineServes(FLYDSL_SDPA_RDNA_DECODE, gqaBiasSpec(DataType::BFLOAT16, int64_t{1} << 61)));
+    EXPECT_TRUE(recorder.hasLogContaining(
+        HIPDNN_SEV_INFO,
+        "one GQA group (8 query heads per KV head) spans more than 2^63 elements"));
+}
+
+TEST(TestFlydslSdpaRdnaDecodeBiasDeclineLog, HoldsAnF32BiasToItsSmallerLimit)
+{
+    // Seven head strides of 2^27 is 939524254 elements: within the 16-bit limit, past an f32
+    // bias's 2^29 - 1.
+    const auto f32 = gqaBiasSpec(DataType::FLOAT, 1 << 27);
+    EXPECT_TRUE(engineServes(FLYDSL_SDPA_RDNA, f32));
+    EXPECT_TRUE(engineServes(FLYDSL_SDPA_RDNA_DECODE, gqaBiasSpec(DataType::BFLOAT16, 1 << 27)));
+    {
+        const auto recorder
+            = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+        EXPECT_FALSE(engineServes(FLYDSL_SDPA_RDNA_DECODE, f32));
+        EXPECT_TRUE(recorder.hasLogContaining(
+            HIPDNN_SEV_INFO, "one GQA group (8 query heads per KV head) spans 939524254 elements"));
+        EXPECT_TRUE(recorder.hasLogContaining(
+            HIPDNN_SEV_INFO, "past the 32-bit buffer limit of 536870911 elements"));
+    }
+    EXPECT_TRUE(engineServes(FLYDSL_SDPA_RDNA_DECODE, gqaBiasSpec(DataType::FLOAT, 1 << 26)));
+}
+
+TEST(TestFlydslSdpaRdnaOutputUids, DeclinesAnOutputBoundToAnInputsUid)
+{
+    // O named by Q's uid is one buffer the kernels read and write at once; the graph is
+    // otherwise a servable one (O has Q's shape).
+    for(const auto* engine : RDNA_FAMILY_ENGINES)
+    {
+        SCOPED_TRACE(engine->engineName);
+        EXPECT_TRUE(engineServes(*engine, SdpaGraphSpec{}));
+        SdpaGraphSpec aliased;
+        aliased.outputTensorUid = FLYDSL_SDPA_RDNA_Q_UID;
+        EXPECT_FALSE(engineServes(*engine, aliased));
+    }
+}
+
+TEST(TestFlydslSdpaRdnaOutputUids, KeepsAKeyAndAValueSharingAUid)
+{
+    // Both are only read.
+    SdpaGraphSpec shared;
+    shared.valueTensorUid = FLYDSL_SDPA_RDNA_K_UID;
+    EXPECT_FALSE(hasAliasedOutput(shared));
+    for(const auto* engine : RDNA_FAMILY_ENGINES)
+    {
+        EXPECT_TRUE(engineServes(*engine, shared)) << engine->engineName;
+    }
+}
+
+TEST(TestFlydslSdpaRdnaOutputUids, SeesEveryOutputThatSharesAUidWithAnotherOperandOrTable)
+{
+    using Builder = hipdnn_flatbuffers_sdk::data_objects::SdpaAttributesBuilder;
+    EXPECT_FALSE(hasAliasedOutput(SdpaGraphSpec{}));
+    EXPECT_FALSE(hasAliasedOutput(packedSpec()));
+
+    SdpaGraphSpec outputIsInput;
+    outputIsInput.outputTensorUid = FLYDSL_SDPA_RDNA_K_UID;
+    EXPECT_TRUE(hasAliasedOutput(outputIsInput));
+
+    // The LSE and O under one uid.
+    SdpaGraphSpec outputIsStats;
+    outputIsStats.stats = SdpaStats::LSE;
+    outputIsStats.outputTensorUid = FLYDSL_SDPA_RDNA_STATS_UID;
+    EXPECT_TRUE(hasAliasedOutput(outputIsStats));
+
+    // O under a packed graph's Q table, whose entries the kernels read.
+    auto outputIsTable = packedSpec();
+    outputIsTable.outputTensorUid = FLYDSL_SDPA_RDNA_RAGGED_OFFSET_Q_UID;
+    EXPECT_TRUE(hasAliasedOutput(outputIsTable));
+
+    // The RNG dump under Q's uid, and under the LSE's.
+    SdpaGraphSpec dumpIsInput;
+    dumpIsInput.extraAttributes
+        = [](Builder& b) { b.add_rng_dump_tensor_uid(FLYDSL_SDPA_RDNA_Q_UID); };
+    EXPECT_TRUE(hasAliasedOutput(dumpIsInput));
+    SdpaGraphSpec dumpIsStats;
+    dumpIsStats.stats = SdpaStats::LSE;
+    dumpIsStats.extraAttributes
+        = [](Builder& b) { b.add_rng_dump_tensor_uid(FLYDSL_SDPA_RDNA_STATS_UID); };
+    EXPECT_TRUE(hasAliasedOutput(dumpIsStats));
+
+    SdpaGraphSpec outputIsDump;
+    outputIsDump.rngDumpUid = FLYDSL_SDPA_RDNA_O_UID;
+    EXPECT_TRUE(hasAliasedOutput(outputIsDump));
+
+    SdpaGraphSpec outputIsBias;
+    outputIsBias.withBias = true;
+    outputIsBias.outputTensorUid = FLYDSL_SDPA_RDNA_BIAS_UID;
+    EXPECT_TRUE(hasAliasedOutput(outputIsBias));
+
+    SdpaGraphSpec outputIsSink;
+    outputIsSink.withSink = true;
+    outputIsSink.outputTensorUid = FLYDSL_SDPA_RDNA_SINK_UID;
+    EXPECT_TRUE(hasAliasedOutput(outputIsSink));
+
+    SdpaGraphSpec outputIsSeqLenKv;
+    outputIsSeqLenKv.seqLensKv = {1};
+    outputIsSeqLenKv.outputTensorUid = FLYDSL_SDPA_RDNA_SEQ_LEN_KV_UID;
+    EXPECT_TRUE(hasAliasedOutput(outputIsSeqLenKv));
+
+    SdpaGraphSpec negativeOutputUid;
+    negativeOutputUid.outputTensorUid = -1;
+    EXPECT_FALSE(hasAliasedOutput(negativeOutputUid));
+
+    SdpaGraphSpec negativeOutputAliasesStats;
+    negativeOutputAliasesStats.outputTensorUid = -1;
+    negativeOutputAliasesStats.extraAttributes = [](Builder& b) { b.add_stats_tensor_uid(-1); };
+    EXPECT_TRUE(hasAliasedOutput(negativeOutputAliasesStats));
+}
+
+// ---------------------------------------------------------------------------
+// Device cases: a sequence with no query rows over rebased operands, B * H past one grid axis's
+// 65535 planes, and the LSE head-major (H, T) through each engine's served packed forms.
+// ---------------------------------------------------------------------------
+
+/// Two heads (where the LSE's two layouts differ) of @p spec, packed with the LSE head-major.
+SdpaGraphSpec headMajorLse(SdpaGraphSpec spec, std::optional<int64_t> headStride = std::nullopt)
+{
+    spec.heads = 2;
+    spec.kvHeads = 2;
+    spec.statsSequenceMajor = false;
+    spec.statsHeadStride = headStride;
+    return spec;
+}
+
+constexpr std::array<SdpaMask, 2> RDNA_PACKED_MASKS{SdpaMask::NONE, SdpaMask::BOTTOM_RIGHT_CAUSAL};
+
+} // namespace
+
+// Head dim 7 pads to 8 on copies, and gapped origins rebase the sequences onto compact ones:
+// the first sequence has no query rows (LEN_q = 0) and the second two. The workspace holds NaN
+// when the launch starts, so a copy that reads a token it never wrote shows in O or the LSE.
+TEST(TestGpuFlydslSdpaRdnaDispatch, PacksAnEmptyQuerySequenceOverRebasedOperandsInANanWorkspace)
+{
+    SKIP_IF_NO_DEVICES();
+    auto spec = sdpaGappedOriginsSpec(7, {16, 0});
+    spec.heads = 2;
+    spec.kvHeads = 2;
+    spec.seqLensQ = {0, 2};
+    spec.crossCheckWithCpuReference = false;
+    spec.nanWorkspace = true;
+    for(const auto mask : RDNA_PACKED_MASKS)
+    {
+        SCOPED_TRACE(static_cast<int>(mask));
+        spec.mask = mask;
+        expectSdpaMatchesReference<hipdnn_data_sdk::types::bfloat16>(
+            spec, BF16_TOLERANCE, RdnaFamily::PREFILL);
+    }
+}
+
+// 1025 batches of 64 heads at head dim 7: 65600 (batch, head) planes of the padded copies, past
+// the 65535 one grid axis holds, with the LSE.
+TEST(TestGpuFlydslSdpaRdnaDispatch, ComputesMoreThan65535BatchHeadPlanesAtAHeadDimOffEight)
+{
+    SKIP_IF_NO_DEVICES();
+    SdpaGraphSpec spec;
+    spec.batch = 1025;
+    spec.heads = 64;
+    spec.kvHeads = 64;
+    spec.seqLenQ = 2;
+    spec.seqLenKv = 2;
+    spec.headDim = 7;
+    spec.stats = SdpaStats::LSE;
+    expectSdpaMatchesReference<hipdnn_data_sdk::types::bfloat16>(
+        spec, BF16_TOLERANCE, RdnaFamily::PREFILL);
+}
+
+TEST(TestGpuFlydslSdpaAiwDispatch, ComputesMoreThan65535BatchHeadPlanesAtAHeadDimOffEight)
+{
+    SKIP_IF_NO_DEVICES();
+    SdpaGraphSpec spec;
+    spec.batch = 1025;
+    spec.heads = 64;
+    spec.kvHeads = 64;
+    spec.seqLenQ = 2;
+    spec.seqLenKv = 2;
+    spec.headDim = 7;
+    spec.stats = SdpaStats::LSE;
+    expectSdpaMatchesReference<hipdnn_data_sdk::types::bfloat16>(
+        spec, BF16_TOLERANCE, RdnaFamily::AIW);
+}
+
+// Head dim 64, compact packed with per-batch lengths: the LSE head-major (H, T) at the token
+// count as its head stride, and at a stride with a gap past it, no element outside a sequence's
+// rows written.
+TEST(TestGpuFlydslSdpaRdnaDispatch, WritesAHeadMajorLseOfCompactPackedSequencesWithLengths)
+{
+    SKIP_IF_NO_DEVICES();
+    for(const auto headStride : {std::optional<int64_t>{}, std::optional<int64_t>{9}})
+    {
+        auto spec = headMajorLse(sdpaGappedOriginsSpec(64, {}), headStride);
+        for(const auto mask : RDNA_PACKED_MASKS)
+        {
+            SCOPED_TRACE(static_cast<int>(mask));
+            spec.mask = mask;
+            expectSdpaMatchesReference<hipdnn_data_sdk::types::bfloat16>(
+                spec, BF16_TOLERANCE, RdnaFamily::PREFILL);
+        }
+    }
+}
+
+// Head dim 7 with Q's origins gapped past the token count: the rebased Q's LSE is held in a
+// scratch tensor and copied out head-major through Q's own table.
+TEST(TestGpuFlydslSdpaRdnaDispatch, WritesAHeadMajorLseThroughGappedQueryOriginsAtAHeadDimOffEight)
+{
+    SKIP_IF_NO_DEVICES();
+    auto spec = headMajorLse(sdpaGappedOriginsSpec(7, {16, 0}));
+    for(const auto mask : RDNA_PACKED_MASKS)
+    {
+        SCOPED_TRACE(static_cast<int>(mask));
+        spec.mask = mask;
+        expectSdpaMatchesReference<hipdnn_data_sdk::types::bfloat16>(
+            spec, BF16_TOLERANCE, RdnaFamily::PREFILL);
+    }
+}
+
+// The aiw engine serves packed sequences compact, with seq_len_kv alone (seqused_k): the LSE
+// head-major, with a gap past the token count.
+TEST(TestGpuFlydslSdpaAiwDispatch, WritesAHeadMajorLseOfCompactPackedSequencesWithSeqUsedK)
+{
+    SKIP_IF_NO_DEVICES();
+    for(const auto headStride : {std::optional<int64_t>{}, std::optional<int64_t>{9}})
+    {
+        auto spec = headMajorLse(sdpaGappedOriginsSpec(64, {}), headStride);
+        spec.omitSeqLenQ = true;
+        for(const auto mask : RDNA_PACKED_MASKS)
+        {
+            SCOPED_TRACE(static_cast<int>(mask));
+            spec.mask = mask;
+            expectSdpaMatchesReference<hipdnn_data_sdk::types::bfloat16>(
+                spec, BF16_TOLERANCE, RdnaFamily::AIW);
+        }
+    }
+}
+
+// Head dim 7 with K's and V's origins gapped (seqused_k): the key side rebases; Q, O and the
+// head-major LSE keep Q's compact table.
+TEST(TestGpuFlydslSdpaAiwDispatch, WritesAHeadMajorLseThroughGappedKeyOriginsAtAHeadDimOffEight)
+{
+    SKIP_IF_NO_DEVICES();
+    auto spec = headMajorLse(sdpaGappedOriginsSpec(7, {}));
+    spec.omitSeqLenQ = true;
+    spec.packedOriginsKv = {16, 0};
+    for(const auto mask : RDNA_PACKED_MASKS)
+    {
+        SCOPED_TRACE(static_cast<int>(mask));
+        spec.mask = mask;
+        expectSdpaMatchesReference<hipdnn_data_sdk::types::bfloat16>(
+            spec, BF16_TOLERANCE, RdnaFamily::AIW);
+    }
+}
+
+// Head-major packed Q/K/V/O ([H, T, D] with ragged_offset_multiplier == D), direct (D=64) and
+// through head-pad (D=7), compact and with per-batch lengths.
+TEST(TestGpuFlydslSdpaRdnaDispatch, ServesHeadMajorPackedOperandsDirectAndHeadPadded)
+{
+    SKIP_IF_NO_DEVICES();
+    for(const int64_t headDim : {int64_t{64}, int64_t{7}})
+    {
+        for(const bool withLengths : {false, true})
+        {
+            SCOPED_TRACE("D=" + std::to_string(headDim)
+                         + (withLengths ? " with lengths" : " compact"));
+            auto spec = headMajorLse(sdpaGappedOriginsSpec(headDim, {}));
+            spec.layout = SdpaLayout::BHSD;
+            if(!withLengths)
+            {
+                spec.paddingMask = false;
+                spec.seqLensQ.clear();
+                spec.seqLensKv.clear();
+            }
+            for(const auto mask : RDNA_PACKED_MASKS)
+            {
+                SCOPED_TRACE(static_cast<int>(mask));
+                spec.mask = mask;
+                expectSdpaMatchesReference<hipdnn_data_sdk::types::bfloat16>(
+                    spec, BF16_TOLERANCE, RdnaFamily::PREFILL);
+            }
+        }
+    }
+}
+
+// AIW serves head-major packed Q/K/V/O compact (D=64 and head-pad D=7) and with seqused_k (D=64).
+TEST(TestGpuFlydslSdpaAiwDispatch, ServesHeadMajorPackedOperandsDirectAndHeadPadded)
+{
+    SKIP_IF_NO_DEVICES();
+    for(const int64_t headDim : {int64_t{64}, int64_t{7}})
+    {
+        SCOPED_TRACE("compact D=" + std::to_string(headDim));
+        auto spec = headMajorLse(sdpaGappedOriginsSpec(headDim, {}));
+        spec.layout = SdpaLayout::BHSD;
+        spec.paddingMask = false;
+        spec.seqLensQ.clear();
+        spec.seqLensKv.clear();
+        for(const auto mask : RDNA_PACKED_MASKS)
+        {
+            SCOPED_TRACE(static_cast<int>(mask));
+            spec.mask = mask;
+            expectSdpaMatchesReference<hipdnn_data_sdk::types::bfloat16>(
+                spec, BF16_TOLERANCE, RdnaFamily::AIW);
+        }
+    }
+    {
+        SCOPED_TRACE("seqused_k D=64");
+        auto spec = headMajorLse(sdpaGappedOriginsSpec(64, {}));
+        spec.layout = SdpaLayout::BHSD;
+        spec.omitSeqLenQ = true;
+        for(const auto mask : RDNA_PACKED_MASKS)
+        {
+            SCOPED_TRACE(static_cast<int>(mask));
+            spec.mask = mask;
+            expectSdpaMatchesReference<hipdnn_data_sdk::types::bfloat16>(
+                spec, BF16_TOLERANCE, RdnaFamily::AIW);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Unified forward varlen ABI and aiw per-sequence varlen matcher coverage
+// ---------------------------------------------------------------------------
+
+TEST(TestFlydslSdpaRdnaGraphMatch, BindsFiveTablesArbitraryMultipliersAndCuSeqLen)
+{
+    constexpr int64_t Q_TAB = 910;
+    constexpr int64_t K_TAB = 911;
+    constexpr int64_t V_TAB = 912;
+    constexpr int64_t O_TAB = 913;
+    constexpr int64_t S_TAB = 914;
+    auto spec = packedSpec();
+    spec.stats = SdpaStats::LSE;
+    using hipdnn_flatbuffers_sdk::data_objects::GetGraph;
+    using hipdnn_flatbuffers_sdk::data_objects::Graph;
+    using hipdnn_flatbuffers_sdk::data_objects::GraphT;
+    using hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT;
+    const auto built = buildFlydslSdpaRdnaGraph(spec);
+    const std::unique_ptr<GraphT> graph(GetGraph(built.GetBufferPointer())->UnPack());
+    const auto addTable = [&](int64_t uid, const char* name) {
+        auto t = std::make_unique<TensorAttributesT>();
+        t->uid = uid;
+        t->name = name;
+        t->data_type = DataType::INT32;
+        t->dims = {3, 1, 1, 1};
+        t->strides = {1, 1, 1, 1};
+        t->alignment = 4;
+        graph->tensors.push_back(std::move(t));
+    };
+    addTable(Q_TAB, "q_tab");
+    addTable(K_TAB, "k_tab");
+    addTable(V_TAB, "v_tab");
+    addTable(O_TAB, "o_tab");
+    addTable(S_TAB, "s_tab");
+    for(auto& tensor : graph->tensors)
+    {
+        if(tensor == nullptr)
+        {
+            continue;
+        }
+        if(tensor->uid == FLYDSL_SDPA_RDNA_Q_UID)
+        {
+            tensor->ragged_offset_tensor_uid = Q_TAB;
+            tensor->ragged_offset_multiplier = 1;
+        }
+        else if(tensor->uid == FLYDSL_SDPA_RDNA_K_UID)
+        {
+            tensor->ragged_offset_tensor_uid = K_TAB;
+            tensor->ragged_offset_multiplier = flydsl_sdpa::INT32_LIMIT + 1;
+        }
+        else if(tensor->uid == FLYDSL_SDPA_RDNA_V_UID)
+        {
+            tensor->ragged_offset_tensor_uid = V_TAB;
+            tensor->ragged_offset_multiplier = 7;
+        }
+        else if(tensor->uid == FLYDSL_SDPA_RDNA_O_UID)
+        {
+            tensor->ragged_offset_tensor_uid = O_TAB;
+            tensor->ragged_offset_multiplier = 1;
+        }
+        else if(tensor->uid == FLYDSL_SDPA_RDNA_STATS_UID)
+        {
+            tensor->ragged_offset_tensor_uid = S_TAB;
+            tensor->ragged_offset_multiplier = 1;
+        }
+    }
+    flatbuffers::FlatBufferBuilder builder;
+    builder.Finish(Graph::Pack(builder, graph.get()));
+    const GraphFixture fixture(std::move(builder));
+    for(const auto* engine : {&FLYDSL_SDPA_RDNA, &FLYDSL_SDPA_AIW})
+    {
+        const auto bound = matchesGraph(*engine, fixture.context());
+        ASSERT_TRUE(bound.has_value()) << engine->engineName;
+        const auto binding = flydsl_sdpa_rdna::flydslSdpaRdnaBinding(*bound);
+        EXPECT_EQ(binding.raggedOffsetQ, Q_TAB);
+        EXPECT_EQ(binding.raggedOffsetK, K_TAB);
+        EXPECT_EQ(binding.raggedOffsetV, V_TAB);
+        EXPECT_EQ(binding.raggedOffsetO, O_TAB);
+        EXPECT_EQ(binding.raggedOffsetStats, S_TAB);
+        EXPECT_EQ(binding.mulQ, 1);
+        EXPECT_EQ(binding.mulK, flydsl_sdpa::INT32_LIMIT + 1);
+        EXPECT_EQ(binding.mulV, 7);
+    }
+}
+
+TEST(TestFlydslSdpaRdnaGraphMatch, ServesCuSeqLenFormsOnPrefillAndAiwAndDeclinesOnDecode)
+{
+    const auto buildCu = [](bool packed, bool cuQ, bool cuKv, bool seqQ, bool seqKv) {
+        auto spec = packed ? packedSpec() : SdpaGraphSpec{};
+        spec.batch = 2;
+        using hipdnn_flatbuffers_sdk::data_objects::GetGraph;
+        using hipdnn_flatbuffers_sdk::data_objects::Graph;
+        using hipdnn_flatbuffers_sdk::data_objects::GraphT;
+        using hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT;
+        const auto built = buildFlydslSdpaRdnaGraph(spec);
+        const std::unique_ptr<GraphT> graph(GetGraph(built.GetBufferPointer())->UnPack());
+        const auto addAux = [&](int64_t uid, const char* name, int64_t batchDim) {
+            auto t = std::make_unique<TensorAttributesT>();
+            t->uid = uid;
+            t->name = name;
+            t->data_type = DataType::INT32;
+            t->dims = {batchDim, 1, 1, 1};
+            t->strides = {1, 1, 1, 1};
+            t->alignment = 4;
+            graph->tensors.push_back(std::move(t));
+        };
+        if(cuQ)
+        {
+            addAux(920, "cu_q", 3);
+        }
+        if(cuKv)
+        {
+            addAux(921, "cu_kv", 3);
+        }
+        if(seqQ)
+        {
+            addAux(922, "seq_q", 2);
+        }
+        if(seqKv)
+        {
+            addAux(923, "seq_kv", 2);
+        }
+        for(auto& node : graph->nodes)
+        {
+            if(auto* sdpa = node->attributes.AsSdpaAttributes())
+            {
+                sdpa->padding_mask = true;
+                sdpa->cu_seq_len_q_tensor_uid = cuQ ? std::optional<int64_t>{920} : std::nullopt;
+                sdpa->cu_seq_len_kv_tensor_uid = cuKv ? std::optional<int64_t>{921} : std::nullopt;
+                sdpa->seq_len_q_tensor_uid = seqQ ? std::optional<int64_t>{922} : std::nullopt;
+                sdpa->seq_len_kv_tensor_uid = seqKv ? std::optional<int64_t>{923} : std::nullopt;
+            }
+        }
+        flatbuffers::FlatBufferBuilder builder;
+        builder.Finish(Graph::Pack(builder, graph.get()));
+        return builder;
+    };
+    const auto decodeKernel
+        = makeFlydslSdpaRdnaKernel("bf16", 64, 0, 16, 32, 1, 0, std::nullopt, 1);
+    const auto aiwKernel = makeAiwKernel("bf16", 64, 0);
+    for(const bool packed : {false, true})
+    {
+        for(const auto& [cuQ, cuKv, seqQ, seqKv] : std::vector<std::tuple<bool, bool, bool, bool>>{
+                {true, true, false, false}, {true, false, false, true}, {false, true, true, false}})
+        {
+            const GraphFixture fixture(buildCu(packed, cuQ, cuKv, seqQ, seqKv));
+            const auto rdnaBound = matchesGraph(FLYDSL_SDPA_RDNA, fixture.context());
+            ASSERT_TRUE(rdnaBound.has_value());
+            EXPECT_EQ(flydsl_sdpa_rdna::flydslSdpaRdnaBinding(*rdnaBound).queryCumulative, cuQ);
+            EXPECT_EQ(flydsl_sdpa_rdna::flydslSdpaRdnaBinding(*rdnaBound).keyCumulative, cuKv);
+            const auto aiwBound = matchesGraph(FLYDSL_SDPA_AIW, fixture.context());
+            ASSERT_TRUE(aiwBound.has_value());
+            EXPECT_TRUE(matchesKernel(FLYDSL_SDPA_AIW, fixture.context(), aiwKernel, *aiwBound));
+            const auto decodeBound = matchesGraph(FLYDSL_SDPA_RDNA_DECODE, fixture.context());
+            if(decodeBound.has_value())
+            {
+                EXPECT_FALSE(matchesKernel(
+                    FLYDSL_SDPA_RDNA_DECODE, fixture.context(), decodeKernel, *decodeBound));
+            }
+        }
+    }
+    std::array<int32_t, 2> dummy = {0, 0};
+    EXPECT_EQ(flydsl_sdpa::queryLengthsArgument(dummy.data(), 7, 7, /*queryCumulative=*/true),
+              dummy.data());
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine

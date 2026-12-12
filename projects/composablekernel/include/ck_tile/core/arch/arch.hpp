@@ -1366,6 +1366,25 @@ CK_TILE_DEVICE uint32_t get_cluster_workgroup_id_z()
 #endif
 }
 
+// Workgroup masks of a cluster_x by cluster_y cluster, as TDM's workgroup_mask takes them: bit i
+// is the workgroup whose cluster flat id, x + y * cluster_x, is i.
+
+/// The workgroups whose cluster x is x: one per row.
+CK_TILE_HOST_DEVICE constexpr uint32_t
+cluster_mask_same_x(index_t cluster_x, index_t cluster_y, index_t x)
+{
+    uint32_t column = 0;
+    for(index_t y = 0; y < cluster_y; ++y)
+        column |= 1u << (y * cluster_x);
+    return column << x;
+}
+
+/// The workgroups whose cluster y is y: a whole row.
+CK_TILE_HOST_DEVICE constexpr uint32_t cluster_mask_same_y(index_t cluster_x, index_t y)
+{
+    return ((1u << cluster_x) - 1u) << (y * cluster_x);
+}
+
 // https://llvm.org/docs/AMDGPU/gfx9_waitcnt.html
 struct WaitcntLayoutGfx12
 { // s_wait_loadcnt_dscnt: mem[13:8], ds[5:0]
@@ -1519,6 +1538,20 @@ CK_TILE_DEVICE void s_wait_dscnt()
 #endif
 }
 
+/// s_wait_dscnt N exactly where it is written. LLVM's waitcnt pass may drop or relax the
+/// intrinsic in s_wait_dscnt when its own analysis needs no wait there, so a pipeline that paces
+/// its LDS reads ahead of their use loses the waits it placed.
+template <index_t N = 0>
+CK_TILE_DEVICE void s_wait_dscnt_pinned()
+{
+#if defined(__gfx12__)
+    static_assert(N >= 0 && N <= waitcnt_arg::kMaxLgkmCnt, "dscnt out of range");
+    asm volatile("s_wait_dscnt %0" ::"n"(N) : "memory");
+#else
+    s_wait_dscnt<N>();
+#endif
+}
+
 #if CK_TILE_HAS_ASYNCMARK
 namespace detail {
 // Some compilers take a trailing stage mask operand in the asyncmark builtins. MaskType holds its
@@ -1571,12 +1604,33 @@ CK_TILE_DEVICE void wait_asyncmark()
 }
 #endif
 
+namespace detail {
+// gfx1250 issues the async global->LDS loads with inline asm by default
+// (CK_TILE_USE_AMD_LDS_DIRECT_LOAD_INLINE_ASM). The compiler's asyncmark tracking cannot see
+// inline asm, so wait_asyncmark() emits no wait for those loads and LDS could be read before
+// they land. Wait on the hardware counter as well. N counts instructions here and marks in
+// wait_asyncmark(); every mark covers at least one instruction, so this wait is never looser.
+// Once the loads are compiler builtins on gfx1250 (the macro 0 or removed), this emits nothing
+// and can be deleted.
+template <index_t N>
+CK_TILE_DEVICE void wait_inline_asm_async_loads()
+{
+#if defined(__gfx125__) && defined(CK_TILE_USE_AMD_LDS_DIRECT_LOAD_INLINE_ASM) && \
+    CK_TILE_USE_AMD_LDS_DIRECT_LOAD_INLINE_ASM
+    __builtin_amdgcn_s_wait_asynccnt(N);
+#endif
+}
+} // namespace detail
+
 template <index_t N = 0>
 CK_TILE_DEVICE void s_wait_asynccnt()
 {
 #if CK_TILE_HAS_ASYNCMARK
-    // We consistently asyncmark DMAs, so this will have the same effect on gfx12+.
+    // CK's async load paths (buffer_view, tile_scatter_gather) asyncmark the DMAs they issue, so
+    // for those this has the same effect on gfx12+. Inline-asm DMAs carry no asyncmark and are not
+    // waited for here: see amd_async_global_store_from_lds_wait().
     wait_asyncmark<N>();
+    detail::wait_inline_asm_async_loads<N>();
 #elif defined(__gfx125__)
     __builtin_amdgcn_s_wait_asynccnt(N);
 #else
@@ -1639,6 +1693,38 @@ CK_TILE_DEVICE void block_sync_lds()
     }
 }
 
+// gfx1250: pushes the LDS writes that are still queued to the LDS banks, those of every wave
+// that shares the LDS (ended ones too), so the wave that issues a copy can flush for all of them.
+// s_wait_dscnt 0 can return while a DS store still waits in the write queue, and a tensor or
+// asynchronous copy does not wait for that queue: it would read the bytes from before the store,
+// or have its own write overwritten by it. Six lanes OR 0 into one dword (lds_ptr: any LDS
+// address of the workgroup, the contents stay) and the wait then completes the queued writes.
+// Call it ahead of a wave's first tensor or asynchronous copy (the LDS can arrive with writes
+// of its last owner still queued), ahead of one into or out of LDS that was written since (by a
+// DS store or by a transfer that was waited for), and ahead of the end of a kernel that wrote
+// to LDS.
+// Only where lanes 0 to 5 of the wave are active (no divergent control flow, a workgroup of
+// whole waves): the address and the zero are set up under the caller's EXEC.
+#ifndef CK_TILE_GFX125_LDS_FLUSH
+#define CK_TILE_GFX125_LDS_FLUSH 1
+#endif
+CK_TILE_DEVICE void lds_flush([[maybe_unused]] const void* lds_ptr)
+{
+#if defined(__gfx125__) && defined(__HIP_DEVICE_COMPILE__) && CK_TILE_GFX125_LDS_FLUSH
+    const uint32_t address = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(lds_ptr));
+    const uint32_t zero    = 0;
+    uint32_t exec_saved;
+    asm volatile("s_mov_b32 %0, exec_lo\n"
+                 "s_mov_b32 exec_lo, 0x3f\n"
+                 "ds_or_b32 %1, %2\n"
+                 "s_mov_b32 exec_lo, %0\n"
+                 "s_wait_dscnt 0x0"
+                 : "=&s"(exec_saved)
+                 : "v"(address), "v"(zero)
+                 : "memory");
+#endif
+}
+
 // Pre-asyncmark gfx9 FALLBACK for publishing direct/async global->LDS data across a barrier. The
 // explicit vmcnt(0) is load-bearing -- a workgroup-scope fence does not emit a vmem wait (verified
 // in ISA) -- and the "global" fence stops the optimizer from moving the VMEM loads across the
@@ -1664,6 +1750,7 @@ CK_TILE_DEVICE void block_sync_lds_async_load()
 {
 #if CK_TILE_HAS_ASYNCMARK
     wait_asyncmark<vmcnt>();
+    detail::wait_inline_asm_async_loads<vmcnt>();
     block_sync_lds();
 #elif defined(__gfx125__)
     __builtin_amdgcn_s_wait_asynccnt(vmcnt);
@@ -1687,6 +1774,13 @@ CK_TILE_DEVICE void s_wait_tensorcnt_barrier()
     s_wait_tensorcnt<tensorcnt>();
     block_sync_lds<lgkmcnt>();
 }
+
+/// The workgroup barrier alone. Unlike block_sync_lds it waits for nothing: the caller issues
+/// the waits it needs first.
+CK_TILE_DEVICE void s_barrier() { __builtin_amdgcn_s_barrier(); }
+
+/// A compiler-only memory fence: no memory operation is moved across it. Emits no instruction.
+CK_TILE_DEVICE void compiler_memory_fence() { asm volatile("" ::: "memory"); }
 
 template <index_t vmcnt = 0>
 CK_TILE_DEVICE void block_sync_lds_direct_load()
@@ -1910,6 +2004,15 @@ enum LLVMSchedGroupMask : int32_t
     TRANS      = 1 << 10,
     ALL        = (TRANS << 1) - 1,
 };
+
+/// compiler_memory_fence plus a sched_barrier: only the instruction groups in Mask (an
+/// LLVMSchedGroupMask) may be scheduled across this point.
+template <int32_t Mask = LLVMSchedGroupMask::NONE>
+CK_TILE_DEVICE void sched_fence()
+{
+    compiler_memory_fence();
+    __builtin_amdgcn_sched_barrier(Mask);
+}
 
 CK_TILE_DEVICE static constexpr auto get_max_vgpr_count()
 {

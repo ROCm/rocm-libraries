@@ -385,7 +385,7 @@ def build_fmha_bwd_dq_f32_gfx11_module_primary(meta, knobs, runtime_axes=()):
             # key c is visible to row q iff q - wl <= c <= q + wr and c < seqlen_k, the TOPLEFT / BOTRIGHT sentinels resolved against this sequence.
             # The clamps keep every derived i32 in range without changing the visible set.
             wl, wr = fmha.resolve_window(
-                a.window_left, a.window_right, seqlen_q, seqlen_k
+                a.window_left, a.window_right, seqlen_q, seqlen_k, varlen_bits
             )
             wl = common_utils.smin(
                 common_utils.smax(wl, fx.Int32(0) - seqlen_k), seqlen_q

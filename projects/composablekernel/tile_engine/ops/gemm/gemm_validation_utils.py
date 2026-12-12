@@ -56,16 +56,17 @@ GEMM_PIPELINES_BY_ARCH = {
 #   (PIPELINE_EXTRA_WARP_COMBINATIONS; the shared table is unchanged);
 # - its wave maps are the two it is tested with, 2x2x1 and 4x4x1; its A/B are
 #   fp8/bf8 (layout rcr only) or fp16/bf16 (any A/B layout, row-major C);
-# - it is registered for gemm_universal only.
+# - it is registered for gemm_universal and batched_gemm only.
 # No default or CI config lists it; gemm_universal/configs/
-# gfx1250_fp8_comp_tdm_v3.json and gfx1250_bf16_comp_tdm_v3.json hold its instances.
+# gfx1250_fp8_comp_tdm_v3.json and gfx1250_bf16_comp_tdm_v3.json hold its instances
+# (batched_gemm/configs/tdm_config_gfx1250.json for batched GEMM).
 GEMM_TDM_V3_PIPELINE = "comp_tdm_v3"
 TDM_PIPELINE_EPILOGUE = {GEMM_TDM_V3_PIPELINE: "cshuffle"}
 PIPELINE_EXTRA_WARP_COMBINATIONS = {GEMM_TDM_V3_PIPELINE: {"gfx1250": [[4, 4, 1]]}}
 GFX1250_TDM_V3_WARPS = ([2, 2, 1], [4, 4, 1])
 GFX1250_TDM_V3_8BIT_DTYPES = ("fp8", "bf8")
 GFX1250_TDM_V3_16BIT_DTYPES = ("fp16", "bf16")
-GFX1250_TDM_V3_OPS = ("gemm_universal",)
+GFX1250_TDM_V3_OPS = ("gemm_universal", "batched_gemm")
 # 8-bit A/B: A row-major, B column-major, C row-major, the only layout the
 # pipeline accepts for them (other A/B layouts spill VGPRs in the K loop at the
 # 16-wave tile). 16-bit A/B: any A/B layout with row-major C.
@@ -576,6 +577,7 @@ GEMM_MX_PIPELINES_BY_ARCH = {
     "gfx1250": (
         "comp_tdm",
         "comp_tdm_v2",
+        "comp_tdm_scheduled",
         "comp_async",
         "comp_async_eight_waves",
         "weight_preshuffle",
@@ -586,6 +588,92 @@ GEMM_MX_PIPELINES = list(
         p for pipelines in GEMM_MX_PIPELINES_BY_ARCH.values() for p in pipelines
     )
 )
+
+
+def load_mx_pipeline_extensions():
+    """The mx_gemm/mx_pipeline_extensions.py module: the MX GEMM pipelines that extend the
+    shared tile and trait configs (their tuning, rules, name suffix and C++ instance).
+    """
+    import importlib.util
+    import os
+    import sys
+
+    name = "mx_pipeline_extensions"
+    if name not in sys.modules:
+        path = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "mx_gemm", f"{name}.py"
+        )
+        spec = importlib.util.spec_from_file_location(name, path)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+    return sys.modules[name]
+
+
+def mx_pipeline_extension(pipeline):
+    """The MxPipelineExtension of an MX GEMM pipeline, or None if it has none."""
+    return load_mx_pipeline_extensions().extension(pipeline)
+
+
+#: The MX GEMM pipelines without an extension that take the "tdm" epilogue.
+MX_TDM_EPILOGUE_PIPELINES = ("comp_tdm", "comp_tdm_v2")
+#: The MX GEMM input types.
+MX_INPUT_DATATYPES = ("fp4", "fp6", "fp8")
+#: The MX pipelines without an extension that an input type runs on, for the types that do not
+#: run on every one: FP6 on TDM V1/V2 (FP6 A and B, row-major A, column-major B, the 16x16x128
+#: warp tile, no padding). A pipeline with an extension takes its extension's datatypes.
+MX_DATATYPE_PIPELINES = {"fp6": MX_TDM_EPILOGUE_PIPELINES}
+#: The C types of the MX pipelines without an extension, by input type; fp16 for the types not
+#: listed. A pipeline with an extension writes its extension's c_datatypes.
+MX_C_DATATYPES_BY_INPUT = {"fp6": ("fp16", "bf16")}
+
+
+def mx_datatype_pipeline_reject_reason(pipeline: str, datatype: str) -> str:
+    """Why an MX input type does not run on a pipeline ("" if it does)."""
+    extension = mx_pipeline_extension(pipeline)
+    if extension is not None:
+        if datatype in extension.datatypes:
+            return ""
+    else:
+        pipelines = MX_DATATYPE_PIPELINES.get(datatype)
+        if pipelines is None or pipeline in pipelines:
+            return ""
+    runs_on = [
+        *MX_DATATYPE_PIPELINES.get(datatype, ()),
+        *(
+            name
+            for name, ext in load_mx_pipeline_extensions().EXTENSIONS.items()
+            if datatype in ext.datatypes
+        ),
+    ]
+    return f"{datatype} runs on {', '.join(runs_on)} only"
+
+
+def mx_default_epilogue(pipeline):
+    """The epilogue an MX GEMM pipeline takes: its extension's first, else "tdm" for the
+    TDM pipelines and "cshuffle" for the others."""
+    extension = mx_pipeline_extension(pipeline)
+    if extension is not None:
+        return extension.epilogues[0]
+    return "tdm" if pipeline in MX_TDM_EPILOGUE_PIPELINES else "cshuffle"
+
+
+def mx_pipeline_reject_reason(
+    extension, tile_config, a_datatype, b_datatype, c_datatype, gpu_target, tuning=None
+) -> str:
+    """Why an instance of an extension's pipeline is invalid ("" if valid). With tuning None, why
+    the tile is invalid under every tuning (the pipeline_tuning_config product is checked per
+    instance later)."""
+    return extension.reject_reason(
+        tile_config,
+        a_datatype,
+        b_datatype,
+        c_datatype,
+        _base_gfx_arch(gpu_target),
+        tuning,
+    )
+
+
 GEMM_BQUANT_PIPELINES = ["compv3"]
 
 GEMM_ABQUANT_PIPELINES = ["compv3"]
@@ -603,6 +691,7 @@ ELEMENT_SIZE_MAP = {
     "bf8": 1,
     "int4": 0.5,
     "fp4": 0.5,
+    "fp6": 0.75,
     "int32": 4,
     "fp32": 4,
     "fp64": 8,
@@ -813,6 +902,8 @@ GEMM_WARP_TILE_SUPPORTED_COMBINATIONS = {
 GEMM_MX_WARP_TILE_SUPPORTED_COMBINATIONS = {
     "gfx1250": {
         "fp4_fp4_fp16": [[16, 16, 128], [32, 16, 128], [32, 32, 128]],
+        "fp6_fp6_fp16": [[16, 16, 128]],
+        "fp6_fp6_bf16": [[16, 16, 128]],
         "fp8_fp8_fp16": [[16, 16, 128], [32, 32, 128]],
     },
     "gfx950": {
@@ -878,10 +969,15 @@ def is_trait_combination_valid(
         return False
     pipeline = split_pipeline_ring(pipeline)[0]
     if kernel_name_prefix == "mx_gemm":
+        extension = mx_pipeline_extension(pipeline)
+        if extension is not None:
+            return scheduler == "intrawave" and not extension.trait_reject_reason(
+                epilogue, persistent_or_preshuffle_quant, (pad_m, pad_n, pad_k)
+            )
         return scheduler == "intrawave" and (
             (pipeline in GEMM_MX_PIPELINES_BY_ARCH["gfx950"] and epilogue == "cshuffle")
             or (
-                pipeline in ("comp_tdm", "comp_tdm_v2")
+                pipeline in MX_TDM_EPILOGUE_PIPELINES
                 and epilogue == "tdm"
                 and not persistent_or_preshuffle_quant
             )
@@ -1184,9 +1280,12 @@ def _gfx1250_lds_operand_bytes(mn, tile_k, datatype, transposed):
     after every group of rows spanning 256 bytes) and
     MakeA/BLdsBlockDescriptorForTrLoad (MN-contiguous rows padded as
     GetLdsPaddingConfig proposes), rounded up to 16 bytes. The TDM policy may
-    drop that padding but never adds any, so this never under-counts.
+    drop that padding but never adds any, so this never under-counts. FP6 rows
+    are whole 12-byte packs that the TDM policy never pads.
     """
     elem_bytes = element_size(datatype)
+    if datatype == "fp6" and not transposed:
+        return -(-(mn * tile_k * 3 // 4) // 16) * 16
     if not transposed:
         layer = max(1, 256 // (tile_k * elem_bytes))
         size = mn * tile_k * elem_bytes + max(0, mn // layer - 1) * 16
@@ -1667,6 +1766,29 @@ def is_tile_config_valid(
     if warp_tile_m <= 0 or warp_tile_n <= 0 or warp_tile_k <= 0:
         return False
 
+    extension = (
+        mx_pipeline_extension(pipeline) if kernel_name_prefix == "mx_gemm" else None
+    )
+    if extension is not None:
+        # The extension's rules own its wave groups, atoms and LDS layout.
+        tile_config = {
+            "tile_m": tile_m,
+            "tile_n": tile_n,
+            "tile_k": tile_k,
+            "warp_m": warp_m,
+            "warp_n": warp_n,
+            "warp_k": warp_k,
+            "warp_tile_m": warp_tile_m,
+            "warp_tile_n": warp_tile_n,
+            "warp_tile_k": warp_tile_k,
+        }
+        reason = mx_pipeline_reject_reason(
+            extension, tile_config, a_datatype, b_datatype, c_datatype, gpu_target
+        )
+        if reason:
+            logging.debug(f"{pipeline} validation failed: {reason}")
+        return not reason
+
     # Check that warp tiles fit within block tiles
     if warp_m * warp_tile_m > tile_m:
         return False
@@ -2060,6 +2182,7 @@ def get_dtype_string(datatype: str) -> str:
     dtype_map = {
         "fp16": "ck_tile::fp16_t",
         "fp4": "ck_tile::pk_fp4_t",
+        "fp6": "ck_tile::pk_fp6x16_t",
         "fp8": "ck_tile::fp8_t",
         "bf8": "ck_tile::bf8_t",
         "bf16": "ck_tile::bf16_t",
@@ -2421,11 +2544,21 @@ def validate_gemm_mx(
     if layout.lower() != "rcr":
         return False, "MX GEMM currently supports only rcr layout"
 
-    if a_datatype not in ["fp4", "fp8"] or b_datatype not in ["fp4", "fp8"]:
-        return False, "MX GEMM currently supports fp4 and fp8 inputs only"
+    if a_datatype not in MX_INPUT_DATATYPES or b_datatype not in MX_INPUT_DATATYPES:
+        return False, "MX GEMM supports fp4, fp6 and fp8 inputs only"
+    for datatype in (a_datatype, b_datatype):
+        reason = mx_datatype_pipeline_reject_reason(pipeline, datatype)
+        if reason:
+            return False, reason
+    if "fp6" in (a_datatype, b_datatype) and a_datatype != b_datatype:
+        return False, "MX GEMM takes fp6 for both A and B"
 
-    if c_datatype != "fp16":
-        return False, "MX GEMM currently expects fp16 output"
+    c_datatypes = MX_C_DATATYPES_BY_INPUT.get(a_datatype, ("fp16",))
+    if c_datatype not in c_datatypes:
+        return (
+            False,
+            f"MX GEMM writes {' or '.join(c_datatypes)} output from {a_datatype} inputs",
+        )
 
     if tile_k % 32 != 0 or warp_tile_k % 32 != 0:
         return False, "MX GEMM tile K and warp tile K must be multiples of 32"

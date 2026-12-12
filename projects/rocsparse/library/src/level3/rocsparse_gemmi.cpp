@@ -76,24 +76,25 @@ namespace rocsparse
         // Stream
         hipStream_t stream = handle->stream;
 
-        // The element count of C is a product of two rocsparse_int extents and has to
-        // be formed in 64 bits before it reaches scale_array: computing it in
-        // rocsparse_int overflows at m = n = 46341 and hands the helper an already
-        // truncated length, from which it then sizes a correspondingly wrong grid
-        // (AISPARSE-699). scale_array is instantiated for an int64_t length.
-        const int64_t nelm_C = static_cast<int64_t>(m) * n;
+        // The zero-product shortcuts below only need C = beta * C. C is a column-major
+        // m x n matrix with leading dimension ldc >= m, so only the logical entries
+        // C[row + col * ldc] may be touched; the padding rows must be left alone. A flat
+        // scale over the first m * n entries would ignore ldc, so use the 2D helper (which
+        // also forms the element count in 64 bits, see AISPARSE-699).
 
         // If k == 0, scale C with beta
         if(k == 0)
         {
-            RETURN_IF_ROCSPARSE_ERROR(rocsparse::scale_array(handle, nelm_C, beta, C));
+            RETURN_IF_ROCSPARSE_ERROR(rocsparse::scale_2d_array(
+                handle, m, n, static_cast<int64_t>(ldc), 1, 0, beta, C, rocsparse_order_column));
             return rocsparse_status_success;
         }
 
         const bool on_host = handle->pointer_mode == rocsparse_pointer_mode_host;
         if(on_host && (*alpha == static_cast<T>(0)))
         {
-            RETURN_IF_ROCSPARSE_ERROR(rocsparse::scale_array(handle, nelm_C, beta, C));
+            RETURN_IF_ROCSPARSE_ERROR(rocsparse::scale_2d_array(
+                handle, m, n, static_cast<int64_t>(ldc), 1, 0, beta, C, rocsparse_order_column));
             return rocsparse_status_success;
         }
 

@@ -94,19 +94,20 @@ def test_loadSolutionPool_empty_list_returns_empty_index(pool_env):
     assert bp._loadSolutionPool([]) == {}
 
 
-def test_constructAllPoolSolutions_builds_solution_objects(pool_env):
+def test_poolSolutionStages_builds_solution_objects(pool_env):
     poolEntries = next(iter(bp._loadSolutionPool([POOL_FILE]).values()))
 
-    solutions = bp._constructAllPoolSolutions(
+    stages = bp._poolSolutionStages(
         poolEntries, pool_env.assembler, pool_env.debugConfig, pool_env.isaInfoMap
     )
+    solutions = bp.runBuildStages([stages], 1)[0].result()
 
     assert len(solutions) == 1
     assert all(isinstance(s, Solution) for s in solutions)
     assert solutions[0]["ProblemType"] is not None
 
 
-def test_constructAllPoolSolutions_merges_distinct_solutions_across_files(pool_env):
+def test_poolSolutionStages_merges_distinct_solutions_across_files(pool_env):
     # The fixture holds a single solution, so build two *distinct* pool entries
     # from it (differing WorkGroupMapping). This verifies the merge combines
     # different solutions across files rather than just doubling one.
@@ -119,9 +120,10 @@ def test_constructAllPoolSolutions_merges_distinct_solutions_across_files(pool_e
         ("poolB.yaml", {"ProblemType": problemType, "Solutions": [solB]}),
     ]
 
-    solutions = bp._constructAllPoolSolutions(
+    stages = bp._poolSolutionStages(
         poolEntries, pool_env.assembler, pool_env.debugConfig, pool_env.isaInfoMap
     )
+    solutions = bp.runBuildStages([stages], 1)[0].result()
 
     assert len(solutions) == 2
     assert all(isinstance(s, Solution) for s in solutions)
@@ -130,7 +132,7 @@ def test_constructAllPoolSolutions_merges_distinct_solutions_across_files(pool_e
     assert sorted(s["WorkGroupMapping"] for s in solutions) == [1, 4]
 
 
-def test_constructAllPoolSolutions_flattens_multiple_solutions_in_one_file(pool_env):
+def test_poolSolutionStages_flattens_multiple_solutions_in_one_file(pool_env):
     # A single pool file containing multiple solutions -> all are constructed.
     _, _, data = bp._parsePoolFile(POOL_FILE)
     problemType = data["ProblemType"]
@@ -138,24 +140,26 @@ def test_constructAllPoolSolutions_flattens_multiple_solutions_in_one_file(pool_
     sol1 = copy.deepcopy(data["Solutions"][0]); sol1["WorkGroupMapping"] = 4
     poolEntries = [("pool.yaml", {"ProblemType": problemType, "Solutions": [sol0, sol1]})]
 
-    solutions = bp._constructAllPoolSolutions(
+    stages = bp._poolSolutionStages(
         poolEntries, pool_env.assembler, pool_env.debugConfig, pool_env.isaInfoMap
     )
+    solutions = bp.runBuildStages([stages], 1)[0].result()
 
     assert len(solutions) == 2
     assert sorted(s["WorkGroupMapping"] for s in solutions) == [1, 4]
 
 
-def test_constructAllPoolSolutions_keeps_duplicate_solutions(pool_env):
+def test_poolSolutionStages_keeps_duplicate_solutions(pool_env):
     # Identical solutions are intentionally NOT de-duplicated here: this helper
     # only gathers candidates, and duplicate kernels are collapsed later by the
-    # kernel builder (writeSolutionsAndKernels dedups by BaseName). So the same
+    # kernel builder (prepareSolutionsAndKernels dedups by BaseName). So the same
     # file listed twice yields two separate Solution objects at this stage.
     poolEntries = next(iter(bp._loadSolutionPool([POOL_FILE, POOL_FILE]).values()))
 
-    solutions = bp._constructAllPoolSolutions(
+    stages = bp._poolSolutionStages(
         poolEntries, pool_env.assembler, pool_env.debugConfig, pool_env.isaInfoMap
     )
+    solutions = bp.runBuildStages([stages], 1)[0].result()
 
     assert len(solutions) == 2
     assert solutions[0] is not solutions[1]  # distinct objects, not aliased

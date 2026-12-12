@@ -31,6 +31,7 @@ import gc
 import glob
 import itertools
 import os
+import random
 import shutil
 import subprocess
 import sys
@@ -39,13 +40,17 @@ import sys
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from timeit import default_timer as timer
-from typing import Collection, Dict, List, NamedTuple, Optional, Union
+from typing import Callable, Collection, Dict, List, NamedTuple, Optional, Union
 
+from ..BenchmarkBuild import BuildStage, Phase
 from .. import LibraryIO
+from ..SolutionIdGen import draw_unused_solution_id, encode_solution_uid
 from ..Common import (
     CHeader,
+    CPUThreadCount,
     DebugConfig,
     ensurePath,
     HR,
@@ -69,9 +74,12 @@ from ..Common.GlobalParameters import assignGlobalParameters, globalParameters
 from ..Common.TimingInstrumentation import timing_context
 from ..SolutionStructs.Naming import RegisterAllocationMerges, getKernelCompileKey, \
     getKernelFileBase, getKeyNoInternalArgs, getKernelNameMin
+from ..SolutionStructs import CompactSolution as _compact
+from ..SolutionStructs.CompactSolution import CompactSolution, compactLibrarySolutions, hydrateSolution
 
 from ..CustomYamlLoader import load_logic_gfx_arch, archMatch
 from ..KernelHelperNaming import kernelObjectNameCallables, initHelperKernelObjects
+from ..MatchingTable import numpyAvailable
 from ..KernelWriterAssembly import KernelWriterAssembly
 from ..KernelWriterBase import (
     KERNEL_HELPER_FILENAME_CPP,
@@ -86,7 +94,8 @@ from ..SolutionStructs.Solution import (
     resetTypeMismatchCollector,
 )
 from ..verify_stinky_comment_vs_elf_text import verify_stinky_paths
-from ..Toolchain.Assembly import makeAssemblyToolchain, buildAssemblyCodeObjectFiles
+from ..Toolchain.Assembly import makeAssemblyToolchain, buildAssemblyCodeObjectFiles, planAssemblyLinks, linkAndBundle
+from ..Toolchain.HelperKernelChunks import chunkOf, supportsChunkedCompile
 from ..Toolchain.Source import makeSourceToolchain, buildSourceCodeObjectFiles
 from ..Toolchain.Validators import (
     ToolchainDefaults,
@@ -106,6 +115,10 @@ def _parseLogicFileForLibrary(*args) -> LibraryIO.LibraryLogic:
     list and raw exact logic are about 40% of that volume.
     """
     logic = LibraryIO.LibraryLogic._make(LibraryIO.parseLibraryLogicFile(*args))
+    if isinstance(logic.library, MasterSolutionLibrary):
+        # Compact before returning to the parent so it retains only the summary
+        # and compressed generator state. splitGSU is the third positional argument.
+        compactLibrarySolutions(logic.library, args[2], kernelObjectNameCallables())
     return logic._replace(solutions=None, exactLogic=None)
 
 
@@ -138,6 +151,9 @@ def _baseArchs(archs: Collection[str]) -> List[str]:
 # run they must not disturb, so only they have to leave siblings alone; every
 # other run owns build_tmp outright and clears it as it always did.
 _GROUP_BUILD_ENV = "TENSILE_GROUP_BUILD"
+# Fixed seed for the kernel-order shuffle in writeSolutionsAndKernelsTCL: the
+# order is arbitrary but must be the same on every run of the same inputs.
+_KERNEL_ORDER_SEED = 0x7E45
 
 
 def buildTmpRoot(outputPath: Union[str, Path]) -> Path:
@@ -276,9 +292,9 @@ def groupKernelRecords(kernels, splitGSU: bool):
     artifactOwners = {}
     merges = RegisterAllocationMerges()
     for kernel in kernels:
-        key = getKernelCompileKey(kernel, splitGSU)
-        symbol = getKernelNameMin(kernel, splitGSU)
-        base = getKernelFileBase(splitGSU, kernel)
+        key = _compileKey(kernel, splitGSU)
+        symbol = _symbolName(kernel, splitGSU)
+        base = _fileBase(splitGSU, kernel)
         owner = artifactOwners.setdefault(base, key)
         if owner != key:
             raise RuntimeError(
@@ -457,12 +473,7 @@ def _emitKernel(kernelWriterAssembly, splitGSU, kernel, compress=False) -> Kerne
 def processKernelSource(kernelWriterAssembly, data, outOptions, splitGSU, kernel, compress = False) -> KernelCodeGenResult:
     """Generate source for a single kernel."""
     kernelWriterAssembly.setRocIsa(data, outOptions)
-    return _emitKernel(kernelWriterAssembly, splitGSU, kernel, compress)
-
-
-def _mapKernels(fn, kernels):
-    """Map ``fn`` over ``kernels`` in order on the parallel worker pool."""
-    return ParallelMap2(fn, kernels, "Generating assembly kernels", multiArg=False, return_as="list")
+    return _emitKernel(kernelWriterAssembly, splitGSU, hydrateSolution(kernel), compress)
 
 
 def _checkInvalidSolutionsAndKernels(errorTolerant, result, kernel):
@@ -490,8 +501,13 @@ def _checkInvalidSolutions(splitGSU, removeKernelNames, solutions):
     return invalids
 
 def removeInvalidSolutionsAndKernels(results, kernels, solutions, errorTolerant, printLevel: bool, splitGSU: bool):
-    removeKernelsAndResultsFlag = ParallelMap2(functools.partial(_checkInvalidSolutionsAndKernels, errorTolerant),
-                                               zip(results, kernels), "check invalid kernels and results", return_as="list")
+    # In the parent: the check is one attribute test per kernel. In a process pool each task
+    # pickled the codegen result and the kernel's state to a worker and back, and the pool had to
+    # be restarted or shrunk to the number of kernels and grown again for the next step.
+    removeKernelsAndResultsFlag = [
+        _checkInvalidSolutionsAndKernels(errorTolerant, result, kernel)
+        for result, kernel in zip(results, kernels)
+    ]
 
     if any(removeKernelsAndResultsFlag) and not errorTolerant:
         printExit("** kernel generation failure **")
@@ -552,34 +568,78 @@ def _applyCustomKernelDefToSol(sol, result):
     Contractions-level customKernel attribute."""
     ckDef = getattr(result, 'customKernelDef', None)
     if ckDef is not None:
-        sol.originalSolution._state["CustomKernel"] = ckDef
+        _setSolutionState(sol.originalSolution, "CustomKernel", ckDef)
         from ..Contractions import CustomKernel as CK
         sol.customKernel = CK.FromOriginalState(ckDef)
+
+def _setSolutionState(solution, key, value):
+    """Write one state key of a Solution or CompactSolution.
+
+    A real Solution is written through _state, as before, so its cached name
+    is not invalidated; a CompactSolution records the write in its overlay.
+    """
+    if isinstance(solution, CompactSolution):
+        solution[key] = value
+    else:
+        solution._state[key] = value
+
+
+def _compileKey(kernel, splitGSU: bool) -> str:
+    """getKernelCompileKey, served from the summary for a CompactSolution."""
+    if isinstance(kernel, CompactSolution):
+        kernel.checkSplitGSU(splitGSU)
+        return kernel.kernelNameMin
+    return getKernelCompileKey(kernel, splitGSU)
+
+
+def _symbolName(kernel, splitGSU: bool) -> str:
+    """getKernelNameMin, served from the summary for a CompactSolution."""
+    if isinstance(kernel, CompactSolution):
+        kernel.checkSplitGSU(splitGSU)
+        return kernel.kernelNameMin
+    return getKernelNameMin(kernel, splitGSU)
+
+
+def _fileBase(splitGSU: bool, kernel) -> str:
+    """getKernelFileBase, served from the summary for a CompactSolution."""
+    if isinstance(kernel, CompactSolution):
+        kernel.checkSplitGSU(splitGSU)
+        return kernel.baseName
+    return getKernelFileBase(splitGSU, kernel)
+
+
+def _dedupeKey(kernel, splitGSU: bool) -> str:
+    """getKeyNoInternalArgs, served from the summary for a CompactSolution."""
+    if isinstance(kernel, CompactSolution):
+        kernel.checkSplitGSU(splitGSU)
+        return kernel.dedupeKey()
+    return getKeyNoInternalArgs(kernel, splitGSU)
+
 
 def passPostKernelInfoToLibrary(results, kernels, masterLibraries, splitGSU: bool):
     resultDict = {}
     for kernIdx, r in enumerate(results):
-        kName = getKernelCompileKey(kernels[kernIdx], splitGSU)
+        kName = _compileKey(kernels[kernIdx], splitGSU)
         resultDict["%s"%kName] = r
     for archName, masterLibrary in masterLibraries.items():
         for solIdx, sol in masterLibrary.solutions.items():
             solutionKernels = sol.originalSolution.getKernels()
             for kernel in solutionKernels:
-                kName = getKernelCompileKey(kernel, splitGSU)
+                kName = _compileKey(kernel, splitGSU)
                 try:
                     result = resultDict["%s"%kName]
                     sol.sizeMapping.CUOccupancy = result.cuoccupancy
                     sol.sizeMapping.MathClocksUnrolledLoop = result.mathclk
-                    sol.sizeMapping.PrefetchGlobalRead = sol.originalSolution._state['PrefetchGlobalRead']
-                    sol.sizeMapping.NonTemporalA = sol.originalSolution._state['NonTemporalA']
-                    sol.sizeMapping.NonTemporalB = sol.originalSolution._state['NonTemporalB']
-                    sol.sizeMapping.adaptiveGemmNTAB = sol.originalSolution._state.get('AdaptiveGemmNTAB', 0)
-                    sol.sizeMapping.NonTemporalD = sol.originalSolution._state['NonTemporalD']
-                    sol.sizeMapping.WaveSeparateGlobalReadA = sol.originalSolution._state['WaveSeparateGlobalReadA']
-                    sol.sizeMapping.WaveSeparateGlobalReadB = sol.originalSolution._state['WaveSeparateGlobalReadB']
-                    sol.sizeMapping.UnrollLoopSwapGlobalReadOrder = sol.originalSolution._state['UnrollLoopSwapGlobalReadOrder']
-                    sol.sizeMapping.DirectToVgprA = bool(sol.originalSolution._state['DirectToVgprA'])
-                    sol.sizeMapping.DirectToVgprB = bool(sol.originalSolution._state['DirectToVgprB'])
+                    sol.sizeMapping.PrefetchGlobalRead = kernel['PrefetchGlobalRead']
+                    sol.sizeMapping.NonTemporalA = kernel['NonTemporalA']
+                    sol.sizeMapping.NonTemporalB = kernel['NonTemporalB']
+                    sol.sizeMapping.adaptiveGemmNTAB = kernel.get('AdaptiveGemmNTAB', 0)
+                    sol.sizeMapping.NonTemporalD = kernel['NonTemporalD']
+                    sol.sizeMapping.WaveSeparateGlobalReadA = kernel['WaveSeparateGlobalReadA']
+                    sol.sizeMapping.WaveSeparateGlobalReadB = kernel['WaveSeparateGlobalReadB']
+                    sol.sizeMapping.UnrollLoopSwapGlobalReadOrder = kernel['UnrollLoopSwapGlobalReadOrder']
+                    sol.sizeMapping.DirectToVgprA = bool(kernel['DirectToVgprA'])
+                    sol.sizeMapping.DirectToVgprB = bool(kernel['DirectToVgprB'])
                     _applyCustomKernelDefToSol(sol, result)
                 except KeyError:
                     print(f"\n{'='*80}")
@@ -596,21 +656,21 @@ def passPostKernelInfoToLibrary(results, kernels, masterLibraries, splitGSU: boo
             for solIdx, sol in lib.solutions.items():
                 solutionKernels = sol.originalSolution.getKernels()
                 for kernel in solutionKernels:
-                    kName = getKernelCompileKey(kernel, splitGSU)
+                    kName = _compileKey(kernel, splitGSU)
                     try:
                         result = resultDict["%s"%kName]
                         sol.sizeMapping.CUOccupancy = result.cuoccupancy
                         sol.sizeMapping.MathClocksUnrolledLoop = result.mathclk
-                        sol.sizeMapping.PrefetchGlobalRead = sol.originalSolution._state['PrefetchGlobalRead']
-                        sol.sizeMapping.NonTemporalA = sol.originalSolution._state['NonTemporalA']
-                        sol.sizeMapping.NonTemporalB = sol.originalSolution._state['NonTemporalB']
-                        sol.sizeMapping.adaptiveGemmNTAB = sol.originalSolution._state.get('AdaptiveGemmNTAB', 0)
-                        sol.sizeMapping.NonTemporalD = sol.originalSolution._state['NonTemporalD']
-                        sol.sizeMapping.WaveSeparateGlobalReadA = sol.originalSolution._state['WaveSeparateGlobalReadA']
-                        sol.sizeMapping.WaveSeparateGlobalReadB = sol.originalSolution._state['WaveSeparateGlobalReadB']
-                        sol.sizeMapping.UnrollLoopSwapGlobalReadOrder = sol.originalSolution._state['UnrollLoopSwapGlobalReadOrder']
-                        sol.sizeMapping.DirectToVgprA = bool(sol.originalSolution._state['DirectToVgprA'])
-                        sol.sizeMapping.DirectToVgprB = bool(sol.originalSolution._state['DirectToVgprB'])
+                        sol.sizeMapping.PrefetchGlobalRead = kernel['PrefetchGlobalRead']
+                        sol.sizeMapping.NonTemporalA = kernel['NonTemporalA']
+                        sol.sizeMapping.NonTemporalB = kernel['NonTemporalB']
+                        sol.sizeMapping.adaptiveGemmNTAB = kernel.get('AdaptiveGemmNTAB', 0)
+                        sol.sizeMapping.NonTemporalD = kernel['NonTemporalD']
+                        sol.sizeMapping.WaveSeparateGlobalReadA = kernel['WaveSeparateGlobalReadA']
+                        sol.sizeMapping.WaveSeparateGlobalReadB = kernel['WaveSeparateGlobalReadB']
+                        sol.sizeMapping.UnrollLoopSwapGlobalReadOrder = kernel['UnrollLoopSwapGlobalReadOrder']
+                        sol.sizeMapping.DirectToVgprA = bool(kernel['DirectToVgprA'])
+                        sol.sizeMapping.DirectToVgprB = bool(kernel['DirectToVgprB'])
                         _applyCustomKernelDefToSol(sol, result)
                     except KeyError:
                         print(f"\n{'='*80}")
@@ -640,22 +700,46 @@ def writeAssembly(asmPath: Union[Path, str], result: KernelCodeGenResult):
     minResult = KernelMinResult(result.err, result.cuoccupancy, result.pgr, result.mathclk)
     return path, isa, wfsize, minResult
 
+
+# The start of Kernels.h and of every chunk header (see _writeHelperChunks).
+_HELPER_HEADER_PREAMBLE = (
+    "#pragma once\n"
+    "#include <hip/hip_runtime.h>\n"
+    "#include <hip/hip_ext.h>\n\n"
+    '#include "KernelHeader.h"\n\n'
+)
+
+
+class _HelperText(NamedTuple):
+    name: str
+    sharedHeader: bool
+    header: str
+    source: str
+
+
 def writeHelpers(
-    outputPath, kernelHelperObjs, KERNEL_HELPER_FILENAME_CPP, KERNEL_HELPER_FILENAME_H
-):
+    outputPath,
+    kernelHelperObjs,
+    KERNEL_HELPER_FILENAME_CPP,
+    KERNEL_HELPER_FILENAME_H,
+    chunkCount: int = 1,
+    chunkDir: Optional[Path] = None,
+) -> List[Path]:
+    """Writes the helper kernels to KERNEL_HELPER_FILENAME_CPP and KERNEL_HELPER_FILENAME_H in
+    outputPath. With chunkCount > 1, also splits them into up to chunkCount chunks in chunkDir
+    for a chunked compile (see _writeHelperChunks) and returns the chunk sources, or [] if fewer
+    than two chunks have kernels."""
     kernelSourceFilename = os.path.join(os.path.normcase(outputPath), KERNEL_HELPER_FILENAME_CPP)
     kernelHeaderFilename = os.path.join(os.path.normcase(outputPath), KERNEL_HELPER_FILENAME_H)
 
+    helpers = []
     with open(kernelHeaderFilename, "w", encoding="utf-8") as kernelHeaderFile, open(
         kernelSourceFilename, "w", encoding="utf-8"
     ) as kernelSourceFile:
         kernelSourceFile.write(CHeader)
         kernelHeaderFile.write(CHeader)
         kernelSourceFile.write('#include "Kernels.h"\n')
-        kernelHeaderFile.write("#pragma once\n")
-        kernelHeaderFile.write("#include <hip/hip_runtime.h>\n")
-        kernelHeaderFile.write("#include <hip/hip_ext.h>\n\n")
-        kernelHeaderFile.write('#include "KernelHeader.h"\n\n')
+        kernelHeaderFile.write(_HELPER_HEADER_PREAMBLE)
         HeaderText = ""
         for ko in kernelHelperObjs:
             kernelName = ko.getKernelName()
@@ -664,11 +748,165 @@ def writeHelpers(
             kernelSourceFile.write(src)
             if err:
                 print("*** warning: invalid kernel#%u" % kernelName)
-            HeaderText += ko.getHeaderFileString()
+            header = ko.getHeaderFileString()
+            HeaderText += header
+            if chunkCount > 1:
+                helpers.append(_HelperText(kernelName, ko.sharedHeader, header, src))
         kernelHeaderFile.write(HeaderText)
 
+    if chunkCount < 2:
+        return []
+    return _writeHelperChunks(Path(chunkDir), helpers, chunkCount)
 
-def writeSolutionsAndKernels(
+
+def _writeLines(file, text: str):
+    """Writes text and ends it with a line break if it has none: not every helper text does
+    (the activation helpers' placeholder source), and a chunk joins texts that were not adjacent
+    in Kernels.cpp/Kernels.h."""
+    file.write(text)
+    if not text.endswith("\n"):
+        file.write("\n")
+
+
+def _writeHelperChunks(chunkDir: Path, helpers: List[_HelperText], chunkCount: int) -> List[Path]:
+    """Splits the helper kernels into chunks: Kernels_chunk<i>.cpp with the sources of the
+    helpers in chunk i (chunkOf their name: adding or removing a helper changes its chunk only)
+    and Kernels_chunk<i>.h with only what they need: the header of Kernels.h with the static
+    headers, the shared headers (activation enum and functions, see
+    KernelWriterBase.sharedHeader) and their own declarations and argument structs, all in
+    Kernels.h's order. A shared helper's source (a placeholder) goes into the first chunk.
+    Returns the chunk sources in chunk order, or [] if fewer than two chunks have helpers."""
+    chunkIndices = [None if h.sharedHeader else chunkOf(h.name, chunkCount) for h in helpers]
+    usedChunks = sorted({index for index in chunkIndices if index is not None})
+    if len(usedChunks) < 2:
+        return []
+    chunkIndices = [usedChunks[0] if index is None else index for index in chunkIndices]
+    ensurePath(chunkDir)
+    chunkPaths = []
+    for chunk in usedChunks:
+        stem = f"Kernels_chunk{chunk}"
+        with open(chunkDir / f"{stem}.h", "w", encoding="utf-8") as header:
+            header.write(CHeader)
+            header.write(_HELPER_HEADER_PREAMBLE)
+            for helper, index in zip(helpers, chunkIndices):
+                if helper.sharedHeader or index == chunk:
+                    _writeLines(header, helper.header)
+        with open(chunkDir / f"{stem}.cpp", "w", encoding="utf-8") as source:
+            source.write(CHeader)
+            source.write(f'#include "{stem}.h"\n')
+            for helper, index in zip(helpers, chunkIndices):
+                if index == chunk:
+                    _writeLines(source, helper.source)
+        chunkPaths.append(chunkDir / f"{stem}.cpp")
+    return chunkPaths
+
+
+def _timedBuildSourceCodeObjectFiles(*args):
+    """buildSourceCodeObjectFiles under the python_kernel_build_src_co timer, which runs
+    concurrently with kernel generation and assembly (see prepareSolutionsAndKernels)."""
+    with timing_context("python_kernel_build_src_co"):
+        return buildSourceCodeObjectFiles(*args)
+
+
+def overlapsHelperCompile() -> bool:
+    """Whether the benchmark helper kernels are compiled while the pools run: only with a pool
+    budget above one, since the compile takes a slot of it (benchmarkPoolSize)."""
+    return not globalParameters["PythonProfile"] and CPUThreadCount() > 1
+
+
+# Most chunks one benchmark helper compile is split into: the compile wall time stops improving
+# beyond 4, while every chunk adds the fixed per-file compile cost.
+MAX_HELPER_CHUNKS = 4
+# Pool budget per helper chunk process. Chunks shorten the helper compile that a build with little
+# codegen waits for, while they run beside the pools. One per 6 gives 4 chunks from a budget of
+# 24 and 2 from CI's 12 (25 CPUs, 4 xdist workers).
+_BUDGET_PER_HELPER_CHUNK = 6
+
+
+def helperCompileJobs() -> int:
+    """How many processes a benchmark helper compile runs at once: its chunks (writeHelpers),
+    each compiled by one process: one per _BUDGET_PER_HELPER_CHUNK of the pool budget, at least
+    one and at most MAX_HELPER_CHUNKS. Only one of them comes out of the pool budget
+    (benchmarkPoolSize); the others oversubscribe it while the compile runs. Without overlap (a
+    budget of one) the compile runs alone, in one piece."""
+    if not overlapsHelperCompile():
+        return 1
+    return max(1, min(MAX_HELPER_CHUNKS, CPUThreadCount() // _BUDGET_PER_HELPER_CHUNK))
+
+
+def benchmarkPoolSize(generateSourcesAndExit: bool) -> int:
+    """Return the CPU budget for a benchmark's shared build stages.
+
+    When the helper compiles overlap (overlapsHelperCompile) they take one slot of the budget
+    (helperCompileExecutor runs one compile at a time), so the pools get one process less. A
+    chunked compile runs helperCompileJobs processes, so it oversubscribes the budget by the
+    others for the few seconds it runs. Reserving a slot for every chunk instead idled them for
+    the whole run and cost builds bound by kernel generation more than the oversubscription:
+    at a budget of 12 (2 chunks), dtl 333 -> 349 s with the slots reserved, 327 s without, and
+    the gains of the builds that wait for the helper compile were the same either way. All pools
+    of the run use that size, also those that never run beside a compile, so the worker pools
+    never change size.
+
+    A sources-only build has the full CPU budget. Python profiling runs inline
+    with a budget of one. The scheduler chooses the pool width from the combined
+    work in a phase and runs a singleton inline.
+    """
+    if globalParameters["PythonProfile"]:
+        return 1
+    budget = CPUThreadCount()
+    if overlapsHelperCompile() and not generateSourcesAndExit:
+        return budget - 1
+    return budget
+
+
+@contextmanager
+def helperCompileExecutor():
+    """The thread that compiles the benchmark helper kernels (Kernels.cpp) of the builds prepared
+    with it (prepareSolutionsAndKernels), one after the other and in the order they were
+    prepared: the compiles take one slot of the pool budget (benchmarkPoolSize),
+    and a step whose helper kernels an earlier step already compiled hits the helper-kernel
+    cache, as when the steps were built one after the other. Leaving the block, also through an
+    exception, waits for the running compile and cancels the queued ones, so no compile is left
+    running."""
+    executor = ThreadPoolExecutor(max_workers=1)
+    try:
+        yield executor
+    finally:
+        executor.shutdown(wait=True, cancel_futures=True)
+
+
+@dataclass
+class BenchmarkKernelBuild:
+    """State shared by the CPU stages for one benchmark step.
+
+    prepareSolutionsAndKernels records the representative kernels, their aliases,
+    output directories and toolchains here. benchmarkKernelStages updates the
+    surviving solutions in place. The coordinator keeps finish until publication
+    so it can join any helper compile before removing the step's scratch files.
+    """
+
+    asmToolchain: object
+    solutions: list
+    kernelWriterAssembly: KernelWriterAssembly
+    splitGSU: bool
+    archNames: Dict[IsaVersion, str]
+    errorTolerant: bool
+    generateSourcesAndExit: bool
+    compress: bool
+    removeTemporaries: bool
+    destRoot: Path
+    assemblyTmpPath: Path
+    asmGroups: list
+    asmKernels: list
+    rocisaData: object
+    outOptions: object
+    poolSize: int
+    # Only this closure survives until publication. It owns the future and scratch
+    # paths without retaining the candidates or the kernel writer.
+    finish: Callable[[], None]
+
+
+def prepareSolutionsAndKernels(
     outputPath,
     asmToolchain,
     srcToolchain,
@@ -678,19 +916,18 @@ def writeSolutionsAndKernels(
     kernelWriterAssembly,
     splitGSU: bool,
     cmdlineArchs: List[str],
+    helperExecutor: ThreadPoolExecutor,
     disableAsmComments: bool=False,
     errorTolerant: bool=False,
     generateSourcesAndExit: bool=False,
     compress: bool=True,
     removeTemporaries: bool=True,
-):
-    if globalParameters["PythonProfile"]:
-        globalParameters["CpuThreads"] = 0
-        printWarning("Python profiling is enabled. CpuThreads set to 0.")
-        import yappi
-        yappi.start()
-
-    codeObjectFiles = []
+) -> BenchmarkKernelBuild:
+    """The first phase of a benchmark step's kernel build: the build directories, the
+    representative assembly kernels to generate, and the helper kernels, written to Kernels.cpp
+    and queued for compiling on helperExecutor (helperCompileExecutor). Their compile only needs
+    the helper kernels, so it runs while the assembly kernels are generated, assembled and
+    linked. With a budget of one there is no slot to spare: the compile then finishes here."""
 
     archNames = archNamesByIsa(cmdlineArchs)
 
@@ -731,107 +968,174 @@ def writeSolutionsAndKernels(
         numAsmKernels = len(asmKernels)
         numKernels = len(asmKernels)
         assert numKernels == numAsmKernels, "Only assembly kernels are supported in TensileLite"
-        memcompress = numAsmKernels > 10000
-        unaryProcessKernelSource = functools.partial(
-            processKernelSource,
-            kernelWriterAssembly,
-            rocisa.rocIsa.getInstance().getData(),
-            outOptions,
-            splitGSU,
-            compress=memcompress,
-        )
-    with timing_context("python_kernel_codegen"):
-        asmResults = _mapKernels(unaryProcessKernelSource, asmKernels)
-    with timing_context("python_kernel_validate"):
-        removeInvalidSolutionsAndKernels(
-            asmResults, asmKernels, solutions, errorTolerant, getVerbosity(), splitGSU
-        )
-        validKeys = {
-            getKernelCompileKey(kernel, splitGSU) for kernel in asmKernels
-        }
-        asmGroups[:] = [group for group in asmGroups if group.key in validKeys]
-        passPostKernelInfoToSolution(
-            asmResults, asmKernels, solutions, splitGSU
-        )
 
-    def assemble(ret):
-        p, isa, wavefrontsize, _ = ret
-        o_path = p.with_suffix(".o")
-        targetGfx = archNames.get(isa) or isaToGfx(isa)
-        _alignAmdgcnTargetToStepping(p, isa, compilerTargetOf(targetGfx, asmToolchain.assembler.path))
-        try:
-            asmToolchain.assembler(targetGfx, wavefrontsize, str(p), str(o_path))
-        except RuntimeError as e:
-            printWarning(f"Failed to assemble {p}: {e}")
-            return
-        if _stinky_asm_verify_wanted(isa):
-            _verify_stinky_asm_comment_vs_elf_text(p, o_path, p.stem)
-        if removeTemporaries:
-            p.unlink()
-
-    unaryWriteAssembly = functools.partial(writeAssembly, assemblyTmpPath)
-    compose = lambda *F: functools.reduce(lambda f, g: lambda x: f(g(x)), F)
-    with timing_context("python_kernel_write_assemble"):
-        ret = ParallelMap2(
-            compose(assemble, unaryWriteAssembly),
-            asmResults,
-            "Writing assembly kernels",
-            return_as="list",
-            multiArg=False,
-        )
-
-    # Remove solutions whose representative kernel failed to assemble.
-    failedKeys = {
-        group.key
-        for group in asmGroups
-        if not (assemblyTmpPath / (group.baseName + ".o")).exists()
-    }
-    if failedKeys:
-        solutions[:] = [s for s in solutions
-                        if getKernelCompileKey(s.getKernels()[0], splitGSU) not in failedKeys]
-        asmGroups[:] = [group for group in asmGroups if group.key not in failedKeys]
-        asmKernels[:] = [group.representative for group in asmGroups]
-
+    # The helper kernels are split into one chunk per helper-compile process, if the compile
+    # can be chunked (it falls back to Kernels.cpp in one piece if the chunked compile fails).
+    chunkCount = 1
+    if not generateSourcesAndExit and supportsChunkedCompile(srcToolchain.compiler, cmdlineArchs):
+        chunkCount = helperCompileJobs()
     with timing_context("python_kernel_write_helpers"):
-        writeHelpers(outputPath, kernelHelperObjs, KERNEL_HELPER_FILENAME_CPP, KERNEL_HELPER_FILENAME_H)
-    srcKernelFile = Path(outputPath) / "Kernels.cpp"
+        chunkPaths = writeHelpers(
+            outputPath,
+            kernelHelperObjs,
+            KERNEL_HELPER_FILENAME_CPP,
+            KERNEL_HELPER_FILENAME_H,
+            chunkCount,
+            buildTmpPath / "helper_chunks",
+        )
+    srcKernelFile = outputPath / "Kernels.cpp"
 
-    if globalParameters["PythonProfile"]:
-        yappi.stop()
-        yappi.get_func_stats().save("yappi_results.profile", type="callgrind")
-        with open("yappi_results.txt", "w") as f:
-            yappi.get_func_stats().print_all(out=f)
-        if globalParameters["CpuThreads"] != 0:
-            with open("yappi_thread_stats.txt", "w") as f:
-                yappi.get_thread_stats().print_all(out=f)
-
+    helperBuild = None
     if not generateSourcesAndExit:
-        with timing_context("python_kernel_build_co"):
-            codeObjectFiles += buildAssemblyCodeObjectFiles(
-                asmToolchain.linker,
-                asmToolchain.bundler,
-                asmGroups,
-                destRoot,
-                assemblyTmpPath,
-                compress,
-                archNames=archNames,
-            )
+        helperBuild = helperExecutor.submit(
+            _timedBuildSourceCodeObjectFiles,
+            srcToolchain.compiler,
+            srcToolchain.bundler,
+            destRoot,
+            objectTmpPath,
+            outputPath,
+            srcKernelFile,
+            cmdlineArchs,
+            chunkPaths,
+        )
+        if not overlapsHelperCompile():
+            with timing_context("python_kernel_build_src_co_wait"):
+                helperBuild.result()
+            helperBuild = None
 
-        with timing_context("python_kernel_build_src_co"):
-            buildSourceCodeObjectFiles(
-                srcToolchain.compiler,
-                srcToolchain.bundler,
-                destRoot,
-                objectTmpPath,
-                outputPath,
-                srcKernelFile,
-                cmdlineArchs,
-            )
+    return BenchmarkKernelBuild(
+        asmToolchain=asmToolchain,
+        solutions=solutions,
+        kernelWriterAssembly=kernelWriterAssembly,
+        splitGSU=splitGSU,
+        archNames=archNames,
+        errorTolerant=errorTolerant,
+        generateSourcesAndExit=generateSourcesAndExit,
+        compress=compress,
+        removeTemporaries=removeTemporaries,
+        destRoot=destRoot,
+        assemblyTmpPath=assemblyTmpPath,
+        asmGroups=asmGroups,
+        asmKernels=asmKernels,
+        rocisaData=rocisa.rocIsa.getInstance().getData(),
+        outOptions=outOptions,
+        poolSize=benchmarkPoolSize(generateSourcesAndExit),
+        finish=functools.partial(_finishBenchmarkKernels, helperBuild, outputPath,
+                                 buildTmpPath if removeTemporaries and not generateSourcesAndExit else None),
+    )
 
-    if removeTemporaries and not generateSourcesAndExit:
-        removeScratch(outputPath, buildTmpPath)
 
-    return codeObjectFiles, numKernels
+def _assembleKernel(assembler, archNames, source, isa, wavefrontSize, removeTemporaries, *,
+                    tolerateAssemblerError=False):
+    """Assemble source into the adjacent .o file for the requested ISA and wavefront.
+
+    Return True on success and remove the source if removeTemporaries is set.
+    An assembler RuntimeError propagates unless tolerateAssemblerError is set,
+    in which case a warning and False let the caller reject that kernel.
+    """
+    obj = source.with_suffix(".o")
+    target = archNames.get(isa) or isaToGfx(isa)
+    _alignAmdgcnTargetToStepping(source, isa, compilerTargetOf(target, assembler.path))
+    try:
+        assembler(target, wavefrontSize, str(source), str(obj))
+    except RuntimeError as error:
+        if not tolerateAssemblerError:
+            raise
+        printWarning(f"Failed to assemble {source}: {error}")
+        return False
+    if _stinky_asm_verify_wanted(isa):
+        _verify_stinky_asm_comment_vs_elf_text(source, obj, source.stem)
+    if removeTemporaries:
+        source.unlink()
+    return True
+
+
+def _writeBenchmarkSource(writer, data, options, splitGSU, asmDir, kernel):
+    """Write the generated .s file in asmDir and return its status and kernel metadata.
+
+    Drop source and header text before returning the result to the coordinator.
+    A generation error returns its status and skips the file write.
+    """
+    result = processKernelSource(writer, data, options, splitGSU, kernel)
+    try:
+        if not result.err:
+            writeAssembly(asmDir, result)
+        return result._replace(src=None, header=None)
+    finally:
+        del result
+        releaseFreedMemory()
+
+
+def _assembleBenchmarkSource(assembler, archNames, asmDir, removeTemporaries, metadata):
+    """Assemble the source named by its generation metadata and report whether assembly succeeded."""
+    try:
+        return _assembleKernel(assembler, archNames, asmDir / f"{metadata.name}.s", metadata.isa,
+                               metadata.wavefrontSize, removeTemporaries, tolerateAssemblerError=True)
+    finally:
+        releaseFreedMemory()
+
+
+def _linkBenchmarkCodeObject(linker, bundler, compress, job, linkThreads):
+    """Link and bundle one benchmark code object using the phase's per-job thread budget."""
+    linkAndBundle(linker, bundler, compress, linkThreads, job)
+
+
+def _linkObjectCount(job) -> int:
+    """Priority key for scheduling larger code-object links first across all groups."""
+    return len(job.objects)
+
+
+def benchmarkKernelStages(build: BenchmarkKernelBuild):
+    """Yield one step's source generation, assembly and link work to the shared phase maps.
+
+    Generation results return in kernel order so validation and resource metadata
+    can be applied to the owning solutions. An assembly failure excludes its
+    compile group and every solution using that key from the linked library.
+    Return the linked code object paths, or an empty list for a sources-only build.
+    The caller joins the separate helper compile through build.finish().
+    """
+    generate = functools.partial(_writeBenchmarkSource, build.kernelWriterAssembly, build.rocisaData,
+                                 build.outOptions, build.splitGSU, build.assemblyTmpPath)
+    results = yield BuildStage(Phase.GENERATE, generate, build.asmKernels)
+
+    with timing_context("python_kernel_validate"):
+        build.asmGroups[:] = [group for group, result in zip(build.asmGroups, results) if not result.err]
+        removeInvalidSolutionsAndKernels(results, build.asmKernels, build.solutions,
+                                         build.errorTolerant, getVerbosity(), build.splitGSU)
+        passPostKernelInfoToSolution(results, build.asmKernels, build.solutions, build.splitGSU)
+    if not results:
+        return []
+
+    assemble = functools.partial(_assembleBenchmarkSource, build.asmToolchain.assembler, build.archNames,
+                                 build.assemblyTmpPath, build.removeTemporaries)
+    assembled = yield BuildStage(Phase.ASSEMBLE, assemble, results)
+    failed = {group.key for group, ok in zip(build.asmGroups, assembled) if not ok}
+    if failed:
+        build.asmGroups[:] = [g for g in build.asmGroups if g.key not in failed]
+        build.solutions[:] = [s for s in build.solutions if all(
+            getKernelCompileKey(k, build.splitGSU) not in failed for k in s.getKernels())]
+    if not build.asmGroups:
+        return []
+
+    codeObjects = []
+    if not build.generateSourcesAndExit:
+        jobs = planAssemblyLinks(build.asmToolchain.linker, build.asmGroups, build.destRoot,
+                                 build.assemblyTmpPath, build.archNames)
+        codeObjects = [job.output for job in jobs]
+        link = functools.partial(_linkBenchmarkCodeObject, build.asmToolchain.linker,
+                                 build.asmToolchain.bundler, build.compress)
+        yield BuildStage(Phase.LINK, link, jobs, passThreads=True,
+                         priorityKey=_linkObjectCount)
+    return codeObjects
+
+
+def _finishBenchmarkKernels(helperBuild, outputPath, scratch):
+    """Join the helper before its files are consumed or its scratch directory is removed."""
+    if helperBuild is not None:
+        with timing_context("python_kernel_build_src_co_wait"):
+            helperBuild.result()
+    if scratch is not None:
+        removeScratch(outputPath, scratch)
 
 
 def writeSolutionsAndKernelsTCL(
@@ -882,14 +1186,7 @@ def writeSolutionsAndKernelsTCL(
 
     def assemble(ret, removeTemporaries: bool):
         asmPath, isa, wavefrontsize, result = ret
-        o_path = asmPath.with_suffix(".o")
-        targetGfx = archNames.get(isa) or isaToGfx(isa)
-        _alignAmdgcnTargetToStepping(asmPath, isa, compilerTargetOf(targetGfx, asmToolchain.assembler.path))
-        asmToolchain.assembler(targetGfx, wavefrontsize, str(asmPath), str(o_path))
-        if _stinky_asm_verify_wanted(isa):
-            _verify_stinky_asm_comment_vs_elf_text(asmPath, o_path, asmPath.stem)
-        if removeTemporaries:
-            asmPath.unlink()
+        _assembleKernel(asmToolchain.assembler, archNames, asmPath, isa, wavefrontsize, removeTemporaries)
         return result
 
     unaryAssemble = functools.partial(assemble, removeTemporaries=removeTemporaries)
@@ -944,9 +1241,18 @@ def writeSolutionsAndKernelsTCL(
             cmdlineArchs,
         )
 
-        results = _mapKernels(
+        # Kernels arrive grouped by logic file, so the largest kernels (those
+        # of the GridBased libraries) land on all workers at once and set the
+        # build's memory peak. A fixed-seed shuffle spreads them over the run.
+        # This lowers the expected number of large kernels in flight together;
+        # it is not a bound on the peak, and a different logic set can still
+        # draw an unlucky order. Results stay aligned with this list, and
+        # nothing downstream depends on the order (code objects link sorted,
+        # kernel info is keyed by kernel name).
+        random.Random(_KERNEL_ORDER_SEED).shuffle(uniqueAsmKernels)
+        results = ParallelMap2(
             compose(unaryAssemble, unaryWriteAssembly, unaryProcessKernelSource),
-            uniqueAsmKernels,
+            uniqueAsmKernels, "Generating assembly kernels", multiArg=False, return_as="list",
         )
         # The link and bundle steps below need no workers; the pool would
         # otherwise sit idle holding the heap it grew during codegen.
@@ -979,7 +1285,7 @@ def generateKernelObjectsFromSolutions(solutions):
     for solution in solutions:
         solutionKernels = solution.getKernels()
         for kernel in solutionKernels:
-            kName = getKeyNoInternalArgs(kernel, False)
+            kName = _dedupeKey(kernel, False)
             if kName not in kernelNames:
                 kernels.append(kernel)
                 kernelNames.add(kName)
@@ -1006,10 +1312,17 @@ def generateKernelHelperObjects(solutions: List[Solution], cxxCompiler: str, isa
     """
     khos = []
     visited = set()
+    nameCallables = kernelObjectNameCallables()
     for solution in solutions:
-        for kernelHelperType, callable in kernelObjectNameCallables():
+        # A CompactSolution carries the names its parse worker computed, so
+        # only the few solutions that introduce a new helper are hydrated.
+        precomputed = getattr(solution, "helperNames", None)
+        if precomputed is not None:
+            perType = precomputed
+        else:
+            perType = [(t, c(solution)) for t, c in nameCallables]
+        for kernelHelperType, names in perType:
             buildMask = []
-            names = callable(solution)
             if names:
                 sortByEnum = lambda x: ("Enum" in x, names.index(x))
                 names = sorted(names, key=sortByEnum, reverse=True)
@@ -1020,7 +1333,7 @@ def generateKernelHelperObjects(solutions: List[Solution], cxxCompiler: str, isa
                     else:
                         buildMask.append(False)
                 if any(buildMask):
-                    kho = initHelperKernelObjects(solution, kernelHelperType, cxxCompiler, isaInfoMap)
+                    kho = initHelperKernelObjects(hydrateSolution(solution), kernelHelperType, cxxCompiler, isaInfoMap)
                     kho = list(itertools.compress(kho, buildMask))
                     if kho:
                         khos.extend(kho)
@@ -1191,7 +1504,13 @@ def generateLogicDataAndSolutions(logicFiles, args, assembler: Assembler, isaInf
     # replace the global collector with this clean aggregate so
     # raiseIfTypeMismatches() can format the existing fatal aggregate error.
     typeMismatchAggregate: dict = {}
-    skippedGemmA2AFusion = 0
+    # The parse workers share this interpreter's environment, so one warning
+    # here covers every table they will keep as row dicts.
+    if not numpyAvailable():
+        printWarning(
+            "NumPy is not installed: matching tables are kept as row dicts, which "
+            "costs the parent several times the memory of the column form"
+        )
     # Every library pulled out of the generator below is retained for the rest
     # of the run, which makes the cyclic collector the dominant cost of this
     # phase (5x) if left running. See deferCyclicGC.
@@ -1200,12 +1519,7 @@ def generateLogicDataAndSolutions(logicFiles, args, assembler: Assembler, isaInf
             _parseLogicFileForLibrary, fIter, "Loading Logics...", return_as="generator"
         )
         for library in parsedLibraries:
-            _, architectureName, problemType, _, _, newLibrary, typeMismatches = library
-            if not _includeGemmA2AFusionProblemType(
-                problemType, args.get("EnableGemmA2AFusion", False)
-            ):
-                skippedGemmA2AFusion += 1
-                continue
+            _, architectureName, _, _, _, newLibrary, typeMismatches = library
             mergeTypeMismatchSnapshot(typeMismatchAggregate, typeMismatches)
 
             if architectureName == "":
@@ -1216,9 +1530,6 @@ def generateLogicDataAndSolutions(logicFiles, args, assembler: Assembler, isaInf
             else:
                 masterLibraries[architectureName] = newLibrary
                 masterLibraries[architectureName].version = args["CodeObjectVersion"]
-
-    if skippedGemmA2AFusion:
-        print1(f"# GEMM+A2A fusion: disabled; filtered {skippedGemmA2AFusion} logic files")
 
     # After all YAML files have been parsed and Solution objects created,
     # fail on any type mismatches that were collected.
@@ -1271,18 +1582,19 @@ def generateLogicDataAndSolutions(logicFiles, args, assembler: Assembler, isaInf
             solIndex.append(sol.index)
         for name, lib in masterLibrary.lazyLibraries.items():
             for _, sol in lib.solutions.items():
-                sol.originalSolution._state["codeObjectFile"] = name
+                _setSolutionState(sol.originalSolution, "codeObjectFile", name)
                 solutions.append(sol.originalSolution)
                 solIndex.append(sol.index)
 
     # Get the solution index and it's codeObjectFile name
     codeObjectFilesIndex = {}
     for solution, index in zip(solutions, solIndex):
-        if "codeObjectFile" in solution._state and solution._state["codeObjectFile"] is not None:
-            if solution._state["codeObjectFile"] in codeObjectFilesIndex:
-                codeObjectFilesIndex[solution._state["codeObjectFile"]] = min(index, codeObjectFilesIndex[solution._state["codeObjectFile"]])
+        coFile = solution.get("codeObjectFile")
+        if coFile is not None:
+            if coFile in codeObjectFilesIndex:
+                codeObjectFilesIndex[coFile] = min(index, codeObjectFilesIndex[coFile])
             else:
-                codeObjectFilesIndex[solution._state["codeObjectFile"]] = index
+                codeObjectFilesIndex[coFile] = index
 
     # Reorder to int: name format
     codeObjectFilesIndex = {v: k for k, v in codeObjectFilesIndex.items()}
@@ -1297,17 +1609,6 @@ def generateLogicDataAndSolutions(logicFiles, args, assembler: Assembler, isaInf
     print1(f"Number of unique solutions: {len(solutions)}")
 
     return solutions, masterLibraries, codeObjectFilesIndex
-
-
-def _includeGemmA2AFusionProblemType(problemType, enabled: bool) -> bool:
-    """Return whether this build admits one library logic's fused A2A solutions.
-
-    Only a fused mode excludes one: a missing key, or no problem type at all,
-    names a logic file that is not fused. Erring this way keeps a problem type that
-    cannot answer the question from emptying the library, which fails far more
-    quietly than building the solutions the gate meant to skip.
-    """
-    return enabled or (problemType or {}).get("FusedA2A", "Disabled") not in ("GemmA2A", "A2AGemm")
 
 
 ################################################################################
@@ -1445,7 +1746,80 @@ def _buildGroupsSeparately(groups: List[List[str]], requestedJobs: int, argv=Non
 
 
 @profile
-def main(argv=None):
+def buildSolutionUidMappings(
+    masterLibraries: Dict[str, MasterSolutionLibrary],
+) -> Dict[str, Dict[int, int]]:
+    """Map each architecture's SolutionUIDs to library indices, lazy libraries included.
+
+    UIDs stored in the logic files must be non-zero and name one solution
+    index per architecture. A UID drawn for this build, because the logic file
+    stores none, is drawn again when another solution index already holds it,
+    and the solution takes the new UID so the written library matches the
+    map. A solution with no ``solutionUidStored`` flag counts as stored.
+
+    Args:
+        masterLibraries: Assembled master library of each architecture.
+
+    Returns:
+        For each architecture with any solution, the map from UID to index.
+
+    Raises:
+        ValueError: If a stored UID is zero or names two solution indices.
+        RuntimeError: If a replacement UID cannot be drawn.
+    """
+    uidMappingPerArch = {}
+    for archName, masterLibrary in masterLibraries.items():
+        archUidMapping: Dict[int, int] = {}
+        uidSources: Dict[int, str] = {}
+        drawn = []
+        for library in (masterLibrary, *masterLibrary.lazyLibraries.values()):
+            for solution in library.solutions.values():
+                if not getattr(solution, "solutionUidStored", True):
+                    drawn.append(solution)
+                    continue
+                uid = solution.solutionUid
+                if uid == 0:
+                    raise ValueError(
+                        f"{solution.srcName}: zero SolutionUID "
+                        f"({archName} library index {solution.index})"
+                    )
+                if uid in archUidMapping and archUidMapping[uid] != solution.index:
+                    raise ValueError(
+                        f"{archName}: duplicate SolutionUID {encode_solution_uid(uid)} in "
+                        f"{uidSources[uid]} and {solution.srcName} "
+                        f"(library indices {archUidMapping[uid]} and {solution.index})"
+                    )
+                archUidMapping[uid] = solution.index
+                uidSources[uid] = solution.srcName
+        # Keyed by (old UID, index) so copies of one solution keep sharing a UID.
+        redrawn: Dict[tuple, int] = {}
+        for solution in drawn:
+            uid = solution.solutionUid
+            if uid in archUidMapping and archUidMapping[uid] != solution.index:
+                key = (uid, solution.index)
+                if key not in redrawn:
+                    redrawn[key] = draw_unused_solution_id(archUidMapping)
+                uid = redrawn[key]
+                solution.solutionUid = uid
+            archUidMapping[uid] = solution.index
+        if archUidMapping:
+            uidMappingPerArch[archName] = archUidMapping
+    return uidMappingPerArch
+
+
+def main(argv: Optional[List[str]] = None) -> Optional[int]:
+    """Run TensileCreateLibrary.
+
+    Args:
+        argv: Command-line arguments; ``sys.argv`` when None.
+
+    Returns:
+        0 after a single-group build, None after building groups separately.
+
+    Raises:
+        ValueError: If a stored SolutionUID is zero or names two solution
+            indices of one architecture.
+    """
     start = timer()
     print1("")
     print1(HR)
@@ -1577,6 +1951,7 @@ def main(argv=None):
     solutions, masterLibraries, libraryMapping = generateLogicDataAndSolutions(
         logicFiles, arguments, asmToolchain.assembler, isaInfoMap
     )
+    uidMappingPerArch = buildSolutionUidMappings(masterLibraries)
     stop_glds = timer()
     print(f"Time to load yaml files (s): {(stop_glds-start_glds):3.2f}")
     # Codegen gets fresh workers rather than ones still holding the heap they
@@ -1630,14 +2005,6 @@ def main(argv=None):
     stop_pki = timer()
     print(f"Time to pass kernel info to library (s): {(stop_pki-start_pki):3.2f}")
 
-    solDict = {}
-    for solution in solutions:
-        solutionKernels = solution.getKernels()
-        for kernel in solutionKernels:
-            kName = getKeyNoInternalArgs(kernel, False)
-            if kName not in solDict:
-                solDict["%s"%kName] = kernel
-
     # The per-arch subdirectories these loops write into were created by
     # writeSolutionsAndKernelsTCL above, from the same requested names; LibraryIO.write
     # does not create them.
@@ -1665,6 +2032,14 @@ def main(argv=None):
                 archDir, "TensileLiteLibrary_lazy_" + archName + "_Mapping"
             )
             LibraryIO.write(archMappingFile, archMapping, "msgpack")
+
+        archUidMapping = uidMappingPerArch.get(archName, {})
+        if archUidMapping:
+            archDir = libraryDir(outputPath, outDir)
+            archUidMappingFile = os.path.join(
+                archDir, "TensileLiteLibrary_lazy_" + archName + "_UidMapping"
+            )
+            LibraryIO.write(archUidMappingFile, archUidMapping, "msgpack")
 
     start_msl = timer()
     for archName, newMasterLibrary in masterLibraries.items():
@@ -1711,6 +2086,7 @@ def main(argv=None):
 
     print(f"Total time (s): {(stop-start):3.2f}")
     print(f"Total kernels processed: {numKernels}")
+    print1(f"CompactSolution fallback reads in parent: {_compact.fallbackReads}")
     print(f"Kernels processed per second: {(numKernels/(stop-start)):3.2f}")
     print(f"KernelHelperObjs: {len(kernelHelperObjs)}")
     return 0

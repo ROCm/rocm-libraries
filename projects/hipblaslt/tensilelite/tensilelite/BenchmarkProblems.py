@@ -23,25 +23,27 @@
 ################################################################################
 
 import hashlib
+import functools
 import json
 import os
 import shutil
 import yaml
 import sys
 import time
-import itertools
 
 import rocisa
 
+from contextlib import contextmanager
 from copy import deepcopy
 from pathlib import Path
-from typing import Dict, List, Optional, TypedDict
+from typing import Callable, Dict, List, NamedTuple, Optional, Tuple, TypedDict
 
 from . import SolutionLibrary, LibraryIO
 from .KernelWriter import DebugConfig
-from .KernelHelperNaming import KernelHelperEnum, initHelperKernelObjects
-from .Toolchain.Component import Assembler
+from .KernelHelperNaming import KernelHelperEnum, HelperKernelObjectsMemo
+from .Toolchain.Component import Assembler, Compiler
 from .SolutionStructs.Problem import ProblemType, ProblemSizes
+from .SolutionStructs import ActivationArgs, BiasTypeArgs, FactorDimArgs, GateTypeArgs
 from .SolutionStructs.Solution import Solution
 from .Common.TypeValidationErrors import ConfigTypeError
 from .SolutionStructs.Validators.MatrixInstruction import matrixInstructionToMIParameters, \
@@ -49,19 +51,22 @@ from .SolutionStructs.Validators.MatrixInstruction import matrixInstructionToMIP
 from .SolutionStructs.Naming import RegisterAllocationMerges, getSolutionNameMin, \
     getKernelNameMin
 
+from .BenchmarkBuild import BuildStage, DeferredExit, EarlyBenchmarkExit, Phase, runBuildStages
 from .BenchmarkStructs import BenchmarkProcess
 from .backends import BackendFactory
 from .backends.config import parse_backend_config
 from .Contractions import ProblemType as ContractionsProblemType
 from .ClientWriter import runClient, writeClientConfig, writeClientConfigIni, getClientExecutablePath
 from .KernelWriterAssembly import KernelWriterAssembly
-from .create_library import copyStaticFiles, libraryDir, tensileLibraryFile, writeSolutionsAndKernels
+from .create_library import BenchmarkKernelBuild, benchmarkPoolSize, copyStaticFiles, \
+        benchmarkKernelStages, helperCompileExecutor, libraryDir, \
+        prepareSolutionsAndKernels, tensileLibraryFile
 from .CustomKernels import getCustomKernelConfig
 from .Toolchain.Assembly import AssemblyToolchain
 from .Toolchain.Source import SourceToolchain
 from .Common import HR, print1, print2, IsaInfo, IsaVersion, \
         printExit, printWarning, ensurePath, tqdm, state, \
-        BENCHMARK_PROBLEMS_DIR, BENCHMARK_DATA_DIR, ParallelMap2
+        BENCHMARK_PROBLEMS_DIR, BENCHMARK_DATA_DIR
 from .Common.Architectures import (ARCH_CAP_OVERRIDES, archNamesByIsa, capOverrideKeyOf,
                                    isaToGfx, gfxToVariants, xnackQualifierOf)
 from .Common.GlobalParameters import globalParameters, startTime
@@ -83,6 +88,11 @@ _KERNEL_NAMING_VERSION = 2
 # selection has a well-defined winner. See the synthetic-perf caveat in
 # tensilelite/Tests/unit/characterization/_codegen/GPU-MOCK.md.
 _CPU_ONLY_SYNTHETIC_GFLOPS = 1000.0
+
+
+def _poolSize():
+    """Use the kernel build's worker count for multi-task solution batches."""
+    return benchmarkPoolSize(globalParameters["GenerateSourcesAndExit"])
 
 
 def _writeSyntheticResultsCSV(resultsFileName, problemSizes, gfxName, numSolutions):
@@ -122,6 +132,23 @@ def _writeSyntheticResultsCSV(resultsFileName, problemSizes, gfxName, numSolutio
     with open(resultsFileName, "w", newline="") as f:
         f.write("\n".join(lines) + "\n")
 
+
+def _updateResultsFileConfig(configPath, resultsFileName):
+    """Update reporting in a cached INI without changing its tile sizes or other settings."""
+    with open(configPath, "r", newline="") as f:
+        lines = [
+            line for line in f
+            if line.partition("=")[0].strip() not in ("results-file", "no-results-file")
+        ]
+    policy = (
+        f"results-file={resultsFileName}\n" if resultsFileName is not None else
+        "no-results-file=True\n"
+    )
+    with open(configPath, "w", newline="") as f:
+        f.write(policy)
+        f.writelines(lines)
+
+
 # 12 hex chars = 48 bits. Birthday-collision likely around 2^24 (~16M) entries
 # in one caches/ dir; tuning sweeps produce <<1k entries, so collision risk is
 # negligible. Lookup re-validates by content so a collision becomes a recompile,
@@ -136,20 +163,31 @@ def _cacheDataMatches(cacheData, benchmarkStep):
     )
 
 
-def cmdLineArchsFor(archNames, isaInfoMap) -> List[str]:
+def cmdLineArchsFor(archNames, isaInfoMap, compiler: Compiler) -> List[str]:
     """The compiler targets a build for these ISAs will actually be given.
 
     A stepping shares its architecture's ISA, so the ISA-derived name would tune
     with the other stepping's compiler target and produce code objects the
     tuned-for silicon cannot load. The requested names win where they cover an
     ISA; the rest fall back to that ISA's own name.
+
+    The targets carry no xnack feature, so the helper kernels are compiled once,
+    xnack-agnostic, as the library build compiles them for GPU_TARGETS; the
+    runtime looks for Kernels.so-000-<arch>.hsaco first. Under a sanitizer the
+    library build asks for xnack+ on the architectures that have it, which the
+    device address sanitizer needs, and so does this.
     """
     buildArchNames = archNamesByIsa(archNames or [])
-    return [
-        var
-        for isa in isaInfoMap.keys()
-        for var in gfxToVariants(buildArchNames.get(isa) or isaToGfx(isa))
-    ]
+    targets = [buildArchNames.get(isa) or isaToGfx(isa) for isa in isaInfoMap.keys()]
+    if any(str(arg).startswith("-fsanitize=") for arg in compiler.default_args):
+        return [_xnackOnTarget(gfx) for gfx in targets]
+    return targets
+
+
+def _xnackOnTarget(gfx: str) -> str:
+    """gfx:xnack+ where gfx has an xnack+ variant, else gfx."""
+    xnackOn = f"{gfx}:xnack+"
+    return xnackOn if xnackOn in gfxToVariants(gfx) else gfx
 
 
 def _computeCacheKey(benchmarkStep, cmdLineArchs, archNames=None):
@@ -248,10 +286,9 @@ def _generate_single_solution(perm, problemType, constantParams, assembler, debu
     This function handles standard permutations without group_ parameter expansion.
     For GA individuals that may have group_ parameters, use the GA backend's equivalent.
 
-    ParallelMap2 hands a worker globalParameters and nothing else, so the rocIsa
-    singleton here has never been init'd and every capability lookup would read a
-    default. Validators that ask the assembly backend what a solution emits need the
-    parent's capabilities to answer the same way the emitter will.
+    A worker receives the global parameters separately from the parent's rocIsa
+    capability data. When rocIsaData is supplied, install it so validators that
+    query the assembly backend see the same capabilities as the kernel emitter.
     """
     if rocIsaData is not None:
         rocisa.rocIsa.getInstance().setData(rocIsaData)
@@ -311,21 +348,34 @@ def _build_and_validate_solution(solution, assembler, debugConfig, isaInfoMap, s
             print(f"Error processing permutation: {e}")
     return None
 
-def _generateForkedSolutions(problemType, constantParams, forkPermutations, assembler: Assembler,
-                             debugConfig: DebugConfig, isaInfoMap: Dict[IsaVersion, IsaInfo]):
-    """Creates a list with a Solution object for each parameter combination in forkPermutations using parallel processing"""
-    print1("# Enumerating Solutions (Parallel)")
+def _candidateSolutionStages(problemType, constantParams, permutations, assembler, debugConfig,
+                             isaInfoMap, customNames=(), internalSupportParams=None, failOnMismatch=False):
+    """Yield one derivation stage for the step's fork permutations and custom kernel names.
 
-    forkIters = zip(
-        forkPermutations,
-        itertools.repeat(problemType),
-        itertools.repeat(constantParams),
-        itertools.repeat(assembler),
-        itertools.repeat(debugConfig),
-        itertools.repeat(isaInfoMap),
-        itertools.repeat(rocisa.rocIsa.getInstance().getData())
-    )
-    raw_solutions = ParallelMap2(_generate_single_solution, forkIters, "fork solutions", return_as="list")
+    Return the valid fork solutions in input order, keeping the first of each
+    duplicate, followed by the accepted custom kernels in the requested order.
+    """
+    data = rocisa.rocIsa.getInstance().getData()
+    deriveFork = functools.partial(_generate_single_solution, problemType=problemType,
+                                   constantParams=constantParams, assembler=assembler, debugConfig=debugConfig,
+                                   isaInfoMap=isaInfoMap, rocIsaData=data)
+    def derive(candidate):
+        if isinstance(candidate, str):  # Custom kernel name, not a fork parameter dictionary.
+            rocisa.rocIsa.getInstance().setData(data)
+            return _generateCustomKernelSolutions(problemType, [candidate], internalSupportParams,
+                                                  failOnMismatch, assembler, debugConfig, isaInfoMap)
+        return deriveFork(candidate)
+
+    forks = list(permutations)
+    category = None
+    if forks and customNames:
+        category = "python_solution_generation"
+    elif forks:
+        category = "python_solgen_forked_solutions"
+    elif customNames:
+        category = "python_solgen_custom_kernels"
+    raw = yield BuildStage(Phase.DERIVE, derive if customNames else deriveFork,
+                           forks + list(customNames), batchLimit=32, timingCategory=category)
 
     # Filter out None and duplicates. Solutions compare by name, and that name
     # records only the register-allocation mode, so two configs with one mode
@@ -333,7 +383,7 @@ def _generateForkedSolutions(problemType, constantParams, forkPermutations, asse
     firstByName = {}
     solutions = []
     merges = RegisterAllocationMerges()
-    for sol in tqdm(raw_solutions, "Remove duplicate solutions"):
+    for sol in tqdm(raw[:len(forks)], "Remove duplicate solutions"):
         if sol is None:
             continue
         first = firstByName.setdefault(sol, sol)
@@ -342,7 +392,11 @@ def _generateForkedSolutions(problemType, constantParams, forkPermutations, asse
         else:
             merges.add(first, sol, str(sol))
     merges.warn("Benchmark it in a separate run.")
-
+    numForked = len(solutions)
+    for custom in raw[len(forks):]:
+        solutions.extend(custom)
+    maxPossible = len(forks) + (len(solutions) - numForked)
+    print1("# Actual Solutions: {} / {} after SolutionStructs\n".format(len(solutions), maxPossible))
     return solutions
 
 
@@ -465,36 +519,29 @@ def _create_solution_from_state(solutionState, problemType,
         print(f"Error creating solution from pool: {e}")
         return None
 
-def _constructAllPoolSolutions(poolEntries, assembler, debugConfig, isaInfoMap):
-    """Construct Solution objects from all matched pool entries in a single parallel pass."""
+def _poolSolutionStages(poolEntries, assembler, debugConfig, isaInfoMap):
+    """Yield the derivation work for one problem type's nonempty list of (file, logic) pairs.
+
+    A worker constructs each solution from a copy of its saved state so the parsed
+    logic can be reused. Return successfully constructed solutions in file and entry order.
+    Duplicate entries remain separate until the kernel builder groups them.
+    """
     problemType = ProblemType(poolEntries[0][1]["ProblemType"], debugConfig.printIndexAssignmentInfo)
+    inputs = [(state, poolFile) for poolFile, data in poolEntries for state in data["Solutions"]]
+    data = rocisa.rocIsa.getInstance().getData()
 
-    allSolStates = []
-    allSrcFiles = []
-    for poolFile, poolData in poolEntries:
-        data = poolData["Solutions"]
-        nSols = len(data)
-        allSolStates.append(data)
-        allSrcFiles.append(itertools.repeat(poolFile, nSols))
-        print1("# Pool file {}: {} solutions".format(poolFile, nSols))
-
-    solIters = zip(
-        itertools.chain.from_iterable(allSolStates),
-        itertools.repeat(problemType),
-        itertools.repeat(debugConfig.splitGSU),
-        itertools.repeat(debugConfig.printSolutionRejectionReason),
-        itertools.repeat(debugConfig.printIndexAssignmentInfo),
-        itertools.repeat(assembler),
-        itertools.repeat(isaInfoMap),
-        itertools.chain.from_iterable(allSrcFiles),
-    )
-    raw = ParallelMap2(_create_solution_from_state, solIters,
-                       "Constructing solutions from {} pool file(s)".format(len(poolEntries)),
-                       return_as="list")
+    def construct(item):
+        rocisa.rocIsa.getInstance().setData(data)
+        solutionState, srcFile = item
+        return _create_solution_from_state(solutionState.copy(), problemType, debugConfig.splitGSU,
+                                           debugConfig.printSolutionRejectionReason,
+                                           debugConfig.printIndexAssignmentInfo, assembler, isaInfoMap, srcFile)
+    raw = yield BuildStage(Phase.DERIVE, construct, inputs, batchLimit=32,
+                           timingCategory="python_solution_pool_construction")
     return [s for s in raw if s is not None]
 
 def _parsePoolFile(poolFile):
-    """Read and parse a pool file. Returns (ptStr, data, poolFile)."""
+    """Read a logic file and return (problem type string, file path, parsed logic)."""
     data = LibraryIO.read(poolFile, customizedLoader=True)
     if isinstance(data, list):
         data = LibraryIO.parseLibraryLogicList(data, poolFile)
@@ -507,13 +554,64 @@ def _loadSolutionPool(solutionPoolFiles):
     Returns {ptStr: [(poolFile, parsedData), ...]}.
     Each file is parsed once; the parsed data is cached for later solution construction.
     """
-    poolIndex = {}
-    for (ptStr, poolFile, data) in ParallelMap2(_parsePoolFile, zip(solutionPoolFiles), "load solution pool", return_as="list"):
-        print2("# Pool file {}: ProblemType={}, {} solutions".format(poolFile, ptStr, len(data["Solutions"])))
-        poolIndex.setdefault(ptStr, []).append((poolFile, data))
-    return poolIndex
+    def indexFiles():
+        entries = yield BuildStage(Phase.INDEX, _parsePoolFile, list(solutionPoolFiles))
+        poolIndex = {}
+        for ptStr, poolFile, data in entries:
+            print2("# Pool file {}: ProblemType={}, {} solutions".format(poolFile, ptStr, len(data["Solutions"])))
+            poolIndex.setdefault(ptStr, []).append((poolFile, data))
+        return poolIndex
 
-def writeBenchmarkFiles(
+    return runBuildStages([indexFiles()], _poolSize())[0].result()
+
+class _BenchmarkFilesContext(NamedTuple):
+    """Inputs retained until a prepared benchmark step writes its remaining files."""
+
+    stepBaseDir: Path
+    solutions: List[Solution]
+    problemSizes: ProblemSizes
+    biasTypeArgs: BiasTypeArgs
+    factorDimArgs: FactorDimArgs
+    activationArgs: ActivationArgs
+    icacheFlushArgs: List[bool]
+    stepName: str
+    solutionSummationSizes: List[int]
+    asmToolchain: AssemblyToolchain
+    sourcePath: Path
+    debugConfig: DebugConfig
+    gateTypeArgs: Optional[GateTypeArgs]
+    deviceId: int
+    gfxName: str
+    isaInfoMap: Dict[IsaVersion, IsaInfo]
+    probSolMap: dict
+    writeResultsFile: bool
+    problemType: ProblemType
+    cmdLineArchs: List[str]
+
+
+class BenchmarkFilesBuild(NamedTuple):
+    """Kernel build state and the writer that turns its linked outputs into benchmark files."""
+
+    kernels: BenchmarkKernelBuild
+    # Write the step library and client INIs once the code objects are ready.
+    finish: Callable[[List[Path]], Tuple[List[str], str]]
+
+
+def writeBenchmarkFiles(*args, **kwargs):
+    """Build a single step's kernels, benchmark library and client configuration.
+
+    Accept the arguments to prepareBenchmarkFiles and supply the helper executor.
+    Wait for the helper build, then return (code object paths, library path), both
+    relative to the step's source directory.
+    """
+    with helperCompileExecutor() as helperExecutor:
+        build = prepareBenchmarkFiles(*args, helperExecutor=helperExecutor, **kwargs)
+        objects = runBuildStages([benchmarkKernelStages(build.kernels)], build.kernels.poolSize)[0].result()
+        build.kernels.finish()
+        return build.finish(objects)
+
+
+def prepareBenchmarkFiles(
         stepBaseDir,
         solutions,
         problemSizes,
@@ -533,8 +631,18 @@ def writeBenchmarkFiles(
         isaInfoMap: Dict[IsaVersion, IsaInfo],
         probSolMap: dict,
         archNames: Optional[List[str]] = None,
-    ):
-    """Write all the files needed for a given benchmarking step"""
+        writeResultsFile: bool = True,
+        *,
+        helperExecutor,
+    ) -> BenchmarkFilesBuild:
+    """Collect a step's kernels and write its C++ helper sources under sourcePath.
+
+    When the build needs helper code objects, queue their compilation on helperExecutor.
+    The returned BenchmarkFilesBuild supplies the state for benchmarkKernelStages and a
+    finish function that takes the linked code object paths and writes the benchmark
+    library and client configuration. Setting writeResultsFile=False configures the
+    client to skip writing a results CSV.
+    """
 
     ensurePath(sourcePath)
     copyStaticFiles(sourcePath)
@@ -545,16 +653,17 @@ def writeBenchmarkFiles(
 
     # get unique kernels and kernel helpers
     with timing_context("python_kernel_bench_setup"):
+        # Helper objects depend on a few solution fields only: build them once per distinct
+        # input; the name-based dedupe below keeps the same helpers in the same order.
+        helperKernelObjects = HelperKernelObjectsMemo(KernelHelperEnum.All,
+                                                      str(asmToolchain.assembler.path),
+                                                      isaInfoMap)
         for solution in tqdm(solutions, "Finding unique solutions"):
             solutionKernels = solution.getKernels()
             for kernel in solutionKernels:
                 kernels.append(kernel)
 
-            solutionHelperKernels = initHelperKernelObjects(solution,
-                                                            KernelHelperEnum.All,
-                                                            str(asmToolchain.assembler.path),
-                                                            isaInfoMap)
-            for ko in solutionHelperKernels:
+            for ko in helperKernelObjects(solution):
                 kname = ko.getKernelName()
                 if kname not in kernelHelperNames:
                     kernelHelperObjs.append(ko)
@@ -562,10 +671,10 @@ def writeBenchmarkFiles(
 
         kernelWriterAssembly = KernelWriterAssembly(asmToolchain.assembler, debugConfig)
 
-        cmdLineArchs = cmdLineArchsFor(archNames, isaInfoMap)
+        cmdLineArchs = cmdLineArchsFor(archNames, isaInfoMap, srcToolchain.compiler)
     # write solution, kernels and CMake
     problemType = solutions[0]["ProblemType"]
-    codeObjectFiles, _= writeSolutionsAndKernels( \
+    kernelBuild = prepareSolutionsAndKernels( \
                             sourcePath,
                             asmToolchain,
                             srcToolchain,
@@ -575,48 +684,120 @@ def writeBenchmarkFiles(
                             kernelWriterAssembly,
                             debugConfig.splitGSU,
                             cmdLineArchs,
+                            helperExecutor,
                             disableAsmComments=globalParameters["DisableAsmComments"],
                             errorTolerant=True,
                             generateSourcesAndExit=globalParameters["GenerateSourcesAndExit"], # put in debug config
                             compress=False,
                             removeTemporaries=not globalParameters["KeepBuildTmp"],
                         )
-    # ^ this is where solutions is mutated
+    context = _BenchmarkFilesContext(
+        stepBaseDir=stepBaseDir,
+        solutions=solutions,
+        problemSizes=problemSizes,
+        biasTypeArgs=biasTypeArgs,
+        factorDimArgs=factorDimArgs,
+        activationArgs=activationArgs,
+        icacheFlushArgs=icacheFlushArgs,
+        stepName=stepName,
+        solutionSummationSizes=solutionSummationSizes,
+        asmToolchain=asmToolchain,
+        sourcePath=sourcePath,
+        debugConfig=debugConfig,
+        gateTypeArgs=gateTypeArgs,
+        deviceId=deviceId,
+        gfxName=gfxName,
+        isaInfoMap=isaInfoMap,
+        probSolMap=probSolMap,
+        writeResultsFile=writeResultsFile,
+        problemType=problemType,
+        cmdLineArchs=cmdLineArchs,
+    )
+    finish = functools.partial(_finishBenchmarkFiles, context)
+    return BenchmarkFilesBuild(kernelBuild, finish)
+
+
+def _indexAndWriteSolutions(solutions, filename, step, splitGSU):
+    """Assign final indices and minimal names to surviving solutions and write them to filename."""
+    with timing_context("python_solution_indexing"):
+        for index, solution in enumerate(solutions):
+            solution["SolutionIndex"] = index
+            solution["SolutionNameMin"] = getSolutionNameMin(solution, splitGSU)
+            solution["KernelNameMin"] = getKernelNameMin(solution, splitGSU)
+            if isinstance(solution, dict):
+                solution.pop("_StinkyTofuParameters", None)
+            else:
+                solution.dropStinkyTofuParameters()
+    with timing_context("python_write_solutions"):
+        LibraryIO.writeSolutions(filename, step.problemSizes, step.biasTypeArgs, step.activationArgs,
+                                 solutions, gateTypeArgs=getattr(step, "gateTypeArgs", None))
+
+
+def _writeBuiltSolutions(writeFiles, solutions, filename, step, splitGSU, data, objects):
+    """Write the benchmark files, then number the surviving solutions and save them to filename.
+
+    Restore the supplied rocIsa data when writing in a worker. Return the code object
+    and library paths from writeFiles. A batched build supplies a staging filename
+    so the coordinator can publish the solutions YAML after the helper succeeds.
+    """
+    if data is not None:
+        rocisa.rocIsa.getInstance().setData(data)
+    with timing_context("python_kernel_compilation"):
+        files = writeFiles(objects)
+    _indexAndWriteSolutions(solutions, filename, step, splitGSU)
+    return files
+
+
+def _raiseNoBuiltSolutions():
+    message = "No valid solutions found"
+    print(f"Tensile::FATAL: {message}", flush=True)
+    raise RuntimeError(message)
+
+
+def _finishBenchmarkFiles(context: _BenchmarkFilesContext, codeObjectFiles):
+    """Write the benchmark library and configure its client with the linked code objects.
+
+    Return (code object paths, library path) relative to context.sourcePath for use
+    in the cache manifest. The caller supplies the solutions that survived compilation.
+    """
+    if not context.solutions:
+        _raiseNoBuiltSolutions()
+
     with timing_context("python_kernel_bench_postprocess"):
         with timing_context("python_benchpost_naming"):
-            for s in solutions:
-                s["SolutionNameMin"] = getSolutionNameMin(s, debugConfig.splitGSU)
-                s["KernelNameMin"]   = getKernelNameMin(s, debugConfig.splitGSU)
+            for s in context.solutions:
+                s["SolutionNameMin"] = getSolutionNameMin(s, context.debugConfig.splitGSU)
+                s["KernelNameMin"]   = getKernelNameMin(s, context.debugConfig.splitGSU)
 
             # Benchmark builds always target a single base arch; pick its subdir.
-            newLibraryDir = ensurePath(libraryDir(sourcePath, cmdLineArchs[0]))
+            newLibraryDir = ensurePath(libraryDir(context.sourcePath, context.cmdLineArchs[0]))
             newLibraryFile = os.path.join(newLibraryDir, "TensileLibrary")
             libraryExt = ".yaml" if globalParameters["LibraryFormat"] == "yaml" else ".dat"
             newLibraryFileFull = newLibraryFile + libraryExt
 
         with timing_context("python_benchpost_lib_construction"):
             newLibrary = SolutionLibrary.MasterSolutionLibrary.BenchmarkingLibrary(
-                             solutions,
-                             asmToolchain.assembler,
-                             debugConfig.splitGSU,
-                             debugConfig.printSolutionRejectionReason,
-                             debugConfig.printIndexAssignmentInfo,
-                             isaInfoMap,
+                             context.solutions,
+                             context.asmToolchain.assembler,
+                             context.debugConfig.splitGSU,
+                             context.debugConfig.printSolutionRejectionReason,
+                             context.debugConfig.printIndexAssignmentInfo,
+                             context.isaInfoMap,
                          )
-            newLibrary.applyNaming(debugConfig.splitGSU)
+            newLibrary.applyNaming(context.debugConfig.splitGSU)
 
         with timing_context("python_benchpost_library_write"):
             LibraryIO.write(newLibraryFile, state(newLibrary), globalParameters["LibraryFormat"])
 
-        codeObjectFiles = [os.path.relpath(f, sourcePath) \
+        codeObjectFiles = [os.path.relpath(f, context.sourcePath)
                 for f in codeObjectFiles]
-        libraryFileRel = os.path.relpath(newLibraryFileFull, sourcePath)
+        libraryFileRel = os.path.relpath(newLibraryFileFull, context.sourcePath)
 
         with timing_context("python_benchpost_client_config"):
-            if "TileAwareSelection" in problemType and problemType["TileAwareSelection"]:
+            if "TileAwareSelection" in context.problemType and context.problemType["TileAwareSelection"]:
                 maxMacroTile0 = 0
                 maxMacroTile1 = 0
-                for solution in solutions:
+                for solution in context.solutions:
                     macroTile0 = solution["MacroTile0"]
                     macroTile1 = solution["MacroTile1"]
                     if macroTile0 > maxMacroTile0:
@@ -626,31 +807,149 @@ def writeBenchmarkFiles(
                 idealM = 36 * maxMacroTile0
                 idealN = 36 * maxMacroTile1
                 idealSizes = []
-                if problemType["Batched"]:
-                    for idealK in solutionSummationSizes:
+                if context.problemType["Batched"]:
+                    for idealK in context.solutionSummationSizes:
                         idealSize = {"Exact": [idealM, idealN, 1, idealK]}
                         idealSizes.append(idealSize)
                 else:
-                    for idealK in solutionSummationSizes:
+                    for idealK in context.solutionSummationSizes:
                         idealSize = {"Exact": [idealM, idealN, idealK]}
                         idealSizes.append(idealSize)
-                idealProblemSizes = ProblemSizes(problemType, idealSizes)
-                writeClientConfig(True, solutions, idealProblemSizes, biasTypeArgs, \
-                                  factorDimArgs, activationArgs, icacheFlushArgs, stepName, stepBaseDir, \
-                                  newLibrary, codeObjectFiles, True, deviceId, gfxName, \
-                                  libraryFile=newLibraryFileFull, gateTypeArgs=gateTypeArgs, probSolMap=probSolMap,
-                                  sourceDir=str(sourcePath))
+                idealProblemSizes = ProblemSizes(context.problemType, idealSizes)
+                writeClientConfig(
+                    True, context.solutions, idealProblemSizes, context.biasTypeArgs,
+                    context.factorDimArgs, context.activationArgs, context.icacheFlushArgs,
+                    context.stepName, context.stepBaseDir, newLibrary, codeObjectFiles, True,
+                    context.deviceId, context.gfxName, libraryFile=newLibraryFileFull,
+                    gateTypeArgs=context.gateTypeArgs, probSolMap=context.probSolMap,
+                    sourceDir=str(context.sourcePath), writeResultsFile=context.writeResultsFile,
+                )
             else:
-                writeClientConfig(True, solutions, problemSizes, biasTypeArgs, \
-                                  factorDimArgs, activationArgs, icacheFlushArgs, stepName, stepBaseDir, \
-                                  newLibrary, codeObjectFiles, False, deviceId, gfxName, \
-                                  libraryFile=newLibraryFileFull, gateTypeArgs=gateTypeArgs, probSolMap=probSolMap,
-                                  sourceDir=str(sourcePath))
-
-    if len(solutions) == 0:
-        printExit("write solutions and kernels results 0 valid soultion.")
+                writeClientConfig(
+                    True, context.solutions, context.problemSizes, context.biasTypeArgs,
+                    context.factorDimArgs, context.activationArgs, context.icacheFlushArgs,
+                    context.stepName, context.stepBaseDir, newLibrary, codeObjectFiles, False,
+                    context.deviceId, context.gfxName, libraryFile=newLibraryFileFull,
+                    gateTypeArgs=context.gateTypeArgs, probSolMap=context.probSolMap,
+                    sourceDir=str(context.sourcePath), writeResultsFile=context.writeResultsFile,
+                )
 
     return codeObjectFiles, libraryFileRel
+
+
+class _GroupCollection(NamedTuple):
+    """Collect a group's results after its steps have finished."""
+
+    benchmarkErrors: int
+    collect: Callable[[int], None]
+
+
+class _StepBatch:
+    """Build independent benchmark steps together and collect their results in YAML order.
+
+    addStep reserves a step's cache directory and endGroup registers its result
+    destination. Callers use buildsInto and collectsInto to flush the batch before
+    a later step reads or overwrites a pending output. finish runs one all-group
+    map per CPU phase, then publishes steps, runs clients and collects groups in
+    registration order. C++ helpers use the batch's ordered background executor.
+    """
+
+    def __init__(self, helperExecutor):
+        self.helperExecutor = helperExecutor
+        self._workflows = []
+        self._pending = []
+        self._cacheDirs = set()
+        self._resultsFiles = set()
+        self._failedSteps = 0
+
+    def addStep(self, cacheDir, workflow):
+        """Reserve cacheDir and register the step's build workflow for the next finish call.
+
+        The generator yields CPU stages and returns a callable that publishes the
+        step and produces (results CSV path, client return code). A cache hit can
+        return that callable without yielding any kernel work.
+        """
+        self._cacheDirs.add(cacheDir)
+        self._pending.append(len(self._workflows))
+        self._workflows.append(workflow)
+
+    def endGroup(self, newResultsFileName, benchmarkErrors: int, collect: Callable[[int], None]):
+        """The steps added since the last group end make a problem size group whose results go to
+        newResultsFileName: collect(errors) runs after them, with errors = benchmarkErrors plus
+        their failed client runs."""
+        self._resultsFiles.add(newResultsFileName)
+        self._pending.append(_GroupCollection(benchmarkErrors=benchmarkErrors, collect=collect))
+
+    def buildsInto(self, cacheDir) -> bool:
+        """Whether an unfinished step builds into cacheDir."""
+        return cacheDir in self._cacheDirs
+
+    def collectsInto(self, newResultsFileName) -> bool:
+        """Whether an unfinished group's results go to newResultsFileName."""
+        return newResultsFileName in self._resultsFiles
+
+    def finish(self):
+        """Build the pending steps and collect group results. Return whether any events were pending.
+
+        Detach the pending work first so a second call cannot replay a partially
+        published batch. Read build outcomes in YAML order. A build exception stops
+        publication at that step. A nonzero client return code counts toward its
+        group's errors when the group is collected.
+        """
+        workflows, self._workflows = self._workflows, []
+        pending, self._pending = self._pending, []
+        self._cacheDirs.clear()
+        self._resultsFiles.clear()
+        outcomes = runBuildStages(workflows, _poolSize(), timeCompilation=True)
+        ranEarlier = False
+        for event in pending:
+            if isinstance(event, int):
+                try:
+                    finish = outcomes[event].result()
+                except SystemExit as error:
+                    if ranEarlier:
+                        raise EarlyBenchmarkExit(error.code) from error
+                    raise
+                _, returncode = finish()
+                ranEarlier = True
+                if returncode:
+                    self._failedSteps += 1
+            else:
+                event.collect(event.benchmarkErrors + self._failedSteps)
+                self._failedSteps = 0
+                ranEarlier = True
+        return bool(pending)
+
+
+@contextmanager
+def _stepBatchFor(batchSteps: bool):
+    """Yield the batch for independent steps, or None for a result-dependent backend.
+
+    Finish registered work on normal exit and before propagating a preparation
+    error. If printExit already printed its reason, report it again by reference
+    after the earlier steps' output. An exception during finish stops publication
+    at the failing step. Leaving the helper executor cancels queued compiles and
+    waits for any compile already running.
+    """
+    try:
+        with helperCompileExecutor() as helperExecutor:
+            stepBatch = _StepBatch(helperExecutor) if batchSteps else None
+            try:
+                yield stepBatch
+            except SystemExit as error:
+                if stepBatch is not None and stepBatch.finish():
+                    raise EarlyBenchmarkExit(error.code) from error
+                raise
+            except Exception:
+                if stepBatch is not None:
+                    stepBatch.finish()
+                raise
+            if stepBatch is not None:
+                stepBatch.finish()
+    except EarlyBenchmarkExit as error:
+        if error.code not in (None, 0):
+            print("Tensile::FATAL: stopped by the error above.", flush=True)
+        raise
 
 
 def _benchmarkProblemType(backendConfig, problemTypeConfig, problemSizeGroupConfig, problemSizeGroupIdx,
@@ -662,13 +961,20 @@ def _benchmarkProblemType(backendConfig, problemTypeConfig, problemSizeGroupConf
                          buildOnly: bool = False,
                          solutionPoolIndex: dict = None,
                          archNames: Optional[List[str]] = None,
+                         writeResultsFile: bool = True,
+                         stepBatch: Optional["_StepBatch"] = None,
     ):
     """Run the benchmarking for a single entry in the BenchmarkProblems of a TensileLite config
 
     Args:
         buildOnly: If True, generate and build kernels but skip benchmarking.
-        solutionPoolIndex: Dict mapping ProblemType string to pool file path.
-            Only the matched file's solutions are constructed (on demand).
+        solutionPoolIndex: Mapping from a ProblemType string to parsed logic files.
+            Only entries for the current problem type are constructed.
+        writeResultsFile: If False, the client writes no results CSV
+            (ClientParameters.ini sets no-results-file).
+        stepBatch: Register independent step workflows for the caller to build
+            and finish together. The returned failure count covers synchronous
+            client runs only.
     """
     if solutionPoolIndex is None:
         solutionPoolIndex = {}
@@ -705,7 +1011,10 @@ def _benchmarkProblemType(backendConfig, problemTypeConfig, problemSizeGroupConf
     print1("# Done Creating BenchmarkProcess Object")
     print1(HR)
 
-    for benchmarkStepIdx in range(0, totalBenchmarkSteps):
+    def runStep(benchmarkStepIdx):
+        """One benchmark step. A function of its own, so that the functions it leaves in
+        stepBatch keep this step's variables."""
+        nonlocal resultsFileBaseFinal
         benchmarkStep = benchmarkProcess[benchmarkStepIdx]
         stepName = str(benchmarkStep)
         shortName = stepName
@@ -742,10 +1051,14 @@ def _benchmarkProblemType(backendConfig, problemTypeConfig, problemSizeGroupConf
 
         # check if a solution cache exists and if it matches our solution parameters
         cacheKey = _computeCacheKey(
-            benchmarkStep, cmdLineArchsFor(archNames, isaInfoMap), archNames
+            benchmarkStep, cmdLineArchsFor(archNames, isaInfoMap, srcToolchain.compiler), archNames
         )
         cacheDir = os.path.join(stepBaseDir, "caches", cacheKey)
         sourcePath = Path(cacheDir) / "source"
+        if stepBatch is not None and stepBatch.buildsInto(cacheDir):
+            # An earlier step of the batch builds into the same directory (the cache key leaves
+            # out the problem sizes): finish it before this step resets or reads the directory.
+            stepBatch.finish()
         
         with timing_context("python_cache_check"):
             cacheValid = False
@@ -759,53 +1072,113 @@ def _benchmarkProblemType(backendConfig, problemTypeConfig, problemSizeGroupConf
                 elif os.path.isdir(os.path.join(stepBaseDir, "caches")):
                     printWarning("Cache data does not match config: redoing solution generation")
 
-        # Pre-compute benchmark runner helper
-        def benchmark_runner(solutions, isCached=False, buildOnly=False):
-            """Compile and benchmark the given solutions.
-            
-            This function is backend-agnostic: receives pre-computed solutions
-            and handles compilation, library creation, and benchmarking.
-            
-            Args:
-                solutions: List of Solution objects to compile and benchmark
-                isCached: If True, indicates that the solutions are cached
-                buildOnly: If True, skip benchmarking and only compile
-                
-            Returns:
-                - resultsFileName: Path to benchmark results CSV
-                - returncode: Benchmark client return code (0=success)
+        def noValidSolutionsMessage():
+            msg = "Your parameters resulted in 0 valid solutions."
+            if debugConfig.printSolutionRejectionReason:
+                msg += "\nExamine reject and backtrace messages above to see why" \
+                        "and where solutions were rejected."
+            else:
+                msg += "\nYou should re-run with \"PrintSolutionRejectionReason: True\"" \
+                        "to see why each parameter combination was rejected."
+            return msg
+
+        def buildStep(solutions, isCached, buildOnly, helperExecutor):
+            """Build precomputed solutions for one step and return its finish callable.
+
+            Yield the kernel and file-writing stages and stage the solutions YAML
+            for publication in YAML order. Queue C++ helper compiles on helperExecutor.
+            A cache hit goes straight to finishStep.
             """
-            nonlocal benchmarkTestFails, codeObjectFiles, cachedLibraryFile
-            
+            complete = None
+            stagedSolutions = None
+            files = None
+            numSolutions = 1
             if not isCached:
-                 # New compiles always go to the hash-keyed dir, never overwrite legacy in place.
+                # New compiles always go to the hash-keyed dir, never overwrite legacy in place.
                 _resetCacheDir(cacheDir)
                 ensurePath(sourcePath)
                 # handle no valid solutions
                 if not solutions:
-                    msg = "Your parameters resulted in 0 valid solutions."
-                    if debugConfig.printSolutionRejectionReason:
-                        msg += "\nExamine reject and backtrace messages above to see why" \
-                                "and where solutions were rejected."
-                    else:
-                        msg += "\nYou should re-run with \"PrintSolutionRejectionReason: True\"" \
-                                "to see why each parameter combination was rejected."
-                    printExit(msg)
+                    return DeferredExit(functools.partial(printExit, noValidSolutionsMessage()))
 
                 for solution in solutions:
                     print2("#    ({}:{}) {}".format(0, 0, getSolutionNameMin(solution, debugConfig.splitGSU)))
                 print2(HR)
 
-                # write benchmarkFiles (kernel generation and compilation)
                 prevCount = len(solutions)
+                filesArgs = (stepBaseDir, solutions, \
+                        benchmarkStep.problemSizes, benchmarkStep.biasTypeArgs, \
+                        benchmarkStep.factorDimArgs, benchmarkStep.activationArgs, \
+                        benchmarkStep.icacheFlushArgs, shortName, [], asmToolchain, srcToolchain, \
+                        sourcePath, debugConfig, getattr(benchmarkStep, "gateTypeArgs", None), deviceId, gfxName, isaInfoMap, probSolMap, archNames)
                 with timing_context("python_kernel_compilation"):
-                    codeObjectFiles, libraryFileRel = writeBenchmarkFiles(stepBaseDir, solutions, \
-                            benchmarkStep.problemSizes, benchmarkStep.biasTypeArgs, \
-                            benchmarkStep.factorDimArgs, benchmarkStep.activationArgs, \
-                            benchmarkStep.icacheFlushArgs, shortName, [], asmToolchain, srcToolchain, \
-                            sourcePath, debugConfig, getattr(benchmarkStep, "gateTypeArgs", None), deviceId, gfxName, isaInfoMap, probSolMap, archNames)
-                # ^ this mutates solutions
+                    filesBuild = prepareBenchmarkFiles(*filesArgs, writeResultsFile=writeResultsFile,
+                                                       helperExecutor=helperExecutor)
+                objects = yield from benchmarkKernelStages(filesBuild.kernels)
+                if not solutions:
+                    def exitNoSolutions():
+                        with timing_context("python_kernel_compilation"):
+                            filesBuild.kernels.finish()
+                        _raiseNoBuiltSolutions()
+                    return DeferredExit(exitNoSolutions)
+                # Data/<step>.yaml is also read and updated by cache hits. Publish it
+                # in order after the helper succeeds, together with the cache manifest.
+                stagedSolutions = os.path.join(cacheDir, "pending-solutions.yaml")
+                write = functools.partial(_writeBuiltSolutions, filesBuild.finish, solutions,
+                                          stagedSolutions, benchmarkStep, debugConfig.splitGSU,
+                                          filesBuild.kernels.rocisaData)
+                files, = yield BuildStage(Phase.WRITE, write, [objects])
+                complete = filesBuild.kernels.finish
+                numSolutions = len(solutions)
+                print1("# Actual Solutions: {} / {} after KernelWriter".format(numSolutions, prevCount))
 
+            return functools.partial(finishStep, isCached, buildOnly, files, complete, stagedSolutions,
+                                     numSolutions)
+
+        def scheduleSolutions(stages, isCached, buildOnly):
+            """Register candidate derivation and the resulting kernel build as one batched step."""
+            def workflow():
+                solutions = yield from stages
+                return (yield from buildStep(solutions, isCached, buildOnly, stepBatch.helperExecutor))
+            stepBatch.addStep(cacheDir, workflow())
+
+        def benchmark_runner(solutions, isCached=False, buildOnly=False):
+            """Build and benchmark the solutions supplied by an optimization backend.
+
+            isCached reuses the step's library and code objects. buildOnly prepares
+            the files and skips the client run. With stepBatch, register the workflow
+            and return None. Otherwise finish synchronously and return
+            (results CSV path, client return code). The code is zero when the client
+            succeeds or its run is skipped.
+            """
+            nonlocal benchmarkTestFails
+            if stepBatch is not None:
+                stepBatch.addStep(cacheDir, buildStep(solutions, isCached, buildOnly, stepBatch.helperExecutor))
+                return None
+            with helperCompileExecutor() as helperExecutor:
+                step = buildStep(solutions, isCached, buildOnly, helperExecutor)
+                finish = runBuildStages([step], _poolSize(), timeCompilation=True)[0].result()
+                resultsFileName, returncode = finish()
+            if returncode:
+                benchmarkTestFails += 1
+            return resultsFileName, returncode
+
+        def finishStep(isCached, buildOnly, files, complete, stagedSolutions, numSolutions):
+            """Publish or restore this step's files before running its benchmark client.
+
+            For a batched build, join the helper before publishing the staged
+            solutions YAML and cache manifest. On a cache hit, refresh the client
+            configuration for this step's problem sizes. Return the results CSV
+            path and the client return code, including zero for a skipped run.
+            """
+            nonlocal codeObjectFiles, cachedLibraryFile
+
+            if not isCached:
+                if complete is not None:
+                    with timing_context("python_kernel_compilation"):
+                        complete()
+                    os.replace(stagedSolutions, solutionsFileName)
+                codeObjectFiles, libraryFileRel = files
                 # write cache data
                 with timing_context("python_write_cache"):
                     cachePath = os.path.join(cacheDir, "cache.yaml")
@@ -822,18 +1195,7 @@ def _benchmarkProblemType(backendConfig, problemTypeConfig, problemSizeGroupConf
                     }
                     LibraryIO.writeYAML(cachePath, cacheData)
 
-                print1("# Actual Solutions: {} / {} after KernelWriter\n" \
-                        .format(len(solutions), prevCount ))
-
-                # add SolutionIndex and SolutionNameMin into benchmark yaml
-                with timing_context("python_solution_indexing"):
-                    for i in range(0, len(solutions)):
-                        solution = solutions[i]
-                        solution["SolutionIndex"] = i
-                        solution["SolutionNameMin"] = getSolutionNameMin(solution, debugConfig.splitGSU)
-                        solution["KernelNameMin"]   = getKernelNameMin(solution, debugConfig.splitGSU)
             else:
-                solutions = None
                 print1("# Using cached solution data")
 
                 ssProblemType = ProblemType(problemTypeConfig, debugConfig.printIndexAssignmentInfo)
@@ -853,21 +1215,19 @@ def _benchmarkProblemType(backendConfig, problemTypeConfig, problemSizeGroupConf
                 writeClientConfigIni(True, benchmarkStep.problemSizes, benchmarkStep.biasTypeArgs,
                                     benchmarkStep.factorDimArgs, benchmarkStep.activationArgs,
                                     benchmarkStep.icacheFlushArgs, conProblemType,
-                                    sourcePath, codeObjectFiles, resultsFileName,
+                                    sourcePath, codeObjectFiles,
+                                    resultsFileName if writeResultsFile else None,
                                     outFile, deviceId, gfxName, libraryFile=cachedLibraryFile,
                                     gateTypeArgs=getattr(benchmarkStep, "gateTypeArgs", None), probSolMap=probSolMap)
+                if enableTileSelection:
+                    _updateResultsFileConfig(
+                        sourcePath / "ClientParameters_Granularity.ini",
+                        resultsFileBase + "_Granularity.csv" if writeResultsFile else None,
+                    )
 
-            # I think the size portion of this yaml could be removed,
-            # but for now it's needed, so we update it even in the cache case
-            with timing_context("python_write_solutions"):
-                # Tuning-only: names above already carry its tag; keep the values out of the yaml.
-                for s in solutions or []:
-                    if isinstance(s, dict):
-                        s.pop("_StinkyTofuParameters", None)
-                    else:
-                        s.dropStinkyTofuParameters()
-                LibraryIO.writeSolutions(solutionsFileName, benchmarkStep.problemSizes, benchmarkStep.biasTypeArgs,
-                    benchmarkStep.activationArgs, solutions, gateTypeArgs=getattr(benchmarkStep, "gateTypeArgs", None), cache=isCached)
+                with timing_context("python_write_solutions"):
+                    LibraryIO.writeSolutions(solutionsFileName, benchmarkStep.problemSizes, benchmarkStep.biasTypeArgs,
+                        benchmarkStep.activationArgs, None, gateTypeArgs=getattr(benchmarkStep, "gateTypeArgs", None), cache=True)
 
             returncode = 0
             # run benchmarking client
@@ -880,21 +1240,28 @@ def _benchmarkProblemType(backendConfig, problemTypeConfig, problemSizeGroupConf
 
                 if enableTileSelection:
                     configPaths.append(str(sourcePath / "ClientParameters_Granularity.ini"))
+                # A results CSV left by an earlier run into this output directory
+                # (reached here only with ForceRedoBenchmarkProblems) would otherwise be
+                # copied to 2_BenchmarkData as this run's results.
+                if not writeResultsFile:
+                    for staleFile in (resultsFileName, resultsFileBase + "_Granularity.csv"):
+                        if os.path.isfile(staleFile):
+                            os.remove(staleFile)
                 returncode = runClient(libraryLogicPath, forBenchmark, enableTileSelection, srcToolchain.compiler, cCompiler, shortNamePath, configPaths=configPaths,
-                                       deviceScalarAlphaModes=benchmarkStep.deviceScalarAlphaModes)
+                                       deviceScalarAlphaModes=benchmarkStep.deviceScalarAlphaModes,
+                                       pureGemmCallModes=getattr(benchmarkStep, "pureGemmCallModes", None))
 
                 # --cpu-only plumbing: runClient covered the config/run-script writing then
                 # stubbed the device launch (returncode 0). The device never produced a perf
                 # CSV, so synthesize a deterministic one here in the addFromCSV schema. We are
                 # inside the `not os.path.exists(resultsFileName)` branch, so this honors the
-                # existing skip-if-already-benchmarked guard.
-                if globalParameters["CpuOnly"]:
-                    numSolutions = len(solutions) if solutions else 1
+                # existing skip-if-already-benchmarked guard. It stands in for the client's
+                # CSV, so it is written only when the client would write one.
+                if globalParameters["CpuOnly"] and writeResultsFile:
                     _writeSyntheticResultsCSV(resultsFileName, benchmarkStep.problemSizes,
                                             gfxName, numSolutions)
 
                 if returncode:
-                    benchmarkTestFails += 1
                     printWarning("BenchmarkProblems: Benchmark Process exited with code {}" \
                             .format(returncode))
             else:
@@ -926,19 +1293,22 @@ def _benchmarkProblemType(backendConfig, problemTypeConfig, problemSizeGroupConf
             "solutionPoolIndex": solutionPoolIndex,
         }
 
-        backend.run(
-            backendConfig.get("Config", {}),
-            benchmark_config,
-            benchmark_runner,
-            cacheValid=cacheValid,
-            buildOnly=buildOnly,
-        )
+        plan = backend.planSolutions(benchmark_config, cacheValid) if stepBatch is not None else None
+        if plan is not None:
+            stages, isCached = plan
+            scheduleSolutions(stages, isCached, buildOnly)
+        else:
+            backend.run(backendConfig.get("Config", {}), benchmark_config, benchmark_runner,
+                        cacheValid=cacheValid, buildOnly=buildOnly)
 
         # End Iteration
         currentTime = time.time()
         elapsedTime = currentTime - startTime
         print1("{}\n# {}\n# {}: End - {:.3f}s\n{}\n" \
                 .format(HR, groupName, shortName, elapsedTime, HR))
+
+    for benchmarkStepIdx in range(0, totalBenchmarkSteps):
+        runStep(benchmarkStepIdx)
 
     return (resultsFileBaseFinal, benchmarkTestFails)
 
@@ -960,6 +1330,7 @@ def main(
     buildOnly: bool = False,
     solutionPoolFiles: list = None,
     archNames: Optional[List[str]] = None,
+    hasLibraryLogic: bool = True,
 ):
     """Entry point for the "BenchmarkProblems" section of a TensileLite config yaml
 
@@ -970,6 +1341,11 @@ def main(
             instead of generating from ForkParameters.
         archNames: The gfx names this build was asked for, when the caller knows
             them. Needed to tune a stepping, whose ISA cannot name its target.
+        hasLibraryLogic: Whether the config has a LibraryLogic section, which reads
+            the results CSVs. When neither LibraryLogic nor the backend reads the CSV
+            and ForceResultsFile is off, the client omits it, so a rerun with
+            ForceRedoBenchmarkProblems=False benchmarks again: the results CSV is the
+            "already benchmarked" marker.
     """
     if config is None:
         print(f'No config specified in {globalParameters["ConfigPath"]}, built client only')
@@ -977,18 +1353,14 @@ def main(
 
     # Parse and validate backend config using shared contract
     backend = parse_backend_config(backend if backend else None)
+    backend_name = backend["Name"]
+    backendImpl = BackendFactory.create(backend_name)
+    usesBenchmarkResults = backendImpl.uses_benchmark_results()
+    writeResultsFile = globalParameters["ForceResultsFile"] or hasLibraryLogic or usesBenchmarkResults
 
-    # Load solution pool index if provided and supported by the backend
-    solutionPoolIndex = None
-    if solutionPoolFiles:
-        backend_name = str(backend.get("Name", "tensile")).lower()
-        if BackendFactory.create(backend_name).supports_solution_pool():
-            solutionPoolIndex = _loadSolutionPool(solutionPoolFiles)
-        else:
-            printWarning(f"Backend '{backend_name}' does not support solution pools; ignoring provided pool files.")
-            solutionPoolFiles = None
-
-    benchmarkDataPath = ensurePath(outputPath / BENCHMARK_DATA_DIR)
+    if solutionPoolFiles and not backendImpl.supports_solution_pool():
+        printWarning(f"Backend '{backend_name}' does not support solution pools; ignoring provided pool files.")
+        solutionPoolFiles = None
 
     totalTestFails = 0
     # Recover the originating YAML path (or first of a list) so input-YAML
@@ -997,79 +1369,117 @@ def main(
     if isinstance(configPath, (list, tuple)):
         configPath = configPath[0] if configPath else ""
 
-    for outerIdx, benchmarkProblemTypeConfig in enumerate(config):
-        problemTypeConfig = benchmarkProblemTypeConfig[0]
-        if len(benchmarkProblemTypeConfig) < 2:
-            problemSizeGroupConfigs = [{}]
+    def collectResults(resultsFileBaseFinal, newResultsFileName, newSolutionsFileName,
+                       newGranularityFileName, benchmarkErrors):
+        """A problem size group's benchmark steps are done: count their failures and copy
+        their results to 2_BenchmarkData."""
+        nonlocal totalTestFails
+        totalTestFails += benchmarkErrors
+
+        if buildOnly:
+            print1("# Build-only mode: skipping result collection.")
         else:
-            problemSizeGroupConfigs = benchmarkProblemTypeConfig[1:]
+            # copy data
+            resultsFileBase = resultsFileBaseFinal
+            resultsFileName = resultsFileBase + ".csv"
+            solutionsFileName = resultsFileBase + ".yaml"
+            granularityFileName = resultsFileBase + "_Granularity.csv"
+            resultsFileExists = os.path.isfile(resultsFileName)
+            if writeResultsFile and not resultsFileExists:
+                printWarning(f"Expected results CSV was not produced: {resultsFileName}")
+                # A zero client exit does not establish that required results were written.
+                if not benchmarkErrors:
+                    totalTestFails += 1
+            print("clientExit={} {} for {}" \
+                    .format(totalTestFails, "(ERROR)" if totalTestFails else "(PASS)", \
+                    globalParameters["ConfigPath"]) )
 
-        for idx, sizeGroupConfig in enumerate(problemSizeGroupConfigs):
-            print2("ProblemTypeConfig: {}".format(problemTypeConfig))
-            problemTypeObj = ProblemType(problemTypeConfig, debugConfig.printIndexAssignmentInfo)
+            if resultsFileExists:
+                shutil.copy(resultsFileName, newResultsFileName)
+            elif os.path.isfile(newResultsFileName):
+                # From an earlier run (ForceRedoBenchmarkProblems): not this run's results.
+                os.remove(newResultsFileName)
+            shutil.copy(solutionsFileName, newSolutionsFileName)
+            if writeResultsFile and os.path.isfile(granularityFileName):
+                shutil.copy(granularityFileName, newGranularityFileName)
+            elif not writeResultsFile and os.path.isfile(newGranularityFileName):
+                os.remove(newGranularityFileName)
 
-            # using a suffix to check the csv version (for later addFromCSV())
-            csvSuffix = "_CSVWinner" if globalParameters["CSVExportWinner"] else ""
-            # results files will be named. outerIdx is part of the name so a
-            # later BenchmarkProblem with the same type does not skip the file
-            # written for an earlier exact-size custom kernel.
-            newResultsFileName = os.path.join(benchmarkDataPath, "{}_{:02d}_{:02d}{}.csv" \
-                    .format(str(problemTypeObj), outerIdx, idx, csvSuffix) )
-            newSolutionsFileName = os.path.join(benchmarkDataPath, "{}_{:02d}_{:02d}{}.yaml" \
-                    .format(str(problemTypeObj), outerIdx, idx, csvSuffix) )
-            newGranularityFileName = os.path.join(benchmarkDataPath, "{}_{:02d}_{:02d}{}.gsp" \
-                    .format(str(problemTypeObj), outerIdx, idx, csvSuffix) )
+    # Feedback backends must consume a result before planning their next step.
+    batchSteps = not usesBenchmarkResults
 
-            # skip if possible
-            if globalParameters["ForceRedoBenchmarkProblems"] \
-                    or not os.path.exists(newResultsFileName):
-
-                # benchmark problem size group
-                benchmarkProblemsPath = ensurePath(outputPath / BENCHMARK_PROBLEMS_DIR)
-                (resultsFileBaseFinal, benchmarkErrors) = \
-                        _benchmarkProblemType(
-                            backendConfig=backend,
-                            problemTypeConfig=problemTypeConfig,
-                            problemSizeGroupConfig=sizeGroupConfig,
-                            problemSizeGroupIdx=idx,
-                            outerBenchmarkIdx=outerIdx,
-                            configPath=configPath,
-                            useCache=useCache,
-                            asmToolchain=asmToolchain,
-                            srcToolchain=srcToolchain,
-                            cCompiler=cCompiler,
-                            buildTmpPath=buildTmpPath,
-                            benchmarkProblemsPath=benchmarkProblemsPath,
-                            debugConfig=debugConfig,
-                            deviceId=deviceId,
-                            gfxName=gfxName,
-                            isaInfoMap=isaInfoMap,
-                            probSolMap=probSolMap,
-                            buildOnly=buildOnly,
-                            solutionPoolIndex=solutionPoolIndex,
-                            archNames=archNames,
-                        )
-                totalTestFails += benchmarkErrors
-
-                if buildOnly:
-                    print1("# Build-only mode: skipping result collection.")
-                else:
-                    print("clientExit={} {} for {}" \
-                            .format(totalTestFails, "(ERROR)" if totalTestFails else "(PASS)", \
-                            globalParameters["ConfigPath"]) )
-
-                    # copy data
-                    resultsFileBase = resultsFileBaseFinal
-                    resultsFileName = resultsFileBase + ".csv"
-                    solutionsFileName = resultsFileBase + ".yaml"
-                    granularityFileName = resultsFileBase + "_Granularity.csv"
-                    shutil.copy(resultsFileName, newResultsFileName)
-                    shutil.copy(solutionsFileName, newSolutionsFileName)
-                    if os.path.isfile(granularityFileName):
-                        shutil.copy(granularityFileName, newGranularityFileName)
+    with _stepBatchFor(batchSteps) as stepBatch:
+        solutionPoolIndex = _loadSolutionPool(solutionPoolFiles) if solutionPoolFiles else None
+        benchmarkDataPath = ensurePath(outputPath / BENCHMARK_DATA_DIR)
+        for outerIdx, benchmarkProblemTypeConfig in enumerate(config):
+            problemTypeConfig = benchmarkProblemTypeConfig[0]
+            if len(benchmarkProblemTypeConfig) < 2:
+                problemSizeGroupConfigs = [{}]
             else:
-                print1("# {}_{:02d}_{:02d} already benchmarked; skipping." \
-                        .format(str(problemTypeObj), outerIdx, idx) )
+                problemSizeGroupConfigs = benchmarkProblemTypeConfig[1:]
+
+            for idx, sizeGroupConfig in enumerate(problemSizeGroupConfigs):
+                print2("ProblemTypeConfig: {}".format(problemTypeConfig))
+                problemTypeObj = ProblemType(problemTypeConfig, debugConfig.printIndexAssignmentInfo)
+
+                # using a suffix to check the csv version (for later addFromCSV())
+                csvSuffix = "_CSVWinner" if globalParameters["CSVExportWinner"] else ""
+                # results files will be named. outerIdx is part of the name so a
+                # later BenchmarkProblem with the same type does not skip the file
+                # written for an earlier exact-size custom kernel.
+                newResultsFileName = os.path.join(benchmarkDataPath, "{}_{:02d}_{:02d}{}.csv" \
+                        .format(str(problemTypeObj), outerIdx, idx, csvSuffix) )
+                newSolutionsFileName = os.path.join(benchmarkDataPath, "{}_{:02d}_{:02d}{}.yaml" \
+                        .format(str(problemTypeObj), outerIdx, idx, csvSuffix) )
+                newGranularityFileName = os.path.join(benchmarkDataPath, "{}_{:02d}_{:02d}{}.gsp" \
+                        .format(str(problemTypeObj), outerIdx, idx, csvSuffix) )
+
+                # The check below reads the results of an earlier group of the same name.
+                if stepBatch is not None and not globalParameters["ForceRedoBenchmarkProblems"] \
+                        and stepBatch.collectsInto(newResultsFileName):
+                    stepBatch.finish()
+
+                # skip if possible
+                if globalParameters["ForceRedoBenchmarkProblems"] \
+                        or not os.path.exists(newResultsFileName):
+
+                    # benchmark problem size group
+                    benchmarkProblemsPath = ensurePath(outputPath / BENCHMARK_PROBLEMS_DIR)
+                    (resultsFileBaseFinal, benchmarkErrors) = \
+                            _benchmarkProblemType(
+                                backendConfig=backend,
+                                problemTypeConfig=problemTypeConfig,
+                                problemSizeGroupConfig=sizeGroupConfig,
+                                problemSizeGroupIdx=idx,
+                                outerBenchmarkIdx=outerIdx,
+                                configPath=configPath,
+                                useCache=useCache,
+                                asmToolchain=asmToolchain,
+                                srcToolchain=srcToolchain,
+                                cCompiler=cCompiler,
+                                buildTmpPath=buildTmpPath,
+                                benchmarkProblemsPath=benchmarkProblemsPath,
+                                debugConfig=debugConfig,
+                                deviceId=deviceId,
+                                gfxName=gfxName,
+                                isaInfoMap=isaInfoMap,
+                                probSolMap=probSolMap,
+                                buildOnly=buildOnly,
+                                solutionPoolIndex=solutionPoolIndex,
+                                archNames=archNames,
+                                writeResultsFile=writeResultsFile,
+                                stepBatch=stepBatch,
+                            )
+                    collect = functools.partial(collectResults, resultsFileBaseFinal,
+                                                newResultsFileName, newSolutionsFileName,
+                                                newGranularityFileName)
+                    if stepBatch is None:
+                        collect(benchmarkErrors)
+                    else:
+                        stepBatch.endGroup(newResultsFileName, benchmarkErrors, collect)
+                else:
+                    print1("# {}_{:02d}_{:02d} already benchmarked; skipping." \
+                            .format(str(problemTypeObj), outerIdx, idx) )
 
     if globalParameters["ExitOnFails"] and totalTestFails:
         sys.exit(1)

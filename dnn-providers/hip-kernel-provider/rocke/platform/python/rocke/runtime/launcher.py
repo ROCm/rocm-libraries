@@ -178,7 +178,8 @@ class LaunchSummary:
     launches: int
 
 
-# The block a launch uses when its LaunchConfig leaves ``block`` unset.
+# The block a launcher built from code-object bytes uses when its LaunchConfig
+# leaves ``block`` unset: it holds no contract, so it cannot know the kernel's.
 _DEFAULT_BLOCK: tuple[int, int, int] = (64, 1, 1)
 
 
@@ -204,10 +205,11 @@ class LaunchConfig:
 
     block: tuple[int, int, int] | None = None
     """3D block dim (threads per CTA). ``None`` launches with the kernel's
-    exact ``workgroup_size`` when the launcher knows it (see
-    :meth:`KernelLauncher.from_artifact`), else with ``(64, 1, 1)``, a single
-    wave64. A block passed to such a launcher must equal
-    ``(workgroup_size, 1, 1)``."""
+    exact ``workgroup_size`` when the kernel states one; a launcher built by
+    :meth:`KernelLauncher.from_artifact` refuses it for a kernel that states
+    none, and a launcher built from code-object bytes, which cannot tell,
+    launches ``(64, 1, 1)``, a single wave64. A block passed to a kernel that
+    states its size must equal ``(workgroup_size, 1, 1)``."""
 
     shared_bytes: int = 0
     """Dynamic LDS bytes requested at launch (in addition to the
@@ -497,7 +499,7 @@ class KernelLauncher:
     ) -> KernelLauncher:
         """A launcher that checks the kernel's parameter contract before every launch.
 
-        ``artifact`` is what ``compile_kernel`` / ``compile_kernel_via_hipcc``
+        ``artifact`` is what ``compile_kernel`` / ``compile_kernel_via_hip``
         (a ``KernelArtifact``) or ``compile_module`` (a ``ModuleArtifact``)
         returns; both hold the ``KernelDef``, from which the contract, the
         argument signature and ``cluster_dims`` are taken, so the caller
@@ -508,7 +510,7 @@ class KernelLauncher:
         Every launch -- ``launcher(values, config=...)`` and ``bind`` -- checks
         each row and raises :class:`LaunchRefused` listing every failed one. A
         block left unset becomes ``(workgroup_size, 1, 1)`` for a kernel that
-        states its exact size.
+        states its exact size, and is refused for a kernel that does not.
         """
         kernel = _artifact_kernel(artifact, kernel_name)
         contract = parameter_contract(kernel)
@@ -760,7 +762,7 @@ def _artifact_kernel(artifact: Any, kernel_name: str | None) -> KernelDef:
     else:
         raise TypeError(
             "KernelLauncher.from_artifact takes what compile_kernel, "
-            "compile_kernel_via_hipcc or compile_module returns, got "
+            "compile_kernel_via_hip or compile_module returns, got "
             f"{type(artifact).__name__}"
         )
     for candidate in kernels:

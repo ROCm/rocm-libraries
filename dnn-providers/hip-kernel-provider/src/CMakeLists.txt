@@ -75,10 +75,6 @@ if(KPACK_NEEDED)
     endif()
 endif()
 
-if(ENABLE_HIP_MLOPS_ENGINE)
-    target_compile_definitions(hip_kernel_provider_private PUBLIC HIPDNN_ENGINE_HIP_MLOPS=1)
-endif()
-
 if(ENABLE_HIP_FLASH2_ENGINE)
     # Precompiled-kernel engine: compile the host-side engine/plan sources into the
     # provider object library. HipFlash2FwdPlan.hip is intentionally excluded (it is
@@ -181,9 +177,14 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
     # checks' CTest suites select from each engine's
     # ../hipkernel_Gfx9*Attention*_test_categories_integration.yaml instead, and
     # ../descriptor-packaging/tests/test_attention_bundle_filters.py fails on a mismatch.
+    # The SdpaFwdPlan bundles are the generic SDPA forward tests every SDPA engine runs.
+    # The GPU-reference targets use the same filters and run every SdpaFwdPlan case on purpose:
+    # they check each attention engine against the GPU reference on the full set.
     string(JOIN ":" HKP_SDPA_FWD_DEFAULT_GTEST_FILTER
         "quick_SdpaFwd_Default.*" "standard_SdpaFwd_Default.*"
-        "comprehensive_SdpaFwd_Default.*" "full_SdpaFwd_Default.*")
+        "comprehensive_SdpaFwd_Default.*" "full_SdpaFwd_Default.*"
+        "quick_SdpaFwdPlan_*" "standard_SdpaFwdPlan_*"
+        "comprehensive_SdpaFwdPlan_*" "full_SdpaFwdPlan_*")
     # Plus the dense BSHD stats (LSE) bundles: no other SdpaFwd bundle binds a stats
     # output Gfx942AttentionDense serves.
     set(HKP_GFX942_ATTENTION_DENSE_GTEST_FILTER
@@ -282,27 +283,22 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
         )
     endif()
 
-    set(_external_category_args "")
-    if(HIPKERNELPROVIDER_YAML_CATEGORIZATION_ENABLED)
-        list(APPEND _external_category_args
-            TEST_CATEGORIES_YAML "${HIPKERNELPROVIDER_INTEGRATION_CATEGORIES_YAML}"
-            INSTALL_TEST_FILE "${HIPKERNELPROVIDER_CTEST_INSTALL_FILE}"
-            TEST_NAME_PREFIX ${PROJECT_NAME}-external-integration
-            ENVIRONMENT ${TEST_ENVIRONMENT}
-            ENVIRONMENT_MODIFICATION ${TEST_ENVIRONMENT_MODIFICATION}
-        )
-    endif()
-
     # Graph-capture lanes. Every engine that reports SUPPORTS_GRAPH_CAPTURE and has an
     # external integration lane below gets a sibling lane, pinned to the same engine, that
     # runs a few quick bundle suites with --graph-capture: each case the engine verifies is
-    # also captured into a HIP graph, replayed, and verified again. The suites are
-    # GRAPH_CAPTURE_test_categories_integration.yaml under YAML categorization and this
-    # filter otherwise; keep the two in step.
+    # also captured into a HIP graph, replayed, and verified again. A further lane per
+    # engine passes --graph-capture-first-execute instead, for the first execute of a
+    # freshly built plan. The suites are GRAPH_CAPTURE_test_categories_integration.yaml
+    # (GRAPH_CAPTURE_FIRST_EXECUTE_test_categories_integration.yaml for the second lane)
+    # under YAML categorization and this filter otherwise; keep them in step.
     set(HKP_GRAPH_CAPTURE_GTEST_FILTER
         "quick_Batchnorm_Default.*"
         "quick_BatchnormBackward_Default.*"
+        "quick_BatchnormInference_Default.*"
         "quick_Layernorm_Default.*"
+        "quick_LayernormBackward_Default.*"
+        "quick_ResampleFwd_Default.*"
+        "quick_ResampleBwd_Default.*"
         "quick_RMSNorm_Default.*"
         "quick_RMSNorm_Variant2.*"
         "quick_RMSNorm_Variant3.*"
@@ -315,23 +311,22 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
         "*_SdpaFwd_bhsd_fp16_hd128_causal_mha_Small.*"
     )
 
-    # _hkp_add_graph_capture_lane(<stem> <install test file> <lane arguments>...)
-    #   Registers <stem>-graph-capture-external-integration-check. The lane arguments are
-    #   those of the engine's own lane (engine, TOML, reference executor, install routing);
-    #   <install test file> receives the categorized suites, as the engine's own lane's do.
-    function(_hkp_add_graph_capture_lane stem install_test_file)
+    # _hkp_add_graph_capture_lane_variant(<lane> <flag> <categories yaml> <stem>
+    #                                     <install test file> <lane arguments>...)
+    #   Registers <stem>-<lane>-external-integration-check, which passes <flag>.
+    function(_hkp_add_graph_capture_lane_variant lane flag categories_yaml stem install_test_file)
         set(_category_args "")
         if(HIPKERNELPROVIDER_YAML_CATEGORIZATION_ENABLED)
             list(APPEND _category_args
-                TEST_CATEGORIES_YAML "${HIPKERNELPROVIDER_GRAPH_CAPTURE_INTEGRATION_CATEGORIES_YAML}"
+                TEST_CATEGORIES_YAML "${categories_yaml}"
                 INSTALL_TEST_FILE "${install_test_file}"
-                TEST_NAME_PREFIX ${stem}-graph-capture-external-integration
+                TEST_NAME_PREFIX ${stem}-${lane}-external-integration
             )
         endif()
         add_external_integration_test_target(
-            TARGET_NAME    ${stem}-graph-capture-external-integration-check
+            TARGET_NAME    ${stem}-${lane}-external-integration-check
             PLUGIN_TARGET  hip_kernel_provider
-            EXTRA_ARGS     --graph-capture
+            EXTRA_ARGS     ${flag}
             GTEST_FILTER   ${HKP_GRAPH_CAPTURE_GTEST_FILTER}
             ENVIRONMENT    ${TEST_ENVIRONMENT}
             ENVIRONMENT_MODIFICATION ${TEST_ENVIRONMENT_MODIFICATION}
@@ -340,19 +335,25 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
         )
     endfunction()
 
-    if(TARGET hipdnn_integration_tests)
-        add_external_integration_test_target(
-            TARGET_NAME    ${PROJECT_NAME}-external-integration-check
-            PLUGIN_TARGET  hip_kernel_provider
-            ENGINE_NAME    HIP_MLOPS_ENGINE
-            INSTALL_SUBDIR hip_kernel_provider
-            TEST_CONFIG    ${CMAKE_CURRENT_SOURCE_DIR}/../config/HIP_MLOPS_ENGINE.toml
-            ${_external_category_args}
-        )
-        message(STATUS "Created ${PROJECT_NAME}-external-integration-check target")
+    # _hkp_add_graph_capture_lane(<stem> <install test file> <lane arguments>...)
+    #   Registers <stem>-graph-capture-external-integration-check and
+    #   <stem>-graph-capture-first-execute-external-integration-check. The second passes
+    #   --graph-capture-first-execute: it captures the first execute of a freshly built
+    #   plan in every stream capture mode, with the same suites. The lane arguments are
+    #   those of the engine's own lane (engine, TOML, reference executor, install routing);
+    #   <install test file> receives the categorized suites, as the engine's own lane's do.
+    function(_hkp_add_graph_capture_lane stem install_test_file)
+        _hkp_add_graph_capture_lane_variant(graph-capture --graph-capture
+            "${HIPKERNELPROVIDER_GRAPH_CAPTURE_INTEGRATION_CATEGORIES_YAML}"
+            ${stem} "${install_test_file}" ${ARGN})
+        _hkp_add_graph_capture_lane_variant(graph-capture-first-execute --graph-capture-first-execute
+            "${HIPKERNELPROVIDER_GRAPH_CAPTURE_FIRST_EXECUTE_INTEGRATION_CATEGORIES_YAML}"
+            ${stem} "${install_test_file}" ${ARGN})
+    endfunction()
 
-        # This is a pre-registered CTest test (not a GTest binary), so it is
-        # labeled via apply_ctest_category_labels()/HIP_MLOPS_ENGINE_test_categories_external.yaml.
+    if(TARGET hipdnn_integration_tests)
+        # The provider's pre-registered CTest tests (not GTest binaries) are labeled via
+        # apply_ctest_category_labels()/HIP_KERNEL_PROVIDER_test_categories_external.yaml.
         if(HIPKERNELPROVIDER_YAML_CATEGORIZATION_ENABLED)
             if(HIPKERNELPROVIDER_CTEST_INSTALL_FILE)
                 # Fold the staged add_test() into the labeled file before labeling;
@@ -389,24 +390,137 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
                     "${HIPKERNELPROVIDER_CTEST_INSTALL_FILE}"
                 )
             endif()
-            # Build tree.
-            apply_ctest_category_labels(
-                "${HIPKERNELPROVIDER_CTEST_CATEGORIES_YAML}"
-                EXPLICIT_TESTS ${PROJECT_NAME}-external-integration-check
-            )
         endif()
-
-        _hkp_add_graph_capture_lane(${PROJECT_NAME} "${HIPKERNELPROVIDER_CTEST_INSTALL_FILE}"
-            ENGINE_NAME    HIP_MLOPS_ENGINE
-            INSTALL_SUBDIR hip_kernel_provider
-            TEST_CONFIG    ${CMAKE_CURRENT_SOURCE_DIR}/../config/HIP_MLOPS_ENGINE.toml
-        )
     else()
         message(STATUS "hipdnn_integration_tests not found - skipping external-integration-check")
     endif()
 
+    set(_pointwise_available FALSE)
+    if(HIPDNN_ENABLE_KERNEL_INGESTOR)
+        hkp_product_offers_engine(_pointwise_available "hipkernel:StandalonePointwise")
+    endif()
+    if(_pointwise_available AND TARGET hipdnn_integration_tests)
+        set(_pointwise_external_category_args "")
+        if(HIPKERNELPROVIDER_YAML_CATEGORIZATION_ENABLED)
+            list(APPEND _pointwise_external_category_args
+                TEST_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/../hipkernel_StandalonePointwise_test_categories_integration.yaml"
+                INSTALL_TEST_FILE "${HIPKERNELPROVIDER_CTEST_INSTALL_FILE}"
+                TEST_NAME_PREFIX ${PROJECT_NAME}-standalone-pointwise-external-integration
+                ENVIRONMENT ${TEST_ENVIRONMENT}
+                ENVIRONMENT_MODIFICATION ${TEST_ENVIRONMENT_MODIFICATION}
+            )
+        endif()
+        add_external_integration_test_target(
+            TARGET_NAME ${PROJECT_NAME}-standalone-pointwise-external-integration-check
+            PLUGIN_TARGET hip_kernel_provider
+            ENGINE_NAME "hipkernel:StandalonePointwise"
+            INSTALL_SUBDIR hip_kernel_provider
+            TEST_CONFIG ${CMAKE_CURRENT_SOURCE_DIR}/../config/hipkernel_StandalonePointwise.toml
+            ${_pointwise_external_category_args}
+        )
+    elseif(HIPDNN_ENABLE_KERNEL_INGESTOR AND NOT _pointwise_available)
+        message(STATUS
+            "hipkernel:StandalonePointwise is not shipped by this descriptor configuration - skipping standalone-pointwise-external-integration-check")
+    endif()
+
+    # The HIP MLOps operations on the kernel ingestor, one engine per primary operation, which
+    # serve the bundles the retired HIP_MLOPS_ENGINE served. Each gets an external integration
+    # lane pinned to it, over the bundle folders of the graphs it serves, with
+    # ../config/hipkernel_<engine>.toml and, under YAML categorization,
+    # ../hipkernel_<engine>_test_categories_integration.yaml, whose patterns name the same
+    # folders; ../descriptor-packaging/tests/test_mlops_bundle_filters.py fails on a mismatch.
+    # Three fields per engine: its HipMlops descriptor folder, its engine local name and its
+    # bundle folders, comma-separated.
+    #
+    # Gated, like the standalone pointwise lane above, on the `product` root offering the
+    # engine, so a build whose root ships other descriptors reads as absent rather than
+    # failing on a missing engine. The kernels compile at run time for any architecture, so
+    # the entries go to the common arch-neutral file, as that lane's does.
+    #
+    # GTEST_FILTER, ENVIRONMENT and ENVIRONMENT_MODIFICATION belong in the call for the
+    # reason the attention entries below give: a legacy-label build would otherwise run the
+    # whole bundle tree pinned to the engine, without TEST_ENVIRONMENT.
+    #
+    # Every one of these engines reports supports_graph_capture, and the shared graph-capture
+    # suites (HKP_GRAPH_CAPTURE_GTEST_FILTER) name a quick bundle suite each engine in
+    # _hkp_mlops_graph_capture_engines serves, so each gets a graph-capture lane. An engine
+    # added there needs a suite it serves in that filter, or its lane would select nothing.
+    set(HKP_MLOPS_INGESTOR_ENGINES
+        resample_fwd        ResampleFwd        ResampleFwd
+        resample_bwd        ResampleBwd        ResampleBwd
+        layernorm_fwd       LayernormFwd       Layernorm
+        layernorm_bwd       LayernormBwd       LayernormBackward
+        rms_norm_fwd        RmsNormFwd         RMSNorm,RMSNormPointwise
+        rms_norm_bwd        RmsNormBwd         RMSNormBackward,PointwiseRMSNormBackward
+        batchnorm_inference BatchnormInference BatchnormInference,BatchnormFwdInference,BatchnormInferenceAttributesVarianceExt,BatchnormInferenceAttributesVarianceExtPointwise,BatchnormInferencePointwise
+        batchnorm_training  BatchnormTraining  Batchnorm,BatchnormPointwise
+        batchnorm_backward  BatchnormBackward  BatchnormBackward,BatchnormInferencePointwiseBatchnormBackward
+    )
+    set(_hkp_mlops_graph_capture_engines
+        ResampleFwd ResampleBwd LayernormFwd LayernormBwd RmsNormFwd RmsNormBwd
+        BatchnormInference BatchnormTraining BatchnormBackward)
+    if(HIPDNN_ENABLE_KERNEL_INGESTOR AND TARGET hipdnn_integration_tests)
+        set(_engines ${HKP_MLOPS_INGESTOR_ENGINES})
+        while(_engines)
+            list(POP_FRONT _engines _snake _local _folders)
+            string(REPLACE "_" "-" _dash "${_snake}")
+            set(_stem ${PROJECT_NAME}-mlops-${_dash})
+
+            set(_available FALSE)
+            hkp_product_offers_engine(_available "hipkernel:${_local}")
+            if(NOT _available)
+                message(STATUS "hipkernel:${_local} is not shipped by this descriptor "
+                               "configuration - skipping ${_stem}-external-integration-check")
+                continue()
+            endif()
+
+            string(REPLACE "," ";" _folders "${_folders}")
+            set(_filter "")
+            foreach(_tier IN ITEMS quick standard comprehensive full)
+                foreach(_folder IN LISTS _folders)
+                    list(APPEND _filter "${_tier}_${_folder}_*.*")
+                endforeach()
+            endforeach()
+            list(JOIN _filter ":" _filter)
+
+            set(_config "${CMAKE_CURRENT_SOURCE_DIR}/../config/hipkernel_${_local}.toml")
+            set(_category_args "")
+            if(HIPKERNELPROVIDER_YAML_CATEGORIZATION_ENABLED)
+                list(APPEND _category_args
+                    TEST_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/../hipkernel_${_local}_test_categories_integration.yaml"
+                    INSTALL_TEST_FILE "${HIPKERNELPROVIDER_CTEST_INSTALL_FILE}"
+                    TEST_NAME_PREFIX ${_stem}-external-integration
+                )
+            endif()
+            add_external_integration_test_target(
+                TARGET_NAME    ${_stem}-external-integration-check
+                PLUGIN_TARGET  hip_kernel_provider
+                ENGINE_NAME    "hipkernel:${_local}"
+                INSTALL_SUBDIR hip_kernel_provider
+                TEST_CONFIG    ${_config}
+                GTEST_FILTER   "${_filter}"
+                ENVIRONMENT    ${TEST_ENVIRONMENT}
+                ENVIRONMENT_MODIFICATION ${TEST_ENVIRONMENT_MODIFICATION}
+                ${_category_args}
+            )
+            message(STATUS "Created ${_stem}-external-integration-check target")
+            if(_local IN_LIST _hkp_mlops_graph_capture_engines)
+                _hkp_add_graph_capture_lane(${_stem} "${HIPKERNELPROVIDER_CTEST_INSTALL_FILE}"
+                    ENGINE_NAME    "hipkernel:${_local}"
+                    INSTALL_SUBDIR hip_kernel_provider
+                    TEST_CONFIG    ${_config}
+                )
+            endif()
+        endwhile()
+    endif()
+
+    # Not gated on HIPDNN_ENABLE_SDPA: the shared SDPA bundles run through
+    # hipdnn_integration_tests either way, and TheRock builds hipDNN with SDPA off, so
+    # that gate would leave this engine with no execution coverage in TheRock CI
+    # (ALMIOPEN-2767). The provider's own SDPA C++ integration tests stay gated in
+    # integration_tests/CMakeLists.txt.
     set(_asm_sdpa_external_category_args "")
-    if(HIPKERNELPROVIDER_YAML_CATEGORIZATION_ENABLED AND ENABLE_ASM_SDPA_ENGINE AND HIPDNN_ENABLE_SDPA)
+    if(HIPKERNELPROVIDER_YAML_CATEGORIZATION_ENABLED AND ENABLE_ASM_SDPA_ENGINE)
         list(APPEND _asm_sdpa_external_category_args
             TEST_CATEGORIES_YAML "${HIPKERNELPROVIDER_ASM_SDPA_INTEGRATION_CATEGORIES_YAML}"
             INSTALL_TEST_FILE "${HIPKERNELPROVIDER_CTEST_INSTALL_FILE}"
@@ -416,7 +530,7 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
         )
     endif()
 
-    if(ENABLE_ASM_SDPA_ENGINE AND HIPDNN_ENABLE_SDPA AND TARGET hipdnn_integration_tests)
+    if(ENABLE_ASM_SDPA_ENGINE AND TARGET hipdnn_integration_tests)
         add_external_integration_test_target(
             TARGET_NAME    ${PROJECT_NAME}-asm-sdpa-external-integration-check
             PLUGIN_TARGET  hip_kernel_provider
@@ -432,7 +546,7 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
             TEST_CONFIG    ${CMAKE_CURRENT_SOURCE_DIR}/../config/ASM_SDPA_ENGINE.toml
         )
 
-        # Unlike the HIP_MLOPS block above, this target does not re-fold
+        # Unlike the provider-wide block above, this target does not re-fold
         # EXTERNAL_TEST_INSTALL_STAGING_hip_kernel_provider or re-apply
         # HIPKERNELPROVIDER_CTEST_CATEGORIES_YAML (the provider-wide
         # _external.yaml): that staging/labeling is provider-wide and already
@@ -444,8 +558,6 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
         # _asm_sdpa_external_category_args above.
     elseif(NOT ENABLE_ASM_SDPA_ENGINE)
         message(STATUS "ASM SDPA engine disabled - skipping asm-sdpa-external-integration-check")
-    elseif(NOT HIPDNN_ENABLE_SDPA)
-        message(STATUS "hipDNN built with HIPDNN_ENABLE_SDPA=OFF - skipping asm-sdpa-external-integration-check")
     else()
         message(STATUS "hipdnn_integration_tests not found - skipping asm-sdpa-external-integration-check")
     endif()
@@ -627,39 +739,39 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
             list(APPEND _flydsl_all_archs ${HIPKERNELPROVIDER_FLYDSL_CONTENT_ARCHS_${_op}})
         endforeach()
         list(REMOVE_DUPLICATES _flydsl_all_archs)
+        # The SDPA forward engines share config/hipkernel_flydsl_sdpa.toml, which leads each of
+        # their generated files.
+        set(_flydsl_sdpa_static "${CMAKE_CURRENT_SOURCE_DIR}/../config/hipkernel_flydsl_sdpa.toml")
         foreach(_op IN LISTS _flydsl_engine_ops)
             if(_op MATCHES "^sdpa_")
                 if(NOT HIPDNN_ENABLE_SDPA)
                     continue()
                 endif()
-                set(_bundle SdpaFwd)
+                # The SdpaFwdPlan bundles are the generic SDPA forward tests every SDPA engine runs.
+                set(_bundles SdpaFwd SdpaFwdPlan)
                 set(_yaml "${CMAKE_CURRENT_SOURCE_DIR}/../hipkernel_flydsl_sdpa_test_categories_integration.yaml")
             elseif(_op STREQUAL "rmsnorm")
-                set(_bundle RMSNorm)
+                set(_bundles RMSNorm)
                 set(_yaml "${CMAKE_CURRENT_SOURCE_DIR}/../hipkernel_flydsl_rmsnorm_test_categories_integration.yaml")
             else()
-                set(_bundle RMSNormBackward)
+                set(_bundles RMSNormBackward)
                 set(_yaml "${CMAKE_CURRENT_SOURCE_DIR}/../hipkernel_flydsl_rmsnorm_bwd_test_categories_integration.yaml")
             endif()
             set(_engine "hipkernel:flydsl_${_op}")
             string(REPLACE "_" "-" _op_dash "${_op}")
             set(_archs "${HIPKERNELPROVIDER_FLYDSL_CONTENT_ARCHS_${_op}}")
+            set(_filter "")
+            foreach(_tier IN ITEMS quick standard comprehensive full)
+                foreach(_bundle IN LISTS _bundles)
+                    list(APPEND _filter "${_tier}_${_bundle}_*.*")
+                endforeach()
+            endforeach()
+            list(JOIN _filter ":" _filter)
 
             foreach(_arch IN LISTS _archs)
-                set(_others "${_flydsl_all_archs}")
-                list(REMOVE_ITEM _others "${_arch}")
-                list(TRANSFORM _others PREPEND "\"")
-                list(TRANSFORM _others APPEND "\"")
-                list(JOIN _others ", " _others_toml)
                 set(_toml "${CMAKE_CURRENT_BINARY_DIR}/flydsl_integration/hipkernel_flydsl_${_op}_${_arch}.toml")
-                string(CONCAT _toml_text
-                    "# Generated by hip-kernel-provider/src/CMakeLists.txt for ${_engine}, ${_arch} shard.\n"
-                    "[meta]\nversion = 1\n")
-                if(_others_toml)
-                    string(APPEND _toml_text
-                        "\n[[test_skips]]\narchs = [${_others_toml}]\nfilters = [\"*\"]\n"
-                        "reason = \"${_engine}: this entry runs on ${_arch} only\"\n")
-                endif()
+                set(_toml_static "")
+                set(_toml_trailer "")
                 # A padded or fully masked query row has LSE = -inf in the engine and in the
                 # reference alike (SEM-008), which plain allclose fails. Only the SDPA stats
                 # output is graded with matching infinities; O keeps the default. That
@@ -667,13 +779,20 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
                 # HIPDNN_TEST_VALIDATOR=cpu (below).
                 set(_lane_environment ${TEST_ENVIRONMENT})
                 if(_op MATCHES "^sdpa_")
-                    string(APPEND _toml_text
+                    set(_toml_static "${_flydsl_sdpa_static}")
+                    string(CONCAT _toml_trailer
                         "\n[[validator_overrides]]\nfilters = [\"*_SdpaFwd*\"]\n"
                         "tensors = [\"LSE\", \"*::Stats\"]\n"
                         "validator = \"allclose_matching_infinities\"\n")
                     list(APPEND _lane_environment "HIPDNN_TEST_VALIDATOR=cpu")
                 endif()
-                file(WRITE "${_toml}" "${_toml_text}")
+                hkp_flydsl_arch_toml("${_toml}"
+                    ENGINE "${_engine}"
+                    ARCH "${_arch}"
+                    GENERATED_BY "hip-kernel-provider/src/CMakeLists.txt"
+                    STATIC_TOML "${_toml_static}"
+                    ARCHS ${_flydsl_all_archs}
+                    TRAILER "${_toml_trailer}")
 
                 _hkp_census_external_test_file(_shard_ctest ${_arch})
                 # The shard names this TOML, so it is reserved with the shard as well as
@@ -696,7 +815,7 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
                     INSTALL_STAGING_KEY hkp_census_${_arch}
                     TEST_CONFIG    "${_toml}"
                     REFERENCE_EXECUTOR gpu
-                    GTEST_FILTER   "quick_${_bundle}_*.*:standard_${_bundle}_*.*:comprehensive_${_bundle}_*.*:full_${_bundle}_*.*"
+                    GTEST_FILTER   "${_filter}"
                     ENVIRONMENT    ${_lane_environment}
                     ENVIRONMENT_MODIFICATION ${TEST_ENVIRONMENT_MODIFICATION}
                     ${_category_args}
@@ -716,8 +835,8 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
     endif()
 
     # The FlyDSL SDPA backward engines, hipkernel:flydsl_sdpa_bwd_split and
-    # hipkernel:flydsl_sdpa_bwd_merged. Split ships gfx950, gfx942 and gfx90a content and gfx11-generic
-    # content, which the pack expands to every gfx11 member this build targets; merged
+    # hipkernel:flydsl_sdpa_bwd_merged. Split ships gfx950, gfx942 and gfx90a content plus gfx11-generic
+    # and gfx12-generic content, which the pack expands to every gfx11 and gfx12 member this build targets; merged
     # ships gfx950 only. Each (engine, architecture) the product ships gets its own
     # engine-pinned target in that architecture's shard, for the reason the gfx950 dense
     # registration above sets out: pruning an artifact to another architecture removes the

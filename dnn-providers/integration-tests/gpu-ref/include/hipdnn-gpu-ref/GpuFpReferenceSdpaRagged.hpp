@@ -7,8 +7,10 @@
 #include <hipdnn_data_sdk/types/Fp8E4M3.hpp>
 #include <hipdnn_data_sdk/utilities/RaggedTensor.hpp>
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
+#include <hipdnn_test_sdk/utilities/CumulativeSeqLenUtils.hpp>
 #include <hipdnn_test_sdk/utilities/detail/RaggedTokenBoundaries.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 #include <stdexcept>
@@ -51,17 +53,17 @@ struct RaggedOffsetMultipliers
 class GpuFpReferenceSdpaRagged
 {
 public:
-    // Takes non-const references because deviceData() may trigger host→device sync.
-    template <class QDataType,
-              class KDataType = QDataType,
-              class VDataType = QDataType,
-              class ODataType = QDataType,
-              class ComputeDataType = float>
+    // Raw device operands with run-time data types. The kernel is compiled by HipRTC for this
+    // type combination the first time it is launched and cached after that; a compile failure
+    // throws. The kernel computes in float, so computeType must be FLOAT. The caller marks `o`
+    // modified on the device; `lse` is marked here. Takes non-const references because
+    // deviceData() may trigger host→device sync.
     static void
-        fpropRagged(hipdnn_data_sdk::utilities::TensorBase<QDataType>& q,
-                    hipdnn_data_sdk::utilities::TensorBase<KDataType>& k,
-                    hipdnn_data_sdk::utilities::TensorBase<VDataType>& v,
-                    hipdnn_data_sdk::utilities::TensorBase<ODataType>& o,
+        fpropRagged(hipdnn_flatbuffers_sdk::data_objects::DataType computeType,
+                    const SdpaOperand& q,
+                    const SdpaOperand& k,
+                    const SdpaOperand& v,
+                    const SdpaOperand& o,
                     hipdnn_data_sdk::utilities::TensorBase<int32_t>& raggedOffsetQ,
                     hipdnn_data_sdk::utilities::TensorBase<int32_t>& raggedOffsetK,
                     hipdnn_data_sdk::utilities::TensorBase<int32_t>& raggedOffsetV,
@@ -78,26 +80,25 @@ public:
                     hipdnn_data_sdk::utilities::TensorBase<float>* descaleV = nullptr,
                     const RaggedOffsetMultipliers& offsetMultipliers = {},
                     hipdnn_data_sdk::utilities::TensorBase<int32_t>* seqLenQ = nullptr,
-                    hipdnn_data_sdk::utilities::TensorBase<int32_t>* seqLenKv = nullptr)
+                    hipdnn_data_sdk::utilities::TensorBase<int32_t>* seqLenKv = nullptr,
+                    bool seqLenQIsCumulative = false,
+                    bool seqLenKvIsCumulative = false)
     {
-        // fp8 is input-only: the kernel can decode fp8 but not encode it (AITER writes bf16).
-        static_assert(!std::is_same_v<ODataType, hipdnn_data_sdk::types::fp8_e4m3>,
-                      "fpropRagged: fp8 output is not supported; pass a bf16 or float ODataType");
-        validateInput(q.dims(),
-                      k.dims(),
-                      v.dims(),
-                      o.dims(),
+        validateInput(q.dims,
+                      k.dims,
+                      v.dims,
+                      o.dims,
                       {raggedOffsetQ.dims(),
                        raggedOffsetK.dims(),
                        raggedOffsetV.dims(),
                        raggedOffsetO.dims()});
 
-        const auto batch = q.dims()[0];
-        const auto numHeads = q.dims()[1];
-        const auto headDim = q.dims()[3];
-        const auto numHeadsK = k.dims()[1];
-        const auto numHeadsV = v.dims()[1];
-        const auto headDimV = v.dims()[3];
+        const auto batch = q.dims[0];
+        const auto numHeads = q.dims[1];
+        const auto headDim = q.dims[3];
+        const auto numHeadsK = k.dims[1];
+        const auto numHeadsV = v.dims[1];
+        const auto headDimV = v.dims[3];
 
         // Offsets and lengths may live only on the device (plan path), so read them back and
         // check them here. Every ragged tensor must be a valid ragged container layout, and
@@ -105,10 +106,26 @@ public:
         constexpr auto SEQ_AXIS = hipdnn_data_sdk::utilities::SDPA_SEQ_AXIS;
         const std::string who = "GpuFpReferenceSdpaRagged";
         const auto readSeqLens = [&](hipdnn_data_sdk::utilities::TensorBase<int32_t>* seqLen,
+                                     bool isCumulative,
+                                     int64_t maxSeqLen,
                                      const char* name) -> std::optional<std::vector<int64_t>> {
             if(seqLen == nullptr)
             {
                 return std::nullopt;
+            }
+            if(isCumulative)
+            {
+                if(!hipdnn_test_sdk::utilities::isCumulativeSeqLenTensor(*seqLen, batch))
+                {
+                    throw std::invalid_argument(who + ": " + name
+                                                + " must have shape [B+1, 1, 1, 1] and stride 1");
+                }
+                const auto cu = readStridedValues(seqLen->memory().deviceData(),
+                                                  batch + 1,
+                                                  seqLen->strides()[0],
+                                                  who + ": " + name);
+                return hipdnn_test_sdk::utilities::cumulativeToSeqLens<int64_t>(
+                    cu.data(), batch, maxSeqLen);
             }
             if(!hipdnn_data_sdk::utilities::detail::isBatchAxisVector(seqLen->dims(), batch))
             {
@@ -117,8 +134,10 @@ public:
             return readStridedValues(
                 seqLen->memory().deviceData(), batch, seqLen->strides()[0], who + ": " + name);
         };
-        const auto seqLensQ = readSeqLens(seqLenQ, "seq_len_q");
-        const auto seqLensKv = readSeqLens(seqLenKv, "seq_len_kv");
+        const auto seqLensQ
+            = readSeqLens(seqLenQ, seqLenQIsCumulative, q.dims[SEQ_AXIS], "seq_len_q");
+        const auto seqLensKv
+            = readSeqLens(seqLenKv, seqLenKvIsCumulative, k.dims[SEQ_AXIS], "seq_len_kv");
         const auto batchesOf = [&](hipdnn_data_sdk::utilities::TensorBase<int32_t>& offsets,
                                    int64_t multiplier,
                                    const std::vector<int64_t>& dims,
@@ -162,20 +181,18 @@ public:
             }
         };
         const auto& mult = offsetMultipliers;
-        const auto qBatches
-            = batchesOf(raggedOffsetQ, mult.q, q.dims(), q.strides(), seqLensQ, "Q");
-        const auto kBatches
-            = batchesOf(raggedOffsetK, mult.k, k.dims(), k.strides(), seqLensKv, "K");
+        const auto qBatches = batchesOf(raggedOffsetQ, mult.q, q.dims, q.strides, seqLensQ, "Q");
+        const auto kBatches = batchesOf(raggedOffsetK, mult.k, k.dims, k.strides, seqLensKv, "K");
         hipdnn_test_sdk::detail::requireMatchingRaggedLengths(
             qBatches.lengths,
             "Q",
-            batchesOf(raggedOffsetO, mult.o, o.dims(), o.strides(), seqLensQ, "O").lengths,
+            batchesOf(raggedOffsetO, mult.o, o.dims, o.strides, seqLensQ, "O").lengths,
             "O",
             who);
         hipdnn_test_sdk::detail::requireMatchingRaggedLengths(
             kBatches.lengths,
             "K",
-            batchesOf(raggedOffsetV, mult.v, v.dims(), v.strides(), seqLensKv, "V").lengths,
+            batchesOf(raggedOffsetV, mult.v, v.dims, v.strides, seqLensKv, "V").lengths,
             "V",
             who);
         int64_t totalQ = 0;
@@ -187,9 +204,8 @@ public:
         // An absent scale is 1.0 (no scaling), as in cuDNN and the dense reference.
         const float scale = attnScaleValue.value_or(1.0F);
 
-        auto defines
-            = detail::buildSdpaDefines<QDataType, KDataType, VDataType, ODataType, ComputeDataType>(
-                probabilityMode);
+        const auto defines = detail::buildSdpaDefines(
+            q.type, k.type, v.type, o.type, computeType, probabilityMode);
 
         void* lsePtr = nullptr;
         void* raggedOffsetLsePtr = nullptr;
@@ -200,7 +216,7 @@ public:
             // into the next batch.
             const auto& lseDims = lse->dims();
             if(lseDims.size() != 4 || lseDims[0] != batch || lseDims[1] != numHeads
-               || lseDims[2] != q.dims()[SEQ_AXIS] || lseDims[3] != 1)
+               || lseDims[2] != q.dims[SEQ_AXIS] || lseDims[3] != 1)
             {
                 throw std::invalid_argument("GpuFpReferenceSdpaRagged: lse must be rank-4 [B, H, "
                                             "Sq, 1] with Q's B, H, Sq");
@@ -243,10 +259,10 @@ public:
         }
 
         RaggedLaunchTensors tensors;
-        tensors.q = q.memory().deviceData();
-        tensors.k = k.memory().deviceData();
-        tensors.v = v.memory().deviceData();
-        tensors.o = o.memory().deviceData();
+        tensors.q = q.data;
+        tensors.k = k.data;
+        tensors.v = v.data;
+        tensors.o = o.data;
         tensors.lse = lsePtr;
         tensors.offsetQ = raggedOffsetQ.memory().deviceData();
         tensors.offsetK = raggedOffsetK.memory().deviceData();
@@ -263,6 +279,8 @@ public:
         tensors.seqLenKv = seqLenKv != nullptr ? seqLenKv->memory().deviceData() : nullptr;
         tensors.seqLenQStride = seqLenQ != nullptr ? seqLenQ->strides()[0] : 0;
         tensors.seqLenKvStride = seqLenKv != nullptr ? seqLenKv->strides()[0] : 0;
+        tensors.seqLenQIsCumulative = seqLenQIsCumulative;
+        tensors.seqLenKvIsCumulative = seqLenKvIsCumulative;
         launchSdpaRaggedFwd(tensors,
                             dq.ptr,
                             dq.batchStride,
@@ -273,14 +291,14 @@ public:
                             dv.ptr,
                             dv.batchStride,
                             dv.headStride,
-                            q.strides(),
-                            k.strides(),
-                            v.strides(),
-                            o.strides(),
+                            q.strides,
+                            k.strides,
+                            v.strides,
+                            o.strides,
                             lseStrides,
                             batch,
-                            q.dims()[SEQ_AXIS],
-                            k.dims()[SEQ_AXIS],
+                            q.dims[SEQ_AXIS],
+                            k.dims[SEQ_AXIS],
                             numHeads,
                             numHeadsK,
                             numHeadsV,
@@ -292,11 +310,68 @@ public:
                             topLeftAlignment,
                             defines);
 
-        o.memory().markDeviceModified();
         if(lse != nullptr)
         {
             lse->memory().markDeviceModified();
         }
+    }
+
+    // The same, on typed tensors: the data types are the tensors' element types. O is marked
+    // modified on the device.
+    template <class QDataType,
+              class KDataType = QDataType,
+              class VDataType = QDataType,
+              class ODataType = QDataType,
+              class ComputeDataType = float>
+    static void
+        fpropRagged(hipdnn_data_sdk::utilities::TensorBase<QDataType>& q,
+                    hipdnn_data_sdk::utilities::TensorBase<KDataType>& k,
+                    hipdnn_data_sdk::utilities::TensorBase<VDataType>& v,
+                    hipdnn_data_sdk::utilities::TensorBase<ODataType>& o,
+                    hipdnn_data_sdk::utilities::TensorBase<int32_t>& raggedOffsetQ,
+                    hipdnn_data_sdk::utilities::TensorBase<int32_t>& raggedOffsetK,
+                    hipdnn_data_sdk::utilities::TensorBase<int32_t>& raggedOffsetV,
+                    hipdnn_data_sdk::utilities::TensorBase<int32_t>& raggedOffsetO,
+                    std::optional<float> attnScaleValue = std::nullopt,
+                    int64_t leftBound = -1,
+                    int64_t rightBound = -1,
+                    bool topLeftAlignment = true,
+                    hipdnn_data_sdk::utilities::TensorBase<float>* lse = nullptr,
+                    hipdnn_data_sdk::utilities::TensorBase<int32_t>* raggedOffsetLse = nullptr,
+                    SdpaSoftmaxProbabilityMode probabilityMode = SdpaSoftmaxProbabilityMode::FLOAT,
+                    hipdnn_data_sdk::utilities::TensorBase<float>* descaleQ = nullptr,
+                    hipdnn_data_sdk::utilities::TensorBase<float>* descaleK = nullptr,
+                    hipdnn_data_sdk::utilities::TensorBase<float>* descaleV = nullptr,
+                    const RaggedOffsetMultipliers& offsetMultipliers = {},
+                    hipdnn_data_sdk::utilities::TensorBase<int32_t>* seqLenQ = nullptr,
+                    hipdnn_data_sdk::utilities::TensorBase<int32_t>* seqLenKv = nullptr)
+    {
+        // fp8 is input-only: the kernel can decode fp8 but not encode it (AITER writes bf16).
+        static_assert(!std::is_same_v<ODataType, hipdnn_data_sdk::types::fp8_e4m3>,
+                      "fpropRagged: fp8 output is not supported; pass a bf16 or float ODataType");
+        fpropRagged(hipdnn_test_sdk::utilities::nativeTypeToDataType<ComputeDataType>(),
+                    GpuFpReferenceSdpa::deviceOperand(q),
+                    GpuFpReferenceSdpa::deviceOperand(k),
+                    GpuFpReferenceSdpa::deviceOperand(v),
+                    GpuFpReferenceSdpa::deviceOperand(o),
+                    raggedOffsetQ,
+                    raggedOffsetK,
+                    raggedOffsetV,
+                    raggedOffsetO,
+                    attnScaleValue,
+                    leftBound,
+                    rightBound,
+                    topLeftAlignment,
+                    lse,
+                    raggedOffsetLse,
+                    probabilityMode,
+                    descaleQ,
+                    descaleK,
+                    descaleV,
+                    offsetMultipliers,
+                    seqLenQ,
+                    seqLenKv);
+        o.memory().markDeviceModified();
     }
 
 private:
@@ -428,6 +503,8 @@ private:
         // Batch-axis strides (elements) of the seq_len tensors; 0 when not bound.
         int64_t seqLenQStride = 0;
         int64_t seqLenKvStride = 0;
+        bool seqLenQIsCumulative = false;
+        bool seqLenKvIsCumulative = false;
     };
 
     static void launchSdpaRaggedFwd(const RaggedLaunchTensors& tensors,

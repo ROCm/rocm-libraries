@@ -104,15 +104,12 @@ const std::vector<Size> kSmallRoiSizes{{2, 1, 1},  {2, 2, 2}, {2, 1, 20},
 constexpr Tolerance kBilateralFilterTolerance = tolerance(1.0, 1e-3, 1e-2);
 
 template <typename T>
-void run_bilateral_filter(const TestConfig& cfg, const BilateralFilterParams& op) {
-    // src carries the same leading border pad as gaussian_filter: the HIP filter kernels require
-    // srcDesc.offsetInBytes >= 12 * (kernelSize/2) of read-slack for the KxK window. dst keeps
-    // offset 0, so the golden and comparator index destination elements from 0.
+void run_bilateral_filter(const TestConfig& cfg, const BilateralFilterParams& op,
+                          Rpp32u numThreads = 0) {
+    // Both descriptors keep offset 0: the API allows offsetInBytes >= 0, and neither backend reads
+    // outside the ROI (border pixels are replicated by clamping, not read from a pad).
     RpptDesc srcDesc = make_src_descriptor(cfg);
     RpptDesc dstDesc = make_dst_descriptor(cfg);
-    const std::size_t offsetBytes = 12u * (op.kernelSize / 2);
-    const std::size_t offsetElems = offsetBytes / dtype_size(cfg.dtype);
-    srcDesc.offsetInBytes = static_cast<Rpp32u>(offsetBytes);
 
     const std::size_t count = element_count(srcDesc);
     const std::size_t imageBytes = count * dtype_size(cfg.dtype);
@@ -128,28 +125,24 @@ void run_bilateral_filter(const TestConfig& cfg, const BilateralFilterParams& op
         roi[i] = roiVec[i];
     }
 
-    // (1) Host golden model. The src buffer is [front pad][image][back pad]; the image base sits
-    // at offsetElems. The destination starts from a DIFFERENT pattern than the source (salt = 1):
-    // at the sr0p1 identity corner the output equals the input, so seeding dst with the input
+    // (1) Host golden model. The destination starts from a DIFFERENT pattern than the source (salt
+    // = 1): at the sr0p1 identity corner the output equals the input, so seeding dst with the input
     // would let a kernel that wrote nothing pass.
-    std::vector<T> src(offsetElems + count + offsetElems), dstInit(count), golden(count),
-        actual(count);
-    fill_input<T>(src.data(), src.size(), cfg.dtype);
+    std::vector<T> src(count), dstInit(count), golden(count), actual(count);
+    fill_input<T>(src.data(), count, cfg.dtype);
     fill_input<T>(dstInit.data(), count, cfg.dtype, /*salt=*/1);
-    T* image = src.data() + offsetElems;
     golden = dstInit;
-    bilateral_filter_reference<T>(image, srcDesc, golden.data(), dstDesc, cfg.dtype, roi.data(),
-                                  XYWH, op.kernelSize, stdDevSpaceTensor.data(),
+    bilateral_filter_reference<T>(src.data(), srcDesc, golden.data(), dstDesc, cfg.dtype,
+                                  roi.data(), XYWH, op.kernelSize, stdDevSpaceTensor.data(),
                                   stdDevRangeTensor.data());
 
-    // (2) Run RPP on the configured backend. RPP adds srcDesc.offsetInBytes to the src pointer
-    // internally, landing on the image base.
-    DeviceTensor srcDev(cfg.backend, src.size() * dtype_size(cfg.dtype));
+    // (2) Run RPP on the configured backend.
+    DeviceTensor srcDev(cfg.backend, imageBytes);
     DeviceTensor dst(cfg.backend, imageBytes);
-    srcDev.write(src.data(), src.size() * dtype_size(cfg.dtype));
+    srcDev.write(src.data(), imageBytes);
     dst.write(dstInit.data(), imageBytes);  // define outside-ROI dst to mirror the golden
 
-    RppHandle handle(cfg.backend, cfg.size.n);
+    RppHandle handle(cfg.backend, cfg.size.n, numThreads);
     ASSERT_EQ(rppt_bilateral_filter(srcDev.ptr(), &srcDesc, dst.ptr(), &dstDesc,
                                     stdDevSpaceTensor.data(), stdDevRangeTensor.data(),
                                     op.kernelSize, RpptImageBorderType::REPLICATE, roi.data(), XYWH,
@@ -165,6 +158,14 @@ void run_bilateral_filter(const TestConfig& cfg, const BilateralFilterParams& op
     EXPECT_TRUE(compare_roi<T>(actual.data(), golden.data(), dstDesc, roiVec.data(), XYWH,
                                kBilateralFilterTolerance(cfg.dtype)));
 }
+
+// A single image run with more than one HOST thread takes the intra-image path, which splits the
+// ROI rows into one contiguous band per thread. The default handle (numThreads 0) gives a single
+// image one thread, so the Correctness grid never reaches it. 4 threads over 70 rows (Full, bands
+// of 18/18/18/16) or 35 rows (Partial, 9/9/9/8) put band boundaries inside the image, where each
+// band must start its window from the rows above it; 37 and 18 columns leave a scalar tail.
+constexpr Rpp32u kIntraImageThreads = 4;
+const std::vector<Size> kIntraImageSizes{{1, 70, 37}};
 
 // One out-of-contract argument per case. Argument validation is dtype- and layout-independent, so
 // the arguments are the grid axis here.
@@ -246,6 +247,26 @@ INSTANTIATE_TEST_SUITE_P(
          BilateralFilterParams{5, 1.0f, 0.1f}, BilateralFilterParams{5, 1.0f, 10000.0f},
          BilateralFilterParams{5, 1e-20f, 25.0f}, BilateralFilterParams{5, 1.0f, 1e-20f}})),
     op_config_name<BilateralFilterParams>);
+
+// Full name:
+// Image_Filter/BilateralFilterIntraImageTest.Correctness/<Backend>_<DType>to<DType>_<Layout>_<Roi>_1x70x37_k<K>_ss<SigmaS>_sr<SigmaR>
+// numThreads is a HOST-only setting; the HIP cases run the same grid unchanged.
+class BilateralFilterIntraImageTest : public SkipListTest<WithParams<BilateralFilterParams>> {};
+
+TEST_P(BilateralFilterIntraImageTest, Correctness) {
+    const auto& p = GetParam();
+    dispatch_dtype<DType::U8, DType::F16, DType::F32, DType::I8>(p.cfg.dtype, [&](auto tag) {
+        run_bilateral_filter<Element<decltype(tag)>>(p.cfg, p.op, kIntraImageThreads);
+    });
+}
+
+INSTANTIATE_TEST_SUITE_P(Image_Filter, BilateralFilterIntraImageTest,
+                         ::testing::ValuesIn(with_params<BilateralFilterParams>(
+                             make_configs(presets::kDefaultDTypes, presets::kLayoutsFullConv,
+                                          {Roi::Full, Roi::Partial}, kIntraImageSizes),
+                             {BilateralFilterParams{3, 1.0f, 25.0f},
+                              BilateralFilterParams{9, 1.0f, 25.0f}})),
+                         op_config_name<BilateralFilterParams>);
 
 // Full name:
 // Image_Filter/BilateralFilterNegativeTest.Negative/<Backend>_U8toU8_PKD3_FullRoi_<Size>_k<K>_ss<SigmaS>_sr<SigmaR>[_constant]

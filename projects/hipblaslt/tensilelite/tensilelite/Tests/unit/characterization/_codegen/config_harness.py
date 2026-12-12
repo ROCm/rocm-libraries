@@ -10,7 +10,7 @@ the **config-driven** solution-generation surface that the logic-driven
 
     TensileLite config YAML  ->  BenchmarkProcess (BenchmarkStructs)
                          ->  constructForkPermutations
-                         ->  _generateForkedSolutions  ->  Solution(s)
+                         ->  _candidateSolutionStages  ->  Solution(s)
                          ->  generateKernelObjectsFromSolutions  ->  kernel dict(s)
                          ->  codegen_harness.emit_prepared_kernels  ->  assembly text
 
@@ -176,7 +176,7 @@ def _solutions_from_config_unguarded(
 
     Walks the real config-driven path: ``BenchmarkProcess`` parses the
     ProblemType + ProblemSizeGroup, ``constructForkPermutations`` enumerates the
-    fork cartesian product, and ``_generateForkedSolutions`` derives one
+    fork cartesian product, and ``_candidateSolutionStages`` derives one
     ``Solution`` per permutation. CPU-only; nothing is compiled or run.
 
     ``limit_solutions`` caps the number of fork permutations fed to solution
@@ -186,7 +186,8 @@ def _solutions_from_config_unguarded(
     permutation count before the cap is applied. ``size_group_index`` selects
     the ProblemSizeGroup within the entry.
     """
-    from tensilelite.BenchmarkProblems import _generateForkedSolutions
+    from tensilelite.BenchmarkBuild import runBuildStages
+    from tensilelite.BenchmarkProblems import _candidateSolutionStages
     from tensilelite.BenchmarkStructs import BenchmarkProcess, constructForkPermutations
     from tensilelite.Common.Types import makeDebugConfig
 
@@ -222,7 +223,7 @@ def _solutions_from_config_unguarded(
     if limit_solutions is not None:
         perms = perms[:limit_solutions]
 
-    solutions = _generateForkedSolutions(
+    stages = _candidateSolutionStages(
         benchmarkProcess.problemType,
         benchmarkStep.constantParams,
         perms,
@@ -230,6 +231,7 @@ def _solutions_from_config_unguarded(
         debugConfig,
         isaInfoMap,
     )
+    solutions = runBuildStages([stages], 1)[0].result()
     return solutions
 
 
@@ -265,7 +267,7 @@ def emit_kernels_from_config(config_path, limit=8, arch=_DEFAULT_ARCH, canonical
     """Emit assembly for the kernels of a ``BenchmarkProblems`` config.
 
     Drives ``config -> BenchmarkProcess -> constructForkPermutations ->
-    _generateForkedSolutions -> Solution(s)`` then emits each via the *same*
+    _candidateSolutionStages -> Solution(s)`` then emits each via the *same*
     path :mod:`codegen_harness` uses (``generateKernelObjectsFromSolutions`` +
     ``emit_prepared_kernels``), returning ``[(basename, source, err), ...]`` sorted
     by basename.
@@ -389,6 +391,103 @@ def assert_cluster_barrier_balanced(src, base):
     )
 
 
+_SET_RE = re.compile(r"^\.set (\w+), (.+?)\s*$")
+_ANY_LABEL_RE = re.compile(r"^([\w.]+):$")
+_INST_RE = re.compile(r"^([a-z][a-z0-9_]*)\b(.*)$")
+_VMEM_PREFIXES = ("buffer_", "global_", "flat_", "scratch_")
+
+
+def _sum(expr, sets):
+    """Value of a sum of integers and .set names; None if a term is neither."""
+    total = 0
+    for term in expr.split("+"):
+        term = term.strip()
+        if term.isdigit():
+            total += int(term)
+        elif term in sets:
+            total += sets[term]
+        else:
+            return None
+    return total
+
+
+def _sgprs(operand, sets):
+    """SGPR numbers of an `sN` or `s[expr]` / `s[expr:expr]` operand, expr a sum of integers and
+    .set names; empty for any other operand, None if expr does not resolve."""
+    m = re.fullmatch(r"s(\d+)", operand)
+    if m:
+        return {int(m.group(1))}
+    m = re.fullmatch(r"s\[([^\]]+)\]", operand)
+    if not m:
+        return set()
+    ends = [_sum(part, sets) for part in m.group(1).split(":")]
+    if None in ends:
+        return None
+    return set(range(ends[0], ends[-1] + 1))
+
+
+def sgpr_hazards(src):
+    """(line, writer, line, reader, wait states) for each read of an SGPR written by a
+    v_readfirstlane or v_readlane with fewer wait states than gfx950 requires, along the fall-through
+    path and into s_branch / s_cbranch targets. Raises ValueError on an SGPR operand that does not
+    resolve."""
+    sets, insts, labels = {}, [], {}
+    for lineno, line in enumerate(src.splitlines(), 1):
+        line = line.strip()
+        code = line.split("//")[0].strip()
+        m = _SET_RE.match(code)
+        if m:
+            value = _sum(m.group(2), sets)
+            if value is None:
+                sets.pop(m.group(1), None)
+            else:
+                sets[m.group(1)] = value
+        elif m := _ANY_LABEL_RE.match(code):
+            labels[m.group(1)] = len(insts)
+        elif m := _INST_RE.match(code):
+            ops = [o.strip().split()[0] for o in m.group(2).split(",") if o.strip()]
+            regs = [_sgprs(o, sets) for o in ops]
+            if None in regs:
+                raise ValueError(f"line {lineno}: unresolved SGPR operand in {line!r}")
+            insts.append((lineno, m.group(1), regs, ops, line))
+    hits = set()
+    for n, inst in enumerate(insts):
+        if inst[1] not in ("v_readfirstlane_b32", "v_readlane_b32") or not inst[2][0]:
+            continue
+        paths, seen = [(n + 1, 0)], set()
+        while paths:
+            i, waits = paths.pop()
+            while i < len(insts) and waits < 5 and (i, waits) not in seen:
+                seen.add((i, waits))
+                lineno, mn, regs, ops, line = insts[i]
+                if mn.startswith(_VMEM_PREFIXES):
+                    needs = [5] * len(regs)
+                elif mn in ("v_readlane_b32", "v_writelane_b32"):
+                    needs = [0, 2, 4]
+                else:
+                    needs = [0] + [2 if mn.startswith("v_") else 0] * (len(regs) - 1)
+                if any(r & inst[2][0] and waits < need for r, need in zip(regs, needs)):
+                    hits.add((inst[0], inst[4], lineno, line, waits))
+                waits += int(ops[0], 0) + 1 if mn == "s_nop" else 1
+                target = labels.get(ops[0]) if ops else None
+                if mn.startswith("s_cbranch") and target is not None:
+                    paths.append((target, waits))
+                if mn == "s_branch":
+                    if target is None:
+                        break
+                    i = target
+                elif mn in ("s_endpgm", "s_setpc_b64"):
+                    break
+                else:
+                    i += 1
+    return sorted(hits)
+
+
+def assert_no_sgpr_hazards(src, base):
+    hazards = sgpr_hazards(src)
+    assert not hazards, f"Kernel {base!r}: SGPR read too soon after a VALU write {hazards}"
+
+
 def derive_states(config_path, arch=_DEFAULT_ARCH, limit_solutions=8):
     """Return the derived Solution ``state`` dicts for a config (CPU-only).
 
@@ -506,10 +605,7 @@ def assert_config_rejects(config_path, arch, monkeypatch, capsys, expected_rejec
     """
     import tensilelite.BenchmarkProblems as benchmark_problems
 
-    def serial_map(function, objects, *_args, **_kwargs):
-        return [function(*args) for args in objects]
-
-    monkeypatch.setattr(benchmark_problems, "ParallelMap2", serial_map)
+    monkeypatch.setattr(benchmark_problems, "_poolSize", lambda: 1)
     solutions = solutions_from_config(config_path, arch=arch)
     rejection_counts = Counter(
         line.strip()

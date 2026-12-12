@@ -19,6 +19,7 @@
 #include <hipdnn_flatbuffers_sdk/data_objects/sdpa_backward_attributes_generated.h>
 #include <hipdnn_flatbuffers_sdk/utilities/ApplicabilityUtils.hpp>
 #include <hipdnn_flatbuffers_sdk/utilities/FlatbufferUtils.hpp>
+#include <hipdnn_test_sdk/utilities/CumulativeSeqLenUtils.hpp>
 
 /// Result of extracting diagonal band mask parameters from SDPA node attributes.
 struct DiagonalBandParams
@@ -102,8 +103,8 @@ bool isSupportedSdpaAlibi(const SdpaAttributesType& nodeAttributes)
 }
 
 /// The raw pointer an options setter takes, or nullptr. (Calling get() inline inside the
-/// templated options chains trips clang-tidy-20's readability-redundant-smartptr-get, a false
-/// positive in dependent calls.)
+/// templated options chains trips clang-tidy's readability-redundant-smartptr-get, a false
+/// positive in dependent calls that clang-tidy 23 still reports.)
 template <typename T>
 T* rawPointer(const std::unique_ptr<T>& owner)
 {
@@ -111,32 +112,73 @@ T* rawPointer(const std::unique_ptr<T>& owner)
 }
 
 /// Whether the SDPA node's padding attributes are ones the references implement. Padding is
-/// given by both seq_len_q and seq_len_kv, each INT32 with one value per batch ([B, 1, 1, 1]).
-/// padding_mask without both tensors, or only one tensor, is declined (cuDNN requires both). The
-/// tensors without padding_mask are accepted as padding, because hipDNN graphs omit the flag
-/// (SdpaSemanticsRegister.md SEM-008). Works for forward and backward attributes.
+/// given by seq_len_q / seq_len_kv (INT32 [B, 1, 1, 1]) or, for forward nodes,
+/// cu_seq_len_q / cu_seq_len_kv (INT32 [B + 1, 1, 1, 1] with stride 1).
+/// - Each side (Q, KV) uses either seq_len_* or cu_seq_len_*, never both.
+/// - When either side uses cu_seq_len_*: padding_mask must be true, and both sides must have a
+///   length tensor (seq_len_* or cu_seq_len_*).
+/// - When neither side uses cu_seq_len_*: both seq_len_q and seq_len_kv must be present together,
+///   or neither (padding_mask without them is declined; tensors without padding_mask are accepted
+///   per SEM-008).
+/// Works for forward and backward attributes.
 template <typename SdpaAttributesType, typename TensorMap>
 bool isSupportedSdpaPadding(const SdpaAttributesType& nodeAttributes, const TensorMap& tensorMap)
 {
     const auto seqLenQ = nodeAttributes.seq_len_q_tensor_uid();
     const auto seqLenKv = nodeAttributes.seq_len_kv_tensor_uid();
-    if(!seqLenQ.has_value() && !seqLenKv.has_value())
-    {
-        return !nodeAttributes.padding_mask();
-    }
-    if(!seqLenQ.has_value() || !seqLenKv.has_value())
+    const std::optional<int64_t> cuSeqLenQ = [&]() -> std::optional<int64_t> {
+        if constexpr(std::is_same_v<SdpaAttributesType,
+                                    hipdnn_flatbuffers_sdk::data_objects::SdpaAttributes>)
+        {
+            return nodeAttributes.cu_seq_len_q_tensor_uid();
+        }
+        return std::nullopt;
+    }();
+    const std::optional<int64_t> cuSeqLenKv = [&]() -> std::optional<int64_t> {
+        if constexpr(std::is_same_v<SdpaAttributesType,
+                                    hipdnn_flatbuffers_sdk::data_objects::SdpaAttributes>)
+        {
+            return nodeAttributes.cu_seq_len_kv_tensor_uid();
+        }
+        return std::nullopt;
+    }();
+
+    if((seqLenQ.has_value() && cuSeqLenQ.has_value())
+       || (seqLenKv.has_value() && cuSeqLenKv.has_value()))
     {
         return false;
     }
+
+    const bool hasAnyCu = cuSeqLenQ.has_value() || cuSeqLenKv.has_value();
+    const bool hasQ = seqLenQ.has_value() || cuSeqLenQ.has_value();
+    const bool hasKv = seqLenKv.has_value() || cuSeqLenKv.has_value();
+
+    if(!hasQ && !hasKv)
+    {
+        return !nodeAttributes.padding_mask();
+    }
+    if(!hasQ || !hasKv)
+    {
+        return false;
+    }
+    if(hasAnyCu && !nodeAttributes.padding_mask())
+    {
+        return false;
+    }
+
     const auto qIt = tensorMap.find(nodeAttributes.q_tensor_uid());
     if(qIt == tensorMap.end() || qIt->second->dims() == nullptr || qIt->second->dims()->size() == 0)
     {
         return false;
     }
     const auto batch = qIt->second->dims()->Get(0);
-    for(const auto uid : {seqLenQ.value(), seqLenKv.value()})
+    for(const auto& optUid : {seqLenQ, seqLenKv})
     {
-        const auto it = tensorMap.find(uid);
+        if(!optUid.has_value())
+        {
+            continue;
+        }
+        const auto it = tensorMap.find(*optUid);
         if(it == tensorMap.end()
            || it->second->data_type() != hipdnn_flatbuffers_sdk::data_objects::DataType::INT32
            || it->second->dims() == nullptr || it->second->dims()->size() == 0
@@ -154,6 +196,24 @@ bool isSupportedSdpaPadding(const SdpaAttributesType& nodeAttributes, const Tens
             return false;
         }
     }
+
+    for(const auto& optUid : {cuSeqLenQ, cuSeqLenKv})
+    {
+        if(!optUid.has_value())
+        {
+            continue;
+        }
+        const auto it = tensorMap.find(*optUid);
+        if(it == tensorMap.end())
+        {
+            return false;
+        }
+        if(!hipdnn_test_sdk::utilities::isCumulativeSeqLenTensor(it->second, batch))
+        {
+            return false;
+        }
+    }
+
     return true;
 }
 
@@ -297,11 +357,12 @@ int64_t sdpaPagedMaxSeqKv(const hipdnn_flatbuffers_sdk::data_objects::SdpaAttrib
     return maxSeqKv;
 }
 
-/// Whether an SDPA forward node's attention sink is one the references implement: absent, or a
-/// FLOAT tensor [1, H, 1, 1] with H the query head count (cuDNN's shape).
-template <typename TensorMap>
-bool isSupportedSdpaSink(const hipdnn_flatbuffers_sdk::data_objects::SdpaAttributes& attrs,
-                         const TensorMap& tensorMap)
+/// Whether an SDPA node's attention sink is one the references implement: absent, or a tensor
+/// [1, H, 1, 1] with H the query head count (cuDNN's shape). The data type (FLOAT, or the Q dtype
+/// as a hipDNN extension) is the rule's: reference_rules::isSdpaSinkType. Works for forward and
+/// backward attributes.
+template <typename SdpaAttributesType, typename TensorMap>
+bool isSupportedSdpaSink(const SdpaAttributesType& attrs, const TensorMap& tensorMap)
 {
     if(!attrs.sink_token_tensor_uid().has_value())
     {
@@ -310,13 +371,39 @@ bool isSupportedSdpaSink(const hipdnn_flatbuffers_sdk::data_objects::SdpaAttribu
     const auto sinkIt = tensorMap.find(attrs.sink_token_tensor_uid().value());
     const auto qIt = tensorMap.find(attrs.q_tensor_uid());
     if(sinkIt == tensorMap.end() || qIt == tensorMap.end() || sinkIt->second->dims() == nullptr
-       || qIt->second->dims() == nullptr || qIt->second->dims()->size() != 4
-       || sinkIt->second->data_type() != hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT)
+       || qIt->second->dims() == nullptr || qIt->second->dims()->size() != 4)
     {
         return false;
     }
     const std::vector<int64_t> dims(sinkIt->second->dims()->begin(), sinkIt->second->dims()->end());
     return dims == std::vector<int64_t>{1, qIt->second->dims()->Get(1), 1, 1};
+}
+
+/// Whether an SDPA backward node's sink gradient is one the references implement: absent, or
+/// with the sink present, a tensor of the sink's shape. The data type is the rule's.
+template <typename TensorMap>
+bool isSupportedSdpaDSink(const hipdnn_flatbuffers_sdk::data_objects::SdpaBackwardAttributes& attrs,
+                          const TensorMap& tensorMap)
+{
+    if(!attrs.dsink_token_tensor_uid().has_value())
+    {
+        return true;
+    }
+    if(!attrs.sink_token_tensor_uid().has_value())
+    {
+        return false;
+    }
+    const auto dSinkIt = tensorMap.find(attrs.dsink_token_tensor_uid().value());
+    const auto sinkIt = tensorMap.find(attrs.sink_token_tensor_uid().value());
+    if(dSinkIt == tensorMap.end() || sinkIt == tensorMap.end() || dSinkIt->second->dims() == nullptr
+       || sinkIt->second->dims() == nullptr)
+    {
+        return false;
+    }
+    return std::equal(dSinkIt->second->dims()->begin(),
+                      dSinkIt->second->dims()->end(),
+                      sinkIt->second->dims()->begin(),
+                      sinkIt->second->dims()->end());
 }
 
 /// Whether an SDPA node's attention scale is one the references can read: a finite baked
@@ -522,13 +609,9 @@ inline float
     return *static_cast<const float*>(it->second);
 }
 
-/// Whether an SDPA forward node is Philox dropout that the references can check through
-/// RNG_DUMP: dropout_probability in [0, 1), seed and offset given, no explicit mask, and an
-/// rng_dump output FLOAT [B, H_q, Sq, Skv]. The engine writes its keep mask to rng_dump; the
-/// references read it back as the explicit mask with scale 1 / (1 - p) (cuDNN's composition).
-template <typename TensorMap>
-bool isSdpaPhiloxDropoutWithDump(const hipdnn_flatbuffers_sdk::data_objects::SdpaAttributes& attrs,
-                                 const TensorMap& tensorMap)
+/// The Philox-with-RNG_DUMP dropout test shared by forward and backward attributes.
+template <typename SdpaAttributesType, typename TensorMap>
+bool isPhiloxDropoutWithDump(const SdpaAttributesType& attrs, const TensorMap& tensorMap)
 {
     using hipdnn_flatbuffers_sdk::data_objects::DataType;
     if(!attrs.dropout_probability().has_value() || !attrs.seed_tensor_uid().has_value()
@@ -557,6 +640,28 @@ bool isSdpaPhiloxDropoutWithDump(const hipdnn_flatbuffers_sdk::data_objects::Sdp
     const auto* k = kIt->second->dims();
     return d->size() == 4 && q->size() == 4 && k->size() == 4 && d->Get(0) == q->Get(0)
            && d->Get(1) == q->Get(1) && d->Get(2) == q->Get(2) && d->Get(3) == k->Get(2);
+}
+
+/// Whether an SDPA forward node is Philox dropout that the references can check through
+/// RNG_DUMP: dropout_probability in [0, 1), seed and offset given, no explicit mask, and an
+/// rng_dump output FLOAT [B, H_q, Sq, Skv]. The engine writes its keep mask to rng_dump; the
+/// references read it back as the explicit mask with scale 1 / (1 - p) (cuDNN's composition).
+template <typename TensorMap>
+bool isSdpaPhiloxDropoutWithDump(const hipdnn_flatbuffers_sdk::data_objects::SdpaAttributes& attrs,
+                                 const TensorMap& tensorMap)
+{
+    return isPhiloxDropoutWithDump(attrs, tensorMap);
+}
+
+/// The backward counterpart: the engine's backward rng_dump holds the keep mask it applied, and
+/// the references read it as the explicit mask with scale 1 / (1 - p) and scale_inv (1 - p).
+/// Philox without an rng_dump has no oracle and is not this case.
+template <typename TensorMap>
+bool isSdpaBwdPhiloxDropoutWithDump(
+    const hipdnn_flatbuffers_sdk::data_objects::SdpaBackwardAttributes& attrs,
+    const TensorMap& tensorMap)
+{
+    return isPhiloxDropoutWithDump(attrs, tensorMap);
 }
 
 /// Whether a seed or offset an SDPA node names is in the graph; an absent one is fine because
@@ -609,14 +714,14 @@ bool isSdpaZeroProbabilityDropout(
     return sdpaDropoutSeedOffsetPresent(attrs, tensorMap);
 }
 
-#define CHECK_TENSOR_EXISTS(tensor_map, tensor_uid) \
-    do                                              \
-    {                                               \
-        auto it = (tensor_map).find((tensor_uid));  \
-        if(it == (tensor_map).end())                \
-        {                                           \
-            return false;                           \
-        }                                           \
+#define CHECK_TENSOR_EXISTS(tensor_map, tensor_uid)      \
+    do                                                   \
+    {                                                    \
+        const auto it = (tensor_map).find((tensor_uid)); \
+        if(it == (tensor_map).end())                     \
+        {                                                \
+            return false;                                \
+        }                                                \
     } while(0)
 
 #define CHECK_TENSOR_TYPE(tensor_map, tensor_uid, datatype_enum) \
@@ -726,13 +831,7 @@ bool isSupportedSdpaFwdNode(const hipdnn_flatbuffers_sdk::data_objects::SdpaAttr
         return false;
     }
 
-    // Cumulative sequence lengths (cu_seq_len_q / cu_seq_len_kv) are not implemented.
-    if(attrs.cu_seq_len_q_tensor_uid().has_value() || attrs.cu_seq_len_kv_tensor_uid().has_value())
-    {
-        return false;
-    }
-
-    // Padding: both seq_len tensors (INT32, one value per batch) or neither.
+    // Padding: seq_len_* and/or cu_seq_len_* (one per side when cumulative, both or neither).
     if(!isSupportedSdpaPadding(attrs, tensorMap))
     {
         return false;
@@ -760,7 +859,7 @@ bool isSupportedSdpaFwdNode(const hipdnn_flatbuffers_sdk::data_objects::SdpaAttr
         return false;
     }
 
-    // Attention sink: FLOAT [1, H, 1, 1].
+    // Attention sink: [1, H, 1, 1] (the data type is the rule's: reference_rules::isSdpaSinkType).
     if(!isSupportedSdpaSink(attrs, tensorMap))
     {
         return false;
@@ -914,9 +1013,22 @@ bool isSupportedSdpaBwdNode(
         }
     }
 
-    // Dropout: cuDNN's explicit-mask form (dropout_scale_inv must be one FLOAT element), or
-    // probability 0, which is no dropout (isSdpaZeroProbabilityDropout).
-    if(!isSdpaZeroProbabilityDropout(attrs, tensorMap) && !isSupportedSdpaDropout(attrs, tensorMap))
+    // Dropout: cuDNN's explicit-mask form (dropout_scale_inv must be one FLOAT element),
+    // probability 0, which is no dropout (isSdpaZeroProbabilityDropout), or Philox dropout
+    // checked through the engine's backward RNG_DUMP keep mask. Philox without RNG_DUMP has no
+    // exact oracle and is declined; an rng_dump alongside anything else is declined (it would be
+    // read as nothing).
+    if(!isSdpaBwdPhiloxDropoutWithDump(attrs, tensorMap)
+       && (attrs.rng_dump_tensor_uid().has_value()
+           || (!isSdpaZeroProbabilityDropout(attrs, tensorMap)
+               && !isSupportedSdpaDropout(attrs, tensorMap))))
+    {
+        return false;
+    }
+
+    // Attention sink and its gradient: [1, H, 1, 1], dSink with the sink's shape (the data types
+    // are the rule's: reference_rules::isSdpaSinkType).
+    if(!isSupportedSdpaSink(attrs, tensorMap) || !isSupportedSdpaDSink(attrs, tensorMap))
     {
         return false;
     }

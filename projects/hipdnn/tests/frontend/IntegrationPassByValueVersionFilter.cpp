@@ -6,10 +6,11 @@
 //
 // Contract under test: a graph carrying a runtime pass-by-value scalar raises
 // the required engine-plugin API floor to K_PASS_BY_VALUE_MIN_API_VERSION
-// ("1.2.0"). With only pre-1.2.0 fake plugins available, every engine is
-// filtered out, so no execution plan can be created; a plugin reporting "1.2.0"
-// clears the floor and serves the same graph; and with both loaded the filter
-// admits exactly the 1.2.0 engine. The same graph built with an ordinary
+// ("1.2.0"). With only the legacy fake test_GoodPlugin loaded, which reports
+// K_TEST_GOOD_PLUGIN_API_VERSION ("1.1.0"), every engine is filtered out,
+// so no execution plan can be created; a plugin reporting "1.2.0" clears the
+// floor and serves the same graph; and with both loaded the filter admits
+// exactly the 1.2.0 engine. The same graph built with an ordinary
 // compile-time-constant scalar keeps the baseline 1.0.0 floor and is served by
 // every plugin.
 //
@@ -27,7 +28,9 @@
 
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
 #include <hipdnn_frontend.hpp>
+#include <hipdnn_plugin_sdk/PluginVersionConstants.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
+#include <test_plugins/TestGoodPluginApiVersion.hpp>
 #include <test_plugins/TestPluginConstants.hpp>
 
 using namespace hipdnn_frontend;
@@ -91,15 +94,15 @@ protected:
         std::vector<int64_t> scaleBiasDims = dims;
         scaleBiasDims[0] = 1;
 
-        auto graph = std::make_shared<Graph>();
+        const auto graph = std::make_shared<Graph>();
         graph->set_name("PassByValueVersionFilter")
             .set_io_data_type(DataType::FLOAT)
             .set_intermediate_data_type(DataType::FLOAT)
             .set_compute_data_type(DataType::FLOAT);
 
-        auto x = Graph::tensor(
+        const auto x = Graph::tensor(
             makeTensorAttributes("X", DataType::FLOAT, dims, generateStrides(dims)));
-        auto scale = Graph::tensor(makeTensorAttributes(
+        const auto scale = Graph::tensor(makeTensorAttributes(
             "scale", DataType::FLOAT, scaleBiasDims, generateStrides(scaleBiasDims)));
 
         std::shared_ptr<TensorAttributes> epsilon;
@@ -128,6 +131,16 @@ protected:
         return {graph, epsilon};
     }
 
+    // test_GoodPlugin reports K_TEST_GOOD_PLUGIN_API_VERSION. The negative cases
+    // rely on that version staying below the pass-by-value floor.
+    static void assertGoodPluginApiVersionBelowPassByValueFloor()
+    {
+        ASSERT_LT(Version{hipdnn_tests::plugin_constants::K_TEST_GOOD_PLUGIN_API_VERSION},
+                  Version{hipdnn_plugin_sdk::K_PASS_BY_VALUE_MIN_API_VERSION})
+            << "test_GoodPlugin must report an API version below "
+               "K_PASS_BY_VALUE_MIN_API_VERSION to act as the legacy plugin";
+    }
+
     hipdnnHandle_t _handle = nullptr;
 };
 
@@ -139,6 +152,7 @@ protected:
 // dispatching to an engine that cannot honor the host-supplied scalar.
 TEST_F(IntegrationPassByValueVersionFilter, RuntimeScalarYieldsNoApplicableEngine)
 {
+    ASSERT_NO_FATAL_FAILURE(assertGoodPluginApiVersionBelowPassByValueFloor());
     loadPlugins({hipdnn_tests::plugin_constants::testGoodPluginPath()});
 
     auto [graph, epsilon] = buildRMSNormGraph(EpsilonKind::RUNTIME_PASS_BY_VALUE);
@@ -229,6 +243,7 @@ TEST_F(IntegrationPassByValueVersionFilter, RuntimeScalarServedByPassByValuePlug
 // graph keeps BOTH. Proves the filter keys on the runtime flag, not op support.
 TEST_F(IntegrationPassByValueVersionFilter, RuntimeScalarFiltersToCompatiblePluginOnly)
 {
+    ASSERT_NO_FATAL_FAILURE(assertGoodPluginApiVersionBelowPassByValueFloor());
     loadPlugins({hipdnn_tests::plugin_constants::testGoodPluginPath(),
                  hipdnn_tests::plugin_constants::testPassByValuePluginPath()});
 
@@ -245,7 +260,7 @@ TEST_F(IntegrationPassByValueVersionFilter, RuntimeScalarFiltersToCompatiblePlug
         ASSERT_EQ(graph->build_operation_graph(_handle).code, ErrorCode::OK);
 
         std::vector<int64_t> rankedEngineIds;
-        auto result = graph->get_ranked_engine_ids(rankedEngineIds);
+        const auto result = graph->get_ranked_engine_ids(rankedEngineIds);
         ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
         EXPECT_NE(std::find(rankedEngineIds.begin(), rankedEngineIds.end(), passByValueEngineId),
                   rankedEngineIds.end())
@@ -265,7 +280,7 @@ TEST_F(IntegrationPassByValueVersionFilter, RuntimeScalarFiltersToCompatiblePlug
         ASSERT_EQ(graph->build_operation_graph(_handle).code, ErrorCode::OK);
 
         std::vector<int64_t> rankedEngineIds;
-        auto result = graph->get_ranked_engine_ids(rankedEngineIds);
+        const auto result = graph->get_ranked_engine_ids(rankedEngineIds);
         ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
         EXPECT_NE(std::find(rankedEngineIds.begin(), rankedEngineIds.end(), passByValueEngineId),
                   rankedEngineIds.end())

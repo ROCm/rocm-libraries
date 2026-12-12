@@ -426,9 +426,11 @@ nlohmann::json provenanceOf(Documents& documents)
             matchers.push_back(dependency(document.body));
         }
     }
-    return {{"ued", dependency(documentOfType(documents, ".ued.json"))},
-            {"kmd", dependency(documentOfType(documents, ".kmd.json"))},
-            {"umd", std::move(matchers)}};
+    return {
+        {"ued", dependency(documentOfType(documents, ".ued.json"))},
+        {"kmd", dependency(documentOfType(documents, ".kmd.json"))},
+        {"umd", std::move(matchers)},
+        {"feature_semantics_revision", hipdnn_plugin_sdk::heuristics::FEATURE_SEMANTICS_REVISION}};
 }
 
 int64_t firstBlockSize(const DescriptorSet& set, const std::string& arch = "gfx942")
@@ -504,7 +506,10 @@ nlohmann::json declaredL1Document(const std::string& id,
             {"features_hash", hipdnn_plugin_sdk::uhd::FeatureExtractor::computeHash(signature)},
             {"objective", objectiveFor(metric)},
             {"score", {{"metric", metric}, {"calibrated", true}, {"transform", "log1p"}}},
-            {"trained_against", {{"selector_revision", selectorRevision}}}};
+            {"trained_against",
+             {{"selector_revision", selectorRevision},
+              {"feature_semantics_revision",
+               hipdnn_plugin_sdk::heuristics::FEATURE_SEMANTICS_REVISION}}}};
 }
 
 /// An opaque engine's compiled-in declaration. A repeated arch lists a second id, one per
@@ -538,6 +543,16 @@ size_t countLogsContaining(const hipdnn_test_sdk::utilities::SharedLogRecorder& 
     return static_cast<size_t>(std::count_if(logs.begin(), logs.end(), [&text](const auto& log) {
         return log.message.find(text) != std::string::npos;
     }));
+}
+
+/// A `graph_match.nodes` block with one binary pointwise node the op-schema registry resolves.
+nlohmann::json pointwisePatternNodes()
+{
+    return nlohmann::json::array({{{"kind", "op"},
+                                   {"id", "pointwise"},
+                                   {"op", "pointwise"},
+                                   {"operands", {{"in_0", "$input_a"}, {"in_1", "$input_b"}}},
+                                   {"results", {{"out_0", "$output"}}}}});
 }
 
 } // namespace
@@ -900,7 +915,7 @@ TEST(TestDescriptorLoader, ResolvesOneUhdPerMetricFromOneArchEntry)
 TEST(TestDescriptorLoader, DisablesAMetricTwoRankersClaimOnOneArch)
 {
     const ScopedSymbols symbols;
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("ranker_collision"));
     auto documents = makeSetDocuments('1', "test:ranker_collision");
@@ -932,7 +947,7 @@ TEST(TestDescriptorLoader, DisablesAMetricTwoRankersClaimOnOneArch)
 /// engine stays loaded.
 TEST(TestDescriptorLoader, DisablesAMetricTwoEnginePredictionsClaimOnOneArch)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("prediction_collision"));
     auto documents = makeSetDocuments('1', "test:prediction_collision");
@@ -961,7 +976,7 @@ TEST(TestDescriptorLoader, DisablesAMetricTwoEnginePredictionsClaimOnOneArch)
 /// withheld on that arch.
 TEST(TestDescriptorLoader, AMetricLessEnginePredictionWithholdsItsArchitecture)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("metricless_prediction"));
     auto documents = makeSetDocuments('1', "test:metricless_prediction");
@@ -996,7 +1011,7 @@ TEST(TestDescriptorLoader, AMetricLessEnginePredictionWithholdsItsArchitecture)
 /// refuses the UED; a bare string is a one-element list.
 TEST(TestDescriptorLoader, ReadsAScoringRoleAsAListOfDistinctIds)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("role_list"));
     // makeSetDocuments spells its role as a bare string.
@@ -1053,7 +1068,7 @@ TEST(TestDescriptorLoader, ReadsTheCandidateGeneratorRoleAsAList)
 /// with its model silently unbound.
 TEST(TestDescriptorLoader, RejectsAnEngineSpellingAMetricSuffixedPredictionRole)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("suffixed_role"));
     writeDocuments(dir.path(), makeSetDocuments('1', "test:valid"));
@@ -1075,7 +1090,7 @@ TEST(TestDescriptorLoader, RejectsAnEngineSpellingAMetricSuffixedPredictionRole)
 /// and the engine falls back to declared order.
 TEST(TestDescriptorLoader, RejectsAUhdScoreCarryingUnits)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("score_units"));
     auto documents = makeSetDocuments('1', "test:score_units");
@@ -1096,7 +1111,7 @@ TEST(TestDescriptorLoader, RejectsAUhdScoreCarryingUnits)
 /// for criteria nothing implements.
 TEST(TestDescriptorLoader, RejectsAStaticOrderBodyDeclaringCriteria)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("static_order_order"));
     auto documents = makeSetDocuments('1', "test:static_order");
@@ -1285,7 +1300,7 @@ TEST(TestDescriptorLoader, ResolvesAnArchIndependentKernelFromAnArchSpecificPack
 /// *and* one arch with different contents still poison each other.
 TEST(TestDescriptorLoader, DropsBothWhenOneIdAndArchIsDefinedTwiceWithDifferentContents)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("arch_conflict"));
     auto documents = makeSetDocuments('1', "test:arch_conflict");
@@ -1304,7 +1319,7 @@ TEST(TestDescriptorLoader, DropsBothWhenOneIdAndArchIsDefinedTwiceWithDifferentC
 /// collide on content like any other repeated key. Unsorted, these would be two packs.
 TEST(TestDescriptorLoader, TreatsArchOrderAsOneKey)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("arch_order"));
     auto documents = makeSetDocuments('1', "test:arch_order");
@@ -1352,7 +1367,7 @@ TEST(TestDescriptorLoader, ResolvesAStandaloneKernelCoveringPartOfThePacksArch)
 /// file is present and wrong.
 TEST(TestDescriptorLoader, DropsAPackWhoseKernelReachesPastItsArch)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("arch_reaching"));
     writeDocuments(dir.path(), makeSetDocuments('1', "test:valid"));
@@ -1378,7 +1393,7 @@ TEST(TestDescriptorLoader, DropsAPackWhoseKernelReachesPastItsArch)
 /// shapes are not supposed to mix: a kernel ships arch-independent, or per arch.
 TEST(TestDescriptorLoader, RejectsAKernelDefinedBothArchIndependentlyAndPerArch)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("arch_ambiguous"));
     auto documents = makeSetDocuments('1', "test:ambiguous");
@@ -1427,7 +1442,7 @@ TEST(TestDescriptorLoader, NarrowsAnInlineKernelToPartOfItsPacksArch)
 /// and fails the file, not every pack that might have bound it.
 TEST(TestDescriptorLoader, RejectsAnInlineKernelReachingPastItsPacksArch)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("inline_arch_past"));
     auto documents = makeSetDocuments('1', "test:inline_past");
@@ -1445,7 +1460,7 @@ TEST(TestDescriptorLoader, RejectsAnInlineKernelReachingPastItsPacksArch)
 /// never more. Spelled with bare ids, since that is all an authored list may carry.
 TEST(TestDescriptorLoader, TreatsAShorterArchListAsNarrowerThanTheOneContainingIt)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     {
         const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("arch_narrows"));
@@ -1483,7 +1498,7 @@ TEST(TestDescriptorLoader, TreatsAShorterArchListAsNarrowerThanTheOneContainingI
 /// match no device while looking correct. The message has to name the fix.
 TEST(TestDescriptorLoader, RejectsAnArchCarryingAFeatureSuffix)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("arch_suffix"));
     auto documents = makeSetDocuments('1', "test:arch_suffix");
@@ -1502,7 +1517,7 @@ TEST(TestDescriptorLoader, RejectsAnArchCarryingAFeatureSuffix)
 /// merely different: a kernel inside the pack's arch is a narrowing and resolves.
 TEST(TestDescriptorLoader, DropsAPackWhoseKernelIsDefinedOnlyForAnotherArch)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("kernel_other_arch"));
     writeDocuments(dir.path(), makeSetDocuments('1', "test:valid"));
@@ -1595,7 +1610,7 @@ TEST(TestDescriptorLoader, LoadsAnEngineThatOnlyTheDropInRootDefines)
 TEST(TestDescriptorLoader, ValidatesAnEngineComingOnlyFromTheDropInRoot)
 {
     const ScopedSymbols symbols;
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("cross_root_validated"));
     const auto installed = dir.path() / "a";
@@ -1686,7 +1701,7 @@ TEST(TestDescriptorLoader, ReadsTheDescriptorRootsTheEnvironmentNames)
 /// the variable, rather than loading nothing silently.
 TEST(TestDescriptorLoader, IgnoresAnEnvironmentRootThatIsNotADirectory)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
     ScopedDescriptorEnvironment environment;
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("environment_unusable"));
@@ -1719,8 +1734,12 @@ TEST(TestDescriptorLoader, DropsAnIdTwoFilesDisagreeAbout)
     auto& engine = documentOfType(conflicted, ".ued.json");
     engine["name"] = "test:conflicted_other";
     std::ofstream(dir.path() / "second-claim.ued.json", std::ios::binary) << engine.dump(2);
+    // Later copies cannot restore a UUID invalidated by conflicting definitions.
+    writeDocument(dir.path() / "third", TestDocument{".ued.json", engine});
+    const hipdnn_test_sdk::utilities::ScopedDirectory later(uniqueDirectory("conflict_repair"));
+    writeDocument(later.path(), TestDocument{".ued.json", engine});
 
-    const auto sets = loadFrom(dir.path());
+    const auto sets = loadFromRoots({dir.path(), later.path()});
 
     ASSERT_EQ(sets.size(), 1u);
     EXPECT_EQ(sets.front().engine.name, "test:survivor");
@@ -1863,7 +1882,7 @@ void useOneArch(Documents& documents)
 /// same generic file in every shard, and each shard is free to format it.
 TEST_P(TestDescriptorLoaderTypedCollision, CollapsesCopiesThatDifferOnlyInBytes)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(
         uniqueDirectory("typed_bytes_" + GetParam().name));
@@ -1890,7 +1909,7 @@ TEST_P(TestDescriptorLoaderTypedCollision, CollapsesCopiesThatDifferOnlyInBytes)
 /// whatever needs it is dropped (RFC 0020 §13.2.1).
 TEST_P(TestDescriptorLoaderTypedCollision, DropsTheIdWhenTwoFilesInOneRootDiffer)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(
         uniqueDirectory("typed_same_root_" + GetParam().name));
@@ -1915,7 +1934,7 @@ TEST_P(TestDescriptorLoaderTypedCollision, DropsTheIdWhenTwoFilesInOneRootDiffer
 /// at a severity the default log level never shows.
 TEST_P(TestDescriptorLoaderTypedCollision, KeepsTheEarlierRootsDescriptorOverALaterRedefinition)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(
         uniqueDirectory("typed_earlier_root_" + GetParam().name));
@@ -2000,7 +2019,7 @@ INSTANTIATE_TEST_SUITE_P(
 /// so a compare that opened them again could not call the copies identical.
 TEST(TestDescriptorLoader, SettlesACollisionWithoutOpeningEitherFile)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     auto documents = makeSetDocuments('1', "test:no_io");
     const auto& body = documentOfType(documents, ".udd.json");
@@ -2028,7 +2047,7 @@ TEST(TestDescriptorLoader, SettlesACollisionWithoutOpeningEitherFile)
 /// one definition rather than a collision.
 TEST(TestDescriptorLoader, CollapsesCopiesDifferingOnlyInExtensionKeysAndProvenance)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("extension_keys"));
     auto documents = makeSetDocuments('1', "test:extension_keys");
@@ -2114,7 +2133,7 @@ TEST(TestDescriptorLoader, RejectsAPackTruncatedAsItsKernelsOpenAndKeepsTheSibli
     // The header fails (it has no id) before the text does, and the syntax error still wins,
     // as it does for a whole-document parse. Every other unreadable spelling is an oracle
     // row, which derives the parser's wording at runtime.
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("unreadable_pack"));
     writeDocuments(dir.path(), makeSetDocuments('1', "test:intact"));
@@ -2209,6 +2228,38 @@ INSTANTIATE_TEST_SUITE_P(
                       [](Documents& documents) {
                           documentOfType(documents, ".ued.json")["features_signature"]
                               = nlohmann::json::array({"tensor_core"});
+                      }},
+        ViolationCase{"graph_match_not_an_object",
+                      [](Documents& documents) {
+                          documentOfType(documents, ".ued.json")["graph_match"] = nullptr;
+                      }},
+        ViolationCase{"graph_match_names_neither_arm",
+                      [](Documents& documents) {
+                          documentOfType(documents, ".ued.json")["graph_match"]
+                              = nlohmann::json::object();
+                      }},
+        ViolationCase{"graph_match_empty_native",
+                      [](Documents& documents) {
+                          documentOfType(documents, ".ued.json")["graph_match"] = {{"native", ""}};
+                      }},
+        ViolationCase{"graph_match_non_string_native",
+                      [](Documents& documents) {
+                          documentOfType(documents, ".ued.json")["graph_match"] = {{"native", 7}};
+                      }},
+        // Each arm is valid alone, so only the exactly-one-arm rule rejects this.
+        ViolationCase{"graph_match_names_both_arms",
+                      [](Documents& documents) {
+                          documentOfType(documents, ".ued.json")["graph_match"]
+                              = {{"native", GRAPH_SYMBOL}, {"nodes", pointwisePatternNodes()}};
+                      }},
+        // The loader compiles patterns against the op-schema registry, so an unknown opcode
+        // fails the file like any format error.
+        ViolationCase{"graph_match_pattern_names_an_unknown_opcode",
+                      [](Documents& documents) {
+                          auto nodes = pointwisePatternNodes();
+                          nodes[0]["op"] = "no_such_opcode";
+                          documentOfType(documents, ".ued.json")["graph_match"]
+                              = {{"nodes", nodes}};
                       }},
         // A file's type comes from its filename alone. A `schema` member would be a second
         // spelling of that fact, so it is rejected outright rather than tolerated: two
@@ -2394,6 +2445,231 @@ INSTANTIATE_TEST_SUITE_P(
                       }}),
     [](const ::testing::TestParamInfo<ViolationCase>& info) { return info.param.name; });
 
+/// The pattern compiles while the file is read, and the state manager the loader builds
+/// serves that compiled pattern, the same instance the engine descriptor holds.
+TEST(TestDescriptorLoader, LoadsAnEngineWhoseGraphMatchIsADeclarativePattern)
+{
+    const ScopedSymbols symbols;
+    const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("declarative"));
+    auto documents = makeSetDocuments('1', "test:declarative");
+    documentOfType(documents, ".ued.json")["graph_match"] = {{"nodes", pointwisePatternNodes()}};
+    writeDocuments(dir.path(), documents);
+
+    const auto sets = loadValidatedDescriptorSets<LoaderHandle>(dir.path());
+
+    ASSERT_EQ(sets.size(), 1u);
+    const auto& pattern = sets.front().set.engine.graphMatchPattern;
+    ASSERT_NE(pattern, nullptr);
+    EXPECT_TRUE(sets.front().set.engine.graphMatchNativeSymbol.empty());
+    EXPECT_EQ(pattern->nodeCount(), 1u);
+    EXPECT_EQ(detail::CompiledGraphPatternAccess::rootOpcodes(*pattern),
+              std::vector<std::string>{"pointwise"});
+
+    ASSERT_NE(sets.front().stateManager, nullptr);
+    const auto& served = sets.front().stateManager->sharedState()->graphMatch();
+    const auto* servedPattern = std::get_if<std::shared_ptr<const CompiledGraphPattern>>(&served);
+    ASSERT_NE(servedPattern, nullptr) << "the loader-built state manager serves no pattern";
+    EXPECT_EQ(*servedPattern, pattern);
+    EXPECT_EQ(sets.front().stateManager->sharedState()->graphMatchFn(), nullptr);
+}
+
+TEST(TestDescriptorLoader, CarriesTheNativeGraphMatchSymbol)
+{
+    const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("native_arm"));
+    auto documents = makeSetDocuments('1', "test:native_arm");
+    documentOfType(documents, ".ued.json")["graph_match"] = {{"native", "descriptorloader.native"}};
+    writeDocuments(dir.path(), documents);
+
+    const auto sets = loadFrom(dir.path());
+
+    ASSERT_EQ(sets.size(), 1u);
+    EXPECT_EQ(sets.front().engine.graphMatchNativeSymbol, "descriptorloader.native");
+    EXPECT_EQ(sets.front().engine.graphMatchPattern, nullptr);
+}
+
+namespace
+{
+
+const std::string NATIVE_GRAPH_MATCH_SYMBOL = "descriptorloader.native_graph_match";
+
+std::optional<BoundTokens> acceptAnyGraph(const MatchContext& /*context*/)
+{
+    return BoundTokens{};
+}
+
+/// Registers NATIVE_GRAPH_MATCH_SYMBOL for one test's duration.
+class ScopedNativeGraphMatch
+{
+public:
+    ScopedNativeGraphMatch()
+    {
+        GraphMatchRegistry::registerSymbol(NATIVE_GRAPH_MATCH_SYMBOL, &acceptAnyGraph);
+    }
+
+    ~ScopedNativeGraphMatch()
+    {
+        GraphMatchRegistry::unregisterSymbol(NATIVE_GRAPH_MATCH_SYMBOL);
+    }
+
+    ScopedNativeGraphMatch(const ScopedNativeGraphMatch&) = delete;
+    ScopedNativeGraphMatch& operator=(const ScopedNativeGraphMatch&) = delete;
+};
+
+/// The one set loaded from an engine whose UED declares @p graphMatch.
+DescriptorSet loadSetWithGraphMatch(const std::string& name, const nlohmann::json& graphMatch)
+{
+    const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory(name));
+    auto documents = makeSetDocuments('1', "test:" + name);
+    documentOfType(documents, ".ued.json")["graph_match"] = graphMatch;
+    writeDocuments(dir.path(), documents);
+    return loadFrom(dir.path()).at(0);
+}
+
+DescriptorSet loadNativeSet(const std::string& name)
+{
+    return loadSetWithGraphMatch(name, {{"native", NATIVE_GRAPH_MATCH_SYMBOL}});
+}
+
+DescriptorSet loadPatternSet(const std::string& name)
+{
+    return loadSetWithGraphMatch(name, {{"nodes", pointwisePatternNodes()}});
+}
+
+} // namespace
+
+/// Every way a caller spelled the graph_match symbol before `graph_match` had a `nodes` arm
+/// still builds a state manager for a native engine.
+TEST(TestDescriptorLoader, MakeStateManagerAcceptsEveryBaseSpelling)
+{
+    const ScopedSymbols symbols;
+    const ScopedNativeGraphMatch nativeGraphMatch;
+    const auto set = loadNativeSet("base_spellings");
+    ASSERT_EQ(set.engine.graphMatchNativeSymbol, NATIVE_GRAPH_MATCH_SYMBOL);
+    const auto expected = GraphMatchRegistry::resolve(NATIVE_GRAPH_MATCH_SYMBOL);
+    const auto graphMatchFnOf
+        = [](const auto& manager) { return manager->sharedState()->graphMatchFn(); };
+
+    EXPECT_EQ(
+        graphMatchFnOf(makeStateManager<LoaderHandle>(set, set.engine.graphMatchNativeSymbol)),
+        expected);
+    EXPECT_EQ(
+        graphMatchFnOf(makeStateManager<LoaderHandle>(set, "descriptorloader.native_graph_match")),
+        expected);
+    EXPECT_EQ(graphMatchFnOf(makeStateManager<LoaderHandle>(
+                  set, std::string{"descriptorloader.native_graph_match"})),
+              expected);
+    // A braced `{}` binds to the symbol overload and means no graph_match.
+    EXPECT_EQ(graphMatchFnOf(makeStateManager<LoaderHandle>(set, {})), nullptr);
+}
+
+TEST(TestDescriptorLoader, MakeStateManagerServesEitherArmThroughEngineGraphMatch)
+{
+    const ScopedSymbols symbols;
+    const ScopedNativeGraphMatch nativeGraphMatch;
+
+    const auto native = loadNativeSet("either_arm_native");
+    const auto nativeManager
+        = makeStateManager<LoaderHandle>(native, engineGraphMatch(native.engine));
+    EXPECT_EQ(nativeManager->sharedState()->graphMatchFn(),
+              GraphMatchRegistry::resolve(NATIVE_GRAPH_MATCH_SYMBOL));
+
+    const auto pattern = loadPatternSet("either_arm_pattern");
+    ASSERT_NE(pattern.engine.graphMatchPattern, nullptr);
+    const auto patternManager
+        = makeStateManager<LoaderHandle>(pattern, engineGraphMatch(pattern.engine));
+    EXPECT_EQ(patternManager->sharedState()->graphMatchFn(), nullptr);
+    const auto* served = std::get_if<std::shared_ptr<const CompiledGraphPattern>>(
+        &patternManager->sharedState()->graphMatch());
+    ASSERT_NE(served, nullptr);
+    EXPECT_EQ(served->get(), pattern.engine.graphMatchPattern.get());
+}
+
+/// A symbol cannot carry a `nodes` pattern, so the symbol overload refuses a pattern engine
+/// rather than serve it with no graph_match or with a native match in its place. A braced
+/// `{}` binds to that overload too; the explicit opt-out is an empty GraphMatch.
+TEST(TestDescriptorLoader, MakeStateManagerStringOverloadRefusesAPatternEngine)
+{
+    const ScopedSymbols symbols;
+    const ScopedNativeGraphMatch nativeGraphMatch;
+    const auto set = loadPatternSet("string_refuses_pattern");
+    ASSERT_NE(set.engine.graphMatchPattern, nullptr);
+    ASSERT_TRUE(set.engine.graphMatchNativeSymbol.empty());
+
+    const auto expectRefused = [&set](const std::function<void()>& build) {
+        try
+        {
+            build();
+            ADD_FAILURE() << "expected the symbol overload to refuse a pattern engine";
+        }
+        catch(const std::invalid_argument& error)
+        {
+            const std::string message = error.what();
+            EXPECT_NE(message.find(set.engine.name), std::string::npos) << message;
+            EXPECT_NE(message.find("engineGraphMatch"), std::string::npos) << message;
+            EXPECT_NE(message.find("GraphMatch{}"), std::string::npos) << message;
+            EXPECT_NE(message.find("std::monostate{}"), std::string::npos) << message;
+        }
+    };
+    {
+        SCOPED_TRACE("empty literal");
+        expectRefused([&set] { makeStateManager<LoaderHandle>(set, ""); });
+    }
+    {
+        SCOPED_TRACE("the engine's native symbol");
+        expectRefused(
+            [&set] { makeStateManager<LoaderHandle>(set, set.engine.graphMatchNativeSymbol); });
+    }
+    {
+        SCOPED_TRACE("braced");
+        expectRefused([&set] { makeStateManager<LoaderHandle>(set, {}); });
+    }
+    {
+        // The symbol resolves, so only the pattern guard can refuse it.
+        SCOPED_TRACE("a registered native symbol");
+        expectRefused([&set] { makeStateManager<LoaderHandle>(set, NATIVE_GRAPH_MATCH_SYMBOL); });
+    }
+
+    const auto optedOut = makeStateManager<LoaderHandle>(set, GraphMatch{});
+    EXPECT_EQ(optedOut->sharedState()->graphMatchFn(), nullptr);
+    EXPECT_TRUE(std::holds_alternative<std::monostate>(optedOut->sharedState()->graphMatch()));
+}
+
+/// nlohmann silently keeps the last of two equal keys, so without this check the operand map
+/// would load as a valid pattern binding `in_0` to `$input_a`. The repeat is nested inside
+/// `graph_match`, so a top-level-only check would miss it.
+TEST(TestDescriptorLoader, RejectsAKeyRepeatedAnywhereInTheDocument)
+{
+    const auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
+    const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("duplicate_key"));
+    writeDocuments(dir.path(), makeSetDocuments('1', "test:valid"));
+
+    auto broken = makeSetDocuments('2', "test:duplicate_key");
+    auto& engine = documentOfType(broken, ".ued.json");
+    engine["graph_match"] = {{"nodes", pointwisePatternNodes()}};
+    std::string text = engine.dump();
+    const std::string operands = R"({"in_0":"$input_a")";
+    const auto at = text.find(operands);
+    ASSERT_NE(at, std::string::npos) << text;
+    text.replace(at, operands.size(), R"({"in_0":"$input_b","in_0":"$input_a")");
+    broken.erase(
+        std::remove_if(broken.begin(),
+                       broken.end(),
+                       [](const TestDocument& document) { return document.suffix == ".ued.json"; }),
+        broken.end());
+    writeDocuments(dir.path(), broken);
+    std::ofstream(dir.path() / "duplicate.ued.json", std::ios::binary) << text;
+
+    const auto sets = loadFrom(dir.path());
+
+    ASSERT_EQ(sets.size(), 1u);
+    EXPECT_EQ(sets.front().engine.name, "test:valid");
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "duplicate key 'in_0'"))
+        << recorder.getRecordedLogsAsString();
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "duplicate.ued.json"))
+        << recorder.getRecordedLogsAsString();
+}
+
 TEST(TestDescriptorLoader, DropsOnlyThePackWhoseMatcherIsMissing)
 {
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("dangling_matcher"));
@@ -2444,7 +2720,7 @@ TEST(TestDescriptorLoader, DropsAnEngineWhoseOnlyPackDeclaresNoKernels)
 
 TEST(TestDescriptorLoader, DropsAPackWhoseEngineIdNamesNoLoadedEngine)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("orphan_pack"));
     writeDocuments(dir.path(), makeSetDocuments('1', "test:valid"));
@@ -2654,7 +2930,7 @@ TEST(TestDescriptorLoader, ReadsEachDataArtifactAdapterAsItsOwn)
 TEST(TestDescriptorLoader, CollapsesPerArchCopiesOfAModelHeuristic)
 {
     const ScopedSymbols symbols;
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("model_arch_dupes"));
     for(const std::string arch : {"gfx942", "gfx950"})
@@ -2780,7 +3056,7 @@ TEST(TestDescriptorLoader, RejectsAnObjectiveContradictingTheScoreMetric)
     writeDocuments(dir.path(), documents);
     writeArtifact(dir.path() / "model.bin");
 
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
 
     const auto sets = validatedSetsFrom(dir.path());
@@ -2808,7 +3084,7 @@ TEST(TestDescriptorLoader, RejectsStringifiedFeatureExpressions)
     writeDocuments(dir.path(), documents);
     writeArtifact(dir.path() / "model.bin");
 
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
 
     const auto sets = validatedSetsFrom(dir.path());
@@ -2821,7 +3097,7 @@ TEST(TestDescriptorLoader, RejectsStringifiedFeatureExpressions)
 TEST(TestDescriptorLoader, WarnsWhenAModelArtifactIsAbsentAndKeepsTheEngine)
 {
     const ScopedSymbols symbols;
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("model_absent"));
     writeModelHeuristicSet(dir.path(), "test:model_absent", "never_packaged.bin");
@@ -2866,7 +3142,7 @@ TEST(TestDescriptorLoader, ReplacingUndeclaredWeightsChangesTheEngineModelIdenti
 TEST(TestDescriptorLoader, EscapingModelArtifactIsDisabledWithoutDroppingTheEngine)
 {
     const ScopedSymbols symbols;
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("model_escapes"));
     const auto tree = dir.path() / "tree";
@@ -2920,7 +3196,7 @@ TEST(TestDescriptorLoader, AcceptsAModelArtifactInASubdirectoryOfTheDescriptor)
 TEST(TestDescriptorLoader, DisablesAPredictionModelWhoseArtifactEscapesTheTree)
 {
     const ScopedSymbols symbols;
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("l1_escapes"));
     const auto tree = dir.path() / "tree";
@@ -2956,6 +3232,56 @@ TEST(TestDescriptorLoader, DisablesAPredictionModelWhoseArtifactEscapesTheTree)
     EXPECT_EQ(firstBlockSize(sets.front()), 256);
     EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "inside the descriptor's directory"))
         << recorder.getRecordedLogsAsString();
+}
+
+/// `trained_against.codegen_revision` is read beside the selector revision, from a UHD 1.2. It
+/// only qualifies the model, so the declared path, whose engine revision is opaque provider text,
+/// still binds on the selector revision alone.
+TEST(TestDescriptorLoader, ReadsARecordedCodegenRevision)
+{
+    const ScopedL1Scorer scorer;
+    const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("declared_l1_codegen"));
+    const auto modelId = testUuid('e', '1');
+    auto document = declaredL1Document(modelId);
+    document["version"] = "1.2";
+    document["trained_against"]["codegen_revision"] = "codegen-old";
+    writeDocument(dir.path(), {".uhd.json", document});
+
+    const auto resolved = resolveDeclaredEnginePredictions(loadDescriptorCatalog(dir.path()),
+                                                           "test:opaque",
+                                                           L1_SELECTOR_REVISION,
+                                                           declaration({{"default", modelId}}));
+
+    EXPECT_TRUE(resolved.refused.empty());
+    ASSERT_EQ(resolved.byMetric.count("tflops"), 1u);
+    const auto& model = resolved.byMetric.at("tflops").at("default");
+    EXPECT_EQ(model.trainedAgainstSelectorRevision, L1_SELECTOR_REVISION);
+    EXPECT_EQ(model.trainedAgainstCodegenRevision, "codegen-old");
+}
+
+/// UHD 1.2 is the first version that carries `codegen_revision`: a 1.1 document recording it is
+/// refused as malformed, naming the version it needs, and a 1.3 one is skipped at the version
+/// gate, as a newer toolchain's file is.
+TEST(TestDescriptorLoader, ReadsACodegenRevisionOnlyFromAUhd12)
+{
+    const auto expectSkipped
+        = [](const std::string& version, hipdnnSeverity_t severity, const std::string& expected) {
+              SCOPED_TRACE(version);
+              const auto recorder
+                  = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(severity);
+              const hipdnn_test_sdk::utilities::ScopedDirectory dir(
+                  uniqueDirectory("declared_l1_codegen_version"));
+              auto document = declaredL1Document(testUuid('e', '1'));
+              document["version"] = version;
+              document["trained_against"]["codegen_revision"] = "codegen-old";
+              writeDocument(dir.path(), {".uhd.json", document});
+
+              EXPECT_TRUE(loadDescriptorCatalog(dir.path()).heuristics.empty());
+              EXPECT_TRUE(recorder.hasLogContaining(severity, expected))
+                  << recorder.getRecordedLogsAsString();
+          };
+    expectSkipped("1.1", HIPDNN_SEV_ERROR, "which requires UHD version 1.2");
+    expectSkipped("1.3", HIPDNN_SEV_WARN, "declares version 1.3; this build reads 1.2");
 }
 
 /// RFC 0019 Open Question 7: an engine with no UED declares its L1 model's UUID in code.
@@ -3006,7 +3332,7 @@ TEST(TestDescriptorLoader, DeclaredEnginePredictionResolvesAndScores)
 TEST(TestDescriptorLoader, DeclaredEnginePredictionNamingADescriptorSetIsRefused)
 {
     const ScopedL1Scorer scorer;
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("declared_l1_prov"));
     const auto refusedId = testUuid('e', '2');
@@ -3064,7 +3390,7 @@ TEST(TestDescriptorLoader, DeclaredEnginePredictionNamingADescriptorSetIsRefused
 TEST(TestDescriptorLoader, DeclaredEnginePredictionTrainedAgainstAnotherBuildIsRefused)
 {
     const ScopedL1Scorer scorer;
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("declared_l1_stale"));
     const std::string revisionA = "test-provider/1.2.3/engine-a-untuned-v1/library-4.5";
@@ -3110,7 +3436,7 @@ TEST(TestDescriptorLoader, DeclaredEnginePredictionTrainedAgainstAnotherBuildIsR
 TEST(TestDescriptorLoader, DeclaredEnginePredictionWithoutASelectorRevisionIsRefused)
 {
     const ScopedL1Scorer scorer;
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(
         uniqueDirectory("declared_l1_unqualified"));
@@ -3147,7 +3473,7 @@ TEST(TestDescriptorLoader, DeclaredEnginePredictionTrainedOnOtherFeatureSemantic
     using hipdnn_flatbuffers_sdk::data_objects::PredictionStatus;
     using hipdnn_plugin_sdk::heuristics::FEATURE_SEMANTICS_REVISION;
     const ScopedL1Scorer scorer;
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("declared_l1_fsr"));
     const auto newer = FEATURE_SEMANTICS_REVISION + 1;
@@ -3156,6 +3482,10 @@ TEST(TestDescriptorLoader, DeclaredEnginePredictionTrainedOnOtherFeatureSemantic
         if(revision.has_value())
         {
             document["trained_against"]["feature_semantics_revision"] = *revision;
+        }
+        else
+        {
+            document["trained_against"].erase("feature_semantics_revision");
         }
         return document;
     };
@@ -3213,6 +3543,10 @@ Documents featureSemanticsDocuments(const std::string& engineName, std::optional
     {
         provenance["feature_semantics_revision"] = *revision;
     }
+    else
+    {
+        provenance.erase("feature_semantics_revision");
+    }
     auto& ranker = documentOfType(documents, ".uhd.json");
     ranker["adapter"] = "tree_data";
     ranker.erase("native");
@@ -3263,7 +3597,7 @@ TEST(TestDescriptorLoader, AModelTrainedOnOtherFeatureSemanticsIsRefusedForEvery
     EXPECT_EQ(bound(load("fsr_current", FEATURE_SEMANTICS_REVISION)), std::make_pair(true, true));
     EXPECT_EQ(bound(load("fsr_absent", std::nullopt)), bound(load("fsr_one", 1)));
 
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const auto newer = FEATURE_SEMANTICS_REVISION + 1;
     // Kept alive through the ranking below, which reads the tree the set was loaded from.
@@ -3335,7 +3669,7 @@ TEST(TestDescriptorLoader, DeclaredEnginePredictionWithNoTreeInstalledResolvesNo
 TEST(TestDescriptorLoader, AUhdCannotClaimAnEngineRoleOrArch)
 {
     const ScopedL1Scorer scorer;
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     for(const auto* claim : {"engine", "role", "arch"})
     {
@@ -3361,7 +3695,7 @@ TEST(TestDescriptorLoader, AUhdCannotClaimAnEngineRoleOrArch)
 TEST(TestDescriptorLoader, DeclaredEnginePredictionsResolvePerMetric)
 {
     const ScopedL1Scorer scorer;
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("declared_l1_metrics"));
     const auto tflopsId = testUuid('e', 'b');
@@ -3656,7 +3990,7 @@ TEST_P(TestDescriptorLoaderStateManagerOrder, HandsBackOneStateManagerPerValidat
     // Engine i is built over state manager i: off by one, an engine serves its neighbor's
     // kernels while every id it advertises is still correct.
     const ScopedSymbols symbols;
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(
         uniqueDirectory("state_managers_" + GetParam().name));
@@ -3738,7 +4072,7 @@ TEST(TestDescriptorLoader, ValidationDropsAnEngineNamingAnUnregisteredGraphMatch
 TEST(TestDescriptorLoader, ValidationDropsAnEngineNamingAGraphSymbolAsItsKernelScopeMatcher)
 {
     const ScopedSymbols symbols;
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(
         uniqueDirectory("kernel_scope_wrong_registry"));
@@ -3762,7 +4096,7 @@ TEST(TestDescriptorLoader, ValidationDropsAnEngineNamingAGraphSymbolAsItsKernelS
 TEST(TestDescriptorLoader, ValidationDropsAnEngineNamingAnUnregisteredDispatchSymbol)
 {
     const ScopedSymbols symbols;
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("unregistered_dispatch"));
     writeDocuments(dir.path(), makeSetDocuments('1', "test:dispatch_check_sibling"));
@@ -3781,7 +4115,7 @@ TEST(TestDescriptorLoader, ValidationDropsAnEngineNamingAnUnregisteredDispatchSy
 TEST(TestDescriptorLoader, UnregisteredScorerDoesNotDisableAnOtherwiseValidEngine)
 {
     const ScopedSymbols symbols;
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("unregistered_score"));
     writeDocuments(dir.path(), makeSetDocuments('1', "test:score_check_sibling"));
@@ -3803,7 +4137,7 @@ TEST(TestDescriptorLoader, UnregisteredScorerDoesNotDisableAnOtherwiseValidEngin
 TEST(TestDescriptorLoader, ReportsHowManyDescriptorSetsWereDropped)
 {
     const ScopedSymbols symbols;
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("drop_count"));
     writeDocuments(dir.path(), makeSetDocuments('1', "test:drop_count_survivor"));
@@ -4132,6 +4466,22 @@ TEST(TestDescriptorLoader, DropsAnEngineWhoseSdkVersionIsMalformed)
     EXPECT_TRUE(loadFrom(dir.path()).empty());
 }
 
+/// A sign is not part of the version grammar: "-1.2.0" names no schema, so the engine
+/// drops rather than claiming a negative major that compares below every floor.
+TEST(TestDescriptorLoader, DropsAnEngineWhoseSdkVersionIsSigned)
+{
+    const auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
+    const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("signed_sdk_version"));
+    auto documents = makeSetDocuments('1', "test:signed_version");
+    documentOfType(documents, ".ued.json")["sdk_version"] = "-1.2.0";
+    writeDocuments(dir.path(), documents);
+
+    EXPECT_TRUE(loadFrom(dir.path()).empty());
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "key 'sdk_version'"));
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "is not a version"));
+}
+
 /// The inverse of the UED case: `version` is required on every type, with no absence-safe
 /// default. A KMD with no version drops, and the engine whose `metadata` named it goes
 /// with it -- which is what makes the rule enforceable rather than advisory.
@@ -4191,6 +4541,61 @@ TEST(TestDescriptorLoader, AnUnsupportedVersionDropsBeforeItCanCollideById)
     EXPECT_EQ(sets.front().engine.name, "test:survivor");
 }
 
+TEST(TestDescriptorLoader, MalformedGraphMatchDoesNotPoisonAnAcceptedUuid)
+{
+    const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("body_before_uuid"));
+    auto documents = makeSetDocuments('1', "test:graph_match_survivor");
+    auto malformed = documentOfType(documents, ".ued.json");
+    malformed["graph_match"] = {{"native", ""}};
+    writeDocument(dir.path() / "a", TestDocument{".ued.json", malformed});
+    writeDocuments(dir.path() / "z", documents);
+
+    const auto sets = loadFrom(dir.path());
+    ASSERT_EQ(sets.size(), 1u);
+    EXPECT_EQ(toString(sets.front().engine.id), testUuid('1', ROLE_ENGINE));
+    EXPECT_EQ(sets.front().engine.name, "test:graph_match_survivor");
+}
+
+TEST(TestDescriptorLoader, PackResolvesALaterRootUedAfterMalformedGraphMatchIsSkipped)
+{
+    const ScopedSymbols symbols;
+    const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("body_across_roots"));
+    auto documents = makeSetDocuments('1', "test:graph_match_cross_root");
+    const auto valid = documentOfType(documents, ".ued.json");
+    documentOfType(documents, ".ued.json")["graph_match"] = {{"nodes", nlohmann::json::array()}};
+    const auto first = dir.path() / "first";
+    const auto second = dir.path() / "second";
+    writeDocuments(first, documents);
+    writeDocument(second, TestDocument{".ued.json", valid});
+
+    const auto sets = loadValidatedDescriptorSets<LoaderHandle>(
+        std::vector<std::filesystem::path>{first, second});
+    ASSERT_EQ(sets.size(), 1u);
+    EXPECT_EQ(toString(sets.front().set.engine.id), testUuid('1', ROLE_ENGINE));
+    ASSERT_EQ(sets.front().set.packs.size(), 1u);
+    EXPECT_EQ(toString(sets.front().set.packs.front().engineId), testUuid('1', ROLE_ENGINE));
+}
+
+TEST(TestDescriptorLoader, NativeAdmissionDoesNotFallBackToALaterRootUed)
+{
+    const ScopedSymbols symbols;
+    const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("native_no_fallback"));
+    const auto first = dir.path() / "first";
+    const auto second = dir.path() / "second";
+    auto documents = makeSetDocuments('1', "test:native_no_fallback");
+    const auto later = documentOfType(documents, ".ued.json");
+    documentOfType(documents, ".ued.json")["graph_match"]
+        = {{"native", "descriptorloader.absent_native"}};
+    writeDocuments(first, documents);
+    writeDocument(second, TestDocument{".ued.json", later});
+    writeDocuments(second, makeSetDocuments('2', "test:native_fallback_sibling"));
+
+    const auto sets = loadValidatedDescriptorSets<LoaderHandle>(
+        std::vector<std::filesystem::path>{first, second});
+    ASSERT_EQ(sets.size(), 1u);
+    EXPECT_EQ(sets.front().set.engine.name, "test:native_fallback_sibling");
+}
+
 /// RFC 0020 §4.3: the authored form is JSONC. Comments are the parser's business only --
 /// they must not reach the duplicate check, which compares parsed descriptors, so the same
 /// descriptor commented and uncommented is one definition rather than a collision.
@@ -4224,7 +4629,7 @@ TEST(TestDescriptorLoader, ReadsCommentedDescriptorsAndIgnoresCommentsWhenCompar
 TEST(TestDescriptorLoader, RefusesAUhdRepeatingAKey)
 {
     const ScopedSymbols symbols;
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("uhd_repeated_key"));
     auto documents = makeSetDocuments('1', "test:uhd_repeated_key");
@@ -4268,7 +4673,7 @@ TEST(TestDescriptorLoader, RejectsATrailingComma)
 TEST(TestDescriptorLoader, SkipsAJsonFileThatNamesNoDescriptorType)
 {
     const ScopedSymbols symbols;
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("stray_json"));
     writeDocuments(dir.path(), makeSetDocuments('1', "test:intact"));
@@ -4286,7 +4691,7 @@ TEST(TestDescriptorLoader, SkipsAJsonFileThatNamesNoDescriptorType)
 TEST(TestDescriptorLoader, IgnoresAFileWhoseWholeNameIsASuffix)
 {
     const ScopedSymbols symbols;
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("bare_suffix"));
     writeDocuments(dir.path(), makeSetDocuments('1', "test:intact"));
@@ -4307,7 +4712,7 @@ TEST(TestDescriptorLoader, IgnoresAFileWhoseWholeNameIsASuffix)
 TEST(TestDescriptorLoader, IgnoresAnUppercasedSuffix)
 {
     const ScopedSymbols symbols;
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("uppercase_suffix"));
     writeDocuments(dir.path(), makeSetDocuments('1', "test:intact"));
@@ -4544,7 +4949,7 @@ TEST(TestDescriptorLoader, LoadsAPackWhoseKernelsAreAllReferences)
 
 TEST(TestDescriptorLoader, DropsAPackReferencingAKernelNoFileDefines)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("ukd_dangling"));
     writeDocuments(dir.path(), makeSetDocuments('1', "test:valid"));
@@ -4565,7 +4970,7 @@ TEST(TestDescriptorLoader, DropsAPackReferencingAKernelNoFileDefines)
 
 TEST(TestDescriptorLoader, DropsAPackNamingTheSameKernelTwice)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("ukd_duplicate_ref"));
     writeDocuments(dir.path(), makeSetDocuments('1', "test:valid"));
@@ -4590,7 +4995,7 @@ TEST(TestDescriptorLoader, DropsAPackNamingTheSameKernelTwice)
 /// The inline+reference spelling of the same duplicate, rather than ref+ref above.
 TEST(TestDescriptorLoader, DropsAPackWhoseReferencedKernelIsAlsoInline)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("ukd_ref_and_inline"));
     writeDocuments(dir.path(), makeSetDocuments('1', "test:valid"));
@@ -4599,7 +5004,7 @@ TEST(TestDescriptorLoader, DropsAPackWhoseReferencedKernelIsAlsoInline)
     referenceLastKernel(broken);
     // The standalone document drops in verbatim, `version` and all: one schema in two
     // spellings, so whatever a `.ukd.json` may say, an inline entry may say too.
-    auto inlineAgain = documentOfType(broken, ".ukd.json");
+    const auto inlineAgain = documentOfType(broken, ".ukd.json");
     documentOfType(broken, ".kdp.json")["kernelDescriptors"].push_back(inlineAgain);
     writeDocuments(dir.path(), broken);
 
@@ -4615,7 +5020,7 @@ TEST(TestDescriptorLoader, DropsAPackWhoseReferencedKernelIsAlsoInline)
 
 TEST(TestDescriptorLoader, WarnsAboutAStandaloneKernelNoPackReferences)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("ukd_orphan"));
     auto documents = makeSetDocuments('1', "test:orphan_kernel");
@@ -4671,7 +5076,7 @@ TEST(TestDescriptorLoader, SharesAStandaloneKernelBetweenTwoEngines)
 /// pattern, one catalog map over), so the pack naming that id sees a dangling reference.
 TEST(TestDescriptorLoader, DropsAPackWhoseReferencedKernelConflicts)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("ukd_conflict"));
     writeDocuments(dir.path(), makeSetDocuments('1', "test:valid"));
@@ -4695,7 +5100,7 @@ TEST(TestDescriptorLoader, DropsAPackWhoseReferencedKernelConflicts)
 
 TEST(TestDescriptorLoader, RejectsAStandaloneKernelWithNoVersion)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("ukd_missing_version"));
     writeDocuments(dir.path(), makeSetDocuments('1', "test:valid"));
@@ -4716,7 +5121,7 @@ TEST(TestDescriptorLoader, RejectsAStandaloneKernelWithNoVersion)
 /// spellings. A KDP's own `version` does not stand in for its kernels'.
 TEST(TestDescriptorLoader, RejectsAnInlineKernelWithNoVersion)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("inline_no_version"));
     writeDocuments(dir.path(), makeSetDocuments('1', "test:valid"));
@@ -4742,11 +5147,11 @@ TEST(TestDescriptorLoader, RejectsAnInlineKernelWithNoVersion)
 /// independent.
 TEST(TestDescriptorLoader, SkipsAnInlineKernelDeclaringANewerUkdVersion)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("inline_newer_version"));
     auto documents = makeSetDocuments('1', "test:valid");
-    documentOfType(documents, ".kdp.json").at("kernelDescriptors").front()["version"] = "1.2";
+    documentOfType(documents, ".kdp.json").at("kernelDescriptors").front()["version"] = "1.3";
     writeDocuments(dir.path(), documents);
 
     const auto sets = loadFrom(dir.path());
@@ -4755,7 +5160,7 @@ TEST(TestDescriptorLoader, SkipsAnInlineKernelDeclaringANewerUkdVersion)
     ASSERT_EQ(sets.front().packs.size(), 1u);
     const auto& kernels = sets.front().packs.front().kernels;
     ASSERT_EQ(kernels.size(), 2u);
-    // Which two, not merely how many: the gate has to drop the entry that declared 1.2.
+    // Which two, not merely how many: the gate has to drop the entry that declared 1.3.
     EXPECT_EQ(toString(kernels[0].id), testUuid('1', '9'));
     EXPECT_EQ(toString(kernels[1].id), testUuid('1', 'a'));
     // The locator names the pack file; "a 'kernelDescriptors' entry" alone names nothing,
@@ -4770,14 +5175,14 @@ TEST(TestDescriptorLoader, SkipsAnInlineKernelDeclaringANewerUkdVersion)
 /// the walk before any parser sees the document.
 TEST(TestDescriptorLoader, SkewOnAnInlineKernelSupersedesItsOtherViolations)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("inline_skew_first"));
     auto documents = makeSetDocuments('1', "test:valid");
     auto& pack = documentOfType(documents, ".kdp.json");
     pack["arch"] = nlohmann::json::array({"gfx942"});
     auto& skewed = pack.at("kernelDescriptors").front();
-    skewed["version"] = "1.2";
+    skewed["version"] = "1.3";
     skewed["arch"] = nlohmann::json::array({"gfx90a"});
     writeDocuments(dir.path(), documents);
 
@@ -4788,7 +5193,7 @@ TEST(TestDescriptorLoader, SkewOnAnInlineKernelSupersedesItsOtherViolations)
     ASSERT_EQ(sets.size(), 1u);
     ASSERT_EQ(sets.front().packs.size(), 1u);
     EXPECT_EQ(sets.front().packs.front().kernels.size(), 2u);
-    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_WARN, "declares version 1.2"))
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_WARN, "declares version 1.3"))
         << recorder.getRecordedLogsAsString();
 }
 
@@ -4796,7 +5201,7 @@ TEST(TestDescriptorLoader, SkewOnAnInlineKernelSupersedesItsOtherViolations)
 /// path rather than a second rule written for version skew.
 TEST(TestDescriptorLoader, DropsAPackWhoseInlineKernelsAllDeclareANewerUkdVersion)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("inline_all_newer"));
     writeDocuments(dir.path(), makeSetDocuments('1', "test:valid"));
@@ -4822,14 +5227,14 @@ TEST(TestDescriptorLoader, DropsAPackWhoseInlineKernelsAllDeclareANewerUkdVersio
 /// defines -- where an inline skew leaves the pack its readable kernels.
 TEST(TestDescriptorLoader, DropsAPackReferencingAStandaloneKernelOfANewerUkdVersion)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("ukd_newer_version"));
     writeDocuments(dir.path(), makeSetDocuments('1', "test:valid"));
 
     auto broken = makeSetDocuments('2', "test:broken");
     referenceLastKernel(broken);
-    documentOfType(broken, ".ukd.json")["version"] = "1.2";
+    documentOfType(broken, ".ukd.json")["version"] = "1.3";
     writeDocuments(dir.path(), broken);
 
     const auto sets = loadFrom(dir.path());
@@ -4874,7 +5279,7 @@ TEST_P(TestDescriptorLoaderPackReadings, WarnsOncePerReadingOfThePack)
 {
     // Each reading of the pack logs each WARN once, so the count tells kernels parsed while
     // streaming (one reading) from kernels parsed again in a second pass (two).
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(
         uniqueDirectory("pack_readings_" + GetParam().name));
@@ -4882,7 +5287,7 @@ TEST_P(TestDescriptorLoaderPackReadings, WarnsOncePerReadingOfThePack)
     auto& pack = documentOfType(documents, ".kdp.json");
     pack["x-pack-note"] = "header";
     auto& kernels = pack.at("kernelDescriptors");
-    kernels[0]["version"] = "1.2";
+    kernels[0]["version"] = "1.3";
     kernels[1]["x-kernel-note"] = "kernel";
     writeDocuments(dir.path(), documents);
     overwritePack(dir.path(), documents, GetParam().spell(pack));
@@ -4894,7 +5299,7 @@ TEST_P(TestDescriptorLoaderPackReadings, WarnsOncePerReadingOfThePack)
     EXPECT_EQ(sets.front().packs.front().kernels.size(), 2u);
     const auto& param = GetParam();
     for(const std::string warning :
-        {"extension key 'x-pack-note'", "declares version 1.2", "extension key 'x-kernel-note'"})
+        {"extension key 'x-pack-note'", "declares version 1.3", "extension key 'x-kernel-note'"})
     {
         const auto count = countLogsContaining(recorder, warning);
         if(param.exactly)
@@ -5324,7 +5729,7 @@ std::vector<OracleCase> oracleCases()
          loads,
          [] {
              auto skewed = oracleKernel(2);
-             skewed["version"] = "1.2";
+             skewed["version"] = "1.3";
              return oraclePackText(oracleHeader(),
                                    nlohmann::json::array({oracleKernel(1), skewed}));
          }},
@@ -5600,7 +6005,7 @@ TEST_P(TestDescriptorLoaderStreamingOracle, ReadsAPackAsTheWholeDocumentReadingD
     std::optional<KernelDescriptorPack> streamed;
     std::vector<std::string> errors;
     {
-        auto recorder
+        const auto recorder
             = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
         const auto catalog = loadDescriptorCatalog(dir.path());
         ASSERT_LE(catalog.packs.size(), 1u);
@@ -5890,9 +6295,10 @@ TEST(TestDescriptorLoader, AcceptsTwoLaunchNamesNamingOneKernelInline)
     EXPECT_EQ(kernel.sources.at("merge").tocKey, kernel.sources.at("decode").tocKey);
 }
 
-/// The selector revision digests every launch's code object, so a pack whose launch is
-/// rebuilt does not keep a revision a ranker was trained against. Each launch carries its
-/// own symbol, toc_key and sha256, and each of them counts on its own.
+/// The selector revision digests every launch's code identity, which is its sha256 for a launch
+/// that carries no `identity` (as these do not), so a pack whose launch is rebuilt does not keep
+/// a revision a ranker was trained against. Each launch carries its own symbol, toc_key and
+/// sha256, and each of them counts on its own.
 TEST(TestDescriptorLoader, ChangingALaunchCodeObjectChangesTheEngineSelectorRevision)
 {
     const auto revisionWith
@@ -5920,6 +6326,187 @@ TEST(TestDescriptorLoader, ChangingALaunchCodeObjectChangesTheEngineSelectorRevi
             EXPECT_NE(revisionWith(launch, field, value), baseline);
         }
     }
+}
+
+/// A trained engine-level model records the selector revision it was trained against and is
+/// UNAVAILABLE when the engine reports another. The digest below is what a native engine
+/// reported before `graph_match` had a `nodes` arm, so a change to how the native arm enters
+/// the selector, which would orphan every such model, fails here.
+TEST(TestDescriptorLoader, NativeEngineSelectorRevisionIsStableForTrainedModels)
+{
+    namespace fixtures = hipdnn_plugin_sdk::ingestor::testing;
+    DescriptorSet set;
+    set.engine.id = fixtures::ENGINE_ID;
+    set.engine.name = "test:pinned_native";
+    set.engine.graphMatchNativeSymbol = "test.pinned.graph_match";
+    set.engine.knobs = {"block_size"};
+    set.schema.id = fixtures::SCHEMA_ID;
+    set.matchers = {{fixtures::KERNEL_MATCHER_ID,
+                     "kernel scoped",
+                     MatchScope::KERNEL,
+                     "test.pinned.kernel_match"}};
+    set.dispatches = {{fixtures::DISPATCH_ID, "dispatch", "test.pinned.dispatch"}};
+
+    EXPECT_EQ(engineSelectorRevision(set),
+              "generic-untuned-v1/"
+              "dd35c754f320f476b00c38b87c966be1addf80a1bd0319a41b8322d89991a312");
+}
+
+namespace
+{
+
+/// The smallest set engineSelectorRevision() reads, carrying @p nativeSymbol or @p pattern as
+/// its graph_match.
+DescriptorSet revisionSet(std::string nativeSymbol,
+                          std::shared_ptr<const CompiledGraphPattern> pattern = nullptr)
+{
+    DescriptorSet set;
+    set.engine.name = "test:pattern_revision";
+    set.engine.graphMatchNativeSymbol = std::move(nativeSymbol);
+    set.engine.graphMatchPattern = std::move(pattern);
+    set.engine.knobs = {"block_size"};
+    return set;
+}
+
+std::shared_ptr<const CompiledGraphPattern>
+    compileRevisionPattern(const std::string& nodes, const std::string& where = "revision.ued.json")
+{
+    return compileGraphPattern(nlohmann::json::parse(nodes), where);
+}
+
+/// `in_0=$a, in_1=$b -> out_0=$y`: the pattern every variant below changes in one way.
+const std::string BASE_REVISION_PATTERN = R"([{"kind": "op", "id": "add", "op": "pointwise",
+    "operands": {"in_0": "$a", "in_1": "$b"}, "results": {"out_0": "$y"}}])";
+
+/// `x=$x -> y=$y` over an opcode set, the base of the `one_of` variants.
+const std::string NORM_SET_PATTERN = R"([{"kind": "op", "id": "norm",
+    "op": {"one_of": ["rmsnorm", "layernorm"]},
+    "operands": {"x": "$x"}, "results": {"y": "$y"}}])";
+
+/// NORM_SET_PATTERN with its `one_of` members listed in the other order.
+const std::string NORM_SET_REORDERED_PATTERN = R"([{"kind": "op", "id": "norm",
+    "op": {"one_of": ["layernorm", "rmsnorm"]},
+    "operands": {"x": "$x"}, "results": {"y": "$y"}}])";
+
+struct PatternVariant
+{
+    std::string name;
+    std::string nodes;
+};
+
+/// Each differs from BASE_REVISION_PATTERN, NORM_SET_PATTERN or the first `layernorm` variant
+/// in what it matches or publishes, so each must select differently from every other variant.
+std::vector<PatternVariant> patternVariants()
+{
+    return {
+        {"base", BASE_REVISION_PATTERN},
+        {"unary", R"([{"kind": "op", "id": "add", "op": "pointwise",
+            "operands": {"in_0": "$a"}, "results": {"out_0": "$y"}}])"},
+        {"swapped_variables", R"([{"kind": "op", "id": "add", "op": "pointwise",
+            "operands": {"in_0": "$b", "in_1": "$a"}, "results": {"out_0": "$y"}}])"},
+        {"renamed_variable", R"([{"kind": "op", "id": "add", "op": "pointwise",
+            "operands": {"in_0": "$a", "in_1": "$c"}, "results": {"out_0": "$y"}}])"},
+        // The same variables in the same order, with $b bound to a different edge.
+        {"retargeted_edge", R"([{"kind": "op", "id": "add", "op": "pointwise",
+            "operands": {"in_0": "$a", "in_2": "$b"}, "results": {"out_0": "$y"}}])"},
+        {"optional_binding", R"([{"kind": "op", "id": "add", "op": "pointwise",
+            "operands": {"in_0": "$a", "in_1": "$b?"}, "results": {"out_0": "$y"}}])"},
+        {"renamed_node", R"([{"kind": "op", "id": "sum", "op": "pointwise",
+            "operands": {"in_0": "$a", "in_1": "$b"}, "results": {"out_0": "$y"}}])"},
+        {"opcode_set", NORM_SET_PATTERN},
+        {"opcode_set_member_replaced", R"([{"kind": "op", "id": "norm",
+            "op": {"one_of": ["rmsnorm", "batchnorm"]},
+            "operands": {"x": "$x"}, "results": {"y": "$y"}}])"},
+        // These two differ only in the edge $b binds. Both edges are required, so the unnamed
+        // optional edges are the same, and the sorted edges ([scale, x] and [bias, x]) bind
+        // the variables in the same order. Only the edge names tell the two apart.
+        {"required_edge", R"([{"kind": "op", "id": "norm", "op": "layernorm",
+            "operands": {"x": "$a", "scale": "$b"}, "results": {"y": "$y"}}])"},
+        {"moved_required_edge", R"([{"kind": "op", "id": "norm", "op": "layernorm",
+            "operands": {"x": "$a", "bias": "$b"}, "results": {"y": "$y"}}])"},
+    };
+}
+
+} // namespace
+
+/// A packer copies one UED into every arch shard and each copy compiles on its own, so the
+/// revision a model was trained against must not depend on which copy, or which file, served.
+TEST(TestDescriptorLoader, PatternEngineSelectorRevisionIsStableAcrossCompiles)
+{
+    const auto gfx942 = compileRevisionPattern(BASE_REVISION_PATTERN, "gfx942/engine.ued.json");
+    const auto gfx950 = compileRevisionPattern(BASE_REVISION_PATTERN, "gfx950/engine.ued.json");
+
+    EXPECT_EQ(engineSelectorRevision(revisionSet({}, gfx942)),
+              engineSelectorRevision(revisionSet({}, gfx950)));
+}
+
+/// A pattern that matches or publishes differently is a different selector, so a model
+/// trained against one is not served for another. That includes a pattern that binds the same
+/// variables in the same order to different edges.
+TEST(TestDescriptorLoader, PatternEngineSelectorRevisionTracksThePattern)
+{
+    std::map<std::string, std::string> revisions{
+        {"no_graph_match", engineSelectorRevision(revisionSet({}))},
+        {"native", engineSelectorRevision(revisionSet("test.revision.graph_match"))}};
+    for(const auto& variant : patternVariants())
+    {
+        revisions.emplace(
+            variant.name,
+            engineSelectorRevision(revisionSet({}, compileRevisionPattern(variant.nodes))));
+    }
+
+    for(auto lhs = revisions.begin(); lhs != revisions.end(); ++lhs)
+    {
+        for(auto rhs = std::next(lhs); rhs != revisions.end(); ++rhs)
+        {
+            EXPECT_NE(lhs->second, rhs->second) << lhs->first << " vs " << rhs->first;
+        }
+    }
+}
+
+/// Pattern equality, which collapses per-arch copies of one UED, and the selector revision
+/// share one identity: two patterns compare equal exactly when they select alike.
+TEST(TestDescriptorLoader, PatternEqualityAgreesWithTheSelectorRevision)
+{
+    auto variants = patternVariants();
+    variants.push_back({"base_recompiled", BASE_REVISION_PATTERN});
+
+    std::vector<std::pair<std::string, std::shared_ptr<const CompiledGraphPattern>>> patterns;
+    patterns.reserve(variants.size());
+    for(const auto& variant : variants)
+    {
+        patterns.emplace_back(variant.name,
+                              compileRevisionPattern(variant.nodes, variant.name + ".ued.json"));
+    }
+
+    // The base pattern and its recompiled copy are the only equal pair.
+    ASSERT_EQ(patterns.front().first, "base");
+    EXPECT_TRUE(*patterns.front().second == *patterns.back().second);
+
+    for(const auto& [lhsName, lhs] : patterns)
+    {
+        for(const auto& [rhsName, rhs] : patterns)
+        {
+            const bool sameRevision = engineSelectorRevision(revisionSet({}, lhs))
+                                      == engineSelectorRevision(revisionSet({}, rhs));
+            EXPECT_EQ(*lhs == *rhs, sameRevision) << lhsName << " vs " << rhsName;
+        }
+    }
+}
+
+/// At most one `one_of` member can match a graph node, so the order members are listed in
+/// cannot change what a pattern matches or publishes. Reordering them keeps the pattern equal
+/// and keeps the selector revision a model was trained against.
+TEST(TestDescriptorLoader, OpcodeSetMemberOrderLeavesPatternAndSelectorRevisionUnchanged)
+{
+    const auto authored = compileRevisionPattern(NORM_SET_PATTERN);
+    const auto reordered = compileRevisionPattern(NORM_SET_REORDERED_PATTERN);
+
+    EXPECT_TRUE(*authored == *reordered);
+    EXPECT_EQ(detail::compiledPatternIdentity(*authored),
+              detail::compiledPatternIdentity(*reordered));
+    EXPECT_EQ(engineSelectorRevision(revisionSet({}, authored)),
+              engineSelectorRevision(revisionSet({}, reordered)));
 }
 
 /// A launch name is `^[a-z][a-z0-9_]*$`: underscores and digits after the first letter are
@@ -5951,7 +6538,7 @@ TEST(TestDescriptorLoader, RefusesAKernelWithBothOrNeitherOfKernelSourceAndSourc
 {
     for(const bool both : {true, false})
     {
-        auto recorder
+        const auto recorder
             = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
         const hipdnn_test_sdk::utilities::ScopedDirectory dir(
             uniqueDirectory(both ? "both_source_spellings" : "no_source_spelling"));
@@ -5977,37 +6564,67 @@ TEST(TestDescriptorLoader, RefusesAKernelWithBothOrNeitherOfKernelSourceAndSourc
 namespace
 {
 
-/// Writes a packaged kernel whose only departure from the shape above is `sha256`, so a
-/// rejection can only be the digest and not some other part of the document.
-void writePackagedKernelWithSha256(const std::filesystem::path& where, const std::string& digest)
+/// The conforming packaged `kernel_source` of the shape above; a test changes only the key it
+/// is about.
+nlohmann::json packagedKernelSource()
 {
-    auto packaged = makeSetDocuments('1', "test:sha256");
-    documentOfType(packaged, ".kdp.json").at("kernelDescriptors").front()["kernel_source"]
-        = {{"kind", "kpack"},
-           {"library", "kpack/hip_kernel_provider_gfx942.kpack"},
-           {"toc_key", "PointwiseAdd/block64"},
-           {"symbol", "PointwiseAdd"},
-           {"sha256", digest},
-           {"signature", packagedSignature()}};
+    return {{"kind", "kpack"},
+            {"library", "kpack/hip_kernel_provider_gfx942.kpack"},
+            {"toc_key", "PointwiseAdd/block64"},
+            {"symbol", "PointwiseAdd"},
+            {"sha256", std::string(64, 'a')},
+            {"signature", packagedSignature()}};
+}
+
+/// Writes a UKD 1.2 packaged kernel whose only departure from packagedKernelSource() is @p key
+/// (`sha256`, or the `identity` 1.2 admits) set to @p digest, so a rejection can only be that
+/// digest and not some other part of the document.
+void writePackagedKernelWithDigest(const std::filesystem::path& where,
+                                   const std::string& key,
+                                   const std::string& digest)
+{
+    auto packaged = makeSetDocuments('1', "test:" + key);
+    auto& kernel = documentOfType(packaged, ".kdp.json").at("kernelDescriptors").front();
+    kernel["version"] = "1.2";
+    kernel["kernel_source"] = packagedKernelSource();
+    kernel["kernel_source"][key] = digest;
     writeDocuments(where, packaged);
 }
 
 /// Asserts the digest is refused and that the message can be acted on: it names the key, the
 /// locator, and the text that was wrong. A rejection whose message carries none of the three
 /// sends the reader to grep the loader rather than to their own descriptor.
-void expectSha256Rejected(const std::string& digest, const std::string& scratchLabel)
+void expectDigestRejected(const std::string& key,
+                          const std::string& digest,
+                          const std::string& scratchLabel)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory(scratchLabel));
-    writePackagedKernelWithSha256(dir.path(), digest);
+    writePackagedKernelWithDigest(dir.path(), key, digest);
 
     EXPECT_TRUE(loadFrom(dir.path()).empty());
-    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "key 'sha256' in"))
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "key '" + key + "' in"))
         << recorder.getRecordedLogsAsString();
     EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "kernel_source"))
         << recorder.getRecordedLogsAsString();
     EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "'" + digest + "'"))
+        << recorder.getRecordedLogsAsString();
+}
+
+/// Asserts an empty digest is refused as an empty string, before its shape is read, so the
+/// message names the key and quotes no value.
+void expectEmptyDigestRejected(const std::string& key, const std::string& scratchLabel)
+{
+    const auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
+    const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory(scratchLabel));
+    writePackagedKernelWithDigest(dir.path(), key, "");
+
+    EXPECT_TRUE(loadFrom(dir.path()).empty());
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "key '" + key + "' in"))
+        << recorder.getRecordedLogsAsString();
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "must not be empty"))
         << recorder.getRecordedLogsAsString();
 }
 
@@ -6017,38 +6634,29 @@ TEST(TestDescriptorLoader, RejectsASha256ThatIsTooShort)
 {
     // One character short is what a truncated copy-paste produces, and it is the case a plain
     // non-empty check cannot see.
-    expectSha256Rejected(std::string(63, 'a'), "sha256_short");
+    expectDigestRejected("sha256", std::string(63, 'a'), "sha256_short");
 }
 
 TEST(TestDescriptorLoader, RejectsASha256ThatIsTooLong)
 {
-    expectSha256Rejected(std::string(65, 'a'), "sha256_long");
+    expectDigestRejected("sha256", std::string(65, 'a'), "sha256_long");
 }
 
 TEST(TestDescriptorLoader, RejectsASha256WithUppercaseHex)
 {
     // Rejected rather than folded: the packer emits `hexdigest()` and nothing else, and two
     // spellings of one digest compare unequal wherever the field is compared as text.
-    expectSha256Rejected(std::string(64, 'A'), "sha256_upper");
+    expectDigestRejected("sha256", std::string(64, 'A'), "sha256_upper");
 }
 
 TEST(TestDescriptorLoader, RejectsASha256WithANonHexCharacter)
 {
-    expectSha256Rejected(std::string(63, 'a') + "z", "sha256_nonhex");
+    expectDigestRejected("sha256", std::string(63, 'a') + "z", "sha256_nonhex");
 }
 
 TEST(TestDescriptorLoader, RejectsASha256ThatIsEmpty)
 {
-    // requireString already refuses an empty value; the length rule must own the case anyway,
-    // in case requireString ever softens.
-    auto recorder
-        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
-    const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("sha256_empty"));
-    writePackagedKernelWithSha256(dir.path(), "");
-
-    EXPECT_TRUE(loadFrom(dir.path()).empty());
-    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "sha256"))
-        << recorder.getRecordedLogsAsString();
+    expectEmptyDigestRejected("sha256", "sha256_empty");
 }
 
 TEST(TestDescriptorLoader, AcceptsAConformingSha256)
@@ -6057,7 +6665,7 @@ TEST(TestDescriptorLoader, AcceptsAConformingSha256)
     // is ever tightened past "64 of [0-9a-f]".
     const std::string digest = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("sha256_ok"));
-    writePackagedKernelWithSha256(dir.path(), digest);
+    writePackagedKernelWithDigest(dir.path(), "sha256", digest);
 
     const auto sets = loadFrom(dir.path());
 
@@ -6065,6 +6673,79 @@ TEST(TestDescriptorLoader, AcceptsAConformingSha256)
     ASSERT_EQ(sets.front().packs.size(), 1u);
     ASSERT_FALSE(sets.front().packs.front().kernels.empty());
     EXPECT_EQ(sets.front().packs.front().kernels.front().source.sha256, digest);
+}
+
+/// The packager stamps `identity` beside `sha256` on a code object it compiled itself, on the
+/// kernel's single source and on each launch of a multi-launch kernel; it is read verbatim.
+TEST(TestDescriptorLoader, CarriesAPackagedCodeObjectIdentity)
+{
+    const std::string identity(64, 'c');
+    {
+        const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("identity_ok"));
+        writePackagedKernelWithDigest(dir.path(), "identity", identity);
+
+        const auto sets = loadFrom(dir.path());
+
+        ASSERT_EQ(sets.size(), 1u);
+        const auto& kernels = sets.front().packs.front().kernels;
+        EXPECT_EQ(kernels.front().source.identity, identity);
+    }
+    {
+        const hipdnn_test_sdk::utilities::ScopedDirectory dir(
+            uniqueDirectory("identity_launch_ok"));
+        auto documents = makeSetDocuments('1', "test:identity_launch");
+        auto& document = spellAsMultiLaunch(documents);
+        document["version"] = "1.2";
+        document.at("sources").at("decode")["identity"] = identity;
+        writeDocuments(dir.path(), documents);
+
+        const auto sets = loadFrom(dir.path());
+
+        ASSERT_EQ(sets.size(), 1u);
+        const auto& kernel = sets.front().packs.front().kernels.front();
+        EXPECT_EQ(kernel.sources.at("decode").identity, identity);
+        EXPECT_TRUE(kernel.sources.at("merge").identity.empty());
+    }
+}
+
+/// `identity` arrived with UKD 1.2: a kernel that carries one under an older version is refused,
+/// on its single source and on a launch alike, as `sources` under 1.0 is.
+TEST(TestDescriptorLoader, RefusesAnIdentityUnderAVersionBeforeItsMinor)
+{
+    for(const bool multiLaunch : {false, true})
+    {
+        SCOPED_TRACE(multiLaunch ? "launch" : "single source");
+        const auto recorder
+            = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
+        const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("identity_1_1"));
+        auto documents = makeSetDocuments('1', "test:identity_1_1");
+        auto& kernel = documentOfType(documents, ".kdp.json").at("kernelDescriptors").front();
+        if(multiLaunch)
+        {
+            spellAsMultiLaunch(documents).at("sources").at("decode")["identity"]
+                = std::string(64, 'c');
+        }
+        else
+        {
+            kernel["version"] = "1.1";
+            kernel["kernel_source"] = packagedKernelSource();
+            kernel["kernel_source"]["identity"] = std::string(64, 'c');
+        }
+        writeDocuments(dir.path(), documents);
+
+        EXPECT_TRUE(loadFrom(dir.path()).empty());
+        EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "needs UKD 1.2"))
+            << recorder.getRecordedLogsAsString();
+    }
+}
+
+/// `identity` is held to the sha256 shape, so a truncated or mis-cased digest fails at load
+/// with the key, the locator and the value, not as a silent selector change.
+TEST(TestDescriptorLoader, RejectsAnIdentityThatIsNotASha256Digest)
+{
+    expectDigestRejected("identity", std::string(63, 'c'), "identity_short");
+    expectDigestRejected("identity", std::string(64, 'C'), "identity_upper");
+    expectEmptyDigestRejected("identity", "identity_empty");
 }
 
 namespace
@@ -6076,13 +6757,10 @@ void writePackagedKernelWithSignature(const std::filesystem::path& where,
                                       const nlohmann::json& signature)
 {
     auto packaged = makeSetDocuments('1', "test:signature");
-    documentOfType(packaged, ".kdp.json").at("kernelDescriptors").front()["kernel_source"]
-        = {{"kind", "kpack"},
-           {"library", "kpack/hip_kernel_provider_gfx942.kpack"},
-           {"toc_key", "PointwiseAdd/block64"},
-           {"symbol", "PointwiseAdd"},
-           {"sha256", std::string(64, 'a')},
-           {"signature", signature}};
+    auto& source
+        = documentOfType(packaged, ".kdp.json").at("kernelDescriptors").front()["kernel_source"];
+    source = packagedKernelSource();
+    source["signature"] = signature;
     writeDocuments(where, packaged);
 }
 
@@ -6093,7 +6771,7 @@ void expectSignatureRejected(const nlohmann::json& signature,
                              const std::string& scratchLabel,
                              const std::string& expectedText)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory(scratchLabel));
     writePackagedKernelWithSignature(dir.path(), signature);
@@ -6111,7 +6789,7 @@ TEST(TestDescriptorLoader, RejectsAPackagedKernelWithNoSignature)
 {
     // The key is required rather than defaulted because an empty list is a real answer --
     // a kernel that takes no arguments -- and absence must not silently become it.
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("signature_absent"));
     auto packaged = makeSetDocuments('1', "test:signature");
@@ -6262,7 +6940,7 @@ TEST(TestDescriptorLoader, ParsesTheShapeTheDescriptorPackagerEmits)
 /// for the adapter rather than to edit the descriptor.
 TEST(TestDescriptorLoader, RejectsAnHsacoKernelForTheMissingAdapter)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("hsaco_kernel"));
     writeDocuments(dir.path(), makeSetDocuments('1', "test:valid"));
@@ -6285,7 +6963,7 @@ TEST(TestDescriptorLoader, RejectsAnHsacoKernelForTheMissingAdapter)
 /// one adapter cannot quietly retire the assertion covering the other.
 TEST(TestDescriptorLoader, RejectsARockeBuilderKernelForTheMissingAdapter)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("rocke_kernel"));
     writeDocuments(dir.path(), makeSetDocuments('1', "test:valid"));
@@ -6401,7 +7079,7 @@ TEST(TestDescriptorLoader, JoinsARelativeLibraryAgainstThePackagerLayout)
 /// the engine load and rank by the fallback forever with the default log level off.
 TEST(TestDescriptorLoader, RejectsAMisspelledOptionalKey)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("misspelled_optional"));
     writeDocuments(dir.path(), makeSetDocuments('1', "test:valid"));
@@ -6430,7 +7108,7 @@ TEST(TestDescriptorLoader, RejectsAMisspelledOptionalKey)
 /// would bury every real diagnostic in hipdnn_validate_descriptors' report.
 TEST(TestDescriptorLoader, LoadsADescriptorCarryingTrackingFields)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("tracking_fields"));
     auto documents = makeSetDocuments('1', "test:tracked");
@@ -6658,8 +7336,10 @@ nlohmann::json trainedAgainstWithoutKmd(Documents& documents)
             matchers.push_back(dependencyOf(document.body));
         }
     }
-    return nlohmann::json{{"ued", dependencyOf(documentOfType(documents, ".ued.json"))},
-                          {"umd", matchers}};
+    return nlohmann::json{
+        {"ued", dependencyOf(documentOfType(documents, ".ued.json"))},
+        {"umd", matchers},
+        {"feature_semantics_revision", hipdnn_plugin_sdk::heuristics::FEATURE_SEMANTICS_REVISION}};
 }
 
 nlohmann::json kmdsOf(Documents& documents, const std::vector<std::pair<std::string, int>>& slots)
@@ -6803,7 +7483,7 @@ TEST(TestDescriptorLoader, ASlottedKdpHoldsInlineKernelsAtTheirOwnUkdVersions)
 TEST(TestDescriptorLoader, AnInlineUkdLabelled10IsRefusedItsSourcesInsideASlottedKdp)
 {
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("slot_ukd_mislabelled"));
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
     auto documents = makeSlottedDocuments('1', "test:slot_ukd_mislabelled");
     auto& kernel = slotPack(documents, "dkdv").at("kernelDescriptors")[0];
@@ -6864,7 +7544,7 @@ TEST_P(TestDescriptorLoaderSlotRules, RejectsWithAStableMessage)
     const auto& rule = GetParam();
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(
         uniqueDirectory("slot_rule_" + rule.name));
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
     auto documents = rule.unslottedBase ? makeSetDocuments('1', "test:slot_rule")
                                         : makeSlottedDocuments('1', "test:slot_rule");
@@ -6969,6 +7649,15 @@ INSTANTIATE_TEST_SUITE_P(
                  [](Documents& d) { documentOfType(d, ".ued.json").erase("graph_match"); },
                  {"key 'shared_workspace' in", "requires a native graph_match"},
                  0},
+        // The pattern compiles, so only the native-arm requirement rejects the file.
+        SlotRule{"shared_workspace_beside_a_nodes_pattern",
+                 false,
+                 [](Documents& d) {
+                     documentOfType(d, ".ued.json")["graph_match"]
+                         = {{"nodes", pointwisePatternNodes()}};
+                 },
+                 {"key 'shared_workspace' in", "requires a native graph_match"},
+                 0},
         SlotRule{"shared_workspace_on_unslotted_engine",
                  true,
                  [](Documents& d) {
@@ -7064,7 +7753,7 @@ INSTANTIATE_TEST_SUITE_P(
 TEST(TestDescriptorLoader, SlottedEngineWithAnEmptySlotWarnsAndStaysRegistered)
 {
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("empty_slot"));
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
     auto documents = makeSlottedDocuments('1', "test:empty_slot");
     eraseSlotPack(documents, "dq");
@@ -7086,7 +7775,7 @@ TEST(TestDescriptorLoader, SlottedEngineWithAnEmptySlotWarnsAndStaysRegistered)
 TEST(TestDescriptorLoader, SlottedEngineWhoseEverySlotIsEmptyStaysRegistered)
 {
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("all_slots_empty"));
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
     auto documents = makeSlottedDocuments('1', "test:all_slots_empty");
     for(const auto* slot : {"prep", "dkdv", "dq"})
@@ -7104,7 +7793,7 @@ TEST(TestDescriptorLoader, SlottedEngineWhoseEverySlotIsEmptyStaysRegistered)
 TEST(TestDescriptorLoader, UnslottedEngineWithNoLoadablePackIsStillDropped)
 {
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("unslotted_empty"));
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
     auto documents = makeSetDocuments('1', "test:unslotted_empty");
     documentOfType(documents, ".kdp.json")["dispatch"] = testUuid('f', 'f');
@@ -7153,7 +7842,7 @@ TEST_P(TestDescriptorLoaderRankerProvenance, DisablesTheRankerAndKeepsTheEngine)
     const auto& testCase = GetParam();
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(
         uniqueDirectory("ranker_provenance_" + testCase.name));
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
     auto documents = makeSlottedDocuments('1', "test:ranker_provenance_rule");
     auto trained = trainedAgainstWithoutKmd(documents);
@@ -7262,7 +7951,7 @@ INSTANTIATE_TEST_SUITE_P(
 TEST(TestDescriptorLoader, DisablesAnUnslottedEnginesRankerNamingASlot)
 {
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("unslotted_slot_prov"));
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
     auto documents = makeSetDocuments('1', "test:unslotted_slot_prov");
     auto trained = provenanceOf(documents);
@@ -7341,7 +8030,7 @@ class TestDescriptorLoaderSlottedEstimateRefusal
 
 TEST_P(TestDescriptorLoaderSlottedEstimateRefusal, DisablesTheEstimateAndKeepsTheEngine)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
     const auto sets = load("estimate_" + GetParam().name, GetParam().edit);
 
@@ -7437,10 +8126,44 @@ void buildNestedLevels(const std::filesystem::path& root)
     }
 }
 
-/// Runs in the death-test child. Lowers the descriptor limit to the handles open now plus
-/// 30, walks @p root, and exits 0 only if every level's file was found: 1 when some were
-/// found but not all of them, 2 when the walk stopped short of WALK_DEPTH files.
-[[noreturn]] void walkWithTightHandleLimit(const std::filesystem::path& root)
+/// Lowers the soft RLIMIT_NOFILE to @p softLimit, keeping the hard limit so the soft limit can
+/// be raised again, and restores the original limit on scope exit.
+class ScopedSoftDescriptorLimit
+{
+    rlimit _original{};
+    bool _lowered = false;
+
+public:
+    explicit ScopedSoftDescriptorLimit(rlim_t softLimit)
+    {
+        if(getrlimit(RLIMIT_NOFILE, &_original) != 0)
+        {
+            return;
+        }
+        const rlimit limit{softLimit, _original.rlim_max};
+        _lowered = setrlimit(RLIMIT_NOFILE, &limit) == 0;
+    }
+    ~ScopedSoftDescriptorLimit()
+    {
+        if(_lowered)
+        {
+            setrlimit(RLIMIT_NOFILE, &_original);
+        }
+    }
+    ScopedSoftDescriptorLimit(const ScopedSoftDescriptorLimit&) = delete;
+    ScopedSoftDescriptorLimit& operator=(const ScopedSoftDescriptorLimit&) = delete;
+
+    bool lowered() const
+    {
+        return _lowered;
+    }
+};
+
+/// Lowers the soft descriptor limit to the handles open now plus 30 and walks @p root; the
+/// limit is restored when the walk returns or throws. Returns 0 only if every level's file was
+/// found: 1 when some were found but not all of them, 2 when the walk stopped short of
+/// WALK_DEPTH files, 3 when the limit could not be read or set.
+int walkWithTightHandleLimit(const std::filesystem::path& root)
 {
     // Counting /proc/self/fd opens a handle of its own, which is gone by the time the limit
     // is set, hence the subtraction.
@@ -7455,10 +8178,10 @@ void buildNestedLevels(const std::filesystem::path& root)
         }
         --openHandles;
     }
-    const rlimit limit{openHandles + 30, openHandles + 30};
-    if(setrlimit(RLIMIT_NOFILE, &limit) != 0)
+    const ScopedSoftDescriptorLimit limit(openHandles + 30);
+    if(!limit.lowered())
     {
-        std::exit(3);
+        return 3;
     }
 
     std::vector<std::pair<std::filesystem::path, const detail::FileType*>> files;
@@ -7476,9 +8199,23 @@ void buildNestedLevels(const std::filesystem::path& root)
     }
     if(names == expected && files.size() == expected.size())
     {
-        std::exit(0);
+        return 0;
     }
-    std::exit(files.size() < expected.size() ? 2 : 1);
+    return files.size() < expected.size() ? 2 : 1;
+}
+
+/// Death-test child body. The threadsafe style re-runs the test body from its first line in
+/// the child, so the child builds, walks and removes its own tree inside the statement.
+/// _Exit skips the exit handlers and the leak check at exit, which the verdict does not need.
+[[noreturn]] void walkOwnTreeAndExit()
+{
+    int verdict = 3;
+    {
+        const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("deep_walk"));
+        buildNestedLevels(dir.path());
+        verdict = walkWithTightHandleLimit(dir.path());
+    }
+    std::_Exit(verdict);
 }
 
 /// Makes a directory readable again on scope exit so ScopedDirectory can delete it.
@@ -7505,22 +8242,22 @@ public:
 // The suite name ends in Death rather than DeathTest because hipDNN's test-name validator
 // reserves "Test" for the leading keyword.
 // A walk that keeps one directory handle open per level runs out of descriptors a few
-// dozen levels down. The limit is the handles open at the start of the child plus 30, and
-// the tree is 100 levels deep: that walk is cut short, while one that holds a single
+// dozen levels down. The child lowers its soft limit to the handles it has open plus 30,
+// and the tree is 100 levels deep: that walk is cut short, while one that holds a single
 // handle at a time needs base + 1. Descriptors inherited above base + 30 raise the
-// effective limit, so the depth leaves room for dozens of them.
+// effective limit, so the depth leaves room for dozens of them. The child is exec'd rather
+// than forked: a forked child of a process that has started the HIP runtime hangs, or
+// reports that runtime's allocations as leaks at exit.
 TEST(TestDescriptorLoaderDeath, WalkIsNotBoundedByOpenDirectoryHandles)
 {
-    GTEST_FLAG_SET(death_test_style, "fast");
-    const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("deep_walk"));
-    buildNestedLevels(dir.path());
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
 
     // EXPECT_EXIT expands to a switch over AssumeRole() carrying no default label. The
     // diagnostic is attributed to this expansion site rather than to the GoogleTest
     // header, so -isystem does not suppress it and -Werror makes it fatal.
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wswitch-default"
-    EXPECT_EXIT(walkWithTightHandleLimit(dir.path()), ::testing::ExitedWithCode(0), "");
+    EXPECT_EXIT(walkOwnTreeAndExit(), ::testing::ExitedWithCode(0), "");
 #pragma clang diagnostic pop
 }
 
@@ -7615,9 +8352,9 @@ std::string levelFilename(int level)
 TEST(TestDescriptorLoader, ExecutableIsLongPathAware)
 {
     // 24 is RT_MANIFEST; the RT_MANIFEST macro is narrow or wide by the UNICODE setting.
-    const HRSRC resource = FindResourceW(nullptr, MAKEINTRESOURCEW(1), MAKEINTRESOURCEW(24));
+    const auto resource = FindResourceW(nullptr, MAKEINTRESOURCEW(1), MAKEINTRESOURCEW(24));
     ASSERT_NE(resource, nullptr);
-    const HGLOBAL loaded = LoadResource(nullptr, resource);
+    const auto loaded = LoadResource(nullptr, resource);
     ASSERT_NE(loaded, nullptr);
     const void* bytes = LockResource(loaded);
     ASSERT_NE(bytes, nullptr);

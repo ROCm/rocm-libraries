@@ -2,6 +2,7 @@
 
 import os
 import sys
+from copy import deepcopy
 
 import pytest
 
@@ -20,7 +21,8 @@ _UNIT_DIR = os.path.dirname(__file__)
 if _UNIT_DIR not in sys.path:
     sys.path.insert(0, _UNIT_DIR)
 
-from streamk5_test_helpers import mock_streamk_writer  # noqa: F401
+from streamk5_test_helpers import gfx950_rocisa, mock_streamk_writer  # noqa: F401
+from tensilelite.Common.GlobalParameters import defaultSolution
 from rocisa_test_state import preserve_rocisa_kernel_state
 from toolchain_test_helpers import (
     cxx_compiler as _cxx_compiler,
@@ -28,6 +30,9 @@ from toolchain_test_helpers import (
     shared_full_isa_info_map,
     shared_isa_info_map_or_skip,
 )
+
+# defaultSolution before any test has changed it: pytest imports this conftest before the test modules.
+_PRISTINE_DEFAULT_SOLUTION = deepcopy(dict(defaultSolution))
 
 
 @pytest.fixture(autouse=True)
@@ -73,6 +78,22 @@ def _single_threaded_parallel_map():
         yield
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _isolate_helper_kernel_caches(tmp_path_factory):
+    """Keep the helper-kernel caches of unit-test builds out of ``~/.tensile``.
+
+    Tests that run the real helper compile would otherwise leave entries in the user's
+    home that stay for 30 days: about 15 MB per helper PCH. One directory per session (per
+    xdist worker), so those tests still share their entries. A test that needs its own
+    cache sets the variables itself.
+    """
+    cacheRoot = tmp_path_factory.mktemp("tensile_caches")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("TENSILE_HELPER_CACHE_DIR", str(cacheRoot / "helper_cache"))
+        patch.setenv("TENSILE_HELPER_PCH_DIR", str(cacheRoot / "helper_pch"))
+        yield
+
+
 # Shared toolchain fixtures. Each is one object for the whole run, and the capability
 # maps are read-only (see toolchain_test_helpers): a test that needs to change one takes
 # a copy with copy_isa_info_map.
@@ -109,6 +130,26 @@ def gfx950_iim():
 @pytest.fixture(scope="session")
 def gfx1250_iim():
     return shared_isa_info_map_or_skip("gfx1250")
+
+
+@pytest.fixture(scope="module")
+def gp_gfx1250(gfx1250_iim):
+    """globalParameters, validParameters and defaultSolution set up for gfx1250, for one module.
+
+    defaultSolution starts from its state at import, so Solution construction does not depend on
+    what an earlier test left in it; all three are restored afterwards.
+    """
+    from tensilelite.Common.GlobalParameters import assignGlobalParameters, globalParameters
+    from tensilelite.Common.ValidParameters import validParameters
+
+    saved = [(params, deepcopy(dict(params))) for params in (globalParameters, validParameters, defaultSolution)]
+    defaultSolution.clear()
+    defaultSolution.update(deepcopy(_PRISTINE_DEFAULT_SOLUTION))
+    assignGlobalParameters({}, gfx1250_iim)
+    yield
+    for params, snapshot in saved:
+        params.clear()
+        params.update(snapshot)
 
 
 @pytest.fixture(autouse=True)

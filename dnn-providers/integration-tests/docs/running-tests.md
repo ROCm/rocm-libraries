@@ -21,7 +21,7 @@ a copy of the bundle tree in `build/lib/integration-test-bundles/`
 | `hipdnn_integration_tests` | The bundles (plus any C++ tests compiled in) against **one provider's engine** | yes |
 | `hipdnn_golden_data_tests` | Our checked-in golden `.bin` data against the CPU/GPU reference executors | **no** |
 | `hipdnn_gpu_ref_tests` | The GPU/CPU reference executors themselves | no |
-| `hipdnn_integration_tests_unit_tests` | The harness (discovery, TOML, claims, verdicts) — no device needed | no |
+| `hipdnn_integration_tests_unit_tests` | The harness (discovery, TOML, claims, verdicts) and the GPU reference plan builders and executors. The quick tier needs no device; the tests that need one carry the `Device` suite marker and run in standard | no |
 
 `hipdnn_integration_tests` is built once in `dnn-providers/integration-tests/`
 and run by **each provider** against its own plugin. That is how one bundle
@@ -94,9 +94,10 @@ Use it to see the full picture of an engine. Do not use it to reproduce a tier.
 |---|---|---|---|
 | miopen-provider | `miopen-provider-external-integration-check` | `MIOPEN_ENGINE` | |
 | hipblaslt-provider | `hipblaslt-provider-external-integration-check` | `HIPBLASLT_ENGINE` | runs with `--gtest_filter=*Matmul*` |
-| hip-kernel-provider | `hip-kernel-provider-external-integration-check` | `HIP_MLOPS_ENGINE` | |
+| hip-kernel-provider | `hip-kernel-provider-mlops-<operation>-external-integration-check` | `hipkernel:ResampleFwd`, `hipkernel:LayernormBwd`, … (one per HIP MLOps operation) | each runs only its operation's bundle folders; built with the kernel ingestor (the default) when its production descriptor root ships the HipMlops bundles |
 | hip-kernel-provider | `hip-kernel-provider-asm-sdpa-external-integration-check` | `ASM_SDPA_ENGINE` | |
 | hipblaslt-provider, hip-kernel-provider | `<lane stem>-graph-capture-external-integration-check` | each engine that reports `SUPPORTS_GRAPH_CAPTURE` | runs a few quick suites with `--graph-capture`; see [Check stream capture](#5-check-stream-capture---graph-capture) |
+| hip-kernel-provider | `<lane stem>-graph-capture-first-execute-external-integration-check` | each hip-kernel-provider engine that has a graph-capture lane | runs a few quick suites with `--graph-capture-first-execute`; hipblaslt-provider has no such lane; see [First execute](#first-execute---graph-capture-first-execute) |
 | hip-kernel-provider | `hip_kernel_provider_asm_sdpa_gpu_ref_integration_tests` | `ASM_SDPA_ENGINE` | GPU reference, C++ SDPA tests only, no tiers |
 
 A lane registered without a tier YAML, like the last row, is a single CTest
@@ -128,6 +129,32 @@ build/bin/hipdnn_integration_tests \
   them, the binary stops with `STATUS_DLL_NOT_FOUND` (`0xc0000135`) before it
   runs anything.
 - Standard GTest sharding (`GTEST_TOTAL_SHARDS` / `GTEST_SHARD_INDEX`) works.
+
+#### HIP headers for GPU reference kernel compilation
+
+Block-scale GPU reference kernels need the HIP FP4/FP6/FP8 headers. The compiler
+checks `HIP_PATH/include`, then `ROCM_PATH/include`, then `../include` relative
+to the loaded hiprtc library's directory. On Windows, it identifies that DLL by
+its `hiprtcCompileProgram` export, not by the imported function's address in
+the test executable. No environment override is needed when the headers are
+installed alongside hiprtc in the usual ROCm layout.
+
+On Windows, environment lookups use the Win32 environment, matching the test
+SDK's setters rather than the C runtime's potentially stale environment copy.
+Module snapshots retry transient `ERROR_BAD_LENGTH` failures up to 10 attempts.
+Module paths use the shared library-origin helper. HIPRTC include options still
+use the native narrow encoding, so non-ANSI Windows install paths are not covered
+by this fix. Multiple loaded modules exporting `hiprtcCompileProgram` remain an
+error rather than selecting an arbitrary SDK.
+
+The quick-tier regression
+`TestGpuRefKernelCompiler.CompilesLowPrecisionKernelWithoutEnvironmentPaths`
+unsets both variables and compiles an uncached block-scale kernel. To run it
+alone (with a GPU available):
+
+```bash
+build/bin/hipdnn_gpu_ref_tests --gtest_filter=TestGpuRefKernelCompiler.CompilesLowPrecisionKernelWithoutEnvironmentPaths
+```
 
 ### 4. Time the engine (`--benchmark`)
 
@@ -229,29 +256,102 @@ build/bin/hipdnn_integration_tests \
 - The test fails with `graph capture failed: …` when a HIP step fails. The
   message names the step and the `hip` error. The harness ends the capture
   before it returns, so the stream is never left capturing.
-- A replay output that differs from the oracle fails the test. The failure is
-  tagged `graph-capture replay`.
+- Under `--graph-capture`, a replay output that differs from the oracle fails
+  the test. The failure is tagged `graph-capture replay`.
 - Only a test that verifies its outputs and reaches the capture step prints a
   `[ CAPTURE ]` line. A pass at an enforcement-level rung (APPLICABLE or
   BUILDABLE) and a skip are not captured, so count the `[ CAPTURE ]` lines.
 - Each captured test prints a `[ CAPTURE ]` line and records the `graph_capture`
   property (`replayed`, `declined`, `failed` or `mismatch`) in `--gtest_output`
-  files. The coverage summary counts them on a `Graph capture:` line.
+  files. Under `--graph-capture-first-execute` a test whose `Global` capture passes
+  at verified depth records `graph_capture_global`, `graph_capture_thread_local`
+  and `graph_capture_relaxed` instead; any other test records
+  `graph_capture_global` at most. Their value can also be `allocated` or
+  `mismatch,allocated`. The coverage summary counts them on a
+  `Graph capture:` line, which includes an `allocated` count. Only
+  `--graph-capture-first-execute` can make that count non-zero.
 - A run in which tests passed but no graph was replayed fails with
-  `FATAL: --graph-capture is active ...`: every pass stopped short of the
-  capture step, so the run checked nothing it was asked to. Expected-rejection
-  passes do not count, because any engine passes them by declining the graph.
-  A run in which every test skipped does not fail.
-- It cannot be combined with `--benchmark`: autotune synchronizes and times
-  with events, which a capturing stream forbids.
+  `FATAL: <flag> is active ...`, where `<flag>` is the capture flag that you
+  passed: every pass stopped short of the capture step, so the run checked
+  nothing it was asked to. Expected-rejection passes do not count, because any
+  engine passes them by declining the graph. A run in which every test skipped
+  does not fail.
+- Neither capture flag can be combined with `--benchmark`: autotune
+  synchronizes and times with events, which a capturing stream forbids.
+- Neither capture flag stages a bundle's [`start_offsets`](file-formats.md#tensors-that-start-past-an-aligned-address--start_offsets).
+  A normal run moves those tensors past the aligned address before the engine
+  runs. Under `--graph-capture` the eager run is staged in that way, but the
+  captured execute and its replays use aligned (unstaged) buffers. Under
+  `--graph-capture-first-execute` all three modes are captured on aligned
+  buffers.
 
-Every engine that reports the note and has a lane also has a graph-capture lane,
-`<lane stem>-graph-capture-external-integration-check`, in the `standard`,
-`comprehensive` and `full` tiers but not in `quick` or `ffm-quick`. It runs a
-few quick bundle suites with `--graph-capture`. Its
-suites are in `GRAPH_CAPTURE_test_categories_integration.yaml`
-(hip-kernel-provider) and `test_categories_graph_capture.yaml`
-(hipblaslt-provider). To add one, see
+#### First execute (`--graph-capture-first-execute`)
+
+`--graph-capture-first-execute` checks that the first `execute()` of a freshly
+built plan can be captured, with no eager execute before it. For each bundle
+test, the harness builds a plan and captures its first execute into a HIP graph
+in `Global` stream capture mode. This capture is the verified run: the harness
+instantiates the graph, replays it, resets the output tensors before each
+replay, and verifies the replayed outputs with the same oracle and tolerance as
+a normal run. The verdict of the test comes from that replay. Only when that
+capture passes at verified depth, the harness builds two further fresh plans,
+each in a session of its own, and captures and verifies the first execute of
+each in `ThreadLocal` and in `Relaxed` mode.
+
+```bash
+build/bin/hipdnn_integration_tests \
+    --test-article build/lib/hipdnn_plugins/engines/libhip_kernel_provider.so \
+    --test-engine  hipkernel:Gfx950AttentionDense \
+    --gtest_filter='quick_*' \
+    --graph-capture-first-execute
+```
+
+- The bullets above apply to this flag as well: it needs a GPU, an engine
+  without the `SUPPORTS_GRAPH_CAPTURE` behavior note is skipped, and the
+  harness allocates the workspace before capture begins.
+- Only this flag compares the free device memory (`hipMemGetInfo`) before and
+  after each captured `execute()`; `--graph-capture` does not measure it. A
+  change fails the test with `graph capture detected an allocation or free
+  during execute(): free device memory changed by …` and the state
+  `allocated`. The query covers the whole device, so another process on the
+  same GPU can change the value and fail a capture that allocated nothing.
+  Read such a failure as a candidate and run the test again on an otherwise
+  idle GPU.
+- `HIPBLASLT_ENGINE` loads its kernel code object on the first `execute()`,
+  which allocates device memory, so it would fail the free-memory check. It is
+  a known violation, pending a hipBLASLt API that loads the code object of the
+  selected GEMM without running a GEMM. The engine has no first-execute lane.
+- A test that passes at verified depth prints one `[ CAPTURE ]` line per mode,
+  and the message names the mode, for example `[ CAPTURE ] <test>: replayed
+  (first execute, Global)`. Any other test prints the `Global` line at most. A
+  free-memory change prints `allocated (first execute, <mode>: free device
+  memory changed by …)`.
+- The three capture modes run in one process, so the free-memory check is
+  meaningful for the first capture that loads each kernel code object in the
+  process. The `ThreadLocal` and `Relaxed` captures verify capturability and
+  replay.
+- A replay output that differs from the oracle fails the test. A mismatch in
+  the `Global`-mode capture, which is the verified run, fails as an ordinary
+  verification mismatch, with no capture tag and no `[ CAPTURE ] …: mismatch`
+  line. A mismatch in the `ThreadLocal` or `Relaxed` capture is tagged
+  `graph-capture first-execute replay` and prints `[ CAPTURE ] …: mismatch`.
+- It cannot be combined with `--graph-capture`: that flag replays an
+  already-executed plan, this one captures a freshly built plan. Run the two
+  lanes separately. The other conflicts are those of `--graph-capture`.
+
+Every engine that reports the note and has a lane also has a
+`--graph-capture` lane, in the `standard`, `comprehensive` and `full` tiers but
+not in `quick` or `ffm-quick`:
+`<lane stem>-graph-capture-external-integration-check`. Each hip-kernel-provider
+engine that has a `--graph-capture` lane also has a first-execute lane,
+`<lane stem>-graph-capture-first-execute-external-integration-check`, which
+passes `--graph-capture-first-execute`. The hipblaslt-provider has only the
+`--graph-capture` lane. Each lane runs a few quick bundle suites. The suites of
+the `--graph-capture` lane are in
+`GRAPH_CAPTURE_test_categories_integration.yaml` (hip-kernel-provider) and
+`test_categories_graph_capture.yaml` (hipblaslt-provider); those of the
+first-execute lane are in
+`GRAPH_CAPTURE_FIRST_EXECUTE_test_categories_integration.yaml`. To add one, see
 [Add a graph-capture lane](adding-tests.md#add-a-graph-capture-lane).
 
 ### 6. Time the reference (`--benchmark-reference`)
@@ -307,8 +407,8 @@ the same CPU validator, including the GPU reference's output download:
 for reference in cpu gpu; do
   ./bin/hipdnn_integration_tests \
     --test-article /path/to/libhip_kernel_provider.so \
-    --test-engine HIP_MLOPS_ENGINE \
-    --test-config /path/to/HIP_MLOPS_ENGINE.toml \
+    --test-engine hipkernel:BatchnormInference \
+    --test-config /path/to/hipkernel_BatchnormInference.toml \
     --gtest_filter='*BatchnormForwardInference*:*BatchnormFwdInference*:*BatchnormInference*' \
     --verification-mode "$reference" \
     --validator cpu \
@@ -368,6 +468,7 @@ Otherwise, you test the old tree.
 | `--verification-mode`, `--vm` | `HIPDNN_TEST_VERIFICATION_MODE` | `auto` | How bundle output is checked; see [Verification modes](#verification-modes). |
 | `--validator` | `HIPDNN_TEST_VALIDATOR` | `auto` | Where the comparison runs: `auto` (follow the reference), `cpu`, `gpu`. |
 | `--reference-executor` | `HIPDNN_TEST_REFERENCE_EXECUTOR` | `cpu` | Reference for C++ graph tests only. |
+| `--reference-compute` | `HIPDNN_TEST_REFERENCE_COMPUTE` | `float` | Precision both reference executors (CPU and GPU) compute in for a node whose compute type is a floating-point type narrower than float (half, bfloat16, fp8, fp6, fp4): `float` computes it in float, `graph` keeps the node's own compute type. Float, double, integer, boolean and unset compute types are never changed. Applies to bundle and C++ graph tests; `hipdnn_golden_data_tests` reads the env var. See [Compute precision](OperationSupport-GpuReferenceImpl.md#compute-precision). |
 | `--golden-data-dir`, `--gd` | `HIPDNN_TEST_GOLDEN_DATA_DIR` | `<exe>/../lib/integration-test-bundles/` | Bundle root. The path in the flag must exist. The binary does not check the path in the env var up front. |
 | `--no-bundles` | `HIPDNN_TEST_ALLOW_BUNDLES` | bundles on | Register only the C++ tests compiled into the binary. If the env var is set, it takes priority over the flag in either direction. |
 | `--enforce-support-claims[=true\|false]` | | on | Fail a test whose claim the engine breaks. See [Support-claim summary](#support-claim-summary). |
@@ -380,6 +481,7 @@ Otherwise, you test the old tree.
 | `--benchmark-iterations` | | 20 | Timed executions per test. Requires `--benchmark`. |
 | `--benchmark-warmup` | | 30 | Untimed executions before timing. Requires `--benchmark`. |
 | `--graph-capture` | | off | Capture each verified bundle test into a HIP graph and replay it. See [Check stream capture](#5-check-stream-capture---graph-capture). |
+| `--graph-capture-first-execute` | | off | Capture the first execute of a freshly built plan in the Global, ThreadLocal and Relaxed stream capture modes and replay it. Fails the test if free device memory changes across the captured `execute()`. See [First execute](#first-execute---graph-capture-first-execute). |
 | `--benchmark-reference` | | off | Time reference preparation, compute or golden-output loading, and expected-output transfers. See [Time the reference](#6-time-the-reference---benchmark-reference). |
 | `--gtest_*` | | | Passed through to GTest. |
 
@@ -395,9 +497,10 @@ The binary refuses these flag combinations (exit 1):
 - `--benchmark` or `--benchmark-reference` together with
   `--skip-graph-validation`, `--capture-bundles` or `--write-support-claims`.
   These modes do not execute the graph or the reference.
-- `--graph-capture` together with `--benchmark`, `--skip-graph-validation`,
-  `--capture-bundles`, `--write-support-claims`, `--no-bundles` or
-  `HIPDNN_TEST_ALLOW_BUNDLES=0`.
+- `--graph-capture` or `--graph-capture-first-execute` together with
+  `--benchmark`, `--skip-graph-validation`, `--capture-bundles`,
+  `--write-support-claims`, `--no-bundles` or `HIPDNN_TEST_ALLOW_BUNDLES=0`.
+- `--graph-capture` together with `--graph-capture-first-execute`.
 - `--benchmark-reference` with bundle tests off (`--no-bundles` or
   `HIPDNN_TEST_ALLOW_BUNDLES=0`). The flag measures bundle tests only.
 
@@ -462,13 +565,16 @@ Tiers limit how long a run takes. A bundle's tier is its top-level directory
 its GTest suite name. A C++ test's tier is its GTest instantiation prefix.
 
 The table shows what each CTest tier selects in the provider lanes. It applies
-to the miopen, hipblaslt and HIP_MLOPS files. The ASM_SDPA lane narrows the
+to the miopen and hipblaslt files. The ASM_SDPA lane narrows the
 bundle patterns to `*Sdpa*`, uses `Smoke/*Sdpa*` as its only tier-prefixed C++
 pattern, and its `full` tier is `*Sdpa*`. The hip-kernel-provider gfx950
 attention lanes and gfx942 unified 3D lane (see
 [Tier YAML files](file-formats.md#tier-yaml-files--test_categoriesyaml)) select
-only `*_SdpaFwd_Default.*` bundles in every tier, `full` included. The gfx942
-dense lane also selects the BSHD stats bundles `*_SdpaFwd_bshd_*_stats_*`:
+only the `*_SdpaFwd_Default.*` and `*_SdpaFwdPlan_*` bundles in every tier,
+`full` included. The gfx942 dense lane also selects the BSHD stats bundles
+`*_SdpaFwd_bshd_*_stats_*`. The FlyDSL SDPA lanes select the `*_SdpaFwd_*` and
+`*_SdpaFwdPlan_*` bundles. The miopen and hipblaslt files exclude
+`*_SdpaFwdPlan_*` from every tier:
 
 | CTest label | Bundle suites | C++ tests | Other labels on the suite |
 |---|---|---|---|
@@ -482,7 +588,6 @@ Each lane YAML also defines an `ffm-quick` category (labels `ffm-quick`,
 It differs for each lane:
 
 - miopen selects `quick_*`, `Smoke/*` and `Quick/*`, the same as its quick tier.
-- HIP_MLOPS selects `quick_*`, `Smoke/*` and `Quick/*`.
 - ASM_SDPA selects the `*Sdpa*` subset of those.
 - hipBLASLt selects only `Smoke/*`, `Quick/*` and `TestCpu*GoldenReference*`,
   so its `ffm-quick` runs no bundles.
@@ -517,16 +622,27 @@ lanes follow:
   `Standard`.
 - A test with **no** tier prefix runs only from `comprehensive` up.
 
-### The project's own binaries use a catch-all
+### The project's own binaries
 
 `dnn-providers/integration-tests/test_categories.yaml` (for the harness unit
-tests and `hipdnn_golden_data_tests`) and `test_categories_gpu_ref.yaml` (for
-`hipdnn_gpu_ref_tests`) write their quick tier as an exclusion: `*` minus
-`Standard*`, `Comprehensive*` and `Full*`. Therefore any test without a tier
-prefix goes into quick. If the quick tier starts to time out, look for a large
-shape that has no prefix. `test_categories_gpu_ref.yaml` also moves the
-reduced-precision and mixed-type comparison cases to standard by name pattern
-(the list is in that file), so its quick tier holds the fp32 comparison cases.
+tests and `hipdnn_golden_data_tests`) writes its quick tier as an exclusion: `*` minus
+`Standard*`, `Comprehensive*` and `Full*`, minus the unit tests that need a device (suite
+names with the marker `Device`, for example `TestGpuMatmulPlanPureDeviceFp32`), which
+compile GPU kernels. Therefore any other test without a tier prefix goes into quick. If
+the quick tier starts to time out, look for a large shape that has no prefix, or for a
+device test whose suite lacks the marker. Standard takes the device tests except those
+instantiated with a `Comprehensive` prefix, which run in the comprehensive tier.
+
+`test_categories_gpu_ref.yaml` (for `hipdnn_gpu_ref_tests`) does the opposite: quick is
+an opt-in list (`Quick/*` plus a short list of named tests, one fp32 case per kernel
+family) and standard is the catch-all, so a new test runs in standard. The
+`hipdnn_gpu_ref_tests_tier_partition` and `hipdnn_integration_tests_unit_tests_tier_partition`
+CTest checks fail when a test of the binary runs in no tier or in two, or when a pattern of the
+YAML breaks the shared parser's pattern rule. The unit-test check also runs the quick tier with
+no visible device (`HIP_VISIBLE_DEVICES` and `ROCR_VISIBLE_DEVICES` set to -1) and fails when
+that run exits non-zero or a test skips for lack of a device; as a control it fails when no
+standard test skips in the same environment, because the device is then not hidden. They run
+in the superbuild lane (they carry no tier label).
 In GTest filter syntax, only the first `-` starts the negative list. A `:-`
 between patterns does not negate.
 
@@ -540,7 +656,7 @@ it passes all of them.
 | 1 | Build options (`-DBUILD_CPP_GRAPH_TESTS`, op enables) | configure | A test not compiled cannot be selected. C++ graph tests are **off by default**. |
 | 2 | `exclude_gpu` in the tier YAML | configure (suites) and `ctest` (selection) | Adds per-arch variant suites (`…_<category>_<arch>_suite`, label `ex_gpu_<arch>`) carrying that arch's negative patterns, or `DISABLED` for `"*"`. To pick the variant, use `-L ex_gpu_<arch>`. A plain `-L quick` also runs the unfiltered suite. See `shared/ctest/README.md`. |
 | 3 | `ctest -L` / `-LE` / `-R` | ctest invocation | Selects suites by label or name. |
-| 4 | `--gtest_filter` (from the YAML, or yours) | binary start | Selects cases by GTest name. Bundles that the filter excludes are dropped **before** they are parsed or read, which keeps startup fast. |
+| 4 | `--gtest_filter` (from the YAML, or yours) | binary start | Selects cases by GTest name. Bundles that the filter excludes are dropped **before** they are loaded, which keeps startup fast. The harness applies the filter to each sweep folder by its suite name before it parses the `sweep.json`. It does not parse the `sweep.json` of a folder that the filter cannot select: it reads the file only to count its cases. With `--write-support-claims`, the harness parses every folder. The harness also parses a `sweep.json` when the case count cannot read its structure. |
 | 5 | Metadata guards and TOML `test_skips` | each test's `SetUp()` | Skip on VRAM, arch-locked golden data, or a recorded engine limitation. |
 | 6 | The engine's ranked list | each test body | The engine declines the graph → the case is skipped (or fails if a claim promised support). |
 
@@ -592,12 +708,13 @@ host under `auto` and `cpu`. The
 `hipdnn_golden_data_tests` binary replaces the retired `golden-check` mode.
 
 **SDPA Philox dropout.** No reference can reproduce an engine's random stream, so a
-forward graph with `dropout_probability` is verified through its `rng_dump` output
+forward or backward graph with `dropout_probability` is verified through its `rng_dump` output
 ([SEM-015](../../../projects/hipdnn/docs/SdpaSemanticsRegister.md)). An engine that
 claims Philox dropout must write its keep mask (FLOAT, 1 = keep, 0 = drop) to
 `rng_dump`. The harness checks that every value is 0 or 1 and that the keep rate is
 within a 6-sigma binomial bound of `1 − p`. It then copies the mask into the reference
-run, which applies it as an explicit dropout mask, and compares every output except
+run, which applies it as an explicit dropout mask (scale `1 / (1 − p)`; the backward also
+scale_inv `1 − p`), and compares every output except
 `rng_dump`. Without `rng_dump` the references decline the graph. Golden data cannot
 verify Philox dropout.
 

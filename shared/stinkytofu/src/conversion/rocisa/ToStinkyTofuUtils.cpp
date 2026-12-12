@@ -239,7 +239,8 @@ stinkytofu::SMEMModifiers convertSMEMModifiers(const rocisa::SMEMModifiers& rocM
                                                const std::map<std::string, int>& asmCaps) {
     bool hasSCOPEModifier = asmCaps.count("HasSCOPEModifier") && asmCaps.at("HasSCOPEModifier");
     return stinkytofu::SMEMModifiers(rocMod.glc, rocMod.nv != rocisa::NonVolatile::NV_NONE,
-                                     rocMod.offset, hasSCOPEModifier);
+                                     rocMod.offset, hasSCOPEModifier,
+                                     convertMUBUFScope(rocMod.scope));
 }
 
 stinkytofu::GLOBALModifiers convertGLOBALModifiers(const rocisa::GLOBALModifiers& rocMod,
@@ -737,6 +738,19 @@ void attachTrue16ModifiersFromOperands(StinkyInstruction* stinkyInst,
         stinkytofu::True16Modifiers(dst0, dstHi, srcSels));
 }
 
+/// The GLOBALStoreInstruction subclasses whose rocisa GLOBALModifiers are translated:
+/// the SADDR returning atomics and global_store_b32/b64/b128, not the
+/// global_store_async_from_lds_* family.
+const rocisa::GLOBALStoreInstruction* globalStoreWithModifiers(const rocisa::Instruction* inst) {
+    if (dynamic_cast<const rocisa::GLOBALAtomicSaddrInstruction*>(inst) ||
+        dynamic_cast<const rocisa::GlobalStoreB32*>(inst) ||
+        dynamic_cast<const rocisa::GlobalStoreB64*>(inst) ||
+        dynamic_cast<const rocisa::GlobalStoreB128*>(inst)) {
+        return static_cast<const rocisa::GLOBALStoreInstruction*>(inst);
+    }
+    return nullptr;
+}
+
 /// Add modifiers to StinkyInstruction (DS, FLAT, MUBUF, SMEM, WaitCnt, DelayAlu)
 void addModifiersToInstruction(StinkyInstruction* stinkyInst, const rocisa::Instruction* inst,
                                const std::map<std::string, int>& asmCaps) {
@@ -763,6 +777,7 @@ void addModifiersToInstruction(StinkyInstruction* stinkyInst, const rocisa::Inst
         else TRY_ADD_MOD(GLOBALLoadInstruction, modifier, stinkytofu::GLOBALModifiers,
             [&](const auto& mod) { return convertGLOBALModifiers(mod, asmCaps); })
         else TRY_ADD_MOD(rocisa::TensorLoadToLds, tensor, stinkytofu::TENSORModifiers, convertTENSORModifiers)
+        else TRY_ADD_MOD(rocisa::TensorStoreFromLds, tensor, stinkytofu::TENSORModifiers, convertTENSORModifiers)
         else if (auto typed = dynamic_cast<const MUBUFReadInstruction*>(inst)) {
             stinkyInst->addModifier<stinkytofu::MUBUFModifiers>(
                 buildMUBUFModifiersForBufferOp(typed->mubuf, typed->vaddr.get(), asmCaps));
@@ -771,16 +786,10 @@ void addModifiersToInstruction(StinkyInstruction* stinkyInst, const rocisa::Inst
             stinkyInst->addModifier<stinkytofu::MUBUFModifiers>(
                 buildMUBUFModifiersForBufferOp(typed->mubuf, typed->vaddr.get(), asmCaps));
         }
-        else if (auto typed = dynamic_cast<const rocisa::GlobalAtomicIncU32Saddr*>(inst)) {
-            // GlobalAtomicIncU32Saddr carries cache scope / temporal hint / offset as rocisa
-            // GLOBALModifiers; translate so the emitter prints them (the returning-atomic
-            // th:TH_ATOMIC_RETURN is added separately by the emitter). Scoped to the atomic
-            // specifically -- the GLOBALStoreInstruction base also covers global_store_*,
-            // whose modifier handling must not change here.
+        else if (auto typed = globalStoreWithModifiers(inst)) {
             if (typed->modifier.has_value()) {
-                const auto& gm = typed->modifier.value();
                 stinkyInst->addModifier<stinkytofu::GLOBALModifiers>(
-                    convertGLOBALModifiers(gm, asmCaps));
+                    convertGLOBALModifiers(typed->modifier.value(), asmCaps));
             }
         }
         else TRY_ADD_MOD(SMemLoadInstruction, smem, stinkytofu::SMEMModifiers,
@@ -1205,7 +1214,8 @@ void applyLogicalPayload(LogicalInstruction* logical, const rocisa::Instruction*
                                               smfma->mfma1k, smfma->neg));
     } else if (const auto* barrier = dynamic_cast<const rocisa::SBarrier*>(inst)) {
         logical->setSpecialData(new SBarrierLogicalData(barrier->getSeparate(), barrier->getWait(),
-                                                        barrier->getClusterBarrier()));
+                                                        barrier->getClusterBarrier(),
+                                                        barrier->getTensorcnt()));
     } else if (const auto* waitAlu = dynamic_cast<const rocisa::SWaitAlu*>(inst)) {
         logical->setSpecialData(new SWaitAluLogicalData(
             waitAlu->getVaVdst(), waitAlu->getVaSdst(), waitAlu->getVaSsrc(), waitAlu->getHoldCnt(),
@@ -1270,11 +1280,13 @@ void applyLogicalPayload(LogicalInstruction* logical, const rocisa::Instruction*
         if (typed->modifier) logical->global = convertGLOBALModifiers(*typed->modifier, asmCaps);
     } else if (const auto* typed = dynamic_cast<const rocisa::TensorLoadToLds*>(inst)) {
         if (typed->tensor) logical->tensor = convertTENSORModifiers(*typed->tensor);
+    } else if (const auto* typed = dynamic_cast<const rocisa::TensorStoreFromLds*>(inst)) {
+        if (typed->tensor) logical->tensor = convertTENSORModifiers(*typed->tensor);
     } else if (const auto* typed = dynamic_cast<const rocisa::MUBUFReadInstruction*>(inst)) {
         logical->mubuf = buildMUBUFModifiersForBufferOp(typed->mubuf, typed->vaddr.get(), asmCaps);
     } else if (const auto* typed = dynamic_cast<const rocisa::MUBUFStoreInstruction*>(inst)) {
         logical->mubuf = buildMUBUFModifiersForBufferOp(typed->mubuf, typed->vaddr.get(), asmCaps);
-    } else if (const auto* typed = dynamic_cast<const rocisa::GlobalAtomicIncU32Saddr*>(inst)) {
+    } else if (const auto* typed = globalStoreWithModifiers(inst)) {
         if (typed->modifier) logical->global = convertGLOBALModifiers(*typed->modifier, asmCaps);
     } else if (const auto* typed = dynamic_cast<const rocisa::SMemLoadInstruction*>(inst)) {
         if (typed->smem) logical->smem = convertSMEMModifiers(*typed->smem, asmCaps);
@@ -2258,6 +2270,20 @@ void init_stinkytofu(nb::module_ m) {  // NOLINT(misc-use-internal-linkage)
             moduleOptions.DsReadOrder = -1;
             if (nb::isinstance<nb::dict>(options_obj)) {
                 nb::dict options = nb::cast<nb::dict>(options_obj);
+                // Yaml may pass DsCatchUpMode as "Manual" or "Auto", but the module option is an
+                // int (0 or 1), so rewrite a recognized token before the options are read.
+                if (options.contains("DsCatchUpMode")) {
+                    std::string token;
+                    if (nb::try_cast<std::string>(options["DsCatchUpMode"], token)) {
+                        if (const auto mode = stinkytofu::parseDsCatchUpModeToken(token)) {
+                            options["DsCatchUpMode"] = *mode;
+                        } else {
+                            std::cerr << "[StinkyTofu] WARNING: module option 'DsCatchUpMode' "
+                                         "expects Manual or Auto and is ignored\n";
+                            options.attr("pop")("DsCatchUpMode");
+                        }
+                    }
+                }
 
                 bool hasSetOptions = false;
                 std::unordered_set<std::string> knownOptions;

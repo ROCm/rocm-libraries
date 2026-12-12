@@ -94,6 +94,7 @@ from kernels.attention_bwd_cdna.fmha_dualwave_gfx950 import (
     _ds_read_tr16_b64_imm,
     exp2_wait_state,
     mfma_operand_wait_state,
+    store_run_exact,
 )
 from kernels.attention_bwd_cdna.fmha_mfma16_gfx950 import (
     MFMA16_M,
@@ -446,6 +447,20 @@ class M16SoftmaxHelper(dualwave.DualwaveKernelContext):
         )
         return [base + fx.Index(i) for i in range_constexpr(ACC16)]
 
+    def local_q_rows(self, sub):
+        """Tile-relative 32-bit q rows (`0..BLOCK_Q-1`) for this sub-block's 4 elements."""
+        base = fx.Int32((sub // 2) * MFMA16_K + (sub % 2) * 4) + fx.Int32(
+            self.lane // fx.Index(MFMA16_M)
+        ) * fx.Int32(8)
+        if const_expr(self.traits.HEAD_DIM >= 224):
+            base_i32 = as_mlir_value(base)
+            base = fx.Int32(
+                dualwave.llvm.inline_asm(
+                    base_i32.type, [base_i32], "", "=v,0", has_side_effects=True
+                )
+            )
+        return [base + fx.Int32(i) for i in range_constexpr(ACC16)]
+
     def probabilities(self, v_s, lse_term, bias2=None):
         """`P = exp2(qk_scale * S - log2(e) * LSE)`, or with a bias `exp2((sm_scale * S + bias - LSE) * log2(e))`.
 
@@ -665,56 +680,41 @@ class M16StoreHelper(dualwave.DualwaveKernelContext):
     """
 
     def _pack_out(self, vals):
-        """Four f32 accumulator values as four output elements, in either dtype.
-
-        **The one place in this family that was dtype-specific**, and the way
-        it was wrong under f16 is the reason it is a method now: it emitted
-        `cvt_pk_bf16_f32` and then *bitcast* the result to `elem_dtype`, so an
-        f16 build would have written bf16 bit patterns reinterpreted as f16 --
-        finite, wrongly scaled by about 2^112, and with no diagnostic. A cast
-        that reinterprets rather than converts cannot fail loudly.
-
-        `_o_pack_2dw` and `_bf16_rne_pack_v8` in the production helpers
-        already branch this way; this is the same branch, on the same trait,
-        for the accumulator shape this family has. bf16 keeps the packed
-        two-at-a-time instruction, so its emitted code is unchanged.
-        """
+        """Four f32 accumulator values as four output elements, in either dtype."""
         if const_expr(self.traits.DTYPE_STR == "bf16"):
             return Vec.from_elements(
-                [
-                    dualwave.rocdl.cvt_pk_bf16_f32(vals[2 * j], vals[2 * j + 1])
-                    for j in range_constexpr(ACC16 // 2)
-                ],
-                fx.Int32,
-            ).bitcast(self.elem_dtype)
-        # f16: convert each value (round-to-nearest-even) and build the vector
-        # directly. There is no `cvt_pk_f16_f32` pair form to use here.
+                [fx.Float32(vals[i]) for i in range_constexpr(ACC16)],
+                fx.Float32,
+            ).to(fx.BFloat16)
         return Vec.from_elements(
             [fx.Float32(vals[i]).to(self.elem_dtype) for i in range_constexpr(ACC16)],
             self.elem_dtype,
         )
 
     def store_accs(self, accs, which, hdim):
+        """Store one output's chunks. Element-exact on a padded head.
+
+        A run wholly inside `hdim` is one 8-byte store, a run straddling it
+        writes only its live columns, a run at or past it writes nothing
+        (`store_run_exact`); no column past `hdim` is written on any row, the
+        last included. An unpadded head writes every run as one 8-byte store.
+        """
         rsrc = self.dk_rsrc if which == "dk" else self.dv_rsrc
         stride_seq = self.stride_dk_seq_v if which == "dk" else self.stride_dv_seq_v
         oob_off = self.dk_oob_off if which == "dk" else self.dv_oob_off
         base = self.kv_row * stride_seq
         lane_d = (self.lane // fx.Index(MFMA16_M)) * fx.Index(ACC16)
-        cols = MaskedAxis(fx.Index(hdim)) if const_expr(self.PADDED_HEAD) else None
         for c in range_constexpr(len(accs)):
             col = fx.Index(c * MFMA16_M) + lane_d
             vals = [Vec(accs[c])[i] for i in range_constexpr(ACC16)]
             packed = self._pack_out(vals)
             off = base + col
             if const_expr(self.PADDED_HEAD):
-                # Four columns, all-or-nothing. A run starting at or past the
-                # real extent is pushed out of the descriptor and dropped; the
-                # 8xD input contract makes a run that starts inside it end
-                # inside the caller's own pad.
-                off = fx.Index(cols.valid(col).select(fx.Index(off), oob_off))
-            buffer_ops.buffer_store(
-                packed.ir_value(), rsrc, as_mlir_value(fx.Int32(off))
-            )
+                store_run_exact(packed, rsrc, off, col, hdim, oob_off, ACC16)
+            else:
+                buffer_ops.buffer_store(
+                    packed.ir_value(), rsrc, as_mlir_value(fx.Int32(off))
+                )
 
 
 class M16TileBody(dualwave.DualwaveKernelContext):
@@ -794,6 +794,19 @@ class M16TileBody(dualwave.DualwaveKernelContext):
         want_dk = traits.KV_ROLE != "dv"
         p_packs = [None] * n_grp
         ds_packs = [None] * n_grp
+        bias_rsrc = (
+            ctx.bias_tile_rsrc(tile_idx)
+            if const_expr(
+                traits.BIAS_TYPE and not ctx.GQA_PACK and traits.HEAD_DIM < 224
+            )
+            else None
+        )
+        f16_d32_bias = (
+            traits.BIAS_TYPE
+            and not ctx.GQA_PACK
+            and traits.HEAD_DIM <= 32
+            and traits.DTYPE_STR == "f16"
+        )
         for g in range_constexpr(n_grp):
             p_half = []
             ds_half = []
@@ -811,12 +824,24 @@ class M16TileBody(dualwave.DualwaveKernelContext):
                 # Folded into the exponent, so it lands before `P` exists.
                 bias2 = None
                 if const_expr(traits.BIAS_TYPE):
-                    bias2 = self.bias_fn(ctx, self.softmax.q_rows(tile_idx, sub))
+                    bias2 = self.bias_fn(
+                        ctx,
+                        (
+                            self.softmax.q_rows(tile_idx, sub)
+                            if const_expr(ctx.GQA_PACK)
+                            else self.softmax.local_q_rows(sub)
+                        ),
+                        tile_idx,
+                        rsrc=bias_rsrc,
+                        tie_col=f16_d32_bias,
+                    )
+                delta = None
+                if const_expr(want_dk and f16_d32_bias):
+                    delta = self.load_delta(tile_idx, tile_base, sub, do_base, do_scope)
                 p_list = self.softmax.probabilities(s, lse_term, bias2)
                 if const_expr(traits.CAUSAL):
                     p_list = self.softmax.mask_if_clipped(p_list, tile_idx, sub)
-                delta = None
-                if const_expr(want_dk):
+                if const_expr(want_dk and not f16_d32_bias):
                     delta = self.load_delta(tile_idx, tile_base, sub, do_base, do_scope)
                 # After the row sum, before the accumulation (the ordering the 32-row family uses).
                 keep = None
