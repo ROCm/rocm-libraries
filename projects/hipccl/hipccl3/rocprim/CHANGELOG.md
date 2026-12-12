@@ -7,6 +7,11 @@ Full documentation for rocPRIM is available at [https://rocm.docs.amd.com/projec
 ### Added
 
 * gfx1251 support.
+* `rocprim::radix_sort_keys`, `rocprim::radix_sort_pairs` and their `_desc` variants accept `begin_bit` and `end_bit` for floating-point keys (`float`, `double`, `half`, `bfloat16`), as CUB does. The range selects bits of the order-preserving encoding of the key, and -0.0 and +0.0 are equal. Previously these calls returned `hipErrorInvalidValue`.
+
+### Resolved issues
+
+* `rocprim::segmented_radix_sort_keys` and `rocprim::segmented_radix_sort_pairs` ignored `begin_bit` and `end_bit` for floating-point keys in short segments, which are sorted with a warp sort, and ordered those segments by the whole key.
 
 ### Changed
 

@@ -615,9 +615,17 @@ private:
                           unsigned int  begin_bit,
                           unsigned int  end_bit) -> std::enable_if_t<!is_integral<K>::value>
     {
-        (void)begin_bit;
-        (void)end_bit;
-        invoke_warp_sort(keys, values, storage, radix_comparator_type<false>{});
+        if(begin_bit == 0 && end_bit == 8 * sizeof(Key))
+        {
+            invoke_warp_sort(keys, values, storage, radix_comparator_type<false>{});
+        }
+        else
+        {
+            ::rocprim::detail::radix_merge_compare_float_bits<Descending, Key> comparator(
+                begin_bit,
+                end_bit - begin_bit);
+            invoke_warp_sort(keys, values, storage, comparator);
+        }
     }
 
     template<class K = Key>

@@ -821,6 +821,49 @@ struct radix_merge_compare<Descending, true, T, Decomposer>
     }
 };
 
+/// Compares floating-point keys by the bits [start_bit, start_bit + radix_bits) of their radix
+/// encoding, with -0.0 and +0.0 equal. This is the order the radix passes and the block radix sort
+/// produce for a bit range, so the merge sort and the warp sort of short segments must use it too.
+template<bool Descending, class T>
+struct radix_merge_compare_float_bits
+{
+    using codec_t = decltype(::rocprim::traits::get<T>().template radix_key_codec<Descending>());
+    using bit_key_type = typename codec_t::bit_key_type;
+
+    static constexpr bit_key_type sign_bit = ::rocprim::traits::get<T>().float_bit_mask().sign_bit;
+
+    bit_key_type radix_mask;
+
+    ROCPRIM_HOST_DEVICE
+    radix_merge_compare_float_bits(const unsigned int start_bit, const unsigned int radix_bits)
+    {
+        constexpr unsigned int key_bits = 8 * sizeof(bit_key_type);
+        const unsigned int     end_bit  = start_bit + radix_bits;
+        const bit_key_type     upper
+            = end_bit == key_bits ? static_cast<bit_key_type>(~bit_key_type(0))
+                                  : static_cast<bit_key_type>((bit_key_type(1) << end_bit) - 1);
+        const bit_key_type lower = static_cast<bit_key_type>((bit_key_type(1) << start_bit) - 1);
+        radix_mask               = static_cast<bit_key_type>(upper ^ lower);
+    }
+
+    ROCPRIM_HOST_DEVICE
+    bit_key_type masked_bits(const T key) const
+    {
+        bit_key_type bits = ::rocprim::detail::bit_cast<bit_key_type>(key);
+        // -0.0 sorts as +0.0
+        bits = bits == sign_bit ? bit_key_type(0) : bits;
+        return static_cast<bit_key_type>(codec_t::encode(::rocprim::detail::bit_cast<T>(bits))
+                                         & radix_mask);
+    }
+
+    ROCPRIM_HOST_DEVICE
+    bool operator()(const T& a, const T& b) const
+    {
+        // The codec already inverts the bits for a descending sort.
+        return masked_bits(a) < masked_bits(b);
+    }
+};
+
 template<class KeyType,
          unsigned int BlockSize,
          unsigned int ItemsPerThread,
