@@ -160,6 +160,9 @@ static inline constexpr bool uses_fixed_segmented_lds_arena_v = []() {
 }();
 
 template <typename T>
+using has_virtual_sink_flag = decltype(T::kEnableVirtualSink);
+
+template <typename T>
 using has_global_causal_order = decltype(T::kUsesGlobalCausalOrder);
 
 template <typename T>
@@ -1562,14 +1565,6 @@ struct FmhaFwdKernel
     {
         if constexpr(kPipelineName == "qr_tdm_sched")
         {
-            // The generated no-virtual-sink specialization omits the finite
-            // sink normalization. kHasSink controls retained mask tokens and
-            // cannot be used to infer whether sink_ptr is present.
-            if constexpr(!FmhaPipeline::kEnableVirtualSink)
-            {
-                if(kargs.sink_ptr != nullptr)
-                    return false;
-            }
             // The codegen constraint repeats these checks so the dispatcher falls back to qr_tdm.
             if constexpr(kUseAsyncLdsOStore)
             {
@@ -1653,6 +1648,15 @@ struct FmhaFwdKernel
                     if(kargs.seqstart_v_scale_ptr == nullptr)
                         return reject("group mode MX needs seqstart_v_scale_ptr.");
                 }
+            }
+        }
+        else if constexpr(is_detected<detail::has_virtual_sink_flag, FmhaPipeline>::value)
+        {
+            // kHasSink controls retained mask tokens, independently of the virtual sink logit.
+            if constexpr(!FmhaPipeline::kEnableVirtualSink)
+            {
+                if(kargs.sink_ptr != nullptr)
+                    return false;
             }
         }
 
