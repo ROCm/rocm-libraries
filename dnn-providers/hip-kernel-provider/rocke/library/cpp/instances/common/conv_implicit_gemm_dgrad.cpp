@@ -1882,6 +1882,7 @@ static void _emit_dgrad_tilde_atomic_epilogue(rocke_ir_builder_t* b,
     }
 
     rocke_value_t* c0 = rocke_b_const_i32(b, 0);
+    (void)c0; /* still emitted: keeps the constant order the Python builder produces */
 
     int flat = 0;
     for(int mi = 0; mi < mfmas_m; mi++)
@@ -1915,12 +1916,8 @@ static void _emit_dgrad_tilde_atomic_epilogue(rocke_ir_builder_t* b,
                 // Bounds: c_m < gemm_m, c_n < gemm_n, 0<=hi<Hi, 0<=wi<Wi
                 rocke_value_t* m_ok = rocke_b_cmp_lt(b, c_m, gemm_m);
                 rocke_value_t* n_ok = rocke_b_cmp_lt(b, c_n, gemm_n);
-                rocke_value_t* hi_ge = rocke_b_cmp_ge(b, hi, c0);
-                rocke_value_t* hi_lt = rocke_b_cmp_lt(b, hi, c_Hi);
-                rocke_value_t* hi_ok = rocke_b_land(b, hi_ge, hi_lt);
-                rocke_value_t* wi_ge = rocke_b_cmp_ge(b, wi, c0);
-                rocke_value_t* wi_lt = rocke_b_cmp_lt(b, wi, c_Wi);
-                rocke_value_t* wi_ok = rocke_b_land(b, wi_ge, wi_lt);
+                rocke_value_t* hi_ok = rocke_b_cmp_ult(b, hi, c_Hi);
+                rocke_value_t* wi_ok = rocke_b_cmp_ult(b, wi, c_Wi);
                 rocke_value_t* _mn_ok = rocke_b_land(b, m_ok, n_ok);
                 rocke_value_t* _hw_ok = rocke_b_land(b, hi_ok, wi_ok);
                 rocke_value_t* ok = rocke_b_land(b, _mn_ok, _hw_ok);
@@ -2059,12 +2056,8 @@ static rocke_value_t* _tilde_dy_descriptor(rocke_ir_builder_t* b_,
     rocke_value_t* wo_mul = rocke_b_mul(b_, xdot, ctx->rec_a_embed_w_coeff);
     rocke_value_t* wo = rocke_b_add(b_, wo_base, wo_mul);
 
-    rocke_value_t* ho_ge = rocke_b_cmp_ge(b_, ho, ctx->c0);
-    rocke_value_t* ho_lt = rocke_b_cmp_lt(b_, ho, ctx->c_Ho);
-    rocke_value_t* ho_ok = rocke_b_land(b_, ho_ge, ho_lt);
-    rocke_value_t* wo_ge = rocke_b_cmp_ge(b_, wo, ctx->c0);
-    rocke_value_t* wo_lt = rocke_b_cmp_lt(b_, wo, ctx->c_Wo);
-    rocke_value_t* wo_ok = rocke_b_land(b_, wo_ge, wo_lt);
+    rocke_value_t* ho_ok = rocke_b_cmp_ult(b_, ho, ctx->c_Ho);
+    rocke_value_t* wo_ok = rocke_b_cmp_ult(b_, wo, ctx->c_Wo);
     rocke_value_t* k_ok = rocke_b_cmp_lt(b_, k_out, ctx->c_kdiv);
     rocke_value_t* valid = rocke_b_land(b_, rocke_b_land(b_, ho_ok, wo_ok), k_ok);
 
@@ -2305,12 +2298,8 @@ static rocke_value_t* _tap_dy_descriptor(rocke_ir_builder_t* b_,
     _magic_divmod(b_, m_rem, &ctx->w_div, &hi, &wi);
     rocke_value_t* ho = rocke_b_add(b_, hi, ctx->dh);
     rocke_value_t* wo = rocke_b_add(b_, wi, ctx->dw);
-    rocke_value_t* ho_ge = rocke_b_cmp_ge(b_, ho, ctx->c0);
-    rocke_value_t* ho_lt = rocke_b_cmp_lt(b_, ho, ctx->c_Ho);
-    rocke_value_t* ho_ok = rocke_b_land(b_, ho_ge, ho_lt);
-    rocke_value_t* wo_ge = rocke_b_cmp_ge(b_, wo, ctx->c0);
-    rocke_value_t* wo_lt = rocke_b_cmp_lt(b_, wo, ctx->c_Wo);
-    rocke_value_t* wo_ok = rocke_b_land(b_, wo_ge, wo_lt);
+    rocke_value_t* ho_ok = rocke_b_cmp_ult(b_, ho, ctx->c_Ho);
+    rocke_value_t* wo_ok = rocke_b_cmp_ult(b_, wo, ctx->c_Wo);
     rocke_value_t* valid = rocke_b_land(b_, ho_ok, wo_ok);
     /* ((n*Ho + hi)*Wo + wi)*K + col */
     rocke_value_t* n_ho = rocke_b_mul(b_, n_val, ctx->c_Ho);
@@ -2380,9 +2369,7 @@ static rocke_value_t* _halo_dy_descriptor(rocke_ir_builder_t* b_,
 {
     halo_dy_ctx_t* ctx = (halo_dy_ctx_t*)user;
     rocke_value_t* q = rocke_b_add(b_, ctx->halo_base, row);
-    rocke_value_t* q_ge = rocke_b_cmp_ge(b_, q, ctx->c0);
-    rocke_value_t* q_lt = rocke_b_cmp_lt(b_, q, ctx->npix);
-    rocke_value_t* q_ok = rocke_b_land(b_, q_ge, q_lt);
+    rocke_value_t* q_ok = rocke_b_cmp_ult(b_, q, ctx->npix);
     rocke_value_t* in_tile = rocke_b_cmp_lt(b_, row, ctx->real_rows);
     rocke_value_t* valid = rocke_b_land(b_, q_ok, in_tile);
     rocke_value_t* q_k = rocke_b_mul(b_, q, ctx->c_K);
@@ -2472,12 +2459,8 @@ static void _emit_dgrad_tilde_direct_epilogue_wmma(rocke_ir_builder_t* b,
 
                 rocke_value_t* m_ok = rocke_b_cmp_lt(b, m_val, bounds_m);
                 rocke_value_t* n_ok = rocke_b_cmp_lt(b, n_val, bounds_n);
-                rocke_value_t* hi_ge = rocke_b_cmp_ge(b, hi, c0);
-                rocke_value_t* hi_lt = rocke_b_cmp_lt(b, hi, c_Hi);
-                rocke_value_t* hi_ok = rocke_b_land(b, hi_ge, hi_lt);
-                rocke_value_t* wi_ge = rocke_b_cmp_ge(b, wi, c0);
-                rocke_value_t* wi_lt = rocke_b_cmp_lt(b, wi, c_Wi);
-                rocke_value_t* wi_ok = rocke_b_land(b, wi_ge, wi_lt);
+                rocke_value_t* hi_ok = rocke_b_cmp_ult(b, hi, c_Hi);
+                rocke_value_t* wi_ok = rocke_b_cmp_ult(b, wi, c_Wi);
                 rocke_value_t* mn_ok = rocke_b_land(b, m_ok, n_ok);
                 rocke_value_t* hw_ok = rocke_b_land(b, hi_ok, wi_ok);
                 rocke_value_t* ok = rocke_b_land(b, mn_ok, hw_ok);
@@ -2588,6 +2571,7 @@ static rocke_value_t* _tilde_dx_addr_fn(rocke_ir_builder_t* b,
 
     // c0 created locally to match Python closure order (b.const_i32(0) first in fn).
     rocke_value_t* c0 = rocke_b_const_i32(b, 0);
+    (void)c0;
 
     // Decompose m_global -> (n_val, htl, wtl)
     rocke_value_t *n_val, *m_rem, *htl, *wtl;
@@ -2598,12 +2582,8 @@ static rocke_value_t* _tilde_dx_addr_fn(rocke_ir_builder_t* b,
     rocke_value_t* wi = rocke_b_add(b, rocke_b_mul(b, wtl, ctx->d_w_stride), ctx->d_w_offset);
 
     // hi/wi validity — explicit sequencing (sge before slt) to match Python left-to-right.
-    rocke_value_t* hi_ge = rocke_b_cmp_ge(b, hi, c0);
-    rocke_value_t* hi_lt = rocke_b_cmp_lt(b, hi, ctx->c_Hi);
-    rocke_value_t* hi_ok = rocke_b_land(b, hi_ge, hi_lt);
-    rocke_value_t* wi_ge = rocke_b_cmp_ge(b, wi, c0);
-    rocke_value_t* wi_lt = rocke_b_cmp_lt(b, wi, ctx->c_Wi);
-    rocke_value_t* wi_ok = rocke_b_land(b, wi_ge, wi_lt);
+    rocke_value_t* hi_ok = rocke_b_cmp_ult(b, hi, ctx->c_Hi);
+    rocke_value_t* wi_ok = rocke_b_cmp_ult(b, wi, ctx->c_Wi);
     rocke_value_t* hw_ok = rocke_b_land(b, hi_ok, wi_ok);
 
     if(out_valid)

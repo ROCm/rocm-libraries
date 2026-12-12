@@ -2558,8 +2558,8 @@ def _build_tilde_dgrad(
         )
 
         # Bounds check: 0 <= ho < Ho, 0 <= wo < Wo, k_out < K
-        ho_ok = b_.land(b_.cmp_ge(ho, c0), b_.cmp_lt(ho, c_Ho))
-        wo_ok = b_.land(b_.cmp_ge(wo, c0), b_.cmp_lt(wo, c_Wo))
+        ho_ok = b_.cmp_ult(ho, c_Ho)
+        wo_ok = b_.cmp_ult(wo, c_Wo)
         k_ok = b_.cmp_lt(k_out, _kdiv)
         valid = b_.land(b_.land(ho_ok, wo_ok), k_ok)
 
@@ -3165,8 +3165,8 @@ def _build_tilde_dgrad(
             ho = b_.add(hi, tap_cap["dh"])
             wo = b_.add(wi, tap_cap["dw"])
             valid = b_.land(
-                b_.land(b_.cmp_ge(ho, c0), b_.cmp_lt(ho, c_Ho)),
-                b_.land(b_.cmp_ge(wo, c0), b_.cmp_lt(wo, c_Wo)),
+                b_.cmp_ult(ho, c_Ho),
+                b_.cmp_ult(wo, c_Wo),
             )
             pix = b_.add(
                 b_.mul(
@@ -3267,7 +3267,7 @@ def _build_tilde_dgrad(
             # the tile's real extent (Wo < halo_max_wo) load nothing.
             q = b_.add(halo_base, row)
             valid = b_.land(
-                b_.land(b_.cmp_ge(q, c0), b_.cmp_lt(q, p_dg_M)),
+                b_.cmp_ult(q, p_dg_M),
                 b_.cmp_lt(row, real_rows),
             )
             offset = b_.add(b_.add(b_.mul(q, c_K), col), cap["kb"])
@@ -3556,8 +3556,8 @@ def _emit_dgrad_tilde_atomic_epilogue(
                 # Bounds: 0 <= hi < Hi, 0 <= wi < Wi, c_m < gemm_m, c_n < gemm_n
                 m_ok = b.cmp_lt(c_m, gemm_m)
                 n_ok = b.cmp_lt(c_n, gemm_n)
-                hi_ok = b.land(b.cmp_ge(hi, c0), b.cmp_lt(hi, c_Hi))
-                wi_ok = b.land(b.cmp_ge(wi, c0), b.cmp_lt(wi, c_Wi))
+                hi_ok = b.cmp_ult(hi, c_Hi)
+                wi_ok = b.cmp_ult(wi, c_Wi)
                 ok = b.land(b.land(m_ok, n_ok), b.land(hi_ok, wi_ok))
 
                 # NHWC offset: ((n * Hi + hi) * Wi + wi) * C + c
@@ -3759,8 +3759,8 @@ def _emit_dgrad_tilde_direct_epilogue_wmma(
 
                 m_ok = b.cmp_lt(m_val, bounds_m)
                 n_ok = b.cmp_lt(n_val, bounds_n)
-                hi_ok = b.land(b.cmp_ge(hi, c0), b.cmp_lt(hi, c_Hi))
-                wi_ok = b.land(b.cmp_ge(wi, c0), b.cmp_lt(wi, c_Wi))
+                hi_ok = b.cmp_ult(hi, c_Hi)
+                wi_ok = b.cmp_ult(wi, c_Wi)
                 ok = b.land(b.land(m_ok, n_ok), b.land(hi_ok, wi_ok))
 
                 # NHWC offset: ((n_batch*Hi + hi)*Wi + wi)*C + c_abs
@@ -3928,8 +3928,8 @@ def _tilde_dx_addr_fn(
     hi = b.add(b.mul(htl, d_h_stride), d_h_offset)
     wi = b.add(b.mul(wtl, d_w_stride), d_w_offset)
 
-    hi_ok = b.land(b.cmp_ge(hi, c0), b.cmp_lt(hi, c_Hi))
-    wi_ok = b.land(b.cmp_ge(wi, c0), b.cmp_lt(wi, c_Wi))
+    hi_ok = b.cmp_ult(hi, c_Hi)
+    wi_ok = b.cmp_ult(wi, c_Wi)
     hw_ok = b.land(hi_ok, wi_ok)
 
     _o0 = b.mul(n_val, c_Hi)
