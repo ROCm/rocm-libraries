@@ -5,6 +5,7 @@
 #include "asm/AsmKernelPath.hpp"
 #include "asm_fmha_v3_bwd_configs.hpp"
 #include "core/Utils.hpp"
+#include "device/LaunchDeviceOrdinal.hpp"
 #include "plans/SdpaBwdPlan.hpp"
 #include "plans/SdpaKernelUtils.hpp"
 #include "plans/SdpaPlanUtils.hpp"
@@ -1727,10 +1728,13 @@ void SdpaBwdPlanBuilder::buildPlan(
     }
 
     // -------------------------------------------------------------------------
-    // 5. Load kernel modules for resolved stages (from kpack archive)
+    // 5. Load kernel modules for resolved stages (from kpack archive) on the device the
+    //    plan is built on and bound to; execute() refuses a stream from another device.
     // -------------------------------------------------------------------------
-    auto odoKernel
-        = moduleCache().getOrLoad(odoResolved.tocKey, deviceString, odoResolved.knlName.c_str());
+    const int deviceOrdinal = hip_kernel_provider::device::launchDeviceOrdinal(handle.getStream());
+
+    auto odoKernel = moduleCache().getOrLoad(
+        odoResolved.tocKey, deviceString, deviceOrdinal, odoResolved.knlName.c_str());
     if(!odoKernel)
     {
         throw hipdnn_plugin_sdk::HipdnnPluginException(
@@ -1740,7 +1744,7 @@ void SdpaBwdPlanBuilder::buildPlan(
     }
 
     auto dqdkdvKernel = moduleCache().getOrLoad(
-        dqdkdvResolved.tocKey, deviceString, dqdkdvResolved.knlName.c_str());
+        dqdkdvResolved.tocKey, deviceString, deviceOrdinal, dqdkdvResolved.knlName.c_str());
     if(!dqdkdvKernel)
     {
         throw hipdnn_plugin_sdk::HipdnnPluginException(
@@ -1753,7 +1757,7 @@ void SdpaBwdPlanBuilder::buildPlan(
     if(postResolved)
     {
         auto loaded = moduleCache().getOrLoad(
-            postResolved->tocKey, deviceString, postResolved->knlName.c_str());
+            postResolved->tocKey, deviceString, deviceOrdinal, postResolved->knlName.c_str());
         if(!loaded)
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
@@ -1837,8 +1841,11 @@ void SdpaBwdPlanBuilder::buildPlan(
               != hipdnn_flatbuffers_sdk::data_objects::DiagonalAlignment::BOTTOM_RIGHT;
     }
 
-    executionContext.setPlan(std::make_unique<SdpaBwdPlan>(
-        std::move(odoKernel), std::move(dqdkdvKernel), std::move(postKernel), params));
+    executionContext.setPlan(std::make_unique<SdpaBwdPlan>(std::move(odoKernel),
+                                                           std::move(dqdkdvKernel),
+                                                           std::move(postKernel),
+                                                           deviceOrdinal,
+                                                           params));
 }
 
 std::vector<hipdnn_flatbuffers_sdk::data_objects::KnobT> SdpaBwdPlanBuilder::getCustomKnobs(

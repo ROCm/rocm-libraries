@@ -1438,7 +1438,7 @@ void expectRestoredLaunchesWhatThePreparedOneLaunches(const RoundTrip& trip)
     EXPECT_EQ(inputs->dispatchSymbol, trip.handler);
     auto codes = savedCodesOf(*stage);
     ASSERT_EQ(codes.size(), trip.launches.size());
-    const int ordinal = launchDeviceOrdinal(rig.handle().getStream());
+    const int ordinal = device::launchDeviceOrdinal(rig.handle().getStream());
     std::unique_ptr<PreparedDispatch> restored;
     if(trip.forwardOneLaunch)
     {

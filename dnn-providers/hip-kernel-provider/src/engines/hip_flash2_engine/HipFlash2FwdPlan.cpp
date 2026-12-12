@@ -2,17 +2,21 @@
 // SPDX-License-Identifier: MIT
 
 #include "HipFlash2FwdPlan.hpp"
+#include "device/LaunchDeviceOrdinal.hpp"
+#include "device/ScopedDevice.hpp"
 
 #include <hipdnn_plugin_sdk/PluginLogging.hpp>
 #include <limits>
 #include <stdexcept>
+#include <string>
 #include <unordered_map>
 
 namespace hip_flash2_engine
 {
 
-HipFlash2FwdPlan::HipFlash2FwdPlan(HipModuleGuard kernel, Flash2FwdParams params)
+HipFlash2FwdPlan::HipFlash2FwdPlan(HipModuleGuard kernel, int deviceOrdinal, Flash2FwdParams params)
     : _kernel(std::move(kernel))
+    , _deviceOrdinal(deviceOrdinal)
     , _params(std::move(params))
 {
 }
@@ -112,6 +116,19 @@ void HipFlash2FwdPlan::execute(const Handle& handle,
     const unsigned int blockDim = _params.blockDim;
 
     // -- 4. Dispatch -----------------------------------------------------------
+    // The module belongs to the device the plan was built on; it has to be launched from
+    // there, on a stream of that device.
+    hip_kernel_provider::device::requireLaunchOnPlanDevice(
+        _deviceOrdinal, handle.getStream(), "HipFlash2FwdPlan::execute");
+    const hip_kernel_provider::device::ScopedDevice binding(_deviceOrdinal);
+    if(!binding.bound())
+    {
+        const std::string msg = "HipFlash2FwdPlan::execute: cannot make device "
+                                + std::to_string(_deviceOrdinal) + " current to launch";
+        HIPDNN_PLUGIN_LOG_ERROR(msg);
+        throw std::runtime_error(msg);
+    }
+
     // I5: propagate launch failure so callers see a hard error.
     const bool ok = launchFlash2Kernel(
         _kernel.function(), args, gridX, gridY, gridZ, blockDim, handle.getStream());

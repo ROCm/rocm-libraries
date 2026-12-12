@@ -42,6 +42,7 @@ void requireAxisFits(const std::string& kernelName,
 Kernel::Kernel(const Program& program, const std::string& kernelName)
     : _kernelName(kernelName)
     , _kernel(program.getKernel(kernelName))
+    , _deviceOrdinal(program.deviceOrdinal())
 {
 }
 

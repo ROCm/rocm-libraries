@@ -5,6 +5,7 @@
 #include "asm/AsmKernelPath.hpp"
 #include "asm_fmha_v3_fwd_configs.hpp"
 #include "core/Utils.hpp"
+#include "device/LaunchDeviceOrdinal.hpp"
 #include "plans/SdpaFwdLaunchParams.hpp"
 #include "plans/SdpaFwdPlan.hpp"
 #include "plans/SdpaPlanUtils.hpp"
@@ -334,22 +335,10 @@ static bool kernelServesQTiles(const fmha_v3_fwdConfig& row,
            || q.dims()->Get(SDPA_SEQ_AXIS) <= static_cast<int64_t>(row.ts_qo);
 }
 
-static bool isMi308Device(hipStream_t stream)
+static bool isMi308Device(int deviceId)
 {
-    // Seeded, not left indeterminate: a concrete stream's hipStreamGetDevice query can
-    // report hipSuccess without writing the out-parameter. Default tokens query the
-    // current device; either path must produce an ordinal.
-    int deviceId = -1;
-    auto status = hipdnn_plugin_sdk::getDeviceFromStream(stream, &deviceId);
-    if(status != hipSuccess || deviceId < 0)
-    {
-        throw hipdnn_plugin_sdk::HipdnnPluginException(
-            HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
-            "Stream device query produced no device ordinal, error code: " + std::to_string(status)
-                + ", ordinal: " + std::to_string(deviceId));
-    }
     int chipId;
-    status = hipDeviceGetAttribute(&chipId, hipDeviceAttributePciChipId, deviceId);
+    const auto status = hipDeviceGetAttribute(&chipId, hipDeviceAttributePciChipId, deviceId);
     if(status != hipSuccess)
     {
         throw hipdnn_plugin_sdk::HipdnnPluginException(
@@ -1126,7 +1115,10 @@ void SdpaFwdPlanBuilder::buildPlan(
             "SdpaFwdPlanBuilder::buildPlan: failed to query device string");
     }
     const std::string& deviceString = *deviceStringOpt;
-    const bool isMi308 = isMi308Device(handle.getStream());
+    // The device the plan is built on and bound to: its kernel is loaded there, and
+    // execute() refuses a stream from another device.
+    const int deviceOrdinal = hip_kernel_provider::device::launchDeviceOrdinal(handle.getStream());
+    const bool isMi308 = isMi308Device(deviceOrdinal);
 
     // Extract SDPA attributes and tensor metadata
     auto& sdpaNode = opGraph.getNodeWrapper(0);
@@ -1333,7 +1325,8 @@ void SdpaFwdPlanBuilder::buildPlan(
 
     HIPDNN_PLUGIN_LOG_INFO("Using kernel with tocKey: " << tocKey << " arch: " << deviceString);
 
-    auto kernel = moduleCache().getOrLoad(tocKey, deviceString, config.knl_name.c_str());
+    auto kernel
+        = moduleCache().getOrLoad(tocKey, deviceString, deviceOrdinal, config.knl_name.c_str());
     if(!kernel)
     {
         throw hipdnn_plugin_sdk::HipdnnPluginException(
@@ -1342,7 +1335,8 @@ void SdpaFwdPlanBuilder::buildPlan(
                 + deviceString + "'");
     }
 
-    executionContext.setPlan(std::make_unique<SdpaFwdPlan>(std::move(kernel), params));
+    executionContext.setPlan(
+        std::make_unique<SdpaFwdPlan>(std::move(kernel), deviceOrdinal, params));
 }
 
 std::vector<hipdnn_flatbuffers_sdk::data_objects::KnobT> SdpaFwdPlanBuilder::getCustomKnobs(

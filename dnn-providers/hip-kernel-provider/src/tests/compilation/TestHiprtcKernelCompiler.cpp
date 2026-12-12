@@ -5,6 +5,10 @@
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 
 #include <gtest/gtest.h>
+#include <hip/hip_runtime_api.h>
+
+#include <string>
+#include <vector>
 
 namespace hip_kernel_provider::compilation
 {
@@ -31,9 +35,72 @@ TEST(TestHiprtcKernelCompiler, ValidParams)
     const auto result = compiler.compile("vector_add.cpp", {"-O3", "-DFLOAT=float"});
     EXPECT_NE(result, nullptr);
 
+    // Loaded on the current device, the one the caller read its properties from.
+    int currentDevice = -1;
+    ASSERT_EQ(hipSuccess, hipGetDevice(&currentDevice));
     EXPECT_EQ(cache.size(), 1);
-    EXPECT_TRUE(cache.contains("vector_add.cpp", {"-O3", "-DFLOAT=float"}));
+    EXPECT_TRUE(cache.contains("vector_add.cpp", {"-O3", "-DFLOAT=float"}, currentDevice));
 }
+
+// Which device a compile is made under: the current one, or a second device made current.
+struct CompileDeviceCase
+{
+    const char* name;
+    int ordinal;
+};
+
+class TestGpuHiprtcKernelCompilerDevice : public ::testing::TestWithParam<CompileDeviceCase>
+{
+};
+
+// A compile loads its program on the current device and caches it under that ordinal, so
+// the program's kernels are bound there and another device gets its own entry.
+TEST_P(TestGpuHiprtcKernelCompilerDevice, LoadsOnTheCurrentDeviceAndCachesItsOrdinal)
+{
+    SKIP_IF_NO_DEVICES();
+
+    const int ordinal = GetParam().ordinal;
+    int count = 0;
+    ASSERT_EQ(hipSuccess, hipGetDeviceCount(&count));
+    if(ordinal >= count)
+    {
+        GTEST_SKIP() << "needs device " << ordinal;
+    }
+
+    int callerDevice = -1;
+    ASSERT_EQ(hipSuccess, hipGetDevice(&callerDevice));
+    ASSERT_EQ(hipSuccess, hipSetDevice(ordinal));
+
+    // A define no other test or case uses, so the cache entries checked below are this
+    // case's own: the module cache is process-wide.
+    const std::vector<std::string> options{
+        "-O3", "-DFLOAT=float", "-DCOMPILE_DEVICE_TEST=" + std::to_string(ordinal)};
+    const HiprtcKernelCompiler compiler;
+    const auto program = compiler.compile("vector_add.cpp", options);
+    ASSERT_NE(program, nullptr);
+    EXPECT_NE(program->getKernel("vector_add"), nullptr);
+
+    EXPECT_TRUE(HiprtcKernelCompiler::moduleCache().contains("vector_add.cpp", options, ordinal));
+    for(int other = 0; other < count; ++other)
+    {
+        if(other != ordinal)
+        {
+            EXPECT_FALSE(
+                HiprtcKernelCompiler::moduleCache().contains("vector_add.cpp", options, other))
+                << "device " << other << " was given a module it never loaded";
+        }
+    }
+
+    ASSERT_EQ(hipSuccess, hipSetDevice(callerDevice));
+}
+
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         TestGpuHiprtcKernelCompilerDevice,
+                         ::testing::Values(CompileDeviceCase{"FirstDevice", 0},
+                                           CompileDeviceCase{"SecondDevice", 1}),
+                         [](const ::testing::TestParamInfo<CompileDeviceCase>& info) {
+                             return std::string(info.param.name);
+                         });
 
 } // namespace
 } // namespace hip_kernel_provider::compilation

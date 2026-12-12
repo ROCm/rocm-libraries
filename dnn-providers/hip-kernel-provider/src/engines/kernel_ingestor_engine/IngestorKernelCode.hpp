@@ -34,44 +34,13 @@
 #include "compilation/KernelCompileOptions.hpp"
 #include "compilation/KpackKernelLoader.hpp"
 #include "compilation/KpackModuleCache.hpp"
+#include "device/LaunchDeviceOrdinal.hpp"
+#include "device/ScopedDevice.hpp"
 #include "engines/kernel_ingestor_engine/CodeObjectTarget.hpp"
 #include "engines/kernel_ingestor_engine/serialization/IngestorPlanRefusal.hpp"
 
 namespace hip_kernel_provider::kernel_ingestor_engine
 {
-
-/// The ordinal a launch on @p stream will run on.
-///
-/// Deliberately the same rule HandleDeviceResolver::deviceId applies at plan build: a
-/// concrete stream names its own device, and anything else -- a default token, a query
-/// that fails, a runtime that reports hipSuccess without writing the out-parameter --
-/// falls through to the current device. Resolving a launch by a stricter rule than the
-/// one that built the plan would let a plan build and then refuse every execute.
-///
-/// Seeded to -1 and negatives rejected: at 0 an unwritten out-parameter reads as device
-/// zero and goes unseen on a single-device host.
-inline int launchDeviceOrdinal(hipStream_t stream)
-{
-    int deviceOrdinal = -1;
-    if(!hipdnn_plugin_sdk::isDefaultStream(stream)
-       && hipdnn_plugin_sdk::getDeviceFromStream(stream, &deviceOrdinal) == hipSuccess
-       && deviceOrdinal >= 0)
-    {
-        return deviceOrdinal;
-    }
-
-    deviceOrdinal = -1;
-    const hipError_t status = hipGetDevice(&deviceOrdinal);
-    if(status != hipSuccess || deviceOrdinal < 0)
-    {
-        throw hipdnn_plugin_sdk::HipdnnPluginException(
-            HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
-            "cannot resolve the device to launch on from the handle's stream: "
-                + std::string(hipGetErrorString(status)) + ", ordinal "
-                + std::to_string(deviceOrdinal));
-    }
-    return deviceOrdinal;
-}
 
 /// The kpack module caches each pack's dispatch handler loads through,
 /// process-lifetime. Declared here rather than in IngestorPacks.hpp because they belong
@@ -365,7 +334,7 @@ protected:
     /// test can prove this is not consulted for a program that runs anywhere.
     virtual int resolveLaunchOrdinal(hipStream_t stream) const
     {
-        return launchDeviceOrdinal(stream);
+        return device::launchDeviceOrdinal(stream);
     }
 
     /// The architecture @p deviceOrdinal reports, undecorated as HIP gives it.
@@ -792,6 +761,24 @@ inline IngestorKernelCode buildForSourceKind(
                     "kernel", kernel.name, kernel.kernelId)
                     + " has source kind 'embedded_source', but its pack supplies no "
                       "source-compilation inputs");
+        }
+
+        // The compiler loads the program on the current device, and the options target the
+        // architecture of the context's device -- the handle's. Make that device current for
+        // the compile, so the plan is built for the device the handle names rather than
+        // whichever device the caller left current. The compiled kernels are bound to the
+        // device they were loaded on. Best effort: if the context's device cannot be made
+        // current, the compile proceeds on the current device as before.
+        std::optional<device::ScopedDevice> binding;
+        if(context.deviceId != hipdnn_plugin_sdk::ingestor::NO_DEVICE)
+        {
+            binding.emplace(context.deviceId);
+            if(!binding->bound())
+            {
+                HIPDNN_PLUGIN_LOG_WARN("cannot make device "
+                                       << context.deviceId << " current to compile "
+                                       << source.sourceFile << "; compiling on the current device");
+            }
         }
         auto program = compiler->compile(source.sourceFile, *options);
         auto runnableKernel = program->getKernel(source.entryPoint);
