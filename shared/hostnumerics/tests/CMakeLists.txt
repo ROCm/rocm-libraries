@@ -27,6 +27,15 @@ gtest_discover_tests(
     TEST_PREFIX "hostnumerics."
 )
 
+add_executable(hostnumerics-block-dequantization-tests block_dequantization_test.cpp)
+target_link_libraries(hostnumerics-block-dequantization-tests
+    PRIVATE roc::hostnumerics GTest::gtest_main)
+gtest_discover_tests(
+    hostnumerics-block-dequantization-tests
+    DISCOVERY_MODE PRE_TEST
+    TEST_PREFIX "hostnumerics."
+)
+
 add_executable(hostnumerics-mx-storage-tests mx_storage_test.cpp)
 target_link_libraries(hostnumerics-mx-storage-tests PRIVATE roc::hostnumerics GTest::gtest_main)
 gtest_discover_tests(

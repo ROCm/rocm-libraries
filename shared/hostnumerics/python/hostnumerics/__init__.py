@@ -12,6 +12,7 @@ from ._hostnumerics import (
     prime_index_range,
     Layout,
     Permutation,
+    dequantize_blocks,
     MxTensor,
     ScalarCategory,
     ScalarType,
@@ -31,6 +32,7 @@ from ._numpy import (
 
 __all__ = [
     "__version__",
+    "dequantize_blocks",
     "ScalarCategory",
     "ScalarType",
     "ScalarTypeInfo",

@@ -38,6 +38,7 @@ _NATIVE_TYPES = {
 
 _ML_TYPES = {
     "int4": ScalarType.Int4,
+    "uint4": ScalarType.UInt4,
     "bfloat16": ScalarType.BFloat16,
     "float4_e2m1fn": ScalarType.Float4E2M1,
     "float6_e2m3fn": ScalarType.Float6E2M3,
@@ -51,6 +52,7 @@ _ML_TYPES = {
 
 _DECODED_DTYPES = {scalar_type: name for name, scalar_type in _NATIVE_TYPES.items()}
 _DECODED_DTYPES[ScalarType.Int4] = "int8"
+_DECODED_DTYPES[ScalarType.UInt4] = "uint8"
 
 
 def default_decoded_dtype(scalar_type: ScalarType) -> np.dtype:
@@ -122,7 +124,7 @@ def copy_from_numpy(
     element starts at offset zero. Use Tensor.from_storage for explicit padding.
 
     Native bool, integer, float and complex dtypes and the matching ml_dtypes
-    BF16, FP8, E8M0, FP4, FP6 and Int4 formats are supported. Sub-byte codes
+    BF16, FP8, E8M0, FP4, FP6, Int4 and UInt4 formats are supported. Sub-byte codes
     occupy one byte each in NumPy and are packed in Tensor storage.
     """
     import numpy as np
@@ -168,7 +170,7 @@ def decode_to_numpy(tensor: Tensor, dtype: DTypeLike | None = None) -> np.ndarra
     """Copy logical values into an independent ndarray in C order.
 
     dtype selects the decoded output container. By default native types retain
-    their dtype, Int4 uses int8 and custom floating formats use float32.
+    their dtype, Int4 uses int8, UInt4 uses uint8 and custom floating formats use float32.
     tensor.storage exposes the original encoded backing bytes.
     """
     import numpy as np

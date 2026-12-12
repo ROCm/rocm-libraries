@@ -157,6 +157,8 @@ TEST(Core, ScalarTypes) {
     EXPECT_FALSE(packed.supportsNaN);
     EXPECT_FALSE(packed.supportsInfinity);
     EXPECT_EQ(scalarTypeInfo(ScalarType::Int4).category, ScalarCategory::SignedInteger);
+    EXPECT_EQ(scalarTypeInfo(ScalarType::UInt4).category, ScalarCategory::UnsignedInteger);
+    EXPECT_EQ(scalarTypeInfo(ScalarType::UInt4).storageBits, 4);
     EXPECT_EQ(scalarTypeInfo(ScalarType::E8M0).category, ScalarCategory::FloatingPoint);
 
     // Check each identifier independently of its position in the metadata table.
@@ -167,6 +169,7 @@ TEST(Core, ScalarTypes) {
         {ScalarType::Int16, "i16"},
         {ScalarType::Int32, "i32"},
         {ScalarType::Int64, "i64"},
+        {ScalarType::UInt4, "u4"},
         {ScalarType::UInt8, "u8"},
         {ScalarType::UInt16, "u16"},
         {ScalarType::UInt32, "u32"},
@@ -206,6 +209,7 @@ TEST(Core, ScalarTypes) {
     EXPECT_TRUE(scalarTypeInfo(ScalarType::Float32).isSigned);
     EXPECT_TRUE(scalarTypeInfo(ScalarType::ComplexFloat32).isSigned);
     EXPECT_TRUE(scalarTypeInfo(ScalarType::Int4).isSigned);
+    EXPECT_FALSE(scalarTypeInfo(ScalarType::UInt4).isSigned);
     EXPECT_FALSE(scalarTypeInfo(ScalarType::UInt8).isSigned);
     EXPECT_FALSE(scalarTypeInfo(ScalarType::Boolean).isSigned);
 
@@ -258,6 +262,7 @@ TEST(Core, ScalarDispatchTags) {
         {ScalarType::Int16, typeid(int16_t)},
         {ScalarType::Int32, typeid(int32_t)},
         {ScalarType::Int64, typeid(int64_t)},
+        {ScalarType::UInt4, typeid(void)},
         {ScalarType::UInt8, typeid(uint8_t)},
         {ScalarType::UInt16, typeid(uint16_t)},
         {ScalarType::UInt32, typeid(uint32_t)},

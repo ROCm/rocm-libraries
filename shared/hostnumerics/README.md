@@ -42,6 +42,10 @@ stages.
 - [MX operands](include/roc/hostnumerics/mx.hpp), which allocate packed
   block-scaled data and its scales, with [C++](tests/mx_storage_test.cpp)
   and [Python](python/tests/test_mx_storage.py) examples.
+- [Block dequantization](include/roc/hostnumerics/block_dequantization.hpp),
+  which decodes packed integer or low-precision codes with per-block scales and
+  optional zero points, with [C++](tests/block_dequantization_test.cpp) and
+  [Python](python/tests/test_block_dequantization.py) examples.
 - [AMD GPU MX scale layouts](include/roc/hostnumerics/amd_gpu_layout/mx.hpp),
   which copy scales into the physical storage orders that AMD GPU kernels
   read, with tutorials in the [MX scale layout tests](tests/amd_gpu_mx_layout_test.cpp).
