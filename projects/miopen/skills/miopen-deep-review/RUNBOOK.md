@@ -165,8 +165,8 @@ its trigger holds, else mark it `N/A`; when unsure, run it.
 |---|---|---|---|
 | `CORR<k>` | [correctness](lanes/correctness.md) | Logic, error paths, ownership, code quality of one partition | Non-documentation file changes |
 | `TESTQ` | [test-quality](lanes/test-quality.md) | Whether each test fails on a plausible bug | Non-documentation file changes |
-| `TESTB` | [test-breadth](lanes/test-breadth.md) | Which changed behaviors have tests at all | Non-documentation file changes |
-| `AUTH` | [author-testing](lanes/author-testing.md) | What the author and CI ran against what the change needs; M4, M5, PR bot. Its claims reconciliation against what `RUN` executed is the follow-up `AUTH-f1` | Always |
+| `TESTB` | [test-breadth](lanes/test-breadth.md) | Which changed behaviors have tests at all, and whether every added or retiered `Quick` test belongs there | Non-documentation file changes |
+| `AUTH` | [author-testing](lanes/author-testing.md) | What the author and CI ran against what the change needs; whether standard is enough or comprehensive/full must run before merge versus nightly; M4, M5, PR bot. Its claims reconciliation against what `RUN` executed is the follow-up `AUTH-f1` | Always |
 | `BUILD` | [build-packaging](lanes/build-packaging.md) | CMake targets, option defaults and registration, install rules, exported config, dependency manifests, test registration, CI files | `CMakeLists.txt`, `*.cmake`, `*.cmake.in`, any `CMakePresets.json`, `*test_categories*.yaml`, `rbuild.ini`, `Dockerfile*`, `Jenkinsfile`, `.github/` or `version.json` changes |
 | `DEPS` | [dependencies](lanes/dependencies.md) | New dependencies and boundary crossings | CMake, `pyproject.toml`, `requirements*.txt`, `dev-requirements*.txt`, `rbuild.ini`, `.github/` or C/C++/HIP source (`.c`, `.cc`, `.cpp`, `.cxx`, `.h`, `.hh`, `.hpp`, `.hxx`, `.hip`, `.cu`, `.cuh`) changes |
 | `API` | [public-api](lanes/public-api.md) | Public surfaces, behavior changes in source, docs of new public declarations | A file in the brief's surfaces table, or non-test source under `projects/miopen/` or `dnn-providers/miopen-provider/`, changes |

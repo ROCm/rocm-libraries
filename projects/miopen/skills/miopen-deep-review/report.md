@@ -119,7 +119,10 @@ Target drift: <`DRIFT` result: no trigger | merges clean, tests pass | conflicts
 BLOCKING and IMPORTANT counts; what to fix before merge; M-rule failures. End with
 `Closure: OPEN | CLOSED` ([SKILL.md](SKILL.md) *Completion*); if OPEN, list what waits:
 unverified findings, pending approvals, open decisions, `STOP:` rows, FAILED lanes.>
-<paragraph 2: what was run and what was not>
+<paragraph 2: what was run and what was not. Include AUTH's exact `Test-scope:` recommendation,
+whether comprehensive/full must run before merge or may wait for nightly, and the residual risk.
+If TESTB raised a `Quick` placement question, keep it visible under Decisions needed even when
+there is no associated defect finding.>
 
 ## Decisions needed
 | # | Question | Recommendation |

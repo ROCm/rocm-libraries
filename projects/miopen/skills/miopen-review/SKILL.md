@@ -136,11 +136,27 @@ model is enough for lanes 2 and 4 (enumeration and cross-checking).
 - Solver and kernel changes: applicability and numerical-correctness coverage per the fixtures in
   `test/gtest/unit_conv_solver*.hpp`; datatype and architecture coverage versus what the change affects;
   independent references and datatype-appropriate tolerances.
-- Test hygiene from `AGENTS.md` *Testing & QA*: suite naming (`CPU_`/`GPU_`, `Smoke`/`Standard`/`Full`/`Perf`/`Unit`
-  prefixes), tier placement and added runtime against the tier budget, device eligibility, skips that hide
-  untested devices.
-- For each gap: the risky `file:line`, the uncovered scenario, and the test to add (file, name, assertion).
-  Mark each `must-have` or `nice-to-have`.
+- Test hygiene from `AGENTS.md` *Testing & QA*: suite naming (`CPU_`/`GPU_`;
+  `Quick`/`Standard`/`Comprehensive`/`Full` instantiation prefixes), tier placement, added runtime
+  against the tier budget, device eligibility, and skips that hide untested devices.
+- For every test the PR adds or moves into `Quick`, surface a **Test-tier question** even when
+  the placement looks valid. Ask the author to confirm that it is the minimal fast-feedback
+  coverage that belongs in every quick exposure, rather than an ordinary PR regression
+  (`Standard`), a broader nightly matrix (`Comprehensive`), or an expensive/exhaustive case
+  (`Full`). Base the recommendation on the selected case count, measured or credibly bounded
+  runtime, and the quick-tier budget; do not assume that a small source diff is a cheap test.
+- Decide whether the change needs more than the standard PR tests. Report exactly one test-scope
+  recommendation: `standard sufficient`, `run comprehensive before merge`, `run full before
+  merge`, or `nightly comprehensive is acceptable`. Comprehensive is pre-merge evidence when
+  changed behavior is covered only there or the change broadly affects shapes, data types,
+  layouts, selection/defaults, or test filtering. Full is pre-merge evidence only when the
+  affected behavior is full-only, exhaustive/release-critical, or category logic could drop
+  full cases. Waiting for nightly is reasonable only when standard directly exercises the
+  changed path and comprehensive adds low-risk breadth; say that a post-merge nightly cannot
+  gate the PR and name the residual risk. Check the pinned workflow before suggesting labels
+  or dispatch, because the available PR-tier override is not constant.
+- For each gap: the risky `file:line`, the uncovered scenario, and the test to add (file, name,
+  assertion). Mark each `must-have` or `nice-to-have`.
 - For GPU-sensitive changes, distinguish affected GPU families from families that actually ran the
   relevant tests. Cite run evidence; builds, skips, and unknown execution do not count as runtime
   coverage. Name the missing coverage without launching extra runs.
@@ -234,6 +250,12 @@ finding per two lines:
 finding that did not reproduce is flagged explicitly. A `Blind spots` section follows only if there are
 any. End with the level you used and why, and the deep-review recommendation from Step 0 if it applied.
 
+After the findings, print `Test scope: <recommendation> - <reason>`, including whether the run
+must happen before merge or may wait for nightly. If the PR adds or moves tests into `Quick`,
+add a `Test-tier questions` section with one question per test and the recommended tier. These
+are review questions, not defects, unless the evidence shows the selected tier misses required
+coverage or exceeds its budget.
+
 ## Step 6 - Draft comments (no posting)
 
 Before drafting, curate in the same pass; no additional agent or ledger:
@@ -254,6 +276,9 @@ Before drafting, curate in the same pass; no additional agent or ledger:
 - In PR mode, anchor an inline draft on a head-side diff line that causes or exposes the
   issue. If none exists, surface the finding in the report or as a general draft; don't
   invent an anchor. Each draft states the consequence and one concrete ask.
+
+Every unresolved Test-tier question remains a draft general comment even when no defect finding
+accompanies it, so the author explicitly confirms or changes the `Quick` placement.
 
 If the user wants separate curation and verification for a PR, offer
 [miopen-deep-review-comments](../miopen-deep-review-comments/SKILL.md) with standalone findings
