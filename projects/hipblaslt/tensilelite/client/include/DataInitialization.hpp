@@ -190,6 +190,15 @@ namespace TensileLite
         std::ostream& operator<<(std::ostream& stream, InitMode const& mode);
         std::istream& operator>>(std::istream& stream, InitMode& mode);
 
+        namespace detail
+        {
+            void* copyToBackGuard(void*         dst,
+                                  void const*   src,
+                                  size_t        capacityBytes,
+                                  size_t        payloadBytes,
+                                  hipMemcpyKind kind);
+        }
+
         const int pageSize = 2 * 1024 * 1024;
 
         enum class BoundsCheckMode
@@ -484,7 +493,7 @@ namespace TensileLite
                         initializeCPUInputs(problem);
                         m_cpuInputsReadyForProblem = m_currentSolution != nullptr;
                     }
-                    if(m_problemDependentData)
+                    if(m_problemDependentData || m_curBoundsCheck != BoundsCheckMode::Disable)
                     {
                         ScopedTimer timer(gpuInputCategory("gpu_input_reset_copy_valid_to_gpu",
                                                            "gpu_input_prep_copy_valid_to_gpu"));
@@ -1293,13 +1302,7 @@ namespace TensileLite
                             continue;
                         auto& p = it->second;
                         if(p.cpuInput.valid && p.cpuInput.current)
-                        {
-                            size_t bytes = multiplyElementSize(
-                                p.maxElements, desc.elementBytes());
-                            std::memcpy(p.cpuInput.current.get(),
-                                        p.cpuInput.valid.get(),
-                                        bytes);
-                        }
+                            copyPristineInput(desc, p, p.maxElements, hipMemcpyHostToHost);
                     }
                 }
             }
@@ -1392,8 +1395,7 @@ namespace TensileLite
             {
                 uint8_t*            base = nullptr;
                 std::vector<size_t> batchSizes;
-                std::vector<size_t> batchStrides;
-                size_t              elementBytes = 0;
+                std::vector<size_t> batchStridesBytes;
 
                 bool operator==(BatchedPointersKey const&) const = default;
             };
@@ -1412,6 +1414,10 @@ namespace TensileLite
                 // written yet, or last written with another layout, e.g. a swizzled copy).
                 InputEpoch gpuValidEpoch    = 0;
                 size_t     gpuValidElements = 0;
+
+                // Byte size of a packed image currently in gpuInput.valid. A canonical
+                // upload or invalidation clears it. Cache hits retain the uploaded size.
+                std::optional<size_t> gpuPackedBytes;
 
                 // What gpuInput.batch holds: the pointers built from this key. Empty means
                 // unknown (not written yet).
@@ -1462,7 +1468,18 @@ namespace TensileLite
             static void invalidateGPUValid(PristineUnit& p)
             {
                 p.gpuValidElements = 0;
+                p.gpuPackedBytes.reset();
             }
+
+            void* uploadPackedToGPU(TensorDescriptor const& desc,
+                                    PristineUnit&           p,
+                                    void const*             src,
+                                    size_t                  bytes);
+
+            void* copyPristineInput(TensorDescriptor const& desc,
+                                    PristineUnit&           p,
+                                    size_t                  elements,
+                                    hipMemcpyKind           kind);
 
             void initializeGPUBatchedInputs(ContractionProblemGemm const& problem);
 
