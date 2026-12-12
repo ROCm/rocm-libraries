@@ -51,6 +51,7 @@
 #include "stinkytofu/transforms/asm/InsertCoexecHazardPass.hpp"
 #include "stinkytofu/transforms/asm/InsertDelayAluPass.hpp"
 #include "stinkytofu/transforms/asm/InsertInitialUnclausedVmemPass.hpp"
+#include "stinkytofu/transforms/asm/InsertTensorOpVNopPass.hpp"
 #include "stinkytofu/transforms/asm/InsertVgprMsbPass.hpp"
 #include "stinkytofu/transforms/asm/InsertWaitAluPass.hpp"
 #include "stinkytofu/transforms/asm/LongBranchLoweringPass.hpp"
@@ -77,6 +78,7 @@
 #include "stinkytofu/transforms/asm/SwInstructionPrefetchRelStaticPass.hpp"
 #include "stinkytofu/transforms/asm/TDMLoadWaveSyncPass.hpp"
 #include "stinkytofu/transforms/asm/TieExecMaskedWritesPass.hpp"
+#include "stinkytofu/transforms/asm/WmmaInPlaceAccumulationCheckPass.hpp"
 #include "stinkytofu/transforms/asm/ra/AllocationRulesRegistry.hpp"
 #include "stinkytofu/transforms/asm/ra/AllocatorRegistry.hpp"
 #include "stinkytofu/transforms/asm/ra/RegisterAllocationConfig.hpp"
@@ -307,6 +309,7 @@ const std::vector<PassInfo> availablePasses = {
     {"InsertVgprMsbPass", [](const auto&) { return createInsertVgprMsbPass(); }},
     {"InsertInitialUnclausedVmemPass",
      [](const auto&) { return createInsertInitialUnclausedVmemPass(); }},
+    {"InsertTensorOpVNopPass", [](const auto&) { return createInsertTensorOpVNopPass(); }},
     {"PrefetchBridgeSubstitutionPass",
      [](const auto&) { return createPrefetchBridgeSubstitutionPass(); }},
     {"LongBranchLoweringPass", [](const auto&) { return createLongBranchLoweringPass(); }},
@@ -320,13 +323,9 @@ const std::vector<PassInfo> availablePasses = {
               hasPassArg(args, "sharedOrderCountFollowers"),
               hasPassArg(args, "xdlCountFromNextWmma"), hasPassArg(args, "ignoreWaitHide")});
      }},
-    // InsertCoexecHazardPass accepts:
-    //   checkInPlaceAccumulation — enable the opt-in in-place WMMA accumulation check
-    {"InsertCoexecHazardPass",
-     [](const std::vector<std::string>& args) {
-         return createInsertCoexecHazardPass(
-             /*checkInPlaceAccumulation=*/hasPassArg(args, "checkInPlaceAccumulation"));
-     }},
+    {"InsertCoexecHazardPass", [](const auto&) { return createInsertCoexecHazardPass(); }},
+    {"WmmaInPlaceAccumulationCheckPass",
+     [](const auto&) { return createWmmaInPlaceAccumulationCheckPass(); }},
     {"RegionClonePass",
      [](const auto&) {
          return createRegionClonePass({CloneSpec{"InitCIterWmma", "label_LoopBeginL"}});

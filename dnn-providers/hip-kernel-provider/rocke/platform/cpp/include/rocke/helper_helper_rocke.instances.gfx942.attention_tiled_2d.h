@@ -174,6 +174,14 @@ rocke_kernel_def_t* rocke_build_unified_attention_2d_tiled_scalar(
  * ValueError: the builder records ROCKE_ERR_VALUE and the call returns NULL. */
 rocke_value_t* rocke__mfma_32x32_c_row(rocke_ir_builder_t* b, rocke_value_t* lane, int elem_idx);
 
+/* _mfma_32x32_c_row_elem_offset(elem_idx): lane-invariant MFMA-local output row
+ * offset for 32x32x16 C element ``elem_idx`` (0..15), matching
+ * rocke__mfma_32x32_c_row(b, lane, elem_idx) - rocke__mfma_32x32_c_row(b, lane, 0). */
+static inline int rocke__mfma_32x32_c_row_elem_offset(int elem_idx)
+{
+    return (elem_idx / 4) * 8 + (elem_idx % 4);
+}
+
 /* _mfma_32x32_c_col(b, lane, n_tile32=0): MFMA-local output col for 32x32x16 C
  * elements in N-tile ``n_tile32``. Drives _C32_DIST.calculate_x with ys=[0,0],
  * ps=[[lane//32, lane%32]] and returns the col X-coord; when n_tile32 != 0,

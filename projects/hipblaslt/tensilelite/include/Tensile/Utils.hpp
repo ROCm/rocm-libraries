@@ -274,9 +274,11 @@ namespace TensileLite
         bool read(std::istream& stream);
 
     private:
-        std::string const& m_value;
-        bool               m_except;
-        bool               m_success = false;
+        // Held by value: callers pass a string literal, so a reference would be left
+        // pointing at a temporary that is gone before read() runs.
+        std::string m_value;
+        bool        m_except;
+        bool        m_success = false;
     };
 
     // inline std::istream & operator>>(std::istream & stream, StreamRead & value);

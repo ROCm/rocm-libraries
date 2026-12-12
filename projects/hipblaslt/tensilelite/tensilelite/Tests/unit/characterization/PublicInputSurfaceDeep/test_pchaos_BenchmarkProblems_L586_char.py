@@ -12,7 +12,7 @@ The predicate ``len(solutions) == 0`` guards the "0 valid solutions" exit path
 in ``_benchmarkProblemType``.  ``solutions = regSolutions + kcSolutions``
 (line 583), where:
 
-  * ``regSolutions`` is built by ``_generateForkedSolutions`` (line 224).
+  * ``regSolutions`` is built by ``_candidateSolutionStages`` (line 224).
     It is empty when ``ForkParameters`` is absent/falsy (no fork permutations)
     **OR** every generated permutation is rejected by ``SolutionStructs``
     validation (collapsed into ``all_fork_perms_rejected``).

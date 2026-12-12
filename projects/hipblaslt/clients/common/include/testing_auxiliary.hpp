@@ -1380,10 +1380,13 @@ void testing_aux_matmul_pref_get_attr(const Arguments& arg)
                               pref, HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &data_set, 0),
                           HIPBLAS_STATUS_INVALID_VALUE);
 
+    // A size query (sizeInBytes 0) reports the attribute's size; buf may be NULL.
+    sizeWritten = 0;
     EXPECT_HIPBLAS_STATUS(
         hipblasLtMatmulPreferenceGetAttribute(
             pref, HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, nullptr, 0, &sizeWritten),
-        HIPBLAS_STATUS_INVALID_VALUE);
+        HIPBLAS_STATUS_SUCCESS);
+    EXPECT_EQ(sizeWritten, sizeof(uint64_t));
     // Set the attribute
     EXPECT_HIPBLAS_STATUS(
         hipblasLtMatmulPreferenceSetAttribute(

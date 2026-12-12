@@ -22,7 +22,6 @@
 #
 ################################################################################
 
-import math
 from functools import lru_cache
 from typing import Any, Union
 
@@ -131,7 +130,6 @@ validISA.extend(SUPPORTED_ISA)
 for i in validMacroTileSides:
     for j in validMacroTileSides:
         validMacroTiles.append([i, j])
-validTT = 32
 
 maxWGsInCluster = 16
 # 2D [x, y] only — z is always 1 (hardcoded in HipSolutionAdapter); C++ uses dim3 for HIP API compat.
@@ -220,26 +218,6 @@ def makeValidMFMA():
     validMFMA["B6F4"] = [[16,16,128,1], [32,32,64,1]]
     validMFMA["F4B6"] = [[16,16,128,1], [32,32,64,1]]
     validMFMA["F4F4"] = [[16,16,128,1], [32,32,64,1]]
-    validMFMA["_format9"] = []
-
-    for MFMA in [
-        validMFMA["HH"],
-        validMFMA["SS"],
-        validMFMA["BB"],
-        validMFMA["DD"],
-        validMFMA["XX"],
-        validMFMA["F8F8"],
-        makeValidWMMA(),
-    ]:
-        for MI in MFMA:
-            for bm in range(int(math.log(MI[3], 2)) + 1):
-                for tt0 in range(1, validTT + 1):
-                    for tt1 in range(1, validTT + 1):
-                        for wave_m in range(3):
-                            for wave_n in range(3):
-                                validMFMA["_format9"].append(
-                                    [MI[0], MI[1], MI[2], MI[3], 2**bm, tt0, tt1, 2**wave_m, 2**wave_n]
-                                )
     return validMFMA
 
 @lru_cache
@@ -261,25 +239,15 @@ def makeValidSMFMA():
     validSMFMA["B8F8NB8F8N"] = validSMFMA["B8F8"]
     validSMFMA["F8B8NB8F8N"] = validSMFMA["F8B8"]
     validSMFMA["B8F8NF8B8N"] = validSMFMA["F8B8"]
-    validSMFMA["_format9"] = []
-    for SMFMA in [validSMFMA["HH"], validSMFMA["BB"], validSMFMA["4xi84xi8"], validSMFMA["F8NF8N"], makeValidSWMMAC()]:
-        for MI in SMFMA:
-            for bm in range(int(math.log(MI[3], 2)) + 1):
-                for tt0 in range(1, validTT + 1):
-                    for tt1 in range(1, validTT + 1):
-                        for wave_m in range(3):
-                            for wave_n in range(3):
-                                validSMFMA["_format9"].append(
-                                    [MI[0], MI[1], MI[2], MI[3], 2**bm, tt0, tt1, 2**wave_m, 2**wave_n]
-                                )
     return validSMFMA
 
 @lru_cache
 def makeValidMatrixInstructions():
+    """Base instruction shapes. YAML layouts are split into shape and tiling before validation."""
     mfma = makeValidMFMA()
     smfma = makeValidSMFMA()
     wmma = makeValidWMMA()
-    validMatrixInstructions = (
+    return (
         [[], [-1]]
         + mfma["HH"]
         + mfma["SS"]
@@ -292,7 +260,6 @@ def makeValidMatrixInstructions():
         + smfma["4xi84xi8"]
         + wmma
     )
-    return validMatrixInstructions + mfma["_format9"] + smfma["_format9"]
 
 
 validParameters = { # we need to make sure this matches develop
@@ -443,12 +410,24 @@ validParameters = { # we need to make sure this matches develop
     #
     # Recommended: set [0, 1] when tuning to compare baseline vs interleaved.
     "LDSSegmentInterleave": [-1, 0, 1],
-    # LDSSegmentBRotate (gfx1250, needs LDSSegmentInterleave=1 aligned [2,2] layout): split B into
+    # LDSSegmentBRotate (gfx1250, needs LDSSegmentInterleave=1; MIWaveGroup [2,2], [4,1] or [1,4]): split B into
     # two N-halves in different LDS segments and let SIMD pair 1 (odd waves) read its B vIdx groups
     # rotated by half (v -> (v + nV/2) mod nV), so the two LDS read ports never read the same
     # segment at the same time. Pair 1's accumulator halves are swapped back before the epilogue.
+    # An odd nV = 2h + 1 (nV >= 3) swaps groups v and v + h + 1; the middle group h straddles the
+    # two halves and is read unrotated through a third B (and MXSB) local-read address.
+    # Odd nV, full-wave MXSB tiles and MX with nV > 2 on [4,1] need MIWaveGroup [2,2].
     #   0 = off (default), 1 = on.
     "LDSSegmentBRotate": [0, 1],
+    # MXScaleVgprInterleaveExtraVgpr (gfx1250, MX kernels on both A and B): the scale-VGPR interleave
+    # lays MXSA/MXSB on disjoint VGPR banks so v_wmma_scale avoids the +1 cycle bank-conflict penalty.
+    #   False (default): never use more VGPRs than the default layout; when the conflict-free layout does
+    #        not fit, use the layout with the fewest bank conflicts that does.
+    #   True: let the scale region grow to hold the conflict-free layout. The kernel then uses more VGPRs
+    #        and can exceed the 1024 VGPR limit, in which case it does not build. It is rejected where the
+    #        interleave does not apply (not gfx1250, or MX scales not on both A and B) and folded into False
+    #        where the conflict-free layout already fits the default span (the kernel would be identical).
+    "MXScaleVgprInterleaveExtraVgpr": [False, True],
     # Persistent loop: use the current tile's no-load-loop window to
     # issue the first global-read group for the next persistent tile. The
     # generated code keeps that first-PGR data durable and restores borrowed
@@ -458,10 +437,11 @@ validParameters = { # we need to make sure this matches develop
     # so tiles that share it skip reloading it. The size predicates cap K at the resident k-tiles;
     # a K remainder ((AssertSummationElementMultiple % DepthU != 0)) is tail-folded into the main loop, 
     # so there is no tail loop in RAP kernel.
+    # The value names the one resident operand; it is not a bit mask, and A and B are never both held.
     #   0 = off (default)
     #   1 = A resident
-    #   2 = B resident -- planned, not implemented yet
-    "ReuseAcrossPersistent": [0, 1],
+    #   2 = B resident
+    "ReuseAcrossPersistent": [0, 1, 2],
     # Split the unroll summation into multiple sections and combine the sections
     # GSU applies only to the unroll summation dimension
     # Set to 0 to disable GSU, kernel code will be generated without GSU support

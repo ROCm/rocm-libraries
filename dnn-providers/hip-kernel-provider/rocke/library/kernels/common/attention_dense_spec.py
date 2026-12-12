@@ -15,6 +15,7 @@ from dataclasses import dataclass, field, fields as _dataclass_fields
 from types import MappingProxyType
 
 from rocke.core.ir import BF16, F16
+from rocke.helpers.attention_band import is_sliding_window_below_i32_far
 from rocke.helpers.spec import kernel_name_join, require_annotated_bool_fields
 
 from kernels.common._attention_dense_paged import (
@@ -280,6 +281,10 @@ class AttentionDenseSpec:
                 raise ValueError(why)
         if self.sliding_window < 0:
             raise ValueError(f"sliding_window must be >= 0, got {self.sliding_window}")
+        # The kernels build q - sliding_window in i32 (the window's first key).
+        ok, why = is_sliding_window_below_i32_far(self.sliding_window)
+        if not ok:
+            raise ValueError(why)
         if self.sliding_window > 0:
             if not self.causal and not self._supports_noncausal_window():
                 raise ValueError("sliding_window>0 requires causal=True")
@@ -813,6 +818,11 @@ def require_fp8_kv_scale(name: str, value, label: str) -> float:
     return float(value)
 
 
+# Default-off dense codegen flags omitted from cache keys and tuning defaults
+# fingerprints while False, so existing stored spec hashes and pins stay valid.
+DEFAULT_OFF_DENSE_OPTIONS = ("scalar_dma_offset", "scalar_mask_key")
+
+
 def attention_dense_cache_key(spec: AttentionDenseSpec, *, arch: str) -> tuple:
     """Cache identity: the arch, the concrete spec type, and every spec field
     that affects codegen.
@@ -848,7 +858,10 @@ def attention_dense_cache_key(spec: AttentionDenseSpec, *, arch: str) -> tuple:
         return getattr(spec, name)
 
     rest = tuple(
-        (f.name, _value(f.name)) for f in _dataclass_fields(spec) if f.name not in skip
+        (f.name, _value(f.name))
+        for f in _dataclass_fields(spec)
+        if f.name not in skip
+        and not (f.name in DEFAULT_OFF_DENSE_OPTIONS and _value(f.name) is False)
     )
     return (arch, type(spec), rest)
 
@@ -965,6 +978,7 @@ def check_dense_spec_preflight(spec: AttentionDenseSpec) -> tuple[bool, str]:
 __all__ = [
     "AttentionDenseSpec",
     "DEFAULT_DENSE_TILE_GEOMETRY",
+    "DEFAULT_OFF_DENSE_OPTIONS",
     "DENSE_MAX_SCALE",
     "DENSE_MIN_SCALE",
     "DENSE_TILE_GEOMETRIES",

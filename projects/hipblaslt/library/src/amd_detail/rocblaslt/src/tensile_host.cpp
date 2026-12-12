@@ -72,6 +72,9 @@
 #include <Tensile/LocalKernelIndex.hpp>
 #include <Tensile/LongPath.hpp>
 #include <Tensile/MasterSolutionLibrary.hpp>
+#if ORIGAMI_ENABLE_OLC
+#include <Tensile/OrigamiOLC.hpp>
+#endif
 #include <Tensile/PlaceholderLibrary.hpp>
 #include <Tensile/ScaleAlphaVec.hpp>
 #include <Tensile/Tensile.hpp>
@@ -84,10 +87,12 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <complex>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <filesystem>
@@ -742,7 +747,7 @@ namespace
     }
 
     // Entry j of the kernel's buffer table: for GemmA2A rank j's receive buffer;
-    // for A2AGemm rank j's B, except this rank's own entry, which is its gather
+    // for A2AGemm rank j's B, except this rank's own entry, which is its staging
     // buffer.
     std::array<void*, HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD>
         fusedA2ABufferTable(const RocblasltFusionInfo&         info,
@@ -760,7 +765,7 @@ namespace
         for(size_t j = 0; j < world && j < info.a2aPeerBCount; ++j)
             table[j] = info.a2aPeerBPtrs[j];
         if(prob.fused_a2a_rank < world)
-            table[prob.fused_a2a_rank] = info.a2aGatherBuffer;
+            table[prob.fused_a2a_rank] = info.a2aStagingBuffer;
         return table;
     }
 
@@ -1273,6 +1278,16 @@ namespace
         return hipblaslt_int4_encoding_to_string(static_cast<hipblasLtInt4Encoding_t>(encoding));
     }
 
+    int codeObjectRotationCopies();
+
+    // The bench options for the code object rotation the library runs with, so the
+    // logged command times the GEMM the same way; empty without rotation.
+    std::string benchIcacheRotateOption()
+    {
+        int const copies = codeObjectRotationCopies();
+        return copies > 0 ? "--icache_rotate " + std::to_string(copies) : std::string();
+    }
+
     inline void logBenchFromTensileDataGemm(const TensileLite::ContractionProblemGemm& problem,
                                             const TensileLite::ContractionInputs&      inputs,
                                             const int&     solutionIndex,
@@ -1392,6 +1407,7 @@ namespace
             "--activation_type",
             tensileActivationtType_to_bench_string(problem.getParams().activationEnum()),
             flush ? "--flush" : "",
+            benchIcacheRotateOption(),
             "--any_stride",
             "--rotating",
             rotatingBufferSize,
@@ -1766,6 +1782,7 @@ namespace
             "--activation_type",
             tensileActivationtType_to_bench_string(problem.gemms[0].getParams().activationEnum()),
             flush ? "--flush" : "",
+            benchIcacheRotateOption(),
             "--any_stride",
             "--rotating",
             rotatingBufferSize,
@@ -2471,6 +2488,7 @@ namespace
             tensileProblem.setFusedA2A(toTensileFusedA2A(fusedInfo.mode));
             tensileProblem.setFusedA2AExtent(fusedA2AExtent(fusedInfo, prob));
             tensileProblem.setWorld(prob.fused_a2a_world);
+            tensileProblem.setA2AStagingKeep(fusedInfo.a2aStagingKeep);
         }
 
         // set Actvation
@@ -2827,12 +2845,14 @@ namespace
             tensileProblem.setFusedA2A(toTensileFusedA2A(fusedInfo.mode));
             tensileProblem.setFusedA2AExtent(fusedA2AExtent(fusedInfo, prob));
             tensileProblem.setWorld(prob.fused_a2a_world);
+            tensileProblem.setA2AStagingKeep(fusedInfo.a2aStagingKeep);
         }
         else
         {
             tensileProblem.setFusedA2A(TensileLite::FusedA2A::Disabled);
             tensileProblem.setFusedA2AExtent(0);
             tensileProblem.setWorld(1);
+            tensileProblem.setA2AStagingKeep(false);
         }
 
         // set Actvation
@@ -3557,6 +3577,21 @@ namespace
                     // rocblaslt_abort();
                 }
 
+#if ORIGAMI_ENABLE_OLC
+                // Origami Learned Correction (OLC) models load with the prediction rows
+                // that use them (OrigamiOLC::loadForLogic), so the sinks are set before the
+                // library.
+                if(TensileLite::OrigamiOLC::enabled())
+                {
+                    TensileLite::OrigamiOLC::setLoadLoggers(
+                        [](std::string const& msg) { log_info("loadLibrary", msg); },
+                        [](std::string const& msg) { log_error("loadLibrary", msg); });
+                    if(get_logger_layer_mode() & rocblaslt_layer_mode_log_info)
+                        TensileLite::OrigamiOLC::setCallLogger(
+                            [](std::string const& msg) { log_info("findTopSolutions", msg); });
+                }
+#endif
+
 #if ROCBLASLT_TENSILE_LAZY_LOAD
                 // Get devices
                 hipDeviceProp_t prop;
@@ -3633,6 +3668,36 @@ namespace
         int                                                                                 device);
 #endif
 
+    // HIPBLASLT_ICACHE_ROTATE_COPIES=N, with N > 0, makes each adapter load every code object N
+    // more times and run each kernel launch from the next copy, so that no launch finds its
+    // code in the instruction cache. A workload that runs other kernels between its GEMMs
+    // starts them that way; a benchmark that runs one GEMM back to back does not.
+    // hipblaslt-bench sets it with --icache_rotate. Read once, through the secure accessor, so
+    // a process in a secure execution context ignores it.
+    int codeObjectRotationCopies()
+    {
+        // Each copy holds its own device memory for every code object loaded.
+        constexpr long kMaxCopies = 1024;
+        static int const copies = [] {
+            const char* env = rocblaslt_secure_getenv("HIPBLASLT_ICACHE_ROTATE_COPIES");
+            if(env == nullptr || *env == '\0')
+                return 0;
+            char* end = nullptr;
+            errno     = 0;
+            long const value = std::strtol(env, &end, 10);
+            if(errno != 0 || end == env || *end != '\0' || value < 0 || value > kMaxCopies)
+            {
+                std::ostringstream msg;
+                msg << "Ignoring HIPBLASLT_ICACHE_ROTATE_COPIES=" << env
+                    << ": expected an integer from 0 to " << kMaxCopies << std::endl;
+                log_error(__func__, msg.str());
+                return 0;
+            }
+            return static_cast<int>(value);
+        }();
+        return copies;
+    }
+
     // A shared_ptr that points at p's object without owning it, so copying and
     // destroying it never touches p's reference count.
     template <typename T>
@@ -3678,6 +3743,27 @@ namespace
                 // Allocate a new adapter using the current HIP device. It is
                 // owned here until published, so a throwing initialize frees it.
                 auto owned = std::make_unique<TensileLite::hip::SolutionAdapter>();
+
+                // Before initialize loads the first code object: only code objects
+                // loaded afterwards get rotation copies.
+                if(int const copies = codeObjectRotationCopies(); copies > 0)
+                {
+                    hipError_t const err = owned->setCodeObjectRotation(copies);
+                    if(err != hipSuccess)
+                    {
+                        std::ostringstream msg;
+                        msg << "Code object rotation is off: setCodeObjectRotation(" << copies
+                            << ") failed: " << hipGetErrorString(err) << std::endl;
+                        log_error(__func__, msg.str());
+                    }
+                    else if(get_logger_layer_mode() & rocblaslt_layer_mode_log_info)
+                    {
+                        std::ostringstream msg;
+                        msg << "Code object rotation on device " << device << ": " << copies
+                            << " extra copies of each code object" << std::endl;
+                        log_info(__func__, msg.str());
+                    }
+                }
 
                 // Initialize the adapter and possibly the library
                 host.initialize(*owned, device);
@@ -6501,7 +6587,20 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
     {
 #ifdef HIPBLASLT_USE_ROCROLLER
         if(useRocRoller(handle, prob))
+        {
+            // rocRoller loads its kernels itself, not through the adapter that
+            // loads the copies, so every launch would run from one address and
+            // the time would not be of a cold instruction cache.
+            if(codeObjectRotationCopies() > 0)
+            {
+                log_error(__func__,
+                          "HIPBLASLT_ICACHE_ROTATE_COPIES does not apply to a GEMM that runs "
+                          "on the rocRoller backend; unset it, or set "
+                          "HIPBLASLT_USE_ROCROLLER=0 to run the GEMM on TensileLite");
+                return rocblaslt_status_not_implemented;
+            }
             return runRocRollerContractionProblem(handle, algo, prob);
+        }
 #endif
         std::shared_ptr<TensileLite::MasterSolutionLibrary<TensileLite::ContractionProblemGemm>>
                                                library;

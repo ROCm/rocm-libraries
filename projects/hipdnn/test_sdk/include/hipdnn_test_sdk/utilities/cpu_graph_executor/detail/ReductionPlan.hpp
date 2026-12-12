@@ -6,11 +6,12 @@
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/reduction_attributes_generated.h>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceReduction.hpp>
-#include <hipdnn_test_sdk/utilities/FlatbufferDatatypeMapping.hpp>
+#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/ComputeTypeTensor.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/IGraphNodePlanBuilder.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/IGraphNodePlanExecutor.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/PlanUtils.hpp>
 #include <hipdnn_test_sdk/utilities/detail/FlatbufferTensorAttributesUtils.hpp>
+#include <hipdnn_test_sdk/utilities/reference_rules/ReductionRules.hpp>
 
 namespace hipdnn_test_sdk::detail
 {
@@ -20,10 +21,13 @@ struct ReductionParams
     ReductionParams() = default;
     ReductionParams(const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& xAttributes,
                     const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& yAttributes,
-                    hipdnn_flatbuffers_sdk::data_objects::ReductionMode reductionMode)
+                    hipdnn_flatbuffers_sdk::data_objects::ReductionMode reductionMode,
+                    hipdnn_flatbuffers_sdk::data_objects::DataType computeDataType
+                    = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT)
         : xTensor(unpackTensorAttributes(xAttributes))
         , yTensor(unpackTensorAttributes(yAttributes))
         , mode(reductionMode)
+        , computeType(computeDataType)
     {
     }
 
@@ -31,9 +35,12 @@ struct ReductionParams
     hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT yTensor;
     hipdnn_flatbuffers_sdk::data_objects::ReductionMode mode
         = hipdnn_flatbuffers_sdk::data_objects::ReductionMode::NOT_SET;
+    hipdnn_flatbuffers_sdk::data_objects::DataType computeType
+        = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT;
 };
 
-template <typename XDataType, typename YDataType, typename ComputeDataType>
+// The tensor data types are read at run time: x is loaded into a compute-type copy, the reduction
+// runs on it, and y is stored back in its own type.
 class ReductionPlan : public IGraphNodePlanExecutor
 {
 public:
@@ -49,40 +56,34 @@ public:
 
     void execute(const std::unordered_map<int64_t, void*>& variantPack) override
     {
-        const auto shallowXTensor
-            = createShallowTensor<XDataType>(_params.xTensor, variantPack.at(_params.xTensor.uid));
-        const auto shallowYTensor
-            = createShallowTensor<YDataType>(_params.yTensor, variantPack.at(_params.yTensor.uid));
+        visitComputeType(_params.computeType, [&](auto computeTag) {
+            using ComputeType = decltype(computeTag);
 
-        utilities::CpuFpReferenceReduction::reduce<XDataType, YDataType, ComputeDataType>(
-            *shallowXTensor, *shallowYTensor, _params.mode);
+            auto x = ComputeTypeTensor<ComputeType>::load(_params.xTensor,
+                                                          variantPack.at(_params.xTensor.uid));
+            auto y = ComputeTypeTensor<ComputeType>::output(_params.yTensor,
+                                                            variantPack.at(_params.yTensor.uid));
+
+            utilities::CpuFpReferenceReduction::reduce<ComputeType, ComputeType, ComputeType>(
+                x.tensor(), y.tensor(), _params.mode);
+
+            y.store(_params.yTensor, variantPack.at(_params.yTensor.uid));
+        });
     }
 
 private:
     ReductionParams _params;
 };
 
-template <hipdnn_flatbuffers_sdk::data_objects::DataType XDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType YDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType ComputeDataTypeEnum>
 class ReductionPlanBuilder : public IGraphNodePlanBuilder
 {
 public:
-    using XDataType = utilities::DataTypeToNative<XDataTypeEnum>;
-    using YDataType = utilities::DataTypeToNative<YDataTypeEnum>;
-    using ComputeDataType = utilities::DataTypeToNative<ComputeDataTypeEnum>;
-
     bool isApplicable(
         const hipdnn_flatbuffers_sdk::data_objects::Node& node,
         const std::unordered_map<int64_t,
                                  const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*>&
             tensorMap) const override
     {
-        if(node.compute_data_type() != ComputeDataTypeEnum)
-        {
-            return false;
-        }
-
         const auto* nodeAttributes = node.attributes_as_ReductionAttributes();
         if(nodeAttributes == nullptr)
         {
@@ -92,8 +93,11 @@ public:
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->in_tensor_uid());
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->out_tensor_uid());
 
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->in_tensor_uid(), XDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->out_tensor_uid(), YDataTypeEnum);
+        if(!utilities::reference_rules::acceptsReduction(
+               utilities::reference_rules::reductionDataTypes(node, tensorMap)))
+        {
+            return false;
+        }
 
         CHECK_NO_RAGGED_TENSORS(tensorMap);
 
@@ -112,10 +116,11 @@ public:
 
         const auto& tensorMap = graph.getTensorMap();
 
-        return std::make_unique<ReductionPlan<XDataType, YDataType, ComputeDataType>>(
+        return std::make_unique<ReductionPlan>(
             ReductionParams(*tensorMap.at(nodeAttributes->in_tensor_uid()),
                             *tensorMap.at(nodeAttributes->out_tensor_uid()),
-                            nodeAttributes->mode()));
+                            nodeAttributes->mode(),
+                            node.compute_data_type()));
     }
 };
 

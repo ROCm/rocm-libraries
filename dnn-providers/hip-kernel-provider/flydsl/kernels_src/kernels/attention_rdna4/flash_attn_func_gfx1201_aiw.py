@@ -874,6 +874,14 @@ def build_flash_attn_func_aiw_module_primary(meta, knobs):
         lse_stride_b: fx.Int64,
         lse_stride_h: fx.Int64,
         lse_stride_s: fx.Int64,
+        seqinfo_v1: fx.Pointer,
+        seqinfo_o1: fx.Pointer,
+        seqinfo_lse: fx.Pointer,
+        q_off_mul: fx.Int64,
+        k_off_mul: fx.Int64,
+        v_off_mul: fx.Int64,
+        o_off_mul: fx.Int64,
+        lse_off_mul: fx.Int64,
     ):
         elem_type = elem_numeric_cls.ir_type
         elem_dtype = elem_numeric_cls
@@ -906,10 +914,47 @@ def build_flash_attn_func_aiw_module_primary(meta, knobs):
         z_i32 = fx.Int32(gpu.block_idx.z)
 
         seqlen_q_i32, q_row_off, q_batch = fmha.decode_addressing(
-            varlen_bits, 0, max_seqlen_q, seqinfo_q0, seqinfo_q1, z_i32
+            varlen_bits,
+            0,
+            max_seqlen_q,
+            seqinfo_q0,
+            seqinfo_q1,
+            z_i32,
+            q_off_mul,
+            stride_q_seq,
         )
         seqlen_k_i32, k_row_off, k_batch = fmha.decode_addressing(
-            varlen_bits, 8, max_seqlen_k, seqinfo_k0, seqinfo_k1, z_i32
+            varlen_bits,
+            8,
+            max_seqlen_k,
+            seqinfo_k0,
+            seqinfo_k1,
+            z_i32,
+            k_off_mul,
+            stride_k_seq,
+        )
+        _q_stacked = (fx.Int32(varlen_bits) & fx.Int32(1)) != fx.Int32(0)
+        _k_stacked = ((fx.Int32(varlen_bits) >> fx.Int32(8)) & fx.Int32(1)) != fx.Int32(
+            0
+        )
+        v_row_off = fmha.cond_load(
+            _k_stacked, fmha.seqinfo_addr(seqinfo_v1, z_i32), fx.Int32(0)
+        )
+        o_row_off = fmha.cond_load(
+            _q_stacked, fmha.seqinfo_addr(seqinfo_o1, z_i32), fx.Int32(0)
+        )
+        _lse_stacked = _q_stacked & (fx.Int64(fx.ptrtoint(seqinfo_lse)) != fx.Int64(0))
+        lse_row_off = fmha.cond_load(
+            _lse_stacked, fmha.seqinfo_addr(seqinfo_lse, z_i32), fx.Int32(0)
+        )
+        v_row_off = fmha.common_utils.ssel(
+            seqlen_k_i32 > fx.Int32(0), v_row_off, fx.Int32(0)
+        )
+        o_row_off = fmha.common_utils.ssel(
+            seqlen_q_i32 > fx.Int32(0), o_row_off, fx.Int32(0)
+        )
+        lse_row_off = fmha.common_utils.ssel(
+            seqlen_q_i32 > fx.Int32(0), lse_row_off, fx.Int32(0)
         )
         lse_tokens = fmha.lse_token_pitch(
             varlen_bits, 0, max_seqlen_q, seqinfo_q0, seqinfo_q1, num_seqlens
@@ -1095,6 +1140,9 @@ def build_flash_attn_func_aiw_module_primary(meta, knobs):
         _k_batch_v = fx.Index(k_batch)
         _q_row_off_v = fx.Index(q_row_off)
         _k_row_off_v = fx.Index(k_row_off)
+        _v_row_off_v = fx.Index(v_row_off)
+        _o_row_off_v = fx.Index(o_row_off)
+        _lse_row_off_v = fx.Index(lse_row_off)
         # Bias is (B, H, Sq, Sk): the last axis is the KV column, so unlike
         # Q/K/V/O its "row" stride is stride_b_seq_q and the contiguous axis is the
         # one the KV tile walks. Indexed with the *same* offsets the varlen
@@ -1188,16 +1236,16 @@ def build_flash_attn_func_aiw_module_primary(meta, knobs):
             clamp=_KV_CLAMP,
         )
         q_tbase, q_toff, _ = fmha.make_addr_pair(
-            q_st, head_q, _q_batch_v, _q_row_off_v, **_addr_kw
+            q_st, head_q, _q_batch_v, _q_row_off_v, fx.Index(q_off_mul), **_addr_kw
         )
         _, _, k_addr = fmha.make_addr_pair(
-            k_st, head_k, _k_batch_v, _k_row_off_v, **_addr_kw
+            k_st, head_k, _k_batch_v, _k_row_off_v, fx.Index(k_off_mul), **_addr_kw
         )
         _, _, v_addr = fmha.make_addr_pair(
-            v_st, head_v, _k_batch_v, _k_row_off_v, **_addr_kw
+            v_st, head_v, _k_batch_v, _v_row_off_v, fx.Index(v_off_mul), **_addr_kw
         )
         o_tbase, o_toff, _ = fmha.make_addr_pair(
-            o_st, head_q, _q_batch_v, _q_row_off_v, **_addr_kw
+            o_st, head_q, _q_batch_v, _o_row_off_v, fx.Index(o_off_mul), **_addr_kw
         )
 
         # ---- PADDED_HEAD column handling ----
@@ -1417,7 +1465,7 @@ def build_flash_attn_func_aiw_module_primary(meta, knobs):
             if_op = _scf.IfOp(fx.as_ir_value(holds_unseen))
             with common_utils._if_then(if_op):
                 _lds_zero_unseen(tile_start)
-                gpu.barrier()
+                fmha.lds_barrier()
 
         def coop_store_v_lds(vecs):
             if const_expr(V_TRANSPOSED):
@@ -1746,11 +1794,11 @@ def build_flash_attn_func_aiw_module_primary(meta, knobs):
             # exposed -- that is the whole difference between the two schedules.
             if const_expr(K_PREFETCH_DIST):
                 coop_store_k_lds(_k_vecs_cur)
-                gpu.barrier()
+                fmha.lds_barrier()
                 _k_vecs_next = coop_load_k_global(next_kv_start)
             else:
                 coop_load_store_k(kv_block_start)
-                gpu.barrier()
+                fmha.lds_barrier()
 
             # ==== GEMM1: S = K @ Q^T ====
             # At ROW_SUBTILES > 1 each K pack feeds every row sub-tile's S
@@ -2198,7 +2246,7 @@ def build_flash_attn_func_aiw_module_primary(meta, knobs):
             # tiles and builds without a mask stage as before.
             def _publish_v(vecs):
                 coop_store_v_lds(vecs)
-                gpu.barrier()
+                fmha.lds_barrier()
                 if const_expr(_MASK_STEPS and CAUSAL):
                     _zero_unseen_in_tile(kv_block_start)
 
@@ -2230,7 +2278,7 @@ def build_flash_attn_func_aiw_module_primary(meta, knobs):
                     if const_expr(vchunk + 1 < VO_CHUNKS):
                         # All waves must finish reading this window before the
                         # next chunk overwrites it.
-                        gpu.barrier()
+                        fmha.lds_barrier()
 
             _yield_args = []
             for qt in range_constexpr(ROW_SUBTILES):
@@ -2463,7 +2511,8 @@ def build_flash_attn_func_aiw_module_primary(meta, knobs):
                 _lse_off_st = (
                     _q_batch_v * fx.Index(lse_stride_b)
                     + head_q * fx.Index(lse_stride_h)
-                    + _row * fx.Index(lse_stride_s)
+                    + _lse_row_off_v * fx.Index(lse_off_mul)
+                    + q_rows[qt] * fx.Index(lse_stride_s)
                 )
                 _lse_off = fx.Index(
                     (fx.Int64(lse_stride_s) != fx.Int64(0)).select(
@@ -2555,6 +2604,7 @@ def build_flash_attn_func_aiw_module_primary(meta, knobs):
         lse_stride_b: fx.Int64,
         lse_stride_h: fx.Int64,
         lse_stride_s: fx.Int64,
+        len_cumulative: fx.Int32,
     ):
         head = fx.Int64(gpu.block_idx.x)
         tile = fx.Int64(gpu.block_idx.y)
@@ -2564,11 +2614,15 @@ def build_flash_attn_func_aiw_module_primary(meta, knobs):
         group = tid // fx.Int64(64)
         # This sequence's length, clamped to [0, Max_seqlen_q] as the main kernel
         # clamps it; with no array, every row is live and nothing is written.
-        length = fmha.cond_load(
-            fx.Int64(fx.ptrtoint(seqlens)) != fx.Int64(0),
-            fmha.seqinfo_addr(seqlens, seq),
-            fx.Int32(max_seqlen_q),
+        _has_seqlens = fx.Int64(fx.ptrtoint(seqlens)) != fx.Int64(0)
+        _is_cu = _has_seqlens & (fx.Int32(len_cumulative) != fx.Int32(0))
+        _cur = fmha.cond_load(
+            _has_seqlens, fmha.seqinfo_addr(seqlens, seq), fx.Int32(max_seqlen_q)
         )
+        _nxt = fmha.cond_load(
+            _is_cu, fmha.seqinfo_addr(seqlens, seq + fx.Int32(1)), fx.Int32(0)
+        )
+        length = fmha.common_utils.ssel(_is_cu, _nxt - _cur, _cur)
         length = (length < fx.Int32(0)).select(fx.Int32(0), length)
         length = (length > fx.Int32(max_seqlen_q)).select(
             fx.Int32(max_seqlen_q), length
@@ -2663,6 +2717,14 @@ def build_flash_attn_func_aiw_module_primary(meta, knobs):
         lse_stride_b: fx.Int64,
         lse_stride_h: fx.Int64,
         lse_stride_s: fx.Int64,
+        seqinfo_v1: fx.Pointer,
+        seqinfo_o1: fx.Pointer,
+        seqinfo_lse: fx.Pointer,
+        q_off_mul: fx.Int64,
+        k_off_mul: fx.Int64,
+        v_off_mul: fx.Int64,
+        o_off_mul: fx.Int64,
+        lse_off_mul: fx.Int64,
         stream: fx.Stream = fx.Stream(None),
     ):
         ctx = CompilationContext.get_current()
@@ -2731,6 +2793,14 @@ def build_flash_attn_func_aiw_module_primary(meta, knobs):
             lse_stride_b,
             lse_stride_h,
             lse_stride_s,
+            seqinfo_v1,
+            seqinfo_o1,
+            seqinfo_lse,
+            q_off_mul,
+            k_off_mul,
+            v_off_mul,
+            o_off_mul,
+            lse_off_mul,
         )
 
         if const_expr(WAVES_PER_EU is not None):
@@ -2812,6 +2882,7 @@ def build_flash_attn_func_aiw_module_primary(meta, knobs):
             lse_stride_b,
             lse_stride_h,
             lse_stride_s,
+            fx.Int32(0),
         )
         padfill.launch(
             grid=(fx.Index(num_head_q), fx.Index(1), nseq_idx),
@@ -3009,6 +3080,14 @@ def build_flash_attn_func_aiw_module_primary(meta, knobs):
                 _sb3,
                 int(V.shape[1]),
                 *_lse_st,
+                _sk1 if _sk1 != abi.NULL_PTR else _sk0,
+                _sq1 if _sq1 != abi.NULL_PTR else _sq0,
+                _sq1 if _sq1 != abi.NULL_PTR else _sq0,
+                st[2],
+                st[5],
+                st[8],
+                st[11],
+                _lse_st[2],
             ),
             _hold,
             stream,
@@ -3027,9 +3106,12 @@ def build_flash_attn_func_aiw_module_primary(meta, knobs):
     def _compile(*args, **kwargs):
         """AOT-compile the same call `_launch` would dispatch."""
         packed, _hold, stream = _args(*args, **kwargs)
-        return flyc.compile(launch_flash_attn_aiw, *packed, fx.Stream(stream))
+        return flyc.compile(
+            launch_flash_attn_aiw, *packed, fx.Stream(stream), compile_only=True
+        )
 
     _launch.compile = _compile
+    _launch.compile_hints = launch_flash_attn_aiw.compile_hints
     # Still attached to the launcher, for the callers and tests that reach them
     # that way -- but they now forward to `fmha_abi_gfx1201`, which is the one
     # copy of the wire spec. The old comment claimed they closed over
