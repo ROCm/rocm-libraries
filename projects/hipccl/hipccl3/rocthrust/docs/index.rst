@@ -33,6 +33,7 @@ The rocThrust project is located in https://github.com/ROCm/rocm-libraries/tree/
     * :doc:`Add rocThrust to a CMake project <./how-to/use-rocThrust-in-a-project>`
     * :doc:`Run tests on multiple GPUs <./how-to/run-rocThrust-tests-on-multiple-gpus>`
     * :doc:`Use HIPSTDPAR <./how-to/rocThrust-hipstdpar>`
+    * :doc:`Resolve "Could not find libhipcxx!" <./how-to/rocThrust-libhipcxx-not-found>`
 
   .. grid-item-card:: Reference
 

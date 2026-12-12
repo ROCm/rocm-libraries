@@ -33,6 +33,8 @@ subtrees:
     title: Run tests on multiple GPUs
   - file: how-to/rocThrust-hipstdpar
     title: Use HIPSTDPAR
+  - file: how-to/rocThrust-libhipcxx-not-found
+    title: Resolve "Could not find libhipcxx!"
 
 - caption: Reference
   entries:

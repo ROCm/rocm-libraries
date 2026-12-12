@@ -43,6 +43,10 @@ Documentation for rocThrust available at
 * Fixed `thrust::copy_if` on value types of 512 bytes or more: it launched its scatter kernel on the NULL stream instead of the execution policy's stream, wrote out of bounds once more than 255 elements were selected, and read out of bounds on empty input.
 * Fixed build failures when libhipcxx is not on the include path. The OMP and TBB backends included `<cuda/std/...>` headers directly and `thrust/unique_ptr.h` included `<compare>` unconditionally. They now use the standard library fallback, and `<compare>` is only included for C++20 and later.
 
+### Known issues
+
+* Builds that include rocThrust headers can fail with `Could not find libhipcxx!` when `/opt/rocm/include/hipccl` is not on the compiler's include path. This mainly affects builds that don't use CMake, or that don't link the `roc::rocthrust` CMake target. Add `-I/opt/rocm/include/hipccl` to the compile command, or link `roc::rocthrust`. A compiler change that adds this directory to the default include path is being worked on. For details, see [Resolving "Could not find libhipcxx!"](https://github.com/ROCm/rocm-libraries/blob/develop/projects/hipccl/hipccl3/rocthrust/docs/how-to/rocThrust-libhipcxx-not-found.rst).
+
 ## rocThrust 5.0.0 for ROCm 10.2.0
 
 ### Added
