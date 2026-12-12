@@ -10,6 +10,9 @@ Full documentation for hipSOLVER is available at the [hipSOLVER Documentation](h
 ### Removed
 ### Optimized
 ### Resolved issues
+
+* Added missing tests for hipsolverDnXpotrf and hipsolverDnXpotrs.
+
 ### Known issues
 ### Upcoming changes
 
