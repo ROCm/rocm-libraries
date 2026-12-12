@@ -58,10 +58,9 @@ struct QrTdmPingPongQuantScaleStaging
 // heads, packed GQA; else one head), and rows past `rows` take the last one's.
 //
 // The K/V scales of a trip are staged in LDS (QrTdmPingPongQuantScaleStaging, the region the
-// pipeline hands to Begin), three buffers in turn:
-// the block copies trip i + 2's with async global->LDS loads in trip i, once trip i - 1 has
-// read the buffer and trip i its own (IssueTrip), and the barrier of trip i + 2 makes them
-// visible (WaitTrip before it). The copies are issued two trips ahead of their barrier.
+// pipeline hands to Begin), three buffers in turn: the block copies trip i + 2's with async
+// global->LDS loads in trip i, once trip i - 1 has read the buffer and trip i its own
+// (IssueTrip), and the barrier of trip i + 2 makes them visible (WaitTrip before it).
 // The copies go out once the trip has read its own scales (ReadTrip, PinTrip): read at the
 // gemms instead, each read's dscnt wait would also retire the K/V fragment reads ahead of it,
 // and the reads could not move above copies into the same LDS.
@@ -151,7 +150,6 @@ struct QrTdmPingPongQuantScales
     CK_TILE_DEVICE static array<index_t, N> SpanRows()
     {
         array<index_t, N> rows{};
-        index_t i            = 0;
         constexpr auto spans = Tile::get_distributed_spans();
         sweep_tile_span(spans[number<0>{}], [&](auto idx0) {
             index_t r = 0;
@@ -160,7 +158,7 @@ struct QrTdmPingPongQuantScales
                                                            make_tuple(idx0, idx1))
                         .at(number<0>{});
             });
-            rows(i++) = r;
+            rows(detail::qr_tdm_tile_span_position(spans[number<0>{}], idx0)) = r;
         });
         return rows;
     }
@@ -411,15 +409,15 @@ struct QrTdmPingPongQuantScales
         {
             constexpr auto spans = SaccTile::get_distributed_spans();
             // each column's k descale (any row of the column names its key: the first)
-            constexpr index_t kCols = detail::tile_span_size(spans[number<1>{}]);
+            constexpr index_t kCols = detail::qr_tdm_tile_span_size(spans[number<1>{}]);
             [[maybe_unused]] array<float, kCols> k_col{};
             if constexpr(kBlock)
             {
                 const auto* k = reinterpret_cast<const float*>(Trip(trip));
                 sweep_tile_span(spans[number<0>{}], [&](auto idx0) {
-                    if constexpr(detail::tile_span_position(spans[number<0>{}], idx0) == 0)
+                    if constexpr(detail::qr_tdm_tile_span_position(spans[number<0>{}], idx0) == 0)
                         sweep_tile_span(spans[number<1>{}], [&](auto idx1) {
-                            k_col(detail::tile_span_position(spans[number<1>{}], idx1)) =
+                            k_col(detail::qr_tdm_tile_span_position(spans[number<1>{}], idx1)) =
                                 k[get_x_indices_from_distributed_indices(
                                       SaccTile::get_tile_distribution(), make_tuple(idx0, idx1))
                                       .at(number<1>{})];
@@ -431,7 +429,7 @@ struct QrTdmPingPongQuantScales
                 sweep_tile_span(spans[number<1>{}], [&](auto idx1) {
                     if constexpr(kBlock)
                         s_acc(make_tuple(idx0, idx1)) *=
-                            f * k_col[detail::tile_span_position(spans[number<1>{}], idx1)];
+                            f * k_col[detail::qr_tdm_tile_span_position(spans[number<1>{}], idx1)];
                     else
                         s_acc(make_tuple(idx0, idx1)) *= f;
                 });

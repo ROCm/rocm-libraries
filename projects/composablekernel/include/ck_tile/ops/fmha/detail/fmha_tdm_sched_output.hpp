@@ -100,7 +100,7 @@ static_assert(FmhaTdmSchedOutputFragmentsFor<4, 1>::kNumFragments == 8 &&
 
 // The O tile through the K0 slot (fmha_store_o_tile_async_from_lds), its stores waited for:
 // the workgroup's LDS must not be released while they still read it.
-template <typename FmhaPipeline, index_t AsyncStoreBytes, typename ODataType, typename OAccTile>
+template <typename FmhaPipeline, typename ODataType, typename OAccTile>
 CK_TILE_DEVICE void fmha_tdm_sched_store_o_tile_async_from_lds(void* o_lds,
                                                                ODataType* o_tile_ptr,
                                                                index_t stride_o,
@@ -109,11 +109,12 @@ CK_TILE_DEVICE void fmha_tdm_sched_store_o_tile_async_from_lds(void* o_lds,
 {
     constexpr index_t kM           = FmhaPipeline::kM0;
     constexpr index_t kN           = FmhaPipeline::kN1;
-    constexpr index_t kLdsRowElems = kN + AsyncStoreBytes / sizeof(ODataType);
+    constexpr index_t kStoreBytes  = kFmhaOTileAsyncStoreBytes;
+    constexpr index_t kLdsRowElems = kN + kStoreBytes / sizeof(ODataType);
     static_assert(kM * kLdsRowElems * sizeof(ODataType) <= FmhaPipeline::Policy::kKFootprintBytes,
                   "O staging must fit in the K0 slot");
-    static_assert(kLdsRowElems * sizeof(ODataType) % AsyncStoreBytes == 0);
-    static_assert(FmhaPipeline::Policy::GetLdsOffsetK0() % AsyncStoreBytes == 0);
+    static_assert(kLdsRowElems * sizeof(ODataType) % kStoreBytes == 0);
+    static_assert(FmhaPipeline::Policy::GetLdsOffsetK0() % kStoreBytes == 0);
 
     // K0 is reused: wait for every wave's TDM writes and LDS reads of it.
     s_wait_tensorcnt<0>();

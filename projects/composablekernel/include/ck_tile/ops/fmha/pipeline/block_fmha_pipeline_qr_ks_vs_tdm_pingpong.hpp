@@ -12,8 +12,10 @@
 #include "ck_tile/ops/fmha/pipeline/block_fmha_pipeline_qr_ks_vs_tdm_pingpong_quant_scale.hpp"
 #include "ck_tile/ops/reduce/block/block_reduce.hpp"
 
-// 1 in a translation unit built in the compiler's expert scheduling mode
-// (-mllvm -amdgpu-expert-scheduling-mode): the build defines it together with that option.
+// 1 in a translation unit that the example's per-source options
+// (ck_tile_fmha_fwd_get_source_compile_options) put in the compiler's expert scheduling mode
+// (-mllvm -amdgpu-expert-scheduling-mode): they define it together with the option. A build
+// that passes the option to every translation unit by other means leaves it 0.
 #ifndef CK_TILE_FMHA_FWD_EXPERT_SCHEDULING
 #define CK_TILE_FMHA_FWD_EXPERT_SCHEDULING 0
 #endif
@@ -81,11 +83,11 @@ struct QrTdmPingPongLdsReadSchedule
 
 // qr_tdm with a whole-tile K ping/pong, for gfx1250 fp16/bf16 and fp8 (fp8 P): trip i reads K
 // buffer (i & 1) while the TDM fills the other with tile i + 1 (the 16-row tiles hold one K
-// buffer, refilled once the QK gemm has read it). V streams through one buffer under
-// the QK gemm, or, where QrTdmPingPongTileSchedule takes a second V buffer, through two with
-// V_{i+1} issued a whole trip ahead. It shares qr_tdm's problem; the gemms, register layouts and
-// LDS layout (see BlockFmhaPipelineQRKSVSTdmPingPongPolicy and its base policy) and the main loop
-// are its own.
+// buffer, refilled once the QK gemm has read it). V streams through one buffer under the QK
+// gemm, or, where the layout holds two (Layout::kDoubleV), through two with V_{i+1} issued a
+// whole trip ahead. It shares qr_tdm's problem; the gemms, register layouts and LDS layout
+// (see BlockFmhaPipelineQRKSVSTdmPingPongPolicy and its base policy) and the main loop are
+// its own.
 template <typename Problem_,
           typename Policy_          = BlockFmhaPipelineQRKSVSTdmPingPongPolicy,
           typename LdsReadSchedule_ = QrTdmPingPongLdsReadSchedule<>>
@@ -239,8 +241,14 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     static constexpr bool kTakesQuantScaleArgs         = true;
     static constexpr bool kTakesMergedHeadRows         = true;
     static constexpr bool kUsesLongestFirstCausalOrder = true;
-    static constexpr bool kStoresWholeOTilesUnchecked  = true;
-    static constexpr bool kTakesGroupBatchKargs        = true;
+    // The Q tiles from which that order takes qr_tdm_sched's XCD grouping (0: never). FP8
+    // needs four: with fewer, its 128-row tiles leave an XCD too few workgroups to balance.
+    static constexpr index_t kXcdCausalMinQTiles =
+        Problem::QScaleEnum == BlockAttentionQuantScaleEnum::MX
+            ? 0
+            : (sizeof(typename Problem::QDataType) == 2 ? 2 : 4);
+    static constexpr bool kStoresWholeOTilesUnchecked = true;
+    static constexpr bool kTakesGroupBatchKargs       = true;
 
     static_assert(detail::is_qr_tdm_pingpong_qkv_v<Problem>,
                   "qr_tdm_pingpong: fp16/bf16, or fp8 Q/K/V and P");
@@ -319,12 +327,12 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                                              BlockFmhaShape::Gemm1WarpTile::at(I1)) ==
                           0,
                   "qr_tdm_pingpong: the warps on N need whole warp tiles of K rows and V columns");
-    // The 16-row tile spends its four warps on the trip's keys and V's
-    // columns, kKeyWarps x (4 / kKeyWarps) (flash decoding inside the block): gemm_0's warps
-    // on N take whole key ranges (warp w the w-th of kKeyWarps, repeated for each column
-    // range), gemm_1's warps on K the same ones and on N V's columns, and each warp runs its
-    // own softmax and holds its own row maxima, row sums and O over its keys, merged once
-    // after the main loop (MergeKeySplit). A trip exchanges nothing between the warps.
+    // The 16-row tile spends its four warps on the trip's keys and V's columns, kKeyWarps x
+    // (4 / kKeyWarps) (flash decoding inside the block): gemm_0's warps on N take whole key
+    // ranges (warp w the w-th of kKeyWarps, repeated for each column range), gemm_1's warps on
+    // K the same ones and on N V's columns, and each warp runs its own softmax and holds its
+    // own row maxima, row sums and O over its keys, merged once after the main loop
+    // (MergeKeySplit). A trip exchanges nothing between the warps.
     // Where not even two warps' keys fit (d512: kKeyWarps 1), gemm_0's warps on N take the
     // trip's keys and exchange S through LDS, each warp then softmaxing whole rows for its V
     // columns (kExchangeS): on a 512-byte Q/K row, in place of each warp's own QK gemm over
@@ -360,7 +368,8 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     // trip out of expert scheduling mode: the hardware, not the compiler, orders their ALU
     // dependencies.
     static_assert(!CK_TILE_FMHA_FWD_EXPERT_SCHEDULING || kFp8P || !kStoreLSE || kRowMaxBySum,
-                  "qr_tdm_pingpong: this instance is not built in expert scheduling mode");
+                  "qr_tdm_pingpong: ck_tile_fmha_fwd_get_source_compile_options must leave "
+                  "this instance out of expert scheduling mode");
     // An fp8 P (kFp8P) is rounded for gemm_1, and l sums the rounded values gemm_1 takes, on
     // the matrix unit: P times a column of ones, whole rows that need no lane sync. The
     // unrounded sum would count what e4m3 flushes (p below 2^-16 of the row max) and bias
@@ -386,9 +395,9 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
         ((kPlainSoftmaxTile && BlockFmhaShape::kM0 >= 128) ||
          (LdsReadSchedule::kPrefetchNextSliceMinRows > 0 &&
           BlockFmhaShape::kM0 >= LdsReadSchedule::kPrefetchNextSliceMinRows));
-    // Main-loop trips split into unmasked interior ones and masked edge ones (see run_trip),
-    // for the masks: without one the only edge trip is a partial last tile, kept as a
-    // branch: a second copy of the trip takes registers.
+    // Under a mask the main-loop trips split into unmasked interior ones and masked edge ones
+    // (see run_trip). Without a mask the only edge trip is a partial last tile, which stays a
+    // branch inside the one trip body: a second copy of the trip takes registers.
     // Without sink tokens, whose tiles lead the key range, every mask here is a band.
     static constexpr bool kSplitEdgeTrips = !kHasSink && FmhaMask::IsMasking;
     static constexpr bool kKReadsTwoSlicesAhead =
@@ -416,7 +425,6 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     // The persistent option (BlockFmhaPipelineQRKSVSTdmPingPongPersistentPolicy): FmhaFwdKernel
     // runs RunItems over a workgroup's items.
     static constexpr bool kPersistent = Policy::kPersistent;
-    static constexpr index_t kRounds  = Policy::kRounds;
     // GQA's query heads of a KV head in clusters of this many, multicasting K / V (0: none;
     // BlockFmhaPipelineQRKSVSTdmPingPongHeadClusterPolicy)
     static constexpr index_t kHeadCluster = Policy::kHeadCluster;
@@ -428,12 +436,14 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                     : kBlockPerCuTile;
     static_assert(Problem::kBlockPerCu == -1 || kBlockPerCu == Problem::kBlockPerCu,
                   "qr_tdm_pingpong: the tile holds the blocks a CU its problem names");
+    static_assert(kBlockPerCu * Layout::kArenaBytes <= detail::kQrTdmCuLdsBytes,
+                  "qr_tdm_pingpong: the resident blocks' arenas fit a CU's LDS");
     // The persistent option's grid, in workgroups, on a device of num_cus CUs: a workgroup a
     // slot (kBlockPerCu a CU), the batches split evenly between them (see
     // FmhaFwdKernel::run_persistent_), in one round of workgroups. Jagged batches past
     // Policy::kRoundsMinKeys keys a batch (keys_per_batch, the average) even out over
-    // kRounds of them, which the dispatcher hands out as slots free up; uniform_lengths (the
-    // caller's hint) keeps one. A multiple of the heads: workgroups w and w + 1 take the same
+    // Policy::kRounds of them, which the dispatcher hands out as slots free up; uniform_lengths
+    // (the caller's hint) keeps one. A multiple of the heads: workgroups w and w + 1 take the same
     // batches' heads.
     CK_TILE_HOST static constexpr index_t PersistentGridSize(index_t num_cus,
                                                              index_t num_batch,
@@ -444,13 +454,15 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
         static_assert(kPersistent,
                       "qr_tdm_pingpong: PersistentGridSize takes the persistent policy");
         const index_t rounds =
-            keys_per_batch > Policy::kRoundsMinKeys && !uniform_lengths ? kRounds : 1;
+            keys_per_batch > Policy::kRoundsMinKeys && !uniform_lengths ? Policy::kRounds : 1;
         const index_t slots = num_cus * kBlockPerCu * rounds;
         return num_head * min(num_batch, max(slots / num_head, index_t{1}));
     }
-    static_assert(!kPersistent ||
-                      (!FmhaMask::IsMasking && kDoubleV && kUsesUntransposedVKernelPath),
+    static_assert(!kPersistent || (!FmhaMask::IsMasking && kDoubleV),
                   "qr_tdm_pingpong: the persistent option takes the unmasked double-V tile");
+    // (an item's O leaves in whole tile rows of kN1 columns: fmha_store_o_tile_async_from_lds)
+    static_assert(!kPersistent || !kPadHeadDimV,
+                  "qr_tdm_pingpong: the persistent option stores whole O rows");
     // (RunItems passes no bias, dropout, soft cap or scales)
     static_assert(!kPersistent ||
                       (BiasEnum == BlockAttentionBiasEnum::NO_BIAS && !kHasDropout &&
@@ -536,9 +548,9 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                     if constexpr(!kSyncLanes && kN >= 4 &&
                                  RowPairsAdjacent<PComputeTensor>(idx0, ids))
                     {
-                        // the row summed as register pairs (v_pk_add_f32 of
-                        // neighbouring registers): pair j of the row is the thread-buffer
-                        // elements offs[2j], offs[2j + 1] (built from the two elements)
+                        // the row summed as register pairs (v_pk_add_f32 of neighbouring
+                        // registers): pair j of the row is the thread-buffer elements
+                        // offs[2j], offs[2j + 1] (built from the two elements)
                         constexpr auto offs = SortedRowOffsets<PComputeTensor>(idx0, ids);
                         const auto& buf     = p_compute.get_thread_buffer();
                         const auto pair     = [&](auto j) {
@@ -653,9 +665,10 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
             __builtin_amdgcn_s_setprio(kGemm ? 1 : 0);
     }
 
-    // A trip of the main loop issues its transfers and runs RunQkStage, the score scaling,
-    // bias and mask (ApplyScaleAndBias, MaskScores), RunSoftmaxStage and RunPvStage; the sink
-    // and the LSE / O finalization follow the loop (MergeSink, StoreLse, NormalizeO).
+    // A trip of the main loop issues its transfers and runs its QK gemm (run_qk_stage in
+    // operator()), the score scaling, bias and mask (ApplyScaleAndBias, MaskScores),
+    // RunSoftmaxStage and RunPvStage; the sink and the LSE / O finalization follow the loop
+    // (MergeSink, StoreLse, NormalizeO).
 
     // Scheduling groups that issue the WMMAs' B-operand reads kAheadWmma WMMAs ahead: a
     // prelude of kAheadWmma WMMAs' reads, then one WMMA and the reads of the WMMA
@@ -1191,11 +1204,11 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
             return mask.IsEdgeTile(q_row0, k_start, number<kM0>{}, number<kN0>{});
     }
 
-    // The key split's merge (kKeySplit): each warp's row maxima m_base, row sums l and
-    // o_acc cover its own keys; the block's are M = max over the warps of
-    // m_base and the sums of l and O, each warp's scaled by 2^(m_base - M) (0 for a warp
-    // whose rows saw no score). Through LDS, once after the main loop; every warp ends up
-    // with the merged values of its V columns (o_acc is replicated over the key warps).
+    // The key split's merge (kKeySplit): each warp's row maxima m_base, row sums l and o_acc
+    // cover its own keys; the block's are M = max over the warps of m_base and the sums of l
+    // and O, each warp's scaled by 2^(m_base - M) (0 for a warp whose rows saw no score).
+    // Through LDS, once after the main loop; every warp ends up with the merged values of its
+    // V columns (o_acc is replicated over the key warps).
     template <typename RowTile, typename OAccTile>
     CK_TILE_DEVICE static void MergeKeySplit(
         RowTile& m_base, RowTile& l, OAccTile& o_acc, void* smem_arena, float scale_s, float o_unit)
@@ -1355,101 +1368,6 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     static constexpr index_t kPvSlices = kN0 / kK1;
     static_assert(1 <= kQkSlices && 1 <= kPvSlices);
 
-    // A trip's QK gemm: s_acc = Q K^T over the kK0 slices of the K buffer under
-    // k_lds_read_window, which it leaves at the first slice. With kPrefetchNextSlice k_tile
-    // holds the first slice, read at the loop head.
-    template <typename QTile, typename KLdsWindow, typename KTile, typename SAcc>
-    CK_TILE_DEVICE static void RunQkStage(const QuantScales& quant_scales,
-                                          const QTile& q_tile,
-                                          KLdsWindow& k_lds_read_window,
-                                          KTile& k_tile,
-                                          SAcc& s_acc,
-                                          index_t trip)
-    {
-        constexpr auto gemm_0 = Policy::template GetQKBlockGemm<Problem>();
-        const auto q_slice    = [&](auto i_k0) {
-            return get_slice_tile(
-                q_tile, sequence<0, i_k0 * kK0>{}, sequence<kM0, (i_k0 + 1) * kK0>{});
-        };
-        clear_tile(s_acc); // initialize C
-
-        // V stays in flight under this gemm until the wait before gemm_1.
-        if constexpr(!kPrefetchNextSlice)
-            k_tile = load_tile(k_lds_read_window);
-
-        if constexpr(kKReadsTwoSlicesAhead)
-        {
-            // slice i's WMMAs run under the reads of slice i + 2; k_tile holds
-            // slice 0, read at the loop head
-            move_tile_window(k_lds_read_window, {0, kK0});
-            auto k_tile_1 = load_tile(k_lds_read_window);
-            static_for<0, kQkSlices, 1>{}([&](auto i_k0) {
-                if constexpr(i_k0 + 2 < kQkSlices)
-                {
-                    move_tile_window(k_lds_read_window, {0, kK0});
-                    auto k_tile_2 = load_tile(k_lds_read_window);
-                    quant_scales.RunQkGemm(gemm_0, s_acc, q_slice(i_k0), k_tile, i_k0, trip);
-                    SchedSliceUnderNextSliceReads<QkGemm::MIterPerWarp,
-                                                  QkGemm::MIterPerWarp * QkGemm::NIterPerWarp,
-                                                  i_k0.value == 0,
-                                                  kKReadsPerFragment>();
-                    k_tile   = k_tile_1;
-                    k_tile_1 = k_tile_2;
-                }
-                else
-                {
-                    quant_scales.RunQkGemm(gemm_0, s_acc, q_slice(i_k0), k_tile, i_k0, trip);
-                    if constexpr(i_k0 + 2 == kQkSlices)
-                    {
-                        __builtin_amdgcn_sched_barrier(0);
-                        k_tile = k_tile_1;
-                    }
-                }
-            });
-            move_tile_window(k_lds_read_window, {0, -kK0 * (kQkSlices - 1)});
-        }
-        else
-        {
-            if constexpr(1 < kQkSlices)
-            {
-                static_for<0, kQkSlices - 1, 1>{}([&](auto i_k0) {
-                    // loop over along the [K]ey head dimension
-                    move_tile_window(k_lds_read_window, {0, kK0});
-                    auto k_tile_switch = load_tile(k_lds_read_window);
-
-                    quant_scales.RunQkGemm(gemm_0, s_acc, q_slice(i_k0), k_tile, i_k0, trip);
-                    if constexpr(kPrefetchNextSlice)
-                    {
-                        SchedSliceUnderNextSliceReads<QkGemm::MIterPerWarp,
-                                                      QkGemm::MIterPerWarp * QkGemm::NIterPerWarp,
-                                                      i_k0.value == 0,
-                                                      kKReadsPerFragment>();
-                    }
-
-                    k_tile = k_tile_switch;
-                });
-                // move back to the origin
-                move_tile_window(k_lds_read_window, {0, -kK0 * (kQkSlices - 1)});
-            }
-
-            quant_scales.RunQkGemm(gemm_0,
-                                   s_acc,
-                                   q_slice(number<kQkSlices - 1>{}),
-                                   k_tile,
-                                   number<kQkSlices - 1>{},
-                                   trip);
-        }
-
-        // Software-pipeline the K reads ahead of their consumer (TileSchedule::kReadAheadWmma);
-        // left alone the scheduler waits on dscnt before every WMMA.
-        static_assert(QkGemm::WarpGemm::kK == kK0, "one K iteration per QK warp gemm");
-        if constexpr(!kPrefetchNextSlice)
-            SchedReadsAheadOfWmma<QkGemm::MIterPerWarp,
-                                  QkGemm::MIterPerWarp * QkGemm::NIterPerWarp * kQkSlices,
-                                  TileSchedule::kReadAheadWmma,
-                                  kKReadsPerFragment>();
-    }
-
     // row += part, row by row (part: a row tile with l's rows)
     template <typename RowTile, typename Part>
     CK_TILE_DEVICE static void AddToRows(RowTile& rows, const Part& part)
@@ -1481,10 +1399,11 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
         else
         {
             sweep_tile_span(s_spans[I0], [&](auto idx0) {
-                constexpr index_t kCols = detail::tile_span_size(s_spans[I1]);
+                constexpr index_t kCols = detail::qr_tdm_tile_span_size(s_spans[I1]);
                 array<SMPLComputeDataType, kCols> v{};
                 sweep_tile_span(s_spans[I1], [&](auto idx1) {
-                    v(detail::tile_span_position(s_spans[I1], idx1)) = s[make_tuple(idx0, idx1)];
+                    v(detail::qr_tdm_tile_span_position(s_spans[I1], idx1)) =
+                        s[make_tuple(idx0, idx1)];
                 });
                 m_local(make_tuple(idx0)) = PairwiseMax<0, kCols>(v);
             });
@@ -1523,14 +1442,13 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
         }
     }
 
-    // o_acc and l stay normalised to m_base, the row max as of the last rebase, and are
-    // rescaled when a tile raises a row max by more than a factor of 2^0.75
-    // (kRebaseThreshold, log2): p stays below 2^0.75 (an fp8 P's range, see kPExp2Offset),
-    // and a row's largest p is 1 (exact in the 16-bit P) unless its max rose less than that,
-    // when the old largest still weighs over half of it. A base that trails the row max
-    // further would leave the largest p well above 1, rounded in the 16-bit P; a raise below
-    // the threshold keeps the base. The gap uses the raw maxima: a row whose m_base is -inf
-    // always rebases, a fully masked row (NaN gap) never does.
+    // o_acc and l stay normalised to m_base, the row max as of the last rebase, and are rescaled
+    // when a tile raises a row max by more than a factor of 2^0.75 (kRebaseThreshold, log2): p
+    // stays below 2^0.75 (an fp8 P's range, see kPExp2Offset), and a row's largest p is 1 (exact in
+    // the 16-bit P) unless its max rose less than that, when the old largest still weighs over half
+    // of it. A base that trails the row max further would leave the largest p well above 1, rounded
+    // in the 16-bit P; a raise below the threshold keeps the base. The gap uses the raw maxima: a
+    // row whose m_base is -inf always rebases, a fully masked row (NaN gap) never does.
     template <typename RowTile, typename OAcc>
     CK_TILE_DEVICE static void RebaseRows(const RowTile& m,
                                           RowTile& m_base,
@@ -1644,7 +1562,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                 randval_lds, kv_tile_start, p_compute, randval_window);
         }
         auto p_tile = [&]() {
-            if constexpr(kRowMaxBySum && kEarlyPConvert)
+            if constexpr(kEarlyPConvert)
                 return p_tile_early;
             else
                 return RepackPForGemm1<PvGemm>(CastP(p_compute));
@@ -1712,12 +1630,11 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                 {
                     gemm_1_slice(i_k1, v_tile);
 
-                    // loop over along the [V]alue Sequence length
+                    // the next kK1 slice of V
                     move_tile_window(v_lds_read_window, multi_index<2>{kK1, 0});
                     v_tile = load_tile_transpose(v_lds_read_window);
                 }
             });
-            // move back to the origin
             move_tile_window(v_lds_read_window, multi_index<2>{-kK1 * (kPvSlices - 1), 0});
         }
 
@@ -1732,7 +1649,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
         else
             gemm_1_slice(number<kPvSlices - 1>{}, v_tile);
 
-        // V reads run ahead as for K (RunQkStage).
+        // V reads run ahead as for K (run_qk_stage in operator()).
         static_assert(PvGemm::WarpGemm::kK * PvGemm::KIterPerWarp * PvGemm::KWarp == kK1,
                       "a PV slice is whole warp gemms on every warp on K");
         if constexpr(!kPrefetchNextSlice)
@@ -2089,6 +2006,96 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
         }
         // One trip of the main loop. Only edge trips (kEdgeTrip) carry the score mask: a
         // branch for it inside every trip's body would split every trip's schedule in two.
+        // A trip's QK gemm: s_acc = Q K^T over the kK0 slices of the K buffer under
+        // k_lds_read_window, which it leaves at the first slice. With kPrefetchNextSlice k_tile
+        // holds the first slice, read at the loop head.
+        const auto run_qk_stage = [&](auto& k_tile) {
+            const auto q_slice = [&](auto i_k0) {
+                return get_slice_tile(
+                    q_tile, sequence<0, i_k0 * kK0>{}, sequence<kM0, (i_k0 + 1) * kK0>{});
+            };
+            clear_tile(s_acc);
+
+            // V stays in flight under this gemm until the wait before gemm_1.
+            if constexpr(!kPrefetchNextSlice)
+                k_tile = load_tile(k_lds_read_window);
+
+            if constexpr(kKReadsTwoSlicesAhead)
+            {
+                // slice i's WMMAs run under the reads of slice i + 2; k_tile holds slice 0, read
+                // at the loop head
+                move_tile_window(k_lds_read_window, {0, kK0});
+                auto k_tile_1 = load_tile(k_lds_read_window);
+                static_for<0, kQkSlices, 1>{}([&](auto i_k0) {
+                    if constexpr(i_k0 + 2 < kQkSlices)
+                    {
+                        move_tile_window(k_lds_read_window, {0, kK0});
+                        auto k_tile_2 = load_tile(k_lds_read_window);
+                        quant_scales.RunQkGemm(
+                            gemm_0, s_acc, q_slice(i_k0), k_tile, i_k0, i_total_loops);
+                        SchedSliceUnderNextSliceReads<QkGemm::MIterPerWarp,
+                                                      QkGemm::MIterPerWarp * QkGemm::NIterPerWarp,
+                                                      i_k0.value == 0,
+                                                      kKReadsPerFragment>();
+                        k_tile   = k_tile_1;
+                        k_tile_1 = k_tile_2;
+                    }
+                    else
+                    {
+                        quant_scales.RunQkGemm(
+                            gemm_0, s_acc, q_slice(i_k0), k_tile, i_k0, i_total_loops);
+                        if constexpr(i_k0 + 2 == kQkSlices)
+                        {
+                            __builtin_amdgcn_sched_barrier(0);
+                            k_tile = k_tile_1;
+                        }
+                    }
+                });
+                move_tile_window(k_lds_read_window, {0, -kK0 * (kQkSlices - 1)});
+            }
+            else
+            {
+                if constexpr(1 < kQkSlices)
+                {
+                    static_for<0, kQkSlices - 1, 1>{}([&](auto i_k0) {
+                        // the next kK0 slice of K
+                        move_tile_window(k_lds_read_window, {0, kK0});
+                        auto k_tile_switch = load_tile(k_lds_read_window);
+
+                        quant_scales.RunQkGemm(
+                            gemm_0, s_acc, q_slice(i_k0), k_tile, i_k0, i_total_loops);
+                        if constexpr(kPrefetchNextSlice)
+                        {
+                            SchedSliceUnderNextSliceReads<QkGemm::MIterPerWarp,
+                                                          QkGemm::MIterPerWarp *
+                                                              QkGemm::NIterPerWarp,
+                                                          i_k0.value == 0,
+                                                          kKReadsPerFragment>();
+                        }
+
+                        k_tile = k_tile_switch;
+                    });
+                    move_tile_window(k_lds_read_window, {0, -kK0 * (kQkSlices - 1)});
+                }
+
+                quant_scales.RunQkGemm(gemm_0,
+                                       s_acc,
+                                       q_slice(number<kQkSlices - 1>{}),
+                                       k_tile,
+                                       number<kQkSlices - 1>{},
+                                       i_total_loops);
+            }
+
+            // Software-pipeline the K reads ahead of their consumer (TileSchedule::kReadAheadWmma);
+            // left alone the scheduler waits on dscnt before every WMMA.
+            static_assert(QkGemm::WarpGemm::kK == kK0, "one K iteration per QK warp gemm");
+            if constexpr(!kPrefetchNextSlice)
+                SchedReadsAheadOfWmma<QkGemm::MIterPerWarp,
+                                      QkGemm::MIterPerWarp * QkGemm::NIterPerWarp * kQkSlices,
+                                      TileSchedule::kReadAheadWmma,
+                                      kKReadsPerFragment>();
+        };
+
         const auto run_trip = [&](auto edge_trip) {
             constexpr bool kEdgeTrip = decltype(edge_trip)::value;
             // trip i reads K buffer (i & 1) and stages trip i+1 into the other
@@ -2182,7 +2189,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
 
             // STAGE 1, QK gemm
             SetGemmPriority<true, kEdgeTrip, TripPhase::QkGemm>();
-            RunQkStage(quant_scales, q_tile, k_lds_read_window, k_tile, s_acc, i_total_loops);
+            run_qk_stage(k_tile);
             SetGemmPriority<false, kEdgeTrip, TripPhase::QkGemm>();
             if constexpr(kSingleK)
             {

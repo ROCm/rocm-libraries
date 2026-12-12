@@ -58,14 +58,11 @@ CK_TILE_DEVICE void qr_tdm_reduce_row_sync(Tensor& tensor, const ReduceFunc& red
     }
 }
 
-// The resident blocks a CU of a qr_tdm or qr_tdm_pingpong kernel: the problem's, or (-1)
-// by its head dim, score bias and query rows.
+// The resident blocks a CU of a qr_tdm tile by its head dim, score bias and query rows.
 template <typename Problem>
-CK_TILE_HOST_DEVICE constexpr index_t qr_tdm_block_per_cu()
+CK_TILE_HOST_DEVICE constexpr index_t qr_tdm_tile_block_per_cu()
 {
     using Shape = typename Problem::BlockFmhaShape;
-    if(Problem::kBlockPerCu != -1)
-        return Problem::kBlockPerCu;
     if(Shape::kQKHeaddim <= 32)
         return 2;
     if(Shape::kQKHeaddim <= 64)
@@ -77,17 +74,24 @@ CK_TILE_HOST_DEVICE constexpr index_t qr_tdm_block_per_cu()
     return 1;
 }
 
+// The resident blocks a CU of a qr_tdm kernel: the problem's, or (-1) its tile's.
+template <typename Problem>
+CK_TILE_HOST_DEVICE constexpr index_t qr_tdm_block_per_cu()
+{
+    return Problem::kBlockPerCu != -1 ? Problem::kBlockPerCu : qr_tdm_tile_block_per_cu<Problem>();
+}
+
 // The number of distributed indices sweep_tile_span visits in a span, and an index's position
 // among them (in sweep order).
 template <index_t... Ls>
-CK_TILE_HOST_DEVICE constexpr index_t tile_span_size(tile_distributed_span<Ls...>)
+CK_TILE_HOST_DEVICE constexpr index_t qr_tdm_tile_span_size(tile_distributed_span<Ls...>)
 {
     return (Ls * ... * index_t{1});
 }
 
 template <index_t... Ls, index_t... Is>
-CK_TILE_HOST_DEVICE constexpr index_t tile_span_position(tile_distributed_span<Ls...>,
-                                                         tile_distributed_index<Is...>)
+CK_TILE_HOST_DEVICE constexpr index_t qr_tdm_tile_span_position(tile_distributed_span<Ls...>,
+                                                                tile_distributed_index<Is...>)
 {
     index_t position = 0;
     ((position = position * Ls + Is), ...);

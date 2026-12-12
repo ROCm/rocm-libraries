@@ -53,9 +53,9 @@ struct BlockGemmARegBRegCRegV2CustomPolicy
     // warps on N outermost: warp w takes the contiguous columns [w, w + 1) * N / NWarp,
     // instead of every NWarp-th warp tile
     static constexpr bool kNWarpMajor = NWarpMajor_;
-    // The KMN order default-constructs one for a block gemm and calls
-    // BeforeWarpGemm(number<w>) / AfterWarpGemm(number<w>, b) around its w-th warp gemm, the
-    // latter with that warp gemm's B fragment.
+    // The KMN order default-constructs one for a block gemm and calls BeforeWarpGemm(number<w>)
+    // / AfterWarpGemm(number<w>, b) around its w-th warp gemm, the latter with that warp
+    // gemm's B fragment.
     using WarpGemmHook = WarpGemmHook_;
 
     using WarpGemm = remove_cvref_t<WarpGemm_>;

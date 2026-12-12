@@ -7,14 +7,19 @@
 
 namespace ck_tile {
 
+// The bytes of one async store of fmha_store_o_tile_async_from_lds.
+inline constexpr index_t kFmhaOTileAsyncStoreBytes = 16;
+
 // Stores an O tile (M x N, of a block of BlockSize threads) through LDS: o_acc_tile, cast to
 // ODataType, is staged at o_lds in rows of LdsRowElems elements, and each wave copies the rows
 // it staged to o_tile_ptr (rows stride_o elements apart) with 16-byte async stores, so no
 // barrier follows the staging. The stores have no bounds check: the tile's N columns all
 // exist, rows past num_valid_rows are clamped to the wave's last valid row (a wave without a
 // valid row stores nothing), and a row's byte offset from o_tile_ptr is an unsigned 32-bit
-// one (stride_o >= 0, the tile spanning at most 4 GiB). The copies are in flight on return:
-// amd_async_global_store_from_lds_wait() comes before the LDS is written again or released.
+// one (stride_o >= 0, the tile spanning at most 4 GiB). The callers' kernel refuses other O
+// tensors on the host (FmhaFwdKernel::OTileFitsAsyncLdsStore); o_tile_ptr and stride_o need
+// no alignment. The copies are in flight on return: amd_async_global_store_from_lds_wait()
+// comes before the LDS is written again or released.
 template <index_t M,
           index_t N,
           index_t LdsRowElems,
@@ -27,7 +32,7 @@ CK_TILE_DEVICE void fmha_store_o_tile_async_from_lds(void* o_lds,
                                                      index_t num_valid_rows,
                                                      const OAccTile& o_acc_tile)
 {
-    constexpr index_t kStoreBytes     = 16;
+    constexpr index_t kStoreBytes     = kFmhaOTileAsyncStoreBytes;
     constexpr index_t kVec            = kStoreBytes / sizeof(ODataType);
     constexpr index_t kStoresPerBurst = 8;
 

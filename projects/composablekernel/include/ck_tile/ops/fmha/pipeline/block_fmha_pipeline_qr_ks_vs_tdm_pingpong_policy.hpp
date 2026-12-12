@@ -4,6 +4,7 @@
 #pragma once
 
 #include "ck_tile/core.hpp"
+#include "ck_tile/core/utility/optimization_barrier.hpp"
 #include "ck_tile/ops/fmha/block/block_dropout.hpp"
 #include "ck_tile/ops/fmha/block/variants.hpp"
 #include "ck_tile/ops/fmha/pipeline/block_fmha_pipeline_qr_ks_vs_tdm_common.hpp"
@@ -21,15 +22,16 @@ struct QrTdmPingPongTileSchedule
     using Shape                       = typename Problem::BlockFmhaShape;
     static constexpr index_t kM0      = Shape::kM0;
     static constexpr index_t kN0      = Shape::kN0;
-    static constexpr index_t kHeaddim = Shape::kSubQKHeaddim;
+    static constexpr index_t kHeaddim = Shape::kQKHeaddim;
     static constexpr bool kMasking    = Problem::FmhaMask::IsMasking;
     static constexpr bool kScoreBias =
         Problem::BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS;
     static constexpr bool kFp8P = std::is_same_v<typename Problem::PDataType, fp8_t>;
 
-    // V gets a second LDS buffer (V_{i+1} is issued a whole trip ahead of its PV gemm) on the
-    // 128-row tiles, whose occupancy is VGPR bound so the extra LDS takes no block from a CU,
-    // the d64 masked 64-row tile, at one resident block fewer, and the d512 64-row tile, whose
+    // V gets a second LDS buffer (V_{i+1} is issued a whole trip ahead of its PV gemm), where
+    // the arena stays within its budget with it (the layout's kDoubleV), on the 128-row tiles,
+    // whose occupancy is VGPR bound so the extra LDS takes no block from a CU, the masked
+    // 64-row tiles up to d64, at one resident block fewer, and the d512 64-row tile, whose
     // 32-key trips are too short to cover a V transfer issued in the same trip. The other
     // 64-row tiles and the 16-row tiles keep one V buffer.
     static constexpr bool kSecondVBuffer =
@@ -40,11 +42,9 @@ struct QrTdmPingPongTileSchedule
     // three WMMAs back: the next slice's reads then leave the registers the last WMMAs read (expert
     // scheduling mode waits for a WMMA before a read into its source), with the K reads one slice
     // ahead (kTwoKSlicesAheadFit).
-    static constexpr index_t kKeepVFragments = Shape::kQKHeaddim == 128 && kM0 == 128 &&
-                                                       kN0 == 128 &&
-                                                       sizeof(typename Problem::VDataType) == 2
-                                                   ? 3
-                                                   : 0;
+    static constexpr index_t kKeepVFragments =
+        kHeaddim == 128 && kM0 == 128 && kN0 == 128 && sizeof(typename Problem::VDataType) == 2 ? 3
+                                                                                                : 0;
 
     // B-operand read-ahead of the main-loop gemms, in WMMAs (a B fragment serves MIterPerWarp
     // of them). Where the waves of a SIMD cannot cover each other's LDS read latency the
@@ -59,41 +59,38 @@ struct QrTdmPingPongTileSchedule
     // QK slices or more, and not 16-bit d128's 128-key trips, where two slices leave no VGPRs
     // for the V fragments kept alive under the PV gemm (kKeepVFragments).
     static constexpr bool kTwoKSlicesAheadFit =
-        Shape::kQKHeaddim / Shape::kK0 >= 3 &&
-        !(Shape::kQKHeaddim == 128 && kN0 == 128 && sizeof(typename Problem::KDataType) == 2);
+        kHeaddim / Shape::kK0 >= 3 &&
+        !(kHeaddim == 128 && kN0 == 128 && sizeof(typename Problem::KDataType) == 2);
 
     // The fp8 128-row tiles to d128 rank a trip's four phases instead of its gemms against
     // the rest: the PV gemm first, then the QK gemm, the exps, the row maxima: a wave already
     // at its exps is closer to its next WMMA than one still at its row maxima. Past d128 the
     // tile keeps the two ranks of the pipeline's kGemmPriority.
-    static constexpr bool kPhasePriority = kFp8P && kM0 >= 128 && Shape::kQKHeaddim <= 128;
+    static constexpr bool kPhasePriority = kFp8P && kM0 >= 128 && kHeaddim <= 128;
 
-    // Resident blocks a CU (waves a SIMD): the problem's where it names one, else by tile.
-    // plain_softmax, row_max_by_sum: the pipeline's kPlainSoftmaxTile and kRowMaxBySum.
-    // The 16-row tile takes two or more (its registers are budgeted for two); an fp8 128-row
-    // tile of d65..d128 with an elementwise bias two (its live state leaves no registers for
-    // a third); the plain 128-row tiles up to d64 (d32 and below: unmasked only) four; the
-    // other 128-row tiles up to d96 without dropout, and the fp8 128-row tiles
-    // up to d128 on trips of 64 keys or fewer, three; the 128-row tiles past d128 two; the
-    // rest the occupancy qr_tdm_block_per_cu gives their head dim.
+    // Resident blocks a CU (waves a SIMD) of the tile; a problem that names an occupancy names
+    // this one (the pipeline asserts it). plain_softmax, row_max_by_sum: the pipeline's
+    // kPlainSoftmaxTile and kRowMaxBySum. The 16-row tile takes two or more (its registers are
+    // budgeted for two); an fp8 128-row tile of d65..d128 with an elementwise bias two (its
+    // live state leaves no registers for a third); the plain 128-row tiles up to d64 (d32 and
+    // below: unmasked only) four; the other 128-row tiles up to d96 without dropout, and the
+    // fp8 128-row tiles up to d128 on trips of 64 keys or fewer, three; the 128-row tiles past
+    // d128 two; the rest the occupancy qr_tdm_tile_block_per_cu gives their head dim.
     static constexpr index_t BlockPerCu(bool plain_softmax, bool row_max_by_sum)
     {
-        constexpr index_t kQKHeaddim = Shape::kQKHeaddim;
-        if(Problem::kBlockPerCu != -1)
-            return Problem::kBlockPerCu;
         if(kM0 <= 16)
-            return max(index_t{2}, detail::qr_tdm_block_per_cu<Problem>());
-        if(kFp8P && kM0 >= 128 && kQKHeaddim > 64 && kQKHeaddim <= 128 && kScoreBias)
+            return max(index_t{2}, detail::qr_tdm_tile_block_per_cu<Problem>());
+        if(kFp8P && kM0 >= 128 && kHeaddim > 64 && kHeaddim <= 128 && kScoreBias)
             return 2;
-        if(plain_softmax && kM0 >= 128 && kQKHeaddim <= 64 && (kQKHeaddim > 32 || !kMasking))
+        if(plain_softmax && kM0 >= 128 && kHeaddim <= 64 && (kHeaddim > 32 || !kMasking))
             return 4;
-        if(row_max_by_sum && kM0 >= 128 && kQKHeaddim <= 96)
+        if(row_max_by_sum && kM0 >= 128 && kHeaddim <= 96)
             return 3;
-        if(kFp8P && kM0 >= 128 && kN0 <= 64 && kQKHeaddim <= 128)
+        if(kFp8P && kM0 >= 128 && kN0 <= 64 && kHeaddim <= 128)
             return 3;
-        if(kM0 >= 128 && kQKHeaddim > 128)
+        if(kM0 >= 128 && kHeaddim > 128)
             return 2;
-        return detail::qr_tdm_block_per_cu<Problem>();
+        return detail::qr_tdm_tile_block_per_cu<Problem>();
     }
 };
 
@@ -169,24 +166,12 @@ struct QrTdmPingPongKeepBFragments
     BWarpTensor kept[kFragments];
 };
 
-// Problem::kHasDropout, false for a problem without one (the split-KV problem: no dropout).
-template <typename Problem, typename = void>
-struct qr_tdm_problem_has_dropout : std::false_type
-{
-};
-
-template <typename Problem>
-struct qr_tdm_problem_has_dropout<Problem, std::void_t<decltype(Problem::kHasDropout)>>
-    : std::bool_constant<Problem::kHasDropout>
-{
-};
-
 // The LDS of dropout's randval shuffle (BlockDropout::Run) with the policy's QK gemm, 0
 // without dropout: the TDM arenas end with it.
 template <typename Problem, typename Policy>
 CK_TILE_HOST_DEVICE constexpr index_t qr_tdm_randval_lds_bytes()
 {
-    if constexpr(qr_tdm_problem_has_dropout<Problem>::value)
+    if constexpr(Problem::kHasDropout)
         return BlockDropout::MakeRandValLdsBlockDescriptor<
                    remove_cvref_t<decltype(Policy::template GetQKBlockGemm<Problem>())>>()
             .get_element_space_size();
@@ -487,10 +472,10 @@ struct QrTdmPingPongPadding<Problem, true>
 // [K0][K1][S][V0][V1, aliased by Q]: V0 is issued right behind K's first transfer, and V1's
 // first write follows the first loop-head barrier. S only takes space with the gemm_0
 // warps on N. d128 fp16/bf16, padded, warps on M: M=64 (one V buffer): K0=0, K1=17408,
-// Q/V=34816, end=53248; M=128 (two): V0=34816, Q/V1=53248, end=88064. The 16-row tiles
-// hold one K buffer (kSingleK):
-// [K][S][V, aliased by Q]. Q may be larger than a V buffer (d128's 128-row Q: 34816 B
-// against 18432 B); it then runs past V1's end into the arena's tail, which is sized for it.
+// Q/V=34816, end=53248; M=128 (two): V0=34816, Q/V1=53248, end=88064. The 16-row tiles hold
+// one K buffer (kSingleK): [K][S][V, aliased by Q]. Q may be larger than a V buffer (d128's
+// 128-row Q: 34816 B against 18432 B); it then runs past V1's end into the arena's tail,
+// which is sized for it.
 // Only where that tail would push the arena over budget (d512's 64-row Q, 64 KB) does Q
 // start on V0 instead and span [V0][V1] (kQOnBothV).
 //
@@ -545,9 +530,9 @@ struct QrTdmPingPongLdsArenaLayout
     // same in both K buffers (an interval is one K row: 1 KB at d512).
     static constexpr index_t kKAlignment =
         KPadding::kEnabled ? max(kRegionAlignment, KPadding::kIntervalBytes) : kRegionAlignment;
-    // The 16-row tiles hold one K buffer: their QK gemm is short, so the next
-    // K goes out once it has read the current one, and the buffer it saves leaves room for
-    // another resident block (see the pipeline's kSingleK).
+    // The 16-row tiles hold one K buffer: their QK gemm is short, so the next K goes out once
+    // it has read the current one, and the buffer it saves leaves room for another resident
+    // block (see the pipeline's kSingleK).
     static constexpr bool kSingleK     = Shape::kM0 <= 16;
     static constexpr index_t kK0Offset = 0;
     static constexpr index_t kK1Offset =
@@ -558,8 +543,8 @@ struct QrTdmPingPongLdsArenaLayout
     static constexpr index_t kRandValBytes =
         qr_tdm_randval_lds_bytes<Problem, BlockFmhaPipelineQRKSVSTdmPingPongBasePolicy>();
     static constexpr index_t kScaleBytes = QrTdmPingPongQuantScaleStaging<Problem>::kBytes;
-    // at least two resident blocks a CU: the main loop relies on another block's
-    // gemms to cover its softmax
+    // at least two resident blocks a CU: the main loop relies on another block's gemms to cover its
+    // softmax
     static constexpr index_t kArenaBudget = kQrTdmCuLdsBytes / 2;
 
     // O's region (QApart): kM0 rows of kN1 values in 16-byte vectors. A row's stride is its
@@ -567,13 +552,12 @@ struct QrTdmPingPongLdsArenaLayout
     // 16-byte LDS writes spread over the banks.
     static constexpr index_t kLdsBankPeriodBytes = 128;
     static constexpr index_t kORowPhaseBytes     = 32;
-    static constexpr index_t kOVec = kQrTdmLdsAccessBytes / static_cast<index_t>(sizeof(ODataType));
     static constexpr index_t kORowBytes = Shape::kN1 * static_cast<index_t>(sizeof(ODataType));
     static constexpr index_t kORowStride =
         (integer_least_multiple(kORowBytes - kORowPhaseBytes, kLdsBankPeriodBytes) +
          kORowPhaseBytes) /
         static_cast<index_t>(sizeof(ODataType));
-    static_assert(kORowBytes >= kORowPhaseBytes);
+    static_assert(!QApart || kORowBytes >= kORowPhaseBytes);
     static constexpr index_t kOBytes =
         QApart ? Shape::kM0 * kORowStride * static_cast<index_t>(sizeof(ODataType)) : 0;
 
@@ -632,10 +616,9 @@ struct QrTdmPingPongLdsArenaLayout
 
 } // namespace detail
 
-// qr_tdm_pingpong: the qr_tdm policy with whole-tile K staged in two buffers (one on the
-// 16-row tiles), one or two V buffers (QrTdmPingPongTileSchedule::kSecondVBuffer), and Q
-// aliasing V: from the last V buffer on, or from V0 where kQOnBothV (see
-// QrTdmPingPongLdsArenaLayout).
+// qr_tdm_pingpong: the qr_tdm policy with whole-tile K staged in two buffers (one on the 16-row
+// tiles), one or two V buffers (the layout's kDoubleV), and Q aliasing V: from the last V buffer
+// on, or from V0 where kQOnBothV (see QrTdmPingPongLdsArenaLayout).
 //
 // Persistent_: FmhaFwdKernel runs a workgroup's items (a batch's query tile of up to kM0
 // rows, one head) one after another through qr_tdm_pingpong's main loop

@@ -68,8 +68,9 @@ inline constexpr bool uses_batch_local_causal_order_v = []() {
 //   kernel's Q / O views span the merged rows, and so does the mask of an unmasked instance;
 //   a masked instance's mask keeps the single query row every merged row shares.
 // - kUsesLongestFirstCausalOrder: masked batch-mode workgroups take the XCD grouping of whole
-//   (batch, head) rows where it applies, else the longest query tiles of all batches and
-//   heads first (FmhaFwdKernel::GetTileIndex).
+//   (batch, head) rows where it applies (from the pipeline's kXcdCausalMinQTiles query tiles
+//   on, 0: never), else the longest query tiles of all batches and heads first
+//   (FmhaFwdKernel::GetTileIndex).
 // - kStoresWholeOTilesUnchecked: a sequence-padded instance stores a query tile that lies
 //   whole within its sequence without bounds checks, through an epilogue that may shuffle in
 //   the pipeline's LDS (free once the pipeline returns).
@@ -100,61 +101,48 @@ using has_persistent_items = decltype(T::kPersistent);
 template <typename T>
 using has_head_cluster = decltype(T::kHeadCluster);
 
-template <typename T>
-inline constexpr bool takes_quant_scale_args_v = []() {
-    if constexpr(is_detected<has_quant_scale_args, T>::value)
-        return static_cast<bool>(T::kTakesQuantScaleArgs);
+// get's value of T (get takes a null const T* for the type) where Has detects T's member,
+// else fallback.
+template <template <typename> class Has, typename T, typename Value, typename Get>
+constexpr Value pipeline_capability_or(Value fallback, Get get)
+{
+    if constexpr(is_detected<Has, T>::value)
+        return static_cast<Value>(get(static_cast<const T*>(nullptr)));
     else
-        return false;
-}();
+        return fallback;
+}
 
 template <typename T>
-inline constexpr bool takes_merged_head_rows_v = []() {
-    if constexpr(is_detected<has_merged_head_rows, T>::value)
-        return static_cast<bool>(T::kTakesMergedHeadRows);
-    else
-        return false;
-}();
+inline constexpr bool takes_quant_scale_args_v = pipeline_capability_or<has_quant_scale_args, T>(
+    false, [](auto* p) { return std::remove_pointer_t<decltype(p)>::kTakesQuantScaleArgs; });
 
 template <typename T>
-inline constexpr bool uses_longest_first_causal_order_v = []() {
-    if constexpr(is_detected<has_longest_first_causal_order, T>::value)
-        return static_cast<bool>(T::kUsesLongestFirstCausalOrder);
-    else
-        return false;
-}();
+inline constexpr bool takes_merged_head_rows_v = pipeline_capability_or<has_merged_head_rows, T>(
+    false, [](auto* p) { return std::remove_pointer_t<decltype(p)>::kTakesMergedHeadRows; });
 
 template <typename T>
-inline constexpr bool stores_whole_o_tiles_unchecked_v = []() {
-    if constexpr(is_detected<has_unchecked_whole_o_tiles, T>::value)
-        return static_cast<bool>(T::kStoresWholeOTilesUnchecked);
-    else
-        return false;
-}();
+inline constexpr bool uses_longest_first_causal_order_v =
+    pipeline_capability_or<has_longest_first_causal_order, T>(false, [](auto* p) {
+        return std::remove_pointer_t<decltype(p)>::kUsesLongestFirstCausalOrder;
+    });
 
 template <typename T>
-inline constexpr bool takes_group_batch_kargs_v = []() {
-    if constexpr(is_detected<has_group_batch_kargs, T>::value)
-        return static_cast<bool>(T::kTakesGroupBatchKargs);
-    else
-        return false;
-}();
+inline constexpr bool stores_whole_o_tiles_unchecked_v =
+    pipeline_capability_or<has_unchecked_whole_o_tiles, T>(false, [](auto* p) {
+        return std::remove_pointer_t<decltype(p)>::kStoresWholeOTilesUnchecked;
+    });
 
 template <typename T>
-inline constexpr bool runs_persistent_items_v = []() {
-    if constexpr(is_detected<has_persistent_items, T>::value)
-        return static_cast<bool>(T::kPersistent);
-    else
-        return false;
-}();
+inline constexpr bool takes_group_batch_kargs_v = pipeline_capability_or<has_group_batch_kargs, T>(
+    false, [](auto* p) { return std::remove_pointer_t<decltype(p)>::kTakesGroupBatchKargs; });
 
 template <typename T>
-inline constexpr index_t head_cluster_size_v = []() {
-    if constexpr(is_detected<has_head_cluster, T>::value)
-        return static_cast<index_t>(T::kHeadCluster);
-    else
-        return index_t{0};
-}();
+inline constexpr bool runs_persistent_items_v = pipeline_capability_or<has_persistent_items, T>(
+    false, [](auto* p) { return std::remove_pointer_t<decltype(p)>::kPersistent; });
+
+template <typename T>
+inline constexpr index_t head_cluster_size_v = pipeline_capability_or<has_head_cluster, T>(
+    index_t{0}, [](auto* p) { return std::remove_pointer_t<decltype(p)>::kHeadCluster; });
 
 template <typename Pipeline, typename = void>
 struct uses_qr_tdm_lds_arena : std::false_type
