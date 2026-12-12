@@ -58,6 +58,9 @@
           "s9_2d_i16x16_n8c16k32_f1x1_fp32_cf_gelu"
         ],
         "support": {
+          "gfx1100": [
+            "linux"
+          ],
           "gfx1151": [
             "linux"
           ]

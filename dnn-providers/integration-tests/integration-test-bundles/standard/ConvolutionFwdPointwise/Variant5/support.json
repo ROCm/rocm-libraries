@@ -22,6 +22,9 @@
           "s21_1d_i16_n2c16k32_f2_bf16_cl"
         ],
         "support": {
+          "gfx1100": [
+            "linux"
+          ],
           "gfx1151": [
             "linux"
           ]

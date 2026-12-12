@@ -70,11 +70,36 @@ constexpr const char* ARCH_WILDCARD = "*";
 // long for a catalog of tens of thousands of kernels.
 // clang-format off
 
-// "gfx1151"
+// "gfx1100"
 constexpr std::array<const char*, 1> ARCH0_PACK_NAMES = {
     "hipkernel:gfx1151_conv_fwd_bias_fma_igemm",
 };
 constexpr std::array<const char*, 18> ARCH0_KERNEL_NAMES = {
+    "conv_fwd_bias_fma_igemm.bf16_cl0_n128",
+    "conv_fwd_bias_fma_igemm.bf16_cl0_n32",
+    "conv_fwd_bias_fma_igemm.bf16_cl0_n64",
+    "conv_fwd_bias_fma_igemm.bf16_cl1_n128",
+    "conv_fwd_bias_fma_igemm.bf16_cl1_n32",
+    "conv_fwd_bias_fma_igemm.bf16_cl1_n64",
+    "conv_fwd_bias_fma_igemm.fp16_cl0_n128",
+    "conv_fwd_bias_fma_igemm.fp16_cl0_n32",
+    "conv_fwd_bias_fma_igemm.fp16_cl0_n64",
+    "conv_fwd_bias_fma_igemm.fp16_cl1_n128",
+    "conv_fwd_bias_fma_igemm.fp16_cl1_n32",
+    "conv_fwd_bias_fma_igemm.fp16_cl1_n64",
+    "conv_fwd_bias_fma_igemm.fp32_cl0_n128",
+    "conv_fwd_bias_fma_igemm.fp32_cl0_n32",
+    "conv_fwd_bias_fma_igemm.fp32_cl0_n64",
+    "conv_fwd_bias_fma_igemm.fp32_cl1_n128",
+    "conv_fwd_bias_fma_igemm.fp32_cl1_n32",
+    "conv_fwd_bias_fma_igemm.fp32_cl1_n64",
+};
+
+// "gfx1151"
+constexpr std::array<const char*, 1> ARCH1_PACK_NAMES = {
+    "hipkernel:gfx1151_conv_fwd_bias_fma_igemm",
+};
+constexpr std::array<const char*, 18> ARCH1_KERNEL_NAMES = {
     "conv_fwd_bias_fma_igemm.bf16_cl0_n128",
     "conv_fwd_bias_fma_igemm.bf16_cl0_n32",
     "conv_fwd_bias_fma_igemm.bf16_cl0_n64",
@@ -106,7 +131,8 @@ std::set<std::string> nameSet(const std::array<const char*, N>& names)
 const std::map<std::string, ExpectedInventory>& expectedByArch()
 {
     static const std::map<std::string, ExpectedInventory> s_expected = {
-        {"gfx1151", ExpectedInventory{nameSet(ARCH0_PACK_NAMES), nameSet(ARCH0_KERNEL_NAMES)}},
+        {"gfx1100", ExpectedInventory{nameSet(ARCH0_PACK_NAMES), nameSet(ARCH0_KERNEL_NAMES)}},
+        {"gfx1151", ExpectedInventory{nameSet(ARCH1_PACK_NAMES), nameSet(ARCH1_KERNEL_NAMES)}},
     };
     return s_expected;
 }

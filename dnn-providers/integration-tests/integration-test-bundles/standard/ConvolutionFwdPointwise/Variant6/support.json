@@ -11,6 +11,9 @@
           "s19_1d_i16_n2c16k32_f16_fp32_cl"
         ],
         "support": {
+          "gfx1100": [
+            "linux"
+          ],
           "gfx1151": [
             "linux"
           ]

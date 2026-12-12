@@ -1193,6 +1193,9 @@
           "x4_2d_i14x14_n1c2048k64_f3x3_fp32_cl"
         ],
         "support": {
+          "gfx1100": [
+            "linux"
+          ],
           "gfx1151": [
             "linux"
           ]

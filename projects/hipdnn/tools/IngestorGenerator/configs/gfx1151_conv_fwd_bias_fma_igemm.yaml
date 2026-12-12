@@ -1,6 +1,6 @@
 # Source of truth for the shipped hipkernel:Gfx1151ConvFwdBiasFmaIgemm catalog: a
-# forward convolution followed by a per-output-channel bias ADD, for gfx1151.
-# It is the rocKE FMA implicit-GEMM kernel of
+# forward convolution followed by a per-output-channel bias ADD, for gfx1100 and
+# gfx1151. It is the rocKE FMA implicit-GEMM kernel of
 # hipkernel:Gfx1151ConvFwdFmaIgemm (kernels/common/conv_fwd_fma_igemm.py, see
 # configs/gfx1151_conv_fwd_fma_igemm.yaml) built with its bias epilogue (has_bias).
 # One kernel per dtype x layout x output-channel tile.
@@ -49,7 +49,7 @@ workspace_policy: none
 
 packs:
 - name: gfx1151_conv_fwd_bias_fma_igemm
-  arch: [gfx1151]
+  arch: [gfx1100, gfx1151]
   kernel_defaults:
     kind: rocke
     source: kernels/common/conv_fwd_fma_igemm.py

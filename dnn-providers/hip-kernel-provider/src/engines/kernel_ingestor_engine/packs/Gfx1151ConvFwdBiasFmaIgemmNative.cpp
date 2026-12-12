@@ -39,7 +39,7 @@
  *        (descriptors/rocKE/gfx1151_conv_fwd_bias_fma_igemm/): matching, scoring, dispatch,
  *        and the function that registers them.
  *
- * The engine serves a two-node graph on gfx1151: a conv-forward node
+ * The engine serves a two-node graph on gfx1100 and gfx1151: a conv-forward node
  * whose virtual output feeds a pointwise ADD with a per-output-channel bias, the form a biased
  * convolution takes in hipDNN. It runs the FMA implicit-GEMM kernel of
  * `gfx1151_conv_fwd_fma_igemm` (Gfx1151ConvFmaIgemm.hpp) built with its bias epilogue, so the

@@ -30,7 +30,7 @@ The `gfx950_attention_dense`, `gfx950_attention_unified_2d`, `gfx950_attention_u
 DVC (see [Large rocKE files live in DVC](#large-rocke-files-live-in-dvc) below) and declare
 gfx950, gfx942 or gfx1250 only; the `gfx1151_wmma_attention` and `gfx1151_wmma_attention_decode`
 KDPs are in git and declare the gfx11 and gfx12 RDNA targets, and the
-`gfx1151_conv_fwd_*fma_igemm` KDPs are in git and declare gfx1151 only.
+`gfx1151_conv_fwd_*fma_igemm` KDPs are in git and declare gfx1100 and gfx1151.
 The two conv dgrad bundles also carry
 a small KDP in git, `<arch>_conv_dgrad_aot_table_upload.kdp.json`. It holds one `hip`
 kernel built from the bundle's own `ConvDgradTableUpload.cpp`, which

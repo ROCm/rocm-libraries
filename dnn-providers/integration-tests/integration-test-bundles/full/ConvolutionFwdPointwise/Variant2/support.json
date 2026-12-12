@@ -268,6 +268,9 @@
           "s3_3d_i16x16x16_n2c16k32_f3x3x3_fp32_cl_tanh"
         ],
         "support": {
+          "gfx1100": [
+            "linux"
+          ],
           "gfx1151": [
             "linux"
           ]
