@@ -430,7 +430,7 @@ class _CompiledDispatcher:
         ids = {signature: index + 1 for index, signature in enumerate(signatures)}
         self.kernel_ids = []
         for kernel in kernels:
-            single = FmhaFwdApiPool()
+            single = FmhaFwdApiPool(pool.mask_impl)
             single.register_traits(kernel.api_trait())
             (signature,) = _RENDERED_CALL.findall(single.render("unused"))
             if signature in ids:
@@ -4321,16 +4321,13 @@ int main() {
         # generic mask_impl the causal mask (GenericAttentionMask<true, false>) bounds keys
         # on the right only, so a left window dispatches to the generic (local) mask; with
         # the simplified one, pingpong's causal (band-mask) instances take no window.
-        api = FmhaFwdApiPool()
-        _, kernels = get_fwd_blobs(
+        api, _ = get_fwd_blobs(
             ["gfx1250"], "*d128_bf16_*pingpong*", 0, [128], "generic"
         )
-        for k in kernels:
-            api.register_traits(k.api_trait())
         rendered = api.render("x")
         self.assertIn(
-            "(t.mask_type == mask_enum::mask_top_left || t.mask_type == "
-            "mask_enum::mask_bottom_right) && a.window_size_left < 0",
+            "((t.mask_type == mask_enum::mask_top_left || t.mask_type == "
+            "mask_enum::mask_bottom_right) && a.window_size_left < 0) && (t.bias_type",
             rendered,
         )
         self.assertIn(
@@ -4339,22 +4336,31 @@ int main() {
             "a.window_size_left >= 0)",
             rendered,
         )
-        for dtype in ("bf16", "fp8bf16"):
+        # With the simplified mask_impl every causal instance (any pipeline) names the
+        # window in its own constraint, and the mask check does not repeat it.
+        for dtype in _GFX125_DTYPES:
             with self.subTest(dtype=dtype):
-                _, kernels = get_fwd_blobs(
-                    ["gfx1250"], f"*d128_{dtype}_*pingpong*", 0, [128], "simplified"
+                api, kernels = get_fwd_blobs(
+                    ["gfx1250"], f"fmha_fwd_d*_{dtype}_*", 0, [-1], "simplified"
                 )
-                causal = [
-                    k
-                    for k in kernels
-                    if k.F_pipeline.F_mask == "causal" and k.F_pipeline.F_packgqa == "f"
-                ]
+                causal = [k for k in kernels if k.F_pipeline.F_mask == "causal"]
                 self.assertTrue(causal)
                 for k in causal:
                     self.assertIn(
                         "a.window_size_left < 0 && a.window_size_right == 0",
                         str(k.api_trait().constraint),
+                        k.name,
                     )
+                rendered = api.render("x")
+                causal_check = (
+                    "t.mask_type == mask_enum::mask_top_left || t.mask_type == "
+                    "mask_enum::mask_bottom_right"
+                )
+                self.assertIn(f"&& ({causal_check}) && (t.bias_type", rendered)
+                self.assertNotIn(
+                    f"({causal_check}) && a.window_size_left < 0) && (t.bias_type",
+                    rendered,
+                )
 
     def test_pingpong_packgqa_decode(self):
         # GQA decode folds a KV head's query heads into one pingpong tile, for both widths:
@@ -6072,7 +6078,9 @@ class TestGfx125QrReplacement(unittest.TestCase):
                         for trait in traits:
                             condition = condition_template.format(
                                 F_if="if",
-                                **api_trait_fmt_args(arch, dtype, hdim, trait, max_bm0),
+                                **api_trait_fmt_args(
+                                    arch, dtype, hdim, trait, max_bm0, mask
+                                ),
                             )
                             condition = re.sub(r"/\*.*?\*/|\s+", "", condition)
                             self.assertNotIn(condition, seen, trait)
@@ -6686,7 +6694,7 @@ class TestCompiledGfx125D64N128Dispatch(unittest.TestCase):
                     kernel, F_tile=replace(kernel.F_tile, F_constraint=CppConstraint())
                 )
             custom.append(kernel)
-        rebuilt = FmhaFwdApiPool()
+        rebuilt = FmhaFwdApiPool(pool.mask_impl)
         for kernel in custom:
             trait = kernel.api_trait()
             if kernel.F_tile.F_bn0 == 128 and _is_sched_kernel(kernel):

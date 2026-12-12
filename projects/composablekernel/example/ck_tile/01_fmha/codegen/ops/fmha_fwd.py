@@ -730,7 +730,9 @@ class FmhaFwdPipeline:
         return n
 
 
-def api_trait_fmt_args(arch, dtype, hdim, trait: FmhaFwdApiTrait, max_bm0: int) -> dict:
+def api_trait_fmt_args(
+    arch, dtype, hdim, trait: FmhaFwdApiTrait, max_bm0: int, mask_impl: str
+) -> dict:
     """Substitutions shared by every template that names a generated instance."""
     return dict(
         F_arch=arch,
@@ -739,7 +741,7 @@ def api_trait_fmt_args(arch, dtype, hdim, trait: FmhaFwdApiTrait, max_bm0: int) 
         F_pipeline_enum=PIPELINE_ENUM_MAP[trait.pipeline_tag],
         F_logits=BOOL_MAP[trait.logits],
         F_mask=get_mask_cpp_type(trait.mask),
-        F_mask_check=fwd_mask_check_expr(trait.mask, arch),
+        F_mask_check=fwd_mask_check_expr(trait.mask, arch, mask_impl),
         F_bias_check=BIAS_CHECK_MAP[trait.bias],
         F_bias=BIAS_MAP[trait.bias],
         F_lse=BOOL_MAP[trait.lse],
@@ -786,8 +788,9 @@ def emits_kvscale_align(pipeline_tag: str, qscale: str) -> bool:
 
 
 class FmhaFwdApiPool:
-    def __init__(self):
+    def __init__(self, mask_impl: str):
         self.pool = OrderedDict()
+        self.mask_impl = mask_impl
 
     def register_traits(self, trait: FmhaFwdApiTrait) -> None:
         hdim = trait.hdim, trait.bn1
@@ -854,7 +857,9 @@ class FmhaFwdApiPool:
                     max_bm0 = max((trait.bm0 for trait in traits), default=0)
                     inners = str()
                     for i_trait, trait in enumerate(traits):
-                        fmt = api_trait_fmt_args(arch, dtype, hdim, trait, max_bm0)
+                        fmt = api_trait_fmt_args(
+                            arch, dtype, hdim, trait, max_bm0, self.mask_impl
+                        )
                         inners += FMHA_FWD_API_INNER_DISPATCH.format(
                             F_if=if_(i_trait),
                             F_trait_type=FMHA_FWD_TRAIT_TYPE.format(**fmt),
@@ -983,7 +988,9 @@ class FmhaFwdApiPool:
                     max_bm0 = max(t.bm0 for t in pool_by_hdim)
                     aligns = []
                     for t in by_tile.values():
-                        fmt = api_trait_fmt_args(arch, dtype, hdim, t, max_bm0)
+                        fmt = api_trait_fmt_args(
+                            arch, dtype, hdim, t, max_bm0, self.mask_impl
+                        )
                         aligns.append(
                             FMHA_FWD_API_KVSCALE_ALIGN.format(
                                 F_trait_type=FMHA_FWD_TRAIT_TYPE.format(**fmt), **fmt
@@ -1056,14 +1063,15 @@ class FmhaFwdTileSize:
         )
 
 
-def fwd_mask_check_expr(mask: str, arch) -> str:
+def fwd_mask_check_expr(mask: str, arch, mask_impl: str) -> str:
     """The traits/args check of a mask instance. On gfx125, with the generic mask_impl,
     top-left and bottom-right also describe windows (`t:l,r`): the causal mask
     (GenericAttentionMask<true, false>) bounds keys on the right only, so a left window goes
     to the generic (local) mask, which builds the same top-left/bottom-right window from the
-    mask type."""
+    mask type. With the simplified mask_impl the causal instances carry their own window
+    constraint (their pipelines')."""
     check = get_mask_cpp_check_expr(mask)
-    if not arch.name.startswith("gfx125"):
+    if not arch.name.startswith("gfx125") or mask_impl != "generic":
         return check
     corner = (
         "(t.mask_type == mask_enum::mask_top_left"
@@ -4477,7 +4485,7 @@ def get_fwd_blobs(
     gen = list()
     generated_names = set()
     padding_replacements = {}
-    api_pool = FmhaFwdApiPool()
+    api_pool = FmhaFwdApiPool(mask_impl)
 
     factories = get_factories_for_targets(targets, get_factory)
 
