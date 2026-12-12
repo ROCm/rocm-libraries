@@ -2246,6 +2246,44 @@ TYPED_TEST(multigrid_amg, unsmoothed_rebuild_numeric_keeps_the_over_interpolatio
     }
 }
 
+TYPED_TEST(multigrid_lifetime, destruction_releases_a_hierarchy_without_build)
+{
+    using T = typename TypeParam::value_type;
+    auto A  = make_local_matrix(Backend::Host, grid<T>(8, 8, 1.0, 1.0, true));
+    for(const AmgCase<T>& c : amg_classes<T>())
+    {
+        SCOPED_TRACE(c.name);
+        auto amg = c.make();
+        amg->SetOperator(*A);
+        amg->SetCoarsestLevel(2);
+        amg->BuildHierarchy();
+        EXPECT_GT(amg->GetNumLevels(), 1);
+        // Leave scope without Build() or Clear(); LeakSanitizer checks the destructor.
+    }
+}
+
+TYPED_TEST(multigrid_lifetime, clear_allows_rebuilding_a_hierarchy_without_build)
+{
+    using T = typename TypeParam::value_type;
+    auto A  = make_local_matrix(Backend::Host, grid<T>(8, 8, 1.0, 1.0, true));
+    for(const AmgCase<T>& c : amg_classes<T>())
+    {
+        SCOPED_TRACE(c.name);
+        auto amg = c.make();
+        amg->SetOperator(*A);
+        amg->SetCoarsestLevel(2);
+        amg->SetMaxLevels(3);
+        amg->BuildHierarchy();
+        EXPECT_EQ(amg->GetNumLevels(), 3);
+
+        amg->Clear();
+        ASSERT_IN_LOOP(Peek<T>::levels(*amg) == -1);
+        amg->SetMaxLevels(2);
+        amg->BuildHierarchy();
+        EXPECT_EQ(amg->GetNumLevels(), 2);
+    }
+}
+
 TYPED_TEST(multigrid_amg, build_after_clear_builds_the_same_hierarchy)
 {
     using T          = typename TypeParam::value_type;
