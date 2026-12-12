@@ -534,7 +534,7 @@ static __device__ fp8_storage_t cast_to_f8_from_f16(_Float16 v, unsigned int rng
 
     if constexpr(saturate)
     {
-        if((val.i32val & 0x7FFF) != 0x7FFF)
+        if((val.i32val & 0x7FFF) <= 0x7C00)
         {
             val.half_vec[0] = __builtin_amdgcn_fmed3h(val.half_vec[0], 448.0, -448.0);
         }
@@ -578,7 +578,7 @@ static __device__ fp8_storage_t cast_to_f8_from_f16(_Float16 v, unsigned int rng
 
     if constexpr(saturate)
     {
-        if((val.i32val & 0x7FFF) != 0x7FFF)
+        if((val.i32val & 0x7FFF) <= 0x7C00)
         {
             val.half_vec[0] = __builtin_amdgcn_fmed3h(val.half_vec[0], 57344.0, -57344.0);
         }
@@ -625,7 +625,7 @@ static __device__ fp8_storage_t cast_to_f8_from_f16(_Float16 v, unsigned int rng
 
     if constexpr(saturate)
     {
-        if((val.i32val & 0x7FFF) != 0x7FFF)
+        if((val.i32val & 0x7FFF) <= 0x7C00)
         {
             val.half_vec[0] = __builtin_amdgcn_fmed3h(val.half_vec[0], 448.0, -448.0);
         }
@@ -663,11 +663,11 @@ static __device__ fp8x2_storage_t cast_to_f8_from_f16(half2_t v, unsigned int rn
 
     if constexpr(saturate)
     {
-        if((val.i16_vec[0] & 0x7FFF) != 0x7FFF)
+        if((val.i16_vec[0] & 0x7FFF) <= 0x7C00)
         {
             val.half_vec[0] = __builtin_amdgcn_fmed3h(val.half_vec[0], 448.0, -448.0);
         }
-        if((val.i16_vec[1] & 0x7FFF) != 0x7FFF)
+        if((val.i16_vec[1] & 0x7FFF) <= 0x7C00)
         {
             val.half_vec[1] = __builtin_amdgcn_fmed3h(val.half_vec[1], 448.0, -448.0);
         }
@@ -702,7 +702,7 @@ static __device__ fp8_storage_t cast_to_f8_from_f16(_Float16 v, unsigned int rng
 
     if constexpr(saturate)
     {
-        if((val.i32val & 0x7FFF) != 0x7FFF)
+        if((val.i32val & 0x7FFF) <= 0x7C00)
         {
             val.half_vec[0] = __builtin_amdgcn_fmed3h(val.half_vec[0], 57344.0, -57344.0);
         }
@@ -740,11 +740,11 @@ static __device__ fp8x2_storage_t cast_to_f8_from_f16(half2_t v, unsigned int rn
 
     if constexpr(saturate)
     {
-        if((val.i16_vec[0] & 0x7FFF) != 0x7FFF)
+        if((val.i16_vec[0] & 0x7FFF) <= 0x7C00)
         {
             val.half_vec[0] = __builtin_amdgcn_fmed3h(val.half_vec[0], 57344.0, -57344.0);
         }
-        if((val.i16_vec[1] & 0x7FFF) != 0x7FFF)
+        if((val.i16_vec[1] & 0x7FFF) <= 0x7C00)
         {
             val.half_vec[1] = __builtin_amdgcn_fmed3h(val.half_vec[1], 57344.0, -57344.0);
         }
@@ -1031,7 +1031,7 @@ static __device__ fp8_storage_t cast_to_f8_from_f16(_Float16 v,
 
     if constexpr(saturate)
     {
-        if((val.i32val & 0x7FFF) != 0x7FFF)
+        if((val.i32val & 0x7FFF) <= 0x7C00)
         {
             val.half_vec[0] = (interpret == ck_fp8_interpretation_t::CK_E4M3_OCP)
                                   ? __builtin_amdgcn_fmed3h(val.half_vec[0], 448.0, -448.0)
@@ -1084,13 +1084,13 @@ static __device__ fp8x2_storage_t cast_to_f8_from_f16(half2_t v,
             half2_t vhalf;
         } val{.vhalf = v};
 
-        if((val.i16_vec[0] & 0x7FFF) != 0x7FFF)
+        if((val.i16_vec[0] & 0x7FFF) <= 0x7C00)
         {
             val.vhalf[0] = (interpret == ck_fp8_interpretation_t::CK_E4M3_OCP)
                                ? __builtin_amdgcn_fmed3h(val.vhalf[0], 448.0, -448.0)
                                : __builtin_amdgcn_fmed3h(val.vhalf[0], 57344.0, -57344.0);
         }
-        if((val.i16_vec[1] & 0x7FFF) != 0x7FFF)
+        if((val.i16_vec[1] & 0x7FFF) <= 0x7C00)
         {
             val.vhalf[1] = (interpret == ck_fp8_interpretation_t::CK_E4M3_OCP)
                                ? __builtin_amdgcn_fmed3h(val.vhalf[1], 448.0, -448.0)
