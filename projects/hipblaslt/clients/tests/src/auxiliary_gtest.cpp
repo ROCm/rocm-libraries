@@ -28,6 +28,7 @@
 #include "hipblaslt_test.hpp"
 #include "testing_aux_check_numerics_gemm.hpp"
 #include "testing_auxiliary.hpp"
+#include <array>
 #include <cctype>
 #include <cstring>
 #include <type_traits>
@@ -42,6 +43,74 @@ namespace
         *output = static_cast<_Float16>(value);
     }
 #endif
+
+    void checkTf32HeuristicAlgorithms(int64_t m, int64_t n, int64_t k)
+    {
+        const float                  alpha = 1.0f, beta = 0.0f;
+        const size_t                 maxWorkspace = 32 * 1024 * 1024;
+        hipblaslt_local_handle       handle;
+        hipblaslt_local_matmul_descr desc(
+            HIPBLAS_OP_N, HIPBLAS_OP_N, HIPBLAS_COMPUTE_32F_FAST_TF32, HIP_R_32F);
+        hipblaslt_local_matmul_descr fp32(
+            HIPBLAS_OP_N, HIPBLAS_OP_N, HIPBLAS_COMPUTE_32F, HIP_R_32F);
+        hipblaslt_local_matrix_layout a(m, k, m, HIP_R_32F), b(k, n, k, HIP_R_32F),
+            cd(m, n, m, HIP_R_32F);
+        hipblaslt_local_preference pref;
+        ASSERT_EQ(hipblasLtMatmulPreferenceSetAttribute(pref,
+                                                        HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES,
+                                                        &maxWorkspace,
+                                                        sizeof(maxWorkspace)),
+                  HIPBLAS_STATUS_SUCCESS);
+
+        std::array<hipblasLtMatmulHeuristicResult_t, 32> results{};
+        int                                              count = 0;
+        ASSERT_EQ(hipblasLtMatmulAlgoGetHeuristic(
+                      handle, desc, a, b, cd, cd, pref, results.size(), results.data(), &count),
+                  HIPBLAS_STATUS_SUCCESS);
+        ASSERT_GT(count, 0);
+
+        for(int i = 0; i < count; ++i)
+        {
+            SCOPED_TRACE(i);
+            auto&  result    = results[i];
+            size_t workspace = size_t(-1);
+            EXPECT_EQ(hipblaslt_ext::matmulIsAlgoSupported(
+                          handle, desc, &alpha, a, b, &beta, cd, cd, result.algo, workspace),
+                      HIPBLAS_STATUS_SUCCESS);
+            EXPECT_EQ(workspace, result.workspaceSize);
+
+            if(result.workspaceSize != 0)
+            {
+                // Only the FP32 fallback has the explicit cap check. Native TF32
+                // candidates still use their original support checks.
+                auto   fp32Algo      = result.algo;
+                size_t fp32Workspace = 0;
+                if(hipblaslt_ext::matmulIsAlgoSupported(
+                       handle, fp32, &alpha, a, b, &beta, cd, cd, fp32Algo, fp32Workspace)
+                   != HIPBLAS_STATUS_SUCCESS)
+                    continue;
+
+                EXPECT_EQ(workspace, fp32Workspace);
+                auto tooSmall                = result.algo;
+                tooSmall.max_workspace_bytes = result.workspaceSize - 1;
+                EXPECT_EQ(hipblaslt_ext::matmulIsAlgoSupported(
+                              handle, desc, &alpha, a, b, &beta, cd, cd, tooSmall, workspace),
+                          HIPBLAS_STATUS_INVALID_VALUE);
+            }
+        }
+    }
+
+    TEST(MatmulAlgoSupport, smoke_Tf32HeuristicAlgorithms)
+    {
+        // ROCM-36117: this problem uses FP32 fallback on gfx1151.
+        checkTf32HeuristicAlgorithms(64, 48, 32);
+    }
+
+    TEST(MatmulAlgoSupport, smoke_Tf32HeuristicAlgorithmsWithLongReduction)
+    {
+        // Small output and long K give split-K algorithms with workspace a chance to rank.
+        checkTf32HeuristicAlgorithms(128, 128, 4096);
+    }
 
     // ----------------------------------------------------------------------------
     // aux

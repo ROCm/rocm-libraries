@@ -1304,6 +1304,10 @@ namespace hipblaslt_ext
     /*! \ingroup library_module
      *  \brief Check whether the algorithm supports the problem for the hipBLASLt API.
      *
+     *  For ``HIPBLAS_COMPUTE_32F_FAST_TF32``, this check can also accept the algorithm
+     *  using FP32 fallback. It returns the algorithm's required workspace without
+     *  changing the descriptor's compute type.
+     *
      *  \details
      *  This function updates the problem saved inside the algorithm if the problem is
      * supported. The required ``workspaceSizeInBytes`` is also returned.
@@ -1326,7 +1330,7 @@ namespace hipblaslt_ext
      *
      *  \retval HIPBLAS_STATUS_SUCCESS           If the query was successful. The problem is
      * supported by the algorithm.
-     * results. \retval HIPBLAS_STATUS_INVALID_VALUE     The problem is not supported.
+     *  \retval HIPBLAS_STATUS_INVALID_VALUE     The problem is not supported.
      *  \retval HIPBLAS_STATUS_NOT_SUPPORTED     A, B, C, or D uses ``HIPBLASLT_ORDER_ROW``.
      */
     HIPBLASLT_EXPORT
