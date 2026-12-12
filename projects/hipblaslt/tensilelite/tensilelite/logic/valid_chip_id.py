@@ -26,17 +26,21 @@
 ValidChipId
 ---
 For chip-ID-aware architectures, ensures logic YAML Device IDs are valid and
-placed under the directory that matches the chip-ID fallback rules.
+placed under the directory that matches the chip-ID fallback rules. For an
+architecture without chip-ID predicates, ``logicDeviceNamesErrors`` compares a
+changed file's ``DeviceNames`` with its base revision: a removed ID is an error,
+and an ID that is new must be in ``GFX_CHIP_IDS`` or ``GFX_LOGIC_DEVICE_IDS``.
 """
 
 import re
 import sys
 
 from pathlib import Path
-from typing import NamedTuple, Optional, Set
+from typing import Any, List, NamedTuple, Optional, Set
 
 from ..Common.Architectures import (
     GFX_CHIP_IDS,
+    GFX_LOGIC_DEVICE_IDS,
     LogicFileError,
     SUPPORTED_CHIP_ID_FALLBACKS,
     _extractArchInfo,
@@ -158,6 +162,83 @@ def _validateChipIdPlacement(gfx: str, device_ids: Set[str], filepath: Path) -> 
         )
 
     return None
+
+
+def _archAndDeviceNames(data: Any) -> tuple:
+    """Return the architecture and the ``DeviceNames`` value of a parsed logic file.
+
+    Args:
+        data: Parsed logic document in list or dict format.
+
+    Returns:
+        ``(gfx, device names)``. Either is None when the document lacks it.
+
+    Raises:
+        None.
+    """
+    if isinstance(data, dict):
+        return data.get("ArchitectureName"), data.get("DeviceNames")
+    if isinstance(data, list) and len(data) > 3:
+        arch = data[2].get("Architecture") if isinstance(data[2], dict) else data[2]
+        return arch, data[3]
+    return None, None
+
+
+def _deviceIds(names: Any) -> Set[str]:
+    """Return the lower-case device IDs named by a ``DeviceNames`` value.
+
+    Args:
+        names: ``DeviceNames`` value, normally a list of ``Device <id>`` strings.
+
+    Returns:
+        The IDs. Empty when ``names`` is not a list.
+
+    Raises:
+        None.
+    """
+    entries = names if isinstance(names, list) else []
+    return {i.lower() for entry in entries for i in re.findall(r"Device (\w+)", str(entry))}
+
+
+def logicDeviceNamesErrors(new_data: Any, base_data: Any = None) -> List[str]:
+    """Check the ``DeviceNames`` of a changed logic file against its base revision.
+
+    Applies to an architecture that has chip IDs or logic device IDs listed but
+    no chip-ID predicates (gfx942). A removed ID is an error unless another ID
+    replaces it. An ID the base revision did not have must be in
+    ``GFX_CHIP_IDS`` or ``GFX_LOGIC_DEVICE_IDS``. An ID the base revision
+    already had is not checked again. A new file has no base, so each of its IDs
+    is checked.
+
+    Args:
+        new_data: Parsed changed file, in list or dict format.
+        base_data: Parsed base revision, or None when the file is new.
+
+    Returns:
+        Error messages. Empty for an architecture that is not checked.
+
+    Raises:
+        None.
+    """
+    gfx, names = _archAndDeviceNames(new_data)
+    listed = GFX_CHIP_IDS.get(str(gfx), []) + GFX_LOGIC_DEVICE_IDS.get(str(gfx), [])
+    allowed = {i.lower() for i in listed}
+    if not allowed or supportsChipIdPredicate(str(gfx)):
+        return []
+    new_ids = _deviceIds(names)
+    base_ids = _deviceIds(_archAndDeviceNames(base_data)[1]) if base_data is not None else set()
+    removed = sorted(base_ids - new_ids)
+    added = sorted(new_ids - base_ids)
+    errors = []
+    if len(removed) > len(added):
+        errors.append(f"{gfx} logic removed DeviceNames {removed}.")
+    unknown = [i for i in added if i not in allowed]
+    if unknown:
+        errors.append(
+            f"{gfx} logic declares DeviceNames {unknown} that are not in GFX_CHIP_IDS "
+            f"or GFX_LOGIC_DEVICE_IDS {sorted(allowed)}."
+        )
+    return errors
 
 
 def _validateChipId(
