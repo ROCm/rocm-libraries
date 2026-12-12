@@ -2719,7 +2719,9 @@ GFX125_QR_TDM_PINGPONG_FP8_DECODE_BLOCKS_A_CU = {
     (128, 128): 2,
 }
 # MX head dims whose 16-row tile also leaves the grids of more than one round and at most
-# this many workgroups a CU to the pipelines behind it, with or without GQA.
+# this many workgroups a CU to the pipelines behind it, with or without GQA: a second round
+# short of a full one (d64 keeps three workgroups a CU resident, so four and five a CU),
+# where part of each CU's resident slots stay empty for the whole round.
 GFX125_QR_TDM_PINGPONG_MX_DECODE_SECOND_ROUND = {(64, 64): 5}
 
 
@@ -2737,10 +2739,7 @@ def gfx125_qr_tdm_pingpong_fp8_decode_grid(hdim_pair, pipeline) -> str:
     mx = p.F_qscale == "mx"
     blocks = GFX125_QR_TDM_PINGPONG_FP8_DECODE_BLOCKS_A_CU.get(hdim_pair, 1)
     grids = []
-    if (
-        not merged
-        and p.F_bias == "no"
-    ):
+    if not merged and p.F_bias == "no":
         hdim, hdim_v = hdim_pair
         smaller = f"a.hdim_q != {hdim} || a.hdim_v != {hdim_v} || " if p.F_dpad == "t" else ""
         grids.append(

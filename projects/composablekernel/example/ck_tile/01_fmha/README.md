@@ -117,7 +117,15 @@ For FP8 and MX the generated API tries its instances ahead of
 `qr_tdm_fp8_sched`, `qr_tdm` and the generic `qr`, and they take:
 
 - queries of 16 rows or fewer without sink tokens, at every scale kind (block
-  scales with K/V blocks of whole 32-key groups);
+  scales with K/V blocks of whole 32-key groups), except:
+  - at the head dims 64, 128, 192/128 and 256 themselves, GQA whose query heads
+    do not fold into one 16-row tile (`fmha_fwd_can_merge_head_groups`: more
+    than 16 rows per K/V head, or head strides that do not pack them) on a grid
+    of more workgroups than the tile keeps resident (three per CU at d64, two
+    at d128, one at d192/128 and d256);
+  - MX in the d64 bucket on a grid of more than three and at most five
+    workgroups per CU (a workgroup per K/V head where the query heads fold,
+    per query head otherwise);
 - FP8 without scales or with per-tensor or per-head scales, where the 16-row
   tile does not take the call: calls with an elementwise bias; head dims below the bucket's (such as d96
   in the d128 bucket and d160 in the d256 one, where the build generates no
