@@ -1,6 +1,8 @@
 // Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
+#include "gtest_desc_guard.hpp"
+
 #include <gtest/gtest.h>
 #include <hip/hip_runtime_api.h>
 #include <half/half.hpp>
@@ -37,11 +39,65 @@ struct Resource
 };
 
 using Handle   = Resource<miopenHandle_t, miopenDestroy>;
-using Rnn      = Resource<miopenRNNDescriptor_t, miopenDestroyRNNDescriptor>;
 using Dropout  = Resource<miopenDropoutDescriptor_t, miopenDestroyDropoutDescriptor>;
 using Tensor   = Resource<miopenTensorDescriptor_t, miopenDestroyTensorDescriptor>;
 using Sequence = Resource<miopenSeqTensorDescriptor_t, miopenDestroySeqTensorDescriptor>;
 using Buffer   = Resource<void*, hipFree>;
+
+struct Rnn : Resource<miopenRNNDescriptor_t, miopenDestroyRNNDescriptor>
+{
+    ~Rnn()
+    {
+        if(value != nullptr && ownsDropout)
+            DestroyInternalRnnDropoutDesc(value);
+    }
+
+    template <class... Args>
+    miopenStatus_t Set(const Args&... args)
+    {
+        return ReplaceDescriptor(miopenSetRNNDescriptor, true, args...);
+    }
+
+    template <class... Args>
+    miopenStatus_t SetV2(const Args&... args)
+    {
+        return ReplaceDescriptor(miopenSetRNNDescriptor_V2, false, args...);
+    }
+
+private:
+    template <class Setter, class... Args>
+    miopenStatus_t ReplaceDescriptor(Setter set, bool ownsReplacement, const Args&... args)
+    {
+        miopenDropoutDescriptor_t previous = nullptr;
+        if(ownsDropout)
+        {
+            const auto status = miopenGetRNNDescriptor_V2(value,
+                                                          nullptr,
+                                                          nullptr,
+                                                          &previous,
+                                                          nullptr,
+                                                          nullptr,
+                                                          nullptr,
+                                                          nullptr,
+                                                          nullptr,
+                                                          nullptr);
+            if(status != miopenStatusSuccess)
+                return status;
+        }
+
+        const auto status = set(value, args...);
+        if(status == miopenStatusSuccess)
+        {
+            // A rejected setter leaves the old descriptor in place. V2 borrows its replacement.
+            if(previous != nullptr)
+                (void)miopenDestroyDropoutDescriptor(previous);
+            ownsDropout = ownsReplacement;
+        }
+        return status;
+    }
+
+    bool ownsDropout = true;
+};
 
 constexpr int Steps     = 3;
 constexpr int Variables = Steps + 2;
@@ -187,31 +243,29 @@ void Run(miopenHandle_t handle, miopenRNNMode_t mode, bool sequence, miopenDataT
     if(sequence)
     {
         RNN_OK(miopenCreateDropoutDescriptor(&dropout.value));
-        RNN_OK(miopenSetRNNDescriptor_V2(rnn,
-                                         1,
-                                         1,
-                                         dropout,
-                                         miopenRNNlinear,
-                                         miopenRNNunidirection,
-                                         mode,
-                                         miopenRNNwithBias,
-                                         miopenRNNdefault,
-                                         type));
+        RNN_OK(rnn.SetV2(1,
+                         1,
+                         dropout,
+                         miopenRNNlinear,
+                         miopenRNNunidirection,
+                         mode,
+                         miopenRNNwithBias,
+                         miopenRNNdefault,
+                         type));
         RNN_OK(miopenCreateSeqTensorDescriptor(&seq.value));
         const int lengths[] = {Steps};
         RNN_OK(miopenSetRNNDataSeqTensorDescriptor(
             seq, type, miopenRNNDataSeqMajorNotPadded, Steps, 1, 1, lengths, nullptr));
     }
     else
-        RNN_OK(miopenSetRNNDescriptor(rnn,
-                                      1,
-                                      1,
-                                      miopenRNNlinear,
-                                      miopenRNNunidirection,
-                                      mode,
-                                      miopenRNNwithBias,
-                                      miopenRNNdefault,
-                                      type));
+        RNN_OK(rnn.Set(1,
+                       1,
+                       miopenRNNlinear,
+                       miopenRNNunidirection,
+                       mode,
+                       miopenRNNwithBias,
+                       miopenRNNdefault,
+                       type));
 
     std::size_t weightBytes = 0;
     RNN_OK(miopenGetRNNParamsSize(handle, rnn, xy, &weightBytes, type));
@@ -668,16 +722,15 @@ void RunPaddedSequence(miopenRNNMode_t mode, miopenRNNBaseLayout_t layout)
     RNN_OK(miopenGetStream(handle, &stream));
     RNN_OK(miopenCreateRNNDescriptor(&rnn.value));
     RNN_OK(miopenCreateDropoutDescriptor(&dropout.value));
-    RNN_OK(miopenSetRNNDescriptor_V2(rnn,
-                                     1,
-                                     1,
-                                     dropout,
-                                     miopenRNNlinear,
-                                     miopenRNNunidirection,
-                                     mode,
-                                     miopenRNNwithBias,
-                                     miopenRNNdefault,
-                                     type));
+    RNN_OK(rnn.SetV2(1,
+                     1,
+                     dropout,
+                     miopenRNNlinear,
+                     miopenRNNunidirection,
+                     mode,
+                     miopenRNNwithBias,
+                     miopenRNNdefault,
+                     type));
     RNN_OK(miopenCreateSeqTensorDescriptor(&seq.value));
     RNN_OK(miopenSetRNNDataSeqTensorDescriptor(
         seq, type, layout, Steps, batch, 1, lengths.data(), nullptr));
@@ -947,15 +1000,14 @@ void RunNullHxBias(miopenRNNMode_t mode,
     std::vector<miopenTensorDescriptor_t> xDesc(steps), yDesc(steps);
     RNN_OK(miopenCreate(&handle.value));
     RNN_OK(miopenCreateRNNDescriptor(&rnn.value));
-    RNN_OK(miopenSetRNNDescriptor(rnn,
-                                  hidden,
-                                  1,
-                                  miopenRNNlinear,
-                                  directions == 2 ? miopenRNNbidirection : miopenRNNunidirection,
-                                  mode,
-                                  miopenRNNwithBias,
-                                  miopenRNNdefault,
-                                  type));
+    RNN_OK(rnn.Set(hidden,
+                   1,
+                   miopenRNNlinear,
+                   directions == 2 ? miopenRNNbidirection : miopenRNNunidirection,
+                   mode,
+                   miopenRNNwithBias,
+                   miopenRNNdefault,
+                   type));
     for(int t = 0; t < steps; ++t)
     {
         RNN_OK(miopenCreateTensorDescriptor(&xTensors[t].value));
@@ -1234,16 +1286,15 @@ TEST_P(GPU_RNNDropout_BFP16, MultilayerTraining)
     RNN_OK(miopenSetDropoutDescriptor(
         dropout, handle, 0.5f, rng, stateBytes, 42, false, false, MIOPEN_RNG_PSEUDO_XORWOW));
     RNN_OK(miopenCreateRNNDescriptor(&rnn.value));
-    RNN_OK(miopenSetRNNDescriptor_V2(rnn,
-                                     1,
-                                     layers,
-                                     dropout,
-                                     miopenRNNlinear,
-                                     miopenRNNunidirection,
-                                     miopenRNNRELU,
-                                     miopenRNNNoBias,
-                                     miopenRNNdefault,
-                                     type));
+    RNN_OK(rnn.SetV2(1,
+                     layers,
+                     dropout,
+                     miopenRNNlinear,
+                     miopenRNNunidirection,
+                     miopenRNNRELU,
+                     miopenRNNNoBias,
+                     miopenRNNdefault,
+                     type));
     for(auto* desc : {&xy, &state, &weights, &param})
         RNN_OK(miopenCreateTensorDescriptor(&desc->value));
     const int xyLengths[] = {batch, 1}, xyStrides[] = {1, 1};
@@ -1379,27 +1430,25 @@ TEST_P(CPU_RNNPublicErrors_NONE, RejectsUnsupportedAlgorithm)
     {
         if(GetParam())
             EXPECT_EQ(miopenStatusNotImplemented,
-                      miopenSetRNNDescriptor_V2(rnn,
-                                                1,
-                                                1,
-                                                nullptr,
-                                                miopenRNNlinear,
-                                                miopenRNNunidirection,
-                                                miopenLSTM,
-                                                miopenRNNNoBias,
-                                                algorithm,
-                                                miopenBFloat16));
+                      rnn.SetV2(1,
+                                1,
+                                nullptr,
+                                miopenRNNlinear,
+                                miopenRNNunidirection,
+                                miopenLSTM,
+                                miopenRNNNoBias,
+                                algorithm,
+                                miopenBFloat16));
         else
             EXPECT_EQ(miopenStatusNotImplemented,
-                      miopenSetRNNDescriptor(rnn,
-                                             1,
-                                             1,
-                                             miopenRNNlinear,
-                                             miopenRNNunidirection,
-                                             miopenLSTM,
-                                             miopenRNNNoBias,
-                                             algorithm,
-                                             miopenBFloat16));
+                      rnn.Set(1,
+                              1,
+                              miopenRNNlinear,
+                              miopenRNNunidirection,
+                              miopenLSTM,
+                              miopenRNNNoBias,
+                              algorithm,
+                              miopenBFloat16));
     }
 }
 
