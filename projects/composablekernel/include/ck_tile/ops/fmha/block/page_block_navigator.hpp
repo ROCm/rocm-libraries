@@ -220,7 +220,7 @@ struct PageBlockNavigator
 
         if(new_block_index < num_blocks)
         {
-            return physical_block_indices[new_block_index];
+            return get_physical_block_index(new_block_index);
         }
         else
         {
@@ -302,12 +302,19 @@ struct PageBlockNavigator
     }
 
     private:
+    // All lanes of a wave read the same block table entry. Reading the first lane keeps the
+    // index, and the block pointer built from it, in scalar registers.
+    CK_TILE_HOST_DEVICE int32_t get_physical_block_index(index_t block_index) const
+    {
+        return amd_wave_read_first_lane(physical_block_indices[block_index]);
+    }
+
     CK_TILE_HOST_DEVICE
     DataType* get_block_ptr(index_t block_index) const
     {
         if(block_index < num_blocks)
         {
-            return physical_blocks + physical_block_indices[block_index] * block_stride +
+            return physical_blocks + get_physical_block_index(block_index) * block_stride +
                    fixed_offset;
         }
         else
