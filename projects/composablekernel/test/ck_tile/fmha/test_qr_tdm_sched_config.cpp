@@ -429,7 +429,8 @@ TYPED_TEST(QrTdmSchedM256Config, EightWaveThreeSlotLdsAndPolicyContract)
     EXPECT_EQ(P::kLdsArenaSize, 215040);
     EXPECT_EQ(Pipeline::GetSmemSize(), 215040);
     EXPECT_LE(P::template GetSmemSizeQ<Problem>(), P::kLdsArenaSize - P::kLdsOffsetV1);
-    EXPECT_EQ((P::template GetWmmaSourceKeepDepth<Problem>()), 2);
+    EXPECT_EQ((P::template GetWmmaSourceKeepDepth<Problem>()), 3);
+    EXPECT_FALSE((P::template UseCombinedPvQkKBase<Problem>()));
     EXPECT_TRUE(P::kUseAsymmetricWavePriority);
     EXPECT_TRUE(P::kTrackRescaleSkip);
     EXPECT_TRUE((P::template IsSupportedProblem<Problem>()));
@@ -457,23 +458,181 @@ TYPED_TEST(QrTdmSchedM256Config, EightWaveThreeSlotLdsAndPolicyContract)
     EXPECT_TRUE((P::template IsSupportedProblem<SimplifiedMaskedProblem>()));
     EXPECT_TRUE((P::template IsSupportedProblem<GenericCausalProblem>()));
     EXPECT_TRUE((P::template IsSupportedProblem<GenericWindowProblem>()));
+    EXPECT_EQ((P::template GetWmmaSourceKeepDepth<SimplifiedMaskedProblem>()), 3);
+    EXPECT_EQ((P::template GetWmmaSourceKeepDepth<GenericCausalProblem>()), 3);
+    EXPECT_TRUE((P::template UseCombinedPvQkKBase<SimplifiedMaskedProblem>()));
+    EXPECT_TRUE((P::template UseCombinedPvQkKBase<GenericCausalProblem>()));
+    EXPECT_TRUE((P::template UseCombinedPvQkKBase<GenericWindowProblem>()));
 
     using Epilogue = Default2DEpilogue<Default2DEpilogueProblem<float,
                                                                 typename Problem::ODataType,
                                                                 true,
                                                                 true>>;
+    using BatchM256UnmaskedKernel =
+        FmhaFwdKernel<BlockFmhaPipelineQRKSVSTdmSched<Problem>, Epilogue>;
     using BatchM256MaskKernel =
         FmhaFwdKernel<BlockFmhaPipelineQRKSVSTdmSched<SimplifiedMaskedProblem>, Epilogue>;
+    using BatchD128MaskProb =
+        typename test::Model<128, false, true, true, typename Problem::QDataType, 128, 128, 128>::
+            Problem;
+    using BatchD128MaskKernel =
+        FmhaFwdKernel<BlockFmhaPipelineQRKSVSTdmSched<BatchD128MaskProb>, Epilogue>;
     using BatchD192N128MaskProb =
         typename test::Model<192, false, true, true, typename Problem::QDataType, 128, 128, 128>::
             Problem;
     using BatchD192N128MaskKernel =
         FmhaFwdKernel<BlockFmhaPipelineQRKSVSTdmSched<BatchD192N128MaskProb>, Epilogue>;
+    static_assert(BatchM256UnmaskedKernel::kSupportsM256StreamOrder);
+    static_assert(BatchM256MaskKernel::kSupportsM256StreamOrder);
+    static_assert(!BatchD128MaskKernel::kSupportsM256StreamOrder);
+    static_assert(!BatchD192N128MaskKernel::kSupportsM256StreamOrder);
+    static_assert(!FmhaTdmSchedPolicyFor<BatchD128MaskProb>::template UseCombinedPvQkKBase<
+                  BatchD128MaskProb>());
     static_assert(!BatchM256MaskKernel::kSupportsGroupWgpL2);
     static_assert(!BatchM256MaskKernel::kAllowPersistentDoubleQ);
     static_assert(!BatchM256MaskKernel::kSupportsXcdCausalOrder);
     static_assert(sizeof(typename BatchM256MaskKernel::Kargs) ==
-                  sizeof(typename BatchD192N128MaskKernel::Kargs));
+                  sizeof(typename BatchD128MaskKernel::Kargs));
+}
+
+TEST(QrTdmSchedM256StreamOrder, EligibilityBijectionXccLocalityAndCausalBalance)
+{
+    auto expect_bijection = [](int b, int h, int t, int r, auto mapper) {
+        const FmhaFwdWorkgroupGrid grid{h, t, b, 1, false};
+        const std::size_t total = static_cast<std::size_t>(b) * h * t;
+        std::vector<int> seen(total, 0);
+        std::vector<FmhaFwdTileIndex> out(total);
+        for(int bz = 0; bz < b; ++bz)
+        {
+            for(int ty = 0; ty < t; ++ty)
+            {
+                for(int hx = 0; hx < h; ++hx)
+                {
+                    const FmhaFwdWorkgroup wg{hx, ty, bz};
+                    const index_t lin = FmhaFwdLinearWorkgroupId(grid, wg);
+                    [&]() {
+                        ASSERT_GE(lin, 0);
+                        ASSERT_LT(static_cast<std::size_t>(lin), total);
+                    }();
+                    const auto idx                    = mapper(grid, wg, r);
+                    out[static_cast<std::size_t>(lin)] = idx;
+                    [&]() {
+                        ASSERT_GE(idx.q_tile, 0);
+                        ASSERT_LT(idx.q_tile, t);
+                        EXPECT_EQ(idx.v_tile, 0);
+                        ASSERT_GE(idx.head, 0);
+                        ASSERT_LT(idx.head, h);
+                        ASSERT_GE(idx.batch, 0);
+                        ASSERT_LT(idx.batch, b);
+                    }();
+                    ++seen[static_cast<std::size_t>((idx.batch * h + idx.head) * t + idx.q_tile)];
+                }
+            }
+        }
+        for(int c : seen)
+            EXPECT_EQ(c, 1);
+        return out;
+    };
+
+    FmhaFwdWorkgroupFeatures feat_256{};
+    feat_256.uniform_lengths     = true;
+    feat_256.enable_256cu_wgp_l2 = true;
+
+    // 1. Unmasked G = T * R < 256 stays off (16k T=64, 32k T=128 at R=1), while G >= 256 turns on.
+    EXPECT_FALSE((CanMapFmhaFwdM256StreamOrder<false>(feat_256, {8, 64, 4, 1, false}, 1)));
+    EXPECT_FALSE((CanMapFmhaFwdM256StreamOrder<false>(feat_256, {8, 128, 4, 1, false}, 1)));
+    EXPECT_TRUE((CanMapFmhaFwdM256StreamOrder<false>(feat_256, {8, 256, 2, 1, false}, 1)));
+    EXPECT_TRUE((CanMapFmhaFwdM256StreamOrder<false>(feat_256, {16, 64, 1, 1, false}, 4)));
+    EXPECT_FALSE((CanMapFmhaFwdM256StreamOrder<false>(feat_256, {8, 256, 2, 1, true}, 1)));
+    EXPECT_FALSE((CanMapFmhaFwdM256StreamOrder<false>(feat_256, {8, 256, 2, 2, false}, 1)));
+
+    // 2. Unmasked 256-CU wave packing (B=2, H=8, R=1, T=256): Wave 0 (L=0..255) stays on
+    //    (batch=0, head=0), and each physical XCC slot (L % 8) owns a contiguous 32-tile chunk.
+    const auto dense_64k = expect_bijection(2, 8, 256, 1, [&](const auto& g, const auto& w, int r) {
+        return MapFmhaFwdWorkgroup<false,
+                                   true,
+                                   false,
+                                   false,
+                                   false,
+                                   false,
+                                   false,
+                                   false,
+                                   FmhaFwdGroupWgpL2MultiWaveKind::None,
+                                   false,
+                                   256,
+                                   true,
+                                   false>(feat_256, g, w, 8, r);
+    });
+    for(std::uint32_t l = 0; l < 256u; ++l)
+    {
+        const std::uint32_t xcc = l & 7u;
+        const std::uint32_t cu  = (l >> 3u) & 31u;
+        const std::uint32_t lx =
+            (FmhaFwdGroupWgpL2Config::kLogicalXccFromDispatchSlotLut >> (xcc * 4u)) & 7u;
+        EXPECT_EQ(dense_64k[l].batch, 0);
+        EXPECT_EQ(dense_64k[l].head, 0);
+        EXPECT_EQ(dense_64k[l].q_tile, static_cast<index_t>(lx * 32u + cu));
+    }
+
+    // Partial tail (B=1, H=16, R=4, T=65 -> G=260 >= 256, total=1040 = 4*256 + 16) is bijective.
+    (void)expect_bijection(1, 16, 65, 4, [&](const auto& g, const auto& w, int r) {
+        return MapFmhaFwdM256StreamWorkgroup<false, false>(feat_256, g, w, r);
+    });
+
+    // Non-uniform batch lengths (cu_seqlen_q_ptr) disable 256-CU wave packing and stay round-robin.
+    FmhaFwdWorkgroupFeatures feat_varlen_batch = feat_256;
+    feat_varlen_batch.uniform_lengths          = false;
+    const auto dense_varlen =
+        expect_bijection(2, 8, 256, 1, [&](const auto& g, const auto& w, int r) {
+            return MapFmhaFwdM256StreamWorkgroup<false, false>(feat_varlen_batch, g, w, r);
+        });
+    for(int l = 0; l < 8; ++l)
+        EXPECT_EQ(dense_varlen[static_cast<std::size_t>(l)].q_tile, l);
+
+    // 3. Masked Causal / Left-Window SWA: requires causal_or_left_window, reverses Q-tiles, and
+    //    balances causal work identically across all 8 XCCs on 16-WG multiples.
+    FmhaFwdWorkgroupFeatures feat_mask = feat_256;
+    EXPECT_FALSE((CanMapFmhaFwdM256StreamOrder<true>(feat_mask, {8, 128, 2, 1, false}, 1)));
+    feat_mask.causal_or_left_window = true;
+    EXPECT_TRUE((CanMapFmhaFwdM256StreamOrder<true>(feat_mask, {8, 128, 2, 1, false}, 1)));
+
+    const auto causal_32k =
+        expect_bijection(2, 8, 128, 1, [&](const auto& g, const auto& w, int r) {
+            return MapFmhaFwdWorkgroup<true,
+                                       true,
+                                       true,
+                                       false,
+                                       false,
+                                       false,
+                                       false,
+                                       false,
+                                       FmhaFwdGroupWgpL2MultiWaveKind::None,
+                                       false,
+                                       256,
+                                       true,
+                                       false>(feat_mask, g, w, 8, r);
+        });
+    std::array<long long, 8> xcc_ktiles{};
+    for(std::size_t l = 0; l < causal_32k.size(); ++l)
+    {
+        if(l < 128u)
+        {
+            EXPECT_EQ(causal_32k[l].batch, 0);
+            EXPECT_EQ(causal_32k[l].head, 0);
+        }
+        xcc_ktiles[l % 8u] += static_cast<long long>(causal_32k[l].q_tile + 1);
+    }
+    EXPECT_EQ(causal_32k[0].q_tile, 127);
+    EXPECT_EQ(causal_32k[7].q_tile, 120);
+    EXPECT_EQ(causal_32k[8].q_tile, 112);
+    EXPECT_EQ(causal_32k[15].q_tile, 119);
+    for(std::size_t x = 1; x < 8u; ++x)
+        EXPECT_EQ(xcc_ktiles[x], xcc_ktiles[0]);
+
+    // Uneven T=129 (not a multiple of 16) preserves an exact bijection.
+    (void)expect_bijection(1, 8, 129, 2, [&](const auto& g, const auto& w, int r) {
+        return MapFmhaFwdM256StreamWorkgroup<true, true>(feat_mask, g, w, r);
+    });
 }
 
 TEST(QrTdmSchedKernelContract, IsSupportedArgumentValidatesHeadDimsMasksM64SpanAndDualQ)

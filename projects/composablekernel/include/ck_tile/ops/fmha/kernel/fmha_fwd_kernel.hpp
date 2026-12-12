@@ -307,6 +307,10 @@ struct FmhaFwdKernel
         !kMergeNumHeadGroupsSeqLenQ &&
         (FmhaPipeline::GetSmemSize() <= FmhaFwdGroupWgpL2Config::kMaxSmemTwoWgsPerCu) &&
         !(FmhaPipeline::kQKHeaddim == 64 && FmhaPipeline::kN0 == 64);
+    static constexpr bool kSupportsM256StreamOrder =
+        kPipelineName == "qr_tdm_sched" && FmhaPipeline::kM0 == 256 &&
+        FmhaPipeline::kQKHeaddim == 128 && FmhaPipeline::kN1 == 128 && !kHasDropout &&
+        !kMergeNumHeadGroupsSeqLenQ;
     static constexpr bool kSupportsGroupKvHeadSwizzle =
         kIsGroupMode && kPipelineName == "qr_tdm_sched" && !kHasDropout &&
         !kMergeNumHeadGroupsSeqLenQ &&
@@ -604,7 +608,9 @@ struct FmhaFwdKernel
           std::conditional_t<kHasDropout, FmhaFwdBatchModeDropoutKargs, FmhaFwdEmptyKargs<4>>,
           std::conditional_t<kHasLogitsSoftCap, FmhaFwdLogitsSoftCapKargs, FmhaFwdEmptyKargs<5>>,
           std::conditional_t<kStoreMaxLogits, FmhaFwdMaxLogitsKargs, FmhaFwdEmptyKargs<6>>,
-          std::conditional_t<kSupportsGroupWgpL2, FmhaFwdBatchWgpL2Kargs, FmhaFwdEmptyKargs<7>>
+          std::conditional_t<(kSupportsGroupWgpL2 || kSupportsM256StreamOrder),
+                             FmhaFwdBatchWgpL2Kargs,
+                             FmhaFwdEmptyKargs<7>>
     {
         ck_tile::index_t batch_stride_q;
         ck_tile::index_t batch_stride_k;
@@ -880,7 +886,7 @@ struct FmhaFwdKernel
         kargs.cu_seqlen_q_ptr = reinterpret_cast<const int32_t*>(cu_seqlen_q_ptr);
         kargs.cu_seqlen_k_ptr = reinterpret_cast<const int32_t*>(cu_seqlen_k_ptr);
 #if !defined(__HIPCC_RTC__)
-        if constexpr(kSupportsGroupWgpL2)
+        if constexpr(kSupportsGroupWgpL2 || kSupportsM256StreamOrder)
         {
             const auto [topo_cus, topo_xccs] = ck_tile::GetFmhaFwdCuXccTopology();
             if(topo_cus == FmhaFwdGroupWgpL2Config::kTargetCus &&
@@ -1368,18 +1374,20 @@ struct FmhaFwdKernel
         kargs.cu_seqlen_q_ptr = reinterpret_cast<const int32_t*>(cu_seqlen_q_ptr);
         kargs.cu_seqlen_k_ptr = reinterpret_cast<const int32_t*>(cu_seqlen_k_ptr);
 #if !defined(__HIPCC_RTC__)
-        if constexpr(kSupportsGroupWgpL2 || kSupportsGroupKvHeadSwizzle)
+        if constexpr(kSupportsGroupWgpL2 || kSupportsM256StreamOrder ||
+                     kSupportsGroupKvHeadSwizzle)
         {
             const auto [topo_cus, topo_xccs] = ck_tile::GetFmhaFwdCuXccTopology();
             const bool want_wgp_l2 =
-                kSupportsGroupWgpL2 && (topo_cus == FmhaFwdGroupWgpL2Config::kTargetCus &&
-                                        topo_xccs == FmhaFwdGroupWgpL2Config::kTargetXccs);
+                (kSupportsGroupWgpL2 || kSupportsM256StreamOrder) &&
+                (topo_cus == FmhaFwdGroupWgpL2Config::kTargetCus &&
+                 topo_xccs == FmhaFwdGroupWgpL2Config::kTargetXccs);
             const bool want_group_xcds =
                 kSupportsGroupKvHeadSwizzle && (topo_xccs >= 1u && topo_xccs <= 255u);
             if(want_wgp_l2 || want_group_xcds)
             {
                 const bool is_gfx125 = ck_tile::IsFmhaFwdGfx125Supported();
-                if constexpr(kSupportsGroupWgpL2)
+                if constexpr(kSupportsGroupWgpL2 || kSupportsM256StreamOrder)
                 {
                     kargs.enable_256cu_wgp_l2 = is_gfx125 && want_wgp_l2;
                 }
@@ -2056,9 +2064,11 @@ struct FmhaFwdKernel
         // matches host IsFmhaFwdGfx125Supported() and persistent dual-Q grid compression.
         constexpr bool kEnableGroupWgpL2         = kSupportsGroupWgpL2;
         constexpr bool kEnableGroupKvHeadSwizzle = kSupportsGroupKvHeadSwizzle;
+        constexpr bool kEnableM256StreamOrder    = kSupportsM256StreamOrder;
 #else
         constexpr bool kEnableGroupWgpL2         = false;
         constexpr bool kEnableGroupKvHeadSwizzle = false;
+        constexpr bool kEnableM256StreamOrder    = false;
 #endif
 #if defined(__HIP_DEVICE_COMPILE__)
         static_assert(!kAllowPersistentDoubleQ || kEnableGroupWgpL2,
@@ -2087,6 +2097,12 @@ struct FmhaFwdKernel
             {
                 features.unrestricted_causal =
                     (kargs.window_size_left < 0 && kargs.window_size_right == 0);
+                if constexpr(kEnableM256StreamOrder)
+                {
+                    features.causal_or_left_window =
+                        (kargs.window_size_right == 0 &&
+                         kargs.mask_type != GenericAttentionMaskEnum::MASK_GENERIC);
+                }
             }
             if constexpr(kEnableGroupKvHeadSwizzle)
             {
@@ -2104,6 +2120,16 @@ struct FmhaFwdKernel
                              static_cast<long_index_t>(sizeof(ODataType)) >=
                          FmhaFwdGroupWgpL2Config::kGl2cCacheLineBytes);
                 }
+            }
+        }
+        else if constexpr(kEnableM256StreamOrder)
+        {
+            features.enable_256cu_wgp_l2 = kargs.enable_256cu_wgp_l2;
+            if constexpr(kHasMask)
+            {
+                features.causal_or_left_window =
+                    (kargs.window_size_right == 0 &&
+                     kargs.mask_type != GenericAttentionMaskEnum::MASK_GENERIC);
             }
         }
         else if constexpr(kEnableGroupWgpL2 && kHasMask)
@@ -2136,7 +2162,9 @@ struct FmhaFwdKernel
                                               kEnableGroupWgpL2,
                                               kGroupMultiWave,
                                               kEnableGroupKvHeadSwizzle,
-                                              kGroupKvHeadSwizzleOHeadBytes>(features,
+                                              kGroupKvHeadSwizzleOHeadBytes,
+                                              kEnableM256StreamOrder,
+                                              kIsGroupMode>(features,
                                                                              grid,
                                                                              block,
                                                                              active_num_xcds,

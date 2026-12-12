@@ -70,6 +70,7 @@ struct FmhaTdmAffineKRead
     template <index_t Stage,
               index_t IAccess,
               index_t KPhysicalStride,
+              index_t ExtraByteOffset = 0,
               typename DistributedTensor,
               typename TileWindow>
     CK_TILE_DEVICE static void Load(DistributedTensor& dst,
@@ -77,10 +78,13 @@ struct FmhaTdmAffineKRead
                                     const FmhaTdmPreparedKRead::Address& base)
     {
         static_assert(ValidateStageDelta<Stage, IAccess, KPhysicalStride, TileWindow>());
+        constexpr index_t kTotalByteOffset =
+            ExtraByteOffset + ByteDelta<IAccess, KPhysicalStride, TileWindow::NumAccessPerCoord>();
+        static_assert(kTotalByteOffset >= 0 && kTotalByteOffset <= 65535,
+                      "Affine K LDS byte offset must fit in the 16-bit unsigned DS immediate");
         // Preserve each access's validity predicate and destination scatter.
         auto address         = FmhaTdmPreparedKRead::Prepare<IAccess>(window);
-        address.byte_address = base.byte_address +
-                               ByteDelta<IAccess, KPhysicalStride, TileWindow::NumAccessPerCoord>();
+        address.byte_address = base.byte_address + static_cast<uint32_t>(kTotalByteOffset);
         FmhaTdmPreparedKRead::Load<IAccess>(dst, window, address);
     }
 };

@@ -44,6 +44,7 @@ struct FmhaFwdWorkgroupFeatures
     bool square_causal   = false; // right window 0; finite left unless mask_type is MASK_GENERIC
     bool enable_256cu_wgp_l2   = false;
     bool unrestricted_causal   = false; // window_size_left < 0 && window_size_right == 0
+    bool causal_or_left_window = false; // window_size_right == 0 && mask_type != MASK_GENERIC
     bool o_heads_line_isolated = false; // O head-major with >= 256 B head stride
 };
 
@@ -569,6 +570,116 @@ CK_TILE_HOST_DEVICE constexpr bool CanUseFmhaFwdPersistentDoubleQ(bool enable_25
         features, compressed_grid, num_heads / nhead_k);
 }
 
+// Eligibility predicate for M256 1-WG/CU long-sequence KV-stream-major workgroup mapping:
+// - Unmasked (G = T * R >= 256, e.g. >= 64k MHA or >= 16k GQA>=4, where 8 concurrent KV streams
+//   reach or exceed the 256 MiB MALL): group all Q-tiles and GQA heads of one (batch, kv_head)
+//   stream together (and pack full 256-WG waves into 32-CU XCC chunks on 256-CU / 8-XCC gfx1250)
+//   so all 256 CUs share one KV stream in MALL with 32:1 private GL2C reuse. Below G = 256,
+//   fall through to Path::GridXcd / Path::Grid so 16k/32k Dense retain zero-division mapping and
+//   contiguous multi-head HBM bursts within the 256 MiB MALL.
+// - Masked Causal/left-window SWA (causal_or_left_window): dispatch stream-major round-robin
+//   across XCCs with 16-WG snake reversal and descending Q-tile order so heavy tiles execute
+//   first with zero XCC causal skew.
+template <bool HasMask>
+CK_TILE_HOST_DEVICE constexpr bool
+CanMapFmhaFwdM256StreamOrder(const FmhaFwdWorkgroupFeatures& features,
+                             const FmhaFwdWorkgroupGrid& grid,
+                             index_t nhead_ratio_qk)
+{
+    using Config = FmhaFwdGroupWgpL2Config;
+    if(grid.num_v_tiles != 1 || grid.has_padded_seqlen_k || grid.num_batches <= 0 ||
+       grid.num_heads <= 0 || grid.num_qv_tiles <= 0)
+        return false;
+    if constexpr(HasMask)
+    {
+        if(!features.causal_or_left_window)
+            return false;
+    }
+    else
+    {
+        (void)features;
+    }
+    const uint32_t B = static_cast<uint32_t>(FmhaFwdFirstLane(grid.num_batches));
+    const uint32_t H = static_cast<uint32_t>(FmhaFwdFirstLane(grid.num_heads));
+    const uint32_t T = static_cast<uint32_t>(FmhaFwdFirstLane(grid.num_qv_tiles));
+    const uint32_t R =
+        static_cast<uint32_t>(FmhaFwdFirstLane(nhead_ratio_qk > 0 ? nhead_ratio_qk : index_t{1}));
+    const uint64_t total64 = static_cast<uint64_t>(B) * H * T;
+    const uint64_t g64     = static_cast<uint64_t>(T) * R;
+    if(R == 0u || (H % R) != 0u || total64 > 0xffffffffULL || g64 > 0xffffffffULL)
+        return false;
+    if constexpr(!HasMask)
+    {
+        if(g64 < Config::kTargetCus)
+            return false;
+    }
+    return true;
+}
+
+// Caller must satisfy CanMapFmhaFwdM256StreamOrder<HasMask>(features, grid, nhead_ratio_qk).
+template <bool HasMask, bool IsGroupMode = false>
+CK_TILE_HOST_DEVICE constexpr FmhaFwdTileIndex
+MapFmhaFwdM256StreamWorkgroup(const FmhaFwdWorkgroupFeatures& features,
+                              const FmhaFwdWorkgroupGrid& grid,
+                              const FmhaFwdWorkgroup& block,
+                              index_t nhead_ratio_qk)
+{
+    using Config     = FmhaFwdGroupWgpL2Config;
+    const uint32_t B = static_cast<uint32_t>(FmhaFwdFirstLane(grid.num_batches));
+    const uint32_t H = static_cast<uint32_t>(FmhaFwdFirstLane(grid.num_heads));
+    const uint32_t T = static_cast<uint32_t>(FmhaFwdFirstLane(grid.num_qv_tiles));
+    const uint32_t R =
+        static_cast<uint32_t>(FmhaFwdFirstLane(nhead_ratio_qk > 0 ? nhead_ratio_qk : index_t{1}));
+    const uint32_t L =
+        static_cast<uint32_t>(FmhaFwdFirstLane(FmhaFwdLinearWorkgroupId(grid, block)));
+    const uint32_t total = B * H * T;
+    const uint32_t HKV   = H / R;
+    const uint32_t G     = T * R;
+
+    uint32_t stream_linear = L;
+    if constexpr(!HasMask)
+    {
+        const uint32_t full_wave_end = total & ~(Config::kTargetCus - 1u);
+        const bool ragged_safe =
+            IsGroupMode
+                ? (G >= Config::kTargetCus || static_cast<uint64_t>(HKV) * G >= Config::kTargetCus)
+                : features.uniform_lengths;
+        if(features.enable_256cu_wgp_l2 && ragged_safe && L < full_wave_end)
+        {
+            const uint32_t super     = L >> Config::kSecondSlotShift;
+            const uint32_t xcc       = L & Config::kXccMask;
+            const uint32_t cu_in_xcc = (L >> Config::kXccShift) & Config::kCusPerXccMask;
+            const uint32_t lx =
+                (Config::kLogicalXccFromDispatchSlotLut >> (xcc * 4u)) & Config::kXccMask;
+            stream_linear =
+                (super << Config::kSecondSlotShift) | (lx << FmhaFwdCtzU32(Config::kCusPerXcc)) |
+                cu_in_xcc;
+        }
+    }
+    else
+    {
+        (void)features;
+    }
+
+    const uint32_t kv_stream = stream_linear / G;
+    uint32_t local           = stream_linear - kv_stream * G;
+    if constexpr(HasMask)
+    {
+        if(((local & 8u) != 0u) && ((local | 7u) < G))
+            local ^= 7u;
+    }
+    const uint32_t q_ord   = local / R;
+    const uint32_t gqa     = local - q_ord * R;
+    const uint32_t q_tile  = HasMask ? (T - 1u - q_ord) : q_ord;
+    const uint32_t batch   = kv_stream / HKV;
+    const uint32_t kv_head = kv_stream - batch * HKV;
+    const uint32_t head    = kv_head * R + gqa;
+    return {static_cast<index_t>(q_tile),
+            0,
+            static_cast<index_t>(head),
+            static_cast<index_t>(batch)};
+}
+
 // Map a normalized physical workgroup directly to its logical tile. Pipeline
 // eligibility is compile-time; only layout, sequence and topology facts are runtime.
 // Paired opt-in and its fallback take precedence over the measured XCD grouping.
@@ -582,7 +693,9 @@ template <bool HasMask,
           bool EnableGroupWgpL2                         = false,
           FmhaFwdGroupWgpL2MultiWaveKind GroupMultiWave = FmhaFwdGroupWgpL2MultiWaveKind::None,
           bool EnableGroupKvHeadSwizzle                 = false,
-          index_t GroupKvHeadSwizzleOHeadBytes          = 0>
+          index_t GroupKvHeadSwizzleOHeadBytes          = 0,
+          bool EnableM256StreamOrder                    = false,
+          bool IsGroupMode                              = false>
 CK_TILE_HOST_DEVICE constexpr FmhaFwdTileIndex
 MapFmhaFwdWorkgroup(const FmhaFwdWorkgroupFeatures& features,
                     const FmhaFwdWorkgroupGrid& grid,
@@ -595,6 +708,15 @@ MapFmhaFwdWorkgroup(const FmhaFwdWorkgroupFeatures& features,
     static_assert(
         !EnableGroupKvHeadSwizzle || GroupKvHeadSwizzleOHeadBytes > 0,
         "EnableGroupKvHeadSwizzle requires explicit positive GroupKvHeadSwizzleOHeadBytes");
+    if constexpr(EnableM256StreamOrder)
+    {
+        if(CanMapFmhaFwdM256StreamOrder<HasMask>(features, grid, nhead_ratio_qk))
+        {
+            return FmhaFwdBroadcastTileIndex(
+                MapFmhaFwdM256StreamWorkgroup<HasMask, IsGroupMode>(
+                    features, grid, block, nhead_ratio_qk));
+        }
+    }
     if constexpr(HasMask && EnableHeadMajor && EnableGlobalCausal)
     {
         // Square causal: visit the longest tiles across all batches and heads first,

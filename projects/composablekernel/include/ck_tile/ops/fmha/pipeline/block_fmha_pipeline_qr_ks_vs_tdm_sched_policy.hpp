@@ -86,15 +86,15 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
     // belong to WMMAs that have long completed.
     // Depths as measured on gfx1250 (clang 24): 0 for D64 M128xN64 (keeping FP16 batch within
     // 256 VGPRs), 2 for D64 M64xN128, 4 for D128 M64xN256, and 3 for D64 M128xN128 / M64xN256,
-    // D128 M128xN128 / M64xN128, and all D192 tiles (M64xN64, M64xN128, M128xN64, M128xN96, and
-    // M128xN128). D192 M128xN128 (176,128 B LDS) and D128 M64xN256 (286,720 B LDS) are already
+    // D128 M256xN128 / M128xN128 / M64xN128, and all D192 tiles (M64xN64, M64xN128, M128xN64,
+    // M128xN96, and M128xN128). D192 M128xN128 (176,128 B LDS) and D128 M64xN256 (286,720 B LDS)
+    // are already
     // LDS-bound to 1 wave/SIMD on the 320 KiB arena (1,024-VGPR budget, 0 scratch spills); D192
     // M128xN96 (132,096 B LDS) stays within 510/512 VGPRs at 2 waves/SIMD.
     private:
     static constexpr index_t kDefaultWmmaSourceKeepDepth =
         (Geometry::kHeadDimQK == 64 && Geometry::kN == 64)                               ? 0
         : (Geometry::kHeadDimQK == 64 && Geometry::kQkMIter == 1 && Geometry::kN == 128) ? 2
-        : (Geometry::kHeadDimQK == 128 && Geometry::kM == 256 && Geometry::kN == 128)    ? 2
         : (Geometry::kHeadDimQK == 128 && Geometry::kM == 64 && Geometry::kN == 256)     ? 4
                                                                                          : 3;
 
@@ -167,6 +167,22 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
     }
 
     CK_TILE_DEVICE static void EnterPvWavePriority() { SetPhaseWavePriority<kPvWavePriority>(); }
+
+    template <typename Problem>
+    CK_TILE_HOST_DEVICE static constexpr bool UseCombinedPvQkKBase()
+    {
+        // Masked M256xN128 sits at 481/512 VGPRs, leaving headroom to keep PV's pv_k0 base live
+        // across QK stages 0..2 as immediate DS offsets and eliminate the PV->QK va_vdst(0) drain;
+        // unmasked M256xN128 sits at 512/512 VGPRs and retains per-phase preparation.
+        return Geometry::kM == 256 && kKFootprintBytes <= 65535 && Problem::FmhaMask::IsMasking &&
+               UseEarlyLdsBases<Problem>();
+    }
+
+    template <typename Problem>
+    CK_TILE_DEVICE static void EnterM256PvWavePriority()
+    {
+        SetPhaseWavePriority<(UseCombinedPvQkKBase<Problem>() ? kQkWavePriority : kPvWavePriority)>();
+    }
 
     CK_TILE_DEVICE static void ExitMainloopWavePriority() { SetPhaseWavePriority<0>(); }
 
@@ -562,6 +578,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
     template <index_t Stage,
               typename Mode,
               typename Problem,
+              bool ReusePvK0Base = false,
               typename BlockGemm,
               typename CBlockTensor,
               typename ABlockTensor,
@@ -588,11 +605,21 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
         constexpr bool kUsePreparedTailBase =
             Stage == Geometry::kQkStages - 1 &&
             Mode::SelectedPolicy::template UseEarlyLdsBases<Problem>();
+        constexpr index_t kExtraKByteOffset =
+            (kUseAffineKRead && ReusePvK0Base)
+                ? (Stage + 1) * Geometry::kQkSuColumns * kKPhysicalStride *
+                      static_cast<index_t>(sizeof(typename Geometry::KDataType))
+                : 0;
 
         const auto affine_k0 = [&]() {
             if constexpr(kUseAffineKRead)
             {
-                if constexpr(Stage == 0)
+                if constexpr(ReusePvK0Base)
+                {
+                    static_assert(kKFootprintBytes <= 65535);
+                    return prepared_context.pv_k0;
+                }
+                else if constexpr(Stage == 0)
                     return prepared_context.qk_stage0;
                 else
                     return FmhaTdmPreparedKRead::Prepare<0>(b_lds_window);
@@ -615,7 +642,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
             SelectedSchedule::template RunQkReadPrelude<Mode, Stage>([&](auto event) {
                 static_assert(decltype(event)::value == 0);
                 if constexpr(Stage == 0)
-                    FmhaTdmAffineKRead::Load<Stage, 0, kKPhysicalStride>(
+                    FmhaTdmAffineKRead::Load<Stage, 0, kKPhysicalStride, kExtraKByteOffset>(
                         next_b_block_tensor, b_lds_window, affine_k0);
                 else
                     FmhaTdmAffineVRead::Load<0, kVPhysicalStride>(
@@ -632,7 +659,10 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
                     // Access0 was issued before WMMA0; do not issue it twice.
                 }
                 else
-                    FmhaTdmAffineKRead::Load<Stage, decltype(access)::value, kKPhysicalStride>(
+                    FmhaTdmAffineKRead::Load<Stage,
+                                             decltype(access)::value,
+                                             kKPhysicalStride,
+                                             kExtraKByteOffset>(
                         next_b_block_tensor, b_lds_window, affine_k0);
             }
             else if constexpr(decltype(kind)::value == Kind::VRead)
