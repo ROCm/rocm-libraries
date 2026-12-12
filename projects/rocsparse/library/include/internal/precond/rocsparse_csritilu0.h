@@ -1,6 +1,6 @@
 /*! \file */
 /* ************************************************************************
- * Copyright (C) 2023-2024 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2023-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the Software), to deal
@@ -220,6 +220,13 @@ rocsparse_status rocsparse_csritilu0_preprocess(rocsparse_handle     handle,
 *  \note
 *  This routine does not support execution in a hipGraph context.
 *
+*  \note
+*  With \ref rocsparse_itilu0_alg_async_split, \ref rocsparse_itilu0_option_compute_nrm_correction keeps a copy of
+*  the factor in \p buffer. If the compute requests the correction norm, include
+*  \ref rocsparse_itilu0_option_compute_nrm_correction in \p option when calling \ref rocsparse_csritilu0_buffer_size
+*  and \ref rocsparse_csritilu0_preprocess, even if the sparsity pattern is unchanged. Otherwise the buffer may be
+*  too small and the compute returns \ref rocsparse_status_invalid_size.
+*
 *  @param[in]
 *  handle      handle to the rocSPARSE library context queue.
 *  @param[in]
@@ -254,7 +261,7 @@ rocsparse_status rocsparse_csritilu0_preprocess(rocsparse_handle     handle,
 *  \retval     rocsparse_status_success the operation completed successfully.
 *  \retval     rocsparse_status_invalid_value \p alg or \p base is invalid.
 *  \retval     rocsparse_status_invalid_handle the library context was not initialized.
-*  \retval     rocsparse_status_invalid_size \p m or \p nnz is invalid.
+*  \retval     rocsparse_status_invalid_size \p m or \p nnz is invalid, or \p buffer_size is too small for \p option.
 *  \retval     rocsparse_status_invalid_pointer \p csr_row_ptr
 *              or \p csr_col_ind pointer is invalid.
 *  \retval     rocsparse_status_internal_error an internal error occurred.
@@ -380,6 +387,13 @@ ROCSPARSE_EXPORT rocsparse_status
 *  \note
 *  This routine does not support execution in a hipGraph context.
 *
+*  \note
+*  With \ref rocsparse_itilu0_alg_async_split, \ref rocsparse_itilu0_option_compute_nrm_correction keeps a copy of
+*  the factor in \p buffer. If the compute requests the correction norm, include
+*  \ref rocsparse_itilu0_option_compute_nrm_correction in \p option when calling \ref rocsparse_csritilu0_buffer_size
+*  and \ref rocsparse_csritilu0_preprocess, even if the sparsity pattern is unchanged. Otherwise the buffer may be
+*  too small and the compute returns \ref rocsparse_status_invalid_size.
+*
 *  @param[in]
 *  handle      handle to the rocSPARSE library context queue.
 *  @param[in]
@@ -416,7 +430,7 @@ ROCSPARSE_EXPORT rocsparse_status
 *  \retval     rocsparse_status_success the operation completed successfully.
 *  \retval     rocsparse_status_invalid_value \p alg or \p base is invalid.
 *  \retval     rocsparse_status_invalid_handle the library context was not initialized.
-*  \retval     rocsparse_status_invalid_size \p m or \p nnz is invalid.
+*  \retval     rocsparse_status_invalid_size \p m or \p nnz is invalid, or \p buffer_size is too small for \p option.
 *  \retval     rocsparse_status_invalid_pointer \p csr_row_ptr
 *              or \p csr_col_ind pointer is invalid.
 *  \retval     rocsparse_status_internal_error an internal error occurred.
