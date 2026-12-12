@@ -226,7 +226,8 @@ jitkcStatus_t s = jitkcCompile(ctx, k, kn, "gfx1151", &co, &art, &d);
   the process that calls `jitkcCompile`) adds DWARF `.debug_*` sections that map each instruction to the kernel-file
   line, and the module line, that built it, for thread trace and PC sampling (`rocprofv3 --att`) and
   `llvm-objdump --line-numbers`. The code is unchanged; the content key differs. File names in the tables are the
-  relative names the kernel and its modules have (`vector_add.jitkc`, `std/math.lua`), with no directory.
+  relative names the kernel and its modules have (`vector_add.jitkc`, `std/math.lua`), under the compilation
+  directory `.`.
   [`kb/skills/jitkc-inspect`](../kb/skills/jitkc-inspect/SKILL.md) describes the use. Unknown `flags` bits are
   `JITKC_STATUS_INVALID_ARGUMENT`. `flags` is new in API version 9; a `structSize` that ends before it means no
   flags.

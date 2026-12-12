@@ -75,13 +75,13 @@ Thread trace and PC sampling attribute to instructions; with line tables the dec
 2. Run it under `rocprofv3 --att` (thread trace; CDNA, gfx12) or PC sampling from a process that loads the code
    object (`jitkc-tools run` hangs at exit under rocprofv3 because of its compile worker:
    `docs/wip/profiling-design.md` §2.3). Run from the kernel's directory: the file names are relative
-   (`gemm.jitkc`, `std/...`), with no directory.
-3. Join stalls to lines: the decoder's per-instruction source is the innermost line (a module line for module
-   code); for the kernel line that called the module, look the address up with `llvm-symbolizer --inlining`.
+   (`gemm.jitkc`, `std/...`) under the compilation directory `.`.
+3. Join stalls to lines: the decoder's per-instruction source in `code.json` reads `<module line> -> <kernel
+   line>` for module code (`std/math.lua:97 -> ...debug_lines.jitkc:19`, VERIFIED(hw, gfx950)) and the kernel
+   line otherwise. `llvm-symbolizer --inlining` gives the same frames for an address.
 
-Whether rocprofv3's decoder resolves the relative names into its source column is UNVERIFIED on hardware; the
-addresses always match the default build's (same code), so an address-to-line join with `llvm-objdump
---line-numbers` works regardless.
+The addresses match the default build's (same code), so a trace of either build can also be joined to lines
+with `llvm-objdump --line-numbers` on the line-table object.
 
 ## 6. Questions and where the answer is
 

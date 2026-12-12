@@ -153,8 +153,11 @@ inline frames at each call). Profilers that read line tables then name a source 
 - The code is the same: every section other than the `.debug_*` ones is byte-identical to the default compile's,
   so a trace of a line-table build measures the shipped code. The content key differs (`jitkc key --debug-lines`
   predicts it), so caches never mix the two.
-- File names are the relative names the kernel and its modules have (`vector_add.jitkc`, `std/math.lua`), with no
-  directory: run the tool that reads them from the kernel's directory (or point it at the source).
+- File names are the relative names the kernel and its modules have (`vector_add.jitkc`, `std/math.lua`), under the
+  compilation directory `.`: run the tool that reads them from the kernel's directory (or point it at the source).
+  No machine path enters the object.
+- `rocprofv3 --att` shows them per instruction, a module line with the kernel line it was inlined into
+  (`std/math.lua:97 -> debug_lines.jitkc:19`; verified on gfx950).
 - `JITKC_DEBUG_LINES=1` in the environment of the process that compiles (a `jitkc` command, or a C API host such
   as hipDNN's provider) does the same for every compile and key; the C API flag is `JITKC_COMPILE_DEBUG_LINES`.
 - Line rows come from the BIR locations (`jitkc bir --locations`): a kernel line and at most one module line. A
