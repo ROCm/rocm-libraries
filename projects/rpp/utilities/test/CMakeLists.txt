@@ -82,6 +82,63 @@ target_compile_options(rpp_tests PRIVATE -Wall -Wextra -Werror)
 # src/main.cpp provides main() (it installs the suite's own reporter), so gtest_main is not used.
 target_link_libraries(rpp_tests PRIVATE ${RPP_TEST_LINK_LIB} GTest::gtest)
 
+# In-tree builds reuse the OpenMP that rpp found (same compiler, same targets).
+# A standalone build links an installed librpp that needs ROCm's libomp, so it
+# requires the openmp-config.cmake package and checks that it sits under the
+# same prefix as the installed rpp.
+if(NOT TARGET rpp)
+    if(NOT COMMAND rocm_find_openmp)
+        if(NOT DEFINED ROCM_LIBRARIES_ROOT)
+            get_filename_component(ROCM_LIBRARIES_ROOT
+                "${CMAKE_CURRENT_SOURCE_DIR}/../../../../" ABSOLUTE)
+        endif()
+        set(RPP_TEST_FIND_OPENMP_MODULE
+            "${ROCM_LIBRARIES_ROOT}/cmake/modules/rocm_find_openmp.cmake")
+        if(NOT EXISTS "${RPP_TEST_FIND_OPENMP_MODULE}")
+            message(FATAL_ERROR
+                "rpp_tests: ${RPP_TEST_FIND_OPENMP_MODULE} not found. A standalone build "
+                "needs to set -DROCM_LIBRARIES_ROOT or include cmake/modules in a "
+                "sparse checkout.")
+        endif()
+        include("${RPP_TEST_FIND_OPENMP_MODULE}")
+    endif()
+    rocm_find_openmp(CONFIG REQUIRED COMPONENTS CXX)
+
+    get_filename_component(_rpp_prefix "${rpp_DIR}/../../.." REALPATH)
+    get_filename_component(_omp_dir "${openmp_LIB_INSTALL_DIR}" REALPATH)
+    file(RELATIVE_PATH _omp_rel "${_rpp_prefix}" "${_omp_dir}")
+    if(_omp_rel MATCHES "^\\.\\./")
+        message(WARNING
+            "rpp_tests: OpenMP at ${_omp_dir} is outside the rpp install prefix "
+            "${_rpp_prefix}; librpp may have been built against a different libomp.")
+    endif()
+endif()
+
+# Bare -fopenmp selects libomp on Clang and pulls -lgomp on g++. The flag still
+# lives on OpenMP::omp and reaches OpenMP::OpenMP_CXX through
+# INTERFACE_LINK_LIBRARIES, so strip both for a non-Clang link.
+if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    set(_rpp_omp_targets OpenMP::OpenMP_CXX)
+    if(TARGET OpenMP::omp)
+        list(APPEND _rpp_omp_targets OpenMP::omp)
+    endif()
+    foreach(_rpp_omp_tgt IN LISTS _rpp_omp_targets)
+        get_property(_rpp_omp_link_opts TARGET ${_rpp_omp_tgt} PROPERTY INTERFACE_LINK_OPTIONS)
+        if(_rpp_omp_link_opts)
+            list(REMOVE_ITEM _rpp_omp_link_opts "-fopenmp")
+            set_property(TARGET ${_rpp_omp_tgt} PROPERTY INTERFACE_LINK_OPTIONS "${_rpp_omp_link_opts}")
+        endif()
+        get_property(_rpp_omp_comp_opts TARGET ${_rpp_omp_tgt} PROPERTY INTERFACE_COMPILE_OPTIONS)
+        if(_rpp_omp_comp_opts)
+            list(REMOVE_ITEM _rpp_omp_comp_opts "-fopenmp")
+            set_property(TARGET ${_rpp_omp_tgt} PROPERTY INTERFACE_COMPILE_OPTIONS "${_rpp_omp_comp_opts}")
+        endif()
+    endforeach()
+endif()
+
+target_link_libraries(rpp_tests PRIVATE OpenMP::OpenMP_CXX)
+rocm_openmp_build_rpath(rpp_tests)
+
 # One CTest test per GTest suite (per operator) by default; see cmake/grouped_tests.cmake.
 # Per-case registration isolates each case in its own process, at the cost of one start per case.
 option(RPP_TEST_CTEST_PER_CASE "Register one CTest test per GTest case (slow: one process each)" OFF)
