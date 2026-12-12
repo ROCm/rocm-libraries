@@ -2396,7 +2396,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         # scheduled wait localReads
         ####
         subIterMxNeedsDependentLrWait = (
-          kernel["ForceUnrollSubIter"] and self.states.version == (12,5,0)
+          kernel["ForceUnrollSubIter"] and (self.states.version == (12,5,0) or self.states.version == (12,5,1))
           and (kernel["ProblemType"]["MXBlockA"] or kernel["ProblemType"]["MXBlockB"])
         )
         if ((self.states.numItersPLR == 0 and self.do["OptimizeNumItersPLR0"]) or subIterMxNeedsDependentLrWait) \
@@ -3117,6 +3117,57 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
             tdmInj.add(deepcopy(item))
         if tdmInj.itemsSize() > 1:
           iterCode.add(tdmInj)
+
+    # TODO: Check if this is still required
+    # gfx1251 main-loop WMMA-input hazard guard (WAR on un-scoreboarded VGPRs).
+    # On gfx1251 (12,5,1) a WMMA occupies the matrix unit ~2x longer than gfx1250
+    # (see _initKernel: miLatency*=2 for (12,5,1)); its matrix-input VGPRs (the
+    # ds_load/v_perm-produced ValuA/B, and for MX kernels the LD_SCALE ValuMXSA/B,
+    # which is additionally not tracked by the SQ scoreboard) are read across the
+    # full WMMA occupancy. When LoopIters==1 with ClusterLocalRead=0/
+    # PrefetchLocalRead=0 (numItersPLR==0) the per-iteration ValuA/B (and ValuMXSA/B)
+    # buffers collapse to a single set (see _initKernel: numVgprBuffer/
+    # numVgprBufferPack* = numItersPLR+1 = 1), so the next loop trip's ds_load/pack
+    # overwrites those VGPRs while the previous (longer) WMMA may still be reading
+    # them. gfx1250's shorter WMMA latency hides this; FFM ignores waits.
+    # Emit the same miVALUInstrDataHazard separation used at the tail ValuA/B release,
+    # but here on the main-loop back-edge (not isNLLorNGLL). Covers both MX scale-factor
+    # (ValuMXSA/B) and plain A/B (ValuA/B) inputs; miVALUInstrDataHazard self-sizes per
+    # dtype (see _initKernel), so non-MX dtypes (e.g. fp4/fp16) are guarded too.
+    #
+    # Two vulnerable configurations, both placing the guard after the iteration's WMMA
+    # so it lands on the main-loop back-edge (before the next loop trip's overwriting
+    # ds_load/pack), and both gfx1251-only:
+    #   (1) LoopIters==1 with numItersPLR==0 (ClusterLocalRead=0/PLR=0): the single
+    #       Valu buffer is overwritten every trip (Task-1 case).
+    #   (2) ClusterLocalRead=1 (CLR1) with LoopIters>1: clustered local reads double-
+    #       buffer per iteration, but the *last* sub-iteration's buffer (e.g. Valu*_X1)
+    #       is read by the trip's final WMMAs and then overwritten by the very next
+    #       trip's top-of-loop ds_load into the same registers, separated only by
+    #       s_wait_loadcnt/s_wait_tensorcnt (memory waits that do NOT wait for the
+    #       in-flight WMMA's reads). Confirmed by generated asm. Guard only the last
+    #       sub-iteration (iteration==LoopIters-1) — intermediate iterations write the
+    #       opposite buffer and have a full unroll of distance, so they are safe.
+    #       This back-edge WAR is a timing race whose numerical manifestation is gated
+    #       by the number of WMMAs per wave per sub-iteration (prod(MIWaveTile)).
+    #       Kernels with prod(MIWaveTile) <= 2 (i.e., 2 or fewer WMMAs per wave) are
+    #       vulnerable because there are too few WMMAs between the last sub-iter's
+    #       ds_load and the first sub-iter's WMMA to naturally cover the 2x latency.
+    #       Kernels with prod(MIWaveTile) >= 4 have sufficient natural pipeline distance
+    #       and must NOT be guarded: adding VNops to those cases changes timing and
+    #       introduces regressions (confirmed by mxf4_gfx1251 test log comparison).
+    #guardLoopIters1 = (kernel["LoopIters"] == 1 and self.states.numItersPLR == 0
+    #                   and prod(kernel["MIWaveTile"]) <= 2)
+    #guardClr1BackEdge = (kernel["ClusterLocalRead"] and kernel["LoopIters"] > 1
+    #                     and iteration == kernel["LoopIters"] - 1
+    #                     and prod(kernel["MIWaveTile"]) <= 2)
+    #if not isNLLorNGLL \
+    #    and self.states.version == (12,5,1) \
+    #    and self.states.miVALUInstrDataHazard > 0 \
+    #    and countInstruction(macIterCode) \
+    #    and (guardLoopIters1 or guardClr1BackEdge):
+    #  iterCode.add(VNop(self.states.miVALUInstrDataHazard, \
+    #      "gfx1251: protect live WMMA inputs (ValuA/B, ValuMXSA/B) from next-iter ds_load/pack overwrite (WAR; 2x WMMA occupancy)"))
 
     return iterCode
 
@@ -6151,6 +6202,108 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
 
   ##############################################################################
+  # StreamK Constants In VGPRs
+  ##############################################################################
+  def isStreamKConstantsToVgprEnabled(self, kernel):
+    # Variants that mark keepsConstantsInSgpr=True (the dynamic
+    # per-XCD path references SK kernarg constants directly) cannot
+    # cache them in VGPRs on gfx125x.
+    return kernel["ISA"][:2] == (12, 5) and not self.states.streamK.keepsConstantsInSgpr
+
+  def acquireStreamKConstSgpr(self, kernel, name):
+    if self.isStreamKConstantsToVgprEnabled(kernel):
+      idx = self.sgprPool.checkOut(1, name, preventOverflow=False)
+      if idx + 1 > self.states.regCaps["MaxSgpr"]:
+        self.setOverflowedResources(kernel, 2)
+      return idx
+    return name
+
+  def releaseStreamKConstSgpr(self, nameOrIdx):
+    if isinstance(nameOrIdx, int):
+      self.sgprPool.checkIn(nameOrIdx)
+
+  def skUsesRawQueueRank(self, kernel):
+    """True when the per-XCD work-queue index must come from the RAW pre-remap
+    launch WG rank, captured once into the reused persistent ``StreamKTileIdx``
+    carrier (KernelWriterAssembly prologue) and read back in
+    StreamK.graWorkGroup.
+
+    The auto-reset wrap bound (tiles_q + W_q) assumes each queue's home-workgroup
+    count equals distribute(skGrid, q), i.e. that the value feeding % numQueues
+    densely covers [0, skGrid). Once WorkGroup0 has been remapped, its
+    % numQueues is NOT count-preserving when the grid does not block evenly, so
+    it skews the per-queue count and the counter drifts off 0. We therefore
+    snapshot the raw launch id (== physical XCD rank) BEFORE any remap.
+
+    ZERO additional persistent SGPRs are spent: the raw rank is stashed in the
+    already-allocated ``StreamKTileIdx`` slot, which is provably dead in the
+    [prologue, queue-read) window (see StreamK.usesRawQueueRank). A dedicated
+    ``StreamKQueue`` SGPR was rejected because these SK4/SK5 kernels sit at the
+    register ceiling and it overflowed the SGPR file on the tuned high-register
+    SKXCC kernels (the unaligned-pool parity shift can cost up to 4 SGPRs).
+
+    Two disjoint remap regimes need the raw rank:
+
+      * WorkGroupMappingXCC == -1 -- the dynamic auto-WGM path, where the host
+        picks WGMXCC = NUM_XCD > 1 at runtime and the wgmXCC CU-count remap skews
+        the per-queue count.
+      * StreamKXCCMapping != 0 with WorkGroupMappingXCC > 1 -- the SKXCC path,
+        where the StreamKXCCMapping chiplet remap (plus the fixed WGMXCC > 1
+        remap) rewrites WorkGroup0 non-count-preservingly. (SKXCC with WGMXCC ==
+        1 is already count-preserving -- it stays on the cheap StreamKIdx %
+        numQueues else-branch -- and WGMXCC == -1 is mutually exclusive with
+        SKXCC, so the two disjuncts never overlap.)
+
+    Fixed non-SKXCC WGMXCC solutions (== 1 no-op, or a tuned power-of-two > 1
+    without SKXCC) are excluded: == 1 needs no fix (StreamKIdx already equals the
+    raw rank). Single-XCD arches are trivially balanced; gfx12
+    (WorkGroupIdFromTTM) re-reads the raw id from ttmp9. Kept in sync with
+    StreamK.usesRawQueueRank."""
+    return (kernel["StreamK"] in (4, 5)
+            and self.states.archCaps["NumXCD"] > 1
+            and not self.states.archCaps["WorkGroupIdFromTTM"]
+            and (kernel["WorkGroupMappingXCC"] == -1
+                 or (kernel["StreamKXCCMapping"] != 0
+                     and kernel["WorkGroupMappingXCC"] > 1)))
+
+  ##############################################################################
+  # Move StreamK Constants to VGPRs
+  ##############################################################################
+  def moveStreamKConstantsToVgpr(self, kernel):
+    """Move StreamK constant SGPRs (kernel args) to VGPRs to reduce SGPR pressure.
+
+    Uses statically allocated VGPRs (startVgprSKConsts) that don't overlap with
+    MXS/ValuAB/ValuC regions. At usage sites, v_readfirstlane_b32 brings values
+    back to temp SGPRs as needed.
+    """
+    module = Module("Move StreamK constants to VGPRs")
+    self.states.skConstVgprs = {}
+
+    consts = ["ItersPerTile", "MagicNumberItersPerTile", "MagicShiftItersPerTile", "SKItersPerWG"]
+    if kernel["StreamK"] == 3:
+      consts += ["skGrid", "skTiles"]
+
+    baseVgpr = self.states.startVgprSKConsts
+    for i, name in enumerate(consts):
+      v = baseVgpr + i
+      self.states.skConstVgprs[name] = v
+      module.add(VMovB32(dst=vgpr(v), src=sgpr(name), comment="Save %s to VGPR v%u" % (name, v)))
+
+    # Fully free the SGPR slots so defineVariableSgprs can reuse them.
+    # undefineSgpr checks them back into sgprPool (Available) AND emits
+    # .set UNDEF so the assembler catches any stale references.
+    # addSgprVarToPool would only put them in freeSgprVarPool which
+    # defineSgpr intentionally blocks from reuse (see defineSgpr lines 514-518).
+    for name in consts:
+      module.add(self.undefineSgpr(name))
+
+    # StreamKIdx is a var (not kernel arg) — value set later in preLoop
+    v = baseVgpr + len(consts)
+    self.states.skConstVgprs["StreamKIdx"] = v
+
+    return module
+
+  ##############################################################################
   # Persistent Compute Section
   #
   # Everything one persistent iteration does before the store: new-tile setup,
@@ -9125,8 +9278,9 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
        not (kernel["ProblemType"]["DataType"].isHalf() or kernel["ProblemType"]["DataType"].isBFloat16() or \
           kernel["ProblemType"]["DataType"].isInt8x4() or kernel["ProblemType"]["DataType"].isInt8() or \
           kernel["ProblemType"]["DataType"].is8bitFloat() or kernel["ProblemType"]["DataType"].is6bitFloat() or \
-          kernel["ProblemType"]["DataType"].isFloat4()):
-        print("HighPrecisionAccumulate only valid when DataType is half, bf16, Int8x4, Int8, fp8, bf8, fp6, bf6, fp4. Forcing HPA to False")
+          kernel["ProblemType"]["DataType"].isFloat4() or \
+          kernel["ProblemType"]["DataType"].isLowPrecisionComplex()):
+        print("HighPrecisionAccumulate only valid for low-precision input types. Forcing HPA to False")
         kernel["ProblemType"]["HighPrecisionAccumulate"] = False
 
     assert self.states.bpeA == tensorParametersA["bpe"]
@@ -11651,6 +11805,10 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       if not kernel["ProblemType"]["Sparse"] and kernel['ISA'] == IsaVersion(9,5,0) and miInputType.numBytes() == 2 and kernel["ExtraMiLatencyLeft"]== -1:
         self.states.miLatency = kernel["MatrixInstM"] // 2
         miIssueLatency = 2
+      # gfx1251 WMMA instructions take 2x more cycles than gfx1250
+      if kernel['ISA'] == IsaVersion(12,5,1):
+        self.states.miLatency *= 2
+        miIssueLatency *= 2
 
       # give 1 quad-cycle buffer to prevend bubble from sync
       miLatencyBuffer = 1
@@ -11687,6 +11845,32 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           elif (kernel["ProblemType"]["DataType"].isInt8() or \
             (kernel["ProblemType"]["DataType"].is8bitFloat() and kernel["MatrixInstK"] > 64)):
             self.states.miVALUInstrDataHazard = 8
+      elif self.states.version == (12,5,1):
+        if kernel["ProblemType"]["Sparse"]:
+          if (kernel["ProblemType"]["DataType"].isHalf() or \
+            kernel["ProblemType"]["DataType"].isBFloat16() or \
+            kernel["ProblemType"]["DataType"].is8bitFloat()):
+            self.states.miVALUInstrDataHazard = 8
+          elif kernel["ProblemType"]["DataType"].isInt8():
+            self.states.miVALUInstrDataHazard = 16
+        else:
+          if (kernel["ProblemType"]["DataType"].isHalf() or \
+            kernel["ProblemType"]["DataType"].isBFloat16() or \
+            (kernel["ProblemType"]["DataType"].is8bitFloat() and kernel["MatrixInstK"] <= 64) or \
+            kernel["ProblemType"]["DataType"].is6bitFloat() or \
+            kernel["ProblemType"]["DataType"].isFloat4()):
+            self.states.miVALUInstrDataHazard = 8
+            # e5m3 scale type on gfx1251 needs extra delay: the WMMA WAR hazard on
+            # ValuMXSA/B for e5m3 (matrix_a/b_scale_fmt:1) requires more cycles to
+            # clear than f8/e8 scale (fmt:2) under 2x WMMA occupancy.
+            dtSA = kernel["ProblemType"].get("DataTypeMXSA")
+            dtSB = kernel["ProblemType"].get("DataTypeMXSB")
+            if (dtSA is not None and dtSA.toName() == "E5M3") or \
+               (dtSB is not None and dtSB.toName() == "E5M3"):
+              self.states.miVALUInstrDataHazard = 16
+          elif (kernel["ProblemType"]["DataType"].isInt8() or \
+            (kernel["ProblemType"]["DataType"].is8bitFloat() and kernel["MatrixInstK"] > 64)):
+            self.states.miVALUInstrDataHazard = 16
 
       # num (GRInc) instruction per mfma
       minInst = kernel["MinGRIncPerMfma"]
