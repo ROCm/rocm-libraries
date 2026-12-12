@@ -30,9 +30,12 @@
 #include "instruction/cvt.hpp"
 #include "instruction/extension.hpp"
 
+#include <bit>
 #include <cmath>
+#include <cstdint>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <type_traits>
 
@@ -78,6 +81,124 @@ namespace {
 
 namespace rocisa
 {
+    ///////////////////////////////////////
+    // Division by a compile-time constant
+    ///////////////////////////////////////
+
+    // Constants for dividing any 32-bit unsigned dividend by a divisor that is not a power of
+    // two (Granlund & Montgomery, "Division by Invariant Integers using Multiplication", 1994).
+    //
+    // With L = floor(log2(divisor)) and s = 32 + L, the rounded-up multiplier
+    // m = ceil(2^s / divisor) gives floor(x / divisor) == (x * m) >> s for every x < 2^32
+    // whenever m * divisor - 2^s <= 2^L. Otherwise the 33-bit multiplier is split: with
+    // m = floor(2^32 * (2^(L+1) - divisor) / divisor) + 1 and t = mulhi(x, m),
+    // floor(x / divisor) == (t + ((x - t) >> 1)) >> L.
+    //
+    // A fixed s = 33 is exact only while x * (m * divisor - 2^33) < 2^33: for divisor 160 that
+    // is x < 2^26, and floor(2^31 / 160) came out one too large.
+    struct StaticDivMagic
+    {
+        uint32_t magic;
+        int      shift;
+        bool     addForm;
+    };
+
+    inline StaticDivMagic staticDivMagic(int divisor)
+    {
+        if(divisor <= 0 || (divisor & (divisor - 1)) == 0)
+        {
+            throw std::runtime_error("staticDivMagic needs a positive divisor that is not a power"
+                                     " of two, got "
+                                     + std::to_string(divisor));
+        }
+        const uint64_t d     = static_cast<uint64_t>(divisor);
+        const int      log2d = static_cast<int>(std::bit_width(d)) - 1;
+        const int      shift = 32 + log2d;
+        const uint64_t pow   = uint64_t(1) << shift;
+        const uint64_t up    = pow / d + 1;
+        if(up * d - pow <= (uint64_t(1) << log2d))
+        {
+            return {static_cast<uint32_t>(up), shift, false};
+        }
+        const uint64_t magic = ((uint64_t(1) << 32) * ((uint64_t(2) << log2d) - d)) / d + 1;
+        return {static_cast<uint32_t>(magic), log2d, true};
+    }
+
+    // Leaves floor(dividend / divisor) in tmp. tmp and tmp1 must be consecutive SGPRs, distinct
+    // from dividend. Clobbers SCC.
+    inline void scalarStaticQuotient(const std::shared_ptr<Module>&            module,
+                                     const std::shared_ptr<RegisterContainer>& dividend,
+                                     int                                       divisor,
+                                     int                                       tmpIdx,
+                                     const std::string&                        comment)
+    {
+        const StaticDivMagic m     = staticDivMagic(divisor);
+        const int            magic = static_cast<int>(m.magic);
+        auto                 tmp   = sgpr(tmpIdx);
+        auto                 tmp1  = sgpr(tmpIdx + 1);
+        if(!m.addForm)
+        {
+            // Keep dividend * magic as a full 64-bit product in tmp:tmp1; a 32-bit
+            // product wraps once dividend * magic reaches 2^32.
+            module->addT<SMulHIU32>(tmp1, dividend, magic, comment);
+            module->addT<SMulI32>(tmp, dividend, magic, "tmp = dividend * magic");
+            module->addT<SLShiftRightB64>(
+                sgpr(tmpIdx, 2), m.shift, sgpr(tmpIdx, 2), "tmp = (dividend * magic) >> shift");
+        }
+        else
+        {
+            module->addT<SMulHIU32>(tmp1, dividend, magic, comment);
+            module->addT<SSubU32>(tmp, dividend, tmp1, "tmp = dividend - mulhi(dividend, magic)");
+            module->addT<SLShiftRightB32>(tmp, 1, tmp, "tmp >>= 1");
+            module->addT<SAddU32>(tmp, tmp, tmp1, "tmp += mulhi(dividend, magic)");
+            module->addT<SLShiftRightB32>(tmp, m.shift, tmp, "tmp >>= shift");
+        }
+    }
+
+    // Leaves floor(dividend / divisor) in tmp. tmp and tmp1 must be consecutive VGPRs, distinct
+    // from dividend. A magic number that is not an inline constant goes through magicSgpr when
+    // one is given, otherwise through tmp.
+    inline void vectorStaticQuotient(const std::shared_ptr<Module>&                    module,
+                                     const std::shared_ptr<RegisterContainer>&         dividend,
+                                     int                                               divisor,
+                                     int                                               tmpIdx,
+                                     const std::shared_ptr<RegisterContainer>&         magicSgpr,
+                                     const std::string&                                comment)
+    {
+        const StaticDivMagic m    = staticDivMagic(divisor);
+        auto                 tmp  = vgpr(tmpIdx);
+        auto                 tmp1 = vgpr(tmpIdx + 1);
+
+        InstructionInput magic = static_cast<int>(m.magic);
+        if(m.magic > 64)
+        {
+            if(magicSgpr)
+            {
+                module->addT<SMovB32>(magicSgpr, static_cast<int>(m.magic), comment);
+                magic = magicSgpr;
+            }
+            else
+            {
+                module->addT<VMovB32>(tmp, static_cast<int>(m.magic), std::nullopt, comment);
+                magic = tmp;
+            }
+        }
+        if(!m.addForm)
+        {
+            module->addT<VMulHIU32>(tmp1, dividend, magic, comment);
+            module->addT<VMulLOU32>(tmp, dividend, magic, comment);
+            module->addT<VLShiftRightB64>(vgpr(tmpIdx, 2), m.shift, vgpr(tmpIdx, 2), comment);
+        }
+        else
+        {
+            module->addT<VMulHIU32>(tmp1, dividend, magic, comment);
+            module->addT<VSubU32>(tmp, dividend, tmp1, comment);
+            module->addT<VLShiftRightB32>(tmp, 1, tmp, comment);
+            module->addT<VAddU32>(tmp, tmp, tmp1, comment);
+            module->addT<VLShiftRightB32>(tmp, m.shift, tmp, comment);
+        }
+    }
+
     ///////////////////////////////////////
     // Divide & Remainder
     // quotient register, remainder register, dividend register, divisor, tmpVgprx2
@@ -127,36 +248,7 @@ namespace rocisa
             auto tmpVgpr    = vgpr(tmpVgprIdx);
             auto tmpVgpr1   = vgpr(tmpVgprIdx + 1);
 
-            int shift = 32 + 1;
-            int magic = ((1ULL << shift) / divisor) + 1;
-            /*
-        if divisor == 30:
-            shift = 32+2
-        elif divisor >= 14:
-            shift = 32+4
-        elif divisor >= 7:
-            shift = 32+3
-        elif divisor >= 6:
-            shift = 32+2 # this was 32+3 but divisor hex didn't fit into 32 bits
-        elif divisor >= 5:
-            shift = 32+2
-        elif divisor >= 3:
-            shift = 32+1
-        */
-            if(magic <= 64 && magic >= -16)
-            {
-                module->addT<VMulHIU32>(tmpVgpr1, dRegVgpr, magic, dComment);
-                module->addT<VMulLOU32>(tmpVgpr, dRegVgpr, magic, dComment);
-            }
-            else
-            {
-                module->addT<VMovB32>(tmpVgpr, magic);
-                module->addT<VMulHIU32>(tmpVgpr1, dRegVgpr, tmpVgpr, dComment);
-                module->addT<VMulLOU32>(tmpVgpr, dRegVgpr, tmpVgpr, dComment);
-            }
-
-            module->addT<VLShiftRightB64>(
-                vgpr(tmpVgprIdx, 2), shift, vgpr(tmpVgprIdx, 2), dComment);
+            vectorStaticQuotient(module, dRegVgpr, divisor, tmpVgprIdx, nullptr, dComment);
             module->addT<VMovB32>(qRegVgpr, tmpVgpr, std::nullopt, dComment);
 
             if(doRemainder)
@@ -304,7 +396,6 @@ namespace rocisa
             }
             int  tmpVgprIdx = tmpVgprRes->idx;
             auto tmpVgpr    = vgpr(tmpVgprIdx);
-            auto tmpVgpr1   = vgpr(tmpVgprIdx + 1);
 
             if(!tmpSgprRes || tmpSgprRes->size < 1)
             {
@@ -313,38 +404,7 @@ namespace rocisa
             int  tmpSgprIdx = tmpSgprRes->idx;
             auto tmoSgpr    = sgpr(tmpSgprIdx);
 
-            int shift = 32 + 1;
-            int magic = ((1ULL << shift) / divisor) + 1;
-
-            /*
-        if divisor == 30:
-            shift = 32+2
-        elif divisor >= 14:
-            shift = 32+4
-        elif divisor >= 7:
-            shift = 32+3
-        elif divisor >= 6:
-            shift = 32+2 # this was 32+3 but divisor hex didn't fit into 32 bits
-        elif divisor >= 5:
-            shift = 32+2
-        elif divisor >= 3:
-            shift = 32+1
-        */
-
-            if(magic <= 64 && magic >= -16)
-            {
-                module->addT<VMulHIU32>(tmpVgpr1, dRegVgpr, magic, dComment);
-                module->addT<VMulLOU32>(tmpVgpr, dRegVgpr, magic, dComment);
-            }
-            else
-            {
-                module->addT<SMovB32>(tmoSgpr, magic, dComment);
-                module->addT<VMulHIU32>(tmpVgpr1, dRegVgpr, tmoSgpr, dComment);
-                module->addT<VMulLOU32>(tmpVgpr, dRegVgpr, tmoSgpr, dComment);
-            }
-
-            module->addT<VLShiftRightB64>(
-                vgpr(tmpVgprIdx, 2), shift, vgpr(tmpVgprIdx, 2), dComment);
+            vectorStaticQuotient(module, dRegVgpr, divisor, tmpVgprIdx, tmoSgpr, dComment);
             module->addT<VMovB32>(qRegVgpr, tmpVgpr, std::nullopt, dComment);
 
             if(divisor <= 64 && divisor >= -16)
@@ -442,30 +502,8 @@ namespace rocisa
             }
             int  tmpSgprIdx = tmpSgprRes->idx;
             auto tmpSgpr    = sgpr(tmpSgprIdx);
-            auto tmpSgpr1   = sgpr(tmpSgprIdx + 1);
-            auto tmp2Sgpr   = sgpr(tmpSgprIdx, 2);
-            /*
-            if divisor == 30:
-                shift = 32+2
-            elif divisor >= 14:
-                shift = 32+4
-            elif divisor >= 6:
-                shift = 32+3
-            elif divisor >= 5:
-                shift = 32+2
-            elif divisor >= 3:
-                shift = 32+1
-            */
-            int shift = 32 + 1;
-            int magic = ((1ULL << shift) / divisor) + 1;
-
-            // Keep dividend * magic as a full 64-bit product in tmp2Sgpr; a 32-bit
-            // product wraps once dividend * magic reaches 2^32.
-            module->addT<SMulHIU32>(
-                tmpSgpr1, dRegSgpr, magic, "STATIC_DIV: divisor=" + std::to_string(divisor));
-            module->addT<SMulI32>(tmpSgpr, dRegSgpr, magic, "tmp = dividend * magic");
-            module->addT<SLShiftRightB64>(
-                tmp2Sgpr, shift, tmp2Sgpr, "tmp = (dividend * magic) >> shift");
+            scalarStaticQuotient(
+                module, dRegSgpr, divisor, tmpSgprIdx, "STATIC_DIV: divisor=" + std::to_string(divisor));
             module->addT<SMovB32>(qRegSgpr, tmpSgpr, "quotient");
 
             if(doRemainder)
@@ -534,28 +572,8 @@ namespace rocisa
             int  tmpSgprIdx = tmpSgprRes->idx;
             auto tmpSgpr    = sgpr(tmpSgprIdx);
             auto tmpSgpr1   = sgpr(tmpSgprIdx + 1);
-            auto tmp2Sgpr   = sgpr(tmpSgprIdx, 2);
-            /*
-            if divisor == 30:
-                shift = 32+2
-            elif divisor >= 14:
-                shift = 32+4
-            elif divisor >= 6:
-                shift = 32+3
-            elif divisor >= 5:
-                shift = 32+2
-            elif divisor >= 3:
-                shift = 32+1
-            */
-            int shift = 32 + 1;
-            int magic = ((1ULL << shift) / divisor) + 1;
-
-            // Keep dividend * magic as a full 64-bit product in tmp2Sgpr; a 32-bit
-            // product wraps once dividend * magic reaches 2^32.
-            module->addT<SMulHIU32>(
-                tmpSgpr1, dRegSgpr, magic, "STATIC_DIV: divisor=" + std::to_string(divisor));
-            module->addT<SMulI32>(tmpSgpr, dRegSgpr, magic, "tmp = dividend * magic");
-            module->addT<SLShiftRightB64>(tmp2Sgpr, shift, tmp2Sgpr, "tmp0 = quotient");
+            scalarStaticQuotient(
+                module, dRegSgpr, divisor, tmpSgprIdx, "STATIC_DIV: divisor=" + std::to_string(divisor));
             module->addT<SMulI32>(tmpSgpr1, tmpSgpr, divisor, "tmp1 = quotient * divisor");
             module->addT<SCmpLgU32>(
                 tmpSgpr1, dRegSgpr, "if (quotient * divisor != dividend), result+=1");
@@ -597,39 +615,8 @@ namespace rocisa
             }
             int  tmpSgprIdx = tmpSgprRes->idx;
             auto tmpSgpr    = sgpr(tmpSgprIdx);
-            auto tmpSgpr1   = sgpr(tmpSgprIdx + 1);
             auto tmpSgpr2   = sgpr(tmpSgprIdx + 2);
-            auto tmp2Sgpr   = sgpr(tmpSgprIdx, 2);
-            /*
-            if divisor == 30:
-                shift = 32+2
-            elif divisor >= 14:
-                shift = 32+4
-            elif divisor >= 7:
-                shift = 32+3
-            elif divisor >= 6:
-                shift = 32+2 # this was 32+3 but divisor hex didn't fit into 32 bits
-            elif divisor >= 5:
-                shift = 32+2
-            elif divisor >= 3:
-                shift = 32+1
-            */
-            int shift = 32 + 1;
-            int magic = ((1ULL << shift) / divisor) + 1;
-
-            if(magic <= 64 && magic >= -16)
-            {
-                module->addT<SMulHIU32>(tmpSgpr1, dRegSgpr, magic, dComment);
-                module->addT<SMulI32>(tmpSgpr, dRegSgpr, magic, dComment);
-            }
-            else
-            {
-                module->addT<SMovB32>(tmpSgpr2, magic, dComment);
-                module->addT<SMulHIU32>(tmpSgpr1, dRegSgpr, tmpSgpr2, dComment);
-                module->addT<SMulI32>(tmpSgpr, dRegSgpr, tmpSgpr2, dComment);
-            }
-
-            module->addT<SLShiftRightB64>(tmp2Sgpr, shift, tmp2Sgpr, dComment);
+            scalarStaticQuotient(module, dRegSgpr, divisor, tmpSgprIdx, dComment);
             module->addT<SMovB32>(qRegSgpr, tmpSgpr, dComment);
 
             if(divisor <= 64 && divisor >= -16)
