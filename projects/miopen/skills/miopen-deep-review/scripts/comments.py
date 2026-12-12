@@ -41,6 +41,8 @@ def pr_anchor_link(pr_url, head, path, line, inside):
         repo_url = pr_url.rsplit("/pull/", 1)[0]
         return f" ([file]({repo_url}/blob/{head}/{path}#L{line}))"
     return ""
+
+
 # Review-process references that mean nothing to the PR author: provisional IDs, lane
 # reports, evidence paths and the $HEAD:/$BASE: prefixes of inline references.
 _LANES = "|".join(partition.REPORT_LANES)
@@ -226,13 +228,14 @@ def cmd_draft(a):
                         line,
                         f"### {path}:{line}"
                         f"{pr_anchor_link(pr_url, pins['HEAD'], path, line, True)}"
-                        f" ({fid}, {tier}){note}\n\n"
-                        + "\n\n".join(body),
+                        f" ({fid}, {tier}){note}\n\n" + "\n\n".join(body),
                     )
                 )
             else:
                 link = (
-                    pr_anchor_link(pr_url, pins["HEAD"], m.group(1), int(m.group(2)), False)
+                    pr_anchor_link(
+                        pr_url, pins["HEAD"], m.group(1), int(m.group(2)), False
+                    )
                     if m
                     else ""
                 )
