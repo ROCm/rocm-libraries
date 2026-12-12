@@ -117,6 +117,43 @@ filters = ["*_MatmulPointwise_Variant3.*bfp16*swish*"]
 atol = 0.035
 rtol = 0.01
 
+# conv-wrw nonzero-mean split-K probes (ALMIOPEN-3767, ALMIOPEN-3380): the dynamic
+# wrw tolerance assumes zero-mean inputs (dnn-providers/integration-tests/docs/tolerances.md),
+# so it does not model split-K io-type partial-sum rounding on nonzero-mean fills.
+# Temporary until nonzero-mean wrw tolerance modeling (ALMIOPEN-3767) lands.
+#
+# 6 comprehensive fp16_cf A-ladder F21positive probes (observed max rel diff 3.56% on MI325X;
+# solvers ConvAsmImplicitGemmGTCDynamicWrwXdlopsNHWC / ConvHipImplicitGemm3DGroupWrwXdlops).
+[[tolerance_overrides]]
+filters = [
+    "*_ConvolutionWrw_Default.a1_f21positive_2d_i32x32_n4c16k16_f3x3_fp16_cf",
+    "*_ConvolutionWrw_Default.a2_f21positive_2d_i64x64_n8c16k16_f3x3_fp16_cf",
+    "*_ConvolutionWrw_Default.a3_f21positive_2d_i112x112_n16c16k16_f3x3_fp16_cf",
+    "*_ConvolutionWrw_Default.a4_f21positive_2d_i128x128_n32c8k8_f3x3_fp16_cf",
+    "*_ConvolutionWrw_Default.a6_f21positive_1d_i65536_n4c16k16_f3_fp16_cf",
+    "*_ConvolutionWrw_Default.a7_f21positive_3d_i48x48x48_n2c8k8_f3x3x3_fp16_cf",
+]
+atol = 0.0
+rtol = 0.05
+
+# a7_f21positive bf16_cf probe (observed max rel diff 7.73% on MI325X;
+# ConvHipImplicitGemm3DGroupWrwXdlops, split_k=128).
+[[tolerance_overrides]]
+filters = ["*_ConvolutionWrw_Default.a7_f21positive_3d_i48x48x48_n2c8k8_f3x3x3_bf16_cf"]
+atol = 0.0
+rtol = 0.10
+
+# s31_f21large and s23_f21positive 3D bf16_cl probes (observed max rel diff 1.96% at ref
+# ~4.24e37 on MI325X and 2.26% [3 bf16 ULPs, 1/512 elements] at ref 266.0 on MI308X;
+# ConvHipImplicitGemm3DGroupWrwXdlops).
+[[tolerance_overrides]]
+filters = [
+    "*_ConvolutionWrw_Default.s31_f21large_3d_i16x16x16_n2c16k32_f1x3x3_bf16_cl",
+    "*_ConvolutionWrw_Default.s23_f21positive_3d_i16x16x16_n2c16k32_f1x1x1_bf16_cl",
+]
+atol = 0.0
+rtol = 0.04
+
 # -- Test Skips --
 # Skip tests on specific architectures (or globally if 'archs' is omitted).
 # Each entry requires:
@@ -174,3 +211,56 @@ filters = [
     "*_ConvolutionFwd_Default.s9_f16plane_3d_i16x16x16_n8c16k32_f1x1x1_fp32_cl",
 ]
 reason  = "3-D channels-last conv with a padded channel or plane stride returns wrong results (66-85% of elements) when its packed same-shape sibling ran earlier in the same process: MIOpen's invoker cache key leaves out strides; tracked in ALMIOPEN-3356 (also reported as ALMIOPEN-3241)"
+
+# conv-wrw test plan (docs/test-plans/convolution-wrw.md), gfx90a: wrong convolution backward-weights results that
+# MIOpen returns for graphs the plugin accepts. Each list is the cases that failed on a run of the plan's
+# bundles on gfx90a (several input seeds) together with the cases ALMIOPEN-3564 names; the failing
+# cases of one run are not always those of the next, because the kernels sum in an order that varies from run to run.
+# bf16, channels-first 2D 3x3 (ALMIOPEN-3564). Temporary: remove when the MIOpen defect is fixed.
+[[test_skips]]
+archs = ["gfx90a"]
+filters = [
+    "*_ConvolutionWrw_Default.h1_2d_i16x16_n2c15k32_f3x3_bf16_cf",
+    "*_ConvolutionWrw_Default.h3_2d_i16x16_n2c31k31_f3x3_bf16_cf",
+    "*_ConvolutionWrw_Default.h4_2d_i16x16_n2c33k65_f3x3_bf16_cf",
+    "*_ConvolutionWrw_Default.h5_2d_i16x16_n2c63k64_f3x3_bf16_cf",
+    "*_ConvolutionWrw_Default.h6_2d_i16x16_n2c65k63_f3x3_bf16_cf",
+    "*_ConvolutionWrw_Default.h13_2d_i31x31_n2c16k32_f3x3_bf16_cf",
+    "*_ConvolutionWrw_Default.h19_2d_i9x9_n5c16k32_f3x3_bf16_cf",
+    "*_ConvolutionWrw_Default.m9_2d_i256x256_n1c128k3_f3x3_bf16_cf",  # multipass Winograd (0.28-0.32 sigma off)
+    "*_ConvolutionWrw_Default.s2_2d_i16x16_n2c16k32_f3x3_bf16_cf",
+    "*_ConvolutionWrw_Default.s2_f21*_2d_i16x16_n2c16k32_f3x3_bf16_cf",
+    "*_ConvolutionWrw_Default.s3_2d_i16x16_n2c16k32_f3x3_bf16_cf",
+    "*_ConvolutionWrw_Default.s3_f21*_2d_i16x16_n2c16k32_f3x3_bf16_cf",
+    "*_ConvolutionWrw_Default.s7_2d_i16x8_n2c16k32_f3x3_bf16_cf",
+    "*_ConvolutionWrw_Default.s38_2d_i15x15_n2c13k17_f3x3_bf16_cf",
+    "*_ConvolutionWrw_Default.s39_2d_i16x16_n2c24k24_f3x3_bf16_cf",
+    "*_ConvolutionWrw_Default.s65_2d_i8x8_n2c32k32_f3x3_bf16_cf",
+]
+reason = "gfx90a: M9 bf16 failed in MIOpen's multipass Winograd solver (0.28 to 0.32 sigma off), while other NCHW 3x3 2D bf16 cases (H*, S*, etc.) failed in MIOpen's assembly implicit-GEMM backward-weights kernel (errors of 0.7 to 27 on outputs of 2 to 53) on some runs; tracked in ALMIOPEN-3564"
+
+# fp32, 2D 3x3 and 5x5 (ALMIOPEN-3564). Temporary: remove when the MIOpen defect is fixed.
+[[test_skips]]
+archs = ["gfx90a"]
+filters = [
+    "*_ConvolutionWrw_Default.l36_2d_i56x56_n4c128k3_f3x3_fp32_cf",
+    "*_ConvolutionWrw_Default.l38_2d_i55x55_n4c61k67_f3x3_fp32_cf",
+    "*_ConvolutionWrw_Default.l79_2d_i56x56_n4c128k4_f3x3_fp32_cf",
+    "*_ConvolutionWrw_Default.m9_2d_i256x256_n1c128k3_f3x3_fp32_cf",
+    "*_ConvolutionWrw_Default.r065_2d_i20x20_n2c256k256_f3x3_fp32_cf",
+    "*_ConvolutionWrw_Default.l4_2d_i56x56_n4c64k128_f5x5_fp32_cf",
+    "*_ConvolutionWrw_Default.l2_2d_i56x56_n4c64k128_f3x3_fp32_cf",
+    "*_ConvolutionWrw_Default.l67_2d_i48x48_n4c64k64_f5x5_fp32_cf",
+    "*_ConvolutionWrw_Default.l69_2d_i55x57_n4c64k128_f3x3_fp32_cf",
+]
+reason = "gfx90a: all erring fp32 ALMIOPEN-3564 outputs came from MIOpen's multipass Winograd backward-weights solver (3e-5 to 2e-4 relative / 2e-5 to 1.9e-4 sigma off, ~1,000 float roundings, far outside compute-type accuracy), while assembly implicit-GEMM outputs on those shapes were at float roundoff (<= 3.2e-6 sigma); tracked in ALMIOPEN-3564"
+
+# 2^31 elements (X3, ALMIOPEN-3571): both fp16 NCHW (gfx90a and gfx942, MIOpen's naive wrw kernel)
+# and bf16 NHWC (gfx942) return 0 for >2^31 elements. Each case takes about 6-7 minutes
+# (the reference sums 2.1e9 products in one thread). Temporary: remove when ALMIOPEN-3571 is fixed.
+[[test_skips]]
+filters = [
+    "*_ConvolutionWrw_Default.x3_2d_i46341x46341_n1c1k1_f1x1_fp16_cf",
+    "*_ConvolutionWrw_Default.x3_2d_i46341x46341_n1c1k1_f1x1_bf16_cl",
+]
+reason  = "MIOpen returns 0 instead of the sum for backward weights with more than 2^31 elements in fp16 NCHW (gfx90a and gfx942) and bf16 NHWC (gfx942); tracked in ALMIOPEN-3571"
