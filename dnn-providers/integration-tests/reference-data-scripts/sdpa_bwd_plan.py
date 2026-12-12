@@ -626,7 +626,7 @@ WF_RULES = [
     ("gradient dims", "dQ, dK, dV dims equal Q, K, V dims", "Attention.md:701-705"),
     ("IO dtype not FP16/BF16", "IO dtype is HALF or BFLOAT16", "Attention.md:693-705"),
     ("mixed IO dtypes", "Q, K, V, O, dO, dQ, dK, dV share one dtype", "Attention.md:693-705"),
-    ("innermost stride != 1", "innermost stride 1 on every rank-4 IO tensor", "sdpa_node.h:1284-1288"),
+    ("innermost stride != 1", "innermost stride 1 on every IO tensor, Bias and rank-4 Stats", "sdpa_node.h:1284-1288"),
     ("overlapping output strides", "dQ, dK, dV and dBias strides do not overlap",
      "TensorAttributes.hpp:613-655 (no rule)"),
     ("bias rank/broadcast/dtype", "bias rank 4, dim 0 in {B, 1}, dim 1 in {Hq, 1}, HALF or BFLOAT16",
@@ -656,7 +656,6 @@ WF_RULES = [
 EXT_RULES = [
     ("IO dtype not FP16/BF16", "every IO tensor FLOAT, HALF or BFLOAT16, in any combination",
      "reference_rules/SdpaRules.hpp (acceptsSdpaBwd)"),
-    ("innermost stride != 1", "always: strides define the meaning (no stride rule)", "TensorAttributes.hpp:613-655"),
     ("Stats rank/dtype", "FLOAT rank 3 [B, Hq, Sq]", "#14358 SdpaBwdPlan.hpp:24-33"),
     ("bias rank/broadcast/dtype",
      "rank 1-4; each dim, right-aligned to [B, Hq, Sq, Skv], is the full size or 1; FLOAT, HALF or BFLOAT16",
@@ -758,6 +757,13 @@ def frontend_legal(r, semantics="develop"):
             or t.get("alignment", 16) < 1
         ):
             return False, f"tensor validate ({n})"
+    for n in (*IO, "Bias"):
+        t = T.get(n)
+        if t and t["strides"] and t["strides"][-1] != 1:
+            return False, f"R-last-stride ({n})"
+    st = T["Stats"]
+    if len(st["dims"]) == 4 and st["strides"] and st["strides"][-1] != 1:
+        return False, "R-last-stride (Stats)"
     if semantics in ("after_14287", "after_14358"):
         lb = _rec_left_bound(r, semantics)
         if lb is not None and (lb == 0 or lb < -1):
@@ -815,7 +821,10 @@ def well_formed(r):
         ),
         "IO dtype not FP16/BF16": io in ("half", "bfloat16"),
         "mixed IO dtypes": all(T[n]["data_type"] == io for n in IO),
-        "innermost stride != 1": all(T[n]["strides"][3] == 1 for n in IO),
+        "innermost stride != 1": all(
+            T[n]["strides"][-1] == 1 for n in (*IO, "Bias") if n in T
+        )
+        and (len(T["Stats"]["dims"]) != 4 or T["Stats"]["strides"][-1] == 1),
         "overlapping output strides": not any(
             _overlaps(T[n]) for n in OUTPUTS if n in T
         ),
@@ -867,7 +876,6 @@ def extension(r, why):
     b = T.get("Bias")
     ext = {
         "IO dtype not FP16/BF16": all(T[n]["data_type"] == "float" for n in IO),
-        "innermost stride != 1": True,
         "Stats rank/dtype": T["Stats"]["data_type"] == "float"
         and len(T["Stats"]["dims"]) == 3,
         "bias rank/broadcast/dtype": bool(b)
@@ -1735,6 +1743,7 @@ BASE_ITEMS = ("T1", "T2", "T3", "T4", "T5", "T7", "T8", "T9", "T22", "A11", "V7"
 # fmt: off
 # Features with no case at any level, and why.
 FEATURE_DISPOSITION = {
+    "T19": "unit: frontend rejects last-dim stride != 1 (#15810, IVP12 closed)",
     "A12": "n/a: node name has no semantic effect",
     "A13": "unit: R0 (IV0)",
     "DT5": "unit: graph io/intermediate/compute types (bundles state every tensor dtype)",
@@ -1749,6 +1758,7 @@ FEATURE_DISPOSITION = {
     "E5": "n/a: the generator enforces legality (§2.8)",
     "E6": "out of scope (engine knobs)",
     **{f"IVP{i}": "rejection probe until the rule lands; then a frontend unit test" for i in range(1, 16)},
+    "IVP12": "closed by #15810: frontend unit test (TestSdpaBwdNode)",
     **{f"IV{i}": "frontend unit test (§2.9)" for i in range(19)},
 }
 # fmt: on

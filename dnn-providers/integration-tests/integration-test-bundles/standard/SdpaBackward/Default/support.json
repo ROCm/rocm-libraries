@@ -249,6 +249,7 @@
           "hf323r1_b1h2k2v2_196x196_d80_bfp16_none_bshd_told",
           "hf323t1_b1h2k2v2_195x195_d80_bfp16_none_bshd_told",
           "hf323v1_b1h2k2v2_2048x2048_d80_bfp16_none_bshdvneox_toldl",
+          "hf325d1_b1h2k2v2_64x64_d72_fp16_tlcausal_bshd_tolp",
           "hf325f1_b1h16k16v16_63x63_d72_bfp16_tlcausal_bshd_tolp",
           "hf325f2_b1h16k16v16_64x64_d72_bfp16_tlcausal_bshd_tolp",
           "hf325h1_b1h2k2v2_64x64_d72_bfp16_tlcausal_tolp",
@@ -1333,7 +1334,6 @@
           "hf309t1_b1h5k1v1_1921x1921_d64_bfp16_tlw1024_bshd_tolp",
           "hf309t2_b1h5k1v1_1985x1985_d64_bfp16_tlw1024_bshd_tolp",
           "hf309t3_b1h5k1v1_2047x2047_d64_bfp16_tlw1024_bshd_tolp",
-          "hf309t4_b1h5k1v1_2049x2049_d64_bfp16_tlw1024_bshd_qm3to3_km3to3_tolu",
           "hf313f1_b1h16k16v16_128x128_d128_bfp16_tlcausal_bshd_s1_tolu",
           "hf314f1_b1h16k16v16_127x127_d128_bfp16_none_bshd_s1_dom0p25to0p25_tolu",
           "hf314f2_b1h16k16v16_128x128_d128_bfp16_none_bshd_s1_dom0p25to0p25_tolu",
@@ -1363,6 +1363,7 @@
           "hf324t3_b1h2k2v2_2047x2047_d32_bfp16_tlcausal_bshd_tolp",
           "hf324t4_b1h2k2v2_2049x2049_d32_bfp16_tlcausal_bshd_qm3to3_km3to3_tolu",
           "hf324t5_b1h2k2v2_2113x2113_d32_bfp16_tlcausal_bshd_tolp",
+          "hf324t6_b1h2k2v2_2177x2177_d32_bfp16_tlcausal_bshd_tolp",
           "hf329f1_b1h12k12v12_511x511_d64_bfp16_none_bshd_told",
           "hf329f2_b1h12k12v12_512x512_d64_bfp16_none_bshd_told",
           "hf330f1_b1h12k12v12_128x128_d64_bfp16_tlcausal_bshd_tolp",
@@ -2437,7 +2438,6 @@
           "hf309t1_b1h5k1v1_1921x1921_d64_bfp16_tlw1024_bshd_tolp",
           "hf309t2_b1h5k1v1_1985x1985_d64_bfp16_tlw1024_bshd_tolp",
           "hf309t3_b1h5k1v1_2047x2047_d64_bfp16_tlw1024_bshd_tolp",
-          "hf309t4_b1h5k1v1_2049x2049_d64_bfp16_tlw1024_bshd_qm3to3_km3to3_tolu",
           "hf313f1_b1h16k16v16_128x128_d128_bfp16_tlcausal_bshd_s1_tolu",
           "hf314f1_b1h16k16v16_127x127_d128_bfp16_none_bshd_s1_dom0p25to0p25_tolu",
           "hf314f2_b1h16k16v16_128x128_d128_bfp16_none_bshd_s1_dom0p25to0p25_tolu",
@@ -2576,6 +2576,37 @@
           ],
           "gfx1200": [
             "linux"
+          ],
+          "gfx1201": [
+            "linux"
+          ],
+          "gfx942": [
+            "linux"
+          ],
+          "gfx950": [
+            "linux"
+          ]
+        }
+      },
+      {
+        "cases": [
+          "hf306t6_b1h2k2v2_2177x2177_d112_bfp16_none_bshd_toldl"
+        ],
+        "support": {
+          "gfx1201": [
+            "linux"
+          ]
+        }
+      },
+      {
+        "cases": [
+          "hf324t6_b1h2k2v2_2177x2177_d32_bfp16_tlcausal_bshd_tolp",
+          "hf325d1_b1h2k2v2_64x64_d72_fp16_tlcausal_bshd_tolp"
+        ],
+        "support": {
+          "gfx1151": [
+            "linux",
+            "windows"
           ],
           "gfx1201": [
             "linux"

@@ -5,7 +5,7 @@
 > It links the RFC's sections directly; the [test-plans index](README.md) lists the plans. The generator
 > is the source of truth for counts and budgets: `generate_sdpa_bwd_bundles.py --bundle-dir
 > dnn-providers/integration-tests/integration-test-bundles --dry-run --report`
-> declares 5,085 cases, 4,968 written (quick 57, PR 1,205, nightly 945, full 2,761; 4,456 of them from the Hugging Face census, §3.6) and 117 gated. The engine defects DEF-01 to DEF-08
+> declares 5,075 cases, 4,958 written (quick 57, PR 1,198, nightly 944, full 2,759; 4,456 of them from the Hugging Face census, §3.6) and 117 gated. The engine defects DEF-01 to DEF-08
 > (§4.2) are tracked under ALMIOPEN-3035: DEF-01 is ALMIOPEN-3036, DEF-02 ALMIOPEN-3037,
 > DEF-03 ALMIOPEN-3046, DEF-04 ALMIOPEN-3039, DEF-05 and DEF-08 ALMIOPEN-3038, DEF-06
 > ALMIOPEN-3043 and DEF-07 ALMIOPEN-3044.
@@ -135,8 +135,9 @@ round once (SEM-012); the API sets no accumulation rule. Sources: `SdpaBwdNode.h
 Every tensor has a declared `alignment` (default 16). `TensorAttributes::validate()` requires a
 dtype, dims > 0, as many strides as dims, alignment ≥ 1 and no virtual pass-by-value tensor
 (`TensorAttributes.hpp:613-655`); it sets no stride rule, so zero, negative and overlapping strides
-pass. cuDNN requires innermost stride 1 on every rank-4 port (`sdpa_node.h:1284-1288`) and lets each
-tensor have its own layout (`Attention.md:125`).
+pass for general tensors. Both cuDNN (`sdpa_node.h:1284-1288`) and `SdpaBwdNode` (#15810) require
+innermost stride 1 on Q, K, V, O, dO, dQ, dK, dV, Bias and rank-4 Stats, while letting each tensor
+have its own layout (`Attention.md:125`).
 
 **Shape rules.** Rank 4 on Q, K, V (R2) and dO (R7); batch Q = K = V (R3; Bias and the dropout mask
 may broadcast to 1); Dqk of Q = Dqk of K (R4); Skv of K = Skv of V (R5); Hk, Hv > 0 dividing Hq,
@@ -223,7 +224,7 @@ rejection probe.
 | T4, T5 | O, dO | WF [B,Hq,Sq,Dv]; the frontend checks O's presence only and dO dims = O dims (R7); O comes from the forward of the same inputs (V2); dO layout independent of O (AW12) | ready | Q |
 | T6 | Stats rank and dtype | FLOAT [B,Hq,Sq,1], natural-log LSE, −inf on dead rows; rank 3 [B,Hq,Sq] (extension); non-FLOAT is U (DT3) | ready (rank 3 derived through its [B,Hq,Sq,1] view) | Q; rank 3 PR |
 | T7–T9 | dQ, dK, dV | dims = Q, K, V; dK sums over the g query heads of each key head and over Sq; dV over the gv heads; unwritten elements read as the harness NaN sentinel | ready | Q |
-| T10 | Bias | additive after the scale; rank 1–4 right-aligned broadcast (G11); FLOAT, HALF, BF16 (DT4); −inf entries (V3); strides packed, row pitch Skv + 8, transposed (Sq stride 1) | ready; a row of −inf I4 | Q |
+| T10 | Bias | additive after the scale; rank 1–4 right-aligned broadcast (G11); FLOAT, HALF, BF16 (DT4); −inf entries (V3); strides packed, row pitch Skv + 8 (transposed bias is rejected by the frontend, #15810) | ready; a row of −inf I4 | Q |
 | T11 | dBias | dims and dtype = Bias; sum of the unscaled dS over the broadcast dims (SEM-014); explicit dims; packed and padded row pitch | ready | PR |
 | T12 | Scale tensor | one FLOAT element, compile-time constant or runtime pass-by-value (RFC 0016; the backend applies the plugin API 1.2.0 floor itself, so bundles keep `min_required_engine_api_version` 1.0.0), value 0.5 (neither 1.0 nor 1/√Dqk); a device-memory scale is illegal (R12); exclusive with `attn_scale_value` (R11) | ready | Q |
 | T13 | seq_len_q, seq_len_kv | INT32 [B,1,1,1], per-batch values (G13); both required with `padding_mask` (R10) | HG4 | PR (rejection probe); gated → PR |
@@ -231,7 +232,7 @@ rejection probe.
 | T15, T16 | Dropout mask, scale, scale_inv | mask [{B,1},{Hq,1},Sq,Skv] (R9) with values {0,1} (the references need FLOAT); s = 1/(1−p) with scale_inv = 1−p; scale_inv absent; scale_inv without a mask is U | HG4 | PR (rejection probe); gated → PR |
 | T17 | Ragged offsets | INT32 (B+1,1,1,1) on each ragged tensor; multiplier ≥ 1; THD packing (G14) | HG20 | gated → N |
 | T18 | Layout family (innermost stride 1) | packed BHSD; packed BSHD (every corpus graph); sequence stride D + 8; interleaved QKV (BS3HD); each tensor on its own (B,H,S) permutation; random 0–8 element gaps per axis; B = H = 1 (BHSD equals BSHD) | ready | Q |
-| T19 | Innermost stride ≠ 1 | stride 2 on each of the eight IO tensors; Q with its last two axes transposed. cuDNN rejects; hipDNN has no stride rule, so the strides define the meaning (EXT) | ready | PR (entry: DEF-01) |
+| T19 | Innermost stride ≠ 1 | rejected by the frontend on Q, K, V, O, dO, dQ, dK, dV, Bias and rank-4 Stats (#15810, matching cuDNN; IVP12 closed) | frontend unit test | unit tests |
 | T20 | Stats strides | packed; head stride Sq + 64; batch stride padded; sequence stride 2; [B,Sq,Hq] order. All WF | ready | PR (entry: DEF-02) |
 | T21 | Degenerate strides | zero stride on an input (broadcast view, EXT); negative or overlapping output strides are U and never generated | HG17: #14709 lets the data SDK hold zero strides; H62 needs a GPU run | gated |
 | T23 | Declared alignment and base offset | declared 8 with allocator pointers; the base pointer at exactly the declared alignment N (not 2N) with a non-zero offset, crossed with a leading stride that is not a multiple of the vector width; a pointer less aligned than declared expects BAD_PARAM (E4). A case that only declares a small alignment tests nothing: allocator pointers are 256-byte aligned. | declared: ready; placement: I3 | PR; placement gated → PR |
@@ -347,7 +348,7 @@ The first failing WF rule names the reason; the third column says when a graph o
 | O and dO dims [B,Hq,Sq,Dv]; dQ, dK, dV dims = Q, K, V; output strides do not overlap; dBias only with a matching bias; not both deprecated flags; ALiBi only with TL causal; dropout scales only with a mask | `O/dO dims`, `gradient dims`, `overlapping output strides`, `dBias without matching bias`, `both deprecated flags`, `ALiBi outside TL causal`, `dropout scale without a mask` | never (U) |
 | Stats is FLOAT [B,Hq,Sq,1] | `Stats rank/dtype` | FLOAT rank 3 [B,Hq,Sq] |
 | IO dtype is HALF or BFLOAT16, and the eight IO tensors share it | `IO dtype`, `mixed IO dtypes` | every IO tensor FLOAT; mixed is never |
-| innermost stride 1 on every rank-4 IO tensor | `innermost stride != 1` | always: strides define the meaning |
+| innermost stride 1 on IO tensors, Bias and rank-4 Stats | `innermost stride != 1` | illegal: rejected by the frontend (#15810) |
 | bias rank 4, dim 0 ∈ {B,1}, dim 1 ∈ {Hq,1}, HALF or BFLOAT16 | `bias rank/broadcast/dtype` | rank 1–4, each right-aligned dim full or 1, FLOAT/HALF/BFLOAT16 |
 | 0 ≤ p < 1 with seed and offset and no dropout mask | `dropout_probability without RNG state` | p = 0 |
 | seq_len_q and seq_len_kv both or neither, and only with `padding_mask` | `one seq_len`, `seq_len without padding_mask` | both without the flag: padding (SEM-008) |
@@ -358,8 +359,8 @@ The first failing WF rule names the reason; the third column says when a graph o
 
 **What the generator writes.** Claim, regression and probe cases are in (WF ∪ EXT) ∩ F_active; a
 rejection probe is in U; a graph outside F_active is a frontend unit test, never a case. Under
-F_R13R14 the case list holds 444 WF, 113 EXT and 21 U cases, and 40 claim or regression cases are EXT
-(mostly dead rows). PRB-M02 and PRB-M02f (`right_bound = −2`) are illegal under F_R13R14: they stay
+F_R13R14 with the #15810 stride rule the plan holds 4,738 WF, 314 EXT and 21 U cases (plus 2
+declared illegal cases). PRB-M02 and PRB-M02f (`right_bound = −2`) are illegal under F_R13R14: they stay
 declared, are not written, and point to the frontend unit test of R14 (IV14),
 `TestSdpaBwdNode.PreValidateChecksDiagonalBandBounds`. Bands are written from (W, R), so every case is legal under
 both window meanings. The generator writes what the frontend would infer and the bundle path skips:
@@ -391,7 +392,7 @@ of IVP3 (explicit gradient dims); the rest is to file.
 | IVP9 | seq_len tensors both or neither, INT32 [B,1,1,1] whenever present | PRB-U09 |
 | IVP10 | `alibi_mask` needs R_eff = 0 and TOP_LEFT | PRB-M05, PRB-M06 |
 | IVP11 | IO dtypes ∈ {HALF, BFLOAT16, FLOAT} | PRB-U11 |
-| IVP12 | innermost stride 1 on rank-4 IO tensors (open: adopt, or keep the extension) | none: those graphs are EXT (DEF-01) |
+| IVP12 | innermost stride 1 on IO tensors, Bias and rank-4 Stats | closed by #15810: frontend unit tests (`TestSdpaBwdNode`); DEF-01a–i and H102 removed |
 | IVP13 | output strides do not overlap | PRB-U13 |
 | IVP14 | the eight IO tensors share one dtype | PRB-T02, PRB-T03, PRB-T04, PRB-T04n |
 | IVP15 | bias dtype ∈ {FLOAT, HALF, BFLOAT16} | PRB-B10 |
@@ -545,11 +546,12 @@ KV-tile counts); escaped bugs (§4.2).
 | H33–H42 | head dims 59, 111, 100, 40, 8, 1, 160, 224, 384, 513 | PR (H33–H39); nightly |
 | H43–H45, H99 | Dqk/Dv 40/88, 256/108, 120/8; D 192 at Skv 320 causal BR | PR; nightly (H99) |
 | H46–H50 | MQA g 7, 6, 16; GQA 4/2/1; GQA 32/8 at 16 × 16 (#11543) | PR (H46, H49); nightly (H47); → REG-05c; quick (H50, regression) |
-| H51–H57 | innermost stride 2 on Q and dQ; Q last two axes transposed; Stats head stride Sq + 64, sequence stride 2, [B,Sq,H] order, padded batch stride | → DEF-01, DEF-02 |
+| H51–H53 | innermost stride 2 on Q and dQ; Q last two axes transposed | retired (#15810 rejects in the frontend; IVP12 closed) |
+| H54–H57 | Stats head stride Sq + 64, sequence stride 2, [B,Sq,H] order, padded batch stride | → DEF-02 |
 | H58–H62 | dO sequence-major with batch stride 2·H·D; dO row pitch D + 1; each tensor its own permutation; random 0–8 element gaps; K, V batch stride 0 | PR (H58; H61 after DEF-05's entry gate); → DEF-05; nightly (H60); gated (H62, HG17) |
 | H63–H71, H98 | W 1; W 2; W 1 BR at Sq < Skv; W 17, 64, 65, 63 at 256²; W = Skv; 65 × 65 with W 64; band W 33 R 96 | → REG-13c, REG-13a; quick (H65, regression); PR (H66, H68, H69); nightly (H67, H98, H71); → REG-13d |
 | H73, H74, H97, H100 | R ≥ Skv; `left_bound = right_bound = −1` explicit; 128² causal TL at B 2 H 3 (the class of 102 of 103 corpus graphs); Sq 16 with BR causal | PR |
-| H75–H80, H101, H102 | bias with BR causal; bias rank 1; [1,1,Sq,1]; [1,1,1,Skv]; a bias row all −inf; dBias over B and H; bias row pitch Skv + 8; transposed bias | PR (H75, H76); nightly; → REG-14 (gated), PRB-B11 |
+| H75–H80, H101, H102 | bias with BR causal; bias rank 1; [1,1,Sq,1]; [1,1,1,Skv]; a bias row all −inf; dBias over B and H; bias row pitch Skv + 8; H102 transposed bias (retired, #15810) | PR (H75, H76); nightly (H77, H78, H101); → REG-14 (gated), PRB-B11; H102: unit tests |
 | H81–H85 | scale 0; −1.2; 0.02; 4.0; B 9 | → DEF-06; PR; nightly (H85) |
 | H86–H93, H96 | inputs U[±6]; Q = K = V = 133120 at scale 0.125; FlashAttention `bwd_overflow` ranges at 17²; V in U[0,1]; fp16 ×4 at scale 0.05; dO = 0; Q = K = 0; one key column at −120√D; dO in U[±1e-4] | PR; gated (H87 HG18, H91 HG9, H93 I4); quick (H90); gated (H96 HG6) |
 
@@ -730,12 +732,12 @@ Each level answers one question (RFC 0022 §8.2); a case sits in the lowest leve
 | Masks and bands | H65, REG-01–03, REG-13a/c/d/e | S25–S32, H19, H20, H24, H25, H27, H66, H68, H69, H72–H74, H100 | H26, H32, H67, H71, H98 | TP-D |
 | Head grouping | REG-05a–c, H50 | PRB-H01–H08, H46, H49; DEF-04 (entry) | TP-C, S11, H47 | M variants at model ratios |
 | Head dims | S17.q | TP-E, S15, S16.c, S21, S23, H33–H39, H43–H45 | TP-A, S16–S20, S22, H40–H42, H99 | TP-D, S24 |
-| Layouts and strides | S40.q, S42.q | S42, S43, H58, H61 (entry), PRB-L01, TP-Bs05, TP-Bs11; DEF-01, -02, -05 (entry) | S40, S41, S44, H60, TP-B | TP-D |
+| Layouts and strides | S40.q, S42.q | S42, S43, H58, H61 (entry), PRB-L01, TP-Bs05, TP-Bs11; DEF-02, -05 (entry) | S40, S41, S44, H60, TP-B | TP-D |
 | Scale | REG-04, CLM-S1, H90 | CLM-S2, CLM-S3, H83, H84; DEF-06 (entry) | S37, S38 | — |
-| Bias | REG-07a–c | H75, H76; dBias PRB-B11–B14, PRB-B16, PRB-B17 | PRB-B01–B07, H77, H78, H101, H102 | — |
+| Bias | REG-07a–c | H75, H76; dBias PRB-B11–B14, PRB-B16, PRB-B17 | PRB-B01–B07, H77, H78, H101 | — |
 | Sequence hazards | H08, H11, PRB-G01 | S13, S57, H02–H04, H07, H09, H10, H12, H17–H22, H28, H31, H97 | S14, H05, H06, H23 | H94, H95 |
 | Values and accumulation | REG-18c | H86, H88, H89, H92, PRB-E04t, PRB-E05t, DEF-03 (entry) | H29, H30, PRB-E06a | X06, X07 |
-| Model | — | M01, M20, M41, M44, M45 (`.pr`); 1,049 HF (§3.6) | 24 variants, M07.pr included; 725 HF | M01.fc, M15.fc, M41.fc, M26.f, seven `.n` and 2,682 HF |
+| Model | — | M01, M20, M41, M44, M45 (`.pr`); 1,048 HF (§3.6) | 24 variants, M07.pr included; 725 HF | M01.fc, M15.fc, M41.fc, M26.f, seven `.n` and 2,683 HF |
 | All-pairs, fused, stress | — | — | AP001–AP041; PRB-X01 | X06, X07, X08, X11, X13 |
 | Rejection probes | PRB-M01 | 16 | 3 | 1 |
 | Golden (§5) | GL-01 | GL-02–GL-08, GL-10–GL-14, GL-17, GL-18 | GL-19–GL-21 | — |
@@ -755,13 +757,13 @@ Cases generated (own level / cumulative):
 | Level | `Default` | Other topologies | Own | Cumulative | Claim | Probe | Regression | Distinct geometries |
 |---|---|---|---|---|---|---|---|---|
 | quick | 54 | 3 | **57** | 57 | 38 | 3 | 16 | 21 |
-| PR | 1,179 | 26 | **1,205** | 1,262 | 162 | 1,040 | 3 | 839 |
-| nightly | 898 | 47 | **945** | 2,207 | 161 | 784 | 0 | 479 |
-| full | 2,684 | 77 | **2,761** | 4,968 | 247 | 2,514 | 0 | 1,396 |
+| PR | 1,172 | 26 | **1,198** | 1,255 | 162 | 1,033 | 3 | 839 |
+| nightly | 898 | 46 | **944** | 2,199 | 161 | 783 | 0 | 479 |
+| full | 2,682 | 77 | **2,759** | 4,958 | 247 | 2,512 | 0 | 1,398 |
 
-Probes include the rejection probes (1, 16, 3, 1). By size class: quick S 31, H 26; PR S 42, M 1,051,
-H 112; nightly S 125, L 36, M 751, H 33; full S 54, M 2,696, H 4, X 7 (M includes the HF cases).
-2,476 distinct geometries in all.
+Probes include the rejection probes (1, 16, 3, 1). By size class: quick S 31, H 26; PR S 42, M 1,053,
+H 103; nightly S 125, L 36, M 751, H 32; full S 54, M 2,694, H 4, X 7 (M includes the HF cases).
+2,478 distinct geometries in all.
 `--report` prints these counts; the measured run (§4.5) fixes them.
 
 **Gated cases** have level `notrun`, a target level and a gate, and are written when it opens.
@@ -850,7 +852,7 @@ class an engine can detect from the graph. Widening a tolerance class never is.
 
 | Defect | What an engine gets wrong today | Cases | Disposition (entry gate) |
 |---|---|---|---|
-| DEF-01 | innermost stride ≠ 1 on any IO tensor is accepted and misread | DEF-01a–h (stride 2 on each tensor), DEF-01i (Q last two axes transposed) | typed decline, #14684 |
+| DEF-01 | innermost stride ≠ 1 on any IO tensor is accepted and misread | DEF-01a–i (retired from bundles) | typed decline, #14684; frontend now rejects (#15810, IVP12 closed) |
 | DEF-02 | Stats strides other than packed [B,Hq,Sq,1] give wrong, run-to-run different dQ and NaN or Inf in dK, dV | DEF-02a (repeat 3), DEF-02b–d | typed decline, #14684 |
 | DEF-03 | fp16 dV is 4–18 ulps off at Skv ≤ 2 and Sq ≥ 512; bf16 is bit-exact | DEF-03a, DEF-03d, X07 fp16 | engine TOML `[[test_skips]]` on these three ids (ALMIOPEN-3046) |
 | DEF-04 | Hk = Hq > Hv is accepted; V and dV are indexed with K's head count, so dV is written past its buffer | DEF-04a, DEF-04b | typed decline, #14684 |
@@ -866,7 +868,8 @@ coverage than moving them out of the levels, which would hide the class from eve
 
 *Non-normative:* ASM_SDPA_ENGINE, the one implementing engine today, accepted the written DEF cases
 and H61 and computed them wrongly. #14684 adds the declines for DEF-01, -02, -04 and -05 (and the
-odd-stride H61 layouts) and deletes their TOML skips. DEF-06 (ALMIOPEN-3043) is still skipped until
+odd-stride H61 layouts) and deletes their TOML skips; #15810 later rejected non-unit last-dimension
+strides in the frontend, so DEF-01a–i left the bundles. DEF-06 (ALMIOPEN-3043) is still skipped until
 #14688 adds its decline and deletes the entry.
 
 ### 4.3 Products deliberately not run
@@ -882,7 +885,7 @@ Each product left out is a decision. Rejection probes are never here and are nev
 | R-AP2 | fp32 × every other axis | ≈ 30 pairs | S01, L32 | class F32 is calibrated |
 | R-TP1 | TP-C in fp16; TP-C with Hk ≠ Hv | 39 | all-pairs `heads` × `dtype` and `hk_ne_hv` × every axis | claims are harvested for g > 1 |
 | R-TP2 | TP-A and TP-B in both dtypes at nightly | 39 | TP-D at full; dtype alternates per cell; TP-E and two TP-B cells in PR | a GPU-reference timing run (I9) re-sizes the levels |
-| R-L1 | L cases of size-independent features | A6, A7, A10, AW1, AW8, AW9, T12, T19, T20, T23, V9 | their S, H and quick cases | a size-dependent defect appears in one of them |
+| R-L1 | L cases of size-independent features | A6, A7, A10, AW1, AW8, AW9, T12, T20, T23, V9 | their S, H and quick cases | a size-dependent defect appears in one of them |
 | R-L2 | The 15 DV-4 L cases without a mask (GQA, MQA, Hk ≠ Hv, D 192, 192/128, D 256, four layouts, unset and tensor scale, FLOAT bias, fp32, odd B and H) | 15 | L01 (causal alone on the same base), their S cases, all-pairs mask × every axis | a feature fails in L and passes in S while L01 passes |
 | R-M1 | Model lengths (S ≥ 1024) in the M variants; real batch of vision layers (M26 at B 64, M27 and M28 at B 32); W 4096 at S ≥ 8192 (M13, M14) and W 512 binding (M16) | 47 models | head geometry, head dims, masks, scales and S residues at S ≤ 512; M26.f at B 32; W shrunk to S/4, W 1024 binding in M15.fc | GPU reference and timing run |
 | R-M2 | M03.pr, M05, M08, M15.n, M16, M24, M27, M30, M31.n, M32–M35, M36.pr, M37 in the levels | 15 | M03.n and M36.n (full); M04.n, M20, M21 (GQA, D 64); M07.pr, H47 (D 256, g 6); M19.n, M15.fc; M06.n; S20, M41.pr; M26.n, H07; M31.pr; M45.n; M44.pr; AP cases with Sq < Skv | a GPU-reference timing run (I9) re-sizes the levels |
