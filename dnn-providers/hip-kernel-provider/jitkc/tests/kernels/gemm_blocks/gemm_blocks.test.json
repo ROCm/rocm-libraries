@@ -1,0 +1,21 @@
+{
+ "schema": "jitkc.kernel-test/v0",
+ "isa": [
+  {"target": "gfx9*", "where": "each_loop", "count": "matrix", "min": 4,
+   "why": "the default 64x64x32 tile on 2x2 waves is 4 v_mfma_f32_32x32x8 per wave per K tile: fewer means the K loop lost its MFMAs to a re-tiled or peeled loop"},
+  {"target": "gfx9*", "where": "each_loop", "count": "accvgpr_*", "max": 0,
+   "why": "the accumulators stay where the MFMAs write them across the K loop: no v_accvgpr_read / write copies in the hot loop"},
+  {"target": "gfx9*", "where": "each_loop", "count": "lds.load.b64", "min": 4,
+   "why": "each MFMA operand is one 8-byte LDS read (ds_read_b64); narrower reads (ds_read2_b32, b32) mean the layout's alignment was lost"},
+  {"target": "gfx9*", "where": "each_loop", "count": "global.load.b128", "min": 2,
+   "why": "the global -> LDS copy stays 16-byte loads (std.copy vec = 8 f16)"},
+  {"target": "gfx11*", "where": "each_loop", "count": "matrix", "min": 8,
+   "why": "the default tile on 2x2 waves is 8 v_wmma_f32_16x16x16 per wave per K tile"},
+  {"target": "gfx11*", "where": "each_loop", "count": "lds.load.b128", "min": 16,
+   "why": "WMMA operands come from 16-byte LDS reads (ds_load_b128); narrower reads mean the layout's alignment was lost"},
+  {"target": "gfx11*", "where": "each_loop", "count": "global.load.b128", "min": 4,
+   "why": "the global -> LDS copy stays 16-byte loads (std.copy vec = 8 f16)"},
+  {"target": "*", "where": "kernel", "count": "scratch_ops", "max": 0,
+   "why": "no scratch traffic: the tile's registers fit"}
+ ]
+}

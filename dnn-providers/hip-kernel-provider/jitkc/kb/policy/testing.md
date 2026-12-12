@@ -10,7 +10,7 @@ The oracle taxonomy is derived from rocKE `TESTING.md` §2, applied to jitkc's a
 | **Reference** | the math is right, on the inputs tried | GPU run compared with an independent f64 reference. The kernel tests (`B/kernels/<family>/tests/test_*.cpp`) carry CPU references; `jitkc-tools run --check cpu` uses the operation's `reference`; `jitkc-tools run --check torch` uses its `torch_reference` (torch float64 on the CPU). Both come from the operation library (`B/ops/`, functions in `B/tools/jitkc_run/refs.py`) |
 | **Oracle-free (closed form)** | the math is right on constructed inputs, with no reference to share a bug | none yet |
 | **Differential (pseudo-oracle)** | two objects agree | `jitkc-tools run --check variant:'{knobs}'` (another variant, same inputs) or `--check artifact:PREFIX` (an earlier code object, e.g. before a compiler change). It certifies the tolerance only with `--baseline-bound B` (ErrorBudget, `tolerances.md`); otherwise the record says `agreement (pseudo-oracle …)`. `--exact` requires bit-identical outputs. The FlyDSL tests' "matches the shipped object" is this oracle |
-| **Regression / characterization** | the compiled object did not change, or kept a stated property | resource budgets (`B/tools/golden.py`, below; the recorded statistics are a report, not a check), `B/tools/check_determinism.py` (byte-identical code objects across processes) |
+| **Regression / characterization** | the compiled object did not change, or kept a stated property | resource budgets and ISA rules (`B/tools/golden.py`, below; the recorded statistics are a report, not a check), `B/tools/check_determinism.py` (byte-identical code objects across processes) |
 | **Implicit** | no crash, NaN, hang or unwritten output | `jitkc-tools run` and the C++ tests pre-fill outputs with `0xff` (NaN), and `relmax1` counts non-finite elements; the worker tests (`jitkc_test_worker`) cover compiler crashes and hangs |
 
 Agreement is not correctness: only the reference and oracle-free rows establish ground truth, and only on hardware.
@@ -102,10 +102,11 @@ pipes). Two sub-checks inside otherwise portable tests print `SKIP ... Linux-onl
 Everything else runs, including the worker suite (`B/tests/worker/test_platform.h`: process spawn, kill,
 children and handle inheritance on both platforms). Python tests run with `PYTHONUTF8=1` there.
 
-## Resource budgets and the codegen change report (`B/tools/golden.py`)
+## Resource budgets, ISA rules and the codegen change report (`B/tools/golden.py`)
 
 `golden.py check BUILD ROOT...` (ctest `jitkc_kernels_budgets` and `jitkc_ported_budgets` for the kernel trees,
-`jitkc_resource_budgets` for the test kernels; all `nogpu`) does two things. Only budgets can fail. Neither needs a GPU.
+`jitkc_resource_budgets` for the test kernels; all `nogpu`) does three things. Only budgets and ISA rules can fail.
+None needs a GPU.
 
 - **Budgets: the gate.** Budgets are hand-written statements of what a kernel must keep.
   - The default for every kernel × target is `scratch_bytes <= 0`, `vgpr_spill <= 0`, `sgpr_spill_lanes <= 0` and
@@ -130,6 +131,37 @@ children and handle inheritance on both platforms). Python tests run with `PYTHO
   - Budgets hold on every supported LLVM (23 and 24). A pinned value is the largest value among them, and its `why`
     gives each LLVM's value. An overrun on a newer LLVM needs a root cause before any limit moves: a legitimate
     allocation change moves the pin with its reason; a codegen regression keeps failing and is reported to LLVM.
+- **ISA rules: the gate on instructions.** A rule bounds a count in the kernel's instructions, read from the code
+  object's ISA listing (`jitkc compile --emit isa`, a side output of the same compile, `check_isa_listing.py`)
+  through `kb/tools/isa_stats.py`, at descriptor-default knobs. Rules live in the kernel's `<kernel>.test.json`:
+  ```json
+  "isa": [{"target": "gfx9*", "where": "each_loop", "count": "matrix", "min": 4, "why": "..."},
+          {"target": "gfx9*", "where": "each_loop", "count": "accvgpr_*", "max": 0, "why": "..."}]
+  ```
+  - `target`: a name or glob, as for budgets.
+  - `where`: `kernel` (default, the whole kernel), `each_loop` (every innermost loop isa_stats finds; none found is a
+    failure, so a rule cannot pass because the loop changed shape) or `loop[N]` (the N-th innermost loop).
+  - One selector: `count` (an isa_stats counter, or a glob summing several: `matrix`, `lds.load.b64`,
+    `s_waitcnt.vmcnt(0)`, `scratch_ops`, `accvgpr_*`, `matrix.dst.agpr`), `mnemonic` (a regex the mnemonic matches
+    in full: `ds_read2?_b32`), or `match` (a regex searched in "mnemonic operands": `s_waitcnt .*vmcnt\(0\)`).
+  - `min` and/or `max`; presence is `min: 1`, absence `max: 0`. `why` is required.
+  - Counters for register files: `matrix.dst.agpr` / `.vgpr`, `matrix.srcc.agpr` / `.vgpr` / `.const`,
+    `matrix.srcab.agpr` / `.vgpr` (MFMA and SMFMAC operands) and `accvgpr_read` / `accvgpr_write` / `accvgpr_mov`.
+    Counter names differ by generation where the ISA does (gfx12 waits are `s_wait_loadcnt`, not `s_waitcnt`: use
+    `match`), so write rules per target glob.
+  - A failure names the kernel, target, scope, observed value, rule, `why` and toolchain:
+    `ISA gemm_blocks on gfx942: loop[0] .LBB0_2: observed 2, rule each_loop count 'matrix' >= 4 (...) [toolchain ...]`.
+  - Write a rule for a property a past change won and a later change could silently lose: the MFMA count per K
+    loop, operands kept in AGPRs, no AGPR copies in the hot loop, wide LDS or global loads, no scratch traffic, no
+    `vmcnt(0)` wait in a pipelined loop. Not exact instruction counts: an exact count is a snapshot, and
+    snapshots are not gates (below). `golden.py budgets --vectors` does not apply ISA rules (other knob vectors
+    have other loops).
+  - `tests/unit/check_isa_rules.py` (ctest `jitkc_isa_rules`) checks the checker: every selector and scope on a
+    hand-written listing, malformed rules refused, and two planted violations through `golden.py` (a rule the ISA
+    breaks, and a kernel edit that breaks a real rule).
+  - isa_stats finds a loop by its backward branch to an llc `Loop Header` label; a loop whose latch is laid out
+    before its header (LLVM does this after some rotations) is not found, and an `each_loop` rule then fails with
+    "none to check": make the rule's `where` match the kernel's real loops.
 - **Change report: information only.** `B/<kernel dir>/<kernel>.golden.json` (written by `golden.py update BUILD ROOT`) records,
   for each target (gfx1151, gfx11-generic, gfx942, gfx950) at descriptor-default knobs:
   - the resources: VGPR/SGPR/AGPR, LDS, scratch, spills, occupancy;
@@ -142,7 +174,7 @@ children and handle inheritance on both platforms). Python tests run with `PYTHO
   intended change from a regression, and failing on every change produces false alarms that teach people to
   re-record without looking. If a value matters, write it as a budget with a reason.
 - **Do not add snapshot gates.** Exact-match checks of compiler output (hashes of IR or ISA, recorded instruction
-  counts) are not used as pass/fail tests. Correctness comes from references, performance from timed runs, and
+  counts) are not used as pass/fail tests; ISA rules state bounds someone decided, with a reason. Correctness comes from references, performance from timed runs, and
   "this change does not alter code generation" from an explicit byte-identity comparison that the change asks for.
 - **How a silent compiler regression is caught.** A compiler bump once turned an MLA kernel's 0 B of scratch into
   12 B with 2 VGPR spills, and nothing warned. Now:

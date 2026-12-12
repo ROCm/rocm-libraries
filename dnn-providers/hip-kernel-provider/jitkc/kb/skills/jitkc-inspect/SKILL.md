@@ -54,6 +54,8 @@ changes with any source edit; same key means same bytes.
 | Question | Look at |
 |---|---|
 | Is it spilling? | `vgpr_spill`, `scratch_bytes`, `scratch.*` ops in isa_stats |
+| Are MFMA accumulators in AGPRs, and copied in the loop? | `matrix.dst.agpr` / `.vgpr`, `matrix.srcc.*`, `accvgpr_read` / `accvgpr_write` per loop in isa_stats |
+| Will a property stay true? | write it as an ISA rule in `<kernel>.test.json` (`kb/policy/testing.md`): `golden.py check` fails when it breaks |
 | Why is occupancy N? | `; Occupancy:`, `vgpr` rounded to the 24-register granule, `lds_bytes` vs 128 KB per WGP |
 | Are loads vectorized? | `global.load.b128` / `lds.load.b128` counts; `align` on loads in `.ll` |
 | Are LDS reads conflict-free? | compute the byte stride between consecutive lanes; compare with the 128-byte period (`kb/gpu/gfx1151.md`) |

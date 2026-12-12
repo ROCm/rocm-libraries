@@ -118,6 +118,9 @@ if(Python3_FOUND)
   set_tests_properties(jitkc_fma_exact PROPERTIES LABELS "nogpu" TIMEOUT 300)
   add_test(NAME jitkc_target_regfile COMMAND ${_py} ${_B}/tests/unit/check_target_regfile.py ${CMAKE_BINARY_DIR})
   set_tests_properties(jitkc_target_regfile PROPERTIES LABELS "nogpu" TIMEOUT 600)
+  # ISA rules of golden.py / kernel_policy.py and isa_stats' MFMA operand counts, with planted violations
+  add_test(NAME jitkc_isa_rules COMMAND ${_py} ${_B}/tests/unit/check_isa_rules.py ${CMAKE_BINARY_DIR})
+  set_tests_properties(jitkc_isa_rules PROPERTIES LABELS "nogpu" TIMEOUT 600)
   # golden.py budgets over a stratified sample of knob vectors (not only the defaults)
   add_test(NAME jitkc_catalog_budgets COMMAND ${_py} ${_B}/tools/golden.py budgets ${CMAKE_BINARY_DIR} ${_K}
                                               --kernels rownorm,letarg,vadd --targets gfx942,gfx1151 --vectors sample:8)
