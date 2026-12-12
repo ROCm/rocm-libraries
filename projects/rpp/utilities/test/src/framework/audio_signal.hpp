@@ -29,6 +29,7 @@ SOFTWARE.
 
 #include <cmath>
 #include <cstdint>
+#include <vector>
 
 // Deterministic test signals in [-1, 1]. Each is a callable (n, t, c) -> Rpp32f of sample, frame
 // and channel, so a test picks the content its op needs and make_audio_input() lays it out. The
@@ -62,6 +63,19 @@ struct Noise {
         x ^= x >> 31;
         const double unit = static_cast<double>(x >> 11) / static_cast<double>(1ull << 53);
         return static_cast<Rpp32f>(2.0 * unit - 1.0);
+    }
+};
+
+// base, except the last frame of each sample is 1, above every value the signals here return. A
+// reduction that drops a sample's last partial block then misses the sample's maximum.
+template <typename Base>
+struct TailPeak {
+    Base base;
+    std::vector<Rpp32s> lengths;
+
+    Rpp32f operator()(Rpp32u n, Rpp32u t, Rpp32u c) const {
+        if (static_cast<Rpp32s>(t) == lengths[n] - 1) return 1.0f;
+        return base(n, t, c);
     }
 };
 
