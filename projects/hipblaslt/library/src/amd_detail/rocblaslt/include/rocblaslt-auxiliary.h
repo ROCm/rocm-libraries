@@ -63,14 +63,15 @@ rocblaslt_status rocblaslt_create(rocblaslt_handle* handle);
  *
  *  \details
  *  \p rocblaslt_destroy destroys the rocBLASLt library context and releases all
- *  resources used by the rocBLASLt library.
+ *  resources used by the rocBLASLt library. A non-null \p handle is always
+ *  deleted; if a free fails, the status is the first failure's.
  *
  *  @param[in]
  *  handle  the handle to the rocBLASLt library context.
  *
  *  \retval rocblaslt_status_success the operation completed successfully.
- *  \retval rocblaslt_status_invalid_handle \p handle is invalid.
- *  \retval rocblaslt_status_internal_error an internal error occurred.
+ *  \retval rocblaslt_status_invalid_value \p handle is NULL.
+ *  \retval other the first free that failed, mapped from its HIP error.
  */
 rocblaslt_status rocblaslt_destroy(const rocblaslt_handle handle);
 
