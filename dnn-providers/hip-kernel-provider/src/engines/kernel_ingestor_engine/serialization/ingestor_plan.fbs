@@ -83,6 +83,29 @@ table ExecutionPlan {
   provider_version: string (required, id: 5);
 }
 
+table SlotLaunch {
+  name: string (required, id: 0);
+  image: KernelImage (required, id: 1);
+}
+
+table SlotStage {
+  name: string (required, id: 0);
+  kernel_descriptor_id: Uuid (required, id: 1);
+  dispatch_data: DispatchData (required, id: 2);
+  scratch_bytes: ulong = null (id: 3);
+  launches: [SlotLaunch] (required, id: 4);
+}
+
+// Graph-aware slot programs use plan kind 3 and the HKSL identifier. The embedded,
+// verified graph supplies layout and tensor UIDs; selected images are not reranked.
+table SlotProgram {
+  graph: [ubyte] (required, force_align: 8, id: 0);
+  aligned_shared_bytes: ulong = null (id: 1);
+  workspace_bytes: ulong = null (id: 2);
+  stages: [SlotStage] (required, id: 3);
+  provider_version: string (required, id: 4);
+}
+
 // One code object of a kind 2 body. A code object appears once, however many kernels use it;
 // kernels name it by index.
 table CodeObject {

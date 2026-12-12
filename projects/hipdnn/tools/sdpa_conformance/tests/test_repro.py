@@ -84,7 +84,7 @@ def test_save_repro_writes_every_role_and_the_scalars(tmp_path, layout):
     for role, tensor in {**saved, **outputs}.items():
         assert torch.equal(tensor, prob.tensors[role].detach().contiguous()), role
     if layout == "packed":
-        assert any(r.startswith("ragged_offset_q_") for r in saved)
+        assert {"ragged_offset_q", "ragged_offset_kv"} <= set(saved)
     call = json.loads((tmp_path / "meta.json").read_text())["calls"]["fwd"]
     assert (call["engine"], call["kernel"]) == (ENGINE, "k1")
     assert (call["scale"], call["dropout_p"]) == (0.5, 0.25)
@@ -531,6 +531,25 @@ def test_a_record_without_a_graph_writes_no_graph_file(tmp_path):
     )  # fmt: skip
     _repro.save_repro(tmp_path, {"fwd": bare})
     assert not (tmp_path / "fwd.graph.json").exists()
+
+
+def test_reference_inputs_loads_shared_and_legacy_ragged_offsets(replay):
+    prob = varlen_forward("packed")
+    call = _repro.problem_meta(prob)
+    expected = torch.tensor([0, 3, 6], dtype=torch.int32)
+
+    _, varlen = replay._reference_inputs(call, prob.tensors)
+    assert torch.equal(varlen.pos_q, expected)
+    assert torch.equal(varlen.pos_kv, expected)
+
+    legacy_tensors = {
+        k: v for k, v in prob.tensors.items() if not k.startswith("ragged_offset_")
+    }
+    legacy_tensors["ragged_offset_q_16"] = expected.reshape(3, 1, 1, 1) * 16
+    legacy_tensors["ragged_offset_kv_8"] = expected.reshape(3, 1, 1, 1) * 8
+    _, legacy_varlen = replay._reference_inputs(call, legacy_tensors)
+    assert torch.equal(legacy_varlen.pos_q, expected)
+    assert torch.equal(legacy_varlen.pos_kv, expected)
 
 
 @pytest.mark.gpu

@@ -570,6 +570,8 @@ struct EngineDescriptor
     /// UED declares none or declares the `native` arm. The loader sets at most one of this
     /// and graphMatchNativeSymbol. Introduced in hipdnn_plugin_sdk 1.2.0.
     std::shared_ptr<const CompiledGraphPattern> graphMatchPattern;
+    /// Provider opt-in for the global workspace cap. Computed at runtime, not authored.
+    bool advertiseWorkspaceLimit = false;
 };
 
 inline bool operator==(const EngineDescriptor& lhs, const EngineDescriptor& rhs)

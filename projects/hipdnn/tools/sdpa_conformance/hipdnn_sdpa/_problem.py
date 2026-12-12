@@ -20,8 +20,9 @@ span rule (``projects/hipdnn/docs/rfcs/0014_RaggedTensors.md`` item 5;
 token row's footprint to fit inside the token stride. A tensor that fails it
 raises :class:`EngineDeclined` before any graph exists. One that passes is declared
 ``[B, H, max_S, D]`` with its own head, token and feature strides, a batch stride
-of ``max_S * token_stride``, and a ``[B+1, 1, 1, 1]`` INT32 ragged offset of
-``pos * token_stride`` elements.
+of ``max_S * token_stride``. All ragged tensors on one side share the
+``[B+1, 1, 1, 1]`` INT32 table of token offsets, with each tensor's own
+token stride as its ragged offset multiplier.
 """
 
 from __future__ import annotations
@@ -58,7 +59,6 @@ class Problem:
         self.packed_kv = False
         self.slots: dict[str, Slot] = {}
         self.tensors: dict[str, torch.Tensor] = {}
-        self._ragged: dict[tuple, str] = {}
 
     @property
     def outputs(self) -> tuple:
@@ -127,7 +127,7 @@ class Problem:
                 f"adapter: packed layout not sequence-outermost (RFC-0014): {role}",
             )
         batch = pos.numel() - 1
-        ragged = self._ragged_offset(side, pos, s_tok)
+        ragged = self._ragged_offset(side, pos)
         self._add(
             role,
             t,
@@ -136,21 +136,19 @@ class Problem:
             ragged=ragged,
         )
 
-    def _ragged_offset(self, side: str, pos: torch.Tensor, token_stride: int) -> str:
-        key = (side, token_stride)
-        role = self._ragged.get(key)
-        if role is None:
-            role = f"ragged_offset_{side}_{token_stride}"
-            self._ragged[key] = role
-            offsets = pos.to(torch.int64) * token_stride
-            if offsets.numel() and int(offsets.max()) > _INT32_MAX:
-                raise EngineDeclined(
-                    self.direction,
-                    f"adapter: ragged offset {int(offsets.max())} of packed {side} (token stride "
-                    f"{token_stride}) exceeds INT32; the ragged offset tensor is INT32",
-                )
-            offsets = offsets.to(torch.int32)
-            self._add(role, offsets.view(-1, 1, 1, 1))
+    def _ragged_offset(self, side: str, pos: torch.Tensor) -> str:
+        role = f"ragged_offset_{side}"
+        if role not in self.slots:
+            if pos.dtype != torch.int32:
+                if pos.dtype != torch.int64:
+                    raise ValueError("packed position tables must use INT32 or INT64")
+                if pos.numel() and (int(pos.min()) < 0 or int(pos.max()) > _INT32_MAX):
+                    raise EngineDeclined(
+                        self.direction,
+                        f"adapter: packed {side} token offsets exceed the nonnegative INT32 range",
+                    )
+                pos = pos.to(torch.int32)
+            self._add(role, pos.view(-1, 1, 1, 1))
         return role
 
 
@@ -188,8 +186,10 @@ def _add_common(
             "seq_len_kv", varlen.seq_len_kv.view(varlen.seq_len_kv.numel(), 1, 1, 1)
         )
     if prob.dropout_p is not None:
-        prob.add_dense("seed", dropout.seed)
-        prob.add_dense("offset", dropout.offset)
+        # AOTriton supplies one-element vectors. hipDNN's SDPA Philox operands
+        # use rank four; reshaping a single element preserves the device pointer.
+        prob.add_dense("seed", dropout.seed.view(1, 1, 1, 1))
+        prob.add_dense("offset", dropout.offset.view(1, 1, 1, 1))
 
 
 def _dropout_p(dropout: Dropout | None) -> float | None:

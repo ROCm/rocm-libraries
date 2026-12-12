@@ -39,7 +39,7 @@ process imports `hipdnn_frontend` first and fails unless the `libhipdnn_backend`
 hipDNN prefixes" below.
 
 The `hipdnn_frontend` in that venv must carry every binding `hipdnn_sdpa` calls on it (for example
-`Tensor.set_ragged_offset`, `Graph.sdpa`, `Graph.sdpa_backward`). Each pytest process checks them
+`Tensor.set_ragged_offset_multiplier`, `Graph.sdpa`, `Graph.sdpa_backward`). Each pytest process checks them
 after the import (`hipdnn_sdpa.missing_bindings()`) and stops with a pytest usage error (exit 4), naming the missing
 `Class.attr` names, when the frontend is older; there is no version check, only this one.
 
@@ -63,13 +63,16 @@ python aotriton/run_aotriton.py --out <dir> --shard 2/4 --release 1        # one
 python aotriton/run_aotriton.py --out <dir> --fake always-decline          # harness check: no passes
 ```
 
+Packed varlen graphs share one INT32 token-offset table per side and use each
+tensor's own sequence stride as its ragged offset multiplier.
+
 Other options: `--packed-gpu` (adds `tests/`' `gpu` cases), `--workers N` (default one per GPU),
 `-- <pytest args>`, `--hipdnn-nodeids-file PATH` (plugin option: run only the listed node ids). Pin engines with `HIPDNN_FWD_ENGINE` / `HIPDNN_BWD_ENGINE`.
-`--layout-mode {pytorch,efficient,aotriton}` (default `pytorch`) chooses the memory layout every SDPA
-tensor is allocated in, with no copies: `pytorch` stores O, dO and the gradients like Q (dQ/dK/dV/dB
-like their inputs), `efficient` stores O, dO, dQ, dK and dV BSHD (dB like the bias), `aotriton` keeps
-the vendored suite's own layouts (O and dO BHSD). q/k/v/b keep the vendored cases' own layouts in every
-mode. The mode reaches the pytest workers as `HIPDNN_SDPA_CONFORMANCE_LAYOUT_MODE`, appears in the pytest
+`--layout-mode {pytorch,efficient,aotriton}` (default `pytorch`) chooses layouts for dense cases
+without copying: `pytorch` stores O, dO and the gradients like their inputs;
+`efficient` stores O, dO, dQ, dK and dV BSHD (dB like the bias); `aotriton`
+keeps the vendored layouts (O and dO BHSD). Each mode keeps the vendored
+Q/K/V/b layouts. The mode reaches the pytest workers as `HIPDNN_SDPA_CONFORMANCE_LAYOUT_MODE`, appears in the pytest
 header, and `--all-engines` pass 2 inherits it. Varlen cases are unaffected.
 Layout coverage differs by mode (apart from `test_memory_layouts`, which sets every layout itself in every mode): the default `pytorch` never runs AOTriton's own mix (BSHD Q/K/V with BHSD
 O/dO), because O and dO follow Q; `aotriton` runs that mix but never BSHD O/dO; `efficient` always runs BSHD

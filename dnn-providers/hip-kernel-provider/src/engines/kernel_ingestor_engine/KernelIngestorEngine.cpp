@@ -11,6 +11,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <hipdnn_data_sdk/utilities/EngineNames.hpp>
@@ -23,6 +24,7 @@
 
 #include "engines/kernel_ingestor_engine/HandleDeviceResolver.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
+#include "engines/kernel_ingestor_engine/SlottedDispatchSerialization.hpp"
 #include "engines/kernel_ingestor_engine/serialization/SerializableSourceKind.hpp"
 
 namespace hip_kernel_provider::kernel_ingestor_engine
@@ -261,70 +263,76 @@ void rediscoverSharedStatesForTesting()
 
 bool supportsExecutionPlanSerialization(const hipdnn_plugin_sdk::ingestor::DescriptorSet& set)
 {
-    // The packs of an unslotted engine, and the packs of every slot of a slotted one.
-    std::vector<const std::vector<hipdnn_plugin_sdk::ingestor::KernelDescriptorPack>*> groups;
-    groups.push_back(&set.packs);
-    for(const auto& slot : set.slots)
-    {
-        groups.push_back(&slot.packs);
-    }
+    namespace sdk = hipdnn_plugin_sdk::ingestor;
+    registerNativeIngestorSymbols();
 
-    const auto isSerializable = [](const hipdnn_plugin_sdk::ingestor::KernelSource& source) {
+    const auto isSerializable = [](const sdk::KernelSource& source) {
         return serialization::isSerializableSourceKind(source.kind);
     };
-    bool hasKernel = false;
-    for(const auto* packs : groups)
-    {
-        for(const auto& pack : *packs)
+    const auto supportsPacks = [&](const auto& packs, const std::string_view* graphAwareSlot) {
+        bool hasKernel = false;
+        for(const auto& pack : packs)
         {
+            if(pack.kernels.empty())
+            {
+                continue;
+            }
+            const auto dispatch = std::find_if(
+                set.dispatches.begin(), set.dispatches.end(), [&pack](const auto& candidate) {
+                    return candidate.id == pack.dispatchId;
+                });
+            const auto* handler
+                = dispatch == set.dispatches.end()
+                      ? nullptr
+                      : sdk::DispatchRegistry<Handle>::tryResolve(dispatch->dispatchSymbol);
+            if(graphAwareSlot != nullptr)
+            {
+                const auto* slotHandler
+                    = dynamic_cast<const ISlottedDispatchSerialization*>(handler);
+                if(slotHandler == nullptr || slotHandler->savedSlotName() != *graphAwareSlot)
+                {
+                    return false;
+                }
+            }
+            else if(handler == nullptr || !handler->supportsSaving())
+            {
+                return false;
+            }
+
             for(const auto& kernel : pack.kernels)
             {
-                // As captureIngestorPlan(): every launch of the kernel is saved.
-                if(!hipdnn_plugin_sdk::ingestor::allLaunchSources(kernel, isSerializable))
+                if(!sdk::allLaunchSources(kernel, isSerializable)
+                   || (graphAwareSlot == nullptr && !kernel.sources.empty()
+                       && !handler->supportsSavingAllLaunches()))
                 {
                     return false;
                 }
                 hasKernel = true;
             }
         }
-    }
-    if(!hasKernel)
+        return hasKernel;
+    };
+
+    if(set.slots.empty())
     {
-        return false;
+        return supportsPacks(set.packs, nullptr);
     }
 
-    registerNativeIngestorSymbols();
-    for(const auto* packs : groups)
+    // The graph-aware format supports these backward SDPA slot sequences. Otherwise
+    // every slot must support the generic multi-kernel format.
+    const bool split = set.engine.name == "hipkernel:flydsl_sdpa_bwd_split" && set.slots.size() == 3
+                       && set.slots[0].name == "prep" && set.slots[1].name == "dkdv"
+                       && set.slots[2].name == "dq";
+    if(split && std::all_of(set.slots.begin(), set.slots.end(), [&](const auto& slot) {
+           const std::string_view name = slot.name;
+           return supportsPacks(slot.packs, &name);
+       }))
     {
-        for(const auto& pack : *packs)
-        {
-            const auto dispatch = std::find_if(
-                set.dispatches.begin(), set.dispatches.end(), [&pack](const auto& candidate) {
-                    return candidate.id == pack.dispatchId;
-                });
-            if(dispatch == set.dispatches.end())
-            {
-                return false;
-            }
-            const auto* handler = hipdnn_plugin_sdk::ingestor::DispatchRegistry<Handle>::tryResolve(
-                dispatch->dispatchSymbol);
-            if(handler == nullptr || !handler->supportsSaving())
-            {
-                return false;
-            }
-            // A kernel with `sources` is saved launch by launch, which only a handler that
-            // opted in does.
-            const bool hasMultiLaunchKernel
-                = std::any_of(pack.kernels.begin(), pack.kernels.end(), [](const auto& kernel) {
-                      return !kernel.sources.empty();
-                  });
-            if(hasMultiLaunchKernel && !handler->supportsSavingAllLaunches())
-            {
-                return false;
-            }
-        }
+        return true;
     }
-    return true;
+    return std::all_of(set.slots.begin(), set.slots.end(), [&](const auto& slot) {
+        return supportsPacks(slot.packs, nullptr);
+    });
 }
 
 hipdnn_plugin_sdk::ingestor::EngineDescriptor
@@ -334,6 +342,17 @@ hipdnn_plugin_sdk::ingestor::EngineDescriptor
         = static_cast<int32_t>(HIPDNN_BEHAVIOR_NOTE_SUPPORTS_EXECUTION_PLAN_SERIALIZATION);
 
     auto engine = set.engine;
+    if(engine.name == "hipkernel:flydsl_sdpa_bwd_split"
+       && std::any_of(set.slots.begin(), set.slots.end(), [](const auto& slot) {
+              return std::any_of(slot.packs.begin(), slot.packs.end(), [](const auto& pack) {
+                  return std::any_of(pack.kernels.begin(), pack.kernels.end(), [](const auto& k) {
+                      return k.sources.count("producer") != 0 && k.sources.count("merge") != 0;
+                  });
+              });
+          }))
+    {
+        engine.advertiseWorkspaceLimit = true;
+    }
     auto& notes = engine.behaviorNotes;
     if(supportsExecutionPlanSerialization(set)
        && std::find(notes.begin(), notes.end(), SERIALIZATION_NOTE) == notes.end())

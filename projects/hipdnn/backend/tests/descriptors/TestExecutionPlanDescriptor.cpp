@@ -14,8 +14,11 @@
 
 #include <flatbuffers/flatbuffer_builder.h>
 #include <gtest/gtest.h>
+#include <hipdnn_flatbuffers_sdk/data_objects/engine_config_generated.h>
+#include <hipdnn_flatbuffers_sdk/data_objects/engine_details_generated.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/execution_plan_generated.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
+#include <hipdnn_plugin_sdk/GlobalKnobDefines.hpp>
 
 #include <algorithm>
 #include <array>
@@ -1125,4 +1128,120 @@ TEST_F(TestExecutionPlanDescriptor, RecordExecutionGivesDistinctCountsAcrossThre
     {
         ASSERT_EQ(allCounts[i], static_cast<uint64_t>(i + 1));
     }
+}
+
+TEST_F(TestExecutionPlanDescriptor, SetWorkspaceLimitValidAndInvalidParams)
+{
+    const auto plan = getExecutionPlanDescriptor();
+
+    int64_t negativeLimit = -1;
+    ASSERT_THROW_HIPDNN_STATUS(
+        plan->setAttribute(
+            HIPDNN_ATTR_EXECUTION_PLAN_WORKSPACE_LIMIT_EXT, HIPDNN_TYPE_INT64, 1, &negativeLimit),
+        HIPDNN_STATUS_BAD_PARAM);
+
+    int32_t wrongTypeLimit = 1024;
+    ASSERT_THROW_HIPDNN_STATUS(
+        plan->setAttribute(
+            HIPDNN_ATTR_EXECUTION_PLAN_WORKSPACE_LIMIT_EXT, HIPDNN_TYPE_INT32, 1, &wrongTypeLimit),
+        HIPDNN_STATUS_BAD_PARAM);
+
+    std::array<int64_t, 2> tooManyLimits = {512, 1024};
+    ASSERT_THROW_HIPDNN_STATUS(plan->setAttribute(HIPDNN_ATTR_EXECUTION_PLAN_WORKSPACE_LIMIT_EXT,
+                                                  HIPDNN_TYPE_INT64,
+                                                  2,
+                                                  tooManyLimits.data()),
+                               HIPDNN_STATUS_BAD_PARAM);
+
+    int64_t zeroLimit = 0;
+    ASSERT_NO_THROW(plan->setAttribute(
+        HIPDNN_ATTR_EXECUTION_PLAN_WORKSPACE_LIMIT_EXT, HIPDNN_TYPE_INT64, 1, &zeroLimit));
+
+    int64_t positiveLimit = 4096;
+    ASSERT_NO_THROW(plan->setAttribute(
+        HIPDNN_ATTR_EXECUTION_PLAN_WORKSPACE_LIMIT_EXT, HIPDNN_TYPE_INT64, 1, &positiveLimit));
+}
+
+TEST_F(TestExecutionPlanDescriptor, GetWorkspaceLimitReturnsNotSupported)
+{
+    const auto plan = getExecutionPlanDescriptor();
+    makeExecutionPlanFinalized();
+
+    int64_t count = 0;
+    int64_t limit = 0;
+    ASSERT_THROW_HIPDNN_STATUS(
+        plan->getAttribute(
+            HIPDNN_ATTR_EXECUTION_PLAN_WORKSPACE_LIMIT_EXT, HIPDNN_TYPE_INT64, 1, &count, &limit),
+        HIPDNN_STATUS_NOT_SUPPORTED);
+}
+
+TEST_F(TestExecutionPlanDescriptor, FinalizeAppliesWorkspaceLimitToEngineConfig)
+{
+    using namespace hipdnn_flatbuffers_sdk::data_objects;
+    constexpr auto NAME = hipdnn_plugin_sdk::WORKSPACE_SIZE_LIMIT_KNOB_NAME;
+
+    EXPECT_CALL(*getMockGraph(), getHandle()).WillRepeatedly(Return(_mockHandle.get()));
+    EXPECT_CALL(*getMockGraph(), getSerializedGraph()).WillRepeatedly(Invoke([this]() {
+        return hipdnnPluginConstData_t{_serializedGraph.data(), _serializedGraph.size()};
+    }));
+    EXPECT_CALL(*getMockGraph(), isOverrideShapeEnabled()).WillRepeatedly(Return(false));
+    EXPECT_CALL(*getMockEngine(), isFinalized()).WillRepeatedly(Return(true));
+    EXPECT_CALL(*getMockEngine(), getEngineId()).WillRepeatedly(Return(ENGINE_ID));
+    EXPECT_CALL(*getMockEngine(), getGraph()).WillRepeatedly(Return(getMockGraph()));
+    EXPECT_CALL(*_mockHandle, getPluginResourceManager())
+        .WillRepeatedly(Return(_mockEnginePluginResourceManager));
+
+    EngineDetailsT details;
+    details.engine_id = ENGINE_ID;
+    auto knob = std::make_unique<KnobT>();
+    knob->knob_id = NAME;
+    IntValueT defaultValue;
+    defaultValue.value = 1024;
+    knob->default_value.Set(defaultValue);
+    IntConstraintT range;
+    range.max_value = 1024;
+    range.step = 16;
+    knob->constraint.Set(range);
+    details.knobs.push_back(std::move(knob));
+    flatbuffers::FlatBufferBuilder builder;
+    builder.Finish(EngineDetails::Pack(builder, &details));
+    EXPECT_CALL(*_mockEnginePluginResourceManager, getEngineDetails(_, _, _))
+        .WillOnce([&](auto, auto, hipdnnPluginConstData_t* out) {
+            *out = {builder.GetBufferPointer(), builder.GetSize()};
+        });
+    EXPECT_CALL(*_mockEnginePluginResourceManager, destroyEngineDetails(_, _));
+    EXPECT_CALL(*_mockEnginePluginResourceManager, createExecutionContext(_, _, _))
+        .WillOnce(Return(getExecutionContext()));
+    EXPECT_CALL(*_mockEnginePluginResourceManager, destroyExecutionContext(_, _));
+    EXPECT_CALL(*_mockEnginePluginResourceManager, getWorkspaceSize(_, _)).WillOnce(Return(496));
+
+    auto realConfigWrapper = createDescriptor<EngineConfigDescriptor>();
+    const auto realConfig = realConfigWrapper->asDescriptor<EngineConfigDescriptor>();
+    ASSERT_NO_THROW(realConfig->setAttribute(
+        HIPDNN_ATTR_ENGINECFG_ENGINE, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 1, &_mockEngineWrapper));
+    EngineConfigT initialConfig;
+    initialConfig.engine_id = ENGINE_ID;
+    realConfig->setEngineConfig(initialConfig, /*deferWorkspace=*/true);
+    ASSERT_NO_THROW(realConfig->finalize());
+
+    const auto plan = getExecutionPlanDescriptor();
+    ASSERT_NO_THROW(
+        plan->setAttribute(HIPDNN_ATTR_EXECUTION_PLAN_HANDLE, HIPDNN_TYPE_HANDLE, 1, &_mockHandle));
+    ASSERT_NO_THROW(plan->setAttribute(HIPDNN_ATTR_EXECUTION_PLAN_ENGINE_CONFIG,
+                                       HIPDNN_TYPE_BACKEND_DESCRIPTOR,
+                                       1,
+                                       &realConfigWrapper));
+    int64_t limit = 511;
+    ASSERT_NO_THROW(plan->setAttribute(
+        HIPDNN_ATTR_EXECUTION_PLAN_WORKSPACE_LIMIT_EXT, HIPDNN_TYPE_INT64, 1, &limit));
+    ASSERT_NO_THROW(plan->finalize());
+
+    const auto appliedConfig = plan->getEngineConfig();
+    ASSERT_NE(appliedConfig, nullptr);
+    EXPECT_NE(appliedConfig.get(), realConfig.get());
+    const auto* capped
+        = flatbuffers::GetRoot<EngineConfig>(appliedConfig->getSerializedEngineConfig().ptr);
+    ASSERT_EQ(capped->knobs()->size(), 1u);
+    EXPECT_EQ(capped->knobs()->Get(0)->knob_id()->str(), NAME);
+    EXPECT_EQ(capped->knobs()->Get(0)->value_as_IntValue()->value(), 496);
 }

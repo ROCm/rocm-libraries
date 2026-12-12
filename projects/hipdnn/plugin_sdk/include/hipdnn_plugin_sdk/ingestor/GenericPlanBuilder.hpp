@@ -32,6 +32,7 @@
 #include <hipdnn_flatbuffers_sdk/data_objects/knob_value_generated.h>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphContentKey.hpp>
 #include <hipdnn_flatbuffers_sdk/utilities/Uuid.hpp>
+#include <hipdnn_plugin_sdk/BehaviorNote.h>
 #include <hipdnn_plugin_sdk/GlobalKnobDefines.hpp>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_plugin_sdk/PluginLogging.hpp>
@@ -1490,6 +1491,23 @@ private:
         return stages;
     }
 
+    std::shared_ptr<const std::vector<uint8_t>> graphForSlotSerialization(const IGraph& graph) const
+    {
+        const auto note
+            = static_cast<int32_t>(HIPDNN_BEHAVIOR_NOTE_SUPPORTS_EXECUTION_PLAN_SERIALIZATION);
+        if(std::find(_engine.behaviorNotes.begin(), _engine.behaviorNotes.end(), note)
+           == _engine.behaviorNotes.end())
+        {
+            return {};
+        }
+        const auto bytes = graph.bytes();
+        if(bytes.size == 0)
+        {
+            return {};
+        }
+        return std::make_shared<const std::vector<uint8_t>>(bytes.data, bytes.data + bytes.size);
+    }
+
     void buildSlottedPlan(const IGraph& opGraph,
                           const MatchContext& context,
                           const IngestorSettings& settings,
@@ -1501,8 +1519,10 @@ private:
         {
             return;
         }
-        executionContext.setPlan(std::make_unique<SlotProgramPlan<THandle>>(
-            buildSlotStages(context, selection), selection.alignedSharedBytes));
+        executionContext.setPlan(
+            std::make_unique<SlotProgramPlan<THandle>>(buildSlotStages(context, selection),
+                                                       selection.alignedSharedBytes,
+                                                       graphForSlotSerialization(opGraph)));
     }
 
     /// Plans the benchmark of a slotted engine's program (RFC 0021 §7) when one is due: some
@@ -1624,7 +1644,8 @@ private:
                                                             _timer,
                                                             std::move(record),
                                                             detail::toHex(baseKey.graph.hash()),
-                                                            detail::toHex(baseKey.device.hash())));
+                                                            detail::toHex(baseKey.device.hash()),
+                                                            graphForSlotSerialization(opGraph)));
         return true;
     }
 

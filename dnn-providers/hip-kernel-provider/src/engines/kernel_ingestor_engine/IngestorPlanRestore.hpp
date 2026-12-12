@@ -5,11 +5,16 @@
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <string_view>
+#include <utility>
 
+#include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_plugin_sdk/ingestor/IDeviceResolver.hpp>
+#include <hipdnn_plugin_sdk/ingestor/IKernelDispatchHandler.hpp>
 #include <hipdnn_plugin_sdk/interfaces/IPlan.hpp>
 
 #include "core/Handle.hpp"
@@ -17,6 +22,68 @@
 
 namespace hip_kernel_provider::kernel_ingestor_engine
 {
+
+class RestoredSlotProgram final : public hipdnn_plugin_sdk::IPlan<Handle>
+{
+public:
+    struct Stage
+    {
+        const hipdnn_plugin_sdk::ingestor::IKernelDispatchHandler<Handle>* handler = nullptr;
+        std::unique_ptr<hipdnn_plugin_sdk::ingestor::PreparedDispatch> prepared;
+    };
+    static constexpr std::array<std::string_view, 3> SLOT_NAMES{"prep", "dkdv", "dq"};
+
+    RestoredSlotProgram(std::array<Stage, SLOT_NAMES.size()> stages,
+                        size_t stageCount,
+                        size_t workspaceBytes)
+        : _stages(std::move(stages))
+        , _stageCount(stageCount)
+        , _workspaceBytes(workspaceBytes)
+    {
+        if(_stageCount == 0 || _stageCount > SLOT_NAMES.size())
+        {
+            throw hipdnn_plugin_sdk::HipdnnPluginException(
+                HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+                "restored slot program has invalid stage count");
+        }
+        for(size_t i = 0; i < _stageCount; ++i)
+        {
+            if(_stages[i].handler == nullptr || _stages[i].prepared == nullptr)
+            {
+                throw hipdnn_plugin_sdk::HipdnnPluginException(
+                    HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+                    "restored slot program stage is incomplete");
+            }
+        }
+    }
+
+    size_t getWorkspaceSize(const Handle& /*handle*/) const override
+    {
+        return _workspaceBytes;
+    }
+
+    void execute(const Handle& handle,
+                 const hipdnnPluginDeviceBuffer_t* buffers,
+                 uint32_t numBuffers,
+                 void* workspace) const override
+    {
+        if(_workspaceBytes != 0 && workspace == nullptr)
+        {
+            throw hipdnn_plugin_sdk::HipdnnPluginException(
+                HIPDNN_PLUGIN_STATUS_INVALID_VALUE, "restored slot program requires workspace");
+        }
+        for(size_t i = 0; i < _stageCount; ++i)
+        {
+            const auto& stage = _stages[i];
+            stage.handler->launch(handle, *stage.prepared, buffers, numBuffers, workspace);
+        }
+    }
+
+private:
+    std::array<Stage, SLOT_NAMES.size()> _stages;
+    size_t _stageCount;
+    size_t _workspaceBytes;
+};
 
 /// What a restore asks of the provider apart from the payload.
 struct IngestorPlanRestoreEnvironment

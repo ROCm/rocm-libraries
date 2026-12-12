@@ -360,22 +360,24 @@ void graphBindings(nb::module_& m)
              "deselect_workspace_greater_than), returns OK when at least one created plan "
              "passes the filters, in ranked order, and otherwise an error with code "
              "GRAPH_EXECUTION_PLAN_CREATION_FAILED that lists each skip reason, or the error "
-             "of a failed note read. Finalizes nothing and marks nothing.")
+             "of a failed note read. Ranked plans that can be tried under a workspace cap "
+             "count as candidates. Finalizes nothing and marks nothing.")
         .def("build_plans",
              &graph::Graph::build_plans,
              nb::arg("policy") = BuildPlanPolicy::HEURISTICS_CHOICE,
              "Finalize execution plans. Every engine filter applies (deselect_engines, the "
-             "note filters, deselect_workspace_greater_than against the engine-config "
-             "workspace); a plan a filter removes is never finalized. HEURISTICS_CHOICE "
-             "compiles the active plan (the preferred engine's plan when it is among the "
-             "ranked candidates, otherwise the top-ranked plan). If a filter removes it or "
-             "it fails to finalize for any reason, the other ranked plans are tried, from "
-             "the top of the list; the first that passes the filters and finalizes becomes "
-             "active, so a filter can replace the preferred engine. A plan that finalizes "
-             "over the workspace limit despite its engine config is rejected and the walk "
-             "moves on. If no plan is built, an error with code "
-             "GRAPH_EXECUTION_PLAN_CREATION_FAILED lists every skipped or failed engine and "
-             "its reason, and the active plan is unchanged. A repeated HEURISTICS_CHOICE call "
+             "note filters, deselect_workspace_greater_than); a plan a filter removes is "
+             "never finalized. An unbuilt ranked plan with a workspace-limit knob can "
+             "still be tried under the cap when its uncapped estimate is too large. "
+             "HEURISTICS_CHOICE compiles the active plan (the preferred engine's plan "
+             "when it is among the ranked candidates, otherwise the top-ranked plan). "
+             "If a filter removes it or it fails to finalize for any reason, the other "
+             "ranked plans are tried from the top of the list; the first that passes the "
+             "filters and finalizes becomes active, so a filter can replace the preferred "
+             "engine. A plan that finalizes over the workspace limit is rejected and the "
+             "walk moves on. If no plan is built, GRAPH_EXECUTION_PLAN_CREATION_FAILED lists "
+             "every skipped or failed engine and its reason, and the active plan is "
+             "unchanged. A repeated HEURISTICS_CHOICE call "
              "after a plan is built returns success and leaves the active plan unchanged. "
              "ALL evaluates every plan's filters, then compiles the plans that pass, "
              "skipping any that fail; a plan built earlier stays active and is not built "
@@ -617,12 +619,15 @@ void graphBindings(nb::module_& m)
              &graph::Graph::deselect_workspace_greater_than,
              nb::arg("workspace"),
              nb::rv_policy::reference_internal,
-             "Bar plans whose engine-config workspace exceeds this many bytes, or whose "
-             "engine-config workspace cannot be read while the limit is set. Replaces the "
-             "previous limit; a negative value means no limit. The limit persists, applies to "
-             "plans created later, and is not reset by creating plans. A plan an earlier "
-             "evaluation barred stays barred when a filter is relaxed or cleared, until the "
-             "plans are recreated (create_execution_plans(), create_execution_plan_ext(), "
+             "Bar plans over this many bytes. Before building, check the engine-config "
+             "workspace, except that a ranked plan with a workspace-limit knob can be "
+             "tried under the cap even when its uncapped estimate is too large. An "
+             "unreadable workspace is filtered. The finalized workspace is checked too; "
+             "explicit knob settings are unchanged. A negative value clears the limit. "
+             "The limit persists, applies to plans created later, and is not reset by "
+             "creating plans. A plan an earlier evaluation barred stays barred when a "
+             "filter is relaxed or cleared, until the plans are recreated "
+             "(create_execution_plans(), create_execution_plan_ext(), "
              "rebuilding the operation graph, deserialization or plan-spec autotune()).")
         .def("deselect_engines",
              nb::overload_cast<const std::vector<std::string>&>(&graph::Graph::deselect_engines),

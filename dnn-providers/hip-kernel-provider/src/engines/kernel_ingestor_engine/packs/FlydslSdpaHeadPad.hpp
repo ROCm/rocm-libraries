@@ -1070,7 +1070,9 @@ inline HeadPadPlan
         result.paddedUnits = static_cast<int32_t>(metrics->paddedUnits);
         result.strideBatch = stride(BATCH_AXIS);
         result.strideHead = stride(HEAD_AXIS);
-        result.strideSequence = stride(SEQ_AXIS);
+        // Packed copies index the global token, not the local sequence row.
+        result.strideSequence
+            = result.rowOffset == NO_SEQ_LEN ? stride(SEQ_AXIS) : strides->Get(SEQ_AXIS) * units;
         result.padded
             = HeadPadLayout{layout.batch * units, layout.head * units, layout.sequence * units};
         result.bytes = metrics->bytes;
@@ -1238,9 +1240,11 @@ class HeadPadDispatchHandler : public IKernelDispatchHandler<Handle>
 public:
     /// @param inner, @param kpackLoader Must outlive this handler; all are process-lifetime.
     HeadPadDispatchHandler(const IKernelDispatchHandler<Handle>& inner,
-                           const compilation::KpackKernelLoader& kpackLoader)
+                           const compilation::KpackKernelLoader& kpackLoader,
+                           bool (*useOriginal)(const KernelDefinition&) = nullptr)
         : _inner(inner)
         , _kpackLoader(kpackLoader)
+        , _useOriginal(useOriginal)
     {
     }
 
@@ -1253,7 +1257,7 @@ public:
                           const BoundTokens& bound,
                           const KernelDefinition& kernel) const override
     {
-        if(!needsHeadPad(context))
+        if(!needsHeadPad(context) || (_useOriginal != nullptr && _useOriginal(kernel)))
         {
             return _inner.workspaceBytes(context, bound, kernel);
         }
@@ -1268,7 +1272,7 @@ public:
                                               const BoundTokens& bound,
                                               const KernelDefinition& kernel) const override
     {
-        if(!needsHeadPad(context))
+        if(!needsHeadPad(context) || (_useOriginal != nullptr && _useOriginal(kernel)))
         {
             return _inner.prepare(context, bound, kernel);
         }
@@ -1465,6 +1469,7 @@ private:
 
     const IKernelDispatchHandler<Handle>& _inner;
     const compilation::KpackKernelLoader& _kpackLoader;
+    bool (*_useOriginal)(const KernelDefinition&);
 };
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine::flydsl_sdpa

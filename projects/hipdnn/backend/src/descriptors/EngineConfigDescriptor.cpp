@@ -13,10 +13,14 @@
 #include "handle/Handle.hpp"
 #include "heuristics/RankingMetric.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <hipdnn_flatbuffers_sdk/data_objects/engine_config_generated.h>
+#include <hipdnn_flatbuffers_sdk/data_objects/engine_details_generated.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/engine_prediction_generated.h>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/KnobSettingWrapper.hpp>
+#include <hipdnn_plugin_sdk/GlobalKnobDefines.hpp>
+#include <iterator>
 #include <limits>
 #include <string>
 #include <tuple>
@@ -357,6 +361,111 @@ hipdnnPluginConstData_t EngineConfigDescriptor::getSerializedEngineConfig() cons
     }
 
     return {_engineConfigSerializedBuffer.data(), _engineConfigSerializedBuffer.size()};
+}
+
+std::shared_ptr<const EngineConfigDescriptor>
+    EngineConfigDescriptor::withWorkspaceLimit(int64_t limit) const
+{
+    using namespace hipdnn_flatbuffers_sdk::data_objects;
+    constexpr auto NAME = hipdnn_plugin_sdk::WORKSPACE_SIZE_LIMIT_KNOB_NAME;
+    const auto& knobs = _engineConfigData->knobs;
+    const auto existing = std::find_if(
+        knobs.begin(), knobs.end(), [](const auto& knob) { return knob->knob_id == NAME; });
+    if(existing != knobs.end())
+    {
+        const auto* value = (*existing)->value.AsIntValue();
+        if(value == nullptr || (value->value >= 0 && value->value <= limit))
+        {
+            return nullptr;
+        }
+    }
+
+    const auto graph = _engine->getGraph();
+    const auto details = plugin::EnginePluginResourceManager::getEngineDetails(
+        graph->getHandle()->getPluginResourceManager(), _engine->getEngineId(), graph.get());
+    const auto* engineDetails = details->get();
+    if(engineDetails == nullptr || engineDetails->knobs() == nullptr)
+    {
+        return nullptr;
+    }
+    for(const auto* knob : *engineDetails->knobs())
+    {
+        if(knob == nullptr || knob->knob_id() == nullptr || knob->knob_id()->string_view() != NAME
+           || knob->deprecated())
+        {
+            continue;
+        }
+        const auto* defaultValue = knob->default_value_as_IntValue();
+        const auto* range = knob->constraint_as_IntConstraint();
+        if(defaultValue == nullptr
+           || (existing == knobs.end() && defaultValue->value() >= 0
+               && defaultValue->value() <= limit))
+        {
+            return nullptr;
+        }
+
+        auto value = limit;
+        if(range != nullptr)
+        {
+            // Round down to the largest selectable bound; never widen the caller's cap.
+            const auto min = range->min_value();
+            const auto max = range->max_value();
+            if(const auto* choices = range->valid_values(); choices != nullptr && !choices->empty())
+            {
+                const bool hasRange = (min != 0 || max != 0);
+                const auto upper = hasRange ? std::min(limit, max) : limit;
+                const auto lower = hasRange ? std::max<int64_t>(0, min) : int64_t{0};
+                int64_t best = -1;
+                for(const auto choice : *choices)
+                {
+                    if(choice >= lower && choice <= upper)
+                    {
+                        best = std::max(best, choice);
+                    }
+                }
+                if(best < 0)
+                {
+                    return nullptr;
+                }
+                value = best;
+            }
+            else
+            {
+                const auto step = range->step();
+                value = std::min(limit, max);
+                if(min < 0 || value < min || step <= 0)
+                {
+                    return nullptr;
+                }
+                value -= (value - min) % step;
+            }
+        }
+
+        auto limited = std::make_shared<EngineConfigDescriptor>();
+        auto& config = *limited->_engineConfigData;
+        config = *_engineConfigData;
+        IntValueT setting;
+        setting.value = value;
+        if(existing == knobs.end())
+        {
+            auto choice = std::make_unique<KnobSettingT>();
+            choice->knob_id = NAME;
+            choice->value.Set(setting);
+            config.knobs.push_back(std::move(choice));
+        }
+        else
+        {
+            config.knobs[static_cast<size_t>(std::distance(knobs.begin(), existing))]->value.Set(
+                setting);
+        }
+
+        validateEngineConfig(config, _engine->getEngineId());
+        limited->_engine = _engine;
+        limited->_deferWorkspace = true;
+        limited->finalize();
+        return limited;
+    }
+    return nullptr;
 }
 
 hipdnn_flatbuffers_sdk::data_objects::EngineConfigT

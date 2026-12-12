@@ -78,8 +78,8 @@ inline constexpr std::string_view BIAS_Q_FIELD = "bias_q";
 /// The largest head_dim the object serves. Equal to head_dim for a specialized object; for
 /// a generic one (head_dim 0, read at runtime) it bounds the heads it takes.
 inline constexpr std::string_view HEAD_DIM_MAX_FIELD = "head_dim_max";
-/// V's (and O's) head dim. Equal to head_dim except on the MLA objects, whose V is
-/// narrower than Q and K; 0 on a generic object, whose V is its runtime head_dim too.
+/// Baked V/O width, including for an MLA object with runtime Q/K. Zero means V/O
+/// have a runtime width as well (equal to Q/K unless v_mask is set).
 inline constexpr std::string_view HEAD_DIM_V_FIELD = "head_dim_v";
 
 /// 0 or 1: whether the prefill object's waves work in head-dim pairs, two to each 16 query
@@ -338,31 +338,53 @@ inline bool isServableStats(const data_objects::TensorAttributes& stats,
            && !hipdnn_flatbuffers_sdk::utilities::isPassByValueTensor(&stats) && layoutServed;
 }
 
-/// The one-past-the-last element offset a (batch, head) slice of a bias at @p strides reaches:
-/// the kernel reads whole KV tiles, up to one tile past the last key (those reads come back
-/// as zero), so the offsets it forms reach that far. nullopt past int64.
-inline std::optional<int64_t>
-    biasSliceReach(const BiasStrides& strides, int64_t seqLenQ, int64_t seqLenKv)
+enum class BiasAccess
 {
-    const auto lastQuery = checkedProduct({seqLenQ - 1, strides[2]});
-    const auto lastKey = checkedProduct({seqLenKv - 1 + KV_TILE_OVERREAD, strides[3]});
-    if(!lastQuery.has_value() || !lastKey.has_value()
-       || *lastQuery > std::numeric_limits<int64_t>::max() - *lastKey)
+    LEGACY_TILE_LOAD,
+    PREDICATED_SCALAR,
+    QUERY_TILE_SCALAR
+};
+
+/// The last element offset a (batch, head) slice reaches; nullopt past int64.
+/// Legacy objects form offsets for speculative keys in the final KV tile.
+inline std::optional<int64_t> biasSliceReach(const BiasStrides& strides,
+                                             int64_t seqLenQ,
+                                             int64_t seqLenKv,
+                                             BiasAccess access,
+                                             int64_t queryTileRows = 1)
+{
+    const auto biasRows
+        = access == BiasAccess::QUERY_TILE_SCALAR ? std::min(seqLenQ, queryTileRows) : seqLenQ;
+    const auto overread = access == BiasAccess::LEGACY_TILE_LOAD ? KV_TILE_OVERREAD : 0;
+    const auto lastQuery = checkedProduct({biasRows - 1, strides[2]});
+    const auto lastKey = checkedProduct({seqLenKv - 1 + overread, strides[3]});
+    if(!lastQuery || !lastKey || *lastQuery > std::numeric_limits<int64_t>::max() - *lastKey)
     {
         return std::nullopt;
     }
     return *lastQuery + *lastKey;
 }
 
-/// The bias's strides as servableBiasStrides() reads them, short of its size test: every
-/// other check, so a nullopt here is not a size failure.
+constexpr int64_t biasAccessElementLimit(data_objects::DataType dtype, BiasAccess access)
+{
+    if(access == BiasAccess::LEGACY_TILE_LOAD)
+    {
+        return biasSliceElementLimit(dtype);
+    }
+    // The scalar buffer must also fit the last element itself.
+    const int64_t elementBytes = dtype == data_objects::DataType::FLOAT ? 4 : 2;
+    return INT32_LIMIT / elementBytes - 1;
+}
+
+/// Validate the bias layout without testing how far into a slice its offsets reach.
 inline std::optional<BiasStrides>
     biasStridesWithoutSizeTest(const data_objects::TensorAttributes& bias,
                                int64_t batch,
                                int64_t heads,
                                int64_t seqLenQ,
                                int64_t seqLenKv,
-                               data_objects::DataType queryType)
+                               data_objects::DataType queryType,
+                               BiasAccess access)
 {
     const auto* dims = bias.dims();
     const auto* strides = bias.strides();
@@ -381,6 +403,7 @@ inline std::optional<BiasStrides>
     const std::array<int64_t, SDPA_RANK> target{batch, heads, seqLenQ, seqLenKv};
     BiasStrides result{0, 0, 0, 0};
     const auto rank = static_cast<size_t>(dims->size());
+    const bool legacy = access == BiasAccess::LEGACY_TILE_LOAD;
     for(size_t axis = 0; axis < rank; ++axis)
     {
         const auto targetAxis = SDPA_RANK - rank + axis;
@@ -390,7 +413,7 @@ inline std::optional<BiasStrides>
         {
             continue;
         }
-        if(dim != target[targetAxis] || stride <= 0)
+        if(dim != target[targetAxis] || stride < (legacy ? 1 : 0))
         {
             return std::nullopt;
         }
@@ -399,27 +422,28 @@ inline std::optional<BiasStrides>
     return result;
 }
 
-/// The additive bias, right-aligned to `[B, H, Sq, Skv]` as the reference reads it (rank 1 to
-/// 4, a size-1 or absent axis broadcast), as the kernel's (batch, head, query, key) strides:
-/// 0 on a broadcast axis. nullopt when the kernel cannot read it: neither f32 nor the query's
-/// dtype (each has its own objects, `bias_q` 0 and 1), a dimension that
-/// is neither the target's nor 1, a non-positive stride on a real axis, a slice past the
-/// kernel's 32-bit offsets, or not a plain device tensor.
+/// The additive bias's (batch, head, query, key) strides, right-aligned to `[B, H, Sq, Skv]`.
+/// Scalar objects accept expanded broadcast axes and do not address keys past the live
+/// length. QUERY_TILE_SCALAR checks a single query row at graph match time and the largest
+/// live tile at kernel match time.
 inline std::optional<BiasStrides> servableBiasStrides(const data_objects::TensorAttributes& bias,
                                                       int64_t batch,
                                                       int64_t heads,
                                                       int64_t seqLenQ,
                                                       int64_t seqLenKv,
-                                                      data_objects::DataType queryType)
+                                                      data_objects::DataType queryType,
+                                                      BiasAccess access
+                                                      = BiasAccess::LEGACY_TILE_LOAD,
+                                                      int64_t queryTileRows = 1)
 {
     const auto result
-        = biasStridesWithoutSizeTest(bias, batch, heads, seqLenQ, seqLenKv, queryType);
-    if(!result.has_value())
+        = biasStridesWithoutSizeTest(bias, batch, heads, seqLenQ, seqLenKv, queryType, access);
+    if(!result)
     {
         return std::nullopt;
     }
-    const auto reach = biasSliceReach(*result, seqLenQ, seqLenKv);
-    if(!reach.has_value() || *reach > biasSliceElementLimit(bias.data_type()))
+    const auto reach = biasSliceReach(*result, seqLenQ, seqLenKv, access, queryTileRows);
+    if(!reach || *reach > biasAccessElementLimit(bias.data_type(), access))
     {
         return std::nullopt;
     }
@@ -428,7 +452,7 @@ inline std::optional<BiasStrides> servableBiasStrides(const data_objects::Tensor
 
 /**
  * @brief Why the RDNA family's graph match declines the bias, for the decline log: the
- *        (batch, head) slice's elements against biasSliceElementLimit() when that size test
+ *        kernel's bias span against its 32-bit limit when that size test
  *        (servableBiasStrides()) is what failed, else the bias as the graph declares it.
  *        @p bias is null when the graph names no such tensor.
  */
@@ -438,7 +462,8 @@ inline std::string describeBiasDecline(const data_objects::TensorAttributes* bia
                                        int64_t heads,
                                        int64_t seqLenQ,
                                        int64_t seqLenKv,
-                                       data_objects::DataType queryType)
+                                       data_objects::DataType queryType,
+                                       BiasAccess access = BiasAccess::LEGACY_TILE_LOAD)
 {
     if(bias == nullptr)
     {
@@ -446,17 +471,17 @@ inline std::string describeBiasDecline(const data_objects::TensorAttributes* bia
     }
     const auto operand = sdpa_graph::describeOperand("bias", *bias);
     const auto strides
-        = biasStridesWithoutSizeTest(*bias, batch, heads, seqLenQ, seqLenKv, queryType);
+        = biasStridesWithoutSizeTest(*bias, batch, heads, seqLenQ, seqLenKv, queryType, access);
     if(strides.has_value() && declaresAlignment(*bias, VECTOR_BYTES))
     {
-        const auto reach = biasSliceReach(*strides, seqLenQ, seqLenKv);
-        if(!reach.has_value() || *reach > biasSliceElementLimit(bias->data_type()))
+        const auto reach = biasSliceReach(*strides, seqLenQ, seqLenKv, access);
+        const auto limit = biasAccessElementLimit(bias->data_type(), access);
+        if(!reach.has_value() || *reach > limit)
         {
             return operand + ": one (batch, head) slice spans "
                    + (reach.has_value() ? std::to_string(*reach) + " elements"
                                         : std::string("more than 2^63 elements"))
-                   + ", past the 32-bit buffer limit of "
-                   + std::to_string(biasSliceElementLimit(bias->data_type())) + " elements";
+                   + ", past the 32-bit buffer limit of " + std::to_string(limit) + " elements";
         }
     }
     return operand + " is not one the kernels read (dtype, alignment, strides, or extents)";
@@ -545,7 +570,10 @@ inline std::optional<std::string> rdnaKernelDataTypeName(data_objects::DataType 
  */
 
 inline std::optional<BoundTokens> flydslSdpaRdnaGraphMatchesFor(const MatchContext& context,
-                                                                bool servesF32)
+                                                                bool servesF32,
+                                                                BiasAccess biasAccess
+                                                                = BiasAccess::LEGACY_TILE_LOAD,
+                                                                bool allowCuSeqLen = true)
 {
     // --- 1. One SDPA-forward node; each kernel serves one complete graph.
     const auto* attributesPtr = sdpaNode(context);
@@ -676,7 +704,8 @@ inline std::optional<BoundTokens> flydslSdpaRdnaGraphMatchesFor(const MatchConte
                                    problem.numHeads,
                                    problem.seqLenQ,
                                    problem.seqLenKv,
-                                   problem.dataType)
+                                   problem.dataType,
+                                   biasAccess)
                    .has_value())
         {
             // The one graph match of the RDNA prefill, decode and aiw engines.
@@ -688,7 +717,8 @@ inline std::optional<BoundTokens> flydslSdpaRdnaGraphMatchesFor(const MatchConte
                                                           problem.numHeads,
                                                           problem.seqLenQ,
                                                           problem.seqLenKv,
-                                                          problem.dataType));
+                                                          problem.dataType,
+                                                          biasAccess));
             return std::nullopt;
         }
         biasUid = attributes.attn_mask_tensor_uid().value();
@@ -700,6 +730,10 @@ inline std::optional<BoundTokens> flydslSdpaRdnaGraphMatchesFor(const MatchConte
                             : servableVarlenAsReferenceReads(context, attributes, problem.batch);
     const auto dropout = servableDropout(context, attributes);
     if(!varlen.has_value() || !dropout.has_value())
+    {
+        return std::nullopt;
+    }
+    if(!allowCuSeqLen && (varlen->queryCumulative || varlen->keyCumulative))
     {
         return std::nullopt;
     }
@@ -986,7 +1020,8 @@ inline int32_t rdnaHeadDimArgument(const SdpaProblem& problem, const KernelDefin
 inline bool familyMatches(const MatchContext& context,
                           const BoundTokens& bound,
                           const KernelDefinition& kernel,
-                          SdpaProblem& problem)
+                          SdpaProblem& problem,
+                          bool pairServesEqualWidths = false)
 {
     const auto* attributesPtr = sdpaNode(context);
     if(attributesPtr == nullptr)
@@ -1042,8 +1077,8 @@ inline bool familyMatches(const MatchContext& context,
     if(vMask == 1)
     {
         if(*bakedHeadDim != GENERIC_HEAD_DIM || *bakedHeadDimV != GENERIC_HEAD_DIM
-           || problem.headDimV == problem.headDim || problem.headDimV > *headDimMax
-           || problem.headDimV % GENERIC_HEAD_DIM_ALIGN != 0)
+           || (!pairServesEqualWidths && problem.headDimV == problem.headDim)
+           || problem.headDimV > *headDimMax || problem.headDimV % GENERIC_HEAD_DIM_ALIGN != 0)
         {
             return false;
         }

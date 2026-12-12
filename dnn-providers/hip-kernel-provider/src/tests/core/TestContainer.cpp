@@ -490,22 +490,13 @@ TEST(TestContainer, GetEngineNameRejectsANullNameArgument)
               HIPDNN_PLUGIN_STATUS_BAD_PARAM);
 }
 
-// The provider's schema guard's opt-in list (GraphSchema.hpp): the HIP Flash2 engine claims
-// graph schema 1.4.0 (it gates ragged tensors, declared alignments and offset multipliers), and
-// so do the nine HIP MLOps engines on the ingestor (their UEDs' sdk_version; their graph matches
-// gate the same fields), and the ASM SDPA engine and the six FlyDSL SDPA forward engines claim
-// 1.6.0 (their forward matchers also gate cu_seq_len). The two FlyDSL SDPA backward engines
-// declare 1.7.0 in their UEDs for the backward extensions. The RDNA WMMA prefill engine
-// declares 1.4.0; its matcher gates paged K/V, ragged Q / O and their offset multipliers,
-// and every declared alignment. The gfx950 rocKE conv dgrad engine
-// claims 1.3.0: its graph matcher gates alignment (multiples of 16 bytes) and declines ragged
-// tensors. Every other engine stays at or below the 1.2.0 baseline, so ragged, aligned and
-// multiplier graphs never reach it. Opting an engine in is an edit here, reviewed with that
-// engine's matchers.
+// Pin the engine declarations that opt in above the provider's baseline graph schema.
+// Higher versions are reviewed with the corresponding graph matchers.
 TEST(TestContainer, PinsEveryEnginesDeclaredGraphSchema)
 {
     const std::map<std::string, std::string> optedIn{
         {"hipkernel:Gfx950ConvDgradAot", "1.3.0"},
+        {"hipkernel:Gfx1250ConvDgradAot", "1.3.0"},
         {"hipkernel:Gfx1151WmmaAttention", "1.4.0"},
         {std::string(hipdnn_data_sdk::utilities::ASM_SDPA_ENGINE_NAME), "1.6.0"},
         {"hipkernel:ResampleFwd", "1.4.0"},
