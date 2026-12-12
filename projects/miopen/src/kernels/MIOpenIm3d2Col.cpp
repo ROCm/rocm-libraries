@@ -143,6 +143,126 @@ extern "C" __global__ void Im3d2Col(data_t* const __restrict im,
     }
 }
 
+#elif defined(IM3D2COL_ROWS) && IM3D2COL_ROWS == 1
+typedef data_t data_t4 __attribute__((ext_vector_type(4)));
+
+// One block row = one "col" row (uniform weight decode); threads walk the output row along ow.
+template <int VEC>
+__device__ __attribute__((always_inline)) void Im3d2ColRows(data_t* const __restrict im,
+                                                            const unsigned im_offset,
+                                                            const unsigned im_c_size,
+                                                            const unsigned im_d_size,
+                                                            const unsigned im_h_size,
+                                                            const unsigned im_w_size,
+                                                            const unsigned wei_d_size,
+                                                            const unsigned wei_h_size,
+                                                            const unsigned wei_w_size,
+                                                            const unsigned out_d_size,
+                                                            const unsigned out_h_size,
+                                                            const unsigned out_w_size,
+                                                            const unsigned pad_d_size,
+                                                            const unsigned pad_h_size,
+                                                            const unsigned pad_w_size,
+                                                            const unsigned stride_d_size,
+                                                            const unsigned stride_h_size,
+                                                            const unsigned stride_w_size,
+                                                            const unsigned dilation_d_size,
+                                                            const unsigned dilation_h_size,
+                                                            const unsigned dilation_w_size,
+                                                            data_t* __restrict col)
+{
+    const unsigned out_hw = out_h_size * out_w_size;
+    const unsigned S      = out_d_size * out_hw;
+    const unsigned KHW    = wei_h_size * wei_w_size;
+    const unsigned KDHW   = wei_d_size * KHW;
+    const unsigned K      = im_c_size * KDHW;
+    const size_t HW       = (size_t)im_h_size * (size_t)im_w_size;
+    const size_t DHW      = (size_t)im_d_size * HW;
+
+    for(unsigned col_i = blockIdx.y; col_i < K; col_i += gridDim.y)
+    {
+        const unsigned wei_c = col_i / KDHW;
+        unsigned r           = col_i - wei_c * KDHW;
+        const unsigned wei_d = r / KHW;
+        r -= wei_d * KHW;
+        const unsigned wei_h = r / wei_w_size;
+        const unsigned wei_w = r - wei_h * wei_w_size;
+
+        const data_t* const imc = im + (size_t)im_offset + (size_t)wei_c * DHW;
+        data_t* const colrow    = col + (size_t)col_i * (size_t)S;
+        const int ow_off        = (int)(dilation_w_size * wei_w) - (int)pad_w_size;
+
+        for(unsigned g = blockIdx.x * blockDim.x + threadIdx.x; g < S / VEC;
+            g += gridDim.x * blockDim.x)
+        {
+            const unsigned s  = g * VEC;
+            const unsigned od = s / out_hw;
+            const unsigned t  = s - od * out_hw;
+            const unsigned oh = t / out_w_size;
+            const unsigned ow = t - oh * out_w_size;
+            const int im_d = (int)(stride_d_size * od + dilation_d_size * wei_d) - (int)pad_d_size;
+            const int im_h = (int)(stride_h_size * oh + dilation_h_size * wei_h) - (int)pad_h_size;
+            const bool ok  = im_d >= 0 && im_d < im_d_size && im_h >= 0 && im_h < im_h_size;
+            const data_t* row =
+                imc + (ok ? (size_t)im_d * HW + (size_t)im_h * (size_t)im_w_size : (size_t)0);
+            data_t v[VEC];
+#pragma unroll
+            for(int j = 0; j < VEC; ++j)
+            {
+                const int im_w = (int)(stride_w_size * (ow + j)) + ow_off;
+                v[j]           = (ok && im_w >= 0 && im_w < im_w_size) ? row[im_w] : (data_t)0;
+            }
+            if(VEC == 4)
+            {
+                data_t4 o                               = {v[0], v[1], v[2], v[3]};
+                *reinterpret_cast<data_t4*>(colrow + s) = o;
+            }
+            else
+                colrow[s] = v[0];
+        }
+    }
+}
+
+extern "C" __global__ void Im3d2Col(data_t* const __restrict im,
+                                    const uint64_t im_offset,
+                                    const uint64_t im_c_size,
+                                    const uint64_t im_d_size,
+                                    const uint64_t im_h_size,
+                                    const uint64_t im_w_size,
+                                    const uint64_t wei_d_size,
+                                    const uint64_t wei_h_size,
+                                    const uint64_t wei_w_size,
+                                    const uint64_t out_d_size,
+                                    const uint64_t out_h_size,
+                                    const uint64_t out_w_size,
+                                    const uint64_t pad_d_size,
+                                    const uint64_t pad_h_size,
+                                    const uint64_t pad_w_size,
+                                    const uint64_t stride_d_size,
+                                    const uint64_t stride_h_size,
+                                    const uint64_t stride_w_size,
+                                    const uint64_t dilation_d_size,
+                                    const uint64_t dilation_h_size,
+                                    const uint64_t dilation_w_size,
+                                    data_t* __restrict col)
+{
+    // The host selects this path only when every per-row index fits in 32 bits.
+    const bool vec4 =
+        (out_w_size % 4 == 0) && stride_w_size == 1 && (((size_t)col & (sizeof(data_t4) - 1)) == 0);
+#define IM3D2COL_ARGS                                                                           \
+    im, (unsigned)im_offset, (unsigned)im_c_size, (unsigned)im_d_size, (unsigned)im_h_size,     \
+        (unsigned)im_w_size, (unsigned)wei_d_size, (unsigned)wei_h_size, (unsigned)wei_w_size,  \
+        (unsigned)out_d_size, (unsigned)out_h_size, (unsigned)out_w_size, (unsigned)pad_d_size, \
+        (unsigned)pad_h_size, (unsigned)pad_w_size, (unsigned)stride_d_size,                    \
+        (unsigned)stride_h_size, (unsigned)stride_w_size, (unsigned)dilation_d_size,            \
+        (unsigned)dilation_h_size, (unsigned)dilation_w_size, col
+    if(vec4)
+        Im3d2ColRows<4>(IM3D2COL_ARGS);
+    else
+        Im3d2ColRows<1>(IM3D2COL_ARGS);
+#undef IM3D2COL_ARGS
+}
+
 #else
 extern "C" __global__ void Im3d2Col(data_t* const __restrict im,
                                     const uint64_t im_offset,

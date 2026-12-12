@@ -264,6 +264,12 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
 * [Conv] Sped up split-K candidate selection for the CK grouped convolution solvers. One CK
   instance list and a type-string index are kept per device-op type, instead of rebuilding the list
   and scanning it for every kernel and split-K pair.
+* [Conv] Sped up `Im3d2Col`, the Im2Col step of the `GemmFwdRest` and `GemmWrwUniversal` 3D NCDHW
+  convolutions. Each workgroup row now builds one Im2Col row and its threads walk the output along
+  the width with 32-bit indices and 4-wide stores, instead of decoding every element from a flat
+  index. Forward and backward-weights 3D convolutions on gfx1201 with these solvers take 0.31x to
+  0.53x of the time on Wan VAE layers, and the output is bitwise identical. NDHWC problems, and
+  NCDHW problems whose output size or Im2Col row count exceeds `INT_MAX`, use the previous kernel.
 
 ## MIOpen 3.6.2 for ROCm 10.2.0
 
