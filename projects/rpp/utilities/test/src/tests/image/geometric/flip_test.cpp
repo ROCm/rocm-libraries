@@ -89,6 +89,10 @@ void run_flip(const TestConfig& cfg, const FlipParams& op) {
     EXPECT_TRUE(compare_roi<T>(actual.data(), golden.data(), dstDesc, roiVec.data(), XYWH, 0.0));
 }
 
+// Narrower than one 8-pixel HIP block and one HOST vector (8 or 16 pixels), so with the full ROI
+// (x = 0) a horizontal flip mirrors each row entirely within its last, partial block.
+constexpr Size kNarrowWidthSize{1, 45, 6};
+
 }  // namespace
 
 // Full name:
@@ -107,7 +111,7 @@ INSTANTIATE_TEST_SUITE_P(
     ::testing::ValuesIn(with_params<FlipParams>(
         concat_configs({
             make_configs({DType::U8, DType::F16, DType::F32, DType::I8}, presets::kLayoutsFullConv,
-                         {Roi::Full, Roi::Partial}, {presets::kTailWidthSize}),
+                         {Roi::Full, Roi::Partial}, {presets::kTailWidthSize, kNarrowWidthSize}),
             make_configs({DType::U8, DType::F16, DType::F32, DType::I8}, presets::kLayoutsFull,
                          {Roi::Full, Roi::Partial},
                          {presets::kDefaultSize, presets::kSubVectorSize}),
