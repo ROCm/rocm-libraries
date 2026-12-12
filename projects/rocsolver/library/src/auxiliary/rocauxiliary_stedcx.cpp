@@ -78,37 +78,26 @@ try
     rocblas_int batch_count = 1;
 
     // memory workspace sizes:
-    size_t size_tmpT, size_work_stack, size_tempvect, size_tempgemm, size_tmpz, size_workArr,
-        size_splits;
-    rocsolver_stedcx_getMemorySize<false, T, S>(evect, n, batch_count, &size_tmpT, &size_work_stack,
-                                                &size_tempvect, &size_tempgemm, &size_tmpz,
-                                                &size_splits, &size_workArr);
+    rocsolver_workspace_helper work_helper;
+    rocsolver_stedcx_getMemorySize<false, false, T>(handle, evect, erange, n, vl, vu, il, iu, D,
+                                                    strideD, E, strideE, nev, W, strideW, C, shiftC,
+                                                    ldc, strideC, info, batch_count, &work_helper);
 
     if(rocblas_is_device_memory_size_query(handle))
-        return rocblas_set_optimal_device_memory_size(handle, size_tmpT, size_work_stack,
-                                                      size_tempvect, size_tempgemm, size_tmpz,
-                                                      size_splits, size_workArr);
+        return rocblas_set_optimal_device_memory_size(handle, work_helper.get_total_size<T>());
 
     // memory workspace allocation
-    void *tmpT, *work_stack, *tempvect, *tempgemm, *tmpz, *splits, *workArr;
-    rocblas_device_malloc mem(handle, size_tmpT, size_work_stack, size_tempvect, size_tempgemm,
-                              size_tmpz, size_splits, size_workArr);
+    rocblas_device_malloc mem(handle, work_helper.get_total_size<T>());
+
     if(!mem)
         return rocblas_status_memory_error;
 
-    tmpT = mem[0];
-    work_stack = mem[1];
-    tempvect = mem[2];
-    tempgemm = mem[3];
-    tmpz = mem[4];
-    splits = mem[5];
-    workArr = mem[6];
+    ROCBLAS_CHECK(work_helper.assign_buffer<T>(handle, mem[0]));
 
     // execution
     return rocsolver_stedcx_template<false, false, T>(
         handle, evect, erange, n, vl, vu, il, iu, D, strideD, E, strideE, nev, W, strideW, C,
-        shiftC, ldc, strideC, info, batch_count, (T*)tmpT, (S*)work_stack, (S*)tempvect,
-        (S*)tempgemm, (S*)tmpz, (rocblas_int*)splits, (S**)workArr);
+        shiftC, ldc, strideC, info, batch_count, &work_helper);
 }
 catch(...)
 {
