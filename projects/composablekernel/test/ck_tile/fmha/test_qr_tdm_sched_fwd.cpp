@@ -4035,6 +4035,95 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, D128M256ThreeSlotMaskedCausalAndSwaDispatch)
         }
     }
 
+    // 1b. Batch-mode top-left causal (mask_type=1, alignment=0) at Q=K=32768 with LSE enabled.
+    {
+        constexpr int kSq = 32768;
+        const std::vector<int32_t> lens{kSq}, starts{0, kSq};
+        const Layout q_layout(1, kHeadsQ, kSq, kDim, false, false);
+        const Layout kv_layout(1, kHeadsK, kSq, kDim, false, false);
+        const Layout lse_layout(1, kHeadsQ, kSq, 1, true, false);
+        const auto q    = MakeInput(q_layout, lens, starts, kHeadsQ, kDim, false, 0);
+        const auto k    = MakeInput(kv_layout, lens, starts, kHeadsK, kDim, false, 1);
+        const auto v    = MakeInput(kv_layout, lens, starts, kHeadsK, kDim, false, 2);
+        const float nan = std::numeric_limits<float>::quiet_NaN();
+        std::vector<Data> o(q_layout.elements, ck_tile::type_convert<Data>(nan));
+        std::vector<float> lse_data(lse_layout.elements, nan);
+        ck_tile::DeviceMem q_dev(q.size() * sizeof(Data)), k_dev(k.size() * sizeof(Data)),
+            v_dev(v.size() * sizeof(Data)), o_dev(o.size() * sizeof(Data)),
+            lse_dev(lse_data.size() * sizeof(float));
+        q_dev.ToDevice(q.data());
+        k_dev.ToDevice(k.data());
+        v_dev.ToDevice(v.data());
+        o_dev.ToDevice(o.data());
+        lse_dev.ToDevice(lse_data.data());
+
+        fmha_fwd_args args{};
+        std::string selected_kernel;
+        args.selected_kernel_name = &selected_kernel;
+        args.q_ptr                = q_dev.GetDeviceBuffer();
+        args.k_ptr                = k_dev.GetDeviceBuffer();
+        args.v_ptr                = v_dev.GetDeviceBuffer();
+        args.o_ptr                = o_dev.GetDeviceBuffer();
+        args.lse_ptr              = lse_dev.GetDeviceBuffer();
+        args.batch                = 1;
+        args.nhead_q              = kHeadsQ;
+        args.nhead_k              = kHeadsK;
+        args.hdim_q = args.hdim_v = kDim;
+        args.seqlen_q = args.seqlen_k = args.max_seqlen_q = kSq;
+        args.scale_s                                      = 0.0883883476f;
+        args.stride_q = args.stride_o = q_layout.row_stride;
+        args.stride_k = args.stride_v = kv_layout.row_stride;
+        args.nhead_stride_q = args.nhead_stride_o = q_layout.head_stride;
+        args.nhead_stride_k = args.nhead_stride_v = kv_layout.head_stride;
+        args.nhead_stride_lse                     = lse_layout.head_stride;
+        args.batch_stride_q = args.batch_stride_o = q_layout.batch_stride;
+        args.batch_stride_k = args.batch_stride_v = kv_layout.batch_stride;
+        args.batch_stride_lse                     = lse_layout.batch_stride;
+        args.mask_type                            = static_cast<int>(mask_enum::mask_top_left);
+        args.window_size_left                     = -1;
+        args.window_size_right                    = 0;
+
+        fmha_fwd_traits traits{};
+        traits.hdim_q        = kDim;
+        traits.hdim_v        = kDim;
+        traits.data_type     = kDataType;
+        traits.is_group_mode = false;
+        traits.is_v_rowmajor = true;
+        traits.mask_type     = mask_enum::mask_top_left;
+        traits.bias_type     = bias_enum::no_bias;
+        traits.has_lse       = true;
+        traits.qscale_type   = quant_scale_enum::no_scale;
+        ck_tile::ScopedFmhaFwdTestTopologyOverride guard_8cu{8u, 1u, true};
+        ASSERT_GE(fmha_fwd(traits, args, stream), 0.0f);
+        ASSERT_EQ(hipGetLastError(), hipSuccess);
+        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+        EXPECT_NE(selected_kernel.find("b256x128"), std::string::npos) << selected_kernel;
+        EXPECT_NE(selected_kernel.find("_mask_"), std::string::npos) << selected_kernel;
+
+        o_dev.FromDevice(o.data());
+        lse_dev.FromDevice(lse_data.data());
+        const auto q_f = Decode(q), k_f = Decode(k), v_f = Decode(v), o_f = Decode(o);
+        reference::Sequence ref_seq{};
+        ref_seq.q                  = q_layout.View(q_f, 0);
+        ref_seq.k                  = kv_layout.View(k_f, 0);
+        ref_seq.v                  = kv_layout.View(v_f, 0);
+        ref_seq.query_length       = kSq;
+        ref_seq.key_length         = kSq;
+        ref_seq.query_heads        = kHeadsQ;
+        ref_seq.kv_heads           = kHeadsK;
+        ref_seq.query_dimension    = kDim;
+        ref_seq.value_dimension    = kDim;
+        ref_seq.score_scale        = args.scale_s;
+        ref_seq.is_masked          = [](std::size_t qr, std::size_t kc) { return kc > qr; };
+        ref_seq.sampled_query_rows = {0, 1, 127, 128, 255, 256, 16384, 32767};
+        reference::Output out{q_layout.View(o_f, 0), lse_layout.View(lse_data, 0)};
+        const auto expected = reference::Compute({ref_seq});
+        const reference::AccuracyContract contract{
+            std::is_same_v<DataTypeConfig, FmhaFwdFp16> ? 10 : 7, 128u};
+        const auto metrics = reference::Compare({ref_seq}, expected, {out}, {}, contract);
+        EXPECT_TRUE(metrics.passed) << "top_left M256 maxabs=" << metrics.max_abs_error;
+    }
+
     // 2. Group-mode generated dispatch into masked b256x128 exercising:
     //    - N=1 (256 x 128),
     //    - N=3 uneven non-square (511 x 639),

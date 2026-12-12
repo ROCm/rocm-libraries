@@ -577,9 +577,10 @@ CK_TILE_HOST_DEVICE constexpr bool CanUseFmhaFwdPersistentDoubleQ(bool enable_25
 //   so all 256 CUs share one KV stream in MALL with 32:1 private GL2C reuse. Below G = 256,
 //   fall through to Path::GridXcd / Path::Grid so 16k/32k Dense retain zero-division mapping and
 //   contiguous multi-head HBM bursts within the 256 MiB MALL.
-// - Masked Causal/left-window SWA (causal_or_left_window): dispatch stream-major round-robin
-//   across XCCs with 16-WG snake reversal and descending Q-tile order so heavy tiles execute
-//   first with zero XCC causal skew.
+// - Masked Causal/left-window SWA (causal_or_left_window): dispatch stream-major in descending
+//   Q-tile order so heavy tiles execute first, applying 16-WG snake reversal (`local ^= 7u`) on
+//   256-CU / 8-XCC gfx125 (`enable_256cu_wgp_l2`) so each XCC (`L % 8`) pairs `x` and `15 - x`
+//   with zero 8-XCC causal skew while non-8-XCC partitions preserve monotonic stream-major order.
 template <bool HasMask>
 CK_TILE_HOST_DEVICE constexpr bool
 CanMapFmhaFwdM256StreamOrder(const FmhaFwdWorkgroupFeatures& features,
@@ -665,7 +666,7 @@ MapFmhaFwdM256StreamWorkgroup(const FmhaFwdWorkgroupFeatures& features,
     uint32_t local           = stream_linear - kv_stream * G;
     if constexpr(HasMask)
     {
-        if(((local & 8u) != 0u) && ((local | 7u) < G))
+        if(features.enable_256cu_wgp_l2 && ((local & 8u) != 0u) && ((local | 7u) < G))
             local ^= 7u;
     }
     const uint32_t q_ord   = local / R;

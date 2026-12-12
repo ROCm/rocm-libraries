@@ -5,7 +5,8 @@
 
 The default codegen emits SimplifiedGenericAttentionMask kernels; generate.py -m generic
 emits the same pipelines with GenericAttentionMask. The dedicated generic-forward suites
-numerically check the D64 M128xN128 causal instances and the group-mode M64 instances;
+numerically check the D64 M128xN128, D128/D192 M128, and D128 M256xN128 generic masked
+instances (test_qr_tdm_sched_generic_fwd) and the group-mode M64 instances;
 this test also checks template compatibility
 across the remaining generic pipeline paths. It generates the -m generic
 qr_tdm_sched blobs and runs device-side semantic analysis (-fsyntax-only, so every template

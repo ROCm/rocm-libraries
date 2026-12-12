@@ -632,6 +632,17 @@ TEST(QrTdmSchedM256StreamOrder, EligibilityBijectionXccLocalityAndCausalBalance)
     for(std::size_t x = 1; x < 8u; ++x)
         EXPECT_EQ(xcc_ktiles[x], xcc_ktiles[0]);
 
+    // On non-256-CU/8-XCC partitions (!enable_256cu_wgp_l2), masked stream order keeps monotonic
+    // descending q_tile order without applying the 8-XCC-specific `local ^= 7u` 16-WG snake.
+    FmhaFwdWorkgroupFeatures feat_96_mask = feat_mask;
+    feat_96_mask.enable_256cu_wgp_l2      = false;
+    const auto causal_96cu =
+        expect_bijection(1, 3, 24, 1, [&](const auto& g, const auto& w, int r) {
+            return MapFmhaFwdM256StreamWorkgroup<true, false>(feat_96_mask, g, w, r);
+        });
+    for(int l = 0; l < 16; ++l)
+        EXPECT_EQ(causal_96cu[static_cast<std::size_t>(l)].q_tile, 23 - l);
+
     // Uneven T=129 (not a multiple of 16) preserves an exact bijection.
     (void)expect_bijection(1, 8, 129, 2, [&](const auto& g, const auto& w, int r) {
         return MapFmhaFwdM256StreamWorkgroup<true, true>(feat_mask, g, w, r);

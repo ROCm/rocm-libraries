@@ -355,11 +355,12 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
 
         # All 80 masked (mc/mg) M128 scheduled kernels across D64 (128x128 npad/pssk mc, 128x64
         # npad/pssk mc/mg, o3), D128 (128x128 mc/mg, o1), and D192 (128x128 mc o1, 128x96 mc o2,
-        # 128x64 mc/mg o2), x BF16/FP16 x LSE off/on, plus the generated API.
+        # 128x64 mc/mg o2) plus all 8 masked (mc) D128 M256xN128 (256x128 r8x1x1, o1) scheduled
+        # kernels, x BF16/FP16 x LSE off/on, plus the generated API (89 blobs total).
         add_qr_tdm_sched_generic_fwd_instances(qr_tdm_sched_generic_fwd
-            "generic masked M128" "64,128,192"
-            "fmha_fwd_d*_*_*_b128x*_r4x1x1_r4x1x1_w16x16x32_w16x16x32_o*_qr_tdm_sched_vr_*_nlogits_nbias_m[cg]_*_ndropout_nskip_nqscale_ntrload_nsink"
-            81)
+            "generic masked M128/M256" "64,128,192"
+            "fmha_fwd_d*_*_*_b128x*_r4x1x1_r4x1x1_w16x16x32_w16x16x32_o*_qr_tdm_sched_vr_*_nlogits_nbias_m[cg]_*_ndropout_nskip_nqscale_ntrload_nsink|fmha_fwd_d128_*_*_b256x128x32x128x32x128_r8x1x1_r8x1x1_w16x16x32_w16x16x32_o1_qr_tdm_sched_vr_*_nlogits_nbias_mc_*_ndropout_nskip_nqscale_ntrload_nsink"
+            89)
         # All group-mode M64 tiles across D64 (64x128, 64x256 mc), D128 (64x128 mc/mg, 64x256 mc),
         # and D192 (64x64, 64x128 mc), x BF16/FP16 x LSE off/on (28 kernels), plus the D128 128x64
         # qr_tdm mc fallback x BF16/FP16 x LSE off/on (4 kernels) and the generated API.
@@ -430,8 +431,8 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
                     set_tests_properties(${target} PROPERTIES TIMEOUT 300)
                     list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_TARGETS ${target})
                     if(suite STREQUAL "generic")
-                        list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_KERNELS 80)
-                        list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_D128_512_KERNELS 16)
+                        list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_KERNELS 88)
+                        list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_D128_512_KERNELS 24)
                     else()
                         list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_KERNELS 28)
                         list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_D128_512_KERNELS 8)

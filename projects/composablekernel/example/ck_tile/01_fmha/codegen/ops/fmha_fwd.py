@@ -378,6 +378,7 @@ class FmhaFwdApiTrait:
     constraint: CppConstraint = field(default_factory=lambda: CppConstraint())
     packgqa: str = "f"
     max_logits: str = "f"  # also store the max logits
+    has_tile_constraint: bool = False
 
     @property
     def name(self) -> str:
@@ -775,19 +776,14 @@ class FmhaFwdApiPool:
                     item for item in pool_by_dtype.items() if has_traits(item[1])
                 ):
                     # First match wins: the sched pipelines go first; stable sort keeps tile order.
-                    # Within qr_tdm_sched, constrained M64 and M256 overrides precede unconstrained
-                    # M128 fallbacks so M128 remains a universal fallback under --filter builds.
+                    # Within qr_tdm_sched, tile-constrained overrides (M64, M256, D192 N128/N96)
+                    # precede unconstrained fallbacks so universal fallbacks stay reachable last.
                     traits = sorted(
                         (trait for trait in pool_by_hdim if filter_fn(trait)),
                         key=lambda trait: (
                             trait.pipeline_tag not in ("qr_tdm_sched", "qr_tdm_fp8_sched"),
-                            1
-                            if (
-                                trait.pipeline_tag == "qr_tdm_sched"
-                                and int(hdim) == 128
-                                and trait.bm0 == 128
-                            )
-                            else 0,
+                            trait.pipeline_tag == "qr_tdm_sched"
+                            and not trait.has_tile_constraint,
                         ),
                     )
                     max_bm0 = max((trait.bm0 for trait in traits), default=0)
@@ -1107,6 +1103,7 @@ class FmhaFwdKernel:
             constraint=self.F_tile.F_constraint & self._pipeline_constraint(),
             packgqa=self.F_pipeline.F_packgqa,
             max_logits=self.F_pipeline.F_max_logits,
+            has_tile_constraint=self.F_tile.F_constraint.bool_expr is not None,
         )
 
     def _pipeline_constraint(self) -> CppConstraint:
@@ -2156,8 +2153,10 @@ GFX125_D128_SCHED_M64_N256_CONSTRAINT = CppConstraint(
 
 # D128 scheduled 8-wave M256xN128: 3-slot (210 KiB LDS) 1-barrier PV(u-1)+QK(u) anti-phase LO/HI
 # specialization with split LO->K / HI->V 4-wave TDMs for launches with >= 1 M256 workgroup per CU
-# (without K length pointers) on:
-#   - unmasked Dense with >= 16384 average K (+1.8%..+5.0% over M128xN128 at 16k-128k), or
+# (without K length pointers). Crossovers measured on gfx1250 256-CU / 8-XCC BF16 batch & group
+# prefill (ROCm 10.3 / clang 24, 2026-12-11..12; get_num_blocks(256) >= num_cus scales the 1-WG/CU
+# occupancy floor across CU partitions, with 96-CU DPX verified for bijection and unmeasured for perf):
+#   - unmasked Dense with >= 16384 average K (+0.60%..+5.0% over M128xN128 at 16k-128k), or
 #   - top-left/bottom-right Causal (window_size_left < 0) or wide SWA (window_size_left >= 16384)
 #     with window_size_right == 0 and >= 32768 Q and average Q/K (+2.2%..+4.3% over 2-WG/CU
 #     M128xN128 at 32k-128k, while < 32k Causal and narrow SWA stay on 2-WG/CU M128xN128).
@@ -2807,16 +2806,16 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                 result[(64, 64)].extend(
                     copy.deepcopy(cls._QR_TDM_SCHED_TILES[(64, 64)])
                 )
-                # Dispatch order is ascending bm0; the stable sort keeps each pipeline's order.
+                # Tile list is sorted by ascending bm0 (preserving width priority within each bm0);
+                # FmhaFwdApiPool.render places tile-constrained qr_tdm_sched overrides ahead of
+                # unconstrained fallbacks:
+                #   D64:  64x256, 64x128, then 128x128, 128x64
+                #   D128: 64x256, 64x128, 256x128, then 128x128
+                #   D192: 64x128, 64x64, 128x128, 128x96, then 128x64
                 result[(64, 64)].sort(key=lambda tile: tile.F_bm0)
-                # Append the qr_tdm_sched tiles. Ascending bm0 sort places group M64 tiles
-                # ahead of M128 tiles while preserving each pipeline's width priority:
-                # D128 tries 64x256, 64x128, then 128x128; D192 tries 64x128, 64x64, then
-                # 128x128, 128x96, and 128x64.
                 result[(128, 128)].extend(
                     copy.deepcopy(cls._QR_TDM_SCHED_TILES[(128, 128)])
                 )
-                # As for D64: ascending bm0, the stable sort keeps each pipeline's order.
                 result[(128, 128)].sort(key=lambda tile: tile.F_bm0)
                 result[(192, 128)].extend(
                     copy.deepcopy(cls._QR_TDM_SCHED_TILES[(192, 128)])

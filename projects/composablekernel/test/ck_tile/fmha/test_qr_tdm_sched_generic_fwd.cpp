@@ -411,6 +411,170 @@ TEST_P(QrTdmSchedGenericForward, GeneratedGroupCausalD128N128AndD192N96FullRefer
     }
 }
 
+TEST_P(QrTdmSchedGenericForward, GeneratedCausalD128M256FullReference)
+{
+    const bool lse    = GetParam();
+    constexpr int kD  = 128;
+    constexpr int kHQ = 2, kHKV = 1;
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    auto make_buf   = [](std::size_t rows, int heads, int phase) {
+        std::vector<Data> buf(rows * heads * kD);
+        for(std::size_t r = 0; r < rows; ++r)
+            for(int h = 0; h < heads; ++h)
+                for(int d = 0; d < kD; ++d)
+                {
+                    const float v = 0.29f * std::sin((r + 1) * (0.047f + phase * 0.011f) +
+                                                     d * 0.09f + h * 0.31f) +
+                                    0.08f * std::cos((r + 1) * (d % 7 + 1) * 0.023f + h * 0.17f);
+                    buf[(r * heads + h) * kD + d] = ck_tile::type_convert<Data>(v);
+                }
+        return buf;
+    };
+    auto run_m256_case = [&](bool group_mode,
+                             mask_enum mask,
+                             const std::vector<int32_t>& q_starts,
+                             const std::vector<int32_t>& k_starts,
+                             int max_q,
+                             const char* expected_mode_tag) {
+        const int batch   = static_cast<int>(q_starts.size()) - 1;
+        const int total_q = q_starts.back(), total_k = k_starts.back();
+        const auto q = make_buf(total_q, kHQ, 0), k = make_buf(total_k, kHKV, 1),
+                   v = make_buf(total_k, kHKV, 2);
+        std::vector<Data> o(q.size(), ck_tile::type_convert<Data>(nan));
+        std::vector<float> lse_buf(std::size_t(kHQ) * total_q, nan);
+        ck_tile::DeviceMem q_d(q.size() * sizeof(Data)), k_d(k.size() * sizeof(Data)),
+            v_d(v.size() * sizeof(Data)), o_d(o.size() * sizeof(Data)),
+            lse_d(lse_buf.size() * sizeof(float)), qs_d(q_starts.size() * sizeof(int32_t)),
+            ks_d(k_starts.size() * sizeof(int32_t));
+        q_d.ToDevice(q.data());
+        k_d.ToDevice(k.data());
+        v_d.ToDevice(v.data());
+        o_d.ToDevice(o.data());
+        lse_d.ToDevice(lse_buf.data());
+        qs_d.ToDevice(q_starts.data());
+        ks_d.ToDevice(k_starts.data());
+
+        std::string selected_kernel;
+        fmha_fwd_args args{};
+        args.selected_kernel_name = &selected_kernel;
+        args.q_ptr                = q_d.GetDeviceBuffer();
+        args.k_ptr                = k_d.GetDeviceBuffer();
+        args.v_ptr                = v_d.GetDeviceBuffer();
+        args.o_ptr                = o_d.GetDeviceBuffer();
+        args.lse_ptr              = lse ? lse_d.GetDeviceBuffer() : nullptr;
+        args.seqstart_q_ptr       = group_mode ? qs_d.GetDeviceBuffer() : nullptr;
+        args.seqstart_k_ptr       = group_mode ? ks_d.GetDeviceBuffer() : nullptr;
+        args.batch                = batch;
+        args.nhead_q              = kHQ;
+        args.nhead_k              = kHKV;
+        args.hdim_q = args.hdim_v = kD;
+        args.seqlen_q             = total_q;
+        args.seqlen_k             = total_k;
+        args.max_seqlen_q         = max_q;
+        args.stride_q = args.stride_o = kHQ * kD;
+        args.stride_k = args.stride_v = kHKV * kD;
+        args.nhead_stride_q = args.nhead_stride_k = args.nhead_stride_v = args.nhead_stride_o = kD;
+        args.batch_stride_q = args.batch_stride_o = static_cast<ck_tile::index_t>(q.size());
+        args.batch_stride_k = args.batch_stride_v = static_cast<ck_tile::index_t>(k.size());
+        args.nhead_stride_lse                     = total_q;
+        args.batch_stride_lse                     = kHQ * total_q;
+        args.scale_s                              = 1.0f / std::sqrt(float(kD));
+        args.mask_type                            = static_cast<int>(mask);
+        args.window_size_left                     = -1;
+        args.window_size_right                    = 0;
+        fmha_fwd_traits traits{};
+        traits.hdim_q        = kD;
+        traits.hdim_v        = kD;
+        traits.data_type     = kDataType;
+        traits.is_group_mode = group_mode;
+        traits.is_v_rowmajor = true;
+        traits.mask_type     = mask;
+        traits.bias_type     = bias_enum::no_bias;
+        traits.has_lse       = lse;
+        traits.qscale_type   = quant_scale_enum::no_scale;
+        ASSERT_GE(fmha_fwd(traits, args, {nullptr, false, 0, 0, 1}), 0.0f);
+        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+        ASSERT_NE(selected_kernel.find(expected_mode_tag), std::string::npos) << selected_kernel;
+        ASSERT_NE(selected_kernel.find("_b256x128x32x128x32x128_r8x1x1_"), std::string::npos)
+            << selected_kernel;
+        ASSERT_NE(selected_kernel.find("_mc_"), std::string::npos) << selected_kernel;
+
+        o_d.FromDevice(o.data());
+        if(lse)
+            lse_d.FromDevice(lse_buf.data());
+        const auto qf = Decode(q), kf = Decode(k), vf = Decode(v), of = Decode(o);
+        std::vector<reference::Sequence> seqs;
+        std::vector<reference::Output> outs;
+        for(int s = 0; s < batch; ++s)
+        {
+            const int ql = q_starts[s + 1] - q_starts[s], kl = k_starts[s + 1] - k_starts[s];
+            reference::Sequence inp{};
+            inp.q               = {qf.data(),
+                                   qf.size(),
+                                   std::size_t(q_starts[s]) * kHQ * kD,
+                                   kD,
+                                   std::size_t(kHQ) * kD,
+                                   1};
+            inp.k               = {kf.data(),
+                                   kf.size(),
+                                   std::size_t(k_starts[s]) * kHKV * kD,
+                                   kD,
+                                   std::size_t(kHKV) * kD,
+                                   1};
+            inp.v               = {vf.data(),
+                                   vf.size(),
+                                   std::size_t(k_starts[s]) * kHKV * kD,
+                                   kD,
+                                   std::size_t(kHKV) * kD,
+                                   1};
+            inp.query_length    = ql;
+            inp.key_length      = kl;
+            inp.query_heads     = kHQ;
+            inp.kv_heads        = kHKV;
+            inp.query_dimension = kD;
+            inp.value_dimension = kD;
+            inp.score_scale     = args.scale_s;
+            inp.sampled_query_rows =
+                (ql > 32768) ? std::vector<std::size_t>{0, 127, 128, 255, 256, 257, 384, 511, 33023}
+                             : std::vector<std::size_t>{0, 1, 15, 16, 127, 128, 255, 256, 32767};
+            const int64_t align = (mask == mask_enum::mask_bottom_right) ? int64_t(kl) - ql : 0;
+            inp.is_masked       = [align](std::size_t qr, std::size_t kc) {
+                return static_cast<int64_t>(kc) > static_cast<int64_t>(qr) + align;
+            };
+            seqs.push_back(std::move(inp));
+            reference::Output out_s{{of.data(),
+                                     of.size(),
+                                     std::size_t(q_starts[s]) * kHQ * kD,
+                                     kD,
+                                     std::size_t(kHQ) * kD,
+                                     1},
+                                    std::nullopt};
+            if(lse)
+                out_s.lse = reference::FloatView{lse_buf.data(),
+                                                 lse_buf.size(),
+                                                 std::size_t(q_starts[s]),
+                                                 std::size_t(total_q),
+                                                 1,
+                                                 1};
+            outs.push_back(out_s);
+        }
+        const auto ref = reference::Compute(seqs);
+        const reference::AccuracyContract contract{std::is_same_v<Data, ck_tile::half_t> ? 10 : 7,
+                                                   128u};
+        const auto metrics = reference::Compare(seqs, ref, outs, {}, contract);
+        EXPECT_TRUE(metrics.passed)
+            << expected_mode_tag << " M256 maxabs=" << metrics.max_abs_error;
+    };
+
+    // 1. Batch top-left causal at Q=K=32768 (1 * 2 * 128 = 256 M256 blocks >= num_cus).
+    run_m256_case(false, mask_enum::mask_top_left, {0, 32768}, {0, 32768}, 32768, "_batch_");
+    // 2. Group bottom-right causal with Q=[33024, 32768], K=[32768, 32768] (align=-256 on seq 0
+    //    masks all of q_tile=0 rows 0..255, exercising GenericAttentionMask empty-range early exit
+    //    and l==0 O=0/LSE=-inf guard alongside anti-phase LO/HI causal masking).
+    run_m256_case(
+        true, mask_enum::mask_bottom_right, {0, 33024, 65792}, {0, 32768, 65536}, 33024, "_group_");
+}
+
 INSTANTIATE_TEST_SUITE_P(FullCausal,
                          QrTdmSchedGenericForward,
                          ::testing::Bool(),
