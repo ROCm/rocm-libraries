@@ -4170,6 +4170,21 @@ class Solution(collections.abc.Mapping):
         reject(state, printRejectionReason, "MIWaveTile0(%u) should be multiple of VectorWidthB(%u)" % (state["MIWaveTile"][1], state["VectorWidthB"]))
         return
 
+      # gfx11 (WMMA_V1, no ECC): with sub-iterations the tile is split in
+      # numSubTiles halves. A tile-major LDS read of a sub-dword type that is
+      # wider than one half is packed after the first half's matrix
+      # instructions have used its registers, so the result is wrong.
+      _caps = isaInfoMap[tuple(state["ISA"])]
+      if (state["numSubTiles"] > 1 and _caps.asmCaps["HasWMMA_V1"] and not _caps.archCaps["HasEccHalf"]):
+        for tc, idx in (("A", 0), ("B", 1)):
+          if (state["ProblemType"]["MacDataType%s" % tc].numBytes() < 4
+              and not state["UnrollMajorLDS%s" % tc]
+              and state["VectorWidth%s" % tc] > state["MIWaveTile"][idx] // state["numSubTiles"]):
+            reject(state, printRejectionReason,
+                   "sub-iterations need VectorWidth%s(%u) <= MIWaveTile%u(%u) / %u with tile-major LDS"
+                   % (tc, state["VectorWidth%s" % tc], idx, state["MIWaveTile"][idx], state["numSubTiles"]))
+            return
+
     if len(problemType["IndicesSummation"]) > 1:
       # not supported with multiple summations, bug is maybe something with
       # how stagger iteration is wrapped when unroll loop exits
