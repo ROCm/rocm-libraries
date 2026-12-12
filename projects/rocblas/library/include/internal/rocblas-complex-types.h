@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2019-2025 Advanced Micro Devices, Inc. All rights reserved.
+ * Copyright (C) 2019-2026 Advanced Micro Devices, Inc. All rights reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -394,7 +394,23 @@ public:
         return !(*this == rhs);
     }
 
-    // real-complex operations (complex-real is handled above)
+    // out-of-place complex-real multiplication and division, component by component. Otherwise the
+    // real is converted to a complex, and the complex division overflows when it is subnormal.
+    template <typename U, std::enable_if_t<std::is_convertible<U, T>{}, int> = 0>
+    friend __device__ __host__ rocblas_complex_num operator*(const rocblas_complex_num& lhs,
+                                                             const U&                   rhs)
+    {
+        return {lhs.x * T(rhs), lhs.y * T(rhs)};
+    }
+
+    template <typename U, std::enable_if_t<std::is_convertible<U, T>{}, int> = 0>
+    friend __device__ __host__ rocblas_complex_num operator/(const rocblas_complex_num& lhs,
+                                                             const U&                   rhs)
+    {
+        return {lhs.x / T(rhs), lhs.y / T(rhs)};
+    }
+
+    // real-complex operations
     template <typename U, std::enable_if_t<std::is_convertible<U, T>{}, int> = 0>
     friend __device__ __host__ rocblas_complex_num operator+(const U&                   lhs,
                                                              const rocblas_complex_num& rhs)
