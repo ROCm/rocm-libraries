@@ -152,8 +152,11 @@ Atom.__index = Atom
 -- pipeline depths (kb/gpu/cdna-common.md, SOURCED): f16 / bf16 16x16x16 16, 32x32x8 32; fp8 16x16x32 16,
 -- 32x32x16 32; f32 16x16x4 32, 32x32x2 64; f8f6f4 16x16x128 16 (32 when A or B is 8-bit), 32x32x64 32 (64).
 -- Every other shape takes CK's C_MFMA_Inst_Cycle closed form (blkgemmpipe_scheduler.hpp, via rocKE
--- helpers/atoms.py mfma_cycle: 16 for n = 16, 32 for n = 32; SOURCED(CK), not an ISA number); 4x4x4 8
--- (UNVERIFIED: CK has no 4x4 entry).
+-- helpers/atoms.py mfma_cycle: 16 for n = 16, 32 for n = 32; SOURCED(CK), not an ISA number); 4x4x4 8.
+-- The ISA references' "Cycles" column agrees for gfx942 / gfx950 on every shape here (MI300 CDNA3 ISA and CDNA4 ISA
+-- sec. 7.1.2 Table 28, 4x4x4 included). gfx908 / gfx90a differ: their f16 / bf16 / i8 atoms take twice the passes
+-- (CDNA1 ISA sec. 7.2 Table 29: 16x16x16f16 8 passes = 32 cycles, 32x32x8f16 16 = 64; kb/gpu/gfx908.md); the
+-- numbers below are the gfx942 ones on every target (std.sched.hotloop's reads-per-MFMA rate is halved there).
 local function issue_cycles(m, k, math, wide8)
   if m == 4 then return 8 end
   if math == "f32" then return m == 32 and 64 or 32 end
