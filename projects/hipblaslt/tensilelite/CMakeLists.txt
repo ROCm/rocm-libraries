@@ -52,7 +52,7 @@ if(TENSILELITE_STANDALONE)
     endif()
 
     find_package(hip REQUIRED)
-    find_package(origami CONFIG REQUIRED)
+    find_package(origami 2.0 CONFIG REQUIRED)
     if(TENSILELITE_ENABLE_MXDATAGENERATOR)
         find_package(mxDataGenerator CONFIG REQUIRED)
     endif()

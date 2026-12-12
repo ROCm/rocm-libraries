@@ -6,7 +6,7 @@ cmake_minimum_required(VERSION 3.26)
 project(OrigamiPython LANGUAGES CXX)
 
 include(GNUInstallDirs)
-find_package(origami CONFIG REQUIRED)
+find_package(origami 2.0 CONFIG REQUIRED)
 option(ORIGAMI_BUILD_TESTING "Enable Python tests." OFF)
 option(ORIGAMI_PYTHON_ENABLE_WARNINGS "Enable compiler warnings." OFF)
 
