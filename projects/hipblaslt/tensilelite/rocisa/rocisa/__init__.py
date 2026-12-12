@@ -132,8 +132,21 @@ def _find_stale_sources(so_path, source_roots, build_dir):
     return stale
 
 
-# Original nanobind bindings (Windows-safe import).
-_rocisa = _import_rocisa()
+from . import _binding_check
+
+# Original nanobind bindings (Windows-safe import); a load failure that points at
+# libstinkytofu gets a hint appended.
+try:
+    _rocisa = _import_rocisa()
+except ImportError as _e:
+    _hint = _binding_check.load_failure_hint(str(_e), os.environ.get("LD_LIBRARY_PATH"))
+    if not _hint:
+        raise
+    raise ImportError(f"{_e}\n{_hint}", name=_e.name, path=_e.path) from _e
+
+# Reject a libstinkytofu from another build (LD_LIBRARY_PATH, earlier import).
+_binding_check.check_loaded_stinkytofu(_rocisa.__file__, os.path.dirname(__file__))
+del _binding_check
 
 # Reorder-safe equivalent of `from ._rocisa import *`: binding the
 # extension's public API here keeps the DLL load confined to
