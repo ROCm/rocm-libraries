@@ -52,10 +52,10 @@ TEST(TestGfx950ConvWgradGeometry, EveryCatalogInstanceParses)
                 ++gatherGrouped;
             }
         }
-        // The shipped catalog, exactly: 111 implicit-GEMM, 97 direct and 10 helper
+        // The shipped catalog, exactly: 111 implicit-GEMM, 123 direct and 11 helper
         // instances per dtype. A change here is a catalog change and regenerates these
         // vectors (tools/make_conv_wgrad_aot_test_vectors.py).
-        EXPECT_EQ(catalog::catalog(dtype).size(), 218U) << dtype;
+        EXPECT_EQ(catalog::catalog(dtype).size(), 245U) << dtype;
         EXPECT_GT(helpers, 0U) << dtype;
         EXPECT_GT(twoStage, 0U) << dtype << ": no two-stage instance in the catalog";
         EXPECT_GT(gatherGrouped, 0U) << dtype << ": no grouped-gather instance in the catalog";
@@ -275,18 +275,17 @@ TEST(TestGfx950ConvWgradGeometry, PerChannelFoldHelpersSumFilterTapsTimesChannel
     EXPECT_EQ(wgrad::helperExtras(depthwise, gather).first, 3 * 5);
 }
 
-// Only the dw16 (whole-store, native-width) mode of direct_wgrad_tiled is packaged: any
-// other mode adds fp32 into dW, which the engine allocates at its native 16-bit width.
-TEST(TestGfx950ConvWgradGeometry, TiledInstancesOtherThanDw16OneSplitAreRefused)
+// The engine allocates dW at its native 16-bit width, so only the dw16 (whole-store) mode
+// of direct_wgrad_tiled writes it; any other mode writes fp32, into a zeroed workspace of
+// dW's element count that the one-replica reduce helper casts into dW.
+TEST(TestGfx950ConvWgradGeometry, Fp32DwTiledInstancesCastAWorkspaceIntoDw)
 {
     const auto& tiled = catalog::firstEntry("fp16", [](const catalog::Entry& e) {
-        return e.text("direct_variant") == "direct_wgrad_tiled";
+        return e.text("direct_variant") == "direct_wgrad_tiled" && e.integer("dw16") == 0;
     });
     ASSERT_TRUE(tiled.instance);
-    EXPECT_TRUE(tiled.instance->direct->dw16);
-    EXPECT_TRUE(tiled.instance->direct->oneSplit);
-    for(const auto& [dw16, oneSplit] :
-        std::vector<std::pair<int64_t, int64_t>>{{0, 0}, {0, 1}, {1, 0}, {2, 1}})
+    EXPECT_FALSE(tiled.instance->direct->dw16);
+    for(const auto& [dw16, oneSplit] : std::vector<std::pair<int64_t, int64_t>>{{1, 0}, {2, 1}})
     {
         auto fields = tiled.fields;
         fields["dw16"] = dw16;
@@ -294,17 +293,44 @@ TEST(TestGfx950ConvWgradGeometry, TiledInstancesOtherThanDw16OneSplitAreRefused)
         EXPECT_FALSE(wgrad::parseAotInstance(catalog::FieldsMetadata{fields}))
             << "dw16=" << dw16 << " one_split=" << oneSplit;
     }
-    // directAdmits refuses it too, for an instance built without the parser.
-    auto instance = *tiled.instance;
-    instance.direct->dw16 = false;
     size_t served = 0;
     for(const auto& row : vectors::servedMatrix())
     {
         const auto problem = catalog::toProblem(row.problem);
-        served += wgrad::instancePlan(problem, *tiled.instance, true) ? 1 : 0;
-        EXPECT_FALSE(wgrad::instancePlan(problem, instance, true)) << describe(problem);
+        const auto plan = wgrad::instancePlan(problem, *tiled.instance, true);
+        if(!plan)
+        {
+            continue;
+        }
+        ++served;
+        EXPECT_EQ(wgrad::helperExtras(problem, *tiled.instance).second,
+                  wgrad::TILED_CAST_WS_REPLICAS);
+        ASSERT_EQ(plan->steps.size(), 2U) << describe(problem);
+        EXPECT_EQ(plan->steps[0].buffers[2], wgrad::Buffer::WS) << describe(problem);
+        EXPECT_EQ(plan->steps[1].kernel, wgrad::PlanKernel::HELPER_REDUCE) << describe(problem);
+        EXPECT_EQ(plan->steps[1].buffers[2], wgrad::Buffer::DW) << describe(problem);
+        EXPECT_TRUE(plan->zeroWs);
+        EXPECT_FALSE(plan->zeroDw);
+        ASSERT_EQ(plan->workspaces.size(), 1U);
+        EXPECT_EQ(plan->workspaces[0].bytes,
+                  problem.k * problem.y * problem.x * plan->geometry.cpg * 4)
+            << describe(problem);
     }
-    EXPECT_GT(served, 0U) << "the dw16 instance served no golden problem";
+    EXPECT_GT(served, 0U) << "the fp32-dW tiled instance served no golden problem";
+
+    const auto& dw16 = catalog::firstEntry("fp16", [](const catalog::Entry& e) {
+        return e.text("direct_variant") == "direct_wgrad_tiled" && e.integer("dw16") == 1;
+    });
+    ASSERT_TRUE(dw16.instance);
+    for(const auto& row : vectors::servedMatrix())
+    {
+        const auto problem = catalog::toProblem(row.problem);
+        if(const auto plan = wgrad::instancePlan(problem, *dw16.instance, true))
+        {
+            EXPECT_EQ(plan->steps.size(), 1U) << describe(problem);
+            EXPECT_EQ(wgrad::helperExtras(problem, *dw16.instance).second, 0);
+        }
+    }
 }
 
 TEST(TestGfx950ConvWgradGeometry, The16BitAtomicOptOutAcceptsOnlyUnsetOrOne)

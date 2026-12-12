@@ -64,6 +64,12 @@ constexpr int64_t MAX_BLOCK_THREADS = 1024;
 constexpr int64_t WAVE_SIZE = 64;
 /// kernels.common.conv_implicit_gemm_wgrad._DEFAULT_WS_REPLICAS.
 constexpr int64_t DEFAULT_WS_REPLICAS = 8;
+/// The reduce helper's replica count an fp32-dW direct_wgrad_tiled instance casts its
+/// workspace with (the adapter's TILED_CAST_WS_REPLICAS): one slab, a pure cast.
+constexpr int64_t TILED_CAST_WS_REPLICAS = 1;
+/// WgradReduceSpec's _DEFAULT_TILE_M / _DEFAULT_TILE_N (block_size 256).
+constexpr int64_t REDUCE_TILE_M = 4;
+constexpr int64_t REDUCE_TILE_N = 64;
 
 inline bool fitsI32(int64_t value)
 {
@@ -331,12 +337,12 @@ struct DirectInstance
     bool gpack = false;
     bool oneSplit = false;
     /// Whole-store native-dtype dW (DirectWgradTiledSpec.dw16), always paired with
-    /// oneSplit (is_valid_wgrad_tiled_spec). A dw16=false binary adds a scalar fp32 into
-    /// dW, 4 bytes per element, through FLAT global_atomic_add; FLAT accesses carry no
-    /// buffer resource and so no range clamp, and this engine allocates dW at its native
-    /// 2-byte width, so no byte count told at launch could contain the write.
-    /// parseAotInstance and directAdmits refuse every direct_wgrad_tiled instance but
-    /// dw16 && oneSplit (the adapter's _direct_error and _direct_plan likewise).
+    /// oneSplit (is_valid_wgrad_tiled_spec). A dw16=false binary writes a scalar fp32 per
+    /// element (atomically unless oneSplit), 4 bytes, through FLAT global stores/atomics;
+    /// FLAT accesses carry no buffer resource and so no range clamp, and this engine
+    /// allocates dW at its native 2-byte width, so such a binary is never bound to dW:
+    /// directPlan points it at a zeroed fp32 workspace and casts that into dW with
+    /// HELPER_REDUCE at TILED_CAST_WS_REPLICAS (castsFp32Dw; the adapter's _direct_plan).
     bool dw16 = false;
 
     // direct_wgrad_dw (DwWgradLdsSpec)
@@ -400,8 +406,15 @@ struct AotInstance
     }
 };
 
+/// Whether @p instance is a direct_wgrad_tiled kernel writing fp32 dW (any mode but dw16),
+/// which directPlan runs into a workspace cast by HELPER_REDUCE (_casts_fp32_dw).
+inline bool castsFp32Dw(const DirectInstance& instance)
+{
+    return instance.variant == DirectVariant::DIRECT_WGRAD_TILED && !instance.dw16;
+}
+
 /// taps/reduceWsReplicas the plan's helper steps need on @p problem (0 when the instance is
-/// not folded / not two-stage -- those steps never occur then). The per-channel families'
+/// not folded / not two-stage / not an fp32-dW tiled one -- those steps never occur then). The per-channel families'
 /// (gather, grouped MFMA) fold sums KH*KW*cpg taps, so their tap count needs the live
 /// problem's cpg -- the same filterH/filterW/cpg directPlan sizes the workspace from. The
 /// matcher and prepare must both read it: a fold helper of the wrong tap count (the pack
@@ -423,6 +436,10 @@ inline std::pair<int64_t, int64_t> helperExtras(const Problem& problem, const Ao
     {
         reduceWsReplicas = instance.implicit->wsReplicas != 0 ? instance.implicit->wsReplicas
                                                               : DEFAULT_WS_REPLICAS;
+    }
+    else if(instance.direct && castsFp32Dw(*instance.direct))
+    {
+        reduceWsReplicas = TILED_CAST_WS_REPLICAS;
     }
     return {taps, reduceWsReplicas};
 }
@@ -1182,6 +1199,39 @@ inline std::optional<Plan> implicitSingleStagePlan(const Problem& p,
     return plan;
 }
 
+/// The HELPER_REDUCE step folding a workspace of @p wsBytes (groups slabs of wgM x wgN per
+/// replica) into dW (WgradReduceSpec): grid (ceil(wg_N / tile_n), ceil(wg_M / tile_m),
+/// groups), block tile_m * tile_n.
+inline std::optional<Step>
+    reduceStep(const Problem& p, const Geometry& g, int64_t wgM, int64_t wgN, int64_t wsBytes)
+{
+    const std::array<int64_t, 3> reduceGrid{
+        ceilDiv(wgN, REDUCE_TILE_N), ceilDiv(wgM, REDUCE_TILE_M), p.groups};
+    const auto reduceBlock = REDUCE_TILE_M * REDUCE_TILE_N;
+    if(!gridFits(reduceGrid, reduceBlock, I32_MAX))
+    {
+        return std::nullopt;
+    }
+    const auto dwBytesOpt = wideProduct({p.k, p.y, p.x, g.cpg, 2});
+    if(!dwBytesOpt || !fitsI32(wgM) || !fitsI32(wgN) || !fitsI32(*dwBytesOpt) || !fitsI32(wsBytes)
+       || !fitsI32(p.groups))
+    {
+        return std::nullopt;
+    }
+    Step step{};
+    step.kernel = PlanKernel::HELPER_REDUCE;
+    step.abi = Abi::WGRAD_REDUCE;
+    step.grid = reduceGrid;
+    step.block = reduceBlock;
+    step.buffers = {Buffer::WS, Buffer::NONE, Buffer::DW, Buffer::NONE};
+    step.values = {static_cast<int32_t>(wgM),
+                   static_cast<int32_t>(wgN),
+                   static_cast<int32_t>(wsBytes),
+                   static_cast<int32_t>(*dwBytesOpt),
+                   static_cast<int32_t>(p.groups)};
+    return step;
+}
+
 /// _implicit_two_stage_plan: Stage 1 (this instance, f32-atomic-adding partials into a
 /// scratch workspace) + Stage 2 (the reduce helper, folding the workspace's replicas and
 /// casting into dW). ws_replicas defaults to DEFAULT_WS_REPLICAS when the instance's own
@@ -1236,39 +1286,16 @@ inline std::optional<Plan> implicitTwoStagePlan(const Problem& p,
     s1.buffers = {Buffer::DY, Buffer::X, Buffer::DW, Buffer::WS};
     s1.values = std::move(*kernargs);
 
-    // Stage 2 (WgradReduceSpec): grid (ceil(wg_N / tile_n), ceil(wg_M / tile_m), groups),
-    // block tile_m * tile_n; _DEFAULT_TILE_M = 4, _DEFAULT_TILE_N = 64 (block_size 256).
-    constexpr int64_t REDUCE_TILE_M = 4;
-    constexpr int64_t REDUCE_TILE_N = 64;
-    const std::array<int64_t, 3> reduceGrid{
-        ceilDiv(gemm->n, REDUCE_TILE_N), ceilDiv(gemm->m, REDUCE_TILE_M), p.groups};
-    const auto reduceBlock = REDUCE_TILE_M * REDUCE_TILE_N;
-    if(!gridFits(reduceGrid, reduceBlock, I32_MAX))
+    const auto s2 = reduceStep(p, g, gemm->m, gemm->n, wsBytes);
+    if(!s2)
     {
         return std::nullopt;
     }
-    const auto dwBytesOpt = wideProduct({p.k, p.y, p.x, g.cpg, 2});
-    if(!dwBytesOpt || !fitsI32(gemm->m) || !fitsI32(gemm->n) || !fitsI32(*dwBytesOpt)
-       || !fitsI32(p.groups))
-    {
-        return std::nullopt;
-    }
-    Step s2{};
-    s2.kernel = PlanKernel::HELPER_REDUCE;
-    s2.abi = Abi::WGRAD_REDUCE;
-    s2.grid = reduceGrid;
-    s2.block = reduceBlock;
-    s2.buffers = {Buffer::WS, Buffer::NONE, Buffer::DW, Buffer::NONE};
-    s2.values = {static_cast<int32_t>(gemm->m),
-                 static_cast<int32_t>(gemm->n),
-                 static_cast<int32_t>(wsBytes),
-                 static_cast<int32_t>(*dwBytesOpt),
-                 static_cast<int32_t>(p.groups)};
 
     Plan plan{};
     plan.launched = p;
     plan.geometry = g;
-    plan.steps = {s1, s2};
+    plan.steps = {s1, *s2};
     plan.workspaces = {Workspace{Buffer::WS, 0, wsBytes}};
     plan.zeroDw = false;
     plan.zeroWs = true;
@@ -1609,9 +1636,9 @@ inline bool directAdmits(const Problem& p, const Geometry& g, const DirectInstan
     // demands an EXACT fit, not merely fitting inside).
     if(i.variant == DirectVariant::DIRECT_WGRAD_TILED)
     {
-        if(!i.dw16 || !i.oneSplit)
+        if(i.dw16 && !i.oneSplit)
         {
-            return false; // "adds fp32 into dW, allocated at its native 16-bit width"
+            return false; // "dw16 stores dW whole: needs one_split"
         }
         const auto waveK = 16 * i.waveK16;
         const auto waveC = 16 * i.waveC16;
@@ -1716,6 +1743,50 @@ inline bool directAdmits(const Problem& p, const Geometry& g, const DirectInstan
     return true;
 }
 
+/// _tiled_cast_plan: an fp32-dW direct_wgrad_tiled instance adds (or, with oneSplit, stores)
+/// fp32 into a zeroed workspace of dW's element count, laid out as dW (KYXC: groups slabs of
+/// kpg x Y*X*cpg), and HELPER_REDUCE at TILED_CAST_WS_REPLICAS casts it into dW whole.
+inline std::optional<Plan>
+    tiledCastPlan(const Problem& p, const Geometry& g, const DirectGeometry& geometry)
+{
+    const auto wgN = boundedProduct({p.y, p.x, g.cpg});
+    if(!wgN)
+    {
+        return std::nullopt;
+    }
+    const auto wsBytesOpt = wideProduct({p.groups, TILED_CAST_WS_REPLICAS, g.kpg, *wgN, 4});
+    if(!wsBytesOpt || *wsBytesOpt > I32_MAX)
+    {
+        return std::nullopt; // "the fp32 dW workspace exceeds the 2^31-byte operand addressing"
+    }
+    auto kernargs = directWgradKernargs(p, g);
+    if(!kernargs)
+    {
+        return std::nullopt;
+    }
+    Step conv{};
+    conv.kernel = PlanKernel::SELF;
+    conv.abi = Abi::DIRECT_WGRAD;
+    conv.grid = geometry.grid;
+    conv.block = geometry.block;
+    // D_bytes is the WS buffer's size at launch, as for the folded families.
+    conv.buffers = {Buffer::DY, Buffer::X, Buffer::WS, Buffer::NONE};
+    conv.values = std::move(*kernargs);
+    const auto cast = reduceStep(p, g, g.kpg, *wgN, *wsBytesOpt);
+    if(!cast)
+    {
+        return std::nullopt;
+    }
+    Plan plan{};
+    plan.launched = p;
+    plan.geometry = g;
+    plan.steps = {conv, *cast};
+    plan.workspaces = {Workspace{Buffer::WS, 0, *wsBytesOpt}};
+    plan.zeroDw = false;
+    plan.zeroWs = true;
+    return plan;
+}
+
 /// _direct_plan: the direct kernels compile one stride (every family) and, except
 /// DIRECT_WGRAD_TILED (rocKE's own PER_AXIS_PAD_VARIANTS member on this branch), one
 /// padding. Dispatches on isFoldedVariant for the fold helper's two-step construction
@@ -1748,6 +1819,10 @@ inline std::optional<Plan> directPlan(const Problem& p, const DirectInstance& in
     {
         return std::nullopt;
     }
+    if(castsFp32Dw(instance))
+    {
+        return tiledCastPlan(p, *g, *geometry);
+    }
     if(!isFoldedVariant(instance.variant))
     {
         auto kernargs = directWgradKernargs(p, *g);
@@ -1766,7 +1841,7 @@ inline std::optional<Plan> directPlan(const Problem& p, const DirectInstance& in
         plan.launched = p;
         plan.geometry = *g;
         plan.steps = {step};
-        // The one unfolded variant served is dw16 direct_wgrad_tiled (directAdmits), which
+        // The one unfolded variant served here is dw16 direct_wgrad_tiled, which
         // stores dW whole (a plain store, not an atomic add -- DirectWgradTiledSpec.dw16/
         // one_split), so it needs no pre-zeroing, exactly like the folded families' own fold
         // step below.
@@ -2191,9 +2266,8 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata)
              && readBool("row_tail", instance.rowTail) && readBool("gpack", instance.gpack)
              && readBool("one_split", instance.oneSplit)
              && readBool("dw16", instance.dw16)
-             // Only the whole-store, native-width mode is packaged: any other mode adds
-             // fp32 into dW, which this engine allocates at its native 16-bit width.
-             && instance.dw16 && instance.oneSplit;
+             // is_valid_wgrad_tiled_spec: "dw16 stores dW whole: needs one_split".
+             && (!instance.dw16 || instance.oneSplit);
         break;
     case DirectVariant::DIRECT_WGRAD_DW:
         ok = readInt("lanes_c", instance.lanesC) && readInt("lanes_w", instance.lanesW)
