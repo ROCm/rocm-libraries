@@ -647,6 +647,12 @@ HIPTENSOR_EXPORT hiptensorStatus_t
 
 //! @brief Creates a hiptensorOperatorDescriptor_t object that encodes a tensor reduction of the form \f$ D = alpha * opReduce(opA(A)) + beta * opC(C) \f$.
 //!
+//! @details The modes of A that C doesn't carry are reduced. The following restrictions apply:
+//!   - \f$C\f$ must carry a subset of \f$A\f$'s modes, in any order; a mode of \f$C\f$ missing from \f$A\f$ is rejected with `HIPTENSOR_STATUS_NOT_SUPPORTED`.
+//!   - A mode shared by \f$A\f$ and \f$C\f$ must have the same extent in both, otherwise the operation is rejected with `HIPTENSOR_STATUS_INVALID_VALUE`.
+//!   - Each mode can appear at most once in each tensor, otherwise the operation is rejected with `HIPTENSOR_STATUS_NOT_SUPPORTED`.
+//!   - `descD` and `modeD` must match `descC` and `modeC` (data type, extents, strides and modes), otherwise the operation is rejected with `HIPTENSOR_STATUS_NOT_SUPPORTED`.
+//!
 //! @param[in] handle Opaque handle holding hipTensor's library context.
 //! @param[out] desc This opaque struct gets allocated and filled with the information that encodes the requested tensor reduction operation.
 //! @param[in] descA The descriptor that holds the information about the data type, modes and strides of A.

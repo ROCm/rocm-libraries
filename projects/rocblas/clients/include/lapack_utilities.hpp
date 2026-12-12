@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2018-2024 Advanced Micro Devices, Inc. All rights reserved.
+ * Copyright (C) 2018-2026 Advanced Micro Devices, Inc. All rights reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -348,25 +348,32 @@ void ref_lapack_xrot(
     }
 }
 
+// c is real and nonnegative. When ca == 0, r = |cb| is real and s = conj(cb) / |cb|.
 template <typename T, typename U>
 void ref_lapack_xrotg(T& ca, T& cb, U& c, T& s)
 {
-    if(rocblas_abs(ca) != 0)
+    // divide by a real component by component
+    auto div = [](const T& t, U x) { return T(std::real(t) / x, std::imag(t) / x); };
+    if(cb == T(0))
     {
-        const U scale = rocblas_abs(ca) + rocblas_abs(cb);
-        const U norm  = scale
-                       * std::sqrt((rocblas_abs(ca / scale)) * (rocblas_abs(ca / scale))
-                                   + (rocblas_abs(cb / scale)) * (rocblas_abs(cb / scale)));
-        T alpha = ca / rocblas_abs(ca);
-        c       = rocblas_abs(ca) / norm;
-        s       = alpha * conjugate(cb) / norm;
-        ca      = alpha * norm;
+        c = 1;
+        s = 0;
+    }
+    else if(ca == T(0))
+    {
+        const U norm = std::hypot(std::real(cb), std::imag(cb));
+        c            = 0;
+        s            = div(conjugate(cb), norm);
+        ca           = norm;
     }
     else
     {
-        c  = 0.0;
-        s  = T(1.0);
-        ca = cb;
+        // hypot avoids the overflow of scaling by |ca| + |cb|
+        const U norm  = std::hypot(rocblas_abs(ca), rocblas_abs(cb));
+        T       alpha = div(ca, rocblas_abs(ca));
+        c             = rocblas_abs(ca) / norm;
+        s             = div(alpha * conjugate(cb), norm);
+        ca            = alpha * norm;
     }
 }
 

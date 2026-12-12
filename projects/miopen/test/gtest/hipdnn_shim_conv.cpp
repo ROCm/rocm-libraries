@@ -164,14 +164,31 @@ class GPU_HipdnnShimConvSolutionApi_FP32 : public HipdnnShimConvFwd
 class GPU_HipdnnShimConvDeclined_FP32 : public HipdnnShimConvFwd
 {
 protected:
-    // Runs the fused entry point on the fixture's problem. z is always passed because the
-    // entry point needs a valid descriptor, even when alpha2 = 0 drops it.
-    void RunFused(const float* alpha2, miopenActivationMode_t mode, CallResult& result)
+    // The tensors of one fused call: the fixture's own problem unless a test names others.
+    struct FusedTensors
     {
-        tensor<float> bias{1, 4, 1, 1};
-        tensor<float> z{y.desc.GetLengths()};
-        auto bias_dev = handle_deref.Write(bias.data);
-        auto z_dev    = handle_deref.Write(z.data);
+        tensor<float>& in;
+        tensor<float>& weights;
+        tensor<float>& out;
+    };
+
+    // Runs the fused entry point on the fixture's problem, or on `problem`. z is always passed
+    // because the entry point needs a valid descriptor, even when alpha2 = 0 drops it.
+    void RunFused(const float* alpha2,
+                  miopenActivationMode_t mode,
+                  CallResult& result,
+                  miopenConvolutionDescriptor_t conv_desc = nullptr,
+                  const FusedTensors* problem             = nullptr,
+                  bool read_back                          = false)
+    {
+        const FusedTensors tensors = problem != nullptr ? *problem : FusedTensors{x, w, y};
+        tensor<float> bias{std::vector<std::size_t>{1, tensors.out.desc.GetLengths()[1], 1, 1}};
+        tensor<float> z{tensors.out.desc.GetLengths()};
+        auto in_dev      = handle_deref.Write(tensors.in.data);
+        auto weights_dev = handle_deref.Write(tensors.weights.data);
+        auto out_dev     = handle_deref.Write(tensors.out.data);
+        auto bias_dev    = handle_deref.Write(bias.data);
+        auto z_dev       = handle_deref.Write(z.data);
 
         OwnedActivationDescriptor activation;
         ASSERT_EQ(miopenCreateActivationDescriptor(&activation.handle), miopenStatusSuccess);
@@ -181,11 +198,12 @@ protected:
         result = CaptureCall([&] {
             return miopenConvolutionBiasActivationForward(handle,
                                                           &kOne,
-                                                          &x.desc,
-                                                          x_dev.get(),
-                                                          &w.desc,
-                                                          w_dev.get(),
-                                                          conv.handle,
+                                                          &tensors.in.desc,
+                                                          in_dev.get(),
+                                                          &tensors.weights.desc,
+                                                          weights_dev.get(),
+                                                          conv_desc != nullptr ? conv_desc
+                                                                               : conv.handle,
                                                           miopenConvolutionFwdAlgoImplicitGEMM,
                                                           nullptr,
                                                           0ull,
@@ -195,9 +213,11 @@ protected:
                                                           &bias.desc,
                                                           bias_dev.get(),
                                                           activation.handle,
-                                                          &y.desc,
-                                                          y_dev.get());
+                                                          &tensors.out.desc,
+                                                          out_dev.get());
         });
+        if(read_back && result.status == miopenStatusSuccess)
+            tensors.out.data = handle_deref.Read<float>(out_dev, tensors.out.data.size());
     }
 };
 
@@ -1181,12 +1201,12 @@ TEST(GPU_HipdnnShimConvMixedTypeApi_I8, Int8InputMatchesCpuReference)
     ASSERT_NO_FATAL_FAILURE(RunInt8Case<float>("int8-in-float-out"));
 }
 
-// One call per check the forwarded path makes before building a graph. Forwarding only, since
-// natively several of these problems are malformed or crash. The reason is checked, not just
-// the status, because a hipDNN decline for lack of an engine would hide a missing check. The
-// data-type check has no case: no type the public API can describe reaches it.
-// hipdnn_shim_conv_gaps.cpp runs the alpha/beta, grouped, transposed and rank problems in both
-// modes.
+// One call per check the forwarded path makes before building a graph, plus one decline by the
+// MIOpen provider (a non-packed grouped tensor). Forwarding only, since natively several of
+// these problems are malformed or crash. The reason is checked, not just the status, because a
+// hipDNN decline for lack of an engine would hide a missing check. The data-type check has no
+// case: no type the public API can describe reaches it. hipdnn_shim_conv_gaps.cpp runs the
+// alpha/beta, grouped, transposed and rank problems in both modes.
 TEST_F(GPU_HipdnnShimConvDeclined_FP32, UnsupportedProblemsAreDeclinedWithReason)
 {
     if(!ForwardingEnabled())
@@ -1199,8 +1219,8 @@ TEST_F(GPU_HipdnnShimConvDeclined_FP32, UnsupportedProblemsAreDeclinedWithReason
         ExpectForwardedDecline(result, reason);
     };
 
-    // The declines happen before any hipDNN object is built, so no workspace is needed to
-    // reach them.
+    // The wrapper's declines happen before any hipDNN object is built, so no workspace is needed
+    // to reach them.
     auto forward = [&](const float* alpha,
                        const float* beta,
                        tensor<float>& in,
@@ -1231,6 +1251,50 @@ TEST_F(GPU_HipdnnShimConvDeclined_FP32, UnsupportedProblemsAreDeclinedWithReason
         return result;
     };
 
+    // `in`, `weights` and `out` hold the problem in forward terms, whatever the direction.
+    auto run_direction = [&](Direction direction,
+                             miopenConvolutionDescriptor_t c,
+                             tensor<float>& in,
+                             tensor<float>& weights,
+                             tensor<float>& out) {
+        if(direction == Direction::Forward)
+            return forward(&kOne, &kZero, in, weights, c, out);
+        auto in_dev       = handle_deref.Write(in.data);
+        auto weights_dev  = handle_deref.Write(weights.data);
+        auto out_dev      = handle_deref.Write(out.data);
+        const auto result = CaptureCall([&] {
+            if(direction == Direction::BackwardData)
+                return miopenConvolutionBackwardData(handle,
+                                                     &kOne,
+                                                     &out.desc,
+                                                     out_dev.get(),
+                                                     &weights.desc,
+                                                     weights_dev.get(),
+                                                     c,
+                                                     miopenConvolutionBwdDataAlgoGEMM,
+                                                     &kZero,
+                                                     &in.desc,
+                                                     in_dev.get(),
+                                                     nullptr,
+                                                     0);
+            return miopenConvolutionBackwardWeights(handle,
+                                                    &kOne,
+                                                    &out.desc,
+                                                    out_dev.get(),
+                                                    &in.desc,
+                                                    in_dev.get(),
+                                                    c,
+                                                    miopenConvolutionBwdWeightsAlgoGEMM,
+                                                    &kZero,
+                                                    &weights.desc,
+                                                    weights_dev.get(),
+                                                    nullptr,
+                                                    0);
+        });
+        handle_deref.Finish();
+        return result;
+    };
+
     const float two = 2.0f;
     expect_declined_because(forward(&two, &kZero, x, w, conv.handle, y),
                             "supports only alpha=1, beta=0",
@@ -1249,6 +1313,25 @@ TEST_F(GPU_HipdnnShimConvDeclined_FP32, UnsupportedProblemsAreDeclinedWithReason
                                 "vectorized tensor layouts");
     }
 
+    for(const int cast_on : {0, 1, 2})
+    {
+        tensor<float> cast_x  = x;
+        tensor<float> cast_w  = w;
+        tensor<float> cast_y  = y;
+        tensor<float>& casted = cast_on == 0 ? cast_x : cast_on == 1 ? cast_w : cast_y;
+        ASSERT_EQ(miopenSetTensorCastType(&casted.desc, miopenFloat8_fnuz), miopenStatusSuccess);
+        expect_declined_because(forward(&kOne, &kZero, cast_x, cast_w, conv.handle, cast_y),
+                                "tensor cast type");
+    }
+
+    {
+        // Equal to the data type still counts as set.
+        tensor<float> cast_x = x;
+        ASSERT_EQ(miopenSetTensorCastType(&cast_x.desc, miopenFloat), miopenStatusSuccess);
+        expect_declined_because(forward(&kOne, &kZero, cast_x, w, conv.handle, y),
+                                "tensor cast type");
+    }
+
     {
         // Only a dim of length 1 has the large stride, so the buffers stay small.
         const std::size_t above_int_max =
@@ -1261,12 +1344,88 @@ TEST_F(GPU_HipdnnShimConvDeclined_FP32, UnsupportedProblemsAreDeclinedWithReason
     }
 
     {
+        // 4 input channels with 2 groups need 2 weight channels, not 4. MIOpen skips this check
+        // for NHWC and 3-D layouts. Every direction reads x and w in its own roles, so each is
+        // run.
+        struct MismatchCase
+        {
+            miopenTensorLayout_t layout;
+            std::vector<std::size_t> x_lengths;
+            std::vector<std::size_t> w_lengths;
+            ConvGeometry geometry;
+        };
+        const ConvGeometry geometry_2d{{1, 1}, {1, 1}, {1, 1}, 2};
+        const ConvGeometry geometry_3d{{1, 1, 1}, {1, 1, 1}, {1, 1, 1}, 2};
+        for(const MismatchCase& mismatch :
+            {MismatchCase{miopenTensorNCHW, {2, 4, 8, 8}, {4, 4, 3, 3}, geometry_2d},
+             MismatchCase{miopenTensorNHWC, {2, 4, 8, 8}, {4, 4, 3, 3}, geometry_2d},
+             MismatchCase{miopenTensorNCDHW, {2, 4, 5, 5, 5}, {4, 4, 3, 3, 3}, geometry_3d},
+             MismatchCase{miopenTensorNDHWC, {2, 4, 5, 5, 5}, {4, 4, 3, 3, 3}, geometry_3d},
+             // 3 output channels do not divide into 2 groups.
+             MismatchCase{miopenTensorNCHW, {2, 4, 8, 8}, {3, 2, 3, 3}, geometry_2d}})
+        {
+            OwnedConvDescriptor grouped;
+            ASSERT_NO_FATAL_FAILURE(
+                InitConvDescriptor(grouped, miopenConvolution, mismatch.geometry));
+            for(const auto direction : kAllDirections)
+            {
+                tensor<float> mismatch_x{mismatch.layout, mismatch.x_lengths};
+                tensor<float> mismatch_w{mismatch.layout, mismatch.w_lengths};
+                // The decline comes before shapes are used.
+                tensor<float> mismatch_y{mismatch.layout, mismatch.x_lengths};
+                expect_declined_because(
+                    run_direction(direction, grouped.handle, mismatch_x, mismatch_w, mismatch_y),
+                    "channel counts do not fit the group count");
+            }
+        }
+
+        // Transposed, where the group check reads the tensors in the ordinary roles: with 2
+        // groups and 2 weight channels per group, the 6-channel y is the one that does not fit.
+        OwnedConvDescriptor transposed;
+        ASSERT_NO_FATAL_FAILURE(InitConvDescriptor(transposed, miopenTranspose, geometry_2d));
+        for(const auto direction : kAllDirections)
+        {
+            tensor<float> transposed_x{std::vector<std::size_t>{2, 4, 8, 8}};
+            tensor<float> transposed_w{std::vector<std::size_t>{4, 2, 3, 3}};
+            tensor<float> transposed_y{std::vector<std::size_t>{2, 6, 8, 8}};
+            expect_declined_because(
+                run_direction(
+                    direction, transposed.handle, transposed_x, transposed_w, transposed_y),
+                "channel counts do not fit the group count");
+        }
+    }
+
+    {
+        // The provider declines a non-packed tensor of a grouped convolution. MIOpen's naive
+        // solvers take the group stride from the batch stride and return wrong values for it, in
+        // every direction. x is a 4-channel slice of an 8-channel tensor.
         OwnedConvDescriptor grouped;
-        ASSERT_NO_FATAL_FAILURE(InitConvDescriptor(grouped));
-        ASSERT_EQ(miopenSetConvolutionGroupCount(grouped.handle, 2), miopenStatusSuccess);
-        tensor<float> grouped_w{4, 2, 3, 3};
-        expect_declined_because(forward(&kOne, &kZero, x, grouped_w, grouped.handle, y),
-                                "grouped convolution is not forwarded");
+        ASSERT_NO_FATAL_FAILURE(InitConvDescriptor(
+            grouped, miopenConvolution, ConvGeometry{{1, 1}, {1, 1}, {1, 1}, 2}));
+        for(const auto direction : kAllDirections)
+        {
+            tensor<float> sliced_x{std::vector<std::size_t>{2, 4, 8, 8},
+                                   std::vector<std::size_t>{512, 64, 8, 1}};
+            tensor<float> grouped_w{std::vector<std::size_t>{4, 2, 3, 3}};
+            tensor<float> grouped_y{std::vector<std::size_t>{2, 4, 8, 8}};
+            expect_declined_because(
+                run_direction(direction, grouped.handle, sliced_x, grouped_w, grouped_y),
+                "No engine configurations available");
+        }
+
+        // A batch-1 output that is a channel slice of an 8-channel tensor looks packed, because a
+        // size-1 axis adds nothing to the span. The naive forward solver reads its batch stride
+        // as the group stride and writes past the tensor.
+        for(const auto direction : kAllDirections)
+        {
+            tensor<float> single_x{std::vector<std::size_t>{1, 4, 6, 6}};
+            tensor<float> single_w{std::vector<std::size_t>{4, 2, 3, 3}};
+            tensor<float> sliced_y{std::vector<std::size_t>{1, 4, 6, 6},
+                                   std::vector<std::size_t>{288, 36, 6, 1}};
+            expect_declined_because(
+                run_direction(direction, grouped.handle, single_x, single_w, sliced_y),
+                "No engine configurations available");
+        }
     }
 
     {
@@ -1297,13 +1456,23 @@ TEST_F(GPU_HipdnnShimConvDeclined_FP32, UnsupportedProblemsAreDeclinedWithReason
     }
 
     {
+        // The fused entry point has no transposed form.
         OwnedConvDescriptor transposed;
         ASSERT_NO_FATAL_FAILURE(InitConvDescriptor(transposed, miopenTranspose));
-        std::vector<std::size_t> transposed_lengths;
-        ASSERT_NO_FATAL_FAILURE(OutputLengths(transposed.handle, x, w, transposed_lengths));
-        tensor<float> transposed_y{transposed_lengths};
-        expect_declined_because(forward(&kOne, &kZero, x, w, transposed.handle, transposed_y),
-                                "transposed convolution is not forwarded");
+        CallResult transposed_fused;
+        ASSERT_NO_FATAL_FAILURE(
+            RunFused(&kZero, miopenActivationRELU, transposed_fused, transposed.handle));
+        expect_declined_because(transposed_fused, "transposed fused convolution");
+    }
+
+    {
+        // The weights have 3 channels, so an ungrouped call does not fit the 4 input channels.
+        tensor<float> narrow_w{std::vector<std::size_t>{4, 3, 3, 3}};
+        const FusedTensors problem{x, narrow_w, y};
+        CallResult mismatched_fused;
+        ASSERT_NO_FATAL_FAILURE(
+            RunFused(&kZero, miopenActivationRELU, mismatched_fused, nullptr, &problem));
+        expect_declined_because(mismatched_fused, "channel counts do not fit the group count");
     }
 
     struct AttributeCase
@@ -1336,6 +1505,46 @@ TEST_F(GPU_HipdnnShimConvDeclined_FP32, UnsupportedProblemsAreDeclinedWithReason
     CallResult fused;
     ASSERT_NO_FATAL_FAILURE(RunFused(nullptr, miopenActivationRELU, fused));
     expect_declined_because(fused, "alpha2 is null");
+}
+
+// A grouped fused call is served where a MIOpen fused solver handles groups (the CK ones), and
+// declined where none does, as on gfx1030, where only ConvHipDirectFwdFused applies. It must
+// never run on a solver that ignores the group count and return wrong values.
+TEST_F(GPU_HipdnnShimConvDeclined_FP32, GroupedFusedIsServedCorrectlyOrDeclined)
+{
+    if(!ForwardingEnabled())
+        return;
+
+    const ConvGeometry geometry{{1, 1}, {1, 1}, {1, 1}, 2};
+    OwnedConvDescriptor grouped;
+    ASSERT_NO_FATAL_FAILURE(InitConvDescriptor(grouped, miopenConvolution, geometry));
+    tensor<float> grouped_w{std::vector<std::size_t>{4, 2, 3, 3}};
+    grouped_w.generate(tensor_elem_gen_integer{17});
+    tensor<float> grouped_y{y.desc.GetLengths()};
+    const FusedTensors problem{x, grouped_w, grouped_y};
+
+    CallResult result;
+    ASSERT_NO_FATAL_FAILURE(RunFused(
+        &kZero, miopenActivationRELU, result, grouped.handle, &problem, /*read_back=*/true));
+    if(result.status != miopenStatusSuccess)
+    {
+        EXPECT_EQ(result.status, miopenStatusUnsupportedOp) << result.message;
+        ExpectForwardedDecline(result, "");
+        return;
+    }
+
+    tensor<float> reference{grouped_y.desc};
+    cpu_convolution_forward(geometry.pads.size(),
+                            x,
+                            grouped_w,
+                            reference,
+                            geometry.pads,
+                            geometry.strides,
+                            geometry.dilations,
+                            geometry.groups);
+    for(auto& value : reference.data)
+        value = std::max(value, 0.0f);
+    CheckWithinTolerance(reference, grouped_y, "grouped fused result");
 }
 
 // Runs in both modes: for an activation other than ReLU, the forwarded path must return the

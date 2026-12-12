@@ -4,8 +4,10 @@
 # StreamK dynamic split tiles with uniform summation order off, forced through
 # the debug overrides to split only the first 100 tiles of each problem into
 # 16 parts: whole and split tiles in one launch, partial indices past the whole
-# tiles and across batches, on the dynamic path, reduced by the arrival
-# fixup. Repeated launches reuse the arrival counters before validation.
+# tiles and across batches, on the dynamic path. A partial split is reduced by
+# the arrival fixup; the 12-tile problem splits every tile, so on the Hybrid
+# fork it takes the parallel reduction. Repeated launches reuse the arrival
+# counters before validation.
 # 100 x 16 partials fit the flag region; sk_dynamic_split_overrides_flagcap.yaml
 # covers an override that does not.
 TestParameters:
