@@ -28,6 +28,88 @@
 #include "tuning_helper.h"
 #include <numeric>
 
+void Transpose1DNode::BuildTree_internal(SchemeTreeVec&)
+{
+    if(inStride[0] != 1)
+    {
+        auto transpose    = NodeFactory::CreateNodeFromScheme(CS_KERNEL_TRANSPOSE, this);
+        transpose->length = length;
+        std::swap(transpose->length[0], transpose->length[1]);
+        transpose->dimension = 2;
+        transpose->SetTransposeOutputLength();
+        if(outStride[0] != 1)
+            transpose->allowedOutBuf = OB_TEMP;
+        childNodes.emplace_back(std::move(transpose));
+    }
+
+    NodeMetaData rowData(this);
+    rowData.length = length;
+    auto row       = NodeFactory::CreateExplicitNode(rowData, this);
+    if(outStride[0] != 1)
+        row->allowedOutBuf = OB_TEMP;
+    row->RecursiveBuildTree();
+    childNodes.emplace_back(std::move(row));
+
+    if(outStride[0] != 1)
+    {
+        auto transpose       = NodeFactory::CreateNodeFromScheme(CS_KERNEL_TRANSPOSE, this);
+        transpose->length    = length;
+        transpose->dimension = 2;
+        // Buffer assignment needs this footprint before AssignParams runs.
+        transpose->outStride = outStride;
+        transpose->SetTransposeOutputLength();
+        childNodes.emplace_back(std::move(transpose));
+    }
+}
+
+void Transpose1DNode::AssignParams_internal()
+{
+    const bool transposeIn  = inStride[0] != 1;
+    const bool transposeOut = outStride[0] != 1;
+    const bool scratchInput = transposeIn && childNodes.front()->obOut == OB_TEMP;
+    auto&      row          = childNodes[transposeIn ? 1 : 0];
+
+    // Packed rows in scratch, or the user's row layout if the first transpose
+    // can write to the output buffer and the FFT can run there in place.
+    std::vector<size_t> packedStride;
+    size_t              packedDist = 1;
+    if(scratchInput || transposeOut)
+    {
+        packedStride.reserve(length.size());
+        for(auto len : length)
+        {
+            packedStride.push_back(packedDist);
+            packedDist *= len;
+        }
+    }
+
+    row->inStride = transposeIn ? (scratchInput ? packedStride : outStride) : inStride;
+    row->iDist    = transposeIn ? (scratchInput ? packedDist : oDist) : iDist;
+    if(transposeIn)
+    {
+        auto& transpose      = childNodes.front();
+        transpose->inStride  = inStride;
+        transpose->outStride = row->inStride;
+        transpose->iDist     = iDist;
+        transpose->oDist     = row->iDist;
+        std::swap(transpose->inStride[0], transpose->inStride[1]);
+        std::swap(transpose->outStride[0], transpose->outStride[1]);
+    }
+
+    row->outStride = transposeOut ? packedStride : outStride;
+    row->oDist     = transposeOut ? packedDist : oDist;
+    row->AssignParams();
+
+    if(transposeOut)
+    {
+        auto& transpose      = childNodes.back();
+        transpose->inStride  = row->outStride;
+        transpose->outStride = outStride;
+        transpose->iDist     = row->oDist;
+        transpose->oDist     = oDist;
+    }
+}
+
 /*****************************************************
  * L1D_TRTRT  *
  *****************************************************/
@@ -958,10 +1040,14 @@ void SBCCNode::TuneDirectRegType()
 
 void SBCCNode::InitIntrinsicMode()
 {
-    // 1. General rejections: (Guard) cases we definitely can't use buffer instruction
+    // 1. General rejections: (Guard) buffer instructions use 32-bit byte offsets, so check
+    //    the full accessed footprint (not just iDist * batch, which CollapseContiguousDims
+    //    can shrink below stride[0] * length[0]).
     // 2. half precision has not been tested yet, disable it for now.
-    if(((uint64_t)iDist * batch * complex_type_size(precision) >= 0xFFFFFFFF)
-       || ((uint64_t)oDist * batch * complex_type_size(precision) >= 0xFFFFFFFF)
+    const auto elemSize = complex_type_size(precision);
+    if(((static_cast<uint64_t>(MaxKernelIndex(io_data_label::INPUT)) + 1) * elemSize >= 0xFFFFFFFF)
+       || ((static_cast<uint64_t>(MaxKernelIndex(io_data_label::OUTPUT)) + 1) * elemSize
+           >= 0xFFFFFFFF)
        || (precision == rocfft_precision_half))
     {
         intrinsicMode = IntrinsicAccessType::DISABLE_BOTH;
@@ -1255,10 +1341,13 @@ void SBCRNode::TuneDirectRegType()
 
 void SBCRNode::InitIntrinsicMode()
 {
-    // 1. General rejections: (Guard) cases we definitely can't use buffer instruction
+    // 1. General rejections: (Guard) buffer instructions use 32-bit byte offsets, so check
+    //    the full accessed footprint (not just iDist * batch).
     // 2. half precision has not been tested yet, disable it for now.
-    if(((uint64_t)iDist * batch * complex_type_size(precision) >= 0xFFFFFFFF)
-       || ((uint64_t)oDist * batch * complex_type_size(precision) >= 0xFFFFFFFF)
+    const auto elemSize = complex_type_size(precision);
+    if(((static_cast<uint64_t>(MaxKernelIndex(io_data_label::INPUT)) + 1) * elemSize >= 0xFFFFFFFF)
+       || ((static_cast<uint64_t>(MaxKernelIndex(io_data_label::OUTPUT)) + 1) * elemSize
+           >= 0xFFFFFFFF)
        || (precision == rocfft_precision_half))
     {
         intrinsicMode = IntrinsicAccessType::DISABLE_BOTH;
