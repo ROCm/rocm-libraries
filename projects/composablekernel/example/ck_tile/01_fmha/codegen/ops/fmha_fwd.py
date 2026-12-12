@@ -1051,7 +1051,8 @@ class FmhaFwdTileSize:
     def trait_occupancy(self) -> int:
         """The occupancy field of the instance's fmha_fwd_traits_, which keeps the instances
         of tiles alike in every other field apart: a head-cluster tile's is
-        HEAD_CLUSTER_TRAIT_OCCUPANCY + its size (its kernel keeps the tile's occupancy)."""
+        HEAD_CLUSTER_TRAIT_OCCUPANCY + its size (its kernel keeps the tile's occupancy).
+        """
         if self.F_head_cluster:
             return HEAD_CLUSTER_TRAIT_OCCUPANCY + self.F_head_cluster
         return self.F_occupancy
@@ -1264,7 +1265,8 @@ def qr_tdm_pingpong_tile_takes(tile, pipeline, dtype, hdim) -> bool:
     - bias or ALiBi, sink tokens and FP8's scale kinds other than per-tensor are generated
       with the sequence padding only (spad, skpad), which takes aligned lengths too;
     - head-dim padding without sequence padding is generated only where the tile pads the
-      head dim itself (MX's staged head dims); the fully padded instance serves the rest."""
+      head dim itself (MX's staged head dims); the fully padded instance serves the rest.
+    """
     fallback = str(tile.F_constraint) == "true"
     decode = tile.F_bm0 == 16
     general_decode = decode and tile.F_role != "decode_long"
@@ -2764,7 +2766,7 @@ GFX125_QR_TDM_PINGPONG_MX_DECODE_SECOND_ROUND = {(64, 64): 5}
 
 def gfx125_qr_tdm_pingpong_fp8_decode_grid(hdim_pair, pipeline) -> str:
     """The grids an fp8-family qr_tdm_pingpong 16-row instance takes.
-    - Unmerged GQA at the tile's own head dims, without a bias (its merged rows pass 16,
+    - Unmerged GQA at the tile's own head dims (its merged rows pass 16,
       and the pipelines behind fold them into a longer tile, one block a KV head): a single
       round of blocks, a block a query head. The padded instance takes the same line at
       those head dims, and any grid at the smaller ones, which the pipelines behind do not
@@ -2776,7 +2778,7 @@ def gfx125_qr_tdm_pingpong_fp8_decode_grid(hdim_pair, pipeline) -> str:
     mx = p.F_qscale == "mx"
     blocks = GFX125_QR_TDM_PINGPONG_FP8_DECODE_BLOCKS_A_CU.get(hdim_pair, 1)
     grids = []
-    if not merged and p.F_bias == "no":
+    if not merged:
         hdim, hdim_v = hdim_pair
         smaller = (
             f"a.hdim_q != {hdim} || a.hdim_v != {hdim_v} || " if p.F_dpad == "t" else ""
