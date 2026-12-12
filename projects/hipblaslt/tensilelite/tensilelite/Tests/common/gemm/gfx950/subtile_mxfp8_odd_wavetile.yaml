@@ -1,0 +1,136 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# MXFP8 subtile kernels with an odd MIWaveTile of 3 or more (gfx950).
+#
+# An odd number of 16-row MMA tiles per wave does not fill whole 32-row MX-scale
+# swizzle groups.  Two schemes serve such a dimension:
+#   "perm"     one wave in the dimension: aligned scale reads plus a byte fix-up
+#              for a workgroup that starts in the second half of a group;
+#   "modtile"  two or more waves: each wave owns whole groups and one "mod"
+#              tile behind them, in the global read, the stores and the edge
+#              guards.
+# The kernels below take "perm" on M, on both dimensions and read in pieces
+# (13 tiles), and "modtile" on M, on N and on both, at DepthU 256
+# (single-period, Stream-K), with float32 and bf16 destinations.
+# The epilogue vectors (bias, ScaleAlphaVec) of these kernels are in
+# subtile_mxfp8_odd_wavetile_bias_sav.yaml, which needs other data.
+#
+# Problem sizes: several macrotiles with a partial last one in M and N (also
+# sizes that are not a multiple of 16), so that the last workgroup ends inside a
+# wave's pair part or on its mod tile, and K with and without a tail.  K stays
+# at or below 2304: TrigSin data with a float32 destination fails from
+# cancellation at deeper K on any kernel.
+#
+# A, B: TrigSin (a wrong scale byte or a wrong tile's scale changes the result;
+# random data with constant scales would not see it).  Beta is not zero, so the
+# load of C at a mod tile is exercised.  The float32 groups are the strict ones:
+# the client's bf16 tolerance lets a 20% error pass.
+
+TestParameters:
+  marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250, skip-gfx1250-strict]
+
+GlobalParameters:
+  SyncsPerBenchmark: 0
+  NumElementsToValidate: -1
+  MinimumRequiredVersion: 5.0.0
+  PrintLevel: 3
+  Device: 0
+  CMakeBuildType: Release
+  KernelTime: True
+  MaxWorkspaceSize: 13421772800
+  DataInitTypeA: 12
+  DataInitTypeB: 12
+  DataInitTypeC: 3
+  DataInitTypeAlpha: 1
+  DataInitTypeBeta: 2
+  DataInitTypeMXSA: 3
+  DataInitTypeMXSB: 3
+  MXScaleFormat: 1
+  BoundsCheck: 0
+  KeepBuildTmp: True
+  RotatingBufferSize: 0
+  PrintSolutionRejectionReason: True
+
+BenchmarkProblems:
+  ########################################
+  # 1) float32 destination, DepthU 256 (single-period, PGR1, Stream-K)
+  ########################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: true
+      TransposeB: false
+      UseBeta: True
+      Batched: True
+      ActivationFuncCall: True
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 5, 5, 1, 1]   # MT80x80    "perm" on M and N
+          - [16, 16, 128, 1, 1, 7, 8, 1, 2]   # MT112x256  "perm" on M
+          - [16, 16, 128, 1, 1, 13, 4, 1, 2]  # MT208x128  "perm" on M, read in two pieces
+          - [16, 16, 128, 1, 1, 5, 4, 2, 2]   # MT160x128  "modtile" on M
+          - [16, 16, 128, 1, 1, 4, 5, 2, 2]   # MT128x160  "modtile" on N
+          - [16, 16, 128, 1, 1, 5, 5, 2, 2]   # MT160x160  "modtile" on M and N
+        - PrefetchGlobalRead: [1]
+        - PrefetchLocalRead: [1]
+        - DepthU: [256]
+        - ScheduleIterAlg: [3]
+        - DirectToLds: [1]
+        - TileProcessingStrategy: [StreamK]
+        - WorkAssignment: [StaticGrid]
+        - StaggerU: [0]
+        - UseSubtileImpl: [true]
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [416, 320, 1, 512]   # K = 2 * DepthU
+          - Exact: [368, 304, 1, 800]   # partial last macrotile in M and N, K = 3 * DepthU + 32
+          - Exact: [209, 131, 1, 352]   # sizes that are not a multiple of 16, K = DepthU + 96
+          - Exact: [160, 160, 1, 2304]  # few macrotiles, deep K: Stream-K splits a tile's K range
+  ########################################
+  # 2) bf16 destination, DepthU 256
+  ########################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: b
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: true
+      TransposeB: false
+      UseBeta: True
+      Batched: True
+      ActivationFuncCall: True
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 13, 4, 1, 2]  # MT208x128  "perm" on M, read in two pieces
+          - [16, 16, 128, 1, 1, 5, 5, 2, 2]   # MT160x160  "modtile" on M and N
+        - PrefetchGlobalRead: [1]
+        - PrefetchLocalRead: [1]
+        - DepthU: [256]
+        - ScheduleIterAlg: [3]
+        - DirectToLds: [1]
+        - TileProcessingStrategy: [StreamK]
+        - WorkAssignment: [StaticGrid]
+        - StaggerU: [0]
+        - UseSubtileImpl: [true]
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [416, 320, 1, 512]
+          - Exact: [368, 304, 1, 800]
+          - Exact: [209, 131, 1, 352]

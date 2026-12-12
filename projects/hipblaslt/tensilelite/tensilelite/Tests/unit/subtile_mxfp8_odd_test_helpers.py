@@ -1,6 +1,12 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Solution template shared by the mxfp8 subtile tests (gfx950)."""
+"""Solution template and kernel emission shared by the odd MIWaveTile mxfp8 subtile tests (gfx950)."""
+
+import shutil
+
+import pytest
+
+from tensilelite.SolutionStructs.Solution import Solution
 
 
 def make_params(gfx950_iim, mi, depth_u, **over):
@@ -34,3 +40,49 @@ def make_params(gfx950_iim, mi, depth_u, **over):
     params.update(matrixInstructionToMIParameters(
         mi, isa, params["WavefrontSize"], problem_type, params["WorkGroup"], gfx950_iim))
     return params
+
+
+# The path a test takes when it names no DepthU: the single-period one.
+_DEFAULT_PATH = dict(depth_u=256, PrefetchGlobalRead=1, PrefetchLocalRead=1)
+
+
+def solve(gfx950_iim, assembler, mi, depth_u=None, **over):
+    if depth_u is None:
+        over = dict(_DEFAULT_PATH, **over)
+        depth_u = over.pop("depth_u")
+    params = make_params(gfx950_iim, mi, depth_u, **over)
+    return Solution(params, False, True, False, assembler, gfx950_iim)
+
+
+def emit(gfx950_iim, assembler, mi, depth_u=None, **over):
+    if depth_u is None:
+        over = dict(_DEFAULT_PATH, **over)
+        depth_u = over.pop("depth_u")
+    from tensilelite.Toolchain.Validators import validateToolchain
+    cxx = validateToolchain("amdclang++")
+    if not cxx or not shutil.which(cxx):
+        pytest.skip("gfx950 assembly toolchain (amdclang++) unavailable")
+
+    from tensilelite.create_library.run import (
+        generateKernelObjectsFromSolutions, processKernelSource)
+    from tensilelite.KernelWriterAssembly import KernelWriterAssembly
+    from tensilelite.Common.Types import DebugConfig
+    import rocisa
+
+    sol = solve(gfx950_iim, assembler, mi, depth_u=depth_u, **over)
+    assert sol.get("Valid"), f"solution rejected: mi={mi} depth_u={depth_u}"
+    assert bool(sol.get("_DualPeriodMXFP8")) == (depth_u == 128)
+    for kernel in generateKernelObjectsFromSolutions([sol]):
+        ri = rocisa.rocIsa.getInstance()
+        ri.init(tuple(kernel["ISA"]), shutil.which(cxx))
+        ri.setKernel(tuple(kernel["ISA"]), kernel["WavefrontSize"])
+        kernel["BaseName"] = "odd_mxfp8_probe"
+        try:
+            kernel.duplicate = False
+        except Exception:
+            pass
+        kwa = KernelWriterAssembly(assembler, DebugConfig())
+        res = processKernelSource(kwa, ri.getData(), ri.getOutputOptions(), False, kernel)
+        assert res.err == 0, f"odd mxfp8 codegen failed (err={res.err}) mi={mi}"
+        return res.src.decode(errors="replace") if isinstance(res.src, (bytes, bytearray)) else res.src
+    pytest.fail("no kernel object generated")
