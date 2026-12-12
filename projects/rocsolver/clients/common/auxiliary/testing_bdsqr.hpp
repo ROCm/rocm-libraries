@@ -155,13 +155,30 @@ void bdsqr_initData(const rocblas_handle handle,
         rocblas_init<S>(hD, true);
         rocblas_init<S>(hE, false);
 
-        // Adding possible gaps to fully test the algorithm.
-        for(rocblas_int i = 0; i < n - 1; ++i)
+        /** Adding gaps to fully test the algorithm implementation:
+            - If 1 < n < 7 and even, then the matrix is diagonal. 
+            - if 1 < n < 7 and odd, 2x2 split-blocks are created until the 
+            last diagonal element is isolated. 
+            - If n >= 7, gaps are added randomly. **/
+        if(n == 2 || n == 4 || n == 6)
         {
-            hE[0][i] -= 5;
-            hD[0][i] -= 4;
+            for(rocblas_int i = 0; i < n - 1; ++i)
+                hE[0][i] = S(0);
         }
-        hD[0][n - 1] -= 4;
+        else if(n == 3 || n == 5)
+        {
+            for(rocblas_int i = 1; i < n - 1; i += 2)
+                hE[0][i] = S(0);
+        }
+        else
+        { 
+            for(rocblas_int i = 0; i < n - 1; ++i)
+            {
+                hE[0][i] -= 5;
+                hD[0][i] -= 4;
+            }
+            hD[0][n - 1] -= 4;
+        }
 
         // (Forcing non-convergence expecting lapack and rocsolver to give
         // the same orthogonal equivalent matrix is not possible. Testing
