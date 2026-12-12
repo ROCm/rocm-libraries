@@ -92,6 +92,7 @@ from rocke.helpers.attention import (
     pv32_v_load_paired,
     dequant_fp8x8_to_dtype,
 )
+from rocke.helpers.attention_band import is_band_bound_below_i32_far
 from rocke.helpers.schedule import MFMA, VALU, TRANS, DS_READ
 from rocke.helpers.spec import align_up as _align_up
 from kernels.common.attention_dense_spec import (
@@ -370,6 +371,17 @@ class Gfx950AttentionDenseSpec(_AttentionDenseSpecBase):
                 f"right_bound must be >= 0 (causal=False is the unbounded side), "
                 f"got {self.right_bound}"
             )
+        # 2**30 is a safe cap: head_size in {64, 128} and preflight keeps
+        # B*Sq*Hq*D < 2**31, so the max padded query row is < 2**25 + block_m
+        # and q + right_bound < 2**31; seqlen_kv < 2**25, so no legal shape
+        # loses a key to the cap.
+        ok, why = is_band_bound_below_i32_far(
+            "right_bound",
+            self.right_bound,
+            unbounded_hint="causal=False for an unbounded right side",
+        )
+        if not ok:
+            raise ValueError(why)
         if self.right_bound > 0:
             if not self.causal:
                 raise ValueError("right_bound > 0 requires causal=True")

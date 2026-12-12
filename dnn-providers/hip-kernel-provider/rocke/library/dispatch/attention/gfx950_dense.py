@@ -147,6 +147,10 @@ def _dense_band(req: AttentionRequest) -> Tuple[bool, int, bool]:
     causal = band.right_bound is not None
     right_bound = band.right_bound or 0
     if band.top_left or sq == sk:
+        if causal and right_bound >= sk - 1:
+            # Top-left: row 0 already sees key R >= sk - 1, so every row sees every
+            # key; the non-causal body computes the same (window included).
+            return False, 0, False
         return causal, right_bound, False  # the diagonals coincide, or top-left
     # Bottom-right alignment with seqlen_q != seqlen_k.
     if not causal:
