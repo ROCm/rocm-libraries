@@ -128,8 +128,8 @@ Gfx942Unified3dSegmentArguments argumentsFor(const ArgumentsRow& row)
 
 TEST(TestGfx942AttentionUnified3dArguments, MatchesRockeOnEveryGeneratedRow)
 {
-    // BHSD x3, BSHD x3, padded row x2, padded capacity x1, mixed K-vs-V x3.
-    ASSERT_EQ(std::size(ARGUMENTS_TABLE), 12u);
+    // BHSD x4, BSHD x4, padded row x2, padded capacity x1, mixed K-vs-V x3.
+    ASSERT_EQ(std::size(ARGUMENTS_TABLE), 14u);
     for(const auto& row : ARGUMENTS_TABLE)
     {
         SCOPED_TRACE(row.label);

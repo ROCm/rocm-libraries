@@ -10,6 +10,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -70,9 +71,11 @@ TEST(TestGfx942AttentionUnified3dMatchers, AcceptsNoMaskAndBottomRightCausal)
 
 TEST(TestGfx942AttentionUnified3dMatchers, AcceptsBf16AndEveryHeadSizeAndGqaRatio)
 {
+    const std::vector<int64_t> narrowRatios{1, 2, 3, 4, 5, 6, 7, 8, 16};
+    const std::vector<int64_t> d256Ratios{1, 2, 4, 8, 16};
     for(const int64_t headSize : {64, 128, 256})
     {
-        for(const int64_t ratio : {1, 2, 4, 8, 16})
+        for(const int64_t ratio : headSize == 256 ? d256Ratios : narrowRatios)
         {
             auto spec = base();
             spec.dataType = data_objects::DataType::BFLOAT16;
@@ -277,19 +280,36 @@ TEST(TestGfx942AttentionUnified3dMatchers, DeclinesMoreThanOneQueryToken)
 
 TEST(TestGfx942AttentionUnified3dMatchers, DeclinesUnsupportedHeadSizesAndGqaRatios)
 {
+    // rocKE admits 192 at every ratio; the catalog builds none of it.
     for(const int64_t headSize : {32, 96, 192, 512})
     {
-        auto spec = base();
-        spec.headSize = headSize;
-        EXPECT_FALSE(graphMatches(spec)) << "D" << headSize;
+        for(const int64_t ratio : {1, 3, 4, 16})
+        {
+            auto spec = base();
+            spec.headSize = headSize;
+            spec.numKvHeads = 2;
+            spec.numQueryHeads = 2 * ratio;
+            EXPECT_FALSE(graphMatches(spec)) << "D" << headSize << " ratio " << ratio;
+        }
     }
-    for(const auto& [hq, hkv] :
-        std::vector<std::pair<int64_t, int64_t>>{{12, 4}, {32, 1}, {64, 2}, {6, 4}, {8, 16}})
+    // D128: ratios 9 to 15 and past 16, non-dividing pairs, Hkv > Hq.
+    for(const auto& [hq, hkv] : std::vector<std::pair<int64_t, int64_t>>{
+            {72, 8}, {18, 2}, {15, 1}, {32, 1}, {64, 2}, {6, 4}, {8, 16}})
     {
         auto spec = base();
         spec.numQueryHeads = hq;
         spec.numKvHeads = hkv;
-        EXPECT_FALSE(graphMatches(spec)) << hq << "/" << hkv;
+        EXPECT_FALSE(graphMatches(spec)) << "D128 " << hq << "/" << hkv;
+    }
+    // D256 ships only ratios 1, 2, 4, 8 and 16.
+    for(const auto& [hq, hkv] :
+        std::vector<std::pair<int64_t, int64_t>>{{24, 8}, {40, 8}, {12, 2}, {28, 4}, {72, 8}})
+    {
+        auto spec = base();
+        spec.headSize = 256;
+        spec.numQueryHeads = hq;
+        spec.numKvHeads = hkv;
+        EXPECT_FALSE(graphMatches(spec)) << "D256 " << hq << "/" << hkv;
     }
 }
 
@@ -446,7 +466,7 @@ TEST(TestGfx942AttentionUnified3dMatchers, KernelMatchAcceptsEveryHeadPairOfItsR
         ASSERT_TRUE(graphMatches(spec)) << hq << "/" << hkv;
         EXPECT_TRUE(kernelMatchesGraph(spec, KernelSpec{})) << hq << "/" << hkv;
     }
-    for(const int64_t ratio : {1, 2, 8, 16})
+    for(const int64_t ratio : {1, 2, 3, 5, 6, 7, 8, 16})
     {
         auto spec = base();
         spec.numKvHeads = 2;
@@ -485,13 +505,37 @@ TEST(TestGfx942AttentionUnified3dMatchers, KernelMatchDeclinesMalformedRecords)
     kernel = KernelSpec{};
     kernel.numSegments = 0;
     EXPECT_FALSE(kernelMatchesGraph(base(), kernel)) << "num_segments 0";
-    for(const int64_t ratio : {0, -4, 3, 32})
+    for(const int64_t ratio : {0, -4, 9, 15, 32})
     {
         kernel = KernelSpec{};
         kernel.numQueriesPerKv = ratio;
         EXPECT_FALSE(kernelMatchesGraph(base(), kernel))
             << "num_queries_per_kv " << ratio << " is not a supported GQA ratio";
     }
+    // A record outside the shipped cells, checked against a graph of its own head size and
+    // ratio so only the cell rule can decline it (graph_match would refuse such a graph, so
+    // the tokens are bound through base(), whose operands carry the same UIDs).
+    const auto baseGraph = fixture(base());
+    const auto baseBound = matchesGraph(PACK, baseGraph.context());
+    ASSERT_TRUE(baseBound.has_value());
+    const auto recordMatchesItsOwnShape = [&](int64_t headSize, int64_t ratio) {
+        auto spec = base();
+        spec.headSize = headSize;
+        spec.numQueryHeads = ratio * spec.numKvHeads;
+        const auto graph = fixture(spec);
+        KernelSpec record;
+        record.headSize = headSize;
+        record.numQueriesPerKv = ratio;
+        return matchesKernel(PACK, graph.context(), makeKernel(record), *baseBound);
+    };
+    EXPECT_TRUE(recordMatchesItsOwnShape(128, 3)) << "D128 ratio 3 is a shipped cell";
+    for(const int64_t ratio : {3, 5, 6, 7})
+    {
+        EXPECT_FALSE(recordMatchesItsOwnShape(256, ratio))
+            << "D256 num_queries_per_kv " << ratio << " is not a shipped cell";
+    }
+    EXPECT_FALSE(recordMatchesItsOwnShape(192, 4)) << "head_size 192 is not a shipped cell";
+    EXPECT_FALSE(recordMatchesItsOwnShape(128, 12)) << "ratio 12 is not a shipped cell";
 
     const auto graph = fixture(base());
     const auto bound = matchesGraph(PACK, graph.context());
@@ -565,6 +609,46 @@ TEST(TestGfx942AttentionUnified3dMatchers, PrepareRefusesACandidateWhoseIndicesW
     const std::string control = prepareFailure(spec, kernel);
     ASSERT_FALSE(control.empty()) << "prepare() cannot succeed without an archive";
     EXPECT_EQ(control.find(MARKER), std::string::npos) << control;
+}
+
+/// A head pair that does not divide floors onto a shipped ratio (25 / 8 = 3) and would leave a
+/// query head unwritten, so kernel match and prepare() refuse it themselves. Graph match refuses
+/// it first, so the tokens are bound through base(), whose operands carry the same UIDs; the
+/// 24 / 8 control shows that only divisibility declines.
+TEST(TestGfx942AttentionUnified3dMatchers, KernelMatchAndPrepareRefuseANonDividingHeadPair)
+{
+    constexpr const char* MARKER = "do not form";
+    const auto baseGraph = fixture(base());
+    const auto bound = matchesGraph(PACK, baseGraph.context());
+    ASSERT_TRUE(bound.has_value());
+    KernelSpec kernel;
+    kernel.numQueriesPerKv = 3;
+    const auto attempt = [&](int64_t numQueryHeads) {
+        auto spec = base();
+        spec.numQueryHeads = numQueryHeads;
+        const auto graph = fixture(spec);
+        const bool matched = matchesKernel(PACK, graph.context(), makeKernel(kernel), *bound);
+        std::string refused;
+        try
+        {
+            static_cast<void>(
+                dispatchHandler(PACK).prepare(graph.context(), *bound, makeKernel(kernel)));
+        }
+        catch(const std::exception& error)
+        {
+            refused = error.what();
+        }
+        return std::make_pair(matched, refused);
+    };
+
+    const auto [nonDividingMatched, nonDividingRefused] = attempt(25);
+    EXPECT_FALSE(nonDividingMatched) << "25 query heads over 8 KV heads";
+    EXPECT_NE(nonDividingRefused.find(MARKER), std::string::npos) << nonDividingRefused;
+
+    const auto [dividingMatched, dividingRefused] = attempt(24);
+    EXPECT_TRUE(dividingMatched) << "24 query heads over 8 KV heads";
+    ASSERT_FALSE(dividingRefused.empty()) << "prepare() cannot succeed without an archive";
+    EXPECT_EQ(dividingRefused.find(MARKER), std::string::npos) << dividingRefused;
 }
 
 // =============================================================================

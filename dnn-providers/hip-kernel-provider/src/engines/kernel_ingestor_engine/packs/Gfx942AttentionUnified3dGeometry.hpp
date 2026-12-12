@@ -367,20 +367,37 @@ inline bool
            && fits({batch, hq, headSize}); // Q, O
 }
 
-/// The GQA ratios hipkernel:Gfx942AttentionUnified3d ships. rocKE's strided decode admits
-/// every ratio from 1 to 16 (it masks the unused rows of the 16-row query tile); v1 builds
-/// kernels for these five. hipkernel:Gfx942AttentionUnified2D declines decode at exactly
-/// these ratios, so both engines read this one rule.
-inline bool gfx942Unified3dServesGqaRatio(int64_t ratio)
+/// The head sizes hipkernel:Gfx942AttentionUnified3d ships. rocKE's strided decode also
+/// admits 192; the catalog builds no kernel for it.
+inline bool gfx942Unified3dServesHeadSize(int64_t headSize)
 {
-    return ratio == 1 || ratio == 2 || ratio == 4 || ratio == 8 || ratio == 16;
+    return headSize == 64 || headSize == 128 || headSize == 256;
 }
 
-/// gfx942Unified3dServesGqaRatio for a head pair; a non-dividing pair has no ratio.
-inline bool gfx942Unified3dServesGqaGroup(int64_t numQueryHeads, int64_t numKvHeads)
+/// The (head size, GQA ratio) cells hipkernel:Gfx942AttentionUnified3d ships. rocKE's strided
+/// decode admits every ratio from 1 to 16 (it masks the unused rows of the 16-row query
+/// tile); the catalog builds ratios 1 to 8 and 16 at head sizes 64 and 128, and 1, 2, 4, 8
+/// and 16 at 256, which keeps it within its AOT budget.
+inline bool gfx942Unified3dServesHeadSizeRatio(int64_t headSize, int64_t ratio)
+{
+    if(headSize == 64 || headSize == 128)
+    {
+        return (ratio >= 1 && ratio <= 8) || ratio == 16;
+    }
+    if(headSize == 256)
+    {
+        return ratio == 1 || ratio == 2 || ratio == 4 || ratio == 8 || ratio == 16;
+    }
+    return false;
+}
+
+/// gfx942Unified3dServesHeadSizeRatio for a head pair; a non-dividing pair has no ratio.
+/// hipkernel:Gfx942AttentionUnified2D declines decode at exactly these shapes, so both
+/// engines read this one rule.
+inline bool gfx942Unified3dServesShape(int64_t headSize, int64_t numQueryHeads, int64_t numKvHeads)
 {
     return numKvHeads > 0 && numQueryHeads % numKvHeads == 0
-           && gfx942Unified3dServesGqaRatio(numQueryHeads / numKvHeads);
+           && gfx942Unified3dServesHeadSizeRatio(headSize, numQueryHeads / numKvHeads);
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine

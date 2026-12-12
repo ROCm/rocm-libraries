@@ -10,13 +10,21 @@ partials into the workspace and `reduce` combines them. Both launches share one 
 ## Coverage
 
 - Architecture: gfx942 only.
-- Variants: 560 in 30 cells (all `kind = rocke`, two launches each, compiled at pack
+- Variants: 848 in 46 cells (all `kind = rocke`, two launches each, compiled at pack
   time). A cell is (dtype, head_size, GQA ratio): the kernels read the query and KV head
   counts as kernel arguments and bake only their ratio, so one kernel serves every head
-  pair of its ratio. 560 is within the selection's 1000-kernel AOT budget.
+  pair of its ratio. 848 is within the selection's 1000-kernel AOT budget.
 - dtype: bf16, fp16.
-- head_size: 64, 128, 256.
-- GQA ratio (`num_queries_per_kv`): 1, 2, 4, 8, 16; any head counts with that ratio.
+- head_size: 64, 128, 256. rocKE also admits 192; no kernel is built for it: no public
+  decode model found uses 192 for Q, K and V alike (DeepSeek-V3 MLA is 192 for Q/K and 128
+  for V, a shape this engine refuses).
+- GQA ratio (`num_queries_per_kv`): 1 to 8 and 16 at head sizes 64 and 128; 1, 2, 4, 8, 16
+  at 256; any head counts with that ratio. rocKE admits every ratio from 1 to 16, but every
+  ratio at every head size it admits is 2240 kernels, over the budget. Ratios 3, 5, 6 and 7
+  are those of public decode models (Hq/Hkv/D from their `config.json`): Llama-3.2-3B
+  24/8/128, Qwen2.5-14B 40/8/128, Qwen2.5-1.5B 12/2/128, Qwen2.5-7B 28/4/128 and
+  Qwen2.5-0.5B 14/2/64. Ratios 9-15 and 3, 5, 6, 7 at head size 256 are left out for the
+  budget, not because no model uses them (Mistral-Large-Instruct-2407 is 96/8/128).
 - block_size: 16, 32, 64. tile_size_override follows from (head_size, block_size): 16, 32, 64.
 - num_segments: 2 to 128 (16 values), varying per cell.
 - K/V cache policy: `stream` in every variant, pinned by the manifest's
@@ -32,7 +40,7 @@ partials into the workspace and `reduce` combines them. Both launches share one 
 
 | File | In | Notes |
 |---|---|---|
-| `artifacts/gfx942_attention_unified3d.kdp.json` | DVC | 1.4 MB, the 560 variants. Pointer: `artifacts.dvc` (one artifact for the folder) |
+| `artifacts/gfx942_attention_unified3d.kdp.json` | DVC | 2.1 MB, the 848 variants. Pointer: `artifacts.dvc` (one artifact for the folder) |
 | `gfx942_attention_unified3d.kmd.json` | git | variant fields |
 | `gfx942_attention_unified3d.udd.json` | git | dispatch symbol |
 | `gfx942_attention_unified3d.ued.json` | git | engine, knobs `block_size`, `num_segments` |
@@ -44,7 +52,7 @@ the selection's `authored_subpath`.
 
 ## Models
 
-One trained model (UHD), the L2 `sort_kernel_catalog` kernel ranker `ced4e2d1-e66a-4ab5-bfb2-fa3626f881d8`
+One trained model (UHD), the L2 `sort_kernel_catalog` kernel ranker `43ea9f88-7a37-453c-9f44-1c7ef41000b0`
 (ranks this catalog's kernels), is bound in the UED for gfx942. It is tracked at
 `heuristics/4208dcf6-3128-4146-ab2a-affa5b6ab4eb/sort_kernel_catalog/gfx942/tflops/` (the UED id,
 role, arch and metric): `heuristic.uhd.json`, `model.bin.dvc` and `.gitignore` in git, `model.bin`
