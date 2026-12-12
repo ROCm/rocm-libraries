@@ -19,7 +19,9 @@
 --                  (RDNA4), "wmma_gfx1250" (gfx1250: its own 16x16x32 atoms), "dot" (no matrix core:
 --                  VALU dot products, gfx1030)
 --   xcds           XCDs a dispatch is dealt across round-robin (8 on gfx942 / gfx950, else 1)
---   lds_banks      LDS banks x 4 bytes (32; 64 on gfx950). The XOR-swizzle period is lds_banks * 4 B.
+--   lds_banks      LDS banks x 4 bytes as the ISA references give them (32; 64 on gfx950). On gfx950 only the b64 /
+--                  b128 / tr16 reads conflict on the 256-byte period that implies; b32 / b96 reads and every write
+--                  conflict on 128 bytes (measured, LDS block below): take periods from lds(), not from this.
 --   lds_read_period_bytes  conflict period of 64/128-bit LDS reads (128 B; 256 B on gfx950)
 --   has_permlanex16, has_dpp_row_xmask   RDNA (gfx10+) and gfx1250 cross-row moves
 --   has_permlane32_swap  gfx950 (v_permlane32_swap_b32; jitkc.intrinsic "{i32,i32}")
@@ -164,23 +166,27 @@ local LDS = {
   -- (10 on gfx906 / gfx908), write2 6; conflicts add above it. With the floor a 2-way b32 write costs no more than a
   -- conflict-free one, so the probe cannot tell the b32 write phases (lane bit 5) from one whole-wave phase: rocKE's
   -- phases are kept.
-  gfx942 = {wave = 64, label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json)",
+  gfx942 = {wave = 64, label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json); SOURCED(MI300 CDNA3 ISA sec. 11.1 p.84: 32 banks x 4 B, the 128-byte period)",
     read_b32 = {phase = {32}, period = 128}, read_b64 = {phase = {32, 16}, period = 128},
     read_b96 = {phase = {32, 20, 8}, period = 128}, read_b128 = {phase = {32, 20, 8}, period = 128},
     read2_b32 = {phase = {32}, period = 128, passes = 2},
     write_b32 = {phase = {32}, period = 128, floor = 4}, write_b64 = {phase = {32, 16}, period = 128, floor = 6},
     write_b96 = {phase = {32, 16, 8}, period = 128, floor = 10}, write_b128 = {phase = {32, 16, 8}, period = 128, floor = 13},
     write2_b32 = {phase = {32}, period = 128, passes = 2, floor = 6}},
-  gfx90a = {like = "gfx942", label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json)"},
+  gfx90a = {like = "gfx942", label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json); SOURCED(MI200 CDNA2 ISA sec. 11.1 p.86: 32 banks x 4 B)"},
+  -- gfx950: the CDNA4 ISA (sec. 11.1 p.95) gives 64 banks x 4 B (a 256-byte period) for the whole LDS; the probe measures
+  -- that period only on b64 / b128 / tr16 reads; b32 and b96 reads, read2 and every write conflict on a 128-byte
+  -- period (a lane stride of 32 dwords costs as much as 64: kb/tools/jitkc_lds_data.json, patterns stride32 / stride64).
   gfx950 = {like = "gfx942", label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json)",
-    read_b64 = {phase = {32}, period = 256}, read_b128 = {phase = {32, 28}, period = 256},
-    read_tr16_b64 = {phase = {32}, period = 256}},
-  gfx908 = {like = "gfx942", label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json)",
+    read_b64 = {phase = {32}, period = 256, label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json); SOURCED(CDNA4 ISA sec. 11.1 p.95: 64 banks x 4 B)"},
+    read_b128 = {phase = {32, 28}, period = 256, label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json); SOURCED(CDNA4 ISA sec. 11.1 p.95: 64 banks x 4 B)"},
+    read_tr16_b64 = {phase = {32}, period = 256, label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json); SOURCED(CDNA4 ISA sec. 11.1 p.95: 64 banks x 4 B)"}},
+  gfx908 = {like = "gfx942", label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json); SOURCED(MI100 CDNA1 ISA sec. 11.1 p.85: 32 banks x 4 B)",
     write_b128 = {phase = {32, 16, 8}, period = 128, floor = 10}},
-  gfx906 = {like = "gfx908", label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json)"},
+  gfx906 = {like = "gfx908", label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json); SOURCED(Vega 7nm ISA sec. 10.1 p.82: 32 banks x 4 B)"},
   ["gfx9-4-generic"] = {like = "gfx942", label = "UNVERIFIED(generic: gfx942 rules; gfx950 wide reads differ)"},
   -- RDNA4: rocKE's gfx1201 profile, measured on gfx1200 and gfx1201.
-  gfx1201 = {wave = 32, label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json)",
+  gfx1201 = {wave = 32, label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json); SOURCED(RDNA4 ISA sec. 12.1 p.144: 64 banks, a set of 32 per SIMD pair)",
     read_b32 = {phase = {}, period = 128},
     read_b64 = {phase = {16}, period = 128},
     read_b96 = {phase = {16, 8}, period = 128},
@@ -191,7 +197,7 @@ local LDS = {
     write_b96 = {phase = {16, 8}, period = 128, label = "SOURCED(rocKE analysis/lds gfx1201 profile; this GPU's probe drifted up to 15%: gfx1200 measures the same rule)"},
     write_b128 = {phase = {16, 8}, period = 128},
     write2_b32 = {phase = {}, period = 128, passes = 2, label = "UNVERIFIED(this GPU's probe fits within 17% only; gfx1200 measures two b32 passes)"}},
-  gfx1200 = {wave = 32, label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json)",
+  gfx1200 = {wave = 32, label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json); SOURCED(RDNA4 ISA sec. 12.1 p.144: 64 banks, a set of 32 per SIMD pair)",
     read_b32 = {phase = {}, period = 128},
     read_b64 = {phase = {16}, period = 128},
     read_b96 = {phase = {16, 8}, period = 128},
@@ -217,7 +223,7 @@ local LDS = {
     write_b96 = {phase = {16, 8}, period = 128},
     write_b128 = {phase = {16, 8}, period = 128},
     write2_b32 = {phase = {}, period = 128, passes = 2}},
-  gfx1101 = {wave = 32, label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json)",
+  gfx1101 = {wave = 32, label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json); SOURCED(RDNA3 ISA sec. 12.1 p.118: 64 banks, a set of 32 per SIMD pair)",
     read_b32 = {phase = {}, period = 128},
     read_b64 = {phase = {16}, period = 128},
     read_b96 = {phase = {20, 8}, period = 128},
