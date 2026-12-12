@@ -359,6 +359,7 @@ def lower_kernel_via_backend(
     llvm_flavor: Optional[str] = None,
     arch: Optional[str] = None,
     python_lower: Callable[..., str],
+    backend: Optional[str] = None,
 ) -> str:
     """Lower a built ``KernelDef`` through the resolved backend.
 
@@ -397,7 +398,7 @@ def lower_kernel_via_backend(
 
     arch_domain.mode()
 
-    chosen = resolve_backend()
+    chosen = resolve_backend(backend)
 
     if chosen == BACKEND_PYTHON:
         return python_lower(kernel, llvm_flavor=llvm_flavor, arch=arch)

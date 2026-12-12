@@ -30,6 +30,9 @@ void register_conv(py::module_& m);
 /* rocke_library_engine_gfx950_attention_dense.cpp: grid and persistent attention. */
 void register_gfx950_attention_dense(py::module_& m);
 
+/* rocke_library_engine_gfx942_kda_chunkwise.cpp: gfx942 chunkwise KDA (prep, fused, scan). */
+void register_gfx942_kda_chunkwise(py::module_& m);
+
 /* rocke_library_engine_img2col.cpp: the img2col family. */
 void register_img2col(py::module_& m);
 
@@ -66,6 +69,7 @@ PYBIND11_MODULE(rocke_library_engine, m)
 
     register_conv(m);
     register_gfx950_attention_dense(m);
+    register_gfx942_kda_chunkwise(m);
     register_img2col(m);
     register_winograd_fwd(m);
     register_winograd_gemm(m);
