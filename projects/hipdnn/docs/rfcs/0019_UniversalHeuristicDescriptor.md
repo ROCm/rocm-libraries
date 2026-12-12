@@ -1182,7 +1182,7 @@ fields` in one direction and `UHD features ⊄ knobs` in the other.
 that read like attributes are dims: for a rank-4 SDPA tensor laid out as
 `(batch, heads, sequence, head_dim)`, batch is `$q.dims[0]`, head count `$q.dims[1]`, sequence length
 `$q.dims[2]`, and head size `$q.dims[3]`. A node's `$<node>.*` namespace carries **scalar attributes**
-only — `$sdpa_fwd.dropout_probability` and the like — so a signature that reads a size reads a dim.
+only — `$sdpa.dropout_probability` and the like — so a signature that reads a size reads a dim.
 
 **The bound set is op-specific.** Which tensors a pattern binds, and what each
 dim index means, differ per operation; the engine is op-scoped, so its UHD's references are valid for
@@ -1356,14 +1356,16 @@ generalizes to any ranker (LightGBM, ONNX, a custom scorer):
      unknown at load and this validation cannot run — for a UHD exactly as for a UMD or UDD. A stale
      reference fails at match time rather than being an error at load; for a UHD that is the
      [Section 5](#5-selection-flow) step 8 path (model not used, error logged, `static_order`). Checks
-     2–4 still apply in full. RFC 0020 records this as a limitation of the hatch, which is why the
-     declarative arm is the format's steady state.
+     2–4 still apply in full. RFC 0020 §4.5 lists this among the trade-offs between the two
+     `graph_match` arms.
    - **No `graph_match` at all.** The engine publishes an empty table, so a `features_signature` may
      reference only `$kernel.*` and `$device.*`. A model needing problem features requires the engine to
      declare a pattern.
 
-   This bears on sequencing: the engines shipping first use the native arm, so the load-time guarantee
-   arrives with the declarative pattern rather than with the first shipped model.
+   This bears on sequencing: every shipped UED uses the native arm, and the loader does not yet
+   validate a `features_signature` against a pattern's published set for either arm (RFC 0020 lists
+   per-consumer published-symbol validation as not built), so no shipped model gets this load-time
+   check.
 2. **Signature → KMD → knobs.** Two assertions over the same set. Let `F` be the `$kernel.*` fields
    reachable from the `features_signature`, including those nested inside computed (expression) entries,
    each named by its base field — `$kernel.tile[0]` contributes `tile`:
@@ -1727,10 +1729,10 @@ the trainer, and the runtime compute the same number.
    | `LayernormAttributes` / `LayernormBackwardAttributes` | `5·x.numel` / `8·x.numel` | |
    | `RMSNormAttributes` / `RMSNormBackwardAttributes` | `3·x.numel` / `6·x.numel` | |
    | `ResampleFwdAttributes` | `y.numel · Π window[i]` | One positive `window` entry per spatial dim. |
-   | `ResampleBwdAttributes` | `dy.numel · Π window[i]` | |
+   | `ResampleBwdAttributes` | `dy.numel · Π window[i]`; `dy.numel` for `MAXPOOL` | Average pooling spreads each `dy` element over its window; max pooling routes it to the one input the forward picked (revision 2). |
    | `BlockScaleQuantizeAttributes`, `BlockScaleDequantizeAttributes` | `2·x.numel` | |
    | `SdpaAttributes` | `2·B·H·pairs·(Dq + Dv)` | `pairs` sums, per query row, the keys inside its band: causal mask, `left_bound`, `right_bound` and diagonal alignment (cuDNN's band, SEM-001), `Sq·Sk` when unbounded. The deprecated `causal_mask` and `causal_mask_bottom_right` compose as cuDNN's setters do: a flag gives `right_bound` when it is ≥ 0, else 0; `causal_mask_bottom_right` forces bottom-right alignment, `causal_mask` keeps `diagonal_alignment`. `left_bound` of 0, a bound below -1, or both deprecated flags leave the work unknown: the frontend rejects the first two and the references the third. A `left_bound` below -1 and both flags were counted before this rule; they are dropped without a revision bump because no engine serves them and their training rows are re-collected. A paged cache's `Sk` is inferred as cuDNN does: `max_seq_len_kv` when stated, else a non-paged K's (then V's) sequence length, else the `attn_mask` last dim, else the `rng_dump` last dim, else the smaller of the two sides' page-table pages × page size. K or V may be paged alone, each with its own block size; the extent must fit every paged side's capacity and match a dense side's sequence extent, else the work is unknown. Bias, ALiBi, softmax, dropout, sinks and FP8 scaling are elementwise on the scores and not counted. |
-   | `SdpaBackwardAttributes` | `2.5 ×` the forward count on its `q`/`k`/`v`/`o` | The FlashAttention convention. |
+   | `SdpaBackwardAttributes` | `2·B·H·pairs·(3·D_qk + 2·D_v)` over the forward's band | Five products, each on its own head dimension: the `QKᵀ` recompute, `dQ` and `dK` over `D_qk`; `dP` and `dV` over `D_v`. FlashAttention's 2.5 × the forward when `D_qk = D_v`; revision 1 counted 2.5 × the forward for every head dimension. |
    | `MoeGroupedMatmulAttributes` | `2·rows·K·N` | `rows` is the output's when gathering, else the token's: every declared routed row. |
    | `MoeGroupedMatmulBwdAttributes` | `2·rows·K·N` | The weight gradient over the token's declared rows. |
    | `GdnAttributes`, `KdaAttributes` | `6·T·HO·V·K` | Three `V × K` products per token and output head: `S k`, the rank-one update `β (v − S k) kᵀ` (`S (I − β k kᵀ) + β v kᵀ` is `S` plus that one product), and `S q`; decay and gating are elementwise. Token-packed, so the split into sequences does not change it. |
@@ -1748,7 +1750,11 @@ the trainer, and the runtime compute the same number.
      tensors, each counted once however many nodes read it, of element count × element size. Sub-byte
      types count fractionally (fp4 and int4 as 0.5 byte, fp6 as 0.75); virtual intermediates are
      excluded, since keeping them out of memory is what fusion is for. A ragged tensor counts its
-     declared (padded) dims, as its work does. Absent when any non-virtual tensor's footprint is
+     declared (padded) dims, as its work does, and a paged KV cache `[blocks, heads, block size, D]`
+     counts `B × heads × keys × D` for the keys the graph declares (the work's keys), not its spare
+     blocks, which no sequence of the graph uses, and never more than the cache holds, since each
+     tensor counts once (revision 2; a cache whose keys cannot be inferred counts in full). Absent
+     when any non-virtual tensor's footprint is
      unknown — missing or negative dims, or an unset data type. A zero-extent tensor contributes 0.
    - **Allocation size** — strides, alignment, rounding, and workspace, in whole bytes. What corpus
      generation's memory-safety accounting budgets; not a feature, and not derived from the footprint.
@@ -1811,14 +1817,24 @@ byte-identical, and a model trained on the old values would score the new ones w
 feature-semantics revision covers that half of the contract.
 
 - **The constant.** `FEATURE_SEMANTICS_REVISION`
-  (`hipdnn_plugin_sdk/heuristics/FeatureSemantics.hpp`) is an integer, 1 in this build, compiled into
-  everything built against the plugin SDK, with or without the kernel ingestor. Not yet built: the
-  `hipdnn_uhd_features` evaluator. It reports the revision with every response, so the trainer takes
-  the value from the build that computed its features rather than from a copy.
+  (`hipdnn_plugin_sdk/heuristics/FeatureSemantics.hpp`) is an integer, 2 in this build, compiled into
+  everything built against the plugin SDK, with or without the kernel ingestor. The
+  `hipdnn_uhd_features` evaluator reports it with every response, so the trainer takes the value
+  from the build that computed its features rather than from a copy.
 - **The record.** Training stamps it into the UHD as `trained_against.feature_semantics_revision`, an
   integer ≥ 1, beside either provenance form ([Section 8.1](#81-descriptor-versions-and-uhd-coupling)).
   It never satisfies `trained_against` on its own. **Absent means 1**, the revision the field was
-  introduced at, so every model trained before it stays valid without a restamp.
+  introduced at, so a model trained before the field existed reads as revision 1.
+- **The rows record it too.** The plugin that computes the published features reports their revision:
+  an engine's prediction binding carries it (`feature_semantics_revision`, outside `trained_against`)
+  for engine-estimate rows, and a candidate page carries it for catalog sweep rows, which record it
+  as a column. It is recorded, never a compatibility key: tools report rows of another revision
+  (training counts them in its manifest and warns) and leave the decision to the caller, since rows
+  collected before a bump remain valid for every feature the bump did not change. Rows that record
+  none (collected by a build before revision 2, or imported without a binding) are counted apart.
+- **The revisions.** 1: the work model as first published. 2: the SDPA backward counts each product
+  on its own head dimension, max-pool backward counts `dy.numel`, and `$graph.logical_bytes` counts a
+  paged KV cache at its declared keys, capped at the cache's size (rules 5 and 6).
 - **The check is exact equality.** There is no additive component: a feature either means what the
   model was trained on or it does not, and a model newer than the build is as wrong as one older. A
   model that declares a `features_signature` and whose recorded revision differs from the build's is
@@ -1833,7 +1849,7 @@ feature-semantics revision covers that half of the contract.
   compiled into the same build) reads no published feature, so no bump refuses it.
 - **The bump rule.** Bump the revision in the same change that alters the value or the meaning of any
   feature already published — a FLOP or byte convention, a refusal that removes a value, a unit, an
-  encoding — and retrain the models that ship with it. Adding a feature name, or publishing a value
+  encoding — and retrain, or re-stamp, the models that ship with it. Adding a feature name, or publishing a value
   where none was published before (a node type gaining a formula), does not bump: no model could have
   read it. The one signature such an addition changes is one that branches on absence (`present`,
   `value_or_default`); that is a coverage change, like an additive descriptor revision
@@ -1841,6 +1857,19 @@ feature-semantics revision covers that half of the contract.
   refusing.
 - **A test enforces it.** The golden FLOP and feature values sit beside an assertion on the revision, so
   changing a golden value fails until the revision and the assertion move together.
+- **A re-stamp is offline.** `uhd_gen restamp` moves a model's recorded revision forward without
+  retraining when the features it reads, through its signature or its label (a `tflops` label reads
+  `$graph.flops`), cannot have moved: it reads none of the features the revisions in between changed
+  (`unread`), or the operator attests, with two corpora of its graphs collected at the two revisions,
+  that they publish every one of them identically (`measured-identity`). The tool records each
+  corpus's row revisions but not the corpora, and does not check that they cover the model's training
+  graphs. The record is kept in the ignored `trained_against["x-restamps"]`; the runtime check stays
+  exact equality. `--force --reason` re-stamps a model neither covers, but only one that still loads
+  (its descriptor provenance holds, no knob was withdrawn and its signature still hashes to its
+  `features_hash` under the build's revision), and records `proof: "forced"` with the reason and what
+  was not proven. Every model shipped at revision 2 was re-stamped this way, by decision rather than
+  retrained; the ten whose engines serve graphs revision 2 changed (SDPA backward with unequal head
+  sizes) record that their estimates may be off until retrained.
 
 ---
 

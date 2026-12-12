@@ -261,7 +261,8 @@ SHAPE_KNOBS = {"N", "head_dim", "head_dim_v"}
 # serves a graph at all (dtype, causal or window, dropout, has_bias, the reduce kernel).
 # The runtime also requires the kernels that serve one graph to have distinct knob tuples
 # (GenericPlanBuilder's enumeration), so a field that tells apart kernels serving the same
-# graph must be a knob, whatever else it is; ALTERNATIVE_KNOBS below lists those per op.
+# graph must be a knob, whatever else it is; ALTERNATIVE_KNOBS (SDPA backward) and
+# FORWARD_ALTERNATIVE_KNOBS (SDPA forward) below list those per op.
 #
 # Fields the graph fixes rather than the tuner choosing. They belong in the
 # metadata schema -- the matcher needs every one of them to pick a variant --
@@ -286,8 +287,9 @@ SHAPE_KNOBS = {"N", "head_dim", "head_dim_v"}
 # staged in LDS, directly where a staged row serves the graph too, or directly with no
 # staged alternative) and `u2_role` (the value-head split: which of Hk == Hv or Hk != Hv
 # graphs a row serves) say which graphs an object serves. The matchers keep
-# reading all of them; the ones several kernels of an SDPA backward op share a graph on
-# are also knobs of that op (ALTERNATIVE_KNOBS).
+# reading all of them; the ones several kernels of an SDPA op share a graph on
+# are also knobs of that op (ALTERNATIVE_KNOBS for the backward ops,
+# FORWARD_ALTERNATIVE_KNOBS for the forward engines).
 GRAPH_DETERMINED_FIELDS = {
     "N",
     "dtype",
@@ -382,6 +384,36 @@ ALTERNATIVE_KNOBS: dict[str, frozenset[str]] = {
     "sdpa_bwd_merged": frozenset({"padded", "gqa_pack", "store_db"}),
 }
 
+# Graph-determined fields that are also knobs of one SDPA forward engine, because the kernels of that
+# engine that serve one graph differ in them. Same rule as ALTERNATIVE_KNOBS, kept apart because the
+# backward enumeration tests parametrize over ALTERNATIVE_KNOBS and require backward-only keys.
+# The forward engines' candidates are every kernel the graph and kernel matchers accept, and
+# `tests/test_sdpa_fwd_enumeration.py` and the `Test<Engine>KnobTuples` census suites (one per engine
+# below) check the sets. Per engine, the values the kernels serving one graph differ in are:
+#   head_dim       the Q/K head dim an object is built for: a graph is served by its own tile and
+#                  by a wider or generic one (on `sdpa_cdna`, gfx90a and gfx942 separate the
+#                  Dv != D classes by it)
+#   head_dim_v     (`sdpa_cdna`) the V head dim an object is built for (gfx950 separates the
+#                  Dv != D classes by it)
+#   head_dim_max   (`sdpa_aiw`, `sdpa_rdna`) the widest head dim a generic object serves: several
+#                  generic tiers serve one graph
+#   qk_mask        an object that masks Q/K columns beyond the head dim and an exact-width one
+#   kv_align       a key-aligned and an any-key-length object
+#   bias_kstrided  a vectorized and a key-strided bias object
+#   any_diagonal   (dual-wave) an object for a zero diagonal offset and one for any offset
+# Each set is the smallest that separates every pair of kernels serving one graph on every shipped
+# arch. `sdpa_cdna_decode` has no entry: its tuning knobs already tell apart the candidates of every
+# graph, which `TestFlydslSdpaCdnaDecodeKnobTuples` checks.
+FORWARD_ALTERNATIVE_KNOBS: dict[str, frozenset[str]] = {
+    "sdpa_cdna": frozenset(
+        {"head_dim", "head_dim_v", "qk_mask", "kv_align", "bias_kstrided"}
+    ),
+    "sdpa_cdna_dualwave": frozenset({"any_diagonal"}),
+    "sdpa_aiw": frozenset({"head_dim", "head_dim_max", "bias_kstrided"}),
+    "sdpa_rdna": frozenset({"head_dim", "head_dim_max"}),
+    "sdpa_rdna_decode": frozenset({"head_dim"}),
+}
+
 
 # Per op, the knobs an instance row may leave out, which the KMD reads at the value given here. The KMD of an op is one for every arch,
 # so its schema holds these knobs whichever arch's rows are being described: prep's ``vec_tail`` is set only on the padded gfx942 and
@@ -389,13 +421,17 @@ ALTERNATIVE_KNOBS: dict[str, frozenset[str]] = {
 KMD_DEFAULTS: dict[str, dict[str, Any]] = {"sdpa_bwd_prep": {"vec_tail": -1}}
 
 
+def alternative_knobs(op: str) -> frozenset[str]:
+    """The graph-determined fields that @p op's engine exposes as knobs."""
+    return ALTERNATIVE_KNOBS.get(op, frozenset()) | FORWARD_ALTERNATIVE_KNOBS.get(
+        op, frozenset()
+    )
+
+
 def knob_fields(op: str, fields: Any) -> list[str]:
     """The fields of @p fields that @p op's engine exposes as knobs, in schema order."""
-    return [
-        f
-        for f in fields
-        if f in TUNING_FIELDS or f in ALTERNATIVE_KNOBS.get(op, frozenset())
-    ]
+    alternatives = alternative_knobs(op)
+    return [f for f in fields if f in TUNING_FIELDS or f in alternatives]
 
 
 # Every engine carries an engine estimate (RFC 0019 §3.1 `predict_engine`, L1); the slotted
@@ -1242,7 +1278,7 @@ def _fields_for_op(entries: list[KernelEntry]) -> dict[str, str]:
                 f"{entries[0].op}: metadata field '{name}' must be in exactly one of "
                 f"GRAPH_DETERMINED_FIELDS, SELECTION_FIELDS and TUNING_FIELDS "
                 f"(found in {homes or 'none'}); only TUNING_FIELDS and the op's "
-                f"ALTERNATIVE_KNOBS become knobs"
+                f"ALTERNATIVE_KNOBS and FORWARD_ALTERNATIVE_KNOBS become knobs"
             )
     return fields
 
@@ -1418,10 +1454,10 @@ class SplitEngine:
     Each slot names its own KMD and carries only the tuning fields of its own schema as
     knobs. The engine has no ranker (the loader falls back to priority, then id), no
     top-level ``metadata``, ``sort_kernel_catalog``, ``knobs`` or
-    ``predict_applicable_kernels``, and does not author the serialization note: a slotted
-    engine's plans cannot be saved. Its estimate is engine-level and models the whole
-    program (RFC 0021): like every engine's, the `default` slot plus each trained model
-    installed under ``sdpa_bwd_split/heuristics/``.
+    ``predict_applicable_kernels``, and does not author the serialization note: the runtime
+    computes it from the dispatch handlers of the slots' packs. Its estimate is engine-level
+    and models the whole program (RFC 0021): like every engine's, the `default` slot plus
+    each trained model installed under ``sdpa_bwd_split/heuristics/``.
     """
 
     def __init__(

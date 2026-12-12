@@ -29,7 +29,7 @@
   - [3.1 The two regimes](#31-the-two-regimes)
   - [3.2 Why decode is not prefill at C = 1](#32-why-decode-is-not-prefill-at-c--1)
   - [3.3 Why decode also needs serving infrastructure](#33-why-decode-also-needs-serving-infrastructure)
-- [4. Decode kernel](#4-decode-kernel)
+- [4. Decode kernel shared by GDN and KDA](#4-decode-kernel-shared-by-gdn-and-kda)
   - [4.1 Tensor contract](#41-tensor-contract)
   - [4.2 Parallel decomposition](#42-parallel-decomposition)
   - [4.3 Dataflow and pipeline](#43-dataflow-and-pipeline)
@@ -47,7 +47,7 @@
   - [5.4 Split and fused schedules](#54-split-and-fused-schedules)
   - [5.5 value_splits](#55-value_splits)
   - [5.6 GDN-mode deltas, all in prep](#56-gdn-mode-deltas-all-in-prep)
-- [6. Reuse in the other direction: KDA on GDN](#6-reuse-in-the-other-direction-kda-on-gdn)
+- [6. Reuse in both directions](#6-reuse-in-both-directions)
 - [7. Validation strategy](#7-validation-strategy)
 - [8. Known limits and follow-ups](#8-known-limits-and-follow-ups)
 
@@ -312,8 +312,8 @@ serving infrastructure.
 
 ### 4.1 Tensor contract
 
-Every tensor below is contiguous row-major (the fused-mode rows of §4.9 are the one exception:
-they may be strided row slices). `gate_kind` changes the extent and type of the gate inputs, not
+Every tensor below is contiguous row-major (the fused-mode rows of §4.9 may be wider than the
+kernel reads). `gate_kind` changes the extent and type of the gate inputs, not
 the recurrent-state layout or the rest of the ABI:
 
 | Tensor | GDN shape/type | KDA shape/type | Direction |
@@ -333,11 +333,13 @@ stores (two 16-byte accesses per 8 elements instead of one). With a 2-byte state
 emitted code is exactly what it was before `f32` was admitted.
 
 The launch also passes a trailing `batch_size` `i32` scalar (not a tensor).
-`prepare()` validates the gate-kind-dependent shapes, dtypes, devices and
-contiguity before launch, in addition to the state-pool checks in §4.5. It also
-checks every pointer's base address against the alignment the emitted vector
-accesses assume (`gdn_decode_pointer_alignment`: 16 B for the vector-loaded
-tensors, 32 B for KDA's f32 `dt_bias`), because nothing on the device does.
+The driver's inputs are host arrays in these storage types. `prepare()` validates the
+gate-kind-dependent shapes, element types and contiguity (`validate_inputs()`, host only) before
+it uploads them, in addition to the state-pool checks in §4.5. It allocates every device buffer
+itself, so every base address meets the alignment the emitted vector accesses assume
+(`gdn_decode_pointer_alignment`: 16 B for the vector-loaded tensors, 32 B for KDA's f32
+`dt_bias`; an allocation is aligned to at least 256 B), and it checks that, because nothing on the
+device does.
 
 ### 4.2 Parallel decomposition
 
@@ -486,8 +488,8 @@ base pointer is advanced by a **sign-extended 64-bit byte offset**; all indices 
 32-bit, since they are bounded by the slot stride.
 
 The kernel bounds-checks nothing on device. The host `prepare()` therefore validates the state
-shape and the index range (allowing the `-1` skip sentinel) against pool depth — a default-on,
-hot-path-disableable check. This guard lives on the driver/`prepare()` path; as with the decay
+shape and the index range (allowing the `-1` skip sentinel) against pool depth on the host
+inputs, before anything is uploaded. This guard lives on the driver/`prepare()` path; as with the decay
 guard in §8, dispatch selects a *spec*, not tensors, so a caller that launches the selected spec
 without going through `prepare()` gets neither this host validation nor a device bounds-check. A
 production launch path must call `prepare()`, or replicate its shape and index-range checks,
@@ -508,17 +510,17 @@ Each gate kind registers the Cartesian product of:
 
 This produces 180 stable tile identities per gate kind:
 `nw<num_warps>_wtk<warp_threads_k>_bpv<blocks_per_v_dim>` for GDN and the same with a `kda_`
-prefix for KDA. `is_valid_spec()` is the only legality authority and admits 54 tiles for the
-default D128 shape. KDA accepts only `DK = DV = 128` today, so 54 of its 180 tiles are admissible
-and the other 126 stay registered but unselectable until that limit is lifted. A caller may pin an
-exact tile by its `spec_id`.
+prefix for KDA. `is_valid_spec()` is the only legality authority; with dispatch's register policy
+(`is_dispatchable_spec`, §4.8) 54 tiles are admitted for the default D128 shape. KDA accepts only
+`DK = DV = 128` today, so 54 of its 180 tiles are admissible and the other 126 stay registered but
+unselectable until that limit is lifted. A caller may pin an exact tile by its `spec_id`.
 
 Each registered tile is a tuned candidate on the shared `rocke.dispatch.tuning` template
 (`rocke/dispatch/ARCHITECTURE.md` §14): its knob space holds the §4.10 knobs (axes in
 `dispatch/gdn/axes.py`, scope and legality in `dispatch/gdn/rules.py`), so every
 (tile × knob) configuration of the listed axes is registered, listed by
 `dispatch_gdn_decode_all`, and pinnable by `spec_id` plus `tuning_id`
-(`<spec_id>_wpe<N>@<config_key>`) and/or `tuning_knobs`. Nine knob axes are listed whole;
+(`<spec_id>_wpe<N>@<config_key>`) and/or `tuning_knobs`. Ten knob axes are listed whole;
 `row_loads`, read only on a single-wave `fuse_conv` tile (`row_loads_applies`), lists one forced
 order per knob set and `waves_per_eu` value: the one `auto` does not choose there. A forced
 order equal to auto's is auto's kernel, so it is dropped like an out-of-scope knob and never listed
@@ -538,9 +540,10 @@ lists (knob sets) × 2 × 2: at each `waves_per_eu` value, each knob set in `aut
 the other one (`"first"`, except `"late"` for the `conv_once` knob sets where
 [`auto_late_row_inputs`](#43-dataflow-and-pipeline) (§4.3) loads first, at `waves_per_eu = 0`).
 KDA fused (both flags) with an `f32` state at
-`DK = DV = 128`, for example: `(1, 8, 1)` and `(1, 16, 1)` have 384 knob sets and list 1536
-configurations each (768 before `row_loads`); `(1, 4, 1)` and `(1, 2, 1)` list 768 (384) and
-`(1, 1, 1)` 384 (192). The whole case grows from 9,888 to 12,384 configurations per shape.
+`DK = DV = 128`, for example: `(1, 8, 1)` and `(1, 16, 1)` list 1,920
+configurations each, `(1, 4, 1)` lists 960, and `(1, 2, 1)` lists 768 (after
+`register_error` prunes over-budget single-wave `waves_per_eu = 4` configurations;
+17,376 configurations across 18 tiles for the whole case).
 
 Every legal `waves_per_eu` is pinnable at either level, and a non-`int` one (`True`, `None`,
 `4.0`) is refused rather than read as `1`, unset or `4`. A pin resolves to exactly that
@@ -554,19 +557,22 @@ refused, naming the dropped knobs. Adding `row_loads` changed every `config_key`
 fingerprints every knob default, and the field is part of every result's `spec_hash`,
 `compile_key` and `selection_key`, `auto`'s included (kernel name and IR are unchanged, so `auto`
 selects the same kernels, but a cached build under the old key is rebuilt once): a `tuning_id`
-recorded before it is refused as stale and must be re-swept. A bare `spec_id` pin (no `tuning_id`, no knobs) runs the
+recorded before `row_loads` is refused as stale and must be re-swept. Default-off `state_saddr`
+(`False`) is omitted from both `GdnDecodeSpace.defaults()` and `GdnDecodeTunedSpec.identity()`,
+so stored `config_key`, `tuning_id`, `spec_hash`, `compile_key` and `selection_key` values
+recorded before `state_saddr` existed stay unchanged (`state_saddr=True` stays distinct in both). A bare `spec_id` pin (no `tuning_id`, no knobs) runs the
 tile's base configuration: every knob at its default (flags off, hints `default`, `waves_per_eu`
 `0`).
 
 Not every listed configuration has run on a device. For one request the space is large (GDN,
-plain, bf16 state, D128: 54 tiles and 2,384 configurations at `production`). The fp32-checked
+plain, bf16 state, D128: 54 tiles and 4,400 configurations at `production`). The fp32-checked
 device suites cover each knob alone on every configured tile, every applicable knob together on
 two fused tiles, `waves_per_eu` `0` and `4`, and sampled pinned configurations per mode. Other knob
 combinations and `waves_per_eu` `1`–`3` and `5`–`8` are pinnable but not device-verified. The
 space is meant to shrink as these measurements are reviewed: `decode_table_sweep.py` measures
 every configuration at the chosen
 `--sweep-level` (default `production`: `waves_per_eu` 0 and 4 only; `full`: a random sample of
-`--tuning-sample N` per tile), each checked against the fp32 reference before it is timed. The sweep and
+`--tuning-sample N` per tile), each checked against the reference before it is timed. The sweep and
 `decode_defaults_report.py` re-derive the evidence for the `AUTO_DEFAULTS` table from rocKE's own
 registry, and a person edits the table; neither reproduces any external comparison.
 
@@ -648,8 +654,9 @@ be real bools and the dims real ints in the request, and `fuse_conv` with
 **Fallback.** Each gate kind's priority order is its auto tiles (table order), then every other
 tile in product order. When a case's tile is illegal for a request, `auto` runs the first legal
 tile in that order at its base configuration (every knob off). Which tile that is depends on
-`DK` and `DV`: a GDN request at `DK = DV = 64` or `192`, which cannot split over 16 K lanes
-(`WTK × VPT = 128`), runs `(1, 1, 1)`, which is register-heavy (known limitation, §8); a plain GDN
+`DK` and `DV`: a GDN request at `DK = 64` or `192`, which cannot split over 16 K lanes
+(`WTK × VPT = 128`), runs the first single-wave tile whose registers fit (§4.8): `(1, 1, 1)` at
+`64`, one with more K lanes or `BPV` at `192`; it is register-heavy (known limitation, §8); a plain GDN
 request at `DK = 128` with `DV = 16` or `32` runs another case's `(4, 16, 1)`. A knob stack the
 tile's knob space refuses for a request on which that tile is legal is a data error: dispatch
 raises with the reason rather than run another configuration.
@@ -674,14 +681,30 @@ dimension that is not a multiple of `VPT = 8`, a workgroup over the target's thr
 across the workgroup's value lanes. The three §4.9 fusion rules are emitter limits, not hardware
 ones, and carry the family's `NOT_YET_IMPLEMENTED:` marker.
 
+A warp-tiled spec whose registers cannot fit (`register_demand` over `register_budget`) is not a
+kernel limit: `is_valid_spec` admits it and `build_gdn_decode` builds it. Dispatch declines it
+(`is_dispatchable_spec` in `dispatch/gdn/rules.py`, which runs `is_valid_spec` and then
+`register_error`), so no such spec is selected, swept or pinned. A lane holds its `K = DK / WTK`
+columns of `q` and `k` in f32 for the whole recurrence (KDA adds a decay per column), and its
+`WTV_ITERS` state rows of `K` values at the state width, loaded ahead of the math (§4.3); only
+`stream_rows` with the late row order holds one f32 row instead. The budget is the wave's register
+file (`ArchTarget.limits.vgprs`, AGPRs included: the compiler parks values there for copies, not
+scratch), divided by a `waves_per_eu` floor. Such a kernel is still correct, but it spills to
+scratch, and the compiler spends up to minutes per kernel evicting registers it cannot fit, which
+is why dispatch keeps it out; the estimate is a floor, so a spec under it can still spill. At
+`DK = DV = 256` one wave owns 1024 state values per lane, so a single-wave tile fits only
+streaming its rows in the late order, and never at `WTK = 1`. The reference path (§4.7) is not
+modelled.
+
 It also checks the performance knobs of §4.10: each flag must be a real `bool`, each state hint
 one of `default` / `streaming`, `waves_per_eu` an `int` in `[0, 8]`, and a fused-only knob needs
 its fusion (`conv_once` needs `fuse_conv`; `norm_gate_once` and `out_lds` need `fuse_out_norm`).
 `norm_gate_once` without `conv_once` is an emitter limit, rejected as `NOT_YET_IMPLEMENTED:`: its
 products live in `conv_once`'s LDS block (§8, follow-up 8).
 
-The dispatcher's support check ends by calling this same validator, so "the spec the kernel can
-emit" and "the spec dispatch may select" are one rule rather than two copies that can drift.
+The dispatcher's support check ends by calling this same validator (through `is_dispatchable_spec`,
+which adds only the register policy), so "the spec the kernel can emit" and "the spec dispatch may
+select" are one rule rather than two copies that can drift.
 
 ### 4.9 Optional fusions: conv1d and gated RMSNorm
 
@@ -694,8 +717,8 @@ per model). Two spec flags fuse them into the warp-tiled kernel, independently:
 | `fuse_conv` | `x'_c = silu(h0_c w0_c + h1_c w1_c + h2_c w2_c + x_c w3_c)` (scalars; `h0` oldest); the taps shift in place to `(h1, h2, x)` | `mixed_qkv [B, ≥ C_conv]`, rows `qkv_stride` elements apart (replaces `query`/`key`/`value`); `conv_state [pool, C_conv, W − 1]` (I/O dtype, same read/write slots as the recurrent state); `conv_weight [C_conv, W]` f32 |
 | `fuse_out_norm` | `y = o ⊙ rsqrt(mean(o ⊙ o) + norm_eps) ⊙ norm_weight ⊙ act(out_gate)` over the head's `DV` outputs, `act` = SiLU for GDN, sigmoid for KDA | `out_gate [B, ≥ Hv × DV]`, rows `og_stride` elements apart; `norm_weight [DV]` f32, shared by every head; runtime `norm_eps` |
 
-Each row of `mixed_qkv` / `out_gate` must be contiguous; the rows may be slices of a wider
-buffer, so only the first `C_conv` / `Hv × DV` elements of a row are read. `qkv_stride` must keep
+Each row of `mixed_qkv` / `out_gate` must be contiguous; the rows may be wider than the kernel
+reads, so only the first `C_conv` / `Hv × DV` elements of a row are read. `qkv_stride` must keep
 every row on a 16-byte boundary, since `q`/`k` chunks are vector loads.
 
 Both flags off emit exactly the unfused kernel: the name gains `_cv` / `_rn` only when a flag is
@@ -750,7 +773,7 @@ product. Tile selection for the fused modes is dispatch's (§4.6), not this emit
 
 ### 4.10 Performance knobs
 
-Eleven spec fields change how the warp-tiled kernel computes, not what it computes (the two state
+Twelve spec fields change how the warp-tiled kernel computes, not what it computes (the two state
 hints and `waves_per_eu` also apply on the reference path). Each one's default is the code the
 kernel emitted before the knob existed, so with every knob at its default the kernel name and the
 emitted IR are byte-identical to the knob-free emitter (the golden IR test pins this). The
@@ -769,24 +792,26 @@ configuration. `auto` runs one knob stack per case (§4.6).
 | `out_lds` | off, on | `fuse_out_norm` (required) | each row's pre-norm f32 output goes to LDS ahead of the norm's cross-wave barrier (a one-wave tile adds an LDS barrier); after it the first `DV / OUT_W` lanes each normalize `OUT_W` consecutive rows (`OUT_W` = 2, 4 or 8 as `DV` exceeds 2 and 4 wave widths; in more than one round when `DV / OUT_W` exceeds the workgroup size) and store them with one packed store, instead of one 2 B store per row from its k-lane-0 owner |
 | `waves_per_eu` | `0`, `1`–`8` | always, both emitters | `amdgpu-waves-per-eu` = `"N,8"`: the compiler must fit at least `N` waves per SIMD, which caps registers per lane; `0` emits no attribute. The ceiling 8 is the hardware limit: a gfx950 SIMD holds at most 8 waves |
 | `row_loads` | `auto`, `first`, `late` | single wave with `fuse_conv`, forcing the order `auto` does not choose | where each row's late inputs load (§4.3, "One exception"): each row's `v` conv inputs, each state chunk, and the per-lane `out_gate` / `norm_weight`. `auto` keeps `auto_late_row_inputs`' rule; `first` loads them with the other inputs ahead of the math, `late` where each is first used |
+| `state_saddr` | off, on | warp-tiled | splits recurrent-state global loads and stores into a wave-uniform SGPR head/tile base plus compile-time constant row/chunk byte strides and one zero-extended 32-bit per-lane byte offset, enabling AMDGPU `saddr` addressing without long-lived 64-bit per-row VGPR offsets |
 
 **Inert knobs and names.** The kernel name is the compile and launcher cache key (the comment in
 `GdnDecodeSpec.kernel_name` states the rule), so a knob adds its name token only where it changes
-code. For the four tile-dependent knobs that is what `dpp_reduce_applies`, `xcd_remap_applies`,
-`stream_rows_applies` and `interleave_cols_applies` decide: on a tile where the predicate is False
+code. For the five tile-dependent knobs that is what `dpp_reduce_applies`, `xcd_remap_applies`,
+`stream_rows_applies`, `interleave_cols_applies` and `state_saddr_applies` decide: on a tile where the predicate is False
 the knob is legal, emits the knob-off kernel, and keeps the knob-off name. `row_loads` is legal on
 every spec too; `row_loads_applies` (one wave, `fuse_conv`) says where the order is a choice, and
 `row_loads_overrides` where a forced order is not the one `auto` already picks for that spec (its
 knobs and `waves_per_eu` included). Only there does it change code and add its token; a forced
 order equal to auto's is auto's kernel under auto's name. The three fused-only knobs need no
 predicate, because the validator rejects them wherever they would be inert. The tokens are
-`lhnt` / `shnt` (streaming hints), `wpe<N>`, `dppr`, `xcd`, `sr`, `ic`, `co`, `ngo`, `olds` and
+`lhnt` / `shnt` (streaming hints), `wpe<N>`, `dppr`, `xcd`, `sr`, `ic`, `co`, `ngo`, `olds`, `sa` and
 `rlf` / `rll` (`row_loads` `first` / `late`).
 
-**`row_loads` and spills.** The validator refuses only a value outside `auto` / `first` / `late`
-(a non-`str` included): every forced order builds and compiles. A compile sweep of every
-single-wave `fuse_conv` spec family in both orders found no build or compile failure. Where a
-forced order spills more than `auto`'s is not a legality rule: how much a spill costs against the
+**`row_loads` and spills.** The validator refuses a value outside `auto` / `first` / `late`
+(a non-`str` included), and an order whose registers cannot fit (§4.8): loaded first, the state
+of one wave under a `waves_per_eu = 4` floor, at `DK = DV = 256`, or at `WTK = 1` with KDA and an
+`f32` state. Every other forced order builds and compiles. Where a forced order spills more than
+`auto`'s is not a legality rule: how much a spill costs against the
 order's other effects is a timing question, so these configurations stay legal and listed, and the
 sweep ranks them. The spill counts move with the compiler, so they are a snapshot kept, with the
 command that regenerates it, in
@@ -801,7 +826,7 @@ with `row_loads="late"`, its
 state chunks (and, for the per-lane norm, `out_gate` / `norm_weight`) still load where they are
 first used.
 
-**Numerics.** `dpp_reduce`, `xcd_remap`, `stream_rows`, `out_lds`, the hints, `waves_per_eu` and
+**Numerics.** `dpp_reduce`, `xcd_remap`, `stream_rows`, `out_lds`, `state_saddr`, the hints, `waves_per_eu` and
 `row_loads` run the same floating-point operations on the same values (for `dpp_reduce`, the
 xor-7 / xor-15 partner holds the same quad or half-row sum as the xor-4 / xor-8 partner;
 `row_loads` moves loads and, without `conv_once`, the `v` conv + SiLU that consumes them (§4.3),
@@ -810,7 +835,7 @@ the per-lane path. Two knobs change a rounding order:
 `interleave_cols` gives each lane different K columns, so its partial dot products sum in a
 different order, and `norm_gate_once` computes `(o ⊙ r) ⊙ (act(out_gate) ⊙ norm_weight)` instead of
 `(o ⊙ r ⊙ norm_weight) ⊙ act(out_gate)`, where `r = rsqrt(mean(o ⊙ o) + norm_eps)` (§4.9). On
-device every knob is checked against the fp32 reference, and with a bf16 or `f32` state every
+device every knob is checked against the float64 reference, and with a bf16 or `f32` state every
 knob except these two is also compared with the knob-off kernel's output, state and conv state
 (`row_loads`: with the auto order's; §7 lists the tiles). With bf16 output that comparison is bit
 for bit. With f16 output it is bit for bit except `out_lds`'s output, which may differ by one f16 ulp (unit in the last place): the
@@ -1030,11 +1055,13 @@ Both kernels are validated against **independent oracles**, not against each oth
   only) runs in the order auto does not choose, in both fused modes with `fuse_conv`, without
   `conv_once`, with it, with it under `waves_per_eu = 4`, and with it and the register-heavy knobs:
   on every single-wave `BPV = 1` tile at `DK = DV = 128` with a bf16 and an `f32` state, at
-  `DK = DV = 64` (`WTK` 1 and 8) and `256` (`WTK` 1, 16 and 32) with both, and with an f16 state
-  and f16 I/O at `DK = DV = 128` (`WTK` 4 and 16, where both orders are forced); it is compared bit
+  `DK = DV = 64` (`WTK` 1 and 8) with both, and with an f16 state and f16 I/O at `DK = DV = 128`
+  (`WTK` 4 and 16, where both orders are forced), wherever the validator admits both orders
+  (§4.8); it is compared bit
   for bit with the auto order (with an f16 state and the per-lane norm the written state within one
-  f16 ulp, §4.10). All
-  eleven knobs also run at once on the fused `(1,16,1)` and `(4,16,1)` tiles. With f16 I/O and a bf16 or `f32` state,
+  f16 ulp, §4.10). At `DK = DV = 256` the single-wave `fuse_conv` kernels the validator admits
+  (`auto` with `stream_rows`, `WTK` 8, 16 and 32, norm off and on) run against the reference. All
+  twelve knobs also run at once on the fused `(1,16,1)` and `(4,16,1)` tiles. With f16 I/O and a bf16 or `f32` state,
   each knob runs on the default tile, the reference path and the fused `(4,16,1)` tile in every
   fusion mode it accepts (`row_loads` aside); an f16 state runs the same specs. The knobs that keep the
   floating-point order are also compared with the knob-off kernel: bit for bit with bf16 output,
@@ -1101,7 +1128,8 @@ Widening the range needs nested chunking or per-token rescaling.
    LDS block and barrier, so a norm-only spec can use it; rejected as `NOT_YET_IMPLEMENTED` until
    then (§4.8).
 9. A footprint-based `auto` fallback order (§4.6): when a case's tile is illegal, the first legal
-   tile in priority order can be register-heavy (`(1, 1, 1)` for GDN at `DK = DV = 64` or `192`).
+   tile in priority order whose registers fit can be register-heavy (`(1, 1, 1)` for GDN at
+   `DK = 64`) and can still spill.
 10. The `row_loads` order of single-wave `fuse_conv` tiles (§4.3, §4.10): `auto` picks it by a spill
     rule, not by timing. For example `auto` keeps `(1,16,1)` `f32`-state `conv_once` specs on the
     spill-rule order; whether the other order is better there is for the sweep tool to rank (the

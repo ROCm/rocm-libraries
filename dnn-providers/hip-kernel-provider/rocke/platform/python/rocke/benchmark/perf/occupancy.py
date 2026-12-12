@@ -39,7 +39,9 @@ _NOTE_FIELDS = {
 
 # The code object records the ISA it was built for
 # (`amdhsa.target: amdgcn-amd-amdhsa--gfx1201`; newer compilers write the empty
-# environment field as `unknown`, `amdgcn-amd-amdhsa-unknown-gfx1201`). That beats
+# environment field as `unknown`, `amdgcn-amd-amdhsa-unknown-gfx1201`, and newer
+# still the architecture field as `amdgpu` and a version,
+# `amdgpu12.01-amd-amdhsa-unknown-gfx1201`). That beats
 # any caller-supplied arch: the occupancy model must follow the binary, not a stale
 # CLI flag. ``_TARGET_FIELD`` captures the whole value, an empty one too; the one
 # rule for what a target value may be, and for its processor, is
@@ -184,27 +186,33 @@ def _align_up(n: int, gran: int) -> int:
 # Full per-arch caps for the CDNA multi-limiter model below (adds the AGPR, LDS and
 # workgroup limiters to the VGPR file). Values lifted from the ``probe_occupancy``
 # tool and the arch docs. ``combined_reg_pool`` selects how the multi-limiter model
-# counts AGPRs: True adds them to the VGPRs against one file (gfx950); False gives
-# them a separate pool of ``agpr_per_simd`` and the tighter pool binds (gfx942,
-# gfx90a, gfx908). The compiler treats gfx950, gfx942 and gfx90a as one shared file
-# (see ``_VGPR_FILES``); the multi-limiter AGPR counting has not been reconciled
-# with that. gfx908 is the exception, see its note below.
+# counts AGPRs: True means the VGPRs and AGPRs share one 512-entry file per SIMD
+# (gfx950, gfx942, gfx90a); False gives the AGPRs a separate pool of
+# ``agpr_per_simd`` and the tighter pool binds (gfx908, see its note below).
 #
-# gfx950 combined-pool was calibrated against gfx950 hardware ``MeanOccupancyPerCU``:
-# an AGPR-heavy kernel (44 VGPR + 132 AGPR) measured ~7 waves/CU, which the separate
-# 256-AGPR pool mispredicted as 4 and the combined model gets as 8 (measured is a
-# time-average; peak ~7.2). That calibration fed the model the architectural VGPR
-# count (44). A real code object records ``.vgpr_count`` 176, which already includes
-# the AGPRs, so the combined model adds the AGPRs twice and gives 4 waves/CU where
-# the compiler reports 8; this is not fixed yet.
+# On gfx950, gfx942 and gfx90a the compiler places the AGPRs after the VGPRs in one
+# file: the code object records ``.amdhsa_accum_offset`` (where the AGPRs start in
+# that file, LLVM AMDGPUUsage, ``compute_pgm_rsrc3`` for GFX90A and GFX942) and a
+# ``.vgpr_count`` that is the VGPRs rounded up to 4 plus the AGPRs (llc reports a
+# 44-VGPR, 132-AGPR kernel as ``TotalNumVgprs: 176``, ``Occupancy: 2`` on all
+# three; gfx908 reports 132 and 1). ``dsl_docs/optimization/arch/gfx942.md`` records
+# the CDNA3 file as 512 per SIMD, at most 256 of them AGPRs. The model therefore
+# divides the file by ``.vgpr_count`` alone on these arches;
+# tests/benchmark/test_occupancy_targets.py checks it against the compiler's
+# occupancy report for real code objects with AGPRs.
+#
+# gfx950 combined-pool was also calibrated against gfx950 hardware
+# ``MeanOccupancyPerCU``: an AGPR-heavy kernel (44 VGPR + 132 AGPR) measured ~7
+# waves/CU, which a separate 256-AGPR pool mispredicted as 4 and the combined model
+# gets as 8 (measured is a time-average; peak ~7.2).
 #
 # The VGPR file fields (``vgpr_per_simd``, ``granularity``, ``waves_per_simd``) are
 # the compiler's: VGPRs are allocated in steps of 8 from 512 per SIMD, at most 8
 # waves, on gfx950, gfx942 and gfx90a, identically at clang 20, 22, 23 and 24.
-# test_occupancy.py pins them and re-checks them against the local llc. The AGPR,
-# combined-pool, LDS and workgroup fields are not checked against the compiler.
-# Once validated these belong in ``core/arch/data/arch_specs.json`` (the hardware
-# SSOT), read via ArchTarget.
+# test_occupancy.py pins them and re-checks them against the local llc. The LDS and
+# workgroup fields are not checked against the compiler. Once validated these
+# belong in ``core/arch/data/arch_specs.json`` (the hardware SSOT), read via
+# ArchTarget.
 #
 # gfx908 (CDNA1) has separate VGPR and AGPR files of 256 per SIMD each, both
 # allocated in steps of 4, at most 10 waves per SIMD; its code object's
@@ -218,7 +226,6 @@ _ARCH_CAPS = {
         lds_per_cu=163840,
         max_waves_per_cu=32,
         vgpr_per_simd=512,
-        agpr_per_simd=256,
         granularity=8,
         waves_per_simd=8,
         simds_per_cu=4,
@@ -228,21 +235,19 @@ _ARCH_CAPS = {
         lds_per_cu=65536,
         max_waves_per_cu=32,
         vgpr_per_simd=512,
-        agpr_per_simd=256,
         granularity=8,
         waves_per_simd=8,
         simds_per_cu=4,
-        combined_reg_pool=False,
+        combined_reg_pool=True,
     ),
     "gfx90a": dict(
         lds_per_cu=65536,
         max_waves_per_cu=32,
         vgpr_per_simd=512,
-        agpr_per_simd=256,
         granularity=8,
         waves_per_simd=8,
         simds_per_cu=4,
-        combined_reg_pool=False,
+        combined_reg_pool=True,
     ),
     "gfx908": dict(
         lds_per_cu=65536,
@@ -285,9 +290,9 @@ def estimate_occupancy_detail(
     Unlike ``_occupancy_estimate`` (VGPR only), this takes the minimum across the
     VGPR, AGPR, LDS, workgroup and hardware-wave limiters and reports the binding
     one. It is the same *shape* of model as the ``probe_occupancy`` tool, but with
-    the calibrated CDNA4 combined register pool -- ``probe_occupancy`` still models
-    gfx950 as separate VGPR/AGPR pools and folds in a ``waves_per_eu`` hint, so the
-    two disagree on AGPR-heavy gfx950 kernels until the caps move to
+    the combined VGPR+AGPR file of gfx950, gfx942 and gfx90a -- ``probe_occupancy``
+    still models separate VGPR/AGPR pools there and folds in a ``waves_per_eu``
+    hint, so the two disagree on AGPR-heavy kernels until the caps move to
     ``arch_specs.json`` (see the caps note above; TODO: converge there).
 
     ``waves_per_wg``, when not supplied, is derived from ``max_flat_workgroup_size``
@@ -326,9 +331,11 @@ def estimate_occupancy_detail(
         waves_per_wg = max(wg // 64, 1) if wg else 1
 
     if caps.get("combined_reg_pool"):
-        # CDNA4: VGPRs + AGPRs come from one file, so their SUM sets the wave count.
+        # One file holds the VGPRs and AGPRs, so their sum sets the wave count.
+        # ``.vgpr_count`` already is that sum (the VGPRs rounded up to 4, plus
+        # the AGPRs), so the AGPRs are not added again.
         waves_reg = min(
-            caps["vgpr_per_simd"] // _align_up(vgpr + agpr, caps["granularity"]),
+            caps["vgpr_per_simd"] // _align_up(vgpr, caps["granularity"]),
             caps["waves_per_simd"],
         )
         reg_label = "VGPR+AGPR" if agpr else "VGPR"
@@ -346,7 +353,9 @@ def estimate_occupancy_detail(
         else:
             waves_agpr = caps["waves_per_simd"]
         waves_reg = min(waves_vgpr, waves_agpr)
-        reg_label = "AGPR" if waves_agpr < waves_vgpr else "VGPR"
+        # ``.vgpr_count`` is the larger of the two counts here, so the AGPR file
+        # binds exactly when the AGPR count reaches it.
+        reg_label = "AGPR" if agpr >= vgpr else "VGPR"
     wgs_from_lds = caps["lds_per_cu"] // lds
 
     per_cu_from_regs = waves_reg * caps["simds_per_cu"]

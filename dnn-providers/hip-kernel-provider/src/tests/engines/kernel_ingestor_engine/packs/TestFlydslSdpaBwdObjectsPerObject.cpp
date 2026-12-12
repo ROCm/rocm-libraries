@@ -30,6 +30,7 @@
 
 #include "engines/kernel_ingestor_engine/packs/FlydslNormDeviceTestSupport.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdDeviceHarness.hpp"
+#include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdSmallSq.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdVerdictTable.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaObjectTestSupport.hpp"
 #include "engines/kernel_ingestor_engine/packs/IngestorPackTestSupport.hpp"
@@ -80,8 +81,9 @@
  * The merged engine's objects are launched on their own too (`TestGpuFlydslSdpaBwdMergedObject`,
  * one test per object): each runs the cells of the merged objects' device screen -- the bias
  * cell for a bias object, a top-left, a bottom-right and a 16-key window mask at two shapes for a
- * causal one, two shapes for a plain one -- 20 times on NaN-poisoned outputs, every launch
- * bit-for-bit the first and the first within the engine tolerance of the reference, through the
+ * causal one, two shapes for a plain one -- 20 times on poisoned outputs (the poison byte
+ * alternates per launch), every logical gradient element bit-for-bit the first and the first
+ * within the engine tolerance of the reference, through the
  * object's dispatch handler alone: the engine's matchers are not asked. The tests
  * are listed from the descriptor files the build staged, which names every object without a
  * device.
@@ -162,6 +164,24 @@ DataType dataTypeOf(const std::string& dtype)
     return dtype == "bf16" ? DataType::BFLOAT16 : DataType::FLOAT;
 }
 
+bool isSmallSqObject(ObjectSlot slot, const KernelDefinition& kernel)
+{
+    const bool gfx11 = std::any_of(kernel.arch.begin(), kernel.arch.end(), [](const auto& arch) {
+        return arch.rfind("gfx11", 0) == 0;
+    });
+    if(!gfx11 || intField(kernel, "head_dim") != 16)
+    {
+        return false;
+    }
+    if(slot == ObjectSlot::DKDV)
+    {
+        return intField(kernel, "block_q") == 16;
+    }
+    // A dB-storing dQ object also runs in the dBias-reduce slot.
+    return (slot == ObjectSlot::DQ || slot == ObjectSlot::DBIAS_REDUCE)
+           && intField(kernel, "block_m") == 16;
+}
+
 // The head-dim tiles the engine resolves a `tail` floor against, restated rather than shared
 // with the engine (FlydslSdpaBwdSplitNative.cpp) so that a change on either side fails here:
 // the 16-bit ladder, and the fp32 one, which has no 384.
@@ -204,6 +224,11 @@ int64_t floorOf(const KernelDefinition& kernel)
     return std::stoll(text);
 }
 
+/// Launches per case of a padded dropout dq or dkdv object: 20 launches on poisoned outputs
+/// (every launch poisoned, the poison byte alternating per launch). An object the compiler leaves
+/// with a launch-dependent dropout-lane store shows as a bitwise difference between launches.
+constexpr int PADDED_DROPOUT_REPEAT_LAUNCHES = 20;
+
 /// The graphs an object runs, as cases: its tile, or for a padded object the lowest head dim
 /// above its floor and under EVERY also its tile.
 std::vector<BwdCase>
@@ -230,8 +255,8 @@ std::vector<BwdCase>
         c.heads = 4;
         c.kvHeads = 4;
         // Fewer queries than keys, neither a whole tile; the keys a multiple of 8 so a bias
-        // row is a whole vector.
-        c.seqQ = 150;
+        // row is a whole vector. A small-Sq object serves only short query lengths.
+        c.seqQ = isSmallSqObject(slot, kernel) ? SMALL_SQ_MAX : 150;
         c.seqKv = 200;
         if(slot == ObjectSlot::DKDV)
         {
@@ -244,6 +269,12 @@ std::vector<BwdCase>
             // prep has no class: it takes whatever graph the other two run.
             c.mask = intField(kernel, "causal") == 1 ? BwdMask::BOTTOM_RIGHT : BwdMask::NONE;
             c.dropout = intField(kernel, "has_dropout") == 1 ? 0.2F : 0.0F;
+            if(selection == ObjectSelection::EVERY && c.dropout > 0.0F
+               && intField(kernel, "padded") == 1
+               && (slot == ObjectSlot::DQ || slot == ObjectSlot::DKDV))
+            {
+                c.repeatLaunches = PADDED_DROPOUT_REPEAT_LAUNCHES;
+            }
             if(intField(kernel, "has_bias") == 1)
             {
                 c.bias = true;
@@ -337,6 +368,8 @@ const std::vector<const char*>& formFields()
                                                    "bias_stage_resolved",
                                                    "bias_f32",
                                                    "u2_role",
+                                                   "block_q",
+                                                   "block_m",
                                                    "sink"};
     return s_fields;
 }
@@ -521,6 +554,23 @@ void reportNoSixteenRowObjects(const std::string& what)
                  << " objects of the 16-row family (mfma_rows = 16 or gqa_pack) for " << arch;
 }
 
+/// The staged objects of @p slot for this device. When the build staged none, it reports through
+/// reportUnstaged (a failure on a device that ships the slot's op, a skip otherwise) and returns
+/// an empty list, and the caller returns.
+std::vector<KernelDefinition> stagedObjectsOrReport(ObjectSlot slot)
+{
+    const auto& traits = traitsOfSlot(slot);
+    auto staged
+        = objectsOf(slot, stagedSlotKernels(SPLIT_ENGINE_NAME, slotName(traits.engineSlot)));
+    if(staged.empty())
+    {
+        reportUnstaged(traits.op,
+                       std::string("this build staged no ") + traits.label
+                           + " objects for this device");
+    }
+    return staged;
+}
+
 /// Launches each selected staged object of @p slot on each of its shapes. With @p nanBias, only
 /// the biased objects of the 16-row family that pin `mfma_rows = 16` or `gqa_pack` run, each with a
 /// NaN in its bias: the objects the shared `nanBiasCase` cases do not select. A device whose build
@@ -528,14 +578,9 @@ void reportNoSixteenRowObjects(const std::string& what)
 void expectStagedObjectsMatch(ObjectSlot slot, ObjectSelection selection, bool nanBias = false)
 {
     const auto& traits = traitsOfSlot(slot);
-    const std::string engineSlot = slotName(traits.engineSlot);
-    const auto slotKernels = stagedSlotKernels(SPLIT_ENGINE_NAME, engineSlot);
-    auto staged = objectsOf(slot, slotKernels);
+    auto staged = stagedObjectsOrReport(slot);
     if(staged.empty())
     {
-        reportUnstaged(traits.op,
-                       std::string("this build staged no ") + traits.label
-                           + " objects for this device");
         return;
     }
     if(nanBias)
@@ -581,6 +626,59 @@ void expectStagedObjectsMatch(ObjectSlot slot, ObjectSelection selection, bool n
     ::testing::Test::RecordProperty("objects", static_cast<int>(kernels.size()));
     ::testing::Test::RecordProperty("staged", static_cast<int>(staged.size()));
     ::testing::Test::RecordProperty("launches", launches);
+}
+
+/// Launches a staged padded-dropout object for @p slot through `PADDED_DROPOUT_REPEAT_LAUNCHES`
+/// alternating-poison launches. Among the staged objects with `padded = 1` and `has_dropout = 1`,
+/// sorted by name, it takes the first in this preference order: `causal = 1` with `dform == "rt"`,
+/// then `causal = 1`, then `dform == "rt"`, then any. A device with no such object fails when it
+/// ships the slot's op and skips otherwise (reportUnstaged).
+void expectPaddedDropoutRepeatLaunch(ObjectSlot slot)
+{
+    const auto& traits = traitsOfSlot(slot);
+    auto staged = stagedObjectsOrReport(slot);
+    if(staged.empty())
+    {
+        return;
+    }
+    std::sort(
+        staged.begin(), staged.end(), [](const auto& a, const auto& b) { return a.name < b.name; });
+    const auto preference = [](const KernelDefinition& kernel) {
+        const bool causal = intField(kernel, "causal") == 1;
+        const bool rt = stringField(kernel, "dform") == "rt";
+        return (causal ? 0 : 2) + (rt ? 0 : 1);
+    };
+    const KernelDefinition* selected = nullptr;
+    for(const auto& kernel : staged)
+    {
+        if(intField(kernel, "padded") != 1 || intField(kernel, "has_dropout") != 1)
+        {
+            continue;
+        }
+        if(selected == nullptr || preference(kernel) < preference(*selected))
+        {
+            selected = &kernel;
+        }
+    }
+    if(selected == nullptr)
+    {
+        reportUnstaged(traits.op,
+                       std::string("no padded dropout ") + traits.label
+                           + " object staged on this device");
+        return;
+    }
+
+    const auto& set = loadedSet(SPLIT_ENGINE_NAME);
+    const auto device = packedArchDeviceProperties();
+    auto cases = objectCases(slot, *selected, ObjectSelection::REPRESENTATIVE);
+    ASSERT_FALSE(cases.empty());
+    auto c = cases.front();
+    c.repeatLaunches = PADDED_DROPOUT_REPEAT_LAUNCHES;
+    SCOPED_TRACE(selected->name + ": " + describe(c));
+    ASSERT_TRUE(objectAdmits(slot, c, *selected, device))
+        << selected->name << " admits no graph built from its metadata";
+    const auto pin = pinOf(slot, set, *selected);
+    expectCase(SPLIT_ENGINE, c, &pin);
 }
 
 // ---------------------------------------------------------------------------
@@ -729,6 +827,18 @@ TEST(TestGpuFlydslSdpaBwdDkdvNanBias, SixteenRowObjectsPropagateToDkAndDv)
 {
     SKIP_IF_NO_DEVICES();
     expectStagedObjectsMatch(ObjectSlot::DKDV, ObjectSelection::REPRESENTATIVE, true);
+}
+
+TEST(TestGpuFlydslSdpaBwdPaddedDropoutRepeatLaunch, DqMatchesTheReferenceAcrossPoisonedLaunches)
+{
+    SKIP_IF_NO_DEVICES();
+    expectPaddedDropoutRepeatLaunch(ObjectSlot::DQ);
+}
+
+TEST(TestGpuFlydslSdpaBwdPaddedDropoutRepeatLaunch, DkdvMatchesTheReferenceAcrossPoisonedLaunches)
+{
+    SKIP_IF_NO_DEVICES();
+    expectPaddedDropoutRepeatLaunch(ObjectSlot::DKDV);
 }
 
 class TestGpuFlydslSdpaBwdObjectsComprehensiveTier : public ::testing::TestWithParam<int>

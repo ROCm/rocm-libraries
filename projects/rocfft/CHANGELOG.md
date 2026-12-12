@@ -5,6 +5,39 @@ Documentation for rocFFT is available at
 
 ## (Unreleased) rocFFT 1.0.43
 
+### Optimized
+
+* Improved performance on devices with at least 320KiB of LDS for some lengths of large 1D FFTs.
+
+  Double-precision only:
+  * 10752
+  * 11200
+  * 12288
+  * 16384
+  * 16807
+  * 18816
+  * 19200
+  * 20480
+
+  Single-precision only:
+  * 21504
+  * 21952
+  * 23232
+  * 24000
+  * 24576
+  * 28672
+  * 32768
+  * 36864
+  * 40000
+
+### Resolved issues
+
+* Updated the documentation on setting input and output fields for in-place transforms, which was outdated.
+* Fixed `rocfft_execute` to use stream-ordered allocation if possible when it allocates required work memory that was
+  not specified on the execution info.  This allows for `rocfft_execute` to work during HIP graph capture in this
+  situation, though performance will still be better if the required work memory is allocated and set on the
+  execution info.
+
 ## rocFFT 1.0.42 for ROCm 10.3
 
 ### Added

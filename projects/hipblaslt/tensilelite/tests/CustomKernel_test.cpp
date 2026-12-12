@@ -292,6 +292,79 @@ TEST(CustomKernelTest, GridWithoutGsuTermRejectsSplitK)
     EXPECT_NO_THROW(splitKProbeCall(/*compiled*/ 1, /*runtime*/ 0, CustomGridSize::TilesY));
 }
 
+namespace
+{
+    ContractionProblemGemm tilesKProblem(size_t m, size_t n, size_t k, size_t batch = 1)
+    {
+        return ContractionProblemGemm::GEMM(false, false, m, n, k, m, k, m, 1.0, false, batch);
+    }
+
+    // A kernel that splits K over workgroups and reduces the splits itself, like
+    // vLLM's wvSplitKrc: m tiles across x, one workgroup per K block down y.
+    void configureTilesKKernel(ContractionSolution& solution)
+    {
+        configureProbeKernel(solution,
+                             {CustomArgType::address, CustomArgSemantic::AddressWorkspace});
+        solution.sizeMapping.globalSplitU = 1;
+        solution.customKernel.macrotile   = TensileLite::dim3(16, 32, 256);
+        solution.customKernel.grid
+            = {CustomGridSize::TilesX, CustomGridSize::TilesK, CustomGridSize::One};
+        solution.customKernel.workspaceType         = CustomWorkspaceType::TilesKPartials;
+        solution.customKernel.workspaceSizePerElemC = 4;
+    }
+}
+
+// TilesK launches one workgroup per macrotile depth of K, a partial last block
+// included.
+TEST(CustomKernelTest, TilesKLaunchesOneWorkgroupPerKBlock)
+{
+    ContractionSolution solution;
+    configureTilesKKernel(solution);
+    auto              device = probeDevice();
+    ContractionInputs inputs;
+    StreamKSettings   sk;
+
+    for(auto const& [k, blocks] :
+        std::array<std::pair<size_t, uint32_t>, 4>{{{256, 1}, {257, 2}, {1000, 4}, {4096, 16}}})
+    {
+        auto const call
+            = solution.generateCustomCall<false>(tilesKProblem(100, 20, k), inputs, device, sk);
+        EXPECT_EQ(call.numWorkGroups.x, 7u) << "K " << k; // ceil(100 / 16)
+        EXPECT_EQ(call.numWorkGroups.y, blocks) << "K " << k;
+        EXPECT_EQ(call.numWorkGroups.z, 1u) << "K " << k;
+    }
+
+    solution.customKernel.macrotile.z = 0;
+    EXPECT_THROW(
+        solution.generateCustomCall<false>(tilesKProblem(100, 20, 1000), inputs, device, sk),
+        std::invalid_argument);
+}
+
+// The partials take one macrotile per workgroup and batch, so a kernel whose rows
+// and tokens stop short of the tile edges still fits.
+TEST(CustomKernelTest, TilesKPartialsReserveATilePerWorkgroup)
+{
+    ContractionSolution solution;
+    configureTilesKKernel(solution);
+    auto device = probeDevice();
+
+    // 7 x 1 tiles of 16 x 32, 4 K blocks, 4 bytes per element.
+    EXPECT_EQ(solution.requiredWorkspaceSize(tilesKProblem(100, 20, 1000), device),
+              7u * 16 * 32 * 4 * 4);
+    EXPECT_EQ(solution.requiredWorkspaceSize(tilesKProblem(100, 20, 1000, 3), device),
+              3u * 7 * 16 * 32 * 4 * 4);
+
+    // WorkspaceCheck drops a solution that throws std::invalid_argument.
+    solution.customKernel.macrotile.z = 0;
+    EXPECT_THROW(solution.requiredWorkspaceSize(tilesKProblem(100, 20, 1000), device),
+                 std::invalid_argument);
+    solution.customKernel.macrotile.z = 256;
+
+    solution.customKernel.workspaceType         = CustomWorkspaceType::None;
+    solution.customKernel.workspaceSizePerElemC = 0;
+    EXPECT_EQ(solution.requiredWorkspaceSize(tilesKProblem(100, 20, 1000), device), 0u);
+}
+
 // A custom kernel declares alpha and beta as 32-bit slots, so a narrower compute
 // type has to be widened before it is written or every argument after it shifts.
 // KernelArguments only widens an argument spelled exactly "alpha" or "beta".
@@ -955,16 +1028,29 @@ namespace
         return result;
     }
 
-    KernelInvocation fusedCustomCall(FusedA2A mode     = FusedA2A::GemmA2A,
-                                     int      fixedWGM = std::numeric_limits<int>::max(),
-                                     void*    myBuf    = nullptr)
+    KernelInvocation fusedCustomCall(FusedA2A mode        = FusedA2A::GemmA2A,
+                                     int      fixedWGM    = std::numeric_limits<int>::max(),
+                                     void*    myBuf       = nullptr,
+                                     int16_t  compiledGsu = 1,
+                                     int16_t  runtimeGsu  = 0,
+                                     bool     singleCall  = false)
     {
         ContractionSolution solution;
         configureProbeKernel(solution, {CustomArgType::uint32, CustomArgSemantic::FusedA2ASegment});
-        solution.problemType.fusedA2A = mode;
+        solution.problemType.fusedA2A     = mode;
+        solution.sizeMapping.globalSplitU = compiledGsu;
+        solution.customKernel.generated   = singleCall;
+        if(singleCall)
+        {
+            solution.sizeMapping.workGroupSize     = TensileLite::dim3(256, 1, 1);
+            solution.sizeMapping.waveNum           = 4;
+            solution.sizeMapping.matrixInstruction = {16, 16, 4, 1};
+            solution.sizeMapping.CUOccupancy       = 1;
+        }
 
         auto problem = dummyProblem();
         problem.setFusedA2A(mode);
+        problem.setParams().setGSU(runtimeGsu);
         problem.setWorld(2);
         problem.setFusedA2AExtent(256);
 
@@ -982,6 +1068,9 @@ namespace
 
         auto device     = probeDevice();
         device.fixedWGM = fixedWGM;
+        if(singleCall)
+            return solution.generateSingleCall<false>(
+                problem, inputs, device, StreamKSettings{}, GSUSettings{});
         return solution.generateCustomCall<false>(problem, inputs, device, StreamKSettings{});
     }
 }
@@ -1016,6 +1105,23 @@ TEST(CustomKernelTest, A2AGemmRejectsAMisalignedA2ABuf)
     EXPECT_NO_THROW(fusedCustomCall(FusedA2A::A2AGemm, defaultWGM, buf));
     EXPECT_THROW(fusedCustomCall(FusedA2A::A2AGemm, defaultWGM, buf + 64), std::runtime_error);
     EXPECT_NO_THROW(fusedCustomCall(FusedA2A::GemmA2A, defaultWGM, buf + 64));
+}
+
+TEST(CustomKernelTest, GemmA2ARejectsAnEffectiveGsuOtherThanOne)
+{
+    constexpr int defaultWGM = std::numeric_limits<int>::max();
+    for(bool singleCall : {false, true})
+    {
+        auto call = [&](FusedA2A mode, int16_t compiledGsu, int16_t runtimeGsu) {
+            return fusedCustomCall(mode, defaultWGM, nullptr, compiledGsu, runtimeGsu, singleCall);
+        };
+        SCOPED_TRACE(singleCall ? "generateSingleCall" : "generateCustomCall");
+        EXPECT_NO_THROW(call(FusedA2A::GemmA2A, 1, 0));
+        EXPECT_NO_THROW(call(FusedA2A::GemmA2A, 4, 1));
+        EXPECT_THROW(call(FusedA2A::GemmA2A, 1, 2), std::runtime_error);
+        EXPECT_THROW(call(FusedA2A::GemmA2A, 2, 0), std::runtime_error);
+        EXPECT_THROW(call(FusedA2A::GemmA2A, 0, 0), std::runtime_error);
+    }
 }
 
 // The random seed takes exactly one 32-bit slot. Follow it with another argument

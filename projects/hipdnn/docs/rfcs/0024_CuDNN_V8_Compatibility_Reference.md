@@ -745,7 +745,9 @@ the MIOpen and hipBLASLt providers and the 8.0 compute capability of §5.1. Ever
 upstream undefined behaviour: with no applicable engine the compatibility layer returns an empty heuristics or plan
 list with SUCCESS, as hipDNN does, and the sample reads element 0 of it. "Alignment 4" means the
 graph's tensors use a `BYTE_ALIGNMENT` below 16, which leaves the graph with no engine
-([Known divergences](../KNOWN_DIVERGENCES.md#tensors)).
+([Known divergences](../KNOWN_DIVERGENCES.md#tensors)). Against an ASAN build of hipDNN the
+sanitizer runtime catches such a crash, reports it and exits 1; the probe still counts that run
+as `crashed` because its report names a signal "on unknown address".
 
 No legacy case executes a kernel on gfx1151: #1 and #32 never reach a device, and every other case
 stops before `cudnnBackendExecute` or crashes in the sample.
