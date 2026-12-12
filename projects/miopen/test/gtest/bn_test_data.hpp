@@ -51,7 +51,7 @@ struct BN2DTestCase
     {
         return ss << "(N: " << tc.N << " C:" << tc.C << " H:" << tc.H << " W:" << tc.W
                   << " Direction: " << static_cast<int>(tc.Direction) << " save: " << tc.save
-                  << " keepRunning: " << tc.keepRunning;
+                  << " keepRunning: " << tc.keepRunning << ")";
     }
     std::vector<size_t> GetInput() const { return {N, C, H, W}; }
 };
@@ -71,7 +71,7 @@ struct BN3DTestCase
     {
         return ss << "(N: " << tc.N << " C:" << tc.C << " D:" << tc.D << " H:" << tc.H
                   << " W:" << tc.W << " Direction: " << static_cast<int>(tc.Direction)
-                  << " save: " << tc.save << " keepRunning: " << tc.keepRunning;
+                  << " save: " << tc.save << " keepRunning: " << tc.keepRunning << ")";
     }
     std::vector<size_t> GetInput() const { return {N, C, D, H, W}; }
 };
@@ -194,6 +194,10 @@ inline std::vector<BN2DTestCase> Network2DSmall()
         // FinalMeanVariance stage indexes the 3-channel (12-byte) per-channel
         // running/saved buffers at the channel boundary.
         {2, 3, 8, 8, miopen::batchnorm::Direction::ForwardTraining, 1, 1},
+        {2, 64, 63, 63, miopen::batchnorm::Direction::Backward, 0, 0},
+        {2, 64, 64, 64, miopen::batchnorm::Direction::Backward, 0, 0},
+        {2, 64, 65, 65, miopen::batchnorm::Direction::Backward, 0, 0},
+        {2, 64, 63, 66, miopen::batchnorm::Direction::Backward, 0, 0},
     };
     // clang-format on
 }
@@ -398,7 +402,7 @@ struct BNBwdTestData : public BNTestData<XDataType, DyDataType, AccDataType, TCo
     void
     SetUpImpl(const TConfig& config, miopenBatchNormMode_t t_bnmode, miopenTensorLayout_t t_layout)
     {
-        BNTestData<XDataType, DxDataType, AccDataType, TConfig>::SetUpImpl(
+        BNTestData<XDataType, DyDataType, AccDataType, TConfig>::SetUpImpl(
             config, t_bnmode, t_layout);
         CreateTensors();
         InitTensorsWithRandValue();
@@ -427,14 +431,16 @@ struct BNBwdTestData : public BNTestData<XDataType, DyDataType, AccDataType, TCo
     miopen::Allocator::ManageDataPtr dBias_dev;
     miopen::Allocator::ManageDataPtr dScale_ref_dev;
     miopen::Allocator::ManageDataPtr dBias_ref_dev;
-    double epsilon = std::numeric_limits<float>::epsilon();
+    // Previously, the epsilon was set to std::numeric_limits<float>::epsilon(),
+    // but now it is set to the one used in the MIOpenDriver
+    double epsilon = 1e-5;
 
     float alphaDataDiff{1.0f}, betaDataDiff{0.0f};
     float alphaParamDiff{1.0f}, betaParamDiff{0.0f};
 
     double activ_alpha;
     double activ_beta;
-    miopenActivationMode_t activ_mode;
+    miopenActivationMode_t activ_mode = miopenActivationPASTHRU;
 
 private:
     void CreateTensors()
@@ -454,6 +460,7 @@ private:
         bnBias = tensor<ScaleDataType>{
             BNTestData<XDataType, DyDataType, AccDataType, TConfig>::tensor_layout,
             derivedBnDesc.GetLengths()};
+        // Initialize the savedMean and savedInvVar tensors, use an empty one only if needed
         savedMean = tensor<MeanVarDataType>{
             BNTestData<XDataType, DyDataType, AccDataType, TConfig>::tensor_layout,
             derivedBnDesc.GetLengths()};
@@ -476,14 +483,37 @@ private:
 
     void InitTensorsWithRandValue()
     {
-        dy.generate(uniform_signed_initializer<DyDataType>(2e-3 /*scale*/, 1000 /*range*/));
-        bnScale.generate(uniform_signed_initializer<ScaleDataType>(2e-3 /*scale*/, 1000 /*range*/));
-        bnBias.generate(uniform_signed_initializer<ScaleDataType>(2e-3 /*scale*/, 1000 /*range*/));
-        savedMean.generate(
-            uniform_signed_initializer<MeanVarDataType>(2e-3 /*scale*/, 1000 /*range*/));
-        savedInvVar.generate(
-            uniform_signed_initializer<MeanVarDataType>(2e-3 /*scale*/, 1000 /*range*/));
-
+        dy.generate(uniform_signed_initializer<DyDataType>(2e-3 /*scale*/, 1000 /*range*/), 1);
+        if(activ_mode == miopenActivationCLAMP)
+        {
+            // Independent random scale/bias in [-2, 2] can push a whole channel outside the clamp
+            // window, so every gradient would be zero. Keep the bias inside the window and the
+            // scale positive and a few windows wide, so each channel has active and clipped
+            // elements.
+            const double width = activ_beta - activ_alpha;
+            auto uniform_in    = [](double lo, double hi) {
+                return [=](auto&&...) {
+                    return static_cast<ScaleDataType>(
+                        lo + (hi - lo) * static_cast<double>(prng::gen_0_to_B(1000)) / 1000.0);
+                };
+            };
+            bnScale.generate(uniform_in(width, 5 * width), 2);
+            bnBias.generate(uniform_in(activ_alpha, activ_beta), 3);
+        }
+        else
+        {
+            bnScale.generate(
+                uniform_signed_initializer<ScaleDataType>(2e-3 /*scale*/, 1000 /*range*/), 2);
+            bnBias.generate(
+                uniform_signed_initializer<ScaleDataType>(2e-3 /*scale*/, 1000 /*range*/), 3);
+        }
+        if(BNTestData<XDataType, DyDataType, AccDataType, TConfig>::bn_config.save)
+        {
+            savedMean.generate(
+                uniform_signed_initializer<MeanVarDataType>(2e-3 /*scale*/, 1000 /*range*/), 4);
+            savedInvVar.generate(
+                uniform_signed_initializer<MeanVarDataType>(2e-3 /*scale*/, 1000 /*range*/), 5);
+        }
         // Poisoned like dx: the kernels assign dscale/dbias, they never accumulate into them.
         std::fill(
             dScale.begin(), dScale.end(), std::numeric_limits<DscaleDbiasDataType>::quiet_NaN());
@@ -497,12 +527,19 @@ private:
     {
         auto&& handle = get_handle();
 
-        bnScale_dev     = handle.Write(bnScale.data);
-        bnBias_dev      = handle.Write(bnBias.data);
-        savedMean_dev   = handle.Write(savedMean.data);
-        savedInvVar_dev = handle.Write(savedInvVar.data);
-        dy_dev          = handle.Write(dy.data);
-
+        bnScale_dev = handle.Write(bnScale.data);
+        bnBias_dev  = handle.Write(bnBias.data);
+        if(BNTestData<XDataType, DyDataType, AccDataType, TConfig>::bn_config.save)
+        {
+            savedMean_dev   = handle.Write(savedMean.data);
+            savedInvVar_dev = handle.Write(savedInvVar.data);
+        }
+        else
+        {
+            savedMean_dev   = nullptr;
+            savedInvVar_dev = nullptr;
+        }
+        dy_dev     = handle.Write(dy.data);
         dScale_dev = handle.Write(dScale.data);
         dBias_dev  = handle.Write(dBias.data);
     }
