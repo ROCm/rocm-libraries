@@ -61,8 +61,8 @@ if(NOT BUILD_ADDRESS_SANITIZER)
         "gfx1200"
         "gfx1201"
         "gfx1250"
-        "gfx1250-strict"
-        "gfx1251")
+        "gfx1250-strict;gfx1310-strict"
+        "gfx1251;gfx1310")
 
     set(SUPPORTED_ARCHITECTURES ${BASE_ARCHITECTURES})
     list(APPEND SUPPORTED_ARCHITECTURES
