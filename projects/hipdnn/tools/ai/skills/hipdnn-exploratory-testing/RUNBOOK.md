@@ -1,0 +1,193 @@
+# Runbook: Exploratory Testing
+
+Execute phases in order using `$SKILL/scripts/{xt_run.py,xt_runner.py,xt_ledger.py}` under `python3`. Always check each phase gate before advancing `status.phase` with `xt_run.py set-status`. Formats live in [report.md](report.md); rules live in [policy.md](policy.md).
+
+Conventions: `<run-dir>` is `$EVIDENCE/runs/<run-id>/`, `<N>` is the cycle (`0` for setup, `1+` for execution), `<k>` is the run-wide wave number, `<lane>` is a lane ID, `<runner>` is a registered runner name (`<exe>` executable), `<draft>` is `Issue_<lane>_<nn>_<slug>`, `<head>` is the 40-char pinned SHA, `<repo>` is the `$SCRATCH` (`<scratch>`) clone, `<evidence>` is `$EVIDENCE`, `<prefix>` is the install prefix (`<rev>` TheRock revision), `<agent-id>` is a host subagent ID, `<sev>` is a rubric severity, `<commit>` is an introducing SHA or `pre-window`/`unknown`, `<briefs>` is `$SKILL/lanes`, and `<ledger>` is `$EVIDENCE/ledger.json`. Redirect all build/test output to log files under `nice -n 19`.
+
+## 1. Host check and crash recovery (`host-check`)
+
+Confirm the host supports subagents, agent cancellation, and live-agent listing; otherwise stop.
+
+To resume an interrupted run in `$EVIDENCE/runs/` whose `status.phase` is not `closed`, list live agent IDs from the host and run:
+
+```bash
+xt_run.py resume <run-dir> --live <agent-id>
+```
+
+Handle any `overrun: <lane> <reason>` lines first (step 7), then execute the printed `action`.
+
+## 2. Pin (`pin`)
+
+1. Collect missing [SKILL.md](SKILL.md) entry inputs (`since:` may suggest the newest `head` in `$EVIDENCE/RUNS.tsv`, never applied unasked). Clone `<repo>` with full history under `$SCRATCH` at `<head>`.
+2. Allocate `<run-id>` and initialize `<run-dir>/run.json`:
+
+```bash
+xt_ledger.py run-id <evidence> --head <head>
+xt_run.py init <run-dir> --run <run-id> --head <head> --evidence <evidence> --scratch <scratch> --repo <repo> --runner "<name> <exe>"
+```
+
+3. Copy `$SKILL/harness/common/` to `<run-dir>/harness-common/` and `$SKILL/harness/SMOKE/` to `<run-dir>/lanes/SMOKE/`. Create empty `<run-dir>/CANDIDATES.md`, `<run-dir>/DEVICE-QUEUE.md`, and `<run-dir>/scope/`.
+4. Record each runner's capabilities and render `<run-dir>/known-blackbox.md`:
+
+```bash
+xt_runner.py describe <run-dir> <runner> --record
+xt_ledger.py render <ledger> --known-blackbox <run-dir>/known-blackbox.md
+```
+
+**Gate:** `run.json` is complete and every runner `describe` succeeded. Advance to `awaiting-envelope`.
+
+## 3. Cycle envelope (`awaiting-envelope`)
+
+Before cycle 1 and each subsequent cycle, ask the user to approve an envelope per runner whose `describe` states `approval: per-cycle`: approved total jobs, `tester_share`, `orch_share`, `at_once`, `walltime`, arch/partition, and payload. Propose `2 * testers * waves` for `tester_share` and an equal `orch_share` (setup jobs count against cycle 1). Write `<run-dir>/c<N>/envelope.json` ([report.md](report.md)).
+
+**Gate:** User approval recorded in `<run-dir>/c<N>/envelope.json`. Advance with `xt_run.py set-status <run-dir> --phase install --cycle 0` (or `testing --cycle <N> --wave <k>` on later cycles).
+
+## 4. Install, prepare, smoke (`install`, `prepare`, `smoke`)
+
+1. **Install:** Build at `<head>` into `$SCRATCH` ([SKILL.md](SKILL.md)) or verify `install:`. Record install metadata:
+
+```bash
+xt_run.py init <run-dir> --update --install <prefix> --install-flags "<flags>" --therock-revision <rev>
+```
+
+2. **Prepare (`prepare`):** Run per runner and variant (`default`, `asan`, `tsan`):
+
+```bash
+xt_runner.py prepare <run-dir> <runner> --share orchestrator <head> <variant>
+```
+
+3. **Smoke (`smoke`):** Submit `<run-dir>/lanes/SMOKE` per runner with the printed `<install-id>`, poll `status`, and `fetch` into `<out-dir>`:
+
+```bash
+xt_runner.py submit <run-dir> <runner> --share orchestrator -- <install-id> <out-dir> <run-dir>/lanes/SMOKE
+xt_runner.py status <run-dir> <runner> <job>
+xt_runner.py fetch <run-dir> <runner> <job>
+```
+
+**Gate:** Every smoke outcome is `PASS`. Advance to `scope`.
+
+## 5. Scope (`scope`)
+
+1. Score changed files into `<run-dir>/scope/digest.md` (note any `unmatched:` warnings for new components outside the 12 lanes):
+
+```bash
+xt_run.py score <run-dir> --repo <repo> --briefs <briefs> --digest <run-dir>/scope/digest.md
+```
+
+2. With `since:`, spawn 2 scouts (`Black-Box` and `White-Box`) per [roles/scout.md](roles/scout.md) to write `<run-dir>/scope/focus-black-box.md` and `<run-dir>/scope/focus-white-box.md`. Apply tier bumps via `xt_run.py set-tier` (including bumping `BB_Ops_Spatial` `+1` when `dnn-providers/hip-kernel-provider` changes touch conv/norm/pointwise/resample):
+
+```bash
+xt_run.py set-tier <run-dir> <lane> --bump +1 --reason "<reason>"
+```
+
+**Gate:** `run.json` lane scores and tiers are set. Advance to `regress`.
+
+## 6. Carry-over and regress (`regress`)
+
+If an earlier run exists at `<prev-run-dir>`:
+
+1. For each active `<lane>`, copy `<prev-run-dir>/lanes/<lane>/` into `<run-dir>/lanes/<lane>/` excluding `disposed/`.
+2. Submit one orchestrator regress batch per runner covering carried probes and all `$EVIDENCE/ledger.json` tests (`FIXED` included), then `fetch` each job.
+3. Diff against `<prev-run-dir>` to surface changed probe outcomes and lane-level `ERROR` rows (`build`, `.listing`, `.collect`), update `<ledger>`, and refresh `<run-dir>/known-blackbox.md`:
+
+```bash
+xt_ledger.py diff-outcomes --earlier-run <prev-run-dir> <outcomes.tsv>
+xt_ledger.py update <ledger> <outcomes.tsv> --head <head> --repo <repo>
+xt_ledger.py render <ledger> --known-blackbox <run-dir>/known-blackbox.md
+```
+
+Reopen any carried checklist items in `<lane>/COVERAGE.md` whose probes regressed or errored.
+
+**Gate:** Ledger and `known-blackbox.md` match the regress batch. Advance to `testing` at cycle `1`, wave `1`.
+
+## 7. Wave loop (`testing`) and overrun recovery
+
+Before each wave `<k>`, confirm cycle time remains and at least one runner has `tester_share - tester_used > 0` (or `approval: none`, or `--host-only`). If `$SKILL/harness/common/` changed since pin, refresh `<run-dir>/harness-common/` before starting the wave.
+
+1. Allocate lanes (`next-wave` prints `none` if no lane is eligible):
+
+```bash
+xt_run.py next-wave <run-dir> --wave <k>
+```
+
+2. For each allocated `<lane>` lacking `<run-dir>/lanes/<lane>/`, copy `$SKILL/harness/_TEMPLATE/` there.
+3. Spawn one tester per allocated lane (scoped strictly to `xt_runner.py` for device work; black-box packets receive `known-blackbox.md` and public focus items only). Immediately record the agent ID and `<deadline>` (UTC):
+
+```bash
+xt_run.py lane-state <run-dir> <lane> testing --agent <agent-id> --deadline <deadline>
+```
+
+4. When a tester returns, mark its lane `idle`: `xt_run.py lane-state <run-dir> <lane> idle`.
+5. **Overrun recovery:** At `deadline + grace` (or when `xt_run.py resume` reports `overrun:`), cancel any live overrun agent, mark `overrun`, reset unpromoted partial drafts, and return the lane to `idle`:
+
+```bash
+xt_run.py lane-state <run-dir> <lane> overrun
+xt_run.py lane-state <run-dir> <lane> idle
+```
+
+**Gate:** Zero lanes remain `testing` or `overrun`. Advance to `gating`.
+
+## 8. Gate (`gating`)
+
+Execute in strict order:
+
+1. **Reconcile and fetch unfetched tester jobs:** Run `reconcile` for every registered runner; stop immediately on `unlisted:` (exit 1). Fetch every `unfetched:` tester job:
+
+```bash
+xt_runner.py reconcile <run-dir> <runner>
+xt_runner.py fetch <run-dir> <runner> <job>
+```
+
+2. **Submit and fetch gate drafts:** Submit new drafts and retained attempt-1 `--error` drafts per runner and variant via `xt_runner.py submit --share orchestrator`, wait via `xt_runner.py status`, and collect via `xt_runner.py fetch` before computing verdicts:
+
+```bash
+xt_runner.py submit <run-dir> <runner> --share orchestrator -- <install-id> <out-dir> '<run-dir>/lanes/<lane>:<draft>.*:test_<draft>*'
+xt_runner.py status <run-dir> <runner> <job>
+xt_runner.py fetch <run-dir> <runner> <job>
+```
+
+3. **Check `SKIP`/`ERROR` vs. `COVERAGE.md`:** Inspect both `fetch` stdout (`skipped:` / `errored:` lines) and all wave tester-fetched `<run-dir>/c<N>/jobs/<job>/outcomes.tsv` files so already-fetched tester `SKIP`/`ERROR` rows on draftless waves are never missed; reopen any freeform `COVERAGE.md` item falsely checked off on a `SKIP` or `ERROR`.
+4. **Verdict and cold audit:** For each lane with drafts, compute combined per-arch verdicts and spawn a fresh cold [roles/gate-reviewer.md](roles/gate-reviewer.md):
+
+```bash
+xt_ledger.py verdict <lane> <draft> <outcomes.tsv>
+```
+
+5. **Promote before dispose:** For every audited `FAIL` draft, (a) run `xt_ledger.py add` to allocate and print `<id>`, (b) write `$EVIDENCE/issues/<id>.md` from `$SKILL/harness/issues/TEMPLATE.md`, and (c) run `xt_ledger.py update` — all **before** calling `xt_run.py dispose --ledger <ledger>`:
+
+```bash
+xt_ledger.py add <ledger> --title "<title>" --severity <sev> --reachable <yes|no> --lane <lane> --test <draft> --arch <arch> --head <head>
+xt_ledger.py update <ledger> <outcomes.tsv> --head <head> --repo <repo>
+```
+
+   For non-promoted drafts, record notes in `<lane>/NOTES.md` or `<run-dir>/CANDIDATES.md`, then dispose: use `--error` on `ERROR` verdicts (retains draft on attempt 1 for retry; moves to `disposed/` at attempt 2) and `--final` on `PASS`/duplicate/bad-assertion/out-of-scope drafts:
+
+```bash
+xt_run.py dispose <run-dir> <lane> <draft> --ledger <ledger> --error
+xt_run.py dispose <run-dir> <lane> <draft> --ledger <ledger> --final
+```
+
+6. **Refresh, reconcile, and advance:** Render `<run-dir>/known-blackbox.md` (`xt_ledger.py render`), check `contract-knowledge:` and record unresolved `NOTES.md` `## Decisions needed` in `$EVIDENCE/DECISIONS.md`, mark finished lanes `done` if complete, re-run `xt_runner.py reconcile <run-dir> <runner>` clean (`ok`) so `<run-dir>/c<N>/gate/reconcile-<runner>.txt` reflects the final state, and advance to `triage`.
+
+## 9. Triage (`triage`)
+
+Spawn [roles/triager.md](roles/triager.md) per lane batch of new findings. Record `introduced` and `window` in `$EVIDENCE/issues/<id>.md` and `<ledger>`:
+
+```bash
+xt_ledger.py update <ledger> --set-triage <id> --introduced "<commit>" --window <window>
+```
+
+If cycle time and tester budget remain, advance to `testing` wave `<k+1>` and return to step 7; otherwise write `<run-dir>/c<N>/REPORT.md` and advance to `awaiting-user`.
+
+## 10. Cycle report and user decision (`awaiting-user`)
+
+Present `<run-dir>/c<N>/REPORT.md` ([report.md](report.md)), including any unresolved `$EVIDENCE/DECISIONS.md` questions under `## Decisions needed`. The user chooses:
+
+- **Continue:** Advance to `awaiting-envelope` for cycle `N+1` (step 3).
+- **Expand:** Patch slots/runners/time via `xt_run.py init --update` or add lanes via `xt_run.py add-lane <run-dir> <lane> --briefs <briefs>`. For each newly added runner, run `xt_runner.py describe <run-dir> <runner> --record` (and obtain cycle envelope approval when `approval: per-cycle`) before `prepare` and `smoke`.
+- **Stop:** Append the run summary (passing optional `<since>` and `<window-start>` from `run.json` when scoped) and close:
+
+```bash
+xt_ledger.py runs-append <evidence>/RUNS.tsv --run <run-id> --head <head> [--since <since>] [--window-start <window-start>] --cycles <N> --lanes-worked <count> --findings <count>
+xt_run.py set-status <run-dir> --phase closed --cycle <N>
+```
