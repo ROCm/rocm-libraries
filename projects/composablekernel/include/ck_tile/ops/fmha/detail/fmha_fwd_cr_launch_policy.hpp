@@ -34,6 +34,24 @@ struct FmhaFwdTdmCrSelector
     template <typename Args, typename Visitor>
     CK_TILE_HOST static float VisitKernels(const Args& a, Visitor&& visitor)
     {
+        if constexpr(Pipeline_::kM0 == 256)
+        {
+            static_assert(std::is_same_v<Tuning, FmhaTdmCrTuning<>>);
+            if(ck_tile::get_device_name().compare(0, 7, "gfx1250") != 0 || !IsSupportedInput(a))
+                return -1;
+            using WideKernel =
+                FmhaFwdKernel<FmhaTdmCrCompactPipelineVariant<Pipeline_, FmhaTdmCrTuning<>>,
+                              Epilogue_>;
+            return visitor(WideKernel{});
+        }
+        else
+            return VisitStandardKernels(a, static_cast<Visitor&&>(visitor));
+    }
+
+    template <typename Args, typename Visitor>
+    CK_TILE_HOST static float VisitStandardKernels(const Args& a, Visitor&& visitor)
+    {
+        static_assert(Pipeline_::kM0 != 256);
         using Kernel   = FmhaFwdTdmCrSelector<Pipeline_, Epilogue_>;
         using Pipeline = FmhaPipeline;
         using Problem  = typename Pipeline::Problem;
@@ -224,7 +242,8 @@ struct FmhaFwdTdmCrSelector
     CK_TILE_HOST static bool IsSupportedInput(const Input& a)
     {
         using Problem = typename FmhaPipeline::Problem;
-        return detail::fmha_fwd_cr_supported_args(a) &&
+        return (FmhaPipeline::kM0 != 256 || detail::fmha_fwd_cr_compact_args(a)) &&
+               detail::fmha_fwd_cr_supported_args(a) &&
                (Tuning::kVirtualSink == (a.sink_ptr != nullptr)) &&
                (!Problem::kHasSink || detail::fmha_fwd_cr_sink_args(a)) &&
                detail::fmha_fwd_cr_score_args<Problem::BiasEnum, Problem::kHasLogitsSoftCap>(a) &&

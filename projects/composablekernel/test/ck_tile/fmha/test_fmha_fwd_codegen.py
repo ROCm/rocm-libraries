@@ -1021,12 +1021,57 @@ ck_tile_fmha_fwd_apply_source_compile_options("gfx1250" ${{sources}})
                 else:
                     self.assertNotEqual(selected, [-1])
 
+    def test_wide_dense_dispatch_boundaries(self):
+        pool, kernels = get_fwd_blobs(
+            ["gfx1250"], "*qr_tdm_cr*", 0, [128], "simplified"
+        )
+        dispatch = _CompiledDispatcher(self, pool, kernels)
+        wide = dispatch.expected_id(bm0=256, bn0=128, mask="s_no")
+        base = dict(
+            dtype="bf16",
+            hdim_q=128,
+            hdim_v=128,
+            batch=4,
+            nhead_q=8,
+            nhead_k=8,
+            bshd=1,
+            layout=0,
+            seqlen_q=8192,
+            seqlen_k=8192,
+        )
+        for seq in (8192, 16384, 32768, 65536, 131072):
+            with self.subTest(seq=seq):
+                self.assertEqual(
+                    dispatch.run(**(base | dict(seqlen_q=seq, seqlen_k=seq))), [wide]
+                )
+        for changes in (
+            dict(batch=1, nhead_q=1, nhead_k=1),
+            dict(batch=32),
+            dict(seqlen_q=7936, seqlen_k=7936),
+            dict(seqlen_q=8320, seqlen_k=8320),
+            dict(seqlen_k=16384),
+            dict(bshd=2, layout=1),
+            dict(input_padding=8),
+            dict(scale_s=-0.08838835),
+            dict(mask=1, window_size_right=0),
+        ):
+            with self.subTest(**changes):
+                selected = dispatch.run(**(base | changes))
+                self.assertNotEqual(selected, [-1])
+                self.assertNotEqual(selected, [wide])
+        self.assertEqual(dispatch.run(**(base | dict(batch=1))), [wide])
+        self.assertNotEqual(dispatch.run(num_cus=257, **(base | dict(batch=1))), [wide])
+        for changes in (dict(lse=1), dict(dropout=1), dict(has_sink_ptr=1)):
+            with self.subTest(**changes):
+                self.assertEqual(dispatch.run(**(base | changes)), [-1])
+
     def test_inventory_and_filtered_dispatch(self):
         pool, kernels = get_fwd_blobs(["gfx1250"], "*qr_tdm_cr*", 0, [-1], "simplified")
-        self.assertEqual(len(kernels), 4)
+        self.assertEqual(len(kernels), 5)
         self.assertEqual(
             {(k.F_tile.F_bm0, k.F_tile.F_bn0, k.F_pipeline.F_mask) for k in kernels},
-            {(m, m, mask) for m in (64, 128) for mask in ("s_no", "s_mask")},
+            {(m, m, mask) for m in (64, 128) for mask in ("s_no", "s_mask")}
+            | {(256, 128, "s_no")},
         )
         for k in kernels:
             self.assertEqual(
@@ -4626,7 +4671,7 @@ class TestGfx125QrReplacement(unittest.TestCase):
         # Padding-pruned inventory: gfx1250, receipt 0, --optdim=-1, no filter.
         # Keep the upstream pruning budget and check the complete CR inventory.
         for mask, total, cr_total in (
-            ("simplified", 12500, 4),
+            ("simplified", 12500, 5),
             ("generic", 17300, 0),
         ):
             with self.subTest(mask=mask):

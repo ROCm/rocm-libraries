@@ -191,10 +191,14 @@ CK_TILE_DEVICE void run(Args a)
          (Tile == 128 && (Args::BiasEnum != BlockAttentionBiasEnum::NO_BIAS ||
                           Args::kHasLogitsSoftCap || Args::kVirtualSink))) &&
         !(DQ == 32 && KeyTile == 64 && !HeadPadded);
-    constexpr int D = DQ, QM = Tile / 64, Waves = 4, BM = Tile, BN = KeyTile;
+    constexpr int D = DQ, Waves = Tile == 256 ? 8 : 4, QM = Tile / (16 * Waves), BM = Tile,
+                  BN                = KeyTile;
     constexpr bool UnrollDenseTiles = !Generic && !Causal && !StoreLSE && !Pad && DQ == 128 &&
-                                      DV == 128 && BM == 128 && BN == 128 && StaticS == 0 &&
-                                      QueryTiles == 0 && GridGroup == 0 && LoopUnroll == 1;
+                                      DV == 128 && (BM == 128 || BM == 256) && BN == 128 &&
+                                      StaticS == 0 && QueryTiles == 0 && GridGroup == 0 &&
+                                      LoopUnroll == 1;
+    constexpr bool DeepPrefetch = UnrollDenseTiles && BM == 256;
+    constexpr int Stages        = DeepPrefetch ? 4 : 2;
     // TDM completes in issue order: optional bias, next K, then next V.
     // Count 1 releases next K at PV's end; count 2 before reading V leaves only
     // the following K/V in flight (count 0 when there is no following tile).
@@ -278,11 +282,11 @@ CK_TILE_DEVICE void run(Args a)
     // in registers before either K buffer is filled; O reuses them after PV.
     __shared__ __align__(16) union
     {
-        T blocks[2][BN * Pitch];
+        T blocks[Stages][BN * Pitch];
         T rows[BM * Pitch];
     } k_storage;
     auto& ks = k_storage.blocks;
-    __shared__ __align__(16) T vs[2][BN * VP];
+    __shared__ __align__(16) T vs[Stages][BN * VP];
     const int heads = a.heads;
     auto tile_div   = [&](unsigned x) { return x / grid_x; };
     const int lane = threadIdx.x % 32, wave = threadIdx.x / 32, tiles = grid_x;
@@ -526,6 +530,22 @@ CK_TILE_DEVICE void run(Args a)
             ks[0], k + int64_t(begin) * kstride, a.sk - begin, kstride, query_width);
         load_tile<BN, Waves, true, 32, DV>(
             vs[0], v + int64_t(begin) * vstride, a.sk - begin, vstride, value_width);
+        if constexpr(DeepPrefetch)
+        {
+            if(begin + BN < end)
+            {
+                load_tile<BN, Waves, true, 16, DQ>(ks[1],
+                                                   k + int64_t(begin + BN) * kstride,
+                                                   a.sk - begin - BN,
+                                                   kstride,
+                                                   query_width);
+                load_tile<BN, Waves, true, 32, DV>(vs[1],
+                                                   v + int64_t(begin + BN) * vstride,
+                                                   a.sk - begin - BN,
+                                                   vstride,
+                                                   value_width);
+            }
+        }
         wait();
         __syncthreads();
     }
@@ -664,6 +684,34 @@ CK_TILE_DEVICE void run(Args a)
     // The fixed-shape path can favor QK over PV to improve overlap between waves.
     // Softmax runs at priority zero; generic configurations keep both matrices at one.
     __builtin_amdgcn_s_setprio(QKPriority);
+    // Each wave executes one barrier per tile: HI after QK, LO before the last PV slice.
+    // Four stages keep HI's previous V tile live until it reaches the next barrier.
+    auto phase_barrier = [&](auto high) {
+        __builtin_amdgcn_sched_barrier(0);
+#if defined(__HIP_DEVICE_COMPILE__)
+        if constexpr(decltype(high)::value)
+            asm volatile("s_cmp_ge_u32 %0, 4\n"
+                         "s_cbranch_scc0 1f\n"
+                         "s_wait_dscnt 0\n"
+                         "s_barrier_signal -1\n"
+                         "s_barrier_wait -1\n"
+                         "1:\n"
+                         :
+                         : "s"(__builtin_amdgcn_readfirstlane(wave))
+                         : "scc", "memory");
+        else
+            asm volatile("s_cmp_lt_u32 %0, 4\n"
+                         "s_cbranch_scc0 1f\n"
+                         "s_wait_dscnt 0\n"
+                         "s_barrier_signal -1\n"
+                         "s_barrier_wait -1\n"
+                         "1:\n"
+                         :
+                         : "s"(__builtin_amdgcn_readfirstlane(wave))
+                         : "scc", "memory");
+#endif
+        __builtin_amdgcn_sched_barrier(0);
+    };
     auto iteration_body = [&](auto mask_last, auto last_iteration, int start, auto first_iteration)
         __attribute__((always_inline))
     {
@@ -701,30 +749,35 @@ CK_TILE_DEVICE void run(Args a)
                 __syncthreads();
             }
         }
+        const int prefetch_start = DeepPrefetch ? start + 2 * BN : 0;
+        const int write_stage    = DeepPrefetch ? (stage + 2) & 3 : 0;
         if((CooperativePrefetch ? wave < 4 : wave == 0) && !decltype(last_iteration)::value &&
-           (CooperativePrefetch && !PaddedBias32 ? has_next : next_tile(start) < end))
+           (CooperativePrefetch && !PaddedBias32
+                ? has_next
+                : (DeepPrefetch ? prefetch_start : next_tile(start)) < end))
         {
             // Every prefetched tile is complete on this fixed dense shape.
             // A constant extent avoids rebuilding the TDM boundary fields.
-            const int remaining = StaticS == 32768 && !Causal ? BN
-                                  : Args::kHasSink && Causal  ? a.sk - next_tile(start)
-                                                              : a.sk - start - BN;
+            const int remaining = DeepPrefetch                  ? a.sk - prefetch_start
+                                  : StaticS == 32768 && !Causal ? BN
+                                  : Args::kHasSink && Causal    ? a.sk - next_tile(start)
+                                                                : a.sk - start - BN;
             // Another logical row guarantees storage for the additional element,
             // including the final head. Broadcast rows keep their exact extent.
             const int prefetch_width = query_width + (EvenKeyPrefetch && (query_width & 1) &&
                                                       kstride > 0 && remaining > BN);
-            load_tile<BN, Waves, CooperativePrefetch, 16, DQ>(ks[stage ^ 1],
-                                                              k + int64_t(next_tile(start)) *
-                                                                      kstride,
-                                                              remaining,
-                                                              kstride,
-                                                              prefetch_width);
-            load_tile<BN, Waves, CooperativePrefetch, 32, DV>(vs[stage ^ 1],
-                                                              v + int64_t(next_tile(start)) *
-                                                                      vstride,
-                                                              remaining,
-                                                              vstride,
-                                                              value_width);
+            load_tile<BN, Waves, CooperativePrefetch, 16, DQ>(
+                ks[DeepPrefetch ? write_stage : stage ^ 1],
+                k + int64_t(DeepPrefetch ? prefetch_start : next_tile(start)) * kstride,
+                remaining,
+                kstride,
+                prefetch_width);
+            load_tile<BN, Waves, CooperativePrefetch, 32, DV>(
+                vs[DeepPrefetch ? write_stage : stage ^ 1],
+                v + int64_t(DeepPrefetch ? prefetch_start : next_tile(start)) * vstride,
+                remaining,
+                vstride,
+                value_width);
         }
 
         Operand vr0[VFragments];
@@ -862,6 +915,8 @@ CK_TILE_DEVICE void run(Args a)
         if constexpr(RegPad)
             asm volatile("" : : "v"(reg_padding));
 #endif
+        if constexpr(DeepPrefetch)
+            phase_barrier(true_type{});
         __builtin_amdgcn_s_setprio(0);
         if constexpr(BiasTdm)
         {
@@ -1261,7 +1316,17 @@ CK_TILE_DEVICE void run(Args a)
                         if constexpr(DeferredValueWait)
                             __builtin_amdgcn_s_wait_tensorcnt(1);
                         else if(CooperativePrefetch || wave == 0)
-                            wait();
+                        {
+                            if constexpr(DeepPrefetch)
+                            {
+                                if(prefetch_start < end)
+                                    __builtin_amdgcn_s_wait_tensorcnt(2);
+                                else
+                                    wait();
+                            }
+                            else
+                                wait();
+                        }
                     }
                     if constexpr(EvenKeyPrefetch)
                     {
@@ -1278,14 +1343,18 @@ CK_TILE_DEVICE void run(Args a)
                             ck_tile::s_wait_dscnt<0>();
                         }
                     }
-                    __syncthreads();
+                    if constexpr(DeepPrefetch)
+                        phase_barrier(false_type{});
+                    else
+                        __syncthreads();
 #pragma unroll
                     for(int i = 0; i < QKFragments; ++i)
                     {
                         if constexpr(NativeOperands)
-                            kc[i] = read_slice(stage ^ 1, 0, i);
+                            kc[i] = read_slice(DeepPrefetch ? (stage + 1) & 3 : stage ^ 1, 0, i);
                         else
-                            kc[i] = bit_cast<Operand>(read_slice(stage ^ 1, 0, i));
+                            kc[i] = bit_cast<Operand>(
+                                read_slice(DeepPrefetch ? (stage + 1) & 3 : stage ^ 1, 0, i));
                     }
                 }
 
@@ -1403,21 +1472,21 @@ CK_TILE_DEVICE void run(Args a)
     else if constexpr(UnrollDenseTiles)
     {
         int start = begin;
-        // Keep the ping-pong stages constant within each four-tile group.
+        // Keep stage indices constant within each four-tile group.
 #pragma unroll 1
         for(; start <= end - 4 * BN; start += 4 * BN)
         {
             iteration(std::true_type{}, std::false_type{}, start);
-            stage ^= 1;
+            stage = DeepPrefetch ? (stage + 1) & 3 : stage ^ 1;
             iteration(std::true_type{}, std::false_type{}, start + BN);
-            stage ^= 1;
+            stage = DeepPrefetch ? (stage + 1) & 3 : stage ^ 1;
             iteration(std::true_type{}, std::false_type{}, start + 2 * BN);
-            stage ^= 1;
+            stage = DeepPrefetch ? (stage + 1) & 3 : stage ^ 1;
             iteration(std::true_type{}, std::false_type{}, start + 3 * BN);
-            stage ^= 1;
+            stage = DeepPrefetch ? (stage + 1) & 3 : stage ^ 1;
         }
 #pragma unroll 1
-        for(; start < end; start += BN, stage ^= 1)
+        for(; start < end; start += BN, stage = DeepPrefetch ? (stage + 1) & 3 : stage ^ 1)
             iteration(std::true_type{}, std::false_type{}, start);
     }
     else

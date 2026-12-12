@@ -49,9 +49,9 @@ struct Model
     static constexpr int V = D == 192 ? 128 : D;
     static constexpr int N = KeyTile;
     using Shape            = ck_tile::TileFmhaShape<ck_tile::sequence<M, N, 32, V, 32, D>,
-                                                    ck_tile::sequence<4, 1, 1>,
+                                                    ck_tile::sequence<M == 256 ? 8 : 4, 1, 1>,
                                                     ck_tile::sequence<16, 16, 32>,
-                                                    ck_tile::sequence<4, 1, 1>,
+                                                    ck_tile::sequence<M == 256 ? 8 : 4, 1, 1>,
                                                     ck_tile::sequence<16, 16, 32>,
                                                     true>;
     using Traits           = ck_tile::TileFmhaTraits<Pad,
@@ -112,7 +112,8 @@ enum class InputPattern
 {
     Rescaling,
     MaskedRescaling,
-    Random
+    Random,
+    Outlier
 };
 
 struct ForwardTestOptions
@@ -218,7 +219,8 @@ void CheckForward(
                     for(int d = 0; d < V; ++d)
                         v[((b * sk + row) * kv_heads + head) * V + d] =
                             ck_tile::type_convert<Data>(32.f);
-    if(options.input_pattern == InputPattern::Random)
+    if(options.input_pattern == InputPattern::Random ||
+       options.input_pattern == InputPattern::Outlier)
     {
         // Repeated patterns can hide sparse stale LDS values in the output.
         std::mt19937 engine{42};
@@ -226,6 +228,17 @@ void CheckForward(
         for(auto* input : {&q, &k, &v})
             for(auto& value : *input)
                 value = ck_tile::type_convert<Data>(normal(engine));
+        if(options.input_pattern == InputPattern::Outlier)
+        {
+            for(int row = 0; row < B * sq; row += 31)
+                for(int i = 0; i < H * QDim; ++i)
+                    q[row * H * QDim + i] = ck_tile::type_convert<Data>(
+                        4.f * ck_tile::type_convert<float>(q[row * H * QDim + i]));
+            for(int row = 0; row < B * sk; row += 127)
+                for(int i = 0; i < kv_heads * QDim; ++i)
+                    k[row * kv_heads * QDim + i] = ck_tile::type_convert<Data>(
+                        4.f * ck_tile::type_convert<float>(k[row * kv_heads * QDim + i]));
+        }
     }
     else if(options.input_pattern == InputPattern::MaskedRescaling)
     {
@@ -424,10 +437,15 @@ void CheckForward(
         }
     };
     using Strided = typename Kernel::StridedKernel;
-    if(options.virtual_sink.empty())
-        validate_native(Strided{});
+    if constexpr(M == 256)
+        validate_native(typename Test::CompactKernel{});
     else
-        validate_native(typename Strided::template WithTuning<ck_tile::FmhaTdmCrSinkTuning>{});
+    {
+        if(options.virtual_sink.empty())
+            validate_native(Strided{});
+        else
+            validate_native(typename Strided::template WithTuning<ck_tile::FmhaTdmCrSinkTuning>{});
+    }
     if(options.causal_sink_tuning.has_value() || options.flat_head_tuning.has_value() ||
        options.general_tuning.has_value() || options.default_compact_tuning.has_value() ||
        options.general_late_value_tuning.has_value() ||
@@ -436,6 +454,7 @@ void CheckForward(
         const auto selection_status = Kernel::VisitKernels(a, [&](auto selected) {
             using Selected = decltype(selected);
             using Tuning   = typename Selected::FmhaPipeline::Tuning;
+            EXPECT_EQ(Selected::FmhaPipeline::kM0, M);
             if(options.causal_sink_tuning.has_value())
                 EXPECT_EQ((std::is_same_v<Tuning, ck_tile::FmhaTdmCrCausalSinkTuning>),
                           *options.causal_sink_tuning);
@@ -2114,6 +2133,35 @@ TEST_F(CrForward, TdmOutputPitchAndTail)
     CheckStoreRows<128, 136>();
     CheckStoreRows<160, 200>();
     CheckStoreRows<128, 216>(); // D192 Q/K storage reused for D128 output.
+}
+
+TEST_F(CrForward, WideDenseStages)
+{
+    ForwardTestOptions options;
+    options.num_heads              = 1;
+    options.repeats                = 4;
+    options.fixed_tolerance        = true;
+    options.check_all_rows         = true;
+    options.default_compact_tuning = true;
+    for(auto pattern : {InputPattern::Random, InputPattern::Outlier, InputPattern::Rescaling})
+    {
+        options.input_pattern = pattern;
+        for(int tiles : {1, 2, 3, 4, 5, 19})
+            CheckForward<ck_tile::bf16_t,
+                         128,
+                         false,
+                         false,
+                         256,
+                         false,
+                         1,
+                         false,
+                         false,
+                         ck_tile::BlockAttentionBiasEnum::NO_BIAS,
+                         false,
+                         false,
+                         false,
+                         128>(512, tiles * 128, 1, 0, -1, options);
+    }
 }
 
 TEST_F(CrForward, CompactTailAndRescaling)

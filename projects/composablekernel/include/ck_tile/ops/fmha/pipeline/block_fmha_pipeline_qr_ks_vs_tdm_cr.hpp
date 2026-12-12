@@ -82,7 +82,7 @@ struct BlockFmhaPipelineQRKSVSTdmCr
     static constexpr const char* name    = "qr_tdm_cr";
     static constexpr index_t kM0         = BlockFmhaShape::kM0;
     static constexpr index_t kN0         = BlockFmhaShape::kN0;
-    static constexpr index_t kBlockSize  = 128;
+    static constexpr index_t kBlockSize  = kM0 == 256 ? 256 : 128;
     static constexpr index_t kBlockPerCu = 1;
     static constexpr bool kStoreLSE      = Problem::kStoreLSE;
     static constexpr bool kCausal        = FmhaMask::IsMasking;
@@ -128,10 +128,11 @@ struct BlockFmhaPipelineQRKSVSTdmCr
         ((kHeadDim == 128 && kValueDim == 128 &&
           ((kM0 == 64 && kN0 == 64) || (kM0 == 128 && (kN0 == 64 || kN0 == 128)))) ||
          (kHeadDim == 64 && kValueDim == 64 && kM0 == 128 && kN0 == 64));
-    static constexpr bool kCompact = kM0 == kN0 && std::is_same_v<QDataType, bf16_t> &&
-                                     kHeadDim == 128 && kValueDim == 128 &&
-                                     !Problem::kIsGroupMode && !Problem::kPadHeadDimQ &&
-                                     !Problem::kPadHeadDimV && !kGeneralArguments;
+    static constexpr bool kCompact = (kM0 == kN0 || (kM0 == 256 && kN0 == 128 && !kCausal)) &&
+                                     std::is_same_v<QDataType, bf16_t> && kHeadDim == 128 &&
+                                     kValueDim == 128 && !Problem::kIsGroupMode &&
+                                     !Problem::kPadHeadDimQ && !Problem::kPadHeadDimV &&
+                                     !kGeneralArguments;
     static_assert(std::is_same_v<QDataType, bf16_t> || std::is_same_v<QDataType, half_t>);
     static_assert(std::is_same_v<typename Problem::KDataType, QDataType> &&
                   std::is_same_v<typename Problem::VDataType, QDataType> &&
@@ -140,7 +141,12 @@ struct BlockFmhaPipelineQRKSVSTdmCr
     static_assert((kHeadDim == kValueDim && kHeadDim >= 32 && kHeadDim <= 160 &&
                    kHeadDim % 32 == 0) ||
                   (kHeadDim == 192 && kValueDim == 128));
-    static_assert((kHeadDim == 192 && kM0 == 128 && kN0 == 96 && kIsGroupMode && kCausal &&
+    static_assert(kM0 != 256 || (std::is_same_v<QDataType, bf16_t> && kN0 == 128 &&
+                                 kHeadDim == 128 && kValueDim == 128 && !kCausal && !kIsGroupMode &&
+                                 !kStoreLSE && !kPadSeqLenQ && !kPadSeqLenK && !kPadHeadDimQ &&
+                                 !kPadHeadDimV && !kGeneralArguments && !Problem::kSkipMinSeqlenQ));
+    static_assert(kM0 == 256 ||
+                  (kHeadDim == 192 && kM0 == 128 && kN0 == 96 && kIsGroupMode && kCausal &&
                    std::is_same_v<QDataType, bf16_t> && !kPadHeadDimQ && !kPadHeadDimV &&
                    !kGeneralArguments && !kStoreLSE) ||
                   (kM0 == kN0 && (kM0 == 64 || kM0 == 128)) || (kM0 == 128 && kN0 == 64) ||
@@ -149,7 +155,7 @@ struct BlockFmhaPipelineQRKSVSTdmCr
                    kCausal && std::is_same_v<QDataType, bf16_t> && !kPadHeadDimQ && !kPadHeadDimV &&
                    !kGeneralArguments && !kStoreLSE));
     static_assert(BlockFmhaShape::kK0 == 32 && BlockFmhaShape::kK1 == 32 &&
-                  BlockFmhaShape::NumWarps == 4);
+                  BlockFmhaShape::NumWarps == (kM0 == 256 ? 8 : 4));
     static_assert(std::is_same_v<typename Problem::SaccDataType, float> &&
                   std::is_same_v<typename Problem::OaccDataType, float> &&
                   std::is_same_v<typename Problem::LSEDataType, float>);
@@ -165,7 +171,7 @@ struct BlockFmhaPipelineQRKSVSTdmCr
 
     CK_TILE_HOST_DEVICE static constexpr index_t GetSmemSize()
     {
-        return 2 * kN0 *
+        return (kM0 == 256 ? 4 : 2) * kN0 *
                    (detail::fmha_cr::LdsLayout<kHeadDim, 16>::kPitch +
                     detail::fmha_cr::LdsLayout<kValueDim, 32>::kPitch) *
                    2 +
@@ -334,6 +340,8 @@ struct BlockFmhaPipelineQRKSVSTdmCr
     template <typename Tuning, typename Args>
     CK_TILE_DEVICE static void Run(Args a)
     {
+        static_assert(kM0 != 256 || (std::is_same_v<Args, Arguments> &&
+                                     std::is_same_v<Tuning, FmhaTdmCrTuning<>>));
         if constexpr(!std::is_same_v<Args, Arguments>)
         {
             using Native = std::conditional_t<std::is_same_v<QDataType, bf16_t>, __bf16, _Float16>;
@@ -444,6 +452,7 @@ struct BlockFmhaPipelineQRKSVSTdmCr
 template <typename Pipeline, typename Tuning_>
 struct FmhaTdmCrPipelineVariant : Pipeline
 {
+    static_assert(Pipeline::kM0 != 256);
     using Tuning                         = Tuning_;
     static constexpr index_t kBlockPerCu = Pipeline::kHeadDim == 192 && Pipeline::kM0 == 64 &&
                                                    !Pipeline::kCausal &&
@@ -484,6 +493,7 @@ struct FmhaTdmCrCompactPipelineVariant : Pipeline
     using Tuning                                = Tuning_;
     static constexpr bool kUsesCompactArguments = true;
     static_assert(Pipeline::kCompact);
+    static_assert(Pipeline::kM0 != 256 || std::is_same_v<Tuning, FmhaTdmCrTuning<>>);
     static_assert(!std::is_base_of_v<FmhaTdmCrGeneralTuning, Tuning>);
     CK_TILE_DEVICE static void RunCompact(typename Pipeline::Arguments a)
     {

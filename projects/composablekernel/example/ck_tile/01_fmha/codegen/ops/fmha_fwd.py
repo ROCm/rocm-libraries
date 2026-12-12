@@ -468,6 +468,8 @@ class FmhaFwdApiTrait:
             assert False
 
     def seqtune(self, max_bm0: int) -> str:
+        if self.pipeline_tag == "qr_tdm_cr" and self.bm0 == 256:
+            return "true"
         if self.bm0 == max_bm0 or self.bm0 == 64:
             return "true/*fall back to largest tile*/"
         else:
@@ -868,18 +870,29 @@ class FmhaFwdApiPool:
                     ]
                     traits = (
                         preferred_cr
-                        + [
-                            trait
-                            for trait in traits
-                            if trait.pipeline_tag == "qr_tdm_cr"
-                        ]
+                        + sorted(
+                            (
+                                trait
+                                for trait in traits
+                                if trait.pipeline_tag == "qr_tdm_cr"
+                            ),
+                            key=lambda trait: trait.bm0 != 256,
+                        )
                         + [
                             trait
                             for trait in traits
                             if trait.pipeline_tag != "qr_tdm_cr"
                         ]
                     )
-                    max_bm0 = max((trait.bm0 for trait in traits), default=0)
+                    # The restricted wide CR tile does not replace the largest fallback tile.
+                    max_bm0 = max(
+                        (
+                            t.bm0
+                            for t in traits
+                            if t.pipeline_tag != "qr_tdm_cr" or t.bm0 != 256
+                        ),
+                        default=0,
+                    )
                     inners = str()
                     for i_trait, trait in enumerate(traits):
                         fmt = api_trait_fmt_args(arch, dtype, hdim, trait, max_bm0)
@@ -934,7 +947,14 @@ class FmhaFwdApiPool:
                             t.bk0max,
                         )
                         by_tile.setdefault(key, t)
-                    max_bm0 = max(t.bm0 for t in pool_by_hdim)
+                    max_bm0 = max(
+                        (
+                            t.bm0
+                            for t in pool_by_hdim
+                            if t.pipeline_tag != "qr_tdm_cr" or t.bm0 != 256
+                        ),
+                        default=0,
+                    )
                     aligns = []
                     for t in by_tile.values():
                         fmt = api_trait_fmt_args(arch, dtype, hdim, t, max_bm0)
@@ -2524,6 +2544,10 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                     and (problem_ctx.hdim, problem_ctx.hdim_v) == (128, 128)
                     and problem_ctx.mode == "batch"
                     and kernel_ctx.tile.F_pipeline_tag == "qr_tdm_cr"
+                    and (
+                        kernel_ctx.tile.F_bm0 != 256
+                        or kernel_ctx.pipeline.F_mask == "s_no"
+                    )
                 )
             is_qr_tdm_sched_pipeline = kernel_ctx.pipeline.tag == "qr_tdm_sched"
             matches_qr_tdm_sched_dtype_and_dims = (
@@ -2762,6 +2786,21 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                             F_bn0=64,
                             F_constraint=CppConstraint(
                                 f"({qr_tdm_cr_m64_preference()}) || ({window})"
+                            ),
+                        )
+                    )
+                    result[dims].append(
+                        replace(
+                            tile,
+                            F_bm0=256,
+                            F_rm0=8,
+                            F_rm1=8,
+                            F_constraint=CppConstraint(
+                                "a.seqlen_q == a.seqlen_k && a.seqlen_q >= 8192 && "
+                                "a.seqlen_q % 256 == 0 && "
+                                "int64_t{a.batch} * a.nhead_q * (a.seqlen_q / 256) >= num_cus && "
+                                "ck_tile::detail::fmha_fwd_cr_compact_args(a) && "
+                                "!ck_tile::detail::fmha_fwd_cr_has_static_tuning(a)"
                             ),
                         )
                     )
