@@ -3847,6 +3847,58 @@ class TestGfx125V128Codegen(unittest.TestCase):
                 )
                 self.assertNotIn("-wwm-regalloc=fast", line)
 
+    @unittest.skipUnless(shutil.which("cmake"), "cmake is required")
+    def test_cmake_pingpong_expert_scheduling_follows_the_kernels(self):
+        """The name match that keeps qr_tdm_pingpong instances out of expert scheduling mode
+        selects the kernels the pipeline refuses there (its static_assert on
+        CK_TILE_FMHA_FWD_EXPERT_SCHEDULING): 16-bit, storing the LSE, with dropout or gemm_0's
+        warps on N exchanging S (no key split). The macro comes with the option."""
+        helper = (_FMHA_EXAMPLE_DIR / "cmake") / "fmha_fwd_source_flags.cmake"
+        _, kernels = get_fwd_blobs(["gfx1250"], "*", 0, [-1], "simplified")
+        kernels = [k for k in kernels if k.F_pipeline.tag == "qr_tdm_pingpong"]
+
+        def refused(k):
+            tile = k.F_tile
+            exchanges_s = tile.F_rn0 > 1 and tile.F_rk1 == 1
+            return (
+                k.F_dtype in ("fp16", "bf16")
+                and k.F_pipeline.F_lse == "t"
+                and (k.F_pipeline.F_dropout == "t" or exchanges_s)
+            )
+
+        with tempfile.TemporaryDirectory() as directory:
+            script = Path(directory) / "flags.cmake"
+            script.write_text(
+                f'include("{helper}")\n'
+                + "\n".join(
+                    f'ck_tile_fmha_fwd_get_source_compile_options("{k.filename}" flags)\n'
+                    f'message("{i}:${{flags}}")'
+                    for i, k in enumerate(kernels)
+                )
+            )
+            process = subprocess.run(
+                ["cmake", "-P", str(script)],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=300,
+            )
+        lines = process.stderr.strip().splitlines()
+        self.assertEqual(len(lines), len(kernels))
+        seen = Counter()
+        for i, (k, line) in enumerate(zip(kernels, lines)):
+            self.assertTrue(line.startswith(f"{i}:"))
+            flags = line.split(":", 1)[1].split(";")
+            expert = "-amdgpu-expert-scheduling-mode" in flags
+            seen[refused(k)] += 1
+            with self.subTest(source=k.filename):
+                self.assertEqual(expert, not refused(k))
+                self.assertEqual(
+                    "-DCK_TILE_FMHA_FWD_EXPERT_SCHEDULING=1" in flags, expert
+                )
+        self.assertGreater(seen[True], 0)
+        self.assertGreater(seen[False], 0)
+
 
 def _fp8_base_tags(dtype, hdim_pair, instances=True):
     """The FP8-family pipelines behind qr_tdm_pingpong and qr_tdm_fp8_sched: qr_tdm at every
