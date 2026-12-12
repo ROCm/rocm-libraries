@@ -838,7 +838,9 @@ auto fmha_fwd_create_kargs_and_grids(fmha_fwd_args args)
                                              args.cu_seqlen_k_ptr,
                                              args.sink_ptr,
                                              args.num_head_q_total,
-                                             args.head_start);
+                                             args.head_start,
+                                             args.batch,
+                                             args.uniform_seqlens);
         }
         else
         { // create batch mode kernel arguments
@@ -917,11 +919,6 @@ auto fmha_fwd_create_kargs_and_grids(fmha_fwd_args args)
 
     if constexpr(FmhaKernel::kIsGroupMode)
     {
-        if constexpr(FmhaKernel::kHasPingPongGroupKargs)
-        {
-            kargs.uniform_seqlens = args.uniform_seqlens;
-            kargs.num_batch       = args.batch;
-        }
         if constexpr(FmhaKernel::kIsPersistent)
         {
             // (group mode's seqlen_k is the batches' total)
