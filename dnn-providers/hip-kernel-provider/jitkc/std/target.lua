@@ -40,6 +40,12 @@
 --                        gfx90a 0 (faster in all 24 measured configurations, 1.05-1.33x); gfx942 1024 (1.03-1.09x in
 --                        every configuration with >= 1024 cycles; at 512, 128x128x32 with 16x16x16 ran 0.85-1.05x);
 --                        false where no tile class won throughout (gfx950, gfx1151, gfx1201) and where never measured
+--   cache_policy         the cache-policy operand (aux) of the buffer and global -> LDS intrinsics per named policy:
+--                        cache_policy.<name>.load / .store (an i32; std.buffer `policy`, std.copy `policy`).
+--                        "default" = 0 on every target. "stream" = the bits LLVM gives a `!nontemporal` global access
+--                        (data used once). "coherent" = the bits LLVM gives a relaxed agent-scope atomic access (bypass
+--                        the caches that are not coherent across the device). Bits per generation: CACHE_POLICY below;
+--                        semantics kb/gpu/cdna-common.md, gfx908.md, gfx1151.md, gfx1250.md (§Cache policy).
 -- Labels per fact: kb/gpu/gfx942.md, gfx950.md, gfx1151.md, matrix-instructions.md (VERIFIED or SOURCED
 -- there), and src/core/intrinsics.cpp (what the compiler admits; a fact here never admits an intrinsic
 -- the table refuses).
@@ -51,7 +57,7 @@
 -- lds(): every table target.
 
 local M = {}
-M.VERSION = 4
+M.VERSION = 5
 
 local function base_name()
   local n = target.name
@@ -75,6 +81,22 @@ local function arch_of(n, f)
   end
   return nil
 end
+
+-- Cache-policy bits per ISA generation and named policy (the aux operand of llvm.amdgcn.raw.ptr.buffer.load / .store /
+-- .load.lds and llvm.amdgcn.global.load.lds). Operand bits: gfx9 bit 0 glc, bit 1 slc; gfx940 / gfx950 bit 0 sc0,
+-- bit 1 nt, bit 4 sc1; gfx10 / gfx11 bit 0 glc, bit 1 slc, bit 2 dlc; gfx12 / gfx1250 bits 0-2 th, bits 3-4 scope.
+-- Each value is what LLVM emits for the global-memory form of the policy on that generation (VERIFIED: compiled
+-- and checked in the ISA on every row's targets by tests/std/check_cache_policy.py, which compares the two forms):
+--   stream    load / store with !nontemporal     coherent  load atomic / store atomic monotonic syncscope("agent")
+local CACHE_POLICY = {
+  gfx9   = {stream = {load = 3, store = 3}, coherent = {load = 1, store = 0}},   -- glc slc | glc, -
+  gfx940 = {stream = {load = 2, store = 2}, coherent = {load = 16, store = 16}}, -- nt | sc1
+  gfx10  = {stream = {load = 2, store = 3}, coherent = {load = 5, store = 0}},   -- slc, glc slc | glc dlc, -
+  gfx11  = {stream = {load = 6, store = 7}, coherent = {load = 1, store = 0}},   -- slc dlc, glc slc dlc | glc, -
+  gfx12  = {stream = {load = 1, store = 1}, coherent = {load = 16, store = 16}}, -- th:NT | scope:SCOPE_DEV
+}
+local CACHE_GEN = {cdna1 = "gfx9", cdna2 = "gfx9", cdna3 = "gfx940", cdna4 = "gfx940", rdna2 = "gfx10",
+                   rdna3 = "gfx11", ["rdna3.5"] = "gfx11", rdna4 = "gfx12", gfx1250 = "gfx12"}
 
 local cache
 function M.facts()
@@ -114,6 +136,8 @@ function M.facts()
     buffer_rsrc_word3 = target.buffer_rsrc_word3,
     buffer_whole_vector_range = n == "gfx1250",
     sched_hotloop = (n == "gfx90a" and 0) or (n == "gfx942" and 1024) or false,
+    cache_policy = {default = {load = 0, store = 0}, stream = CACHE_POLICY[CACHE_GEN[arch]].stream,
+                    coherent = CACHE_POLICY[CACHE_GEN[arch]].coherent},
   }
   return cache
 end

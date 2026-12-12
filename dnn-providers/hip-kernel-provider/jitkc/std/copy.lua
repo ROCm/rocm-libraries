@@ -33,6 +33,10 @@
 --           as "dma" but from `src` (a global pointer; each lane's own address), so no resource and no
 --           out-of-range zero fill: invalid chunks (plan.entries[i].valid) are skipped. Sizes:
 --           target facts global_load_lds_sizes (1 / 2 / 4 B on CDNA, + 12 / 16 on gfx950).
+-- Cache policy (plan option `policy`, std.buffer's names "default" | "stream" | "coherent"; bits: std.target
+-- cache_policy): "async" sets it on each global -> LDS load; "dma" and "regs" from `rsrc` pass it to the resource's
+-- loads (without it they keep the resource's own policy); "regs" from `src` takes only "default" (a global pointer
+-- load has no policy operand: use an rsrc, or p:load's md = "nontemporal" for streaming).
 -- Barrier contract: neither stage emits a barrier. "regs": commit's stores are visible after the caller's
 -- jitkc.barrier("lds"). "dma" / "async": a wait on the vector-memory counter publishes them (jitkc.barrier(),
 -- jitkc.barrier("lds") on CDNA, or jitkc.wait{vm = 0} + jitkc.barrier("lds_nowait")); jitkc.barrier("lds_nowait")
@@ -45,7 +49,7 @@
 -- registers, then commit.
 
 local M = {}
-M.VERSION = 2
+M.VERSION = 3
 
 local lds_mod = jitkc.import("std.lds")
 
@@ -61,7 +65,16 @@ function M.plan(p)
   local base = lds_mod.copy_plan{rows = p.rows, cols = p.cols, vec = p.vec, threads = p.threads, tid = p.tid}
   local cp = setmetatable({mode = mode, vec = p.vec, entries = base.entries, base = base, src = p.src, rsrc = p.rsrc,
                            ld = p.ld, esize = p.esize or 2, lds = p.lds, layout = p.layout, align = p.align or 16,
-                           soff = p.soff, threads = p.threads, tid = p.tid, rows = p.rows, cols = p.cols}, Plan)
+                           soff = p.soff, threads = p.threads, tid = p.tid, rows = p.rows, cols = p.cols,
+                           policy = p.policy}, Plan)
+  if p.policy ~= nil then
+    if not jitkc.import("std.target").facts().cache_policy[p.policy] then
+      error("std.copy.plan: unknown cache policy '" .. tostring(p.policy) .. "' (default, stream, coherent)")
+    end
+    if mode == "regs" and not p.rsrc and p.policy ~= "default" then
+      error("std.copy.plan: a cache policy on mode \"regs\" needs an rsrc (a global pointer load has no policy operand)")
+    end
+  end
   if mode == "async" then
     local F = jitkc.import("std.target").facts()
     jitkc.require(#F.global_load_lds_sizes > 0, "std.copy: mode \"async\" (global -> LDS) is CDNA-only")
@@ -106,7 +119,11 @@ function Plan:issue(row0, col0, buf)
       local first = self.layout:offset(buf or 0, c0 / cpr, (c0 % cpr) * self.vec)
       local dst = self.lds:at(jitkc.import("std.shuffle").readfirstlane(first))
       local g = self.src:at((row0 + e.r) * self.ld + col0 + e.c)
-      local function go() jitkc.intrinsic("llvm.amdgcn.global.load.lds", "void", g, dst, bytes, 0, 0) end
+      local aux = 0
+      if self.policy and self.policy ~= "default" then
+        aux = jitkc.import("std.target").facts().cache_policy[self.policy].load
+      end
+      local function go() jitkc.intrinsic("llvm.amdgcn.global.load.lds", "void", g, dst, bytes, 0, aux) end
       if e.valid then jitkc.if_(e.valid, go) else go() end
     end
     return nil
@@ -123,13 +140,19 @@ function Plan:issue(row0, col0, buf)
       local dst = self.lds:at(jitkc.import("std.shuffle").readfirstlane(first))
       local off = ((row0 + e.r) * self.ld + col0 + e.c) * self.esize
       if e.valid then off = jitkc.import("std.buffer").masked(off, e.valid) end
-      self.rsrc:load_lds(dst, bytes, off)
+      self.rsrc:load_lds(dst, bytes, off, nil, self.policy and {policy = self.policy} or nil)
     end
     return nil
   end
   local vt = "vec<" .. self:lds_type() .. "," .. self.vec .. ">"
   if self.rsrc then
     local offs = self.base:buffer_offsets(row0, self.ld, self.esize)
+    if self.policy then
+      -- as std.lds Plan:load_buffer, with the plan's policy on each load
+      local regs, o = {}, {policy = self.policy}
+      for i = 1, #self.entries do regs[i] = self.rsrc:load(offs[i], vt, col0 * self.esize, o) end
+      return regs
+    end
     return self.base:load_buffer(self.rsrc, offs, col0, vt, self.esize)
   end
   return self.base:load_global(self.src, row0, self.ld, col0, vt, self.align)

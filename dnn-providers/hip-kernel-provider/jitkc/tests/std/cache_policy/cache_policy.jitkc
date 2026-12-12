@@ -1,0 +1,40 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# One wave. Buffer load (x), buffer store (y), and on CDNA a buffer -> LDS DMA and a global -> LDS copy (std.copy
+# "async"), all with knob.policy; beside them the global-memory form LLVM encodes for the policy (stream:
+# !nontemporal; coherent: relaxed agent-scope atomics), whose cache bits the buffer forms must carry.
+kernel: std_cache_policy
+language: jkl
+code:
+  local buffer = jitkc.import("std.buffer")
+  local F = jitkc.import("std.target").facts()
+  local WS = target.wave_size
+  local tid = jitkc.thread_id(0)
+  local pol = knob.policy ~= "none" and knob.policy or nil
+  local acc = (pol and knob.where == "access") and {policy = pol} or nil
+  local ropt = (pol and knob.where == "resource") and {policy = pol} or nil
+  local rx = buffer.resource(x, 4096, ropt)
+  local ry = buffer.resource(y, 4096, ropt)
+  local v = rx:load(tid * 4, "i32", nil, acc)
+  ry:store(tid * 4, v, nil, acc)
+  if knob.policy == "stream" then
+    local w = x:load(tid + 256, "i32", {md = "nontemporal"})
+    y:store(tid + 256, w, {md = "nontemporal"})
+  elseif knob.policy == "coherent" then
+    local w = x:load(tid + 256, "i32", {order = "relaxed", scope = "agent"})
+    y:store(tid + 256, w, {order = "relaxed", scope = "agent"})
+  end
+  if F.has_buffer_load_lds then
+    local lds = jitkc.import("std.lds")
+    local d = jitkc.lds("i32", WS)
+    rx:load_lds(d:at(0), 4, tid * 4 + 512, nil, acc)
+    local L = lds.layout{rows = 1, cols = WS}
+    local As = L:alloc("i32")
+    local cp = jitkc.import("std.copy").plan{rows = 1, cols = WS, vec = 1, esize = 4, threads = WS, tid = tid,
+                                             mode = "async", src = x:at(768), ld = WS, lds = As, layout = L,
+                                             policy = pol}
+    cp:issue(0, 0, 0)
+    jitkc.barrier()
+    y[tid + 512] = d[tid] + As[tid]
+  end

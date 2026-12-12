@@ -1,0 +1,12 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Negative test: a cache policy on a register copy from a global pointer (no policy operand to carry it).
+# Target: gfx942. Expected: "a cache policy on mode \"regs\" needs an rsrc"
+kernel: neg_copy_policy_global
+language: jkl
+code:
+  local L = jitkc.import("std.lds").layout{rows = 4, cols = 64}
+  local p = L:alloc("f16")
+  jitkc.import("std.copy").plan{rows = 4, cols = 64, vec = 8, threads = 64, tid = jitkc.thread_id(0), src = x, ld = 64,
+                              lds = p, layout = L, policy = "stream"}

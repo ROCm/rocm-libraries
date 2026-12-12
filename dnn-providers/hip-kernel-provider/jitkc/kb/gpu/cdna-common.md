@@ -53,6 +53,16 @@ attention runbooks (internal prior art).
 | Last-level cache (MALL / Infinity Cache): 256 MB on MI300X, MI325X and MI355X | VERIFIED(rocminfo) |
 | Non-temporal ("stream") loads for data read once per call: the right default when the call reads more than the last-level cache; data that fits should keep the default policy, so the next call over the same data (the next decode step) can hit in it. Measured with K/V that was not cache-resident: gfx950 faster on batched decode and neutral on single-sequence decode; gfx942 neutral to slightly faster. The 256 MB threshold itself was not measured | SOURCED(measured) |
 
+## Cache policy (gfx942, gfx950)
+
+std.buffer and std.copy take a named `policy` ("default", "stream", "coherent"); std.target's `cache_policy` fact holds the bits per generation. Each policy is defined as LLVM's own encoding of a global-memory form: "stream" = a `!nontemporal` access (`p:load(i, T, {md = "nontemporal"})`), "coherent" = a relaxed agent-scope atomic access. `tests/std/check_cache_policy.py` compiles both forms on every std target and checks that the code object's buffer, buffer -> LDS and global -> LDS instructions carry the same modifiers.
+
+| Fact | Label |
+|---|---|
+| Cache-policy bits of a vector-memory instruction: `sc0`, `sc1` (scope) and `nt` (non-temporal). The aux operand of the buffer and LDS-DMA intrinsics maps bit 0 to `sc0`, bit 1 to `nt`, bit 4 to `sc1` | VERIFIED(compiler, LLVM 24: aux 1/2/16 disassemble as sc0/nt/sc1) |
+| "stream" = `nt` on loads and stores; "coherent" = `sc1` on loads and stores (LLVM's agent-scope encoding). The DMA forms (`buffer_load_dword ... lds`, `global_load_lds_dword`) carry the same bits as a load | VERIFIED(compiler, tests/std/check_cache_policy.py) |
+| `nt` is for data read once (the "stream" row in Caches and workgroup placement). An operand other workgroups reuse keeps the default: rocKE's square GEMM ran 9% faster with no bits on B's direct-to-LDS loads than with its streaming policy (`slc`/`nt`), which suits only one-shot operands (skinny / MoE GEMM) | SOURCED(rocKE optimization runbook §8.6, §17.2 item 14); jitkc timing UNVERIFIED |
+
 ## LDS layout
 
 | Fact | Label |

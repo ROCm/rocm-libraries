@@ -1,0 +1,18 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "std_cache_policy",
+  "std": "1",
+  "kernel": "cache_policy.jitkc",
+  "doc": "Compile test of the std.buffer / std.copy cache policies (tests/std/check_cache_policy.py): each policy's buffer load, store and DMA beside the global-memory form LLVM encodes for it.",
+  "params": [
+    {"name": "x", "type": "ptr<i32,global>", "readonly": true},
+    {"name": "y", "type": "ptr<i32,global>"}
+  ],
+  "knobs": [
+    {"name": "policy", "type": "enum", "values": ["none", "default", "stream", "coherent"], "default": "none",
+     "doc": "none: no policy argument (the code object every policy-free kernel has)"},
+    {"name": "where", "type": "enum", "values": ["access", "resource"], "default": "access",
+     "doc": "the policy on each access (opts) or on the resource (buffer.resource opts)"}
+  ],
+  "launch": {"workgroup": ["target.wave_size"], "grid": ["1"]}
+}

@@ -36,6 +36,13 @@ One line per API change: `[major|minor|patch] module: change`. The library versi
 - [patch] lds: `frag_base` / `load_frag` follow `rows_per_key` (they keyed the swizzle on row % chunks while
   `offset` keys it on (row / rows_per_key) % chunks), and `load_frag` loads a run shorter than `vec` as one load
   (it returned nothing). No kernel in this tree combines a fragment read with either case: code objects unchanged.
+- [minor] buffer (6), copy (3), target (5): named cache policies. `buffer.resource(base, n, {policy = ...})` and an
+  `opts = {policy = ...}` last argument on `load`, `load_partial`, `load_elem`, `store`, `store_partial`, `store_elem`
+  and `load_lds`; `copy.plan{policy = ...}` (modes "async", "dma", and "regs" from an rsrc). Policies `"default"` (no
+  bits), `"stream"` (LLVM's `!nontemporal` bits) and `"coherent"` (LLVM's relaxed agent-scope bits), per generation
+  from the new std.target fact `cache_policy` (gfx9 glc/slc, gfx942 / gfx950 sc0/sc1/nt, gfx10 / gfx11 glc/slc/dlc,
+  gfx12 / gfx1250 th/scope). Checked on every std target by tests/std/check_cache_policy.py. Code objects without a
+  policy, or with `"default"`, are unchanged.
 - [patch] buffer: `Resource:load_partial`'s dword loads take opaque offsets (as `store_partial`), so LLVM cannot merge
   them back into one straddling vector load on gfx1250. Other targets' code objects are unchanged.
 - [minor] buffer (5): `Resource:store_partial(off, v)` for a vector store that may straddle the end of the resource
