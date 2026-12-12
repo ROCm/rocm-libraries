@@ -57,9 +57,6 @@ bool ActivBwdSolver0::IsApplicable(const ExecutionContext&,
     if(!(x_elem_sz == y_elem_sz && dx_elem_sz == dy_elem_sz && x_elem_sz == dx_elem_sz))
         return false;
 
-    if(xDesc.IsPacked() && yDesc.IsPacked() && dxDesc.IsPacked() && dyDesc.IsPacked())
-        return true;
-
     const auto& x_lens  = xDesc.GetLengths();
     const auto& y_lens  = yDesc.GetLengths();
     const auto& dx_lens = dxDesc.GetLengths();
@@ -69,6 +66,20 @@ bool ActivBwdSolver0::IsApplicable(const ExecutionContext&,
     const auto& y_strides  = yDesc.GetStrides();
     const auto& dx_strides = dxDesc.GetStrides();
     const auto& dy_strides = dyDesc.GetStrides();
+
+    // The packed kernel walks all four tensors flat and in step, so they must be packed
+    // with one layout. Packed in different layouts needs the strided solver.
+    if(xDesc.IsPacked() && yDesc.IsPacked() && dxDesc.IsPacked() && dyDesc.IsPacked())
+        return problem.IsPackedInOneOrder();
+
+    if(x_lens.size() < 2 || x_lens.size() != y_lens.size() || dx_lens.size() != dy_lens.size() ||
+       x_lens.size() != dx_lens.size())
+        return false;
+
+    // The 2D kernel reads each row contiguously.
+    if(x_strides.back() != 1 || y_strides.back() != 1 || dx_strides.back() != 1 ||
+       dy_strides.back() != 1)
+        return false;
 
     const auto x_stride2D  = x_strides[x_lens.size() - 2];
     const auto y_stride2D  = y_strides[y_lens.size() - 2];
@@ -81,8 +92,7 @@ bool ActivBwdSolver0::IsApplicable(const ExecutionContext&,
     const auto dy_width2D = dy_lens[dy_lens.size() - 1];
 
     // clang-format off
-    return x_lens.size() == y_lens.size() && dx_lens.size() == dy_lens.size() && x_lens.size() == dx_lens.size()
-        && ((x_width2D != x_stride2D) || (y_width2D != y_stride2D)
+    return ((x_width2D != x_stride2D) || (y_width2D != y_stride2D)
             || (dx_width2D != dx_stride2D) || (dy_width2D != dy_stride2D))
         && (x_lens.size() == 2
             || (x_lens.size() == 3
@@ -112,15 +122,17 @@ ConvSolution ActivBwdSolver0::GetSolution(const ExecutionContext&,
 
     const auto& dx_lens = dxDesc.GetLengths();
 
-    const auto dx_width2D = dx_lens[dx_lens.size() - 1];
-    const auto dx_height  = dx_lens[dx_lens.size() - 2];
-
     const auto packed =
         xDesc.IsPacked() && yDesc.IsPacked() && dxDesc.IsPacked() && dyDesc.IsPacked();
 
+    // The packed kernel walks every element. The 2D kernel walks rows of the innermost
+    // dimension, and IsApplicable admits it only at rank >= 2, so only it reads the width
+    // and height.
+    const auto dx_height = (packed) ? std::size_t{1} : dx_lens[dx_lens.size() - 2];
+
     const auto dx_elem_sz = dxDesc.GetElementSize();
 
-    const auto read_len = (packed) ? dx_elem_sz : dx_width2D;
+    const auto read_len = (packed) ? dx_elem_sz : dx_lens.back();
 
     const auto element_size = (problem.GetXDesc().GetType() == miopenHalf) ? 2 : 4;
     const auto read_unit    = (read_len % 8 == 0 && element_size == 2) ? 8

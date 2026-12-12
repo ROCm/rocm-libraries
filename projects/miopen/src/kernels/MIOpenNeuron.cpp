@@ -207,6 +207,14 @@ extern "C" __global__ void MIOpenActiveBwd2DLite(FP_TYPE* bot_diff,
 
 #else
 
+// A tensor is walked flat only when its strides are those of a packed NCHW tensor of its
+// lengths. Every other layout (channels-last, padded, rank < 4 with synthesized strides)
+// is addressed through its per-dimension strides. An empty tensor launches no work.
+#define MIOPEN_NRN_USE_STRIDES(N_STRIDE, C_STRIDE, H_STRIDE, W_STRIDE, C, H, W) \
+    ((C) != 0 && (H) != 0 && (W) != 0 &&                                        \
+     !((W_STRIDE) == 1 && (H_STRIDE) == (W) && (C_STRIDE) == (H) * (W) &&       \
+       (N_STRIDE) == (C) * (H) * (W)))
+
 /***************************************************************************************************************/
 __launch_bounds__(
     MIOPEN_NRN_GROUP_SZ0* MIOPEN_NRN_GROUP_SZ1* MIOPEN_NRN_GROUP_SZ2) extern "C" __global__
@@ -227,24 +235,26 @@ __launch_bounds__(
     FP_TYPE data[MIOPEN_READ_UNIT];
     FP_TYPE response[MIOPEN_READ_UNIT];
     auto load_element = [&](int i) -> FP_TYPE {
-        if constexpr(MIOPEN_N_IN_STRIDE > MIOPEN_IN_BLOCK_SZ)
+        if constexpr(MIOPEN_NRN_USE_STRIDES(MIOPEN_N_IN_STRIDE,
+                                            MIOPEN_C_IN_STRIDE,
+                                            MIOPEN_H_IN_STRIDE,
+                                            MIOPEN_W_IN_STRIDE,
+                                            MIOPEN_C_IN,
+                                            MIOPEN_H_IN,
+                                            MIOPEN_W_IN))
         {
-            if constexpr(MIOPEN_N_IN_STRIDE > MIOPEN_C_IN * MIOPEN_H_IN * MIOPEN_W_IN &&
-                         MIOPEN_C_IN != 0 && MIOPEN_H_IN != 0 && MIOPEN_W_IN != 0)
-            {
-                const int in_hw      = MIOPEN_H_IN * MIOPEN_W_IN;
-                const int in_chw     = MIOPEN_C_IN * in_hw;
-                const int loc        = x * MIOPEN_READ_UNIT + i;
-                const int loc_in_chw = loc % in_chw;
-                const int loc_in_hw  = loc_in_chw % in_hw;
-                const int n_loc      = loc / in_chw;
-                const int c_loc      = loc_in_chw / in_hw;
-                const int h_loc      = loc_in_hw / MIOPEN_W_IN;
-                const int w_loc      = loc_in_hw % MIOPEN_W_IN;
+            const int in_hw      = MIOPEN_H_IN * MIOPEN_W_IN;
+            const int in_chw     = MIOPEN_C_IN * in_hw;
+            const int loc        = x * MIOPEN_READ_UNIT + i;
+            const int loc_in_chw = loc % in_chw;
+            const int loc_in_hw  = loc_in_chw % in_hw;
+            const int n_loc      = loc / in_chw;
+            const int c_loc      = loc_in_chw / in_hw;
+            const int h_loc      = loc_in_hw / MIOPEN_W_IN;
+            const int w_loc      = loc_in_hw % MIOPEN_W_IN;
 
-                return bot[xOffset + n_loc * MIOPEN_N_IN_STRIDE + c_loc * MIOPEN_C_IN_STRIDE +
-                           h_loc * MIOPEN_H_IN_STRIDE + w_loc * MIOPEN_W_IN_STRIDE];
-            }
+            return bot[xOffset + n_loc * MIOPEN_N_IN_STRIDE + c_loc * MIOPEN_C_IN_STRIDE +
+                       h_loc * MIOPEN_H_IN_STRIDE + w_loc * MIOPEN_W_IN_STRIDE];
         }
         return bot[xOffset + x * MIOPEN_READ_UNIT + i];
     };
@@ -286,25 +296,27 @@ __launch_bounds__(
     ActivationFunction(response, data, gamma, beta, alpha);
 
     auto store_element = [&](int i, FP_TYPE value) {
-        if constexpr(MIOPEN_N_OUT_STRIDE > MIOPEN_OUT_BLOCK_SZ)
+        if constexpr(MIOPEN_NRN_USE_STRIDES(MIOPEN_N_OUT_STRIDE,
+                                            MIOPEN_C_OUT_STRIDE,
+                                            MIOPEN_H_OUT_STRIDE,
+                                            MIOPEN_W_OUT_STRIDE,
+                                            MIOPEN_C_OUT,
+                                            MIOPEN_H_OUT,
+                                            MIOPEN_W_OUT))
         {
-            if constexpr(MIOPEN_N_OUT_STRIDE > MIOPEN_C_OUT * MIOPEN_H_OUT * MIOPEN_W_OUT &&
-                         MIOPEN_C_OUT != 0 && MIOPEN_H_OUT != 0 && MIOPEN_W_OUT != 0)
-            {
-                const int out_hw     = MIOPEN_H_OUT * MIOPEN_W_OUT;
-                const int out_chw    = MIOPEN_C_OUT * MIOPEN_H_OUT * MIOPEN_W_OUT;
-                const int loc        = x * MIOPEN_READ_UNIT + i;
-                const int loc_in_chw = loc % out_chw;
-                const int loc_in_hw  = loc_in_chw % out_hw;
-                const int n_loc      = loc / out_chw;
-                const int c_loc      = loc_in_chw / out_hw;
-                const int h_loc      = loc_in_hw / MIOPEN_W_OUT;
-                const int w_loc      = loc_in_hw % MIOPEN_W_OUT;
+            const int out_hw     = MIOPEN_H_OUT * MIOPEN_W_OUT;
+            const int out_chw    = MIOPEN_C_OUT * MIOPEN_H_OUT * MIOPEN_W_OUT;
+            const int loc        = x * MIOPEN_READ_UNIT + i;
+            const int loc_in_chw = loc % out_chw;
+            const int loc_in_hw  = loc_in_chw % out_hw;
+            const int n_loc      = loc / out_chw;
+            const int c_loc      = loc_in_chw / out_hw;
+            const int h_loc      = loc_in_hw / MIOPEN_W_OUT;
+            const int w_loc      = loc_in_hw % MIOPEN_W_OUT;
 
-                top[yOffset + n_loc * MIOPEN_N_OUT_STRIDE + c_loc * MIOPEN_C_OUT_STRIDE +
-                    h_loc * MIOPEN_H_OUT_STRIDE + w_loc * MIOPEN_W_OUT_STRIDE] = value;
-                return;
-            }
+            top[yOffset + n_loc * MIOPEN_N_OUT_STRIDE + c_loc * MIOPEN_C_OUT_STRIDE +
+                h_loc * MIOPEN_H_OUT_STRIDE + w_loc * MIOPEN_W_OUT_STRIDE] = value;
+            return;
         }
         top[yOffset + x * MIOPEN_READ_UNIT + i] = value;
     };
@@ -356,72 +368,76 @@ __launch_bounds__(
     FP_TYPE top_dat[MIOPEN_READ_UNIT];
 
     auto load_top_diff = [&](int i) -> FP_TYPE {
-        if constexpr(MIOPEN_N_DOUT_STRIDE > MIOPEN_DOUT_BLOCK_SZ)
+        if constexpr(MIOPEN_NRN_USE_STRIDES(MIOPEN_N_DOUT_STRIDE,
+                                            MIOPEN_C_DOUT_STRIDE,
+                                            MIOPEN_H_DOUT_STRIDE,
+                                            MIOPEN_W_DOUT_STRIDE,
+                                            MIOPEN_C_DOUT,
+                                            MIOPEN_H_DOUT,
+                                            MIOPEN_W_DOUT))
         {
-            if constexpr(MIOPEN_N_DOUT_STRIDE > MIOPEN_C_DOUT * MIOPEN_H_DOUT * MIOPEN_W_DOUT &&
-                         MIOPEN_C_DOUT != 0 && MIOPEN_H_DOUT != 0 && MIOPEN_W_DOUT != 0)
-            {
-                const int dout_hw    = MIOPEN_H_DOUT * MIOPEN_W_DOUT;
-                const int dout_chw   = MIOPEN_C_DOUT * dout_hw;
-                const int loc        = x * MIOPEN_READ_UNIT + i;
-                const int loc_in_chw = loc % dout_chw;
-                const int loc_in_hw  = loc_in_chw % dout_hw;
-                const int n_loc      = loc / dout_chw;
-                const int c_loc      = loc_in_chw / dout_hw;
-                const int h_loc      = loc_in_hw / MIOPEN_W_DOUT;
-                const int w_loc      = loc_in_hw % MIOPEN_W_DOUT;
+            const int dout_hw    = MIOPEN_H_DOUT * MIOPEN_W_DOUT;
+            const int dout_chw   = MIOPEN_C_DOUT * dout_hw;
+            const int loc        = x * MIOPEN_READ_UNIT + i;
+            const int loc_in_chw = loc % dout_chw;
+            const int loc_in_hw  = loc_in_chw % dout_hw;
+            const int n_loc      = loc / dout_chw;
+            const int c_loc      = loc_in_chw / dout_hw;
+            const int h_loc      = loc_in_hw / MIOPEN_W_DOUT;
+            const int w_loc      = loc_in_hw % MIOPEN_W_DOUT;
 
-                return top_diff[dyOffset + n_loc * MIOPEN_N_DOUT_STRIDE +
-                                c_loc * MIOPEN_C_DOUT_STRIDE + h_loc * MIOPEN_H_DOUT_STRIDE +
-                                w_loc * MIOPEN_W_DOUT_STRIDE];
-            }
+            return top_diff[dyOffset + n_loc * MIOPEN_N_DOUT_STRIDE + c_loc * MIOPEN_C_DOUT_STRIDE +
+                            h_loc * MIOPEN_H_DOUT_STRIDE + w_loc * MIOPEN_W_DOUT_STRIDE];
         }
         return top_diff[dyOffset + x * MIOPEN_READ_UNIT + i];
     };
 
     auto load_bot_data = [&](int i) -> FP_TYPE {
-        if constexpr(MIOPEN_N_IN_STRIDE > MIOPEN_IN_BLOCK_SZ)
+        if constexpr(MIOPEN_NRN_USE_STRIDES(MIOPEN_N_IN_STRIDE,
+                                            MIOPEN_C_IN_STRIDE,
+                                            MIOPEN_H_IN_STRIDE,
+                                            MIOPEN_W_IN_STRIDE,
+                                            MIOPEN_C_IN,
+                                            MIOPEN_H_IN,
+                                            MIOPEN_W_IN))
         {
-            if constexpr(MIOPEN_N_IN_STRIDE > MIOPEN_C_IN * MIOPEN_H_IN * MIOPEN_W_IN &&
-                         MIOPEN_C_IN != 0 && MIOPEN_H_IN != 0 && MIOPEN_W_IN != 0)
-            {
-                const int in_hw      = MIOPEN_H_IN * MIOPEN_W_IN;
-                const int in_chw     = MIOPEN_C_IN * in_hw;
-                const int loc        = x * MIOPEN_READ_UNIT + i;
-                const int loc_in_chw = loc % in_chw;
-                const int loc_in_hw  = loc_in_chw % in_hw;
-                const int n_loc      = loc / in_chw;
-                const int c_loc      = loc_in_chw / in_hw;
-                const int h_loc      = loc_in_hw / MIOPEN_W_IN;
-                const int w_loc      = loc_in_hw % MIOPEN_W_IN;
+            const int in_hw      = MIOPEN_H_IN * MIOPEN_W_IN;
+            const int in_chw     = MIOPEN_C_IN * in_hw;
+            const int loc        = x * MIOPEN_READ_UNIT + i;
+            const int loc_in_chw = loc % in_chw;
+            const int loc_in_hw  = loc_in_chw % in_hw;
+            const int n_loc      = loc / in_chw;
+            const int c_loc      = loc_in_chw / in_hw;
+            const int h_loc      = loc_in_hw / MIOPEN_W_IN;
+            const int w_loc      = loc_in_hw % MIOPEN_W_IN;
 
-                return bot_data[xOffset + n_loc * MIOPEN_N_IN_STRIDE + c_loc * MIOPEN_C_IN_STRIDE +
-                                h_loc * MIOPEN_H_IN_STRIDE + w_loc * MIOPEN_W_IN_STRIDE];
-            }
+            return bot_data[xOffset + n_loc * MIOPEN_N_IN_STRIDE + c_loc * MIOPEN_C_IN_STRIDE +
+                            h_loc * MIOPEN_H_IN_STRIDE + w_loc * MIOPEN_W_IN_STRIDE];
         }
         return bot_data[xOffset + x * MIOPEN_READ_UNIT + i];
     };
 
     auto load_top_data = [&](int i) -> FP_TYPE {
-        if constexpr(MIOPEN_N_OUT_STRIDE > MIOPEN_OUT_BLOCK_SZ)
+        if constexpr(MIOPEN_NRN_USE_STRIDES(MIOPEN_N_OUT_STRIDE,
+                                            MIOPEN_C_OUT_STRIDE,
+                                            MIOPEN_H_OUT_STRIDE,
+                                            MIOPEN_W_OUT_STRIDE,
+                                            MIOPEN_C_OUT,
+                                            MIOPEN_H_OUT,
+                                            MIOPEN_W_OUT))
         {
-            if constexpr(MIOPEN_N_OUT_STRIDE > MIOPEN_C_OUT * MIOPEN_H_OUT * MIOPEN_W_OUT &&
-                         MIOPEN_C_OUT != 0 && MIOPEN_H_OUT != 0 && MIOPEN_W_OUT != 0)
-            {
-                const int out_hw     = MIOPEN_H_OUT * MIOPEN_W_OUT;
-                const int out_chw    = MIOPEN_C_OUT * MIOPEN_H_OUT * MIOPEN_W_OUT;
-                const int loc        = x * MIOPEN_READ_UNIT + i;
-                const int loc_in_chw = loc % out_chw;
-                const int loc_in_hw  = loc_in_chw % out_hw;
-                const int n_loc      = loc / out_chw;
-                const int c_loc      = loc_in_chw / out_hw;
-                const int h_loc      = loc_in_hw / MIOPEN_W_OUT;
-                const int w_loc      = loc_in_hw % MIOPEN_W_OUT;
+            const int out_hw     = MIOPEN_H_OUT * MIOPEN_W_OUT;
+            const int out_chw    = MIOPEN_C_OUT * MIOPEN_H_OUT * MIOPEN_W_OUT;
+            const int loc        = x * MIOPEN_READ_UNIT + i;
+            const int loc_in_chw = loc % out_chw;
+            const int loc_in_hw  = loc_in_chw % out_hw;
+            const int n_loc      = loc / out_chw;
+            const int c_loc      = loc_in_chw / out_hw;
+            const int h_loc      = loc_in_hw / MIOPEN_W_OUT;
+            const int w_loc      = loc_in_hw % MIOPEN_W_OUT;
 
-                return top_data[yOffset + n_loc * MIOPEN_N_OUT_STRIDE +
-                                c_loc * MIOPEN_C_OUT_STRIDE + h_loc * MIOPEN_H_OUT_STRIDE +
-                                w_loc * MIOPEN_W_OUT_STRIDE];
-            }
+            return top_data[yOffset + n_loc * MIOPEN_N_OUT_STRIDE + c_loc * MIOPEN_C_OUT_STRIDE +
+                            h_loc * MIOPEN_H_OUT_STRIDE + w_loc * MIOPEN_W_OUT_STRIDE];
         }
         return top_data[yOffset + x * MIOPEN_READ_UNIT + i];
     };
@@ -472,25 +488,27 @@ __launch_bounds__(
         bot_diff_dat, top_diff_dat, bot_dat, top_dat, diff_scale, gamma, beta, alpha);
 
     auto store_bot_diff = [&](int i, FP_TYPE value) {
-        if constexpr(MIOPEN_N_DIN_STRIDE > MIOPEN_DIN_BLOCK_SZ)
+        if constexpr(MIOPEN_NRN_USE_STRIDES(MIOPEN_N_DIN_STRIDE,
+                                            MIOPEN_C_DIN_STRIDE,
+                                            MIOPEN_H_DIN_STRIDE,
+                                            MIOPEN_W_DIN_STRIDE,
+                                            MIOPEN_C_DIN,
+                                            MIOPEN_H_DIN,
+                                            MIOPEN_W_DIN))
         {
-            if constexpr(MIOPEN_N_DIN_STRIDE > MIOPEN_C_DIN * MIOPEN_H_DIN * MIOPEN_W_DIN &&
-                         MIOPEN_C_DIN != 0 && MIOPEN_H_DIN != 0 && MIOPEN_W_DIN != 0)
-            {
-                const int din_hw     = MIOPEN_H_DIN * MIOPEN_W_DIN;
-                const int din_chw    = MIOPEN_C_DIN * din_hw;
-                const int loc        = x * MIOPEN_READ_UNIT + i;
-                const int loc_in_chw = loc % din_chw;
-                const int loc_in_hw  = loc_in_chw % din_hw;
-                const int n_loc      = loc / din_chw;
-                const int c_loc      = loc_in_chw / din_hw;
-                const int h_loc      = loc_in_hw / MIOPEN_W_DIN;
-                const int w_loc      = loc_in_hw % MIOPEN_W_DIN;
+            const int din_hw     = MIOPEN_H_DIN * MIOPEN_W_DIN;
+            const int din_chw    = MIOPEN_C_DIN * din_hw;
+            const int loc        = x * MIOPEN_READ_UNIT + i;
+            const int loc_in_chw = loc % din_chw;
+            const int loc_in_hw  = loc_in_chw % din_hw;
+            const int n_loc      = loc / din_chw;
+            const int c_loc      = loc_in_chw / din_hw;
+            const int h_loc      = loc_in_hw / MIOPEN_W_DIN;
+            const int w_loc      = loc_in_hw % MIOPEN_W_DIN;
 
-                bot_diff[dxOffset + n_loc * MIOPEN_N_DIN_STRIDE + c_loc * MIOPEN_C_DIN_STRIDE +
-                         h_loc * MIOPEN_H_DIN_STRIDE + w_loc * MIOPEN_W_DIN_STRIDE] = value;
-                return;
-            }
+            bot_diff[dxOffset + n_loc * MIOPEN_N_DIN_STRIDE + c_loc * MIOPEN_C_DIN_STRIDE +
+                     h_loc * MIOPEN_H_DIN_STRIDE + w_loc * MIOPEN_W_DIN_STRIDE] = value;
+            return;
         }
         bot_diff[dxOffset + x * MIOPEN_READ_UNIT + i] = value;
     };

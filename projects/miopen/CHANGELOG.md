@@ -17,6 +17,12 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
 ## MIOpen 3.6.3 for ROCm 10.3.0
 
 ### Resolved Issues
+* [Activation] Fixed wrong results and out-of-bounds reads and writes from `miopenActivationForward`
+  and `miopenActivationBackward` on tensors that are not packed NCHW: channels-last, padded, packed
+  in different layouts, or with dx and dy laid out differently from x and y. Cached activation
+  invokers are now keyed on the lengths and strides of every tensor, so a problem no longer runs a
+  kernel built for another problem, packed or not, with a different shape. Rank-1 tensors no longer
+  read past the end of their dimension list on the host.
 * [Conv] Fixed an out-of-bounds shared-memory read in the CK depthwise forward and backward-data
   solvers (`ConvDepthwiseFwd2D`, `ConvDepthwiseBwdData2D`); LDS grows by up to 640 B for some instances.
 * [MultiMarginLoss] Fixed incorrect results and HIP kernel launch failures on Windows caused by

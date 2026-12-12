@@ -78,15 +78,19 @@ struct ProblemDescription : ProblemDescriptionBase
     {
         if(direction == Direction::Forward)
             MIOPEN_THROW(miopenStatusInternalError, "Invalid operation.");
-        return xDesc;
+        return dxDesc;
     }
 
     const TensorDescriptor& GetDYDesc() const
     {
         if(direction == Direction::Forward)
             MIOPEN_THROW(miopenStatusInternalError, "Invalid operation.");
-        return yDesc;
+        return dyDesc;
     }
+
+    // True when every tensor is packed and all of them visit their elements in one order
+    // when walked flat, so that a kernel can walk them in step.
+    bool IsPackedInOneOrder() const;
 
     NetworkConfig MakeNetworkConfig() const override;
 
