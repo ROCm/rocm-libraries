@@ -51,7 +51,7 @@ on:
       prebuilt_stages:
         type: string
         default: ""
-        description: "Comma-separated build stages to skip (or 'all' for all stages); artifacts are copied from baseline_run_id instead"
+        description: "Comma-separated build stages to skip (or 'all' for all stages); artifacts are copied from baseline_run_id instead. math-libs is always rebuilt (rocKE is built with it), so a run that would copy math-libs fails its guard job"
       baseline_run_id:
         type: string
         default: ""
@@ -246,6 +246,20 @@ jobs:
       repository: ROCm/TheRock
       ref: ed701ce717a48a1cadf67d6af0f3df270babbd0d # 2026-12-11
       # Pass external repo info for stage-impact analysis.
+      # extra_cmake_options is appended to the cmake configure line of every
+      # build stage, scoped to this repository's CI runs. TheRock keeps
+      # HIPKERNELPROVIDER_ENABLE_ROCKE OFF by default; enabling it here is what
+      # gives rocKE build and test signal while it is still in development.
+      # Keep the value constant: the flag state file participates in every
+      # subproject's configure fingerprint, and stage reuse does not key on
+      # flags (TheRock#3399), so a per-PR value would churn fingerprints.
+      # Every baseline a run can copy from is a ROCm/TheRock run, built with
+      # the flag off, so rocKE must never come from one: the hipkernelprovider
+      # artifact belongs to the math-libs stage, which a run of this
+      # repository always rebuilds (TheRock counts any change here as a change
+      # to the whole math-libs source set, prebuilt_stages above leaves it out,
+      # and no changed_projects are passed for artifact-level reuse).
+      # rocke_build_not_reused checks that on every run.
       external_repo: >-
         {
           "repository": "${{ github.repository }}",
@@ -255,8 +269,52 @@ jobs:
           "pr_number": ${{ github.event.pull_request.number || 'null' }},
           "event_name": "${{ github.event_name }}",
           "skip_ci_config": ".github/skip-ci-config.toml",
-          "family_overrides": ${{ needs.ci_overrides.outputs.family_overrides || '{}' }}
+          "family_overrides": ${{ needs.ci_overrides.outputs.family_overrides || '{}' }},
+          "extra_cmake_options": "-DTHEROCK_FLAG_HIPKERNELPROVIDER_ENABLE_ROCKE=ON"
         }
+
+  # Why rocKE must be built here, not copied: see extra_cmake_options in setup.
+  rocke_build_not_reused:
+    name: Check rocKE is built, not copied from a baseline
+    needs: setup
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Refuse a baseline copy of math-libs or hipkernelprovider
+        env:
+          LINUX_BUILD_CONFIG: ${{ needs.setup.outputs.linux_build_config }}
+          WINDOWS_BUILD_CONFIG: ${{ needs.setup.outputs.windows_build_config }}
+        shell: python
+        run: |
+          import json, os, sys
+
+          def names(config, key, platform):
+              """The comma-separated names of a build config field; fails on a
+              missing or non-string field, which this check could not read."""
+              value = config.get(key)
+              if not isinstance(value, str):
+                  sys.exit(
+                      f"{platform} build config failed - {key}={value!r}, "
+                      "expected a comma-separated string"
+                  )
+              return {name.strip() for name in value.split(",")}
+
+          copied = []
+          for platform in ("LINUX", "WINDOWS"):
+              text = os.environ[f"{platform}_BUILD_CONFIG"]
+              if not text:
+                  continue
+              config = json.loads(text)
+              if "math-libs" in names(config, "prebuilt_stages", platform):
+                  copied.append(f"{platform}: the math-libs stage")
+              if "hipkernelprovider" in names(config, "reusable_artifacts", platform):
+                  copied.append(f"{platform}: the hipkernelprovider artifact")
+          if copied:
+              sys.exit(
+                  "rocKE would come from a baseline built without it ("
+                  + "; ".join(copied)
+                  + "); rebuild the math-libs stage in this workflow"
+              )
+          print("math-libs and hipkernelprovider are built in this run")
 
   linux_build_and_test:
     name: Linux::${{ fromJSON(needs.setup.outputs.linux_build_config || '{}').build_variant_label || 'skip' }}
@@ -375,6 +433,7 @@ jobs:
       - ci-env
       - ci_overrides
       - setup
+      - rocke_build_not_reused
       - linux_build_and_test
       - windows_build_and_test
     runs-on: ubuntu-24.04
