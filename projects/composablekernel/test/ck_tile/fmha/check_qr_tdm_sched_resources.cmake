@@ -129,7 +129,7 @@ if(num_kernels LESS EXPECTED_MIN_KERNELS)
 endif()
 if(num_d128_512_kernels LESS EXPECTED_MIN_D128_512_KERNELS)
     _fail_resource_check(
-        "expected at least ${EXPECTED_MIN_D128_512_KERNELS} D128 {128,64}x128 512-VGPR "
+        "expected at least ${EXPECTED_MIN_D128_512_KERNELS} D128 {256,128,64}x128 512-VGPR "
         "BlockFmhaPipelineQRKSVSTdmSched kernels in ${TEST_BINARY}, found ${num_d128_512_kernels}")
 endif()
 if(failures)

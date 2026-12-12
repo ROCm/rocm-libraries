@@ -121,7 +121,8 @@ KV-stream-major workgroup mapping) on
 launches without K length pointers when `max_seqlen_q >= 256` and
 `get_num_blocks(256) >= num_cus` for unmasked Dense with average K length at
 least 16384 or top-left/bottom-right Causal (`window_size_left < 0`) and wide
-sliding-window (`window_size_left >= 16384`) attention with
+`-m simplified` sliding-window (`window_size_left >= 16384`; `-m generic`
+`CausalMask` rejects finite `window_size_left >= 0`) attention with
 `window_size_right == 0`, `max_seqlen_q >= 32768`, and average Q and K lengths
 at least 32768, and
 falls back to a 128-by-128 tile (in batch mode yielding queries shorter than 640
@@ -140,7 +141,7 @@ two CU waves in batch mode or single-sequence group mode), then in group mode a
 128-by-96 tile (`occupancy 2`) on multi-wave (`get_num_blocks(128) > num_cus`)
 dense or unrestricted causal launches without K length pointers from 128 query
 rows with average `seqlen_k - seqlen_q >= 4096`, and otherwise a 128-by-64 tile
-(`occupancy 2`). All D128 and D192/V128 scheduled tiles (both M64 and M128)
+(`occupancy 2`). All D128 and D192/V128 scheduled tiles (M64, M128, and M256)
 stage output tiles through dead `K0 + K1` LDS slots for async global stores when
 output alignment and `(bm0 - 1) * stride_o * 2 + 256 <= 2^32` permit, falling
 back to `qr_tdm` on unaligned output strides. When `max_seqlen_q` is below 128,
@@ -225,7 +226,7 @@ measured slower in the early gfx1250 standalone experiment. Both share the
 corrected Q/V decoding: masking reverses the Q dimension only. Unit tests check
 the complete mapping and sweep host dual-Q eligibility against device mapping
 coverage; GPU tests exercise `GetTileIndex()` thresholds and FMHA topology
-overrides (with `thread_local` `ScopedFmhaFwdTestTopologyOverride` isolation and `stream_config::stream_id_` target-device resolution across multi-GPU launches). Eligible masked batch-mode `FmhaFwdBatchModeKargs` inherits `enable_256cu_wgp_l2`
+overrides (with `thread_local` `ScopedFmhaFwdTestTopologyOverride` / `ScopedFmhaFwdTestStreamTopologyOverride` isolation and `stream_config::stream_id_` target-device resolution across multi-GPU launches). Eligible batch-mode `FmhaFwdBatchModeKargs` (masked `<= 160 KiB` tiles taking `GroupWgpL2` and both unmasked and masked `256x128` tiles taking `M256` stream order) inherits `enable_256cu_wgp_l2`
 via `FmhaFwdBatchWgpL2Kargs` (empty base `FmhaFwdEmptyKargs` otherwise); group-mode `FmhaFwdGroupModeKargs` carries `double_q_tiles`,
 `enable_256cu_wgp_l2`, and `group_num_xcds`.
 

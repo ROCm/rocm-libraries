@@ -4243,9 +4243,9 @@ class TestGfx125QrReplacement(unittest.TestCase):
                             seen.add(condition)
 
     def test_instance_budget(self):
-        # Padding-pruned inventory: gfx1250, receipt 0, --optdim=-1, no filter. The bounds are the
-        # counts (12408 / 17044, with the fp8 bm0=64 blockscale tiles) plus under 2% headroom; the
-        # default optdim build is much smaller. They allow further pruning while catching growth.
+        # Padding-pruned inventory: gfx1250, receipt 0, --optdim=-1, no filter. Current totals are
+        # 12,500 / 12,500 (simplified, exact cap with zero headroom after +16 D128 256x128 tiles)
+        # and 17,140 / 17,300 (generic, +16 D128 256x128 tiles and fp8 bm0=64 blockscale tiles).
         for mask, total in (
             ("simplified", 12500),
             ("generic", 17300),

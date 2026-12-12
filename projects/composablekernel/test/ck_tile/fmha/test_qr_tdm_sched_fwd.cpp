@@ -3533,7 +3533,7 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, D128M256ThreeSlotDenseDispatchAndRingLoops)
     constexpr int kHeadsK = 2;
     const ck_tile::stream_config stream{nullptr, false, 1, 0, 1};
 
-    // 1. Batch-mode generated dispatch at exact 16384 K crossover (4 CUs -> 1 * 4 * 1 = 4 blocks)
+    // 1. Batch-mode generated dispatch above 16384 K crossover (8 CUs -> 1 * 4 * ceil(300/256) = 8 blocks)
     //    with partial Q (Sq=300 -> 1 LO/HI tile + partial second tile) and uneven K=16385.
     for(bool lse : {false, true})
     {
@@ -3609,7 +3609,7 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, D128M256ThreeSlotDenseDispatchAndRingLoops)
         traits.has_lse       = lse;
         traits.qscale_type   = quant_scale_enum::no_scale;
 
-        ck_tile::ScopedFmhaFwdTestTopologyOverride guard_4cu{8u, 1u, true};
+        ck_tile::ScopedFmhaFwdTestTopologyOverride guard_8cu{8u, 1u, true};
         ASSERT_GE(fmha_fwd(traits, args, stream), 0.0f);
         ASSERT_EQ(hipGetLastError(), hipSuccess);
         ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
