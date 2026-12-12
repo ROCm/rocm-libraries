@@ -94,9 +94,8 @@ inline constexpr const char* kPassToken = "[  PASSED  ]";
 inline constexpr const char* kFailToken = "[  FAILED  ]";
 inline constexpr const char* kSkipToken = "[  SKIPPED ]";
 
-// Printed only when every selected case was skipped and nothing failed. CTest's
-// SKIP_REGULAR_EXPRESSION matches this phrase (cmake/grouped_tests_impl.cmake) rather than the
-// bare "[  SKIPPED ]" token, which would also fire when only some cases were skipped.
+// Printed only when every selected case was skipped and nothing failed, unlike the bare
+// "[  SKIPPED ]" token, which also appears when only some cases were skipped.
 inline constexpr const char* kNothingRanPhrase = "no cases ran";
 
 class ConciseReporter : public ::testing::EmptyTestEventListener {
@@ -163,7 +162,7 @@ class ConciseReporter : public ::testing::EmptyTestEventListener {
 
     void OnTestIterationEnd(const ::testing::UnitTest& unitTest, int) override {
         if (singleTest_) {
-            // A lone skipped case still needs the phrase CTest classifies skips by.
+            // A lone skipped case still gets the verdict, so the skip is not silent.
             if (totalFailed_ == 0 && totalPassed_ == 0 && totalSkipped_ > 0)
                 std::printf("%s\n", final_verdict().c_str());
             reset();
@@ -238,7 +237,7 @@ class ConciseReporter : public ::testing::EmptyTestEventListener {
         std::fflush(stdout);
     }
 
-    // The closing line; kNothingRanPhrase in it makes CTest report a skip.
+    // The closing line.
     std::string final_verdict() const {
         if (totalFailed_ > 0) return red(kFailToken);
         if (totalPassed_ == 0 && totalSkipped_ > 0)
