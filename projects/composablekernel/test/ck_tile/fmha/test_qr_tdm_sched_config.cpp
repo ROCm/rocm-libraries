@@ -1101,39 +1101,43 @@ TEST(QrTdmSchedKernelContract, IsSupportedArgumentValidatesHeadDimsMasksM64SpanA
         EXPECT_TRUE(ck_tile::detail::is_default_stream(nullptr));
         EXPECT_TRUE(ck_tile::detail::is_default_stream(hipStreamLegacy));
         EXPECT_TRUE(ck_tile::detail::is_default_stream(hipStreamPerThread));
-        EXPECT_FALSE(
-            ck_tile::detail::is_default_stream(reinterpret_cast<hipStream_t>(std::uintptr_t{0x100})));
+        EXPECT_FALSE(ck_tile::detail::is_default_stream(
+            reinterpret_cast<hipStream_t>(std::uintptr_t{0x100})));
 
-        // Overflow device cache (dev >= kFastDeviceTopologyCacheSize = 256): populates once and
-        // serves subsequent queries from the overflow map without re-invoking query_fn; failed
-        // queries are not cached.
+        // Unified DeviceInfoCache (both fast_cache < 256 and overflow_cache >= 256): uses a single
+        // cache instance and a single stateful callable so a regression that caches failed queries
+        // fails immediately, and stack-local storage stays repeatable under --gtest_repeat.
         {
-            int fail_calls = 0;
-            const auto failed = ck_tile::detail::get_or_populate_device_topology(
-                301, [&](int) -> std::optional<ck_tile::detail::DeviceTopology> {
-                    ++fail_calls;
+            ck_tile::detail::DeviceInfoCache local_cache{};
+            bool should_fail = true;
+            int query_calls  = 0;
+            auto query_fn    = [&](int dev) -> std::optional<ck_tile::detail::DeviceInfo> {
+                ++query_calls;
+                if(should_fail)
                     return std::nullopt;
-                });
-            EXPECT_FALSE(failed.has_value());
-            EXPECT_EQ(fail_calls, 1);
-
-            int ok_calls = 0;
-            auto query_301 = [&](int dev) -> std::optional<ck_tile::detail::DeviceTopology> {
-                EXPECT_EQ(dev, 301);
-                ++ok_calls;
-                return ck_tile::detail::DeviceTopology{96u, 3u, true};
+                return ck_tile::detail::DeviceInfo{
+                    dev == 301 ? 96u : 256u, dev == 301 ? 3u : 8u, true, "gfx1250"};
             };
-            const auto first  = ck_tile::detail::get_or_populate_device_topology(301, query_301);
-            const auto second = ck_tile::detail::get_or_populate_device_topology(301, query_301);
-            ASSERT_TRUE(first.has_value());
-            ASSERT_TRUE(second.has_value());
-            EXPECT_EQ(ok_calls, 1);
-            EXPECT_EQ(first->num_cus, 96u);
-            EXPECT_EQ(first->num_xccs, 3u);
-            EXPECT_TRUE(first->is_gfx125);
-            EXPECT_EQ(second->num_cus, 96u);
-            EXPECT_EQ(second->num_xccs, 3u);
-            EXPECT_TRUE(second->is_gfx125);
+            EXPECT_EQ(local_cache.get_or_populate(-1, query_fn), nullptr);
+            EXPECT_EQ(query_calls, 0);
+            EXPECT_EQ(local_cache.get_or_populate(7, query_fn), nullptr);
+            EXPECT_EQ(local_cache.get_or_populate(301, query_fn), nullptr);
+            EXPECT_EQ(query_calls, 2);
+
+            should_fail            = false;
+            const auto* fast_first = local_cache.get_or_populate(7, query_fn);
+            const auto* over_first = local_cache.get_or_populate(301, query_fn);
+            ASSERT_NE(fast_first, nullptr);
+            ASSERT_NE(over_first, nullptr);
+            EXPECT_EQ(query_calls, 4);
+            EXPECT_EQ(local_cache.get_or_populate(7, query_fn), fast_first);
+            EXPECT_EQ(local_cache.get_or_populate(301, query_fn), over_first);
+            EXPECT_EQ(query_calls, 4);
+            EXPECT_EQ(fast_first->num_cus, 256u);
+            EXPECT_EQ(over_first->num_cus, 96u);
+            EXPECT_EQ(over_first->num_xccs, 3u);
+            EXPECT_TRUE(over_first->is_gfx125);
+            EXPECT_EQ(over_first->arch_name, "gfx1250");
         }
 
         // Concurrent multi-thread test topology overrides stay strictly isolated per host thread.

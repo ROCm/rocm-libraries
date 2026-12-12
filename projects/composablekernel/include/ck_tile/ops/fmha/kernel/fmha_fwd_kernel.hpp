@@ -298,8 +298,9 @@ struct FmhaFwdKernel
     static constexpr bool kUseAsyncLdsOStore =
         kIsTdmSchedV128 && kUsesFixedSegmentedLdsArena && sizeof(ODataType) == 2;
     // Eligible batch- and group-mode qr_tdm_sched tiles fit two co-resident workgroups in the
-    // 320 KiB gfx125 LDS arena (<= 160 KiB / WG, excluding 172 KiB D192 N128 and 280 KiB D128
-    // M64xN256).
+    // 320 KiB gfx125 LDS arena (<= 160 KiB / WG, excluding 172 KiB D192 N128, 210 KiB D128
+    // M256xN128, and 280 KiB D128 M64xN256; batch GroupWgpL2 specifically repairs 256-CU / 8-XCC
+    // 512-WG uniform square unrestricted causal co-residency contention).
     // Read-first D64 M128xN64 is also excluded because its short-K launches lose more in mapping
     // prologue instructions than they gain in L2 reuse (measured 2026-11-28).
     static constexpr bool kSupportsGroupWgpL2 =

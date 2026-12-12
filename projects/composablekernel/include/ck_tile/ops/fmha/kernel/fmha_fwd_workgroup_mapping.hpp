@@ -185,10 +185,13 @@ struct FmhaFwdXcdCausalConfig
                   "group selection assumes three consecutive power-of-two sizes");
 };
 
-// Measured working-set thresholds for GlobalCausal and BatchCausal on 256-CU,
-// 8-XCD gfx1250 (256 MiB MALL). Above kMaxBh (512) with multiple Q tiles on uniform
-// multi-XCD BHSD launches, BatchCausal falls through to Path::BhsdXcd to avoid
-// tile % num_xcds causal starvation and cross-XCD KV scatter; qr_tdm_fp8_sched
+// Working-set thresholds for GlobalCausal and BatchCausal on 256-CU, 8-XCD gfx1250
+// (256 MiB MALL). kMaxBh = 512 was measured for qr_tdm_fp8_sched GlobalCausal and is
+// reused as the BatchCausal fall-through threshold across qr_tdm and qr_tdm_sched
+// (verified on 256-CU gfx1250 at BH = 1280..2560 with BH <= 32 controls): above kMaxBh
+// with multiple Q tiles on uniform multi-XCD BHSD launches, BatchCausal falls through
+// to Path::BhsdXcd to avoid tile % num_xcds causal starvation and cross-XCD KV scatter;
+// qr_tdm_fp8_sched
 // GlobalCausal falls through to Path::BhsdXcd once BH > kMaxBh, nQ > kMaxQTiles,
 // and the unique K+V footprint exceeds kMaxKvBytes:
 //   (BH / nhead_ratio_qk) * seqlen_k * (hdim_q * sizeof(K) + hdim_v * sizeof(V)) > kMaxKvBytes.
@@ -571,12 +574,12 @@ CK_TILE_HOST_DEVICE constexpr bool CanUseFmhaFwdPersistentDoubleQ(bool enable_25
 }
 
 // Eligibility predicate for M256 1-WG/CU long-sequence KV-stream-major workgroup mapping:
-// - Unmasked (G = T * R >= 256, e.g. >= 64k MHA or >= 16k GQA>=4, where 8 concurrent KV streams
-//   reach or exceed the 256 MiB MALL): group all Q-tiles and GQA heads of one (batch, kv_head)
-//   stream together (and pack full 256-WG waves into 32-CU XCC chunks on 256-CU / 8-XCC gfx1250)
-//   so all 256 CUs share one KV stream in MALL with 32:1 private GL2C reuse. Below G = 256,
-//   fall through to Path::GridXcd / Path::Grid so 16k/32k Dense retain zero-division mapping and
-//   contiguous multi-head HBM bursts within the 256 MiB MALL.
+// - Unmasked (G = T * R >= 256, i.e. ceil(max_seqlen_q / 256) * nhead_ratio_qk >= 256 such as
+//   >= 64k MHA or >= 16k GQA>=4; G depends only on Q-tile x GQA count while codegen separately
+//   gates M256 Dense on average K >= 16384): each (batch, kv_head) stream fills at least one
+//   full 256-WG wave, so grouping Q-tiles and GQA heads by stream (and packing full 256-WG waves
+//   into 32-CU XCC chunks on 256-CU / 8-XCC gfx1250) lets all 256 CUs share one KV stream in MALL
+//   with 32:1 private GL2C reuse. Below G = 256, fall through to Path::GridXcd / Path::Grid.
 // - Masked Causal/left-window SWA (causal_or_left_window): dispatch stream-major in descending
 //   Q-tile order so heavy tiles execute first, applying 16-WG snake reversal (`local ^= 7u`) on
 //   256-CU / 8-XCC gfx125 (`enable_256cu_wgp_l2`) so each XCC (`L % 8`) pairs `x` and `15 - x`
@@ -641,11 +644,11 @@ MapFmhaFwdM256StreamWorkgroup(const FmhaFwdWorkgroupFeatures& features,
     if constexpr(!HasMask)
     {
         const uint32_t full_wave_end = total & ~(Config::kTargetCus - 1u);
-        const bool ragged_safe =
-            IsGroupMode
-                ? (G >= Config::kTargetCus || static_cast<uint64_t>(HKV) * G >= Config::kTargetCus)
-                : features.uniform_lengths;
-        if(features.enable_256cu_wgp_l2 && ragged_safe && L < full_wave_end)
+        // CanMapFmhaFwdM256StreamOrder<false> already enforces G >= kTargetCus. Group mode packs
+        // physical workgroups across active sequences, whereas cu_seqlen_q_ptr batch mode skips
+        // 32-CU XCC chunk packing so padded empty high-q_ord chunks cannot imbalance XCCs.
+        const bool can_pack_xcc_waves = IsGroupMode || features.uniform_lengths;
+        if(features.enable_256cu_wgp_l2 && can_pack_xcc_waves && L < full_wave_end)
         {
             const uint32_t super     = L >> Config::kSecondSlotShift;
             const uint32_t xcc       = L & Config::kXccMask;
@@ -792,10 +795,10 @@ MapFmhaFwdWorkgroup(const FmhaFwdWorkgroupFeatures& features,
                 if(features.is_bhsd)
                 {
                     // Preserve the batch-local causal override ahead of generic XCD remap on
-                    // small/medium batches, or whenever Path::BhsdXcd is unavailable / single-Q.
-                    // Above kMaxBh (512) with multiple Q tiles on multi-XCD uniform launches,
-                    // un-remapped BatchCausal aliases block.tile with XCD = L % num_xcds and
-                    // scatters each KV stream across XCDs, so fall through to Path::BhsdXcd.
+                    // small/medium batches, or whenever Path::BhsdXcd is unavailable / single-Q
+                    // (reusing GlobalCausal's kMaxBh = 512 threshold, verified at BH = 1280..2560
+                    // on 256-CU gfx1250). Above kMaxBh with multiple Q tiles on multi-XCD uniform
+                    // launches, BatchCausal falls through to Path::BhsdXcd.
                     if constexpr(HasMask && EnableBatchCausal)
                     {
                         if(features.square_causal && grid.num_v_tiles == 1 &&

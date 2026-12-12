@@ -1263,19 +1263,43 @@ TEST(FmhaFwdWorkgroupMapping, UnmaskedNarrowHeadGroupKvHeadSwizzleCoalesces256BG
     htd_unmasked.is_bhsd               = true;
     htd_unmasked.uniform_lengths       = false;
     htd_unmasked.o_heads_line_isolated = true;
-    const auto htd_l1 = MapFmhaFwdWorkgroup<false,
-                                            true,
-                                            false,
-                                            false,
-                                            false,
-                                            false,
-                                            false,
-                                            false,
-                                            FmhaFwdGroupWgpL2MultiWaveKind::None,
-                                            true,
-                                            128>(htd_unmasked, g_kv8, PhysicalBlock(1, g_kv8), 8, 4);
+    const auto htd_l1 =
+        MapFmhaFwdWorkgroup<false,
+                            true,
+                            false,
+                            false,
+                            false,
+                            false,
+                            false,
+                            false,
+                            FmhaFwdGroupWgpL2MultiWaveKind::None,
+                            true,
+                            128>(htd_unmasked, g_kv8, PhysicalBlock(1, g_kv8), 8, 4);
     EXPECT_EQ(htd_l1.q_tile, 1);
     EXPECT_EQ(htd_l1.head, 0);
+
+    // 3. Unmasked THD Q (!is_bhsd) with head-major non-interleaved O (o_heads_line_isolated=true,
+    //    HKV=8 >= 8) keeps Path::Grid unswizzled via `!features.o_heads_line_isolated`.
+    FmhaFwdWorkgroupFeatures thd_q_headmajor_o{};
+    thd_q_headmajor_o.is_bhsd               = false;
+    thd_q_headmajor_o.uniform_lengths       = false;
+    thd_q_headmajor_o.o_heads_line_isolated = true;
+    for(index_t l = 0; l < 32; ++l)
+    {
+        const auto out =
+            MapFmhaFwdWorkgroup<false,
+                                true,
+                                false,
+                                false,
+                                false,
+                                false,
+                                false,
+                                false,
+                                FmhaFwdGroupWgpL2MultiWaveKind::None,
+                                true,
+                                128>(thd_q_headmajor_o, g_kv8, PhysicalBlock(l, g_kv8), 8, 4);
+        EXPECT_EQ(out.head, l);
+    }
 }
 
 TEST(FmhaFwdWorkgroupMapping, BatchCausalLargeBatchThresholdAndFallbacks)
@@ -1310,7 +1334,7 @@ TEST(FmhaFwdWorkgroupMapping, BatchCausalLargeBatchThresholdAndFallbacks)
         for(index_t l = 0; l < 2 * 4 * batches; ++l)
         {
             const auto block = PhysicalBlock(l, g_large);
-            const auto got   = MapFmhaFwdWorkgroup<true, true, true>(uniform_bhsd, g_large, block, 8);
+            const auto got = MapFmhaFwdWorkgroup<true, true, true>(uniform_bhsd, g_large, block, 8);
             const auto bhsd_xcd =
                 MapFmhaFwdWorkgroup<true, true, false>(uniform_bhsd, g_large, block, 8);
             EXPECT_EQ(got.q_tile, bhsd_xcd.q_tile);
