@@ -1281,6 +1281,31 @@ INSTANTIATE_TEST_SUITE_P(Standard, GPU_Reduce_FP16, GetCasesStandard<half_float:
 INSTANTIATE_TEST_SUITE_P(Comprehensive, GPU_Reduce_FP16, GetCasesFull<half_float::half>());
 INSTANTIATE_TEST_SUITE_P(Full, GPU_Reduce_FP64, GetCasesFull<double>());
 
+using GPU_ReduceFlatWorkspace_FP32 = ReduceCommon<float>;
+
+TEST_P(GPU_ReduceFlatWorkspace_FP32, MultiblockMaxWithIndices)
+{
+    // Exercise ordinary pointer stores instead of the AMD buffer-store intrinsic.
+    ScopedEnvironment<bool> use_buffer_addressing(
+        lib_env::LibEnvVar{"MIOPEN_DEBUG_LEGACY_CK_USE_AMD_BUFFER_ADDRESSING"}, false);
+    this->Run();
+}
+
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         GPU_ReduceFlatWorkspace_FP32,
+                         ::testing::Values(TestCase{{1, 2048},
+                                                    {1},
+                                                    MIOPEN_REDUCE_TENSOR_MAX,
+                                                    MIOPEN_NOT_PROPAGATE_NAN,
+                                                    MIOPEN_REDUCE_TENSOR_FLATTENED_INDICES,
+                                                    {1.0f, 0.0f}},
+                                           TestCase{{2, 2048},
+                                                    {1},
+                                                    MIOPEN_REDUCE_TENSOR_MAX,
+                                                    MIOPEN_NOT_PROPAGATE_NAN,
+                                                    MIOPEN_REDUCE_TENSOR_FLATTENED_INDICES,
+                                                    {1.0f, 0.0f}}));
+
 // Reduce Custom Tests
 template <typename T>
 class ReduceCustomCommon : public ReduceCommon<T>

@@ -4441,7 +4441,10 @@ MIOPEN_EXPORT miopenStatus_t miopenDestroyRNNDescriptor(miopenRNNDescriptor_t rn
  * @param rnnMode      RNN model type (input)
  * @param biasMode     RNN bias included (input)
  * @param algo         RNN algorithm selected (input)
- * @param dataType     MIOpen datatype (input)
+ * @param dataType     MIOpen datatype (input). BF16 requires the rocBLAS backend and
+ *                     `miopenRNNdefault` for every RNN mode. Both legacy and sequence APIs
+ *                     support BF16 inference, training forward, backward data, and backward
+ * weights.
  * @return             miopenStatus_t
  */
 MIOPEN_EXPORT miopenStatus_t miopenSetRNNDescriptor(miopenRNNDescriptor_t rnnDesc,
@@ -4469,7 +4472,8 @@ MIOPEN_EXPORT miopenStatus_t miopenSetRNNDescriptor(miopenRNNDescriptor_t rnnDes
  * @param rnnMode      RNN model type (input)
  * @param biasMode     RNN bias included (input)
  * @param algo         RNN algorithm selected (input)
- * @param dataType     MIOpen datatype (input)
+ * @param dataType     MIOpen datatype (input). BF16 has the same requirements and pass support
+ *                     as in miopenSetRNNDescriptor().
  * @return             miopenStatus_t
  */
 MIOPEN_EXPORT miopenStatus_t miopenSetRNNDescriptor_V2(miopenRNNDescriptor_t rnnDesc,
@@ -6006,8 +6010,8 @@ miopenDestroyReduceTensorDescriptor(miopenReduceTensorDescriptor_t reduceTensorD
  *
  * @param reduceTensorDesc         Pointer to the ReduceTensor descriptor object (output)
  * @param reduceTensorOp           Enumerant specifying the operation used by ReduceTensor (input)
- * @param reduceTensorCompType     Enumerant specifying the data type used with ReduceTensor
- * operation (input)
+ * @param reduceTensorCompType     Enumerant specifying the compute type (input). If either tensor
+ * uses BF16 (\p miopenBFloat16), specify FP32 (\p miopenFloat). BF16 is not a compute type.
  * @param reduceTensorNanOpt       Enumerant specifying the NaN number propagation mode (input)
  * @param reduceTensorIndices      Enumerant specifying the indices modes used by ReduceTensor
  * (input)
@@ -6061,13 +6065,18 @@ miopenGetReductionIndicesSize(miopenHandle_t handle,
                               const miopenTensorDescriptor_t cDesc,
                               size_t* sizeInBytes);
 
-/*! @brief Helper function to query the minimum workspace size required by the ReduceTensor call
+/*! @brief Query the workspace size required by miopenReduceTensor for any base alignment
+ *
+ * The returned size includes 63 bytes of slack so MIOpen can align the workspace internally to
+ * a 64-byte boundary. An unaligned slice of a device allocation can be passed directly; no
+ * additional alignment padding is required.
  *
  * @param handle                   MIOpen Handle (input)
  * @param reduceTensorDesc         Pointer to the ReduceTensor descriptor object (input)
  * @param aDesc                    Pointer to the input tensor descriptor (input)
  * @param cDesc                    Pointer to the output tensor descriptor (input)
- * @param sizeInBytes              Pointer to data to return the minimum workspace size
+ * @param sizeInBytes              Pointer to data to return the workspace size including alignment
+ * slack (output)
  * @return           miopenStatus_t
  */
 MIOPEN_EXPORT miopenStatus_t
@@ -6089,19 +6098,25 @@ miopenGetReductionWorkspaceSize(miopenHandle_t handle,
  * The scale factors alpha and beta are read as float, or as double when the data type of tensor A
  * is double, and are passed to the kernels as float; they are converted to the compute type of the
  * reduce descriptor. The reduction, the scaling by alpha and the blend with the prior content of
- * tensor C are made in the compute type, and the result is converted once to the data type of C
- * (rounded for a floating point type, truncated for an integer type). An integer compute type
- * truncates a fractional alpha, beta and prior content of C. The prior content of C is not read
- * when beta, converted to the compute type, is zero. A compute type that cannot hold every value
- * of the data type of C (for example FP16 compute for FP32 data) rounds the prior content of C
- * to the compute type.
+ * tensor C are made in the compute type, and the result is converted once to the data type of C.
+ * Floating-point output is rounded, except that BF16 output follows the MIOpen build option
+ * \c MIOPEN_USE_RNE_BFLOAT16: round-to-nearest, ties-to-even when ON, or truncate the low
+ * mantissa bits when OFF. An integer destination truncates a floating-point result.
+ *
+ * An integer compute type truncates a fractional alpha, beta and prior content of C. The prior
+ * content of C is not read when beta, converted to the compute type, is zero. A compute type that
+ * cannot hold every value of the data type of C (for example FP16 compute for FP32 data) rounds
+ * the prior content of C to the compute type.
  *
  * @param handle                   MIOpen Handle (input)
  * @param reduceTensorDesc         Pointer to the ReduceTensor descriptor object (input)
  * @param indices                  Address of the allocated indices data space (output)
  * @param indicesSizeInBytes       Size in bytes of the allocated indices data space (input)
- * @param workspace                Address of the allocated workspace data (input)
- * @param workspaceSizeInBytes     Size in bytes of the allocated workspace data (input)
+ * @param workspace                Address of the device workspace slice; need not be aligned
+ * (input)
+ * @param workspaceSizeInBytes     Number of bytes available from \p workspace (input). The size
+ * returned by miopenGetReductionWorkspaceSize suffices at any base alignment. A slice too small
+ * to fit the internally aligned buffers is rejected with \p miopenStatusBadParm.
  * @param alpha                    Pointer to scale factor for data in input tensor A (input)
  * @param aDesc                    Pointer to the tensor descriptor for input tensor A (input)
  * @param A                        Pointer to the data of input tensor A (input)
