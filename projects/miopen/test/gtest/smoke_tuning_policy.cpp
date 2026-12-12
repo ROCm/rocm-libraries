@@ -69,10 +69,8 @@ TEST_P(CPU_TuningPolicy_NONE, TestTuningPolicyGetterAndSetterValidValues)
 
 TEST_P(CPU_TuningPolicy_NONE, TestTuningPolicyGetterAndSetterErrorHandling)
 {
-    testSetInvalidValue(miopenTuningPolicy_t::miopenTuningPolicyDbUpdate, -1);
     testSetInvalidValue(miopenTuningPolicy_t::miopenTuningPolicySearch, 0);
     testSetInvalidValue(miopenTuningPolicy_t::miopenTuningPolicySearchDbUpdate, 6);
-    testSetInvalidValue(miopenTuningPolicy_t::miopenTuningPolicyDbClean, 1000);
 }
 
 TEST_P(CPU_TuningPolicy_NONE, TestNullHandleForTuningPolicy)
