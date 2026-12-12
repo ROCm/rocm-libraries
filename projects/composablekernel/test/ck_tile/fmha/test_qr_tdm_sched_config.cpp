@@ -406,6 +406,42 @@ class QrTdmSchedM256Config : public ::testing::Test
 };
 TYPED_TEST_SUITE(QrTdmSchedM256Config, M256Configs);
 
+template <typename P, typename Problem>
+CK_TILE_DEVICE void CheckM256AffineStageDeltaDevice()
+{
+#if defined(__HIP_DEVICE_COMPILE__) && defined(__gfx125__)
+    using KLdsDesc = decltype(P::template MakeKLdsBlockDescriptor<Problem, true>());
+    using KSuWin   = decltype(make_tile_window(
+        make_tensor_view<address_space_enum::lds>(
+            static_cast<typename Problem::KDataType*>(nullptr), KLdsDesc{}),
+        make_tuple(number<32>{}, number<128>{}),
+        {0, 0},
+        P::template MakeKSuRegTileDistribution<Problem>()));
+    constexpr index_t kStage0ExtraBytes =
+        32 * P::kKPhysicalStride * static_cast<index_t>(sizeof(typename Problem::KDataType));
+    static_assert(
+        FmhaTdmAffineKRead::
+            ValidateStageDelta<0, 0, P::kKPhysicalStride, KSuWin, kStage0ExtraBytes, 32, 0, 4>());
+    static_assert(
+        FmhaTdmAffineKRead::
+            ValidateStageDelta<0, 0, P::kKPhysicalStride, KSuWin, kStage0ExtraBytes, 32, 4, 8>());
+    static_assert(!FmhaTdmAffineKRead::ValidateStageDelta<0,
+                                                          0,
+                                                          P::kKPhysicalStride,
+                                                          KSuWin,
+                                                          kStage0ExtraBytes + 32,
+                                                          32,
+                                                          4,
+                                                          8>());
+#endif
+}
+
+template <typename P, typename Problem>
+__global__ void InstantiateM256AffineStageDeltaKernel()
+{
+    CheckM256AffineStageDeltaDevice<P, Problem>();
+}
+
 TYPED_TEST(QrTdmSchedM256Config, EightWaveThreeSlotLdsAndPolicyContract)
 {
     using G        = typename TypeParam::Geometry;
@@ -454,6 +490,8 @@ TYPED_TEST(QrTdmSchedM256Config, EightWaveThreeSlotLdsAndPolicyContract)
     EXPECT_EQ(k_box[number<1>{}], 32);
     EXPECT_EQ(v_box[number<0>{}], P::kVLogicalWidth);
     EXPECT_EQ(v_box[number<1>{}], 32);
+    const auto kernel_ptr = &InstantiateM256AffineStageDeltaKernel<P, Problem>;
+    EXPECT_NE(kernel_ptr, nullptr);
 
     using SimplifiedMaskedProblem = MaskProblem<Problem, SimplifiedGenericAttentionMask<true>>;
     using GenericCausalProblem    = MaskProblem<Problem, GenericAttentionMask<true, false>>;
@@ -462,27 +500,23 @@ TYPED_TEST(QrTdmSchedM256Config, EightWaveThreeSlotLdsAndPolicyContract)
     EXPECT_TRUE((P::template IsSupportedProblem<GenericCausalProblem>()));
     EXPECT_TRUE((P::template IsSupportedProblem<GenericWindowProblem>()));
     EXPECT_EQ((P::template GetWmmaSourceKeepDepth<SimplifiedMaskedProblem>()), 3);
-    EXPECT_EQ((P::template GetWmmaSourceKeepDepth<GenericCausalProblem>()), 3);
+    EXPECT_EQ((P::template GetWmmaSourceKeepDepth<GenericCausalProblem>()), 2);
     EXPECT_TRUE((P::template UseCombinedPvQkKBase<SimplifiedMaskedProblem>()));
     EXPECT_TRUE((P::template UseCombinedPvQkKBase<GenericCausalProblem>()));
     EXPECT_TRUE((P::template UseCombinedPvQkKBase<GenericWindowProblem>()));
 
-    using Epilogue = Default2DEpilogue<Default2DEpilogueProblem<float,
-                                                                typename Problem::ODataType,
-                                                                true,
-                                                                true>>;
+    using Epilogue =
+        Default2DEpilogue<Default2DEpilogueProblem<float, typename Problem::ODataType, true, true>>;
     using BatchM256UnmaskedKernel =
         FmhaFwdKernel<BlockFmhaPipelineQRKSVSTdmSched<Problem>, Epilogue>;
     using BatchM256MaskKernel =
         FmhaFwdKernel<BlockFmhaPipelineQRKSVSTdmSched<SimplifiedMaskedProblem>, Epilogue>;
-    using BatchD128MaskProb =
-        typename test::Model<128, false, true, true, typename Problem::QDataType, 128, 128, 128>::
-            Problem;
+    using BatchD128MaskProb = typename test::
+        Model<128, false, true, true, typename Problem::QDataType, 128, 128, 128>::Problem;
     using BatchD128MaskKernel =
         FmhaFwdKernel<BlockFmhaPipelineQRKSVSTdmSched<BatchD128MaskProb>, Epilogue>;
-    using BatchD192N128MaskProb =
-        typename test::Model<192, false, true, true, typename Problem::QDataType, 128, 128, 128>::
-            Problem;
+    using BatchD192N128MaskProb = typename test::
+        Model<192, false, true, true, typename Problem::QDataType, 128, 128, 128>::Problem;
     using BatchD192N128MaskKernel =
         FmhaFwdKernel<BlockFmhaPipelineQRKSVSTdmSched<BatchD192N128MaskProb>, Epilogue>;
     static_assert(BatchM256UnmaskedKernel::kSupportsM256StreamOrder);

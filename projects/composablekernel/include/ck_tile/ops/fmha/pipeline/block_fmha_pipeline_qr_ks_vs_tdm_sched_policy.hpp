@@ -681,11 +681,11 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
             Mode::SelectedPolicy::template UseEarlyLdsBases<Problem>();
         constexpr bool kReusePvK0Base =
             Mode::SelectedPolicy::template UseCombinedPvQkKBase<Problem>();
+        constexpr index_t kExtraKRowOrigin =
+            (kUseAffineKRead && kReusePvK0Base) ? (Stage + 1) * Geometry::kQkSuColumns : 0;
         constexpr index_t kExtraKByteOffset =
-            (kUseAffineKRead && kReusePvK0Base)
-                ? (Stage + 1) * Geometry::kQkSuColumns * kKPhysicalStride *
-                      static_cast<index_t>(sizeof(typename Geometry::KDataType))
-                : 0;
+            kExtraKRowOrigin * kKPhysicalStride *
+            static_cast<index_t>(sizeof(typename Geometry::KDataType));
 
         const auto affine_k0 = [&]() {
             if constexpr(kUseAffineKRead)
@@ -718,8 +718,9 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
             SelectedSchedule::template RunQkReadPrelude<Mode, Stage>([&](auto event) {
                 static_assert(decltype(event)::value == 0);
                 if constexpr(Stage == 0)
-                    FmhaTdmAffineKRead::Load<Stage, 0, kKPhysicalStride, kExtraKByteOffset>(
-                        next_b_block_tensor, b_lds_window, affine_k0);
+                    FmhaTdmAffineKRead::
+                        Load<Stage, 0, kKPhysicalStride, kExtraKByteOffset, kExtraKRowOrigin>(
+                            next_b_block_tensor, b_lds_window, affine_k0);
                 else
                     FmhaTdmAffineVRead::Load<0, kVPhysicalStride>(
                         next_b_block_tensor, b_lds_window, affine_v0);
@@ -738,7 +739,8 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
                     FmhaTdmAffineKRead::Load<Stage,
                                              decltype(access)::value,
                                              kKPhysicalStride,
-                                             kExtraKByteOffset>(
+                                             kExtraKByteOffset,
+                                             kExtraKRowOrigin>(
                         next_b_block_tensor, b_lds_window, affine_k0);
             }
             else if constexpr(decltype(kind)::value == Kind::VRead)

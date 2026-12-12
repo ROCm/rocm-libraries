@@ -19,7 +19,14 @@ struct FmhaTdmAffineKRead
                (IAccess % kAccessesPerRowGroup) * 32;
     }
 
-    template <index_t Stage, index_t IAccess, index_t KPhysicalStride, typename TileWindow>
+    template <index_t Stage,
+              index_t IAccess,
+              index_t KPhysicalStride,
+              typename TileWindow,
+              index_t ExtraByteOffset = 0,
+              index_t ExtraRowOrigin  = 0,
+              index_t WarpBegin       = 0,
+              index_t WarpEnd         = 4>
     CK_TILE_HOST_DEVICE static constexpr bool ValidateStageDelta()
     {
         static_assert(Stage >= 0 && Stage < 8);
@@ -35,10 +42,14 @@ struct FmhaTdmAffineKRead
         static_assert(Descriptor::is_static());
         constexpr auto distribution = Distribution{};
         constexpr auto descriptor   = Descriptor{};
-        constexpr auto zero_index   = SFCYs::get_index(number<0>{});
-        constexpr auto input_index  = SFCYs::get_index(number<IAccess>{});
+        constexpr index_t kNumWarps =
+            distribution.get_ps_ys_to_xs_adaptor().get_top_dimension_length(number<0>{});
+        static_assert(kNumWarps == 4 || kNumWarps == 8);
+        static_assert(WarpBegin >= 0 && WarpBegin < WarpEnd && WarpEnd <= kNumWarps);
+        constexpr auto zero_index  = SFCYs::get_index(number<0>{});
+        constexpr auto input_index = SFCYs::get_index(number<IAccess>{});
 
-        for(index_t warp = 0; warp < 4; ++warp)
+        for(index_t warp = WarpBegin; warp < WarpEnd; ++warp)
         {
             for(index_t lane = 0; lane < 32; ++lane)
             {
@@ -62,6 +73,18 @@ struct FmhaTdmAffineKRead
                 if((next_offset - zero_offset) * sizeof(typename Base::DataType) !=
                    ByteDelta<IAccess, KPhysicalStride, TileWindow::NumAccessPerCoord>())
                     return false;
+                if constexpr(ExtraByteOffset != 0 || ExtraRowOrigin != 0)
+                {
+                    const auto base_zero_offset =
+                        descriptor.calculate_offset(zero.get_bottom_index());
+                    const auto extra_origin = make_multi_index(ExtraRowOrigin, 0);
+                    const auto extra_zero_offset =
+                        descriptor.calculate_offset(extra_origin + zero.get_bottom_index());
+                    if((extra_zero_offset - base_zero_offset) *
+                           static_cast<index_t>(sizeof(typename Base::DataType)) !=
+                       ExtraByteOffset)
+                        return false;
+                }
             }
         }
         return true;
@@ -71,13 +94,35 @@ struct FmhaTdmAffineKRead
               index_t IAccess,
               index_t KPhysicalStride,
               index_t ExtraByteOffset = 0,
+              index_t ExtraRowOrigin  = 0,
               typename DistributedTensor,
               typename TileWindow>
     CK_TILE_DEVICE static void Load(DistributedTensor& dst,
                                     const TileWindow& window,
                                     const FmhaTdmPreparedKRead::Address& base)
     {
-        static_assert(ValidateStageDelta<Stage, IAccess, KPhysicalStride, TileWindow>());
+        using Distribution = typename TileWindow::Base::TileDstr;
+        constexpr index_t kNumWarps =
+            Distribution{}.get_ps_ys_to_xs_adaptor().get_top_dimension_length(number<0>{});
+        static_assert(ValidateStageDelta<Stage,
+                                         IAccess,
+                                         KPhysicalStride,
+                                         TileWindow,
+                                         ExtraByteOffset,
+                                         ExtraRowOrigin,
+                                         0,
+                                         4>());
+        if constexpr(kNumWarps > 4)
+        {
+            static_assert(ValidateStageDelta<Stage,
+                                             IAccess,
+                                             KPhysicalStride,
+                                             TileWindow,
+                                             ExtraByteOffset,
+                                             ExtraRowOrigin,
+                                             4,
+                                             kNumWarps>());
+        }
         constexpr index_t kTotalByteOffset =
             ExtraByteOffset + ByteDelta<IAccess, KPhysicalStride, TileWindow::NumAccessPerCoord>();
         static_assert(kTotalByteOffset >= 0 && kTotalByteOffset <= 65535,
