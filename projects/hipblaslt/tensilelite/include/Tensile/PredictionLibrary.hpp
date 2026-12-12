@@ -336,11 +336,12 @@ namespace TensileLite
                     .c_dtype     = datatypeToAnalyticalDatatype(problem.c().dataType()),
                     .d_dtype     = datatypeToAnalyticalDatatype(problem.d().dataType()),
                     .mi_dtype    = miDataType,
-                    .a_mx_block_size = 0, // MX Data types come from rocroller
-                    .b_mx_block_size = 0, // MX Data types come from rocroller
                     .uniform_summation_order
                     = problem.getParams().uniformSummationOrder() != 0,
                 };
+                // MX block scales are part of the problem (set by setMXScaleA/B before the
+                // library lookup), so the ranking sees the scale traffic.
+                setOrigamiMXBlockSizes(origami_problem, problem);
 
                 origami::rank_options_t rank_options;
 #if ORIGAMI_ENABLE_NN

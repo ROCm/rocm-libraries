@@ -94,6 +94,29 @@ namespace TensileLite
         }
     }
     /**
+     * Fills the MX block-scale fields of an Origami problem from a TensileLite problem.
+     *
+     * Origami wants the number of operand elements one scale covers: the K extent
+     * (mxBlock) times the free-dimension extent (mxBlockFree, 1 for the usual 1xK layout).
+     * An operand with mxBlock 0 has no scale tensor and gets 0. The problem type decides
+     * this, never the data type, so every origami::problem_t built from a problem has to
+     * go through here or the ranking and the WGM/Stream-K picks would model different
+     * traffic.
+     *
+     * @tparam Problem ContractionProblemGemm (anything with mxBlockA/B, mxBlockFreeA/B)
+     */
+    template <typename Problem>
+    void setOrigamiMXBlockSizes(origami::problem_t& origamiProblem, const Problem& problem)
+    {
+        origamiProblem.a_mx_block_size
+            = problem.mxBlockA() ? problem.mxBlockA() * std::max<size_t>(problem.mxBlockFreeA(), 1)
+                                 : 0;
+        origamiProblem.b_mx_block_size
+            = problem.mxBlockB() ? problem.mxBlockB() * std::max<size_t>(problem.mxBlockFreeB(), 1)
+                                 : 0;
+    }
+
+    /**
      * The Origami config of a solution: what Origami ranks the solution with. Whoever asks
      * Origami about a solution builds its config here, so that a launch decision (the Stream-K
      * grid) is taken with the config that was ranked. The workspace is unlimited, as for
