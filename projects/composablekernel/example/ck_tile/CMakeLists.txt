@@ -42,6 +42,16 @@ add_subdirectory(54_gemm_comp_tdm_v3_bf16)
 add_subdirectory(55_gemm_comp_tdm_v3_mx_fp8)
 add_subdirectory(56_gemm_comp_tdm_scheduled_mx)
 add_subdirectory(57_gemm_pooler_unpooler)
+add_subdirectory(58_megakernel_gemm_chain)
+add_subdirectory(59_megakernel_epilogues)
+add_subdirectory(60_megakernel_attention)
+add_subdirectory(61_megakernel_router)
+add_subdirectory(62_megakernel_moe)
+add_subdirectory(63_megakernel_head)
+add_subdirectory(64_megakernel_icache)
+add_subdirectory(65_megakernel_xgpu)
+add_subdirectory(66_megakernel_small_m_gemm)
+add_subdirectory(67_megakernel_decoder_layer)
 
 # Collect the tile_example_* executables configured above. Each example
 # directory decides for itself which targets a given architecture gets, so the
@@ -104,6 +114,28 @@ foreach(target IN LISTS CK_TILE_EXAMPLES)
   )
 
   add_dependencies(tile_examples ${target})
+endforeach()
+
+# The megakernel examples that check themselves on the host (no GPU, a second or less each) are
+# also run. The run is the cleanup of a fixture its build test requires, so it follows the build,
+# and CTest adds it whenever the build test is selected: the selective-test filter names tests by
+# their executable, anchored, and would never select a test with another name by itself.
+set(CK_TILE_MEGAKERNEL_HOST_CHECKS
+  tile_example_megakernel_attention_cpu_check
+  tile_example_megakernel_epilogues_ref_selfcheck
+  tile_example_megakernel_router_reference_test
+  tile_example_megakernel_xgpu_cpu_check
+)
+foreach(target IN LISTS CK_TILE_MEGAKERNEL_HOST_CHECKS)
+  if(target IN_LIST CK_TILE_EXAMPLES)
+    add_test(NAME ${target}_run COMMAND $<TARGET_FILE:${target}>)
+    set_tests_properties(${target} PROPERTIES FIXTURES_REQUIRED ${target}_run)
+    set_tests_properties(${target}_run PROPERTIES
+      LABELS CK_TILE_EXAMPLE
+      FIXTURES_CLEANUP ${target}_run
+      TIMEOUT 600
+    )
+  endif()
 endforeach()
 
 list(LENGTH CK_TILE_EXAMPLES CK_TILE_EXAMPLES_COUNT)
