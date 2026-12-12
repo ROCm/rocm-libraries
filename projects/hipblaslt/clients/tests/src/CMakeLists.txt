@@ -92,6 +92,7 @@ if(NOT WIN32)
     target_sources(hipblaslt-test PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/multi_gpu_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/cotenant_gtest.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/death_test_restart_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/fused_a2a_gtest.cpp
     )
     # A filtered or custom device library may leave out the fused kernels.

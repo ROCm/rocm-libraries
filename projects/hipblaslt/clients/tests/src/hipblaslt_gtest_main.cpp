@@ -40,6 +40,7 @@ namespace hipblaslt_bench
 }
 #endif
 
+#include <climits>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -251,6 +252,19 @@ static void hipblaslt_set_test_device()
     set_device(device_id);
 }
 
+// Threadsafe death tests start a new copy of this binary with execv(argv[0]),
+// which does not search PATH. A binary started by bare name through PATH would
+// fail every death test, so give Google Test the binary's own path instead.
+static void hipblaslt_gtest_resolve_argv0(char** argv)
+{
+#ifndef _WIN32
+    static char self[PATH_MAX];
+    if(argv[0] != nullptr && std::strchr(argv[0], '/') == nullptr
+       && realpath("/proc/self/exe", self) != nullptr)
+        argv[0] = self;
+#endif
+}
+
 /*****************
  * Main function *
  *****************/
@@ -279,6 +293,7 @@ int main(int argc, char** argv)
     hipblaslt_parse_data(argc, argv, hipblaslt_exepath() + "hipblaslt_gtest.data");
 
     // Initialize Google Tests
+    hipblaslt_gtest_resolve_argv0(argv);
     testing::InitGoogleTest(&argc, argv);
 
     // Free up all temporary data generated during test creation
