@@ -78,6 +78,7 @@ BenchmarkProblems:
         - StaggerUStride: [256]
         - WavefrontSize: [32]
         - ConvertAfterDS: [ False ]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
@@ -146,6 +147,7 @@ BenchmarkProblems:
         - StaggerUMapping: [0]
         - StaggerUStride: [256]
         - WavefrontSize: [32]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
@@ -214,6 +216,7 @@ BenchmarkProblems:
         - StaggerUMapping: [0]
         - StaggerUStride: [-1]
         - WavefrontSize: [32]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
@@ -282,6 +285,7 @@ BenchmarkProblems:
         - StaggerUMapping: [0]
         - StaggerUStride: [-1]
         - WavefrontSize: [32]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
