@@ -2,7 +2,7 @@
 
 - Contributors: Jason Campbell, Chris Erb
 - **Status**: In progress
-- **Status notes**: The UHD runtime ships (#13028): the UHD parser, the UED role maps, feature extraction, the `static_order`, `native`, `tree_data`, `table`, `linear_data`, `mlp_data`, and `custom_library` adapters, ranking metrics, engine estimates, and the winner cache (`plugin_sdk/include/hipdnn_plugin_sdk/heuristics/`, `ingestor/DescriptorLoader.hpp`, `ingestor/UhdKernelHeuristic.hpp`). The `onnx` adapter, a consumer for `predict_applicable_kernels`, and a persistent cache of model rankings are not built. The generation tool (`tools/uhd_gen`) trains and installs models: 42 trained `predict_engine` models ship (38 across ten FlyDSL engines, two for the ASM SDPA engine on gfx942 and gfx950, and two for the gfx950 rocKE forward and backward-data convolution engines), and trained `sort_kernel_catalog` models for the gfx942 and gfx950 rocKE attention engines, the gfx950 and gfx1250 rocKE convolution engines and three FlyDSL SDPA engines.
+- **Status notes**: The UHD runtime ships (#13028): the UHD parser, the UED role maps, feature extraction, the `static_order`, `native`, `tree_data`, `table`, `linear_data`, `mlp_data`, and `custom_library` adapters, ranking metrics, engine estimates, and the winner cache (`plugin_sdk/include/hipdnn_plugin_sdk/heuristics/`, `ingestor/DescriptorLoader.hpp`, `ingestor/UhdKernelHeuristic.hpp`). The `onnx` adapter is built only with the opt-in `HIPDNN_ENABLE_UHD_ONNX` option (off by default, [Section 7.7](#77-onnx)); `uhd_gen` does not export it yet. A consumer for `predict_applicable_kernels` and a persistent cache of model rankings are not built. The generation tool (`tools/uhd_gen`) trains and installs models: 42 trained `predict_engine` models ship (38 across ten FlyDSL engines, two for the ASM SDPA engine on gfx942 and gfx950, and two for the gfx950 rocKE forward and backward-data convolution engines), and trained `sort_kernel_catalog` models for the gfx942 and gfx950 rocKE attention engines, the gfx950 and gfx1250 rocKE convolution engines and three FlyDSL SDPA engines.
 - **Last verified**: 2026-11-24 against `develop` (131d91a1428)
 - Parent: [RFC 0017 Universal Kernel Descriptor](0017_UniversalKernelDescriptor.md) — the "UHD + kernel selection" follow-up named in [RFC 0017 §14.2](0017_UniversalKernelDescriptor.md#142-follow-up-rfcs).
 - Siblings:
@@ -427,9 +427,10 @@ engine rather than folded into one model. **OPEN:** See [Open Question 2](#schem
 
 The UHD parser (`heuristics/uhd/UhdParser.hpp`) admits the schema in this section, and
 `parseHeuristicDescriptor()` in `DescriptorLoader.hpp` reads it. `heuristics/uhd/AdapterFactory.hpp`
-builds the `native`, `tree_data`, `table`, `linear_data`, `mlp_data`, and `custom_library` adapters; `static_order` needs no
-adapter. Not yet built: the `onnx` adapter. The parser admits an `onnx` UHD, and the engine then ranks
-its catalog by `priority`, then `id`.
+builds the `native`, `tree_data`, `table`, `linear_data`, `mlp_data`, and `custom_library` adapters, and
+`onnx` in a build with `HIPDNN_ENABLE_UHD_ONNX=ON`; `static_order` needs no adapter. In a build without
+it the loader refuses an `onnx` UHD and names the option, and the engine then ranks its catalog by
+`priority`, then `id`.
 
 A UHD is a small, reusable scoring recipe. It names an `adapter` (ranking mechanism), a
 `features_signature` (model inputs), an objective, and — for model adapters — a model artifact.
@@ -1391,7 +1392,7 @@ generalizes to any ranker (LightGBM, ONNX, a custom scorer):
    [Section 5](#5-selection-flow) step 8 path: the model is not used and the catalog ranks by `priority`,
    then `id`.
 3. **Signature → model.** The UHD carries `features_hash`; the model artifact embeds the hash it was
-   trained against (tree-table metadata, ONNX `metadata_props`, or a sidecar). When the model loads the checker
+   trained against (tree-table metadata, ONNX `metadata_props` ([Section 7.7](#77-onnx)), or a sidecar). When the model loads the checker
    **recomputes the digest from the feature contract it actually loaded** and requires a three-way
    identity:
 
@@ -1439,7 +1440,8 @@ generalizes to any ranker (LightGBM, ONNX, a custom scorer):
    canonical form would turn every load into a false mismatch, so the routine has one definition and
    both sides call it.
 4. **Vector → input.** Each adapter verifies its artifact accepts the resolved vector: `tree_data`
-   checks feature count, `onnx` checks input arity/shape.
+   checks feature count, `onnx` checks one input of shape `[N, F]` with `F` the vector's length and one
+   `[N, 1]` output ([Section 7.7](#77-onnx)).
 
 A failed check disables the model rather than failing the request. Checks 2–4 run when the model is first
 needed ([Section 9.2](#92-loading-and-caching)), not when descriptors are discovered: discovery parses the
@@ -1896,7 +1898,7 @@ loadable artifact rather than baked into `libhipdnn_provider.so`.
 | `tree_data` | none | **Yes — default shipping path** | GBDT tree table + in-tree walker |
 | `linear_data` | none | Yes | Per-config linear ranker: one hash lookup and one dot product per candidate; a within-catalog ranker only ([Section 7.5](#75-linear_data)) |
 | `mlp_data` | none | Yes | Per-engine MLP ensemble: a few small matrix products per row; engine estimates or catalog ranking ([Section 7.6](#76-mlp_data)) |
-| `onnx` | ONNX runtime | Yes, if dep present | Opt-in, dependency-gated |
+| `onnx` | ONNX runtime | Yes, if dep present | Opt-in: built only with `HIPDNN_ENABLE_UHD_ONNX=ON` ([Section 7.7](#77-onnx)) |
 | `custom_library` | none on provider | Yes | Engine ships its own `.so`, `dlopen`'d through a tiny C ABI |
 
 The ladder mirrors [RFC 0017](0017_UniversalKernelDescriptor.md)'s native → data → escape-hatch
@@ -2005,7 +2007,7 @@ covers. They sit at opposite ends of the same tradeoff, which is why `native` la
 The initial adapters are **`static_order`, then `native`, then `tree_data`**. `static_order` is trivial
 and always available; `native` proves the seam with a compiled function and needs no new format;
 `tree_data` is the data-driven shipping path. `table` is a low-cost addition for coarse bucketed
-heuristics. `onnx` is added when a concrete need appears. `custom_library` is implemented with no trust
+heuristics. `onnx` is built behind the opt-in `HIPDNN_ENABLE_UHD_ONNX` option ([Section 7.7](#77-onnx)). `custom_library` is implemented with no trust
 gate; [Open Question 11](#operational) records what the code does. `linear_data` ([Section 7.5](#75-linear_data))
 is a cheaper alternative to `tree_data` for small catalogs, and `mlp_data`
 ([Section 7.6](#76-mlp_data)) a cheaper one where a ranking costs one estimate per engine.
@@ -2081,6 +2083,70 @@ loss on the standardized log metric, so engines stay independent; whether a cata
 `mlp_data` or `tree_data` is the evaluation's to decide. The adapter loads under the checks of
 `linear_data`: digest, file identifier and FlatBuffers verifier, then the model's own bounds (slots,
 layer shapes, widths of at most 512, finiteness), its metric and `features_hash`.
+
+### 7.7 `onnx`
+
+The UHD names this adapter as `"adapter": "onnx"` and points `onnx.artifact` at a model in ONNX
+format, with the artifact's `hash` as for `tree_data`. With `HIPDNN_ENABLE_UHD_ONNX=ON` (default
+`OFF`) the interface target `hipdnn_plugin_sdk_uhd_onnx` exports the `HIPDNN_UHD_ENABLE_ONNX`
+definition and a link to ONNX Runtime found on `CMAKE_PREFIX_PATH`. A binary that links that
+target, in this tree or through the installed package (`find_package(hipdnn_plugin_sdk)`, then
+`target_link_libraries(<target> PRIVATE hipdnn_plugin_sdk_uhd_onnx)`), compiles the adapter and
+links the runtime. `hipdnn_plugin_sdk` itself carries neither, so `libhipdnn_backend` does not need
+the runtime to load. The target is present in every package and does nothing when the option was
+`OFF`. Every inline function and class definition in `hipdnn_plugin_sdk` is identical whether
+`HIPDNN_UHD_ENABLE_ONNX` is defined or not, so mixed translation units in one binary have no
+ODR mismatch; any translation unit compiled with `HIPDNN_UHD_ENABLE_ONNX` registers
+`OnnxAdapter::load` into a process-wide atomic slot at startup, so `onnx` support is active
+across the whole binary regardless of link order. The installed package
+configuration locates ONNX Runtime quietly (`QUIET`) so consumers linking only `hipdnn_plugin_sdk`
+can still configure without ONNX Runtime installed; consumers linking `hipdnn_plugin_sdk_uhd_onnx`
+require `onnxruntime::onnxruntime`. The build never fetches ONNX Runtime, and default CI workflows
+keep `HIPDNN_ENABLE_UHD_ONNX=OFF` (adding an ONNX Runtime CI job is a separate infra follow-up once
+ONNX Runtime is provisioned on runners). A binary built without the option, or one that does not
+link the target, refuses an `onnx` UHD at discovery, naming the option, so its engine ranks by
+`priority`, then `id`.
+
+The graph takes one tensor of shape `[N, F]` (float or double, `N` symbolic, `F` the length of the
+feature vector, at most `4096`) and returns one tensor of shape `[N, 1]`: one raw score per row,
+in the space the UHD's `score.transform` inverts. Fixed batch dimensions (including `N = 1`) are
+refused: `scoreBatch()` scores all applicable catalog candidates in a single ONNX Runtime `Run()`
+call, and a fixed-batch-1 model would either break `scoreBatch()` or force `N` separate `Run()`
+calls, while standard exporters (`torch.onnx.export`, `onnxmltools`, `skl2onnx`) emit a dynamic
+batch axis. A float model gets the rows narrowed to float and its scores widened back. What the
+other data adapters carry in their artifact header, the model carries in its `metadata_props`. The
+v1 ONNX metadata contract is locked as:
+
+| Key | Value |
+| --- | --- |
+| `hipdnn.uhd.format` | `"1"`; required, so a model exported for another purpose is refused |
+| `hipdnn.uhd.features_hash` | The `features_hash` the model was trained against ([Section 6.3](#63-contract-enforcement) check 3) |
+| `hipdnn.uhd.metric` | The metric the model predicts; must equal the UHD's `score.metric` |
+| `hipdnn.uhd.trained_archs` | Comma-separated architectures; absent or empty means any |
+
+The limits are locked at `64 MiB` per artifact and `4096` features, matching `MlpDataAdapter`
+(`MAX_ARTIFACT_BYTES = 64 MiB`, `MAX_FEATURES = 4096`) to bound CPU load and memory overhead while
+covering every tabular kernel-ranking model. The adapter loads in this order: the size bound
+(64 MiB), the digest, the ONNX Runtime session, the
+format key, the input and output count and shapes, the metric and the `features_hash`. Any failure, including
+every ONNX Runtime error, refuses the model with the reason logged and takes the
+[Section 5](#5-selection-flow) step 8 path. Each adapter holds one CPU session, single threaded with
+thread spinning disabled, built from the artifact's bytes; concurrent scores share it. A run that
+fails declines every row instead of throwing into selection. The refusal reasons include an
+unreadable file and a null, empty or oversized buffer.
+
+Model files are trusted input. The size bound, the digest and the contract checks refuse a wrong
+model, but ONNX Runtime runs the graph with no run time limit or memory cap here, so a model built
+to allocate a very large tensor loads and is bounded only by the process's memory. External tensor
+data and custom operators are refused. A descriptor pack from a source the operator does not
+control should be reviewed before an `onnx` build loads it, or loaded by a build without `onnx`.
+
+Fork hazard: the first adapter that loads starts an ONNX Runtime thread in the process, and the
+runtime keeps it until the process ends. A child made by `fork()` without `exec` has only the
+calling thread, and if it calls `exit()` it can hang in the runtime's exit handlers. After an
+`onnx` adapter has loaded, a caller that forks must `exec` in the child or end it with `_exit()`.
+GoogleTest death tests in such a binary must use the `threadsafe` style, which re-executes the
+binary instead of forking it, as the descriptor loader's death test does in an ON build.
 
 ---
 
@@ -2397,6 +2463,9 @@ Selection runs on the plan-build path, so its cost must be small and paid at mos
   owns whatever it linked (e.g. a Treelite-generated evaluator).
 - **`liblightgbm` at runtime is opt-in only**, behind a `lightgbm_native` adapter, for environments
   that already have it. Never a default.
+- **ONNX Runtime is opt-in only**, behind the `onnx` adapter and the `HIPDNN_ENABLE_UHD_ONNX` build
+  option (default `OFF`). The build finds an installed runtime and never fetches one; only the binaries
+  that compile the adapter link it ([Section 7.7](#77-onnx)).
 - **FlatBuffers / data-SDK are already in-tree** and are the natural carrier for the `features_signature`
   and any serialized model-table.
 
@@ -3503,8 +3572,9 @@ Phases 3 and 4 split the model format from the generic feature path: shipping `t
 hand-written featurizer puts a trained model in place before the declarative extractor is ready, and makes
 the extractor's parity test a comparison against a known-good implementation.
 
-`onnx`, `lgbm_to_c` (build-time, in-tree perf optimization only), and `lightgbm_native` are
-dependency-gated and land only when a concrete need appears.
+`lgbm_to_c` (build-time, in-tree perf optimization only) and `lightgbm_native` are dependency-gated
+and land only when a concrete need appears. `onnx` is built behind the opt-in
+`HIPDNN_ENABLE_UHD_ONNX` option ([Section 7.7](#77-onnx)).
 
 ---
 

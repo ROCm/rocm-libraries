@@ -362,6 +362,9 @@ public:
         case UhdAdapter::MLP_DATA:
             config.adapterType = "mlp_data";
             break;
+        case UhdAdapter::ONNX:
+            config.adapterType = "onnx";
+            break;
         case UhdAdapter::TABLE:
             config.adapterType = "table";
             break;

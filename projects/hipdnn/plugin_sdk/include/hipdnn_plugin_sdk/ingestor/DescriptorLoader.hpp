@@ -40,6 +40,7 @@
 #include <hipdnn_plugin_sdk/NumericalNote.h>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_plugin_sdk/PluginLogging.hpp>
+#include <hipdnn_plugin_sdk/heuristics/uhd/AdapterFactory.hpp>
 #include <hipdnn_plugin_sdk/heuristics/uhd/UhdParser.hpp>
 #include <hipdnn_plugin_sdk/ingestor/CompiledGraphPattern.hpp>
 #include <hipdnn_plugin_sdk/ingestor/DescriptorJsonRules.hpp>
@@ -524,11 +525,21 @@ inline UhdAdapter uhdAdapterFromString(const std::string& text, const std::strin
     {
         return UhdAdapter::LINEAR_DATA;
     }
-    // `onnx` (RFC 0019 §7) is rejected by name: makeUhdAdapter cannot build it, so a
-    // descriptor naming it would silently rank by declared order.
+    if(text == "onnx")
+    {
+        if(uhd::detail::isOnnxAdapterAvailable())
+        {
+            return UhdAdapter::ONNX;
+        }
+        // `onnx` (RFC 0019 §7) is rejected by name in a binary that cannot build its adapter:
+        // makeUhdAdapter would yield nullptr, and the descriptor would silently rank by declared
+        // order.
+        fail("UHD adapter 'onnx' in " + where
+             + " needs a build with HIPDNN_ENABLE_UHD_ONNX=ON (ONNX Runtime)");
+    }
     fail("unknown or unsupported UHD adapter '" + text + "' in " + where
-         + " (expected static_order, native, tree_data, table, linear_data, mlp_data or "
-           "custom_library)");
+         + " (expected static_order, native, tree_data, table, linear_data, mlp_data"
+         + (uhd::detail::isOnnxAdapterAvailable() ? ", onnx" : "") + " or custom_library)");
 }
 
 inline MatchScope matchScopeFromString(const std::string& text, const std::string& where)

@@ -76,6 +76,7 @@ add_executable(hipdnn_plugin_sdk_tests
     $<$<BOOL:${HIPDNN_ENABLE_KERNEL_INGESTOR}>:heuristics/uhd/TestTreeDataAdapterScoring.cpp>
     $<$<BOOL:${HIPDNN_ENABLE_KERNEL_INGESTOR}>:heuristics/uhd/TestSha256.cpp>
     $<$<BOOL:${HIPDNN_ENABLE_KERNEL_INGESTOR}>:heuristics/uhd/TestUhdAdapters.cpp>
+    $<$<BOOL:${HIPDNN_ENABLE_UHD_ONNX}>:heuristics/uhd/TestOnnxAdapter.cpp>
     $<$<BOOL:${HIPDNN_ENABLE_KERNEL_INGESTOR}>:heuristics/uhd/TestEnginePredictor.cpp>
     $<$<BOOL:${HIPDNN_ENABLE_KERNEL_INGESTOR}>:heuristics/uhd/TestUhdParser.cpp>
     $<$<BOOL:${HIPDNN_ENABLE_KERNEL_INGESTOR}>:heuristics/uhd/TestUhdCandidateOrdering.cpp>
@@ -189,6 +190,44 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
         INSTALL_DESTINATION "${HIPDNN_TEST_DATA_INSTALL_DIR}/${_winner_golden_subdir}")
     add_dependencies(hipdnn_plugin_sdk_tests hipdnn_plugin_sdk_test_winner_golden)
 
+    # The ONNX models the `onnx` adapter tests load, written by
+    # heuristics/uhd/fixtures/onnx/make_onnx_fixtures.py.
+    if(HIPDNN_ENABLE_UHD_ONNX)
+        set(_onnx_fixture_subdir "onnx_fixtures")
+        set(_onnx_fixture_files "")
+        foreach(_file IN ITEMS
+                good.onnx
+                good_test_hash.onnx
+                float_io.onnx
+                multi_arch.onnx
+                wrong_width.onnx
+                two_inputs.onnx
+                two_output_columns.onnx
+                rank3_input.onnx
+                int64_input.onnx
+                fixed_batch.onnx
+                fixed_output_batch.onnx
+                missing_features_hash.onnx
+                wrong_features_hash.onnx
+                wrong_metric.onnx
+                bad_format.onnx
+                no_format.onnx
+                garbage.onnx
+                truncated.onnx
+                expected_scores.json)
+            list(APPEND _onnx_fixture_files
+                 "${CMAKE_CURRENT_SOURCE_DIR}/heuristics/uhd/fixtures/onnx/${_file}")
+        endforeach()
+        hipdnn_tools_stage_files(hipdnn_plugin_sdk_test_onnx_fixtures
+            "${HIPDNN_TEST_DATA_DIR}/${_onnx_fixture_subdir}"
+            FILES ${_onnx_fixture_files}
+            INSTALL_DESTINATION "${HIPDNN_TEST_DATA_INSTALL_DIR}/${_onnx_fixture_subdir}")
+        add_dependencies(hipdnn_plugin_sdk_tests hipdnn_plugin_sdk_test_onnx_fixtures)
+        # HIPDNN_UHD_ENABLE_ONNX and the ONNX Runtime link come from hipdnn_plugin_sdk_uhd_onnx.
+        target_compile_definitions(hipdnn_plugin_sdk_tests PRIVATE
+            HIPDNN_UHD_ONNX_FIXTURE_SUBDIR="${_onnx_fixture_subdir}")
+    endif()
+
     target_compile_definitions(hipdnn_plugin_sdk_tests PRIVATE
         HIPDNN_TEST_PLUGIN_RELDIR="${HIPDNN_TEST_PLUGIN_RELDIR}"
         HIPDNN_TEST_DATA_RELDIR="${HIPDNN_TEST_DATA_RELDIR}"
@@ -202,6 +241,7 @@ target_link_libraries(
     GTest::gmock
     Threads::Threads
     hipdnn_plugin_sdk
+    hipdnn_plugin_sdk_uhd_onnx
     hipdnn_test_sdk
     hip::host
 )

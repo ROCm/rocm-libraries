@@ -15,6 +15,21 @@ if(HIPDNN_PLUGIN_SDK_ENABLE_KERNEL_INGESTOR)
     find_dependency(nlohmann_json REQUIRED)
 endif()
 
+# The UHD `onnx` adapter: when hipDNN was built with HIPDNN_ENABLE_UHD_ONNX=ON, the target
+# hipdnn_plugin_sdk_uhd_onnx exports HIPDNN_UHD_ENABLE_ONNX and a link to
+# onnxruntime::onnxruntime, so the consumer must find ONNX Runtime too. A consumer that scores
+# `onnx` models links that target, which is the whole step; hipdnn_plugin_sdk alone carries
+# neither. The target exists in every package and is empty when the option was OFF.
+# Findonnxruntime.cmake sits beside this file.
+set(HIPDNN_PLUGIN_SDK_ENABLE_UHD_ONNX @HIPDNN_ENABLE_UHD_ONNX@)
+if(HIPDNN_PLUGIN_SDK_ENABLE_UHD_ONNX)
+    set(_hipdnn_plugin_sdk_saved_module_path "${CMAKE_MODULE_PATH}")
+    list(PREPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}")
+    find_package(onnxruntime MODULE QUIET)
+    set(CMAKE_MODULE_PATH "${_hipdnn_plugin_sdk_saved_module_path}")
+    unset(_hipdnn_plugin_sdk_saved_module_path)
+endif()
+
 set(HIPDNN_PLUGIN_SDK_GPU_GENERIC_TARGETS_JSON "${CMAKE_CURRENT_LIST_DIR}/gpu_generic_targets.json")
 
 include("${CMAKE_CURRENT_LIST_DIR}/hipdnn_plugin_sdkTargets.cmake")
