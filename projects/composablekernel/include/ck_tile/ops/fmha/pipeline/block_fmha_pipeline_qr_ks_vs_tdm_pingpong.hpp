@@ -74,7 +74,7 @@ struct QrTdmPingPongLdsReadSchedule
 };
 
 // qr_tdm with a whole-tile K ping/pong, for gfx1250 fp16/bf16 and fp8 (fp8 P): trip i reads K
-// buffer (i & 1) while the TDM fills the other with tile i + 1 (the decode tiles hold one K
+// buffer (i & 1) while the TDM fills the other with tile i + 1 (the 16-row tiles hold one K
 // buffer, refilled once the QK gemm has read it). V streams through one buffer under
 // the QK gemm, or, where QrTdmPingPongTileSchedule takes a second V buffer, through two with
 // V_{i+1} issued a whole trip ahead. It shares qr_tdm's problem; the gemms, register layouts and
@@ -121,7 +121,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
 
     using BlockFmhaShape             = remove_cvref_t<typename Problem::BlockFmhaShape>;
     using VLayout                    = remove_cvref_t<typename BlockFmhaShape::VLayout>;
-    static constexpr bool kQLoadOnce = true; // if q_tile load whole block length (hdim) at once
+    static constexpr bool kQLoadOnce = true; // Q is staged whole
     static_assert(kQLoadOnce == Policy::QLoadOnce);
     // K is staged whole: one (kN0 x kSubQKHeaddim) tile per LDS buffer.
     static constexpr bool kKLoadOnce = true;
@@ -144,10 +144,8 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     static constexpr bool kIsGroupMode = Problem::kIsGroupMode;
     static constexpr bool kPadSeqLenQ  = Problem::kPadSeqLenQ;
     static constexpr bool kPadSeqLenK  = Problem::kPadSeqLenK;
-    static constexpr bool kPadHeadDimQ =
-        Problem::kPadHeadDimQ; // support multiple of vector(like 8x)
-    static constexpr bool kPadHeadDimV =
-        Problem::kPadHeadDimV; // support multiple of vector(like 8x)
+    static constexpr bool kPadHeadDimQ = Problem::kPadHeadDimQ; // head dims padded to whole vectors
+    static constexpr bool kPadHeadDimV = Problem::kPadHeadDimV; // head dims padded to whole vectors
 
     static constexpr bool kHasLogitsSoftCap = Problem::kHasLogitsSoftCap;
     static constexpr bool kHasDropout       = Problem::kHasDropout;
@@ -309,7 +307,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                                              BlockFmhaShape::Gemm1WarpTile::at(I1)) ==
                           0,
                   "qr_tdm_pingpong: the warps on N need whole warp tiles of K rows and V columns");
-    // The short-query (decode) tile spends its four warps on the trip's keys and V's
+    // The 16-row tile spends its four warps on the trip's keys and V's
     // columns, kKeyWarps x (4 / kKeyWarps) (flash decoding inside the block): gemm_0's warps
     // on N take whole key ranges (warp w the w-th of kKeyWarps, repeated for each column
     // range), gemm_1's warps on K the same ones and on N V's columns, and each warp runs its
@@ -353,19 +351,19 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     // The LSE is log sum exp of the scores: it takes the row sum of the unrounded P, kept
     // beside l when l sums the rounded one.
     static constexpr bool kLseRowSum = kFp8P && kStoreLSE;
-    // A tile whose softmax has no per-score bias and whose rows all start at the first key
-    // tile (no window, a mask whose rows start their keys in later tiles): the deeper read
-    // schedules below (slice prefetch, K two slices ahead, four waves) apply to it. Every tile
-    // takes the row max (see the rebasing in the main loop).
+    // A tile whose softmax has no bias, no dropout and no S exchange (kRowMaxBySum), and whose
+    // rows all start at the first key tile (unmasked, or a mask without a left window; a
+    // window or generic mask may start a row's keys in later tiles): the deeper read schedules
+    // below (slice prefetch, K two slices ahead, four waves) apply to it.
     static constexpr bool kPlainSoftmaxTile = [] {
         if constexpr(FmhaMask::IsMasking)
             if constexpr(detail::qr_tdm_mask_starts_rows_late_v<FmhaMask>)
                 return false;
         return kRowMaxBySum && BiasEnum == BlockAttentionBiasEnum::NO_BIAS;
     }();
-    // The short-query tile keeps the whole-gemm read-ahead: its slices are a single
-    // WMMA row. The plain 128-row tiles take the slice prefetch at two waves per SIMD,
-    // K two slices ahead.
+    // The 16-row tile keeps the whole-gemm read-ahead: its slices are a single WMMA row. The
+    // plain 128-row tiles take the slice prefetch whatever the schedule says, with K two
+    // slices ahead where kKReadsTwoSlicesAhead holds.
     static constexpr bool kPrefetchNextSlice =
         BlockFmhaShape::kM0 >= 64 &&
         ((kPlainSoftmaxTile && BlockFmhaShape::kM0 >= 128) ||
@@ -380,7 +378,12 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
         kPrefetchNextSlice && kPlainSoftmaxTile && TileSchedule::kTwoKSlicesAheadFit;
     static constexpr bool kReadVBeforeSoftmax =
         LdsReadSchedule::kReadVBeforeSoftmaxMinRows > 0 &&
-        BlockFmhaShape::kM0 >= LdsReadSchedule::kReadVBeforeSoftmaxMinRows&& kDoubleV;
+        (BlockFmhaShape::kM0 >= LdsReadSchedule::kReadVBeforeSoftmaxMinRows) && kDoubleV;
+    // The code generator names a part of the schedule only on the tiles that run it.
+    static_assert(LdsReadSchedule::kPrefetchNextSliceMinRows == 0 || kPrefetchNextSlice,
+                  "qr_tdm_pingpong: the tile is below the rows its slice prefetch names");
+    static_assert(LdsReadSchedule::kReadVBeforeSoftmaxMinRows == 0 || kReadVBeforeSoftmax,
+                  "qr_tdm_pingpong: V's early read needs the rows it names and two V buffers");
     // Split-off edge trips (the score mask) read V after the softmax: the mask's indices would
     // otherwise share the registers of V's early slice and take a wave a SIMD from the tile.
     // Unsplit trips keep the early read.
@@ -407,7 +410,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
         kPersistent ? min(kBlockPerCuTile, detail::kQrTdmCuLdsBytes / Layout::kArenaBytes)
                     : kBlockPerCuTile;
     static_assert(Problem::kBlockPerCu == -1 || kBlockPerCu == Problem::kBlockPerCu,
-                  "qr_tdm_pingpong: the tile holds the blocks per CU its problem names");
+                  "qr_tdm_pingpong: the tile holds the blocks a CU its problem names");
     static_assert(!kPersistent || (!FmhaMask::IsMasking && kDoubleV),
                   "qr_tdm_pingpong: the persistent option takes the unmasked double-V tile");
     // (RunItems passes no bias, dropout, soft cap or scales)

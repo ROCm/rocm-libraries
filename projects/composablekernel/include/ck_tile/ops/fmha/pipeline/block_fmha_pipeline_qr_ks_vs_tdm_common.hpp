@@ -58,7 +58,7 @@ CK_TILE_DEVICE void qr_tdm_reduce_row_sync(Tensor& tensor, const ReduceFunc& red
     }
 }
 
-// The resident blocks per CU of a qr_tdm or qr_tdm_pingpong kernel: the problem's, or (-1)
+// The resident blocks a CU of a qr_tdm or qr_tdm_pingpong kernel: the problem's, or (-1)
 // by its head dim, score bias and query rows.
 template <typename Problem>
 CK_TILE_HOST_DEVICE constexpr index_t qr_tdm_block_per_cu()
