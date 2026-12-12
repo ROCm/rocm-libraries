@@ -97,7 +97,7 @@ double get_time_us_no_sync()
  */
 double get_time_us()
 {
-    hipDeviceSynchronize();
+    THROW_IF_HIP_ERROR(hipDeviceSynchronize());
     return get_time_us_no_sync();
 }
 
@@ -105,7 +105,7 @@ double get_time_us()
  */
 double get_time_us_sync(hipStream_t stream)
 {
-    hipStreamSynchronize(stream);
+    THROW_IF_HIP_ERROR(hipStreamSynchronize(stream));
     return get_time_us_no_sync();
 }
 
