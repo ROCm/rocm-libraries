@@ -4,9 +4,12 @@
  * Host-only test for the C port of UnifiedAttentionProblem
  * (library/kernels/common/attention_unified.py): field defaults, the
  * @property helpers, the single problem struct shared by the scalar builders
- * and the selectors, and the selectors' explicit ``arch`` argument.
+ * and the selectors, the selectors' explicit ``arch`` argument, and the
+ * problem's __post_init__ band rules on the scalar entries.
  */
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 #include "rocke/helper_helper_rocke.instances.common.attention_unified_selectors.h"
 #include "rocke/helper_rocke.helpers.attention.h"
@@ -144,6 +147,78 @@ static void test_selectors_use_explicit_arch(void)
     CHECK(s.use_transposed_scalar_state);
 }
 
+/* A bf16 d128 bs16 prefill problem the scalar path admits. */
+static rocke_unified_attention_problem_t make_scalar_problem(void)
+{
+    rocke_unified_attention_problem_t p = rocke_unified_attention_problem_default();
+    p.total_q = 256;
+    p.num_seqs = 2;
+    p.num_query_heads = 8;
+    p.num_kv_heads = 2;
+    p.head_size = 128;
+    p.block_size = 16;
+    p.max_seqlen_q = 128;
+    p.max_seqlen_k = 128;
+    p.dtype = "bf16";
+    return p;
+}
+
+/* Each refused band is refused by the validator, the scalar support gate and the
+ * scalar 2D lower with the Python ValueError text; the bounds just inside are
+ * admitted. */
+static void test_band_rules_on_the_scalar_entries(void)
+{
+    static const struct
+    {
+        int right_bound;
+        int sliding_window;
+        const char* reason;
+    } refused[] = {
+        {-2, 0, "right_bound must be >= -1 (-1 = unbounded), got -2"},
+        {1 << 30,
+         0,
+         "right_bound must be < 1073741824 (2**30): a larger bound is past every key and "
+         "would overflow the i32 band arithmetic; use -1 for unbounded, got 1073741824"},
+        {2147483647,
+         0,
+         "right_bound must be < 1073741824 (2**30): a larger bound is past every key and "
+         "would overflow the i32 band arithmetic; use -1 for unbounded, got 2147483647"},
+        {-1,
+         1 << 30,
+         "sliding_window must be < 1073741824 (2**30): a larger bound is past every key and "
+         "would overflow the i32 band arithmetic; use 0 for no window, got 1073741824"},
+    };
+    for(size_t i = 0; i < sizeof(refused) / sizeof(refused[0]); ++i)
+    {
+        rocke_unified_attention_problem_t p = make_scalar_problem();
+        p.right_bound = refused[i].right_bound;
+        p.sliding_window = refused[i].sliding_window;
+        char reason[512] = "";
+        CHECK(!rocke_unified_attention_problem_validate(&p, reason, sizeof(reason)));
+        CHECK(strcmp(reason, refused[i].reason) == 0);
+
+        reason[0] = '\0';
+        CHECK(!rocke_unified_attention_supports_scalar(&p, "gfx950", reason, sizeof(reason)));
+        CHECK(strcmp(reason, refused[i].reason) == 0);
+
+        char* ll = NULL;
+        char err[512] = "";
+        const rocke_status_t st = rocke_unified_attention_2d_scalar_lower_to_llvm(
+            &p, "band_rule_probe", ROCKE_LLVM_FLAVOR_LLVM20, &ll, err, sizeof(err));
+        CHECK(st != ROCKE_OK && ll == NULL);
+        CHECK(strstr(err, refused[i].reason) != NULL);
+        free(ll);
+    }
+
+    rocke_unified_attention_problem_t p = make_scalar_problem();
+    p.right_bound = (1 << 30) - 1;
+    p.sliding_window = (1 << 30) - 1;
+    char reason[512] = "";
+    CHECK(rocke_unified_attention_problem_validate(&p, reason, sizeof(reason)));
+    p.right_bound = -1;
+    CHECK(rocke_unified_attention_problem_validate(&p, reason, sizeof(reason)));
+}
+
 static void test_next_power_of_2_bound(void)
 {
     rocke_attention_2d_config_t cfg;
@@ -182,6 +257,7 @@ int main(void)
     test_one_struct_for_builders_and_selectors();
     test_selectors_use_explicit_arch();
     test_next_power_of_2_bound();
+    test_band_rules_on_the_scalar_entries();
 
     if(g_failures != 0)
     {

@@ -6,7 +6,7 @@
  */
 #include "rocke/helper_rocke.instances.common.attention_mask_type.h"
 
-#include "rocke/helper_rocke.helpers.attention_band.h" /* rocke_is_band_bound_below_i32_far */
+#include "rocke/helper_rocke.helpers.attention_band.h" /* rocke_is_band_bound_below_i32_far, rocke_is_sliding_window_below_i32_far */
 
 bool rocke_is_unified_band_below_i32_far(int sliding_window,
                                          int right_bound,
