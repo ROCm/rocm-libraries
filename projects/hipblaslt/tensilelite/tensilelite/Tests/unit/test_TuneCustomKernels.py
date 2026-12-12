@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from tensilelite import LibraryIO, TuneCustomKernels
+from tensilelite import LibraryIO, TuneCustomKernels, run
 from tensilelite.Common.GlobalParameters import defaultAnalysisParameters, libraryLogicTypeOverrides
 from tensilelite.SolutionStructs.Problem import ProblemType
 
@@ -300,7 +300,7 @@ def test_main_writes_the_tuning_config_and_passes_the_rest_to_tensile(tmp_path, 
 
 def test_main_config_only_does_not_run_tensile(tmp_path, monkeypatch):
     monkeypatch.setattr(TuneCustomKernels.run, "main", lambda argv: pytest.fail("ran Tensile"))
-    monkeypatch.setattr(TuneCustomKernels, "validateToolchain", lambda tool: pytest.fail("looked for a GPU"))
+    monkeypatch.setattr(run, "validateToolchain", lambda tool: pytest.fail("looked for a GPU"))
     output = tmp_path / "tune"
 
     status = TuneCustomKernels.main([
@@ -371,32 +371,28 @@ def test_main_runs_into_a_directory_without_earlier_results(tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize(
-    ("tensileArgs", "target"),
-    [
-        pytest.param(["--gpu-targets", "gfx950"], "gfx950", id="gpu-targets"),
-        pytest.param([], "gfx950:sramecc+:xnack-", id="detected"),
-    ],
+    "tensileArgs",
+    [pytest.param(["--gpu-targets", "gfx950"], id="gpu-targets"), pytest.param([], id="detected")],
 )
-def test_main_refuses_an_architecture_tensile_does_not_benchmark_on(
-        tmp_path, monkeypatch, capsys, tensileArgs, target):
+def test_main_refuses_an_architecture_tensile_does_not_benchmark_on(tmp_path, monkeypatch, capsys, tensileArgs):
     monkeypatch.setattr(TuneCustomKernels.run, "main", lambda argv: pytest.fail("ran Tensile"))
-    monkeypatch.setattr(TuneCustomKernels, "validateToolchain", lambda tool: tool)
-    monkeypatch.setattr(TuneCustomKernels, "detectGlobalCurrentArch", lambda device, enumerator: target)
+    monkeypatch.setattr(run, "validateToolchain", lambda tool: tool)
+    monkeypatch.setattr(run, "detectGlobalCurrentArch", lambda device, enumerator: "gfx950:sramecc+:xnack-")
     configs = _write_configs(tmp_path, _config(_group("kernel_a")))
 
     with pytest.raises(SystemExit) as excinfo:
         TuneCustomKernels.main([*configs, str(tmp_path / "tune"), "--architecture", "gfx942", "--", *tensileArgs])
 
     assert excinfo.value.code == 2
-    assert f"--architecture gfx942 does not match {target}" in capsys.readouterr().err
+    assert "--architecture gfx942 does not match gfx950, which Tensile" in capsys.readouterr().err
     assert not (tmp_path / "tune").exists()
 
 
 def test_main_benchmarks_on_a_detected_architecture_with_target_features(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(TuneCustomKernels.run, "main", lambda argv: calls.append(argv) or 0)
-    monkeypatch.setattr(TuneCustomKernels, "validateToolchain", lambda tool: tool)
-    monkeypatch.setattr(TuneCustomKernels, "detectGlobalCurrentArch", lambda device, enumerator: "gfx950:sramecc+:xnack-")
+    monkeypatch.setattr(run, "validateToolchain", lambda tool: tool)
+    monkeypatch.setattr(run, "detectGlobalCurrentArch", lambda device, enumerator: "gfx950:sramecc+:xnack-")
     configs = _write_configs(tmp_path, _config(_group("kernel_a")))
 
     assert TuneCustomKernels.main([*configs, str(tmp_path / "tune"), "--architecture", "gfx950"]) == 0
@@ -408,7 +404,7 @@ def test_main_reports_a_machine_it_cannot_benchmark_on(tmp_path, monkeypatch, ca
         raise FileNotFoundError(f"{tool} is not on PATH")
 
     monkeypatch.setattr(TuneCustomKernels.run, "main", lambda argv: pytest.fail("ran Tensile"))
-    monkeypatch.setattr(TuneCustomKernels, "validateToolchain", noEnumerator)
+    monkeypatch.setattr(run, "validateToolchain", noEnumerator)
     configs = _write_configs(tmp_path, _config(_group("kernel_a")))
 
     with pytest.raises(SystemExit) as excinfo:
@@ -420,27 +416,59 @@ def test_main_reports_a_machine_it_cannot_benchmark_on(tmp_path, monkeypatch, ca
     assert "pass --config-only" in err
 
 
-_DEFAULT_ENUMERATOR = TuneCustomKernels.ToolchainDefaults.DEVICE_ENUMERATOR
+_DEFAULT_ENUMERATOR = run.ToolchainDefaults.DEVICE_ENUMERATOR
 
 
 @pytest.mark.parametrize(
-    ("globalParameters", "tensileArgs", "expected"),
+    ("globalParameters", "tensileArgs", "detected", "expected", "detections"),
     [
-        pytest.param({"Device": 3}, ["--gpu-targets", "gfx942; gfx950"], ["gfx942", "gfx950"], id="gpu-targets"),
-        pytest.param({"Device": 3, "ISA": [[9, 4, 2]]}, [], ["gfx942"], id="config-isa"),
-        pytest.param({"Device": 3}, ["--device", "1"], [f"device 3 via {_DEFAULT_ENUMERATOR}"], id="config-device"),
-        pytest.param({}, ["-d", "2", "--rocm-agent-enumerator", "enum"], ["device 2 via enum"], id="tensile-device"),
-        pytest.param({}, [], [f"device 0 via {_DEFAULT_ENUMERATOR}"], id="defaults"),
+        pytest.param({"Device": 3}, ["--gpu-targets", "gfx942; gfx950"], None, ["gfx942", "gfx950"], [],
+                     id="gpu-targets"),
+        pytest.param({"Device": 3, "ISA": [[9, 4, 2]]}, [], None, ["gfx942"], [], id="config-isa"),
+        pytest.param({"ISA": [[12, 5, 0]], "Architecture": "gfx1250-strict"}, [], None, ["gfx1250-strict"], [],
+                     id="config-isa-stepping"),
+        pytest.param({"Device": 3}, ["--device", "1"], "gfx950", ["gfx950"], [(3, _DEFAULT_ENUMERATOR)],
+                     id="config-device"),
+        pytest.param({}, ["-d", "2", "--rocm-agent-enumerator", "enum"], "gfx950", ["gfx950"], [(2, "enum")],
+                     id="tensile-device"),
+        pytest.param({"Architecture": "gfx950:xnack-"}, [], "gfx950", ["gfx950"], [(0, _DEFAULT_ENUMERATOR)],
+                     id="detected-with-config-qualifier"),
+        pytest.param({"Architecture": "gfx1250-strict"}, [], "gfx1250", ["gfx1250"], [(0, _DEFAULT_ENUMERATOR)],
+                     id="detected-outranks-config-stepping"),
     ],
 )
-def test_benchmark_architectures_follow_tensile(monkeypatch, globalParameters, tensileArgs, expected):
-    monkeypatch.setattr(TuneCustomKernels, "validateToolchain", lambda tool: tool)
-    monkeypatch.setattr(
-        TuneCustomKernels, "detectGlobalCurrentArch", lambda device, enumerator: f"device {device} via {enumerator}"
-    )
+def test_benchmark_architectures_follow_tensile(
+        monkeypatch, globalParameters, tensileArgs, detected, expected, detections):
+    calls = []
+    monkeypatch.setattr(run, "validateToolchain", lambda tool: tool)
+    monkeypatch.setattr(run, "detectGlobalCurrentArch", lambda device, enumerator: calls.append((device, enumerator)) or detected)
 
     config = {"GlobalParameters": globalParameters}
     assert TuneCustomKernels.benchmarkArchitectures(config, tensileArgs) == expected
+    assert calls == detections
+
+
+@pytest.mark.parametrize(
+    ("architecture", "refused"),
+    [pytest.param("gfx1250-strict", False, id="stepping-named"), pytest.param("gfx1250", True, id="base-named")],
+)
+def test_main_takes_the_stepping_a_config_isa_names(tmp_path, monkeypatch, capsys, architecture, refused):
+    calls = []
+    monkeypatch.setattr(TuneCustomKernels.run, "main", lambda argv: calls.append(argv) or 0)
+    monkeypatch.setattr(run, "validateToolchain", lambda tool: tool)
+    monkeypatch.setattr(run, "detectGlobalCurrentArch", lambda device, enumerator: pytest.fail("detected a device"))
+    config = _config(_group("kernel_a"))
+    config["GlobalParameters"].update({"ISA": [[12, 5, 0]], "Architecture": "gfx1250-strict"})
+    configs = _write_configs(tmp_path, config)
+    argv = [*configs, str(tmp_path / "tune"), "--architecture", architecture]
+
+    if refused:
+        with pytest.raises(SystemExit):
+            TuneCustomKernels.main(argv)
+        assert "--architecture gfx1250 does not match gfx1250-strict" in capsys.readouterr().err
+    else:
+        assert TuneCustomKernels.main(argv) == 0
+    assert len(calls) == (0 if refused else 1)
 
 
 def test_skinny_mxfp8_forks_make_one_tuning_config(tmp_path):

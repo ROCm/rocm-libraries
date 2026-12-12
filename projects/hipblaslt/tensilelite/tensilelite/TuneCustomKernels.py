@@ -29,11 +29,9 @@ import sys
 
 from . import LibraryIO
 from . import run
-from .Common.Architectures import architectureMap, baseArchName, detectGlobalCurrentArch, isaToGfx
+from .Common.Architectures import architectureMap, archNameForIsa
 from .Common.Constants import BENCHMARK_DATA_DIR, LIBRARY_LOGIC_DIR
-from .Common.Types import IsaVersion
 from .SolutionStructs.Problem import ProblemType, isFusedA2A
-from .Toolchain.Validators import ToolchainDefaults, validateToolchain
 
 # The settings the test YAMLs leave out. The timing ones are those of the hipBLASLt tuning template,
 # Utilities/tensile_generator/tuning_template.yaml; a single cold launch per size measures skinny
@@ -224,23 +222,19 @@ def earlierResults(outputPath):
 
 
 def benchmarkArchitectures(config, tensileArgs):
-    """The architectures Tensile benchmarks the config on, chosen the way Tensile chooses them.
+    """The architectures Tensile builds and benchmarks the config for, one per ISA.
 
-    Its --gpu-targets come first, then the config's ISA list, then the architecture of the device
-    the config's Device names, or Tensile's --device when the config names none.
+    Resolved by Tensile's own run.resolveTargetArchs from the Tensile arguments and the config,
+    with the config's Device taking precedence over --device as it does in run.main.
     """
     parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     parser.add_argument("--gpu-targets", dest="gpuTargets")
     parser.add_argument("-d", "--device", type=int, default=0)
     parser.add_argument("--rocm-agent-enumerator", dest="enumerator")
     args, _ = parser.parse_known_args(tensileArgs)
-    if args.gpuTargets:
-        return [target.strip() for target in args.gpuTargets.split(";") if target.strip()]
-    globalParameters = config["GlobalParameters"]
-    if "ISA" in globalParameters:
-        return [isaToGfx(IsaVersion(*isa)) for isa in globalParameters["ISA"]]
-    enumerator = validateToolchain(args.enumerator or ToolchainDefaults.DEVICE_ENUMERATOR)
-    return [detectGlobalCurrentArch(globalParameters.get("Device", args.device), enumerator)]
+    deviceId = config["GlobalParameters"].get("Device", args.device)
+    isaList, archNames = run.resolveTargetArchs(config, args.gpuTargets, deviceId, args.enumerator)
+    return [archNameForIsa(isa, archNames) for isa in isaList]
 
 
 def _checkBenchmarkTarget(outputPath, architecture, config, tensileArgs):
@@ -258,7 +252,7 @@ def _checkBenchmarkTarget(outputPath, architecture, config, tensileArgs):
             f"cannot tell which architecture Tensile would benchmark on ({e}); "
             "tune on a GPU, or pass --config-only"
         ) from e
-    mismatched = [target for target in targets if baseArchName(target) != architecture]
+    mismatched = [target for target in targets if target != architecture]
     if mismatched:
         raise ValueError(
             f"--architecture {architecture} does not match {', '.join(mismatched)}, "
