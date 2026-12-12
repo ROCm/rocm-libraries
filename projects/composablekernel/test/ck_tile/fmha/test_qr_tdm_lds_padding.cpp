@@ -822,10 +822,11 @@ constexpr bool validate_pingpong_layout()
     return true;
 }
 
-// The 16-row short-query tile spends its warps on N, so S goes through LDS: a region
-// between K and V, with the same row padding. It holds one K buffer (kSingleK).
+// A 16-row tile without the key split (gemm_0's warps on N, gemm_1's not on K: d512's shape,
+// here at d128) exchanges S through LDS: a region between K and V, with the same row padding.
+// It holds one K buffer (kSingleK).
 template <typename DataType>
-constexpr bool validate_short_query_pingpong_layout()
+constexpr bool validate_exchange_s_pingpong_layout()
 {
     using Problem  = TestProblemWithShape<TestFmhaProblem<DataType, 128>,
                                           TestFmhaShapeWarps<16, ck_tile::sequence<1, 4, 1>>>;
@@ -841,16 +842,16 @@ constexpr bool validate_short_query_pingpong_layout()
     static_assert(Layout::kSOffset == 17392);
     static_assert(Layout::kV0Offset == 21760 && Layout::kQOffset == Layout::kV0Offset);
     static_assert(Layout::kArenaBytes == 40192);
-    // the short-query tile spends its warps on N: S goes through LDS (kExchangeS), and it
-    // keeps the per-tile row max
+    // without the key split S goes through LDS (kExchangeS) and each trip syncs the row sums
+    // (no kRowMaxBySum)
     static_assert(Pipeline::kExchangeS && !Pipeline::kRowMaxBySum);
     static_assert(Pipeline::GetSmemSize() == Layout::kArenaBytes);
     return true;
 }
 
 #if !defined(__HIP_DEVICE_COMPILE__) || defined(__gfx125__)
-static_assert(validate_short_query_pingpong_layout<ck_tile::bf16_t>());
-static_assert(validate_short_query_pingpong_layout<ck_tile::half_t>());
+static_assert(validate_exchange_s_pingpong_layout<ck_tile::bf16_t>());
+static_assert(validate_exchange_s_pingpong_layout<ck_tile::half_t>());
 static_assert(validate_pingpong_layout<ck_tile::bf16_t, 64>());
 static_assert(validate_pingpong_layout<ck_tile::half_t, 64>());
 static_assert(validate_pingpong_layout<ck_tile::bf16_t, 128>());

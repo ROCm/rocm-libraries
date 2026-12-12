@@ -27,4 +27,11 @@ CK_TILE_DEVICE void optimization_barrier_sgpr(T& v)
     asm volatile("" : "+s"(v));
 }
 
+// An empty use of v in a vector register: v stays live, in a register, up to here.
+template <typename T>
+CK_TILE_DEVICE void keep_alive_vgpr(const T& v)
+{
+    asm volatile("" : : "v"(v));
+}
+
 } // namespace ck_tile

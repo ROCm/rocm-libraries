@@ -61,6 +61,7 @@ struct SinkExactResult
     double max_relative_error = 0; // vs exact attention, per output element
     bool all_finite           = true;
     bool dispatched           = false;
+    std::string kernel; // the instance that ran
 };
 
 // Score patterns. All three keep every q row identical, so the reference below stays a
@@ -173,6 +174,7 @@ SinkExactResult run_sink_exact(int hdim,
                            false, // no skip_min_seqlen_q
                            has_sink && sink_tokens_trait};
 
+    args.selected_kernel_name = &result.kernel;
     if(fmha_fwd(traits, args, ck_tile::stream_config{nullptr, false}) < 0)
         return result; // dispatched stays false: no instance for this trait set
     HIP_CHECK_ERROR(hipDeviceSynchronize());
@@ -267,6 +269,7 @@ TEST_P(SinkLogitWithoutSinkTokens, MatchesExactAttention)
     const auto result =
         run_sink_exact(hdim, seqlen_k, seqlen_q, sink, kFlat, quant_scale_enum::pertensor, false);
     REQUIRE_DISPATCHED(result, hdim);
+    EXPECT_NE(result.kernel.find("_qr_tdm_pingpong_"), std::string::npos) << result.kernel;
 
     EXPECT_TRUE(result.all_finite);
     EXPECT_LT(result.max_relative_error, kOutputBound);

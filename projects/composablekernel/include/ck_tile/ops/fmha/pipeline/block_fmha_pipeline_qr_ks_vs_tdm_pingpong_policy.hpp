@@ -35,11 +35,11 @@ struct QrTdmPingPongTileSchedule
     static constexpr bool kSecondVBuffer =
         kM0 >= 128 || (kM0 >= 64 && kHeaddim <= 64 && kMasking) || (kM0 >= 64 && kHeaddim >= 512);
 
-    // The V fragments the PV gemm keeps alive behind its WMMAs (the block gemm policy's
-    // KeepBFragments). 16-bit d128's 128-row, 128-key trips keep those of three WMMAs back:
-    // the next slice's reads then leave the registers the last WMMAs read (expert scheduling
-    // mode waits for a WMMA before a read into its source), with the K reads one slice ahead
-    // (kTwoKSlicesAheadFit).
+    // The V fragments the PV gemm keeps alive behind its WMMAs (its warp gemm hook,
+    // detail::QrTdmPingPongKeepBFragments). 16-bit d128's 128-row, 128-key trips keep those of
+    // three WMMAs back: the next slice's reads then leave the registers the last WMMAs read (expert
+    // scheduling mode waits for a WMMA before a read into its source), with the K reads one slice
+    // ahead (kTwoKSlicesAheadFit).
     static constexpr index_t kKeepVFragments = Shape::kQKHeaddim == 128 && kM0 == 128 &&
                                                        kN0 == 128 &&
                                                        sizeof(typename Problem::VDataType) == 2
@@ -123,6 +123,51 @@ CK_TILE_DEVICE void qr_tdm_apply_logits_soft_cap(SaccTile& s_acc,
     tile_elementwise_inout(
         [&](auto& x) { x = LogitsSoftCap<true>{}.LogitsTransform(params, x, 0, 0, 0); }, s_acc);
 }
+
+// A block gemm policy's warp gemm hook that keeps the B fragments of the last kFragments warp
+// gemms alive until the next one, by an empty use of their registers ahead of it (one 32-bit
+// operand a dword): a B read issued after a WMMA then takes other registers than the ones
+// that WMMA has just read.
+template <typename BWarpTensor, index_t kFragments>
+struct QrTdmPingPongKeepBFragments
+{
+    template <index_t W>
+    CK_TILE_DEVICE void BeforeWarpGemm(number<W>) const
+    {
+        static_for<0, (W < kFragments ? W : kFragments), 1>{}([&](auto i) { KeepAlive(kept[i]); });
+    }
+    template <index_t W>
+    CK_TILE_DEVICE void AfterWarpGemm(number<W>, const BWarpTensor& b_warp_tensor)
+    {
+        constexpr index_t kOlder = W < kFragments - 1 ? W : kFragments - 1;
+        static_for<0, kOlder, 1>{}([&](auto i) {
+            constexpr index_t j = kOlder - i;
+            kept[j]             = kept[j - 1];
+        });
+        kept[0] = b_warp_tensor;
+    }
+
+    private:
+    CK_TILE_DEVICE static void KeepAlive(const BWarpTensor& t)
+    {
+#if defined(__HIP_DEVICE_COMPILE__)
+        const auto& buffer        = t.get_thread_buffer();
+        constexpr index_t kDwords = sizeof(buffer) / 4;
+        using Dwords              = ext_vector_t<float, kDwords>;
+        const Dwords dwords       = bit_cast<Dwords>(buffer);
+#pragma unroll
+        for(index_t i = 0; i < kDwords; ++i)
+        {
+            const float dword = dwords[i];
+            keep_alive_vgpr(dword);
+        }
+#else
+        ignore = t;
+#endif
+    }
+
+    BWarpTensor kept[kFragments];
+};
 
 // Problem::kHasDropout, false for a problem without one (the split-KV problem: no dropout).
 template <typename Problem, typename = void>
@@ -246,15 +291,21 @@ struct BlockFmhaPipelineQRKSVSTdmPingPongBasePolicy : BlockFmhaPipelineQRKSVSTdm
                                             false,
                                             WGAttrNumAccessEnum::Default>;
 
-        using BlockGemmPolicy = BlockGemmARegBRegCRegV2CustomPolicy<
-            typename Problem::PDataType,
-            typename Problem::VDataType,
-            typename Problem::OaccDataType,
-            typename Problem::BlockFmhaShape::Gemm1BlockWarps,
-            WarpGemm,
-            GemmLoopOrder::KMN,
-            false,
-            QrTdmPingPongTileSchedule<Problem>::kKeepVFragments>;
+        constexpr index_t kKeepV = QrTdmPingPongTileSchedule<Problem>::kKeepVFragments;
+        using WarpGemmHook       = std::conditional_t<
+                  (kKeepV > 0),
+                  detail::QrTdmPingPongKeepBFragments<typename WarpGemm::BWarpTensor, kKeepV>,
+                  BlockGemmARegBRegCRegV2NoWarpGemmHook>;
+        using BlockGemmPolicy =
+            BlockGemmARegBRegCRegV2CustomPolicy<typename Problem::PDataType,
+                                                typename Problem::VDataType,
+                                                typename Problem::OaccDataType,
+                                                typename Problem::BlockFmhaShape::Gemm1BlockWarps,
+                                                WarpGemm,
+                                                GemmLoopOrder::KMN,
+                                                false,
+                                                IsKeySplitOverWarps<Problem>(),
+                                                WarpGemmHook>;
 
         return BlockGemmARegBRegCRegV2<GemmProblem, BlockGemmPolicy>{};
     }
@@ -605,8 +656,10 @@ struct BlockFmhaPipelineQRKSVSTdmPingPongPolicyFor : BlockFmhaPipelineQRKSVSTdmP
     static constexpr bool kPersistent     = Persistent_;
     static constexpr index_t kHeadCluster = HeadCluster_;
     // the persistent option's rounds of workgroups a slot for jagged batches of more than
-    // 128 keys a batch (FmhaFwdKernel::GridSize, which takes one round otherwise)
-    static constexpr index_t kRounds = Persistent_ ? 3 : 1;
+    // kRoundsMinKeys keys a batch (BlockFmhaPipelineQRKSVSTdmPingPong::PersistentGridSize,
+    // which takes one round otherwise)
+    static constexpr index_t kRounds        = Persistent_ ? 3 : 1;
+    static constexpr index_t kRoundsMinKeys = 128;
 
     template <typename Problem>
     using LdsPaddingConfigQ = typename detail::QrTdmPingPongPadding<Problem>::Q;
@@ -706,7 +759,9 @@ struct BlockFmhaPipelineQRKSVSTdmPingPongPolicyFor : BlockFmhaPipelineQRKSVSTdmP
                                                 typename Problem::OaccDataType,
                                                 typename Problem::BlockFmhaShape::Gemm1BlockWarps,
                                                 WarpGemm,
-                                                GemmLoopOrder::KMN>;
+                                                GemmLoopOrder::KMN,
+                                                false,
+                                                IsKeySplitOverWarps<Problem>()>;
 
         return BlockGemmARegBRegCRegV2<GemmProblem, BlockGemmPolicy>{};
     }

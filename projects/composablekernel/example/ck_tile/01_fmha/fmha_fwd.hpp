@@ -838,7 +838,9 @@ auto fmha_fwd_create_kargs_and_grids(fmha_fwd_args args)
                                              args.cu_seqlen_k_ptr,
                                              args.sink_ptr,
                                              args.num_head_q_total,
-                                             args.head_start);
+                                             args.head_start,
+                                             args.batch,
+                                             args.uniform_seqlens);
         }
         else
         { // create batch mode kernel arguments
@@ -917,19 +919,24 @@ auto fmha_fwd_create_kargs_and_grids(fmha_fwd_args args)
 
     if constexpr(FmhaKernel::kIsGroupMode)
     {
-        if constexpr(FmhaKernel::kHasPingPongGroupKargs)
+        if constexpr(FmhaKernel::kIsPersistent)
         {
-            kargs.uniform_seqlens = args.uniform_seqlens;
-            kargs.num_batch       = args.batch;
+            // (group mode's seqlen_k is the batches' total)
+            dim3 grids = FmhaKernel::PersistentGridSize(args.batch,
+                                                        args.nhead_q,
+                                                        args.seqlen_k / ck_tile::max(args.batch, 1),
+                                                        args.uniform_seqlens);
+            return ck_tile::make_tuple(kargs, grids);
         }
-        dim3 grids = FmhaKernel::GridSize(args.batch,
-                                          args.nhead_q,
-                                          args.max_seqlen_q,
-                                          args.hdim_v,
-                                          args.seqlen_k_ptr != nullptr,
-                                          args.seqlen_k / ck_tile::max(args.batch, 1),
-                                          args.uniform_seqlens);
-        return ck_tile::make_tuple(kargs, grids);
+        else
+        {
+            dim3 grids = FmhaKernel::GridSize(args.batch,
+                                              args.nhead_q,
+                                              args.max_seqlen_q,
+                                              args.hdim_v,
+                                              args.seqlen_k_ptr != nullptr);
+            return ck_tile::make_tuple(kargs, grids);
+        }
     }
     else if constexpr(FmhaKernel::kMergeNumHeadGroupsSeqLenQ)
     {
@@ -949,11 +956,18 @@ auto fmha_fwd_create_kargs_and_grids(fmha_fwd_args args)
     }
 }
 
+// The XCD-locality hint (fmha_fwd_args::uniform_seqlens) of one side: the longest of `count`
+// sequences is within 1/8 of their mean length (`total` rows over all of them).
+inline bool fmha_fwd_seqlens_near_mean(int64_t longest, int64_t count, int64_t total)
+{
+    return 8 * longest * count <= 9 * total;
+}
+
 // Whether folding the query heads of a KV head into one tile leaves the grid short of
 // blocks: a short query (up to 16 rows per head) folded past qr_tdm_pingpong's 16-row tile
 // runs nhead_ratio times fewer blocks, on a grid the unfolded heads fill less than twice
 // over.
-inline bool fmha_fwd_pack_gqa_costs_parallelism(ck_tile::index_t batch,
+inline bool fmha_fwd_pack_gqa_leaves_grid_short(ck_tile::index_t batch,
                                                 ck_tile::index_t nhead_q,
                                                 ck_tile::index_t nhead_ratio,
                                                 ck_tile::index_t seqlen_q,

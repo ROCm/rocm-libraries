@@ -515,16 +515,16 @@ inline void dynq_fill_q_row(const std::string& fill,
     }
 }
 
-// Pack-GQA (the host-side fold) follows the kernel's own head merge: no fold of a short
-// query past qr_tdm_pingpong's 16-row tile on a small grid
-// (fmha_fwd_pack_gqa_costs_parallelism), wherever that tile serves the call's traits.
-inline bool pack_gqa_costs_parallelism(const fmha_fwd_traits& traits,
+// Pack-GQA (the host-side fold) follows the kernel's own head merge: no fold of a short query
+// past qr_tdm_pingpong's 16-row tile on a small grid (fmha_fwd_pack_gqa_leaves_grid_short),
+// wherever that tile serves the call's traits.
+inline bool pack_gqa_leaves_grid_short(const fmha_fwd_traits& traits,
                                        ck_tile::index_t batch,
                                        ck_tile::index_t nhead,
                                        ck_tile::index_t nhead_ratio,
                                        ck_tile::index_t seqlen_q)
 {
-    return fmha_fwd_pack_gqa_costs_parallelism(
+    return fmha_fwd_pack_gqa_leaves_grid_short(
                batch, nhead, nhead_ratio, seqlen_q, ck_tile::get_num_cus()) &&
            fmha_fwd_has_short_query_tile(traits);
 }
@@ -1384,16 +1384,11 @@ fwd_result fmha_fwd_run(mode_enum mode,
     // Compute Pack-GQA dimensions early so buffer allocations use the right sizes
     const int nhead_ratio = nhead / nhead_k;
     // whether folding the heads would leave this short query too few blocks without a split
-    const bool pack_gqa_costs_parallelism_ = nhead_ratio > 1 && pack_gqa_costs_parallelism(
-                                                                    [&] {
-                                                                        fmha_fwd_traits traits;
-                                                                        init_traits(traits);
-                                                                        return traits;
-                                                                    }(),
-                                                                    shape_batch,
-                                                                    nhead,
-                                                                    nhead_ratio,
-                                                                    shape_seqlen_q);
+    fmha_fwd_traits pack_traits;
+    init_traits(pack_traits);
+    const bool pack_gqa_leaves_grid_short_ =
+        nhead_ratio > 1 &&
+        pack_gqa_leaves_grid_short(pack_traits, shape_batch, nhead, nhead_ratio, shape_seqlen_q);
     int pack_gqa_nhead    = nhead;
     int pack_gqa_seqlen_q = shape_seqlen_q;
     if(pack_gqa && nhead_ratio > 1 && mask.type == mask_enum::no_mask &&
@@ -1424,10 +1419,10 @@ fwd_result fmha_fwd_run(mode_enum mode,
         }
         // (a split of the keys, num_splits above 1, gives the folded heads their parallelism
         // back: the fold stays then)
-        else if(num_splits == 1 && pack_gqa_costs_parallelism_)
+        else if(num_splits == 1 && pack_gqa_leaves_grid_short_)
         {
-            std::cerr << "pack_gqa would leave this short query too few blocks on a small grid "
-                         "(see pack_gqa_costs_parallelism). ignoring the 'pack_gqa' option"
+            std::cerr << "pack_gqa would fold a short query whose heads make fewer than two "
+                         "workgroups a CU. ignoring the 'pack_gqa' option"
                       << std::endl;
         }
         else
@@ -2448,12 +2443,12 @@ fwd_result fmha_fwd_run(mode_enum mode,
                     // Cumulative lengths not used in group mode
                     args.cu_seqlen_q_ptr = nullptr;
                     args.cu_seqlen_k_ptr = nullptr;
-                    // XCD-locality hint: the longest lengths within 1/8 of the means, as the
-                    // Python varlen API sets it
+                    // XCD-locality hint, as the Python varlen API sets it
                     const auto near_mean = [&](const std::vector<ck_tile::index_t>& lens) {
-                        const int64_t longest = *std::max_element(lens.begin(), lens.end());
-                        const int64_t total = std::accumulate(lens.begin(), lens.end(), int64_t{0});
-                        return 8 * longest * static_cast<int64_t>(lens.size()) <= 9 * total;
+                        return fmha_fwd_seqlens_near_mean(
+                            *std::max_element(lens.begin(), lens.end()),
+                            static_cast<int64_t>(lens.size()),
+                            std::accumulate(lens.begin(), lens.end(), int64_t{0}));
                     };
                     args.uniform_seqlens = near_mean(seqlen_qs) && near_mean(seqlen_ks);
                 }
@@ -4190,9 +4185,11 @@ fwd_result fmha_fwd_run(mode_enum mode,
                     const double alpha_rows = static_cast<double>(
                         mask.type == mask_enum::no_mask ? real_seqlen_q
                                                         : std::min(real_seqlen_q, real_seqlen_k));
-                    // The one policy constant. e4m3 flushes a row's smallest p, which sharpens
-                    // the softmax and lifts O by a gain the rounding noise does not cover on long
-                    // dense rows; the constant leaves those rows room.
+                    // alpha's tolerance in standard deviations of the rounding model below (the
+                    // one policy constant). The model has zero mean. e4m3 also rounds a p below
+                    // half its smallest positive value to zero, and l, the sum of the rounded p,
+                    // then scales the row's O up by the share of P that was dropped: a gain the
+                    // model does not hold, which grows with the number of small p in a row.
                     constexpr double alpha_k = 2.5;
                     // 1/12 is the variance of a half-ULP round-to-nearest.
                     // Dropout keeps 1 - p of a row's keys, whose P rounding averages over that
