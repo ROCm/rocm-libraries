@@ -152,14 +152,24 @@ struct QrTdmPingPongPadding<Problem, true>
 // warps on N. d128 fp16/bf16, padded, warps on M: single V, M=64: K0=0, K1=17408,
 // Q/V0=34816, end=53248; double V, M=64: V0=34816, Q/V1=53248, end=71680; double V,
 // M=128: end=88064. The 16-row short-query tiles hold one K buffer (kSingleK):
-// [K][S][V, aliased by Q]. Q may be larger than a V buffer (d128's 128-row Q: 34816 B against 18432
-// B); it then runs past V1's end into the arena's tail, which is sized for it. Only where that tail
-// would push the arena over budget (d512's 64-row Q, 64 KB) does Q start on V0 instead and span
-// [V0][V1] (kQOnBothV).
-template <typename Problem, typename QPadding, typename KPadding, typename VPadding>
+// [K][S][V, aliased by Q]. Q may be larger than a V buffer (d128's 128-row Q: 34816 B
+// against 18432 B); it then runs past V1's end into the arena's tail, which is sized for it.
+// Only where that tail would push the arena over budget (d512's 64-row Q, 64 KB) does Q
+// start on V0 instead and span [V0][V1] (kQOnBothV).
+//
+// QApart (the persistent option, BlockFmhaPipelineQRKSVSTdmPingPongPersistentPolicy):
+// [K0][K1][S][V0][V1][Q][O], Q in a region of its own and one for O behind it: the next
+// item's Q is issued as soon as every wave holds the current one, and a finished item's O is
+// copied out of its region under the next item.
+template <typename Problem,
+          typename QPadding,
+          typename KPadding,
+          typename VPadding,
+          bool QApart = false>
 struct QrTdmPingPongLdsArenaLayout
 {
-    using Shape = typename Problem::BlockFmhaShape;
+    using Shape     = typename Problem::BlockFmhaShape;
+    using ODataType = typename Problem::ODataType;
 
     static constexpr index_t kArenaAlignment  = 256;
     static constexpr index_t kRegionAlignment = 256;
@@ -207,27 +217,56 @@ struct QrTdmPingPongLdsArenaLayout
         integer_least_multiple(kSOffset + kSBytes, kRegionAlignment);
     static constexpr index_t kRandValBytes =
         qr_tdm_randval_lds_bytes<Problem, BlockFmhaPipelineQRKSVSTdmPingPongBasePolicy>();
-    // at least two resident blocks per WGP: the main loop relies on another block's
+    // at least two resident blocks per CU: the main loop relies on another block's
     // gemms to cover its softmax
-    static constexpr index_t kArenaBudget = 160 * 1024;
-    // V1 (with a second V buffer), Q, and the arena's end. Q starts on the last V buffer and
-    // may run past its end. d512's Q (64 KB on the 64-row tile) would push the arena past its
-    // budget from there, so it starts on V0 and spans both; V0 is then issued only after Q is
-    // read (see the pipeline prologue). Dropout's randval shuffle (BlockDropout::Run) goes
-    // past the Q/K/S/V regions.
+    static constexpr index_t kArenaBudget = kQrTdmCuLdsBytes / 2;
+
+    // O's region (QApart): kM0 rows of kN1 values in 16-byte vectors. A row's stride is its
+    // bytes padded to kORowPhaseBytes past a multiple of kLdsBankPeriodBytes, so the O tile's
+    // 16-byte LDS writes spread over the banks.
+    static constexpr index_t kLdsBankPeriodBytes = 128;
+    static constexpr index_t kORowPhaseBytes     = 32;
+    static constexpr index_t kOVec = kQrTdmLdsAccessBytes / static_cast<index_t>(sizeof(ODataType));
+    static constexpr index_t kORowBytes = Shape::kN1 * static_cast<index_t>(sizeof(ODataType));
+    static constexpr index_t kORowStride =
+        (integer_least_multiple(kORowBytes - kORowPhaseBytes, kLdsBankPeriodBytes) +
+         kORowPhaseBytes) /
+        static_cast<index_t>(sizeof(ODataType));
+    static_assert(kORowBytes >= kORowPhaseBytes);
+    static constexpr index_t kOBytes =
+        QApart ? Shape::kM0 * kORowStride * static_cast<index_t>(sizeof(ODataType)) : 0;
+
+    // V1 (with a second V buffer), Q, O and the arena's end. Aliased, Q starts on the last V
+    // buffer and may run past its end. d512's Q (64 KB on the 64-row tile) would push the
+    // arena past its budget from there, so it starts on V0 and spans both; V0 is then issued
+    // only after Q is read (see the pipeline prologue). Dropout's randval shuffle
+    // (BlockDropout::Run) goes past the Q/K/S/V/O regions.
     static constexpr index_t V1Offset(bool double_v)
     {
         return double_v ? integer_least_multiple(kV0Offset + kVBytes, kRegionAlignment) : kV0Offset;
     }
     static constexpr bool QOnBothV(bool double_v)
     {
-        return double_v && Shape::kSubQKHeaddim >= 512;
+        return !QApart && double_v && Shape::kSubQKHeaddim >= 512;
+    }
+    static constexpr index_t QOffset(bool double_v)
+    {
+        if(QApart)
+            return integer_least_multiple(V1Offset(double_v) + kVBytes, kRegionAlignment);
+        return QOnBothV(double_v) ? kV0Offset : V1Offset(double_v);
+    }
+    static constexpr index_t OOffset(bool double_v)
+    {
+        return integer_least_multiple(QOffset(double_v) + kQBytes, kRegionAlignment);
+    }
+    static constexpr index_t RandValOffset(bool double_v)
+    {
+        return QApart ? OOffset(double_v) + kOBytes
+                      : max(QOffset(double_v) + kQBytes, V1Offset(double_v) + kVBytes);
     }
     static constexpr index_t ArenaBytes(bool double_v)
     {
-        const index_t q_offset = QOnBothV(double_v) ? kV0Offset : V1Offset(double_v);
-        return integer_least_multiple(
-            max(q_offset + kQBytes, V1Offset(double_v) + kVBytes) + kRandValBytes, kArenaAlignment);
+        return integer_least_multiple(RandValOffset(double_v) + kRandValBytes, kArenaAlignment);
     }
     // a second V buffer where the tile takes one (is_qr_tdm_pingpong_double_v_v) and it fits
     // the budget (bf16 d256 128-row: Q 64 KB, two K and two V of 32 KB would not)
@@ -235,8 +274,9 @@ struct QrTdmPingPongLdsArenaLayout
         is_qr_tdm_pingpong_double_v_v<Problem> && ArenaBytes(true) <= kArenaBudget;
     static constexpr index_t kV1Offset      = V1Offset(kDoubleV);
     static constexpr bool kQOnBothV         = QOnBothV(kDoubleV);
-    static constexpr index_t kQOffset       = kQOnBothV ? kV0Offset : kV1Offset;
-    static constexpr index_t kRandValOffset = max(kQOffset + kQBytes, kV1Offset + kVBytes);
+    static constexpr index_t kQOffset       = QOffset(kDoubleV);
+    static constexpr index_t kOOffset       = OOffset(kDoubleV);
+    static constexpr index_t kRandValOffset = RandValOffset(kDoubleV);
     static constexpr index_t kArenaBytes    = ArenaBytes(kDoubleV);
 
     static_assert(!KPadding::kEnabled || (kK1Offset - kK0Offset) % KPadding::kIntervalBytes == 0);
@@ -245,45 +285,33 @@ struct QrTdmPingPongLdsArenaLayout
     static_assert(kArenaBytes <= kArenaBudget);
 };
 
-// The persistent option's arena (BlockFmhaPipelineQRKSVSTdmPingPongPersistentPolicy):
-// qr_tdm_pingpong's (K0, K1, S, V0, V1) with Q in a region of its own instead of on V1, and a
-// region for O behind it: the next item's Q is issued as soon as every wave holds the
-// current one, and a finished item's O is copied out of its region under the next item.
-template <typename Problem, typename QPadding, typename KPadding, typename VPadding>
-struct QrTdmPingPongPersistentLdsArenaLayout
-    : QrTdmPingPongLdsArenaLayout<Problem, QPadding, KPadding, VPadding>
-{
-    using PingPong  = QrTdmPingPongLdsArenaLayout<Problem, QPadding, KPadding, VPadding>;
-    using Shape     = typename Problem::BlockFmhaShape;
-    using ODataType = typename Problem::ODataType;
-
-    static constexpr bool kQOnBothV = false;
-    static constexpr index_t kQOffset =
-        integer_least_multiple(PingPong::kV1Offset + PingPong::kVBytes, PingPong::kRegionAlignment);
-    // O: kM0 rows of kN1 values, a row's bytes padded to 32 past a multiple of 128 (the O
-    // tile's 16-byte LDS writes then spread over the banks)
-    static constexpr index_t kOVec       = 16 / static_cast<index_t>(sizeof(ODataType));
-    static constexpr index_t kORowBytes  = Shape::kN1 * static_cast<index_t>(sizeof(ODataType));
-    static constexpr index_t kORowStride = (kORowBytes + ((32 - kORowBytes) % 128 + 128) % 128) /
-                                           static_cast<index_t>(sizeof(ODataType));
-    static constexpr index_t kOBytes =
-        Shape::kM0 * kORowStride * static_cast<index_t>(sizeof(ODataType));
-    static constexpr index_t kOOffset =
-        integer_least_multiple(kQOffset + PingPong::kQBytes, PingPong::kRegionAlignment);
-    static constexpr index_t kArenaBytes = integer_least_multiple(kOOffset + kOBytes, 1024);
-};
-
 } // namespace detail
 
 // qr_tdm_pingpong: the qr_tdm policy with whole-tile K staged in two buffers (one on the
 // short-query tiles), one or two V buffers (is_qr_tdm_pingpong_double_v_v), and Q aliasing
 // V: from the last V buffer on, or from V0 where kQOnBothV (see QrTdmPingPongLdsArenaLayout).
-struct BlockFmhaPipelineQRKSVSTdmPingPongPolicy : BlockFmhaPipelineQRKSVSTdmPingPongBasePolicy
+//
+// Persistent_: FmhaFwdKernel runs a workgroup's items (a batch's query tile of up to kM0
+// rows, one head) one after another through qr_tdm_pingpong's main loop
+// (BlockFmhaPipelineQRKSVSTdmPingPong::RunItems), the transfers carried across the items: the
+// next item's Q goes out once every wave holds the current one, the current item's last trip
+// issues the next item's first K and V, and an item's O leaves through LDS, not waited for.
+// Unmasked softmax, group mode, an item's query rows one tile (max_seqlen_q <= kM0).
+//
+// HeadCluster_ (0: none): GQA's query heads of a KV head launched in clusters of that many
+// along grid x (the heads): a cluster's workgroups take the same query tile of heads that
+// share a KV head, so they walk the same key tiles under any mask, and each K / V transfer
+// goes to all of them at once (TDM workgroup_mask, up to 16 workgroups): the keys are read
+// once for the cluster. nhead_q / nhead_k is a multiple of it
+// (FmhaFwdKernel::IsSupportedArgument).
+template <bool Persistent_, index_t HeadCluster_>
+struct BlockFmhaPipelineQRKSVSTdmPingPongPolicyFor : BlockFmhaPipelineQRKSVSTdmPingPongBasePolicy
 {
-    // the persistent option (BlockFmhaPipelineQRKSVSTdmPingPongPersistentPolicy) and its
-    // rounds of workgroups a slot: off
-    static constexpr bool kPersistent = false;
-    static constexpr index_t kRounds  = 1;
+    static constexpr bool kPersistent     = Persistent_;
+    static constexpr index_t kHeadCluster = HeadCluster_;
+    // the persistent option's rounds of workgroups a slot for jagged batches of more than
+    // 128 keys a batch (FmhaFwdKernel::GridSize, which takes one round otherwise)
+    static constexpr index_t kRounds = Persistent_ ? 3 : 1;
 
     template <typename Problem>
     using LdsPaddingConfigQ = typename detail::QrTdmPingPongPadding<Problem>::Q;
@@ -299,7 +327,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPongPolicy : BlockFmhaPipelineQRKSVSTdmPing
               typename KPadding = LdsPaddingConfigK<Problem>,
               typename VPadding = LdsPaddingConfigV<Problem>>
     using LdsArenaLayout =
-        detail::QrTdmPingPongLdsArenaLayout<Problem, QPadding, KPadding, VPadding>;
+        detail::QrTdmPingPongLdsArenaLayout<Problem, QPadding, KPadding, VPadding, Persistent_>;
 
     // the qr_tdm alignment, of the Q that is read (see detail::q_input_data_t)
     template <typename Problem>
@@ -389,38 +417,14 @@ struct BlockFmhaPipelineQRKSVSTdmPingPongPolicy : BlockFmhaPipelineQRKSVSTdmPing
     }
 };
 
-// GQA's query heads of a KV head launched in clusters of kHeadCluster along grid x (the heads):
-// a cluster's workgroups take the same query tile of heads that share a KV head, so they walk
-// the same key tiles under any mask, and each K / V transfer goes to all of them at once (TDM
-// workgroup_mask, up to 16 workgroups): the keys are read once for the cluster. nhead_q /
-// nhead_k is a multiple of kHeadCluster (FmhaFwdKernel::IsSupportedArgument).
+using BlockFmhaPipelineQRKSVSTdmPingPongPolicy =
+    BlockFmhaPipelineQRKSVSTdmPingPongPolicyFor<false, 0>;
+
 template <index_t kHeadCluster_>
-struct BlockFmhaPipelineQRKSVSTdmPingPongHeadClusterPolicy
-    : BlockFmhaPipelineQRKSVSTdmPingPongPolicy
-{
-    static constexpr index_t kHeadCluster = kHeadCluster_;
-};
+using BlockFmhaPipelineQRKSVSTdmPingPongHeadClusterPolicy =
+    BlockFmhaPipelineQRKSVSTdmPingPongPolicyFor<false, kHeadCluster_>;
 
-// qr_tdm_pingpong, persistent: FmhaFwdKernel runs a workgroup's items (a batch's query tile of up
-// to kM0 rows, one head) one after another through qr_tdm_pingpong's main loop
-// (BlockFmhaPipelineQRKSVSTdmPingPong::RunItems), the transfers carried across the items: the
-// next item's Q goes out once every wave holds the current one, the current item's last trip
-// issues the next item's first K and V, and an item's O leaves through LDS, not waited for.
-// Unmasked softmax, group mode, an item's query rows one
-// tile (max_seqlen_q <= kM0).
-struct BlockFmhaPipelineQRKSVSTdmPingPongPersistentPolicy : BlockFmhaPipelineQRKSVSTdmPingPongPolicy
-{
-    static constexpr bool kPersistent = true;
-    // rounds of workgroups a slot for jagged batches of more than 128 keys a batch
-    // (FmhaFwdKernel::GridSize, which takes one round otherwise)
-    static constexpr index_t kRounds = 3;
-
-    template <typename Problem,
-              typename QPadding = LdsPaddingConfigQ<Problem>,
-              typename KPadding = LdsPaddingConfigK<Problem>,
-              typename VPadding = LdsPaddingConfigV<Problem>>
-    using LdsArenaLayout =
-        detail::QrTdmPingPongPersistentLdsArenaLayout<Problem, QPadding, KPadding, VPadding>;
-};
+using BlockFmhaPipelineQRKSVSTdmPingPongPersistentPolicy =
+    BlockFmhaPipelineQRKSVSTdmPingPongPolicyFor<true, 0>;
 
 } // namespace ck_tile

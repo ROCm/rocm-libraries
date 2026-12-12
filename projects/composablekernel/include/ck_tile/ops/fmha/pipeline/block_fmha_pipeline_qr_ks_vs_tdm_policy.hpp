@@ -23,6 +23,9 @@ namespace detail {
 // and LDS capacity.
 inline constexpr index_t kQrTdmLdsAccessBytes = 16;
 
+// The LDS of a gfx1250 compute unit, which its resident workgroups share.
+inline constexpr index_t kQrTdmCuLdsBytes = 320 * 1024;
+
 template <index_t X>
 CK_TILE_HOST_DEVICE constexpr index_t integer_log2_exact()
 {
@@ -123,6 +126,18 @@ struct EncodedTdmPadding
     static constexpr index_t kPadInterval = raw_pad_interval;
     static constexpr index_t kPadAmount   = raw_pad_amount;
 };
+
+// The TDM load configuration of an LDS region padded as PaddingConfig.
+template <typename PaddingConfig>
+CK_TILE_DEVICE TDMConfig make_qr_tdm_config()
+{
+    using Raw = EncodedTdmPadding<PaddingConfig>;
+    TDMConfig config;
+    config.pad_enable              = Raw::kEnabled;
+    config.pad_config.pad_amount   = Raw::kPadAmount;
+    config.pad_config.pad_interval = Raw::kPadInterval;
+    return config;
+}
 
 template <
     typename DataType,
@@ -1342,9 +1357,9 @@ struct QrTdmLdsArenaLayout
                 (sizeof(typename Problem::KDataType) == 1 && Shape::kQKHeaddim >= 256)
             ? 1
             : 2;
-    static_assert(kArenaBytes <= (kLdsOccupancyTarget == 2 ? 128 * 1024 : 320 * 1024));
+    static_assert(kArenaBytes <= (kLdsOccupancyTarget == 2 ? 128 * 1024 : kQrTdmCuLdsBytes));
     static_assert(integer_least_multiple(kArenaBytes, 64 * 1024) * kLdsOccupancyTarget <=
-                  320 * 1024);
+                  kQrTdmCuLdsBytes);
 };
 
 template <typename TensorTag, typename Problem, bool LoadOnce>

@@ -41,18 +41,6 @@ CK_TILE_DEVICE void qr_tdm_apply_logits_soft_cap(SaccTile& s_acc,
         [&](auto& x) { x = LogitsSoftCap<true>{}.LogitsTransform(params, x, 0, 0, 0); }, s_acc);
 }
 
-// The TDM load configuration of an LDS region padded as PaddingConfig.
-template <typename PaddingConfig>
-CK_TILE_DEVICE TDMConfig make_tdm_config()
-{
-    using Raw = EncodedTdmPadding<PaddingConfig>;
-    TDMConfig config;
-    config.pad_enable              = Raw::kEnabled;
-    config.pad_config.pad_amount   = Raw::kPadAmount;
-    config.pad_config.pad_interval = Raw::kPadInterval;
-    return config;
-}
-
 // Problem::kHasDropout, false for a problem without one (the split-KV problem: no dropout).
 template <typename Problem, typename = void>
 struct qr_tdm_problem_has_dropout : std::false_type

@@ -1546,8 +1546,7 @@ struct tile_window_with_static_distribution
                    coordinate_has_valid_offset(desc, bottom_tensor_thread_coord))
                 {
                     // the global address as the wave-uniform base plus a 32-bit byte offset
-                    // (the store's scalar-base form: the bottom tensor spans under 4 GiB);
-                    // address-space casts are C-style (reinterpret_cast may not change one)
+                    // (the store's scalar-base form: the bottom tensor spans under 4 GiB)
                     using global_v4i_t                = __attribute__((address_space(1))) v4i_t;
                     using lds_v4i_t                   = __attribute__((address_space(3))) v4i_t;
                     const uint32_t global_byte_offset = static_cast<uint32_t>(

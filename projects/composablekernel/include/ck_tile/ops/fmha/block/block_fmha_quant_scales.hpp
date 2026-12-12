@@ -4,6 +4,7 @@
 #pragma once
 
 #include "ck_tile/core.hpp"
+#include "ck_tile/core/utility/optimization_barrier.hpp"
 #include "ck_tile/ops/fmha/block/block_attention_quant_scale_enum.hpp"
 
 namespace ck_tile {
@@ -340,12 +341,10 @@ struct BlockFmhaQuantScales
     {
         if constexpr(kMx)
         {
-            static_for<0, QkGemm::NIterPerWarp * kQkSlices, 1>{}([&](auto i) {
-                asm volatile("" : "+v"(mx_k_(i)));
-            });
-            static_for<0, PvGemm::NIterPerWarp * kVChunksPerWarp, 1>{}([&](auto i) {
-                asm volatile("" : "+v"(mx_v_(i)));
-            });
+            static_for<0, QkGemm::NIterPerWarp * kQkSlices, 1>{}(
+                [&](auto i) { optimization_barrier_vgpr(mx_k_(i)); });
+            static_for<0, PvGemm::NIterPerWarp * kVChunksPerWarp, 1>{}(
+                [&](auto i) { optimization_barrier_vgpr(mx_v_(i)); });
         }
     }
 

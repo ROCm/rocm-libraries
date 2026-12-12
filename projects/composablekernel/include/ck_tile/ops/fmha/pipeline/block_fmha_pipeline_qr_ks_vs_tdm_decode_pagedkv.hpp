@@ -134,18 +134,6 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
         return v;
     }
 
-    // TDM descriptor fields of an LDS padding config
-    template <typename PaddingConfig>
-    CK_TILE_DEVICE static TDMConfig MakeTdmConfig()
-    {
-        using Raw = detail::EncodedTdmPadding<PaddingConfig>;
-        TDMConfig config;
-        config.pad_enable              = Raw::kEnabled;
-        config.pad_config.pad_amount   = Raw::kPadAmount;
-        config.pad_config.pad_interval = Raw::kPadInterval;
-        return config;
-    }
-
     // Completes a row reduction across the lanes that hold partials of the same row. With one
     // partial in each 16-lane half of a wave32 the halves swap them on VALU, which keeps a
     // bpermute out of the LDS dependency queue; other layouts take block_tile_reduce_sync.
@@ -493,9 +481,9 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
         };
 
         TDMConfig tdm_config_k =
-            MakeTdmConfig<typename Policy::template LdsPaddingConfigK<Problem>>();
+            detail::make_qr_tdm_config<typename Policy::template LdsPaddingConfigK<Problem>>();
         TDMConfig tdm_config_v =
-            MakeTdmConfig<typename Policy::template LdsPaddingConfigV<Problem>>();
+            detail::make_qr_tdm_config<typename Policy::template LdsPaddingConfigV<Problem>>();
 
         // a whole page of K and of V per tile, one TDM box each
         auto k_dram_window =
@@ -937,9 +925,9 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
         const index_t i_page_start = logical_seqlen_k_start / kN0;
 
         TDMConfig tdm_config_k =
-            MakeTdmConfig<typename Policy::template LdsPaddingConfigK<Problem>>();
+            detail::make_qr_tdm_config<typename Policy::template LdsPaddingConfigK<Problem>>();
         TDMConfig tdm_config_v =
-            MakeTdmConfig<typename Policy::template LdsPaddingConfigV<Problem>>();
+            detail::make_qr_tdm_config<typename Policy::template LdsPaddingConfigV<Problem>>();
 
         // The LDS may hold queued writes of the workgroup that had it before: they must be in
         // the LDS banks ahead of the wave's first transfer (see lds_flush).
