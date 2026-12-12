@@ -108,10 +108,12 @@ function(add_gtest_fwd test_group)
                 # skip those scale kinds at the others.
                 if(type MATCHES "^(fp8|fp8bf16)$")
                     foreach(scale perhead blockscale)
-                        string(REGEX MATCHALL "fmha_fwd_d[0-9]+_${type}_[^;]*_${scale}_" scale_sources "${sources}")
+                        string(REGEX MATCHALL "fmha_fwd_d[0-9]+_${type}_[^;]*_${scale}_"
+                               scale_sources "${sources}")
                         set(scale_hdims "")
                         foreach(scale_source ${scale_sources})
-                            string(REGEX REPLACE "^fmha_fwd_d([0-9]+)_.*$" "\\1" scale_hdim "${scale_source}")
+                            string(REGEX REPLACE "^fmha_fwd_d([0-9]+)_.*$" "\\1"
+                                   scale_hdim "${scale_source}")
                             list(APPEND scale_hdims ${scale_hdim})
                         endforeach()
                         list(REMOVE_DUPLICATES scale_hdims)
@@ -121,14 +123,17 @@ function(add_gtest_fwd test_group)
                             # may not.
                             if(FMHA_FWD_INSTANCE_FILTER STREQUAL "" AND FMHA_FWD_OPTDIM STREQUAL ""
                                AND FMHA_FWD_CODEGEN_RECEIPT EQUAL 0)
-                                message(FATAL_ERROR "${name}: no ${type} ${scale} FMHA FWD instances in the default instance list")
+                                message(FATAL_ERROR "${name}: no ${type} ${scale} FMHA FWD instances "
+                                        "in the default instance list")
                             else()
-                                message(WARNING "${name}: no ${type} ${scale} FMHA FWD instances, its ${scale} tests skip")
+                                message(WARNING "${name}: no ${type} ${scale} FMHA FWD instances, "
+                                        "its ${scale} tests skip")
                             endif()
                         endif()
                         list(JOIN scale_hdims "," scale_hdims_arg)
                         string(TOUPPER ${scale} scale_name)
-                        target_compile_definitions(${name} PRIVATE CK_TILE_TEST_FMHA_FP8_${scale_name}_HDIMS=${scale_hdims_arg})
+                        target_compile_definitions(${name} PRIVATE
+                            CK_TILE_TEST_FMHA_FP8_${scale_name}_HDIMS=${scale_hdims_arg})
                     endforeach()
                 endif()
             endif()
@@ -551,8 +556,10 @@ add_test(
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_fmha_fwd_codegen.py -v
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
 )
+# The compiled host-dispatch tests build with this configuration's C++ compiler.
 set_tests_properties(test_ck_tile_fmha_fwd_codegen PROPERTIES
-    LABELS "${TEST_NAME};CK_TILE_FMHA_TESTS;CK_TILE_FMHA_CODEGEN_TESTS")
+    LABELS "${TEST_NAME};CK_TILE_FMHA_TESTS;CK_TILE_FMHA_CODEGEN_TESTS"
+    ENVIRONMENT "CK_FMHA_TEST_HOST_CXX=${CMAKE_CXX_COMPILER}")
 
 # Receipt-4 (PyTorch) deterministic fmha_bwd codegen: emitted instances, trimmed tiles
 # and their dispatch. Pure Python, no GPU required.

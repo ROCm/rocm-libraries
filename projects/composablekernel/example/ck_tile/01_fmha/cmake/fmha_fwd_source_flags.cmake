@@ -17,10 +17,14 @@ function(ck_tile_fmha_fwd_get_source_compile_options fwd_blob_name out_var)
   # pipelines stage MX scales so).
   set(expert_scheduling
       -mllvm -amdgpu-expert-scheduling-mode -DCK_TILE_FMHA_FWD_EXPERT_SCHEDULING=1)
+  set(pingpong_or_fp8_sched
+      "^fmha_fwd_d[0-9]+_[a-z0-9]+_.*_qr_tdm_(pingpong|fp8_sched)(_.*)?_gfx125\\.cpp$")
+  string(CONCAT per_trip_row_sum_sync
+         "^fmha_fwd_d[0-9]+_(fp16|bf16)_.*"
+         "(_lse_dropout_|_b16x[0-9x]+_r1x[2-9]x1_r1x[0-9]x1_.*_lse_)")
   if(fwd_blob_name MATCHES "^fmha_fwd_d(64|128|192)_(fp16|bf16)_.*_qr_tdm_sched(_.*)?_gfx125\\.cpp$"
-     OR (fwd_blob_name MATCHES "^fmha_fwd_d[0-9]+_[a-z0-9]+_.*_qr_tdm_(pingpong|fp8_sched)(_.*)?_gfx125\\.cpp$"
-         AND NOT fwd_blob_name MATCHES
-           "^fmha_fwd_d[0-9]+_(fp16|bf16)_.*(_lse_dropout_|_b16x[0-9x]+_r1x[2-9]x1_r1x[0-9]x1_.*_lse_)"
+     OR (fwd_blob_name MATCHES "${pingpong_or_fp8_sched}"
+         AND NOT fwd_blob_name MATCHES "${per_trip_row_sum_sync}"
          AND NOT (fwd_blob_name MATCHES "_mx_" AND DEFINED CMAKE_HIP_COMPILER_VERSION
                   AND CMAKE_HIP_COMPILER_VERSION VERSION_LESS 24)))
     list(APPEND compile_options ${expert_scheduling})
