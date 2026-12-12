@@ -9,7 +9,11 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import List, Optional, Union
 
-from codegen.arch import ArchTrait, get_factories_for_targets
+from codegen.arch import (
+    ArchTrait,
+    get_factories_for_targets,
+    target_ids_prologue,
+)
 from codegen.cmake_config import GEN_DIR
 from codegen.cpp_symbol_map import (
     PIPELINE_ENUM_MAP,
@@ -1528,9 +1532,11 @@ def get_fwd_splitkv_combine_blobs(
 
 
 def write_single_kernel(
-    kernel: Union[FmhaFwdSplitKVKernel, FmhaFwdSplitKVCombineKernel], autogen_dir: Path
+    kernel: Union[FmhaFwdSplitKVKernel, FmhaFwdSplitKVCombineKernel],
+    autogen_dir: Path,
+    prologue: str = "",
 ) -> None:
-    update_file(autogen_dir / kernel.filename, kernel.template)
+    update_file(autogen_dir / kernel.filename, prologue + kernel.template)
 
 
 def write_fwd_splitkv_api(api_pool: FmhaFwdSplitKVApiPool, autogen_dir: Path) -> None:
@@ -1589,12 +1595,14 @@ def write_blobs(
         targets, filter_list[0], receipt, optdim_list
     )
     for kernel in combine_kernels:
-        write_single_kernel(kernel, output_dir)
+        prologue = target_ids_prologue(kernel.F_arch, targets, get_factory)
+        write_single_kernel(kernel, output_dir, prologue)
     kernels = get_fwd_splitkv_blobs(
         targets, filter_list[1], receipt, mask_impl, optdim_list
     )
     for kernel in kernels:
-        write_single_kernel(kernel, output_dir)
+        prologue = target_ids_prologue(kernel.F_arch, targets, get_factory)
+        write_single_kernel(kernel, output_dir, prologue)
 
     api_pool = FmhaFwdSplitKVApiPool(mask_impl)
     for kernel in kernels:

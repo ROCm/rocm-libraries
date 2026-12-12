@@ -9,7 +9,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional, Tuple
 
-from codegen.arch import ArchTrait, get_factories_for_targets
+from codegen.arch import (
+    ArchTrait,
+    get_factories_for_targets,
+    target_ids_prologue,
+)
 from codegen.cmake_config import GEN_DIR
 from codegen.cpp_symbol_map import (
     FWD_DTYPE_MAP,
@@ -495,8 +499,10 @@ def get_fwd_appendkv_blobs(
     return (api_pool, gen)
 
 
-def write_single_kernel(kernel: FmhaFwdAppendKVKernel, autogen_dir: Path) -> None:
-    update_file(autogen_dir / kernel.filename, kernel.template)
+def write_single_kernel(
+    kernel: FmhaFwdAppendKVKernel, autogen_dir: Path, prologue: str = ""
+) -> None:
+    update_file(autogen_dir / kernel.filename, prologue + kernel.template)
 
 
 def write_fwd_appendkv_api(api_pool: FmhaFwdAppendKVApiPool, autogen_dir: Path) -> None:
@@ -515,7 +521,8 @@ def write_blobs(
         targets, kernel_filter, receipt, mask_impl, optdim_list
     )
     for kernel in kernels:
-        write_single_kernel(kernel, output_dir)
+        prologue = target_ids_prologue(kernel.F_arch, targets, get_factory)
+        write_single_kernel(kernel, output_dir, prologue)
     write_fwd_appendkv_api(api_pool, output_dir)
 
 
