@@ -7580,12 +7580,19 @@ namespace TensileLite
             size_t cuCount = pAMDGPU->computeUnitCount;
 
             size_t grid = 0;
+            // A dynamic launch that keeps every tile whole: it uses no per-part
+            // flags or arrival counters, so the flag-region clamp below skips it.
+            // Only the dynamic grid policy sets it: fixed and CU-count grids keep
+            // the clamp.
+            bool dynamicWholeTiles = false;
             if(pAMDGPU->persistentFixedGrid == 0 && pAMDGPU->persistentDynamicGrid > 0
                && (self.sizeMapping.hasDynamicAssignment() || sk5DynamicSubMode()))
             {
-                // Use all CUs (up to StreamK::Dynamic::MaxOccupancy workgroups
-                // each), capped by the work items.
-                grid = dynamicDecomposition().grid;
+                // Fill every CU to the kernel's occupancy, capped by the work
+                // items and, when tiles are split, the flag region
+                // (StreamK::Dynamic::computeSplit).
+                grid              = dynamicDecomposition().grid;
+                dynamicWholeTiles = dynamicDecomposition().tiles == 0;
             }
             else
             {
@@ -7620,11 +7627,8 @@ namespace TensileLite
                     // hipExtModuleLaunchKernel takes uint32 work-item counts.
                     // Whole-tile scheduling still needs this launch bound even
                     // though it does not use StreamK's tree-fixup arithmetic.
-                    const size_t threadsPerWorkGroup = self.sizeMapping.workGroupSize.x
-                                                      * self.sizeMapping.workGroupSize.y
-                                                      * self.sizeMapping.workGroupSize.z;
                     const size_t maxGrid = std::numeric_limits<uint32_t>::max()
-                                           / std::max(threadsPerWorkGroup, size_t{1});
+                                           / std::max(self.threadsPerWorkGroup(), size_t{1});
                     if(grid > maxGrid)
                     {
                         const size_t occupancy = std::max(self.sizeMapping.CUOccupancy, 1);
@@ -7804,9 +7808,7 @@ namespace TensileLite
             {
                 const size_t itersPerTile = problem.getItersPerTile(self.sizeMapping);
                 // numWorkItems = grid * threadsPerWorkGroup
-                const size_t threadsPerWorkGroup = self.sizeMapping.workGroupSize.x
-                                                    * self.sizeMapping.workGroupSize.y
-                                                    * self.sizeMapping.workGroupSize.z;
+                const size_t threadsPerWorkGroup = self.threadsPerWorkGroup();
                 const size_t maxTiles = StreamK::treeFixupMaxTiles(threadsPerWorkGroup);
 
                 if(StreamK::exceedsTreeFixupBounds(tiles, itersPerTile, grid, threadsPerWorkGroup))
@@ -7835,6 +7837,8 @@ namespace TensileLite
             //     (see the Flags kernarg in singleCallArgs)
             //   - parallel reduction is passed Flags == nullptr, and the kernel
             //     branches on that to skip the flag protocol
+            //   - a dynamic launch that keeps every tile whole (SKTiles == 0)
+            //     publishes no partials, so it reads only the queue counters
             //   - tiles % grid == 0 spreads the tiles evenly over the
             //     workgroups, so no partial tiles exist to fix up. It is what
             //     excludes every data-parallel path: they all arrive at grid ==
@@ -7870,15 +7874,16 @@ namespace TensileLite
             const bool usesFlagRegion = self.sizeMapping.streamKAtomic == 0
                                         && !self.sizeMapping.isPersistentDataParallel()
                                         && reductionStrat != origami::reduction_t::parallel
-                                        && grid > 0 && (tiles % grid) != 0
+                                        && !dynamicWholeTiles && grid > 0 && (tiles % grid) != 0
                                         && !uniformOrderDataParallel();
 
             // SK4 and the SK4 sub-path of SK5 start their flags after the
             // per-XCD work-queue counters, so they index fewer entries than the
             // region holds. The rest index from 0 and keep all of them;
             // tightening every path would cost them grid they are entitled to.
-            // On these paths StreamK::Dynamic::computeSplit() keeps skTiles * skSplit
-            // within it; the grid bound is a backstop.
+            // On these paths StreamK::Dynamic::computeSplit() keeps skTiles * skSplit,
+            // and the grid of a launch that splits tiles, within it; the clamp is
+            // a backstop.
             size_t flagEntries = StreamKFlagElements;
             // The && short-circuits, so a launch that never reaches the flags
             // does not pay for resolving the SK5 sub-mode.
@@ -7925,6 +7930,12 @@ namespace TensileLite
         return getPersistentGridImpl(*this, problem, hardware, tiles, reductionStrat, nullptr);
     }
 
+    size_t ContractionSolution::threadsPerWorkGroup() const
+    {
+        return sizeMapping.workGroupSize.x * sizeMapping.workGroupSize.y
+               * sizeMapping.workGroupSize.z;
+    }
+
     size_t ContractionSolution::partialTileSize(size_t skGrid) const
     {
         // Partials tile per WG.
@@ -7949,7 +7960,7 @@ namespace TensileLite
         AMDGPU const* pAMDGPU     = dynamic_cast<AMDGPU const*>(&hardware);
         if(pAMDGPU != nullptr)
         {
-            in.maxGrid = StreamK::Dynamic::maxGrid(*pAMDGPU, sizeMapping.CUOccupancy);
+            in.residentGrid = StreamK::Dynamic::residentGrid(*pAMDGPU, sizeMapping.CUOccupancy);
             if(!handwritten)
             {
                 in.overrideTiles = pAMDGPU->skTiles;
@@ -8008,11 +8019,8 @@ namespace TensileLite
                 // of the split it keeps against the workspace.
                 const size_t grid = selectStaticGrid(
                     *this, problem, hardware, origami::reduction_t::tree, nullptr);
-                const size_t threadsPerWorkGroup = sizeMapping.workGroupSize.x
-                                                   * sizeMapping.workGroupSize.y
-                                                   * sizeMapping.workGroupSize.z;
                 in.staticGrid = StreamK::exceedsTreeFixupBounds(
-                                    tiles, in.itersPerTile, grid, threadsPerWorkGroup)
+                                    tiles, in.itersPerTile, grid, threadsPerWorkGroup())
                                     ? tiles
                                     : grid;
             }
