@@ -12,6 +12,8 @@ import kernels.gfx942.attention_tiled_3d as gfx942_3d
 import kernels.gfx950.attention_tiled_2d as gfx950_2d
 import kernels.gfx950.attention_tiled_2d_fastkv_regp as fastkv
 import kernels.gfx950.attention_tiled_3d as gfx950_3d
+import kernels.gfx1250.attention_tiled_2d as gfx1250_2d
+import kernels.gfx1250.attention_tiled_3d as gfx1250_3d
 from kernels.common.attention_unified import UnifiedAttentionProblem
 from rocke.helpers.attention_band import I32_FAR
 
@@ -23,6 +25,10 @@ _PROBLEM = dict(
     use_sinks=False,
     sliding_window=0,
     has_softcap=False,
+)
+# The gfx1250 tiled kernels serve one head size, page size and GQA ratio.
+_GFX1250_PROBLEM = dict(
+    _PROBLEM, head_size=64, block_size=32, num_query_heads=64, num_kv_heads=8
 )
 _X8 = dict(use_mfma_32x32x8=True, use_transposed_qk_32x32=True)
 _ONE_WARP = dict(num_warps=1, block_m_per_warp=32, tile_size=128)
@@ -154,8 +160,9 @@ class TiledSpecWrappers(unittest.TestCase):
     def test_band_bounds_capped_below_i32_far(self):
         """A right bound or window >= 2**30 is past every key and overflows the i32
         band arithmetic (q + right_bound, the window literal), so the problem and
-        the gfx950 tiled specs refuse either, and the gfx942 tiled specs their
-        window; the unbounded spelling and I32_FAR - 1 stay accepted."""
+        the gfx950 tiled specs refuse either, and the gfx942 and gfx1250 tiled
+        specs their window; the unbounded spelling and I32_FAR - 1 stay
+        accepted."""
         makers = {
             "problem": lambda **band: UnifiedAttentionProblem(
                 total_q=1,
@@ -180,13 +187,20 @@ class TiledSpecWrappers(unittest.TestCase):
             ("right_bound", "-1 for unbounded", -1),
             ("sliding_window", "0 for no window", 0),
         )
-        # The gfx942 tiled specs have no right bound; only their window is capped.
+        # The gfx942 and gfx1250 tiled specs have no right bound; only their
+        # window is capped.
         window_only = {
             "gfx942 2d": lambda **band: gfx942_2d.UnifiedAttention2DTiledSpec(
                 head_size=128, **{**_PROBLEM, **band}
             ),
             "gfx942 3d": lambda **band: gfx942_3d.UnifiedAttention3DTiledSpec(
                 head_size=128, **{**_PROBLEM, **band}, num_segments=16
+            ),
+            "gfx1250 2d": lambda **band: gfx1250_2d.UnifiedAttention2DTiledSpec(
+                **{**_GFX1250_PROBLEM, **band}
+            ),
+            "gfx1250 3d": lambda **band: gfx1250_3d.UnifiedAttention3DTiledSpec(
+                **{**_GFX1250_PROBLEM, **band}, num_segments=16
             ),
         }
         cases = [(name, make, bounds) for name, make in makers.items()]
