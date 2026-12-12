@@ -6527,9 +6527,9 @@ class TestCompiledGfx125D64N128Dispatch(unittest.TestCase):
             dispatch.run(dtype=dtype, has_sink_ptr=1, **self.case()),
             [self.sched_id(dispatch, dtype=dtype, bn0=128)],
         )
-        # BHSD without a mask keeps N64 past two blocks a CU with under 2048 keys:
-        # those grids are qr_tdm_pingpong's (GFX125_QR_TDM_SCHED_GRID; 128 heads x 8 blocks
-        # on 256 CUs), and under two blocks a CU (from 513 CUs on) it is N128's.
+        # BHSD with under 2048 keys: two blocks a CU and more are qr_tdm_pingpong's, with
+        # or without a mask (GFX125_QR_TDM_SCHED_GRID; 128 heads x 8 blocks on 256 CUs), and
+        # under two blocks a CU (from 513 CUs on) the unmasked call is N128's.
         bhsd = self.case() | dict(layout=1, batch=1, nhead_q=128)
         for mask in (0, 1):
             self.assertIn(
@@ -6580,7 +6580,7 @@ class TestCompiledGfx125D64N128Dispatch(unittest.TestCase):
                         [self.sched_id(dispatch, **fields)],
                     )
 
-    def test_generic_causal_uses_its_measured_crossover(self):
+    def test_generic_causal_n128_from_4096_rows(self):
         pool, kernels = get_fwd_blobs(
             ["gfx1250"],
             "fmha_fwd_d*_*_nlogits*_nbias*_*lse*_ndropout*_nskip*_nqscale*",

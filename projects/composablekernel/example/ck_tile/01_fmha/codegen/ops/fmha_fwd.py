@@ -2574,12 +2574,16 @@ GFX125_QR_TDM_PINGPONG_RANGE = (
     " && a.batch * a.nhead_q >= 2 * static_cast<ck_tile::index_t>(num_cus)"
 )
 
-# Paired gfx1250 FP16/BF16 measurements cover both layouts, supported padded strides,
-# rectangular/partial Q and heterogeneous lengths. Keep measured N64 crossovers:
-# K tails, short high-supply BHSD, small Q-only masked BHSD, and narrow/local windows.
-# Group K is a physical total; compare its average with 64-bit multiplication.
-# These are tuning thresholds, not ISA restrictions. Attach them to every N128
-# API trait so custom-tune tiles cannot bypass the same fallback decisions.
+# The calls d64's 128-key qr_tdm_sched tiles take; the 64-key tile takes the others. Every
+# d64 bn0 == 128 qr_tdm_sched trait carries it, a custom-tune tile's too. Tuning thresholds,
+# not ISA restrictions:
+# - batch mode: K of whole 128-key tiles, without logical length pointers; group mode: 1024
+#   keys a batch on average or more (seqlen_k is the packed total, compared in 64 bits);
+# - heads stored one after another (stride_q == hdim_q, nhead_stride_q above it) under a
+#   mask: 2048 query rows or more, or fewer 128-row blocks than CUs; and with cumulative Q
+#   lengths but no cumulative K lengths, 1024 keys or more;
+# - masks: top-left / bottom-right without a right window, with no left window or one of
+#   127 keys or more (batch mode: square, without length pointers).
 _LL = "static_cast<long long>"
 GFX125_D64_N128_CONSTRAINT = CppConstraint(
     "(t.is_group_mode ?"
@@ -2587,10 +2591,8 @@ GFX125_D64_N128_CONSTRAINT = CppConstraint(
     " (a.seqlen_k > 0 && a.seqlen_k % 128 == 0"
     " && a.seqlen_q_ptr == nullptr && a.seqlen_k_ptr == nullptr))"
     " && (!(a.stride_q == a.hdim_q && a.nhead_stride_q > a.hdim_q) ||"
-    " ((t.mask_type == mask_enum::no_mask ?"
-    f" ({_LL}(a.seqlen_k) >= {_LL}(2048) * (t.is_group_mode ? a.batch : 1)"
-    f" || {_LL}(get_num_blocks(128)) <= {_LL}(2) * num_cus) :"
-    " (a.max_seqlen_q >= 2048 || get_num_blocks(128) < num_cus))"
+    " ((t.mask_type == mask_enum::no_mask"
+    " || a.max_seqlen_q >= 2048 || get_num_blocks(128) < num_cus)"
     " && (t.mask_type == mask_enum::no_mask || a.cu_seqlen_q_ptr == nullptr"
     " || a.cu_seqlen_k_ptr != nullptr || a.seqlen_k >= 1024)))"
     " && (t.mask_type == mask_enum::no_mask ||"
@@ -2623,13 +2625,10 @@ GFX125_D128_SCHED_M64_CONSTRAINT = CppConstraint(
     " || (get_num_blocks(128) <= num_cus && a.max_seqlen_q >= 2048 && a.window_size_left < 0)"
 )
 
-# GenericAttentionMask causal has a different measured crossover from the
-# simplified mask. Its non-local specialization must not accept finite windows.
+# The generic mask_impl's causal instances of those tiles: no window (their mask bounds
+# keys on the right only), from 4096 query rows on.
 GFX125_D64_N128_GENERIC_CAUSAL_CONSTRAINT = CppConstraint(
-    "a.window_size_left < 0 && a.window_size_right == 0"
-    " && (a.max_seqlen_q >= 8192 ||"
-    " (a.max_seqlen_q >= 4096"
-    f" && {_LL}(get_num_blocks(128)) <= {_LL}(8) * num_cus))"
+    "a.window_size_left < 0 && a.window_size_right == 0 && a.max_seqlen_q >= 4096"
 )
 
 
