@@ -710,6 +710,7 @@ TEST(QrTdmCausalMapping, CausalOverridePrecedesUniformLengthCheck)
         EXPECT_EQ((capture<128, true>(2, 1, 3, -1, 0, 128, 128, true, pointer)), expected);
 }
 
+template <typename Kernel = ScheduledMappingKernel>
 std::vector<int> capture_scheduled(bool bhsd,
                                    int tiles            = 4,
                                    int ratio            = 1,
@@ -720,7 +721,6 @@ std::vector<int> capture_scheduled(bool bhsd,
                                        ck_tile::GenericAttentionMaskEnum::MASK_FROM_TOP_LEFT,
                                    int right = 0)
 {
-    using Kernel = ScheduledMappingKernel;
     typename Kernel::Kargs args{};
     args.hdim_q = args.hdim_v = 128;
     args.seqlen_q = args.seqlen_k = tiles * 128;
@@ -823,29 +823,8 @@ TEST(QrTdmCausalMapping, ScheduledLseXcdCausalMatchesNonLseXcdCausal)
     {
         constexpr int batches = 32;
         constexpr int tiles   = 8;
-        typename ScheduledLseMappingKernel::Kargs args{};
-        args.hdim_q = args.hdim_v = 128;
-        args.seqlen_q = args.seqlen_k = tiles * 128;
-        args.num_head_q = args.num_head_q_total = 2;
-        args.nhead_ratio_qk                     = 1;
-        args.stride_q                           = bhsd ? 128 : 256;
-        args.nhead_stride_q                     = bhsd ? args.seqlen_q * 128 : 128;
-        args.window_size_left                   = -1;
-        args.window_size_right                  = 0;
-        args.mask_type        = ck_tile::GenericAttentionMaskEnum::MASK_FROM_TOP_LEFT;
-        const auto grid       = ScheduledLseMappingKernel::GridSize(batches, 2, args.seqlen_q, 128);
-        std::vector<int> actual(batches * 2 * tiles * 4);
-        ck_tile::DeviceMem device(actual.size() * sizeof(int));
-        hipLaunchKernelGGL(capture_mapping<ScheduledLseMappingKernel>,
-                           grid,
-                           dim3(32),
-                           0,
-                           0,
-                           args,
-                           static_cast<int*>(device.GetDeviceBuffer()));
-        EXPECT_EQ(hipGetLastError(), hipSuccess);
-        device.FromDevice(actual.data());
-        EXPECT_EQ(actual, capture_scheduled(bhsd, tiles, 1, 0, batches));
+        EXPECT_EQ((capture_scheduled<ScheduledLseMappingKernel>(bhsd, tiles, 1, 0, batches)),
+                  capture_scheduled(bhsd, tiles, 1, 0, batches));
     }
 }
 
@@ -1014,8 +993,7 @@ TEST(QrTdmCausalMapping, ScheduledFiniteLeftGqaRetainsItsFallbacks)
               expected_head_major_xcd_segments(260, tiles));
     EXPECT_EQ(capture_scheduled(true, tiles, 2, 1, 260, 127, mask),
               expected_batch_local(260, tiles));
-    EXPECT_EQ(capture_scheduled(true, 1, 2, 0, 260, 127, mask),
-              expected_batch_local(260, 1));
+    EXPECT_EQ(capture_scheduled(true, 1, 2, 0, 260, 127, mask), expected_batch_local(260, 1));
     EXPECT_EQ(capture_scheduled(false, tiles, 2, 0, batches, 127, mask),
               expected_head_major_xcd_segments(batches, tiles));
 }

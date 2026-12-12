@@ -3533,113 +3533,117 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, D128M256ThreeSlotDenseDispatchAndRingLoops)
     constexpr int kHeadsK = 2;
     const ck_tile::stream_config stream{nullptr, false, 1, 0, 1};
 
-    // 1. Batch-mode generated dispatch above 16384 K crossover (8 CUs -> 1 * 4 * ceil(300/256) = 8 blocks)
+    // 1. Batch-mode generated dispatch above 16384 K crossover (8 CUs -> 1 * 4 * ceil(300/256) = 8
+    // blocks)
     //    with partial Q (Sq=300 -> 1 LO/HI tile + partial second tile) and uneven K=16385.
-    for(bool lse : {false, true})
+    for(bool bhsd : {false, true})
     {
-        const std::vector<int32_t> q_lens{300};
-        const std::vector<int32_t> k_lens{16385};
-        const std::vector<int32_t> q_starts{0, 300};
-        const std::vector<int32_t> k_starts{0, 16385};
-        const Layout q_layout(1, kHeadsQ, 300, kDim, false, false);
-        const Layout k_layout(1, kHeadsK, 16385, kDim, false, false);
-        const Layout v_layout(1, kHeadsK, 16385, kDim, false, false);
-        const Layout o_layout(1, kHeadsQ, 300, kDim, false, false);
-        const Layout lse_layout(1, kHeadsQ, 300, 1, true, false);
-        const auto q       = MakeInput(q_layout, q_lens, q_starts, kHeadsQ, kDim, false, 0);
-        const auto k       = MakeInput(k_layout, k_lens, k_starts, kHeadsK, kDim, false, 1);
-        const auto v       = MakeInput(v_layout, k_lens, k_starts, kHeadsK, kDim, false, 2);
-        const auto q_float = Decode(q);
-        const auto k_float = Decode(k);
-        const auto v_float = Decode(v);
-        const float nan    = std::numeric_limits<float>::quiet_NaN();
-        std::vector<Data> o(o_layout.elements, ck_tile::type_convert<Data>(nan));
-        std::vector<float> lse_data(lse_layout.elements, nan);
-        ck_tile::DeviceMem q_dev(q.size() * sizeof(Data)), k_dev(k.size() * sizeof(Data)),
-            v_dev(v.size() * sizeof(Data)), o_dev(o.size() * sizeof(Data)),
-            lse_dev(lse_data.size() * sizeof(float));
-        q_dev.ToDevice(q.data());
-        k_dev.ToDevice(k.data());
-        v_dev.ToDevice(v.data());
-        o_dev.ToDevice(o.data());
-        lse_dev.ToDevice(lse_data.data());
+        for(bool lse : {false, true})
+        {
+            const std::vector<int32_t> q_lens{300};
+            const std::vector<int32_t> k_lens{16385};
+            const std::vector<int32_t> q_starts{0, 300};
+            const std::vector<int32_t> k_starts{0, 16385};
+            const Layout q_layout(1, kHeadsQ, 300, kDim, bhsd, false);
+            const Layout k_layout(1, kHeadsK, 16385, kDim, bhsd, false);
+            const Layout v_layout(1, kHeadsK, 16385, kDim, bhsd, false);
+            const Layout o_layout(1, kHeadsQ, 300, kDim, bhsd, false);
+            const Layout lse_layout(1, kHeadsQ, 300, 1, true, false);
+            const auto q       = MakeInput(q_layout, q_lens, q_starts, kHeadsQ, kDim, false, 0);
+            const auto k       = MakeInput(k_layout, k_lens, k_starts, kHeadsK, kDim, false, 1);
+            const auto v       = MakeInput(v_layout, k_lens, k_starts, kHeadsK, kDim, false, 2);
+            const auto q_float = Decode(q);
+            const auto k_float = Decode(k);
+            const auto v_float = Decode(v);
+            const float nan    = std::numeric_limits<float>::quiet_NaN();
+            std::vector<Data> o(o_layout.elements, ck_tile::type_convert<Data>(nan));
+            std::vector<float> lse_data(lse_layout.elements, nan);
+            ck_tile::DeviceMem q_dev(q.size() * sizeof(Data)), k_dev(k.size() * sizeof(Data)),
+                v_dev(v.size() * sizeof(Data)), o_dev(o.size() * sizeof(Data)),
+                lse_dev(lse_data.size() * sizeof(float));
+            q_dev.ToDevice(q.data());
+            k_dev.ToDevice(k.data());
+            v_dev.ToDevice(v.data());
+            o_dev.ToDevice(o.data());
+            lse_dev.ToDevice(lse_data.data());
 
-        fmha_fwd_args args{};
-        std::string selected_kernel;
-        args.selected_kernel_name = &selected_kernel;
-        args.q_ptr                = q_dev.GetDeviceBuffer();
-        args.k_ptr                = k_dev.GetDeviceBuffer();
-        args.v_ptr                = v_dev.GetDeviceBuffer();
-        args.o_ptr                = o_dev.GetDeviceBuffer();
-        args.lse_ptr              = lse ? lse_dev.GetDeviceBuffer() : nullptr;
-        args.batch                = 1;
-        args.nhead_q              = kHeadsQ;
-        args.nhead_k              = kHeadsK;
-        args.hdim_q               = kDim;
-        args.hdim_v               = kDim;
-        args.seqlen_q             = 300;
-        args.seqlen_k             = 16385;
-        args.max_seqlen_q         = 300;
-        args.scale_s              = 0.0883883476f;
-        args.stride_q             = q_layout.row_stride;
-        args.stride_k             = k_layout.row_stride;
-        args.stride_v             = v_layout.row_stride;
-        args.stride_o             = o_layout.row_stride;
-        args.nhead_stride_q       = q_layout.head_stride;
-        args.nhead_stride_k       = k_layout.head_stride;
-        args.nhead_stride_v       = v_layout.head_stride;
-        args.nhead_stride_o       = o_layout.head_stride;
-        args.nhead_stride_lse     = lse_layout.head_stride;
-        args.batch_stride_q       = q_layout.batch_stride;
-        args.batch_stride_k       = k_layout.batch_stride;
-        args.batch_stride_v       = v_layout.batch_stride;
-        args.batch_stride_o       = o_layout.batch_stride;
-        args.batch_stride_lse     = lse_layout.batch_stride;
-        args.window_size_left     = -1;
-        args.window_size_right    = -1;
+            fmha_fwd_args args{};
+            std::string selected_kernel;
+            args.selected_kernel_name = &selected_kernel;
+            args.q_ptr                = q_dev.GetDeviceBuffer();
+            args.k_ptr                = k_dev.GetDeviceBuffer();
+            args.v_ptr                = v_dev.GetDeviceBuffer();
+            args.o_ptr                = o_dev.GetDeviceBuffer();
+            args.lse_ptr              = lse ? lse_dev.GetDeviceBuffer() : nullptr;
+            args.batch                = 1;
+            args.nhead_q              = kHeadsQ;
+            args.nhead_k              = kHeadsK;
+            args.hdim_q               = kDim;
+            args.hdim_v               = kDim;
+            args.seqlen_q             = 300;
+            args.seqlen_k             = 16385;
+            args.max_seqlen_q         = 300;
+            args.scale_s              = 0.0883883476f;
+            args.stride_q             = q_layout.row_stride;
+            args.stride_k             = k_layout.row_stride;
+            args.stride_v             = v_layout.row_stride;
+            args.stride_o             = o_layout.row_stride;
+            args.nhead_stride_q       = q_layout.head_stride;
+            args.nhead_stride_k       = k_layout.head_stride;
+            args.nhead_stride_v       = v_layout.head_stride;
+            args.nhead_stride_o       = o_layout.head_stride;
+            args.nhead_stride_lse     = lse_layout.head_stride;
+            args.batch_stride_q       = q_layout.batch_stride;
+            args.batch_stride_k       = k_layout.batch_stride;
+            args.batch_stride_v       = v_layout.batch_stride;
+            args.batch_stride_o       = o_layout.batch_stride;
+            args.batch_stride_lse     = lse_layout.batch_stride;
+            args.window_size_left     = -1;
+            args.window_size_right    = -1;
 
-        fmha_fwd_traits traits{};
-        traits.hdim_q        = kDim;
-        traits.hdim_v        = kDim;
-        traits.data_type     = kDataType;
-        traits.is_group_mode = false;
-        traits.is_v_rowmajor = true;
-        traits.mask_type     = mask_enum::no_mask;
-        traits.bias_type     = bias_enum::no_bias;
-        traits.has_lse       = lse;
-        traits.qscale_type   = quant_scale_enum::no_scale;
+            fmha_fwd_traits traits{};
+            traits.hdim_q        = kDim;
+            traits.hdim_v        = kDim;
+            traits.data_type     = kDataType;
+            traits.is_group_mode = false;
+            traits.is_v_rowmajor = true;
+            traits.mask_type     = mask_enum::no_mask;
+            traits.bias_type     = bias_enum::no_bias;
+            traits.has_lse       = lse;
+            traits.qscale_type   = quant_scale_enum::no_scale;
 
-        ck_tile::ScopedFmhaFwdTestTopologyOverride guard_8cu{8u, 1u, true};
-        ASSERT_GE(fmha_fwd(traits, args, stream), 0.0f);
-        ASSERT_EQ(hipGetLastError(), hipSuccess);
-        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
-        EXPECT_NE(selected_kernel.find("b256x128"), std::string::npos) << selected_kernel;
+            ck_tile::ScopedFmhaFwdTestTopologyOverride guard_8cu{8u, 1u, true};
+            ASSERT_GE(fmha_fwd(traits, args, stream), 0.0f);
+            ASSERT_EQ(hipGetLastError(), hipSuccess);
+            ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+            EXPECT_NE(selected_kernel.find("b256x128"), std::string::npos) << selected_kernel;
 
-        o_dev.FromDevice(o.data());
-        if(lse)
-            lse_dev.FromDevice(lse_data.data());
-        const auto o_float = Decode(o);
-        reference::Sequence ref_seq;
-        ref_seq.q                  = q_layout.View(q_float, 0);
-        ref_seq.k                  = k_layout.View(k_float, 0);
-        ref_seq.v                  = v_layout.View(v_float, 0);
-        ref_seq.query_length       = 300;
-        ref_seq.key_length         = 16385;
-        ref_seq.query_heads        = kHeadsQ;
-        ref_seq.kv_heads           = kHeadsK;
-        ref_seq.query_dimension    = kDim;
-        ref_seq.value_dimension    = kDim;
-        ref_seq.score_scale        = args.scale_s;
-        ref_seq.sampled_query_rows = {0, 127, 128, 255, 256, 299};
-        const std::vector<reference::Sequence> ref_seqs{ref_seq};
-        const auto expected = reference::Compute(ref_seqs);
-        reference::Output out{o_layout.View(o_float, 0), std::nullopt};
-        if(lse)
-            out.lse = lse_layout.View(lse_data, 0);
-        const reference::AccuracyContract contract{
-            std::is_same_v<DataTypeConfig, FmhaFwdFp16> ? 10 : 7, 128u};
-        const auto metrics = reference::Compare(ref_seqs, expected, {out}, {}, contract);
-        EXPECT_TRUE(metrics.passed);
+            o_dev.FromDevice(o.data());
+            if(lse)
+                lse_dev.FromDevice(lse_data.data());
+            const auto o_float = Decode(o);
+            reference::Sequence ref_seq;
+            ref_seq.q                  = q_layout.View(q_float, 0);
+            ref_seq.k                  = k_layout.View(k_float, 0);
+            ref_seq.v                  = v_layout.View(v_float, 0);
+            ref_seq.query_length       = 300;
+            ref_seq.key_length         = 16385;
+            ref_seq.query_heads        = kHeadsQ;
+            ref_seq.kv_heads           = kHeadsK;
+            ref_seq.query_dimension    = kDim;
+            ref_seq.value_dimension    = kDim;
+            ref_seq.score_scale        = args.scale_s;
+            ref_seq.sampled_query_rows = {0, 127, 128, 255, 256, 299};
+            const std::vector<reference::Sequence> ref_seqs{ref_seq};
+            const auto expected = reference::Compute(ref_seqs);
+            reference::Output out{o_layout.View(o_float, 0), std::nullopt};
+            if(lse)
+                out.lse = lse_layout.View(lse_data, 0);
+            const reference::AccuracyContract contract{
+                std::is_same_v<DataTypeConfig, FmhaFwdFp16> ? 10 : 7, 128u};
+            const auto metrics = reference::Compare(ref_seqs, expected, {out}, {}, contract);
+            EXPECT_TRUE(metrics.passed) << "bhsd=" << bhsd << " lse=" << lse;
+        }
     }
 
     // 2. Group-mode generated dispatch into b256x128 exercising N=0, N=1 (64, 128), N=2 (256),
@@ -4106,134 +4110,139 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, D128M256ThreeSlotMaskedCausalAndSwaDispatch)
     //    - N=3 uneven non-square (511 x 639),
     //    - empty-tile early exit (q_tile=0 of 600 x 300 bottom-right causal -> num_total_loop<=0)
     //      and partial-tile empty-row NaN guard (q_tile=1 rows 256..299 where l[i]==0),
-    //    - plus a long sequence so max_seqlen_q >= 32768 and average Q/K >= 32768.
-    for(bool lse : {false, true})
+    //    - plus a long sequence (130000 x 130100) across both unrestricted causal (-1) and wide
+    //      sliding-window attention (window_size_left = 16384).
+    for(int win_left : {-1, 16384})
     {
-        const std::vector<int32_t> q_lens{256, 511, 600, 130000};
-        const std::vector<int32_t> k_lens{128, 639, 300, 130100};
-        const int batch           = static_cast<int>(q_lens.size());
-        const auto q_starts       = Starts(q_lens);
-        const auto k_starts       = Starts(k_lens);
-        const int physical_q_rows = q_starts.back();
-        const int physical_k_rows = k_starts.back();
-        const Layout q_layout(batch, kHeadsQ, physical_q_rows, kDim, false, true);
-        const Layout k_layout(batch, kHeadsK, physical_k_rows, kDim, false, true);
-        const Layout v_layout(batch, kHeadsK, physical_k_rows, kDim, false, true);
-        const Layout o_layout(batch, kHeadsQ, physical_q_rows, kDim, false, true);
-        const Layout lse_layout(batch, kHeadsQ, physical_q_rows, 1, true, true);
-        const auto q       = MakeInput(q_layout, q_lens, q_starts, kHeadsQ, kDim, true, 0);
-        const auto k       = MakeInput(k_layout, k_lens, k_starts, kHeadsK, kDim, true, 1);
-        const auto v       = MakeInput(v_layout, k_lens, k_starts, kHeadsK, kDim, true, 2);
-        const auto q_float = Decode(q);
-        const auto k_float = Decode(k);
-        const auto v_float = Decode(v);
-        const float nan    = std::numeric_limits<float>::quiet_NaN();
-        std::vector<Data> o(o_layout.elements, ck_tile::type_convert<Data>(nan));
-        std::vector<float> lse_data(lse_layout.elements, nan);
-        ck_tile::DeviceMem q_dev(q.size() * sizeof(Data)), k_dev(k.size() * sizeof(Data)),
-            v_dev(v.size() * sizeof(Data)), o_dev(o.size() * sizeof(Data)),
-            lse_dev(lse_data.size() * sizeof(float)), qs_dev(q_starts.size() * sizeof(int32_t)),
-            ks_dev(k_starts.size() * sizeof(int32_t));
-        q_dev.ToDevice(q.data());
-        k_dev.ToDevice(k.data());
-        v_dev.ToDevice(v.data());
-        o_dev.ToDevice(o.data());
-        lse_dev.ToDevice(lse_data.data());
-        qs_dev.ToDevice(q_starts.data());
-        ks_dev.ToDevice(k_starts.data());
-
-        fmha_fwd_args args{};
-        std::string selected_kernel;
-        args.selected_kernel_name = &selected_kernel;
-        args.q_ptr                = q_dev.GetDeviceBuffer();
-        args.k_ptr                = k_dev.GetDeviceBuffer();
-        args.v_ptr                = v_dev.GetDeviceBuffer();
-        args.o_ptr                = o_dev.GetDeviceBuffer();
-        args.lse_ptr              = lse ? lse_dev.GetDeviceBuffer() : nullptr;
-        args.seqstart_q_ptr       = qs_dev.GetDeviceBuffer();
-        args.seqstart_k_ptr       = ks_dev.GetDeviceBuffer();
-        args.batch                = batch;
-        args.nhead_q              = kHeadsQ;
-        args.nhead_k              = kHeadsK;
-        args.hdim_q               = kDim;
-        args.hdim_v               = kDim;
-        args.seqlen_q             = physical_q_rows;
-        args.seqlen_k             = physical_k_rows;
-        args.max_seqlen_q         = 130000;
-        args.scale_s              = 0.0883883476f;
-        args.stride_q             = q_layout.row_stride;
-        args.stride_k             = k_layout.row_stride;
-        args.stride_v             = v_layout.row_stride;
-        args.stride_o             = o_layout.row_stride;
-        args.nhead_stride_q       = q_layout.head_stride;
-        args.nhead_stride_k       = k_layout.head_stride;
-        args.nhead_stride_v       = v_layout.head_stride;
-        args.nhead_stride_o       = o_layout.head_stride;
-        args.nhead_stride_lse     = lse_layout.head_stride;
-        args.mask_type            = static_cast<int>(mask_enum::mask_bottom_right);
-        args.window_size_left     = -1;
-        args.window_size_right    = 0;
-
-        fmha_fwd_traits traits{};
-        traits.hdim_q        = kDim;
-        traits.hdim_v        = kDim;
-        traits.data_type     = kDataType;
-        traits.is_group_mode = true;
-        traits.is_v_rowmajor = true;
-        traits.mask_type     = mask_enum::mask_bottom_right;
-        traits.bias_type     = bias_enum::no_bias;
-        traits.has_lse       = lse;
-        traits.qscale_type   = quant_scale_enum::no_scale;
-
-        ck_tile::ScopedFmhaFwdTestTopologyOverride guard_256cu{256u, 8u, true};
-        ASSERT_GE(fmha_fwd(traits, args, stream), 0.0f);
-        ASSERT_EQ(hipGetLastError(), hipSuccess);
-        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
-        EXPECT_NE(selected_kernel.find("b256x128"), std::string::npos) << selected_kernel;
-        EXPECT_NE(selected_kernel.find("_mask_"), std::string::npos) << selected_kernel;
-
-        o_dev.FromDevice(o.data());
-        if(lse)
-            lse_dev.FromDevice(lse_data.data());
-        const auto o_float = Decode(o);
-        std::vector<reference::Sequence> ref_seqs;
-        std::vector<reference::Output> outs;
-        for(int seq = 0; seq < batch; ++seq)
+        for(bool lse : {false, true})
         {
-            reference::Sequence input;
-            input.q = q_layout.View(q_float, q_layout.SequenceOffset(seq, q_starts[seq], true));
-            input.k = k_layout.View(k_float, k_layout.SequenceOffset(seq, k_starts[seq], true));
-            input.v = v_layout.View(v_float, v_layout.SequenceOffset(seq, k_starts[seq], true));
-            input.query_length    = q_lens[seq];
-            input.key_length      = k_lens[seq];
-            input.query_heads     = kHeadsQ;
-            input.kv_heads        = kHeadsK;
-            input.query_dimension = kDim;
-            input.value_dimension = kDim;
-            input.score_scale     = args.scale_s;
-            const int alignment   = k_lens[seq] - q_lens[seq];
-            input.is_masked       = [alignment](std::size_t query, std::size_t key) {
-                const auto center = static_cast<int64_t>(query) + alignment;
-                return static_cast<int64_t>(key) > center;
-            };
-            if(seq == batch - 1)
-            {
-                input.sampled_query_rows = {0, 127, 128, 255, 256, 65536, 129744, 129999};
-            }
-            ref_seqs.push_back(std::move(input));
-            reference::Output out{
-                o_layout.View(o_float, o_layout.SequenceOffset(seq, q_starts[seq], true)),
-                std::nullopt};
+            const std::vector<int32_t> q_lens{256, 511, 600, 130000};
+            const std::vector<int32_t> k_lens{128, 639, 300, 130100};
+            const int batch           = static_cast<int>(q_lens.size());
+            const auto q_starts       = Starts(q_lens);
+            const auto k_starts       = Starts(k_lens);
+            const int physical_q_rows = q_starts.back();
+            const int physical_k_rows = k_starts.back();
+            const Layout q_layout(batch, kHeadsQ, physical_q_rows, kDim, false, true);
+            const Layout k_layout(batch, kHeadsK, physical_k_rows, kDim, false, true);
+            const Layout v_layout(batch, kHeadsK, physical_k_rows, kDim, false, true);
+            const Layout o_layout(batch, kHeadsQ, physical_q_rows, kDim, false, true);
+            const Layout lse_layout(batch, kHeadsQ, physical_q_rows, 1, true, true);
+            const auto q       = MakeInput(q_layout, q_lens, q_starts, kHeadsQ, kDim, true, 0);
+            const auto k       = MakeInput(k_layout, k_lens, k_starts, kHeadsK, kDim, true, 1);
+            const auto v       = MakeInput(v_layout, k_lens, k_starts, kHeadsK, kDim, true, 2);
+            const auto q_float = Decode(q);
+            const auto k_float = Decode(k);
+            const auto v_float = Decode(v);
+            const float nan    = std::numeric_limits<float>::quiet_NaN();
+            std::vector<Data> o(o_layout.elements, ck_tile::type_convert<Data>(nan));
+            std::vector<float> lse_data(lse_layout.elements, nan);
+            ck_tile::DeviceMem q_dev(q.size() * sizeof(Data)), k_dev(k.size() * sizeof(Data)),
+                v_dev(v.size() * sizeof(Data)), o_dev(o.size() * sizeof(Data)),
+                lse_dev(lse_data.size() * sizeof(float)), qs_dev(q_starts.size() * sizeof(int32_t)),
+                ks_dev(k_starts.size() * sizeof(int32_t));
+            q_dev.ToDevice(q.data());
+            k_dev.ToDevice(k.data());
+            v_dev.ToDevice(v.data());
+            o_dev.ToDevice(o.data());
+            lse_dev.ToDevice(lse_data.data());
+            qs_dev.ToDevice(q_starts.data());
+            ks_dev.ToDevice(k_starts.data());
+
+            fmha_fwd_args args{};
+            std::string selected_kernel;
+            args.selected_kernel_name = &selected_kernel;
+            args.q_ptr                = q_dev.GetDeviceBuffer();
+            args.k_ptr                = k_dev.GetDeviceBuffer();
+            args.v_ptr                = v_dev.GetDeviceBuffer();
+            args.o_ptr                = o_dev.GetDeviceBuffer();
+            args.lse_ptr              = lse ? lse_dev.GetDeviceBuffer() : nullptr;
+            args.seqstart_q_ptr       = qs_dev.GetDeviceBuffer();
+            args.seqstart_k_ptr       = ks_dev.GetDeviceBuffer();
+            args.batch                = batch;
+            args.nhead_q              = kHeadsQ;
+            args.nhead_k              = kHeadsK;
+            args.hdim_q               = kDim;
+            args.hdim_v               = kDim;
+            args.seqlen_q             = physical_q_rows;
+            args.seqlen_k             = physical_k_rows;
+            args.max_seqlen_q         = 130000;
+            args.scale_s              = 0.0883883476f;
+            args.stride_q             = q_layout.row_stride;
+            args.stride_k             = k_layout.row_stride;
+            args.stride_v             = v_layout.row_stride;
+            args.stride_o             = o_layout.row_stride;
+            args.nhead_stride_q       = q_layout.head_stride;
+            args.nhead_stride_k       = k_layout.head_stride;
+            args.nhead_stride_v       = v_layout.head_stride;
+            args.nhead_stride_o       = o_layout.head_stride;
+            args.nhead_stride_lse     = lse_layout.head_stride;
+            args.mask_type            = static_cast<int>(mask_enum::mask_bottom_right);
+            args.window_size_left     = win_left;
+            args.window_size_right    = 0;
+
+            fmha_fwd_traits traits{};
+            traits.hdim_q        = kDim;
+            traits.hdim_v        = kDim;
+            traits.data_type     = kDataType;
+            traits.is_group_mode = true;
+            traits.is_v_rowmajor = true;
+            traits.mask_type     = mask_enum::mask_bottom_right;
+            traits.bias_type     = bias_enum::no_bias;
+            traits.has_lse       = lse;
+            traits.qscale_type   = quant_scale_enum::no_scale;
+
+            ck_tile::ScopedFmhaFwdTestTopologyOverride guard_256cu{256u, 8u, true};
+            ASSERT_GE(fmha_fwd(traits, args, stream), 0.0f);
+            ASSERT_EQ(hipGetLastError(), hipSuccess);
+            ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+            EXPECT_NE(selected_kernel.find("b256x128"), std::string::npos) << selected_kernel;
+            EXPECT_NE(selected_kernel.find("_mask_"), std::string::npos) << selected_kernel;
+
+            o_dev.FromDevice(o.data());
             if(lse)
-                out.lse =
-                    lse_layout.View(lse_data, lse_layout.SequenceOffset(seq, q_starts[seq], true));
-            outs.push_back(out);
+                lse_dev.FromDevice(lse_data.data());
+            const auto o_float = Decode(o);
+            std::vector<reference::Sequence> ref_seqs;
+            std::vector<reference::Output> outs;
+            for(int seq = 0; seq < batch; ++seq)
+            {
+                reference::Sequence input;
+                input.q = q_layout.View(q_float, q_layout.SequenceOffset(seq, q_starts[seq], true));
+                input.k = k_layout.View(k_float, k_layout.SequenceOffset(seq, k_starts[seq], true));
+                input.v = v_layout.View(v_float, v_layout.SequenceOffset(seq, k_starts[seq], true));
+                input.query_length    = q_lens[seq];
+                input.key_length      = k_lens[seq];
+                input.query_heads     = kHeadsQ;
+                input.kv_heads        = kHeadsK;
+                input.query_dimension = kDim;
+                input.value_dimension = kDim;
+                input.score_scale     = args.scale_s;
+                const int alignment   = k_lens[seq] - q_lens[seq];
+                input.is_masked       = [alignment, win_left](std::size_t query, std::size_t key) {
+                    const auto center = static_cast<int64_t>(query) + alignment;
+                    const auto col    = static_cast<int64_t>(key);
+                    return (win_left >= 0 && col < center - win_left) || col > center;
+                };
+                if(seq == batch - 1)
+                {
+                    input.sampled_query_rows = {0, 127, 128, 255, 256, 65536, 129744, 129999};
+                }
+                ref_seqs.push_back(std::move(input));
+                reference::Output out{
+                    o_layout.View(o_float, o_layout.SequenceOffset(seq, q_starts[seq], true)),
+                    std::nullopt};
+                if(lse)
+                    out.lse = lse_layout.View(lse_data,
+                                              lse_layout.SequenceOffset(seq, q_starts[seq], true));
+                outs.push_back(out);
+            }
+            const auto expected = reference::Compute(ref_seqs);
+            const reference::AccuracyContract contract{
+                std::is_same_v<DataTypeConfig, FmhaFwdFp16> ? 10 : 7, 128u};
+            const auto metrics = reference::Compare(ref_seqs, expected, outs, {}, contract);
+            EXPECT_TRUE(metrics.passed) << "lse=" << lse << " win_left=" << win_left;
         }
-        const auto expected = reference::Compute(ref_seqs);
-        const reference::AccuracyContract contract{
-            std::is_same_v<DataTypeConfig, FmhaFwdFp16> ? 10 : 7, 128u};
-        const auto metrics = reference::Compare(ref_seqs, expected, outs, {}, contract);
-        EXPECT_TRUE(metrics.passed) << "lse=" << lse;
     }
 }
 

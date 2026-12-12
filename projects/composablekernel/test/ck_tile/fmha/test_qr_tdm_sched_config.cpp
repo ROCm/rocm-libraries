@@ -541,21 +541,22 @@ TEST(QrTdmSchedM256StreamOrder, EligibilityBijectionXccLocalityAndCausalBalance)
                 {
                     const FmhaFwdWorkgroup wg{hx, ty, bz};
                     const index_t lin = FmhaFwdLinearWorkgroupId(grid, wg);
-                    [&]() {
-                        ASSERT_GE(lin, 0);
-                        ASSERT_LT(static_cast<std::size_t>(lin), total);
-                    }();
-                    const auto idx                    = mapper(grid, wg, r);
+                    EXPECT_GE(lin, 0);
+                    EXPECT_LT(static_cast<std::size_t>(lin), total);
+                    if(lin < 0 || static_cast<std::size_t>(lin) >= total)
+                        continue;
+                    const auto idx                     = mapper(grid, wg, r);
                     out[static_cast<std::size_t>(lin)] = idx;
-                    [&]() {
-                        ASSERT_GE(idx.q_tile, 0);
-                        ASSERT_LT(idx.q_tile, t);
-                        EXPECT_EQ(idx.v_tile, 0);
-                        ASSERT_GE(idx.head, 0);
-                        ASSERT_LT(idx.head, h);
-                        ASSERT_GE(idx.batch, 0);
-                        ASSERT_LT(idx.batch, b);
-                    }();
+                    EXPECT_GE(idx.q_tile, 0);
+                    EXPECT_LT(idx.q_tile, t);
+                    EXPECT_EQ(idx.v_tile, 0);
+                    EXPECT_GE(idx.head, 0);
+                    EXPECT_LT(idx.head, h);
+                    EXPECT_GE(idx.batch, 0);
+                    EXPECT_LT(idx.batch, b);
+                    if(idx.q_tile < 0 || idx.q_tile >= t || idx.head < 0 || idx.head >= h ||
+                       idx.batch < 0 || idx.batch >= b)
+                        continue;
                     ++seen[static_cast<std::size_t>((idx.batch * h + idx.head) * t + idx.q_tile)];
                 }
             }
@@ -598,8 +599,7 @@ TEST(QrTdmSchedM256StreamOrder, EligibilityBijectionXccLocalityAndCausalBalance)
     {
         const std::uint32_t xcc = l & 7u;
         const std::uint32_t cu  = (l >> 3u) & 31u;
-        const std::uint32_t lx =
-            (FmhaFwdGroupWgpL2Config::kLogicalXccFromDispatchSlotLut >> (xcc * 4u)) & 7u;
+        const std::uint32_t lx  = FmhaFwdGroupWgpL2Config::DecodeLogicalXcc(xcc);
         EXPECT_EQ(dense_64k[l].batch, 0);
         EXPECT_EQ(dense_64k[l].head, 0);
         EXPECT_EQ(dense_64k[l].q_tile, static_cast<index_t>(lx * 32u + cu));
