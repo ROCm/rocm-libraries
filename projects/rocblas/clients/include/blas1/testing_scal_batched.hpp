@@ -22,6 +22,7 @@
 
 #pragma once
 
+#include "scal_diagnostics.hpp"
 #include "testing_common.hpp"
 
 template <typename T, typename U = T>
@@ -85,6 +86,7 @@ void testing_scal_batched(const Arguments& arg)
     // Allocate host memory
     HOST_MEMCHECK(host_batch_vector<T>, hx, (N, incx, batch_count));
     HOST_MEMCHECK(host_batch_vector<T>, hx_gold, (N, incx, batch_count));
+    HOST_MEMCHECK(host_batch_vector<T>, hx_orig, (N, incx, batch_count)); // ROCBLAS-1467 diag
     HOST_MEMCHECK(host_vector<U>, halpha, (batch_count, alpha_stride));
 
     // Allocate device memory
@@ -97,6 +99,7 @@ void testing_scal_batched(const Arguments& arg)
     rocblas_init_vector(hx, arg, rocblas_client_alpha_sets_nan, true);
 
     hx_gold.copy_from(hx);
+    hx_orig.copy_from(hx); // ROCBLAS-1467 diag: unscaled input
 
     // copy data from CPU to device
     // 1. User intermediate arrays to access device memory from host
@@ -190,10 +193,25 @@ void testing_scal_batched(const Arguments& arg)
         }
         cpu_time_used = get_time_us_no_sync() - cpu_time_used;
 
+        // ROCBLAS-1467 diag: accessors used by scal_diag::report
+        auto diag_cpu   = [&](int64_t b) { return (const T*)hx_gold[b]; };
+        auto diag_gpu   = [&](int64_t b) { return (const T*)hx[b]; };
+        auto diag_orig  = [&](int64_t b) { return (const T*)hx_orig[b]; };
+        auto diag_alpha = [&](int64_t b) { return halpha[b * alpha_stride]; };
+
         if(arg.pointer_mode_host && !ab_striding)
         {
             if(arg.unit_check)
             {
+                scal_diag::report<T, U>("scal_batched",
+                                        "host_ptr_mode",
+                                        N,
+                                        incx,
+                                        batch_count,
+                                        diag_cpu,
+                                        diag_gpu,
+                                        diag_orig,
+                                        diag_alpha);
                 unit_check_general<T>(1, N, incx, hx_gold, hx, batch_count);
             }
             if(arg.norm_check)
@@ -210,6 +228,44 @@ void testing_scal_batched(const Arguments& arg)
 
             if(arg.unit_check)
             {
+                if(scal_diag::report<T, U>("scal_batched",
+                                           "device_ptr_mode",
+                                           N,
+                                           incx,
+                                           batch_count,
+                                           diag_cpu,
+                                           diag_gpu,
+                                           diag_orig,
+                                           diag_alpha))
+                {
+                    // ROCBLAS-1467 diag: sync and copy again to separate "kernel never
+                    // wrote" from "first device->host copy was stale".
+                    CHECK_HIP_ERROR(hipDeviceSynchronize());
+                    HOST_MEMCHECK(host_batch_vector<T>, hx_recopy, (N, incx, batch_count));
+                    CHECK_HIP_ERROR(hx_recopy.transfer_from(dx));
+                    scal_diag::report<T, U>(
+                        "scal_batched",
+                        "device_ptr_mode_recopy",
+                        N,
+                        incx,
+                        batch_count,
+                        diag_cpu,
+                        [&](int64_t b) { return (const T*)hx_recopy[b]; },
+                        diag_orig,
+                        diag_alpha,
+                        true);
+                    scal_diag::report_device_pointer_array("scal_batched", dx);
+                    scal_diag::report_readback_paths<T, U>(
+                        "scal_batched",
+                        handle,
+                        N,
+                        incx,
+                        batch_count,
+                        [&](int64_t b) { return (T*)dx[rocblas_int(b)]; },
+                        diag_cpu,
+                        diag_orig,
+                        diag_alpha);
+                }
                 unit_check_general<T>(1, N, incx, hx_gold, hx, batch_count);
             }
             if(arg.norm_check)

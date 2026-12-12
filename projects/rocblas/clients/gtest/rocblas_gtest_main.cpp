@@ -27,6 +27,7 @@
 #include "rocblas_test.hpp"
 #include "test_cleanup.hpp"
 
+#include "blas1/scal_diagnostics.hpp" // ROCBLAS-1467 diag
 #include "client_omp.hpp"
 #include "client_utility.hpp"
 
@@ -317,6 +318,8 @@ int main(int argc, char** argv)
 
     // Set test device
     rocblas_set_test_device();
+
+    scal_diag::print_env("startup"); // ROCBLAS-1467 diag
 
     rocblas_print_usage_warning();
 
