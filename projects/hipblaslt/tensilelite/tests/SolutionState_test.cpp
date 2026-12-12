@@ -471,6 +471,7 @@ TEST(SolutionState, RecordFromDerivedState)
     EXPECT_EQ(type.mxBlockA, 0);
     EXPECT_EQ(type.mxTypeA, rocisa::DataType::Float);
     EXPECT_EQ(type.mxScaleFormat, 0);
+    EXPECT_EQ(type.fp6PreShuffle, 0);
 
     auto const& size = solution->sizeMapping;
     EXPECT_EQ(size.staggerU, 0);
@@ -769,6 +770,15 @@ TEST(SolutionState, SizeMappingOptionalsFollowTheState)
     EXPECT_FALSE(size.BufferLoad);
     EXPECT_TRUE(size.BufferStore);
     EXPECT_EQ(size.WavefrontSize, 64);
+}
+
+TEST(SolutionState, Fp6PreShuffleFollowsTheState)
+{
+    StateOptions options;
+    options.extraTexts = {{"Fp6PreShuffle", "Panel16K128"}};
+    EXPECT_EQ(build(options)->problemType.fp6PreShuffle, 1);
+    options.extraTexts = {{"Fp6PreShuffle", "Tile16K128"}};
+    EXPECT_EQ(build(options)->problemType.fp6PreShuffle, 0);
 }
 
 TEST(SolutionState, IdealsKeyNamesTheFailure)

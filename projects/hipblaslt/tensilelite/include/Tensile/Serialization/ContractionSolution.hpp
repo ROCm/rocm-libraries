@@ -350,6 +350,7 @@ namespace TensileLite
                 // mxScaleFormat is mapped as optional so logic files that omit it
                 // (e.g. non-MX problems) deserialize cleanly with the default 0 = NoSwizzle.
                 iot::mapOptional(io, "mxScaleFormat", s.mxScaleFormat);
+                iot::mapOptional(io, "fp6PreShuffle", s.fp6PreShuffle);
             }
 
             const static bool flow = false;

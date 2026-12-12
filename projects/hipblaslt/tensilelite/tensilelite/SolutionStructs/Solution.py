@@ -1822,8 +1822,8 @@ class Solution(collections.abc.Mapping):
                    "UseSubtileImpl=1 fp6 requires both operands 6-bit")
             return
           if state["ProblemType"][f"SwizzleTensor{tc}"]:
-            # Panel16K128 keeps each 16-row MFMA tile contiguous, so any macro
-            # tile reads it; the tensor itself must be whole 16-row panels.
+            # Either Fp6PreShuffle keeps each 16-row MFMA tile contiguous, so
+            # any macro tile reads it; the tensor itself must be whole 16-row tiles.
             key = "AssertFree0ElementMultiple" if tc == 'A' else "AssertFree1ElementMultiple"
             state[key] = max(state[key], TILE16_ROWS)
           # fp6 has a tail loop only at DepthU 512 under PGR1 (line planes and

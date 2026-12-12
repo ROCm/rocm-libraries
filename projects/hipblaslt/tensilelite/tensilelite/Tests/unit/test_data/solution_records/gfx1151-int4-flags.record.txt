@@ -132,6 +132,7 @@ problemType.mxBlockFreeB=1
 problemType.mxTypeA="E8"
 problemType.mxTypeB="E8"
 problemType.mxScaleFormat=0
+problemType.fp6PreShuffle=0
 problemType.fusedA2A="Disabled"
 problemType.stochasticRounding=false
 customKernel.name="RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT64x160x64_MI16x16x1_gfx1151"

@@ -1289,6 +1289,13 @@ namespace TensileLite
             return 0;
         }
 
+        // Contractions.fp6PreShuffleId: a name it does not know is Tile16K128.
+        int fp6PreShuffleId(Dict const& d)
+        {
+            auto const* value = d.find("Fp6PreShuffle");
+            return value && value->isText("Panel16K128") ? 1 : 0;
+        }
+
         // Contractions.ProblemPredicate.CompoundPredicates.
         std::vector<std::shared_ptr<ProblemPredicate>>
             compoundPredicates(Dict const& state, ProblemType const& problemType)
@@ -1848,6 +1855,7 @@ namespace TensileLite
         rv->problemType  = problemType.record;
 
         rv->problemType.mxScaleFormat = mxScaleFormatId(d);
+        rv->problemType.fp6PreShuffle = fp6PreShuffleId(d);
 
         rv->problemPredicate = problemPredicateFromState(d, problemType);
         rv->taskPredicate    = taskPredicateFromState(d);

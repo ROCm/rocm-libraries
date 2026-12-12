@@ -26,7 +26,7 @@ from functools import lru_cache
 
 from ..Common.Constants import MAX_FILENAME_LENGTH
 from ..Common.RequiredParameters import getRequiredParametersMin, getRequiredParametersFull
-from ..Common.Utilities import isMxf4SubtilePath, printWarning, storeCachelineAlignEnabled
+from ..Common.Utilities import isMxf4SubtilePath, isSubtileC0C1Tensor, printWarning, storeCachelineAlignEnabled
 from ..Common.ValidParameters import parseStinkyTofuRegisterAllocation
 
 from .Problem import ProblemType
@@ -242,6 +242,12 @@ def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInterna
     # three values still map to three distinct names.
     if not state.get("LDSTrStoreShuffle", 0):
       requiredParametersTemp.discard("LDSTrStoreShuffle")
+
+    # Only pre-shuffled fp6 operands read Fp6PreShuffle, and the default
+    # (Tile16K128) is the layout before the parameter, so its name is unchanged.
+    if state.get("Fp6PreShuffle", "Tile16K128") == "Tile16K128" \
+        or not any(isSubtileC0C1Tensor(state, tc) for tc in "AB"):
+      requiredParametersTemp.discard("Fp6PreShuffle")
 
     # PostLoopStoreInNll changes codegen only when it is ON, and
     # assignPostLoopStoreInNll resolves it independently of isMxf4SubtilePath -- an

@@ -1394,6 +1394,10 @@ validParameters = { # we need to make sure this matches develop
     # archCaps["HasMXScaleSwizzle"].
     "MXScaleFormat": ["Auto", "NoSwizzle", "HostPreSwizzle", "InMemorySwizzle",
                       "HostPreSwizzle128x4"],
+    # Block order of a pre-shuffled fp6 operand of the gfx950 subtile path
+    # (Common/Utilities.py TILE16_*): "Tile16K128" K step major, "Panel16K128"
+    # panel major like the other types.  Other kernels ignore it.
+    "Fp6PreShuffle": ["Tile16K128", "Panel16K128"],
     # How A/MXSA and B/MXSB are loaded from VRAM to LDS.
     # User-facing values:
     #   "TDM":         tensor_load_to_lds (requires asmCaps["HasTDM"]; today always implies

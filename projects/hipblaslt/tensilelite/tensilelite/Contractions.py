@@ -116,7 +116,7 @@ class ProblemType:
                  'highPrecisionAccumulate', 'useInitialStridesAB', 'useInitialStridesCD', 'stridedBatched', 'groupedGemm',
                  'useGradient', 'activationType', 'activationArgLength', 'activationComputeDataType', 'activationNoGuard',
                  'sparse', 'f32XdlMathOp', 'supportDeviceUserArguments', 'outputAmaxD', 'outputPeerD', 'swizzleTensorA', 'swizzleTensorB', 'metadataLayout',
-                 'mxBlockA', 'mxBlockB', 'mxBlockFreeA', 'mxBlockFreeB', 'mxTypeA', 'mxTypeB', 'mxScaleFormat', 'fusedA2A', 'stochasticRounding']
+                 'mxBlockA', 'mxBlockB', 'mxBlockFreeA', 'mxBlockFreeB', 'mxTypeA', 'mxTypeB', 'mxScaleFormat', 'fp6PreShuffle', 'fusedA2A', 'stochasticRounding']
     @classmethod
     def FromOriginalState(cls, d):
         indices = [None]*d['TotalIndices']
@@ -367,8 +367,9 @@ class ProblemType:
         rv.mxBlockFreeB = d.get('MXBlockFreeB', 1)
         rv.mxTypeA = DataType(d['DataTypeMXSA']) if 'DataTypeMXSA' in d else DataType(0)
         rv.mxTypeB = DataType(d['DataTypeMXSB']) if 'DataTypeMXSB' in d else DataType(0)
-        # mxScaleFormat is a Solution-level parameter and is populated by
-        # Solution.FromOriginalState, which has access to the parent dict.
+        # mxScaleFormat and fp6PreShuffle are Solution-level parameters, populated
+        # by Solution.FromOriginalState, which has access to the parent dict.
+        rv.fp6PreShuffle = 0
 
         rv.metadataLayout = 0
         if 'MetadataLayout' in d:
@@ -544,6 +545,16 @@ MX_SCALE_FORMAT_IDS = {
 
 def mxScaleFormatId(state):
     return MX_SCALE_FORMAT_IDS.get(state.get("MXScaleFormat", "NoSwizzle"), 0)
+
+# Integer ids of the Fp6PreShuffle values, as the C++ ProblemType reads them
+# (include/Tensile/ContractionSolution.hpp). Append only.
+FP6_PRE_SHUFFLE_IDS = {
+    "Tile16K128": 0,
+    "Panel16K128": 1,
+}
+
+def fp6PreShuffleId(state):
+    return FP6_PRE_SHUFFLE_IDS.get(state.get("Fp6PreShuffle", "Tile16K128"), 0)
 
 # Serialized names of the C++ ScalarValue enum, keyed by AssertAlphaValue values.
 ASSERT_ALPHA_VALUE_NAMES = {1: "1"}
@@ -1359,6 +1370,8 @@ class Solution:
         # Plumb it onto problemType so the host can read it post-solution-pick.
         # The values are TensileLite::MXScaleFormat (include/Tensile/MXScaleFormat.hpp).
         rv.problemType.mxScaleFormat = mxScaleFormatId(d)
+        # Likewise the block order of pre-shuffled fp6 operands, for the host to stage.
+        rv.problemType.fp6PreShuffle = fp6PreShuffleId(d)
 
         rv.problemPredicate = ProblemPredicate.FromOriginalState(d, rv.problemType)
         rv.taskPredicate = TaskPredicate.FromOriginalState(d, rv.problemType)

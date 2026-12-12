@@ -294,6 +294,7 @@ namespace
         add("problemType.mxTypeA", jsonType(problem.mxTypeA));
         add("problemType.mxTypeB", jsonType(problem.mxTypeB));
         add("problemType.mxScaleFormat", jsonNumber(problem.mxScaleFormat));
+        add("problemType.fp6PreShuffle", jsonNumber(problem.fp6PreShuffle));
         add("problemType.fusedA2A", jsonString(ToString(problem.fusedA2A)));
         add("problemType.stochasticRounding", jsonBool(problem.stochasticRounding));
 

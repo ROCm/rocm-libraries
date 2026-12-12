@@ -132,6 +132,7 @@ problemType.mxBlockFreeB=-1
 problemType.mxTypeA="E8"
 problemType.mxTypeB="E8"
 problemType.mxScaleFormat=2
+problemType.fp6PreShuffle=0
 problemType.fusedA2A="Disabled"
 problemType.stochasticRounding=false
 customKernel={}
