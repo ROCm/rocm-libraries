@@ -443,10 +443,11 @@ struct NodeMetaData
             throw std::invalid_argument("Unknown io data label given to "
                                         + ROCFFT_CURRENT_FUNCTION);
 
-        auto ret       = io == io_data_label::INPUT
-                             ? data_set_t::full_range(length, inStride, batch, iDist)
-                             : data_set_t::full_range(outputLength, outStride, batch, oDist);
-        ret.array_type = io == io_data_label::INPUT ? inArrayType : outArrayType;
+        auto ret = io == io_data_label::INPUT
+                       ? data_set_t::full_range(length, inStride, batch, iDist)
+                       : data_set_t::full_range(outputLength, outStride, batch, oDist);
+        ret.set_array_type_and_offsets(io == io_data_label::INPUT ? inArrayType : outArrayType,
+                                       {0, 0});
         ret.set_precision(precision);
         return ret;
     };
