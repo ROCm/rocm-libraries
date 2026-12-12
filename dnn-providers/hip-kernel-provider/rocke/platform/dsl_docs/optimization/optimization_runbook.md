@@ -900,6 +900,14 @@ validate K-pack lane mapping at `1e-3`, not just at `1e-2`.
 - Avoid scalar loads where vector load is possible.
 - Hoist invariant loads out of loops.
 - Reuse loaded values across multiple outputs.
+- A runtime (kernarg) stride can serialize a group of independent loads. With
+  a compile-time stride the compiler folds each row offset into the load's
+  immediate; with a runtime stride it may build each address separately and
+  wait for each load before it issues the next, one `s_waitcnt vmcnt(0)` per
+  load. Issue independent loads together, ahead of their first use, behind
+  `sched_barrier(0)` if the scheduler moves them back (§8.4), and count the
+  loop's `vmcnt(0)` waits (§11.3). Whether a compiler folds or serializes
+  depends on its version, so check each compiler you ship.
 - Use read-only cache hints if available
   (`AUX = CACHE_ALL / CACHE_GLOBAL / CACHE_STREAM / NON_TEMPORAL`).
 - Avoid replay from misalignment.
@@ -1795,6 +1803,13 @@ introspects a non-DSL reference — the rest of the layer only sees `KernelDef`s
   precomputed.
 - Register spills usually invalidate performance conclusions until
   fixed (`probe_occupancy.py` flags `spill > 0`).
+- A loop that issues several independent loads and waits `vmcnt(0)` after each
+  is serialized, not hiding latency. Count the `vmcnt(0)` waits of the steady
+  loop (the loop with the MFMAs and the fewest compares and selects; masked
+  and diagonal loops have more) and compare them with the same kernel with the
+  stride baked in, or with the feature that adds the loads switched off. Read
+  it for every compiler you ship. It is a GPU-free first look that says which
+  compilers to time; it does not say whether the waits cost time.
 - If MFMA count is higher than expected, inspect loop unrolling and
   instruction choice.
 
