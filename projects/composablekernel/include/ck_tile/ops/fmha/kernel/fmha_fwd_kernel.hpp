@@ -2239,81 +2239,132 @@ struct FmhaFwdKernel
             const index_t more_runs = kargs.num_batch - per_run * num_runs;
             const index_t run_begin = run * per_run + min(run, more_runs);
             const index_t run_end   = run_begin + per_run + (run < more_runs ? 1 : 0);
-            // A part of the run, up to a wave's lanes less one of batches: lane l holds the
-            // query and key starts of batch part + l (and the last lane the end of the part's
-            // last batch), loaded at once. Loaded in the loop, past the items' stores, they would
-            // be vector loads (the compiler cannot tell the stores leave them alone), one a
+            // What an item's views take of the arguments, the workgroup's head folded into the
+            // pointers.
+            struct ItemArgs
+            {
+                const QDataType* q_ptr;
+                const KDataType* k_ptr;
+                const VDataType* v_ptr;
+                ODataType* o_ptr;
+                LSEDataType* lse_ptr;
+                index_t stride_q;
+                index_t stride_k;
+                index_t stride_v;
+                index_t stride_o;
+                index_t hdim_q;
+                index_t hdim_v;
+            };
+            const index_t i_nhead_k = i_nhead / kargs.nhead_ratio_qk;
+            const ItemArgs head_args{
+                reinterpret_cast<const QDataType*>(kargs.q_ptr) +
+                    static_cast<long_index_t>(i_nhead) * kargs.nhead_stride_q,
+                reinterpret_cast<const KDataType*>(kargs.k_ptr) +
+                    static_cast<long_index_t>(i_nhead_k) * kargs.nhead_stride_k,
+                reinterpret_cast<const VDataType*>(kargs.v_ptr) +
+                    static_cast<long_index_t>(i_nhead_k) * kargs.nhead_stride_v,
+                reinterpret_cast<ODataType*>(kargs.o_ptr) +
+                    static_cast<long_index_t>(i_nhead) * kargs.nhead_stride_o,
+                [&]() -> LSEDataType* {
+                    if constexpr(kStoreLSE)
+                        return reinterpret_cast<LSEDataType*>(kargs.lse_ptr) +
+                               static_cast<long_index_t>(i_nhead) * kargs.nhead_stride_lse;
+                    else
+                        return nullptr;
+                }(),
+                kargs.stride_q,
+                kargs.stride_k,
+                kargs.stride_v,
+                kargs.stride_o,
+                kargs.hdim_q,
+                kargs.hdim_v};
+            constexpr index_t kArgWords = sizeof(ItemArgs) / sizeof(uint32_t);
+            static_assert(kArgWords * sizeof(uint32_t) == sizeof(ItemArgs) && kArgWords % 2 == 0);
+            // A part of the run, up to kPart batches: lane l of lane_q / lane_k holds the query
+            // / key start of batch part + l (and lane num_local the end of the part's last
+            // batch), loaded at once. Loaded in the loop, past the items' stores, they would be
+            // vector loads (the compiler cannot tell the stores leave them alone), one a
             // transfer to wait for.
-            constexpr index_t kPart = get_warp_size() - 1;
-            const index_t lane      = static_cast<index_t>(get_lane_id());
-            index_t part            = run_begin;
+            // The lanes from kArgLane on hold ItemArgs, a dword a lane (the even dwords in
+            // lane_q, the odd ones in lane_k): the items' main loops leave too few SGPRs to
+            // hold them.
+            constexpr index_t kArgLane = get_warp_size() - kArgWords / 2;
+            constexpr index_t kPart    = kArgLane - 1;
+            static_assert(kPart > 0);
+            const index_t lane = static_cast<index_t>(get_lane_id());
+            index_t part       = run_begin;
             index_t lane_q = 0, lane_k = 0;
-            // An item's views read the arguments again from the kernel's argument segment (its
-            // one argument), the pointer opaque to the compiler: kargs held in SGPRs across the
-            // items' main loops would spill most of them there.
+            {
+                uint32_t words[kArgWords];
+                __builtin_memcpy(words, &head_args, sizeof(ItemArgs));
+                static_for<0, kArgWords / 2, 1>{}([&](auto i) {
+                    if(lane == kArgLane + i)
+                    {
+                        lane_q = static_cast<index_t>(words[2 * i]);
+                        lane_k = static_cast<index_t>(words[2 * i + 1]);
+                    }
+                });
+            }
             const auto item_views = [&](index_t j) {
-                using ConstantKargs = const __attribute__((address_space(4))) Kargs;
-                ConstantKargs* kp =
-                    __builtin_bit_cast(ConstantKargs*, __builtin_amdgcn_kernarg_segment_ptr());
-                asm volatile("" : "+s"(kp));
-                const Kargs ka = *kp;
-
-                const index_t q_start   = __builtin_amdgcn_readlane(lane_q, j);
-                const index_t k_start   = __builtin_amdgcn_readlane(lane_k, j);
-                const index_t seqlen_q  = __builtin_amdgcn_readlane(lane_q, j + 1) - q_start;
-                const index_t seqlen_k  = __builtin_amdgcn_readlane(lane_k, j + 1) - k_start;
-                const index_t i_nhead_k = i_nhead / ka.nhead_ratio_qk;
-                const QDataType* q_ptr  = reinterpret_cast<const QDataType*>(ka.q_ptr) +
-                                         static_cast<long_index_t>(i_nhead) * ka.nhead_stride_q +
-                                         static_cast<long_index_t>(q_start) * ka.stride_q;
-                const KDataType* k_ptr = reinterpret_cast<const KDataType*>(ka.k_ptr) +
-                                         static_cast<long_index_t>(i_nhead_k) * ka.nhead_stride_k +
-                                         static_cast<long_index_t>(k_start) * ka.stride_k;
-                const VDataType* v_ptr = reinterpret_cast<const VDataType*>(ka.v_ptr) +
-                                         static_cast<long_index_t>(i_nhead_k) * ka.nhead_stride_v +
-                                         static_cast<long_index_t>(k_start) * ka.stride_v;
-                ODataType* o_ptr = reinterpret_cast<ODataType*>(ka.o_ptr) +
-                                   static_cast<long_index_t>(i_nhead) * ka.nhead_stride_o +
-                                   static_cast<long_index_t>(q_start) * ka.stride_o;
+                ItemArgs ia;
+                {
+                    uint32_t words[kArgWords];
+                    static_for<0, kArgWords / 2, 1>{}([&](auto i) {
+                        words[2 * i] =
+                            static_cast<uint32_t>(__builtin_amdgcn_readlane(lane_q, kArgLane + i));
+                        words[2 * i + 1] =
+                            static_cast<uint32_t>(__builtin_amdgcn_readlane(lane_k, kArgLane + i));
+                    });
+                    __builtin_memcpy(&ia, words, sizeof(ItemArgs));
+                }
+                const index_t q_start  = __builtin_amdgcn_readlane(lane_q, j);
+                const index_t k_start  = __builtin_amdgcn_readlane(lane_k, j);
+                const index_t seqlen_q = __builtin_amdgcn_readlane(lane_q, j + 1) - q_start;
+                const index_t seqlen_k = __builtin_amdgcn_readlane(lane_k, j + 1) - k_start;
+                const QDataType* q_ptr =
+                    ia.q_ptr + static_cast<long_index_t>(q_start) * ia.stride_q;
+                const KDataType* k_ptr =
+                    ia.k_ptr + static_cast<long_index_t>(k_start) * ia.stride_k;
+                const VDataType* v_ptr =
+                    ia.v_ptr + static_cast<long_index_t>(k_start) * ia.stride_v;
+                ODataType* o_ptr = ia.o_ptr + static_cast<long_index_t>(q_start) * ia.stride_o;
 
                 const auto q_dram = make_naive_tensor_view<address_space_enum::global,
                                                            memory_operation_enum::set,
                                                            amd_buffer_coherence_enum::SYSTEM_NT1>(
                     q_ptr,
-                    make_tuple(seqlen_q, ka.hdim_q),
-                    make_tuple(ka.stride_q, 1),
+                    make_tuple(seqlen_q, ia.hdim_q),
+                    make_tuple(ia.stride_q, 1),
                     number<FmhaPipeline::kAlignmentQ>{},
                     number<1>{});
                 const auto k_dram = make_naive_tensor_view<address_space_enum::global,
                                                            memory_operation_enum::set,
                                                            kPersistentKVCoherence>(
                     k_ptr,
-                    make_tuple(seqlen_k, ka.hdim_q),
-                    make_tuple(ka.stride_k, 1),
+                    make_tuple(seqlen_k, ia.hdim_q),
+                    make_tuple(ia.stride_k, 1),
                     number<FmhaPipeline::kAlignmentK>{},
                     number<1>{});
                 const auto v_dram = make_naive_tensor_view<address_space_enum::global,
                                                            memory_operation_enum::set,
                                                            kPersistentKVCoherence>(
                     v_ptr,
-                    make_tuple(seqlen_k, ka.hdim_v),
-                    make_tuple(ka.stride_v, 1),
+                    make_tuple(seqlen_k, ia.hdim_v),
+                    make_tuple(ia.stride_v, 1),
                     number<FmhaPipeline::kAlignmentV>{},
                     number<1>{});
                 const auto o_dram = make_naive_tensor_view<address_space_enum::global>(
                     o_ptr,
-                    make_tuple(seqlen_q, ka.hdim_v),
-                    make_tuple(ka.stride_o, 1),
+                    make_tuple(seqlen_q, ia.hdim_v),
+                    make_tuple(ia.stride_o, 1),
                     number<FmhaPipeline::kAlignmentOacc>{},
                     number<1>{});
                 auto lse_window = [&]() {
                     constexpr auto lse_lengths = make_tuple(number<FmhaPipeline::kM0>{});
                     if constexpr(kStoreLSE)
                     {
-                        LSEDataType* lse_ptr =
-                            reinterpret_cast<LSEDataType*>(ka.lse_ptr) +
-                            static_cast<long_index_t>(i_nhead) * ka.nhead_stride_lse + q_start;
-                        const auto lse_dram = pad_tensor_view(
+                        LSEDataType* lse_ptr = ia.lse_ptr + q_start;
+                        const auto lse_dram  = pad_tensor_view(
                             make_naive_tensor_view<address_space_enum::global>(lse_ptr,
                                                                                make_tuple(seqlen_q),
                                                                                make_tuple(1),
