@@ -1522,7 +1522,7 @@ template<class T>
 constexpr bool is_unsigned_v = is_unsigned<T>::value;
 
 template<class T>
-constexpr bool is_signed_v = is_unsigned<T>::value;
+constexpr bool is_signed_v = is_signed<T>::value;
 
 template<class T>
 constexpr bool is_scalar_v = is_scalar<T>::value;
@@ -1549,6 +1549,12 @@ static_assert(::rocprim::is_integral_v<::rocprim::int128_t>,
               "::rocprim::int128_t should be a integral type");
 static_assert(::rocprim::is_integral_v<::rocprim::uint128_t>,
               "::rocprim::uint128_t should be a integral type");
+static_assert(::rocprim::is_signed_v<int>, "int should be signed");
+static_assert(!::rocprim::is_signed_v<unsigned int>, "unsigned int should not be signed");
+static_assert(::rocprim::is_signed_v<::rocprim::int128_t>,
+              "::rocprim::int128_t should be signed");
+static_assert(!::rocprim::is_signed_v<::rocprim::uint128_t>,
+              "::rocprim::uint128_t should not be signed");
 
 END_ROCPRIM_NAMESPACE
 
