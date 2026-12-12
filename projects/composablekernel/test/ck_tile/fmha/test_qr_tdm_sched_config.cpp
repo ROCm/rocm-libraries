@@ -494,8 +494,36 @@ TYPED_TEST(QrTdmSchedM256Config, EightWaveThreeSlotLdsAndPolicyContract)
     static_assert(!BatchM256MaskKernel::kSupportsGroupWgpL2);
     static_assert(!BatchM256MaskKernel::kAllowPersistentDoubleQ);
     static_assert(!BatchM256MaskKernel::kSupportsXcdCausalOrder);
+    static_assert(!BatchM256UnmaskedKernel::FmhaPipeline::kEnableVirtualSink);
+    static_assert(!BatchM256MaskKernel::FmhaPipeline::kEnableVirtualSink);
+    static_assert(BatchD128MaskKernel::FmhaPipeline::kEnableVirtualSink);
     static_assert(sizeof(typename BatchM256MaskKernel::Kargs) ==
                   sizeof(typename BatchD128MaskKernel::Kargs));
+
+    // Default-argument M256 pipelines disable kEnableVirtualSink, so IsSupportedArgument visibly
+    // rejects non-null sink_ptr rather than ignoring finite virtual sinks at runtime.
+    alignas(16) char dummy_buf[64]{};
+    float dummy_sink = 1.0f;
+    fmha_fwd_args m256_args{};
+    m256_args.q_ptr = m256_args.k_ptr = m256_args.v_ptr = m256_args.o_ptr = dummy_buf;
+    m256_args.batch                                                       = 1;
+    m256_args.nhead_q = m256_args.nhead_k = 1;
+    m256_args.hdim_q = m256_args.hdim_v = 128;
+    m256_args.seqlen_q = m256_args.seqlen_k = m256_args.max_seqlen_q = 256;
+    m256_args.stride_q = m256_args.stride_k = m256_args.stride_v = m256_args.stride_o = 128;
+    m256_args.nhead_stride_q = m256_args.nhead_stride_k = m256_args.nhead_stride_v =
+        m256_args.nhead_stride_o                        = 256 * 128;
+    m256_args.batch_stride_q = m256_args.batch_stride_k = m256_args.batch_stride_v =
+        m256_args.batch_stride_o                        = 256 * 128;
+    m256_args.mask_type                                 = 2;
+    m256_args.window_size_left                          = -1;
+    auto [m256_ok_kargs, m256_ok_grids] =
+        fmha_fwd_create_kargs_and_grids<BatchM256MaskKernel>(m256_args);
+    EXPECT_TRUE(BatchM256MaskKernel::IsSupportedArgument(m256_ok_kargs, m256_ok_grids));
+    m256_args.sink_ptr = &dummy_sink;
+    auto [m256_sink_kargs, m256_sink_grids] =
+        fmha_fwd_create_kargs_and_grids<BatchM256MaskKernel>(m256_args);
+    EXPECT_FALSE(BatchM256MaskKernel::IsSupportedArgument(m256_sink_kargs, m256_sink_grids));
 }
 
 TEST(QrTdmSchedM256StreamOrder, EligibilityBijectionXccLocalityAndCausalBalance)

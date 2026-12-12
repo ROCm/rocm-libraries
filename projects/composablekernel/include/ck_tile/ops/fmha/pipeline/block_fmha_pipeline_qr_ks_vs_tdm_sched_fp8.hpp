@@ -89,8 +89,8 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
     static constexpr bool kHasSink           = Problem::kHasSink;
     static constexpr bool kEnableVirtualSink = EnableVirtualSink_;
     static constexpr auto QScaleEnum         = Problem::QScaleEnum;
-    static constexpr float kLog2e            = log2e_v<float>;
-    static constexpr float kInvLog2e         = static_cast<float>(1.0 / C_LOG2E);
+    static constexpr float kLog2e            = detail::kFmhaTdmLog2e;
+    static constexpr float kInvLog2e         = detail::kFmhaTdmInvLog2e;
     // Query rows fold the heads of one KV head: row = g * seqlen_q + s.
     static constexpr bool kMergeHeads = Problem::kMergeNumHeadGroupsSeqLenQ;
 
@@ -2231,8 +2231,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                         else
                             return sink_natural;
                     }();
-                    const float row_sink_log2 =
-                        kMergeHeads ? row_sink_natural * kLog2e : sink_log2;
+                    const float row_sink_log2 = kMergeHeads ? row_sink_natural * kLog2e : sink_log2;
                     float output_scale;
                     float merged_lse;
                     if(__builtin_isnan(row_sink_natural))

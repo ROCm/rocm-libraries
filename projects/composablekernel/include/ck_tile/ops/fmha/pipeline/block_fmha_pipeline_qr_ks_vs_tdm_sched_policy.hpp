@@ -102,14 +102,15 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr index_t GetWmmaSourceKeepDepth()
     {
-        // Occupancy-2 D192 M128xN64 and M128xN96 sit near the 512-VGPR 2-wave/SIMD ceiling under
-        // SimplifiedGenericAttentionMask; under GenericAttentionMask (-m generic), keeping 2
-        // instead of 3 WMMA B-slices frees 8 VGPRs so both clang 24 revisions stay within 512
-        // VGPRs with zero spills.
+        // Two-waves/SIMD scheduled tiles (occupancy-2 D192 M128x{64,96} and 8-wave D128 M256xN128)
+        // sit near the 512-VGPR ceiling under SimplifiedGenericAttentionMask; under
+        // GenericAttentionMask (-m generic), keeping 2 instead of 3 WMMA B-slices frees 8 VGPRs so
+        // clang 24 stays within 512 VGPRs with zero spills.
         constexpr index_t kDepth = (Problem::FmhaMask::IsMasking &&
                                     is_generic_attention_mask_v<typename Problem::FmhaMask> &&
-                                    Geometry::kHeadDimQK == 192 && Geometry::kM == 128 &&
-                                    (Geometry::kN == 64 || Geometry::kN == 96))
+                                    ((Geometry::kHeadDimQK == 192 && Geometry::kM == 128 &&
+                                      (Geometry::kN == 64 || Geometry::kN == 96)) ||
+                                     Geometry::kM == 256))
                                        ? 2
                                        : kDefaultWmmaSourceKeepDepth;
         static_assert((kDepth > 0) == (kDefaultWmmaSourceKeepDepth > 0),
@@ -181,7 +182,15 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
     template <typename Problem>
     CK_TILE_DEVICE static void EnterM256PvWavePriority()
     {
-        SetPhaseWavePriority<(UseCombinedPvQkKBase<Problem>() ? kQkWavePriority : kPvWavePriority)>();
+        SetPhaseWavePriority<(UseCombinedPvQkKBase<Problem>() ? kQkWavePriority
+                                                              : kPvWavePriority)>();
+    }
+
+    template <typename Problem>
+    CK_TILE_DEVICE static void EnterM256PreBarrierWavePriority()
+    {
+        if constexpr(!UseCombinedPvQkKBase<Problem>())
+            EnterPvWavePriority();
     }
 
     CK_TILE_DEVICE static void ExitMainloopWavePriority() { SetPhaseWavePriority<0>(); }
@@ -232,9 +241,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
                 // past v0), exceeding the 16-bit unsigned DS immediate offset (65,535 B); D64
                 // N256 V footprint is 256 * 80 * 2 = 40,960 B and stays on v0.
                 prepared_context.v_hi = prepared_context.v0;
-                prepared_context.v_hi.byte_address += 4 * Problem::BlockFmhaShape::kK1 *
-                                                      kVPhysicalStride *
-                                                      sizeof(typename Geometry::VDataType);
+                prepared_context.v_hi.byte_address += kMidTileVSplitBytes;
             }
             asm volatile("" : "+v"(prepared_context.qk_stage0.byte_address));
             asm volatile("" : "+v"(prepared_context.v0.byte_address));
@@ -277,22 +284,21 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
             if constexpr(kNeedsMidTileVBase)
             {
                 ctx.v_hi = ctx.v0;
-                ctx.v_hi.byte_address += 4 * Problem::BlockFmhaShape::kK1 * kVPhysicalStride *
-                                         sizeof(typename Geometry::VDataType);
+                ctx.v_hi.byte_address += kMidTileVSplitBytes;
                 asm volatile("" : "+v"(ctx.v_hi.byte_address));
             }
-            if(k_curr_ptr != nullptr)
-            {
-                auto pv_k_window = make_tile_window(
-                    k_lds_read_view,
-                    make_tuple(number<Geometry::kQkSuColumns>{}, number<Geometry::kHeadDimQK>{}),
-                    {0, 0},
-                    MakeKSuRegTileDistribution<Problem>());
-                pv_k_window.set_bottom_tensor_view_data_ptr(k_curr_ptr);
-                ctx.pv_k0 = FmhaTdmPreparedKRead::Prepare<0>(pv_k_window);
-                if constexpr(!kNeedsMidTileVBase)
-                    asm volatile("" : "+v"(ctx.pv_k0.byte_address));
-            }
+            auto pv_k_window = make_tile_window(
+                k_lds_read_view,
+                make_tuple(number<Geometry::kQkSuColumns>{}, number<Geometry::kHeadDimQK>{}),
+                {0, 0},
+                MakeKSuRegTileDistribution<Problem>());
+            pv_k_window.set_bottom_tensor_view_data_ptr(k_curr_ptr);
+            ctx.pv_k0 = FmhaTdmPreparedKRead::Prepare<0>(pv_k_window);
+            // On 8-wave M256 (512-VGPR wave budget), KeepFragmentAlive "+v" operands pack the low
+            // v0..v255 class; leaving pv_k0 unconstrained lets LLVM place it in v256..v511 while
+            // the caller's sched_barrier(0) still orders preparation ahead of PV Stage 0 WMMAs.
+            if constexpr(!kNeedsMidTileVBase && Geometry::kM != 256)
+                asm volatile("" : "+v"(ctx.pv_k0.byte_address));
         }
         return ctx;
     }
@@ -304,20 +310,89 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
                           const VTileWindow& v_curr_window)
     {
         PreparedLdsReadContext ctx{};
-        auto next_su_window = make_tile_window(
-            k_lds_read_view,
-            make_tuple(number<Geometry::kQkSuColumns>{}, number<Geometry::kHeadDimQK>{}),
-            {Geometry::kQkSuColumns, 0},
-            MakeKSuRegTileDistribution<Problem>());
-        next_su_window.set_bottom_tensor_view_data_ptr(k_curr_ptr);
-        ctx.qk_stage0 = FmhaTdmPreparedKRead::Prepare<0>(next_su_window);
-        if constexpr(UseEarlyLdsBases<Problem>())
+        if constexpr(UseCombinedPvQkKBase<Problem>())
         {
-            ctx.v0 = FmhaTdmPreparedKRead::Prepare<0>(v_curr_window);
-            asm volatile("" : "+v"(ctx.qk_stage0.byte_address));
-            asm volatile("" : "+v"(ctx.v0.byte_address));
+            (void)v_curr_window;
+            auto pv_k_window = make_tile_window(
+                k_lds_read_view,
+                make_tuple(number<Geometry::kQkSuColumns>{}, number<Geometry::kHeadDimQK>{}),
+                {0, 0},
+                MakeKSuRegTileDistribution<Problem>());
+            pv_k_window.set_bottom_tensor_view_data_ptr(k_curr_ptr);
+            ctx.pv_k0 = FmhaTdmPreparedKRead::Prepare<0>(pv_k_window);
+        }
+        else
+        {
+            auto next_su_window = make_tile_window(
+                k_lds_read_view,
+                make_tuple(number<Geometry::kQkSuColumns>{}, number<Geometry::kHeadDimQK>{}),
+                {Geometry::kQkSuColumns, 0},
+                MakeKSuRegTileDistribution<Problem>());
+            next_su_window.set_bottom_tensor_view_data_ptr(k_curr_ptr);
+            ctx.qk_stage0 = FmhaTdmPreparedKRead::Prepare<0>(next_su_window);
+            if constexpr(UseEarlyLdsBases<Problem>())
+            {
+                ctx.v0 = FmhaTdmPreparedKRead::Prepare<0>(v_curr_window);
+                asm volatile("" : "+v"(ctx.qk_stage0.byte_address));
+                asm volatile("" : "+v"(ctx.v0.byte_address));
+            }
         }
         return ctx;
+    }
+
+    template <typename Problem, typename KTileView, typename VTileWindow>
+    CK_TILE_DEVICE static PreparedLdsReadContext
+    PrepareChainedQkSlotLdsReads(const PreparedLdsReadContext& prev_pv_ctx,
+                                 const KTileView& k_lds_read_view,
+                                 typename Geometry::KDataType* k_curr_ptr,
+                                 const VTileWindow& v_curr_window)
+    {
+        if constexpr(UseCombinedPvQkKBase<Problem>())
+        {
+            (void)k_lds_read_view;
+            (void)k_curr_ptr;
+            (void)v_curr_window;
+            PreparedLdsReadContext ctx{};
+            ctx.pv_k0 = prev_pv_ctx.pv_k0;
+            return ctx;
+        }
+        else
+        {
+            (void)prev_pv_ctx;
+            EnterQkWavePriority();
+            const auto ctx =
+                PrepareQkSlotLdsReads<Problem>(k_lds_read_view, k_curr_ptr, v_curr_window);
+            __builtin_amdgcn_sched_barrier(0);
+            return ctx;
+        }
+    }
+
+    template <index_t Stage, typename Problem, typename KTileWindow>
+    CK_TILE_DEVICE static void AdvanceQkWindowBeforeStage(KTileWindow& k_lds_su_read_window)
+    {
+        if constexpr(Stage < Geometry::kQkStages - 1 && !UseCombinedPvQkKBase<Problem>())
+        {
+            move_tile_window(k_lds_su_read_window, {Geometry::kQkSuColumns, 0});
+        }
+        else
+        {
+            (void)k_lds_su_read_window;
+        }
+    }
+
+    template <index_t Stage, typename Problem, typename VTileWindow>
+    CK_TILE_DEVICE static void AdvanceQkSlotLdsReadsAfterStage(PreparedLdsReadContext& ctx,
+                                                               const VTileWindow& v_curr_window)
+    {
+        if constexpr(Stage == 0 && UseCombinedPvQkKBase<Problem>())
+        {
+            ctx.v0 = FmhaTdmPreparedKRead::Prepare<0>(v_curr_window);
+        }
+        else
+        {
+            (void)ctx;
+            (void)v_curr_window;
+        }
     }
 
     template <index_t Stage>
@@ -578,7 +653,6 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
     template <index_t Stage,
               typename Mode,
               typename Problem,
-              bool ReusePvK0Base = false,
               typename BlockGemm,
               typename CBlockTensor,
               typename ABlockTensor,
@@ -605,8 +679,10 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
         constexpr bool kUsePreparedTailBase =
             Stage == Geometry::kQkStages - 1 &&
             Mode::SelectedPolicy::template UseEarlyLdsBases<Problem>();
+        constexpr bool kReusePvK0Base =
+            Mode::SelectedPolicy::template UseCombinedPvQkKBase<Problem>();
         constexpr index_t kExtraKByteOffset =
-            (kUseAffineKRead && ReusePvK0Base)
+            (kUseAffineKRead && kReusePvK0Base)
                 ? (Stage + 1) * Geometry::kQkSuColumns * kKPhysicalStride *
                       static_cast<index_t>(sizeof(typename Geometry::KDataType))
                 : 0;
@@ -614,7 +690,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
         const auto affine_k0 = [&]() {
             if constexpr(kUseAffineKRead)
             {
-                if constexpr(ReusePvK0Base)
+                if constexpr(kReusePvK0Base)
                 {
                     static_assert(kKFootprintBytes <= 65535);
                     return prepared_context.pv_k0;
