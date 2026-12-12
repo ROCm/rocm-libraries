@@ -1069,6 +1069,16 @@ namespace
         {
             return m_vdata[tensor].pristine.begin()->second.cpuInput.valid.get();
         }
+        void* gpuSyncPtr() const
+        {
+            auto idx = static_cast<size_t>(ContractionProblemGemm::TENSOR::Synchronizer);
+            return (idx < m_gpuPtrs.size()) ? m_gpuPtrs[idx] : nullptr;
+        }
+        size_t gpuSyncBytes(ContractionProblemGemm const& problem) const
+        {
+            return problem.tensors()[ContractionProblemGemm::TENSOR::Synchronizer]
+                .totalAllocatedBytes();
+        }
     };
 
     bool deviceIsGfx950()
@@ -1659,10 +1669,6 @@ TEST(DataInitializationMXFastPath, Gfx1250InMemorySwizzleCacheHitMatchesExpected
         return false;
     };
 
-    // Prepare CPU inputs before selecting a solution.
-    dataInit.preProblem(problem);
-    dataInit.prepareCPUInputs(problem);
-
     // Compute the expected gfx1250 scale bytes from the host staging path
     // (client format 1, kernel format 1 → HostPreSwizzle): these are the
     // reference bytes the InMemorySwizzle path must match.
@@ -1691,7 +1697,14 @@ TEST(DataInitializationMXFastPath, Gfx1250InMemorySwizzleCacheHitMatchesExpected
         return std::make_pair(std::move(a), std::move(b));
     }();
 
-    // First eval: format-2 (InMemorySwizzle) solution → must take the slow path.
+    // Prepare GPU inputs before selecting a solution, as main.cpp does.
+    dataInit.preProblem(problem);
+    dataInit.prepareCPUInputs(problem);
+    TensileLite::Client::g_timingBuffer.clear();
+    dataInit.prepareGPUInputs(problem);
+    EXPECT_TRUE(hasSlowPath()) << "pre-solution prepareGPUInputs should take the slow path";
+
+    // First format-2 (InMemorySwizzle) solution → slow path (format changed from -1).
     ContractionSolution solution1;
     setMXSolution(solution1, /*mxScaleFormat=*/2, /*miK=*/128);
     dataInit.preSolution(&solution1);
@@ -1705,7 +1718,7 @@ TEST(DataInitializationMXFastPath, Gfx1250InMemorySwizzleCacheHitMatchesExpected
     EXPECT_EQ(scalesB1, expectedScales.second) << "slow-path B scales must match expected layout";
     dataInit.postSolution();
 
-    // Second eval: different format-2 solution, same problem → cache hit.
+    // Second format-2 solution, same problem → cache hit.
     ContractionSolution solution2;
     setMXSolution(solution2, /*mxScaleFormat=*/2, /*miK=*/64);
     dataInit.preSolution(&solution2);
@@ -1720,6 +1733,184 @@ TEST(DataInitializationMXFastPath, Gfx1250InMemorySwizzleCacheHitMatchesExpected
     dataInit.postSolution();
 
     dataInit.postProblem();
+}
+
+// With output validation and --check-synchronizer both off, the Synchronizer
+// buffer must still be zeroed before a kernel that may use it.  Dirtying it
+// before a cache hit exercises the fast path's conditional memset.
+TEST(DataInitializationMXFastPath, SynchronizerResetOnCacheHit)
+{
+    int deviceCount = 0;
+    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
+        GTEST_SKIP() << "No HIP device";
+
+    auto args = makeMXLaunchArgs({{128, 128, 1, 512}});
+    setOption(args, "num-elements-to-validate", 0);
+    setOption(args, "check-synchronizer", false);
+    TensileLite::Client::ClientProblemFactory factory(args);
+    useGfx1250ScaleDescriptors(factory);
+    MXReuseProbe dataInit(args, factory);
+    dataInit.useGfx1250ScaleLayout();
+    auto*       problem = factory.problems()[0].get();
+    auto const& gemm    = dynamic_cast<ContractionProblemGemm const&>(*problem);
+
+    TimingCapture capture(true);
+
+    auto hasSlowPath = [] {
+        for(auto const& rec : TensileLite::Client::g_timingBuffer)
+            if(std::string(rec.category).find("gpu_input_prep_slow_path") != std::string::npos)
+                return true;
+        return false;
+    };
+
+    // First eval: slow path populates everything.
+    // Use globalAccumulation=3 (MBSK) to make solutionMayUseSynchronizer() return true.
+    ContractionSolution syncUser;
+    setMXSolution(syncUser, /*mxScaleFormat=*/2, /*miK=*/128);
+    syncUser.sizeMapping.globalAccumulation = 3;
+    dataInit.preProblem(problem);
+    dataInit.preSolution(&syncUser);
+    TensileLite::Client::g_timingBuffer.clear();
+    dataInit.prepareGPUInputs(problem);
+    ASSERT_TRUE(hasSlowPath());
+    dataInit.postSolution();
+
+    size_t syncBytes = dataInit.gpuSyncBytes(gemm);
+    void*  syncPtr   = dataInit.gpuSyncPtr();
+    if(syncBytes == 0 || syncPtr == nullptr)
+        GTEST_SKIP() << "No Synchronizer buffer allocated for this problem";
+
+    // Dirty the Synchronizer.
+    std::vector<uint8_t> sentinel(syncBytes, 0xAB);
+    HIP_CHECK_EXC(hipMemcpy(syncPtr, sentinel.data(), syncBytes, hipMemcpyHostToDevice));
+
+    // Cache hit with a Synchronizer-using solution: must clear the buffer.
+    dataInit.preSolution(&syncUser);
+    TensileLite::Client::g_timingBuffer.clear();
+    dataInit.prepareGPUInputs(problem);
+    EXPECT_FALSE(hasSlowPath()) << "second eval should take the fast path";
+    auto afterStreamK = readDevice(syncPtr, syncBytes);
+    EXPECT_EQ(afterStreamK, std::vector<uint8_t>(syncBytes, 0))
+        << "Synchronizer-using solution must zero the buffer on a cache hit";
+    dataInit.postSolution();
+
+    // Dirty again.
+    HIP_CHECK_EXC(hipMemcpy(syncPtr, sentinel.data(), syncBytes, hipMemcpyHostToDevice));
+
+    // Cache hit with a plain solution: must leave the buffer untouched.
+    ContractionSolution plain;
+    setMXSolution(plain, /*mxScaleFormat=*/2, /*miK=*/128);
+    dataInit.preSolution(&plain);
+    TensileLite::Client::g_timingBuffer.clear();
+    dataInit.prepareGPUInputs(problem);
+    EXPECT_FALSE(hasSlowPath()) << "plain eval should also take the fast path";
+    auto afterPlain = readDevice(syncPtr, syncBytes);
+    EXPECT_EQ(afterPlain, sentinel)
+        << "plain solution must leave the Synchronizer untouched on a cache hit";
+    dataInit.postSolution();
+
+    dataInit.postProblem();
+}
+
+// Mode-1 rotation with output validation: D in slot 1 must be restored to its
+// initial bytes after prepareGPUInputs, even on a cache hit.  With validation
+// off, the same configuration must still take the fast path.
+TEST(DataInitializationMXFastPath, RotationMode1OutputResetWithValidation)
+{
+    int deviceCount = 0;
+    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
+        GTEST_SKIP() << "No HIP device";
+
+    // Mode-1 rotation with validation.
+    auto args = makeFloatUploadArgs();
+    setOption(args, "rotating-buffer-size", 2);
+    setOption(args, "rotating-buffer-mode", 1);
+    setOption(args, "num-elements-to-validate", -1);
+    TensileLite::Client::ClientProblemFactory factory(args);
+    UploadCacheProbe                          init(args, factory);
+    auto const& problem = dynamic_cast<ContractionProblemGemm const&>(*factory.problems()[0]);
+
+    TimingCapture capture(true);
+
+    auto hasSlowPath = [] {
+        for(auto const& rec : TensileLite::Client::g_timingBuffer)
+            if(std::string(rec.category).find("gpu_input_prep_slow_path") != std::string::npos)
+                return true;
+        return false;
+    };
+
+    // First eval: slow path.
+    init.prepareCPUInputs(problem);
+    TensileLite::Client::g_timingBuffer.clear();
+    auto inputs = init.prepareGPUInputs(problem);
+    ASSERT_TRUE(hasSlowPath()) << "first eval must take the slow path";
+
+    auto rotated = init.prepareRotatingGPUOutput(3, &problem, inputs, nullptr);
+    ASSERT_GE(rotated.size(), 2u) << "need at least slot 0 and slot 1";
+
+    // Read slot 1's D initial bytes.
+    auto const* gi0 = dynamic_cast<TensileLite::ContractionInputs const*>(rotated[0].get());
+    auto const* gi1 = dynamic_cast<TensileLite::ContractionInputs const*>(rotated[1].get());
+    ASSERT_NE(gi0, nullptr);
+    ASSERT_NE(gi1, nullptr);
+    size_t dBytes = problem.d().totalAllocatedBytes();
+    auto   slot1Initial = readDevice(gi1->d, dBytes);
+
+    // Dirty slot 1's D.
+    std::vector<uint8_t> junk(dBytes, 0xCD);
+    HIP_CHECK_EXC(hipMemcpy(const_cast<void*>(gi1->d), junk.data(), dBytes, hipMemcpyHostToDevice));
+
+    // Second eval with validation on: rotation mode 1 forces slow path,
+    // which copies D from slot 0 to slot 1, restoring it.
+    TensileLite::Client::g_timingBuffer.clear();
+    init.prepareGPUInputs(problem);
+    EXPECT_TRUE(hasSlowPath())
+        << "rotation mode 1 with validation should force the slow path";
+    auto slot1Restored = readDevice(gi1->d, dBytes);
+    EXPECT_EQ(slot1Restored, slot1Initial)
+        << "slot 1 D must be restored to initial bytes after slow-path preparation";
+}
+
+TEST(DataInitializationMXFastPath, RotationMode1FastPathWithoutValidation)
+{
+    int deviceCount = 0;
+    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
+        GTEST_SKIP() << "No HIP device";
+
+    // Mode-1 rotation without validation. Use problem-independent init
+    // (Random) so !m_problemDependentData makes the fast path eligible.
+    auto args = makeMinimalClientArgs(0);
+    for(auto const* name : {"type", "a-type", "b-type", "c-type", "d-type",
+                            "compute-input-type-A", "compute-input-type-B"})
+        setOption(args, name, rocisa::DataType::Float);
+    setOption(args, "problem-size", std::vector<std::vector<size_t>>{{16, 24, 1, 32}});
+    setOption(args, "rotating-buffer-size", 2);
+    setOption(args, "rotating-buffer-mode", 1);
+    setOption(args, "num-elements-to-validate", 0);
+    TensileLite::Client::ClientProblemFactory factory(args);
+    UploadCacheProbe                          init(args, factory);
+    auto const& problem = dynamic_cast<ContractionProblemGemm const&>(*factory.problems()[0]);
+
+    TimingCapture capture(true);
+
+    auto hasSlowPath = [] {
+        for(auto const& rec : TensileLite::Client::g_timingBuffer)
+            if(std::string(rec.category).find("gpu_input_prep_slow_path") != std::string::npos)
+                return true;
+        return false;
+    };
+
+    // First eval: slow path.
+    init.prepareCPUInputs(problem);
+    TensileLite::Client::g_timingBuffer.clear();
+    init.prepareGPUInputs(problem);
+    ASSERT_TRUE(hasSlowPath()) << "first eval must take the slow path";
+
+    // Second eval: validation off → fast path even with rotation mode 1.
+    TensileLite::Client::g_timingBuffer.clear();
+    init.prepareGPUInputs(problem);
+    EXPECT_FALSE(hasSlowPath())
+        << "rotation mode 1 without validation should take the fast path";
 }
 
 // When a solution changes useSubtileImpl, the K-padding of the swizzled
@@ -2821,6 +3012,15 @@ TEST(DataInitializationSwizzle, UploadsTheStagedLayoutForAAndB)
     ASSERT_TRUE(gemm.swizzleTensorA());
     ASSERT_TRUE(gemm.swizzleTensorB());
 
+    TimingCapture capture(true);
+
+    auto hasSlowPath = [] {
+        for(auto const& rec : TensileLite::Client::g_timingBuffer)
+            if(std::string(rec.category).find("gpu_input_prep_slow_path") != std::string::npos)
+                return true;
+        return false;
+    };
+
     // Helper: verify GPU bytes match the expected staged layout for A and B.
     auto verifyTensors = [&](TensileLite::ContractionInputs const* gemmInputs,
                              char const*                            label) {
@@ -2845,7 +3045,9 @@ TEST(DataInitializationSwizzle, UploadsTheStagedLayoutForAAndB)
     dataInit.preProblem(problem);
     dataInit.preSolution(&solution);
     {
+        TensileLite::Client::g_timingBuffer.clear();
         auto const  inputs = dataInit.prepareGPUInputs(problem);
+        EXPECT_TRUE(hasSlowPath()) << "pass 0 should take the slow path";
         auto const* gi     = dynamic_cast<TensileLite::ContractionInputs const*>(inputs.get());
         ASSERT_NE(gi, nullptr);
         verifyTensors(gi, "pass 0 (staging miss)");
@@ -2854,7 +3056,9 @@ TEST(DataInitializationSwizzle, UploadsTheStagedLayoutForAAndB)
     // Pass 1: GPU-side fast path — returns cached GPU buffers without entering
     // copySwizzledToGPUBuffer, so the staging cache is not consulted.
     {
+        TensileLite::Client::g_timingBuffer.clear();
         auto const  inputs = dataInit.prepareGPUInputs(problem);
+        EXPECT_FALSE(hasSlowPath()) << "pass 1 should take the fast path";
         auto const* gi     = dynamic_cast<TensileLite::ContractionInputs const*>(inputs.get());
         ASSERT_NE(gi, nullptr);
         verifyTensors(gi, "pass 1 (GPU fast path)");
@@ -2868,7 +3072,9 @@ TEST(DataInitializationSwizzle, UploadsTheStagedLayoutForAAndB)
     dataInit.preProblem(problem);
     dataInit.preSolution(&solution);
     {
+        TensileLite::Client::g_timingBuffer.clear();
         auto const  inputs = dataInit.prepareGPUInputs(problem);
+        EXPECT_TRUE(hasSlowPath()) << "pass 2 should take the slow path";
         auto const* gi     = dynamic_cast<TensileLite::ContractionInputs const*>(inputs.get());
         ASSERT_NE(gi, nullptr);
         verifyTensors(gi, "pass 2 (staging cache hit)");
