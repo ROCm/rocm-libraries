@@ -204,6 +204,54 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     target_compile_definitions(hip_kernel_provider_integration_tests
         PRIVATE HIPKERNELPROVIDER_FLYDSL_SDPA_ARCHS="${_flydsl_sdpa_archs}"
     )
+    # The FMA implicit-GEMM conv forward engine ships from
+    # descriptors/rocKE/conv_fwd_fma_igemm/.
+    hkp_product_offers_engine(_hkp_conv_fwd_fma_igemm_bundle
+                              "hipkernel:ConvFwdFmaIgemm")
+    if(_hkp_conv_fwd_fma_igemm_bundle)
+        target_sources(hip_kernel_provider_integration_tests PRIVATE
+            kernel_ingestor_engine/IntegrationGpuConvFwdFmaIgemm.cpp
+        )
+        target_compile_definitions(hip_kernel_provider_integration_tests
+            PRIVATE HKP_TEST_CONV_FWD_FMA_IGEMM=1
+        )
+    endif()
+    # The FMA implicit-GEMM conv + bias forward engine ships from
+    # descriptors/rocKE/conv_fwd_bias_fma_igemm/.
+    hkp_product_offers_engine(_hkp_conv_fwd_bias_fma_igemm_bundle
+                              "hipkernel:ConvFwdBiasFmaIgemm")
+    if(_hkp_conv_fwd_bias_fma_igemm_bundle)
+        target_sources(hip_kernel_provider_integration_tests PRIVATE
+            kernel_ingestor_engine/IntegrationGpuConvFwdBiasFmaIgemm.cpp
+        )
+        target_compile_definitions(hip_kernel_provider_integration_tests
+            PRIVATE HKP_TEST_CONV_FWD_BIAS_FMA_IGEMM=1
+        )
+    endif()
+    # The FMA implicit-GEMM conv + bias + activation forward engine ships from
+    # descriptors/rocKE/conv_fwd_bias_act_fma_igemm/.
+    hkp_product_offers_engine(_hkp_conv_fwd_bias_act_fma_igemm_bundle
+                              "hipkernel:ConvFwdBiasActFmaIgemm")
+    if(_hkp_conv_fwd_bias_act_fma_igemm_bundle)
+        target_sources(hip_kernel_provider_integration_tests PRIVATE
+            kernel_ingestor_engine/IntegrationGpuConvFwdBiasActFmaIgemm.cpp
+        )
+        target_compile_definitions(hip_kernel_provider_integration_tests
+            PRIVATE HKP_TEST_CONV_FWD_BIAS_ACT_FMA_IGEMM=1
+        )
+    endif()
+    # The FMA implicit-GEMM conv + residual forward engine ships from
+    # descriptors/rocKE/conv_fwd_residual_fma_igemm/.
+    hkp_product_offers_engine(_hkp_conv_fwd_residual_fma_igemm_bundle
+                              "hipkernel:ConvFwdResidualFmaIgemm")
+    if(_hkp_conv_fwd_residual_fma_igemm_bundle)
+        target_sources(hip_kernel_provider_integration_tests PRIVATE
+            kernel_ingestor_engine/IntegrationGpuConvFwdResidualFmaIgemm.cpp
+        )
+        target_compile_definitions(hip_kernel_provider_integration_tests
+            PRIVATE HKP_TEST_CONV_FWD_RESIDUAL_FMA_IGEMM=1
+        )
+    endif()
     # The paged-K/V suite of the RDNA prefill engine, gated like the knob suites; it
     # GTEST_SKIPs on devices the engine's objects are not built for.
     hkp_product_offers_engine(_hkp_rdna_attention_bundle "hipkernel:Gfx1151WmmaAttention")

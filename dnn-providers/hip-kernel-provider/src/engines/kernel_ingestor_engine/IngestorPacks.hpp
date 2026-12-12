@@ -350,6 +350,20 @@ void registerGfx1151WmmaAttentionDecodeSymbols(
     hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 void resetGfx1151WmmaAttentionDecodeModuleCache();
 
+/// @see packs/ConvFwdFmaIgemmNative.cpp
+void registerConvFwdFmaIgemmSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
+void resetConvFwdFmaIgemmModuleCache();
+/// @see packs/ConvFwdBiasFmaIgemmNative.cpp
+void registerConvFwdBiasFmaIgemmSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
+void resetConvFwdBiasFmaIgemmModuleCache();
+/// @see packs/ConvFwdBiasActFmaIgemmNative.cpp
+void registerConvFwdBiasActFmaIgemmSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
+void resetConvFwdBiasActFmaIgemmModuleCache();
+/// @see packs/ConvFwdResidualFmaIgemmNative.cpp
+void registerConvFwdResidualFmaIgemmSymbols(
+    hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
+void resetConvFwdResidualFmaIgemmModuleCache();
+
 /// @see packs/ConvDgradAotNative.cpp, which serves both engines
 /// (hipkernel:Gfx950ConvDgradAot, hipkernel:Gfx1250ConvDgradAot)
 void registerGfx950ConvDgradAotSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);

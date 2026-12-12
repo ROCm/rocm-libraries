@@ -49,6 +49,22 @@
       }
     },
     {
+      "module": "kernels.common.conv_fwd_fma_igemm",
+      "builder": "build_conv_fwd_fma_igemm",
+      "parameters": [
+        ["spec", "POSITIONAL_OR_KEYWORD", "required"],
+        ["arch", "KEYWORD_ONLY", "optional"]
+      ],
+      "returns": "rocke.core.ir.KernelDef",
+      "spec": "kernels.common.conv_fwd_fma_igemm.ConvFwdFmaIgemmSpec",
+      "predicates": {
+        "supports_conv_fwd_fma_igemm": [
+          ["spec", "POSITIONAL_OR_KEYWORD", "required"],
+          ["arch", "KEYWORD_ONLY", "optional"]
+        ]
+      }
+    },
+    {
       "module": "kernels.gfx1151.wmma_fmha_decode",
       "builder": "build_wmma_fmha_decode",
       "parameters": [
@@ -336,6 +352,15 @@
       "split_c": ["int", "optional"],
       "prefetch_rows": ["int", "optional"],
       "w_fold": ["int", "optional"]
+    },
+    "kernels.common.conv_fwd_fma_igemm.ConvFwdFmaIgemmSpec": {
+      "dtype": ["str", "optional"],
+      "channels_last": ["bool", "optional"],
+      "tile_n": ["int", "optional"],
+      "has_bias": ["bool", "optional"],
+      "has_act": ["bool", "optional"],
+      "has_residual": ["bool", "optional"],
+      "name": ["str", "optional"]
     },
     "kernels.gfx1151.wmma_fmha_decode.WmmaFmhaDecodeSpec": {
       "head_size": ["int", "required"],

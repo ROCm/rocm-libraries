@@ -1162,6 +1162,137 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
             "gfx1250, so its census is not registered.")
     endif()
 
+    # Census for the conv forward pack, hipkernel:ConvFwdFmaIgemm, at every
+    # listed arch this configuration packs it for.
+    set(_hkp_conv_fwd_fma_igemm_arches "")
+    foreach(_arch IN ITEMS gfx1100 gfx1151 gfx1201)
+        hkp_product_ships_engine_for_arch(_hkp_ships "hipkernel:ConvFwdFmaIgemm" ${_arch})
+        if(_hkp_ships)
+            list(APPEND _hkp_conv_fwd_fma_igemm_arches ${_arch})
+        endif()
+    endforeach()
+    if(_hkp_conv_fwd_fma_igemm_arches)
+        hkp_register_census_tests(
+            TARGET hip_kernel_provider_census_tests
+            PACK_NAME product
+            ARCHES ${_hkp_conv_fwd_fma_igemm_arches}
+            SUITES TestConvFwdFmaIgemmPacks
+            EXPECTED_CASES
+                LoadsExactlyTheEmittedPacks
+                LoadsExactlyTheEmittedKernels
+                EveryLoadedDescriptorCoversTheRequestedArch
+                EveryKernelDeclaresTheEmittedRuntimeSourceKind
+                DeclaresTheConfiguredSdkVersion
+                ExposesTheConfiguredKnobs
+                RanksThroughItsRegisteredScoreSymbol
+                CarriesNoGraphScopedMatcher
+                CarriesExactlyOneSharedKernelScopedMatcher
+        )
+    else()
+        message(STATUS
+            "hkp: this configuration does not ship hipkernel:ConvFwdFmaIgemm for "
+            "gfx1100, gfx1151 or gfx1201, so its census is not registered.")
+    endif()
+
+    # Census for the conv + bias forward pack, hipkernel:ConvFwdBiasFmaIgemm,
+    # at every listed arch this configuration packs it for.
+    set(_hkp_conv_fwd_bias_fma_igemm_arches "")
+    foreach(_arch IN ITEMS gfx1100 gfx1151 gfx1201)
+        hkp_product_ships_engine_for_arch(_hkp_ships "hipkernel:ConvFwdBiasFmaIgemm"
+                                          ${_arch})
+        if(_hkp_ships)
+            list(APPEND _hkp_conv_fwd_bias_fma_igemm_arches ${_arch})
+        endif()
+    endforeach()
+    if(_hkp_conv_fwd_bias_fma_igemm_arches)
+        hkp_register_census_tests(
+            TARGET hip_kernel_provider_census_tests
+            PACK_NAME product
+            ARCHES ${_hkp_conv_fwd_bias_fma_igemm_arches}
+            SUITES TestConvFwdBiasFmaIgemmPacks
+            EXPECTED_CASES
+                LoadsExactlyTheEmittedPacks
+                LoadsExactlyTheEmittedKernels
+                EveryLoadedDescriptorCoversTheRequestedArch
+                EveryKernelDeclaresTheEmittedRuntimeSourceKind
+                DeclaresTheConfiguredSdkVersion
+                ExposesTheConfiguredKnobs
+                RanksThroughItsRegisteredScoreSymbol
+                CarriesNoGraphScopedMatcher
+                CarriesExactlyOneSharedKernelScopedMatcher
+        )
+    else()
+        message(STATUS
+            "hkp: this configuration does not ship hipkernel:ConvFwdBiasFmaIgemm "
+            "for gfx1100, gfx1151 or gfx1201, so its census is not registered.")
+    endif()
+
+    # Census for the conv + bias + activation forward pack, hipkernel:ConvFwdBiasActFmaIgemm,
+    # at every listed arch this configuration packs it for.
+    set(_hkp_conv_fwd_bias_act_fma_igemm_arches "")
+    foreach(_arch IN ITEMS gfx1100 gfx1151 gfx1201)
+        hkp_product_ships_engine_for_arch(_hkp_ships "hipkernel:ConvFwdBiasActFmaIgemm"
+                                          ${_arch})
+        if(_hkp_ships)
+            list(APPEND _hkp_conv_fwd_bias_act_fma_igemm_arches ${_arch})
+        endif()
+    endforeach()
+    if(_hkp_conv_fwd_bias_act_fma_igemm_arches)
+        hkp_register_census_tests(
+            TARGET hip_kernel_provider_census_tests
+            PACK_NAME product
+            ARCHES ${_hkp_conv_fwd_bias_act_fma_igemm_arches}
+            SUITES TestConvFwdBiasActFmaIgemmPacks
+            EXPECTED_CASES
+                LoadsExactlyTheEmittedPacks
+                LoadsExactlyTheEmittedKernels
+                EveryLoadedDescriptorCoversTheRequestedArch
+                EveryKernelDeclaresTheEmittedRuntimeSourceKind
+                DeclaresTheConfiguredSdkVersion
+                ExposesTheConfiguredKnobs
+                RanksThroughItsRegisteredScoreSymbol
+                CarriesNoGraphScopedMatcher
+                CarriesExactlyOneSharedKernelScopedMatcher
+        )
+    else()
+        message(STATUS
+            "hkp: this configuration does not ship hipkernel:ConvFwdBiasActFmaIgemm "
+            "for gfx1100, gfx1151 or gfx1201, so its census is not registered.")
+    endif()
+
+    # Census for the conv + residual forward pack, hipkernel:ConvFwdResidualFmaIgemm,
+    # at every listed arch this configuration packs it for.
+    set(_hkp_conv_fwd_residual_fma_igemm_arches "")
+    foreach(_arch IN ITEMS gfx1100 gfx1151 gfx1201)
+        hkp_product_ships_engine_for_arch(_hkp_ships "hipkernel:ConvFwdResidualFmaIgemm"
+                                          ${_arch})
+        if(_hkp_ships)
+            list(APPEND _hkp_conv_fwd_residual_fma_igemm_arches ${_arch})
+        endif()
+    endforeach()
+    if(_hkp_conv_fwd_residual_fma_igemm_arches)
+        hkp_register_census_tests(
+            TARGET hip_kernel_provider_census_tests
+            PACK_NAME product
+            ARCHES ${_hkp_conv_fwd_residual_fma_igemm_arches}
+            SUITES TestConvFwdResidualFmaIgemmPacks
+            EXPECTED_CASES
+                LoadsExactlyTheEmittedPacks
+                LoadsExactlyTheEmittedKernels
+                EveryLoadedDescriptorCoversTheRequestedArch
+                EveryKernelDeclaresTheEmittedRuntimeSourceKind
+                DeclaresTheConfiguredSdkVersion
+                ExposesTheConfiguredKnobs
+                RanksThroughItsRegisteredScoreSymbol
+                CarriesNoGraphScopedMatcher
+                CarriesExactlyOneSharedKernelScopedMatcher
+        )
+    else()
+        message(STATUS
+            "hkp: this configuration does not ship hipkernel:ConvFwdResidualFmaIgemm "
+            "for gfx1100, gfx1151 or gfx1201, so its census is not registered.")
+    endif()
+
 endif()
 
 clang_tidy_check(hip_kernel_provider_tests)

@@ -19,14 +19,19 @@ under `HIPKERNELPROVIDER_ENABLE_TESTS`. It holds the rocKE bundles below, plus
 | `rocKE/gfx950_conv_fwd_aot/` | `hipkernel:Gfx950ConvFwdAot` | `packs/Gfx950ConvFwdNative.cpp` |
 | `rocKE/gfx950_conv_dgrad_aot/` | `hipkernel:Gfx950ConvDgradAot` | `packs/ConvDgradAotNative.cpp` |
 | `rocKE/gfx1250_conv_dgrad_aot/` | `hipkernel:Gfx1250ConvDgradAot` | `packs/ConvDgradAotNative.cpp` (shared with gfx950) |
+| `rocKE/conv_fwd_fma_igemm/` | `hipkernel:ConvFwdFmaIgemm` | `packs/ConvFwdFmaIgemmNative.cpp` (shares `packs/ConvFmaIgemmCommon.cpp`, `packs/ConvFmaIgemm.cpp`) |
+| `rocKE/conv_fwd_bias_fma_igemm/` | `hipkernel:ConvFwdBiasFmaIgemm` | `packs/ConvFwdBiasFmaIgemmNative.cpp` (shares `packs/ConvFmaIgemmCommon.cpp`, `packs/ConvFmaIgemm.cpp`) |
+| `rocKE/conv_fwd_bias_act_fma_igemm/` | `hipkernel:ConvFwdBiasActFmaIgemm` | `packs/ConvFwdBiasActFmaIgemmNative.cpp` (shares `packs/ConvFmaIgemmCommon.cpp`, `packs/ConvFmaIgemm.cpp`, `packs/ConvFmaIgemmFusedEpilogue.cpp`) |
+| `rocKE/conv_fwd_residual_fma_igemm/` | `hipkernel:ConvFwdResidualFmaIgemm` | `packs/ConvFwdResidualFmaIgemmNative.cpp` (shares `packs/ConvFmaIgemmCommon.cpp`, `packs/ConvFmaIgemm.cpp`, `packs/ConvFmaIgemmFusedEpilogue.cpp`) |
 
 The `gfx950_attention_dense`, `gfx950_attention_unified_2d`, `gfx950_attention_unified_3d`,
 `gfx942_attention_unified_2d`, `gfx942_attention_unified_3d`, `gfx942_attention_dense`,
 `gfx950_conv_fwd_aot`, `gfx950_conv_dgrad_aot` and `gfx1250_conv_dgrad_aot` KDPs are stored in
 DVC (see [Large rocKE files live in DVC](#large-rocke-files-live-in-dvc) below) and declare
-gfx950, gfx942 or gfx1250 only; `gfx1151_wmma_attention` and `gfx1151_wmma_attention_decode`
-KDPs are in
-git and declare the gfx11 and gfx12 RDNA targets. The two conv dgrad bundles also carry
+gfx950, gfx942 or gfx1250 only; the `gfx1151_wmma_attention` and `gfx1151_wmma_attention_decode`
+KDPs are in git and declare the gfx11 and gfx12 RDNA targets, and the
+`conv_fwd_*fma_igemm` KDPs are in git and declare gfx1100, gfx1151 and gfx1201.
+The two conv dgrad bundles also carry
 a small KDP in git, `<arch>_conv_dgrad_aot_table_upload.kdp.json`. It holds one `hip`
 kernel built from the bundle's own `ConvDgradTableUpload.cpp`, which
 writes an implicit-GEMM plan's record tables into the caller's workspace. The kernel and its
@@ -39,12 +44,20 @@ walk) and whose GPU targets include an arch its KDP declares; for gfx950, gfx942
 gfx1250 the DVC KDPs must also have been pulled. `gfx950_conv_fwd_aot`'s heuristic model is
 described in `docs/gfx950_conv_fwd/aot_instances.md`.
 
-The two gfx1151 engines declare engine knobs in their UEDs (set in the IngestorGenerator
+The two gfx1151 attention engines declare engine knobs in their UEDs (set in the IngestorGenerator
 configs, not by hand): the prefill bundle `rocKE/gfx1151_wmma_attention/` declares
 `head_size` and `head_size_v`, and the decode bundle `rocKE/gfx1151_wmma_attention_decode/`
 declares `head_size`. A knob value is the bucket width a kernel serves, not an exact size,
 which keeps the knob tuple of every co-admitted kernel distinct. A pin that matches no
 kernel is refused. The tile size (`block_m`) is not a knob.
+
+The four `conv_fwd_*fma_igemm` bundles lower one rocKE kernel family,
+`kernels/common/conv_fwd_fma_igemm.py`, one bundle per fused graph shape: convolution,
+convolution + bias, convolution + (bias) + activation, and the convolution graphs that
+end in a residual add. Each holds one kernel per data type, memory layout and output
+tile width, built with the epilogues its graph shape needs. Their descriptors are
+generated from the IngestorGenerator configs `configs/conv_fwd_*fma_igemm.yaml`;
+edit the config and regenerate rather than editing the JSON.
 
 `FlyDSL/<op>/`, one bundle per op, whose kernels are **pre-built** and stored beside
 their descriptors under `FlyDSL/<op>/<target>/`, as `kind: "hsaco"` UKDs inline in
