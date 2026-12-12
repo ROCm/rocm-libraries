@@ -305,8 +305,16 @@ target_link_libraries(miopen_plugin_private PUBLIC ${MIOPEN_PROVIDER_MIOPEN_LIB}
 add_library(miopen_plugin SHARED $<TARGET_OBJECTS:miopen_plugin_impl>)
 target_link_libraries(miopen_plugin PRIVATE ${MIOPEN_PROVIDER_MIOPEN_LIB} hipdnn_data_sdk hipdnn_flatbuffers_sdk hipdnn_plugin_sdk)
 
+# The plugin's objects are linked directly, so --exclude-libs (archive members only) does not
+# hide the C++ standard library instantiations they define. The version script exports only
+# the hipdnn* entry points; with those instantiations exported, libMIOpen and its dependencies
+# bind into the plugin and keep it mapped after HIPDNN_PLUGIN_UNLOAD_EAGER unloads it.
 if(NOT WIN32)
     target_link_libraries(miopen_plugin PRIVATE "-Xlinker --exclude-libs=ALL")
+    target_link_options(miopen_plugin PRIVATE
+        "LINKER:--version-script=${CMAKE_CURRENT_SOURCE_DIR}/cmake/plugin_exports.map")
+    set_property(TARGET miopen_plugin APPEND PROPERTY
+        LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/plugin_exports.map")
 endif()
 
 target_compile_options(miopen_plugin PRIVATE ${MIOPENPROVIDER_WARNING_COMPILE_OPTIONS})
@@ -385,9 +393,10 @@ if(NOT MIOPENPROVIDER_SKIP_TESTS)
     endif()
 
     # A plugin built the way an older release or a prebuilt SDK plugin is: these sources,
-    # linked against the public libMIOpen.so, with no rename. It is the input that
-    # check_public_abi.py check-plugin and MIOpen's re-entry guard must reject. It stays out
-    # of the engine plugin directory because hipDNN would load it as a real engine there.
+    # linked against the public libMIOpen.so, with no rename and no export list. It is the
+    # input that check_public_abi.py check-plugin, check_plugin_exports.py and MIOpen's
+    # re-entry guard must reject. It stays out of the engine plugin directory because hipDNN
+    # would load it as a real engine there.
     # Built by default so the tests that read it find it; the check targets also list it in
     # DNN_PROVIDER_TEST_RUN_DEPENDS.
     if(miopen_plugin_abi_checks AND NOT WIN32)
@@ -592,6 +601,61 @@ if(NOT MIOPENPROVIDER_SKIP_TESTS)
             apply_ctest_category_labels("${MIOPENPROVIDER_CTEST_CATEGORIES_YAML}"
                                         EXPLICIT_TESTS ${miopen_plugin_abi_tests})
         endif()
+    endif()
+
+    # The plugin must export only its hipdnn* entry points (cmake/plugin_exports.map);
+    # check_plugin_exports.py reads its dynamic symbol table with nm. The second entry runs the
+    # check on the stand-in, which is linked without the export list. It passes only when the
+    # script rejects leaked exports (symbols that are not hipdnn* or not `T`), on its
+    # "plugin exports check: REJECT: <plugin> exports <N> symbols other than" line; a rejection
+    # for missing entry points alone does not pass it. It fails on the script's
+    # "plugin exports check: ERROR" line, so a script or nm error (nm not runnable, nm failing,
+    # no symbols listed) does not count as a rejection. test_check_plugin_exports.py pins the
+    # rejection line this expression matches. The third runs the script's own tests and needs
+    # no build.
+    if(Python3_EXECUTABLE)
+        enable_testing()
+        set(miopen_plugin_export_script "${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_plugin_exports.py")
+        set(miopen_plugin_export_tests "")
+        if(NOT WIN32 AND CMAKE_NM)
+            add_test(NAME ${PROJECT_NAME}-plugin-export-check
+                COMMAND ${Python3_EXECUTABLE} ${miopen_plugin_export_script}
+                        --nm ${CMAKE_NM} $<TARGET_FILE:miopen_plugin>)
+            list(APPEND miopen_plugin_export_tests ${PROJECT_NAME}-plugin-export-check)
+            if(TARGET miopen_plugin_public_stand_in)
+                add_test(NAME ${PROJECT_NAME}-plugin-export-check-rejects-unscripted-plugin
+                    COMMAND ${Python3_EXECUTABLE} ${miopen_plugin_export_script}
+                            --nm ${CMAKE_NM} $<TARGET_FILE:miopen_plugin_public_stand_in>)
+                set_tests_properties(${PROJECT_NAME}-plugin-export-check-rejects-unscripted-plugin
+                    PROPERTIES
+                        PASS_REGULAR_EXPRESSION
+                            "plugin exports check: REJECT: .+ exports [0-9]+ symbols other than "
+                        FAIL_REGULAR_EXPRESSION "plugin exports check: ERROR")
+                list(APPEND miopen_plugin_export_tests
+                     ${PROJECT_NAME}-plugin-export-check-rejects-unscripted-plugin)
+            elseif(NOT TARGET MIOpen_private)
+                message(STATUS "miopen-provider: plugin export negative control not registered: "
+                               "miopen_plugin_public_stand_in not built (MIOpen_private target "
+                               "not found)")
+            else()
+                message(STATUS "miopen-provider: plugin export negative control not registered: "
+                               "miopen_plugin_public_stand_in not built "
+                               "(${miopen_plugin_abi_script} not found)")
+            endif()
+        elseif(NOT WIN32)
+            message(STATUS "miopen-provider: plugin export check not registered: CMAKE_NM not set")
+        endif()
+        # -B keeps the test run from writing bytecode into the source tree.
+        add_test(NAME ${PROJECT_NAME}-plugin-export-check-script-test
+            COMMAND ${Python3_EXECUTABLE} -B -m unittest discover
+                    -s ${CMAKE_CURRENT_SOURCE_DIR}/cmake -p test_check_plugin_exports.py)
+        list(APPEND miopen_plugin_export_tests ${PROJECT_NAME}-plugin-export-check-script-test)
+        if(MIOPENPROVIDER_YAML_CATEGORIZATION_ENABLED)
+            apply_ctest_category_labels("${MIOPENPROVIDER_CTEST_CATEGORIES_YAML}"
+                                        EXPLICIT_TESTS ${miopen_plugin_export_tests})
+        endif()
+    else()
+        message(STATUS "miopen-provider: plugin export checks not registered: Python3 not found")
     endif()
 
     # Install the ctest files. When YAML-based categorization is active, install the

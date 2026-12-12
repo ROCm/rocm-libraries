@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <unordered_map>
 
 #include <flatbuffers/flatbuffers.h>
@@ -81,20 +82,26 @@ struct CodegenFixtureHandle : HipdnnEnginePluginHandle
     CodegenFixtureEngineManager& getEngineManager() const;
 
     /// Keeps a serialized engine-details FlatBuffer alive until the backend
-    /// releases it.
+    /// releases it. The map is shared by every thread querying engine details
+    /// through this handle (get_knobs_for_engine takes no handle, so threads that
+    /// each own a handle still reach the handle of the graph), so every access
+    /// takes _engineDetailsBuffersMutex.
     void storeEngineDetailsDetachedBuffer(const void* ptr,
                                           std::unique_ptr<flatbuffers::DetachedBuffer> buffer)
     {
+        const std::lock_guard<std::mutex> lock(_engineDetailsBuffersMutex);
         _engineDetailsBuffers[ptr] = std::move(buffer);
     }
 
     void removeEngineDetailsDetachedBuffer(const void* ptr)
     {
+        const std::lock_guard<std::mutex> lock(_engineDetailsBuffersMutex);
         _engineDetailsBuffers.erase(ptr);
     }
 
 private:
     hipStream_t _stream = nullptr;
+    std::mutex _engineDetailsBuffersMutex;
     std::unordered_map<const void*, std::unique_ptr<flatbuffers::DetachedBuffer>>
         _engineDetailsBuffers;
 };

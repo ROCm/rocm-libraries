@@ -18,7 +18,8 @@
 #     (TestGpuFlydsl*, IntegrationGpuFlydsl*, with or without an instantiation prefix).
 #   - standard: quick coverage plus the FlyDSL device tests: the Standard*-prefixed
 #     expansions and the unprefixed TestGpuFlydsl* / IntegrationGpuFlydsl* cases, at
-#     small shapes that give per-feature signal on every PR. Excludes Comprehensive*
+#     small shapes that give per-feature signal on every PR, and the knob-query
+#     concurrency storm (IntegrationGpuKnobQueryConcurrency). Excludes Comprehensive*
 #     and Full* parameterised expansions.
 #   - comprehensive: standard + quick coverage, plus Comprehensive* parameterised
 #     expansions and the long-running device tests and sweeps.
@@ -39,10 +40,12 @@
 # because they have different GTest naming conventions.
 #
 # Excluded from quick and ffm-quick: disabled tests, the higher tiers' expansions, every
-# FlyDSL device suite, and the FlyDSL SDPA backward Philox host suite, which reads the loaded
-# aiw pack set and the staged shard and so is not a basic test. A gtest full name is
-# "Suite.Case" or "Prefix/Suite.Case/Param", so "TestGpuFlydsl*" matches a bare suite and
-# "*/TestGpuFlydsl*" a prefixed one; the same holds for IntegrationGpuFlydsl*.
+# FlyDSL device suite, the FlyDSL SDPA backward Philox host suite, which reads the loaded
+# aiw pack set and the staged shard and so is not a basic test, and the knob-query
+# concurrency storm (16 threads x 3000 queries on one GPU graph), which runs from standard
+# up. A gtest full name is "Suite.Case" or "Prefix/Suite.Case/Param", so "TestGpuFlydsl*"
+# matches a bare suite and "*/TestGpuFlydsl*" a prefixed one; the same holds for
+# IntegrationGpuFlydsl*.
 _quick_excludes: &quick_excludes
   - "*DISABLED*"
   - "Comprehensive*"
@@ -53,6 +56,7 @@ _quick_excludes: &quick_excludes
   - "IntegrationGpuFlydsl*"
   - "*/IntegrationGpuFlydsl*"
   - "TestFlydslSdpaBwdPhiloxForward*"
+  - "IntegrationGpuKnobQueryConcurrency*"
 
 test_categories:
   quick:
