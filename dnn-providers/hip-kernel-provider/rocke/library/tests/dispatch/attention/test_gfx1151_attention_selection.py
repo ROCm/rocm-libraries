@@ -42,6 +42,7 @@ from kernels.gfx1151.wmma_fmha_fwd_v2 import (
     is_valid_spec as prefill_is_valid,
 )
 from rocke.dispatch.core import PinRefused, pin_to_spec, stable_json_hash
+from rocke.helpers.attention_band import I32_FAR
 from rocke.tests.bool_flags import bool_flag_refusal
 
 PREFILL = "attention_rdna_wmma_prefill"
@@ -436,6 +437,41 @@ class TestRdnaAttentionSelection(unittest.TestCase):
             fields.update(changes)
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 dispatch_attention(_request(**fields))
+
+    def test_window_bounds_out_of_range_are_refused(self):
+        """An explicit window bound reaches both kernels as an i32 argument added
+        to a row or key position, so a bound below -1 or at or past I32_FAR
+        (2**30) is refused with the shared band-bound reason; I32_FAR - 1 is
+        served."""
+        for field in ("window_left", "window_right"):
+            cases = [(-2, f"{field} must be >= -1 (-1 = unbounded), got -2")]
+            cases += [
+                (
+                    value,
+                    (
+                        f"{field} must be < 1073741824 (2**30): a larger bound is "
+                        "past every key and would overflow the i32 band arithmetic; "
+                        f"use -1 for unbounded, got {value}"
+                    ),
+                )
+                for value in (I32_FAR, 2**31 - 1)
+            ]
+            for value, reason in cases:
+                request = _request(
+                    mask_type=AttentionMaskType.SLIDING_WINDOW, **{field: value}
+                )
+                with (
+                    self.subTest(field=field, value=value),
+                    self.assertRaisesRegex(ValueError, re.escape(reason)),
+                ):
+                    dispatch_attention(request)
+        request = _request(
+            mask_type=AttentionMaskType.SLIDING_WINDOW,
+            window_left=I32_FAR - 1,
+            window_right=I32_FAR - 1,
+        )
+        self.assertEqual(dispatch_attention(request).candidate.name, PREFILL)
+        self.assertEqual(mask_arguments(request), (False, I32_FAR - 1, I32_FAR - 1))
 
     def test_lse_reuses_the_same_code_object(self):
         for make in (_request, _decode_request):

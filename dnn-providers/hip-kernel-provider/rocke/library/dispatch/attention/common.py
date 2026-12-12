@@ -54,7 +54,11 @@ from enum import IntEnum
 from operator import index
 from typing import Any, Tuple
 
-from rocke.helpers.attention_band import I32_FAR, is_sliding_window_below_i32_far
+from rocke.helpers.attention_band import (
+    I32_FAR,
+    is_left_or_right_bound_in_range,
+    is_sliding_window_below_i32_far,
+)
 from rocke.helpers.spec import require_annotated_bool_fields
 
 # Re-exported, never redeclared: the tiled kernel specs name their band by these
@@ -492,8 +496,18 @@ def _request_errors(
             errors.append(why)
     for field in ("window_left", "window_right"):
         value = getattr(req, field)
-        if value is not None and (int(value) < -1 or int(value) > 0x7FFF_FFFF):
-            errors.append(f"{field} must be -1 (unbounded) or a nonnegative I32")
+        if value is None:
+            continue
+        # The explicit bounds reach the gfx11 / gfx12 WMMA kernels as i32
+        # arguments added to a row or key position (diag + window_right + 1,
+        # diag - window_left). A right_bound this far is folded to unbounded
+        # instead (band_right_bound), because normalize_band owns that field;
+        # the explicit bounds bypass it and reach the kernels as given
+        # (gfx1151.mask_arguments), so they are refused rather than given a
+        # second folding rule.
+        ok, why = is_left_or_right_bound_in_range(field, int(value))
+        if not ok:
+            errors.append(why)
     if explicit_left and int(req.sliding_window) != 0:
         errors.append("sliding_window cannot be combined with explicit window_left")
     # A causal mask plus a left bound is the cuDNN spelling of a causal sliding
