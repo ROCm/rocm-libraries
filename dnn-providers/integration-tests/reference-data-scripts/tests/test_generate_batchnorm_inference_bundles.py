@@ -158,16 +158,14 @@ def test_every_fill_is_sound(result):
 def test_no_gpu_reference_marks_exactly_the_grids_it_cannot_launch(files):
     """A case whose GPU reference grid exceeds the grid-Y limit sets no_gpu_reference,
     and no other case does (section 6). X3 and X6 do; X5 stays on the GPU reference."""
-    by_id = {
-        item.id: item.case for _, items in G.build()[0].items() for item in items
-    }
+    by_id = {item.id: item.case for _, items in G.build()[0].items() for item in items}
     flagged = set()
     for rel, cases in _sweeps(files):
         for case in cases:
             over = P.gpu_ref_grid_y(by_id[case["id"]]) > P.GPU_REF_GRID_Y_MAX
-            assert case["metadata"].get("no_gpu_reference", False) == over, (
-                f"{rel}#{case['id']}"
-            )
+            assert (
+                case["metadata"].get("no_gpu_reference", False) == over
+            ), f"{rel}#{case['id']}"
             if over:
                 flagged.add(case["id"].split("_")[0])
     assert flagged == {"x3", "x6"}
