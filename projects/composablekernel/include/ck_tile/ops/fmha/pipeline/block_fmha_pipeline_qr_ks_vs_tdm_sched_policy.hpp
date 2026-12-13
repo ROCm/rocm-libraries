@@ -171,12 +171,22 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
     CK_TILE_DEVICE static void EnterPvWavePriority() { SetPhaseWavePriority<kPvWavePriority>(); }
 
     template <typename Problem>
+    CK_TILE_HOST_DEVICE static constexpr bool UseM256UnifiedUnroll3()
+    {
+        // Unified phase-barrier + 3-step constant-slot unrolling on unmasked M256xN128; FP16 with
+        // LSE stored retains the split LO/HI loop so ROCm 10.3 stays at zero Lo256 VGPR spills.
+        return Geometry::kM == 256 && !Problem::FmhaMask::IsMasking &&
+               !(Problem::kStoreLSE && std::is_same_v<typename Problem::QDataType, fp16_t>);
+    }
+
+    template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr bool UseCombinedPvQkKBase()
     {
-        // Masked M256xN128 sits at 481/512 VGPRs, leaving headroom to keep PV's pv_k0 base live
-        // across QK stages 0..2 as immediate DS offsets and eliminate the PV->QK va_vdst(0) drain;
-        // unmasked M256xN128 sits at 512/512 VGPRs and retains per-phase preparation.
-        return Geometry::kM == 256 && kKFootprintBytes <= 65535 && Problem::FmhaMask::IsMasking &&
+        // Unified phase-barrier M256xN128 eliminates the HI loop's 128-VGPR s_acc back-edge carry,
+        // leaving VGPR headroom on both masked and unmasked M256 to reuse PV's pv_k0 base across
+        // QK stages 0..2 as immediate DS offsets with zero PV->QK va_vdst(0) drain.
+        return Geometry::kM == 256 && kKFootprintBytes <= 65535 &&
+               (Problem::FmhaMask::IsMasking || UseM256UnifiedUnroll3<Problem>()) &&
                UseEarlyLdsBases<Problem>();
     }
 
@@ -192,6 +202,50 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
     {
         if constexpr(!UseCombinedPvQkKBase<Problem>())
             EnterPvWavePriority();
+    }
+
+    // One-sided workgroup phase barrier for 8-wave M256xN128: HI (warp_id >= 4) arrives+waits
+    // right after QK(u) while LO (warp_id < 4) arrives+waits right after Softmax(u), pairing both
+    // halves on the same hardware workgroup barrier inside one unified QK -> Softmax -> PV body.
+    template <bool High, index_t TensorCnt = 0, index_t DsCnt = 0>
+    CK_TILE_DEVICE static void PhaseBarrier(int warp_id)
+    {
+        static_assert(Geometry::kWaves == 8, "PhaseBarrier requires an 8-wave workgroup");
+        static_assert(TensorCnt >= 0 && DsCnt >= 0);
+        __builtin_amdgcn_sched_barrier(0);
+#if defined(__HIP_DEVICE_COMPILE__) && defined(__gfx12__)
+        if constexpr(High)
+        {
+            asm volatile("s_cmp_ge_i32 %0, 4\n"
+                         "s_cbranch_scc0 1f\n"
+                         "s_wait_tensorcnt %1\n"
+                         "s_wait_dscnt %2\n"
+                         "s_barrier_signal -1\n"
+                         "s_barrier_wait -1\n"
+                         "1:\n"
+                         :
+                         : "s"(warp_id), "n"(TensorCnt), "n"(DsCnt)
+                         : "scc", "memory");
+        }
+        else
+        {
+            asm volatile("s_cmp_lt_i32 %0, 4\n"
+                         "s_cbranch_scc0 1f\n"
+                         "s_wait_tensorcnt %1\n"
+                         "s_wait_dscnt %2\n"
+                         "s_barrier_signal -1\n"
+                         "s_barrier_wait -1\n"
+                         "1:\n"
+                         :
+                         : "s"(warp_id), "n"(TensorCnt), "n"(DsCnt)
+                         : "scc", "memory");
+        }
+#else
+        (void)warp_id;
+        s_wait_tensorcnt<TensorCnt>();
+        block_sync_lds<DsCnt>();
+#endif
+        __builtin_amdgcn_sched_barrier(0);
     }
 
     CK_TILE_DEVICE static void ExitMainloopWavePriority() { SetPhaseWavePriority<0>(); }
@@ -355,6 +409,9 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
             (void)v_curr_window;
             PreparedLdsReadContext ctx{};
             ctx.pv_k0 = prev_pv_ctx.pv_k0;
+#if defined(__HIP_DEVICE_COMPILE__)
+            __builtin_assume((ctx.pv_k0.byte_address & 0xFFF8000Fu) == 0u);
+#endif
             return ctx;
         }
         else

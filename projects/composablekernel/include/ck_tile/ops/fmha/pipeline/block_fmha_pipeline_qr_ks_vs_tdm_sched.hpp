@@ -1354,7 +1354,13 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                              {0, 0},
                              Policy::template MakeQRegTileDistribution<Problem>());
 
-        const bool is_hi_wave = (get_warp_id() >= Geometry::kWaves / 2);
+        const int warp_id =
+#if defined(__HIP_DEVICE_COMPILE__)
+            __builtin_amdgcn_readfirstlane(get_warp_id());
+#else
+            static_cast<int>(get_warp_id());
+#endif
+        const bool is_hi_wave = (warp_id >= Geometry::kWaves / 2);
         load_tile_tdm(tdm_config_q, q_lds_store_window, q_dram_window);
         if(is_hi_wave)
         {
@@ -1549,7 +1555,8 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                                VTileType v_tile_in,
                                VDataType* v_prev_ptr,
                                KDataType* k_curr_ptr) {
-            Policy::template EnterM256PvWavePriority<Problem>();
+            if constexpr(!Policy::template UseM256UnifiedUnroll3<Problem>())
+                Policy::template EnterM256PvWavePriority<Problem>();
             v_lds_read_window.set_bottom_tensor_view_data_ptr(v_prev_ptr);
             const auto prepared_pv = Policy::template PreparePvSlotLdsReads<Problem>(
                 v_lds_read_window, k_lds_read_view, k_curr_ptr);
@@ -1603,6 +1610,8 @@ struct BlockFmhaPipelineQRKSVSTdmSched
         auto run_pv_final_tile = [&](const PTileType& p_in,
                                      VTileType v_tile_in,
                                      VDataType* v_last_ptr) {
+            if constexpr(Policy::template UseM256UnifiedUnroll3<Problem>())
+                Policy::template EnterM256PvWavePriority<Problem>();
             ignore =
                 run_pv_tile(p_in, v_tile_in, v_last_ptr, reinterpret_cast<KDataType*>(v_last_ptr));
             s_wait_dscnt<0>();
@@ -1615,6 +1624,139 @@ struct BlockFmhaPipelineQRKSVSTdmSched
             PTileType p0 = run_softmax_tile(s_acc0);
             s_wait_dscnt<0>();
             run_pv_final_tile(p0, v_tile0, v_slots[0]);
+        }
+        else if constexpr(Policy::template UseM256UnifiedUnroll3<Problem>())
+        {
+            // Issue V(1) -> V_slot[1] once all waves have finished reading Q from V1+V2.
+            if(is_hi_wave)
+                issue_v_prefetch(v_slots[1], kN0);
+
+            auto k_su0_cur = k_su0_init;
+            Policy::EnterQkWavePriority();
+
+            constexpr index_t kLoSteadyTensorWait = 0;
+            auto run_steady_step                  = [&](auto slot_curr_c) {
+                constexpr index_t kSlotCurr  = decltype(slot_curr_c)::value;
+                constexpr index_t kSlotNext  = (kSlotCurr + 1) % 3;
+                constexpr index_t kSlotNext2 = (kSlotCurr + 2) % 3;
+                KDataType* const k_curr_ptr =
+                    (kSlotCurr == 0) ? k_ptr_at(0u) : k_slots[kSlotCurr];
+                VDataType* const v_curr_ptr = v_slots[kSlotCurr];
+                KDataType* const k_next_ptr =
+                    (kSlotNext == 0) ? k_ptr_at(0u) : k_slots[kSlotNext];
+                KDataType* const k_next2_ptr = k_slots[kSlotNext2];
+                VDataType* const v_next2_ptr = v_slots[kSlotNext2];
+
+                typename Policy::PreparedLdsReadContext slot_k_ctx{};
+                if constexpr(Policy::template UseCombinedPvQkKBase<Problem>())
+                {
+                    auto k_curr_su0_win = initial_k_su_window;
+                    k_curr_su0_win.set_bottom_tensor_view_data_ptr(k_curr_ptr);
+                    slot_k_ctx.pv_k0 = FmhaTdmPreparedKRead::Prepare<0>(k_curr_su0_win);
+                }
+                v_lds_read_window.set_bottom_tensor_view_data_ptr(v_curr_ptr);
+                const auto qk_ctx = Policy::template PrepareChainedQkSlotLdsReads<Problem>(
+                    slot_k_ctx, k_lds_read_view, k_curr_ptr, v_lds_read_window);
+                auto [s_acc, v_tile0] =
+                    run_qk_with_context(k_su0_cur, k_curr_ptr, v_curr_ptr, qk_ctx);
+
+                Policy::EnterScoreWavePriority();
+                Policy::template PhaseBarrier<true, 0, Geometry::kVStageLoadCount>(warp_id);
+
+                if(is_hi_wave)
+                    issue_v_prefetch(v_next2_ptr, kN0);
+                else
+                    issue_k_prefetch(k_next2_ptr, kN0);
+                PTileType p_tile = run_softmax_tile(s_acc);
+
+                Policy::template PhaseBarrier<false,
+                                              kLoSteadyTensorWait,
+                                              Geometry::kVStageLoadCount>(warp_id);
+                Policy::template EnterM256PvWavePriority<Problem>();
+
+                auto [next_k_su0, next_pv_ctx] =
+                    run_pv_tile(p_tile, v_tile0, v_curr_ptr, k_next_ptr);
+                ignore    = next_pv_ctx;
+                k_su0_cur = next_k_su0;
+            };
+
+            index_t u = 0;
+#pragma unroll 1
+            for(; u + 5 < num_total_loop; u += 3)
+            {
+                run_steady_step(number<0>{});
+                run_steady_step(number<1>{});
+                run_steady_step(number<2>{});
+            }
+
+            // u is always a multiple of 3 on exit from the 3-tile steady loop.
+            typename Policy::PreparedLdsReadContext cur_k_ctx{};
+            if constexpr(Policy::template UseCombinedPvQkKBase<Problem>())
+            {
+                cur_k_ctx.pv_k0 = FmhaTdmPreparedKRead::Prepare<0>(initial_k_su_window);
+            }
+            uint32_t k_curr_off  = k_slot_offs[0];
+            uint32_t k_next_off  = k_slot_offs[1];
+            uint32_t k_next2_off = k_slot_offs[2];
+            uint32_t v_curr_off  = v_slot_offs[0];
+            uint32_t v_next_off  = v_slot_offs[1];
+            uint32_t v_next2_off = v_slot_offs[2];
+#pragma unroll 1
+            for(; u < num_total_loop; ++u)
+            {
+                const bool has_next      = (u + 1 < num_total_loop);
+                const bool has_prefetch2 = (u + 2 < num_total_loop);
+                KDataType* const k_c_ptr = k_ptr_at(k_curr_off);
+                VDataType* const v_c_ptr = v_ptr_at(v_curr_off);
+                KDataType* const k_n_ptr = k_ptr_at(k_next_off);
+
+                v_lds_read_window.set_bottom_tensor_view_data_ptr(v_c_ptr);
+                const auto qk_ctx = Policy::template PrepareChainedQkSlotLdsReads<Problem>(
+                    cur_k_ctx, k_lds_read_view, k_c_ptr, v_lds_read_window);
+                auto [s_acc, v_tile0] = run_qk_with_context(k_su0_cur, k_c_ptr, v_c_ptr, qk_ctx);
+                mask_score_tile(s_acc, k_start + u * kN0, !has_next);
+
+                Policy::EnterScoreWavePriority();
+                if(has_next)
+                {
+                    Policy::template PhaseBarrier<true, 0, Geometry::kVStageLoadCount>(warp_id);
+                }
+
+                if(has_prefetch2)
+                {
+                    if(is_hi_wave)
+                        issue_v_prefetch(v_ptr_at(v_next2_off), kN0);
+                    else
+                        issue_k_prefetch(k_ptr_at(k_next2_off), kN0);
+                }
+                PTileType p_tile = run_softmax_tile(s_acc);
+
+                if(has_next)
+                {
+                    if(has_prefetch2)
+                        Policy::template PhaseBarrier<false,
+                                                      kLoSteadyTensorWait,
+                                                      Geometry::kVStageLoadCount>(warp_id);
+                    else
+                        Policy::template PhaseBarrier<false, 0, Geometry::kVStageLoadCount>(
+                            warp_id);
+                }
+                Policy::template EnterM256PvWavePriority<Problem>();
+
+                auto [next_k_su0, next_pv_ctx] = run_pv_tile(p_tile, v_tile0, v_c_ptr, k_n_ptr);
+                k_su0_cur                      = next_k_su0;
+                cur_k_ctx                      = next_pv_ctx;
+
+                uint32_t kt = k_curr_off;
+                k_curr_off  = k_next_off;
+                k_next_off  = k_next2_off;
+                k_next2_off = kt;
+                uint32_t vt = v_curr_off;
+                v_curr_off  = v_next_off;
+                v_next_off  = v_next2_off;
+                v_next2_off = vt;
+            }
+            s_wait_dscnt<0>();
         }
         else
         {
