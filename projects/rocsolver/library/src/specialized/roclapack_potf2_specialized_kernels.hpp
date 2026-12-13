@@ -130,6 +130,13 @@ __device__ static void potf2_simple(bool const is_upper, I const n, T* const A, 
             auto kk = idx_lower(kcol, kcol, lda);
             auto const akk = std::real(A[kk]);
             bool const isok = (akk > 0) && (std::isfinite(akk));
+
+            // All threads of the block read A[kk] above, and thread 0 writes sqrt(akk)
+            // to A[kk] below. Without this barrier, a wave that reads A[kk] after that
+            // write gets sqrt(akk), scales its part of the column by the wrong value and
+            // returns a matrix that is not a Cholesky factor, with info still 0. The
+            // barrier also makes isok equal in all waves, so the break cannot diverge.
+            __syncthreads();
             if(!isok)
             {
                 if(tid == 0)
@@ -210,6 +217,13 @@ __device__ static void potf2_simple(bool const is_upper, I const n, T* const A, 
             auto const kk = idx_upper(kcol, kcol, lda);
             auto const akk = std::real(A[kk]);
             bool const isok = (akk > 0) && (std::isfinite(akk));
+
+            // All threads of the block read A[kk] above, and thread 0 writes sqrt(akk)
+            // to A[kk] below. Without this barrier, a wave that reads A[kk] after that
+            // write gets sqrt(akk), scales its part of the column by the wrong value and
+            // returns a matrix that is not a Cholesky factor, with info still 0. The
+            // barrier also makes isok equal in all waves, so the break cannot diverge.
+            __syncthreads();
             if(!isok)
             {
                 if(tid == 0)
