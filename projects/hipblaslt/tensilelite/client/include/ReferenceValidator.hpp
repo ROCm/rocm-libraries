@@ -47,6 +47,22 @@ namespace TensileLite
 
         class ClientProblemFactory;
 
+        // GemmRS: for every rank d, reduced[d] is golden[d] (rank d's reference D) with d's token
+        // segment replaced by bf16(partials[d] + sum over s != d of float(golden[s])), where
+        // partials[d] is rank d's D before rounding, packed M x N.
+        void gemmRSReducedReferences(ContractionProblemGemm const&           problem,
+                                     std::vector<void const*> const&         golden,
+                                     std::vector<std::vector<float>> const&  partials,
+                                     std::vector<std::vector<uint8_t>>&      reduced);
+
+        // Elements of rank's token segment where D (packed, ldd == M) differs from reduced.
+        size_t gemmRSOwnSegmentMismatches(ContractionProblemGemm const& problem,
+                                          size_t                        rank,
+                                          size_t                        world,
+                                          std::vector<uint8_t> const&   reduced,
+                                          void const*                   d,
+                                          bool                          gpu);
+
         class ReferenceValidator : public RunListener
         {
         public:
@@ -154,6 +170,7 @@ namespace TensileLite
 
             std::vector<std::shared_ptr<ProblemInputs>> m_referenceInputs;
             std::vector<std::vector<uint8_t>>           m_referenceRecvs;
+            std::vector<std::vector<uint8_t>>           m_gemmRSReduced;
             std::vector<std::vector<uint8_t>>           m_a2aGemmB;
 
             // Per device: DataInitialization::inputEpoch() the reference result was last computed with.
@@ -208,6 +225,8 @@ namespace TensileLite
 
             bool validateSolution(size_t card, std::shared_ptr<ProblemInputs> inputs);
             void referenceRecvs(ContractionProblemGemm const& problem);
+            void gemmRSReferences(ContractionProblemGemm const& problem);
+            std::vector<void const*> goldenDs() const;
             void interleaveA2AGemmReferences(ContractionProblemGemm const& problem);
         };
     } // namespace Client

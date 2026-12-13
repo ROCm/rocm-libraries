@@ -679,6 +679,8 @@ class StateValues:
     self.fusedA2ADirect = None
     # GemmRS: the RECV pass's counter3 tally label, which the PUSH pass's handshake branches to.
     self.fusedRSTallyLabel = None
+    # GemmRS: (FusedMyRank/FusedW pair, FusedRSRecvDelta pair) from the RECV wait.
+    self.fusedRSRecvSgprs = None
 
     self.preloadGuard = []
     self.tmpvgpr = {}

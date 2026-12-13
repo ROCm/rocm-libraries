@@ -913,6 +913,8 @@ namespace TensileLite
     } // namespace Client
 } // namespace TensileLite
 
+constexpr size_t kProfilerRuns = TENSILELITE_CLIENT_ENABLE_ROCPROFSDK;
+
 int main(int argc, const char* argv[])
 {
     // One-line identity queries. They touch no GPU, so callers can run them
@@ -1551,7 +1553,8 @@ int main(int argc, const char* argv[])
                 size_t warmupInvocations    = listeners.numWarmupRuns();
                 size_t syncs                = listeners.numSyncs();
                 size_t enq                  = listeners.numEnqueuesPerSync();
-                size_t maxRotatingBufferNum = std::max(warmupInvocations, syncs * enq);
+                size_t maxRotatingBufferNum
+                    = fusedRotatingSlots(*problem, warmupInvocations, kProfilerRuns, syncs, enq);
 
                 {
                     // Nothing may still be writing into the previous problem's outputs.
@@ -1710,6 +1713,12 @@ int main(int argc, const char* argv[])
                         try
                         {
                             checkFusedA2ASolution(*problem, *solution, *hardware, active.size());
+                            checkFusedRotatingSlots(*problem,
+                                                    device0->inputArr.size(),
+                                                    warmupInvocations,
+                                                    kProfilerRuns,
+                                                    syncs,
+                                                    enq);
                             resetCommBuffers(*problem, active);
                             while(listeners.needMoreRunsInSolution())
                             {
@@ -1796,11 +1805,16 @@ int main(int argc, const char* argv[])
                                 };
 
                                 // One counter across warmups, the profiler run and every sync.
-                                size_t launchIdx = 0;
-                                auto   launchAll = [&](TimingEvents const* startEvents,
+                                size_t           launchIdx = 0;
+                                GemmRSRecvPoison recvPoison(
+                                    *problem,
+                                    active,
+                                    args["num-elements-to-validate"].as<int>() != 0);
+                                auto launchAll = [&](TimingEvents const* startEvents,
                                                      TimingEvents const* stopEvents,
                                                      size_t              invocation) {
-                                    auto const& launch = kernels[launchIdx++ % kernels.size()];
+                                    const size_t launchNo = launchIdx;
+                                    auto const&  launch   = kernels[launchIdx++ % kernels.size()];
                                     for(size_t d = 0; d < active.size(); d++)
                                     {
                                         auto&        ctx = *active[d];
@@ -1814,6 +1828,7 @@ int main(int argc, const char* argv[])
                                         else
                                             HIP_CHECK_EXC(ctx.adapter->launchKernels(
                                                 launch[d], ctx.stream, nullptr, nullptr));
+                                        recvPoison.afterLaunch(d, launchNo);
                                     }
                                     // Join the devices: the next launch starts on every device
                                     // only when this one has finished on all of them, as
@@ -1852,6 +1867,13 @@ int main(int argc, const char* argv[])
                                         launchAll(nullptr, nullptr, 0);
                                 };
 
+                                const size_t firstSyncLaunches
+                                    = listeners.numSyncs() > 0 ? listeners.numEnqueuesPerSync() : 0;
+                                recvPoison.fillIdle();
+                                recvPoison.validateBefore(
+                                    launchIdx
+                                    + (warmupInvocations > 0 ? 1 : kProfilerRuns + firstSyncLaunches));
+
                                 if(warmupInvocations > 0)
                                 {
                                     {
@@ -1878,6 +1900,9 @@ int main(int argc, const char* argv[])
                                         listeners.validateWarmups(
                                             {0}, warmupStartEvents, warmupStopEvents);
                                     }
+                                    recvPoison.fillIdle();
+                                    recvPoison.validateBefore(launchIdx + warmupInvocations - 1
+                                                              + kProfilerRuns + firstSyncLaunches);
 
                                     {
                                         ScopedTimer timer("warmup_runs");
@@ -1911,6 +1936,11 @@ int main(int argc, const char* argv[])
                                     if(enq)
                                         for(int i = 0; i < syncs; i++)
                                         {
+                                            if(i > 0)
+                                            {
+                                                recvPoison.fillIdle();
+                                                recvPoison.validateBefore(launchIdx + enq);
+                                            }
                                             // Declared first => destroyed last: times the event
                                             // destruction at the end of the iteration (mark() below).
                                             ScopeTeardownTimer eventsTeardownTimer(
@@ -1960,6 +1990,11 @@ int main(int argc, const char* argv[])
                                         listeners.postSyncs();
                                     }
                                 }
+                                if(recvPoison.enabled())
+                                    std::cout << "GemmRS receive-slot poison: "
+                                              << recvPoison.idleFills() << " idle fills, "
+                                              << recvPoison.launchFills()
+                                              << " fills after a launch" << std::endl;
 
                                 // Attribution only: wait for everything this iteration queued
                                 // (e.g. warmups 1..N-1 with SyncsPerBenchmark: 0) under its own

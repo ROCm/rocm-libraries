@@ -13,6 +13,7 @@
 #include "SdmaQueue.hpp"
 #endif
 
+#include <algorithm>
 #include <stdexcept>
 
 namespace TensileLite
@@ -89,6 +90,18 @@ namespace TensileLite
                 return id;
             }
 #endif
+
+            bool needsTwoSlots(ContractionProblem const& problem,
+                               size_t                    warmups,
+                               size_t                    syncs,
+                               size_t                    enqueues)
+            {
+                auto const* gemm = dynamic_cast<ContractionProblemGemm const*>(&problem);
+                if(gemm == nullptr || gemm->fusedA2A() != FusedA2A::GemmRS || gemm->world() < 2)
+                    return false;
+                return warmups >= 2 || (syncs >= 1 && enqueues >= 2)
+                       || (warmups >= 1 && syncs >= 1 && enqueues >= 1);
+            }
         }
 
         DeviceContext::DeviceContext(int                     deviceId,
@@ -225,6 +238,41 @@ namespace TensileLite
             });
         }
 
+        size_t fusedRotatingSlots(ContractionProblem const& problem,
+                                  size_t                    warmups,
+                                  size_t                    profilerRuns,
+                                  size_t                    syncs,
+                                  size_t                    enqueues)
+        {
+            const size_t slots = std::max(warmups, syncs * enqueues);
+            if(needsTwoSlots(problem, warmups + profilerRuns, syncs, enqueues))
+                return std::max<size_t>(slots, 2);
+            return slots;
+        }
+
+        void checkFusedRotatingSlots(ContractionProblem const& problem,
+                                     size_t                    slots,
+                                     size_t                    warmups,
+                                     size_t                    profilerRuns,
+                                     size_t                    syncs,
+                                     size_t                    enqueues)
+        {
+            if(slots < 2 && needsTwoSlots(problem, warmups + profilerRuns, syncs, enqueues))
+                throw std::runtime_error(
+                    concatenate("[fused-a2a] GemmRS needs 2 rotating buffers when launches run "
+                                "back to back (",
+                                warmups,
+                                " warmups, ",
+                                profilerRuns,
+                                " profiler runs, ",
+                                syncs,
+                                " syncs of ",
+                                enqueues,
+                                " enqueues); got ",
+                                slots,
+                                ". Raise RotatingBufferSize."));
+        }
+
         ProblemInputs const* rankInputs(ContractionInputs&                                 scratch,
                                         ContractionProblem const&                          problem,
                                         std::vector<std::shared_ptr<DeviceContext>> const& devices,
@@ -283,6 +331,64 @@ namespace TensileLite
             scratch.fusedA2AMyRank  = (uint32_t)rank;
             scratch.fusedA2ADrain   = FUSED_A2A_DRAIN_RECV | FUSED_A2A_DRAIN_SEND;
             return &scratch;
+        }
+
+        bool gemmRSSlotReusedBefore(size_t launch, size_t slots, size_t end)
+        {
+            return slots >= 2 && launch + slots < end;
+        }
+
+        GemmRSRecvPoison::GemmRSRecvPoison(
+            ContractionProblem const&                          problem,
+            std::vector<std::shared_ptr<DeviceContext>> const& devices,
+            bool                                               validating)
+            : m_devices(devices)
+        {
+            auto const* gemm = dynamic_cast<ContractionProblemGemm const*>(&problem);
+            if(validating && gemm != nullptr && gemm->fusedA2A() == FusedA2A::GemmRS
+               && gemm->world() > 1)
+                m_gemm = gemm;
+        }
+
+        void GemmRSRecvPoison::fill(size_t d, size_t slot)
+        {
+            auto&        ctx       = *m_devices[d];
+            auto const&  inputs    = dynamic_cast<ContractionInputs const&>(*ctx.inputArr[slot]);
+            auto const&  recv      = m_gemm->tensors()[ContractionProblemGemm::TENSOR::A2A_BUF];
+            size_t const slotBytes = recv.strides()[2] * static_cast<size_t>(recv.elementBytes());
+            for(size_t s = 0; s < m_gemm->world(); s++)
+                if(s != d)
+                    HIP_CHECK_EXC(hipMemsetAsync(static_cast<char*>(inputs.a2aBuf) + s * slotBytes,
+                                                 0xFF,
+                                                 slotBytes,
+                                                 ctx.stream));
+        }
+
+        void GemmRSRecvPoison::fillIdle()
+        {
+            if(m_gemm == nullptr)
+                return;
+            auto sync = [](DeviceContext& ctx) { HIP_CHECK_EXC(hipStreamSynchronize(ctx.stream)); };
+            forEachDevice(m_devices, sync);
+            forEachDeviceIndexed(m_devices, [&](DeviceContext& ctx, size_t d) {
+                if(d < m_gemm->world())
+                    for(size_t slot = 0; slot < ctx.inputArr.size(); slot++)
+                        fill(d, slot);
+            });
+            forEachDevice(m_devices, sync);
+            m_idleFills++;
+        }
+
+        void GemmRSRecvPoison::afterLaunch(size_t d, size_t launch)
+        {
+            if(m_gemm == nullptr || d >= m_gemm->world())
+                return;
+            const size_t slots = m_devices[d]->inputArr.size();
+            if(!gemmRSSlotReusedBefore(launch, slots, m_end))
+                return;
+            ScopedDevice device(m_devices[d]->deviceId);
+            fill(d, launch % slots);
+            m_launchFills++;
         }
     } // namespace Client
 } // namespace TensileLite
