@@ -33,9 +33,8 @@ struct LdsLayout
     }
 };
 
-// TDM descriptor for a native BSHD slice; row padding matches the WMMA LDS readers.
-// A [sequence, Width] slice of native BSHD memory. Source row_stride is in
-// halfword elements; the destination remains densely packed with LDS padding.
+// Load a [sequence, Width] slice. Source row_stride is in 16-bit elements;
+// the LDS destination uses the WMMA row padding.
 // TDM zero-fills columns beyond valid_width. Q/K head tails rely on this even
 // when Q and K reuse LDS containing values from an earlier transfer.
 template <int Rows, int CacheHint = 0, int PadBytes = 16, int Width = 128, class T>

@@ -10,7 +10,6 @@
 #include "ck_tile/ops/fmha/block/variants.hpp"
 #include "ck_tile/ops/fmha/detail/fmha_cr_memory.hpp"
 
-// Keep QK/PV operand lifetimes and scheduling regions together.
 namespace ck_tile::detail::fmha_cr {
 
 struct Arguments
@@ -198,7 +197,9 @@ CK_TILE_DEVICE void run(Args a)
                                       StaticS == 0 && QueryTiles == 0 && GridGroup == 0 &&
                                       LoopUnroll == 1;
     constexpr bool DeepPrefetch = UnrollDenseTiles && BM == 256;
-    constexpr int Stages        = DeepPrefetch ? 4 : 2;
+    // The -infinity seed makes overflow correction initialize the first maximum.
+    constexpr bool InitializeWithGuard = DeepPrefetch && std::is_same_v<T, __bf16>;
+    constexpr int Stages               = DeepPrefetch ? 4 : 2;
     // TDM completes in issue order: optional bias, next K, then next V.
     // Count 1 releases next K at PV's end; count 2 before reading V leaves only
     // the following K/V in flight (count 0 when there is no following tile).
@@ -289,7 +290,9 @@ CK_TILE_DEVICE void run(Args a)
     __shared__ __align__(16) T vs[Stages][BN * VP];
     const int heads = a.heads;
     auto tile_div   = [&](unsigned x) { return x / grid_x; };
-    const int lane = threadIdx.x % 32, wave = threadIdx.x / 32, tiles = grid_x;
+    const int lane = threadIdx.x % 32, tiles = grid_x;
+    const int wave =
+        DeepPrefetch ? __builtin_amdgcn_readfirstlane(threadIdx.x / 32) : threadIdx.x / 32;
 
     int linear = blockIdx.x + tiles * blockIdx.y, bh, tile;
     if constexpr(Args::kPrepared)
@@ -304,6 +307,11 @@ CK_TILE_DEVICE void run(Args a)
             const int per_batch = tiles * heads, within = linear % per_batch;
             bh   = linear / per_batch * heads + within % heads;
             tile = tiles - 1 - within / heads;
+        }
+        else if constexpr(DeepPrefetch && std::is_same_v<T, __bf16>)
+        {
+            bh   = blockIdx.y;
+            tile = blockIdx.x;
         }
         else
         {
@@ -562,7 +570,16 @@ CK_TILE_DEVICE void run(Args a)
          Args::BiasEnum == BlockAttentionBiasEnum::NO_BIAS && !Args::kHasLogitsSoftCap);
     const bool scale_before_mask = General && (!FoldScaleIntoExp || a.scale <= 0.f);
     const float scale2           = scale_before_mask ? 1.f : a.scale * 1.4426950408889634f;
-    const auto* bias             = [&]() {
+    F2 packed_scale;
+#if defined(__HIP_DEVICE_COMPILE__)
+    if constexpr(DeepPrefetch)
+    {
+        packed_scale = F2{scale2, scale2};
+        // Keep the packed scale in VGPRs across softmax iterations.
+        asm volatile("" : "+v"(packed_scale));
+    }
+#endif
+    const auto* bias = [&]() {
         if constexpr(Args::BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS)
             return static_cast<const T*>(a.bias);
         else
@@ -609,7 +626,8 @@ CK_TILE_DEVICE void run(Args a)
     constexpr bool ReverseDepth = StaticS == 32768 && !Causal;
     // Keep the expensive rescale path out of the common instruction sequence.
     // The expectation must stay at the branch site to preserve its code placement.
-    constexpr bool HintRescale = DenseSmallHead || (StaticS == 32768 && !Causal) ||
+    constexpr bool HintRescale = (DeepPrefetch && std::is_same_v<T, __bf16>) || DenseSmallHead ||
+                                 (StaticS == 32768 && !Causal) ||
                                  (!StoreLSE && !Generic && !Causal &&
                                   (DenseRectangle || (QueryTiles == 2 && KeyTiles == 2) ||
                                    (QueryTiles == 5 && KeyTiles == 5)));
@@ -647,7 +665,7 @@ CK_TILE_DEVICE void run(Args a)
                             (DepthFirst ? i * 16 : slice * 32 + (i % 2) * 16) + lane % 16,
                             DepthFirst ? (ReverseDepth ? (slice ^ 3) : slice) * 32 : (i / 2) * 32);
     };
-    constexpr bool HoistInitialK = StaticS == 32768 && !Causal;
+    constexpr bool HoistInitialK = (StaticS == 32768 && !Causal) || InitializeWithGuard;
     if constexpr(HoistInitialK)
     {
         // Initial K is already complete. Keep its read and the Q-buffer reuse
@@ -697,7 +715,7 @@ CK_TILE_DEVICE void run(Args a)
                          "s_barrier_wait -1\n"
                          "1:\n"
                          :
-                         : "s"(__builtin_amdgcn_readfirstlane(wave))
+                         : "s"(wave)
                          : "scc", "memory");
         else
             asm volatile("s_cmp_lt_u32 %0, 4\n"
@@ -707,12 +725,13 @@ CK_TILE_DEVICE void run(Args a)
                          "s_barrier_wait -1\n"
                          "1:\n"
                          :
-                         : "s"(__builtin_amdgcn_readfirstlane(wave))
+                         : "s"(wave)
                          : "scc", "memory");
 #endif
         __builtin_amdgcn_sched_barrier(0);
     };
-    auto iteration_body = [&](auto mask_last, auto last_iteration, int start, auto first_iteration)
+    auto iteration_body = [&](
+        auto mask_last, auto last_iteration, int start, auto first_iteration, auto known_prefetch)
         __attribute__((always_inline))
     {
         // Tensor waits ignore EXEC; keep the next-tile choice uniform so
@@ -752,9 +771,10 @@ CK_TILE_DEVICE void run(Args a)
         const int prefetch_start = DeepPrefetch ? start + 2 * BN : 0;
         const int write_stage    = DeepPrefetch ? (stage + 2) & 3 : 0;
         if((CooperativePrefetch ? wave < 4 : wave == 0) && !decltype(last_iteration)::value &&
-           (CooperativePrefetch && !PaddedBias32
-                ? has_next
-                : (DeepPrefetch ? prefetch_start : next_tile(start)) < end))
+           (decltype(known_prefetch)::value ||
+            (CooperativePrefetch && !PaddedBias32
+                 ? has_next
+                 : (DeepPrefetch ? prefetch_start : next_tile(start)) < end)))
         {
             // Every prefetched tile is complete on this fixed dense shape.
             // A constant extent avoids rebuilding the TDM boundary fields.
@@ -1098,7 +1118,7 @@ CK_TILE_DEVICE void run(Args a)
                     {
                         const F2 x = __builtin_elementwise_fma(
                             F2{logits[n][i], logits[n][i + 1]},
-                            F2{scale2, scale2},
+                            DeepPrefetch ? packed_scale : F2{scale2, scale2},
                             F2{-(Generic && !FiniteBase && -base == INFINITY ? 0.f : base),
                                -(Generic && !FiniteBase && -base == INFINITY ? 0.f : base)});
                         const float e0                    = __builtin_amdgcn_exp2f(x[0]);
@@ -1143,8 +1163,9 @@ CK_TILE_DEVICE void run(Args a)
             const bool initialized =
                 (CooperativePrefetch ? decltype(first_iteration)::value : start == begin) ||
                 (Generic && !FiniteBase && -base == INFINITY);
-            if((CooperativePrefetch ? decltype(first_iteration)::value : start == begin) ||
-               (Generic && !FiniteBase && -base == INFINITY))
+            if(!InitializeWithGuard &&
+               ((CooperativePrefetch ? decltype(first_iteration)::value : start == begin) ||
+                (Generic && !FiniteBase && -base == INFINITY)))
             {
                 if constexpr(InitialScore && !EagerMax)
                 {
@@ -1194,7 +1215,7 @@ CK_TILE_DEVICE void run(Args a)
             // Only the slow path needs the logit maximum. Overflow also enters it.
             if constexpr(!EagerMax)
             {
-                if(((InitialScore && use_initial_score) ||
+                if((InitializeWithGuard || (InitialScore && use_initial_score) ||
                     (CooperativePrefetch ? !decltype(first_iteration)::value : start != begin)) &&
                    (HintRescale ? __builtin_expect(bool(__any(!(row_sum <= 256.f))), false)
                                 : __any(!(row_sum <= 256.f))))
@@ -1319,7 +1340,7 @@ CK_TILE_DEVICE void run(Args a)
                         {
                             if constexpr(DeepPrefetch)
                             {
-                                if(prefetch_start < end)
+                                if(decltype(known_prefetch)::value || prefetch_start < end)
                                     __builtin_amdgcn_s_wait_tensorcnt(2);
                                 else
                                     wait();
@@ -1392,6 +1413,16 @@ CK_TILE_DEVICE void run(Args a)
                 }
                 __builtin_amdgcn_sched_barrier(0);
 
+                if constexpr(DeepPrefetch && !decltype(last_iteration)::value)
+                {
+                    if(t + 1 == BN / 32)
+                    {
+#pragma unroll
+                        // Keep half the PV operands live to limit reuse at the next K prefetch.
+                        for(int d = 0; d < VFragments / 2; ++d)
+                            keep_operand(vc[d]);
+                    }
+                }
                 if(t + 1 < BN / 32)
                 {
 #pragma unroll
@@ -1405,12 +1436,13 @@ CK_TILE_DEVICE void run(Args a)
             __builtin_amdgcn_s_setprio(QKPriority);
     };
     auto iteration = [&](auto mask_last, auto last_iteration, int start) {
-        iteration_body(mask_last, last_iteration, start, std::false_type{});
+        iteration_body(mask_last, last_iteration, start, std::false_type{}, std::false_type{});
     };
     if constexpr(CooperativePrefetch)
     {
         int start = begin;
-        iteration_body(std::true_type{}, std::false_type{}, start, std::true_type{});
+        iteration_body(
+            std::true_type{}, std::false_type{}, start, std::true_type{}, std::false_type{});
         start = next_tile(start);
         stage ^= 1;
         if constexpr(Causal && (BM == 128 || !std::is_same_v<T, __bf16> ||
@@ -1423,11 +1455,16 @@ CK_TILE_DEVICE void run(Args a)
                     : begin;
 #pragma unroll PrefixUnroll
             for(; start + BN <= full_end; start += BN, stage ^= 1)
-                iteration_body(std::false_type{}, std::false_type{}, start, std::false_type{});
+                iteration_body(std::false_type{},
+                               std::false_type{},
+                               start,
+                               std::false_type{},
+                               std::false_type{});
         }
 #pragma unroll LoopUnroll
         for(; start < end; start = next_tile(start), stage ^= 1)
-            iteration_body(std::true_type{}, std::false_type{}, start, std::false_type{});
+            iteration_body(
+                std::true_type{}, std::false_type{}, start, std::false_type{}, std::false_type{});
     }
     // The prefix is visible to every row in the Q tile. Window attention keeps
     // its masked loop; bottom-right rectangles may have no visible prefix.
@@ -1476,9 +1513,15 @@ CK_TILE_DEVICE void run(Args a)
 #pragma unroll 1
         for(; start <= end - 4 * BN; start += 4 * BN)
         {
-            iteration(std::true_type{}, std::false_type{}, start);
+            using KnownPrefetch = std::bool_constant<DeepPrefetch && std::is_same_v<T, __bf16>>;
+            iteration_body(
+                std::true_type{}, std::false_type{}, start, std::false_type{}, KnownPrefetch{});
             stage = DeepPrefetch ? (stage + 1) & 3 : stage ^ 1;
-            iteration(std::true_type{}, std::false_type{}, start + BN);
+            iteration_body(std::true_type{},
+                           std::false_type{},
+                           start + BN,
+                           std::false_type{},
+                           KnownPrefetch{});
             stage = DeepPrefetch ? (stage + 1) & 3 : stage ^ 1;
             iteration(std::true_type{}, std::false_type{}, start + 2 * BN);
             stage = DeepPrefetch ? (stage + 1) & 3 : stage ^ 1;

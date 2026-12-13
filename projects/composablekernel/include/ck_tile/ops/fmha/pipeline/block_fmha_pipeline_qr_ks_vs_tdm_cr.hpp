@@ -13,8 +13,6 @@ namespace ck_tile {
 
 // CR means conditional rescaling. A partial-sum guard avoids maximum reductions
 // and output rescaling on the common softmax path.
-// B32/H8 square specializations use runtime softmax scale.
-// Generic short/medium/long variants use the same schedule without fixed strides.
 template <int Sequence = 0, bool Short = false, bool FirstScore = false, int GridGroup = -1>
 struct FmhaTdmCrTuning
 {
@@ -63,7 +61,7 @@ struct FmhaTdmCrCausalSinkTuning : FmhaTdmCrSinkTuning
 
 // Reuse dense schedules across batch sizes. With KeyTiles == 0, only the
 // query grid and head count are fixed; padded sequence lengths stay dynamic.
-// The launcher checks the geometry; tensor pointers and scale stay dynamic.
+// The launcher validates this geometry before launch.
 template <int QueryTiles, int KeyTiles = QueryTiles, bool TailFragments = false>
 struct FmhaTdmCrTileTuning : FmhaTdmCrTuning<0, QueryTiles <= 16, QueryTiles <= 16>
 {
@@ -335,8 +333,8 @@ struct BlockFmhaPipelineQRKSVSTdmCr
         Run<NativeTuning>(x);
     }
 
-    // The pipeline includes the LDS shuffle and TDM O epilogue. Keeping
-    // them in one scheduling region preserves the standalone kernel's allocation.
+    // Keep QK/PV, the LDS shuffle, and the TDM O epilogue in one scheduling
+    // region to preserve register allocation.
     template <typename Tuning, typename Args>
     CK_TILE_DEVICE static void Run(Args a)
     {
