@@ -555,6 +555,34 @@ class Iterations(unittest.TestCase):
         self.assertTrue(lp["complete"])
         self.assertEqual(lp["evaluated"], 2)
 
+    def test_unknown_exec_lanes_outside_the_allocation_are_masked_off(self):
+        # lanes 0..47 of a 192-byte array store under a guard the evaluator cannot decide: the lanes past the end
+        # are the ones the guard masks, not an evaluator error
+        asm = """
+            v_lshlrev_b32_e32 v1, 2, v0
+            v_cmp_gt_u32_e32 vcc, s9, v0
+            s_and_saveexec_b64 s[2:3], vcc
+            ds_write_b32 v1, v3
+            s_endpgm
+        """
+        rows = C.price_rows(
+            C.evaluate(kernel(asm), 64, 64), C.LDS.load_models(), "gfx942", 192
+        )
+        self.assertEqual(rows[0]["state"], "ok")
+        self.assertFalse(rows[0]["exec_known"])
+        # with exec known, the same lanes are an error
+        rows = C.price_rows(
+            C.evaluate(
+                kernel("v_lshlrev_b32_e32 v1, 2, v0\nds_write_b32 v1, v3\ns_endpgm"),
+                64,
+                64,
+            ),
+            C.LDS.load_models(),
+            "gfx942",
+            192,
+        )
+        self.assertTrue(rows[0]["state"].startswith("evaluator error"))
+
 
 class NewClasses(unittest.TestCase):
     """The st64, RDNA b64 pair and sub-dword classes are priced, each with its model entry's label."""

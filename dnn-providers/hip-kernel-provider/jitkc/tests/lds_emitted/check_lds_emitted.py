@@ -23,7 +23,8 @@ did not see. After a loop every register a further iteration could change is unk
 are unknown; an LDS address that depends on one is reported "unresolved", never guessed. Each resolved ds_*
 instruction gives per-lane byte addresses (two sets for read2 / write2), which kb/tools/jitkc_lds.py prices with
 the target's model (std/target.lua, LDS block). --report also checks every address against the kernel's LDS
-allocation (.group_segment_fixed_size): an address outside it is an evaluator error, never priced.
+allocation (.group_segment_fixed_size): an address outside it is an evaluator error, never priced (with an unknown
+exec, such a lane is taken as one the kernel masks off and left out).
 Unit tests of the evaluator on hand-written ISA: tests/lds_emitted/test_evaluator.py.
 
 The gate compiles tests/lds_emitted/lds_emitted.jitkc (std.lds layouts "auto" and "pad8", two tile shapes; "pad4",
@@ -2041,6 +2042,13 @@ def price_rows(waves, models, target, lds_bytes):
                     r["cycles"] = r["floor"] = None
                     continue
                 nb = footprint_of(f["mnemonic"], cls)
+                if not f.get("exec_known", True):
+                    # exec unknown: a lane outside the allocation is one the kernel masks off (its exec bit is
+                    # what the evaluator does not know); the others are priced, an upper bound as for every lane
+                    addrs = [
+                        None if a is not None and a + nb > lds_bytes else a
+                        for a in addrs
+                    ]
                 bad = [a for a in addrs if a is not None and a + nb > lds_bytes]
                 if bad:
                     r["state"] = (
