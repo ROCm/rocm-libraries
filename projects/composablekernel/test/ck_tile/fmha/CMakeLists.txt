@@ -557,10 +557,16 @@ add_test(
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_fmha_fwd_codegen.py -v
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
 )
-# The compiled host-dispatch tests build with this configuration's C++ compiler.
+# Its tests that compile or run CMake scripts use this configuration's tools: named here,
+# a tool that does not run fails them instead of skipping them.
+set(fmha_fwd_codegen_test_tools
+    "CK_FMHA_TEST_HOST_CXX=${CMAKE_CXX_COMPILER}"
+    "CK_FMHA_TEST_CMAKE=${CMAKE_COMMAND}"
+    "CK_FMHA_TEST_HIP_CXX=${CMAKE_HIP_COMPILER}"
+    "CK_FMHA_TEST_HIP_INCLUDE_DIR=${hip_INCLUDE_DIR}")
 set_tests_properties(test_ck_tile_fmha_fwd_codegen PROPERTIES
     LABELS "${TEST_NAME};CK_TILE_FMHA_TESTS;CK_TILE_FMHA_CODEGEN_TESTS"
-    ENVIRONMENT "CK_FMHA_TEST_HOST_CXX=${CMAKE_CXX_COMPILER}")
+    ENVIRONMENT "${fmha_fwd_codegen_test_tools}")
 
 # Receipt-4 (PyTorch) deterministic fmha_bwd codegen: emitted instances, trimmed tiles
 # and their dispatch. Pure Python, no GPU required.
