@@ -10189,8 +10189,7 @@ class KernelWriterAssembly(KernelWriter):
   def a2aTdmDesc(self, kernel):
     """The descriptor set A and B share, one tensor per wave."""
     assert self.isTdmWaveSeparated(kernel) and not kernel["TDMSplit"] \
-        and self.tdmDescriptorSetOwner(kernel, "A") == self.tdmDescriptorSetOwner(kernel, "B") \
-        and not kernel.get("_TDMIterateModeA", False) and not kernel.get("_TDMIterateModeB", False), \
+        and self.tdmDescriptorSetOwner(kernel, "A") == self.tdmDescriptorSetOwner(kernel, "B"), \
         "A2AGemm with TDM loads needs A and B on one wave-separated descriptor set"
     return "tdm%sGroup0" % self.tdmDescriptorSetOwner(kernel, "A")
 
@@ -10227,7 +10226,8 @@ class KernelWriterAssembly(KernelWriter):
     """Point this wave's descriptor at shard idx of A along K, or at B's block idx.
 
     fromBase: from A2ATileBase<tc>, B's block being columns [idx * k_local, (idx+1) * k_local)
-    of the staging buffer, whose rows are K apart; the waves carrying B take that row pitch.
+    of the staging buffer, whose rows are K apart; the waves carrying B take that row pitch and,
+    with TDMIterateMode on B, the matching iterate global_inc.
     Otherwise from where the descriptor points now, B's block being idx blocks of rows down.
     One tdmABIncs back when stepBack."""
     module = Module("a2aTdmSegment")
@@ -10248,11 +10248,17 @@ class KernelWriterAssembly(KernelWriter):
           module.add(SCSelectB32(dst=sgpr(sB + i), src0=sgpr("%s+%u" % (hiB, i)),
                                  src1=sgpr("%s+%u" % (hiA, i)), comment="this wave's tile base"))
         assert kernel["ProblemType"]["DataTypeB"].isBFloat16(), "A2AGemm B's TDM row pitch is counted in bf16 elements"
-        stride0 = "%s+5" % desc.replace("Group0", "Group1")
-        sizeK   = "SizesSum+%u" % self.states.unrollIdx
-        (onOdd, onEven) = (sizeK, stride0) if oddB else (stride0, sizeK)
-        module.add(SCSelectB32(dst=sgpr(stride0), src0=sgpr(onOdd), src1=sgpr(onEven),
-                               comment="staging row pitch = K on the waves carrying B"))
+        def onWavesCarryingB(dst, val, comment):
+          (onOdd, onEven) = (val, dst) if oddB else (dst, val)
+          module.add(SCSelectB32(dst=sgpr(dst), src0=sgpr(onOdd), src1=sgpr(onEven), comment=comment))
+        sizeK = "SizesSum+%u" % self.states.unrollIdx
+        onWavesCarryingB("%s+5" % desc.replace("Group0", "Group1"), sizeK,
+                         "staging row pitch = K on the waves carrying B")
+        if kernel.get("_TDMIterateModeB", False):
+          tileDim1 = self._tdmIterTileDim1(kernel, "B", kernel["DepthU"], kernel["ProblemType"]["DataTypeB"])
+          module.add(SMulI32(dst=sgpr(sA), src0=sgpr(sizeK), src1=tileDim1, comment="K * tile_dim1"))
+          onWavesCarryingB("%s+2" % desc.replace("Group0", "Group2"), sA,
+                           "iterate global_inc = staging row pitch * tile_dim1 on the waves carrying B")
       else:
         module.add(SMovB32(dst=sgpr(sB), src=sgpr("%s+2" % desc), comment="descriptor address lo"))
         module.add(SAndB32(dst=sgpr(sB + 1), src0=sgpr("%s+3" % desc), src1=hex(0x1ffffff),
@@ -10274,7 +10280,6 @@ class KernelWriterAssembly(KernelWriter):
     if kernel["ProblemType"]["FusedA2A"] != "A2AGemm":
       return module
     assert kernel["ExpertSchedulingMode"] == 0, "A2AGemm segment switches need ExpertSchedulingMode=0"
-    assert not kernel["SuppressNoLoadLoop"], "A2AGemm segment switches need SuppressNoLoadLoop=0"
     assert not (kernel["UnrollLoopSwapGlobalReadOrder"] and kernel["AdaptiveGemmNTAB"]), \
       "A2AGemm segment switches need AdaptiveGemmNTAB=0 with UnrollLoopSwapGlobalReadOrder"
     layout = fusedA2AKernArgLayout()
@@ -11954,7 +11959,7 @@ class KernelWriterAssembly(KernelWriter):
     """Unless this is the last segment, switch to the next one and branch to targetLabel.
     With skipLabel, a second copy of it follows at skipLabel."""
     module = Module("a2aNextSegment")
-    if kernel["ProblemType"]["FusedA2A"] != "A2AGemm":
+    if kernel["ProblemType"]["FusedA2A"] != "A2AGemm" or kernel["SuppressNoLoadLoop"]:
       return module
     lastLabel = Label(self.labels.getNameInc("A2ALastSegment"), "")
 
@@ -11971,6 +11976,22 @@ class KernelWriterAssembly(KernelWriter):
     module.add(lastLabel)
     return module
 
+  def a2aSwitchInLoop(self, kernel, tPA, tPB):
+    """Without a no-load loop: once the current segment's reads have all been issued and
+    another segment follows, switch to it in place."""
+    module = Module("a2aSwitchInLoop")
+    if kernel["ProblemType"]["FusedA2A"] != "A2AGemm" or not kernel["SuppressNoLoadLoop"]:
+      return module
+    contLabel = Label(self.labels.getNameInc("A2ASameSegment"), "")
+    module.add(SCmpEQU32(src0=self.loopCounter(kernel, self.states.unrollIdx),
+                         src1=hex(kernel["PrefetchGlobalRead"]), comment="segment has reads left?"))
+    module.add(SCBranchSCC0(labelName=contLabel.getLabelName(), comment="yes"))
+    module.add(SCmpEQU32(src0=sgpr("A2AShardCounter"), src1=1, comment="last segment?"))
+    module.add(SCBranchSCC1(labelName=contLabel.getLabelName(), comment="nothing to switch to"))
+    module.add(self.a2aSwitchSegment(kernel, tPA, tPB, stepBack=True))
+    module.add(contLabel)
+    return module
+
   def a2aLoopLabel(self, kernel, name, nta=0, ntb=0):
     """Label <name><loop index char>[_NTA<nta>_NTB<ntb>] of the unrolled loop."""
     loopChar = self.states.indexChars[kernel["ProblemType"]["IndicesSummation"][self.states.unrollIdx]]
@@ -11980,7 +12001,8 @@ class KernelWriterAssembly(KernelWriter):
   def a2aLoopSkipLabel(self, kernel, nta=0, ntb=0):
     """Entry of the copy of the segment switch that a skipped unrolled loop branches to,
     or None where the skip branches to the loop end."""
-    if kernel["ProblemType"]["FusedA2A"] != "A2AGemm" or self.states.asmCaps["HasSAtomic"]:
+    if kernel["ProblemType"]["FusedA2A"] != "A2AGemm" or self.states.asmCaps["HasSAtomic"] \
+       or kernel["SuppressNoLoadLoop"]:
       return None
     assert self.states.unrollLoopCopies == 1, "A2AGemm loop skip copy needs one unrolled-loop copy"
     return self.a2aLoopLabel(kernel, "LoopSkip", nta, ntb)
@@ -12187,6 +12209,7 @@ class KernelWriterAssembly(KernelWriter):
     else: # not tailloop:
 
       if loopIdx == self.states.unrollIdx:
+        module.add(self.a2aSwitchInLoop(kernel, tPA, tPB))
         # 1 loop check is necessary only when AssertSummationElementMultiple % (DepthU * 2) != 0
         # toPGR1 is defined inside the NLL, so SuppressNoLoadLoop leaves the escape
         # without a target. Under RAP, which suppresses, it is not wanted either:
@@ -12500,6 +12523,8 @@ class KernelWriterAssembly(KernelWriter):
         # here before entering the final trip.
         if loopIdx == self.states.unrollIdx and loopCopy >= 0:
           module.add(self.callHalfPlrPrefetchAcrossPersistent(kernel, loopCopy+1))
+        if loopIdx == self.states.unrollIdx:
+          module.add(self.a2aSwitchInLoop(kernel, tPA, tPB))
 
         if not rapNoBackEdge:
           module.add(SCmpEQI32(

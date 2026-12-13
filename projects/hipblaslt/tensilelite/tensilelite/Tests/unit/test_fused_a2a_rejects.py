@@ -250,20 +250,31 @@ def test_a2a_gemm_gfx1250_prefetch_gl2_forces_saddr(_gp_gfx942, gfx1250_iim, ass
     assert sol["PrefetchGL2SAddr"] is (gl2 != 0)
 
 
+@pytest.mark.parametrize("cluster", [None, [4, 1], [2, 2]])
+def test_a2a_gemm_gfx1250_accepts_halfplr(_gp_gfx942, gfx1250_iim, assembler, capsys, cluster):
+    overrides = {"HalfPLR": 2, "PrefetchGlobalRead": 2}
+    if cluster:
+        overrides["ClusterDim"] = cluster
+    sol, out = _derive(gfx1250_iim, assembler, capsys, mode="A2AGemm",
+                       **{**_GFX1250, **overrides})
+    assert sol.get("Valid") is True, f"expected accept, rejected with: {out!r}"
+    assert sol["HalfPLR"] == 2
+    assert sol["SuppressNoLoadLoop"] is True
+
+
 @pytest.mark.parametrize("overrides, msg", [
     ({"A2ASubRounds": 2}, "A2ASubRounds > 1 is not implemented on gfx1250"),
     ({"TDMInst": 0}, "FusedA2A=A2AGemm on gfx1250 requires TDMInst"),
     ({"UseSubtileImpl": True}, "UseSubtileImpl with FusedA2A=A2AGemm is not implemented on gfx1250"),
-    ({"HalfPLR": 1}, "HalfPLR and TDMSplit with FusedA2A=A2AGemm are not implemented on gfx1250"),
-    ({"TDMSplit": True}, "HalfPLR and TDMSplit with FusedA2A=A2AGemm are not implemented on gfx1250"),
+    ({"HalfPLR": 2, "PrefetchGlobalRead": 1},
+     "HalfPLR with FusedA2A=A2AGemm requires PrefetchGlobalRead=2 on gfx1250"),
+    ({"TDMSplit": True}, "TDMSplit with FusedA2A=A2AGemm is not implemented on gfx1250"),
     ({"ClusterDim": [2, 2], "ClusterAIDMapping": -2},
      "ClusterAIDMapping with ClusterDim and FusedA2A=A2AGemm is not implemented on gfx1250"),
     ({"ScheduleIterAlg": 2},
      "ScheduleIterAlg 2 and UnrollLoopSwapGlobalReadOrder with FusedA2A=A2AGemm"),
     ({"UnrollLoopSwapGlobalReadOrder": 1},
      "ScheduleIterAlg 2 and UnrollLoopSwapGlobalReadOrder with FusedA2A=A2AGemm"),
-    ({"TDMIterateMode": 1}, "requires A and B on one wave-separated descriptor set without iterate mode"),
-    ({"TDMIterateMode": 2}, "requires A and B on one wave-separated descriptor set without iterate mode"),
 ])
 def test_a2a_gemm_gfx1250_rejects(_gp_gfx942, gfx1250_iim, assembler, capsys, overrides, msg):
     sol, out = _derive(gfx1250_iim, assembler, capsys, mode="A2AGemm",

@@ -614,3 +614,76 @@ def test_a2a_gemm_gfx1250_gl2_switches_move_the_prefetch_offsets(gl2_group):
 def test_a2a_gemm_gfx1250_gl2_golden(snapshot):
     assert [_digest(_gl2_kernels(g)) for g in ("flat", "cluster")] == snapshot
 
+
+_HPLR_MI = [[16, 16, 32, 1, 1, 4, 4, 2, 2], [16, 16, 32, 1, 1, 8, 8, 2, 2]]
+_HPLR_COMMON = {"HalfPLR": [2], "PrefetchGlobalRead": [2], "ScheduleIterAlg": [4], "ClusterDim": [[1, 1]]}
+_HPLR_ITERATE = {"MatrixInstruction": _HPLR_MI[1:], "DepthU": [128], "VectorWidthA": [8], "TDMIterateMode": [1, 3]}
+# group -> (size group, forks pinned, kernel count)
+_HPLR_GROUPS = {
+    "flat": (0, {"MatrixInstruction": _HPLR_MI, "DepthU": [64, 128]}, 4),
+    "flat-iterate": (0, _HPLR_ITERATE, 2),
+    "cluster": (0, {"MatrixInstruction": _HPLR_MI[1:], "DepthU": [64, 128], "ClusterDim": [[2, 1], [3, 2]]}, 4),
+    "cluster-gl2-iterate": (1, {**_HPLR_ITERATE, "PrefetchGL2": [2], "ClusterDim": [[2, 2]]}, 2),
+}
+
+
+@functools.cache
+def _halfplr_kernels(group):
+    size_group, pins, _count = _HPLR_GROUPS[group]
+    return emit_kernels_from_config(_pinned_config(size_group, {**_HPLR_COMMON, **pins}), limit=None,
+                                    arch=_ARCH, size_group_index=size_group)
+
+
+@pytest.fixture(scope="module", params=_HPLR_GROUPS)
+def hplr_group(request):
+    return request.param
+
+
+def test_a2a_gemm_gfx1250_halfplr_emits_assembly(hplr_group):
+    results = _halfplr_kernels(hplr_group)
+    assert len(results) == _HPLR_GROUPS[hplr_group][2]
+    for base, src, err in results:
+        assert err == 0, base
+        assert_assembles(src, base)
+        assert "_HPLR2_" in _symbol(src), f"Kernel {base!r}: not a HalfPLR kernel"
+        missing = [m for m in _A2A_MARKERS + _GFX12_PACKET_CONSTANTS + _RING_SHARE_LABELS if m not in src]
+        assert not missing, f"Kernel {base!r}: missing {missing}"
+
+
+def test_a2a_gemm_gfx1250_halfplr_switches_in_the_loop(hplr_group):
+    for base, src, _err in _halfplr_kernels(hplr_group):
+        assert not [m for m in ("label_A2ALastSegment", "label_LoopCopy2", "label_LoopSkip") if m in src]
+        switches = _switches(src)
+        assert switches, f"Kernel {base!r}: no segment switch"
+        for sw in switches:
+            bad = [ln for ln in sw if ln.startswith(("s_wait_tensorcnt", "s_barrier", "global_prefetch_b8"))]
+            assert not bad, f"Kernel {base!r}: segment switch waits or prefetches: {bad}"
+
+
+def test_a2a_gemm_gfx1250_halfplr_leaves_out_the_stagger_code(hplr_group):
+    for base, src, _err in _halfplr_kernels(hplr_group):
+        assert not re.search(r"sgprStaggerUIter|sgprWrapU", src), f"Kernel {base!r}: StaggerU code"
+
+
+def test_a2a_gemm_gfx1250_halfplr_cluster_barriers_balance_on_every_path(hplr_group):
+    _assert_cluster_barriers_balance(_halfplr_kernels(hplr_group), hplr_group.startswith("cluster"))
+
+
+def test_a2a_gemm_gfx1250_halfplr_switch_sets_the_iterate_increment_with_the_pitch(hplr_group):
+    pitch = r"s_cselect_b32 (s\[sgprtdm\w+Group1\+5\]), (\S+), (\S+?) "
+    inc = r"s_cselect_b32 (s\[sgprtdm\w+Group2\+2\]), (\S+), (\S+?) "
+    sizeK = "s[sgprSizesSum+0]"
+    iterating = 0
+    for base, src, _err in _halfplr_kernels(hplr_group):
+        onB = "_TDMIM3_" in _symbol(src)
+        iterating += onB
+        for sw in _switches(src):
+            incs = [re.match(inc, ln).groups() for ln in sw if re.match(inc, ln)]
+            assert len(incs) == onB, f"Kernel {base!r}: {len(incs)} iterate-increment selects in a switch"
+            if onB:
+                (dst, onScc, offScc), = incs
+                (_pdst, pOn, _pOff), = [re.match(pitch, ln).groups() for ln in sw if re.match(pitch, ln)]
+                assert dst in (onScc, offScc) and (pOn == sizeK) == (offScc == dst), (
+                    f"Kernel {base!r}: iterate increment and row pitch select opposite waves")
+    assert bool(iterating) == ("iterate" in hplr_group)
+

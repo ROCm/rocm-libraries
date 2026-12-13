@@ -3151,9 +3151,13 @@ class Solution(collections.abc.Mapping):
           reject(state, printRejectionReason,
                  "UseSubtileImpl with FusedA2A=A2AGemm is not implemented on gfx1250")
           return
-        if state["HalfPLR"] or state["TDMSplit"]:
+        if state["TDMSplit"]:
           reject(state, printRejectionReason,
-                 "HalfPLR and TDMSplit with FusedA2A=A2AGemm are not implemented on gfx1250")
+                 "TDMSplit with FusedA2A=A2AGemm is not implemented on gfx1250")
+          return
+        if state["HalfPLR"] and state["PrefetchGlobalRead"] != 2:
+          reject(state, printRejectionReason,
+                 "HalfPLR with FusedA2A=A2AGemm requires PrefetchGlobalRead=2 on gfx1250")
           return
         if state["ScheduleIterAlg"] == 2 or state["UnrollLoopSwapGlobalReadOrder"]:
           reject(state, printRejectionReason,
@@ -5391,11 +5395,10 @@ class Solution(collections.abc.Mapping):
 
       if state["TDMInst"] and state["EnableMatrixInstruction"] and \
          state["ProblemType"]["FusedA2A"] == "A2AGemm" and \
-         (not tdmWaveSeparated(state) or tdmSeparateABDescriptors(state)
-          or state.get("_TDMIterateModeA", False) or state.get("_TDMIterateModeB", False)):
+         (not tdmWaveSeparated(state) or tdmSeparateABDescriptors(state)):
         reject(state, printRejectionReason,
                "FusedA2A=A2AGemm with TDM loads requires A and B on one wave-separated "
-               "descriptor set without iterate mode")
+               "descriptor set")
         return
 
       Solution.checkAndAssignWaveSeparateGlobalRead(state, 'A', printRejectionReason)
@@ -5688,11 +5691,6 @@ class Solution(collections.abc.Mapping):
               if state["ProblemType"]["TLUA"]:
                 reject(state, printRejectionReason,
                        "TDMIterateMode A requires TLUA to be False")
-                return
-              if state["ProblemType"]["FusedA2A"] == "A2AGemm":
-                reject(state, printRejectionReason,
-                       "FusedA2A=A2AGemm with TDM loads requires A and B on one wave-separated "
-                       "descriptor set without iterate mode")
                 return
               state["_TDMIterateModeA"] = True
             else:

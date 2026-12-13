@@ -72,3 +72,37 @@ BenchmarkProblems:
           - Exact: {sizes: [256, 7936, 1, 4096], world: 2}
           - Exact: {sizes: [256, 8192, 1, 4096], world: 2}
           - Exact: {sizes: [256, 8448, 1, 4096], world: 2}
+    - # BenchmarkProblemSizeGroup - HalfPLR, TDMIterateMode and PrefetchGL2
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 32, 1, 1, 8, 8, 2, 2]   # MT 256x256
+        - PrefetchGlobalRead: [2]
+        - PrefetchGL2: [0, 1, 2]
+        - PrefetchLocalRead: [1]
+        - DepthU: [128]
+        - WavefrontSize: [32]
+        - ScheduleIterAlg: [4]
+        - TDMInst: [3]
+        - TDMIterateMode: [1]
+        - HalfPLR: [2]
+        - VectorWidthA: [8]
+        - ExpandPointerSwap: [false]
+        - 1LDSBuffer: [0]
+        - GlobalSplitU: [1]
+        - TileProcessingStrategy: ["None"]
+        - WorkGroupMapping: [1]
+        - StaggerU: [0]
+        - ClusterDim: [[1, 1], [4, 1], [2, 2], [4, 2], [4, 4]]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: {sizes: [8192, 2048, 1, 8192], world: 4}
+          - Exact: {sizes: [8192, 2048, 1, 8192], world: 8}
+          - Exact: {sizes: [2816, 1664, 1, 4096], world: 4}
+          - Exact: {sizes: [3072, 2000, 1, 4096], world: 8}
+          - Exact: {sizes: [3072, 300, 1, 4096], world: 8}
+          - Exact: {sizes: [3072, 2048, 1, 1024], world: 8}
+          - Exact: {sizes: [256, 8448, 1, 4096], world: 2}
