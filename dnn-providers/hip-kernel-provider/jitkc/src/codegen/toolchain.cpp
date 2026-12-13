@@ -390,6 +390,14 @@ std::string link(const std::vector<uint8_t>& relocatable,
     }
     if(diag.empty())
     {
+        // A comgr or driver that rejects an option fails the link with its log (below): never a silent
+        // link without it.
+        std::array<const char*, LINK_OPTIONS.size()> opts = LINK_OPTIONS;
+        check(amd_comgr_action_info_set_option_list(info, opts.data(), opts.size()),
+              "set_option_list (link options)");
+    }
+    if(diag.empty())
+    {
         const amd_comgr_status_t s = amd_comgr_do_action(
             AMD_COMGR_ACTION_LINK_RELOCATABLE_TO_EXECUTABLE, info, inSet, outSet);
         if(s != AMD_COMGR_STATUS_SUCCESS)

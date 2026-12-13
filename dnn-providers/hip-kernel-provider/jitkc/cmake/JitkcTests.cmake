@@ -100,6 +100,12 @@ if(Python3_FOUND)
   add_test(NAME jitkc_debug_lines COMMAND ${_py} ${_B}/tests/debug_lines/check_debug_lines.py ${CMAKE_BINARY_DIR}
                                           ${_jitkc_llvm_bin})
   set_tests_properties(jitkc_debug_lines PROPERTIES LABELS "nogpu" TIMEOUT 600 SKIP_RETURN_CODE 77)
+  # Code objects name no build-machine path: no DT_RUNPATH / DT_RPATH, no absolute path, no SDK prefix (compile, line
+  # tables, jitkc hipdnn --aot).
+  get_filename_component(_jitkc_sdk_root "${_jitkc_llvm_libdir}/../../.." ABSOLUTE)
+  add_test(NAME jitkc_no_build_paths COMMAND ${_py} ${_B}/tests/reproducible/check_no_build_paths.py ${CMAKE_BINARY_DIR}
+                                             ${_jitkc_sdk_root} ${ROCM_PATH})
+  set_tests_properties(jitkc_no_build_paths PROPERTIES LABELS "nogpu" TIMEOUT 600)
   add_test(NAME jitkc_lds COMMAND ${_py} ${_B}/kb/tools/jitkc_lds.py --self-test)
   set_tests_properties(jitkc_lds PROPERTIES LABELS "nogpu" TIMEOUT 120)
   # The LDS accesses std.lds prices are the ones the compiler emits: instruction forms and per-lane addresses

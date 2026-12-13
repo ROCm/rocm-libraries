@@ -291,13 +291,21 @@ The same inputs produce the same code object on any machine with the same compil
 covers the inputs that affect the output: the descriptor, the kernel source, every imported module, the
 knob values, the target, the fusion request, the compiler's build identity (the last commit that touched the
 jitkc sources, marked when they were modified), the LLVM and comgr versions with the build identity of each loaded
-library, and the shape of the optimization pipeline. Nothing a compile leaves in its worker reaches the
-next compile: LLVM options end the worker ([§4](#4-code-generation-through-the-llvm-c-api)), and comgr runs
-with a pinned environment and no cache.
+library, the shape of the optimization pipeline and the link options. Nothing a compile leaves in its worker
+reaches the next compile: LLVM options end the worker ([§4](#4-code-generation-through-the-llvm-c-api)), and comgr
+runs with a pinned environment and no cache.
+
+A code object names no path of the machine that built it, so its bytes do not depend on where the SDK, the
+sources or the build tree live. The link passes `-fno-rtlib-add-rpath` (`src/codegen/toolchain.h`): without it
+the LLVM 24 link driver records its runtime-library directories, under the SDK's install path, as a
+`DT_RUNPATH`, which a GPU code object has no use for (it loads no shared libraries). Line tables, when
+requested, use relative file names under the compilation directory `.`. `tests/reproducible` checks every
+kind of object jitkc writes (a compile, line tables, `jitkc hipdnn --aot`) for absolute paths.
 
 *Why:* reproducible builds, safe caching by consumers, and comparing code objects byte for byte as a test.
 
-**Rule:** anything that can change the output must be part of the content key.
+**Rule:** anything that can change the output must be part of the content key, and nothing about the build
+machine may reach the output.
 
 ## 10. Fusion is available to every consumer
 

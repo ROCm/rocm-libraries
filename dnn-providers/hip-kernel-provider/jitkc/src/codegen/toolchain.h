@@ -5,6 +5,7 @@
 // No LLVM or comgr header leaks out of this header.
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -37,9 +38,17 @@ const std::string& llvmIdentity();
 // they may compile again (codegen/backend.cpp).
 bool comgrSharesLlvm();
 
+// The options link() gives comgr's link driver. -fno-rtlib-add-rpath: clang's driver otherwise adds its
+// runtime-library directories (<llvm>/lib/clang/<n>/lib/amdgpu-amd-amdhsa, <llvm>/lib/amdgpu-amd-amdhsa) as
+// -rpath, so every code object carried a DT_RUNPATH naming the SDK's install path (a build-machine path, and
+// bytes that depended on where the SDK was installed; a code object has no DT_NEEDED for it to serve). Part of
+// the toolchain identity in every content key (backend.cpp), so an object linked with other options is never
+// served for these.
+inline constexpr std::array<const char*, 1> LINK_OPTIONS = {"-fno-rtlib-add-rpath"};
+
 // Links one relocatable object into an executable code object with comgr's
-// AMD_COMGR_ACTION_LINK_RELOCATABLE_TO_EXECUTABLE (lld inside comgr; no device libraries, no
-// options). Serialized per process. Returns an empty string on success, or a diagnostic that starts
+// AMD_COMGR_ACTION_LINK_RELOCATABLE_TO_EXECUTABLE (lld inside comgr; no device libraries; the options
+// LINK_OPTIONS). Serialized per process. Returns an empty string on success, or a diagnostic that starts
 // with "link: ".
 std::string link(const std::vector<uint8_t>& relocatable,
                  const std::string& target,

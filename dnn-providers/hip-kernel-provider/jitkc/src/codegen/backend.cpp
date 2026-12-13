@@ -532,12 +532,20 @@ const char* const PIPELINE = "upgrade-rt=bc,handoff=memory,o3x1,link=comgr";
 
 const std::string& toolchainVersion()
 {
-    // "llvm 23.0.0 (build-id <hex>) comgr 3.0 (build-id <hex>) pipeline <shape>": the LLVM library that
-    // generates code and the comgr library that links it, each with its version and the build id of
-    // the exact binary loaded, and the pipeline shape (the same libraries give other bytes through
-    // another hand-off, so artifacts cached under an older shape are never served).
-    static const std::string s_v = "llvm " + toolchain::llvmIdentity() + " "
-                                   + toolchain::comgrIdentity() + " pipeline " + PIPELINE;
+    // "llvm 23.0.0 (build-id <hex>) comgr 3.0 (build-id <hex>) pipeline <shape> link-options <options>":
+    // the LLVM library that generates code and the comgr library that links it, each with its version and
+    // the build id of the exact binary loaded, the pipeline shape and the link options (the same libraries
+    // give other bytes through another hand-off or link, so artifacts cached under older ones are never
+    // served).
+    static const std::string s_v = [] {
+        std::string v = "llvm " + toolchain::llvmIdentity() + " " + toolchain::comgrIdentity()
+                        + " pipeline " + PIPELINE + " link-options";
+        for(const char* o : toolchain::LINK_OPTIONS)
+        {
+            v += std::string(" ") + o;
+        }
+        return v;
+    }();
     return s_v;
 }
 
