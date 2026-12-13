@@ -138,6 +138,21 @@ def test_copies_share_one_resource_per_page(spec):
     assert i32["carried"] == pages
 
 
+@pytest.mark.parametrize("i64", [False, True], ids=["i32", "i64"])
+def test_page_pointers_are_plain_offsets(i64):
+    """A page's pointer is the cache pointer moved by ``page id * page stride``. A
+    corrupt or padding id moves it past the cache, so it is a plain getelementptr:
+    an inbounds one past the allocation is poison, and only the page's resource
+    may bound the reads."""
+    ir = _ir(replace(_DECODE, use_i64_kv_addr=i64))
+    cache = r"ptr addrspace\(1\) %(?:key|value)_cache_ptr"
+    plain = re.findall(rf"= getelementptr i8, {cache}", ir)
+    inbounds = re.findall(rf"= getelementptr inbounds i8, {cache}", ir)
+    # One pointer per page resource: every resource but the two whole-cache ones.
+    assert len(plain) == _counts(ir)["resources"] - 2 > 0
+    assert not inbounds
+
+
 def test_part_row_copies_put_their_offset_in_soffset():
     """Head size 256 with one warp: a copy is half a row, and its offset within
     the page goes to soffset; whole-row copies keep soffset zero."""

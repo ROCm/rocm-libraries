@@ -72,11 +72,15 @@ class PagedKVCopies:
         self.zero_soff = zero_soff
         self.i64 = i64
         self.page_base_in_soffset = page_base_in_soffset
-        # One buffer resource per page, also under 32-bit offsets. A page at or above the
-        # 32-bit whole-cache bound ``cache_bytes`` (a corrupt or padding id) then gets an empty
-        # resource and its buffer copies read zeros, as through the whole-cache resource,
-        # rather than faulting. A copy through the page's pointer (global_load_lds) is not
-        # bounded.
+        # One buffer resource per page, also under 32-bit offsets. A page at or above
+        # the 32-bit whole-cache bound ``cache_bytes`` (a corrupt or padding id, a
+        # negative one included: the compare is unsigned) then gets an empty resource
+        # and its buffer copies read zeros, as through the whole-cache resource, rather
+        # than faulting. The kernel does not know the cache's block count: an id below
+        # that bound but past the last block is refused by the host check of the
+        # block table (dispatch/attention/bindings.py, with ``validate_contents`` on,
+        # the default); a caller that skips it owns its ids. A copy through the page's
+        # pointer (global_load_lds) is not bounded.
         self.page_resources = page_resources or i64
         self.cache_bytes = None if i64 else cache_bytes
         page_halves = block_size * head_size
@@ -189,10 +193,13 @@ class PagedKVCopies:
             pages[("rsrc", key)] = self._page_resource(src, pages[key])
 
     def _page_resource(self, src: Value, page: Value):
-        """(pointer, resource) of page ``page`` of ``src``."""
+        """(pointer, resource) of page ``page`` of ``src``. The pointer is a plain
+        offset, not an in-bounds one: a corrupt or padding id puts it past the cache,
+        where an in-bounds pointer would be poison, and only the resource bounds its
+        reads."""
         b = self.b
         assert self.page_stride_i64 is not None, "emit_offsets() first"
-        ptr = b.global_ptr_add(src, b.mul(b.zext(page, I64), self.page_stride_i64))
+        ptr = b.global_ptr_offset(src, b.mul(b.zext(page, I64), self.page_stride_i64))
         num_records = self.page_bytes
         if self.page_limit is not None:
             num_records = b.select(

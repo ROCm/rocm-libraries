@@ -42,8 +42,12 @@ typedef struct rocke_kv_page_copies
     bool i64;
     bool page_base_in_soffset;
     /* One buffer resource per page also under 32-bit offsets; a page at or above the 32-bit
-     * whole-cache bound cache_bytes (NULL: none) then gets an empty resource, so its buffer
-     * copies read zeros. A copy through the page's pointer (global_load_lds) is not bounded. */
+     * whole-cache bound cache_bytes (NULL: none), a negative id included (the compare is
+     * unsigned), then gets an empty resource, so its buffer copies read zeros. The kernel does
+     * not know the cache's block count: an id below that bound but past the last block is
+     * refused by the host check of the block table (dispatch/attention/bindings.py, with
+     * validate_contents on, the default); a caller that skips it owns its ids. A copy
+     * through the page's pointer (global_load_lds) is not bounded. */
     bool page_resources;
     rocke_value_t* cache_bytes;
     /* derived by init */
@@ -268,7 +272,9 @@ static inline bool rocke_kv_page_copies_tile_pages(const rocke_kv_page_copies_t*
 }
 
 /* _page_resource: the pointer and resource of the page of copy `call`, kept at the
- * page's first copy. */
+ * page's first copy. The pointer is a plain offset, not an in-bounds one: a corrupt or padding
+ * id puts it past the cache, where an in-bounds pointer would be poison, and only the
+ * resource bounds its reads. */
 static inline void rocke_kv_page_copies_page_resource(const rocke_kv_page_copies_t* pc,
                                                       rocke_kv_tile_pages_t* tp,
                                                       int call,
@@ -279,7 +285,7 @@ static inline void rocke_kv_page_copies_page_resource(const rocke_kv_page_copies
     rocke_value_t* page = tp->page[call];
     rocke_value_t* page_i64 = rocke_b_zext(b, page, rocke_i64());
     rocke_value_t* base_i64 = rocke_b_mul(b, page_i64, pc->page_stride_i64);
-    tp->ptr[first] = rocke_b_global_ptr_add(b, src, base_i64);
+    tp->ptr[first] = rocke_b_global_ptr_offset(b, src, base_i64);
     rocke_value_t* num_records = pc->page_bytes;
     if(pc->page_limit != NULL)
     {
