@@ -186,7 +186,9 @@ namespace TensileLite
                 }
 
                 if(auto const* gemm = dynamic_cast<ContractionProblemGemm const*>(problem);
-                   gemm != nullptr && gemm->fusedA2A() == FusedA2A::GemmA2A)
+                   gemm != nullptr
+                   && (gemm->fusedA2A() == FusedA2A::GemmA2A
+                       || gemm->fusedA2A() == FusedA2A::GemmRS))
                     referenceRecvs(*gemm);
 
                 // The references now match the inputs as of these epochs.
@@ -443,6 +445,7 @@ namespace TensileLite
                         auto const& problem
                             = dynamic_cast<ContractionProblemGemm const&>(*m_problem);
                         void const* ref = m_fusedA2A == FusedA2A::GemmA2A
+                                                  || m_fusedA2A == FusedA2A::GemmRS
                                               ? m_referenceRecvs[d].data()
                                           : problem.a2aStagingKeep() ? m_a2aGemmB[d].data()
                                                                      : nullptr;
@@ -497,6 +500,28 @@ namespace TensileLite
             const size_t elem     = dDesc.elementBytes();
             const size_t dMStride = dDesc.strides()[problem.freeIndices()[0].d];
             const size_t dNStride = dDesc.strides()[problem.freeIndices()[1].d];
+
+            if(problem.fusedA2A() == FusedA2A::GemmRS)
+            {
+                // Slot src of rank dst holds rank src's golden D over dst's token segment, [token,
+                // feature]; slot dst stays zero.
+                const size_t M = problem.freeSizeA(0);
+                const size_t S = N / W;
+                m_referenceRecvs.assign(W, std::vector<uint8_t>(W * S * M * elem));
+                for(size_t src = 0; src < W; src++)
+                {
+                    auto const* goldenD = static_cast<uint8_t const*>(
+                        dynamic_cast<ContractionInputs const&>(*m_referenceInputs[src]).d);
+                    for(size_t dst = 0; dst < W; dst++)
+                        for(size_t t = 0; dst != src && t < S; t++)
+                            for(size_t f = 0; f < M; f++)
+                                std::memcpy(
+                                    m_referenceRecvs[dst].data() + ((src * S + t) * M + f) * elem,
+                                    goldenD + (f * dMStride + (dst * S + t) * dNStride) * elem,
+                                    elem);
+                }
+                return;
+            }
 
             // Slot src of rank dst holds features [dst*nShard, (dst+1)*nShard) of rank src's
             // golden D, [token, feature].
