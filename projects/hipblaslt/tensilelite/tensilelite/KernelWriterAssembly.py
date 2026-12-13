@@ -129,7 +129,7 @@ from .Common.Utilities import complexWmmaSplitSupported as _complexWmmaSplitSupp
 from .Common.MatrixInstructionNaming import dataTypeNameAbbrevToInstType, matrixInstructionTypes
 from .Common.RegisterPool import RegisterPool, allocTmpGpr, allocTmpGprList, tmpGprStart
 from .Components.WorkGroupMappingAlgos import DefaultWGM, wgmXCC, SpaceFillingCurveWalk, \
-  FusedA2AWgRemap, clusterRemapEnabled
+  FusedA2AWgRemap, FusedRSWgRemap, clusterRemapEnabled
 
 from .KernelWriter import KernelWriter, ABMatrixInfo, StateValues, numVgprBufferFor
 from .SolutionStructs.Naming import getKernelFileBase, getKernelNameMin
@@ -5607,7 +5607,9 @@ class KernelWriterAssembly(KernelWriter):
 
     # Start of WGM algos
     sgprWGM = "WGM"
-    if len(kernel["SpaceFillingAlgo"]):
+    if kernel["ProblemType"]["FusedA2A"] == "GemmRS":
+      module.add(FusedRSWgRemap(self, kernel))
+    elif len(kernel["SpaceFillingAlgo"]):
       module.addComment0("Start of Generic WGM algo")
       self.states.WGMTransformLevels = len(kernel["SpaceFillingAlgo"])
       module.add(SpaceFillingCurveWalk(self, kernel, sgprWGM))
@@ -5621,12 +5623,14 @@ class KernelWriterAssembly(KernelWriter):
     # up host-side, but those padded work-groups s_endpgm in the prologue
     # (clusterPadEarlyExit).
     if kernel["ProblemType"]["FusedA2A"] == "GemmA2A":
-      from .Components.GlobalWriteBatch import emitFusedA2ACounterPtrLatch, \
-        emitFusedA2ANShardLatch
       module.add(FusedA2AWgRemap(self, kernel))
+    if kernel["ProblemType"]["FusedA2A"] in ("GemmA2A", "GemmRS"):
       module.add(SMulI32(dst=sgpr("FusedTotalWGs"), src0=sgpr("NumWorkGroups0"),
                          src1=sgpr("NumWorkGroups1"),
                          comment="FusedTotalWGs = NumWorkGroups0 * NumWorkGroups1 (counter3 election target)"))
+    if kernel["ProblemType"]["FusedA2A"] == "GemmA2A":
+      from .Components.GlobalWriteBatch import emitFusedA2ACounterPtrLatch, \
+        emitFusedA2ANShardLatch
       emitFusedA2ACounterPtrLatch(module, self, "FusedCounterPtr", "FusedTokenTiles")
       emitFusedA2ANShardLatch(module, self, "FusedNShard")
 
