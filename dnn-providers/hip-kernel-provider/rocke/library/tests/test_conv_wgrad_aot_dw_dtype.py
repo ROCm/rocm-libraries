@@ -131,7 +131,32 @@ def test_an_fp32_tiled_instance_writes_a_workspace_the_reduce_helper_casts(one_s
 
 
 def test_dw16_without_one_split_is_refused():
+    """Defence in depth: no shipped instance and no spec rocKE builds has dw16
+    without one_split (rocKE's own gate refuses it, pinned below), so this
+    hand-built spec is not a reachable input. It checks that the adapter's
+    gate refuses it too, should a malformed KDP ever carry one."""
     ok, why = supports_gfx950_conv_wgrad_aot(_tiled_spec(dw16=1, one_split=0))
+    assert not ok
+    assert "needs one_split" in why
+
+
+def test_rocke_never_builds_a_dw16_tiled_spec_without_one_split():
+    """The upstream gate that keeps dw16-without-one_split specs out of the
+    catalog: rocKE's ``is_valid_wgrad_tiled_spec`` refuses them, and the
+    shipped catalog holds none (see
+    test_the_shipped_catalog_has_tiled_instances_of_both_dw_widths)."""
+    from kernels.common.conv_direct_grouped import DirectConvProblem
+    from kernels.common.conv_direct_wgrad_tiled import (
+        DirectWgradTiledSpec,
+        is_valid_wgrad_tiled_spec,
+    )
+
+    problem = DirectConvProblem(
+        N=2, H=8, W=8, groups=1, cpg=16, kpg=16, KH=1, KW=1, PAD=0, dtype="bf16"
+    )
+    ok, why = is_valid_wgrad_tiled_spec(
+        DirectWgradTiledSpec(problem=problem, dw16=True, one_split=False)
+    )
     assert not ok
     assert "needs one_split" in why
 
@@ -144,7 +169,9 @@ def test_a_dw16_tiled_instance_needs_no_reduce_helper():
 @pytest.mark.parametrize("value", [2, -1])
 def test_a_flag_knob_outside_zero_one_is_refused(value):
     """A flag knob is 0 or 1, never coerced: the C++ parser refuses anything
-    else too."""
+    else too. Defence in depth: the catalog and the enumerate tool only ever
+    write 0 or 1 (rocKE's knobs are booleans), so this guards a malformed KDP,
+    not a reachable input."""
     for field in ("dw16", "pingpong"):
         spec = dataclasses.replace(_tiled_spec(dw16=1), **{field: value})
         ok, why = supports_gfx950_conv_wgrad_aot(spec)
