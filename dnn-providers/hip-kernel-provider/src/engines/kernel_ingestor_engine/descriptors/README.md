@@ -21,6 +21,7 @@ under `HIPKERNELPROVIDER_ENABLE_TESTS`. It holds the rocKE bundles below, plus
 | `rocKE/gfx950_conv_dgrad_aot/` | `hipkernel:Gfx950ConvDgradAot` | `packs/ConvDgradAotNative.cpp` |
 | `rocKE/gfx1250_conv_dgrad_aot/` | `hipkernel:Gfx1250ConvDgradAot` | `packs/ConvDgradAotNative.cpp` (shared with gfx950) |
 | `rocKE/gfx942_conv_dgrad_aot/` | `hipkernel:Gfx942ConvDgradAot` | `packs/ConvDgradAotNative.cpp` (shared with gfx950) |
+| `rocKE/gfx950_conv_wgrad_aot/` | `hipkernel:Gfx950ConvWgradAot` | `packs/ConvWgradAotNative.cpp` |
 
 The `gfx950_attention_dense`, `gfx950_attention_unified_2d`, `gfx950_attention_unified_3d`,
 `gfx942_attention_unified_2d`, `gfx942_attention_unified_3d`, `gfx942_attention_dense`,
@@ -35,7 +36,7 @@ writes an implicit-GEMM plan's record tables into the caller's workspace. The ke
 launch contract (`ConvDgradTableUploadContract.hpp`) are copied into every bundle, so that
 each bundle packs on its own (the UHD pipeline packs one engine's folder alone); the copies
 must stay byte-identical (`test_conv_dgrad_table_upload_copies.py`), and
-`packs/ConvDgradAotNative.cpp` includes the gfx950 copy. All four conv bundles also carry
+`packs/ConvDgradAotNative.cpp` includes the gfx950 copy. All five conv bundles also carry
 `<bundle>_nchw_transpose.kdp.json` in git: twelve `hip` kernels built from the bundle's own
 `ConvNchwTranspose.cpp`, a square-tile shape and two shapes for a matrix with a small extent
 (a 3x3 filter's 9 columns, an image's 3 channels), each in four vector widths (1, 2, 4 and 8
@@ -43,7 +44,7 @@ must stay byte-identical (`test_conv_dgrad_table_upload_copies.py`), and
 transpose an operand the graph holds packed NCHW (a filter KCYX) into an NHWC copy in the
 caller's workspace and an NHWC output back. Their launch contract
 (`ConvNchwTransposeContract.hpp`) is copied the same way and must stay byte-identical across
-the four bundles (`test_conv_nchw_transpose_copies.py`); `packs/ConvNchwTranspose.hpp`
+the five bundles (`test_conv_nchw_transpose_copies.py`); `packs/ConvNchwTranspose.hpp`
 includes the gfx950 dgrad copy and picks a shape and width for each transpose at run time
 (`selectVariant`). Each bundle packs for a build that has
 rocKE enabled (`HIPKERNELPROVIDER_ENABLE_ROCKE=ON`, which keeps the `rocKE/` folder in the
