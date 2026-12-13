@@ -143,14 +143,8 @@
         "rocke_pytest_instances_dispatch",
         "rocke_pytest_other"
       ],
-      "Linux gfx942 CI test job run in emulation at 9ac80b8e178, 2026-12-06, the four standard shards": [
-        "rocke_library_conv_fwd_aot_packaging_pytest"
-      ],
       "Linux hipdnn-superbuild-ci.yml HipDNN Linux Superbuild job on users/jakpiase/rocke/conv-direct-review-followups at 85adc9ccdaf, 2026-12-03: unsharded 'full' ctest run": [
         "rocke_conv_direct_pp_mfma_host"
-      ],
-      "Linux gfx94X TheRock Multi-Arch CI run 47863560149 at 81cc16131dd, 2026-12-07: the four standard hipkernelprovider shards; count collected on the gfx942 dgrad AOT branch rebased onto rocke-conv-engines-staging at 73cb15b3605, 2026-12-09": [
-        "rocke_library_conv_pytest"
       ],
       "Linux gfx94X TheRock Multi-Arch CI hipkernelprovider test job, standard shards of run 47722725734, commit 32305128da, 2026-12-07": [
         "rocke_library_gpu_pytest"
@@ -158,6 +152,12 @@
       "Linux x86_64 local host run of the PR branch's built host tests (no CI log yet, no GPU needed), 2026-12-07: one ctest -V run of each entry": [
         "rocke_batchnorm2d_spec_guards",
         "rocke_welford_wave_prologue_geometry"
+      ],
+      "Linux gfx94X TheRock Multi-Arch CI run 48584372560 at 403b86f91b1, 2026-12-10: all four standard hipkernelprovider shards": [
+        "rocke_library_conv_pytest"
+      ],
+      "Linux gfx94X TheRock Multi-Arch CI run 48841592507 at 2aa672cf0cb, 2026-12-11: all four standard hipkernelprovider shards, with the entry's --durations report": [
+        "rocke_library_conv_fwd_aot_packaging_pytest"
       ]
     },
     "seconds": {
@@ -223,9 +223,9 @@
       "rocke_library_attention_cpu_pytest": 48.45,
       "rocke_library_attention_gpu_pytest": 13.17,
       "rocke_library_attention_pytest": 41.34,
-      "rocke_library_conv_fwd_aot_packaging_pytest": 103.67,
+      "rocke_library_conv_fwd_aot_packaging_pytest": 140.51,
       "rocke_library_conv_ir_pytest": 19.77,
-      "rocke_library_conv_pytest": 162.86,
+      "rocke_library_conv_pytest": 157.11,
       "rocke_library_conv_tf32_lowering_pytest": 21.83,
       "rocke_library_conv_tf32_pytest": 35.13,
       "rocke_library_dsa_pytest": 3.0,
@@ -440,47 +440,45 @@
         "dispatch/attention/test_tuning_space.py::TestTuningSpace::test_3d_cache_policy_base_follows_the_problem_on_gfx950": 5.16
       },
       "rocke_library_conv_fwd_aot_packaging_pytest": {
-        "test_convolution_forward_aot_packaging.py::test_every_direct_sweep_identity_is_packageable_on_the_sweeps_probe": 5.72,
-        "test_convolution_forward_aot_packaging.py::test_every_knob_class_is_packageable_with_the_sweeps_ir[fp16-compv3]": 6.28,
-        "test_convolution_forward_aot_packaging.py::test_every_knob_class_is_packageable_with_the_sweeps_ir[fp16-compv4]": 5.42,
-        "test_convolution_forward_aot_packaging.py::test_every_knob_class_is_packageable_with_the_sweeps_ir[fp16-mem]": 8.28,
-        "test_convolution_forward_aot_packaging.py::test_every_sampled_sweep_identity_is_packageable": 4.27,
-        "test_convolution_forward_aot_packaging.py::test_group_merged_identities_are_packaged_with_the_sweeps_ir": 4.49,
-        "test_convolution_forward_aot_packaging.py::test_grouped_serves_its_compiled_channel_counts_only[16]": 1.52,
-        "test_convolution_forward_aot_packaging.py::test_grouped_serves_its_compiled_channel_counts_only[32]": 1.5,
-        "test_convolution_forward_aot_packaging.py::test_grouped_serves_its_compiled_channel_counts_only[8]": 1.53,
-        "test_convolution_forward_aot_packaging.py::test_identities_off_the_sweep_or_with_unmodeled_fields_are_refused": 4.2,
-        "test_convolution_forward_aot_packaging.py::test_implicit_instances_leave_every_direct_field_at_its_default[change6]": 4.79,
-        "test_convolution_forward_aot_packaging.py::test_implicit_instances_leave_every_direct_field_at_its_default[change7]": 4.42,
-        "test_convolution_forward_aot_packaging.py::test_out_of_contract_direct_instances_are_declined[change4-direct_variant]": 1.51,
-        "test_convolution_forward_aot_packaging.py::test_out_of_contract_instances_are_declined[change0-fp16 or bf16]": 4.23,
-        "test_convolution_forward_aot_packaging.py::test_out_of_contract_instances_are_declined[change1-NHWC]": 4.25,
-        "test_convolution_forward_aot_packaging.py::test_out_of_contract_instances_are_declined[change3-pipelines]": 5.23,
-        "test_convolution_forward_aot_packaging.py::test_out_of_contract_instances_are_declined[change4-epilogue]": 4.29,
-        "test_convolution_forward_aot_packaging.py::test_out_of_contract_instances_are_declined[change5-vector_size_c]": 4.32,
-        "test_convolution_forward_aot_packaging.py::test_out_of_contract_variant_knobs_are_declined[direct_grouped-change9-does not use block_w]": 1.56,
-        "test_convolution_forward_aot_packaging.py::test_packaged_direct_ir_is_the_sweep_kernel_up_to_its_symbol[direct_depthwise-bf16]": 5.78,
-        "test_convolution_forward_aot_packaging.py::test_packaged_direct_ir_is_the_sweep_kernel_up_to_its_symbol[direct_depthwise-fp16]": 5.86,
-        "test_convolution_forward_aot_packaging.py::test_packaged_direct_ir_is_the_sweep_kernel_up_to_its_symbol[direct_depthwise_col-bf16]": 1.76,
-        "test_convolution_forward_aot_packaging.py::test_packaged_direct_ir_is_the_sweep_kernel_up_to_its_symbol[direct_depthwise_col-fp16]": 2.08,
-        "test_convolution_forward_aot_packaging.py::test_packaged_direct_ir_is_the_sweep_kernel_up_to_its_symbol[direct_depthwise_spatial-bf16]": 3.33,
-        "test_convolution_forward_aot_packaging.py::test_packaged_direct_ir_is_the_sweep_kernel_up_to_its_symbol[direct_depthwise_spatial-fp16]": 3.47,
-        "test_convolution_forward_aot_packaging.py::test_packaged_direct_ir_is_the_sweep_kernel_up_to_its_symbol[direct_depthwise_win-bf16]": 2.64,
-        "test_convolution_forward_aot_packaging.py::test_packaged_direct_ir_is_the_sweep_kernel_up_to_its_symbol[direct_grouped-bf16]": 2.05,
-        "test_convolution_forward_aot_packaging.py::test_packaged_direct_ir_is_the_sweep_kernel_up_to_its_symbol[direct_grouped-fp16]": 3.09,
-        "test_convolution_forward_aot_packaging.py::test_packaged_ir_is_the_sweep_kernel_up_to_its_symbol": 5.0,
-        "test_convolution_forward_aot_packaging.py::test_recorded_async_chunks_must_be_the_builders": 4.44,
-        "test_convolution_forward_aot_packaging.py::test_rockes_runtime_selection_narrows_most_of_the_grid[fp16]": 2.26,
-        "test_convolution_forward_aot_packaging.py::test_runtime_candidates_are_rockes_runtime_selection[fp16-0]": 12.66,
-        "test_convolution_forward_aot_packaging.py::test_runtime_candidates_are_rockes_runtime_selection[fp16-1]": 12.27,
-        "test_convolution_forward_aot_packaging.py::test_runtime_candidates_are_rockes_runtime_selection[fp16-2]": 11.97,
-        "test_convolution_forward_aot_packaging.py::test_runtime_candidates_are_rockes_runtime_selection[fp16-3]": 13.17,
-        "test_convolution_forward_aot_packaging.py::test_runtime_candidates_fall_back_to_every_serving_instance[fp16]": 9.11,
-        "test_convolution_forward_aot_packaging.py::test_runtime_candidates_keep_every_serving_direct_instance": 3.12,
-        "test_convolution_forward_aot_packaging.py::test_served_problems_agree_with_kernel_cache_supports_problem": 4.17,
-        "test_convolution_forward_aot_packaging.py::test_the_adapter_converts_identities_as_the_tests_do": 4.34,
-        "test_convolution_forward_aot_packaging.py::test_the_knob_class_sample_covers_every_knob_value[fp16]": 4.07,
-        "test_convolution_forward_aot_packaging.py::test_unmodeled_direct_identities_are_refused": 1.52
+        "test_convolution_forward_aot_packaging.py::test_an_instance_asks_the_dispatcher_by_its_llvm_flavor_alone_on_a_sample[fp16]": 25.0,
+        "test_convolution_forward_aot_packaging.py::test_direct_served_problems_agree_with_the_direct_benchmarks_offer": 1.68,
+        "test_convolution_forward_aot_packaging.py::test_every_direct_sweep_identity_is_packageable_on_the_sweeps_probe": 12.43,
+        "test_convolution_forward_aot_packaging.py::test_every_knob_class_is_packageable_with_the_sweeps_ir[fp16-compv3]": 4.78,
+        "test_convolution_forward_aot_packaging.py::test_every_knob_class_is_packageable_with_the_sweeps_ir[fp16-compv4]": 5.49,
+        "test_convolution_forward_aot_packaging.py::test_every_knob_class_is_packageable_with_the_sweeps_ir[fp16-mem]": 8.73,
+        "test_convolution_forward_aot_packaging.py::test_every_sampled_sweep_identity_is_packageable": 8.24,
+        "test_convolution_forward_aot_packaging.py::test_gfx950_direct_problems_keep_the_square_filter_and_padding_sentinels": 9.93,
+        "test_convolution_forward_aot_packaging.py::test_group_merged_identities_are_packaged_with_the_sweeps_ir": 8.16,
+        "test_convolution_forward_aot_packaging.py::test_group_merged_serves_agree_with_kernel_cache_and_launch_merged": 6.65,
+        "test_convolution_forward_aot_packaging.py::test_grouped_serves_its_compiled_channel_counts_only[16]": 8.69,
+        "test_convolution_forward_aot_packaging.py::test_grouped_serves_its_compiled_channel_counts_only[32]": 8.87,
+        "test_convolution_forward_aot_packaging.py::test_grouped_serves_its_compiled_channel_counts_only[8]": 9.0,
+        "test_convolution_forward_aot_packaging.py::test_identities_off_the_sweep_or_with_unmodeled_fields_are_refused": 7.63,
+        "test_convolution_forward_aot_packaging.py::test_implicit_instances_leave_every_direct_field_at_its_default[change6]": 7.54,
+        "test_convolution_forward_aot_packaging.py::test_implicit_instances_leave_every_direct_field_at_its_default[change7]": 8.35,
+        "test_convolution_forward_aot_packaging.py::test_out_of_contract_direct_instances_are_declined[change4-direct_variant]": 8.82,
+        "test_convolution_forward_aot_packaging.py::test_out_of_contract_instances_are_declined[change0-fp16 or bf16]": 7.88,
+        "test_convolution_forward_aot_packaging.py::test_out_of_contract_instances_are_declined[change1-NHWC]": 7.66,
+        "test_convolution_forward_aot_packaging.py::test_out_of_contract_instances_are_declined[change3-pipelines]": 7.61,
+        "test_convolution_forward_aot_packaging.py::test_out_of_contract_instances_are_declined[change4-epilogue]": 8.27,
+        "test_convolution_forward_aot_packaging.py::test_out_of_contract_instances_are_declined[change5-vector_size_c]": 7.9,
+        "test_convolution_forward_aot_packaging.py::test_out_of_contract_variant_knobs_are_declined[direct_grouped-change7-row tile block_h=16]": 8.86,
+        "test_convolution_forward_aot_packaging.py::test_out_of_contract_variant_knobs_are_declined[direct_grouped-change9-does not use block_w]": 8.84,
+        "test_convolution_forward_aot_packaging.py::test_packaged_direct_ir_is_the_sweep_kernel_up_to_its_symbol[direct_depthwise-bf16]": 15.79,
+        "test_convolution_forward_aot_packaging.py::test_packaged_direct_ir_is_the_sweep_kernel_up_to_its_symbol[direct_depthwise-fp16]": 14.74,
+        "test_convolution_forward_aot_packaging.py::test_packaged_direct_ir_is_the_sweep_kernel_up_to_its_symbol[direct_depthwise_spatial-bf16]": 11.56,
+        "test_convolution_forward_aot_packaging.py::test_packaged_direct_ir_is_the_sweep_kernel_up_to_its_symbol[direct_depthwise_spatial-fp16]": 11.68,
+        "test_convolution_forward_aot_packaging.py::test_packaged_direct_ir_is_the_sweep_kernel_up_to_its_symbol[direct_grouped-bf16]": 10.61,
+        "test_convolution_forward_aot_packaging.py::test_packaged_direct_ir_is_the_sweep_kernel_up_to_its_symbol[direct_grouped-fp16]": 10.14,
+        "test_convolution_forward_aot_packaging.py::test_packaged_direct_ir_is_the_sweep_kernel_up_to_its_symbol[direct_nongrouped-fp16]": 1.1,
+        "test_convolution_forward_aot_packaging.py::test_packaged_ir_is_the_sweep_kernel_up_to_its_symbol": 9.43,
+        "test_convolution_forward_aot_packaging.py::test_recorded_async_chunks_must_be_the_builders": 7.53,
+        "test_convolution_forward_aot_packaging.py::test_rockes_runtime_selection_narrows_most_of_the_grid[fp16]": 2.99,
+        "test_convolution_forward_aot_packaging.py::test_runtime_candidates_keep_every_serving_direct_instance": 10.62,
+        "test_convolution_forward_aot_packaging.py::test_served_problems_agree_with_kernel_cache_supports_problem": 8.02,
+        "test_convolution_forward_aot_packaging.py::test_the_adapter_converts_identities_as_the_tests_do": 7.96,
+        "test_convolution_forward_aot_packaging.py::test_the_knob_class_sample_covers_every_knob_value[fp16]": 1.86,
+        "test_convolution_forward_aot_packaging.py::test_unmodeled_direct_identities_are_refused": 9.35
       },
       "rocke_library_conv_ir_pytest": {
         "test_conv_ir_golden.py::test_conv_ir_matches_golden[llvm20]": 3.8,
@@ -849,9 +847,9 @@
       "rocke_library_attention_cpu_pytest": 4464,
       "rocke_library_attention_gpu_pytest": 787,
       "rocke_library_attention_pytest": 998,
-      "rocke_library_conv_fwd_aot_packaging_pytest": 116,
+      "rocke_library_conv_fwd_aot_packaging_pytest": 114,
       "rocke_library_conv_ir_pytest": 390,
-      "rocke_library_conv_pytest": 2021,
+      "rocke_library_conv_pytest": 2129,
       "rocke_library_conv_tf32_lowering_pytest": 12,
       "rocke_library_conv_tf32_pytest": 258,
       "rocke_library_dsa_pytest": 49,
@@ -877,7 +875,8 @@
     "tests_measured": [
       "rocke_contracts_pytest",
       "rocke_library_attention_bwd_cpu_pytest",
-      "rocke_library_attention_bwd_gpu_pytest"
+      "rocke_library_attention_bwd_gpu_pytest",
+      "rocke_library_conv_fwd_aot_packaging_pytest"
     ]
   },
   "windows": {
