@@ -123,14 +123,15 @@ bool isSupportedTypedInstruction(const std::string& mnemonic) {
         "buffer_atomic_add_f32", "buffer_load_b128", "buffer_load_b32", "buffer_store_b128",
         "buffer_store_b32", "buffer_store_b64", "ds_load_b128", "ds_load_tr16_b128",
         "ds_store_b128", "ds_store_b32", "flat_load_b32", "flat_store_b32", "global_load_b128",
-        "global_load_b32", "global_prefetch_b8", "global_store_b128", "s_abs_i32",
-        "s_add_co_ci_u32", "s_add_co_i32", "s_add_co_u32", "s_add_i32", "s_add_nc_u64", "s_add_u32",
-        "s_addk_co_i32", "s_and_b32", "s_and_b64", "s_ashr_i32", "s_ashr_i64", "s_barrier_signal",
-        "s_barrier_wait", "s_bfe_i64", "s_bfe_u32", "s_bitcmp1_b32", "s_bitset0_b32",
-        "s_bitset1_b32", "s_clause", "s_cmp_eq_i32", "s_cmp_eq_u32", "s_cmp_ge_i32", "s_cmp_ge_u32",
-        "s_cmp_gt_u32", "s_cmp_le_i32", "s_cmp_lg_u32", "s_cmp_lg_u64", "s_cmp_lt_i32",
-        "s_cmp_lt_u32", "s_code_end", "s_cselect_b32", "s_cvt_f32_u32", "s_cvt_u32_f32", "s_endpgm",
-        "s_getpc_b64", "s_load_b128", "s_load_b256", "s_load_b32", "s_load_b64", "s_load_b96",
+        "global_load_b32", "global_prefetch_b8", "global_store_b128", "global_store_b16",
+        "global_store_b32", "global_store_d16_hi_b16", "s_abs_i32", "s_add_co_ci_u32",
+        "s_add_co_i32", "s_add_co_u32", "s_add_i32", "s_add_nc_u64", "s_add_u32", "s_addk_co_i32",
+        "s_and_b32", "s_and_b64", "s_ashr_i32", "s_ashr_i64", "s_barrier_signal", "s_barrier_wait",
+        "s_bfe_i64", "s_bfe_u32", "s_bitcmp1_b32", "s_bitset0_b32", "s_bitset1_b32", "s_clause",
+        "s_cmp_eq_i32", "s_cmp_eq_u32", "s_cmp_ge_i32", "s_cmp_ge_u32", "s_cmp_gt_u32",
+        "s_cmp_le_i32", "s_cmp_lg_u32", "s_cmp_lg_u64", "s_cmp_lt_i32", "s_cmp_lt_u32",
+        "s_code_end", "s_cselect_b32", "s_cvt_f32_u32", "s_cvt_u32_f32", "s_endpgm", "s_getpc_b64",
+        "s_load_b128", "s_load_b256", "s_load_b32", "s_load_b512", "s_load_b64", "s_load_b96",
         "s_lshl2_add_u32", "s_lshl4_add_u32", "s_lshl_b32", "s_lshr_b32", "s_lshr_b64", "s_max_i32",
         "s_max_u32", "s_min_i32", "s_min_u32", "s_mov_b32", "s_mul_f32", "s_mul_hi_u32",
         "s_mul_i32", "s_mul_u64", "s_mulk_i32", "s_nop", "s_not_b32", "s_or_b32", "s_or_b64",
@@ -191,6 +192,14 @@ constexpr int64_t kMaxMubufOffset = (int64_t{1} << 23) - 1;
 // gfx1250 global instructions encode a signed 24-bit immediate offset; the bridge accepts its
 // nonnegative half.
 constexpr int64_t kMaxGlobalOffset = (int64_t{1} << 23) - 1;
+
+// Global stores that take either address form: a 32-bit vaddr offset from an SGPR-pair saddr,
+// or a 64-bit vaddr with saddr 'off'. Their descriptor names the 64-bit vaddr; the width
+// validateOperands checks follows saddr.
+bool takesSaddrOrOff(std::string_view mnemonic) {
+    return mnemonic == "global_store_b16" || mnemonic == "global_store_b32" ||
+           mnemonic == "global_store_d16_hi_b16";
+}
 
 bool isMubufInstruction(const StinkyInstruction& inst) {
     return inst.is(IF_MUBUFLoad) || inst.is(IF_MUBUFStore) || inst.is(IF_MUBUFAtomic);
@@ -290,8 +299,8 @@ void addModifiers(StinkyInstruction& inst, const nb::dict& record, size_t itemIn
     if (nb::handle value = find(modifiers, "smem"); value.is_valid()) {
         const std::string_view mnemonic(inst.getHwInstDesc()->mnemonic);
         if (mnemonic != "s_load_b32" && mnemonic != "s_load_b64" && mnemonic != "s_load_b96" &&
-            mnemonic != "s_load_b128" && mnemonic != "s_load_b256")
-            fail(itemIndex, "modifier 'smem' is only valid on s_load_b32/b64/b96/b128/b256");
+            mnemonic != "s_load_b128" && mnemonic != "s_load_b256" && mnemonic != "s_load_b512")
+            fail(itemIndex, "modifier 'smem' is only valid on s_load_b32/b64/b96/b128/b256/b512");
         if (!PyDict_Check(value.ptr())) fail(itemIndex, "modifier 'smem' must be a dict");
         nb::dict data = nb::borrow<nb::dict>(value);
         // The wider loads were added for gfx12 code, whose cache policy has no glc; their
@@ -339,7 +348,7 @@ void addModifiers(StinkyInstruction& inst, const nb::dict& record, size_t itemIn
     if (nb::handle value = find(modifiers, "global"); value.is_valid()) {
         const std::string_view mnemonic(inst.getHwInstDesc()->mnemonic);
         const bool loadOrStore = mnemonic == "global_load_b32" || mnemonic == "global_load_b128" ||
-                                 mnemonic == "global_store_b128";
+                                 mnemonic == "global_store_b128" || takesSaddrOrOff(mnemonic);
         if (mnemonic != "global_prefetch_b8" && !loadOrStore)
             fail(itemIndex,
                  "modifier 'global' is only valid on global_prefetch_b8 and the typed global "
@@ -642,7 +651,8 @@ void validateOperand(const StinkyRegister& operand, const HwInstDesc& desc,
         }
         const std::string_view mnemonic(desc.mnemonic ? desc.mnemonic : "");
         if (operand.literalValue == "off" && field.encodeField == EncodeField::saddr &&
-            (mnemonic == "flat_load_b32" || mnemonic == "flat_store_b32"))
+            (mnemonic == "flat_load_b32" || mnemonic == "flat_store_b32" ||
+             takesSaddrOrOff(mnemonic)))
             return;
         if (operand.literalValue == "null" &&
             isScalarSourceField(desc, field, isDest, operandIndex))
@@ -779,7 +789,12 @@ void validateOperands(const HwInstDesc& desc, const std::vector<StinkyRegister>&
     size_t destIndex = 0;
     size_t srcIndex = 0;
     const auto fields = promoted ? desc.promotedFields : desc.operandFields;
-    for (const auto& field : fields) {
+    // With an SGPR-pair saddr, the vaddr of a two-form global store is a 32-bit offset.
+    const bool saddrOffsetForm = takesSaddrOrOff(desc.mnemonic) && srcs.size() == 3 &&
+                                 srcs[2].dataType == StinkyRegister::Type::Register;
+    for (const auto& declaredField : fields) {
+        HwInstDesc::OperandFieldDesc field = declaredField;
+        if (saddrOffsetForm && field.encodeField == EncodeField::vaddr) field.fieldSizeBits = 32;
         const bool isDest = field.isDest;
         const size_t operandIndex = isDest ? destIndex++ : srcIndex++;
         const auto& operands = isDest ? dests : srcs;

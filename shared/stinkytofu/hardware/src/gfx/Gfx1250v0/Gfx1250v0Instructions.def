@@ -491,6 +491,15 @@ DEF_T(GlobalLoadB128Inst, "global_load_b128", .format = VGLOBAL, .flags = {GLOBA
     .operand_fields = { {D0, vdst, vgpr, 128}, {S0, vaddr, vgpr, 32}, {S1, saddr, sreg, 64} })
 DEF_T(GlobalStoreB128Inst, "global_store_b128", .format = VGLOBAL, .flags = {GLOBALStore},
     .operand_fields = { {S0, vaddr, vgpr, 32}, {S1, vsrc, vgpr, 128}, {S2, saddr, sreg, 64} })
+// Global stores in both address forms: S0 is the 64-bit per-lane address (vaddr) with saddr
+// 'off', or a 32-bit offset (one VGPR) from the SGPR-pair saddr; the verifier and the asm bridge
+// take the vaddr width from saddr. global_store_d16_hi_b16 stores the high 16 bits of vsrc.
+DEF_T(GlobalStoreB16Inst, "global_store_b16", .format = VGLOBAL, .flags = {GLOBALStore},
+    .operand_fields = { {S0, vaddr, vgpr, 64}, {S1, vsrc, vgpr, 32}, {S2, saddr, sreg, 64} })
+DEF_T(GlobalStoreB32Inst, "global_store_b32", .format = VGLOBAL, .flags = {GLOBALStore},
+    .operand_fields = { {S0, vaddr, vgpr, 64}, {S1, vsrc, vgpr, 32}, {S2, saddr, sreg, 64} })
+DEF_T(GlobalStoreD16HiB16Inst, "global_store_d16_hi_b16", .format = VGLOBAL, .flags = {GLOBALStore},
+    .operand_fields = { {S0, vaddr, vgpr, 64}, {S1, vsrc, vgpr, 32}, {S2, saddr, sreg, 64} })
 
 // global_store_async_from_lds_*: gfx1250 async store copying data from LDS to
 // global memory, completion via s_wait_asynccnt. Operand layout and flag are
