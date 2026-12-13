@@ -18,7 +18,7 @@ int main(int argc, char** argv) {
         std::cerr
             << "Usage: " << argv[0]
             << " --input-dir=<dir> --output-dir=<dir> [--arch=<Arch>[,<Arch>...]]\n"
-            << "  Without --arch: generate the default build (Gfx1250 + Gfx1250v0 + Gfx1251).\n"
+            << "  Without --arch: generate the default build (Gfx1250 + Gfx1250v0).\n"
             << "  With --arch:    generate that stepping (or comma-separated list) instead.\n";
         return 1;
     }
@@ -51,10 +51,9 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    // No --arch builds what "all" builds: both gfx1250 steppings, so one library holds v0 and v1
-    // (their identity, not the shared {12,5,0} triple, selects the cost table), plus Gfx1251.
-    // --arch selects a single arch (or an explicit comma-separated subset). Both take the same
-    // buildable path.
-    const std::string selected = arch.empty() ? "Gfx1250,Gfx1250v0,Gfx1251" : arch;
+    // No --arch builds both gfx12.5 steppings so a default build ships one library holding v0 and
+    // v1 (their identity, not the shared {12,5,0} triple, selects the cost table). --arch selects a
+    // single stepping (or an explicit comma-separated subset). Both take the same buildable path.
+    const std::string selected = arch.empty() ? "Gfx1250,Gfx1250v0" : arch;
     return stinkytofu::genAllInstructions(inputDir, outputDir, selected) ? 0 : 1;
 }

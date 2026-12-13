@@ -131,10 +131,6 @@ const char* hipDataType_to_bench_string(hipDataType type)
         return "f32_c";
     case HIP_C_64F:
         return "f64_c";    
-    case HIP_C_16F:
-        return "f16_c";
-    case HIP_C_16BF:
-        return "bf16_c";
     case HIP_R_16F:
         return "f16_r";
     case HIP_R_16BF:

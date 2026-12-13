@@ -570,16 +570,6 @@ namespace TensileLite
                                        threshold);
             }
             break;
-            case rocisa::DataType::ComplexHalf:
-                rv = checkResultsTyped(tensor, static_cast<ComplexHalf const*>(refPtr),
-                                       static_cast<ComplexHalf const*>(resPtr), maxElements,
-                                       isgpu, validationStride, threshold);
-                break;
-            case rocisa::DataType::ComplexBFloat16:
-                rv = checkResultsTyped(tensor, static_cast<ComplexBFloat16 const*>(refPtr),
-                                       static_cast<ComplexBFloat16 const*>(resPtr), maxElements,
-                                       isgpu, validationStride, threshold);
-                break;
             case rocisa::DataType::Half:
             {
                 rv = checkResultsTyped(tensor,

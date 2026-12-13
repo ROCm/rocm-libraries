@@ -53,6 +53,7 @@
 #include "stinkytofu/transforms/asm/InsertCoexecHazardPass.hpp"
 #include "stinkytofu/transforms/asm/InsertDelayAluPass.hpp"
 #include "stinkytofu/transforms/asm/InsertInitialUnclausedVmemPass.hpp"
+#include "stinkytofu/transforms/asm/InsertTensorOpVNopPass.hpp"
 #include "stinkytofu/transforms/asm/InsertVgprMsbPass.hpp"
 #include "stinkytofu/transforms/asm/InsertWaitAluPass.hpp"
 #include "stinkytofu/transforms/asm/LoopRegionRemarkPass.hpp"
@@ -85,7 +86,6 @@ namespace {
 // pipeline, which is correct -- the two steppings differ in instruction timing,
 // not in which passes should run.
 constexpr std::array<int, 3> GFX1250_ARCH{12, 5, 0};
-constexpr std::array<int, 3> GFX1251_ARCH{12, 5, 1};
 
 bool shouldInsertGirFrameWaits(const StinkyAsmModule& module, bool enableWaitCnt) {
     const auto& options = module.getModuleOptions();
@@ -411,6 +411,10 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
         // final entry and its CP-boundary coverage stays gap-free.
         pm.addPass(createInsertInitialUnclausedVmemPass(moduleOptions.sgprsCompacted()));
 
+        // A v_nop after every tensor op, on the final stream: after every pass that inserts
+        // instructions, before SW prefetch (which keeps each pair together) and size accounting.
+        pm.addPass(createInsertTensorOpVNopPass());
+
         // SW instruction prefetch — abs and PC-rel are mutually exclusive.
         // Priority: abs (EnableSwInstructionPrefetchAbs) > PC-rel
         // (EnableSwInstructionPrefetchRelStatic).
@@ -473,18 +477,8 @@ struct Gfx1250Registrar {
     }
 };
 static Gfx1250Registrar s_gfx1250Registrar;
-
-struct Gfx1251Registrar {
-    Gfx1251Registrar() {
-        BackendRegistry::setArchPipeline(
-            GFX1251_ARCH,
-            {buildGfx1250Pipeline, {"loopWithPrefetch", "noLoadLoopBody", "globalWriteEpilogue"}});
-    }
-};
-static Gfx1251Registrar s_gfx1251Registrar;
 }  // namespace
 
 void anchorGfx1250Backend() {}  // NOLINT(misc-use-internal-linkage)
-void anchorGfx1251Backend() {}  // NOLINT(misc-use-internal-linkage)
 
 }  // namespace stinkytofu

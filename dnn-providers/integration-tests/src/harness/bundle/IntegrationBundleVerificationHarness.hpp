@@ -23,6 +23,7 @@
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
+#include <hipdnn_test_sdk/utilities/RaggedLengthUids.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 
 #include "harness/BenchmarkReport.hpp"
@@ -599,13 +600,16 @@ private:
     std::optional<VerificationOutcome> fillBundleInputs();
     // Fails the test when a ragged tensor has no valid layout or reaches past its
     // filled input buffer. Runs before any engine or reference reads the inputs.
-    std::optional<VerificationOutcome>
-        checkRaggedLayouts(const std::unordered_map<int64_t, int64_t>& lengthUids) const;
+    std::optional<VerificationOutcome> checkRaggedLayouts(
+        const std::unordered_map<int64_t, hipdnn_test_sdk::utilities::RaggedLengthUid>& lengthUids)
+        const;
     // raggedLengthUids(), computed once per bundle and reused by every later call site
     // (the graph does not change once the bundle is set). Propagates the same exception
     // raggedLengthUids() would throw; nothing is cached on a throwing call.
-    const std::unordered_map<int64_t, int64_t>& cachedRaggedLengthUids() const;
-    mutable std::optional<std::unordered_map<int64_t, int64_t>> _raggedLengthUidsCache;
+    const std::unordered_map<int64_t, hipdnn_test_sdk::utilities::RaggedLengthUid>&
+        cachedRaggedLengthUids() const;
+    mutable std::optional<std::unordered_map<int64_t, hipdnn_test_sdk::utilities::RaggedLengthUid>>
+        _raggedLengthUidsCache;
 
     OutputTensors allocateSentinelOutputs(bool onDevice) const;
     // The input set that a variant pack reads: the packed set for a device pack of a

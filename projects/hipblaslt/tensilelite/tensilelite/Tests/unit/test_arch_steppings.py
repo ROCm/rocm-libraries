@@ -4377,7 +4377,7 @@ def test_streamk_fence_policy_keeps_completion_waits(gfx1250_cxx, mtype_nc):
     assert acquire.index("global_inv") < acquire.index("s_wait_loadcnt 0")
 
 
-@pytest.mark.parametrize("spec", ["gfx1250:xnack+", "gfx1250-strict:xnack+", "gfx1251:xnack+"])
+@pytest.mark.parametrize("spec", ["gfx1250:xnack+", "gfx1250-strict:xnack+"])
 def test_the_asan_xnack_mode_is_registered_as_a_spec_of_its_own(spec):
     """Nothing in Python writes these, which is exactly why they need pinning.
 
