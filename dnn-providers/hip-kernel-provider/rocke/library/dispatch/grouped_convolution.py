@@ -78,13 +78,14 @@ WHAT DISPATCH DECIDES
   The instances are shape-generic binaries built against a probe problem, so
   admission never builds a kernel. The LLVM flavor is part of an instance's
   name, and admission checks it against ``ConvGroupedRequest.llvm_flavor``
-  (default: the arch's :data:`DEFAULT_LLVM_FLAVORS` entry, the flavor its
-  registered lists are built for): a request for another flavor admits none
+  (default: the (arch, direction)'s :data:`DEFAULT_LLVM_FLAVORS_BY_DIRECTION`
+  entry if it has one, else the arch's :data:`DEFAULT_LLVM_FLAVORS` entry --
+  the flavor its registered lists are built for): a request for another flavor admits none
   of them. Selection is
   a pure function of the request -- it never probes the process
   (``ROCKE_LLVM_FLAVOR``, COMGR) for a flavor.
 * **Selection** among admitted instances, with no ``ranker``, is the first one
-  in the direction's list order. dgrad's list is a set
+  in the direction's list order. dgrad's and wgrad's lists are sets
   (:func:`instance_list_is_set`): the first by a deterministic key (the
   instance's label, sorted; see ``_instance_sort_key``), its on-disk position
   carrying no meaning. fwd's list is a priority order: the first in the
@@ -288,7 +289,7 @@ class ConvGroupedRequest(OperatorRequest):
     dilation_w: int = 1
     dtype: str = "fp16"
     layout: str = "NHWC"
-    # "fwd" or "dgrad" (the directions with registered instances).
+    # "fwd", "dgrad" or "wgrad" (the directions with registered instances).
     direction: str = "fwd"
     # 3D depth fields -- all must be set together or all left as None (2D).
     Di: int | None = None
@@ -1397,7 +1398,7 @@ class InstanceList:
     """One instance list file: ``grouped_convolution_instances/<arch>_<dir>.json``.
 
     ``identities`` are a set for a direction where
-    :func:`instance_list_is_set` (dgrad), no position meaning carried, stored
+    :func:`instance_list_is_set` (dgrad, wgrad), no position meaning carried, stored
     sorted by label (:func:`_instance_sort_key`) for diff stability; for any
     other direction (fwd) they are a priority order, the file's own order
     deciding the default pick. ``defaults`` are field values every
@@ -1515,7 +1516,7 @@ class InstanceList:
 def load_instance_list(path: Path) -> InstanceList:
     """The instance list in ``path``: its identities in on-disk order, never
     re-sorted on load. For a set direction (:func:`instance_list_is_set`,
-    dgrad) that order carries no meaning (a canonically written file is
+    dgrad, wgrad) that order carries no meaning (a canonically written file is
     sorted by :func:`_instance_sort_key`); for fwd it is the priority order.
 
     Fails on a broken list rather than skipping an entry: a record that does
@@ -1576,7 +1577,7 @@ def _json(value: object) -> str:
 def _instance_sort_key(identity: KernelIdentity) -> str:
     """The deterministic key a set direction's instances are ordered by.
 
-    In a set direction (:func:`instance_list_is_set`, dgrad) a list's
+    In a set direction (:func:`instance_list_is_set`, dgrad, wgrad) a list's
     ``identities`` carry no selection meaning by position; a record's file
     order is irrelevant. (fwd's list is a priority order and is never sorted
     by this key.) ``label()`` is already the canonical,
@@ -1591,7 +1592,7 @@ def _instance_sort_key(identity: KernelIdentity) -> str:
 def format_instance_list(lst: InstanceList) -> str:
     """``lst`` as its file's text: canonical records, one per line.
 
-    For a direction in :data:`_SET_SEMANTICS_DIRECTIONS` (dgrad), sorted by
+    For a direction in :data:`_SET_SEMANTICS_DIRECTIONS` (dgrad, wgrad), sorted by
     :func:`_instance_sort_key` -- a set, not the order ``lst.identities`` happens
     to hold (insertion/append order is not preserved). Any other direction
     (fwd) keeps ``lst.identities``'s own order: its hand-tuned on-disk
@@ -1639,7 +1640,7 @@ def instance_list_is_set(direction: str) -> bool:
     """Whether ``direction``'s instance lists are a set rather than a
     priority order.
 
-    True (dgrad): file position carries no meaning; the lists are written and
+    True (dgrad, wgrad): file position carries no meaning; the lists are written and
     read sorted by label (:func:`_instance_sort_key`). False (fwd): the file's
     own order is the default-pick priority, which every reader and writer
     keeps.
@@ -1724,7 +1725,7 @@ CONV_WGRAD_EXECUTION_REGISTRY = _EXECUTION_REGISTRIES["wgrad"]
 
 # Registered instances by name; a candidate's spec does not depend on the request.
 # ``priority`` here is the index in _read_instance_list's order: sorted by
-# label for a set direction (dgrad; see _instance_sort_key), the file's own
+# label for a set direction (dgrad, wgrad; see _instance_sort_key), the file's own
 # order for fwd.
 _INSTANCE_SPECS: dict[str, ConvInstanceSpec] = {}
 for (_arch, _direction), _ in _INSTANCE_LISTS.items():

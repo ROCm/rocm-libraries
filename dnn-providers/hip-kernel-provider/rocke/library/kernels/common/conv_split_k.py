@@ -130,9 +130,17 @@ __all__ = [
 # this one.
 ATOMIC_16BIT_MAX_SPLIT_K = 128
 
-# wgrad's own packed-atomic cap on gfx950, the only arch it has evidence for:
-# the gfx950 wgrad verify sweep failed at degree 128 already (not only from
-# 256 on), e.g. n128c24H192W192_k24R3S3_p1q1_u1v1_l1j1_g1. It is scoped by
+# wgrad's own packed-atomic cap on gfx950, the only arch it has evidence for.
+# A forced-degree verify sweep on gfx950 (benchmark_implicit_gemm_conv.py
+# --direction wgrad --split-k N --two-stage never --verify, a sample of the
+# tile grid, against a float64 reference at the 5e-2 peak-relative bound) on
+# n128c24H192W192_k24R3S3_p1q1_u1v1_l1j1_g1 and nearby shapes shows the error
+# growing with the degree: fp16 passes 32, 64 and 128 with a wide margin; bf16
+# passes them too but uses most of the bound at 128, and fails from 256 on. An
+# earlier sweep's failure at 128 was not reproduced, so 64 is a margin below
+# the first measured failure, not a measured boundary. Remaining risk: tiles
+# outside the sample, larger reductions and other data distributions can sit
+# closer to the bound. It is scoped by
 # arch (:func:`wgrad_atomic_16bit_max_split_k`), not lowered in the shared
 # ATOMIC_16BIT_MAX_SPLIT_K, so dgrad and the gfx942/gfx1250/gfx90a wgrad
 # degrees are unchanged. On gfx950 it covers every wgrad resolution path of
