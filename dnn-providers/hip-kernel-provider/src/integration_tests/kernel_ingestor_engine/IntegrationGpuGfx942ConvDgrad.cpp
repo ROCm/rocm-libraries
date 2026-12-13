@@ -160,6 +160,11 @@ TEST_P(IntegrationGpuGfx942ConvDgradAotSingle, ServesNchwOperandsThroughTranspos
     servesNchwOperandsThroughTransposes();
 }
 
+TEST_P(IntegrationGpuGfx942ConvDgradAotSingle, RefusesNchwOperandsWithoutAnAlignedWorkspace)
+{
+    refusesNchwOperandsWithoutAnAlignedWorkspace();
+}
+
 TEST_P(IntegrationGpuGfx942ConvDgradAotSingle, BuildingAPlanKeepsAnotherThreadsCaptureValid)
 {
     buildingAPlanKeepsAnotherThreadsCaptureValid();

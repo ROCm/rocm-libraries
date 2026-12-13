@@ -141,6 +141,11 @@ TEST_F(IntegrationGpuGfx950ConvDgradAot, ServesNchwOperandsThroughTransposes)
     servesNchwOperandsThroughTransposes();
 }
 
+TEST_F(IntegrationGpuGfx950ConvDgradAot, RefusesNchwOperandsWithoutAnAlignedWorkspace)
+{
+    refusesNchwOperandsWithoutAnAlignedWorkspace();
+}
+
 TEST_F(IntegrationGpuGfx950ConvDgradAot, BuildingAPlanKeepsAnotherThreadsCaptureValid)
 {
     buildingAPlanKeepsAnotherThreadsCaptureValid();
