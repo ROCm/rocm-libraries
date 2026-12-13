@@ -19,6 +19,7 @@
 
 #include "rocke/arch_target.h"
 #include "rocke/instance_conv_direct_grouped_internal.h" /* rocke_direct_conv_problem_* */
+#include "rocke/instance_conv_direct_nongrouped_internal.hpp" /* OOB base, atom table */
 #include "rocke/instance_conv_direct_wgrad_internal.hpp" /* problem_dtype_ok */
 
 namespace rocke_dnchw
@@ -27,41 +28,29 @@ namespace rocke_dnchw
 /* Elements in 16 bytes of a 16-bit dtype: one aligned run along w (ALIGN). */
 constexpr int kAlign = 8;
 /* Masked accesses are redirected to this byte offset, past every operand's
- * num_records (reads zero, writes dropped): conv_direct_nongrouped._OOB_BASE,
- * the value conv_direct_nongrouped.cpp's ROCKE_DCONV_NONGROUPED_OOB_BASE has. */
-constexpr int32_t kOobBase = 0x7F000000;
+ * num_records (reads zero, writes dropped): conv_direct_nongrouped's. */
+constexpr int32_t kOobBase = ROCKE_DCONV_NONGROUPED_OOB_BASE;
 
-/* One entry of conv_direct_nongrouped._ATOMS: name -> (tile, K, frag). */
-struct Atom
-{
-    int tile, k, frag;
-};
+/* One entry of conv_direct_nongrouped's atom table: name -> (tile, K, frag)
+ * and the f16 / bf16 MFMA emitters. */
+using Atom = rocke_dconv_nongrouped_atom_t;
 
 inline bool atom_lookup(const char* atom, Atom* out)
 {
-    static const struct
-    {
-        const char* name;
-        Atom atom;
-    } kAtoms[] = {
-        {"32x32x16", {32, 16, 8}},
-        {"32x32x8", {32, 8, 4}},
-        {"16x16x32", {16, 32, 8}},
-        {"16x16x16", {16, 16, 4}},
-    };
-    if(atom == NULL)
+    const Atom* a = rocke_dconv_nongrouped_atom_lookup(atom);
+    if(a == NULL)
     {
         return false;
     }
-    for(const auto& e : kAtoms)
-    {
-        if(strcmp(atom, e.name) == 0)
-        {
-            *out = e.atom;
-            return true;
-        }
-    }
-    return false;
+    *out = *a;
+    return true;
+}
+
+/* The MFMA emitter of `atom` for the 16-bit storage type (bf16 or f16). */
+inline rocke_dconv_nongrouped_mfma_fn atom_mfma(const char* atom, bool bf16)
+{
+    const Atom* a = rocke_dconv_nongrouped_atom_lookup(atom);
+    return bf16 ? a->bf16 : a->f16;
 }
 
 /* halo_vec: the smallest power of two >= h, at least one dword. */
