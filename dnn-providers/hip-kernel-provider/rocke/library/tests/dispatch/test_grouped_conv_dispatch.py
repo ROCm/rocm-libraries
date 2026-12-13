@@ -37,7 +37,10 @@ from benchmarks.common import kernel_sweep as ks
 from benchmarks.common.grouped_conv import instance_list
 from dispatch import grouped_convolution as gc
 from kernels.conv import aot_jobs
-from kernels.conv.direct_variants import direct_spec_takes_target_wave
+from kernels.conv.direct_variants import (
+    PER_AXIS_PAD_VARIANTS,
+    direct_spec_takes_target_wave,
+)
 from kernels.conv.kernel_identity import KernelIdentity
 from rocke.core.lower_llvm import LLVM_FLAVORS
 from rocke.dispatch.core import PinRefused
@@ -113,6 +116,14 @@ _SHAPES = {
     "dilated_h3": dict(Hi=32, Wi=32, C=128, K=128, dilation_h=3),
     "stem_c3": dict(
         C=3, K=64, Y=7, X=7, Hi=64, Wi=64, stride_h=2, stride_w=2, pad_h=3, pad_w=3
+    ),
+    # gfx1250's few-output-channel kernels (direct_fwd_smallk_wmma bakes K)
+    # and its dilation-2 tap-outer kernels.
+    "dense_k3": dict(N=1, C=64, K=3, Hi=64, Wi=64),
+    # A 1-D filter padded along the row only (per-axis padding).
+    "row_1x7_k1": dict(N=1, C=32, K=1, Hi=1, Wi=4096, Y=1, X=7, pad_h=0, pad_w=3),
+    "dilated2": dict(
+        N=1, C=256, K=256, Hi=32, Wi=32, pad_h=2, pad_w=2, dilation_h=2, dilation_w=2
     ),
 }
 
@@ -301,8 +312,7 @@ def test_an_instance_builds_only_for_its_own_arch():
     [
         (dict(arch="gfx90a"), "arch 'gfx90a'"),
         (dict(arch="gfx942"), "arch 'gfx942'"),
-        (dict(arch="gfx1250"), "arch 'gfx1250'"),
-        (dict(arch="gfx1250", llvm_flavor="llvm23"), "arch 'gfx1250'"),
+        (dict(arch="gfx1250", llvm_flavor="llvm23"), "built for LLVM flavor llvm24"),
         (dict(direction="wgrad"), "no 'wgrad' instances"),
         (dict(dtype="fp32"), "fp16 or bf16 only"),
         (dict(C=63, G=2), "divisible by G"),
@@ -323,7 +333,7 @@ def test_nothing_outside_the_lists_dispatches(kw, match):
     results = gc.dispatch_conv_grouped_all(req)
     if fields["arch"] == "gfx1250" and kw.get("llvm_flavor") == "llvm23":
         # Only the opt-in Winograd forward route (its 3x3 plans lower at
-        # llvm23 only); never an auto pick.
+        # llvm23; the registered instances at llvm24); never an auto pick.
         assert results
         assert {r.spec.algorithm for r in results} == {"winograd"}
         assert all(r.candidate.opt_in for r in results)
@@ -427,6 +437,15 @@ def test_unknown_llvm_flavor_request_is_rejected():
         gc.dispatch_conv_grouped(_req(llvm_flavor="llvm-other"))
 
 
+def test_negative_padding_is_rejected():
+    # pad_w=-1 is the internal "use row padding" sentinel; a negative request
+    # padding must be refused before the sentinel encoding is applied.
+    with pytest.raises(ValueError, match="pad_w"):
+        gc.dispatch_conv_grouped(_req(pad_w=-1))
+    with pytest.raises(ValueError, match="pad_h"):
+        gc.dispatch_conv_grouped(_req(pad_h=-1))
+
+
 def test_unrecognized_llvm_flavor_env_raises(monkeypatch):
     """A typo'd ROCKE_LLVM_FLAVOR must fail loudly, not fall back to auto-detect."""
     from rocke.core.lower_llvm import _detect_llvm_flavor
@@ -479,6 +498,8 @@ def _direct_problem(req):
         dtype=req.dtype,
         dil_h=req.dilation_h,
         dil_w=req.dilation_w,
+        # As benchmark_direct_conv builds a problem with a column padding.
+        pad_w=-1 if req.pad_w == req.pad_h else req.pad_w,
     )
 
 
@@ -534,7 +555,7 @@ def _cache_side_admits(spec, req) -> bool:
 
         problem = _launch_problem(spec.direction, _implicit_problem(req))
         return KernelCache.supports_problem(ident, problem)[0]
-    if req.stride_h != req.stride_w or req.pad_h != req.pad_w:
+    if req.stride_h != req.stride_w:
         return False
     if ident.algorithm == "direct_nongrouped" and req.G != 1:
         return False
@@ -546,7 +567,12 @@ def _cache_side_admits(spec, req) -> bool:
 @pytest.mark.parametrize("arch, direction, shape", _CASES)
 def test_admission_matches_the_aot_run_path(arch, direction, shape):
     req = _case_req(arch, direction, shape)
-    admitted = [r.spec.name for r in gc.dispatch_conv_grouped_all(req)]
+    # The instances; gfx1250's opt-in Winograd routes are no list's records.
+    admitted = [
+        r.spec.name
+        for r in gc.dispatch_conv_grouped_all(req)
+        if isinstance(r.spec, gc.ConvInstanceSpec)
+    ]
     expected = [
         s.name
         for s in gc.registered_conv_grouped_instances(arch, direction=direction)
@@ -569,8 +595,68 @@ def test_the_shapes_reach_every_registered_family(arch, direction):
         for r in gc.dispatch_conv_grouped_all(
             _req(arch=arch, direction=direction, **kw)
         )
+        if isinstance(r.spec, gc.ConvInstanceSpec)
     }
     assert reached == families
+
+
+def _square_padded_direct_variants(arch: str, direction: str) -> set[str]:
+    """The registered direct variants of ``arch``/``direction`` that take one
+    padding for both axes (outside ``PER_AXIS_PAD_VARIANTS``)."""
+    return {
+        s.algorithm
+        for s in gc.registered_conv_grouped_instances(arch, direction=direction)
+        if s.is_direct and s.algorithm not in PER_AXIS_PAD_VARIANTS
+    }
+
+
+@pytest.mark.parametrize("arch, direction", sorted(gc._INSTANCE_LISTS))
+def test_every_square_padded_direct_instance_refuses_a_column_padding(arch, direction):
+    """``_direct_problem`` passes a column padding of its own on as ``pad_w``;
+    every direct instance outside ``PER_AXIS_PAD_VARIANTS`` must refuse it in
+    ``direct_spec_for_problem``, or it would launch with ``pad_h`` on both axes
+    and write a ``Wo`` the caller did not allocate."""
+    variants = _square_padded_direct_variants(arch, direction)
+    assert variants, f"{arch} {direction}: no square-padded direct instance"
+    # The guard itself, for every registered instance, past the identity's
+    # baked-padding match (which may refuse first): it runs before any
+    # variant's spec is built, so the reason is the guard's.
+    req = _req(arch=arch, direction=direction, pad_h=1, pad_w=2)
+    for spec in gc.registered_conv_grouped_instances(arch, direction=direction):
+        if not spec.is_direct or spec.algorithm in PER_AXIS_PAD_VARIANTS:
+            continue
+        launch_spec, why = gc._direct_launch_spec(spec.identity, req)
+        assert launch_spec is None, f"{spec.name} builds a spec for pad 1x2"
+        assert "one padding for both axes" in why, (spec.name, why)
+    # Through the dispatcher: every shape a square-padded instance admits with
+    # pad_h == pad_w, re-asked with the column padding one larger (and one
+    # smaller where it can be), admits none of them.
+    shapes = _SHAPES if direction == "fwd" else _DGRAD_SHAPES
+    reached = set()
+    for kw in shapes.values():
+        base = _req(arch=arch, direction=direction, **kw)
+        if base.pad_h != base.pad_w:
+            continue
+        admitted = {
+            r.spec.algorithm
+            for r in gc.dispatch_conv_grouped_all(base)
+            if isinstance(r.spec, gc.ConvInstanceSpec) and r.spec.algorithm in variants
+        }
+        if not admitted:
+            continue
+        reached |= admitted
+        for pad_w in (base.pad_w + 1, base.pad_w - 1):
+            if pad_w < 0:
+                continue
+            req = dataclasses.replace(base, pad_w=pad_w)
+            wrong = {
+                r.spec.name
+                for r in gc.dispatch_conv_grouped_all(req)
+                if isinstance(r.spec, gc.ConvInstanceSpec)
+                and r.spec.algorithm in variants
+            }
+            assert not wrong, f"pad {base.pad_h}x{pad_w} admitted by {sorted(wrong)}"
+    assert reached == variants, f"not exercised: {sorted(variants - reached)}"
 
 
 class _UploadRecorder:
@@ -663,6 +749,8 @@ _SIZES = {name: 100 + i for i, name in enumerate(_PTRS)}
 @pytest.mark.parametrize("arch, direction, shape", _CASES)
 def test_launch_plan_matches_the_aot_run_path(arch, direction, shape):
     for result in gc.dispatch_conv_grouped_all(_case_req(arch, direction, shape)):
+        if not isinstance(result.spec, gc.ConvInstanceSpec):
+            continue  # an opt-in Winograd route (test_conv_winograd_*_dispatch)
         name = result.spec.name
         plan = gc.launch_plan_for(result.request, result.spec)
         got = [
@@ -937,6 +1025,16 @@ def test_pin_to_an_instance_that_cannot_run_the_shape_is_refused():
     )
     with pytest.raises(PinRefused, match="not divisible by vector_size_a"):
         gc.dispatch_conv_grouped(_req(C=3, K=64, spec_id=vec8))
+
+
+def test_a_pin_no_candidate_matches_says_so():
+    """A pinned algorithm no registered candidate has is refused with that reason,
+    not as an empty registry."""
+    with pytest.raises(
+        ValueError,
+        match=r"no candidate matches algorithm='no_such_family', spec_id='auto'",
+    ):
+        gc.dispatch_conv_grouped(_req(algorithm="no_such_family"))
 
 
 def test_algorithm_pin_keeps_one_family():

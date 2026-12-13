@@ -266,9 +266,9 @@ class TestDepthwiseSpatialRowTile(unittest.TestCase):
     def test_grid_z_cap(self):
         # Ho = 64: N=4096 with block_h 4 gives 65536 z blocks, block_h 8 32768.
         for N, block_h, reason in (
-            (4096, 1, "grid z 262144 > 65535 (N * row tiles)"),
-            (4096, 4, "grid z 65536 > 65535 (N * row tiles)"),
-            (65536, 0, "grid z 65536 > 65535 (N * row tiles)"),
+            (4096, 1, "grid Z 262144 exceeds the hardware cap of 65535"),
+            (4096, 4, "grid Z 65536 exceeds the hardware cap of 65535"),
+            (65536, 0, "grid Z 65536 exceeds the hardware cap of 65535"),
         ):
             with self.subTest(N=N, block_h=block_h):
                 self.assertEqual(
@@ -282,7 +282,7 @@ class TestDepthwiseSpatialRowTile(unittest.TestCase):
                     G.is_valid_depthwise_spatial_spec(spec, "gfx950"), (True, "ok")
                 )
                 self.assertLessEqual(
-                    G.direct_launch_geometry(spec)[0][2], G.GRID_YZ_MAX
+                    G.direct_launch_geometry(spec)[0][2], G.DIRECT_MAX_GRID_DIM
                 )
 
 
