@@ -47,8 +47,9 @@ _CONFIGS = [
     dict(KH=3, KW=3, stride=2, PAD=1, dtype="fp16"),
     # 3: fp16 5x5 s1 p2, default knobs (pad=2).
     dict(KH=5, KW=5, stride=1, PAD=2, dtype="fp16"),
-    # 4: fp16 5x5 s2 p2.
-    dict(KH=5, KW=5, stride=2, PAD=2, dtype="fp16"),
+    # 4: fp16 5x5 s2 p2, tile_i=4 (at the default tile_i=8 a 5x5 stride-2
+    # tile's accumulators fill the register file and spill).
+    dict(KH=5, KW=5, stride=2, PAD=2, dtype="fp16", tile_i=4),
     # 5: fp16 3x3 s1 p0 (pad=0); W 34 so Wo = 32 stays a multiple of 8.
     dict(KH=3, KW=3, stride=1, PAD=0, dtype="fp16", W=34),
     # 6: fp16 3x3 s1 p1, lds_pad=0.
@@ -61,7 +62,7 @@ _CONFIGS = [
     dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", stage_group=4),
     # 10: fp16 3x3 s2 p1, stage_group=1 (halo + stride-2 interleaved store).
     dict(KH=3, KW=3, stride=2, PAD=1, dtype="fp16", stage_group=1),
-    # 11: bf16 5x5 s2 p2, stage_group=2 + lds_pad=0 combined.
+    # 11: bf16 5x5 s2 p2, stage_group=2 + lds_pad=0 combined, tile_i=4 (as 4).
     dict(
         KH=5,
         KW=5,
@@ -70,6 +71,7 @@ _CONFIGS = [
         dtype="bf16",
         stage_group=2,
         lds_pad=0,
+        tile_i=4,
     ),
     # 12: rejected by both engines: groups 2.
     dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", groups=2),
