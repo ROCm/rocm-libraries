@@ -344,23 +344,6 @@ extern "C" bool rocke_direct_nchw_dgrad_is_valid_spec(const rocke_direct_nchw_dg
 namespace
 {
 
-/* One dY staging unit: a byte offset select (OOB-masked), the window columns
- * it writes, their LDS destinations (OOB-dumped), and its vector width. */
-struct XUnit
-{
-    V off;
-    std::vector<int> elems;
-    std::vector<V> dsts;
-    int width;
-};
-
-/* One W staging slot: (global byte offset, LDS element index). */
-struct WSlot
-{
-    V off;
-    V lds_idx;
-};
-
 rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
                                  const rocke_direct_nchw_dgrad_spec_t* spec,
                                  const Derived& d)
@@ -379,7 +362,6 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
     const int ACC = d.acc_per_lane;
     const int QUADS = ACC / 4;
     const int NCB = d.n_col_blocks;
-    const int M_TILES = d.m_tiles_total;
     const int MT_W = d.m_tiles_per_wave;
     const int ROWS_W = d.rows_per_wave;
     const int KATOMS = d.k_atoms;
@@ -424,7 +406,6 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
     V X_smem = rocke_b_smem_alloc(b, io, x_shape, 2, "lds_dy");
     V W_smem = rocke_b_smem_alloc(b, io, w_shape, 2, "lds_w");
     V x_dump = e.ci((int64_t)d.lds_x_elems);
-    long long w_dump = d.lds_w_elems;
 
     V tid = rocke_b_thread_id_x(b);
     V lane = e.mod(tid, e.ci(WAVE));
@@ -464,48 +445,29 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
     const int n_kg = CK / G;
     const int NV = TJ / kAlign;
 
-    auto unit_passes = [&](int n_units) {
-        std::vector<std::pair<V, V>> out;
-        int npass = cdiv(n_units, THREADS);
-        for(int j = 0; j < npass; ++j)
-        {
-            V u = j ? e.add(tid, e.ci(j * THREADS)) : tid;
-            V in_tile = NULL;
-            if(n_units % THREADS)
-            {
-                in_tile = e.lt(u, e.ci(n_units));
-            }
-            out.push_back({u, in_tile});
-        }
-        return out;
-    };
+    rocke_dnchw::NchwStage stage(b,
+                                 rocke_dnchw::stage_geom(d, WAVE, G, CK, N_TAPS),
+                                 spec->atom,
+                                 bf16,
+                                 io,
+                                 tid,
+                                 c0,
+                                 c1,
+                                 c_eb,
+                                 oob,
+                                 dy_rsrc,
+                                 w_rsrc,
+                                 X_smem,
+                                 W_smem,
+                                 dy_k_stride);
 
     auto row_meta = [&](V u, int n_inner, V* v, V* row, V* kg, V* ok_h, V* src) {
-        if(n_inner > 1)
-        {
-            *v = e.mod(u, e.ci(n_inner));
-        }
-        else
-        {
-            *v = c0;
-        }
-        V rest = (n_inner > 1) ? e.div(u, e.ci(n_inner)) : u;
-        *row = e.mod(rest, e.ci(LDS_H));
-        *kg = e.div(rest, e.ci(LDS_H));
-        V ho = e.add(row0, *row);
-        V ok_lo = e.ge(ho, c0);
-        V ok_hi = e.lt(ho, p_Ho);
-        *ok_h = e.land(ok_lo, ok_hi);
-        V k0 = e.muli(*kg, G);
-        V t1 = e.mul(k0, dy_k_stride);
-        V t2 = e.add(dy_img, t1);
-        V t3 = e.mul(ho, p_Wo);
-        *src = e.add(t2, t3);
+        stage.row_meta(u, n_inner, row0, p_Ho, dy_img, p_Wo, v, row, kg, ok_h, src);
     };
 
     /* Body: columns [j0, j0+TJ) of the phase grid == dY columns (offset 0). */
-    std::vector<XUnit> x_units;
-    for(const auto& up : unit_passes(n_kg * LDS_H * NV))
+    std::vector<rocke_dnchw::XUnit>& x_units = stage.x_units;
+    for(const auto& up : stage.unit_passes(n_kg * LDS_H * NV))
     {
         V u = up.first, in_tile = up.second;
         V v, row, kg, ok_h, src;
@@ -575,7 +537,7 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
     }
     for(const HaloSide& hs : halo_sides)
     {
-        for(const auto& up : unit_passes(n_kg * LDS_H))
+        for(const auto& up : stage.unit_passes(n_kg * LDS_H))
         {
             V u = up.first, in_tile = up.second;
             V ignore_v, row, kg, ok_h, src;
@@ -630,141 +592,14 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
     }
 
     /* W staging metadata: fragment-slot layout, [C][KH][KW][K] source. */
-    const int W_SLOTS = N_TAPS * M_TILES * KATOMS * WAVE;
-    std::vector<WSlot> w_meta;
-    int w_passes = cdiv(W_SLOTS, THREADS);
-    for(int j = 0; j < w_passes; ++j)
-    {
-        V g = e.add(tid, e.ci(j * THREADS));
-        V g_lane = e.mod(g, e.ci(WAVE));
-        V rest = e.div(g, e.ci(WAVE));
-        V katom = e.mod(rest, e.ci(KATOMS));
-        V rest2 = e.div(rest, e.ci(KATOMS));
-        V m_tile = e.mod(rest2, e.ci(M_TILES));
-        V tap = e.div(rest2, e.ci(M_TILES));
-        V cb1 = e.mul(m_tile, e.ci(AT));
-        V cb2 = e.mod(g_lane, e.ci(AT));
-        V cb3 = e.add(cb1, cb2);
-        V c_out = e.add(c_base, cb3);
-        V ki1 = e.mul(katom, e.ci(AK));
-        V ki2 = e.div(g_lane, e.ci(AT));
-        V ki3 = e.mul(ki2, e.ci(FRAG));
-        V k_in = e.add(ki1, ki3);
-        V valid = e.lt(c_out, C);
-        V lds_idx = e.mul(g, e.ci(FRAG));
-        if(W_SLOTS % THREADS)
-        {
-            V in_tile = e.lt(g, e.ci(W_SLOTS));
-            valid = e.land(valid, in_tile);
-            lds_idx = e.select(in_tile, lds_idx, e.ci((int64_t)w_dump));
-        }
-        V em1 = e.mul(c_out, e.ci(N_TAPS));
-        V em2 = e.add(em1, tap);
-        V em3 = e.mul(em2, K);
-        V elems = e.add(em3, k_in);
-        V em4 = e.mul(elems, c_eb);
-        V off = e.select(valid, em4, oob);
-        w_meta.push_back({off, lds_idx});
-    }
-
-    V x_chunk_bytes_a = e.mul(e.ci(CK), dy_k_stride);
-    V x_chunk_bytes = e.mul(x_chunk_bytes_a, c_eb);
-    V w_chunk_bytes = e.ci(CK * EB);
-
-    auto issue_loads = [&](V cx, V cw, std::vector<V>* xs_out, std::vector<V>* ws_out) {
-        for(const XUnit& u : x_units)
-        {
-            for(int ee = 0; ee < G; ++ee)
-            {
-                V a;
-                if(ee)
-                {
-                    V t1 = e.mul(dy_k_stride, e.ci(ee * EB));
-                    V t2 = e.add(cx, t1);
-                    a = e.add(u.off, t2);
-                }
-                else
-                {
-                    a = e.add(u.off, cx);
-                }
-                if(u.width == 1)
-                {
-                    V v = bf16 ? rocke_b_buffer_load_bf16(b, dy_rsrc, a, c0)
-                               : rocke_b_buffer_load_f16(b, dy_rsrc, a, c0);
-                    V one[1] = {v};
-                    v = rocke_b_vec_pack(b, one, 1, io);
-                    xs_out->push_back(v);
-                }
-                else
-                {
-                    xs_out->push_back(
-                        rocke_dconv_buf_load_vN(b, bf16, dy_rsrc, a, c0, u.width / 2));
-                }
-            }
-        }
-        for(const WSlot& ws : w_meta)
-        {
-            V a = e.add(ws.off, cw);
-            ws_out->push_back(rocke_dconv_buf_load_vN(b, bf16, w_rsrc, a, c0, FRAG / 2));
-        }
-    };
-
-    auto commit = [&](const std::vector<V>& xs, const std::vector<V>& ws) {
-        size_t i = 0;
-        for(const XUnit& u : x_units)
-        {
-            std::vector<V> runs(xs.begin() + i, xs.begin() + i + G);
-            i += G;
-            for(size_t k = 0; k < u.elems.size(); ++k)
-            {
-                int elem = u.elems[k];
-                V d2 = u.dsts[k];
-                std::vector<V> vals;
-                for(V r : runs)
-                {
-                    vals.push_back(rocke_b_vec_extract(b, r, elem));
-                }
-                if(G == 1)
-                {
-                    e.smem_store(X_smem, c0, d2, vals[0], 1);
-                }
-                else
-                {
-                    V packed = rocke_b_vec_pack(b, vals.data(), (int)vals.size(), io);
-                    e.smem_store(X_smem, c0, d2, packed, G);
-                }
-            }
-        }
-        for(size_t k = 0; k < w_meta.size(); ++k)
-        {
-            e.smem_store(W_smem, c0, w_meta[k].lds_idx, ws[k], FRAG);
-        }
-    };
+    stage.stage_w(c_base, C, K);
 
     /* ---- LDS read bases ---------------------------------------------- */
-    V x_base_1 = e.muli(wave_n, ROWS_W * LDS_W);
-    V x_base_2 = e.add(x_base_1, lane_lo);
-    V x_base_3 = e.mul(x_base_2, e.ci(CSTRIDE));
-    V x_base_4 = e.mul(lane_hi, e.ci(FRAG));
-    V x_base = e.add(x_base_3, x_base_4);
-    V w_base_1 = e.muli(wave_m, MT_W * KATOMS * WAVE * FRAG);
-    V w_base_2 = e.mul(lane, e.ci(FRAG));
-    V w_base = e.add(w_base_1, w_base_2);
-
-    auto read_w = [&](int tap, int mt, int katom) -> V {
-        int off = ((tap * M_TILES + mt) * KATOMS + katom) * WAVE * FRAG;
-        V idx = e.addi(w_base, off);
-        return e.smem_load(W_smem, c0, idx, io, FRAG);
-    };
+    stage.read_bases(wave_m, wave_n, lane, lane_lo, lane_hi, ROWS_W * LDS_W);
 
     auto read_x = [&](int lrow, int lcol, int katom) -> V {
-        int off = (lrow * LDS_W + lcol) * CSTRIDE + katom * AK;
-        V idx = e.addi(x_base, off);
-        return e.smem_load(X_smem, c0, idx, io, FRAG);
+        return stage.read_x((lrow * LDS_W + lcol) * CSTRIDE + katom * AK);
     };
-
-    const rocke_dconv_nongrouped_mfma_fn mfma_fn = rocke_dnchw::atom_mfma(spec->atom, bf16);
-    auto mfma = [&](V a, V bb, V acc) -> V { return mfma_fn(b, a, bb, acc); };
 
     /* Accumulator index: (ph, pw, row, cb, mt). */
     std::map<std::tuple<int, int, int, int, int>, int> acc_idx;
@@ -822,7 +657,7 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
                                 auto key = std::make_pair(tap, mt);
                                 if(wf.find(key) == wf.end())
                                 {
-                                    wf[key] = read_w(tap, mt, katom);
+                                    wf[key] = stage.read_w(tap, mt, katom);
                                 }
                             }
                             for(int row = 0; row < ROWS_W; ++row)
@@ -838,7 +673,7 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
                                     for(int mt = 0; mt < MT_W; ++mt)
                                     {
                                         int ix = acc_idx[{ph, pw, row, cb, mt}];
-                                        accs[ix] = mfma(xf[key], wf[{tap, mt}], accs[ix]);
+                                        accs[ix] = stage.mfma(xf[key], wf[{tap, mt}], accs[ix]);
                                     }
                                 }
                             }
@@ -849,52 +684,11 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
         }
     };
 
-    std::vector<V> xs0, ws0;
-    issue_loads(c0, c0, &xs0, &ws0);
-    size_t n_x = xs0.size();
-    V zero = rocke_b_zero_vec_f32(b, ACC);
-
-    std::vector<std::string> names;
-    std::vector<V> inits;
-    for(int i = 0; i < n_acc; ++i)
+    std::vector<V> accs_out = stage.chunk_loop(n_acc, K, emit_mfmas, "k_iter", false);
+    if((int)accs_out.size() < n_acc)
     {
-        names.push_back("acc" + std::to_string(i));
-        inits.push_back(zero);
+        return NULL;
     }
-    for(size_t i = 0; i < xs0.size(); ++i)
-    {
-        names.push_back("xs" + std::to_string(i));
-        inits.push_back(xs0[i]);
-    }
-    for(size_t i = 0; i < ws0.size(); ++i)
-    {
-        names.push_back("ws" + std::to_string(i));
-        inits.push_back(ws0[i]);
-    }
-    V n_chunks_a = e.div(K, e.ci(CK));
-    V n_chunks = e.smax(n_chunks_a, c1);
-
-    std::vector<V> accs_out;
-    auto body_fn = [&](V k_iv, const std::vector<V>& carried) -> std::vector<V> {
-        std::vector<V> accs(carried.begin(), carried.begin() + n_acc);
-        std::vector<V> xs(carried.begin() + n_acc, carried.begin() + n_acc + n_x);
-        std::vector<V> ws(carried.begin() + n_acc + n_x, carried.end());
-        rocke_b_sync_fence(b, "workgroup");
-        commit(xs, ws);
-        rocke_b_sync_fence(b, "workgroup");
-        V k_next = e.add(k_iv, c1);
-        V cx = e.mul(k_next, x_chunk_bytes);
-        V cw = e.mul(k_next, w_chunk_bytes);
-        std::vector<V> xs_n, ws_n;
-        issue_loads(cx, cw, &xs_n, &ws_n);
-        emit_mfmas(accs);
-        std::vector<V> out = accs;
-        out.insert(out.end(), xs_n.begin(), xs_n.end());
-        out.insert(out.end(), ws_n.begin(), ws_n.end());
-        return out;
-    };
-    std::vector<V> loop_results = e.for_iter(c0, n_chunks, c1, names, inits, "k_iter", body_fn);
-    accs_out.assign(loop_results.begin(), loop_results.begin() + n_acc);
 
     /* ---- epilogue: NCHW, w-contiguous vector stores -------------------- */
     V c_wave_1 = e.muli(wave_m, MT_W * AT);

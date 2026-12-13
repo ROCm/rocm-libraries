@@ -12,14 +12,19 @@ arch checks; the backward-weight family
 the masked-access offset. The C++ twin is
 ``rocke/instance_conv_direct_nchw_common_internal.hpp``.
 
-Everything here is host-side (spec validation and derived geometry); nothing
-emits IR.
+Most of it is host-side (spec validation and derived geometry);
+:class:`NchwStageEmitter` holds the IR the forward and dgrad builders share
+(LDS staging, fragment reads, the MFMA and the chunk loop).
 """
 
 from __future__ import annotations
 
 from typing import Optional, Tuple
 
+from rocke.core.ir import IRBuilder, Value
+from rocke.helpers.spec import ceil_div
+
+from kernels.common.conv_direct_grouped import _buf_load_vN, _io_type
 from kernels.common.conv_direct_nongrouped import _ATOMS as ATOMS
 from kernels.common.conv_direct_nongrouped import _I32_MAX as I32_MAX
 from kernels.common.conv_direct_nongrouped import _OOB_BASE as OOB_BASE
@@ -31,6 +36,7 @@ __all__ = [
     "I32_MAX",
     "OOB_BASE",
     "NchwMfmaTiling",
+    "NchwStageEmitter",
     "check_nchw_problem",
     "check_positive",
     "halo_vec",
@@ -212,3 +218,260 @@ class NchwMfmaTiling:
         if self.lds_pad < 0 or self.lds_pad % ALIGN:
             raise ValueError(f"lds_pad must be a non-negative multiple of {ALIGN}")
         return t, self.atom_k
+
+
+class NchwStageEmitter:
+    """The IR the forward and dgrad builders share: X / W LDS staging (unit
+    passes, row decode, W fragment-slot metadata, the prefetching loads and
+    their commit to LDS), the LDS fragment reads, the MFMA and the channel
+    chunk loop. The C++ twin is ``rocke_dnchw::NchwStage``.
+
+    ``spec`` is a validated :class:`NchwMfmaTiling`; the builder owns the
+    window layout (which X units exist and where they land in LDS), the tap
+    order of its MFMA chain and the epilogue. "X" is the staged activation
+    operand (``X`` forward, ``dY`` dgrad) and ``M`` the output-channel
+    dimension (``K`` forward, ``C`` dgrad); the reduction runs over the other.
+    """
+
+    EB = 2
+
+    def __init__(
+        self,
+        b: IRBuilder,
+        spec: NchwMfmaTiling,
+        *,
+        tid: Value,
+        c0: Value,
+        c1: Value,
+        c_eb: Value,
+        oob: Value,
+        x_rsrc: Value,
+        w_rsrc: Value,
+        X_smem: Value,
+        W_smem: Value,
+        x_stride: Value,
+    ) -> None:
+        self.b = b
+        self.spec = spec
+        self.dtype = spec.problem.dtype
+        self.io = _io_type(self.dtype)
+        self.tid, self.c0, self.c1, self.c_eb, self.oob = tid, c0, c1, c_eb, oob
+        self.x_rsrc, self.w_rsrc = x_rsrc, w_rsrc
+        self.X_smem, self.W_smem = X_smem, W_smem
+        # Elements between consecutive reduction channels of the X operand.
+        self.x_stride = x_stride
+        self.x_units: list[tuple] = []
+        self.w_meta: list[tuple] = []
+
+    # ---- staging metadata ---------------------------------------------------
+    def unit_passes(self, n_units: int):
+        """``(u, in_tile)`` per pass of the block over ``n_units`` units;
+        ``in_tile`` is None when every pass is full."""
+        b, threads = self.b, self.spec.threads_per_block
+        out = []
+        for j in range(ceil_div(n_units, threads)):
+            u = b.add(self.tid, b.const_i32(j * threads)) if j else self.tid
+            in_tile = b.cmp_lt(u, b.const_i32(n_units)) if n_units % threads else None
+            out.append((u, in_tile))
+        return out
+
+    def row_meta(self, u, n_inner, *, row0, h_bound, img, row_w):
+        """Split ``u`` = (channel group, window row, inner) with inner fastest;
+        returns ``(inner, row, group, ok_h, src)``, ``src`` the element offset
+        of the group's first channel at window row ``row``."""
+        b, c0 = self.b, self.c0
+        lds_h, g = self.spec.lds_h, self.spec.stage_group
+        inner = b.mod(u, b.const_i32(n_inner)) if n_inner > 1 else c0
+        rest = b.div(u, b.const_i32(n_inner)) if n_inner > 1 else u
+        row = b.mod(rest, b.const_i32(lds_h))
+        grp = b.div(rest, b.const_i32(lds_h))
+        h = b.add(row0, row)
+        ok_h = b.land(b.cmp_ge(h, c0), b.cmp_lt(h, h_bound))
+        ch0 = b.mul(grp, b.const_i32(g))
+        src = b.add(b.add(img, b.mul(ch0, self.x_stride)), b.mul(h, row_w))
+        return inner, row, grp, ok_h, src
+
+    def stage_w(self, m_base: Value, m_total: Value, red_total: Value) -> None:
+        """W fragment-slot metadata: slot ``g`` holds lane ``g % WAVE``'s
+        ``FRAG`` reduction channels of (tap, m tile, k atom); the source is
+        ``[M][KH][KW][R]`` (R the reduction dimension)."""
+        b, sp = self.b, self.spec
+        THREADS, WAVE = sp.threads_per_block, sp.wave_size
+        KATOMS, M_TILES = sp.k_atoms, sp.m_tiles_total
+        AT, AK, FRAG = sp.atom_tile, sp.atom_k, sp.frag
+        N_TAPS = sp.problem.KH * sp.problem.KW
+        W_SLOTS = N_TAPS * M_TILES * KATOMS * WAVE
+        for j in range(ceil_div(W_SLOTS, THREADS)):
+            g = b.add(self.tid, b.const_i32(j * THREADS))
+            g_lane = b.mod(g, b.const_i32(WAVE))
+            rest = b.div(g, b.const_i32(WAVE))
+            katom = b.mod(rest, b.const_i32(KATOMS))
+            rest2 = b.div(rest, b.const_i32(KATOMS))
+            m_tile = b.mod(rest2, b.const_i32(M_TILES))
+            tap = b.div(rest2, b.const_i32(M_TILES))
+            m_out = b.add(
+                m_base,
+                b.add(b.mul(m_tile, b.const_i32(AT)), b.mod(g_lane, b.const_i32(AT))),
+            )
+            r_in = b.add(
+                b.mul(katom, b.const_i32(AK)),
+                b.mul(b.div(g_lane, b.const_i32(AT)), b.const_i32(FRAG)),
+            )
+            valid = b.cmp_lt(m_out, m_total)
+            lds_idx = b.mul(g, b.const_i32(FRAG))
+            if W_SLOTS % THREADS:
+                in_tile = b.cmp_lt(g, b.const_i32(W_SLOTS))
+                valid = b.land(valid, in_tile)
+                lds_idx = b.select(in_tile, lds_idx, b.const_i32(sp.lds_w_elems))
+            elems = b.add(
+                b.mul(b.add(b.mul(m_out, b.const_i32(N_TAPS)), tap), red_total), r_in
+            )
+            self.w_meta.append(
+                (b.select(valid, b.mul(elems, self.c_eb), self.oob), lds_idx)
+            )
+        # Byte step of one chunk along the reduction, in each operand.
+        CK = sp.ck
+        self.x_chunk_bytes = b.mul(b.mul(b.const_i32(CK), self.x_stride), self.c_eb)
+        self.w_chunk_bytes = b.const_i32(CK * self.EB)
+
+    # ---- prefetch and commit ------------------------------------------------
+    def issue_loads(self, cx: Value, cw: Value):
+        """The global loads of one chunk: ``G`` runs per X unit, one fragment
+        per W slot; ``cx`` / ``cw`` are the chunk's byte offsets."""
+        b, dtype, c0 = self.b, self.dtype, self.c0
+        G, EB, FRAG = self.spec.stage_group, self.EB, self.spec.frag
+        xs = []
+        for off, _elems, _dsts, width in self.x_units:
+            for e in range(G):
+                a = (
+                    b.add(off, b.add(cx, b.mul(self.x_stride, b.const_i32(e * EB))))
+                    if e
+                    else b.add(off, cx)
+                )
+                if width == 1:
+                    v = (
+                        b.buffer_load_bf16(self.x_rsrc, a, c0)
+                        if dtype == "bf16"
+                        else b.buffer_load_f16(self.x_rsrc, a, c0)
+                    )
+                    v = b.vec_pack([v], self.io)
+                else:
+                    v = _buf_load_vN(b, dtype, self.x_rsrc, a, c0, width // 2)
+                xs.append(v)
+        ws = [
+            _buf_load_vN(b, dtype, self.w_rsrc, b.add(off, cw), c0, FRAG // 2)
+            for off, _ in self.w_meta
+        ]
+        return xs, ws
+
+    def commit(self, xs, ws) -> None:
+        """Store one chunk's loads to LDS: X as ``G``-wide channel vectors at
+        each unit's destinations, W fragments at their slots."""
+        b, c0, io = self.b, self.c0, self.io
+        G, FRAG = self.spec.stage_group, self.spec.frag
+        i = 0
+        for _off, elems, dsts, _width in self.x_units:
+            runs = xs[i : i + G]
+            i += G
+            for e, d in zip(elems, dsts):
+                vals = [b.vec_extract(r, e) for r in runs]
+                if G == 1:
+                    b.smem_store_vN(self.X_smem, [c0, d], vals[0], 1)
+                else:
+                    b.smem_store_vN(self.X_smem, [c0, d], b.vec_pack(vals, io), G)
+        for (_, lds_idx), v in zip(self.w_meta, ws):
+            b.smem_store_vN(self.W_smem, [c0, lds_idx], v, FRAG)
+
+    # ---- LDS reads and MFMA -------------------------------------------------
+    def read_bases(self, wave_m, wave_n, lane, lane_col, lane_hi, x_row_elems: int):
+        """``(x_base, w_base)``: a lane's first X / W fragment element.
+        ``x_row_elems`` is the window positions one wave's rows span."""
+        b, sp = self.b, self.spec
+        FRAG = sp.frag
+        x_base = b.add(
+            b.mul(
+                b.add(b.mul(wave_n, b.const_i32(x_row_elems)), lane_col),
+                b.const_i32(sp.c_stride),
+            ),
+            b.mul(lane_hi, b.const_i32(FRAG)),
+        )
+        w_base = b.add(
+            b.mul(
+                wave_m,
+                b.const_i32(sp.m_tiles_per_wave * sp.k_atoms * sp.wave_size * FRAG),
+            ),
+            b.mul(lane, b.const_i32(FRAG)),
+        )
+        self.x_base, self.w_base = x_base, w_base
+        return x_base, w_base
+
+    def read_w(self, tap: int, mt: int, katom: int) -> Value:
+        sp = self.spec
+        off = (
+            ((tap * sp.m_tiles_total + mt) * sp.k_atoms + katom)
+            * sp.wave_size
+            * sp.frag
+        )
+        return self._read(self.W_smem, self.w_base, off)
+
+    def read_x(self, off: int) -> Value:
+        """The X fragment ``off`` elements past the lane's base."""
+        return self._read(self.X_smem, self.x_base, off)
+
+    def _read(self, smem, base, off: int) -> Value:
+        b = self.b
+        return b.smem_load_vN(
+            smem,
+            self.c0,
+            b.add(base, b.const_i32(off)),
+            dtype=self.io,
+            n=self.spec.frag,
+        )
+
+    def mfma(self, a: Value, bv: Value, acc: Value) -> Value:
+        b = self.b
+        kind = "bf16" if self.dtype == "bf16" else "f16"
+        return getattr(b, f"mfma_f32_{self.spec.atom}_{kind}")(a, bv, acc)
+
+    # ---- channel chunk loop -------------------------------------------------
+    def chunk_loop(
+        self,
+        n_acc: int,
+        red_total: Value,
+        emit_mfmas,
+        *,
+        iv_name: str,
+        pin_prefetch=False,
+    ) -> list[Value]:
+        """The reduction loop over ``ck``-deep chunks: chunk ``c`` is committed
+        to LDS while chunk ``c + 1``'s loads are in flight, then
+        ``emit_mfmas(accs)`` updates the ``n_acc`` accumulators in place.
+        Returns the final accumulators."""
+        b, c0, c1 = self.b, self.c0, self.c1
+        CK = self.spec.ck
+        xs0, ws0 = self.issue_loads(c0, c0)
+        n_x = len(xs0)
+        zero = b.zero_vec_f32(self.spec.acc_per_lane)
+        iter_args = [(f"acc{i}", zero) for i in range(n_acc)]
+        iter_args += [(f"xs{i}", v) for i, v in enumerate(xs0)]
+        iter_args += [(f"ws{i}", v) for i, v in enumerate(ws0)]
+        n_chunks = b.smax(b.div(red_total, b.const_i32(CK)), c1)
+        loop = b.scf_for_iter(
+            c0, n_chunks, c1, iter_args, iv_name=iv_name, elide_trailing_barrier=False
+        )
+        with loop as (iv, carried):
+            accs = list(carried[:n_acc])
+            xs = list(carried[n_acc : n_acc + n_x])
+            ws = list(carried[n_acc + n_x :])
+            b.sync(fence="workgroup")
+            self.commit(xs, ws)
+            b.sync(fence="workgroup")
+            nxt = b.add(iv, c1)
+            xs_n, ws_n = self.issue_loads(
+                b.mul(nxt, self.x_chunk_bytes), b.mul(nxt, self.w_chunk_bytes)
+            )
+            if pin_prefetch:
+                b.sched_barrier(0)
+            emit_mfmas(accs)
+            b.scf_yield(*accs, *xs_n, *ws_n)
+        return list(loop.results[:n_acc])

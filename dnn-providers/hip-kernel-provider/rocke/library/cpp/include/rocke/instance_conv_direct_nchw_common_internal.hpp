@@ -8,14 +8,19 @@
  * The forward (conv_direct_nchw_fwd.cpp) and dgrad (conv_direct_nchw_dgrad.cpp)
  * ports use the same MFMA atom table, problem guards, tile / wave / chunk
  * checks and arch checks; the wgrad port (conv_direct_nchw_wgrad.cpp) shares
- * the masked-access offset and the halo load width. Everything here is
- * host-side spec validation and geometry; nothing emits IR, so byte identity
- * is unaffected by where it lives. Internal: not part of the public C API.
+ * the masked-access offset and the halo load width. Most of it is host-side
+ * spec validation and geometry; NchwStage (the twin of Python's
+ * NchwStageEmitter) emits the IR the forward and dgrad builders share, in
+ * Python's op order. Internal: not part of the public C API.
  */
 #pragma once
 
 #include <stdint.h>
 #include <string.h>
+
+#include <string>
+#include <utility>
+#include <vector>
 
 #include "rocke/arch_target.h"
 #include "rocke/instance_conv_direct_grouped_internal.h" /* rocke_direct_conv_problem_* */
@@ -235,5 +240,384 @@ inline bool mfma_arch_check(const rocke_arch_target_t* target,
     }
     return true;
 }
+
+/* One X staging unit: a byte offset select (OOB-masked), the window columns
+ * it writes, their LDS destinations (OOB-dumped), and its vector width. */
+struct XUnit
+{
+    rocke_dwg::V off;
+    std::vector<int> elems;
+    std::vector<rocke_dwg::V> dsts;
+    int width;
+};
+
+/* One W staging slot: (global byte offset, LDS element index). */
+struct WSlot
+{
+    rocke_dwg::V off;
+    rocke_dwg::V lds_idx;
+};
+
+/* The compile-time geometry NchwStage reads: the NchwMfmaTiling properties
+ * of a validated forward or dgrad spec. */
+struct StageGeom
+{
+    int threads, wave, atom_tile, atom_k, frag, acc_per_lane;
+    int m_tiles_total, m_tiles_per_wave, k_atoms, c_stride;
+    int lds_h, stage_group, ck, n_taps;
+    long long lds_w_elems;
+};
+
+/* StageGeom of a forward or dgrad port's Derived geometry. */
+template <class D>
+inline StageGeom stage_geom(const D& d, int wave, int stage_group, int ck, int n_taps)
+{
+    StageGeom g;
+    g.threads = d.threads_per_block;
+    g.wave = wave;
+    g.atom_tile = d.atom_tile;
+    g.atom_k = d.atom_k;
+    g.frag = d.frag;
+    g.acc_per_lane = d.acc_per_lane;
+    g.m_tiles_total = d.m_tiles_total;
+    g.m_tiles_per_wave = d.m_tiles_per_wave;
+    g.k_atoms = d.k_atoms;
+    g.c_stride = d.c_stride;
+    g.lds_h = d.lds_h;
+    g.stage_group = stage_group;
+    g.ck = ck;
+    g.n_taps = n_taps;
+    g.lds_w_elems = d.lds_w_elems;
+    return g;
+}
+
+/* NchwStageEmitter (conv_direct_nchw_common.py): X / W LDS staging, the LDS
+ * fragment reads, the MFMA and the channel chunk loop the forward and dgrad
+ * builders share. "X" is the staged activation operand (X forward, dY dgrad),
+ * "M" the output-channel dimension (K forward, C dgrad). Every method emits
+ * in the order of its Python twin. */
+struct NchwStage
+{
+    using V = rocke_dwg::V;
+    static constexpr int EB = 2;
+
+    rocke_ir_builder_t* b;
+    rocke_dwg::Em e;
+    StageGeom g;
+    bool bf16;
+    const rocke_type_t* io;
+    rocke_dconv_nongrouped_mfma_fn mfma_fn;
+    V tid, c0, c1, c_eb, oob;
+    V x_rsrc, w_rsrc, X_smem, W_smem;
+    V x_stride; /* elements between consecutive reduction channels of X */
+    std::vector<XUnit> x_units;
+    std::vector<WSlot> w_meta;
+    V x_chunk_bytes = NULL, w_chunk_bytes = NULL;
+    V x_base = NULL, w_base = NULL;
+
+    NchwStage(rocke_ir_builder_t* b_,
+              const StageGeom& g_,
+              const char* atom,
+              bool bf16_,
+              const rocke_type_t* io_,
+              V tid_,
+              V c0_,
+              V c1_,
+              V c_eb_,
+              V oob_,
+              V x_rsrc_,
+              V w_rsrc_,
+              V X_smem_,
+              V W_smem_,
+              V x_stride_)
+        : b(b_)
+        , e{b_}
+        , g(g_)
+        , bf16(bf16_)
+        , io(io_)
+        , mfma_fn(atom_mfma(atom, bf16_))
+        , tid(tid_)
+        , c0(c0_)
+        , c1(c1_)
+        , c_eb(c_eb_)
+        , oob(oob_)
+        , x_rsrc(x_rsrc_)
+        , w_rsrc(w_rsrc_)
+        , X_smem(X_smem_)
+        , W_smem(W_smem_)
+        , x_stride(x_stride_)
+    {
+    }
+
+    /* (u, in_tile) per pass of the block over n_units; in_tile NULL when
+     * every pass is full. */
+    std::vector<std::pair<V, V>> unit_passes(int n_units) const
+    {
+        std::vector<std::pair<V, V>> out;
+        int npass = rocke_dwg::cdiv(n_units, g.threads);
+        for(int j = 0; j < npass; ++j)
+        {
+            V u = j ? e.add(tid, e.ci(j * g.threads)) : tid;
+            V in_tile = NULL;
+            if(n_units % g.threads)
+            {
+                in_tile = e.lt(u, e.ci(n_units));
+            }
+            out.push_back({u, in_tile});
+        }
+        return out;
+    }
+
+    /* Split u = (channel group, window row, inner) with inner fastest; src is
+     * the element offset of the group's first channel at window row row. */
+    void row_meta(V u,
+                  int n_inner,
+                  V row0,
+                  V h_bound,
+                  V img,
+                  V row_w,
+                  V* inner,
+                  V* row,
+                  V* grp,
+                  V* ok_h,
+                  V* src) const
+    {
+        if(n_inner > 1)
+        {
+            *inner = e.mod(u, e.ci(n_inner));
+        }
+        else
+        {
+            *inner = c0;
+        }
+        V rest = (n_inner > 1) ? e.div(u, e.ci(n_inner)) : u;
+        *row = e.mod(rest, e.ci(g.lds_h));
+        *grp = e.div(rest, e.ci(g.lds_h));
+        V h = e.add(row0, *row);
+        V ok_lo = e.ge(h, c0);
+        V ok_hi = e.lt(h, h_bound);
+        *ok_h = e.land(ok_lo, ok_hi);
+        V ch0 = e.mul(*grp, e.ci(g.stage_group));
+        V t1 = e.mul(ch0, x_stride);
+        V t2 = e.add(img, t1);
+        V t3 = e.mul(h, row_w);
+        *src = e.add(t2, t3);
+    }
+
+    /* W fragment-slot metadata from an [M][KH][KW][R] source, then the byte
+     * step of one chunk in each operand. */
+    void stage_w(V m_base, V m_total, V red_total)
+    {
+        const int W_SLOTS = g.n_taps * g.m_tiles_total * g.k_atoms * g.wave;
+        int w_passes = rocke_dwg::cdiv(W_SLOTS, g.threads);
+        for(int j = 0; j < w_passes; ++j)
+        {
+            V gg = e.add(tid, e.ci(j * g.threads));
+            V g_lane = e.mod(gg, e.ci(g.wave));
+            V rest = e.div(gg, e.ci(g.wave));
+            V katom = e.mod(rest, e.ci(g.k_atoms));
+            V rest2 = e.div(rest, e.ci(g.k_atoms));
+            V m_tile = e.mod(rest2, e.ci(g.m_tiles_total));
+            V tap = e.div(rest2, e.ci(g.m_tiles_total));
+            V mb1 = e.mul(m_tile, e.ci(g.atom_tile));
+            V mb2 = e.mod(g_lane, e.ci(g.atom_tile));
+            V mb3 = e.add(mb1, mb2);
+            V m_out = e.add(m_base, mb3);
+            V ri1 = e.mul(katom, e.ci(g.atom_k));
+            V ri2 = e.div(g_lane, e.ci(g.atom_tile));
+            V ri3 = e.mul(ri2, e.ci(g.frag));
+            V r_in = e.add(ri1, ri3);
+            V valid = e.lt(m_out, m_total);
+            V lds_idx = e.mul(gg, e.ci(g.frag));
+            if(W_SLOTS % g.threads)
+            {
+                V in_tile = e.lt(gg, e.ci(W_SLOTS));
+                valid = e.land(valid, in_tile);
+                lds_idx = e.select(in_tile, lds_idx, e.ci((int64_t)g.lds_w_elems));
+            }
+            V em1 = e.mul(m_out, e.ci(g.n_taps));
+            V em2 = e.add(em1, tap);
+            V em3 = e.mul(em2, red_total);
+            V elems = e.add(em3, r_in);
+            V em4 = e.mul(elems, c_eb);
+            V off = e.select(valid, em4, oob);
+            w_meta.push_back({off, lds_idx});
+        }
+        V x_chunk_bytes_a = e.mul(e.ci(g.ck), x_stride);
+        x_chunk_bytes = e.mul(x_chunk_bytes_a, c_eb);
+        w_chunk_bytes = e.ci(g.ck * EB);
+    }
+
+    /* The global loads of one chunk: G runs per X unit, one fragment per W
+     * slot; cx / cw are the chunk's byte offsets. */
+    void issue_loads(V cx, V cw, std::vector<V>* xs_out, std::vector<V>* ws_out) const
+    {
+        const int G = g.stage_group;
+        for(const XUnit& u : x_units)
+        {
+            for(int ee = 0; ee < G; ++ee)
+            {
+                V a;
+                if(ee)
+                {
+                    V t1 = e.mul(x_stride, e.ci(ee * EB));
+                    V t2 = e.add(cx, t1);
+                    a = e.add(u.off, t2);
+                }
+                else
+                {
+                    a = e.add(u.off, cx);
+                }
+                if(u.width == 1)
+                {
+                    V v = bf16 ? rocke_b_buffer_load_bf16(b, x_rsrc, a, c0)
+                               : rocke_b_buffer_load_f16(b, x_rsrc, a, c0);
+                    V one[1] = {v};
+                    v = rocke_b_vec_pack(b, one, 1, io);
+                    xs_out->push_back(v);
+                }
+                else
+                {
+                    xs_out->push_back(rocke_dconv_buf_load_vN(b, bf16, x_rsrc, a, c0, u.width / 2));
+                }
+            }
+        }
+        for(const WSlot& ws : w_meta)
+        {
+            V a = e.add(ws.off, cw);
+            ws_out->push_back(rocke_dconv_buf_load_vN(b, bf16, w_rsrc, a, c0, g.frag / 2));
+        }
+    }
+
+    /* Store one chunk's loads to LDS. */
+    void commit(const std::vector<V>& xs, const std::vector<V>& ws) const
+    {
+        const int G = g.stage_group;
+        size_t i = 0;
+        for(const XUnit& u : x_units)
+        {
+            std::vector<V> runs(xs.begin() + i, xs.begin() + i + G);
+            i += G;
+            for(size_t k = 0; k < u.elems.size(); ++k)
+            {
+                int elem = u.elems[k];
+                V d2 = u.dsts[k];
+                std::vector<V> vals;
+                for(V r : runs)
+                {
+                    vals.push_back(rocke_b_vec_extract(b, r, elem));
+                }
+                if(G == 1)
+                {
+                    e.smem_store(X_smem, c0, d2, vals[0], 1);
+                }
+                else
+                {
+                    V packed = rocke_b_vec_pack(b, vals.data(), (int)vals.size(), io);
+                    e.smem_store(X_smem, c0, d2, packed, G);
+                }
+            }
+        }
+        for(size_t k = 0; k < w_meta.size(); ++k)
+        {
+            e.smem_store(W_smem, c0, w_meta[k].lds_idx, ws[k], g.frag);
+        }
+    }
+
+    /* x_base / w_base: a lane's first X / W fragment element; x_row_elems is
+     * the window positions one wave's rows span. */
+    void read_bases(V wave_m, V wave_n, V lane, V lane_col, V lane_hi, int x_row_elems)
+    {
+        V x_base_1 = e.muli(wave_n, x_row_elems);
+        V x_base_2 = e.add(x_base_1, lane_col);
+        V x_base_3 = e.mul(x_base_2, e.ci(g.c_stride));
+        V x_base_4 = e.mul(lane_hi, e.ci(g.frag));
+        x_base = e.add(x_base_3, x_base_4);
+        V w_base_1 = e.muli(wave_m, g.m_tiles_per_wave * g.k_atoms * g.wave * g.frag);
+        V w_base_2 = e.mul(lane, e.ci(g.frag));
+        w_base = e.add(w_base_1, w_base_2);
+    }
+
+    V read_w(int tap, int mt, int katom) const
+    {
+        int off = ((tap * g.m_tiles_total + mt) * g.k_atoms + katom) * g.wave * g.frag;
+        V idx = e.addi(w_base, off);
+        return e.smem_load(W_smem, c0, idx, io, g.frag);
+    }
+
+    /* The X fragment off elements past the lane's base. */
+    V read_x(int off) const
+    {
+        V idx = e.addi(x_base, off);
+        return e.smem_load(X_smem, c0, idx, io, g.frag);
+    }
+
+    V mfma(V a, V bb, V acc) const
+    {
+        return mfma_fn(b, a, bb, acc);
+    }
+
+    /* The reduction loop over ck-deep chunks: commit chunk c to LDS while
+     * chunk c + 1's loads are in flight, then emit_mfmas(accs). Returns the
+     * final accumulators. */
+    template <class Fn>
+    std::vector<V>
+        chunk_loop(int n_acc, V red_total, Fn&& emit_mfmas, const char* iv_name, bool pin_prefetch)
+    {
+        std::vector<V> xs0, ws0;
+        issue_loads(c0, c0, &xs0, &ws0);
+        size_t n_x = xs0.size();
+        V zero = rocke_b_zero_vec_f32(b, g.acc_per_lane);
+
+        std::vector<std::string> names;
+        std::vector<V> inits;
+        for(int i = 0; i < n_acc; ++i)
+        {
+            names.push_back("acc" + std::to_string(i));
+            inits.push_back(zero);
+        }
+        for(size_t i = 0; i < xs0.size(); ++i)
+        {
+            names.push_back("xs" + std::to_string(i));
+            inits.push_back(xs0[i]);
+        }
+        for(size_t i = 0; i < ws0.size(); ++i)
+        {
+            names.push_back("ws" + std::to_string(i));
+            inits.push_back(ws0[i]);
+        }
+        V n_chunks_a = e.div(red_total, e.ci(g.ck));
+        V n_chunks = e.smax(n_chunks_a, c1);
+
+        auto body_fn = [&](V iv, const std::vector<V>& carried) -> std::vector<V> {
+            std::vector<V> accs(carried.begin(), carried.begin() + n_acc);
+            std::vector<V> xs(carried.begin() + n_acc, carried.begin() + n_acc + n_x);
+            std::vector<V> ws(carried.begin() + n_acc + n_x, carried.end());
+            rocke_b_sync_fence(b, "workgroup");
+            commit(xs, ws);
+            rocke_b_sync_fence(b, "workgroup");
+            V nxt = e.add(iv, c1);
+            V cx = e.mul(nxt, x_chunk_bytes);
+            V cw = e.mul(nxt, w_chunk_bytes);
+            std::vector<V> xs_n, ws_n;
+            issue_loads(cx, cw, &xs_n, &ws_n);
+            if(pin_prefetch)
+            {
+                rocke_b_sched_barrier(b, 0);
+            }
+            emit_mfmas(accs);
+            std::vector<V> out = accs;
+            out.insert(out.end(), xs_n.begin(), xs_n.end());
+            out.insert(out.end(), ws_n.begin(), ws_n.end());
+            return out;
+        };
+        std::vector<V> results = e.for_iter(c0, n_chunks, c1, names, inits, iv_name, body_fn);
+        if((int)results.size() < n_acc)
+        {
+            return std::vector<V>();
+        }
+        return std::vector<V>(results.begin(), results.begin() + n_acc);
+    }
+};
 
 } // namespace rocke_dnchw
