@@ -112,6 +112,9 @@ if(Python3_FOUND)
   # (evaluated from the ISA, no GPU) of every priced access, on every target with an LDS model and a matrix atom.
   add_test(NAME jitkc_check_lds_emitted COMMAND ${_py} ${_B}/tests/lds_emitted/check_lds_emitted.py ${CMAKE_BINARY_DIR})
   set_tests_properties(jitkc_check_lds_emitted PROPERTIES LABELS "nogpu" TIMEOUT 600)
+  # check_lds_emitted's ISA evaluator on hand-written ISA: control flow, the range check, the instruction subset.
+  add_test(NAME jitkc_lds_evaluator COMMAND ${_py} ${_B}/tests/lds_emitted/test_evaluator.py)
+  set_tests_properties(jitkc_lds_evaluator PROPERTIES LABELS "nogpu" TIMEOUT 120)
   # All of jitkc's C and C++ builds and behaves the same on every compiler and OS: no compiler extensions, platform
   # code only in the platform layer, the environment through its wrapper, no locale, no '/'-only paths, no C
   # runtime text for doubles; std's jkl uses only exact generation-time math (a scan; the proof is a Windows build).

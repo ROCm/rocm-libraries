@@ -9,11 +9,16 @@
 
 How. Each kernel is compiled (`jitkc compile --emit isa`: the disassembly of the shipped code object). A small
 evaluator runs the kernel's integer address arithmetic (VALU / SALU / 64-bit adds, the subset LDS addressing
-uses) over every lane of every wave of one workgroup, in program order, loop bodies once (the first iteration;
-branches are not followed, exec masks are ignored). Values it cannot know (kernel arguments, workgroup ids,
-loaded data, any instruction outside the subset) are unknown; an LDS address that depends on one is reported
-"unresolved", never guessed. Each resolved ds_* instruction gives per-lane byte addresses (two sets for
-read2 / write2), which kb/tools/jitkc_lds.py prices with the target's model (std/target.lua, LDS block).
+uses) over every lane of every wave of one workgroup on the kernel's control-flow graph: basic blocks in reverse
+post-order, every branch direction taken, and at a join a register keeps its value only when every incoming path
+has that value (a register defined on another path only, or differently, is unknown). Loop bodies run once (the
+first iteration); after a loop every register an iteration changes is unknown (exec masks are ignored). Values it
+cannot know (kernel arguments, workgroup ids, loaded data, any instruction outside the subset) are unknown; an LDS
+address that depends on one is reported "unresolved", never guessed. Each resolved ds_* instruction gives per-lane
+byte addresses (two sets for read2 / write2), which kb/tools/jitkc_lds.py prices with the target's model
+(std/target.lua, LDS block). --report also checks every address against the kernel's LDS allocation
+(.group_segment_fixed_size): an address outside it is an evaluator error, never priced.
+Unit tests of the evaluator on hand-written ISA: tests/lds_emitted/test_evaluator.py.
 
 The gate compiles tests/lds_emitted/lds_emitted.jitkc (std.lds layouts "auto" and "pad8", two tile shapes) for
 every target with both an LDS model row and a matrix atom. Its note "lds_emitted" lists every access std.lds
@@ -105,9 +110,9 @@ def split_ops(rest):
     return ops, mods
 
 
-def parse(asm):
-    """[(index, mnemonic, ops, mods)] and loops [(first index, last index)] (a backward branch to a label)."""
-    insts, labels, branches = [], {}, []
+def parse_labels(asm):
+    """[(index, mnemonic, ops, mods)] and {label: index of the label's first instruction}."""
+    insts, labels = [], {}
     for text, label in kernel_lines(asm):
         if label is not None:
             labels[label] = len(insts)
@@ -117,10 +122,192 @@ def parse(asm):
             mn, _, rest = part.partition(" ")
             ops, mods = split_ops(rest.strip())
             insts.append((len(insts), mn, ops, mods))
-            if mn.startswith("s_cbranch") or mn == "s_branch":
-                branches.append((len(insts) - 1, ops[0] if ops else ""))
-    loops = [(labels[t], i) for i, t in branches if t in labels and labels[t] <= i]
-    return insts, loops
+    return insts, labels
+
+
+def parse(asm):
+    """[(index, mnemonic, ops, mods)] and loops [(first index, last index)]: the natural loops of the control-flow
+    graph (Cfg), each as the index range from its header's first instruction to its last instruction.
+    """
+    insts, labels = parse_labels(asm)
+    cfg = Cfg(insts, labels)
+    return insts, cfg.loop_ranges()
+
+
+# ------------------------------------------------------------------------------------------- control flow
+
+TERMINATORS = ("s_endpgm", "s_endpgm_saved", "s_setpc_b64", "s_trap")
+
+
+class Cfg:
+    """Basic blocks of one kernel, their edges, dominators and natural loops.
+
+    A block starts at the kernel entry, at a label and after a branch; it ends at a branch, a terminator or the
+    next block. s_branch has one successor (its label), s_cbranch_* two (label and fall-through), s_endpgm none.
+    A back edge is an edge to a block that dominates its source; its target heads a natural loop (the blocks that
+    reach the source without passing the header). An edge to a block that does not dominate its source is a
+    forward edge whatever the block order (LLVM places blocks out of order). A retreating edge that is not a back
+    edge (an irreducible loop) is refused (CfgError)."""
+
+    def __init__(self, insts, labels):
+        n = len(insts)
+        starts = {0} if n else set()
+        for lab, i in labels.items():
+            if i < n:
+                starts.add(i)
+        for i, mn, ops, _ in insts:
+            if mn == "s_branch" or mn.startswith("s_cbranch") or mn in TERMINATORS:
+                if i + 1 < n:
+                    starts.add(i + 1)
+        self.starts = sorted(starts)
+        self.block_of = {}
+        self.blocks = []  # [(first, last)]
+        for k, a in enumerate(self.starts):
+            b = (self.starts[k + 1] if k + 1 < len(self.starts) else n) - 1
+            self.blocks.append((a, b))
+            for i in range(a, b + 1):
+                self.block_of[i] = k
+        nb = len(self.blocks)
+        self.succ = [[] for _ in range(nb)]
+        self.cond = [
+            None
+        ] * nb  # (mnemonic, taken block, fall-through block) of a conditional branch
+        for k, (a, b) in enumerate(self.blocks):
+            _, mn, ops, _ = insts[b]
+            fall = k + 1 if k + 1 < nb else None
+            tgt = None
+            if mn == "s_branch" or mn.startswith("s_cbranch"):
+                lab = ops[0] if ops else ""
+                if lab not in labels:
+                    raise CfgError("branch to unknown label %r (inst %d)" % (lab, b))
+                tgt = self.block_of.get(labels[lab])
+                if tgt is None:
+                    raise CfgError("branch past the kernel's end (inst %d)" % b)
+            if mn == "s_branch":
+                self.succ[k] = [tgt]
+            elif mn.startswith("s_cbranch"):
+                self.succ[k] = [tgt] + (
+                    [fall] if fall is not None and fall != tgt else []
+                )
+                self.cond[k] = (mn, tgt, fall)
+            elif mn in TERMINATORS:
+                if mn == "s_setpc_b64":
+                    raise CfgError("indirect branch (s_setpc_b64, inst %d)" % b)
+                self.succ[k] = []
+            else:
+                self.succ[k] = [fall] if fall is not None else []
+        self.pred = [[] for _ in range(nb)]
+        for k in range(nb):
+            for t in self.succ[k]:
+                self.pred[t].append(k)
+        # reverse post-order from the entry (blocks no path reaches are left out)
+        seen, post = set(), []
+        if nb:
+            stack = [(0, iter(self.succ[0]))]
+            seen.add(0)
+            while stack:
+                k, it = stack[-1]
+                nxt = next(it, None)
+                if nxt is None:
+                    post.append(k)
+                    stack.pop()
+                elif nxt not in seen:
+                    seen.add(nxt)
+                    stack.append((nxt, iter(self.succ[nxt])))
+        self.rpo = post[::-1]
+        self.order = {k: i for i, k in enumerate(self.rpo)}
+        self.idom = self._dominators()
+        # back edges and natural loops (one loop per header: the union of its back edges' bodies)
+        self.back = set()
+        body = {}
+        for k in self.rpo:
+            for t in self.succ[k]:
+                if self.order[t] <= self.order[k]:
+                    if not self.dominates(t, k):
+                        raise CfgError(
+                            "irreducible control flow (block %d -> %d)" % (k, t)
+                        )
+                    self.back.add((k, t))
+                    blocks = body.setdefault(t, {t})
+                    work = [k]
+                    while work:
+                        x = work.pop()
+                        if x not in blocks:
+                            blocks.add(x)
+                            work += [p for p in self.pred[x] if p in self.order]
+        self.loops = [
+            Loop(i, h, frozenset(bs)) for i, (h, bs) in enumerate(sorted(body.items()))
+        ]
+        for L in self.loops:
+            inner = [M for M in self.loops if M is not L and L.blocks <= M.blocks]
+            L.parent = min(inner, key=lambda M: len(M.blocks)) if inner else None
+        self.loop_of = {}  # block -> its innermost loop
+        for k in self.rpo:
+            ls = [L for L in self.loops if k in L.blocks]
+            self.loop_of[k] = min(ls, key=lambda L: len(L.blocks)) if ls else None
+
+    def _dominators(self):
+        """Immediate dominators (Cooper, Harvey, Kennedy)."""
+        idom = {self.rpo[0]: self.rpo[0]} if self.rpo else {}
+        changed = True
+        while changed:
+            changed = False
+            for k in self.rpo[1:]:
+                ps = [p for p in self.pred[k] if p in idom]
+                if not ps:
+                    continue
+                new = ps[0]
+                for p in ps[1:]:
+                    a, b = p, new
+                    while a != b:
+                        while self.order[a] > self.order[b]:
+                            a = idom[a]
+                        while self.order[b] > self.order[a]:
+                            b = idom[b]
+                    new = a
+                if idom.get(k) != new:
+                    idom[k] = new
+                    changed = True
+        return idom
+
+    def dominates(self, a, b):
+        while True:
+            if a == b:
+                return True
+            if b == self.idom[b]:
+                return False
+            b = self.idom[b]
+
+    def child_loop(self, k, loop):
+        """The loop directly inside `loop` (None: the kernel) that holds block k, or None when k is in no such
+        loop."""
+        L = self.loop_of.get(k)
+        while L is not None and L.parent is not loop:
+            L = L.parent
+        return L
+
+    def loop_ranges(self):
+        out = []
+        for L in self.loops:
+            idx = [
+                i
+                for k in L.blocks
+                for i in range(self.blocks[k][0], self.blocks[k][1] + 1)
+            ]
+            out.append((min(idx), max(idx)))
+        return out
+
+    def in_loop(self, i):
+        return self.loop_of.get(self.block_of.get(i)) is not None
+
+
+class Loop:
+    def __init__(self, ident, header, blocks):
+        self.id, self.header, self.blocks, self.parent = ident, header, blocks, None
+
+
+class CfgError(ValueError):
+    pass
 
 
 # ------------------------------------------------------------------------------------------- evaluator
@@ -186,6 +373,14 @@ class Wave:
         x = self.get(op)
         return x  # a 32-bit literal or register, zero-extended
 
+    def copy(self):
+        w = Wave.__new__(Wave)
+        w.n, w.v, w.s = self.n, dict(self.v), dict(self.s)
+        return w
+
+    def same(self, other):
+        return self.v == other.v and self.s == other.s
+
     def put(self, op, vals, width=32):
         r = regs_of(op)
         if not r:
@@ -202,6 +397,20 @@ class Wave:
                 self.v[reg] = w
             else:
                 self.s[reg] = None if w is None else w[0]
+
+
+def meet(states):
+    """The state at a join: a register keeps its value only when every incoming path has that value; a register
+    one path did not define (or defined differently) is unknown."""
+    if len(states) == 1:
+        return states[0].copy()
+    w = states[0].copy()
+    for name in ("v", "s"):
+        d = getattr(w, name)
+        for r in set(d).union(*(getattr(x, name).keys() for x in states[1:])):
+            vals = [getattr(x, name).get(r) for x in states]
+            d[r] = vals[0] if all(x == vals[0] for x in vals[1:]) else None
+    return w
 
 
 def s32(x):
@@ -473,49 +682,134 @@ def ds_addresses(w, mn, ops, mods):
     ]
 
 
-def evaluate(asm, wave, workgroup):
-    """[{index, mnemonic, in_loop, parts: [(class, addrs)]}] per wave (a list per wave)."""
-    insts, loops = parse(asm)
-    in_loop = lambda i: any(a <= i <= b for a, b in loops)  # noqa: E731
-    waves = []
-    for wv in range(max(1, workgroup // wave)):
-        w = Wave(wave, wv * wave)
-        found = []
-        for i, mn, ops, mods in insts:
+class Evaluator:
+    """Runs one wave over the control-flow graph (Cfg). Blocks run in reverse post-order; the state entering a block
+    is the meet of the states its predecessors leave on their edges (a value known on one path only is unknown).
+    A loop runs `iterations` times (iteration k starts from the state its back edges leave in iteration k - 1);
+    the code after it sees the meet of every iteration's exits and of a widened run that stands for the iterations
+    not evaluated (every register a further iteration could change is unknown there). LDS instructions are
+    recorded in the evaluated iterations only, each with its context (loop id, iteration) per enclosing loop.
+    """
+
+    def __init__(self, insts, cfg, iterations=1):
+        self.insts, self.cfg, self.iterations = insts, cfg, max(1, iterations)
+
+    def run(self, w):
+        self.found = []
+        if self.cfg.rpo:
+            self.region(None, w, (), True)
+        return self.found
+
+    def region(self, loop, entry, ctx, record):
+        """Evaluates the blocks of `loop` (None: the kernel) from its header. Returns (states on the back edges to
+        the header, [(block outside the region, state)])."""
+        cfg = self.cfg
+        incoming = defaultdict(list)
+        incoming[loop.header if loop else cfg.rpo[0]].append(entry)
+        back, exits = [], []
+
+        def route(dst, st):
+            if loop is not None and dst == loop.header:
+                back.append(st)
+            elif loop is None or dst in loop.blocks:
+                incoming[dst].append(st)
+            else:
+                exits.append((dst, st))
+
+        for k in cfg.rpo:
+            if loop is not None and k not in loop.blocks:
+                continue
+            if not incoming[k]:
+                continue  # no path reaches the block (in this iteration)
+            inner = (
+                cfg.child_loop(k, loop) if (loop is None or k != loop.header) else None
+            )
+            if inner is not None:
+                if k != inner.header:
+                    continue  # evaluated with its loop
+                for dst, st in self.loop(inner, meet(incoming[k]), ctx, record):
+                    route(dst, st)
+                continue
+            for dst, st in self.block(k, meet(incoming[k]), ctx, record):
+                route(dst, st)
+        return back, exits
+
+    def loop(self, L, st, ctx, record):
+        exits, entries = [], [st]
+        cur = st
+        for it in range(self.iterations):
+            back, ex = self.region(L, cur, ctx + ((L.id, it),), record)
+            exits += ex
+            if not back:
+                return exits  # no iteration follows
+            cur = meet(back)
+            entries.append(cur)
+        # the iterations not evaluated: widen until the header state is stable
+        wd = meet(entries)
+        while True:
+            back, ex = self.region(L, wd, ctx + ((L.id, "w"),), False)
+            nw = meet([wd] + back) if back else wd
+            if nw.same(wd):
+                return exits + ex
+            wd = nw
+
+    def block(self, k, w, ctx, record):
+        """Runs block k on state w; [(successor, state)]."""
+        a, b = self.cfg.blocks[k]
+        for i in range(a, b + 1):
+            _, mn, ops, mods = self.insts[i]
             if mn.startswith("ds_"):
-                parts = ds_addresses(w, mn, ops, mods)
-                if parts is not None:
-                    found.append(
-                        {
-                            "index": i,
-                            "mnemonic": mn,
-                            "in_loop": in_loop(i),
-                            "parts": parts,
-                        }
-                    )
-                    if ds_form(mn)[0] == "read":
-                        w.put(ops[0], None)
-                elif (
-                    mn.startswith("ds_bpermute")
-                    or mn.startswith("ds_permute")
-                    or mn.startswith("ds_swizzle")
-                ):
-                    w.put(ops[0], None)
-                else:
-                    found.append(
-                        {
-                            "index": i,
-                            "mnemonic": mn,
-                            "in_loop": in_loop(i),
-                            "parts": [("unmodelled", None)],
-                        }
-                    )
-                    if ops:
-                        w.put(ops[0], None)
+                self.ds(w, i, mn, ops, mods, ctx, record)
                 continue
             step(w, mn, ops, mods)
-        waves.append(found)
-    return waves
+        succ = self.cfg.succ[k]
+        if len(succ) <= 1:
+            return [(t, w) for t in succ]
+        return [(t, w.copy()) for t in succ]
+
+    def ds(self, w, i, mn, ops, mods, ctx, record):
+        parts = ds_addresses(w, mn, ops, mods)
+        if parts is None and not (
+            mn.startswith("ds_bpermute")
+            or mn.startswith("ds_permute")
+            or mn.startswith("ds_swizzle")
+        ):
+            parts = [("unmodelled", None)]
+        if parts is not None and record:
+            self.found.append(
+                {
+                    "index": i,
+                    "mnemonic": mn,
+                    "in_loop": self.cfg.in_loop(i),
+                    "parts": parts,
+                    "ctx": ctx,
+                }
+            )
+        f = ds_form(mn)
+        returns = (f[0] == "read") if f else ("_rtn" in mn or mn.startswith(DS_RETURNS))
+        if returns and ops:
+            w.put(ops[0], None)  # loaded data: unknown
+
+
+# ds_* instructions outside ds_form whose first operand is a destination
+DS_RETURNS = (
+    "ds_bpermute",
+    "ds_permute",
+    "ds_swizzle",
+    "ds_append",
+    "ds_consume",
+    "ds_read",
+    "ds_load",
+)
+
+
+def evaluate(asm, wave, workgroup, iterations=1):
+    """[{index, mnemonic, in_loop, parts: [(class, addrs)], ctx}] per wave (a list per wave). ctx: ((loop id,
+    iteration), ...) of the loops around the instruction, outermost first (() outside loops).
+    """
+    insts, labels = parse_labels(asm)
+    ev = Evaluator(insts, Cfg(insts, labels), iterations)
+    return [ev.run(Wave(wave, wv * wave)) for wv in range(max(1, workgroup // wave))]
 
 
 # ------------------------------------------------------------------------------------------- pricing
@@ -718,23 +1012,35 @@ def gate(jitkc):
 MMA = re.compile(r"^v_(?:mfma|wmma|smfmac)\w*?_(\d+)x(\d+)x(\d+)")
 
 
-def analyze(jitkc, desc, target, knobs):
-    """Every ds_* instruction of a kernel priced under the target's model (worst wave of one workgroup), plus what a
-    whole-dispatch estimate needs: {target, waves, wave, rows: [{index, mnemonic, cls, loop, cycles, floor, state}],
-    loop_mma, other_mma, mma_mnk}. None (and the diagnostic) when the compile fails."""
-    models = LDS.load_models()
-    with tempfile.TemporaryDirectory(prefix="jitkc-lds-report-") as td:
-        res, meta, asm = compile_(jitkc, desc, target, knobs, td)
-        if meta is None:
-            return None, res.get("diagnostic", "")
-        wave = int(meta["amdhsa"][".wavefront_size"])
-        waves = evaluate(asm, wave, wg_size(meta))
-        insts, loops = parse(asm)
+LDS_FOOTPRINT = {
+    "b32": 4,
+    "b64": 8,
+    "b96": 12,
+    "b128": 16,
+    "u8": 1,
+    "i8": 1,
+    "b8": 1,
+    "u16": 2,
+    "i16": 2,
+    "b16": 2,
+}
+
+
+def footprint_of(mn, cls):
+    """Bytes one lane touches at one address of the instruction (one half of a read2 / write2)."""
+    f = ds_form(mn)
+    if f is None:
+        return 4
+    return LDS_FOOTPRINT.get(f[2], 4)
+
+
+def price_rows(waves, models, target, lds_bytes):
+    """Rows of analyze() from evaluate()'s per-wave lists: per ds_* instruction (and half of a read2 / write2) the
+    worst cycles over waves and evaluated iterations, or the reason it is not priced."""
     rows = {}
     for found in waves:
         for f in found:
             for k, (cls, addrs) in enumerate(f["parts"]):
-                p = price(models, target, cls, addrs) if addrs else None
                 r = rows.setdefault(
                     (f["index"], k),
                     {
@@ -747,21 +1053,56 @@ def analyze(jitkc, desc, target, knobs):
                         "state": "ok",
                     },
                 )
+                if r["state"] != "ok":
+                    continue
                 if addrs is None:
                     r["state"] = cls
-                elif p is None:
+                    r["cycles"] = r["floor"] = None
+                    continue
+                nb = footprint_of(f["mnemonic"], cls)
+                bad = [a for a in addrs if a is not None and a + nb > lds_bytes]
+                if bad:
+                    r["state"] = (
+                        "evaluator error: address %d + %d bytes outside the %d-byte LDS allocation"
+                        % (bad[0], nb, lds_bytes)
+                    )
+                    r["cycles"] = r["floor"] = None
+                    continue
+                p = price(models, target, cls, addrs)
+                if p is None:
                     r["state"] = "no model class"
-                elif r["state"] == "ok":
+                    r["cycles"] = r["floor"] = None
+                else:
                     r["cycles"] = max(r["cycles"] or 0, p[0])
                     r["floor"] = p[1]
-    in_loop = lambda i: any(a <= i <= b for a, b in loops)  # noqa: E731
+    return [rows[k] for k in sorted(rows)]
+
+
+def analyze(jitkc, desc, target, knobs):
+    """Every ds_* instruction of a kernel priced under the target's model (worst wave of one workgroup), plus what a
+    whole-dispatch estimate needs: {target, waves, wave, lds_bytes, rows: [{index, mnemonic, cls, loop, cycles,
+    floor, state}], loop_mma, other_mma, mma_mnk}. A row's state is "ok" (priced), "unresolved" (an address the
+    evaluator cannot know), "no model class", "unmodelled", or "evaluator error: ..." (an address outside the
+    kernel's LDS allocation, .group_segment_fixed_size: a value the evaluator got wrong, never priced). None (and
+    the diagnostic) when the compile fails."""
+    models = LDS.load_models()
+    with tempfile.TemporaryDirectory(prefix="jitkc-lds-report-") as td:
+        res, meta, asm = compile_(jitkc, desc, target, knobs, td)
+        if meta is None:
+            return None, res.get("diagnostic", "")
+    wave = int(meta["amdhsa"][".wavefront_size"])
+    lds_bytes = int(meta["amdhsa"].get(".group_segment_fixed_size", 0))
+    waves = evaluate(asm, wave, wg_size(meta))
+    insts, labels = parse_labels(asm)
+    cfg = Cfg(insts, labels)
+    rows = price_rows(waves, models, target, lds_bytes)
     lm = om = 0
     mnk = None
     for i, mn, _, _ in insts:
         m = MMA.match(mn)
         if m:
             mnk = [int(x) for x in m.groups()]
-            if in_loop(i):
+            if cfg.in_loop(i):
                 lm += 1
             else:
                 om += 1
@@ -770,7 +1111,8 @@ def analyze(jitkc, desc, target, knobs):
         "knobs": knobs,
         "waves": len(waves),
         "wave": wave,
-        "rows": [rows[k] for k in sorted(rows)],
+        "lds_bytes": lds_bytes,
+        "rows": rows,
         "loop_mma": lm,
         "other_mma": om,
         "mma_mnk": mnk,
