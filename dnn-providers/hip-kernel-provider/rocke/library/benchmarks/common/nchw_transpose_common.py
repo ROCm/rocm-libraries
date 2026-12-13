@@ -5,7 +5,11 @@
 :mod:`benchmarks.common.benchmark_dgrad_nchw_native_vs_transpose`): the shape
 record, the NCHW <-> NHWC ``batched_transpose2d`` stage of the transpose
 pipeline, LDS fitting of a direct spec, and the ``--timing`` protocol
-(:func:`benchmarks.common.batched_timing.add_timing_arg`).
+(:func:`benchmarks.common.batched_timing.add_timing_arg`), and the torch-free
+host side: U(-1, 1) operands stored as fp16 / bf16 (:func:`stored_uniform`)
+and the float64 references of :mod:`rocke.numeric.conv` in NCHW / NKHW / KCYX
+(:func:`nchw_fwd_reference`, :func:`nchw_dgrad_reference`,
+:func:`nchw_wgrad_reference`: channels-last references on transposed views).
 
 One image of an NCHW <-> NHWC swap is exactly one 2D transpose: ``[C, H*W]``
 -> ``[H*W, C]``, batched over ``N``.
@@ -24,8 +28,89 @@ _TRANSPOSE_TILE = 64
 _TRANSPOSE_VEC = 8
 
 
-def _u8(t):
-    return (ctypes.c_uint8 * t.nbytes).from_address(t.data_ptr())
+def _u8(a):
+    """The bytes of the C-contiguous numpy array ``a``, for the runtime's
+    memcpy."""
+    return (ctypes.c_uint8 * a.nbytes).from_address(a.ctypes.data)
+
+
+def stored_uniform(rng, shape, dtype: str = "fp16"):
+    """U(-1, 1) draws of ``shape`` stored as ``dtype`` (bf16 as raw bits)."""
+    from rocke.numeric import storage
+
+    return storage.encode(rng.uniform(-1.0, 1.0, shape), dtype)
+
+
+def stored_nan(shape, dtype: str = "fp16"):
+    """A ``dtype`` host array of ``shape`` filled with a NaN pattern (every
+    byte 0xFF): an element a kernel does not write cannot pass as a value."""
+    import numpy as np
+    from rocke.numeric import storage
+
+    host = storage.host_dtype(dtype)
+    raw = np.full((*shape, host.itemsize), 0xFF, dtype=np.uint8)
+    return raw.view(host).reshape(tuple(shape))
+
+
+def decoded(stored, dtype: str = "fp16"):
+    """The float values of a stored ``dtype`` array."""
+    from rocke.numeric import storage
+
+    return storage.decode(stored, dtype)
+
+
+def _nhwc(a):
+    return a.transpose(0, 2, 3, 1)
+
+
+def _nchw(a):
+    return a.transpose(0, 3, 1, 2)
+
+
+def nchw_fwd_reference(x, w, stride: int, pad: int):
+    """float64 ``y[N, K, Ho, Wo]`` of ``x[N, C, H, W]`` and ``w[K, C, KH, KW]``."""
+    from rocke.numeric import conv
+
+    return _nchw(conv.conv_fwd(_nhwc(x), _nhwc(w), stride=stride, padding=pad))
+
+
+def nchw_dgrad_reference(dy, w, in_hw, stride: int, pad: int):
+    """float64 ``dx[N, C, H, W]`` (``in_hw = (H, W)``) of ``dy[N, K, Ho, Wo]``
+    and ``w[K, C, KH, KW]``."""
+    from rocke.numeric import conv
+
+    return _nchw(
+        conv.conv_dgrad(
+            _nhwc(dy), _nhwc(w), in_spatial=tuple(in_hw), stride=stride, padding=pad
+        )
+    )
+
+
+def nchw_wgrad_reference(x, dy, filter_hw, stride: int, pad: int):
+    """float64 ``dw[K, C, KH, KW]`` (``filter_hw = (KH, KW)``) of
+    ``x[N, C, H, W]`` and ``dy[N, K, Ho, Wo]``."""
+    from rocke.numeric import conv
+
+    return _nchw(
+        conv.conv_wgrad(
+            _nhwc(x),
+            _nhwc(dy),
+            filter_spatial=tuple(filter_hw),
+            stride=stride,
+            padding=pad,
+        )
+    )
+
+
+def peak_rel_err(out, ref, dtype: str = "fp16") -> float:
+    """``max|out - ref| / max(max|ref|, 1)`` of a stored ``dtype`` output;
+    ``inf`` when it holds a non-finite value."""
+    import numpy as np
+
+    values = decoded(out, dtype).astype(np.float64)
+    if not np.isfinite(values).all():
+        return float("inf")
+    return float(np.abs(values - ref).max() / max(float(np.abs(ref).max()), 1.0))
 
 
 def _fit_to_arch(spec, arch: str, is_valid: Callable) -> Tuple[object, bool]:

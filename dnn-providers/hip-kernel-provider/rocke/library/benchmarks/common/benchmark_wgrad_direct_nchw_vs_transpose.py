@@ -25,7 +25,7 @@ production sweep's knob space; the native direct kernel over its spec grid,
 thinned by ``--dnat-sample``; the tiled kernel over the AOT
 cache's knob rows plus a wider wave / pipeline / segment / grid grid), the
 fastest ``--finalists`` of each arm are verified on device against an fp32
-CPU ``torch.nn.grad.conv2d_weight`` reference and re-timed, the best verified
+CPU weight-gradient reference (:func:`rocke.numeric.conv.conv_wgrad`) and re-timed, the best verified
 one is kept. Each pipeline is verified end to end too. Stage timing: the
 minimum over ``--repeats`` of a ``--iters``-sample staged median; ``e2e`` runs
 all pipeline launches as one sample.
@@ -47,6 +47,11 @@ from dataclasses import dataclass, replace
 from typing import List, Optional
 
 from benchmarks.common import wgrad_nchw_transpose_common as base
+from benchmarks.common.nchw_transpose_common import (
+    decoded,
+    nchw_wgrad_reference,
+    stored_uniform,
+)
 from benchmarks.common.wgrad_nchw_transpose_common import (
     Cand,
     Shape,
@@ -413,7 +418,8 @@ def build_tiled(arch: str, args) -> list:
 
 
 def build_phase(shape: Shape, arch: str, args) -> None:
-    import torch
+    import numpy as np
+
     from benchmarks.common.benchmark_implicit_gemm_conv import (
         _build_and_compile_wgrad_one,
         _build_and_compile_wgrad_two_stage_one,
@@ -440,16 +446,11 @@ def build_phase(shape: Shape, arch: str, args) -> None:
         _build_and_compile_wgrad_two_stage_one,
         args.jobs,
     )
-    torch.manual_seed(0)
-    X = torch.empty(shape.N, shape.C, shape.H, shape.W).uniform_(-1.0, 1.0).half()
-    dY = torch.empty(shape.N, shape.K, shape.Ho, shape.Wo).uniform_(-1.0, 1.0).half()
-    torch.set_num_threads(os.cpu_count() or 1)
-    ref = torch.nn.grad.conv2d_weight(
-        X.float(),
-        (shape.K, shape.C, shape.KS, shape.KS),
-        dY.float(),
-        stride=shape.stride,
-        padding=shape.PAD,
+    rng = np.random.default_rng(0)
+    X = stored_uniform(rng, (shape.N, shape.C, shape.H, shape.W))
+    dY = stored_uniform(rng, (shape.N, shape.K, shape.Ho, shape.Wo))
+    ref = nchw_wgrad_reference(
+        decoded(X), decoded(dY), (shape.KS, shape.KS), shape.stride, shape.PAD
     )
     data = {
         "dnat": dn_built,
@@ -478,11 +479,11 @@ def _tune_f32(
     cands: List[Cand], rt, shape, ref_kcyx, args, label: str
 ) -> Optional[Cand]:
     """:func:`_tune` for an fp32 KYXC output (the tiled direct kernel)."""
-    import torch
+    import numpy as np
 
     from rocke.runtime import synchronize_and_release
 
-    ref = ref_kcyx.permute(0, 2, 3, 1).contiguous()
+    ref = np.ascontiguousarray(ref_kcyx.transpose(0, 2, 3, 1))
     nbytes = shape.K * shape.C * shape.KS * shape.KS * 4
     for c in cands:
         try:
@@ -498,7 +499,7 @@ def _tune_f32(
     for c in ranked[: args.finalists]:
         c.fn()  # the candidate zeroes dW itself; poison is pointless for atomics
         synchronize_and_release(0)
-        out = torch.empty(shape.K, shape.KS, shape.KS, shape.C, dtype=torch.float32)
+        out = np.empty((shape.K, shape.KS, shape.KS, shape.C), dtype=np.float32)
         rt.memcpy_d2h(_u8(out), c.out_dev, nbytes)
         c.rel = _rel_err(out, ref)
         if c.rel >= _TOL:
@@ -540,7 +541,7 @@ class Row:
 
 
 def run_phase(shape: Shape, data: dict, tiled: list, arch: str, args) -> Optional[Row]:
-    import torch
+    import numpy as np
 
     from rocke import compile_kernel
     from rocke.runtime import resolve_stream, synchronize_and_release
@@ -588,12 +589,14 @@ def run_phase(shape: Shape, data: dict, tiled: list, arch: str, args) -> Optiona
         rp = _repack(arch, shape.K, taps, shape.C, dev["dWk"], dev["dWr"])
         for la, vals, cfg in (xT, dyT):
             la(vals, config=_fenced(cfg))
-        Xt = torch.empty(shape.N, shape.H, shape.W, shape.C, dtype=torch.float16)
-        dYt = torch.empty(shape.N, shape.Ho, shape.Wo, shape.K, dtype=torch.float16)
+        Xt = np.empty((shape.N, shape.H, shape.W, shape.C), dtype=np.float16)
+        dYt = np.empty((shape.N, shape.Ho, shape.Wo, shape.K), dtype=np.float16)
         rt.memcpy_d2h(_u8(Xt), dev["Xt"], Xt.nbytes)
         rt.memcpy_d2h(_u8(dYt), dev["dYt"], dYt.nbytes)
-        ok_t = torch.equal(Xt, X.permute(0, 2, 3, 1)) and torch.equal(
-            dYt, dY.permute(0, 2, 3, 1)
+        ok_t = np.array_equal(
+            Xt.view(np.uint16), X.transpose(0, 2, 3, 1).view(np.uint16)
+        ) and np.array_equal(
+            dYt.view(np.uint16), dY.transpose(0, 2, 3, 1).view(np.uint16)
         )
         if not ok_t:
             print("  [FAIL] transposes", flush=True)
@@ -724,7 +727,7 @@ def run_phase(shape: Shape, data: dict, tiled: list, arch: str, args) -> Optiona
             cast()
             run_rp()
 
-        out = torch.empty(shape.K, shape.C, shape.KS, shape.KS, dtype=torch.float16)
+        out = np.empty((shape.K, shape.C, shape.KS, shape.KS), dtype=np.float16)
         rel = {}
         pipes = [("pipe_i", pipe_i)] + (
             [("pipe_d", pipe_d)] if best_t is not None else []
