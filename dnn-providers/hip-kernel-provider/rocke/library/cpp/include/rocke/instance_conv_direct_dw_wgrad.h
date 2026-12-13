@@ -49,6 +49,7 @@ extern "C" {
  *  class DwWgradFoldSpec:
  *      taps: int
  *      name: str = "dw_wgrad_fold"
+ *      out: str = "fp32"
  *      cols: int = 64     # outputs per block
  *      slices: int = 16   # threads per output, splitting the partitions
  *      unroll: int = 4    # partition loads in flight per thread
@@ -57,15 +58,19 @@ typedef struct rocke_dw_wgrad_fold_spec
 {
     int taps;
     const char* name; /* default "dw_wgrad_fold" */
+    /* dW dtype: "fp32", or "fp16" / "bf16" folded straight into the 16-bit
+     * dW (no separate cast launch). */
+    const char* out; /* default "fp32" */
     int cols; /* default 64 */
     int slices; /* default 16 */
     int unroll; /* default 4 */
 } rocke_dw_wgrad_fold_spec_t;
 
 rocke_dw_wgrad_fold_spec_t rocke_dw_wgrad_fold_spec_default(void);
-/* kernel_name_join(name, t{taps}), plus c{cols}, s{slices}, u{unroll} when
- * (cols, slices, unroll) differs from the default (64, 16, 4). The block is
- * slices * cols threads over ceil(channels * taps / cols) blocks. */
+/* kernel_name_join(name, t{taps}[, out when not fp32]), plus c{cols},
+ * s{slices}, u{unroll} when (cols, slices, unroll) differs from the default
+ * (64, 16, 4). The block is slices * cols threads over
+ * ceil(channels * taps / cols) blocks. */
 rocke_status_t rocke_dw_wgrad_fold_kernel_name(const rocke_dw_wgrad_fold_spec_t* spec,
                                                char* out,
                                                size_t out_cap);
@@ -154,6 +159,8 @@ rocke_status_t rocke_dw_wgrad_cols_lower_to_llvm(const rocke_dw_wgrad_cols_spec_
  *      prefetch: int = 2
  *      rows_per_seg: int = 32
  *      target_blocks: int = 1024
+ *      lane_ch: int = 8
+ *      xcd_pair: bool = False
  * ===================================================================== */
 typedef struct rocke_dw_wgrad_lds_spec
 {
@@ -165,6 +172,12 @@ typedef struct rocke_dw_wgrad_lds_spec
     int prefetch; /* default 2 */
     int rows_per_seg; /* default 32 */
     int target_blocks; /* default 1024 */
+    /* Channels per lane (8, 4 or 2); fewer let a 5x5 / 7x7 filter's
+     * KH * KW * lane_ch fp32 accumulators fit. */
+    int lane_ch; /* default 8 */
+    /* Re-key the sibling channel tiles of one partition onto one XCD when
+     * C % block_c != 0. */
+    bool xcd_pair; /* default false */
 } rocke_dw_wgrad_lds_spec_t;
 
 rocke_dw_wgrad_lds_spec_t rocke_dw_wgrad_lds_spec_default(void);
@@ -177,7 +190,7 @@ void rocke_dw_wgrad_lds_launch_geometry(const rocke_dw_wgrad_lds_spec_t* spec,
                                         int grid[3],
                                         int block[3]);
 /* kernel_name_join(name, f{KH}x{KW}p{PAD}s{stride}, lc{n}, lw{n}, cpl{n},
- * pf{n}, rps{n}, tb{n}, flags [bf16]). */
+ * pf{n}, rps{n}, tb{n}[, ch{lane_ch} when not 8], flags [bf16, xcdp]). */
 rocke_status_t rocke_dw_wgrad_lds_kernel_name(const rocke_dw_wgrad_lds_spec_t* spec,
                                               char* out,
                                               size_t out_cap);

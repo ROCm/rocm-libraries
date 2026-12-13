@@ -21,7 +21,7 @@ a copy of the bundle tree in `build/lib/integration-test-bundles/`
 | `hipdnn_integration_tests` | The bundles (plus any C++ tests compiled in) against **one provider's engine** | yes |
 | `hipdnn_golden_data_tests` | Our checked-in golden `.bin` data against the CPU/GPU reference executors | **no** |
 | `hipdnn_gpu_ref_tests` | The GPU/CPU reference executors themselves | no |
-| `hipdnn_integration_tests_unit_tests` | The harness (discovery, TOML, claims, verdicts) — no device needed | no |
+| `hipdnn_integration_tests_unit_tests` | The harness (discovery, TOML, claims, verdicts) and the GPU reference plan builders and executors. The quick tier needs no device; the tests that need one carry the `Device` suite marker and run in standard | no |
 
 `hipdnn_integration_tests` is built once in `dnn-providers/integration-tests/`
 and run by **each provider** against its own plugin. That is how one bundle
@@ -94,7 +94,7 @@ Use it to see the full picture of an engine. Do not use it to reproduce a tier.
 |---|---|---|---|
 | miopen-provider | `miopen-provider-external-integration-check` | `MIOPEN_ENGINE` | |
 | hipblaslt-provider | `hipblaslt-provider-external-integration-check` | `HIPBLASLT_ENGINE` | runs with `--gtest_filter=*Matmul*` |
-| hip-kernel-provider | `hip-kernel-provider-external-integration-check` | `HIP_MLOPS_ENGINE` | |
+| hip-kernel-provider | `hip-kernel-provider-mlops-<operation>-external-integration-check` | `hipkernel:ResampleFwd`, `hipkernel:LayernormBwd`, … (one per HIP MLOps operation) | each runs only its operation's bundle folders; built with the kernel ingestor (the default) when its production descriptor root ships the HipMlops bundles |
 | hip-kernel-provider | `hip-kernel-provider-asm-sdpa-external-integration-check` | `ASM_SDPA_ENGINE` | |
 | hipblaslt-provider, hip-kernel-provider | `<lane stem>-graph-capture-external-integration-check` | each engine that reports `SUPPORTS_GRAPH_CAPTURE` | runs a few quick suites with `--graph-capture`; see [Check stream capture](#5-check-stream-capture---graph-capture) |
 | hip-kernel-provider | `hip_kernel_provider_asm_sdpa_gpu_ref_integration_tests` | `ASM_SDPA_ENGINE` | GPU reference, C++ SDPA tests only, no tiers |
@@ -333,8 +333,8 @@ the same CPU validator, including the GPU reference's output download:
 for reference in cpu gpu; do
   ./bin/hipdnn_integration_tests \
     --test-article /path/to/libhip_kernel_provider.so \
-    --test-engine HIP_MLOPS_ENGINE \
-    --test-config /path/to/HIP_MLOPS_ENGINE.toml \
+    --test-engine hipkernel:BatchnormInference \
+    --test-config /path/to/hipkernel_BatchnormInference.toml \
     --gtest_filter='*BatchnormForwardInference*:*BatchnormFwdInference*:*BatchnormInference*' \
     --verification-mode "$reference" \
     --validator cpu \
@@ -394,6 +394,7 @@ Otherwise, you test the old tree.
 | `--verification-mode`, `--vm` | `HIPDNN_TEST_VERIFICATION_MODE` | `auto` | How bundle output is checked; see [Verification modes](#verification-modes). |
 | `--validator` | `HIPDNN_TEST_VALIDATOR` | `auto` | Where the comparison runs: `auto` (follow the reference), `cpu`, `gpu`. |
 | `--reference-executor` | `HIPDNN_TEST_REFERENCE_EXECUTOR` | `cpu` | Reference for C++ graph tests only. |
+| `--reference-compute` | `HIPDNN_TEST_REFERENCE_COMPUTE` | `float` | Precision both reference executors (CPU and GPU) compute in for a node whose compute type is a floating-point type narrower than float (half, bfloat16, fp8, fp6, fp4): `float` computes it in float, `graph` keeps the node's own compute type. Float, double, integer, boolean and unset compute types are never changed. Applies to bundle and C++ graph tests; `hipdnn_golden_data_tests` reads the env var. See [Compute precision](OperationSupport-GpuReferenceImpl.md#compute-precision). |
 | `--golden-data-dir`, `--gd` | `HIPDNN_TEST_GOLDEN_DATA_DIR` | `<exe>/../lib/integration-test-bundles/` | Bundle root. The path in the flag must exist. The binary does not check the path in the env var up front. |
 | `--no-bundles` | `HIPDNN_TEST_ALLOW_BUNDLES` | bundles on | Register only the C++ tests compiled into the binary. If the env var is set, it takes priority over the flag in either direction. |
 | `--enforce-support-claims[=true\|false]` | | on | Fail a test whose claim the engine breaks. See [Support-claim summary](#support-claim-summary). |
@@ -488,7 +489,7 @@ Tiers limit how long a run takes. A bundle's tier is its top-level directory
 its GTest suite name. A C++ test's tier is its GTest instantiation prefix.
 
 The table shows what each CTest tier selects in the provider lanes. It applies
-to the miopen, hipblaslt and HIP_MLOPS files. The ASM_SDPA lane narrows the
+to the miopen and hipblaslt files. The ASM_SDPA lane narrows the
 bundle patterns to `*Sdpa*`, uses `Smoke/*Sdpa*` as its only tier-prefixed C++
 pattern, and its `full` tier is `*Sdpa*`. The hip-kernel-provider gfx950
 attention lanes and gfx942 unified 3D lane (see
@@ -496,7 +497,7 @@ attention lanes and gfx942 unified 3D lane (see
 only the `*_SdpaFwd_Default.*` and `*_SdpaFwdPlan_*` bundles in every tier,
 `full` included. The gfx942 dense lane also selects the BSHD stats bundles
 `*_SdpaFwd_bshd_*_stats_*`. The FlyDSL SDPA lanes select the `*_SdpaFwd_*` and
-`*_SdpaFwdPlan_*` bundles. The miopen, hipblaslt and HIP_MLOPS files exclude
+`*_SdpaFwdPlan_*` bundles. The miopen and hipblaslt files exclude
 `*_SdpaFwdPlan_*` from every tier:
 
 | CTest label | Bundle suites | C++ tests | Other labels on the suite |
@@ -511,7 +512,6 @@ Each lane YAML also defines an `ffm-quick` category (labels `ffm-quick`,
 It differs for each lane:
 
 - miopen selects `quick_*`, `Smoke/*` and `Quick/*`, the same as its quick tier.
-- HIP_MLOPS selects `quick_*`, `Smoke/*` and `Quick/*`.
 - ASM_SDPA selects the `*Sdpa*` subset of those.
 - hipBLASLt selects only `Smoke/*`, `Quick/*` and `TestCpu*GoldenReference*`,
   so its `ffm-quick` runs no bundles.
@@ -546,16 +546,27 @@ lanes follow:
   `Standard`.
 - A test with **no** tier prefix runs only from `comprehensive` up.
 
-### The project's own binaries use a catch-all
+### The project's own binaries
 
 `dnn-providers/integration-tests/test_categories.yaml` (for the harness unit
-tests and `hipdnn_golden_data_tests`) and `test_categories_gpu_ref.yaml` (for
-`hipdnn_gpu_ref_tests`) write their quick tier as an exclusion: `*` minus
-`Standard*`, `Comprehensive*` and `Full*`. Therefore any test without a tier
-prefix goes into quick. If the quick tier starts to time out, look for a large
-shape that has no prefix. `test_categories_gpu_ref.yaml` also moves the
-reduced-precision and mixed-type comparison cases to standard by name pattern
-(the list is in that file), so its quick tier holds the fp32 comparison cases.
+tests and `hipdnn_golden_data_tests`) writes its quick tier as an exclusion: `*` minus
+`Standard*`, `Comprehensive*` and `Full*`, minus the unit tests that need a device (suite
+names with the marker `Device`, for example `TestGpuMatmulPlanPureDeviceFp32`), which
+compile GPU kernels. Therefore any other test without a tier prefix goes into quick. If
+the quick tier starts to time out, look for a large shape that has no prefix, or for a
+device test whose suite lacks the marker. Standard takes the device tests except those
+instantiated with a `Comprehensive` prefix, which run in the comprehensive tier.
+
+`test_categories_gpu_ref.yaml` (for `hipdnn_gpu_ref_tests`) does the opposite: quick is
+an opt-in list (`Quick/*` plus a short list of named tests, one fp32 case per kernel
+family) and standard is the catch-all, so a new test runs in standard. The
+`hipdnn_gpu_ref_tests_tier_partition` and `hipdnn_integration_tests_unit_tests_tier_partition`
+CTest checks fail when a test of the binary runs in no tier or in two, or when a pattern of the
+YAML breaks the shared parser's pattern rule. The unit-test check also runs the quick tier with
+no visible device (`HIP_VISIBLE_DEVICES` and `ROCR_VISIBLE_DEVICES` set to -1) and fails when
+that run exits non-zero or a test skips for lack of a device; as a control it fails when no
+standard test skips in the same environment, because the device is then not hidden. They run
+in the superbuild lane (they carry no tier label).
 In GTest filter syntax, only the first `-` starts the negative list. A `:-`
 between patterns does not negate.
 
@@ -621,12 +632,13 @@ host under `auto` and `cpu`. The
 `hipdnn_golden_data_tests` binary replaces the retired `golden-check` mode.
 
 **SDPA Philox dropout.** No reference can reproduce an engine's random stream, so a
-forward graph with `dropout_probability` is verified through its `rng_dump` output
+forward or backward graph with `dropout_probability` is verified through its `rng_dump` output
 ([SEM-015](../../../projects/hipdnn/docs/SdpaSemanticsRegister.md)). An engine that
 claims Philox dropout must write its keep mask (FLOAT, 1 = keep, 0 = drop) to
 `rng_dump`. The harness checks that every value is 0 or 1 and that the keep rate is
 within a 6-sigma binomial bound of `1 − p`. It then copies the mask into the reference
-run, which applies it as an explicit dropout mask, and compares every output except
+run, which applies it as an explicit dropout mask (scale `1 / (1 − p)`; the backward also
+scale_inv `1 − p`), and compares every output except
 `rng_dump`. Without `rng_dump` the references decline the graph. Golden data cannot
 verify Philox dropout.
 

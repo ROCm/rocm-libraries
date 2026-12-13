@@ -1359,6 +1359,7 @@
 # name: test_valid_parameters_key_roster
   list([
     '1LDSBuffer',
+    'A2APeerGroups',
     'A2ASubRounds',
     'ActivationAlt',
     'ActivationFuncCall',
@@ -1392,6 +1393,7 @@
     'CompactLoopStore',
     'ConvertAfterDS',
     'CustomKernel',
+    'DebugDisableInstrMask',
     'DebugPersistentKernelLoopForever',
     'DebugStreamK',
     'DepthU',
@@ -1442,6 +1444,7 @@
     'MIArchVgpr',
     'MXLoadInst',
     'MXScaleFormat',
+    'MXScaleVgprInterleaveExtraVgpr',
     'MacroTile',
     'MagicDivAlg',
     'MatrixInstruction',
@@ -1521,6 +1524,7 @@
     'TDMLoadWaveSync',
     'TDMPlusLdsBuf',
     'TDMSplit',
+    'TDMStoreInst',
     'TailloopInNll',
     'TemporalHint',
     'TemporalHintA',
@@ -1552,7 +1556,6 @@
     'WaveSeparateGlobalReadA',
     'WaveSeparateGlobalReadB',
     'WaveSplitK',
-    'WaveTileContiguousA',
     'WavefrontSize',
     'WorkAssignment',
     'WorkGroup',
@@ -1572,6 +1575,15 @@
         1,
       ]),
       'len': 3,
+      'type': 'list',
+    }),
+    'A2APeerGroups': dict({
+      'head': list([
+        0,
+        1,
+        2,
+      ]),
+      'len': 8,
       'type': 'list',
     }),
     'A2ASubRounds': dict({
@@ -1789,6 +1801,15 @@
     'CustomKernel': dict({
       'type': 'int',
       'value': -1,
+    }),
+    'DebugDisableInstrMask': dict({
+      'head': list([
+        0,
+        1,
+        2,
+      ]),
+      'len': 32,
+      'type': 'list',
     }),
     'DebugPersistentKernelLoopForever': dict({
       'head': list([
@@ -2235,6 +2256,14 @@
       'len': 5,
       'type': 'list',
     }),
+    'MXScaleVgprInterleaveExtraVgpr': dict({
+      'head': list([
+        False,
+        True,
+      ]),
+      'len': 2,
+      'type': 'list',
+    }),
     'MacroTile': dict({
       'head': list([
         list([
@@ -2366,11 +2395,11 @@
     }),
     'NonTemporalGate': dict({
       'head': list([
+        -1,
         0,
         1,
-        2,
       ]),
-      'len': 8,
+      'len': 9,
       'type': 'list',
     }),
     'NonTemporalMXSA': dict({
@@ -2632,8 +2661,9 @@
       'head': list([
         0,
         1,
+        2,
       ]),
-      'len': 2,
+      'len': 3,
       'type': 'list',
     }),
     'SFCWGM': dict({
@@ -2893,6 +2923,14 @@
       'type': 'list',
     }),
     'TDMSplit': dict({
+      'head': list([
+        False,
+        True,
+      ]),
+      'len': 2,
+      'type': 'list',
+    }),
+    'TDMStoreInst': dict({
       'head': list([
         False,
         True,
@@ -3173,14 +3211,6 @@
       'type': 'list',
     }),
     'WaveSplitK': dict({
-      'head': list([
-        False,
-        True,
-      ]),
-      'len': 2,
-      'type': 'list',
-    }),
-    'WaveTileContiguousA': dict({
       'head': list([
         False,
         True,

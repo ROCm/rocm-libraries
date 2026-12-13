@@ -1013,8 +1013,10 @@ if(MIOPEN_ENABLE_HIPDNN_WRAPPER)
         set_target_properties(hipdnn_frontend_dynamic PROPERTIES SYSTEM TRUE)
     endif()
     target_sources(MIOpen PRIVATE
+        ${PROJECT_SOURCE_DIR}/src/private/hipdnn_batchnorm.cpp
         ${PROJECT_SOURCE_DIR}/src/private/hipdnn_conv.cpp
         ${PROJECT_SOURCE_DIR}/src/private/hipdnn_graph.cpp
+        ${PROJECT_SOURCE_DIR}/src/private/hipdnn_tensor.cpp
         ${PROJECT_SOURCE_DIR}/src/private/hipdnn_types.cpp)
     target_link_libraries(MIOpen PRIVATE hipdnn_frontend_dynamic)
 
@@ -1213,8 +1215,8 @@ if(MIOPEN_ENABLE_AI_KERNEL_TUNING OR MIOPEN_ENABLE_AI_IMMED_MODE_FALLBACK)
     endif()
     # Test-only golden-vector fixtures for the LGBM forest walker parity gates
     # (test/gtest/lgbm_picker.cpp, lgbm_pcfg_picker.cpp). Copied next to the
-    # model assets so the tests find them via GetSystemDbPath(), but NOT
-    # installed into the package.
+    # model assets so the tests find them via GetSystemDbPath() in the build
+    # tree. test/gtest/CMakeLists.txt installs them with miopen_gtest.
     if(BUILD_TESTING)
         configure_file("kernels/lgbm_rank_golden.json"
             "${KERNELS_BINARY_DIR}/lgbm_rank_golden.json" COPYONLY)

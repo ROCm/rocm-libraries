@@ -5,6 +5,7 @@
 #include "Handle.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <memory>
 #include <utility>
 
@@ -40,18 +41,17 @@ ActivationParams
                                     0.0,
                                     0.0};
         }
-        if(attrs.relu_lower_clip_slope())
+        if(const float slope = attrs.relu_lower_clip_slope().value_or(0.0f); slope != 0.0f)
         {
-            return ActivationParams{ActivationMode::LEAKY_RELU,
-                                    static_cast<double>(*attrs.relu_lower_clip_slope()),
-                                    0.0,
-                                    0.0};
+            return ActivationParams{
+                ActivationMode::LEAKY_RELU, static_cast<double>(slope), 0.0, 0.0};
         }
         if(attrs.relu_lower_clip().has_value() && attrs.relu_lower_clip().value() != 0.f)
         {
-            throw hipdnn_plugin_sdk::HipdnnPluginException(
-                HIPDNN_PLUGIN_STATUS_BAD_PARAM,
-                "Standard relu with a non-zero lower_clip is not supported");
+            return ActivationParams{ActivationMode::CLAMP,
+                                    static_cast<double>(*attrs.relu_lower_clip()),
+                                    static_cast<double>(std::numeric_limits<float>::max()),
+                                    0.0};
         }
         return ActivationParams{ActivationMode::RELU, 0.0, 0.0, 0.0};
     }
@@ -94,7 +94,7 @@ const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& findTensorAttribut
         tensorMap,
     int64_t uid)
 {
-    if(auto tensorAttr = tensorMap.find(uid); tensorAttr != tensorMap.end())
+    if(const auto tensorAttr = tensorMap.find(uid); tensorAttr != tensorMap.end())
     {
         return *tensorAttr->second;
     }

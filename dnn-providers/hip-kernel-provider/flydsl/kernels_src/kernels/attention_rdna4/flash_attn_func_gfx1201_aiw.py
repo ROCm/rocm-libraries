@@ -1417,7 +1417,7 @@ def build_flash_attn_func_aiw_module_primary(meta, knobs):
             if_op = _scf.IfOp(fx.as_ir_value(holds_unseen))
             with common_utils._if_then(if_op):
                 _lds_zero_unseen(tile_start)
-                gpu.barrier()
+                fmha.lds_barrier()
 
         def coop_store_v_lds(vecs):
             if const_expr(V_TRANSPOSED):
@@ -1746,11 +1746,11 @@ def build_flash_attn_func_aiw_module_primary(meta, knobs):
             # exposed -- that is the whole difference between the two schedules.
             if const_expr(K_PREFETCH_DIST):
                 coop_store_k_lds(_k_vecs_cur)
-                gpu.barrier()
+                fmha.lds_barrier()
                 _k_vecs_next = coop_load_k_global(next_kv_start)
             else:
                 coop_load_store_k(kv_block_start)
-                gpu.barrier()
+                fmha.lds_barrier()
 
             # ==== GEMM1: S = K @ Q^T ====
             # At ROW_SUBTILES > 1 each K pack feeds every row sub-tile's S
@@ -2198,7 +2198,7 @@ def build_flash_attn_func_aiw_module_primary(meta, knobs):
             # tiles and builds without a mask stage as before.
             def _publish_v(vecs):
                 coop_store_v_lds(vecs)
-                gpu.barrier()
+                fmha.lds_barrier()
                 if const_expr(_MASK_STEPS and CAUSAL):
                     _zero_unseen_in_tile(kv_block_start)
 
@@ -2230,7 +2230,7 @@ def build_flash_attn_func_aiw_module_primary(meta, knobs):
                     if const_expr(vchunk + 1 < VO_CHUNKS):
                         # All waves must finish reading this window before the
                         # next chunk overwrites it.
-                        gpu.barrier()
+                        fmha.lds_barrier()
 
             _yield_args = []
             for qt in range_constexpr(ROW_SUBTILES):
@@ -3027,9 +3027,12 @@ def build_flash_attn_func_aiw_module_primary(meta, knobs):
     def _compile(*args, **kwargs):
         """AOT-compile the same call `_launch` would dispatch."""
         packed, _hold, stream = _args(*args, **kwargs)
-        return flyc.compile(launch_flash_attn_aiw, *packed, fx.Stream(stream))
+        return flyc.compile(
+            launch_flash_attn_aiw, *packed, fx.Stream(stream), compile_only=True
+        )
 
     _launch.compile = _compile
+    _launch.compile_hints = launch_flash_attn_aiw.compile_hints
     # Still attached to the launcher, for the callers and tests that reach them
     # that way -- but they now forward to `fmha_abi_gfx1201`, which is the one
     # copy of the wire spec. The old comment claimed they closed over

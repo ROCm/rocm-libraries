@@ -507,18 +507,21 @@ struct TENSORModifiers : public TypedModifier<TENSORModifiers> {
 struct SMEMModifiers : public TypedModifier<SMEMModifiers> {
     static constexpr Modifier::Type Type = Modifier::Type::SMEM;
 
-    SMEMModifiers(bool glc = false, bool nv = false, int offset = 0, bool hasSCOPEModifier = false)
+    SMEMModifiers(bool glc = false, bool nv = false, int offset = 0, bool hasSCOPEModifier = false,
+                  MUBUFScope scope = MUBUFScope::SCOPE_NONE)
         : TypedModifier<SMEMModifiers>(),
           glc(glc),
           nv(nv),
           offset(offset)  // 20u 21s shaes the same
           ,
-          hasSCOPEModifier(hasSCOPEModifier) {}
+          hasSCOPEModifier(hasSCOPEModifier),
+          scope(scope) {}
 
     uint32_t glc : 1;
     uint32_t nv : 1;
     int offset;
     uint32_t hasSCOPEModifier : 1;
+    MUBUFScope scope;
 };
 
 struct SDWAModifiers : public TypedModifier<SDWAModifiers> {
@@ -1147,9 +1150,20 @@ struct GirAccessData {
     bool operator==(const GirAccessData&) const = default;
 };
 
+/// GIR action ids are 1-based in the IR so 0 can mean "no action on this path yet". Producers
+/// number from 0; only a serializer or a diagnostic converts back.
+inline constexpr uint64_t girInternalActionId(uint64_t external) {
+    return external + 1;
+}
+inline constexpr uint64_t girExternalActionId(uint64_t internal) {
+    return internal - 1;
+}
+
 /// The instruction's GIR identity and what it touches.  Survives rocisa conversion, logical
 /// lowering, CFG splitting, and scheduling; only the facts that belong to NO instruction (the
 /// generation table and the phi edges) stay in the module frame contract.
+///
+/// `actionId` and `anchorAction` are internal ids: the constructor shifts what it is given.
 struct GirActionData : public TypedModifier<GirActionData> {
     static constexpr Modifier::Type Type = Modifier::Type::GIR_ACTION;
 
@@ -1162,8 +1176,8 @@ struct GirActionData : public TypedModifier<GirActionData> {
                            GirActionKind kind = GirActionKind::Other,
                            std::vector<GirAccessData> accesses = {})
         : TypedModifier<GirActionData>(),
-          actionId(actionId),
-          anchorAction(anchorAction),
+          actionId(girInternalActionId(actionId)),
+          anchorAction(girInternalActionId(anchorAction)),
           kind(kind),
           accesses(std::move(accesses)) {}
 };

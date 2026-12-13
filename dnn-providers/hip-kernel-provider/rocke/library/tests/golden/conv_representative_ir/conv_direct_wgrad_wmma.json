@@ -1,14 +1,15 @@
 {
   "aliases": {},
+  "fingerprint": "5619a8651477315849e8bc623eb6a686de00898a08ace438c408ab554992602a",
   "flavors": {
     "llvm20": {
       "cases": {
         "conv_direct_wgrad_wmma/gfx1250/fp16_default_copies": {
           "arch": "gfx1250",
-          "bytes": 246984,
+          "bytes": 253776,
           "family": "conv_direct_wgrad_wmma",
           "kernel_name": "direct_wgrad_wmma_f3x3p1s1_w4x2_t2x2_qs1_st3_tb256",
-          "sha256": "9967f330f0759475744aa98cb1cf599d44333cab22f292f1eb8e0219bfcb28cc",
+          "sha256": "c7e348cea2976523b9958205f25c9d2a47bf1164328792ddb3b35e824e45dc11",
           "status": "ok"
         }
       },
@@ -23,10 +24,10 @@
       "cases": {
         "conv_direct_wgrad_wmma/gfx1250/fp16_default_copies": {
           "arch": "gfx1250",
-          "bytes": 247038,
+          "bytes": 253830,
           "family": "conv_direct_wgrad_wmma",
           "kernel_name": "direct_wgrad_wmma_f3x3p1s1_w4x2_t2x2_qs1_st3_tb256",
-          "sha256": "3a34a8cd8357b304bca923fdb671edcff0babb0cbf5b1ebf740c66c2534bf32d",
+          "sha256": "1e9ba368f482a7102a500e3221d1d12d70c566457137dbf8f093848cb658df12",
           "status": "ok"
         }
       },
@@ -41,18 +42,18 @@
       "cases": {
         "conv_direct_wgrad_wmma/gfx1250/bf16_aot_w4x2_tdm": {
           "arch": "gfx1250",
-          "bytes": 528397,
+          "bytes": 540295,
           "family": "conv_direct_wgrad_wmma",
           "kernel_name": "direct_wgrad_wmma_f3x3p1s1_w4x2_t2x2_qs1_st4_tb256_pad16_bf16_pf_sched_xcd8_tdm_g2",
-          "sha256": "f2bbfb35ed36a6f7f763be6b73410902b8ad0d2de41c015e17758479df86f9eb",
+          "sha256": "9cf31174a7addcec3f278a8a6b316824433c6d14903bcaaba2d1d731710b6866",
           "status": "ok"
         },
         "conv_direct_wgrad_wmma/gfx1250/fp16_default_copies": {
           "arch": "gfx1250",
-          "bytes": 247102,
+          "bytes": 253894,
           "family": "conv_direct_wgrad_wmma",
           "kernel_name": "direct_wgrad_wmma_f3x3p1s1_w4x2_t2x2_qs1_st3_tb256",
-          "sha256": "761290e756531b1a917b239335e041be7a6c5e68a1b467be1aca8514d19209d8",
+          "sha256": "e32cae5a5ca1faf4aa23420870999bb68fdf163befbdc7da3b88c429e60799d3",
           "status": "ok"
         }
       },
@@ -62,18 +63,18 @@
       "cases": {
         "conv_direct_wgrad_wmma/gfx1250/bf16_aot_w4x2_tdm": {
           "arch": "gfx1250",
-          "bytes": 528397,
+          "bytes": 540295,
           "family": "conv_direct_wgrad_wmma",
           "kernel_name": "direct_wgrad_wmma_f3x3p1s1_w4x2_t2x2_qs1_st4_tb256_pad16_bf16_pf_sched_xcd8_tdm_g2",
-          "sha256": "f2bbfb35ed36a6f7f763be6b73410902b8ad0d2de41c015e17758479df86f9eb",
+          "sha256": "9cf31174a7addcec3f278a8a6b316824433c6d14903bcaaba2d1d731710b6866",
           "status": "ok"
         },
         "conv_direct_wgrad_wmma/gfx1250/fp16_default_copies": {
           "arch": "gfx1250",
-          "bytes": 247102,
+          "bytes": 253894,
           "family": "conv_direct_wgrad_wmma",
           "kernel_name": "direct_wgrad_wmma_f3x3p1s1_w4x2_t2x2_qs1_st3_tb256",
-          "sha256": "761290e756531b1a917b239335e041be7a6c5e68a1b467be1aca8514d19209d8",
+          "sha256": "e32cae5a5ca1faf4aa23420870999bb68fdf163befbdc7da3b88c429e60799d3",
           "status": "ok"
         }
       },
