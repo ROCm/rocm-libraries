@@ -43,8 +43,9 @@ _CONFIGS = [
     dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16"),
     # 1: bf16 3x3 s1 p1, default knobs.
     dict(KH=3, KW=3, stride=1, PAD=1, dtype="bf16"),
-    # 2: fp16 3x3 s2 p1.
-    dict(KH=3, KW=3, stride=2, PAD=1, dtype="fp16"),
+    # 2: fp16 3x3 s2 p1, tile_w=16 (the default 32-column tile spills at
+    # stride 2).
+    dict(KH=3, KW=3, stride=2, PAD=1, dtype="fp16", tile_w=16),
     # 3: fp16 5x5 s1 p2 (pad=2), y_groups=5 + epilogue="direct" (the default
     # tiles hold all 25 taps: 400 accumulator registers per lane).
     dict(KH=5, KW=5, stride=1, PAD=2, dtype="fp16", y_groups=5, epilogue="direct"),
@@ -58,8 +59,9 @@ _CONFIGS = [
     dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", prefetch=False),
     # 8: fp16 3x3 s1 p1, xcd_remap=False.
     dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", xcd_remap=False),
-    # 9: fp16 3x3 s1 p1, waves_per_eu=2.
-    dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", waves_per_eu=2),
+    # 9: fp16 3x3 s1 p1, waves_per_eu=2, tile_c=32 (two waves per EU cap a
+    # lane at 256 registers; the default 64x64 tile spills under that cap).
+    dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", waves_per_eu=2, tile_c=32),
     # 10: fp16 3x3 s1 p1, epilogue="direct" + y_groups=3.
     dict(
         KH=3,

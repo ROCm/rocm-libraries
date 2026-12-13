@@ -51,8 +51,9 @@ static int make_cfg(int idx, rocke_direct_nchw_wgrad_spec_t* spec)
     case 1: /* bf16 3x3 s1 p1, default knobs */
         spec->problem = make_problem(3, 3, 1, 1, "bf16");
         break;
-    case 2: /* fp16 3x3 s2 p1 */
+    case 2: /* fp16 3x3 s2 p1, tile_w=16 (the default 32 spills at stride 2) */
         spec->problem = make_problem(3, 3, 2, 1, "fp16");
+        spec->tile_w = 16;
         break;
     case 3: /* fp16 5x5 s1 p2 (pad=2), y_groups=5 + epilogue="direct" */
         spec->problem = make_problem(5, 5, 1, 2, "fp16");
@@ -81,9 +82,11 @@ static int make_cfg(int idx, rocke_direct_nchw_wgrad_spec_t* spec)
         spec->problem = make_problem(3, 3, 1, 1, "fp16");
         spec->xcd_remap = false;
         break;
-    case 9: /* fp16 3x3 s1 p1, waves_per_eu=2 */
+    case 9: /* fp16 3x3 s1 p1, waves_per_eu=2, tile_c=32 (64x64 spills under
+             * the 256-register cap of two waves per EU) */
         spec->problem = make_problem(3, 3, 1, 1, "fp16");
         spec->waves_per_eu = 2;
+        spec->tile_c = 32;
         break;
     case 10: /* fp16 3x3 s1 p1, epilogue="direct" + y_groups=3 */
         spec->problem = make_problem(3, 3, 1, 1, "fp16");

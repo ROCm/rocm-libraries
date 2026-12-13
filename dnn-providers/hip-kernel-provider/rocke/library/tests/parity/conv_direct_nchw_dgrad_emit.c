@@ -57,8 +57,9 @@ static int make_cfg(int idx, rocke_direct_nchw_dgrad_spec_t* spec)
     case 3: /* fp16 5x5 s1 p2, default knobs (pad=2) */
         spec->problem = make_problem(5, 5, 1, 2, "fp16");
         break;
-    case 4: /* fp16 5x5 s2 p2 */
+    case 4: /* fp16 5x5 s2 p2, tile_i=4 (the default 8 spills at 5x5 stride 2) */
         spec->problem = make_problem(5, 5, 2, 2, "fp16");
+        spec->tile_i = 4;
         break;
     case 5: /* fp16 3x3 s1 p0 (pad=0); W 34 so Wo = 32 stays a multiple of 8 */
         spec->problem = make_problem(3, 3, 1, 0, "fp16");
@@ -84,10 +85,11 @@ static int make_cfg(int idx, rocke_direct_nchw_dgrad_spec_t* spec)
         spec->problem = make_problem(3, 3, 2, 1, "fp16");
         spec->stage_group = 1;
         break;
-    case 11: /* bf16 5x5 s2 p2, stage_group=2 + lds_pad=0 combined */
+    case 11: /* bf16 5x5 s2 p2, stage_group=2 + lds_pad=0 combined, tile_i=4 */
         spec->problem = make_problem(5, 5, 2, 2, "bf16");
         spec->stage_group = 2;
         spec->lds_pad = 0;
+        spec->tile_i = 4;
         break;
     case 12: /* rejected by both engines: groups 2 */
         spec->problem = make_problem(3, 3, 1, 1, "fp16");
