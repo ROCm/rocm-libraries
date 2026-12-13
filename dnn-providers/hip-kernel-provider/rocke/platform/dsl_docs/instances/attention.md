@@ -161,17 +161,17 @@ refused, and an example.
   strides are free (a padded row pitch works), and an extent-1 axis broadcasts
   through stride 0.
 - **Size.** The kernel indexes the bias in i32: a launch whose largest element index
-  reaches 2**31 (8 GiB of fp32) raises `NotImplementedError`; broadcast an axis or
+  reaches `2**31` (8 GiB of fp32) raises `NotImplementedError`; broadcast an axis or
   split the launch. Strides that reach past the tensor's storage raise `ValueError`.
 - **Masking values.** `-inf` masks a key. A row with no unmasked key, including one a
   sliding window leaves without a key whatever its bias, writes zero output and
   `LSE=-inf` (`LSE=sink` with a finite sink), as the hipDNN reference does for a row
-  of `-inf` scores. A finite bias is an ordinary score, except that one below -2**97
+  of `-inf` scores. A finite bias is an ordinary score, except that one below `-2**97`
   (about -1.6e29) is raised to that, which keeps it above the kernel's own mask
   sentinel. A row whose visible keys are all below it (e.g. `finfo(float32).min`
   padding) therefore gets the uniform softmax over them, as the reference and PyTorch
-  give it (O = mean(V) over the keys the mask leaves), with an `LSE` of about -2**97
-  where theirs is about the bias itself; biases that differ below -2**97 are not told
+  give it (O = mean(V) over the keys the mask leaves), with an `LSE` of about `-2**97`
+  where theirs is about the bias itself; biases that differ below `-2**97` are not told
   apart. A NaN bias on a visible key makes its row NaN (O and `LSE`), as in the
   reference; a NaN on a key the mask removes is ignored. A bias above about 2.3e38
   overflows to a NaN row.
@@ -191,7 +191,7 @@ QK MFMA (`s~ * kappa + bias * log2e`, where `s~` is the raw MFMA score and `kapp
 `library/builders/gfx950/attention/ALGORITHM.md` section 0) instead of folding the
 scale into the row max and the exp2 FMA, which a per-key term would break; the
 bias-off IR is unchanged. Unlike the unified kernels (knob reference above), the dense
-kernels add the bias before the mask, raise it to at least -2**97 and write zeros for
+kernels add the bias before the mask, raise it to at least `-2**97` and write zeros for
 a row with no unmasked key (the contract above).
 Numerics:
 [test_attention_dense_bias_gfx950_gpu.py](../../../library/tests/test_attention_dense_bias_gfx950_gpu.py),

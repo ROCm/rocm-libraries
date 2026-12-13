@@ -23,9 +23,11 @@ builder `build_attention_dense`). Engine: `hipkernel:Gfx950AttentionDense`.
   `attn_mask`, the first stride that differs and its packed value: the bias kernels read
   no Q/K/V/O strides (see Layouts).
   `-inf` masks a key; a row with no unmasked key outputs 0, as the hipDNN reference
-  does for a row of `-inf` scores. A finite value, `finfo(float32).min` included, is a
-  score like any other (a row of them gets the uniform softmax), and a NaN on a visible
-  key makes its row NaN, as in the reference.
+  does for a row of `-inf` scores. A finite value is a score as in the reference, except
+  that one below `-2**97` is raised to that floor, which changes the output and LSE of a
+  row whose visible keys all sit below it; see
+  [Masking values](../../../../../../rocke/platform/dsl_docs/instances/attention.md#dense-additive-bias).
+  A NaN on a visible key makes its row NaN, as in the reference.
 - Query heads and KV heads: any. They are not variant fields -- the kernel reads
   `num_query_heads` / `num_kv_heads` as kernargs from the graph, so one variant per
   (dtype, head_size, causal, tile) serves every head configuration, the bias variants
