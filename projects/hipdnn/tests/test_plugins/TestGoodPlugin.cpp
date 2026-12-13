@@ -23,7 +23,8 @@ public:
 
     const char* getPluginApiVersion() const override
     {
-        return apiVersionWithoutTweak();
+        // Keep the legacy control below the pass-by-value API floor (1.2.0).
+        return "1.1.0";
     }
 
     int64_t getEngineId() const override

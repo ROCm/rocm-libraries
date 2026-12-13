@@ -1,6 +1,45 @@
 {
   "claims": {
-    "HIP_MLOPS_ENGINE": [
+    "MIOPEN_ENGINE": [
+      {
+        "cases": [
+          "2_3_1_1_bfp16_nhwc",
+          "2_3_1_1_fp16_nchw",
+          "2_3_1_fp16_nlc",
+          "2_3_1_fp32_ncl",
+          "2_3_3_1_1_bfp16_ncdhw",
+          "2_3_3_1_1_fp32_ndhwc"
+        ],
+        "support": {
+          "gfx1030": [
+            "windows"
+          ],
+          "gfx1101": [
+            "linux"
+          ],
+          "gfx1150": [
+            "linux"
+          ],
+          "gfx1151": [
+            "linux",
+            "windows"
+          ],
+          "gfx1201": [
+            "linux"
+          ],
+          "gfx90a": [
+            "linux"
+          ],
+          "gfx942": [
+            "linux"
+          ],
+          "gfx950": [
+            "linux"
+          ]
+        }
+      }
+    ],
+    "hipkernel:BatchnormTraining": [
       {
         "cases": [
           "2_3_1_1_bfp16_nhwc",
@@ -38,45 +77,6 @@
             "windows"
           ],
           "gfx1200": [
-            "linux"
-          ],
-          "gfx90a": [
-            "linux"
-          ],
-          "gfx942": [
-            "linux"
-          ],
-          "gfx950": [
-            "linux"
-          ]
-        }
-      }
-    ],
-    "MIOPEN_ENGINE": [
-      {
-        "cases": [
-          "2_3_1_1_bfp16_nhwc",
-          "2_3_1_1_fp16_nchw",
-          "2_3_1_fp16_nlc",
-          "2_3_1_fp32_ncl",
-          "2_3_3_1_1_bfp16_ncdhw",
-          "2_3_3_1_1_fp32_ndhwc"
-        ],
-        "support": {
-          "gfx1030": [
-            "windows"
-          ],
-          "gfx1101": [
-            "linux"
-          ],
-          "gfx1150": [
-            "linux"
-          ],
-          "gfx1151": [
-            "linux",
-            "windows"
-          ],
-          "gfx1201": [
             "linux"
           ],
           "gfx90a": [

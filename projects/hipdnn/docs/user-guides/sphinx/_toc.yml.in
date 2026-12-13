@@ -76,6 +76,8 @@ subtrees:
             title: Utilities
           - file: reference/frontend-api/frontend-types.rst
             title: Types
+          - file: reference/frontend-api/frontend-tensor-attributes.rst
+            title: Tensor attributes
           - file: reference/frontend-api/frontend-handle.rst
             title: Handle
           - file: reference/frontend-api/frontend-logging.rst

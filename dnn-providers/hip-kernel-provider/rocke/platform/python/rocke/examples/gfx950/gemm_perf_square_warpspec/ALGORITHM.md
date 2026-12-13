@@ -53,8 +53,9 @@ contracted per instruction. The macro-tile's `64`-half K-step is therefore two
 atom K-passes. The `4×4` warp grid splits the `256×256` macro-tile into `64×64`
 per-warp regions, so each warp owns a `4×4` block of `16×16` atoms
 (`mfmas_per_warp_m × mfmas_per_warp_n = 256/(4·16) × 256/(4·16) = 4 × 4`) and
-issues those `16` output-tile MFMAs per K-pass. Pad_m / pad_n / pad_k are all on,
-so the kernel is correct for any `S`; the fixed `8192³` shape divides evenly.
+issues those `16` output-tile MFMAs per K-pass. `pad_m` / `pad_n` are on; `pad_k` is on
+only for the rungs without direct-to-LDS, which has no K mask, so those rungs need `S` to be
+a multiple of `tile_k`. The fixed `8192³` shape divides evenly.
 
 ## 2. Why this geometry, and why one workgroup per CU
 

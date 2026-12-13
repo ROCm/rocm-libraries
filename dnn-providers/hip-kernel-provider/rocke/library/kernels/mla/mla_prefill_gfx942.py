@@ -87,7 +87,7 @@ from typing import Tuple
 
 from rocke.core.ir import BF16, F32, KernelDef
 from rocke.helpers.attention import safe_inv_l
-from rocke.helpers.spec import require_bool_fields
+from rocke.helpers.spec import require_annotated_bool_fields
 
 from kernels.common._read_ahead import read_ahead
 from kernels.common.attention_arch import attention_lds_capacity_bytes
@@ -375,7 +375,7 @@ class MlaPrefillSpec:
             )
         # Exact types, never coerced: "false" is truthy and True == 1, so a
         # loose value would silently build a different kernel.
-        require_bool_fields(self, "agpr_acc", "absorbed_query")
+        require_annotated_bool_fields(self)
         for name in (
             "num_heads",
             "d_nope",

@@ -100,7 +100,8 @@ bool rocke_img2col_is_valid_spec(const rocke_img2col_spec_t* spec,
     {
         snprintf(buf,
                  sizeof(buf),
-                 "groups %d unsupported (img2col covers single-group convolution only)",
+                 "NOT_YET_IMPLEMENTED: groups %d unsupported (img2col covers single-group "
+                 "convolution only)",
                  spec->problem.groups);
         rocke_img2col_set_reason(reason, reason_cap, buf);
         return false;
@@ -112,8 +113,9 @@ bool rocke_img2col_is_valid_spec(const rocke_img2col_spec_t* spec,
     {
         rocke_img2col_set_reason(reason,
                                  reason_cap,
-                                 "img2col failed - is_3d=True, expected a 2-D problem "
-                                 "(img2col covers 2-D convolution only)");
+                                 "NOT_YET_IMPLEMENTED: img2col failed - is_3d=True, "
+                                 "expected a 2-D problem (img2col covers 2-D "
+                                 "convolution only)");
         return false;
     }
 

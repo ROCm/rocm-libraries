@@ -34,11 +34,11 @@ from dispatch.gdn.gfx950 import (
     KDA_CONFIGURED_TILES,
     spec_id_for,
 )
+from dispatch.gdn.rules import is_dispatchable_spec
 from kernels.gfx950.gdn_decode import (
     STATE_DTYPES,
     gdn_decode_grid,
     gdn_decode_signature,
-    is_valid_spec,
 )
 from rocke.dispatch.core import PinRefused
 from rocke.tests.bool_flags import bool_flag_reason
@@ -142,7 +142,7 @@ class TestStaticSelection(unittest.TestCase):
     # to the first legal tile in priority order, at its base configuration.
     # Pinned so a change is deliberate. (head_k_dim, state dtype, fused) ->
     # tile, at head_v_dim 128: at head_k_dim 192 the earlier tiles cannot fit
-    # their registers, so is_valid_spec refuses them.
+    # their registers, so is_dispatchable_spec declines them.
     _FALLBACK_TILES = {
         **{
             (64, state, fused): (1, 1, 1)
@@ -200,7 +200,7 @@ class TestStaticSelection(unittest.TestCase):
                         for name, value in knobs.items():
                             self.assertEqual(getattr(kernel, name), value, name)
                         self.assertEqual(kernel.gate_kind, gate_kind)
-                        ok, why = is_valid_spec(kernel, arch=ARCH)
+                        ok, why = is_dispatchable_spec(kernel, arch=ARCH)
                         self.assertTrue(ok, why)
                         # What ran replays from the request the result carries.
                         self.assertEqual(
@@ -307,14 +307,14 @@ class TestStaticSelection(unittest.TestCase):
                 tile = _SHIPPED[case][0]
                 with self.subTest(req=req):
                     got = dispatch_gdn_decode(req)
-                    if is_valid_spec(make_spec(req, tile), arch=ARCH)[0]:
+                    if is_dispatchable_spec(make_spec(req, tile), arch=ARCH)[0]:
                         self.assertEqual(_TILE(got.spec.kernel_spec), tile)
                         self.assertTrue(got.spec.knobs)
                     else:
                         first = next(
                             t
                             for t in CONFIGURED_TILES_BY_GATE[gate_kind]
-                            if is_valid_spec(make_spec(req, t), arch=ARCH)[0]
+                            if is_dispatchable_spec(make_spec(req, t), arch=ARCH)[0]
                         )
                         self.assertEqual(_TILE(got.spec.kernel_spec), first)
                         self.assertEqual(got.spec.knobs, ())
@@ -340,7 +340,7 @@ class TestStaticSelection(unittest.TestCase):
                                 )
                             )
                             kernel = result.spec.kernel_spec
-                            ok, why = is_valid_spec(kernel, arch=ARCH)
+                            ok, why = is_dispatchable_spec(kernel, arch=ARCH)
                             self.assertTrue(ok, why)
                             self.assertEqual(kernel.head_k_dim, head_k_dim)
                             self.assertEqual(
@@ -604,7 +604,7 @@ class TestSweepSpace(unittest.TestCase):
         specs = gdn_sweep_space(_req(16))
         self.assertTrue(specs)
         for spec in specs:
-            ok, why = is_valid_spec(spec.kernel_spec, arch=ARCH)
+            ok, why = is_dispatchable_spec(spec.kernel_spec, arch=ARCH)
             self.assertTrue(ok, why)
 
     def test_sweep_space_of_a_bad_request_is_empty(self):
@@ -771,7 +771,7 @@ class TestFusedDispatch(unittest.TestCase):
                             )
                             self.assertEqual(spec.gate_kind, gate_kind)
                             self.assertEqual(spec.state_dtype, state_dtype)
-                            ok, why = is_valid_spec(spec, arch=ARCH)
+                            ok, why = is_dispatchable_spec(spec, arch=ARCH)
                             self.assertTrue(ok, why)
 
     def test_fused_auto_ignores_head_count_and_ratio(self):
@@ -883,7 +883,7 @@ class TestFusedDispatch(unittest.TestCase):
             with self.subTest(gate=gate_kind):
                 self.assertIn(rule, request_errors(req))
                 self.assertEqual(
-                    is_valid_spec(make_spec(req, (4, 16, 1)), arch=ARCH),
+                    is_dispatchable_spec(make_spec(req, (4, 16, 1)), arch=ARCH),
                     (False, rule),
                 )
                 with self.assertRaises(ValueError):

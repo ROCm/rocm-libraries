@@ -23,6 +23,7 @@ hipDNN is a graph-based deep learning library for AMD GPUs that leverages a flex
 - [API Documentation](#api-documentation)
 - [Contributing](#contributing)
 - [Security](#security)
+- [Acknowledgements](#acknowledgements)
 - [License](#license)
 
 ---
@@ -131,6 +132,12 @@ For information about contributing to the hipDNN project, please see the [Contri
 ## Security
 
 Please follow [SECURITY.md](./SECURITY.md) for reporting vulnerabilities.
+
+---
+
+## Acknowledgements
+
+hipDNN's hip-kernel-provider builds on the work of the AITER, AOTriton and FlyDSL teams; see its [ACKNOWLEDGEMENTS.md](../../dnn-providers/hip-kernel-provider/ACKNOWLEDGEMENTS.md). hipDNN's SDPA conformance suite (`tools/sdpa_conformance/aotriton/`) is AOTriton's SDPA test suite.
 
 ---
 

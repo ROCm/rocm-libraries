@@ -16,6 +16,7 @@
 #include <hipdnn-gpu-ref/GpuFpReferenceCommon.hpp>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceResampleFwd.hpp>
+#include <hipdnn_test_sdk/utilities/FlatbufferDatatypeMapping.hpp>
 #include <hipdnn_test_sdk/utilities/FlatbufferGraphTestUtils.hpp>
 #include <hipdnn_test_sdk/utilities/TestTolerances.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
@@ -33,8 +34,8 @@ namespace
 // The flag is omitted from the buffer while false, so it cannot be flipped in place.
 flatbuffers::DetachedBuffer markTensorRuntimePassByValue(const void* graphBuffer, int64_t uid)
 {
-    auto graphT = std::unique_ptr<GraphT>(GetGraph(graphBuffer)->UnPack());
-    for(auto& tensor : graphT->tensors)
+    const auto graphT = std::unique_ptr<GraphT>(GetGraph(graphBuffer)->UnPack());
+    for(const auto& tensor : graphT->tensors)
     {
         if(tensor->uid == uid)
         {
@@ -47,6 +48,35 @@ flatbuffers::DetachedBuffer markTensorRuntimePassByValue(const void* graphBuffer
     return builder.Release();
 }
 
+// `source` with the first two tensors (uids 1 and 2: x and y, or dy and dx) of the given storage
+// types and the node of the given compute type.
+flatbuffers::FlatBufferBuilder withTypes(const flatbuffers::FlatBufferBuilder& source,
+                                         DataType firstType,
+                                         DataType secondType,
+                                         DataType computeType)
+{
+    const auto graphT = std::unique_ptr<GraphT>(GetGraph(source.GetBufferPointer())->UnPack());
+    for(const auto& tensor : graphT->tensors)
+    {
+        if(tensor->uid == 1)
+        {
+            tensor->data_type = firstType;
+        }
+        else if(tensor->uid == 2)
+        {
+            tensor->data_type = secondType;
+        }
+    }
+    for(const auto& node : graphT->nodes)
+    {
+        node->compute_data_type = computeType;
+    }
+
+    flatbuffers::FlatBufferBuilder builder;
+    builder.Finish(CreateGraph(builder, graphT.get()));
+    return builder;
+}
+
 } // namespace
 
 // =============================================================
@@ -55,41 +85,26 @@ flatbuffers::DetachedBuffer markTensorRuntimePassByValue(const void* graphBuffer
 
 TEST(TestGpuResampleFwdPlanBuilder, PlanConstruction)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidResampleFwdGraph(true);
-    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto builder = hipdnn_test_sdk::utilities::createValidResampleFwdGraph(true);
+    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuResampleFwdPlanBuilder<DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::INT32>
-        patient;
+    const GpuResampleFwdPlanBuilder patient;
 
-    auto builtPlan = patient.buildNodePlan(graph, graph.getNode(0));
+    const auto builtPlan = patient.buildNodePlan(graph, graph.getNode(0));
 
-    const bool result
-        = dynamic_cast<GpuResampleFwdPlan<float, float, float, int32_t>*>(builtPlan.get())
-          != nullptr;
+    const bool result = dynamic_cast<GpuResampleFwdPlan*>(builtPlan.get()) != nullptr;
     EXPECT_TRUE(result);
 }
 
 TEST(TestGpuResampleFwdPlanBuilder, IsApplicable)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidResampleFwdGraph();
-    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto builder = hipdnn_test_sdk::utilities::createValidResampleFwdGraph();
+    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuResampleFwdPlanBuilder<DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::UNSET>
-        floatPlanBuilder;
+    const GpuResampleFwdPlanBuilder floatPlanBuilder;
     EXPECT_TRUE(floatPlanBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
-
-    // Half builder must not be applicable to a float graph
-    const GpuResampleFwdPlanBuilder<DataType::HALF, DataType::HALF, DataType::HALF, DataType::UNSET>
-        halfPlanBuilder;
-    EXPECT_FALSE(halfPlanBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
 
     // Missing input tensor must make the plan inapplicable
     auto tensorMapCopy = graph.getTensorMap();
@@ -101,66 +116,50 @@ TEST(TestGpuResampleFwdPlanBuilder, IsApplicable)
 
 TEST(TestGpuResampleFwdPlanBuilder, IsNotApplicableForRaggedTensors)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidResampleFwdGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidResampleFwdGraph();
 
-    const GpuResampleFwdPlanBuilder<DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::UNSET>
-        patient;
+    const GpuResampleFwdPlanBuilder patient;
 
-    auto denseWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto denseWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
     ASSERT_TRUE(patient.isApplicable(denseWrap.getNode(0), denseWrap.getTensorMap()));
 
     auto ragged
         = hipdnn_integration_tests::test_utils::markFirstTensorRagged(builder.GetBufferPointer());
-    auto raggedWrap
+    const auto raggedWrap
         = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(ragged.data(), ragged.size());
     EXPECT_FALSE(patient.isApplicable(raggedWrap.getNode(0), raggedWrap.getTensorMap()));
 }
 
 TEST(TestGpuResampleFwdPlanBuilder, BuildNodePlanThrowsForWrongAttributesType)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidRMSNormGraph();
-    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto builder = hipdnn_test_sdk::utilities::createValidRMSNormGraph();
+    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuResampleFwdPlanBuilder<DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::INT32>
-        patient;
+    const GpuResampleFwdPlanBuilder patient;
 
     EXPECT_THROW(patient.buildNodePlan(graph, graph.getNode(0)), std::runtime_error);
 }
 
 TEST(TestGpuResampleFwdPlanBuilder, IsApplicableReturnsFalseForWrongAttributesType)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidRMSNormGraph();
-    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto builder = hipdnn_test_sdk::utilities::createValidRMSNormGraph();
+    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuResampleFwdPlanBuilder<DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::INT32>
-        patient;
+    const GpuResampleFwdPlanBuilder patient;
 
     EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
 }
 
 TEST(TestGpuResampleFwdPlanBuilder, IsApplicableFalseWhenOutputTensorMissing)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidResampleFwdGraph(true);
-    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto builder = hipdnn_test_sdk::utilities::createValidResampleFwdGraph(true);
+    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuResampleFwdPlanBuilder<DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::INT32>
-        patient;
+    const GpuResampleFwdPlanBuilder patient;
 
     auto tensorMapCopy = graph.getTensorMap();
     const auto* nodeAttributes = graph.getNode(0).attributes_as_ResampleFwdAttributes();
@@ -169,39 +168,47 @@ TEST(TestGpuResampleFwdPlanBuilder, IsApplicableFalseWhenOutputTensorMissing)
     EXPECT_FALSE(patient.isApplicable(graph.getNode(0), tensorMapCopy));
 }
 
-TEST(TestGpuResampleFwdPlanBuilder, IsApplicableFalseWhenTensorTypeMismatched)
+// The builder asks the shared rule; the rule's own contract is tested with the rule, and
+// TestGpuResampleDataTypeParity checks that both executors follow it.
+TEST(TestGpuResampleFwdPlanBuilder, IsApplicableFollowsTheRule)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidResampleFwdGraph();
-    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
-        builder.GetBufferPointer(), builder.GetSize());
+    const GpuResampleFwdPlanBuilder patient;
 
-    const GpuResampleFwdPlanBuilder<DataType::HALF,
-                                    DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::UNSET>
-        patient1;
+    const auto source = hipdnn_test_sdk::utilities::createValidResampleFwdGraph(true);
+    for(const auto& [x, y, compute] :
+        {std::make_tuple(DataType::HALF, DataType::FLOAT, DataType::DOUBLE),
+         std::make_tuple(DataType::FLOAT, DataType::BFLOAT16, DataType::FLOAT),
+         std::make_tuple(DataType::FP8_E4M3, DataType::HALF, DataType::HALF)})
+    {
+        const auto builder = withTypes(source, x, y, compute);
+        const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+            builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_TRUE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()))
+            << x << " " << y << " " << compute;
+    }
 
-    EXPECT_FALSE(patient1.isApplicable(graph.getNode(0), graph.getTensorMap()));
-
-    const GpuResampleFwdPlanBuilder<DataType::FLOAT,
-                                    DataType::BFLOAT16,
-                                    DataType::FLOAT,
-                                    DataType::UNSET>
-        patient2;
-    EXPECT_FALSE(patient2.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    for(const auto& [x, y, compute] :
+        {std::make_tuple(DataType::INT8, DataType::INT8, DataType::FLOAT),
+         std::make_tuple(DataType::DOUBLE, DataType::FLOAT, DataType::FLOAT),
+         std::make_tuple(DataType::FLOAT, DataType::FLOAT, DataType::INT32)})
+    {
+        const auto builder = withTypes(source, x, y, compute);
+        const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+            builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()))
+            << x << " " << y << " " << compute;
+    }
 }
 
 TEST(TestGpuResampleFwdPlanBuilder, IsApplicableFalseForUnsupportedModes)
 {
+    // NOLINTBEGIN(misc-const-correctness) written through const_cast below
     auto builder = hipdnn_test_sdk::utilities::createValidResampleFwdGraph(true);
     auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
+    // NOLINTEND(misc-const-correctness)
 
-    const GpuResampleFwdPlanBuilder<DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::INT32>
-        patient;
+    const GpuResampleFwdPlanBuilder patient;
 
     auto nodeAttributes = const_cast<ResampleFwdAttributes*>(
         graph.getNode(0).attributes_as_ResampleFwdAttributes());
@@ -217,31 +224,21 @@ TEST(TestGpuResampleFwdPlanBuilder, IsApplicableFalseForUnsupportedModes)
     EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
 }
 
-TEST(TestGpuResampleFwdPlanBuilder, IsApplicableFalseWithIndexTensor)
+TEST(TestGpuResampleFwdPlanBuilder, IsApplicableWithAndWithoutIndexTensor)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidResampleFwdGraph();
-    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const GpuResampleFwdPlanBuilder patient;
+
+    const auto builder = hipdnn_test_sdk::utilities::createValidResampleFwdGraph();
+    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
+    EXPECT_TRUE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
 
-    const GpuResampleFwdPlanBuilder<DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::INT32>
-        patient;
-    EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
-
-    auto builderWithIndex = hipdnn_test_sdk::utilities::createValidResampleFwdGraph(true);
-    auto graphWithIndex = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto builderWithIndex = hipdnn_test_sdk::utilities::createValidResampleFwdGraph(true);
+    const auto graphWithIndex = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builderWithIndex.GetBufferPointer(), builderWithIndex.GetSize());
+    EXPECT_TRUE(patient.isApplicable(graphWithIndex.getNode(0), graphWithIndex.getTensorMap()));
 
-    const GpuResampleFwdPlanBuilder<DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::UNSET>
-        patientIndexUnset;
-    EXPECT_FALSE(
-        patientIndexUnset.isApplicable(graphWithIndex.getNode(0), graphWithIndex.getTensorMap()));
-
+    // The index tensor the node names must be in the graph
     auto tensorMapCopy = graphWithIndex.getTensorMap();
     const auto* nodeAttributes = graphWithIndex.getNode(0).attributes_as_ResampleFwdAttributes();
     EXPECT_NE(nodeAttributes, nullptr);
@@ -251,16 +248,7 @@ TEST(TestGpuResampleFwdPlanBuilder, IsApplicableFalseWithIndexTensor)
 
 TEST(TestGpuResampleFwdPlanBuilder, IsApplicableAcrossModesPaddingAndIndexPresence)
 {
-    const GpuResampleFwdPlanBuilder<DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::UNSET>
-        noIndexBuilder;
-    const GpuResampleFwdPlanBuilder<DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::INT32>
-        indexBuilder;
+    const GpuResampleFwdPlanBuilder patient;
 
     for(const auto mode : {ResampleMode::MAXPOOL,
                            ResampleMode::AVGPOOL_EXCLUDE_PADDING,
@@ -273,36 +261,37 @@ TEST(TestGpuResampleFwdPlanBuilder, IsApplicableAcrossModesPaddingAndIndexPresen
                 SCOPED_TRACE(testing::Message() << "mode=" << static_cast<int>(mode)
                                                 << ", padding=" << static_cast<int>(paddingMode)
                                                 << ", hasIndex=" << hasIndex);
-                auto builder = hipdnn_test_sdk::utilities::createValidResampleFwdGraph(
+                const auto builder = hipdnn_test_sdk::utilities::createValidResampleFwdGraph(
                     hasIndex, mode, paddingMode);
-                auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+                const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
                     builder.GetBufferPointer(), builder.GetSize());
 
-                EXPECT_EQ(noIndexBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()),
-                          !hasIndex);
-                EXPECT_EQ(indexBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()),
-                          hasIndex && mode == ResampleMode::MAXPOOL);
+                // Only max pooling produces an index.
+                EXPECT_EQ(patient.isApplicable(graph.getNode(0), graph.getTensorMap()),
+                          !hasIndex || mode == ResampleMode::MAXPOOL);
             }
         }
     }
 
-    auto builder = hipdnn_test_sdk::utilities::createValidResampleFwdGraph(true);
-    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto builder = hipdnn_test_sdk::utilities::createValidResampleFwdGraph(true);
+    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
     const auto* nodeAttributes = graph.getNode(0).attributes_as_ResampleFwdAttributes();
     ASSERT_NE(nodeAttributes, nullptr);
     auto tensorMap = graph.getTensorMap();
     tensorMap[nodeAttributes->index_tensor_uid().value()]
         = tensorMap.at(nodeAttributes->x_tensor_uid());
-    EXPECT_FALSE(indexBuilder.isApplicable(graph.getNode(0), tensorMap));
+    EXPECT_FALSE(patient.isApplicable(graph.getNode(0), tensorMap));
 
+    // NOLINTBEGIN(misc-const-correctness) written through const_cast below
     auto computeTypeBuilder = hipdnn_test_sdk::utilities::createValidResampleFwdGraph();
     auto computeTypeGraph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         computeTypeBuilder.GetBufferPointer(), computeTypeBuilder.GetSize());
+    // NOLINTEND(misc-const-correctness)
     auto* node = const_cast<Node*>(&computeTypeGraph.getNode(0));
-    ASSERT_TRUE(node->mutate_compute_data_type(DataType::HALF));
+    ASSERT_TRUE(node->mutate_compute_data_type(DataType::INT32));
     EXPECT_FALSE(
-        noIndexBuilder.isApplicable(computeTypeGraph.getNode(0), computeTypeGraph.getTensorMap()));
+        patient.isApplicable(computeTypeGraph.getNode(0), computeTypeGraph.getTensorMap()));
 }
 
 // =============================================================
@@ -311,41 +300,26 @@ TEST(TestGpuResampleFwdPlanBuilder, IsApplicableAcrossModesPaddingAndIndexPresen
 
 TEST(TestGpuResampleBwdPlanBuilder, PlanConstruction)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidResampleBwdGraph();
-    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto builder = hipdnn_test_sdk::utilities::createValidResampleBwdGraph();
+    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuResampleBwdPlanBuilder<DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::INT32>
-        patient;
+    const GpuResampleBwdPlanBuilder patient;
 
-    auto builtPlan = patient.buildNodePlan(graph, graph.getNode(0));
+    const auto builtPlan = patient.buildNodePlan(graph, graph.getNode(0));
 
-    const bool result
-        = dynamic_cast<GpuResampleBwdPlan<float, float, float, int32_t>*>(builtPlan.get())
-          != nullptr;
+    const bool result = dynamic_cast<GpuResampleBwdPlan*>(builtPlan.get()) != nullptr;
     EXPECT_TRUE(result);
 }
 
 TEST(TestGpuResampleBwdPlanBuilder, IsApplicable)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidResampleBwdGraph();
-    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto builder = hipdnn_test_sdk::utilities::createValidResampleBwdGraph();
+    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuResampleBwdPlanBuilder<DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::INT32>
-        floatPlanBuilder;
+    const GpuResampleBwdPlanBuilder floatPlanBuilder;
     EXPECT_TRUE(floatPlanBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
-
-    // Half builder must not be applicable to a float graph
-    const GpuResampleBwdPlanBuilder<DataType::HALF, DataType::HALF, DataType::HALF, DataType::INT32>
-        halfPlanBuilder;
-    EXPECT_FALSE(halfPlanBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
 
     // Missing input tensor must make the plan inapplicable
     auto tensorMapCopy = graph.getTensorMap();
@@ -357,66 +331,50 @@ TEST(TestGpuResampleBwdPlanBuilder, IsApplicable)
 
 TEST(TestGpuResampleBwdPlanBuilder, IsNotApplicableForRaggedTensors)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidResampleBwdGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidResampleBwdGraph();
 
-    const GpuResampleBwdPlanBuilder<DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::INT32>
-        patient;
+    const GpuResampleBwdPlanBuilder patient;
 
-    auto denseWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto denseWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
     ASSERT_TRUE(patient.isApplicable(denseWrap.getNode(0), denseWrap.getTensorMap()));
 
     auto ragged
         = hipdnn_integration_tests::test_utils::markFirstTensorRagged(builder.GetBufferPointer());
-    auto raggedWrap
+    const auto raggedWrap
         = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(ragged.data(), ragged.size());
     EXPECT_FALSE(patient.isApplicable(raggedWrap.getNode(0), raggedWrap.getTensorMap()));
 }
 
 TEST(TestGpuResampleBwdPlanBuilder, BuildNodePlanThrowsForWrongAttributesType)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidRMSNormBwdGraph();
-    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto builder = hipdnn_test_sdk::utilities::createValidRMSNormBwdGraph();
+    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuResampleBwdPlanBuilder<DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::INT32>
-        patient;
+    const GpuResampleBwdPlanBuilder patient;
 
     EXPECT_THROW(patient.buildNodePlan(graph, graph.getNode(0)), std::runtime_error);
 }
 
 TEST(TestGpuResampleBwdPlanBuilder, IsApplicableReturnsFalseForWrongAttributesType)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidRMSNormBwdGraph();
-    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto builder = hipdnn_test_sdk::utilities::createValidRMSNormBwdGraph();
+    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuResampleBwdPlanBuilder<DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::INT32>
-        patient;
+    const GpuResampleBwdPlanBuilder patient;
 
     EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
 }
 
 TEST(TestGpuResampleBwdPlanBuilder, IsApplicableFalseWhenInputTensorMissing)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidResampleBwdGraph();
-    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto builder = hipdnn_test_sdk::utilities::createValidResampleBwdGraph();
+    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuResampleBwdPlanBuilder<DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::INT32>
-        patient;
+    const GpuResampleBwdPlanBuilder patient;
 
     auto tensorMapCopy = graph.getTensorMap();
     const auto* nodeAttributes = graph.getNode(0).attributes_as_ResampleBwdAttributes();
@@ -448,25 +406,13 @@ TEST(TestGpuResampleFwdPlanBuilder, IsNotApplicableForRuntimePassByValueOperand)
         for(int operand = 0; operand < (hasIndex ? 3 : 2); ++operand)
         {
             SCOPED_TRACE(testing::Message() << "operand=" << operand << ", hasIndex=" << hasIndex);
-            auto builder = hipdnn_test_sdk::utilities::createValidResampleFwdGraph(hasIndex);
-            auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+            const auto builder = hipdnn_test_sdk::utilities::createValidResampleFwdGraph(hasIndex);
+            const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
                 builder.GetBufferPointer(), builder.GetSize());
             const auto* nodeAttributes = graph.getNode(0).attributes_as_ResampleFwdAttributes();
             ASSERT_NE(nodeAttributes, nullptr);
 
-            const GpuResampleFwdPlanBuilder<DataType::FLOAT,
-                                            DataType::FLOAT,
-                                            DataType::FLOAT,
-                                            DataType::UNSET>
-                noIndexBuilder;
-            const GpuResampleFwdPlanBuilder<DataType::FLOAT,
-                                            DataType::FLOAT,
-                                            DataType::FLOAT,
-                                            DataType::INT32>
-                indexBuilder;
-            const auto& patient
-                = hasIndex ? static_cast<const IGpuGraphNodePlanBuilder&>(indexBuilder)
-                           : static_cast<const IGpuGraphNodePlanBuilder&>(noIndexBuilder);
+            const GpuResampleFwdPlanBuilder patient;
             ASSERT_TRUE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
 
             const auto marked = markTensorRuntimePassByValue(builder.GetBufferPointer(),
@@ -480,17 +426,13 @@ TEST(TestGpuResampleFwdPlanBuilder, IsNotApplicableForRuntimePassByValueOperand)
 
 TEST(TestGpuResampleBwdPlanBuilder, IsNotApplicableForRuntimePassByValueOperand)
 {
-    const GpuResampleBwdPlanBuilder<DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::INT32>
-        patient;
+    const GpuResampleBwdPlanBuilder patient;
 
     for(int operand = 0; operand < 3; ++operand)
     {
         SCOPED_TRACE(testing::Message() << "operand=" << operand);
-        auto builder = hipdnn_test_sdk::utilities::createValidResampleBwdGraph();
-        auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+        const auto builder = hipdnn_test_sdk::utilities::createValidResampleBwdGraph();
+        const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
             builder.GetBufferPointer(), builder.GetSize());
         const auto* nodeAttributes = graph.getNode(0).attributes_as_ResampleBwdAttributes();
         ASSERT_NE(nodeAttributes, nullptr);
@@ -512,39 +454,47 @@ TEST(TestGpuResampleBwdPlanBuilder, IsNotApplicableForRuntimePassByValueOperand)
     }
 }
 
-TEST(TestGpuResampleBwdPlanBuilder, IsApplicableFalseWhenTensorTypeMismatched)
+// The builder asks the shared rule; the rule's own contract is tested with the rule, and
+// TestGpuResampleDataTypeParity checks that both executors follow it.
+TEST(TestGpuResampleBwdPlanBuilder, IsApplicableFollowsTheRule)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidResampleBwdGraph();
-    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
-        builder.GetBufferPointer(), builder.GetSize());
+    const GpuResampleBwdPlanBuilder patient;
 
-    const GpuResampleBwdPlanBuilder<DataType::HALF,
-                                    DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::INT32>
-        patient1;
+    const auto source = hipdnn_test_sdk::utilities::createValidResampleBwdGraph();
+    for(const auto& [dy, dx, compute] :
+        {std::make_tuple(DataType::HALF, DataType::FLOAT, DataType::DOUBLE),
+         std::make_tuple(DataType::FLOAT, DataType::BFLOAT16, DataType::FLOAT),
+         std::make_tuple(DataType::FP8_E4M3, DataType::HALF, DataType::HALF)})
+    {
+        const auto builder = withTypes(source, dy, dx, compute);
+        const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+            builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_TRUE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()))
+            << dy << " " << dx << " " << compute;
+    }
 
-    EXPECT_FALSE(patient1.isApplicable(graph.getNode(0), graph.getTensorMap()));
-
-    const GpuResampleBwdPlanBuilder<DataType::FLOAT,
-                                    DataType::BFLOAT16,
-                                    DataType::FLOAT,
-                                    DataType::INT32>
-        patient2;
-    EXPECT_FALSE(patient2.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    for(const auto& [dy, dx, compute] :
+        {std::make_tuple(DataType::INT8, DataType::INT8, DataType::FLOAT),
+         std::make_tuple(DataType::DOUBLE, DataType::FLOAT, DataType::FLOAT),
+         std::make_tuple(DataType::FLOAT, DataType::FLOAT, DataType::INT32)})
+    {
+        const auto builder = withTypes(source, dy, dx, compute);
+        const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+            builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()))
+            << dy << " " << dx << " " << compute;
+    }
 }
 
 TEST(TestGpuResampleBwdPlanBuilder, IsApplicableFalseForUnsupportedModes)
 {
+    // NOLINTBEGIN(misc-const-correctness) written through const_cast below
     auto builder = hipdnn_test_sdk::utilities::createValidResampleBwdGraph();
     auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
+    // NOLINTEND(misc-const-correctness)
 
-    const GpuResampleBwdPlanBuilder<DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::INT32>
-        patient;
+    const GpuResampleBwdPlanBuilder patient;
 
     auto nodeAttributes = const_cast<ResampleBwdAttributes*>(
         graph.getNode(0).attributes_as_ResampleBwdAttributes());
@@ -560,53 +510,42 @@ TEST(TestGpuResampleBwdPlanBuilder, IsApplicableFalseForUnsupportedModes)
     EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
 }
 
-TEST(TestGpuResampleBwdPlanBuilder, IsApplicableFalseWithIndexTensor)
+TEST(TestGpuResampleBwdPlanBuilder, IsApplicableOnlyForMaxpoolWithIndexTensor)
 {
-    auto builder
+    const GpuResampleBwdPlanBuilder patient;
+
+    const auto maxpoolWithIndex
+        = hipdnn_test_sdk::utilities::createValidResampleBwdGraph(true, ResampleMode::MAXPOOL);
+    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+        maxpoolWithIndex.GetBufferPointer(), maxpoolWithIndex.GetSize());
+    EXPECT_TRUE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
+
+    // Max pooling without the index tensor the forward pass wrote
+    const auto maxpoolWithoutIndex
         = hipdnn_test_sdk::utilities::createValidResampleBwdGraph(false, ResampleMode::MAXPOOL);
-    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
-        builder.GetBufferPointer(), builder.GetSize());
-
-    const GpuResampleBwdPlanBuilder<DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::INT32>
-        patient;
-    EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
-
-    auto builderWithIndex = hipdnn_test_sdk::utilities::createValidResampleBwdGraph(true);
-    auto graphWithIndex = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
-        builderWithIndex.GetBufferPointer(), builderWithIndex.GetSize());
-
-    const GpuResampleBwdPlanBuilder<DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::UNSET>
-        patientIndexUnset;
+    const auto graphWithoutIndex = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+        maxpoolWithoutIndex.GetBufferPointer(), maxpoolWithoutIndex.GetSize());
     EXPECT_FALSE(
-        patientIndexUnset.isApplicable(graphWithIndex.getNode(0), graphWithIndex.getTensorMap()));
-    EXPECT_FALSE(patientIndexUnset.isApplicable(
-        graph.getNode(0), graph.getTensorMap())); // Maxpool without index tensor should fail
+        patient.isApplicable(graphWithoutIndex.getNode(0), graphWithoutIndex.getTensorMap()));
 
-    auto tensorMapCopy = graphWithIndex.getTensorMap();
-    const auto* nodeAttributes = graphWithIndex.getNode(0).attributes_as_ResampleBwdAttributes();
+    // Average pooling takes no index tensor
+    const auto avgWithIndex = hipdnn_test_sdk::utilities::createValidResampleBwdGraph(
+        true, ResampleMode::AVGPOOL_EXCLUDE_PADDING);
+    const auto avgGraph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+        avgWithIndex.GetBufferPointer(), avgWithIndex.GetSize());
+    EXPECT_FALSE(patient.isApplicable(avgGraph.getNode(0), avgGraph.getTensorMap()));
+
+    // The index tensor the node names must be in the graph
+    auto tensorMapCopy = graph.getTensorMap();
+    const auto* nodeAttributes = graph.getNode(0).attributes_as_ResampleBwdAttributes();
     EXPECT_NE(nodeAttributes, nullptr);
     tensorMapCopy.erase(nodeAttributes->index_tensor_uid().value());
-    EXPECT_FALSE(patient.isApplicable(graphWithIndex.getNode(0), tensorMapCopy));
+    EXPECT_FALSE(patient.isApplicable(graph.getNode(0), tensorMapCopy));
 }
 
 TEST(TestGpuResampleBwdPlanBuilder, IsApplicableAcrossModesPaddingAndIndexPresence)
 {
-    const GpuResampleBwdPlanBuilder<DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::UNSET>
-        noIndexBuilder;
-    const GpuResampleBwdPlanBuilder<DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::INT32>
-        indexBuilder;
+    const GpuResampleBwdPlanBuilder patient;
 
     for(const auto mode : {ResampleMode::MAXPOOL,
                            ResampleMode::AVGPOOL_EXCLUDE_PADDING,
@@ -619,46 +558,44 @@ TEST(TestGpuResampleBwdPlanBuilder, IsApplicableAcrossModesPaddingAndIndexPresen
                 SCOPED_TRACE(testing::Message() << "mode=" << static_cast<int>(mode)
                                                 << ", padding=" << static_cast<int>(paddingMode)
                                                 << ", hasIndex=" << hasIndex);
+                // NOLINTBEGIN(misc-const-correctness) written through const_cast below
                 auto builder
                     = hipdnn_test_sdk::utilities::createValidResampleBwdGraph(hasIndex, mode);
                 auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
                     builder.GetBufferPointer(), builder.GetSize());
+                // NOLINTEND(misc-const-correctness)
                 auto* nodeAttributes = const_cast<ResampleBwdAttributes*>(
                     graph.getNode(0).attributes_as_ResampleBwdAttributes());
                 ASSERT_NE(nodeAttributes, nullptr);
                 ASSERT_TRUE(nodeAttributes->mutate_padding_mode(paddingMode));
 
-                EXPECT_EQ(noIndexBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()),
-                          !hasIndex && mode != ResampleMode::MAXPOOL);
-                EXPECT_EQ(indexBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()),
-                          hasIndex && mode == ResampleMode::MAXPOOL);
+                // Max pooling needs the index tensor; average pooling takes none.
+                EXPECT_EQ(patient.isApplicable(graph.getNode(0), graph.getTensorMap()),
+                          hasIndex == (mode == ResampleMode::MAXPOOL));
             }
         }
     }
 
-    auto builder = hipdnn_test_sdk::utilities::createValidResampleBwdGraph();
-    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto builder = hipdnn_test_sdk::utilities::createValidResampleBwdGraph();
+    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
     const auto* nodeAttributes = graph.getNode(0).attributes_as_ResampleBwdAttributes();
     ASSERT_NE(nodeAttributes, nullptr);
     auto tensorMap = graph.getTensorMap();
     tensorMap[nodeAttributes->index_tensor_uid().value()]
         = tensorMap.at(nodeAttributes->dy_tensor_uid());
-    EXPECT_FALSE(indexBuilder.isApplicable(graph.getNode(0), tensorMap));
+    EXPECT_FALSE(patient.isApplicable(graph.getNode(0), tensorMap));
 
+    // NOLINTBEGIN(misc-const-correctness) written through const_cast below
     auto computeTypeBuilder = hipdnn_test_sdk::utilities::createValidResampleBwdGraph(
         false, ResampleMode::AVGPOOL_EXCLUDE_PADDING);
     auto computeTypeGraph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         computeTypeBuilder.GetBufferPointer(), computeTypeBuilder.GetSize());
+    // NOLINTEND(misc-const-correctness)
     auto* node = const_cast<Node*>(&computeTypeGraph.getNode(0));
-    ASSERT_TRUE(node->mutate_compute_data_type(DataType::HALF));
-    const GpuResampleBwdPlanBuilder<DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::UNSET>
-        noIndexFloatBuilder;
-    EXPECT_FALSE(noIndexFloatBuilder.isApplicable(computeTypeGraph.getNode(0),
-                                                  computeTypeGraph.getTensorMap()));
+    ASSERT_TRUE(node->mutate_compute_data_type(DataType::INT32));
+    EXPECT_FALSE(
+        patient.isApplicable(computeTypeGraph.getNode(0), computeTypeGraph.getTensorMap()));
 }
 
 namespace
@@ -885,8 +822,9 @@ void runResampleFwdPlanExecuteVsCpuRef(const std::vector<int64_t>& xDims,
                                 nodeAttributes->resample_mode(),
                                 nodeAttributes->padding_mode(),
                                 hasIndex ? tensorMap.at(nodeAttributes->index_tensor_uid().value())
-                                         : nullptr);
-    GpuResampleFwdPlan<XType, YType, ComputeType, IndexType> gpuPlan(std::move(params));
+                                         : nullptr,
+                                nativeTypeToDataType<ComputeType>());
+    GpuResampleFwdPlan gpuPlan(std::move(params));
 
     Tensor<XType> xTensor(xDims, xStrides);
     Tensor<YType> cpuY(yDims, yStrides);
@@ -985,8 +923,9 @@ void runResampleBwdPlanExecuteVsCpuRef(const std::vector<int64_t>& dxDims,
                                 nodeAttributes->resample_mode(),
                                 nodeAttributes->padding_mode(),
                                 hasIndex ? tensorMap.at(nodeAttributes->index_tensor_uid().value())
-                                         : nullptr);
-    GpuResampleBwdPlan<DyType, DxType, ComputeType, IndexType> gpuPlan(std::move(params));
+                                         : nullptr,
+                                nativeTypeToDataType<ComputeType>());
+    GpuResampleBwdPlan gpuPlan(std::move(params));
 
     Tensor<DyType> dyTensor(dyDims, dyStrides);
     Tensor<DxType> cpuDx(dxDims, dxStrides);
@@ -1088,23 +1027,18 @@ TEST_P(TestGpuResamplePlanExecutionDevice, MatchesCpuReference)
     case DataType::FLOAT:
         runResamplePlanExecuteForType<float>(layout, isForward);
         break;
-    case DataType::HALF:
-        runResamplePlanExecuteForType<half>(layout, isForward);
-        break;
-    case DataType::BFLOAT16:
-        runResamplePlanExecuteForType<bfloat16>(layout, isForward);
-        break;
     default:
         FAIL() << "Unsupported resample test data type: " << static_cast<int>(dataType);
     }
 }
 
-INSTANTIATE_TEST_SUITE_P(
-    DataTypeLayoutAndDirection,
-    TestGpuResamplePlanExecutionDevice,
-    testing::Combine(testing::Values(DataType::FLOAT, DataType::HALF, DataType::BFLOAT16),
-                     testing::Bool(),
-                     testing::Bool()));
+// Layout and direction over the full set of modes and paddings. The other storage and compute
+// types are covered by TestGpuResampleDataTypeAgreementDevice.
+INSTANTIATE_TEST_SUITE_P(DataTypeLayoutAndDirection,
+                         TestGpuResamplePlanExecutionDevice,
+                         testing::Combine(testing::Values(DataType::FLOAT),
+                                          testing::Bool(),
+                                          testing::Bool()));
 
 namespace
 {
@@ -1273,14 +1207,9 @@ TEST(TestGpuResampleFwdPlanBuilder, BuildNodePlanForwardsAttributesWithIndex)
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuResampleFwdPlanBuilder<DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::INT32>
-        patient;
+    const GpuResampleFwdPlanBuilder patient;
     const auto plan = patient.buildNodePlan(graph, graph.getNode(0));
-    const auto* typedPlan
-        = dynamic_cast<const GpuResampleFwdPlan<float, float, float, int32_t>*>(plan.get());
+    const auto* typedPlan = dynamic_cast<const GpuResampleFwdPlan*>(plan.get());
     ASSERT_NE(typedPlan, nullptr);
     expectParamsMatchProblem(typedPlan->params(), problem, /*isForward=*/true);
 }
@@ -1294,14 +1223,9 @@ TEST(TestGpuResampleFwdPlanBuilder, BuildNodePlanForwardsAttributesWithoutIndex)
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuResampleFwdPlanBuilder<DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::UNSET>
-        patient;
+    const GpuResampleFwdPlanBuilder patient;
     const auto plan = patient.buildNodePlan(graph, graph.getNode(0));
-    const auto* typedPlan
-        = dynamic_cast<const GpuResampleFwdPlan<float, float, float, int32_t>*>(plan.get());
+    const auto* typedPlan = dynamic_cast<const GpuResampleFwdPlan*>(plan.get());
     ASSERT_NE(typedPlan, nullptr);
     expectParamsMatchProblem(typedPlan->params(), problem, /*isForward=*/true);
 }
@@ -1315,35 +1239,25 @@ TEST(TestGpuResampleBwdPlanBuilder, BuildNodePlanForwardsAttributesWithIndex)
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuResampleBwdPlanBuilder<DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::INT32>
-        patient;
+    const GpuResampleBwdPlanBuilder patient;
     const auto plan = patient.buildNodePlan(graph, graph.getNode(0));
-    const auto* typedPlan
-        = dynamic_cast<const GpuResampleBwdPlan<float, float, float, int32_t>*>(plan.get());
+    const auto* typedPlan = dynamic_cast<const GpuResampleBwdPlan*>(plan.get());
     ASSERT_NE(typedPlan, nullptr);
     expectParamsMatchProblem(typedPlan->params(), problem, /*isForward=*/false);
 }
 
 TEST(TestGpuResampleBwdPlanBuilder, BuildNodePlanForwardsAttributesWithoutIndex)
 {
-    auto problem = makeAsymmetricResampleProblem(ResampleMode::AVGPOOL_EXCLUDE_PADDING);
+    const auto problem = makeAsymmetricResampleProblem(ResampleMode::AVGPOOL_EXCLUDE_PADDING);
     ASSERT_FALSE(problem.hasIndex);
     const auto builder = buildResampleGraph(
         problem, false, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::UNSET);
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuResampleBwdPlanBuilder<DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::FLOAT,
-                                    DataType::UNSET>
-        patient;
+    const GpuResampleBwdPlanBuilder patient;
     const auto plan = patient.buildNodePlan(graph, graph.getNode(0));
-    const auto* typedPlan
-        = dynamic_cast<const GpuResampleBwdPlan<float, float, float, int32_t>*>(plan.get());
+    const auto* typedPlan = dynamic_cast<const GpuResampleBwdPlan*>(plan.get());
     ASSERT_NE(typedPlan, nullptr);
     expectParamsMatchProblem(typedPlan->params(), problem, /*isForward=*/false);
 }

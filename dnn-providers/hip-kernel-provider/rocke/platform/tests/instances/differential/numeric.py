@@ -1159,6 +1159,646 @@ def run_row_config(cfg: RowCfg, arch: str = "gfx950") -> NumericResult:
 
 
 # ---------------------------------------------------------------------
+# BatchNorm2D lane (its own family: one-CTA-per-channel, not one-CTA-per-row)
+# ---------------------------------------------------------------------
+# Unlike the ROW_CONFIGS families above (grid = (M,1,1) over an (M,N) tensor),
+# batchnorm2d's grid is (C,1,1) over an (N,C,H,W) tensor -- it reduces across
+# N*H*W *per channel*, not within a row -- so it gets its own config shape and
+# runner rather than being shoehorned into RowCfg.
+#
+# Tolerance: same Welford-then-divide-by-inv_std shape as layernorm2d (a
+# single reciprocal-sqrt's relative error dominates), so it reuses
+# layernorm2d's (looser) rtol/atol rather than the tighter elementwise table.
+@dataclass(frozen=True)
+class BatchNormCfg:
+    name: str
+    n: int
+    c: int
+    h: int
+    w: int
+    dtype: str  # "f16" | "bf16"
+    training: bool = True
+    block_size: int = 64
+    vec: int = 4
+    momentum: float = 0.1
+    channels_per_block: int = 1
+    n_groups: int = 1
+    fast_reduce: bool = False
+    mean_offset: float = 0.0
+    """Shift the generated X data by this constant before the numpy
+    reference / kernel both see it. 0.0 reproduces the original narrow-band
+    input; a large value (e.g. 1000.0) exercises whether the per-thread
+    M2 = sumsq - mean*sum formula cancels catastrophically on large-offset
+    data (see the ``_offset`` configs below)."""
+
+
+# H*W no longer needs to be divisible by block_size*vec for n_groups=1 (the
+# in-kernel scalar tail handles the remainder -- see
+# rocke.instances.common.batchnorm2d's "HW scalar tail" docs); most shapes
+# below still use an exact-fit H*W=256 (block_size=64, vec=4), and the
+# "_hwtail" configs near the end deliberately pick a non-divisible H*W to
+# exercise that path. n_groups>1 (the spatial-split lever) now shares the
+# same masked-tail support, scoped to hw_threads = block_size // n_groups
+# instead of block_size -- the "_ng{N}_hwtail" configs near the end pick a
+# non-divisible H*W (7x7=49, 14x14=196) that no power-of-two hw_threads
+# can tile exactly, to exercise that path.
+BATCHNORM_CONFIGS: List[BatchNormCfg] = [
+    BatchNormCfg("bn_train_f16_2x64x16x16", 2, 64, 16, 16, "f16", training=True),
+    BatchNormCfg("bn_train_bf16_2x64x16x16", 2, 64, 16, 16, "bf16", training=True),
+    BatchNormCfg("bn_infer_f16_2x64x16x16", 2, 64, 16, 16, "f16", training=False),
+    BatchNormCfg("bn_infer_bf16_2x64x16x16", 2, 64, 16, 16, "bf16", training=False),
+    BatchNormCfg("bn_train_f16_4x128x8x32", 4, 128, 8, 32, "f16", training=True),
+    BatchNormCfg("bn_infer_bf16_4x128x8x32", 4, 128, 8, 32, "bf16", training=False),
+    # --- channels_per_block > 1 lever: fewer, bigger CTAs, same math ---
+    BatchNormCfg(
+        "bn_train_f16_2x64x16x16_cpb2",
+        2,
+        64,
+        16,
+        16,
+        "f16",
+        training=True,
+        channels_per_block=2,
+    ),
+    BatchNormCfg(
+        "bn_infer_bf16_2x64x16x16_cpb4",
+        2,
+        64,
+        16,
+        16,
+        "bf16",
+        training=False,
+        channels_per_block=4,
+    ),
+    BatchNormCfg(
+        "bn_train_bf16_4x128x8x32_cpb8",
+        4,
+        128,
+        8,
+        32,
+        "bf16",
+        training=True,
+        channels_per_block=8,
+    ),
+    # --- n_groups > 1 lever, training=False: N and H*W split across the
+    # CTA's threads simultaneously (mirrors MIOpen's spatial thread
+    # mapping) ---
+    BatchNormCfg(
+        "bn_infer_f16_4x32x16x16_ng2",
+        4,
+        32,
+        16,
+        16,
+        "f16",
+        training=False,
+        block_size=256,
+        vec=2,
+        n_groups=2,
+    ),
+    BatchNormCfg(
+        "bn_infer_bf16_4x32x16x16_ng4",
+        4,
+        32,
+        16,
+        16,
+        "bf16",
+        training=False,
+        block_size=256,
+        vec=2,
+        n_groups=4,
+    ),
+    BatchNormCfg(
+        "bn_infer_f16_4x64x16x16_cpb2_ng2",
+        4,
+        64,
+        16,
+        16,
+        "f16",
+        training=False,
+        block_size=256,
+        vec=2,
+        channels_per_block=2,
+        n_groups=2,
+    ),
+    # --- n_groups > 1 lever, training=True: each thread accumulates its own
+    # Welford partial over its (og, tid_within_row) slice, merged via the
+    # same welford_block_reduce_stable/_wave_prologue call the n_groups==1
+    # path uses -- always reloads X (no register cache) across pass 1/2 ---
+    BatchNormCfg(
+        "bn_train_f16_4x32x16x16_ng2",
+        4,
+        32,
+        16,
+        16,
+        "f16",
+        training=True,
+        block_size=256,
+        vec=2,
+        n_groups=2,
+    ),
+    BatchNormCfg(
+        "bn_train_bf16_4x32x16x16_ng4",
+        4,
+        32,
+        16,
+        16,
+        "bf16",
+        training=True,
+        block_size=256,
+        vec=2,
+        n_groups=4,
+    ),
+    BatchNormCfg(
+        "bn_train_f16_4x64x16x16_cpb2_ng2",
+        4,
+        64,
+        16,
+        16,
+        "f16",
+        training=True,
+        block_size=256,
+        vec=2,
+        channels_per_block=2,
+        n_groups=2,
+    ),
+    BatchNormCfg(
+        "bn_train_f16_4x32x16x16_ng2_fr",
+        4,
+        32,
+        16,
+        16,
+        "f16",
+        training=True,
+        block_size=128,
+        vec=2,
+        n_groups=2,
+        fast_reduce=True,
+    ),
+    # --- fast_reduce lever: training-only, wave-shuffle-first Welford merge
+    # instead of the flat block_size-wide LDS tree ---
+    BatchNormCfg(
+        "bn_train_f16_16x256x16x16_fr",
+        16,
+        256,
+        16,
+        16,
+        "f16",
+        training=True,
+        block_size=128,
+        vec=2,
+        fast_reduce=True,
+    ),
+    BatchNormCfg(
+        "bn_train_bf16_16x256x16x16_fr",
+        16,
+        256,
+        16,
+        16,
+        "bf16",
+        training=True,
+        block_size=128,
+        vec=2,
+        fast_reduce=True,
+    ),
+    BatchNormCfg(
+        "bn_train_f16_2x64x16x16_fr_sw",
+        2,
+        64,
+        16,
+        16,
+        "f16",
+        training=True,
+        block_size=64,
+        vec=4,
+        fast_reduce=True,
+    ),
+    # --- HW scalar tail: real CNN feature maps whose H*W has no divisor
+    # large enough to satisfy the old hard n_per_block % (block_size*vec)
+    # == 0 requirement (14x14=196, 24x24=576, 56x56=3136) ---
+    BatchNormCfg(
+        "bn_train_f16_1x16x14x14_hwtail",
+        1,
+        16,
+        14,
+        14,
+        "f16",
+        training=True,
+        block_size=64,
+        vec=2,
+    ),
+    BatchNormCfg(
+        "bn_infer_f16_1x16x14x14_hwtail",
+        1,
+        16,
+        14,
+        14,
+        "f16",
+        training=False,
+        block_size=64,
+        vec=2,
+    ),
+    BatchNormCfg(
+        "bn_train_bf16_1x480x24x24_hwtail",
+        1,
+        480,
+        24,
+        24,
+        "bf16",
+        training=True,
+        block_size=128,
+        vec=4,
+    ),
+    BatchNormCfg(
+        "bn_train_f16_1x144x56x56_hwtail",
+        1,
+        144,
+        56,
+        56,
+        "f16",
+        training=True,
+        block_size=256,
+        vec=4,
+    ),
+    BatchNormCfg(
+        "bn_train_f16_1x16x14x14_hwtail_cpb2",
+        1,
+        16,
+        14,
+        14,
+        "f16",
+        training=True,
+        block_size=64,
+        vec=2,
+        channels_per_block=2,
+    ),
+    BatchNormCfg(
+        "bn_train_f16_1x16x14x14_hwtail_fr",
+        1,
+        16,
+        14,
+        14,
+        "f16",
+        training=True,
+        block_size=64,
+        vec=2,
+        fast_reduce=True,
+    ),
+    BatchNormCfg(
+        "bn_train_f16_2x16x14x14_hwtail",
+        2,
+        16,
+        14,
+        14,
+        "f16",
+        training=True,
+        block_size=64,
+        vec=2,
+    ),
+    # --- n_groups > 1 masked tail: HW does not divide hw_threads*vec
+    # exactly (7x7=49 pure tail, 14x14=196 mixed main+tail) ---
+    BatchNormCfg(
+        "bn_train_f16_4x4x7x7_ng4_hwtail",
+        4,
+        4,
+        7,
+        7,
+        "f16",
+        training=True,
+        block_size=256,
+        vec=2,
+        n_groups=4,
+    ),
+    BatchNormCfg(
+        "bn_train_f16_4x4x14x14_ng4_hwtail",
+        4,
+        4,
+        14,
+        14,
+        "f16",
+        training=True,
+        block_size=256,
+        vec=2,
+        n_groups=4,
+    ),
+    BatchNormCfg(
+        "bn_infer_f16_4x4x7x7_ng4_hwtail",
+        4,
+        4,
+        7,
+        7,
+        "f16",
+        training=False,
+        block_size=256,
+        vec=2,
+        n_groups=4,
+    ),
+    BatchNormCfg(
+        "bn_train_f16_4x4x7x7_cpb2_ng2_hwtail",
+        4,
+        4,
+        7,
+        7,
+        "f16",
+        training=True,
+        block_size=256,
+        vec=2,
+        channels_per_block=2,
+        n_groups=2,
+    ),
+    BatchNormCfg(
+        "bn_train_f16_4x4x7x7_ng2_hwtail_fr",
+        4,
+        4,
+        7,
+        7,
+        "f16",
+        training=True,
+        block_size=128,
+        vec=2,
+        n_groups=2,
+        fast_reduce=True,
+    ),
+    BatchNormCfg(
+        "bn_train_bf16_4x4x7x7_ng4_hwtail",
+        4,
+        4,
+        7,
+        7,
+        "bf16",
+        training=True,
+        block_size=256,
+        vec=2,
+        n_groups=4,
+    ),
+    # --- RunningVar Bessel-correction regression (N7): momentum=1.0
+    # eliminates the old-value blend, isolating the unbiased-variance
+    # factor. Each config is sized so the PER-THREAD reduction count
+    # (elems_per_thread, what the old buggy code divided by) is tiny (2)
+    # while the TRUE per-channel count (N*H*W, what the fix divides by) is
+    # two orders of magnitude larger -- the old bug's factor (2/1 = 2.0)
+    # vs. the correct factor (~1.0005) differ by ~100%, far past this
+    # family's loose tolerance, so this fails loudly without the fix and
+    # passes cleanly with it. ---
+    BatchNormCfg(
+        "bn_train_f16_1x8x32x64_momentum1_smallcount",
+        1,
+        8,
+        32,
+        64,
+        "f16",
+        training=True,
+        block_size=1024,
+        vec=2,
+        momentum=1.0,
+    ),
+    BatchNormCfg(
+        "bn_train_f16_8x4x4x8_ng8_momentum1_smallcount",
+        8,
+        4,
+        4,
+        8,
+        "f16",
+        training=True,
+        block_size=128,
+        vec=2,
+        n_groups=8,
+        momentum=1.0,
+    ),
+    # --- Welford M2 catastrophic-cancellation regression (N2): X sits far
+    # from zero (mean_offset ~= 1000, stdev ~= 0.5), where the naive
+    # M2 = sumsq - mean*sum formula loses precision unless the per-channel
+    # x0 shift is applied first. ---
+    BatchNormCfg(
+        "bn_train_f16_2x64x16x16_offset",
+        2,
+        64,
+        16,
+        16,
+        "f16",
+        training=True,
+        mean_offset=1000.0,
+    ),
+    BatchNormCfg(
+        "bn_train_f16_4x32x16x16_ng2_offset",
+        4,
+        32,
+        16,
+        16,
+        "f16",
+        training=True,
+        block_size=256,
+        vec=2,
+        n_groups=2,
+        mean_offset=1000.0,
+    ),
+]
+
+_BATCHNORM_TOL = Tol(rtol=2e-1, atol=1e-1)
+
+
+def _compare_np(out, ref, tol: Tol) -> Tuple[float, float, float]:
+    """numpy twin of :func:`_compare`: (max_abs_diff, max_rel_diff, worst
+    allclose margin) of host ``out`` against ``ref``, both float64."""
+    out = np.asarray(out, dtype=np.float64)
+    ref = np.asarray(ref, dtype=np.float64)
+    diff = np.abs(out - ref)
+    max_abs = float(diff.max())
+    max_rel = float((diff / np.maximum(np.abs(ref), 1e-12)).max())
+    margin = float((diff - (tol.atol + tol.rtol * np.abs(ref))).max())
+    return max_abs, max_rel, margin
+
+
+def _bn_reference(x_ref, gamma, beta, mean, var, eps: float):
+    """Per-channel batchnorm of an NCHW ``x_ref`` (see the shared reference)."""
+    from rocke.numeric.references import batchnorm2d_reference
+
+    return batchnorm2d_reference(x_ref, gamma, beta, eps, mean=mean, var=var)
+
+
+def run_batchnorm_config(cfg: BatchNormCfg, arch: str = "gfx950") -> NumericResult:
+    """Build+launch one batchnorm2d instance, compare vs a numpy reference.
+
+    Training mode also checks the updated RunningMean/RunningVar against the
+    expected EMA update -- the kernel writes those in place, same buffers
+    passed in as inputs.
+    """
+    from rocke.core.arch import ArchTarget as _ArchTarget
+    from rocke.helpers.compile import compile_kernel
+    from rocke.instances.common.batchnorm2d import (
+        BatchNorm2DSpec,
+        batchnorm2d_grid,
+        batchnorm2d_signature,
+        build_batchnorm2d,
+        is_valid_spec,
+    )
+    from rocke.numeric.storage import decode, encode
+    from rocke.runtime.device_array import DeviceArray
+    from rocke.runtime.launcher import (
+        KernelLauncher,
+        LaunchConfig,
+        synchronize_and_release,
+    )
+
+    tol_key = _ELEM_TOL_KEY.get(cfg.dtype, cfg.dtype)
+    res = NumericResult(
+        family="batchnorm2d",
+        name=cfg.name,
+        status="GREEN",
+        dtype=tol_key,
+        shape=(cfg.n, cfg.c, cfg.h, cfg.w),
+    )
+    tol = _BATCHNORM_TOL
+    res.rtol, res.atol = tol.rtol, tol.atol
+
+    eps = 1e-5
+    _wave = _ArchTarget.from_gfx(arch).wave_size
+
+    spec = BatchNorm2DSpec(
+        n=cfg.n,
+        c=cfg.c,
+        h=cfg.h,
+        w=cfg.w,
+        block_size=cfg.block_size,
+        vec=cfg.vec,
+        dtype=cfg.dtype,
+        training=cfg.training,
+        channels_per_block=cfg.channels_per_block,
+        n_groups=cfg.n_groups,
+        fast_reduce=cfg.fast_reduce,
+        wave_size=_wave,
+    )
+    ok, reason = is_valid_spec(spec, arch=arch)
+    if not ok:
+        res.status = "REJECTED"
+        res.detail = f"is_valid_spec: {reason}"
+        return res
+
+    try:
+        kern = build_batchnorm2d(spec, arch=arch)
+        art = compile_kernel(kern, arch=arch)
+    except Exception as e:  # noqa: BLE001
+        res.status = "BUILD_FAIL"
+        res.detail = f"build/compile raised: {e}"
+        return res
+    res.extra["kernel_name"] = art.kernel_name
+    res.extra["hsaco_bytes"] = art.hsaco_bytes
+
+    # --- deterministic inputs + numpy reference (f64) ---
+    rng = np.random.default_rng(0xC0FFEE)
+    x_host = encode(
+        rng.standard_normal((cfg.n, cfg.c, cfg.h, cfg.w)) * 0.5 + cfg.mean_offset,
+        tol_key,
+    )
+    gamma_host = encode(rng.standard_normal(cfg.c) * 0.1 + 1.0, tol_key)
+    beta_host = encode(rng.standard_normal(cfg.c) * 0.1, tol_key)
+    x_ref = decode(x_host, tol_key).astype(np.float64)
+    gamma_ref = decode(gamma_host, tol_key).astype(np.float64)
+    beta_ref = decode(beta_host, tol_key).astype(np.float64)
+    X = DeviceArray(x_host, tol_key)
+    Gamma = DeviceArray(gamma_host, tol_key)
+    Beta = DeviceArray(beta_host, tol_key)
+    # NaN-filled, not zeroed: an element the kernel never writes then fails
+    # the comparison (NaN margin is not finite) instead of matching a
+    # near-zero reference.
+    Y = DeviceArray(encode(np.full(x_host.shape, np.nan), tol_key), tol_key)
+
+    # RunningMean/RunningVar are always f32 buffers. Training mode starts
+    # from an arbitrary prior (not zeros/ones -- that would hide an EMA bug
+    # where the kernel just stored the batch stat verbatim) and the kernel
+    # updates them in place; inference mode supplies them as pure inputs.
+    if cfg.training:
+        running_mean_in = (rng.standard_normal(cfg.c) * 0.3).astype(np.float32)
+        running_var_in = (rng.random(cfg.c) * 0.5 + 0.75).astype(np.float32)
+    else:
+        running_mean_in = (rng.standard_normal(cfg.c) * 0.2).astype(np.float32)
+        running_var_in = (rng.random(cfg.c) * 0.5 + 0.5).astype(np.float32)
+    RunningMean = DeviceArray(running_mean_in.copy())
+    RunningVar = DeviceArray(running_var_in.copy())
+
+    batch_mean = x_ref.mean(axis=(0, 2, 3))
+    batch_var = ((x_ref - batch_mean[None, :, None, None]) ** 2).mean(axis=(0, 2, 3))
+    if cfg.training:
+        mean_use, var_use = batch_mean, batch_var
+        # RunningVar tracks the UNBIASED (Bessel-corrected) batch variance,
+        # same as PyTorch/MIOpen -- normalization itself still uses the
+        # biased `batch_var` above (`var_use`), only the EMA fed into
+        # RunningVar is rescaled by n/(n-1) (n = N*H*W).
+        n = cfg.n * cfg.h * cfg.w
+        batch_var_unbiased = batch_var * (n / (n - 1)) if n > 1 else batch_var
+        ref_running_mean = (
+            1.0 - cfg.momentum
+        ) * running_mean_in + cfg.momentum * batch_mean
+        ref_running_var = (
+            1.0 - cfg.momentum
+        ) * running_var_in + cfg.momentum * batch_var_unbiased
+    else:
+        mean_use, var_use = running_mean_in, running_var_in
+
+    ref = _bn_reference(x_ref, gamma_ref, beta_ref, mean_use, var_use, eps)
+
+    grid = batchnorm2d_grid(cfg.c, spec)
+    block = (spec.block_size, 1, 1)
+    sig = batchnorm2d_signature(spec)
+    values: Dict[str, Any] = {
+        "X": X,
+        "Gamma": Gamma,
+        "Beta": Beta,
+        "Y": Y,
+        "RunningMean": RunningMean,
+        "RunningVar": RunningVar,
+        "N": cfg.n,
+        "C": cfg.c,
+        "H": cfg.h,
+        "W": cfg.w,
+        "eps": eps,
+        "momentum": cfg.momentum,
+    }
+
+    try:
+        launcher = KernelLauncher(
+            hsaco=art.hsaco, kernel_name=art.kernel_name, signature=sig
+        )
+        launcher(values, config=LaunchConfig(grid=grid, block=block, fence=True))
+        synchronize_and_release()
+    except Exception as e:  # noqa: BLE001
+        res.status = "LAUNCH_FAIL"
+        res.detail = f"launch raised: {e}"
+        return res
+
+    max_abs, max_rel, margin = _compare_np(decode(Y.values(), tol_key), ref, tol)
+    res.max_abs_diff = max_abs
+    res.max_rel_diff = max_rel
+    res.margin = margin
+    status_ok = margin <= 0.0 and math.isfinite(margin)
+
+    rm_margin = rv_margin = 0.0
+    if cfg.training:
+        _, _, rm_margin = _compare_np(RunningMean.values(), ref_running_mean, tol)
+        _, _, rv_margin = _compare_np(RunningVar.values(), ref_running_var, tol)
+        res.extra["running_mean_margin"] = rm_margin
+        res.extra["running_var_margin"] = rv_margin
+        status_ok = (
+            status_ok
+            and rm_margin <= 0.0
+            and rv_margin <= 0.0
+            and math.isfinite(rm_margin)
+            and math.isfinite(rv_margin)
+        )
+
+    res.status = "GREEN" if status_ok else "DRIFT"
+    res.detail = (
+        f"train={cfg.training} grid={grid} block={block} "
+        f"max_abs={max_abs:.3e} max_rel={max_rel:.3e} margin={margin:.3e}"
+        + (
+            f" running_mean_margin={rm_margin:.3e} running_var_margin={rv_margin:.3e}"
+            if cfg.training
+            else ""
+        )
+    )
+    return res
+
+
+# ---------------------------------------------------------------------
 # Driver
 # ---------------------------------------------------------------------
 def _check_gpu() -> Optional[str]:
@@ -1183,6 +1823,231 @@ def _check_gpu() -> Optional[str]:
     return None
 
 
+@dataclass(frozen=True)
+class BatchNormSplitCfg:
+    """One cross-CTA spatial-split batchnorm2d config (N13): kernel A
+    (:func:`build_batchnorm2d_reduce_partial`) then kernel B
+    (:func:`build_batchnorm2d_combine_apply`), sharing one Workspace
+    buffer, compared against the same numpy reference shape
+    :func:`run_batchnorm_config` uses. Training-only, momentum=0.1 and
+    mean_offset=0.0 fixed (the split path shares build_batchnorm2d's x0
+    shift and RunningVar fix; it does not need its own momentum/offset
+    matrix, just one config per lever to prove the two-kernel wiring and
+    numerics work end-to-end)."""
+
+    name: str
+    n: int
+    c: int
+    h: int
+    w: int
+    split_hw: int
+    dtype: str = "f16"
+    block_size: int = 256
+    vec: int = 4
+    momentum: float = 0.1
+    channels_per_block: int = 1
+    fast_reduce: bool = False
+
+
+BATCHNORM_SPLIT_CONFIGS: List[BatchNormSplitCfg] = [
+    BatchNormSplitCfg("bn_split_f16_1x16x64x64_split4", 1, 16, 64, 64, split_hw=4),
+    BatchNormSplitCfg(
+        "bn_split_f16_1x16x64x64_split4_cpb2",
+        1,
+        16,
+        64,
+        64,
+        split_hw=4,
+        channels_per_block=2,
+    ),
+    # H*W=4096 not evenly divided by split_hw=3 -- exercises the masked,
+    # variable-length last split (hw_chunk vs. the true HW remainder).
+    BatchNormSplitCfg("bn_split_f16_1x8x64x64_split3_uneven", 1, 8, 64, 64, split_hw=3),
+]
+
+
+def run_batchnorm_split_config(
+    cfg: BatchNormSplitCfg, arch: str = "gfx950"
+) -> NumericResult:
+    """Build+launch both halves of the cross-CTA split-reduction pair,
+    sharing one Workspace buffer, and compare against the same numpy
+    reference :func:`run_batchnorm_config` uses for the single-kernel path.
+    """
+    from rocke.core.arch import ArchTarget as _ArchTarget
+    from rocke.helpers.compile import compile_kernel
+    from rocke.instances.common.batchnorm2d import (
+        BatchNorm2DSplitSpec,
+        batchnorm2d_combine_apply_grid,
+        batchnorm2d_reduce_partial_grid,
+        batchnorm2d_split_signature,
+        batchnorm2d_split_workspace_floats,
+        build_batchnorm2d_combine_apply,
+        build_batchnorm2d_reduce_partial,
+        is_valid_split_spec,
+    )
+    from rocke.numeric.storage import decode, encode
+    from rocke.runtime.device_array import DeviceArray
+    from rocke.runtime.launcher import (
+        KernelLauncher,
+        LaunchConfig,
+        synchronize_and_release,
+    )
+
+    tol_key = _ELEM_TOL_KEY.get(cfg.dtype, cfg.dtype)
+    res = NumericResult(
+        family="batchnorm2d_split",
+        name=cfg.name,
+        status="GREEN",
+        dtype=tol_key,
+        shape=(cfg.n, cfg.c, cfg.h, cfg.w),
+    )
+    tol = _BATCHNORM_TOL
+    res.rtol, res.atol = tol.rtol, tol.atol
+
+    eps = 1e-5
+    _wave = _ArchTarget.from_gfx(arch).wave_size
+
+    spec = BatchNorm2DSplitSpec(
+        n=cfg.n,
+        c=cfg.c,
+        h=cfg.h,
+        w=cfg.w,
+        split_hw=cfg.split_hw,
+        block_size=cfg.block_size,
+        vec=cfg.vec,
+        dtype=cfg.dtype,
+        channels_per_block=cfg.channels_per_block,
+        fast_reduce=cfg.fast_reduce,
+        wave_size=_wave,
+    )
+    ok, reason = is_valid_split_spec(spec, arch=arch)
+    if not ok:
+        res.status = "REJECTED"
+        res.detail = f"is_valid_split_spec: {reason}"
+        return res
+
+    try:
+        reduce_kern = build_batchnorm2d_reduce_partial(spec, arch=arch)
+        reduce_art = compile_kernel(reduce_kern, arch=arch)
+        combine_kern = build_batchnorm2d_combine_apply(spec, arch=arch)
+        combine_art = compile_kernel(combine_kern, arch=arch)
+    except Exception as e:  # noqa: BLE001
+        res.status = "BUILD_FAIL"
+        res.detail = f"build/compile raised: {e}"
+        return res
+    res.extra["kernel_name"] = f"{reduce_art.kernel_name}+{combine_art.kernel_name}"
+    res.extra["hsaco_bytes"] = reduce_art.hsaco_bytes + combine_art.hsaco_bytes
+
+    rng = np.random.default_rng(0xC0FFEE)
+    x_host = encode(rng.standard_normal((cfg.n, cfg.c, cfg.h, cfg.w)) * 0.5, tol_key)
+    gamma_host = encode(rng.standard_normal(cfg.c) * 0.1 + 1.0, tol_key)
+    beta_host = encode(rng.standard_normal(cfg.c) * 0.1, tol_key)
+    x_ref = decode(x_host, tol_key).astype(np.float64)
+    gamma_ref = decode(gamma_host, tol_key).astype(np.float64)
+    beta_ref = decode(beta_host, tol_key).astype(np.float64)
+    X = DeviceArray(x_host, tol_key)
+    Gamma = DeviceArray(gamma_host, tol_key)
+    Beta = DeviceArray(beta_host, tol_key)
+    # NaN-filled, not zeroed: an element the kernel never writes then fails
+    # the comparison (NaN margin is not finite) instead of matching a
+    # near-zero reference.
+    Y = DeviceArray(encode(np.full(x_host.shape, np.nan), tol_key), tol_key)
+    Workspace = DeviceArray.zeros((batchnorm2d_split_workspace_floats(spec),), "fp32")
+
+    running_mean_in = (rng.standard_normal(cfg.c) * 0.3).astype(np.float32)
+    running_var_in = (rng.random(cfg.c) * 0.5 + 0.75).astype(np.float32)
+    RunningMean = DeviceArray(running_mean_in.copy())
+    RunningVar = DeviceArray(running_var_in.copy())
+
+    batch_mean = x_ref.mean(axis=(0, 2, 3))
+    batch_var = ((x_ref - batch_mean[None, :, None, None]) ** 2).mean(axis=(0, 2, 3))
+    n = cfg.n * cfg.h * cfg.w
+    batch_var_unbiased = batch_var * (n / (n - 1)) if n > 1 else batch_var
+    ref_running_mean = (
+        1.0 - cfg.momentum
+    ) * running_mean_in + cfg.momentum * batch_mean
+    ref_running_var = (
+        1.0 - cfg.momentum
+    ) * running_var_in + cfg.momentum * batch_var_unbiased
+    ref = _bn_reference(x_ref, gamma_ref, beta_ref, batch_mean, batch_var, eps)
+
+    reduce_grid = batchnorm2d_reduce_partial_grid(cfg.c, spec)
+    combine_grid = batchnorm2d_combine_apply_grid(cfg.c, spec)
+    block = (spec.block_size, 1, 1)
+    reduce_sig = batchnorm2d_split_signature(spec, kind="reduce")
+    combine_sig = batchnorm2d_split_signature(spec, kind="combine")
+
+    try:
+        reduce_launcher = KernelLauncher(
+            hsaco=reduce_art.hsaco,
+            kernel_name=reduce_art.kernel_name,
+            signature=reduce_sig,
+        )
+        reduce_launcher(
+            {
+                "X": X,
+                "Workspace": Workspace,
+                "N": cfg.n,
+                "C": cfg.c,
+                "H": cfg.h,
+                "W": cfg.w,
+            },
+            config=LaunchConfig(grid=reduce_grid, block=block, fence=True),
+        )
+        combine_launcher = KernelLauncher(
+            hsaco=combine_art.hsaco,
+            kernel_name=combine_art.kernel_name,
+            signature=combine_sig,
+        )
+        combine_launcher(
+            {
+                "X": X,
+                "Workspace": Workspace,
+                "Gamma": Gamma,
+                "Beta": Beta,
+                "Y": Y,
+                "RunningMean": RunningMean,
+                "RunningVar": RunningVar,
+                "N": cfg.n,
+                "C": cfg.c,
+                "H": cfg.h,
+                "W": cfg.w,
+                "eps": eps,
+                "momentum": cfg.momentum,
+            },
+            config=LaunchConfig(grid=combine_grid, block=block, fence=True),
+        )
+        synchronize_and_release()
+    except Exception as e:  # noqa: BLE001
+        res.status = "LAUNCH_FAIL"
+        res.detail = f"launch raised: {e}"
+        return res
+
+    max_abs, max_rel, margin = _compare_np(decode(Y.values(), tol_key), ref, tol)
+    res.max_abs_diff = max_abs
+    res.max_rel_diff = max_rel
+    res.margin = margin
+    _, _, rm_margin = _compare_np(RunningMean.values(), ref_running_mean, tol)
+    _, _, rv_margin = _compare_np(RunningVar.values(), ref_running_var, tol)
+    res.extra["running_mean_margin"] = rm_margin
+    res.extra["running_var_margin"] = rv_margin
+    status_ok = (
+        margin <= 0.0
+        and rm_margin <= 0.0
+        and rv_margin <= 0.0
+        and math.isfinite(margin)
+        and math.isfinite(rm_margin)
+        and math.isfinite(rv_margin)
+    )
+    res.status = "GREEN" if status_ok else "DRIFT"
+    res.detail = (
+        f"grid={reduce_grid}+{combine_grid} block={block} "
+        f"max_abs={max_abs:.3e} max_rel={max_rel:.3e} margin={margin:.3e} "
+        f"running_mean_margin={rm_margin:.3e} running_var_margin={rv_margin:.3e}"
+    )
+    return res
+
+
 def run_all(arch: str = "gfx950", only: str = "") -> List[NumericResult]:
     results: List[NumericResult] = []
     subs = [s for s in only.split(",") if s]
@@ -1203,6 +2068,12 @@ def run_all(arch: str = "gfx950", only: str = "") -> List[NumericResult]:
     for cfg in ROW_CONFIGS:
         if want(cfg.family, cfg.name):
             results.append(run_row_config(cfg, arch=arch))
+    for cfg in BATCHNORM_CONFIGS:
+        if want("batchnorm2d", cfg.name):
+            results.append(run_batchnorm_config(cfg, arch=arch))
+    for cfg in BATCHNORM_SPLIT_CONFIGS:
+        if want("batchnorm2d_split", cfg.name):
+            results.append(run_batchnorm_split_config(cfg, arch=arch))
     return results
 
 
