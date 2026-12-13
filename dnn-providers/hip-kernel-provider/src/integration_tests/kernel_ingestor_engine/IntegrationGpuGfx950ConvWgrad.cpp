@@ -22,6 +22,7 @@
 #include <hipdnn_plugin_sdk/ArchMatch.hpp>
 
 #include <hipdnn_data_sdk/types.hpp>
+#include <hipdnn_data_sdk/utilities/Workspace.hpp>
 
 #include "../IntegrationGraphVerificationHarness.hpp"
 
@@ -30,20 +31,30 @@
 /// graph through the hipDNN frontend, pins a plan on this engine with explicit knobs (so
 /// the heuristic's own ranking cannot hide a wrong pick), executes it, and checks the
 /// result against CpuReferenceGraphExecutor (ConvolutionWrwAttributes is already wired
-/// into it -- no hand-written reference is needed). Three shapes exercise the engine's
-/// three structurally distinct plan shapes: a single-stage implicit-GEMM kernel writing
-/// dW directly, a folded direct depthwise pipeline (a kernel that stores partial slots
-/// into a scratch workspace, then direct_wgrad_fold sums them into dW), and a two-stage
-/// implicit-GEMM pipeline (an f32-atomic-add kernel into a scratch workspace, then
-/// direct_wgrad_reduce folds its replicas and casts into dW). The workspace is poisoned
-/// with a nonzero pattern before every execute, so a plan that forgot to zero or fully
-/// overwrite its scratch before reading it back fails instead of passing by accident on a
-/// freshly allocated (and incidentally zero) buffer. Two more implicit-GEMM cases cover a
-/// grouped problem and an atomic-epilogue catalog row the split-K resolver launches at
-/// degree 1, which must zero dW before it accumulates. A dense direct_wgrad_tiled case
-/// covers the fp32-dW mode: the kernel atomic-adds fp32 into a zeroed workspace and the
-/// one-replica direct_wgrad_reduce casts it into dW. The last case captures execute()
-/// into a HIP graph and replays it, which the UED's supports_graph_capture note rests on.
+/// into it -- no hand-written reference is needed). Every case runs once per packaged
+/// dtype (fp16 and bf16).
+///
+/// The cases cover each plan shape the engine builds: a single-stage implicit-GEMM kernel
+/// writing dW directly; a two-stage implicit-GEMM pipeline (an f32-atomic-add kernel into
+/// a scratch workspace, then direct_wgrad_reduce folds its replicas and casts into dW); a
+/// grouped implicit-GEMM problem; an atomic-epilogue catalog row the split-K resolver
+/// launches at degree 1, which must zero dW before it accumulates; the folded direct
+/// pipelines (a kernel that stores partial slots into a scratch workspace, then
+/// direct_wgrad_fold sums them into dW) for a depthwise shape and, on a grouped shape with
+/// eight channels per group, for the gather and grouped-MFMA families; and
+/// direct_wgrad_tiled in each mode the catalog ships -- dw16 (the kernel stores the
+/// native-width dW itself) and the two wide-dW modes (the kernel adds, or with one_split
+/// stores, fp32 into a zeroed workspace, and the one-replica direct_wgrad_reduce casts it
+/// into dW). The last case captures execute() into a HIP graph and replays it, which the
+/// UED's supports_graph_capture note rests on.
+///
+/// Every case runs its plan twice. The first run uses the harness's own buffers, with the
+/// workspace poisoned before the execute, so a plan that forgot to zero or fully overwrite
+/// its scratch fails instead of passing on a freshly allocated (and incidentally zero)
+/// buffer. The second run binds dW and the workspace to buffers of their exact size plus a
+/// trailing guard region, all filled with a poison pattern, and checks the result again and
+/// that no guard byte changed: a kernel writing past the end of either buffer (an fp32 store
+/// into the 2-byte dW, say) fails there.
 namespace hip_kernel_provider::kernel_ingestor_engine::integration
 {
 
@@ -62,6 +73,10 @@ constexpr const char* SPLIT_K_KNOB = "split_k";
 constexpr const char* TWO_STAGE_KNOB = "two_stage";
 constexpr const char* DW16_KNOB = "dw16";
 constexpr const char* ONE_SPLIT_KNOB = "one_split";
+/// Only direct_wgrad_gather instances carry gather_grouped=1, and only
+/// direct_wgrad_grouped_mfma ones a nonzero wave_q4, so each knob pins its family.
+constexpr const char* GATHER_GROUPED_KNOB = "gather_grouped";
+constexpr const char* WAVE_Q4_KNOB = "wave_q4";
 constexpr int64_t IMPLICIT_GEMM_FAMILY = 0;
 constexpr int64_t DIRECT_FAMILY = 1;
 
@@ -69,9 +84,53 @@ constexpr int64_t DY_UID = 1;
 constexpr int64_t X_UID = 2;
 constexpr int64_t DW_UID = 3;
 
-/// The workspace poison byte: neither a valid fp16/bf16 zero nor a quiet pattern a stray
-/// add would leave alone.
-constexpr unsigned char WORKSPACE_POISON = 0xAA;
+/// The poison byte of workspaces, guarded dW buffers and guard regions. Repeated, it reads
+/// as a large finite value at every width the engine's buffers hold (fp32 0x7B7B7B7B,
+/// fp16/bf16 0x7B7B), so a plan that accumulates onto it instead of zeroing first, or
+/// leaves part of dW unwritten, fails the comparison. (A pattern such as 0xAA reads as a
+/// tiny fp32 or bf16 value and would hide a missing zero-fill.)
+constexpr unsigned char POISON = 0x7B;
+/// Bytes of guard after each guarded buffer.
+constexpr size_t GUARD_BYTES = 4096;
+
+/// A device buffer of @p bytes followed by GUARD_BYTES of guard, all poisoned.
+class GuardedDeviceBuffer
+{
+public:
+    GuardedDeviceBuffer(size_t bytes, hipStream_t stream)
+        : _bytes(bytes)
+        , _storage(bytes + GUARD_BYTES)
+    {
+        EXPECT_EQ(hipMemsetAsync(_storage.get(), POISON, bytes + GUARD_BYTES, stream), hipSuccess);
+        EXPECT_EQ(hipStreamSynchronize(stream), hipSuccess);
+    }
+
+    void* get() const
+    {
+        return _storage.get();
+    }
+
+    /// How many guard bytes no longer hold the poison byte.
+    size_t corruptedGuardBytes() const
+    {
+        std::vector<unsigned char> guard(GUARD_BYTES);
+        EXPECT_EQ(hipMemcpy(guard.data(),
+                            static_cast<const char*>(_storage.get()) + _bytes,
+                            GUARD_BYTES,
+                            hipMemcpyDeviceToHost),
+                  hipSuccess);
+        size_t corrupted = 0;
+        for(const auto byte : guard)
+        {
+            corrupted += byte != POISON ? 1 : 0;
+        }
+        return corrupted;
+    }
+
+private:
+    size_t _bytes;
+    hipdnn_data_sdk::utilities::Workspace<> _storage;
+};
 
 struct WgradProblem
 {
@@ -171,13 +230,54 @@ WgradProblem denseTiledProblem()
     return problem;
 }
 
+/// A depthwise (cpg=kpg=1) stride-2 shape: its direct candidates are the folded depthwise
+/// families.
+WgradProblem depthwiseProblem()
+{
+    WgradProblem problem;
+    problem.c = 16;
+    problem.k = 16;
+    problem.groups = 16;
+    problem.hi = 16;
+    problem.wi = 16;
+    problem.strideH = 2;
+    problem.strideW = 2;
+    return problem;
+}
+
+/// A grouped shape with eight channels per group (cpg=kpg=8), which the gather and
+/// grouped-MFMA folded families serve: their fold sums KH*KW*cpg taps per output.
+WgradProblem grouped8Problem()
+{
+    WgradProblem problem;
+    problem.c = 64;
+    problem.k = 64;
+    problem.groups = 8;
+    return problem;
+}
+
+/// A wide dW (C=K=256) on a short reduction, where the split-K resolver launches the
+/// atomic-epilogue catalog rows at degree 1.
+WgradProblem wideProblem()
+{
+    WgradProblem problem;
+    problem.c = 256;
+    problem.k = 256;
+    return problem;
+}
+
+std::string dtypeName(const ::testing::TestParamInfo<DataType>& info)
+{
+    return info.param == DataType::BFLOAT16 ? "Bfp16" : "Fp16";
+}
+
 } // namespace
 
 class IntegrationGpuGfx950ConvWgrad
-    : public IntegrationGraphVerificationHarness<hipdnn_data_sdk::types::half, int>
+    : public IntegrationGraphVerificationHarness<hipdnn_data_sdk::types::half, DataType>
 {
 protected:
-    using Base = IntegrationGraphVerificationHarness<hipdnn_data_sdk::types::half, int>;
+    using Base = IntegrationGraphVerificationHarness<hipdnn_data_sdk::types::half, DataType>;
 
     void SetUp() override
     {
@@ -200,16 +300,84 @@ protected:
         return hipdnn_data_sdk::utilities::engineNameToId(ENGINE_NAME);
     }
 
+    static DataType dtype()
+    {
+        return GetParam();
+    }
+
+    /// Registers the dW validator for @p problem at this case's dtype. The harness counts
+    /// tolerance in epsilons of its fp16 element type; bf16 keeps 3 fewer mantissa bits, so
+    /// the same K-term budget is 8 times as many fp16 epsilons.
+    void registerValidators(GraphVerificationContext& context, const WgradProblem& problem)
+    {
+        const float scale = dtype() == DataType::BFLOAT16 ? 8.0f : 1.0f;
+        registerValidatorsForOutputs(context, problem.termCount() * scale);
+    }
+
     /// Fills the workspace with a nonzero pattern before every execute, so a plan that
     /// reads its scratch before fully overwriting or zeroing it (the two-stage reduce's
-    /// atomic-add stage, the folded direct variants' fold stage) fails instead of
-    /// passing by accident on a freshly allocated buffer that happens to start at zero.
+    /// atomic-add stage, the folded direct variants' fold stage, the wide-dW tiled cast)
+    /// fails instead of passing by accident on a freshly allocated buffer that happens to
+    /// start at zero.
     void prepareWorkspace(void* workspace, size_t bytes) override
     {
         if(bytes > 0)
         {
-            ASSERT_EQ(hipMemsetAsync(workspace, WORKSPACE_POISON, bytes, _stream), hipSuccess);
+            ASSERT_EQ(hipMemsetAsync(workspace, POISON, bytes, _stream), hipSuccess);
             ASSERT_EQ(hipStreamSynchronize(_stream), hipSuccess);
+        }
+    }
+
+    /// Builds @p problem's graph at this case's dtype, pins its plan on this engine with
+    /// @p knobs, runs it through the harness (checking dW against the CPU reference), then
+    /// runs it again over guarded buffers (executeGuarded).
+    void verifyPinned(const WgradProblem& problem,
+                      const std::vector<KnobSetting>& knobs,
+                      unsigned int seed)
+    {
+        const auto graph = buildWgradGraph(dtype(), problem);
+        ASSERT_NO_FATAL_FAILURE(buildPlansForEngine(*graph, engineId(), knobs));
+        GraphVerificationContext context(*graph);
+        registerValidators(context, problem);
+        VerificationRun run;
+        ASSERT_NO_FATAL_FAILURE(prepareVerification(context, seed, run));
+        ASSERT_NO_FATAL_FAILURE(executeAndValidate(run, *graph, _handle));
+        ASSERT_NO_FATAL_FAILURE(executeGuarded(*graph, run));
+    }
+
+    /// Runs the built plan with dW and the workspace bound to buffers of their exact size
+    /// followed by a guard region, every byte poisoned, then checks dW against the run's
+    /// reference and that neither guard region changed.
+    void executeGuarded(Graph& graph, VerificationRun& run)
+    {
+        int64_t workspaceSize = 0;
+        auto result = graph.get_workspace_size(workspaceSize);
+        ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
+        const GuardedDeviceBuffer workspace(static_cast<size_t>(workspaceSize), _stream);
+
+        auto& dwTensor = run.gpuBundle.getTensor(DW_UID);
+        const size_t dwBytes = dwTensor.elementSpace() * dwTensor.elementSize();
+        const GuardedDeviceBuffer dw(dwBytes, _stream);
+
+        auto variantPack = run.gpuBundle.toDeviceVariantPack();
+        variantPack[DW_UID] = dw.get();
+        result = graph.execute(_handle, variantPack, workspace.get());
+        ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
+        ASSERT_EQ(hipStreamSynchronize(_stream), hipSuccess);
+
+        EXPECT_EQ(workspace.corruptedGuardBytes(), 0U)
+            << "a step wrote past the end of the " << workspaceSize << "-byte workspace";
+        EXPECT_EQ(dw.corruptedGuardBytes(), 0U)
+            << "a step wrote past the end of the " << dwBytes << "-byte dW";
+
+        ASSERT_EQ(hipMemcpy(dwTensor.rawDeviceData(), dw.get(), dwBytes, hipMemcpyDeviceToDevice),
+                  hipSuccess);
+        dwTensor.markDeviceModified();
+        for(const auto& output : run.outputs)
+        {
+            EXPECT_TRUE(output.validator->allClose(*run.cpuBundle.tensors.at(output.uid),
+                                                   *run.gpuBundle.tensors.at(output.uid)))
+                << "guarded run mismatch in tensor " << output.name;
         }
     }
 
@@ -267,140 +435,127 @@ protected:
 
 TEST_P(IntegrationGpuGfx950ConvWgrad, DenseImplicitGemmSingleStageMatchesCpuReference)
 {
-    const WgradProblem problem;
-    const auto graph = buildWgradGraph(DataType::HALF, problem);
     // split_k=1 pins the plain write-once epilogue, so this case proves the implicit-GEMM
-    // kernel itself, independent of the atomic/reduce machinery the other two cases cover.
-    const std::vector<KnobSetting> knobs{KnobSetting(KERNEL_FAMILY_KNOB, IMPLICIT_GEMM_FAMILY),
-                                         KnobSetting(TWO_STAGE_KNOB, int64_t{0}),
-                                         KnobSetting(SPLIT_K_KNOB, int64_t{1})};
-    ASSERT_NO_FATAL_FAILURE(buildPlansForEngine(*graph, engineId(), knobs));
-
-    GraphVerificationContext context(*graph);
-    registerValidatorsForOutputs(context, problem.termCount());
-    verifyBuiltGraph(context, /*seed=*/0);
+    // kernel itself, independent of the atomic/reduce machinery the other cases cover.
+    verifyPinned(WgradProblem{},
+                 {KnobSetting(KERNEL_FAMILY_KNOB, IMPLICIT_GEMM_FAMILY),
+                  KnobSetting(TWO_STAGE_KNOB, int64_t{0}),
+                  KnobSetting(SPLIT_K_KNOB, int64_t{1})},
+                 /*seed=*/0);
 }
 
 TEST_P(IntegrationGpuGfx950ConvWgrad, DepthwiseFoldedDirectMatchesCpuReference)
 {
-    WgradProblem problem;
-    problem.c = 16;
-    problem.k = 16;
-    problem.groups = 16;
-    problem.hi = 16;
-    problem.wi = 16;
-    problem.y = 3;
-    problem.x = 3;
-    problem.strideH = 2;
-    problem.strideW = 2;
-    problem.padH = 1;
-    problem.padW = 1;
-    const auto graph = buildWgradGraph(DataType::HALF, problem);
     // Every direct family admissible for a depthwise (cpg=kpg=1) shape other than
     // direct_wgrad_tiled (which needs cpg a multiple of 8, impossible at cpg=1) is a folded
     // variant (isFoldedVariant): it stores one partial slot per partition into a scratch
     // workspace, and direct_wgrad_fold sums them into dW. Pinning only kernel_family and
     // letting the scorer pick among the depthwise-admissible candidates still proves that
     // two-kernel pipeline end to end, without needing direct_variant's ordinal encoding.
-    const std::vector<KnobSetting> knobs{KnobSetting(KERNEL_FAMILY_KNOB, DIRECT_FAMILY)};
-    ASSERT_NO_FATAL_FAILURE(buildPlansForEngine(*graph, engineId(), knobs));
+    verifyPinned(depthwiseProblem(), {KnobSetting(KERNEL_FAMILY_KNOB, DIRECT_FAMILY)}, /*seed=*/1);
+}
 
-    GraphVerificationContext context(*graph);
-    registerValidatorsForOutputs(context, problem.termCount());
-    verifyBuiltGraph(context, /*seed=*/1);
+TEST_P(IntegrationGpuGfx950ConvWgrad, GroupedGatherFoldMatchesCpuReference)
+{
+    // direct_wgrad_gather on cpg=8: its fold sums KH*KW*cpg taps per output, the per-channel
+    // tap count a depthwise shape never exercises.
+    verifyPinned(grouped8Problem(),
+                 {KnobSetting(KERNEL_FAMILY_KNOB, DIRECT_FAMILY),
+                  KnobSetting(GATHER_GROUPED_KNOB, int64_t{1})},
+                 /*seed=*/10);
+}
+
+TEST_P(IntegrationGpuGfx950ConvWgrad, GroupedMfmaFoldMatchesCpuReference)
+{
+    // direct_wgrad_grouped_mfma on cpg=kpg=8, the other folded family whose fold taps scale
+    // with cpg.
+    verifyPinned(
+        grouped8Problem(),
+        {KnobSetting(KERNEL_FAMILY_KNOB, DIRECT_FAMILY), KnobSetting(WAVE_Q4_KNOB, int64_t{1})},
+        /*seed=*/11);
 }
 
 TEST_P(IntegrationGpuGfx950ConvWgrad, TwoStageReduceMatchesCpuReferenceOverAPoisonedWorkspace)
 {
-    const WgradProblem problem;
-    const auto graph = buildWgradGraph(DataType::HALF, problem);
     // two_stage=1: an f32-atomic-add implicit-GEMM kernel accumulates partials into the
-    // scratch workspace (which SetUp's prepareWorkspace() poisons beforehand), then
-    // direct_wgrad_reduce folds the ws_replicas slabs and casts the result into dW. This is
-    // the single most safety-critical path this engine adds -- a missing zero-fill before
-    // the atomic-add stage would corrupt every output here.
-    const std::vector<KnobSetting> knobs{KnobSetting(KERNEL_FAMILY_KNOB, IMPLICIT_GEMM_FAMILY),
-                                         KnobSetting(TWO_STAGE_KNOB, int64_t{1})};
-    ASSERT_NO_FATAL_FAILURE(buildPlansForEngine(*graph, engineId(), knobs));
-
-    GraphVerificationContext context(*graph);
-    registerValidatorsForOutputs(context, problem.termCount());
-    verifyBuiltGraph(context, /*seed=*/2);
+    // scratch workspace (poisoned beforehand), then direct_wgrad_reduce folds the
+    // ws_replicas slabs and casts the result into dW. A missing zero-fill before the
+    // atomic-add stage would corrupt every output here.
+    verifyPinned(WgradProblem{},
+                 {KnobSetting(KERNEL_FAMILY_KNOB, IMPLICIT_GEMM_FAMILY),
+                  KnobSetting(TWO_STAGE_KNOB, int64_t{1})},
+                 /*seed=*/2);
 }
 
 TEST_P(IntegrationGpuGfx950ConvWgrad, GroupedImplicitGemmMatchesCpuReference)
 {
+    // A grouped (cpg=kpg=16) shape on the single-stage implicit-GEMM kernel: proves the
+    // per-group offsets of implicitGemmKernargs, which the dense cases leave at zero.
     WgradProblem problem;
     problem.c = 64;
     problem.k = 64;
     problem.groups = 4;
-    const auto graph = buildWgradGraph(DataType::HALF, problem);
-    // A grouped (cpg=kpg=16) shape on the single-stage implicit-GEMM kernel: proves the
-    // per-group offsets of implicitGemmKernargs, which the dense cases leave at zero.
-    const std::vector<KnobSetting> knobs{KnobSetting(KERNEL_FAMILY_KNOB, IMPLICIT_GEMM_FAMILY),
-                                         KnobSetting(TWO_STAGE_KNOB, int64_t{0})};
-    ASSERT_NO_FATAL_FAILURE(buildPlansForEngine(*graph, engineId(), knobs));
-
-    GraphVerificationContext context(*graph);
-    registerValidatorsForOutputs(context, problem.termCount());
-    verifyBuiltGraph(context, /*seed=*/3);
+    verifyPinned(problem,
+                 {KnobSetting(KERNEL_FAMILY_KNOB, IMPLICIT_GEMM_FAMILY),
+                  KnobSetting(TWO_STAGE_KNOB, int64_t{0})},
+                 /*seed=*/3);
 }
 
 TEST_P(IntegrationGpuGfx950ConvWgrad, AtomicEpilogueInstanceAtDegreeOneOverwritesDw)
 {
-    WgradProblem problem;
-    problem.c = 256;
-    problem.k = 256;
-    const auto graph = buildWgradGraph(DataType::HALF, problem);
     // split_k=2 pins a catalog row compiled with the atomic epilogue. On this shape (a short
     // N*Ho*Wo reduction into a wide dW) the split-K resolver launches it at degree 1 for
     // every catalog tile, so the kernel atomic-adds a single pass into dW. dW starts out
-    // holding the harness's random data, so the plan must zero it first: without that the
-    // result is the reference plus the stale contents.
-    const std::vector<KnobSetting> knobs{KnobSetting(KERNEL_FAMILY_KNOB, IMPLICIT_GEMM_FAMILY),
-                                         KnobSetting(TWO_STAGE_KNOB, int64_t{0}),
-                                         KnobSetting(SPLIT_K_KNOB, int64_t{2})};
-    ASSERT_NO_FATAL_FAILURE(buildPlansForEngine(*graph, engineId(), knobs));
-
-    GraphVerificationContext context(*graph);
-    registerValidatorsForOutputs(context, problem.termCount());
-    verifyBuiltGraph(context, /*seed=*/4);
+    // holding the harness's random data (or, in the guarded run, the poison pattern), so the
+    // plan must zero it first: without that the result is the reference plus the stale
+    // contents.
+    verifyPinned(wideProblem(),
+                 {KnobSetting(KERNEL_FAMILY_KNOB, IMPLICIT_GEMM_FAMILY),
+                  KnobSetting(TWO_STAGE_KNOB, int64_t{0}),
+                  KnobSetting(SPLIT_K_KNOB, int64_t{2})},
+                 /*seed=*/4);
 }
 
-TEST_P(IntegrationGpuGfx950ConvWgrad, TiledFp32DwCastMatchesCpuReferenceOverAPoisonedWorkspace)
+TEST_P(IntegrationGpuGfx950ConvWgrad, TiledDw16StoresNativeDwMatchesCpuReference)
 {
-    const auto problem = denseTiledProblem();
-    const auto graph = buildWgradGraph(DataType::HALF, problem);
+    // dw16=1 (with one_split, the only combination the catalog ships): the kernel stores
+    // the native-width dW whole, with no workspace and no cast.
+    verifyPinned(denseTiledProblem(),
+                 {KnobSetting(KERNEL_FAMILY_KNOB, DIRECT_FAMILY),
+                  KnobSetting(DW16_KNOB, int64_t{1}),
+                  KnobSetting(ONE_SPLIT_KNOB, int64_t{1})},
+                 /*seed=*/12);
+}
+
+TEST_P(IntegrationGpuGfx950ConvWgrad, TiledWideDwCastMatchesCpuReferenceOverAPoisonedWorkspace)
+{
     // dw16=0, one_split=0: a direct_wgrad_tiled kernel f32-atomic-adds its splits into the
     // scratch workspace (poisoned beforehand, so a missing zero-fill corrupts every output),
     // then direct_wgrad_reduce at one replica casts it into the native-width dW.
-    const std::vector<KnobSetting> knobs{KnobSetting(KERNEL_FAMILY_KNOB, DIRECT_FAMILY),
-                                         KnobSetting(DW16_KNOB, int64_t{0}),
-                                         KnobSetting(ONE_SPLIT_KNOB, int64_t{0})};
-    ASSERT_NO_FATAL_FAILURE(buildPlansForEngine(*graph, engineId(), knobs));
+    verifyPinned(denseTiledProblem(),
+                 {KnobSetting(KERNEL_FAMILY_KNOB, DIRECT_FAMILY),
+                  KnobSetting(DW16_KNOB, int64_t{0}),
+                  KnobSetting(ONE_SPLIT_KNOB, int64_t{0})},
+                 /*seed=*/9);
+}
 
-    GraphVerificationContext context(*graph);
-    registerValidatorsForOutputs(context, problem.termCount());
-    verifyBuiltGraph(context, /*seed=*/9);
+TEST_P(IntegrationGpuGfx950ConvWgrad, TiledOneSplitWideDwCastMatchesCpuReference)
+{
+    // dw16=0, one_split=1: the kernel stores (rather than adds) fp32 into the workspace in
+    // one split, then the one-replica reduce casts it into dW.
+    verifyPinned(denseTiledProblem(),
+                 {KnobSetting(KERNEL_FAMILY_KNOB, DIRECT_FAMILY),
+                  KnobSetting(DW16_KNOB, int64_t{0}),
+                  KnobSetting(ONE_SPLIT_KNOB, int64_t{1})},
+                 /*seed=*/13);
 }
 
 TEST_P(IntegrationGpuGfx950ConvWgrad, GraphCaptureReplayMatchesCpuReference)
 {
     // One plan of each shape whose execute() does more than a single launch: a zero-fill
-    // of dW before an atomic epilogue, a two-stage workspace zero-fill plus reduce, and a
-    // folded direct pipeline over a workspace, and an fp32-dW tiled kernel's workspace
+    // of dW before an atomic epilogue, a two-stage workspace zero-fill plus reduce, a
+    // folded direct pipeline over a workspace, and a wide-dW tiled kernel's workspace
     // zero-fill plus cast.
-    WgradProblem wide;
-    wide.c = 256;
-    wide.k = 256;
-    WgradProblem depthwise;
-    depthwise.c = 16;
-    depthwise.k = 16;
-    depthwise.groups = 16;
-    depthwise.hi = 16;
-    depthwise.wi = 16;
-    depthwise.strideH = 2;
-    depthwise.strideW = 2;
     struct Case
     {
         const char* name;
@@ -409,7 +564,7 @@ TEST_P(IntegrationGpuGfx950ConvWgrad, GraphCaptureReplayMatchesCpuReference)
     };
     const std::array<Case, 4> cases{{
         {"atomic epilogue",
-         wide,
+         wideProblem(),
          {KnobSetting(KERNEL_FAMILY_KNOB, IMPLICIT_GEMM_FAMILY),
           KnobSetting(TWO_STAGE_KNOB, int64_t{0}),
           KnobSetting(SPLIT_K_KNOB, int64_t{2})}},
@@ -417,8 +572,8 @@ TEST_P(IntegrationGpuGfx950ConvWgrad, GraphCaptureReplayMatchesCpuReference)
          WgradProblem{},
          {KnobSetting(KERNEL_FAMILY_KNOB, IMPLICIT_GEMM_FAMILY),
           KnobSetting(TWO_STAGE_KNOB, int64_t{1})}},
-        {"folded direct", depthwise, {KnobSetting(KERNEL_FAMILY_KNOB, DIRECT_FAMILY)}},
-        {"fp32-dW tiled cast",
+        {"folded direct", depthwiseProblem(), {KnobSetting(KERNEL_FAMILY_KNOB, DIRECT_FAMILY)}},
+        {"wide-dW tiled cast",
          denseTiledProblem(),
          {KnobSetting(KERNEL_FAMILY_KNOB, DIRECT_FAMILY),
           KnobSetting(DW16_KNOB, int64_t{0}),
@@ -428,17 +583,20 @@ TEST_P(IntegrationGpuGfx950ConvWgrad, GraphCaptureReplayMatchesCpuReference)
     for(const auto& testCase : cases)
     {
         SCOPED_TRACE(testCase.name);
-        const auto graph = buildWgradGraph(DataType::HALF, testCase.problem);
+        const auto graph = buildWgradGraph(dtype(), testCase.problem);
         ASSERT_NO_FATAL_FAILURE(buildPlansForEngine(*graph, engineId(), testCase.knobs));
         GraphVerificationContext context(*graph);
-        registerValidatorsForOutputs(context, testCase.problem.termCount());
+        registerValidators(context, testCase.problem);
         ASSERT_NO_FATAL_FAILURE(verifyCapturedExecute(*graph, context, seed++));
     }
 }
 
-// The device cases run once each, not per parameter: a one-value instantiation under the
-// Standard prefix keeps them out of the quick tier.
-INSTANTIATE_TEST_SUITE_P(Standard, IntegrationGpuGfx950ConvWgrad, ::testing::Values(0));
+// Each case runs once per packaged dtype, under the Standard prefix, which keeps the device
+// cases out of the quick tier.
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         IntegrationGpuGfx950ConvWgrad,
+                         ::testing::Values(DataType::HALF, DataType::BFLOAT16),
+                         dtypeName);
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine::integration
 
