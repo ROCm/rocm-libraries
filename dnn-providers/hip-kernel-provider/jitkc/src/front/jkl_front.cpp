@@ -2637,10 +2637,12 @@ std::string checkFnAttr(const std::string& key, const std::string& val)
     {
         return "amdgpu-flat-work-group-size is set from the descriptor's launch.workgroup";
     }
-    // String-valued keys take one of a fixed set of values.
+    // String-valued keys take one of a fixed set of values. amdgpu-sched-strategy "max-occupancy" is LLVM's
+    // own default strategy (no attribute is emitted).
     if(key == "amdgpu-sched-strategy")
     {
-        static constexpr auto ALLOWED = std::to_array<const char*>({"max-ilp",
+        static constexpr auto ALLOWED = std::to_array<const char*>({"max-occupancy",
+                                                                    "max-ilp",
                                                                     "max-memory-clause",
                                                                     "iterative-ilp",
                                                                     "iterative-minreg",
@@ -2653,7 +2655,8 @@ std::string checkFnAttr(const std::string& key, const std::string& val)
             }
         }
         return "amdgpu-sched-strategy value '" + val
-               + "' is not allowed (allowed: max-ilp, max-memory-clause, iterative-ilp, "
+               + "' is not allowed (allowed: max-occupancy, max-ilp, max-memory-clause, "
+                 "iterative-ilp, "
                  "iterative-minreg, "
                  "iterative-maxocc)";
     }

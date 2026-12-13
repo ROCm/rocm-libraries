@@ -390,6 +390,14 @@ public:
         _vals.resize(k.values.size(), nullptr);
         _kernargPreload = kernargPreload;
         _lines = lines;
+        // The kernel's amdgpu-sched-strategy (the last one it set), else LLVM's default.
+        for(const auto& [key, val] : k.fnAttrs)
+        {
+            if(key == "amdgpu-sched-strategy")
+            {
+                _schedStrategy = val;
+            }
+        }
     }
     ~Emitter()
     {
@@ -434,8 +442,12 @@ public:
         }
         for(const auto& [key, val] : _k.fnAttrs)
         {
-            fnAttr(key.c_str(), val);
+            if(key != "amdgpu-sched-strategy")
+            {
+                fnAttr(key.c_str(), val);
+            }
         }
+        schedStrategyAttr(_fn);
         for(size_t i = 0; i < _k.params.size(); ++i)
         {
             const Param& p = _k.params[i];
@@ -516,7 +528,8 @@ public:
     // Device functions (jitkc.func): internal LLVM functions, declared before the kernel body (calls refer
     // to them) and emitted after it, in definition order. noinline keeps one copy; alwaysinline lets O3
     // inline every call. The kernel's target-features and denormal modes apply to them too (inlining and
-    // code generation need them to agree). A kernel without device functions emits nothing here.
+    // code generation need them to agree), and so does its scheduler strategy (a noinline function is
+    // scheduled as the kernel is). A kernel without device functions emits nothing here.
     void declareFuncs()
     {
         for(const auto& f : _k.funcs)
@@ -573,6 +586,7 @@ public:
                                                   static_cast<unsigned>(val.size())));
                 }
             }
+            schedStrategyAttr(fn);
             _funcs.push_back(fn);
             _funcTypes.push_back(fty);
         }
@@ -611,6 +625,24 @@ public:
     }
 
 private:
+    // "amdgpu-sched-strategy" on @p fn unless the strategy is LLVM's default ("max-occupancy": no attribute, so
+    // the code is the code LLVM gives without one).
+    void schedStrategyAttr(LLVMValueRef fn)
+    {
+        if(_schedStrategy == "max-occupancy")
+        {
+            return;
+        }
+        static constexpr std::string_view KEY = "amdgpu-sched-strategy";
+        LLVMAddAttributeAtIndex(
+            fn,
+            LLVMAttributeFunctionIndex,
+            LLVMCreateStringAttribute(_ctx,
+                                      KEY.data(),
+                                      static_cast<unsigned>(KEY.size()),
+                                      _schedStrategy.c_str(),
+                                      static_cast<unsigned>(_schedStrategy.size())));
+    }
     void fnAttr(const char* key, const std::string& val)
     {
         LLVMAttributeRef a = LLVMCreateStringAttribute(_ctx,
@@ -2295,6 +2327,8 @@ private:
     LLVMBasicBlockRef _entry = nullptr;
     std::vector<LLVMValueRef> _vals;
     bool _kernargPreload = false;
+    std::string _schedStrategy
+        = "max-occupancy"; // the kernel's amdgpu-sched-strategy, else LLVM's default
     /// The leading arguments kernarg preloading puts in SGPRs (0: none).
     size_t _preloadedArgs = 0;
     std::vector<LLVMMetadataRef> _scopeNodes; // per Kernel::aliasScopes, built on first use

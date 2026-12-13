@@ -135,6 +135,10 @@ if(Python3_FOUND)
   add_test(NAME jitkc_target_packed_fp32 COMMAND ${_py} ${_B}/tests/unit/check_target_packed_fp32.py ${CMAKE_BINARY_DIR}
                                                  ${_jitkc_targets_csv})
   set_tests_properties(jitkc_target_packed_fp32 PROPERTIES LABELS "nogpu" TIMEOUT 600)
+  # a kernel's amdgpu-sched-strategy reaches it and its noinline device functions ("max-occupancy": none), every target
+  add_test(NAME jitkc_sched_strategy_attr COMMAND ${_py} ${_B}/tests/unit/check_sched_strategy_attr.py
+                                                  ${CMAKE_BINARY_DIR} ${_jitkc_targets_csv})
+  set_tests_properties(jitkc_sched_strategy_attr PROPERTIES LABELS "nogpu" TIMEOUT 600)
   # register-file target facts against LLVM's occupancy (recorded, and live with the build's clang)
   # jitkc.fma is one rounding per call on every target: no further fusion (fdot2 combine) of an explicit FMA chain
   add_test(NAME jitkc_fma_exact COMMAND ${_py} ${_B}/tests/unit/check_fma_exact.py ${CMAKE_BINARY_DIR})
