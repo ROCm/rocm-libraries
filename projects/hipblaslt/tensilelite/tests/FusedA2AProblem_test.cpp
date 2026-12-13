@@ -4,6 +4,8 @@
 #include <gtest/gtest.h>
 
 #include "ClientProblemFactory.hpp"
+#include "DeviceContext.hpp"
+#include "ReferenceValidator.hpp"
 
 #include <Tensile/AMDGPU.hpp>
 #include <Tensile/ContractionProblem.hpp>
@@ -14,6 +16,7 @@
 #include <Tensile/KernelArguments.hpp>
 #include <Tensile/SolutionLibrary.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <memory>
@@ -508,4 +511,73 @@ TEST(GemmRSShape, RuntimeWgmOverrideThrows)
     EXPECT_THROW(pack(1, 1), std::runtime_error);
     solution.problemType.fusedA2A = FusedA2A::GemmA2A;
     EXPECT_NO_THROW(pack(1, 1));
+}
+
+TEST(GemmRSReference, OwnSegmentIsRoundedOnce)
+{
+    // M = 8, N = 4, world 2: rank 0 owns tokens 0-1, rank 1 tokens 2-3.
+    auto const p = rsProblem(8, 4, 2);
+    std::vector<std::vector<BFloat16>> golden(2, std::vector<BFloat16>(32, BFloat16(3.0f)));
+    std::vector<std::vector<float>>    partials(2, std::vector<float>(32, 3.0f));
+    partials[0][1] = 256.5f; // bf16 256; with rank 1's 1.0 the unrounded sum 257.5 rounds to 258.
+    golden[0][1]   = BFloat16(256.5f);
+    golden[1][1]   = BFloat16(1.0f);
+    std::vector<std::vector<uint8_t>> reduced;
+    Client::gemmRSReducedReferences(p, {golden[0].data(), golden[1].data()}, partials, reduced);
+    ASSERT_EQ(reduced.size(), 2u);
+    auto at = [&](size_t rank, size_t i) {
+        return static_cast<float>(reinterpret_cast<BFloat16 const*>(reduced[rank].data())[i]);
+    };
+    EXPECT_EQ(at(0, 1), 258.0f);
+    EXPECT_EQ(at(0, 0), 6.0f);
+    EXPECT_EQ(at(0, 16), 3.0f) << "rank 1's tokens in rank 0's D";
+    EXPECT_EQ(at(1, 16), 6.0f);
+    EXPECT_EQ(at(1, 1), 1.0f) << "rank 0's tokens in rank 1's D";
+
+    std::vector<BFloat16> d(reinterpret_cast<BFloat16 const*>(reduced[0].data()),
+                            reinterpret_cast<BFloat16 const*>(reduced[0].data()) + 32);
+    EXPECT_EQ(Client::gemmRSOwnSegmentMismatches(p, 0, 2, reduced[0], d.data(), false), 0u);
+    d[1]  = BFloat16(256.0f);
+    d[20] = BFloat16(0.0f);
+    EXPECT_EQ(Client::gemmRSOwnSegmentMismatches(p, 0, 2, reduced[0], d.data(), false), 1u);
+}
+
+TEST(GemmRSRotatingSlots, BackToBackLaunchesNeedTwoSlots)
+{
+    auto const rs  = rsProblem(8192, 16384, 4);
+    auto const rs1 = rsProblem(8192, 16384, 1);
+    // {warmups, profiler runs, syncs, enqueues}: only launches with no host sync between them need 2.
+    for(auto const& c : std::vector<std::array<size_t, 4>>{{1, 0, 0, 3}, {0, 0, 3, 1}})
+    {
+        EXPECT_EQ(Client::fusedRotatingSlots(rs, c[0], c[1], c[2], c[3]), std::max(c[0], c[2] * c[3]));
+        EXPECT_NO_THROW(Client::checkFusedRotatingSlots(rs, 1, c[0], c[1], c[2], c[3]));
+    }
+    for(auto const& c : std::vector<std::array<size_t, 4>>{{2, 0, 0, 1}, {0, 0, 1, 2}, {1, 1, 0, 0}})
+    {
+        EXPECT_EQ(Client::fusedRotatingSlots(rs, c[0], c[1], c[2], c[3]), std::max<size_t>(c[0], 2));
+        EXPECT_THROW(Client::checkFusedRotatingSlots(rs, 1, c[0], c[1], c[2], c[3]), std::runtime_error);
+        EXPECT_NO_THROW(Client::checkFusedRotatingSlots(rs1, 1, c[0], c[1], c[2], c[3]));
+    }
+}
+
+TEST(GemmRSCommBuffers, Poison)
+{
+    auto problemOf = [](FusedA2A mode, int world) {
+        auto args = factoryArgs(true, 1);
+        setOption(args, "fused-a2a", mode);
+        setOption(args, "world", std::vector<int>{world});
+        setOption(args, "fused-a2a-extent", std::vector<int>{3072});
+        return Client::ClientProblemFactory(args).problems().at(0);
+    };
+    auto const rs4 = problemOf(FusedA2A::GemmRS, 4);
+    // 2 slots, next validation after launch 4: launches 0 to 2 have their slot reused.
+    EXPECT_TRUE(Client::gemmRSSlotReusedBefore(2, 2, 5));
+    EXPECT_FALSE(Client::gemmRSSlotReusedBefore(3, 2, 5));
+    EXPECT_FALSE(Client::gemmRSSlotReusedBefore(0, 1, 4));
+
+    std::vector<std::shared_ptr<Client::DeviceContext>> none;
+    EXPECT_TRUE(Client::GemmRSRecvPoison(*rs4, none, true).enabled());
+    EXPECT_FALSE(Client::GemmRSRecvPoison(*rs4, none, false).enabled());
+    EXPECT_FALSE(Client::GemmRSRecvPoison(*problemOf(FusedA2A::GemmRS, 1), none, true).enabled());
+    EXPECT_FALSE(Client::GemmRSRecvPoison(*problemOf(FusedA2A::GemmA2A, 2), none, true).enabled());
 }

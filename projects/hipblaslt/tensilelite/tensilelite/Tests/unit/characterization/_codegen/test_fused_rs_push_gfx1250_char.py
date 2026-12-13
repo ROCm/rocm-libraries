@@ -1,6 +1,6 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""gfx1250 fused GEMM+RS (FusedA2A: GemmRS) PUSH pass and SDMA handshake characterization."""
+"""gfx1250 fused GEMM+RS (FusedA2A: GemmRS) PUSH pass, SDMA handshake and RECV characterization."""
 
 import pytest
 
@@ -24,6 +24,8 @@ _MARKERS = (
     "clear the outbound counter (system scope, sc0 sc1)",
     "fused-RS: W == 1 -> nothing to drain",
 )
+_RECV_WAIT = ("fused-RS RECV wait: own segment?", "fused-RS RECV: poll flag[lane]",
+              "fused-RS RECV: reload flag[lane] after global_inv")
 
 
 @pytest.mark.parametrize("cluster_dim", [None, (2, 2), (4, 2), (2, 4)])
@@ -34,3 +36,7 @@ def test_fused_rs_gfx1250_push(cluster_dim):
         assert min(counts.values()) == max(counts.values()) > 0, f"{base}: {counts}"
         missing = [m for m in _PACKET_CONSTANTS if m not in src]
         assert not missing, f"{base}: missing {missing}"
+        positions = [src.find(m) for m in _RECV_WAIT]
+        assert -1 not in positions and positions == sorted(positions), f"{base}: {dict(zip(_RECV_WAIT, positions))}"
+        assert "global_inv" in src[positions[1]:positions[2]], f"{base}: no global_inv between the two flag reads"
+        assert "fused-RS RECV: load slot src" in src, f"{base}: the RECV pass does not read the receive slots"
