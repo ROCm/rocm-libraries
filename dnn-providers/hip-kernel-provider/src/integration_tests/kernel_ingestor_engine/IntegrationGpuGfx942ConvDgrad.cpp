@@ -139,7 +139,7 @@ TEST_P(IntegrationGpuGfx942ConvDgradAot, CappedBenchmarkMatchesCpuReference)
     cappedBenchmarkMatchesCpuReference(GetParam());
 }
 
-// The four checks below run once, not per graph: a one-graph instantiation under the Standard
+// The five checks below run once, not per graph: a one-graph instantiation under the Standard
 // prefix keeps them out of the quick tier.
 class IntegrationGpuGfx942ConvDgradAotSingle : public ConvDgradAotHarness<Gfx942Traits>
 {
@@ -153,6 +153,11 @@ TEST_P(IntegrationGpuGfx942ConvDgradAotSingle, ABatchPastTheChunkLimitRunsAsSlic
 TEST_P(IntegrationGpuGfx942ConvDgradAotSingle, ServesGraphsDeclaringWiderAlignments)
 {
     servesGraphsDeclaringWiderAlignments();
+}
+
+TEST_P(IntegrationGpuGfx942ConvDgradAotSingle, ServesNchwOperandsThroughTransposes)
+{
+    servesNchwOperandsThroughTransposes();
 }
 
 TEST_P(IntegrationGpuGfx942ConvDgradAotSingle, BuildingAPlanKeepsAnotherThreadsCaptureValid)
