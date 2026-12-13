@@ -15,8 +15,6 @@
 #include <utility>
 #include <vector>
 
-#include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
-
 #include "engines/kernel_ingestor_engine/packs/ConvAotGeometryCommon.hpp"
 
 /// @file ConvWgradAotGeometry.hpp
@@ -1054,19 +1052,6 @@ inline std::optional<bool> parseAtomic16BitSplitKAllowed(std::string_view value)
     return std::nullopt;
 }
 
-/// The process's ROCKE_WGRAD_NO_16BIT_ATOMIC_SPLIT_K, read once: the engine's one entry
-/// point (ConvWgradAotNative.cpp's aotKernelPlan) passes it to instancePlan, and nothing
-/// below reads the environment. A malformed value refuses the atomic instances, the safe
-/// side, rather than being ignored.
-inline bool atomic16BitSplitKAllowed()
-{
-    static const bool s_allowed
-        = parseAtomic16BitSplitKAllowed(
-              hipdnn_data_sdk::utilities::getEnv("ROCKE_WGRAD_NO_16BIT_ATOMIC_SPLIT_K"))
-              .value_or(false);
-    return s_allowed;
-}
-
 inline bool implicitAdmits(const Problem& p,
                            const Geometry& g,
                            const ImplicitInstance& instance,
@@ -1880,7 +1865,10 @@ inline std::optional<Plan> directPlan(const Problem& p, const DirectInstance& in
     return plan;
 }
 
-/// @p allowAtomic16BitSplitK: atomic16BitSplitKAllowed() in the engine, explicit in tests.
+/// @p allowAtomic16BitSplitK: an explicit engine setting -- ConvWgradAotNative.cpp reads it
+/// once from ROCKE_WGRAD_NO_16BIT_ATOMIC_SPLIT_K at its entry point and passes it here, as
+/// the Python dispatcher's ConvGroupedRequest.allow_16bit_atomic_split_k carries it; tests
+/// pass it directly.
 inline std::optional<Plan>
     instancePlan(const Problem& p, const AotInstance& instance, bool allowAtomic16BitSplitK)
 {

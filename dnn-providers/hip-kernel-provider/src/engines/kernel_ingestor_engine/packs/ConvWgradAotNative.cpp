@@ -22,12 +22,14 @@
 
 #include <hip/hip_runtime_api.h>
 
+#include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
 #include <hipdnn_flatbuffers_sdk/data_objects/convolution_wrw_attributes_generated.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/tensor_attributes_generated.h>
 #include <hipdnn_flatbuffers_sdk/utilities/FlatbufferUtils.hpp>
 #include <hipdnn_plugin_sdk/ArchMatch.hpp>
 #include <hipdnn_plugin_sdk/PluginDeviceBuffers.hpp>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
+#include <hipdnn_plugin_sdk/PluginLogging.hpp>
 #include <hipdnn_plugin_sdk/ingestor/IKernelDispatchHandler.hpp>
 #include <hipdnn_plugin_sdk/ingestor/KernelDefinition.hpp>
 #include <hipdnn_plugin_sdk/ingestor/MatchContext.hpp>
@@ -461,6 +463,29 @@ const AotPrepared& preparedOf(const KernelDefinition& kernel, AotPrepared& scrat
     return scratch;
 }
 
+constexpr const char* NO_16BIT_ATOMIC_SPLIT_K_ENV = "ROCKE_WGRAD_NO_16BIT_ATOMIC_SPLIT_K";
+
+/// The engine setting instancePlan takes as allowAtomic16BitSplitK, read once from
+/// ROCKE_WGRAD_NO_16BIT_ATOMIC_SPLIT_K at this entry point (nothing below reads the
+/// environment; the Python dispatcher states the same setting on its request). A malformed
+/// value refuses the atomic instances, the safe side, and says so once.
+bool atomic16BitSplitKAllowed()
+{
+    static const bool s_allowed = [] {
+        const auto raw = hipdnn_data_sdk::utilities::getEnv(NO_16BIT_ATOMIC_SPLIT_K_ENV);
+        const auto parsed = wgrad::parseAtomic16BitSplitKAllowed(raw);
+        if(!parsed)
+        {
+            HIPDNN_PLUGIN_LOG_WARN("unrecognized value for "
+                                   << NO_16BIT_ATOMIC_SPLIT_K_ENV << ": '" << raw
+                                   << "' (expected unset or '1'); refusing the single-stage "
+                                      "split-K instances");
+        }
+        return parsed.value_or(false);
+    }();
+    return s_allowed;
+}
+
 /// The plan of @p kernel on @p matched when it is packaged code of a reviewed launch
 /// contract that computes it, with every helper its steps need present in its pack.
 std::optional<wgrad::Plan> aotKernelPlan(const MatchedProblem& matched,
@@ -472,8 +497,8 @@ std::optional<wgrad::Plan> aotKernelPlan(const MatchedProblem& matched,
     {
         return std::nullopt;
     }
-    auto plan = wgrad::instancePlan(
-        matched.problem, *prepared.instance, wgrad::atomic16BitSplitKAllowed());
+    auto plan
+        = wgrad::instancePlan(matched.problem, *prepared.instance, atomic16BitSplitKAllowed());
     if(!plan)
     {
         return std::nullopt;
