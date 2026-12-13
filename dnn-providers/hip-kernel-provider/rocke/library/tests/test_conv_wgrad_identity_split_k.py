@@ -163,7 +163,9 @@ def test_helper_identities_take_the_flavor_of_the_pipeline_launching_them():
     from kernels.conv.direct_aot_jobs import (
         DirectCaps,
         _helper_identity,
+        _split_reduce_identity,
         wgrad_reduce_identity,
+        wgrad_slab_fold_identity,
     )
     from kernels.conv.direct_variants import DIRECT_WGRAD_FOLD
 
@@ -184,3 +186,13 @@ def test_helper_identities_take_the_flavor_of_the_pipeline_launching_them():
             llvm_flavor=flavor,
         )
         assert fold.llvm_flavor == flavor
+        slab = wgrad_slab_fold_identity(
+            "gfx950", 64, "bf16", 8, "bf16", llvm_flavor=flavor
+        )
+        assert slab.llvm_flavor == flavor
+        assert (
+            slab.knobs
+            == wgrad_slab_fold_identity("gfx950", 64, "bf16", 8, "bf16").knobs
+        )
+        split = _split_reduce_identity("gfx950", 64, 2, "bf16", llvm_flavor=flavor)
+        assert split.llvm_flavor == flavor

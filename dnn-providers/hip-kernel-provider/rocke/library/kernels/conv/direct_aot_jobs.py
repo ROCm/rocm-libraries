@@ -5966,9 +5966,17 @@ _NO_CAPS = DirectCaps(KH=0, PAD=0, stride=0, cpg=0, kpg=0)
 
 
 def _split_reduce_identity(
-    arch: str, wave_size: int, split_c: int, dtype: str = DIRECT_DTYPE
+    arch: str,
+    wave_size: int,
+    split_c: int,
+    dtype: str = DIRECT_DTYPE,
+    *,
+    llvm_flavor: str | None = None,
 ) -> KernelIdentity:
-    return _identity(
+    """The cached split-C reduction of degree ``split_c``. ``llvm_flavor``: that
+    of the forward instance launching it, else :class:`KernelIdentity`'s
+    default."""
+    ident = _identity(
         arch,
         wave_size,
         _SPLIT_REDUCE,
@@ -5977,6 +5985,7 @@ def _split_reduce_identity(
         {"split_c": split_c},
         dtype,
     )
+    return ident if llvm_flavor is None else replace(ident, llvm_flavor=llvm_flavor)
 
 
 def wgrad_reduce_identity(
@@ -6020,10 +6029,18 @@ WGRAD_SLAB_FOLD_SLICES = (2, 8)
 
 
 def wgrad_slab_fold_identity(
-    arch: str, wave_size: int, out: str, slices: int, dtype: str = DIRECT_DTYPE
+    arch: str,
+    wave_size: int,
+    out: str,
+    slices: int,
+    dtype: str = DIRECT_DTYPE,
+    *,
+    llvm_flavor: str | None = None,
 ) -> KernelIdentity:
-    """The cached fold of the tiled wgrad's slab scratch (shape-generic)."""
-    return _identity(
+    """The cached fold of the tiled wgrad's slab scratch (shape-generic).
+    ``llvm_flavor``: that of the tiled instance launching it, else
+    :class:`KernelIdentity`'s default."""
+    ident = _identity(
         arch,
         wave_size,
         _WGRAD_SLAB_FOLD,
@@ -6032,6 +6049,7 @@ def wgrad_slab_fold_identity(
         {"out": out, "slices": slices},
         dtype,
     )
+    return ident if llvm_flavor is None else replace(ident, llvm_flavor=llvm_flavor)
 
 
 def _split_reduce_job(
