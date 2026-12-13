@@ -944,6 +944,13 @@ class ConvLaunchPlan:
     sub_gemm_table: tuple[int, ...] = ()
     num_sub_gemms: int = 0
     zero_workspaces: tuple[str, ...] = ()
+    #: The output buffers a plan accumulates into, which the caller must zero
+    #: before its first launch, like ``zero_workspaces``: ``dw`` of an
+    #: implicit-GEMM wgrad instance built with the atomic split-K epilogue
+    #: (catalog ``split_k > 1``) or launched at a degree above 1, and of an
+    #: unfolded direct wgrad kernel that adds fp32 into it. Every other plan
+    #: writes its outputs whole.
+    zero_outputs: tuple[str, ...] = ()
     #: The resolved split-K degree of an implicit-GEMM wgrad plan (a runtime
     #: value, never baked into an instance's binary identity, so it rides on
     #: the plan rather than the spec -- see :func:`_wgrad_split_k`). 1
@@ -953,8 +960,10 @@ class ConvLaunchPlan:
     #: The element dtype of each output buffer a wgrad plan writes, where the
     #: plans of one direction disagree: ``dw`` is the native dtype for an
     #: implicit-GEMM instance (its epilogue or Stage 2 casts) but fp32 for a
-    #: folded direct instance (this dispatcher's fold writes fp32), and a
-    #: dw16 direct_wgrad_tiled kernel writes ``dw16`` at the native dtype. A
+    #: folded direct instance (this dispatcher's fold writes fp32) and for an
+    #: unfolded one that adds into dW (direct_wgrad_tiled at dw16=0 included),
+    #: and a dw16 direct_wgrad_tiled kernel writes ``dw16`` at the native
+    #: dtype. A
     #: launcher sizes each buffer from here, never from the request's dtype.
     buffer_dtypes: Mapping[str, str] = field(default_factory=dict)
 
@@ -1034,8 +1043,14 @@ def launch_plan_for(req: ConvGroupedRequest, spec: ConvInstanceSpec) -> ConvLaun
             )
             native_dw = {"dw": ident.dtype_d}
             if not ident.two_stage:
+                # A binary built with the atomic epilogue (catalog split_k > 1)
+                # accumulates into dW even when the resolver launches it at 1.
+                atomic = split_k > 1 or ident.split_k > 1
                 return ConvLaunchPlan(
-                    (step(args),), split_k=split_k, buffer_dtypes=native_dw
+                    (step(args),),
+                    split_k=split_k,
+                    buffer_dtypes=native_dw,
+                    zero_outputs=("dw",) if atomic else (),
                 )
             # Two-stage: Stage 1 (this instance, f32-atomic-adding into a
             # scratch workspace) + Stage 2 (direct_wgrad_reduce, folding the
@@ -1124,8 +1139,15 @@ def launch_plan_for(req: ConvGroupedRequest, spec: ConvInstanceSpec) -> ConvLaun
             conv = dataclasses.replace(conv, buffers=("dy", "x", "dw16"))
             return ConvLaunchPlan((conv,), buffer_dtypes={"dw16": ident.dtype_a})
         if spec.direction == "wgrad":
-            # Every other unfolded direct wgrad kernel adds fp32 into dW.
-            return ConvLaunchPlan((conv,), buffer_dtypes={"dw": "fp32"})
+            # Every other unfolded direct wgrad kernel adds fp32 into dW
+            # (direct_wgrad_tiled at dw16=0 included: this dispatcher, like
+            # the AOT sweep's run path it matches step for step, binds it to
+            # an fp32 dW; the provider, which allocates dW at its native
+            # width, casts through a workspace instead -- see
+            # builders.common.convolution_backward_filter._tiled_cast_plan).
+            return ConvLaunchPlan(
+                (conv,), buffer_dtypes={"dw": "fp32"}, zero_outputs=("dw",)
+            )
         return ConvLaunchPlan((conv,))
     split_c = _split_c(ident)
     if split_c > 1:

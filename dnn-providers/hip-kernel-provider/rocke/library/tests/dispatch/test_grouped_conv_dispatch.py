@@ -1255,9 +1255,11 @@ def test_wgrad_two_stage_instance_that_cannot_split_is_not_admitted(kw):
 
 def test_every_wgrad_plan_states_the_dtype_of_the_dw_it_writes():
     """``dw`` is native for implicit GEMM, fp32 for this dispatcher's folded
-    direct pipelines, and a dw16 tiled kernel writes ``dw16`` natively: a
-    launcher sizes each from the plan, not from the request's dtype."""
-    from kernels.conv.direct_variants import DIRECT_WGRAD_FOLDED
+    direct pipelines and for a direct_wgrad_tiled kernel at dw16=0 (which adds
+    fp32 into it), and a dw16 tiled kernel writes ``dw16`` natively: a
+    launcher sizes each from the plan, not from the request's dtype. A plan
+    that accumulates into ``dw`` says so in ``zero_outputs``."""
+    from kernels.conv.direct_variants import DIRECT_WGRAD_FOLDED, DIRECT_WGRAD_TILED
 
     seen = set()
     for kw in _WGRAD_SHAPES.values():
@@ -1267,15 +1269,22 @@ def test_every_wgrad_plan_states_the_dtype_of_the_dw_it_writes():
             plan = gc.launch_plan_for(req, result.spec)
             written = {s.buffers[2] for s in plan.steps} & {"dw", "dw16"}
             assert written and written <= set(plan.buffer_dtypes), ident.label()
+            zero = ()
             if not ident.is_direct:
                 want, kind = {"dw": ident.dtype_d}, "implicit"
+                if not ident.two_stage and (plan.split_k > 1 or ident.split_k > 1):
+                    zero = ("dw",)
             elif ident.algorithm in DIRECT_WGRAD_FOLDED:
                 want, kind = {"dw": "fp32"}, "folded"
-            else:
+            elif gc._instance_knobs(ident).get("dw16"):
                 want, kind = {"dw16": ident.dtype_a}, "dw16"
+            else:
+                assert ident.algorithm == DIRECT_WGRAD_TILED, ident.label()
+                want, kind, zero = {"dw": "fp32"}, "tiled_fp32_dw", ("dw",)
             assert dict(plan.buffer_dtypes) == want, ident.label()
+            assert plan.zero_outputs == zero, ident.label()
             seen.add(kind)
-    assert seen == {"implicit", "folded", "dw16"}
+    assert seen == {"implicit", "folded", "dw16", "tiled_fp32_dw"}
 
 
 # ---------------------------------------------------------------------------

@@ -278,7 +278,7 @@ TEST(TestGfx950ConvWgradGeometry, PerChannelFoldHelpersSumFilterTapsTimesChannel
 // The engine allocates dW at its native 16-bit width, so only the dw16 (whole-store) mode
 // of direct_wgrad_tiled writes it; any other mode writes fp32, into a zeroed workspace of
 // dW's element count that the one-replica reduce helper casts into dW.
-TEST(TestGfx950ConvWgradGeometry, Fp32DwTiledInstancesCastAWorkspaceIntoDw)
+TEST(TestGfx950ConvWgradGeometry, WideDwTiledInstancesCastAWorkspaceIntoDw)
 {
     const auto& tiled = catalog::firstEntry("fp16", [](const catalog::Entry& e) {
         return e.text("direct_variant") == "direct_wgrad_tiled" && e.integer("dw16") == 0;
