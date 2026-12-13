@@ -212,16 +212,6 @@ inline std::vector<DgradVariant> dtypeVariants()
 /// Which of dY, W and dX a graph stores packed NCHW (W as KCYX) rather than NHWC.
 using NchwOperands = std::array<bool, 3>;
 
-/// Packed strides of hipDNN [N, C, H, W] @p dims, NCHW when @p nchw and NHWC otherwise.
-inline std::vector<int64_t> packedStrides(const std::vector<int64_t>& dims, bool nchw)
-{
-    const auto c = dims[1];
-    const auto h = dims[2];
-    const auto w = dims[3];
-    return nchw ? std::vector<int64_t>{c * h * w, h * w, w, 1}
-                : std::vector<int64_t>{c * h * w, 1, w * c, c};
-}
-
 /// @p alignment is each tensor's declared byte alignment; anything but 16 makes the graph
 /// need graph schema 1.3.0. @p nchw marks the operands stored NCHW.
 inline std::shared_ptr<Graph> buildDgradGraph(DataType dtype,

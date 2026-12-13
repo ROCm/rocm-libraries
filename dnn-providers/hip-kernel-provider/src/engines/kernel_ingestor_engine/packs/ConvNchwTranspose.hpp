@@ -9,8 +9,6 @@
 #include <cstdint>
 #include <filesystem>
 #include <limits>
-#include <map>
-#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -30,6 +28,7 @@
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/descriptors/rocKE/gfx950_conv_dgrad_aot/ConvNchwTransposeContract.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotGraphPredicates.hpp"
+#include "engines/kernel_ingestor_engine/packs/HelperRegistry.hpp"
 
 /// @file ConvNchwTranspose.hpp
 /// NCHW support for the conv AOT engines (hipkernel:Gfx950ConvFwdAot,
@@ -237,8 +236,8 @@ constexpr int64_t NARROW_OVER_SCALAR_TILE_MAX = 48;
 
 /// The run-time choice among the kernels an engine ships (@p available) for @p transpose.
 /// Within a shape the widest serving width wins: wider vectors move the same bytes in
-/// fewer, larger accesses and the block's work is the same for every width (on gfx950 V8
-/// runs about 1.7 times as fast as V1). Between shapes the tile is the default; a narrow
+/// fewer, larger accesses and the block's work is the same for every width (on gfx950 the
+/// widest runs markedly faster than the scalar one). Between shapes the tile is the default; a narrow
 /// shape, which vectorizes along the long extent only, replaces it when the small extent
 /// holds the tile back: when the narrow shape gets a wider vector (a 3x3 filter's 9
 /// columns force a tile to width 1), when the small extent is at most 3 lines (a tile then
@@ -338,69 +337,40 @@ inline std::optional<Variant> transposeVariantOf(const KernelDefinition& kernel,
     return Variant{*shape, *widthValue};
 }
 
-/// Every transpose kernel the conv AOT engines have loaded, filed by engine, archive and
-/// variant. Each engine's KernelPrepareFn files its own when the engine's shared state is
-/// built, which precedes any match and any dispatch: no native hook sees the catalog. A
-/// key holding two different kernels is ambiguous and serves nothing.
-class TransposeRegistry
+/// Where a transpose kernel is filed: the engine that loaded it, the archive its code
+/// object is read from and its variant.
+struct TransposeKey
 {
-public:
-    void add(std::string_view engine, const Variant& variant, const KernelDefinition& kernel)
+    std::string engine;
+    std::string archive;
+    Variant variant;
+
+    bool operator<(const TransposeKey& other) const
     {
-        const std::lock_guard<std::mutex> lock(_mutex);
-        auto& entries = _kernels[Key{std::string(engine), archiveOf(kernel), variant}];
-        auto copy = kernel;
-        copy.prepared = nullptr;
-        copy.preparedBy = nullptr;
-        for(auto& entry : entries)
-        {
-            if(entry.kernelId == kernel.kernelId)
-            {
-                entry = std::move(copy);
-                return;
-            }
-        }
-        entries.push_back(std::move(copy));
+        return std::tie(engine, archive, variant)
+               < std::tie(other.engine, other.archive, other.variant);
     }
-
-    std::optional<KernelDefinition>
-        find(std::string_view engine, const std::string& archive, const Variant& variant) const
-    {
-        const std::lock_guard<std::mutex> lock(_mutex);
-        const auto it = _kernels.find(Key{std::string(engine), archive, variant});
-        if(it == _kernels.end() || it->second.size() != 1)
-        {
-            return std::nullopt;
-        }
-        return it->second.front();
-    }
-
-    /// The variants @p engine serves in @p archive, each by exactly one kernel.
-    std::vector<Variant> variants(std::string_view engine, const std::string& archive) const
-    {
-        const std::lock_guard<std::mutex> lock(_mutex);
-        std::vector<Variant> found;
-        for(const auto& [key, entries] : _kernels)
-        {
-            if(std::get<0>(key) == engine && std::get<1>(key) == archive && entries.size() == 1)
-            {
-                found.push_back(std::get<2>(key));
-            }
-        }
-        return found;
-    }
-
-private:
-    using Key = std::tuple<std::string, std::string, Variant>;
-
-    mutable std::mutex _mutex;
-    std::map<Key, std::vector<KernelDefinition>> _kernels;
 };
 
-inline TransposeRegistry& transposeRegistry()
+/// Every transpose kernel the conv AOT engines have loaded (HelperRegistry.hpp). Each
+/// engine's KernelPrepareFn files its own.
+inline HelperRegistry<TransposeKey>& transposeRegistry()
 {
-    static TransposeRegistry s_registry;
+    static HelperRegistry<TransposeKey> s_registry;
     return s_registry;
+}
+
+/// The variants @p engine serves in @p archive, each by exactly one kernel.
+inline std::vector<Variant> transposeVariants(std::string_view engine, const std::string& archive)
+{
+    std::vector<Variant> found;
+    for(const auto& key : transposeRegistry().keys([&](const TransposeKey& candidate) {
+            return candidate.engine == engine && candidate.archive == archive;
+        }))
+    {
+        found.push_back(key.variant);
+    }
+    return found;
 }
 
 /// Files @p kernel when it is a transpose kernel of @p engine (wave size @p waveSize);
@@ -410,7 +380,8 @@ inline bool fileTranspose(std::string_view engine, int64_t waveSize, const Kerne
     const auto variant = transposeVariantOf(kernel, waveSize);
     if(variant)
     {
-        transposeRegistry().add(engine, *variant, kernel);
+        transposeRegistry().add(TransposeKey{std::string(engine), archiveOf(kernel), *variant},
+                                kernel);
     }
     return variant.has_value();
 }
@@ -425,7 +396,7 @@ inline std::optional<std::vector<Variant>>
     {
         return std::vector<Variant>{};
     }
-    const auto available = transposeRegistry().variants(engine, archive);
+    const auto available = transposeVariants(engine, archive);
     std::vector<Variant> chosen;
     for(const auto& operand : staging.operands)
     {
@@ -480,7 +451,8 @@ inline std::vector<PreparedTranspose>
     {
         const auto& operand = staging.operands[i];
         const auto& variant = (*variants)[i];
-        const auto kernel = transposeRegistry().find(engine, archive, variant);
+        const auto kernel
+            = transposeRegistry().find(TransposeKey{std::string(engine), archive, variant});
         if(!kernel)
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
@@ -505,25 +477,26 @@ inline std::vector<PreparedTranspose>
     return prepared;
 }
 
-/// Launches on @p stream the transposes of @p prepared that run before the convolution
-/// (@p input) or after it: an input from the graph's tensor into its NHWC copy, an output
-/// from its copy into the graph's tensor. @p tensors are the graph's operand pointers, in
-/// the engine's operand order.
+namespace detail
+{
+
+/// Launches on @p stream the transposes of @p prepared on the inputs (@p inputs) or on
+/// the output: launchInputTransposes, launchOutputTransposes.
 inline void launchTransposes(const std::vector<PreparedTranspose>& prepared,
                              hipStream_t stream,
-                             bool input,
+                             bool inputs,
                              const std::array<void*, 3>& tensors,
                              void* workspace)
 {
     for(const auto& [code, operand, values] : prepared)
     {
-        if(operand.input != input)
+        if(operand.input != inputs)
         {
             continue;
         }
         void* copy = static_cast<char*>(workspace) + operand.offset;
-        void* src = input ? tensors[operand.operand] : copy;
-        void* dst = input ? copy : tensors[operand.operand];
+        void* src = inputs ? tensors[operand.operand] : copy;
+        void* dst = inputs ? copy : tensors[operand.operand];
         std::array<void*, 5> params{static_cast<void*>(&src),
                                     static_cast<void*>(&dst),
                                     const_cast<int32_t*>(&values[0]),
@@ -531,6 +504,29 @@ inline void launchTransposes(const std::vector<PreparedTranspose>& prepared,
                                     const_cast<int32_t*>(&values[2])};
         code.kernelForStream(stream).launchWithParams(stream, params.data());
     }
+}
+
+} // namespace detail
+
+/// Launches on @p stream the transposes of @p prepared that run before the convolution:
+/// each staged input from the graph's tensor into its NHWC copy. @p tensors are the
+/// graph's operand pointers, in the engine's operand order.
+inline void launchInputTransposes(const std::vector<PreparedTranspose>& prepared,
+                                  hipStream_t stream,
+                                  const std::array<void*, 3>& tensors,
+                                  void* workspace)
+{
+    detail::launchTransposes(prepared, stream, true, tensors, workspace);
+}
+
+/// Launches on @p stream the transposes of @p prepared that run after the convolution:
+/// the staged output from its NHWC copy into the graph's tensor.
+inline void launchOutputTransposes(const std::vector<PreparedTranspose>& prepared,
+                                   hipStream_t stream,
+                                   const std::array<void*, 3>& tensors,
+                                   void* workspace)
+{
+    detail::launchTransposes(prepared, stream, false, tensors, workspace);
 }
 
 /// @p tensors with each staged operand replaced by its NHWC copy in @p workspace: the
