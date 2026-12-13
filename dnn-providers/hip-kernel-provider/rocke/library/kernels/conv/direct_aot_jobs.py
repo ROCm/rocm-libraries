@@ -5714,9 +5714,16 @@ def _knob_grid_base(
         # A small lever grid (as the native-NCHW forward's row, minus the
         # knobs this spec does not expose -- no waves_per_eu, pin_prefetch,
         # col_split or lds_wpad): the LDS pad crossed with every stage_group
-        # value (DirectNchwDgradSpec.validate: 1/2/4/8, must divide ck).
+        # value (DirectNchwDgradSpec.validate: 1/2/4/8, must divide ck). At
+        # the default tile_i=8 a 5x5 stride-2 tile's accumulators fill the
+        # register file and the kernel spills, so that row halves the tile.
+        small_tile = (
+            dict(tile_i=4)
+            if caps is not None and caps.KH >= 5 and caps.stride == 2
+            else {}
+        )
         for lds_pad, stage_group in itertools.product((0, 8), (1, 2, 4, 8)):
-            yield dict(lds_pad=lds_pad, stage_group=stage_group)
+            yield dict(small_tile, lds_pad=lds_pad, stage_group=stage_group)
     else:
         raise ValueError(f"unknown direct conv variant {variant!r}")
 
