@@ -507,5 +507,54 @@ class LdsClasses(unittest.TestCase):
         self.assertEqual(self.cls("ds_read_b96_tr_b6 v[2:4], v1"), "read_tr6_b96")
 
 
+class Iterations(unittest.TestCase):
+    # a double-buffered loop: the stage offset toggles 0 / 0x800 each iteration (s_xor), K steps unknown
+    RING = """
+        v_lshlrev_b32_e32 v1, 4, v0
+        s_mov_b32 s8, 0
+    .LBB0_1:
+        v_add_u32_e32 v2, s8, v1
+        ds_write_b128 v2, v[4:7]
+        s_xor_b32 s8, s8, 0x800
+        s_add_u32 s6, s6, -1
+        s_cmp_lg_u32 s6, 0
+        s_cbranch_scc1 .LBB0_1
+        s_endpgm
+    """
+
+    def stages(self, iterations, ring=RING):
+        loops = {}
+        found = C.evaluate(kernel(ring), 64, 64, iterations, loops=loops)[0]
+        return sorted({f["parts"][0][1][0] for f in found}), loops
+
+    def test_first_iteration_only_sees_stage_zero(self):
+        st, loops = self.stages(1)
+        self.assertEqual(st, [0])
+        self.assertEqual([v["complete"] for v in loops.values()], [False])
+
+    def test_iterations_see_every_stage_and_stop_when_they_repeat(self):
+        st, loops = self.stages(8)
+        self.assertEqual(st, [0, 0x800])
+        (lp,) = loops.values()
+        self.assertTrue(lp["complete"])
+        self.assertEqual(lp["evaluated"], 3)  # stage 0, stage 1, stage 0 again
+
+    def test_more_stages_than_iterations_are_reported_unseen(self):
+        ring3 = self.RING.replace("s_xor_b32 s8, s8, 0x800", "s_add_u32 s8, s8, 0x800")
+        st, loops = self.stages(2, ring3)
+        self.assertEqual(st, [0, 0x800])
+        self.assertFalse(list(loops.values())[0]["complete"])
+
+    def test_known_trip_count_exits(self):
+        two = self.RING.replace(
+            "s_mov_b32 s8, 0", "s_mov_b32 s8, 0\ns_mov_b32 s6, 2"
+        ).replace("s_xor_b32 s8, s8, 0x800", "s_add_u32 s8, s8, 0x800")
+        st, loops = self.stages(8, two)
+        self.assertEqual(st, [0, 0x800])  # two iterations, then the loop exits
+        (lp,) = loops.values()
+        self.assertTrue(lp["complete"])
+        self.assertEqual(lp["evaluated"], 2)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

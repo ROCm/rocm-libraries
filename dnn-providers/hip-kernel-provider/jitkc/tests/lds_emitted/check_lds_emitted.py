@@ -14,8 +14,11 @@ over every lane of every wave of one workgroup on the kernel's control-flow grap
 post-order; a branch whose condition the state decides (SCC, VCC, exec) takes that direction, any other both; at a
 join a register (a lane of it) keeps its value only when every incoming path has that value (a register defined on
 another path only, or differently, is unknown). A VALU write changes the lanes in exec only; LDS accesses of lanes
-outside exec are inactive (with an unknown exec every lane is priced: an upper bound, flagged). Loop bodies run
-once (the first iteration); after a loop every register an iteration changes is unknown. Values it cannot know
+outside exec are inactive (with an unknown exec every lane is priced: an upper bound, flagged). A loop runs
+--iterations times per entry (default 4; the gate: once), each iteration from the state the last one left on its
+back edges, so ring-buffer stage offsets past the first are priced; it stops early when an iteration's LDS accesses
+repeat the first's (every stage seen), and the report names each loop whose later iterations may hold stages it
+did not see. After a loop every register a further iteration could change is unknown. Values it cannot know
 (kernel arguments and workgroup ids unless --arg / --wg bind them, loaded data, any instruction outside the subset)
 are unknown; an LDS address that depends on one is reported "unresolved", never guessed. Each resolved ds_*
 instruction gives per-lane byte addresses (two sets for read2 / write2), which kb/tools/jitkc_lds.py prices with
@@ -1515,6 +1518,7 @@ class Evaluator:
 
     def run(self, w):
         self.found = []
+        self.loopstat = {}
         if self.cfg.rpo:
             self.region(None, w, (), True)
         return self.found
@@ -1554,15 +1558,32 @@ class Evaluator:
         return back, exits
 
     def loop(self, L, st, ctx, record):
-        exits, entries = [], [st]
+        exits, entries, sigs = [], [st], []
         cur = st
-        for it in range(self.iterations):
+        stat = self.loopstat.setdefault(L.id, {"evaluated": 0, "complete": True})
+        # a pass that records nothing only needs sound exits: one iteration, then the widened run
+        for it in range(self.iterations if record else 1):
+            n0 = len(self.found)
             back, ex = self.region(L, cur, ctx + ((L.id, it),), record)
             exits += ex
+            if record:
+                stat["evaluated"] = max(stat["evaluated"], it + 1)
             if not back:
-                return exits  # no iteration follows
+                return exits  # no iteration follows: every iteration was evaluated
             cur = meet(back)
             entries.append(cur)
+            if record:
+                # the LDS accesses of this iteration (nested loops included); when they repeat the first
+                # iteration's, every stage of a ring buffer has been seen: the next iterations repeat them
+                sigs.append(
+                    tuple((f["index"], repr(f["parts"])) for f in self.found[n0:])
+                )
+                if it > 0 and sigs[-1] == sigs[0]:
+                    break
+        else:
+            if record and self.iterations > 0:
+                # the iterations not evaluated may access addresses no evaluated iteration did
+                stat["complete"] = False
         # the iterations not evaluated: widen until the header state is stable
         wd = meet(entries)
         while True:
@@ -1713,10 +1734,14 @@ def kernarg_image(meta, values):
     return img
 
 
-def evaluate(asm, wave, workgroup, iterations=1, kernarg=None, wg=None):
+def evaluate(asm, wave, workgroup, iterations=1, kernarg=None, wg=None, loops=None):
     """[{index, mnemonic, in_loop, parts: [(class, addrs)], ctx, exec_known}] per wave (a list per wave). ctx: ((loop
     id, iteration), ...) of the loops around the instruction, outermost first (() outside loops). kernarg: bound
     kernel-argument bytes (kernarg_image); wg: the workgroup's ids (x, y, z); unbound values are unknown.
+    iterations: loop iterations evaluated per loop entry (a loop stops early when an iteration's LDS accesses repeat
+    the first iteration's). loops: a dict filled with {first instruction index: {"last", "evaluated", "complete"}}
+    per loop with an LDS access (complete False: some entry evaluated `iterations` iterations without the accesses
+    repeating, so later ring-buffer stages may be unseen).
     """
     insts, labels = parse_labels(asm)
     ev = Evaluator(insts, Cfg(insts, labels), iterations)
@@ -1727,7 +1752,28 @@ def evaluate(asm, wave, workgroup, iterations=1, kernarg=None, wg=None):
         w.s.update(sg)
         w.kernarg = kernarg
         out.append(ev.run(w))
+        if loops is not None:
+            cfg = ev.cfg
+            ranges = cfg.loop_ranges()
+            for L in cfg.loops:
+                st = ev.loopstat.get(L.id)
+                lo, hi = ranges[L.id]
+                has_ds = any(
+                    insts[i][1].startswith("ds_")
+                    for k in L.blocks
+                    for i in range(*span(cfg, k))
+                )
+                if st is None or not has_ds:
+                    continue
+                e = loops.setdefault(lo, {"last": hi, "evaluated": 0, "complete": True})
+                e["evaluated"] = max(e["evaluated"], st["evaluated"])
+                e["complete"] = e["complete"] and st["complete"]
     return out
+
+
+def span(cfg, k):
+    a, b = cfg.blocks[k]
+    return a, b + 1
 
 
 # ------------------------------------------------------------------------------------------- pricing
@@ -1952,6 +1998,10 @@ def footprint_of(mn, cls):
     return LDS_FOOTPRINT.get(f[2], 4)
 
 
+# loop iterations --report evaluates per loop entry (a ring buffer of up to this many stages is seen whole)
+ITERATIONS = 4
+
+
 def price_rows(waves, models, target, lds_bytes):
     """Rows of analyze() from evaluate()'s per-wave lists: per ds_* instruction (and half of a read2 / write2) the
     worst cycles over waves and evaluated iterations, or the reason it is not priced; exec_known False when some
@@ -1999,7 +2049,7 @@ def price_rows(waves, models, target, lds_bytes):
     return [rows[k] for k in sorted(rows)]
 
 
-def analyze(jitkc, desc, target, knobs, args=None, wg=None):
+def analyze(jitkc, desc, target, knobs, args=None, wg=None, iterations=ITERATIONS):
     """Every ds_* instruction of a kernel priced under the target's model (worst wave of one workgroup), plus what a
     whole-dispatch estimate needs: {target, waves, wave, lds_bytes, rows: [{index, mnemonic, cls, loop, cycles,
     floor, state}], loop_mma, other_mma, mma_mnk}. A row's state is "ok" (priced), "unresolved" (an address the
@@ -2007,7 +2057,9 @@ def analyze(jitkc, desc, target, knobs, args=None, wg=None):
     kernel's LDS allocation, .group_segment_fixed_size: a value the evaluator got wrong, never priced). None (and
     the diagnostic) when the compile fails. args: {kernel argument name: value} bound for the evaluation (e.g.
     representative N / C / H / W, so runtime-shape addressing resolves); wg: the workgroup's ids (x, y, z).
-    Unbound arguments and ids are unknown."""
+    Unbound arguments and ids are unknown. iterations: loop iterations evaluated (evaluate()); "loops" lists each
+    loop with an LDS access: {first, last, evaluated, complete} (complete False: ring-buffer stages beyond the
+    evaluated iterations may be unseen)."""
     models = LDS.load_models()
     with tempfile.TemporaryDirectory(prefix="jitkc-lds-report-") as td:
         res, meta, asm = compile_(jitkc, desc, target, knobs, td)
@@ -2016,7 +2068,10 @@ def analyze(jitkc, desc, target, knobs, args=None, wg=None):
     wave = int(meta["amdhsa"][".wavefront_size"])
     lds_bytes = int(meta["amdhsa"].get(".group_segment_fixed_size", 0))
     kernarg = kernarg_image(meta, args) if args else None
-    waves = evaluate(asm, wave, wg_size(meta), kernarg=kernarg, wg=wg)
+    loops = {}
+    waves = evaluate(
+        asm, wave, wg_size(meta), iterations, kernarg=kernarg, wg=wg, loops=loops
+    )
     insts, labels = parse_labels(asm)
     cfg = Cfg(insts, labels)
     rows = price_rows(waves, models, target, lds_bytes)
@@ -2037,14 +2092,25 @@ def analyze(jitkc, desc, target, knobs, args=None, wg=None):
         "wave": wave,
         "lds_bytes": lds_bytes,
         "rows": rows,
+        "loops": [dict(first=k, **loops[k]) for k in sorted(loops)],
         "loop_mma": lm,
         "other_mma": om,
         "mma_mnk": mnk,
     }, None
 
 
-def report(jitkc, desc, target, knobs, loop_only, as_json, args=None, wg=None):
-    r, diag = analyze(jitkc, desc, target, knobs, args, wg)
+def report(
+    jitkc,
+    desc,
+    target,
+    knobs,
+    loop_only,
+    as_json,
+    args=None,
+    wg=None,
+    iterations=ITERATIONS,
+):
+    r, diag = analyze(jitkc, desc, target, knobs, args, wg, iterations)
     if r is None:
         print("compile failed: %s" % diag[:800])
         return 1
@@ -2079,6 +2145,20 @@ def report(jitkc, desc, target, knobs, loop_only, as_json, args=None, wg=None):
             flag += "  (exec unknown: every lane priced, an upper bound)"
         print(head + " cycles %3d floor %3d%s" % (x["cycles"], x["floor"], flag))
     print("  total %d cycles, floor %d" % (tot, flo))
+    for lp in r["loops"]:
+        print(
+            "  loop insts %d-%d: %d iteration(s) evaluated, %s"
+            % (
+                lp["first"],
+                lp["last"],
+                lp["evaluated"],
+                (
+                    "every LDS address pattern seen"
+                    if lp["complete"]
+                    else "LDS addresses of later iterations (ring-buffer stages) unseen"
+                ),
+            )
+        )
     return 0
 
 
@@ -2100,6 +2180,13 @@ def main():
         "--wg", help="--report: the workgroup's ids X,Y,Z (default: unknown)"
     )
     ap.add_argument(
+        "--iterations",
+        type=int,
+        default=ITERATIONS,
+        help="--report: loop iterations evaluated per loop entry (default %d; fewer when the LDS accesses repeat)"
+        % ITERATIONS,
+    )
+    ap.add_argument(
         "--json", action="store_true", help="--report: the analysis as JSON"
     )
     a = ap.parse_args()
@@ -2112,7 +2199,17 @@ def main():
         wg = tuple(int(x, 0) for x in a.wg.split(",")) if a.wg else None
         if wg is not None and len(wg) != 3:
             ap.error("--wg takes X,Y,Z")
-        return report(jitkc, a.report, a.target, knobs, a.loop_only, a.json, args, wg)
+        return report(
+            jitkc,
+            a.report,
+            a.target,
+            knobs,
+            a.loop_only,
+            a.json,
+            args,
+            wg,
+            a.iterations,
+        )
     return gate(jitkc)
 
 
