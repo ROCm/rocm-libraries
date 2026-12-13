@@ -15,6 +15,7 @@ from .LogicalScheduler import (
 from ...Common import printWarning, roundUp, print2, DebugConfig, DataDirection, \
   INDEX_CHARS, IsaVersion, ceilDivide, plsinBlockSchedTile, isMxf4SubtilePath
 from ...Common.MxScaleLayout import splatFirst
+from ...Common.Utilities import halfDisjointLdsForWaveTile
 
 
 from rocisa.code import Module, TextBlock, StructuredModule, KernelBody, Label
@@ -1570,6 +1571,7 @@ def mainLoop(writer, kernel):
       tailPartitionSizeM = 0
   if wider and not tailOwnTiles:
       candidates = wider
+  halfDisjointLds = halfDisjointLdsForWaveTile(kernel["MIWaveTile"])
   scheduler = None
   refusals = []
   for partSizeM, partSizeN in candidates:
@@ -1595,6 +1597,7 @@ def mainLoop(writer, kernel):
           doubleBufferTensors=schedulerDoubleBuffer,
           prefetchNextPartition=schedulerPartitionPrefetch,
           uniformPgrEpoch=(schedulerPartitionPrefetch and schedulerPgr == 2),
+          halfDisjointLds=halfDisjointLds,
           grLoadsPerAtom=grLoadsPerAtom,
           partitionOrder=schedulerPartitionOrder,
           grPlacement=grPlacement,

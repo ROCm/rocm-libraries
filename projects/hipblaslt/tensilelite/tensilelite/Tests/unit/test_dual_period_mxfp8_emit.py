@@ -1823,3 +1823,345 @@ def test_exit_bodies_schedule_the_two_cells_of_a_split_partition_together(monkey
         assert groups[label] == [([True, False, False], [head, tail, _next])], label
     for label in alone:
         assert groups[label] == [([True, False], [head, tail])], label
+
+
+# ── the uniform-epoch kernel, pre-#15157 (an odd MIWaveTile) ────────────────
+# "Uniform" below is the uniform-epoch cohort schedule and the kernel around it
+# as they were before the half-disjoint schedule (#15157). It is not "what
+# develop does now": develop has the half-disjoint kernel. 42f50b64e15 is the
+# last commit that generates the uniform kernel for an even tile.
+# halfDisjointLdsForWaveTile gives an odd MIWaveTile the uniform kernel. No MX
+# subtile kernel with an odd MIWaveTile validates today, so no real kernel
+# takes that side. The tests below FORCE it on even-tile kernels
+# (_force_uniform_side), which no real even-tile kernel gets, because those
+# are the kernels 42f50b64e15 builds and can be compared with.
+
+_LOOP_REGIONS = ("PRELOOP", "MAINLOOP_C0", "MAINLOOP_C1",
+                 "NGLL_C0", "NLL_C0", "NGLL_C1", "NLL_C1")
+
+# sha256 prefix of each region's instructions (comments and blank lines
+# dropped) as 42f50b64e15, the last commit before #15157, emits them. A pin
+# that moves means the uniform side is no longer that loop: either a later
+# develop change moved it on both sides (re-derive and say which), or it is a
+# regression.
+_PRE_15157_LOOP_DIGESTS = {
+    "2x6": {
+        "PRELOOP": "52a5ac1d72fe", "MAINLOOP_C0": "ee5cc8f9ac06",
+        "MAINLOOP_C1": "d6a3d9ce7e8f", "NGLL_C0": "68b31950c44a",
+        "NLL_C0": "9c9297d88c7a", "NGLL_C1": "f612a0c901eb",
+        "NLL_C1": "0324bd2ed43a"},
+    "8x4": {
+        "PRELOOP": "a2e285a17d50", "MAINLOOP_C0": "a5a5cd264491",
+        "MAINLOOP_C1": "3d0886d16f0d", "NGLL_C0": "f226ae0258dd",
+        "NLL_C0": "15c6bcbf50c4", "NGLL_C1": "35ff4e218b6e",
+        "NLL_C1": "9148cb129108"},
+    "8x10": {
+        "PRELOOP": "b0f26f2b16b8", "MAINLOOP_C0": "5c5c9b0ed657",
+        "MAINLOOP_C1": "c71fdbe6ebcd", "NGLL_C0": "7babfc313891",
+        "NLL_C0": "67731078964d", "NGLL_C1": "300e7a452ed2",
+        "NLL_C1": "86ed3940b5a6"},
+    "8x4-streamk": {
+        "PRELOOP": "80f27ebd3791", "MAINLOOP_C0": "0114d15875ae",
+        "MAINLOOP_C1": "603650ea62fd", "NGLL_C0": "f226ae0258dd",
+        "NLL_C0": "15c6bcbf50c4", "NGLL_C1": "35ff4e218b6e",
+        "NLL_C1": "9148cb129108"},
+    "6x6-streamk": {
+        "PRELOOP": "933d0c13f713", "MAINLOOP_C0": "8ee7d183ab9c",
+        "MAINLOOP_C1": "8b35c6db794a", "NGLL_C0": "0ffc3dfa6103",
+        "NLL_C0": "c599002cefeb", "NGLL_C1": "4baadf30516c",
+        "NLL_C1": "c24e9d7a70a1"},
+}
+
+# sha256 prefix of the whole kernel's instructions and labels (comments and
+# blank lines dropped, see _kernel_digest). "uniform" is what 42f50b64e15
+# (pre-#15157) emits and what the uniform side must emit: the loop, the
+# tail, the fused exit arms and the stores.  These five kernels are also
+# unchanged by the develop commits between #15157 and 4c9884839ab, so the
+# pins hold there too; where a later develop commit changes a kernel on both
+# sides (it did for 28 of the 112 shipped ones: tail scratch SGPRs), the
+# pin to re-derive is the uniform side's on that tree. "half-disjoint" is the default
+# side; it moves with every intended change to the half-disjoint kernel and
+# is pinned (to develop 4c9884839ab's kernel) so that work on the
+# uniform side cannot move it unnoticed.
+_KERNEL_DIGESTS = {
+    "2x6": {"uniform": "66094f38390b5158", "half-disjoint": "5ade2615dc9fe217"},
+    "8x4": {"uniform": "17dc2927e2befb95", "half-disjoint": "fc28b8d70949cb73"},
+    "8x10": {"uniform": "9c77abc5f2955719", "half-disjoint": "380f2a93212c46ac"},
+    "8x4-streamk": {"uniform": "15fbcc59f14eeadd", "half-disjoint": "87794ce7dcd6b260"},
+    "6x6-streamk": {"uniform": "2d9357a263e15f1c", "half-disjoint": "444c9e793b527720"},
+}
+# The persistent 8x4 with asserts enabled: the uniform kernel has no StreamK epoch assert.
+_KERNEL_DIGESTS_WITH_ASSERTS = {
+    "uniform": "bf4d16e9d5913173", "half-disjoint": "1029da8c4d0c376d"}
+
+# MT128x96, MI wave tile 2x6: two partitions. The cohort schedule follows the frontier
+# barrier with the next epoch's reads and a second barrier.
+_MI_2X6 = (16, 16, 128, 1, 1, 2, 6, 4, 1)
+
+_UNIFORM_KERNELS = {
+    "2x6": dict(mi=_MI_2X6),
+    "8x4": dict(mi=_MI_8X4),
+    "8x10": dict(mi=_MI_8X10),
+    "8x4-streamk": dict(mi=_MI_8X4, extra={"StreamK": 3}),
+    # MI wave tile 6x6: the exits go through the fused NGLL/NLL arms.
+    "6x6-streamk": dict(mi=(16, 16, 128, 1, 1, 6, 6, 2, 2), extra={"StreamK": 3}),
+}
+
+
+def _region_code(src, name):
+    """A loop region's instructions: no comments, no blank lines."""
+    return [code for code in _region_lines(src, name)
+            if code and not code.startswith("/*")]
+
+
+def _region_digests(src):
+    import hashlib
+    return {name: hashlib.sha256(
+                "\n".join(_region_code(src, name)).encode()).hexdigest()[:12]
+            for name in _LOOP_REGIONS}
+
+
+def _kernel_digest(src):
+    """Digest of every instruction and label of a kernel, in order: block and
+    line comments, blank lines and spacing are dropped, nothing else."""
+    import hashlib
+    code = []
+    for line in re.sub(r"/\*.*?\*/", "", src, flags=re.S).splitlines():
+        line = " ".join(line.split("//")[0].split())
+        if line:
+            code.append(line)
+    return hashlib.sha256("\n".join(code).encode()).hexdigest()[:16]
+
+
+def _force_uniform_side(mp):
+    """Make halfDisjointLdsForWaveTile answer as for an odd MIWaveTile, in
+    every module that holds the name. Real even-tile kernels never get this."""
+    import sys
+    import tensilelite.KernelWriterAssembly  # noqa: F401  (first: import order)
+    import tensilelite.Components.GlobalWriteBatch  # noqa: F401
+    import tensilelite.Components.StreamK  # noqa: F401
+    import tensilelite.Components.Subtile.Kernel  # noqa: F401
+    import tensilelite.SolutionStructs.Solution  # noqa: F401
+    holders = [module for name, module in list(sys.modules.items())
+               if name.startswith("tensilelite.")
+               and hasattr(module, "halfDisjointLdsForWaveTile")]
+    assert len(holders) >= 5
+    for module in holders:
+        mp.setattr(module, "halfDisjointLdsForWaveTile", lambda miWaveTile: False)
+
+
+def _emit_uniform_kernel(**kernel):
+    """Emit an even-tile kernel FORCED onto the uniform side, recording what
+    scheduled it.
+
+    Returns the assembly, the halfDisjoint value each _emitLoop call saw and
+    the number of half-scheduler calls."""
+    from tensilelite.Components.Subtile import InstructionScheduler, LogicalScheduler as ls
+    emitLoop = ls.LogicalScheduler._emitLoop
+    scheduleHalf = InstructionScheduler.instructionScheduleHalf
+    seen, halves = [], []
+
+    def record(self, *args, **kwargs):
+        seen.append(self.halfDisjoint)
+        return emitLoop(self, *args, **kwargs)
+
+    def recordHalf(*args, **kwargs):
+        halves.append(1)
+        return scheduleHalf(*args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as mp:
+        _force_uniform_side(mp)
+        mp.setattr(ls.LogicalScheduler, "_emitLoop", record)
+        mp.setattr(InstructionScheduler, "instructionScheduleHalf", recordHalf)
+        res = _codegen_kernel(**kernel)
+    assert res.err == 0, "kernel codegen failed (err=%s)" % res.err
+    src = res.src
+    src = src.decode(errors="replace") if isinstance(src, (bytes, bytearray)) else src
+    return src, seen, len(halves)
+
+
+@pytest.fixture(scope="module", params=sorted(_UNIFORM_KERNELS))
+def uniform_kernel(request):
+    return (request.param,) + _emit_uniform_kernel(**_UNIFORM_KERNELS[request.param])
+
+
+def test_uniform_schedule_has_no_half_openers(uniform_kernel):
+    """Forced onto the uniform side no body is half-disjoint: the half scheduler
+    never runs, and each main-loop body has the cohort schedule's one frontier
+    VMEM wait instead of one per half."""
+    _name, src, seen, halves = uniform_kernel
+    assert seen and not any(seen)
+    assert halves == 0
+    assert [vmem for _barriers, vmem in _body_sync(src)] == [1, 1]
+
+
+def test_forced_uniform_side_emits_the_pre_15157_loop(uniform_kernel):
+    """Forced onto the uniform side the preloop, both main-loop bodies and the
+    four exit bodies are 42f50b64e15's (pre-#15157), instruction for instruction."""
+    name, src, _seen, _halves = uniform_kernel
+    assert _region_digests(src) == _PRE_15157_LOOP_DIGESTS[name]
+
+
+def test_forced_uniform_side_emits_the_pre_15157_kernel(uniform_kernel):
+    """Forced onto the uniform side (the side of an odd MIWaveTile, which
+    these even-tile kernels do not take on their own) the whole kernel is
+    42f50b64e15's (pre-#15157), not only its loop: every instruction and label, tail
+    and stores included."""
+    name, src, _seen, _halves = uniform_kernel
+    assert _kernel_digest(src) == _KERNEL_DIGESTS[name]["uniform"]
+
+
+@pytest.mark.parametrize("name", sorted(_UNIFORM_KERNELS))
+def test_even_wave_tile_kernel_is_the_half_disjoint_kernel(name):
+    """What an even-tile kernel really gets: the half-disjoint kernel."""
+    res = _codegen_kernel(**_UNIFORM_KERNELS[name])
+    assert res.err == 0
+    src = res.src
+    assert _kernel_digest(
+        src.decode(errors="replace") if isinstance(src, (bytes, bytearray)) else src) \
+        == _KERNEL_DIGESTS[name]["half-disjoint"]
+
+
+@pytest.mark.parametrize("side", ["uniform", "half-disjoint"])
+def test_streamk_epoch_assert_is_half_disjoint_only(monkeypatch, side):
+    """With asserts enabled the half-disjoint kernel asserts that its StreamK
+    range starts on a scale epoch; the uniform kernel (forced here on an
+    even-tile kernel) has no such assert."""
+    if side == "uniform":
+        _force_uniform_side(monkeypatch)
+    res = _codegen_kernel(extra=_PERSISTENT, debug={"enableAsserts": True})
+    assert res.err == 0
+    src = res.src.decode(errors="replace") if isinstance(res.src, (bytes, bytearray)) else res.src
+    assert (_EPOCH_ASSERT in src) == (side == "half-disjoint")
+    assert _kernel_digest(src) == _KERNEL_DIGESTS_WITH_ASSERTS[side]
+
+
+_TAIL_SCALE_PAD = "VALU scale write -> MFMA scale read"
+
+
+def _stores_are_grouped(src):
+    """Whether the first post-loop store block has all of its C work ahead of
+    its first N group's skip label: nothing from that label to the end of the
+    block reads the accumulators or waits on a C load."""
+    start = src.index("\nlabel_subtile_skip_store_N0_end:")
+    rest = src[start:src.index("\nlabel_subtile_all_stores_end:", start)]
+    return "v_accvgpr_read" not in rest and "s_waitcnt vmcnt" not in rest
+
+
+def test_forced_uniform_side_has_no_change_outside_the_loop(uniform_kernel, dual_src):
+    """What the half-disjoint kernel changed outside the loop bodies follows
+    the same decision: the tail's scale wait states, and the post-loop
+    stores grouped behind the beta math."""
+    _name, src, _seen, _halves = uniform_kernel
+    assert _TAIL_SCALE_PAD not in src and _TAIL_SCALE_PAD in dual_src
+    assert not _stores_are_grouped(src)
+    assert _stores_are_grouped(dual_src)
+
+
+def test_forced_uniform_side_keeps_the_pre_15157_comments(uniform_kernel):
+    """The MT-tagged load and read comments belong to the half-disjoint
+    kernel; on the uniform side the text is the pre-#15157 text as well."""
+    _name, src, _seen, _halves = uniform_kernel
+    assert " MT=n" not in src
+    assert "Subtile" in src and "grBaseId = " in src
+
+
+@pytest.mark.parametrize("miWaveTile, expected", [
+    ((8, 4), True), ((2, 6), True), ([6, 6], True), ((8, 4, 1), True),
+    ((3, 4), False), ((8, 5), False), ((3, 3), False), ((1, 2), False)])
+def test_wave_tile_parity_picks_the_side(miWaveTile, expected):
+    """Odd in either dimension is the uniform kernel, even in both half-disjoint."""
+    from tensilelite.Common.Utilities import halfDisjointLdsForWaveTile
+    assert halfDisjointLdsForWaveTile(miWaveTile) is expected
+
+
+def test_the_side_is_decided_in_one_function():
+    """Every gate calls Common.Utilities.halfDisjointLdsForWaveTile (or reads
+    the SchedulerConfig field Kernel.mainLoop fills from it)."""
+    import tensilelite
+    root = os.path.dirname(tensilelite.__file__)
+    definers, callers = [], []
+    for folder, _dirs, files in os.walk(root):
+        if os.sep + "Tests" in folder:
+            continue
+        for name in files:
+            if not name.endswith(".py"):
+                continue
+            with open(os.path.join(folder, name), errors="replace") as source:
+                text = source.read()
+            path = os.path.relpath(os.path.join(folder, name), root)
+            if "def halfDisjointLdsForWaveTile(" in text:
+                definers.append(path)
+            if re.search(r"halfDisjointLdsForWaveTile\((?:self\.)?(?:kernel|state)\[", text):
+                callers.append(path)
+    assert definers == [os.path.join("Common", "Utilities.py")]
+    assert sorted(callers) == sorted([
+        os.path.join("Components", "GlobalWriteBatch.py"),
+        os.path.join("Components", "StreamK.py"),
+        os.path.join("Components", "Subtile", "Kernel.py"),
+        os.path.join("SolutionStructs", "Solution.py")])
+
+
+def test_the_half_disjoint_loop_is_not_the_pre_15157_loop(dual_src):
+    """The digest test above can tell the two schedules apart."""
+    digests = _region_digests(dual_src)
+    assert all(digests[name] != _PRE_15157_LOOP_DIGESTS["8x4"][name]
+               for name in ("MAINLOOP_C0", "MAINLOOP_C1"))
+
+
+def test_uniform_schedule_runs_the_lds_checks(monkeypatch):
+    """The main-loop LDS checks and the MFMA operand check hold the uniform
+    schedule too: each runs during its build and finds work to do."""
+    from tensilelite.Components.Subtile import ScheduleChecks
+    counts = {}
+    names = ("checkMainLoopLdsOverwrites", "checkMainLoopLdsReads",
+             "checkLocalReadsRetireBeforeMfmas")
+    for name in names + ("checkBarriersFollowLocalReadDrain",):
+        def spy(*args, _real=getattr(ScheduleChecks, name), _name=name, **kwargs):
+            checked = _real(*args, **kwargs)
+            counts[_name] = counts.get(_name, 0) + checked
+            return checked
+        monkeypatch.setattr(ScheduleChecks, name, spy)
+    _force_uniform_side(monkeypatch)
+    assert _codegen_kernel().err == 0
+    assert all(counts.get(name, 0) > 0 for name in names), counts
+    # A rule of the half-disjoint schedule only; see the next test.
+    assert "checkBarriersFollowLocalReadDrain" not in counts
+
+
+def test_uniform_two_partition_loop_reads_across_its_second_barrier():
+    """The cohort schedule's two-partition loop issues the next epoch's reads behind the
+    frontier barrier and passes a second barrier with them in flight. That
+    is legal, since the loads behind it fill the other LDS buffer, and it is
+    why checkBarriersFollowLocalReadDrain holds half-disjoint loops only: it
+    would refuse this pre-#15157 loop, as it would 11 of the shipped DU128
+    kernels. The per-tile overwrite and read checks still run on it."""
+    from tensilelite.Components.Subtile import ScheduleChecks
+    drained = []
+    real = ScheduleChecks.checkBarriersFollowLocalReadDrain
+
+    def spy(bodies):
+        drained.append(1)
+        return real(bodies)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(ScheduleChecks, "checkBarriersFollowLocalReadDrain", spy)
+        src, seen, halves = _emit_uniform_kernel(mi=_MI_2X6)
+    assert not drained and not any(seen) and halves == 0
+    code = _region_code(src, "MAINLOOP_C0")
+    frontier = next(i for i, c in enumerate(code) if c.startswith("s_waitcnt vmcnt"))
+    assert code[frontier + 1] == "s_barrier"
+    second = code.index("s_barrier", frontier + 2)
+    between = code[frontier + 2:second]
+    assert sum(c.startswith("ds_read") for c in between) > 0
+    assert not any(c.startswith("s_waitcnt") for c in between)
+    assert _lgkm_hazards(src) == []
+
+
+def test_uniform_schedule_refuses_no_partition_candidate(monkeypatch):
+    """A layout with no half-disjoint plan fails the even-tile build and builds
+    on the cohort schedule (forced here), which makes no such plan."""
+    _refuse_half_disjoint_plans(monkeypatch)
+    assert _codegen_kernel().err != 0
+    _force_uniform_side(monkeypatch)
+    assert _codegen_kernel().err == 0

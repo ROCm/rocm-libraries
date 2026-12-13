@@ -8,10 +8,13 @@
 """Scheduling contracts of the uniform PGR2 epoch.
 
 The uniform epoch issues every A/B global read for a body's future epoch at
-the configured PGR distance, and the preloop seeds a complete n+1 epoch.  The
-half-disjoint plan places those reads; see test_SubtileBasedLogicalScheduler.py.
-This file pins the config invariants and the preloop seed, and runs without an
-assembler.  The assembly level is covered by test_dual_period_mxfp8_emit.py.
+the configured PGR distance, and the preloop seeds a complete n+1 epoch.  Two
+schedules place those reads.  The half-disjoint plan is the default; see
+test_SubtileBasedLogicalScheduler.py.  The cohort scheme (pre-#15157)
+(halfDisjointLds=False) issues them in cohorts ahead of one frontier wait, and
+this file pins the decisions that produce it.  It also pins the config
+invariants and the preloop seed, and runs without an assembler.  The assembly
+level is covered by test_dual_period_mxfp8_emit.py.
 """
 
 import contextlib
@@ -126,6 +129,314 @@ def test_dual_period_preloop_seeds_one_scale_epoch():
     the kernel.
     """
     assert _preloop_mt1_tensors(dual_period=True) == {'A', 'B'}
+
+
+# ── the cohort scheme, pre-#15157 (halfDisjointLds=False) ────
+#
+# The cohort schedule issues every A/B global read for a body's future epoch
+# before the first slot that consumes it, so one VMEM wait at that frontier can
+# publish the whole epoch.  Three pieces have to agree for that to be correct:
+#
+#   * the frontier is the *earliest* next-epoch A/B read, not merely some read;
+#   * the wait placed there counts exactly the requests issued before it, and
+#     counts them per unrolled body, because a dual-period body omits the scale
+#     requests the first body issues;
+#   * the first future-write cohort is legal in partition zero, which means any
+#     current-epoch read overlapping it is hoisted there first -- splitting a
+#     read that only partly overlaps, rather than hoisting or deferring it whole.
+
+def _uniform_config(**over):
+    """_config on the cohort scheme: cohorts ahead of one frontier wait."""
+    return _config(halfDisjointLds=False, **over)
+
+
+def _cohort2_config(**over):
+    """Shaped so the derived cohort is two atoms.
+
+    4+4 single-tile A/B requests over a 2x2 partition grid give ceil(8/4)=2.
+    Keeping the granularity at one tile means an atom is a tile, so the
+    hoist's tile ranges stay readable.
+    """
+    params = dict(numMFMATilesM=4, numMFMATilesN=4,
+                  partitionSizeM=2, partitionSizeN=2)
+    params.update(over)
+    return _uniform_config(**params)
+
+
+def _single_partition_config():
+    """A non-partitioned config, for the hoist pass's early return."""
+    return SchedulerConfig(
+        numMFMATilesM=8, numMFMATilesN=8, numSubIterK=1,
+        lrA=ReadGranularity(mn=2, k=1), lrB=ReadGranularity(mn=2, k=1),
+        grA=ReadGranularity(mn=1, k=1), grB=ReadGranularity(mn=1, k=1),
+        pgr=2, plr=0)
+
+
+# ── the derived cohort width ─────────────────────────────────
+
+def test_an_atom_covers_one_read_granule():
+    """A and B each contribute one request per gr granule of tiles."""
+    cfg = _uniform_config(grA=ReadGranularity(mn=2, k=1),
+                  grB=ReadGranularity(mn=4, k=1))
+    assert cfg.uniformEpochVmemAtoms == 8 // 2 + 8 // 4
+
+
+def test_a_partial_granule_still_costs_a_whole_atom():
+    cfg = _uniform_config(numMFMATilesM=7, grA=ReadGranularity(mn=2, k=1))
+    assert cfg.uniformEpochVmemAtoms == 4 + 8      # ceil(7/2) = 4
+
+
+def test_scaled_tensors_add_one_atom_each():
+    """One scale dword covers the epoch, so each scale tensor is one read."""
+    plain = _uniform_config()
+    scaled = _uniform_config(lrSA=ReadGranularity(mn=2, k=1),
+                     lrSB=ReadGranularity(mn=2, k=1))
+    assert scaled.uniformEpochVmemAtoms == plain.uniformEpochVmemAtoms + 2
+
+
+def test_the_cohort_spreads_the_epoch_over_every_slot():
+    """_distribute_grs sends atom i to slot i//cohort.
+
+    The width is right exactly when the last atom lands in the last slot and
+    no earlier: that is what makes the epoch span the partitions.
+    """
+    cfg = _uniform_config()
+    atoms, cohort = cfg.uniformEpochVmemAtoms, cfg.uniformEpochVmemCohortSize
+    slots = cfg.numPartitions * cfg.numSubIterK
+    assert (atoms - 1) // cohort == slots - 1
+
+
+@pytest.mark.parametrize("grA_mn, grB_mn, scaled, expected", [
+    (2, 2, False, 2),      # 4+4 atoms over 4 slots
+    (2, 1, False, 3),      # 4+8
+    (1, 1, False, 4),      # 8+8
+    (1, 1, True, 5),       # 8+8 plus two scale reads
+])
+def test_the_cohort_width_follows_the_shape(grA_mn, grB_mn, scaled, expected):
+    """The width is a property of the shape, not a tuned constant."""
+    extra = {}
+    if scaled:
+        extra = dict(lrSA=ReadGranularity(mn=2, k=1),
+                     lrSB=ReadGranularity(mn=2, k=1))
+    cfg = _uniform_config(grA=ReadGranularity(mn=grA_mn, k=1),
+                  grB=ReadGranularity(mn=grB_mn, k=1), **extra)
+    assert cfg.uniformEpochVmemCohortSize == expected
+
+
+def test_fewer_atoms_than_slots_still_gives_a_cohort_of_one():
+    """An epoch smaller than the grid cannot reach every slot.
+
+    The width floors at one rather than zero, which would make the slot index
+    undefined; the epoch then simply occupies the first few slots.
+    """
+    cfg = _uniform_config(numMFMATilesM=4, numMFMATilesN=4,
+                  grA=ReadGranularity(mn=4, k=1),
+                  grB=ReadGranularity(mn=4, k=1),
+                  partitionSizeM=2, partitionSizeN=2)
+    assert cfg.uniformEpochVmemAtoms == 2
+    assert cfg.uniformEpochVmemCohortSize == 1
+
+
+# ── the frontier ─────────────────────────────────────────────
+
+def test_frontier_is_the_earliest_next_epoch_read():
+    """Not just any next-epoch read: the earliest in flat slot order.
+
+    A later partition also reads the next epoch, so a pass that took the
+    first one it encountered rather than the minimum would still find a
+    frontier -- and would publish the epoch after some of its consumers.
+    """
+    cfg = _uniform_config()
+    parts = _grid(numK=1, numPartitions=4)
+    parts[3][0].lrs.append(_lr('A', 1, 0, 0, 2, partition=3))
+    parts[1][0].lrs.append(_lr('B', 1, 0, 0, 2, partition=1))
+    # current-epoch reads must not be mistaken for the frontier
+    parts[0][0].lrs.append(_lr('A', 0, 0, 0, 2, partition=0))
+
+    # flat = partition * numSubIterK + subIterK, and numSubIterK is 1.
+    assert _scheduler(cfg, parts)._uniform_epoch_frontier_slot() == 1
+
+
+def test_frontier_ignores_scale_reads():
+    cfg = _uniform_config()
+    parts = _grid(numK=1, numPartitions=4)
+    parts[0][0].lrs.append(_lr('SA', 1, 0, 0, 2, partition=0))
+    parts[2][0].lrs.append(_lr('A', 1, 0, 0, 2, partition=2))
+    assert _scheduler(cfg, parts)._uniform_epoch_frontier_slot() == 2
+
+
+def test_frontier_requires_a_next_epoch_read():
+    cfg = _uniform_config()
+    parts = _grid(numK=1, numPartitions=4)
+    parts[0][0].lrs.append(_lr('A', 0, 0, 0, 2, partition=0))
+    with pytest.raises(ValueError, match="next-epoch LR frontier"):
+        _scheduler(cfg, parts)._uniform_epoch_frontier_slot()
+
+
+# ── the frontier wait ────────────────────────────────────────
+
+def _epoch_wait_fixture(dual_period=False, scale_reuse=2):
+    # dualPeriodScale is derived: scaled tensors present and reused.
+    cfg = _uniform_config(lrSA=ReadGranularity(mn=2, k=1),
+                  lrSB=ReadGranularity(mn=2, k=1),
+                  scaleReuse=scale_reuse if dual_period else 1)
+    assert cfg.dualPeriodScale is dual_period
+    parts = _grid(numK=1, numPartitions=4)
+    # Future-epoch requests issued before the frontier.
+    parts[0][0].grs_by_unroll[0] = [
+        _gr('A', 2, 0, 0, 3), _gr('B', 2, 0, 0, 2),
+        _gr('SA', 2, 0, 0, 1), _gr('SB', 2, 0, 0, 1),
+    ]
+    # A current-epoch request, which the wait must not count.
+    parts[0][0].grs_by_unroll[0].append(_gr('A', 0, 0, 0, 4))
+    # The frontier itself, with a stale per-partition wait to be replaced.
+    consumer = _lr('A', 1, 0, 0, 2, partition=1)
+    consumer.preOps.append(WaitGROp(has_sync=False))
+    parts[1][0].lrs.append(consumer)
+    # A later read also carrying a stale wait.
+    trailing = _lr('B', 1, 0, 0, 2, partition=2)
+    trailing.preOps.append(WaitGROp(has_sync=False))
+    parts[2][0].lrs.append(trailing)
+    return cfg, parts, consumer, trailing
+
+
+def test_epoch_wait_replaces_every_per_partition_wait():
+    cfg, parts, consumer, trailing = _epoch_wait_fixture()
+    _scheduler(cfg, parts)._apply_uniform_epoch_wait()
+
+    waits = [op for op in consumer.preOps if isinstance(op, WaitGROp)]
+    assert len(waits) == 1, "frontier must carry exactly one wait"
+    assert not [op for op in trailing.preOps if isinstance(op, WaitGROp)], \
+        "later reads must not keep their own producer wait"
+    assert waits[0].has_sync is True
+
+
+def test_epoch_wait_counts_only_future_requests_before_the_frontier():
+    cfg, parts, consumer, _ = _epoch_wait_fixture()
+    _scheduler(cfg, parts)._apply_uniform_epoch_wait()
+    counts = [op for op in consumer.preOps if isinstance(op, WaitGROp)][0]
+
+    # grA/grB granularity is one tile per K step, so the atom count is the
+    # tile span.  The mtIteration=0 request is below cfg.pgr and excluded.
+    assert (counts.wait_gr_counts.A, counts.wait_gr_counts.B) == (3, 2)
+    assert (counts.wait_gr_counts.SA, counts.wait_gr_counts.SB) == (1, 1)
+
+
+def test_dual_period_second_body_drops_the_scale_requests():
+    """Body C1 reuses C0's scales, so counting them would over-wait."""
+    cfg, parts, consumer, _ = _epoch_wait_fixture(dual_period=True)
+    _scheduler(cfg, parts)._apply_uniform_epoch_wait()
+    wait = [op for op in consumer.preOps if isinstance(op, WaitGROp)][0]
+
+    by_unroll = wait.wait_gr_counts_by_unroll
+    assert len(by_unroll) == cfg.scaleReuse
+    assert (by_unroll[0].SA, by_unroll[0].SB) == (1, 1)
+    assert (by_unroll[1].SA, by_unroll[1].SB) == (0, 0)
+    # The data requests are present in both bodies.
+    assert (by_unroll[1].A, by_unroll[1].B) == (3, 2)
+    # wait_gr_counts stays in step with the first body.
+    assert wait.wait_gr_counts is by_unroll[0]
+
+
+def test_single_period_has_one_body():
+    cfg, parts, consumer, _ = _epoch_wait_fixture(dual_period=False)
+    _scheduler(cfg, parts)._apply_uniform_epoch_wait()
+    wait = [op for op in consumer.preOps if isinstance(op, WaitGROp)][0]
+    assert len(wait.wait_gr_counts_by_unroll) == 1
+
+
+def test_epoch_wait_without_a_consumer_is_rejected():
+    """The frontier slot must still hold the read that defined it."""
+    cfg = _uniform_config()
+    parts = _grid(numK=1, numPartitions=4)
+    parts[1][0].lrs.append(_lr('A', 1, 0, 0, 2, partition=1))
+    sched = _scheduler(cfg, parts)
+    # Drive the frontier to a slot with no next-epoch consumer.
+    sched._uniform_epoch_frontier_slot = lambda: 0
+    with pytest.raises(ValueError, match="no next-epoch A/B consumer"):
+        sched._apply_uniform_epoch_wait()
+
+
+# ── partition-zero cohort hoist ──────────────────────────────
+
+def test_hoist_is_a_noop_without_a_second_partition():
+    cfg = _single_partition_config()
+    parts = _grid(numK=1, numPartitions=1)
+    parts[0][0].lrs.append(_lr('A', 0, 0, 0, 2, partition=0))
+    _scheduler(cfg, parts)._move_uniform_epoch_p0_overwrite_reads(parts)
+    assert len(parts[0][0].lrs) == 1
+
+
+def test_overlapping_current_epoch_read_is_hoisted_into_partition_zero():
+    """A read the first cohort will overwrite must drain before it."""
+    cfg = _cohort2_config()
+    parts = _grid(numK=1, numPartitions=4)
+    parts[1][0].lrs.append(_lr('A', 0, 0, 0, 1, partition=1))
+    _scheduler(cfg, parts)._move_uniform_epoch_p0_overwrite_reads(parts)
+
+    assert parts[1][0].lrs == [], "the read must leave its own partition"
+    hoisted = parts[0][0].lrs
+    assert len(hoisted) == 1
+    assert hoisted[0].partition == 0 and hoisted[0].subIterK_slot == 0
+    assert hoisted[0].mustPrecedeP0Overwrite is True
+    assert (hoisted[0].tiles.tileId_start, hoisted[0].tiles.tileId_end) == (0, 1)
+
+
+def test_a_read_straddling_the_cohort_boundary_is_split():
+    """Only the overlapping segment moves; the rest stays where it was.
+
+    Hoisting the whole read would pull tiles into partition zero that nothing
+    overwrites, and deferring the whole read would leave the cohort illegal.
+    """
+    cfg = _cohort2_config()
+    parts = _grid(numK=1, numPartitions=4)
+    # grA granularity is one tile, so the first cohort is A tiles [0,1) and
+    # [1,2).  This read spans [0,4) and so straddles the boundary at 2.
+    parts[1][0].lrs.append(_lr('A', 0, 0, 0, 4, partition=1))
+    _scheduler(cfg, parts)._move_uniform_epoch_p0_overwrite_reads(parts)
+
+    hoisted = parts[0][0].lrs
+    remaining = parts[1][0].lrs
+    assert [(x.tiles.tileId_start, x.tiles.tileId_end) for x in hoisted] \
+        == [(0, 1), (1, 2)]
+    assert [(x.tiles.tileId_start, x.tiles.tileId_end) for x in remaining] \
+        == [(2, 4)]
+    assert all(x.mustPrecedeP0Overwrite for x in hoisted)
+    assert not any(x.mustPrecedeP0Overwrite for x in remaining)
+    # Splitting must not carry the parent's edges onto the segments.
+    assert all(x.deps == [] and x.preOps == [] for x in hoisted)
+
+
+def test_next_epoch_and_scale_reads_are_left_alone():
+    """Only current-epoch A/B reads can collide with the future write."""
+    cfg = _cohort2_config()
+    parts = _grid(numK=1, numPartitions=4)
+    parts[1][0].lrs.append(_lr('A', 1, 0, 0, 1, partition=1))
+    parts[1][0].lrs.append(_lr('SA', 0, 0, 0, 1, partition=1))
+    _scheduler(cfg, parts)._move_uniform_epoch_p0_overwrite_reads(parts)
+    assert len(parts[1][0].lrs) == 2
+    assert parts[0][0].lrs == []
+
+
+def test_a_read_clear_of_the_cohort_stays_put():
+    cfg = _cohort2_config()
+    parts = _grid(numK=1, numPartitions=4)
+    parts[1][0].lrs.append(_lr('A', 0, 0, 2, 4, partition=1))
+    _scheduler(cfg, parts)._move_uniform_epoch_p0_overwrite_reads(parts)
+    assert len(parts[1][0].lrs) == 1
+    assert parts[0][0].lrs == []
+
+
+def test_cohort_spans_into_b_once_a_is_exhausted():
+    """The epoch is ordered A then B, so an oversized cohort reaches B."""
+    # A holds only two atoms, so a width-3 cohort has to reach into B.
+    cfg = _uniform_config(numMFMATilesM=2, numMFMATilesN=10,
+                  partitionSizeM=1, partitionSizeN=5)
+    parts = _grid(numK=1, numPartitions=4)
+    parts[1][0].lrs.append(_lr('B', 0, 0, 0, 1, partition=1))
+    _scheduler(cfg, parts)._move_uniform_epoch_p0_overwrite_reads(parts)
+    assert parts[1][0].lrs == []
+    assert len(parts[0][0].lrs) == 1
 
 
 # ── preloop helpers ──────────────────────────────────────────

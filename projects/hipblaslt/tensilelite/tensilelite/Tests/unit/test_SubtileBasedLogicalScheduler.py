@@ -5285,6 +5285,89 @@ class TestHalfDisjointBalance:
         with pytest.raises(HalfDisjointPlanRefused, match="outside one half"):
             s.build(stop_after=Pass.LR)
 
+class TestUniformEpochCohortSchedule:
+    """halfDisjointLds=False builds the uniform-epoch cohort schedule (pre-#15157).
+
+    The epoch's loads issue in cohorts up to the first slot that reads the
+    next epoch, and one VMEM wait there publishes the whole epoch. No half
+    plan is made, so no layout is refused.
+    """
+
+    @staticmethod
+    def _cfg(m, n, grB, grSA, size_m=None, size_n=None):
+        return SchedulerConfig(
+            numMFMATilesM=m, numMFMATilesN=n, numSubIterK=1,
+            lrA=ReadGranularity(1, 1), lrB=ReadGranularity(1, 1),
+            grA=ReadGranularity(1, 1), grB=ReadGranularity(grB, 1),
+            lrSA=ReadGranularity(2, 1), lrSB=ReadGranularity(2, 1),
+            grSA=ReadGranularity(grSA, 2), grSB=ReadGranularity(n, 2),
+            partitionSizeM=size_m or m // 2, partitionSizeN=size_n or n // 2,
+            pgr=2, plr=0, doubleBufferTensors=("A", "B"),
+            prefetchNextPartition=True, partitionOrder="n-major",
+            uniformPgrEpoch=True, halfDisjointLds=False, scaleReuse=2,
+        )
+
+    @staticmethod
+    def _waits(parts):
+        return [(pi, op) for pi, slots in enumerate(parts) for slot in slots
+                for placement in list(slot.lrs) + list(slot.grs)
+                for op in placement.preOps if isinstance(op, WaitGROp)]
+
+    def test_half_disjoint_is_the_default(self):
+        assert TestHalfDisjointLds._cfg(8, 8, grB=1, grSA=8).halfDisjointLds is True
+
+    @pytest.mark.parametrize("m, n, size_n", [(8, 8, None), (8, 4, None), (8, 10, 6)])
+    def test_full_pipeline_emits_without_a_half_plan(self, m, n, size_n):
+        s = LogicalScheduler(self._cfg(m, n, grB=1, grSA=m, size_n=size_n))
+        assert s.build() is not None
+        assert not s.halfDisjoint
+        assert s._halfLoadHalf is None
+        s.build_ngll()
+        s.build_nll()
+
+    def test_one_frontier_wait_and_no_half_opener(self):
+        s = LogicalScheduler(self._cfg(8, 8, grB=1, grSA=8))
+        parts = s.build(stop_after=Pass.REMOVE_DEPS)
+        waits = self._waits(parts)
+        frontier = s._uniform_epoch_frontier_slot()
+        assert [pi for pi, _ in waits] == [frontier]
+        wait = waits[0][1]
+        assert wait.halfOpener is None
+        assert wait.has_sync and wait.adjustVmcnt
+        # Body 1 issues no scale load ahead of the frontier.
+        counts = [(c.A, c.B, c.SA, c.SB) for c in wait.wait_gr_counts_by_unroll]
+        assert len(counts) == 2
+        assert counts[0][:2] == counts[1][:2]
+        assert counts[1][2:] == (0, 0)
+
+    def test_every_load_issues_up_to_the_frontier(self):
+        s = LogicalScheduler(self._cfg(8, 8, grB=1, grSA=8))
+        parts = s.build(stop_after=Pass.GR)
+        frontier = s._uniform_epoch_frontier_slot()
+        assert all(not slot.grs for slots in parts[frontier + 1:] for slot in slots)
+        loaded = {(gr.tensor, t) for slots in parts for slot in slots for gr in slot.grs
+                  if gr.tensor in ("A", "B")
+                  for t in range(gr.tiles.tileId_start, gr.tiles.tileId_end)}
+        assert loaded == {(tensor, t) for tensor in ("A", "B") for t in range(8)}
+
+    def test_no_read_is_balanced_and_no_scale_read_leaves_c0(self):
+        s = LogicalScheduler(self._cfg(8, 10, grB=1, grSA=8, size_n=6))
+        parts = s.build(stop_after=Pass.LR)
+        assert not s._entry_scales_qualify()
+        lrs = [lr for slots in parts for slot in slots for lr in slot.lrs]
+        assert not any(lr.balancedCurrentCell for lr in lrs)
+        assert all(lr.entryScale is None for lr in lrs)
+
+    def test_a_layout_the_half_plan_refuses_still_builds(self):
+        # TestHalfDisjointLds.test_read_in_second_half_is_refused's layout.
+        args = dict(grB=1, grSA=2, size_m=2, size_n=2)
+        with pytest.raises(HalfDisjointPlanRefused):
+            LogicalScheduler(TestHalfDisjointLds._cfg(2, 8, **args)).build(stop_after=Pass.LR)
+        s = LogicalScheduler(self._cfg(2, 8, **args))
+        assert s.build() is not None
+        assert not s.halfDisjoint
+
+
 class TestFirstConsumerRank:
     """The emit-identity rank is the MFMA ordinal of the next consumer.
 
