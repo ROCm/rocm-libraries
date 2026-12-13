@@ -14,6 +14,7 @@
 #include <Tensile/KernelArguments.hpp>
 #include <Tensile/SolutionLibrary.hpp>
 
+#include <array>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -365,4 +366,98 @@ TEST(FusedA2AClientProblemFactory, A2AGemmAcceptsKBeyondM)
     Client::ClientProblemFactory factory(args);
     ASSERT_EQ(factory.problems().size(), 1u);
     EXPECT_EQ(gemmAt(factory, 0).fusedA2AExtent(), 2048);
+}
+
+// factoryArgs uses problem-size {3072, 512, 1, 2048}, so M is 3072 and N is 512.
+TEST(FusedA2AClientProblemFactory, GemmRSExtentIsMAndNDividesByWorld)
+{
+    for(auto const& c : std::vector<std::pair<int, int>>{{2, 2048}, {2, 4096}, {3, 3072}})
+    {
+        auto args = factoryArgs(true, 1);
+        setOption(args, "fused-a2a", FusedA2A::GemmRS);
+        setOption(args, "world", std::vector<int>{c.first});
+        setOption(args, "fused-a2a-extent", std::vector<int>{c.second});
+        EXPECT_THROW(Client::ClientProblemFactory{args}, std::invalid_argument)
+            << c.first << " " << c.second;
+    }
+    auto args = factoryArgs(true, 1);
+    setOption(args, "fused-a2a", FusedA2A::GemmRS);
+    setOption(args, "world", std::vector<int>{2});
+    Client::ClientProblemFactory factory(args);
+    ASSERT_EQ(factory.problems().size(), 1u);
+    EXPECT_EQ(gemmAt(factory, 0).fusedA2AExtent(), 3072);
+}
+
+namespace
+{
+    using Predicates::Contraction::GemmRSShape;
+
+    ContractionProblemGemm rsProblem(size_t           M,
+                                     size_t           N,
+                                     uint32_t         world,
+                                     size_t           ldd   = 0,
+                                     size_t           batch = 1,
+                                     rocisa::DataType dType = rocisa::DataType::BFloat16)
+    {
+        auto p = fusedProblem(M, N, ldd ? ldd : M, world, M, batch, dType);
+        p.setFusedA2A(FusedA2A::GemmRS);
+        return p;
+    }
+}
+
+TEST(GemmRSShape, Conditions)
+{
+    // {MT0, MT1, Cs, Ck, pitch bits, rect_x bits}; W * MT1 * Ck = 2048 and MT0 * Cs = 512 at W = 4.
+    std::array<int64_t, 6> const rs256{256, 256, 2, 2, 16, 16};
+    struct Case
+    {
+        std::array<int64_t, 6> shape;
+        ContractionProblemGemm problem;
+        bool                   admitted;
+        char const*            what;
+    };
+    std::vector<Case> const cases{
+        {rs256, rsProblem(8192, 16384, 4), true, "TP4 O"},
+        {rs256, rsProblem(8192, 2048, 0), false, "world 0"},
+        {rs256, rsProblem(8192, 16384, 4, 0, 2), false, "batch 2"},
+        {rs256, rsProblem(8192, 16384, 4, 0, 1, rocisa::DataType::Float), false, "4-byte D"},
+        {rs256, rsProblem(8192, 3 * 2048 + 1024, 4), false, "N not in world bands"},
+        {rs256, rsProblem(8192 + 256, 16384, 4), false, "M not in cluster tiles"},
+        {rs256, rsProblem(8192, 16384, 4, 8192 + 8), false, "ldd != M"},
+        {{1, 256, 1, 2, 16, 16}, rsProblem(8196, 16384, 4), false, "M % 8"},
+        {{8, 256, 1, 2, 10, 16}, rsProblem(8192, 16384, 4), false, "pitch field"},
+        {{8, 256, 1, 2, 16, 10}, rsProblem(8192, 16384, 4), false, "rect_x field"},
+        {rs256, rsProblem(524288, 2048, 4), false, "gfx1250 field width"},
+        {rs256, rsProblem(8192, 0, 4), false, "no band"},
+        {rs256, rsProblem(8192, 32 * 2048, 4), true, "32 bands"},
+        {rs256, rsProblem(8192, 33 * 2048, 4), false, "33 bands"},
+    };
+    for(auto const& c : cases)
+        EXPECT_EQ(GemmRSShape(c.shape)(c.problem), c.admitted) << c.what;
+
+    auto gemmA2A = rsProblem(8192, 3 * 2048 + 1024, 4);
+    gemmA2A.setFusedA2A(FusedA2A::GemmA2A);
+    EXPECT_TRUE(GemmRSShape(rs256)(gemmA2A));
+}
+
+TEST(GemmRSShape, RuntimeWgmOverrideThrows)
+{
+    ContractionSolution solution;
+    solution.internalArgsSupport.version  = 3;
+    solution.internalArgsSupport.wgm      = false;
+    solution.internalArgsSupport.staggerU = false;
+    auto problem = ContractionProblemGemm::GEMM(false, false, 4, 4, 4, 4, 4, 4, 1.0, false, 1);
+    auto pack    = [&](int32_t autoWGM, size_t autoWGMXCC) {
+        uint32_t arg0 = 0, arg1 = 0;
+        solution.calculateInternalArgs<false>(
+            arg0, arg1, nullptr, problem.getParams(), autoWGM, autoWGMXCC, 0, 0, 0, 0, 0, 1, {});
+    };
+    solution.problemType.fusedA2A = FusedA2A::GemmRS;
+    EXPECT_NO_THROW(pack(1, 1));
+    EXPECT_THROW(pack(6, 1), std::runtime_error);
+    EXPECT_THROW(pack(1, 8), std::runtime_error);
+    problem.setParams().setWgm(4);
+    EXPECT_THROW(pack(1, 1), std::runtime_error);
+    solution.problemType.fusedA2A = FusedA2A::GemmA2A;
+    EXPECT_NO_THROW(pack(1, 1));
 }

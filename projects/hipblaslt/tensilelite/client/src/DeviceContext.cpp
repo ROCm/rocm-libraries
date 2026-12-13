@@ -184,9 +184,9 @@ namespace TensileLite
             const size_t macroTileN = solution.sizeMapping.macroTile.y;
             const size_t tokenTiles = (gemm->freeSizeB(0) + macroTileN - 1) / macroTileN;
             const size_t counterBytes
-                = gemm->fusedA2A() == FusedA2A::GemmA2A
-                      ? kCounter1Offset + world * tokenTiles * sizeof(uint32_t)
-                      : a2aGemmCounterBytes(*gemm, solution, hardware, world);
+                = gemm->fusedA2A() == FusedA2A::A2AGemm
+                      ? a2aGemmCounterBytes(*gemm, solution, hardware, world)
+                      : kCounter1Offset + world * tokenTiles * sizeof(uint32_t);
             const size_t synchronizerBytes
                 = gemm->tensors()[ContractionProblemGemm::TENSOR::Synchronizer]
                       .totalAllocatedBytes();
@@ -207,7 +207,7 @@ namespace TensileLite
             auto const* gemm = dynamic_cast<ContractionProblemGemm const*>(&problem);
             if(gemm == nullptr || gemm->fusedA2A() == FusedA2A::Disabled)
                 return;
-            const bool   gemmA2A = gemm->fusedA2A() == FusedA2A::GemmA2A;
+            const bool   a2aGemm = gemm->fusedA2A() == FusedA2A::A2AGemm;
             auto const&  tensors = gemm->tensors();
             const size_t bufBytes
                 = tensors[ContractionProblemGemm::TENSOR::A2A_BUF].totalAllocatedBytes();
@@ -219,7 +219,7 @@ namespace TensileLite
                 {
                     auto const& inputs = dynamic_cast<ContractionInputs const&>(*slot);
                     HIP_CHECK_EXC(
-                        hipMemset(inputs.a2aBuf, gemmA2A ? 0 : kA2AGemmPoisonByte, bufBytes));
+                        hipMemset(inputs.a2aBuf, a2aGemm ? kA2AGemmPoisonByte : 0, bufBytes));
                     HIP_CHECK_EXC(hipMemset(inputs.Synchronizer, 0, synchronizerBytes));
                 }
             });
@@ -262,7 +262,7 @@ namespace TensileLite
                 const HsaQueueResource* q = queue ? &queue->queueResource() : nullptr;
                 scratch.fusedA2APeers[j]
                     = {(char*)devices[j]->commFlags + channel * FUSED_A2A_FLAG_BLOCK_BYTES,
-                       mode == FusedA2A::GemmA2A || j == rank ? peer.a2aBuf
+                       mode != FusedA2A::A2AGemm || j == rank ? peer.a2aBuf
                                                               : const_cast<void*>(peer.b),
                        queue ? queue->ringBase() : nullptr,
                        q ? (void*)q->Queue_read_ptr_aql : nullptr,
