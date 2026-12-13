@@ -114,8 +114,9 @@ def phase_taps(n_taps: int, pad: int, stride: int) -> List[List[Tuple[int, int]]
 
 
 def repack_weights_cyxk(W_kcyx):
-    """Plan-time repack of torch KCYX weights into this kernel's ``[C][KH][KW][K]``."""
-    return W_kcyx.permute(1, 2, 3, 0).contiguous()
+    """Plan-time repack of numpy KCYX weights into this kernel's ``[C][KH][KW][K]``
+    (a C-contiguous copy)."""
+    return W_kcyx.transpose(1, 2, 3, 0).copy()
 
 
 @dataclass(frozen=True)

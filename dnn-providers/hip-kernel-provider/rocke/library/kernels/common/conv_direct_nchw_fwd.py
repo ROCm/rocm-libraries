@@ -82,8 +82,9 @@ from kernels.common.conv_direct_nchw_common import (
 
 
 def repack_weights_krsc(W_kcyx):
-    """Plan-time repack of torch KCYX weights into this kernel's ``[K][KH][KW][C]``."""
-    return W_kcyx.permute(0, 2, 3, 1).contiguous()
+    """Plan-time repack of numpy KCYX weights into this kernel's ``[K][KH][KW][C]``
+    (a C-contiguous copy)."""
+    return W_kcyx.transpose(0, 2, 3, 1).copy()
 
 
 @dataclass(frozen=True)

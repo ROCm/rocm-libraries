@@ -4,8 +4,8 @@
 
 :mod:`kernels.common.conv_direct_nchw_fwd` is AOT-buildable and C++-mirrored
 (see its module docstring) but not yet wired into runtime dispatch. This test
-checks that it compiles, launches and matches ``torch.nn.functional.conv2d``
-computed directly in NCHW
+checks that it compiles, launches and matches the float64 forward reference
+(:func:`rocke.numeric.conv.conv_fwd`) of the stored operands, in NCHW
 (X NCHW, W KCYX, Y NKHW -- no host transpose of the activations; the weights
 are repacked once on the host, as a plan-time step would). It also runs the
 native-NCHW dgrad family (:mod:`kernels.common.conv_direct_nchw_dgrad`) as a
@@ -14,34 +14,36 @@ mapping the forward benchmark uses.
 
 Tolerance: max |Y - ref| / max(|ref|, 1) below 5e-3 (fp16) / 1.5e-2 (bf16).
 
-Run as a script if pytest reports "No HIP GPUs are available"::
+Run as a module from ``library/`` if pytest reports "No HIP GPUs are available"::
 
-    python library/tests/test_conv_direct_nchw_fwd.py
+    python -m tests.test_conv_direct_nchw_fwd
 """
 
 from __future__ import annotations
 
-import ctypes
-import importlib.util
 import unittest
 from dataclasses import replace
 
+import numpy as np
+from rocke.numeric import storage
 from rocke.runtime.hip_module import get_device_arch
 
-_HAS_TORCH = importlib.util.find_spec("torch") is not None
-if _HAS_TORCH:
-    import torch
-
-    torch.cuda.is_available()
-
-from kernels.common.conv_direct_grouped import DirectConvProblem  # noqa: E402
-from kernels.common.conv_direct_nchw_fwd import (  # noqa: E402
+from kernels.common.conv_direct_grouped import DirectConvProblem
+from kernels.common.conv_direct_nchw_fwd import (
     DirectNchwFwdSpec,
     build_direct_conv_nchw_fwd,
     is_valid_direct_nchw_fwd_spec,
     repack_weights_krsc,
     with_conflict_free_pad,
     x_read_conflict_ways,
+)
+
+from ._direct_conv_numeric import launch_direct_conv
+from ._direct_nchw_numeric import (
+    nchw_fwd_reference,
+    peak_error,
+    poisoned,
+    stored_uniform,
 )
 
 # The default specs and the knob sweep use gfx950-only MFMA atoms
@@ -55,8 +57,6 @@ GPU_ARCH = get_device_arch(0)
 def _gpu_skip_reason() -> str:
     if not GPU_ARCH:
         return "no ROCm GPU detected"
-    if not _HAS_TORCH:
-        return "torch not importable"
     if GPU_ARCH not in _ARCHES:
         return f"unsupported arch {GPU_ARCH!r}"
     return ""
@@ -65,61 +65,31 @@ def _gpu_skip_reason() -> str:
 _GPU_SKIP = _gpu_skip_reason()
 
 
-def _u8(t):
-    return (ctypes.c_uint8 * t.nbytes).from_address(t.data_ptr())
-
-
-def _launch(artifact, p, block, grid, A, B, D_shape, td):
-    """Launch a direct-ABI kernel on host tensors ``A``/``B``; returns D."""
-    from kernels.common.conv_abi import conv_direct_args_signature
-    from kernels.common.conv_args import ConvArgs
-    from rocke.runtime import synchronize_and_release
-    from rocke.runtime.hip_module import Runtime
-    from rocke.runtime.launcher import KernelLauncher, LaunchConfig
-
-    D = torch.full(D_shape, float("nan"), dtype=td)  # unwritten != 0
-    rt = Runtime()
-    bufs = [rt.alloc(t.nbytes) for t in (A, B, D)]
-    try:
-        rt.memcpy_h2d(bufs[0], _u8(A), A.nbytes)
-        rt.memcpy_h2d(bufs[1], _u8(B), B.nbytes)
-        rt.memcpy_h2d(bufs[2], _u8(D), D.nbytes)
-        launcher = KernelLauncher(
-            hsaco=artifact.hsaco,
-            kernel_name=artifact.kernel_name,
-            signature=conv_direct_args_signature(p.dtype),
-        )
-        launcher(
-            ConvArgs.from_problem(p).to_launch_values(
-                int(bufs[0]), int(bufs[1]), int(bufs[2]), A.nbytes, B.nbytes, D.nbytes
-            ),
-            config=LaunchConfig(grid=grid, block=(block, 1, 1), fence=True),
-        )
-        out = torch.empty_like(D)
-        rt.memcpy_d2h(_u8(out), bufs[2], D.nbytes)
-    finally:
-        for buf in bufs:
-            rt.free(buf)
-        synchronize_and_release(0)
-    return out
+def _launch(artifact, p, block, grid, A, B, D_shape):
+    """Launch a direct-ABI kernel on stored host arrays ``A``/``B``; returns
+    the stored ``D`` (NaN-poisoned before the launch: unwritten != 0)."""
+    return launch_direct_conv(
+        artifact,
+        p,
+        (A, B),
+        poisoned(D_shape, p.dtype),
+        grid=grid,
+        block=(block, 1, 1),
+    )
 
 
 def _data(p: DirectConvProblem):
-    td = torch.bfloat16 if p.dtype == "bf16" else torch.float16
-    torch.manual_seed(0)
-    X = torch.empty(p.N, p.total_c, p.H, p.W, dtype=td).uniform_(-1.0, 1.0)
-    W = torch.empty(p.total_k, p.total_c, p.KH, p.KW, dtype=td).uniform_(-1.0, 1.0)
-    with torch.no_grad():
-        ref = torch.nn.functional.conv2d(
-            X.float(), W.float(), stride=p.stride, padding=p.PAD
-        )
-    return td, X, W, ref
+    """Stored U(-1, 1) ``X`` (NCHW) and ``W`` (KCYX), and the float64
+    reference ``Y`` (NKHW) of their stored values."""
+    rng = np.random.default_rng(0)
+    X = stored_uniform(rng, (p.N, p.total_c, p.H, p.W), p.dtype)
+    W = stored_uniform(rng, (p.total_k, p.total_c, p.KH, p.KW), p.dtype)
+    ref = nchw_fwd_reference(p, storage.decode(X, p.dtype), storage.decode(W, p.dtype))
+    return X, W, ref
 
 
 def _rel(out, ref, dtype):
-    if not torch.isfinite(out.float()).all():
-        return False, float("inf")
-    rel = float((out.float() - ref).abs().max() / ref.abs().max().clamp(min=1.0))
+    rel = peak_error(out, ref, dtype)
     return rel < TOL[dtype], rel
 
 
@@ -135,7 +105,7 @@ def run_fwd_nchw_spec(arch: str, spec: DirectNchwFwdSpec, artifact=None):
         artifact = compile_kernel(
             build_direct_conv_nchw_fwd(spec, arch=arch), arch=arch
         )
-    td, X, W, ref = _data(p)
+    X, W, ref = _data(p)
     out = _launch(
         artifact,
         p,
@@ -144,7 +114,6 @@ def run_fwd_nchw_spec(arch: str, spec: DirectNchwFwdSpec, artifact=None):
         X,
         repack_weights_krsc(W),
         (p.N, p.total_k, p.Ho, p.Wo),
-        td,
     )
     return _rel(out, ref, p.dtype)
 
@@ -171,7 +140,7 @@ def dgrad_as_fwd_problem(p: DirectConvProblem) -> DirectConvProblem:
 def dgrad_as_fwd_weights(W_kcyx):
     """Forward KCYX weights in the native dgrad kernel's ``[C_d][KH][KW][K_d]`` order
     for :func:`dgrad_as_fwd_problem`: flipped taps, ``[K][KH][KW][C]``."""
-    return W_kcyx.flip(2, 3).permute(0, 2, 3, 1).contiguous()
+    return W_kcyx[:, :, ::-1, ::-1].transpose(0, 2, 3, 1).copy()
 
 
 def _problem(N, H, W, C, K, F=3, P=1, stride=1, dtype="fp16"):
@@ -257,7 +226,7 @@ class TestFwdNchwHost(unittest.TestCase):
 
 @unittest.skipUnless(not _GPU_SKIP, _GPU_SKIP or "no GPU")
 class TestFwdNchwGpu(unittest.TestCase):
-    """On silicon: Y against torch's native-NCHW ``conv2d``."""
+    """On silicon: Y against the float64 reference in native NCHW."""
 
     def _check(self, p, **kw):
         spec = _spec(p, **kw)
@@ -365,7 +334,7 @@ class TestFwdNchwGpu(unittest.TestCase):
                 art = compile_kernel(
                     build_direct_conv_nchw_dgrad(spec, GPU_ARCH), arch=GPU_ARCH
                 )
-                td, X, Wk, ref = _data(p)
+                X, Wk, ref = _data(p)
                 out = _launch(
                     art,
                     dp,
@@ -374,7 +343,6 @@ class TestFwdNchwGpu(unittest.TestCase):
                     X,
                     dgrad_as_fwd_weights(Wk),
                     (p.N, p.total_k, p.Ho, p.Wo),
-                    td,
                 )
                 ok, rel = _rel(out, ref, dtype)
                 with self.subTest(dtype=dtype, shape=(N, H, W, C, K, F, P)):
