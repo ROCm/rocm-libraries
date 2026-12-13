@@ -154,11 +154,11 @@
         "rocke_welford_wave_prologue_geometry"
       ],
       "Linux gfx942 pull-request run of b1a4dd95 (hipkernelprovider shards 1-4), 2026-12-11": [
-        "rocke_library_conv_fwd_aot_packaging_pytest",
         "rocke_library_conv_pytest"
       ],
-      "Linux x86_64 local run of the PR branch's installed host test (no CI log of this entry yet): one ctest -V run, 2026-12-11": [
-        "rocke_library_conv_fwd_aot_packaging_gfx942_pytest"
+      "PR #16629 run 48837252937 (head 316042e9c5e), Linux gfx94X-dcgpu hipkernelprovider shards 1-4, 2026-12-11": [
+        "rocke_library_conv_fwd_aot_packaging_gfx942_pytest",
+        "rocke_library_conv_fwd_aot_packaging_pytest"
       ]
     },
     "seconds": {
@@ -224,8 +224,8 @@
       "rocke_library_attention_cpu_pytest": 48.45,
       "rocke_library_attention_gpu_pytest": 13.17,
       "rocke_library_attention_pytest": 41.34,
-      "rocke_library_conv_fwd_aot_packaging_gfx942_pytest": 9.7,
-      "rocke_library_conv_fwd_aot_packaging_pytest": 183.06,
+      "rocke_library_conv_fwd_aot_packaging_gfx942_pytest": 23.12,
+      "rocke_library_conv_fwd_aot_packaging_pytest": 176.41,
       "rocke_library_conv_ir_pytest": 19.77,
       "rocke_library_conv_pytest": 153.56,
       "rocke_library_conv_tf32_lowering_pytest": 21.83,
@@ -852,7 +852,7 @@
       "rocke_library_attention_gpu_pytest": 787,
       "rocke_library_attention_pytest": 998,
       "rocke_library_conv_fwd_aot_packaging_gfx942_pytest": 22,
-      "rocke_library_conv_fwd_aot_packaging_pytest": 138,
+      "rocke_library_conv_fwd_aot_packaging_pytest": 116,
       "rocke_library_conv_ir_pytest": 390,
       "rocke_library_conv_pytest": 2090,
       "rocke_library_conv_tf32_lowering_pytest": 12,
@@ -1013,6 +1013,9 @@
       ],
       "Windows hipdnn-superbuild-ci.yml HipDNN Windows Superbuild job on users/jakpiase/rocke/conv-direct-review-followups at 85adc9ccdaf, 2026-12-03: unsharded 'full' ctest run": [
         "rocke_conv_direct_pp_mfma_host"
+      ],
+      "PR #16629 run 48837252937 (head 316042e9c5e), Windows gfx110X-all hipkernelprovider shards 1-4, 2026-12-11": [
+        "rocke_library_conv_fwd_aot_packaging_gfx942_pytest"
       ]
     },
     "seconds": {
@@ -1071,6 +1074,7 @@
       "rocke_library_attention_cpu_pytest": 74.87,
       "rocke_library_attention_gpu_pytest": 13.97,
       "rocke_library_attention_pytest": 36.11,
+      "rocke_library_conv_fwd_aot_packaging_gfx942_pytest": 21.74,
       "rocke_library_conv_fwd_aot_packaging_pytest": 110.46,
       "rocke_library_conv_ir_pytest": 27.51,
       "rocke_library_conv_pytest": 127.08,
@@ -1140,6 +1144,9 @@
     },
     "tests_measured": [
       "rocke_contracts_pytest"
-    ]
+    ],
+    "test_counts": {
+      "rocke_library_conv_fwd_aot_packaging_gfx942_pytest": 22
+    }
   }
 }
