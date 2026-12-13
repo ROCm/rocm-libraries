@@ -17,6 +17,7 @@ from rocke.core.ir_golden import (
     write_golden_shards,
 )
 from rocke.core.ir_golden import check_golden as _check_golden
+from rocke.core.llvm_profile import LlvmProfileRefusal
 
 #: This corpus's name in the golden index (``python tools/golden.py list``), which
 #: a failing check prints in its re-record command.
@@ -2437,6 +2438,11 @@ def cases():
 # writer and command line are rocke.core.ir_golden's, shared with the library
 # corpora; the functions below bind them to cases().
 
+# The refusal this corpus pins: an op the LLVM flavor's emission profile does
+# not carry (the lowerer's LlvmProfileRefusal). Any other exception fails the
+# check and the bless.
+EXPECTED_FAILURES = (LlvmProfileRefusal,)
+
 
 def run(
     ir_dir: Path | None = None,
@@ -2450,6 +2456,7 @@ def run(
     return run_golden_cases(
         cases(),
         flavor,
+        expected_failures=EXPECTED_FAILURES,
         lower=lower_case,
         shards=shards,
         ir_dir=ir_dir,

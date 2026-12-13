@@ -1085,6 +1085,32 @@ class TestEngineAgreement(unittest.TestCase):
                     str(cpp_refusal.exception), str(python_refusal.exception)
                 )
 
+    def test_a_non_real_epilogue_field_is_refused_with_the_python_text(self):
+        """The binding reads ``bias``, ``scale`` and the clamp bounds from the spec
+        dict as the Python epilogue does: a bool, a string, None for bias or
+        scale, or any other non-real value is a ValueError with the same text,
+        not coerced (``True`` read as 1.0)."""
+        engine = _engine_or_skip(self)
+        from kernels.common.conv_implicit_gemm import ConvAccumulatorEpilogue
+        from kernels.conv.engine_bridge import conv_implicit_gemm_spec_to_dict
+
+        fields = conv_implicit_gemm_spec_to_dict(_spec())
+        for name in ("bias", "scale", "clamp_min", "clamp_max"):
+            bad_values = [True, False, "1", [1.0], np.bool_(True)]
+            if name in ("bias", "scale"):
+                bad_values.append(None)
+            for bad in bad_values:
+                with self.subTest(name=name, value=bad):
+                    with self.assertRaises(ValueError) as python_refusal:
+                        ConvAccumulatorEpilogue(**{name: bad})
+                    refused = {**fields, "acc_epilogue": {**fields["acc_epilogue"]}}
+                    refused["acc_epilogue"][name] = bad
+                    with self.assertRaises(ValueError) as cpp_refusal:
+                        engine.conv_implicit_gemm_lower_llvm(refused, arch="gfx1250")
+                    self.assertEqual(
+                        str(cpp_refusal.exception), str(python_refusal.exception)
+                    )
+
     def test_unsplit_fused_epilogue_lowers_identically(self):
         _engine_or_skip(self)
         from kernels.common.conv_implicit_gemm import ConvAccumulatorEpilogue
@@ -1577,6 +1603,27 @@ class TestSplitKNumerics(unittest.TestCase):
 
 
 @pytest.mark.gpu
+@unittest.skipIf(_GPU_SKIP, _GPU_SKIP)
+class TestSplitKPrefetchGlobalRegsNumerics(unittest.TestCase):
+    """The MFMA split on the register-prefetch K loop (prefetch_global_regs).
+
+    Each slice reads one tile past its end into registers, which must never
+    reach its slab: at every degree the result has to match the reference.
+    """
+
+    def test_cases(self):
+        if _DEVICE_ARCH == "gfx1250":
+            self.skipTest("prefetch_global_regs is MFMA-only")
+        for dtype in ("bf16", "fp16"):
+            for name, problem, kw, degrees in _MFMA_CASES:
+                with self.subTest(case=name, dtype=dtype):
+                    errs = _run(
+                        problem, dict(kw, prefetch_global_regs=True), degrees, dtype
+                    )
+                    for degree, err in errs.items():
+                        self.assertLess(err, 2e-2, f"{name} {dtype} degree {degree}")
+
+
 @unittest.skipIf(_GPU_SKIP, _GPU_SKIP)
 class TestSplitKAutoNumerics(unittest.TestCase):
     """The binary an auto (-1) spec builds, launched at the resolved degree."""

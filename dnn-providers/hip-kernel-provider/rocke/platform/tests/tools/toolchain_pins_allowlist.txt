@@ -7,8 +7,6 @@
 # fails on any pin not counted here and on any line that no longer matches the
 # tree. Paths are relative to rocke/.
 #
-# AICK-3320: the attention backward resource gate keeps its reference toolchain
-# (and reads the comgr through private names) until AICK-3320 unpins it.
 # AICK-3514: pins written before this check, burned down under that ticket.
 library/benchmarks/common/attention_bwd_bench.py: private_import=1  # AICK-3514
 library/benchmarks/gfx1151/attention/benchmark_sdpa.py: private_import=1  # AICK-3514
@@ -17,14 +15,11 @@ library/benchmarks/gfx950/gdn/decode_table_sweep.py: private_import=1 rocm_versi
 library/builders/common/convolution_backward_data.py: private_import=1  # AICK-3514
 library/builders/common/convolution_forward.py: flavor_pin=1  # AICK-3514
 library/dispatch/grouped_convolution.py: flavor_pin=1  # AICK-3514
-library/kernels/common/attention_bwd_cache.py: private_import=1 rocm_version=1  # AICK-3514
-library/kernels/common/attention_bwd_run.py: private_import=1 rocm_version=1  # AICK-3514
 library/kernels/common/attention_unified.py: private_import=1  # AICK-3514
 library/kernels/common/conv_winograd_gemm_wmma.py: flavor_pin=1  # AICK-3514
 library/kernels/conv/aot_jobs.py: flavor_pin=1  # AICK-3514
 library/kernels/conv/kernel_identity.py: private_import=1  # AICK-3514
 library/kernels/mla/mla_prefill_gfx942.py: private_import=2  # AICK-3514
-library/tests/_attention_bwd_resources.py: flavor_pin=1 private_import=3 rocm_pin=1 rocm_version=1  # AICK-3320
 library/tests/_tiled_3d_binding_ir.py: private_import=1  # AICK-3514
 library/tests/dispatch/attention/test_gfx1151_attention_dispatch_numeric.py: private_import=2  # AICK-3514
 library/tests/dispatch/attention/test_review_followups.py: private_import=1  # AICK-3514

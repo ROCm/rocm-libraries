@@ -14,7 +14,9 @@ The run bar is deliberately *not* the exit code. A sample whose REQUIRE fails be
 provider plan exists on this GPU is a capability gap, not a shim defect, and must not red
 the job; a sample that dies on a signal, or exits before Catch2 reports a result (a
 missing shared library, say), must. All of these are non-zero exits, so the distinction
-has to be drawn here rather than by ctest.
+has to be drawn here rather than by ctest. Under an ASAN build of hipDNN the sanitizer
+runtime catches the fatal signal, reports it and exits 1, so its report, not the exit
+status, marks the crash there.
 
 A case passes only when its outcome is the one the manifest predicts for its tier:
 clean and free of the forbidden text for RUN_CLEAN, anything but crashed or run-failed
@@ -51,6 +53,12 @@ _CASE_COUNT_RE = re.compile(r"in (\d+) test case|test cases:\s+(\d+)", re.IGNORE
 _NO_MATCH_TEXT = "No test cases matched"
 # Windows surfaces crashes as a 0xC0000005-style exception code rather than a signal.
 _WINDOWS_EXCEPTION_MIN = 0xC0000000
+# AddressSanitizer's report of a fatal signal it caught: SEGV, BUS or FPE on Linux,
+# access-violation on Windows. Memory errors it detects itself (heap-buffer-overflow and
+# the like) are reported "on address", without "unknown", and are not crashes.
+_ASAN_DEADLY_SIGNAL_RE = re.compile(
+    r"^==\d+==ERROR: AddressSanitizer: (\S+) on unknown address", re.MULTILINE
+)
 
 _LEGACY_TIERS = ("RUN_CLEAN", "VACUOUS", "XFAIL_RUN")
 _SKIP_EXIT = 77
@@ -61,7 +69,7 @@ class RunResult(NamedTuple):
     assertions: int
     assertion_failures: int
     cases_skipped: int
-    reason: Optional[str]  # run-failed only
+    reason: Optional[str]  # run-failed, or the sanitizer's description of a crash
 
 
 def parse_catch2(output: str):
@@ -103,18 +111,28 @@ def write_sidecar(path: Path, tu: str, **fields) -> None:
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
 
-def crashed(returncode: int) -> bool:
+def crash_signal(returncode: int, output: str) -> Optional[str]:
+    """How the process crashed, or None if it did not.
+
+    An empty string means a crash the exit status alone shows; otherwise the signal
+    AddressSanitizer reported before it exited.
+    """
     if returncode < 0:  # POSIX: killed by signal -N
-        return True
-    return os.name == "nt" and (returncode & 0xFFFFFFFF) >= _WINDOWS_EXCEPTION_MIN
+        return ""
+    if os.name == "nt" and (returncode & 0xFFFFFFFF) >= _WINDOWS_EXCEPTION_MIN:
+        return ""
+    m = _ASAN_DEADLY_SIGNAL_RE.search(output) if returncode != 0 else None
+    return f"AddressSanitizer: {m.group(1)}" if m else None
 
 
 def classify_run(returncode: int, output: str) -> RunResult:
     summary = parse_catch2(output)
     total, failures, skipped = summary or (0, 0, 0)
     reason = None
-    if crashed(returncode):
+    signal = crash_signal(returncode, output)
+    if signal is not None:
         outcome = "crashed"
+        reason = signal or None
     # A non-zero exit is accepted below only because Catch2's summary accounts for it: a
     # failed REQUIRE exits non-zero. Without a summary nothing accounts for it, and the
     # exit means the sample never got as far as running its cases -- the loader could not
@@ -176,7 +194,8 @@ def run_mode(args, command) -> int:
             exit_code=returncode,
         )
         print(
-            f"::error title=cuDNN sample crashed::{args.tu} died with code {returncode}"
+            f"::error title=cuDNN sample crashed::{args.tu} "
+            f"{describe(result, returncode)}"
         )
         return 1
 
@@ -248,6 +267,8 @@ def case_count(output: str):
 
 def describe(result: RunResult, returncode: int) -> str:
     if result.outcome == "crashed":
+        if result.reason:
+            return f"crashed ({result.reason}, exit code {returncode})"
         if os.name == "nt":
             return f"crashed with code {returncode & 0xFFFFFFFF:#x}"
         return f"crashed with code {returncode}"

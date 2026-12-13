@@ -9,7 +9,7 @@ the epilogue writes GEMM element [c][(r', s', k)] to dW[k][KH-1-r'][KW-1-s'][c].
 These tests pin the identity in numpy, the spec's swapped geometry, the kernel
 name, the launch grid and which operand each load reads in the built IR. The
 refusals are in ``test_direct_wgrad_refusals.py``, the C++ engine's emission in
-parity configs 371..376 of ``tests/parity/conv_direct_grouped_emit.py`` and the
+parity configs 410..415 of ``tests/parity/conv_direct_grouped_emit.py`` and the
 GPU numerics in ``test_direct_conv_correctness.py::test_wgrad_small_k``.
 """
 

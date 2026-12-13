@@ -443,7 +443,7 @@ _ROW_LOADS_CASES = {
         False,
     ),
     # Any waves_per_eu floor keeps the late order. Under a floor of 4 one wave
-    # cannot hold its state loaded first (is_valid_spec refuses it), so the
+    # cannot hold its state loaded first (dispatch declines it), so the
     # case takes a floor of 1.
     "w1k8_cv_rn_co_wpe1": (_spec(**_W1, conv_once=True, waves_per_eu=1), True, True),
     "w1k16_cv_rn_co": (
