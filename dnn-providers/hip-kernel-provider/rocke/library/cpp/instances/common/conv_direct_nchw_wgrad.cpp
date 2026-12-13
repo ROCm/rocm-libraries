@@ -970,10 +970,8 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
     V bC11 = e.muli(wave_c, CT_W * kAtom);
     V b_base = e.add(bC10, bC11);
 
-    auto mfma = [&](V a, V bb, V acc) -> V {
-        return bf16 ? rocke_b_mfma_f32_16x16x32_bf16(b, a, bb, acc)
-                    : rocke_b_mfma_f32_16x16x32_f16(b, a, bb, acc);
-    };
+    const rocke_dconv_nongrouped_mfma_fn mfma_fn = rocke_dnchw::atom_mfma("16x16x32", bf16);
+    auto mfma = [&](V a, V bb, V acc) -> V { return mfma_fn(b, a, bb, acc); };
     auto acc_i = [&](int mt, int t, int ct) { return (mt * TPW + t) * CT_W + ct; };
     auto trunc = [&](V v) -> V {
         return bf16 ? rocke_b_trunc_f32_to_bf16(b, v) : rocke_b_trunc_f32_to_f16(b, v);

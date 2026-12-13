@@ -739,25 +739,8 @@ rocke_kernel_def_t*
         return e.smem_load(X_smem, c0, idx, io, FRAG);
     };
 
-    auto mfma = [&](V a, V bb, V acc) -> V {
-        if(strcmp(spec->atom, "32x32x16") == 0)
-        {
-            return bf16 ? rocke_b_mfma_f32_32x32x16_bf16(b, a, bb, acc)
-                        : rocke_b_mfma_f32_32x32x16_f16(b, a, bb, acc);
-        }
-        if(strcmp(spec->atom, "32x32x8") == 0)
-        {
-            return bf16 ? rocke_b_mfma_f32_32x32x8_bf16(b, a, bb, acc)
-                        : rocke_b_mfma_f32_32x32x8_f16(b, a, bb, acc);
-        }
-        if(strcmp(spec->atom, "16x16x32") == 0)
-        {
-            return bf16 ? rocke_b_mfma_f32_16x16x32_bf16(b, a, bb, acc)
-                        : rocke_b_mfma_f32_16x16x32_f16(b, a, bb, acc);
-        }
-        return bf16 ? rocke_b_mfma_f32_16x16x16_bf16(b, a, bb, acc)
-                    : rocke_b_mfma_f32_16x16x16_f16(b, a, bb, acc);
-    };
+    const rocke_dconv_nongrouped_mfma_fn mfma_fn = rocke_dnchw::atom_mfma(spec->atom, bf16);
+    auto mfma = [&](V a, V bb, V acc) -> V { return mfma_fn(b, a, bb, acc); };
 
     std::map<std::tuple<int, int, int>, int> acc_idx;
     for(int row = 0; row < ROWS_W; ++row)
