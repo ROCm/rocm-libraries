@@ -37,6 +37,16 @@ std::unique_ptr<hipdnn_test_sdk::utilities::IReferenceValidation>
 std::unique_ptr<hipdnn_test_sdk::utilities::IReferenceValidation>
     createGpuRmsValidator(hipdnn_frontend::DataType dataType, float relativeTolerance);
 
+// True for the data types computeGpuMaxAbs() accepts: FLOAT, HALF, BFLOAT16 and DOUBLE.
+bool hasGpuMaxAbs(hipdnn_frontend::DataType dataType);
+
+// Largest |element| of the tensor, computed on the device. The tensor holds elements of
+// the given data type. Returns NaN or Inf when the tensor holds a NaN or an Inf. Throws
+// std::runtime_error for a data type hasGpuMaxAbs() refuses and std::invalid_argument
+// for a ragged tensor.
+double computeGpuMaxAbs(hipdnn_frontend::DataType dataType,
+                        hipdnn_data_sdk::utilities::ITensor& tensor);
+
 // Templated factory function to create a GPU allClose validator.
 template <typename T>
 inline std::unique_ptr<hipdnn_test_sdk::utilities::IReferenceValidation>
