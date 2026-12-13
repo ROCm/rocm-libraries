@@ -124,10 +124,10 @@ bool rocke_gfx942_attention_tiled_3d_supports(int head_size,
  * The spec struct and its _default live in
  * rocke/instance_attention_tiled_3d_spec.h (shared with the gfx950 port). */
 
-/* __post_init__ validator (builder variant). Reproduces the Python check
- * (kv_storage_dtype must be None or "fp8e4m3"); on failure records the Python
- * ValueError text on b (ROCKE_ERR_VALUE) and returns false. Dead/NULL b is a
- * false no-op. */
+/* __post_init__ validator (builder variant). Reproduces the Python checks
+ * (sliding_window below I32_FAR, kv_storage_dtype None or "fp8e4m3", ...); on
+ * failure records the Python ValueError text on b (ROCKE_ERR_VALUE) and returns
+ * false. Dead/NULL b is a false no-op. */
 bool rocke_unified_attention_3d_tiled_spec_validate(
     rocke_ir_builder_t* b, const rocke_unified_attention_3d_tiled_spec_t* s);
 

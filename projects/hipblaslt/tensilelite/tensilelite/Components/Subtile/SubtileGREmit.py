@@ -697,6 +697,19 @@ def _preShuffledKStepBytes(tileInfo, offsetK):
   return scaled
 
 
+def _a2aRowAdjB(writer, tileInfo):
+  """writer.states.a2aRowAdjB on B of a FusedA2A: A2AGemm kernel, else None."""
+  if tileInfo.tc != 'B' or getattr(writer.states, "a2aRowB", None) is None:
+    return None
+  return writer.states.a2aRowAdjB
+
+
+def _sharedGROffsetRows(tileInfo, i):
+  """Rows sharedVgprGROffset[i] is below sharedVgprGROffset[0]."""
+  subtileSize = tileInfo.subtileShape[0] * tileInfo.mmaTileShape[0]
+  return i * math.ceil(subtileSize * tileInfo.loadRatioGR)
+
+
 def _grComputeOffset_legacy(module, writer, tileInfo, colId, rowId, output):
   tc = tileInfo.tc
   bpeBits = int(8*tileInfo.bpe)
@@ -722,6 +735,7 @@ def _grComputeOffset_legacy(module, writer, tileInfo, colId, rowId, output):
 def _grComputeSubtileOffsets_legacy(writer, module, tileInfo):
   tc = tileInfo.tc
   strideRef = "StrideA0I" if tc == 'A' else "StrideB1J"
+  a2aRows = _a2aRowAdjB(writer, tileInfo)
   subtile_size = tileInfo.subtileShape[0]*tileInfo.mmaTileShape[0]
   rowOffset = math.ceil(tileInfo.numGRPerSubtile*tileInfo.loadRatioGR*subtile_size)
   s_stride = int(rowOffset * tileInfo.bpe)
@@ -730,11 +744,15 @@ def _grComputeSubtileOffsets_legacy(writer, module, tileInfo):
     for i, reg in enumerate(rl):
       if rl.is_sgpr:
         module.add(SMulI32(dst=sgpr(reg), src0=hex(s_stride * regId), src1=sgpr(strideRef), comment="%s: %u rows offset, stride %u, %u"%(tc, rowOffset, s_stride, regId)))
+        if a2aRows is not None:
+          a2aRows.append(("s", reg, rowOffset * regId))
       else:
         stmp = writer.sgprPool.checkOut(1, tag="_grComputeSubtileOffsets_legacy_stmp")
         module.add(SMulI32(dst=sgpr(stmp), src0=hex(s_stride * regId), src1=sgpr(strideRef), comment="%s: %u rows offset, stride %u, %u"%(tc, rowOffset, s_stride, regId)))
         module.add(VAddU32(dst=vgpr(reg), src0=vgpr(tileInfo.sharedVgprGROffset[i]), src1=sgpr(stmp)))
         writer.sgprPool.checkIn(stmp)
+        if a2aRows is not None:
+          a2aRows.append(("v", reg, _sharedGROffsetRows(tileInfo, i) + rowOffset * regId))
 
 def _grComputeRowPartition_legacy(module, kernel, writer, tileInfo, waveId, rowOffset):
   subIterKBytes = tileInfo.subIterKBytes
@@ -773,9 +791,14 @@ def _grComputeRowPartition_legacy(module, kernel, writer, tileInfo, waveId, rowO
 def _grComputeAllOffsets_legacy(module, writer, tileInfo, colId, rowId, rowOffset, swizzleBpe):
   module.add(VAddU32(dst=vgpr(rowOffset), src0=vgpr(rowId), src1=vgpr(rowOffset), comment="%s: row offset"%tileInfo.tc))
   _grComputeOffset_legacy(module, writer, tileInfo, colId, rowOffset, tileInfo.sharedVgprGROffset[0])
+  a2aRows = _a2aRowAdjB(writer, tileInfo)
+  if a2aRows is not None:
+    assert not tileInfo.isPreShuffled, "A2AGemm needs B in row-major order"
+    module.add(VMovB32(dst=vgpr(writer.states.a2aRowB), src=vgpr(rowOffset), comment="B: GR row (FusedA2A)"))
+    a2aRows.extend(("v", reg, _sharedGROffsetRows(tileInfo, i))
+                   for i, reg in enumerate(tileInfo.sharedVgprGROffset))
   for i in range(1, len(tileInfo.sharedVgprGROffset)):
-    subtileSize = tileInfo.subtileShape[0] * tileInfo.mmaTileShape[0]
-    offset = math.ceil(subtileSize * tileInfo.loadRatioGR)
+    offset = _sharedGROffsetRows(tileInfo, 1)
     module.add(VAddU32(dst=vgpr(rowOffset), src0=offset, src1=vgpr(rowOffset), comment="%s: advance row for GR offset %u"%(tileInfo.tc, i)))
     rotatedcolId = writer.vgprPool.checkOut(1, tag="_grComputeAllOffsets_legacy_rotatedcolId")
     loadWidth = tileInfo.loadWidthGR

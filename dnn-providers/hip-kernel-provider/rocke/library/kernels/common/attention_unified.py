@@ -68,6 +68,7 @@ from rocke.runtime.torch_interop import is_torch_tensor
 
 from ._attention_additive_bias import append_additive_bias_signature
 from ._lse_store import validate_unified_lse
+from .attention_mask_type import is_unified_band_below_i32_far
 
 __all__ = [
     "UNIFIED_BLOCK_SIZES",
@@ -201,6 +202,16 @@ class UnifiedAttentionProblem:
             raise ValueError(
                 f"right_bound must be >= -1 (-1 = unbounded), got {self.right_bound}"
             )
+        # Both band bounds stay below I32_FAR so every i32 band term fits: the
+        # right side's d + right_bound (_scalar_band_ok, and the tiled builders'
+        # causal_lim + RIGHT and const_i32(bm1_div_nqk + 1 + RIGHT)) and the left
+        # side's window literal and d - sliding_window. Relies on per-sequence KV
+        # lengths < I32_FAR, which nothing checks at runtime.
+        ok, why = is_unified_band_below_i32_far(
+            sliding_window=self.sliding_window, right_bound=self.right_bound
+        )
+        if not ok:
+            raise ValueError(why)
 
     @property
     def causal(self) -> bool:
@@ -5996,9 +6007,9 @@ def _get_2d_launcher(
             kernel = _tiled_2d_kernel(problem, arch)
             backend = _select_2d_compile_backend(problem, arch)
         if backend == "hipcc":
-            from rocke.helpers.compile import compile_kernel_via_hipcc
+            from rocke.helpers.compile import compile_kernel_via_hip
 
-            artifact = compile_kernel_via_hipcc(kernel)
+            artifact = compile_kernel_via_hip(kernel)
         else:
             artifact = compile_kernel(kernel, arch=arch, capture_ir_text=False)
         _ATTN_TILED_CACHE[cache_key] = (artifact.hsaco, artifact.kernel_name)
