@@ -17,12 +17,14 @@ TOOL = pathlib.Path(__file__).resolve().parent.parent / "tools" / "pytest_vs_bas
 RUNNER = [sys.executable, "-I", "-B", str(TOOL)]
 sys.path.insert(0, str(TOOL.parent.parent))
 sys.path.insert(0, str(TOOL.parent.parent / "tests"))
-from rkmon_lib import prcode  # noqa: E402
+from rkmon_lib import paths, prcode  # noqa: E402
 from test_prcode import (
     config_home,
 )  # noqa: E402  (a monitor's home for the package's rk on a host)
 
 
+# The HIP compiler the checks' plugin probes (rkmon_env.py).
+hip = paths.plugin_module("rkmon_hip_compiler")
 # The bin folder of the checks' venv, whose pytest runs these tests: $RKMON_VENV's. A test reads no monitor's home, so
 # never the configuration's paths.venv.
 VENV = pathlib.Path(os.environ.get("RKMON_VENV") or "/nonexistent") / "bin"
@@ -217,62 +219,72 @@ class TestPytestVsBase(unittest.TestCase):
             out,
         )
 
-    def test_hipcc_failures_of_a_host_that_cannot_compile_hip_are_skipped(self):
-        """A host with hipcc but no HIP headers fails every hipcc case at `#include <hip/hip_runtime.h>`: those are
-        skipped as the host's, never "tests fail"."""
-        hipcc = self.base / "bin" / "hipcc"
-        hipcc.parent.mkdir()
-        hipcc.write_text(
-            '#!/bin/sh\n[ -n "$FAKE_HIPCC_BROKEN" ] && { echo "\'hip/hip_runtime.h\' file not found" >&2; '
-            'exit 1; }\nfor a in "$@"; do [ -f "$a" ] && grep -q BAD "$a" && exit 1; done\nexit 0\n'
+    def test_hip_compile_failures_of_a_host_that_cannot_compile_hip_are_skipped(self):
+        """A host with the HIP compiler rocKE runs (rkmon_hip_compiler.COMPILER) but no HIP headers fails every HIP
+        compile at `#include <hip/hip_runtime.h>`: those are skipped as the host's, never "tests fail".
+        """
+        compiler = self.base / "bin" / hip.COMPILER
+        compiler.parent.mkdir()
+        compiler.write_text(
+            '#!/bin/sh\n[ -n "$FAKE_HIP_BROKEN" ] && { echo "\'hip/hip_runtime.h\' file not found" >&2; exit 1; }\n'
+            'for a in "$@"; do [ -f "$a" ] && grep -q BAD "$a" && exit 1; done\n'
+            'while [ $# -gt 0 ]; do [ "$1" = -o ] && echo obj > "$2"; shift; done\n'
         )
-        hipcc.chmod(0o755)
-        (self.base / "pr/t/test_h.py").write_text(
-            "import os\nimport subprocess\nimport tempfile\n\n\ndef _compile(src):\n"
+        compiler.chmod(0o755)
+        compile_with = (
+            "import os\nimport subprocess\nimport tempfile\n\n\ndef _compile(src, compiler):\n"
             "    with tempfile.TemporaryDirectory() as td:\n        p = os.path.join(td, 'k.hip')\n"
             "        with open(p, 'w') as f:\n            f.write(src)\n"
-            "        subprocess.run([os.environ['FAKE_HIPCC'], '--offload-arch=gfx942', '--genco', '-o',\n"
-            "                        os.path.join(td, 'k.co'), p], check=True)\n\n\n"
-            "def test_good():\n    _compile('#include <hip/hip_runtime.h>\\n')\n\n\n"
-            "def test_bad():\n    _compile('BAD\\n')\n"
+            "        subprocess.run([compiler, '--offload-device-only', '-x', 'hip', '--offload-arch=gfx942', p,\n"
+            "                        '-o', os.path.join(td, 'k.co')], check=True)\n\n\n"
         )
-        out = self.run_tool("t/test_h.py", FAKE_HIPCC=str(hipcc), FAKE_HIPCC_BROKEN="1")
-        self.assertEqual(
-            out[-1],
-            "TESTS pass (2 skipped: 2 rkmon: this host's hipcc cannot compile <hip/hip_runtime.h>) "
-            "2 skipped; 2 hipcc failures skipped: this host's hipcc cannot compile HIP",
-            out,
+        (self.base / "pr/t/test_h.py").write_text(
+            compile_with
+            + "def test_good():\n    _compile('#include <hip/hip_runtime.h>\\n', os.environ['FAKE_HIP'])\n\n\n"
+            "def test_bad():\n    _compile('BAD\\n', os.environ['FAKE_HIP'])\n"
         )
+        skipped = (
+            f"TESTS pass (2 skipped: 2 rkmon: this host's {hip.COMPILER} cannot compile <hip/hip_runtime.h>) "
+            "2 skipped; 2 HIP compile failures skipped: this host's HIP compiler cannot compile HIP"
+        )
+        out = self.run_tool("t/test_h.py", FAKE_HIP=str(compiler), FAKE_HIP_BROKEN="1")
+        self.assertEqual(out[-1], skipped, out)
         out = self.run_tool(
-            "t/test_h.py", FAKE_HIPCC=str(hipcc)
-        )  # hipcc works: the PR's bad source still fails
+            "t/test_h.py", FAKE_HIP=str(compiler)
+        )  # the compiler works: the PR's bad source still fails
         self.assertEqual(
             out[-1],
             "TESTS fail 1 failing (on the merge only): t/test_h.py::test_bad",
             out,
         )
-        # A helper that wraps hipcc's failure in a RuntimeError with its stderr.
+        # Another compiler's command (hipcc, which rocKE no longer runs) is not this host's limit: it still fails.
+        hipcc = self.base / "other" / "hipcc"
+        hipcc.parent.mkdir()
+        hipcc.write_text(compiler.read_text())
+        hipcc.chmod(0o755)
+        out = self.run_tool("t/test_h.py", FAKE_HIP=str(hipcc), FAKE_HIP_BROKEN="1")
+        self.assertEqual(
+            out[-1],
+            "TESTS fail 2 failing (on the merge only): t/test_h.py::test_bad t/test_h.py::test_good",
+            out,
+        )
+        # A helper that wraps the compiler's failure in a RuntimeError with its stderr: the compiler on PATH is probed.
         (self.base / "pr/t/test_w.py").write_text(
             "import os\nimport subprocess\nimport tempfile\n\n\ndef _compile(src):\n"
             "    with tempfile.TemporaryDirectory() as td:\n        p = os.path.join(td, 'k.hip')\n"
             "        with open(p, 'w') as f:\n            f.write(src)\n"
-            "        r = subprocess.run(['hipcc', '--offload-arch=gfx942', '--genco', '-o', os.path.join(td, 'k.co'), p],\n"
-            "                           capture_output=True, text=True)\n"
-            "        if r.returncode:\n            raise RuntimeError('hipcc failed: ' + r.stderr)\n\n\n"
+            f"        r = subprocess.run(['{hip.COMPILER}', '--offload-device-only', '-x', 'hip', p, '-o',\n"
+            "                            os.path.join(td, 'k.co')], capture_output=True, text=True)\n"
+            "        if r.returncode:\n            raise RuntimeError('compile failed: ' + r.stderr)\n\n\n"
             "def test_wrapped_good():\n    _compile('#include <hip/hip_runtime.h>\\n')\n\n\n"
             "def test_wrapped_bad():\n    _compile('BAD\\n')\n"
         )
         out = self.run_tool(
-            "t/test_w.py", path=str(hipcc.parent), FAKE_HIPCC_BROKEN="1"
+            "t/test_w.py", path=str(compiler.parent), FAKE_HIP_BROKEN="1"
         )
-        self.assertEqual(
-            out[-1],
-            "TESTS pass (2 skipped: 2 rkmon: this host's hipcc cannot compile <hip/hip_runtime.h>) "
-            "2 skipped; 2 hipcc failures skipped: this host's hipcc cannot compile HIP",
-            out,
-        )
+        self.assertEqual(out[-1], skipped, out)
         out = self.run_tool(
-            "t/test_w.py", path=str(hipcc.parent)
+            "t/test_w.py", path=str(compiler.parent)
         )  # no header message: the bad source still fails
         self.assertEqual(
             out[-1],

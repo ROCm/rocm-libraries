@@ -175,7 +175,7 @@ IMAGE_TEST_STAGES = {
         "a deployment from a settings file runs: the dashboard, a tick, the Claude session, rk doctor and the stop "
         "signal"
     ),
-    "hip": "the image's hipcc compiles for each of the review's GPU targets, as rk doctor checks",
+    "hip": "the image's HIP compiler compiles for each of the review's GPU targets, as rk doctor checks",
     "rocm": "docker/install_rocm.sh installs from a stand-in installers' folder and download",
     "atlassian": "docker/install_atlassian.sh installs from a stand-in download",
     "isolation": (

@@ -318,11 +318,11 @@ def record_findings(text, labels: dict, bp) -> list:
 
 
 def hip_result(out: str, bp) -> tuple:
-    """The hip stage's result and its line, from OUT, what its container printed (HIP): PASS when rk doctor's hipcc
-    check passed, for the GPU targets of BP (rkmon_lib/build_plan.py HIP_CHECK_TARGETS), which the line names; the
-    image's own build plan must give the same targets."""
+    """The hip stage's result and its line, from OUT, what its container printed (HIP): PASS when rk doctor's HIP
+    compiler check passed, for the GPU targets of BP (rkmon_lib/build_plan.py HIP_CHECK_TARGETS), which the line names;
+    the image's own build plan must give the same targets."""
     targets = bp.HIP_CHECK_TARGETS
-    what = f"hip: the image's hipcc compiles <hip/hip_runtime.h> for {', '.join(targets)} (rk doctor's check)"
+    what = f"hip: the image's HIP compiler compiles <hip/hip_runtime.h> for {', '.join(targets)} (rk doctor's check)"
     lines = out.split("\n")
     if "hip=none" in lines:
         return "FAIL", what + ": the image has no ROCm"

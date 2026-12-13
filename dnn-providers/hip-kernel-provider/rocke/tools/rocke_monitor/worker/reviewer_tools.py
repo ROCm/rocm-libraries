@@ -542,8 +542,8 @@ CLASSIC_SCHEMAS = [
     ),
     schema(
         "run_pytest",
-        "Run the repo's OWN pytest file(s) from the worktree on the review machine (hipcc available; tests that "
-        "need a GPU skip when it has none). "
+        "Run the repo's OWN pytest file(s) from the worktree on the review machine (rocKE's HIP compiler "
+        "available; tests that need a GPU skip when it has none). "
         "Param: paths (space/comma separated existing .py test paths). Use this to actually verify behavior.",
         {"paths": "string"},
         ["paths"],

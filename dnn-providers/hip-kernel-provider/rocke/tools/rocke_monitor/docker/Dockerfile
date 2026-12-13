@@ -55,7 +55,7 @@ RUN --mount=type=bind,from=ca-certificates,target=/opt/rkmon/build/ca-certificat
 ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt PIP_CERT=/etc/ssl/certs/ca-certificates.crt \
     REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt
 
-# --- ROCm, by AMD's runfile installer (docker/install_rocm.sh: the version, checksum, clang and hipcc checks,
+# --- ROCm, by AMD's runfile installer (docker/install_rocm.sh: the version, checksum, clang and HIP compiler checks,
 # /etc/rkmon/rocm.json), from the build secret rocm_package_url ------------------------------------------------------
 FROM base AS rocm
 ARG ROCM_VERSION
@@ -64,6 +64,7 @@ ARG ROCM_CLANG_COMMIT
 ARG ROCM_LIBRARY_TARGETS
 ARG HIP_CHECK_TARGETS
 COPY docker/install_rocm.sh /opt/rkmon/build/
+COPY tools/pytest_plugins/rkmon_hip_compiler.py /opt/rkmon/tools/pytest_plugins/
 RUN --mount=type=secret,id=rocm_package_url --mount=type=secret,id=package_mirror \
     sh /opt/rkmon/build/pkgs.sh mirror on \
     && sh /opt/rkmon/build/install_rocm.sh "${ROCM_VERSION?not given (rkmon build gives it)}" \

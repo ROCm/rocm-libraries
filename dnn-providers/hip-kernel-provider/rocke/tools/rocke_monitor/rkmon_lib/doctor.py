@@ -415,8 +415,8 @@ LLVM_TOOLS = "ROCm's LLVM tools"  # what paths.rocm_llvm_bin names, in a fix's w
 
 def rocm_image(path="") -> dict:
     """The ROCm release the container image installed, as its ROCm record says (container_layout.rocm_record, at PATH
-    or the image's): {version, core, llvm_bin, clang, gfx, os, components, hipcc, sha256, installed_at}, or {} on a
-    host install or an image built without ROCm.
+    or the image's): {version, core, llvm_bin, clang, gfx, os, components, hip_compiler, sha256, installed_at}, or {}
+    on a host install or an image built without ROCm.
     """
     return container_layout.rocm_record(path)
 
@@ -526,31 +526,34 @@ def worker_running(cfg: dict) -> bool:
     )
 
 
-HIP_PROBE = "#include <hip/hip_runtime.h>\n__global__ void rkmon_probe() {}\n"
+HIP_PROBE_TIMEOUT_S = (
+    120  # each of hip_check's compiles: rk doctor waits for one target at a time
+)
 
 
-def hipcc_path(llvm_bin: str) -> str:
-    """hipcc: on PATH, else beside ROCm's LLVM tools (<core>/bin/hipcc for <core>/lib/llvm/bin); "" when none."""
-    found = shutil.which("hipcc")
-    if found:
-        return found
-    if llvm_bin and len(pathlib.Path(llvm_bin).parents) > 2:
-        cand = pathlib.Path(llvm_bin).parents[2] / "bin" / "hipcc"
-        if cand.is_file() and os.access(cand, os.X_OK):
-            return str(cand)
-    return ""
+def hip_compiler_path(llvm_bin: str) -> str:
+    """The HIP compiler rocKE's tests run (tools/pytest_plugins/rkmon_hip_compiler.py), found as the review checks'
+    tests find it: on their PATH, which puts ROCm's LLVM tools (LLVM_BIN) before this machine's own PATH; "" when
+    there is none."""
+    hip = paths.plugin_module("rkmon_hip_compiler")
+    return hip.find(
+        os.pathsep.join(d for d in (llvm_bin, os.environ.get("PATH", "")) if d)
+    )
 
 
-def hip_check(llvm_bin: str, run_=None, hipcc: str | None = None) -> Check:
-    """hipcc and the HIP headers: `hipcc --offload-arch=<target> -c` of `#include <hip/hip_runtime.h>` and a kernel,
-    once for each of build_plan.HIP_CHECK_TARGETS (the image's build checks the same). Without them rocKE's tests
-    that compile HIP skip here (the checks' pytest plugin turns a missing header into a skip), so a review's coverage
-    drops with no failure to show it: a WARN, with the fix."""
+def hip_check(llvm_bin: str, run_=None, compiler: str | None = None) -> Check:
+    """The HIP compiler and the HIP headers: the compiler rocKE's tests run compiles `#include <hip/hip_runtime.h>`
+    and a kernel, once for each of build_plan.HIP_CHECK_TARGETS (the image's build checks the same). Without them
+    rocKE's tests that compile HIP skip here (the checks' pytest plugin turns a missing header into a skip), so a
+    review's coverage drops with no failure to show it: a WARN, with the fix. COMPILER: the compiler's path (None:
+    `hip_compiler_path`)."""
     import tempfile
 
     from . import image
 
-    hipcc = hipcc_path(llvm_bin) if hipcc is None else hipcc
+    hip = paths.plugin_module("rkmon_hip_compiler")
+    name = f"{hip.COMPILER} and the HIP headers"
+    compiler = hip_compiler_path(llvm_bin) if compiler is None else compiler
     why = "rocKE's tests that compile HIP (they skip in the checks, and coverage drops silently)"
     fix = Steps(
         (
@@ -558,37 +561,32 @@ def hip_check(llvm_bin: str, run_=None, hipcc: str | None = None) -> Check:
             *image.new_image_steps(wrapper_name()),
         )
     )
-    if not hipcc:
+    if not compiler:
         return Check(
-            "hipcc and the HIP headers",
+            name,
             "WARN",
-            blocking("no hipcc (ROCm not installed here, or not on PATH)", why),
+            blocking(
+                f"no {hip.COMPILER} in {LLVM_TOOLS} or on PATH (ROCm not installed here)",
+                why,
+            ),
             image_fix(),
         )
     with tempfile.TemporaryDirectory() as d:
-        src = pathlib.Path(d) / "hip_probe.hip"
-        src.write_text(HIP_PROBE)
         for target in build_plan.HIP_CHECK_TARGETS:
-            obj = pathlib.Path(d) / f"hip_probe-{target}.o"
-            rc, text = (run_ or run)(
-                [hipcc, f"--offload-arch={target}", "-c", "-o", str(obj), str(src)],
-                timeout=120,
+            ok, detail = hip.compiles(
+                compiler, target, d, run=run_ or run, timeout=HIP_PROBE_TIMEOUT_S
             )
-            if rc != 0 or not obj.is_file():
+            if not ok:
                 return Check(
-                    "hipcc and the HIP headers",
+                    name,
                     "WARN",
-                    blocking(
-                        f"{hipcc} cannot compile <hip/hip_runtime.h> for {target} (exit {rc}): "
-                        f"{text.strip()[-160:]}",
-                        why,
-                    ),
+                    blocking(f"{hip.cannot_compile(compiler, target)} ({detail})", why),
                     fix,
                 )
     return Check(
-        "hipcc and the HIP headers",
+        name,
         "PASS",
-        f"{hipcc} compiles <hip/hip_runtime.h> for {', '.join(build_plan.HIP_CHECK_TARGETS)}",
+        f"{compiler} compiles <hip/hip_runtime.h> for {', '.join(build_plan.HIP_CHECK_TARGETS)}",
     )
 
 

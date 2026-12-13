@@ -134,7 +134,7 @@ NORECURSE = (
     "{arch}",
 )  # pytest's default
 # Ours, after the entry's options: no cache in the install, every outcome listed (-rA), a file that fails to import
-# does not stop the others, and this host's hipcc limits read as skips (pytest_plugins/rkmon_env.py).
+# does not stop the others, and this host's HIP compiler limits read as skips (pytest_plugins/rkmon_env.py).
 EXTRA = [
     "-p",
     "no:cacheprovider",

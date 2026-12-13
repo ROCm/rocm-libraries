@@ -279,8 +279,8 @@ def main(argv: list) -> int:
     if out_:  # a folder of the results' own in the job's out (rkmon_lib/review.py)
         os.makedirs(out_, exist_ok=True)
     # --continue-on-collection-errors: a file that fails to import must not stop the other files of its batch.
-    # -p rkmon_env (pytest_plugins/): a test that fails only because this host's hipcc cannot compile HIP at all is
-    # skipped, with the reason (a host with hipcc but no HIP headers fails every hipcc case).
+    # -p rkmon_env (pytest_plugins/): a test that fails only because this host's HIP compiler cannot compile HIP at all
+    # is skipped, with the reason (a host with the compiler but no HIP headers fails every HIP compile).
     plug = os.path.join(logical_cwd(), os.path.dirname(os.fsencode(argv[0])) or b".")
     plug = os.path.normpath(plug) + b"/pytest_plugins"
     extra = os.environb.get(b"RKMON_PYEXTRA", b"")
@@ -467,13 +467,14 @@ def main(argv: list) -> int:
         for x in grep(tests_log, re.compile(rb"^(FAILED|ERROR) "), invert=True)
         for m in re.finditer(rb"[0-9]+ (failed|errors?)", x)
     )
-    # Failures rkmon_env skipped as this host's (its "rkmon: N hipcc failures skipped" lines).
+    # Failures rkmon_env skipped as this host's (its "rkmon: N HIP compile failures skipped" lines).
     ns = sum(
         int(re.match(rb"rkmon: ([0-9]+)", x).group(1))
         for x in grep(tests_log, re.compile(rb"^rkmon: [0-9]+"))
     )
     host = (
-        b"; %d hipcc failures skipped: this host's hipcc cannot compile HIP" % ns
+        b"; %d HIP compile failures skipped: this host's HIP compiler cannot compile HIP"
+        % ns
         if ns > 0
         else b""
     )

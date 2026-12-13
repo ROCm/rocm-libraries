@@ -79,7 +79,7 @@ class TestReports(unittest.TestCase):
             "1 passed, 3 skipped in 0.1s",
             sk.line("t/test_a.py::test_link", CMAKE_REASON, {"cmake"}),
             sk.line("t/test_a.py::test_gpu", "needs a gfx950 GPU", {"cmake"}),
-            "rkmon: 2 hipcc failures skipped",
+            "rkmon: 2 HIP compile failures skipped",
             sk.line("t/test_b.py::test_gpu", "needs a gfx950 GPU", {"cmake"}),
             sk.line("t/test_a.py::test_gpu", "needs a gfx950 GPU", {"cmake"}),
         ]

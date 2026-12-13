@@ -468,8 +468,8 @@ settings, its state, its logins and secrets, and its user ids come in as the con
   hold a secret or a private value stays out wherever it is, your settings files among them.
 - **ROCm.** The image records the ROCm release it installed, with its clang, in `/etc/rkmon/rocm.json`. `rk doctor`'s
   clang parity row and the setup summary say when that clang is not the one the review gates are tuned on. The build
-  checks that hipcc compiles for the GPU targets of the review's GPU tests: `rkmon build --dry-run` shows them, as
-  `HIP_CHECK_TARGETS`.
+  checks that the HIP compiler rocKE's tests run (amdclang++, in the release's LLVM tools) compiles for the GPU targets
+  of the review's GPU tests: `rkmon build --dry-run` shows them, as `HIP_CHECK_TARGETS`.
 
 ### The container
 

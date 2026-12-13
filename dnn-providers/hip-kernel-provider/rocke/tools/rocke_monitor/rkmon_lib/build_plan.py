@@ -11,8 +11,8 @@ The package's build defaults:
   (a release, 10.1.0, or one build of it, 10.1.0-5) must name: ROCM_CLANG_COMMIT for ROCM_RELEASE; "" for another
   release, whose clang no pin names. The build's clang check and rk doctor's clang parity compare with it.
 - ROCM_LIBRARY_TARGETS: the GPU targets ROCm's libraries are installed for (the runfile installer's gfx=).
-- HIP_CHECK_TARGETS: the GPU targets the review's GPU tests run on, which the build's hipcc check and rk doctor's
-  compile <hip/hip_runtime.h> for. Two values, not one: the compiler covers every target either way.
+- HIP_CHECK_TARGETS: the GPU targets the review's GPU tests run on, which the build's HIP compiler check and rk
+  doctor's compile <hip/hip_runtime.h> for. Two values, not one: the compiler covers every target either way.
 - PUBLIC_ROCM_INSTALLERS: AMD's public folder of ROCm runfile installers, where AMD's public ROCm install documentation
   (https://rocm.docs.amd.com: the runfile installer's page) points; `public_installers()` reads it, moved by
   ROCM_PUBLIC_INSTALLERS in the environment (the tests). PUBLIC_PYPI: the public Python package index. GitHub's gh
@@ -223,7 +223,9 @@ ARGS = (
         "ROCM_LIBRARY_TARGETS", "", "the GPU targets ROCm's libraries are installed for"
     ),
     Arg(
-        "HIP_CHECK_TARGETS", "", "the GPU targets the build's hipcc check compiles for"
+        "HIP_CHECK_TARGETS",
+        "",
+        "the GPU targets the build's HIP compiler check compiles for",
     ),
     Arg("ATLASSIAN_CLI_VERSION", "atlassian_cli.version"),
     Arg("ATLASSIAN_CLI_PACKAGE_SHA256", "atlassian_cli.package_sha256"),

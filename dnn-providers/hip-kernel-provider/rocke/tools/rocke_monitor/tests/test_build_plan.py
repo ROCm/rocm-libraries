@@ -245,7 +245,8 @@ class PlanCase(unittest.TestCase):
 
 class TestPackageDefaults(unittest.TestCase):
     def test_the_two_target_lists_are_two_values(self):
-        """ROCm's libraries are installed for one target; the build's hipcc check and rk doctor's compile for two."""
+        """ROCm's libraries are installed for one target; the build's HIP compiler check and rk doctor's compile for
+        two."""
         self.assertEqual(build_plan.ROCM_LIBRARY_TARGETS, ("gfx942",))
         self.assertEqual(build_plan.HIP_CHECK_TARGETS, ("gfx942", "gfx950"))
 

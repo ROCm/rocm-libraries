@@ -51,14 +51,14 @@ tickets off. Each feature goes live, or on, only on the operator's word.
 
 ### The deployment
 
-The monitor runs in one container. The image has the toolkit, Python with the checks' venvs, git, gh, the Claude
-Agent SDK with the Claude Code CLI, cmake, ninja and a compiler, and, as the settings choose, a ROCm release (with its
-development files, so hipcc compiles `<hip/hip_runtime.h>`) and the atlassian CLI. The container has no GPU: GPU-only
-test cases run on a Slurm cluster's GPU nodes with remote GPU tests on (`features.review_automation.remote_gpu_tests`).
-The state lives in the volume `/work`, the confirmed deploy settings in the read-only `/etc/rkmon/settings`, the
-releases of the package's code that root installs over the image's own in `/code`, the monitor's secrets in
-`/secrets`, and the writer's (the GitHub write login, the atlassian login, the Teams webhook and the web host's key)
-in `/secrets-write`; nothing of a deployment is baked into the image.
+The monitor runs in one container. The image has the toolkit, Python with the checks' venvs, git, gh, the Claude Agent
+SDK with the Claude Code CLI, cmake, ninja and a compiler, and, as the settings choose, a ROCm release (with its
+development files, so its HIP compiler compiles `<hip/hip_runtime.h>`) and the atlassian CLI. The container has no GPU:
+GPU-only test cases run on a Slurm cluster's GPU nodes with remote GPU tests on
+(`features.review_automation.remote_gpu_tests`). The state lives in the volume `/work`, the confirmed deploy settings in
+the read-only `/etc/rkmon/settings`, the releases of the package's code that root installs over the image's own in
+`/code`, the monitor's secrets in `/secrets`, and the writer's (the GitHub write login, the atlassian login, the Teams
+webhook and the web host's key) in `/secrets-write`; nothing of a deployment is baked into the image.
 
 `docker/rkmon` drives two jobs, on any machines, each step ending with the next command. The image is built from a
 build settings file (`rkmon build --settings FILE`: one `docker build`, each setting a build argument and each download

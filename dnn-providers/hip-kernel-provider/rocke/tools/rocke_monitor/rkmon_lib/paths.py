@@ -43,14 +43,25 @@ import sys
 PACKAGE = pathlib.Path(__file__).resolve().parent.parent  # the code that is running
 
 
+def _import_from_folder(folder: pathlib.Path, name: str):
+    """The module NAME of the package's FOLDER (FOLDER/NAME.py), imported when first asked."""
+    if str(folder) not in sys.path:
+        sys.path.insert(0, str(folder))
+    return importlib.import_module(name)
+
+
 def worker_module(name: str):
     """The worker's module `name` (worker/<name>.py), imported when first asked. A module that docker/rkmon's deploy
     path imports reads worker/ only this way: that path runs from a package folder that holds no worker/
     (tests/test_deploy_path_folder.py)."""
-    folder = str(PACKAGE / "worker")
-    if folder not in sys.path:
-        sys.path.insert(0, folder)
-    return importlib.import_module(name)
+    return _import_from_folder(PACKAGE / "worker", name)
+
+
+def plugin_module(name: str):
+    """The checks' pytest plugins' module `name` (tools/pytest_plugins/<name>.py), imported when first asked: a
+    standard-library module the plugins share with the toolkit, such as rkmon_hip_compiler.
+    """
+    return _import_from_folder(PACKAGE / "tools" / "pytest_plugins", name)
 
 
 def is_package(folder) -> bool:

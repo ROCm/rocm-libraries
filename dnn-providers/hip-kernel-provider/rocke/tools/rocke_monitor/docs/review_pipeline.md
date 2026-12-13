@@ -480,11 +480,11 @@ of a Slurm cluster reached over SSH (`rkmon_lib/gpu.py`). Every site value is a 
    from GitHub and needs no git. The accounts are tried in order. The draft goes on to verification at once.
 3. **Post on time.** `rk post` adds a "GPU tests" row to the review's first table: pending, with the cases and the
    target.
-4. **Judge on the node.** The job probes the node (the target's device is visible; hipcc, when there is one, compiles
-   the HIP header), then runs the cases on the merge's tree with `tools/pytest_vs_base.py`, which runs each failure
-   again on develop's tree in the same job. It sets `ROCKE_REQUIRE_<TARGET>=1`, so a case for the target fails rather
-   than skips on a node without its GPU. A failure develop passes there is the PR's; one develop fails too is not.
-   A node that fails the probe fails nobody: the job goes again without it, up to
+4. **Judge on the node.** The job probes the node (the target's device is visible; the HIP compiler rocKE's tests run,
+   when there is one, compiles the HIP header), then runs the cases on the merge's tree with `tools/pytest_vs_base.py`,
+   which runs each failure again on develop's tree in the same job. It sets `ROCKE_REQUIRE_<TARGET>=1`, so a case for
+   the target fails rather than skips on a node without its GPU. A failure develop passes there is the PR's; one develop
+   fails too is not. A node that fails the probe fails nobody: the job goes again without it, up to
    `features.review_automation.remote_gpu_tests.bad_node_resubmits` times, and the tick names the node for
    `features.review_automation.remote_gpu_tests.cluster.excluded_nodes`.
 5. **Report.** Each tick polls the queue. When a job ends, its results come back to `<WORKING_DIR>/workers/gpu/<job>/`
@@ -1478,7 +1478,7 @@ that answers it.
 | 18 | A non-sparse worktree starts a full checkout of the monorepo ("Filename too long" on Windows) | Wasted time and disk | Always fresh, sparse worktrees |
 | 19 | Shallow history: a helper can read the base SHA as the old head, and shallow merge bases are wrong | A wrong "content changed" report | Take the head SHA from the Head line, not the base; `range-diff` per PR; a clone date far enough back (`clone_since`) |
 | 20 | Without `llvm-objdump` on PATH, the resource gates skip silently, as they do in CI | Missed spills | `<ROCM_LLVM_BIN>` on PATH for every check; read CI logs for "missing tool" skips |
-| 21 | A runtime-only ROCm (the runfile installer's default component, `core`) has no HIP headers, so hipcc tests skip locally | Lost coverage | Install the `core-dev` component too (`rocm compo=core,core-dev`; the image's `docker/install_rocm.sh` does and stops the build without them); `rk doctor` checks hipcc for gfx942 and gfx950 |
+| 21 | A runtime-only ROCm (the runfile installer's default component, `core`) has no HIP headers, so HIP compile tests skip locally | Lost coverage | Install the `core-dev` component too (`rocm compo=core,core-dev`; the image's `docker/install_rocm.sh` does and stops the build without them); `rk doctor` checks the HIP compiler for gfx942 and gfx950 |
 | 22 | No `llc` in a runtime-only ROCm | Tests gated on `llc` skip | ROCm clang standing in for `llc`; say so in posts |
 | 23 | `HIP_VISIBLE_DEVICES=-1` aborts the ROCm runtime as soon as code touches HIP (a torch import included) | False failures | No check sets it: the checks, the sanity runs, the drift runs, the saved probes and the tools each unset it and hide the GPU with an empty `CUDA_VISIBLE_DEVICES` (`rkmon_lib/nogpu.py`) |
 | 24 | A newer local Python than CI's gives different tracebacks | Environment results blamed on the PR | Compare with CI before blaming the PR |
@@ -1558,7 +1558,7 @@ overlap notice, follow-up ticket and the others) are in the README's
 | Review driver | `tools/review_driver.py`: the one background process that keeps the parallel reviews busy and prints `REVIEW_READY #N` for each review ready to verify |
 | Scaler | `rkmon_lib/scaler.py`: moves the parallel reviews and the parallel builds in effect one step at a time within their ranges from the machine's CPU and memory against `max_host_usage_pct`, and decides whether another pool draft may start; lowering drains, never stops running work |
 | Remote GPU tests; GPU tests row | `features.review_automation.remote_gpu_tests.enabled`, with review automation enabled: a review's GPU-only cases (those the checks skipped for want of a GPU) run on a GPU node of a Slurm cluster over SSH, queued; the review's "GPU tests" row says pending until `rk gpu-row` updates it in place (section 3.7) |
-| Node probe | What a GPU job checks first (the target's device is visible, hipcc compiles the HIP header): a node that fails it fails no test |
+| Node probe | What a GPU job checks first (the target's device is visible, the HIP compiler compiles the HIP header): a node that fails it fails no test |
 | Prefill protection | With a local model only: no build in a local draft's first 5 minutes, and no local draft in a build's first 10 |
 | Shared budget | A file under `<RUN_DIR>`, locked while in use, that counts a remote endpoint's requests and tokens per minute for every review, and holds the waits that a 429 or the rate-limit headers impose |
 | Ledger | `state/actions.jsonl` in `<TOOLKIT_DIR>`: the record of every outward action, checked before each write |

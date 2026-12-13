@@ -49,6 +49,8 @@ import home_repository  # noqa: E402
 from rkmon_lib.store import Store, empty_state  # noqa: E402
 
 FAKES = HERE / "fakes" / "gpu"
+# The HIP compiler the node probe compiles the HIP header with, and the probe's exit codes.
+hip = paths.plugin_module("rkmon_hip_compiler")
 HOST = "login.example.com"
 # The login host's own key, as the state records it (an invented key).
 HOST_KEY = f"{HOST} ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIInventedForTheTestsOnly"
@@ -336,9 +338,10 @@ class _Base(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr[-2000:])
         return p.stdout
 
-    def node(self, name: str, gfx: str = "gfx942") -> str:
-        """A node's own tools, first on its PATH: a rocminfo that lists `gfx` (none: a broken node) and a hipcc that
-        compiles. They shadow this machine's own ROCm tools, so nothing here ever touches its GPU.
+    def node(self, name: str, gfx: str = "gfx942", compiles: bool = True) -> str:
+        """A node's own tools, first on its PATH: a rocminfo that lists `gfx` (none: a broken node) and the HIP
+        compiler rocKE's tests run, which writes the object it is asked for (or, unless COMPILES, fails at the HIP
+        header). They shadow this machine's own ROCm tools, so nothing here ever touches its GPU.
         """
         d = self.base / f"node-tools-{name}"
         d.mkdir(exist_ok=True)
@@ -347,13 +350,21 @@ class _Base(unittest.TestCase):
             if gfx
             else "#!/bin/sh\necho 'no agents'\n"
         )
-        (d / "hipcc").write_text("#!/bin/sh\nexit 0\n")
-        for f in ("rocminfo", "hipcc"):
+        (d / hip.COMPILER).write_text(
+            '#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && echo obj > "$2"; shift; done\n'
+            if compiles
+            else "#!/bin/sh\necho \"probe.hip:1:10: fatal error: 'hip/hip_runtime.h' file not found\" >&2\nexit 1\n"
+        )
+        for f in ("rocminfo", hip.COMPILER):
             (d / f).chmod(0o755)
         return str(d)
 
-    def run_job(self, sid: str, node: str, gfx: str = "gfx942") -> None:
-        self.slurm_cmd("run", sid, "--node", node, "--path", self.node(node, gfx))
+    def run_job(
+        self, sid: str, node: str, gfx: str = "gfx942", compiles: bool = True
+    ) -> None:
+        self.slurm_cmd(
+            "run", sid, "--node", node, "--path", self.node(node, gfx, compiles)
+        )
 
     def slurm_job(self, sid: str) -> dict:
         return json.loads((self.slurm / "jobs" / f"{sid}.json").read_text())
@@ -378,7 +389,7 @@ class TestChoosing(unittest.TestCase):
             ("t/a.py::x", "needs a gfx942 GPU"),
             (
                 "t/e.py::u",
-                "rkmon: this host's hipcc cannot compile <hip/hip_runtime.h>",
+                f"rkmon: this host's {hip.COMPILER} cannot compile <hip/hip_runtime.h>",
             ),
         ]
         got = gpu.select(self.cfg(), skips)
@@ -848,6 +859,23 @@ class TestFlow(_Base):
         self.assertEqual(
             len((self.slurm / "sbatch.log").read_text().splitlines()), 4
         )  # two tries, two accounts each
+
+    def test_a_node_whose_hip_compiler_cannot_compile_the_header_fails_the_probe(self):
+        """The node probe compiles the HIP header with the compiler rocKE's tests run (rkmon_hip_compiler.py, staged
+        beside the plugins): a node whose compiler cannot fails no test, and is reported.
+        """
+        cfg = self.cfg()
+        self.queue_it(cfg)
+        self.run_job("1001", "node-a02", compiles=False)
+        lines = gpu.tick(cfg, self.st, self.store)
+        compiler = pathlib.Path(self.node("node-a02", compiles=False)) / hip.COMPILER
+        self.assertTrue(
+            lines[0].startswith(
+                f"GPU_NODE_BROKEN node-a02 (gfx942): {compiler} cannot compile <hip/hip_runtime.h> for gfx942: "
+                "add it to features.review_automation.remote_gpu_tests.cluster.excluded_nodes"
+            ),
+            lines,
+        )
 
     def test_a_rerun_asks_for_the_node_of_the_last_run(self):
         """The node's name is kept locally, so a re-run can ask for the same machine;
@@ -1641,21 +1669,50 @@ class TestStartingAndSkipping(_Base):
                     p.stdout.strip(), f"{extra.get('TMPDIR', old_default)}/rkmon-42"
                 )
 
+    JOB = {
+        "id": "rkmon-abc-pr7-gfx942-1",
+        "pr": 7,
+        "arch": "gfx942",
+        "gres": "type-a",
+        "cases": CASES,
+        "mode": "merge",
+        "what": "#7",
+    }
+
+    def run_job_script(
+        self, jdir, node_tmp, gfx="gfx942", setup="", probe=None
+    ) -> subprocess.CompletedProcess:
+        """job.sh run in JDIR, the job folder (as sbatch runs it), on a node whose tools are `node`'s, with the node
+        probe staged as the staging writes it (PROBE: a stand-in probe's source instead).
+        """
+        (jdir / "tools" / "pytest_plugins").mkdir(parents=True)
+        (jdir / "tools" / "pytest_plugins" / "rkmon_hip_compiler.py").write_text(
+            pathlib.Path(hip.__file__).read_text() if probe is None else probe
+        )
+        (jdir / "cases.txt").write_text("\n".join(CASES) + "\n")
+        (jdir / "mode").write_text("merge\n")
+        script = jdir / "job.sh"
+        job = dict(self.JOB, head=self.head, develop=self.dev)
+        script.write_text(gpu.job_script(self.cfg(setup=setup), job))
+        return subprocess.run(
+            ["bash", str(script), str(jdir)],  # the job folder, as sbatch passes it
+            cwd=jdir,
+            env=dict(
+                os.environ,
+                TMPDIR=str(node_tmp),
+                SLURM_JOB_ID="42",
+                SLURMD_NODENAME="node-a01",
+                PATH=f"{self.node('node-a01', gfx)}{os.pathsep}{os.environ['PATH']}",
+            ),
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+
     def test_the_job_removes_its_temp_folder_however_it_ends(self):
         """The job's folder under the node's temp folder goes when the job ends: after its run, and after a node probe
         that failed. A setup that points TMPDIR elsewhere keeps that folder: the job removes only the one it made.
         """
-        job = {
-            "id": "rkmon-abc-pr7-gfx942-1",
-            "pr": 7,
-            "head": self.head,
-            "develop": self.dev,
-            "arch": "gfx942",
-            "gres": "type-a",
-            "cases": CASES,
-            "mode": "merge",
-            "what": "#7",
-        }
         node_tmp, elsewhere = self.base / "node-tmp", self.base / "setup-tmp"
         node_tmp.mkdir()
         elsewhere.mkdir()
@@ -1669,33 +1726,46 @@ class TestStartingAndSkipping(_Base):
         ):
             with self.subTest(what):
                 jdir = self.base / f"job{i}"
-                jdir.mkdir()
-                (jdir / "cases.txt").write_text("\n".join(CASES) + "\n")
-                (jdir / "mode").write_text("merge\n")
-                script = jdir / "job.sh"
-                script.write_text(gpu.job_script(self.cfg(setup=setup), job))
-                p = subprocess.run(
-                    [
-                        "bash",
-                        str(script),
-                        str(jdir),
-                    ],  # the job folder, as sbatch passes it
-                    cwd=jdir,
-                    env=dict(
-                        os.environ,
-                        TMPDIR=str(node_tmp),
-                        SLURM_JOB_ID="42",
-                        SLURMD_NODENAME="node-a01",
-                        PATH=f"{self.node('node-a01', gfx)}{os.pathsep}{os.environ['PATH']}",
-                    ),
-                    capture_output=True,
-                    text=True,
-                    timeout=120,
-                )
+                p = self.run_job_script(jdir, node_tmp, gfx, setup)
                 self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
                 self.assertTrue((jdir / "ended").is_file())  # the job ran to its end
+                self.assertEqual(
+                    (jdir / "probe").read_text().startswith("ok"), bool(gfx)
+                )  # the probe passed, or (no device) failed
                 self.assertEqual(list(node_tmp.iterdir()), [])
         self.assertTrue((elsewhere / "keep").is_file())
+
+    def test_the_node_probe_tells_the_compilers_facts_from_its_own_failure(self):
+        """The probe's exit says what it found: no compiler on the node is no fault of it (the probe passes); a
+        compiler that cannot compile the HIP header makes the node a broken one; any other exit (a probe that fails
+        to run, say on a node python too old for it) is the job's error, never the node's.
+        """
+        node_tmp = self.base / "node-tmp"
+        node_tmp.mkdir()
+        exits = (
+            ("no compiler", f"import sys; sys.exit({hip.EXIT_NOT_FOUND})", "ok", None),
+            (
+                "it cannot compile",
+                "import sys; sys.stderr.write('/n/amdclang++ cannot compile <hip/hip_runtime.h> for gfx942\\nexit 1')"
+                f"; sys.exit({hip.EXIT_CANNOT_COMPILE})",
+                "/n/amdclang++ cannot compile <hip/hip_runtime.h> for gfx942",
+                "NODE /n/amdclang++ cannot compile <hip/hip_runtime.h> for gfx942",
+            ),
+            (
+                "the probe fails",
+                "raise RuntimeError('the probe broke')",
+                "CONFIG the node probe failed (exit 1): RuntimeError: the probe broke",
+                "ERROR the node probe failed (exit 1): RuntimeError: the probe broke",
+            ),
+        )
+        for i, (what, probe, found, result) in enumerate(exits):
+            with self.subTest(what):
+                jdir = self.base / f"job{i}"
+                p = self.run_job_script(jdir, node_tmp, probe=probe)
+                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                self.assertEqual((jdir / "probe").read_text(), found + "\n")
+                if result is not None:
+                    self.assertEqual((jdir / "result").read_text(), result + "\n")
 
     def test_the_commands_of_the_feature(self):
         home = self.base / "home"

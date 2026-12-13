@@ -1,16 +1,16 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""docker/install_rocm.sh against fake installer downloads (tests/container/image.py runs it inside the image, as
-root, with no network). The installer's location is the build secret rocm_package_url, which the script reads itself:
-rkmon build sets it to rocm.package_url, or to the public installer of the build it found in AMD's folder
+"""docker/install_rocm.sh against fake installer downloads (tests/container/image.py runs it inside the image, as root,
+with no network). The installer's location is the build secret rocm_package_url, which the script reads itself: rkmon
+build sets it to rocm.package_url, or to the public installer of the build it found in AMD's folder
 (tests/test_build_plan.py tests that part). The installer runs with the workstation's options (the core-dev component,
 the HIP headers, among them) and the library targets, the installer's own when they are blank; a version that is not
 one, a SHA-256 that is no digest, a blank or malformed list of HIP check targets and a build given no installer's
 location stop it before any download; a SHA-256 that does not match installs nothing; a ROCm that reports another
-release than rocm.version stops the build; a clang other than the pinned commit stops it; a release whose hipcc cannot
-compile <hip/hip_runtime.h> for a HIP check target stops it; the release, its clang, its library targets and its hipcc
-are recorded in /etc/rkmon/rocm.json, which names no installer; a failed download says why in fixed words; and no
-download address, nor an installer's file name, is ever printed.
+release than rocm.version stops the build; a clang other than the pinned commit stops it; a release whose HIP compiler
+cannot compile <hip/hip_runtime.h> for a HIP check target stops it; the release, its clang, its library targets and its
+HIP compiler are recorded in /etc/rkmon/rocm.json, which names no installer; a failed download says why in fixed words;
+and no download address, nor an installer's file name, is ever printed.
 
   python3 -B stages.py rocm      (as root; it writes /opt/rocm and /etc/rkmon/rocm.json in the throwaway container)
 """
@@ -30,8 +30,8 @@ SCRIPT = HERE.parent.parent / "docker" / "install_rocm.sh"
 
 FAKE_RUN = """#!/bin/sh
 # A fake ROCm runfile installer: records its arguments, lays out one core folder that reports its release, with a clang
-# that prints a version and a hipcc that compiles only when the HIP headers are there; they are, with the core-dev
-# component, unless this release's installer leaves them out (dev blank).
+# that prints a version and, beside it, the HIP compiler rocKE's tests run, which compiles only when the HIP headers
+# are there; they are, with the core-dev component, unless this release's installer leaves them out (dev blank).
 echo "$*" > {args}
 v={version}
 core=/opt/rocm/core-$(echo "$v" | cut -d. -f1,2)
@@ -40,15 +40,15 @@ echo "${{v%%-*}}" > "$core/.info/version"
 printf '#!/bin/sh\\necho "Example clang version {version}-clang (fake)"\\necho "Target: x86_64-unknown-linux-gnu"\\n' \\
     > "$core/lib/llvm/bin/clang"
 chmod 755 "$core/lib/llvm/bin/clang"
-cat > "$core/bin/hipcc" <<'HIPCC'
+cat > "$core/lib/llvm/bin/{compiler}" <<'COMPILER'
 #!/bin/sh
-core=$(dirname "$(dirname "$0")")
+core=$(cd "$(dirname "$0")/../../.." && pwd)
 if [ ! -f "$core/include/hip/hip_runtime.h" ]; then echo "fatal error: 'hip/hip_runtime.h' file not found" >&2; exit 1; fi
 out=""
 while [ $# -gt 0 ]; do if [ "$1" = -o ]; then out=$2; fi; shift; done
 echo obj > "$out"
-HIPCC
-chmod 755 "$core/bin/hipcc"
+COMPILER
+chmod 755 "$core/lib/llvm/bin/{compiler}"
 case " $* " in
     *" compo=core,core-dev "*)
         if [ -n "{dev}" ]; then mkdir -p "$core/include/hip"; : > "$core/include/hip/hip_runtime.h"; fi ;;
@@ -80,7 +80,9 @@ def serve(folder: pathlib.Path) -> tuple[http.server.ThreadingHTTPServer, str]:
 
 def rocm_stage(home: pathlib.Path, port: int) -> int:
     import stages
-    from rkmon_lib import container_layout
+    from rkmon_lib import container_layout, paths
+
+    compiler = paths.plugin_module("rkmon_hip_compiler").COMPILER
 
     st = stages.Stage("rocm")
     if os.geteuid() != 0 or not SCRIPT.is_file():
@@ -99,7 +101,10 @@ def rocm_stage(home: pathlib.Path, port: int) -> int:
         f = folder / f"rocm-installer-{v}.run"
         f.write_text(
             FAKE_RUN.format(
-                version=v, args=shlex.quote(str(args)), dev="1" if dev else ""
+                version=v,
+                args=shlex.quote(str(args)),
+                dev="1" if dev else "",
+                compiler=compiler,
             ),
             encoding="utf-8",
         )
@@ -159,9 +164,9 @@ def rocm_stage(home: pathlib.Path, port: int) -> int:
             stages.read(args),
         )
         st.check(
-            "/opt/rocm/core-9.10/bin/hipcc compiles <hip/hip_runtime.h> for gfx942 gfx950"
+            f"/opt/rocm/core-9.10/lib/llvm/bin/{compiler} compiles <hip/hip_runtime.h> for gfx942 gfx950"
             in text,
-            "its hipcc compiles <hip/hip_runtime.h> for each HIP check target",
+            "its HIP compiler compiles <hip/hip_runtime.h> for each HIP check target",
             text[-800:],
         )
         st.check(
@@ -169,11 +174,12 @@ def rocm_stage(home: pathlib.Path, port: int) -> int:
             and rec.get("llvm_bin") == "/opt/rocm/core-9.10/lib/llvm/bin"
             and rec.get("gfx") == "gfx942"
             and rec.get("components") == "core,core-dev"
-            and rec.get("hipcc") == "/opt/rocm/core-9.10/bin/hipcc"
+            and rec.get("hip_compiler")
+            == f"/opt/rocm/core-9.10/lib/llvm/bin/{compiler}"
             and "installer" not in rec
             and "rocm-installer" not in json.dumps(rec),
-            "the release, its LLVM tools, its clang, its library targets, its components and its hipcc are recorded "
-            f"in {container_layout.ROCM_RECORD}, which names no installer",
+            "the release, its LLVM tools, its clang, its library targets, its components and its HIP compiler are "
+            f"recorded in {container_layout.ROCM_RECORD}, which names no installer",
             json.dumps(rec),
         )
         code, text = install(newest, "9.10.0-2", "", "gfx942", "", "")
@@ -232,7 +238,7 @@ def rocm_stage(home: pathlib.Path, port: int) -> int:
             code == 3
             and "cannot compile <hip/hip_runtime.h> for gfx942" in text
             and "'hip/hip_runtime.h' file not found" in text,
-            "a release whose hipcc cannot compile <hip/hip_runtime.h> (no HIP headers) stops the build (exit 3)",
+            "a release whose HIP compiler cannot compile <hip/hip_runtime.h> (no HIP headers) stops the build (exit 3)",
             text[-800:],
         )
         code, text = install(

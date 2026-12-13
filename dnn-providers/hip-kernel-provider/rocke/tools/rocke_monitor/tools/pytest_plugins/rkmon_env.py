@@ -1,12 +1,14 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""pytest plugin for the review checks: a test that fails because this host's hipcc cannot compile HIP at all is skipped,
-with the reason, instead of failing (a host with hipcc but no HIP headers fails every hipcc case at
-`#include <hip/hip_runtime.h>`, which is no test failure).
+"""pytest plugin for the review checks: a test that fails because this host's HIP compiler cannot compile HIP at all is
+skipped, with the reason, instead of failing (a host with the compiler but no HIP headers fails every HIP compile at
+`#include <hip/hip_runtime.h>`, which is no test failure). The compiler is the one rocKE compiles HIP with, found as
+rocKE finds it (rkmon_hip_compiler.py).
 
-Only a subprocess.CalledProcessError from a hipcc command counts, or another exception whose message says
-`hip/hip_runtime.h` was not found (a helper that wraps hipcc's failure, e.g. in a RuntimeError), and only when a
-probe that compiles `#include <hip/hip_runtime.h>` with the same hipcc (and --offload-arch) fails too (once per hipcc).
+Only a subprocess.CalledProcessError from a command of that compiler counts, or another exception whose message says
+`hip/hip_runtime.h` was not found (a helper that wraps the compiler's failure, e.g. in a RuntimeError), and only when
+a probe that compiles `#include <hip/hip_runtime.h>` with the same compiler (for the same --offload-arch targets)
+fails too (once per compiler and targets).
 
 A test that fails with ModuleNotFoundError for an optional module this host lacks (RKMON_HOST_ABSENT, default torch;
 CI's GPU lanes have no torch either) is skipped too, and listed on "rkmon-import:" lines: such a test should call
@@ -21,15 +23,15 @@ GPU tests read for the cases this machine skipped for want of a GPU (rkmon_lib/g
 import importlib.util
 import os
 import re
-import shutil
 import subprocess
 import tempfile
 
 import pytest
 
+import rkmon_hip_compiler
 import rkmon_skips
 
-REASON = "this host's hipcc cannot compile <hip/hip_runtime.h>"
+REASON = f"this host's {rkmon_hip_compiler.COMPILER} cannot compile <hip/hip_runtime.h>"
 HIP_HEADER_MISSING = re.compile(r"hip/hip_runtime\.h'? file not found")
 HOST_ABSENT = tuple(
     m for m in os.environ.get("RKMON_HOST_ABSENT", "torch").split(",") if m
@@ -52,26 +54,22 @@ def _argv(cmd) -> list:
     return [str(a) for a in cmd] if isinstance(cmd, (list, tuple)) else str(cmd).split()
 
 
-def _host_cannot_compile_hip(argv: list) -> bool:
-    key = (argv[0], *[a for a in argv if a.startswith("--offload-arch=")])
+def _host_cannot_compile_hip(compiler: str, targets: tuple[str, ...]) -> bool:
+    """Whether COMPILER fails the probe for one of TARGETS (none: its default target), probed once per (compiler,
+    targets) pair."""
+    key = (compiler, targets)
     if key not in _PROBES:
-        with tempfile.TemporaryDirectory() as td:
-            src = os.path.join(td, "probe.hip")
-            with open(src, "w") as f:
-                f.write(
-                    "#include <hip/hip_runtime.h>\n__global__ void rkmon_probe() {}\n"
-                )
-            try:
-                r = subprocess.run(
-                    [*key, "--genco", "-o", os.path.join(td, "probe.co"), src],
-                    capture_output=True,
-                    text=True,
-                    timeout=300,
-                )
-                _PROBES[key] = r.returncode != 0
-            except (OSError, subprocess.TimeoutExpired):
-                _PROBES[key] = True
+        with tempfile.TemporaryDirectory() as folder:
+            _PROBES[key] = not all(
+                rkmon_hip_compiler.compiles(compiler, target, folder)[0]
+                for target in targets or (None,)
+            )
     return _PROBES[key]
+
+
+def _offload_targets(argv: list) -> tuple[str, ...]:
+    prefix = "--offload-arch="
+    return tuple(a[len(prefix) :] for a in argv if a.startswith(prefix))
 
 
 @pytest.hookimpl(hookwrapper=True)
@@ -95,14 +93,16 @@ def pytest_runtest_makereport(item, call):
         argv = _argv(exc.cmd)
         if (
             not argv
-            or not os.path.basename(argv[0]).startswith("hipcc")
-            or not _host_cannot_compile_hip(argv)
+            or not os.path.basename(argv[0]).startswith(rkmon_hip_compiler.COMPILER)
+            or not _host_cannot_compile_hip(argv[0], _offload_targets(argv))
         ):
             return
     else:
-        # A helper that wraps hipcc's failure in its own exception, with hipcc's stderr in the message.
-        hipcc = shutil.which("hipcc") if HIP_HEADER_MISSING.search(str(exc)) else None
-        if not hipcc or not _host_cannot_compile_hip([hipcc]):
+        # A helper that wraps the compiler's failure in its own exception, with its stderr in the message.
+        compiler = (
+            rkmon_hip_compiler.find() if HIP_HEADER_MISSING.search(str(exc)) else ""
+        )
+        if not compiler or not _host_cannot_compile_hip(compiler, ()):
             return
     rep.outcome = "skipped"
     rep.longrepr = (str(item.path), item.location[1] or 0, f"Skipped: rkmon: {REASON}")
@@ -160,7 +160,7 @@ def pytest_terminal_summary(terminalreporter):
         )
     if _SKIPPED:
         terminalreporter.write_line(
-            f"rkmon: {len(_SKIPPED)} hipcc failures skipped ({REASON})"
+            f"rkmon: {len(_SKIPPED)} HIP compile failures skipped ({REASON})"
         )
     if _NO_MODULE:
         mods = ", ".join(sorted({m for _, m in _NO_MODULE}))

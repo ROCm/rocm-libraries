@@ -675,7 +675,10 @@ class TestTheImageTest(unittest.TestCase):
         """The hip stage passes when rk doctor's check passed in the image for build_plan.HIP_CHECK_TARGETS, and its
         line names them; other targets, a check that did not pass, or no ROCm fail."""
         targets = build_plan.HIP_CHECK_TARGETS
-        line = f"hip: the image's hipcc compiles <hip/hip_runtime.h> for {', '.join(targets)} (rk doctor's check)"
+        line = (
+            f"hip: the image's HIP compiler compiles <hip/hip_runtime.h> for {', '.join(targets)} "
+            "(rk doctor's check)"
+        )
         printed = f"PASS found fix\ntargets {' '.join(targets)}\nhip=0"
         self.assertEqual(image.hip_result(printed, build_plan), ("PASS", line))
         for out in (
@@ -704,9 +707,12 @@ class TestTheImageTest(unittest.TestCase):
             record = pathlib.Path(d) / "rocm.json"
             record.write_text(json.dumps({"llvm_bin": d}), encoding="utf-8")
             for check, first in (
-                (checks.Check("hipcc", "PASS", "it compiles"), "PASS it compiles"),
                 (
-                    checks.Check("hipcc", "FAIL", "no headers", fix),
+                    checks.Check("HIP compiler", "PASS", "it compiles"),
+                    "PASS it compiles",
+                ),
+                (
+                    checks.Check("HIP compiler", "FAIL", "no headers", fix),
                     f"FAIL no headers {fix}",
                 ),
             ):

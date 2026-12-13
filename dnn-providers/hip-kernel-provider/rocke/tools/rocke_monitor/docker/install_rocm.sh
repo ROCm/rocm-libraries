@@ -6,10 +6,11 @@
 # builds HIP code:
 #   bash rocm-installer-VERSION.run deps=install gfx=LIBRARY_TARGETS rocm compo=core,core-dev gpu-access=user assumeyes
 # (the installer's components: core is the runtime, the libraries and the compiler; core-dev their development files,
-# the HIP headers include/hip/* among them. The installer's default is core alone, with which hipcc cannot compile
+# the HIP headers include/hip/* among them. The installer's default is core alone, with which no compiler can compile
 # <hip/hip_runtime.h>.) Then it checks that the installed ROCm reports the release asked for, that its clang is the
-# pinned compiler, and that hipcc compiles <hip/hip_runtime.h> for the review's GPU targets (rk doctor checks the
-# same), and records what it installed in /etc/rkmon/rocm.json (rk doctor and the setup summary read it).
+# pinned compiler, and that the HIP compiler rocKE's tests run, in its LLVM tools, compiles <hip/hip_runtime.h> for
+# the review's GPU targets (rk doctor checks the same), and records what it installed in /etc/rkmon/rocm.json (rk
+# doctor and the setup summary read it).
 #
 # Usage (as root, while the image is built: the Dockerfile's rocm stage, which rkmon build gives each argument from
 # rkmon_lib/build_plan.py):
@@ -18,8 +19,8 @@
 #            release (its .info/version), or the build stops (exit 3)
 #   LIBRARY_TARGETS  the GPU targets for the installer's libraries, comma-separated (the compiler covers every target
 #            either way). Leave blank for the installer's own.
-#   HIP_CHECK_TARGETS  the GPU targets hipcc must compile <hip/hip_runtime.h> for, comma-separated: those the review's
-#            GPU tests run on
+#   HIP_CHECK_TARGETS  the GPU targets the HIP compiler must compile <hip/hip_runtime.h> for, comma-separated:
+#            those the review's GPU tests run on
 #   CLANG_COMMIT  the llvm-project commit the installed clang must name in `clang --version` (the compiler the review
 #            gates are tuned on); a clang that names another stops the build (exit 4). Leave blank to take any clang.
 #   SHA256   the installer's SHA-256: a mismatch installs nothing and stops the build (exit 3). Leave blank to skip
@@ -117,28 +118,36 @@ if [ -n "$want_commit" ]; then
            exit 4 ;;
     esac
 fi
-# hipcc and the HIP headers: rocKE's tests that compile HIP need them, for each target the review's GPU tests run on
-# (HIP_CHECK_TARGETS). Without them those tests would skip in the review checks, so a release that lacks them stops
-# the build (exit 3).
-hipcc="$core/bin/hipcc"
-[ -x "$hipcc" ] || { echo "install_rocm.sh: the installer left no hipcc at $hipcc" >&2; exit 3; }
-printf '#include <hip/hip_runtime.h>\n__global__ void rkmon_probe() {}\n' > "$work/probe.hip"
-for t in $hip_targets; do
-    if ! "$hipcc" --offload-arch="$t" -c "$work/probe.hip" -o "$work/probe-$t.o" > "$work/probe.log" 2>&1 \
-        || [ ! -s "$work/probe-$t.o" ]; then
-        echo "install_rocm.sh: $hipcc cannot compile <hip/hip_runtime.h> for $t (the installer's $compo" \
-             "components should bring the HIP headers): $(tail -3 "$work/probe.log" | tr '\n' ' ')" >&2
-        exit 3
-    fi
-done
-echo "install_rocm.sh: $hipcc compiles <hip/hip_runtime.h> for $hip_targets"
+# The HIP compiler and the HIP headers: rocKE's tests that compile HIP need them, for each target the review's GPU
+# tests run on (HIP_CHECK_TARGETS). The review checks find the compiler in the release's LLVM tools, which they put on
+# PATH. Without them those tests would skip in the review checks, so a release that lacks them stops the build
+# (exit 3). The probe is the package's tools/pytest_plugins/rkmon_hip_compiler.py, found from this script's folder
+# by the same relative path in the package (docker/) and in the image's build (/opt/rkmon/build/: the Dockerfile copies
+# the probe to /opt/rkmon/tools/pytest_plugins/).
+hip_probe="$HERE/../tools/pytest_plugins/rkmon_hip_compiler.py"
+[ -f "$hip_probe" ] || { echo "install_rocm.sh: no HIP compiler probe at $hip_probe" >&2; exit 3; }
+probe_rc=0
+# shellcheck disable=SC2086
+hip_compiler=$(python3 -I "$hip_probe" --path "$llvm_bin" $hip_targets 2> "$work/probe.log") || probe_rc=$?
+case $probe_rc in
+    0) ;;
+    3|4)  # the probe's EXIT_NOT_FOUND and EXIT_CANNOT_COMPILE: the release lacks the compiler or the headers
+        echo "install_rocm.sh: $(head -1 "$work/probe.log") (the installer's $compo components should bring the HIP" \
+             "compiler and the HIP headers): $(tail -n +2 "$work/probe.log" | tail -3 | tr '\n' ' ')" >&2
+        exit 3 ;;
+    *)  # the probe's own failure, not the release's
+        echo "install_rocm.sh: the HIP compiler probe failed (exit $probe_rc):" \
+             "$(tail -3 "$work/probe.log" | tr '\n' ' ')" >&2
+        exit 3 ;;
+esac
+echo "install_rocm.sh: $hip_compiler compiles <hip/hip_runtime.h> for $hip_targets"
 mkdir -p /etc/rkmon
 os=$(. /etc/os-release 2>/dev/null && echo "${ID:-}-${VERSION_ID:-}")
-python3 - "$version" "$core" "$llvm_bin" "$clang" "$gfx" "$os" "$compo" "$hipcc" "$got_sha" <<'EOF'
+python3 - "$version" "$core" "$llvm_bin" "$clang" "$gfx" "$os" "$compo" "$hip_compiler" "$got_sha" <<'EOF'
 import datetime, json, sys
-version, core, llvm_bin, clang, gfx, os_, compo, hipcc, sha = sys.argv[1:10]
+version, core, llvm_bin, clang, gfx, os_, compo, hip_compiler, sha = sys.argv[1:10]
 rec = {"version": version, "core": core, "llvm_bin": llvm_bin, "clang": clang, "gfx": gfx, "os": os_,
-       "components": compo, "hipcc": hipcc, "sha256": sha,
+       "components": compo, "hip_compiler": hip_compiler, "sha256": sha,
        "installed_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
 with open("/etc/rkmon/rocm.json", "w", encoding="utf-8") as f:
     json.dump(rec, f, indent=2)

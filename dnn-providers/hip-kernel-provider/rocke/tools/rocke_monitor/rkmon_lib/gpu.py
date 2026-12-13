@@ -22,7 +22,7 @@ The operator's rules:
 - Before blaming the PR, develop runs on the same node: in the same job, every failing case runs again on develop's
   tree (tools/pytest_vs_base.py). A failure develop passes there is the PR's: GPU_FAIL names a drafted notice for
   `rk notice N FILE --kind gpu`, graded like any finding. A node that fails the GPU probe (no device of the target, or
-  a hipcc that cannot compile <hip/hip_runtime.h>) fails nobody's test: the job goes again without it, at most
+  a HIP compiler that cannot compile <hip/hip_runtime.h>) fails nobody's test: the job goes again without it, at most
   gpu.resubmits times, and the node is reported, to be added to
   features.review_automation.remote_gpu_tests.cluster.excluded_nodes (key_name('exclude')).
 - Always clean up. A finished job's folder on the login host is removed once its results are copied here
@@ -591,6 +591,7 @@ def job_script(cfg: dict, job: dict) -> str:
     space or any other character a one-line gpu.remote_dir holds reaches it whole.
     """
     g = settings(cfg)
+    hip = paths.plugin_module("rkmon_hip_compiler")
     k = paths.repository_folder(cfg)
     py = str(g["remote_python"])
     pydir = _sh(py.rsplit("/", 1)[0]) if "/" in py else "."
@@ -619,16 +620,18 @@ def job_script(cfg: dict, job: dict) -> str:
         # rocKE's own switch (rocke/tests/gpu.py): a case that names this target fails, instead of skipping, when the
         # node has no such GPU, so a job that lost its GPU never passes with no coverage.
         f"export ROCKE_REQUIRE_{arch.upper()}=1",
-        # The node probe: the target's GPU is visible, and a hipcc (when the node has one) compiles the HIP header. A
-        # node that fails it fails no test: the runner sends the job again without it.
+        # The node probe: the target's GPU is visible, and the HIP compiler rocKE's tests run (when the node has one)
+        # compiles the HIP header for it (tools/pytest_plugins/rkmon_hip_compiler.py, which the node's python runs). A
+        # node that fails it fails no test: the runner sends the job again without it. The probe's own failure (any
+        # other exit) is no fact about the node: the job ends in an error, as a missing python does.
         "P=ok",
         'if command -v rocminfo >/dev/null 2>&1 && ! rocminfo 2>/dev/null | grep -qi "$ARCH"; then '
         'P="no $ARCH device visible (rocminfo)"; fi',
-        'if [ "$P" = ok ] && command -v hipcc >/dev/null 2>&1; then '
-        "printf '#include <hip/hip_runtime.h>\\n__global__ void rkmon_probe() {}\\n' > \"$TMPDIR/probe.hip\"; "
-        'hipcc --offload-arch="$ARCH" --genco -o "$TMPDIR/probe.co" "$TMPDIR/probe.hip" > "$TMPDIR/probe.log" 2>&1 '
-        '|| P="hipcc cannot compile <hip/hip_runtime.h>"; fi',
         f'command -v python >/dev/null 2>&1 || P="CONFIG no python on the node ({key_name("remote_python")})"',
+        'if [ "$P" = ok ]; then python -I -B "$J/tools/pytest_plugins/rkmon_hip_compiler.py" "$ARCH" > /dev/null '
+        f'2> "$TMPDIR/probe.log"; rc=$?; case $rc in 0|{hip.EXIT_NOT_FOUND}) ;; '
+        f'{hip.EXIT_CANNOT_COMPILE}) P=$(head -1 "$TMPDIR/probe.log") ;; '
+        '*) P="CONFIG the node probe failed (exit $rc): $(tail -1 "$TMPDIR/probe.log")" ;; esac; fi',
         'echo "$P" > "$J/probe"',
         'if [ "$P" != ok ]; then case "$P" in CONFIG*) echo "ERROR ${P#CONFIG }" > "$J/result" ;; '
         '*) echo "NODE $P" > "$J/result" ;; esac; date -u +%FT%TZ > "$J/ended"; exit 0; fi',
@@ -717,6 +720,12 @@ def stage_script(cfg: dict, job: dict) -> str:
         *_heredoc(
             '"$J/tools/pytest_plugins/rkmon_skips.py"',  # rkmon_env's skip lines, and the report's
             (tools / "pytest_plugins" / "rkmon_skips.py").read_text(encoding="utf-8"),
+        ),
+        *_heredoc(
+            '"$J/tools/pytest_plugins/rkmon_hip_compiler.py"',  # rkmon_env's HIP compiler, and the node probe's
+            (tools / "pytest_plugins" / "rkmon_hip_compiler.py").read_text(
+                encoding="utf-8"
+            ),
         ),
         "sub() { " + " ".join(sb) + ' "$J/job.sh" "$J"; }',  # job.sh's one argument
         "for A in " + " ".join(shlex.quote(a) for a in g["accounts"]) + "; do",
