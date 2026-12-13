@@ -79,7 +79,6 @@ from rocke.helpers.spec import ceil_div
 
 from kernels.common.conv_direct_grouped import (
     DirectConvProblem,
-    _buf_load_vN,
     _buf_store_vN,
     _io_type,
     _trunc_f32,
@@ -89,6 +88,7 @@ from kernels.common.conv_direct_nchw_common import (
     ALIGN as _ALIGN,
     OOB_BASE as _OOB_BASE,
     NchwMfmaTiling,
+    NchwStageEmitter,
     check_nchw_problem,
     is_valid_nchw_mfma_spec,
     max_operand_bytes,
@@ -297,7 +297,7 @@ def build_direct_conv_nchw_dgrad(
     dtype = p.dtype
     io = _io_type(dtype)
     EB = 2
-    KH, KW, S = p.KH, p.KW, spec.S
+    KW, S = p.KW, spec.S
     TI, TJ, TC, CK = spec.tile_i, spec.tile_j, spec.tile_c, spec.ck
     THREADS = spec.threads_per_block
     WAVE = spec.wave_size
@@ -305,7 +305,6 @@ def build_direct_conv_nchw_dgrad(
     ACC = spec.acc_per_lane
     QUADS = ACC // 4
     NCB = spec.n_col_blocks
-    M_TILES = spec.m_tiles_total
     MT_W = spec.m_tiles_per_wave
     ROWS_W = spec.rows_per_wave
     KATOMS = spec.k_atoms
@@ -318,7 +317,6 @@ def build_direct_conv_nchw_dgrad(
     HV_L = spec._halo_vec(HALO_L) if HALO_L else 0
     HV_R = spec._halo_vec(HALO_R) if HALO_R else 0
     TAPS_H, TAPS_W = spec.taps_h, spec.taps_w
-    N_TAPS = KH * KW
 
     b = IRBuilder(spec.kernel_name())
     b.kernel.attrs["max_workgroup_size"] = THREADS
@@ -348,7 +346,6 @@ def build_direct_conv_nchw_dgrad(
     X_smem = b.smem_alloc(io, [1, x_stage], name_hint="lds_dy")
     W_smem = b.smem_alloc(io, [1, w_stage], name_hint="lds_w")
     x_dump = b.const_i32(spec.lds_x_elems)
-    w_dump = spec.lds_w_elems
 
     tid = b.thread_id_x()
     lane = b.mod(tid, b.const_i32(WAVE))
@@ -385,29 +382,30 @@ def build_direct_conv_nchw_dgrad(
     n_kg = CK // G
     NV = TJ // _ALIGN
 
-    def _unit_passes(n_units: int):
-        out = []
-        for j in range(ceil_div(n_units, THREADS)):
-            u = b.add(tid, b.const_i32(j * THREADS)) if j else tid
-            in_tile = b.cmp_lt(u, b.const_i32(n_units)) if n_units % THREADS else None
-            out.append((u, in_tile))
-        return out
+    stage = NchwStageEmitter(
+        b,
+        spec,
+        tid=tid,
+        c0=c0,
+        c1=c1,
+        c_eb=c_eb,
+        oob=oob,
+        x_rsrc=dy_rsrc,
+        w_rsrc=w_rsrc,
+        X_smem=X_smem,
+        W_smem=W_smem,
+        x_stride=dy_k_stride,
+    )
 
     def _row_meta(u, n_inner):
         """Split ``u`` = (kg, row, inner) with inner fastest."""
-        inner = b.mod(u, b.const_i32(n_inner)) if n_inner > 1 else c0
-        rest = b.div(u, b.const_i32(n_inner)) if n_inner > 1 else u
-        row = b.mod(rest, b.const_i32(LDS_H))
-        kg = b.div(rest, b.const_i32(LDS_H))
-        ho = b.add(row0, row)
-        ok_h = b.land(b.cmp_ge(ho, c0), b.cmp_lt(ho, p_Ho))
-        k0 = b.mul(kg, b.const_i32(G))
-        src = b.add(b.add(dy_img, b.mul(k0, dy_k_stride)), b.mul(ho, p_Wo))
-        return inner, row, kg, ok_h, src
+        return stage.row_meta(
+            u, n_inner, row0=row0, h_bound=p_Ho, img=dy_img, row_w=p_Wo
+        )
 
     # Body: columns [j0, j0+TJ) of the phase grid == dY columns (offset 0).
     body = []
-    for u, in_tile in _unit_passes(n_kg * LDS_H * NV):
+    for u, in_tile in stage.unit_passes(n_kg * LDS_H * NV):
         v, row, kg, ok_h, src = _row_meta(u, NV)
         wo0 = b.add(j0, b.mul(v, b.const_i32(_ALIGN)))
         valid = b.land(ok_h, b.cmp_lt(wo0, p_Wo))
@@ -440,7 +438,7 @@ def build_direct_conv_nchw_dgrad(
     for side, h, hv in (("l", HALO_L, HV_L), ("r", HALO_R, HV_R)):
         if not h:
             continue
-        for u, in_tile in _unit_passes(n_kg * LDS_H):
+        for u, in_tile in stage.unit_passes(n_kg * LDS_H):
             _, row, kg, ok_h, src = _row_meta(u, 1)
             if side == "l":
                 wo0 = b.sub(j0, b.const_i32(hv))
@@ -469,106 +467,16 @@ def build_direct_conv_nchw_dgrad(
                 dsts.append(d)
             halos.append((off, elems, dsts, hv))
 
-    x_units = body + halos
+    stage.x_units = body + halos
 
     # ---- W staging metadata: fragment-slot layout, [C][KH][KW][K] source --
-    W_SLOTS = N_TAPS * M_TILES * KATOMS * WAVE
-    w_meta = []
-    for j in range(ceil_div(W_SLOTS, THREADS)):
-        g = b.add(tid, b.const_i32(j * THREADS))
-        g_lane = b.mod(g, b.const_i32(WAVE))
-        rest = b.div(g, b.const_i32(WAVE))
-        katom = b.mod(rest, b.const_i32(KATOMS))
-        rest2 = b.div(rest, b.const_i32(KATOMS))
-        m_tile = b.mod(rest2, b.const_i32(M_TILES))
-        tap = b.div(rest2, b.const_i32(M_TILES))
-        c_out = b.add(
-            c_base,
-            b.add(b.mul(m_tile, b.const_i32(AT)), b.mod(g_lane, b.const_i32(AT))),
-        )
-        k_in = b.add(
-            b.mul(katom, b.const_i32(AK)),
-            b.mul(b.div(g_lane, b.const_i32(AT)), b.const_i32(FRAG)),
-        )
-        valid = b.cmp_lt(c_out, C)
-        lds_idx = b.mul(g, b.const_i32(FRAG))
-        if W_SLOTS % THREADS:
-            in_tile = b.cmp_lt(g, b.const_i32(W_SLOTS))
-            valid = b.land(valid, in_tile)
-            lds_idx = b.select(in_tile, lds_idx, b.const_i32(w_dump))
-        elems = b.add(b.mul(b.add(b.mul(c_out, b.const_i32(N_TAPS)), tap), K), k_in)
-        w_meta.append((b.select(valid, b.mul(elems, c_eb), oob), lds_idx))
-
-    x_chunk_bytes = b.mul(b.mul(b.const_i32(CK), dy_k_stride), c_eb)
-    w_chunk_bytes = b.const_i32(CK * EB)
-
-    def issue_loads(cx: Value, cw: Value):
-        xs = []
-        for off, _elems, _dsts, width in x_units:
-            for e in range(G):
-                a = (
-                    b.add(off, b.add(cx, b.mul(dy_k_stride, b.const_i32(e * EB))))
-                    if e
-                    else b.add(off, cx)
-                )
-                if width == 1:
-                    v = (
-                        b.buffer_load_bf16(dy_rsrc, a, c0)
-                        if dtype == "bf16"
-                        else b.buffer_load_f16(dy_rsrc, a, c0)
-                    )
-                    v = b.vec_pack([v], io)
-                else:
-                    v = _buf_load_vN(b, dtype, dy_rsrc, a, c0, width // 2)
-                xs.append(v)
-        ws = [
-            _buf_load_vN(b, dtype, w_rsrc, b.add(off, cw), c0, FRAG // 2)
-            for off, _ in w_meta
-        ]
-        return xs, ws
-
-    def commit(xs, ws):
-        i = 0
-        for _off, elems, dsts, _width in x_units:
-            runs = xs[i : i + G]
-            i += G
-            for e, d in zip(elems, dsts):
-                vals = [b.vec_extract(r, e) for r in runs]
-                if G == 1:
-                    b.smem_store_vN(X_smem, [c0, d], vals[0], 1)
-                else:
-                    b.smem_store_vN(X_smem, [c0, d], b.vec_pack(vals, io), G)
-        for (_, lds_idx), v in zip(w_meta, ws):
-            b.smem_store_vN(W_smem, [c0, lds_idx], v, FRAG)
+    stage.stage_w(c_base, C, K)
 
     # ---- LDS read bases ---------------------------------------------------
-    x_base = b.add(
-        b.mul(
-            b.add(b.mul(wave_n, b.const_i32(ROWS_W * LDS_W)), lane_lo),
-            b.const_i32(CSTRIDE),
-        ),
-        b.mul(lane_hi, b.const_i32(FRAG)),
-    )
-    w_base = b.add(
-        b.mul(wave_m, b.const_i32(MT_W * KATOMS * WAVE * FRAG)),
-        b.mul(lane, b.const_i32(FRAG)),
-    )
-
-    def read_w(tap: int, mt: int, katom: int) -> Value:
-        off = ((tap * M_TILES + mt) * KATOMS + katom) * WAVE * FRAG
-        return b.smem_load_vN(
-            W_smem, c0, b.add(w_base, b.const_i32(off)), dtype=io, n=FRAG
-        )
+    stage.read_bases(wave_m, wave_n, lane, lane_lo, lane_hi, ROWS_W * LDS_W)
 
     def read_x(lrow: int, lcol: int, katom: int) -> Value:
-        off = (lrow * LDS_W + lcol) * CSTRIDE + katom * AK
-        return b.smem_load_vN(
-            X_smem, c0, b.add(x_base, b.const_i32(off)), dtype=io, n=FRAG
-        )
-
-    def _mfma(a: Value, bv: Value, acc: Value) -> Value:
-        fn = getattr(b, f"mfma_f32_{spec.atom}_{'bf16' if dtype == 'bf16' else 'f16'}")
-        return fn(a, bv, acc)
+        return stage.read_x((lrow * LDS_W + lcol) * CSTRIDE + katom * AK)
 
     # Accumulator index: (ph, pw, row, cb, mt).
     acc_idx: Dict[Tuple[int, int, int, int, int], int] = {}
@@ -598,7 +506,7 @@ def build_direct_conv_nchw_dgrad(
                             tap = r * KW + s
                             for mt in range(MT_W):
                                 if (tap, mt) not in wf:
-                                    wf[(tap, mt)] = read_w(tap, mt, katom)
+                                    wf[(tap, mt)] = stage.read_w(tap, mt, katom)
                             for row in range(ROWS_W):
                                 lrow = row + dh - DH_LO
                                 for cb in range(NCB):
@@ -609,34 +517,11 @@ def build_direct_conv_nchw_dgrad(
                                         )
                                     for mt in range(MT_W):
                                         ix = acc_idx[(ph, pw, row, cb, mt)]
-                                        accs[ix] = _mfma(
+                                        accs[ix] = stage.mfma(
                                             xf[key], wf[(tap, mt)], accs[ix]
                                         )
 
-    xs0, ws0 = issue_loads(c0, c0)
-    n_x = len(xs0)
-    zero = b.zero_vec_f32(ACC)
-    iter_args = [(f"acc{i}", zero) for i in range(n_acc)]
-    iter_args += [(f"xs{i}", v) for i, v in enumerate(xs0)]
-    iter_args += [(f"ws{i}", v) for i, v in enumerate(ws0)]
-    n_chunks = b.smax(b.div(K, b.const_i32(CK)), c1)
-    loop = b.scf_for_iter(
-        c0, n_chunks, c1, iter_args, iv_name="k_iter", elide_trailing_barrier=False
-    )
-    with loop as (k_iv, carried):
-        accs = list(carried[:n_acc])
-        xs = list(carried[n_acc : n_acc + n_x])
-        ws = list(carried[n_acc + n_x :])
-        b.sync(fence="workgroup")
-        commit(xs, ws)
-        b.sync(fence="workgroup")
-        k_next = b.add(k_iv, c1)
-        xs_n, ws_n = issue_loads(
-            b.mul(k_next, x_chunk_bytes), b.mul(k_next, w_chunk_bytes)
-        )
-        emit_mfmas(accs)
-        b.scf_yield(*accs, *xs_n, *ws_n)
-    accs_out = list(loop.results[:n_acc])
+    accs_out = stage.chunk_loop(n_acc, K, emit_mfmas, iv_name="k_iter")
 
     # ---- epilogue: NCHW, w-contiguous vector stores -----------------------
     c_wave = b.add(c_base, b.mul(wave_m, b.const_i32(MT_W * AT)))
