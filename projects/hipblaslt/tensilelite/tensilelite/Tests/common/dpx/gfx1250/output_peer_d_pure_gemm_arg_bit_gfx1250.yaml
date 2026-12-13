@@ -1,0 +1,79 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+# OutputPeerD with the host pure-gemm bit: fused CompactLoopStore kernels (runtime activation) whose pure
+# pass stores the peer D too. A set bit loads only the peer D distance, skips the other epilogue kernargs
+# and enters the pure pass. Each kernel is validated in three calls (PureGemmCall):
+#   Epilogue    relu, beta 1                  -> host bit 0, epilogue store pass
+#   Pure        no activation, beta 0         -> host bit 1, pure pass with the peer D store
+#   PureBetaOne no activation, beta 1         -> host bit 0
+# Both partitions must hold the complete D (SplitDevices: 2, replicated D). Only gfx1250 supports it.
+TestParameters:
+  marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx950, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250-strict] # gfx1250 only
+
+GlobalParameters:
+  PrintSolutionRejectionReason: True
+  Architecture: gfx1250
+  SplitDevices: 2
+  SplitDim: M
+  BoundsCheck: 0
+  CodeObjectVersion: "4"
+  DataInitTypeA: 3
+  DataInitTypeB: 3
+  DataInitTypeC: 3
+  DataInitTypeD: 0
+  DataInitTypeAlpha: 1
+  DataInitTypeBeta: 1
+  EnqueuesPerSync: 1
+  KernelTime: False
+  NumElementsToValidate: -1
+  NumWarmups: 0
+  SyncsPerBenchmark: 0
+  ValidationMaxToPrint: 4
+  ValidationPrintValids: False
+
+BenchmarkProblems:
+  -
+    - # BF16 TN, batched
+      OperationType: GEMM
+      DataType: b
+      DestDataType: b
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      StridedBatched: True
+      Activation: True
+      ActivationType: hipblaslt_all
+      SupportUserArgs: True
+      UseBias: 0
+      OutputPeerD: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 32, 1, 1, 2, 2, 2, 2]     # MT64x64
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [1]
+        - DepthU: [64]
+        - TDMInst: [3]
+        - ClusterDim: [[1,1]]
+        - TileProcessingStrategy: ["None"]
+        - GlobalSplitU: [1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer]
+        - StoreRemapVectorWidth: [0]
+        - CompactLoopStore: [true]
+        - ActivationFuncCall: [true]
+        - WavefrontSize: [32]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 128]
+          - Exact: [1000, 512, 3, 256]
+          - Exact: [127, 129, 2, 520]
+        - ActivationArgs:
+          - [Enum: relu]
+        - PureGemmCall: [Epilogue, Pure, PureBetaOne]

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <limits>
 #include <sstream>
@@ -1152,11 +1153,120 @@ TEST(PersistentArgumentLayout, PureGemmArgBitInGemmCount)
     EXPECT_EQ(gemmCount(zeroBeta), 1u) << "a feature the pure-gemm pass has no copy of";
     solution.problemType.useE = false;
 
+    solution.problemType.outputPeerD = true;
+    EXPECT_EQ(gemmCount(zeroBeta), pure) << "OutputPeerD: the pure pass stores the peer D too";
+    solution.problemType.outputPeerD = false;
+
     solution.problemType.useBias = 0;
     EXPECT_EQ(gemmCount(withBias), pure) << "a bias pointer the kernel does not read";
 
+    // Only the grouped call sets the bit for a grouped kernel (PureGemmArgBitGroupedCall).
     solution.problemType.groupedGemm = true;
-    EXPECT_FALSE(solution.pureGemmCall(problem, zeroBeta)) << "grouped gemm";
+    auto launch = solution.resolvePersistentSettings(problem, device);
+    auto call = solution.generateSingleCall<true>(problem, zeroBeta, device, launch, GSUSettings{});
+    EXPECT_EQ(value<uint32_t>(call.args, "gemm_count"), 1u) << "single call of a grouped kernel";
+}
+
+namespace
+{
+    ContractionProblemGemm groupedProblem(size_t m, size_t n, size_t k)
+    {
+        auto problem = ContractionProblemGemm::GEMM(false, false, m, n, k, m, k, m, 1.0, false, 1);
+        problem.setComputeInputTypeA(rocisa::DataType::Float);
+        problem.setComputeInputTypeB(rocisa::DataType::Float);
+        problem.setAlphaType(rocisa::DataType::Float);
+        problem.setBetaType(rocisa::DataType::Float);
+        problem.setGroupedGemm(true);
+        problem.setGroupedGemmCount(2);
+        return problem;
+    }
+
+    void configureGroupedSolution(ContractionSolution& solution)
+    {
+        solution.kernelName                           = "grouped_pure_gemm_arg_bit";
+        solution.problemType.groupedGemm              = true;
+        solution.problemType.aType                    = rocisa::DataType::Float;
+        solution.problemType.bType                    = rocisa::DataType::Float;
+        solution.problemType.cType                    = rocisa::DataType::Float;
+        solution.problemType.dType                    = rocisa::DataType::Float;
+        solution.problemType.computeInputTypeA        = rocisa::DataType::Float;
+        solution.problemType.computeInputTypeB        = rocisa::DataType::Float;
+        solution.problemType.useBias                  = 1;
+        solution.problemType.useScaleAlphaVec         = 1;
+        solution.problemType.activationType           = ActivationType::Hipblaslt_all;
+        solution.sizeMapping.macroTile                = TensileLite::dim3(64, 64, 1);
+        solution.sizeMapping.threadTile               = TensileLite::dim3(1, 1, 1);
+        solution.sizeMapping.workGroupSize            = TensileLite::dim3(128, 1, 1);
+        solution.sizeMapping.depthU                   = 64;
+        solution.sizeMapping.matrixInstruction        = {16, 16, 32, 1};
+        solution.sizeMapping.globalSplitU             = 1;
+        solution.sizeMapping.globalAccumulation       = 0;
+        solution.sizeMapping.workGroupMapping         = 1;
+        solution.sizeMapping.workGroupMappingXCC      = 1;
+        solution.sizeMapping.CUOccupancy              = 1;
+        solution.internalArgsSupport.useUniversalArgs = true;
+    }
+}
+
+// A grouped call with host arguments sets the pure-gemm bit when every gemm of the group is
+// pure; grouped kernels with the capability clear it from the gemm count. With device user
+// arguments the host does not know the epilogue and never sets it.
+TEST(PersistentArgumentLayout, PureGemmArgBitGroupedCall)
+{
+    const AMDGPU               hardware(AMDGPU::Processor::gfx942, 304, "test-gfx942");
+    std::array<uint8_t, 65536> workspace{};
+    float                      a = 0.0f, b = 0.0f, c = 0.0f, d = 0.0f, vector = 0.0f;
+    std::vector<ContractionProblemGemm> problems{groupedProblem(256, 128, 64),
+                                                 groupedProblem(129, 257, 96)};
+    ContractionSolution::GroupedInputs  pureInputs;
+    pureInputs.ws = workspace.data();
+    for(size_t i = 0; i < problems.size(); ++i)
+    {
+        pureInputs.grouped.emplace_back(&a, &b, &c, &d, 1.0f, 0.0f);
+        pureInputs.grouped.back().ws = workspace.data();
+    }
+
+    ContractionSolution solution;
+    configureGroupedSolution(solution);
+    const uint32_t hbm  = (1u << 30) | 2u;
+    const uint32_t pure = hbm | ContractionSolution::PureGemmArgBit;
+
+    auto gemmCount = [&](ContractionSolution::GroupedInputs const& inputs,
+                         void const*                               userArgs = nullptr) {
+        KernelArguments hostArgs(true);
+        auto            call = solution.generateSingleCallGroupedGemm<true>(
+            problems, inputs, hardware, hostArgs, userArgs);
+        return value<uint32_t>(call.args, "gemm_count");
+    };
+
+    EXPECT_EQ(gemmCount(pureInputs), hbm) << "kernel without the capability";
+    solution.internalArgsSupport.pureGemmArgBit = true;
+    EXPECT_EQ(gemmCount(pureInputs), pure);
+    EXPECT_TRUE(solution.pureGemmCall(problems, pureInputs));
+
+    auto betaOne                = pureInputs;
+    betaOne.grouped.back().beta = 1.0f;
+    EXPECT_EQ(gemmCount(betaOne), hbm) << "beta != 0 in one gemm";
+
+    auto withBias                 = pureInputs;
+    withBias.grouped.front().bias = &vector;
+    EXPECT_EQ(gemmCount(withBias), hbm) << "bias in one gemm";
+
+    auto withScaleAlphaVec                         = pureInputs;
+    withScaleAlphaVec.grouped.back().scaleAlphaVec = &vector;
+    EXPECT_EQ(gemmCount(withScaleAlphaVec), hbm) << "scaleAlphaVec in one gemm";
+
+    problems.back().setParams().setActivationEnum(ActivationType::Relu);
+    EXPECT_EQ(gemmCount(pureInputs), hbm) << "activation in one gemm";
+    problems.back().setParams().setActivationEnum(ActivationType::None);
+
+    int deviceUserArgs = 0;
+    EXPECT_EQ(gemmCount(pureInputs, &deviceUserArgs), (2u << 30) | 2u)
+        << "device user arguments: the host does not know the epilogue";
+
+    auto missing = pureInputs;
+    missing.grouped.pop_back();
+    EXPECT_FALSE(solution.pureGemmCall(problems, missing)) << "fewer inputs than gemms";
 }
 
 namespace

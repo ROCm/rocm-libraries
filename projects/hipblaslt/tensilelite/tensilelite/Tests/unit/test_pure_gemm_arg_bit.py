@@ -3,12 +3,15 @@
 
 """Pure-gemm host bit (gfx1250 codegen).
 
-For a single call the host sets bit 29 of the first common kernarg dword (the gemm count;
-ArgType is bits 30-31) when beta == 0, the bias / scaleAlphaVec pointers are null and the
-activation is none. A CompactLoopStore kernel with the pure-gemm store pass copies the bit
-into ArgType at entry; when it is set, endSummation skips the epilogue kernarg loads and the
-final store pass branches to the pure pass before the epilogue flag reads them. Any other
-kernel is unchanged, even when the solution claims the capability.
+The host sets bit 29 of the first common kernarg dword (the gemm count; ArgType is bits
+30-31) when beta == 0, the bias / scaleAlphaVec pointers are null and the activation is none
+(a grouped call with host arguments: every gemm). A CompactLoopStore kernel with the
+pure-gemm store pass copies the bit into ArgType at entry; when it is set, endSummation skips
+the epilogue kernarg loads (OutputPeerD still loads the peer D distance) and the store
+branches to the pure pass before the epilogue flag reads them. The test is made per store:
+a MultipleBufferSingleKernel kernel takes the bit only in its optimized NLL store. Grouped
+kernels with the capability clear the bit from the gemm count. Any other kernel is
+unchanged, even when the solution claims the capability.
 """
 
 import difflib
@@ -136,10 +139,14 @@ def test_capability_derivation():
     assert not sol._supportPureGemmArgBit(state(problem={"UseBias": 0, "UseScaleAlphaVec": 0,
                                                          "ActivationType": ActivationType("none")}))
     assert not sol._supportPureGemmArgBit(state(problem={"ActivationType": ActivationType("relu")}))
-    assert not sol._supportPureGemmArgBit(state(problem={"OutputPeerD": True}))
+    # OutputPeerD: a set bit still loads the peer D distance.
+    assert sol._supportPureGemmArgBit(state(problem={"OutputPeerD": True}))
+    assert sol._supportPureGemmArgBit(state(problem={"GroupedGemm": True}))
     assert not sol._supportPureGemmArgBit(state(problem={"UseE": True}))
     assert not sol._supportPureGemmArgBit(state(InternalSupportParams={"UseUniversalArgs": False}))
-    assert not sol._supportPureGemmArgBit(state(_GlobalAccumulation="MultipleBufferSingleKernel"))
+    # MultipleBufferSingleKernel: the optimized NLL store (GSU == 1) has the pure pass.
+    assert sol._supportPureGemmArgBit(state(GlobalSplitU=-1, _GlobalAccumulation="MultipleBufferSingleKernel"))
+    assert not sol._supportPureGemmArgBit(state(GlobalSplitU=-1, AdaptiveGemmGSUA=1))
     # Persistent kernels run with GlobalSplitU 0.
     assert sol._supportPureGemmArgBit(state(GlobalSplitU=0, TileProcessingStrategy="StreamK"))
     assert sol._supportPureGemmArgBit(state(GlobalSplitU=0, TileProcessingStrategy="StreamK",
@@ -400,3 +407,189 @@ def test_persistent_tox_yaml_kernels_take_the_bit():
             kinds.append("dp")
             assert BIT_CMP not in asm and PRO_AND not in asm, base
     assert kinds.count("sk") == 4 and kinds.count("dp") == 2
+
+
+# ---- OutputPeerD: the pure pass stores the peer D too, so a set bit loads the peer D distance
+# (and nothing else) instead of skipping every store kernarg. ----
+
+KEPT_LABEL = "label_PureBitLoadStoreSgpr"
+
+
+def _with_problem(config, **problem):
+    config["BenchmarkProblems"][0][0].update(problem)
+    return config
+
+
+def _peer_d_config(fused=True):
+    return _with_problem(_config(fused=fused, extra=[("ClusterDim", [1, 1])]), OutputPeerD=True)
+
+
+def _sgpr_offsets(loads):
+    """{sgpr: kernarg byte offset} of the s_load_bX lines in *loads*."""
+    out = {}
+    for m in re.finditer(r"s_load_b(\d+) s(?:\[(\d+):\d+\]|(\d+)), s\[sgprKernArgAddress:sgprKernArgAddress\+1\], (\d+)", loads):
+        first = int(m.group(2) or m.group(3))
+        for i in range(int(m.group(1)) // 32):
+            out[first + i] = int(m.group(4)) + 4 * i
+    return out
+
+
+def test_output_peer_d_bit_loads_only_the_peer_distance(tmp_path):
+    asm = _emit(tmp_path, _peer_d_config(), "pgab_peer.yaml")
+    assert "GW_Pure" in asm and asm.count(PRO_AND) == 1
+    peer = int(re.search(r"^\.set sgprDeltaPeerD, (\d+)", asm, re.M).group(1))
+    ends = [m.start() for m in re.finditer(re.escape(BIT_CMP) + r"[^\n]*\n\s*s_cbranch_scc1 " + KEPT_LABEL, asm)]
+    assert ends
+    for at in ends:
+        label = _skip_target(asm, at)
+        # The kernarg layout path: between the ArgType == 2 test and the user-args struct path.
+        normal = asm[at:asm.index("s_branch label_LoadExternalEpilogueStructEnd", at)]
+        block = asm[asm.index(label + ":") + len(label) + 1:]
+        block = block[:re.search(r"^label_", block, re.M).start()]
+        lines = [l.split("//")[0].strip() for l in block.splitlines() if l.split("//")[0].strip()]
+        assert lines and all(l.startswith("s_load_b") for l in lines), lines
+        kept = _sgpr_offsets(block)
+        # Exactly the two DeltaPeerD dwords, at the offsets the full load reads them from.
+        assert sorted(kept) == [peer, peer + 1]
+        full = _sgpr_offsets(normal)
+        assert all(full[s] == kept[s] for s in kept), (kept, full)
+    # The final store pass then branches to the pure pass before the prelude.
+    assert "label_GW_NoPureBit" in asm and ZERO_LABEL not in asm
+
+
+def test_output_peer_d_bit_only_adds_code(tmp_path, monkeypatch):
+    config = _peer_d_config()
+    bit = _code(_emit(tmp_path, config, "pgab_peer_on.yaml"))
+    _capability(monkeypatch, False)
+    base = _code(_emit(tmp_path, config, "pgab_peer_off.yaml"))
+    removed, added = _diff(base, bit)
+    assert len(removed) == 1 and removed[0].startswith("s_mov_b32 s[sgprArgType]"), removed
+    assert all(l.startswith(("s_", "label_")) for l in added), added
+    loads = [l for l in added if l.startswith("s_load")]
+    assert loads and all(re.match(r"s_load_b(32|64) s", l) for l in loads), loads
+    assert len(added) <= 50, added
+
+
+# ---- Grouped gemm: a grouped call with host arguments sets the bit when every gemm is pure. The
+# bit sits in the gemm count, so grouped kernels with the capability clear it from the count
+# (also when they ignore the bit), before the gemm search reads it. ----
+
+COUNT_MASK = "gemm count without the pure-gemm bit"
+
+
+def _grouped_config(fused=True):
+    return _with_problem(_config(fused=fused, extra=[("ClusterDim", [1, 1])]), GroupedGemm=True)
+
+
+def _count_mask_checks(asm):
+    count = re.search(r"s_and_b32 (s\d+), 0x3fffffff, s\w+\s+// Get nums of gemm", asm).group(1)
+    mask = [l for l in asm.splitlines() if COUNT_MASK in l]
+    assert len(mask) == 1 and mask[0].startswith("s_and_b32 %s, 0x1fffffff, %s" % (count, count)), mask
+    at = asm.index(COUNT_MASK)
+    assert at < asm.index("if gemm_count is 1?")
+    return at
+
+
+def test_grouped_kernel_takes_the_bit_and_clears_it_from_the_count(tmp_path):
+    asm = _emit(tmp_path, _grouped_config(), "pgab_gg.yaml")
+    assert "GW_Pure" in asm and BIT_CMP in asm
+    at = _count_mask_checks(asm)
+    assert asm.index(PRO_AND) < at, "the bit is copied into ArgType before it leaves the count"
+    assert "label_GW_NoPureBit" in asm
+
+
+def test_grouped_kernel_without_pure_pass_still_clears_the_count(tmp_path, monkeypatch):
+    # The capability is a superset of the codegen; for a grouped call the host sets the bit
+    # whenever the solution claims it, so the count must not carry it either way.
+    config = _grouped_config(fused=False)
+    _capability(monkeypatch, True)
+    forced = _emit(tmp_path, config, "pgab_gg_forced.yaml")
+    assert "GW_Pure" not in forced and BIT_CMP not in forced and PRO_AND not in forced
+    _count_mask_checks(forced)
+    _capability(monkeypatch, False)
+    off = _emit(tmp_path, config, "pgab_gg_off.yaml")
+    assert COUNT_MASK not in off
+    removed, added = _diff(_code(off), _code(forced))
+    assert not removed and len(added) == 1 and added[0].startswith("s_and_b32 s") and "0x1fffffff" in added[0], added
+
+
+def test_non_grouped_kernel_keeps_the_count(tmp_path):
+    assert COUNT_MASK not in _emit(tmp_path, _config(), "pgab_single.yaml")
+
+
+def _tox_yaml_kernels(name):
+    path = pathlib.Path(__file__).resolve().parents[1] / name
+    return emit_kernels_from_config(path, limit=None, arch="gfx1250")
+
+
+def test_grouped_tox_yaml_kernels_take_the_bit():
+    results = _tox_yaml_kernels("common/gemm/gfx12/pure_gemm_arg_bit_grouped_gfx1250.yaml")
+    assert len(results) >= 2
+    for base, asm, error in results:
+        assert error == 0, base
+        assert "GW_Pure" in asm and BIT_CMP in asm and "label_GW_NoPureBit" in asm, base
+        _count_mask_checks(asm)
+
+
+def test_peer_d_tox_yaml_kernels_take_the_bit():
+    results = _tox_yaml_kernels("common/dpx/gfx1250/output_peer_d_pure_gemm_arg_bit_gfx1250.yaml")
+    assert len(results) >= 1
+    for base, asm, error in results:
+        assert error == 0, base
+        assert "GW_Pure" in asm and KEPT_LABEL + ":" in asm and "label_GW_NoPureBit" in asm, base
+
+
+# ---- MultipleBufferSingleKernel: the GSU != 1 store has no pure pass, but GSU kernels emit the
+# optimized NLL (GSU == 1, beta 0, alpha 1, full tile) with its own store as a GSU=1 copy, which
+# has it. Only that endSummation and that store take the bit. ----
+
+def _mbsk_config(gsu=-1):
+    return _config(extra=[("GlobalSplitU", gsu), ("GlobalSplitUAlgorithm", "MultipleBufferSingleKernel"),
+                          ("ClusterDim", [1, 1])])
+
+
+# A static GSU 1 kernel is MultipleBufferSingleKernel too.
+@pytest.mark.parametrize("gsu", [-1, 1])
+def test_mbsk_takes_the_bit_only_in_the_optimized_nll_store(tmp_path, gsu):
+    asm = _emit(tmp_path, _mbsk_config(gsu), "pgab_mbsk.yaml")
+    assert asm.count(PRO_AND) == 1
+    opt, end = asm.index("label_Summation_End_OptNLL:"), asm.index("label_OptNLL_End:")
+    bits = [m.start() for m in re.finditer(re.escape(BIT_CMP), asm)]
+    # The optimized NLL's endSummation and its store; the ordinary NLL loads as before.
+    assert len(bits) == 2 and all(opt < b < end for b in bits), bits
+    assert opt < asm.index("label_GW_NoPureBit") < asm.index("label_GW_Pure:") < end
+    # The bit skips the epilogue kernargs only: the GSU workspace kernargs are still loaded.
+    join = asm.index(_skip_target(asm, bits[0]) + ":")
+    assert "s[sgprAddressTD:sgprAddressTD+1]" in asm[join:asm.index("s_wait_kmcnt", join)]
+
+
+def test_mbsk_bit_only_adds_code(tmp_path, monkeypatch):
+    config = _mbsk_config()
+    bit = _code(_emit(tmp_path, config, "pgab_mbsk_on.yaml"))
+    _capability(monkeypatch, False)
+    base = _code(_emit(tmp_path, config, "pgab_mbsk_off.yaml"))
+    removed, added = _diff(base, bit)
+    assert len(removed) == 1 and removed[0].startswith("s_mov_b32 s[sgprArgType]"), removed
+    assert sum(BIT_CMP in l for l in added) == 2 and sum(PRO_AND in l for l in added) == 1
+    assert all(l.startswith(("s_", "label_")) for l in added), added
+    assert len(added) <= 40, added
+
+
+def test_optnll_tox_yaml_kernels_take_the_bit():
+    # MultipleBuffer takes the bit in both NLL stores; MultipleBufferSingleKernel only in the
+    # optimized NLL store.
+    results = _tox_yaml_kernels("common/gemm/gfx12/pure_gemm_arg_bit_optnll_gfx1250.yaml")
+    assert len(results) == 2
+    kinds = []
+    for base, asm, error in results:
+        assert error == 0, base
+        opt, end = asm.index("label_Summation_End_OptNLL:"), asm.index("label_OptNLL_End:")
+        bits = [m.start() for m in re.finditer(re.escape(BIT_CMP), asm)]
+        inside = sum(opt < b < end for b in bits)
+        assert asm.count(PRO_AND) == 1 and inside == 2, base
+        kinds.append("mbsk" if "OptNLL_MBSK" in asm else "mb")
+        if kinds[-1] == "mbsk":
+            assert len(bits) == 2, base
+        else:
+            assert len(bits) == 4, base
+    assert sorted(kinds) == ["mb", "mbsk"]

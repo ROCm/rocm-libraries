@@ -221,6 +221,30 @@ Tests:
   norm_check: 1
   gpu_arch: '1250'
 
+# The same sweep as grouped calls: a grouped call with host arguments sets the
+# pure-gemm bit only when every gemm of the group is pure and the kernel has
+# the capability (grouped CompactLoopStore kernels, which clear the bit from
+# the gemm count). Fused and beta-1 calls keep it clear.
+- name: matmul_pure_bit_groupedgemm_f16_tn
+  category: pre_checkin
+  function:
+    matmul: *hpa_half_precision
+  transA: T
+  transB: N
+  matrix_size:
+    - { M: 512, N: 1024, K: 128 }
+    - { M: 1031, N: 517, K: 257 }
+  alpha: 1
+  beta: [0, 1]
+  grouped_gemm: [3]
+  bias_vector: [0, 1]
+  bias_type: f16_r
+  scaleAlpha_vector: [0, 1]
+  activation_type: [none, relu]
+  unit_check: 0
+  norm_check: 1
+  gpu_arch: '1250'
+
 - name: matmul_skinny_f16_tn_bias
   category: pre_checkin
   function:
