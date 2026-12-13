@@ -500,7 +500,7 @@ TYPED_TEST(QrTdmSchedM256Config, EightWaveThreeSlotLdsAndPolicyContract)
     EXPECT_TRUE((P::template IsSupportedProblem<GenericCausalProblem>()));
     EXPECT_TRUE((P::template IsSupportedProblem<GenericWindowProblem>()));
     EXPECT_EQ((P::template GetWmmaSourceKeepDepth<SimplifiedMaskedProblem>()), 3);
-    EXPECT_EQ((P::template GetWmmaSourceKeepDepth<GenericCausalProblem>()), 2);
+    EXPECT_EQ((P::template GetWmmaSourceKeepDepth<GenericCausalProblem>()), 3);
     EXPECT_TRUE((P::template UseCombinedPvQkKBase<SimplifiedMaskedProblem>()));
     EXPECT_TRUE((P::template UseCombinedPvQkKBase<GenericCausalProblem>()));
     EXPECT_TRUE((P::template UseCombinedPvQkKBase<GenericWindowProblem>()));

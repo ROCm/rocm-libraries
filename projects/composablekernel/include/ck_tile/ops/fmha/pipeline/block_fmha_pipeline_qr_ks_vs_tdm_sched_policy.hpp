@@ -102,15 +102,16 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr index_t GetWmmaSourceKeepDepth()
     {
-        // Two-waves/SIMD scheduled tiles (occupancy-2 D192 M128x{64,96} and 8-wave D128 M256xN128)
-        // sit near the 512-VGPR ceiling under SimplifiedGenericAttentionMask; under
-        // GenericAttentionMask (-m generic), keeping 2 instead of 3 WMMA B-slices frees 8 VGPRs so
-        // clang 24 stays within 512 VGPRs with zero spills.
+        // Occupancy-2 D192 M128xN64 and M128xN96 sit near the 512-VGPR 2-wave/SIMD ceiling under
+        // SimplifiedGenericAttentionMask; under GenericAttentionMask (-m generic), keeping 2
+        // instead of 3 WMMA B-slices frees 8 VGPRs so clang 24 stays within 512 VGPRs with zero
+        // spills. 8-wave D128 M256xN128 retains keep-depth 3 across both mask families (477..491
+        // VGPRs on ROCm 10.1-10.3 with -structurizecfg-skip-uniform-regions, avoiding premature
+        // Lo256 V-slice reuse on ROCm 10.1/10.2).
         constexpr index_t kDepth = (Problem::FmhaMask::IsMasking &&
                                     is_generic_attention_mask_v<typename Problem::FmhaMask> &&
-                                    ((Geometry::kHeadDimQK == 192 && Geometry::kM == 128 &&
-                                      (Geometry::kN == 64 || Geometry::kN == 96)) ||
-                                     Geometry::kM == 256))
+                                    Geometry::kHeadDimQK == 192 && Geometry::kM == 128 &&
+                                    (Geometry::kN == 64 || Geometry::kN == 96))
                                        ? 2
                                        : kDefaultWmmaSourceKeepDepth;
         static_assert((kDepth > 0) == (kDefaultWmmaSourceKeepDepth > 0),

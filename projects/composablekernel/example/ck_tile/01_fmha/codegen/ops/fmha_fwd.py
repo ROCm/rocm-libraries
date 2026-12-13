@@ -2157,25 +2157,43 @@ GFX125_D128_SCHED_M64_N256_CONSTRAINT = CppConstraint(
 
 # D128 scheduled 8-wave M256xN128: 3-slot (210 KiB LDS) 1-barrier PV(u-1)+QK(u) anti-phase LO/HI
 # specialization with split LO->K / HI->V 4-wave TDMs for launches with >= 1 M256 workgroup per CU
-# (without K length pointers). Crossovers measured on gfx1250 256-CU / 8-XCC BF16 batch & group
-# prefill (ROCm 10.3 / clang 24, 2026-12-11..12; get_num_blocks(256) >= num_cus scales the 1-WG/CU
-# occupancy floor across CU partitions, with 96-CU DPX verified for bijection and unmeasured for perf):
-#   - unmasked Dense with >= 16384 average K (+0.60%..+5.0% over M128xN128 at 16k-128k), or
+# (without K length pointers). 2D (waves, seqlen) crossovers measured on gfx1250 256-CU / 8-XCC
+# and 96-CU / 3-XCC DPX BF16 batch & group prefill (ROCm 10.3 / clang 24, 2026-12-11..13):
+#   - unmasked Dense: >= 16384 average K at >= 1 wave, or >= 8192 average K at >= 2 waves
+#     (get_num_blocks(256) >= 2 * num_cus, +1.1%..+5.8% over M128xN128 at 8k-16k while keeping
+#     < 8k and 1-wave 8k tails on 2-WG/CU M128xN128);
 #   - top-left/bottom-right Causal (window_size_left < 0) or wide SWA (window_size_left >= 16384)
-#     with window_size_right == 0 and >= 32768 Q and average Q/K (+2.2%..+4.3% over 2-WG/CU
-#     M128xN128 at 32k-128k, while < 32k Causal and narrow SWA stay on 2-WG/CU M128xN128).
+#     with window_size_right == 0:
+#       (a) >= 32768 Q and average Q/K at >= 1 wave (+2.3%..+4.8% at 32k-128k),
+#       (b) >= 16384 Q and average Q/K on high-wave grids (get_num_blocks(256) >= 20 * num_cus,
+#           +1.1%..+4.0% on 96-CU 16k MHA/GQA/SWA16k and 256-CU 16k GQA while keeping < 20-wave
+#           8k/16k Causal & SWA16k and narrow SWA on 2-WG/CU M128xN128), or
+#       (c) long-prefix chunked Causal (window_size_left < 0, >= 2048 Q and average Q,
+#           average K - Q >= 24576, outside 256-CU <= 512-M256-WG GroupWgpL2/double_q_tiles
+#           grids, +3.0%..+4.8% on both 256-CU and 96-CU).
 GFX125_D128_SCHED_M256_N128_CONSTRAINT = CppConstraint(
     "a.seqlen_k_ptr == nullptr && a.cu_seqlen_k_ptr == nullptr"
     " && a.max_seqlen_q >= 256"
     " && get_num_blocks(256) >= num_cus"
     " && ((t.mask_type == mask_enum::no_mask"
-    f" && {_LL}(a.seqlen_k) >= {_LL}(16384) * (t.is_group_mode ? a.batch : 1))"
+    f" && ({_LL}(a.seqlen_k) >= {_LL}(16384) * (t.is_group_mode ? a.batch : 1)"
+    f" || ({_LL}(a.seqlen_k) >= {_LL}(8192) * (t.is_group_mode ? a.batch : 1)"
+    f" && {_LL}(get_num_blocks(256)) >= {_LL}(2) * num_cus)))"
     " || ((t.mask_type == mask_enum::mask_top_left || t.mask_type == mask_enum::mask_bottom_right)"
     " && a.window_size_right == 0"
-    " && (a.window_size_left < 0 || a.window_size_left >= 16384)"
-    " && a.max_seqlen_q >= 32768"
+    " && (((a.window_size_left < 0 || a.window_size_left >= 16384)"
+    " && ((a.max_seqlen_q >= 32768"
     f" && {_LL}(a.seqlen_q) >= {_LL}(32768) * (t.is_group_mode ? a.batch : 1)"
-    f" && {_LL}(a.seqlen_k) >= {_LL}(32768) * (t.is_group_mode ? a.batch : 1)))"
+    f" && {_LL}(a.seqlen_k) >= {_LL}(32768) * (t.is_group_mode ? a.batch : 1))"
+    " || (a.max_seqlen_q >= 16384"
+    f" && {_LL}(a.seqlen_q) >= {_LL}(16384) * (t.is_group_mode ? a.batch : 1)"
+    f" && {_LL}(a.seqlen_k) >= {_LL}(16384) * (t.is_group_mode ? a.batch : 1)"
+    f" && {_LL}(get_num_blocks(256)) >= {_LL}(20) * num_cus)))"
+    " || (a.window_size_left < 0"
+    " && a.max_seqlen_q >= 2048"
+    f" && {_LL}(a.seqlen_q) >= {_LL}(2048) * (t.is_group_mode ? a.batch : 1)"
+    f" && {_LL}(a.seqlen_k) - {_LL}(a.seqlen_q) >= {_LL}(24576) * (t.is_group_mode ? a.batch : 1)"
+    " && (num_cus != 256 || get_num_blocks(256) > 512)))))"
 )
 
 # D192 scheduled M128xN96: 129 KiB LDS fits at occupancy 2 on multi-wave group-mode dense or

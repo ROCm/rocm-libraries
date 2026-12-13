@@ -393,7 +393,9 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
                 target_compile_definitions(${window_target} PRIVATE CK_TILE_FMHA_BHSD_WINDOW_FP16=1)
             endif()
             target_compile_options(${window_target} PRIVATE -Wno-float-equal
-                -mllvm -amdgpu-expert-scheduling-mode -fgpu-flush-denormals-to-zero)
+                -mllvm -amdgpu-expert-scheduling-mode
+                -mllvm -structurizecfg-skip-uniform-regions
+                -fgpu-flush-denormals-to-zero)
             list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_TARGETS ${window_target})
             list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_KERNELS 2)
             list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_D128_512_KERNELS 2)
@@ -486,7 +488,9 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
                     target_compile_definitions(${target} PRIVATE CK_TILE_FMHA_SINK_TEST_FP16=1)
                 endif()
                 target_compile_options(${target} PRIVATE -Wno-float-equal
-                    -mllvm -amdgpu-expert-scheduling-mode -fgpu-flush-denormals-to-zero)
+                    -mllvm -amdgpu-expert-scheduling-mode
+                    -mllvm -structurizecfg-skip-uniform-regions
+                    -fgpu-flush-denormals-to-zero)
                 list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_TARGETS ${target})
                 list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_KERNELS 1)
                 if(geometry STREQUAL "d128_n128")

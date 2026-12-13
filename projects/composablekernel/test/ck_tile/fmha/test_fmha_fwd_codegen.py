@@ -501,6 +501,22 @@ class TestGfx125D192Codegen(unittest.TestCase):
         mx_sched_source = fp8_sched_source.replace("_fp8bf16_", "_mxfp8_").replace(
             "_pertensor_", "_mx_"
         )
+        d128_m256_source = (
+            "fmha_fwd_d128_bf16_batch_b256x128x32x128x32x128_r8x1x1_r8x1x1_"
+            "w16x16x32_w16x16x32_o1_qr_tdm_sched_vr_psskddv_nlogits_nbias_"
+            "nmask_nlse_ndropout_nskip_nqscale_ntrload_nsink_gfx125.cpp"
+        )
+        d128_m256_fp16_source = d128_m256_source.replace("_bf16_", "_fp16_").replace(
+            "_batch_", "_group_"
+        )
+        d128_m128_source = d128_m256_source.replace(
+            "_b256x128x32x128x32x128_r8x1x1_r8x1x1_",
+            "_b128x128x32x128x32x128_r4x1x1_r4x1x1_",
+        )
+        d128_m64_source = d128_m256_source.replace("_batch_", "_group_").replace(
+            "_b256x128x32x128x32x128_r8x1x1_r8x1x1_",
+            "_b64x128x32x128x32x128_r4x1x1_r4x1x1_",
+        )
         sources = (
             _D192_BATCH_NMASK_FILENAME,
             _D192_BATCH_N128_FILENAME,
@@ -508,6 +524,10 @@ class TestGfx125D192Codegen(unittest.TestCase):
             _D192_BATCH_NMASK_FILENAME.replace("_nlse_", "_lse_"),
             _D192_BATCH_MASK_FILENAME,
             _D192_GROUP_NMASK_FILENAME,
+            d128_m256_source,
+            d128_m256_fp16_source,
+            d128_m128_source,
+            d128_m64_source,
             d256_source,
             fp8_sched_source,
             mx_sched_source,
@@ -562,12 +582,22 @@ endforeach()
             no_expert = (d256_source,) + (
                 (mx_sched_source,) if hip_version == "23.0.0" else ()
             )
+            skip_unif = (
+                mx_sched_source,
+                d128_m256_source,
+                d128_m256_fp16_source,
+                d128_m128_source,
+            )
             for source in sources:
                 with self.subTest(hip_version=hip_version, source=source):
                     self.assertNotIn("-wwm-regalloc=fast", commands[source])
                     self.assertEqual(
                         "-amdgpu-expert-scheduling-mode" in commands[source],
                         source not in no_expert,
+                    )
+                    self.assertEqual(
+                        "-structurizecfg-skip-uniform-regions" in commands[source],
+                        source in skip_unif,
                     )
 
     @unittest.skipUnless(shutil.which("cmake"), "cmake is required")
@@ -4859,18 +4889,34 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
             ),
             ("qr_tdm_sched", 128, 128),
         )
-        # Group-mode average K threshold (16384 * batch) and K length pointer guards.
+        # Group-mode average K thresholds:
+        # - 1-wave grid (256 M256 blocks == num_cus): 16384 * batch
+        # - >= 2-wave grid (>= 512 M256 blocks): 8192 * batch
+        self.assertEqual(
+            selected_tile(
+                num_cus=256, group=1, batch=8, nhead_q=8, nhead_k=8,
+                seqlen_q=8 * 1024, max_seqlen_q=1024, seqlen_k=8 * 16384 - 1, mask=0,
+            ),
+            ("qr_tdm_sched", 128, 128),
+        )
+        self.assertEqual(
+            selected_tile(
+                num_cus=256, group=1, batch=8, nhead_q=8, nhead_k=8,
+                seqlen_q=8 * 1024, max_seqlen_q=1024, seqlen_k=8 * 16384, mask=0,
+            ),
+            ("qr_tdm_sched", 256, 128),
+        )
         self.assertEqual(
             selected_tile(
                 num_cus=256, group=1, batch=4, nhead_q=8, nhead_k=8,
-                seqlen_q=4 * 16384, max_seqlen_q=16384, seqlen_k=4 * 16384 - 1, mask=0,
+                seqlen_q=4 * 8192, max_seqlen_q=8192, seqlen_k=4 * 8192 - 1, mask=0,
             ),
             ("qr_tdm_sched", 128, 128),
         )
         self.assertEqual(
             selected_tile(
                 num_cus=256, group=1, batch=4, nhead_q=8, nhead_k=8,
-                seqlen_q=4 * 16384, max_seqlen_q=16384, seqlen_k=4 * 16384, mask=0,
+                seqlen_q=4 * 8192, max_seqlen_q=8192, seqlen_k=4 * 8192, mask=0,
             ),
             ("qr_tdm_sched", 256, 128),
         )
@@ -4890,7 +4936,9 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
             ),
             ("qr_tdm_sched", 128, 128),
         )
-        # Causal mask stays on 2-WG/CU M128xN128 below 32768, and dispatches to M256xN128 at >= 32768.
+        # Causal mask: < 20-wave 16k square Causal stays on 2-WG/CU M128xN128 on 256-CU (2048 < 5120),
+        # while >= 20-wave 16k Causal (e.g. 96-CU: 2048 >= 1920) and long-prefix chunked Causal
+        # (prefix >= 24576 outside 256-CU <= 512-block GroupWgpL2) dispatch to M256xN128.
         self.assertEqual(
             selected_tile(
                 num_cus=256, group=0, batch=4, nhead_q=8, nhead_k=8,
@@ -4898,6 +4946,38 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 window_size_left=-1, window_size_right=0,
             ),
             ("qr_tdm_sched", 128, 128),
+        )
+        self.assertEqual(
+            selected_tile(
+                num_cus=96, group=0, batch=4, nhead_q=8, nhead_k=8,
+                seqlen_q=16384, max_seqlen_q=16384, seqlen_k=16384, mask=2,
+                window_size_left=-1, window_size_right=0,
+            ),
+            ("qr_tdm_sched", 256, 128),
+        )
+        self.assertEqual(
+            selected_tile(
+                num_cus=256, group=1, batch=1, nhead_q=16, nhead_k=2,
+                seqlen_q=8192, max_seqlen_q=8192, seqlen_k=73728, mask=2,
+                window_size_left=-1, window_size_right=0,
+            ),
+            ("qr_tdm_sched", 128, 128),
+        )
+        self.assertEqual(
+            selected_tile(
+                num_cus=96, group=1, batch=1, nhead_q=16, nhead_k=2,
+                seqlen_q=8192, max_seqlen_q=8192, seqlen_k=40960, mask=2,
+                window_size_left=-1, window_size_right=0,
+            ),
+            ("qr_tdm_sched", 256, 128),
+        )
+        self.assertEqual(
+            selected_tile(
+                num_cus=256, group=1, batch=4, nhead_q=16, nhead_k=2,
+                seqlen_q=4 * 16384, max_seqlen_q=16384, seqlen_k=4 * 65536, mask=2,
+                window_size_left=-1, window_size_right=0,
+            ),
+            ("qr_tdm_sched", 256, 128),
         )
         for mask_val in (1, 2):
             self.assertEqual(
@@ -4942,7 +5022,25 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
             ("qr_tdm_sched", 256, 128),
         )
         # Sliding-window SWA boundary: window_size_left <= 16383 stays on M128, >= 16384 selects M256;
+        # at 16384 Q/K, wide SWA requires >= 20 waves (staying on M128 at 8 waves on 256-CU and
+        # selecting M256 at 21.3 waves on 96-CU);
         # non-zero window_size_right or window_generic (mask=3) stays on M128.
+        self.assertEqual(
+            selected_tile(
+                num_cus=256, group=0, batch=4, nhead_q=8, nhead_k=8,
+                seqlen_q=16384, max_seqlen_q=16384, seqlen_k=16384, mask=2,
+                window_size_left=16384, window_size_right=0,
+            ),
+            ("qr_tdm_sched", 128, 128),
+        )
+        self.assertEqual(
+            selected_tile(
+                num_cus=96, group=0, batch=4, nhead_q=8, nhead_k=8,
+                seqlen_q=16384, max_seqlen_q=16384, seqlen_k=16384, mask=2,
+                window_size_left=16384, window_size_right=0,
+            ),
+            ("qr_tdm_sched", 256, 128),
+        )
         self.assertEqual(
             selected_tile(
                 num_cus=256, group=0, batch=2, nhead_q=8, nhead_k=8,
