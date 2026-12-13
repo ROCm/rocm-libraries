@@ -502,7 +502,12 @@ def _wgrad_slab_plan(cache, identity, hsaco_path, meta, spec, problem):
     dt = identity.dtype_a
     slices = 8 if parts > 8 else 2
     fold_id = wgrad_slab_fold_identity(
-        identity.arch, identity.wave_size, dt, slices, dt
+        identity.arch,
+        identity.wave_size,
+        dt,
+        slices,
+        dt,
+        llvm_flavor=identity.llvm_flavor,
     )
     entry = cache.entry_meta(fold_id)
     if entry is None:
@@ -637,7 +642,11 @@ def plan_for(
         from kernels.common.conv_args import ConvArgs
 
         reduce_id = _split_reduce_identity(
-            identity.arch, identity.wave_size, spec.split_c, identity.dtype_a
+            identity.arch,
+            identity.wave_size,
+            spec.split_c,
+            identity.dtype_a,
+            llvm_flavor=identity.llvm_flavor,
         )
         entry = cache.entry_meta(reduce_id)
         if entry is None:
@@ -972,7 +981,11 @@ def _dgrad_flex_plan(cache, identity, hsaco_path, meta, spec, problem):
         )
         return DirectPlan(identity, tuple(steps), ws), "ok"
     reduce_id = _split_reduce_identity(
-        identity.arch, identity.wave_size, spec.split_c, identity.dtype_a
+        identity.arch,
+        identity.wave_size,
+        spec.split_c,
+        identity.dtype_a,
+        llvm_flavor=identity.llvm_flavor,
     )
     entry = cache.entry_meta(reduce_id)
     if entry is None:

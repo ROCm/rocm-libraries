@@ -745,10 +745,15 @@ def _instance_helpers(identity: KernelIdentity) -> tuple[KernelIdentity, ...]:
     if split_c > 1:
         from kernels.conv.direct_aot_jobs import _split_reduce_identity
 
-        reduce_id = _split_reduce_identity(
-            identity.arch, identity.wave_size, split_c, identity.dtype_a
+        return (
+            _split_reduce_identity(
+                identity.arch,
+                identity.wave_size,
+                split_c,
+                identity.dtype_a,
+                llvm_flavor=identity.llvm_flavor,
+            ),
         )
-        return (dataclasses.replace(reduce_id, llvm_flavor=identity.llvm_flavor),)
     if not identity.is_direct and identity.direction == "wgrad" and identity.two_stage:
         from kernels.common.conv_implicit_gemm_wgrad import _DEFAULT_WS_REPLICAS
         from kernels.conv.direct_aot_jobs import wgrad_reduce_identity
