@@ -30,7 +30,12 @@ _ROCKE = (
     / "descriptors"
     / "rocKE"
 )
-_BUNDLES = ("gfx950_conv_dgrad_aot", "gfx950_conv_fwd_aot", "gfx1250_conv_dgrad_aot")
+_BUNDLES = (
+    "gfx950_conv_dgrad_aot",
+    "gfx950_conv_fwd_aot",
+    "gfx942_conv_dgrad_aot",
+    "gfx1250_conv_dgrad_aot",
+)
 _WIDTHS = (1, 2, 4, 8)
 _ENTRIES = {"tile": "", "narrow_cols": "NarrowCols", "narrow_rows": "NarrowRows"}
 
