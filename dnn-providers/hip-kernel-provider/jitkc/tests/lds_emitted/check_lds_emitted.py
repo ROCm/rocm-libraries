@@ -5,19 +5,22 @@
 
   python3 tests/lds_emitted/check_lds_emitted.py <build-dir>                       # the gate (ctest, nogpu)
   python3 tests/lds_emitted/check_lds_emitted.py <build-dir> --report DESC --target gfx942 [--knob k=v]...
-                                                                                     # any kernel: every ds_* op
+          [--arg NAME=VALUE]... [--wg X,Y,Z]                                         # any kernel: every ds_* op
 
 How. Each kernel is compiled (`jitkc compile --emit isa`: the disassembly of the shipped code object). A small
-evaluator runs the kernel's integer address arithmetic (VALU / SALU / 64-bit adds, the subset LDS addressing
-uses) over every lane of every wave of one workgroup on the kernel's control-flow graph: basic blocks in reverse
-post-order, every branch direction taken, and at a join a register keeps its value only when every incoming path
-has that value (a register defined on another path only, or differently, is unknown). Loop bodies run once (the
-first iteration); after a loop every register an iteration changes is unknown (exec masks are ignored). Values it
-cannot know (kernel arguments, workgroup ids, loaded data, any instruction outside the subset) are unknown; an LDS
-address that depends on one is reported "unresolved", never guessed. Each resolved ds_* instruction gives per-lane
-byte addresses (two sets for read2 / write2), which kb/tools/jitkc_lds.py prices with the target's model
-(std/target.lua, LDS block). --report also checks every address against the kernel's LDS allocation
-(.group_segment_fixed_size): an address outside it is an evaluator error, never priced.
+evaluator runs the kernel's integer address arithmetic (VALU / SALU / 64-bit adds, SCC, lane masks in VCC / SGPRs
+and exec, the f32 steps of the integer-division idiom, SDWA and 16-bit halves: the subset LDS addressing uses)
+over every lane of every wave of one workgroup on the kernel's control-flow graph: basic blocks in reverse
+post-order; a branch whose condition the state decides (SCC, VCC, exec) takes that direction, any other both; at a
+join a register (a lane of it) keeps its value only when every incoming path has that value (a register defined on
+another path only, or differently, is unknown). A VALU write changes the lanes in exec only; LDS accesses of lanes
+outside exec are inactive (with an unknown exec every lane is priced: an upper bound, flagged). Loop bodies run
+once (the first iteration); after a loop every register an iteration changes is unknown. Values it cannot know
+(kernel arguments and workgroup ids unless --arg / --wg bind them, loaded data, any instruction outside the subset)
+are unknown; an LDS address that depends on one is reported "unresolved", never guessed. Each resolved ds_*
+instruction gives per-lane byte addresses (two sets for read2 / write2), which kb/tools/jitkc_lds.py prices with
+the target's model (std/target.lua, LDS block). --report also checks every address against the kernel's LDS
+allocation (.group_segment_fixed_size): an address outside it is an evaluator error, never priced.
 Unit tests of the evaluator on hand-written ISA: tests/lds_emitted/test_evaluator.py.
 
 The gate compiles tests/lds_emitted/lds_emitted.jitkc (std.lds layouts "auto" and "pad8", two tile shapes) for
@@ -32,8 +35,10 @@ and every emitted ds_* instruction of the kernel is matched by a priced access (
 import argparse
 from collections import defaultdict
 import json
+import math
 import os
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -96,7 +101,18 @@ def kernel_lines(asm):
 def split_ops(rest):
     """Operands and trailing modifiers ("offset:16", "offset0:2", "sc0", "glc") of one instruction."""
     ops, mods = [], {}
-    for tok in [t.strip() for t in rest.split(",")] if rest else []:
+    toks, depth, cur = [], 0, ""
+    for ch in rest or "":
+        depth += ch in "[(" and 1 or 0
+        depth -= ch in "])" and 1 or 0
+        if ch == "," and depth == 0:
+            toks.append(cur)
+            cur = ""
+        else:
+            cur += ch
+    if cur:
+        toks.append(cur)
+    for tok in [t.strip() for t in toks]:
         parts = tok.split()
         if not parts:
             continue
@@ -312,17 +328,34 @@ class CfgError(ValueError):
 
 # ------------------------------------------------------------------------------------------- evaluator
 
-REG = re.compile(r"^([vs])(?:(\d+)|\[(\d+):(\d+)\])$")
+REG = re.compile(r"^([vs])(?:(\d+)|\[(\d+):(\d+)\])(\.[lh])?$")
+# named scalar registers: (keys of Wave.s)
+NAMED = {
+    "vcc": ["vcc_lo", "vcc_hi"],
+    "vcc_lo": ["vcc_lo"],
+    "vcc_hi": ["vcc_hi"],
+    "exec": ["exec_lo", "exec_hi"],
+    "exec_lo": ["exec_lo"],
+    "exec_hi": ["exec_hi"],
+    "m0": ["m0"],
+}
 
 
 def regs_of(op):
-    """('v' | 's', [indices]) or None."""
+    """('v' | 's', [indices or names]) or None. A 16-bit half (v1.l, v1.h) names its 32-bit register."""
+    if op in NAMED:
+        return "s", NAMED[op]
     m = REG.match(op)
     if not m:
         return None
     if m.group(2) is not None:
         return m.group(1), [int(m.group(2))]
     return m.group(1), list(range(int(m.group(3)), int(m.group(4)) + 1))
+
+
+def half_of(op):
+    """'.l' / '.h' of a 16-bit register operand (true16 syntax), else None."""
+    return op[-2:] if op[-2:] in (".l", ".h") and REG.match(op) else None
 
 
 def literal(op):
@@ -332,30 +365,115 @@ def literal(op):
         return None
 
 
-class Wave:
-    """Per-lane integer values of one wave: v[r] a list (None = unknown), s[r] an int or None."""
+def literal64(op):
+    try:
+        return int(op, 0) & M64
+    except ValueError:
+        return None
 
-    def __init__(self, wave, tid0):
+
+class Wave:
+    """Per-lane integer values of one wave: v[r] a list (None = unknown; an element None = unknown in that lane),
+    s[r] an int or None (r an index, or a name: vcc_lo / vcc_hi / exec_lo / exec_hi / m0 / scc). exec masks the
+    lanes a VALU write changes; LDS accesses of lanes outside exec are inactive."""
+
+    def __init__(self, wave, tid0, active=None):
         self.n = wave
         self.v = {0: [(tid0 + lane) & M32 for lane in range(wave)]}
         self.s = {}
+        self.kernarg = (
+            None  # {byte offset: byte} of the bound kernel arguments (load_scalar)
+        )
+        act = wave if active is None else max(0, min(wave, active))
+        mask = (1 << act) - 1
+        self.s["exec_lo"] = mask & M32
+        if wave == 64:
+            self.s["exec_hi"] = mask >> 32
 
+    def copy(self):
+        w = Wave.__new__(Wave)
+        w.n, w.v, w.s, w.kernarg = self.n, dict(self.v), dict(self.s), self.kernarg
+        return w
+
+    def same(self, other):
+        return self.v == other.v and self.s == other.s
+
+    # ---- masks (exec, vcc, a v_cmp result): wave-wide bit masks
+    def mask(self, op):
+        """The wave-wide bit mask held by a scalar operand (vcc, exec, s[2:3], s4 on wave32), or None."""
+        if self.n == 32:
+            x = self.sget(op)
+            return None if x is None else x & M32
+        return self.sget64(op)
+
+    def exec_mask(self):
+        return self.mask("exec" if self.n == 64 else "exec_lo")
+
+    def put_mask(self, op, m):
+        if self.n == 32 or regs_of(op) is None or len(regs_of(op)[1]) == 1:
+            self.sput(op, m)
+        else:
+            self.sput64(op, m)
+
+    # ---- scalar operands
+    def sget(self, op):
+        r = regs_of(op)
+        if r:
+            kind, idx = r
+            if kind == "v":
+                return None
+            return self.s.get(idx[0])
+        return literal(op)
+
+    def sget64(self, op):
+        r = regs_of(op)
+        if r:
+            kind, idx = r
+            if kind == "v" or len(idx) < 2:
+                return None if kind == "v" else self.s.get(idx[0])
+            a, b = self.s.get(idx[0]), self.s.get(idx[1])
+            return None if a is None or b is None else a | (b << 32)
+        return literal64(op)
+
+    def sput(self, op, x):
+        r = regs_of(op)
+        if r and r[0] == "s":
+            self.s[r[1][0]] = None if x is None else x & M32
+
+    def sput64(self, op, x):
+        r = regs_of(op)
+        if r and r[0] == "s":
+            for k, reg in enumerate(r[1][:2]):
+                self.s[reg] = None if x is None else (x >> (32 * k)) & M32
+
+    # ---- vector operands
     def get(self, op, lane_vec=True):
         """32-bit operand as a per-lane list (or None for unknown)."""
         if (
             op.startswith("-")
+            and literal(op) is None
             or op.startswith("|")
             or op.startswith("neg(")
             or op.startswith("abs(")
         ):
             return None
+        if op.startswith("sext("):
+            return None
         r = regs_of(op)
         if r:
             kind, idx = r
             if kind == "v":
-                return self.v.get(idx[0])
-            x = self.s.get(idx[0])
-            return None if x is None else [x] * self.n
+                x = self.v.get(idx[0])
+            else:
+                y = self.s.get(idx[0])
+                x = None if y is None else [y] * self.n
+            h = half_of(op)
+            if x is not None and h:
+                x = [
+                    None if e is None else (e >> 16 if h == ".h" else e & 0xFFFF)
+                    for e in x
+                ]
+            return x
         x = literal(op)
         return None if x is None else [x] * self.n
 
@@ -367,49 +485,103 @@ class Wave:
                 a, b = self.v.get(lo), self.v.get(hi)
                 if a is None or b is None:
                     return None
-                return [x | (y << 32) for x, y in zip(a, b)]
-            a, b = self.s.get(lo), self.s.get(hi)
-            return None if a is None or b is None else [a | (b << 32)] * self.n
-        x = self.get(op)
-        return x  # a 32-bit literal or register, zero-extended
-
-    def copy(self):
-        w = Wave.__new__(Wave)
-        w.n, w.v, w.s = self.n, dict(self.v), dict(self.s)
-        return w
-
-    def same(self, other):
-        return self.v == other.v and self.s == other.s
+                return [
+                    None if x is None or y is None else x | (y << 32)
+                    for x, y in zip(a, b)
+                ]
+            x = self.sget64(op)
+            return None if x is None else [x] * self.n
+        if r is None:
+            x = literal64(op)
+            return None if x is None else [x] * self.n
+        return self.get(op)  # a 32-bit register, zero-extended
 
     def put(self, op, vals, width=32):
+        """Writes a per-lane result (VALU: only the lanes in exec change; an unknown exec keeps a lane's value only
+        when old and new agree). A scalar destination takes lane 0's value."""
         r = regs_of(op)
         if not r:
             return
         kind, idx = r
+        h = half_of(op)
         for k, reg in enumerate(idx):
             if vals is None:
                 w = None
             elif width == 64:
-                w = [(x >> (32 * k)) & M32 for x in vals] if k < 2 else None
+                w = (
+                    [None if x is None else (x >> (32 * k)) & M32 for x in vals]
+                    if k < 2
+                    else None
+                )
             else:
-                w = [x & M32 for x in vals] if k == 0 else None
-            if kind == "v":
-                self.v[reg] = w
-            else:
+                w = [None if x is None else x & M32 for x in vals] if k == 0 else None
+            if kind == "s":
                 self.s[reg] = None if w is None else w[0]
+                continue
+            old = self.v.get(reg)
+            if h and w is not None:
+                # a 16-bit half: the other half keeps its bits
+                w = [
+                    (
+                        None
+                        if x is None or o is None
+                        else (
+                            (o & 0xFFFF) | ((x & 0xFFFF) << 16)
+                            if h == ".h"
+                            else (o & 0xFFFF0000) | (x & 0xFFFF)
+                        )
+                    )
+                    for x, o in zip(w, old or [None] * self.n)
+                ]
+            elif h:
+                w = None
+            self.v[reg] = self.under_exec(old, w)
+
+    def under_exec(self, old, new):
+        ex = self.exec_mask()
+        full = (1 << self.n) - 1
+        if ex == full:
+            return new
+        old = old or [None] * self.n
+        new = new or [None] * self.n
+        out = []
+        for lane in range(self.n):
+            if ex is None:
+                out.append(new[lane] if new[lane] == old[lane] else None)
+            else:
+                out.append(new[lane] if ex >> lane & 1 else old[lane])
+        return None if all(x is None for x in out) else out
+
+    def put_lane(self, op, lane, x):
+        """v_writelane: one lane, whatever exec."""
+        r = regs_of(op)
+        if r and r[0] == "v":
+            old = list(self.v.get(r[1][0]) or [None] * self.n)
+            old[lane] = None if x is None else x & M32
+            self.v[r[1][0]] = None if all(e is None for e in old) else old
 
 
 def meet(states):
-    """The state at a join: a register keeps its value only when every incoming path has that value; a register
-    one path did not define (or defined differently) is unknown."""
+    """The state at a join: a register (a lane of a vector register) keeps its value only when every incoming path
+    has that value; a register one path did not define (or defined differently) is unknown.
+    """
     if len(states) == 1:
         return states[0].copy()
     w = states[0].copy()
-    for name in ("v", "s"):
-        d = getattr(w, name)
-        for r in set(d).union(*(getattr(x, name).keys() for x in states[1:])):
-            vals = [getattr(x, name).get(r) for x in states]
-            d[r] = vals[0] if all(x == vals[0] for x in vals[1:]) else None
+    for r in set(w.s).union(*(x.s.keys() for x in states[1:])):
+        vals = [x.s.get(r) for x in states]
+        w.s[r] = vals[0] if all(x == vals[0] for x in vals[1:]) else None
+    for r in set(w.v).union(*(x.v.keys() for x in states[1:])):
+        vals = [x.v.get(r) for x in states]
+        if all(x == vals[0] for x in vals[1:]):
+            w.v[r] = vals[0]
+        elif any(x is None for x in vals):
+            w.v[r] = None
+        else:
+            lanes = [
+                c[0] if all(e == c[0] for e in c[1:]) else None for c in zip(*vals)
+            ]
+            w.v[r] = None if all(e is None for e in lanes) else lanes
     return w
 
 
@@ -417,15 +589,57 @@ def s32(x):
     return x - (1 << 32) if x & 0x80000000 else x
 
 
+def sx(x, bits):
+    x &= (1 << bits) - 1
+    return x - (1 << bits) if x >> (bits - 1) & 1 else x
+
+
 def i24(x):
-    x &= 0xFFFFFF
-    return x - (1 << 24) if x & 0x800000 else x
+    return sx(x, 24)
 
 
 def lanewise(fn, *cols):
     if any(c is None for c in cols):
         return None
-    return [fn(*xs) & M32 for xs in zip(*cols)]
+    out = [None if None in xs else fn(*xs) & M32 for xs in zip(*cols)]
+    return None if all(x is None for x in out) else out
+
+
+# ---- f32 (the integer-division idiom: v_cvt_f32_u32, v_rcp_iflag_f32, v_mul_f32, v_cvt_u32_f32)
+def f32(bits):
+    return struct.unpack("<f", struct.pack("<I", bits & M32))[0]
+
+
+def bits32(x):
+    try:
+        return struct.unpack("<I", struct.pack("<f", x))[0]
+    except OverflowError:
+        return 0xFF800000 if x < 0 else 0x7F800000
+
+
+def rcp32(b):
+    x = f32(b)
+    if x == 0:
+        return bits32(math.copysign(math.inf, x))
+    return bits32(1.0 / x)
+
+
+def cvt_u32_f32(b):
+    x = f32(b)
+    if x != x or x <= 0:
+        return 0
+    return M32 if x >= 4294967296.0 else int(x)
+
+
+def cvt_i32_f32(b):
+    x = f32(b)
+    if x != x:
+        return 0
+    if x >= 2147483648.0:
+        return 0x7FFFFFFF
+    if x <= -2147483648.0:
+        return 0x80000000
+    return int(x) & M32
 
 
 BIN = {
@@ -433,10 +647,12 @@ BIN = {
     "add_nc_u32": lambda a, b: a + b,
     "add_i32": lambda a, b: a + b,
     "add_co_u32": lambda a, b: a + b,
+    "add_co_i32": lambda a, b: a + b,
     "sub_u32": lambda a, b: a - b,
     "sub_nc_u32": lambda a, b: a - b,
     "sub_i32": lambda a, b: a - b,
     "sub_co_u32": lambda a, b: a - b,
+    "sub_co_i32": lambda a, b: a - b,
     "subrev_u32": lambda a, b: b - a,
     "subrev_nc_u32": lambda a, b: b - a,
     "subrev_co_u32": lambda a, b: b - a,
@@ -450,10 +666,25 @@ BIN = {
     "or_b32": lambda a, b: a | b,
     "xor_b32": lambda a, b: a ^ b,
     "andn2_b32": lambda a, b: a & ~b,
+    "and_not1_b32": lambda a, b: a & ~b,
+    "orn2_b32": lambda a, b: a | ~b,
+    "or_not1_b32": lambda a, b: a | ~b,
+    "nand_b32": lambda a, b: ~(a & b),
+    "nor_b32": lambda a, b: ~(a | b),
+    "xnor_b32": lambda a, b: ~(a ^ b),
     "mul_lo_u32": lambda a, b: a * b,
     "mul_i32": lambda a, b: a * b,
+    "mul_hi_u32": lambda a, b: (a * b) >> 32,
+    "mul_hi_i32": lambda a, b: (s32(a) * s32(b)) >> 32,
     "mul_u32_u24": lambda a, b: (a & 0xFFFFFF) * (b & 0xFFFFFF),
+    "mul_hi_u32_u24": lambda a, b: ((a & 0xFFFFFF) * (b & 0xFFFFFF)) >> 32,
     "mul_i32_i24": lambda a, b: i24(a) * i24(b),
+    "mul_hi_i32_i24": lambda a, b: (i24(a) * i24(b)) >> 32,
+    "mul_lo_u16": lambda a, b: ((a & 0xFFFF) * (b & 0xFFFF)) & 0xFFFF,
+    "add_u16": lambda a, b: (a + b) & 0xFFFF,
+    "sub_u16": lambda a, b: (a - b) & 0xFFFF,
+    "lshlrev_b16": lambda a, b: ((b & 0xFFFF) << (a & 15)) & 0xFFFF,
+    "lshrrev_b16": lambda a, b: (b & 0xFFFF) >> (a & 15),
     "max_u32": max,
     "min_u32": min,
     "max_i32": lambda a, b: max(s32(a), s32(b)),
@@ -462,6 +693,43 @@ BIN = {
     "lshl2_add_u32": lambda a, b: (a << 2) + b,
     "lshl3_add_u32": lambda a, b: (a << 3) + b,
     "lshl4_add_u32": lambda a, b: (a << 4) + b,
+    "bfe_u32": lambda a, b: (a >> (b & 31)) & ((1 << ((b >> 16) & 0x7F)) - 1),
+    "bfe_i32": lambda a, b: (
+        sx((a >> (b & 31)), (b >> 16) & 0x7F) if (b >> 16) & 0x7F else 0
+    ),
+    "bfm_b32": lambda a, b: ((1 << (a & 31)) - 1) << (b & 31),
+    "pack_ll_b32_b16": lambda a, b: (a & 0xFFFF) | (b << 16),
+    "pack_lh_b32_b16": lambda a, b: (a & 0xFFFF) | (b & 0xFFFF0000),
+    "pack_hl_b32_b16": lambda a, b: (a >> 16) | (b << 16),
+    "pack_hh_b32_b16": lambda a, b: (a >> 16) | (b & 0xFFFF0000),
+    "mul_f32": lambda a, b: bits32(f32(a) * f32(b)),
+    "add_f32": lambda a, b: bits32(f32(a) + f32(b)),
+    "sub_f32": lambda a, b: bits32(f32(a) - f32(b)),
+    "subrev_f32": lambda a, b: bits32(f32(b) - f32(a)),
+}
+UN = {
+    "not_b32": lambda a: ~a,
+    "abs_i32": lambda a: abs(s32(a)),
+    "brev_b32": lambda a: int("{:032b}".format(a)[::-1], 2),
+    "bcnt1_i32_b32": lambda a: bin(a).count("1"),
+    "ff1_i32_b32": lambda a: (a & -a).bit_length() - 1 if a else M32,
+    "sext_i32_i8": lambda a: sx(a, 8),
+    "sext_i32_i16": lambda a: sx(a, 16),
+    "cvt_u32_u16": lambda a: a & 0xFFFF,
+    "cvt_i32_i16": lambda a: sx(a, 16),
+    "cvt_f32_u32": lambda a: bits32(float(a)),
+    "cvt_f32_i32": lambda a: bits32(float(s32(a))),
+    "cvt_f32_ubyte0": lambda a: bits32(float(a & 0xFF)),
+    "cvt_f32_ubyte1": lambda a: bits32(float((a >> 8) & 0xFF)),
+    "cvt_f32_ubyte2": lambda a: bits32(float((a >> 16) & 0xFF)),
+    "cvt_f32_ubyte3": lambda a: bits32(float(a >> 24)),
+    "cvt_u32_f32": cvt_u32_f32,
+    "cvt_i32_f32": cvt_i32_f32,
+    "rcp_f32": rcp32,
+    "rcp_iflag_f32": rcp32,
+    "trunc_f32": lambda a: (
+        bits32(float(math.trunc(f32(a)))) if math.isfinite(f32(a)) else a
+    ),
 }
 TER = {
     "lshl_add_u32": lambda a, b, c: (a << (b & 31)) + c,
@@ -473,41 +741,286 @@ TER = {
     "add3_u32": lambda a, b, c: a + b + c,
     "xad_u32": lambda a, b, c: (a ^ b) + c,
     "mad_u32_u24": lambda a, b, c: (a & 0xFFFFFF) * (b & 0xFFFFFF) + c,
+    "mad_i32_i24": lambda a, b, c: i24(a) * i24(b) + c,
     "mad_u32_u16": lambda a, b, c: (a & 0xFFFF) * (b & 0xFFFF) + c,
+    "mad_u16": lambda a, b, c: ((a & 0xFFFF) * (b & 0xFFFF) + c) & 0xFFFF,
     "bfe_u32": lambda a, b, c: (a >> (b & 31)) & ((1 << (c & 31)) - 1),
+    "bfe_i32": lambda a, b, c: sx(a >> (b & 31), c & 31) if c & 31 else 0,
     "bfi_b32": lambda a, b, c: (a & b) | (~a & c),
+    "alignbit_b32": lambda a, b, c: ((a << 32) | b) >> (c & 31),
+    "alignbyte_b32": lambda a, b, c: ((a << 32) | b) >> (8 * (c & 3)),
+    "med3_u32": lambda a, b, c: sorted((a, b, c))[1],
+    "med3_i32": lambda a, b, c: sorted((s32(a), s32(b), s32(c)))[1],
+    "max3_u32": lambda a, b, c: max(a, b, c),
+    "min3_u32": lambda a, b, c: min(a, b, c),
+    "max3_i32": lambda a, b, c: max(s32(a), s32(b), s32(c)),
+    "min3_i32": lambda a, b, c: min(s32(a), s32(b), s32(c)),
 }
+# 64-bit scalar logic (masks): s_and_b64 ...
+BIN64 = {
+    "and_b64": lambda a, b: a & b,
+    "or_b64": lambda a, b: a | b,
+    "xor_b64": lambda a, b: a ^ b,
+    "andn2_b64": lambda a, b: a & ~b,
+    "and_not1_b64": lambda a, b: a & ~b,
+    "orn2_b64": lambda a, b: a | ~b,
+    "or_not1_b64": lambda a, b: a | ~b,
+    "nand_b64": lambda a, b: ~(a & b),
+    "nor_b64": lambda a, b: ~(a | b),
+    "xnor_b64": lambda a, b: ~(a ^ b),
+    "lshl_b64": lambda a, b: a << (b & 63),
+    "lshr_b64": lambda a, b: a >> (b & 63),
+}
+# exec <- f(source, exec) of s_*_saveexec_b32 / _b64 (the destination gets the old exec)
+SAVEEXEC = {
+    "and": lambda s, e: s & e,
+    "or": lambda s, e: s | e,
+    "xor": lambda s, e: s ^ e,
+    "andn2": lambda s, e: s & ~e,
+    "and_not0": lambda s, e: ~s & e,
+    "andn1": lambda s, e: ~s & e,
+    "and_not1": lambda s, e: s & ~e,
+    "orn2": lambda s, e: s | ~e,
+    "or_not1": lambda s, e: s | ~e,
+    "orn1": lambda s, e: ~s | e,
+    "or_not0": lambda s, e: ~s | e,
+    "nand": lambda s, e: ~(s & e),
+    "nor": lambda s, e: ~(s | e),
+    "xnor": lambda s, e: ~(s ^ e),
+}
+CMP = {
+    "eq": lambda a, b: a == b,
+    "ne": lambda a, b: a != b,
+    "lg": lambda a, b: a != b,
+    "lt": lambda a, b: a < b,
+    "le": lambda a, b: a <= b,
+    "gt": lambda a, b: a > b,
+    "ge": lambda a, b: a >= b,
+    "t": lambda a, b: True,
+    "f": lambda a, b: False,
+}
+CMP_TYPES = {
+    "u32": lambda x: x & M32,
+    "i32": lambda x: s32(x & M32),
+    "u16": lambda x: x & 0xFFFF,
+    "i16": lambda x: sx(x, 16),
+    "u64": lambda x: x & M64,
+    "i64": lambda x: sx(x, 64),
+}
+CMP_RE = re.compile(
+    r"^(v_cmpx?|s_cmpk?)_(eq|ne|lg|lt|le|gt|ge|t|f)_(u32|i32|u16|i16|u64|i64)$"
+)
+SDWA_SEL = {
+    "BYTE_0": (0, 8),
+    "BYTE_1": (8, 8),
+    "BYTE_2": (16, 8),
+    "BYTE_3": (24, 8),
+    "WORD_0": (0, 16),
+    "WORD_1": (16, 16),
+    "DWORD": (0, 32),
+}
+SALU_SCC = {
+    # SCC each SALU op leaves (a, b: unsigned 32-bit sources, r: the 32-bit result), the ISA's definitions
+    "add_u32": lambda a, b, r: int(a + b > M32),
+    "add_co_u32": lambda a, b, r: int(a + b > M32),
+    "sub_u32": lambda a, b, r: int(b > a),
+    "sub_co_u32": lambda a, b, r: int(b > a),
+    "add_i32": lambda a, b, r: int(not -(1 << 31) <= s32(a) + s32(b) < (1 << 31)),
+    "add_co_i32": lambda a, b, r: int(not -(1 << 31) <= s32(a) + s32(b) < (1 << 31)),
+    "sub_i32": lambda a, b, r: int(not -(1 << 31) <= s32(a) - s32(b) < (1 << 31)),
+    "sub_co_i32": lambda a, b, r: int(not -(1 << 31) <= s32(a) - s32(b) < (1 << 31)),
+    "min_u32": lambda a, b, r: int(a < b),
+    "max_u32": lambda a, b, r: int(a > b),
+    "min_i32": lambda a, b, r: int(s32(a) < s32(b)),
+    "max_i32": lambda a, b, r: int(s32(a) > s32(b)),
+}
+# SALU ops whose SCC is "result != 0"
+SCC_NONZERO = {
+    "and_b32",
+    "or_b32",
+    "xor_b32",
+    "andn2_b32",
+    "and_not1_b32",
+    "orn2_b32",
+    "or_not1_b32",
+    "nand_b32",
+    "nor_b32",
+    "xnor_b32",
+    "not_b32",
+    "lshl_b32",
+    "lshr_b32",
+    "ashr_i32",
+    "bfe_u32",
+    "bfe_i32",
+    "abs_i32",
+    "bcnt1_i32_b32",
+}
+# SALU ops that leave SCC as it was
+SALU_KEEPS_SCC = (
+    "s_mov_",
+    "s_movk_",
+    "s_cmov",
+    "s_cselect_",
+    "s_mul_i32",
+    "s_mulk_i32",
+    "s_mul_hi_",
+    "s_load",
+    "s_buffer_load",
+    "s_store",
+    "s_waitcnt",
+    "s_wait_",
+    "s_nop",
+    "s_barrier",
+    "s_sleep",
+    "s_delay",
+    "s_setprio",
+    "s_sched",
+    "s_set_",
+    "s_clause",
+    "s_dcache",
+    "s_icache",
+    "s_sendmsg",
+    "s_getpc",
+    "s_pack_",
+    "s_sext_",
+    "s_brev_",
+    "s_ff",
+    "s_flbit",
+    "s_bitset",
+    "s_version",
+    "s_trap",
+    "s_endpgm",
+    "s_branch",
+    "s_cbranch",
+    "s_inst_prefetch",
+    "s_ttrace",
+)
 
 
 def base_mnemonic(mn):
-    for suf in ("_e32", "_e64", "_e64_dpp", "_dpp", "_sdwa"):
+    for suf in ("_e32", "_e64", "_e64_dpp", "_dpp", "_sdwa", "_e32_dpp", "_e64_sdwa"):
         if mn.endswith(suf):
-            return mn[: -len(suf)], suf in ("_dpp", "_sdwa", "_e64_dpp")
-    return mn, False
+            return mn[: -len(suf)], suf
+    return mn, ""
+
+
+def sdwa_src(x, sel, signed):
+    if x is None:
+        return None
+    off, bits = SDWA_SEL.get(sel or "DWORD", (0, 32))
+    return [
+        (
+            None
+            if e is None
+            else (
+                (sx(e >> off, bits) & M32)
+                if signed and bits < 32
+                else (e >> off) & ((1 << bits) - 1)
+            )
+        )
+        for e in x
+    ]
+
+
+def sdwa_dst(old, r, sel, unused):
+    off, bits = SDWA_SEL.get(sel or "DWORD", (0, 32))
+    if bits == 32 or r is None:
+        return r
+    m = ((1 << bits) - 1) << off
+    out = []
+    old = old or [None] * len(r)
+    for x, o in zip(r, old):
+        if x is None:
+            out.append(None)
+            continue
+        v = (x << off) & m
+        if unused == "UNUSED_PRESERVE":
+            out.append(None if o is None else (o & ~m & M32) | v)
+        elif unused == "UNUSED_SEXT":
+            out.append((sx(x, bits) << off) & M32)
+        else:
+            out.append(v)
+    return out
+
+
+def sources(w, srcs, mods, suf):
+    """Per-lane source values (32-bit), SDWA selects applied."""
+    if suf.endswith("sdwa"):
+        out = []
+        for k, op in enumerate(srcs):
+            signed = op.startswith("sext(")
+            if signed:
+                op = op[5:-1]
+            out.append(sdwa_src(w.get(op), mods.get("src%d_sel" % k), signed))
+        return out
+    return [w.get(op) for op in srcs]
+
+
+def sdwa_out(w, dst, r, mods, suf):
+    """An SDWA result placed by dst_sel / dst_unused (other forms: r unchanged)."""
+    if not suf.endswith("sdwa"):
+        return r
+    reg = regs_of(dst)
+    old = w.v.get(reg[1][0]) if reg and reg[0] == "v" else None
+    return sdwa_dst(
+        old, r, mods.get("dst_sel"), mods.get("dst_unused", "UNUSED_PRESERVE")
+    )
+
+
+def set_scc(w, x):
+    w.s["scc"] = x
+    w.scc_set = True
 
 
 def step(w, mn, ops, mods):
-    """Executes one non-LDS instruction on wave w (unknown results for anything outside the subset)."""
-    if not ops:
-        return
-    base, special = base_mnemonic(mn)
+    """Executes one non-LDS instruction on wave w (unknown results for anything outside the subset). A SALU
+    instruction that may write SCC and is not modelled leaves SCC unknown."""
+    base, _ = base_mnemonic(mn)
+    w.scc_set = False
+    run(w, mn, ops, mods)
+    if base.startswith("s_") and not base.startswith(SALU_KEEPS_SCC) and not w.scc_set:
+        w.s["scc"] = None
+
+
+def run(w, mn, ops, mods):
+    base, suf = base_mnemonic(mn)
     if mn.startswith("v_dual_"):
         base = "v_" + mn[len("v_dual_") :]
+    salu = base.startswith("s_")
+    if not ops:
+        return
     dst = ops[0]
-    if base.startswith(
-        ("s_load", "s_buffer_load", "global_", "buffer_", "flat_", "scratch_", "image_")
-    ) or base.startswith("ds_"):
-        if base.startswith(
-            (
-                "s_load",
-                "s_buffer_load",
-                "global_load",
-                "buffer_load",
-                "flat_load",
-                "scratch_load",
-            )
+    if base.startswith(("s_load", "s_buffer_load")):
+        return load_scalar(w, base, ops, mods)
+    if base.startswith(("global_", "buffer_", "flat_", "scratch_", "image_", "ds_")):
+        if (
+            base.startswith(("global_load", "buffer_load", "flat_load", "scratch_load"))
+            or "_rtn" in base
         ):
             w.put(dst, None)
+        elif "atomic" in base and mods.get("glc", mods.get("sc0")):
+            w.put(dst, None)
+        return
+    m = CMP_RE.match(base)
+    if m:
+        return compare(w, m.group(1), m.group(2), m.group(3), ops, suf)
+    if base.startswith(("s_bitcmp0_b32", "s_bitcmp1_b32")):
+        a, b = w.sget(ops[0]), w.sget(ops[1])
+        set_scc(
+            w,
+            (
+                None
+                if a is None or b is None
+                else int((a >> (b & 31) & 1) == (base == "s_bitcmp1_b32"))
+            ),
+        )
+        return
+    if base.startswith("v_cmp"):
+        # a compare outside the subset (floats, class): its mask is unknown
+        if base.startswith("v_cmpx"):
+            w.put_mask("exec" if w.n == 64 else "exec_lo", None)
+        if len(ops) >= 3:
+            w.put_mask(ops[0], None)
         return
     if base.startswith(
         (
@@ -526,10 +1039,18 @@ def step(w, mn, ops, mods):
             "s_cmp",
             "v_cmp",
             "s_bitcmp",
+            "s_clause",
         )
-    ) and not base.startswith("v_cmpx"):
+    ):
         return
-    if special or "op_sel" in mods:
+    if (
+        suf in ("_dpp", "_e64_dpp", "_e32_dpp")
+        or "op_sel" in mods
+        and base != "v_pk_mov_b32"
+    ):
+        w.put(dst, None)
+        return
+    if any(k in mods for k in ("clamp", "mul", "div", "row_mask", "quad_perm")):
         w.put(dst, None)
         return
     op = base[2:] if base.startswith(("v_", "s_")) else base
@@ -537,20 +1058,78 @@ def step(w, mn, ops, mods):
     # carry-out forms (v_add_co_u32 vD, vcc | s[..] | null, a, b; v_mad_u64_u32 v[D:D+1], s[..] | null, a, b, c):
     # drop the carry destination
     if (
-        op in ("add_co_u32", "sub_co_u32", "subrev_co_u32", "mad_u64_u32")
+        not salu
+        and op
+        in ("add_co_u32", "sub_co_u32", "subrev_co_u32", "mad_u64_u32", "mad_i64_i32")
         and len(srcs) >= 3
         and (srcs[0] in ("vcc", "vcc_lo", "null") or srcs[0].startswith("s"))
     ):
+        if srcs[0] != "null":
+            w.put_mask(srcs[0], None)  # the carry-out mask is not modelled
         srcs = srcs[1:]
-    if op in ("mov_b32", "movk_i32", "mov_b64"):
+    elif (
+        not salu
+        and ("_co_" in op or op.startswith(("addc", "subb")))
+        and len(srcs) >= 3
+    ):
+        if srcs[0] in ("vcc", "vcc_lo") or srcs[0].startswith("s"):
+            w.put_mask(srcs[0], None)
+    if salu:
+        if salu_op(w, op, dst, srcs, mods):
+            return
+    if op in ("mov_b32", "mov_b64"):
         if op == "mov_b64":
             w.put(dst, w.get64(srcs[0]), 64)
         else:
-            w.put(dst, w.get(srcs[0]))
+            r = sources(w, srcs[:1], mods, suf)[0]
+            w.put(dst, sdwa_out(w, dst, r, mods, suf))
+        return
+    if op == "pk_mov_b32" and len(srcs) >= 2:
+        sel = [int(x) for x in mods.get("op_sel", "[0,0]").strip("[]").split(",")]
+        a, b = w.get64(srcs[0]), w.get64(srcs[1])
+        lo = (
+            None
+            if a is None
+            else [None if x is None else (x >> (32 * sel[0])) & M32 for x in a]
+        )
+        hi = (
+            None
+            if b is None
+            else [None if x is None else (x >> (32 * sel[1])) & M32 for x in b]
+        )
+        r = regs_of(dst)
+        if r and r[0] == "v" and len(r[1]) == 2:
+            w.put("v%d" % r[1][0], lo)
+            w.put("v%d" % r[1][1], hi)
         return
     if op == "readfirstlane_b32":
         x = w.get(srcs[0])
-        w.put(dst, None if x is None else [x[0]] * w.n)
+        ex = w.exec_mask()
+        lane = (ex & -ex).bit_length() - 1 if ex else 0
+        w.sput(dst, None if x is None or ex is None else x[lane])
+        return
+    if op == "readlane_b32":
+        x, ln = w.get(srcs[0]), w.sget(srcs[1])
+        w.sput(dst, None if x is None or ln is None else x[ln % w.n])
+        return
+    if op == "writelane_b32":
+        x, ln = w.sget(srcs[0]), w.sget(srcs[1])
+        if ln is None:
+            w.put(dst, None)
+        else:
+            w.put_lane(dst, ln % w.n, x)
+        return
+    if op == "cndmask_b32" and len(srcs) >= 3:
+        a, b = sources(w, srcs[:2], mods, suf)
+        msk = w.mask(srcs[2])
+        if a is None or b is None:
+            w.put(dst, None)
+            return
+        if msk is None:
+            r = [x if x == y else None for x, y in zip(a, b)]
+        else:
+            r = [y if msk >> lane & 1 else x for lane, (x, y) in enumerate(zip(a, b))]
+        w.put(dst, None if all(x is None for x in r) else r)
         return
     if op in ("mbcnt_lo_u32_b32", "mbcnt_hi_u32_b32"):
         a, b = w.get(srcs[0]), w.get(srcs[1])
@@ -561,40 +1140,39 @@ def step(w, mn, ops, mods):
         w.put(
             dst,
             [
-                ((max(0, lane - 32) if hi else min(lane, 32)) + b[lane]) & M32
+                (
+                    None
+                    if b[lane] is None
+                    else ((max(0, lane - 32) if hi else min(lane, 32)) + b[lane]) & M32
+                )
                 for lane in range(w.n)
             ],
         )
         return
-    if op == "lshl_add_u64":
+    if op in ("lshl_add_u64",):
         a, b, c = w.get64(srcs[0]), w.get(srcs[1]), w.get64(srcs[2])
-        w.put(
-            dst,
-            (
-                None
-                if None in (a, b, c)
-                else [((x << (y & 63)) + z) & M64 for x, y, z in zip(a, b, c)]
-            ),
-            64,
-        )
+        w.put(dst, lanewise64(lambda x, y, z: (x << (y & 63)) + z, a, b, c), 64)
         return
-    if op == "mad_u64_u32" and len(srcs) == 3:
+    if op in ("lshlrev_b64", "lshrrev_b64", "ashrrev_i64"):
+        a, b = w.get(srcs[0]), w.get64(srcs[1])
+        f = {
+            "lshlrev_b64": lambda x, y: y << (x & 63),
+            "lshrrev_b64": lambda x, y: y >> (x & 63),
+            "ashrrev_i64": lambda x, y: sx(y, 64) >> (x & 63),
+        }[op]
+        w.put(dst, lanewise64(f, a, b), 64)
+        return
+    if op in ("mad_u64_u32", "mad_i64_i32") and len(srcs) == 3:
         a, b, c = w.get(srcs[0]), w.get(srcs[1]), w.get64(srcs[2])
-        w.put(
-            dst,
-            (
-                None
-                if None in (a, b, c)
-                else [(x * y + z) & M64 for x, y, z in zip(a, b, c)]
-            ),
-            64,
-        )
+        if op == "mad_u64_u32":
+            f = lambda x, y, z: x * y + z  # noqa: E731
+        else:
+            f = lambda x, y, z: s32(x) * s32(y) + z  # noqa: E731
+        w.put(dst, lanewise64(f, a, b, c), 64)
         return
     if op in ("add_u64", "add_nc_u64", "add_co_u64"):
         a, b = w.get64(srcs[0]), w.get64(srcs[1])
-        w.put(
-            dst, None if None in (a, b) else [(x + y) & M64 for x, y in zip(a, b)], 64
-        )
+        w.put(dst, lanewise64(lambda x, y: x + y, a, b), 64)
         return
     if op in ("bitop3_b32", "bitop3_b16") and len(srcs) >= 3 and "bitop3" in mods:
         t = int(mods["bitop3"], 0)
@@ -614,13 +1192,230 @@ def step(w, mn, ops, mods):
 
         w.put(dst, lanewise(bitop3, w.get(srcs[0]), w.get(srcs[1]), w.get(srcs[2])))
         return
-    if op in BIN and len(srcs) >= 2:
-        w.put(dst, lanewise(BIN[op], w.get(srcs[0]), w.get(srcs[1])))
+    if op in UN and len(srcs) >= 1:
+        r = lanewise(UN[op], *sources(w, srcs[:1], mods, suf))
+        w.put(dst, sdwa_out(w, dst, r, mods, suf))
         return
     if op in TER and len(srcs) >= 3:
         w.put(dst, lanewise(TER[op], w.get(srcs[0]), w.get(srcs[1]), w.get(srcs[2])))
         return
+    if op in BIN and len(srcs) >= 2:
+        r = lanewise(BIN[op], *sources(w, srcs[:2], mods, suf))
+        w.put(dst, sdwa_out(w, dst, r, mods, suf))
+        return
+    if op in TER and len(srcs) >= 3:
+        w.put(dst, lanewise(TER[op], w.get(srcs[0]), w.get(srcs[1]), w.get(srcs[2])))
+        return
+    if op in ("fma_f32", "fmac_f32", "mad_f32", "mac_f32"):
+        w.put(dst, None)
+        return
+    if salu:
+        r = regs_of(dst)
+        if r and r[0] == "s":
+            for reg in r[1]:
+                w.s[reg] = None
+        return
     w.put(dst, None)
+
+
+def lanewise64(fn, *cols):
+    if any(c is None for c in cols):
+        return None
+    out = [None if None in xs else fn(*xs) & M64 for xs in zip(*cols)]
+    return None if all(x is None for x in out) else out
+
+
+def salu_op(w, op, dst, srcs, mods):
+    """Scalar forms that need SCC, 64-bit masks or an immediate destination. True when handled."""
+    if op in ("cselect_b32", "cselect_b64"):
+        scc = w.s.get("scc")
+        if op == "cselect_b32":
+            a, b = w.sget(srcs[0]), w.sget(srcs[1])
+            w.sput(dst, (a if a == b else None) if scc is None else (a if scc else b))
+        else:
+            a, b = w.sget64(srcs[0]), w.sget64(srcs[1])
+            w.sput64(dst, (a if a == b else None) if scc is None else (a if scc else b))
+        return True
+    if op in ("cmov_b32", "cmovk_i32"):
+        scc = w.s.get("scc")
+        x = w.sget(srcs[0])
+        if op == "cmovk_i32" and x is not None:
+            x = sx(x, 16) & M32
+        if scc is None:
+            if w.sget(dst) != x:
+                w.sput(dst, None)
+        elif scc:
+            w.sput(dst, x)
+        return True
+    if op == "movk_i32":
+        x = w.sget(srcs[0])
+        w.sput(dst, None if x is None else sx(x, 16) & M32)
+        return True
+    if op in ("mulk_i32", "addk_i32", "addk_co_i32"):
+        a, k = w.sget(dst), w.sget(srcs[0])
+        if a is None or k is None:
+            w.sput(dst, None)
+            return True
+        k = sx(k, 16)
+        if op == "mulk_i32":
+            w.sput(dst, (s32(a) * k) & M32)
+        else:
+            r = s32(a) + k
+            w.sput(dst, r & M32)
+            set_scc(w, int(not -(1 << 31) <= r < (1 << 31)))
+        return True
+    if op in ("mov_b64",):
+        w.sput64(dst, w.sget64(srcs[0]))
+        return True
+    if op in ("not_b64",):
+        a = w.sget64(srcs[0])
+        r = None if a is None else ~a & M64
+        w.sput64(dst, r)
+        set_scc(w, None if r is None else int(r != 0))
+        return True
+    if op in BIN64:
+        a, b = w.sget64(srcs[0]), w.sget64(srcs[1])
+        r = None if a is None or b is None else BIN64[op](a, b) & M64
+        r = absorbed(op, a, b, M64) if r is None else r
+        w.sput64(dst, r)
+        set_scc(w, None if r is None else int(r != 0))
+        return True
+    m = re.match(r"^(\w+?)_saveexec_b(32|64)$", op)
+    if m and m.group(1) in SAVEEXEC:
+        ex = "exec_lo" if m.group(2) == "32" else "exec"
+        old = w.mask(ex)
+        src = w.sget(srcs[0]) if m.group(2) == "32" else w.sget64(srcs[0])
+        full = M32 if m.group(2) == "32" else M64
+        new = (
+            None
+            if old is None or src is None
+            else SAVEEXEC[m.group(1)](src, old) & full
+        )
+        if m.group(2) == "32":
+            w.sput(dst, old)
+            w.sput(ex, new)
+        else:
+            w.sput64(dst, old)
+            w.sput64(ex, new)
+        set_scc(w, None if new is None else int(new != 0))
+        return True
+    if op in ("addc_u32", "add_co_ci_u32", "subb_u32", "sub_co_ci_u32"):
+        a, b, c = w.sget(srcs[0]), w.sget(srcs[1]), w.s.get("scc")
+        if None in (a, b, c):
+            w.sput(dst, None)
+            return True
+        if op.startswith("add"):
+            r = a + b + c
+            set_scc(w, int(r > M32))
+        else:
+            r = a - b - c
+            set_scc(w, int(r < 0))
+        w.sput(dst, r & M32)
+        return True
+    if op in BIN or op in UN:
+        fn = BIN.get(op) or UN.get(op)
+        args = [w.sget(s) for s in (srcs[:2] if op in BIN else srcs[:1])]
+        if any(a is None for a in args):
+            r = absorbed(op, args[0], args[1], M32) if op in BIN else None
+            w.sput(dst, r)
+            if r is not None and op in SCC_NONZERO:
+                set_scc(w, int(r != 0))
+            return True
+        r = fn(*args) & M32
+        w.sput(dst, r)
+        if op in SALU_SCC:
+            set_scc(w, SALU_SCC[op](args[0], args[1], r))
+        elif op in SCC_NONZERO:
+            set_scc(w, int(r != 0))
+        return True
+    return False
+
+
+def absorbed(op, a, b, full):
+    """The result of a bitwise and / or with one unknown operand when the known one decides it (x | ~0 = ~0,
+    x & 0 = 0): restoring a saved full exec mask after a branch on unknown lanes keeps it known.
+    """
+    k = a if a is not None else b
+    if k is None:
+        return None
+    if op in ("or_b32", "or_b64") and k == full:
+        return full
+    if op in ("and_b32", "and_b64") and k == 0:
+        return 0
+    return None
+
+
+def compare(w, kind, cond, typ, ops, suf):
+    """s_cmp_* (SCC) and v_cmp_* / v_cmpx_* (a lane mask: vcc, an SGPR pair or, for v_cmpx, exec)."""
+    f, t = CMP[cond], CMP_TYPES[typ]
+    wide = typ.endswith("64")
+    if kind.startswith("s_cmp"):
+        get = w.sget64 if wide else w.sget
+        a, b = get(ops[0]), get(ops[1])
+        if kind == "s_cmpk" and b is not None:
+            b = sx(b, 16) & M32 if typ == "i32" else b & 0xFFFF
+        set_scc(w, None if a is None or b is None else int(f(t(a), t(b))))
+        return
+    # v_cmp: dst srcA srcB; v_cmpx on gfx10+: srcA srcB (exec only)
+    if kind == "v_cmpx" and len(ops) == 2:
+        dst, srcs = None, ops
+    else:
+        dst, srcs = ops[0], ops[1:3]
+    if suf.endswith("sdwa"):
+        a = b = None
+    else:
+        get = w.get64 if wide else w.get
+        a, b = get(srcs[0]), get(srcs[1])
+    ex = w.exec_mask()
+    mask = None
+    if a is not None and b is not None and ex is not None:
+        mask = 0
+        for lane in range(w.n):
+            if ex >> lane & 1:
+                if a[lane] is None or b[lane] is None:
+                    mask = None
+                    break
+                if f(t(a[lane]), t(b[lane])):
+                    mask |= 1 << lane
+    if dst is not None:
+        w.put_mask(dst, mask)
+    if kind == "v_cmpx":
+        w.put_mask("exec" if w.n == 64 else "exec_lo", mask)
+
+
+def load_scalar(w, base, ops, mods):
+    """s_load_*: dwords of the kernel-argument segment when the address is the kernarg pointer plus an offset and
+    the dwords are bound (Wave.kernarg: {byte offset: byte}); anything else is unknown.
+    """
+    dst = ops[0]
+    r = regs_of(dst)
+    if not r:
+        return
+    n = len(r[1])
+    vals = [None] * n
+    kb = getattr(w, "kernarg", None)
+    ptr = w.sget64(ops[1]) if len(ops) > 1 else None
+    off = w.sget(ops[2]) if len(ops) > 2 else 0
+    if "offset" in mods:
+        off = None if off is None else off + int(mods["offset"], 0)
+    if (
+        kb is not None
+        and ptr is not None
+        and off is not None
+        and "_u" not in base
+        and "_i" not in base
+    ):
+        start = ptr + off - KERNARG_BASE
+        for k in range(n):
+            bs = [kb.get(start + 4 * k + j) for j in range(4)]
+            if None not in bs:
+                vals[k] = bs[0] | bs[1] << 8 | bs[2] << 16 | bs[3] << 24
+    for k, reg in enumerate(r[1]):
+        w.s[reg] = vals[k]
+
+
+# a pointer value for the kernel-argument segment (never dereferenced: s_load reads Wave.kernarg)
+KERNARG_BASE = 0x7F0000000000
 
 
 # ------------------------------------------------------------------------------------------- LDS ops
@@ -653,9 +1448,20 @@ def ds_addresses(w, mn, ops, mods):
         return None
     op, pk, width, tr = f
     a = ops[1] if op == "read" else ops[0]
+    ex = w.exec_mask()
+    if ex == 0:
+        return []  # no lane runs it
     base = w.get(a)
     if base is None:
         return [("unresolved", None)]
+    # lanes outside exec are inactive (None); an active lane with an unknown address leaves the access unresolved
+    base = [x if ex is None or ex >> lane & 1 else None for lane, x in enumerate(base)]
+    if any(x is None and (ex is None or ex >> lane & 1) for lane, x in enumerate(base)):
+        return [("unresolved", None)]
+
+    def at(k):
+        return [None if x is None else (x + k) & M32 for x in base]
+
     if pk is None:
         off = int(mods.get("offset", "0"), 0)
         if tr:
@@ -667,18 +1473,18 @@ def ds_addresses(w, mn, ops, mods):
             cls = "%s_%s" % (op, width)
         else:
             cls = "%s_%s" % (op, width)  # sub-dword: no model class
-        return [(cls, [(x + off) & 0xFFFFFFFF for x in base])]
+        return [(cls, at(off))]
     size = 4 if width == "b32" else 8
     scale = size * (64 if pk == "2st64" else 1)
     o0, o1 = int(mods.get("offset0", "0"), 0), int(mods.get("offset1", "0"), 0)
     if width == "b32" and pk == "2" and o1 == o0 + 1:
         # adjacent dwords: the model's read2_b32 / write2_b32 (its two passes are the two offsets)
-        return [("%s2_b32" % op, [(x + o0 * 4) & M32 for x in base])]
+        return [("%s2_b32" % op, at(o0 * 4))]
     # any other pair: two halves, each priced as its single-address class (the model has no class for the pair)
     tag = "%s2%s_%s" % (op, "st64" if pk == "2st64" else "", width)
     return [
-        (tag + "#0", [(x + o0 * scale) & M32 for x in base]),
-        (tag + "#1", [(x + o1 * scale) & M32 for x in base]),
+        (tag + "#0", at(o0 * scale)),
+        (tag + "#1", at(o1 * scale)),
     ]
 
 
@@ -763,6 +1569,13 @@ class Evaluator:
                 continue
             step(w, mn, ops, mods)
         succ = self.cfg.succ[k]
+        cond = self.cfg.cond[k]
+        if cond is not None:
+            taken = branch_taken(w, cond[0])
+            if taken is True:
+                succ = [cond[1]]
+            elif taken is False:
+                succ = [cond[2]] if cond[2] is not None else []
         if len(succ) <= 1:
             return [(t, w) for t in succ]
         return [(t, w.copy()) for t in succ]
@@ -775,7 +1588,7 @@ class Evaluator:
             or mn.startswith("ds_swizzle")
         ):
             parts = [("unmodelled", None)]
-        if parts is not None and record:
+        if parts and record:
             self.found.append(
                 {
                     "index": i,
@@ -783,6 +1596,7 @@ class Evaluator:
                     "in_loop": self.cfg.in_loop(i),
                     "parts": parts,
                     "ctx": ctx,
+                    "exec_known": w.exec_mask() is not None,
                 }
             )
         f = ds_form(mn)
@@ -803,13 +1617,104 @@ DS_RETURNS = (
 )
 
 
-def evaluate(asm, wave, workgroup, iterations=1):
-    """[{index, mnemonic, in_loop, parts: [(class, addrs)], ctx}] per wave (a list per wave). ctx: ((loop id,
-    iteration), ...) of the loops around the instruction, outermost first (() outside loops).
+def branch_taken(w, mn):
+    """True / False when the state decides an s_cbranch_*, else None."""
+    if mn in ("s_cbranch_scc0", "s_cbranch_scc1"):
+        scc = w.s.get("scc")
+        return None if scc is None else bool(scc) == (mn == "s_cbranch_scc1")
+    if mn in ("s_cbranch_vccz", "s_cbranch_vccnz"):
+        m = w.mask("vcc")
+        return None if m is None else (m == 0) == (mn == "s_cbranch_vccz")
+    if mn in ("s_cbranch_execz", "s_cbranch_execnz"):
+        m = w.exec_mask()
+        return None if m is None else (m == 0) == (mn == "s_cbranch_execz")
+    return None
+
+
+def directives(asm):
+    """{name: int} of the .amdhsa_* directives in the listing."""
+    out = {}
+    for m in re.finditer(r"^\s*\.amdhsa_(\w+)\s+(-?\w+)\s*$", asm, re.M):
+        try:
+            out[m.group(1)] = int(m.group(2), 0)
+        except ValueError:
+            pass
+    return out
+
+
+def initial_sgprs(asm, kernarg=None, wg=None):
+    """{sgpr: value} at kernel entry: the kernarg segment pointer (KERNARG_BASE), preloaded kernel arguments from
+    `kernarg` ({byte offset: byte}), and the workgroup ids `wg` (x, y, z) when given. The user SGPRs come in the
+    order of the AMDHSA ABI (private segment buffer 4, dispatch ptr 2, queue ptr 2, kernarg segment ptr 2,
+    dispatch id 2, flat scratch init 2, private segment size 1, preloaded kernel arguments), the workgroup ids after
+    them (.amdhsa_user_sgpr_count)."""
+    d = directives(asm)
+    out = {}
+    k = 0
+    for name, n in (
+        ("private_segment_buffer", 4),
+        ("dispatch_ptr", 2),
+        ("queue_ptr", 2),
+        ("kernarg_segment_ptr", 2),
+        ("dispatch_id", 2),
+        ("flat_scratch_init", 2),
+        ("private_segment_size", 1),
+    ):
+        if d.get("user_sgpr_" + name):
+            if name == "kernarg_segment_ptr":
+                out[k], out[k + 1] = KERNARG_BASE & M32, KERNARG_BASE >> 32
+            k += n
+    pre = d.get("user_sgpr_kernarg_preload_length", 0)
+    po = d.get("user_sgpr_kernarg_preload_offset", 0)
+    for j in range(pre):
+        bs = [
+            None if kernarg is None else kernarg.get(4 * (po + j) + b) for b in range(4)
+        ]
+        out[k + j] = (
+            None if None in bs else bs[0] | bs[1] << 8 | bs[2] << 16 | bs[3] << 24
+        )
+    k = d.get("user_sgpr_count", k + pre)
+    for axis, dim in enumerate("xyz"):
+        if d.get("system_sgpr_workgroup_id_" + dim):
+            out[k] = None if wg is None else wg[axis] & M32
+            k += 1
+    return out
+
+
+def kernarg_image(meta, values):
+    """{byte offset: byte} of the kernel arguments named in `values` ({name: int}), from the code object's argument
+    list (.args: explicit arguments by name, hidden ones by their value kind, e.g. hidden_group_size_x). An unknown
+    name is an error."""
+    args = meta["amdhsa"].get(".args", [])
+    names = {a.get(".name") or a.get(".value_kind"): a for a in args}
+    img = {}
+    for name, v in values.items():
+        a = names.get(name)
+        if a is None:
+            raise ValueError(
+                "no kernel argument %r (arguments: %s)"
+                % (name, ", ".join(sorted(names)))
+            )
+        for b in range(int(a[".size"])):
+            img[int(a[".offset"]) + b] = (int(v) >> (8 * b)) & 0xFF
+    return img
+
+
+def evaluate(asm, wave, workgroup, iterations=1, kernarg=None, wg=None):
+    """[{index, mnemonic, in_loop, parts: [(class, addrs)], ctx, exec_known}] per wave (a list per wave). ctx: ((loop
+    id, iteration), ...) of the loops around the instruction, outermost first (() outside loops). kernarg: bound
+    kernel-argument bytes (kernarg_image); wg: the workgroup's ids (x, y, z); unbound values are unknown.
     """
     insts, labels = parse_labels(asm)
     ev = Evaluator(insts, Cfg(insts, labels), iterations)
-    return [ev.run(Wave(wave, wv * wave)) for wv in range(max(1, workgroup // wave))]
+    sg = initial_sgprs(asm, kernarg, wg)
+    out = []
+    for wv in range(max(1, (workgroup + wave - 1) // wave)):
+        w = Wave(wave, wv * wave, workgroup - wv * wave)
+        w.s.update(sg)
+        w.kernarg = kernarg
+        out.append(ev.run(w))
+    return out
 
 
 # ------------------------------------------------------------------------------------------- pricing
@@ -1036,7 +1941,8 @@ def footprint_of(mn, cls):
 
 def price_rows(waves, models, target, lds_bytes):
     """Rows of analyze() from evaluate()'s per-wave lists: per ds_* instruction (and half of a read2 / write2) the
-    worst cycles over waves and evaluated iterations, or the reason it is not priced."""
+    worst cycles over waves and evaluated iterations, or the reason it is not priced; exec_known False when some
+    evaluation had an unknown exec (every lane priced: an upper bound)."""
     rows = {}
     for found in waves:
         for f in found:
@@ -1051,10 +1957,12 @@ def price_rows(waves, models, target, lds_bytes):
                         "cycles": None,
                         "floor": None,
                         "state": "ok",
+                        "exec_known": True,
                     },
                 )
                 if r["state"] != "ok":
                     continue
+                r["exec_known"] = r["exec_known"] and f.get("exec_known", True)
                 if addrs is None:
                     r["state"] = cls
                     r["cycles"] = r["floor"] = None
@@ -1078,13 +1986,15 @@ def price_rows(waves, models, target, lds_bytes):
     return [rows[k] for k in sorted(rows)]
 
 
-def analyze(jitkc, desc, target, knobs):
+def analyze(jitkc, desc, target, knobs, args=None, wg=None):
     """Every ds_* instruction of a kernel priced under the target's model (worst wave of one workgroup), plus what a
     whole-dispatch estimate needs: {target, waves, wave, lds_bytes, rows: [{index, mnemonic, cls, loop, cycles,
     floor, state}], loop_mma, other_mma, mma_mnk}. A row's state is "ok" (priced), "unresolved" (an address the
     evaluator cannot know), "no model class", "unmodelled", or "evaluator error: ..." (an address outside the
     kernel's LDS allocation, .group_segment_fixed_size: a value the evaluator got wrong, never priced). None (and
-    the diagnostic) when the compile fails."""
+    the diagnostic) when the compile fails. args: {kernel argument name: value} bound for the evaluation (e.g.
+    representative N / C / H / W, so runtime-shape addressing resolves); wg: the workgroup's ids (x, y, z).
+    Unbound arguments and ids are unknown."""
     models = LDS.load_models()
     with tempfile.TemporaryDirectory(prefix="jitkc-lds-report-") as td:
         res, meta, asm = compile_(jitkc, desc, target, knobs, td)
@@ -1092,7 +2002,8 @@ def analyze(jitkc, desc, target, knobs):
             return None, res.get("diagnostic", "")
     wave = int(meta["amdhsa"][".wavefront_size"])
     lds_bytes = int(meta["amdhsa"].get(".group_segment_fixed_size", 0))
-    waves = evaluate(asm, wave, wg_size(meta))
+    kernarg = kernarg_image(meta, args) if args else None
+    waves = evaluate(asm, wave, wg_size(meta), kernarg=kernarg, wg=wg)
     insts, labels = parse_labels(asm)
     cfg = Cfg(insts, labels)
     rows = price_rows(waves, models, target, lds_bytes)
@@ -1119,8 +2030,8 @@ def analyze(jitkc, desc, target, knobs):
     }, None
 
 
-def report(jitkc, desc, target, knobs, loop_only, as_json):
-    r, diag = analyze(jitkc, desc, target, knobs)
+def report(jitkc, desc, target, knobs, loop_only, as_json, args=None, wg=None):
+    r, diag = analyze(jitkc, desc, target, knobs, args, wg)
     if r is None:
         print("compile failed: %s" % diag[:800])
         return 1
@@ -1151,6 +2062,8 @@ def report(jitkc, desc, target, knobs, loop_only, as_json):
             if x["cycles"] <= x["floor"]
             else "  CONFLICT x%.2g" % (x["cycles"] / x["floor"])
         )
+        if not x.get("exec_known", True):
+            flag += "  (exec unknown: every lane priced, an upper bound)"
         print(head + " cycles %3d floor %3d%s" % (x["cycles"], x["floor"], flag))
     print("  total %d cycles, floor %d" % (tot, flo))
     return 0
@@ -1164,6 +2077,16 @@ def main():
     ap.add_argument("--knob", action="append", default=[])
     ap.add_argument("--loop-only", action="store_true")
     ap.add_argument(
+        "--arg",
+        action="append",
+        default=[],
+        help="--report: bind a kernel argument (NAME=VALUE, repeatable; hidden arguments by value kind, e.g. "
+        "hidden_group_size_x) for the evaluation",
+    )
+    ap.add_argument(
+        "--wg", help="--report: the workgroup's ids X,Y,Z (default: unknown)"
+    )
+    ap.add_argument(
         "--json", action="store_true", help="--report: the analysis as JSON"
     )
     a = ap.parse_args()
@@ -1172,7 +2095,11 @@ def main():
         jitkc += ".exe"
     if a.report:
         knobs = dict(kv.split("=", 1) for kv in a.knob)
-        return report(jitkc, a.report, a.target, knobs, a.loop_only, a.json)
+        args = {k: int(v, 0) for k, v in (kv.split("=", 1) for kv in a.arg)}
+        wg = tuple(int(x, 0) for x in a.wg.split(",")) if a.wg else None
+        if wg is not None and len(wg) != 3:
+            ap.error("--wg takes X,Y,Z")
+        return report(jitkc, a.report, a.target, knobs, a.loop_only, a.json, args, wg)
     return gate(jitkc)
 
 
