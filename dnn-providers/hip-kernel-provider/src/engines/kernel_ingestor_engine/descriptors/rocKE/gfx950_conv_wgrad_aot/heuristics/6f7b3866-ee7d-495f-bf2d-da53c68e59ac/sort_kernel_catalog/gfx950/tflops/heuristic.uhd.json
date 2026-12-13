@@ -1,6 +1,6 @@
 {
   "version": "1.0",
-  "id": "3be57d6d-d2e0-47d5-a129-bf013d4062b8",
+  "id": "3cb6a101-dcd7-4591-a2ae-554cf4f6d3bb",
   "name": "hipkernel:Gfx950ConvWgradAot (gfx950, 32 contribution(s))",
   "adapter": "mlp_data",
   "features_signature": [
@@ -11,6 +11,7 @@
     "$kernel.dw16",
     "$kernel.epilogue",
     "$kernel.gather_grouped",
+    "$kernel.gpack",
     "$kernel.group_merge",
     "$kernel.grouped",
     "$kernel.kernel_family",
@@ -19,11 +20,16 @@
     "$kernel.lanes_w",
     "$kernel.lds_k_outer",
     "$kernel.one_split",
+    "$kernel.pingpong",
     "$kernel.pipeline",
+    "$kernel.pp_tight",
     "$kernel.prefetch",
     "$kernel.prefetch_addr",
     "$kernel.prefetch_global_regs",
+    "$kernel.q_groups",
     "$kernel.q_tiles",
+    "$kernel.row_tail",
+    "$kernel.row_unroll",
     "$kernel.rows_per_chunk",
     "$kernel.rows_per_seg",
     "$kernel.split_k",
@@ -132,10 +138,10 @@
     "$graph.nodes[0].x.strides[2]",
     "$graph.nodes[0].x.strides[3]"
   ],
-  "features_hash": "sha256:c8274d2599d1f97b",
+  "features_hash": "sha256:de8589f18ecf97ee",
   "trained_against": {
     "ued": {
-      "id": "8d18a72c-f0a8-41d1-b318-83179ba9889b",
+      "id": "6f7b3866-ee7d-495f-bf2d-da53c68e59ac",
       "revision": "1.0"
     },
     "kmd": {
@@ -158,7 +164,7 @@
   },
   "mlp_data": {
     "artifact": "model.bin",
-    "hash": "1d3ffdea8a0957111dd09234fd8ffa3631ae8d30905b7cbb8d5fd17eacd18989"
+    "hash": "228fe288c42df802a6a42bf08467728eef24920f9885b2ebe61565f179ac845f"
   },
   "categorical_encoding": {
     "$kernel.direct_variant": {
