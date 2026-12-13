@@ -157,7 +157,7 @@ def test_the_gfx942_target_is_gfx950s_but_the_windowed_depthwise():
         "direct_depthwise_win"
     }
     assert SPEC_CLASSES[_ARCH] is Gfx942ConvFwdAotSpec
-    assert Gfx942ConvFwdAotSpec.target() is target
+    assert Gfx942ConvFwdAotSpec.TARGET is target
     # The spec adds no field: the KMD is the gfx950 engine's.
     assert [f.name for f in fields(Gfx942ConvFwdAotSpec)] == [
         f.name for f in fields(Gfx950ConvFwdAotSpec)
@@ -174,7 +174,7 @@ def test_every_catalog_instance_is_packageable(catalog):
         directs: dict = {}
         split: dict = {}
         for identity, spec in entries:
-            assert identity.arch == _ARCH and spec.ARCH == _ARCH
+            assert identity.arch == _ARCH and spec.TARGET.arch == _ARCH
             assert identity.llvm_flavor == TARGETS[_ARCH].llvm_flavor
             assert type(spec) is Gfx942ConvFwdAotSpec
             assert spec.identity() == identity
@@ -184,7 +184,7 @@ def test_every_catalog_instance_is_packageable(catalog):
                 split[spec.algorithm] = split.get(spec.algorithm, 0) + 1
             if spec.is_direct:
                 directs[spec.algorithm] = directs.get(spec.algorithm, 0) + 1
-                assert spec.direct_variant in TARGETS[_ARCH].direct_variants
+                assert spec.direct_variant in TARGETS[_ARCH].direct_algorithms.values()
             elif spec.is_merged:
                 merges[spec.group_merge] = merges.get(spec.group_merge, 0) + 1
                 assert (spec.vector_size_a, spec.vector_size_b, spec.vector_size_c) == (
@@ -214,16 +214,16 @@ def test_instances_are_refused_for_the_other_arch(catalog):
                 "is not the stable_hash()" in why
                 or "not an identity of rocKE's gfx950 forward AOT sweep" in why
             ), why
+            # Each engine's predicate and builder take its own spec class only.
             ok, why = supports_gfx942_conv_fwd_aot(_as_gfx950(spec))
-            assert not ok and "requires arch=gfx950" in why, why
+            assert not ok and "expected Gfx942ConvFwdAotSpec" in why, why
             ok, why = supports_gfx942_conv_fwd_aot(spec, arch="gfx950")
             assert not ok and "requires arch=gfx942" in why, why
-            # The gfx950 predicate's default arch is gfx950.
             ok, why = supports_gfx950_conv_fwd_aot(spec)
-            assert not ok and "requires arch=gfx942" in why, why
-            with pytest.raises(ValueError, match="requires arch=gfx942"):
+            assert not ok and "expected Gfx950ConvFwdAotSpec" in why, why
+            with pytest.raises(ValueError, match="expected Gfx950ConvFwdAotSpec"):
                 build_gfx950_conv_fwd_aot(spec)
-            with pytest.raises(ValueError, match="requires arch=gfx950"):
+            with pytest.raises(ValueError, match="expected Gfx942ConvFwdAotSpec"):
                 build_gfx942_conv_fwd_aot(_as_gfx950(spec))
             ok, why = supports_gfx942_conv_fwd_aot_split_reduce(spec)
             assert not ok and "only a split-C instance" in why, why
@@ -309,7 +309,7 @@ def test_gfx950_only_instances_are_refused_on_gfx942():
     windowed = [i for i in gfx950 if i.algorithm == "direct_depthwise_win"]
     assert windowed
     spec, why = gfx942_conv_fwd_aot_spec_for_identity(_relabelled(windowed[0]))
-    assert spec is None and "mfma needs one of ('gfx950',)" in why, why
+    assert spec is None and "'direct_depthwise_win' has no packaged launch" in why, why
 
 
 def test_the_windowed_depthwise_has_no_gfx942_launch():
@@ -324,7 +324,7 @@ def test_the_windowed_depthwise_has_no_gfx942_launch():
         **{field.name: getattr(gfx950, field.name) for field in fields(gfx950)}
     )
     ok, why = supports_gfx942_conv_fwd_aot(twin)
-    assert not ok and "no packaged forward launch of the 'win'" in why, why
+    assert not ok and "direct_variant must be one of" in why and "got 'win'" in why, why
 
 
 def test_kernel_symbols_name_the_arch(catalog):

@@ -108,9 +108,9 @@ def catalog():
 
 
 def _packaged(identities, arch):
-    """``identities`` minus ``arch``'s committed :data:`tool.EXCLUDES`: what the pack
+    """``identities`` minus ``arch``'s committed :func:`tool.excludes_path`: what the pack
     actually ships, the same filtering :func:`tool.main` applies."""
-    excludes = tool.read_excludes(Path(tool.EXCLUDES.format(arch=arch)))
+    excludes = tool.read_excludes(tool.excludes_path(arch))
     return [i for i in identities if tool.identity_label(i) not in excludes]
 
 
@@ -220,7 +220,7 @@ def test_every_catalog_entry_converts(arch_catalog):
     assert tool.validate(catalog, min(16, os.cpu_count() or 1)) == []
     for identity in catalog:
         spec, _ = make_conv_aot_config.instance_spec(identity)
-        assert spec.ARCH == arch
+        assert spec.TARGET.arch == arch
         assert spec.is_direct == (identity["algorithm"] != "implicit_gemm")
 
 
@@ -307,7 +307,7 @@ def _fake_main(tmp_path, monkeypatch, identities, swept=None, arch=tool.ARCH):
         return status, None
     return status, {
         dtype: json.loads(
-            (out / tool.INSTANCE_LIST.format(arch=arch, dtype=dtype)).read_text()
+            (out / tool.instance_list(arch).format(dtype=dtype)).read_text()
         )
         for dtype in tool.DTYPES
     }
@@ -518,7 +518,7 @@ def test_main_applies_a_real_exclude_to_the_dispatcher_source(
     status = tool.main(argv)
     assert status == 0
     written = json.loads(
-        (out / tool.INSTANCE_LIST.format(arch="gfx950", dtype="fp16")).read_text()
+        (out / tool.instance_list("gfx950").format(dtype="fp16")).read_text()
     )
     written_labels = {tool.identity_label(i) for i in written}
     assert dropped_label not in written_labels
@@ -534,7 +534,7 @@ def test_committed_instance_lists_are_what_the_tool_enumerates(
     them: a change to rocKE's list has to regenerate the lists (and the bundle
     make_conv_aot_config.py builds from them)."""
     committed = {
-        dtype: _CONFIGS / tool.INSTANCE_LIST.format(arch=arch, dtype=dtype)
+        dtype: _CONFIGS / tool.instance_list(arch).format(dtype=dtype)
         for dtype in tool.DTYPES
     }
     with committed["fp16"].open() as handle:
@@ -546,5 +546,5 @@ def test_committed_instance_lists_are_what_the_tool_enumerates(
     argv = ["--rocke-root", str(_ROCKE), "--arch", arch, "--output-dir", str(out)]
     assert tool.main(argv + ["--jobs", jobs]) == 0
     for dtype, path in committed.items():
-        written = out / tool.INSTANCE_LIST.format(arch=arch, dtype=dtype)
+        written = out / tool.instance_list(arch).format(dtype=dtype)
         assert written.read_bytes() == path.read_bytes(), dtype

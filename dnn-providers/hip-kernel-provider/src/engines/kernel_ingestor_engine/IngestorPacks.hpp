@@ -242,6 +242,12 @@ FlydslSdpaBwdSplitLaunchDump describeFlydslSdpaBwdSplitLaunchForTesting(
     const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel,
     const std::vector<hipdnnPluginDeviceBuffer_t>& buffers,
     void* workspace);
+/// The engine name gfx1250_conv_fwd_aot.ued.json declares.
+inline constexpr std::string_view GFX1250_CONV_FWD_AOT_ENGINE_NAME = "hipkernel:Gfx1250ConvFwdAot";
+
+/// @see packs/ConvFwdAotNative.cpp
+void registerGfx1250ConvFwdAotSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
+void resetGfx1250ConvFwdAotModuleCache();
 
 /// @see packs/Gfx950AttentionDenseNative.cpp
 void registerGfx950AttentionDenseSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
@@ -291,8 +297,8 @@ void registerGfx942AttentionUnified2DSymbols(
     hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 void resetGfx942AttentionUnified2DModuleCache();
 
-/// @see packs/Gfx950ConvFwdNative.cpp, which serves both forward AOT engines
-/// (hipkernel:Gfx950ConvFwdAot, hipkernel:Gfx942ConvFwdAot)
+/// @see packs/ConvFwdAotNative.cpp, which serves all three forward AOT engines (gfx950,
+/// gfx942 and gfx1250)
 void registerGfx950ConvFwdAotSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 void resetGfx950ConvFwdAotModuleCache();
 void registerGfx942ConvFwdAotSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);

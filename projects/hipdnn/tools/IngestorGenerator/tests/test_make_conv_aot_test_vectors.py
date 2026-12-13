@@ -1,15 +1,21 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""The committed golden test-vector header of hipkernel:Gfx942ConvFwdAot is what
-tools/make_conv_aot_test_vectors.py writes from the committed instance lists and the
-rocKE tree beside them, so the C++ matcher, selection and geometry tests
-(TestGfx942ConvFwdGeometry.cpp) cannot drift from the Python adapter (no compile, no
-GPU)."""
+"""Tests for tools/make_conv_aot_test_vectors.py (``--arch gfx1250``): the committed golden header
+regenerates from the in-tree rocKE.
 
-import json
+hipkernel:Gfx1250ConvFwdAot's C++ port of admission and launch is unit-tested against
+Gfx1250ConvFwdAotTestVectors.hpp (TestGfx1250ConvFwdAotGeometry). The header is written
+from the catalog's instance lists through the packaging adapter's serves and launch plan,
+which are the dispatcher's admission and plan within the packaged bounds. A change to the
+lists, the adapter, the dispatcher or the tool that is not regenerated fails here, rather
+than leaving the committed header to vouch for a port of code that no longer exists.
+"""
+
+from __future__ import annotations
+
 import os
-import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -17,112 +23,131 @@ import pytest
 
 pytest.importorskip("numpy", reason="the rocKE builders need numpy")
 
-_TOOLS = Path(__file__).resolve().parent.parent / "tools"
+_ROOT = Path(__file__).resolve().parents[1]
+_TOOLS = _ROOT / "tools"
 sys.path.insert(0, str(_TOOLS))
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import launch_surface  # noqa: E402
-import make_conv_aot_test_vectors as tool  # noqa: E402
+import make_conv_aot_test_vectors as vectors  # noqa: E402
 
 _REPO = launch_surface.find_repo_root(_TOOLS)
-_PROVIDER = _REPO / "dnn-providers/hip-kernel-provider"
-_ROCKE = _PROVIDER / "rocke"
-_CONFIGS = Path(__file__).resolve().parent.parent / "configs"
-_HEADERS = _PROVIDER / "src/tests/engines/kernel_ingestor_engine/packs"
-_DESCRIPTORS = _PROVIDER / "src/engines/kernel_ingestor_engine/descriptors/rocKE"
-_JOBS = min(16, os.cpu_count() or 1)
-#: check-added-large-files' default limit (.pre-commit-config.yaml lists no exclusion
-#: for the header), which the generated header must stay below.
-_ADDED_FILE_LIMIT = 500 * 1024
-
-#: Each engine whose vectors are committed: its header, and its git-tracked instance
-#: lists.
-_HEADER = {"gfx942": "Gfx942ConvFwdTestVectors.hpp"}
+_ROCKE = _REPO / "dnn-providers" / "hip-kernel-provider" / "rocke"
+_HEADER = (
+    _REPO / "dnn-providers/hip-kernel-provider/src/tests/engines/kernel_ingestor_engine"
+    "/packs/Gfx1250ConvFwdAotTestVectors.hpp"
+)
+_INSTANCES = [
+    _ROOT / "configs" / f"gfx1250_conv_fwd_aot_{dtype}.instances.json"
+    for dtype in ("fp16", "bf16")
+]
 
 
-def _instances(arch):
-    return [
-        _CONFIGS / f"{arch}_conv_fwd_aot_{dtype}.instances.json"
-        for dtype in ("fp16", "bf16")
+def _run(*args: str, cwd: Path = _ROOT) -> subprocess.CompletedProcess:
+    # Nothing here needs a GPU.
+    env = dict(os.environ, HIP_VISIBLE_DEVICES="-1")
+    tool = _TOOLS / "make_conv_aot_test_vectors.py"
+    return subprocess.run(
+        [sys.executable, str(tool), "--rocke-root", str(_ROCKE), *args],
+        env=env,
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+    )
+
+
+def _text(path: Path) -> str:
+    # A Windows checkout may hold the committed header with CRLF; the tool writes LF.
+    return path.read_bytes().decode("utf-8").replace("\r\n", "\n")
+
+
+def test_the_golden_header_regenerates_from_the_in_tree_adapter(tmp_path):
+    missing = sorted(str(p) for p in _INSTANCES if not p.exists())
+    if missing:
+        pytest.skip(
+            "DVC-tracked instance list(s) not pulled, run `dvc pull` in "
+            f"{_ROOT / 'configs'}: {missing}"
+        )
+    out = tmp_path / _HEADER.name
+    result = _run(
+        "--instances",
+        *map(str, _INSTANCES),
+        "--header",
+        str(out),
+        "--problems-from-header",
+        str(_HEADER),
+    )
+    assert result.returncode == 0, result.stderr
+    assert _text(out) == _text(_HEADER), (
+        f"{_HEADER.name} no longer matches rocKE's adapter: regenerate it with "
+        "make_conv_aot_test_vectors.py --arch gfx1250 --instances <lists> --header <it> "
+        "--problems-from-header <it>"
+    )
+
+
+def test_the_header_pins_the_arch_limits_and_budgets_the_port_restates():
+    """The unit test static_asserts the C++ port against these; they must be rocKE's
+    own values (arch_specs.json, the builders' VGPR budgets), not hand copies."""
+    import argparse
+
+    sys.path[:0] = [
+        str(_ROCKE / "library"),
+        str(_ROCKE / "platform" / "python"),
     ]
+    facts = vectors._arch_facts(argparse.Namespace(rocke_root=_ROCKE))
+    text = _text(_HEADER)
+    assert facts
+    for name, value, _ in facts:
+        assert f"inline constexpr int64_t {name} = {value};" in text, name
 
 
-@pytest.mark.parametrize("arch", sorted(_HEADER))
-def test_the_committed_vectors_are_what_the_tool_writes(arch, tmp_path, monkeypatch):
-    header = _HEADER[arch]
-    instances = _instances(arch)
-    # Identities embed the LLVM flavor: lower as the lists were committed.
-    flavor = json.loads(instances[0].read_text())[0]["llvm_flavor"]
-    monkeypatch.setenv("ROCKE_LLVM_FLAVOR", flavor)
-    before = list(sys.path)
-    try:
-        out = tmp_path / header
-        argv = ["--rocke-root", str(_ROCKE), "--output", str(out)]
-        argv += ["--jobs", str(_JOBS), "--instances"] + [str(p) for p in instances]
-        assert tool.main(argv) == 0
-    finally:
-        sys.path[:] = before
-    # Text, both UTF-8: the header's (c) sign is not ASCII, and a checkout's line endings
-    # do not matter.
-    written = out.read_text(encoding="utf-8")
-    assert written == (_HEADERS / header).read_text(
-        encoding="utf-8"
-    ), f"{header} is stale: regenerate it with tools/make_conv_aot_test_vectors.py"
+def test_problems_from_header_reads_back_the_recorded_set():
+    problems = vectors.problems_from_header(_HEADER)
+    text = _HEADER.read_text(encoding="utf-8")
+    declared = int(
+        text.split("std::array<std::array<int32_t, 15>, ", 1)[1].split(">", 1)[0]
+    )
+    assert len(problems) == declared
+    assert {p["dtype"] for p in problems} == {"fp16", "bf16"}
+    assert all(p["N"] >= 1 and p["G"] >= 1 for p in problems)
 
 
-@pytest.mark.parametrize("arch", sorted(_HEADER))
-def test_the_committed_vectors_stay_below_the_added_file_limit(arch):
-    assert (_HEADERS / _HEADER[arch]).stat().st_size < _ADDED_FILE_LIMIT
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("--header", "h.hpp", "--out", "o.jsonl"),
+        ("--out", "o.jsonl", "--synthetic", "2"),
+        ("--header", "h.hpp", "--per-kernel", "3"),
+        ("--out", "o.jsonl", "--problems-from-header", "h.hpp"),
+        ("--header", "h.hpp", "--problems-from-header", "h.hpp", "--shapes", "s.txt"),
+        (),
+    ],
+)
+def test_the_tool_rejects_conflicting_options(tmp_path, args):
+    result = _run("--instances", *map(str, _INSTANCES), *args, cwd=tmp_path)
+    assert result.returncode == 2, result.stderr
+    assert not any(tmp_path.iterdir()), "a rejected invocation wrote output"
 
 
-@pytest.mark.parametrize("arch", sorted(_HEADER))
-def test_the_vectors_state_the_shipped_kmd(arch):
-    # The header lists every KMD field in the shipped descriptor's order, types and
-    # defaults, so the C++ builds the metadata the engine loads.
-    (kmd,) = (_DESCRIPTORS / f"{arch}_conv_fwd_aot").glob("*.kmd.json")
-    shipped = [
-        {k: field[k] for k in ("name", "type", "default_value") if k in field}
-        for field in json.loads(kmd.read_text())["fields"]
-    ]
-    assert tool.kmd_fields() == shipped
-
-
-#: A catalogInstances() row: its dtype; a servedMatrix() row: its dtype and served bits.
-_INSTANCE_ROW = re.compile(r'^\s*\{"(\w+)", "[^"]*"\},$', re.M)
-_SERVED_ROW = re.compile(
-    r'^\s*\{\{[-\d, ]+\}, "(\w+)", "([0-9a-f]*)", "[0-9a-f]*", \d+ULL\},$', re.M
+_SHAPE_ARGS = (
+    "-n 2 -c 64 -H 28 -W 28 -k 128 -y 3 -x 3 -p 1 -q 1 -u 1 -v 1 -l 1 -j 1 -g 1"
 )
 
 
-@pytest.mark.parametrize("arch", sorted(_HEADER))
-def test_every_shipped_instance_serves_some_problem_of_the_vectors(arch):
-    # Each instance's admission and launch plan is compared with the engine's, not only
-    # its refusals: some row has its served bit.
-    text = (_HEADERS / _HEADER[arch]).read_text(encoding="utf-8")
-    counts = {}
-    for dtype in _INSTANCE_ROW.findall(text):
-        counts[dtype] = counts.get(dtype, 0) + 1
-    rows = _SERVED_ROW.findall(text)
-    assert counts and rows
-    for dtype, count in counts.items():
-        served = [False] * count
-        for row_dtype, bits in (r for r in rows if r[0] == dtype):
-            assert len(bits) == -(-count // 4)
-            for i in range(count):
-                served[i] = served[i] or bool(int(bits[i // 4], 16) >> (3 - i % 4) & 1)
-        unserved = [i for i, ok in enumerate(served) if not ok]
-        assert not unserved, f"{dtype} instances no problem serves: {unserved}"
+def test_parse_shapes_reads_fp16_and_bf16_lines(tmp_path):
+    shapes = tmp_path / "shapes.txt"
+    shapes.write_text(f"# comment\nconvfp16 {_SHAPE_ARGS}\nconvbfp16 {_SHAPE_ARGS}\n")
+    problems = vectors._parse_shapes(shapes)
+    assert [p["dtype"] for p in problems] == ["fp16", "bf16"]
+    assert problems[0] == dict(
+        N=2, C=64, K=128, H=28, W=28, Y=3, X=3, G=1, sh=1, sw=1, ph=1, pw=1, dh=1, dw=1,
+        dtype="fp16",
+    )  # fmt: skip
 
 
-def test_hex_bits_put_the_first_instance_in_the_top_bit():
-    assert tool.hex_bits([True]) == "8"
-    assert tool.hex_bits([False, True, False, True, True]) == "58"
-    assert tool.hex_bits([]) == ""
-
-
-def test_without_rocke_root_the_tool_binds_the_in_repo_tree(tmp_path, monkeypatch):
-    from test_make_conv_dgrad_aot_config import _bound_root
-
-    argv = ["--instances", str(tmp_path / "x.json"), "--output", str(tmp_path / "o")]
-    root = _bound_root(monkeypatch, tool, "_bind_rocke", argv, binder=tool._cfg)
-    assert root.resolve() == _ROCKE.resolve()
+@pytest.mark.parametrize("prefix", ["conv", "convint8", "convfp32"])
+def test_parse_shapes_rejects_a_dtype_it_cannot_record(tmp_path, prefix):
+    # The header records only fp16 or bf16; any other conv line must not land as fp16.
+    shapes = tmp_path / "shapes.txt"
+    shapes.write_text(f"convfp16 {_SHAPE_ARGS}\n{prefix} {_SHAPE_ARGS}\n")
+    with pytest.raises(ValueError, match="unrecognised dtype prefix"):
+        vectors._parse_shapes(shapes)

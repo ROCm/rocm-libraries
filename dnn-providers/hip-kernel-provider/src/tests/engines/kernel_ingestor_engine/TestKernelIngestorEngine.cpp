@@ -778,6 +778,7 @@ TEST(TestKernelIngestorEngine, EveryHandlerReportsSupportsSavingExactlyWhenItSav
         "hipkernel.gfx942_attention_unified_2d.dispatch",
         "hipkernel.gfx950_conv_fwd_aot.dispatch",
         "hipkernel.gfx942_conv_fwd_aot.dispatch",
+        "hipkernel.gfx1250_conv_fwd_aot.dispatch",
         "hipkernel.gfx942_attention_dense.dispatch",
         "hipkernel.gfx1151_wmma_attention.dispatch",
         "hipkernel.gfx1151_wmma_attention_decode.dispatch",

@@ -1,22 +1,24 @@
 #!/usr/bin/env python3
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Build the rocKE forward-conv AOT instance lists a hipkernel forward pack ships.
+"""Build the rocKE forward-conv AOT instance lists a hipkernel pack ships.
 
 One tool for every forward engine of the rocKE adapter's ``TARGETS``, chosen by
-``--arch`` (gfx950 by default, or gfx942). The catalog is exactly what rocKE's own
-forward dispatcher lists for the architecture (its registered list,
-``dispatch/grouped_convolution_instances/<arch>_fwd.json``, read with
-:func:`read_dispatcher_instances`): the dispatcher is the single source of truth for
-which forward instances of the architecture exist, and its engine ships every one of
-them as AOT. Pass
+``--arch`` (gfx950 by default, gfx942 or gfx1250; ``make_conv_aot_config.arches``).
+The rest of this docstring describes gfx950, which gfx942 follows with its own
+dispatcher list and file names; gfx1250 differs where it says so.
+
+The catalog is exactly what rocKE's own forward dispatcher lists
+(:data:`DISPATCHER_INSTANCE_LIST`, ``dispatch/grouped_convolution_instances/
+gfx950_fwd.json``): the dispatcher is the single source of truth for which gfx950
+forward instances exist, and this engine ships every one of them as AOT. Pass
 ``--labels`` (one ``KernelIdentity.label()`` per line) to build from a curated
 subset instead -- a one-off override, not the normal path. Implicit-GEMM entries
 must be identities of the AOT sweep grid (``kernels/conv/aot_jobs.py``, enumerated
 by ``benchmarks/common/kernel_sweep.py``) and direct entries identities of the
 direct sweep grid (``kernels/conv/direct_aot_jobs.py``, enumerated by
-``benchmarks/common/direct_kernel_sweep.py``), for the architecture, forward, fp16 or
-bf16. Every entry must also convert: an identity ``make_conv_aot_config.py`` refuses,
+``benchmarks/common/direct_kernel_sweep.py``), for gfx950, forward, fp16 or bf16.
+Every entry must also convert: an identity ``make_conv_aot_config.py`` refuses,
 because the packaged launch does not run it, fails the run. Nothing is dropped
 silently.
 
@@ -28,7 +30,9 @@ Which instance serves a given problem, and which serving instances run, is decid
 at runtime, not here.
 
 The output is one JSON list per dtype (:data:`INSTANCE_LIST`), one identity per
-line, ordered by family (implicit GEMM first), then ``stable_hash``. Each entry
+line, ordered by family (implicit GEMM first), then ``stable_hash``; a gfx1250 list
+keeps the dispatcher list's order instead, which is that catalog's priority order
+(``make_conv_aot_config.priorities``). Each entry
 is compact (:func:`compact_identity`): the ``KernelIdentity`` fields without a
 plain default, plus every field that differs from its default;
 ``KernelIdentity.from_dict`` restores the rest, so the entry keeps its
@@ -39,15 +43,24 @@ plain default, plus every field that differs from its default;
         --rocke-root "$ROCKE" --output-dir configs
     ROCKE_LLVM_FLAVOR=llvm22 python tools/enumerate_conv_aot_instances.py \\
         --arch gfx942 --rocke-root "$ROCKE" --output-dir configs
+    ROCKE_LLVM_FLAVOR=llvm24 python tools/enumerate_conv_aot_instances.py \\
+        --arch gfx1250 --rocke-root "$ROCKE" --output-dir configs
 """
 
 from __future__ import annotations
 
 import argparse
 import collections
-import os
 import sys
 from pathlib import Path
+
+ARCH = "gfx950"
+DTYPES = ("fp16", "bf16")
+
+#: File name of one dtype's instance list (gfx950's; :func:`instance_list` for
+#: another arch). One file per dtype keeps each below the 50 MB a source host
+#: accepts.
+INSTANCE_LIST = "gfx950_conv_fwd_aot_{dtype}.instances.json"
 
 _HERE = Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
@@ -55,27 +68,33 @@ if str(_HERE) not in sys.path:
 
 import conv_aot_common as _common  # noqa: E402
 
-#: The default architecture. The ones with a forward engine are the adapter's
-#: ``TARGETS`` (``make_conv_aot_config.arches``), read once rocKE is bound.
-ARCH = _common.ARCH
-DTYPES = _common.DTYPES
+DEFAULT_OUTPUT_DIR = _HERE.parent / "configs"
 
-#: File name of one architecture's and dtype's instance list. One file per dtype
-#: keeps each below the 50 MB a source host accepts.
-INSTANCE_LIST = "{arch}_conv_fwd_aot_{dtype}.instances.json"
+#: rocKE's own forward dispatcher instance list, relative to --rocke-root: the
+#: default source of the catalog (every instance it lists, none it doesn't).
+DISPATCHER_INSTANCE_LIST = Path(
+    "library/dispatch/grouped_convolution_instances/gfx950_fwd.json"
+)
 
-DEFAULT_OUTPUT_DIR = _common.DEFAULT_OUTPUT_DIR
+#: Known-bug exclusions: instances rocKE registers that this pack must not ship,
+#: each with a reason. JSON list of ``{"label": ..., "reason": ...}``; absent
+#: file means no exclusions.
+EXCLUDES = DEFAULT_OUTPUT_DIR / "gfx950_conv_fwd_aot.excludes.json"
 
-#: The folder of rocKE's own dispatcher instance lists, relative to --rocke-root.
-#: An architecture's forward list in it (the file rocKE registers for
-#: ``(arch, "fwd")``) is the default source of its catalog: every instance it
-#: lists, none it doesn't.
-DISPATCHER_INSTANCE_DIR = Path("library/dispatch/grouped_convolution_instances")
 
-#: Known-bug exclusions of an architecture: instances rocKE registers that its pack
-#: must not ship, each with a reason. JSON list of ``{"label": ..., "reason": ...}``;
-#: absent file means no exclusions.
-EXCLUDES = str(DEFAULT_OUTPUT_DIR / "{arch}_conv_fwd_aot.excludes.json")
+def instance_list(arch: str = ARCH) -> str:
+    """The file name of one of ``arch``'s per-dtype lists (``{dtype}`` left in)."""
+    return f"{arch}_conv_fwd_aot_{{dtype}}.instances.json"
+
+
+def dispatcher_instance_list(arch: str = ARCH) -> Path:
+    """rocKE's forward dispatcher list of ``arch``, relative to --rocke-root."""
+    return DISPATCHER_INSTANCE_LIST.with_name(f"{arch}_fwd.json")
+
+
+def excludes_path(arch: str = ARCH) -> Path:
+    """``arch``'s known-bug exclusion list (absent: none)."""
+    return DEFAULT_OUTPUT_DIR / f"{arch}_conv_fwd_aot.excludes.json"
 
 
 _bind_rocke = _common.bind_rocke
@@ -116,15 +135,6 @@ def read_labels(path: Path) -> list:
     return identities
 
 
-def dispatcher_instance_list(arch: str = ARCH) -> Path:
-    """rocKE's forward dispatcher list of ``arch``, relative to --rocke-root: the file
-    rocKE registers for ``(arch, "fwd")`` in :data:`DISPATCHER_INSTANCE_DIR`. rocKE
-    must already be bound (:func:`_bind_rocke`)."""
-    from dispatch.grouped_convolution import _INSTANCE_LISTS
-
-    return DISPATCHER_INSTANCE_DIR / _INSTANCE_LISTS[(arch, "fwd")]
-
-
 def read_dispatcher_instances(rocke_root: Path, arch: str = ARCH) -> list:
     """Every identity rocKE's own forward dispatcher lists for ``arch``
     (:func:`dispatcher_instance_list`), as dicts, in the list's on-disk order."""
@@ -136,24 +146,31 @@ def read_dispatcher_instances(rocke_root: Path, arch: str = ARCH) -> list:
 
 def read_rocke_catalog(direction: str, arch: str = ARCH) -> list:
     """rocKE's own registered instances of ``(arch, direction)``, as dicts, in
-    rocKE's on-disk order (``conv_aot_common.read_rocke_catalog``). rocKE must
-    already be bound (:func:`_bind_rocke`)."""
+    rocKE's on-disk order (for fwd, the list's priority order; see
+    ``dispatch.grouped_convolution``'s module docstring). rocKE must already be
+    bound (:func:`_bind_rocke`)."""
     return _common.read_rocke_catalog(direction, arch=arch)
 
 
 #: ``label -> reason`` of :data:`EXCLUDES`-style instances; ``{}`` when ``path``
 #: does not exist. Shared with the dgrad tool (``conv_aot_common.py``).
 read_excludes = _common.read_excludes
-#: 0 when this process lowers the LLVM flavor the catalog is named for, else an
-#: error naming ``ROCKE_LLVM_FLAVOR``. Shared with the dgrad tool.
-check_flavor = _common.check_flavor
 
 
 def sweep_hashes(dtype: str, jobs: int, arch: str = ARCH) -> set:
     """``stable_hash`` of every valid forward identity of rocKE's implicit-GEMM AOT
-    grid and of its direct grid for ``arch``, for ``dtype``."""
+    grid and of its direct grid for ``arch``, for ``dtype``, under this process's
+    LLVM flavor.
+
+    The direct grid's pool workers name their identities for the flavor *they*
+    resolve, which a reused worker pool (``forkserver``) may have fixed under another
+    ``ROCKE_LLVM_FLAVOR``; each identity is restamped with this process's flavor so
+    the answer does not depend on the pool."""
+    from dataclasses import replace
+
     from benchmarks.common import kernel_sweep
     from benchmarks.common.direct_kernel_sweep import enumerate_direct_jobs
+    from kernels.conv.kernel_identity import current_llvm_flavor
     from rocke.core.arch import ArchTarget
 
     target = ArchTarget.from_gfx(arch)
@@ -163,15 +180,20 @@ def sweep_hashes(dtype: str, jobs: int, arch: str = ARCH) -> set:
     direct = enumerate_direct_jobs(
         arch=arch, target=target, directions=("fwd",), dtype=dtype, jobs=jobs
     )
-    return {job.identity.stable_hash() for job in [*implicit, *direct]}
+    flavor = current_llvm_flavor()
+    return {
+        replace(job.identity, llvm_flavor=flavor).stable_hash()
+        for job in [*implicit, *direct]
+    }
 
 
 stable_hash = _common.stable_hash
 
 
-def validate(identities: list, jobs: int = 1) -> list:
-    """``(stable_hash, reason)`` for each identity the converter rejects."""
-    converted = _converter().instance_specs(identities, jobs)
+def validate(identities: list, jobs: int = 1, arch: str | None = None) -> list:
+    """``(stable_hash, reason)`` for each identity the converter rejects (as an
+    instance of ``arch``, by default of each identity's own architecture)."""
+    converted = _converter().instance_specs(identities, jobs, arch)
     return [
         (stable_hash(identity), reason)
         for identity, (spec, reason) in zip(identities, converted)
@@ -181,6 +203,11 @@ def validate(identities: list, jobs: int = 1) -> list:
 
 compact_identity = _common.compact_identity
 write_instances = _common.write_instances
+
+
+#: 0 when this process lowers the LLVM flavor the catalog is named for, else an
+#: error naming ``ROCKE_LLVM_FLAVOR``. Shared with the dgrad tool.
+check_flavor = _common.check_flavor
 
 
 def main(argv=None) -> int:
@@ -202,49 +229,48 @@ def main(argv=None) -> int:
         type=Path,
         default=None,
         help="A curated subset override, one KernelIdentity label per line "
-        "(default: every instance rocKE's forward dispatcher of the architecture, "
-        f"{DISPATCHER_INSTANCE_DIR}/<arch>_fwd.json, lists).",
+        "(default: every instance rocKE's forward dispatcher list of --arch "
+        f"lists, {DISPATCHER_INSTANCE_LIST} for gfx950).",
     )
     parser.add_argument(
         "--excludes",
         type=Path,
         default=None,
-        help="Known-bug exclusions (JSON list of "
-        '{"label": ..., "reason": ...}; default: '
-        f"{EXCLUDES}; absent file means none). Applied to the dispatcher source "
-        "only, after --labels already picked its own subset.",
+        help=f"Known-bug exclusions ({EXCLUDES.name}-style: JSON list of "
+        '{"label": ..., "reason": ...}; default: <arch>_conv_fwd_aot.excludes.json '
+        "beside the lists). Applied to the dispatcher source only, after --labels "
+        "already picked its own subset.",
     )
     parser.add_argument(
         "--output-dir",
         type=Path,
         default=DEFAULT_OUTPUT_DIR,
-        help=f"Folder for the per-dtype lists ({INSTANCE_LIST}; default: "
+        help=f"Folder for the per-dtype lists ({instance_list('<arch>')}; default: "
         "%(default)s).",
     )
     parser.add_argument(
         "--jobs",
         type=int,
-        default=os.cpu_count() or 1,
+        default=_common.default_jobs(),
         help="Worker processes (default: %(default)s).",
     )
     args = parser.parse_args(argv)
     arch = args.arch
-    if args.excludes is None:
-        args.excludes = Path(EXCLUDES.format(arch=arch))
+    excludes_file = args.excludes if args.excludes is not None else excludes_path(arch)
     _bind_rocke(args.rocke_root)
     _converter().check_arch(parser, arch)
+    ordered = _converter().ARCHES[arch].ordered
 
+    source = args.labels if args.labels is not None else dispatcher_instance_list(arch)
     try:
         if args.labels is not None:
-            source = args.labels
             listed = read_labels(args.labels)
         else:
-            source = dispatcher_instance_list(arch)
             listed = read_dispatcher_instances(args.rocke_root, arch)
-            excludes = read_excludes(args.excludes)
+            excludes = read_excludes(excludes_file)
             if excludes:
                 listed = _common.apply_excludes(
-                    listed, excludes, args.excludes, f"rocKE's {arch} fwd dispatcher"
+                    listed, excludes, excludes_file, f"rocKE's {arch} fwd dispatcher"
                 )
                 if listed is None:
                     return 1
@@ -279,7 +305,7 @@ def main(argv=None) -> int:
                     file=sys.stderr,
                 )
                 failed = True
-        for instance_id, reason in validate(identities, args.jobs):
+        for instance_id, reason in validate(identities, args.jobs, arch):
             print(f"unsupported instance {instance_id}: {reason}", file=sys.stderr)
             failed = True
         families = collections.defaultdict(list)
@@ -288,13 +314,17 @@ def main(argv=None) -> int:
             families[implicit].append((stable_hash(identity), identity))
         implicit, direct = sorted(families[True]), sorted(families[False])
         print(f"{dtype:6s} {len(implicit):8d} {len(direct):6d}")
-        lists[dtype] = [i for _, i in implicit] + [i for _, i in direct]
+        if ordered:
+            # The dispatcher list's own order: the catalog's priority order.
+            lists[dtype] = identities
+        else:
+            lists[dtype] = [i for _, i in implicit] + [i for _, i in direct]
     if failed:
         print("unsupported catalog entries; nothing written", file=sys.stderr)
         return 1
     args.output_dir.mkdir(parents=True, exist_ok=True)
     for dtype, identities in lists.items():
-        path = args.output_dir / INSTANCE_LIST.format(arch=arch, dtype=dtype)
+        path = args.output_dir / instance_list(arch).format(dtype=dtype)
         write_instances(path, identities)
         print(f"{len(identities)} instance(s) written to {path}")
     return 0

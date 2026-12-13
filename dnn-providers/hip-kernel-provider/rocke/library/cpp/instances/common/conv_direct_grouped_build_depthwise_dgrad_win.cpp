@@ -710,6 +710,14 @@ static bool
                             u,
                             ROCKE_DW_DGRAD_WIN_MAX_UNROLL);
     }
+    {
+        /* Grid Z = n_tiles * h_tiles (grid()): images (w_fold per tile in the
+         * MFMA form) times the row tiles of H. */
+        const long long n_tiles = spec->mfma ? rocke_ceil_div(p->N, spec->w_fold) : (long long)p->N;
+        const long long h_tiles = rocke_ceil_div(p->H, spec->block_h);
+        if(rocke_dconv_grid_z_reason(n_tiles * h_tiles, reason, cap))
+            return false;
+    }
     return true;
 }
 

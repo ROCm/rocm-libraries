@@ -28,7 +28,7 @@
  *        derives for each serving instance (grids, blocks, kernel arguments, batch split,
  *        workspace) folds to the adapter's digest (a few compared in full). The golden
  *        vectors are Gfx942ConvFwdTestVectors.hpp, which
- *        tools/make_conv_aot_test_vectors.py wrote from convolution_forward.py.
+ *        tools/make_conv_aot_selection_vectors.py wrote from convolution_forward.py.
  *        Host-only.
  */
 namespace
@@ -329,7 +329,7 @@ TEST(TestGfx942ConvFwdGeometry, PlansMatchTheAdapterOverTheCatalog)
 {
     // Every catalog instance of the problem's dtype through the geometry: the same
     // instances launch, and their plans fold to the adapter's digest. On a digest
-    // mismatch, FullPlansMatchTheAdapter or make_conv_aot_test_vectors.py's plan_values
+    // mismatch, FullPlansMatchTheAdapter or make_conv_aot_selection_vectors.py's plan_values
     // name the values.
     Mismatches mismatches;
     std::map<std::string, size_t> servedByKind;

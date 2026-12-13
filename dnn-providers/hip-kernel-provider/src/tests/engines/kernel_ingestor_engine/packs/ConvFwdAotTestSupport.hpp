@@ -28,7 +28,7 @@
 /// problem as hipDNN graph tensors and a node, an instance as make_conv_aot_config.py
 /// packages it (the kpack kernel the descriptor loader delivers), a wave64 device of any
 /// architecture, and each engine's native symbols and binding tokens. The engines share
-/// their hooks (Gfx950ConvFwdNative.cpp); only the device they accept and the names
+/// their hooks (ConvFwdAotNative.cpp); only the device they accept and the names
 /// differ. The tables the IngestorGenerator tests parse stay in each suite.
 namespace hip_kernel_provider::kernel_ingestor_engine::conv_fwd_aot_test
 {

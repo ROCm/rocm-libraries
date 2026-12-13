@@ -14,7 +14,7 @@
 #include <gtest/gtest.h>
 #include <hipdnn_plugin_sdk/ingestor/NativeRegistry.hpp>
 
-#include "engines/kernel_ingestor_engine/packs/Gfx950ConvFwdAotSelection.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvFwdAotSelection.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/ConvFwdAotTestSupport.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/IngestorPackTestSupport.hpp"
 
@@ -36,7 +36,7 @@ namespace
 using namespace hip_kernel_provider::kernel_ingestor_engine::testing;
 using namespace hipdnn_plugin_sdk::ingestor;
 using namespace hip_kernel_provider::kernel_ingestor_engine::conv_fwd_aot_test;
-namespace conv = hip_kernel_provider::kernel_ingestor_engine::gfx950_conv_fwd;
+namespace conv = hip_kernel_provider::kernel_ingestor_engine::conv_fwd_aot;
 
 /// One implicit-GEMM instance of the gfx942 catalog (fp16, grouped) and its merge degree:
 /// a group-merged instance records its derived widths as 0.

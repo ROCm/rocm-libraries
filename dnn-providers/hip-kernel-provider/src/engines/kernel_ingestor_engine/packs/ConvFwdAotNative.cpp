@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <set>
@@ -24,6 +25,7 @@
 #include <hipdnn_plugin_sdk/ArchMatch.hpp>
 #include <hipdnn_plugin_sdk/PluginDeviceBuffers.hpp>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
+#include <hipdnn_plugin_sdk/PluginLogging.hpp>
 #include <hipdnn_plugin_sdk/ingestor/IKernelDispatchHandler.hpp>
 #include <hipdnn_plugin_sdk/ingestor/KernelDefinition.hpp>
 #include <hipdnn_plugin_sdk/ingestor/MatchContext.hpp>
@@ -36,34 +38,47 @@
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/LaunchKernelDefinition.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotGraphPredicates.hpp"
-#include "engines/kernel_ingestor_engine/packs/Gfx950ConvFwdAotSelection.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvFwdAotSelection.hpp"
+#include "engines/kernel_ingestor_engine/packs/Gfx1250ConvFwdGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/Gfx950ConvFwdGeometry.hpp"
 
+/**
+ * @file ConvFwdAotNative.cpp
+ * @brief hipkernel:Gfx950ConvFwdAot, hipkernel:Gfx942ConvFwdAot and hipkernel:Gfx1250ConvFwdAot:
+ * rocKE's shape-generic forward-convolution AOT instances.
+ *
+ * One native pack for the three engines, as ConvDgradAotNative.cpp is for dgrad: the graph
+ * match, the kernel matcher, the candidate filter, the score and the dispatch are written
+ * once over an Engine (its arch, wave size, symbols and tokens). What differs is how a
+ * kernel's metadata decodes into an instance and how that instance admits and launches a
+ * problem: on gfx950 and gfx942 conv::AotInstance and conv::DirectInstance
+ * (Gfx950ConvFwdGeometry.hpp; the gfx942 engine shares gfx950's decoding and launch rules
+ * and refuses only the gfx950-only windowed depthwise kernel, Engine::windowedDepthwise),
+ * on gfx1250 a gfx1250_conv_fwd::CatalogKernel (Gfx1250ConvFwdGeometry.hpp, the port of
+ * rocKE's dispatcher for that arch's instance list). Both launch through rocKE's two
+ * forward conv ABIs (conv_abi.py), so one dispatch handler runs both.
+ */
 namespace hip_kernel_provider::kernel_ingestor_engine
 {
 
 using namespace hipdnn_plugin_sdk::ingestor;
 namespace data_objects = hipdnn_flatbuffers_sdk::data_objects;
 namespace conv = gfx950_conv_fwd;
+namespace sel = conv_fwd_aot;
+namespace gfx1250 = gfx1250_conv_fwd;
 
 namespace
 {
 
-/// One forward AOT engine this file serves (hipkernel:Gfx950ConvFwdAot,
-/// hipkernel:Gfx942ConvFwdAot): its architecture and wave size, the prefix of its error
-/// messages, the native symbols its descriptors name, its binding tokens and its kpack
-/// module cache. The hooks are templates over it. problemToken carries the whole matched
-/// problem, so a kernel matcher reads it from what graph_match bound instead of walking
-/// the graph again for every kernel (problemTokenValues() order); it is private (`_`),
-/// since the graph features already describe the problem.
+/// One forward AOT engine of this pack: the device it runs on and the names it registers.
 struct Engine
 {
     std::string_view arch;
     int64_t waveSize;
+    std::string_view name;
     /// Whether the engine launches direct_depthwise_win: its Toeplitz MFMA form is
     /// gfx950-only, so the gfx942 engine refuses a win kernel its packs might carry.
     bool windowedDepthwise;
-    std::string_view messagePrefix;
     std::string_view graphMatcherSymbol;
     std::string_view kernelMatcherSymbol;
     std::string_view scoreSymbol;
@@ -73,14 +88,17 @@ struct Engine
     std::string_view xToken;
     std::string_view wToken;
     std::string_view yToken;
+    /// The whole matched problem, so a kernel matcher reads it from what graph_match bound
+    /// instead of walking the graph again for every kernel: problemTokenValues() order.
+    /// Private (`_`): the graph features already describe the problem, so it is no feature.
     std::string_view problemToken;
     compilation::KpackModuleCache& (*moduleCache)();
 };
 
 constexpr Engine GFX950_ENGINE{"gfx950",
                                64,
+                               "hipkernel:Gfx950ConvFwdAot",
                                true,
-                               "gfx950_conv_fwd",
                                "hipkernel.gfx950_conv_fwd_aot.graph_match",
                                "hipkernel.gfx950_conv_fwd_aot.kernel_match",
                                "hipkernel.gfx950_conv_fwd_aot.score",
@@ -93,8 +111,8 @@ constexpr Engine GFX950_ENGINE{"gfx950",
                                &gfx950ConvFwdAotKpackModuleCache};
 constexpr Engine GFX942_ENGINE{"gfx942",
                                64,
+                               "hipkernel:Gfx942ConvFwdAot",
                                false,
-                               "gfx942_conv_fwd",
                                "hipkernel.gfx942_conv_fwd_aot.graph_match",
                                "hipkernel.gfx942_conv_fwd_aot.kernel_match",
                                "hipkernel.gfx942_conv_fwd_aot.score",
@@ -105,6 +123,27 @@ constexpr Engine GFX942_ENGINE{"gfx942",
                                "gfx942_conv_fwd.y.uid",
                                "_gfx942_conv_fwd.problem",
                                &gfx942ConvFwdAotKpackModuleCache};
+/// gfx1250 ships no split-C kernel, so it registers no split-C dispatch.
+constexpr Engine GFX1250_ENGINE{"gfx1250",
+                                32,
+                                "hipkernel:Gfx1250ConvFwdAot",
+                                false,
+                                "hipkernel.gfx1250_conv_fwd_aot.graph_match",
+                                "hipkernel.gfx1250_conv_fwd_aot.kernel_match",
+                                "hipkernel.gfx1250_conv_fwd_aot.score",
+                                "hipkernel.gfx1250_conv_fwd_aot.dispatch",
+                                "",
+                                "gfx1250_conv_fwd_aot.x.uid",
+                                "gfx1250_conv_fwd_aot.w.uid",
+                                "gfx1250_conv_fwd_aot.y.uid",
+                                "_gfx1250_conv_fwd_aot.problem",
+                                &gfx1250ConvFwdAotKpackModuleCache};
+
+/// Whether @p engine is the gfx1250 one, whose instances are gfx1250_conv_fwd kernels.
+constexpr bool isGfx1250(const Engine& engine)
+{
+    return engine.waveSize == GFX1250_ENGINE.waveSize && engine.arch == GFX1250_ENGINE.arch;
+}
 
 struct Binding
 {
@@ -205,16 +244,13 @@ std::optional<MatchedProblem>
     return MatchedProblem{binding, problem, *geometry, dtype, std::move(chunks), false};
 }
 
-/// The graph @p engine serves on this device: one convolution forward node on the
-/// engine's architecture at its wave size (the rest of the contract is the same for
-/// every forward AOT engine).
-std::optional<MatchedProblem> matchProblem(const Engine& engine, const MatchContext& context)
+template <const Engine& E>
+std::optional<MatchedProblem> matchProblem(const MatchContext& context)
 {
     if(!context.graph.isValid() || context.graph.getGraph().is_override_shape_enabled()
-       || !hipdnn_plugin_sdk::archMatches(context.deviceProperties.gcnArchName,
-                                          std::string(engine.arch),
-                                          hipdnn_plugin_sdk::ArchMatchMode::PREFIX)
-       || context.deviceProperties.warpSize != engine.waveSize || context.graph.nodeCount() != 1)
+       || !hipdnn_plugin_sdk::archMatches(
+           context.deviceProperties.gcnArchName, E.arch, hipdnn_plugin_sdk::ArchMatchMode::PREFIX)
+       || context.deviceProperties.warpSize != E.waveSize || context.graph.nodeCount() != 1)
     {
         return std::nullopt;
     }
@@ -262,7 +298,8 @@ std::optional<MatchedProblem> matchProblem(const Engine& engine, const MatchCont
         return std::nullopt;
     }
     const auto groups = xDims->Get(1) / channelsPerGroup;
-    // gridDim.z carries the group, and each group owns K / groups output channels.
+    // Both engines cap groups at 65535 (gfx950's gridDim.z carries the group), and each
+    // group owns K / groups output channels.
     if(groups < 1 || groups > 65535 || wDims->Get(0) % groups != 0)
     {
         return std::nullopt;
@@ -293,8 +330,8 @@ std::optional<MatchedProblem> matchProblem(const Engine& engine, const MatchCont
     return matched;
 }
 
-/// Engine::problemToken's value: the binding, the problem in conv::Problem's field order,
-/// then the dtype. The geometry is derived from the problem again on reading.
+/// PROBLEM_TOKEN's value: the binding, the problem in conv::Problem's field order, then
+/// the dtype. The geometry is derived from the problem again on reading.
 std::vector<int64_t> problemTokenValues(const MatchedProblem& matched)
 {
     const auto& p = matched.problem;
@@ -321,19 +358,17 @@ std::vector<int64_t> problemTokenValues(const MatchedProblem& matched)
 /// The problem graphMatches resolved for @p context, read back from @p bound: the SDK
 /// passes every kernel matcher what graph_match bound for that same context. Falls back
 /// to matching the graph when the token is absent, as for a caller with no graph match.
-/// Templated over the engine so the lookup key is one static string per instantiation:
-/// this runs per kernel per graph on the matching hot path.
 template <const Engine& E>
 std::optional<MatchedProblem> matchedFromBound(const MatchContext& context,
                                                const BoundTokens& bound)
 {
-    static const std::string s_key(E.problemToken);
-    const auto it = bound.find(s_key);
+    static const std::string s_problemToken(E.problemToken);
+    const auto it = bound.find(s_problemToken);
     const auto* values
         = it == bound.end() ? nullptr : std::get_if<std::vector<int64_t>>(&it->second);
     if(values == nullptr || values->size() != 18)
     {
-        return matchProblem(E, context);
+        return matchProblem<E>(context);
     }
     const auto& v = *values;
     const conv::Problem problem{
@@ -345,7 +380,7 @@ std::optional<MatchedProblem> matchedFromBound(const MatchContext& context,
 template <const Engine& E>
 std::optional<BoundTokens> graphMatches(const MatchContext& context)
 {
-    const auto matched = matchProblem(E, context);
+    const auto matched = matchProblem<E>(context);
     if(!matched)
     {
         return std::nullopt;
@@ -392,20 +427,19 @@ bool hasReviewedPipeline(const KernelDefinition& kernel)
                || *pipelineName == "basic");
 }
 
-// ---- hipkernel:Gfx950ConvFwdAot, hipkernel:Gfx942ConvFwdAot: shape-generic AOT instances ----
+// ---- Shape-generic AOT instances ----
 //
-// One engine per architecture (Engine); both share everything below but the device they
-// accept and the symbols, tokens and module cache they name. Each kernel is one rocKE
-// forward KernelIdentity, implicit GEMM or direct depthwise: its metadata holds tuning and
-// capability fields only, and the problem reaches the kernel as AOT arguments computed
-// from the graph. Matching is therefore a capability check (conv::aotInstanceLaunch,
-// conv::directInstanceLaunch), not an equality on the geometry.
+// Each kernel is one rocKE forward KernelIdentity, implicit GEMM or direct: its metadata
+// holds tuning and capability fields only, and the problem reaches the kernel as AOT
+// arguments computed from the graph. Matching is therefore a capability check
+// (conv::aotInstanceLaunch, conv::directInstanceLaunch, gfx1250::servedPlan), not an
+// equality on the geometry.
 
 /// The launches of a split-C kernel's `sources` (make_conv_aot_config.SPLIT_C_LAUNCHES).
 constexpr const char* SPLIT_C_CONV_LAUNCH = "conv";
 constexpr const char* SPLIT_C_REDUCE_LAUNCH = "reduce";
 
-/// Integer instance fields; supports_conv_fwd_aot validated every one at build.
+/// Integer instance fields; supports_gfx950_conv_fwd_aot validated every one at build.
 constexpr std::array<const char*, 13> AOT_INT_FIELDS{"tile_m",
                                                      "tile_n",
                                                      "tile_k",
@@ -502,8 +536,9 @@ bool aotDirectVariantUses(conv::DirectVariant variant, std::string_view field)
     }
 }
 
-/// One instance of either family: an implicit-GEMM identity or a direct one.
-using AotKernel = std::variant<conv::AotInstance, conv::DirectInstance>;
+/// One instance of either family: on gfx950 an implicit-GEMM identity or a direct one, on
+/// gfx1250 a catalog kernel of either family.
+using AotKernel = std::variant<conv::AotInstance, conv::DirectInstance, gfx1250::CatalogKernel>;
 
 /// The implicit-GEMM instance @p kernel describes: a reviewed pipeline (unroll_k and
 /// async_dma change only the K loop), a default or cshuffle epilogue, and positive
@@ -685,20 +720,25 @@ std::optional<conv::DirectInstance> aotDirectInstance(const KernelDefinition& ke
     return instance;
 }
 
-/// The instance @p kernel describes, when its metadata is a complete instance of either
-/// family with a launch contract this pack reviewed. kernel_family is read first, so
-/// neither family's checks run on the other's placeholders. Both value sets are closed
-/// and a missing field (the loader completes them from the KMD defaults) is malformed
-/// metadata.
-std::optional<AotKernel> aotInstance(const KernelDefinition& kernel)
+/// Whether @p kernel ships prebuilt code objects for every launch; a multi-launch
+/// (split-C) kernel ships its code in `sources`, one entry per launch.
+bool isPrebuilt(const KernelDefinition& kernel)
 {
-    // A multi-launch (split-C) kernel ships its code in `sources`, one entry per launch.
     const auto isKpack
         = [](const auto& launch) { return launch.second.kind == KernelSourceKind::KPACK; };
-    const bool prebuilt = kernel.sources.empty()
-                              ? kernel.source.kind == KernelSourceKind::KPACK
-                              : std::all_of(kernel.sources.begin(), kernel.sources.end(), isKpack);
-    if(!prebuilt || !metadataEquals(kernel, "layout", std::string("NHWC"))
+    return kernel.sources.empty()
+               ? kernel.source.kind == KernelSourceKind::KPACK
+               : std::all_of(kernel.sources.begin(), kernel.sources.end(), isKpack);
+}
+
+/// The gfx950 instance @p kernel describes, when its metadata is a complete instance of
+/// either family with a launch contract this pack reviewed. kernel_family is read first,
+/// so neither family's checks run on the other's placeholders. Both value sets are closed
+/// and a missing field (the loader completes them from the KMD defaults) is malformed
+/// metadata.
+std::optional<AotKernel> gfx950Instance(const KernelDefinition& kernel)
+{
+    if(!isPrebuilt(kernel) || !metadataEquals(kernel, "layout", std::string("NHWC"))
        || !metadataEquals(kernel, "wave_size", int64_t{64}))
     {
         return std::nullopt;
@@ -743,9 +783,68 @@ std::optional<AotKernel> aotInstance(const KernelDefinition& kernel)
     return aotImplicitGemmInstance(kernel, *groupMerge);
 }
 
-/// What a forward AOT engine reads of one kernel on every graph, decoded from its
-/// metadata once: its dtype and epilogue, and its instance (nullopt for metadata no
-/// reviewed launch contract describes).
+/// @p kernel's instance_id for a diagnostic ("<unknown>" when it states none).
+std::string kernelLabel(const KernelDefinition& kernel)
+{
+    const auto* id = stringMetadata(kernel, "instance_id");
+    return id == nullptr ? std::string("<unknown>") : *id;
+}
+
+/// The gfx1250 instance @p kernel describes: a single-launch prebuilt kernel whose KMD
+/// fields (Gfx1250ConvFwdAotSpec) parse into a catalog kernel of a family this port runs
+/// (gfx1250::CatalogKernel::parse refuses anything else).
+std::optional<AotKernel> gfx1250Instance(const KernelDefinition& kernel)
+{
+    if(!kernel.sources.empty() || kernel.source.kind != KernelSourceKind::KPACK
+       || !metadataEquals(kernel, "layout", std::string("NHWC"))
+       || !metadataEquals(kernel, "wave_size", GFX1250_ENGINE.waveSize))
+    {
+        return std::nullopt;
+    }
+    gfx1250::InstanceGeometry::Ints ints;
+    gfx1250::InstanceGeometry::Strings strings;
+    for(const auto& [name, value] : kernel.metadata)
+    {
+        if(const auto* integer = std::get_if<int64_t>(&value))
+        {
+            ints.emplace(name, *integer);
+        }
+        else if(const auto* text = std::get_if<std::string>(&value))
+        {
+            strings.emplace(name, *text);
+        }
+    }
+    try
+    {
+        return gfx1250::CatalogKernel::parse(
+            gfx1250::InstanceGeometry(std::move(ints), std::move(strings)));
+    }
+    catch(const std::exception& e)
+    {
+        // The kernel is not served; say which one and why, so a malformed catalog entry is
+        // visible at load time.
+        HIPDNN_PLUGIN_LOG_WARN("ConvFwdAot: skipping gfx1250 kernel " << kernelLabel(kernel) << ": "
+                                                                      << e.what());
+        return std::nullopt;
+    }
+}
+
+template <const Engine& E>
+std::optional<AotKernel> aotInstance(const KernelDefinition& kernel)
+{
+    if constexpr(isGfx1250(E))
+    {
+        return gfx1250Instance(kernel);
+    }
+    else
+    {
+        return gfx950Instance(kernel);
+    }
+}
+
+/// What an engine reads of one kernel on every graph, decoded from its metadata once: its
+/// dtype and epilogue, and its instance (nullopt for metadata no reviewed launch contract
+/// describes).
 struct AotPrepared
 {
     std::string dtype;
@@ -753,45 +852,167 @@ struct AotPrepared
     std::optional<AotKernel> instance;
 };
 
+template <const Engine& E>
 AotPrepared decodeAot(const KernelDefinition& kernel)
 {
     const auto* dtype = stringMetadata(kernel, "dtype");
     const auto* epilogue = stringMetadata(kernel, "epilogue");
     return AotPrepared{dtype == nullptr ? std::string() : *dtype,
                        epilogue == nullptr ? std::nullopt : std::optional<std::string>(*epilogue),
-                       aotInstance(kernel)};
+                       aotInstance<E>(kernel)};
 }
 
 /// The KernelPrepareFn registered under the AOT kernel matcher's symbol: the SDK runs it
 /// once per kernel when the engine loads, so matching a graph reads AotPrepared instead
-/// of parsing about fifty metadata fields per kernel.
+/// of parsing about fifty metadata fields per kernel. Must not throw.
+template <const Engine& E>
 std::shared_ptr<const void> aotPrepare(const KernelDefinition& kernel)
 {
-    return std::make_shared<const AotPrepared>(decodeAot(kernel));
+    try
+    {
+        return std::make_shared<const AotPrepared>(decodeAot<E>(kernel));
+    }
+    catch(const std::exception& e)
+    {
+        HIPDNN_PLUGIN_LOG_WARN("ConvFwdAot: could not decode kernel " << kernelLabel(kernel) << ": "
+                                                                      << e.what());
+        return nullptr;
+    }
+    catch(...)
+    {
+        HIPDNN_PLUGIN_LOG_WARN("ConvFwdAot: could not decode kernel " << kernelLabel(kernel)
+                                                                      << ": unknown exception");
+        return nullptr;
+    }
 }
 
 /// @p kernel's AotPrepared: the one aotPrepare stored, or one decoded into @p scratch for
 /// a definition that carries none (one built outside the engine's shared state).
+template <const Engine& E>
 const AotPrepared& preparedOf(const KernelDefinition& kernel, AotPrepared& scratch)
 {
-    if(kernel.preparedBy == &aotPrepare && kernel.prepared != nullptr)
+    if(kernel.preparedBy == &aotPrepare<E> && kernel.prepared != nullptr)
     {
         return *static_cast<const AotPrepared*>(kernel.prepared.get());
     }
-    scratch = decodeAot(kernel);
+    scratch = decodeAot<E>(kernel);
     return scratch;
 }
 
 std::optional<ConvLaunch> batchSplitLaunch(const MatchedProblem& matched,
                                            const conv::DirectInstance& direct);
 
+/// @p matched as the gfx1250 port's problem.
+gfx1250::Problem gfx1250Problem(const MatchedProblem& matched)
+{
+    const auto& p = matched.problem;
+    gfx1250::Problem out;
+    out.n = p.n;
+    out.c = p.c;
+    out.k = p.k;
+    out.h = p.hi;
+    out.w = p.wi;
+    out.y = p.y;
+    out.x = p.x;
+    out.groups = p.groups;
+    out.strideH = p.strideH;
+    out.strideW = p.strideW;
+    out.padH = p.padH;
+    out.padW = p.padW;
+    out.dilationH = p.dilationH;
+    out.dilationW = p.dilationW;
+    out.dtype = matched.dtype == data_objects::DataType::HALF ? gfx1250::DataType::FP16
+                                                              : gfx1250::DataType::BF16;
+    return out;
+}
+
+/// The values of @p args from the seventh on, when they are exactly the i32 arguments
+/// @p names lists: a gfx1250 plan step's problem block in one of the forward ABIs.
+template <size_t Count>
+std::optional<std::array<int32_t, Count>>
+    abiKernargs(const std::vector<gfx1250::Arg>& args,
+                const std::array<std::string_view, Count>& names)
+{
+    constexpr size_t LEADING = 6; // A*, B*, D*, A_bytes, B_bytes, D_bytes
+    if(args.size() != LEADING + Count)
+    {
+        return std::nullopt;
+    }
+    std::array<int32_t, Count> values{};
+    for(size_t i = 0; i < Count; ++i)
+    {
+        const auto& arg = args[LEADING + i];
+        if(arg.kind != gfx1250::Arg::Kind::I32 || arg.name != names[i]
+           || arg.value < std::numeric_limits<int32_t>::min()
+           || arg.value > std::numeric_limits<int32_t>::max())
+        {
+            return std::nullopt;
+        }
+        values[i] = static_cast<int32_t>(arg.value);
+    }
+    return values;
+}
+
+/// The launch of gfx1250 @p kernel on @p matched: its served plan (gfx1250::servedPlan), one
+/// step over the whole operands x, w and y with no workspace, its problem block in the
+/// implicit-GEMM or the direct forward ABI.
+std::optional<ConvLaunch> gfx1250Launch(const MatchedProblem& matched,
+                                        const gfx1250::CatalogKernel& kernel)
+{
+    if(!matched.wholeGeometry)
+    {
+        return std::nullopt;
+    }
+    const auto plan = gfx1250::servedPlan(kernel, gfx1250Problem(matched));
+    if(!plan || plan->steps.size() != 1 || !plan->workspaces.empty())
+    {
+        return std::nullopt;
+    }
+    const auto& step = plan->steps.front();
+    const std::array<std::pair<const char*, const char*>, 3> operands{
+        {{"A", "x"}, {"B", "w"}, {"D", "y"}}};
+    for(size_t i = 0; i < operands.size() && i + 3 < step.args.size(); ++i)
+    {
+        const auto& pointer = step.args[i];
+        const auto& bytes = step.args[i + 3];
+        if(pointer.kind != gfx1250::Arg::Kind::POINTER || pointer.name != operands[i].first
+           || pointer.buffer != operands[i].second || pointer.value != 0
+           || bytes.kind != gfx1250::Arg::Kind::BYTES || bytes.buffer != operands[i].second)
+        {
+            return std::nullopt;
+        }
+    }
+    const auto dim = [](int64_t value) { return static_cast<unsigned int>(value); };
+    const conv::LaunchGeometry geometry{
+        dim(step.grid[0]), dim(step.grid[1]), dim(step.grid[2]), dim(step.block[0])};
+    if(step.block[1] != 1 || step.block[2] != 1 || step.block[0] < 1
+       || step.block[0] > gfx1250::GFX1250_MAX_THREADS_PER_BLOCK || step.grid[0] < 1
+       || step.grid[1] < 1 || step.grid[2] < 1)
+    {
+        return std::nullopt;
+    }
+    if(const auto implicit = abiKernargs(step.args, conv::IMPLICIT_GEMM_KERNARG_NAMES))
+    {
+        return ConvLaunch{geometry, *implicit};
+    }
+    if(const auto direct = abiKernargs(step.args, conv::DIRECT_KERNARG_NAMES))
+    {
+        return ConvLaunch{geometry, *direct};
+    }
+    return std::nullopt;
+}
+
 /// The launch of @p instance on @p matched, through the family's own capability check
-/// and ABI (conv::aotInstanceLaunch or conv::directInstanceLaunch). A non-grouped or
-/// grouped-halo kernel runs a batch rocKE splits in pieces (batchSplitLaunch); every
-/// other kernel needs the whole problem in one launch.
+/// and ABI (conv::aotInstanceLaunch, conv::directInstanceLaunch or gfx1250Launch). A
+/// non-grouped or grouped-halo kernel runs a batch rocKE splits in pieces
+/// (batchSplitLaunch); every other kernel needs the whole problem in one launch.
 std::optional<ConvLaunch> aotInstanceLaunch(const MatchedProblem& matched,
                                             const AotKernel& instance)
 {
+    if(const auto* catalog = std::get_if<gfx1250::CatalogKernel>(&instance))
+    {
+        return gfx1250Launch(matched, *catalog);
+    }
     const auto* direct = std::get_if<conv::DirectInstance>(&instance);
     if(direct != nullptr && !matched.batchChunks.empty()
        && (direct->variant == conv::DirectVariant::NONGROUPED
@@ -862,20 +1083,19 @@ std::optional<ConvLaunch> batchSplitLaunch(const MatchedProblem& matched,
     return launch;
 }
 
-std::optional<ConvLaunch> aotKernelFits(const Engine& engine,
-                                        const MatchedProblem& matched,
+template <const Engine& E>
+std::optional<ConvLaunch> aotKernelFits(const MatchedProblem& matched,
                                         const KernelDefinition& kernel)
 {
     const char* dtype = matched.dtype == data_objects::DataType::HALF ? "fp16" : "bf16";
     AotPrepared scratch;
-    const auto& prepared = preparedOf(kernel, scratch);
+    const auto& prepared = preparedOf<E>(kernel, scratch);
     if(prepared.dtype != dtype || !prepared.instance)
     {
         return std::nullopt;
     }
     if(const auto* direct = std::get_if<conv::DirectInstance>(&*prepared.instance);
-       direct != nullptr && direct->variant == conv::DirectVariant::WIN
-       && !engine.windowedDepthwise)
+       direct != nullptr && direct->variant == conv::DirectVariant::WIN && !E.windowedDepthwise)
     {
         return std::nullopt;
     }
@@ -888,7 +1108,7 @@ bool aotKernelMatches(const MatchContext& context,
                       const KernelDefinition& kernel)
 {
     const auto matched = matchedFromBound<E>(context, bound);
-    return matched && aotKernelFits(E, *matched, kernel).has_value();
+    return matched && aotKernelFits<E>(*matched, kernel).has_value();
 }
 
 template <const Engine& E>
@@ -908,13 +1128,21 @@ double
     // implicit-GEMM instance (and above a refusal): an unbenchmarked plan keeps serving
     // implicit GEMM wherever it can, and the direct kernels are chosen by benchmarking,
     // a recorded winner, the kernel_family knob, or where nothing else serves.
+    //
+    // gfx1250 ranks by the catalog's priority instead: its instance list is ordered by
+    // measured timings (make_conv_aot_config.priorities sets the first entry highest), the
+    // order rocKE's own dispatcher tries them in.
     const auto matched = matchedFromBound<E>(context, bound);
     AotPrepared scratch;
-    const auto& instance = preparedOf(kernel, scratch).instance;
+    const auto& instance = preparedOf<E>(kernel, scratch).instance;
     const auto launch = matched && instance ? aotInstanceLaunch(*matched, *instance) : std::nullopt;
     if(!launch)
     {
         return -1.0;
+    }
+    if constexpr(isGfx1250(E))
+    {
+        return static_cast<double>(kernel.priority);
     }
     if(const auto* direct = std::get_if<conv::DirectInstance>(&*instance))
     {
@@ -948,9 +1176,11 @@ double
 /// Which of the instances serving a graph run: the CandidateFilterFn registered under the
 /// kernel matcher's symbol, so it sees every instance aotKernelMatches admitted at once.
 /// Among implicit-GEMM instances it keeps the problem's widest vector widths, or every
-/// serving instance when none bakes them (conv::widestVectorSelection); "serves" is the
+/// serving instance when none bakes them (sel::widestVectorSelection); "serves" is the
 /// capability, this is the policy. rocKE's direct benchmark runs every direct kernel that
 /// serves, so direct instances all stay, and so do group-merged ones.
+/// (conv_fwd_aot_runtime_candidates in convolution_forward.py is the same policy, for both
+/// targets.)
 template <const Engine& E>
 std::vector<bool> aotCandidateFilter(const MatchContext& context,
                                      const BoundTokens& /*bound*/,
@@ -958,16 +1188,33 @@ std::vector<bool> aotCandidateFilter(const MatchContext& context,
 {
     std::vector<bool> keep(candidates.size(), true);
     std::vector<size_t> implicitGemm;
-    std::vector<conv::AotSelectionKey> keys;
+    std::vector<sel::AotSelectionKey> keys;
     AotPrepared scratch;
     for(size_t i = 0; i < candidates.size(); ++i)
     {
-        const auto& prepared = preparedOf(*candidates[i], scratch);
-        const auto* gemm
-            = prepared.instance ? std::get_if<conv::AotInstance>(&*prepared.instance) : nullptr;
+        const auto& prepared = preparedOf<E>(*candidates[i], scratch);
+        if(!prepared.instance || !prepared.epilogue)
+        {
+            continue;
+        }
+        // prepared.instance is a std::variant holding one alternative per kernel, and
+        // std::get_if on the other alternative yields nullptr. So the two implicit-GEMM
+        // paths below are exclusive without an `if constexpr(isGfx1250(E))`: the
+        // gfx950 engines hold conv::AotInstance (the first path) or conv::DirectInstance,
+        // the gfx1250 one gfx1250::CatalogKernel (the second path, which wraps a gemm
+        // only for its implicit-GEMM rows). A kernel never reaches both, so it is never
+        // keyed twice.
         // A merged instance records derived widths (0), so no width comparison applies
         // to it: like a direct one, it stays.
-        if(gemm != nullptr && gemm->groupMerge == 1 && prepared.epilogue)
+        if(const auto* gemm = std::get_if<conv::AotInstance>(&*prepared.instance);
+           gemm != nullptr && gemm->groupMerge == 1)
+        {
+            implicitGemm.push_back(i);
+            keys.push_back({*prepared.epilogue, gemm->vectorA, gemm->vectorB, gemm->vectorC});
+        }
+        const auto* catalog = std::get_if<gfx1250::CatalogKernel>(&*prepared.instance);
+        const auto* gemm = catalog != nullptr ? catalog->implicitGemm() : nullptr;
+        if(gemm != nullptr && gemm->groupMerge == 1)
         {
             implicitGemm.push_back(i);
             keys.push_back({*prepared.epilogue, gemm->vectorA, gemm->vectorB, gemm->vectorC});
@@ -978,16 +1225,18 @@ std::vector<bool> aotCandidateFilter(const MatchContext& context,
         return keep;
     }
     // Every candidate was admitted by aotKernelMatches, so the graph matches.
-    const auto matched = matchProblem(E, context);
+    const auto matched = matchProblem<E>(context);
     if(!matched)
     {
         return keep;
     }
     const auto& problem = matched->problem;
-    // The implicit-GEMM instances run the width-folded problem, so its channel run decides
-    // the widest load width (a 3-channel patch embedding folds to X * 3 and loads wide).
-    const auto launched = conv::implicitGemmLaunchProblem(problem);
-    const auto selected = conv::widestVectorSelection(
+    // On gfx950 and gfx942 the implicit-GEMM instances run the width-folded problem, so its
+    // channel run decides the widest load width (a 3-channel patch embedding folds to
+    // X * 3 and loads wide); gfx1250's catalog kernels read the problem itself
+    // (ConvFwdAotTarget.width_folded_selection in convolution_forward.py).
+    const auto launched = isGfx1250(E) ? problem : conv::implicitGemmLaunchProblem(problem);
+    const auto selected = sel::widestVectorSelection(
         keys, launched.c / launched.groups, problem.k / problem.groups);
     for(size_t j = 0; j < implicitGemm.size(); ++j)
     {
@@ -996,36 +1245,42 @@ std::vector<bool> aotCandidateFilter(const MatchContext& context,
     return keep;
 }
 
-/// @p message prefixed with @p engine's message prefix.
-std::string engineMessage(const Engine& engine, std::string_view message)
+/// How this pack admits a kernel for a matched graph and launches it (aotKernelFits).
+using KernelFits = std::optional<ConvLaunch> (*)(const MatchedProblem&, const KernelDefinition&);
+
+/// The message prefix of an engine's errors: "<arch>_conv_fwd".
+template <const Engine& E>
+std::string errorPrefix()
 {
-    return std::string(engine.messagePrefix) + " " + std::string(message);
+    return std::string(E.arch) + "_conv_fwd";
 }
 
-void requireBindings(const Engine& engine, const BoundTokens& bound, const Binding& binding)
+template <const Engine& E>
+void requireBindings(const BoundTokens& bound, const Binding& binding)
 {
-    if(tryGetBoundInt(bound, engine.xToken) != std::optional<int64_t>(binding.x)
-       || tryGetBoundInt(bound, engine.wToken) != std::optional<int64_t>(binding.w)
-       || tryGetBoundInt(bound, engine.yToken) != std::optional<int64_t>(binding.y))
+    if(tryGetBoundInt(bound, E.xToken) != std::optional<int64_t>(binding.x)
+       || tryGetBoundInt(bound, E.wToken) != std::optional<int64_t>(binding.w)
+       || tryGetBoundInt(bound, E.yToken) != std::optional<int64_t>(binding.y))
     {
         throw hipdnn_plugin_sdk::HipdnnPluginException(
             HIPDNN_PLUGIN_STATUS_BAD_PARAM,
-            engineMessage(engine, "dispatch requires this graph matcher's tensor bindings"));
+            errorPrefix<E>() + " dispatch requires this graph matcher's tensor bindings");
     }
 }
 
 /// Defense-in-depth: matchProblem already declines a graph whose output isn't NHWK, so
 /// this never throws for a kernel reached through this pack's own matchers. It stays as
 /// prepare()'s own invariant check regardless.
-void requireOutput(const Engine& engine, const MatchContext& context, const MatchedProblem& matched)
+template <const Engine& E>
+void requireOutput(const MatchContext& context, const MatchedProblem& matched)
 {
     const auto* output = findTensor(context, matched.binding.y);
     if(!outputMatches(output, matched))
     {
         throw hipdnn_plugin_sdk::HipdnnPluginException(
             HIPDNN_PLUGIN_STATUS_BAD_PARAM,
-            engineMessage(engine,
-                          "requires packed NHWK output with the inferred convolution dimensions"));
+            errorPrefix<E>()
+                + " requires packed NHWK output with the inferred convolution dimensions");
     }
 }
 
@@ -1184,15 +1439,15 @@ void launchConvKernel(compilation::IRunnableKernel& kernel,
 /// launchNames) runs each kernel's `kernel_source`; the split-C handler declares the
 /// launches "conv" and "reduce" of its kernels' `sources` and runs both, the conv pass
 /// into the workspace and the fold from it into the output, in that order on one stream.
-/// workspaceBytes() and prepare() admit a kernel through the same matchProblem(E, ...) and
-/// aotKernelFits, so a kernel prepare() refuses never reports a workspace.
 template <const Engine& E>
 class ConvFwdDispatchHandler : public IKernelDispatchHandler<Handle>
 {
 public:
-    explicit ConvFwdDispatchHandler(const compilation::KpackKernelLoader& loader,
-                                    std::set<std::string> launchNames = {})
+    ConvFwdDispatchHandler(const compilation::KpackKernelLoader& loader,
+                           KernelFits fits,
+                           std::set<std::string> launchNames = {})
         : _loader(loader)
+        , _fits(fits)
         , _launchNames(std::move(launchNames))
     {
     }
@@ -1212,8 +1467,8 @@ public:
         {
             return 0;
         }
-        const auto matched = matchProblem(E, context);
-        const auto launch = matched ? aotKernelFits(E, *matched, kernel) : std::nullopt;
+        const auto matched = matchProblem<E>(context);
+        const auto launch = matched ? _fits(*matched, kernel) : std::nullopt;
         return launch ? static_cast<size_t>(launch->workspaceBytes) : 0;
     }
 
@@ -1221,22 +1476,21 @@ public:
                                               const BoundTokens& bound,
                                               const KernelDefinition& kernel) const override
     {
-        const auto matched = matchProblem(E, context);
-        const auto launch = matched ? aotKernelFits(E, *matched, kernel) : std::nullopt;
+        const auto matched = matchProblem<E>(context);
+        const auto launch = matched ? _fits(*matched, kernel) : std::nullopt;
         // A split-C kernel launches through this pack's two-launch handler only, and
         // every kernel of that pack is split-C.
         if(!launch || launch->reduce.has_value() != !_launchNames.empty())
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
                 HIPDNN_PLUGIN_STATUS_BAD_PARAM,
-                engineMessage(E,
-                              "graph or packaged kernel does not satisfy the convolution "
-                              "contract"));
+                errorPrefix<E>()
+                    + " graph or packaged kernel does not satisfy the convolution contract");
         }
-        requireBindings(E, bound, matched->binding);
-        requireOutput(E, context, *matched);
+        requireBindings<E>(bound, matched->binding);
+        requireOutput<E>(context, *matched);
 
-        // This pack ships prebuilt code objects only; aotKernelFits already refused every
+        // This pack ships prebuilt code objects only; _fits already refused every
         // other source kind. Each family has its own ABI, so the signature follows it.
         // No kernel of this pack uses dynamic LDS.
         const auto& signature = kernelSignature(launch->kernargs);
@@ -1283,7 +1537,7 @@ public:
         if(deviceBuffers == nullptr)
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
-                HIPDNN_PLUGIN_STATUS_BAD_PARAM, engineMessage(E, "requires device buffers"));
+                HIPDNN_PLUGIN_STATUS_BAD_PARAM, errorPrefix<E>() + " requires device buffers");
         }
         const auto& binding = convPrepared.binding();
         const auto a
@@ -1298,7 +1552,7 @@ public:
             {
                 throw hipdnn_plugin_sdk::HipdnnPluginException(
                     HIPDNN_PLUGIN_STATUS_BAD_PARAM,
-                    engineMessage(E, "requires non-null device pointers aligned to 16 bytes"));
+                    errorPrefix<E>() + " requires non-null device pointers aligned to 16 bytes");
             }
         }
         const auto stream = handle.getStream();
@@ -1315,7 +1569,7 @@ public:
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
                 HIPDNN_PLUGIN_STATUS_BAD_PARAM,
-                engineMessage(E, "requires nonoverlapping input, filter, and output storage"));
+                errorPrefix<E>() + " requires nonoverlapping input, filter, and output storage");
         }
         auto* reduce = convPrepared.reduceKernelForStream(stream);
         if(reduce == nullptr)
@@ -1347,9 +1601,9 @@ public:
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
                 HIPDNN_PLUGIN_STATUS_BAD_PARAM,
-                engineMessage(E,
-                              "split-C requires a 16-byte aligned workspace of the "
-                              "requested size that overlaps no tensor"));
+                errorPrefix<E>()
+                    + " split-C requires a 16-byte aligned workspace of the requested size "
+                      "that overlaps no tensor");
         }
         launchConvKernel(convPrepared.kernelForStream(stream),
                          stream,
@@ -1415,7 +1669,7 @@ private:
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
                 HIPDNN_PLUGIN_STATUS_BAD_PARAM,
-                engineMessage(E, "requires nonoverlapping input, filter, and output storage"));
+                errorPrefix<E>() + " requires nonoverlapping input, filter, and output storage");
         }
         for(const auto& chunk : prepared.batchChunks())
         {
@@ -1430,6 +1684,7 @@ private:
     }
 
     const compilation::KpackKernelLoader& _loader;
+    KernelFits _fits;
     std::set<std::string> _launchNames;
 };
 
@@ -1445,7 +1700,7 @@ const compilation::KpackKernelLoader& aotKpackLoader()
 template <const Engine& E>
 const ConvFwdDispatchHandler<E>& aotDispatchHandler()
 {
-    static const ConvFwdDispatchHandler<E> s_handler(aotKpackLoader<E>());
+    static const ConvFwdDispatchHandler<E> s_handler(aotKpackLoader<E>(), &aotKernelFits<E>);
     return s_handler;
 }
 
@@ -1453,8 +1708,8 @@ const ConvFwdDispatchHandler<E>& aotDispatchHandler()
 template <const Engine& E>
 const ConvFwdDispatchHandler<E>& aotSplitCDispatchHandler()
 {
-    static const ConvFwdDispatchHandler<E> s_handler(aotKpackLoader<E>(),
-                                                     {SPLIT_C_CONV_LAUNCH, SPLIT_C_REDUCE_LAUNCH});
+    static const ConvFwdDispatchHandler<E> s_handler(
+        aotKpackLoader<E>(), &aotKernelFits<E>, {SPLIT_C_CONV_LAUNCH, SPLIT_C_REDUCE_LAUNCH});
     return s_handler;
 }
 
@@ -1464,10 +1719,13 @@ void registerSymbols(SymbolScope<Handle>& scope)
     scope.add(std::string(E.graphMatcherSymbol), &graphMatches<E>);
     scope.add(std::string(E.kernelMatcherSymbol), &aotKernelMatches<E>);
     scope.add(std::string(E.kernelMatcherSymbol), &aotCandidateFilter<E>);
-    scope.add(std::string(E.kernelMatcherSymbol), &aotPrepare);
+    scope.add(std::string(E.kernelMatcherSymbol), &aotPrepare<E>);
     scope.add(std::string(E.scoreSymbol), &aotScore<E>);
     scope.add(std::string(E.dispatchSymbol), &aotDispatchHandler<E>());
-    scope.add(std::string(E.splitCDispatchSymbol), &aotSplitCDispatchHandler<E>());
+    if(!E.splitCDispatchSymbol.empty())
+    {
+        scope.add(std::string(E.splitCDispatchSymbol), &aotSplitCDispatchHandler<E>());
+    }
 }
 
 } // namespace
@@ -1484,14 +1742,15 @@ compilation::KpackModuleCache& gfx942ConvFwdAotKpackModuleCache()
     return s_moduleCache;
 }
 
+compilation::KpackModuleCache& gfx1250ConvFwdAotKpackModuleCache()
+{
+    static compilation::KpackModuleCache s_moduleCache;
+    return s_moduleCache;
+}
+
 void registerGfx950ConvFwdAotSymbols(SymbolScope<Handle>& scope)
 {
     registerSymbols<GFX950_ENGINE>(scope);
-}
-
-void registerGfx942ConvFwdAotSymbols(SymbolScope<Handle>& scope)
-{
-    registerSymbols<GFX942_ENGINE>(scope);
 }
 
 void resetGfx950ConvFwdAotModuleCache()
@@ -1499,9 +1758,24 @@ void resetGfx950ConvFwdAotModuleCache()
     gfx950ConvFwdAotKpackModuleCache().clear();
 }
 
+void registerGfx942ConvFwdAotSymbols(SymbolScope<Handle>& scope)
+{
+    registerSymbols<GFX942_ENGINE>(scope);
+}
+
 void resetGfx942ConvFwdAotModuleCache()
 {
     gfx942ConvFwdAotKpackModuleCache().clear();
+}
+
+void registerGfx1250ConvFwdAotSymbols(SymbolScope<Handle>& scope)
+{
+    registerSymbols<GFX1250_ENGINE>(scope);
+}
+
+void resetGfx1250ConvFwdAotModuleCache()
+{
+    gfx1250ConvFwdAotKpackModuleCache().clear();
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine

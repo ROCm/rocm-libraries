@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Turn rocKE AOT forward-conv instances into a forward-conv AOT engine config.
+"""Turn rocKE AOT forward-conv instances into a hipkernel conv-fwd AOT engine config.
 
 One tool for every forward engine of the rocKE adapter's ``TARGETS``, chosen by
-``--arch`` (:func:`arches`): ``hipkernel:Gfx950ConvFwdAot`` (the default) and
-``hipkernel:Gfx942ConvFwdAot``. Each is its own product engine: kernel ids are
-``uuid5(INSTANCE_UUID_NAMESPACE, instance_id)`` and the bundle names its own native
-symbols.
+``--arch`` (:func:`arches`): ``hipkernel:Gfx950ConvFwdAot`` (the default),
+``hipkernel:Gfx942ConvFwdAot`` and ``hipkernel:Gfx1250ConvFwdAot``. Each is its own
+product engine: kernel ids are ``uuid5(INSTANCE_UUID_NAMESPACE, instance_id)`` and the
+bundle names its own native symbols. What differs per engine is read from the adapter
+(its spec class, its ``TARGETS[arch].direct_algorithms`` and the gfx1250 knob tables)
+or kept in :data:`ARCHES`; the rest of this docstring describes gfx950, which gfx942
+follows with its own names, and gfx1250 where it says so.
 
 An instance is one rocKE ``KernelIdentity`` (``kernels/conv/kernel_identity.py``):
 a compiled configuration with no problem extents, which serves every problem its
@@ -15,21 +18,23 @@ capabilities admit. The input is a JSON list whose entries are either an identit
 dict (``KernelIdentity.to_dict()``) or an object carrying one under ``"identity"``;
 other keys of such an object are ignored here.
 
-Every entry must be a forward identity of the engine's architecture in fp16 or bf16
-that the packaged launch supports: an implicit-GEMM identity of the AOT sweep
+Every entry must be a forward identity of ``--arch`` in fp16 or bf16 that the
+packaged launch supports: an implicit-GEMM identity of the AOT sweep
 (``kernels/conv/aot_jobs.py``), or a forward identity of the direct sweep
-(``kernels/conv/direct_aot_jobs.py``) of an algorithm the architecture's packaged
-launch runs (the adapter's ``TARGETS[arch].direct_algorithms``). The rocKE adapter
-decides (``conv_fwd_aot_spec_for_identity`` in
+(``kernels/conv/direct_aot_jobs.py``) of an algorithm the packaged launch runs
+(``PACKAGED_DIRECT_ALGORITHMS``; on gfx1250 the adapter's
+``GFX1250_DIRECT_ALGORITHMS``). The rocKE adapter decides
+(``conv_fwd_aot_spec_for_identity`` in
 ``builders/common/convolution_forward.py``); it refuses, with a reason, every identity
-feature the packaged launch does not model and any other field off its default.
+feature the packaged launch does not model, such as a direct algorithm it does
+not run or any other field off its default.
 Anything refused is listed with its reason and the tool exits non-zero, unless
 ``--skip-unsupported`` is given. Entries
 are de-duplicated by ``instance_id`` (``KernelIdentity.stable_hash()``), which is the
 key that ties a packaged kernel back to the identity it was built from.
 
-An engine's shipped catalog is a curated subset of rocKE's forward sweeps, one list
-per dtype (``configs/<arch>_conv_fwd_aot_<dtype>.instances.json``), written by
+The shipped catalog is a curated subset of rocKE's forward sweeps, one list per dtype
+(``configs/gfx950_conv_fwd_aot_<dtype>.instances.json``), written by
 ``tools/enumerate_conv_aot_instances.py``; ``--instances`` takes them all as one
 catalog. ``--engine-name`` emits the same instances as another engine over the
 shipped engine's native code: the test-only seed is
@@ -41,7 +46,7 @@ Then run ``generate.py --config <output>`` and ``--stabilize-ids`` on the emitte
 bundle: the generator mints random kernel UUIDs, and a recorded autotune winner is
 keyed by kernel UUID, so this tool re-derives each kernel's UUID from its
 ``instance_id`` (and engine) to keep it stable across regenerations. Run under the
-catalog's own LLVM flavor (``llvm22`` for both engines), e.g. for gfx942::
+catalog's own LLVM flavor (``llvm22`` for gfx950 and gfx942), e.g. for gfx942::
 
     export ARCH=gfx942 ROCKE_LLVM_FLAVOR=llvm22
     python tools/make_conv_aot_config.py --arch "$ARCH" --rocke-root "$ROCKE" \\
@@ -55,12 +60,26 @@ The config splits the catalog into packs, so KDPs, by ``--sharding``
 (:data:`SHARDINGS`): by default one per dtype, pipeline and K loop, plus one per
 dtype for the direct instances. Each is a shard of the one catalog, which keeps
 every emitted file well below the size a source host accepts.
+
+The gfx1250 catalog is ordered: its lists keep rocKE's registration order (the
+gfx1250 forward list is fitted to measured timings), and within a dtype a kernel's
+``priority`` falls with its position in them. That is the order the engine tries the
+kernels a graph admits when no ranker decides; gfx950 ranks by its native score
+instead and sorts its lists by hash::
+
+    python tools/make_conv_aot_config.py --arch gfx1250 --rocke-root "$ROCKE" \\
+        --instances configs/gfx1250_conv_fwd_aot_{fp16,bf16}.instances.json \\
+        --output "$WORK"/aot.yaml
+    python tools/make_conv_aot_config.py --arch gfx1250 \\
+        --stabilize-ids "$GENERATED"/<...>/*.kdp.json
 """
 
 from __future__ import annotations
 
 import argparse
 import collections
+import dataclasses
+import functools
 import json
 import multiprocessing
 import os
@@ -73,12 +92,13 @@ if str(_HERE) not in sys.path:
 
 import conv_aot_common as _common  # noqa: E402
 import launch_surface  # noqa: E402
-from codegen.models import EngineSpec  # noqa: E402
 
 INSTANCE_UUID_NAMESPACE = _common.INSTANCE_UUID_NAMESPACE
 
-#: The default architecture. Its engine, like every other's, is the adapter's
-#: ``TARGETS[arch].engine`` (:func:`product_engine`), read once rocKE is bound.
+#: The shipped gfx950 engine (the default ``--arch``). Its native symbols are the ones
+#: every gfx950 bundle this tool emits names; another engine name (a test-only subset
+#: of the catalog) borrows them.
+PRODUCT_ENGINE = "hipkernel:Gfx950ConvFwdAot"
 DEFAULT_ARCH = "gfx950"
 #: The rocKE adapter every kernel of every forward bundle is built by.
 ADAPTER_SOURCE = "builders/common/convolution_forward.py"
@@ -86,12 +106,6 @@ ADAPTER_SOURCE = "builders/common/convolution_forward.py"
 DEFAULT_ROCKE_ROOT = (
     launch_surface.find_repo_root(_HERE) / "dnn-providers/hip-kernel-provider/rocke"
 )
-
-#: The default architecture's shipped engine, :func:`product_engine` of
-#: :data:`DEFAULT_ARCH`, spelled out for the code that names it before rocKE is
-#: bound. Another engine name over its catalog (a test-only subset) borrows its
-#: native symbols.
-PRODUCT_ENGINE = "hipkernel:Gfx950ConvFwdAot"
 
 _UUID = _common._UUID
 _kernels = _common._kernels
@@ -120,10 +134,10 @@ _CARRIED = (
     "async_chunk_b",
     "grouped",
 )
-#: Spec field order of an implicit-GEMM instance (``ConvFwdAotSpec``); also its
-#: descriptor spec order.
+#: Spec field order of an implicit-GEMM Gfx950ConvFwdAotSpec; also its descriptor
+#: spec order.
 SPEC_ORDER = ("dtype",) + _CARRIED + ("instance_id", "layout")
-#: The direct fields ConvFwdAotSpec appends, which every direct instance
+#: The direct fields Gfx950ConvFwdAotSpec appends, which every direct instance
 #: states. Their KMD default_value is the dataclass default (builder_default), so
 #: implicit-GEMM descriptors omit them.
 DIRECT_FIELDS = {
@@ -268,8 +282,8 @@ ENGINE_KNOBS = (
 #: Direct-sweep algorithm -> the instance's direct_variant, for the algorithms the
 #: exact-shape engine's direct launch runs.
 DIRECT_ALGORITHMS = {"direct_depthwise": "std", "direct_depthwise_spatial": "spatial"}
-#: Every forward direct-sweep algorithm a packaged AOT launch runs, and its
-#: direct_variant: AOT_DIRECT_ALGORITHMS of the rocKE adapter. An architecture
+#: Every forward direct-sweep algorithm a packaged gfx950/gfx942 AOT launch runs, and
+#: its direct_variant: AOT_DIRECT_ALGORITHMS of the rocKE adapter. An architecture
 #: packages those of its ``TARGETS[arch].direct_algorithms``
 #: (:func:`packaged_direct_algorithms`).
 PACKAGED_DIRECT_ALGORITHMS = {
@@ -281,67 +295,150 @@ PACKAGED_DIRECT_ALGORITHMS = {
     "direct_grouped_halo": "grouped_halo",
     "direct_depthwise_win": "win",
 }
-#: The generator variant (kernel name) of an implicit-GEMM instance and of each
-#: direct variant, after the engine's ``{arch}`` (:func:`_variant_name`). std and
-#: spatial keep the name they had when they were the only direct instances.
-IMPLICIT_VARIANT_NAME = "{arch}_conv_fwd_aot_{dtype}_{instance_id}"
+#: The generator variant (kernel name) of each direct variant. std and spatial keep
+#: the name they had when they were the only direct instances.
 _DIRECT_VARIANT_NAMES = {
-    "std": "{arch}_conv_fwd_aot_dw_{dtype}_{instance_id}",
-    "spatial": "{arch}_conv_fwd_aot_dw_{dtype}_{instance_id}",
-    "tiled": "{arch}_conv_fwd_aot_dwtiled_{dtype}_{instance_id}",
-    "col": "{arch}_conv_fwd_aot_dwcol_{dtype}_{instance_id}",
-    "grouped": "{arch}_conv_fwd_aot_grouped_{dtype}_{instance_id}",
-    "nongrouped": "{arch}_conv_fwd_aot_nongrouped_{dtype}_{instance_id}",
-    "grouped_halo": "{arch}_conv_fwd_aot_groupedhalo_{dtype}_{instance_id}",
-    "win": "{arch}_conv_fwd_aot_dwwin_{dtype}_{instance_id}",
+    "std": "gfx950_conv_fwd_aot_dw_{dtype}_{instance_id}",
+    "spatial": "gfx950_conv_fwd_aot_dw_{dtype}_{instance_id}",
+    "tiled": "gfx950_conv_fwd_aot_dwtiled_{dtype}_{instance_id}",
+    "col": "gfx950_conv_fwd_aot_dwcol_{dtype}_{instance_id}",
+    "grouped": "gfx950_conv_fwd_aot_grouped_{dtype}_{instance_id}",
+    "nongrouped": "gfx950_conv_fwd_aot_nongrouped_{dtype}_{instance_id}",
+    "grouped_halo": "gfx950_conv_fwd_aot_groupedhalo_{dtype}_{instance_id}",
+    "win": "gfx950_conv_fwd_aot_dwwin_{dtype}_{instance_id}",
 }
 #: The generator variant of a group-merged implicit-GEMM instance and of a
 #: split-C non-grouped one.
-_MERGED_VARIANT_NAME = "{arch}_conv_fwd_aot_merged_{dtype}_{instance_id}"
-_SPLIT_C_VARIANT_NAME = "{arch}_conv_fwd_aot_nongroupedsplit_{dtype}_{instance_id}"
-#: The dispatch a split-C pack names (``hipkernel.<arch>_conv_fwd_aot.split_c_dispatch``):
+_MERGED_VARIANT_NAME = "gfx950_conv_fwd_aot_merged_{dtype}_{instance_id}"
+_SPLIT_C_VARIANT_NAME = "gfx950_conv_fwd_aot_nongroupedsplit_{dtype}_{instance_id}"
+#: The dispatch a split-C pack names (``hipkernel.gfx950_conv_fwd_aot.split_c_dispatch``):
 #: its kernels launch twice, the conv pass and the fold, so its handler declares
 #: the launches ``conv`` and ``reduce`` and every other pack keeps the engine's
 #: single-launch handler.
 SPLIT_C_DISPATCH = "split_c"
+#: The launches of a gfx950 split-C kernel (:func:`split_c_launches` of another
+#: arch): its conv pass (the instance's own builder) and rocKE's split reduction
+#: over the same spec.
+SPLIT_C_LAUNCHES = {
+    "conv": {},
+    "reduce": {"builder": "build_gfx950_conv_fwd_aot_split_reduce"},
+}
 
 
-def _variant_name(template: str, arch: str) -> str:
-    """``template`` for ``arch``, its ``{dtype}`` and ``{instance_id}`` left for the
-    generator."""
-    return template.replace("{arch}", arch)
+#: The gfx1250 engine's generator variants: one per direct variant (the adapter's
+#: ``GFX1250_DIRECT_ALGORITHMS`` values), each its own kernel name.
+_GFX1250_DIRECT_VARIANT_NAMES = {
+    "std": "gfx1250_conv_fwd_aot_dw_{dtype}_{instance_id}",
+    "spatial": "gfx1250_conv_fwd_aot_dwspatial_{dtype}_{instance_id}",
+    "tiled": "gfx1250_conv_fwd_aot_dwtiled_{dtype}_{instance_id}",
+    "col": "gfx1250_conv_fwd_aot_dwcol_{dtype}_{instance_id}",
+    "dw_wmma": "gfx1250_conv_fwd_aot_dwwmma_{dtype}_{instance_id}",
+    "wmma": "gfx1250_conv_fwd_aot_wmma_{dtype}_{instance_id}",
+    "smallc_wmma": "gfx1250_conv_fwd_aot_smallcwmma_{dtype}_{instance_id}",
+    "smallk_wmma": "gfx1250_conv_fwd_aot_smallkwmma_{dtype}_{instance_id}",
+    "gstream_wmma": "gfx1250_conv_fwd_aot_gstreamwmma_{dtype}_{instance_id}",
+    "tapouter_wmma": "gfx1250_conv_fwd_aot_tapouterwmma_{dtype}_{instance_id}",
+}
+
+
+@dataclasses.dataclass(frozen=True)
+class ArchConfig:
+    """What the config of one ``--arch`` engine spells beyond the adapter's tables:
+    its generator variant names, the order its direct variants are grouped in (a
+    tuple per generator variant), whether its catalog is ordered (each kernel's
+    ``priority`` from its list position, the lists kept in that order) and the
+    generator variant of its split-C kernels ("" for an engine without any)."""
+
+    implicit_name: str
+    merged_name: str
+    direct_names: dict
+    direct_groups: tuple
+    ordered: bool
+    split_c_name: str = ""
+
+
+#: gfx950's direct variant groups: std and spatial share one variant, as before the
+#: other direct variants.
+_GFX9_DIRECT_GROUPS = (
+    ("std", "spatial"),
+    ("tiled",),
+    ("col",),
+    ("grouped",),
+    ("nongrouped",),
+    ("grouped_halo",),
+    ("win",),
+)
+
+
+def _gfx942_name(name: str) -> str:
+    """gfx950's generator variant ``name`` as the gfx942 engine's."""
+    return name.replace("gfx950_", "gfx942_", 1)
+
+
+#: Each ``--arch`` engine's :class:`ArchConfig`.
+ARCHES = {
+    "gfx950": ArchConfig(
+        implicit_name="gfx950_conv_fwd_aot_{dtype}_{instance_id}",
+        merged_name=_MERGED_VARIANT_NAME,
+        direct_names=_DIRECT_VARIANT_NAMES,
+        direct_groups=_GFX9_DIRECT_GROUPS,
+        ordered=False,
+        split_c_name=_SPLIT_C_VARIANT_NAME,
+    ),
+    # gfx950's layout under gfx942's names; it packages no windowed depthwise kernel
+    # (the adapter's TARGETS["gfx942"].direct_algorithms).
+    "gfx942": ArchConfig(
+        implicit_name=_gfx942_name("gfx950_conv_fwd_aot_{dtype}_{instance_id}"),
+        merged_name=_gfx942_name(_MERGED_VARIANT_NAME),
+        direct_names={
+            variant: _gfx942_name(name)
+            for variant, name in _DIRECT_VARIANT_NAMES.items()
+            if variant != "win"
+        },
+        direct_groups=tuple(g for g in _GFX9_DIRECT_GROUPS if g != ("win",)),
+        ordered=False,
+        split_c_name=_gfx942_name(_SPLIT_C_VARIANT_NAME),
+    ),
+    "gfx1250": ArchConfig(
+        implicit_name="gfx1250_conv_fwd_aot_{dtype}_{instance_id}",
+        merged_name="gfx1250_conv_fwd_aot_merged_{dtype}_{instance_id}",
+        direct_names=_GFX1250_DIRECT_VARIANT_NAMES,
+        direct_groups=tuple((v,) for v in _GFX1250_DIRECT_VARIANT_NAMES),
+        ordered=True,
+    ),
+}
 
 
 _bind_rocke = _common.bind_rocke
 
 
+def _adapter():
+    import builders.common.convolution_forward as adapter
+
+    return adapter
+
+
 def arches() -> tuple:
     """The architectures with a packaged forward engine: the adapter's ``TARGETS``,
     in its order. rocKE must already be bound (:func:`_bind_rocke`)."""
-    from builders.common.convolution_forward import TARGETS
-
-    return tuple(TARGETS)
-
-
-def _target(arch: str):
-    """The adapter's ``TARGETS[arch]``; a ValueError for an arch it does not package."""
-    from builders.common.convolution_forward import SPEC_CLASSES, TARGETS
-
-    if arch not in TARGETS or arch not in SPEC_CLASSES:
-        raise ValueError(f"no packaged forward engine for arch {arch!r}")
-    return TARGETS[arch]
+    return tuple(_adapter().TARGETS)
 
 
 def product_engine(arch: str = DEFAULT_ARCH) -> str:
     """``arch``'s shipped forward engine, its own product engine (ids are uuid5 of
     instance_id): the adapter's ``TARGETS[arch].engine``."""
-    return _target(arch).engine
+    targets = _adapter().TARGETS
+    if arch not in targets or arch not in ARCHES:
+        raise ValueError(f"no packaged forward engine for arch {arch!r}")
+    return targets[arch].engine
 
 
 def product_native_namespace(arch: str = DEFAULT_ARCH) -> str:
-    """The native-symbol namespace :func:`product_engine` registers, which a borrowing
-    engine states verbatim as its ``native_symbols_from``."""
-    return EngineSpec(name=product_engine(arch)).own_native_symbol_namespace
+    """The native-symbol namespace :func:`product_engine` registers
+    (``hipkernel.<arch>_conv_fwd_aot``), which a borrowing engine states verbatim
+    as its ``native_symbols_from``."""
+    engine = product_engine(arch)
+    return f"{engine.split(':', 1)[0]}.{engine_slug(engine)}"
 
 
 def adapter_builder(arch: str = DEFAULT_ARCH, launch: str = "") -> str:
@@ -349,11 +446,9 @@ def adapter_builder(arch: str = DEFAULT_ARCH, launch: str = "") -> str:
     ``build_<arch>_conv_fwd_aot``, or that of one of their extra launches
     (``launch="split_reduce"``: ``build_<arch>_conv_fwd_aot_split_reduce``); a
     ValueError when the adapter lacks it."""
-    import builders.common.convolution_forward as adapter
-
-    _target(arch)
+    product_engine(arch)
     name = f"build_{arch}_conv_fwd_aot" + (f"_{launch}" if launch else "")
-    if not callable(getattr(adapter, name, None)):
+    if not callable(getattr(_adapter(), name, None)):
         raise ValueError(f"the adapter has no builder {name} for arch {arch!r}")
     return name
 
@@ -371,19 +466,18 @@ def packaged_direct_algorithms(arch: str = DEFAULT_ARCH) -> dict:
     """Each forward direct-sweep algorithm with a packaged launch on ``arch``, and its
     ``direct_variant``: the adapter's ``TARGETS[arch].direct_algorithms``, which is
     what refuses any other algorithm (:func:`instance_spec` defers to the adapter)."""
-    return {
-        algorithm: PACKAGED_DIRECT_ALGORITHMS[algorithm]
-        for algorithm in _target(arch).direct_algorithms
-    }
+    product_engine(arch)
+    return dict(_adapter().TARGETS[arch].direct_algorithms)
 
 
 def check_arch(parser: argparse.ArgumentParser, arch: str) -> None:
-    """Refuse ``--arch`` through ``parser`` unless ``arch`` is one of :func:`arches`;
-    rocKE must already be bound. Every forward tool's command line checks with it."""
-    if arch not in arches():
+    """Refuse ``--arch`` through ``parser`` unless ``arch`` is one of :func:`arches`
+    with a layout in :data:`ARCHES`; rocKE must already be bound. Every forward
+    tool's command line checks with it."""
+    choices = sorted(set(arches()) & set(ARCHES))
+    if arch not in choices:
         parser.error(
-            f"argument --arch: invalid choice: {arch!r} "
-            f"(choose from {', '.join(sorted(arches()))})"
+            f"argument --arch: invalid choice: {arch!r} (choose from {', '.join(choices)})"
         )
 
 
@@ -395,31 +489,82 @@ def check_engine_name(
     of ``arch`` under its name (or its ids derived without its ``--arch``) would be
     neither. rocKE must already be bound."""
     for other in arches():
-        if other != arch and engine_name == product_engine(other):
+        if other != arch and other in ARCHES and engine_name == product_engine(other):
             parser.error(
                 f"argument --engine-name: {engine_name} is the {other} engine; "
                 f"pass --arch {other}"
             )
 
 
+def optional_fields(arch: str = DEFAULT_ARCH) -> dict:
+    """``name -> builder_default`` of the KMD fields after :data:`SPEC_ORDER`, in
+    spec order: :data:`DIRECT_FIELDS` and :data:`DIRECT_KNOB_FIELDS` on gfx950; on
+    gfx1250 the same (``unroll_rows`` defaulting to 0, its absent value) and then
+    the knobs its spec class adds, each at its dataclass default."""
+    fields = {**DIRECT_FIELDS, **DIRECT_KNOB_FIELDS}
+    if arch == DEFAULT_ARCH:
+        return fields
+    adapter = _adapter()
+    spec_class = adapter.SPEC_CLASSES[arch]
+    base = {f.name for f in dataclasses.fields(adapter.Gfx950ConvFwdAotSpec)}
+    defaults = {f.name: f.default for f in dataclasses.fields(spec_class)}
+    fields = {name: defaults[name] for name in fields}
+    fields.update({n: d for n, d in defaults.items() if n not in base})
+    return fields
+
+
+def string_fields(arch: str = DEFAULT_ARCH) -> tuple:
+    """The KMD fields of type string."""
+    return _STRING_FIELDS + tuple(
+        name
+        for name, default in optional_fields(arch).items()
+        if isinstance(default, str) and name not in _STRING_FIELDS
+    )
+
+
+def engine_knobs(arch: str = DEFAULT_ARCH) -> tuple:
+    """The UED knobs (:data:`ENGINE_KNOBS`), and on gfx1250 every knob its spec
+    class adds."""
+    if arch == DEFAULT_ARCH:
+        return ENGINE_KNOBS
+    shared = {**DIRECT_FIELDS, **DIRECT_KNOB_FIELDS}
+    return ENGINE_KNOBS + tuple(n for n in optional_fields(arch) if n not in shared)
+
+
+def direct_variant_fields(spec) -> tuple:
+    """The optional fields a direct instance of ``spec``'s variant states, in KMD
+    order: :data:`DIRECT_VARIANT_FIELDS` on gfx950 and gfx942; on gfx1250 the fields of the
+    variant's knobs (the adapter's ``GFX1250_DIRECT_KNOBS``) past
+    :data:`DIRECT_FIELDS`, and ``cpg``/``kpg`` where the variant records them."""
+    adapter = _adapter()
+    if not isinstance(spec, adapter.Gfx1250ConvFwdAotSpec):
+        return DIRECT_VARIANT_FIELDS[spec.direct_variant]
+    used = set(adapter.GFX1250_DIRECT_KNOBS[spec.direct_variant].values())
+    if spec.direct_variant in adapter._GFX1250_RECORDED_CAPS:
+        used |= {"cpg", "kpg"}
+    return tuple(
+        n
+        for n in optional_fields(spec.TARGET.arch)
+        if n in used and n not in DIRECT_FIELDS
+    )
+
+
 def spec_order(spec) -> tuple:
     """The descriptor spec order of ``spec``'s family and direct variant."""
     if not spec.is_direct:
         return MERGED_SPEC_ORDER if spec.is_merged else SPEC_ORDER
-    order = DIRECT_SPEC_ORDER + DIRECT_VARIANT_FIELDS[spec.direct_variant]
+    order = DIRECT_SPEC_ORDER + direct_variant_fields(spec)
     return order + ("split_c",) if spec.is_split_c else order
 
 
-def instance_spec(identity_dict: dict):
-    """``(spec, "")`` for a supported identity -- an instance of the spec class of the
-    identity's architecture (``Gfx950ConvFwdAotSpec``, ``Gfx942ConvFwdAotSpec``) --
-    else ``(None, reason)``.
+def instance_spec(identity_dict: dict, arch: str | None = None):
+    """``(spec, "")`` for a supported ``arch`` identity (by default, of the identity's
+    own architecture), else ``(None, reason)``.
 
-    The rocKE adapter's ``conv_fwd_aot_spec_for_identity`` for the identity's own
-    architecture: the identity must be one rocKE's forward sweeps build
-    (``job_for_identity`` / ``direct_job_for_identity``) and use no feature that
-    architecture's packaged launch does not model. An architecture without a packaged
-    engine is refused by the adapter, with its reason.
+    The rocKE adapter's ``conv_fwd_aot_spec_for_identity``: the identity must be one
+    of ``arch`` that rocKE's forward sweeps build (``job_for_identity`` /
+    ``direct_job_for_identity``) and use no feature the packaged launch does not
+    model.
     """
     from builders.common.convolution_forward import conv_fwd_aot_spec_for_identity
     from kernels.conv.kernel_identity import KernelIdentity
@@ -428,32 +573,33 @@ def instance_spec(identity_dict: dict):
         identity = KernelIdentity.from_dict(identity_dict)
     except TypeError as exc:
         return None, f"not a KernelIdentity: {exc}"
-    return conv_fwd_aot_spec_for_identity(identity, arch=identity.arch)
+    return conv_fwd_aot_spec_for_identity(identity, arch=arch)
 
 
-def instance_specs(identities: list, jobs: int = 1) -> list:
+def instance_specs(identities: list, jobs: int = 1, arch: str | None = None) -> list:
     """:func:`instance_spec` of each identity, in order, over ``jobs`` forked worker
     processes (serially where ``fork`` is not available)."""
+    convert = functools.partial(instance_spec, arch=arch)
     if (
         jobs <= 1
         or len(identities) < 1000
         or "fork" not in multiprocessing.get_all_start_methods()
     ):
-        return [instance_spec(identity) for identity in identities]
+        return [convert(identity) for identity in identities]
     chunk = max(1, len(identities) // (jobs * 8))
     with multiprocessing.get_context("fork").Pool(jobs) as pool:
-        return pool.map(instance_spec, identities, chunksize=chunk)
+        return pool.map(convert, identities, chunksize=chunk)
 
 
 _variant = _common.variant
 engine_slug = _common.engine_slug
 
 
-#: :data:`PRODUCT_ENGINE`'s dotted native-symbol namespace
-#: (``hipkernel.gfx950_conv_fwd_aot``, :func:`product_native_namespace` of
-#: :data:`DEFAULT_ARCH`): what another engine states verbatim as its
-#: ``native_symbols_from``.
-PRODUCT_NATIVE_NAMESPACE = EngineSpec(name=PRODUCT_ENGINE).own_native_symbol_namespace
+#: The shipped engine's dotted native-symbol namespace (``hipkernel.gfx950_conv_fwd_aot``):
+#: what another engine states verbatim as its ``native_symbols_from``.
+PRODUCT_NATIVE_NAMESPACE = (
+    f"{PRODUCT_ENGINE.split(':', 1)[0]}.{engine_slug(PRODUCT_ENGINE)}"
+)
 
 
 #: How :func:`build_config` splits a catalog into packs, one KDP each.
@@ -481,20 +627,45 @@ def shard_name(spec, sharding: str = "dtype") -> str:
     return f"{spec.dtype}_{spec.pipeline}_{k_loop}"
 
 
+def priorities(specs: list) -> dict:
+    """``instance_id -> priority`` of an ordered catalog: within a dtype, falling
+    with list position, so the first listed is tried first."""
+    by_dtype = collections.defaultdict(list)
+    for spec in specs:
+        by_dtype[spec.dtype].append(spec.instance_id)
+    return {
+        instance_id: len(ids) - 1 - index
+        for ids in by_dtype.values()
+        for index, instance_id in enumerate(ids)
+    }
+
+
+def _ordered_variant(
+    name: str, order: tuple, specs: list, priority: dict | None
+) -> dict:
+    variant = _variant(name, order, specs)
+    if priority is not None:
+        for shape, spec in zip(variant["shapes"], specs):
+            shape["priority"] = priority[spec.instance_id]
+    return variant
+
+
 def build_config(
     specs: list,
     engine_name: str | None = None,
     authored_subpath: str = "",
     sharding: str = "dtype",
+    arch: str | None = None,
 ) -> dict:
     """The generator config for ``specs`` (already validated, de-duplicated, all of
-    one architecture's engine).
+    one architecture's engine: ``arch``, by default the specs' own; with ``arch``,
+    ``specs`` may be empty).
 
-    ``engine_name`` (by default the architecture's product engine,
-    :func:`product_engine`) other than that product engine is a second engine over
-    the same native code: its descriptors name the product's symbols
-    (``native_symbols_from`` states :func:`product_native_namespace`).
-    ``authored_subpath`` defaults to ``rocKE/<engine slug>``.
+    ``engine_name`` (default: ``arch``'s :func:`product_engine`) other than the
+    product is a second engine over the same native code: its descriptors name the
+    shipped engine's symbols (``native_symbols_from``). ``authored_subpath``
+    defaults to ``rocKE/<engine slug>``. An ordered ``arch`` (:data:`ARCHES`)
+    states each kernel's ``priority`` (:func:`priorities`) in ``specs``' order.
 
     The catalog is split into packs by ``sharding`` (:func:`shard_name`), each
     its own KDP, so no file has to hold the whole catalog. The packs declare no
@@ -503,31 +674,37 @@ def build_config(
     implicit-GEMM instances keep their own variant and leave the direct fields to
     their builder_default. Direct instances are one variant per direct kernel
     (std and spatial share one), each stating DIRECT_FIELDS and its own block
-    knobs (DIRECT_VARIANT_FIELDS) and leaving the others to theirs.
+    knobs (:func:`direct_variant_fields`) and leaving the others to theirs.
     """
-    if not specs:
+    if not specs and arch is None:
         raise ValueError("build_config needs at least one instance spec, got none")
-    spec_arches = {spec.ARCH for spec in specs}
-    if len(spec_arches) != 1:
+    spec_arches = {spec.TARGET.arch for spec in specs}
+    if len(spec_arches) > 1 or (arch is not None and spec_arches - {arch}):
         raise ValueError(
-            f"one engine's catalog is one architecture's, got {spec_arches}"
+            f"one engine's catalog is one architecture's ({arch or 'any'}), "
+            f"got {sorted(spec_arches)}"
         )
-    (arch,) = spec_arches
-    product, builder = product_engine(arch), adapter_builder(arch)
-    engine_name = engine_name or product
+    arch = arch or next(iter(spec_arches))
+    product = product_engine(arch)
+    if engine_name is None:
+        engine_name = product
+    layout = ARCHES[arch]
+    strings = string_fields(arch)
+    optional = optional_fields(arch)
     kmd = [
-        {"name": name, "type": "int" if name in _INT_FIELDS else "string"}
+        {"name": name, "type": "string" if name in strings else "int"}
         for name in SPEC_ORDER
     ] + [
         {
             "name": name,
-            "type": "int" if name in _INT_FIELDS else "string",
+            "type": "string" if name in strings else "int",
             "default_value": default,
             "builder_default": True,
         }
-        for name, default in {**DIRECT_FIELDS, **DIRECT_KNOB_FIELDS}.items()
+        for name, default in optional.items()
     ]
-    metadata = list(DIRECT_SPEC_ORDER + tuple(DIRECT_KNOB_FIELDS))
+    metadata = list(SPEC_ORDER + tuple(optional))
+    priority = priorities(specs) if layout.ordered else None
     shards = collections.defaultdict(list)
     for spec in specs:
         shards[shard_name(spec, sharding)].append(spec)
@@ -537,29 +714,16 @@ def build_config(
         implicit = [s for s in shards[shard] if not s.is_direct and not s.is_merged]
         if implicit:
             variants.append(
-                _variant(
-                    _variant_name(IMPLICIT_VARIANT_NAME, arch), SPEC_ORDER, implicit
-                )
+                _ordered_variant(layout.implicit_name, SPEC_ORDER, implicit, priority)
             )
         merged = [s for s in shards[shard] if s.is_merged]
         if merged:
             variants.append(
-                _variant(
-                    _variant_name(_MERGED_VARIANT_NAME, arch),
-                    MERGED_SPEC_ORDER,
-                    merged,
+                _ordered_variant(
+                    layout.merged_name, MERGED_SPEC_ORDER, merged, priority
                 )
             )
-        # std and spatial share one variant, as before the other direct variants.
-        for group in (
-            ("std", "spatial"),
-            ("tiled",),
-            ("col",),
-            ("grouped",),
-            ("nongrouped",),
-            ("grouped_halo",),
-            ("win",),
-        ):
+        for group in layout.direct_groups:
             members = [
                 s
                 for s in shards[shard]
@@ -567,22 +731,23 @@ def build_config(
             ]
             if members:
                 variants.append(
-                    _variant(
-                        _variant_name(_DIRECT_VARIANT_NAMES[group[0]], arch),
+                    _ordered_variant(
+                        layout.direct_names[group[0]],
                         spec_order(members[0]),
                         members,
+                        priority,
                     )
                 )
         split = [s for s in shards[shard] if s.is_split_c]
         if split:
-            variants.append(
-                _variant(
-                    _variant_name(_SPLIT_C_VARIANT_NAME, arch),
-                    spec_order(split[0]),
-                    split,
-                )
-            )
-        defaults = {"kind": "rocke", "source": ADAPTER_SOURCE, "builder": builder}
+            if not layout.split_c_name:
+                raise ValueError(f"the {arch} engine packages no split-C kernel")
+            variants.append(_variant(layout.split_c_name, spec_order(split[0]), split))
+        defaults = {
+            "kind": "rocke",
+            "source": ADAPTER_SOURCE,
+            "builder": adapter_builder(arch),
+        }
         pack = {"name": shard, "arch": [arch]}
         if split:
             if len(split) != len(shards[shard]):
@@ -595,7 +760,7 @@ def build_config(
     engine = {
         "name": engine_name,
         "sdk_version": "1.0.0",
-        "knobs": list(ENGINE_KNOBS),
+        "knobs": list(engine_knobs(arch)),
         "heuristic": "native",
     }
     if engine_name != product:
@@ -623,20 +788,30 @@ dump_config = _common.dump_config
 
 
 def stabilize_ids(
-    kdp_path: Path, engine_name: str | None = None, arch: str = DEFAULT_ARCH
+    kdp_path: Path,
+    engine_name: str | None = None,
+    product: str | None = None,
+    *,
+    arch: str = DEFAULT_ARCH,
 ) -> int:
-    """:func:`conv_aot_common.stabilize_ids` with ``arch``'s engine as the
-    product (and, by default, as ``engine_name``)."""
-    product = product_engine(arch)
+    """:func:`conv_aot_common.stabilize_ids` with ``arch``'s engine
+    (:func:`product_engine`) as the default product, and the product as the default
+    ``engine_name``."""
+    product = product or product_engine(arch)
     return _common.stabilize_ids(kdp_path, engine_name or product, product)
 
 
 def kernel_uuid(
-    instance_id: str, engine_name: str | None = None, arch: str = DEFAULT_ARCH
+    instance_id: str,
+    engine_name: str | None = None,
+    product: str | None = None,
+    *,
+    arch: str = DEFAULT_ARCH,
 ) -> str:
-    """:func:`conv_aot_common.kernel_uuid` with ``arch``'s engine as the
-    product (and, by default, as ``engine_name``)."""
-    product = product_engine(arch)
+    """:func:`conv_aot_common.kernel_uuid` with ``arch``'s engine
+    (:func:`product_engine`) as the default product, and the product as the default
+    ``engine_name``."""
+    product = product or product_engine(arch)
     return _common.kernel_uuid(instance_id, engine_name or product, product)
 
 
@@ -659,7 +834,7 @@ def main(argv=None) -> int:
         "--arch",
         default=DEFAULT_ARCH,
         help="The engine's architecture, one of the adapter's TARGETS; every "
-        "instance must be one of its (default: %(default)s).",
+        "instance must be one of it (default: %(default)s).",
     )
     parser.add_argument(
         "--skip-unsupported",
@@ -705,11 +880,12 @@ def main(argv=None) -> int:
     _bind_rocke(args.rocke_root)
     check_arch(parser, args.arch)
     check_engine_name(parser, args.engine_name, args.arch)
-    args.engine_name = args.engine_name or product_engine(args.arch)
+    product = product_engine(args.arch)
+    args.engine_name = args.engine_name or product
 
     if args.stabilize_ids:
         for kdp in args.stabilize_ids:
-            count = stabilize_ids(kdp, args.engine_name, args.arch)
+            count = stabilize_ids(kdp, args.engine_name, product)
             print(f"{kdp}: stabilized {count} kernel id(s)")
         return 0
     if not (args.instances and args.output):
@@ -729,18 +905,15 @@ def main(argv=None) -> int:
             identities[index] = identity
         else:
             rejected.append((index, "entry is not an identity dict"))
-    converted = instance_specs(list(identities.values()), args.jobs)
+    converted = instance_specs(list(identities.values()), args.jobs, args.arch)
     for index, (spec, reason) in zip(identities, converted):
         if spec is None:
             rejected.append((index, reason))
-        elif spec.ARCH != args.arch:
-            rejected.append(
-                (index, f"a {spec.ARCH} instance in the {args.arch} engine's catalog")
-            )
         elif spec.instance_id not in seen:
             seen.add(spec.instance_id)
             specs.append(spec)
-    specs.sort(key=lambda s: (s.dtype, s.instance_id))
+    if not ARCHES[args.arch].ordered:
+        specs.sort(key=lambda s: (s.dtype, s.instance_id))
     rejected.sort()
     for index, reason in rejected:
         print(f"unsupported instance [{index}]: {reason}", file=sys.stderr)
@@ -757,7 +930,9 @@ def main(argv=None) -> int:
         f"# Generated by tools/make_conv_aot_config.py from {sources}; "
         "do not edit by hand.\n"
     )
-    config = build_config(specs, args.engine_name, args.authored_subpath, args.sharding)
+    config = build_config(
+        specs, args.engine_name, args.authored_subpath, args.sharding, args.arch
+    )
     args.output.write_text(header + dump_config(config))
     print(
         f"{len(specs)} instance(s) written to {args.output} "

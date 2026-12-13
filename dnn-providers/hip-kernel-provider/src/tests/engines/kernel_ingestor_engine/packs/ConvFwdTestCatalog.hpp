@@ -28,7 +28,7 @@
 /// applied), as the KernelDefinition the engine loads from its descriptor and as the
 /// conv::AotInstance or conv::DirectInstance its fields spell; and the launch plan the
 /// geometry header derives for an instance on a problem, in the values the generator
-/// (tools/make_conv_aot_test_vectors.py, plan_values) writes for the adapter's.
+/// (tools/make_conv_aot_selection_vectors.py, plan_values) writes for the adapter's.
 namespace hip_kernel_provider::kernel_ingestor_engine::conv_fwd_test_catalog
 {
 
@@ -101,7 +101,7 @@ struct Entry
 };
 
 /// The instance @p fields spell. The field-to-member mapping of the native pack's
-/// metadata decode (aotImplicitGemmInstance, aotDirectInstance in Gfx950ConvFwdNative.cpp),
+/// metadata decode (aotImplicitGemmInstance, aotDirectInstance in ConvFwdAotNative.cpp),
 /// without its refusals: the engine's own decode is exercised through its kernel matcher.
 inline std::optional<Instance> decodeInstance(const Entry& entry)
 {
@@ -293,7 +293,7 @@ void appendLaunch(std::vector<int64_t>& values,
 /// The launch plan of @p instance on @p problem as the geometry header derives it, in
 /// plan_values' layout, or std::nullopt when the instance does not serve the problem.
 /// The native pack's composition (aotInstanceLaunch and batchSplitLaunch in
-/// Gfx950ConvFwdNative.cpp): a non-grouped or grouped-halo kernel runs a batch
+/// ConvFwdAotNative.cpp): a non-grouped or grouped-halo kernel runs a batch
 /// conv::nongroupedBatchChunks splits one launch per chunk, each its images as a problem
 /// of its own (refused for a split-C kernel); every other kernel needs the whole problem
 /// in one launch, through conv::directInstanceLaunch and conv::directKernargs or

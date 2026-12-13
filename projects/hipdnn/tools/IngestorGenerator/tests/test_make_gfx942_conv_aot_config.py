@@ -64,7 +64,7 @@ def config(specs):
 
 
 def test_the_gfx942_engine_is_the_adapters():
-    assert tool.arches() == ("gfx950", "gfx942")
+    assert tool.arches() == ("gfx950", "gfx942", "gfx1250")
     assert tool.product_engine(_ARCH) == _ENGINE
     assert tool.product_native_namespace(_ARCH) == "hipkernel.gfx942_conv_fwd_aot"
     assert tool.adapter_builder(_ARCH) == "build_gfx942_conv_fwd_aot"
@@ -114,7 +114,7 @@ def test_the_config_is_the_gfx942_engine_over_its_own_native_code(config, specs)
         assert pack["kernel_defaults"] == defaults
         for variant in pack["variants"]:
             assert variant["name"].startswith("gfx942_conv_fwd_aot_")
-    assert all(spec.ARCH == _ARCH for spec in specs)
+    assert all(spec.TARGET.arch == _ARCH for spec in specs)
 
 
 def test_the_gfx942_kmd_and_knobs_are_the_gfx950_engines(config):
@@ -215,7 +215,7 @@ def test_main_refuses_an_instance_of_another_architecture(
     argv = ["--arch", arch, "--instances", str(instances), "--output", str(out)]
     assert tool.main(argv) == 1
     other = "gfx950" if arch == _ARCH else _ARCH
-    assert f"a {other} instance in the {arch} engine's catalog" in (
+    assert f"not a {arch} forward implicit-GEMM or direct identity ({other}," in (
         capsys.readouterr().err
     )
     assert not out.exists()
@@ -271,6 +271,6 @@ def test_gfx942_kernel_ids_are_its_own_products(tmp_path, specs):
         expected = str(uuid.uuid5(tool.INSTANCE_UUID_NAMESPACE, spec.instance_id))
         assert kernel["id"] == expected
         assert tool.kernel_uuid(spec.instance_id, arch=_ARCH) == expected
-        assert tool.kernel_uuid(spec.instance_id, _ENGINE, _ARCH) == expected
+        assert tool.kernel_uuid(spec.instance_id, _ENGINE, arch=_ARCH) == expected
     seed = shared._specs(json.loads(shared._INSTANCES.read_text()))
     assert not {s.instance_id for s in specs} & {s.instance_id for s in seed}

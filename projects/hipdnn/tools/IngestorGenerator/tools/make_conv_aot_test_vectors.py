@@ -1,721 +1,504 @@
 #!/usr/bin/env python3
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Write the golden vectors the native forward AOT engine tests compare with.
+"""Golden launch plans of hipkernel:Gfx1250ConvFwdAot, from rocKE's packaging adapter.
 
-One tool for every forward engine of the rocKE adapter's ``TARGETS``; the catalog's
-architecture picks the engine (``hipkernel:Gfx942ConvFwdAot`` ships its vectors). The
-native pack (``packs/Gfx950ConvFwdGeometry.hpp``, ``packs/Gfx950ConvFwdNative.cpp``)
-ports what the rocKE adapter (``builders/common/convolution_forward.py``) decides for
-an instance on a problem. This tool runs the adapter over an engine's shipped catalog
-(``configs/<arch>_conv_fwd_aot_<dtype>.instances.json``) and a seeded set of synthetic
-problems, among them one each instance serves, and writes, for the C++ tests:
+The engine's C++ port of admission and launch geometry is proven against the
+adapter it ports (``builders/common/convolution_forward.py``):
+``conv_fwd_aot_serves`` (rocKE's dispatcher admission within the packaged contract
+and launch bounds) and ``ConvFwdAotSpec.launch_plan`` (the dispatcher's plan). For
+every catalog instance (the ``--instances`` lists,
+``configs/gfx1250_conv_fwd_aot_<dtype>.instances.json``) and a problem set: whether
+the instance serves the problem and, if it does, the launch plan it runs: per step the binary (its ``instance_id``), grid, block and every kernarg, and
+the workspaces. Pointers and buffer sizes are symbolic (``{"buf": name, "offset": n}``,
+``{"bytes": name}``), so the record is what the engine must compute, not an address.
 
-* every catalog instance's KMD metadata, as the descriptor states it;
-* the problems, and per problem the instances of its dtype that serve it
-  (``<arch>_conv_fwd_aot_serves``), those the engine then runs
-  (``<arch>_conv_fwd_aot_runtime_candidates``), and one digest folding the digest of each
-  serving instance's launch plan (:func:`plan_values`: the launches' grids, blocks and
-  kernel arguments, a batch split, the workspace);
-* a few plans in full, one of each kind, so a mismatch can be read rather than only
-  detected.
+``--arch`` names the engine; only gfx1250 has a golden header (gfx950's geometry is
+tested by hand-written cases, ``TestGfx950ConvFwdGeometry.cpp``).
 
-Regenerate after a catalog or adapter change, under the catalog's LLVM flavor::
+``--header`` writes the C++ golden header the engine's unit test reads: the KMD fields
+of every instance (as the catalog carries them, each off its KMD default), one shared problem set (``--shapes``
+plus ``--synthetic`` problems around each instance's baked fields), and per instance
+the number of problems it admits and a 64-bit FNV-1a digest folded over every admitted
+problem's canonical plan (:func:`canonical_plan`, which the test restates). The header
+records its problem set, so ``--problems-from-header <header>`` regenerates it byte for
+byte without the original shapes file; a new problem set needs ``--shapes``. ``--out``
+writes every record as JSON lines instead, for a wider offline comparison.
 
-    PACKS="$PROVIDER"/src/tests/engines/kernel_ingestor_engine/packs
-    ROCKE_LLVM_FLAVOR=llvm22 python tools/make_conv_aot_test_vectors.py \\
-        --rocke-root "$ROCKE" \\
-        --instances configs/gfx942_conv_fwd_aot_{fp16,bf16}.instances.json \\
-        --output "$PACKS"/Gfx942ConvFwdTestVectors.hpp
+Usage:
+  python make_conv_aot_test_vectors.py --arch gfx1250 --rocke-root <rocke> \\
+      --instances configs/gfx1250_conv_fwd_aot_{fp16,bf16}.instances.json \\
+      --header TestVectors.hpp --problems-from-header TestVectors.hpp
+  python make_conv_aot_test_vectors.py --arch gfx1250 --rocke-root <rocke> \\
+      --instances ... --out vectors.jsonl [--shapes shapes.txt] [--per-kernel 24]
 """
 
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import random
+import re
 import sys
-from dataclasses import replace
 from pathlib import Path
 
-_HERE = Path(__file__).resolve().parent
-if str(_HERE) not in sys.path:
-    sys.path.insert(0, str(_HERE))
-
-import make_conv_aot_config as _cfg  # noqa: E402
-
-_SEED = 942
-#: The kernel arguments every launch passes before the AOT problem block: the three
-#: buffers and their byte counts. The plans hold the block only.
-_LEADING_ARGUMENTS = ("A", "B", "D", "A_bytes", "B_bytes", "D_bytes")
-_U32 = 0xFFFFFFFF
+_PTR_SHIFT = 40
+_SIZE_SHIFT = 52
 
 
-def namespace(arch: str) -> str:
-    """The C++ namespace of ``arch``'s vectors; a ValueError unless ``arch`` is one of
-    the adapter's ``TARGETS``."""
-    if arch not in _cfg.arches():
-        raise ValueError(f"no packaged forward engine for arch {arch!r}")
-    return f"{arch}_fwd_test_vectors"
+def _ptrs_sizes(names):
+    ptrs = {n: (i + 1) << _PTR_SHIFT for i, n in enumerate(names)}
+    sizes = {n: (i + 1) << _SIZE_SHIFT for i, n in enumerate(names)}
+    return ptrs, sizes
 
 
-def kmd_fields() -> list:
-    """The KMD fields of every forward engine, as ``build_config`` writes them: name,
-    type, and the default_value of those that have one."""
-    fields = [
-        {"name": name, "type": "int" if name in _cfg._INT_FIELDS else "string"}
-        for name in _cfg.SPEC_ORDER
-    ]
-    for name, default in {**_cfg.DIRECT_FIELDS, **_cfg.DIRECT_KNOB_FIELDS}.items():
-        fields.append(
+def _symbolic(value: int, names, ptrs, sizes):
+    # Kernargs are i32: a size or pointer marker never collides with a value.
+    if value >= 1 << _SIZE_SHIFT:
+        return {"bytes": names[(value >> _SIZE_SHIFT) - 1]}
+    if value >= 1 << _PTR_SHIFT:
+        i = (value >> _PTR_SHIFT) - 1
+        return {"buf": names[i], "offset": value - ptrs[names[i]]}
+    return value
+
+
+#: The engines with a golden header.
+ARCHES = ("gfx1250",)
+
+
+def _problem(cf, p: dict):
+    """A problem record as the adapter's problem (``Gfx950ConvFwdSpec``)."""
+    return cf.Gfx950ConvFwdSpec(
+        N=p["N"], Hi=p["H"], Wi=p["W"], C=p["C"], K=p["K"], Y=p["Y"], X=p["X"],
+        sH=p["sh"], sW=p["sw"], pH=p["ph"], pW=p["pw"], dH=p["dh"], dW=p["dw"],
+        groups=p["G"], dtype=p["dtype"],
+    )  # fmt: skip
+
+
+def serves(cf, spec, p: dict) -> tuple:
+    """``conv_fwd_aot_serves`` of ``spec`` on the problem record ``p``."""
+    return cf.conv_fwd_aot_serves(spec, _problem(cf, p))
+
+
+def plan(cf, spec, p: dict):
+    """The packaged launch plan of ``spec`` on ``p``, which it must serve."""
+    return spec.launch_plan(_problem(cf, p))
+
+
+def _problem_dict(p: dict) -> dict:
+    return {k: int(v) if not isinstance(v, str) else v for k, v in p.items()}
+
+
+def _plan_record(plan, names):
+    ptrs, sizes = _ptrs_sizes(names)
+    steps = []
+    for step in plan.steps:
+        values = plan.values(step, ptrs, sizes)
+        steps.append(
             {
-                "name": name,
-                "type": "int" if name in _cfg._INT_FIELDS else "string",
-                "default_value": default,
+                "kernel": step.identity.stable_hash(),
+                "grid": list(step.grid),
+                "block": list(step.block),
+                "args": [
+                    [
+                        a["name"],
+                        a["type"],
+                        _symbolic(int(values[a["name"]]), names, ptrs, sizes),
+                    ]
+                    for a in step.signature
+                ],
             }
         )
-    return fields
+    return {"steps": steps, "workspaces": dict(sorted(dict(plan.workspaces).items()))}
 
 
-def _shape(
-    n,
-    c,
-    k,
-    h,
-    w,
-    y,
-    x,
-    s=1,
-    p=0,
-    d=1,
-    g=1,
-    dtype="fp16",
-    sw=None,
-    pw=None,
-    dw=None,
-):
-    from builders.common.convolution_forward import Gfx950ConvFwdSpec
-
-    return Gfx950ConvFwdSpec(
-        N=n,
-        Hi=h,
-        Wi=w,
-        C=c,
-        K=k,
-        Y=y,
-        X=x,
-        sH=s,
-        sW=s if sw is None else sw,
-        pH=p,
-        pW=p if pw is None else pw,
-        dH=d,
-        dW=d if dw is None else dw,
-        dtype=dtype,
-        groups=g,
-    )
+_FNV_OFFSET = 0xCBF29CE484222325
+_FNV_PRIME = 0x100000001B3
+#: The problem fields of the header, in order.
+_FIELDS = ("N", "C", "K", "H", "W", "Y", "X", "G", "sh", "sw", "ph", "pw", "dh", "dw")
 
 
-def synthetic_problems(specs) -> list:
-    """A seeded problem set reaching every family and launch mode of the catalog.
+def fnv1a(digest: int, text: str) -> int:
+    for byte in text.encode():
+        digest = ((digest ^ byte) * _FNV_PRIME) & 0xFFFFFFFFFFFFFFFF
+    return digest
 
-    Hand-picked rows first: pointwise, the common filters at strides 1 and 2 with and
-    without padding, dilation, asymmetric strides and padding (which no direct kernel
-    takes), depthwise graphs for the direct kernels and the group-merged instances
-    (group counts each merge degree does and does not divide), grouped graphs of
-    several channels per group, small and odd channel counts, and graphs large enough
-    to split the batch or to pass the 32-bit launch ABI. Then per compiled direct
-    capability problems of its own filter, stride, padding and dilation (served and
-    not), then random dense, grouped and depthwise shapes. Last, for each instance
-    none of these serves, one it does (:func:`_serving_problems`).
 
-    The problems are built as the adapter's problem spec directly, not through
-    ``<arch>_conv_fwd_aot_problem_for_request``: the C++ tests check the request to
-    problem translation, by binding each problem's graph with the engine's graph
-    matcher.
-    """
-    rng = random.Random(_SEED)
-    rows = [
-        # Pointwise, dense and strided, small and wide.
-        _shape(2, 64, 64, 14, 14, 1, 1),
-        _shape(8, 256, 512, 28, 28, 1, 1, dtype="bf16"),
-        _shape(4, 64, 128, 28, 28, 1, 1, 2, 0),
-        _shape(32, 8, 8, 192, 192, 1, 1),
-        _shape(1, 1024, 2048, 7, 7, 1, 1, dtype="bf16"),
-        # 3x3, 5x5, 7x7 and 11x11 at strides 1 and 2, padded and not.
-        _shape(2, 64, 64, 14, 14, 3, 3, 1, 1),
-        _shape(2, 64, 64, 14, 14, 3, 3, 1, 1, dtype="bf16"),
-        _shape(2, 32, 48, 15, 15, 3, 3, 2, 1),
-        _shape(4, 128, 128, 56, 56, 3, 3, 1, 0, dtype="bf16"),
-        _shape(2, 128, 256, 32, 32, 3, 3, 2, 0),
-        _shape(2, 64, 96, 27, 27, 5, 5, 1, 2),
-        _shape(2, 48, 64, 31, 31, 5, 5, 2, 2, dtype="bf16"),
-        _shape(2, 3, 64, 224, 224, 7, 7, 2, 3),
-        _shape(1, 16, 32, 31, 29, 7, 7, 1, 3, dtype="bf16"),
-        _shape(2, 3, 96, 227, 227, 11, 11, 4, 0),
-        _shape(1, 16, 64, 40, 40, 11, 11, 1, 5, dtype="bf16"),
-        # Dilation, and asymmetric strides, padding and filters.
-        _shape(1, 24, 40, 20, 20, 3, 3, 1, 2, 2),
-        _shape(2, 32, 64, 16, 16, 3, 3, 2, 2, d=2, dtype="bf16"),
-        _shape(1, 16, 32, 19, 23, 3, 3, 1, 1, d=3, dw=2),
-        _shape(1, 16, 24, 17, 13, 3, 3, 3, 2, d=2, sw=2, pw=1, dw=1),
-        _shape(2, 192, 128, 17, 17, 1, 7, 1, 0, pw=3),
-        _shape(2, 192, 128, 17, 17, 7, 1, 1, 3, pw=0, dtype="bf16"),
-        # Depthwise: the std, spatial, tiled and col kernels, and the group-merged
-        # instances, over group counts gm 4, 16 and 32 divide and do not.
-        _shape(2, 32, 32, 14, 14, 3, 3, 1, 1, g=32),
-        _shape(2, 48, 48, 28, 28, 3, 3, 1, 1, g=48),
-        _shape(4, 64, 64, 56, 56, 3, 3, 1, 1, g=64, dtype="bf16"),
-        _shape(2, 96, 96, 56, 56, 3, 3, 2, 1, g=96),
-        _shape(2, 128, 128, 28, 28, 3, 3, 1, 1, g=128),
-        _shape(2, 24, 24, 14, 14, 3, 3, 1, 1, g=24, dtype="bf16"),
-        _shape(1, 20, 20, 9, 9, 3, 3, 1, 1, g=20),
-        _shape(2, 36, 36, 17, 17, 5, 5, 1, 2, g=36, dtype="bf16"),
-        _shape(2, 256, 256, 14, 14, 5, 5, 2, 2, g=256),
-        _shape(1, 512, 512, 7, 7, 7, 7, 1, 3, g=512, dtype="bf16"),
-        _shape(4, 144, 144, 112, 112, 3, 3, 1, 1, g=144),
-        _shape(2, 97, 97, 31, 31, 3, 3, 1, 1, g=97),
-        _shape(2, 64, 64, 15, 15, 3, 3, 1, 0, g=64),
-        # Grouped: channels per group 1x2 (channel multiplier), 3x6, 4, 8, 16, 32, 64.
-        _shape(2, 32, 64, 14, 14, 3, 3, 1, 1, g=32),
-        _shape(2, 12, 24, 14, 14, 3, 3, 1, 1, g=4, dtype="bf16"),
-        _shape(2, 64, 64, 28, 28, 3, 3, 1, 1, g=16),
-        _shape(2, 64, 64, 9, 19, 3, 3, 1, 1, g=8),
-        _shape(2, 128, 128, 28, 28, 3, 3, 1, 1, g=8, dtype="bf16"),
-        _shape(2, 256, 256, 14, 14, 3, 3, 2, 1, g=8),
-        _shape(2, 512, 512, 14, 14, 3, 3, 1, 1, g=8, dtype="bf16"),
-        _shape(2, 24, 24, 14, 14, 1, 1, 1, 0, g=3),
-        _shape(2, 256, 256, 64, 64, 3, 3, 1, 1, g=2),
-        # Small and odd channel counts.
-        _shape(2, 3, 32, 32, 32, 3, 3, 1, 1),
-        _shape(1, 3, 5, 9, 9, 3, 3, 1, 1, dtype="bf16"),
-        _shape(2, 6, 16, 14, 14, 3, 3, 1, 1),
-        _shape(2, 4, 12, 14, 14, 3, 3, 1, 1, dtype="bf16"),
-        _shape(2, 32, 5, 14, 14, 3, 3, 1, 1),
-        _shape(1, 9, 48, 10, 10, 5, 5, 1, 2, g=3),
-        _shape(1, 1, 1, 8, 8, 3, 3, 1, 1),
-        # Patch embeddings (stride = filter, no padding): the width folds into the
-        # channels, so 3 channels load 8-wide (16 x 3 = 48) or 4-wide (4 x 3 = 12).
-        _shape(2, 3, 128, 64, 64, 16, 16, 16, 0, dtype="bf16"),
-        _shape(1, 3, 768, 224, 224, 16, 16, 16, 0),
-        _shape(2, 3, 128, 64, 64, 4, 4, 4, 0, dtype="bf16"),
-        _shape(1, 3, 96, 32, 32, 2, 2, 2, 0),
-        # Large: a batch the non-grouped kernels split, and a tensor past the 32-bit
-        # launch ABI that only a batch-split launch serves.
-        _shape(36, 8, 8, 500, 500, 1, 1),
-        _shape(128, 128, 128, 256, 256, 3, 3, 1, 1),
-        _shape(64, 64, 64, 256, 256, 3, 3, 1, 1, dtype="bf16"),
-        _shape(1, 64, 64, 1024, 1024, 3, 3, 1, 1),
-        _shape(1, 4, 8, 4, 25600, 1, 11, 1, 0, pw=5),
-    ]
-    # Per compiled direct capability (variant, filter, stride, padding, dilation,
-    # channels per group) and dtype, three problems of its own geometry: the catalog
-    # holds many tunings of each, which all see the same problems.
-    capabilities = {}
-    for spec in specs:
-        if spec.is_direct:
-            key = (
-                spec.dtype,
-                spec.direct_variant,
-                spec.filter_h,
-                spec.filter_w,
-                spec.stride_h,
-                spec.stride_w,
-                spec.pad_h,
-                spec.pad_w,
-                spec.dilation_h,
-                spec.dilation_w,
-                spec.cpg,
-                spec.kpg,
-            )
-            capabilities.setdefault(key, spec)
-    for spec in capabilities.values():
-        for _ in range(3):
-            cpg = spec.cpg or rng.choice((8, 16, 32, 48, 64))
-            kpg = spec.kpg or rng.choice((16, 32, 64, 96, 128))
-            groups = rng.choice((1, 2, 4, 8, 16, 32))
-            if spec.direct_variant in ("std", "spatial", "tiled", "col"):
-                cpg = kpg = 1
-                groups = rng.choice((8, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384))
-            elif spec.direct_variant == "nongrouped":
-                groups = 1
-            hw = rng.choice((4, 7, 8, 14, 16, 28, 32, 56, 64, 112))
-            rows.append(
-                _shape(
-                    rng.choice((1, 2, 4, 8)),
-                    cpg * groups,
-                    kpg * groups,
-                    hw,
-                    rng.choice((hw, hw + 3)),
-                    spec.filter_h,
-                    spec.filter_w,
-                    spec.stride_h,
-                    spec.pad_h,
-                    d=spec.dilation_h,
-                    g=groups,
-                    dtype=spec.dtype,
-                    sw=spec.stride_w,
-                    pw=spec.pad_w,
-                    dw=spec.dilation_w,
-                )
-            )
-    for _ in range(100):
-        y = rng.choice((1, 1, 3, 3, 3, 5, 7))
-        s = rng.choice((1, 1, 1, 2, 2)) if y > 1 else rng.choice((1, 2))
-        p = rng.choice((0, (y - 1) // 2, y // 2))
-        groups = rng.choice((1, 1, 1, 2, 4, 8, 32))
-        cpg = rng.choice((1, 3, 4, 8, 16, 24, 32, 48, 64, 96, 128, 256))
-        kpg = rng.choice((1, 8, 16, 32, 64, 128, 256))
-        if rng.random() < 0.15:
-            groups = rng.choice((16, 32, 64, 96, 128, 256))
-            cpg = kpg = 1
-        hw = rng.choice((7, 8, 13, 14, 16, 28, 32, 56, 64))
-        rows.append(
-            _shape(
-                rng.choice((1, 2, 4, 8, 32)),
-                cpg * groups,
-                kpg * groups,
-                hw,
-                rng.choice((hw, hw + 1, 2 * hw)),
-                y,
-                y,
-                s,
-                p,
-                g=groups,
-                dtype=rng.choice(("fp16", "bf16")),
-            )
+def canonical_plan(plan: dict) -> str:
+    """A plan record as one string: per step ``kernel|gx,gy,gz|bx|`` and its args
+    (``name=i:v`` / ``name=p:buf+off`` / ``name=b:buf``), then ``ws:`` and the
+    workspaces in name order."""
+    out = []
+    for step in plan["steps"]:
+        args = []
+        for name, _type, value in step["args"]:
+            if isinstance(value, int):
+                args.append(f"{name}=i:{value}")
+            elif "buf" in value:
+                args.append(f"{name}=p:{value['buf']}+{value['offset']}")
+            else:
+                args.append(f"{name}=b:{value['bytes']}")
+        grid = ",".join(map(str, step["grid"]))
+        out.append(f"{step['kernel']}|{grid}|{step['block'][0]}|{','.join(args)};")
+    ws = ",".join(f"{k}={v}" for k, v in sorted(plan["workspaces"].items()))
+    return "".join(out) + f"ws:{ws}"
+
+
+def _synthetic(identity, rng: random.Random, count: int):
+    """Problems around ``identity``'s baked fields."""
+    out = []
+    direct = identity.is_direct
+    for _ in range(count):
+        if direct and identity.filter_h:
+            Y, X = identity.filter_h, identity.filter_w
+            ph, pw = identity.pad_h, identity.pad_w
+            sh = sw = identity.stride_h
+            dh, dw = identity.dilation_h, identity.dilation_w
+        else:
+            Y = X = rng.choice((1, 1, 3, 3, 3, 5, 7))
+            ph = pw = rng.choice((0, Y // 2, Y // 2))
+            sh = sw = rng.choice((1, 1, 2))
+            dh = dw = rng.choice((1, 1, 1, 2))
+        cpg = identity.cpg or rng.choice(
+            (1, 3, 4, 8, 16, 32, 64, 96, 128, 256, 320, 512)
         )
-    seen, out = set(), []
-    for row in rows:
-        if row not in seen:
-            seen.add(row)
-            out.append(row)
-    return out + _serving_problems(specs, out)
-
-
-def _adapter(arch: str, name: str):
-    """The adapter's ``<arch>_conv_fwd_aot_<name>``: the engine's own entry point, so a
-    rule only one architecture has reaches its vectors."""
-    from builders.common import convolution_forward
-
-    return getattr(convolution_forward, f"{arch}_conv_fwd_aot_{name}")
-
-
-#: Direct variants of the depthwise family, which serve groups == C == K only.
-_DEPTHWISE_VARIANTS = ("std", "tiled", "col", "spatial")
-
-
-def _candidate_problems(spec):
-    """Problems of ``spec``'s own geometry, in a fixed order, for
-    :func:`_serving_problems` to try: its filter, stride, padding and dilation when it
-    is direct; channels per group its channel tile and its output-channel tile divide
-    (at least split_c channel tiles for a split-C kernel), or the compiled ones; output widths and heights multiples of its tile; a batch of
-    one or two."""
-    direct = spec.is_direct
-    y, x = (spec.filter_h, spec.filter_w) if direct else (3, 3)
-    s_h, s_w = (spec.stride_h, spec.stride_w) if direct else (1, 1)
-    p_h, p_w = (spec.pad_h, spec.pad_w) if direct else (1, 1)
-    d_h, d_w = (spec.dilation_h, spec.dilation_w) if direct else (1, 1)
-    variant = spec.direct_variant if direct else None
-    if variant == "nongrouped" or not direct:
-        group_counts = (1,)
-    elif variant == "grouped_halo":
-        group_counts = (2, 4, 8)
-    else:
-        group_counts = (8, 32, 64)
-    if direct and spec.cpg:
-        channels = [(spec.cpg, spec.kpg)]
-    elif variant in _DEPTHWISE_VARIANTS:
-        channels = [(1, 1)]
-    else:
-        c_tile = getattr(spec, "ck", None) or 16
-        k_tile = getattr(spec, "tile_k_out", None) or 16
-        # A split-C kernel needs at least split_c chunks of its channel tile.
-        split_c = getattr(spec, "split_c", 0) or 0
-        mults = (1, 2, 4) + ((split_c,) if split_c > 4 else ())
-        channels = [(c_tile * m, k_tile * m) for m in mults]
-    w_tile = getattr(spec, "tile_w", None) or 16
-    h_tile = getattr(spec, "tile_h", None) or 8
-    for groups in group_counts:
-        for cpg, kpg in channels:
-            for wo in (w_tile, 2 * w_tile, 3 * w_tile, 4 * w_tile):
-                for ho in (h_tile, 2 * h_tile, wo):
-                    hi = (ho - 1) * s_h + d_h * (y - 1) + 1 - 2 * p_h
-                    wi = (wo - 1) * s_w + d_w * (x - 1) + 1 - 2 * p_w
-                    if hi < 1 or wi < 1:
-                        continue
-                    for n in (1, 2):
-                        yield _shape(
-                            n,
-                            cpg * groups,
-                            kpg * groups,
-                            hi,
-                            wi,
-                            y,
-                            x,
-                            s_h,
-                            p_h,
-                            d=d_h,
-                            g=groups,
-                            dtype=spec.dtype,
-                            sw=s_w,
-                            pw=p_w,
-                            dw=d_w,
-                        )
-
-
-def _serving_problems(specs, problems) -> list:
-    """For each instance, in catalog order, that serves none of ``problems`` (nor of
-    the rows this adds), the first of its :func:`_candidate_problems` it serves, so
-    the vectors check every instance's admission and launch plan. A ValueError when an
-    instance serves none of them."""
-    (arch,) = {spec.ARCH for spec in specs}
-    serves = _adapter(arch, "serves")
-    added = []
-    for spec in specs:
-        rows = [p for p in problems + added if p.dtype == spec.dtype]
-        if any(serves(spec, p)[0] for p in rows):
+        kpg = identity.kpg or rng.choice((1, 3, 4, 8, 16, 32, 64, 96, 128, 256, 512))
+        if direct and identity.cpg == 1 and identity.kpg == 1:
+            G = rng.choice((8, 32, 64, 96, 144, 256, 384, 960))
+        else:
+            G = rng.choice((1, 1, 1, 2, 4, 8, 32))
+        N = rng.choice((1, 1, 2, 3, 4, 8, 16, 32, 64))
+        H = rng.choice((1, 3, 7, 8, 14, 17, 28, 31, 56, 64, 112, 128, 224, 300))
+        W = rng.choice((1, 3, 7, 8, 14, 17, 28, 31, 56, 64, 112, 128, 224, 300))
+        if H + 2 * ph < dh * (Y - 1) + 1 or W + 2 * pw < dw * (X - 1) + 1:
             continue
-        found = next(
-            (p for p in _candidate_problems(spec) if serves(spec, p)[0]),
-            None,
+        out.append(
+            dict(N=N, C=cpg * G, K=kpg * G, H=H, W=W, Y=Y, X=X, G=G, sh=sh, sw=sw,
+                 ph=ph, pw=pw, dh=dh, dw=dw, dtype=identity.dtype_a)  # fmt: skip
         )
-        if found is None:
-            raise ValueError(f"no synthetic problem serves {spec.instance_id}")
-        added.append(found)
-    return added
+    return out
 
 
-def _is_batch_split(spec, problem) -> bool:
-    from builders.common.convolution_forward import conv_fwd_aot_batch_chunks
-
-    return (
-        spec.is_direct
-        and spec.direct_variant in ("nongrouped", "grouped_halo")
-        and conv_fwd_aot_batch_chunks(problem) is not None
-    )
-
-
-def _launch(step) -> list:
-    """One launch: grid x, y, z, block x, then the AOT problem block of its kernel
-    arguments, each as the u32 the kernel reads."""
-    if tuple(step.block[1:]) != (1, 1):
-        raise ValueError(f"a packaged launch has a one-dimensional block: {step.block}")
-    names = [entry["name"] for entry in step.signature]
-    if tuple(names[: len(_LEADING_ARGUMENTS)]) != _LEADING_ARGUMENTS:
-        raise ValueError(f"unexpected leading kernel arguments: {names}")
-    values = step.args.to_launch_values(0, 0, 0, 0, 0, 0)
-    block = [values[name] & _U32 for name in names[len(_LEADING_ARGUMENTS) :]]
-    return [*step.grid, step.block[0], len(block), *block]
-
-
-def plan_values(spec, problem) -> list:
-    """The adapter's launch plan of ``spec`` on a ``problem`` it serves, as integers:
-
-    the batch-split launch count (0: one launch of the whole problem); per launch its
-    images (N), grid x, y, z, block x, the argument count and the AOT problem block
-    (``ConvArgs.to_launch_values`` after the buffers and their byte counts); then the
-    workspace bytes (``split_workspace_bytes``) and whether a fold follows
-    (``split_reduce_step``), with the fold's grid and block when it does.
-    """
-    from builders.common.convolution_forward import conv_fwd_aot_batch_chunks
-
-    if _is_batch_split(spec, problem):
-        chunks = conv_fwd_aot_batch_chunks(problem)
-        values = [len(chunks)]
-        for images in chunks:
-            values += [images] + _launch(spec.launch_step(replace(problem, N=images)))
-    else:
-        values = [0, problem.N] + _launch(spec.launch_step(problem))
-    values.append(spec.split_workspace_bytes(problem))
-    if spec.is_split_c:
-        reduce = spec.split_reduce_step(problem)
-        values += [1, *reduce.grid, reduce.block[0]]
-    else:
-        values.append(0)
-    return values
+def _parse_shapes(path: Path):
+    """MIOpenDriver-style lines (``convfp16 -n .. -c ..``) -> problems."""
+    out = []
+    for line in path.read_text().splitlines():
+        if line.startswith("convfp16"):
+            dtype = "fp16"
+        elif line.startswith("convbfp16"):
+            dtype = "bf16"
+        elif line.startswith("conv"):
+            raise ValueError(
+                f"unrecognised dtype prefix in shape line {line!r}; "
+                "expected convfp16 or convbfp16"
+            )
+        else:
+            continue
+        a = dict(re.findall(r"-(\w) (\S+)", line))
+        i = lambda k: int(a[k])  # noqa: E731
+        out.append(
+            dict(N=i("n"), C=i("c"), K=i("k"), H=i("H"), W=i("W"), Y=i("y"), X=i("x"),
+                 G=i("g"), sh=i("u"), sw=i("v"), ph=i("p"), pw=i("q"), dh=i("l"),
+                 dw=i("j"), dtype=dtype)  # fmt: skip
+        )
+    return out
 
 
-def _fnv(values) -> int:
-    """FNV-1a 64 over ``values``, each as 8 little-endian two's-complement bytes."""
-    h = 0xCBF29CE484222325
-    for value in values:
-        for byte in (value & 0xFFFFFFFFFFFFFFFF).to_bytes(8, "little"):
-            h = ((h ^ byte) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
-    return h
+def problems_from_header(path: Path) -> list[dict]:
+    """The problem set an earlier ``--header`` run recorded, in its order."""
+    text = path.read_text(encoding="utf-8")
+    start = text.index("PROBLEMS = {{")
+    end = text.index("}};", start)
+    out = []
+    for row in re.findall(r"\{([-0-9, ]+)\}", text[start:end]):
+        values = [int(v) for v in row.split(",")]
+        problem = dict(zip(_FIELDS, values))
+        problem["dtype"] = "bf16" if values[len(_FIELDS)] else "fp16"
+        out.append(problem)
+    return out
 
 
-def plan_digest(values) -> int:
-    """A plan's digest: :func:`_fnv` of its :func:`plan_values`."""
-    return _fnv(values)
+def _field_defaults(spec_class) -> dict:
+    """``name -> default`` of the header's fields: each KMD field's default (the
+    dataclass default), 0 or empty for a field every instance states."""
+    out = {}
+    for field in dataclasses.fields(spec_class):
+        if field.default is not dataclasses.MISSING:
+            out[field.name] = field.default
+        else:
+            out[field.name] = "" if field.type in (str, "str") else 0
+    return out
 
 
-def fold(digests) -> int:
-    """A row's digest: :func:`_fnv` of its serving plans' digests, in catalog order."""
-    return _fnv(digests)
-
-
-def hex_bits(bits) -> str:
-    """``bits`` (one bool per instance) four to a lowercase hex digit, the first
-    instance the most significant bit of the first digit, padded with 0 bits."""
-    bits = list(bits) + [False] * (-len(bits) % 4)
+def _metadata(spec) -> str:
+    """``spec``'s KMD fields as ``name=value;``, those at :func:`_field_defaults`'
+    value left out."""
+    defaults = _field_defaults(type(spec))
     return "".join(
-        "%x" % (bits[i] << 3 | bits[i + 1] << 2 | bits[i + 2] << 1 | bits[i + 3])
-        for i in range(0, len(bits), 4)
+        f"{name}={getattr(spec, name)};"
+        for name, default in defaults.items()
+        if getattr(spec, name) != default
     )
 
 
-def _field_value(spec, field) -> str:
-    """``spec``'s value of ``field`` as the instance row states it: empty at the
-    field's KMD default_value."""
-    value = getattr(spec, field["name"])
-    if "default_value" in field and value == field["default_value"]:
-        return ""
-    return str(value)
+def _arch_facts(args) -> list[tuple[str, int, str]]:
+    """The gfx1250 limits and Python budgets the C++ port restates, as (name, value,
+    source): arch limits from arch_specs.json, kernel budgets from the builder modules.
+    The unit test static_asserts the port's constants against them."""
+    from kernels.common import conv_direct_dw_fwd_wmma as dw_wmma
+    from kernels.common import conv_direct_grouped as grouped
+    from kernels.common import conv_direct_fwd_gstream_wmma as gstream
+    from kernels.common import conv_direct_fwd_tapouter_wmma as tapouter
+    from kernels.common import conv_direct_fwd_wmma as fwd_wmma
+    from kernels.common import conv_fwd_small_wmma as small
+    from kernels.common import conv_fwd_wmma_gate as gate
 
-
-def _kind(spec, problem) -> tuple:
-    """What tells one plan apart from another in shape: the family and variant, the
-    nongrouped atom, a group merge, a batch split."""
-    return (
-        spec.direct_variant,
-        spec.atom,
-        spec.is_merged,
-        spec.is_split_c,
-        _is_batch_split(spec, problem),
-    )
-
-
-def _cpp_int(value: int) -> str:
-    return f"{value}LL" if not -(1 << 31) <= value < (1 << 31) else str(value)
-
-
-def _problem_values(problem) -> list:
+    path = args.rocke_root / "platform/python/rocke/core/arch/data/arch_specs.json"
+    arch = json.loads(path.read_text(encoding="utf-8"))["arches"]["gfx1250"]
     return [
-        problem.N,
-        problem.C,
-        problem.K,
-        problem.Hi,
-        problem.Wi,
-        problem.Y,
-        problem.X,
-        problem.sH,
-        problem.sW,
-        problem.pH,
-        problem.pW,
-        problem.dH,
-        problem.dW,
-        problem.groups,
+        ("WAVE_SIZE", arch["wave_size"], "arch_specs.json wave_size"),
+        ("LDS_CAPACITY_BYTES", arch["lds_capacity_bytes"], "arch_specs.json"),
+        (
+            "MAX_THREADS_PER_BLOCK",
+            arch["limits"]["max_threads_per_block"],
+            "arch_specs.json limits",
+        ),
+        ("WMMA_K", gate.WMMA_K, "conv_fwd_wmma_gate.WMMA_K"),
+        ("CH_PAD", gate.CH_PAD, "conv_fwd_wmma_gate.CH_PAD"),
+        ("GSTREAM_VGPR_BUDGET", gstream.GSTREAM_VGPR_BUDGET, "gstream_wmma"),
+        ("TAPOUTER_VGPR_BUDGET", tapouter.TAPOUTER_VGPR_BUDGET, "tapouter_wmma"),
+        ("FWD_WMMA_VGPR_BUDGET", fwd_wmma.FWD_WMMA_VGPR_BUDGET, "direct_fwd_wmma"),
+        ("POLY_ZERO_LANE_CH", fwd_wmma.POLY_ZERO_LANE_CH, "direct_fwd_wmma"),
+        ("SMALL_WMMA_VGPR_BUDGET", small.SMALL_WMMA_VGPR_BUDGET, "small_wmma"),
+        ("SMALLC_MAX_C", small.SMALLC_MAX_C, "small_wmma"),
+        ("SMALLK_MAX_K", small.SMALLK_MAX_K, "small_wmma"),
+        ("DW_FWD_WMMA_MAX_GRID_DIM", dw_wmma.DW_FWD_WMMA_MAX_GRID_DIM, "dw_fwd_wmma"),
+        (
+            "SMALL_WMMA_MAX_GRID_DIM",
+            small.SMALL_WMMA_MAX_GRID_DIM,
+            "small_wmma",
+        ),
+        ("DIRECT_MAX_GRID_DIM", grouped.DIRECT_MAX_GRID_DIM, "conv_direct_grouped"),
+        ("I32_MAX", grouped.I32_MAX, "conv_direct_grouped"),
+        ("DW_MAX_KH", grouped._DW_MAX_KH, "conv_direct_grouped"),
+        ("DW_MAX_KW", grouped._DW_MAX_KW, "conv_direct_grouped"),
+        (
+            "DW_MAX_PRELOAD_TAPS",
+            grouped._DW_MAX_PRELOAD_TAPS,
+            "conv_direct_grouped",
+        ),
+        ("DW_CPL_MAX_ACC", grouped._DW_CPL_MAX_ACC, "conv_direct_grouped"),
+        ("DW_TILED_REG_BUDGET", grouped._DW_TILED_REG_BUDGET, "conv_direct_grouped"),
+        (
+            "DW_TILED_UNROLL_MAX_FMAS",
+            grouped._DW_TILED_UNROLL_MAX_FMAS,
+            "conv_direct_grouped",
+        ),
     ]
 
 
-def _kernarg_names(specs) -> dict:
-    """The AOT problem block's argument names of each family, by whether it is direct."""
-    names = {}
-    for spec in specs:
-        signature = [entry["name"] for entry in spec.launch_signature()]
-        names.setdefault(spec.is_direct, signature[len(_LEADING_ARGUMENTS) :])
-    return names
-
-
-def render(specs, problems) -> str:
-    (arch,) = {spec.ARCH for spec in specs}
-    conv_fwd_aot_serves = _adapter(arch, "serves")
-    conv_fwd_aot_runtime_candidates = _adapter(arch, "runtime_candidates")
-    cpp_namespace = namespace(arch)
-    fields = kmd_fields()
-    by_dtype = {
-        dtype: [s for s in specs if s.dtype == dtype] for dtype in ("fp16", "bf16")
-    }
-    rows = []
-    full = {}
-    for index, problem in enumerate(problems):
-        dtype_specs = by_dtype[problem.dtype]
-        served = [conv_fwd_aot_serves(spec, problem)[0] for spec in dtype_specs]
-        serving = [spec for spec, ok in zip(dtype_specs, served) if ok]
-        selected_ids = {
-            id(s) for s in conv_fwd_aot_runtime_candidates(problem, serving)
-        }
-        selected = [id(spec) in selected_ids for spec in dtype_specs]
-        digests = []
-        for position, spec in enumerate(dtype_specs):
-            if not served[position]:
-                continue
-            values = plan_values(spec, problem)
-            digests.append(plan_digest(values))
-            full.setdefault(_kind(spec, problem), (index, position, values))
-        rows.append((problem, hex_bits(served), hex_bits(selected), fold(digests)))
-    kernargs = _kernarg_names(specs)
-
-    def names_array(name, values):
-        return (
-            f"inline constexpr std::array<const char*, {len(values)}> {name}{{"
-            + ", ".join(f'"{v}"' for v in values)
-            + "};"
+def _header(args, cf, specs, rng) -> None:
+    """The unit test's golden header (see the module docstring)."""
+    if args.problems_from_header:
+        unique = problems_from_header(args.problems_from_header)
+    else:
+        problems = _parse_shapes(args.shapes) if args.shapes else []
+        for spec in specs:
+            problems += _synthetic(spec.identity(), rng, args.synthetic)
+        unique = list(
+            {tuple(p[f] for f in _FIELDS) + (p["dtype"],): p for p in problems}.values()
         )
-
-    out = [
+    defaults = _field_defaults(type(specs[0]))
+    int_fields = [(n, v) for n, v in defaults.items() if not isinstance(v, str)]
+    string_fields = [(n, v) for n, v in defaults.items() if isinstance(v, str)]
+    kernels = []
+    for spec in specs:
+        digest, admitted = _FNV_OFFSET, 0
+        for index, p in enumerate(unique):
+            if p["dtype"] != spec.dtype or not serves(cf, spec, p)[0]:
+                continue
+            launch = plan(cf, spec, p)
+            record = _plan_record(launch, ["x", "w", "y", *sorted(launch.workspaces)])
+            digest = fnv1a(digest, f"{index}:{canonical_plan(record)};")
+            admitted += 1
+        kernels.append((spec, admitted, digest))
+    lines = [
         "// Copyright © Advanced Micro Devices, Inc., or its affiliates.",
         "// SPDX-License-Identifier:  MIT",
         "",
+        "// GENERATED by projects/hipdnn/tools/IngestorGenerator/tools/"
+        "make_conv_aot_test_vectors.py; do not edit.",
+        "// Re-check against the in-tree adapter: --arch gfx1250 --instances "
+        "configs/gfx1250_conv_fwd_aot_{fp16,bf16}.instances.json",
+        "// --header <this file> --problems-from-header <this file>.",
+        "",
         "#pragma once",
         "",
-        "// clang-format off",
-        "// GENERATED test data, do not edit: projects/hipdnn/tools/IngestorGenerator/tools/",
-        "// make_conv_aot_test_vectors.py. The shipped catalog's KMD metadata, and what the",
-        "// rocKE adapter rocke/library/builders/common/convolution_forward.py decides on",
-        "// synthetic problems: conv_fwd_aot_serves, conv_fwd_aot_runtime_candidates and",
-        "// each serving instance's launch plan.",
-        "",
         "#include <array>",
-        "#include <cstddef>",
         "#include <cstdint>",
-        "#include <vector>",
         "",
-        f"namespace hip_kernel_provider::kernel_ingestor_engine::{cpp_namespace}",
+        "namespace gfx1250_conv_fwd_aot_vectors",
         "{",
         "",
-        "/// N, C, K, Hi, Wi, Y, X, sH, sW, pH, pW, dH, dW, groups.",
-        "using ProblemValues = std::array<int64_t, 14>;",
+        "// clang-format off",
         "",
-        "/// The KMD fields, in KMD order.",
-        names_array("FIELDS", [f["name"] for f in fields]),
+        "/// gfx1250 limits and kernel budgets the C++ port restates; the unit test",
+        "/// static_asserts the port against them.",
+        *[
+            f"inline constexpr int64_t {name} = {value}; ///< {source}"
+            for name, value, source in _arch_facts(args)
+        ],
         "",
-        "/// The KMD fields that hold strings; every other one is an int.",
-        names_array(
-            "STRING_FIELDS", [f["name"] for f in fields if f["type"] == "string"]
-        ),
+        "/// N, C, K, H, W, Y, X, groups, stride h/w, pad h/w, dilation h/w, bf16.",
+        f"inline constexpr std::array<std::array<int32_t, {len(_FIELDS) + 1}>, {len(unique)}> PROBLEMS = {{{{",
+    ]
+    for p in unique:
+        values = [p[f] for f in _FIELDS] + [int(p["dtype"] == "bf16")]
+        lines.append("    {" + ", ".join(map(str, values)) + "},")
+    lines += [
+        "}};",
         "",
-        "/// The KMD fields with a default_value, as name=value;...",
-        'inline constexpr const char* DEFAULT_FIELDS = "'
-        + ";".join(
-            f"{f['name']}={f['default_value']}" for f in fields if "default_value" in f
-        )
-        + '";',
-        "",
-        "/// The AOT problem block of each family's kernel arguments (after A, B, D and their",
-        "/// byte counts), as the adapter's launch signature names it.",
-        names_array("IMPLICIT_GEMM_KERNARGS", kernargs.get(False, [])),
-        names_array("DIRECT_KERNARGS", kernargs.get(True, [])),
-        "",
-        "/// One catalog instance: its dtype and its KMD field values, comma-separated in",
-        "/// FIELDS order, empty where the value is the field's default_value.",
-        "struct CatalogInstance",
+        "/// The KMD fields every instance carries, each with its KMD default (0 or empty",
+        "/// for a field every instance states); a row states those it does not leave at it.",
+        "struct IntField",
         "{",
-        "    const char* dtype;",
-        "    const char* values;",
+        "    const char* name;",
+        "    int64_t defaultValue;",
+        "};",
+        "struct StringField",
+        "{",
+        "    const char* name;",
+        "    const char* defaultValue;",
+        "};",
+        f"inline constexpr std::array<IntField, {len(int_fields)}> INT_FIELDS = {{{{",
+        *[f'    {{"{name}", {value}}},' for name, value in int_fields],
+        "}};",
+        f"inline constexpr std::array<StringField, {len(string_fields)}> STRING_FIELDS = {{{{",
+        *[f'    {{"{name}", "{value}"}},' for name, value in string_fields],
+        "}};",
+        "",
+        "struct KernelVector",
+        "{",
+        "    const char* instanceId;",
+        "    const char* metadata; ///< `name=value;` per stated KMD field.",
+        "    int64_t admitted; ///< Problems it admits.",
+        "    uint64_t digest; ///< FNV-1a over every admitted problem's canonical plan.",
         "};",
         "",
-        "inline const std::vector<CatalogInstance>& catalogInstances()",
-        "{",
-        "    static const std::vector<CatalogInstance> s_instances{",
+        f"inline constexpr std::array<KernelVector, {len(kernels)}> KERNELS = {{{{",
     ]
-    for spec in specs:
-        values = ",".join(_field_value(spec, f) for f in fields)
-        out.append(f'        {{"{spec.dtype}", "{values}"}},')
-    out += [
-        "    };",
-        "    return s_instances;",
-        "}",
-        "",
-        "/// One problem. served and selected hold one bit per catalogInstances() entry of the",
-        "/// problem's dtype, in catalog order, four to a hex digit, the first instance the",
-        "/// digit's most significant bit: served those conv_fwd_aot_serves admits, selected",
-        "/// those conv_fwd_aot_runtime_candidates keeps. digest folds the plan digest of each",
-        "/// serving instance, in that order, with FNV-1a 64 (each as 8 little-endian bytes);",
-        "/// a plan digest is FNV-1a 64 over the plan's values (see FullPlan), likewise.",
-        "struct ServedRow",
-        "{",
-        "    ProblemValues problem;",
-        "    const char* dtype;",
-        "    const char* served;",
-        "    const char* selected;",
-        "    uint64_t digest;",
-        "};",
-        "",
-        "inline const std::vector<ServedRow>& servedMatrix()",
-        "{",
-        "    static const std::vector<ServedRow> s_rows{",
+    lines += [
+        f'    {{"{spec.instance_id}", "{_metadata(spec)}", {admitted}, 0x{digest:016X}ULL}},'
+        for spec, admitted, digest in kernels
     ]
-    for problem, served, selected, digest in rows:
-        values = ", ".join(str(v) for v in _problem_values(problem))
-        out.append(
-            f'        {{{{{values}}}, "{problem.dtype}", "{served}", "{selected}", '
-            f"{digest}ULL}},"
-        )
-    out += [
-        "    };",
-        "    return s_rows;",
-        "}",
+    lines += [
+        "}};",
         "",
-        "/// A plan in full: servedMatrix()[row] with the instance-th catalog instance of the",
-        "/// row's dtype. Values: the batch-split launch count (0: one launch of the whole",
-        "/// problem); per launch its images, grid x, y, z, block x, the argument count and",
-        "/// the AOT problem block (as u32); the workspace bytes; whether a split-C fold",
-        "/// follows, then the fold's grid x, y, z and block x.",
-        "struct FullPlan",
-        "{",
-        "    size_t row;",
-        "    size_t instance;",
-        "    std::vector<int64_t> values;",
-        "};",
+        "// clang-format on",
         "",
-        "inline const std::vector<FullPlan>& fullPlans()",
-        "{",
-        "    static const std::vector<FullPlan> s_plans{",
-    ]
-    for kind in sorted(full, key=repr):
-        row, instance, values = full[kind]
-        rendered = ", ".join(_cpp_int(v) for v in values)
-        out.append(f"        {{{row}, {instance}, {{{rendered}}}}},")
-    out += [
-        "    };",
-        "    return s_plans;",
-        "}",
-        "",
-        f"}} // namespace hip_kernel_provider::kernel_ingestor_engine::{cpp_namespace}",
+        "} // namespace gfx1250_conv_fwd_aot_vectors",
         "",
     ]
-    return "\n".join(out)
+    args.header.write_text("\n".join(lines), encoding="utf-8", newline="\n")
+    print(f"{args.header}: {len(unique)} problems, {len(kernels)} kernels")
 
 
-def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument(
-        "--rocke-root",
-        type=Path,
-        default=_cfg.DEFAULT_ROCKE_ROOT,
-        help="rocKE tree (platform/, library/); default: the in-repo tree.",
+def main(argv=None) -> None:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--rocke-root", required=True, type=Path)
+    ap.add_argument(
+        "--arch", default="gfx1250", choices=ARCHES, help="the engine (%(default)s)"
     )
-    parser.add_argument("--instances", type=Path, nargs="+", required=True)
-    parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--jobs", type=int, default=8)
-    args = parser.parse_args(argv)
-    _cfg._bind_rocke(args.rocke_root)
-    identities = []
-    for path in args.instances:
-        for entry in json.loads(path.read_text()):
-            identities.append(entry.get("identity", entry))
-    specs = []
-    seen = set()
-    for spec, reason in _cfg.instance_specs(identities, args.jobs):
+    ap.add_argument(
+        "--instances",
+        type=Path,
+        nargs="+",
+        required=True,
+        help="the catalog's instance lists (configs/gfx1250_conv_fwd_aot_<dtype>.instances.json)",
+    )
+    ap.add_argument("--out", type=Path)
+    ap.add_argument("--header", type=Path, help="write the unit test's golden header")
+    ap.add_argument("--synthetic", type=int, help="problems per kernel (default 4)")
+    ap.add_argument("--shapes", type=Path, help="extra problems, MIOpenDriver lines")
+    ap.add_argument(
+        "--problems-from-header",
+        type=Path,
+        help="with --header: reuse the problem set this earlier header records",
+    )
+    ap.add_argument(
+        "--per-kernel", type=int, help="with --out: problems per kernel (default 24)"
+    )
+    ap.add_argument("--seed", type=int, default=0)
+    args = ap.parse_args(argv)
+    if args.problems_from_header and not args.header:
+        ap.error("--problems-from-header needs --header")
+    if args.problems_from_header and (args.shapes or args.synthetic is not None):
+        ap.error(
+            "--problems-from-header reuses a recorded set: no --shapes or --synthetic"
+        )
+    if bool(args.header) == bool(args.out):
+        ap.error("give exactly one of --header or --out")
+    if args.out and args.synthetic is not None:
+        ap.error("--synthetic belongs to --header; --out takes --per-kernel")
+    if args.header and args.per_kernel is not None:
+        ap.error("--per-kernel belongs to --out; --header takes --synthetic")
+    if args.synthetic is None:
+        args.synthetic = 4
+    if args.per_kernel is None:
+        args.per_kernel = 24
+    sys.path[:0] = [
+        str(args.rocke_root / "library"),
+        str(args.rocke_root / "platform" / "python"),
+        str(Path(__file__).resolve().parent),
+    ]
+    import builders.common.convolution_forward as cf
+
+    import make_conv_aot_config as config_tool
+
+    identities = [
+        entry.get("identity", entry)
+        for path in args.instances
+        for entry in json.loads(path.read_text())
+    ]
+    specs, rejected, seen = [], [], set()
+    for spec, reason in config_tool.instance_specs(identities, 1, args.arch):
         if spec is None:
-            print(f"unsupported instance: {reason}", file=sys.stderr)
-            return 1
-        if spec.instance_id in seen:
-            # The header must list the shipped catalog exactly, not a deduplication.
-            print(f"duplicate instance: {spec.instance_id}", file=sys.stderr)
-            return 1
-        seen.add(spec.instance_id)
-        specs.append(spec)
-    if len({spec.ARCH for spec in specs}) != 1:
-        print("the instances are of more than one engine", file=sys.stderr)
-        return 1
-    specs.sort(key=lambda s: (s.dtype, s.instance_id))
-    problems = synthetic_problems(specs)
-    args.output.write_text(render(specs, problems), encoding="utf-8")
-    print(f"{len(specs)} instances, {len(problems)} problems written to {args.output}")
-    return 0
+            rejected.append(reason)
+        elif spec.instance_id not in seen:
+            seen.add(spec.instance_id)
+            specs.append(spec)
+    if rejected:
+        ap.error(f"{len(rejected)} unsupported instance(s), e.g. {rejected[0]}")
+    rng = random.Random(args.seed)
+    if args.header:
+        _header(args, cf, specs, rng)
+        return
+    shared = _parse_shapes(args.shapes) if args.shapes else []
+    n_rec = n_adm = 0
+    with args.out.open("w", encoding="utf-8", newline="\n") as f:
+        for spec in specs:
+            problems = _synthetic(spec.identity(), rng, args.per_kernel) + [
+                p for p in shared if p["dtype"] == spec.dtype
+            ]
+            for p in problems:
+                ok, why = serves(cf, spec, p)
+                rec = {
+                    "kernel": spec.instance_id,
+                    "problem": _problem_dict(p),
+                    "admit": ok,
+                }
+                if ok:
+                    launch = plan(cf, spec, p)
+                    names = ["x", "w", "y", *sorted(launch.workspaces)]
+                    rec["plan"] = _plan_record(launch, names)
+                    n_adm += 1
+                else:
+                    rec["why"] = why
+                f.write(json.dumps(rec, separators=(",", ":")) + "\n")
+                n_rec += 1
+    print(f"{args.out}: {n_rec} records, {n_adm} admitted")
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

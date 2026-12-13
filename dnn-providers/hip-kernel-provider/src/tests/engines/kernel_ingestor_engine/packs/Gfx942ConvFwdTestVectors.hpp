@@ -5,7 +5,7 @@
 
 // clang-format off
 // GENERATED test data, do not edit: projects/hipdnn/tools/IngestorGenerator/tools/
-// make_conv_aot_test_vectors.py. The shipped catalog's KMD metadata, and what the
+// make_conv_aot_selection_vectors.py. The shipped catalog's KMD metadata, and what the
 // rocKE adapter rocke/library/builders/common/convolution_forward.py decides on
 // synthetic problems: conv_fwd_aot_serves, conv_fwd_aot_runtime_candidates and
 // each serving instance's launch plan.

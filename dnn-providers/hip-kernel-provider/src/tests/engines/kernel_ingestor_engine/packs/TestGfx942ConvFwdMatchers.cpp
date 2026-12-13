@@ -40,7 +40,7 @@
  *        catalog (Gfx942ConvFwdTestVectors.hpp), each instance serving graphs of its own
  *        dtype only; the group-merged depthwise instances; and the dispatch handler, whose
  *        workspace and preparation refuse together what the kernel matcher refuses. The
- *        engine shares its hooks with hipkernel:Gfx950ConvFwdAot (Gfx950ConvFwdNative.cpp);
+ *        engine shares its hooks with hipkernel:Gfx950ConvFwdAot (ConvFwdAotNative.cpp);
  *        TestGfx950ConvFwdMatchers.cpp covers the graph and metadata contract they share.
  *        When this build packed the gfx942 production tree, the shipped catalog also runs
  *        through the real state manager: every graph's candidates have distinct knob
