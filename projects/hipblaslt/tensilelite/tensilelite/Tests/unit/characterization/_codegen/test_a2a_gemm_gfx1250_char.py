@@ -194,9 +194,9 @@ def _cluster_barrier_problems(src):
     return problems
 
 
-def _switch_regions(src):
+def _switch_regions(src, through_next_load=False):
     """Loop exit through the last-segment label (both switches), and each prologue switch from
-    its last-segment test through the flag-ready label."""
+    its last-segment test through the flag-ready label, or through the tensor load after it."""
     lines = src.splitlines()
 
     def find(prefix, lo=0):
@@ -206,7 +206,8 @@ def _switch_regions(src):
     for i in range(find("label_LoopBeginL:")):
         if _SWITCH_START in lines[i]:
             begin = max(j for j in range(i) if "last segment?" in lines[j])
-            regions.append(lines[begin:find("label_A2AFlagReady", i)])
+            end = find("label_A2AFlagReady", i)
+            regions.append(lines[begin:find("tensor_load_to_lds", end) if through_next_load else end])
     return [_instructions("\n".join(r)) for r in regions]
 
 
@@ -425,7 +426,8 @@ def test_a2a_gemm_gfx1250_switch_takes_the_staging_pitch(results):
 
 
 def _name_tokens(src):
-    return set(_symbol(src).split("_")) - {"A2AGemm", "AASR1"}
+    name = _symbol(src)
+    return set(name.split("_")) - {"A2AGemm", "AASR1"} | {"ClusterDim" + re.search(r"_CD(\d+_\d+)_", name).group(1)}
 
 
 def test_a2a_gemm_gfx1250_switch_selects_like_the_loop_increment(results):
@@ -523,4 +525,92 @@ def test_a2a_gemm_gfx1250_golden(snapshot):
 
 def test_a2a_gemm_gfx1250_cluster_golden(snapshot):
     assert [_digest(_a2a_kernels(c)) for c in _CLUSTERS[1:]] == snapshot
+
+
+_GL2 = {"PrefetchGL2": [1, 2], "ScheduleIterAlg": [4], "ExpandPointerSwap": [False]}
+_GL2_DU128 = {"MatrixInstruction": [[16, 16, 32, 1, 1, 4, 4, 2, 2]], "DepthU": [128]}
+_GL2_CLUSTER = {"PrefetchGL2": [2], "ClusterDim": [[2, 1], [2, 2], [3, 2], [2, 4]]}
+_GL2_GROUPS = {"flat": {"ClusterDim": [[1, 1]]}, "cluster": _GL2_CLUSTER,
+               "du128": {**_GL2_DU128, "ClusterDim": [[1, 1]]},
+               "du128-cluster": {**_GL2_DU128, **_GL2_CLUSTER, "ClusterDim": [[2, 2]]}}
+
+
+@functools.cache
+def _gl2_config(group):
+    return _pinned_config(0, {**_GL2, **_GL2_GROUPS[group]})
+
+
+@functools.cache
+def _gl2_kernels(group):
+    return emit_kernels_from_config(_gl2_config(group), limit=None, arch=_ARCH)
+
+
+@functools.cache
+def _gl2_plain_kernels(group):
+    config = yaml.safe_load(open(_gl2_config(group)))
+    problem = config["BenchmarkProblems"][0]
+    problem[0]["FusedA2A"] = "Disabled"
+    size_group = problem[1]
+    depth_u = next(f["DepthU"] for f in size_group["ForkParameters"] if "DepthU" in f)
+    size_group["ForkParameters"] += [{"OptNoLoadLoop": [0]}, {"AssertSummationElementMultiple": depth_u},
+                                     {"ExpandPointerSwap": [False]}, {"PrefetchGL2SAddr": [True]}]
+    for size in size_group["BenchmarkFinalParameters"][0]["ProblemSizes"]:
+        size["Exact"].pop("world", None)
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "plain.yaml")
+        with open(path, "w") as f:
+            yaml.safe_dump(config, f)
+        return emit_kernels_from_config(path, limit=None, arch=_ARCH)
+
+
+@pytest.fixture(scope="module", params=_GL2_GROUPS)
+def gl2_group(request):
+    return request.param
+
+
+def _gl2_loop(src):
+    return [("GL2CMP " + ln.split("//")[0].strip() if "counterL<=" in ln else ln.split()[0].replace("flat_prefetch", "global_prefetch"))
+            for ln in _loop_lines(src) if not ln.startswith(_SCHEDULER_FILL)]
+
+
+_GL2_COMPARE = "GL2CMP s_cmp_le_u32 s[sgprLoopCounterL], "
+
+
+def test_a2a_gemm_gfx1250_gl2_switches_hold_no_prefetch(gl2_group):
+    for base, src, _err in _gl2_kernels(gl2_group):
+        regions = _switch_regions(src, through_next_load=True)
+        assert len(regions) == 1 + (_pgr(src) == 2), f"Kernel {base!r}: {len(regions)} regions"
+        assert "global_prefetch_b8" in src, f"Kernel {base!r}: no L2 prefetch"
+        for region in regions:
+            bad = [ln for ln in region if ln.startswith("global_prefetch_b8")]
+            assert not bad, f"Kernel {base!r}: prefetch in a segment switch: {bad[:2]}"
+
+
+def test_a2a_gemm_gfx1250_gl2_loop_matches_plain_gemm_but_for_the_compare(gl2_group):
+    """Opcodes between label_LoopBeginL and label_LoopEndL, scheduler fill dropped and flat_prefetch
+    read as global_prefetch, are the plain GEMM's. The counterL compares keep their operands and
+    their immediates are the plain GEMM's plus ceil(256 / (DepthU * bytes)) - 1."""
+    plain = {frozenset(_name_tokens(psrc)): (pbase, psrc)
+             for (pbase, psrc, _e) in _gl2_plain_kernels(gl2_group)}
+    for base, src, _err in _gl2_kernels(gl2_group):
+        pbase, psrc = plain[frozenset(_name_tokens(src))]
+        fused, ref = _gl2_loop(src), _gl2_loop(psrc)
+        e = -(-256 // (int(re.search(r"_MT\d+x\d+x(\d+)_", src).group(1)) * 2)) - 1
+        cmp_f = sorted(int(ln[len(_GL2_COMPARE):], 0) for ln in fused if ln.startswith(_GL2_COMPARE))
+        cmp_r = sorted(int(ln[len(_GL2_COMPARE):], 0) for ln in ref if ln.startswith(_GL2_COMPARE))
+        assert cmp_r and cmp_f == [x + e for x in cmp_r], f"Kernel {base!r}: compares {cmp_f} vs {cmp_r}"
+        fused = Counter(ln for ln in fused if not ln.startswith(_GL2_COMPARE))
+        ref = Counter(ln for ln in ref if not ln.startswith(_GL2_COMPARE))
+        assert fused == ref, (
+            f"Kernel {base!r}: main loop differs from {pbase!r}: +{dict(fused - ref)} -{dict(ref - fused)}")
+
+
+def test_a2a_gemm_gfx1250_gl2_switches_move_the_prefetch_offsets(gl2_group):
+    for base, src, _err in _gl2_kernels(gl2_group):
+        for region in _switch_regions(src):
+            assert any(ln.startswith("v_mad_u32_u24 v[vgprGL2PrefetchAddrB_") for ln in region), f"Kernel {base!r}: no offset update"
+
+
+def test_a2a_gemm_gfx1250_gl2_golden(snapshot):
+    assert [_digest(_gl2_kernels(g)) for g in ("flat", "cluster")] == snapshot
 

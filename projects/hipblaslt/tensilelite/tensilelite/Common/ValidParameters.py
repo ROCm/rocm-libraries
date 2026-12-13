@@ -346,7 +346,7 @@ validParameters = { # we need to make sure this matches develop
     # 32-bit vgpr offset per load. Halves the address vgprs and advances the
     # address with scalar instead of vector adds, but each lane's byte offset
     # from the base (within one prefetch tile) must fit in 32 bits.
-    # Forced off when PrefetchGL2 == 0.
+    # Forced off when PrefetchGL2 == 0, and on for FusedA2A=A2AGemm with PrefetchGL2.
     "PrefetchGL2SAddr": [False, True],
     # MatrixInstruction Only
     # If set ClusterLocalRead, each iteration dedicated vgprBuffer for localRead
