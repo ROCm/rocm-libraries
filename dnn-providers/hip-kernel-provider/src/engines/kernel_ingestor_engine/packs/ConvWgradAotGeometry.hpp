@@ -707,7 +707,11 @@ constexpr int64_t NUM_XCDS = 8;
 /// kernels.common.conv_split_k.WGRAD_ATOMIC_16BIT_MAX_SPLIT_K: gfx950 wgrad's own packed 16-bit
 /// atomic accuracy cap (every partial rounds into the output, so the error grows with the
 /// degree), which Python's wgrad_atomic_16bit_max_split_k applies on gfx950 only; this pack is
-/// gfx950-only, so it always applies here. The shared ATOMIC_16BIT_MAX_SPLIT_K (128) still
+/// gfx950-only, so it always applies here. Evidence (the Python constant's comment): a
+/// forced-degree verify sweep against a float64 reference passes fp16 and bf16 at 32, 64 and
+/// 128 on the cited and nearby shapes, bf16 using most of the bound at 128 and failing from
+/// 256 on, so 64 is a margin, not a measured boundary. Remaining risk: tiles, shapes and
+/// data the sweep did not sample can sit closer to the bound. The shared ATOMIC_16BIT_MAX_SPLIT_K (128) still
 /// governs dgrad and every other arch. Keep in sync with the Python constant (the golden
 /// vectors' digests cover the resolved degree).
 constexpr int64_t WGRAD_ATOMIC_16BIT_MAX_SPLIT_K = 64;
@@ -1491,9 +1495,10 @@ inline std::optional<DirectGeometry>
     return DirectGeometry{{nChannelTiles, nQ, nZ}, threads, nQ * nZ, p.k}; // total_k == K
 }
 
-/// _direct_geometry's per-family dispatch. direct_wgrad (plain, non-tiled) is a declared gap:
-/// the shipped catalog has no instance of it (the opt14 corpus never swept it), so it is
-/// refused with a named reason rather than guessed.
+/// _direct_geometry's per-family dispatch. direct_wgrad (plain, non-tiled) is NOT YET
+/// IMPLEMENTED here: the shipped catalog has no instance of it, so there is nothing to
+/// validate a port against, and it is refused rather than guessed. This is a temporary gap,
+/// not a hardware limit; porting it is follow-up work.
 inline std::optional<DirectGeometry>
     directGeometry(const Problem& p, const Geometry& g, const DirectInstance& i)
 {
@@ -1512,7 +1517,8 @@ inline std::optional<DirectGeometry>
     case DirectVariant::DIRECT_WGRAD_GROUPED_MFMA:
         return groupedMfmaGeometry(p, g, i);
     default:
-        // DIRECT_WGRAD (plain): no packaged instance exists to validate a port against.
+        // DIRECT_WGRAD (plain): NOT YET IMPLEMENTED -- no packaged instance exists to
+        // validate a port against.
         return std::nullopt;
     }
 }

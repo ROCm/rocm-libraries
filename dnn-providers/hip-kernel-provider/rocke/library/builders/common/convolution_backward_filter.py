@@ -1152,12 +1152,17 @@ def _direct_error(spec: Gfx950ConvWgradAotSpec) -> str:
             if getattr(spec, name) == 0:
                 return f"{name} must be positive"
         # direct_wgrad_tiled is rocKE's own PER_AXIS_PAD_VARIANTS member on
-        # this branch: its v2 sweep also builds rectangular filters with a
-        # matching per-axis padding (f1x3/p0x1, f3x1/p1x0). Every other
-        # family's sweep still bakes one filter/padding for both axes.
+        # this branch: its identity may carry a rectangular filter with a
+        # matching per-axis padding (f1x3/p0x1, f3x1/p1x0). rocKE rebuilds
+        # every other family's identity with one filter/padding for both axes
+        # (kernels.conv.direct_aot_jobs.direct_job_for_identity refuses the
+        # rest), so a non-square filter there names no buildable kernel.
         per_axis = spec.direct_variant == DIRECT_VARIANT_WGRAD_TILED
         if spec.filter_h != spec.filter_w and not per_axis:
-            return "the direct wgrad sweep builds square filters only"
+            return (
+                "only rocKE's PER_AXIS_PAD_VARIANTS (direct_wgrad_tiled) take a "
+                "non-square filter (direct_job_for_identity)"
+            )
         if spec.dilation_h != 1 or spec.dilation_w != 1:
             return (
                 "the direct wgrad kernels have no dilation "
