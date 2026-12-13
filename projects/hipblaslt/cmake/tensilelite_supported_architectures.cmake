@@ -21,7 +21,6 @@ set(SUPPORTED_ARCHITECTURES
     "gfx1201"
     "gfx1250"
     "gfx1250-strict"
-    "gfx1251"
     "gfx908:xnack+"
     "gfx908:xnack-"
     "gfx90a:xnack+"
@@ -32,7 +31,6 @@ set(SUPPORTED_ARCHITECTURES
     "gfx1250-strict:xnack-"
     "gfx1250:xnack+"
     "gfx1250-strict:xnack+"
-    "gfx1251:xnack+"
 )
 
 # Base architectures - used when "all" is specified for GPU_TARGETS
@@ -54,7 +52,6 @@ if(HIPBLASLT_ENABLE_ASAN OR THEROCK_SANITIZER STREQUAL "ASAN")
         "gfx950:xnack+"
         "gfx1250:xnack+"
         "gfx1250-strict:xnack+"
-        "gfx1251:xnack+"
         )
 else()
     # Host-only ASAN and non-sanitized builds use the regular architecture list.
@@ -75,8 +72,7 @@ else()
         "gfx1200"
         "gfx1201"
         "gfx1250"
-        "gfx1250-strict"
-        "gfx1251")
+        "gfx1250-strict")
 endif()
 
 # Validate that all BASE_ARCHITECTURES are in the SUPPORTED_ARCHITECTURES list
@@ -153,7 +149,7 @@ endfunction()
 # a spelling both forms are refused for, so a typo stays an error rather than
 # degrading to a name the compiler happens to accept.
 function(tensilelite_offload_target output_var arch)
-    set(_xnack_capable gfx908 gfx90a gfx942 gfx950 gfx1250 gfx1250-strict gfx1251)
+    set(_xnack_capable gfx908 gfx90a gfx942 gfx950 gfx1250 gfx1250-strict)
     set(_target "${arch}")
     tensilelite_sanitizer_requires_xnack(_requires_xnack)
     if(_requires_xnack AND NOT "${arch}" MATCHES ":" AND "${arch}" IN_LIST _xnack_capable)

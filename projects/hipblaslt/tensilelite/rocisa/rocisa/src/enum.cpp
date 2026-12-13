@@ -67,8 +67,6 @@ void init_enum(nb::module_ m)
         .value("E8", rocisa::DataType::E8)
         .value("E5M3", rocisa::DataType::E5M3)
         .value("Int4", rocisa::DataType::Int4)
-        .value("ComplexHalf", rocisa::DataType::ComplexHalf)
-        .value("ComplexBFloat16", rocisa::DataType::ComplexBFloat16)
         .export_values();
 
     nb::enum_<rocisa::SignatureValueKind>(m_enum, "SignatureValueKind")

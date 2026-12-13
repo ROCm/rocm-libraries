@@ -31,7 +31,6 @@ target_sources(tensilelite-tests
         "${CMAKE_CURRENT_SOURCE_DIR}/ClientProblemFactorySplit_test.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/SplitPlacement_test.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/SliceAlignment_test.cpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/ComplexLowPrecisionReference_test.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/CuCount_test.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/CustomKernel_test.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/DataTypes_test.cpp"

@@ -873,7 +873,9 @@ inline bool visible(const BwdCase& c, int64_t batchIndex, int64_t row, int64_t c
     {
         right = 0;
     }
-    const int64_t diagonal = row + (c.mask == BwdMask::BOTTOM_RIGHT ? c.seqKv - c.seqQ : 0);
+    const int64_t diagonal
+        = row
+          + (c.mask == BwdMask::BOTTOM_RIGHT ? c.validKv(batchIndex) - c.validQ(batchIndex) : 0);
     if(left >= 0 && column <= diagonal - left)
     {
         return false;

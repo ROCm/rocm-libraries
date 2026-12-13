@@ -526,6 +526,7 @@ set(_HIPTENSOR_HOST_TESTS
   reduction_cpu_impl_test
   tensor_descriptor_test
   reduction_mode_test
+  reduction_plan_check_test
   tensor_size_limit_test
   util_test
   yaml_test
@@ -595,6 +596,7 @@ set(_HIPTENSOR_DEVICE_TESTS
   "rank4_reduction_test|03_reduction/rank4_test_params.yaml"
   "rank5_reduction_test|03_reduction/rank5_test_params.yaml"
   "rank6_reduction_test|03_reduction/rank6_test_params.yaml"
+  "reduction_keep_all_modes_test|NONE"
 )
 
 # Bench (performance) tests encoded as "binary|config". Same encoding as

@@ -26,7 +26,7 @@ from rocisa.container import SMEMModifiers, VOP3PModifiers, MUBUFModifiers, GLOB
   DPPModifiers, SDWAModifiers, replaceHolder, EXEC, VCC, vgpr, sgpr, ContinuousRegister, mgpr, MemTokenData
 from rocisa.enum import CvtType, HighBitSel, RoundType, SaturateCastType, SelectBit, CacheScope
 from rocisa.instruction import BufferAtomicAddF32, BufferAtomicCmpswapB32, \
-  GlobalAtomicIncU32Saddr, GlobalLoadB32, GlobalStoreB32, SLoadB64, SLoadB128, \
+  BufferAtomicPkAddBF16, GlobalAtomicIncU32Saddr, GlobalLoadB32, GlobalStoreB32, SLoadB64, SLoadB128, \
   BufferAtomicCmpswapB64, BufferStoreB16, BufferStoreB32, BufferStoreB64, BufferStoreB128, \
   DSBPermuteB32, FlatAtomicCmpswapB32, \
   SAddCU32, SAddU32, SAddU64, SAndB32, \
@@ -2705,9 +2705,6 @@ class GlobalWriteBatchWriter:
           # For UseSubtileImpl non-edge: paired dwordx4 path handles packing in _emit16bitSubtilePairedStore.
           if not is16bitSubtile:
             packModule = self.packdata(self.gwvw, destIdx, self.ss.elementSumIdx[elementIdx], inputPrefix="ValuC+", prefixOffset=self.parentWriter.states.c.startVgprValu)
-        elif self.kernel["ProblemType"]["DestDataType"].isLowPrecisionComplex():
-          packModule = self.packdata(self.gwvw, destIdx, self.ss.elementSumIdx[elementIdx],
-                                     inputPrefix="ValuC+", prefixOffset=self.parentWriter.states.c.startVgprValu)
         elif self.kernel["ProblemType"]["DestDataType"].isBFloat16():
           # For UseSubtileImpl non-edge: paired dwordx4 path handles packing in _emit16bitSubtilePairedStore.
           if not is16bitSubtile:
@@ -5997,8 +5994,6 @@ class GlobalWriteBatchWriter:
       if self.parentWriter.do["GlobalWrite"]:
         if self.kernel["BufferStore"]:
           # No glc/temporal hint: we never read back the pre-add value.
-          # This instruction is required only by the packed-bf16 atomic path.
-          from rocisa.instruction import BufferAtomicPkAddBF16
           module.add(BufferAtomicPkAddBF16(vgpr("ValuC+%u"%newSumIdx), \
                        vgpr(addrCalc.addrDVgpr,1), \
                        sgpr("SrdD", 4), \
@@ -6493,33 +6488,6 @@ class GlobalWriteBatchWriter:
         module.add(VMacF32(dst=vgpr("ValuC+%u"%(newSumIdxV)), src0=vgpr(dataV+1), src1=sgpr("Beta+1").getMinus(), comment="finalSum Cr += old Ci * -Bi"))
         module.add(VMacF32(dst=vgpr("ValuC+%u"%(newSumIdxV+1)), src0=vgpr(dataV+1), src1=sgpr("Beta"), comment="finalSum Ci += old Ci * Br"))
         module.add(VMacF32(dst=vgpr("ValuC+%u"%(newSumIdxV+1)), src0=vgpr(dataV+0), src1=sgpr("Beta+1"), comment="finalSum Ci += old Cr * Bi"))
-
-      elif kernel["ProblemType"]["DestDataType"].isLowPrecisionComplex():
-        # Extract imag before converting the packed C dword in place to real.
-        # Use one dedicated scratch VGPR sequentially for every vector element.
-        packedC = ss.elementData[elementIdx] + vi
-        imagC = self.tmpVgpr + self.tmpVgprSize - 1
-        if kernel["ProblemType"]["DestDataType"].isComplexHalf():
-          module.add(ECvtF16toF32(dst=vgpr(imagC), src=vgpr(packedC),
-                                  sel=HighBitSel.HIGH, comment="unpack C.imag"))
-          module.add(ECvtF16toF32(dst=vgpr(packedC), src=vgpr(packedC),
-                                  sel=HighBitSel.LOW, comment="unpack C.real"))
-        else:
-          module.add(VAndB32(dst=vgpr(imagC), src0=vgpr(packedC), src1=0xffff0000,
-                             comment="unpack bf16 C.imag"))
-          module.add(VLShiftLeftB32(dst=vgpr(packedC), shiftHex=16, src=vgpr(packedC),
-                                    comment="unpack bf16 C.real"))
-        newSumIdxV = sumIdxV * 2 - self.parentWriter.states.c.startVgprValu
-        realDst = vgpr("ValuC+%u" % newSumIdxV)
-        imagDst = vgpr("ValuC+%u" % (newSumIdxV + 1))
-        module.add(VMacF32(dst=realDst, src0=vgpr(packedC), src1=sgpr("Beta"),
-                           comment="Cr += old Cr * beta.real"))
-        module.add(VMacF32(dst=realDst, src0=vgpr(imagC), src1=sgpr("Beta+1").getMinus(),
-                           comment="Cr -= old Ci * beta.imag"))
-        module.add(VMacF32(dst=imagDst, src0=vgpr(imagC), src1=sgpr("Beta"),
-                           comment="Ci += old Ci * beta.real"))
-        module.add(VMacF32(dst=imagDst, src0=vgpr(packedC), src1=sgpr("Beta+1"),
-                           comment="Ci += old Cr * beta.imag"))
 
       # double precision complex
       elif kernel["ProblemType"]["DestDataType"].isDoubleComplex():

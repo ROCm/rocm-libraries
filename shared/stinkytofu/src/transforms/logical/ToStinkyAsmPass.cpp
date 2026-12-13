@@ -115,26 +115,6 @@ std::string generateMXMFMAMnemonic(int m, int n, int k, int block, const std::st
     return "v_wmma_scale" + blockStr + "_f32_" + variantStr + "_" + instType;
 }
 
-/**
- * Why a negAcc request on this MFMA is refused, or nullptr when it is lowered.
- *
- * neg_lo:[0,0,1] is emitted only on the forms printed as v_wmma (major >= 12,
- * as in getMfmaMnemonic) with an f16, bf16 or f32 accumulator, which is where
- * the gfx1250 / gfx1251 assembler accepts it, and never together with the
- * operand negate. On gfx1250 / gfx1251 this is the rule and the messages of
- * rocisa MFMAInstruction::checkNegate. Older targets, printed as v_mfma, are
- * all refused here; rocisa refuses only those with the HasMFMA capability.
- */
-const char* mfmaNegAccError(const MFMAData& data, GfxArchID arch) {
-    if (data.neg) return "MFMA: negAcc cannot be combined with neg";
-    const auto* archInfo = ArchHelper::getInstance().getArchInfo(arch);
-    const bool isRDNA = (archInfo && archInfo->major >= 12);
-    const bool floatAcc = data.accType == "f16" || data.accType == "bf16" || data.accType == "f32";
-    if (!isRDNA || !floatAcc)
-        return "MFMA: negAcc needs a WMMA with an f16, bf16 or f32 accumulator";
-    return nullptr;
-}
-
 // Helper to create assembly instruction from IR
 StinkyInstruction* createAsmFromIR(LogicalInstruction* irInst, GfxArchID arch) {
     const char* logicalName = irInst->getLogicalName();
@@ -498,14 +478,7 @@ StinkyInstruction* createAsmFromIR(LogicalInstruction* irInst, GfxArchID arch) {
             if (data) {
                 mod.reuseA = data->reuseA;
                 mod.reuseB = data->reuseB;
-                if (data->negAcc) {
-                    // negAcc prints neg_lo:[0,0,1]; a request rocisa refuses to
-                    // print is refused here too.
-                    const char* negAccError = mfmaNegAccError(*data, arch);
-                    if (negAccError) STINKY_UNREACHABLE(negAccError);
-                    mod.negBits.numSrcs = 3;
-                    mod.negBits.negLo = {0, 0, 1};
-                } else if (data->neg) {
+                if (data->neg) {
                     // rocisa MFMAInstruction::getArgStr: HasWMMA_V1 prints
                     // neg_lo:[1,1,1]; otherwise neg_lo:[1,1]. The adaptor stores
                     // that width in negSrcs. Any other value keeps the 2-source form.

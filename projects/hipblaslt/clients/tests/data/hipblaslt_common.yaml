@@ -10,8 +10,6 @@ Datatypes:
         f64_r: 1
         f32_c: 4 
         f64_c: 5
-        f16_c: 6
-        bf16_c: 15
         i8_r: 3
         i32_r: 10
         bf16_r: 14
@@ -115,12 +113,6 @@ Complex precisions: &complex_precisions
     {a_type: f32_c, b_type: f32_c, c_type: f32_c, d_type: f32_c, compute_type: c_f32_r, scale_type: f32_c}
   - &complex_double_precision
     {a_type: f64_c, b_type: f64_c, c_type: f64_c, d_type: f64_c, compute_type: c_f64_r, scale_type: f64_c}
-
-Complex low precisions: &complex_lowp_precisions
-  - {a_type: f16_c, b_type: f16_c, c_type: f16_c, d_type: f16_c, compute_type: c_f32_r, scale_type: f32_c}
-  - {a_type: f16_c, b_type: f16_c, c_type: f32_c, d_type: f32_c, compute_type: c_f32_r, scale_type: f32_c}
-  - {a_type: bf16_c, b_type: bf16_c, c_type: bf16_c, d_type: bf16_c, compute_type: c_f32_r, scale_type: f32_c}
-  - {a_type: bf16_c, b_type: bf16_c, c_type: f32_c, d_type: f32_c, compute_type: c_f32_r, scale_type: f32_c}
 
 # F8 NANOO
 Real precisions 1 bytes (fnuz): &real_precisions_1b_fnuz
