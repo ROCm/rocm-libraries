@@ -5,6 +5,12 @@ One line per API change: `[major|minor|patch] module: change`. The library versi
 
 ## Unreleased
 
+- [minor] target: the LDS model entries of the last probe round are measured (lds_banks probe on gfx906, gfx908,
+  gfx90a, gfx942, gfx950, gfx1030, gfx1101, gfx1150, gfx1151, gfx1200, gfx1201) and VERIFIED where every pattern fits:
+  the assumed rules held. Not pending any more; UNVERIFIED with the misfit in their labels: gfx1200 / gfx1201
+  `write_b8` / `write_b16` (2- and 4-way conflicts cost less than the rule) and gfx1201 `read_b8` (drift 7.2%). std.lds
+  now forms RDNA ds_load_2addr_b64 / ds_store_2addr_b64 pairs and the 16-byte split on 8-byte rows (tests/lds_emitted
+  checks the emitted forms there): `swizzle = "auto"` layouts on RDNA can change.
 - [minor] target (7), lds: LDS model classes for the probe's next round: `read2st64_b32` / `write2st64_b32` (every
   target), `write2st64_b64` (CDNA), `read2_b64` / `write2_b64` on RDNA (ds_load_2addr_b64 / ds_store_2addr_b64) and
   the sub-dword `read_b8` / `read_b16` / `write_b8` / `write_b16`, each an assumed rule marked `pending = true`

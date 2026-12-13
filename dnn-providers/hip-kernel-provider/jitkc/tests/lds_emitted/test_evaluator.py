@@ -557,7 +557,7 @@ class Iterations(unittest.TestCase):
 
 
 class NewClasses(unittest.TestCase):
-    """The access classes the probe measures next are priced, with their UNVERIFIED label."""
+    """The st64, RDNA b64 pair and sub-dword classes are priced, each with its model entry's label."""
 
     def rows(self, inst, target):
         asm = "v_lshlrev_b32_e32 v1, 2, v0\n%s\ns_endpgm" % inst
@@ -574,8 +574,7 @@ class NewClasses(unittest.TestCase):
             )
             self.assertTrue(
                 all(
-                    x["state"] == "ok" and x["label"].startswith("UNVERIFIED")
-                    for x in r
+                    x["state"] == "ok" and x["label"].startswith("VERIFIED") for x in r
                 ),
                 r,
             )
@@ -598,7 +597,11 @@ class NewClasses(unittest.TestCase):
         ):
             r = self.rows(inst, "gfx942")
             self.assertEqual(r[0]["state"], "ok", inst)
-            self.assertTrue(r[0]["label"].startswith("UNVERIFIED"))
+            self.assertTrue(r[0]["label"].startswith("VERIFIED"))
+        # an entry the probe could not verify is priced with its UNVERIFIED label
+        r = self.rows("ds_store_b8 v1, v2", "gfx1201")
+        self.assertEqual(r[0]["state"], "ok")
+        self.assertTrue(r[0]["label"].startswith("UNVERIFIED(probe"), r[0]["label"])
 
 
 if __name__ == "__main__":

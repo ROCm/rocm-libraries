@@ -3,7 +3,7 @@
   "name": "lds_emitted",
   "std": "1",
   "kernel": "lds_emitted.jitkc",
-  "doc": "CPU-only probe of std.lds: one wave stages a rows x cols f16 tile into a std.lds layout (auto: derived from the target's LDS model; pad8: std.block.gemm's default; pad4: 8-byte padding, 16-byte stores as ds_write2_b64 on CDNA) and reads every std.mma fragment back. The note lds_emitted records each priced access; tests/lds_emitted/check_lds_emitted.py compares it with the emitted ISA.",
+  "doc": "CPU-only probe of std.lds: one wave stages a rows x cols f16 tile into a std.lds layout (auto: derived from the target's LDS model; pad8: std.block.gemm's default; pad4: 8-byte padding, 16-byte accesses as ds_read2_b64 / ds_write2_b64 where the model has those classes measured) and reads every std.mma fragment back. The note lds_emitted records each priced access; tests/lds_emitted/check_lds_emitted.py compares it with the emitted ISA.",
   "params": [
     {"name": "a", "type": "ptr<f16,global>", "noalias": true, "readonly": true, "align": 16, "doc": "rows x cols row-major tile"},
     {"name": "o", "type": "ptr<f16,global>", "noalias": true, "writeonly": true, "doc": "the fragments, one slot per (block, K step)"}

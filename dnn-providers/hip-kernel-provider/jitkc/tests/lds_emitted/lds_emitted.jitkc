@@ -4,7 +4,8 @@
 # The accesses std.lds prices, as the compiler emits them (tests/lds_emitted/check_lds_emitted.py, CPU only).
 # One wave stages a rows x cols f16 tile through std.lds.copy_plan into a layout (knob layout: "auto" = derived
 # from the target's LDS model for the accesses below, "pad8" = std.block.gemm's default pad of 8 elements, "pad4" =
-# 8-byte padding, on which each 16-byte store is one ds_write2_b64 (CDNA: priced as that pair)), then
+# 8-byte padding, on which each 16-byte access is one ds_read2_b64 / ds_write2_b64 (priced as that pair where the
+# model has the class measured)), then
 # reads every std.mma f16 fragment of it with Layout:load_frag and stores them to `o`. The note "lds_emitted"
 # records what std.lds.layout_prices priced: the layout, and per access (op, class, cycles, per-lane byte addresses
 # at buffer 0, the partner of a pair) the copy stores and every fragment read (rows block i, K step kk). The checker evaluates the
@@ -23,6 +24,7 @@ code:
   local spec = {rows = ROWS, cols = COLS, elem = "f16", accesses = {frag, lds.copy_access(cpa)}}
   if knob.layout == "auto" then spec.swizzle = "auto" elseif knob.layout == "pad4" then spec.pad = 4 else spec.pad = 8 end
   local L = lds.layout(spec)
+  if knob.layout == "pad4" then L.max_align = 8 end   -- rows 8-byte aligned: fragment loads and stores declare it
   local f = {cols = L.cols, pad = L.pad, vec = L.vec, rows_per_key = L.rpk}
 
   -- every fragment read the kernel makes: block i (W.m rows), K step kk; one access per 16-byte (or shorter) run
@@ -49,7 +51,7 @@ code:
   end
   local priced = {}
   local prices = lds.layout_prices(f, "f16", accs)
-  jitkc.require(prices ~= nil, "lds_emitted: the layout does not fit this target's LDS model (pad4: CDNA only)")
+  jitkc.require(prices ~= nil, "lds_emitted: the layout does not fit this target's LDS model (pad4: a measured write2_b64 entry)")
   for n, x in ipairs(prices) do
     local function lanes(a)
       local out = {}
@@ -77,7 +79,7 @@ code:
   local t = L:alloc("f16")
   local cp = lds.copy_plan{rows = ROWS, cols = COLS, vec = 8, threads = WS, tid = tid}
   local regs = cp:load_global(a, 0, COLS, 0, "vec<f16,8>")
-  cp:store(t, L, 0, regs, knob.layout == "pad4" and 8 or nil)   -- pad4: rows 8-byte aligned
+  cp:store(t, L, 0, regs)
   jitkc.barrier("lds")
   local ln = W:lanes(tid)
   local fa = L:frag_base(W, ln, 0)

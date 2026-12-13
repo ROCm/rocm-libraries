@@ -31,7 +31,7 @@
 --            LA.derived = {pad, swizzle, vec, rows_per_key, cycles, plain_cycles, label, align}: the choice, its predicted
 --            LDS cycles (one instruction per access, or one per pair the compiler forms: layout_prices; summed) against the plain layout's, and the weakest evidence
 --            label of the model entries used (VERIFIED / SOURCED / UNVERIFIED); align 8 when the layout's rows are
---            8-byte aligned and 16-byte accesses split into ds_read2_b64 / ds_write2_b64 (CDNA; load_frag and copy_plan
+--            8-byte aligned and 16-byte accesses split into ds_read2_b64 / ds_write2_b64 (CDNA, RDNA; load_frag and copy_plan
 --            stores then declare 8 bytes: L.max_align), else nil. lds.derive(p) returns the same
 --            without building a layout; lds.layout_cost(fields, elem, accesses), lds.layout_prices (per access, with the
 --            ds_read2_b64 / ds_write2_b64 pairs) and lds.cost(entry, addrs, dwords, wave) price a layout or one instruction. Accesses: {op = "read" | "write", run = elements a lane moves
@@ -216,7 +216,7 @@ end
 -- cannot take). A 16-byte access on a layout whose rows are 8-byte aligned (layout_align) is the compiler's split into
 -- one ds_read2_b64 / ds_write2_b64 where the model has that class: {cls = "read2_b64" | "write2_b64", addrs (the low
 -- half), split = {addrs (the high half, 8 bytes on), cycles = {low pass, high pass}}, cycles (the pair, at least its
--- floor)}; elsewhere such an access does not fit. Pairs: where the target's model has read2_b64 / write2_b64 (CDNA),
+-- floor)}; elsewhere such an access does not fit. Pairs: where the target's model has read2_b64 / write2_b64 (CDNA, RDNA),
 -- two 8-byte accesses of the same op whose per-lane addresses differ by one constant become one ds_read2_b64 /
 -- ds_write2_b64 (the constant a multiple of 8 up to 255 x 8 bytes) or ds_read2st64_b64 (a multiple of 512, up to
 -- 255 x 512), as LLVM joins them: each access is one pass of the pair's rule (cycles), the pair costs the sum at least
@@ -379,8 +379,9 @@ end
 -- run's bytes and narrower (chunks per row a power of two, every run inside one chunk) with rows_per_key 1, 2, 4,
 -- ... below `rows` (fragment reads: one key period <= 16 rows, load_frag's rule); pads in steps of the widest run up
 -- to 256 bytes; with 16-byte accesses, last, the pads of an odd multiple of 8 bytes (up to 248), on which the compiler
--- splits each 16-byte access into a ds_read2_b64 / ds_write2_b64 (priced as that pair: CDNA, where a write2_b64 costs
--- the ds_write_b128 floor and 8-byte fragment reads at a pitch of 8 x odd bytes are conflict-free). The cheapest wins;
+-- splits each 16-byte access into a ds_read2_b64 / ds_write2_b64 (priced as that pair where the model has it: on
+-- CDNA a write2_b64 costs the ds_write_b128 floor and 8-byte fragment reads at a pitch of 8 x odd bytes are
+-- conflict-free). The cheapest wins;
 -- on a tie, the plain layout, then XOR before pad (pad before XOR on a target with 128 KB of LDS or more:
 -- kb/gpu/cdna-common.md "LDS layout"), then the order above. Returns {pad, swizzle, vec, rows_per_key, cycles,
 -- plain_cycles, label, align} (label: the weakest evidence label of the model entries it used; align: 8 when the
@@ -420,7 +421,7 @@ function M.derive(p)
   for _, c in ipairs(first) do order[#order + 1] = c end
   for _, c in ipairs(second) do order[#order + 1] = c end
   -- 16-byte accesses on rows 8 bytes apart become the two halves of a ds_read2_b64 / ds_write2_b64 (where the model
-  -- has those classes, CDNA): pads in the 8-byte steps the pads above skip (an odd multiple of 8 bytes), last, so they
+  -- has those classes measured): pads in the 8-byte steps the pads above skip (an odd multiple of 8 bytes), last, so they
   -- win only when strictly cheaper
   if widest == 16 and 8 % es == 0 then
     for padb = 8, 256, 16 do order[#order + 1] = {cols = p.cols, pad = padb // es} end
