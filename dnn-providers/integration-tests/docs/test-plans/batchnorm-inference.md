@@ -12,8 +12,8 @@ engine; each engine's support claims decide which cases it runs. Out of scope: t
 (`Batchnorm/`, `BatchnormPointwise/`), the backward chains (`BatchnormBackward/`,
 `BatchnormInferencePointwiseBatchnormBackward/`), the VarianceExt node
 (`BatchnormInferenceAttributesVarianceExt*`: raw variance plus an epsilon tensor, its own plan),
-layer and RMS norm, and data types other than fp32, fp16 and bf16, for which no reference
-registers a signature.
+layer and RMS norm, and data types other than fp32, fp16 and bf16 (the references also accept
+fp8 x and y; fp8 is not covered here).
 
 The plan follows [RFC 0022](../../../../projects/hipdnn/docs/rfcs/0022_PerOpTestPlans.md) (Per-Op
 Test Plans); [§8](#8-how-the-sweep-was-built) states the method this plan used. See
@@ -53,7 +53,7 @@ The features come from the graph API:
 
 - [batchnorm_inference_attributes.fbs](../../../../projects/hipdnn/flatbuffers_sdk/schemas/batchnorm_inference_attributes.fbs), plus `tensor_attributes.fbs`, `pointwise_attributes.fbs`, `data_types.fbs`, `graph.fbs`
 - [BatchnormInferenceNode.hpp](../../../../projects/hipdnn/frontend/include/hipdnn_frontend/node/BatchnormInferenceNode.hpp) and [Utilities.hpp](../../../../projects/hipdnn/frontend/include/hipdnn_frontend/node/detail/Utilities.hpp) (`validateChannelOnlyTensorShape`)
-- [GpuBatchnormFwdInfSignatureKey.hpp](../../src/harness/gpu-graph-executor/detail/GpuBatchnormFwdInfSignatureKey.hpp) and the CPU `BatchnormFwdInferenceSignatureKey.hpp`
+- [BatchnormRules.hpp](../../../../projects/hipdnn/test_sdk/include/hipdnn_test_sdk/utilities/reference_rules/BatchnormRules.hpp) (`acceptsBatchnormInference`, the data types both references accept)
 
 ## 1. The operation
 
@@ -67,8 +67,8 @@ frameworks hand it over) belongs to the VarianceExt bundles and their plan. Ever
 supplied, so the op is elementwise per channel: no reduction, no accumulation order. Its risks are
 layout and stride handling, channel broadcast, data types and the fused epilogue.
 
-Quantized batchnorm (int8, fp8) and convolution-batchnorm folding are out of scope: no engine or
-reference registers an int8 or fp8 signature, and folding removes the batchnorm node
+Quantized batchnorm (int8, fp8) and convolution-batchnorm folding are out of scope: no reference
+accepts int8, fp8 x and y are outside this plan's data types (§2.3), and folding removes the batchnorm node
 (`W' = W · scale · inv_variance`), so there is no node to test.
 
 | Tensor | Dims | Rule |
@@ -110,10 +110,10 @@ the sweep cannot express it yet).
 
 | Id | Feature | Values to cover | Oracle | Earliest level |
 |---|---|---|---|---|
-| F1 | Rank | 3, 4, 5 (1D, 2D, 3D spatial). Also rank 2 (`[N, C]`, no spatial) and rank 6 (4D spatial): the API accepts both, so either support or a clean rejection must be shown. | ranks 3–5: ready. Ranks 2 and 6: CPU reference only; the GPU reference has no rank check and fails on them instead of declining (§6) | Q (3–5), PR (2, 6) |
+| F1 | Rank | 3, 4, 5 (1D, 2D, 3D spatial). Also rank 2 (`[N, C]`, no spatial) and rank 6 (4D spatial): the API accepts both, so either support or a clean rejection must be shown. | ranks 3–5: ready. Ranks 2 and 6: CPU reference only; the GPU reference's plan builder accepts them and the reference then throws `std::invalid_argument` (ranks 3 to 5 only) instead of declining (§6) | Q (3–5), PR (2, 6) |
 | F2 | Batch N | 1, 2 (default), odd (3), 4, 8, 32, 64 | ready | PR (quick holds the defaults only) |
 | F3 | Channels C | 1, 3, odd prime (13), 15, 17, 18, 31, 33, 45, 63, 65, 96, 256, 2048 | ready | PR (quick holds the defaults only) |
-| F4 | Spatial extent | 1 per axis; one axis 1 (16×1, 1×16, 8×1×8); odd (7, 15, 17, 55, 2047); model sizes (7, 28, 56, 112, 512); long 1D (1024, 2048, 1,048,576); a plane above the GPU reference's launch grid (4501²) | ready, except the 4501² plane: the GPU reference declines it and the CPU reference runs (§6) | PR (quick holds the defaults only) |
+| F4 | Spatial extent | 1 per axis; one axis 1 (16×1, 1×16, 8×1×8); odd (7, 15, 17, 55, 2047); model sizes (7, 28, 56, 112, 512); long 1D (1024, 2048, 1,048,576); a plane above the GPU reference's launch grid (4501²) | ready, except the 4501² plane (X6): the GPU reference cannot launch it (grid Y above 65,535), so the case sets `no_gpu_reference` and runs on the CPU reference (§6) | PR (quick holds the defaults only) |
 | F5 | One element per channel | `N × spatial == 1` (`1 × 256 × 1 × 1`): legal for inference, not for training | ready | PR |
 | F6 | Output shape | y dims and strides explicit vs inferred. **Inferred outputs are not a bundle case:** the graph JSON loader requires `dims` on every tensor (`hipdnn_flatbuffers_sdk/utilities/json/TensorAttributes.hpp`). They stay a frontend C++ test. | explicit: ready | Q (explicit, tagged on the core cells) |
 
@@ -125,8 +125,8 @@ the sweep cannot express it yet).
 | F8 | Mixed layouts | x channels-first with y channels-last (the statistic tensors have no layout) | ready | PR |
 | F9 | Non-packed strides | on x and y: `np_row` pads the fastest dim by 3 (the rows of channels-first, the channel vector of channels-last); `np_chan` pads the outermost spatial dim by 1 (the channel stride of channels-first, the batch stride of channels-last); `np_batch` pads C by 16, so a channels-first x is a channel slice of a wider tensor. On x only: `np_overlap` gives the two fastest dims strides 2 and 3, so elements overlap. On mean and inv_variance: `np_stats` doubles their strides. | ready (stride-based) | PR |
 | F10 | Alignment | x and y placed 1, 2 or 4 bytes past a 256-byte boundary (`start_offsets`), each declaring that alignment (below the default 16), as in the convolution plan (F17 there) | ready (the references read the tensors at aligned addresses) | PR |
-| F11 | 64-bit indexing | x with more than 2³¹ elements: X3 (N 1, C 1) and X5 (N 3, C 45, every stride below 2³¹) | CPU reference; the GPU reference declines both on its launch grid (§6) | F |
-| F12 | Statistic rank below x rank | `[1, C]` tensors with a rank-4 x: all four, scale and bias only, or mean and inv_variance only. Legal: the frontend checks `dims[0]`, `dims[1]` and the later dims, not the rank. | to confirm (§6) | PR |
+| F11 | 64-bit indexing | x with more than 2³¹ elements: X3 (N 1, C 1) and X5 (N 3, C 45, every stride below 2³¹) | X5: both references (grid Y 62,500). X3: CPU reference only; its grid Y is above 65,535, so it sets `no_gpu_reference` (§6) | F |
+| F12 | Statistic rank below x rank | `[1, C]` tensors with a rank-4 x: all four, scale and bias only, or mean and inv_variance only. Legal: the frontend checks `dims[0]`, `dims[1]` and the later dims, not the rank. | ready: the GPU reference unit test `AcceptsAffineBroadcast` runs `[1, C]` statistics with a rank-4 x, and the CPU reference reads the statistics at `(0, c)` | PR |
 
 **Tensor kind.** All six tensors are device tensors in every case. A constant or runtime
 pass-by-value operand is not covered: the GPU reference declines any pass-by-value operand
@@ -142,26 +142,22 @@ engine sees the offset copies. See
 
 ### 2.3 Data types
 
-The reference signatures are (x, scale and bias, mean and inv_variance, y, compute):
+Both references accept the same data types (`acceptsBatchnormInference` in `BatchnormRules.hpp`):
 
-| Signature | GPU reference | CPU reference |
-|---|---|---|
-| fp32, fp32, fp32, fp32, fp32 | yes | yes |
-| fp16, fp32, fp32, fp16, fp32 | yes | yes |
-| bf16, fp32, fp32, bf16, fp32 | yes | yes |
-| fp16, fp32, fp32, fp32, fp32 (upcast) | yes | yes |
-| bf16, fp32, fp32, fp32, fp32 (upcast) | yes | yes |
-| fp16, fp16, fp16, fp16, fp32 | yes | yes |
-| bf16, bf16, bf16, bf16, fp32 | yes | yes |
-| fp16, fp16, fp16, fp16, fp16 | — | yes |
-| bf16, bf16, bf16, bf16, bf16 | — | yes |
+- x and y: fp32, fp16, bf16 or fp8, chosen independently.
+- scale and bias: the same type, fp32, fp16 or bf16.
+- mean and inv_variance: the same type, fp32, fp16 or bf16, independent of scale and bias.
+- compute: fp32, fp64, fp16 or bf16.
+
+The plan sweeps the combinations below; the rest are probes (F14, F15) or left to the provider
+unit tests (F16).
 
 | Id | Feature | Values to cover | Oracle | Earliest level |
 |---|---|---|---|---|
 | F13 | IO data type | fp32, fp16, bf16 | ready | Q |
-| F14 | Output type | upcast: y fp32 with x fp16 or bf16, fp32 statistics. Downcast (x fp32, y fp16) and cross-type (x fp16, y bf16) as probes. | upcast: ready. Downcast and cross-type: no reference signature | Q (upcast), PR (probes) |
-| F15 | Statistic data type equal to io | fp16 or bf16 for all four statistic tensors; for scale and bias only; for mean and inv_variance only | all four: ready. One group only: no reference signature | PR (probe) |
-| F16 | Node compute type | fp16 or bf16 compute, with statistics in the same type. Fp16 or bf16 compute with fp32 statistics has no reference signature, so it is left to the provider unit tests. | CPU reference only | PR |
+| F14 | Output type | upcast: y fp32 with x fp16 or bf16, fp32 statistics. Downcast (x fp32, y fp16) and cross-type (x fp16, y bf16) as probes. | upcast: ready. Downcast and cross-type: ready (both references) | Q (upcast), PR (probes) |
+| F15 | Statistic data type equal to io | fp16 or bf16 for all four statistic tensors; for scale and bias only; for mean and inv_variance only | ready (both references) | PR (probe) |
+| F16 | Node compute type | fp16 or bf16 compute, with statistics in the same type. Fp16 or bf16 compute with fp32 statistics is not swept; it is left to the provider unit tests. | ready (both references) | PR |
 
 ### 2.4 Values and numerics
 
@@ -176,12 +172,14 @@ every case explicitly, and changes the defaults in three places:
   another order than the reference cannot fail on a rounding tie. The generator refuses a
   default-fill fp16 case whose bound reaches 2. The F17 regimes with fp16 outputs above 2 (large
   magnitude, tiny variance) use the tolerance override of §6 instead.
-- **Every upper clip is reached.** A fused case with an upper clip (ReLU6, clamp) fills x in
-  [−16, 16], so |y| reaches 25. With an fp16 output the other inputs are fixed (scale 0.5, bias
-  0.25, mean 0, inv_variance 1), so y = 0.5 x + 0.25 is exact in fp16. The generator refuses a case
-  whose fill never reaches its upper clip.
-- **Few channels stay live.** A fused case with C 1 or 3 fixes scale 1 and bias 0, so random
-  per-channel parameters cannot clip every output.
+- **Every upper clip is reached.** ReLU6 fills x in [−16, 16], so |y| reaches 25. Clamp [0.1, 0.5]
+  keeps the default x and draws bias inside the band, so about half the outputs fall between the
+  clips and the rest on either side. The other inputs stay random per channel for every output
+  type: the fused graph is graded at its loosest node, the pointwise fp16 tolerance (atol = rtol =
+  1e-3), which covers one fp16 step at any magnitude, so the fp16 bound above does not apply. The
+  generator refuses a case whose fill never reaches its upper clip.
+- **Few channels stay live.** A fused case with C 1 or 3 fixes scale 1 and the bias at the middle
+  of the clip band (0 without one), so random per-channel parameters cannot clip every output.
 
 | Id | Feature | Values to cover | Oracle | Earliest level |
 |---|---|---|---|---|
@@ -222,7 +220,8 @@ These are frontend unit tests, not sweep cases. Each must be rejected with `INVA
 
 The bare `[C]` form is the "reduced-rank statistics" case the ticket names. The frontend rejects it
 (R3), so it is not a legal graph and not a sweep case, even though `hipkernel:BatchnormInference` accepts `[C]`
-scale and bias. See D1 in §4.3.
+scale and bias when x is channels-last (`BatchnormApplicabilityChecks.cpp`; a channels-first x of
+rank 3 to 5 needs statistics of rank x or x − 1). See D1 in §4.3.
 
 R6 includes cuDNN's per-activation shape `[1, C, H, W]`. hipDNN supports spatial batchnorm only
 ([KNOWN_DIVERGENCES.md](../../../../projects/hipdnn/docs/KNOWN_DIVERGENCES.md), ALMIOPEN-3207), and
@@ -232,7 +231,7 @@ without the frontend check, so the sweep holds one per-activation probe (F24, §
 
 | Id | Feature | Values to cover | Oracle | Earliest level |
 |---|---|---|---|---|
-| F24 | Per-activation statistics | scale, bias, mean and inv_variance at `[1, C, spatial…]` on S1 2D, fp32 | ready (both references index the statistics through their dims and strides) | PR (probe) |
+| F24 | Per-activation statistics | scale, bias, mean and inv_variance at `[1, C, spatial…]` on S1 2D, fp32 | none: the GPU reference throws `std::invalid_argument` on non-unit spatial dims in the statistics, and the CPU reference reads them at `(0, c)` only | PR (probe) |
 
 ## 3. Shape catalog
 
@@ -483,16 +482,16 @@ assigned. The case counts in the table are estimates, except T6 (13 H shapes × 
 
 | Id | RFC rule | This plan | Why |
 |---|---|---|---|
-| D1 | §6: each rejection an engine can see is an `expected_rejection` bundle | The invalid problems of §2.7 are frontend unit tests. The harness never calls the frontend's `validate()`, so an engine that accepts an illegal graph (for example `hipkernel:BatchnormInference` with bare `[C]` scale and bias) is not caught by a bundle. | Same gap as the convolution plan's D1 (ALMIOPEN-3232). |
+| D1 | §6: each rejection an engine can see is an `expected_rejection` bundle | The invalid problems of §2.7 are frontend unit tests. The harness never calls the frontend's `validate()`, so an engine that accepts an illegal graph (for example `hipkernel:BatchnormInference`, which accepts bare `[C]` scale and bias with a channels-last x of rank 3 to 5) is not caught by a bundle. | Same gap as the convolution plan's D1 (ALMIOPEN-3232). |
 | D2 | §9 (as applied by the convolution plan): hazard shapes are probes | H shapes, S8, S9 and X1 to X6 are claims. | The op is elementwise: an engine that accepts the op is expected to run any legal shape. |
-| D3 | §8.1: quick executes every core cell | Quick holds the six fp32 core cells and the quick golden cases (12 cases); the PR level holds every core cell, plain and fused, and the PR gate runs quick and PR together. Quick has no probes. | The captured quick level held 27 cases; executing all 36 core cells there doubled it. Every pull request still runs every core cell. The `ffm-quick` lanes of both providers select quick alone, so FFM runs 12 cases where it ran 27 and no longer runs the fused 3D cells, the plain fp16 and bf16 3D cells or a fused upcast case; the PR gate still runs them on hardware. |
+| D3 | §8.1: quick executes every core cell | Quick holds the six fp32 core cells and the quick golden cases (12 cases); the PR level holds every core cell, plain and fused, and the PR gate runs quick and PR together. Quick has no probes. | The captured quick level held 27 cases; executing all 36 core cells there doubled it. Every pull request still runs every core cell. The `ffm-quick` lanes of both providers select quick alone, so FFM runs 12 cases where it ran 27 and no longer runs the fused 3D cells, the plain fp16 and bf16 3D cells or a fused upcast case; the PR gate still runs them on hardware. The `--graph-capture` lane of `hipkernel:BatchnormInference` also selects quick alone (`quick_BatchnormInference_Default.*` in `GRAPH_CAPTURE_test_categories_integration.yaml` and `HKP_GRAPH_CAPTURE_GTEST_FILTER` in `src/CMakeLists.txt`; `test_mlops_bundle_filters.py` keeps it on `quick_*`). It replayed 10 C=3 cases and now replays 9 C=16 S1 cases: it gains the fp32 core cells, and loses the `vector_size` 1 kernel (C=3), the 1D, 3D, bf16 and channels-last upcast cases, and the 3D fp16 and bf16 cells. Those still run without capture at the PR level. |
 
 ### 4.4 Cost
 
 | Estimate | Value |
 |---|---|
 | Elements per case | quick ≤ 16K; PR ≤ 262K (M7, M14, H10); nightly ≤ 6.4M (M1, M2); full ≤ 40.5M (X6), plus X3 and X5 at about 2.1G |
-| Oracle | GPU reference first. The CPU reference is parallel but costs seconds on M and X shapes. The GPU reference declines X3, X5 and X6 on its launch grid, so those run on the CPU reference until the grid-stride fix (§6). |
+| Oracle | GPU reference first. The CPU reference is parallel but costs seconds on M and X shapes. X3 and X6 exceed the GPU reference's launch grid, so they set `no_gpu_reference` and run on the CPU reference until the grid-stride fix (§6). |
 | Compile | Paid once per distinct graph (shape, layout, data types, topology) on a cold cache by `hipkernel:BatchnormInference`; measured per level on gfx1030 only (§4.5). |
 | Device memory | X3's x and y are about 8.6 GB in fp16, X5's about 8.6 GB. The generator sets `minimum_vram_mb` to twice the tensor bytes on every case whose tensors exceed 1 GiB, as the convolution generator does, so both skip on 16 GB cards. On a GPU that shares system memory (gfx1151) the guard does not skip them. |
 
@@ -512,7 +511,9 @@ total for the level's directories, with warm kernel caches.
 - No case failed. Every case except X3 and X5 runs on at least one engine exactly when its purpose
   is `claim` or `regression`: 1,004 run on both, 209 on `hipkernel:BatchnormInference` only (the
   upcast, `identity` and `relu_lo0p1` cases MIOpen declines), 2 on MIOpen only (the `relu_slope0`
-  regression cases the hip kernel engine declines), and the 104 probes on neither.
+  regression cases the hip kernel engine declined at that commit), and the 104 probes on neither.
+  Since #16654 the hip kernel engine accepts a zero slope; its claims for the two `relu_slope0`
+  cases come with the next harvest.
 - X3 and X5 (both data types) skip on this card: their `minimum_vram_mb` is above the 16,368 MB the
   device reports.
 - The hip kernel engine compiles once per distinct graph, so a cold level costs seconds and a warm
@@ -539,7 +540,7 @@ where the plan holds it now:
 | Captured shape (N, C, spatial) | Now held by |
 |---|---|
 | 4×3×1, 2×3×1×1, 2×3×3×1×1 | S4 (C 3) and S8 (spatial 1 per dimension) |
-| 32×3×1×14, 32×3×14×1 | S7a and S7b (one spatial axis 1) |
+| 32×3×1×14, 32×3×14×1 | S7a and S7b (one spatial axis 1), H12 (plane % 4 == 2) |
 | 32×1×14×14 | S3 (C 1) |
 | 1×3×14×14, 1×3×224 | S2 (N 1) and S4 (C 3) |
 | 1×256×1×1 | S9 (one element per channel) |
@@ -623,13 +624,13 @@ Fifteen cases, inside the 6–20 range of RFC 0022 §12.2.
 `auto` order: golden, GPU reference, CPU reference. See
 [Verification modes](../running-tests.md#verification-modes).
 
-- **GPU reference:** BatchNorm Forward Inference, stride-based, seven signatures with fp32 compute (§2.3), ranks 3 to 5 only (it has no rank check and fails on other ranks instead of declining); Pointwise `RELU_FWD` takes the lower clip, upper clip and slope ([OperationSupport-GpuReferenceImpl.md](../OperationSupport-GpuReferenceImpl.md), `GpuPointwisePlan.hpp`). Its element offsets are 64-bit, but its launch grid puts the spatial positions on grid Y, limited to 65,535 blocks, so it declines a plane of more than about 16.8M positions (channels-first; fewer channels-last) and auto mode falls through to the CPU reference.
-- **CPU reference:** BatchNorm Forward Inference, nine signatures including fp16 and bf16 compute; the plan builder checks rank ≥ 2 only, while [OperationSupport-ReferenceImpl.md](../../../../projects/hipdnn/docs/OperationSupport-ReferenceImpl.md) lists NCHW, NHWC, NCDHW and NDHWC. Pointwise `RELU_FWD` takes all three fields (`ReferencePointwiseBase.hpp`).
+- **GPU reference:** BatchNorm Forward Inference, stride-based, the data types of `acceptsBatchnormInference` (§2.3), ranks 3 to 5 only (its plan builder has no rank check, and the reference throws `std::invalid_argument` on other ranks instead of declining); Pointwise `RELU_FWD` takes the lower clip, upper clip and slope ([OperationSupport-GpuReferenceImpl.md](../OperationSupport-GpuReferenceImpl.md), `GpuPointwisePlan.hpp`). Its element offsets are 64-bit, but its launch grid puts the spatial positions on grid Y, limited to 65,535 blocks, so it cannot launch a plane of more than about 16.8M positions (channels-first; fewer channels-last). `isApplicable` does not check the grid, so the generator sets `no_gpu_reference` on those cases (X3 and X6) and they run on the CPU reference.
+- **CPU reference:** BatchNorm Forward Inference, the same data types as the GPU reference (§2.3); the plan builder checks rank ≥ 2 only, while [OperationSupport-ReferenceImpl.md](../../../../projects/hipdnn/docs/OperationSupport-ReferenceImpl.md) lists NCHW, NHWC, NCDHW and NDHWC. Pointwise `RELU_FWD` takes all three fields (`ReferencePointwiseBase.hpp`).
 
 | Item | Rule |
 |---|---|
 | Verification | `auto`; a case with no oracle fails as unverifiable. |
-| Tolerance | `ToleranceResolver` uses `tol::batchnorm::getToleranceInference<T>()` in `hipdnn_test_sdk/utilities/TestTolerances.hpp`: fp32 2e-4, fp16 5e-4, bf16 8e-3. For the fused graph the maximum across nodes applies. One fp16 step exceeds the fp16 bound once \|y\| ≥ 2; the bf16 bound always covers one bf16 step. Default fp16 fills therefore stay below 2 (§2.4). The fp16 large-magnitude and tiny-variance cases (G13 among them) reach the thousands; each engine TOML grades them with `atol` 5e-4 and `rtol` 1e-3, which allows one fp16 step (2⁻¹⁰ of \|y\|) at any magnitude. That override comes from observed error: `s1_3d_i8x8x8_n2c16_fp16_cl_large` differed from the GPU reference by one step at 2 of 16,384 elements on gfx90a, gfx942 and gfx950, on both engines. A dynamic inference tolerance exists (`DynamicTolerancesBatchNorm.hpp`, `calculateBatchnormInferenceTolerance`) but the harness does not use it. Never loosen a tolerance to make a case pass. |
+| Tolerance | `ToleranceResolver` uses `tol::batchnorm::getToleranceInference<T>()` in `hipdnn_test_sdk/utilities/TestTolerances.hpp`: fp32 2e-4, fp16 5e-4, bf16 8e-3. For the fused graph the maximum across nodes applies (`TolerancePolicy::MAX_ACROSS_NODES`), so an fp16 fused output takes the pointwise fp16 tolerance, atol = rtol = 1e-3, which covers one fp16 step at any magnitude. On the plain graph one fp16 step exceeds the fp16 bound once \|y\| ≥ 2; the bf16 bound always covers one bf16 step. Default fp16 fills without an upper clip therefore stay below 2 (§2.4). The fp16 large-magnitude and tiny-variance cases (G13 among them) reach the thousands; each engine TOML grades them with `atol` 5e-4 and `rtol` 1e-3, which allows one fp16 step (2⁻¹⁰ of \|y\|) at any magnitude. That override comes from observed error: `s1_3d_i8x8x8_n2c16_fp16_cl_large` differed from the GPU reference by one step at 2 of 16,384 elements on gfx90a, gfx942 and gfx950, on both engines. A dynamic inference tolerance exists (`DynamicTolerancesBatchNorm.hpp`, `calculateBatchnormInferenceTolerance`) but the harness does not use it. Never loosen a tolerance to make a case pass. |
 | Support claims | Enforced. See [support-claim-enforcement.md](../support-claim-enforcement.md). Claims harvested per engine and arch; probes never claimed. |
 | Quick gate | Every quick case executed and matched on at least one engine; every core cell executed in the PR gate (D3). |
 | Traceability | The generator checks two-way traceability on every run and exits 2 on a failure; `test_generate_batchnorm_inference_bundles.py` checks it in CTest, with the fill checks of §2.4, the probe reasons, and the agreement of this plan's tables with the module. |
@@ -639,14 +640,11 @@ ids are those of RFC 0022 §15.
 
 | Feature | Gap | Needed | RFC 0022 §15 |
 |---|---|---|---|
-| F1 rank 2 and rank 6 on the GPU reference | No rank check in `GpuBatchnormFwdInfPlanBuilder::isApplicable`: it throws for rank below 3 and, by reading, divides by zero in the grid maths for rank 6. The engines decline first today, so the fault appears only when an engine claims rank 2 or 6. | Decline ranks outside 3 to 5 in `isApplicable`. | I6 |
+| F1 rank 2 and rank 6 on the GPU reference | No rank check in `GpuBatchnormFwdInfPlanBuilder::isApplicable`: the reference throws `std::invalid_argument` for any rank outside 3 to 5. The engines decline first today, so the fault appears only when an engine claims rank 2 or 6. | Decline ranks outside 3 to 5 in `isApplicable`. | I6 |
 | F1 rank 3 and rank 6 on the CPU reference | The document lists 4D and 5D layouts only; the plan builder accepts any rank ≥ 2 and indexes the statistics by `(0, c)`. | Confirm on a 1D bundle, then fix the document or the builder. | I6 |
-| F4 and F11 on the GPU reference | The launch grid declines X3, X5 and X6 (grid Y above 65,535), so they run on the CPU reference at about 10 s per case. | A grid-stride loop on the spatial axis of the launcher, as the batch axis has. X6 then runs on the GPU reference. | I6 |
-| F4 X6 on gfx1201 | Both engines fail `x6_2d_i4501x4501_n1c2_fp32_cf` on gfx1201 and pass it on every other architecture. The output equals the CPU reference (0 mismatched elements, largest difference 0), yet the host validator returns false without reporting an element, so the fault is in the comparison, not the engine. X6 is unclaimed on gfx1201. | Find why the comparison fails on gfx1201; reproduce with `HIPDNN_TEST_HOST_INPUT_FILL=1`. | — |
-| F11 on `hipkernel:BatchnormInference` | It declines X3; its int-range stride check throws in `compile()` rather than declining in applicability. | Move the check into applicability; 64-bit indexing in the engine would make X3 and X5 claims there. | — |
-| F12 statistic rank below x rank | Both references index the statistics through their own dims and strides; not checked with `[1, C]` against a rank-4 x. | Confirm both references before the probe can pass. | I6 |
-| F14, F15 one group, F16 with fp32 statistics | No reference registers these signatures. | Register them when an engine runs them; F16 with fp32 statistics stays in the provider unit tests. | I6 |
-| F16 fp16 and bf16 compute | Only the CPU reference registers these signatures. | Add them to the GPU registry, or accept the CPU cost. | I6 |
+| F4 and F11 on the GPU reference | The launch grid cannot hold X3 and X6 (grid Y above 65,535) and `isApplicable` does not check it, so both set `no_gpu_reference` and run on the CPU reference at about 10 s per case. X5 (grid Y 62,500) runs on the GPU reference. | A grid-stride loop on the spatial axis of the launcher, as the batch axis has, then drop `no_gpu_reference`. | I6 |
+| F4 X6 on gfx1201 | Both engines fail `x6_2d_i4501x4501_n1c2_fp32_cf` on gfx1201 and pass it on every other architecture. The validator (`CpuFpReferenceValidation::allClose`) fails while the diff report shows 0 mismatched elements and a largest difference of 0. That points to a NaN or Inf in the output, most likely an element left unwritten: the harness fills outputs with a quiet-NaN sentinel, `allClose` rejects NaN and Inf, and `TensorDiff` counts neither, because a NaN difference never exceeds the threshold. Valid arithmetic cannot overflow here (fp32, \|y\| ≤ 2.65). The `NaN or Inf detected` error line is not in the CI logs, which run without `HIPDNN_LOG_LEVEL`. X6 is unclaimed on gfx1201. | Rerun on gfx1201 with `HIPDNN_LOG_LEVEL=error` to find the elements, then fix the engines or the launch; make `TensorDiff` count NaN and Inf mismatches. | — |
+| F11 on `hipkernel:BatchnormInference` | It declines X3 cleanly ("does not support this graph"). | 64-bit indexing in the engine would make X3 and X5 claims there. | — |
 | F18 NaN / Inf | The fill recipes cannot place special values, and the default comparison treats NaN as a mismatch. | I4, plus `allclose_matching_infinities` on those cases. | I4 |
 | F19, §2.6 | Bundles run one execution. | Repeat-and-compare on bundles. Until then, C++ tests. | I5 |
 | Golden | No golden generator for the sweep; `generate_batchnorm_reference.py` writes one golden graph, and the existing helper's variance conversion is lossy for fp16 and bf16 statistics with large inv_variance (§5). | `generate_batchnorm_inference_golden.py`. | I7 |
@@ -677,13 +675,13 @@ This section states the method of this plan. The general rules (the authoring pr
 rules, levels, purpose, trade-off register, oracles, golden tests and review checklist) are in
 [RFC 0022](../../../../projects/hipdnn/docs/rfcs/0022_PerOpTestPlans.md).
 
-- **Inventory.** §2 comes from the graph API sources listed at the top of this plan: each field of the batchnorm and pointwise attributes and each frontend validation rule is a feature (RFC 0022 §6). The reference signature registries set the data type axes. Existing bundles and engine support do not decide what is listed.
+- **Inventory.** §2 comes from the graph API sources listed at the top of this plan: each field of the batchnorm and pointwise attributes and each frontend validation rule is a feature (RFC 0022 §6). The references' data type rules (`BatchnormRules.hpp`) bound the data type axes. Existing bundles and engine support do not decide what is listed.
 - **Defaults.** The S and L defaults make every dimension that can exceed 1 exceed 1 (§3).
 - **Construction.** The level rules build each level from loops over rank, layout and data type and from positional rotation of the other values (§4.1). There is no all-pairs construction or selection seed. Levels are built in order, and a graph that a lower level or an earlier rule already holds is not written again.
 - **Plan items.** Rules tag a case with its shape id and, on the core cells, F1 and F6; every other feature item (F7 to F24) is derived from the case fields through `AXES`, so a case cannot hold a feature without naming it.
 - **Sizing.** Element ceilings bound each shape; the op's cost is per element, and compile time is measured per level on gfx1030 only (§4.5).
 - **Register.** T3, T4, T5 and T9 rest on what the engines decline today; the others follow from the op being elementwise (§4.3). Its case counts are estimates, except T6.
-- **Oracles.** Each feature was checked against both reference registries before it was listed (§6).
+- **Oracles.** Each feature was checked against both references before it was listed (§6).
 - **Golden.** §5 selects cases by the criteria of RFC 0022 §12.2; none exists yet.
 
 Review checklist (RFC 0022 §13.3):

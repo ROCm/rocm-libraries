@@ -265,6 +265,18 @@ def tensor_bytes(c):
     return span * BYTES[c["xt"]] + yspan * BYTES[c["yt"]]
 
 
+# The GPU reference puts the spatial positions on grid Y, 256 per block channels-first
+# and 256 // min(C, 256) channels-last (GpuFpReferenceBatchnorm.cpp, calculateGrid). Its
+# applicability does not check the grid limit, so a larger grid allocates its outputs and
+# then fails to launch (section 6).
+GPU_REF_GRID_Y_MAX = 65535
+
+
+def gpu_ref_grid_y(c):
+    local = 256 if c["xl"] == "cf" else 256 // min(c["c"], 256)
+    return -(-numel(c["sp"]) // local)
+
+
 def fits(c, level):
     ceiling = CEILINGS[level]
     return ceiling is None or elements(c) <= ceiling
@@ -439,18 +451,23 @@ FP16_DEFAULT = dict(
     bias=("free", -0.5, 0.5),
     inv_variance=("free", 0.5, 1.25),
 )
-# An upper clip must be reached: x spans [-16, 16], so |y| reaches 25. With an fp16
-# output the parameters are fixed so that y = 0.5 x + 0.25 is exact in fp16.
+# An upper clip must be reached. The fused graph is graded at its loosest node, the
+# pointwise fp16 tolerance (atol = rtol = 1e-3), which covers one fp16 step at any
+# magnitude, so an fp16 output keeps random per-channel parameters.
+# Without a lower clip (ReLU6) x spans [-16, 16], so |y| reaches 25.
 CLIP_REACH = dict(HARNESS_DEFAULT, x=("free", -16.0, 16.0))
-CLIP_REACH_FP16 = dict(
-    x=("free", -16.0, 16.0),
-    scale=("fixed", 0.5),
-    bias=("fixed", 0.25),
-    mean=("fixed", 0.0),
-    inv_variance=("fixed", 1.0),
-)
+
+
+def clip_band(act):
+    """With a lower clip too (clamp) x keeps the default span and the bias is drawn
+    inside the band, so about half the outputs fall between the clips and the rest on
+    either side."""
+    return dict(HARNESS_DEFAULT, bias=("free", act.lo, act.hi))
+
+
 # A fused case with C 1 or 3 draws one or three channels of parameters, which can clip
-# every output; scale 1 and bias 0 keep about half the outputs live.
+# every output; scale 1 and a bias at the middle of the clip band (0 without one) keep
+# outputs live.
 FEW_CHANNELS = (1, 3)
 
 
@@ -465,21 +482,29 @@ def upper_clip(c):
     return ACTS[c["act"]].hi if is_fused(c) else None
 
 
-def exact_recipe(c):
-    return c["vals"] == "default" and upper_clip(c) is not None and c["yt"] == "half"
+def clip_band_act(c):
+    """The activation when it clips on both sides, else None."""
+    if upper_clip(c) is None:
+        return None
+    act = ACTS[c["act"]]
+    return act if act.lo is not None else None
 
 
 def value_recipes(c):
     v = c["vals"]
     if v == "default":
-        if upper_clip(c) is not None:
-            rec = dict(CLIP_REACH_FP16 if c["yt"] == "half" else CLIP_REACH)
+        band = clip_band_act(c)
+        if band is not None:
+            rec = clip_band(band)
+        elif upper_clip(c) is not None:
+            rec = dict(CLIP_REACH)
         elif c["yt"] == "half":
             rec = dict(FP16_DEFAULT)
         else:
             rec = dict(HARNESS_DEFAULT)
-        if is_fused(c) and c["c"] in FEW_CHANNELS and not exact_recipe(c):
-            rec.update(scale=("fixed", 1.0), bias=("fixed", 0.0))
+        if is_fused(c) and c["c"] in FEW_CHANNELS:
+            mid = 0.0 if band is None else (band.lo + band.hi) / 2
+            rec.update(scale=("fixed", 1.0), bias=("fixed", mid))
     elif v == "constant":
         rec = dict(
             x=("fixed", 1.5),
@@ -529,7 +554,7 @@ def fill_problem(c):
     if (
         c["vals"] == "default"
         and c["yt"] == "half"
-        and not exact_recipe(c)
+        and upper_clip(c) is None
         and output_bound(c) >= FP16_BOUND
     ):
         return f"an fp16 output reaches {output_bound(c):.3g} (bound {FP16_BOUND})"
