@@ -1270,6 +1270,37 @@ protected:
         }
     }
 
+    /// An NCHW operand's NHWC copy lives in the caller's workspace, so a plan that copies
+    /// one refuses to launch without a workspace or with one off 16-byte alignment,
+    /// before any kernel runs.
+    void refusesNchwOperandsWithoutAnAlignedWorkspace()
+    {
+        const auto variant = dtypeVariants().front();
+        const DgradProblem problem{2, 64, 64, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 1};
+        const NchwOperands all{true, true, true};
+        auto reference = makeReference(variant, problem, 307, all);
+        const auto graph = buildGraph(variant.dtype, problem, 16, all);
+        ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, {benchmarkingKnob(false)}));
+        int64_t workspaceSize = -1;
+        ASSERT_EQ(graph->get_workspace_size(workspaceSize).code, ErrorCode::OK);
+        ASSERT_GT(workspaceSize, 0);
+        auto buffers = reference.gpu->toDeviceVariantPack();
+        const auto missing = graph->execute(_handle, buffers, nullptr);
+        EXPECT_NE(missing.code, ErrorCode::OK) << "a null workspace";
+        void* workspace = nullptr;
+        ASSERT_EQ(hipMalloc(&workspace, static_cast<size_t>(workspaceSize) + 16), hipSuccess);
+        const std::unique_ptr<void, hipError_t (*)(void*)> workspaceOwner(workspace, hipFree);
+        const auto misaligned = graph->execute(_handle, buffers, static_cast<char*>(workspace) + 8);
+        EXPECT_NE(misaligned.code, ErrorCode::OK) << "a workspace 8 bytes off alignment";
+        EXPECT_NE(misaligned.err_msg.find("requires a workspace aligned to 16 bytes"),
+                  std::string::npos)
+            << misaligned.err_msg;
+        // The refusals launched nothing; the aligned workspace still serves the graph.
+        const auto served = graph->execute(_handle, buffers, workspace);
+        EXPECT_EQ(served.code, ErrorCode::OK) << served.err_msg;
+        ASSERT_EQ(hipStreamSynchronize(_stream), hipSuccess);
+    }
+
     /// Every selectable instance of the dtype is pinned on every graph whose capability it
     /// could serve; the engine must accept exactly the counts of the graphs, each accepted
     /// instance must match the reference, and every instance must run at least once.

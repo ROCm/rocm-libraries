@@ -1057,6 +1057,39 @@ TEST_P(IntegrationGpuGfx950ConvFwdAot, NchwOperandsMatchCpuReference)
     }
 }
 
+// An NCHW operand's NHWC copy lives in the caller's workspace, so a plan that copies one
+// refuses to launch without a workspace or with one off 16-byte alignment, before any
+// kernel runs.
+TEST_P(IntegrationGpuGfx950ConvFwdAot, NchwOperandsRefuseAMissingOrMisalignedWorkspace)
+{
+    const auto& variant = GetParam();
+    const auto graph = buildConvGraph(variant.dtype, variant.problem, {true, true, true});
+    ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, {disableBenchmarkingKnob()}));
+    ASSERT_GT(_workspaceSize, 0);
+    auto [serialized, serializationError] = graph->to_binary();
+    ASSERT_TRUE(serializationError.is_good()) << serializationError.get_message();
+    const auto wrapper
+        = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper::fromSerializedBlob(
+            serialized.data(), serialized.size());
+    GraphTensorBundle gpu(wrapper.getTensorMap());
+    auto buffers = gpu.toDeviceVariantPack();
+
+    const auto missing = graph->execute(_handle, buffers, nullptr);
+    EXPECT_NE(missing.code, ErrorCode::OK) << "a null workspace";
+    void* workspace = nullptr;
+    ASSERT_EQ(hipMalloc(&workspace, static_cast<size_t>(_workspaceSize) + 16), hipSuccess);
+    const std::unique_ptr<void, hipError_t (*)(void*)> workspaceOwner(workspace, hipFree);
+    const auto misaligned = graph->execute(_handle, buffers, static_cast<char*>(workspace) + 8);
+    EXPECT_NE(misaligned.code, ErrorCode::OK) << "a workspace 8 bytes off alignment";
+    EXPECT_NE(misaligned.err_msg.find("on NCHW operands requires a workspace aligned to 16 bytes"),
+              std::string::npos)
+        << misaligned.err_msg;
+    // The refusals launched nothing; the aligned workspace still serves the graph.
+    const auto served = graph->execute(_handle, buffers, workspace);
+    EXPECT_EQ(served.code, ErrorCode::OK) << served.err_msg;
+    ASSERT_EQ(hipStreamSynchronize(_stream), hipSuccess);
+}
+
 #endif // HKP_TEST_GFX950_CONV_FWD_AOT
 
 #ifdef HKP_TEST_GFX950_CONV_FWD_AOT
