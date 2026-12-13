@@ -1,4 +1,110 @@
 # serializer version: 1
+# name: test_a2a_gemm_gfx1250_cluster_golden
+  list([
+    list([
+      dict({
+        'basename': 'Cijk_Alik_Bljk_BBS_BH_A2AGemm_UserArgs_MT128x128Z3pyub5fFIghD4OYUHamCBHkZILrIDxiKYlRmZEeOLM=',
+        'err': 0,
+      }),
+      dict({
+        'basename': 'Cijk_Alik_Bljk_BBS_BH_A2AGemm_UserArgs_MT128x128oexM-Sxr-5IqySSV49Jsbb0OPvSzPV2qp9ueSQ_kweg=',
+        'err': 0,
+      }),
+      dict({
+        'basename': 'Cijk_Alik_Bljk_BBS_BH_A2AGemm_UserArgs_MT128x128rgd9BPZK1ubm8Q4oFXgn5qbcFvq7Kg9oOOCeCsbQS9E=',
+        'err': 0,
+      }),
+      dict({
+        'basename': 'Cijk_Alik_Bljk_BBS_BH_A2AGemm_UserArgs_MT128x128vNTg7X2gymjoLgmvBB-jlAH9LVOKbzATMhvyTVOvzWE=',
+        'err': 0,
+      }),
+      dict({
+        'basename': 'Cijk_Alik_Bljk_BBS_BH_A2AGemm_UserArgs_MT256x256REb1Qp5hWw8pwRKorQ_vlykQ5dM8jDesQ5c667LuzLs=',
+        'err': 0,
+      }),
+      dict({
+        'basename': 'Cijk_Alik_Bljk_BBS_BH_A2AGemm_UserArgs_MT256x256j4NWnYp3CoV2TTazzN5dq8VfAIbo7KffM2Wq1zprZAs=',
+        'err': 0,
+      }),
+      dict({
+        'basename': 'Cijk_Alik_Bljk_BBS_BH_A2AGemm_UserArgs_MT256x256nnOKmcJWrZiEeWgQ7UV43FdQZZaTV82SvobBT3YvVhg=',
+        'err': 0,
+      }),
+      dict({
+        'basename': 'Cijk_Alik_Bljk_BBS_BH_A2AGemm_UserArgs_MT256x256paadGewOSz1Z06q21Jzx311yVqKwuFVsoBLjJlev7SA=',
+        'err': 0,
+      }),
+    ]),
+    list([
+      dict({
+        'basename': 'Cijk_Alik_Bljk_BBS_BH_A2AGemm_UserArgs_MT128x128-ZY2Xk-9QxUtq20mPhz0wPTG1EiY7sbY0gYJfVw9qzU=',
+        'err': 0,
+      }),
+      dict({
+        'basename': 'Cijk_Alik_Bljk_BBS_BH_A2AGemm_UserArgs_MT128x1288z5eBtLlFC4b9o0B0iMEFRvj9PiAoTqb450u7s9Nmz0=',
+        'err': 0,
+      }),
+      dict({
+        'basename': 'Cijk_Alik_Bljk_BBS_BH_A2AGemm_UserArgs_MT128x128D7hMErqWc56VHoRenVEHXTmGjBRTvUZeyEhk9W_aOjA=',
+        'err': 0,
+      }),
+      dict({
+        'basename': 'Cijk_Alik_Bljk_BBS_BH_A2AGemm_UserArgs_MT128x128PAr1srOxTlaHFXTT1gOcx7CTT_GVvXivIAH1lpVQT9g=',
+        'err': 0,
+      }),
+      dict({
+        'basename': 'Cijk_Alik_Bljk_BBS_BH_A2AGemm_UserArgs_MT256x256ItpsLYUZHZjzS2hsFWqsPWiHZqiEW5wDL9OeSCwrDr4=',
+        'err': 0,
+      }),
+      dict({
+        'basename': 'Cijk_Alik_Bljk_BBS_BH_A2AGemm_UserArgs_MT256x256Vl4FMC6ZsqEDATUqZckzgOY4VLqFXyrqsbW3hyLGNLk=',
+        'err': 0,
+      }),
+      dict({
+        'basename': 'Cijk_Alik_Bljk_BBS_BH_A2AGemm_UserArgs_MT256x256iE0zgRND_emJZAimor40GNI0ACvpQi6sSmqREKlVBlg=',
+        'err': 0,
+      }),
+      dict({
+        'basename': 'Cijk_Alik_Bljk_BBS_BH_A2AGemm_UserArgs_MT256x256tLJRoKKAgi9p4a8D93OFlq4MFENQWMG-T6n7rHKYXPA=',
+        'err': 0,
+      }),
+    ]),
+    list([
+      dict({
+        'basename': 'Cijk_Alik_Bljk_BBS_BH_A2AGemm_UserArgs_MT128x128PS7EQuU0CW32QbEvdukIwyAqzXjdGsoeK-iGTIxz2tA=',
+        'err': 0,
+      }),
+      dict({
+        'basename': 'Cijk_Alik_Bljk_BBS_BH_A2AGemm_UserArgs_MT128x128WISSvecfvQOk_PBXCHecJI38eLydMS5xHnCZhqfoyf4=',
+        'err': 0,
+      }),
+      dict({
+        'basename': 'Cijk_Alik_Bljk_BBS_BH_A2AGemm_UserArgs_MT128x128jdxWJf_GRXBGQKt57bPw2pCJkaCsF5IO75SQeWuUYRY=',
+        'err': 0,
+      }),
+      dict({
+        'basename': 'Cijk_Alik_Bljk_BBS_BH_A2AGemm_UserArgs_MT128x128u-pyTNw5pusZu-DTuR54-YrQvl81GwsqufiHX48ffNQ=',
+        'err': 0,
+      }),
+      dict({
+        'basename': 'Cijk_Alik_Bljk_BBS_BH_A2AGemm_UserArgs_MT256x256LL60k9_PO32X3ExEfzCU_OUluXaPZtEzkUVKRwnU-dc=',
+        'err': 0,
+      }),
+      dict({
+        'basename': 'Cijk_Alik_Bljk_BBS_BH_A2AGemm_UserArgs_MT256x256PhwjTHFuTbimEjHgXfgU7aH-lL18zkHJjIzc1uR83Fg=',
+        'err': 0,
+      }),
+      dict({
+        'basename': 'Cijk_Alik_Bljk_BBS_BH_A2AGemm_UserArgs_MT256x256q3AFNrdK4xwJZtKYXIhz7cuMfPuvrLYM2o8Lxa_f8pk=',
+        'err': 0,
+      }),
+      dict({
+        'basename': 'Cijk_Alik_Bljk_BBS_BH_A2AGemm_UserArgs_MT256x256tYD1ttxJ9sAIaDIo7zAICegFNARrclbqbo399isEM6I=',
+        'err': 0,
+      }),
+    ]),
+  ])
+# ---
 # name: test_a2a_gemm_gfx1250_golden
   list([
     dict({

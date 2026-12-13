@@ -3160,9 +3160,13 @@ class Solution(collections.abc.Mapping):
                  "ScheduleIterAlg 2 and UnrollLoopSwapGlobalReadOrder with FusedA2A=A2AGemm "
                  "are not implemented on gfx1250")
           return
-        if state["ClusterDim"] != [1, 1] or state["PrefetchGL2"]:
+        if state["PrefetchGL2"]:
           reject(state, printRejectionReason,
-                 "ClusterDim and PrefetchGL2 with FusedA2A=A2AGemm are not implemented on gfx1250")
+                 "PrefetchGL2 with FusedA2A=A2AGemm is not implemented on gfx1250")
+          return
+        if state["ClusterDim"] != [1, 1] and state["ClusterAIDMapping"] != -1:
+          reject(state, printRejectionReason,
+                 "ClusterAIDMapping with ClusterDim and FusedA2A=A2AGemm is not implemented on gfx1250")
           return
       if not state["ProblemType"]["DataTypeB"].isBFloat16():
         reject(state, printRejectionReason, "FusedA2A=A2AGemm requires a bf16 B")

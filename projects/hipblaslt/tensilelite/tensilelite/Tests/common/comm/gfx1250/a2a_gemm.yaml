@@ -52,6 +52,7 @@ BenchmarkProblems:
         - TileProcessingStrategy: ["None"]
         - WorkGroupMapping: [1]
         - StaggerU: [0]
+        - ClusterDim: [[1, 1], [2, 1], [4, 1], [2, 2], [3, 2], [2, 4]]
       BenchmarkJoinParameters:
       BenchmarkFinalParameters:
         - ProblemSizes:
@@ -62,6 +63,8 @@ BenchmarkProblems:
           - Exact: {sizes: [3072, 11264, 1, 4096], world: 4}
           - Exact: {sizes: [3072, 2000, 1, 4096], world: 4}
           - Exact: {sizes: [3072, 300, 1, 4096], world: 8}
+          - Exact: {sizes: [2816, 1664, 1, 4096], world: 4}
+          - Exact: {sizes: [2816, 1664, 1, 4096], world: 8}
           - Exact: {sizes: [3072, 2048, 1, 512], world: 4}
           - Exact: {sizes: [3072, 2048, 1, 512], world: 8}
           # 31, 32 and 33 token blocks in one MT256 copy group: the second packing pass with
