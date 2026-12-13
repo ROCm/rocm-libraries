@@ -543,6 +543,20 @@ static LogicalInstruction* createTestInstruction(logical::Opcode opcode) {
             return FlatAtomicCmpswapB32(vgpr(0), vgpr(1), vgpr(2));
         case logical::GlobalAtomicIncU32Saddr:
             return GlobalAtomicIncU32Saddr(vgpr(0), vgpr(1), vgpr(2), sgpr(0, 2));
+        case logical::GlobalAtomicCmpswapB64Saddr:
+            return GlobalAtomicCmpswapB64Saddr(vgpr(0, 2), vgpr(2), vgpr(4, 4), sgpr(0, 2));
+        case logical::GlobalAtomicMaxU64Saddr:
+            return GlobalAtomicMaxU64Saddr(vgpr(0, 2), vgpr(2), vgpr(4, 2), sgpr(0, 2));
+        case logical::GlobalLoadB32:
+            return GlobalLoadB32(vgpr(0), vgpr(1), sgpr(0, 2));
+        case logical::GlobalLoadB64:
+            return GlobalLoadB64(vgpr(0, 2), vgpr(2), sgpr(0, 2));
+        case logical::GlobalStoreB32:
+            return GlobalStoreB32(vgpr(0), vgpr(1), sgpr(0, 2));
+        case logical::GlobalStoreB64:
+            return GlobalStoreB64(vgpr(0), vgpr(2, 2), sgpr(0, 2));
+        case logical::GlobalStoreB128:
+            return GlobalStoreB128(vgpr(0), vgpr(4, 4), sgpr(0, 2));
         case logical::FlatAtomicDecU32:
             return FlatAtomicDecU32(vgpr(0), vgpr(1), vgpr(2));
         case logical::SAbsI32:
@@ -698,6 +712,8 @@ static LogicalInstruction* createTestInstruction(logical::Opcode opcode) {
             return SMFMA("bf16", "f32", 16, 16, 32, 1, false, sgpr(0), sgpr(1), sgpr(2), sgpr(3));
         case logical::TensorLoadToLds:
             return TensorLoadToLds(vgpr(0), vgpr(1));
+        case logical::TensorStoreFromLds:
+            return TensorStoreFromLds(vgpr(0), vgpr(1));
         case logical::Label:
             return Label("test_label");
         case logical::IntrinsicCall:
@@ -806,6 +822,13 @@ static const std::vector<OpcodeMnemonicPair> EXPECTED_LOWERING_GFX1250 = {
     {logical::BufferAtomicAddF32, "buffer_atomic_add_f32"},
     {logical::BufferAtomicPkAddBF16, "buffer_atomic_pk_add_bf16"},
     {logical::GlobalAtomicIncU32Saddr, "global_atomic_inc_u32"},
+    {logical::GlobalAtomicCmpswapB64Saddr, "global_atomic_cmpswap_b64"},
+    {logical::GlobalAtomicMaxU64Saddr, "global_atomic_max_u64"},
+    {logical::GlobalLoadB32, "global_load_b32"},
+    {logical::GlobalLoadB64, "global_load_b64"},
+    {logical::GlobalStoreB32, "global_store_b32"},
+    {logical::GlobalStoreB64, "global_store_b64"},
+    {logical::GlobalStoreB128, "global_store_b128"},
     {logical::DSLoadB32, "ds_load_b32"},
     {logical::DSLoadB64, "ds_load_b64"},
     {logical::SLoadB32, "s_load_b32"},
@@ -1149,8 +1172,6 @@ TEST(LogicalToAsmComprehensive, AllInstructionsAllArchitectures) {
         logical::BufferStoreD16B16,
         logical::FlatStoreD16B16,
         logical::DSLoadB16,
-        logical::DSLoadD16HIU8,
-        logical::DSLoadD16HIU16,
         logical::DSStoreU16,
         logical::DSStoreB256,
     };
@@ -1164,7 +1185,7 @@ TEST(LogicalToAsmComprehensive, AllInstructionsAllArchitectures) {
         {logical::DSLoadB96TrB6, {{12, 5, 0}}},   {logical::DSLoadB64TrB4, {{12, 5, 0}}},
         {logical::DSLoadB64TrB8, {{12, 5, 0}}},   {logical::DSLoadB128TrB16, {{12, 5, 0}}},
         {logical::DSLoadB192, {{12, 5, 0}}},      {logical::DSStoreB192, {{12, 5, 0}}},
-        {logical::DSStoreB256, {{12, 5, 0}}},
+        {logical::DSStoreB256, {{12, 5, 0}}},     {logical::TensorStoreFromLds, {{12, 5, 0}}},
     };
 
     std::cout << "Testing " << testedOpcodes.size() << " instructions on " << archs.size()
@@ -1326,6 +1347,7 @@ TEST(LogicalToAsmComprehensive, Gfx1250SpecificInstructions) {
     // Architecture-specific instructions for gfx1250
     std::map<logical::Opcode, std::string> gfx1250Instructions = {
         {logical::TensorLoadToLds, "tensor_load_to_lds"},
+        {logical::TensorStoreFromLds, "tensor_store_from_lds"},
         // Add more gfx1250-specific instructions here as they are discovered
     };
 

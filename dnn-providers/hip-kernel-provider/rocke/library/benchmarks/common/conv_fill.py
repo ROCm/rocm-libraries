@@ -18,12 +18,27 @@ denominator at 1, which is what makes it a relative error on U(-1, 1) data. Smal
 needs a floor near zero, or every output would pass; ``ref_floor`` gives the floor for the mode.
 """
 
+import os
+
 import numpy as np
 
 # DIRECTIONS: the directions a kernel label starts with (KernelIdentity.label()).
 from kernels.conv.kernel_identity import DIRECTIONS
 
 FILL_CHOICES = ("uniform", "miopen")
+
+# ROCKE_FILL_NORMAL=<sigma>: every U(-1, 1) data draw of the conv benchmarks becomes N(0, sigma) instead
+# (sigma 0.577 has U(-1, 1)'s variance). Set by
+# environment so the sub-sweeps benchmark_conv_compare.py spawns inherit it.
+_NORMAL_SIGMA = os.environ.get("ROCKE_FILL_NORMAL")
+
+
+def _draw(rng: np.random.Generator, lo: float, hi: float, shape) -> np.ndarray:
+    if _NORMAL_SIGMA and (lo, hi) == (-1.0, 1.0):
+        return rng.normal(0.0, float(_NORMAL_SIGMA), shape).astype(np.float32)
+    return rng.uniform(lo, hi, shape).astype(np.float32)
+
+
 _MODE = "uniform"
 
 
@@ -41,7 +56,7 @@ def mode() -> str:
 def fill_x(shape, rng: np.random.Generator) -> np.ndarray:
     """New float32 input activations of ``shape``, drawn from ``rng`` per the mode."""
     lo, hi = (0.0, 0.01) if _MODE == "miopen" else (-1.0, 1.0)
-    return rng.uniform(lo, hi, shape).astype(np.float32)
+    return _draw(rng, lo, hi, shape)
 
 
 def fill_w(shape, dtype: str, rng: np.random.Generator) -> np.ndarray:
@@ -52,7 +67,7 @@ def fill_w(shape, dtype: str, rng: np.random.Generator) -> np.ndarray:
         lo, hi = 0.01 * lo, 0.01 * hi
     else:
         lo, hi = -1.0, 1.0
-    return rng.uniform(lo, hi, shape).astype(np.float32)
+    return _draw(rng, lo, hi, shape)
 
 
 def fwd_operands(

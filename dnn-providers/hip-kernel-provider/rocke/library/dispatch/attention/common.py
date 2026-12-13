@@ -52,9 +52,9 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, fields, is_dataclass, replace
 from enum import IntEnum
 from operator import index
-from typing import Any, Tuple, get_type_hints
+from typing import Any, Tuple
 
-from kernels.common._spec_checks import require_bool
+from rocke.helpers.spec import require_annotated_bool_fields
 
 # Re-exported, never redeclared: the tiled kernel specs name their band by these
 # ordinals (``mask_type()``), so the ordinals have one home, beside that mapping.
@@ -234,15 +234,14 @@ class AttentionRequest(OperatorRequest):
         # without each site re-normalizing (and disagreeing about how).
         # ``object.__setattr__`` because the dataclass is frozen.
         object.__setattr__(self, "arch", canonical_arch(self.arch))
-        # Exact values, refused rather than coerced, and here rather than in a
-        # factory: requests key the selection caches, and ``1 == True`` with the
-        # same hash, so a later check is skipped by a cache hit; ``bool("false")``
-        # is True, so coercing where a flag is read turns it on. ``require_bool``
-        # is the library's one refusal of a non-bool flag. ``_BOOL_FIELDS`` is
-        # defined below the class because ``get_type_hints`` needs the finished
-        # class.
-        for name in _BOOL_FIELDS:
-            require_bool(name, getattr(self, name))
+        # Every bool field must be exactly a bool, refused rather than coerced,
+        # and checked here rather than in a factory: requests key the selection
+        # caches, where ``1`` and ``True`` are equal and hash alike, so a
+        # non-bool request could reuse the cached answer of a bool one; and
+        # ``bool("false")`` is True, so coercing where a flag is read would turn
+        # it on. The flags are read from the annotations, so a new one is
+        # refused-if-not-bool without being listed by hand.
+        require_annotated_bool_fields(self)
         if self.attn_bias_dtype not in ATTN_BIAS_DTYPES:
             raise ValueError(
                 "AttentionRequest rejected - "
@@ -369,13 +368,6 @@ class AttentionRequest(OperatorRequest):
         if tensor_layout == "bhsd":
             active.add("layout_bhsd")
         return frozenset(active)
-
-
-# Every ``bool`` field of the request, read from its annotations so a new flag is
-# refused-if-not-bool without being listed by hand.
-_BOOL_FIELDS = tuple(
-    name for name, hint in get_type_hints(AttentionRequest).items() if hint is bool
-)
 
 
 ATTENTION_DIM_VOCABULARY = (
@@ -918,9 +910,10 @@ class AttentionSpec:
     emit_lse: bool = False
 
     def __post_init__(self) -> None:
-        # identity() and kernel_name() branch on emit_lse, so a truthy non-bool
-        # (1, "yes") would silently produce an LSE identity: refuse it instead.
-        require_bool("emit_lse", self.emit_lse)
+        # identity() and kernel_name() branch on the flags (emit_lse among them),
+        # so a truthy non-bool (1, "yes") would silently produce another identity:
+        # refuse it instead.
+        require_annotated_bool_fields(self)
 
     def identity(self) -> dict:
         """``spec_hash`` payload: every field, except ``emit_lse`` when it is off,
@@ -1025,6 +1018,11 @@ class AttentionTuningSpec:
     config_key: str = ""
     knobs: Tuple[Tuple[str, object], ...] = ()
     allow_unsupported: bool = False
+
+    def __post_init__(self) -> None:
+        # fp8_fnuz picks the FP8 encoding the kernel is built for, and
+        # allow_unsupported skips a refusal: refuse a truthy non-bool ("false").
+        require_annotated_bool_fields(self)
 
     def identity(self) -> dict:
         """Explicit payload of the compiled kernel(s): :meth:`cache_key`, with

@@ -5,7 +5,8 @@
 
 Load it with ``-p rocke.tests.item_time_limit`` beside pytest-timeout's
 ``--timeout`` (the entry's per-test limit, in seconds). Every installed GPU
-pytest entry does (``platform/CMakeLists.txt``). The limit holds for every test
+pytest entry and every ``rocke_pytest_<part>`` entry does
+(``platform/CMakeLists.txt``). The limit holds for every test
 of the entry, with one way to raise it for one test: the test declares its
 slowest measured time on CI hardware with
 ``@pytest.mark.rocke_measured_seconds(seconds)`` (on a function, a class, a

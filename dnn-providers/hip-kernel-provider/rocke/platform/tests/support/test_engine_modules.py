@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -147,7 +148,10 @@ def test_a_missing_marker_names_its_path(tmp_path):
     path = tmp_path / "rocke_engine_modules.json"
     with pytest.raises(
         ValueError,
-        match=rf"read_engine_modules_marker failed - path={path}, expected the "
+        # The path is matched literally: a Windows path's backslashes, or a
+        # "." or "$" in any path, are pattern syntax.
+        match=rf"read_engine_modules_marker failed - path={re.escape(str(path))}, "
+        r"expected the "
         r"marker the rocKE configure installs",
     ):
         read_engine_modules_marker(path)

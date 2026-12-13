@@ -456,9 +456,11 @@ int main()
             rocke_strbuf_free(&hip);
             if(std::strcmp(mode, "fp32") != 0)
             {
+                // gfx950 lists no XF32 MMA, so every flavor refuses it; an explicit
+                // flavor keeps the refusal from depending on an installed COMGR.
                 char* ll = nullptr;
-                CHECK(rocke_lower_kernel_to_llvm(kernel, ROCKE_LLVM_FLAVOR_AUTO, "gfx950", &ll)
-                      != ROCKE_OK);
+                CHECK(rocke_lower_kernel_to_llvm(kernel, ROCKE_LLVM_FLAVOR_LLVM20, "gfx950", &ll)
+                      == ROCKE_ERR_VALUE);
                 std::free(ll);
             }
             rocke_ir_builder_free(&b);

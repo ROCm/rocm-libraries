@@ -70,13 +70,13 @@ void Backend::configurePassManager(ModulePassManager& pm) {
     gemmTileConfig.NumGRA = opts.NumGRA;
     gemmTileConfig.NumGRB = opts.NumGRB;
     gemmTileConfig.NumGRM = opts.NumGRM;
-    // Assigned as-is, including 0. Production TensileLite never sets
-    // WaveGroup0/1, so this is 0 for every real hipblaslt kernel. Defaulting it
-    // to 1 here is not the fix it looks like: StinkyWaitCntInsertionPass drains
-    // the tensor counter on `numWaves == 1`, so it would start emitting
-    // s_wait_tensorcnt library-wide. GemmTileConfig's 1 default still covers
-    // the case it is for -- callers that default-construct the struct.
-    gemmTileConfig.NumWaves = opts.WaveGroup0 * opts.WaveGroup1;
+    // WaveGroup0 * WaveGroup1 * LocalSplitU, see ModuleOptions::numWaves().
+    // Assigned as-is, including 0, when the wave group is unset. Defaulting
+    // that to 1 is not a fix: StinkyWaitCntInsertionPass drains the tensor
+    // counter on `numWaves == 1`, so it would start emitting s_wait_tensorcnt
+    // for every caller that leaves it unset. GemmTileConfig's 1 default still
+    // covers the case it is for -- callers that default-construct the struct.
+    gemmTileConfig.NumWaves = opts.numWaves();
 
     // Entry-point validation. This is the GEMM backend: a kernel arriving here
     // without a tile configuration is misconfigured, not merely unusual: 0 is
@@ -129,6 +129,7 @@ void Backend::configurePassManager(ModulePassManager& pm) {
     // After the probe above, which replaces the whole struct.
     asmCapsConfig.requiresXCntForVolatileVMEM = opts.RequiresXCntForVolatileVMEM;
     asmCapsConfig.enableXnackReplay = opts.EnableXnackReplay;
+    asmCapsConfig.vgprMsbUnusedSlotsDontCare = opts.VgprMsbUnusedSlotsDontCare;
 
     pm.setAsmCapsConfig(asmCapsConfig);
 

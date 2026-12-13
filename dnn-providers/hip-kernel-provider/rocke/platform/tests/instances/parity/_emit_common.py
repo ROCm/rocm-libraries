@@ -11,6 +11,7 @@
 # to provide its config selector and kernel builder.
 from __future__ import annotations
 
+import io
 import sys
 from typing import TYPE_CHECKING
 
@@ -66,6 +67,14 @@ def run_emit(spec_fn, build_fn, *, usage=None, arch="gfx950"):
     native lowerer keeps the gate a true python-vs-cpp comparison after the
     default flip.
     """
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        # An emitter process prints the text's own bytes, UTF-8 with LF line
+        # ends on every OS, as rocke_ir_lower_cli does: Windows would otherwise
+        # write CRLF, and a consumer that hashes or compares the bytes (a
+        # golden digest, the differential gate) would see different output. A
+        # caller that captures the output in a stream of its own
+        # (python_batch_worker's StringIO) keeps that stream as it is.
+        sys.stdout.reconfigure(encoding="utf-8", newline="\n")
     if len(sys.argv) < 2:
         sys.stderr.write(usage or "usage: <config_index> [ll|ir|verify|hip-case]\n")
         return 2

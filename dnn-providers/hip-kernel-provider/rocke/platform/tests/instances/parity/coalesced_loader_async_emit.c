@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 /* Native C counterpart of coalesced_loader_async_emit.py (config table must
  * match). */
+#include "parity_stdio.h"
 #include "rocke/helper_rocke.helpers.loads.h"
 #include "rocke/ir.h"
 #include "rocke/ir_serialize.h"
@@ -106,6 +107,7 @@ static void build(rocke_ir_builder_t* b, const case_t* c)
 
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     if(argc < 2)
     {
         fprintf(stderr, "usage: %s <config_index 0..%d> [ll|ir|verify]\n", argv[0], NUM_CASES - 1);

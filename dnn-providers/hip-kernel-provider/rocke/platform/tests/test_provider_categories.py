@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 import subprocess
 from pathlib import Path
 
@@ -99,7 +100,11 @@ def test_an_indexed_parser_git_cannot_read_raises_with_git_s_message(monorepo, s
     # blob, and the object store lacks it.
     _git(monorepo, "sparse-checkout", "set", "--cone", PROVIDER_FILE.parent.as_posix())
     blob = _git(monorepo, "rev-parse", f":{PARSER.as_posix()}")
-    (monorepo / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+    loose_object = monorepo / ".git" / "objects" / blob[:2] / blob[2:]
+    # Git writes loose objects read-only, and Windows refuses to delete a
+    # read-only file.
+    loose_object.chmod(stat.S_IREAD | stat.S_IWRITE)
+    loose_object.unlink()
     with pytest.raises(
         RuntimeError,
         match=r"reading the shared category parser from the git index failed - "

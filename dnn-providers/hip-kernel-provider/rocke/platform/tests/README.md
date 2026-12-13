@@ -311,6 +311,7 @@ CTests. Legacy violations remain tracked as TESTING.md gap G9.
 | CTest entry | Scope | Tier / resources |
 |---|---|---|
 | `rocke_library_attention_cpu_pytest` | Existing attention host units; new counted/resource contracts remain source-only until CI enrollment has capacity | standard and higher |
+| `rocke_library_attention_bwd_cpu_pytest` | Attention backward host units (`-m "not gpu"`): the backward tuning registries and serving policy, the plan, tile and worklist models, the host checks and refusals, and the dense backward kernel's IR. Takes the compiler environment, so a missing `llvm-objdump` fails instead of skipping. The backward cases it does not run stay recorded in `rocke.tests.pending_lanes`: the slow and the GPU-only files, the device cases of the files it runs (no backward GPU entry exists yet), the files with cases that skip on every CI runner, and the compile-cache cases, whose cache roots assume the source tree (`test_attention_bwd_hsaco_cache.py`, and the one case of `test_attention_bwd_compile.py` the entry deselects). Not registered on Windows | standard and higher; four workers |
 | `rocke_library_runner_contract_pytest` | Affordable-lane selection, resource defaults, and gate verdict policy | comprehensive and full; excluded from quick/standard pre-merge and post-merge runs |
 | `rocke_library_worker_integration_pytest` | Real file-worker subprocess, timeout, signal, package-identity, and process-ownership lifecycle | comprehensive and full; excluded from quick/standard pre-merge and post-merge runs |
 | `rocke_library_counted_structural_gate` | Exhaustive counted-wait IR model, LDS hazards, step equivalence, lowering and mirror-edge refusal coverage | comprehensive and full; host-only structural gate |
@@ -325,10 +326,10 @@ every row, naming the difference, as its `rocke.tests.pending_lanes` record says
 and the session ends with exit 77, which the installed entry reports as a skip; the
 source runner reports `INCOMPLETE`, never plain `GREEN`, or a failure when passed
 `--require-compiler-gate`. The two counted gates share the
-`rocke_counted_sync_gate` CTest resource lock. The installed compiler gate forces
-required mode for the rest: a toolchain query that fails, a reference comgr without
-a gate arch, or a missing `llvm-objdump` fails once at preflight. The source runner
-treats those as an optional skip unless passed `--require-compiler-gate`.
+`rocke_counted_sync_gate` CTest resource lock. A broken toolchain fails the gate
+once at preflight, in the installed entry and the source runner alike: a toolchain
+query that fails, a reference comgr without a gate arch, or a missing
+`llvm-objdump`.
 See [TESTING.md §5.0.1](../../TESTING.md#501-unit-discovery-versus-explicit-resource-gates)
 for the reusable placement contract.
 
@@ -386,9 +387,46 @@ D64 paging without a sliding window. For FP8 K/V with attention sinks, the
 vectors also pin which rejection wins: an invalid KV segment count or an
 incompatible tile is reported before the unsupported sinks.
 
-This port is host metadata only. The gfx950 dense C++ GPU builders and their
-paired IR emitters are separate work; these tests do not establish builder
-byte identity or GPU numerical correctness.
+## gfx950 dense builder parity
+
+`rocke_gfx950_build_attention_dense_new` (in `ckc::rocke_library`, header
+`rocke/instance_gfx950_attention_dense_builder.h`) emits the ordinary or
+persistent kernel from the same spec, without Python. Its returned kernel is
+arena-owned: free the supplied builder after use, even on refusal. The
+optional `rocke_library_engine` exposes `gfx950_attention_dense_serialize_ir`,
+`gfx950_attention_dense_lower_llvm` and `gfx950_attention_dense_verify`.
+The library test `test_attention_dense_gfx950_binding.py` compares all three
+calls with Python on the indexed specs and checks strict input refusals. It
+runs in `rocke_library_engine_parity_pytest` when the module is installed;
+the independent C-emitter check below does not need the module.
+
+The library's `attention_dense_gfx950_emit.{py,c}` pair feeds the same indexed
+inputs to the two independent builders. The D64/BN256 cases compare the emitted
+bytes with every score subtile in use, for both ordinary and persistent grids.
+Run from `platform/`:
+
+```bash
+ROCKE_LLVM_FLAVOR=llvm22 python tools/check_byte_identity.py --only attention_dense_gfx950
+```
+
+The installed standard entry `rocke_library_gfx950_dense_builder_pytest` shards
+the matrix **by config**, separately from the other attention CPU checks.
+It compares native and Python serialized IR and all four LLVM flavors against
+each other and checks the library differential hashes. The C emitter writes
+the engine bytes unchanged, including line endings on Windows. The test build
+compiles the `.c` emitter with a C11-capable C compiler and links the C++ library. CTest
+supplies the installed executable via `ROCKE_GFX950_DENSE_EMITTER`; no compiler
+or pybind is needed at test time. A missing executable fails. One additional
+item checks that both emitters reject the first index outside the matrix.
+The Python-only differential golden entries do not duplicate this matrix when
+its native emitter is built. Regenerate intended output changes with
+`python tools/golden.py rerecord differential --only attention_dense_gfx950`
+from the rocKE root. `rocke_gfx950_attention_dense_builder_host` separately
+checks refusal precedence and arena reuse/concurrent builds. After host-spec
+admission, both native bodies guard their fixed storage before emission:
+`block_n > 256` or `head_size > 128` is a `ROCKE_ERR_VALUE`. The host test
+exercises that limit directly, independently of the current spec rules. These
+are host tests of emitted code, not GPU numerical tests.
 
 ## Multi-arch coverage (don't be blindsided by gfx950)
 
@@ -398,10 +436,10 @@ rejecting** an unsupported `(spec, arch)` (the harness counts "both reject" as
 parity-faithful, SKIP). So arch coverage is just a matter of which `(spec, arch)`
 pairs the emitters enumerate - there is no global arch override.
 
-- Of the 81 matched `*_emit` families, 20 are arch-prefixed; each such emitter
-  config returns `(spec, arch)`. The remaining 61 common families default to
-  gfx950. These counts are an inventory snapshot; the emitter configs, not the
-  totals, are authoritative.
+- Each arch-prefixed `*_emit` family (`gfx<N>_..._emit`) returns `(spec, arch)`
+  from every config; the common families default to gfx950. The emitter
+  configs are the inventory: list `*_emit.py` beside its `*_emit.c` to count
+  them, as no total is kept here.
 - The common families default to `gfx950`. To cover a common family on another
   arch, add a `(spec, arch="gfx942")` (etc.) config to that family's
   `*_emit.py` and `*_emit.c` - the normal gate (`run_diff` /
@@ -422,7 +460,7 @@ divergence - the Python builder correctly rejects wave32 WMMA on gfx942.)
   covered by `run_diff.py` (`--mode ll` / `--mode ir`) and
   `tools/check_byte_identity.py`. The micro-kernel harness was ported to
   `parity/run_parity.py` (cross-platform).
-- NOT duplicates (kept): the 81 matched `*_emit.py` / `*_emit.c` pairs are the two
+- NOT duplicates (kept): the matched `*_emit.py` / `*_emit.c` pairs are the two
   oracles of the differential gate; `core/test_ir_serialize.py` (Python) and
   `core/ir_serialize_roundtrip.cpp` (C++) each validate their own engine.
 - OVERLAP (consolidation is a tracked follow-up, not done here because it needs

@@ -11,8 +11,11 @@ GPU here -- this asserts the request maps onto the right spec, tile and grid.
 
 from __future__ import annotations
 
+import re
+
 import numpy as np
 import pytest
+from rocke.tests.bool_flags import bool_flag_reason
 
 from dispatch.gdn import (
     GdnPrefillRequest,
@@ -238,7 +241,7 @@ def test_non_int_head_dim_is_rejected(algorithm, field, bad):
 @pytest.mark.parametrize("bad", ["false", 1, 0, None])
 def test_non_bool_state_flag_is_rejected(algorithm, field, bad):
     """``bool("false")`` used to select the kernel that reads h0."""
-    with pytest.raises(ValueError, match=f"{field} must be a bool"):
+    with pytest.raises(ValueError, match=re.escape(bool_flag_reason(field, bad))):
         dispatch_gdn_prefill(_req(algorithm=algorithm, **{field: bad}))
 
 

@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2020-2025 Advanced Micro Devices, Inc. All rights reserved.
+ * Copyright (C) 2020-2026 Advanced Micro Devices, Inc. All rights reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -1351,7 +1351,7 @@ rocblas_copy_triangular_syrk_herk_kernel(rocblas_int    n,
             if(row < n && col < n && row > col)
             {
                 // Calculate the index in the destination matrix W_C
-                int index = (row * (row - 1)) / 2 + col;
+                int64_t index = (int64_t(row) * (row - 1)) / 2 + col;
                 if constexpr(copy_from_C_to_W_C)
                     W_C_batch[index] = C[row + col * int64_t(ldc)];
                 else
@@ -1364,7 +1364,7 @@ rocblas_copy_triangular_syrk_herk_kernel(rocblas_int    n,
             if(row < n && col < n && row < col)
             {
                 // Calculate the index in the destination matrix W_C
-                int index = (row * (2 * n - row - 1)) / 2 + (col - row - 1);
+                int64_t index = (int64_t(row) * (2 * int64_t(n) - row - 1)) / 2 + (col - row - 1);
                 if constexpr(copy_from_C_to_W_C)
                     W_C_batch[index] = C[row + col * int64_t(ldc)];
                 else

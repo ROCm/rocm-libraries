@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import pytest
 
 from kernels.common.attention_kv_cache import KvTensorLayout, StridedKvCacheLayout
-from kernels.common.attention_unified import _tiled_3d_signatures
+from kernels.common.attention_unified import tiled_3d_signatures
 from rocke.core.golden_file import rerecord_hint, write_golden_json
 from rocke.core.verify import verify
 from rocke.tests.lanes import BUILD_VARIANT, TICKET, import_or_skip_until
@@ -128,7 +128,7 @@ def test_strided_segment_signature_and_identity(arch, dtype):
     assert strided.kernel_name() == paged.kernel_name() + "_stridedkv"
     kernel = module.build_unified_attention_3d_tiled(strided, arch=arch)
     assert not verify(kernel)
-    signature, _ = _tiled_3d_signatures(arch, dtype, strided_kv=True)
+    signature, _ = tiled_3d_signatures(arch, dtype, strided_kv=True)
     assert [p.name for p in kernel.params] == [p["name"] for p in signature]
     assert [p.type.name.replace(" ", "") for p in kernel.params] == [
         p["type"].replace(" ", "") for p in signature
@@ -450,9 +450,9 @@ def test_dense_decode_route_keeps_strided_limits(arch):
     assert not candidate.admits(replace(req, layout="auto"))[0]
 
 
-def _dense_decode_tensors(order, *, batch=3, heads_q=8, heads_k=2, seqlen=65, dim=128):
-    torch = import_or_skip_until("torch", TICKET)
-
+def _dense_decode_tensors(
+    torch, order, *, batch=3, heads_q=8, heads_k=2, seqlen=65, dim=128
+):
     def make(heads, rows):
         shape = (
             (batch, rows, heads, dim) if order == "bshd" else (batch, heads, rows, dim)
@@ -468,7 +468,11 @@ def _dense_decode_tensors(order, *, batch=3, heads_q=8, heads_k=2, seqlen=65, di
 
 
 @pytest.mark.parametrize("order", ["bshd", "bhsd"])
-def test_dense_decode_binding_passes_strided_views(order, monkeypatch):
+def test_dense_decode_binding_passes_strided_torch_views(order, monkeypatch):
+    """The production torch callers' kind: the binding hands torch tensors to
+    the launcher as strided views of the caller's storage, with torch int32
+    lengths it made itself. The launcher is replaced to capture what the
+    binding passes it; the launch itself is the decode numerics' subject."""
     torch = import_or_skip_until("torch", TICKET)
 
     from dispatch.attention import dispatch_attention
@@ -476,7 +480,7 @@ def test_dense_decode_binding_passes_strided_views(order, monkeypatch):
 
     req = _dense_decode_request("gfx950", tensor_layout=order)
     result = dispatch_attention(req)
-    tensors = _dense_decode_tensors(order)
+    tensors = _dense_decode_tensors(torch, order)
     calls = []
     monkeypatch.setattr(
         au, "run_unified_attention_torch", lambda **kw: calls.append(kw)
@@ -599,9 +603,13 @@ def test_dense_decode_binding_views_device_arrays(order, monkeypatch):
             )
         )
         assert view.stride() == expected
-    assert isinstance(call["cu_seqlens_q"], DeviceArray)
-    np.testing.assert_array_equal(host_values(call["cu_seqlens_q"]), [0, 1, 2, 3])
-    np.testing.assert_array_equal(host_values(call["seqused_k"]), [65, 65, 65])
+    assert call["kv_layout"] == "strided"
+    assert call["block_table"] is None
+    assert call["tuning_spec"] == result.spec
+    for name, values in (("cu_seqlens_q", [0, 1, 2, 3]), ("seqused_k", [65, 65, 65])):
+        assert isinstance(call[name], DeviceArray)
+        assert call[name].dtype == "i32"
+        np.testing.assert_array_equal(host_values(call[name]), values)
 
 
 @pytest.mark.parametrize("arch", ["gfx1250", "gfx1151", "gfx90a"])

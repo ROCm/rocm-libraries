@@ -8,9 +8,12 @@ For shared paged graph coverage on gfx1250, set that target and select
 ``-k 'graph_replay and paged and bf16'`` (D64, GQA-8).
 Reference attention is the FP64 numpy decode over the fp16/bf16-rounded inputs.
 
-The decode launches run on ``rocke.runtime`` device arrays and HIP streams. Graph
-replay, torch streams and outer torch graph captures belong to torch callers, so
-those tests build the same inputs as torch tensors and need torch.
+The decode launches run on ``rocke.runtime`` device arrays and HIP streams. 3D
+graph replay (on by default on gfx942), torch streams and outer torch graph
+captures serve torch tensors only, so those tests build the same inputs as torch
+tensors and need torch; the device-array tests check that the same calls launch
+eagerly there, and run the concurrent workspaces and the prepared decode
+lifecycle without torch.
 """
 
 import math
@@ -21,9 +24,10 @@ from dataclasses import replace
 import numpy as np
 import pytest
 from rocke.numeric import storage
-from rocke.runtime.device_array import DeviceArray
+from rocke.numeric.compare import Tolerance, assert_within_tolerance
+from rocke.runtime.device_array import DeviceArray, host_values
 from rocke.runtime.hip_module import Runtime, get_device_arch
-from rocke.tests.lanes import TICKET, import_or_skip_until
+from rocke.tests.lanes import TICKET, import_or_skip_until, skip_until
 
 from ._attention_unified_support import (
     decode_reference,
@@ -55,8 +59,20 @@ def torch_gpu(gpu):
     """Torch with a GPU, for the torch-caller features (graphs, torch streams)."""
     torch = import_or_skip_until("torch", TICKET)
     if not torch.cuda.is_available():
-        pytest.skip("torch has no GPU here")
+        skip_until(TICKET, reason="the installed torch has no GPU")
     return torch, gpu
+
+
+def _tolerance(dtype):
+    """The decode outputs' bound: bf16 rounds more than fp16."""
+    atol, rtol = (0.01, 0.02) if dtype == "bf16" else (0.003, 0.005)
+    return Tolerance(atol=atol, rtol=rtol)
+
+
+def _set_3d_graph(monkeypatch, enabled):
+    """Turn 3D graph replay on or off on every decode target for the test."""
+    for target in ("GFX942", "GFX950", "GFX1250"):
+        monkeypatch.setenv(f"HIPDNN_{target}_3D_GRAPH", str(int(enabled)))
 
 
 def _reference(q, k, v, lengths, window):
@@ -95,6 +111,9 @@ def _strided_storage(logical, layout):
 
 class _RockeArrays:
     """Device arrays and HIP streams from ``rocke.runtime``."""
+
+    # 3D graph replay captures through torch, so these arrays launch eagerly.
+    captures_graphs = False
 
     def half(self, values, dtype):
         return DeviceArray(storage.encode(values, dtype), dtype)
@@ -140,18 +159,19 @@ class _RockeArrays:
 class _TorchArrays:
     """The same inputs as torch tensors on torch streams."""
 
+    captures_graphs = True
+
     def __init__(self, torch):
         self.torch = torch
 
-    def _dtype(self, dtype):
-        return self.torch.float16 if dtype == "fp16" else self.torch.bfloat16
-
     def half(self, values, dtype):
-        bits = storage.encode(values, dtype)
-        if dtype == "bf16":
-            bits = bits.view(np.int16)
-        tensor = self.torch.from_numpy(np.ascontiguousarray(bits))
-        return tensor.view(self._dtype(dtype)).cuda()
+        # The values are already rounded to ``dtype``, so the cast is exact. The
+        # storage is the values in row-major order, as _strided_storage lays a
+        # transposed layout out, so a strided view of it reads them back.
+        from rocke.runtime.torch_interop import torch_dtype_of
+
+        host = self.torch.from_numpy(np.ascontiguousarray(values, np.float32))
+        return host.to(device="cuda", dtype=torch_dtype_of(dtype))
 
     def ints(self, values):
         return self.torch.tensor(list(values), dtype=self.torch.int32).cuda()
@@ -175,12 +195,7 @@ class _TorchArrays:
         return backing[guard:-guard].view(shape), backing
 
     def read(self, array, dtype):
-        bits = array.detach().cpu().contiguous()
-        if dtype == "bf16":
-            return storage.decode(
-                bits.view(self.torch.int16).numpy().view(np.uint16), dtype
-            )
-        return bits.float().numpy()
+        return storage.decode(host_values(array), dtype)
 
     def stream(self, default):
         torch = self.torch
@@ -272,14 +287,13 @@ def test_strided_lds_admission_numeric(gpu, dtype, dim, block, tile):
         binding.launch()
     else:
         au.run_unified_attention_torch(**kwargs, tuning_spec=spec)
-    atol, rtol = (0.003, 0.005) if dtype == "fp16" else (0.01, 0.02)
     out = arrays.read(tensors["out"], dtype)
-    np.testing.assert_allclose(out, reference, atol=atol, rtol=rtol)
+    assert_within_tolerance(out, reference, _tolerance(dtype))
     if tile is None:
         tensors["out"].write(storage.encode(unwritten, dtype))
         au.run_unified_attention_torch(**kwargs)
         out = arrays.read(tensors["out"], dtype)
-        np.testing.assert_allclose(out, reference, atol=atol, rtol=rtol)
+        assert_within_tolerance(out, reference, _tolerance(dtype))
 
 
 # Distinct batches, empty/partial segments, both physical orders, independent
@@ -316,9 +330,7 @@ def _strided_kv_decode(
         or case[3] // case[2] != 8
     ):
         pytest.skip("gfx1250 coverage is paged BF16 D64 GQA-8 decode")
-    monkeypatch.setenv("HIPDNN_GFX942_3D_GRAPH", str(int(graph)))
-    monkeypatch.setenv("HIPDNN_GFX950_3D_GRAPH", str(int(graph)))
-    monkeypatch.setenv("HIPDNN_GFX1250_3D_GRAPH", str(int(graph)))
+    _set_3d_graph(monkeypatch, graph)
     capacity, dim, kv_heads, q_heads, k_layout, v_layout, window = case
     batch = 3
     rng = np.random.default_rng(701 + capacity + dim)
@@ -428,7 +440,10 @@ def _strided_kv_decode(
                     stream=arrays.handle(stream),
                 )
             arrays.sync(stream)
-            if graph:
+            if graph and not arrays.captures_graphs:
+                # Graph replay is on, but these arrays launch eagerly.
+                assert set(au._3D_GRAPHS) == graphs_before
+            elif graph:
                 graph_keys = set(au._3D_GRAPHS) - graphs_before
                 # Direct and explicit-spec launches have separate cache identities.
                 assert len(graph_keys) == 1
@@ -443,9 +458,8 @@ def _strided_kv_decode(
                 )
                 captured_graphs = current_graphs
             expected = _reference(q_host, k_host, v_host, lengths_host, window)
-            atol, rtol = (0.01, 0.02) if dtype == "bf16" else (0.003, 0.005)
-            np.testing.assert_allclose(
-                arrays.read(output, dtype), expected, atol=atol, rtol=rtol
+            assert_within_tolerance(
+                arrays.read(output, dtype), expected, _tolerance(dtype)
             )
             guards = arrays.read(guarded, dtype)
             np.testing.assert_array_equal(guards[:32], 117)
@@ -485,6 +499,28 @@ def test_strided_decode_graph_replay(
 
 
 @pytest.mark.parametrize("dtype", ["fp16", "bf16"])
+@pytest.mark.parametrize("kv_layout", ["strided", "paged"])
+@pytest.mark.parametrize("default_stream", [False, True])
+def test_device_array_decode_launches_eagerly_with_graph_replay_on(
+    gpu, monkeypatch, dtype, kv_layout, default_stream
+):
+    """With 3D graph replay on (gfx942's default), device arrays launch eagerly,
+    on a created or the default HIP stream: no graph is captured, and changed
+    lengths give the right result on every pass."""
+    case = (17, 64, 2, 16, "bshd", "bshd", 0) if gpu == "gfx1250" else _CASES[1]
+    _strided_kv_decode(
+        gpu,
+        _RockeArrays(),
+        monkeypatch,
+        dtype,
+        case,
+        kv_layout,
+        graph=True,
+        default_stream=default_stream,
+    )
+
+
+@pytest.mark.parametrize("dtype", ["fp16", "bf16"])
 @pytest.mark.parametrize("block_size", [32, 64])
 @pytest.mark.parametrize("window", [0, 17])
 def test_strided_decode_tile_policy(gpu, monkeypatch, dtype, block_size, window):
@@ -500,51 +536,14 @@ def test_strided_decode_tile_policy(gpu, monkeypatch, dtype, block_size, window)
     )
 
 
-@pytest.fixture
-def concurrent_decode(torch_gpu, monkeypatch):
-    """Own streams and drain asynchronous references without serializing calls.
-    Torch streams and graphs: the torch-caller surface."""
-    torch, arch = torch_gpu
-    from kernels.common import attention_unified as au
-    from rocke.runtime.launcher import synchronize_and_release
-
-    for target in ("GFX942", "GFX950", "GFX1250"):
-        monkeypatch.setenv(f"HIPDNN_{target}_3D_GRAPH", "0")
-    # Isolate graph lifetimes between tests, not between concurrent invocations.
-    monkeypatch.setattr(au, "_3D_GRAPHS", OrderedDict())
-    streams = [torch.cuda.Stream(), torch.cuda.Stream()]
-    try:
-        yield torch, arch, streams
-    finally:
-        synchronize_and_release()
+# (batch, query heads, KV heads, KV capacity, head dim) of the concurrent tests.
+_CONCURRENT_SHAPE = (3, 16, 2, 257, 64)
 
 
-@pytest.mark.parametrize("mode", ["eager", "internal", "external"])
-@pytest.mark.parametrize("kv_layout", ["paged", "strided"])
-@pytest.mark.parametrize("dtype", ["fp16", "bf16"])
-def test_decode_concurrent_workspace(
-    concurrent_decode, monkeypatch, mode, kv_layout, dtype
-):
-    torch, arch, streams = concurrent_decode
-    if arch == "gfx1250" and (kv_layout != "paged" or dtype != "bf16"):
-        pytest.skip("gfx1250 coverage is paged BF16 D64 GQA-8 decode")
-    from kernels.common import attention_unified as au
-    from rocke.runtime.launcher import no_fence, synchronize_and_release
-
-    batch, q_heads, kv_heads, capacity, dim = 3, 16, 2, 257, 64
-    arrays = _TorchArrays(torch)
-    problem = au.UnifiedAttentionProblem(
-        total_q=batch,
-        num_seqs=batch,
-        num_query_heads=q_heads,
-        num_kv_heads=kv_heads,
-        head_size=dim,
-        block_size=16,
-        max_seqlen_q=1,
-        max_seqlen_k=capacity,
-        dtype=dtype,
-        target_ctas=8,
-    )
+def _concurrent_requests(arrays, problem, kv_layout, dtype, shape):
+    """Two decode requests of ``problem`` on ``arrays``, the second with values
+    shifted by 4, and their numpy references."""
+    batch, q_heads, kv_heads, capacity, dim = shape
     requests, expected = [], []
     for index in range(2):
         rng = np.random.default_rng(1701 + index)
@@ -575,6 +574,128 @@ def test_decode_concurrent_workspace(
                 "kv_layout": kv_layout,
             }
         )
+    return requests, expected
+
+
+def _decode_problem(au, dtype, batch, q_heads, kv_heads, capacity, dim):
+    return au.UnifiedAttentionProblem(
+        total_q=batch,
+        num_seqs=batch,
+        num_query_heads=q_heads,
+        num_kv_heads=kv_heads,
+        head_size=dim,
+        block_size=16,
+        max_seqlen_q=1,
+        max_seqlen_k=capacity,
+        dtype=dtype,
+        target_ctas=8,
+    )
+
+
+def _observe_workspaces(monkeypatch, au, allocations):
+    """Record the scratch addresses of every 3D launch in ``allocations``, as
+    ``(capturing, (segment output, max, expsum))``, without retaining arrays."""
+    launch = au._launch_3d_pipeline
+
+    def observe(prepared, segment, reduce, stream, *, capturing):
+        allocations.append(
+            (
+                capturing,
+                tuple(
+                    int(segment[name].data_ptr())
+                    for name in ("segm_output_ptr", "segm_max_ptr", "segm_expsum_ptr")
+                ),
+            )
+        )
+        return launch(prepared, segment, reduce, stream, capturing=capturing)
+
+    monkeypatch.setattr(au, "_launch_3d_pipeline", observe)
+
+
+@pytest.mark.parametrize("kv_layout", ["paged", "strided"])
+@pytest.mark.parametrize("dtype", ["fp16", "bf16"])
+def test_device_array_decode_concurrent_workspace(gpu, monkeypatch, kv_layout, dtype):
+    """Two decodes on device arrays, each on its own HIP stream, submitted eight
+    times without waiting between them: each in-flight call owns its scratch
+    (no two retained launches share an address), and both results are right
+    after every output was overwritten with NaN on its stream first."""
+    if gpu == "gfx1250" and (kv_layout != "paged" or dtype != "bf16"):
+        pytest.skip("gfx1250 coverage is paged BF16 D64 GQA-8 decode")
+    from kernels.common import attention_unified as au
+    from rocke.runtime.device_array import copy_elements
+    from rocke.runtime.launcher import no_fence, synchronize_and_release
+
+    _set_3d_graph(monkeypatch, False)
+    shape = _CONCURRENT_SHAPE
+    batch, q_heads, kv_heads, capacity, dim = shape
+    arrays = _RockeArrays()
+    problem = _decode_problem(au, dtype, batch, q_heads, kv_heads, capacity, dim)
+    requests, expected = _concurrent_requests(arrays, problem, kv_layout, dtype, shape)
+    poison = arrays.half(np.full((batch, q_heads, dim), np.nan, np.float32), dtype)
+    streams = [arrays.stream(False), arrays.stream(False)]
+    allocations = []
+    try:
+        for request, stream in zip(requests, streams):
+            au.run_unified_attention_torch(**request, stream=stream)
+        synchronize_and_release()
+        _observe_workspaces(monkeypatch, au, allocations)
+        with no_fence():
+            for _ in range(8):
+                for request, stream in zip(requests, streams):
+                    copy_elements(request["out"].info(), poison.info(), stream=stream)
+                    au.run_unified_attention_torch(**request, stream=stream)
+        synchronize_and_release()
+    finally:
+        for stream in streams:
+            arrays.release(stream)
+    # Retained in-flight scratch is distinct whether or not the GPU overlapped
+    # the kernels in this run.
+    addresses = [address for _, workspace in allocations for address in workspace]
+    assert len(allocations) == 16
+    assert len(addresses) == len(set(addresses))
+    for request, reference in zip(requests, expected):
+        assert_within_tolerance(
+            arrays.read(request["out"], dtype),
+            reference,
+            _tolerance(dtype),
+        )
+
+
+@pytest.fixture
+def concurrent_decode(torch_gpu, monkeypatch):
+    """Own streams and drain asynchronous references without serializing calls.
+    Torch streams and graphs: the torch-caller surface."""
+    torch, arch = torch_gpu
+    from kernels.common import attention_unified as au
+    from rocke.runtime.launcher import synchronize_and_release
+
+    _set_3d_graph(monkeypatch, False)
+    # Isolate graph lifetimes between tests, not between concurrent invocations.
+    monkeypatch.setattr(au, "_3D_GRAPHS", OrderedDict())
+    streams = [torch.cuda.Stream(), torch.cuda.Stream()]
+    try:
+        yield torch, arch, streams
+    finally:
+        synchronize_and_release()
+
+
+@pytest.mark.parametrize("mode", ["eager", "internal", "external"])
+@pytest.mark.parametrize("kv_layout", ["paged", "strided"])
+@pytest.mark.parametrize("dtype", ["fp16", "bf16"])
+def test_decode_concurrent_workspace(
+    concurrent_decode, monkeypatch, mode, kv_layout, dtype
+):
+    torch, arch, streams = concurrent_decode
+    if arch == "gfx1250" and (kv_layout != "paged" or dtype != "bf16"):
+        pytest.skip("gfx1250 coverage is paged BF16 D64 GQA-8 decode")
+    from kernels.common import attention_unified as au
+    from rocke.runtime.launcher import no_fence, synchronize_and_release
+
+    shape = _CONCURRENT_SHAPE
+    batch, q_heads, kv_heads, capacity, dim = shape
+    arrays = _TorchArrays(torch)
+    problem = _decode_problem(au, dtype, batch, q_heads, kv_heads, capacity, dim)
+    requests, expected = _concurrent_requests(arrays, problem, kv_layout, dtype, shape)
     torch.cuda.synchronize()
     poison = (
         arrays.half(np.full((batch, q_heads, dim), np.nan, np.float32), dtype)
@@ -585,21 +706,7 @@ def test_decode_concurrent_workspace(
     # Record addresses without retaining tensors: later churn checks graph-pool
     # ownership after the runtime's temporary launch references have drained.
     allocations = []
-    launch = au._launch_3d_pipeline
-
-    def observe(prepared, segment, reduce, stream, *, capturing):
-        allocations.append(
-            (
-                capturing,
-                tuple(
-                    segment[name].data_ptr()
-                    for name in ("segm_output_ptr", "segm_max_ptr", "segm_expsum_ptr")
-                ),
-            )
-        )
-        return launch(prepared, segment, reduce, stream, capturing=capturing)
-
-    monkeypatch.setattr(au, "_launch_3d_pipeline", observe)
+    _observe_workspaces(monkeypatch, au, allocations)
     for request, stream in zip(requests, streams):
         au.run_unified_attention_torch(**request, stream=stream.cuda_stream)
     synchronize_and_release()
@@ -607,7 +714,7 @@ def test_decode_concurrent_workspace(
 
     graphs = []
     if mode == "internal":
-        monkeypatch.setenv(f"HIPDNN_{arch.upper()}_3D_GRAPH", "1")
+        _set_3d_graph(monkeypatch, True)
         for request, stream in zip(requests, streams):
             with torch.cuda.stream(stream):
                 # Zero means the current stream, also in the graph-cache key.
@@ -660,19 +767,121 @@ def test_decode_concurrent_workspace(
     elif mode == "internal":
         assert list(au._3D_GRAPHS.values()) == graphs  # 0 and explicit handle agree
         assert not allocations  # cache hits replay without new scratch allocations
-    atol, rtol = (0.01, 0.02) if dtype == "bf16" else (0.003, 0.005)
     for request, reference in zip(requests, expected):
-        np.testing.assert_allclose(
-            arrays.read(request["out"], dtype), reference, atol=atol, rtol=rtol
+        assert_within_tolerance(
+            arrays.read(request["out"], dtype),
+            reference,
+            _tolerance(dtype),
         )
     if mode == "external":
         for _, workspace in allocations:
             assert set(workspace).isdisjoint(captured[0] + captured[1])
-        np.testing.assert_allclose(
-            arrays.read(eager_request["out"], dtype), expected[0], atol=atol, rtol=rtol
+        assert_within_tolerance(
+            arrays.read(eager_request["out"], dtype),
+            expected[0],
+            _tolerance(dtype),
         )
     if graphs:
         assert len(churn) == 8
+
+
+def _lifecycle_arguments(au, arrays, dtype, kv_layout):
+    """The prepared-decode tests' launch arguments on ``arrays`` (no stream or
+    graph choice) and their host Q, K and V: two sequences of 8 query heads
+    over one KV head, D = 64, 65 KV slots, the lengths array first holding
+    (65, 0)."""
+    batch, heads, dim, capacity = 2, 8, 64, 65
+    q_host, k_host, v_host = _decode_inputs(
+        np.random.default_rng(808), dtype, batch, heads, 1, capacity, dim
+    )
+    if kv_layout == "strided":
+        k = arrays.strided_kv(k_host, "bshd", dtype)
+        v = arrays.strided_kv(v_host, "padded", dtype)
+        table = None
+    else:
+        k, table = arrays.paged_kv(k_host, 16, dtype)
+        v, _ = arrays.paged_kv(v_host, 16, dtype)
+    arguments = dict(
+        problem=_decode_problem(au, dtype, batch, heads, 1, capacity, dim),
+        q=arrays.half(q_host, dtype),
+        k=k,
+        v=v,
+        out=arrays.half(np.zeros(q_host.shape, np.float32), dtype),
+        cu_seqlens_q=arrays.ints(range(batch + 1)),
+        seqused_k=arrays.ints([capacity, 0]),
+        block_table=table,
+        softmax_scale=1 / math.sqrt(dim),
+        softcap=0.0,
+        kv_layout=kv_layout,
+        backend="3d",
+    )
+    return arguments, (q_host, k_host, v_host)
+
+
+@pytest.mark.parametrize("dtype", ["fp16", "bf16"])
+@pytest.mark.parametrize("kv_layout", ["paged", "strided"])
+@pytest.mark.parametrize("use_graph", [False, True])
+def test_device_array_prepared_decode_lifecycle(
+    gpu, monkeypatch, dtype, kv_layout, use_graph
+):
+    """A prepared decode on device arrays, rebound to new Q and output arrays
+    with new lengths on every one of 24 launches: each result is right, every
+    launch reuses the owner's scratch, no graph is captured (replay serves torch
+    tensors only, whether or not it is requested), and closing releases the
+    scratch and the bindings."""
+    if gpu == "gfx1250" and (dtype != "bf16" or kv_layout != "paged"):
+        pytest.skip("gfx1250 coverage is paged BF16 D64 GQA-8 decode")
+    from kernels.common import attention_unified as au
+    from rocke.runtime.launcher import no_fence, synchronize_and_release
+
+    _set_3d_graph(monkeypatch, use_graph)
+    arrays = _RockeArrays()
+    arguments, (q_host, k_host, v_host) = _lifecycle_arguments(
+        au, arrays, dtype, kv_layout
+    )
+    capacity = arguments["problem"].max_seqlen_k
+    lengths = arguments["seqused_k"]
+    stream = arrays.stream(False)
+    allocations = []
+    _observe_workspaces(monkeypatch, au, allocations)
+    try:
+        execution = au.prepare_unified_attention_torch(
+            **arguments, stream=arrays.handle(stream), use_graph=use_graph
+        )
+        scratch = tuple(int(array.data_ptr()) for array in execution._workspace)
+        try:
+            for step in range(24):
+                lens = [capacity - step % 5, step % capacity]
+                q_step = storage.round_to(q_host + step / 64, dtype)
+                arrays.set_ints(lengths, lens)
+                # New Q and output arrays rebind the prepared launch.
+                q = arrays.half(q_step, dtype)
+                output = arrays.half(np.zeros(q_host.shape, np.float32), dtype)
+                with no_fence():
+                    execution.launch(q=q, out=output)
+                synchronize_and_release(stream)
+                expected = _reference(q_step, k_host, v_host, lens, 0)
+                assert_within_tolerance(
+                    arrays.read(output, dtype),
+                    expected,
+                    _tolerance(dtype),
+                )
+                assert (
+                    tuple(int(array.data_ptr()) for array in execution._workspace)
+                    == scratch
+                )
+                assert not execution._graphs
+            assert allocations and all(
+                not capturing and workspace == scratch
+                for capturing, workspace in allocations
+            )
+        finally:
+            execution.close()
+        assert not execution._graphs and execution._workspace is None
+        with pytest.raises(RuntimeError, match="not been prepared or is closed"):
+            execution.launch(q=q, out=output)
+    finally:
+        arrays.release(stream)
 
 
 @pytest.mark.parametrize("dtype", ["fp16", "bf16"])
@@ -687,66 +896,21 @@ def test_prepared_decode_lifecycle(torch_gpu, monkeypatch, dtype, kv_layout, gra
     from kernels.common import attention_unified as au
     from rocke.runtime.launcher import no_fence, synchronize_and_release
 
-    monkeypatch.setenv(f"HIPDNN_{arch.upper()}_3D_GRAPH", str(int(graph)))
-    batch, heads, dim, capacity = 2, 8, 64, 65
+    _set_3d_graph(monkeypatch, graph)
     arrays = _TorchArrays(torch)
-    q_host, k_host, v_host = _decode_inputs(
-        np.random.default_rng(808), dtype, batch, heads, 1, capacity, dim
+    arguments, (q_host, k_host, v_host) = _lifecycle_arguments(
+        au, arrays, dtype, kv_layout
     )
-    if kv_layout == "strided":
-        k = arrays.strided_kv(k_host, "bshd", dtype)
-        v = arrays.strided_kv(v_host, "padded", dtype)
-        table = None
-    else:
-        k, table = arrays.paged_kv(k_host, 16, dtype)
-        v, _ = arrays.paged_kv(v_host, 16, dtype)
-    lengths = arrays.ints([capacity, 0])
+    batch, heads, dim = q_host.shape
+    capacity = arguments["problem"].max_seqlen_k
+    lengths = arguments["seqused_k"]
     stream = torch.cuda.Stream()
-    args = dict(
-        problem=au.UnifiedAttentionProblem(
-            total_q=batch,
-            num_seqs=batch,
-            num_query_heads=heads,
-            num_kv_heads=1,
-            head_size=dim,
-            block_size=16,
-            max_seqlen_q=1,
-            max_seqlen_k=capacity,
-            dtype=dtype,
-            target_ctas=8,
-        ),
-        q=arrays.half(q_host, dtype),
-        k=k,
-        v=v,
-        out=arrays.half(np.zeros(q_host.shape, np.float32), dtype),
-        cu_seqlens_q=arrays.ints(range(batch + 1)),
-        seqused_k=lengths,
-        block_table=table,
-        softmax_scale=1 / math.sqrt(dim),
-        softcap=0.0,
-        kv_layout=kv_layout,
-        backend="3d",
-        stream=stream.cuda_stream,
-        use_graph=graph,
-    )
     torch.cuda.synchronize()
     allocations = []
-    launch = au._launch_3d_pipeline
-
-    def observe(prepared, segment, reduce, stream, *, capturing):
-        allocations.append(
-            (
-                capturing,
-                tuple(
-                    int(segment[n].data_ptr())
-                    for n in ("segm_output_ptr", "segm_max_ptr", "segm_expsum_ptr")
-                ),
-            )
-        )
-        return launch(prepared, segment, reduce, stream, capturing=capturing)
-
-    monkeypatch.setattr(au, "_launch_3d_pipeline", observe)
-    execution = au.prepare_unified_attention_torch(**args)
+    _observe_workspaces(monkeypatch, au, allocations)
+    execution = au.prepare_unified_attention_torch(
+        **arguments, stream=arrays.handle(stream), use_graph=graph
+    )
     scratch = tuple(t.data_ptr() for t in execution._workspace)
     try:
         for step in range(24):
@@ -761,9 +925,8 @@ def test_prepared_decode_lifecycle(torch_gpu, monkeypatch, dtype, kv_layout, gra
                     execution.launch(q=q, out=output)
             synchronize_and_release(stream.cuda_stream)
             expected = _reference(q_step, k_host, v_host, lens, 0)
-            atol, rtol = (0.01, 0.02) if dtype == "bf16" else (0.003, 0.005)
-            np.testing.assert_allclose(
-                arrays.read(output, dtype), expected, atol=atol, rtol=rtol
+            assert_within_tolerance(
+                arrays.read(output, dtype), expected, _tolerance(dtype)
             )
             assert tuple(t.data_ptr() for t in execution._workspace) == scratch
             assert len(execution._graphs) <= 1
@@ -779,9 +942,7 @@ def test_prepared_decode_lifecycle(torch_gpu, monkeypatch, dtype, kv_layout, gra
         with torch.cuda.stream(stream):
             outer.replay()
         synchronize_and_release(stream.cuda_stream)
-        np.testing.assert_allclose(
-            arrays.read(output, dtype), expected, atol=atol, rtol=rtol
-        )
+        assert_within_tolerance(arrays.read(output, dtype), expected, _tolerance(dtype))
     finally:
         execution.close()
     assert not execution._graphs and execution._workspace is None

@@ -645,7 +645,10 @@ def test_arch_domain_ctest_registration_contract(runner, tmp_path):
     properties = {item["name"]: item["value"] for item in test["properties"]}
     assert properties["SKIP_RETURN_CODE"] == 77
     assert properties["RUN_SERIAL"] is True
-    assert properties["TIMEOUT"] == 1800.0
+    # test_engine_linkage.py and test_quick_tier.py judge the limit itself;
+    # here the two registrations must agree on it.
+    timeout = properties["TIMEOUT"]
+    assert timeout > 0
     assert "integration" in properties["LABELS"]
     assert "standard" in properties["LABELS"]
 
@@ -661,7 +664,7 @@ def test_arch_domain_ctest_registration_contract(runner, tmp_path):
     )
     assert "SKIP_RETURN_CODE 77" in installed_manifest
     assert "RUN_SERIAL TRUE" in installed_manifest
-    assert "TIMEOUT 1800" in installed_manifest
+    assert f"TIMEOUT {timeout:g}" in installed_manifest
     assert (
         'LABELS "ckc;python;host;integration;toolchain;generated-artifact;standard"'
         in installed_manifest

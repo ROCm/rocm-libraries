@@ -659,7 +659,7 @@ namespace rocsparse
                     handle,
                     trans_A,
                     trans_B,
-                    (mat_C->rows / mat_A->block_dim),
+                    mat_C->rows,
                     mat_C->cols,
 
                     (trans_A == rocsparse_operation_none) ? (mat_A->cols / mat_A->block_dim)
@@ -694,7 +694,7 @@ namespace rocsparse
                     handle,
                     trans_A,
                     trans_B,
-                    (mat_C->rows / mat_A->block_dim),
+                    mat_C->rows,
                     mat_C->cols,
 
                     (trans_A == rocsparse_operation_none) ? (mat_A->cols / mat_A->block_dim)
@@ -728,7 +728,7 @@ namespace rocsparse
                 RETURN_IF_ROCSPARSE_ERROR((rocsparse::bellmm(handle,
                                                              trans_A,
                                                              trans_B,
-                                                             (mat_C->rows / mat_A->block_dim),
+                                                             mat_C->rows,
                                                              mat_C->cols,
 
                                                              (trans_A == rocsparse_operation_none)
@@ -948,6 +948,13 @@ try
     {
         break;
     }
+    }
+
+    if(mat_A->format == rocsparse_format_bsr)
+    {
+        ROCSPARSE_CHECKARG(4, mat_A, mat_A->batch_count != 1, rocsparse_status_not_implemented);
+        ROCSPARSE_CHECKARG(5, mat_B, mat_B->batch_count != 1, rocsparse_status_not_implemented);
+        ROCSPARSE_CHECKARG(7, mat_C, mat_C->batch_count != 1, rocsparse_status_not_implemented);
     }
 
     RETURN_IF_ROCSPARSE_ERROR(rocsparse::spmm(handle,

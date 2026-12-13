@@ -47,7 +47,7 @@ from ._attention_bwd_harness import run_case
 from .sdpa.bwd_cases import get_bwd_case
 from .sdpa.bwd_kernel_cases import config_policy, request_from_case
 
-TC = ac.Toolchain("llvm22", "/x/libamd_comgr.so.3", "7.2", "abcdef012345")
+TC = ac.Toolchain("llvm22", "/x/libamd_comgr.so.3", "1c9b04d70bd8", "abcdef012345")
 ARCH = "gfx942"
 
 
@@ -419,7 +419,7 @@ _WRITER = textwrap.dedent(
     from kernels.common import attention_bwd_cache as ac
 
     root, wid, rounds = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
-    tc = ac.Toolchain("llvm22", "/x/libamd_comgr.so.3", "7.2", "abcdef012345")
+    tc = ac.Toolchain("llvm22", "/x/libamd_comgr.so.3", "1c9b04d70bd8", "abcdef012345")
     c = ac.CompileCache(root, toolchain=tc, source_hash="h")
     blob = {k: (b"\\x7fELF" + bytes([k]) * (1 << 18)) for k in range(4)}
     for r in range(rounds):

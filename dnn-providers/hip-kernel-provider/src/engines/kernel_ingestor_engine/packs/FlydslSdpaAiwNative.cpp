@@ -26,12 +26,12 @@
 #include <hipdnn_plugin_sdk/ingestor/MatchContext.hpp>
 #include <hipdnn_plugin_sdk/ingestor/SymbolScope.hpp>
 
+#include "compilation/HiprtcKernelCompiler.hpp"
 #include "compilation/IKernelCompiler.hpp"
 #include "compilation/KernelCompileOptions.hpp"
 #include "compilation/KpackKernelLoader.hpp"
 #include "compilation/KpackModuleCache.hpp"
 #include "core/Handle.hpp"
-#include "engines/hip_mlops_engine/HipMlopsKernelCompiler.hpp"
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaHeadPad.hpp"
@@ -105,12 +105,19 @@ constexpr int64_t GRID_YZ_LIMIT = 65535;
 constexpr int64_t ROW_VECTOR_ELEMENTS = 8;
 
 /// Whether @p tensor's batch, head and sequence strides keep each row 16-byte aligned (an
-/// axis of extent 1 is never stepped, so its stride is free).
+/// axis of extent 1 is never stepped, so its stride is free). A packed (ragged) tensor's batch
+/// stride is never read, but its sequence stride steps tokens at any extent, one included.
 bool rowsAligned(const data_objects::TensorAttributes& tensor)
 {
+    const bool packed = isRaggedTensor(tensor);
     for(const uint32_t axis : {BATCH_AXIS, HEAD_AXIS, SEQ_AXIS})
     {
-        if(tensor.dims()->Get(axis) > 1 && tensor.strides()->Get(axis) % ROW_VECTOR_ELEMENTS != 0)
+        if(packed && axis == BATCH_AXIS)
+        {
+            continue;
+        }
+        const bool stepped = tensor.dims()->Get(axis) > 1 || (packed && axis == SEQ_AXIS);
+        if(stepped && tensor.strides()->Get(axis) % ROW_VECTOR_ELEMENTS != 0)
         {
             return false;
         }
@@ -822,9 +829,9 @@ public:
                     b[1],
                     b[2],
                     sink,
-                    // The head stride, with bit 32 set for the FLOAT sink (kernel
+                    // The head stride, with bit 32 set for a FLOAT sink (kernel
                     // modification 11).
-                    rdnaSinkStrideArgument(binding.sinkStride, binding.sink != NO_SINK),
+                    rdnaSinkStrideArgument(binding.sinkStride, binding.sinkFloat),
                     b[3],
                     i32(problem.numVHeads),
                     s[4][0],
@@ -890,7 +897,7 @@ namespace
 /// every other graph reaches the engine's own handler unchanged.
 const flydsl_sdpa::HeadPadDispatchHandler& flydslSdpaAiwDispatchHandler()
 {
-    static const HipMlopsKernelCompiler s_kernelCompiler;
+    static const compilation::HiprtcKernelCompiler s_kernelCompiler;
     static const compilation::KpackKernelLoader s_kpackLoader(flydslSdpaAiwKpackModuleCache());
     static const FlydslSdpaAiwDispatchHandler s_engineHandler(s_kernelCompiler, s_kpackLoader);
     static const flydsl_sdpa::HeadPadDispatchHandler s_dispatchHandler(s_engineHandler,

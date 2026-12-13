@@ -90,6 +90,21 @@ def _smem_bytes(kernel, spec):
 
 
 class TestValidatorRules(unittest.TestCase):
+    def test_a_non_bool_prefetch_global_regs_is_refused(self):
+        import numpy as np
+        from rocke.tests.bool_flags import bool_flag_refusal
+
+        for value in (1, 0, "false", None, np.bool_(True)):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError) as refusal:
+                    _spec(prefetch_global_regs=value)
+                self.assertEqual(
+                    str(refusal.exception),
+                    bool_flag_refusal(
+                        "prefetch_global_regs", value, what="DgradConvSpec"
+                    ),
+                )
+
     def test_ignored_knobs_are_rejected(self):
         for kw in ({"async_dma": True}, {"unroll_k": True}, {"chiplet_swizzle": True}):
             with self.subTest(**kw):

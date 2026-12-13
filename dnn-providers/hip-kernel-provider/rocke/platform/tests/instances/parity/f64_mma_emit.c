@@ -1,5 +1,6 @@
 /* Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
  * SPDX-License-Identifier: MIT */
+#include "parity_stdio.h"
 #include "rocke/instance_f64_mma_probe.h"
 #include "rocke/ir_serialize.h"
 #include "rocke/lower_hip.h"
@@ -11,6 +12,7 @@
 
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     int idx = argc > 1 ? atoi(argv[1]) : -1;
     /* (m, k) on each target whose catalog lists the f64 atoms, in f64_mma_emit.py's
      * order: gfx942 first, so its blessed config indices 0-5 stay stable. */

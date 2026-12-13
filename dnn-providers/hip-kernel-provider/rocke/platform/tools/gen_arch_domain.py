@@ -80,6 +80,9 @@ flavor: retained positives must ask the same effective operand/signature
 question, and gains and improved classifications are reported. Support loss,
 invalid provenance/records, and non-comparable probe contracts fail. Remaining
 no-data cells are not qualified; writing also requires a valid generated column.
+A working cell whose probe timed out leaves the check unvalidated (the host was
+slow), unless the timeouts exceed `MAX_TIMED_OUT_WORKING_SHARE` of the working
+cells compared, which fails.
 
 Every support rule above is about one declaration key, so a CI shard can check
 its own keys: with `--rocke-shard-from-gtest-env`, `--check` probes and
@@ -215,6 +218,13 @@ PROBE_CFLAGS = ("-O0", "-nogpulib")
 # probe is recorded as a timeout instead of CTest killing the whole sweep; only
 # on Linux does a probe die with a killed sweep (see `_bounded_run`).
 PROBE_TIMEOUT_S = 60
+
+# The share of the working cells a --check compares whose probes may time out
+# and leave the check unvalidated rather than failed. A timed-out probe has
+# already had a serial retry without contention, so a few say the host was
+# slow; more than this many say the compiler hangs on supported intrinsics or
+# the host cannot check the column, and the check fails.
+MAX_TIMED_OUT_WORKING_SHARE = 0.01
 
 # Each worker owns an external compiler process, and successful probes briefly
 # spawn the linker or assembler too. Respect the host/cgroup CPU allowance but
@@ -1113,8 +1123,9 @@ class _SupportComparison(NamedTuple):
     failures: list[str]
     changes: dict[str, list[str]]
     # The "timed_out" transitions: working cells whose probe did not finish
-    # within PROBE_TIMEOUT_S. The host was too slow to answer, which leaves the
-    # check unvalidated rather than showing a loss of support.
+    # within PROBE_TIMEOUT_S. Up to MAX_TIMED_OUT_WORKING_SHARE of the working
+    # cells, the host was too slow to answer, which leaves the check
+    # unvalidated rather than showing a loss of support; more is a failure.
     timed_out: list[str]
 
 
@@ -1508,7 +1519,9 @@ def _compare_support(committed: str, fresh: str) -> _SupportComparison:
 
     Compiler identity, canonical names and diagnostic wording are observations,
     not capability requirements. Missing cells and invalid probes still fail,
-    including when the missing answer used to be a definite negative.
+    including when the missing answer used to be a definite negative. A working
+    cell whose probe timed out is reported, not failed, unless the timeouts
+    exceed MAX_TIMED_OUT_WORKING_SHARE of the working cells compared.
     """
     result = _SupportComparison(
         [],
@@ -1562,6 +1575,7 @@ def _compare_support(committed: str, fresh: str) -> _SupportComparison:
         return result
 
     expected_arches = set(a_method["arches"])
+    working_cells = 0
 
     a_keys, b_keys = a["keys"], b["keys"]
     if set(a_keys) != set(b_keys):
@@ -1576,6 +1590,8 @@ def _compare_support(committed: str, fresh: str) -> _SupportComparison:
             before, after = before_cell.get("status"), after_cell.get("status")
             transition = _cell_transition(before, after)
             change = f"{key}/{arch}: {before} -> {after}"
+            if before == STATUS_OK:
+                working_cells += 1
             if transition == "timed_out":
                 result.timed_out.append(change)
             elif transition in ("invalid", "loss"):
@@ -1605,6 +1621,16 @@ def _compare_support(committed: str, fresh: str) -> _SupportComparison:
             result.failures.append(f"processor {arch}: accepted -> unsupported")
         elif after["accepted"] and not before["accepted"]:
             result.changes["gain"].append(f"processor {arch}: unsupported -> accepted")
+    allowed_timeouts = int(MAX_TIMED_OUT_WORKING_SHARE * working_cells)
+    if len(result.timed_out) > allowed_timeouts:
+        result.failures.append(
+            f"too many timeouts -- the probes of {len(result.timed_out)} of "
+            f"{working_cells} working cells did not finish within "
+            f"{PROBE_TIMEOUT_S:g}s, more than the {allowed_timeouts} "
+            f"({MAX_TIMED_OUT_WORKING_SHARE:.0%}) a slow host explains: the "
+            "compiler hangs on supported intrinsics, or this host cannot check "
+            "the column"
+        )
     return result
 
 

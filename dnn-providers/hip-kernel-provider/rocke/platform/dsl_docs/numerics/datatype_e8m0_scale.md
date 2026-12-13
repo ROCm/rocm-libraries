@@ -6,7 +6,7 @@ bits: [8]
 variants:
   - {arch: gfx950, encoding: "OCP MX E8M0 (scaled MFMA operand)"}
   - {arch: all, encoding: "OCP MX E8M0 (software decode)"}
-status: on develop; e5m3 recognized only
+status: implemented; e5m3 recognized only
 related: [platform/python/rocke/helpers/mx_scale.py, platform/python/rocke/instances/common/mx_gemm.py, platform/python/rocke/core/ir.py]
 ---
 
@@ -25,7 +25,7 @@ which rocKE does by default ([README](./README.md#subnormals)). Code 127 is
 1.0.
 
 `e5m3` is a different 8-bit scale format that the dtype table recognizes
-([core/dtypes.py:86-121](../../python/rocke/core/dtypes.py)); its numerics are
+(`_DTYPE_INFO` in [core/dtypes.py](../../python/rocke/core/dtypes.py)); its numerics are
 not documented here yet.
 
 ## Decoding and applying scales
@@ -33,17 +33,17 @@ not documented here yet.
 | helper | what it does | special values |
 |---|---|---|
 | `decode_mx_scale_e8m0(b, byte)` | reads the byte unsigned, `exp2(c - 127)`, then selects NaN for 255 | exact for every code, 0 included; 255 gives NaN |
-| `add_mx_scaled_dot(...)` | `acc + ldexp(dot, ea + eb - 254)` per element: one rounding, no product of decoded scales | NaN if either code is 255; a term overflows to +-inf only if the scaled dot product itself is beyond the f32 range |
+| `add_mx_scaled_dot(...)` | `acc + ldexp(dot, code_a + code_b - 254)` per element, with `code_a`, `code_b` the raw E8M0 codes of the A and B scales: one rounding, no product of decoded scales | NaN if either code is 255; a term overflows to +-inf only if the scaled dot product itself is beyond the f32 range |
 | `largest_safe_mx_scale_code(a_fmt, b_fmt, products)` | the largest code both scales may have so that a scaled MFMA's partial sums stay at most `2^127` | uses each element format's max ([Quick values](./README.md#quick-values)) |
 | `cvt_scalef32_pk_f32_fp8x4` / `_bf8x4` (gfx950) | fp8 / bf8 decode times a scale | reads only the exponent bits of the f32 scale, so it applies an E8M0 scale, not an arbitrary f32 |
 
-Sources: [helpers/mx_scale.py:98-223](../../python/rocke/helpers/mx_scale.py),
-[core/ir.py:3443-3500](../../python/rocke/core/ir.py).
+Sources: [helpers/mx_scale.py](../../python/rocke/helpers/mx_scale.py),
+`cvt_scalef32_pk_f32_fp8x4` in [core/ir.py](../../python/rocke/core/ir.py).
 
 **Why the safe code exists.** The gfx950 scaled MFMA multiplies every product
-by `2^(ea + eb - 254)` before summing. With large codes two products of
-opposite sign can each overflow, and `inf - inf` is NaN although the true sum
-is an ordinary f32. `mx_gemm` tracks the largest code a wave saw and, above
+by `2^(code_a + code_b - 254)` (raw codes) before summing. With large codes two
+products of opposite sign can each overflow, and `inf - inf` is NaN although
+the true sum is an ordinary f32. `mx_gemm` tracks the largest code a wave saw and, above
 the safe code, recomputes with `add_mx_scaled_dot`
 (`build_mx_gemm` in [instances/common/mx_gemm.py](../../python/rocke/instances/common/mx_gemm.py)).
 The bound depends on the element format's max, which for fp8 depends on the

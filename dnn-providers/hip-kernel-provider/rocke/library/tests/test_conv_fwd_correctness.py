@@ -3,7 +3,7 @@
 """Correctness tests for implicit-GEMM forward convolution across pipelines.
 
 Runs a small sweep of conv shapes and pipeline/epilogue combinations, verifies
-each kernel output against a float32 reference, and asserts no failures.
+each kernel output against a float64 reference, and asserts no failures.
 
 Coverage:
   - Pipelines: mem, compv3, compv4, basic (MFMA arches); mem, wavelet (WMMA/gfx1250)
@@ -34,6 +34,8 @@ from builders.common.conv_reference import (
     tf32_reference_tol,
 )
 from rocke.numeric import storage
+from rocke.numeric.compare import peak_relative_error, tolerance_excess
+from rocke.numeric.tolerance import sum_of_products_tolerance
 from rocke.runtime.hip_module import get_device_arch
 from rocke.tests.lanes import skip_needing_arch
 from rocke.tests.sweep_guard import assert_case_ran
@@ -199,30 +201,33 @@ _WMMA_PIPELINES = ("mem", "wavelet")
 _EPILOGUES = ("default", "cshuffle")
 _DTYPES = ("fp16", "bf16")
 
-_TOL = {"fp16": 5e-2, "bf16": 5e-2}
-
 # fp32 storage. ``tf32`` is not a storage dtype: it builds
 # ``ConvDataSpec("fp32", "fp32", "fp32", mma_dtype="tf32")``.
 _FP32_DTYPES = ("fp32", "tf32")
 _STORAGE = {"fp16": "fp16", "bf16": "bf16", "fp32": "fp32", "tf32": "fp32"}
 
 
-def _tolerance(dtype: str, arch: str) -> float:
-    """Peak-relative error bound for ``dtype`` on ``arch``.
+def _verdict(out, ref, magnitude, dtype: str, arch: str) -> tuple[bool, str]:
+    """``(passed, metric)`` of an output against its float64 reference.
 
     Every dtype is checked against a float64 reference of the exact stored
-    inputs; fp16 and bf16 round that reference to the output dtype, as the
-    kernel's store does. The bf16x3 emulation is close to fp32, and the 1e-4
-    bound fails a single bf16 pass or a dropped cross term. gfx942 hardware TF32
-    ignores the low 13 mantissa bits, so its reference is computed from inputs
-    masked the same way (``conv_reference.tf32_reference_inputs``). That leaves
-    only accumulation error, and the fp32 bound applies.
+    inputs. For fp16 and bf16 every element must be within the
+    :func:`~rocke.numeric.tolerance.sum_of_products_tolerance` of the output
+    type with fp32 partial sums and each output's ``magnitude``, which holds
+    the store's rounding to the output type. fp32 and TF32
+    keep their peak-relative bounds: the bf16x3 emulation is close to fp32, and
+    the 1e-4 bound fails a single bf16 pass or a dropped cross term. gfx942
+    hardware TF32 ignores the low 13 mantissa bits, so its reference is
+    computed from inputs masked the same way
+    (``conv_reference.tf32_reference_inputs``). That leaves only accumulation
+    error, and the fp32 bound applies.
     """
-    if dtype == "fp32":
-        return 1e-4
-    if dtype == "tf32":
-        return tf32_reference_tol(arch)
-    return _TOL[dtype]
+    if dtype in ("fp16", "bf16"):
+        excess = tolerance_excess(out, ref, sum_of_products_tolerance(dtype, magnitude))
+        return excess <= 1.0, f"error/bound={excess:.2e}"
+    tol = 1e-4 if dtype == "fp32" else tf32_reference_tol(arch)
+    rel_err = peak_relative_error(out, ref, floor=1.0)
+    return rel_err < tol, f"rel_err={rel_err:.2e} (tol {tol:.1e})"
 
 
 # ---------------------------------------------------------------------------
@@ -231,18 +236,26 @@ def _tolerance(dtype: str, arch: str) -> float:
 
 
 def _reference(problem, a_stored, b_stored, dtype: str, arch: str) -> np.ndarray:
-    """float64 forward convolution of the values the kernel reads, rounded to
-    the output storage dtype the way the kernel's store rounds it.
+    """float64 forward convolution of the values the kernel reads, unrounded:
+    the bound holds the store's rounding, and a reference rounded the same
+    way could differ from a correct kernel by a whole ulp.
 
-    TF32 operands are masked as ``arch``'s MMA reads them; fp32 output is kept
-    in float64, since rounding the reference to fp32 would only add error."""
+    TF32 operands are masked as ``arch``'s MMA reads them."""
     storage_dtype = _STORAGE[dtype]
     a = tf32_reference_inputs(storage.decode(a_stored, storage_dtype), arch, dtype)
     b = tf32_reference_inputs(storage.decode(b_stored, storage_dtype), arch, dtype)
-    reference = conv_fwd_reference(a, b, problem)
-    if storage_dtype == "fp32":
-        return reference
-    return storage.round_to(reference, storage_dtype).astype(np.float64)
+    return conv_fwd_reference(a, b, problem)
+
+
+def _magnitude(problem, a_stored, b_stored, dtype: str) -> np.ndarray:
+    """Per output, the sum of its products' absolute values: the forward
+    convolution of the stored operands' absolute values."""
+    storage_dtype = _STORAGE[dtype]
+    return conv_fwd_reference(
+        np.abs(storage.decode(a_stored, storage_dtype)),
+        np.abs(storage.decode(b_stored, storage_dtype)),
+        problem,
+    )
 
 
 def _select_warp_tile_k(arch: str, dtype: str, warp_tile_mn: int, tile_k: int) -> int:
@@ -458,14 +471,13 @@ def _run_one(
 
     rt.memcpy_d2h(as_u8_buffer(d_host), d_dev.ptr(), d_host.nbytes)
     out = storage.decode(d_host, storage_dtype).astype(np.float64)
-    ref_scale = max(1.0, float(np.abs(ref).max()))
-    rel_err = float(np.abs(out - ref).max()) / ref_scale
-    tol = _tolerance(dtype, arch)
-    passed = rel_err < tol
+    passed, metric = _verdict(
+        out, ref, _magnitude(problem, a_host, b_host, dtype), dtype, arch
+    )
     if not passed:
-        return False, f"rel_err={rel_err:.3e} > tol={tol:.1e}"
+        return False, metric
     print(
-        f"  PASS  {shape.id}  {dtype}  {pipeline}/{epilogue}  rel_err={rel_err:.2e}",
+        f"  PASS  {shape.id}  {dtype}  {pipeline}/{epilogue}  {metric}",
         flush=True,
     )
     return True, ""
@@ -849,6 +861,55 @@ class TestConvFwdDoubleBufferedOddTiles(unittest.TestCase):
 
     def test_unroll_k_odd_tiles(self):
         self._sweep(unroll_k=True)
+
+
+@unittest.skipIf(_skip_reason(), _skip_reason())
+class TestFwdPrefetchGlobalRegsNumerics(unittest.TestCase):
+    """GPU numerics for ``prefetch_global_regs`` (the register-prefetch K loop).
+
+    The flag replaces the synchronous K loop of every MFMA pipeline that shares
+    it. Each iteration reads the next tile into registers, so the last one
+    reads a tile past the reduction, which must never reach D; most shapes
+    here also end on a partial K tile. Covers every pipeline and dtype with
+    both epilogues, the 16-half LDS pad, and the merged depthwise B descriptor.
+    """
+
+    def _run(self, shape, dtype, pipeline, epilogue, **kw):
+        if not _IS_MFMA:
+            self.skipTest(f"prefetch_global_regs is MFMA-only; running on {GPU_ARCH}")
+        ok, why = _run_one(
+            GPU_ARCH, shape, dtype, pipeline, epilogue, prefetch_global_regs=True, **kw
+        )
+        assert_case_ran(self, ok, why)
+
+    def test_pipelines(self):
+        for pipeline in _MFMA_PIPELINES:
+            for dtype in _DTYPES:
+                for epilogue in _EPILOGUES:
+                    shapes = _SHAPES if pipeline == "mem" else _SHAPES[:3]
+                    for shape in shapes:
+                        with self.subTest(
+                            pipeline=pipeline,
+                            dtype=dtype,
+                            epilogue=epilogue,
+                            shape=shape.id,
+                        ):
+                            self._run(shape, dtype, pipeline, epilogue)
+
+    def test_lds_k_pad_16(self):
+        for pipeline in ("mem", "compv3", "compv4"):
+            for dtype in _DTYPES:
+                for shape in _SHAPES[:3]:
+                    with self.subTest(pipeline=pipeline, dtype=dtype, shape=shape.id):
+                        self._run(shape, dtype, pipeline, "cshuffle", lds_k_pad=16)
+
+    def test_group_merge(self):
+        for shape in _DW_SHAPES:
+            for gm in (4, 8):
+                if shape.groups % gm:
+                    continue
+                with self.subTest(shape=shape.id, gm=gm):
+                    self._run(shape, _DTYPES[0], "mem", "cshuffle", group_merge=gm)
 
 
 if __name__ == "__main__":

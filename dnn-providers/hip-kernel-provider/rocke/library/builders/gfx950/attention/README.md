@@ -128,7 +128,7 @@ paged-attention constraints), and `all` (`default` + `creative`).
 > ### Measurement conditions (read first — every number below depends on these)
 >
 > * **Only same-session A/B ratios are load-bearing.** This gfx950
->   auto-clocks within roughly **±25-30%** (no clock-lock is available on this
+>   auto-clocks **widely** (no clock-lock is available on this
 >   node), so absolute microsecond values drift run-to-run and **cross-session
 >   absolute ms are NOT comparable**. Every ratio in the tables below is a
 >   `baseline_us / ck_us` computed from launches timed back-to-back in the
@@ -378,7 +378,7 @@ first; `resolved_lib_rocm_version()==(7,2)`) with the parity-harness
 methodology (same `--attempts 30 --warmup 10`, same-session HIP-event
 timer/stream), median of 3 same-session runs, all bit-accurate (`max_abs`
 within fp16/bf16 ULP — bf16 ≤ 1.6e-2, fp16 ≤ 2.0e-3). Absolute `us` are from
-one session and are **not** cross-session comparable (±25-30% auto-clock); the
+one session and are **not** cross-session comparable (auto-clock swings widely); the
 ratio columns are the load-bearing numbers.
 
 **vs torch SDPA FLASH** (the baseline the K-single-buffer occupancy lever was

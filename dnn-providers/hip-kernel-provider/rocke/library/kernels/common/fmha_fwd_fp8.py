@@ -24,7 +24,7 @@ from rocke.helpers.mfma_attention import (
     MFMA_ATTN_BLOCK_M,
     mfma_attention_fwd_inner_body,
 )
-from rocke.helpers.spec import kernel_name_join
+from rocke.helpers.spec import kernel_name_join, require_annotated_bool_fields
 from ._fmha_common import FmhaCommonSpec, FmhaKernelBuilder, validate_common_spec
 
 
@@ -68,6 +68,10 @@ class FmhaFwdFp8Spec:
     # median of 5). ``None`` keeps the LLVM heuristic.
     waves_per_eu: Optional[int] = 4
     name: str = "rocke_fmha_fwd_fp8"
+
+    def __post_init__(self) -> None:
+        # Every flag changes the kernel: refuse a truthy non-bool such as "false".
+        require_annotated_bool_fields(self)
 
     def kernel_name(self) -> str:
         s = self.common.shape
