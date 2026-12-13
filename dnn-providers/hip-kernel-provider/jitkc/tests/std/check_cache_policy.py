@@ -33,6 +33,7 @@ DESC = os.path.join(HERE, "cache_policy", "cache_policy.jitkcd.json")
 LLVM_BIN = os.path.join(os.environ.get("ROCM_PATH", "/opt/rocm"), "lib", "llvm", "bin")
 # Every target std.target has facts for (tests/std/check_std.py's list).
 TARGETS = [
+    "gfx906",
     "gfx908",
     "gfx90a",
     "gfx942",
@@ -53,6 +54,7 @@ TARGETS = [
     "gfx12-generic",
 ]
 GEN = {
+    "gfx906": "gfx9",
     "gfx908": "gfx9",
     "gfx90a": "gfx9",
     "gfx942": "gfx940",
@@ -194,7 +196,8 @@ def main():
             kinds = {}
             for k, m in ops:
                 kinds.setdefault(k, []).append(m)
-            cdna = g in ("gfx9", "gfx940")
+            # LDS DMA where std.target has it: CDNA (gfx906 has the gfx9 bits and no DMA in std)
+            cdna = g in ("gfx9", "gfx940") and t != "gfx906"
             gload = kinds.get("gload", [None])[0]
             # the reference store, plus on CDNA the policy-free store of the LDS results
             gstores = sorted(kinds.get("gstore", []))

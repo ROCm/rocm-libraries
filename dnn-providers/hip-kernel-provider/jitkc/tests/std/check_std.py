@@ -6,7 +6,7 @@
   python3 tests/std/check_std.py <jitkc>
 
 1. Compile matrix: every std self-test (tests/std/selftest/*.jitkcd.json) and every kernel written on std
-   blocks (tests/kernels: rows_bwd, gemm_blocks, gemm_sched, rows_quant) on 18 table targets (TARGETS): each must compile or
+   blocks (tests/kernels: rows_bwd, gemm_blocks, gemm_sched, rows_quant) on 19 table targets (TARGETS): each must compile or
    decline cleanly (status "unsupported", a jitkc.require or constraint), never fail to generate / compile.
 2. Negative tests (unsupported conversions and fail-closed rules): tests/std/negative/*.jitkc must fail at generation with the
    message named on its "Expected:" header line, on the header's "Target:" (default gfx1151).
@@ -21,6 +21,7 @@ OUT = os.path.join(
     tempfile.mkdtemp(prefix="jitkc-check-std-"), "k"
 )  # compile outputs (overwritten per case)
 TARGETS = [
+    "gfx906",
     "gfx90a",
     "gfx942",
     "gfx950",

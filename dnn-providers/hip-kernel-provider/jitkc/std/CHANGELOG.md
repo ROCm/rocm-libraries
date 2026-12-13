@@ -5,6 +5,9 @@ One line per API change: `[major|minor|patch] module: change`. The library versi
 
 ## Unreleased
 
+- [minor] target (6): `facts()` on gfx906 (GCN5): arch `"gcn5"`, mma `"dot"`, `has_fdot2`, the gfx9 cache-policy
+  bits, no LDS DMA (std.buffer's DMA path stays CDNA-only); labels in the header (Vega ISA reference, compiler).
+  tests/std/check_std.py and check_cache_policy.py cover gfx906. Code objects for other targets are unchanged.
 - [minor] lds (8): 16-byte accesses on 8-byte-aligned rows. Where the target's LDS model has `read2_b64` /
   `write2_b64` (CDNA), `layout_prices` prices a 16-byte access on a layout whose rows are 8-byte aligned as the
   compiler's split into one ds_read2_b64 / ds_write2_b64 (entry `split = {addrs, cycles}`: the high half and the two
