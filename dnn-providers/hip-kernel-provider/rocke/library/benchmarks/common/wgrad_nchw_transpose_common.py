@@ -117,7 +117,7 @@ def nhwc_combos(shape: Shape, arch: str, args) -> Tuple[list, list]:
         _WARP_MN,
         _WARP_TILE_MN,
         WgradCombo,
-        _sample_combos,
+        sample_combos as _sample_combos,
         _wgrad_exact_tile_combos,
     )
 
