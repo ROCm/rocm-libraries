@@ -64,6 +64,24 @@ def dynamic_tags(data):
     return tags
 
 
+def string_sections(data):
+    """[(name, bytes)] of the sections that hold text: string tables (SHT_STRTAB), notes (SHT_NOTE: the kernel
+    metadata), .comment and the DWARF string sections. The absolute-path pattern is matched there only: code and
+    data bytes can read as "/xY/z" by chance (a bf16 conv's .text did)."""
+    (shoff,) = struct.unpack_from("<Q", data, 0x28)
+    shentsize, shnum, shstrndx = struct.unpack_from("<HHH", data, 0x3A)
+    hdrs = [
+        struct.unpack_from("<IIQQQQ", data, shoff + i * shentsize) for i in range(shnum)
+    ]
+    stro = hdrs[shstrndx][4]
+    out = []
+    for name_off, typ, _flags, _addr, off, size in hdrs:
+        name = data[stro + name_off : data.index(b"\0", stro + name_off)].decode()
+        if typ in (3, 7) or name in (".comment", ".debug_str", ".debug_line_str"):
+            out.append((name, data[off : off + size]))
+    return out
+
+
 def problems(data):
     """What makes a code object name a build-machine path (empty: nothing)."""
     out = []
@@ -77,13 +95,33 @@ def problems(data):
     for p in PREFIXES:
         if len(p) > 1 and p in data:
             out.append("SDK prefix %r" % p.decode(errors="replace"))
-    for m in ABS_POSIX.finditer(data):
-        out.append("absolute path %r" % m.group(0)[:80].decode(errors="replace"))
-        break
-    for m in ABS_WIN.finditer(data):
-        out.append("absolute path %r" % m.group(0)[:80].decode(errors="replace"))
-        break
+    for name, body in string_sections(data):
+        for pattern in (ABS_POSIX, ABS_WIN):
+            m = pattern.search(body)
+            if m:
+                out.append(
+                    "absolute path %r in %s"
+                    % (m.group(0)[:80].decode(errors="replace"), name)
+                )
     return out
+
+
+def plant(data, section, text):
+    """data with the start of a section's contents overwritten by text (NUL-terminated)."""
+    (shoff,) = struct.unpack_from("<Q", data, 0x28)
+    shentsize, shnum, shstrndx = struct.unpack_from("<HHH", data, 0x3A)
+    hdrs = [
+        struct.unpack_from("<IIQQQQ", data, shoff + i * shentsize) for i in range(shnum)
+    ]
+    stro = hdrs[shstrndx][4]
+    for name_off, _typ, _flags, _addr, off, size in hdrs:
+        if (
+            data[stro + name_off : data.index(b"\0", stro + name_off)].decode()
+            == section
+        ):
+            assert len(text) + 1 <= size, (section, size)
+            return data[:off] + text + b"\0" + data[off + len(text) + 1 :]
+    raise KeyError(section)
 
 
 def jitkc(*args):
@@ -156,9 +194,15 @@ if objects:
         "DT_RUNPATH" in problems(bytes(planted)),
         problems(bytes(planted)),
     )
-    for s in (b"/opt/rocm/lib/llvm/lib", b"C:\\rocm\\lib", b"/home/someone/x"):
-        p = problems(bytes(data) + b"\0" + s + b"\0")
-        check("self-test: a planted %r fails" % s.decode(), p != [], p)
+    for s in (b"/opt/rocm/lib/llvm/lib", b"C:\\rocm\\lib"):
+        for sec in (".comment", ".dynstr"):
+            p = problems(plant(bytes(data), sec, s))
+            check("self-test: %r planted in %s fails" % (s.decode(), sec), p != [], p)
+    p = problems(bytes(data) + b"\0/home/someone/x\0")
+    check("self-test: '/home' anywhere in the file fails", p != [], p)
+    # Code bytes can read as a path ("/oH5/a" in a bf16 depthwise conv's .text on gfx1151): not reported.
+    p = problems(plant(bytes(data), ".text", b"/oH5/a"))
+    check("self-test: path-like bytes in .text pass", p == [], p)
     if PREFIXES:
         p = problems(bytes(data) + b"\0" + PREFIXES[0] + b"\0")
         check("self-test: the SDK prefix fails", any("SDK prefix" in x for x in p), p)
