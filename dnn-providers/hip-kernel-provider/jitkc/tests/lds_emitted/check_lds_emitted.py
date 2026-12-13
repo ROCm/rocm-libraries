@@ -26,8 +26,9 @@ the target's model (std/target.lua, LDS block). --report also checks every addre
 allocation (.group_segment_fixed_size): an address outside it is an evaluator error, never priced.
 Unit tests of the evaluator on hand-written ISA: tests/lds_emitted/test_evaluator.py.
 
-The gate compiles tests/lds_emitted/lds_emitted.jitkc (std.lds layouts "auto" and "pad8", two tile shapes) for
-every target with both an LDS model row and a matrix atom. Its note "lds_emitted" lists every access std.lds
+The gate compiles tests/lds_emitted/lds_emitted.jitkc (std.lds layouts "auto" and "pad8", two tile shapes; "pad4",
+whose 16-byte stores are split into ds_write2_b64, where the model has that class) for every target with both an
+LDS model row and a matrix atom. Its note "lds_emitted" lists every access std.lds
 priced (std.lds.layout_prices: class, cycles, per-lane addresses at buffer 0, the partner of a pair). Checks:
   (a) form: an emitted ds instruction (or one offset of a read2 / write2) has exactly those per-lane addresses and
       the class std.lds priced, and the two offsets of every emitted ds_read2_b64 / ds_read2st64_b64 /
@@ -70,6 +71,9 @@ CONFIGS = [
     {"layout": "pad8", "rows": 32, "cols": 64},
     {"layout": "auto", "rows": 64, "cols": 32},
     {"layout": "pad8", "rows": 64, "cols": 32},
+    # 8-byte padding: every 16-byte store is one ds_write2_b64 (targets whose model has write2_b64: CDNA)
+    {"layout": "pad4", "rows": 32, "cols": 64, "needs": "write2_b64"},
+    {"layout": "pad4", "rows": 64, "cols": 32, "needs": "write2_b64"},
 ]
 M32 = 0xFFFFFFFF
 M64 = (1 << 64) - 1
@@ -1954,6 +1958,9 @@ def gate(jitkc):
     with tempfile.TemporaryDirectory(prefix="jitkc-lds-emitted-") as td:
         for t in TARGETS:
             for k in CONFIGS:
+                if k.get("needs") and k["needs"] not in models.get(t, {}):
+                    continue
+                k = {x: v for x, v in k.items() if x != "needs"}
                 e, g = check_one(models, jitkc, t, k, td, log)
                 errors += e
                 gaps += g

@@ -3,7 +3,8 @@
 
 # The accesses std.lds prices, as the compiler emits them (tests/lds_emitted/check_lds_emitted.py, CPU only).
 # One wave stages a rows x cols f16 tile through std.lds.copy_plan into a layout (knob layout: "auto" = derived
-# from the target's LDS model for the accesses below, "pad8" = std.block.gemm's default pad of 8 elements), then
+# from the target's LDS model for the accesses below, "pad8" = std.block.gemm's default pad of 8 elements, "pad4" =
+# 8-byte padding, on which each 16-byte store is one ds_write2_b64 (CDNA: priced as that pair)), then
 # reads every std.mma f16 fragment of it with Layout:load_frag and stores them to `o`. The note "lds_emitted"
 # records what std.lds.layout_prices priced: the layout, and per access (op, class, cycles, per-lane byte addresses
 # at buffer 0, the partner of a pair) the copy stores and every fragment read (rows block i, K step kk). The checker evaluates the
@@ -20,7 +21,7 @@ code:
   local cpa = {rows = ROWS, cols = COLS, vec = 8, threads = WS}
   local frag = lds.frag_access(W)
   local spec = {rows = ROWS, cols = COLS, elem = "f16", accesses = {frag, lds.copy_access(cpa)}}
-  if knob.layout == "auto" then spec.swizzle = "auto" else spec.pad = 8 end
+  if knob.layout == "auto" then spec.swizzle = "auto" elseif knob.layout == "pad4" then spec.pad = 4 else spec.pad = 8 end
   local L = lds.layout(spec)
   local f = {cols = L.cols, pad = L.pad, vec = L.vec, rows_per_key = L.rpk}
 
@@ -47,11 +48,25 @@ code:
     end
   end
   local priced = {}
-  for n, x in ipairs(lds.layout_prices(f, "f16", accs)) do
-    local addrs = {}
-    for lane = 1, WS do addrs[lane] = x.addrs[lane] or -1 end
-    priced[n] = {tag = tags[n], op = x.op, cls = x.cls, cycles = x.cycles, addrs = addrs,
-                 pair = x.pair and tags[x.pair] or "", pair_cycles = x.pair_cycles or -1}
+  local prices = lds.layout_prices(f, "f16", accs)
+  jitkc.require(prices ~= nil, "lds_emitted: the layout does not fit this target's LDS model (pad4: CDNA only)")
+  for n, x in ipairs(prices) do
+    local function lanes(a)
+      local out = {}
+      for lane = 1, WS do out[lane] = a[lane] or -1 end
+      return out
+    end
+    if x.split then
+      -- a 16-byte access split into the two halves of one ds_read2_b64 / ds_write2_b64: one entry per half, paired
+      local t0, t1 = tags[n] .. ".lo", tags[n] .. ".hi"
+      priced[#priced + 1] = {tag = t0, op = x.op, cls = x.cls, cycles = x.split.cycles[1], addrs = lanes(x.addrs),
+                             pair = t1, pair_cycles = x.cycles}
+      priced[#priced + 1] = {tag = t1, op = x.op, cls = x.cls, cycles = x.split.cycles[2], addrs = lanes(x.split.addrs),
+                             pair = t0, pair_cycles = x.cycles}
+    else
+      priced[#priced + 1] = {tag = tags[n], op = x.op, cls = x.cls, cycles = x.cycles, addrs = lanes(x.addrs),
+                             pair = x.pair and tags[x.pair] or "", pair_cycles = x.pair_cycles or -1}
+    end
   end
   local d = L.derived or {}
   jitkc.note("lds_emitted", {target = target.name, wave = WS, layout = knob.layout, rows = ROWS, cols = COLS,
@@ -62,7 +77,7 @@ code:
   local t = L:alloc("f16")
   local cp = lds.copy_plan{rows = ROWS, cols = COLS, vec = 8, threads = WS, tid = tid}
   local regs = cp:load_global(a, 0, COLS, 0, "vec<f16,8>")
-  cp:store(t, L, 0, regs)
+  cp:store(t, L, 0, regs, knob.layout == "pad4" and 8 or nil)   -- pad4: rows 8-byte aligned
   jitkc.barrier("lds")
   local ln = W:lanes(tid)
   local fa = L:frag_base(W, ln, 0)

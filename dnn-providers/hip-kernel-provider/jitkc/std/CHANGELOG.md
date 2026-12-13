@@ -5,6 +5,16 @@ One line per API change: `[major|minor|patch] module: change`. The library versi
 
 ## Unreleased
 
+- [minor] lds (8): 16-byte accesses on 8-byte-aligned rows. Where the target's LDS model has `read2_b64` /
+  `write2_b64` (CDNA), `layout_prices` prices a 16-byte access on a layout whose rows are 8-byte aligned as the
+  compiler's split into one ds_read2_b64 / ds_write2_b64 (entry `split = {addrs, cycles}`: the high half and the two
+  passes; `cycles` the pair, at least its floor); elsewhere it does not fit, as before. `derive` adds the pads of an
+  odd multiple of 8 bytes as candidates after all others (chosen only when strictly cheaper: an 8-byte fragment read
+  is conflict-free at a row pitch of 8 x odd bytes and a write2_b64 costs the b128 floor) and returns `align = 8` for
+  such a layout; `Layout:load_frag` and `copy_plan` stores declare that alignment (`L.max_align`). New
+  `layout_align(fields, elem_bytes)`. Layouts that do not use `swizzle = "auto"` are unchanged; a derived layout
+  changes where an 8-byte pad prices cheaper (CDNA f16 tiles with paired fragment reads: `std.block.gemm`
+  `lds = "auto"` on gfx908 / gfx90a / gfx942 / gfx950).
 - [minor] block.gemm (3), sched, target, mfma: the hot-loop schedule on every CDNA target. `sched = "auto"` gives the
   main loop hints on gfx908, gfx90a, gfx942 and gfx950 from 1024 MMA issue cycles per wave and K tile (every measured
   configuration there 0.98-1.42x of no hints); never on RDNA. std.sched.hotloop counts paired fragment reads in units
