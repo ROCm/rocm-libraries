@@ -37,12 +37,14 @@
 #include "stinkytofu/core/PassManager.hpp"
 #include "stinkytofu/hardware/HWModel.hpp"
 #include "stinkytofu/ir/asm/StinkyModifiers.hpp"
+#include "stinkytofu/ir/logical/LogicalInstructions.hpp"
 #include "stinkytofu/support/Casting.hpp"
 #include "stinkytofu/transforms/asm/BuildDefUseChain.hpp"
 #include "stinkytofu/transforms/asm/InsertClusterBarrierPass.hpp"
 #include "stinkytofu/transforms/asm/InsertWaitAluPass.hpp"
 #include "stinkytofu/transforms/asm/StinkyDAGSchedulerPass.hpp"
 #include "stinkytofu/transforms/asm/StinkyMergeBarrierPass.hpp"
+#include "stinkytofu/transforms/logical/ToStinkyAsmPass.hpp"
 #include "transforms/asm/dag/RegionDAG.hpp"
 
 using namespace stinkytofu;
@@ -3939,6 +3941,53 @@ TEST_F(DAGSchedulerPassTest, DsSpread_SkipsARegionWhoseLoadsAreAllMarkedNoDsSpre
     EXPECT_NE(shapes[Spread], shapes[Off]) << shapes[Spread];
     EXPECT_EQ(shapes[AllMarked], shapes[Off]) << shapes[AllMarked];
     EXPECT_EQ(shapes[OneUnmarked], shapes[Spread]) << shapes[OneUnmarked];
+}
+
+// Logical lowering: ToStinkyAsmPass marks a noDsSpread ds_load_b192 and then splits it (gfx1250
+// has no b192 encoding) into a ds_load_b128 + ds_load_b64. Both halves must keep the mark;
+// otherwise every unmarked half keeps DsSpread on for the whole region.
+TEST_F(DAGSchedulerPassTest, DsSpread_SkipsARegionOfNoDsSpreadB192LoadsSplitByLogicalLowering) {
+    enum Variant { Off, Spread, Marked };
+    std::string shapes[3];
+    for (int v = Off; v <= Marked; ++v) {
+        SetUp();
+        for (int i = 0; i < 8; i++) {
+            LogicalInstruction* ds = DSLoadB192(StinkyRegister("v", 600 + i * 6, 6),
+                                                StinkyRegister("v", 80, 1));
+            ds->noDsSpread = v == Marked;
+            bb->appendIR(static_cast<IRBase*>(ds));
+        }
+        for (int i = 0; i < 48; i++) createWmmaF32_16x16x16_bf16(8 * (i % 8), 100 + 8 * i);
+        {
+            PassManager pm;
+            pm.setGemmTileConfig(config);
+            pm.addPass(createToStinkyAsmPass());
+            pm.run(*func);
+        }
+        int dsLoads = 0;
+        for (IRBase& ir : *bb) {
+            auto* inst = dyn_cast<StinkyInstruction>(&ir);
+            ASSERT_NE(inst, nullptr) << "logical instruction left after lowering";
+            const std::string m = inst->getHwInstDesc()->mnemonic;
+            if (m.rfind("ds_load", 0) != 0) continue;
+            ASSERT_NE(m, "ds_load_b192");
+            EXPECT_EQ(inst->getModifier<NoDsSpreadData>() != nullptr, v == Marked) << m;
+            inst->addSrcReg(StinkyRegister(RegType::LDS, ++dsLoads, 1));
+        }
+        ASSERT_EQ(dsLoads, 16);
+        PassContext ctx;
+        ctx.setGemmTileConfig(config);
+        PassFeatureConfig pfc;
+        pfc.loopConfig.unrollGemm = true;
+        pfc.dagFeatures.dsReadQueueDepth = 16;
+        pfc.dagFeatures.wmmaQueueCoverCycles = 16;
+        pfc.dagFeatures.dsSpread = v != Off;
+        ctx.setPassFeatureConfig(pfc);
+        pass->run(*func, ctx, am);
+        shapes[v] = wdShape(mnemonicSequence(*bb));
+    }
+    EXPECT_NE(shapes[Spread], shapes[Off]) << shapes[Spread];
+    EXPECT_EQ(shapes[Marked], shapes[Off]) << shapes[Marked];
 }
 
 // The plan counts WMMA positions in program order, so the scheduler must issue the WMMAs in that
