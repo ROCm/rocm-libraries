@@ -6116,6 +6116,14 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # Add a label at the end of the asm for indexing.
     module.add(Label("ASM_End", "The end of the kernel"))
 
+    # gfx1250: a v_nop must follow every tensor op, plus a second one before s_wait_alu /
+    # s_delay_alu / s_set_vgpr_msb. StinkyTofu places them for other kernels; this path skips
+    # it, so put both after each tensor op of the final stream.
+    module.setParent()
+    for item in module.flatitems():
+      if isinstance(item, (TensorLoadToLds, TensorStoreFromLds)):
+        item.parent.add(VNop(2, "required after a tensor op"), item.parent.findIndex(item) + 1)
+
     moduleKernelBody.addBody(module)
     self.checkResources(kernel, moduleKernelBody) # check resource available or not
     self.applyOverflowVerdict(kernel, moduleKernelBody)
@@ -8484,6 +8492,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # - workgroup cluster: staggerU offsets each WG's K start so WGs sharing the
     #   same B never request the same address at the same time, which defeats
     #   cross-WG multicast. Disable stagger so K phases stay aligned.
+    # - PAP with TDM, ReuseAcrossPersistent, PrefetchGL2, A2AGemm
     self.states.staggerUCode = True
     if self.states.tailloopInNll or \
        not kernel["BufferLoad"] or \
@@ -8491,7 +8500,11 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         hasMx and isgfx950) or \
        disableStaggerForMxPap or \
        kernel["UseSubtileImpl"] or \
-       clusterEnabled(kernel["ClusterDim"]):
+       clusterEnabled(kernel["ClusterDim"]) or \
+       (kernel["PrefetchAcrossPersistent"] and kernel["TDMInst"] == 3) or \
+       kernel.get("ReuseAcrossPersistent", 0) or \
+       kernel["PrefetchGL2"] > 0 or \
+       kernel["ProblemType"]["FusedA2A"] == "A2AGemm":
       self.states.staggerUCode = False
     
     self.states.tailloopInNllmaxUnit = 1
@@ -10903,6 +10916,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       # - no staggerUCode
       # - TLUA false for A, TLUB false for B
       # - numSgprGlobalReadIncs is 1
+      # - the tensor's unroll dimension is not mirrored
       # - the MX scale layout is not swizzled: a swizzled (HostPreSwizzle /
       #   InMemorySwizzle) scale block advances by Size{tile}/MXBlockFree *
       #   DepthU/MXBlock*bpe per unroll step (MXBlockFree=1 is 1D; see
@@ -10916,27 +10930,29 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       #   increments, the paired selects, the StreamK K-offset, the HalfPLR mask)
       mxSwizzledScale = kernel.get("MXScaleFormat", "NoSwizzle") in ("InMemorySwizzle", "HostPreSwizzle") \
                         and not kernel["UseSubtileImpl"]
+      unrollDim = kernel["ProblemType"]["IndicesSummation"][self.states.unrollIdx]
+      unrollMirrored = lambda tc: unrollDim in kernel["ProblemType"]["MirrorDims%s" % tc]
       if isPersistent(kernel) and (not self.states.staggerUCode) and not self.tdmSeparateABDescriptors(kernel):
         if kernel["ProblemType"]["TLUA"] == False:
-          if self.states.a.numSgprGlobalReadIncs == 1:
+          if self.states.a.numSgprGlobalReadIncs == 1 and not unrollMirrored("A"):
             # use const GR Inc
             self.states.a.useConstSgprGlobalReadIncs = True
             # do not allocate GRInc sgpr
             self.states.a.numSgprGlobalReadIncs = 0
           if kernel["ProblemType"]["MXBlockA"] and not mxSwizzledScale:
-            if self.states.mxsa.numSgprGlobalReadIncs == 1:
+            if self.states.mxsa.numSgprGlobalReadIncs == 1 and not unrollMirrored("MXSA"):
               # use const GR Inc
               self.states.mxsa.useConstSgprGlobalReadIncs = True
               # do not allocate GRInc sgpr
               self.states.mxsa.numSgprGlobalReadIncs = 0
         if kernel["ProblemType"]["TLUB"] == False:
-          if self.states.b.numSgprGlobalReadIncs == 1:
+          if self.states.b.numSgprGlobalReadIncs == 1 and not unrollMirrored("B"):
             # use const GR Inc
             self.states.b.useConstSgprGlobalReadIncs = True
             # do not allocate GRInc sgpr
             self.states.b.numSgprGlobalReadIncs = 0
           if kernel["ProblemType"]["MXBlockB"] and not mxSwizzledScale:
-            if self.states.mxsb.numSgprGlobalReadIncs == 1:
+            if self.states.mxsb.numSgprGlobalReadIncs == 1 and not unrollMirrored("MXSB"):
               # use const GR Inc
               self.states.mxsb.useConstSgprGlobalReadIncs = True
               # do not allocate GRInc sgpr
