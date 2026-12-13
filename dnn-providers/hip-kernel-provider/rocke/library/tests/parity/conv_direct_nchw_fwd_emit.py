@@ -17,9 +17,9 @@ from kernels.common.conv_direct_nchw_fwd import (
 from _emit_common import run_emit
 
 
-def _p(KH, KW, stride, PAD, dtype="fp16", groups=1, dil=1, W=32):
+def _p(KH, KW, stride, PAD, dtype="fp16", groups=1, dil=1, W=32, N=2):
     return DirectConvProblem(
-        N=2,
+        N=N,
         H=32,
         W=W,
         groups=groups,
@@ -101,6 +101,9 @@ _CONFIGS = [
     dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", waves_m=-1),
     # 24: rejected by both engines: wave_size 0.
     dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", wave_size=0),
+    # 25: rejected by both engines: N 16384 makes X 2 GiB, past the
+    # masked-access offset (the operand-size refusal).
+    dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", N=16384),
 ]
 
 
@@ -113,7 +116,7 @@ def _spec(idx: int):
     stride = cfg.pop("stride")
     PAD = cfg.pop("PAD")
     dtype = cfg.pop("dtype")
-    over = {k: cfg.pop(k) for k in ("groups", "dil", "W") if k in cfg}
+    over = {k: cfg.pop(k) for k in ("groups", "dil", "W", "N") if k in cfg}
     p = _p(KH, KW, stride, PAD, dtype, **over)
     return DirectNchwFwdSpec(problem=p, **cfg), "gfx950"
 

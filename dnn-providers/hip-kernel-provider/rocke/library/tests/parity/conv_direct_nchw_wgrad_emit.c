@@ -189,6 +189,11 @@ static int make_cfg(int idx, rocke_direct_nchw_wgrad_spec_t* spec)
         spec->problem = make_problem(3, 3, 1, 1, "fp16");
         spec->waves_m = -1;
         break;
+    case 31: /* rejected by both engines: N 16384 makes X 2 GiB, past the
+              * masked-access offset (the operand-size refusal) */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->problem.N = 16384;
+        break;
     default:
         return -1;
     }

@@ -4,8 +4,9 @@
 
 Each family's validator must refuse what its kernel cannot compute -- with a
 reason, never an exception: a problem outside the family (groups, dtype,
-dilation, stride, an unaligned width) and a knob below 1 (every tile, wave and
-chunk knob divides somewhere in the derived geometry). The C++ twins refuse
+dilation, stride, an unaligned width), a knob below 1 (every tile, wave and
+chunk knob divides somewhere in the derived geometry) and an operand that
+reaches the masked-access offset. The C++ twins refuse
 the same configs; ``tests/parity/conv_direct_nchw_*_emit.{c,py}`` pin that
 both engines agree (a SIGFPE there reads as a CRASH, not a refusal).
 
@@ -131,3 +132,16 @@ def test_check_positive_refuses_anything_but_a_positive_int(bad):
     with pytest.raises(ValueError, match="must be a positive integer"):
         check_positive(tile=bad)
     check_positive(tile=1, ck=32)
+
+
+@pytest.mark.parametrize("family", sorted(_FAMILIES))
+def test_an_operand_past_the_masked_access_offset_is_refused(family):
+    # Masked accesses are redirected to a fixed byte offset past every
+    # operand, so an operand reaching it would read or write real data:
+    # N 16384 makes X 2 GiB. Half that fits, so the size is the reason.
+    _, is_valid, variant = _FAMILIES[family]
+    spec = _spec(family, _problem(N=16384))
+    ok, why = is_valid(spec, _ARCH)
+    assert not ok and "must fit below the masked" in why, why
+    assert validate_direct_spec(variant, spec, _ARCH) == (False, why)
+    assert is_valid(_spec(family, _problem(N=8192)), _ARCH) == (True, "ok")
