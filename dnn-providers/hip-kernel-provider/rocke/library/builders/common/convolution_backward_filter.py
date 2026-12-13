@@ -70,6 +70,14 @@ import json
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
+from builders.common._conv_aot_common import (
+    INT32_MAX as _INT32_MAX,
+    MAX_BLOCK_THREADS as _MAX_BLOCK_THREADS,
+    MAX_GRID_DIM as _MAX_GRID_DIM,
+    fits_i32 as _fits_i32,
+    fnv1a64,
+    grid_reason as _grid_reason,
+)
 from dispatch.grouped_convolution import (
     DEFAULT_LLVM_FLAVORS_BY_DIRECTION,
     ConvGroupedRequest,
@@ -89,10 +97,6 @@ from kernels.common.conv_wgrad_workspace_reduce import (
 from rocke.core.ir import KernelDef
 
 _ARCH = "gfx950"
-_INT32_MAX = (1 << 31) - 1
-#: Grid y and z, and every axis of the direct compute grids.
-_MAX_GRID_DIM = 65535
-_MAX_BLOCK_THREADS = 1024
 _WAVE_SIZE = 64
 _DTYPES = ("fp16", "bf16")
 #: ``KernelIdentity.stable_hash()`` is a SHA-1 hex digest.
@@ -1408,10 +1412,6 @@ PLAN_ABI_CODES = {
 }
 PLAN_BUFFER_CODES = {None: -1, BUFFER_DY: 0, BUFFER_X: 1, BUFFER_DW: 2, BUFFER_WS: 3}
 
-_FNV_OFFSET = 0xCBF29CE484222325
-_FNV_PRIME = 0x100000001B3
-_U64 = (1 << 64) - 1
-
 
 @dataclass(frozen=True)
 class Gfx950ConvWgradStep:
@@ -1506,11 +1506,7 @@ class Gfx950ConvWgradPlan:
 
     def digest(self) -> int:
         """FNV-1a 64 over :meth:`serialize`, each value as 8 little-endian bytes."""
-        h = _FNV_OFFSET
-        for value in self.serialize():
-            for byte in (value & _U64).to_bytes(8, "little"):
-                h = ((h ^ byte) * _FNV_PRIME) & _U64
-        return h
+        return fnv1a64(self.serialize())
 
 
 def gfx950_conv_wgrad_aot_step_signature(abi: str, dtype: str) -> list[dict]:
@@ -1537,38 +1533,12 @@ def gfx950_conv_wgrad_aot_step_signature(abi: str, dtype: str) -> list[dict]:
     raise ValueError(f"unknown step ABI {abi!r}")
 
 
-def _fits_i32(values) -> bool:
-    return all(-_INT32_MAX - 1 <= v <= _INT32_MAX for v in values)
-
-
 def _launch_values(conv_args, bytes_: tuple[int, int, int], **extra) -> tuple:
     """``ConvArgs.to_launch_values`` past the operands and their sizes, as
     ``(name, value)`` pairs in ABI order."""
     values = conv_args.to_launch_values(0, 0, 0, *bytes_, **extra)
     names = [name for name, _ in conv_args.arg_names()]
     return tuple((name, values[name]) for name in names[6:])
-
-
-_UINT32_MAX = 0xFFFFFFFF
-
-
-def _grid_reason(grid, block: int, x_cap: int) -> str:
-    """Why a ``grid`` of ``block``-thread workgroups cannot launch, or ``""``."""
-    if not 1 <= block <= _MAX_BLOCK_THREADS:
-        return f"block of {block} threads exceeds {_MAX_BLOCK_THREADS}"
-    if min(grid) < 1:
-        return f"empty grid {grid}"
-    if grid[0] > x_cap:
-        return f"grid x = {grid[0]} exceeds {x_cap}"
-    # The launch's x extent in work-items (blocks times threads) is a 32-bit
-    # quantity: a wide per-channel fold stays under the block-count cap and
-    # still overflows it.
-    if grid[0] * block > _UINT32_MAX:
-        return f"grid x = {grid[0]} blocks of {block} threads exceed 2^32 work-items"
-    for axis, extent in zip("yz", grid[1:]):
-        if extent > _MAX_GRID_DIM:
-            return f"grid {axis} = {extent} exceeds {_MAX_GRID_DIM}"
-    return ""
 
 
 def gfx950_conv_wgrad_aot_split_k(

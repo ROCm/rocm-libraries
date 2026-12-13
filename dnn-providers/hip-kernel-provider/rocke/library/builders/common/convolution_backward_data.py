@@ -53,6 +53,14 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import ClassVar
 
+from builders.common._conv_aot_common import (
+    INT32_MAX as _INT32_MAX,
+    MAX_BLOCK_THREADS as _MAX_BLOCK_THREADS,
+    MAX_GRID_DIM as _MAX_GRID_DIM,
+    fits_i32 as _fits_i32,
+    fnv1a64,
+    grid_reason as _grid_reason,
+)
 from dispatch.grouped_convolution import DEFAULT_LLVM_FLAVORS, ConvGroupedRequest
 from kernels.common import conv_direct_grouped as _direct
 from kernels.common import conv_implicit_gemm_dgrad as _dgrad
@@ -63,12 +71,6 @@ from rocke.core.arch import ArchTarget
 from rocke.core.ir import KernelDef
 from rocke.helpers.spec import require_bool
 
-_INT32_MAX = (1 << 31) - 1
-#: Grid y and z (and every axis of the direct compute grids, as for forward).
-_MAX_GRID_DIM = 65535
-#: A dispatch's x extent in work-items is 32-bit.
-_MAX_DISPATCH_ITEMS = (1 << 32) - 1
-_MAX_BLOCK_THREADS = 1024
 _DTYPES = ("fp16", "bf16")
 #: ``KernelIdentity.stable_hash()`` is a SHA-1 hex digest.
 _INSTANCE_ID_LENGTH = 40
@@ -1534,9 +1536,6 @@ _DIRECT_CONV_SPEC_ALGORITHMS = (
     "direct_dgrad_mfma_rtc",
     "direct_grouped_dgrad_fused",
 )
-_FNV_OFFSET = 0xCBF29CE484222325
-_FNV_PRIME = 0x100000001B3
-_U64 = (1 << 64) - 1
 
 
 @dataclass(frozen=True)
@@ -1619,11 +1618,7 @@ class ConvDgradAotPlan:
 
     def digest(self) -> int:
         """FNV-1a 64 over :meth:`serialize`, each value as 8 little-endian bytes."""
-        h = _FNV_OFFSET
-        for value in self.serialize():
-            for byte in (value & _U64).to_bytes(8, "little"):
-                h = ((h ^ byte) * _FNV_PRIME) & _U64
-        return h
+        return fnv1a64(self.serialize())
 
 
 def conv_dgrad_aot_step_signature(abi: str, dtype: str) -> list[dict]:
@@ -1660,10 +1655,6 @@ def conv_dgrad_aot_launch_problem(
     return replace(
         problem, Wi=folded.Wi, C=folded.C, X=folded.X, sW=folded.sW, pW=folded.pW
     )
-
-
-def _fits_i32(values) -> bool:
-    return all(-_INT32_MAX - 1 <= v <= _INT32_MAX for v in values)
 
 
 def _launch_values(conv_args, bytes_: tuple[int, int, int], **extra) -> tuple:
@@ -1739,20 +1730,6 @@ def _dx_fully_written(problem: ConvProblem, sub_gemms, patch: bool) -> bool:
         (sg.d_w_offset, sg.d_w_stride, sg.w_tilde_slice, width_w) for sg in sub_gemms
     ]
     return _covered(problem.Hi, rows) and _covered(problem.Wi, cols)
-
-
-def _grid_reason(grid, block: int, x_cap: int) -> str:
-    """Why a ``grid`` of ``block``-thread workgroups cannot launch, or ``""``."""
-    if not 1 <= block <= _MAX_BLOCK_THREADS:
-        return f"block of {block} threads exceeds {_MAX_BLOCK_THREADS}"
-    if min(grid) < 1:
-        return f"empty grid {grid}"
-    if grid[0] > x_cap or grid[0] * block > _MAX_DISPATCH_ITEMS:
-        return f"grid x = {grid[0]} exceeds {x_cap}"
-    for axis, extent in zip("yz", grid[1:]):
-        if extent > _MAX_GRID_DIM:
-            return f"grid {axis} = {extent} exceeds {_MAX_GRID_DIM}"
-    return ""
 
 
 def conv_dgrad_aot_batch_chunks(
