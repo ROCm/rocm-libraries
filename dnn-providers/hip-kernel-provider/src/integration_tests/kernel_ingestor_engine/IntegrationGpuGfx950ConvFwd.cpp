@@ -102,16 +102,6 @@ struct Variant
 /// Which of X, W and Y a graph stores packed NCHW (W as KCYX) rather than NHWC.
 using NchwOperands = std::array<bool, 3>;
 
-/// Packed strides of hipDNN [N, C, H, W] @p dims, NCHW when @p nchw and NHWC otherwise.
-std::vector<int64_t> packedStrides(const std::vector<int64_t>& dims, bool nchw)
-{
-    const auto c = dims[1];
-    const auto h = dims[2];
-    const auto w = dims[3];
-    return nchw ? std::vector<int64_t>{c * h * w, h * w, w, 1}
-                : std::vector<int64_t>{c * h * w, 1, w * c, c};
-}
-
 std::shared_ptr<Graph>
     buildConvGraph(DataType dtype, const ConvProblem& problem = {}, const NchwOperands& nchw = {})
 {

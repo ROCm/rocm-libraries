@@ -108,6 +108,17 @@ inline std::filesystem::path winnerShardPath(const std::string& engineName, cons
     return shards.empty() ? std::filesystem::path{} : shards.front();
 }
 
+/// Packed strides of hipDNN [N, C, H, W] @p dims: NCHW (a filter KCYX) when @p nchw,
+/// NHWC (a filter KYXC) otherwise.
+inline std::vector<int64_t> packedStrides(const std::vector<int64_t>& dims, bool nchw)
+{
+    const auto c = dims[1];
+    const auto h = dims[2];
+    const auto w = dims[3];
+    return nchw ? std::vector<int64_t>{c * h * w, h * w, w, 1}
+                : std::vector<int64_t>{c * h * w, 1, w * c, c};
+}
+
 namespace detail
 {
 

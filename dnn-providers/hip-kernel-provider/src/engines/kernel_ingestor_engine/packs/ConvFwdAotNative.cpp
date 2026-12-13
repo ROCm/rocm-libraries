@@ -391,14 +391,11 @@ std::optional<MatchedProblem> matchedFromBound(const MatchContext& context,
     const auto& v = *values;
     const conv::Problem problem{
         v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15], v[16]};
-    const auto layout = [](int64_t value) {
-        return value == static_cast<int64_t>(conv_aot::Layout::NCHW) ? conv_aot::Layout::NCHW
-                                                                     : conv_aot::Layout::NHWC;
-    };
-    return matchedOf(Binding{v[0], v[1], v[2]},
-                     problem,
-                     static_cast<data_objects::DataType>(v[17]),
-                     {layout(v[18]), layout(v[19]), layout(v[20])});
+    return matchedOf(
+        Binding{v[0], v[1], v[2]},
+        problem,
+        static_cast<data_objects::DataType>(v[17]),
+        {conv_aot::layoutOf(v[18]), conv_aot::layoutOf(v[19]), conv_aot::layoutOf(v[20])});
 }
 
 template <const Engine& E>
@@ -1634,9 +1631,9 @@ public:
         // The kernels address the NHWC copies of NCHW operands: the inputs are transposed
         // into them first and the output out of its copy last, all on the launch stream.
         const auto operands = conv_nchw::kernelOperands(staging, tensors, workspace);
-        conv_nchw::launchTransposes(convPrepared.transposes(), stream, true, tensors, workspace);
+        conv_nchw::launchInputTransposes(convPrepared.transposes(), stream, tensors, workspace);
         launchConv(convPrepared, stream, operands, workspace);
-        conv_nchw::launchTransposes(convPrepared.transposes(), stream, false, tensors, workspace);
+        conv_nchw::launchOutputTransposes(convPrepared.transposes(), stream, tensors, workspace);
     }
 
 private:

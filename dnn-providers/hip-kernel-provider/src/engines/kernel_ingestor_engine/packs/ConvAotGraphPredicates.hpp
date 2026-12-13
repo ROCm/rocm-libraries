@@ -41,6 +41,13 @@ enum class Layout : int64_t
     NCHW = 1,
 };
 
+/// The Layout a matcher's problem token recorded as @p value (static_cast<int64_t> of
+/// the enum); anything but NCHW reads as NHWC.
+inline Layout layoutOf(int64_t value)
+{
+    return value == static_cast<int64_t>(Layout::NCHW) ? Layout::NCHW : Layout::NHWC;
+}
+
 /// Whether @p tensor's hipDNN [N, C, H, W] dims are stored packed in @p layout (an
 /// activation as NHWC/NHWK or NCHW/NKHW, a filter [K, C/G, Y, X] as KYXC or KCYX), its
 /// 16-bit elements spanning less than 2^62 bytes.

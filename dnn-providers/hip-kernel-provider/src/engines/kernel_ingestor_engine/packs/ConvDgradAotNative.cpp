@@ -9,9 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
-#include <map>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -42,6 +40,7 @@
 #include "engines/kernel_ingestor_engine/packs/ConvAotGraphPredicates.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvDgradAotGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwTranspose.hpp"
+#include "engines/kernel_ingestor_engine/packs/HelperRegistry.hpp"
 
 /// @file ConvDgradAotNative.cpp
 /// hipkernel:Gfx950ConvDgradAot, hipkernel:Gfx942ConvDgradAot and
@@ -299,15 +298,12 @@ std::optional<MatchedProblem>
     {
         return std::nullopt;
     }
-    const auto layout = [](int64_t value) {
-        return value == static_cast<int64_t>(conv_aot::Layout::NCHW) ? conv_aot::Layout::NCHW
-                                                                     : conv_aot::Layout::NHWC;
-    };
-    return MatchedProblem{Binding{v[0], v[1], v[2]},
-                          problem,
-                          *geometry,
-                          static_cast<data_objects::DataType>(v[17]),
-                          {layout(v[18]), layout(v[19]), layout(v[20])}};
+    return MatchedProblem{
+        Binding{v[0], v[1], v[2]},
+        problem,
+        *geometry,
+        static_cast<data_objects::DataType>(v[17]),
+        {conv_aot::layoutOf(v[18]), conv_aot::layoutOf(v[19]), conv_aot::layoutOf(v[20])}};
 }
 
 template <const Engine& E>
@@ -399,54 +395,9 @@ struct TableUploadKey
     }
 };
 
-/// Every helper kernel the engine has loaded, filed by its key (HelperKey,
-/// TableUploadKey). The kernel prepare hook files each one when the engine's shared state
-/// is built, which precedes any match and any dispatch; the MFMA matcher and the dispatch
-/// look their helpers up here, since no native hook sees the catalog. A key holding two
-/// different kernels is ambiguous and serves nothing.
-template <typename Key>
-class HelperRegistry
-{
-public:
-    void add(Key key, const KernelDefinition& kernel)
-    {
-        const std::lock_guard<std::mutex> lock(_mutex);
-        auto& entries = _helpers[std::move(key)];
-        for(auto& entry : entries)
-        {
-            if(entry.kernelId == kernel.kernelId)
-            {
-                entry = stripped(kernel);
-                return;
-            }
-        }
-        entries.push_back(stripped(kernel));
-    }
-
-    std::optional<KernelDefinition> find(const Key& key) const
-    {
-        const std::lock_guard<std::mutex> lock(_mutex);
-        const auto it = _helpers.find(key);
-        if(it == _helpers.end() || it->second.size() != 1)
-        {
-            return std::nullopt;
-        }
-        return it->second.front();
-    }
-
-private:
-    static KernelDefinition stripped(const KernelDefinition& kernel)
-    {
-        auto copy = kernel;
-        copy.prepared = nullptr;
-        copy.preparedBy = nullptr;
-        return copy;
-    }
-
-    mutable std::mutex _mutex;
-    std::map<Key, std::vector<KernelDefinition>> _helpers;
-};
-
+/// Every helper kernel the engine has loaded, filed by its key (HelperRegistry.hpp): the
+/// MFMA matcher looks its helpers up by HelperKey, the dispatch its table upload by
+/// TableUploadKey.
 HelperRegistry<HelperKey>& helperRegistry()
 {
     static HelperRegistry<HelperKey> s_registry;
@@ -1152,7 +1103,7 @@ public:
         // Every step below goes on the launch stream, so the plan stays stream-ordered.
         const auto stream = handle.getStream();
         // The NCHW inputs into their NHWC copies, ahead of every step that reads them.
-        conv_nchw::launchTransposes(dgradPrepared.transposes(), stream, true, tensors, workspace);
+        conv_nchw::launchInputTransposes(dgradPrepared.transposes(), stream, tensors, workspace);
         if(dgradPrepared.zeroDx())
         {
             // The records leave some dX rows or columns unwritten (a strided problem whose
@@ -1236,7 +1187,7 @@ public:
             }
         }
         // An NCHW dX out of its NHWC copy, after the last step wrote it.
-        conv_nchw::launchTransposes(dgradPrepared.transposes(), stream, false, tensors, workspace);
+        conv_nchw::launchOutputTransposes(dgradPrepared.transposes(), stream, tensors, workspace);
     }
 
 private:
