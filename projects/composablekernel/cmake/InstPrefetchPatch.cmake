@@ -6,7 +6,16 @@
 # Requires:  -DENABLE_INST_PREFETCH_PATCH=ON
 #
 # Usage in a target CMakeLists.txt (after add_executable / add_example_executable):
-#   ck_inst_prefetch_patch(<target-name>)
+#   ck_inst_prefetch_patch(<target-name> [NORMALIZE])
+#
+# NORMALIZE is for targets whose requests are INST_PREFETCH_AHEAD: the script runs
+# with --normalize, the target is not compiled with --save-temps, and it is compiled
+# with CK_TILE_INST_PREFETCH_NORMALIZED, without which the requests are left out.
+#
+# An OBJECT library has no link step to hook. For one, the call creates the target
+# <target-name>_prefetch_patch, which patches the library's object files; every
+# target that links the library must be made to depend on it:
+#   add_dependencies(<consumer> <target-name>_prefetch_patch)
 #
 # The PRE_LINK hook runs patch_prefetch_offset.py with --skip-build-round1
 # (round 1 = the normal cmake build that just compiled the .o) so the script
@@ -32,13 +41,21 @@ if(NOT DEFINED CK_INST_PREFETCH_PATCH_DEFINED)
         if(NOT ENABLE_INST_PREFETCH_PATCH)
             return()
         endif()
-        # Ensure the target produces .s files needed by the patching script.
-        target_compile_options(${TARGET_NAME} PRIVATE --save-temps -Wno-gnu-line-marker)
+        cmake_parse_arguments(PARSE_ARGV 1 _arg "NORMALIZE" "" "")
+        if(_arg_NORMALIZE)
+            target_compile_definitions(${TARGET_NAME} PRIVATE CK_TILE_INST_PREFETCH_NORMALIZED)
+        else()
+            # Ensure the target produces .s files needed by the patching script.
+            target_compile_options(${TARGET_NAME} PRIVATE --save-temps -Wno-gnu-line-marker)
+        endif()
         set(_log_file "${CMAKE_BINARY_DIR}/prefetch_patch_${TARGET_NAME}.log")
         cmake_host_system_information(RESULT _nproc QUERY NUMBER_OF_LOGICAL_CORES)
         set(_extra_args "")
         if(INST_PREFETCH_PATCH_DUMP_INTERMEDIATES)
             list(APPEND _extra_args --dump-intermediates)
+        endif()
+        if(_arg_NORMALIZE)
+            list(APPEND _extra_args --normalize)
         endif()
         # Derive llvm-objdump from the HIP/ROCm compiler's bin directory.
         get_filename_component(_compiler_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
@@ -48,19 +65,32 @@ if(NOT DEFINED CK_INST_PREFETCH_PATCH_DEFINED)
         if(NOT _llvm_objdump)
             find_program(_llvm_objdump llvm-objdump)
         endif()
+        set(_patch_command
+            ${Python3_EXECUTABLE}
+            ${_CK_INST_PREFETCH_SCRIPT_DIR}/../script/patch_prefetch_offset.py
+            --build-dir      ${CMAKE_BINARY_DIR}
+            --target         ${TARGET_NAME}
+            --jobs           ${_nproc}
+            --skip-build-round1
+            --objdump-path   ${_llvm_objdump}
+            ${_extra_args})
+        get_target_property(_target_type ${TARGET_NAME} TYPE)
+        if(_target_type STREQUAL "OBJECT_LIBRARY")
+            # Runs in every build; a run over patched objects writes the same bytes.
+            add_custom_target(${TARGET_NAME}_prefetch_patch
+                COMMAND ${_patch_command}
+                COMMENT "[inst-prefetch-patch] Patching prefetch offsets for ${TARGET_NAME} — log: ${_log_file}"
+                VERBATIM
+            )
+            add_dependencies(${TARGET_NAME}_prefetch_patch ${TARGET_NAME})
+            return()
+        endif()
         add_custom_command(
             TARGET  ${TARGET_NAME}
             PRE_LINK
             COMMAND ${CMAKE_COMMAND} -E echo
                     "[inst-prefetch-patch] Running patch_prefetch_offset.py for ${TARGET_NAME} (log: ${_log_file})"
-            COMMAND ${Python3_EXECUTABLE}
-                    ${_CK_INST_PREFETCH_SCRIPT_DIR}/../script/patch_prefetch_offset.py
-                    --build-dir      ${CMAKE_BINARY_DIR}
-                    --target         ${TARGET_NAME}
-                    --jobs           ${_nproc}
-                    --skip-build-round1
-                    --objdump-path   ${_llvm_objdump}
-                    ${_extra_args}
+            COMMAND ${_patch_command}
             COMMENT "[inst-prefetch-patch] Patching prefetch offsets for ${TARGET_NAME} — log: ${_log_file}"
             VERBATIM
         )

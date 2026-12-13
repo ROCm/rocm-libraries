@@ -80,6 +80,45 @@
 #endif
 #endif
 
+// INST_PREFETCH_AHEAD(offset_cachelines, num_cachelines)
+// Request num_cachelines lines of code (1 to 32, what the encoding holds), the first one
+// offset_cachelines behind INST_PREFETCH_AHEAD_TARGET(). The target is the next one the
+// assembler meets, so it must follow the requests in the same function. The assembler fills
+// in the offset, so no .s file is involved; the request is written as raw words because the
+// operand of s_prefetch_inst_pc_rel takes no label expression. The range is neither aligned to
+// cache lines nor kept inside the function: script/patch_prefetch_offset.py --normalize does both
+// on the compiled object. A request that reaches unmapped memory is not safe, so the requests
+// exist only in targets the script runs over: ck_inst_prefetch_patch(<target> NORMALIZE)
+// defines CK_TILE_INST_PREFETCH_NORMALIZED. On gfx1250 a scalar prefetch must not follow
+// address translations that are still outstanding, hence the s_wait_xcnt in the same asm
+// statement.
+#if defined(__gfx12__) && defined(CK_TILE_INST_PREFETCH_NORMALIZED)
+#define CK_TILE_HAS_INST_PREFETCH_AHEAD 1
+#if defined(__gfx125__)
+#define CK_INST_PREFETCH_WAIT_ "s_wait_xcnt 0x0\n\t"
+#else
+#define CK_INST_PREFETCH_WAIT_ ""
+#endif
+#define INST_PREFETCH_AHEAD(offset_cachelines, num_cachelines)                        \
+    do                                                                                \
+    {                                                                                 \
+        static_assert((num_cachelines) >= 1 && (num_cachelines) <= 32,                \
+                      "a request holds 1 to 32 cache lines");                         \
+        static_assert((offset_cachelines) >= 0 && (offset_cachelines) < 32768,        \
+                      "the offset must stay inside the 24-bit field");                \
+        asm volatile(CK_INST_PREFETCH_WAIT_ ".long 0xf404a000 | (((" CK_TILE_XSTR_(   \
+            num_cachelines) ") - 1) << 6)\n\t"                                        \
+                            ".long 0xf8000000 | ((77701f - 77702f + (" CK_TILE_XSTR_( \
+                                offset_cachelines) ") * 128) & 0xffffff)\n"           \
+                                                   "77702:");                         \
+    } while(0)
+#define INST_PREFETCH_AHEAD_TARGET() asm volatile("77701:")
+#else
+#define CK_TILE_HAS_INST_PREFETCH_AHEAD 0
+#define INST_PREFETCH_AHEAD(offset_cachelines, num_cachelines)
+#define INST_PREFETCH_AHEAD_TARGET()
+#endif
+
 // Enable scalar prefetch in hardware (required on gfx12 before using s_prefetch)
 __device__ __forceinline__ void enable_scalar_prefetch()
 {
