@@ -83,6 +83,8 @@ constexpr std::string_view DY_TOKEN = "gfx950_conv_wgrad.dy.uid";
 constexpr std::string_view X_TOKEN = "gfx950_conv_wgrad.x.uid";
 constexpr std::string_view DW_TOKEN = "gfx950_conv_wgrad.dw.uid";
 constexpr std::string_view PROBLEM_TOKEN = "_gfx950_conv_wgrad.problem";
+/// problemTokenValues' length: the binding (3), wgrad::Problem's 14 fields, the dtype (1).
+constexpr size_t PROBLEM_TOKEN_SIZE = 18;
 constexpr std::string_view ARCH = "gfx950";
 
 struct Binding
@@ -235,10 +237,8 @@ std::optional<MatchedProblem> matchedFromBound(const MatchContext& context,
     const auto it = bound.find(std::string(PROBLEM_TOKEN));
     const auto* values
         = it == bound.end() ? nullptr : std::get_if<std::vector<int64_t>>(&it->second);
-    // 17 values (one more than PROBLEM_TOKEN_SIZE's original count -- binding(3) + problem
-    // fields(13) + dtype(1) = 17); PROBLEM_TOKEN_SIZE above undercounted during drafting and
-    // is corrected to the vector's real size check here rather than trusted blindly.
-    if(values == nullptr || values->size() != 17)
+    // problemTokenValues' 18 values: the binding (3), wgrad::Problem's 14 fields, the dtype.
+    if(values == nullptr || values->size() != PROBLEM_TOKEN_SIZE)
     {
         return matchProblem(context);
     }

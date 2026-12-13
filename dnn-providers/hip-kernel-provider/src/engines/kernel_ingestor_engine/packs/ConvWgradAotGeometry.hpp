@@ -1030,9 +1030,10 @@ inline std::optional<int64_t>
 /// packed-atomic epilogue's even-row/even-store-vector parity
 /// (wgrad_atomic_epilogue_available). NOT ported: the vector_size_c==0 fallback that re-
 /// derives the epilogue's store width from WgradConvSpec.default_vector_sizes when the
-/// catalog leaves vector_size_c unstated -- only two catalog instances do, and both are
-/// non-split-k or two-stage, so this gap is unreachable today; a follow-up pass should still
-/// port it before trusting a future catalog with more such instances.
+/// catalog leaves vector_size_c unstated. Two implicit-GEMM instances per dtype do (the
+/// third vector_size_c==0 row of each KDP is the reduce helper), and both are two-stage, so
+/// the packed-atomic gate never meets one today; a single-stage split-K instance with
+/// vector_size_c==0 is refused (fails closed) until the fallback is ported.
 ///
 /// ROCKE_WGRAD_NO_16BIT_ATOMIC_SPLIT_K, parsed: unset or empty allows the single-stage
 /// split_k>1 instances (true), "1" refuses them (false); any other value is malformed
@@ -1111,10 +1112,13 @@ inline bool implicitAdmits(const Problem& p,
     {
         return false; // "kernel is ungrouped, problem is grouped"
     }
-    if(instance.splitK > 1 && !instance.twoStage && instance.vectorSizeC != 0)
+    if(instance.splitK > 1 && !instance.twoStage)
     {
+        // The packed <2 x dtype> atomic needs an even dW row whatever the store width.
+        // vectorSizeC == 0 fails closed: Python re-derives the store width from
+        // WgradConvSpec.default_vector_sizes, which is not ported (see above).
         const auto wgN = p.y * p.x * g.cpg;
-        if(wgN % 2 != 0 || instance.vectorSizeC % 2 != 0)
+        if(wgN % 2 != 0 || instance.vectorSizeC == 0 || instance.vectorSizeC % 2 != 0)
         {
             return false; // packed <2 x dtype> atomic needs an even row and store width
         }
@@ -2121,9 +2125,10 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata)
         const auto grouped = metadata.intField("grouped");
         if(!tileM || *tileM <= 0 || !tileN || *tileN <= 0 || !tileK || *tileK <= 0 || !warpM
            || *warpM <= 0 || !warpN || *warpN <= 0 || !groupMerge || *groupMerge < 1 || !wsReplicas
-           || *wsReplicas < 0 || !splitK || !twoStage || (*twoStage != 0 && *twoStage != 1)
-           || !vectorSizeA || *vectorSizeA < 0 || !vectorSizeB || *vectorSizeB < 0 || !vectorSizeC
-           || *vectorSizeC < 0 || !grouped || (*grouped != 0 && *grouped != 1))
+           || *wsReplicas < 0 || !splitK || *splitK == 0 || *splitK < -1 || !twoStage
+           || (*twoStage != 0 && *twoStage != 1) || !vectorSizeA || *vectorSizeA < 0 || !vectorSizeB
+           || *vectorSizeB < 0 || !vectorSizeC || *vectorSizeC < 0 || !grouped
+           || (*grouped != 0 && *grouped != 1))
         {
             return std::nullopt;
         }
@@ -2141,6 +2146,8 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata)
         instance.vectorSizeB = *vectorSizeB;
         instance.vectorSizeC = *vectorSizeC;
         instance.grouped = *grouped == 1;
+        // supports_gfx950_conv_wgrad_aot: split_k is -1 (auto), 1 or > 1; 0 and anything
+        // below -1 are refused above.
         if(instance.twoStage && instance.splitK == 1)
         {
             return std::nullopt; // "two_stage=1 requires split_k != 1"
