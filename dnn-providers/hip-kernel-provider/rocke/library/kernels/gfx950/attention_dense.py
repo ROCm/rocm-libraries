@@ -95,7 +95,7 @@ from dataclasses import dataclass, field, fields as _dataclass_fields
 from types import MappingProxyType
 from typing import Optional, Tuple
 
-from rocke.core.ir import IRBuilder, KernelDef, PtrType, F32, I32, I64, FP8E4M3
+from rocke.core.ir import IRBuilder, KernelDef, PtrType, Value, F32, I32, I64, FP8E4M3
 from rocke.helpers.attention import (
     mfma_32x32x16_for_dtype,
     pv32_v_load_paired,
@@ -190,8 +190,8 @@ GFX950_DENSE_LAYOUTS = MappingProxyType(
 # path the widest (4 dwords, dwordx4).
 _DMA_DWORDS = min(attn_arch_caps("gfx950").lds_dma_dwords)
 _WIDE_DMA_DWORDS = attn_arch_caps("gfx950").max_lds_dma_dwords
-# The per-lane LDS addresses below are written for these two widths (lane * 2
-# halves on the default path, 8-half d_buckets on the wide path).
+# The per-lane addresses below are written for these two widths (2-element lanes
+# on the default path, 8-element lanes on the wide path; see _DmaLanePosition).
 if (_DMA_DWORDS, _WIDE_DMA_DWORDS) != (1, 4):
     raise RuntimeError(
         "gfx950 dense attention lane addressing assumes LDS-DMA widths (1, 4); "
@@ -1551,9 +1551,12 @@ def build_attention_dense(
                 spec.block_size,
             )
         if ROWS_PER_INSTR == 1:
+            lane_pos = _narrow_dma_lane_position(
+                b, lane, head_size=D, rows_per_instr=ROWS_PER_INSTR
+            )
             if SCALAR_DMA_OFFSET:
                 _wave_s = b.to_sgpr_u32(wave)
-                voff_bytes = b.mul(b.mul(lane, b.const_i32(2)), b.const_i32(2))
+                voff_bytes = b.mul(lane_pos.column(), b.const_i32(2))
                 wave_row0 = b.mul(_wave_s, b.const_i32(ROWS_PER_WAVE))
                 stride_bytes = b.mul(_stride_k(), b.const_i32(2))
                 soff_base = b.add(
@@ -1585,7 +1588,7 @@ def build_attention_dense(
                     )
                     row_base = b.smem_ptr_add(lds_base, row_lds_off)
                     gkey = b.add(tile_key0, row)
-                    gcol = b.mul(lane, b.const_i32(2))
+                    gcol = lane_pos.column()
                     if spec.paged:
                         kv_row = paged_kv_row(b, _wphys_base, gkey, spec.block_size)
                     else:
@@ -1599,9 +1602,11 @@ def build_attention_dense(
                         _DMA_DWORDS,
                     )
         else:
-            lanes_per_row = D // 2
-            sub_row = b.div(lane, b.const_i32(lanes_per_row))
-            col = b.mul(b.mod(lane, b.const_i32(lanes_per_row)), b.const_i32(2))
+            lane_pos = _narrow_dma_lane_position(
+                b, lane, head_size=D, rows_per_instr=ROWS_PER_INSTR
+            )
+            sub_row = lane_pos.row()
+            col = lane_pos.column()
             groups_per_wave = ROWS_PER_WAVE // ROWS_PER_INSTR
             if SCALAR_DMA_OFFSET:
                 _wave_s = b.to_sgpr_u32(wave)
@@ -2557,6 +2562,100 @@ def _emit_o_store(
 
 
 # --------------------------------------------------------------------------- #
+# K/V LDS-DMA lane geometry (shared by the packed and strided tile loaders).
+# --------------------------------------------------------------------------- #
+
+# Elements one lane copies per LDS-DMA issue (2-byte elements, 4 bytes a dword).
+_DMA_LANE_ELEMS = _DMA_DWORDS * 2
+_WIDE_DMA_LANE_ELEMS = _WIDE_DMA_DWORDS * 2
+# The wide layout's slab line holds 8 rows of 64 columns, and the tile's 8 lines
+# (block_n 64, the only wide tile) interleave its rows: line ``l`` holds rows ``l``,
+# ``l + 8``, ... So 8 lanes fill one row of a line, and a line's rows sit 8 apart.
+_WIDE_DMA_LINE_COLUMNS = 64
+_WIDE_DMA_LINES = 8
+
+
+@dataclass(frozen=True)
+class _DmaLanePosition:
+    """Where one lane's elements sit within the K/V rows of one LDS-DMA issue.
+
+    Lane ``l`` copies ``elements_per_lane`` consecutive elements starting at column
+    ``(l % lanes_per_row) * elements_per_lane`` of the issue's row
+    ``(l // lanes_per_row) * row_step``. The quotient (``lane_row``) and remainder
+    (``lane_bucket``) are emitted once, by :func:`_dma_lane_position`; :meth:`row`
+    and :meth:`column` emit their scaling multiply on every call, where the loader
+    uses it, so each loader keeps its own op order. ``lane_row`` is None when the
+    issue covers one row: every lane is in that row."""
+
+    b: IRBuilder
+    lane_row: Value | None
+    lane_bucket: Value
+    elements_per_lane: int
+    row_step: int
+
+    def row(self) -> Value:
+        """The lane's row, relative to the issue's first row."""
+        if self.lane_row is None:
+            raise ValueError(
+                "DMA lane row failed - rows in the issue=1, expected more than 1 "
+                "(every lane is in the issue's first row; add no lane row term)"
+            )
+        if self.row_step == 1:
+            return self.lane_row
+        return self.b.mul(self.lane_row, self.b.const_i32(self.row_step))
+
+    def column(self) -> Value:
+        """The lane's first column (elements)."""
+        return self.b.mul(self.lane_bucket, self.b.const_i32(self.elements_per_lane))
+
+
+def _dma_lane_position(
+    b: IRBuilder,
+    lane: Value,
+    *,
+    lanes_per_row: int,
+    elements_per_lane: int,
+    row_step: int,
+) -> _DmaLanePosition:
+    """Split ``lane`` into its row (``lane // lanes_per_row``) and column bucket
+    (``lane % lanes_per_row``) of a DMA issue that covers several rows."""
+    lane_row = b.div(lane, b.const_i32(lanes_per_row))
+    lane_bucket = b.mod(lane, b.const_i32(lanes_per_row))
+    return _DmaLanePosition(b, lane_row, lane_bucket, elements_per_lane, row_step)
+
+
+def _narrow_dma_lane_position(
+    b: IRBuilder, lane: Value, *, head_size: int, rows_per_instr: int
+) -> _DmaLanePosition:
+    """The lane's place in a narrow (``_DMA_DWORDS``) K/V issue of
+    ``rows_per_instr`` adjacent rows: one row at head size 128, where the wave's
+    lanes span the row (no op is emitted: the lane is its own column bucket), and
+    the rows of one LDS group below it."""
+    if rows_per_instr == 1:
+        return _DmaLanePosition(b, None, lane, _DMA_LANE_ELEMS, 1)
+    return _dma_lane_position(
+        b,
+        lane,
+        lanes_per_row=head_size // _DMA_LANE_ELEMS,
+        elements_per_lane=_DMA_LANE_ELEMS,
+        row_step=1,
+    )
+
+
+def _wide_dma_lane_position(b: IRBuilder, lane: Value) -> _DmaLanePosition:
+    """The lane's place in a wide (``_WIDE_DMA_DWORDS``) K/V issue: its row in an
+    8-row slab line (rows ``_WIDE_DMA_LINES`` apart in the tile) and its 8-element
+    column bucket of the line's 64 columns."""
+    return _dma_lane_position(
+        b,
+        lane,
+        lanes_per_row=_WIDE_DMA_LINE_COLUMNS // _WIDE_DMA_LANE_ELEMS,
+        elements_per_lane=_WIDE_DMA_LANE_ELEMS,
+        row_step=_WIDE_DMA_LINES,
+    )
+
+
+# --------------------------------------------------------------------------- #
 # Launch-time stride address helpers (shared by the grid and persistent bodies).
 # --------------------------------------------------------------------------- #
 
@@ -2586,16 +2685,15 @@ def _dense_kv_lane_offsets(
     first DMA issue: the wave's first row and the lane's sub-row times the tensor's
     own token stride, plus the lane's column. They do not depend on the KV tile, so
     they are computed once; the tile and the issue number add a uniform row term."""
+    lane_pos = _narrow_dma_lane_position(
+        b, lane, head_size=head_size, rows_per_instr=rows_per_instr
+    )
     if rows_per_instr == 1:
-        # One row per instruction: the lane holds 2 elements of that row.
         row0 = b.mul(wave, b.const_i32(rows_per_wave))
-        col = b.mul(lane, b.const_i32(2))
+        col = lane_pos.column()
     else:
-        # rows_per_instr rows per instruction: the lane owns its own sub-row.
-        lanes_per_row = head_size // 2
-        sub_row = b.div(lane, b.const_i32(lanes_per_row))
-        col = b.mul(b.mod(lane, b.const_i32(lanes_per_row)), b.const_i32(2))
-        row0 = b.add(b.mul(wave, b.const_i32(rows_per_wave)), sub_row)
+        col = lane_pos.column()
+        row0 = b.add(b.mul(wave, b.const_i32(rows_per_wave)), lane_pos.row())
     return (
         b.add(b.mul(row0, k_token_stride), col),
         b.add(b.mul(row0, v_token_stride), col),
@@ -2607,9 +2705,9 @@ def _dense_kv_lane_offsets_wide(b, k_token_stride, v_token_stride, *, lane, wave
     first line pass: the lane's row in its 8-row line plus the wave's line (a scalar)
     times the tensor's own token stride, plus the lane's 8-element column. Computed
     once per workgroup; the tile and the pass add a uniform row term."""
-    n_in_wave = b.div(lane, b.const_i32(8))
-    col = b.mul(b.mod(lane, b.const_i32(8)), b.const_i32(8))
-    row0 = b.add(b.mul(n_in_wave, b.const_i32(8)), wave_s)
+    lane_pos = _wide_dma_lane_position(b, lane)
+    col = lane_pos.column()
+    row0 = b.add(lane_pos.row(), wave_s)
     return (
         b.add(b.mul(row0, k_token_stride), col),
         b.add(b.mul(row0, v_token_stride), col),
@@ -3034,9 +3132,12 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
             V's stride is the plain unpadded ROWS_PER_INSTR*D pitch)."""
             buf_off = b.mul(b.zext(buf_val, I64), b.const_i64(bytes_per_buf))
             if ROWS_PER_INSTR == 1:
+                lane_pos = _narrow_dma_lane_position(
+                    b, lane, head_size=D, rows_per_instr=ROWS_PER_INSTR
+                )
                 if SCALAR_DMA_OFFSET:
                     _wave_s = b.to_sgpr_u32(wave)
-                    voff_bytes = b.mul(b.mul(lane, b.const_i32(2)), b.const_i32(2))
+                    voff_bytes = b.mul(lane_pos.column(), b.const_i32(2))
                     wave_row0 = b.mul(_wave_s, b.const_i32(ROWS_PER_WAVE))
                     stride_bytes = b.mul(_stride_k(), b.const_i32(2))
                     soff_base = b.add(
@@ -3067,7 +3168,7 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
                     row_lds_off = b.add(
                         buf_off, b.zext(b.mul(row0, b.const_i32(group_bytes)), I64)
                     )
-                    gcol = b.mul(lane, b.const_i32(2))
+                    gcol = lane_pos.column()
                     if RT:
                         # Runtime stride: the per-row step is no longer an immediate, and
                         # LLVM would hoist each row's loop-invariant lane offset out of the
@@ -3118,9 +3219,11 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
                                 )
                                 voff = b.add(voff, _stride_k())
             else:
-                lanes_per_row = D // 2
-                sub_row = b.div(lane, b.const_i32(lanes_per_row))
-                col = b.mul(b.mod(lane, b.const_i32(lanes_per_row)), b.const_i32(2))
+                lane_pos = _narrow_dma_lane_position(
+                    b, lane, head_size=D, rows_per_instr=ROWS_PER_INSTR
+                )
+                sub_row = lane_pos.row()
+                col = lane_pos.column()
                 groups_per_wave = ROWS_PER_WAVE // ROWS_PER_INSTR
                 if SCALAR_DMA_OFFSET:
                     _wave_s = b.to_sgpr_u32(wave)
@@ -3179,25 +3282,20 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
                             _DMA_DWORDS,
                         )
 
-        def _wide_src(row, tile_key0, n_in_wave, line_id, d_bucket):
+        def _wide_src(row, tile_key0, lane_pos, line_id):
             """Element offset of a wide-DMA lane's first K/V element. On the runtime
             path the wave-uniform part goes through readfirstlane, as in
             ``_async_load``, so the lane part stays one VGPR."""
             if RT:
                 lane_part = b.add(
-                    b.mul(
-                        b.add(b.mul(n_in_wave, b.const_i32(8)), line_id), _stride_k()
-                    ),
-                    b.mul(d_bucket, b.const_i32(8)),
+                    b.mul(b.add(lane_pos.row(), line_id), _stride_k()),
+                    lane_pos.column(),
                 )
                 return b.add(
                     lane_part,
                     b.to_sgpr_u32(b.add(k_base, b.mul(tile_key0, _stride_k()))),
                 )
-            return b.add(
-                b.add(k_base, b.mul(row, _stride_k())),
-                b.mul(d_bucket, b.const_i32(8)),
-            )
+            return b.add(b.add(k_base, b.mul(row, _stride_k())), lane_pos.column())
 
         def _async_load_k_wide(lds_base, buf_val, tile_key0):
             """Two 128-bit-per-lane DMAs fill one slab-padded K tile per wave."""
@@ -3205,15 +3303,11 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
                 b.zext(buf_val, I64),
                 b.const_i64(K_BYTES_PER_BUF),
             )
-            n_in_wave = b.div(lane, b.const_i32(8))
-            d_bucket = b.mod(lane, b.const_i32(8))
+            lane_pos = _wide_dma_lane_position(b, lane)
             for n_pass in range(WIDE_LINE_PASSES):
                 line_id = b.add(wave_s, b.const_i32(n_pass * WAVES))
-                krow = b.add(
-                    tile_key0,
-                    b.add(b.mul(n_in_wave, b.const_i32(8)), line_id),
-                )
-                src_base = _wide_src(krow, tile_key0, n_in_wave, line_id, d_bucket)
+                krow = b.add(tile_key0, b.add(lane_pos.row(), line_id))
+                src_base = _wide_src(krow, tile_key0, lane_pos, line_id)
                 for d_rpt in range(K_D_RPT):
                     line = b.add(
                         b.mul(line_id, b.const_i32(K_LINE_STRIDE * 2)),
@@ -3238,15 +3332,11 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
                 b.zext(buf_val, I64),
                 b.const_i64(V_BYTES_PER_BUF),
             )
-            n_in_wave = b.div(lane, b.const_i32(8))
-            d_bucket = b.mod(lane, b.const_i32(8))
+            lane_pos = _wide_dma_lane_position(b, lane)
             for n_pass in range(WIDE_LINE_PASSES):
                 line_id = b.add(wave_s, b.const_i32(n_pass * WAVES))
-                vrow = b.add(
-                    tile_key0,
-                    b.add(b.mul(n_in_wave, b.const_i32(8)), line_id),
-                )
-                src_base = _wide_src(vrow, tile_key0, n_in_wave, line_id, d_bucket)
+                vrow = b.add(tile_key0, b.add(lane_pos.row(), line_id))
+                src_base = _wide_src(vrow, tile_key0, lane_pos, line_id)
                 for d_rpt in range(V_D_RPT):
                     line = b.add(
                         b.mul(line_id, b.const_i32(V_LINE_STRIDE * 2)),

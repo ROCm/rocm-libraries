@@ -42,6 +42,61 @@ LdsDmaDwords lds_dma_dwords(Builder* b)
                         dwords.wide);
     return dwords;
 }
+
+namespace
+{
+// The wide layout's slab line holds 8 rows of 64 columns, and the tile's 8 lines
+// (block_n 64, the only wide tile) interleave its rows: line l holds rows l, l + 8,
+// ... So 8 lanes fill one row of a line, and a line's rows sit 8 apart.
+constexpr int wide_dma_line_columns = 64;
+constexpr int wide_dma_lines = 8;
+
+// _dma_lane_position: split lane into its row and column bucket of an issue that
+// covers several rows.
+DmaLanePosition
+    dma_lane_position(Builder* b, V lane, int lanes_per_row, int elements_per_lane, int row_step)
+{
+    V lane_row = DENSE_OP(div, lane, DENSE_OP(const_i32, lanes_per_row));
+    V lane_bucket = DENSE_OP(mod, lane, DENSE_OP(const_i32, lanes_per_row));
+    return {b, lane_row, lane_bucket, elements_per_lane, row_step};
+}
+} // namespace
+
+V DmaLanePosition::row() const
+{
+    if(lane_row == nullptr)
+        return static_cast<V>(rocke_i_set_err(
+            b,
+            ROCKE_ERR_VALUE,
+            "DMA lane row failed - rows in the issue=1, expected more than 1 (every lane is "
+            "in the issue's first row; add no lane row term)"));
+    if(row_step == 1)
+        return lane_row;
+    return DENSE_OP(mul, lane_row, DENSE_OP(const_i32, row_step));
+}
+
+V DmaLanePosition::column() const
+{
+    return DENSE_OP(mul, lane_bucket, DENSE_OP(const_i32, elements_per_lane));
+}
+
+DmaLanePosition narrow_dma_lane_position(Builder* b, V lane, int head_size, int rows_per_instr)
+{
+    // 2-byte elements, 4 bytes a dword.
+    const int elements_per_lane = lds_dma_dwords(b).narrow * 2;
+    // One row per issue: the wave's lanes span the row, so the lane is its own
+    // column bucket and no op is emitted.
+    if(rows_per_instr == 1)
+        return {b, nullptr, lane, elements_per_lane, 1};
+    return dma_lane_position(b, lane, head_size / elements_per_lane, elements_per_lane, 1);
+}
+
+DmaLanePosition wide_dma_lane_position(Builder* b, V lane)
+{
+    const int elements_per_lane = lds_dma_dwords(b).wide * 2;
+    return dma_lane_position(
+        b, lane, wide_dma_line_columns / elements_per_lane, elements_per_lane, wide_dma_lines);
+}
 } // namespace rocke_dense_gfx950
 
 rocke_kernel_def_t* rocke_gfx950_build_attention_dense_new(

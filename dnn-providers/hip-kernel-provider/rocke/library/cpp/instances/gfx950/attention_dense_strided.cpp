@@ -45,21 +45,18 @@ KvLaneOffsets dense_kv_lane_offsets(Builder* b,
                                     int rows_per_instr,
                                     int head_size)
 {
+    const DmaLanePosition lane_pos = narrow_dma_lane_position(b, lane, head_size, rows_per_instr);
     V row0, col;
     if(rows_per_instr == 1)
     {
-        // One row per instruction: the lane holds 2 elements of that row.
         row0 = DENSE_OP(mul, wave, DENSE_OP(const_i32, rows_per_wave));
-        col = DENSE_OP(mul, lane, DENSE_OP(const_i32, 2));
+        col = lane_pos.column();
     }
     else
     {
-        // rows_per_instr rows per instruction: the lane owns its own sub-row.
-        const int lanes_per_row = head_size / 2;
-        V sub_row = DENSE_OP(div, lane, DENSE_OP(const_i32, lanes_per_row));
-        col = DENSE_OP(
-            mul, DENSE_OP(mod, lane, DENSE_OP(const_i32, lanes_per_row)), DENSE_OP(const_i32, 2));
-        row0 = DENSE_OP(add, DENSE_OP(mul, wave, DENSE_OP(const_i32, rows_per_wave)), sub_row);
+        col = lane_pos.column();
+        row0 = DENSE_OP(
+            add, DENSE_OP(mul, wave, DENSE_OP(const_i32, rows_per_wave)), lane_pos.row());
     }
     V k = DENSE_OP(add, DENSE_OP(mul, row0, k_token_stride), col);
     V v = DENSE_OP(add, DENSE_OP(mul, row0, v_token_stride), col);
@@ -69,9 +66,9 @@ KvLaneOffsets dense_kv_lane_offsets(Builder* b,
 KvLaneOffsets
     dense_kv_lane_offsets_wide(Builder* b, V k_token_stride, V v_token_stride, V lane, V wave_s)
 {
-    V n_in_wave = DENSE_OP(div, lane, DENSE_OP(const_i32, 8));
-    V col = DENSE_OP(mul, DENSE_OP(mod, lane, DENSE_OP(const_i32, 8)), DENSE_OP(const_i32, 8));
-    V row0 = DENSE_OP(add, DENSE_OP(mul, n_in_wave, DENSE_OP(const_i32, 8)), wave_s);
+    const DmaLanePosition lane_pos = wide_dma_lane_position(b, lane);
+    V col = lane_pos.column();
+    V row0 = DENSE_OP(add, lane_pos.row(), wave_s);
     V k = DENSE_OP(add, DENSE_OP(mul, row0, k_token_stride), col);
     V v = DENSE_OP(add, DENSE_OP(mul, row0, v_token_stride), col);
     return {k, v};

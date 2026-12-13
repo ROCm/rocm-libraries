@@ -418,26 +418,23 @@ struct Persistent
         else if(wide)
         {
             // Each slab line holds eight rows of 64 elements plus its pad.
-            V n_in_wave = OP(div, lane, c(8));
-            V d_bucket = OP(mod, lane, c(8));
+            const DmaLanePosition lane_pos = wide_dma_lane_position(b, lane);
             for(int pass = 0; pass < 8 / waves; ++pass)
             {
                 V line_id = OP(add, wave_s, c(pass * waves));
-                V row = OP(add, key0, OP(add, OP(mul, n_in_wave, c(8)), line_id));
+                V row = OP(add, key0, OP(add, lane_pos.row(), line_id));
                 V src;
                 if(runtime)
                 {
-                    V lane_part
-                        = OP(add,
-                             OP(mul, OP(add, OP(mul, n_in_wave, c(8)), line_id), stride_k()),
-                             OP(mul, d_bucket, c(8)));
+                    V lane_part = OP(add,
+                                     OP(mul, OP(add, lane_pos.row(), line_id), stride_k()),
+                                     lane_pos.column());
                     src = OP(add,
                              lane_part,
                              OP(to_sgpr_u32, OP(add, k_base, OP(mul, key0, stride_k()))));
                 }
                 else
-                    src = OP(
-                        add, OP(add, k_base, OP(mul, row, stride_k())), OP(mul, d_bucket, c(8)));
+                    src = OP(add, OP(add, k_base, OP(mul, row, stride_k())), lane_pos.column());
                 for(int rpt = 0; rpt < d / 64; ++rpt)
                 {
                     V line = OP(add,
@@ -451,10 +448,11 @@ struct Persistent
         }
         else if(rows_per_instr == 1)
         {
+            const DmaLanePosition lane_pos = narrow_dma_lane_position(b, lane, d, rows_per_instr);
             if(s.scalar_dma_offset)
             {
                 V w_s = OP(to_sgpr_u32, wave);
-                V voff_bytes = OP(mul, OP(mul, lane, c(2)), c(2));
+                V voff_bytes = OP(mul, lane_pos.column(), c(2));
                 V wave_row0 = OP(mul, w_s, c(rows_per_wave));
                 V stride_bytes = OP(mul, stride_k(), c(2));
                 V soff_base = OP(
@@ -485,7 +483,7 @@ struct Persistent
             {
                 V row0 = OP(mul, wave, c(rows_per_wave));
                 V off = OP(add, buf_off, OP(zext, OP(mul, row0, c(tile.group_bytes)), rocke_i64()));
-                V gcol = OP(mul, lane, c(2));
+                V gcol = lane_pos.column();
                 V lane_off{}, row_u{}, elem{};
                 if(runtime)
                 {
@@ -512,8 +510,9 @@ struct Persistent
         }
         else
         {
-            V sub_row = OP(div, lane, c(d / 2));
-            V col = OP(mul, OP(mod, lane, c(d / 2)), c(2));
+            const DmaLanePosition lane_pos = narrow_dma_lane_position(b, lane, d, rows_per_instr);
+            V sub_row = lane_pos.row();
+            V col = lane_pos.column();
             int groups = rows_per_wave / rows_per_instr;
             if(s.scalar_dma_offset)
             {

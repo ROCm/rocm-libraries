@@ -49,7 +49,6 @@ pass it, and a batch-1 device lane cannot see every such mistake.
 from __future__ import annotations
 
 import functools
-import operator
 import types
 
 import pytest
@@ -63,6 +62,14 @@ from kernels.common._attention_dense_strides import (
 from kernels.gfx942 import attention_dense as k942
 from kernels.gfx950 import attention_dense as k950
 from kernels.gfx950.attention_dense import AttentionDenseSpec, build_attention_dense
+
+from ._dense_ir_integer_walk import (
+    WAVE_LANES,
+    IntegerThread,
+    base_pointer,
+    path_walk,
+    walk_ops,
+)
 
 _MODULES = {"gfx942": k942, "gfx950": k950}
 _SPEC_TYPES = {"gfx942": k942.Gfx942AttentionDenseSpec, "gfx950": AttentionDenseSpec}
@@ -152,21 +159,6 @@ def _kv_row_bytes(shape):
     return num_kv_heads * head_size * 2
 
 
-def _walk(region):
-    for op in region.ops:
-        yield op
-        for inner in op.regions:
-            yield from _walk(inner)
-
-
-def _base_pointer(pointer):
-    """The kernel parameter ``pointer`` is, or the one it is moved from by a
-    ``tile.global_ptr_add`` (a strided body bounds the slab, not the whole tensor)."""
-    while pointer.op is not None and pointer.op.name == "tile.global_ptr_add":
-        pointer = pointer.op.operands[0]
-    return pointer
-
-
 def _peel_rebased_bound(ptr, bound):
     """Peel a ``scalar_dma_offset`` rebased descriptor back to ``(base_ptr_name, B)``.
 
@@ -214,10 +206,10 @@ def _kv_bounds(kernel, *, scalar_dma_offset=False):
     to ``B`` for checking.
     """
     bounds = [
-        (_base_pointer(op.operands[0]).name, op.operands[1])
-        for op in _walk(kernel.body)
+        (base_pointer(op.operands[0]).name, op.operands[1])
+        for op in walk_ops(kernel.body)
         if op.name == "tile.buffer_rsrc"
-        and _base_pointer(op.operands[0]).name in ("%k_ptr", "%v_ptr")
+        and base_pointer(op.operands[0]).name in ("%k_ptr", "%v_ptr")
     ]
     names = sorted(name for name, _ in bounds)
     assert names == [
@@ -227,7 +219,7 @@ def _kv_bounds(kernel, *, scalar_dma_offset=False):
     if scalar_dma_offset:
         loads = [
             op
-            for op in _walk(kernel.body)
+            for op in walk_ops(kernel.body)
             if op.name == "tile.async_buffer_load_lds_addr"
         ]
         assert loads, "expected async_buffer_load_lds_addr ops for scalar_dma_offset"
@@ -259,7 +251,7 @@ def _load_indices(kernel, pointer):
     """The index Value of every global load from the pointer parameter ``pointer``."""
     return [
         op.operands[1]
-        for op in _walk(kernel.body)
+        for op in walk_ops(kernel.body)
         if op.name == "memref.global_load_typed" and op.operands[0].name == pointer
     ]
 
@@ -500,96 +492,6 @@ _REACH_STRIDES = {"%k_ptr": 4096, "%v_ptr": 6144}
 # The K/V loads of the strided bodies, as op name -> index of the voffset operand
 # (the soffset follows it): the LDS-DMA copies, and the gfx942 cfvst V loads.
 _KV_LOADS = {"tile.async_buffer_load_lds_addr": 2, "tile.buffer_load_vN": 1}
-_WAVE = 64
-_U32 = 0xFFFFFFFF
-
-
-def _sdiv(a, b):
-    """i32 ``sdiv``: the quotient rounded toward zero."""
-    q = abs(a) // abs(b)
-    return q if (a < 0) == (b < 0) else -q
-
-
-_INT_OPS = {
-    "arith.add": operator.add,
-    "arith.sub": operator.sub,
-    "arith.mul": operator.mul,
-    "arith.div": _sdiv,
-    "arith.mod": lambda a, b: a - b * _sdiv(a, b),
-    "arith.and": operator.and_,
-    "arith.or": operator.or_,
-    "arith.shl": operator.lshift,
-    "arith.lshr": lambda a, b: (a & _U32) >> b,
-    "arith.umul_hi_i32": lambda a, b: ((a & _U32) * (b & _U32)) >> 32,
-    "arith.smax": max,
-}
-_PREDICATES = {
-    "lt": operator.lt,
-    "le": operator.le,
-    "gt": operator.gt,
-    "ge": operator.ge,
-    "eq": operator.eq,
-    "ne": operator.ne,
-    "ult": lambda a, b: (a & _U32) < (b & _U32),
-}
-
-
-class _Thread:
-    """The integer Values of one thread of one workgroup: kernel parameters, block
-    and thread ids, the induction variables of the loops being walked, and the
-    integer ops between them. Anything else on an address path fails the test with
-    its op name, so the walk never guesses."""
-
-    def __init__(self, params, block, tid):
-        self._params, self._block, self._tid = params, block, tid
-        self._ivs = {}
-        self._memo = {}
-
-    def set_iv(self, loop, value):
-        self._ivs[id(loop)] = value
-        self._memo.clear()
-
-    def value(self, v, tid=None):
-        tid = self._tid if tid is None else tid
-        key = (id(v), tid)
-        if key not in self._memo:
-            self._memo[key] = self._compute(v, tid)
-        return self._memo[key]
-
-    def _compute(self, v, tid):
-        op = v.op
-        if op is None:
-            assert v.name in self._params, f"address reads parameter {v.name}"
-            return self._params[v.name]
-        name = op.name
-        operands = op.operands
-        if name == "scf.for":
-            assert v.name == op.attrs["iv"], f"address reads loop-carried {v.name}"
-            return self._ivs[id(op)]
-        if name == "arith.constant":
-            return op.attrs["value"]
-        if name == "gpu.thread_id":
-            return tid
-        if name == "gpu.block_id":
-            return self._block["xyz".index(op.attrs["axis"])]
-        if name == "tile.lane_id":
-            return tid % _WAVE
-        if name == "tile.readfirstlane":
-            # The value of the wave's first lane.
-            return self.value(operands[0], tid - tid % _WAVE)
-        if name == "tile.pin_sgpr":
-            return self.value(operands[0], tid)
-        if name == "arith.zext":
-            return self.value(operands[0], tid) & _U32
-        if name == "arith.cmp":
-            a, b = (self.value(o, tid) for o in operands)
-            return _PREDICATES[op.attrs["pred"]](a, b)
-        if name == "arith.select":
-            cond, a, b = (self.value(o, tid) for o in operands)
-            return a if cond else b
-        assert name in _INT_OPS, f"address computes {name} ({v.name})"
-        a, b = (self.value(o, tid) for o in operands)
-        return _INT_OPS[name](a, b)
 
 
 def _kv_load_tensor(op):
@@ -600,7 +502,7 @@ def _kv_load_tensor(op):
     rsrc = op.operands[0]
     if rsrc.op is None or rsrc.op.name != "tile.buffer_rsrc":
         return None
-    name = _base_pointer(rsrc.op.operands[0]).name
+    name = base_pointer(rsrc.op.operands[0]).name
     return name if name in _REACH_STRIDES else None
 
 
@@ -609,7 +511,7 @@ def _kv_pointer(value):
     pointer ``tile.global_ptr_add`` moves from it, else None."""
     if value.op is not None and value.op.name != "tile.global_ptr_add":
         return None
-    base = _base_pointer(value)
+    base = base_pointer(value)
     return base.name if base.op is None and base.name in _REACH_STRIDES else None
 
 
@@ -620,7 +522,7 @@ def _refuse_unmeasured_kv_access(kernel):
     a load in ``_KV_LOADS``, whose voffset the walk reads. Any other use, a new load
     op or a resource passed through another op, would read K or V at offsets the
     walk never sees."""
-    for op in _walk(kernel.body):
+    for op in walk_ops(kernel.body):
         for at, operand in enumerate(op.operands):
             pointer = _kv_pointer(operand)
             resource = (
@@ -644,43 +546,6 @@ def _refuse_unmeasured_kv_access(kernel):
             )
 
 
-def _path_walk(wanted, what):
-    """``walk(region, thread, visit)``: one thread's run of ``region`` along the ops
-    ``wanted`` accepts. Each ``scf.for`` that holds one runs its real trip count, an
-    ``scf.if`` (a then region only; rocKE spells an if/else ``scf.if_else``) runs
-    when its condition holds, and ``visit(op, thread, loops)`` sees each accepted op,
-    ``loops`` naming the iterations around it. Any other op that holds one fails,
-    naming ``what``, so the walk never skips one."""
-    on_path = {}
-
-    def ops_to_walk(region):
-        """The ops of ``region`` that ``wanted`` accepts or that hold one."""
-        if id(region) not in on_path:
-            on_path[id(region)] = [
-                op
-                for op in region.ops
-                if wanted(op) or any(ops_to_walk(r) for r in op.regions)
-            ]
-        return on_path[id(region)]
-
-    def walk(region, thread, visit, loops=()):
-        for op in ops_to_walk(region):
-            if wanted(op):
-                visit(op, thread, loops)
-            elif op.name == "scf.for":
-                lo, hi, step = (thread.value(o) for o in op.operands[:3])
-                for i in range(lo, hi, step):
-                    thread.set_iv(op, i)
-                    walk(op.regions[0], thread, visit, (*loops, (id(op), i)))
-            elif op.name == "scf.if":
-                if thread.value(op.operands[0]):
-                    walk(op.regions[0], thread, visit, loops)
-            else:
-                raise AssertionError(f"{what} inside {op.name}; teach the walk")
-
-    return walk
-
-
 def _workgroup_threads(module, spec):
     """``(block ids, thread id)`` of the first and last lane of the first and last
     wave of every workgroup of ``spec``'s launch."""
@@ -689,7 +554,7 @@ def _workgroup_threads(module, spec):
     for x in range(grid[0]):
         for y in range(grid[1]):
             for z in range(grid[2]):
-                for tid in (0, _WAVE - 1, threads - _WAVE, threads - 1):
+                for tid in (0, WAVE_LANES - 1, threads - WAVE_LANES, threads - 1):
                     yield (x, y, z), tid
 
 
@@ -710,9 +575,9 @@ def _kv_rows(arch, spec, kernel, seqlen_kv):
         row = offset // DENSE_ELEM_BYTES // _REACH_STRIDES[tensor]
         rows[tensor] = max(rows.get(tensor, row), row)
 
-    walk = _path_walk(lambda op: _kv_load_tensor(op) is not None, "a K/V load")
+    walk = path_walk(lambda op: _kv_load_tensor(op) is not None, "a K/V load")
     for block, tid in _workgroup_threads(module, spec):
-        walk(kernel.body, _Thread(params, block, tid), visit)
+        walk(kernel.body, IntegerThread(params, block, tid), visit)
     return rows
 
 
@@ -802,7 +667,10 @@ def test_the_slack_is_what_the_deepest_prefetch_needs():
 
 def _first_kv_load(kernel, tensor):
     """``(region, op)`` of the first load from the ``tensor`` buffer resource."""
-    for region in (kernel.body, *(r for op in _walk(kernel.body) for r in op.regions)):
+    for region in (
+        kernel.body,
+        *(r for op in walk_ops(kernel.body) for r in op.regions),
+    ):
         for op in region.ops:
             if _kv_load_tensor(op) == tensor:
                 return region, op
@@ -836,8 +704,8 @@ def _load_inside_an_unmodelled_loop(kernel):
     """The KV loop is a loop op the walk has no trip count for."""
     loop = next(
         op
-        for op in _walk(kernel.body)
-        if op.name == "scf.for" and any(map(_kv_load_tensor, _walk(op.regions[0])))
+        for op in walk_ops(kernel.body)
+        if op.name == "scf.for" and any(map(_kv_load_tensor, walk_ops(op.regions[0])))
     )
     loop.name = "scf.while"
 
@@ -893,7 +761,7 @@ def _slab_choices(arch, spec):
             params[f"%stride_{tensor}_{axis}"] = value
     pointers = {f"%{tensor}_ptr": tensor for tensor in _SLAB_CHOICE_STRIDES}
     items = {}
-    walk = _path_walk(
+    walk = path_walk(
         lambda op: op.name == "tile.global_ptr_add"
         and op.operands[0].op is None
         and op.operands[0].name in pointers,
@@ -912,7 +780,7 @@ def _slab_choices(arch, spec):
             slabs = items.setdefault((*at, loops), {})
             slabs.setdefault(tensor, []).append((batch, head) if exact else offset)
 
-        walk(kernel.body, _Thread(params, block, tid), visit)
+        walk(kernel.body, IntegerThread(params, block, tid), visit)
     return items
 
 

@@ -32,6 +32,28 @@ struct LdsDmaDwords
 };
 LdsDmaDwords lds_dma_dwords(Builder* b);
 
+// _DmaLanePosition: where one lane's elements sit within the K/V rows of one
+// LDS-DMA issue. Lane l copies elements_per_lane elements starting at column
+// (l % lanes_per_row) * elements_per_lane of the issue's row
+// (l / lanes_per_row) * row_step. The quotient (lane_row; nullptr when the issue
+// covers one row) and remainder (lane_bucket) are emitted once; row() and column()
+// emit their scaling multiply on every call, so each loader keeps its op order.
+struct DmaLanePosition
+{
+    Builder* const b;
+    const V lane_row, lane_bucket;
+    const int elements_per_lane, row_step;
+
+    // The lane's row, relative to the issue's first row.
+    V row() const;
+    // The lane's first column (elements).
+    V column() const;
+};
+// _narrow_dma_lane_position: a narrow-DMA issue of rows_per_instr adjacent rows.
+DmaLanePosition narrow_dma_lane_position(Builder* b, V lane, int head_size, int rows_per_instr);
+// _wide_dma_lane_position: a wide-DMA issue over one 8-row slab line.
+DmaLanePosition wide_dma_lane_position(Builder* b, V lane);
+
 // _reads_dense_strides: whether the body addresses Q, K, V and O through its 12
 // stride kernargs. Every body declares them; the others keep packed addressing.
 bool reads_dense_strides(const Spec& s);

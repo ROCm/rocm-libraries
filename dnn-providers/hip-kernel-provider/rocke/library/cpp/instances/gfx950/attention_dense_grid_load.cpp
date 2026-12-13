@@ -254,18 +254,19 @@ void Grid::load_tile(V buf_val, V tile_idx)
         }
         const bool packed = ROWS_PER_INSTR != 1;
         const int groups_per_wave = ROWS_PER_WAVE / ROWS_PER_INSTR;
+        const DmaLanePosition lane_pos = narrow_dma_lane_position(b, lane, D, ROWS_PER_INSTR);
         V sub_row = nullptr, packed_col = nullptr;
         if(packed)
         {
-            sub_row = DENSE_OP(div, lane, c(D / 2));
-            packed_col = DENSE_OP(mul, DENSE_OP(mod, lane, c(D / 2)), c(2));
+            sub_row = lane_pos.row();
+            packed_col = lane_pos.column();
         }
         if(spec.scalar_dma_offset)
         {
             V wave_s = DENSE_OP(to_sgpr_u32, wave);
             if(!packed)
             {
-                V voff_bytes = DENSE_OP(mul, DENSE_OP(mul, lane, c(2)), c(2));
+                V voff_bytes = DENSE_OP(mul, lane_pos.column(), c(2));
                 V wave_row0 = DENSE_OP(mul, wave_s, c(ROWS_PER_WAVE));
                 V stride_bytes = DENSE_OP(mul, stride_k(), c(2));
                 V soff_base = DENSE_OP(add,
@@ -350,7 +351,7 @@ void Grid::load_tile(V buf_val, V tile_idx)
                 V key = rocke_b_add(b, tk0, row0);
                 if(packed)
                     key = rocke_b_add(b, key, sub_row);
-                V col = packed ? packed_col : DENSE_OP(mul, lane, c(2));
+                V col = packed ? packed_col : lane_pos.column();
                 if(spec.base.paged)
                     key = paged_kv_row(b, phys_base, key, block_size);
                 V voff = DENSE_OP(add, DENSE_OP(add, k_base, DENSE_OP(mul, key, stride_k())), col);

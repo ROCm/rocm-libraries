@@ -306,7 +306,9 @@ set(_ROCKE_LIBRARY_ATTENTION_BUILDS_HOST_TESTS
 # dense golden IR hashes (pure text lowering, a few seconds), the dense
 # varlen offset host checks, every attention problem's and spec's refusal of a
 # non-bool flag, the gfx950 dense varlen K/V buffer bound on the emitted
-# IR, and the backward-test memo bound in tests/conftest.py. Then the forward
+# IR, the gfx950 dense strided bodies' accesses at packed strides against the
+# packed bodies' on the emitted IR, and the backward-test memo bound in
+# tests/conftest.py. Then the forward
 # routing and admission checks: the spec builder's arch argument, the gfx950
 # tiled-2D selector and its per-engine spec builders, the 2D LDS budget
 # resolver, decode routing to the 3D kernel, non-power-of-two GQA ratios in the
@@ -332,6 +334,7 @@ set(_ROCKE_LIBRARY_ATTENTION_CPU_TESTS
     "test_attention_dense_prefill_builder_gfx950.py"
     "test_attention_dense_paged_launch.py"
     "test_attention_dense_gfx950_varlen_kv_bound.py"
+    "test_attention_dense_gfx950_strided_matches_packed.py"
     "test_attention_dense_spec_vectors.py"
     "test_attention_dense_varlen_offsets.py"
     "test_paged_kv_tail_spawn.py"
