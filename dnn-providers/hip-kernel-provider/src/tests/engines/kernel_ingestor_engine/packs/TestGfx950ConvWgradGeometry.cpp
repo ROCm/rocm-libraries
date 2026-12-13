@@ -418,7 +418,7 @@ TEST(TestGfx950ConvWgradGeometry, TwoStageWorkspacePastTheI32KernargIsRefused)
     const wgrad::Problem wide{1, 7, 7, 4096, 4096, 3, 3, 1, 1, 1, 1, 1, 1, 1};
     const auto wideGeometry = wgrad::deriveGeometry(wide);
     ASSERT_TRUE(wideGeometry);
-    EXPECT_FALSE(wgrad::wgradWorkspaceBytes(1, replicas, 4096, 4096 * 9));
+    EXPECT_FALSE(wgrad::wgradWorkspaceBytes(1, replicas, 4096, int64_t{4096} * 9));
     EXPECT_FALSE(wgrad::implicitTwoStagePlan(
         wide, *wideGeometry, instance, {1, 1, 2}, instance.warpM * instance.warpN * 64, 2));
     EXPECT_FALSE(wgrad::instancePlan(wide, *twoStage.instance, true));
@@ -432,7 +432,7 @@ TEST(TestGfx950ConvWgradGeometry, TwoStageWorkspacePastTheI32KernargIsRefused)
     ASSERT_TRUE(plan);
     ASSERT_EQ(plan->workspaces.size(), 1U);
     EXPECT_EQ(std::optional<int64_t>(plan->workspaces[0].bytes),
-              wgrad::wgradWorkspaceBytes(1, replicas, 512, 512 * 9));
+              wgrad::wgradWorkspaceBytes(1, replicas, 512, int64_t{512} * 9));
     EXPECT_EQ(plan->workspaces[0].bytes, replicas * 512 * 512 * 9 * 4);
 }
 
