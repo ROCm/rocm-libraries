@@ -28,8 +28,10 @@ _TRANSPOSE_VEC = 8
 _TOL = 5e-2  # fp16; test_conv_wgrad_correctness.py
 
 
-def _u8(t):
-    return (ctypes.c_uint8 * t.nbytes).from_address(t.data_ptr())
+def _u8(a):
+    """The bytes of the C-contiguous numpy array ``a``, for the runtime's
+    memcpy."""
+    return (ctypes.c_uint8 * a.nbytes).from_address(a.ctypes.data)
 
 
 @dataclass(frozen=True)
@@ -256,12 +258,13 @@ def _repack(arch, K, taps, C, src, dst):
 
 
 def _rel_err(out, ref) -> float:
-    import torch
+    """``max|out - ref| / max(max|ref|, 1)``; ``inf`` on a non-finite output."""
+    import numpy as np
 
-    out = out.float()
-    if not torch.isfinite(out).all():
+    out = np.asarray(out, dtype=np.float64)
+    if not np.isfinite(out).all():
         return float("inf")
-    return float((out - ref).abs().max() / ref.abs().max().clamp(min=1.0))
+    return float(np.abs(out - ref).max() / max(float(np.abs(ref).max()), 1.0))
 
 
 @dataclass
@@ -278,11 +281,11 @@ class Cand:
 
 def _tune(cands: List[Cand], rt, shape, ref_kcyx, args, label: str) -> Optional[Cand]:
     """Quick-time every candidate, verify + re-time the fastest finalists."""
-    import torch
+    import numpy as np
 
     from rocke.runtime import synchronize_and_release
 
-    ref_kyxc = ref_kcyx.permute(0, 2, 3, 1).contiguous()
+    ref_kyxc = np.ascontiguousarray(ref_kcyx.transpose(0, 2, 3, 1))
     nbytes = shape.K * shape.C * shape.KS * shape.KS * 2
     for c in cands:
         try:
@@ -300,13 +303,13 @@ def _tune(cands: List[Cand], rt, shape, ref_kcyx, args, label: str) -> Optional[
         rt.memset(c.out_dev, 0xFF, nbytes)  # NaN pattern: unwritten output fails
         c.fn()
         synchronize_and_release(0)
-        out = torch.empty(
+        out = np.empty(
             (
                 (shape.K, shape.C, shape.KS, shape.KS)
                 if c.layout == "kcyx"
                 else (shape.K, shape.KS, shape.KS, shape.C)
             ),
-            dtype=torch.float16,
+            dtype=np.float16,
         )
         rt.memcpy_d2h(_u8(out), c.out_dev, nbytes)
         c.rel = _rel_err(out, ref_kcyx if c.layout == "kcyx" else ref_kyxc)

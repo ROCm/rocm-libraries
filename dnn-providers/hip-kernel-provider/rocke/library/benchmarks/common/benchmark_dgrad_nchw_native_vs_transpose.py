@@ -33,8 +33,8 @@ Fair tuning
 
 Each candidate is first screened with back-to-back timing
 (:func:`rocke.runtime.launcher.time_launches`); the ``--topk`` fastest per arm
-are then verified on-device against a ``torch.nn.grad.conv2d_input``
-reference and timed with ``--timing`` (default: staged, a median of stalled
+are then verified on-device against the float64 data-gradient reference
+(:func:`rocke.numeric.conv.conv_dgrad`, in NCHW) and timed with ``--timing`` (default: staged, a median of stalled
 per-launch samples). The best *verified* candidate of each arm is reported.
 The full pipeline is also verified end to end (NCHW out) and timed both
 stage by stage and as one three-launch sample.
@@ -63,6 +63,10 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 from benchmarks.common.batched_timing import add_timing_arg
 from benchmarks.common.nchw_transpose_common import (
+    decoded,
+    nchw_dgrad_reference,
+    stored_nan,
+    stored_uniform,
     _TRANSPOSE_TILE,
     Shape,
     _bind_transpose,
@@ -431,7 +435,7 @@ def _fenced(launcher, values, cfg):
 
 def _measure_permute(rt, src_t, perm, args):
     """Time an on-device ``permute_nd`` of ``src_t`` (verified bit-exact)."""
-    import torch
+    import numpy as np
 
     from rocke import compile_kernel
     from rocke.instances.common.permute_nd import (
@@ -444,7 +448,8 @@ def _measure_permute(rt, src_t, perm, args):
 
     spec = PermuteSpec(x_shape=tuple(src_t.shape), perm=perm, dtype="f16")
     art = compile_kernel(build_permute(spec, arch=_ARCH), arch=_ARCH)
-    want = src_t.permute(*perm).contiguous()
+    src_t = np.ascontiguousarray(src_t)
+    want = np.ascontiguousarray(src_t.transpose(*perm))
     src = rt.alloc(src_t.nbytes)
     dst = rt.alloc(src_t.nbytes)
     try:
@@ -453,9 +458,9 @@ def _measure_permute(rt, src_t, perm, args):
         values = {"X": int(src), "Y": int(dst)}
         cfg = LaunchConfig(grid=permute_grid(spec), block=(spec.block_size, 1, 1))
         _fenced(ln, values, cfg)()
-        out = torch.empty_like(want)
+        out = np.empty_like(want)
         rt.memcpy_d2h(_u8(out), dst, out.nbytes)
-        if not torch.equal(out, want):
+        if not np.array_equal(out.view(np.uint16), want.view(np.uint16)):
             return False, float("nan")
         return True, _time_us(
             ln.bind(values, config=cfg),
@@ -470,14 +475,14 @@ def _measure_permute(rt, src_t, perm, args):
 
 def _measure_transpose_repack(rt, W_kcyx, args):
     """KCYX -> CYXK as one 2D transpose of ``[K, C*KH*KW]`` (verified)."""
-    import torch
+    import numpy as np
 
     K = W_kcyx.shape[0]
-    cols = W_kcyx[0].numel()
+    cols = W_kcyx[0].size
     if K % _TRANSPOSE_TILE or cols % _TRANSPOSE_TILE:
         return False, float("nan")
     art, _spec, grid, block, sig = _build_transpose(K, cols, 1, _ARCH)
-    want = W_kcyx.reshape(K, cols).t().contiguous()
+    want = np.ascontiguousarray(W_kcyx.reshape(K, cols).T)
     src = rt.alloc(W_kcyx.nbytes)
     dst = rt.alloc(W_kcyx.nbytes)
     try:
@@ -486,9 +491,9 @@ def _measure_transpose_repack(rt, W_kcyx, args):
             art, sig, grid, block, src, dst, K, cols, 1
         )
         _fenced(ln, values, cfg)()
-        out = torch.empty_like(want)
+        out = np.empty_like(want)
         rt.memcpy_d2h(_u8(out), dst, out.nbytes)
-        if not torch.equal(out, want):
+        if not np.array_equal(out.view(np.uint16), want.view(np.uint16)):
             return False, float("nan")
         return True, _time_us(
             run, timing=args.timing, warmup=args.warmup, iters=args.iters
@@ -532,7 +537,7 @@ def _run_case(
     alt_bins,
     args,
 ):
-    import torch
+    import numpy as np
 
     from kernels.common.conv_abi import conv_args_signature, conv_direct_args_signature
     from kernels.common.conv_args import ConvArgs
@@ -552,19 +557,18 @@ def _run_case(
             print(f"  [skip] {shape.label()}: {m} not a multiple of the transpose tile")
             return None
 
-    torch.manual_seed(0)
-    dY = torch.empty(N, K, Ho, Wo, dtype=torch.float16).uniform_(-1.0, 1.0)
-    Wk = torch.empty(K, C, shape.KH, shape.KW, dtype=torch.float16).uniform_(-1.0, 1.0)
+    rng = np.random.default_rng(0)
+    dY = stored_uniform(rng, (N, K, Ho, Wo))
+    Wk = stored_uniform(rng, (K, C, shape.KH, shape.KW))
     t0 = time.time()
-    with torch.no_grad():
-        ref = torch.nn.grad.conv2d_input(
-            (N, C, H, W), Wk.float(), dY.float(), stride=shape.stride, padding=shape.PAD
-        )
-    ref_nhwc = ref.permute(0, 2, 3, 1).contiguous()
-    floor = float(ref.abs().max().clamp(min=1.0))
+    ref = nchw_dgrad_reference(
+        decoded(dY), decoded(Wk), (H, W), shape.stride, shape.PAD
+    )
+    ref_nhwc = np.ascontiguousarray(ref.transpose(0, 2, 3, 1))
+    floor = max(float(np.abs(ref).max()), 1.0)
     print(f"  reference in {time.time() - t0:.1f}s", flush=True)
-    W_cyxk = Wk.permute(1, 2, 3, 0).contiguous()  # native, plan time
-    W_kyxc = Wk.permute(0, 2, 3, 1).contiguous()  # NHWC, plan time
+    W_cyxk = np.ascontiguousarray(Wk.transpose(1, 2, 3, 0))  # native, plan time
+    W_kyxc = np.ascontiguousarray(Wk.transpose(0, 2, 3, 1))  # NHWC, plan time
 
     rt = Runtime()
     nbytes = dY.nbytes, Wk.nbytes, N * C * H * W * 2
@@ -575,18 +579,19 @@ def _run_case(
     dX_dev = rt.alloc(nbytes[2])  # NCHW (native / pipeline output)
     dXh_dev = rt.alloc(nbytes[2])  # NHWC (dgrad output)
     extra_bufs = []
-    out = torch.empty(N, C, H, W, dtype=torch.float16)
-    out_nhwc = torch.empty(N, H, W, C, dtype=torch.float16)
+    out = np.empty((N, C, H, W), dtype=np.float16)
+    out_nhwc = np.empty((N, H, W, C), dtype=np.float16)
 
     def check(dev, host, want):
         rt.memcpy_d2h(_u8(host), dev, host.nbytes)
-        if not torch.isfinite(host.float()).all():
+        values = host.astype(np.float64)
+        if not np.isfinite(values).all():
             return False, float("inf")
-        rel = float((host.float() - want).abs().max() / floor)
+        rel = float(np.abs(values - want).max() / floor)
         return rel < _TOL, rel
 
     def poison(dev):
-        host = torch.full((nbytes[2] // 2,), float("nan"), dtype=torch.float16)
+        host = stored_nan((nbytes[2] // 2,))
         rt.memcpy_h2d(dev, _u8(host), host.nbytes)
 
     try:
@@ -706,7 +711,7 @@ def _run_case(
             )
 
             pt = _transposed_problem(shape)
-            W_flip = Wk.flip(2, 3).permute(1, 2, 3, 0).contiguous()
+            W_flip = np.ascontiguousarray(Wk[:, :, ::-1, ::-1].transpose(1, 2, 3, 0))
             Wf_dev = rt.alloc(W_flip.nbytes)
             extra_bufs.append(Wf_dev)
             rt.memcpy_h2d(Wf_dev, _u8(W_flip), W_flip.nbytes)
@@ -953,10 +958,6 @@ def main() -> int:
     if args.compile_only:
         return 0
 
-    # Claim the HIP context for torch before rocke's runtime touches it.
-    import torch
-
-    torch.cuda.is_available()
     print(f"arch={_ARCH} timing={args.timing} warmup={args.warmup} iters={args.iters}")
     results = []
     for s in shapes:
