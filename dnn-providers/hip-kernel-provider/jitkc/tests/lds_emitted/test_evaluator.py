@@ -584,6 +584,21 @@ class Iterations(unittest.TestCase):
         self.assertTrue(rows[0]["state"].startswith("evaluator error"))
 
 
+class Functions(unittest.TestCase):
+    def test_the_kernel_function_is_evaluated_not_a_device_function_before_it(self):
+        asm = (
+            "helper:\n  v_mov_b32_e32 v1, 0x100000\n  ds_write_b32 v1, v2\n  s_setpc_b64 s[30:31]\n.Lfunc_end0:\n"
+            "k:\n  v_lshlrev_b32_e32 v1, 2, v0\n  ds_write_b32 v1, v2\n  s_swappc_b64 s[30:31], s[0:1]\n"
+            "  ds_write_b32 v1, v2\n  s_endpgm\n.Lfunc_end1:\n  .amdhsa_kernel k\n"
+        )
+        found = C.evaluate(asm, 64, 64)[0]
+        self.assertEqual(len(found), 2)
+        self.assertEqual(found[0]["parts"][0][1], lanes(lambda l: 4 * l))
+        self.assertIsNone(
+            found[1]["parts"][0][1]
+        )  # after the call every register is unknown
+
+
 class NewClasses(unittest.TestCase):
     """The st64, RDNA b64 pair and sub-dword classes are priced, each with its model entry's label."""
 

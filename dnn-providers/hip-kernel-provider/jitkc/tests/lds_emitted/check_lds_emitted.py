@@ -83,7 +83,11 @@ M64 = (1 << 64) - 1
 
 
 def kernel_lines(asm):
-    """[(text, label or None)] of the kernel body: from the first function label to s_endpgm's block end."""
+    """[(text, label or None)] of the kernel body: the function the listing's .amdhsa_kernel names (the first function
+    when there is none), from its label to its .Lfunc_end. Device functions placed before it are skipped.
+    """
+    m = re.search(r"^\s*\.amdhsa_kernel\s+(\S+)", asm, re.M)
+    want = m.group(1) if m else None
     out = []
     inside = False
     for raw in asm.splitlines():
@@ -92,7 +96,11 @@ def kernel_lines(asm):
         if not s:
             continue
         if not inside:
-            if s.endswith(":") and not s.startswith("."):
+            if (
+                s.endswith(":")
+                and not s.startswith(".")
+                and (want is None or s[:-1] == want)
+            ):
                 inside = True
             continue
         if s.startswith(".Lfunc_end"):
@@ -992,6 +1000,14 @@ def step(w, mn, ops, mods):
 
 def run(w, mn, ops, mods):
     base, suf = base_mnemonic(mn)
+    if base in ("s_swappc_b64", "s_call_b64"):
+        # a call to a device function: its effect on registers is not evaluated, so every register is unknown after
+        # it (exec is restored by the callee); its own LDS accesses are not priced
+        ex = {k: w.s.get(k) for k in ("exec_lo", "exec_hi")}
+        w.v = {r: None for r in w.v}
+        w.s = {r: None for r in w.s}
+        w.s.update(ex)
+        return
     if mn.startswith("v_dual_"):
         base = "v_" + mn[len("v_dual_") :]
     salu = base.startswith("s_")
