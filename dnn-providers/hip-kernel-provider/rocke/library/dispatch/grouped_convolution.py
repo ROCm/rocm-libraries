@@ -301,10 +301,20 @@ class ConvGroupedRequest(OperatorRequest):
     spec_id: str = "auto"
     # LLVM flavor the caller lowers to; instances built for another flavor are
     # not admitted. Part of the request, never read from the process. None (the
-    # default) stays None in the field and means the arch's DEFAULT_LLVM_FLAVORS
-    # entry, resolved where it is read (resolved_llvm_flavor), so
-    # dataclasses.replace(req, arch=...) follows the new arch's default.
+    # default) stays None in the field and means the (arch, direction)'s
+    # DEFAULT_LLVM_FLAVORS_BY_DIRECTION entry, else the arch's
+    # DEFAULT_LLVM_FLAVORS entry, resolved where it is read
+    # (resolved_llvm_flavor), so dataclasses.replace(req, arch=...) follows the
+    # new arch's default.
     llvm_flavor: str | None = None
+    # Whether a wgrad request admits the single-stage split-K implicit-GEMM
+    # instances, which reduce through the packed 16-bit atomic (every catalog
+    # dtype is fp16 or bf16). False refuses them and only them: two-stage
+    # instances still split, through their fp32 workspace. The provider
+    # engine's ROCKE_WGRAD_NO_16BIT_ATOMIC_SPLIT_K=1 is this setting at its
+    # entry point (ConvWgradAotGeometry.hpp's instancePlan takes it as an
+    # argument); here it is part of the request, never read from the process.
+    allow_16bit_atomic_split_k: bool = True
 
     def resolved_llvm_flavor(self) -> str:
         """``llvm_flavor``, or the (arch, direction)'s default when the
@@ -322,6 +332,10 @@ class ConvGroupedRequest(OperatorRequest):
     def normalized(self) -> dict:
         d = asdict(self)
         d["llvm_flavor"] = self.resolved_llvm_flavor()
+        # Stated only where it leaves its default, so every request that does
+        # not use it keeps the hash it had before the field existed.
+        if d["allow_16bit_atomic_split_k"]:
+            del d["allow_16bit_atomic_split_k"]
         d["dtype"] = d["dtype"].lower()
         d["layout"] = d["layout"].upper()
         d["direction"] = d["direction"].lower()
@@ -594,6 +608,16 @@ def _admits(identity: KernelIdentity, req: ConvGroupedRequest) -> tuple[bool, st
             # width-folded view. A two_stage instance is admitted the same
             # way as any other -- Stage 2 (direct_wgrad_reduce) is wired into
             # _instance_helpers/launch_plan_for below, not a declared gap.
+            if (
+                not req.allow_16bit_atomic_split_k
+                and identity.split_k > 1
+                and not identity.two_stage
+                and identity.dtype_d in ("fp16", "bf16")
+            ):
+                return False, (
+                    "the request refuses the packed 16-bit atomic split-K "
+                    "(allow_16bit_atomic_split_k=False)"
+                )
             ok, why = identity_supports_problem(
                 identity, _conv_problem(req), req.resolved_llvm_flavor()
             )

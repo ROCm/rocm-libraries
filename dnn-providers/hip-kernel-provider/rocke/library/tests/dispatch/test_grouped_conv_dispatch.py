@@ -1287,6 +1287,34 @@ def test_every_wgrad_plan_states_the_dtype_of_the_dw_it_writes():
     assert seen == {"implicit", "folded", "dw16", "tiled_fp32_dw"}
 
 
+def test_wgrad_request_can_refuse_the_16bit_atomic_split_k():
+    """``allow_16bit_atomic_split_k=False`` drops exactly the single-stage
+    split-K implicit-GEMM instances (the packed 16-bit atomic) and keeps every
+    other candidate, as the provider engine's opt-out does; the default keeps
+    the request's hash."""
+    seen_refused = False
+    for kw in _WGRAD_SHAPES.values():
+        req = _req(direction="wgrad", **kw)
+        refusing = dataclasses.replace(req, allow_16bit_atomic_split_k=False)
+        allowed = {r.spec.name for r in gc.dispatch_conv_grouped_all(req)}
+        kept = {r.spec.name for r in gc.dispatch_conv_grouped_all(refusing)}
+        assert kept <= allowed
+        for result in gc.dispatch_conv_grouped_all(req):
+            ident = result.spec.identity
+            atomic = not ident.is_direct and ident.split_k > 1 and not ident.two_stage
+            assert (result.spec.name in kept) == (not atomic), ident.label()
+            seen_refused |= atomic
+    assert seen_refused
+    req = _req(direction="wgrad")
+    assert "allow_16bit_atomic_split_k" not in req.normalized()
+    assert (
+        dataclasses.replace(req, allow_16bit_atomic_split_k=False).normalized()[
+            "allow_16bit_atomic_split_k"
+        ]
+        is False
+    )
+
+
 # ---------------------------------------------------------------------------
 # The list file: canonical, and its loader refuses a broken one
 # ---------------------------------------------------------------------------
