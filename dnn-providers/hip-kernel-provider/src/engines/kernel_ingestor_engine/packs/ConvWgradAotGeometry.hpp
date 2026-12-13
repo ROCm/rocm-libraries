@@ -50,17 +50,22 @@
 namespace hip_kernel_provider::kernel_ingestor_engine::conv_wgrad_aot
 {
 
+// The helpers the conv AOT engines share (ConvAotGeometryCommon.hpp).
+using conv_aot::boundedProduct;
 using conv_aot::bufferRangesDoNotOverlap;
 using conv_aot::ceilDiv;
+using conv_aot::ceilDivSigned;
+using conv_aot::fitsI32;
+using conv_aot::gridFits;
+using conv_aot::I32_MAX;
+using conv_aot::I32_MIN;
 using conv_aot::LaunchGeometry;
 using conv_aot::MagicDivision;
 using conv_aot::magicDivision;
+using conv_aot::MAX_BLOCK_THREADS;
+using conv_aot::MAX_GRID_DIM;
 using conv_aot::wideProduct;
 
-constexpr int64_t I32_MAX = std::numeric_limits<int32_t>::max();
-constexpr int64_t I32_MIN = std::numeric_limits<int32_t>::min();
-constexpr int64_t MAX_GRID_DIM = 65535;
-constexpr int64_t MAX_BLOCK_THREADS = 1024;
 constexpr int64_t WAVE_SIZE = 64;
 /// kernels.common.conv_implicit_gemm_wgrad._DEFAULT_WS_REPLICAS.
 constexpr int64_t DEFAULT_WS_REPLICAS = 8;
@@ -70,33 +75,6 @@ constexpr int64_t TILED_CAST_WS_REPLICAS = 1;
 /// WgradReduceSpec's _DEFAULT_TILE_M / _DEFAULT_TILE_N (block_size 256).
 constexpr int64_t REDUCE_TILE_M = 4;
 constexpr int64_t REDUCE_TILE_N = 64;
-
-inline bool fitsI32(int64_t value)
-{
-    return value >= I32_MIN && value <= I32_MAX;
-}
-
-/// ceil(a / b) for any a and b > 0, as Python's -(-a // b).
-inline int64_t ceilDivSigned(int64_t a, int64_t b)
-{
-    return a >= 0 ? ceilDiv(a, b) : -((-a) / b);
-}
-
-/// The product of @p factors when it is in [0, I32_MAX], else std::nullopt; every factor
-/// must be nonnegative.
-inline std::optional<int64_t> boundedProduct(std::initializer_list<int64_t> factors)
-{
-    int64_t product = 1;
-    for(const auto factor : factors)
-    {
-        if(factor < 0 || (factor != 0 && product > I32_MAX / factor))
-        {
-            return std::nullopt;
-        }
-        product *= factor;
-    }
-    return product;
-}
 
 // ---------------------------------------------------------------------------------------
 // The problem (Gfx950ConvWgradProblem)
@@ -569,36 +547,7 @@ inline std::vector<int64_t> serializePlan(const Plan& plan)
 /// bytes -- bit-for-bit the Python adapter's scheme.
 inline uint64_t planDigest(const Plan& plan)
 {
-    uint64_t hash = 0xCBF29CE484222325ULL;
-    for(const auto value : serializePlan(plan))
-    {
-        const auto bits = static_cast<uint64_t>(value);
-        for(int byte = 0; byte < 8; ++byte)
-        {
-            hash ^= (bits >> (8 * byte)) & 0xFFU;
-            hash *= 0x100000001B3ULL;
-        }
-    }
-    return hash;
-}
-
-/// _grid_reason: a grid of @p block-thread workgroups launches when block is in
-/// [1, 1024], every axis is positive, x is at most @p xCap and y/z at most 65535, and x times
-/// @p block fits 32 bits.
-inline bool gridFits(const std::array<int64_t, 3>& grid, int64_t block, int64_t xCap)
-{
-    if(block < 1 || block > MAX_BLOCK_THREADS)
-    {
-        return false;
-    }
-    if(grid[0] < 1 || grid[1] < 1 || grid[2] < 1)
-    {
-        return false;
-    }
-    // The x extent in work-items (blocks times threads) is a 32-bit quantity.
-    constexpr int64_t UINT32_LIMIT = std::numeric_limits<uint32_t>::max();
-    return grid[0] <= xCap && grid[1] <= MAX_GRID_DIM && grid[2] <= MAX_GRID_DIM
-           && grid[0] <= UINT32_LIMIT / block;
+    return conv_aot::fnv1a64(serializePlan(plan));
 }
 
 // ---- implicit-GEMM kernargs (conv_args: ConvArgs.to_launch_values(direction="wgrad")) ---
