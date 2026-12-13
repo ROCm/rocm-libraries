@@ -990,6 +990,11 @@ rocke_kernel_def_t* rocke_build_direct_depthwise_wgrad_new(
 #define ROCKE_DCONV_DW_MAX_KH 32
 #define ROCKE_DCONV_DW_MAX_KW 32
 
+/* Hardware cap on gridDim.y and gridDim.z (Python: DIRECT_MAX_GRID_DIM). The
+ * scalar depthwise forward and the depthwise dgrad validators (scalar,
+ * streaming, windowed) refuse a problem whose grid Z exceeds it. */
+#define ROCKE_DCONV_MAX_GRID_DIM 65535
+
 rocke_direct_conv_wgrad_spec_t rocke_direct_conv_wgrad_spec_default(void);
 
 /* DirectConvWgradSpec.small_c_run / small_c_n: one filter row's (s, c) run
