@@ -556,5 +556,50 @@ class Iterations(unittest.TestCase):
         self.assertEqual(lp["evaluated"], 2)
 
 
+class NewClasses(unittest.TestCase):
+    """The access classes the probe measures next are priced, with their UNVERIFIED label."""
+
+    def rows(self, inst, target):
+        asm = "v_lshlrev_b32_e32 v1, 2, v0\n%s\ns_endpgm" % inst
+        wave = 32 if target.startswith("gfx1") else 64
+        return C.price_rows(
+            C.evaluate(kernel(asm), wave, wave), C.LDS.load_models(), target, 65536
+        )
+
+    def test_st64_b32_pairs(self):
+        for t in ("gfx942", "gfx1201"):
+            r = self.rows("ds_read2st64_b32 v[2:3], v1 offset1:1", t)
+            self.assertEqual(
+                [x["cls"] for x in r], ["read2st64_b32#0", "read2st64_b32#1"]
+            )
+            self.assertTrue(
+                all(
+                    x["state"] == "ok" and x["label"].startswith("UNVERIFIED")
+                    for x in r
+                ),
+                r,
+            )
+        r = self.rows("ds_write2st64_b32 v1, v2, v3 offset1:1", "gfx90a")
+        self.assertEqual(r[0]["state"], "ok")
+
+    def test_write2st64_b64_and_rdna_pairs(self):
+        r = self.rows("ds_write2st64_b64 v1, v[2:3], v[4:5] offset1:1", "gfx942")
+        self.assertEqual(r[0]["state"], "ok")
+        r = self.rows("ds_load_2addr_b64 v[2:5], v1 offset1:1", "gfx1151")
+        self.assertEqual([x["cls"] for x in r], ["read2_b64#0", "read2_b64#1"])
+        self.assertTrue(all(x["state"] == "ok" for x in r), r)
+
+    def test_sub_dword(self):
+        for inst in (
+            "ds_read_u8 v2, v1",
+            "ds_read_u16_d16_hi v2, v1",
+            "ds_write_b8 v1, v2",
+            "ds_write_b16 v1, v2",
+        ):
+            r = self.rows(inst, "gfx942")
+            self.assertEqual(r[0]["state"], "ok", inst)
+            self.assertTrue(r[0]["label"].startswith("UNVERIFIED"))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

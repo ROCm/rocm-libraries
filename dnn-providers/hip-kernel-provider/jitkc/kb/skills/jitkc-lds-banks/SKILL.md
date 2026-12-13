@@ -14,7 +14,11 @@ The LDS block of `B/std/target.lua` ("LDS bank-conflict models") has one row per
 access class (`read_b32` .. `write_b128`, `read2_b32` / `write2_b32`, on CDNA also `read2_b64` / `read2st64_b64` /
 `write2_b64`, and gfx950's `read_tr16_b64` / `read_tr8_b64` / `read_tr4_b64` / `read_tr6_b96`): the lane masks that split a
 wave into phases, the conflict period in bytes, the passes, and a floor (the fewest cycles an instruction takes: CDNA
-stores have one, so their conflicts below it are free). Each entry carries its evidence label. Both
+stores have one, so their conflicts below it are free). Each entry carries its evidence label. Entries marked
+`pending = true` are assumed rules listed for the probe, not measured yet, always UNVERIFIED: `read2st64_b32` /
+`write2st64_b32` (every target), `write2st64_b64` (CDNA), `read2_b64` / `write2_b64` on RDNA (`ds_load_2addr_b64` /
+`ds_store_2addr_b64`) and the sub-dword `read_b8` / `read_b16` / `write_b8` / `write_b16`. `std.lds` forms no pair or
+split access from a pending entry; `check_lds_emitted.py --report` prices with it and prints its label. Both
 `tools/jitkc_lds.py` and `std.lds` read that block; do not restate a period or phase rule anywhere else.
 
 - **VERIFIED(probe ...)**: measured with `gpu/probes/lds_banks/`; the recorded times are in
@@ -60,6 +64,8 @@ stores have one, so their conflicts below it are free). Each entry carries its e
 
 - A prediction is a model's cost for one instruction of one wave. It is not a measured time and says nothing about
   how waves overlap.
-- Same-dword reads are one access (broadcast); write patterns with two lanes on one dword are not modelled.
+- Same-dword reads are one access (broadcast); write patterns with two lanes on one dword are not modelled, except
+  sub-dword writes to different bytes of one dword (the pending `write_b8` / `write_b16` entries price the dword once;
+  the probe's sub-dword patterns measure it).
 - The phase masks and period are the observed conflict rules, not a claim about the physical bank count.
 - RDNA wave64 is outside jitkc's targets (jitkc compiles RDNA kernels wave32); no row models it.

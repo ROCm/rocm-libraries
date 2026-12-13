@@ -220,7 +220,8 @@ end
 -- two 8-byte accesses of the same op whose per-lane addresses differ by one constant become one ds_read2_b64 /
 -- ds_write2_b64 (the constant a multiple of 8 up to 255 x 8 bytes) or ds_read2st64_b64 (a multiple of 512, up to
 -- 255 x 512), as LLVM joins them: each access is one pass of the pair's rule (cycles), the pair costs the sum at least
--- the pair's floor (pair_cycles, on both).
+-- the pair's floor (pair_cycles, on both). Pair and split classes come from measured model entries only (an entry
+-- marked pending, not probed yet, is not used: the accesses are priced singly, or do not fit).
 -- An access is paired with the first later unpaired access that can join it.
 local function pass_cost(e, addrs, wave)
   return M.cost({phase = e.phase, period = e.period, passes = 1, floor = 0}, addrs, 2, wave)
@@ -246,7 +247,8 @@ function M.layout_prices(f, elem, accesses)
     local align = nb == 12 and 16 or nb
     -- 16 bytes on a layout whose rows are 8-byte aligned: the compiler splits the access into the two 8-byte
     -- halves of one ds_read2_b64 / ds_write2_b64 (where the model has that class)
-    local split = nb == 16 and la == 8 and model[acc.op .. "2_b64"] ~= nil
+    local sp = model[acc.op .. "2_b64"]
+    local split = nb == 16 and la == 8 and sp ~= nil and not sp.pending
     local addrs, narrow = {}, false
     for lane = 0, acc.wave - 1 do
       local rc = acc.lanes[lane + 1]
@@ -299,7 +301,7 @@ function M.layout_prices(f, elem, accesses)
             elseif ad % 512 == 0 and ad // 512 <= 255 then pc = x.op .. "2st64_b64" end
           end
           local e = pc and model[pc]
-          if e then
+          if e and not e.pending then
             x.cls, y.cls, x.pair, y.pair = pc, pc, j, i
             x.cycles, y.cycles = pass_cost(e, x.addrs, x.wave), pass_cost(e, y.addrs, y.wave)
             local t = math.max(x.cycles + y.cycles, e.floor or 0)

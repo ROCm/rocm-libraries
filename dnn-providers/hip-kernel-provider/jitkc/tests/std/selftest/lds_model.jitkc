@@ -25,6 +25,7 @@ code:
     ["16,8|128|1|3|32|0"] = {4, 4, 4, 8, 16, 32, 12, 32, 4, 32},
     ["16,8|128|1|4|32|0"] = {4, 4, 4, 8, 16, 32, 16, 32, 4, 32},
     ["16|128|1|2|32|0"] = {2, 2, 4, 8, 16, 32, 4, 32, 4, 32},
+    ["16|128|2|4|32|0"] = {4, 4, 8, 16, 32, 64, 8, 64, 8, 64},
     ["20,8|128|1|3|32|0"] = {4, 8, 4, 8, 16, 32, 12, 32, 4, 32},
     ["20,8|128|1|4|32|0"] = {4, 8, 4, 8, 16, 32, 16, 32, 4, 32},
     ["32,16,8|128|1|3|64|10"] = {10, 10, 10, 16, 32, 64, 24, 64, 10, 64},
@@ -95,11 +96,11 @@ code:
     error("lds_model: gfx950 row reads: expected pad 8 (kb/gpu/gfx950.md)")
   end
   -- 16-byte copy stores on rows 8 bytes apart (pad 4 f16): one ds_write2_b64 each where the model has that class
-  -- (priced as the pair: one pass per 8-byte half, at least the class's floor), no fit elsewhere; derive tries those
-  -- pads and never ends above them
+  -- measured (priced as the pair: one pass per 8-byte half, at least the class's floor), no fit elsewhere (a pending
+  -- entry included); derive tries those pads and never ends above them
   local CA = lds.copy_access{rows = 32, cols = 64, vec = 8, threads = WS}
   local split = lds.layout_prices({cols = 64, pad = 4}, "f16", CA)
-  if model.write2_b64 then
+  if model.write2_b64 and not model.write2_b64.pending then
     local e = model.write2_b64
     for _, x in ipairs(split or error("lds_model: pad 4 does not fit 16-byte stores")) do
       if x.cls ~= "write2_b64" or not x.split then error("lds_model: a 16-byte store on 8-byte rows is not write2_b64") end

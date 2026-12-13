@@ -17,8 +17,11 @@
 THE MODEL (one source of truth: the LDS block of std/target.lua, which std.lds also reads)
   Per processor and access class (read_b32/b64/b96/b128, write_b32/b64/b96/b128, read2_b32 / write2_b32 =
   ds_read2_b32 / ds_write2_b32 with adjacent offsets, read2_b64 / write2_b64 = ds_read2_b64 / ds_write2_b64 with
-  adjacent offsets, read2st64_b64 = ds_read2st64_b64 with offsets 0 and 1 (512 bytes apart), read_tr16_b64 /
-  read_tr8_b64 / read_tr4_b64 / read_tr6_b96 = gfx950's ds_read_b64_tr_b16 / _tr_b8 / _tr_b4 / ds_read_b96_tr_b6).
+  adjacent offsets (RDNA: ds_load_2addr_b64 / ds_store_2addr_b64), read2st64_b64 / write2st64_b64 =
+  ds_read2st64_b64 / ds_write2st64_b64 with offsets 0 and 1 (512 bytes apart), read2st64_b32 / write2st64_b32 = the
+  b32 forms (256 bytes apart), read_tr16_b64 / read_tr8_b64 / read_tr4_b64 / read_tr6_b96 = gfx950's
+  ds_read_b64_tr_b16 / _tr_b8 / _tr_b4 / ds_read_b96_tr_b6, read_b8 / read_b16 / write_b8 / write_b16 = sub-dword
+  accesses, one dword a lane: lanes on different bytes of one dword share it).
   A pair class (read2 / write2 / read2st64) prices each offset as one pass; a pair with any other offsets is priced
   pass by pass with the same rule (cost_pair), which is what std.lds does for the pairs the compiler forms:
   - phase: lane masks. Two lanes are served in the same phase when parity(lane & m) agrees for every mask m
@@ -27,7 +30,9 @@ THE MODEL (one source of truth: the LDS block of std/target.lua, which std.lds a
     period / 4 dword banks); the same dword read by several lanes is one access (broadcast);
   - passes (default 1): the lane's dwords are served in this many passes (read2/write2: offset0, offset1);
   - floor (default 0): the fewest cycles one instruction takes (CDNA writes: their measured throughput limit);
-  - cost (cycles) = sum over passes and phases of the largest number of distinct dwords on one bank, at least floor.
+  - cost (cycles) = sum over passes and phases of the largest number of distinct dwords on one bank, at least floor;
+  - pending (true): an assumed entry listed for the probe, not measured yet (always UNVERIFIED; std.lds forms no pair
+    or split access from it).
   The phase and period form is rocKE's (platform/python/rocke/analysis/lds/profiles); the cost is the
   served-group depth of rocKE helpers/tiling/lds_conflict.py's read port. Each row carries its evidence label:
   VERIFIED(probe ...) = measured here (kb/tools/jitkc_lds_data.json, gated by --self-test), SOURCED(...) = from
@@ -81,11 +86,24 @@ CLASSES = {
     "write_b128": ("write", 16, 16, 4),
     "write2_b32": ("write", 8, 4, 2),
     "write2_b64": ("write", 16, 8, 4),
+    # st64 pairs (offsets 0 and 1 in units of 64 elements) and sub-dword accesses (one dword a lane)
+    "read2st64_b32": ("read", 4, 4, 2),
+    "write2st64_b32": ("write", 4, 4, 2),
+    "write2st64_b64": ("write", 8, 8, 4),
+    "read_b8": ("read", 1, 1, 1),
+    "read_b16": ("read", 2, 2, 1),
+    "write_b8": ("write", 1, 1, 1),
+    "write_b16": ("write", 2, 2, 1),
 }
 # pair classes whose second offset is not adjacent: the second half's dword distance (ds_read2st64: 64 x 8 bytes)
-PAIR_GAP_DWORDS = {"read2st64_b64": 128}
+PAIR_GAP_DWORDS = {
+    "read2st64_b64": 128,
+    "write2st64_b64": 128,
+    "read2st64_b32": 64,
+    "write2st64_b32": 64,
+}
 # classes std.lds.cost cannot express (contiguous dwords only): left out of tests/std/selftest/lds_model.jitkc
-STD_SKIP = ("read2st64_b64",)
+STD_SKIP = ("read2st64_b64", "write2st64_b64", "read2st64_b32", "write2st64_b32")
 WIDTH = {"b32": 4, "b64": 8, "b96": 12, "b128": 16}
 PROBE_LDS_BYTES = (
     16384  # the probe's LDS array (kb/gpu/probes/lds_banks/lds_probe.jitkc)
@@ -368,6 +386,10 @@ def patterns(wave, cls):
         if any(a % al or a < 0 or a + span > PROBE_LDS_BYTES for a in addrs):
             return False
         if op == "write":
+            if nbytes < 4:
+                # sub-dword: lanes may share a dword, never a byte
+                bs = [a + i for a in addrs for i in range(nbytes)]
+                return len(bs) == len(set(bs))
             dws = [d for a in addrs for d in lane_dwords(cls, a)]
             return len(dws) == len(set(dws))
         return True
@@ -943,6 +965,8 @@ def self_test(verbose=True, models=None, data=None):
             good &= isinstance(r.get("floor", 0), int) and r.get("floor", 0) >= 0
             good &= r["label"].split("(")[0] in ("VERIFIED", "SOURCED", "UNVERIFIED")
             good &= r["passes"] == 1 or CLASSES[c][3] % r["passes"] == 0
+            # an entry not probed yet carries an UNVERIFIED label
+            good &= not r.get("pending") or r["label"].startswith("UNVERIFIED")
         good &= all(
             c in m
             for c in (

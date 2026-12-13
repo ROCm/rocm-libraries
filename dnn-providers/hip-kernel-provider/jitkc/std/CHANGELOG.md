@@ -5,6 +5,11 @@ One line per API change: `[major|minor|patch] module: change`. The library versi
 
 ## Unreleased
 
+- [minor] target (7), lds: LDS model classes for the probe's next round: `read2st64_b32` / `write2st64_b32` (every
+  target), `write2st64_b64` (CDNA), `read2_b64` / `write2_b64` on RDNA (ds_load_2addr_b64 / ds_store_2addr_b64) and
+  the sub-dword `read_b8` / `read_b16` / `write_b8` / `write_b16`, each an assumed rule marked `pending = true`
+  (UNVERIFIED until the lds_banks probe measures it; `lds()` entries carry `pending`). std.lds forms no pair or
+  split access from a pending entry, so no code object changes.
 - [minor] target (6): `facts()` on gfx906 (GCN5): arch `"gcn5"`, mma `"dot"`, `has_fdot2`, the gfx9 cache-policy
   bits, no LDS DMA (std.buffer's DMA path stays CDNA-only); labels in the header (Vega ISA reference, compiler).
   tests/std/check_std.py and check_cache_policy.py cover gfx906. Code objects for other targets are unchanged.

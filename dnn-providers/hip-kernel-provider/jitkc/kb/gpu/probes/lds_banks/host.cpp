@@ -109,7 +109,9 @@ float launch(Kernel& k, void* out, void* addrs, int iters, int nwg, int n)
 }
 
 // Workgroup 0's output against the pattern: a read class sees its first dword's index (the LDS holds dword i = i),
-// a write class its own lane + 1. The transposing reads (read_tr*) move data between lanes: not checked.
+// a write class its own lane + 1. Sub-dword classes (read_b8 / b16, write_b8 / b16) see the byte or 16-bit half at
+// the lane's own address of that: byte k of dword i is (i >> 8k) & 0xff (reads), (lane + 1) truncated (writes). The
+// transposing reads (read_tr*) move data between lanes: not checked.
 const char* checkPattern(const Pattern& p, const std::vector<int>& got, int wave)
 {
     if(p.cls.rfind("read_tr", 0) == 0)
@@ -117,10 +119,19 @@ const char* checkPattern(const Pattern& p, const std::vector<int>& got, int wave
         return "n/a";
     }
     const bool write = p.cls.rfind("write", 0) == 0;
+    const bool b8 = p.cls == "read_b8" || p.cls == "write_b8";
+    const bool b16 = p.cls == "read_b16" || p.cls == "write_b16";
+    const int mask = b8 ? 0xff : (b16 ? 0xffff : -1);
     for(int t = 0; t < THREADS; ++t)
     {
         const int lane = t % wave;
-        const int want = write ? lane + 1 : p.addrs[static_cast<size_t>(lane)] / 4;
+        const int a = p.addrs[static_cast<size_t>(lane)];
+        int want = write ? lane + 1 : a / 4;
+        if(b8 || b16)
+        {
+            want = write ? (lane + 1) & mask
+                         : static_cast<int>((static_cast<unsigned>(a / 4) >> (8 * (a % 4))) & mask);
+        }
         if(got[static_cast<size_t>(t)] != want)
         {
             return "FAIL";

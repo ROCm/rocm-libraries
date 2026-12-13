@@ -1958,8 +1958,9 @@ def gate(jitkc):
     with tempfile.TemporaryDirectory(prefix="jitkc-lds-emitted-") as td:
         for t in TARGETS:
             for k in CONFIGS:
-                if k.get("needs") and k["needs"] not in models.get(t, {}):
-                    continue
+                need = k.get("needs") and models.get(t, {}).get(k["needs"])
+                if k.get("needs") and (not need or need.get("pending")):
+                    continue  # the class is not measured on this target
                 k = {x: v for x, v in k.items() if x != "needs"}
                 e, g = check_one(models, jitkc, t, k, td, log)
                 errors += e
@@ -2012,7 +2013,9 @@ ITERATIONS = 4
 def price_rows(waves, models, target, lds_bytes):
     """Rows of analyze() from evaluate()'s per-wave lists: per ds_* instruction (and half of a read2 / write2) the
     worst cycles over waves and evaluated iterations, or the reason it is not priced; exec_known False when some
-    evaluation had an unknown exec (every lane priced: an upper bound)."""
+    evaluation had an unknown exec (every lane priced: an upper bound); label: the evidence label of the model entry
+    that priced it (an UNVERIFIED entry, e.g. one not probed yet, is printed with the row).
+    """
     rows = {}
     for found in waves:
         for f in found:
@@ -2053,6 +2056,8 @@ def price_rows(waves, models, target, lds_bytes):
                 else:
                     r["cycles"] = max(r["cycles"] or 0, p[0])
                     r["floor"] = p[1]
+                    e = models.get(target.split(":")[0], {}).get(p[2], {})
+                    r["label"] = e.get("label", "")
     return [rows[k] for k in sorted(rows)]
 
 
@@ -2150,6 +2155,8 @@ def report(
         )
         if not x.get("exec_known", True):
             flag += "  (exec unknown: every lane priced, an upper bound)"
+        if x.get("label", "").startswith("UNVERIFIED"):
+            flag += "  [%s]" % x["label"]
         print(head + " cycles %3d floor %3d%s" % (x["cycles"], x["floor"], flag))
     print("  total %d cycles, floor %d" % (tot, flo))
     for lp in r["loops"]:

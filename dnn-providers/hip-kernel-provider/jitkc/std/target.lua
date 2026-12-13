@@ -69,7 +69,7 @@
 -- table target.
 
 local M = {}
-M.VERSION = 6
+M.VERSION = 7
 
 local function base_name()
   local n = target.name
@@ -162,11 +162,17 @@ end
 --   read2_b64, write2_b64   ds_read2_b64 / ds_write2_b64 (two 8-byte offsets); read2st64_b64 ds_read2st64_b64 (offsets
 --                           in units of 512 bytes). A pair with other offsets: each offset one pass of the same rule
 --   read_tr16_b64, read_tr8_b64, read_tr4_b64, read_tr6_b96   ds_read_b64_tr_b16 / _b8 / _b4, ds_read_b96_tr_b6 (gfx950)
+--   read2st64_b32, write2st64_b32   ds_read2st64_b32 / ds_write2st64_b32 with offsets 0 and 1 (256 bytes apart)
+--   write2st64_b64          ds_write2st64_b64 with offsets 0 and 1 (512 bytes apart; CDNA)
+--   read_b8, read_b16, write_b8, write_b16   sub-dword ds_read_u8 / i8 / u16 / i16 (and _d16 / _d16_hi),
+--                           ds_write_b8 / b16 (one dword a lane: lanes on different bytes of one dword share it)
+--   (RDNA: read2_b64 / write2_b64 are ds_load_2addr_b64 / ds_store_2addr_b64)
 -- Entry: phase = lane masks (two lanes share a phase when parity(lane & m) agrees for every m; {} = the whole
 -- wave), period = bytes (in one phase, different dwords with equal (dword * 4) % period conflict; one dword read
 -- by several lanes is one access), passes (default 1; read2/write2: the two offsets are two passes), floor (default
--- 0: the fewest cycles one instruction takes). Cost of one instruction = sum over passes and phases of the largest
--- number of distinct dwords on one bank, at least floor.
+-- 0: the fewest cycles one instruction takes), pending (true: an assumed entry listed for the lds_banks probe, not
+-- measured yet; std.lds never forms a pair or split access from it). Cost of one instruction = sum over passes and
+-- phases of the largest number of distinct dwords on one bank, at least floor.
 -- `like` copies another row; a row's `label` replaces the copied labels it does not outrank (never an upgrade);
 -- entries in the row override. Labels: VERIFIED(probe ...) = measured (kb/tools/jitkc_lds_data.json), SOURCED(...)
 -- = a named source, UNVERIFIED(...) = assumed. kb/tools/jitkc_lds.py parses this block (literal tables, strings,
@@ -191,7 +197,16 @@ local LDS = {
     -- write2_b64's floor is write_b128's (13; 10 on gfx906 / gfx908)
     read2_b64 = {phase = {32, 16}, period = 128, passes = 2},
     read2st64_b64 = {phase = {32, 16}, period = 128, passes = 2},
-    write2_b64 = {phase = {32, 16}, period = 128, passes = 2, floor = 13}},
+    write2_b64 = {phase = {32, 16}, period = 128, passes = 2, floor = 13},
+    -- not probed yet (pending): the st64 pairs as their adjacent pairs' rule per offset, sub-dword accesses as b32 at
+    -- dword granularity
+    read2st64_b32 = {phase = {32}, period = 128, passes = 2, pending = true, label = "UNVERIFIED(not probed: the adjacent pair's or the b32 rule assumed)"},
+    write2st64_b32 = {phase = {32}, period = 128, passes = 2, floor = 6, pending = true, label = "UNVERIFIED(not probed: the adjacent pair's or the b32 rule assumed)"},
+    write2st64_b64 = {phase = {32, 16}, period = 128, passes = 2, floor = 13, pending = true, label = "UNVERIFIED(not probed: the adjacent pair's or the b32 rule assumed)"},
+    read_b8 = {phase = {32}, period = 128, pending = true, label = "UNVERIFIED(not probed: the adjacent pair's or the b32 rule assumed)"},
+    read_b16 = {phase = {32}, period = 128, pending = true, label = "UNVERIFIED(not probed: the adjacent pair's or the b32 rule assumed)"},
+    write_b8 = {phase = {32}, period = 128, floor = 4, pending = true, label = "UNVERIFIED(not probed: the adjacent pair's or the b32 rule assumed)"},
+    write_b16 = {phase = {32}, period = 128, floor = 4, pending = true, label = "UNVERIFIED(not probed: the adjacent pair's or the b32 rule assumed)"}},
   gfx90a = {like = "gfx942", label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json); SOURCED(MI200 CDNA2 ISA sec. 11.1 p.86: 32 banks x 4 B)"},
   -- gfx950: the CDNA4 ISA (sec. 11.1 p.95) gives 64 banks x 4 B (a 256-byte period) for the whole LDS; the probe measures
   -- that period only on b64 / b128 / tr16 reads; b32 and b96 reads, read2 and every write conflict on a 128-byte
@@ -207,7 +222,8 @@ local LDS = {
     read_tr6_b96 = {phase = {32, 16}, period = 256}},
   gfx908 = {like = "gfx942", label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json); SOURCED(MI100 CDNA1 ISA sec. 11.1 p.85: 32 banks x 4 B)",
     write_b128 = {phase = {32, 16, 8}, period = 128, floor = 10},
-    write2_b64 = {phase = {32, 16}, period = 128, passes = 2, floor = 10}},
+    write2_b64 = {phase = {32, 16}, period = 128, passes = 2, floor = 10},
+    write2st64_b64 = {phase = {32, 16}, period = 128, passes = 2, floor = 10, pending = true, label = "UNVERIFIED(not probed: the adjacent pair's or the b32 rule assumed)"}},
   gfx906 = {like = "gfx908", label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json); SOURCED(Vega 7nm ISA sec. 10.1 p.82: 32 banks x 4 B)"},
   ["gfx9-4-generic"] = {like = "gfx942", label = "UNVERIFIED(generic: gfx942 rules; gfx950 wide reads differ)"},
   -- RDNA4: rocKE's gfx1201 profile, measured on gfx1200 and gfx1201.
@@ -221,7 +237,15 @@ local LDS = {
     write_b64 = {phase = {16}, period = 128, label = "SOURCED(rocKE analysis/lds gfx1201 profile; this GPU's probe drifted up to 15%: gfx1200 measures the same rule)"},
     write_b96 = {phase = {16, 8}, period = 128, label = "SOURCED(rocKE analysis/lds gfx1201 profile; this GPU's probe drifted up to 15%: gfx1200 measures the same rule)"},
     write_b128 = {phase = {16, 8}, period = 128},
-    write2_b32 = {phase = {}, period = 128, passes = 2, label = "UNVERIFIED(this GPU's probe fits within 17% only; gfx1200 measures two b32 passes)"}},
+    write2_b32 = {phase = {}, period = 128, passes = 2, label = "UNVERIFIED(this GPU's probe fits within 17% only; gfx1200 measures two b32 passes)"},
+    read2_b64 = {phase = {16}, period = 128, passes = 2, pending = true, label = "UNVERIFIED(not probed: the b64 or b32 rule per offset assumed)"},
+    write2_b64 = {phase = {16}, period = 128, passes = 2, pending = true, label = "UNVERIFIED(not probed: the b64 or b32 rule per offset assumed)"},
+    read2st64_b32 = {phase = {}, period = 128, passes = 2, pending = true, label = "UNVERIFIED(not probed: the b64 or b32 rule per offset assumed)"},
+    write2st64_b32 = {phase = {}, period = 128, passes = 2, pending = true, label = "UNVERIFIED(not probed: the b64 or b32 rule per offset assumed)"},
+    read_b8 = {phase = {}, period = 128, pending = true, label = "UNVERIFIED(not probed: the b64 or b32 rule per offset assumed)"},
+    read_b16 = {phase = {}, period = 128, pending = true, label = "UNVERIFIED(not probed: the b64 or b32 rule per offset assumed)"},
+    write_b8 = {phase = {}, period = 128, pending = true, label = "UNVERIFIED(not probed: the b64 or b32 rule per offset assumed)"},
+    write_b16 = {phase = {}, period = 128, pending = true, label = "UNVERIFIED(not probed: the b64 or b32 rule per offset assumed)"}},
   gfx1200 = {wave = 32, label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json); SOURCED(RDNA4 ISA sec. 12.1 p.144: 64 banks, a set of 32 per SIMD pair)",
     read_b32 = {phase = {}, period = 128},
     read_b64 = {phase = {16}, period = 128},
@@ -232,7 +256,15 @@ local LDS = {
     write_b64 = {phase = {16}, period = 128},
     write_b96 = {phase = {16, 8}, period = 128},
     write_b128 = {phase = {16, 8}, period = 128},
-    write2_b32 = {phase = {}, period = 128, passes = 2}},
+    write2_b32 = {phase = {}, period = 128, passes = 2},
+    read2_b64 = {phase = {16}, period = 128, passes = 2, pending = true, label = "UNVERIFIED(not probed: the b64 or b32 rule per offset assumed)"},
+    write2_b64 = {phase = {16}, period = 128, passes = 2, pending = true, label = "UNVERIFIED(not probed: the b64 or b32 rule per offset assumed)"},
+    read2st64_b32 = {phase = {}, period = 128, passes = 2, pending = true, label = "UNVERIFIED(not probed: the b64 or b32 rule per offset assumed)"},
+    write2st64_b32 = {phase = {}, period = 128, passes = 2, pending = true, label = "UNVERIFIED(not probed: the b64 or b32 rule per offset assumed)"},
+    read_b8 = {phase = {}, period = 128, pending = true, label = "UNVERIFIED(not probed: the b64 or b32 rule per offset assumed)"},
+    read_b16 = {phase = {}, period = 128, pending = true, label = "UNVERIFIED(not probed: the b64 or b32 rule per offset assumed)"},
+    write_b8 = {phase = {}, period = 128, pending = true, label = "UNVERIFIED(not probed: the b64 or b32 rule per offset assumed)"},
+    write_b16 = {phase = {}, period = 128, pending = true, label = "UNVERIFIED(not probed: the b64 or b32 rule per offset assumed)"}},
   ["gfx12-generic"] = {like = "gfx1201", label = "UNVERIFIED(generic: gfx1201 rules)"},
   gfx1250 = {like = "gfx1201", label = "UNVERIFIED(gfx12 heritage: gfx1201 rules; no hardware)"},
   -- RDNA2 / RDNA3 / RDNA3.5: measured on gfx1030, gfx1101, gfx1150 and gfx1151. b96 / b128 loads serve 8 lanes a
@@ -247,7 +279,15 @@ local LDS = {
     write_b64 = {phase = {16}, period = 128, label = "UNVERIFIED(probe: fits within 5%, drift 6.7%)"},
     write_b96 = {phase = {16, 8}, period = 128},
     write_b128 = {phase = {16, 8}, period = 128},
-    write2_b32 = {phase = {}, period = 128, passes = 2}},
+    write2_b32 = {phase = {}, period = 128, passes = 2},
+    read2_b64 = {phase = {16}, period = 128, passes = 2, pending = true, label = "UNVERIFIED(not probed: the b64 or b32 rule per offset assumed)"},
+    write2_b64 = {phase = {16}, period = 128, passes = 2, pending = true, label = "UNVERIFIED(not probed: the b64 or b32 rule per offset assumed)"},
+    read2st64_b32 = {phase = {}, period = 128, passes = 2, pending = true, label = "UNVERIFIED(not probed: the b64 or b32 rule per offset assumed)"},
+    write2st64_b32 = {phase = {}, period = 128, passes = 2, pending = true, label = "UNVERIFIED(not probed: the b64 or b32 rule per offset assumed)"},
+    read_b8 = {phase = {}, period = 128, pending = true, label = "UNVERIFIED(not probed: the b64 or b32 rule per offset assumed)"},
+    read_b16 = {phase = {}, period = 128, pending = true, label = "UNVERIFIED(not probed: the b64 or b32 rule per offset assumed)"},
+    write_b8 = {phase = {}, period = 128, pending = true, label = "UNVERIFIED(not probed: the b64 or b32 rule per offset assumed)"},
+    write_b16 = {phase = {}, period = 128, pending = true, label = "UNVERIFIED(not probed: the b64 or b32 rule per offset assumed)"}},
   gfx1101 = {wave = 32, label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json); SOURCED(RDNA3 ISA sec. 12.1 p.118: 64 banks, a set of 32 per SIMD pair)",
     read_b32 = {phase = {}, period = 128},
     read_b64 = {phase = {16}, period = 128},
@@ -258,7 +298,15 @@ local LDS = {
     write_b64 = {phase = {16}, period = 128},
     write_b96 = {phase = {16, 8}, period = 128},
     write_b128 = {phase = {16, 8}, period = 128},
-    write2_b32 = {phase = {}, period = 128, passes = 2}},
+    write2_b32 = {phase = {}, period = 128, passes = 2},
+    read2_b64 = {phase = {16}, period = 128, passes = 2, pending = true, label = "UNVERIFIED(not probed: the b64 or b32 rule per offset assumed)"},
+    write2_b64 = {phase = {16}, period = 128, passes = 2, pending = true, label = "UNVERIFIED(not probed: the b64 or b32 rule per offset assumed)"},
+    read2st64_b32 = {phase = {}, period = 128, passes = 2, pending = true, label = "UNVERIFIED(not probed: the b64 or b32 rule per offset assumed)"},
+    write2st64_b32 = {phase = {}, period = 128, passes = 2, pending = true, label = "UNVERIFIED(not probed: the b64 or b32 rule per offset assumed)"},
+    read_b8 = {phase = {}, period = 128, pending = true, label = "UNVERIFIED(not probed: the b64 or b32 rule per offset assumed)"},
+    read_b16 = {phase = {}, period = 128, pending = true, label = "UNVERIFIED(not probed: the b64 or b32 rule per offset assumed)"},
+    write_b8 = {phase = {}, period = 128, pending = true, label = "UNVERIFIED(not probed: the b64 or b32 rule per offset assumed)"},
+    write_b16 = {phase = {}, period = 128, pending = true, label = "UNVERIFIED(not probed: the b64 or b32 rule per offset assumed)"}},
   gfx1150 = {wave = 32, label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json)",
     read_b32 = {phase = {}, period = 128},
     read_b64 = {phase = {16}, period = 128},
@@ -269,7 +317,15 @@ local LDS = {
     write_b64 = {phase = {16}, period = 128},
     write_b96 = {phase = {16, 8}, period = 128},
     write_b128 = {phase = {16, 8}, period = 128},
-    write2_b32 = {phase = {}, period = 128, passes = 2}},
+    write2_b32 = {phase = {}, period = 128, passes = 2},
+    read2_b64 = {phase = {16}, period = 128, passes = 2, pending = true, label = "UNVERIFIED(not probed: the b64 or b32 rule per offset assumed)"},
+    write2_b64 = {phase = {16}, period = 128, passes = 2, pending = true, label = "UNVERIFIED(not probed: the b64 or b32 rule per offset assumed)"},
+    read2st64_b32 = {phase = {}, period = 128, passes = 2, pending = true, label = "UNVERIFIED(not probed: the b64 or b32 rule per offset assumed)"},
+    write2st64_b32 = {phase = {}, period = 128, passes = 2, pending = true, label = "UNVERIFIED(not probed: the b64 or b32 rule per offset assumed)"},
+    read_b8 = {phase = {}, period = 128, pending = true, label = "UNVERIFIED(not probed: the b64 or b32 rule per offset assumed)"},
+    read_b16 = {phase = {}, period = 128, pending = true, label = "UNVERIFIED(not probed: the b64 or b32 rule per offset assumed)"},
+    write_b8 = {phase = {}, period = 128, pending = true, label = "UNVERIFIED(not probed: the b64 or b32 rule per offset assumed)"},
+    write_b16 = {phase = {}, period = 128, pending = true, label = "UNVERIFIED(not probed: the b64 or b32 rule per offset assumed)"}},
   gfx1030 = {wave = 32, label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json)",
     read_b32 = {phase = {}, period = 128},
     read_b64 = {phase = {16}, period = 128},
@@ -280,7 +336,15 @@ local LDS = {
     write_b64 = {phase = {16}, period = 128},
     write_b96 = {phase = {16, 8}, period = 128},
     write_b128 = {phase = {16, 8}, period = 128},
-    write2_b32 = {phase = {}, period = 128, passes = 2}},
+    write2_b32 = {phase = {}, period = 128, passes = 2},
+    read2_b64 = {phase = {16}, period = 128, passes = 2, pending = true, label = "UNVERIFIED(not probed: the b64 or b32 rule per offset assumed)"},
+    write2_b64 = {phase = {16}, period = 128, passes = 2, pending = true, label = "UNVERIFIED(not probed: the b64 or b32 rule per offset assumed)"},
+    read2st64_b32 = {phase = {}, period = 128, passes = 2, pending = true, label = "UNVERIFIED(not probed: the b64 or b32 rule per offset assumed)"},
+    write2st64_b32 = {phase = {}, period = 128, passes = 2, pending = true, label = "UNVERIFIED(not probed: the b64 or b32 rule per offset assumed)"},
+    read_b8 = {phase = {}, period = 128, pending = true, label = "UNVERIFIED(not probed: the b64 or b32 rule per offset assumed)"},
+    read_b16 = {phase = {}, period = 128, pending = true, label = "UNVERIFIED(not probed: the b64 or b32 rule per offset assumed)"},
+    write_b8 = {phase = {}, period = 128, pending = true, label = "UNVERIFIED(not probed: the b64 or b32 rule per offset assumed)"},
+    write_b16 = {phase = {}, period = 128, pending = true, label = "UNVERIFIED(not probed: the b64 or b32 rule per offset assumed)"}},
   gfx1100 = {like = "gfx1101", label = "UNVERIFIED(family: measured on gfx1101 / gfx1150 / gfx1151)"},
   gfx1102 = {like = "gfx1101", label = "UNVERIFIED(family: measured on gfx1101 / gfx1150 / gfx1151)"},
   gfx1103 = {like = "gfx1101", label = "UNVERIFIED(family: measured on gfx1101 / gfx1150 / gfx1151)"},
@@ -298,7 +362,8 @@ local LDS = {
 
 local LDS_CLASSES = {"read_b32", "read_b64", "read_b96", "read_b128", "read2_b32", "read2_b64", "read2st64_b64",
                      "read_tr16_b64", "read_tr8_b64", "read_tr4_b64", "read_tr6_b96",
-                     "write_b32", "write_b64", "write_b96", "write_b128", "write2_b32", "write2_b64"}
+                     "write_b32", "write_b64", "write_b96", "write_b128", "write2_b32", "write2_b64",
+                     "read2st64_b32", "write2st64_b32", "write2st64_b64", "read_b8", "read_b16", "write_b8", "write_b16"}
 local LABEL_RANK = {UNVERIFIED = 0, SOURCED = 1, VERIFIED = 2}
 local function label_rank(l)
   for i = 1, #l do if l:sub(i, i) == "(" then return LABEL_RANK[l:sub(1, i - 1)] end end
@@ -319,22 +384,23 @@ local function lds_row(name, depth)
       if e then
         local lab = e.label
         if raw.label and label_rank(raw.label) <= label_rank(lab) then lab = raw.label end
-        row[c] = {phase = e.phase, period = e.period, passes = e.passes, floor = e.floor, label = lab}
+        row[c] = {phase = e.phase, period = e.period, passes = e.passes, floor = e.floor, label = lab, pending = e.pending}
       end
     end
   end
   for _, c in ipairs(LDS_CLASSES) do
     local e = raw[c]
     if e then
-      row[c] = {phase = e.phase, period = e.period, passes = e.passes or 1, floor = e.floor or 0, label = e.label or raw.label}
+      row[c] = {phase = e.phase, period = e.period, passes = e.passes or 1, floor = e.floor or 0, label = e.label or raw.label,
+                pending = e.pending or false}
     end
   end
   lds_rows[name] = row
   return row
 end
 
--- The LDS bank-conflict model of the target being compiled: {wave, label, <class> = {phase, period, passes,
--- label}} (the block above, `like` resolved). An error on a target without a row.
+-- The LDS bank-conflict model of the target being compiled: {wave, label, <class> = {phase, period, passes, floor,
+-- label, pending}} (the block above, `like` resolved). An error on a target without a row.
 function M.lds()
   local row = lds_row(base_name())
   if row.wave ~= target.wave_size then
