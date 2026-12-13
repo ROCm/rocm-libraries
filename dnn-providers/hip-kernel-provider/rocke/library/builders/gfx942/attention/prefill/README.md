@@ -176,14 +176,11 @@ run_attention_dense_torch(
 - **Load width.** `use_bias_x4` picks how the bias is read: `True` reads four keys per
   16-byte load (element-aligned only; one pointer per KV tile, the offsets folded into
   the load immediates), `False` one key per load, and `None` (default) asks the policy
-  (`_use_bias_x4`). The policy picks the 4-wide loads for every bias body: timed on every
-  compiler generation checked, the 4-wide form won or tied in every measured cell, and
-  no D128 body spills in either form since the floored bias term. Two small losses are
-  accepted for the one rule (narrow-window D64 bf16 on one compiler generation, D64
-  causal with LSE on one other); the 304-CU part is unmeasured. Both forms add the
-  same scores bit for bit. The kernel name tags an explicit value only when it differs from
-  the policy (`bx41` / `bx40` after `addb`), so a policy change alters the code under an
-  unchanged `_addb` symbol.
+  (`_use_bias_x4`), which picks the 4-wide loads for every bias body; its docstring
+  gives the reasons and the register-spill check behind them, with the compiler and the
+  method. Both forms add the same scores bit for bit. The kernel name tags an explicit
+  value only when it differs from the policy (`bx41` / `bx40` after `addb`), so a policy
+  change alters the code under an unchanged `_addb` symbol.
 
 Through the dispatcher, set `use_attn_bias=True` (fp32 only: `attn_bias_dtype="f32"`)
 on an `AttentionRequest` pinned to `gfx942_dense` (a `layout="dense"` request routes

@@ -974,18 +974,20 @@ def _use_bias_x4(spec: "Gfx942AttentionDenseSpec") -> bool:
     of four C rows, at a constant offset from a per-tile pointer) rather than one key
     per load.
 
-    On for every bias body. Timed against the scalar form on every compiler generation
-    checked (four), over both dtypes and head sizes, with and without a mask, the
-    LSE output, a sliding window and a chunked bottom-right band, the 4-wide form won
-    or tied in every measured cell. No D128 body spills to scratch in either form
-    since the floored bias term (design (c)), so the spill premise that once carved
-    out groups is gone. Two small losses are accepted for a single rule: narrow-window
-    D64 bf16 on one compiler generation, and D64 causal with the LSE output on one
-    other. The part with 304 compute units is unmeasured. LLVM 22 and later merge the
-    scalar loads into 16-byte ones themselves; the 4-wide form folds the per-load
-    64-bit address arithmetic into one tile pointer. Both forms are legal on every
-    body -- no ragged body, so every query row and key the kernel visits is inside the
-    bias -- and add bitwise the same biased scores.
+    On for every bias body, one rule: the 4-wide form issues a quarter of the loads and
+    folds the per-load 64-bit address arithmetic into one tile pointer (LLVM 22 and
+    later merge the scalar loads into 16-byte ones themselves). The rule is not backed
+    by a gfx942 timing of the two forms. Both forms are legal on every body -- no ragged
+    body, so every query row and key the kernel visits is inside the bias -- and add
+    bitwise the same biased scores.
+
+    Register spills at D128, observed once (no test pins them): compiled as the runner
+    compiles (``compile_kernel``) with the LLVM 20 COMGR of ROCm 7.1 and read from the
+    code object's metadata (``llvm-readelf --notes``); other LLVM versions were not
+    checked. No body spills in either form on the dispatcher's bias geometry (128-row
+    blocks, 32-key tiles, one workgroup per block) or on the persistent grid. On the
+    default 256-row grid without persistence some bodies spill in both forms, so the
+    spills there do not turn on this choice.
 
     Takes the spec rather than (head_size, dtype) so a later carve-out can read the
     compile-time fields the kernel name carries (tile, mask, LSE, dtype, head size)

@@ -209,9 +209,8 @@ the next tile's loads) and paged K/V. Its scores are already in the log2 domain 
 the bias-on code adds the bias times log2e, ahead of the mask, so unlike the gfx950
 body it does not rescale them; the bias-off IR is unchanged.
 `use_bias_x4` chooses 4-wide or scalar bias loads; the policy
-(`_use_bias_x4`) picks 4-wide loads for every bias body (measured ahead of or level with
-the scalar form on every compiler generation checked), and the name tags only an explicit
-value that differs from it. Tests: the host contract
+(`_use_bias_x4`, whose docstring gives its reasons) picks 4-wide loads for every bias
+body, and the name tags only an explicit value that differs from it. Tests: the host contract
 [test_attention_dense_bias_gfx942.py](../../../library/tests/test_attention_dense_bias_gfx942.py)
 (CPU lane), the numerics
 [test_attention_dense_bias_gfx942_gpu.py](../../../library/tests/test_attention_dense_bias_gfx942_gpu.py),
