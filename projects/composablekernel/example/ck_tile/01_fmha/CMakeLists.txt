@@ -387,6 +387,12 @@ message(DEBUG "adding example ${EXAMPLE_FMHA_FWD}")
 # "make all/install/check"
 add_executable(${EXAMPLE_FMHA_FWD} EXCLUDE_FROM_ALL example_fmha_fwd.cpp)
 target_link_libraries(${EXAMPLE_FMHA_FWD} ${FMHA_FWD_INSTANCES})
+# The decode split-KV instances request their own code (INST_PREFETCH_AHEAD).
+include(InstPrefetchPatch)
+ck_inst_prefetch_patch(${FMHA_FWD_INSTANCES} NORMALIZE)
+if(TARGET ${FMHA_FWD_INSTANCES}_prefetch_patch)
+    add_dependencies(${EXAMPLE_FMHA_FWD} ${FMHA_FWD_INSTANCES}_prefetch_patch)
+endif()
 target_include_directories(${EXAMPLE_FMHA_FWD} PRIVATE ${CMAKE_CURRENT_LIST_DIR})
 set_property(TARGET ${EXAMPLE_FMHA_FWD} PROPERTY HIP_ARCHITECTURES ${INST_TARGETS})
 

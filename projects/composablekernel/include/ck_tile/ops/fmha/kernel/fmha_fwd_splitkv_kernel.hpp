@@ -1277,6 +1277,26 @@ struct FmhaFwdSplitKVKernel
         if constexpr(kQAhead)
             __builtin_amdgcn_sched_barrier(0);
 
+        // The decode instances run a few microseconds, and a launch behind other kernels finds
+        // none of its code in the instruction cache: every 128 B line it reaches is a miss in
+        // turn. Fetch the kernel's code ahead, 4 KiB a request. The requests follow the first
+        // loads of the prologue: the write of the MODE register ahead of them delays what comes
+        // after it. script/patch_prefetch_offset.py --normalize cuts the requests at the
+        // kernel's end.
+        if constexpr(kClusterCombine && CK_TILE_HAS_INST_PREFETCH_AHEAD)
+        {
+            enable_scalar_prefetch();
+            INST_PREFETCH_AHEAD(0, 32);
+            INST_PREFETCH_AHEAD(32, 32);
+            INST_PREFETCH_AHEAD(64, 32);
+            INST_PREFETCH_AHEAD(96, 32);
+            INST_PREFETCH_AHEAD(128, 32);
+            INST_PREFETCH_AHEAD(160, 32);
+            INST_PREFETCH_AHEAD(192, 32);
+            INST_PREFETCH_AHEAD(224, 32);
+            INST_PREFETCH_AHEAD_TARGET();
+        }
+
         if constexpr(kPreloaded)
             fold_descales();
 
