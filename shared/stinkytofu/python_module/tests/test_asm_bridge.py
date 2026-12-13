@@ -1338,6 +1338,122 @@ def test_emit_asm_dq_split_forms_assemble():
         assert stinkytofu.tryAssemble(expected, arch), expected
 
 
+# Forms of the gfx1250 dK/dV attention kernel (dkv_hd64_stages) that the dQ kernel does not use, with
+# that kernel's operands. Each expected line assembles with llvm-mc -mcpu=gfx1250 to the same words as
+# the kernel's own spelling (hex immediates, _e32 suffix).
+_DKV_FORMS = [
+    (
+        _instruction("s_bfe_i64", [sgpr(8, 2)], [sgpr(8, 2), Register(0x200000)]),
+        "s_bfe_i64 s[8:9], s[8:9], 2097152",
+    ),
+    (
+        _instruction("s_ashr_i64", [sgpr(48, 2)], [sgpr(22, 2), Register(31)]),
+        "s_ashr_i64 s[48:49], s[22:23], 31",
+    ),
+    (
+        _instruction("s_and_b64", [sgpr(46, 2)], [sgpr(44, 2), Register(15)]),
+        "s_and_b64 s[46:47], s[44:45], 15",
+    ),
+    (
+        _instruction("s_and_b64", [sgpr(8, 2)], [sgpr(24, 2), sgpr(8, 2)]),
+        "s_and_b64 s[8:9], s[24:25], s[8:9]",
+    ),
+    (_instruction("s_cmp_lg_u64", [], [sgpr(46, 2), Register(0)]), "s_cmp_lg_u64 s[46:47], 0"),
+    (_instruction("s_cmp_lg_u32", [], [Register(0), Register(-1)]), "s_cmp_lg_u32 0, -1"),
+    (_instruction("s_cmp_lg_u32", [], [sgpr(72), sgpr(2)]), "s_cmp_lg_u32 s72, s2"),
+    (_instruction("s_cmp_gt_u32", [], [sgpr(53), Register(2)]), "s_cmp_gt_u32 s53, 2"),
+    (
+        _instruction("s_lshr_b64", [sgpr(18, 2)], [sgpr(6, 2), Register(16)]),
+        "s_lshr_b64 s[18:19], s[6:7], 16",
+    ),
+    (_instruction("s_mulk_i32", [sgpr(25)], [Register(0x2400)]), "s_mulk_i32 s25, 9216"),
+    (_instruction("s_max_u32", [sgpr(3)], [sgpr(3), sgpr(75)]), "s_max_u32 s3, s3, s75"),
+    (
+        _instruction("s_mul_u64", [sgpr(8, 2)], [sgpr(2, 2), Register(6)]),
+        "s_mul_u64 s[8:9], s[2:3], 6",
+    ),
+    (
+        _instruction("s_add_nc_u64", [sgpr(62, 2)], [sgpr(0, 2), Register(0x230)]),
+        "s_add_nc_u64 s[62:63], s[0:1], 560",
+    ),
+    (
+        _instruction("s_lshl2_add_u32", [sgpr(3)], [sgpr(3), Register(0)]),
+        "s_lshl2_add_u32 s3, s3, 0",
+    ),
+    (
+        _instruction("v_lshl_add_u64", [vgpr(36, 2)], [vgpr(36, 2), Register(1), vgpr(42, 2)]),
+        "v_lshl_add_u64 v[36:37], v[36:37], 1, v[42:43]",
+    ),
+    (
+        _instruction("v_lshl_add_u64", [vgpr(66, 2)], [vgpr(66, 2), Register(2), sgpr(38, 2)]),
+        "v_lshl_add_u64 v[66:67], v[66:67], 2, s[38:39]",
+    ),
+    (
+        _instruction("v_mul_u64", [vgpr(36, 2)], [sgpr(2, 2), vgpr(2, 2)]),
+        "v_mul_u64 v[36:37], s[2:3], v[2:3]",
+    ),
+    (
+        _instruction("v_add3_u32", [vgpr(4)], [sgpr(55), vgpr(67), Register(0x9000)]),
+        "v_add3_u32 v4, s55, v67, 36864",
+    ),
+    (
+        _instruction("v_add3_u32", [vgpr(198)], [sgpr(55), sgpr(26), vgpr(5)]),
+        "v_add3_u32 v198, s55, s26, v5",
+    ),
+    (
+        _instruction("v_add_lshl_u32", [vgpr(26)], [vgpr(2), sgpr(8), Register(1)]),
+        "v_add_lshl_u32 v26, v2, s8, 1",
+    ),
+    (
+        _instruction("v_ashrrev_i32", [vgpr(67)], [Register(31), vgpr(66)]),
+        "v_ashrrev_i32 v67, 31, v66",
+    ),
+    (
+        _instruction("v_lshlrev_b64", [vgpr(8, 2)], [Register(2), vgpr(8, 2)]),
+        "v_lshlrev_b64 v[8:9], 2, v[8:9]",
+    ),
+    (
+        _instruction("v_and_or_b32", [vgpr(67)], [vgpr(0), Register(7), vgpr(2)]),
+        "v_and_or_b32 v67, v0, 7, v2",
+    ),
+    (
+        _instruction(
+            "v_cmp_gt_u32", [sgpr(2)], [Register(16), vgpr(66)], form="gfx1250::v_cmp_gt_u32::vop3"
+        ),
+        "v_cmp_gt_u32_e64 s2, 16, v66",
+    ),
+]
+
+
+@pytest.mark.parametrize("target", ["gfx1250", "gfx1250v0", "gfx1250-strict"])
+def test_emit_asm_supports_dkv_forms(target):
+    _skip_unbuilt(target)
+    assembly = emit_asm(target, 32, [item for item, _ in _DKV_FORMS])
+    lines = [line.strip() for line in assembly.splitlines() if line.strip()]
+    assert lines == [expected for _, expected in _DKV_FORMS]
+
+
+def test_emit_asm_dkv_forms_assemble():
+    import stinkytofu
+
+    arch = [12, 5, 0]
+    if not (
+        stinkytofu.hasComgrSupport()
+        and stinkytofu.tryAssemble("v_mov_b32 v0, v1", arch)
+    ):
+        pytest.skip("no comgr assembler with gfx1250 support")
+    for _, expected in _DKV_FORMS:
+        assert stinkytofu.tryAssemble(expected, arch), expected
+
+
+@pytest.mark.parametrize("shift", [5, -1])
+def test_emit_asm_rejects_a_v_lshl_add_u64_shift_beyond_four(shift):
+    _skip_unbuilt("gfx1250")
+    item = _instruction("v_lshl_add_u64", [vgpr(0, 2)], [vgpr(0, 2), Register(shift), vgpr(2, 2)])
+    with pytest.raises(ValueError, match=r"shift count must be in \[0, 4\]"):
+        _emit([item])
+
+
 _FOUR_GROUPS = [sgpr(40, 4), sgpr(24, 8), sgpr(32, 4), sgpr(36, 4)]
 
 

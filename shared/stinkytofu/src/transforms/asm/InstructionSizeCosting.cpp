@@ -4,6 +4,7 @@
 #include "stinkytofu/transforms/asm/InstructionSizeCosting.hpp"
 
 #include <cctype>
+#include <cerrno>
 #include <climits>
 #include <cmath>
 #include <cstdint>
@@ -13,6 +14,7 @@
 #include <ostream>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 #include "stinkytofu/ir/asm/AsmSetSymbolMap.hpp"
 #include "stinkytofu/ir/asm/StinkyAsmDirectives.hpp"
@@ -317,6 +319,82 @@ int getEffectiveBaseSizeInBytesImpl(const StinkyInstruction& inst) {
 ///   - Anything else: +4 when decimal/hex parsing yields a non-short int32, or
 ///   `asmSetSymbols` binds
 ///     the token to a non-short int (e.g. `0x4100`).
+/// True if \p inst is in an encoding whose 64-bit source operand can take a 64-bit
+/// literal: SOP1 / SOP2 / SOPC, and VOP1 / VOP2 when the compact form is kept (the
+/// VOP3 form carries only a 32-bit literal).
+bool takes64BitLiteral(const StinkyInstruction& inst) {
+    const HwInstDesc* desc = inst.getHwInstDesc();
+    if (!desc) return false;
+    switch (desc->microcode) {
+        case MicrocodeFormat::MC_SOP1:
+        case MicrocodeFormat::MC_SOP2:
+        case MicrocodeFormat::MC_SOPC:
+            return true;
+        case MicrocodeFormat::MC_VOP1:
+        case MicrocodeFormat::MC_VOP2:
+            return getEffectiveBaseSizeInBytesImpl(inst) == 4;
+        default:
+            return false;
+    }
+}
+
+/// Parse an integer literal token (decimal or `0x` hex, optionally negated) as a
+/// 64-bit value.
+bool parseLiteralStringToInt64(const std::string& s, int64_t& out) {
+    if (s.empty()) return false;
+    const bool negative = s[0] == '-';
+    const char* digits = s.c_str() + (negative ? 1 : 0);
+    const bool hex = digits[0] == '0' && (digits[1] == 'x' || digits[1] == 'X');
+    char* end = nullptr;
+    errno = 0;
+    const unsigned long long magnitude = std::strtoull(digits, &end, hex ? 16 : 10);
+    if (errno != 0 || end == digits || *end != '\0') return false;
+    out = static_cast<int64_t>(negative ? 0 - magnitude : magnitude);
+    return true;
+}
+
+/// True if \p bits is the bit pattern of a double inline constant: 0, +/-0.5, +/-1,
+/// +/-2, +/-4 or 1/(2*PI). The assembler encodes a 64-bit operand with these bits inline
+/// (`s_mov_b64 s[0:1], 0x3ff0000000000000` is `s_mov_b64 s[0:1], 1.0`, 4 bytes).
+bool isInlineFloat64Bits(uint64_t bits) {
+    switch (bits) {
+        case 0x0000000000000000ull:
+        case 0x3FE0000000000000ull:
+        case 0xBFE0000000000000ull:
+        case 0x3FF0000000000000ull:
+        case 0xBFF0000000000000ull:
+        case 0x4000000000000000ull:
+        case 0xC000000000000000ull:
+        case 0x4010000000000000ull:
+        case 0xC010000000000000ull:
+        case 0x3FC45F306DC9C882ull:
+            return true;
+        default:
+            return false;
+    }
+}
+
+/// Literal bytes of an integer literal in a 64-bit source operand. Integer inline
+/// constants and the bits of a double inline constant are inline. Otherwise, in an
+/// encoding that takes a 64-bit literal (\p wideLiterals, see `takes64BitLiteral`),
+/// the gfx1250 assembler writes a value in [0, 2^31) as a 32-bit literal and any other
+/// value as a 64-bit literal: `v_mul_u64 v[4:5], 0x3f717273, v[4:5]` is 8 bytes,
+/// `v_mul_u64 v[4:5], 0xaf123456, v[4:5]` and `v_mul_u64 v[4:5], -100, v[4:5]` are 12.
+/// Returns -1 when \p reg is not an integer literal, or when it is a non-inline value
+/// outside a 64-bit literal encoding (the caller costs it as a 32-bit literal).
+int wideIntegerLiteralBytes(const StinkyRegister& reg, bool wideLiterals) {
+    int64_t value = 0;
+    if (reg.dataType == StinkyRegister::Type::LiteralInt)
+        value = reg.literalInt;
+    else if (reg.dataType != StinkyRegister::Type::LiteralString ||
+             !parseLiteralStringToInt64(reg.getLiteralString(), value))
+        return -1;
+    if ((value >= 0 && value <= 64) || (value >= -16 && value <= -1)) return 0;
+    if (isInlineFloat64Bits(static_cast<uint64_t>(value))) return 0;
+    if (!wideLiterals) return -1;
+    return value >= 0 && value < (int64_t{1} << 31) ? 4 : 8;
+}
+
 int getLiteralExtraBytesImpl(
     const StinkyInstruction& inst,
     [[maybe_unused]] const std::unordered_map<std::string, int64_t>* labelByteOffset,
@@ -400,8 +478,25 @@ int getLiteralExtraBytesImpl(
         }
     };
 
+    // Source operand field sizes, in source order, for the 64-bit literal rule.
+    std::vector<uint16_t> srcFieldBits;
+    const bool wideLiterals = takes64BitLiteral(inst);
+    if (const HwInstDesc* desc = inst.getHwInstDesc()) {
+        for (const auto& f : desc->operandFields)
+            if (!f.isDest) srcFieldBits.push_back(f.isM64 ? 0 : f.fieldSizeBits);
+    }
+
     int extra = 0;
-    for (const StinkyRegister& reg : inst.getSrcRegs()) countLiteralExtra(reg, extra);
+    const auto& srcs = inst.getSrcRegs();
+    for (size_t i = 0; i < srcs.size(); ++i) {
+        if (i < srcFieldBits.size() && srcFieldBits[i] == 64) {
+            if (int bytes = wideIntegerLiteralBytes(srcs[i], wideLiterals); bytes >= 0) {
+                extra += bytes;
+                continue;
+            }
+        }
+        countLiteralExtra(srcs[i], extra);
+    }
     for (const StinkyRegister& reg : inst.getDestRegs()) countLiteralExtra(reg, extra);
     return extra;
 }

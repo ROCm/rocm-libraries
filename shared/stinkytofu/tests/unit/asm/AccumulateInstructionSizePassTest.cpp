@@ -446,6 +446,64 @@ TEST_F(InstructionSizeCostingTest, VCndmask_LastSrcNotVcc_PromotesTo8Bytes) {
     EXPECT_EQ(totalInstructionEncodingBytes(*inst), 8);
 }
 
+// A 64-bit source of a SOP or compact VOP1/VOP2 encoding takes a 64-bit literal unless
+// the value is in [0, 2^31) (LLVM gfx1250: `v_mul_u64 v[4:5], 0xaf123456, v[4:5]` is
+// 12 bytes, `v_mul_u64 v[4:5], 0x3f717273, v[4:5]` is 8). The VOP3 form carries a
+// 32-bit literal only.
+TEST_F(InstructionSizeCostingTest, U64Literal_Width_FollowsTheAssembler) {
+    auto b = makeBuilder();
+    const HwInstDesc* mul = getMCIDByUOp(GFX::v_mul_u64, arch);
+    ASSERT_NE(mul, nullptr);
+    auto mulWith = [&](const StinkyRegister& literal) {
+        StinkyInstruction* i = b.create(mul);
+        i->addDestReg(StinkyRegister("v", 4, 2));
+        i->addSrcReg(literal);
+        i->addSrcReg(StinkyRegister("v", 4, 2));
+        return totalInstructionEncodingBytes(*i);
+    };
+    EXPECT_EQ(mulWith(litStr("0xaf123456")), 12);
+    EXPECT_EQ(mulWith(litStr("0x3f717273")), 8);
+    EXPECT_EQ(mulWith(litInt(-100)), 12);
+    EXPECT_EQ(mulWith(litInt(0x7fffffff)), 8);
+    EXPECT_EQ(mulWith(litInt(-16)), 4);
+    // The bits of a double inline constant are inline (llvm-mc prints them as 1.0,
+    // -0.5, 0.15915494309189532); -0.0 is not one.
+    EXPECT_EQ(mulWith(litStr("0x3ff0000000000000")), 4);
+    EXPECT_EQ(mulWith(litStr("0xbfe0000000000000")), 4);
+    EXPECT_EQ(mulWith(litStr("0x3fc45f306dc9c882")), 4);
+    EXPECT_EQ(mulWith(litStr("0x8000000000000000")), 12);
+
+    const HwInstDesc* andB64 = getMCIDByUOp(GFX::s_and_b64, arch);
+    ASSERT_NE(andB64, nullptr);
+    StinkyInstruction* s = b.create(andB64);
+    s->addDestReg(StinkyRegister("s", 0, 2));
+    s->addSrcReg(StinkyRegister("s", 2, 2));
+    s->addSrcReg(litStr("0xaf123456"));
+    EXPECT_EQ(totalInstructionEncodingBytes(*s), 12);
+    StinkyInstruction* s4 = b.create(andB64);
+    s4->addDestReg(StinkyRegister("s", 0, 2));
+    s4->addSrcReg(StinkyRegister("s", 2, 2));
+    s4->addSrcReg(litStr("0x4010000000000000"));
+    EXPECT_EQ(totalInstructionEncodingBytes(*s4), 4);
+
+    // VOP3: a 32-bit literal.
+    const HwInstDesc* lshlAdd = getMCIDByUOp(GFX::v_lshl_add_u64, arch);
+    ASSERT_NE(lshlAdd, nullptr);
+    StinkyInstruction* v = b.create(lshlAdd);
+    v->addDestReg(StinkyRegister("v", 0, 2));
+    v->addSrcReg(StinkyRegister("v", 0, 2));
+    v->addSrcReg(litInt(1));
+    v->addSrcReg(litStr("0xaf123456"));
+    EXPECT_EQ(totalInstructionEncodingBytes(*v), 12);
+    // ... and inline double bits there too: v_lshl_add_u64 v[0:1], v[0:1], 1, 1.0.
+    StinkyInstruction* v1 = b.create(lshlAdd);
+    v1->addDestReg(StinkyRegister("v", 0, 2));
+    v1->addSrcReg(StinkyRegister("v", 0, 2));
+    v1->addSrcReg(litInt(1));
+    v1->addSrcReg(litStr("0x3ff0000000000000"));
+    EXPECT_EQ(totalInstructionEncodingBytes(*v1), 8);
+}
+
 TEST_F(InstructionSizeCostingTest, VAddCoCi_LastSrcVcc_4LastNotVcc_8) {
     auto b = makeBuilder();
     const HwInstDesc* d = getMCIDByUOp(GFX::v_add_co_ci_u32, arch);

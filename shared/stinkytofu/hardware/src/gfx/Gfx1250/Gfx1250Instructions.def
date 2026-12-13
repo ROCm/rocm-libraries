@@ -539,6 +539,9 @@ DEF_BATCH(.format = SOP2,
     // Writes SCC.
     SBfeU64Inst, "s_bfe_u64", .flags = {ImplicitWriteSCC}, .logical = "SBfeU64",
         .operand_fields = { {D0, .size=64}, {S0, .size=64} },
+    // s_bfe_i64: as s_bfe_u64, sign-extending the field; writes SCC.
+    SBfeI64Inst, "s_bfe_i64", .flags = {ImplicitWriteSCC},
+        .operand_fields = { {D0, .size=64}, {S0, .size=64} },
     SBfmB32Inst, "s_bfm_b32", .logical = "SBfmB32",
 
     SCselectB32Inst, "s_cselect_b32", .flags = {ImplicitReadSCC}, .logical = "SCSelectB32",
@@ -586,6 +589,9 @@ DEF_T(SMovkI32Inst, "s_movk_i32", .format = SOPK, .logical = "SMovkI32",
     .operand_fields = { {D0, sdst, sdst, 32}, {S0, simm16, simm16, 16} })
 DEF_T(SAddkCoI32Inst, "s_addk_co_i32", .format = SOPK, .flags = {ImplicitWriteSCC},
     .operand_fields = { {D0, sdst, sdst, 32}, {S0, simm16, simm16, 16} })
+// sdst = sdst * simm16 (sign-extended), low 32 bits; sdst is read-write.
+DEF_T(SMulkI32Inst, "s_mulk_i32", .format = SOPK,
+    .operand_fields = { {D0, sdst, sdst, 32, RW}, {S0, simm16, simm16, 16} })
 DEF_T(SBitset0B32Inst, "s_bitset0_b32", .format = SOPK, .flags = {ImplicitWriteSCC},
     .operand_fields = { {D0, sdst, sdst, 32}, {S0, simm16, simm5, 5} })
 DEF_T(SBitset1B32Inst, "s_bitset1_b32", .format = SOPK, .flags = {ImplicitWriteSCC},
@@ -703,6 +709,9 @@ DEF_BATCH(.format = VOP2_COMMUTATIVE,
         .operand_fields = { {D0, .size=64}, {S0, .size=64}, {S1, .size=64} },
     VAddNcU32Inst, "v_add_nc_u32", .logical = "VAddU32",
     VAddNcU64Inst, "v_add_nc_u64", .logical = {"VAddNCU64", "_VAddNCU64"},
+        .operand_fields = { {D0, .size=64}, {S0, .size=64}, {S1, .size=64} },
+    // dst = src0 * src1, low 64 bits.
+    VMulU64Inst, "v_mul_u64",
         .operand_fields = { {D0, .size=64}, {S0, .size=64}, {S1, .size=64} },
     VAndB32Inst, "v_and_b32", .logical = "VAndB32",
 )
@@ -856,6 +865,9 @@ DEF_BATCH(.format = VOP2,
 // Vector ALU — VOP3 only (non-commutative)
 DEF_BATCH(.format = VOP3,
     VLshlAddU32Inst, "v_lshl_add_u32", .logical = {"VLShiftLeftAddU32", "_VLShiftLeftAddU32"},
+    // dst = (src0 << src1) + src2, 64-bit; the shift count must be 0-4.
+    VLshlAddU64Inst, "v_lshl_add_u64",
+        .operand_fields = { {D0, .size=64}, {S0, .size=64}, {S2, .size=64} },
     VLshlOrB32Inst, "v_lshl_or_b32", .logical = {"VLShiftLeftOrB32", "_VLShiftLeftOrB32"},
     VMadI32I24Inst, "v_mad_i32_i24", .logical = "VMadI32I24",
         .operand_fields = { {S0, .size=24}, {S1, .size=24} },
@@ -1563,7 +1575,7 @@ DEF_T(VSRcpF32Inst, "v_s_rcp_f32", .format = VOP3, .logical = "VSRcpF32",
 //   s_and_not1_wrexec_b64 (= s_andn2_wrexec_b64),
 //   s_barrier_leave, s_barrier_signal_isfirst,
 //   s_bcnt0_i32_b32, s_bcnt0_i32_b64, s_bcnt1_i32_b32, s_bcnt1_i32_b64,
-//   s_bfe_i32, s_bfe_i64, s_bfe_u32, s_bfe_u64,
+//   s_bfe_i32, s_bfe_i64 (DEFINED), s_bfe_u32, s_bfe_u64,
 //   s_bitcmp0_b32, s_bitcmp0_b64, s_bitcmp1_b64,
 //   s_cmp_eq_f16, s_cmp_eq_f32, s_cmp_ge_f16, s_cmp_ge_f32,
 //   s_cmp_gt_f16, s_cmp_gt_f32, s_cmp_le_f16, s_cmp_le_f32,

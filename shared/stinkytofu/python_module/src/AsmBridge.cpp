@@ -125,33 +125,35 @@ bool isSupportedTypedInstruction(const std::string& mnemonic) {
         "ds_store_b128", "ds_store_b32", "flat_load_b32", "flat_store_b32", "global_load_b128",
         "global_load_b32", "global_prefetch_b8", "global_store_b128", "s_abs_i32",
         "s_add_co_ci_u32", "s_add_co_i32", "s_add_co_u32", "s_add_i32", "s_add_nc_u64", "s_add_u32",
-        "s_addk_co_i32", "s_and_b32", "s_and_b64", "s_ashr_i32", "s_barrier_signal",
-        "s_barrier_wait", "s_bfe_u32", "s_bitcmp1_b32", "s_bitset0_b32", "s_bitset1_b32",
-        "s_clause", "s_cmp_eq_i32", "s_cmp_eq_u32", "s_cmp_ge_i32", "s_cmp_ge_u32", "s_cmp_le_i32",
-        "s_cmp_lg_u32", "s_cmp_lt_i32", "s_cmp_lt_u32", "s_code_end", "s_cselect_b32",
-        "s_cvt_f32_u32", "s_cvt_u32_f32", "s_endpgm", "s_getpc_b64", "s_load_b128", "s_load_b256",
-        "s_load_b32", "s_load_b64", "s_load_b96", "s_lshl2_add_u32", "s_lshl4_add_u32",
-        "s_lshl_b32", "s_lshr_b32", "s_lshr_b64", "s_max_i32", "s_min_i32", "s_min_u32",
-        "s_mov_b32", "s_mul_f32", "s_mul_hi_u32", "s_mul_i32", "s_mul_u64", "s_nop", "s_not_b32",
-        "s_or_b32", "s_or_b64", "s_pack_ll_b32_b16", "s_prefetch_inst", "s_setreg_IMM32_b32",
-        "s_sub_co_i32", "s_sub_i32", "s_sub_u32", "s_version", "s_wait_alu", "s_wait_dscnt",
-        "s_wait_idle", "s_wait_kmcnt", "s_wait_loadcnt", "s_wait_storecnt", "s_wait_tensorcnt",
-        "s_waitcnt", "s_xor_b32", "tensor_load_to_lds", "tensor_store_from_lds", "v_add_co_ci_u32",
-        "v_add_co_u32", "v_add_f32", "v_add_nc_i32", "v_add_nc_u32", "v_add_nc_u64", "v_and_b32",
-        "v_ashrrev_i32", "v_bfe_u32", "v_cmp_eq_f32", "v_cmp_eq_u64", "v_cmp_ge_i64",
-        "v_cmp_gt_i32", "v_cmp_gt_i64", "v_cmp_le_i32", "v_cmp_le_i64", "v_cmp_le_u32",
-        "v_cmp_lt_f32", "v_cmp_lt_i32", "v_cmp_lt_i64", "v_cmp_lt_u32", "v_cmp_ne_u32",
-        "v_cmp_ne_u64", "v_cndmask_b32", "v_cvt_f32_bf16", "v_cvt_f32_i32", "v_cvt_f32_u32",
-        "v_cvt_pk_bf16_f32", "v_cvt_scalef32_pk8_fp8_f32", "v_cvt_u32_f32", "v_exp_f32",
-        "v_fma_f32", "v_log_f32", "v_lshl_or_b32", "v_lshlrev_b32", "v_lshrrev_b32",
+        "s_addk_co_i32", "s_and_b32", "s_and_b64", "s_ashr_i32", "s_ashr_i64", "s_barrier_signal",
+        "s_barrier_wait", "s_bfe_i64", "s_bfe_u32", "s_bitcmp1_b32", "s_bitset0_b32",
+        "s_bitset1_b32", "s_clause", "s_cmp_eq_i32", "s_cmp_eq_u32", "s_cmp_ge_i32", "s_cmp_ge_u32",
+        "s_cmp_gt_u32", "s_cmp_le_i32", "s_cmp_lg_u32", "s_cmp_lg_u64", "s_cmp_lt_i32",
+        "s_cmp_lt_u32", "s_code_end", "s_cselect_b32", "s_cvt_f32_u32", "s_cvt_u32_f32", "s_endpgm",
+        "s_getpc_b64", "s_load_b128", "s_load_b256", "s_load_b32", "s_load_b64", "s_load_b96",
+        "s_lshl2_add_u32", "s_lshl4_add_u32", "s_lshl_b32", "s_lshr_b32", "s_lshr_b64", "s_max_i32",
+        "s_max_u32", "s_min_i32", "s_min_u32", "s_mov_b32", "s_mul_f32", "s_mul_hi_u32",
+        "s_mul_i32", "s_mul_u64", "s_mulk_i32", "s_nop", "s_not_b32", "s_or_b32", "s_or_b64",
+        "s_pack_ll_b32_b16", "s_prefetch_inst", "s_setreg_IMM32_b32", "s_sub_co_i32", "s_sub_i32",
+        "s_sub_u32", "s_version", "s_wait_alu", "s_wait_dscnt", "s_wait_idle", "s_wait_kmcnt",
+        "s_wait_loadcnt", "s_wait_storecnt", "s_wait_tensorcnt", "s_waitcnt", "s_xor_b32",
+        "tensor_load_to_lds", "tensor_store_from_lds", "v_add3_u32", "v_add_co_ci_u32",
+        "v_add_co_u32", "v_add_f32", "v_add_lshl_u32", "v_add_nc_i32", "v_add_nc_u32",
+        "v_add_nc_u64", "v_and_b32", "v_and_or_b32", "v_ashrrev_i32", "v_bfe_u32", "v_cmp_eq_f32",
+        "v_cmp_eq_u64", "v_cmp_ge_i64", "v_cmp_gt_i32", "v_cmp_gt_i64", "v_cmp_gt_u32",
+        "v_cmp_le_i32", "v_cmp_le_i64", "v_cmp_le_u32", "v_cmp_lt_f32", "v_cmp_lt_i32",
+        "v_cmp_lt_i64", "v_cmp_lt_u32", "v_cmp_ne_u32", "v_cmp_ne_u64", "v_cndmask_b32",
+        "v_cvt_f32_bf16", "v_cvt_f32_i32", "v_cvt_f32_u32", "v_cvt_pk_bf16_f32",
+        "v_cvt_scalef32_pk8_fp8_f32", "v_cvt_u32_f32", "v_exp_f32", "v_fma_f32", "v_log_f32",
+        "v_lshl_add_u64", "v_lshl_or_b32", "v_lshlrev_b32", "v_lshlrev_b64", "v_lshrrev_b32",
         "v_mad_co_u64_u32", "v_mad_u32", "v_mad_u32_u24", "v_max3_num_f32", "v_max_i32",
         "v_max_num_f32", "v_mbcnt_lo_u32_b32", "v_min_i32", "v_mov_b32", "v_mov_b64", "v_mul_f32",
-        "v_mul_hi_u32", "v_mul_i32_i24", "v_mul_lo_u32", "v_mul_u32_u24", "v_nop", "v_or_b32",
-        "v_perm_b32", "v_permlane16_swap_b32", "v_permlanex16_b32", "v_pk_add_f32", "v_pk_mul_f32",
-        "v_rcp_f32", "v_rcp_iflag_f32", "v_readfirstlane_b32", "v_readlane_b32", "v_s_rcp_f32",
-        "v_sub_f32", "v_sub_nc_i32", "v_sub_u32", "v_subrev_nc_u32", "v_swap_b32", "v_tanh_f32",
-        "v_wmma_f32_16x16x32_bf16", "v_wmma_f32_16x16x64_fp8_fp8", "v_writelane_b32", "v_xor3_b32",
-        "v_xor_b32",
+        "v_mul_hi_u32", "v_mul_i32_i24", "v_mul_lo_u32", "v_mul_u32_u24", "v_mul_u64", "v_nop",
+        "v_or_b32", "v_perm_b32", "v_permlane16_swap_b32", "v_permlanex16_b32", "v_pk_add_f32",
+        "v_pk_mul_f32", "v_rcp_f32", "v_rcp_iflag_f32", "v_readfirstlane_b32", "v_readlane_b32",
+        "v_s_rcp_f32", "v_sub_f32", "v_sub_nc_i32", "v_sub_u32", "v_subrev_nc_u32", "v_swap_b32",
+        "v_tanh_f32", "v_wmma_f32_16x16x32_bf16", "v_wmma_f32_16x16x64_fp8_fp8", "v_writelane_b32",
+        "v_xor3_b32", "v_xor_b32",
         // Structural records selected by the target lowering.
         "s_branch", "s_cbranch_execnz", "s_cbranch_execz", "s_cbranch_scc0",
         "s_cbranch_scc1", "s_cbranch_vccnz", "s_cbranch_vccz", "s_set_vgpr_msb",
@@ -940,6 +942,11 @@ std::string emitAsm(const std::string& archName, uint32_t waveSize, const nb::li
             }
             validateOperandCounts(*desc, dests.size(), srcs.size(), promoted, itemIndex);
             validateOperands(*desc, dests, srcs, *archInfo, arch, promoted, itemIndex);
+            // The hardware supports v_lshl_add_u64 shift counts 0-4 only and treats others as 0.
+            if (mnemonic == "v_lshl_add_u64" &&
+                srcs[1].dataType == StinkyRegister::Type::LiteralInt &&
+                (srcs[1].literalInt < 0 || srcs[1].literalInt > 4))
+                fail(itemIndex, "v_lshl_add_u64 shift count must be in [0, 4]");
             requiresM0WidthBypass = requiresM0WidthBypass ||
                                     std::any_of(dests.begin(), dests.end(), isM0) ||
                                     std::any_of(srcs.begin(), srcs.end(), isM0);
