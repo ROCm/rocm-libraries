@@ -1,13 +1,15 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
+#include "scoped_env.hpp"
+
 #include <Tensile/hip/HipSolutionAdapter.hpp>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
-#include <cstdlib>
 #include <deque>
 #include <functional>
 #include <map>
@@ -21,21 +23,9 @@
 
 extern "C" void hipblaslt_debug_reload();
 
-#ifdef _WIN32
-static int setenv(const char* name, const char* value, int overwrite)
-{
-    return _putenv_s(name, value);
-}
-static int unsetenv(const char* name)
-{
-    return _putenv_s(name, "");
-}
-#endif
-
 #ifdef TENSILELITE_ENABLE_LOCAL_KERNELS
+#include "client_process.hpp"
 #include "local_kernel_test_common.hpp"
-
-#include <unistd.h>
 
 #include <cstdio>
 #include <filesystem>
@@ -242,6 +232,52 @@ namespace
         EXPECT_EQ(adapter->launchKernel(kernel), hipErrorNotFound);
         ASSERT_FALSE(loads.functionModules.empty());
         EXPECT_EQ(loads.functionModules.front(), loads.loadedFrom.at(primary))
+            << "the launch looked in another module first";
+    }
+
+    // A helper kernel is looked up in the helper code object first, whichever
+    // code object it names: it is not in its solution's, where a lookup would
+    // fail and replace the caller's error. The solution's code object loads
+    // first here, so the load order does not lead to the helpers either.
+    TEST_F(HipSolutionAdapterTest, smoke_HelperKernelLookupStartsInTheHelperCodeObject)
+    {
+        adapter->setLazyLoadingContext("gfx942", "/library");
+        expectLoad(primary);
+        ASSERT_EQ(adapter->loadCodeObjectFile(primary), hipSuccess);
+        expectLoad(helper);
+        ASSERT_EQ(adapter->initializeLazyLoading("gfx942", "/library"), hipSuccess);
+        const hipModule_t helpers = loads.loadedFrom.at(helper);
+        loads.exports = [helpers](hipModule_t module, const char*) { return module == helpers; };
+
+        loads.lastError = hipErrorOutOfMemory;
+        ASSERT_EQ(adapter->initKernel("helper", "primary.co", true), hipSuccess);
+        EXPECT_EQ(loads.functionModules, std::vector<hipModule_t>{helpers})
+            << "the lookup tried another module first";
+        EXPECT_EQ(loads.lastError, hipErrorOutOfMemory) << "the caller's error was replaced";
+    }
+
+    // A launch passes its kernel's helper mark to the lookup. No module exports
+    // the kernel, so the launch ends at the lookup, before anything could
+    // reach a device.
+    TEST_F(HipSolutionAdapterTest, smoke_LaunchPassesTheHelperMarkToTheLookup)
+    {
+        adapter->setLazyLoadingContext("gfx942", "/library");
+        expectLoad(primary);
+        ASSERT_EQ(adapter->loadCodeObjectFile(primary), hipSuccess);
+        expectLoad(helper);
+        ASSERT_EQ(adapter->initializeLazyLoading("gfx942", "/library"), hipSuccess);
+        loads.exports = [](hipModule_t, const char*) { return false; };
+
+        TensileLite::KernelInvocation kernel;
+        kernel.kernelName     = "helper";
+        kernel.codeObjectFile = "primary.co";
+        kernel.isHelperKernel = true;
+        kernel.workGroupSize  = TensileLite::dim3(256, 1, 1);
+        kernel.numWorkGroups  = TensileLite::dim3(1, 1, 1);
+        kernel.numWorkItems   = TensileLite::dim3(256, 1, 1);
+        EXPECT_EQ(adapter->launchKernel(kernel), hipErrorNotFound);
+        ASSERT_FALSE(loads.functionModules.empty());
+        EXPECT_EQ(loads.functionModules.front(), loads.loadedFrom.at(helper))
             << "the launch looked in another module first";
     }
 
@@ -514,6 +550,34 @@ namespace
         EXPECT_EQ(adapter->localCodeObjectCount(), 1u);
     }
 
+    // A local solution's helper kernel names the local code object but lives in
+    // the shipped helpers, so its lookup never tries the local module. No module
+    // exports it, so the launch ends at the lookup.
+    TEST_F(HipSolutionAdapterTest, smoke_LocalSolutionHelperKernelSkipsTheLocalModule)
+    {
+        expectLoad(helper);
+        ASSERT_EQ(adapter->initializeLazyLoading("gfx942", "/library"), hipSuccess);
+        expectLoad(local);
+        ASSERT_EQ(adapter->loadLocalCodeObject(local), hipSuccess);
+        loads.exports = [](hipModule_t, const char*) { return false; };
+
+        TensileLite::KernelInvocation kernel;
+        kernel.kernelName     = "helper";
+        kernel.codeObjectFile = local;
+        kernel.isHelperKernel = true;
+        kernel.workGroupSize  = TensileLite::dim3(256, 1, 1);
+        kernel.numWorkGroups  = TensileLite::dim3(1, 1, 1);
+        kernel.numWorkItems   = TensileLite::dim3(256, 1, 1);
+        EXPECT_EQ(adapter->launchKernel(kernel), hipErrorNotFound);
+        ASSERT_FALSE(loads.functionModules.empty());
+        EXPECT_EQ(loads.functionModules.front(), loads.loadedFrom.at(helper));
+        EXPECT_EQ(std::count(loads.functionModules.begin(),
+                             loads.functionModules.end(),
+                             loads.loadedFrom.at(local)),
+                  0)
+            << "the lookup tried the local module";
+    }
+
     TEST_F(HipSolutionAdapterTest, smoke_OnlyAbsolutePathsAreLocalCodeObjects)
     {
         EXPECT_TRUE(SolutionAdapter::isLocalCodeObject(local));
@@ -525,8 +589,9 @@ namespace
     // hipModuleLoad can crash inside the runtime on such a file.
     TEST_F(HipSolutionAdapterTest, smoke_TruncatedLocalCodeObjectIsNotLoaded)
     {
-        auto path = std::filesystem::temp_directory_path()
-                    / ("hipblaslt-truncated-" + std::to_string(getpid()) + ".co");
+        auto path
+            = std::filesystem::temp_directory_path()
+              / ("hipblaslt-truncated-" + std::to_string(hipblaslt_clients::processId()) + ".co");
 
         // An ELF64 header whose section table lies past the end of the file.
         std::vector<unsigned char> elf(64, 0);
@@ -726,9 +791,7 @@ namespace
             // construction, hence the local adapter in each case, and it lives in
             // libtensilelite-host, so the reload goes through the library hook rather than
             // this binary's Debug::Instance().
-            const char* const existing = getenv("TENSILE_DB2");
-            m_savedDb2 = existing ? std::optional<std::string>(existing) : std::nullopt;
-            setenv("TENSILE_DB2", "0x1", 1);
+            m_db2.emplace("TENSILE_DB2", "0x1");
             hipblaslt_debug_reload();
 
             ASSERT_EQ(hipSetDevice(0), hipSuccess);
@@ -753,11 +816,11 @@ namespace
                 static_cast<void>(hipEventDestroy(m_onDeviceZero));
             }
 
-            if(m_savedDb2)
-                setenv("TENSILE_DB2", m_savedDb2->c_str(), 1);
-            else
-                unsetenv("TENSILE_DB2");
-            hipblaslt_debug_reload();
+            if(m_db2)
+            {
+                m_db2.reset();
+                hipblaslt_debug_reload();
+            }
 
             static_cast<void>(hipSetDevice(0));
         }
@@ -771,7 +834,7 @@ namespace
         int                        m_devices           = 0;
         hipEvent_t                 m_onDeviceZero      = nullptr;
         hipStream_t                m_streamOnDeviceOne = nullptr;
-        std::optional<std::string> m_savedDb2;
+        std::optional<test_env::ScopedEnv> m_db2;
     };
 
     TEST_F(HipSolutionAdapterEventTest_multi_gpu, AnUnrecordableEventFailsTheLaunchByDefault)

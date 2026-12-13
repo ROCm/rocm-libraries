@@ -132,16 +132,22 @@ def _spatial(p, **kn):
 
 
 class TestDepthwiseSpatialSpecs(unittest.TestCase):
-    """Row blocks and the rotated-filter dgrad of the small-group spatial kernel."""
+    """Row tiles and the rotated-filter dgrad of the small-group spatial kernel."""
 
     def test_refusals(self):
         ok = dc.is_valid_depthwise_spatial_spec
         p = _problem(C=3, KH=3, PAD=1)
-        self.assertTrue(ok(_spatial(p, block_h=4), "gfx1250")[0])
-        # block_h is non-negative: validate() raises, the validator reports.
-        with self.assertRaisesRegex(ValueError, "block_h must be >= 0"):
-            _spatial(p, block_h=-1).validate()
-        self.assertIn("block_h", ok(_spatial(p, block_h=-1), "gfx1250")[1])
+        self.assertTrue(ok(_spatial(p, row_tile=4), "gfx1250")[0])
+        # row_tile is non-negative: validate() raises, the validator reports.
+        with self.assertRaisesRegex(ValueError, "row_tile must be >= 0"):
+            _spatial(p, row_tile=-1).validate()
+        self.assertIn("row_tile", ok(_spatial(p, row_tile=-1), "gfx1250")[1])
+        # block_h (grid z) and row_tile (grid y) are exclusive.
+        with self.assertRaisesRegex(ValueError, "exclusive"):
+            _spatial(p, block_h=4, row_tile=4).validate()
+        both = ok(_spatial(p, block_h=4, row_tile=4), "gfx1250")
+        self.assertFalse(both[0])
+        self.assertEqual(both[1], dc._SPATIAL_BH_RT_REASON)
         # The dgrad mode is a stride-1 pass: validate() raises, the validator reports.
         s2 = _problem(C=3, KH=3, PAD=1, stride=2)
         with self.assertRaisesRegex(ValueError, "needs stride 1"):
@@ -164,17 +170,18 @@ class TestDepthwiseSpatialSpecs(unittest.TestCase):
 
     def test_names(self):
         p = _problem(C=3)
-        self.assertNotIn("bh", _spatial(p).kernel_name().replace("bh0", ""))
-        self.assertIn("bh4", _spatial(p, block_h=4).kernel_name())
+        self.assertNotIn("ry", _spatial(p).kernel_name())
+        self.assertIn("ry4", _spatial(p, row_tile=4).kernel_name())
+        self.assertNotIn("ry", _spatial(p, block_h=4).kernel_name())
         self.assertIn("dg", _spatial(p, dgrad=True).kernel_name())
 
     def test_ir_builds(self):
-        # Row-block, dgrad and dgrad row-block bodies lower to IR on a wave32 arch.
-        for kn in (dict(block_h=4), dict(dgrad=True), dict(dgrad=True, block_h=4)):
+        # Row-tile, dgrad and dgrad row-tile bodies lower to IR on a wave32 arch.
+        for kn in (dict(row_tile=4), dict(dgrad=True), dict(dgrad=True, row_tile=4)):
             spec = _spatial(_problem(C=3, KH=5, PAD=2), **kn)
             kernel = dc.build_direct_depthwise_spatial(spec, arch="gfx1250")
             self.assertTrue(kernel.name, kn)
-            self.assertEqual("bh4" in kernel.name, bool(kn.get("block_h")), kn)
+            self.assertEqual("ry4" in kernel.name, bool(kn.get("row_tile")), kn)
 
     def test_stride_skip_5x5_ir_builds(self):
         spec = _stream(
@@ -198,9 +205,9 @@ class TestDepthwiseSpatialSpecs(unittest.TestCase):
                 wave = ArchTarget.from_gfx(arch).wave_size
                 _, jobs = _caps_jobs(arch, wave, variant, direction, caps, "bf16")
                 seen[arch] = [json.loads(j.identity.knobs) for _, j in jobs]
-            # The wave64 packaged spatial variant takes no block_h knob.
-            self.assertFalse(any("block_h" in k for k in seen["gfx950"]), variant)
-            self.assertTrue(any("block_h" in k for k in seen["gfx1250"]), variant)
+            # The wave64 packaged spatial variant takes no row_tile knob.
+            self.assertFalse(any("row_tile" in k for k in seen["gfx950"]), variant)
+            self.assertTrue(any("row_tile" in k for k in seen["gfx1250"]), variant)
             self.assertTrue(seen["gfx1250"], variant)
         # The spatial dgrad has no rows at all on the wave64 targets.
         _, caps_list = DIRECT_CAPABILITIES["direct_depthwise_spatial_dgrad"]
@@ -211,13 +218,16 @@ class TestDepthwiseSpatialSpecs(unittest.TestCase):
                 arch, wave, "direct_depthwise_spatial_dgrad", "dgrad", caps, "bf16"
             )
             self.assertEqual(list(jobs), [], arch)
-        # The 3x3 Toeplitz dgrad form is cached for the wave32 WMMA targets only.
+        # The 3x3 Toeplitz dgrad form is cached on the wave32 WMMA targets as
+        # well as on the wave64 MFMA ones.
         from kernels.conv.direct_aot_jobs import _dw_win_policy_reason
 
         win_caps = DIRECT_CAPABILITIES["direct_depthwise_dgrad_win"][1]
         caps = next(c for c in win_caps if c.KH == 3 and c.PAD == 1)
-        self.assertIn("wave32", _dw_win_policy_reason(caps, {"mfma": True}, "gfx950"))
-        self.assertIsNone(_dw_win_policy_reason(caps, {"mfma": True}, "gfx1250"))
+        self.assertIsNone(_dw_win_policy_reason(caps, {"mfma": True}, "gfx950"))
+        self.assertIsNone(
+            _dw_win_policy_reason(caps, {"mfma": True}, "gfx1250", wave_size=32)
+        )
 
 
 def _gpu_skip() -> str:

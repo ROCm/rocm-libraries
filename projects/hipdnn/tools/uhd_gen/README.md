@@ -211,6 +211,19 @@ fitted on it models the wrong engine behaviour without any number looking wrong.
 `(benchmark, device)` identity) the model was fitted on — for every role whose corpus has a
 `benchmark` column, so a later standalone `evaluate` proves its holdout from content.
 
+Each row records `feature_semantics_revision`, the revision of the plugin build that published
+its features: an engine-estimate row in its binding, a catalog sweep row in a column of that
+name, taken from the candidate page. Rows from a build before revision 2, or imported without
+a binding or that column, record none. `train` does not refuse rows for their revision: the
+model records the evaluator's revision, `train_manifest.json` counts the rows per revision
+under `rows_feature_semantics_revisions` (`unrecorded` for rows that record none), a warning
+names rows recorded at another revision than the evaluator's, and rows that record none are
+noted, not judged. Whether such rows are fit to train on is the caller's decision: they are
+when the features the model reads did not change between the revisions
+(`restamp_semantics.py`'s `REVISION_CHANGES`). One graph's rows must still publish one work
+count, so a corpus mixing rows of one graph from two revisions whose count differs is refused
+like any other work disagreement.
+
 ### `promote` arguments
 
 | Argument | Required | Description |
@@ -507,17 +520,21 @@ is backwards, and `evaluate` fails instead of printing a plausible small number.
 | `split` | method, unit, seed, fraction, train/eval problem counts, and the evaluated problem keys |
 | `slice` | that `V(p)` is what the sweep measured rather than every applicable configuration, so `v*(p)` is a lower bound (§11.1) |
 | `exclusions` | counts by reason, plus the policy that produced them |
-| `metrics` | `problems_scored`, `top1_regret` (mean/p50/p95/max), `regret_tail`, `topk_recall` (`strict`/`tie_aware`/`trivial`), `per_regime`, `per_regime_status`, and `references` |
-| `metrics.references` | §11.4's `oracle`, `static_order` and `random`, each carrying the same `top1_regret`/`regret_tail`/`topk_recall`/`per_regime` block plus a note on how it was derived |
+| `metrics` | `problems_scored`, `top1_regret` (mean/p50/p95/max), `regret_tail`, `topk_recall` (`strict`/`tie_aware`/`trivial`), `per_regime`, `per_regime_status`, `per_source`, `per_source_status`, and `references` |
+| `metrics.references` | §11.4's `oracle`, `static_order` and `random`, each carrying the same `top1_regret`/`regret_tail`/`topk_recall`/`per_regime`/`per_source` block plus a note on how it was derived |
 | `ties` | tolerance, sigma, whether the noise band applied, and the policy |
 | `model` | artifact, features, what it was trained on, how many rows |
 | `holdout_integrity` | `held_out`, `COMPROMISED`, or `unknown`, with the reason; `generate --recall` records `recall` |
 | `not_implemented` | the parts of §11.2/§11.3/§11.4 this command does not compute |
 | `warnings` | every loud condition, in the order printed |
-| `per_problem` | with `--include-per-problem`: key, regime, candidate count, oracle, pick, regret, ranks |
+| `per_problem` | with `--include-per-problem`: key, regime, source, candidate count, oracle, pick, regret, ranks |
 
 `per_regime` is `null` when the corpus has no regime column, and `per_regime_status`
 says so — an absent metric someone expected is worse than a stated gap.
+
+`per_source` is the same table keyed by the graph's source (`model`, `kernel`, `sweep`) from
+the `regime.source` column, so accuracy on model-sourced shapes reads apart from synthetic
+sweeps; it is `null`, with `per_source_status` saying why, when the rows carry no source.
 
 `not_implemented` names what is missing rather than leaving a reader to infer it:
 §11.2's regime-weighted aggregates (nothing declares weights yet), its calibration
@@ -667,6 +684,11 @@ existed — is revision 1, and so is an evaluator whose responses carry none. On
 `features_signature` are subject to it: a
 signature-less ranker reads no published feature.
 
+**Re-stamping across a revision.** A bump expires every model, including those whose inputs
+it did not change. `restamp` rebinds such a model to the new revision instead of a retrain,
+with proof its inputs held; see [Re-stamping a model](#re-stamping-a-model). The runtime rule
+stays exact equality.
+
 An explicit computed expression using a device field that never varied in the
 training corpus is rejected. Automatic feature proposals omit such expressions
 and retain the raw device field — which training then drops on the same evidence,
@@ -778,6 +800,158 @@ the old one are unavailable until they are restamped or retrained. The report's
 `predict_engine` models installed beside the ranker
 (`l1_models_to_restamp_or_retrain`).
 
+### Re-stamping a model
+
+The loader refuses a model whose recorded revisions are not the build's exactly: an L1 model
+whose `trained_against.selector_revision` is not its engine's selector revision, and any model
+with a `features_signature` whose `trained_against.feature_semantics_revision` (absent: 1) is
+not the build's `FEATURE_SEMANTICS_REVISION`. Every edit to an engine's selector inputs, and
+every feature semantics bump, therefore expires models, including after edits that cannot move
+a prediction. `restamp` rebinds such a model instead of a retrain, and only with proof:
+
+```bash
+python -m uhd_gen restamp <model .uhd.json> \
+    [--selector-before <document at the model's revision> \
+     --selector-after <document of this build>] \
+    [--semantics-to REVISION] \
+    [--rows-before <corpus at the old revision> --rows-after <corpus at the new one>] \
+    [--arch ARCH] [--max-median-change 0.03] [--outlier-change 0.10] \
+    [--max-outlier-fraction 0.05] [--min-graphs 30] [--feature-evaluator PATH] \
+    [--force --reason TEXT] [--report FILE] [--write]
+```
+
+It judges two axes, each a revision member:
+
+- **Selector** (`selector_revision`), when both selector documents are given; the model must
+  be an L1 `predict_engine` model.
+- **Feature semantics** (`feature_semantics_revision`), when the model has a
+  `features_signature` and records another revision than `--semantics-to` (default: this
+  uhd_gen's newest, which follows `FeatureSemantics.hpp`).
+
+Every axis that moved is judged before anything is written, and the model is written once,
+only when all of them pass: it is never half re-stamped. When no axis moved, the model is
+already current and nothing is written. `--rows-before`/`--rows-after` and `--min-graphs`
+serve both proofs that need rows: an engine's L1 corpora for selector parity, the model's
+graphs for feature identity.
+
+#### The selector axis
+
+The selector documents come from the build. For an engine built from a UED (FlyDSL, rocKE,
+any kernel-ingestor engine) the hip-kernel-provider census writes
+engineSelectorDocument() as `<build>/selector_revisions/<engine>.<arch>.selector.json`, and
+the tool recomputes the revision from it; run the census on the commit the model was trained
+at (or on the branch's base) for `--selector-before`. A native engine whose revision digests
+its own sources writes a dump of them (ASM SDPA:
+`<build>/selector_revisions/ASM_SDPA_ENGINE.selector.json`). `--selector-before` must hash to
+the revision the model records.
+
+Every difference between the documents is judged, and only these rules vouch for one:
+
+| Kind | Rule | Covers |
+|---|---|---|
+| `generic-untuned-v1` (UED engines) | `toc-key-moved` | a kernel's or launch's TOC key changed while the code identity the document records for it (`identity`, or a non-empty `sha256`) held |
+| | `dispatch-renamed` | a kernel kept its pack and its dispatch function while the dispatch entry's id changed; dispatch table entries added, removed or renamed |
+| | `pack-listing` | a pack added or removed; each kernel moved in or out of it is judged, and refused, on its own |
+| `hkp-source-digest-v1` (native) | `measured-parity` | a host source changed (not a `.co`, `.csv`, `.hip`, `kernels/` or `codegen.py` input), and the engine's own L1 corpora at the two revisions, each collected at its revision over the same graphs, agree per graph: median `\|ln(after/before)\|` of the label <= 0.03, at most 5% of graphs over 0.10, at least 30 graphs, and no graph newly served (a newly declined one is allowed and counted) |
+
+Anything else is refused: a rebuilt code object, a priority, metadata, symbol or architecture
+change, a kernel or launch added or removed, a kernel moved to another pack (a pack owns the
+matchers that decide which graphs its kernels serve, which the document does not record), an
+embedded-source kernel's `source_file` (the document records no digest of that source), a TOC
+key whose code the document does not pin, another dispatch function, a ranker, knob, matcher
+or descriptor change, a slot change, and any input the tool has no rule for. A
+refusal prints each change grouped by kind, with why it can move what the model measured and
+examples, then what to do instead, in this order:
+
+1. **Retrain** (the default): collect at the new revision and train a new L1; a changed L2
+   is trained first.
+2. **Edit the restamp tool**: when the two documents alone prove a refused change harmless,
+   add the rule to `restamp.py` with a test that also refuses the unsafe form of the change.
+3. **Edit the revision hashing**: when an input never affects which kernel runs, how it is
+   launched or how fast, stop hashing it (engineSelectorDocument() in the plugin SDK's
+   `MakeEngine.hpp`, or the native engine's input list); every engine of that kind then
+   moves once.
+4. **Force**: when the judgment rests on something neither document shows and you will own
+   it in review, re-stamp with
+   `python -m uhd_gen restamp <model> ... --force --reason "<why>" --write` (see below); the
+   printed step names the full command and both documents to attach to the pull request.
+   When force itself is refused (`breaks`), the only remedies are retraining or fixing the
+   engine (its descriptor revision, or the withdrawn knob).
+
+#### The feature semantics axis
+
+`REVISION_CHANGES` in `restamp_semantics.py` lists, for each revision of
+`FeatureSemantics.hpp`, the published features whose values it may have changed (revision 2:
+`graph.flops`, `graph.nodes[i].flops`, `graph.flops_by_type.SdpaBackwardAttributes` and
+`.ResampleBwdAttributes`, `graph.logical_bytes`, `graph.arithmetic_intensity`). A model reads
+such a feature through its `features_signature` or its label: a `tflops` label is
+`graph.flops` over time.
+
+The proof is `unread` when the model reads none of them; it needs no rows. Otherwise it is
+`measured-identity`: an operator's attestation over the corpora they supply, not a proof
+over the model's training graphs (the tool records each corpus's row revisions, not the
+corpora themselves, and does not check that they cover what the model was trained on). A
+published feature is a function of the graph alone, so two corpora of
+the model's graphs (any collection or dataset rows, each with a `features` map, as an object
+or JSON text, or flattened columns), collected by a build at each revision, must publish
+every changed feature the model reads identically (relative 1e-12, absent on both sides
+counting as equal). Only a shared graph that publishes at least one of them, on either side,
+is evidence: at least `--min-graphs` (at least 1) such graphs are needed, and each changed
+feature the model reads must be published on one of them, so rows that publish nothing the
+model reads prove nothing. An engine whose graphs never hold what the revision changed (an
+RMSNorm or a dense SDPA forward engine under revision 2) passes; one whose values moved is
+refused, naming a graph, and must be retrained. A revision step `REVISION_CHANGES` does not
+describe is refused rather than assumed harmless, and a model is never re-stamped backwards.
+The identity summary records the revisions each corpus's bindings name (`revisions`), and a
+warning names rows not collected at the revision the proof assumes; it does not refuse on
+them.
+
+#### `--force --reason`
+
+The last resort before retraining, for a refusal the operator judges harmless for the model:
+`python -m uhd_gen restamp <model> ... --force --reason "<why>" --write` re-stamps what is not
+proven harmless (a change no rule covers, failed or missing parity, a moved feature value, too
+few graphs, missing rows, an undescribed revision step) when the model still loads, recording
+`proof: "forced"`, the reason and what was not proven in `x-restamps`, so it runs again until
+it is retrained; its estimates may not hold for this build. `--reason` is required. It never
+overrides an input error (a model that is not L1 for the selector axis, no recorded selector
+revision, documents of another engine or UED, a `--selector-before` at another revision, a
+backwards semantics target, unreadable files), and it refuses, writing nothing, when the
+stamped model would still not load or its engine withdrew a dial:
+
+- the selector axis's after document is a UED engine's, and the model's `trained_against`,
+  at the new selector revision, fails the loader's provenance check against that document's
+  UED, KMD(s) and UMDs (a breaking descriptor revision);
+- the after document lacks a knob the before document has, engine-wide or in a slot of the
+  same name (a knob removed or renamed is breaking, RFC 0019 §8.1, whether or not the UED
+  revision was bumped); an added knob is additive and does not block;
+- the model's `features_signature` (and `categorical_encoding`) does not hash to its
+  `features_hash` under the build's evaluator (`--feature-evaluator`, found as for `train`
+  otherwise; force is refused when none is found);
+- a forced feature semantics target is not the revision that evaluator computes (the check
+  `promote` and the loader make).
+
+The text report then says first that the model was re-stamped without proof, the reason,
+what was not proven, and to retrain.
+
+#### What is written
+
+A pass sets each moved revision and appends one entry per axis to
+`trained_against["x-restamps"]`, which the loader, `hkp_pack` and uhd_gen's provenance checks
+ignore: `{member: "selector_revision", from, to, proof, changes[, parity]}` and
+`{member: "feature_semantics_revision", from, to, proof, compared[, identity]}`. A forced axis
+records `proof: "forced"`, its `reason` and `unproven` (what was not proven) beside them; a
+forced semantics axis that measured nothing lists the changed features the model reads as
+`reads` instead of `compared`.
+Without `--write` it only judges. A `train_manifest.json` beside the model that records this
+model (`uhd_id`) and its provenance takes the new `trained_against` too (and `uhd_sha256`
+when it hashed the model as it was), so `promote` still accepts the pair.
+`--report` writes the verdict as
+`uhd_gen.restamp_report/3` (the selector axis's fields at the top level, the semantics axis
+under `semantics`, and `forced`, `reason`, `unproven`, `breaks`, `problems`), and the exit
+status is 1 on a refusal. The runtime rule is unchanged: the loaded model must match the
+build's revisions exactly.
+
 ### Feature exclusions, `feature-search`, and overriding
 
 **Exclusions.** A proposal (and a search) never reads these published columns, because a model
@@ -794,96 +968,114 @@ that does learns the corpus rather than the cost; each is listed in `omitted_pro
 Strides, `dropout_p`/`dropout_probability` and `virtual` are kept. An authored recipe
 (`--features`, `--feature-signature`) is never filtered.
 
-**Search.** `generate --feature-search` replaces the proposal with a search on the training
-rows (never the evaluation slice). It is scored for one metric's label and for the `--adapter`
-model, and every metric of the run shares the recipe it finds, so it takes one `--metric` and
-`--adapter tree_data` or `mlp_data` (not `linear_data`, which fits a per-problem slowdown the
-search does not score). `generate` and `feature-search` take the same `--adapter` spellings,
-`--max-candidates` and `--adapter-pass-budget` (a negative budget is refused), and `--seed`
-means the same in both: the first of three validation seeds, `--seed`, `--seed + 1` and
-`--seed + 2`. The search replaces the proposal's dimension-to-tile pairs with its own grid and
-tier templates, so `--dim-tile` is refused with it. The same search runs on any rows, to read
-what it chooses:
+**Search.** `generate --feature-search` searches what to add to the proposal on the training
+rows (never the evaluation slice), and keeps the proposal unless the addition wins on graphs
+the selection never saw. It is scored for one metric's label and for the `--adapter` model, and
+every metric of the run shares the recipe it finds, so it takes one `--metric` and `--adapter
+tree_data` or `mlp_data` (not `linear_data`, which fits a per-problem slowdown the search does
+not score). `generate` and `feature-search` take the same `--adapter`, `--max-candidates`,
+`--num-boost-round`, `--early-stopping` and `--seed` spellings. The same search runs on any
+rows, to read what it chooses:
 
 ```bash
 python -m uhd_gen feature-search --input train.csv --target tflops \
-    --descriptor-tree ./descriptors --engine hipkernel:my_engine --output-dir ./search
+    --descriptor-tree ./descriptors --engine hipkernel:my_engine --knobs block_m block_n \
+    --output-dir ./search
 ```
 
-The candidates are the published columns every row binds, and the optional features (see
-"Optional features are read through a default") some rows leave unbound (constant columns drop
-out, and an expression offered twice is one candidate; columns that merely have equal values on
-the rows, as the query and key head counts do on a corpus of equal-head attention, are all kept
-and listed under `candidates.equal_candidates` in the report, because the rows cannot say they
-are one quantity: the backward elimination removes the redundant one), and
-`jsonexpr` expressions over them. The rows that leave an optional column unbound stay in the
-search's rows and take the column's default: every candidate over it, the base column and each
-padding, ratio, stride-order, grid and tier expression, reads it as
-`{"value_or_default": ["$<name>", <default>]}`, so the recipe passes the optional-read lint
-that `train` and `promote` apply (which optional names need the guard follows the run's
-metric, as `hipdnn_uhd_features --lint` decides: a `tflops` model keeps the work features
-bare; `uhd_gen feature-search`, which names no metric, guards them too). The fill
-`d / (ceil_div(d, m) * m)` of an optional dim is read as 1 where the dim is unbound: its default
-pads to 0, which the evaluator's `/` declines on. An optional column
-that holds strings cannot take a default and is left out (`omitted_proposals` reason
-`optional_categorical`). The expressions are: padding (`ceil_div(d, m) * m`, `d / (ceil_div(d, m) * m)`, `d % m`, for
-m in 8..128), ratios of dims of different tensor roles, stride order
-(`{">": ["$q.strides[1]", "$q.strides[2]"]}`: head-major or token-major, for each adjacent pair
-before a tensor's innermost stride; raw strides stay candidates), grid counts
-(`ceil_div(d, t)` of one non-innermost axis of a tensor times the extents of its other
-non-innermost axes, `t` one of the catalog's tile-like integer fields (`block_*`, `tile_*`;
-64 and 128 when it has none), also divided by `$device.cu_count` when that field varies;
-the innermost axis is the one with stride 1, else the last) and, given catalog values, `d` rounded up to each catalog field's tiers
-(`--catalog-values file.json` with `{"field": [values...]}`, or the metadata of the engine's KDP
-kernels in `--descriptor-tree`, which `generate` always reads). More than `--max-candidates`
-(2000, also a `generate` flag) candidates are refused, not sampled. The search is backward elimination scored by
-LightGBM on the log target with 5-fold validation by problem, repeated over three seeds (each seed
-deals the folds anew): each round
-drops the least important 15% (permutation importance; near-duplicate clusters, |corr| > 0.999,
-leave together), it stops after two rounds worse than the best by more than
-`max(spread, 0.002)` or at 8 features, and keeps the smallest round within that tolerance of the
-best. A prune then refits without each feature, weakest first, and removes it unless the score
-rises by more than `max(spread, 0.002)`, until every feature left costs more than that.
+The **baseline** is the recipe the run would use without the search: `generate`'s proposal
+(dimension-to-tile pairs from `--dim-tile` included), or for `feature-search` every published
+column past the exclusion rules plus the presence flags (`--baseline recipe.json` names another).
+The search never removes a baseline feature, and scores the baseline as `train` reads it: every
+optional feature a valid graph may leave unbound through its default (for `generate`, as the
+run's metric decides; `feature-search` guards them all), so rows that leave one unbound are
+scored, not refused. Under `generate`, `omitted_proposals` lists the proposal's omissions (with
+`--dim-tile`, a grid divided by a `$device.cu_count` that does not vary included): the search
+reads no column the proposal does not, and the recipe keeps every proposal entry.
 
-Folds hold whole graphs: by default a graph is its `benchmark`, so one measured on two boards is
-never on both sides of a split. `feature-search --group-by` names the columns that together
-identify a graph, in any order; `--group-by benchmark device` makes each board's measurements of
-a benchmark a graph of its own.
+The **candidates** it may add are `jsonexpr` expressions over the published columns every row
+binds and the optional features (see "Optional features are read through a default") some rows
+leave unbound (constant columns drop out, and an expression offered twice is one candidate;
+columns that merely have equal values on the rows are all kept and listed under
+`candidates.equal_candidates`). The rows that leave an optional column unbound stay in and take
+the column's default: every candidate over it reads it as `{"value_or_default": ["$<name>",
+<default>]}`, so the recipe passes the optional-read lint `train` and `promote` apply (which
+optional names need the guard follows the run's metric, as `hipdnn_uhd_features --lint`
+decides; `uhd_gen feature-search`, which names no metric, guards them all). The fill
+`d / (ceil_div(d, m) * m)` of an optional dim is read as 1 where the dim is unbound. An optional
+column that holds strings cannot take a default, so no candidate reads it (standalone
+`feature-search` lists it under `exclusions` with the reason `optional_categorical`). The
+templates are: padding (`ceil_div(d, m) * m`,
+`d / (ceil_div(d, m) * m)`, `d % m`, for m in 8..128), ratios of dims of different tensor roles,
+stride order (`{">": ["$q.strides[1]", "$q.strides[2]"]}`, for each adjacent pair before a
+tensor's innermost stride), grid counts (`ceil_div(d, t)` of one non-innermost axis times the
+extents of the tensor's other non-innermost axes, `t` one of the catalog's tile-like integer
+fields, `block_*` or `tile_*`, else 64 and 128; also divided by `$device.cu_count` when that
+varies), tiers (`d` rounded up to each catalog field's values, given `--catalog-values
+file.json` or the KDP kernels of `--descriptor-tree`, which `generate` always reads) and, for a
+catalog ranker, **tiles**: a problem extent against a kernel field the recipe may read (an
+integer field of at least 1 with two or more values above 1, such as `bm`): the tile count
+`ceil_div(e, $kernel.bm)` and the fill `e / (ceil_div(e, $kernel.bm) * $kernel.bm)`, where an
+extent `e` is a tensor dim or a tensor's product of all its dims but one (a convolution's GEMM
+view). These order one problem's configurations, which the raw dims and fields give a tree only
+as a sawtooth. `generate` offers the shipping UED's knobs; `feature-search --knobs` names them
+(none by default). More than `--max-candidates` (2000) candidates are refused, not sampled.
 
-With `--adapter mlp_data` (`generate` passes its own adapter and `--mlp-hidden/--mlp-epochs/
---mlp-max-rows`; `feature-search` takes the adapter but no `--mlp-*` option, so its pass fits
-the defaults; `--adapter` is `tree_data` by default, which runs no MLP pass) a forward pass
-follows, scored by the MLP trainer the model
-will be fitted with (one ensemble member, early stopping on whole graphs) on paired per-fold
-differences. Its folds are one layout of the graphs for every seed (a seed varies the MLP, not
-which graphs are held out), so folds 0-1 (discovery), 2-3 (confirm) and 4 (removal) are disjoint
-sets of graphs. The seeds of a fold score the same graphs, so they are averaged and the standard
-error is taken over the folds. Up to `--adapter-pass-budget` (60, also a `generate` flag) tier,
-grid, pad and ratio features the prune did not keep, best LightGBM gain first (on the rows outside
-the discovery folds) and dealt out across those templates, are tried one at a time: a feature is
-picked if the held-out error on folds 0-1 falls by more than `max(2 standard errors, 0.002)`,
-added only if folds 2-3 agree by more than one standard error (and 0.002), and removed again if
-fold 4, one fold with no spread to estimate, finds it costs no more than 0.002. The LightGBM prune
-can remove what the MLP uses, so the set before the prune (plus the added features) is scored
-too, on folds 2-4, and replaces the pruned set only if it wins by the pick's margin; the report
-records both scores and the choice, and the removal-cost guarantee holds for the pruned set. The report lists every
-candidate's MLP delta and standard error.
-Every recipe entry is checked against `hipdnn_uhd_features` on every row, the rows with unbound
-optional columns included, before it is written. The
-same rows and seeds give the same recipe.
+The **score** is the loss the shipped model is judged by: for a catalog ranker the mean top-1
+regret within each problem (a graph on a device, the row ranked first by the prediction as
+`evaluate` ranks it), for an engine estimate (and `feature-search --loss relative_error`) the
+mean absolute relative error of the predicted metric. Every model fits the log of the target,
+and losses are averaged per graph, so a graph measured on two boards counts once. The training
+graphs are dealt into 5 folds by `--seed`; fold 4 is the **gate** and takes no part in the
+selection. A gain has a standard error only over at least two graphs the loss scores (for a
+catalog ranker, a graph with a problem of two rows), so with fewer in the selection folds or
+in the gate fold (a search over 5 to 9 graphs has one gate graph) the recipe is the baseline,
+the decision says which, and the report records `scored_graphs`:
+
+1. One LightGBM fit (`train`'s parameters) on folds 0-3 with the baseline and every candidate
+   ranks the candidates by gain; those with none are dropped. For a
+   catalog ranker the fit reads the label less its problem's mean, so the ranking follows what
+   orders one problem's configurations rather than what tells big problems from small ones.
+2. Cross-validation over folds 0-3 scores the baseline and the baseline plus the top 4, 8, 16,
+   32, 64 and 128 of the ranking. The best prefix goes on only if its gain over the baseline
+   exceeds one standard error (over graphs, paired).
+3. The `--adapter` model (LightGBM, or the MLP ensemble the run trains, with its
+   `--mlp-hidden/--mlp-epochs/--mlp-max-rows/--mlp-members`: one network's seed moves the
+   regret about as much as a recipe does) is fitted on folds 0-3 with the baseline and with that
+   prefix, and both are scored on the gate fold; this is repeated with a second seed. The prefix
+   is added only if, with each recipe's per-graph losses averaged over the two refits, it beats
+   the baseline by more than two standard errors, and each refit gains by more than one of its
+   own standard errors (the standard error over graphs holds a fit fixed, and an MLP's early stop
+   moves every graph at once: one refit can carry the whole average); otherwise the recipe is the
+   baseline.
+
+A search therefore never ships a recipe that scored worse than the baseline on its own gate.
+Every added entry is checked against `hipdnn_uhd_features` on every row before it is written,
+and the same rows and seed give the same recipe. Folds hold whole graphs: by default a graph is
+its `benchmark`; `feature-search --group-by` names the columns that together identify one.
+
+Every LightGBM fit (the ranking, cross-validation and a `tree_data` gate) runs at most
+`--num-boost-round` rounds and stops early. It holds out a seeded 15% of its training graphs,
+whole, as the MLP holds out its own; it stops once its RMSE there has not fallen for
+`--early-stopping` rounds (50 by default, as `train`; 0 or less keeps every round, as it does for
+`train`, and the fit then reads every row), and it predicts with its best round. A search's cost
+therefore follows the rounds a fit needs, not `--num-boost-round`. Under
+`generate --feature-search` both options bound the search's LightGBM fits whatever the
+`--adapter`.
 
 The output directory (`feature_search/` beside the model for `generate`, whose
-`generation_manifest.json` records the report path and a summary under `feature_search`)
-holds `recipe.json`, a features-signature array; `feature_search_report.json`, with the
-candidate counts per template, the candidates whose values are equal on the rows, the
-exclusions, every round (features kept, score and spread),
-the prune's steps, the adapter pass, the final features with each one's removal cost (the MLP's
-for a feature the adapter pass added), and what was dropped and why; and a Markdown summary.
+`generation_manifest.json` records a summary under `feature_search`: the report's `schema`
+(`uhd_gen.feature_search/2`), the decision, the selected prefix, the gate and the features
+added) holds `recipe.json`, a features-signature array; `feature_search_report.json`, with the
+candidate counts per template, the exclusions, the gain ranking, every ladder step's
+cross-validated loss, gain and standard error, the gate's losses, gain and standard error and
+whether a refit's own gain vetoed an averaged gain that passed (`gate.refit_veto`), a summary of
+the LightGBM fits' best rounds (`model.trees`: how many fits, and the least, median and most),
+and the decision; and a Markdown summary.
 
 **Overriding.** `--features` or `--feature-signature` is taken as written and skips the
 search. To choose a subset of what the search found, edit `recipe.json` and pass it back as
-`--feature-signature recipe.json`. `--feature-search` together with either, or with
-`--dim-tile`, is an error.
+`--feature-signature recipe.json`. `--feature-search` together with either is an error.
 
 ### Reproducible generation
 
@@ -1158,7 +1350,9 @@ KMD or UMD to be trained against, and one that names them is refused. It must in
 its prediction binding, which names the selection logic the measurements were taken under.
 The binding's `provider_build` (the loaded plugin's name, version and API version) is a
 diagnostic, never a compatibility key: measurements from two builds reporting one selector
-revision are repeats of each other. A model recording a different revision, or none, is
+revision are repeats of each other. So is its `feature_semantics_revision`, the revision the
+published features were computed at, which collected rows record and `train` counts. A model
+recording a different selector revision, or none, is
 refused -- the engine stays applicable and reports UNAVAILABLE naming both revisions.
 Start a fresh consumer process after installing a model: a compiled model is cached
 for the lifetime of the engine that owns it.
@@ -1295,9 +1489,11 @@ history. `superseded_rows` and `excluded_rows` (per reason) in the generation ma
 what training set aside. A run measuring `--graphs` keeps everything it measured in
 `measurements.json`; its corpus files hold what training read.
 
-A collected row carries its regime (`regime`, `regime.<facet>`, `regime.operation`) from the
-`manifest.csv` `hipdnn_corpus_gen` wrote beside the graphs. These are envelope columns, never
-features.
+A collected row carries its regime (`regime`, `regime.<facet>`, `regime.operation`) and its
+graph's source (`regime.source`: `model`, `kernel` or `sweep`) from the `manifest.csv`
+`hipdnn_corpus_gen` wrote beside the graphs. These are envelope columns, never features; the
+source is not named `source` because the dataset store keeps that column for a contribution's
+metric.
 
 ### `size`: how many more shapes, and from which regimes
 

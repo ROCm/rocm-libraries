@@ -540,15 +540,13 @@ def _fused_o_128_dwords(lane_div_32, d0_a, d1_a, d0_b, d1_b):
 def _o_pack_2dw(traits, v_o, dc, store_group, elem_dtype):
     r_base = store_group * 4
     if const_expr(traits.DTYPE_STR == "bf16"):
-        lo = rocdl.cvt_pk_bf16_f32(
-            Vec(v_o[dc])[r_base],
-            Vec(v_o[dc])[r_base + 1],
+        values = Vec(v_o[dc])
+        pack = (
+            values.shuffle(values, list(range(r_base, r_base + 4)))
+            .to(fx.BFloat16)
+            .bitcast(fx.Int32)
         )
-        hi = rocdl.cvt_pk_bf16_f32(
-            Vec(v_o[dc])[r_base + 2],
-            Vec(v_o[dc])[r_base + 3],
-        )
-        return lo, hi
+        return as_mlir_value(pack[0]), as_mlir_value(pack[1])
 
     o_f16 = []
     for i in range_constexpr(4):
@@ -688,9 +686,17 @@ def _scale_v_p(traits, v_p, scale_scalar, elem_dtype, fm_fast):
 
 def _bf16_rne_pack_v8(traits, f32_vals, elem_dtype):
     if const_expr(traits.DTYPE_STR == "bf16"):
-        pairs = []
-        for j in range_constexpr(4):
-            pairs.append(rocdl.cvt_pk_bf16_f32(f32_vals[j * 2], f32_vals[j * 2 + 1]))
+        # Pairwise vector<2xf32>.to(bf16) lowers directly to v_cvt_pk_bf16_f32
+        # without extending the live range of all 8 f32 values at once.
+        pairs = [
+            Vec.from_elements(
+                [fx.Float32(f32_vals[j * 2]), fx.Float32(f32_vals[j * 2 + 1])],
+                fx.Float32,
+            )
+            .to(fx.BFloat16)
+            .bitcast(fx.Int32)[0]
+            for j in range_constexpr(4)
+        ]
         return Vec.from_elements(pairs, fx.Int32).bitcast(elem_dtype).ir_value()
     # fp16: truncate each f32 -> f16 (RNE) and build the v8 pack directly.
     f16_vals = []
@@ -5791,13 +5797,13 @@ class GenericStoreHelper:
         def _o_pack_2dw(dc, store_group):
             r_base = store_group * 4
             if const_expr(traits.DTYPE_STR == "bf16"):
-                lo = rocdl.cvt_pk_bf16_f32(
-                    Vec(v_o[dc])[r_base], Vec(v_o[dc])[r_base + 1]
+                values = Vec(v_o[dc])
+                pack = (
+                    values.shuffle(values, list(range(r_base, r_base + 4)))
+                    .to(fx.BFloat16)
+                    .bitcast(fx.Int32)
                 )
-                hi = rocdl.cvt_pk_bf16_f32(
-                    Vec(v_o[dc])[r_base + 2], Vec(v_o[dc])[r_base + 3]
-                )
-                return lo, hi
+                return as_mlir_value(pack[0]), as_mlir_value(pack[1])
             o_f16 = [
                 fx.Float32(Vec(v_o[dc])[r_base + i]).to(ctx.elem_dtype)
                 for i in range_constexpr(4)
@@ -7808,9 +7814,17 @@ class DualwaveFp8KernelContext:
 
     def bf16_rne_pack_v8(self, f32_vals):
         # The dtype-dispatched pack would incorrectly select FP16 for FP8 input.
-        pairs = []
-        for j in range_constexpr(4):
-            pairs.append(rocdl.cvt_pk_bf16_f32(f32_vals[j * 2], f32_vals[j * 2 + 1]))
+        # Pairwise vector<2xf32>.to(bf16) keeps peak VGPR pressure within the
+        # 256-VGPR budget of dual-wave kernels.
+        pairs = [
+            Vec.from_elements(
+                [fx.Float32(f32_vals[j * 2]), fx.Float32(f32_vals[j * 2 + 1])],
+                fx.Float32,
+            )
+            .to(fx.BFloat16)
+            .bitcast(fx.Int32)[0]
+            for j in range_constexpr(4)
+        ]
         return Vec.from_elements(pairs, fx.Int32).bitcast(fx.BFloat16).ir_value()
 
     def buffer_load_128(self, elem_index):
@@ -9280,17 +9294,13 @@ class DualwaveFp8StoreHelper(DualwaveFp8KernelContext):
 
     def _o_pack_2dw(self, v_o, dc, store_group):
         r_base = store_group * 4
-        if const_expr(self.traits.PAGED):
-            values = Vec(v_o[dc])
-            packed = (
-                values.shuffle(values, list(range(r_base, r_base + 4)))
-                .to(fx.BFloat16)
-                .bitcast(fx.Int32)
-            )
-            return packed[0].ir_value(), packed[1].ir_value()
-        lo = rocdl.cvt_pk_bf16_f32(Vec(v_o[dc])[r_base], Vec(v_o[dc])[r_base + 1])
-        hi = rocdl.cvt_pk_bf16_f32(Vec(v_o[dc])[r_base + 2], Vec(v_o[dc])[r_base + 3])
-        return lo, hi
+        values = Vec(v_o[dc])
+        packed = (
+            values.shuffle(values, list(range(r_base, r_base + 4)))
+            .to(fx.BFloat16)
+            .bitcast(fx.Int32)
+        )
+        return packed[0].ir_value(), packed[1].ir_value()
 
     def _swap_half_partner(self, dw):
         pair_i32_ty = ir.Type.parse("!llvm.struct<(i32, i32)>")
@@ -9629,14 +9639,12 @@ class DualwaveSplitKCombineHelper(DualwaveSplitKCombineContext):
         inv4 = Vec.from_elements([fx.Float32(inv)], fx.Float32).broadcast_to(4)
         out4 = Vec(acc * inv4, (4,), fx.Float32)
         if const_expr(self.out_dtype_str == "bf16"):
-            lo = rocdl.cvt_pk_bf16_f32(out4[0], out4[1])
-            hi = rocdl.cvt_pk_bf16_f32(out4[2], out4[3])
-        else:
-            o_f16 = []
-            for i in range_constexpr(4):
-                o_f16.append(fx.Float32(out4[i]).to(self.elem_dtype))
-            pack = Vec.from_elements(o_f16, self.elem_dtype).bitcast(fx.Int32)
-            lo, hi = as_mlir_value(pack[0]), as_mlir_value(pack[1])
+            return out4.to(fx.BFloat16).bitcast(fx.Int32)
+        o_f16 = []
+        for i in range_constexpr(4):
+            o_f16.append(fx.Float32(out4[i]).to(self.elem_dtype))
+        pack = Vec.from_elements(o_f16, self.elem_dtype).bitcast(fx.Int32)
+        lo, hi = as_mlir_value(pack[0]), as_mlir_value(pack[1])
         return Vec.from_elements([fx.Int32(lo), fx.Int32(hi)], fx.Int32)
 
     def store_lse(self, m_max, den):

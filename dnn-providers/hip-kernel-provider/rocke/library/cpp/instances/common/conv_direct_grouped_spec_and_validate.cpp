@@ -269,6 +269,43 @@ bool rocke_direct_problem_dims_reason(const rocke_direct_conv_problem_t* p,
     return false;
 }
 
+/* direct_lds_dma_mfma_caps_reason: declared in rocke/instance_conv_direct_grouped.h. */
+bool rocke_direct_lds_dma_mfma_caps_reason(const rocke_arch_target_t* target,
+                                           const char* arch,
+                                           const char* family,
+                                           int wave_size,
+                                           bool needs_ds_read_tr,
+                                           bool bf16,
+                                           char* why,
+                                           size_t why_cap)
+{
+    if(target->wave_size != 64 || wave_size != 64)
+    {
+        rocke_spec_set_reasonf(why, why_cap, "%s is a wave64 MFMA kernel", family);
+        return true;
+    }
+    if(needs_ds_read_tr && !target->memory.has_ds_read_tr)
+    {
+        rocke_spec_set_reasonf(
+            why, why_cap, "%s needs ds_read_b64_tr_b16 (absent on %s)", family, arch);
+        return true;
+    }
+    if(rocke_archtarget_async_lds_max_dwords(target) < 4)
+    {
+        rocke_spec_set_reasonf(
+            why, why_cap, "%s needs the 16-byte LDS DMA (absent on %s)", family, arch);
+        return true;
+    }
+    const char* ab = bf16 ? "bf16" : "f16";
+    if(!rocke_mma_catalog_has_shape(
+           rocke_archtarget_mma(target), "mma", ab, ab, "fp32", 16, 16, 32))
+    {
+        rocke_spec_set_reasonf(why, why_cap, "missing mfma_f32_16x16x32_%s on %s", ab, arch);
+        return true;
+    }
+    return false;
+}
+
 /* dilation_reason(p): declared in rocke/instance_conv_direct_grouped.h. */
 bool rocke_direct_dilation_reason(const rocke_direct_conv_problem_t* p, char* why, size_t why_cap)
 {
@@ -1593,6 +1630,21 @@ bool rocke_dconv_depthwise_cpl_reason(
     return false;
 }
 
+/* Python _grid_z_reason: whether a launch grid Z of grid_z blocks exceeds the
+ * hardware cap; writes the reason when it does. */
+bool rocke_dconv_grid_z_reason(long long grid_z, char* reason, size_t reason_cap)
+{
+    if(grid_z <= ROCKE_DCONV_MAX_GRID_DIM)
+        return false;
+    if(reason && reason_cap > 0)
+        snprintf(reason,
+                 reason_cap,
+                 "grid Z %lld exceeds the hardware cap of %d",
+                 grid_z,
+                 ROCKE_DCONV_MAX_GRID_DIM);
+    return true;
+}
+
 bool rocke_direct_depthwise_is_valid_spec(const rocke_direct_depthwise_spec_t* spec,
                                           const char* arch,
                                           char* reason,
@@ -1715,6 +1767,15 @@ bool rocke_direct_depthwise_is_valid_spec(const rocke_direct_depthwise_spec_t* s
             return false;
         }
     }
+    {
+        /* Grid Z = N * row blocks (direct_launch_geometry). */
+        long long grid_z
+            = (long long)p->N
+              * (spec->block_h ? rocke_ceil_div(rocke_direct_conv_problem_Ho(p), spec->block_h)
+                               : 1);
+        if(rocke_dconv_grid_z_reason(grid_z, reason, reason_cap))
+            return false;
+    }
     block_ch = rocke_direct_depthwise_block_ch(spec);
     (void)block_ch;
     rocke_spec_set_reason(reason, reason_cap, "ok");
@@ -1734,6 +1795,8 @@ rocke_direct_depthwise_spatial_spec_t rocke_direct_depthwise_spatial_spec_defaul
     spec.block_waves = 1;
     spec.wave_size = 64;
     spec.block_h = 0;
+    spec.dgrad = 0;
+    spec.row_tile = 0;
     return spec;
 }
 
@@ -1762,10 +1825,11 @@ rocke_status_t rocke_direct_depthwise_spatial_kernel_name(
     const rocke_direct_depthwise_spatial_spec_t* spec, char* out, size_t out_cap)
 {
     char prob_short[128];
-    const char* parts[3];
-    int n_parts = 2;
+    const char* parts[4];
     char bwv_buf[32];
     char bh_buf[32];
+    char ry_buf[32];
+    int n_parts = 2;
 
     if(spec == NULL || out == NULL || out_cap == 0)
     {
@@ -1776,15 +1840,23 @@ rocke_status_t rocke_direct_depthwise_spatial_kernel_name(
         return ROCKE_ERR_VALUE;
     }
     /* kernel_name_join(name, p.short(), f"bwv{block_waves}",
-     *                  f"bh{block_h}" if block_h else "",
+     *                  *([f"bh{block_h}"] if block_h else []),
+     *                  *([f"ry{row_tile}"] if row_tile else []),
      *                  flags={"dg": dgrad, **_scalar_name_flags(dtype)}) */
     snprintf(bwv_buf, sizeof(bwv_buf), "bwv%d", spec->block_waves);
     parts[0] = prob_short;
     parts[1] = bwv_buf;
+    /* *([f"bh{block_h}"] if block_h else []) */
     if(spec->block_h)
     {
         snprintf(bh_buf, sizeof(bh_buf), "bh%d", spec->block_h);
         parts[n_parts++] = bh_buf;
+    }
+    /* *([f"ry{row_tile}"] if row_tile else []) */
+    if(spec->row_tile)
+    {
+        snprintf(ry_buf, sizeof(ry_buf), "ry%d", spec->row_tile);
+        parts[n_parts++] = ry_buf;
     }
     {
         const char* flag_names[3] = {"dg", "bf16", "f32"};
@@ -1887,6 +1959,24 @@ bool rocke_direct_depthwise_spatial_is_valid_spec(const rocke_direct_depthwise_s
         }
         return false;
     }
+    if(spec->block_h < 0)
+    {
+        if(reason && reason_cap > 0)
+        {
+            snprintf(reason, reason_cap, "block_h must be >= 0 (got %d)", spec->block_h);
+        }
+        return false;
+    }
+    {
+        /* bz = image * row tiles + row tile (direct_launch_geometry): a small
+         * block_h on a large N * Ho would launch past the z cap. */
+        long long grid_z
+            = (long long)p->N
+              * (spec->block_h ? rocke_ceil_div(rocke_direct_conv_problem_Ho(p), spec->block_h)
+                               : 1);
+        if(rocke_dconv_grid_z_reason(grid_z, reason, reason_cap))
+            return false;
+    }
     if(spec->dgrad && p->stride != 1)
     {
         if(reason && reason_cap > 0)
@@ -1907,12 +1997,17 @@ bool rocke_direct_depthwise_spatial_is_valid_spec(const rocke_direct_depthwise_s
         }
         return false;
     }
-    if(spec->block_h < 0)
+    if(spec->row_tile < 0)
     {
         if(reason && reason_cap > 0)
         {
-            snprintf(reason, reason_cap, "block_h must be >= 0 (got %d)", spec->block_h);
+            snprintf(reason, reason_cap, "row_tile must be >= 0 (got %d)", spec->row_tile);
         }
+        return false;
+    }
+    if(spec->block_h && spec->row_tile)
+    {
+        rocke_spec_set_reason(reason, reason_cap, ROCKE_DCONV_DW_SPATIAL_BH_RT_REASON);
         return false;
     }
     rocke_spec_set_reason(reason, reason_cap, "ok");
@@ -1926,6 +2021,12 @@ rocke_status_t rocke_direct_depthwise_spatial_validate(
     if(spec == NULL)
         return ROCKE_ERR_VALUE;
     p = &spec->problem;
+    if(spec->block_h < 0)
+    {
+        if(reason && reason_cap > 0)
+            snprintf(reason, reason_cap, "block_h must be >= 0 (got %d)", spec->block_h);
+        return ROCKE_ERR_VALUE;
+    }
     /* if p.dtype not in ("fp16", "bf16"): raise ValueError(...) */
     {
         const char* dt = p->dtype ? p->dtype : "fp16";
@@ -1961,10 +2062,15 @@ rocke_status_t rocke_direct_depthwise_spatial_validate(
                      p->KW);
         return ROCKE_ERR_VALUE;
     }
-    if(spec->block_h < 0)
+    if(spec->row_tile < 0)
     {
         if(reason && reason_cap > 0)
-            snprintf(reason, reason_cap, "block_h must be >= 0 (got %d)", spec->block_h);
+            snprintf(reason, reason_cap, "row_tile must be >= 0 (got %d)", spec->row_tile);
+        return ROCKE_ERR_VALUE;
+    }
+    if(spec->block_h && spec->row_tile)
+    {
+        rocke_spec_set_reason(reason, reason_cap, ROCKE_DCONV_DW_SPATIAL_BH_RT_REASON);
         return ROCKE_ERR_VALUE;
     }
     rocke_spec_set_reason(reason, reason_cap, "ok");
@@ -2470,6 +2576,10 @@ bool rocke_direct_depthwise_col_is_valid_spec(const rocke_direct_depthwise_col_s
         }
         return false;
     }
+    /* Grid Z = N * ceil(Ho / block_h) (direct_launch_geometry). */
+    if(rocke_dconv_grid_z_reason(
+           (long long)p->N * rocke_ceil_div(Ho, spec->block_h), reason, reason_cap))
+        return false;
     rocke_spec_set_reason(reason, reason_cap, "ok");
     return true;
 }
@@ -2778,6 +2888,9 @@ bool rocke_direct_depthwise_dgrad_is_valid_spec(const rocke_direct_depthwise_dgr
         }
         return false;
     }
+    /* Grid Z = N (direct_launch_geometry). */
+    if(rocke_dconv_grid_z_reason(p->N, reason, reason_cap))
+        return false;
     rocke_spec_set_reason(reason, reason_cap, "ok");
     return true;
 }
@@ -3922,6 +4035,15 @@ bool rocke_direct_depthwise_tiled_is_valid_spec(const rocke_direct_depthwise_til
                      ROCKE_DCONV_DW_TILED_UNROLL_MAX_FMAS);
         return false;
     }
+    {
+        /* Grid Z = N * ceil(out_h / block_h) (direct_launch_geometry). */
+        int out_h = 0;
+        int out_w = 0;
+        rocke_direct_depthwise_tiled_out_hw(spec, &out_h, &out_w);
+        if(rocke_dconv_grid_z_reason(
+               (long long)p->N * rocke_ceil_div(out_h, spec->block_h), reason, reason_cap))
+            return false;
+    }
     rocke_spec_set_reason(reason, reason_cap, "ok");
     return true;
 }
@@ -4291,13 +4413,6 @@ static bool dconv_gen_row_stream_reason(const rocke_direct_conv_spec_t* spec, ch
     return false;
 }
 
-/* The XCD count the xcd_tiles remap is built for (_XCD_TILES_ARCHES); 0 when
- * the target has none. */
-static int dconv_gen_xcd_tiles_count(const char* arch)
-{
-    return (arch != NULL && strcmp(arch, "gfx950") == 0) ? 8 : 0;
-}
-
 rocke_status_t rocke_direct_conv_validate(const rocke_direct_conv_spec_t* spec,
                                           char* reason,
                                           size_t reason_cap)
@@ -4486,7 +4601,7 @@ bool rocke_direct_conv_is_valid_spec(const rocke_direct_conv_spec_t* spec,
             reason, reason_cap, "dgrad_weights_lds needs ds_read_b64_tr_b16 (absent on %s)", arch);
     if(dconv_gen_row_stream_reason(spec, why, sizeof why))
         ROCKE_SPEC_FAIL(reason, reason_cap, "%s", why);
-    if(spec->xcd_tiles && dconv_gen_xcd_tiles_count(arch) == 0)
+    if(spec->xcd_tiles && rocke_direct_conv_xcd_tiles_count(arch) == 0)
         ROCKE_SPEC_FAIL(
             reason, reason_cap, "xcd_tiles is built for ['gfx950'] only (got %s)", arch);
     if(spec->block_groups <= 0 || p->groups % spec->block_groups != 0)

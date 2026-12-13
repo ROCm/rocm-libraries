@@ -32,6 +32,12 @@ namespace TensileLite
      * The CustomKernel block is read as the library reads a record's
      * customKernel, with what that reader accepts, ignores and defaults.
      *
+     * A SolutionUID is decoded from its 0u base62 form into solutionUid. As
+     * in Python, one that is not a string of 0u or 0U and base62 digits
+     * without a leading zero, or that is out of uint64 range, throws. Without
+     * a SolutionUID, solutionUid stays 0, where Python draws a new UID that
+     * changes from build to build.
+     *
      * WorkgroupMappingXCCCheck stores only its value. Its compute-unit count
      * stays 0 until the predicate is evaluated, which is when the device is
      * read. Building the record does not query a GPU.

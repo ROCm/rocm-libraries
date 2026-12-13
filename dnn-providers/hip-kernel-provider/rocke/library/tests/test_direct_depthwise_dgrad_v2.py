@@ -364,13 +364,13 @@ _CASES = (
         dict(block_w=8, block_h=2),
     ),
     (dict(H=10, W=11, KH=3, PAD=0), "tiled", dict(block_w=4, block_h=1)),
-    # Spatial kernel (groups below the wave), whole image and row blocks.
+    # Spatial kernel (groups below the wave), whole image and grid-y row tiles.
     (dict(H=21, W=30, KH=5, PAD=2, C=3), "spatial", dict(block_waves=2)),
-    (dict(H=21, W=30, KH=5, PAD=2, C=3), "spatial", dict(block_waves=2, block_h=4)),
+    (dict(H=21, W=30, KH=5, PAD=2, C=3), "spatial", dict(block_waves=2, row_tile=4)),
     (
         dict(N=1, H=40, W=19, KH=11, PAD=5, C=3, dtype="fp16"),
         "spatial",
-        dict(block_waves=1, block_h=16),
+        dict(block_waves=1, row_tile=16),
     ),
 )
 

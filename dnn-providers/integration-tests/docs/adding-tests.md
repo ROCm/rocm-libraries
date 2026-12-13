@@ -622,8 +622,14 @@ Edit the engine's `config/<ENGINE_NAME>.toml`
 - **The engine has no kernel for a case on some arch** → `[[test_skips]]` with
   `archs`/`platforms` as narrow as the evidence supports, and a `reason` that
   links the tracking issue. Every run shows the skip as `[arch …] <reason>`.
-- **The engine's numerics legitimately differ** → `[[tolerance_overrides]]`
-  for the affected tests only.
+- **The engine's numerics legitimately differ** → for a convolution output, the
+  engine's allowance tables (`[conv_fwd_tolerance.<type>]`,
+  `[conv_dgrad_tolerance.<type>]`, `[conv_wrw_tolerance.<type>]`; see
+  [When an engine needs more](tolerances.md#when-an-engine-needs-more) and
+  [file-formats.md](file-formats.md)); where no allowance covers it (any other
+  operation, or a kernel that errs beyond the convolution model),
+  `[[tolerance_overrides]]` for the affected tests only, which replaces the dynamic
+  tolerance whole.
 - **Per-element comparison is not suitable for an output** (long
   reductions whose elements cancel toward zero) → `[[validator_overrides]]`
   with `validator = "rms"` for those tensors only.

@@ -180,7 +180,7 @@ TEST_F(IntegrationBackendUserLoggingApis, UnregisterWithSevOffStopsCapture)
 TEST_F(IntegrationBackendUserLoggingApis, SyncCallbackImmediate)
 {
     SKIP_IF_NO_DEVICES();
-    auto recorder = IsolatedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+    const auto recorder = IsolatedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
 
     // Register callback in SYNC mode
     registerIsolatedCallback(HIPDNN_SEV_INFO, HIPDNN_LOG_CALLBACK_SYNC);
@@ -201,7 +201,7 @@ TEST_F(IntegrationBackendUserLoggingApis, RejectsNullHandle)
 {
     takeLastErrorString(); // Clear an error left by an earlier call on this thread
 
-    auto status
+    const auto status
         = hipdnnSetUserLogCallback_ext(IsolatedLogRecorder::getIsolatedUserRecordingCallback(),
                                        HIPDNN_SEV_INFO,
                                        HIPDNN_LOG_CALLBACK_ASYNC,
@@ -215,7 +215,7 @@ TEST_F(IntegrationBackendUserLoggingApis, RejectsNullCallback)
 {
     takeLastErrorString(); // Clear an error left by an earlier call on this thread
 
-    auto status
+    const auto status
         = hipdnnSetUserLogCallback_ext(nullptr, HIPDNN_SEV_INFO, HIPDNN_LOG_CALLBACK_ASYNC, this);
     EXPECT_EQ(status, HIPDNN_STATUS_BAD_PARAM);
     EXPECT_FALSE(takeLastErrorString().empty());
@@ -226,8 +226,8 @@ TEST_F(IntegrationBackendUserLoggingApis, RejectsInvalidMode)
 {
     takeLastErrorString(); // Clear an error left by an earlier call on this thread
 
-    auto invalidMode = static_cast<hipdnnLogCallbackMode_t>(999);
-    auto status
+    const auto invalidMode = static_cast<hipdnnLogCallbackMode_t>(999);
+    const auto status
         = hipdnnSetUserLogCallback_ext(IsolatedLogRecorder::getIsolatedUserRecordingCallback(),
                                        HIPDNN_SEV_INFO,
                                        invalidMode,
@@ -242,7 +242,7 @@ TEST_F(IntegrationBackendUserLoggingApis, RejectsRemovingUnregisteredCallback)
     int unregisteredHandle = 0;
     takeLastErrorString(); // Clear an error left by an earlier call on this thread
 
-    auto status
+    const auto status
         = hipdnnSetUserLogCallback_ext(IsolatedLogRecorder::getIsolatedUserRecordingCallback(),
                                        HIPDNN_SEV_OFF,
                                        HIPDNN_LOG_CALLBACK_SYNC,
@@ -294,6 +294,107 @@ TEST_F(IntegrationBackendUserLoggingApis, CallbackRespectsLogLevel)
 
     // INFO logs should be filtered out by global level check
     EXPECT_EQ(recorder.countLogsAtLevel(HIPDNN_SEV_INFO), 0);
+}
+
+namespace
+{
+// An ASYNC user callback that parks the logger's worker thread inside it until released,
+// so messages logged meanwhile stay queued.
+struct WorkerBlocker
+{
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool entered = false;
+    bool released = false;
+
+    static void callback(hipdnnUserLogCallbackHandle_t userHandle,
+                         hipdnnSeverity_t /*severity*/,
+                         const char* /*message*/)
+    {
+        auto* self = static_cast<WorkerBlocker*>(userHandle);
+        std::unique_lock<std::mutex> lock(self->mutex);
+        self->entered = true;
+        self->cv.notify_all();
+        self->cv.wait(lock, [self] { return self->released; });
+    }
+
+    bool waitUntilEntered(std::chrono::seconds timeout)
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        return cv.wait_for(lock, timeout, [this] { return entered; });
+    }
+
+    void release()
+    {
+        const std::lock_guard<std::mutex> lock(mutex);
+        released = true;
+        cv.notify_all();
+    }
+};
+
+// Frees the worker and unregisters the blocking callback however the test exits; a worker
+// still parked in the callback would hang the unregister.
+class WorkerBlockerGuard
+{
+public:
+    explicit WorkerBlockerGuard(WorkerBlocker& blocker)
+        : _blocker(blocker)
+    {
+    }
+
+    ~WorkerBlockerGuard()
+    {
+        _blocker.release();
+        hipdnnSetUserLogCallback_ext(
+            &WorkerBlocker::callback, HIPDNN_SEV_OFF, HIPDNN_LOG_CALLBACK_ASYNC, &_blocker);
+    }
+
+    WorkerBlockerGuard(const WorkerBlockerGuard&) = delete;
+    WorkerBlockerGuard& operator=(const WorkerBlockerGuard&) = delete;
+    WorkerBlockerGuard(WorkerBlockerGuard&&) = delete;
+    WorkerBlockerGuard& operator=(WorkerBlockerGuard&&) = delete;
+
+private:
+    WorkerBlocker& _blocker;
+};
+} // namespace
+
+// Test: An ASYNC callback does not receive a message that was logged before it registered,
+// even when the worker thread dispatches that message after the registration
+TEST_F(IntegrationBackendUserLoggingApis, AsyncCallbackSkipsMessagesLoggedBeforeRegistration)
+{
+    auto recorder = IsolatedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+    ASSERT_EQ(hipdnnBackendSetGlobalLogLevel_ext(HIPDNN_SEV_INFO), HIPDNN_STATUS_SUCCESS);
+
+    // Park the worker thread inside a first callback.
+    WorkerBlocker blocker;
+    const WorkerBlockerGuard blockerGuard(blocker);
+    ASSERT_EQ(hipdnnSetUserLogCallback_ext(
+                  &WorkerBlocker::callback, HIPDNN_SEV_INFO, HIPDNN_LOG_CALLBACK_ASYNC, &blocker),
+              HIPDNN_STATUS_SUCCESS);
+    hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, "park the worker");
+    ASSERT_TRUE(blocker.waitUntilEntered(ASYNC_LOG_TIMEOUT));
+
+    // This message is queued behind the parked worker, so it is dispatched only after the
+    // recording callback below is registered.
+    hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, "logged before registration");
+
+    registerIsolatedCallback(HIPDNN_SEV_INFO, HIPDNN_LOG_CALLBACK_ASYNC);
+    hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, "logged after registration");
+
+    blocker.release();
+
+    // Messages are dispatched in order, so once the later one arrived the earlier one has
+    // been dispatched too.
+    EXPECT_TRUE(recorder.waitForLogsContaining({"logged after registration"}, ASYNC_LOG_TIMEOUT))
+        << "Recorded logs:\n"
+        << recorder.getRecordedLogsAsString();
+    EXPECT_FALSE(recorder.hasLogContaining("logged before registration"))
+        << "Recorded logs:\n"
+        << recorder.getRecordedLogsAsString();
+    EXPECT_FALSE(recorder.hasLogContaining("park the worker"))
+        << "Recorded logs:\n"
+        << recorder.getRecordedLogsAsString();
 }
 
 // Test: Update callback level
@@ -371,7 +472,7 @@ TEST_F(IntegrationBackendUserLoggingApis, CallbackThrowsException)
     SKIP_IF_NO_DEVICES();
     // Callback that throws exception
     static bool s_shouldThrow = true;
-    auto throwingCallback = [](hipdnnUserLogCallbackHandle_t, hipdnnSeverity_t, const char*) {
+    const auto throwingCallback = [](hipdnnUserLogCallbackHandle_t, hipdnnSeverity_t, const char*) {
         if(s_shouldThrow)
         {
             throw std::runtime_error("Test exception from callback");
@@ -413,7 +514,7 @@ TEST_F(IntegrationBackendUserLoggingApis, SyncGuaranteeOnUnregister)
     static std::mutex s_callbackMtx;
     static std::condition_variable s_callbackCv;
 
-    auto trackingCallback = [](hipdnnUserLogCallbackHandle_t, hipdnnSeverity_t, const char*) {
+    const auto trackingCallback = [](hipdnnUserLogCallbackHandle_t, hipdnnSeverity_t, const char*) {
         s_callbackActive.store(true);
         s_callbackCount.fetch_add(1);
         s_callbackCv.notify_all();
@@ -596,7 +697,7 @@ TEST_F(IntegrationBackendUserLoggingApis, ConcurrentLoggingWithCallbackToggle)
     constexpr auto THREAD_SYNC_TIMEOUT = std::chrono::seconds(10);
 
     // Helper to wait until at least one log-generating thread has completed a full loop.
-    auto waitForIterations
+    const auto waitForIterations
         = [&](uint64_t snapshot) {
               std::unique_lock<std::mutex> lock(mutex);
               // The iteration count will need to increment by the number of threads plus one
@@ -669,7 +770,7 @@ TEST_F(IntegrationBackendUserLoggingApis, ConcurrentLoggingWithCallbackToggle)
     for(int cycle = 0; cycle < NUM_CYCLES; ++cycle)
     {
         // Use async mode for even cycles, sync mode for odd cycles
-        auto mode = (cycle % 2 == 0) ? HIPDNN_LOG_CALLBACK_ASYNC : HIPDNN_LOG_CALLBACK_SYNC;
+        const auto mode = (cycle % 2 == 0) ? HIPDNN_LOG_CALLBACK_ASYNC : HIPDNN_LOG_CALLBACK_SYNC;
 
         // With callback registered - logs should be captured
         registerIsolatedCallback(HIPDNN_SEV_INFO, mode);
@@ -753,9 +854,9 @@ TEST_F(IntegrationBackendUserLoggingApis, ReentrantLoggingPrevented)
 
     RecursiveContext recursiveCtx{&recursiveAttempts, &callbackInvocations};
 
-    auto recursiveCallback = [](hipdnnUserLogCallbackHandle_t userHandle,
-                                hipdnnSeverity_t /*severity*/,
-                                const char* /*message*/) {
+    const auto recursiveCallback = [](hipdnnUserLogCallbackHandle_t userHandle,
+                                      hipdnnSeverity_t /*severity*/,
+                                      const char* /*message*/) {
         auto* ctx = static_cast<RecursiveContext*>(userHandle);
 
         // Count this invocation
@@ -811,7 +912,7 @@ TEST_F(IntegrationBackendUserLoggingApis, MultipleCallbacksAllReceiveLogs)
         std::condition_variable cv;
     };
 
-    auto countingCallback
+    const auto countingCallback
         = [](hipdnnUserLogCallbackHandle_t userHandle, hipdnnSeverity_t, const char*) {
               auto* c = static_cast<CounterWithNotify*>(userHandle);
               c->count.fetch_add(1);

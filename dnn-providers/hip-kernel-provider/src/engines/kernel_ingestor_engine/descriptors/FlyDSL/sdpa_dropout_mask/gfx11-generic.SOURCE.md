@@ -22,13 +22,13 @@ instance list is untouched.
 
 | Component | Version |
 | --- | --- |
-| flydsl_version | `0.3.4` |
+| flydsl_version | `0.6.0` |
 | flydsl_kernels_commit | `89ad52fbbb9e252396829a8a44b12e18b7acd970` |
 | flydsl_kernels_describe | `v0.3.4.1-19-g89ad52f` |
 | aiter_kernels_commit | `8253efc4059516f492df597b80ce5311e9fda8bd` |
-| rocm_version | `7.13.0` |
+| rocm_version | `10.3.0` |
 | generic_target_shim | `chipset=gfx1100` |
-| inputs_sha256 | `9498cd3e41bc8a3e19d0ab494274d77251a31d60d7793ac7ac92921ac9f9629f` |
+| inputs_sha256 | `4973e50d33a4cac94b884344164e1a2e542a078b9f7272a5810673f6c4ba91df` |
 
 ## Instances
 
@@ -37,4 +37,4 @@ changes when the object does. The full record is `gfx11-generic/manifest.json`.
 
 | Instance | Priority | VGPRs | LDS | SHA256 |
 | --- | ---: | ---: | ---: | --- |
-| `sdpa_dropout_mask_f32_bt256` | 100 | 15 | 0 | `2c89936bd7b22bb4` |
+| `sdpa_dropout_mask_f32_bt256` | 100 | 15 | 0 | `cf8c56a99a79e706` |

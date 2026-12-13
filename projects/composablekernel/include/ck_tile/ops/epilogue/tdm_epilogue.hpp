@@ -46,6 +46,31 @@ CK_TILE_DEVICE auto tdm_row_major_lds_view(void* p)
     return make_tensor_view<address_space_enum::lds>(static_cast<ODataType*>(p), desc);
 }
 
+// The window's view rebased at the window's first row with a 64-bit pointer, so a TDM store's
+// 32-bit element offset stays small and an E of 2^31 elements or more is stored correctly. Rows
+// past the end of E stay clipped. Row-major E with one element per address unit. Used by the TDM
+// epilogue (RebaseE_) and MxTdmStoreEpilogue (WideD).
+template <typename DramWindow>
+CK_TILE_DEVICE auto tdm_rebase_window_rows(const DramWindow& w)
+{
+    using View = remove_cvref_t<decltype(w.get_bottom_tensor_view())>;
+    static_assert(numeric_traits<typename View::DataType>::PackedSize == 1,
+                  "E's rows are addressed in elements");
+    const auto& view        = w.get_bottom_tensor_view();
+    const auto origin       = w.get_window_origin();
+    const auto lengths      = detail::tdm_real_lengths(view.get_tensor_descriptor());
+    const index_t row0      = origin[number<0>{}];
+    const index_t stride    = view.get_tensor_descriptor().calculate_offset(make_multi_index(1, 0));
+    using Len0              = remove_cvref_t<decltype(w.get_window_lengths()[number<0>{}])>;
+    constexpr index_t kRows = Len0::value;
+    const index_t rows      = min(lengths[number<0>{}] - row0, kRows);
+    auto rebased            = make_naive_tensor_view<address_space_enum::global, View::DstInMemOp>(
+        view.get_buffer_view().p_data_ + static_cast<long_index_t>(row0) * stride,
+        make_tuple(rows, lengths[number<1>{}]),
+        make_tuple(stride, 1));
+    return make_tile_window(rebased, w.get_window_lengths(), {0, origin[number<1>{}]});
+}
+
 } // namespace impl
 
 // the Problem will be reused from CShuffleEpilogueProblem. AccElementwise maps each accumulator
@@ -64,14 +89,29 @@ CK_TILE_DEVICE auto tdm_row_major_lds_view(void* p)
 //
 // Compared with CShuffleEpilogue: slabs are full width so that each TDM store is one wide box, and
 // a buffer is reused only after s_wait_tensorcnt, because the TDM engine reads LDS asynchronously.
+//
+// RebaseE_ (default off): each TDM store's window is rebased at its first row with a 64-bit
+// pointer, because the store's element offset is 32-bit; an E of 2^31 elements or more is then
+// stored correctly (kRebasesE; UniversalGemmKernel accepts such an E). Row-major E only.
 template <typename Problem_,
           index_t MIterPerStage_   = 0,
           index_t NumStageBuffers_ = 2,
-          typename AccElementwise_ = element_wise::PassThrough>
+          typename AccElementwise_ = element_wise::PassThrough,
+          bool RebaseE_            = false>
 struct TdmEpilogueStaged
 {
-    using Problem                          = remove_cvref_t<Problem_>;
-    using AccElementwise                   = remove_cvref_t<AccElementwise_>;
+    using Problem        = remove_cvref_t<Problem_>;
+    using AccElementwise = remove_cvref_t<AccElementwise_>;
+    static constexpr bool kRebasesE =
+        RebaseE_ &&
+        std::is_same_v<remove_cvref_t<typename Problem::ELayout>, tensor_layout::gemm::RowMajor>;
+
+    // kRebasesE: the window's view rebased at the window's first row (impl::tdm_rebase_window_rows)
+    template <typename DramWindow>
+    CK_TILE_DEVICE static auto rebase_e_window(const DramWindow& w)
+    {
+        return impl::tdm_rebase_window_rows(w);
+    }
     using AsDataType                       = remove_cvref_t<typename Problem::AsDataType>;
     using BsDataType                       = remove_cvref_t<typename Problem::BsDataType>;
     using AccDataType                      = remove_cvref_t<typename Problem::AccDataType>;
@@ -320,7 +360,15 @@ struct TdmEpilogueStaged
             cast_lds_tile(o_acc_tile, in_lds_window);
             block_sync_lds();
 
-            store_tile_tdm(tdm_config, out_dram_window, out_lds_window);
+            if constexpr(kRebasesE)
+            {
+                auto window = rebase_e_window(out_dram_window);
+                store_tile_tdm(tdm_config, window, out_lds_window);
+            }
+            else
+            {
+                store_tile_tdm(tdm_config, out_dram_window, out_lds_window);
+            }
             // The store reads p_smem asynchronously; retire it before the caller reuses LDS.
             s_wait_tensorcnt();
         }
@@ -436,7 +484,15 @@ struct TdmEpilogueStaged
                 make_tile_window(out_dram_window.get_bottom_tensor_view(),
                                  make_tuple(number<kStageRows>{}, number<kNPerBlock>{}),
                                  {dram_origin[0] + stage.value * kStageRows, dram_origin[1]});
-            store_tile_tdm(tdm_config, stage_dram_window, out_lds_window);
+            if constexpr(kRebasesE)
+            {
+                auto window = rebase_e_window(stage_dram_window);
+                store_tile_tdm(tdm_config, window, out_lds_window);
+            }
+            else
+            {
+                store_tile_tdm(tdm_config, stage_dram_window, out_lds_window);
+            }
         });
 
         // The stores read p_smem asynchronously; retire them before the caller reuses LDS.
@@ -447,6 +503,11 @@ struct TdmEpilogueStaged
 // Full-tile TdmEpilogue
 template <typename Problem_>
 using TdmEpilogue = TdmEpilogueStaged<Problem_>;
+
+// Full-tile TdmEpilogue that rebases E per tile with a 64-bit pointer, so E may exceed 2^31
+// elements (see TdmEpilogueStaged's RebaseE_)
+template <typename Problem_>
+using TdmEpilogueRebaseE = TdmEpilogueStaged<Problem_, 0, 2, element_wise::PassThrough, true>;
 
 // Number of slab buffers that fit in the LDS the compute pipeline already allocates.
 template <typename Problem, index_t MIterPerStage>
@@ -488,6 +549,67 @@ struct is_tdm_epilogue<Epilogue, std::void_t<decltype(Epilogue::kIsTdmEpilogue)>
 /// True for TdmEpilogue and for epilogues derived from it (e.g. TdmMultiDEpilogue).
 template <typename Epilogue>
 inline constexpr bool is_tdm_epilogue_v = impl::is_tdm_epilogue<remove_cvref_t<Epilogue>>::value;
+
+/// LDS row pitch of tdm_store_2d: one 16 B pad per row, so the 16 rows a WMMA C fragment spans
+/// start on distinct bank groups.
+template <typename ODataType, index_t kNPerBlock>
+CK_TILE_HOST_DEVICE constexpr index_t tdm_store_2d_row_pitch()
+{
+    static_assert(16 % sizeof(ODataType) == 0, "rows are padded by one 16 B vector");
+    return kNPerBlock + 16 / sizeof(ODataType);
+}
+
+template <typename ODataType, index_t kMPerBlock, index_t kNPerBlock>
+CK_TILE_HOST_DEVICE constexpr index_t tdm_store_2d_smem_bytes()
+{
+    return kMPerBlock * tdm_store_2d_row_pitch<ODataType, kNPerBlock>() * sizeof(ODataType);
+}
+
+/// One-tile sibling of tdm_store_2d_pair: stage acc_tile in padded LDS rows, then each wave
+/// stores whole rows with one TDM store. The TDM reads LDS densely, so its box spans the pad;
+/// the store drops the columns past the tensor width. p_smem holds tdm_store_2d_smem_bytes()
+/// and may still be read by in-flight LDS loads of the caller; the leading barrier retires them.
+template <typename ODataType,
+          index_t kBlockSize,
+          index_t kMPerBlock,
+          index_t kNPerBlock,
+          typename DramWindow,
+          typename AccTile>
+CK_TILE_DEVICE void tdm_store_2d(DramWindow& dram_window, const AccTile& acc_tile, void* p_smem)
+{
+    constexpr index_t kPitch = tdm_store_2d_row_pitch<ODataType, kNPerBlock>();
+
+    const auto in_lds = make_tensor_view<address_space_enum::lds>(
+        static_cast<ODataType*>(p_smem),
+        make_naive_tensor_descriptor(make_tuple(number<kMPerBlock>{}, number<kNPerBlock>{}),
+                                     make_tuple(number<kPitch>{}, number<1>{}),
+                                     number<16 / sizeof(ODataType)>{},
+                                     number<1>{}));
+    const auto out_lds = impl::tdm_row_major_lds_view<ODataType, kMPerBlock, kPitch>(p_smem);
+
+    auto in   = make_tile_window(in_lds,
+                               make_tuple(number<kMPerBlock>{}, number<kNPerBlock>{}),
+                                 {0, 0},
+                               acc_tile.get_tile_distribution());
+    auto out  = make_tile_window(out_lds,
+                                make_tuple(number<kMPerBlock>{}, number<kPitch>{}),
+                                 {0, 0},
+                                impl::tdm_wave_linear_distr<kBlockSize, kMPerBlock, kPitch>());
+    auto dram = make_tile_window(dram_window.get_bottom_tensor_view(),
+                                 make_tuple(number<kMPerBlock>{}, number<kPitch>{}),
+                                 dram_window.get_window_origin());
+
+    TDMConfig tdm_config;
+
+    s_wait_tensorcnt_barrier<0 /*tensorcnt*/, 0 /*lgkmcnt*/>();
+
+    store_tile(in, cast_tile_pk<ODataType>(acc_tile));
+    block_sync_lds();
+
+    store_tile_tdm(tdm_config, dram, out);
+    // The store reads p_smem asynchronously; retire it before the workgroup's LDS is released.
+    s_wait_tensorcnt();
+}
 
 template <typename ODataType,
           index_t kBlockSize,

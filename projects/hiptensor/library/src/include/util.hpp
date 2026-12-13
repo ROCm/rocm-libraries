@@ -28,6 +28,7 @@
 
 #include <algorithm>
 #include <numeric>
+#include <string>
 #include <type_traits>
 #include <unordered_map>
 #include <vector>
@@ -108,6 +109,19 @@ namespace hiptensor
             space += (lengths[i] - 1) * strides[i];
         }
         return space;
+    }
+
+    // A mode as the log messages show it: a mode that is a printable character with the character
+    // and its value ('m' (109)), any other mode with its value alone (4). Modes are often small
+    // numbers, which print as control characters, or end the message for 0.
+    inline std::string modeName(int32_t mode)
+    {
+        auto value = std::to_string(mode);
+        if(mode > ' ' && mode < 0x7f)
+        {
+            return "'" + std::string(1, static_cast<char>(mode)) + "' (" + value + ")";
+        }
+        return value;
     }
 
     inline std::vector<std::size_t> getTensorLengths(const hiptensorTensorDescriptor_t desc)
@@ -191,6 +205,51 @@ namespace hiptensor
                  hiptensorGetErrorString(errorCode));
         logger.logError("hiptensorPermute", msg);
     };
+
+    // The operator applied to a single operand must be a unary operator. Anything else, including
+    // a binary operator or a value outside hiptensorOperator_t, is rejected with
+    // HIPTENSOR_STATUS_INVALID_VALUE.
+    inline hiptensorStatus_t
+        checkUnaryOperator(char const* apiFuncName, hiptensorOperator_t op, char const* opName)
+    {
+        if(isUnaryOperator(op))
+        {
+            return HIPTENSOR_STATUS_SUCCESS;
+        }
+
+        char msg[256];
+        snprintf(msg,
+                 sizeof(msg),
+                 "%s (%s, %d) is not a unary operator",
+                 opName,
+                 opTypeToString(op).c_str(),
+                 static_cast<int>(op));
+        Logger::instance()->logError(apiFuncName, msg);
+        return HIPTENSOR_STATUS_INVALID_VALUE;
+    }
+
+    // The operator that combines two operands must be HIPTENSOR_OP_ADD, HIPTENSOR_OP_MUL,
+    // HIPTENSOR_OP_MAX or HIPTENSOR_OP_MIN. Anything else is rejected with
+    // HIPTENSOR_STATUS_INVALID_VALUE.
+    inline hiptensorStatus_t
+        checkBinaryOperator(char const* apiFuncName, hiptensorOperator_t op, char const* opName)
+    {
+        if(isBinaryOperator(op))
+        {
+            return HIPTENSOR_STATUS_SUCCESS;
+        }
+
+        char msg[256];
+        snprintf(msg,
+                 sizeof(msg),
+                 "%s (%s, %d) is not a binary operator; expected HIPTENSOR_OP_ADD, "
+                 "HIPTENSOR_OP_MUL, HIPTENSOR_OP_MAX or HIPTENSOR_OP_MIN",
+                 opName,
+                 opTypeToString(op).c_str(),
+                 static_cast<int>(op));
+        Logger::instance()->logError(apiFuncName, msg);
+        return HIPTENSOR_STATUS_INVALID_VALUE;
+    }
 
     // Read and environment variable and check if it's value evaluates to true or false.
     // "ON", "on" and "1" evaluates to true, any other value or the absense of the value

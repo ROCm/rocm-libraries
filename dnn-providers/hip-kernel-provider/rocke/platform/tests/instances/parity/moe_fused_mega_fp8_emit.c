@@ -5,7 +5,7 @@
  * MEGA-kernel parity harness. Selects one of N sampled spec configs by argv[1]
  * (the config index), builds rocke_fused_mega_kernel_spec_fp8_t identically to the
  * Python emitter, builds via rocke_build_moe_fused_mega_gemm_fp8_new and lowers via
- * rocke_lower_kernel_to_llvm (arch gfx950, flavor AUTO), printing the .ll to stdout
+ * rocke_lower_kernel_to_llvm (the config's arch, flavor AUTO), printing the .ll to stdout
  * so the two outputs can be byte-compared.
  *
  * Optional argv[2] selects the output mode:
@@ -25,12 +25,17 @@
 #include "rocke/lower_llvm.h"
 #include "rocke/verify.h"
 
-/* Fill `spec` for config index `idx`; sets *persistent. Returns 0, or -1 if
- * unknown. Mirrors the Python FusedMegaKernelSpecFp8(...) constructions. */
-static int make_spec(int idx, rocke_fused_mega_kernel_spec_fp8_t* spec, bool* persistent)
+/* Fill `spec` for config index `idx`; sets *persistent and *arch (the target it
+ * builds for). Returns 0, or -1 if unknown. Mirrors the Python
+ * FusedMegaKernelSpecFp8(...) constructions. */
+static int make_spec(int idx,
+                     rocke_fused_mega_kernel_spec_fp8_t* spec,
+                     bool* persistent,
+                     const char** arch)
 {
     *spec = rocke_fused_mega_kernel_spec_fp8_default();
     *persistent = false;
+    *arch = "gfx950";
 
     switch(idx)
     {
@@ -94,6 +99,18 @@ static int make_spec(int idx, rocke_fused_mega_kernel_spec_fp8_t* spec, bool* pe
         spec->sched_cadence = "iglp1";
         *persistent = true;
         break;
+    /* The spec gfx942 dispatch ships (dispatch.families.moe's K=32 retile: the
+     * 16x16x128 atom is gfx950-only), where the hidden activation requantizes
+     * to the FNUZ fp8e4m3 bound 240, not 448. 6 is the non-persistent kernel,
+     * 7 the persistent one. */
+    case 6:
+    case 7:
+        spec->name = "moe_fp8_k32";
+        spec->gate_up_k = 32;
+        spec->down_k = 32;
+        *persistent = idx == 7;
+        *arch = "gfx942";
+        break;
     default:
         return -1;
     }
@@ -121,7 +138,8 @@ int main(int argc, char** argv)
 
     rocke_fused_mega_kernel_spec_fp8_t spec;
     bool persistent = false;
-    if(make_spec(idx, &spec, &persistent) != 0)
+    const char* arch = NULL;
+    if(make_spec(idx, &spec, &persistent, &arch) != 0)
     {
         fprintf(stderr, "unknown config index %d\n", idx);
         return 2;
@@ -130,7 +148,7 @@ int main(int argc, char** argv)
     rocke_ir_builder_t b;
     /* levers NULL => Python import-time defaults (golden-safe). */
     rocke_kernel_def_t* kernel
-        = rocke_build_moe_fused_mega_gemm_fp8_new(&b, &spec, "gfx950", persistent, NULL);
+        = rocke_build_moe_fused_mega_gemm_fp8_new(&b, &spec, arch, persistent, NULL);
     if(kernel == NULL)
     {
         const char* m = rocke_ir_builder_error(&b);
@@ -143,7 +161,7 @@ int main(int argc, char** argv)
     {
         char* llvm_text = NULL;
         rocke_status_t st
-            = rocke_lower_kernel_to_llvm(kernel, ROCKE_LLVM_FLAVOR_AUTO, "gfx950", &llvm_text);
+            = rocke_lower_kernel_to_llvm(kernel, ROCKE_LLVM_FLAVOR_AUTO, arch, &llvm_text);
         if(st != ROCKE_OK || !llvm_text)
         {
             fprintf(stderr, "lower failed: status=%d\n", (int)st);

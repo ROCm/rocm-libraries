@@ -29,7 +29,6 @@
 
 #include "rocblaslt.h"
 #include "rocblaslt_adaptive_sm_controller.hpp"
-#include <hipblaslt/hipblaslt-opt-in-features.h>
 //#include "rocblaslt_ostream.hpp"
 #include <atomic>
 #include <fstream>
@@ -37,6 +36,31 @@
 #include <iostream>
 #include <memory>
 #include <vector>
+
+/** Value of HIPBLASLT_EMULATION_DESC_SPECIAL_VALUES_SUPPORT that means
+ *  "inherit HIPBLAS_EMULATION_SPECIAL_VALUES_SUPPORT_MASK (default 0x3)".
+ *  Matches the DEFAULT member of cudaEmulationSpecialValuesSupport. */
+constexpr uint32_t HIPBLASLT_EMULATION_SV_SUPPORT_DEFAULT = 0xFFFFu;
+
+/********************************************************************************
+ * \brief Internal definition of the opaque hipblasLtEmulationDescriptor type.
+ * Attached to a matmul descriptor via HIPBLASLT_MATMUL_DESC_EMULATION_DESCRIPTOR.
+ * Attaching it does not enable emulation (that is done by the compute type or
+ * the HIPBLAS_EMULATE_{DOUBLE,SINGLE}_PRECISION env var); it only tunes settings.
+ * Use force_off (internal only) to prevent re-entry from the native-GEMM fallback.
+ *******************************************************************************/
+struct hipblasLtEmulationDescriptor
+{
+    rocblaslt_emulation_strategy             emulation_strategy   = rocblaslt_emulation_strategy_default;              /**< DEFAULT = use process-wide env-var default (PERFORMANT unless overridden) */
+    uint32_t emulation_sv_support = HIPBLASLT_EMULATION_SV_SUPPORT_DEFAULT; /**< Special-values bitmask (bit 0 = Inf, bit 1 = NaN; 0 = none; 0xFFFF = DEFAULT = inherit HIPBLAS_EMULATION_SPECIAL_VALUES_SUPPORT_MASK, which defaults to 0x3). Same layout as cudaEmulationSpecialValuesSupport. */
+    int32_t  emulation_fixedpoint_mantissa_control           = 0;       /**< Stored and returned by Get; not used by the emulation yet */
+    int32_t  emulation_fixedpoint_max_mantissa_bits          = 0;       /**< 0 = inherit env var; 1..52 for FP64 (1..23 for FP32) */
+    int32_t  emulation_fixedpoint_mantissa_bit_offset        = 0;       /**< Stored and returned by Get; not used by the emulation yet */
+    int32_t* emulation_fixedpoint_mantissa_bit_count_pointer = nullptr; /**< Stored as-is and returned by Get; never dereferenced */
+    /** Internal use only: set by native_gemm_fallback to prevent recursive re-entry.
+     *  Not accessible via any public API. Must not be set from user code. */
+    bool force_off = false;
+};
 
 struct _rocblaslt_attribute
 {
@@ -278,8 +302,7 @@ struct _rocblaslt_handle
     // off or its setup failed.
     std::unique_ptr<rocblaslt::adaptive_sm::Controller> adaptive_sm;
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
-    // Device communicator, registered once by hipblasLtSetDeviceComm. Every rank
+    // Device communicator, registered once by hipblasLtExperimentalSetDeviceComm_v2. Every rank
     // registers on its own handle; the W handles form one communicator, of which
     // this is the local view. A world of zero is the absent one: registration
     // rejects a world below one and publishes it only once it has succeeded, so
@@ -292,8 +315,10 @@ struct _rocblaslt_handle
     // device_comm_peer_flags[j] is rank j's region as addressed from this
     // process. The caller allocated and mapped every entry and keeps them alive;
     // the handle only borrows them.
-    void* device_comm_peer_flags[HIPBLASLT_DEVICE_COMM_MAX_WORLD] = {};
-#endif
+    void* device_comm_peer_flags[HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD] = {};
+
+    // A GemmA2A epilogue writes rank j with kernel stores, not an SDMA queue.
+    bool device_comm_direct[HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD] = {};
 };
 
 /********************************************************************************
@@ -429,44 +454,50 @@ struct _rocblaslt_matmul_desc
     bool                    grouped_hints_set = false;
     std::shared_ptr<void>   grouped_launch;
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
     // Fused epilogue attached via ROCBLASLT_MATMUL_DESC_FUSED_EPILOGUE. Non-owning:
     // the descriptor is the caller's and must outlive every matmul using this desc.
-    const struct hipblasLtFusionDescriptor* fused_epilogue = nullptr;
+    const struct hipblasLtExperimentalFusionDescriptor* fused_epilogue = nullptr;
     // Attached via ROCBLASLT_MATMUL_DESC_FUSED_PROLOGUE; non-owning, as above.
-    const struct hipblasLtFusionDescriptor* fused_prologue = nullptr;
-#endif
+    const struct hipblasLtExperimentalFusionDescriptor* fused_prologue = nullptr;
+
+    /* FP64/FP32 emulation settings attached via HIPBLASLT_MATMUL_DESC_EMULATION_DESCRIPTOR.
+     * Non-owning: the caller's hipblasLtEmulationDesc_t must outlive every matmul
+     * using this descriptor.  nullptr means "use all env-var / built-in defaults". */
+    const struct hipblasLtEmulationDescriptor* emulation_desc = nullptr;
 
     std::shared_ptr<void> m_data; // Tensile data
+    // Only the original problem data is eligible for recycling.
+    const void* m_data_acquired = nullptr;
+    int         m_data_pool_key = -1;
 
     void copy(const _rocblaslt_matmul_desc& src)
     {
-        this->op_A                    = src.op_A;
-        this->op_B                    = src.op_B;
-        this->epilogue                = src.epilogue;
-        this->bias                    = src.bias;
-        this->scaleA                  = src.scaleA;
-        this->scaleB                  = src.scaleB;
-        this->scaleC                  = src.scaleC;
-        this->scaleD                  = src.scaleD;
-        this->scaleE                  = src.scaleE;
-        this->scaleAType              = src.scaleAType;
-        this->scaleBType              = src.scaleBType;
-        this->pointermode             = src.pointermode;
-        this->amaxD                   = src.amaxD;
-        this->bias_type               = src.bias_type;
-        this->e                       = src.e;
-        this->aux_type                = src.aux_type;
-        this->lde                     = src.lde;
-        this->stride_e                = src.stride_e;
-        this->compute_type            = src.compute_type;
-        this->compute_type_original   = src.compute_type_original;
-        this->compute_input_typeA     = src.compute_input_typeA;
-        this->compute_input_typeB     = src.compute_input_typeB;
-        this->scale_type              = src.scale_type;
-        this->act0                    = src.act0;
-        this->act1                    = src.act1;
-        this->sm_count_target         = src.sm_count_target;
+        this->op_A                        = src.op_A;
+        this->op_B                        = src.op_B;
+        this->epilogue                    = src.epilogue;
+        this->bias                        = src.bias;
+        this->scaleA                      = src.scaleA;
+        this->scaleB                      = src.scaleB;
+        this->scaleC                      = src.scaleC;
+        this->scaleD                      = src.scaleD;
+        this->scaleE                      = src.scaleE;
+        this->scaleAType                  = src.scaleAType;
+        this->scaleBType                  = src.scaleBType;
+        this->pointermode                 = src.pointermode;
+        this->amaxD                       = src.amaxD;
+        this->bias_type                   = src.bias_type;
+        this->e                           = src.e;
+        this->aux_type                    = src.aux_type;
+        this->lde                         = src.lde;
+        this->stride_e                    = src.stride_e;
+        this->compute_type                = src.compute_type;
+        this->compute_type_original       = src.compute_type_original;
+        this->compute_input_typeA         = src.compute_input_typeA;
+        this->compute_input_typeB         = src.compute_input_typeB;
+        this->scale_type                  = src.scale_type;
+        this->act0                        = src.act0;
+        this->act1                        = src.act1;
+        this->sm_count_target             = src.sm_count_target;
         this->streamk_tile_scheduling_ext = src.streamk_tile_scheduling_ext;
         this->uniform_summation_order = src.uniform_summation_order;
         this->int4_encoding_a_ext     = src.int4_encoding_a_ext;
@@ -476,14 +507,12 @@ struct _rocblaslt_matmul_desc
         this->grouped_hints           = src.grouped_hints;
         this->grouped_hints_set       = src.grouped_hints_set;
         this->grouped_launch.reset();
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
         this->fused_epilogue          = src.fused_epilogue;
         this->fused_prologue          = src.fused_prologue;
-#endif
+        this->emulation_desc              = src.emulation_desc;
     }
 };
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
 // Returns false unless desc requests a fused all-to-all.
 inline bool rocblaslt_resolve_fused_a2a(const _rocblaslt_matmul_desc& desc,
                                         RocblasltFusionInfo&          out)
@@ -491,7 +520,6 @@ inline bool rocblaslt_resolve_fused_a2a(const _rocblaslt_matmul_desc& desc,
     return rocblaslt_resolve_fusion(desc.fused_epilogue, desc.fused_prologue, out)
            && out.mode != RocblasltFusionInfo::Mode::Disabled;
 }
-#endif
 
 /********************************************************************************
  * \brief rocblaslt_matmul_preference holds the description of the matrix

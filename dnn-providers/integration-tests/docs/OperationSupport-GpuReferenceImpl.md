@@ -27,7 +27,7 @@ The GPU Reference Implementation serves as:
 | Component | Location | Role |
 |-----------|----------|------|
 | `gpu-ref` library | `gpu-ref/` | `GpuFpReference*` classes that launch the reference kernels. Kernel sources (`gpu-ref/kernels/`) are embedded at build time and compiled with hipRTC on first use; compiled kernels are cached per source, defines and function. |
-| GPU graph executor | `src/harness/gpu-graph-executor/` | `GpuReferenceGraphExecutor` executes a serialized graph node by node. A node is accepted only if a plan builder is registered for its **signature key** (operation + datatypes) and that builder's `isApplicable` check passes. |
+| GPU graph executor | `src/harness/gpu-graph-executor/` | `GpuReferenceGraphExecutor` executes a serialized graph node by node. Plans are keyed by operation: `detail::GpuOperationSignatureKey` (`detail/GpuOperationSignatureKey.hpp`) holds the node attribute type, plus a `RAGGED` variant that tells the ragged SDPA plan from the dense one, and its `getPlanBuilders()` is the one registration list. A node is accepted only if a plan builder is registered for its operation and that builder's `isApplicable` check passes. `isApplicable` asks the operation's shared data-type rule (see [Data-Type Rules](#data-type-rules)) and then applies the builder's own mode and feature limits. Tensor data types are read from the graph at run time and passed to HipRTC (`hipRtcTypeName`, `gpu-ref/include/hipdnn-gpu-ref/detail/HipRtcTypeName.hpp`); nothing registers data-type combinations. |
 | Validators | `gpu-ref/include/hipdnn-gpu-ref/` | Device-side tensor comparison: `GpuFpReferenceValidation` (allclose), `GpuFpReferenceRmsValidation` (RMS error) and `GpuIntReferenceValidation` (integer), created through `GpuReferenceValidationFactory`. |
 
 The executor requires device memory (`requiresDeviceMemory()` is `true`). A node type the executor does
@@ -41,6 +41,7 @@ graph" and moves on to the next oracle.
 | `--verification-mode gpu` (`HIPDNN_TEST_VERIFICATION_MODE`) | Verify bundles on the GPU reference only; **FAIL** if it cannot run the op |
 | `--verification-mode auto` (default) | golden, then GPU reference, then CPU reference |
 | `--reference-executor gpu\|cpu` | Selects the reference for C++ graph tests |
+| `--reference-compute float\|graph` (`HIPDNN_TEST_REFERENCE_COMPUTE`) | Selects the precision of nodes whose compute type is a floating-point type narrower than FP32 (FP16, BFP16, FP8, FP6, FP4), for both references; see [Compute precision](#compute-precision) |
 | `--validator auto\|cpu\|gpu` | Selects where the comparison runs. `auto` follows the reference, so GPU-reference output is compared on the device |
 
 See the [integration test README](../README.md#verification-modes) for the full description.
@@ -51,28 +52,28 @@ The following table lists the operations currently executable through the GPU gr
 
 | Operation | Datatypes | Layouts | Implementation | Notes |
 |-----------|-----------|---------|----------------|-------|
-| Convolution Forward | FP16, BFP16, FP32 | Stride-based | GPU Reference | 1D, 2D and 3D spatial; FP32 output with FP16/BFP16 inputs also registered |
-| Convolution Backward Data | FP16, BFP16, FP32 | Stride-based | GPU Reference | FP32 compute for all datatypes |
-| Convolution Backward Weights | FP16, BFP16, FP32 | Stride-based | GPU Reference | FP32 compute for all datatypes |
-| Matmul | FP16, BFP16, FP32 | Stride-based | GPU Reference | FP32 inputs with FP16/BFP16 output also registered |
-| BatchNorm Forward Inference | FP16, BFP16, FP32 | Stride-based | GPU Reference | Mean and variance are required inputs |
-| BatchNorm Forward Inference with Variance | FP16, BFP16, FP32 | Stride-based | GPU Reference | Same signatures as BatchNorm Forward Inference |
-| BatchNorm Forward Training | FP16, BFP16, FP32 | Stride-based | GPU Reference | Mean/variance outputs optional |
-| BatchNorm Backward | FP16, BFP16, FP32 | Packed channel-first or channel-last | GPU Reference | Saved mean/inv-variance optional; FP32 compute and scale/bias gradients |
-| BlockScale Quantize / Dequantize | FP4 E2M1, FP6 E2M3/E3M2, FP8 E4M3/E5M2, FP16, BFP16, FP32 | Stride-based | GPU Reference | Compact MX formats use FP8 E8M0 scales; FP32 compute |
-| Layernorm Forward | FP16, BFP16, FP32 | Stride-based | GPU Reference | Mean/inv-variance outputs optional |
-| Layernorm Backward | FP16, BFP16, FP32 | Stride-based | GPU Reference | Mean/inv-variance optional |
-| RMSNorm Forward | FP16, BFP16, FP32 | Stride-based | GPU Reference |  |
-| RMSNorm Backward | FP16, BFP16, FP32 | Stride-based | GPU Reference |  |
-| Reduction | FP16, BFP16, FP32 | Stride-based | GPU Reference | FP32 or FP64 compute; see [Reduction Modes](#reduction-modes) |
-| Resample Forward | FP16, BFP16, FP32 | Stride-based | GPU Reference | FP32 compute; MAXPOOL may produce INT32 indices |
-| Resample Backward | FP16, BFP16, FP32 | Stride-based | GPU Reference | FP32 compute; MAXPOOL requires INT32 indices |
-| SDPA Forward (dense) | FP16, BFP16, FP32, FP8 (E4M3, E5M2 and their FNUZ forms) | Op-defined | GPU Reference | See [SDPA Restrictions](#sdpa-restrictions) |
-| SDPA Forward (ragged) | Native: BFP16, FP8 E4M3; other dtypes through the dense rewrite | Op-defined | GPU Reference | Selected when a Q/K/V/O tensor carries a `ragged_offset` |
-| SDPA Backward | FP16, BFP16, FP32 | Op-defined | GPU Reference | dQ/dK/dV and dBias; LSE (rank 3 or 4); bias, band, padding, GQA, Dqk != Dv, explicit-mask dropout, ALiBi; ragged through the dense rewrite. No Philox dropout (the backward node has no `rng_dump`) or sinks (no `dsink` output) |
-| Pointwise Unary | FP16, BFP16, FP32 | All | GPU Reference | See [Pointwise Modes](#pointwise-modes) |
-| Pointwise Binary | FP16, BFP16, FP32 (INT32 for CMP_GT) | All | GPU Reference | See [Pointwise Modes](#pointwise-modes) |
-| Pointwise Ternary | FP16, BFP16, FP32, INT32 (BOOLEAN mask) | All | GPU Reference | BINARY_SELECT; see [Pointwise Modes](#pointwise-modes) |
+| Convolution Forward | Float storage, each tensor independent | Stride-based | GPU Reference | Rule: `ConvolutionRules.hpp`; 1D, 2D and 3D spatial; cross-correlation only |
+| Convolution Backward Data | Float storage, each tensor independent | Stride-based | GPU Reference | Rule: `ConvolutionRules.hpp`; cross-correlation only |
+| Convolution Backward Weights | Float storage, each tensor independent | Stride-based | GPU Reference | Rule: `ConvolutionRules.hpp`; cross-correlation only |
+| Matmul | Float storage, each tensor independent | Stride-based | GPU Reference | Rule: `MatmulRules.hpp`; rank 2 to 5 |
+| BatchNorm Forward Inference | Data: float storage; scale/bias, statistics: FP32, FP16, BFP16 | Stride-based | GPU Reference | Rule: `BatchnormRules.hpp`; mean and variance are required inputs |
+| BatchNorm Forward Inference with Variance | Same as inference | Stride-based | GPU Reference | Rule: `BatchnormRules.hpp` |
+| BatchNorm Forward Training | Data: float storage; scale/bias, statistics, running statistics: FP32, FP16, BFP16 | Stride-based | GPU Reference | Rule: `BatchnormRules.hpp`; mean/variance outputs optional; see [BatchNormalization Operations](#batchnormalization-operations) for the node shapes the plan declines |
+| BatchNorm Backward | Data: float storage; scale and its gradients, saved statistics: FP32, FP16, BFP16 | Packed channel-first or channel-last | GPU Reference | Rule: `BatchnormRules.hpp`; saved mean/inv-variance optional, as a pair |
+| BlockScale Quantize / Dequantize | FP32, FP16, BFP16, FP8, FP6 E2M3/E3M2, FP4 E2M1; FP8 E8M0 scales | Stride-based | GPU Reference | Rule: `BlockScaleRules.hpp`; compact MX formats use FP8 E8M0 scales; FP32 compute |
+| Layernorm Forward | Data: float storage; scale/bias, mean/inv-variance: FP32, FP16, BFP16 | Stride-based | GPU Reference | Rule: `LayernormRules.hpp`; scale = bias; mean = inv-variance; mean/inv-variance outputs optional |
+| Layernorm Backward | Data: float storage; scale and its gradients, statistics: FP32, FP16, BFP16 | Stride-based | GPU Reference | Rule: `LayernormRules.hpp`; scale = dscale = dbias; mean = inv-variance; mean/inv-variance optional |
+| RMSNorm Forward | Data: float storage; scale/bias: FP32, FP16, BFP16; inverse RMS in FP32, FP64, FP16 or BFP16 | Stride-based | GPU Reference | Rule: `RMSNormRules.hpp`; scale = bias; bias and inverse-RMS output optional |
+| RMSNorm Backward | Data: float storage; scale and its gradients: FP32, FP16, BFP16; inverse RMS in FP32, FP64, FP16 or BFP16 | Stride-based | GPU Reference | Rule: `RMSNormRules.hpp`; scale = dscale = dbias; dbias optional |
+| Reduction | Float storage, input and output independent | Stride-based | GPU Reference | Rule: `ReductionRules.hpp`; see [Reduction Modes](#reduction-modes) |
+| Resample Forward | Float storage, input and output independent; INT32 index | Stride-based | GPU Reference | Rule: `ResampleRules.hpp`; MAXPOOL may produce INT32 indices |
+| Resample Backward | Float storage, input and output independent; INT32 index | Stride-based | GPU Reference | Rule: `ResampleRules.hpp`; MAXPOOL requires INT32 indices |
+| SDPA Forward (dense) | Q = K = V one float storage type; O any | Op-defined | GPU Reference | Rule: `SdpaRules.hpp` (`acceptsSdpaFwd`); see [SDPA Restrictions](#sdpa-restrictions) |
+| SDPA Forward (ragged) | Native: all BFP16, or FP8 E4M3 Q/K/V with BFP16 O; other types through the dense rewrite | Op-defined | GPU Reference | Rule: `SdpaRules.hpp` (`acceptsSdpaRaggedFwd`); selected when a Q/K/V/O tensor carries a `ragged_offset` |
+| SDPA Backward | FP32, FP16, BFP16, each tensor independent | Op-defined | GPU Reference | Rule: `SdpaRules.hpp` (`acceptsSdpaBwd`); dQ/dK/dV and dBias; LSE (rank 3 or 4); bias, band, padding, GQA, Dqk != Dv, explicit-mask dropout, Philox dropout with an `rng_dump` output, sink with or without `dsink` (each absent, FLOAT, or Q's data type; fp32 accumulation), ALiBi; `is_deterministic_algorithm` accepted (fixed-order kernels), `max_total_seq_len_q/kv` not read; ragged through the dense rewrite |
+| Pointwise Unary | Float storage and FP64; INT32 for a few modes | All | GPU Reference | Rule: `PointwiseRules.hpp`; the modes in [Pointwise Modes](#pointwise-modes) only |
+| Pointwise Binary | Float storage and FP64; INT32 for a few modes | All | GPU Reference | Rule: `PointwiseRules.hpp`; the modes in [Pointwise Modes](#pointwise-modes) only; `CMP_GT` outputs BOOLEAN |
+| Pointwise Ternary | Float storage, FP64 or INT32 data; BOOLEAN mask | All | GPU Reference | Rule: `PointwiseRules.hpp`; `BINARY_SELECT` only |
 
 ### Not Yet Supported by the GPU Graph Executor
 
@@ -85,18 +86,100 @@ The following table lists the operations currently executable through the GPU gr
 Operations with a `gpu-ref` library entry but no executor plan can be called directly from C++ code
 but are not reachable through graph-level verification.
 
+## Data-Type Rules
+
+Both references decide which data types a node may carry by asking one shared rule per operation, in the
+Test SDK (`projects/hipdnn/test_sdk/include/hipdnn_test_sdk/utilities/reference_rules/`; `RuleCommon.hpp`
+holds the shared helpers and `ReferenceDataTypeRules.hpp` includes every rule). The GPU plan builders call
+the rule from `isApplicable`. A rule header holds a `<Op>DataTypes` struct (one member per tensor role plus
+the compute type; an optional tensor the node does not carry is `UNSET`), a reader `<op>DataTypes(node,
+tensorMap)`, `accepts<Op>(types)`, and, for operations with defaults, `resolve<Op>DataTypes(types)`, which fills
+the type an absent tensor takes. A rule names type families per tensor role, not tuples. The GPU passes the
+resolved types to HipRTC as kernel defines; the kernel for a combination is compiled the first time it is
+launched and cached. FP16 and BFP16 compute uses native `_Float16` / `__bf16` arithmetic, where the CPU reference
+rounds after every operation; the two agree within tolerance. See the
+[CPU document](../../../projects/hipdnn/docs/OperationSupport-ReferenceImpl.md#data-type-rules) for the same
+rules from the CPU side.
+
+Terms used below:
+
+- **Float storage types**: FP32, FP16, BFP16 and the four FP8 formats (`FP8_E4M3`, `FP8_E5M2`,
+  `FP8_E4M3_FNUZ`, `FP8_E5M2_FNUZ`).
+- **Compute types**: FP32, FP64, FP16 and BFP16, unless a row says otherwise.
+- "Independent" means the roles may each take any accepted type; "A = B" is a tie that the node must satisfy.
+
+| Rule header | Operations | Accepted data types |
+|-------------|------------|---------------------|
+| `BatchnormRules.hpp` | BatchNorm forward inference, forward inference with variance, forward training, backward | The data tensors (`x`, `y`; backward `dy`, `x`, `dx`) are independent float storage types. The per-channel tensors (`scale`, `bias`; backward `scale`, `dscale`, `dbias`) are one type, FP32, FP16 or BFP16 (no FP8). The statistics tensors (`mean`, inverse variance or variance, and in training the running statistics) are one type, FP32, FP16 or BFP16, and need not equal the scale type. Compute type: FP32, FP64, FP16 or BFP16. `epsilon` and `momentum` are scalars read as double and can have any type. Optional roles: in training the batch statistics, `momentum` and the running statistics; in backward the saved statistics. An absent statistics tensor takes the type of the first statistics tensor the node does carry, else the scale's type |
+| `ConvolutionRules.hpp` | Convolution forward (`x`, `w`, `y`), backward data (`dy`, `w`, `dx`), backward weights (`x`, `dy`, `dw`) | Each tensor any float storage type, in any combination. Compute type: FP32, FP64, FP16 or BFP16. FP8 data is not scaled by the node; a graph scales with separate pointwise nodes |
+| `MatmulRules.hpp` | Matmul (`a`, `b`, `c`) | Each tensor any float storage type, in any combination; the products accumulate in the compute type and `c` is that accumulator converted to its own type. Compute type: FP32, FP64, FP16 or BFP16. (The same header holds the MoE grouped matmul rules, which only the CPU reference implements.) |
+| `LayernormRules.hpp` | Layernorm forward | `x` and `y` each a float storage type; `scale`, `bias`, `mean` and inverse variance each FP32, FP16 or BFP16 (no FP8); `scale` = `bias`; `mean` = inverse variance. `mean` and inverse variance are optional (inference phase); an absent one takes the type of the one the node carries, else `scale`'s type. Compute type: FP32, FP64, FP16 or BFP16 |
+| `LayernormRules.hpp` | Layernorm backward | `dy`, `x`, `dx` independent float storage types; `scale`, `dscale`, `dbias` one type, FP32, FP16 or BFP16 (no FP8); `mean` = inverse variance, FP32, FP16 or BFP16 (no FP8), optional and defaulted as in forward. Compute type: FP32, FP64, FP16 or BFP16 |
+| `RMSNormRules.hpp` | RMSNorm forward | `x` and `y` float storage types; `scale` and `bias` FP32, FP16 or BFP16 (no FP8), `scale` = `bias`. `bias` is optional and takes the scale's type when absent. The inverse RMS is computed in the compute type and converted to its tensor's type, FP32, FP64, FP16 or BFP16 (an absent one resolves to the compute type); the kernels take it as `INV_RMS_TYPE`. Compute type: FP32, FP64, FP16 or BFP16 |
+| `RMSNormRules.hpp` | RMSNorm backward | `dy`, `x`, `dx` independent float storage types; `scale`, `dscale`, `dbias` one type, FP32, FP16 or BFP16 (no FP8); `dbias` is optional and takes the scale's type when absent. The inverse RMS input is FP32, FP64, FP16 or BFP16 and is converted to the compute type when read (`INV_RMS_TYPE`). Compute type: FP32, FP64, FP16 or BFP16 |
+| `ReductionRules.hpp` | Reduction (`x`, `y`) | Each any float storage type, in any combination; the reduction runs in the compute type (FP32, FP64, FP16 or BFP16). Modes are a builder limit, see [Reduction Modes](#reduction-modes) |
+| `ResampleRules.hpp` | Resample forward (`x`, `y`) and backward (`dy`, `dx`) | Each any float storage type, in any combination; compute type FP32, FP64, FP16 or BFP16. The index tensor is absent or INT32. Whether a mode takes or needs an index is a builder limit, see [Resample Operations](#resample-operations) |
+| `SdpaRules.hpp` | SDPA forward (dense), ragged forward, backward | The arithmetic is always FP32; `compute_data_type` is read but not checked (the GPU kernels assert a float compute type). See the SDPA summary below and [SDPA Restrictions](#sdpa-restrictions) |
+| `BlockScaleRules.hpp` | BlockScale quantize, dequantize | Compute type FP32 only (FP64, FP16 and BFP16 are not enabled: the kernels' `max`, `min`, `nearbyint` and `exp2` calls are not verified for double and are ambiguous overloads for 16-bit types). Quantize: `x` FP32, FP16 or BFP16; `y` FP32, FP16, BFP16, an FP8 format, FP4 (`FP4_E2M1`) or FP6 (`FP6_E2M3`, `FP6_E3M2`). Dequantize: `x` any of those block types; `y` FP32, FP16 or BFP16. The scale depends on the block-scaled operand (`y` of a quantize, `x` of a dequantize): FP32, FP16 and BFP16 take an FP32 scale; an FP8 format takes an FP32 or an `FP8_E8M0` scale; FP4 and FP6 take an `FP8_E8M0` scale. A scale type that cannot span the block's magnitude ratio, such as `FP8_E8M0` for an FP32 `y`, is not accepted |
+| `PointwiseRules.hpp` | Pointwise unary, binary, ternary | Per mode class; see [Pointwise Modes](#pointwise-modes) |
+
+SDPA rule summary:
+
+| Operation | Q, K, V | O and gradients | Additive mask (`attn_mask`) |
+|-----------|---------|-----------------|-----------------------------|
+| Dense forward (`acceptsSdpaFwd`) | One type: FP32, FP16, BFP16 or an FP8 format. FP8 Q/K/V need the Q/K/V descales, which the builder's structural gate checks | `O` any float storage type, independent of Q | Absent, or FP32, FP16 or BFP16 |
+| Ragged forward, native plan (`acceptsSdpaRaggedFwd`) | One type: BFP16, or `FP8_E4M3` | `O` BFP16 | None: the native plan declines a mask, and the graph goes to the dense rewrite |
+| Backward (`acceptsSdpaBwd`) | Q, K, V, O, dO each FP32, FP16 or BFP16, independent; no FP8, because the backward node has no descale operands and the data would be read undecoded | dQ, dK, dV each FP32, FP16 or BFP16, independent | Absent, or FP32, FP16 or BFP16; a `dbias` output, when present, has the mask's type |
+
+The auxiliary SDPA operands have one fixed type each and are checked with their shapes by the structural gates:
+FP32 for `stats`, `Max`, `Sum_exp`, the scales, descales, `amax` outputs and the dropout mask; INT32 for `seq_len`
+and page tables; UINT8 for the block mask. The attention sink (forward and backward) and the backward
+`dsink_token` output are each absent, FP32, or the Q tensor's data type.
+
+## Compute precision
+
+By default the GPU reference computes in at least float. A node whose `compute_data_type` is a
+floating-point type narrower than FP32 (FP16, BFP16, or an FP8, FP6 or FP4 type) runs in FP32. FP32 and FP64
+run as the node states them, and so do the integer types, BOOLEAN and UNSET. SDPA always computes in FP32,
+whatever the node says. The data-type rules therefore see the raised compute type: a node that names FP16
+or FP8 compute is accepted wherever the same node with FP32 compute is, even for a pointwise mode whose
+rule declines FP16 compute.
+
+`ReferenceComputePolicy::GRAPH` keeps the node's compute type exactly. Choose the policy when you create
+the executor, or for a whole run with the harness flag:
+
+```cpp
+GpuReferenceGraphExecutor floatCompute; // default: AT_LEAST_FLOAT
+GpuReferenceGraphExecutor graphCompute(hipdnn_test_sdk::utilities::ReferenceComputePolicy::GRAPH);
+```
+
+`--reference-compute graph` (or `HIPDNN_TEST_REFERENCE_COMPUTE=graph`) gives both the GPU and the CPU
+reference the GRAPH policy; the value reaches them through `TestConfig`, `ReferenceExecutorPool` and
+`ReferenceGraphExecutorFactory`. The executor applies the policy when a graph enters `isApplicable()` or
+`execute()`, by rewriting the node compute types in a copy of the graph; the plans and rules are unaware
+of it. The CPU reference is described in
+[its operation-support page](../../../projects/hipdnn/docs/OperationSupport-ReferenceImpl.md#compute-precision).
+
 ## Implementation Details
 
 ### Convolution and Matmul Operations
 
-| Operation | Plan Builder | Signature Key | Description |
-|-----------|-------------|---------------|-------------|
-| Convolution Forward | `GpuConvolutionFwdPlanBuilder` | `GpuConvolutionFwdSignatureKey` | Forward convolution |
-| Convolution Backward Data | `GpuConvolutionBwdPlanBuilder` | `GpuConvolutionBwdSignatureKey` | Data gradient (dgrad) |
-| Convolution Backward Weights | `GpuConvolutionWrwPlanBuilder` | `GpuConvolutionWrwSignatureKey` | Weight gradient (wgrad) |
-| Matmul | `GpuMatmulPlanBuilder` | `GpuMatmulSignatureKey` | Generic matrix multiplication |
+| Operation | Plan Builder | Rule header | Description |
+|-----------|-------------|-------------|-------------|
+| Convolution Forward | `GpuConvolutionFwdPlanBuilder` | `ConvolutionRules.hpp` (`acceptsConvolutionFwd`) | Forward convolution |
+| Convolution Backward Data | `GpuConvolutionBwdPlanBuilder` | `ConvolutionRules.hpp` (`acceptsConvolutionBwd`) | Data gradient (dgrad) |
+| Convolution Backward Weights | `GpuConvolutionWrwPlanBuilder` | `ConvolutionRules.hpp` (`acceptsConvolutionWrw`) | Weight gradient (wgrad) |
+| Matmul | `GpuMatmulPlanBuilder` | `MatmulRules.hpp` (`acceptsMatmul`) | Generic matrix multiplication |
+
+The convolution builders accept cross-correlation only (the kernels do not flip the filter). The matmul builder
+takes ranks 2 to 5 with equal ranks on `a`, `b` and `c`, and batch dimensions that broadcast.
 
 ### BlockScale Operations
+
+| Operation | Plan Builder | Rule header | Description |
+|-----------|-------------|-------------|-------------|
+| BlockScale Quantize | `GpuBlockScaleQuantizePlanBuilder` | `BlockScaleRules.hpp` (`acceptsBlockScaleQuantize`) | Quantize to a narrow type with per-block scales |
+| BlockScale Dequantize | `GpuBlockScaleDequantizePlanBuilder` | `BlockScaleRules.hpp` (`acceptsBlockScaleDequantize`) | Dequantize a narrow type with per-block scales |
 
 Quantize and dequantize support matching input/output dimensions of rank 1 to 5,
 with independent input, output and scale strides. Block sizes must be positive;
@@ -110,60 +193,61 @@ block-scale kernels; other GPU reference kernels remain self-contained.
 
 ### BatchNormalization Operations
 
-| Operation | Plan Builder | Signature Key | Description |
-|-----------|-------------|---------------|-------------|
-| BatchNorm Forward Inference | `GpuBatchnormFwdInfPlanBuilder` | `GpuBatchnormFwdInfSignatureKey` | Inference-mode forward pass |
-| BatchNorm Forward Inference with Variance | `GpuBatchnormFwdInfVariancePlanBuilder` | `GpuBatchnormFwdInfVarianceSignatureKey` | Inference-mode with variance forward pass |
-| BatchNorm Forward Training | `GpuBatchnormFwdTrainPlanBuilder` | `GpuBatchnormFwdTrainSignatureKey` | Training-mode forward pass with statistics |
-| BatchNorm Backward | `GpuBatchnormBwdPlanBuilder` | `GpuBatchnormBwdSignatureKey` | Input, scale and bias gradients, with optional saved statistics |
+| Operation | Plan Builder | Rule header | Description |
+|-----------|-------------|-------------|-------------|
+| BatchNorm Forward Inference | `GpuBatchnormFwdInfPlanBuilder` | `BatchnormRules.hpp` (`acceptsBatchnormInference`) | Inference-mode forward pass |
+| BatchNorm Forward Inference with Variance | `GpuBatchnormFwdInfVariancePlanBuilder` | `BatchnormRules.hpp` (`acceptsBatchnormInferenceVariance`) | Inference-mode with variance forward pass |
+| BatchNorm Forward Training | `GpuBatchnormFwdTrainPlanBuilder` | `BatchnormRules.hpp` (`acceptsBatchnormTrain`) | Training-mode forward pass with statistics |
+| BatchNorm Backward | `GpuBatchnormBwdPlanBuilder` | `BatchnormRules.hpp` (`acceptsBatchnormBackward`) | Input, scale and bias gradients, with optional saved statistics |
 
-BatchNorm backward registers seven `(dy, x, dx)` combinations: `(FP32, FP32, FP32)`,
-`(FP16, FP16, FP16)`, `(BFP16, BFP16, BFP16)`, `(FP16, FP16, FP32)`,
-`(BFP16, BFP16, FP32)`, `(FP32, BFP16, BFP16)` and `(FP32, FP16, FP16)`.
-Scale, scale/bias gradients, saved statistics and compute use FP32. Without saved statistics,
-the operation computes mean and variance internally. Tensor dimensions and layouts are validated
-by the operation at execution time, not by the graph plan's applicability check.
+Builder-level limits, which are not data-type questions: the training and backward plans decline a node with
+peer statistics tensors; the training plan requires `momentum`, takes `mean` and `inv_variance` together or not
+at all, and takes the four running-statistics tensors together or not at all; the backward plan takes the saved
+`mean` and `inv_variance` together or not at all. Without saved statistics the backward operation computes mean
+and variance internally. Tensor dimensions and layouts are validated by the operation at execution time, not by
+the graph plan's applicability check.
 
-The direct `GpuFpReferenceBatchnorm::backward` API also supports FP64 data and compute.
-Its compute type defaults to the mean/variance type, as in the other BatchNorm operations.
-Backward compute must be FP32 or FP64; callers using FP16 or BFP16 statistics must explicitly
-select FP32 compute.
+The direct `GpuFpReferenceBatchnorm` API has run-time typed entry points that take the same data types as the
+rule and compile the kernel for the combination on first use. Its static type checks accept `double`, `float`,
+`half` and `bfloat16` for every tensor and for the compute type.
 
 ### Normalization Operations
 
-| Operation | Plan Builder | Signature Key | Description |
-|-----------|-------------|---------------|-------------|
-| Layernorm Forward | `GpuLayernormFwdPlanBuilder` | `GpuLayernormFwdSignatureKey` | Layer normalization forward pass |
-| Layernorm Backward | `GpuLayernormBwdPlanBuilder` | `GpuLayernormBwdSignatureKey` | Layer normalization gradients |
-| RMSNorm Forward | `GpuRMSNormFwdPlanBuilder` | `GpuRMSNormFwdSignatureKey` | RMS normalization forward pass |
-| RMSNorm Backward | `GpuRMSNormBwdPlanBuilder` | `GpuRMSNormBwdSignatureKey` | RMS normalization gradients |
+| Operation | Plan Builder | Rule header | Description |
+|-----------|-------------|-------------|-------------|
+| Layernorm Forward | `GpuLayernormFwdPlanBuilder` | `LayernormRules.hpp` (`acceptsLayernormFwd`) | Layer normalization forward pass |
+| Layernorm Backward | `GpuLayernormBwdPlanBuilder` | `LayernormRules.hpp` (`acceptsLayernormBwd`) | Layer normalization gradients |
+| RMSNorm Forward | `GpuRMSNormFwdPlanBuilder` | `RMSNormRules.hpp` (`acceptsRMSNormFwd`) | RMS normalization forward pass |
+| RMSNorm Backward | `GpuRMSNormBwdPlanBuilder` | `RMSNormRules.hpp` (`acceptsRMSNormBwd`) | RMS normalization gradients |
 
 ### Reduction and SDPA Operations
 
-| Operation | Plan Builder | Signature Key | Description |
-|-----------|-------------|---------------|-------------|
-| Reduction | `GpuReductionPlanBuilder` | `GpuReductionSignatureKey` | Reduction over the requested dimensions |
-| SDPA Forward (dense) | `GpuSdpaFwdPlanBuilder` | `GpuSdpaFwdSignatureKey` | Scaled dot-product attention forward pass |
-| SDPA Forward (ragged) | `GpuSdpaRaggedFwdPlanBuilder` | `GpuSdpaRaggedFwdSignatureKey` | Packed (ragged) attention forward pass |
-| SDPA Backward | `GpuSdpaBwdPlanBuilder` | `GpuSdpaBwdSignatureKey` | Scaled dot-product attention gradients (dQ, dK, dV, dBias) |
+| Operation | Plan Builder | Rule header | Description |
+|-----------|-------------|-------------|-------------|
+| Reduction | `GpuReductionPlanBuilder` | `ReductionRules.hpp` (`acceptsReduction`) | Reduction over the requested dimensions |
+| SDPA Forward (dense) | `GpuSdpaFwdPlanBuilder` | `SdpaRules.hpp` (`acceptsSdpaFwd`) | Scaled dot-product attention forward pass |
+| SDPA Forward (ragged) | `GpuSdpaRaggedFwdPlanBuilder` | `SdpaRules.hpp` (`acceptsSdpaRaggedFwd`) | Packed (ragged) attention forward pass |
+| SDPA Backward | `GpuSdpaBwdPlanBuilder` | `SdpaRules.hpp` (`acceptsSdpaBwd`) | Scaled dot-product attention gradients (dQ, dK, dV, dBias) |
 
 ### Resample Operations
 
-| Operation | Plan Builder | Signature Key | Description |
-|-----------|-------------|---------------|-------------|
-| Resample Forward | `GpuResampleFwdPlanBuilder` | `GpuResampleFwdSignatureKey` | Forward resampling with MAXPOOL or AVGPOOL modes |
-| Resample Backward | `GpuResampleBwdPlanBuilder` | `GpuResampleBwdSignatureKey` | Backward resampling with MAXPOOL or AVGPOOL modes |
+| Operation | Plan Builder | Rule header | Description |
+|-----------|-------------|-------------|-------------|
+| Resample Forward | `GpuResampleFwdPlanBuilder` | `ResampleRules.hpp` (`acceptsResampleFwd`) | Forward resampling with MAXPOOL or AVGPOOL modes |
+| Resample Backward | `GpuResampleBwdPlanBuilder` | `ResampleRules.hpp` (`acceptsResampleBwd`) | Backward resampling with MAXPOOL or AVGPOOL modes |
 
 Both plans support ZERO_PAD and NEG_INF_PAD. Index tensors are supported only for MAXPOOL:
 forward indices are optional, while backward MAXPOOL requires indices. AVGPOOL uses no index tensor.
 
 ### Pointwise Operations
 
-| Operation Type | Plan Builder | Signature Key | Supported Operations |
-|----------------|-------------|---------------|---------------------|
-| Unary Operations | `GpuPointwiseUnaryPlanBuilder` | `GpuPointwiseSignatureKey` | IDENTITY, ABS, NEG, RELU_FWD, SIGMOID_FWD, TANH_FWD, GELU_FWD, GELU_APPROX_TANH_FWD, SWISH_FWD, EXP, LOG, SQRT, RSQRT, RECIPROCAL, SIN, TAN, ERF, CEIL, FLOOR, ELU_FWD, SOFTPLUS_FWD |
-| Binary Operations | `GpuPointwiseBinaryPlanBuilder` | `GpuPointwiseSignatureKey` | ADD, SUB, MUL, MAX_OP, MIN_OP, RELU_BWD, SIGMOID_BWD, TANH_BWD, CMP_GT (BOOLEAN output) |
-| Ternary Operations | `GpuPointwiseTernaryPlanBuilder` | `GpuPointwiseSignatureKey` | BINARY_SELECT (BOOLEAN mask) |
+| Operation Type | Plan Builder | Rule header | Supported Operations |
+|----------------|-------------|-------------|---------------------|
+| Unary Operations | `GpuPointwisePlanBuilder` | `PointwiseRules.hpp` (`acceptsPointwise`) | IDENTITY, ABS, NEG, RELU_FWD, SIGMOID_FWD, TANH_FWD, GELU_FWD, GELU_APPROX_TANH_FWD, SWISH_FWD, EXP, LOG, SQRT, RSQRT, RECIPROCAL, SIN, TAN, ERF, CEIL, FLOOR, ELU_FWD, SOFTPLUS_FWD |
+| Binary Operations | `GpuPointwisePlanBuilder` | `PointwiseRules.hpp` (`acceptsPointwise`) | ADD, SUB, MUL, MAX_OP, MIN_OP, RELU_BWD, SIGMOID_BWD, TANH_BWD, CMP_GT (BOOLEAN output) |
+| Ternary Operations | `GpuPointwisePlanBuilder` | `PointwiseRules.hpp` (`acceptsPointwise`) | BINARY_SELECT (BOOLEAN mask) |
+
+One builder serves all three arities; it dispatches on the mode's arity.
 
 ## Operation Restrictions
 
@@ -180,72 +264,38 @@ The GPU executor accepts a subset of the pointwise modes the CPU reference imple
 The names are the `PointwiseMode` values of the serialized graph. The frontend spells `MAX_OP` and `MIN_OP` as
 `PointwiseMode::MAX` and `PointwiseMode::MIN`.
 
-**Datatype tuples.** The signature key holds the datatypes of the inputs, the output and the compute type, and
-no mode: the plan builders switch on it, so every mode of an arity accepts every tuple of that arity's table.
-The compute type is FP32 unless the table says otherwise.
+**Data types.** The GPU builder calls `acceptsPointwise(mode, types)` from `PointwiseRules.hpp`, the same rule the
+CPU reference uses, after it has checked that the mode is one the kernels implement
+(`isGpuPointwiseMode` in `GpuPointwisePlan.hpp`). There is no per-tuple list: `in0`, `in1`, `in2`, the output
+and the compute type are each checked against a family chosen by the mode's class (`pointwiseModeClass`).
+Pointwise operands may be FP64 (the only operation that takes FP64 tensors), so the pointwise float storage
+types are FP32, FP16, BFP16, FP64 and the four FP8 formats. "Wide" compute is FP32 or FP64.
 
-Unary modes:
+| Mode class | GPU modes | Operand and output types | Compute type |
+|------------|-----------|--------------------------|--------------|
+| Arithmetic | The unary modes in the table above, and the binary `ADD`, `SUB`, `MUL`, `MAX_OP`, `MIN_OP`, `RELU_BWD`, `SIGMOID_BWD`, `TANH_BWD` | `in0`, `in1` (binary) and the output each any pointwise float storage type, in any combination. Or, for `RELU_FWD`, `ADD`, `SUB`, `MUL`, `MAX_OP` and `MIN_OP` only, all INT32 | Wide. FP16 or BFP16 only for every binary mode and for the unary modes `IDENTITY`, `ABS`, `NEG`, `RELU_FWD`, `SIGMOID_FWD`, `TANH_FWD`, `SWISH_FWD`, `EXP`, `RECIPROCAL`, `GELU_APPROX_TANH_FWD`, `ELU_FWD` and `SOFTPLUS_FWD`. INT32 data: wide only |
+| Comparison | `CMP_GT` | Two inputs of any pointwise float storage type, in any combination, or two INT32 inputs, which compare exactly as integers. The output is BOOLEAN. An INT32 input beside a float one is declined | FP32, FP64, FP16 or BFP16 for float inputs; wide for INT32 inputs |
+| Select | `BINARY_SELECT` | `in0`, `in1` and the output one type (a pointwise float storage type, INT32 or BOOLEAN); BOOLEAN mask in `in2` | Not used, but the rule still requires one of FP32, FP64, FP16, BFP16 |
 
-| Input | Output |
-|-------|--------|
-| FP32 | FP32 |
-| FP16 | FP16 |
-| BFP16 | BFP16 |
-| FP16 | FP32 |
-| BFP16 | FP32 |
-| FP32 | FP16 |
-| FP32 | BFP16 |
-| FP16 | BFP16 |
-| BFP16 | FP16 |
+The rule also has the logical class (`LOGICAL_*`) and the index class (`GEN_INDEX`); the GPU has no kernel for either,
+so `isGpuPointwiseMode` declines those modes before the rule is asked.
 
-Binary arithmetic and backward modes:
+Notes:
 
-| First input | Second input | Output | Compute |
-|-------------|--------------|--------|---------|
-| FP32 | FP32 | FP32 | FP32 |
-| FP16 | FP16 | FP16 | FP32 |
-| BFP16 | BFP16 | BFP16 | FP32 |
-| FP16 | FP16 | FP32 | FP32 |
-| BFP16 | BFP16 | FP32 | FP32 |
-| BFP16 | FP16 | FP32 | FP32 |
-| FP16 | BFP16 | FP32 | FP32 |
-| BFP16 | FP16 | FP16 | FP32 |
-| FP16 | BFP16 | BFP16 | FP32 |
-| BFP16 | FP16 | BFP16 | FP32 |
-| FP16 | BFP16 | FP16 | FP32 |
-| FP16 | FP16 | FP16 | FP16 |
-| BFP16 | BFP16 | BFP16 | BFP16 |
-| FP16 | FP32 | FP32 | FP32 |
-| BFP16 | FP32 | FP32 | FP32 |
-| FP32 | FP16 | FP32 | FP32 |
-| FP32 | BFP16 | FP32 | FP32 |
-| FP32 | FP16 | FP16 | FP32 |
-| FP32 | BFP16 | BFP16 | FP32 |
+- With INT32 data the arithmetic runs in FP32 or FP64; `ABS` and `NEG` are declined for INT32 because their
+  result overflows `int32` for `INT32_MIN`.
+- The unary modes `GELU_FWD`, `LOG`, `SQRT`, `RSQRT`, `SIN`, `TAN`, `ERF`, `CEIL` and `FLOOR` compute in FP32
+  or FP64 only. The GPU kernels only have FP16 and BFP16 overloads of `fabs`, `exp` and `tanh` (`GpuRefTypes.h`),
+  so those modes do not compile for a 16-bit compute type; the shared rule applies the limit to both references.
+- `BINARY_SELECT` computes `mask ? input0 : input1`, and each of the three inputs broadcasts independently.
+- `MAX_OP` and `MIN_OP` follow the CPU reference's `std::max` and `std::min`: a NaN first operand propagates and a
+  NaN second operand is dropped.
 
-`CMP_GT` takes a `BOOLEAN` output and FP32 compute: same-type FP32, FP16, BFP16 and INT32 operands, the mixes of
-FP32, FP16 and BFP16 operands, and nothing else. Two integer operands compare exactly, not through the compute
-type. No other binary mode accepts a `BOOLEAN` output.
-
-`BINARY_SELECT` computes `mask ? input0 : input1` with a `BOOLEAN` mask and FP32 compute. Input0, input1 and the
-output have one type, FP32, FP16, BFP16 or INT32, and each of the three inputs broadcasts independently.
-
-`MAX_OP` and `MIN_OP` follow the CPU reference's `std::max` and `std::min`: a NaN first operand propagates and a
-NaN second operand is dropped.
-
-There are no `FP64` or `FP8` tensors, `INT32` appears only in `CMP_GT` and `BINARY_SELECT`, and `BOOLEAN` only
-as the `CMP_GT` output or the select mask, so no logical modes, no `GEN_INDEX` and no `BOOLEAN` select data. The
-CPU reference registers those.
-
-**Mixed-datatype tuples.** The GPU reference registers the mixes the CPU reference does not: unary conversions
-that widen a 16-bit input to FP32 or go between FP16 and BFP16, and arithmetic binary nodes that mix FP16 with
-BFP16 (the CPU reference mixes them only in `CMP_GT`). See the
-[CPU document](../../../projects/hipdnn/docs/OperationSupport-ReferenceImpl.md#pointwise-restrictions) for the
-other direction.
-
-**Compute datatype.** The kernels compute in the node's compute type, which has to match a tuple: FP32, or
-the operand's own type for the FP16 and BFP16 tuples above. The CPU reference also registers FP64 compute and an
-FP32 operand beside a 16-bit one computed in the 16-bit type and written as FP32, which a convolution with a bias
-add produces. A graph with such a node runs on the CPU reference.
+**Where the references differ.** Data types are not a difference: both executors call the same rule. The
+differences are builder-level mode and feature limits. The GPU lacks the sixteen modes in the table above, addresses
+at most 5 dimensions, and declines ragged tensors and runtime pass-by-value operands. The CPU reference
+implements every mode and has no rank limit. See the
+[CPU document](../../../projects/hipdnn/docs/OperationSupport-ReferenceImpl.md#pointwise-restrictions).
 
 **Parameters.** `relu_lower_clip`, `relu_upper_clip` and `relu_lower_clip_slope` apply to `RELU_FWD` and
 `RELU_BWD`, `swish_beta` to `SWISH_FWD`, `elu_alpha` to `ELU_FWD` and `softplus_beta` to `SOFTPLUS_FWD`. A
@@ -260,15 +310,17 @@ run. The node never reaches the kernel launch, which would throw.
 A pointwise node with a runtime pass-by-value operand is rejected, as are Convolution Forward, Backward Data and
 Backward Weights nodes with such an operand.
 
-`TestPointwiseReferenceParity` (`tests/TestGpuPointwiseSignatureKey.cpp`) asks both executors about every mode
-and datatype tuple either registry can express, and fails when the two differ in a way `knownGaps()` does not list
-or when a listed difference no longer exists. Update these two documents together with `knownGaps()`.
-`TestGpuPointwiseExecutorDevice` in the same file runs one mode of every unary and binary datatype tuple the GPU registers
-on the device and compares the result with the CPU reference.
+`TestPointwiseReferenceParity` and `TestGpuPointwiseDataTypeParity` (`tests/TestGpuPointwiseDataTypeParity.cpp`)
+check that both executors accept a pointwise graph exactly when the rule accepts its data types, with the GPU
+additionally limited to the modes of `isGpuPointwiseMode`, and that the GPU declines a graph deeper than 5
+dimensions while the CPU accepts it. Update this document when `isGpuPointwiseMode` changes.
+`TestGpuPointwiseDataTypeParityDevice` in the same file runs a sample of data-type combinations on the device on
+both executors and compares the outputs: one combination per data type in the standard tier, the rest in the
+comprehensive tier.
 
 ### Reduction Modes
 
-`ADD`, `AVG`, `AMAX`, `NORM1`, `NORM2`, `MUL`, `MUL_NO_ZEROS`, `MIN_OP`, `MAX_OP`. Compute type is `FP32` or `FP64`.
+`ADD`, `AVG`, `AMAX`, `NORM1`, `NORM2`, `MUL`, `MUL_NO_ZEROS`, `MIN_OP`, `MAX_OP`. The data types are those of `ReductionRules.hpp`: the compute type is FP32, FP64, FP16 or BFP16.
 
 ### SDPA Restrictions
 
@@ -280,14 +332,14 @@ Design, the full feature table for both references, and how they are tested:
 | Log-sum-exp `stats` output | Supported | Supported (`FP32`): dense `[B, H, Sq, 1]`, or ragged with its own `INT32` `ragged_offset` in any layout the ragged container accepts (`[H, T]` or `[T, H]`), with Q's per-batch lengths |
 | Variable sequence lengths (`seq_len_q` / `seq_len_kv`, padding) | Supported: both INT32 tensors, one value per batch; matches the CPU reference | Supported, both or neither: they bound the per-batch lengths. Without them each `ragged_offset` block, clamped to `S_max`, is the length |
 | Cumulative sequence lengths (`cu_seq_len_q` / `cu_seq_len_kv`, cuDNN 9.24+, 9.25+ when mixed with `seq_len_*` on the other side; forward only) | Not supported | Not supported |
-| FP8 (descale) inputs | `FP8_E4M3`, `FP8_E5M2` and their FNUZ forms, with `BFP16` output; requires all three `FLOAT` Q/K/V descales (scalar or `[B, H_kv, 1, 1]`; a paged K or V needs a scalar), rejected for other inputs. Q/K/V are dequantized on the device first, as in the CPU reference. cuDNN `sdpa_fp8` softmax and output scaling (`scale_s` with `descale_s`, `scale_o`, `amax_s`, `amax_o`; one-element `FLOAT`; not with dropout) as in the CPU reference (SEM-024); `BFP16` or input-format FP8 output | `FP8_E4M3` with `BFP16` output. Optional `FLOAT` Q/K/V descales (scalar `[1]` or per KV head `[B, H_kv, 1, 1]`) for any registered dtype; softmax descale, softmax/output scales and amax go through the dense rewrite |
+| FP8 (descale) inputs | `FP8_E4M3`, `FP8_E5M2` and their FNUZ forms (Q = K = V one type; `O` any float storage type, per the rule); requires all three `FLOAT` Q/K/V descales (scalar or `[B, H_kv, 1, 1]`; a paged K or V needs a scalar), rejected for other inputs. Q/K/V are dequantized on the device first, as in the CPU reference. cuDNN `sdpa_fp8` softmax and output scaling (`scale_s` with `descale_s`, `scale_o`, `amax_s`, `amax_o`; one-element `FLOAT`; not with dropout) as in the CPU reference (SEM-024) | `FP8_E4M3` Q/K/V with `BFP16` output natively. Optional `FLOAT` Q/K/V descales (scalar `[1]` or per KV head `[B, H_kv, 1, 1]`) for any Q/K/V type; softmax descale, softmax/output scales and amax go through the dense rewrite |
 | Paged KV cache (cuDNN layout; requires both seq_len tensors) | Supported: K/V read in place through INT32 page tables, as the CPU reference (SEM-009) | Through the dense rewrite (ragged Q over paged K/V) |
 | ALiBi (`alibi_mask`) | Supported: cuDNN slopes, `(skv - sq) * slope(h)` added after the bias; needs top-left causal (`right_bound = 0`) (SEM-021) | Through the dense rewrite |
 | `padding_mask` without both seq_len tensors | Not supported | Not supported |
-| Attention sink (`sink_token`, FLOAT [1, H, 1, 1]) | Supported | Through the dense rewrite |
+| Attention sink (`sink_token`: absent, FLOAT, or Q's data type; `[1, H, 1, 1]`; backward `dsink_token`: absent, FLOAT, or Q's data type) | Supported | Through the dense rewrite |
 | Dropout with an explicit mask (`dropout_mask` + `dropout_scale`; backward `dropout_scale_inv`) | Supported (forward and backward) | Through the dense rewrite |
 | Diagonal band (`left_bound`, `right_bound`, `diagonal_alignment`) | cuDNN semantics: `left_bound = L` keeps L keys up to and including the diagonal, `right_bound = R` keeps R keys past it; `left_bound = 0` is rejected | Same (band anchored per the ragged batch's lengths) |
-| Philox dropout (`dropout_probability`, seed, offset) | Supported only with an `rng_dump` output, as in the CPU reference; the backward has no Philox dropout | Through the dense rewrite (same rule) |
+| Philox dropout (`dropout_probability`, seed, offset) | Supported only with an `rng_dump` output, as in the CPU reference; the backward takes its own `rng_dump` output under the same rule | Through the dense rewrite (same rule) |
 | Block-sparse attention (`block_mask`, UINT8, one bit per 128 x 128 tile; SEM-025) | Supported, as in the CPU reference | Through the dense rewrite (below) |
 | Softmax max / sum-exp stats outputs (cuDNN `Max`, `Sum_exp`) | Supported, as in the CPU reference | Through the dense rewrite (below) |
 | Additive attention bias (`attn_mask`) | Supported, as in the CPU reference | Through the dense rewrite |
@@ -332,7 +384,7 @@ host validator.
 | BatchNorm Forward Inference | Yes | Yes |
 | BatchNorm Forward Inference with Variance | Yes | Yes |
 | BatchNorm Forward Training | Yes | Yes |
-| BatchNorm Backward | Yes | No (library only) |
+| BatchNorm Backward | Yes | Yes |
 | Convolution Forward | Yes | Yes |
 | Convolution Backward Data | Yes | Yes |
 | Convolution Backward Weights | Yes | Yes |
@@ -370,9 +422,12 @@ set as soon as the last of those gaps closes, and fails if it is added before.
 - **FP16**: Half-precision floating point (16-bit)
 - **BFP16**: Brain floating point (16-bit)
 - **FP32**: Single-precision floating point (32-bit)
-- **FP64**: Double-precision floating point (64-bit), reduction compute type only
-- **FP8 E4M3**: 8-bit floating point (OCP, and the gfx942 FNUZ encoding for dense SDPA), SDPA forward inputs only
-- **INT8, UINT8, INT32**: Integer datatypes, validators only
+- **FP64**: Double-precision floating point (64-bit): pointwise tensors, and a compute type for the operations whose rule lists it
+- **FP8 (E4M3, E5M2, E4M3_FNUZ, E5M2_FNUZ)**: 8-bit floating point storage types; `FP8_E8M0` is the exponent-only block scale type
+- **FP6 (E2M3, E3M2), FP4 (E2M1)**: Micro-scaling (MX) narrow floating point types, used by block-scale operations only
+- **INT8, UINT8**: Integer datatypes, validators only
+- **INT32**: Resample index tensors, SDPA `seq_len` and page tables, the pointwise INT32 data, `CMP_GT` and `BINARY_SELECT` operands; also a validator type
+- **BOOLEAN**: The `CMP_GT` output and `BINARY_SELECT` masks
 
 ### Layouts
 - **Stride-based**: Tensors are addressed through their dims and strides; the reference checks that the tensors of a node use consistent layouts
