@@ -391,6 +391,30 @@ inline bool castsFp32Dw(const DirectInstance& instance)
     return instance.variant == DirectVariant::DIRECT_WGRAD_TILED && !instance.dw16;
 }
 
+/// direct_wgrad_fold_knobs' taps: KH*KW per output, times cpg for the per-channel families
+/// (gather, grouped MFMA). The one formula helperExtras (which keys the fold helper) and
+/// directPlan (which sizes the workspace and launches the fold) both read, so the two
+/// cannot disagree on a fold's tap count.
+inline int64_t foldTaps(const Geometry& g, const DirectInstance& instance)
+{
+    const auto taps = instance.filterH * instance.filterW;
+    return isPerChannelFold(instance.variant) ? taps * g.cpg : taps;
+}
+
+/// wgrad_workspace_nbytes: @p groups fp32 slabs of @p replicas x @p m x @p n, the
+/// workspace of a two-stage implicit-GEMM plan and (one replica) of a wide-dW tiled cast;
+/// std::nullopt when it overflows or leaves the i32 ws_bytes kernarg.
+inline std::optional<int64_t>
+    wgradWorkspaceBytes(int64_t groups, int64_t replicas, int64_t m, int64_t n)
+{
+    const auto bytes = wideProduct({groups, replicas, m, n, 4});
+    if(!bytes || *bytes > I32_MAX)
+    {
+        return std::nullopt;
+    }
+    return bytes;
+}
+
 /// taps/reduceWsReplicas the plan's helper steps need on @p problem (0 when the instance is
 /// not folded / not two-stage / not an fp32-dW tiled one -- those steps never occur then). The per-channel families'
 /// (gather, grouped MFMA) fold sums KH*KW*cpg taps, so their tap count needs the live
@@ -402,12 +426,8 @@ inline std::pair<int64_t, int64_t> helperExtras(const Problem& problem, const Ao
     int64_t taps = 0;
     if(instance.direct && instance.isFolded())
     {
-        taps = instance.direct->filterH * instance.direct->filterW;
-        if(isPerChannelFold(instance.direct->variant))
-        {
-            const auto geometry = deriveGeometry(problem);
-            taps = geometry ? taps * geometry->cpg : 0;
-        }
+        const auto geometry = deriveGeometry(problem);
+        taps = geometry ? foldTaps(*geometry, *instance.direct) : 0;
     }
     int64_t reduceWsReplicas = 0;
     if(instance.implicit)
@@ -1204,10 +1224,10 @@ inline std::optional<Plan> implicitTwoStagePlan(const Problem& p,
         return std::nullopt;
     }
     const auto wsReplicas = instance.wsReplicas != 0 ? instance.wsReplicas : DEFAULT_WS_REPLICAS;
-    const auto wsBytesOpt = wideProduct({p.groups, wsReplicas, gemm->m, gemm->n, 4});
-    if(!wsBytesOpt || *wsBytesOpt > I32_MAX)
+    const auto wsBytesOpt = wgradWorkspaceBytes(p.groups, wsReplicas, gemm->m, gemm->n);
+    if(!wsBytesOpt)
     {
-        return std::nullopt;
+        return std::nullopt; // "the two-stage workspace exceeds the i32 ws_bytes kernarg"
     }
     const auto wsBytes = *wsBytesOpt;
 
@@ -1703,8 +1723,8 @@ inline std::optional<Plan>
     {
         return std::nullopt;
     }
-    const auto wsBytesOpt = wideProduct({p.groups, TILED_CAST_WS_REPLICAS, g.kpg, *wgN, 4});
-    if(!wsBytesOpt || *wsBytesOpt > I32_MAX)
+    const auto wsBytesOpt = wgradWorkspaceBytes(p.groups, TILED_CAST_WS_REPLICAS, g.kpg, *wgN);
+    if(!wsBytesOpt)
     {
         return std::nullopt; // "the fp32 dW workspace exceeds the 2^31-byte operand addressing"
     }
@@ -1799,9 +1819,7 @@ inline std::optional<Plan> directPlan(const Problem& p, const DirectInstance& in
     }
     // Folded: the compute pass stores one partial slot per partition into the scratch ws
     // (no zeroing -- the fold writes dW whole).
-    const auto perChannel = isPerChannelFold(instance.variant);
-    const auto taps = perChannel ? g->cpg * instance.filterH * instance.filterW
-                                 : instance.filterH * instance.filterW;
+    const auto taps = foldTaps(*g, instance);
     if(taps <= 0 || geometry->foldChannels <= 0)
     {
         return std::nullopt;
