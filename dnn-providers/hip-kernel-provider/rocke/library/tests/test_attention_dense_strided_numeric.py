@@ -29,7 +29,7 @@ torch: the lane that runs it has none.
 Device tests skip on a GPU of another arch or none (``ROCKE_REQUIRE_<ARCH>=1`` turns
 that skip into a failure). The CPU tests run the same checks against a host model of a
 kernel and prove the checks catch an ignored stride, a wrong O element, a write outside
-the O view, a write into an input and a shifted O base.
+the O view, a write into an input, a shifted O base and an O scaled 1% too large.
 """
 
 from __future__ import annotations
@@ -183,7 +183,9 @@ def test_a_factory_refusal_of_a_planned_shape_fails_the_cohort(monkeypatch):
     assert sum("factory refuses the shape" in p for p in report.problems) == len(rows_c)
 
 
-@pytest.mark.parametrize("defect", ["blind", "element", "outside", "input", "shift_o"])
+@pytest.mark.parametrize(
+    "defect", ["blind", "element", "outside", "input", "shift_o", "scale_o"]
+)
 def test_checks_catch_a_faulty_kernel(defect):
     report = h.run_cohort(h.ModelBackend(defect), _MODEL_COHORTS["served"])
     assert report.problems, f"the checks missed the {defect} fault"

@@ -47,9 +47,11 @@ from kernels.common._attention_dense_strides import (
     admit_dense_launch_strides,
 )
 from rocke.numeric.bf16 import bf16_to_f32, f32_to_bf16
+from rocke.numeric.compare import tolerance_excess
 from rocke.numeric.sdpa_reference import sdpa_reference
 from rocke.runtime.device_array import ArrayInfo
 
+from ._attention_tolerance import LSE_TOLERANCE, attention_tolerance
 from .sdpa.helpers import strided_view
 
 ROLES = DENSE_STRIDE_TENSORS  # ("q", "k", "v", "o")
@@ -61,7 +63,6 @@ GUARD = 4096
 POISON_BITS = {"fp16": 0x7E5A, "bf16": 0x7FDA}
 LSE_POISON_BITS = 0x7FC05A5A
 KV_SEGMENTS = 3  # uneven; S=256 (four tiles of 64) leaves one segment empty
-TOLERANCE = {"fp16": 2e-2, "bf16": 4e-2}  # max_abs, as the dense numeric files
 
 # Set by a mutation run (a pytest plugin): called with ``{role: View}`` before every
 # launch and returning the views to launch. None in every normal run.
@@ -669,7 +670,8 @@ class ModelBackend:
     and writes packed BSHD whatever the strides), ``element`` (one O element is
     wrong), ``outside`` (one O-buffer element outside the view is written),
     ``input`` (one input-buffer element is written), ``shift_o`` (O is written one
-    row off)."""
+    row off), ``scale_o`` (O is written 1% too large: within a fixed max-abs bound
+    sized for unit outputs, outside the element-wise one)."""
 
     name = "model"
 
@@ -725,6 +727,8 @@ class ModelBackend:
             for r in "qkv"
         )
         o_ref, lse_ref = sdpa_reference(qf, kf, vf, scale=scale, causal=spec.causal)
+        if self.defect == "scale_o":
+            o_ref = o_ref * 1.01
         out = encode(o_ref.transpose(0, 2, 1, 3), spec.dtype)
         target = views["o"]
         if self.defect == "shift_o":
@@ -913,11 +917,6 @@ PACKED_ROWS = (
 # --------------------------------------------------------------------------- #
 
 
-def tolerance(dtype: str) -> float:
-    """Max absolute error allowed against the fp64 reference for ``dtype``."""
-    return TOLERANCE[dtype]
-
-
 @dataclass
 class Logical:
     """A shape's inputs and reference, in logical ``[B, S, H, D]`` order."""
@@ -1001,7 +1000,8 @@ class Row:
     ok: bool = False
     problems: list = dataclasses.field(default_factory=list)
     strides: dict | None = None  # role -> (batch, head, token) as the launch was told
-    max_abs: float | None = None
+    # The O view's largest error over its element-wise bound (at most 1.0 passes).
+    excess: float | None = None
     error: str = ""
 
     @property
@@ -1015,20 +1015,22 @@ def _bits_of(buf: np.ndarray, view: View) -> np.ndarray:
 
 
 def check_launch(prob: Problem, shape: Shape, spec, logical: Logical, row: Row) -> None:
-    """The checks after one launch: the O view within tolerance of the fp64 reference,
-    every element of the O buffer outside the view still the poison (bit compare), every
-    input buffer bit-identical, and with LSE the same for the LSE buffer."""
+    """The checks after one launch: the O view within the shared attention bound of
+    the fp64 reference (``attention_tolerance``, element-wise), every element of the O
+    buffer outside the view still the poison (bit compare), every input buffer
+    bit-identical, and with LSE the LSE within ``LSE_TOLERANCE`` and its guard bands
+    still the poison."""
     dtype = spec.dtype
     o_view = prob.views["o"]
     after = {name: buf.fetch() for name, buf in prob.buffers.items()}
     o_after = after[o_view.place.buf]
     got = decode(_bits_of(o_after, o_view), dtype)
     nonfinite = int((~np.isfinite(got)).sum())
-    row.max_abs = float(np.abs(got - logical.o).max()) if not nonfinite else math.inf
+    row.excess = tolerance_excess(got, logical.o, attention_tolerance(dtype))
     if nonfinite:
         row.problems.append(f"{nonfinite} non-finite elements in the O view")
-    elif not row.max_abs < tolerance(dtype):
-        row.problems.append(f"O max_abs {row.max_abs:.3e} >= {tolerance(dtype)}")
+    elif row.excess > 1.0:
+        row.problems.append(f"O error {row.excess:.3g}x its element-wise bound")
     outside = ~o_view.footprint()
     changed = int((o_after[outside] != POISON_BITS[dtype]).sum())
     if changed:
@@ -1049,9 +1051,9 @@ def check_launch(prob: Problem, shape: Shape, spec, logical: Logical, row: Row) 
         if not np.isfinite(got_lse).all():
             row.problems.append("non-finite LSE")
         else:
-            err = float(np.abs(got_lse.astype(np.float64) - logical.lse).max())
-            if not err < tolerance(dtype):
-                row.problems.append(f"LSE max_abs {err:.3e} >= {tolerance(dtype)}")
+            excess = tolerance_excess(got_lse, logical.lse, LSE_TOLERANCE)
+            if excess > 1.0:
+                row.problems.append(f"LSE error {excess:.3g}x its element-wise bound")
 
 
 def run_case(
