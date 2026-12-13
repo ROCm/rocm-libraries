@@ -225,25 +225,12 @@ TEST(TestGfx1250ConvFwdAotMatchers, ServesAPackedChannelsLastConvAndBindsItsProb
     EXPECT_EQ(boundInt(*bound, "gfx1250_conv_fwd_aot.x.uid"), X_UID);
     EXPECT_EQ(boundInt(*bound, "gfx1250_conv_fwd_aot.w.uid"), W_UID);
     EXPECT_EQ(boundInt(*bound, "gfx1250_conv_fwd_aot.y.uid"), Y_UID);
-    // uids, then N C K H W Y X, stride h/w, pad h/w, dilation h/w, groups, dtype (HALF).
-    const std::vector<int64_t> expected = {X_UID,
-                                           W_UID,
-                                           Y_UID,
-                                           2,
-                                           64,
-                                           64,
-                                           14,
-                                           14,
-                                           3,
-                                           5,
-                                           2,
-                                           1,
-                                           1,
-                                           2,
-                                           1,
-                                           1,
-                                           1,
-                                           static_cast<int64_t>(data_objects::DataType::HALF)};
+    // uids, then N C K H W Y X, stride h/w, pad h/w, dilation h/w, groups, dtype (HALF),
+    // then the layouts of X, W and Y (all NHWC: gfx1250 ships no NCHW transpose).
+    const std::vector<int64_t> expected = {
+        X_UID, W_UID, Y_UID, 2, 64, 64, 14, 14, 3,
+        5,     2,     1,     1, 2,  1,  1,  1,  static_cast<int64_t>(data_objects::DataType::HALF),
+        0,     0,     0};
     EXPECT_EQ(boundProblem(*bound), expected);
     // The problem is private (`_`): the graph features describe it, so nothing else is
     // bound for a ranker.
