@@ -502,7 +502,12 @@ def _wgrad_slab_plan(cache, identity, hsaco_path, meta, spec, problem):
     dt = identity.dtype_a
     slices = 8 if parts > 8 else 2
     fold_id = wgrad_slab_fold_identity(
-        identity.arch, identity.wave_size, dt, slices, dt
+        identity.arch,
+        identity.wave_size,
+        dt,
+        slices,
+        dt,
+        llvm_flavor=identity.llvm_flavor,
     )
     entry = cache.entry_meta(fold_id)
     if entry is None:
@@ -637,7 +642,11 @@ def plan_for(
         from kernels.common.conv_args import ConvArgs
 
         reduce_id = _split_reduce_identity(
-            identity.arch, identity.wave_size, spec.split_c, identity.dtype_a
+            identity.arch,
+            identity.wave_size,
+            spec.split_c,
+            identity.dtype_a,
+            llvm_flavor=identity.llvm_flavor,
         )
         entry = cache.entry_meta(reduce_id)
         if entry is None:
@@ -708,6 +717,8 @@ def plan_for(
 
         caps = _caps_of(identity)
         fold_knobs = direct_wgrad_fold_knobs(variant, caps.KH, caps.KW, caps.cpg)
+        # A helper built alongside identity's binary lowers at the same
+        # flavor, so its identity (and so its cache key) names it.
         fold_id = _helper_identity(
             identity.arch,
             identity.wave_size,
@@ -715,6 +726,7 @@ def plan_for(
             caps,
             fold_knobs,
             identity.dtype_a,
+            llvm_flavor=identity.llvm_flavor,
         )
         entry = cache.entry_meta(fold_id)
         if entry is None:
@@ -733,6 +745,7 @@ def plan_for(
                 caps,
                 fold16_knobs,
                 identity.dtype_a,
+                llvm_flavor=identity.llvm_flavor,
             )
             entry16 = cache.entry_meta(fold16_id)
             if entry16 is not None:
@@ -783,7 +796,11 @@ def plan_for(
         )
 
         reduce_id = wgrad_reduce_identity(
-            identity.arch, identity.wave_size, replicas, identity.dtype_a
+            identity.arch,
+            identity.wave_size,
+            replicas,
+            identity.dtype_a,
+            llvm_flavor=identity.llvm_flavor,
         )
         entry = cache.entry_meta(reduce_id)
         if entry is None:
@@ -849,6 +866,7 @@ def plan_for(
             caps,
             helper_knobs,
             identity.dtype_a,
+            llvm_flavor=identity.llvm_flavor,
         )
         entry = cache.entry_meta(helper_id)
         if entry is None:
@@ -922,7 +940,13 @@ def _dgrad_flex_plan(cache, identity, hsaco_path, meta, spec, problem):
         dtype = identity.dtype_a
         tkn = {"tiled": True}
         hid = _helper_identity(
-            identity.arch, 64, _TRANSPOSE_RTC, transpose_rtc_caps(problem), tkn, dtype
+            identity.arch,
+            64,
+            _TRANSPOSE_RTC,
+            transpose_rtc_caps(problem),
+            tkn,
+            dtype,
+            llvm_flavor=identity.llvm_flavor,
         )
         entry = cache.entry_meta(hid)
         if entry is None:
@@ -957,7 +981,11 @@ def _dgrad_flex_plan(cache, identity, hsaco_path, meta, spec, problem):
         )
         return DirectPlan(identity, tuple(steps), ws), "ok"
     reduce_id = _split_reduce_identity(
-        identity.arch, identity.wave_size, spec.split_c, identity.dtype_a
+        identity.arch,
+        identity.wave_size,
+        spec.split_c,
+        identity.dtype_a,
+        llvm_flavor=identity.llvm_flavor,
     )
     entry = cache.entry_meta(reduce_id)
     if entry is None:

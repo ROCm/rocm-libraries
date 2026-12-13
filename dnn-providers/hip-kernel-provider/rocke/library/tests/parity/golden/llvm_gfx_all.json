@@ -77,7 +77,7 @@
       "sha256": "767674e39093d9001a98cdf4f45ab4e0b1374217e6a0a451d8dea742c09335e5"
     },
     "conv_wgrad_workspace_reduce": {
-      "sha256": "d37f1fabb843cd987d1635573e111cd81672444c2e14656f14460a1c0895db3c"
+      "sha256": "75228b48607c8666b8a0671c0c450353c6d5643271d983a05468707ec3f87e5a"
     },
     "conv_winograd_fused_1d_wmma": {
       "sha256": "a47e9b4c0620a7557eab49efb2e55ace94d7a250b9a41dbb9c51719417b83d66"
@@ -1216,7 +1216,8 @@
       "5": "aaf7f3816757876dfbc197f28fe6fee80cb619eb89aa3222587d39112ce256c5",
       "6": "ce75693c1aaa0a6654979d03e7c194b5acbd919aae2ccce1600fc530e05f5c33",
       "7": "1369fa37c9cc356f144e56be70d42fbddebee9435cdff31fae26a7b4e190d3b7",
-      "8": "ebba32696ea84a175a6cba872f3e9c35f6d065f21c50ea0155ea12cd9376d4be"
+      "8": "ebba32696ea84a175a6cba872f3e9c35f6d065f21c50ea0155ea12cd9376d4be",
+      "9": "e5b218f50df3d9fedef5fb5591f1d8889f1ba53099a9c02b2a11ca55cb5a6271"
     },
     "conv_winograd_fused_1d_wmma": {
       "0": "44d1239af443045daee5786f2eb308c8bf0869325473cde23a9b7820d4751bae",

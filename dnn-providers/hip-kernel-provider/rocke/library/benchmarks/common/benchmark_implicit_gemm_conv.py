@@ -6783,9 +6783,14 @@ def _extras_and_grid(direction, problem, ident, rt, dtype, split_k=None):
     if direction == "wgrad":
         # The degree is a launch parameter; ConvArgs turns it into the
         # ks/ks_count pair the kernel reads. A split-K binary is launched at
-        # the degree the caller picked.
+        # the degree the caller picked; with none picked, resolve it the same
+        # way every other AOT-cache reader does (identity.split_k is only a
+        # 1-or-2 split-capable flag, never the real degree -- see
+        # resolve_wgrad_identity_split_k).
         if split_k is None:
-            split_k = max(1, ident.split_k)
+            from kernels.common.conv_split_k import resolve_wgrad_identity_split_k
+
+            split_k = resolve_wgrad_identity_split_k(ident, problem)
         extras["split_k"] = split_k
         if ident.two_stage:
             # One slab per (group, replica), not per K-slice: the slices

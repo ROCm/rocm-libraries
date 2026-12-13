@@ -277,7 +277,7 @@ def build_dgrad(
 
 
 def build_conv_wgrad_reduce(
-    name, arch, wg_M, wg_N, dtype_d="fp16", tile_m=4, tile_n=64
+    name, arch, wg_M, wg_N, dtype_d="fp16", tile_m=4, tile_n=64, ws_replicas=None
 ):
     """Build a workspace-reduce (Stage 2) kernel for the two-stage deterministic wgrad.
 
@@ -302,6 +302,7 @@ def build_conv_wgrad_reduce(
             tile_m=tile_m,
             tile_n=tile_n,
             name=name,
+            **({} if ws_replicas is None else {"ws_replicas": ws_replicas}),
         )
         return build_conv_wgrad_workspace_reduce(spec, arch=arch)
 
@@ -2384,6 +2385,23 @@ def cases():
             dtype_d="bf16",
         ),
     )
+    # ws_replicas=1: the pure fp32 -> native cast a wide-dW direct_wgrad_tiled
+    # instance runs its workspace through (TILED_CAST_WS_REPLICAS in
+    # builders/common/convolution_backward_filter.py), which skips the fold.
+    for dtype_d in ("fp16", "bf16"):
+        add(
+            "conv_wgrad_reduce",
+            f"conv_wgrad_reduce/gfx950/r1_{dtype_d}",
+            "gfx950",
+            build_conv_wgrad_reduce(
+                f"irhash_wgrad_reduce_950_m64n576_r1_{dtype_d}",
+                "gfx950",
+                wg_M=64,
+                wg_N=576,
+                dtype_d=dtype_d,
+                ws_replicas=1,
+            ),
+        )
     add(
         "conv_wgrad_reduce",
         "conv_wgrad_reduce/gfx942/wgM32_wgN72_fp16",
