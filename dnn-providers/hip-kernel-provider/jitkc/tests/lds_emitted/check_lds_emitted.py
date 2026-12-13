@@ -1427,7 +1427,9 @@ DS = re.compile(
 
 
 def ds_form(mn):
-    """(op 'read'|'write', pair kind None|'2'|'2st64', width bits or name, tr suffix) of an LDS memory op, or None."""
+    """(op 'read'|'write', pair kind None|'2'|'2st64', width bits or name, suffix) of an LDS memory op, or None. The
+    suffix is a transposing read's (_tr_b16 ...) or a 16-bit-half access's (_d16, _d16_hi: a sub-dword access into
+    or from one half of a VGPR, not a transposing read)."""
     m = DS.match(mn)
     if not m:
         return None
@@ -1439,6 +1441,16 @@ def ds_form(mn):
     elif pair in ("2st64", "_2addr_stride64"):
         pk = "2st64"
     return op, pk, m.group(3), m.group(4) or ""
+
+
+SUB_DWORD = {
+    "u8": "b8",
+    "i8": "b8",
+    "b8": "b8",
+    "u16": "b16",
+    "i16": "b16",
+    "b16": "b16",
+}
 
 
 def ds_addresses(w, mn, ops, mods):
@@ -1464,7 +1476,7 @@ def ds_addresses(w, mn, ops, mods):
 
     if pk is None:
         off = int(mods.get("offset", "0"), 0)
-        if tr:
+        if tr.startswith("_tr_b"):
             cls = "read_tr%s_%s" % (
                 tr[len("_tr_b") :],
                 width,
@@ -1472,7 +1484,8 @@ def ds_addresses(w, mn, ops, mods):
         elif width in ("b32", "b64", "b96", "b128"):
             cls = "%s_%s" % (op, width)
         else:
-            cls = "%s_%s" % (op, width)  # sub-dword: no model class
+            # sub-dword (u8 / i8 / b8, u16 / i16 / b16, with or without _d16 / _d16_hi): classed by width
+            cls = "%s_%s" % (op, SUB_DWORD[width])
         return [(cls, at(off))]
     size = 4 if width == "b32" else 8
     scale = size * (64 if pk == "2st64" else 1)

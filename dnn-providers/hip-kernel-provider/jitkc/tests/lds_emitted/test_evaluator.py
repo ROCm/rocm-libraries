@@ -485,5 +485,27 @@ class KernelArguments(unittest.TestCase):
         )
 
 
+class LdsClasses(unittest.TestCase):
+    def cls(self, inst):
+        found = C.evaluate(
+            kernel("v_lshlrev_b32_e32 v1, 2, v0\n%s\ns_endpgm" % inst), 64, 64
+        )[0]
+        return found[0]["parts"][0][0]
+
+    def test_d16_reads_are_sub_dword_not_transposing(self):
+        self.assertEqual(self.cls("ds_read_u16_d16 v2, v1"), "read_b16")
+        self.assertEqual(self.cls("ds_read_u16_d16_hi v2, v1"), "read_b16")
+        self.assertEqual(self.cls("ds_read_u8_d16_hi v2, v1"), "read_b8")
+        self.assertEqual(self.cls("ds_read_i8_d16 v2, v1"), "read_b8")
+        self.assertEqual(self.cls("ds_load_u16_d16_hi v2, v1"), "read_b16")
+        self.assertEqual(self.cls("ds_write_b16_d16_hi v1, v2"), "write_b16")
+        self.assertEqual(self.cls("ds_write_b8_d16_hi v1, v2"), "write_b8")
+        self.assertEqual(self.cls("ds_read_u16 v2, v1"), "read_b16")
+
+    def test_transposing_reads(self):
+        self.assertEqual(self.cls("ds_read_b64_tr_b16 v[2:3], v1"), "read_tr16_b64")
+        self.assertEqual(self.cls("ds_read_b96_tr_b6 v[2:4], v1"), "read_tr6_b96")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
