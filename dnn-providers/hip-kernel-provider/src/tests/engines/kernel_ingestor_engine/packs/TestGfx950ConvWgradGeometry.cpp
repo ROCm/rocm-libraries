@@ -38,11 +38,13 @@ TEST(TestGfx950ConvWgradGeometry, EveryCatalogInstanceParses)
         size_t helpers = 0;
         size_t twoStage = 0;
         size_t gatherGrouped = 0;
+        std::map<std::string, size_t> perFamily;
         for(const auto& entry : catalog::catalog(dtype))
         {
             ASSERT_TRUE(entry.instance) << entry.text("instance_id");
             EXPECT_EQ(entry.instance->implicit.has_value(), entry.integer("kernel_family") == 0);
             helpers += entry.isHelper() ? 1 : 0;
+            ++perFamily[entry.text("direct_variant")];
             if(entry.instance->implicit && entry.instance->implicit->twoStage)
             {
                 ++twoStage;
@@ -52,10 +54,21 @@ TEST(TestGfx950ConvWgradGeometry, EveryCatalogInstanceParses)
                 ++gatherGrouped;
             }
         }
-        // The shipped catalog, exactly: 111 implicit-GEMM, 123 direct and 11 helper
-        // instances per dtype. A change here is a catalog change and regenerates these
-        // vectors (tools/make_conv_wgrad_aot_test_vectors.py).
-        EXPECT_EQ(catalog::catalog(dtype).size(), 245U) << dtype;
+        // The catalog's identity (exactly which instances it holds) is
+        // test_the_vectors_hold_exactly_the_shipped_instances' to own; here every family the
+        // engine serves, and both helpers, are present.
+        for(const auto* family : {"none",
+                                  "direct_wgrad_tiled",
+                                  "direct_wgrad_dw",
+                                  "direct_wgrad_dw_cols",
+                                  "direct_wgrad_dw_mfma",
+                                  "direct_wgrad_gather",
+                                  "direct_wgrad_grouped_mfma",
+                                  "direct_wgrad_fold",
+                                  "direct_wgrad_reduce"})
+        {
+            EXPECT_GT(perFamily[family], 0U) << dtype << " " << family;
+        }
         EXPECT_GT(helpers, 0U) << dtype;
         EXPECT_GT(twoStage, 0U) << dtype << ": no two-stage instance in the catalog";
         EXPECT_GT(gatherGrouped, 0U) << dtype << ": no grouped-gather instance in the catalog";
@@ -340,6 +353,169 @@ TEST(TestGfx950ConvWgradGeometry, The16BitAtomicOptOutAcceptsOnlyUnsetOrOne)
     for(const auto* malformed : {"0", "true", "yes", "2", " 1"})
     {
         EXPECT_EQ(wgrad::parseAtomic16BitSplitKAllowed(malformed), std::nullopt) << malformed;
+    }
+}
+
+// supports_gfx950_conv_wgrad_aot accepts split_k -1 (auto), 1 or > 1 only; the parser
+// refuses the rest, so the two engines' gates agree on a malformed KDP.
+TEST(TestGfx950ConvWgradGeometry, ImplicitSplitKOutsideAutoOneOrMoreIsRefused)
+{
+    const auto& implicit = catalog::firstEntry("fp16", [](const catalog::Entry& e) {
+        return e.integer("kernel_family") == 0 && e.integer("two_stage") == 0;
+    });
+    for(const int64_t splitK : {int64_t{-1}, int64_t{1}, int64_t{2}})
+    {
+        auto fields = implicit.fields;
+        fields["split_k"] = splitK;
+        EXPECT_TRUE(wgrad::parseAotInstance(catalog::FieldsMetadata{fields})) << splitK;
+    }
+    for(const int64_t splitK : {int64_t{0}, int64_t{-2}, int64_t{-64}})
+    {
+        auto fields = implicit.fields;
+        fields["split_k"] = splitK;
+        EXPECT_FALSE(wgrad::parseAotInstance(catalog::FieldsMetadata{fields})) << splitK;
+    }
+}
+
+// deriveGeometry holds dY, X and dW (at fp32, the widest a family bakes) each to the i32
+// kernel ABI as a whole tensor.
+TEST(TestGfx950ConvWgradGeometry, TensorsPastTheI32AbiAreRefused)
+{
+    // N, Hi, Wi, C, K, Y, X, sH, sW, pH, pW, dH, dW, groups.
+    const wgrad::Problem fits{1, 7, 7, 4096, 4096, 3, 3, 1, 1, 1, 1, 1, 1, 1};
+    ASSERT_TRUE(wgrad::deriveGeometry(fits));
+    // dW = 16384 * 3 * 3 * 16384 elements: 2.4e9 bytes at fp16, 9.7e9 at fp32.
+    const wgrad::Problem wideDw{1, 7, 7, 16384, 16384, 3, 3, 1, 1, 1, 1, 1, 1, 1};
+    EXPECT_FALSE(wgrad::deriveGeometry(wideDw));
+    // dW at fp32 just past 2^31 - 1 bytes while it still fits at fp16:
+    // 8192 * 3 * 3 * 7282 * 4 > 2^31 - 1 > 8192 * 3 * 3 * 7282 * 2.
+    const wgrad::Problem dwOnlyAtFp32{1, 7, 7, 7282, 8192, 3, 3, 1, 1, 1, 1, 1, 1, 1};
+    EXPECT_FALSE(wgrad::deriveGeometry(dwOnlyAtFp32));
+    // X = 64 * 256 * 256 * 2048 * 2 bytes.
+    const wgrad::Problem wideX{64, 256, 256, 2048, 64, 1, 1, 1, 1, 0, 0, 1, 1, 1};
+    EXPECT_FALSE(wgrad::deriveGeometry(wideX));
+    // dY = 64 * 256 * 256 * 2048 * 2 bytes.
+    const wgrad::Problem wideDy{64, 256, 256, 64, 2048, 1, 1, 1, 1, 0, 0, 1, 1, 1};
+    EXPECT_FALSE(wgrad::deriveGeometry(wideDy));
+}
+
+// The two-stage workspace is groups * replicas fp32 slabs of dW's GEMM extent, addressed
+// through the i32 ws_bytes kernarg: a plan whose workspace leaves it is refused even though
+// every tensor fits.
+TEST(TestGfx950ConvWgradGeometry, TwoStageWorkspacePastTheI32KernargIsRefused)
+{
+    const auto& twoStage = catalog::firstEntry("fp16", [](const catalog::Entry& e) {
+        return e.integer("kernel_family") == 0 && e.integer("two_stage") == 1
+               && e.integer("group_merge") == 1;
+    });
+    ASSERT_TRUE(twoStage.instance && twoStage.instance->implicit);
+    const auto& instance = *twoStage.instance->implicit;
+    const auto replicas
+        = instance.wsReplicas != 0 ? instance.wsReplicas : wgrad::DEFAULT_WS_REPLICAS;
+
+    // N=1, 7x7, C=K=4096, 3x3: dW fits at fp32 (0.6e9 bytes), its replicated workspace
+    // (replicas * 4096 * 36864 * 4 bytes) does not.
+    const wgrad::Problem wide{1, 7, 7, 4096, 4096, 3, 3, 1, 1, 1, 1, 1, 1, 1};
+    const auto wideGeometry = wgrad::deriveGeometry(wide);
+    ASSERT_TRUE(wideGeometry);
+    EXPECT_FALSE(wgrad::wgradWorkspaceBytes(1, replicas, 4096, 4096 * 9));
+    EXPECT_FALSE(wgrad::implicitTwoStagePlan(
+        wide, *wideGeometry, instance, {1, 1, 2}, instance.warpM * instance.warpN * 64, 2));
+    EXPECT_FALSE(wgrad::instancePlan(wide, *twoStage.instance, true));
+
+    // The same instance and degree on C=K=512 builds, its workspace exactly the formula's.
+    const wgrad::Problem narrow{1, 7, 7, 512, 512, 3, 3, 1, 1, 1, 1, 1, 1, 1};
+    const auto narrowGeometry = wgrad::deriveGeometry(narrow);
+    ASSERT_TRUE(narrowGeometry);
+    const auto plan = wgrad::implicitTwoStagePlan(
+        narrow, *narrowGeometry, instance, {1, 1, 2}, instance.warpM * instance.warpN * 64, 2);
+    ASSERT_TRUE(plan);
+    ASSERT_EQ(plan->workspaces.size(), 1U);
+    EXPECT_EQ(std::optional<int64_t>(plan->workspaces[0].bytes),
+              wgrad::wgradWorkspaceBytes(1, replicas, 512, 512 * 9));
+    EXPECT_EQ(plan->workspaces[0].bytes, replicas * 512 * 512 * 9 * 4);
+}
+
+// A single-stage split-K instance reduces through the packed <2 x dtype> atomic, which needs
+// an even dW row whatever the store width; an unstated store width (vector_size_c == 0) is
+// refused, failing closed, until Python's default_vector_sizes fallback is ported.
+TEST(TestGfx950ConvWgradGeometry, PackedAtomicGateFailsClosed)
+{
+    wgrad::ImplicitInstance instance{};
+    instance.tileM = 64;
+    instance.tileN = 64;
+    instance.tileK = 32;
+    instance.warpM = 2;
+    instance.warpN = 2;
+    instance.splitK = 2;
+    instance.twoStage = false;
+    instance.vectorSizeC = 2;
+    // cpg 8, 3x3: an even row of 72.
+    const wgrad::Problem even{2, 14, 14, 8, 8, 3, 3, 1, 1, 1, 1, 1, 1, 1};
+    // cpg 3, 3x3: an odd row of 27.
+    const wgrad::Problem odd{2, 14, 14, 3, 8, 3, 3, 1, 1, 1, 1, 1, 1, 1};
+    const auto evenGeometry = wgrad::deriveGeometry(even);
+    const auto oddGeometry = wgrad::deriveGeometry(odd);
+    ASSERT_TRUE(evenGeometry && oddGeometry);
+    EXPECT_TRUE(wgrad::implicitAdmits(even, *evenGeometry, instance, true));
+    instance.vectorSizeC = 0;
+    EXPECT_FALSE(wgrad::implicitAdmits(even, *evenGeometry, instance, true));
+    EXPECT_FALSE(wgrad::implicitAdmits(odd, *oddGeometry, instance, true));
+    instance.vectorSizeC = 1;
+    EXPECT_FALSE(wgrad::implicitAdmits(even, *evenGeometry, instance, true));
+    // A two-stage or unsplit instance never meets the packed atomic.
+    instance.vectorSizeC = 0;
+    instance.twoStage = true;
+    EXPECT_TRUE(wgrad::implicitAdmits(odd, *oddGeometry, instance, true));
+    instance.twoStage = false;
+    instance.splitK = 1;
+    EXPECT_TRUE(wgrad::implicitAdmits(odd, *oddGeometry, instance, true));
+}
+
+// helperExtras (which keys the fold helper) and directPlan (which sizes the workspace and
+// launches the fold) read one tap-count formula.
+TEST(TestGfx950ConvWgradGeometry, FoldTapsIsTheOneFormulaBothPlanAndHelperRead)
+{
+    const wgrad::Problem problem{2, 14, 14, 32, 32, 3, 5, 1, 1, 1, 2, 1, 1, 4};
+    const auto geometry = wgrad::deriveGeometry(problem);
+    ASSERT_TRUE(geometry);
+    for(const auto variant : {wgrad::DirectVariant::DIRECT_WGRAD_GATHER,
+                              wgrad::DirectVariant::DIRECT_WGRAD_GROUPED_MFMA,
+                              wgrad::DirectVariant::DIRECT_WGRAD_DW,
+                              wgrad::DirectVariant::DIRECT_WGRAD_DW_COLS,
+                              wgrad::DirectVariant::DIRECT_WGRAD_DW_MFMA})
+    {
+        wgrad::AotInstance instance;
+        instance.family = wgrad::KernelFamily::DIRECT;
+        instance.direct = wgrad::DirectInstance{};
+        instance.direct->variant = variant;
+        instance.direct->filterH = problem.y;
+        instance.direct->filterW = problem.x;
+        EXPECT_EQ(wgrad::helperExtras(problem, instance).first,
+                  wgrad::foldTaps(*geometry, *instance.direct));
+    }
+}
+
+// direct_wgrad (plain, non-tiled) is not yet implemented in this pack: no shipped instance
+// exists to validate a port against, so an instance of it is refused on every problem. This
+// is a temporary gap, not a hardware limit.
+TEST(TestGfx950ConvWgradGeometry, PlainDirectWgradIsNotYetImplemented)
+{
+    wgrad::AotInstance instance;
+    instance.family = wgrad::KernelFamily::DIRECT;
+    instance.dtype = "fp16";
+    instance.direct = wgrad::DirectInstance{};
+    instance.direct->variant = wgrad::DirectVariant::DIRECT_WGRAD;
+    instance.direct->filterH = 3;
+    instance.direct->filterW = 3;
+    instance.direct->strideH = 1;
+    instance.direct->strideW = 1;
+    instance.direct->padH = 1;
+    instance.direct->padW = 1;
+    for(const auto& row : vectors::servedMatrix())
+    {
+        const auto problem = catalog::toProblem(row.problem);
+        EXPECT_FALSE(wgrad::instancePlan(problem, instance, true)) << describe(problem);
     }
 }
 
