@@ -63,6 +63,12 @@ default, is a larger follow-up than this documentation pass).
 | `ROCKE_RUNNERS_UP` | `<n>` (**2**) | `case_results.py`: how many runner-up kernels (by TFLOPS) a benchmark case keeps alongside the winner; a two-step search can keep more (e.g. `64`). Only the winner's identity is reliable at three significant digits -- the runner-up columns exist to show that several instances tie, not to name a second-best kernel. |
 | `ROCKE_FILL_NORMAL` | `<sigma>` (unset) | `conv_fill.py`: every `U(-1, 1)` data draw of the conv benchmarks becomes `N(0, sigma)` instead (`sigma = 0.577` matches `U(-1, 1)`'s variance). Set by environment so sub-sweeps `benchmark_conv_compare.py` spawns inherit it. |
 
+## Norm benchmark
+
+| Variable | Values (default) | Purpose |
+|---|---|---|
+| `ROCKE_NORM_CACHE_ONLY` | `1` (unset) | Read by `library/benchmarks/common/norm_kernel_cache.py` only: a norm / batchnorm AOT cache miss raises instead of compiling the kernel, so a GPU-pinned run phase never compiles. Cache keys include a digest of the whole `rocke` Python source tree (builders, helpers, lowerers) the lowering backend (`ROCKE_BACKEND`, default `cpp`), a digest of the C++ engine files (`rocke_engine`, `rocke_library_engine`; `none` when not importable) and the LLVM flavor, so an edit to any of them, a different backend, a rebuilt engine or another toolchain flavor is a miss. |
+
 ## hipDNN provider
 
 | Variable | Values (default) | Purpose |

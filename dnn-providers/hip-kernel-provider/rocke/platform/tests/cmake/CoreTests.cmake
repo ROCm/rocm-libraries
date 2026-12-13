@@ -521,6 +521,22 @@ if(BUILD_TESTING)
                  rocke_welford_wave_prologue_geometry)
   endif()
 
+  # global_flag_wait_ge_bounded in the C++ engine: builder orderings and the
+  # constant max_polls refusal, plus both lowerers keeping seq_cst and refusing
+  # an unknown ordering (tests/core/test_flag_wait_bounded.py is the Python side).
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/core/test_flag_wait_ordering.cpp")
+    add_executable(rocke_flag_wait_ordering core/test_flag_wait_ordering.cpp)
+    target_link_libraries(rocke_flag_wait_ordering PRIVATE rocke_core)
+    add_test(NAME rocke_flag_wait_ordering COMMAND rocke_flag_wait_ordering)
+    set_tests_properties(rocke_flag_wait_ordering PROPERTIES LABELS "ckc;unit;host")
+    rocke_cxx_test_installed_name(_rocke_installed_name rocke_flag_wait_ordering)
+    set_target_properties(rocke_flag_wait_ordering
+                          PROPERTIES OUTPUT_NAME "${_rocke_installed_name}")
+    install(TARGETS rocke_flag_wait_ordering
+            RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
+    set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS rocke_flag_wait_ordering)
+  endif()
+
   # The buffer address space of the C++ tensor view: the Python error kind and
   # message for each refused call (tests/core/test_tensor_view_buffer_errors.py
   # pins the Python side).

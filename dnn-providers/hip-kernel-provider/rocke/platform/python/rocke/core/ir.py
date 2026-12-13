@@ -299,6 +299,9 @@ _FENCE_SCOPES = ("workgroup", "agent", "system")
 # Orderings each op accepts; the verifier checks serialized IR against these.
 _FENCE_ORDERINGS = ("acquire", "release", "acq_rel", "seq_cst")
 _FLAG_STORE_ORDERINGS = ("monotonic", "release", "seq_cst")
+# Orderings a flag *load* (``global_flag_wait_ge_bounded``) can carry: a load has
+# no release half, so release / acq_rel are not legal.
+_FLAG_LOAD_ORDERINGS = ("monotonic", "acquire", "seq_cst")
 
 # Element types an LDS vector access (``smem_load_vN`` and ``smem_store_vN``)
 # admits, in the order its refusal lists them. One list for both directions
@@ -4478,9 +4481,11 @@ class IRBuilder:
         value: Value,
         *,
         ordering: str = "monotonic",
+        scope: Optional[str] = None,
     ) -> Value:
         """Atomic add into a global tensor; returns the value at the slot
-        *before* the add (LLVM ``atomicrmw add`` semantics).
+        *before* the add (LLVM ``atomicrmw add`` semantics). ``scope`` (None =
+        the lowering default, system) picks the sync scope of the operation.
 
         Supports ``i32`` and ``f32`` operands. Used by the MoE sort
         kernel and FMHA backward (fp32 dQ accumulate across the K loop).
@@ -4491,11 +4496,16 @@ class IRBuilder:
             )
         if ordering not in ("monotonic", "acquire", "release", "acq_rel", "seq_cst"):
             raise ValueError(f"unknown ordering {ordering!r}")
+        attrs = {"elem_type": value.type.name, "ordering": ordering}
+        if scope is not None:
+            if scope not in _FENCE_SCOPES:
+                raise ValueError(f"unknown atomic scope {scope!r}")
+            attrs["scope"] = scope
         return self._op(
             "memref.global_atomic_add",
             [ptr, idx, value],
             [value.type],
-            attrs={"elem_type": value.type.name, "ordering": ordering},
+            attrs=attrs,
             result_name_hint="atom_add",
         ).result
 
@@ -4678,6 +4688,59 @@ class IRBuilder:
             [ptr, idx, expect],
             attrs={"scope": scope},
         )
+
+    def global_flag_wait_ge_bounded(
+        self,
+        ptr: Value,
+        idx: Value,
+        expect: Value,
+        max_polls: Value,
+        *,
+        scope: str = "agent",
+        ordering: str = "acquire",
+    ) -> Value:
+        """Bounded spin until the i32 flag ``ptr[idx] >= expect``.
+
+        Like :meth:`global_flag_wait_eq` (acquire load at ``scope`` in a
+        self-contained loop) but gives up after ``max_polls`` polls. Returns
+        the last observed flag value, so the caller detects a timeout with
+        ``result < expect`` and can raise an error flag instead of hanging.
+
+        Contract, identical in every lowerer: the flag is loaded at least once
+        (the loop is do-while), so the result is always the last value read;
+        ``max_polls`` only bounds the number of *further* polls after the
+        first, and a value ``<= 1`` means a single poll. A constant
+        ``max_polls < 1`` is refused here as a likely mistake; a runtime value
+        below 1 behaves as 1. ``ordering`` is one of ``monotonic``,
+        ``acquire`` or ``seq_cst`` (the orderings a load can carry).
+        """
+        _check_flag_ptr("global_flag_wait_ge_bounded", ptr)
+        for what, v in (("expect", expect), ("max_polls", max_polls), ("idx", idx)):
+            if v.type.name != "i32":
+                raise ValueError(
+                    f"global_flag_wait_ge_bounded expects an i32 {what}, got {v.type.name}"
+                )
+        if scope not in _FENCE_SCOPES:
+            raise ValueError(f"unknown flag scope {scope!r}")
+        if ordering not in _FLAG_LOAD_ORDERINGS:
+            raise ValueError(f"unknown flag wait ordering {ordering!r}")
+        mp_def = max_polls.op
+        if (
+            mp_def is not None
+            and mp_def.name == "arith.constant"
+            and int(mp_def.attrs["value"]) < 1
+        ):
+            raise ValueError(
+                "global_flag_wait_ge_bounded: constant max_polls must be >= 1, "
+                f"got {int(mp_def.attrs['value'])}"
+            )
+        return self._op(
+            "memref.global_flag_wait_ge_bounded",
+            [ptr, idx, expect, max_polls],
+            [I32],
+            attrs={"scope": scope, "ordering": ordering},
+            result_name_hint="flag_seen",
+        ).result
 
     def fp16_zero(self) -> Value:
         return self._op(

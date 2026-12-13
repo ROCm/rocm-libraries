@@ -333,11 +333,12 @@ def test_dynamic_cover_covers_the_union_per_dtype_and_mode():
 
 
 def test_dynamic_cover_uses_the_dispatcher_admission():
-    # The real admission: N=1, C=3 admits only cpb=1/ng=1 candidates, while
-    # N=8, C=64 admits every channels_per_block / n_groups lever too.
+    # The real admission: C=3 admits fewer channels_per_block levers than
+    # C=64. Both shapes have the same N*H*W and H*W, so the register-cached
+    # candidates (admitted by capacity) are the same for both.
     small = ParsedCase(
         family="bnorm",
-        dims=(("c", 3), ("h", 7), ("n", 1), ("w", 7)),
+        dims=(("c", 3), ("h", 7), ("n", 8), ("w", 7)),
         dtype="fp16",
         mode="training",
     )

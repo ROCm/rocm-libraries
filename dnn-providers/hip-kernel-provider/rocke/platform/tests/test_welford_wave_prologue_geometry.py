@@ -8,7 +8,7 @@
 # fold with no operand. The helper must refuse all three with ValueError; the
 # C++ twin refuses the same geometries with the same texts
 # (tests/core/test_welford_wave_prologue_geometry.cpp). The same file pins the
-# non-positive wave_size refusal of the shared warp XOR butterfly.
+# same geometry refusals of block_lds_reduce_with_wave_prologue.
 import unittest
 
 from rocke.core.ir import F32, IRBuilder
@@ -72,24 +72,50 @@ class WelfordWavePrologueGeometry(unittest.TestCase):
                 self.assertIsNotNone(var)
 
 
-class WarpXorReduceWaveSize(unittest.TestCase):
-    # The older wave-prologue reduction shares the butterfly helper; a
-    # wave_size of 0 must be refused there too, not divide by zero.
+def _block_lds(block_size, wave_size):
+    b = IRBuilder("block_lds_wave_prologue_geometry")
+    lds = make_lds_view(b, dtype=F32, shape=(max(block_size, 1),), name_hint="lds").base
+    return block_lds_reduce_with_wave_prologue(
+        b,
+        b.const_f32(1.0),
+        lds,
+        b.thread_id_x(),
+        block_size=block_size,
+        wave_size=wave_size,
+    )
+
+
+class BlockLdsWavePrologueGeometry(unittest.TestCase):
+    # The older wave-prologue reduction refuses the same geometries, with the
+    # same texts, as the Welford one: a wave_size of 0 must not divide by zero
+    # and a block_size that is not a whole number of waves must not drop lanes.
     def test_refuses_non_positive_wave_size(self):
         for wave in (0, -32):
             with self.subTest(wave=wave), self.assertRaisesRegex(
                 ValueError, f"wave_size {wave} must be positive"
             ):
-                b = IRBuilder("warp_xor_reduce_wave_size")
-                lds = make_lds_view(b, dtype=F32, shape=(256,), name_hint="lds").base
-                block_lds_reduce_with_wave_prologue(
-                    b,
-                    b.const_f32(1.0),
-                    lds,
-                    b.thread_id_x(),
-                    block_size=256,
-                    wave_size=wave,
-                )
+                _block_lds(256, wave)
+
+    def test_refuses_non_power_of_two_wave_size(self):
+        with self.assertRaisesRegex(ValueError, "wave_size 48 is not a power of two"):
+            _block_lds(192, 48)
+
+    def test_refuses_block_smaller_than_a_wave(self):
+        with self.assertRaisesRegex(
+            ValueError, "block_size 32 is smaller than wave_size 64"
+        ):
+            _block_lds(32, 64)
+
+    def test_refuses_block_not_a_whole_number_of_waves(self):
+        with self.assertRaisesRegex(
+            ValueError, "block_size 96 is not a multiple of wave_size 64"
+        ):
+            _block_lds(96, 64)
+
+    def test_accepts_whole_waves(self):
+        for block, wave in ((64, 64), (256, 64), (32, 32), (96, 32)):
+            with self.subTest(block=block, wave=wave):
+                self.assertIsNotNone(_block_lds(block, wave))
 
 
 if __name__ == "__main__":

@@ -45,6 +45,7 @@ from typing import Dict, List, Optional, Set
 from .ir import (
     _FENCE_ORDERINGS,
     _FENCE_SCOPES,
+    _FLAG_LOAD_ORDERINGS,
     _FLAG_STORE_ORDERINGS,
     _SAME_TYPE_BINARY_OPS,
     _ORPHAN_YIELD_ERROR,
@@ -152,6 +153,7 @@ _REQUIRED_ATTRS: Dict[str, List[str]] = {
     "memref.fence": ["scope", "ordering"],
     "memref.global_flag_store": ["scope", "ordering"],
     "memref.global_flag_wait_eq": ["scope"],
+    "memref.global_flag_wait_ge_bounded": ["scope", "ordering"],
 }
 
 
@@ -494,6 +496,23 @@ class _Verifier:
                 _FLAG_STORE_ORDERINGS if name == "memref.global_flag_store" else None
             )
             self._check_sync_attrs(op, orderings)
+        elif name == "memref.global_flag_wait_ge_bounded":
+            if len(op.operands) != 4 or len(op.results) != 1:
+                self.err(
+                    f"{name}: expected 4 operands / 1 result, got "
+                    f"{len(op.operands)} / {len(op.results)}",
+                    op,
+                )
+                return
+            if not _is_flag_ptr(op.operands[0].type):
+                self.err(
+                    f"{name}: expected a global i32 pointer, got {op.operands[0].type.name}",
+                    op,
+                )
+            for what, v in zip(("index", "expect", "max_polls"), op.operands[1:]):
+                if v.type.name != "i32":
+                    self.err(f"{name}: {what} must be i32, got {v.type.name}", op)
+            self._check_sync_attrs(op, _FLAG_LOAD_ORDERINGS)
         elif name == "tile.smem_store_vN":
             error = _smem_store_vN_op_error(op)
             if error:

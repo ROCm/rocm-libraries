@@ -277,8 +277,8 @@ parity runs on the matching device and is not implied by the ✅ here.
   flavors, its dispatch tests pass, and its GPU-numeric differential cases
   (`differential/numeric.py::BATCHNORM_CONFIGS`, both training and inference,
   both dtypes) are GREEN on gfx950 (max_rel ≤ 1.1e-2, well inside the
-  `rtol=2e-1` tolerance; training mode's in-place `RunningMean`/`RunningVar`
-  EMA update also verified against a non-trivial prior).
+  `rtol=2e-1` tolerance; training mode's in-place `RunningMeanIn`/`RunningMeanOut`
+  (and `RunningVar`) EMA update also verified against a non-trivial prior).
   - **`channels_per_block`** (default `1`, byte-identical when `1`) is a
     default-off grid lever: `>1` groups multiple channels into one CTA,
     processed sequentially, shrinking the grid (`C // channels_per_block`
@@ -422,8 +422,8 @@ parity runs on the matching device and is not implied by the ✅ here.
     cross-family change than this feature's scope -- callers build and
     launch the two kernels directly, in order, sharing one `Workspace`
     buffer sized by `batchnorm2d_split_workspace_floats`. Training-only (no
-    batch reduction to split in inference); does not support
-    `save_mean_invstd`. **Not GPU-verified this round**: no GPU-numeric
+    batch reduction to split in inference); the running-statistics update
+    and the saved-statistics stores are optional at run time (null pointers). **Not GPU-verified this round**: no GPU-numeric
     test harness was added for this two-kernel-launch-plus-workspace shape
     (the existing single-kernel-launch harness in `differential/numeric.py`
     does not fit it without its own orchestration logic, which needs a live
@@ -434,6 +434,53 @@ parity runs on the matching device and is not implied by the ✅ here.
     batch mean/variance) and ready for a GPU-available follow-up to add
     GPU-numeric coverage, wire up an example two-launch orchestration, and
     measure against the single-kernel path on the shapes it targets.
+  - **Kernel kinds beyond the single-kernel NCHW forward** (all AOT-generic,
+    opt-in, never auto-selected; see `platform/dsl_docs/instances/small_ops.md`,
+    "BatchNorm2D: modes, layouts, dtypes, backward and dispatch"):
+    flat elementwise inference, dynamic cross-CTA split reduction (reduce +
+    apply, runtime plan, dispatch-enumerated), single-launch and split
+    backward, channels-last (NHWC) infer / train / backward, multi-channel-
+    per-wave train / backward, and read-once persistent-grid train / backward
+    (admitted only for tensors of at least 8,000,000 bytes with a per-channel
+    split of 2 to 16 work items). Dtypes: `f16`, `bf16`, `f32` (flat
+    inference serves `f32` with vectors 1 / 2 / 4). NHWC serves `f32` (vectors
+    1 / 2 / 4), any `C` (`vec = 1` geometries) and tiny tensors (fused plans); a training forward with
+    `N * spatial == 1` is refused at the dispatch entry points. All per-channel parameters
+    and statistics are `f32` (ABI `hipkg-batchnorm2d/v5`). For an `f16` / `bf16`
+    `X`, `Y` (every forward kind) and `dY` (every backward kind) may be `f32`
+    (`out_dtype`, mixed output dtype, `dX` keeps the `X` dtype; an `f32` `X` with a
+    narrower stream is refused). Training updates
+    the running variance with the unbiased variance (every kind); the
+    running-statistics update (null `RunningMeanOut` skips it) and the saved
+    mean / inverse standard deviation (null `SavedMean` skips them) are
+    optional at run time, and the running In / Out buffers may alias.
+    Inference kernels take one `VarOrInvVar` statistic plus `eps` and a runtime
+    `inv_var` flag (variance with `eps`, or inverse standard deviation): one
+    kernel serves both forms. A tensor of `N*C*H*W >= 2**31` elements is
+    refused (documented limit). Backward runs without
+    saved statistics too (either saved tensor absent: both recomputed from `x`
+    with a caller-supplied `eps`): an extra statistics pass, the training twin of
+    the backward candidate launched with a null `Y`, writes `f32` mean / inverse
+    standard deviation into a caller workspace for every backward kind
+    (`bwd_recompute_plan` gives launches and workspace). Two opt-in kernels do it
+    in ONE launch with no workspace and no `Mean` / `InvStd` arguments (`eps`
+    follows `W`): the loop backward with `recompute_stats` (shifted-sum Welford
+    statistics in the CTA, then the backward) and the register-cached single-pass
+    backward (`reg_chunks`, one CTA per channel, every thread's chunks of `X` / `dY`
+    loaded up front and kept in registers, one reduction round; `H*W % vec == 0`,
+    `N*H*W <= reg_chunks * block_size * vec`; also available with saved statistics).
+    The training forward has the same register-cached single-pass kernel
+    (`BatchNorm2DSpec.reg_chunks`, one CTA per channel, one reduction round of two
+    shifted sums, same arguments as the dynamic training kernel), and both register-cached
+    kernels accept an `H*W` that is not a multiple of `vec` with `ragged` (end-aligned last
+    chunk per row); these `reg_chunks` training kernels and the `ragged` option are
+    Python-engine only so far (no C++ mirror, parity configs or goldens yet).
+    Byte-identity-verified in both engines
+    (`batchnorm2d_{flat,dyn_split,bwd,nhwc,mcw,ro}_emit.py`/`.c` and the
+    extended `batchnorm2d_emit.py`/`.c`, all 4 LLVM flavors) and
+    GPU-numeric-verified against an fp64 numpy reference without torch
+    (`platform/tests/numeric/test_batchnorm_numeric.py`). The shipped AOT
+    kernel set is additive over the base forward set.
 - **`add_rmsnorm2d_rdquant` on gfx1151 (RDNA):** only `out_dtype="i8"` is
   supported. fp8/bf8 output needs the CDNA-only `v_cvt_pk_{fp8,bf8}_f32`
   conversion, so fp8/bf8 specs are rejected by the validator on non-CDNA

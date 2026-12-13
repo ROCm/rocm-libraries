@@ -28,8 +28,11 @@ except ImportError:  # pragma: no cover - older reference tree
 from rocke.core.ir_serialize import serialize
 from rocke.core.verify import verify
 
+from _emit_common import MODES, hip_case
 
-# (kind, n, c, h, w, split_hw, block_size, vec, dtype, channels_per_block, fast_reduce[, arch])
+
+# (kind, n, c, h, w, split_hw, block_size, vec, dtype, channels_per_block, fast_reduce
+#  [, out_dtype[, arch]])
 #
 # ``arch`` (default gfx950) is the target the config is built for and lowered
 # to; the spec's wave_size is that target's.
@@ -60,20 +63,25 @@ CONFIGS = [
     ("reduce", 1, 16, 128, 128, 16, 256, 4, "f16", 1, False),  # 16
     ("combine", 1, 16, 128, 128, 16, 256, 4, "f16", 1, False),  # 17
     # --- wave32 target: arch-bound rules checked against the build's arch ---
-    ("reduce", 1, 16, 32, 32, 4, 64, 2, "f16", 1, True, "gfx1100"),  # 18
-    ("combine", 1, 16, 32, 32, 4, 64, 2, "f16", 1, True, "gfx1100"),  # 19
+    ("reduce", 1, 16, 32, 32, 4, 64, 2, "f16", 1, True, "", "gfx1100"),  # 18
+    ("combine", 1, 16, 32, 32, 4, 64, 2, "f16", 1, True, "", "gfx1100"),  # 19
+    # --- f32 Y (mixed output dtype); the reduce kernel keeps its same-dtype name ---
+    ("combine", 1, 16, 64, 64, 4, 64, 2, "f16", 1, False, "f32"),  # 20
+    ("reduce", 1, 16, 64, 64, 4, 64, 2, "f16", 1, False, "f32"),  # 21
+    ("combine", 1, 16, 32, 32, 4, 64, 2, "bf16", 2, True, "f32"),  # 22
 ]
 
 
 def _arch(idx: int) -> str:
     cfg = CONFIGS[idx]
-    return cfg[11] if len(cfg) > 11 else "gfx950"
+    return cfg[12] if len(cfg) > 12 and cfg[12] else "gfx950"
 
 
 def _spec_and_kind(idx: int):
     if idx < 0 or idx >= len(CONFIGS):
         raise SystemExit(f"unknown config index {idx}")
     kind, n, c, h, w, split_hw, bs, v, dt, cpb, fr = CONFIGS[idx][:11]
+    out_dtype = CONFIGS[idx][11] if len(CONFIGS[idx]) > 11 else ""
     spec = BatchNorm2DSplitSpec(
         n=n,
         c=c,
@@ -85,6 +93,7 @@ def _spec_and_kind(idx: int):
         dtype=dt,
         channels_per_block=cpb,
         fast_reduce=fr,
+        out_dtype=out_dtype,
         wave_size=ArchTarget.from_gfx(_arch(idx)).wave_size,
     )
     return spec, kind
@@ -93,7 +102,7 @@ def _spec_and_kind(idx: int):
 def main() -> int:
     if len(sys.argv) < 2:
         sys.stderr.write(
-            f"usage: batchnorm2d_split_emit.py <config_index 0..{len(CONFIGS) - 1}> [ll|ir|verify]\n"
+            f"usage: batchnorm2d_split_emit.py <config_index 0..{len(CONFIGS) - 1}> [ll|ir|verify|hip-case]\n"
         )
         return 2
     if sys.argv[1] == "--count":
@@ -101,7 +110,7 @@ def main() -> int:
         return 0
     idx = int(sys.argv[1])
     mode = sys.argv[2] if len(sys.argv) > 2 else "ll"
-    if mode not in ("ll", "ir", "verify"):
+    if mode not in MODES:
         sys.stderr.write(f"unknown mode {mode}\n")
         return 2
     spec, kind = _spec_and_kind(idx)
@@ -116,6 +125,8 @@ def main() -> int:
         sys.stdout.write(text)
     elif mode == "ir":
         sys.stdout.write(serialize(kernel))
+    elif mode == "hip-case":
+        sys.stdout.write(hip_case(kernel, arch))
     else:  # verify
         sys.stdout.write("".join(str(d) + "\n" for d in verify(kernel)))
     return 0

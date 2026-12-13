@@ -208,7 +208,8 @@ Elementwise binary: (A, B, C, N)
 Reduce2D: (X, Y, M, N)
 LayerNorm2D: (X, Gamma, Beta, Y[, mean, invstd], M, N, eps)
 RMSNorm2D: (X, Gamma, Y[, inv_rms], M, N, eps)
-BatchNorm2D: (X, Gamma, Beta, Y, RunningMean, RunningVar[, mean, invstd], N, C, H, W, eps, momentum)
+BatchNorm2D train: (X, Gamma, Beta, Y, RunningMeanIn, RunningVarIn, RunningMeanOut, RunningVarOut, SavedMean, SavedInvStd, N, C, H, W, eps, momentum)
+BatchNorm2D infer: (X, Gamma, Beta, Y, Mean, VarOrInvVar, N, C, H, W, eps, inv_var)
 Transpose2D: (X, Y, M, N)
 ```
 

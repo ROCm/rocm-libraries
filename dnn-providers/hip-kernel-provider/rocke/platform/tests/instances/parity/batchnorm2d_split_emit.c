@@ -21,6 +21,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "parity_stdio.h"
 #include "rocke/helper_rocke.core.arch.h"
 #include "rocke/instance_batchnorm2d.h"
 #include "rocke/ir.h"
@@ -41,6 +42,7 @@ typedef struct
     const char* dtype;
     int channels_per_block;
     bool fast_reduce;
+    const char* out_dtype; /* NULL = "" (same as dtype) */
     /* NULL => gfx950. The spec's wave_size is this target's, and the kernel
      * is built for and lowered to it. */
     const char* arch;
@@ -67,8 +69,12 @@ static const bn_split_cfg_t CONFIGS[] = {
     {"reduce", 1, 16, 128, 128, 16, 256, 4, "f16", 1, false},
     {"combine", 1, 16, 128, 128, 16, 256, 4, "f16", 1, false},
     /* 18..19 wave32 target: arch-bound rules checked against the build's arch */
-    {"reduce", 1, 16, 32, 32, 4, 64, 2, "f16", 1, true, "gfx1100"},
-    {"combine", 1, 16, 32, 32, 4, 64, 2, "f16", 1, true, "gfx1100"},
+    {"reduce", 1, 16, 32, 32, 4, 64, 2, "f16", 1, true, NULL, "gfx1100"},
+    {"combine", 1, 16, 32, 32, 4, 64, 2, "f16", 1, true, NULL, "gfx1100"},
+    /* 20..22 f32 Y (mixed output dtype); the reduce kernel keeps its same-dtype name */
+    {"combine", 1, 16, 64, 64, 4, 64, 2, "f16", 1, false, "f32"},
+    {"reduce", 1, 16, 64, 64, 4, 64, 2, "f16", 1, false, "f32"},
+    {"combine", 1, 16, 32, 32, 4, 64, 2, "bf16", 2, true, "f32"},
 };
 
 #define NCFG ((int)(sizeof(CONFIGS) / sizeof(CONFIGS[0])))
@@ -93,6 +99,8 @@ static int make_spec(int idx, rocke_batchnorm2d_split_spec_t* spec, const char**
     spec->dtype = CONFIGS[idx].dtype;
     spec->channels_per_block = CONFIGS[idx].channels_per_block;
     spec->fast_reduce = CONFIGS[idx].fast_reduce;
+    if(CONFIGS[idx].out_dtype != NULL)
+        spec->out_dtype = CONFIGS[idx].out_dtype;
     *out_kind = CONFIGS[idx].kind;
     {
         const rocke_archtarget_t* target = rocke_archtarget_from_gfx(cfg_arch(idx));
@@ -105,6 +113,7 @@ static int make_spec(int idx, rocke_batchnorm2d_split_spec_t* spec, const char**
 
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     if(argc < 2)
     {
         fprintf(stderr, "usage: %s <config_index 0..%d> [ll|ir|verify]\n", argv[0], NCFG - 1);
