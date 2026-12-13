@@ -153,7 +153,7 @@
         "rocke_batchnorm2d_spec_guards",
         "rocke_welford_wave_prologue_geometry"
       ],
-      "PR #16629 run 49138021940 (head 51f7a9a6ebc, merge of #15391), Linux gfx94X-dcgpu hipkernelprovider shards 1-4, 2026-12-13": [
+      "Linux gfx94X-dcgpu pull-request run 49138021940 at 51f7a9a6ebc, 2026-12-13: hipkernelprovider shards 1-4": [
         "rocke_library_conv_fwd_aot_packaging_gfx942_pytest",
         "rocke_library_conv_fwd_aot_packaging_pytest",
         "rocke_library_conv_pytest"
@@ -1009,7 +1009,7 @@
       "Windows hipdnn-superbuild-ci.yml HipDNN Windows Superbuild job on users/jakpiase/rocke/conv-direct-review-followups at 85adc9ccdaf, 2026-12-03: unsharded 'full' ctest run": [
         "rocke_conv_direct_pp_mfma_host"
       ],
-      "PR #16629 run 48837252937 (head 316042e9c5e), Windows gfx110X-all hipkernelprovider shards 1-4, 2026-12-11": [
+      "Windows gfx110X-all pull-request run 48837252937 at 316042e9c5e, 2026-12-11: hipkernelprovider shards 1-4": [
         "rocke_library_conv_fwd_aot_packaging_gfx942_pytest"
       ]
     },
