@@ -15,7 +15,9 @@ from pathlib import Path
 
 import pytest
 
-pytest.importorskip("numpy", reason="the rocKE builders need numpy")
+# The rocKE builders need numpy, a prerequisite of every lane that runs these
+# tests: imported outright, so a lane without it fails rather than skips.
+import numpy  # noqa: F401
 
 _TOOLS = Path(__file__).resolve().parent.parent / "tools"
 sys.path.insert(0, str(_TOOLS))

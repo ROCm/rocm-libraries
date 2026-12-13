@@ -18,7 +18,9 @@ from pathlib import Path
 
 import pytest
 
-pytest.importorskip("numpy", reason="the rocKE builders need numpy")
+# The rocKE builders need numpy, a prerequisite of every lane that runs these
+# tests: imported outright, so a lane without it fails rather than skips.
+import numpy  # noqa: F401
 
 _HERE = Path(__file__).resolve().parent
 _TOOLS = _HERE.parent / "tools"
@@ -81,6 +83,21 @@ def _instance_lists(tmp_path) -> list:
     return [
         tmp_path / enumerate_tool.INSTANCE_LIST.format(dtype=dtype) for dtype in _DTYPES
     ]
+
+
+def test_the_dvc_pointers_name_the_enumerated_instance_lists(tmp_path):
+    """Each instance-list DVC pointer under configs/ names exactly the bytes the
+    enumerate tool writes from rocKE's catalog (md5 and size), so a catalog
+    change that does not refresh the pointers fails here, not silently."""
+    import hashlib
+
+    for path in _instance_lists(tmp_path):
+        pointer = _HERE.parent / "configs" / f"{path.name}.dvc"
+        text = pointer.read_text(encoding="utf-8")
+        data = path.read_bytes()
+        assert f"md5: {hashlib.md5(data).hexdigest()}" in text, pointer.name
+        assert f"size: {len(data)}" in text, pointer.name
+        assert f"path: {path.name}" in text, pointer.name
 
 
 def test_every_kernel_id_is_the_uuid5_of_its_instance_id():
