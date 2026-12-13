@@ -53,18 +53,18 @@ To speed up compile time, we instantiate the kernels into separate file. In this
 and group mode and at any query and key length, at head dims 32, 64, 96, 128,
 160, 192/128, 256 and 512. FP8 and MX (FP8 P; no scales, per-tensor, per-head,
 block or MX scales) run it at 64, 128, 192/128 and 256 for decode and the
-prefill calls listed below. It stages a whole K tile per
-trip in two LDS buffers: trip i reads one buffer while the TDM fills the other
-with tile i + 1; the 128-row tiles do the same for V. Two or more resident
-blocks a CU overlap one block's softmax with another's gemms, where
-`qr_tdm_sched` prefetches and schedules within one block.
+prefill calls listed below. It stages a whole K tile per trip in two LDS
+buffers: trip i reads one buffer while the TDM fills the other with tile i + 1;
+the 128-row tiles do the same for V. Two or more resident blocks a CU overlap
+one block's softmax with another's gemms, where `qr_tdm_sched` prefetches and
+schedules within one block.
 
 FP16/BF16 has up to three tiles (no 128-row one at d256 and d512). FP8 has the
 16-row and the 128-row one, and MX the 16-row one (all three at d192/128):
 
 | Q tile | queries |
 |---|---|
-| 16 rows | up to 16 rows (decode) |
+| 16 rows | up to 16 rows |
 | 64 rows | 17 to 127 rows, and masks with windows of fewer than 512 keys |
 | 128 rows | 128 rows or more; none for Q/K rows of 512 bytes or more (16-bit d256, d512) |
 
@@ -99,15 +99,15 @@ FP16/BF16 d64, d128 and d192/128 have four more kinds of tile for prefill:
   to 32 keys a batch on average.
 
 It supports masks at every data type, and sink tokens on the 16-row tiles and a
-head dim's last tile at FP16/BF16, and on the last (128-row) tile at FP8 and MX
-d192/128. FP16/BF16 also has LSE,
-logits soft cap, elementwise bias, ALiBi, dropout and group-mode
-`skip_min_seqlen_q` (dropout with LSE only and not on the 16-row tile; D192/V128
-has neither dropout nor ALiBi, D512 no dropout, soft cap or group skip); FP8 also
-has an elementwise bias. Bias, ALiBi, dropout, the soft cap and group skip run
-on a head dim's last (128-row, or where there is none 64-row) tile at any query
-length. V is row-major. FP16/BF16 takes any head dim up to the bucket's; FP8
-and MX take head dims of whole 8-element rows.
+head dim's last tile at FP16/BF16 (the packed-GQA instances also on the 64-row
+tile), and on the last (128-row) tile at FP8 and MX d192/128. FP16/BF16 also
+has LSE, logits soft cap, elementwise bias, ALiBi, dropout and group-mode
+`skip_min_seqlen_q` (dropout with LSE only and not on the 16-row tile;
+D192/V128 has neither dropout nor ALiBi, D512 no dropout, soft cap or group
+skip); FP8 also has an elementwise bias. Bias, ALiBi, dropout, the soft cap and
+group skip run on a head dim's last (128-row, or where there is none 64-row)
+tile at any query length. V is row-major. FP16/BF16 takes any head dim up to
+the bucket's; FP8 and MX take head dims of whole 8-element rows.
 
 It takes every FP16/BF16 forward call except d64, d128 and d192/128 plain
 prefill on the grids `qr_tdm_sched` takes (see "Scheduled TDM forward
@@ -128,14 +128,14 @@ For FP8 and MX the generated API tries its instances ahead of
     otherwise);
 - FP8 without scales or with per-tensor or per-head scales, where the 16-row
   tile does not take the call: calls with an elementwise bias; head dims below
-  the bucket's (such as d96 in the d128 bucket and d160 in the d256 one, where the build generates no
-  bucket of their own) and a sink logit (`sink_ptr`) without sink tokens, in
-  the d256 bucket both under a mask only; and unmasked calls and causal ones
-  without a window whose grid fills the CUs with 128-row query blocks: at d256
-  from 128 query rows and two blocks a CU on and, in batch mode with
-  per-tensor or per-head scales, at d128 from 128 rows and eight blocks a CU
-  with as many keys as query rows, at d64 from 2048 rows and eight blocks per
-  CU;
+  the bucket's (such as d96 in the d128 bucket and d160 in the d256 one, where
+  the build generates no bucket of their own) and a sink logit (`sink_ptr`)
+  without sink tokens, in the d256 bucket both under a mask only; and unmasked
+  calls and causal ones without a window whose grid fills the CUs with 128-row
+  query blocks: at d256 from 128 query rows and two blocks a CU on and, in
+  batch mode with per-tensor or per-head scales, at d128 from 128 rows and
+  eight blocks a CU with as many keys as query rows, at d64 from 2048 rows and
+  eight blocks a CU;
 - MX at d192/128 from 17 query rows on, except 128 rows or more on fewer than
   two 128-row query blocks a CU.
 
@@ -148,23 +148,21 @@ partial 8-element rows.
 
 On gfx125 the forward API runs `qr_tdm_pingpong`, `qr_tdm_sched`,
 `qr_tdm_fp8_sched` and, for FP8 and MX, `qr_tdm` (see the sections above and
-below). Dropout preserves the
-forward/backward Philox mapping and computes LSE from the undropped probability
-mass. Group skip compares the
-logical Q length with the threshold and leaves skipped outputs untouched. Batch
-dispatch reuses `skip=false` instances because the threshold only applies to
-group mode. All gfx125 receipts accept batch `skip_min_seqlen_q=true`; custom
-tune `filters.skip` applies only to group mode on this architecture.
+below). Dropout preserves the forward/backward Philox mapping and computes LSE
+from the undropped probability mass. Group skip compares the logical Q length
+with the threshold and leaves skipped outputs untouched. Batch dispatch reuses
+`skip=false` instances because the threshold only applies to group mode. All
+gfx125 receipts accept batch `skip_min_seqlen_q=true`; custom tune
+`filters.skip` applies only to group mode on this architecture.
 
 The forward inventories contain only TDM pipelines (and FP8's generic `qr`
 fallback for head dims of partial 8-element rows), with head buckets up to 512.
-D192/V128 generates no dropout or ALiBi. The logits
-soft cap with a bias is generated for the TDM pipelines (scale_s, the soft cap,
-then the bias). The split-KV/paged-KV APIs retain their separate inventories.
-The gfx125 FP16/BF16 inventory only includes dropout with LSE (`-lse=1`).
-D512 does not generate logits soft cap, dropout, or group skip instances; FP8
-and MX generate no logits soft cap, ALiBi, dropout or group skip, and MX no
-bias.
+D192/V128 generates no dropout or ALiBi. The logits soft cap with a bias is
+generated for the TDM pipelines (scale_s, the soft cap, then the bias). The
+split-KV/paged-KV APIs retain their separate inventories. The gfx125 FP16/BF16
+inventory only includes dropout with LSE (`-lse=1`). D512 does not generate
+logits soft cap, dropout, or group skip instances; FP8 and MX generate no
+logits soft cap, ALiBi, dropout or group skip, and MX no bias.
 
 ### Scheduled TDM forward pipeline
 
@@ -172,11 +170,10 @@ bias.
 The gfx125 forward inventories generate it for FP16/BF16 at D64/V64, D128/V128
 and D192/V128, with row-major V and optional masks and LSE, and without bias,
 dropout, logits soft cap, quantization or sink tokens. FP16/BF16 runs
-`qr_tdm_pingpong` by default; `qr_tdm_sched` takes prefill
-(`max_seqlen_q >= 128`) on the grids below. D64 and D192 split by the grid
-alone, in 128-row query blocks a CU
-(`batch * nhead_q * ceil(max_seqlen_q / 128)` over the CU count), the same in
-batch and group mode and under any mask:
+`qr_tdm_pingpong` by default; `qr_tdm_sched` takes prefill (`max_seqlen_q >=
+128`) on the grids below. D64 and D192 split by the grid alone, in 128-row
+query blocks a CU (`batch * nhead_q * ceil(max_seqlen_q / 128)` over the CU
+count), the same in batch and group mode and under any mask:
 
 | 128-row query blocks a CU | d64 | d192/128 |
 |---|---|---|
@@ -187,18 +184,17 @@ batch and group mode and under any mask:
 
 D128 keeps `qr_tdm_sched` on its mid-size grids. `qr_tdm_pingpong` takes
 batch-mode grids of fewer blocks than CUs, four blocks a CU or more with
-`max_seqlen_q >= 2048`, masks with windows of
-`window_size_left + window_size_right <= 256`, batch mode below 640 rows with
-two (batch, head) pairs a CU, and batch-mode masked GQA whose `nhead_q / nhead_k` is a multiple of 4 (no left
-window, or a causal window of 512 keys or more): on the queries of its 64-row
-tile (up to 256 rows and, below 640 rows, a last 128-row block of 64 rows or
-fewer) on any device, with at most 64 keys more than query rows, or 512 where
-that last 128-row block holds 64 rows or fewer; and on the other queries in
-head clusters where the
-device's cluster launch holds four workgroups. Calls outside the generated
-scope (fewer than 128 query rows, bias, dropout, soft cap, sink, group-mode
-skip, d128 with an O layout the async O store cannot address, other head dims)
-run `qr_tdm_pingpong`.
+`max_seqlen_q >= 2048`, masks with windows of `window_size_left +
+window_size_right <= 256`, batch mode below 640 rows with two (batch, head)
+pairs a CU, and batch-mode masked GQA whose `nhead_q / nhead_k` is a multiple
+of 4 (no left window, or a causal window of 512 keys or more): on the queries
+of its 64-row tile (up to 256 rows and, below 640 rows, a last 128-row block of
+64 rows or fewer) on any device, with at most 64 keys more than query rows, or
+512 where that last 128-row block holds 64 rows or fewer; and on the other
+queries in head clusters where the device's cluster launch holds four
+workgroups. Calls outside the generated scope (fewer than 128 query rows, bias,
+dropout, soft cap, sink, group-mode skip, d128 with an O layout the async O
+store cannot address, other head dims) run `qr_tdm_pingpong`.
 
 Generated `qr_tdm_sched` requires a null runtime `sink_ptr`; a sink logit falls
 back to `qr_tdm_pingpong`. This runtime pointer is independent of the
@@ -211,24 +207,24 @@ CU once with at least 2048 query rows (for D128 only without a sliding window).
 Every D64 tile of 128-key trips, the 64-by-128 one too, takes long key ranges
 only: in batch mode K of whole 128-key tiles without length pointers, in group
 mode 1024 keys a batch on average or more, and under a mask a top-left or
-bottom-right one without a right window and with no left window or one of 127
+bottom-right one without a right window and with no left window or one of 128
 keys or more. Otherwise (and in batch mode, which emits no 64-row scheduled
 tile), D64/V64 tries a 128-by-128 Q/K sequence tile and then a 128-by-64 tile;
-all D64 scheduled tiles use a compiler minimum-waves-per-EU hint of three. The launch
-API retains the historical `MinBlockPerCu` name; this hint does not establish
-achieved workgroup residency. Aligned batch K lengths use unpadded sequence
-traits; tails and group mode use padded traits. Every scheduled geometry forms
-row maxima by pairwise two-wide vector reductions (`PairLocalMax`); D64's
-128-by-64 tile places each next-stage LDS read before the current WMMA,
-preserving read counts and stage-tail waits. Generated D64/D128/D192 scheduled
-sources enable expert scheduling mode. D128/V128 uses a 128-by-128 Q/K sequence
-tile when its group-mode 64-by-128 tile does not apply (unsupported features fall
-through to `qr_tdm_pingpong`). D192 tries a 128-by-128 tile when
-average K length is at least 512, the Q grid fits within the CU count, logical
-length pointers are absent, and the mask is dense or square causal. Otherwise it
-uses a 128-by-64 tile. Group mode compares packed K length against 512 times the
-batch count; its square-causal check compares packed Q/K totals. When
-`max_seqlen_q` is below 128, `qr_tdm_pingpong` is used.
+all D64 scheduled tiles use a compiler minimum-waves-per-EU hint of three. The
+launch API retains the historical `MinBlockPerCu` name; this hint does not
+establish achieved workgroup residency. Aligned batch K lengths use unpadded
+sequence traits; tails and group mode use padded traits. Every scheduled
+geometry forms row maxima by pairwise two-wide vector reductions
+(`PairLocalMax`); D64's 128-by-64 tile places each next-stage LDS read before
+the current WMMA, preserving read counts and stage-tail waits. Generated
+D64/D128/D192 scheduled sources enable expert scheduling mode. D128/V128 uses a
+128-by-128 Q/K sequence tile when its group-mode 64-by-128 tile does not apply
+(unsupported features fall through to `qr_tdm_pingpong`). D192 tries a
+128-by-128 tile when average K length is at least 512, the Q grid fits within
+the CU count, logical length pointers are absent, and the mask is dense or
+square causal. Otherwise it uses a 128-by-64 tile. Group mode compares packed K
+length against 512 times the batch count; its square-causal check compares
+packed Q/K totals. When `max_seqlen_q` is below 128, `qr_tdm_pingpong` is used.
 
 WG indexing follows the existing shared kernel rules. For batch BHSD square
 causal attention with one V tile and no dropout, including top-left/bottom-right
@@ -272,9 +268,10 @@ product divisible by 32, MHA, uniform lengths, no dropout), in either layout, at
 every head dim and with or without LSE.
 
 The non-causal XCD path takes group mode too when the caller sets
-`fmha_fwd_args::uniform_seqlens` (the batches' query and key lengths about equal;
-the Python varlen API and the example runner set it when the longest lengths are
-within 1/8 of the means); otherwise group mode keeps the round-robin. The BHSD and general-grid XCD fallbacks
+`fmha_fwd_args::uniform_seqlens` (the batches' query and key lengths about
+equal; the Python varlen API and the example runner set it when the longest
+lengths are within 1/8 of the means); otherwise group mode keeps the
+round-robin. The BHSD and general-grid XCD fallbacks
 have the same logical head-major order. They retain separate batch-first and
 tile-first arithmetic forms because merging them measured slower in the early
 gfx1250 standalone experiment.
