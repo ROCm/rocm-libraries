@@ -78,6 +78,9 @@ loads) timed in the same process, interleaved, random data.
 
 ## Derived hot-loop schedule
 
+Which scheduling lever to use on each target, including the scheduler strategies and inline assembly:
+[scheduling.md](scheduling.md).
+
 `std.block.gemm`'s main loop takes `sched` (`"none"` default, `"auto"`, `"hotloop"`): `std.sched.hotloop` turns
 one K tile's instruction counts (MMAs and fragment loads per wave, global loads and LDS stores per thread) and the
 atom's `issue_cycles` into a `sched_group_barrier` pattern, one fenced schedule region per pipeline step. `"auto"`
