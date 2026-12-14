@@ -73,8 +73,8 @@ def check_positive(**knobs) -> None:
 
 
 def check_nchw_problem(p) -> None:
-    """The problem guards of the native-NCHW forward and dgrad families:
-    16-bit storage, one group, no dilation, stride 1 or 2."""
+    """The problem guards of every native-NCHW family: 16-bit storage, one
+    group, no dilation, stride 1 or 2."""
     if p.dtype not in DTYPES:
         raise ValueError(f"unsupported dtype {p.dtype!r} (16-bit storage only)")
     if p.groups != 1:

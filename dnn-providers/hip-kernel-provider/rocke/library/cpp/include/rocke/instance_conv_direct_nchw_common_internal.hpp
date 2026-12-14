@@ -8,7 +8,8 @@
  * The forward (conv_direct_nchw_fwd.cpp) and dgrad (conv_direct_nchw_dgrad.cpp)
  * ports use the same MFMA atom table, problem guards, tile / wave / chunk
  * checks and arch checks; the wgrad port (conv_direct_nchw_wgrad.cpp) shares
- * the masked-access offset and the halo load width. Most of it is host-side
+ * the problem guards, the operand-size bound, the masked-access offset and
+ * the halo load width. Most of it is host-side
  * spec validation and geometry; NchwStage (the twin of Python's
  * NchwStageEmitter) emits the IR the forward and dgrad builders share, in
  * Python's op order. Internal: not part of the public C API.
