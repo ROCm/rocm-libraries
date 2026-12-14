@@ -275,9 +275,11 @@ earlier arm that read the strides put it between +1.0% and +1.4%. With three sha
 the interval's upper bound is essentially k03's value (+1.20% against +1.21%) and its lower bound
 sits near k01 (-1.05%), so that row describes three shapes and gives no verdict on the body.
 Both shapes are accepted as residuals of this change, not passed (section 7). The persistent
-gain is concentrated at short sequence: the four 1K-2K shapes (g01, g02, g05, p01) are faster by
-about 8% to 10%, the long-sequence shapes (S >= 4096) are within about +-1%, and the shapes with
-a median above zero are p08 (+0.61%), p13 (+0.53%) and h01 (+0.19%), all inside the band.
+gain is concentrated in the four block_m 128 non-causal 1K-2K shapes (g01, g02, g05, p01), which
+are faster by about 8% to 10%. It is not a sequence-length effect: the causal 1K-2K shapes (p04,
+p06, p13) do not share the compiler schedule change behind it (section 4), and p13's median is
+above zero. The long-sequence shapes (S >= 4096) are within about +-1%, and the shapes with a
+median above zero are p08 (+0.61%), p13 (+0.53%) and h01 (+0.19%), all inside the band.
 
 **What the gfx942 persistent gain is made of.** The new body changes three things: it reads the
 strides, it forms the LDS-DMA destination per body, and it emits the D128 PV MFMAs in issue
@@ -291,11 +293,11 @@ worth about 0.7 points, from p04 (-0.7% to -4.6%), p06 (-0.9% to -5.7%) and p08 
 +0.5%); it gives back 1.1 to 1.5 points on g02 and g05. Most of it is p04 and p06, block_m 128
 causal kernels that run every softmax exp before the PV MFMAs in the baseline and in every arm
 without the PV order, so there the order adds an overlap the baseline never had; on p08 it gives
-back part of an overlap the address changes had removed (section 4). The 8-10% at 1K-2K (g01,
-g02, g05, p01) is in every arm, the strides alone included: at LLVM 22 the baseline's block_m 128
-non-causal persistent kernel runs all softmax exps before the PV MFMAs, and every changed kernel
-of those shapes overlaps them. So that part of the gain is a compiler schedule effect, not the
-effect of either body change. On the grid the same arms give: strides alone +0.74% [-0.21,
+back part of an overlap the address changes had removed (section 4). The 8-10% on the four
+block_m 128 non-causal 1K-2K shapes (g01, g02, g05, p01) is in every arm, the strides alone
+included: at LLVM 22 the baseline's block_m 128 non-causal persistent kernel runs all softmax exps
+before the PV MFMAs, and every changed kernel of those shapes overlaps them. So that part of the
+gain is a compiler schedule effect, not the effect of either body change. On the grid the same arms give: strides alone +0.74% [-0.21,
 +1.83], the scalar destination alone -0.08% [-0.99, +0.86], both +0.40% [-0.54, +1.51]; the PV
 order moves the grid by less than 0.1 point. Limits: LLVM 22 only, one 304-CU part, scratch
 versions of the harness in two jobs, and the same 30 shapes that chose the destination form and
@@ -410,7 +412,7 @@ cross-loaded arm were identical to what its own tree builds, on all 26 gfx950 sh
   - block_m 256 causal (p02, p08, p13, h01): the baseline overlaps the exps with the PV MFMAs;
     every changed arm moved every exp ahead of the PV MFMAs, and those shapes got slower.
   - block_m 128 non-causal (g01, g02, g05, p01): the baseline runs every exp first; every
-    changed arm overlaps them. This is the 8-10% gain at 1K-2K of section 3.2.
+    changed arm overlaps them. This is the 8-10% gain of these four shapes in section 3.2.
   - block_m 128 causal (p04, p06): the baseline and every arm without the PV order run every exp
     first.
   - block_m 256 non-causal (h02, h04, p03, p05, p07): overlapped in the baseline and in every arm.
@@ -727,7 +729,7 @@ Pass rule, point by point (the rule is below):
 | 1 numeric gate | pass in 7 of 7 runs; 22 of 22 cases |
 | 2 shipped bar per family | persistent pass in both seeds; grid fail (q15); KV-segment fail (q20K) |
 | 3 "persistent faster" | kept: -1.62% [-3.24, -0.40] and -1.61% [-3.21, -0.43], not the post-selection -3.50% |
-| 4 a lever's comment may claim a gain only with an upper bound below 0 | PV order: yes on the causal D128 persistent rows (it costs on the non-causal ones); per-row exception: no, no measured effect; scalar base: yes as registered, not with q20K; `k_major`: no evidence for a default |
+| 4 a lever shows a gain only with an upper bound below 0 | PV order: yes on the causal D128 persistent rows (it costs on the non-causal ones); per-row exception: no, no measured effect; scalar base: yes as registered, not with q20K; `k_major`: no evidence for a default |
 | 5 D and E diagnostic on q14G and q20K | q14G spills as expected; q20K does not |
 
 **gfx950 re-time, B against A** (26 selection shapes, after the per-row lazy-rescale change). The band is 1.00% in every
@@ -765,12 +767,13 @@ alone) and q20K (the scalar base and the PV order); why the stride addressing co
 64/8-head persistent shapes of gfx950, and why p12 moves between runs, was not isolated. They are
 accepted as residuals of this change, not passed.
 
-**What the PR may say.** "Not slower than the baseline" holds on held-out or re-timed shapes for the
-gfx942 persistent family and the gfx950 grid and KV-segment family only. It does not hold for the
-gfx942 grid family (q15) and KV-segment family (q20K), or the gfx950 persistent family (p09). The
-gfx942 "persistent faster" claim stays with the held-out interval (about -1.6%), not -3.50%. Not
-covered: sliding-window bodies (the harness has no window field), compilers other than LLVM 22,
-the 228-CU gfx942 part, and layouts other than BSHD (the shape file has `layouts: [bshd]` only).
+**What the results show.** "Not slower than the baseline" holds on held-out or re-timed shapes
+for the gfx942 persistent family and the gfx950 grid and KV-segment family only. It does not hold
+for the gfx942 grid family (q15) and KV-segment family (q20K), or the gfx950 persistent family
+(p09). The gfx942 persistent body's gain is the held-out interval (about -1.6%), not the
+post-selection -3.50%. Not covered: sliding-window bodies (the harness has no window field),
+compilers other than LLVM 22, the 228-CU gfx942 part, and layouts other than BSHD (the shape file
+has `layouts: [bshd]` only).
 
 **Design of the gfx942 held-out run** (fixed before the run, so the result is read against it and
 not against a rule chosen after seeing it).
@@ -864,17 +867,16 @@ python $HARN bar <each result>
 1. The numeric gate passes for every arm, before and after timing, in every run; otherwise stop.
 2. Run 1, both seeds, per stratum (persistent, grid, KV-segment; the `bar` default
    `--group-by body-layout`): the shipped bar, that is a geomean upper 95% bound below +1% and no
-   shape whose own 95% interval lies wholly above max(1%, A2/A p95). A pass lets this study and
-   the PR say "not slower than the baseline on held-out shapes"; a fail lists the failing shapes,
-   and the claims stay limited to the 30 shapes of section 3.2.
-3. The headline "the persistent body is faster" stays only if the persistent held-out upper
-   bound is below 0 in both seeds, and then the held-out interval is quoted, not the -3.50%.
-4. A body change's comment may claim a gain only where its pair ratio from run 2 has an upper
-   bound below 0: B/C for the PV issue order on the causal D128 persistent rows (q01, q02, q04,
-   q06, q08, q09), B/G for the per-row exception on q11G and q12G, B/D for the scalar base. An
-   interval across 0 means "no measured effect on held-out shapes", and the comment says so. An
-   F/B upper bound below 0 on the causal D128 rows is evidence for a `k_major` default; switching
-   it is a separate change (it keeps every kernel name while changing the code, so it needs a
+   shape whose own 95% interval lies wholly above max(1%, A2/A p95). A pass means "not slower
+   than the baseline on held-out shapes"; a fail lists the failing shapes, and the result stays
+   limited to the 30 shapes of section 3.2.
+3. "The persistent body is faster" holds only if the persistent held-out upper bound is below 0
+   in both seeds, and then the held-out interval is the result, not the -3.50%.
+4. A body change shows a gain only where its pair ratio from run 2 has an upper bound below 0:
+   B/C for the PV issue order on the causal D128 persistent rows (q01, q02, q04, q06, q08, q09),
+   B/G for the per-row exception on q11G and q12G, B/D for the scalar base. An interval across 0
+   means "no measured effect on held-out shapes". An F/B upper bound below 0 on the causal D128
+   rows is evidence for a `k_major` default; switching it is a separate change (it keeps every kernel name while changing the code, so it needs a
    golden re-bless and a check of every name-keyed cache).
 5. D and E are expected to spill to scratch on q14G and q20K (the per-row form on causal bf16
    D128), so their times there are diagnostic only. (Result: q14G spilled, q20K did not, so the
