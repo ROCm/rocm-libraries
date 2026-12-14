@@ -6146,7 +6146,9 @@ class KernelWriterAssembly(KernelWriter):
     # This branch could potentially be very far e.g. > SIMM16
     kStr += self.comment("after InitC, skip to end of prefetch last iter if numIter==0")
     # use positive offset only long jump
-    kStr += self.longBranchScc1(lastIterEnd, positiveOnly=True)
+    # The early exit bypasses the loop waits that retire the LDS loads from initC.
+    waitForLds = self.doShadowInit == 2 and kernel["LdsInitCVgprs"] and not self.useInitAccVgprOpt
+    kStr += self.longBranchScc1(lastIterEnd, positiveOnly=True, waitForLds=waitForLds)
 
     return kStr
 
@@ -6244,10 +6246,12 @@ class KernelWriterAssembly(KernelWriter):
   # Conditional branch to label when SCC == 1
   # Use when erroring out "invalid operand due to label > SIMM16"
   ##############################################################################
-  def longBranchScc1(self, label, positiveOnly=False, negativeOnly=False, tmpSgpr=None):
+  def longBranchScc1(self, label, positiveOnly=False, negativeOnly=False, tmpSgpr=None, waitForLds=False):
     kStr = ""
     noBranchLabel = self.getNamedLabelUnique("NoBranch")
     kStr += inst("s_cbranch_scc0 label_%s" % noBranchLabel, "Only branch on scc1")
+    if waitForLds:
+      kStr += inst("s_waitcnt", "lgkmcnt(0)", "wait for accumulator initialization")
     if positiveOnly:
       kStr += self.longBranchPositive(label, tmpSgpr)
     elif negativeOnly:

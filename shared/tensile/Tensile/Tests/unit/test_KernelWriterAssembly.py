@@ -29,10 +29,51 @@ from Tensile.Common import globalParameters
 import collections
 import inspect
 from types import SimpleNamespace
+import pytest
 
 class KernelDict(dict):
     def __getattr__(self, name):
         return self[name]
+
+@pytest.mark.parametrize("shadow_init, lds_init, skip_acc_init, expect_wait", [
+    (2, True, False, True),
+    (2, False, False, False),
+    (1, True, False, False),
+    (2, True, True, False),
+])
+def test_shadow_init_waits_for_lds_accumulators_on_early_exit(
+    shadow_init, lds_init, skip_acc_init, expect_wait
+):
+    kw = KernelWriterAssembly("", "")
+    kw.doShadowInit = shadow_init
+    kw.useInitAccVgprOpt = skip_acc_init
+    kw.unrollIncIsDepthU = False
+    kw.unrollIdx = 0
+    kw.indexChars = "IJKL"
+    kw.labels = {}
+    kw.sgprPool = RegisterPool(8, "s", defaultPreventOverflow=False, printRP=0)
+    kw.sgprPool.add(0, 8, "tmp")
+    kernel = {
+        "ProblemType": {"IndicesSummation": [3]},
+        "PrefetchGlobalRead": 2,
+        "SuppressNoLoadLoop": False,
+        "LdsInitCVgprs": lds_init,
+    }
+
+    asm = kw.closeShadowInit(kernel)
+
+    if expect_wait:
+        branch = next(line for line in asm.splitlines() if "s_cbranch_scc0" in line)
+        skip_label = branch.split()[1]
+        assert "s_waitcnt lgkmcnt(0)" in asm
+        assert (
+            asm.index(branch)
+            < asm.index("s_waitcnt lgkmcnt(0)")
+            < asm.index("s_setpc_b64")
+            < asm.index(f"{skip_label}:")
+        )
+    else:
+        assert "s_waitcnt" not in asm
 
 def test_gfx12_compatibility_checks_do_not_apply_to_future_isa():
     kw = KernelWriterAssembly("","")
