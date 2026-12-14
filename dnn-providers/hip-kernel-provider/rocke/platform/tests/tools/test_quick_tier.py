@@ -22,11 +22,13 @@ from __future__ import annotations
 
 import dataclasses
 import re
+import subprocess
 import sys
 from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
+from rocke.assets import platform_root
 from rocke.tests.ctest_listing import (
     PROVIDER_CTEST_SUBDIR,
     configure_installed_ctest,
@@ -262,6 +264,43 @@ def test_the_windows_registration_leaves_out_its_non_windows_entries(
     for not_on_windows in ("rocke_library_gdn_pytest", "rocke_engine_modules_check"):
         assert not_on_windows in linux
         assert not_on_windows not in windows
+
+
+_WINDOWS_UNTIMED_ENTRIES = (
+    platform_root() / "tests" / "cmake" / "WindowsUntimedEntries.cmake"
+)
+
+
+@pytest.mark.parametrize("register_untimed", ["OFF", "ON"])
+def test_a_windows_host_can_register_its_untimed_entries_to_time_them(
+    build_programs: None, tmp_path: Path, register_untimed: str
+) -> None:
+    """A Windows configure leaves out the entries with no Windows time, and
+    ROCKE_REGISTER_WINDOWS_UNTIMED_ENTRIES=ON registers them, so a Windows host
+    can run one and record its first time."""
+    script = tmp_path / "registers.cmake"
+    script.write_text(
+        # A script has no project policies; the file's if() uses IN_LIST.
+        "cmake_policy(SET CMP0057 NEW)\n"
+        "set(WIN32 ON)\n"
+        f'include("{_WINDOWS_UNTIMED_ENTRIES.as_posix()}")\n'
+        "list(GET ROCKE_WINDOWS_UNTIMED_ENTRIES 0 untimed)\n"
+        "rocke_registers_installed_entry(registered ${untimed})\n"
+        'message(STATUS "registered=${registered}")\n'
+    )
+    configured = subprocess.run(
+        [
+            "cmake",
+            f"-DROCKE_REGISTER_WINDOWS_UNTIMED_ENTRIES={register_untimed}",
+            "-P",
+            str(script),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    expected = "TRUE" if register_untimed == "ON" else "FALSE"
+    assert f"registered={expected}" in configured.stdout, configured.stdout
 
 
 def test_a_new_untimed_entry_is_found_beyond_the_known_gaps(

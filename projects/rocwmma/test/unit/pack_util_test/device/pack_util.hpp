@@ -45,10 +45,10 @@ namespace rocwmma
 
         auto res = make_vector_sequence<DataT, VecSize>();
 
-        static_for<0, VecSize, 1>([&](auto&& Idx) {
-            constexpr uint32_t i = decay_t<decltype(Idx)>::value;
-            err |= !PACK_UTIL_EXPECT_EQ((get<i>(res)), static_cast<DataT>(i));
-        });
+        for(uint32_t i = 0; i < VecSize; ++i)
+        {
+            err |= !PACK_UTIL_EXPECT_EQ((res[i]), static_cast<DataT>(i));
+        }
 
         return err;
     }
@@ -80,15 +80,15 @@ namespace rocwmma
             err |= !PACK_UTIL_EXPECT_EQ(
                 (std::is_same_v<decltype(paddedData), VecT<PackedT, VecSize>>), true);
 
-            static_for<0, VecSize, 1>([&](auto&& Idx) {
-                constexpr uint32_t i = decay_t<decltype(Idx)>::value;
+            for(uint32_t i = 0; i < VecSize; ++i)
+            {
 
-                auto value = get<i>(paddedData);
+                auto value = paddedData[i];
 
                 // unpadded data is at idx 0 in the padded data by default
                 err |= !PACK_UTIL_EXPECT_EQ(*reinterpret_cast<DataT*>(&value),
                                             static_cast<DataT>((float)i));
-            });
+            }
         }
 
         return err;
@@ -122,13 +122,13 @@ namespace rocwmma
             err |= !PACK_UTIL_EXPECT_EQ(
                 (std::is_same_v<decltype(paddedData), VecT<PackedT, VecSize>>), true);
 
-            static_for<0, VecSize, 1>([&](auto&& Idx) {
-                constexpr uint32_t i = decay_t<decltype(Idx)>::value;
+            for(uint32_t i = 0; i < VecSize; ++i)
+            {
 
-                PackedT value = get<i>(paddedData);
+                PackedT value = paddedData[i];
                 err |= !PACK_UTIL_EXPECT_EQ(*(reinterpret_cast<UnpackedT*>(&value) + 1u),
                                             static_cast<UnpackedT>(i));
-            });
+            }
         }
 
         return err;
@@ -158,10 +158,10 @@ namespace rocwmma
         {
             auto res = make_vector<PackedT, VecSize>(0);
 
-            static_for<0, VecSize, 1>([&](auto&& Idx) {
-                constexpr uint32_t i                          = decay_t<decltype(Idx)>::value;
-                *reinterpret_cast<UnpackedT*>(&(get<i>(res))) = static_cast<UnpackedT>((float)i);
-            });
+            for(uint32_t i = 0; i < VecSize; ++i)
+            {
+                *reinterpret_cast<UnpackedT*>(&(res[i])) = static_cast<UnpackedT>((float)i);
+            }
 
             auto unpaddedData = PackUtil::unpad(res);
             err |= !PACK_UTIL_EXPECT_EQ(
@@ -196,11 +196,11 @@ namespace rocwmma
         {
             auto res = make_vector<PackedT, VecSize>(0);
 
-            static_for<0, VecSize, 1>([&](auto&& Idx) {
-                constexpr uint32_t i = decay_t<decltype(Idx)>::value;
-                *(reinterpret_cast<UnpackedT*>(&(get<i>(res))) + 1)
+            for(uint32_t i = 0; i < VecSize; ++i)
+            {
+                *(reinterpret_cast<UnpackedT*>(&(res[i])) + 1)
                     = static_cast<UnpackedT>((float)i);
-            });
+            }
 
             auto unpaddedData = PackUtil::template unpad<1>(res);
             err |= !PACK_UTIL_EXPECT_EQ(
@@ -303,15 +303,15 @@ namespace rocwmma
                 auto paddedData = PackUtil::paddedPack(res);
                 err |= !std::is_same_v<decltype(paddedData), VecT<PackedT, VecSize>>;
 
-                static_for<0, VecSize, 1>([&](auto&& Idx) {
-                    constexpr uint32_t i = decay_t<decltype(Idx)>::value;
+                for(uint32_t i = 0; i < VecSize; ++i)
+                {
 
-                    auto value = get<i>(paddedData);
+                    auto value = paddedData[i];
 
                     // unpadded data is at idx 0 in the padded data by default
                     err |= !PACK_UTIL_EXPECT_EQ(*reinterpret_cast<DataT*>(&value),
                                                 static_cast<DataT>((float)i));
-                });
+                }
             }
         }
 
