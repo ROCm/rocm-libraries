@@ -1264,9 +1264,12 @@ hipblasStatus_t hipblasLtMatrixLayoutGetAttribute(hipblasLtMatrixLayout_t       
  *  ``HIP_R_32F`` with ``HIPBLAS_COMPUTE_32F``, ``HIPBLAS_COMPUTE_32F_FAST_TF32``,
  *  or ``HIPBLAS_COMPUTE_32F_EMULATED_FIXEDPOINT``, and ``HIP_R_64F`` with
  *  ``HIPBLAS_COMPUTE_64F`` or ``HIPBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT``.
- *  For these compute types, pairing a different real scale type returns
- *  ``HIPBLAS_STATUS_INVALID_VALUE`` from \ref hipblasLtMatmulAlgoGetHeuristic
- *  and \ref hipblasLtMatmul. For INT8 inputs, this check does not reject
+ *  For these compute types, \ref hipblasLtMatmulAlgoGetHeuristic and
+ *  \ref hipblasLtMatmul return ``HIPBLAS_STATUS_INVALID_VALUE`` for other
+ *  real scale types, with exceptions.
+ *  For compatibility, this check does not reject ``HIP_R_16F`` with
+ *  ``HIPBLAS_COMPUTE_32F``; this does not establish support for half-precision
+ *  alpha and beta with FP32 compute. For INT8 inputs, this check also allows
  *  ``HIP_R_32I`` with ``HIPBLAS_COMPUTE_32F`` and does not check the scale for
  *  fast TF32 or emulated FP32. Both functions also return
  *  ``HIPBLAS_STATUS_INVALID_VALUE`` for a scale type of

@@ -494,7 +494,8 @@ TEST(pre_checkin_real_scale_type, HeuristicRejectsMisreadHostScalars)
     };
     const Case cases[]{
         {HIPBLAS_COMPUTE_16F, HIP_R_16F, HIP_R_16F, {HIP_R_64F, HIP_R_32I}},
-        {HIPBLAS_COMPUTE_32F, HIP_R_32F, HIP_R_32F, {HIP_R_16F, HIP_R_64F, HIP_R_32I}},
+        {HIPBLAS_COMPUTE_32F, HIP_R_32F, HIP_R_32F, {HIP_R_64F, HIP_R_32I}},
+        {HIPBLAS_COMPUTE_32F, HIP_R_8I, HIP_R_8I, {HIP_R_64F}},
         {HIPBLAS_COMPUTE_32F_FAST_TF32, HIP_R_32F, HIP_R_32F, {HIP_R_16F, HIP_R_64F, HIP_R_32I}},
         {HIPBLAS_COMPUTE_32F_EMULATED_FIXEDPOINT,
          HIP_R_32F,
@@ -533,25 +534,33 @@ TEST(pre_checkin_real_scale_type, HeuristicKeepsMixedPairs)
     struct Case
     {
         hipblasComputeType_t compute;
-        hipDataType          matrix;
+        hipDataType          input;
+        hipDataType          output;
         hipDataType          scale;
     };
     hipblaslt_local_handle     handle;
     hipblaslt_local_preference preference;
     constexpr int              n = 64;
-    for(const auto& tc : {Case{HIPBLAS_COMPUTE_32F, HIP_R_16F, HIP_R_32F},
-                          Case{HIPBLAS_COMPUTE_16F, HIP_R_16F, HIP_R_32F},
-                          Case{HIPBLAS_COMPUTE_32I, HIP_R_8I, HIP_R_32F},
-                          Case{HIPBLAS_COMPUTE_32F, HIP_R_8I, HIP_R_32I}})
+    const Case                 cases[]{
+        {HIPBLAS_COMPUTE_32F, HIP_R_16F, HIP_R_16F, HIP_R_32F},
+        // rocBLAS FP16 inputs with FP32 compute can use either output type.
+        {HIPBLAS_COMPUTE_32F, HIP_R_16F, HIP_R_16F, HIP_R_16F},
+        {HIPBLAS_COMPUTE_32F, HIP_R_16F, HIP_R_32F, HIP_R_16F},
+        {HIPBLAS_COMPUTE_16F, HIP_R_16F, HIP_R_16F, HIP_R_32F},
+        {HIPBLAS_COMPUTE_32I, HIP_R_8I, HIP_R_8I, HIP_R_32F},
+        {HIPBLAS_COMPUTE_32F, HIP_R_8I, HIP_R_8I, HIP_R_32I},
+    };
+    for(const auto& tc : cases)
     {
-        SCOPED_TRACE(::testing::Message() << "compute=" << tc.compute << " scale=" << tc.scale);
+        SCOPED_TRACE(::testing::Message() << "compute=" << tc.compute << " input=" << tc.input
+                                          << " output=" << tc.output << " scale=" << tc.scale);
         hipblaslt_local_matmul_descr     desc(HIPBLAS_OP_T, HIPBLAS_OP_N, tc.compute, tc.scale);
-        hipblaslt_local_matrix_layout    layout(n, n, n, tc.matrix);
+        hipblaslt_local_matrix_layout    ab(n, n, n, tc.input), cd(n, n, n, tc.output);
         hipblasLtMatmulHeuristicResult_t result{};
         int                              count = -1;
         // Test the status, not kernel availability or arithmetic for the deferred pairs.
         EXPECT_EQ(hipblasLtMatmulAlgoGetHeuristic(
-                      handle, desc, layout, layout, layout, layout, preference, 1, &result, &count),
+                      handle, desc, ab, ab, cd, cd, preference, 1, &result, &count),
                   HIPBLAS_STATUS_SUCCESS);
     }
 }

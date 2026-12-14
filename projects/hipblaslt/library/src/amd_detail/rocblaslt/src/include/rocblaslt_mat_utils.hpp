@@ -212,8 +212,11 @@ inline rocblaslt_status validateMatmulScaleType(const rocblaslt_matmul_desc desc
             return rocblaslt_status_continue;
         break;
     case rocblaslt_compute_f32:
+        // Defer rejecting FP16 scales: rocBLAS declares them for FP16 inputs
+        // but supplies float host scalars. Keep the pair unchanged for all inputs.
         // Existing INT8 solutions can consume INT32 scalars with FP32 compute.
-        if(scale_type == HIP_R_32F || (a_type == HIP_R_8I && scale_type == HIP_R_32I))
+        if(scale_type == HIP_R_32F || scale_type == HIP_R_16F
+           || (a_type == HIP_R_8I && scale_type == HIP_R_32I))
             return rocblaslt_status_continue;
         break;
     case rocblaslt_compute_f32_fast_xf32:
