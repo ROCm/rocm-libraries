@@ -538,22 +538,37 @@ TEST_P(QrTdmSchedGenericForward, GeneratedCausalD128M256FullReference)
             inp.score_scale     = args.scale_s;
             if(ql > 32768)
             {
-                inp.sampled_query_rows = {0,     63,    64,    127,   128,   191,   192,
-                                          255,   256,   257,   273,   290,   319,   320,
-                                          341,   358,   383,   384,   447,   448,   511,
-                                          32831, 32832, 32959, 32960, 33023};
+                inp.sampled_query_rows = {0,   63,  64,  127,   128,   191,   192,   255,  256,
+                                          257, 273, 290, 319,   320,   341,   358,   383,  384,
+                                          447, 448, 511, 32831, 32832, 32959, 32960, 33023};
             }
             else if(ql == 32768)
             {
-                inp.sampled_query_rows = {0,   1,   15,  16,    34,    63,    64,    85,
-                                          102, 127, 128, 191,   192,   255,   256,   32575,
-                                          32576, 32703, 32704, 32767};
+                inp.sampled_query_rows = {0,   1,     15,    16,    34,    63,   64,
+                                          85,  102,   127,   128,   191,   192,  255,
+                                          256, 32575, 32576, 32703, 32704, 32767};
             }
             else
             {
-                inp.sampled_query_rows = {0,     1,     17,    34,    63,    64,   85,
-                                          102,   127,   128,   191,   192,   255,  256,
-                                          16191, 16192, 16319, 16320, 16383};
+                inp.sampled_query_rows = {0,
+                                          1,
+                                          17,
+                                          34,
+                                          63,
+                                          64,
+                                          85,
+                                          102,
+                                          127,
+                                          128,
+                                          191,
+                                          192,
+                                          255,
+                                          256,
+                                          16191,
+                                          16192,
+                                          16319,
+                                          16320,
+                                          16383};
             }
             const int64_t align = (mask == mask_enum::mask_bottom_right) ? int64_t(kl) - ql : 0;
             inp.is_masked       = [mask, align](std::size_t qr, std::size_t kc) {

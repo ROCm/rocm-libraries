@@ -379,23 +379,23 @@ struct M256Config
                                     false,
                                     false>;
     template <bool StoreLse>
-    using ProblemOf = BlockFmhaPipelineProblem<T,
-                                               T,
-                                               T,
-                                               float,
-                                               float,
-                                               T,
-                                               std::uint8_t,
-                                               float,
-                                               T,
-                                               float,
-                                               T,
-                                               Shape,
-                                               false,
-                                               ComposedAttention<0, CK_TILE_FMHA_FWD_FAST_EXP2>,
-                                               SimplifiedGenericAttentionMask<false>,
-                                               false,
-                                               TraitsOf<StoreLse>>;
+    using ProblemOf    = BlockFmhaPipelineProblem<T,
+                                                  T,
+                                                  T,
+                                                  float,
+                                                  float,
+                                                  T,
+                                                  std::uint8_t,
+                                                  float,
+                                                  T,
+                                                  float,
+                                                  T,
+                                                  Shape,
+                                                  false,
+                                                  ComposedAttention<0, CK_TILE_FMHA_FWD_FAST_EXP2>,
+                                                  SimplifiedGenericAttentionMask<false>,
+                                                  false,
+                                                  TraitsOf<StoreLse>>;
     using Traits       = TraitsOf<true>;
     using Problem      = ProblemOf<true>;
     using NoLseProblem = ProblemOf<false>;
@@ -515,9 +515,9 @@ TYPED_TEST(QrTdmSchedM256Config, EightWaveThreeSlotLdsAndPolicyContract)
     using SimplifiedMaskedProblem = MaskProblem<Problem, SimplifiedGenericAttentionMask<true>>;
     using SimplifiedMaskedNoLseProblem =
         MaskProblem<NoLseProblem, SimplifiedGenericAttentionMask<true>>;
-    using GenericCausalProblem    = MaskProblem<Problem, GenericAttentionMask<true, false>>;
-    using GenericWindowProblem    = MaskProblem<Problem, GenericAttentionMask<true, true>>;
-    using GenericUnmaskedProblem  = MaskProblem<Problem, GenericAttentionMask<false, false>>;
+    using GenericCausalProblem   = MaskProblem<Problem, GenericAttentionMask<true, false>>;
+    using GenericWindowProblem   = MaskProblem<Problem, GenericAttentionMask<true, true>>;
+    using GenericUnmaskedProblem = MaskProblem<Problem, GenericAttentionMask<false, false>>;
     using GenericUnmaskedNoLseProblem =
         MaskProblem<NoLseProblem, GenericAttentionMask<false, false>>;
     static_assert(!GenericUnmaskedProblem::FmhaMask::IsMasking);
@@ -528,10 +528,8 @@ TYPED_TEST(QrTdmSchedM256Config, EightWaveThreeSlotLdsAndPolicyContract)
     static_assert(P::template UseM256UnifiedUnroll3<GenericUnmaskedNoLseProblem>());
     static_assert(P::template UseCombinedPvQkKBase<GenericUnmaskedNoLseProblem>());
     EXPECT_TRUE((P::template IsSupportedProblem<GenericUnmaskedProblem>()));
-    EXPECT_EQ((P::template UseM256UnifiedUnroll3<GenericUnmaskedProblem>()),
-              kExpectUnifiedWithLse);
-    EXPECT_EQ((P::template UseCombinedPvQkKBase<GenericUnmaskedProblem>()),
-              kExpectUnifiedWithLse);
+    EXPECT_EQ((P::template UseM256UnifiedUnroll3<GenericUnmaskedProblem>()), kExpectUnifiedWithLse);
+    EXPECT_EQ((P::template UseCombinedPvQkKBase<GenericUnmaskedProblem>()), kExpectUnifiedWithLse);
     EXPECT_TRUE((P::template UseM256UnifiedUnroll3<GenericUnmaskedNoLseProblem>()));
     EXPECT_TRUE((P::template UseCombinedPvQkKBase<GenericUnmaskedNoLseProblem>()));
     EXPECT_TRUE((P::template IsSupportedProblem<SimplifiedMaskedProblem>()));

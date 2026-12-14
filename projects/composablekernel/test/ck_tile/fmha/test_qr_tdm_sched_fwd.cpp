@@ -3624,16 +3624,16 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, D128M256ThreeSlotDenseDispatchAndRingLoops)
                 lse_dev.FromDevice(lse_data.data());
             const auto o_float = Decode(o);
             reference::Sequence ref_seq;
-            ref_seq.q                  = q_layout.View(q_float, 0);
-            ref_seq.k                  = k_layout.View(k_float, 0);
-            ref_seq.v                  = v_layout.View(v_float, 0);
-            ref_seq.query_length       = 300;
-            ref_seq.key_length         = 16513;
-            ref_seq.query_heads        = kHeadsQ;
-            ref_seq.kv_heads           = kHeadsK;
-            ref_seq.query_dimension    = kDim;
-            ref_seq.value_dimension    = kDim;
-            ref_seq.score_scale        = args.scale_s;
+            ref_seq.q               = q_layout.View(q_float, 0);
+            ref_seq.k               = k_layout.View(k_float, 0);
+            ref_seq.v               = v_layout.View(v_float, 0);
+            ref_seq.query_length    = 300;
+            ref_seq.key_length      = 16513;
+            ref_seq.query_heads     = kHeadsQ;
+            ref_seq.kv_heads        = kHeadsK;
+            ref_seq.query_dimension = kDim;
+            ref_seq.value_dimension = kDim;
+            ref_seq.score_scale     = args.scale_s;
             // Sample every warp 0..7 (q_local = m_iter * 128 + warp_id * 16 + lane_row),
             // explicitly covering both PhaseBarrier LO/HI boundaries at 63/64 and 191/192
             // (warp 3 vs warp 4) plus the partial second M256 tile (256..299).
@@ -3882,9 +3882,23 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, D128M256ThreeSlotDenseDispatchAndRingLoops)
         // Sample across both the 4 full 256-WG packed waves (tiles 0..63) and the 16-WG partial
         // tail wave (tile 64, rows 16384..16499), including PhaseBarrier LO/HI split boundaries
         // (63/64 and 191/192 -> warps 3 and 4).
-        input.sampled_query_rows = {
-            0, 48, 63, 64, 80, 127, 128, 191, 192, 255, 256, 8192, 16128, 16383, 16384, 16450,
-            16499};
+        input.sampled_query_rows = {0,
+                                    48,
+                                    63,
+                                    64,
+                                    80,
+                                    127,
+                                    128,
+                                    191,
+                                    192,
+                                    255,
+                                    256,
+                                    8192,
+                                    16128,
+                                    16383,
+                                    16384,
+                                    16450,
+                                    16499};
         const std::vector<reference::Sequence> ref_seqs{std::move(input)};
         reference::Output out{o_layout.View(o_float, 0), std::nullopt};
         if(lse)
@@ -4019,10 +4033,10 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, D128M256ThreeSlotMaskedCausalAndSwaDispatch)
                 const auto column = static_cast<int64_t>(key);
                 return (win_left >= 0 && column < center - win_left) || column > center;
             };
-            ref_seq.sampled_query_rows = {
-                0,     17,    34,    63,    64,    85,    102,   127,   128,
-                191,   192,   255,   256,   511,   16383, 16384, 16447, 16448,
-                16512, 32512, 32575, 32576, 32703, 32704, 32767};
+            ref_seq.sampled_query_rows = {0,     17,    34,    63,    64,    85,    102,
+                                          127,   128,   191,   192,   255,   256,   511,
+                                          16383, 16384, 16447, 16448, 16512, 32512, 32575,
+                                          32576, 32703, 32704, 32767};
             const std::vector<reference::Sequence> ref_seqs{ref_seq};
             const auto expected = reference::Compute(ref_seqs);
             reference::Output out{o_layout.View(o_float, 0), std::nullopt};
@@ -4115,8 +4129,8 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, D128M256ThreeSlotMaskedCausalAndSwaDispatch)
         ref_seq.value_dimension    = kDim;
         ref_seq.score_scale        = args.scale_s;
         ref_seq.is_masked          = [](std::size_t qr, std::size_t kc) { return kc > qr; };
-        ref_seq.sampled_query_rows = {0,     1,     17,    34,    63,    64,    85,    102,
-                                      127,   128,   191,   192,   255,   256,   16384, 16447,
+        ref_seq.sampled_query_rows = {0,     1,     17,    34,    63,    64,   85,    102,
+                                      127,   128,   191,   192,   255,   256,  16384, 16447,
                                       16448, 32575, 32576, 32703, 32704, 32767};
         reference::Output out{q_layout.View(o_f, 0), lse_layout.View(lse_data, 0)};
         const auto expected = reference::Compute({ref_seq});
@@ -4250,11 +4264,10 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, D128M256ThreeSlotMaskedCausalAndSwaDispatch)
                     // Sample warps 0..7 and both LO/HI split boundaries (63/64 and 191/192) on
                     // tile 0, full active-left-window tile 256 (rows 65536..65791), and partial
                     // tail tile 507 (rows 129792..129999).
-                    input.sampled_query_rows = {0,      63,     64,     127,    128,    191,
-                                                192,    255,    256,    65536,  65553,  65570,
-                                                65599,  65600,  65621,  65638,  65663,  65664,
-                                                65727,  65728,  65791,  129744, 129792, 129855,
-                                                129856, 129983, 129984, 129999};
+                    input.sampled_query_rows = {
+                        0,     63,     64,     127,    128,    191,    192,    255,   256,   65536,
+                        65553, 65570,  65599,  65600,  65621,  65638,  65663,  65664, 65727, 65728,
+                        65791, 129744, 129792, 129855, 129856, 129983, 129984, 129999};
                 }
                 ref_seqs.push_back(std::move(input));
                 reference::Output out{

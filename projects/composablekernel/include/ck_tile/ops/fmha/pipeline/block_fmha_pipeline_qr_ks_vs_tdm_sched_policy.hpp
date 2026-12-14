@@ -248,19 +248,16 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
         constexpr index_t kHalfWaves = Geometry::kWaves / 2;
         __builtin_amdgcn_sched_barrier(0);
 #if defined(__HIP_DEVICE_COMPILE__) && defined(__gfx125__)
-#define CK_TILE_FMHA_M256_PHASE_BARRIER_ASM(CMP_OP) \
-    asm volatile(CMP_OP " %0, %1\n"                 \
-                 "s_cbranch_scc0 1f\n"              \
-                 "s_wait_tensorcnt %2\n"            \
-                 "s_wait_dscnt %3\n"                \
-                 "s_barrier_signal -1\n"            \
-                 "s_barrier_wait -1\n"              \
-                 "1:\n"                             \
-                 :                                  \
-                 : "s"(warp_id.value_),             \
-                   "n"(kHalfWaves),                 \
-                   "n"(TensorCnt),                  \
-                   "n"(DsCnt)                       \
+#define CK_TILE_FMHA_M256_PHASE_BARRIER_ASM(CMP_OP)                                 \
+    asm volatile(CMP_OP " %0, %1\n"                                                 \
+                        "s_cbranch_scc0 1f\n"                                       \
+                        "s_wait_tensorcnt %2\n"                                     \
+                        "s_wait_dscnt %3\n"                                         \
+                        "s_barrier_signal -1\n"                                     \
+                        "s_barrier_wait -1\n"                                       \
+                        "1:\n"                                                      \
+                 :                                                                  \
+                 : "s"(warp_id.value_), "n"(kHalfWaves), "n"(TensorCnt), "n"(DsCnt) \
                  : "scc", "memory")
         if constexpr(High)
             CK_TILE_FMHA_M256_PHASE_BARRIER_ASM("s_cmp_ge_i32");
@@ -401,9 +398,8 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
         // Reduce the per-lane VGPR check to a wave-uniform scalar via ballot so non-NDEBUG
         // device builds do not inject a divergent exit branch under
         // -structurizecfg-skip-uniform-regions.
-        assert(__builtin_amdgcn_readfirstlane(
-                   __builtin_amdgcn_ballot_w32((pv_k0.byte_address & kPvK0InvalidBitsMask) != 0u)) ==
-               0u);
+        assert(__builtin_amdgcn_readfirstlane(__builtin_amdgcn_ballot_w32(
+                   (pv_k0.byte_address & kPvK0InvalidBitsMask) != 0u)) == 0u);
 #endif
 #if defined(__HIP_DEVICE_COMPILE__)
         __builtin_assume((pv_k0.byte_address & kPvK0InvalidBitsMask) == 0u);

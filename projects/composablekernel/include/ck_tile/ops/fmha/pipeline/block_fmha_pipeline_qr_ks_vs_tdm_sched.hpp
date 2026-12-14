@@ -1289,11 +1289,10 @@ struct BlockFmhaPipelineQRKSVSTdmSched
         auto q_dram_window = make_tile_window(
             q_dram_block_window_tmp, Policy::template MakeQDramTileDistribution<Problem>());
 
-        KDataType* k_slots[3]         = {static_cast<KDataType* __restrict__>(smem_ptrk0),
-                                         static_cast<KDataType* __restrict__>(smem_ptrk1),
-                                         static_cast<KDataType* __restrict__>(smem_ptrk2)};
-        assert(((reinterpret_cast<uintptr_t>(smem_ptrk0) |
-                 reinterpret_cast<uintptr_t>(smem_ptrk1) |
+        KDataType* k_slots[3] = {static_cast<KDataType* __restrict__>(smem_ptrk0),
+                                 static_cast<KDataType* __restrict__>(smem_ptrk1),
+                                 static_cast<KDataType* __restrict__>(smem_ptrk2)};
+        assert(((reinterpret_cast<uintptr_t>(smem_ptrk0) | reinterpret_cast<uintptr_t>(smem_ptrk1) |
                  reinterpret_cast<uintptr_t>(smem_ptrk2)) &
                 (Policy::kKVectorByteAlignment - 1u)) == 0u);
         VDataType* v_slots[3]         = {static_cast<VDataType* __restrict__>(smem_ptrv0),
@@ -1638,11 +1637,9 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                 constexpr index_t kSlotCurr  = decltype(slot_curr_c)::value;
                 constexpr index_t kSlotNext  = (kSlotCurr + 1) % 3;
                 constexpr index_t kSlotNext2 = (kSlotCurr + 2) % 3;
-                KDataType* const k_curr_ptr =
-                    (kSlotCurr == 0) ? k_ptr_at(0u) : k_slots[kSlotCurr];
-                VDataType* const v_curr_ptr = v_slots[kSlotCurr];
-                KDataType* const k_next_ptr =
-                    (kSlotNext == 0) ? k_ptr_at(0u) : k_slots[kSlotNext];
+                KDataType* const k_curr_ptr  = (kSlotCurr == 0) ? k_ptr_at(0u) : k_slots[kSlotCurr];
+                VDataType* const v_curr_ptr  = v_slots[kSlotCurr];
+                KDataType* const k_next_ptr  = (kSlotNext == 0) ? k_ptr_at(0u) : k_slots[kSlotNext];
                 KDataType* const k_next2_ptr = k_slots[kSlotNext2];
                 VDataType* const v_next2_ptr = v_slots[kSlotNext2];
 
