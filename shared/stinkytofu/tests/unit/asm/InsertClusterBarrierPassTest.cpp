@@ -3322,7 +3322,7 @@ TEST_F(InsertClusterBarrierPassTest, SplitWaveLoopPostsSignalOnlyOnWave0Copy) {
 // The labels the pass inserts are named from the input alone, so the same
 // kernel always gives the same assembly text. A random suffix made builds
 // irreproducible and codegen comparisons flaky. A label already in the
-// function holds the first serial a run would hand out, so the numbering has to
+// function holds the first number a run would hand out, so the numbering has to
 // start past it; a second run on the same function has to do the same.
 TEST_F(InsertClusterBarrierPassTest, InsertedLabelNamesAreDeterministic) {
     auto buildAndRun = [&]() {

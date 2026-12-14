@@ -19,8 +19,8 @@ The cluster handshake uses signal/wait pairs at two scopes:
 - **Workgroup scope**: `s_barrier_signal -1` / `s_barrier_wait -1`
 - **Cluster scope**: `s_barrier_signal -3` / `s_barrier_wait -3`
 
-`<N>` in the emitted labels is a serial number. Each run of the pass numbers
-its labels from one past the highest serial already in the function, so the
+`<N>` in the emitted labels is a number. Each run of the pass numbers
+its labels from one past the highest number already in the function, so the
 same input always gets the same labels and a second run cannot collide with the
 first. Labels only have to be unique within the function, because each kernel
 is assembled on its own. Only the first wave (`WaveIdx == 0`) executes the
