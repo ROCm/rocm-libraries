@@ -13,10 +13,10 @@ along index 0. Each pointer-array batch and each grouped gemm takes whole
 workgroups, so the batch or gemm is found once per workgroup in scalar code.
 
 Each thread sums the GSU slices of the workspace W for its elements, then runs
-the epilogue. A PostGSU<G> kernel below GlobalSplitUPGR loads G slices and
-relies on the buffer range check to read zero past the runtime gsu; the
-GlobalSplitUPGR kernel reloads G slices at a time while at least G remain, then
-the remainder, like the HIP one.
+the epilogue. A PostGSU<G> kernel loads G slices and relies on the buffer range
+check to read zero past the runtime gsu; the PostGSU16 kernel and the largest
+one, PostGSU<GlobalSplitUPGR of the solution> (globalSplitUPGR), reload G slices
+at a time while at least G remain, then the remainder, like the HIP one.
 
 The epilogue has two parts so that the summation decides when they run:
 prepare (from the element indices: the D, C, bias and ScaleAlphaVec offsets,
@@ -49,6 +49,7 @@ from rocisa.instruction import (
 
 from .Activation import ActivationModule, ActivationType
 from .Common import IsaVersion
+from .Common.GlobalParameters import globalParameters, internalParameters
 from .Common.DataType import DataType
 from .Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar
 
@@ -58,9 +59,20 @@ WAVEFRONT_SIZE = 32
 _LOG2_NUM_THREADS = 8
 # Range of a buffer whose size is unknown, as the HIP kernels' buffer_load/store default.
 _UNBOUNDED_RECORDS = 0xFFFFFFFE
+# Slices addressed through one W descriptor (one offset VGPR each); more slices
+# per batch use further descriptors, each SLICES_PER_SRD slices further on.
+_SLICES_PER_SRD = 16
+# Largest s_wait_loadcnt: a wave never has more loads in flight.
+_MAX_LOADCNT = 63
+# VGPRs per wave such that the 8 waves of a workgroup fit in one CU (4 SIMDs of
+# 1024 VGPRs); past 256, rocisa switches the high bits with s_set_vgpr_msb.
+_MAX_VGPRS = 512
 
 # ISAs this writer emits for. Other ISAs keep the HIP kernels.
 SUPPORTED_ISAS = frozenset({(12, 5, 0)})
+# GlobalSplitUPGR where the PostGSU kernels are assembly: PostGSU32 (one batch of 32
+# slices) and PostGSU64 (batches of 64) follow PostGSU16, in assembly only.
+ASM_GLOBAL_SPLIT_U_PGR = 64
 
 
 def supportsProblemType(problemType) -> bool:
@@ -98,12 +110,39 @@ def supportsBiasDataType(dataType) -> bool:
     return dataType.isSingle() or dataType.isBFloat16()
 
 
+def asmGlobalSplitUPGR(problemType) -> int:
+    """The largest PostGSU<G> of a problem type on the assembly ISAs: 64 when
+    PostGSUKernelLanguage is Assembly and every PostGSU kernel of the problem type
+    (each bias type) is assembly, else GlobalSplitUPGR. The same for every ISA, so
+    helper kernels shared by solutions of several ISAs agree on it."""
+    default = internalParameters["GlobalSplitUPGR"]
+    if globalParameters["PostGSUKernelLanguage"] != "Assembly" or not supportsProblemType(problemType):
+        return default
+    if problemType["UseBias"] and not all(supportsBiasDataType(t) for t in problemType["BiasDataTypeList"]):
+        return default
+    return ASM_GLOBAL_SPLIT_U_PGR
+
+
+def globalSplitUPGR(problemType, isa) -> int:
+    """GlobalSplitUPGR of a solution: the largest PostGSU<G> its host names."""
+    if tuple(isa) in SUPPORTED_ISAS:
+        return asmGlobalSplitUPGR(problemType)
+    return internalParameters["GlobalSplitUPGR"]
+
+
+def solutionGlobalSplitUPGR(state) -> int:
+    """globalSplitUPGR of a solution state; GlobalSplitUPGR without its ProblemType or ISA."""
+    if "ProblemType" not in state or "ISA" not in state:
+        return internalParameters["GlobalSplitUPGR"]
+    return globalSplitUPGR(state["ProblemType"], state["ISA"])
+
+
 @dataclass(frozen=True)
 class PostGSUAsmSpec:
     kernelName: str
     isa: IsaVersion
     vw: int            # elements per thread along index 0
-    gsu: int           # slices per load batch, the <G> of PostGSU<G>
+    gsu: int           # slices per load batch: the <G> of PostGSU<G>, or more (see the module doc)
     unrollOnly: bool   # True: one batch of G slices; False: reload batches while G remain
     groupedGemm: bool
     destDataType: DataType
@@ -212,6 +251,9 @@ class PostGSUAsmWriter:
                 m.add(name, size // 4)
         for name, count in (("SrdW", 4), ("SrdD", 4), ("SrdC", 4)):
             m.add(name, count, align=4)
+        self.numSrdW = -(-spec.gsu // _SLICES_PER_SRD)
+        for k in range(1, self.numSrdW):
+            m.add("SrdW%u" % k, 4, align=4)
         if self.hasBias:
             m.add("SrdBias", 4, align=4)
         if spec.scaleAlphaVec:
@@ -220,6 +262,8 @@ class PostGSUAsmWriter:
                      "IdAdjust", "StrideDKEff", "StrideCKEff", "SliceBytes", "BatchBytes",
                      "GSURemain", "SavedExec", "Batch", "IdBase", "RecordsW", "Records"):
             m.add(name)
+        if self.numSrdW > 1:
+            m.add("SrdWBytes")
         if spec.groupedGemm:
             for name in ("GemmLeft", "GemmRight", "GemmMid", "WiLeft", "WiMid", "WiTarget"):
                 m.add(name)
@@ -230,8 +274,8 @@ class PostGSUAsmWriter:
     def _layoutVgprs(self):
         spec = self.spec
         v = _V_FIRST_FREE
-        self.vOffW = v                                 # G offsets into W, one per slice
-        v += spec.gsu
+        self.vOffW = v                                 # offsets into W, one per slice of a descriptor
+        v += min(spec.gsu, _SLICES_PER_SRD)
         self.vOffD, self.vOffC = v, v + 1
         v += 2
         if self.hasBias:
@@ -244,6 +288,9 @@ class PostGSUAsmWriter:
             self.vActTmp = v
             v += 1
         self.vTemp = _even(v)                          # G x VW loaded workspace values
+        if spec.gsu > _SLICES_PER_SRD and spec.vw == 4:
+            # Quads must not straddle a 256-VGPR boundary (s_set_vgpr_msb bank).
+            self.vTemp += (-self.vTemp) % 4
         self.vAcc = self.vTemp + spec.gsu * spec.vw    # VW sums
         v = _even(self.vAcc + spec.vw)
         self.vCD = v                                   # C on load, packed D on store
@@ -255,6 +302,7 @@ class PostGSUAsmWriter:
             self.vSav = v                              # VW ScaleAlphaVec values
             v = _even(v + spec.vw)
         self.numVgprs = v
+        assert self.numVgprs <= _MAX_VGPRS, "%s needs %u VGPRs" % (spec.kernelName, self.numVgprs)
         # Loads prepare issues after the first batch of W slices.
         self.epilogueLoads = 1 + int(self.hasBias) + int(spec.scaleAlphaVec)
 
@@ -371,9 +419,33 @@ class PostGSUAsmWriter:
 
     def _loadSlice(self, module, g: int):
         load = {1: BufferLoadB32, 2: BufferLoadB64, 4: BufferLoadB128}[self.spec.vw]
-        module.add(load(dst=vgpr(self._temp(g), self.spec.vw), vaddr=vgpr(self.vOffW + g),
-                        saddr=_s("SrdW", 4), soffset=0, mubuf=MUBUFModifiers(offen=True),
+        module.add(load(dst=vgpr(self._temp(g), self.spec.vw), vaddr=vgpr(self.vOffW + g % _SLICES_PER_SRD),
+                        saddr=_s(self._srdW(g), 4), soffset=0, mubuf=MUBUFModifiers(offen=True),
                         comment="W slice %u" % g))
+
+    @staticmethod
+    def _srdW(g: int) -> str:
+        k = g // _SLICES_PER_SRD
+        return "SrdW%u" % k if k else "SrdW"
+
+    @staticmethod
+    def _waitLoads(module, n: int, comment: str = ""):
+        """Wait for all but the newest n loads; a wave never has more than
+        _MAX_LOADCNT in flight, so a larger n needs no wait."""
+        module.add(SWaitCnt(vlcnt=min(n, _MAX_LOADCNT), comment=comment))
+
+    def _setSrdWGroups(self, module):
+        """Descriptors SrdW<k>: SrdW moved on by k * SLICES_PER_SRD slices, with the
+        records left past that point (none when gsu ends before it)."""
+        for k in range(1, self.numSrdW):
+            srd = "SrdW%u" % k
+            module.add(SMulI32(_s("Tmp"), _s("SrdWBytes"), k))
+            module.add(SAddU32(_s(srd), _s("SrdW"), _s("Tmp")))
+            module.add(SAddCU32(_s(srd + "+1"), _s("SrdW+1"), 0))
+            module.add(SMovB32(_s(srd + "+3"), "Srd127_96"))
+            module.add(SSubU32(_s("Tmp+1"), _s("RecordsW"), _s("Tmp")))
+            module.add(SCSelectB32(_s("Tmp+1"), 0, _s("Tmp+1"), comment="no records past gsu"))
+            self._srdSetRecords(module, srd, "Tmp+1")
 
     def _loadVector(self, module, dst: int, nbytes: int, offset: int, srd: str, comment: str):
         load = {2: BufferLoadU16, 4: BufferLoadB32, 8: BufferLoadB64, 16: BufferLoadB128}[nbytes]
@@ -391,6 +463,7 @@ class PostGSUAsmWriter:
         module.add(SAddCU32(_s("SrdW+1"), _s("SrdW+1"), 0))
         module.add(SSubU32(_s("RecordsW"), _s("RecordsW"), _s("BatchBytes")))
         self._srdSetRecords(module, "SrdW", "RecordsW")
+        self._setSrdWGroups(module)
 
     # ------------------------------------------------------------------ kernel
     def _signature(self) -> SignatureBase:
@@ -553,6 +626,10 @@ class PostGSUAsmWriter:
         module.add(SMulI32(_s("BatchBytes"), _s("SliceBytes"), G))
         module.add(SMulI32(_s("RecordsW"), _s("SliceBytes"), _s("GSU"), comment="W bytes"))
         self._srdInit(module, "SrdW", "AddressW", "RecordsW")
+        if self.numSrdW > 1:
+            module.add(SLShiftLeftB32(_s("SrdWBytes"), _SLICES_PER_SRD.bit_length() - 1, _s("SliceBytes"),
+                                      comment="bytes per W descriptor"))
+            self._setSrdWGroups(module)
 
     def _sumSlices(self, module):
         G, vw = self.spec.gsu, self.spec.vw
@@ -560,7 +637,7 @@ class PostGSUAsmWriter:
         # Issue the first G slices as early as possible; the epilogue's preparation
         # (offsets and its own loads) runs while they are in flight.
         for g in range(G):
-            if g:
+            if 0 < g < _SLICES_PER_SRD:
                 module.add(VAddU32(vgpr(self.vOffW + g), _s("SliceBytes"), vgpr(self.vOffW + g - 1)))
             self._loadSlice(module, g)
         self._prepareEpilogue(module)
@@ -569,7 +646,7 @@ class PostGSUAsmWriter:
         if self.spec.unrollOnly:
             for g in range(G):
                 # Newer than slice g: the G-1-g slices after it and the E epilogue loads.
-                module.add(SWaitCnt(vlcnt=G - 1 - g + E))
+                self._waitLoads(module, G - 1 - g + E)
                 self._addSlice(module, g)
             return
         # While G more slices remain: consume each slice and reload its registers.
@@ -587,7 +664,7 @@ class PostGSUAsmWriter:
         module.add(SSubU32(_s("GSURemain"), _s("GSURemain"), G))
         self._advanceSrdW(module)
         for g in range(G):
-            module.add(SWaitCnt(vlcnt=G - 1, comment="slice %u" % g))
+            self._waitLoads(module, G - 1, comment="slice %u" % g)
             self._addSlice(module, g)
             self._loadSlice(module, g)
         module.add(SBranch(loop.getLabelName()))
@@ -596,29 +673,39 @@ class PostGSUAsmWriter:
         module.add(SCBranchSCC1(tail.getLabelName()))
         # No slices left past the last batch: the common path falls through.
         for g in range(G):
-            module.add(SWaitCnt(vlcnt=G - 1 - g))
+            self._waitLoads(module, G - 1 - g)
             self._addSlice(module, g)
         module.add(SBranch(done.getLabelName()))
-        # 0 < r < G slices left: one case per r, like the HIP kernel's switch, so
-        # the r reloads overlap the sums of the last batch.
+        # 0 < r < G slices left: one case per reload count, like the HIP kernel's
+        # switch, so the reloads overlap the sums of the last batch. Up to
+        # SLICES_PER_SRD slices per batch, a case per r; past that, per r rounded up
+        # to a whole descriptor (the slices past gsu read zero), so the cases grow
+        # with G, not G^2.
         module.add(tail)
         self._advanceSrdW(module)
-        cases = [Label("GSUTail_%u" % r, "") for r in range(1, G)]
-        for r in range(1, G):
-            module.add(SCmpEQU32(_s("GSURemain"), r))
-            module.add(SCBranchSCC1(cases[r - 1].getLabelName()))
-        for r in range(1, G):
-            module.add(cases[r - 1])
+        if G <= _SLICES_PER_SRD:
+            reloads = list(range(1, G))
+        else:
+            reloads = list(range(_SLICES_PER_SRD, G, _SLICES_PER_SRD)) + [G]
+        cases = [Label("GSUTail_%u" % r, "") for r in reloads]
+        for r, case in zip(reloads, cases):
+            if G <= _SLICES_PER_SRD:
+                module.add(SCmpEQU32(_s("GSURemain"), r))
+            else:
+                module.add(SCmpLtU32(_s("GSURemain"), r + 1))
+            module.add(SCBranchSCC1(case.getLabelName()))
+        for r, case in zip(reloads, cases):
+            module.add(case)
             for g in range(G):
                 # Newer than slice g: the G-1-g older-batch loads after it and min(g, r) reloads.
-                module.add(SWaitCnt(vlcnt=G - 1 - g + min(g, r)))
+                self._waitLoads(module, G - 1 - g + min(g, r))
                 self._addSlice(module, g)
                 if g < r:
                     self._loadSlice(module, g)
             for g in range(r):
-                module.add(SWaitCnt(vlcnt=r - 1 - g))
+                self._waitLoads(module, r - 1 - g)
                 self._addSlice(module, g)
-            if r < G - 1:
+            if case is not cases[-1]:
                 module.add(SBranch(done.getLabelName()))
         module.add(done)
 

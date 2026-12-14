@@ -13,7 +13,8 @@ import pytest
 
 from tensilelite.Common.DataType import DataType
 from tensilelite.KernelWriterConversionAsm import (
-    PostGSUAsmSpec, PostGSUAsmWriter, supportsBiasDataType, supportsProblemType,
+    ASM_GLOBAL_SPLIT_U_PGR, PostGSUAsmSpec, PostGSUAsmWriter, globalSplitUPGR,
+    supportsBiasDataType, supportsProblemType,
 )
 from tensilelite.SolutionStructs.Problem import ProblemType
 
@@ -39,11 +40,13 @@ _EPILOGUES = {
 @pytest.mark.parametrize("epilogue", list(_EPILOGUES))
 @pytest.mark.parametrize("groupedGemm", [False, True])
 @pytest.mark.parametrize("vw", [1, 2, 4])
-@pytest.mark.parametrize("gsu", [2, 4, 8, 16])
+@pytest.mark.parametrize("gsu", [2, 4, 8, 16, 32, 64])
 def test_variant_assembles(gfx1250_iim, cxx_compiler, tmp_path, gsu, vw, groupedGemm, epilogue):
     namePart, epilogueArgs, kernargSize = _EPILOGUES[epilogue]
     name = "Cijk_SB_%s%sPostGSU%u_VW%u" % ("GG_" if groupedGemm else "", namePart, gsu, vw)
-    spec = PostGSUAsmSpec(kernelName=name, isa=GFX1250, vw=vw, gsu=gsu, unrollOnly=gsu != 16,
+    # PostGSU16 and the largest, PostGSU64, reload; the others load one batch.
+    reloads = gsu in (16, ASM_GLOBAL_SPLIT_U_PGR)
+    spec = PostGSUAsmSpec(kernelName=name, isa=GFX1250, vw=vw, gsu=gsu, unrollOnly=not reloads,
                           groupedGemm=groupedGemm, destDataType=DataType("B"), **epilogueArgs)
     src = PostGSUAsmWriter(spec).generate()
 
@@ -53,7 +56,7 @@ def test_variant_assembles(gfx1250_iim, cxx_compiler, tmp_path, gsu, vw, grouped
     # deviceUserArgsPtr, argsPtr, gemm_count.
     size = int(re.search(r"\.kernarg_segment_size:\s+(\d+)", src).group(1))
     assert size == (32 if groupedGemm else kernargSize)
-    assert ("label_GSULoop" in src) == (gsu == 16)
+    assert ("label_GSULoop" in src) == reloads
 
     path = tmp_path / (name + ".s")
     path.write_text(src)
@@ -75,3 +78,18 @@ def test_supported_problem_types(gp_gfx1250):
 def test_supported_bias_data_types():
     assert supportsBiasDataType(DataType("S")) and supportsBiasDataType(DataType("B"))
     assert not supportsBiasDataType(DataType("H"))
+
+
+def test_global_split_u_pgr(gp_gfx1250, monkeypatch):
+    """PostGSU32/64 exist, and the host names them, only where every PostGSU kernel of
+    the problem type is assembly."""
+    from tensilelite.Common.GlobalParameters import globalParameters
+    fused, plain = ProblemType(dict(_FUSED), False), ProblemType(dict(_PLAIN), False)
+    halfBias = ProblemType(dict(_FUSED, BiasDataTypeList=["s", "h"]), False)
+    monkeypatch.setitem(globalParameters, "PostGSUKernelLanguage", "Assembly")
+    assert globalSplitUPGR(fused, GFX1250) == ASM_GLOBAL_SPLIT_U_PGR
+    assert globalSplitUPGR(plain, GFX1250) == ASM_GLOBAL_SPLIT_U_PGR
+    assert globalSplitUPGR(halfBias, GFX1250) == 16
+    assert globalSplitUPGR(fused, (9, 5, 0)) == 16
+    monkeypatch.setitem(globalParameters, "PostGSUKernelLanguage", "Source")
+    assert globalSplitUPGR(fused, GFX1250) == 16
