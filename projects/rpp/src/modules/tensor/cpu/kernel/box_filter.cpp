@@ -3430,69 +3430,7 @@ RppStatus box_filter_generic_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* d
     return RPP_SUCCESS;
 }
 
-// -------------------- Single Image Processing --------------------
-
-template <typename T>
-RppStatus box_filter_char_host_single_image(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
-                                            RpptDescPtr dstDescPtr, Rpp32u kernelSize,
-                                            RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                            RppLayoutParams layoutParams, rpp::Handle& handle) {
-    static_assert((std::is_same<T, Rpp8u>::value || std::is_same<T, Rpp8s>::value),
-                  "T must be Rpp8u or Rpp8s");
-
-    if ((kernelSize != 3) && (kernelSize != 5) && (kernelSize != 7) && (kernelSize != 9))
-        return box_filter_generic_host_single_image(srcPtr, srcDescPtr, dstPtr, dstDescPtr,
-                                                    kernelSize, roiTensorPtrSrc, roiType,
-                                                    layoutParams, handle);
-
-    RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
-    RpptROI roi;
-    compute_roi_validation_host(roiTensorPtrSrc, &roi, &roiDefault, roiType);
-
-    Rpp32u intraThreads = get_intra_image_threads(handle, dstDescPtr->n, roi.xywhROI.roiHeight);
-
-    return box_filter_char_host_impl(srcPtr, srcDescPtr, dstPtr, dstDescPtr, kernelSize, roi,
-                                     layoutParams, intraThreads);
-}
-
 // F32 and F16 bitdepth
-template <typename T>
-RppStatus box_filter_float_host_single_image(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
-                                             RpptDescPtr dstDescPtr, Rpp32u kernelSize,
-                                             RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                             RppLayoutParams layoutParams, rpp::Handle& handle) {
-    static_assert((std::is_same<T, Rpp32f>::value || std::is_same<T, Rpp16f>::value),
-                  "T must be Rpp32f or Rpp16f");
-
-    if ((kernelSize != 3) && (kernelSize != 5) && (kernelSize != 7) && (kernelSize != 9))
-        return box_filter_generic_host_single_image(srcPtr, srcDescPtr, dstPtr, dstDescPtr,
-                                                    kernelSize, roiTensorPtrSrc, roiType,
-                                                    layoutParams, handle);
-
-    RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
-    RpptROI roi;
-    compute_roi_validation_host(roiTensorPtrSrc, &roi, &roiDefault, roiType);
-
-    Rpp32u intraThreads = get_intra_image_threads(handle, dstDescPtr->n, roi.xywhROI.roiHeight);
-
-    return box_filter_float_host_impl(srcPtr, srcDescPtr, dstPtr, dstDescPtr, kernelSize, roi,
-                                      layoutParams, intraThreads);
-}
-
-template <typename T>
-RppStatus box_filter_generic_host_single_image(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
-                                               RpptDescPtr dstDescPtr, Rpp32u kernelSize,
-                                               RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                               RppLayoutParams layoutParams, rpp::Handle& handle) {
-    RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
-    RpptROI roi;
-    compute_roi_validation_host(roiTensorPtrSrc, &roi, &roiDefault, roiType);
-
-    Rpp32u intraThreads = get_intra_image_threads(handle, dstDescPtr->n, roi.xywhROI.roiHeight);
-
-    return box_filter_generic_host_impl(srcPtr, srcDescPtr, dstPtr, dstDescPtr, kernelSize, roi,
-                                        layoutParams, intraThreads);
-}
 
 template RppStatus box_filter_char_host_tensor<Rpp8u>(Rpp8u*, RpptDescPtr, Rpp8u*, RpptDescPtr,
                                                       Rpp32u, RpptROIPtr, RpptRoiType,
@@ -3509,23 +3447,3 @@ template RppStatus box_filter_float_host_tensor<Rpp32f>(Rpp32f*, RpptDescPtr, Rp
 template RppStatus box_filter_float_host_tensor<Rpp16f>(Rpp16f*, RpptDescPtr, Rpp16f*, RpptDescPtr,
                                                         Rpp32u, RpptROIPtr, RpptRoiType,
                                                         RppLayoutParams, rpp::Handle&);
-
-template RppStatus box_filter_char_host_single_image<Rpp8u>(Rpp8u*, RpptDescPtr, Rpp8u*,
-                                                            RpptDescPtr, Rpp32u, RpptROIPtr,
-                                                            RpptRoiType, RppLayoutParams,
-                                                            rpp::Handle&);
-
-template RppStatus box_filter_char_host_single_image<Rpp8s>(Rpp8s*, RpptDescPtr, Rpp8s*,
-                                                            RpptDescPtr, Rpp32u, RpptROIPtr,
-                                                            RpptRoiType, RppLayoutParams,
-                                                            rpp::Handle&);
-
-template RppStatus box_filter_float_host_single_image<Rpp32f>(Rpp32f*, RpptDescPtr, Rpp32f*,
-                                                              RpptDescPtr, Rpp32u, RpptROIPtr,
-                                                              RpptRoiType, RppLayoutParams,
-                                                              rpp::Handle&);
-
-template RppStatus box_filter_float_host_single_image<Rpp16f>(Rpp16f*, RpptDescPtr, Rpp16f*,
-                                                              RpptDescPtr, Rpp32u, RpptROIPtr,
-                                                              RpptRoiType, RppLayoutParams,
-                                                              rpp::Handle&);

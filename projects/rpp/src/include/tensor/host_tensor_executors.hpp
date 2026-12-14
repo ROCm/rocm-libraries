@@ -821,21 +821,6 @@ RppStatus gaussian_filter_generic_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr,
                                               RpptRoiType roiType, RppLayoutParams layoutParams,
                                               rpp::Handle& handle);
 
-template <typename T>
-RppStatus gaussian_filter_host_single_image(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
-                                            RpptDescPtr dstDescPtr, Rpp32f stdDev,
-                                            Rpp32u kernelSize, RpptROIPtr roiTensorPtrSrc,
-                                            RpptRoiType roiType, RppLayoutParams layoutParams,
-                                            rpp::Handle& handle);
-
-template <typename T>
-RppStatus gaussian_filter_generic_host_single_image(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
-                                                    RpptDescPtr dstDescPtr, Rpp32f stdDev,
-                                                    Rpp32u kernelSize, RpptROIPtr roiTensorPtrSrc,
-                                                    RpptRoiType roiType,
-                                                    RppLayoutParams layoutParams,
-                                                    rpp::Handle& handle);
-
 // -------------------- bilateral_filter --------------------
 
 template <typename T>
@@ -860,19 +845,6 @@ RppStatus box_filter_float_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dst
                                        RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                                        RppLayoutParams layoutParams, rpp::Handle& handle);
 
-template <typename T>
-RppStatus box_filter_char_host_single_image(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
-                                            RpptDescPtr dstDescPtr, Rpp32u kernelSize,
-                                            RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                            RppLayoutParams layoutParams, rpp::Handle& handle);
-
-// F32 and F16 bitdepth
-template <typename T>
-RppStatus box_filter_float_host_single_image(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
-                                             RpptDescPtr dstDescPtr, Rpp32u kernelSize,
-                                             RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                             RppLayoutParams layoutParams, rpp::Handle& handle);
-
 // -------------------- sobel_filter --------------------
 template <typename T>
 RppStatus sobel_filter_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
@@ -895,13 +867,6 @@ RppStatus median_filter_generic_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T
                                             RpptDescPtr dstDescPtr, Rpp32u kernelSize,
                                             RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                                             RppLayoutParams layoutParams, rpp::Handle& handle);
-
-template <typename T>
-RppStatus median_filter_generic_host_single_image(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
-                                                  RpptDescPtr dstDescPtr, Rpp32u kernelSize,
-                                                  RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                                  RppLayoutParams layoutParams,
-                                                  rpp::Handle& handle);
 
 // -------------------- emboss --------------------
 
@@ -937,26 +902,6 @@ RppStatus crop_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPt
 RppStatus crop_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
                            RpptDescPtr dstDescPtr, RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                            RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus crop_host_single_image(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                                 RpptDescPtr dstDescPtr, RpptROIPtr roiTensorPtrSrc,
-                                 RpptRoiType roiType, RppLayoutParams layoutParams,
-                                 rpp::Handle& handle);
-
-RppStatus crop_host_single_image(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                                 RpptDescPtr dstDescPtr, RpptROIPtr roiTensorPtrSrc,
-                                 RpptRoiType roiType, RppLayoutParams layoutParams,
-                                 rpp::Handle& handle);
-
-RppStatus crop_host_single_image(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                                 RpptDescPtr dstDescPtr, RpptROIPtr roiTensorPtrSrc,
-                                 RpptRoiType roiType, RppLayoutParams layoutParams,
-                                 rpp::Handle& handle);
-
-RppStatus crop_host_single_image(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                                 RpptDescPtr dstDescPtr, RpptROIPtr roiTensorPtrSrc,
-                                 RpptRoiType roiType, RppLayoutParams layoutParams,
-                                 rpp::Handle& handle);
 
 // -------------------- crop_and_patch --------------------
 
@@ -1074,30 +1019,6 @@ RppStatus flip_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
                            RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                            RppLayoutParams layoutParams, rpp::Handle& handle);
 
-RppStatus flip_host_single_image(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                                 RpptDescPtr dstDescPtr, Rpp32u* horizontalTensor,
-                                 Rpp32u* verticalTensor, RpptROIPtr roiTensorPtrSrc,
-                                 RpptRoiType roiType, RppLayoutParams layoutParams,
-                                 rpp::Handle& handle);
-
-RppStatus flip_host_single_image(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                                 RpptDescPtr dstDescPtr, Rpp32u* horizontalTensor,
-                                 Rpp32u* verticalTensor, RpptROIPtr roiTensorPtrSrc,
-                                 RpptRoiType roiType, RppLayoutParams layoutParams,
-                                 rpp::Handle& handle);
-
-RppStatus flip_host_single_image(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                                 RpptDescPtr dstDescPtr, Rpp32u* horizontalTensor,
-                                 Rpp32u* verticalTensor, RpptROIPtr roiTensorPtrSrc,
-                                 RpptRoiType roiType, RppLayoutParams layoutParams,
-                                 rpp::Handle& handle);
-
-RppStatus flip_host_single_image(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                                 RpptDescPtr dstDescPtr, Rpp32u* horizontalTensor,
-                                 Rpp32u* verticalTensor, RpptROIPtr roiTensorPtrSrc,
-                                 RpptRoiType roiType, RppLayoutParams layoutParams,
-                                 rpp::Handle& handle);
-
 RppStatus flip_voxel_host_tensor(Rpp32f* srcPtr, RpptGenericDescPtr srcGenericDescPtr,
                                  Rpp32f* dstPtr, RpptGenericDescPtr dstGenericDescPtr,
                                  Rpp32u* horizontalTensor, Rpp32u* verticalTensor,
@@ -1189,26 +1110,6 @@ RppStatus resize_nn_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* 
                                 RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                                 RppLayoutParams srcLayoutParams, rpp::Handle& handle);
 
-RppStatus resize_nn_host_single_image(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                                      RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
-                                      RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                      RppLayoutParams srcLayoutParams, rpp::Handle& handle);
-
-RppStatus resize_nn_host_single_image(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                                      RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
-                                      RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                      RppLayoutParams srcLayoutParams, rpp::Handle& handle);
-
-RppStatus resize_nn_host_single_image(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                                      RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
-                                      RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                      RppLayoutParams srcLayoutParams, rpp::Handle& handle);
-
-RppStatus resize_nn_host_single_image(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                                      RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
-                                      RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                      RppLayoutParams srcLayoutParams, rpp::Handle& handle);
-
 /************* BILINEAR INTERPOLATION *************/
 
 RppStatus resize_bilinear_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
@@ -1231,26 +1132,6 @@ RppStatus resize_bilinear_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp
                                       RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                                       RppLayoutParams srcLayoutParams, rpp::Handle& handle);
 
-RppStatus resize_bilinear_host_single_image(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                                            RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
-                                            RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                            RppLayoutParams srcLayoutParams, rpp::Handle& handle);
-
-RppStatus resize_bilinear_host_single_image(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                                            RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
-                                            RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                            RppLayoutParams srcLayoutParams, rpp::Handle& handle);
-
-RppStatus resize_bilinear_host_single_image(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                                            RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
-                                            RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                            RppLayoutParams srcLayoutParams, rpp::Handle& handle);
-
-RppStatus resize_bilinear_host_single_image(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                                            RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
-                                            RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                            RppLayoutParams srcLayoutParams, rpp::Handle& handle);
-
 template <typename T>
 RppStatus resize_separable_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
                                        RpptDescPtr dstDescPtr, Rpp32f* tempPtr,
@@ -1259,15 +1140,6 @@ RppStatus resize_separable_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dst
                                        RppLayoutParams srcLayoutParams,
                                        RpptInterpolationType interpolationType,
                                        rpp::Handle& handle);
-
-template <typename T>
-RppStatus resize_separable_host_single_image(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
-                                             RpptDescPtr dstDescPtr, Rpp32f* tempPtr,
-                                             RpptDescPtr tempDescPtr, RpptImagePatchPtr dstImgSize,
-                                             RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                             RppLayoutParams srcLayoutParams,
-                                             RpptInterpolationType interpolationType,
-                                             rpp::Handle& handle);
 
 // -------------------- resize_crop_mirror --------------------
 

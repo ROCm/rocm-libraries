@@ -1702,66 +1702,6 @@ RppStatus gaussian_filter_generic_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr,
     return RPP_SUCCESS;
 }
 
-// ==================== SINGLE IMAGE PROCESSING ====================
-
-template <typename T>
-RppStatus gaussian_filter_host_single_image(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
-                                            RpptDescPtr dstDescPtr, Rpp32f stdDev,
-                                            Rpp32u kernelSize, RpptROIPtr roiTensorPtrSrc,
-                                            RpptRoiType roiType, RppLayoutParams layoutParams,
-                                            rpp::Handle& handle) {
-    if ((kernelSize != 3) && (kernelSize != 5) && (kernelSize != 7) && (kernelSize != 9))
-        return gaussian_filter_generic_host_single_image(srcPtr, srcDescPtr, dstPtr, dstDescPtr,
-                                                         stdDev, kernelSize, roiTensorPtrSrc,
-                                                         roiType, layoutParams, handle);
-
-    RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
-    RpptROI roi;
-    compute_roi_validation_host(roiTensorPtrSrc, &roi, &roiDefault, roiType);
-
-    Rpp32u intraThreads = get_intra_image_threads(handle, 1, roi.xywhROI.roiHeight);
-
-    Rpp32f filterTensor[MAX_FILTER_SIZE];
-    create_gaussian_kernel_host(filterTensor, stdDev, kernelSize);
-
-#if __AVX2__
-    __m256i pxMaskPln[7] = {avx_pxMaskRotate0To1, avx_pxMaskRotate0To2, avx_pxMaskRotate0To3,
-                            avx_pxMaskRotate0To4, avx_pxMaskRotate0To5, avx_pxMaskRotate0To6,
-                            avx_pxMaskRotate0To7};
-    __m256i pxMaskPkd[7] = {avx_pxMaskRotate0To3, avx_pxMaskRotate0To6, avx_pxMaskRotate0To1,
-                            avx_pxMaskRotate0To4, avx_pxMaskRotate0To7, avx_pxMaskRotate0To2,
-                            avx_pxMaskRotate0To5};
-
-    int filterSize = kernelSize * kernelSize;
-    __m256 pFilterArr[MAX_FILTER_SIZE];
-    for (int i = 0; i < filterSize; i++) pFilterArr[i] = _mm256_set1_ps(filterTensor[i]);
-
-    gaussian_filter_host_impl(srcPtr, srcDescPtr, dstPtr, dstDescPtr, filterTensor, kernelSize, roi,
-                              layoutParams, intraThreads, pFilterArr, pxMaskPln, pxMaskPkd);
-    return RPP_SUCCESS;
-#else
-    return gaussian_filter_host_impl(srcPtr, srcDescPtr, dstPtr, dstDescPtr, filterTensor,
-                                     kernelSize, roi, layoutParams, intraThreads);
-#endif
-}
-
-template <typename T>
-RppStatus gaussian_filter_generic_host_single_image(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
-                                                    RpptDescPtr dstDescPtr, Rpp32f stdDev,
-                                                    Rpp32u kernelSize, RpptROIPtr roiTensorPtrSrc,
-                                                    RpptRoiType roiType,
-                                                    RppLayoutParams layoutParams,
-                                                    rpp::Handle& handle) {
-    RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
-    RpptROI roi;
-    compute_roi_validation_host(roiTensorPtrSrc, &roi, &roiDefault, roiType);
-    Rpp32f* filterTensor = handle.GetInitHandle()->mem.mcpu.scratchBufferHost;
-    create_gaussian_kernel_host(filterTensor, stdDev, kernelSize);
-    Rpp32u intraThreads = get_intra_image_threads(handle, 1, roi.xywhROI.roiHeight);
-    return gaussian_filter_generic_host_impl(srcPtr, srcDescPtr, dstPtr, dstDescPtr, filterTensor,
-                                             kernelSize, roi, layoutParams, intraThreads);
-}
-
 template RppStatus gaussian_filter_host_tensor<Rpp8u>(Rpp8u*, RpptDescPtr, Rpp8u*, RpptDescPtr,
                                                       Rpp32f*, Rpp32u, RpptROIPtr, RpptRoiType,
                                                       RppLayoutParams, rpp::Handle&);
@@ -1775,22 +1715,6 @@ template RppStatus gaussian_filter_host_tensor<Rpp8s>(Rpp8s*, RpptDescPtr, Rpp8s
                                                       Rpp32f*, Rpp32u, RpptROIPtr, RpptRoiType,
                                                       RppLayoutParams, rpp::Handle&);
 
-template RppStatus gaussian_filter_host_single_image<Rpp8u>(Rpp8u*, RpptDescPtr, Rpp8u*,
-                                                            RpptDescPtr, Rpp32f, Rpp32u, RpptROIPtr,
-                                                            RpptRoiType, RppLayoutParams,
-                                                            rpp::Handle&);
-template RppStatus gaussian_filter_host_single_image<Rpp32f>(Rpp32f*, RpptDescPtr, Rpp32f*,
-                                                             RpptDescPtr, Rpp32f, Rpp32u,
-                                                             RpptROIPtr, RpptRoiType,
-                                                             RppLayoutParams, rpp::Handle&);
-template RppStatus gaussian_filter_host_single_image<Rpp16f>(Rpp16f*, RpptDescPtr, Rpp16f*,
-                                                             RpptDescPtr, Rpp32f, Rpp32u,
-                                                             RpptROIPtr, RpptRoiType,
-                                                             RppLayoutParams, rpp::Handle&);
-template RppStatus gaussian_filter_host_single_image<Rpp8s>(Rpp8s*, RpptDescPtr, Rpp8s*,
-                                                            RpptDescPtr, Rpp32f, Rpp32u, RpptROIPtr,
-                                                            RpptRoiType, RppLayoutParams,
-                                                            rpp::Handle&);
 template RppStatus gaussian_filter_generic_host_tensor<Rpp8u>(Rpp8u*, RpptDescPtr, Rpp8u*,
                                                               RpptDescPtr, Rpp32f*, Rpp32u,
                                                               RpptROIPtr, RpptRoiType,
@@ -1807,20 +1731,3 @@ template RppStatus gaussian_filter_generic_host_tensor<Rpp8s>(Rpp8s*, RpptDescPt
                                                               RpptDescPtr, Rpp32f*, Rpp32u,
                                                               RpptROIPtr, RpptRoiType,
                                                               RppLayoutParams, rpp::Handle&);
-
-template RppStatus gaussian_filter_generic_host_single_image<Rpp8u>(Rpp8u*, RpptDescPtr, Rpp8u*,
-                                                                    RpptDescPtr, Rpp32f, Rpp32u,
-                                                                    RpptROIPtr, RpptRoiType,
-                                                                    RppLayoutParams, rpp::Handle&);
-template RppStatus gaussian_filter_generic_host_single_image<Rpp32f>(Rpp32f*, RpptDescPtr, Rpp32f*,
-                                                                     RpptDescPtr, Rpp32f, Rpp32u,
-                                                                     RpptROIPtr, RpptRoiType,
-                                                                     RppLayoutParams, rpp::Handle&);
-template RppStatus gaussian_filter_generic_host_single_image<Rpp16f>(Rpp16f*, RpptDescPtr, Rpp16f*,
-                                                                     RpptDescPtr, Rpp32f, Rpp32u,
-                                                                     RpptROIPtr, RpptRoiType,
-                                                                     RppLayoutParams, rpp::Handle&);
-template RppStatus gaussian_filter_generic_host_single_image<Rpp8s>(Rpp8s*, RpptDescPtr, Rpp8s*,
-                                                                    RpptDescPtr, Rpp32f, Rpp32u,
-                                                                    RpptROIPtr, RpptRoiType,
-                                                                    RppLayoutParams, rpp::Handle&);

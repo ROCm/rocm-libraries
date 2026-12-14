@@ -571,12 +571,6 @@ RppStatus hip_exec_box_filter_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPt
                                      RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                                      rpp::Handle& handle);
 
-template <typename T>
-RppStatus hip_exec_box_filter_single_image(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
-                                           RpptDescPtr dstDescPtr, Rpp32u kernelSize,
-                                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                           rpp::Handle& handle);
-
 // -------------------- gaussian_filter --------------------
 
 template <typename T>
@@ -584,12 +578,6 @@ RppStatus hip_exec_gaussian_filter_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* 
                                           RpptDescPtr dstDescPtr, Rpp32f* stdDevTensor,
                                           Rpp32u kernelSize, RpptROIPtr roiTensorPtrSrc,
                                           RpptRoiType roiType, rpp::Handle& handle);
-
-template <typename T>
-RppStatus hip_exec_gaussian_filter_single_image(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
-                                                RpptDescPtr dstDescPtr, Rpp32f* stdDevTensor,
-                                                Rpp32u kernelSize, RpptROIPtr roiTensorPtrSrc,
-                                                RpptRoiType roiType, rpp::Handle& handle);
 
 // -------------------- sobel_filter --------------------
 
@@ -606,12 +594,6 @@ RppStatus hip_exec_median_filter_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* ds
                                         RpptDescPtr dstDescPtr, Rpp32u kernelSize,
                                         RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                                         rpp::Handle& handle);
-
-template <typename T>
-RppStatus hip_exec_median_filter_single_image(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
-                                              RpptDescPtr dstDescPtr, Rpp32u kernelSize,
-                                              RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                              rpp::Handle& handle);
 
 // -------------------- emboss --------------------
 
@@ -640,11 +622,6 @@ RppStatus hip_exec_crop_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, Rpp
                                RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                                rpp::Handle& handle);
 
-template <typename T>
-RppStatus hip_exec_crop_single_image(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
-                                     RpptDescPtr dstDescPtr, RpptROIPtr roiTensorPtrSrc,
-                                     RpptRoiType roiType, rpp::Handle& handle);
-
 // -------------------- crop_and_patch --------------------
 
 template <typename T>
@@ -671,12 +648,6 @@ RppStatus hip_exec_flip_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, Rpp
                                rpp::Handle& handle);
 
 template <typename T>
-RppStatus hip_exec_flip_single_image(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
-                                     RpptDescPtr dstDescPtr, Rpp32u* horizontalTensor,
-                                     Rpp32u* verticalTensor, RpptROIPtr roiTensorPtrSrc,
-                                     RpptRoiType roiType, rpp::Handle& handle);
-
-template <typename T>
 RppStatus hip_exec_flip_voxel_tensor(T* srcPtr, RpptGenericDescPtr srcGenericDescPtr, T* dstPtr,
                                      RpptGenericDescPtr dstGenericDescPtr,
                                      RpptROI3DPtr roiGenericPtrSrc, Rpp32u* horizontalTensor,
@@ -700,13 +671,6 @@ RppStatus hip_exec_resize_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
                                  RpptInterpolationType interpolationType,
                                  RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                                  rpp::Handle& handle);
-
-template <typename T>
-RppStatus hip_exec_resize_single_image(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
-                                       RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
-                                       RpptInterpolationType interpolationType,
-                                       RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                       rpp::Handle& handle);
 
 // -------------------- resize_crop_mirror --------------------
 

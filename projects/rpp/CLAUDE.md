@@ -84,43 +84,20 @@ For review work, the GoogleTest suite is the one that catches dtype/tail-loop de
 ```
 rppt_color_temperature()                              [api/rppt_tensor_color_augmentations.h]
   → rppt_tensor_color_augmentations.cpp               [src/modules/tensor/ — dispatch layer]
-    → HOST: color_temperature_u8_u8_host_tensor()     [src/modules/tensor/cpu/kernel/color_temperature.cpp]
+    → HOST: color_temperature_host_tensor()           [src/modules/tensor/cpu/kernel/color_temperature.cpp]
     → HIP:  hip_exec_color_temperature_tensor()       [src/modules/tensor/hip/kernel/color_temperature.cpp]
               → color_temperature_pkd_hip_tensor<<<>>>()
 ```
 
-`rppt_brightness` is the first op on the spec-driven dispatch (design in `.vscode/.notes/operator-dispatch-design.md`). Its dispatcher only validates against `BrightnessSpec` (`src/include/tensor/spec/brightness_spec.hpp`, included only by the dispatch file; checked by `rpp::validate` in `src/include/common/rpp_op_spec.hpp`) and then calls `rpp::dispatch_dtype` and `rpp::dispatch_backend` (`src/include/common/rpp_dispatch.hpp`). Each backend has one executor templated on `T` (`brightness_host_tensor<T>`, `hip_exec_brightness_tensor<T>`). Each executor passes a per-backend value op to a pointwise driver (`src/include/common/cpu/rpp_cpu_pointwise.hpp`, `src/include/common/hip/rpp_hip_pointwise.hpp`). The drivers size work from `n` and read LTRB ROIs without modifying the caller's buffer. Ops of two images (`blend`, `bitwise_and`/`or`/`xor`, `magnitude`, `phase`) use the drivers' two-source overloads, `pointwise_host(src1, src2, srcDesc, ...)` and `pointwise_hip(src1, src2, srcDesc, ...)`, with an op taking `(a, b)`. The drivers also take a dst type that differs from the src type (`lut`'s U8 to F16/F32), and the dispatcher picks such pairs from the spec with `rpp::dispatch_dtype_pair<Spec>`. An op that must store its results unclamped specializes `rpp::NoClamp<Op>` (`src/include/common/rpp_pixel_traits.hpp`). Ops beyond `+ - *` use the driver's `vfloor`/`vmin`/`vmax`/`vpow`/`vselect_ge` (overloaded for `float`, `vfloat8` and `float4`). U8/I8 HOST can skip f32 widening by specializing `rpp::HostByteOp<Op>` (native 32-byte step, posterize; two-source ops get a second `__m256i`, bitwise) or `rpp::HostByteLut<Op>` (per-image 256-entry table, gamma_correction); on HIP, a params functor can specialize `rpp::HipByteLut<MakeOp>` to fill the same table on the device and look it up. Ops that need all three channels of a pixel at once (`channel_permute`, `color_cast`, `color_jitter`, `color_temperature`, `color_twist`, `hue`, `saturation`, `threshold`, and `copy`'s layout toggle) use the pixelwise driver instead (`src/include/common/cpu/rpp_cpu_pixelwise.hpp`, `src/include/common/hip/rpp_hip_pixelwise.hpp`): 3-channel only, the op is `operator()(V& r, V& g, V& b)` with `V` = `float`/`vfloat8` on HOST and `float4` on HIP. Ops exact on raw bytes can specialize `rpp::HostBytePixelOp<Op>` to run U8/I8 HOST on 32-pixel byte planes without f32 widening (channel_permute). A null ROI tensor means the full image (`channel_permute` takes no ROI). HSV ops share `rpp::hsv_adjust(r, g, b, hue, sat)` from the `rpp_{cpu,hip}_rgb_hsv_conversion.hpp` headers. Both HOST drivers sit on `rpp::for_each_image` (batch loop, ROI resolution, intra-image thread count) and `rpp::for_each_row`, which a hand-written HOST executor can also use.
+Every entry point uses the spec-driven dispatch (design in `.vscode/.notes/operator-dispatch-design.md`). A dispatcher validates against its op's spec (`src/include/tensor/spec/<op>_spec.hpp`, e.g. `BrightnessSpec`, included only by the dispatch file; checked by `rpp::validate` in `src/include/common/rpp_op_spec.hpp`, which also runs the spec's optional `check` for value rules such as kernel sizes or array lengths) and then calls `rpp::dispatch_dtypes` and `rpp::dispatch_backend` (`src/include/common/rpp_dispatch.hpp`). `dispatch_dtypes` instantiates only the dtype tuples the spec declares (e.g. `lut`'s U8 to F16/F32, `crop_mirror_normalize`'s U8 to F16/F32), and `rpp::view` takes both `RpptDesc` and `RpptGenericDesc`. A backend lacking a declared dtype or the whole op returns `RPP_ERROR_NOT_IMPLEMENTED` from its lambda. Ops not yet moved onto a driver still call their original kernels; their HOST executors are overloads of one name per op on the element pointer types (`flip_host_tensor(Rpp8u*, ...)`, `flip_host_tensor(Rpp16f*, ...)`). The ported ops have one executor per backend templated on `T` (`brightness_host_tensor<T>`, `hip_exec_brightness_tensor<T>`). Each of those executors passes a per-backend value op to a pointwise driver (`src/include/common/cpu/rpp_cpu_pointwise.hpp`, `src/include/common/hip/rpp_hip_pointwise.hpp`). The drivers size work from `n` and read LTRB ROIs without modifying the caller's buffer. Ops of two images (`blend`, `bitwise_and`/`or`/`xor`, `magnitude`, `phase`) use the drivers' two-source overloads, `pointwise_host(src1, src2, srcDesc, ...)` and `pointwise_hip(src1, src2, srcDesc, ...)`, with an op taking `(a, b)`. The drivers also take a dst type that differs from the src type (`lut`'s U8 to F16/F32). An op that must store its results unclamped specializes `rpp::NoClamp<Op>` (`src/include/common/rpp_pixel_traits.hpp`). Ops beyond `+ - *` use the driver's `vfloor`/`vmin`/`vmax`/`vpow`/`vselect_ge` (overloaded for `float`, `vfloat8` and `float4`). U8/I8 HOST can skip f32 widening by specializing `rpp::HostByteOp<Op>` (native 32-byte step, posterize; two-source ops get a second `__m256i`, bitwise) or `rpp::HostByteLut<Op>` (per-image 256-entry table, gamma_correction); on HIP, a params functor can specialize `rpp::HipByteLut<MakeOp>` to fill the same table on the device and look it up. Ops that need all three channels of a pixel at once (`channel_permute`, `color_cast`, `color_jitter`, `color_temperature`, `color_twist`, `hue`, `saturation`, `threshold`, and `copy`'s layout toggle) use the pixelwise driver instead (`src/include/common/cpu/rpp_cpu_pixelwise.hpp`, `src/include/common/hip/rpp_hip_pixelwise.hpp`): 3-channel only, the op is `operator()(V& r, V& g, V& b)` with `V` = `float`/`vfloat8` on HOST and `float4` on HIP. Ops exact on raw bytes can specialize `rpp::HostBytePixelOp<Op>` to run U8/I8 HOST on 32-pixel byte planes without f32 widening (channel_permute). A null ROI tensor means the full image (`channel_permute` takes no ROI). HSV ops share `rpp::hsv_adjust(r, g, b, hue, sat)` from the `rpp_{cpu,hip}_rgb_hsv_conversion.hpp` headers. Both HOST drivers sit on `rpp::for_each_image` (batch loop, ROI resolution, intra-image thread count) and `rpp::for_each_row`, which a hand-written HOST executor can also use.
 
 ### Backend Selection
 
-Every `rppt_*` entry point takes an explicit `RppBackend executionBackend` argument (`RPP_HOST_BACKEND` / `RPP_HIP_BACKEND`, a plain C enum in `rppdefs.h`). It is a *second* input to dispatch, not a replacement for the handle's own backend — both are consulted:
+Every `rppt_*` entry point takes an explicit `RppBackend executionBackend` argument (`RPP_HOST_BACKEND` / `RPP_HIP_BACKEND`, a plain C enum in `rppdefs.h`). It is a *second* input to dispatch, not a replacement for the handle's own backend — both are consulted. `rpp::dispatch_backend` in `src/include/common/rpp_dispatch.hpp` holds the rule once: HOST runs on the selector alone, HIP runs only when the selector and the handle are both HIP, and anything else returns `RPP_ERROR_INCOMPATIBLE_BACKEND`. So a HIP selector against a HOST-created handle does not run — switching the argument alone is not enough, since a HOST handle has no stream or GPU scratch memory.
 
-```cpp
-rpp::Handle& handle = rpp::deref(rppHandle);
-[[maybe_unused]] RppBackend handleBackend = handle.GetBackend();
+A HIP-built library therefore serves both paths from one binary; HIP calls in a dispatcher are wrapped in `RPP_HIP_CALL(...)`, which compiles to `RPP_ERROR_INCOMPATIBLE_BACKEND` in a CPU-only build.
 
-if (executionBackend == RppBackend::RPP_HOST_BACKEND) { ... }    // HOST: selector alone
-#ifdef GPU_SUPPORT
-else if ((handleBackend     == RppBackend::RPP_HIP_BACKEND) &&   // HIP: handle must agree
-         (executionBackend  == RppBackend::RPP_HIP_BACKEND)) { ... }
-#endif
-return RPP_ERROR_INCOMPATIBLE_BACKEND;                           // falls through otherwise
-```
-
-(`src/modules/tensor/rppt_tensor_color_augmentations.cpp` for `rppt_color_temperature`; the same shape repeats across the 10 `rppt_tensor_*.cpp` dispatch files. `rppt_brightness` instead goes through `rpp::dispatch_backend` in `src/include/common/rpp_dispatch.hpp`, which holds the same rule once.) So the HOST path runs on any handle, but a HIP selector against a HOST-created handle returns `RPP_ERROR_INCOMPATIBLE_BACKEND` rather than running — switching the argument alone is not enough. A new dispatch function must keep the `handleBackend` conjunct on its HIP branch and let the function fall through to `RPP_ERROR_INCOMPATIBLE_BACKEND`; dropping it would run HIP kernels against a handle with no stream or GPU scratch memory.
-
-A HIP-built library therefore serves both paths from one binary; the HIP branches are compiled behind `#ifdef GPU_SUPPORT`.
-
-### Single-Image Fast Path
-
-The dispatch layer branches on `srcDescPtr->n == 1 && dstDescPtr->n == 1` into a separate kernel family before the datatype switch:
-
-```
-rppt_flip(..., n == 1) → flip_u8_u8_host_single_image()   / hip_exec_flip_single_image()
-rppt_flip(..., n >  1) → flip_u8_u8_host_tensor()         / hip_exec_flip_tensor()
-```
-
-6 operators still have it — flip, resize, crop, box_filter, median_filter, gaussian_filter — declared in both `host_tensor_executors.hpp` and `hip_tensor_executors.hpp` and dispatched from the color, filter, and geometric `rppt_tensor_*.cpp` files. The QA suite exercises it through separate `Tensor_single_image_{host,hip}` binaries selected by `--single_image 1`. **Both paths must stay in sync**: a change to a tensor kernel for one of these 6 ops usually needs the matching single-image change, and vice versa.
+There is no separate single-image path: a batch of one runs the tensor executors. The QA suite's `--single_image 1` binaries therefore exercise the same kernels.
 
 ### HOST Intra-Image Threading
 
@@ -131,7 +108,7 @@ Consequence for review: any SIMD store that writes past its nominal width (e.g. 
 ### Key Directories
 
 - `api/` — Public C API headers (installed to `$ROCM_PATH/include/rpp/`)
-- `src/modules/tensor/rppt_tensor_*.cpp` — 10 dispatch files (one per operation category), validate inputs then switch on backend + datatype
+- `src/modules/tensor/rppt_tensor_*.cpp` — 10 dispatch files (one per operation category), validate against the op's spec, then `dispatch_dtypes` + `dispatch_backend`
 - `src/modules/tensor/cpu/kernel/` — CPU kernel implementations (~95 files), heavy AVX2/SSE SIMD
 - `src/modules/tensor/hip/kernel/` — HIP kernel implementations (~91 `.cpp` files, not `.cu`)
 - `src/include/common/cpu/` — CPU SIMD helpers (load/store, math, interpolation, RNG)
@@ -168,9 +145,9 @@ Every function takes: source/dest `void*` pointers + descriptor structs, per-ima
 
 Follow any existing primitive as a template (e.g., `brightness` for a simple example). Files to create/modify:
 
-1. **`api/rppt_tensor_<category>.h`** — Add `extern "C"` function declaration (the four datatype variants `_u8_u8`, `_f16_f16`, `_f32_f32`, `_i8_i8` are a kernel-level concern, not an API-level one)
-2. **`src/modules/tensor/rppt_tensor_<category>.cpp`** — Add dispatch function: validate inputs, switch on backend + datatype, call kernel
-3. **`src/include/tensor/host_tensor_executors.hpp`** — Declare HOST kernel prototypes (per datatype: `_u8_u8`, `_f16_f16`, `_f32_f32`, `_i8_i8`)
+1. **`api/rppt_tensor_<category>.h`** — Add `extern "C"` function declaration (datatypes are a descriptor concern, not an API-level one)
+2. **`src/include/tensor/spec/<name>_spec.hpp`** + **`src/modules/tensor/rppt_tensor_<category>.cpp`** — Declare the op's spec and add the dispatch function: `validate`, `dispatch_dtypes`, `dispatch_backend`, call the executors
+3. **`src/include/tensor/host_tensor_executors.hpp`** — Declare the HOST executor, templated on the element type
 4. **`src/modules/tensor/cpu/kernel/<name>.cpp`** — Implement HOST kernel
 5. **`src/include/tensor/hip_tensor_executors.hpp`** — Declare HIP executor prototypes
 6. **`src/modules/tensor/hip/kernel/<name>.cpp`** — Implement HIP kernel (`__global__` kernels + `hip_exec_*` launcher)
@@ -181,9 +158,9 @@ Follow any existing primitive as a template (e.g., `brightness` for a simple exa
 ## Naming Conventions
 
 - Public API: `rppt_<name>()` (C linkage, snake_case)
-- HOST kernels: `<name>_<srctype>_<dsttype>_host_tensor()` / `_host_single_image()`
+- HOST executors: `<name>_host_tensor()`, a template or overloads on the element pointer types
 - HIP device kernels: `<name>_pkd_hip_tensor()` (packed/NHWC), `<name>_pln_hip_tensor()` (planar/NCHW)
-- HIP launchers: `hip_exec_<name>()` / `hip_exec_<name>_single_image()`
+- HIP launchers: `hip_exec_<name>_tensor()`
 - Types: `Rpp<bits><sign>` (e.g., `Rpp32f`), `Rppt*` for tensor types
 - Macros: `RPP_*` prefix
 

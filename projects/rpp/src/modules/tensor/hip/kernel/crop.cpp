@@ -193,77 +193,6 @@ RppStatus hip_exec_crop_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, Rpp
     return RPP_SUCCESS;
 }
 
-template <typename T>
-RppStatus hip_exec_crop_single_image(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
-                                     RpptDescPtr dstDescPtr, RpptROIPtr roiSrc, RpptRoiType roiType,
-                                     rpp::Handle& handle) {
-    if (roiType == RpptRoiType::LTRB)
-        RPP_RETURN_IF_ERROR(hip_exec_roi_conversion_ltrb_to_xywh(roiSrc, handle));
-
-    int globalThreads_x = (dstDescPtr->strides.hStride + 7) >> 3;
-    int globalThreads_y = dstDescPtr->h;
-    int globalThreads_z = 1;
-
-    if ((srcDescPtr->layout == RpptLayout::NHWC) && (dstDescPtr->layout == RpptLayout::NHWC)) {
-        hipLaunchKernelGGL(
-            crop_pkd_hip_tensor,
-            dim3(ceil((float)globalThreads_x / LOCAL_THREADS_X),
-                 ceil((float)globalThreads_y / LOCAL_THREADS_Y),
-                 ceil((float)globalThreads_z / LOCAL_THREADS_Z)),
-            dim3(LOCAL_THREADS_X, LOCAL_THREADS_Y, LOCAL_THREADS_Z), 0, handle.GetStream(), srcPtr,
-            make_uint2(srcDescPtr->strides.nStride, srcDescPtr->strides.hStride), dstPtr,
-            make_uint2(dstDescPtr->strides.nStride, dstDescPtr->strides.hStride), roiSrc);
-        HIP_CHECK_LAUNCH_RETURN();
-    } else if ((srcDescPtr->layout == RpptLayout::NCHW) &&
-               (dstDescPtr->layout == RpptLayout::NCHW)) {
-        hipLaunchKernelGGL(crop_pln_hip_tensor,
-                           dim3(ceil((float)globalThreads_x / LOCAL_THREADS_X),
-                                ceil((float)globalThreads_y / LOCAL_THREADS_Y),
-                                ceil((float)globalThreads_z / LOCAL_THREADS_Z)),
-                           dim3(LOCAL_THREADS_X, LOCAL_THREADS_Y, LOCAL_THREADS_Z), 0,
-                           handle.GetStream(), srcPtr,
-                           make_uint3(srcDescPtr->strides.nStride, srcDescPtr->strides.cStride,
-                                      srcDescPtr->strides.hStride),
-                           dstPtr,
-                           make_uint3(dstDescPtr->strides.nStride, dstDescPtr->strides.cStride,
-                                      dstDescPtr->strides.hStride),
-                           dstDescPtr->c, roiSrc);
-        HIP_CHECK_LAUNCH_RETURN();
-    } else if ((srcDescPtr->c == 3) && (dstDescPtr->c == 3)) {
-        if ((srcDescPtr->layout == RpptLayout::NHWC) && (dstDescPtr->layout == RpptLayout::NCHW)) {
-            hipLaunchKernelGGL(crop_pkd3_pln3_hip_tensor,
-                               dim3(ceil((float)globalThreads_x / LOCAL_THREADS_X),
-                                    ceil((float)globalThreads_y / LOCAL_THREADS_Y),
-                                    ceil((float)globalThreads_z / LOCAL_THREADS_Z)),
-                               dim3(LOCAL_THREADS_X, LOCAL_THREADS_Y, LOCAL_THREADS_Z), 0,
-                               handle.GetStream(), srcPtr,
-                               make_uint2(srcDescPtr->strides.nStride, srcDescPtr->strides.hStride),
-                               dstPtr,
-                               make_uint3(dstDescPtr->strides.nStride, dstDescPtr->strides.cStride,
-                                          dstDescPtr->strides.hStride),
-                               roiSrc);
-            HIP_CHECK_LAUNCH_RETURN();
-        } else if ((srcDescPtr->layout == RpptLayout::NCHW) &&
-                   (dstDescPtr->layout == RpptLayout::NHWC)) {
-            globalThreads_x = (srcDescPtr->strides.hStride + 7) >> 3;
-            hipLaunchKernelGGL(crop_pln3_pkd3_hip_tensor,
-                               dim3(ceil((float)globalThreads_x / LOCAL_THREADS_X),
-                                    ceil((float)globalThreads_y / LOCAL_THREADS_Y),
-                                    ceil((float)globalThreads_z / LOCAL_THREADS_Z)),
-                               dim3(LOCAL_THREADS_X, LOCAL_THREADS_Y, LOCAL_THREADS_Z), 0,
-                               handle.GetStream(), srcPtr,
-                               make_uint3(srcDescPtr->strides.nStride, srcDescPtr->strides.cStride,
-                                          srcDescPtr->strides.hStride),
-                               dstPtr,
-                               make_uint2(dstDescPtr->strides.nStride, dstDescPtr->strides.hStride),
-                               roiSrc);
-            HIP_CHECK_LAUNCH_RETURN();
-        }
-    }
-
-    return RPP_SUCCESS;
-}
-
 template RppStatus hip_exec_crop_tensor<Rpp8u>(Rpp8u*, RpptDescPtr, Rpp8u*, RpptDescPtr, RpptROIPtr,
                                                RpptRoiType, rpp::Handle&);
 
@@ -275,15 +204,3 @@ template RppStatus hip_exec_crop_tensor<Rpp32f>(Rpp32f*, RpptDescPtr, Rpp32f*, R
 
 template RppStatus hip_exec_crop_tensor<Rpp8s>(Rpp8s*, RpptDescPtr, Rpp8s*, RpptDescPtr, RpptROIPtr,
                                                RpptRoiType, rpp::Handle&);
-
-template RppStatus hip_exec_crop_single_image<Rpp8u>(Rpp8u*, RpptDescPtr, Rpp8u*, RpptDescPtr,
-                                                     RpptROIPtr, RpptRoiType, rpp::Handle&);
-
-template RppStatus hip_exec_crop_single_image<half>(half*, RpptDescPtr, half*, RpptDescPtr,
-                                                    RpptROIPtr, RpptRoiType, rpp::Handle&);
-
-template RppStatus hip_exec_crop_single_image<Rpp32f>(Rpp32f*, RpptDescPtr, Rpp32f*, RpptDescPtr,
-                                                      RpptROIPtr, RpptRoiType, rpp::Handle&);
-
-template RppStatus hip_exec_crop_single_image<Rpp8s>(Rpp8s*, RpptDescPtr, Rpp8s*, RpptDescPtr,
-                                                     RpptROIPtr, RpptRoiType, rpp::Handle&);

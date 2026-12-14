@@ -2114,22 +2114,6 @@ RppStatus median_filter_generic_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T
     return RPP_SUCCESS;
 }
 
-// -------------------- Single Image Processing --------------------
-
-template <typename T>
-RppStatus median_filter_generic_host_single_image(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
-                                                  RpptDescPtr dstDescPtr, Rpp32u kernelSize,
-                                                  RpptROIPtr roiPtrSrc, RpptRoiType roiType,
-                                                  RppLayoutParams layoutParams,
-                                                  rpp::Handle& handle) {
-    RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
-    RpptROI roi;
-    compute_roi_validation_host(roiPtrSrc, &roi, &roiDefault, roiType);
-    Rpp32u intraThreads = get_intra_image_threads(handle, 1, roi.xywhROI.roiHeight);
-    return median_filter_generic_host_impl(srcPtr, srcDescPtr, dstPtr, dstDescPtr, kernelSize, roi,
-                                           layoutParams, intraThreads);
-}
-
 template RppStatus median_filter_generic_host_tensor<Rpp8u>(Rpp8u*, RpptDescPtr, Rpp8u*,
                                                             RpptDescPtr, Rpp32u, RpptROIPtr,
                                                             RpptRoiType, RppLayoutParams,
@@ -2149,23 +2133,3 @@ template RppStatus median_filter_generic_host_tensor<Rpp16f>(Rpp16f*, RpptDescPt
                                                              RpptDescPtr, Rpp32u, RpptROIPtr,
                                                              RpptRoiType, RppLayoutParams,
                                                              rpp::Handle&);
-
-template RppStatus median_filter_generic_host_single_image<Rpp8u>(Rpp8u*, RpptDescPtr, Rpp8u*,
-                                                                  RpptDescPtr, Rpp32u, RpptROIPtr,
-                                                                  RpptRoiType, RppLayoutParams,
-                                                                  rpp::Handle&);
-
-template RppStatus median_filter_generic_host_single_image<Rpp8s>(Rpp8s*, RpptDescPtr, Rpp8s*,
-                                                                  RpptDescPtr, Rpp32u, RpptROIPtr,
-                                                                  RpptRoiType, RppLayoutParams,
-                                                                  rpp::Handle&);
-
-template RppStatus median_filter_generic_host_single_image<Rpp32f>(Rpp32f*, RpptDescPtr, Rpp32f*,
-                                                                   RpptDescPtr, Rpp32u, RpptROIPtr,
-                                                                   RpptRoiType, RppLayoutParams,
-                                                                   rpp::Handle&);
-
-template RppStatus median_filter_generic_host_single_image<Rpp16f>(Rpp16f*, RpptDescPtr, Rpp16f*,
-                                                                   RpptDescPtr, Rpp32u, RpptROIPtr,
-                                                                   RpptRoiType, RppLayoutParams,
-                                                                   rpp::Handle&);
