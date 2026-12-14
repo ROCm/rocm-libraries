@@ -71,15 +71,16 @@ Close each gap with the suite, arch and run that covers it. For a family PR CI d
 `therock-multi-arch-ci.yml` (inputs `linux_amdgpu_families` and `pr_labels`, e.g. `test:hipdnn,test_filter:quick`; a
 `test_filter:<tier>` label sets the tier, otherwise see [therock.md](therock.md) **Tier**; check the tests carry it) or the PR labels `ci:<family>` and `ci:test:<family>`, not a PR rerun. Take supported families from TheRock's
 `build_tools/github_actions/amdgpu_family_matrix.py` at the pin, not the workflow's default build list; step 2 also reads
-`build_tools/github_actions/configure_multi_arch_ci.py` at the same pin. Fetch both without cloning TheRock (`AUTH` must not
-clone it), then `"$GREP"` the saved files:
+`build_tools/github_actions/configure_multi_arch_ci.py` (family overrides) and `build_tools/github_actions/fetch_test_configurations.py`
+(each job's `exclude_family`) at the same pin. Fetch them without cloning TheRock (`AUTH` must not clone it), then `"$GREP"`
+the saved files:
 
 ```bash
 . ./env.sh
 ref=$(git -C "$CLONE" show "$HEAD:.github/actions/ci-env/action.yml" | "$GREP" -A2 'therock-ref:' | "$GREP" -oE '[0-9a-f]{40}' | head -n1)
 [ ${#ref} -eq 40 ] || { echo "STOP: cannot read therock-ref at HEAD" >&2; exit 1; }
 mkdir -p "$EVIDENCE/r<N>/lanes/AUTH-evidence"
-for f in amdgpu_family_matrix.py configure_multi_arch_ci.py; do
+for f in amdgpu_family_matrix.py configure_multi_arch_ci.py fetch_test_configurations.py; do
   out="$EVIDENCE/r<N>/lanes/AUTH-evidence/$f"
   gh api "repos/ROCm/TheRock/contents/build_tools/github_actions/$f?ref=$ref" --jq .content | base64 -d > "$out"
   [ -s "$out" ] || { echo "STOP: cannot fetch $f at TheRock $ref" >&2; exit 1; }

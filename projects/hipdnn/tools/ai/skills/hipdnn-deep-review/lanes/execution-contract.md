@@ -234,7 +234,7 @@ A library behavior is documented only when `capture-hipgraph.rst` or the provide
   (`capture-hipgraph.rst`, *Engines that support capture*).
 
 A documented behavior is neither re-filed nor a `capture-support` finding, whether or not the engine reports the note. A change
-that extends one (another engine, another stage, a case the docs do not state) is reported (*Severity*). Anything else the
+that extends one (another op, engine or stage) is reported (*Severity*). Anything else the
 library does, including MIOpen Find, compile or allocation at applicability, build or destroy outside the documented fusion
 case, is reported. Check the provider docs for accuracy against the code.
 
