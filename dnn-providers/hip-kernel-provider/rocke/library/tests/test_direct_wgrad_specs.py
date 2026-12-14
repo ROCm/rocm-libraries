@@ -427,3 +427,19 @@ def test_slab_fold_launch_must_read_the_slabs_the_wgrad_wrote():
             check_wgrad_slab_fold_launch(parts, bad, n_el, 4 * bad * n_el)
     with pytest.raises(ValueError, match="A_bytes"):
         check_wgrad_slab_fold_launch(parts, parts, n_el, 4 * parts * n_el - 4)
+
+
+def test_slab_fold_launch_refuses_a_partial_quad_and_a_scratch_past_2gib():
+    from kernels.common.conv_direct_wgrad_tiled import check_wgrad_slab_fold_launch
+
+    # a 1x1 conv with K = C = 3 has 9 dW elements: the fold's last quad would
+    # store past dW and read past the scratch
+    for n_el in (9, 10, 11):
+        with pytest.raises(ValueError, match="multiple of 4"):
+            check_wgrad_slab_fold_launch(2, 2, n_el, 4 * 2 * n_el)
+    check_wgrad_slab_fold_launch(2, 2, 12, 4 * 2 * 12)
+    # the scratch size is an i32 kernarg
+    n_el = 1 << 20
+    with pytest.raises(ValueError, match="2 GiB"):
+        check_wgrad_slab_fold_launch(512, 512, n_el, 4 * 512 * n_el)
+    check_wgrad_slab_fold_launch(511, 511, n_el, 4 * 511 * n_el)

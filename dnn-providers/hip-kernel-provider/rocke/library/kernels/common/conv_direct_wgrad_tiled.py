@@ -1347,7 +1347,22 @@ def check_wgrad_slab_fold_launch(
     the wgrad grid: a smaller ``parts`` drops slabs, a larger one adds stale
     scratch (or zeros past ``A_bytes``), and either gives a wrong dW without a
     fault. ``n_splits`` is the wgrad spec's ``n_splits()``.
+
+    The fold stores dW in quads and guards a quad by its first element, so
+    ``n_elems`` must be a multiple of 4 (an odd dW would write up to three
+    elements past dW and read past the scratch); the scratch size is an i32
+    kernarg, so the slabs must stay under 2 GiB.
     """
+    if n_elems % 4:
+        raise ValueError(
+            f"slab fold: n_elems={n_elems} is not a multiple of 4 "
+            "(the fold stores dW in quads)"
+        )
+    if 4 * parts * n_elems >= 1 << 31:
+        raise ValueError(
+            f"slab fold: {parts} slabs of {n_elems} elements pass the i32 "
+            "A_bytes range (2 GiB)"
+        )
     if parts != n_splits:
         raise ValueError(
             f"slab fold: parts={parts}, but the wgrad launch writes {n_splits} slabs"

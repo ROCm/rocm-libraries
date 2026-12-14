@@ -50,6 +50,13 @@ _FOLD = "direct_wgrad_slab_fold"
 _DTYPES = ("fp16", "bf16")
 _FLAGS = ("dw16", "pk16", "slab", "l64", "gpack", "grouped", "one_split")
 
+# Cases that need a job of a particular shape, not just the plan class's first.
+_JOB_WHERE = {
+    "l64_tail": lambda p, kw: p.N % kw.get("unfold_n", 1) != 0,
+    "gpack": lambda p, kw: kw.get("gpack")
+    and p.groups % (kw.get("waves_k", 4) * kw.get("waves_c", 2)) != 0,
+}
+
 
 @functools.lru_cache(maxsize=None)
 def _grid(dtype: str) -> tuple:
@@ -121,6 +128,10 @@ _CASES = {
     "pk16": _problem(N=4, H=28, W=28, cpg=16, kpg=16),
     "slab": _problem(N=4, H=28, W=28, cpg=16, kpg=16),
     "l64": _problem(N=4, H=28, W=28, PAD=0),
+    # N not a multiple of the job's unfold_n: the packed images past N
+    "l64_tail": _problem(N=5, H=28, W=28, PAD=0),
+    # groups not a multiple of the block's waves: surplus waves past the last group
+    "gpack": _problem(N=4, H=28, W=28, groups=6, cpg=16, kpg=16),
     "grouped": _problem(N=4, H=28, W=28, groups=8, cpg=8, kpg=8, stride=2),
     "gather": _problem(N=2, H=28, W=28, cpg=16, stride=2),
 }
@@ -362,6 +373,44 @@ def test_pk16_caps_its_split_count():
     assert "pk16 sums its splits in fp16" in why
 
 
+def test_slab_plan_refuses_a_dw_that_is_not_whole_quads():
+    import dataclasses
+
+    from benchmarks.common import direct_kernel_sweep as dks
+
+    job = next(j for j in _grid("fp16") if _flag(j) == "slab")
+    base = DirectWgradTiledSpec(problem=_CASES["slab"], **job.spec_kwargs)
+    # a 1x1 conv with K = C = 3 has 9 dW elements
+    odd = dataclasses.replace(
+        _CASES["slab"], groups=1, cpg=3, kpg=3, KH=1, KW=1, PAD=0, N=64, H=56, W=56
+    )
+    spec = dataclasses.replace(base, problem=odd, target_blocks=64)
+    assert spec.n_splits() >= 2
+    plan, why = dks._wgrad_slab_plan(
+        _FakeCache(), job.identity, Path("main"), {"kernel_name": "main"}, spec, odd
+    )
+    assert plan is None
+    assert "multiple of 4" in why
+
+
+@pytest.mark.parametrize("dtype", _DTYPES)
+def test_every_split_of_the_tiled_grid_owns_a_segment(dtype):
+    """No split of a launch is empty: the segments of a block are dealt from
+    its split index in steps of the split count, and the split count never
+    exceeds the segment groups. (The epilogue stores the accumulators of a
+    split unconditionally, so a slab is whole either way.)"""
+    shapes = (_CASES["slab"], _CASES["plain"], _CASES["l64_tail"], _CASES["gpack"])
+    for job in _grid(dtype):
+        if job.identity.algorithm != _TILED:
+            continue
+        for p in shapes:
+            spec = DirectWgradTiledSpec(problem=p, **job.spec_kwargs)
+            if not is_valid_wgrad_tiled_spec(spec)[0]:
+                continue
+            groups_of_segments = -(-spec.n_segments() // spec.q_groups)
+            assert 1 <= spec.n_splits() <= groups_of_segments
+
+
 def test_slab_plan_refuses_one_split():
     job = next(j for j in _grid("fp16") if _flag(j) == "slab")
     # one image strip per tile and a single block: one split
@@ -439,6 +488,37 @@ def test_grouped_cells_are_the_gather_cpg_set():
         if j.identity.algorithm == _GATHER and _flag(j) == "grouped"
     }
     assert caps == set(jobs_mod.WGRAD_GATHER_GRP_CPG)
+
+
+def _job_for_case(flag, algorithm, dtype, problem):
+    """The first grid job of the case's plan class (and shape) that plans it."""
+    flag_key = "plain" if flag == "gather" else flag.split("_")[0]
+    where = _JOB_WHERE.get(flag)
+    for cand in _grid(dtype):
+        if cand.identity.algorithm != algorithm:
+            continue
+        # gpack jobs are classed pk16 / slab by _flag: the predicate picks them
+        if flag != "gpack" and _flag(cand) != flag_key:
+            continue
+        if where is not None and not where(problem, cand.spec_kwargs):
+            continue
+        if _plan(cand, problem) is not None:
+            return cand
+    return None
+
+
+@pytest.mark.parametrize("flag", ["l64_tail", "gpack"])
+def test_tail_cases_have_a_job_that_plans_them(flag):
+    """The device cases of a batch tail and of surplus gpack waves are not
+    vacuous: a grid job of the class plans each layer with the tail."""
+    problem = _problem(**_case_kwargs(flag))
+    job = _job_for_case(flag, _TILED, "fp16", problem)
+    assert job is not None
+    if flag == "l64_tail":
+        assert problem.N % job.spec_kwargs.get("unfold_n", 1)
+    else:
+        kw = job.spec_kwargs
+        assert problem.groups % (kw.get("waves_k", 4) * kw.get("waves_c", 2))
 
 
 # --------------------------------------------------------------------------- GPU
@@ -521,7 +601,10 @@ def _run(job, problem, dtype, x, dy):
         dw_name: DeviceArray(dw0, out_dtype),
     }
     for name, nbytes in plan.workspaces.items():
-        bufs[name] = DeviceArray(np.zeros(nbytes, np.uint8), "u8")
+        # a scratch the plan does not zero must be fully stored by the launch
+        # (an empty or partial split included): start it as fp32 NaNs
+        fill = 0 if name in plan.zeroed else 0xFF
+        bufs[name] = DeviceArray(np.full(nbytes, fill, np.uint8), "u8")
     ptrs = {n: b.data_ptr() for n, b in bufs.items()}
     sizes = {n: b.nbytes for n, b in bufs.items()}
     for step in plan.steps:
@@ -547,6 +630,8 @@ _GPU_CASES = [
     ("slab", _TILED, "fp16"),
     ("slab", _TILED, "bf16"),
     ("l64", _TILED, "fp16"),
+    ("l64_tail", _TILED, "fp16"),
+    ("gpack", _TILED, "fp16"),
     ("grouped", _GATHER, "fp16"),
     ("grouped", _GATHER, "bf16"),
     ("gather", _GATHER, "fp16"),
@@ -559,13 +644,7 @@ def test_wgrad_matches_the_reference(flag, algorithm, dtype):
     current_device_arch_in(("gfx950",), subject="the tiled and gather wgrad")
     case = "gather" if (algorithm == _GATHER and flag == "gather") else flag
     problem = _problem(dtype=dtype, **_case_kwargs(case))
-    flag_key = "plain" if flag == "gather" else flag
-    job = None
-    for cand in _grid(dtype):
-        if cand.identity.algorithm == algorithm and _flag(cand) == flag_key:
-            if _plan(cand, problem) is not None:
-                job = cand
-                break
+    job = _job_for_case(flag, algorithm, dtype, problem)
     assert job is not None, "no grid job of the class plans this layer"
     rng = np.random.default_rng(0)
     x = stored_uniform(rng, (problem.N, problem.H, problem.W, problem.total_c), dtype)
