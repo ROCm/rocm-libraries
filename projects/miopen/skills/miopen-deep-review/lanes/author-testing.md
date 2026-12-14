@@ -35,9 +35,11 @@ reports after `RUN` returns and does only *Reconcile with `RUN`*.
      updated architecture.
    - A public API or split change → the ABI gates in `component-ci-miopen.yml` and, when the provider mirror moves, the
      `miopenprovider` TheRock job.
-4. **Required tier depth.** Decide whether standard PR testing is enough and write one literal line under **Checked, no finding**:
-   `Test-scope: standard sufficient|run comprehensive before merge|run full before merge|nightly comprehensive acceptable - <reason>`.
+4. **Required tier depth.** Decide whether gtest tiers apply and whether standard PR testing is enough. Write one literal line
+   under **Checked, no finding**:
+   `Test-scope: N/A|standard sufficient|run comprehensive before merge|run full before merge|nightly comprehensive acceptable - <reason>`.
    Use the tests that actually reach the changed behavior, not the diff size:
+   - `N/A`: docs/tooling-only or another change for which gtest tiers do not apply; name the relevant tooling or documentation check.
    - `standard sufficient`: standard directly exercises every changed path and the remaining matrix is not materially affected.
    - `run comprehensive before merge`: affected cases first appear in `Comprehensive`, or the change broadly alters shapes, data
      types, layouts, support, solver selection/defaults, or test filtering that standard samples too narrowly.
@@ -75,11 +77,11 @@ change's **Options and guards**: a changed file whose flag no run enabled is une
 - Deferring to nightly when the required tier-depth classification calls for pre-merge comprehensive or full evidence:
   `process` finding (IMPORTANT), naming the changed behavior that would otherwise merge untested.
 
-Close each gap with the suite, arch and run that covers it. For a family PR CI does not test, that is a `workflow_dispatch` of
-`therock-multi-arch-ci.yml` (inputs `linux_amdgpu_families` and `pr_labels`, e.g. `test:miopen,test_filter:quick`; it runs the `quick` tier, so check the tests
-carry it) or the PR labels `ci:<family>` and `ci:test:<family>`, not a PR rerun. Take supported families from TheRock's
-`build_tools/github_actions/amdgpu_family_matrix.py` at the pin, not the workflow's default build list. Fetch it without cloning
-TheRock (`AUTH` must not clone it):
+Close each gap with the suite, architecture and run that covers it. For a family PR CI does not test, inspect the pinned
+`therock-multi-arch-ci.yml` and TheRock configuration, then name a `workflow_dispatch` or PR-label combination that actually
+selects the required job, family and tier; do not hardcode `test_filter:quick` or assume a tier override works. A PR rerun does
+not add a missing family. Take supported families from TheRock's `build_tools/github_actions/amdgpu_family_matrix.py` at the pin,
+not the workflow's default build list. Fetch it without cloning TheRock (`AUTH` must not clone it):
 
 ```bash
 . ./env.sh

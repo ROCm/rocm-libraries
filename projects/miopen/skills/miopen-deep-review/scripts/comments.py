@@ -34,6 +34,7 @@ _REF = (
     rf"|\b(?:{_LANES})\d*(?:-f\d+)?-p\d+\b|\$(?:HEAD|BASE):"
 )
 PROCESS_REFS = re.compile(rf"\(\s*(?:{_REF})\s*\)|{_REF}")
+UNIVERSE_ID = re.compile(r"^(?:F\d+|[A-Z][A-Z0-9]*-\d+)$")
 
 
 def new_side_ranges(clone, base, head, path):
@@ -113,11 +114,52 @@ def selected_rows(tables):
             yield row, tier
 
 
+def selected_questions(tables, used_ids=()):
+    """Yield stable comment IDs and every unresolved Open questions row.
+
+    Ledger question IDs are free-form, while the comments handoff accepts finding-shaped
+    IDs. Preserve a compatible unique ID; otherwise assign QUESTION-<n> in table order.
+    """
+    used = set(used_ids)
+    rows = rl.find_table(tables, "Open questions").rows
+    reserved = {
+        row["ID"].strip() for row in rows if UNIVERSE_ID.fullmatch(row["ID"].strip())
+    }
+    emitted = set()
+    next_id = 1
+    for row in rows:
+        raw = row["ID"].strip()
+        if UNIVERSE_ID.fullmatch(raw) and raw not in used and raw not in emitted:
+            qid = raw
+        else:
+            while (
+                f"QUESTION-{next_id}" in used
+                or f"QUESTION-{next_id}" in reserved
+                or f"QUESTION-{next_id}" in emitted
+            ):
+                next_id += 1
+            qid = f"QUESTION-{next_id}"
+            next_id += 1
+        emitted.add(qid)
+        yield qid, row
+
+
+def question_fix(row):
+    """Author-facing options and recommendation for an Open questions row."""
+    parts = []
+    for label, column in (("Options", "Options"), ("Recommendation", "Recommendation")):
+        value = strip_fences(row[column]).rstrip(".")
+        if value:
+            parts.append(f"{label}: {value}.")
+    return " ".join(parts)
+
+
 def cmd_universe(a):
-    """Print the latest round's eligible findings as JSON, without pinning or writing.
+    """Print the latest round's eligible findings and open questions as JSON.
 
     Each entry has id, tier (final), kind, status, where, claim, evidence, fix and lane.
-    Fix comes from the newest mapped lane report, or is empty when none is available.
+    Finding fixes come from the newest mapped lane report. Open questions have kind
+    `decision`, no tier or anchor, and put their options and recommendation in `fix`.
     """
     rp = rl.round_dir(a.evidence, a.round)
     latest = rl.round_dirs(a.evidence)[-1]
@@ -127,6 +169,7 @@ def cmd_universe(a):
         )
     tables = ledger.load_ledger(a.evidence)
     blocks = finding_blocks(a.evidence)
+    findings = list(selected_rows(tables))
     out = [
         {
             "id": row["ID"],
@@ -139,24 +182,40 @@ def cmd_universe(a):
             "fix": blocks.get(row["ID"], {}).get("Fix", ""),
             "lane": row["ID"].rsplit("-", 1)[0],
         }
-        for row, tier in selected_rows(tables)
+        for row, tier in findings
+    ]
+    out += [
+        {
+            "id": qid,
+            "tier": "",
+            "kind": "decision",
+            "status": "OPEN",
+            "where": "",
+            "claim": strip_fences(row["Question"]),
+            "evidence": "",
+            "fix": question_fix(row),
+            "lane": "QUESTION",
+        }
+        for qid, row in selected_questions(
+            tables, used_ids=(row["ID"] for row, _ in findings)
+        )
     ]
     print(json.dumps(out, indent=2))
 
 
 def cmd_draft(a):
-    """Write r<round>/COMMENTS.md from the OPEN ledger rows and the UNVERIFIED BLOCKING and
-    IMPORTANT rows (their heading or item carries `(UNVERIFIED: <reason>)`, the Reason of
-    the finding's verify file). Needs r<round>/ID-MAP.md. An OPEN BLOCKING or IMPORTANT
-    finding is an inline `### <path>:<line> (<ID>, <tier>)` entry (Actual, Expected, Fix)
-    when its first `Where` location is `path:line` inside a changed new-side hunk between
-    PIN.md's BASE and HEAD; otherwise (line outside every hunk, `$BASE:` removed content,
-    another anchor form) it is a `## General` item with one `path:line` anchor. A `$HEAD:`
-    prefix is dropped before the anchor match. OPEN SUGGESTION and FUTURE WORK findings are
-    one General item each, with the same anchor, below a `**<tier>: <kind>**` line per tier
-    and kind (`###` stays reserved for inline entries). Pasted text loses fenced code,
-    provisional IDs, lane reports, `$EVIDENCE`
-    paths and `$HEAD:`/`$BASE:` prefixes."""
+    """Write r<round>/COMMENTS.md from eligible findings and every open question.
+
+    OPEN findings and UNVERIFIED BLOCKING or IMPORTANT findings are eligible; an
+    UNVERIFIED heading or item carries the verifier's Reason. An OPEN BLOCKING or
+    IMPORTANT finding is an inline `### <path>:<line> (<ID>, <tier>)` entry when its
+    first `Where` location is inside a changed new-side hunk between PIN.md's BASE and
+    HEAD. Otherwise it is a `## General` item. OPEN SUGGESTION and FUTURE WORK findings
+    are General items grouped by tier and kind. Open questions are General
+    `**Decision needed**` items with their options and recommendation. Pasted text loses
+    fenced code, provisional IDs, lane reports, `$EVIDENCE` paths and `$HEAD:`/`$BASE:`
+    prefixes.
+    """
     rp = rl.round_dir(a.evidence, a.round)
     if not (rp / "ID-MAP.md").is_file():
         raise rl.Fail(f"missing {rp / 'ID-MAP.md'}; run ledger.py ids")
@@ -165,9 +224,10 @@ def cmd_draft(a):
         raise rl.Fail("PIN.md lacks CLONE, BASE or HEAD")
     tables = ledger.load_ledger(a.evidence)
     blocks = finding_blocks(a.evidence)
+    finding_rows = list(selected_rows(tables))
     ranges = {}
     inline, general, groups = [], [], {}
-    for row, tier in selected_rows(tables):
+    for row, tier in finding_rows:
         fid = row["ID"]
         note = unverified_note(a.evidence, fid) if row["Status"] != "OPEN" else ""
         block = blocks.get(fid, {})
@@ -219,10 +279,19 @@ def cmd_draft(a):
             groups.setdefault((tier, row["Kind"]), []).append(
                 f"- {anchor or fid} ({fid}): {claim}{fix_text}"
             )
+    questions = [
+        f"- {qid}: {strip_fences(row['Question'])}"
+        + (f" {question_fix(row)}" if question_fix(row) else "")
+        for qid, row in selected_questions(
+            tables, used_ids=(row["ID"] for row, _ in finding_rows)
+        )
+    ]
     out = ["# Draft comments (nothing posted)", ""]
     for entry in sorted(inline, key=lambda e: e[:3]):
         out += [entry[3], ""]
     out += ["## General", ""] + general
+    if questions:
+        out += ([] if not out[-1] else [""]) + ["**Decision needed**", ""] + questions
     for (tier, kind), items in sorted(
         groups.items(), key=lambda kv: (rl.TIERS.index(kv[0][0]), kv[0][1])
     ):
@@ -230,7 +299,8 @@ def cmd_draft(a):
     rl.write(rp / "COMMENTS.md", "\n".join(out) + "\n")
     print(
         f"comments: {len(inline)} inline, {len(general)} general findings, "
-        f"{sum(map(len, groups.values()))} lower-tier findings"
+        f"{sum(map(len, groups.values()))} lower-tier findings, "
+        f"{len(questions)} open questions"
     )
 
 

@@ -142,26 +142,30 @@ there is no associated defect finding.>
 
 ## COMMENTS.md
 
-Local drafts for the user. `OPEN` findings of any tier and `UNVERIFIED` `BLOCKING` or
-`IMPORTANT` findings are eligible. The latter are marked as unverified with the verifier's
-reason when available. List `SUGGESTION` and `FUTURE WORK` findings under `## General`,
-one item per finding, below a `**<tier>: <kind>**` line.
+Local drafts for the user. `OPEN` findings of any tier, `UNVERIFIED` `BLOCKING` or
+`IMPORTANT` findings, and every row in `Open questions` are eligible. Unverified findings
+are marked with the verifier's reason when available. List `SUGGESTION` and `FUTURE WORK`
+findings under `## General`, one item per finding, below a `**<tier>: <kind>**` line. List
+open questions under `## General` below `**Decision needed**`, with their options and
+recommendation.
 
-`comments.py draft` writes the first draft from those ledger rows. A `BLOCKING` or
-`IMPORTANT` finding with an anchor inside a changed new-side hunk between `$BASE` and
-`$HEAD` gets one `### <path>:<line> (<ID>, <tier>)` entry (problem, consequence, smallest
-fix). The hunk ranges come from `-U0` `@@ +<start>,<count>` headers; a count of 0 is an empty
-range. A finding outside every hunk or about removed content (`$BASE:` anchors) goes under
-`## General` with one `path:line` anchor and its one-line claim. A `$HEAD:path:line` anchor
-counts as `path:line`. Pasted text carries no code fences, `$VAR`s, lane stems,
+`comments.py draft` writes the first draft. A `BLOCKING` or `IMPORTANT` finding with an
+anchor inside a changed new-side hunk between `$BASE` and `$HEAD` gets one
+`### <path>:<line> (<ID>, <tier>)` entry (problem, consequence, smallest fix). The hunk
+ranges come from `-U0` `@@ +<start>,<count>` headers; a count of 0 is an empty range. A
+finding outside every hunk or about removed content (`$BASE:` anchors) goes under
+`## General` with one `path:line` anchor and its one-line claim. A `$HEAD:path:line`
+anchor counts as `path:line`. Pasted text carries no code fences, `$VAR`s, lane stems,
 provisional IDs or `$EVIDENCE` paths. Edit the draft before the user sees it.
 
 ### Comment handoff JSON
 
 `comments.py universe <evidence dir> <round>` prints a JSON array of the same eligible
-findings, in ledger order, for the sibling comments skill. Each object has `id`, `tier`
-(final), `kind`, `status`, `where`, `claim`, `evidence`, `fix` (the mapped lane report's
-`Fix`, or empty), and `lane` (the final ID prefix). The root `LEDGER.md` holds current
-state, not per-round snapshots, so the command rejects any round other than the highest
-numbered `r<N>` directory. The newest published round can be exported without `PIN.md`
-or a checkout; the command writes nothing.
+findings followed by open questions, in ledger order, for the sibling comments skill.
+Finding objects have `id`, `tier` (final), `kind`, `status`, `where`, `claim`, `evidence`,
+`fix` (the mapped lane report's `Fix`, or empty), and `lane` (the final ID prefix). Open
+questions use a comments-compatible stable ID, `kind: decision`, `status: OPEN`, an empty
+`tier`, `where` and `evidence`, their question as `claim`, and their options and
+recommendation as `fix`. The root `LEDGER.md` holds current state, not per-round snapshots,
+so the command rejects any round other than the highest published one. It needs neither `PIN.md`
+nor a checkout and writes nothing.
