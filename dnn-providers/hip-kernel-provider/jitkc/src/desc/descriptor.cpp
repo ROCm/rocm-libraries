@@ -6,6 +6,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cctype>
@@ -767,11 +768,32 @@ static std::string parseDescriptorJson(const std::string& text, Descriptor& d)
                                "behavior_notes",
                                "numerical_notes",
                                "auxiliaries",
+                               "revision",
                                "doc"},
                               "hipdnn");
            !e.empty())
         {
             return e;
+        }
+        // hipdnn.revision: the UED's content revision (RFC 0019 Section 8.1), "major.minor" with 1-9 digits each
+        // as hipDNN's descriptor loader parses it; a kernel or catalog change bumps it while the UED id stays.
+        if(const auto rev = hd->find("revision"); rev != hd->end())
+        {
+            const auto digits = [](const std::string& s) {
+                return !s.empty() && s.size() <= 9
+                       && std::all_of(s.begin(), s.end(), [](unsigned char c) {
+                              return std::isdigit(c) != 0;
+                          });
+            };
+            const std::string r = rev->is_string() ? rev->get<std::string>() : std::string();
+            const auto dot = r.find('.');
+            if(!rev->is_string() || dot == std::string::npos || !digits(r.substr(0, dot))
+               || !digits(r.substr(dot + 1)))
+            {
+                return "descriptor: hipdnn.revision must be a string \"major.minor\" (1-9 digits "
+                       "each), got "
+                       + rev->dump();
+            }
         }
         if(const auto sym = hd->find("symbols"); sym != hd->end())
         {

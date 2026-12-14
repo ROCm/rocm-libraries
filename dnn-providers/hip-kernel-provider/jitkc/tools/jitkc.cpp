@@ -1514,6 +1514,12 @@ int runHipdnn(const Args& a,
     {
         ued["sdk_version"] = hd["sdk_version"];
     }
+    // hipdnn.revision: the UED's content revision (RFC 0019 Section 8.1). A kernel or catalog change bumps it and
+    // keeps the UED id; absent, hipDNN reads revision 1.0.
+    if(hd.contains("revision"))
+    {
+        ued["revision"] = hd["revision"];
+    }
     // hipdnn.behavior_notes / hipdnn.numerical_notes: the engine's notes, copied to the UED as written, in
     // hipDNN's vocabulary (plugin SDK DescriptorLoader.hpp, behaviorNoteFromString / numericalNoteFromString),
     // whose loader drops the whole engine on an unknown name, so an unknown name fails here instead. A present

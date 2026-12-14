@@ -177,7 +177,8 @@ Cartesian product; a catalog variant that fails the constraints is an error.
 All four symbols are required by `jitkc hipdnn`. Optional: `metadata_knobs` (the knob names that become KMD fields / UKD
 metadata; default all knobs), `behavior_notes` and `numerical_notes` (copied to the UED in hipDNN's vocabulary: a JIT-only
 engine says `runtime_compilation`; an exact engine claims `numerical_notes: []`; an unknown or repeated note is an
-error), `auxiliaries` (descriptors of the auxiliary kernels the engine launches beside this one, relative to this
+error), `revision` (the UED's content revision, `"major.minor"`, copied to the UED: a kernel or catalog change bumps
+it while the UED id stays fixed; absent, hipDNN reads 1.0), `auxiliaries` (descriptors of the auxiliary kernels the engine launches beside this one, relative to this
 descriptor: each ships as its own bundle in `<out>/aux/<name>/` and every UKD names them in the KMD field
 `jitkc_auxiliaries`, a JSON object `{name: path}`). By default a JIT UKD's `kernel_source` has only `kind` and `descriptor`, its metadata
 is its knob vector, and a JIT provider compiles knobs left out of `metadata_knobs` at their defaults. With

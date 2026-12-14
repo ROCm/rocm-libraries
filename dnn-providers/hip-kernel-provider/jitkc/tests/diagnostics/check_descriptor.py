@@ -148,6 +148,21 @@ MUTATIONS = [
         "unknown key 'graphmatch' in hipdnn.symbols",
     ),
     (
+        "hipdnn.revision without a minor",
+        mutate(["hipdnn"], {"engine": "test:x", "revision": "1"}),
+        "hipdnn.revision must be a string",
+    ),
+    (
+        "hipdnn.revision as a number",
+        mutate(["hipdnn"], {"engine": "test:x", "revision": 1.1}),
+        "hipdnn.revision must be a string",
+    ),
+    (
+        "hipdnn.revision with a non-digit part",
+        mutate(["hipdnn"], {"engine": "test:x", "revision": "1.x"}),
+        "hipdnn.revision must be a string",
+    ),
+    (
         "hipdnn not an object",
         mutate(["hipdnn"], ["jitkc:x"]),
         "hipdnn must be an object",
@@ -305,6 +320,7 @@ def main():
             {
                 "engine": "test:x",
                 "sdk_version": "1.2.0",
+                "revision": "1.1",
                 "metadata_knobs": ["block"],
                 "catalog": [],
                 "behavior_notes": [],
