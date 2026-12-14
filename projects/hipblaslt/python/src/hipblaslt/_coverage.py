@@ -90,31 +90,55 @@ ALLOWED_MISSING: dict[str, dict[str, str]] = {
     },
 }
 
-_ENUM = re.compile(
-    r"typedef\s+enum(?:\s+\w+)?\s*\{(?P<body>[^{}]*)\}\s*(?P<name>\w+)\s*;"
-    r"|enum\s+class\s+(?P<cname>\w+)(?:\s*:\s*[\w:]+)?\s*\{(?P<cbody>[^{}]*)\}\s*;"
+# Every enum definition starts with the keyword and ends its head at the body's brace, whatever
+# its form: `typedef enum [tag] {...} name;`, `enum [class|struct] name [: type] {...};`.
+_ENUM_START = re.compile(r"\b(?P<typedef>typedef\s+)?enum\b(?P<head>[^;{}]*)\{")
+_ATTRIBUTES = re.compile(
+    r"__attribute__\s*\(\(.*?\)\)|\[\[.*?\]\]|__declspec\s*\(.*?\)", re.S
 )
+_BASE = re.compile(r"(?<!:):(?!:)")
+_IDENT = re.compile(r"[A-Za-z_]\w*")
+_TYPEDEF_NAME = re.compile(r"\s*(?P<name>[A-Za-z_]\w*)\s*;")
 _ENTRY = re.compile(r"\s*(?P<name>[A-Za-z_]\w*)\s*(?:=.*)?", re.S)
+
+
+def _enum_name(typedef: bool, head: str, after: str) -> str | None:
+    if typedef:
+        m = _TYPEDEF_NAME.match(after)
+        return m.group("name") if m else None
+    tag = [
+        t
+        for t in _IDENT.findall(_BASE.split(_ATTRIBUTES.sub("", head), 1)[0])
+        if t not in ("class", "struct")
+    ]
+    return tag[-1] if tag else None
 
 
 def parse_enums(
     text: str, select: Callable[[str], bool] | None = None
 ) -> dict[str, list[str]]:
-    """The enumerator names of every `typedef enum` and `enum class`, by type name.
+    """The enumerator names of every named enum, by type name: `typedef enum`, `enum class`,
+    `enum struct` and plain `enum`, with or without an underlying type.
 
     `text` is preprocessed C or C++, so it has no comments or preprocessor conditions. Values
     aren't read: the bindings take theirs from the compiled enumerators.
 
     `select` limits the result to the enums it accepts by name. Preprocessed text includes the
     C++ standard library's enums, which this parser may not read; an enum that `select` accepts
-    must parse, or this raises.
+    must parse, or this raises. Every definition is found by its `enum` keyword, so one the
+    parser can't read is an error rather than a silent omission.
     """
     enums: dict[str, list[str]] = {}
-    for m in _ENUM.finditer(text):
-        name = m.group("name") or m.group("cname")
-        if select is not None and not select(name):
+    for m in _ENUM_START.finditer(text):
+        end = text.find("}", m.end())
+        if end < 0:
             continue
-        body = m.group("body") if m.group("name") else m.group("cbody")
+        body = text[m.end() : end]
+        name = _enum_name(bool(m.group("typedef")), m.group("head"), text[end + 1 :])
+        if name is None or (select is not None and not select(name)):
+            continue
+        if "{" in body:
+            raise ValueError(f"can't read the body of {name}")
         names = []
         for entry in body.split(","):
             if not entry.strip():

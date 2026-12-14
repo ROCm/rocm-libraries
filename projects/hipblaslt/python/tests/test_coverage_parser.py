@@ -62,3 +62,27 @@ def test_select_skips_enums_it_rejects_even_unreadable_ones():
     }
     with pytest.raises(ValueError, match="_Std"):
         parse_enums(text)
+
+
+@pytest.mark.parametrize(
+    "decl, name",
+    [
+        ("enum class A : unsigned int { A_ONE, A_TWO };", "A"),
+        ("enum Plain { P_ONE, P_TWO };", "Plain"),
+        ("typedef enum : int { T_ONE, T_TWO } Typed_t;", "Typed_t"),
+        ("enum struct S : std::uint8_t { S_ONE, S_TWO };", "S"),
+        (
+            'enum __attribute__((visibility("default"))) XAttr { X_ONE, X_TWO };',
+            "XAttr",
+        ),
+    ],
+)
+def test_every_enum_form_is_read(decl, name):
+    # A form the parser skipped would let a new enum in that form pass the coverage test.
+    assert list(parse_enums(decl).values()) == [[f"{name[0]}_ONE", f"{name[0]}_TWO"]]
+    assert list(parse_enums(decl)) == [name]
+
+
+def test_an_owned_enum_the_parser_cant_read_raises():
+    with pytest.raises(ValueError, match="hipblasLtOdd_t"):
+        parse_enums("enum hipblasLtOdd_t { ODD_ONE = f(1, 2) };", select=lambda n: True)
