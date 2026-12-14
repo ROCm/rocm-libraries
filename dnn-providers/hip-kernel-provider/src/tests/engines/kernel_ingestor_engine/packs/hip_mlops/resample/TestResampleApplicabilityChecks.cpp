@@ -727,3 +727,34 @@ TEST(TestResampleValidator, IndexTypesOtherThanInt32AndInt8AreDeclined)
         EXPECT_THROW(validateResampleBwdGraph(bwd), hipdnn_plugin_sdk::HipdnnPluginException);
     }
 }
+
+// The backward pass has the same INT32 bound as the forward one: 46340^2 positions fit, 46341^2
+// do not. Both come from a 23170 x 23170 dy through a 2x2 stride-2 window.
+TEST(TestResampleValidator, BwdFlattenedInputSpatialExtentAtTheInt32IndexLimit)
+{
+    for(const auto& [inExtent, fits] :
+        {std::pair{int64_t{46340}, true}, std::pair{int64_t{46341}, false}})
+    {
+        SCOPED_TRACE(inExtent);
+        ResampleBwdGraphConfig config;
+        config.dyDims = {1, 1, 23170, 23170};
+        config.dyStrides = {23170 * 23170, 23170 * 23170, 23170, 1};
+        config.indexDims = config.dyDims;
+        config.indexStrides = config.dyStrides;
+        config.dxDims = {1, 1, inExtent, inExtent};
+        config.dxStrides = {inExtent * inExtent, inExtent * inExtent, inExtent, 1};
+        config.indexType = data_objects::DataType::INT32;
+        config.includeIndexTensor = true;
+        config.setIndexUid = true;
+        auto builder = createResampleBwdGraph(config);
+        if(fits)
+        {
+            EXPECT_NO_THROW(validateResampleBwdGraph(builder));
+        }
+        else
+        {
+            EXPECT_THROW(validateResampleBwdGraph(builder),
+                         hipdnn_plugin_sdk::HipdnnPluginException);
+        }
+    }
+}
