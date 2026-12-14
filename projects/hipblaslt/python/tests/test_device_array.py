@@ -314,6 +314,18 @@ def test_copy_from_host_reuses_the_buffer():
 
 
 @pytest.mark.gpu
+def test_copy_bfloat16_through_an_unsigned_view():
+    host = np.array([1.5, -2.0], dtype=ml_dtypes.bfloat16)
+    out = np.empty_like(host)
+    # The view carries the bytes on NumPy releases without bfloat16 DLPack support.
+    with hipblaslt.from_numpy(np.zeros_like(host)) as dev:
+        dev.copy_from_host(host.view(np.uint16), host_dtype="bfloat16")
+        dev.copy_to_host(out.view(np.uint16), host_dtype="bfloat16")
+        np.testing.assert_array_equal(out, host)
+    assert dev.freed
+
+
+@pytest.mark.gpu
 def test_freed_array_raises_instead_of_crashing():
     dev = hipblaslt.from_numpy(np.zeros(4, np.float32))
     dev.free()

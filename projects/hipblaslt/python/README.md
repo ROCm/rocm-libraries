@@ -57,29 +57,7 @@ The bindings know each attribute's C storage type, and its enum if it has one, a
 
 ## Device memory
 
-`DeviceArray` holds one hipBLASLt data type on the device. `hipblaslt.from_numpy()` copies a C-contiguous NumPy or `ml_dtypes` array to it, and `to_numpy()` copies it back. Every copy checks the host array's type and shape, and a strided array is refused rather than copied silently.
-
-```python
-import ml_dtypes
-import numpy as np
-import hipblaslt
-
-host = np.arange(6, dtype=np.float32).reshape(2, 3)
-dev = hipblaslt.from_numpy(host)  # a DataType.R_32F DeviceArray of shape (2, 3)
-np.testing.assert_array_equal(dev.to_numpy(), host)
-dev.copy_from_host(host * 2)  # reuses the device buffer
-bf16 = hipblaslt.from_numpy(host.astype(ml_dtypes.bfloat16))
-with bf16:
-    pass  # freed on exit; free() does the same
-```
-
-With NumPy or `ml_dtypes` releases too old to pass `bfloat16` and the fp8 types through DLPack, `copy_from_host` and `copy_to_host` take the same-width unsigned view with the type's name, which is what `from_numpy` and `to_numpy` do for you:
-
-```python
-bf16.copy_from_host(host.astype(ml_dtypes.bfloat16).view(np.uint16), "bfloat16")
-out = np.empty(bf16.shape, ml_dtypes.bfloat16)
-bf16.copy_to_host(out.view(np.uint16), "bfloat16")
-```
+`DeviceArray` holds values of one hipBLASLt data type on the device. `hipblaslt.from_numpy()` copies a C-contiguous NumPy or `ml_dtypes` array to it, and `to_numpy()` copies it back. See the [device memory design](DESIGN.md#device-memory) for transfer and dtype rules and the [device array tests](tests/test_device_array.py) for examples.
 
 ## Which libhipblaslt gets loaded
 
